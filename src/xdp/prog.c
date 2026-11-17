@@ -689,6 +689,27 @@ int xdp_prog_main(struct xdp_md *ctx)
             return XDP_DROP;
         }
 
+        // Validate L3/L4 header-field consistency: TCP header (doff * 4) must not
+        // exceed the L3 payload length declared by IPv4 tot_len or IPv6 payload_len.
+        u16 tcp_l3_len = 0;
+
+        if (iph)
+        {
+            tcp_l3_len = ntohs(iph->tot_len) - sizeof(struct iphdr);
+        }
+#ifdef ENABLE_IPV6
+        else if (iph6)
+        {
+            u16 ext_len = (u16)((void *)l4_hdr6 - (void *)(iph6 + 1));
+            tcp_l3_len = ntohs(iph6->payload_len) - ext_len;
+        }
+#endif
+        if (unlikely((u16)(tcph_j->doff * 4) > tcp_l3_len))
+        {
+            inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+            return XDP_DROP;
+        }
+
         u16 dport = ntohs(tcph_j->dest);
         u16 sport = ntohs(tcph_j->source);
 
