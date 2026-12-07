@@ -491,14 +491,12 @@ int parse_cfg(config__t *cfg, const char* data, config_overrides_t* overrides)
                 filter->log = log;
             }
 
-            // Action (required).
+            // Action (default 1 = allow, set by set_filter_defaults()).
             int action;
-            int has_action = 0;
 
             if (config_setting_lookup_int(filter_cfg, "action", &action) == CONFIG_TRUE)
             {
                 filter->action = action;
-                has_action = 1;
             }
 
             // Block time (default 1).
@@ -846,24 +844,28 @@ int parse_cfg(config__t *cfg, const char* data, config_overrides_t* overrides)
 
             // Mutual exclusion: block_time belongs to action=0, allow_time to action=1.
             // Use has_* flags — value checks can't distinguish "explicitly set" from default.
-            int action_is_block = has_action ? (filter->action == 0) : 1;   // 默认 action 按你的 set_filter_defaults 来
-            int action_is_allow = has_action ? (filter->action == 1) : 0;   // 默认 action 按你的 set_filter_defaults 来
+            // filter->action defaults to 1 (allow) in set_filter_defaults().
+            int action_is_block = (filter->action == 0);
+            int action_is_allow = (filter->action == 1);
 
             // Both set: ambiguous regardless of action.
             if (has_block_time && has_allow_time)
             {
                 log_msg(cfg, 0, 1, "[ERROR] Filter #%d: both 'block_time' and 'allow_time' set — remove one.", i + 1);
-                exit(EXIT_FAILURE);
+                config_destroy(&conf);
+                return EXIT_FAILURE;
             }
             if (action_is_block && has_allow_time)
             {
                 log_msg(cfg, 0, 1, "[ERROR] Filter #%d: 'allow_time' set on a block rule (action=0). Remove it or set action=1.", i + 1);
-                exit(EXIT_FAILURE);
+                config_destroy(&conf);
+                return EXIT_FAILURE;
             }
             if (action_is_allow && has_block_time)
             {
                 log_msg(cfg, 0, 1, "[ERROR] Filter #%d: 'block_time' set on an allow rule (action=1). Remove it or set action=0.", i + 1);
-                exit(EXIT_FAILURE);
+                config_destroy(&conf);
+                return EXIT_FAILURE;
             }
         }
     }
@@ -1124,14 +1126,15 @@ int save_cfg(config__t* cfg, const char* file_path)
                     config_setting_set_int(action, filter->action);
                 }
 
-                // Add block time.
-                if (filter->block_time > -1)
+                // Add block time (only for block rules, action=0).
+                if (filter->action == 0 && filter->block_time > -1)
                 {
                     config_setting_t* block_time = config_setting_add(filter_cfg, "block_time", CONFIG_TYPE_INT);
                     config_setting_set_int(block_time, filter->block_time);
                 }
-                // Add block time.
-                if (filter->allow_time > 0)
+
+                // Add allow time (only for allow rules, action=1).
+                if (filter->action != 0 && filter->allow_time > 0)
                 {
                     config_setting_t* allow_time = config_setting_add(filter_cfg, "allow_time", CONFIG_TYPE_INT);
                     config_setting_set_int(allow_time, filter->allow_time);
@@ -1595,6 +1598,14 @@ void free_cfg(config__t *cfg)
     for (int i = 0; i < MAX_INTERFACES; i++)
     {
         free(cfg->interfaces[i]);
+    }
+    for (int i = 0; i < MAX_MY_IPS; i++)
+    {
+        free(cfg->my_ips[i]);
+    }
+    for (int i = 0; i < MAX_MY_IP6S; i++)
+    {
+        free(cfg->my_ip6s[i]);
     }
     for (int i = 0; i < MAX_FILTERS; i++)
     {

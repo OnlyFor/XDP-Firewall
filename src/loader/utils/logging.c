@@ -74,7 +74,8 @@ static void log_msg_raw(int req_lvl, int cur_lvl, int error, const char* log_pat
             return;
         }
 
-        char log_file_msg[len + 22 + 1];
+        // "[YY-MM-DD HH:MM:SS]" (19 bytes) + full_msg (includes NUL).
+        char log_file_msg[sizeof(full_msg) + 20];
 
         snprintf(log_file_msg, sizeof(log_file_msg), "[%02d-%02d-%02d %02d:%02d:%02d]%s", tm_val->tm_year % 100, tm_val->tm_mon + 1, tm_val->tm_mday,
         tm_val->tm_hour, tm_val->tm_min, tm_val->tm_sec, full_msg);

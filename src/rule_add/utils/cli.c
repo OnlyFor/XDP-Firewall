@@ -99,7 +99,7 @@ void parse_cli(cli_t* cli, int argc, char* argv[])
                 break;
 
             case 'v':
-                cli->v6 = atoi(optarg);
+                cli->v6 = 1;
 
                 break;
 
