@@ -82,6 +82,12 @@ struct xdp_program *load_bpf_obj(const char *file_name)
         return NULL;
     }
 
+    int err = xdp_program__set_xdp_frags_support(prog, true);
+    if (err)
+    {
+        fprintf(stderr, "[WARNING] Failed to enable XDP frags support (%d); continuing without frags.\n", err);
+    }
+
     return prog;
 }
 
