@@ -61,26 +61,30 @@ static __always_inline int tcp_has_tfo_cookie(struct tcphdr *tcph, void *data_en
         return 0;
     }
 
-    u8 *opt = (u8 *)(tcph + 1);
+    const u8 *opt = (const u8 *)(tcph + 1);
     u32 pos = 0;
+    // doff >= 7 guarantees opt_len >= 8, so last_start is in [2, 34].
+    // Min RFC 7413 TFO Cookie option is 6B (legacy ExID option is 8B), so no valid
+    // TFO cookie can start past (opt_len - 6); 35 iterations covers offsets 0..34.
+    u32 last_start = opt_len - 6;
 
-    // Max TCP options size is 40B and every step advances pos by >= 1B (NOP=1, TLV>=2),
-    // so 40 iterations guarantees full coverage of the entire options area (RFC 9293 §3.2).
 #ifdef __clang__
     #pragma clang loop unroll(disable)
 #endif
-    for (int i = 0; i < 40; i++)
+    for (int i = 0; i < 35; i++)
     {
-        if (pos >= opt_len || pos >= 40)
+        if (pos > last_start)
         {
             break;
         }
 
         // Mask bounds pos to [0, 63] so the BPF verifier keeps a tight scalar range under -O3.
-        u8 *p = opt + (pos & 0x3f);
-        if ((void *)(p + 1) > data_end)
+        // pos <= opt_len - 6 guarantees at least 6 bytes remain in the options area, so a single
+        // p + 2 check covers both Kind (p[0]) and Length (p[1]) without ever reading payload.
+        const u8 *p = opt + (pos & 0x3f);
+        if ((const void *)(p + 2) > data_end)
         {
-            break;
+            return 0;
         }
 
         u8 kind = p[0];
@@ -92,12 +96,6 @@ static __always_inline int tcp_has_tfo_cookie(struct tcphdr *tcph, void *data_en
         {
             pos += 1;
             continue;
-        }
-
-        // Ensure both Kind and Length bytes lie within the TCP options area (never read payload[0]).
-        if (pos + 2 > opt_len || (void *)(p + 2) > data_end)
-        {
-            return 0;
         }
 
         u32 len = p[1];
@@ -115,7 +113,7 @@ static __always_inline int tcp_has_tfo_cookie(struct tcphdr *tcph, void *data_en
         // Legacy experimental TFO (RFC 7413 Appendix): Kind=254, ExID=0xF989, Len=8..20 even
         if (kind == 254 && len >= 8 && len <= 20 && !(len & 1))
         {
-            if ((void *)(p + 4) <= data_end && p[2] == 0xF9 && p[3] == 0x89)
+            if ((const void *)(p + 4) <= data_end && p[2] == 0xF9 && p[3] == 0x89)
             {
                 return 1;
             }
