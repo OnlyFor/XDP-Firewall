@@ -43,6 +43,86 @@ struct frag_hdr {
 } __attribute__((packed));
 #endif
 
+#ifdef ENABLE_TCP_JUNK_FILTER
+// Scan TCP options (max 40B) for a valid RFC 7413 TFO Cookie option.
+// Used ONLY on pure SYN packets carrying payload (tcp_payload > 0).
+static __always_inline int tcp_has_tfo_cookie(struct tcphdr *tcph, void *data_end)
+{
+    if (tcph->doff < 7) // Min TFO cookie option is 6B -> padded to >= 8B (doff >= 7)
+    {
+        return 0;
+    }
+
+    u32 opt_len = (u32)(tcph->doff - 5) * 4;
+    if (opt_len > 40)
+    {
+        return 0;
+    }
+
+    u8 *opt = (u8 *)(tcph + 1);
+    u32 pos = 0;
+
+#ifdef __clang__
+    #pragma clang loop unroll(disable)
+#endif
+    for (int i = 0; i < 12; i++)
+    {
+        if (pos >= opt_len || pos >= 40)
+        {
+            break;
+        }
+
+        // Mask bounds pos to [0, 63] so the BPF verifier keeps a tight scalar range under -O3.
+        u8 *p = opt + (pos & 0x3f);
+        if ((void *)(p + 1) > data_end)
+        {
+            break;
+        }
+
+        u8 kind = p[0];
+        if (kind == 0) // EOL
+        {
+            break;
+        }
+        if (kind == 1) // NOP
+        {
+            pos += 1;
+            continue;
+        }
+
+        if ((void *)(p + 2) > data_end)
+        {
+            break;
+        }
+
+        u32 len = p[1];
+        if (len < 2 || len > 40 || pos + len > opt_len)
+        {
+            return 0; // Malformed TCP option
+        }
+
+        // RFC 7413: Kind=34 (0x22), Len=6..18 even (4..16B cookie; Len=2 is empty request, no data allowed)
+        if (kind == 34 && len >= 6 && len <= 18 && !(len & 1))
+        {
+            return 1;
+        }
+
+        // Legacy experimental TFO (RFC 7413 Appendix): Kind=254, ExID=0xF989, Len=8..20 even
+        if (kind == 254 && len >= 8 && len <= 20 && !(len & 1))
+        {
+            if ((void *)(p + 4) <= data_end && p[2] == 0xF9 && p[3] == 0x89)
+            {
+                return 1;
+            }
+        }
+
+        pos += len;
+    }
+
+    return 0;
+}
+#endif
+
 struct
 {
     __uint(priority, 10);
@@ -800,20 +880,31 @@ int xdp_prog_main(struct xdp_md *ctx)
             return XDP_DROP;
         }
 
-        // ---- Step 2: Illegal pure SYN (doff < 6, window == 0, oversized, or spoofed sport) ----
-        // (fin/rst/psh/urg are already guaranteed 0 here because Step 1 ran first.)
+        // ---- Step 2: Illegal pure SYN (doff < 6, window == 0, spoofed sport, or non-TFO data) ----
+        // (fin/rst/urg are already guaranteed 0 here because Step 1 ran first.)
         if (tcph_j->syn && !tcph_j->ack)
         {
-            u16 flen = data_end - data;
-            u16 ceil = iph ? 604 : 624;
+            u16 tcp_payload = tcp_l3_len - (u16)(tcph_j->doff * 4);
             int spoofed_syn_sport = (
                 sport == 20 || sport == 21 || sport == 22  || sport == 23  ||
                 sport == 25 || sport == 53 || sport == 80  || sport == 110 ||
                 sport == 123 || sport == 143 || sport == 443
             );
 
-            if (tcph_j->doff < 6 || tcph_j->window == 0 ||
-                flen > ceil || spoofed_syn_sport)
+            int bad_syn = (tcph_j->doff < 6 || tcph_j->window == 0 || spoofed_syn_sport);
+
+            if (!bad_syn && unlikely(tcp_payload > 0))
+            {
+                // RFC 7413: Pure SYN carrying payload MUST carry a valid TFO Cookie option
+                // and stay within a single standard-MTU MSS (1460B IPv4 / 1440B IPv6).
+                u16 max_tfo_payload = iph ? 1460 : 1440;
+                if (tcp_payload > max_tfo_payload || !tcp_has_tfo_cookie(tcph_j, data_end))
+                {
+                    bad_syn = 1;
+                }
+            }
+
+            if (bad_syn)
             {
 #if JUNK_FILTER_BLOCK_TIME > 0
                 junk_block_src(iph, iph6, &src_ip6, now, sport, dport, JUNK_REASON_TCP_BAD_SYN);

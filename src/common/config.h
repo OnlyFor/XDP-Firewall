@@ -106,7 +106,7 @@
 #error "ENABLE_ALLOW_CACHE requires ENABLE_RL_IP (needs IP-level rate guard: ip_pps/ip_bps)"
 #endif
 #define ALLOW_CACHE_MAX_FLOW_PPS 50000       // 单流 PPS 阈值，阈值，0 = 不检查
-#define ALLOW_CACHE_MAX_FLOW_BPS 420000000   // 单流 BPS 阈值
+#define ALLOW_CACHE_MAX_FLOW_BPS 50000000    // 单流 BPS 阈值
 #define ALLOW_CACHE_MAX_IP_PPS   80000       // 单 IP 总 PPS 阈值
-#define ALLOW_CACHE_MAX_IP_BPS   500000000   // 单 IP 总 BPS 阈值（~500Mbps）
+#define ALLOW_CACHE_MAX_IP_BPS   62500000    // 单 IP 总 BPS 阈值（~500Mbps）
 #endif
