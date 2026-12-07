@@ -153,6 +153,11 @@ static const char* get_junk_reason_str(int reason)
  */
 int hdl_filters_rb_event(void* ctx, void* data, size_t sz)
 {
+    if (sz < sizeof(filter_log_event_t))
+    {
+        return 1;
+    }
+
     config__t* cfg = (config__t*)ctx;
     filter_log_event_t* e = (filter_log_event_t*)data;
 
@@ -187,8 +192,7 @@ int hdl_filters_rb_event(void* ctx, void* data, size_t sz)
         return 0;
     }
 
-    // if (sz < sizeof(*e) || e->filter_id < 0 || e->filter_id >= MAX_FILTERS)
-    if (sz < sizeof(*e) || e->filter_id >= MAX_FILTERS)
+    if (e->filter_id >= MAX_FILTERS)
     {
         return 1;
     }

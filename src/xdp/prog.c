@@ -187,10 +187,6 @@ int xdp_prog_main(struct xdp_md *ctx)
         if (arp_enabled && *arp_enabled)
         {
             // Sender IP (SPA): offset 14B; Target IP (TPA): offset 24B.
-            u32 ar_sip, ar_tip;
-            // __builtin_memcpy(&ar_sip, (u8 *)arp + sizeof(struct arphdr) + ETH_ALEN, 4);
-            // __builtin_memcpy(&ar_tip, (u8 *)arp + sizeof(struct arphdr) + ETH_ALEN + 4 + ETH_ALEN, 4);
-
             // 1. Target IP must be one of our own IPs in map_my_ip.
             // if (!bpf_map_lookup_elem(&map_my_ip, &ar_tip))
             if (!bpf_map_lookup_elem(&map_my_ip, (u8 *)arp + 24))
@@ -246,6 +242,9 @@ int xdp_prog_main(struct xdp_md *ctx)
     u8    nexthdr6         = 0;    // Effective IPv6 L4 protocol (unwrapped if nexthdr == 44)
     void *l4_hdr6          = NULL; // Effective IPv6 L4 header pointer (+40B normal, +48B if frag_hdr)
 
+    // Total Ethernet frame length across linear + paged xdp_frags (Linux 5.18+).
+    u64 buff_len = bpf_xdp_get_buff_len(ctx);
+
     // =========================================================================
     // Stage 1: L3 Header Parsing, Sanity, Fragment Integrity & "Not-My-IP" Filter
     // =========================================================================
@@ -273,7 +272,7 @@ int xdp_prog_main(struct xdp_md *ctx)
                         iph->ihl < 5 ||
                         iph->ttl == 0 ||
                         tot_len < ihl_len ||
-                        // (void *)iph + tot_len > data_end ||
+                        (u64)sizeof(struct ethhdr) + tot_len > buff_len ||
                         (void *)iph + ihl_len > data_end ||
                         s_msb == 0 || s_msb == 127 || d_msb == 127 || s_msb >= 0xE0 ||
                         iph->saddr == iph->daddr ||
@@ -358,9 +357,9 @@ int xdp_prog_main(struct xdp_md *ctx)
         u8  s6_msb = iph6->saddr.in6_u.u6_addr8[0];
 
         // Validate outer IPv6 header BEFORE inspecting extension headers so
-        // (iph6 + 1) + plen <= data_end is already guaranteed.
+        // full-frame length (linear + paged frags) is guaranteed to cover payload_len.
         if (unlikely(iph6->version != 6 ||
-                        // (void *)(iph6 + 1) + plen > data_end ||
+                        (u64)sizeof(struct ethhdr) + sizeof(struct ipv6hdr) + plen > buff_len ||
                         s6_msb == 0xff ||
                         (__builtin_memcmp(&src_ip6, &dst_ip6, sizeof(src_ip6)) == 0)))
         {
@@ -800,7 +799,7 @@ int xdp_prog_main(struct xdp_md *ctx)
         if (tcph_j->source == 0 || tcph_j->dest == 0)
         {
 #if JUNK_FILTER_BLOCK_TIME > 0
-            junk_block_src(iph, iph6, &src_ip6, now, sport, dport, JUNK_REASON_TCP_PORT0);
+            junk_block_src(iph, iph6, &src_ip6, now, IPPROTO_TCP, sport, dport, JUNK_REASON_TCP_PORT0);
 #endif
             inc_pkt_stats(stats, STATS_TYPE_DROPPED);
             return XDP_DROP;
@@ -843,7 +842,7 @@ int xdp_prog_main(struct xdp_md *ctx)
         if (junk_port)
         {
 #if JUNK_FILTER_BLOCK_TIME > 0
-            junk_block_src(iph, iph6, &src_ip6, now, sport, dport, JUNK_REASON_TCP_JUNK_PORT);
+            junk_block_src(iph, iph6, &src_ip6, now, IPPROTO_TCP, sport, dport, JUNK_REASON_TCP_JUNK_PORT);
 #endif
             inc_pkt_stats(stats, STATS_TYPE_DROPPED);
             return XDP_DROP;
@@ -865,20 +864,25 @@ int xdp_prog_main(struct xdp_md *ctx)
         if (junk_dst)
         {
 #if JUNK_FILTER_BLOCK_TIME > 0
-            junk_block_src(iph, iph6, &src_ip6, now, sport, dport, JUNK_REASON_TCP_MCAST_DST);
+            junk_block_src(iph, iph6, &src_ip6, now, IPPROTO_TCP, sport, dport, JUNK_REASON_TCP_MCAST_DST);
 #endif
             inc_pkt_stats(stats, STATS_TYPE_DROPPED);
             return XDP_DROP;
         }
 
         // ---- Step 1: Illegal SYN flag combos & SYN+ACK reflection to privileged ports ----
-        if (tcph_j->syn &&
-            (tcph_j->fin || tcph_j->rst || tcph_j->urg ||
-                (tcph_j->ack && dport < 1024 && dport != 53)))
+        if (tcph_j->syn && (tcph_j->fin || tcph_j->rst || tcph_j->urg))
         {
 #if JUNK_FILTER_BLOCK_TIME > 0
-            junk_block_src(iph, iph6, &src_ip6, now, sport, dport, JUNK_REASON_TCP_SYN_COMBO);
+            junk_block_src(iph, iph6, &src_ip6, now, IPPROTO_TCP, sport, dport, JUNK_REASON_TCP_SYN_COMBO);
 #endif
+            inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+            return XDP_DROP;
+        }
+
+        // SYN+ACK reflection to privileged ports: drop ONLY (do not ban innocent reflector IPs).
+        if (tcph_j->syn && tcph_j->ack && dport < 1024 && dport != 53)
+        {
             inc_pkt_stats(stats, STATS_TYPE_DROPPED);
             return XDP_DROP;
         }
@@ -896,35 +900,21 @@ int xdp_prog_main(struct xdp_md *ctx)
             if (tcph_j->doff < 6 || tcph_j->window == 0 || spoofed_syn_sport)
             {
 #if JUNK_FILTER_BLOCK_TIME > 0
-                junk_block_src(iph, iph6, &src_ip6, now, sport, dport, JUNK_REASON_TCP_BAD_SYN);
+                junk_block_src(iph, iph6, &src_ip6, now, IPPROTO_TCP, sport, dport, JUNK_REASON_TCP_BAD_SYN);
 #endif
                 inc_pkt_stats(stats, STATS_TYPE_DROPPED);
                 return XDP_DROP;
             }
 
             u16 tcp_payload = tcp_l3_len - (u16)(tcph_j->doff * 4);
-            if (unlikely(tcp_payload > 0))
+            if (unlikely(tcp_payload > 0 && !tcp_has_tfo_cookie(tcph_j, data_end)))
             {
-                // RFC 7413 §4.1 & §4.2.2: Pure SYN with payload must fit within standard MTU 1500
-                // (accounting for actual TCP options and any IPv6 extension headers) and carry a
-                // syntactically valid TFO Cookie option. Drop ONLY this packet without source-IP ban
-                // so legitimate clients can cleanly fall back to a plain SYN on retry.
-                u32 ip_tot_len = 0;
-                if (iph)
-                {
-                    ip_tot_len = ntohs(iph->tot_len);
-                }
-#ifdef ENABLE_IPV6
-                else if (iph6)
-                {
-                    ip_tot_len = (u32)sizeof(struct ipv6hdr) + ntohs(iph6->payload_len);
-                }
-#endif
-                if (ip_tot_len > 1500 || !tcp_has_tfo_cookie(tcph_j, data_end))
-                {
-                    inc_pkt_stats(stats, STATS_TYPE_DROPPED);
-                    return XDP_DROP;
-                }
+                // RFC 7413 §4.1 & §4.2.2: Pure SYN with payload must carry a syntactically valid
+                // TFO Cookie option (frame integrity/MTU bound is already enforced by Stage 1
+                // buff_len + NIC MTU, so both 1500B and Jumbo-Frame TFO work without magic caps).
+                // Drop ONLY this packet without source-IP ban to preserve plain-SYN fallback.
+                inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+                return XDP_DROP;
             }
         }
 
@@ -933,7 +923,7 @@ int xdp_prog_main(struct xdp_md *ctx)
             !tcph_j->rst && !tcph_j->psh && !tcph_j->urg)
         {
 #if JUNK_FILTER_BLOCK_TIME > 0
-            junk_block_src(iph, iph6, &src_ip6, now, sport, dport, JUNK_REASON_TCP_NULL_SCAN);
+            junk_block_src(iph, iph6, &src_ip6, now, IPPROTO_TCP, sport, dport, JUNK_REASON_TCP_NULL_SCAN);
 #endif
             inc_pkt_stats(stats, STATS_TYPE_DROPPED);
             return XDP_DROP;
@@ -944,7 +934,7 @@ int xdp_prog_main(struct xdp_md *ctx)
             (tcph_j->fin || tcph_j->psh || tcph_j->urg))
         {
 #if JUNK_FILTER_BLOCK_TIME > 0
-            junk_block_src(iph, iph6, &src_ip6, now, sport, dport, JUNK_REASON_TCP_STEALTH_SCAN);
+            junk_block_src(iph, iph6, &src_ip6, now, IPPROTO_TCP, sport, dport, JUNK_REASON_TCP_STEALTH_SCAN);
 #endif
             inc_pkt_stats(stats, STATS_TYPE_DROPPED);
             return XDP_DROP;
@@ -957,7 +947,7 @@ int xdp_prog_main(struct xdp_md *ctx)
             (tcph_j->urg && tcph_j->urg_ptr == 0))
         {
 #if JUNK_FILTER_BLOCK_TIME > 0
-            junk_block_src(iph, iph6, &src_ip6, now, sport, dport, JUNK_REASON_TCP_BAD_FLAGS);
+            junk_block_src(iph, iph6, &src_ip6, now, IPPROTO_TCP, sport, dport, JUNK_REASON_TCP_BAD_FLAGS);
 #endif
             inc_pkt_stats(stats, STATS_TYPE_DROPPED);
             return XDP_DROP;
@@ -968,7 +958,7 @@ int xdp_prog_main(struct xdp_md *ctx)
         if (tcph_j->syn && tcph_j->cwr && (!tcph_j->ack && !tcph_j->ece))
         {
 #if JUNK_FILTER_BLOCK_TIME > 0
-            junk_block_src(iph, iph6, &src_ip6, now, sport, dport, JUNK_REASON_TCP_BAD_CWR);
+            junk_block_src(iph, iph6, &src_ip6, now, IPPROTO_TCP, sport, dport, JUNK_REASON_TCP_BAD_CWR);
 #endif
             inc_pkt_stats(stats, STATS_TYPE_DROPPED);
             return XDP_DROP;
@@ -1031,7 +1021,7 @@ int xdp_prog_main(struct xdp_md *ctx)
             if (!is_loopback)
             {
 #if JUNK_FILTER_BLOCK_TIME > 0
-                junk_block_src(iph, iph6, &src_ip6, now, 0, 0, JUNK_REASON_UDP_MCAST_DST);
+                junk_block_src(iph, iph6, &src_ip6, now, IPPROTO_UDP, 0, 0, JUNK_REASON_UDP_MCAST_DST);
 #endif
                 inc_pkt_stats(stats, STATS_TYPE_DROPPED);
                 return XDP_DROP;
@@ -1062,7 +1052,6 @@ int xdp_prog_main(struct xdp_md *ctx)
             //     fragment's l3_len (otherwise MF=1 is a lie / fake fragmentation attack!).
             u16 udp_len = ntohs(udph_j->len);
             u16 l3_len  = 0;
-            u16 linear_len = (u16)((void *)data_end - (void *)udph_j);
 
             if (iph)
             {
@@ -1076,13 +1065,11 @@ int xdp_prog_main(struct xdp_md *ctx)
             }
 #endif
             // 1. udp_len 必须 >= 8；
-            // 2. 非分片包 udp_len 不能超过 IP 头声明的 l3_len；首片包 udp_len 必须大于首片 l3_len；
-            // 3. 防伪造 tot_len/payload_len：若非分片包且总帧长未达跨页阈值 (< 1500B)，实际线性区长度必须容纳 l3_len。
+            // 2. 非分片包 udp_len 不能超过 IP 头声明的 l3_len；首片包 udp_len 必须大于首片 l3_len。
+            // （Stage 1 已通过 bpf_xdp_get_buff_len 校验全帧含分页真实长度，兼容非线性分页/GRO。）
             if (unlikely(udp_len < 8 ||
                             (!is_frag_pkt && udp_len > l3_len) ||
-                            // (is_frag_pkt  && udp_len <= l3_len)))
-                            (is_frag_pkt  && udp_len <= l3_len) ||
-                            (!is_frag_pkt && (data_end - data) < 1500 && l3_len > linear_len)))
+                            (is_frag_pkt  && udp_len <= l3_len)))
             {
                 inc_pkt_stats(stats, STATS_TYPE_DROPPED);
                 return XDP_DROP;
@@ -1095,7 +1082,7 @@ int xdp_prog_main(struct xdp_md *ctx)
             if (dport == 0 || sport == 0)
             {
 #if JUNK_FILTER_BLOCK_TIME > 0
-                junk_block_src(iph, iph6, &src_ip6, now, sport, dport, JUNK_REASON_UDP_PORT0);
+                junk_block_src(iph, iph6, &src_ip6, now, IPPROTO_UDP, sport, dport, JUNK_REASON_UDP_PORT0);
 #endif
                 inc_pkt_stats(stats, STATS_TYPE_DROPPED);
                 return XDP_DROP;
@@ -1105,7 +1092,7 @@ int xdp_prog_main(struct xdp_md *ctx)
             if (iph6 && udph_j->check == 0)
             {
 #if JUNK_FILTER_BLOCK_TIME > 0
-                junk_block_src(iph, iph6, &src_ip6, now, sport, dport, JUNK_REASON_UDP_V6_ZERO_CSUM);
+                junk_block_src(iph, iph6, &src_ip6, now, IPPROTO_UDP, sport, dport, JUNK_REASON_UDP_V6_ZERO_CSUM);
 #endif
                 inc_pkt_stats(stats, STATS_TYPE_DROPPED);
                 return XDP_DROP;
@@ -1174,7 +1161,7 @@ int xdp_prog_main(struct xdp_md *ctx)
             if (junk_port && sport != 53)
             {
 #if JUNK_FILTER_BLOCK_TIME > 0
-                junk_block_src(iph, iph6, &src_ip6, now, sport, dport, JUNK_REASON_UDP_JUNK_PORT);
+                junk_block_src(iph, iph6, &src_ip6, now, IPPROTO_UDP, sport, dport, JUNK_REASON_UDP_JUNK_PORT);
 #endif
                 inc_pkt_stats(stats, STATS_TYPE_DROPPED);
                 return XDP_DROP;
@@ -1192,8 +1179,8 @@ int xdp_prog_main(struct xdp_md *ctx)
     //     return XDP_PASS;
     // }
 
-    // Retrieve total packet length.
-    u16 pkt_len = data_end - data;
+    // Retrieve total packet length (including paged xdp_frags, clamped to u16).
+    u16 pkt_len = (buff_len > 65535) ? 65535 : (u16)buff_len;
 
     // Parse layer-4 headers and determine source port and protocol.
     struct tcphdr *tcph = NULL;
@@ -1377,6 +1364,7 @@ if (iph)
 #endif
 #endif
 
+#ifdef ENABLE_ALLOW_CACHE
     // Check allow cache — skip filter loop if this flow was recently allowed.
     // Requires L4 headers parsed above (tcph/udph from ENABLE_FILTERS block).
     if (protocol == IPPROTO_TCP || protocol == IPPROTO_UDP)
@@ -1488,6 +1476,7 @@ if (iph)
 #endif
         }
     }
+#endif
 
     // Create rule context.
     rule_ctx_t rule = {0};
@@ -1563,6 +1552,7 @@ matched:
     }
     else
     {
+#ifdef ENABLE_ALLOW_CACHE
         // Cache this flow (5-tuple) to skip filter loop on future packets.
         if (rule.allow_time > 0 && (protocol == IPPROTO_TCP || protocol == IPPROTO_UDP))
         {
@@ -1617,7 +1607,12 @@ matched:
                         akey.protocol = proto;
 
                         bpf_map_update_elem(&map_allow, &akey, &expire, BPF_ANY);
-                        bpf_map_update_elem(&map_allow_ip, &iph->saddr, &expire, BPF_ANY);
+
+                        u64 *old_ip_exp = bpf_map_lookup_elem(&map_allow_ip, &iph->saddr);
+                        if (!old_ip_exp || expire > *old_ip_exp)
+                        {
+                            bpf_map_update_elem(&map_allow_ip, &iph->saddr, &expire, BPF_ANY);
+                        }
                     }
 #ifdef ENABLE_IPV6
                     else if (iph6)
@@ -1630,12 +1625,18 @@ matched:
                         akey6.protocol = proto;
 
                         bpf_map_update_elem(&map_allow6, &akey6, &expire, BPF_ANY);
-                        bpf_map_update_elem(&map_allow_ip6, &src_ip6, &expire, BPF_ANY);
+
+                        u64 *old_ip6_exp = bpf_map_lookup_elem(&map_allow_ip6, &src_ip6);
+                        if (!old_ip6_exp || expire > *old_ip6_exp)
+                        {
+                            bpf_map_update_elem(&map_allow_ip6, &src_ip6, &expire, BPF_ANY);
+                        }
                     }
 #endif
                 }
             }
         }
+#endif
 
         inc_pkt_stats(stats, STATS_TYPE_ALLOWED);
     }

@@ -62,7 +62,7 @@ static __always_inline int check_ip_range_drop(u32 ip);
 
 #if defined(ENABLE_UDP_JUNK_FILTER) || defined(ENABLE_TCP_JUNK_FILTER)
 #if JUNK_FILTER_BLOCK_TIME > 0
-static __always_inline void junk_block_src(struct iphdr* iph, struct ipv6hdr* iph6, u128* src_ip6, u64 now, u16 sport, u16 dport, int reason)
+static __always_inline void junk_block_src(struct iphdr* iph, struct ipv6hdr* iph6, u128* src_ip6, u64 now, u8 protocol, u16 sport, u16 dport, int reason)
 {
     int did_block = 0;
 
@@ -138,6 +138,8 @@ static __always_inline void junk_block_src(struct iphdr* iph, struct ipv6hdr* ip
             e->flow_pps = 0;
             e->flow_bps = 0;
 
+            e->protocol = protocol;
+
             if (iph)
             {
                 e->src_ip = iph->saddr;
@@ -150,7 +152,6 @@ static __always_inline void junk_block_src(struct iphdr* iph, struct ipv6hdr* ip
                 e->dst_ip6[1] = 0;
                 e->dst_ip6[2] = 0;
                 e->dst_ip6[3] = 0;
-                e->protocol = iph->protocol;
                 e->length = (int)ntohs(iph->tot_len) + 14;
             }
 #ifdef ENABLE_IPV6
@@ -160,7 +161,6 @@ static __always_inline void junk_block_src(struct iphdr* iph, struct ipv6hdr* ip
                 e->dst_ip = 0;
                 __builtin_memcpy(e->src_ip6, iph6->saddr.in6_u.u6_addr32, sizeof(e->src_ip6));
                 __builtin_memcpy(e->dst_ip6, iph6->daddr.in6_u.u6_addr32, sizeof(e->dst_ip6));
-                e->protocol = (iph6->nexthdr == 44) ? IPPROTO_UDP : iph6->nexthdr;
                 e->length = (int)ntohs(iph6->payload_len) + 54;
             }
 #endif
