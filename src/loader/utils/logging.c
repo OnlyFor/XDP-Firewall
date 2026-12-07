@@ -220,7 +220,7 @@ int hdl_filters_rb_event(void* ctx, void* data, size_t sz)
 
     char* action = "Dropped";
 
-    if (filter->action == 1)
+    if (filter->action != 0)
     {
         action = "Passed";
     }

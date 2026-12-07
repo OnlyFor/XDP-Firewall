@@ -585,6 +585,7 @@ int main(int argc, char *argv[])
                 log_msg(&cfg, 3, 0, "Config file change detected during update. Attempting to reload config...");
 
                 // Reload config.
+                int prev_update_time = cfg.update_time;
                 if ((ret = load_cfg(&cfg, cli.cfg_file, 1, &cfg_overrides)) != 0)
                 {
                     log_msg(&cfg, 1, 0, "[WARNING] Failed to load config after update check (%d)...\n", ret);
@@ -625,10 +626,19 @@ int main(int argc, char *argv[])
                             {
                                 written++;
                             }
+                            else
+                            {
+                                log_msg(&cfg, 0, 1, "[ERROR] Failed to update 'map_my_ip' entry '%s'.", cfg.my_ips[i]);
+                                reload_ok = 0;
+                            }
                         }
                         u32 zero = 0;
                         u32 enabled = (written > 0) ? 1 : 0;
-                        bpf_map_update_elem(map_arp_enabled, &zero, &enabled, BPF_ANY);
+                        if (bpf_map_update_elem(map_arp_enabled, &zero, &enabled, BPF_ANY) != 0)
+                        {
+                            log_msg(&cfg, 0, 1, "[ERROR] Failed to update 'map_arp_enabled'.");
+                            reload_ok = 0;
+                        }
                     }
 #endif
 
@@ -646,11 +656,20 @@ int main(int argc, char *argv[])
                                 {
                                     written++;
                                 }
+                                else
+                                {
+                                    log_msg(&cfg, 0, 1, "[ERROR] Failed to update 'map_my_ip6' entry '%s'.", cfg.my_ip6s[i]);
+                                    reload_ok = 0;
+                                }
                             }
                         }
                         u32 zero = 0;
                         u32 enabled = (written > 0) ? 1 : 0;
-                        bpf_map_update_elem(map_ndp_enabled, &zero, &enabled, BPF_ANY);
+                        if (bpf_map_update_elem(map_ndp_enabled, &zero, &enabled, BPF_ANY) != 0)
+                        {
+                            log_msg(&cfg, 0, 1, "[ERROR] Failed to update 'map_ndp_enabled'.");
+                            reload_ok = 0;
+                        }
                     }
 #endif
 
@@ -661,11 +680,16 @@ int main(int argc, char *argv[])
                     }
 #endif
 
-                    // Update last check timer and log success only when filter apply succeeded.
+                    // Update last check timer and log success only when all map updates succeeded.
                     if (reload_ok)
                     {
                         log_msg(&cfg, 4, 0, "Config reloaded successfully...");
                         last_config_check = conf_stat.st_mtime;
+                    }
+                    else
+                    {
+                        // Keep the last known-good polling interval so retries still run even if the failed config set update_time=0.
+                        cfg.update_time = prev_update_time;
                     }
 
                 }

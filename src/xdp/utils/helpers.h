@@ -93,8 +93,10 @@ static __always_inline void junk_block_src(struct iphdr* iph, struct ipv6hdr* ip
                     // __builtin_memcpy(&saddr_b, &iph->saddr, sizeof(saddr_b));  // ← 栈上拷贝
                     u64 expire = now + (JUNK_FILTER_BLOCK_TIME * NANO_TO_SEC);
                     // bpf_map_update_elem(&map_block, &saddr_b, &expire, BPF_ANY);  // ← 用栈变量
-                    bpf_map_update_elem(&map_block, &iph->saddr, &expire, BPF_ANY);  // ← 用栈变量
-                    did_block = 1;
+                    if (bpf_map_update_elem(&map_block, &iph->saddr, &expire, BPF_ANY) == 0)
+                    {
+                        did_block = 1;
+                    }
                 }
             }
         }
@@ -115,8 +117,10 @@ static __always_inline void junk_block_src(struct iphdr* iph, struct ipv6hdr* ip
                 if (!allow_exp6 || *allow_exp6 <= now)
                 {
                     u64 expire = now + (JUNK_FILTER_BLOCK_TIME * NANO_TO_SEC);
-                    bpf_map_update_elem(&map_block6, src_ip6, &expire, BPF_ANY);  // src_ip6 已是栈变量，OK
-                    did_block = 1;
+                    if (bpf_map_update_elem(&map_block6, src_ip6, &expire, BPF_ANY) == 0)  // src_ip6 已是栈变量，OK
+                    {
+                        did_block = 1;
+                    }
                 }
             }
         }
