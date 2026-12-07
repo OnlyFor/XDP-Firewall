@@ -247,8 +247,9 @@ int xdp_prog_main(struct xdp_md *ctx)
 
     int   is_nonfirst_frag = 0;    // 1 if UDP non-first fragment (offset > 0)
     int   is_frag_pkt      = 0;    // 1 if multi-part UDP fragment (offset > 0 or MF/M == 1)
-    u8    nexthdr6         = 0;    // Effective IPv6 L4 protocol (unwrapped if nexthdr == 44)
-    void *l4_hdr6          = NULL; // Effective IPv6 L4 header pointer (+40B normal, +48B if frag_hdr)
+    u8    protocol         = 0;
+    u32   l4_offset        = 0;
+    u16   l4_len           = 0;
 
     // Total Ethernet frame length across linear + paged xdp_frags (Linux 5.18+).
     u64 buff_len = bpf_xdp_get_buff_len(ctx);
@@ -291,6 +292,10 @@ int xdp_prog_main(struct xdp_md *ctx)
             return XDP_DROP;
         }
 
+        protocol = iph->protocol;
+        l4_offset = sizeof(struct ethhdr) + ihl_len;
+        l4_len = tot_len - ihl_len;
+
         // ---- IPv4 Fragmentation Integrity Pre-Filter ----
         // On a modern public VPS, TCP always uses PMTUD (DF=1) and ICMP never
         // legitimately fragments; only large UDP (e.g. DNSSEC) can legitimately fragment.
@@ -299,24 +304,23 @@ int xdp_prog_main(struct xdp_md *ctx)
         if (unlikely(frag_off & 0x3FFF))
         {
             u16 offset_bytes = (frag_off & 0x1FFF) * 8;
-            u16 l3_plen      = tot_len - ihl_len;
             int mf           = (frag_off & 0x2000) != 0;
 
             // Drop 100% illegal or non-UDP IPv4 fragments:
             //   1. Non-UDP protocol fragmented (blocks TCP Rose/Teardrop & ICMP Ping-of-Death floods);
             //   2. DF (0x4000) set simultaneously with MF or offset > 0;
-            //   3. Empty fragment (l3_plen == 0);
+            //   3. Empty fragment (l4_len == 0);
             //   4. Non-last fragment (MF == 1) whose L3 payload length is not a multiple of 8B;
             //   5. Reassembly overflow > 65535B (offset_bytes + tot_len > 65535);
-            //   6. Tiny first fragment (offset_bytes == 0 && l3_plen < 256: minimum internet
+            //   6. Tiny first fragment (offset_bytes == 0 && l4_len < 256: minimum internet
             //      reassembly MTU is 576B, so a real first fragment is never < 256B);
             //   7. Tiny/overlapping non-first fragment (offset_bytes > 0 && offset_bytes < 256).
-            if (unlikely(iph->protocol != IPPROTO_UDP ||
+            if (unlikely(protocol != IPPROTO_UDP ||
                             (frag_off & 0x4000) ||
-                            l3_plen == 0 ||
-                            (mf && (l3_plen & 7)) ||
+                            l4_len == 0 ||
+                            (mf && (l4_len & 7)) ||
                             ((u32)offset_bytes + tot_len > 65535) ||
-                            (offset_bytes == 0 && l3_plen < 256) ||
+                            (offset_bytes == 0 && l4_len < 256) ||
                             (offset_bytes > 0 && offset_bytes < 256)))
             {
                 inc_pkt_stats(stats, STATS_TYPE_DROPPED);
@@ -375,16 +379,17 @@ int xdp_prog_main(struct xdp_md *ctx)
             return XDP_DROP;
         }
 
-        nexthdr6 = iph6->nexthdr;
-        l4_hdr6  = (void *)iph6 + sizeof(struct ipv6hdr);
+        protocol = iph6->nexthdr;
+        l4_offset = sizeof(struct ethhdr) + sizeof(struct ipv6hdr);
+        l4_len = plen;
 
         // ---- Unwrap & Validate 8-byte IPv6 Fragment Header (nexthdr == 44) ----
         // Note: Only unwraps when Fragment Header (44) is the first header.
         // Packets starting with Hop-by-Hop (0), Routing (43), or DestOpts (60)
         // intentionally fail-closed at Stage 3 (RFC 9098).
-        if (unlikely(nexthdr6 == 44))
+        if (unlikely(protocol == 44))
         {
-            struct frag_hdr *fhdr = l4_hdr6;
+            struct frag_hdr *fhdr = (void *)(iph6 + 1);
 
             // Check (fhdr + 1) <= data_end for verifier safety, and plen > 8 so
             // `plen - 8` below cannot underflow u16 if ipv6hdr->payload_len lied.
@@ -406,12 +411,13 @@ int xdp_prog_main(struct xdp_md *ctx)
                 return XDP_DROP;
             }
 
-            // Unwrap the 8-byte Fragment Header so downstream L4 filters inspect the inner header.
-            nexthdr6 = fhdr->nexthdr;
-            l4_hdr6 += sizeof(struct frag_hdr);
+            // Advance past the Fragment Header without changing the packet.
+            protocol = fhdr->nexthdr;
+            l4_offset += sizeof(struct frag_hdr);
+            l4_len = frag_plen;
 
             // RFC 6946: If offset == 0 && M == 0 ("Atomic Fragment", e.g. from NAT64/SIIT),
-            // we have already stripped the 8B frag_hdr above — keep is_frag_pkt = 0 and
+            // the L4 offset already skips the 8B frag_hdr above. Keep is_frag_pkt = 0 and
             // process it as a normal unfragmented packet (zero false positives, zero bypass!).
             // For real multi-part fragments (offset_bytes > 0 || mf6), enforce fragment integrity:
             if (offset_bytes > 0 || mf6)
@@ -421,7 +427,7 @@ int xdp_prog_main(struct xdp_md *ctx)
                 // 3. Reassembly overflow > 65535B (offset_bytes + 40 + frag_plen > 65535);
                 // 4. Tiny first fragment (offset_bytes == 0 && frag_plen < 256, RFC 7112);
                 // 5. Tiny/overlapping non-first fragment (offset_bytes > 0 && offset_bytes < 256).
-                if (unlikely(nexthdr6 != IPPROTO_UDP ||
+                if (unlikely(protocol != IPPROTO_UDP ||
                                 (mf6 && (frag_plen & 7)) ||
                                 // ((u32)offset_bytes + 40 + frag_plen > 65535) ||
                                 ((u32)offset_bytes + frag_plen > 65535) ||
@@ -438,9 +444,9 @@ int xdp_prog_main(struct xdp_md *ctx)
         }
 
         // Validate unwrapped inner protocol & unspecified source address (::).
-        if (unlikely((src_ip6 == 0 && nexthdr6 != IPPROTO_ICMPV6) ||
-                        nexthdr6 == IPPROTO_ICMP ||
-                        nexthdr6 == 59))
+        if (unlikely((src_ip6 == 0 && protocol != IPPROTO_ICMPV6) ||
+                        protocol == IPPROTO_ICMP ||
+                        protocol == 59))
         {
             inc_pkt_stats(stats, STATS_TYPE_DROPPED);
             return XDP_DROP;
@@ -454,7 +460,7 @@ int xdp_prog_main(struct xdp_md *ctx)
         // Note: IPPROTO_ICMPV6 is intentionally skipped here and checked inside
         // ENABLE_NDP_FILTER below, because NDP (134 RA / 135 NS / 136 NA) uses
         // multicast (ff02::) as outer dst_ip6 and carries the target IP inside the payload.
-        if (nexthdr6 != IPPROTO_ICMPV6)
+        if (protocol != IPPROTO_ICMPV6)
         {
             // my_ip6 must contains fe80:
             // u8 d0 = iph6->daddr.in6_u.u6_addr8[0];
@@ -476,6 +482,15 @@ int xdp_prog_main(struct xdp_md *ctx)
 #endif
     }
 #endif
+
+    // Derive L4 from the packet base on both IP paths. The verifier can track
+    // this pointer even after it loses the relationship between family and protocol.
+    if (unlikely(l4_offset > sizeof(struct ethhdr) + 60)) // Maximum IPv4 header length.
+    {
+        inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+        return XDP_DROP;
+    }
+    void *l4_hdr = data + l4_offset;
 
     // Keep the null checks on the parsed pointers themselves. Clang can otherwise
     // replace them with EtherType tests that the verifier cannot relate to a
@@ -549,10 +564,8 @@ int xdp_prog_main(struct xdp_md *ctx)
     // =========================================================================
     // Stage 3: Pure L3 Protocol Whitelist (TCP / UDP / ICMP / ICMPv6 only)
     // =========================================================================
-    if ((iph && iph->protocol != IPPROTO_TCP && iph->protocol != IPPROTO_UDP &&
-            iph->protocol != IPPROTO_ICMP) ||
-        (iph6 && nexthdr6 != IPPROTO_TCP && nexthdr6 != IPPROTO_UDP &&
-            nexthdr6 != IPPROTO_ICMPV6))
+    if (protocol != IPPROTO_TCP && protocol != IPPROTO_UDP &&
+        protocol != IPPROTO_ICMP && protocol != IPPROTO_ICMPV6)
     {
         // // Drop known invalid/scan/flood L3 protocols on a public VPS:
         // //   - IPv4 protocol 0 (zero-init flood), 2 (IGMP), 88 (EIGRP), 89 (OSPF),
@@ -583,7 +596,7 @@ int xdp_prog_main(struct xdp_md *ctx)
     // IPv4 ICMP pre-filter:
     // Note: dst_ip ownership (map_my_ip), bogon saddr, and LAND attack were ALREADY
     // verified in Stage 1 above, so no duplicate map_my_ip lookup is needed here!
-    if (iph && iph->protocol == IPPROTO_ICMP)
+    if (iph && protocol == IPPROTO_ICMP)
     {
         u8 d_msb = *((u8 *)&iph->daddr);
 
@@ -595,7 +608,7 @@ int xdp_prog_main(struct xdp_md *ctx)
             return XDP_DROP;
         }
 
-        struct icmphdr *icmph_j = (void *)iph + (iph->ihl * 4);
+        struct icmphdr *icmph_j = l4_hdr;
 
         if (unlikely((void *)icmph_j + sizeof(struct icmphdr) > data_end))
         {
@@ -648,9 +661,9 @@ int xdp_prog_main(struct xdp_md *ctx)
     // IPv6 ICMPv6 & NDP pre-filter:
     // Because Stage 1 skipped IPPROTO_ICMPV6, we validate NDP target (Case A)
     // and non-NDP outer dst_ip6 (Case B) against map_my_ip6 here.
-    if (iph6 && nexthdr6 == IPPROTO_ICMPV6)
+    if (iph6 && protocol == IPPROTO_ICMPV6)
     {
-        struct icmp6hdr *icmp6_hdr = l4_hdr6;
+        struct icmp6hdr *icmp6_hdr = l4_hdr;
 
         if (unlikely((void *)icmp6_hdr + sizeof(struct icmp6hdr) > data_end))
         {
@@ -764,8 +777,7 @@ int xdp_prog_main(struct xdp_md *ctx)
     // so every TCP packet reaching Stage 5 is guaranteed unfragmented!
     // =========================================================================
 #ifdef ENABLE_TCP_JUNK_FILTER
-    if ((iph && iph->protocol == IPPROTO_TCP) ||
-        (iph6 && nexthdr6 == IPPROTO_TCP))
+    if (protocol == IPPROTO_TCP)
     {
         // RFC 7126: Drop TCP packets carrying IPv4 Options (ihl > 5).
         if (unlikely(iph && iph->ihl != 5))
@@ -774,9 +786,7 @@ int xdp_prog_main(struct xdp_md *ctx)
             return XDP_DROP;
         }
 
-        struct tcphdr *tcph_j = iph
-            ? (void *)iph + sizeof(struct iphdr)
-            : l4_hdr6;
+        struct tcphdr *tcph_j = l4_hdr;
 
         // Guard Clause: TCP packet MUST contain full 20B header AND full options (doff * 4).
         if (unlikely((void *)tcph_j + sizeof(struct tcphdr) > data_end ||
@@ -789,20 +799,7 @@ int xdp_prog_main(struct xdp_md *ctx)
 
         // Validate L3/L4 header-field consistency: TCP header (doff * 4) must not
         // exceed the L3 payload length declared by IPv4 tot_len or IPv6 payload_len.
-        u16 tcp_l3_len = 0;
-
-        if (iph)
-        {
-            tcp_l3_len = ntohs(iph->tot_len) - sizeof(struct iphdr);
-        }
-#ifdef ENABLE_IPV6
-        else if (iph6)
-        {
-            u16 ext_len = (u16)((void *)l4_hdr6 - (void *)(iph6 + 1));
-            tcp_l3_len = ntohs(iph6->payload_len) - ext_len;
-        }
-#endif
-        if (unlikely((u16)(tcph_j->doff * 4) > tcp_l3_len))
+        if (unlikely((u16)(tcph_j->doff * 4) > l4_len))
         {
             inc_pkt_stats(stats, STATS_TYPE_DROPPED);
             return XDP_DROP;
@@ -922,7 +919,7 @@ int xdp_prog_main(struct xdp_md *ctx)
                 return XDP_DROP;
             }
 
-            u16 tcp_payload = tcp_l3_len - (u16)(tcph_j->doff * 4);
+            u16 tcp_payload = l4_len - (u16)(tcph_j->doff * 4);
             if (unlikely(tcp_payload > 0 && !tcp_has_tfo_cookie(tcph_j, data_end)))
             {
                 // RFC 7413 §4.1 & §4.2.2: Pure SYN with payload must carry a syntactically valid
@@ -986,8 +983,7 @@ int xdp_prog_main(struct xdp_md *ctx)
     // Stage 6: UDP Stateless Pre-Filter (Covers Both First & Non-First Fragments!)
     // =========================================================================
 #ifdef ENABLE_UDP_JUNK_FILTER
-    if ((iph && iph->protocol == IPPROTO_UDP) ||
-        (iph6 && nexthdr6 == IPPROTO_UDP))
+    if (protocol == IPPROTO_UDP)
     {
         // ---- L3-level UDP checks (apply to ALL fragments, including is_nonfirst_frag == 1) ----
         // 1. RFC 7126: Drop UDP packets carrying IPv4 Options (ihl > 5).
@@ -1051,9 +1047,7 @@ int xdp_prog_main(struct xdp_md *ctx)
         // ---- L4-level UDP header checks (for unfragmented & first fragments) ----
         if (!is_nonfirst_frag)
         {
-            struct udphdr *udph_j = iph
-                ? (void *)iph + sizeof(struct iphdr)
-                : l4_hdr6;
+            struct udphdr *udph_j = l4_hdr;
 
             // RFC 7112 / Guard Clause: first/unfragmented UDP packet must contain full 8B UDP header.
             if (unlikely((void *)udph_j + sizeof(struct udphdr) > data_end))
@@ -1063,29 +1057,16 @@ int xdp_prog_main(struct xdp_md *ctx)
             }
 
             // ---- Step A: UDP length field sanity (Both sides of is_frag_pkt closed!) ----
-            //   - Unfragmented (!is_frag_pkt): udp_len must not exceed l3_len.
+            //   - Unfragmented (!is_frag_pkt): udp_len must not exceed l4_len.
             //   - First fragment (is_frag_pkt, MF=1): total udp_len MUST exceed first
-            //     fragment's l3_len (otherwise MF=1 is a lie / fake fragmentation attack!).
+            //     fragment's l4_len (otherwise MF=1 is a lie / fake fragmentation attack!).
             u16 udp_len = ntohs(udph_j->len);
-            u16 l3_len  = 0;
-
-            if (iph)
-            {
-                l3_len = ntohs(iph->tot_len) - sizeof(struct iphdr);
-            }
-#ifdef ENABLE_IPV6
-            else if (iph6)
-            {
-                u16 ext_len = (u16)((void *)l4_hdr6 - (void *)(iph6 + 1));
-                l3_len = ntohs(iph6->payload_len) - ext_len;
-            }
-#endif
             // 1. udp_len 必须 >= 8；
-            // 2. 非分片包 udp_len 不能超过 IP 头声明的 l3_len；首片包 udp_len 必须大于首片 l3_len。
+            // 2. 非分片包 udp_len 不能超过 IP 头声明的 l4_len；首片包 udp_len 必须大于首片 l4_len。
             // （Stage 1 已通过 bpf_xdp_get_buff_len 校验全帧含分页真实长度，兼容非线性分页/GRO。）
             if (unlikely(udp_len < 8 ||
-                            (!is_frag_pkt && udp_len > l3_len) ||
-                            (is_frag_pkt  && udp_len <= l3_len)))
+                            (!is_frag_pkt && udp_len > l4_len) ||
+                            (is_frag_pkt  && udp_len <= l4_len)))
             {
                 inc_pkt_stats(stats, STATS_TYPE_DROPPED);
                 return XDP_DROP;
@@ -1211,141 +1192,68 @@ int xdp_prog_main(struct xdp_md *ctx)
     u16 dst_port = 0;
 #endif
 
-    u8 protocol = 0;
-
-if (iph)
-{
-    protocol = iph->protocol;
-
-    // Only parse L4 headers on first fragment or unfragmented packets (is_nonfirst_frag == 0).
-    // Non-first UDP fragments keep udph == NULL so payload bytes are never misread as ports,
-    // while IP-level rate limiting (update_ip_stats) and IP rules still execute below!
+    // Non-first UDP fragments have no transport header. IP rules still run.
     if (!is_nonfirst_frag)
     {
-
-        switch (iph->protocol)
+        switch (protocol)
         {
             case IPPROTO_TCP:
-                // Scan TCP header.
-                tcph = (void *)iph + (iph->ihl * 4);
-
-                // Check TCP header.
-                if (unlikely(tcph + 1 > (struct tcphdr *)data_end ||
-                                tcph->doff < 5 ||
-                                (void *)tcph + (tcph->doff * 4) > data_end))
+                tcph = l4_hdr;
+                if (unlikely((void *)(tcph + 1) > data_end ||
+                             tcph->doff < 5 ||
+                             (void *)tcph + (tcph->doff * 4) > data_end))
                 {
                     inc_pkt_stats(stats, STATS_TYPE_DROPPED);
-
                     return XDP_DROP;
                 }
 
                 src_port = tcph->source;
-
 #ifdef ENABLE_FILTER_LOGGING
                 dst_port = tcph->dest;
 #endif
-
                 break;
 
             case IPPROTO_UDP:
-                // Scan UDP header.
-                udph = (void *)iph + (iph->ihl * 4);
-
-                // Check UDP header.
-                if (unlikely(udph + 1 > (struct udphdr *)data_end))
+                udph = l4_hdr;
+                if (unlikely((void *)(udph + 1) > data_end))
                 {
                     inc_pkt_stats(stats, STATS_TYPE_DROPPED);
-
                     return XDP_DROP;
                 }
 
                 src_port = udph->source;
-
 #ifdef ENABLE_FILTER_LOGGING
                 dst_port = udph->dest;
 #endif
-
                 break;
 
             case IPPROTO_ICMP:
-                // Scan ICMP header.
-                icmph = (void *)iph + (iph->ihl * 4);
-
-                // Check ICMP header.
-                if (unlikely(icmph + 1 > (struct icmphdr *)data_end))
+                icmph = l4_hdr;
+                if (unlikely((void *)(icmph + 1) > data_end))
                 {
                     inc_pkt_stats(stats, STATS_TYPE_DROPPED);
-
                     return XDP_DROP;
                 }
-
                 break;
-        }
-    }
-}
+
 #ifdef ENABLE_IPV6
-    else if (iph6)
-    {
-        // Use unwrapped nexthdr6 and l4_hdr6 (supports IPv6 Fragment Header 44 seamlessly).
-        protocol = nexthdr6;
-
-        if (!is_nonfirst_frag)
-        {
-            switch (nexthdr6)
-            {
-                case IPPROTO_TCP:
-                    // Scan TCP header.
-                    tcph = l4_hdr6;
-
-                    // Check TCP header.
-                    if (unlikely(tcph + 1 > (struct tcphdr *)data_end ||
-                                 tcph->doff < 5 ||
-                                 (void *)tcph + (tcph->doff * 4) > data_end))
-                    {
-                        inc_pkt_stats(stats, STATS_TYPE_DROPPED);
-                        return XDP_DROP;
-                    }
-
-                    src_port = tcph->source;
-#ifdef ENABLE_FILTER_LOGGING
-                    dst_port = tcph->dest;
+            case IPPROTO_ICMPV6:
+                icmp6h = l4_hdr;
+                if (unlikely((void *)(icmp6h + 1) > data_end))
+                {
+                    inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+                    return XDP_DROP;
+                }
+                break;
 #endif
-                    break;
-
-                case IPPROTO_UDP:
-                    // Scan UDP header.
-                    udph = l4_hdr6;
-
-                    // Check UDP header.
-                    if (unlikely(udph + 1 > (struct udphdr *)data_end))
-                    {
-                        inc_pkt_stats(stats, STATS_TYPE_DROPPED);
-                        return XDP_DROP;
-                    }
-
-                    src_port = udph->source;
-#ifdef ENABLE_FILTER_LOGGING
-                    dst_port = udph->dest;
-#endif
-                    break;
-
-                case IPPROTO_ICMPV6:
-                    // Scan ICMPv6 header.
-                    icmp6h = l4_hdr6;
-
-                    // Check ICMPv6 header.
-                    if (unlikely(icmp6h + 1 > (struct icmp6hdr *)data_end))
-                    {
-                        inc_pkt_stats(stats, STATS_TYPE_DROPPED);
-                        return XDP_DROP;
-                    }
-
-                    break;
-            }
         }
     }
-#endif
 
+#ifdef ENABLE_ALLOW_CACHE
+    // The cache uses these nullable pointers directly, including after helpers.
+    barrier_var(tcph);
+    barrier_var(udph);
+#endif
 #ifdef ENABLE_FILTERS
     // Update client stats (PPS/BPS).
     u64 ip_pps = 0;
