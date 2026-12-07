@@ -44,7 +44,9 @@ struct frag_hdr {
 #endif
 
 #ifdef ENABLE_TCP_JUNK_FILTER
-// Scan TCP options (max 40B) for a valid RFC 7413 TFO Cookie option.
+// Scan TCP options (max 40B) for the presence and RFC 7413 format of a TFO Cookie option.
+// Note: Only checks syntactic presence and format (Kind/Length); cryptographic authenticity
+// and expiration of the cookie are still verified by the kernel TCP stack.
 // Used ONLY on pure SYN packets carrying payload (tcp_payload > 0).
 static __always_inline int tcp_has_tfo_cookie(struct tcphdr *tcph, void *data_end)
 {
@@ -62,10 +64,12 @@ static __always_inline int tcp_has_tfo_cookie(struct tcphdr *tcph, void *data_en
     u8 *opt = (u8 *)(tcph + 1);
     u32 pos = 0;
 
+    // Max TCP options size is 40B and every step advances pos by >= 1B (NOP=1, TLV>=2),
+    // so 40 iterations guarantees full coverage of the entire options area (RFC 9293 §3.2).
 #ifdef __clang__
     #pragma clang loop unroll(disable)
 #endif
-    for (int i = 0; i < 12; i++)
+    for (int i = 0; i < 40; i++)
     {
         if (pos >= opt_len || pos >= 40)
         {
@@ -90,9 +94,10 @@ static __always_inline int tcp_has_tfo_cookie(struct tcphdr *tcph, void *data_en
             continue;
         }
 
-        if ((void *)(p + 2) > data_end)
+        // Ensure both Kind and Length bytes lie within the TCP options area (never read payload[0]).
+        if (pos + 2 > opt_len || (void *)(p + 2) > data_end)
         {
-            break;
+            return 0;
         }
 
         u32 len = p[1];
@@ -101,7 +106,7 @@ static __always_inline int tcp_has_tfo_cookie(struct tcphdr *tcph, void *data_en
             return 0; // Malformed TCP option
         }
 
-        // RFC 7413: Kind=34 (0x22), Len=6..18 even (4..16B cookie; Len=2 is empty request, no data allowed)
+        // RFC 7413 §4.1: Kind=34 (0x22), Len=6..18 even (4..16B cookie; Len=2 is empty request, no data allowed)
         if (kind == 34 && len >= 6 && len <= 18 && !(len & 1))
         {
             return 1;
@@ -884,33 +889,44 @@ int xdp_prog_main(struct xdp_md *ctx)
         // (fin/rst/urg are already guaranteed 0 here because Step 1 ran first.)
         if (tcph_j->syn && !tcph_j->ack)
         {
-            u16 tcp_payload = tcp_l3_len - (u16)(tcph_j->doff * 4);
             int spoofed_syn_sport = (
                 sport == 20 || sport == 21 || sport == 22  || sport == 23  ||
                 sport == 25 || sport == 53 || sport == 80  || sport == 110 ||
                 sport == 123 || sport == 143 || sport == 443
             );
 
-            int bad_syn = (tcph_j->doff < 6 || tcph_j->window == 0 || spoofed_syn_sport);
-
-            if (!bad_syn && unlikely(tcp_payload > 0))
-            {
-                // RFC 7413: Pure SYN carrying payload MUST carry a valid TFO Cookie option
-                // and stay within a single standard-MTU MSS (1460B IPv4 / 1440B IPv6).
-                u16 max_tfo_payload = iph ? 1460 : 1440;
-                if (tcp_payload > max_tfo_payload || !tcp_has_tfo_cookie(tcph_j, data_end))
-                {
-                    bad_syn = 1;
-                }
-            }
-
-            if (bad_syn)
+            if (tcph_j->doff < 6 || tcph_j->window == 0 || spoofed_syn_sport)
             {
 #if JUNK_FILTER_BLOCK_TIME > 0
                 junk_block_src(iph, iph6, &src_ip6, now, sport, dport, JUNK_REASON_TCP_BAD_SYN);
 #endif
                 inc_pkt_stats(stats, STATS_TYPE_DROPPED);
                 return XDP_DROP;
+            }
+
+            u16 tcp_payload = tcp_l3_len - (u16)(tcph_j->doff * 4);
+            if (unlikely(tcp_payload > 0))
+            {
+                // RFC 7413 §4.1 & §4.2.2: Pure SYN with payload must fit within standard MTU 1500
+                // (accounting for actual TCP options and any IPv6 extension headers) and carry a
+                // syntactically valid TFO Cookie option. Drop ONLY this packet without source-IP ban
+                // so legitimate clients can cleanly fall back to a plain SYN on retry.
+                u32 ip_tot_len = 0;
+                if (iph)
+                {
+                    ip_tot_len = ntohs(iph->tot_len);
+                }
+#ifdef ENABLE_IPV6
+                else if (iph6)
+                {
+                    ip_tot_len = (u32)sizeof(struct ipv6hdr) + ntohs(iph6->payload_len);
+                }
+#endif
+                if (ip_tot_len > 1500 || !tcp_has_tfo_cookie(tcph_j, data_end))
+                {
+                    inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+                    return XDP_DROP;
+                }
             }
         }
 
