@@ -44,13 +44,73 @@ struct frag_hdr {
 #endif
 
 #ifdef ENABLE_TCP_JUNK_FILTER
-// Scan TCP options (max 40B) for the presence and RFC 7413 format of a TFO Cookie option.
-// Note: Only checks syntactic presence and format (Kind/Length); cryptographic authenticity
-// and expiration of the cookie are still verified by the kernel TCP stack.
-// Used ONLY on pure SYN packets carrying payload (tcp_payload > 0).
+struct tfo_scan_ctx
+{
+    const u8 *options;
+    const void *data_end;
+    u32 opt_len;
+    u32 pos;
+    int found;
+};
+
+static long scan_tfo_option(u32 index, void *data)
+{
+    struct tfo_scan_ctx *scan = data;
+    u32 pos = scan->pos;
+    u32 opt_len = scan->opt_len;
+
+    // A cookie-bearing option needs at least six bytes in the TCP header.
+    if (pos > 34 || pos + 6 > opt_len)
+    {
+        return 1;
+    }
+
+    const u8 *p = scan->options + pos;
+    if ((const void *)(p + 2) > scan->data_end)
+    {
+        return 1;
+    }
+
+    u8 kind = p[0];
+    if (kind == 0) // EOL
+    {
+        return 1;
+    }
+    if (kind == 1) // NOP
+    {
+        scan->pos = pos + 1;
+        return 0;
+    }
+
+    u32 len = p[1];
+    if (len < 2 || len > 40 || pos + len > opt_len)
+    {
+        return 1;
+    }
+
+    // RFC 7413: Kind=34, even length 6..18 for a nonempty cookie.
+    if (kind == 34 && len >= 6 && len <= 18 && !(len & 1))
+    {
+        scan->found = 1;
+        return 1;
+    }
+
+    // Legacy experimental TFO: Kind=254, ExID=0xF989, even length 8..20.
+    if (kind == 254 && len >= 8 && len <= 20 && !(len & 1) &&
+        (const void *)(p + 4) <= scan->data_end && p[2] == 0xF9 && p[3] == 0x89)
+    {
+        scan->found = 1;
+        return 1;
+    }
+
+    scan->pos = pos + len;
+    return 0;
+}
+
+// Scan only SYNs carrying data. The kernel TCP stack authenticates the cookie.
 static __always_inline int tcp_has_tfo_cookie(struct tcphdr *tcph, void *data_end)
 {
-    if (tcph->doff < 7) // Min TFO cookie option is 6B -> padded to >= 8B (doff >= 7)
+    if (tcph->doff < 7)
     {
         return 0;
     }
@@ -61,68 +121,16 @@ static __always_inline int tcp_has_tfo_cookie(struct tcphdr *tcph, void *data_en
         return 0;
     }
 
-    const u8 *opt = (const u8 *)(tcph + 1);
-    u32 pos = 0;
-    // doff >= 7 guarantees opt_len >= 8, so last_start is in [2, 34].
-    // Min RFC 7413 TFO Cookie option is 6B (legacy ExID option is 8B), so no valid
-    // TFO cookie can start past (opt_len - 6); 35 iterations covers offsets 0..34.
-    u32 last_start = opt_len - 6;
+    struct tfo_scan_ctx scan = {
+        .options = (const u8 *)(tcph + 1),
+        .data_end = data_end,
+        .opt_len = opt_len,
+    };
 
-#ifdef __clang__
-    #pragma clang loop unroll(disable)
-#endif
-    for (int i = 0; i < 35; i++)
-    {
-        if (pos > last_start)
-        {
-            break;
-        }
-
-        // Mask bounds pos to [0, 63] so the BPF verifier keeps a tight scalar range under -O3.
-        // pos <= opt_len - 6 guarantees at least 6 bytes remain in the options area, so a single
-        // p + 2 check covers both Kind (p[0]) and Length (p[1]) without ever reading payload.
-        const u8 *p = opt + (pos & 0x3f);
-        if ((const void *)(p + 2) > data_end)
-        {
-            return 0;
-        }
-
-        u8 kind = p[0];
-        if (kind == 0) // EOL
-        {
-            break;
-        }
-        if (kind == 1) // NOP
-        {
-            pos += 1;
-            continue;
-        }
-
-        u32 len = p[1];
-        if (len < 2 || len > 40 || pos + len > opt_len)
-        {
-            return 0; // Malformed TCP option
-        }
-
-        // RFC 7413 §4.1: Kind=34 (0x22), Len=6..18 even (4..16B cookie; Len=2 is empty request, no data allowed)
-        if (kind == 34 && len >= 6 && len <= 18 && !(len & 1))
-        {
-            return 1;
-        }
-
-        // Legacy experimental TFO (RFC 7413 Appendix): Kind=254, ExID=0xF989, Len=8..20 even
-        if (kind == 254 && len >= 8 && len <= 20 && !(len & 1))
-        {
-            if ((const void *)(p + 4) <= data_end && p[2] == 0xF9 && p[3] == 0x89)
-            {
-                return 1;
-            }
-        }
-
-        pos += len;
-    }
-
-    return 0;
+    // Use a helper callback to avoid expanding the packet-dependent loop in the verifier.
+    // A 6-byte option in a 40-byte options area can start at offsets 0 through 34.
+    bpf_loop(35, scan_tfo_option, &scan, 0);
+    return scan.found;
 }
 #endif
 
