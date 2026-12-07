@@ -591,7 +591,7 @@ int main(int argc, char *argv[])
                 }
                 else
                 {
-                    log_msg(&cfg, 4, 0, "Config reloaded successfully...");
+                    int reload_ok = 1;
 
                     // Make sure we set doing_stats properly.
                     if (!cfg.no_stats && !doing_stats)
@@ -608,6 +608,7 @@ int main(int argc, char *argv[])
                     if (update_filters(map_filters, &cfg) != 0)
                     {
                         log_msg(&cfg, 0, 1, "[ERROR] Failed to update filter map.");
+                        reload_ok = 0;
                     }
 #endif
 
@@ -660,8 +661,12 @@ int main(int argc, char *argv[])
                     }
 #endif
 
-                    // Update last check timer only on successful reload
-                    last_config_check = conf_stat.st_mtime;
+                    // Update last check timer and log success only when filter apply succeeded.
+                    if (reload_ok)
+                    {
+                        log_msg(&cfg, 4, 0, "Config reloaded successfully...");
+                        last_config_check = conf_stat.st_mtime;
+                    }
 
                 }
 

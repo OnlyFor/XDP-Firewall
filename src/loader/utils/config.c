@@ -499,14 +499,17 @@ int parse_cfg(config__t *cfg, const char* data, config_overrides_t* overrides)
                 filter->action = action;
             }
 
-            // Block time (default 1).
+            // Block time (default 1; -1 explicitly means unset).
             int block_time;
             int has_block_time = 0;
 
             if (config_setting_lookup_int(filter_cfg, "block_time", &block_time) == CONFIG_TRUE)
             {
                 filter->block_time = block_time;
-                has_block_time = 1;
+                if (block_time > -1)
+                {
+                    has_block_time = 1;
+                }
             }
 
             int allow_time;
@@ -842,11 +845,10 @@ int parse_cfg(config__t *cfg, const char* data, config_overrides_t* overrides)
                 filter->icmp.type = icmp_type;
             }
 
-            // Mutual exclusion: block_time belongs to action=0, allow_time to action=1.
-            // Use has_* flags — value checks can't distinguish "explicitly set" from default.
-            // filter->action defaults to 1 (allow) in set_filter_defaults().
+            // Mutual exclusion: block_time belongs to action=0, allow_time to action=1 (or unset -1).
+            // Matches BPF loader and save_cfg semantics while letting invalid action values hit validate_filter().
             int action_is_block = (filter->action == 0);
-            int action_is_allow = (filter->action == 1);
+            int action_is_allow = (filter->action == 1 || filter->action == -1);
 
             // Both set: ambiguous regardless of action.
             if (has_block_time && has_allow_time)
