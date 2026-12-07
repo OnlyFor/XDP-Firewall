@@ -477,6 +477,14 @@ int xdp_prog_main(struct xdp_md *ctx)
     }
 #endif
 
+    // Keep the null checks on the parsed pointers themselves. Clang can otherwise
+    // replace them with EtherType tests that the verifier cannot relate to a
+    // packet pointer after the IPv4 and IPv6 paths join.
+    barrier_var(iph);
+#ifdef ENABLE_IPV6
+    barrier_var(iph6);
+#endif
+
     // Retrieve nanoseconds since system boot as timestamp.
     u64 now = bpf_ktime_get_ns();
 
