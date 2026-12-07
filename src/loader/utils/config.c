@@ -400,43 +400,73 @@ int parse_cfg(config__t *cfg, const char* data, config_overrides_t* overrides)
 //     }
     setting = config_lookup(&conf, "my_ips");
 
-    if (setting && config_setting_is_list(setting))
+    if (setting)
     {
-        cfg->my_ips_cnt = 0;
-        for (int i = 0; i < config_setting_length(setting) && i < MAX_MY_IPS; i++)
+        if (!config_setting_is_list(setting) || config_setting_length(setting) > MAX_MY_IPS)
         {
-            const char* ip_str = config_setting_get_string_elem(setting, i);
+            fprintf(stderr, "my_ips must be a list with at most %d entries.\n", MAX_MY_IPS);
+            config_destroy(&conf);
+            return EXIT_FAILURE;
+        }
 
-            if (ip_str)
+        cfg->my_ips_cnt = 0;
+        for (int i = 0; i < config_setting_length(setting); i++)
+        {
+            config_setting_t* elem = config_setting_get_elem(setting, i);
+            const char* ip_str = (elem && config_setting_type(elem) == CONFIG_TYPE_STRING)
+                ? config_setting_get_string(elem)
+                : NULL;
+            struct in_addr addr4;
+
+            if (!ip_str || inet_pton(AF_INET, ip_str, &addr4) != 1)
             {
-                if (cfg->my_ips[cfg->my_ips_cnt])
-                {
-                    free(cfg->my_ips[cfg->my_ips_cnt]);
-                }
-                cfg->my_ips[cfg->my_ips_cnt] = strdup(ip_str);
-                cfg->my_ips_cnt++;
+                fprintf(stderr, "Invalid IPv4 entry in my_ips at index #%d.\n", i + 1);
+                config_destroy(&conf);
+                return EXIT_FAILURE;
             }
+
+            if (cfg->my_ips[cfg->my_ips_cnt])
+            {
+                free(cfg->my_ips[cfg->my_ips_cnt]);
+            }
+            cfg->my_ips[cfg->my_ips_cnt] = strdup(ip_str);
+            cfg->my_ips_cnt++;
         }
     }
 
     setting = config_lookup(&conf, "my_ip6s");
 
-    if (setting && config_setting_is_list(setting))
+    if (setting)
     {
-        cfg->my_ip6s_cnt = 0;
-        for (int i = 0; i < config_setting_length(setting) && i < MAX_MY_IP6S; i++)
+        if (!config_setting_is_list(setting) || config_setting_length(setting) > MAX_MY_IP6S)
         {
-            const char* ip6_str = config_setting_get_string_elem(setting, i);
+            fprintf(stderr, "my_ip6s must be a list with at most %d entries.\n", MAX_MY_IP6S);
+            config_destroy(&conf);
+            return EXIT_FAILURE;
+        }
 
-            if (ip6_str)
+        cfg->my_ip6s_cnt = 0;
+        for (int i = 0; i < config_setting_length(setting); i++)
+        {
+            config_setting_t* elem = config_setting_get_elem(setting, i);
+            const char* ip6_str = (elem && config_setting_type(elem) == CONFIG_TYPE_STRING)
+                ? config_setting_get_string(elem)
+                : NULL;
+            struct in6_addr addr6;
+
+            if (!ip6_str || inet_pton(AF_INET6, ip6_str, &addr6) != 1)
             {
-                if (cfg->my_ip6s[cfg->my_ip6s_cnt])
-                {
-                    free(cfg->my_ip6s[cfg->my_ip6s_cnt]);
-                }
-                cfg->my_ip6s[cfg->my_ip6s_cnt] = strdup(ip6_str);
-                cfg->my_ip6s_cnt++;
+                fprintf(stderr, "Invalid IPv6 entry in my_ip6s at index #%d.\n", i + 1);
+                config_destroy(&conf);
+                return EXIT_FAILURE;
             }
+
+            if (cfg->my_ip6s[cfg->my_ip6s_cnt])
+            {
+                free(cfg->my_ip6s[cfg->my_ip6s_cnt]);
+            }
+            cfg->my_ip6s[cfg->my_ip6s_cnt] = strdup(ip6_str);
+            cfg->my_ip6s_cnt++;
         }
     }
 
