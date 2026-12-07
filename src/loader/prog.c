@@ -537,7 +537,10 @@ int main(int argc, char *argv[])
         log_msg(&cfg, 2, 0, "Updating IP drop ranges...");
 
         // Update IP range drops.
-        update_range_drops(map_range_drop, &cfg);
+        if (update_range_drops(map_range_drop, &cfg) != 0)
+        {
+            log_msg(&cfg, 0, 1, "[ERROR] Failed to populate IP range drop map.");
+        }
     }
 #endif
 
@@ -617,10 +620,18 @@ int main(int argc, char *argv[])
                     if (map_arp_enabled > -1 && map_my_ip > -1)
                     {
                         int written = 0;
+                        int arp_ok = 1;
                         for (int i = 0; i < cfg.my_ips_cnt; i++)
                         {
-                            u32 ip = inet_addr(cfg.my_ips[i]);
-                            if (ip == INADDR_NONE) continue;
+                            struct in_addr addr4;
+                            if (inet_pton(AF_INET, cfg.my_ips[i], &addr4) != 1)
+                            {
+                                log_msg(&cfg, 0, 1, "[ERROR] Invalid IPv4 address '%s' in 'my_ips'.", cfg.my_ips[i]);
+                                arp_ok = 0;
+                                reload_ok = 0;
+                                continue;
+                            }
+                            u32 ip = addr4.s_addr;
                             u8 val = 1;
                             if (bpf_map_update_elem(map_my_ip, &ip, &val, BPF_ANY) == 0)
                             {
@@ -629,15 +640,21 @@ int main(int argc, char *argv[])
                             else
                             {
                                 log_msg(&cfg, 0, 1, "[ERROR] Failed to update 'map_my_ip' entry '%s'.", cfg.my_ips[i]);
+                                arp_ok = 0;
                                 reload_ok = 0;
                             }
                         }
-                        u32 zero = 0;
-                        u32 enabled = (written > 0) ? 1 : 0;
-                        if (bpf_map_update_elem(map_arp_enabled, &zero, &enabled, BPF_ANY) != 0)
+                        // Only update map_arp_enabled when all configured entries succeeded
+                        // (so an empty list disables it, while errors preserve the previous flag).
+                        if (arp_ok)
                         {
-                            log_msg(&cfg, 0, 1, "[ERROR] Failed to update 'map_arp_enabled'.");
-                            reload_ok = 0;
+                            u32 zero = 0;
+                            u32 enabled = (written > 0) ? 1 : 0;
+                            if (bpf_map_update_elem(map_arp_enabled, &zero, &enabled, BPF_ANY) != 0)
+                            {
+                                log_msg(&cfg, 0, 1, "[ERROR] Failed to update 'map_arp_enabled'.");
+                                reload_ok = 0;
+                            }
                         }
                     }
 #endif
@@ -646,29 +663,38 @@ int main(int argc, char *argv[])
                     if (map_ndp_enabled > -1 && map_my_ip6 > -1)
                     {
                         int written = 0;
+                        int ndp_ok = 1;
                         for (int i = 0; i < cfg.my_ip6s_cnt; i++)
                         {
                             struct in6_addr addr6;
-                            if (inet_pton(AF_INET6, cfg.my_ip6s[i], &addr6) == 1)
+                            if (inet_pton(AF_INET6, cfg.my_ip6s[i], &addr6) != 1)
                             {
-                                u8 val = 1;
-                                if (bpf_map_update_elem(map_my_ip6, addr6.s6_addr, &val, BPF_ANY) == 0)
-                                {
-                                    written++;
-                                }
-                                else
-                                {
-                                    log_msg(&cfg, 0, 1, "[ERROR] Failed to update 'map_my_ip6' entry '%s'.", cfg.my_ip6s[i]);
-                                    reload_ok = 0;
-                                }
+                                log_msg(&cfg, 0, 1, "[ERROR] Invalid IPv6 address '%s' in 'my_ip6s'.", cfg.my_ip6s[i]);
+                                ndp_ok = 0;
+                                reload_ok = 0;
+                                continue;
+                            }
+                            u8 val = 1;
+                            if (bpf_map_update_elem(map_my_ip6, addr6.s6_addr, &val, BPF_ANY) == 0)
+                            {
+                                written++;
+                            }
+                            else
+                            {
+                                log_msg(&cfg, 0, 1, "[ERROR] Failed to update 'map_my_ip6' entry '%s'.", cfg.my_ip6s[i]);
+                                ndp_ok = 0;
+                                reload_ok = 0;
                             }
                         }
-                        u32 zero = 0;
-                        u32 enabled = (written > 0) ? 1 : 0;
-                        if (bpf_map_update_elem(map_ndp_enabled, &zero, &enabled, BPF_ANY) != 0)
+                        if (ndp_ok)
                         {
-                            log_msg(&cfg, 0, 1, "[ERROR] Failed to update 'map_ndp_enabled'.");
-                            reload_ok = 0;
+                            u32 zero = 0;
+                            u32 enabled = (written > 0) ? 1 : 0;
+                            if (bpf_map_update_elem(map_ndp_enabled, &zero, &enabled, BPF_ANY) != 0)
+                            {
+                                log_msg(&cfg, 0, 1, "[ERROR] Failed to update 'map_ndp_enabled'.");
+                                reload_ok = 0;
+                            }
                         }
                     }
 #endif
@@ -676,7 +702,11 @@ int main(int argc, char *argv[])
 #ifdef ENABLE_IP_RANGE_DROP
                     if (map_range_drop > -1)
                     {
-                        update_range_drops(map_range_drop, &cfg);
+                        if (update_range_drops(map_range_drop, &cfg) != 0)
+                        {
+                            log_msg(&cfg, 0, 1, "[ERROR] Failed to update IP range drop map.");
+                            reload_ok = 0;
+                        }
                     }
 #endif
 

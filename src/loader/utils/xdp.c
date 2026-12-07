@@ -825,10 +825,12 @@ int add_range_drop(int map_range_drop, u32 net, u8 cidr)
  * @param map_range_drop The IPv4 range drop map's FD.
  * @param cfg A pointer to the config file
  *
- * @return void
+ * @return 0 on success or -1 if any entry failed.
  */
-void update_range_drops(int map_range_drop, config__t* cfg)
+int update_range_drops(int map_range_drop, config__t* cfg)
 {
+    int ret = 0;
+
     for (int i = 0; i < MAX_IP_RANGES; i++)
     {
         const char* range = cfg->drop_ranges[i];
@@ -843,9 +845,16 @@ void update_range_drops(int map_range_drop, config__t* cfg)
         if (!t.success)
         {
             fprintf(stderr, "[WARNING] Invalid IP drop range: %s\n", range);
+            ret = -1;
             continue;
         }
 
-        add_range_drop(map_range_drop, t.ip, t.cidr);
+        if (add_range_drop(map_range_drop, t.ip, t.cidr) != 0)
+        {
+            fprintf(stderr, "[WARNING] Failed to update IP drop range: %s\n", range);
+            ret = -1;
+        }
     }
+
+    return ret;
 }
