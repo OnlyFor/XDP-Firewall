@@ -182,6 +182,11 @@ static __always_inline void junk_block_src(struct iphdr* iph, struct ipv6hdr* ip
 #include <linux/tcp.h>
 #include <linux/udp.h>
 
+#define OUTBOUND_MATCH_NONE    0
+#define OUTBOUND_MATCH_TCP     1
+#define OUTBOUND_MATCH_TCP_NEW 2
+#define OUTBOUND_MATCH_UDP     3
+
 /**
  * Checks whether an incoming TCP or connected UDP packet belongs to a locally
  * initiated outbound socket in the current network namespace.
@@ -193,7 +198,9 @@ static __always_inline void junk_block_src(struct iphdr* iph, struct ipv6hdr* ip
  * Only inspects packets targeting the configured ephemeral port range so normal
  * inbound service traffic (e.g. 22/80/443) incurs zero socket-lookup overhead.
  *
- * @return 1 if the packet matches an active local outbound socket, 0 otherwise.
+ * @return OUTBOUND_MATCH_TCP_NEW for TCP SYN_SENT first reply, OUTBOUND_MATCH_TCP for other
+ *         active/closing TCP outbound states, OUTBOUND_MATCH_UDP for connected UDP, or
+ *         OUTBOUND_MATCH_NONE otherwise.
  */
 static __always_inline int is_local_outbound_flow(
     struct xdp_md *ctx,
@@ -212,7 +219,7 @@ static __always_inline int is_local_outbound_flow(
         u16 dport_host = ntohs(tcph->dest);
         if (dport_host < OUTBOUND_PORT_MIN || dport_host > OUTBOUND_PORT_MAX)
         {
-            return 0;
+            return OUTBOUND_MATCH_NONE;
         }
 
         struct bpf_sock_tuple tuple = {0};
@@ -241,22 +248,31 @@ static __always_inline int is_local_outbound_flow(
 
         if (!sk)
         {
-            return 0;
+            return OUTBOUND_MATCH_NONE;
         }
 
         u32 state = sk->state;
         bpf_sk_release(sk);
 
+        if (state == BPF_TCP_SYN_SENT)
+        {
+            return OUTBOUND_MATCH_TCP_NEW;
+        }
+
         // Active & closing TCP socket states for outbound connections
         // (includes TIME_WAIT for late FIN/ACK retransmissions; excludes LISTEN / SYN_RECV / NEW_SYN_RECV / CLOSE).
-        return (state == BPF_TCP_ESTABLISHED ||
-                state == BPF_TCP_SYN_SENT    ||
-                state == BPF_TCP_FIN_WAIT1   ||
-                state == BPF_TCP_FIN_WAIT2   ||
-                state == BPF_TCP_CLOSE_WAIT  ||
-                state == BPF_TCP_CLOSING     ||
-                state == BPF_TCP_LAST_ACK    ||
-                state == BPF_TCP_TIME_WAIT);
+        if (state == BPF_TCP_ESTABLISHED ||
+            state == BPF_TCP_FIN_WAIT1   ||
+            state == BPF_TCP_FIN_WAIT2   ||
+            state == BPF_TCP_CLOSE_WAIT  ||
+            state == BPF_TCP_CLOSING     ||
+            state == BPF_TCP_LAST_ACK    ||
+            state == BPF_TCP_TIME_WAIT)
+        {
+            return OUTBOUND_MATCH_TCP;
+        }
+
+        return OUTBOUND_MATCH_NONE;
     }
 
     if (udph)
@@ -265,7 +281,7 @@ static __always_inline int is_local_outbound_flow(
         u16 dport_host = ntohs(udph->dest);
         if (dport_host < OUTBOUND_PORT_MIN || dport_host > OUTBOUND_PORT_MAX)
         {
-            return 0;
+            return OUTBOUND_MATCH_NONE;
         }
 
         struct bpf_sock_tuple tuple = {0};
@@ -294,16 +310,16 @@ static __always_inline int is_local_outbound_flow(
 
         if (!sk)
         {
-            return 0;
+            return OUTBOUND_MATCH_NONE;
         }
 
         u32 state = sk->state;
         bpf_sk_release(sk);
 
         // UDP: only allow connected sockets bound to an exact 4-tuple (never unconnected BPF_TCP_CLOSE).
-        return (state == BPF_TCP_ESTABLISHED);
+        return (state == BPF_TCP_ESTABLISHED) ? OUTBOUND_MATCH_UDP : OUTBOUND_MATCH_NONE;
     }
 
-    return 0;
+    return OUTBOUND_MATCH_NONE;
 }
 #endif

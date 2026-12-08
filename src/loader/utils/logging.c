@@ -178,6 +178,17 @@ int hdl_filters_rb_event(void* ctx, void* data, size_t sz)
         inet_ntop(AF_INET, &e->dst_ip, dst_ip_str, sizeof(dst_ip_str));
     }
 
+#ifdef OUTBOUND_BYPASS_LOG_ID
+    // 特定负数 filter_id 代表本机出站旁路首包放行事件
+    if (e->filter_id == OUTBOUND_BYPASS_LOG_ID)
+    {
+        log_msg(cfg, 0, 0, "[OUTBOUND] Passed %s packet '%s:%d' => '%s:%d' (IP PPS => %llu, IP BPS => %llu, Flow PPS => %llu, Flow BPS => %llu, length => %d)...",
+                protocol_str, src_ip_str, ntohs(e->src_port), dst_ip_str, ntohs(e->dst_port),
+                e->ip_pps, e->ip_bps, e->flow_pps, e->flow_bps, e->length);
+        return 0;
+    }
+#endif
+
     // 负数 filter_id 代表 junk_block_src 前置拦截并拉黑事件
     if (e->filter_id < 0)
     {

@@ -60,6 +60,27 @@ static long mock_sk_release(void *sock)
     return 0;
 }
 
+static filter_log_event_t mock_log_event;
+static int mock_log_submits;
+static void *mock_ringbuf_reserve(void *ringbuf, __u64 size, __u64 flags)
+{
+    (void)ringbuf;
+    (void)flags;
+    if (size > sizeof(mock_log_event))
+    {
+        return NULL;
+    }
+    return &mock_log_event;
+}
+static void mock_ringbuf_submit(void *data, __u64 flags)
+{
+    (void)flags;
+    if (data == &mock_log_event)
+    {
+        mock_log_submits++;
+    }
+}
+
 // Use native-sized packet pointers while executing the unchanged XDP entrypoint
 // in userspace. BPF helpers are mocked; no kernel maps or interfaces are touched.
 struct test_xdp_md { unsigned long data, data_end; };
@@ -72,6 +93,8 @@ struct test_xdp_md { unsigned long data, data_end; };
 #define bpf_skc_lookup_tcp mock_skc_lookup_tcp
 #define bpf_sk_lookup_udp mock_sk_lookup_udp
 #define bpf_sk_release mock_sk_release
+#define bpf_ringbuf_reserve mock_ringbuf_reserve
+#define bpf_ringbuf_submit mock_ringbuf_submit
 #include <xdp/prog.c>
 
 static filter_t filter;
@@ -165,6 +188,7 @@ static void test_outbound_bypass(void)
     {
         int prev_lookups = mock_lookup_calls;
         int prev_releases = mock_sock_releases;
+        int prev_logs = mock_log_submits;
         mock_sock.state = tcp_allow_states[i];
         assert(run(ob_pkt, tcp4_len) == XDP_PASS);
         assert(mock_lookup_calls == prev_lookups + 1);
@@ -177,6 +201,24 @@ static void test_outbound_bypass(void)
         assert(mock_last_tuple.ipv4.dport == ob_tcp->dest);
         assert(mock_last_netns == (u64)BPF_F_CURRENT_NETNS);
         assert(mock_last_flags == 0);
+#if defined(ENABLE_FILTER_LOGGING) && defined(ENABLE_OUTBOUND_BYPASS_LOG)
+        if (tcp_allow_states[i] == BPF_TCP_SYN_SENT)
+        {
+            assert(mock_log_submits == prev_logs + 1);
+            assert(mock_log_event.filter_id == OUTBOUND_BYPASS_LOG_ID);
+            assert(mock_log_event.src_ip == ob_ip->saddr);
+            assert(mock_log_event.dst_ip == ob_ip->daddr);
+            assert(mock_log_event.src_port == ob_tcp->source);
+            assert(mock_log_event.dst_port == ob_tcp->dest);
+            assert(mock_log_event.protocol == IPPROTO_TCP);
+        }
+        else
+        {
+            assert(mock_log_submits == prev_logs);
+        }
+#else
+        (void)prev_logs;
+#endif
     }
 
     // Disallowed TCP states must fall through to drop filter and still release sk.
@@ -242,9 +284,27 @@ static void test_outbound_bypass(void)
     mock_has_sock = 1;
     mock_sock.state = BPF_TCP_ESTABLISHED;
     prev_releases = mock_sock_releases;
+    int prev_logs = mock_log_submits;
     assert(run(ob_pkt, udp4_len) == XDP_PASS);
     assert(mock_last_lookup_is_tcp == 0);
     assert(mock_sock_releases == prev_releases + 1);
+#if defined(ENABLE_FILTER_LOGGING) && defined(ENABLE_OUTBOUND_BYPASS_LOG) && defined(ENABLE_RL_FLOW)
+    // First UDP packet in the 1s window (flow_pps == 1) logs once; subsequent packets do not flood logs.
+    assert(mock_log_submits == prev_logs + 1);
+    assert(mock_log_event.filter_id == OUTBOUND_BYPASS_LOG_ID);
+    assert(mock_log_event.protocol == IPPROTO_UDP);
+
+    mock_use_flow_stats = 1;
+    mock_flow_stats.pps = 1;
+    mock_flow_stats.bps = 0;
+    mock_flow_stats.next_update = mock_now() + NANO_TO_SEC;
+    prev_logs = mock_log_submits;
+    assert(run(ob_pkt, udp4_len) == XDP_PASS);
+    assert(mock_log_submits == prev_logs);
+    mock_use_flow_stats = 0;
+#else
+    (void)prev_logs;
+#endif
 
     mock_sock.state = BPF_TCP_CLOSE;
     prev_releases = mock_sock_releases;

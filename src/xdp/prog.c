@@ -1308,8 +1308,23 @@ int xdp_prog_main(struct xdp_md *ctx)
             outbound_over_rate = 1;
         }
 #endif
-        if (!outbound_over_rate && is_local_outbound_flow(ctx, iph, iph6, tcph, udph))
+        int outbound_match = outbound_over_rate ? OUTBOUND_MATCH_NONE : is_local_outbound_flow(ctx, iph, iph6, tcph, udph);
+        if (outbound_match)
         {
+#if defined(ENABLE_FILTER_LOGGING) && defined(ENABLE_OUTBOUND_BYPASS_LOG)
+            int should_log = (outbound_match == OUTBOUND_MATCH_TCP_NEW);
+#ifdef ENABLE_RL_FLOW
+            if (outbound_match == OUTBOUND_MATCH_UDP && flow_pps == 1)
+            {
+                should_log = 1;
+            }
+#endif
+            if (should_log)
+            {
+                log_filter_msg(iph, iph6, src_port, dst_port, protocol, now,
+                               ip_pps, ip_bps, flow_pps, flow_bps, pkt_len, OUTBOUND_BYPASS_LOG_ID);
+            }
+#endif
             inc_pkt_stats(stats, STATS_TYPE_ALLOWED);
             return XDP_PASS;
         }

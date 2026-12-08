@@ -204,6 +204,22 @@ static void test_maps(void)
     assert(delete_filter(1, 0) != 0);
     assert(calc_stats(3, possible_cpus, 0) != 0);
     possible_cpus = 300;
+#ifdef OUTBOUND_BYPASS_LOG_ID
+    filter_log_event_t ob_ev = {
+        .filter_id = OUTBOUND_BYPASS_LOG_ID,
+        .src_ip = inet_addr("1.1.1.1"),
+        .dst_ip = inet_addr("203.0.113.1"),
+        .src_port = htons(443),
+        .dst_port = htons(40000),
+        .protocol = IPPROTO_TCP,
+        .ip_pps = 1,
+        .ip_bps = 60,
+        .flow_pps = 1,
+        .flow_bps = 60,
+        .length = 60,
+    };
+    assert(hdl_filters_rb_event(&cfg, &ob_ev, sizeof(ob_ev)) == 0);
+#endif
     free_cfg(&cfg);
 }
 
