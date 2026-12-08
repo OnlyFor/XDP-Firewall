@@ -175,3 +175,115 @@ static __always_inline void junk_block_src(struct iphdr* iph, struct ipv6hdr* ip
 }
 #endif
 #endif
+
+#ifdef ENABLE_OUTBOUND_BYPASS
+#include <linux/ip.h>
+#include <linux/ipv6.h>
+#include <linux/tcp.h>
+#include <linux/udp.h>
+
+/**
+ * Checks whether an incoming TCP or connected UDP packet belongs to a locally
+ * initiated outbound socket in the current network namespace.
+ *
+ * Only inspects packets targeting the configured ephemeral port range so normal
+ * inbound service traffic (e.g. 22/80/443) incurs zero socket-lookup overhead.
+ *
+ * @return 1 if the packet matches an active local outbound socket, 0 otherwise.
+ */
+static __always_inline int is_local_outbound_flow(
+    struct xdp_md *ctx,
+    struct iphdr *iph,
+    struct ipv6hdr *iph6,
+    struct tcphdr *tcph,
+    struct udphdr *udph)
+{
+    u16 sport_be = 0;
+    u16 dport_be = 0;
+    int is_tcp = 0;
+
+    if (tcph)
+    {
+        sport_be = tcph->source;
+        dport_be = tcph->dest;
+        is_tcp = 1;
+    }
+    else if (udph)
+    {
+        sport_be = udph->source;
+        dport_be = udph->dest;
+    }
+    else
+    {
+        return 0;
+    }
+
+    // Fast path: reject non-ephemeral destination ports in a single range check.
+    u16 dport_host = ntohs(dport_be);
+    if (dport_host < OUTBOUND_PORT_MIN || dport_host > OUTBOUND_PORT_MAX)
+    {
+        return 0;
+    }
+
+    struct bpf_sock_tuple tuple = {0};
+    struct bpf_sock *sk = NULL;
+
+    if (iph)
+    {
+        tuple.ipv4.saddr = iph->saddr;
+        tuple.ipv4.daddr = iph->daddr;
+        tuple.ipv4.sport = sport_be;
+        tuple.ipv4.dport = dport_be;
+
+        if (is_tcp)
+        {
+            sk = bpf_sk_lookup_tcp(ctx, &tuple, sizeof(tuple.ipv4), (u64)BPF_F_CURRENT_NETNS, 0);
+        }
+        else
+        {
+            sk = bpf_sk_lookup_udp(ctx, &tuple, sizeof(tuple.ipv4), (u64)BPF_F_CURRENT_NETNS, 0);
+        }
+    }
+#ifdef ENABLE_IPV6
+    else if (iph6)
+    {
+        memcpy(tuple.ipv6.saddr, iph6->saddr.in6_u.u6_addr32, sizeof(tuple.ipv6.saddr));
+        memcpy(tuple.ipv6.daddr, iph6->daddr.in6_u.u6_addr32, sizeof(tuple.ipv6.daddr));
+        tuple.ipv6.sport = sport_be;
+        tuple.ipv6.dport = dport_be;
+
+        if (is_tcp)
+        {
+            sk = bpf_sk_lookup_tcp(ctx, &tuple, sizeof(tuple.ipv6), (u64)BPF_F_CURRENT_NETNS, 0);
+        }
+        else
+        {
+            sk = bpf_sk_lookup_udp(ctx, &tuple, sizeof(tuple.ipv6), (u64)BPF_F_CURRENT_NETNS, 0);
+        }
+    }
+#endif
+
+    if (!sk)
+    {
+        return 0;
+    }
+
+    u32 state = sk->state;
+    bpf_sk_release(sk);
+
+    if (is_tcp)
+    {
+        // Active full TCP socket states for outbound connections (excludes LISTEN / SYN_RECV / CLOSE).
+        return (state == BPF_TCP_ESTABLISHED ||
+                state == BPF_TCP_SYN_SENT    ||
+                state == BPF_TCP_FIN_WAIT1   ||
+                state == BPF_TCP_FIN_WAIT2   ||
+                state == BPF_TCP_CLOSE_WAIT  ||
+                state == BPF_TCP_CLOSING     ||
+                state == BPF_TCP_LAST_ACK);
+    }
+
+    // UDP: only allow connected sockets bound to an exact 4-tuple (never unconnected BPF_TCP_CLOSE).
+    return (state == BPF_TCP_ESTABLISHED);
+}
+#endif

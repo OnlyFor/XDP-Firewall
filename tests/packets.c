@@ -20,6 +20,36 @@ static long loop(u32 count, long (*callback)(u32, void *), void *ctx, u64 flags)
     return 0;
 }
 
+static struct bpf_sock mock_sock;
+static int mock_has_sock;
+static int mock_sock_releases;
+static struct bpf_sock *mock_sk_lookup_tcp(void *ctx, struct bpf_sock_tuple *tuple, __u32 tuple_size, __u64 netns, __u64 flags)
+{
+    (void)ctx;
+    (void)tuple;
+    (void)tuple_size;
+    (void)netns;
+    (void)flags;
+    return mock_has_sock ? &mock_sock : NULL;
+}
+static struct bpf_sock *mock_sk_lookup_udp(void *ctx, struct bpf_sock_tuple *tuple, __u32 tuple_size, __u64 netns, __u64 flags)
+{
+    (void)ctx;
+    (void)tuple;
+    (void)tuple_size;
+    (void)netns;
+    (void)flags;
+    return mock_has_sock ? &mock_sock : NULL;
+}
+static long mock_sk_release(void *sock)
+{
+    if (sock)
+    {
+        mock_sock_releases++;
+    }
+    return 0;
+}
+
 // Use native-sized packet pointers while executing the unchanged XDP entrypoint
 // in userspace. BPF helpers are mocked; no kernel maps or interfaces are touched.
 struct test_xdp_md { unsigned long data, data_end; };
@@ -29,6 +59,9 @@ struct test_xdp_md { unsigned long data, data_end; };
 #define bpf_ktime_get_ns() mock_now()
 #define bpf_xdp_get_buff_len(ctx) ((u64)((ctx)->data_end - (ctx)->data))
 #define bpf_loop loop
+#define bpf_sk_lookup_tcp mock_sk_lookup_tcp
+#define bpf_sk_lookup_udp mock_sk_lookup_udp
+#define bpf_sk_release mock_sk_release
 #include <xdp/prog.c>
 
 static filter_t filter;

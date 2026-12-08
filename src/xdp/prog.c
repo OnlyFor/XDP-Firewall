@@ -1249,10 +1249,19 @@ int xdp_prog_main(struct xdp_md *ctx)
         }
     }
 
-#ifdef ENABLE_ALLOW_CACHE
-    // The cache uses these nullable pointers directly, including after helpers.
+#if defined(ENABLE_ALLOW_CACHE) || defined(ENABLE_OUTBOUND_BYPASS)
+    // Outbound socket lookup and allow cache use these nullable pointers directly, including after helpers.
     barrier_var(tcph);
     barrier_var(udph);
+#endif
+
+#ifdef ENABLE_OUTBOUND_BYPASS
+    // Bypass rate-limiting and filter rules for return traffic of locally initiated outbound sockets.
+    if (is_local_outbound_flow(ctx, iph, iph6, tcph, udph))
+    {
+        inc_pkt_stats(stats, STATS_TYPE_ALLOWED);
+        return XDP_PASS;
+    }
 #endif
 #ifdef ENABLE_FILTERS
     // Update client stats (PPS/BPS).

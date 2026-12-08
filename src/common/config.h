@@ -110,3 +110,16 @@
 #define ALLOW_CACHE_MAX_IP_PPS   80000       // 单 IP 总 PPS 阈值
 #define ALLOW_CACHE_MAX_IP_BPS   62500000    // 单 IP 总 BPS 阈值（~500Mbps）
 #endif
+
+// 自动放行本机主动发起的已建立出站连接回包（TCP + Connected UDP，不依赖 conntrack）
+// 注意：请确保本机对外监听服务端口不落在 [OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX] 范围内，
+// 且该范围与 sysctl net.ipv4.ip_local_port_range 保持一致。
+#define ENABLE_OUTBOUND_BYPASS
+
+#ifdef ENABLE_OUTBOUND_BYPASS
+#ifndef ENABLE_FILTERS
+#error "ENABLE_OUTBOUND_BYPASS requires ENABLE_FILTERS (needs L4 header parsing: tcph/udph)"
+#endif
+#define OUTBOUND_PORT_MIN 40000
+#define OUTBOUND_PORT_MAX 41999
+#endif
