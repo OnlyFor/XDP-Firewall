@@ -105,6 +105,14 @@ static u128 blocked_ip6;
 static int check_block_key;
 static int mock_use_flow_stats;
 static cl_stats_t mock_flow_stats;
+#ifdef ENABLE_RL_FLOW
+static flow_t mock_last_flow_key;
+static int mock_match_flow_dport;
+static u16 mock_flow_dport;
+#ifdef ENABLE_IPV6
+static flow6_t mock_last_flow6_key;
+#endif
+#endif
 static int mock_use_ip_stats;
 static cl_stats_t mock_ip_stats;
 static void *lookup(const void *map, const void *key)
@@ -112,11 +120,26 @@ static void *lookup(const void *map, const void *key)
     if (map == &map_stats) return &counters;
     if (map == &map_filters) return *(const u32 *)key == 0 && filter.set ? &filter : NULL;
 #ifdef ENABLE_RL_FLOW
-    if (mock_use_flow_stats && (map == &map_flow_stats
+    if (map == &map_flow_stats)
+    {
+        mock_last_flow_key = *(const flow_t *)key;
+        if (mock_use_flow_stats && (!mock_match_flow_dport || mock_last_flow_key.dst_port == mock_flow_dport))
+        {
+            return &mock_flow_stats;
+        }
+        return NULL;
+    }
 #ifdef ENABLE_IPV6
-        || map == &map_flow6_stats
+    if (map == &map_flow6_stats)
+    {
+        mock_last_flow6_key = *(const flow6_t *)key;
+        if (mock_use_flow_stats && (!mock_match_flow_dport || mock_last_flow6_key.dst_port == mock_flow_dport))
+        {
+            return &mock_flow_stats;
+        }
+        return NULL;
+    }
 #endif
-    )) return &mock_flow_stats;
 #endif
 #ifdef ENABLE_RL_IP
     if (mock_use_ip_stats && (map == &map_ip_stats
@@ -289,6 +312,36 @@ static void test_outbound_bypass(void)
     prev_lookups = mock_lookup_calls;
     assert(run(ob_pkt, tcp4_len) == XDP_DROP);
     assert(mock_lookup_calls == prev_lookups);
+    assert(mock_last_flow_key.ip == ob_ip->saddr);
+    assert(mock_last_flow_key.src_port == ob_tcp->source);
+    assert(mock_last_flow_key.dst_port == ob_tcp->dest);
+    assert(mock_last_flow_key.protocol == IPPROTO_TCP);
+
+#if OUTBOUND_PORT_MAX > OUTBOUND_PORT_MIN
+    // Another outbound connection to the same remote IP:port on a different local dst_port
+    // has its own flow counter, so flooding one dst_port does not rate-limit or suppress logs on another.
+    mock_match_flow_dport = 1;
+    mock_flow_dport = ob_tcp->dest;
+    mock_flow_stats.pps = OUTBOUND_BYPASS_MAX_FLOW_PPS;
+    ob_tcp->dest = htons(OUTBOUND_PORT_MIN + 1);
+    ob_tcp->syn = 1;
+    ob_tcp->ack = 1;
+    mock_sock.state = BPF_TCP_SYN_SENT;
+    {
+        int prev_logs = mock_log_submits;
+        assert(run(ob_pkt, tcp4_len) == XDP_PASS);
+        assert(mock_last_flow_key.src_port == ob_tcp->source);
+        assert(mock_last_flow_key.dst_port == ob_tcp->dest);
+#if defined(ENABLE_FILTER_LOGGING) && defined(ENABLE_OUTBOUND_BYPASS_LOG)
+        assert(mock_log_submits == prev_logs + 1);
+#else
+        (void)prev_logs;
+#endif
+    }
+    ob_tcp->syn = 0;
+    ob_tcp->dest = htons(OUTBOUND_PORT_MIN);
+    mock_match_flow_dport = 0;
+#endif
     mock_use_flow_stats = 0;
 #endif
 
@@ -376,6 +429,12 @@ static void test_outbound_bypass(void)
     assert(mock_last_tuple.ipv6.sport == ob_tcp6->source);
     assert(mock_last_tuple.ipv6.dport == ob_tcp6->dest);
     assert(mock_sock_releases == prev_releases + 1);
+#ifdef ENABLE_RL_FLOW
+    assert(memcmp(&mock_last_flow6_key.ip, &ob_ip6->saddr, 16) == 0);
+    assert(mock_last_flow6_key.src_port == ob_tcp6->source);
+    assert(mock_last_flow6_key.dst_port == ob_tcp6->dest);
+    assert(mock_last_flow6_key.protocol == IPPROTO_TCP);
+#endif
 
     struct udphdr *ob_udp6 = (void *)(ob_ip6 + 1);
     size_t udp6_len = sizeof(*ob_eth) + sizeof(*ob_ip6) + sizeof(*ob_udp6);

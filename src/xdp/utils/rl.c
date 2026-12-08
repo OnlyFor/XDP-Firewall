@@ -121,18 +121,20 @@ static __always_inline int update_ip6_stats(u64 *pps, u64 *bps, u128 *ip, u16 pk
  * @param pps A pointer to the PPS integer.
  * @param bps A pointer to the BPS integer.
  * @param ip The client's source IP.
- * @param port The client's source port.
+ * @param src_port The client's source port.
+ * @param dst_port The destination port.
  * @param protocol The client's protocol.
  * @param pkt_len The total packet length.
  * @param now The current time since boot in nanoseconds.
  *
  * @return always 0
  */
-static __always_inline int update_flow_stats(u64 *pps, u64 *bps, u32 ip, u16 port, u8 protocol, u16 pkt_len, u64 now)
+static __always_inline int update_flow_stats(u64 *pps, u64 *bps, u32 ip, u16 src_port, u16 dst_port, u8 protocol, u16 pkt_len, u64 now)
 {
     flow_t key = {0};
     key.ip = ip;
-    key.port = port;
+    key.src_port = src_port;
+    key.dst_port = dst_port;
     key.protocol = protocol;
 
     cl_stats_t* stats = bpf_map_lookup_elem(&map_flow_stats, &key);
@@ -183,18 +185,20 @@ static __always_inline int update_flow_stats(u64 *pps, u64 *bps, u32 ip, u16 por
  * @param pps A pointer to the PPS integer.
  * @param bps A pointer to the BPS integer.
  * @param ip The client's source IP.
- * @param port The client's source port.
+ * @param src_port The client's source port.
+ * @param dst_port The destination port.
  * @param protocol The client's protocol.
  * @param pkt_len The total packet length.
  * @param now The current time since boot in nanoseconds.
  *
  * @return always 0
  */
-static __always_inline int update_flow6_stats(u64 *pps, u64 *bps, u128 *ip, u16 port, u8 protocol, u16 pkt_len, u64 now)
+static __always_inline int update_flow6_stats(u64 *pps, u64 *bps, u128 *ip, u16 src_port, u16 dst_port, u8 protocol, u16 pkt_len, u64 now)
 {
     flow6_t key = {0};
     key.ip = *ip;
-    key.port = port;
+    key.src_port = src_port;
+    key.dst_port = dst_port;
     key.protocol = protocol;
 
     cl_stats_t* stats = bpf_map_lookup_elem(&map_flow6_stats, &key);

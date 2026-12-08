@@ -1187,10 +1187,7 @@ int xdp_prog_main(struct xdp_md *ctx)
     struct icmp6hdr *icmp6h = NULL;
 
     u16 src_port = 0;
-
-#ifdef ENABLE_FILTER_LOGGING
     u16 dst_port = 0;
-#endif
 
     // Non-first UDP fragments have no transport header. IP rules still run.
     if (!is_nonfirst_frag)
@@ -1208,9 +1205,7 @@ int xdp_prog_main(struct xdp_md *ctx)
                 }
 
                 src_port = tcph->source;
-#ifdef ENABLE_FILTER_LOGGING
                 dst_port = tcph->dest;
-#endif
                 break;
 
             case IPPROTO_UDP:
@@ -1222,9 +1217,7 @@ int xdp_prog_main(struct xdp_md *ctx)
                 }
 
                 src_port = udph->source;
-#ifdef ENABLE_FILTER_LOGGING
                 dst_port = udph->dest;
-#endif
                 break;
 
             case IPPROTO_ICMP:
@@ -1270,7 +1263,7 @@ int xdp_prog_main(struct xdp_md *ctx)
 #endif
 
 #ifdef ENABLE_RL_FLOW
-        update_flow_stats(&flow_pps, &flow_bps, iph->saddr, src_port, protocol, pkt_len, now);
+        update_flow_stats(&flow_pps, &flow_bps, iph->saddr, src_port, dst_port, protocol, pkt_len, now);
 #endif
     }
 #ifdef ENABLE_IPV6
@@ -1281,7 +1274,7 @@ int xdp_prog_main(struct xdp_md *ctx)
 #endif
 
 #ifdef ENABLE_RL_FLOW
-        update_flow6_stats(&flow_pps, &flow_bps, &src_ip6, src_port, protocol, pkt_len, now);
+        update_flow6_stats(&flow_pps, &flow_bps, &src_ip6, src_port, dst_port, protocol, pkt_len, now);
 #endif
     }
 #endif

@@ -156,17 +156,19 @@ struct cl_stats
 struct flow
 {
     u32 ip;
-    u16 port;
+    u16 src_port;
+    u16 dst_port;
     u8 protocol;
-    u8 _pad;
+    u8 _pad[3];
 } typedef flow_t;
 
 struct flow6
 {
     u128 ip;
-    u16 port;
+    u16 src_port;
+    u16 dst_port;
     u8 protocol;
-    u8   _pad[13];
+    u8   _pad[11];
 } typedef flow6_t;
 
 struct filter_log_event
