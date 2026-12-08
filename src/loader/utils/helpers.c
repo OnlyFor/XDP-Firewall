@@ -222,3 +222,70 @@ port_range_t parse_port_range(const char* range_str)
 
     return ret;
 }
+
+/**
+ * Reads a sysctl-style local port range file (e.g. /proc/sys/net/ipv4/ip_local_port_range).
+ *
+ * @param path Path to the port range file.
+ * @param min_port Output pointer for the minimum port.
+ * @param max_port Output pointer for the maximum port.
+ *
+ * @return 0 on success, -1 on failure.
+ */
+int read_local_port_range(const char* path, u16* min_port, u16* max_port)
+{
+    if (!path || !min_port || !max_port)
+    {
+        return -1;
+    }
+
+    FILE* f = fopen(path, "r");
+    if (!f)
+    {
+        return -1;
+    }
+
+    char buf[64];
+    if (!fgets(buf, sizeof(buf), f))
+    {
+        fclose(f);
+        return -1;
+    }
+    fclose(f);
+
+    char* end1 = NULL;
+    errno = 0;
+    long min = strtol(buf, &end1, 10);
+    if (errno || end1 == buf || !isspace((unsigned char)*end1))
+    {
+        return -1;
+    }
+
+    char* p = end1;
+    while (isspace((unsigned char)*p))
+    {
+        p++;
+    }
+
+    char* end2 = NULL;
+    errno = 0;
+    long max = strtol(p, &end2, 10);
+    if (errno || end2 == p)
+    {
+        return -1;
+    }
+
+    while (isspace((unsigned char)*end2))
+    {
+        end2++;
+    }
+
+    if (*end2 != '\0' || min < 1 || max > 65535 || min > max)
+    {
+        return -1;
+    }
+
+    *min_port = (u16)min;
+    *max_port = (u16)max;
+    return 0;
+}

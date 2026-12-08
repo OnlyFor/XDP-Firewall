@@ -195,6 +195,28 @@ int main(int argc, char *argv[])
         return EXIT_FAILURE;
     }
 
+#ifdef ENABLE_OUTBOUND_BYPASS
+    {
+        u16 sys_port_min = 0;
+        u16 sys_port_max = 0;
+
+        if (read_local_port_range(LOCAL_PORT_RANGE_PROC_PATH, &sys_port_min, &sys_port_max) != 0)
+        {
+            log_msg(&cfg, 0, 1, "[ERROR] Failed to read '%s' for ENABLE_OUTBOUND_BYPASS verification.", LOCAL_PORT_RANGE_PROC_PATH);
+            free_cfg(&cfg);
+            return EXIT_FAILURE;
+        }
+
+        if (sys_port_min != OUTBOUND_PORT_MIN || sys_port_max != OUTBOUND_PORT_MAX)
+        {
+            log_msg(&cfg, 0, 1, "[ERROR] Sysctl net.ipv4.ip_local_port_range (%u %u) does not match compiled OUTBOUND_PORT_MIN/MAX (%d %d). Run: sysctl -w net.ipv4.ip_local_port_range=\"%d %d\"",
+                    sys_port_min, sys_port_max, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX);
+            free_cfg(&cfg);
+            return EXIT_FAILURE;
+        }
+    }
+#endif
+
     log_msg(&cfg, 2, 0, "Raising RLimit...");
 
     // Raise RLimit.

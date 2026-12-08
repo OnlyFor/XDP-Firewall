@@ -86,6 +86,24 @@ static void test_parsers(void)
     clock_gettime(CLOCK_MONOTONIC, &now);
     u64 before = (u64)now.tv_sec * NANO_TO_SEC + now.tv_nsec;
     assert(get_boot_nano_time() >= before);
+
+    char pr_path[] = P_tmpdir "/xdpfw-pr-XXXXXX";
+    int pr_fd = mkstemp(pr_path);
+    assert(pr_fd >= 0);
+    close(pr_fd);
+    u16 pr_min = 0, pr_max = 0;
+    FILE *pr_f = fopen(pr_path, "w");
+    assert(pr_f && fputs("40000\t41999\n", pr_f) >= 0 && fclose(pr_f) == 0);
+    assert(read_local_port_range(pr_path, &pr_min, &pr_max) == 0 && pr_min == 40000 && pr_max == 41999);
+    const char *bad_pr[] = {"", "40000\n", "0 41999\n", "40000 65536\n", "41999 40000\n", "40000 41999 extra\n", "abc def\n"};
+    for (size_t i = 0; i < sizeof(bad_pr) / sizeof(*bad_pr); i++)
+    {
+        pr_f = fopen(pr_path, "w");
+        assert(pr_f && fputs(bad_pr[i], pr_f) >= 0 && fclose(pr_f) == 0);
+        assert(read_local_port_range(pr_path, &pr_min, &pr_max) != 0);
+    }
+    unlink(pr_path);
+    assert(read_local_port_range(pr_path, &pr_min, &pr_max) != 0);
 }
 
 static void write_config(const char *path, const char *data)

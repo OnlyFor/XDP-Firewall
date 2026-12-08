@@ -198,7 +198,7 @@ static __always_inline void junk_block_src(struct iphdr* iph, struct ipv6hdr* ip
  * Only inspects packets targeting the configured ephemeral port range so normal
  * inbound service traffic (e.g. 22/80/443) incurs zero socket-lookup overhead.
  *
- * @return OUTBOUND_MATCH_TCP_NEW for TCP SYN_SENT first reply, OUTBOUND_MATCH_TCP for other
+ * @return OUTBOUND_MATCH_TCP_NEW for TCP SYN_SENT SYN+ACK reply, OUTBOUND_MATCH_TCP for other
  *         active/closing TCP outbound states, OUTBOUND_MATCH_UDP for connected UDP, or
  *         OUTBOUND_MATCH_NONE otherwise.
  */
@@ -221,6 +221,8 @@ static __always_inline int is_local_outbound_flow(
         {
             return OUTBOUND_MATCH_NONE;
         }
+
+        int is_syn_ack = (tcph->syn && tcph->ack);
 
         struct bpf_sock_tuple tuple = {0};
         struct bpf_sock *sk = NULL;
@@ -256,7 +258,7 @@ static __always_inline int is_local_outbound_flow(
 
         if (state == BPF_TCP_SYN_SENT)
         {
-            return OUTBOUND_MATCH_TCP_NEW;
+            return is_syn_ack ? OUTBOUND_MATCH_TCP_NEW : OUTBOUND_MATCH_TCP;
         }
 
         // Active & closing TCP socket states for outbound connections

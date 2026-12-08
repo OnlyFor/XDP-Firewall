@@ -122,15 +122,21 @@
 #endif
 #define OUTBOUND_PORT_MIN 40000
 #define OUTBOUND_PORT_MAX 41999
-#if OUTBOUND_PORT_MIN > OUTBOUND_PORT_MAX
-#error "OUTBOUND_PORT_MIN must be <= OUTBOUND_PORT_MAX"
+#if OUTBOUND_PORT_MIN < 1 || OUTBOUND_PORT_MAX > 65535 || OUTBOUND_PORT_MIN > OUTBOUND_PORT_MAX
+#error "OUTBOUND_PORT_MIN/OUTBOUND_PORT_MAX must satisfy 1 <= MIN <= MAX <= 65535"
 #endif
 // 出站旁路兜底限速阈值（防止被利用或伪造四元组绕过限速打满协议栈；0 = 不检查）
 #define OUTBOUND_BYPASS_MAX_FLOW_PPS 100000   // 单流 PPS 阈值
 #define OUTBOUND_BYPASS_MAX_FLOW_BPS 0        // 单流 BPS 阈值（0 = 不限速，避免影响高速下载）
 #define OUTBOUND_BYPASS_MAX_IP_PPS   150000   // 单 IP 总 PPS 阈值
 #define OUTBOUND_BYPASS_MAX_IP_BPS   0        // 单 IP 总 BPS 阈值（0 = 不限速）
-// 记录出站旁路命中日志（TCP 仅在 SYN_SENT 首包回包记 1 条；UDP 仅在 flow_pps == 1 时每秒最多记 1 条，防刷屏）
+#if (OUTBOUND_BYPASS_MAX_FLOW_PPS > 0 || OUTBOUND_BYPASS_MAX_FLOW_BPS > 0) && !defined(ENABLE_RL_FLOW)
+#error "OUTBOUND_BYPASS_MAX_FLOW_PPS/BPS > 0 requires ENABLE_RL_FLOW"
+#endif
+#if (OUTBOUND_BYPASS_MAX_IP_PPS > 0 || OUTBOUND_BYPASS_MAX_IP_BPS > 0) && !defined(ENABLE_RL_IP)
+#error "OUTBOUND_BYPASS_MAX_IP_PPS/BPS > 0 requires ENABLE_RL_IP"
+#endif
+// 记录出站旁路命中日志（TCP 仅在 SYN_SENT 收到 SYN+ACK 且 flow_pps == 1 时记 1 条；UDP 仅在 flow_pps == 1 时每秒最多记 1 条，防刷屏）
 #define ENABLE_OUTBOUND_BYPASS_LOG
 #define OUTBOUND_BYPASS_LOG_ID (-100)
 #endif

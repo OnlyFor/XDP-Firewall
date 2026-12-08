@@ -30,6 +30,8 @@ struct port_range
 
 extern int cont;
 
+#define LOCAL_PORT_RANGE_PROC_PATH "/proc/sys/net/ipv4/ip_local_port_range"
+
 void print_help_menu();
 void hdl_signal(int code);
 ip_range_t parse_ip_range(const char* ip);
@@ -37,3 +39,4 @@ const char* get_protocol_str_by_id(int id);
 void print_tool_info();
 u64 get_boot_nano_time();
 port_range_t parse_port_range(const char* range_str);
+int read_local_port_range(const char* path, u16* min_port, u16* max_port);

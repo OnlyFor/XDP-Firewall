@@ -1312,9 +1312,15 @@ int xdp_prog_main(struct xdp_md *ctx)
         if (outbound_match)
         {
 #if defined(ENABLE_FILTER_LOGGING) && defined(ENABLE_OUTBOUND_BYPASS_LOG)
-            int should_log = (outbound_match == OUTBOUND_MATCH_TCP_NEW);
+            int should_log = 0;
 #ifdef ENABLE_RL_FLOW
-            if (outbound_match == OUTBOUND_MATCH_UDP && flow_pps == 1)
+            if ((outbound_match == OUTBOUND_MATCH_TCP_NEW || outbound_match == OUTBOUND_MATCH_UDP) &&
+                flow_pps == 1)
+            {
+                should_log = 1;
+            }
+#else
+            if (outbound_match == OUTBOUND_MATCH_TCP_NEW)
             {
                 should_log = 1;
             }

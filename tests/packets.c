@@ -202,24 +202,45 @@ static void test_outbound_bypass(void)
         assert(mock_last_netns == (u64)BPF_F_CURRENT_NETNS);
         assert(mock_last_flags == 0);
 #if defined(ENABLE_FILTER_LOGGING) && defined(ENABLE_OUTBOUND_BYPASS_LOG)
-        if (tcp_allow_states[i] == BPF_TCP_SYN_SENT)
-        {
-            assert(mock_log_submits == prev_logs + 1);
-            assert(mock_log_event.filter_id == OUTBOUND_BYPASS_LOG_ID);
-            assert(mock_log_event.src_ip == ob_ip->saddr);
-            assert(mock_log_event.dst_ip == ob_ip->daddr);
-            assert(mock_log_event.src_port == ob_tcp->source);
-            assert(mock_log_event.dst_port == ob_tcp->dest);
-            assert(mock_log_event.protocol == IPPROTO_TCP);
-        }
-        else
-        {
-            assert(mock_log_submits == prev_logs);
-        }
+        // Pure ACK (non-SYN+ACK) packets never trigger outbound bypass logging, even in SYN_SENT.
+        assert(mock_log_submits == prev_logs);
 #else
         (void)prev_logs;
 #endif
     }
+
+    // TCP SYN_SENT with SYN+ACK logs once when flow_pps == 1 and is throttled on subsequent packets.
+    ob_tcp->syn = 1;
+    ob_tcp->ack = 1;
+    mock_sock.state = BPF_TCP_SYN_SENT;
+    {
+        int prev_releases = mock_sock_releases;
+        int prev_logs = mock_log_submits;
+        assert(run(ob_pkt, tcp4_len) == XDP_PASS);
+        assert(mock_sock_releases == prev_releases + 1);
+#if defined(ENABLE_FILTER_LOGGING) && defined(ENABLE_OUTBOUND_BYPASS_LOG)
+        assert(mock_log_submits == prev_logs + 1);
+        assert(mock_log_event.filter_id == OUTBOUND_BYPASS_LOG_ID);
+        assert(mock_log_event.src_ip == ob_ip->saddr);
+        assert(mock_log_event.dst_ip == ob_ip->daddr);
+        assert(mock_log_event.src_port == ob_tcp->source);
+        assert(mock_log_event.dst_port == ob_tcp->dest);
+        assert(mock_log_event.protocol == IPPROTO_TCP);
+#ifdef ENABLE_RL_FLOW
+        mock_use_flow_stats = 1;
+        mock_flow_stats.pps = 1;
+        mock_flow_stats.bps = 0;
+        mock_flow_stats.next_update = mock_now() + NANO_TO_SEC;
+        prev_logs = mock_log_submits;
+        assert(run(ob_pkt, tcp4_len) == XDP_PASS);
+        assert(mock_log_submits == prev_logs);
+        mock_use_flow_stats = 0;
+#endif
+#else
+        (void)prev_logs;
+#endif
+    }
+    ob_tcp->syn = 0;
 
     // Disallowed TCP states must fall through to drop filter and still release sk.
     const u32 tcp_deny_states[] = {
@@ -269,6 +290,20 @@ static void test_outbound_bypass(void)
     assert(run(ob_pkt, tcp4_len) == XDP_DROP);
     assert(mock_lookup_calls == prev_lookups);
     mock_use_flow_stats = 0;
+#endif
+
+#if defined(ENABLE_RL_IP) && (OUTBOUND_BYPASS_MAX_IP_PPS > 0)
+    // IP-level rate guard also prevents matched 4-tuples from bypassing filters.
+    mock_has_sock = 1;
+    mock_sock.state = BPF_TCP_ESTABLISHED;
+    mock_use_ip_stats = 1;
+    mock_ip_stats.pps = OUTBOUND_BYPASS_MAX_IP_PPS;
+    mock_ip_stats.bps = 0;
+    mock_ip_stats.next_update = mock_now() + NANO_TO_SEC;
+    prev_lookups = mock_lookup_calls;
+    assert(run(ob_pkt, tcp4_len) == XDP_DROP);
+    assert(mock_lookup_calls == prev_lookups);
+    mock_use_ip_stats = 0;
 #endif
 
     // Connected UDP passes (BPF_TCP_ESTABLISHED); unconnected UDP drops (BPF_TCP_CLOSE).
