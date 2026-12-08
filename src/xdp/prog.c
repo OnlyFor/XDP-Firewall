@@ -1254,15 +1254,6 @@ int xdp_prog_main(struct xdp_md *ctx)
     barrier_var(tcph);
     barrier_var(udph);
 #endif
-
-#ifdef ENABLE_OUTBOUND_BYPASS
-    // Bypass rate-limiting and filter rules for return traffic of locally initiated outbound sockets.
-    if (is_local_outbound_flow(ctx, iph, iph6, tcph, udph))
-    {
-        inc_pkt_stats(stats, STATS_TYPE_ALLOWED);
-        return XDP_PASS;
-    }
-#endif
 #ifdef ENABLE_FILTERS
     // Update client stats (PPS/BPS).
     u64 ip_pps = 0;
@@ -1295,6 +1286,34 @@ int xdp_prog_main(struct xdp_md *ctx)
     }
 #endif
 #endif
+#endif
+
+#ifdef ENABLE_OUTBOUND_BYPASS
+    // Bypass filter rules for return traffic of locally initiated outbound sockets,
+    // while enforcing fallback rate guards so matched 4-tuples cannot flood the stack.
+    {
+        int outbound_over_rate = 0;
+
+#ifdef ENABLE_RL_FLOW
+        if ((OUTBOUND_BYPASS_MAX_FLOW_PPS > 0 && flow_pps > OUTBOUND_BYPASS_MAX_FLOW_PPS) ||
+            (OUTBOUND_BYPASS_MAX_FLOW_BPS > 0 && flow_bps > OUTBOUND_BYPASS_MAX_FLOW_BPS))
+        {
+            outbound_over_rate = 1;
+        }
+#endif
+#ifdef ENABLE_RL_IP
+        if ((OUTBOUND_BYPASS_MAX_IP_PPS > 0 && ip_pps > OUTBOUND_BYPASS_MAX_IP_PPS) ||
+            (OUTBOUND_BYPASS_MAX_IP_BPS > 0 && ip_bps > OUTBOUND_BYPASS_MAX_IP_BPS))
+        {
+            outbound_over_rate = 1;
+        }
+#endif
+        if (!outbound_over_rate && is_local_outbound_flow(ctx, iph, iph6, tcph, udph))
+        {
+            inc_pkt_stats(stats, STATS_TYPE_ALLOWED);
+            return XDP_PASS;
+        }
+    }
 #endif
 
 #ifdef ENABLE_ALLOW_CACHE

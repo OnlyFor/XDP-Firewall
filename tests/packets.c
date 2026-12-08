@@ -23,22 +23,32 @@ static long loop(u32 count, long (*callback)(u32, void *), void *ctx, u64 flags)
 static struct bpf_sock mock_sock;
 static int mock_has_sock;
 static int mock_sock_releases;
-static struct bpf_sock *mock_sk_lookup_tcp(void *ctx, struct bpf_sock_tuple *tuple, __u32 tuple_size, __u64 netns, __u64 flags)
+static int mock_lookup_calls;
+static int mock_last_lookup_is_tcp;
+static struct bpf_sock_tuple mock_last_tuple;
+static __u32 mock_last_tuple_size;
+static __u64 mock_last_netns;
+static __u64 mock_last_flags;
+static struct bpf_sock *mock_skc_lookup_tcp(void *ctx, struct bpf_sock_tuple *tuple, __u32 tuple_size, __u64 netns, __u64 flags)
 {
     (void)ctx;
-    (void)tuple;
-    (void)tuple_size;
-    (void)netns;
-    (void)flags;
+    mock_lookup_calls++;
+    mock_last_lookup_is_tcp = 1;
+    mock_last_tuple = *tuple;
+    mock_last_tuple_size = tuple_size;
+    mock_last_netns = netns;
+    mock_last_flags = flags;
     return mock_has_sock ? &mock_sock : NULL;
 }
 static struct bpf_sock *mock_sk_lookup_udp(void *ctx, struct bpf_sock_tuple *tuple, __u32 tuple_size, __u64 netns, __u64 flags)
 {
     (void)ctx;
-    (void)tuple;
-    (void)tuple_size;
-    (void)netns;
-    (void)flags;
+    mock_lookup_calls++;
+    mock_last_lookup_is_tcp = 0;
+    mock_last_tuple = *tuple;
+    mock_last_tuple_size = tuple_size;
+    mock_last_netns = netns;
+    mock_last_flags = flags;
     return mock_has_sock ? &mock_sock : NULL;
 }
 static long mock_sk_release(void *sock)
@@ -59,7 +69,7 @@ struct test_xdp_md { unsigned long data, data_end; };
 #define bpf_ktime_get_ns() mock_now()
 #define bpf_xdp_get_buff_len(ctx) ((u64)((ctx)->data_end - (ctx)->data))
 #define bpf_loop loop
-#define bpf_sk_lookup_tcp mock_sk_lookup_tcp
+#define bpf_skc_lookup_tcp mock_skc_lookup_tcp
 #define bpf_sk_lookup_udp mock_sk_lookup_udp
 #define bpf_sk_release mock_sk_release
 #include <xdp/prog.c>
@@ -70,10 +80,28 @@ static int blocked;
 static u64 expires;
 static u128 blocked_ip6;
 static int check_block_key;
+static int mock_use_flow_stats;
+static cl_stats_t mock_flow_stats;
+static int mock_use_ip_stats;
+static cl_stats_t mock_ip_stats;
 static void *lookup(const void *map, const void *key)
 {
     if (map == &map_stats) return &counters;
     if (map == &map_filters) return *(const u32 *)key == 0 && filter.set ? &filter : NULL;
+#ifdef ENABLE_RL_FLOW
+    if (mock_use_flow_stats && (map == &map_flow_stats
+#ifdef ENABLE_IPV6
+        || map == &map_flow6_stats
+#endif
+    )) return &mock_flow_stats;
+#endif
+#ifdef ENABLE_RL_IP
+    if (mock_use_ip_stats && (map == &map_ip_stats
+#ifdef ENABLE_IPV6
+        || map == &map_ip6_stats
+#endif
+    )) return &mock_ip_stats;
+#endif
     if (map == &map_block6 && check_block_key)
     {
         return memcmp(key, &blocked_ip6, 16) == 0 ? &expires : NULL;
@@ -91,6 +119,196 @@ static int run(void *data, size_t len)
     struct test_xdp_md ctx = {.data = (unsigned long)data, .data_end = (unsigned long)data + len};
     return xdp_prog_main(&ctx);
 }
+
+#ifdef ENABLE_OUTBOUND_BYPASS
+static void test_outbound_bypass(void)
+{
+    // Outbound bypass regression tests (TCP via bpf_skc_lookup_tcp including TIME_WAIT,
+    // connected UDP via bpf_sk_lookup_udp, port-range fast path, IPv6, and rate guards).
+    _Alignas(8) unsigned char ob_storage[130] = {0};
+    unsigned char *ob_pkt = ob_storage + 2;
+    struct ethhdr *ob_eth = (void *)ob_pkt;
+    struct iphdr *ob_ip = (void *)(ob_eth + 1);
+    struct tcphdr *ob_tcp = (void *)(ob_ip + 1);
+    size_t tcp4_len = sizeof(*ob_eth) + sizeof(*ob_ip) + sizeof(*ob_tcp);
+
+    // Configure a catch-all drop filter so only outbound bypass can return XDP_PASS.
+    blocked = 0;
+    filter = (filter_t){.set = 1, .action = 0};
+
+    ob_eth->h_proto = htons(ETH_P_IP);
+    ob_ip->version = 4;
+    ob_ip->ihl = 5;
+    ob_ip->ttl = 64;
+    ob_ip->tot_len = htons((u16)(sizeof(*ob_ip) + sizeof(*ob_tcp)));
+    ob_ip->protocol = IPPROTO_TCP;
+    ob_ip->saddr = htonl(0x01010101); // 1.1.1.1 (remote)
+    ob_ip->daddr = htonl(0xcb007101); // 203.0.113.1 (local)
+    ob_tcp->source = htons(443);
+    ob_tcp->dest = htons(OUTBOUND_PORT_MIN);
+    ob_tcp->doff = 5;
+    ob_tcp->ack = 1;
+
+    // Allowed TCP outbound states (including TIME_WAIT) must pass and release sk.
+    const u32 tcp_allow_states[] = {
+        BPF_TCP_ESTABLISHED,
+        BPF_TCP_SYN_SENT,
+        BPF_TCP_FIN_WAIT1,
+        BPF_TCP_FIN_WAIT2,
+        BPF_TCP_CLOSE_WAIT,
+        BPF_TCP_CLOSING,
+        BPF_TCP_LAST_ACK,
+        BPF_TCP_TIME_WAIT,
+    };
+    mock_has_sock = 1;
+    for (size_t i = 0; i < sizeof(tcp_allow_states) / sizeof(tcp_allow_states[0]); i++)
+    {
+        int prev_lookups = mock_lookup_calls;
+        int prev_releases = mock_sock_releases;
+        mock_sock.state = tcp_allow_states[i];
+        assert(run(ob_pkt, tcp4_len) == XDP_PASS);
+        assert(mock_lookup_calls == prev_lookups + 1);
+        assert(mock_sock_releases == prev_releases + 1);
+        assert(mock_last_lookup_is_tcp == 1);
+        assert(mock_last_tuple_size == sizeof(mock_last_tuple.ipv4));
+        assert(mock_last_tuple.ipv4.saddr == ob_ip->saddr);
+        assert(mock_last_tuple.ipv4.daddr == ob_ip->daddr);
+        assert(mock_last_tuple.ipv4.sport == ob_tcp->source);
+        assert(mock_last_tuple.ipv4.dport == ob_tcp->dest);
+        assert(mock_last_netns == (u64)BPF_F_CURRENT_NETNS);
+        assert(mock_last_flags == 0);
+    }
+
+    // Disallowed TCP states must fall through to drop filter and still release sk.
+    const u32 tcp_deny_states[] = {
+        BPF_TCP_LISTEN,
+        BPF_TCP_SYN_RECV,
+        BPF_TCP_NEW_SYN_RECV,
+        BPF_TCP_CLOSE,
+    };
+    for (size_t i = 0; i < sizeof(tcp_deny_states) / sizeof(tcp_deny_states[0]); i++)
+    {
+        int prev_releases = mock_sock_releases;
+        mock_sock.state = tcp_deny_states[i];
+        assert(run(ob_pkt, tcp4_len) == XDP_DROP);
+        assert(mock_sock_releases == prev_releases + 1);
+    }
+
+    // Upper boundary port is accepted; out-of-range ports skip lookup completely.
+    mock_sock.state = BPF_TCP_ESTABLISHED;
+    ob_tcp->dest = htons(OUTBOUND_PORT_MAX);
+    assert(run(ob_pkt, tcp4_len) == XDP_PASS);
+
+    int prev_lookups = mock_lookup_calls;
+    ob_tcp->dest = htons(OUTBOUND_PORT_MIN - 1);
+    assert(run(ob_pkt, tcp4_len) == XDP_DROP);
+    assert(mock_lookup_calls == prev_lookups);
+
+    ob_tcp->dest = htons(OUTBOUND_PORT_MAX + 1);
+    assert(run(ob_pkt, tcp4_len) == XDP_DROP);
+    assert(mock_lookup_calls == prev_lookups);
+
+    // No matching socket -> drop without calling bpf_sk_release.
+    ob_tcp->dest = htons(OUTBOUND_PORT_MIN);
+    mock_has_sock = 0;
+    int prev_releases = mock_sock_releases;
+    assert(run(ob_pkt, tcp4_len) == XDP_DROP);
+    assert(mock_sock_releases == prev_releases);
+
+#if defined(ENABLE_RL_FLOW) && (OUTBOUND_BYPASS_MAX_FLOW_PPS > 0)
+    // Rate guard prevents matched 4-tuples from flooding past outbound bypass.
+    mock_has_sock = 1;
+    mock_sock.state = BPF_TCP_ESTABLISHED;
+    mock_use_flow_stats = 1;
+    mock_flow_stats.pps = OUTBOUND_BYPASS_MAX_FLOW_PPS;
+    mock_flow_stats.bps = 0;
+    mock_flow_stats.next_update = mock_now() + NANO_TO_SEC;
+    prev_lookups = mock_lookup_calls;
+    assert(run(ob_pkt, tcp4_len) == XDP_DROP);
+    assert(mock_lookup_calls == prev_lookups);
+    mock_use_flow_stats = 0;
+#endif
+
+    // Connected UDP passes (BPF_TCP_ESTABLISHED); unconnected UDP drops (BPF_TCP_CLOSE).
+    struct udphdr *ob_udp = (void *)(ob_ip + 1);
+    size_t udp4_len = sizeof(*ob_eth) + sizeof(*ob_ip) + sizeof(*ob_udp);
+    memset(ob_udp, 0, sizeof(*ob_udp));
+    ob_ip->tot_len = htons((u16)(sizeof(*ob_ip) + sizeof(*ob_udp)));
+    ob_ip->protocol = IPPROTO_UDP;
+    ob_udp->source = htons(53);
+    ob_udp->dest = htons(OUTBOUND_PORT_MIN);
+    ob_udp->len = htons(sizeof(*ob_udp));
+
+    mock_has_sock = 1;
+    mock_sock.state = BPF_TCP_ESTABLISHED;
+    prev_releases = mock_sock_releases;
+    assert(run(ob_pkt, udp4_len) == XDP_PASS);
+    assert(mock_last_lookup_is_tcp == 0);
+    assert(mock_sock_releases == prev_releases + 1);
+
+    mock_sock.state = BPF_TCP_CLOSE;
+    prev_releases = mock_sock_releases;
+    assert(run(ob_pkt, udp4_len) == XDP_DROP);
+    assert(mock_sock_releases == prev_releases + 1);
+
+#ifdef ENABLE_IPV6
+    // IPv6 TCP TIME_WAIT & connected UDP outbound replies.
+    memset(ob_pkt, 0, sizeof(ob_storage) - 2);
+    struct ipv6hdr *ob_ip6 = (void *)(ob_eth + 1);
+    struct tcphdr *ob_tcp6 = (void *)(ob_ip6 + 1);
+    size_t tcp6_len = sizeof(*ob_eth) + sizeof(*ob_ip6) + sizeof(*ob_tcp6);
+    ob_eth->h_proto = htons(ETH_P_IPV6);
+    ob_ip6->version = 6;
+    ob_ip6->payload_len = htons(sizeof(*ob_tcp6));
+    ob_ip6->nexthdr = IPPROTO_TCP;
+    ob_ip6->saddr.s6_addr[0] = 0x20;
+    ob_ip6->saddr.s6_addr[15] = 1;
+    ob_ip6->daddr.s6_addr[0] = 0x20;
+    ob_ip6->daddr.s6_addr[15] = 2;
+    ob_tcp6->source = htons(443);
+    ob_tcp6->dest = htons(OUTBOUND_PORT_MIN);
+    ob_tcp6->doff = 5;
+    ob_tcp6->ack = 1;
+
+    mock_has_sock = 1;
+    mock_sock.state = BPF_TCP_TIME_WAIT;
+    prev_releases = mock_sock_releases;
+    assert(run(ob_pkt, tcp6_len) == XDP_PASS);
+    assert(mock_last_lookup_is_tcp == 1);
+    assert(mock_last_tuple_size == sizeof(mock_last_tuple.ipv6));
+    assert(memcmp(mock_last_tuple.ipv6.saddr, &ob_ip6->saddr, 16) == 0);
+    assert(memcmp(mock_last_tuple.ipv6.daddr, &ob_ip6->daddr, 16) == 0);
+    assert(mock_last_tuple.ipv6.sport == ob_tcp6->source);
+    assert(mock_last_tuple.ipv6.dport == ob_tcp6->dest);
+    assert(mock_sock_releases == prev_releases + 1);
+
+    struct udphdr *ob_udp6 = (void *)(ob_ip6 + 1);
+    size_t udp6_len = sizeof(*ob_eth) + sizeof(*ob_ip6) + sizeof(*ob_udp6);
+    memset(ob_udp6, 0, sizeof(*ob_udp6));
+    ob_ip6->payload_len = htons(sizeof(*ob_udp6));
+    ob_ip6->nexthdr = IPPROTO_UDP;
+    ob_udp6->source = htons(53);
+    ob_udp6->dest = htons(OUTBOUND_PORT_MIN);
+    ob_udp6->len = htons(sizeof(*ob_udp6));
+    ob_udp6->check = htons(0x1234); // RFC 8200: IPv6 UDP checksum must be non-zero.
+
+    mock_sock.state = BPF_TCP_ESTABLISHED;
+    prev_releases = mock_sock_releases;
+    assert(run(ob_pkt, udp6_len) == XDP_PASS);
+    assert(mock_last_lookup_is_tcp == 0);
+    assert(mock_last_tuple_size == sizeof(mock_last_tuple.ipv6));
+    assert(mock_sock_releases == prev_releases + 1);
+
+    mock_sock.state = BPF_TCP_CLOSE;
+    prev_releases = mock_sock_releases;
+    assert(run(ob_pkt, udp6_len) == XDP_DROP);
+    assert(mock_sock_releases == prev_releases + 1);
+#endif
+
+    mock_has_sock = 0;
+    filter = (filter_t){0};
+}
+#endif
 
 int main(void)
 {
@@ -160,6 +378,9 @@ int main(void)
     assert(run(packet, packet_len) == XDP_DROP);
     assert(is_ip_in_range(0, 0, 0));
     assert(!is_ip_in_range(0, 0, 33));
+#ifdef ENABLE_OUTBOUND_BYPASS
+    test_outbound_bypass();
+#endif
     puts("Packet regression tests passed.");
     return 0;
 }

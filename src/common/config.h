@@ -111,9 +111,9 @@
 #define ALLOW_CACHE_MAX_IP_BPS   62500000    // 单 IP 总 BPS 阈值（~500Mbps）
 #endif
 
-// 自动放行本机主动发起的已建立出站连接回包（TCP + Connected UDP，不依赖 conntrack）
+// 自动放行本机主动发起的已建立出站连接回包（TCP 含 TIME_WAIT + Connected UDP，不依赖 conntrack）
 // 注意：请确保本机对外监听服务端口不落在 [OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX] 范围内，
-// 且该范围与 sysctl net.ipv4.ip_local_port_range 保持一致。
+// 且该范围与 sysctl net.ipv4.ip_local_port_range 保持一致，同时避免与 Stage 5/6 junk 端口重叠。
 #define ENABLE_OUTBOUND_BYPASS
 
 #ifdef ENABLE_OUTBOUND_BYPASS
@@ -122,4 +122,12 @@
 #endif
 #define OUTBOUND_PORT_MIN 40000
 #define OUTBOUND_PORT_MAX 41999
+#if OUTBOUND_PORT_MIN > OUTBOUND_PORT_MAX
+#error "OUTBOUND_PORT_MIN must be <= OUTBOUND_PORT_MAX"
+#endif
+// 出站旁路兜底限速阈值（防止被利用或伪造四元组绕过限速打满协议栈；0 = 不检查）
+#define OUTBOUND_BYPASS_MAX_FLOW_PPS 100000   // 单流 PPS 阈值
+#define OUTBOUND_BYPASS_MAX_FLOW_BPS 0        // 单流 BPS 阈值（0 = 不限速，避免影响高速下载）
+#define OUTBOUND_BYPASS_MAX_IP_PPS   150000   // 单 IP 总 PPS 阈值
+#define OUTBOUND_BYPASS_MAX_IP_BPS   0        // 单 IP 总 BPS 阈值（0 = 不限速）
 #endif
