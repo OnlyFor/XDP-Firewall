@@ -2,6 +2,21 @@
 
 #ifdef ENABLE_FILTERS
 
+static __always_inline void rl_inc_stats(cl_stats_t *stats, u16 pkt_len, u64 *pps, u64 *bps)
+{
+#ifdef ENABLE_PERCPU_LRU
+    // Per-CPU LRU map: each CPU owns its slot exclusively, no atomic LOCK XADD needed.
+    stats->pps++;
+    stats->bps += pkt_len;
+    *pps = stats->pps;
+    *bps = stats->bps;
+#else
+    // Shared LRU map: increment PPS and BPS atomically across CPUs.
+    *pps = __sync_add_and_fetch(&stats->pps, 1);
+    *bps = __sync_add_and_fetch(&stats->bps, pkt_len);
+#endif
+}
+
 #ifdef ENABLE_RL_IP
 /**
  * Updates source IPv4 address stats.
@@ -31,9 +46,7 @@ static __always_inline int update_ip_stats(u64 *pps, u64 *bps, u32 ip, u16 pkt_l
         }
         else
         {
-            // Increment PPS and BPS using built-in functions.
-            *pps = __sync_add_and_fetch(&stats->pps, 1);
-            *bps = __sync_add_and_fetch(&stats->bps, pkt_len);
+            rl_inc_stats(stats, pkt_len, pps, bps);
         }
 
         // *pps = stats->pps;
@@ -86,9 +99,7 @@ static __always_inline int update_ip6_stats(u64 *pps, u64 *bps, u128 *ip, u16 pk
         }
         else
         {
-            // Increment PPS and BPS using built-in functions.
-            *pps = __sync_add_and_fetch(&stats->pps, 1);
-            *bps = __sync_add_and_fetch(&stats->bps, pkt_len);
+            rl_inc_stats(stats, pkt_len, pps, bps);
         }
 
         // *pps = stats->pps;
@@ -152,9 +163,7 @@ static __always_inline int update_flow_stats(u64 *pps, u64 *bps, u32 ip, u16 src
         }
         else
         {
-            // Increment PPS and BPS using built-in functions.
-            *pps = __sync_add_and_fetch(&stats->pps, 1);
-            *bps = __sync_add_and_fetch(&stats->bps, pkt_len);
+            rl_inc_stats(stats, pkt_len, pps, bps);
         }
 
         // *pps = stats->pps;
@@ -216,9 +225,7 @@ static __always_inline int update_flow6_stats(u64 *pps, u64 *bps, u128 *ip, u16 
         }
         else
         {
-            // Increment PPS and BPS using built-in functions.
-            *pps = __sync_add_and_fetch(&stats->pps, 1);
-            *bps = __sync_add_and_fetch(&stats->bps, pkt_len);
+            rl_inc_stats(stats, pkt_len, pps, bps);
         }
 
         // *pps = stats->pps;

@@ -5,6 +5,14 @@
 
 #include <xdp/utils/helpers.h>
 
+#ifdef ENABLE_PERCPU_LRU
+#define XDP_LRU_FLAGS         __uint(map_flags, BPF_F_NO_COMMON_LRU);
+#define XDP_RL_LRU_MAP_TYPE   BPF_MAP_TYPE_LRU_PERCPU_HASH
+#else
+#define XDP_LRU_FLAGS
+#define XDP_RL_LRU_MAP_TYPE   BPF_MAP_TYPE_LRU_HASH
+#endif
+
 struct
 {
     __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
@@ -17,6 +25,7 @@ struct
 {
     __uint(type, BPF_MAP_TYPE_LRU_HASH);
     __uint(max_entries, MAX_BLOCK);
+    XDP_LRU_FLAGS
     __type(key, u32);
     __type(value, u64);
 } map_block SEC(".maps");
@@ -26,6 +35,7 @@ struct
 {
     __uint(type, BPF_MAP_TYPE_LRU_HASH);
     __uint(max_entries, MAX_BLOCK);
+    XDP_LRU_FLAGS
     __type(key, u128);
     __type(value, u64);
 } map_block6 SEC(".maps");
@@ -46,8 +56,9 @@ struct
 #ifdef ENABLE_RL_IP
 struct
 {
-    __uint(type, BPF_MAP_TYPE_LRU_HASH);
+    __uint(type, XDP_RL_LRU_MAP_TYPE);
     __uint(max_entries, MAX_RL_IP);
+    XDP_LRU_FLAGS
     __type(key, u32);
     __type(value, cl_stats_t);
 } map_ip_stats SEC(".maps");
@@ -55,8 +66,9 @@ struct
 #ifdef ENABLE_IPV6
 struct
 {
-    __uint(type, BPF_MAP_TYPE_LRU_HASH);
+    __uint(type, XDP_RL_LRU_MAP_TYPE);
     __uint(max_entries, MAX_RL_IP);
+    XDP_LRU_FLAGS
     __type(key, u128);
     __type(value, cl_stats_t);
 } map_ip6_stats SEC(".maps");
@@ -66,8 +78,9 @@ struct
 #ifdef ENABLE_RL_FLOW
 struct
 {
-    __uint(type, BPF_MAP_TYPE_LRU_HASH);
+    __uint(type, XDP_RL_LRU_MAP_TYPE);
     __uint(max_entries, MAX_RL_FLOW);
+    XDP_LRU_FLAGS
     __type(key, flow_t);
     __type(value, cl_stats_t);
 } map_flow_stats SEC(".maps");
@@ -75,8 +88,9 @@ struct
 #ifdef ENABLE_IPV6
 struct
 {
-    __uint(type, BPF_MAP_TYPE_LRU_HASH);
+    __uint(type, XDP_RL_LRU_MAP_TYPE);
     __uint(max_entries, MAX_RL_FLOW);
+    XDP_LRU_FLAGS
     __type(key, flow6_t);
     __type(value, cl_stats_t);
 } map_flow6_stats SEC(".maps");
@@ -103,6 +117,7 @@ struct
 {
     __uint(type, BPF_MAP_TYPE_LRU_HASH);
     __uint(max_entries, OUTBOUND_BYPASS_LOG_MAX);
+    XDP_LRU_FLAGS
     __type(key, allow_key4_t);
     __type(value, u64);
 } map_outbound_log SEC(".maps");
@@ -112,6 +127,7 @@ struct
 {
     __uint(type, BPF_MAP_TYPE_LRU_HASH);
     __uint(max_entries, OUTBOUND_BYPASS_LOG_MAX);
+    XDP_LRU_FLAGS
     __type(key, allow_key6_t);
     __type(value, u64);
 } map_outbound_log6 SEC(".maps");
@@ -126,6 +142,7 @@ struct
 {
     __uint(type, BPF_MAP_TYPE_LRU_HASH);
     __uint(max_entries, MAX_ALLOW);
+    XDP_LRU_FLAGS
     __type(key, allow_key4_t);
     __type(value, u64);
 } map_allow SEC(".maps");
@@ -134,6 +151,7 @@ struct
 {
     __uint(type, BPF_MAP_TYPE_LRU_HASH);
     __uint(max_entries, MAX_ALLOW);
+    XDP_LRU_FLAGS
     __type(key, u32);
     __type(value, u64);
 } map_allow_ip SEC(".maps");
@@ -162,6 +180,7 @@ struct
 {
     __uint(type, BPF_MAP_TYPE_LRU_HASH);
     __uint(max_entries, MAX_ALLOW);
+    XDP_LRU_FLAGS
     __type(key, allow_key6_t);
     __type(value, u64);
 } map_allow6 SEC(".maps");
@@ -170,6 +189,7 @@ struct
 {
     __uint(type, BPF_MAP_TYPE_LRU_HASH);
     __uint(max_entries, MAX_ALLOW);
+    XDP_LRU_FLAGS
     __type(key, u128);
     __type(value, u64);
 } map_allow_ip6 SEC(".maps");

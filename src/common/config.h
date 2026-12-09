@@ -54,6 +54,15 @@
 // Maximum entries in allow map.
 #define MAX_ALLOW 65535
 
+// 多核无锁 LRU 优化（默认开启，2 核及以上 VPS 推荐开启）：
+//   - map_ip_stats / map_flow_stats（及 v6 版）使用 BPF_MAP_TYPE_LRU_PERCPU_HASH + BPF_F_NO_COMMON_LRU，
+//     计数改用普通自增，消除多核 RSS 下的 Cache Line Bouncing 和每包 LOCK XADD；
+//   - map_block / map_allow / map_allow_ip / map_outbound_log（及 v6 版）附加 BPF_F_NO_COMMON_LRU，
+//     每核维护独立 LRU 淘汰队列，消除随机源 IP 洪水时的全局 LRU 锁争用。
+// 注意：开启后 4 张限速统计表按核分配 per-CPU value（每核约增 ~9.6MB），
+//       且单 IP 跨多核分散流量时 ip_pps/ip_bps 为单核口径。注释掉可回退至全局共享 LRU。
+#define ENABLE_PERCPU_LRU
+
 // Enables IPv6.
 // If you're not using IPv6, this will speed up performance of the XDP program.
 #define ENABLE_IPV6
