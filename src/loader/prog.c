@@ -126,6 +126,51 @@ static void unpin_needed_maps(config__t* cfg, struct bpf_object* obj, int ignore
 #endif
 }
 
+#ifdef ENABLE_RODATA_MY_IP
+static void build_rodata_cfg(const config__t *cfg, xdp_rodata_cfg_t *rodata)
+{
+    memset(rodata, 0, sizeof(*rodata));
+
+#ifdef ENABLE_ARP_FILTER
+    for (int i = 0; i < cfg->my_ips_cnt; i++)
+    {
+        struct in_addr addr4;
+        if (inet_pton(AF_INET, cfg->my_ips[i], &addr4) == 1)
+        {
+            if (rodata->my_ip_cnt < RODATA_MAX_MY_IPS)
+            {
+                rodata->my_ips[rodata->my_ip_cnt++] = addr4.s_addr;
+            }
+            else
+            {
+                rodata->my_ip_overflow = 1;
+            }
+        }
+    }
+    rodata->arp_enabled = (rodata->my_ip_cnt > 0) ? 1 : 0;
+#endif
+
+#ifdef ENABLE_NDP_FILTER
+    for (int i = 0; i < cfg->my_ip6s_cnt; i++)
+    {
+        struct in6_addr addr6;
+        if (inet_pton(AF_INET6, cfg->my_ip6s[i], &addr6) == 1)
+        {
+            if (rodata->my_ip6_cnt < RODATA_MAX_MY_IP6S)
+            {
+                memcpy(&rodata->my_ip6s[rodata->my_ip6_cnt++], addr6.s6_addr, sizeof(xdp_rodata_ip6_t));
+            }
+            else
+            {
+                rodata->my_ip6_overflow = 1;
+            }
+        }
+    }
+    rodata->ndp_enabled = (rodata->my_ip6_cnt > 0) ? 1 : 0;
+#endif
+}
+#endif
+
 int main(int argc, char *argv[])
 {
     int ret;
@@ -288,6 +333,7 @@ int main(int argc, char *argv[])
     }
 
 #ifdef ENABLE_RODATA_MY_IP
+    xdp_rodata_cfg_t rodata_initial = {0};
     {
         struct bpf_object *obj = get_bpf_obj(prog);
         struct bpf_map *rodata_map = obj ? bpf_object__find_map_by_name(obj, ".rodata.cfg") : NULL;
@@ -299,47 +345,9 @@ int main(int argc, char *argv[])
             return EXIT_FAILURE;
         }
 
-        xdp_rodata_cfg_t rodata = {0};
+        build_rodata_cfg(&cfg, &rodata_initial);
 
-#ifdef ENABLE_ARP_FILTER
-        for (int i = 0; i < cfg.my_ips_cnt; i++)
-        {
-            struct in_addr addr4;
-            if (inet_pton(AF_INET, cfg.my_ips[i], &addr4) == 1)
-            {
-                if (rodata.my_ip_cnt < RODATA_MAX_MY_IPS)
-                {
-                    rodata.my_ips[rodata.my_ip_cnt++] = addr4.s_addr;
-                }
-                else
-                {
-                    rodata.my_ip_overflow = 1;
-                }
-            }
-        }
-        rodata.arp_enabled = (rodata.my_ip_cnt > 0) ? 1 : 0;
-#endif
-
-#ifdef ENABLE_NDP_FILTER
-        for (int i = 0; i < cfg.my_ip6s_cnt; i++)
-        {
-            struct in6_addr addr6;
-            if (inet_pton(AF_INET6, cfg.my_ip6s[i], &addr6) == 1)
-            {
-                if (rodata.my_ip6_cnt < RODATA_MAX_MY_IP6S)
-                {
-                    memcpy(&rodata.my_ip6s[rodata.my_ip6_cnt++], addr6.s6_addr, sizeof(xdp_rodata_ip6_t));
-                }
-                else
-                {
-                    rodata.my_ip6_overflow = 1;
-                }
-            }
-        }
-        rodata.ndp_enabled = (rodata.my_ip6_cnt > 0) ? 1 : 0;
-#endif
-
-        if ((ret = bpf_map__set_initial_value(rodata_map, &rodata, sizeof(rodata))) != 0)
+        if ((ret = bpf_map__set_initial_value(rodata_map, &rodata_initial, sizeof(rodata_initial))) != 0)
         {
             log_msg(&cfg, 0, 1, "[ERROR] Failed to set '.rodata.cfg' initial value (%d).\n", ret);
 
@@ -347,8 +355,8 @@ int main(int argc, char *argv[])
         }
 
         log_msg(&cfg, 2, 0, "Populated '.rodata.cfg' (v4=%u%s, v6=%u%s).",
-                rodata.my_ip_cnt, rodata.my_ip_overflow ? "+map" : "",
-                rodata.my_ip6_cnt, rodata.my_ip6_overflow ? "+map" : "");
+                rodata_initial.my_ip_cnt, rodata_initial.my_ip_overflow ? "+map" : "",
+                rodata_initial.my_ip6_cnt, rodata_initial.my_ip6_overflow ? "+map" : "");
     }
 #endif
 
@@ -740,7 +748,14 @@ int main(int argc, char *argv[])
 #endif
 
 #ifdef ENABLE_RODATA_MY_IP
-                    log_msg(&cfg, 1, 0, "[INFO] 'my_ips'/'my_ip6s' are frozen in .rodata.cfg; restart xdpfw to apply changes to local IPs.");
+                    {
+                        xdp_rodata_cfg_t rodata_new = {0};
+                        build_rodata_cfg(&cfg, &rodata_new);
+                        if (memcmp(&rodata_new, &rodata_initial, sizeof(rodata_new)) != 0)
+                        {
+                            log_msg(&cfg, 1, 0, "[WARNING] 'my_ips'/'my_ip6s' changed while frozen in .rodata.cfg; restart xdpfw to apply.");
+                        }
+                    }
 #endif
 
 #ifdef ENABLE_ARP_FILTER

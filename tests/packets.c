@@ -689,6 +689,11 @@ int main(void)
     // Shared UDP_JUNK_PORTS table drops configured junk destination ports.
     udp->dest = htons(53413);
     assert(run(packet, udp4_len) == XDP_DROP);
+    // Hot UDP service ports short-circuit junk-port checks cleanly.
+    udp->dest = htons(443);
+    assert(run(packet, udp4_len) == XDP_PASS);
+    udp->dest = htons(8443);
+    assert(run(packet, udp4_len) == XDP_PASS);
     udp->dest = htons(54321);
 #endif
 #ifdef ENABLE_TCP_JUNK_FILTER
@@ -705,6 +710,22 @@ int main(void)
     assert(run(packet, tcp4_len) == XDP_DROP);
     tcp->dest = htons(49665);
     assert(run(packet, tcp4_len) == XDP_DROP);
+    // Hot TCP service ports short-circuit junk-port checks cleanly.
+    tcp->dest = htons(443);
+    assert(run(packet, tcp4_len) == XDP_PASS);
+    tcp->dest = htons(8443);
+    assert(run(packet, tcp4_len) == XDP_PASS);
+    // TCP sport==53 ACK replies bypass Step 0b junk-port drop, while spoofed pure SYN with sport==53 is still dropped by Step 2.
+    tcp->source = htons(53);
+    tcp->dest = htons(37215);
+    assert(run(packet, tcp4_len) == XDP_PASS);
+    tcp->ack = 0;
+    tcp->syn = 1;
+    tcp->window = htons(65535);
+    assert(run(packet, tcp4_len) == XDP_DROP);
+    tcp->syn = 0;
+    tcp->ack = 1;
+    tcp->source = htons(12345);
     tcp->dest = htons(54321);
     assert(run(packet, tcp4_len) == XDP_PASS);
     ip->tot_len = htons((u16)(sizeof(*ip) + sizeof(*udp)));

@@ -102,6 +102,9 @@
 #define ENABLE_RODATA_MY_IP
 #define RODATA_MAX_MY_IPS   4
 #define RODATA_MAX_MY_IP6S  4
+#if RODATA_MAX_MY_IPS < 1 || RODATA_MAX_MY_IP6S < 1
+#error "RODATA_MAX_MY_IPS and RODATA_MAX_MY_IP6S must be >= 1"
+#endif
 
 // 过滤常见的 VPS TCP 垃圾流量
 #define ENABLE_TCP_JUNK_FILTER
@@ -175,6 +178,24 @@
     PORT(33445)          /* Tailscale */ \
     PORT(53413)          /* Netis */ \
     PORT(64738)          /* Mumble */
+
+#define HOT_ASSERT_NO_TCP_JUNK_PORT(p) \
+    _Static_assert(!IS_HOT_TCP_PORT(p), "IS_HOT_TCP_PORT must not overlap TCP junk port " #p);
+#define HOT_ASSERT_NO_TCP_JUNK_RANGE(lo, hi) \
+    _Static_assert(!IS_HOT_TCP_PORT(lo) && !IS_HOT_TCP_PORT(hi), \
+                   "IS_HOT_TCP_PORT must not overlap TCP junk port range " #lo ".." #hi);
+#ifdef ENABLE_TCP_JUNK_FILTER
+TCP_JUNK_PORTS(HOT_ASSERT_NO_TCP_JUNK_PORT, HOT_ASSERT_NO_TCP_JUNK_RANGE)
+#endif
+
+#define HOT_ASSERT_NO_UDP_JUNK_PORT(p) \
+    _Static_assert(!IS_HOT_UDP_PORT(p), "IS_HOT_UDP_PORT must not overlap UDP junk port " #p);
+#define HOT_ASSERT_NO_UDP_JUNK_RANGE(lo, hi) \
+    _Static_assert(!IS_HOT_UDP_PORT(lo) && !IS_HOT_UDP_PORT(hi), \
+                   "IS_HOT_UDP_PORT must not overlap UDP junk port range " #lo ".." #hi);
+#ifdef ENABLE_UDP_JUNK_FILTER
+UDP_JUNK_PORTS(HOT_ASSERT_NO_UDP_JUNK_PORT, HOT_ASSERT_NO_UDP_JUNK_RANGE)
+#endif
 
 // 新增 allow 缓存提升性能
 #define ENABLE_ALLOW_CACHE

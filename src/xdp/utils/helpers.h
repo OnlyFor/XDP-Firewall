@@ -30,10 +30,12 @@ static __always_inline int is_arp_filter_enabled(void)
 static __always_inline int is_my_ip4(u32 ip)
 {
 #ifdef ENABLE_RODATA_MY_IP
-    if (xdp_rodata_cfg.my_ip_cnt > 0 && ip == xdp_rodata_cfg.my_ips[0]) return 1;
-    if (xdp_rodata_cfg.my_ip_cnt > 1 && ip == xdp_rodata_cfg.my_ips[1]) return 1;
-    if (xdp_rodata_cfg.my_ip_cnt > 2 && ip == xdp_rodata_cfg.my_ips[2]) return 1;
-    if (xdp_rodata_cfg.my_ip_cnt > 3 && ip == xdp_rodata_cfg.my_ips[3]) return 1;
+#pragma unroll
+    for (u32 i = 0; i < RODATA_MAX_MY_IPS; i++)
+    {
+        if (xdp_rodata_cfg.my_ip_cnt > i && ip == xdp_rodata_cfg.my_ips[i])
+            return 1;
+    }
     if (xdp_rodata_cfg.my_ip_overflow)
         return bpf_map_lookup_elem(&map_my_ip, &ip) != NULL;
     return 0;
@@ -60,10 +62,14 @@ static __always_inline int is_my_ip6(const void *ip6_ptr)
 #ifdef ENABLE_RODATA_MY_IP
     xdp_rodata_ip6_t ip6;
     __builtin_memcpy(&ip6, ip6_ptr, sizeof(ip6));
-    if (xdp_rodata_cfg.my_ip6_cnt > 0 && ip6.lo == xdp_rodata_cfg.my_ip6s[0].lo && ip6.hi == xdp_rodata_cfg.my_ip6s[0].hi) return 1;
-    if (xdp_rodata_cfg.my_ip6_cnt > 1 && ip6.lo == xdp_rodata_cfg.my_ip6s[1].lo && ip6.hi == xdp_rodata_cfg.my_ip6s[1].hi) return 1;
-    if (xdp_rodata_cfg.my_ip6_cnt > 2 && ip6.lo == xdp_rodata_cfg.my_ip6s[2].lo && ip6.hi == xdp_rodata_cfg.my_ip6s[2].hi) return 1;
-    if (xdp_rodata_cfg.my_ip6_cnt > 3 && ip6.lo == xdp_rodata_cfg.my_ip6s[3].lo && ip6.hi == xdp_rodata_cfg.my_ip6s[3].hi) return 1;
+#pragma unroll
+    for (u32 i = 0; i < RODATA_MAX_MY_IP6S; i++)
+    {
+        if (xdp_rodata_cfg.my_ip6_cnt > i &&
+            ip6.lo == xdp_rodata_cfg.my_ip6s[i].lo &&
+            ip6.hi == xdp_rodata_cfg.my_ip6s[i].hi)
+            return 1;
+    }
     if (xdp_rodata_cfg.my_ip6_overflow)
         return bpf_map_lookup_elem(&map_my_ip6, &ip6) != NULL;
     return 0;
