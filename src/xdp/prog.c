@@ -1238,6 +1238,9 @@ int xdp_prog_main(struct xdp_md *ctx)
 
     u16 src_port = 0;
     u16 dst_port = 0;
+#ifdef ENABLE_ALLOW_CACHE
+    int has_l4_ports = 0;
+#endif
 
     // Non-first UDP fragments have no transport header. IP rules still run.
     if (!is_nonfirst_frag)
@@ -1256,6 +1259,9 @@ int xdp_prog_main(struct xdp_md *ctx)
 
                 src_port = tcph->source;
                 dst_port = tcph->dest;
+#ifdef ENABLE_ALLOW_CACHE
+                has_l4_ports = 1;
+#endif
                 break;
 
             case IPPROTO_UDP:
@@ -1268,6 +1274,9 @@ int xdp_prog_main(struct xdp_md *ctx)
 
                 src_port = udph->source;
                 dst_port = udph->dest;
+#ifdef ENABLE_ALLOW_CACHE
+                has_l4_ports = 1;
+#endif
                 break;
 
             case IPPROTO_ICMP:
@@ -1372,8 +1381,9 @@ int xdp_prog_main(struct xdp_md *ctx)
 
 #ifdef ENABLE_ALLOW_CACHE
     // Check allow cache — skip filter loop if this flow was recently allowed.
-    // Requires L4 headers parsed above (tcph/udph from ENABLE_FILTERS block).
-    if (tcph || udph)
+    // Use scalar has_l4_ports instead of (tcph || udph) so Clang never emits a
+    // forbidden bitwise OR on packet pointer registers.
+    if (has_l4_ports)
     {
         int over_rate = 0;
 
@@ -1489,7 +1499,7 @@ matched:
     {
 #ifdef ENABLE_ALLOW_CACHE
         // Cache this flow (5-tuple) to skip filter loop on future packets.
-        if (rule.allow_time > 0 && (tcph || udph))
+        if (rule.allow_time > 0 && has_l4_ports)
         {
             int over_rate = 0;
 
