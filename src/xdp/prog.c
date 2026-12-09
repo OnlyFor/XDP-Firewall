@@ -903,9 +903,7 @@ int xdp_prog_main(struct xdp_md *ctx)
 
         // ---- Step 0b: Junk destination ports ----
         // 端口表定义于 common/config.h；若未通过 ENABLE_OUTBOUND_BYPASS 限定 ip_local_port_range，注意使用 ip_local_reserved_ports 避开高端口
-        int junk_port = is_tcp_junk_port(dport);
-
-        if (junk_port)
+        if (unlikely(!IS_HOT_TCP_PORT(dport) && sport != 53 && is_tcp_junk_port(dport)))
         {
 #if JUNK_FILTER_BLOCK_TIME > 0
             junk_block_src(iph, iph6, &src_ip6, now, IPPROTO_TCP, sport, dport, JUNK_REASON_TCP_JUNK_PORT);
@@ -1174,9 +1172,7 @@ int xdp_prog_main(struct xdp_md *ctx)
 
             // ---- Step E: Junk destination ports (dport) ----
             // 端口表定义于 common/config.h；若未通过 ENABLE_OUTBOUND_BYPASS 限定 ip_local_port_range，注意使用 ip_local_reserved_ports 避开高端口
-            int junk_port = is_udp_junk_port(dport);
-
-            if (junk_port && sport != 53)
+            if (unlikely(!IS_HOT_UDP_PORT(dport) && sport != 53 && is_udp_junk_port(dport)))
             {
 #if JUNK_FILTER_BLOCK_TIME > 0
                 junk_block_src(iph, iph6, &src_ip6, now, IPPROTO_UDP, sport, dport, JUNK_REASON_UDP_JUNK_PORT);

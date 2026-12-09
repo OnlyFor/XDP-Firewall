@@ -110,6 +110,10 @@
 
 #if defined(ENABLE_UDP_JUNK_FILTER) || defined(ENABLE_TCP_JUNK_FILTER)
 #define JUNK_FILTER_BLOCK_TIME 900     // 扫描 junk 端口后封禁秒数，0 = 不封只丢
+// 高频核心业务目的端口短路：命中后直接跳过 Stage 5 Step 0b / Stage 6 Step E 的 ~30 个垃圾端口判断与子函数调用
+// 注意：此处端口不可与下方 TCP_JUNK_PORTS / UDP_JUNK_PORTS 重叠；设为 (0) 可关闭短路
+#define IS_HOT_TCP_PORT(dport) ((dport) == 443 || (dport) == 8443)
+#define IS_HOT_UDP_PORT(dport) ((dport) == 443 || (dport) == 8443)
 #endif
 
 // Stage 5/6 垃圾目的端口单一数据源（供运行时匹配与编译期 OUTBOUND_PORT 冲突校验共同引用）
