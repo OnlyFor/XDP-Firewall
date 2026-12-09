@@ -80,6 +80,9 @@
 // Enables NDP filtering.
 // Drops NDP NS/NA whose target address does not match configured IPv6 addresses.
 #define ENABLE_NDP_FILTER
+#if defined(ENABLE_NDP_FILTER) && !defined(ENABLE_IPV6)
+#error "ENABLE_NDP_FILTER requires ENABLE_IPV6"
+#endif
 // 最多可以定义的 IP6 数
 #define MAX_MY_IP6S 32
 

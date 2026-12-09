@@ -106,7 +106,7 @@ static __noinline void allow_cache_insert4(u32 src_ip, u32 dst_ip, u64 ports_pro
 }
 
 #ifdef ENABLE_IPV6
-static __noinline int allow_cache_check6(const void *src_ip6, const void *dst_ip6, u64 ports_proto, u64 now, int over_rate)
+static __noinline int allow_cache_check6(const u128 *src_ip6, const u128 *dst_ip6, u64 ports_proto, u64 now, int over_rate)
 {
     allow_key6_t akey6 = {0};
     memcpy(&akey6.src_ip6, src_ip6, sizeof(akey6.src_ip6));
@@ -130,7 +130,7 @@ static __noinline int allow_cache_check6(const void *src_ip6, const void *dst_ip
     return 0;
 }
 
-static __noinline void allow_cache_insert6(const void *src_ip6, const void *dst_ip6, u64 ports_proto, u64 expire)
+static __noinline void allow_cache_insert6(const u128 *src_ip6, const u128 *dst_ip6, u64 ports_proto, u64 expire)
 {
     allow_key6_t akey6 = {0};
     memcpy(&akey6.src_ip6, src_ip6, sizeof(akey6.src_ip6));
@@ -926,7 +926,7 @@ int xdp_prog_main(struct xdp_md *ctx)
         }
 
         // ---- Step 0b: Junk destination ports ----
-        // 注意本机 net.ipv4.ip_local_reserved_ports 需要预留高端口；端口表定义于 common/config.h
+        // 端口表定义于 common/config.h；若未通过 ENABLE_OUTBOUND_BYPASS 限定 ip_local_port_range，注意使用 ip_local_reserved_ports 避开高端口
         int junk_port = is_tcp_junk_port(dport);
 
         if (junk_port)
@@ -1202,7 +1202,7 @@ int xdp_prog_main(struct xdp_md *ctx)
             }
 
             // ---- Step E: Junk destination ports (dport) ----
-            // 注意本机 net.ipv4.ip_local_reserved_ports 需要预留高端口；端口表定义于 common/config.h
+            // 端口表定义于 common/config.h；若未通过 ENABLE_OUTBOUND_BYPASS 限定 ip_local_port_range，注意使用 ip_local_reserved_ports 避开高端口
             int junk_port = is_udp_junk_port(dport);
 
             if (junk_port && sport != 53)

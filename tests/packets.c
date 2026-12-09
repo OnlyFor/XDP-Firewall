@@ -392,13 +392,29 @@ static void test_outbound_bypass(void)
     assert(run(ob_pkt, tcp4_len) == XDP_PASS);
 
     int prev_lookups = mock_lookup_calls;
-    ob_tcp->dest = htons(OUTBOUND_PORT_MIN - 1);
+    u16 below_min = OUTBOUND_PORT_MIN - 1;
+#ifdef ENABLE_TCP_JUNK_FILTER
+    while (below_min > 1 && is_tcp_junk_port(below_min))
+    {
+        below_min--;
+    }
+#endif
+    ob_tcp->dest = htons(below_min);
     assert(run(ob_pkt, tcp4_len) == XDP_DROP);
     assert(mock_lookup_calls == prev_lookups);
 
-    ob_tcp->dest = htons(OUTBOUND_PORT_MAX + 1);
+#if OUTBOUND_PORT_MAX < 65535
+    u16 above_max = OUTBOUND_PORT_MAX + 1;
+#ifdef ENABLE_TCP_JUNK_FILTER
+    while (above_max < 65535 && is_tcp_junk_port(above_max))
+    {
+        above_max++;
+    }
+#endif
+    ob_tcp->dest = htons(above_max);
     assert(run(ob_pkt, tcp4_len) == XDP_DROP);
     assert(mock_lookup_calls == prev_lookups);
+#endif
 
     // No matching socket -> drop without calling bpf_sk_release.
     ob_tcp->dest = htons(OUTBOUND_PORT_MIN);

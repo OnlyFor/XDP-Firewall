@@ -255,8 +255,8 @@ static __noinline int lookup_outbound_sk4(
 #ifdef ENABLE_IPV6
 static __noinline int lookup_outbound_sk6(
     struct xdp_md *ctx,
-    const void *saddr,
-    const void *daddr,
+    const u128 *saddr,
+    const u128 *daddr,
     u32 ports,
     u32 mode)
 {
@@ -412,8 +412,8 @@ static __noinline int outbound_log_cache_check4(
 
 #ifdef ENABLE_IPV6
 static __noinline int outbound_log_cache_check6(
-    const void *src_ip6,
-    const void *dst_ip6,
+    const u128 *src_ip6,
+    const u128 *dst_ip6,
     u64 ports_proto,
     u64 now)
 {
