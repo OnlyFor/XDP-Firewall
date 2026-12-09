@@ -296,23 +296,22 @@ int xdp_prog_main(struct xdp_md *ctx)
         }
 
         // Check if ARP filter is enabled (my_ips_cnt > 0).
-        u32 zero = 0;
-        u32 *arp_enabled = bpf_map_lookup_elem(&map_arp_enabled, &zero);
-
-        if (arp_enabled && *arp_enabled)
+        if (is_arp_filter_enabled())
         {
             // Sender IP (SPA): offset 14B; Target IP (TPA): offset 24B.
-            // 1. Target IP must be one of our own IPs in map_my_ip.
-            // if (!bpf_map_lookup_elem(&map_my_ip, &ar_tip))
-            if (!bpf_map_lookup_elem(&map_my_ip, (u8 *)arp + 24))
+            // 1. Target IP must be one of our own IPs.
+            u32 ar_tip;
+            __builtin_memcpy(&ar_tip, (u8 *)arp + 24, sizeof(ar_tip));
+            if (!is_my_ip4(ar_tip))
             {
                 inc_pkt_stats(stats, STATS_TYPE_DROPPED);
                 return XDP_DROP;
             }
 
             // 2. Anti-ARP-Spoofing: external host must never claim our own IP as Sender IP.
-            // if (unlikely(bpf_map_lookup_elem(&map_my_ip, &ar_sip) != NULL))
-            if (unlikely(bpf_map_lookup_elem(&map_my_ip, (u8 *)arp + 14) != NULL))
+            u32 ar_sip;
+            __builtin_memcpy(&ar_sip, (u8 *)arp + 14, sizeof(ar_sip));
+            if (unlikely(is_my_ip4(ar_sip)))
             {
                 inc_pkt_stats(stats, STATS_TYPE_DROPPED);
                 return XDP_DROP;
@@ -441,16 +440,9 @@ int xdp_prog_main(struct xdp_md *ctx)
 #ifdef ENABLE_ARP_FILTER
         // ---- Global IPv4 Destination Filter (Covers TCP / UDP / ICMP) ----
         // Drops host-bridge unknown-unicast flooded packets not addressed to our IP.
-        u32 zero = 0;
-        u32 *arp_enabled = bpf_map_lookup_elem(&map_arp_enabled, &zero);
-
-        if (arp_enabled && *arp_enabled)
+        if (is_arp_filter_enabled())
         {
-            // u32 daddr_check;
-            // __builtin_memcpy(&daddr_check, &iph->daddr, sizeof(daddr_check));
-
-            // if (!bpf_map_lookup_elem(&map_my_ip, &daddr_check))
-            if (!bpf_map_lookup_elem(&map_my_ip, &iph->daddr))
+            if (!is_my_ip4(iph->daddr))
             {
                 inc_pkt_stats(stats, STATS_TYPE_DROPPED);
                 return XDP_DROP;
@@ -575,11 +567,7 @@ int xdp_prog_main(struct xdp_md *ctx)
             // int is_link_local_dst = (d0 == 0xfe && (d1 & 0xc0) == 0x80);
             // if (!is_link_local_dst)
             {
-                u32 zero = 0;
-                u32 *ndp_enabled = bpf_map_lookup_elem(&map_ndp_enabled, &zero);
-
-                if (ndp_enabled && *ndp_enabled &&
-                    !bpf_map_lookup_elem(&map_my_ip6, &dst_ip6))
+                if (is_ndp_filter_enabled() && !is_my_ip6(&dst_ip6))
                 {
                     inc_pkt_stats(stats, STATS_TYPE_DROPPED);
                     return XDP_DROP;
@@ -809,18 +797,10 @@ int xdp_prog_main(struct xdp_md *ctx)
                     return XDP_DROP;
                 }
 
-                u32 zero = 0;
-                u32 *ndp_enabled = bpf_map_lookup_elem(&map_ndp_enabled, &zero);
-
                 // my_ip6 must contains fe80:
-                // if (ndp_enabled && *ndp_enabled)
-                if (type == 135 && ndp_enabled && *ndp_enabled)
+                if (type == 135 && is_ndp_filter_enabled())
                 {
-                    // u128 ndp_target;
-                    // __builtin_memcpy(&ndp_target, (u8 *)icmp6_hdr + 8, sizeof(ndp_target));
-
-                    /// if (!bpf_map_lookup_elem(&map_my_ip6, &ndp_target))
-                    if (!bpf_map_lookup_elem(&map_my_ip6, (u8 *)icmp6_hdr + 8))
+                    if (!is_my_ip6((u8 *)icmp6_hdr + 8))
                     {
                         inc_pkt_stats(stats, STATS_TYPE_DROPPED);
                         return XDP_DROP;
@@ -849,11 +829,7 @@ int xdp_prog_main(struct xdp_md *ctx)
             // u8 d1 = iph6->daddr.in6_u.u6_addr8[1];
             // if (!(d0 == 0xfe && (d1 & 0xc0) == 0x80))
             {
-                u32 zero = 0;
-                u32 *ndp_enabled = bpf_map_lookup_elem(&map_ndp_enabled, &zero);
-
-                if (ndp_enabled && *ndp_enabled &&
-                    !bpf_map_lookup_elem(&map_my_ip6, &dst_ip6))
+                if (is_ndp_filter_enabled() && !is_my_ip6(&dst_ip6))
                 {
                     inc_pkt_stats(stats, STATS_TYPE_DROPPED);
                     return XDP_DROP;
@@ -1093,18 +1069,13 @@ int xdp_prog_main(struct xdp_md *ctx)
 #ifdef ENABLE_ARP_FILTER
             if (iph)
             {
-                // u32 saddr;
-                // __builtin_memcpy(&saddr, &iph->saddr, sizeof(saddr));
-                // u8 *local = bpf_map_lookup_elem(&map_my_ip, &saddr);
-                u8 *local = bpf_map_lookup_elem(&map_my_ip, &iph->saddr);
-                is_loopback = (local != NULL);
+                is_loopback = is_my_ip4(iph->saddr);
             }
 #endif
 #if defined(ENABLE_NDP_FILTER) && defined(ENABLE_IPV6)
             else if (iph6)
             {
-                u8 *local6 = bpf_map_lookup_elem(&map_my_ip6, &src_ip6);
-                is_loopback = (local6 != NULL);
+                is_loopback = is_my_ip6(&src_ip6);
             }
 #endif
             if (!is_loopback)

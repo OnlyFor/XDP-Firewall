@@ -13,6 +13,10 @@
 #define XDP_RL_LRU_MAP_TYPE   BPF_MAP_TYPE_LRU_HASH
 #endif
 
+#ifdef ENABLE_RODATA_MY_IP
+const volatile xdp_rodata_cfg_t xdp_rodata_cfg SEC(".rodata.cfg") = {0};
+#endif
+
 struct
 {
     __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);

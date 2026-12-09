@@ -121,8 +121,9 @@ ifeq ($(LIBXDP_STATIC), 1)
 endif
 
 # Flags.
+BPF_CPU ?= v4
 FLAGS = -g0 -O3 -ffast-math -march=$(MCPU) -mtune=$(MCPU) -flto -falign-functions=32 -falign-loops=32 -mprefer-vector-width=256
-FLAGS_XDP = -g -O3 -ffast-math -falign-functions=32 -falign-loops=32 -mprefer-vector-width=256
+FLAGS_XDP = -g -O2 -mcpu=$(BPF_CPU)
 FLAGS_LOADER =
 
 ifeq ($(LIBXDP_STATIC), 1)

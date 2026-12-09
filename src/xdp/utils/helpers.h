@@ -15,6 +15,64 @@
 
 #include <xdp/utils/maps.h>
 
+#ifdef ENABLE_ARP_FILTER
+static __always_inline int is_arp_filter_enabled(void)
+{
+#ifdef ENABLE_RODATA_MY_IP
+    return xdp_rodata_cfg.arp_enabled != 0;
+#else
+    u32 zero = 0;
+    u32 *arp_enabled = bpf_map_lookup_elem(&map_arp_enabled, &zero);
+    return (arp_enabled && *arp_enabled);
+#endif
+}
+
+static __always_inline int is_my_ip4(u32 ip)
+{
+#ifdef ENABLE_RODATA_MY_IP
+    if (xdp_rodata_cfg.my_ip_cnt > 0 && ip == xdp_rodata_cfg.my_ips[0]) return 1;
+    if (xdp_rodata_cfg.my_ip_cnt > 1 && ip == xdp_rodata_cfg.my_ips[1]) return 1;
+    if (xdp_rodata_cfg.my_ip_cnt > 2 && ip == xdp_rodata_cfg.my_ips[2]) return 1;
+    if (xdp_rodata_cfg.my_ip_cnt > 3 && ip == xdp_rodata_cfg.my_ips[3]) return 1;
+    if (xdp_rodata_cfg.my_ip_overflow)
+        return bpf_map_lookup_elem(&map_my_ip, &ip) != NULL;
+    return 0;
+#else
+    return bpf_map_lookup_elem(&map_my_ip, &ip) != NULL;
+#endif
+}
+#endif
+
+#if defined(ENABLE_NDP_FILTER) && defined(ENABLE_IPV6)
+static __always_inline int is_ndp_filter_enabled(void)
+{
+#ifdef ENABLE_RODATA_MY_IP
+    return xdp_rodata_cfg.ndp_enabled != 0;
+#else
+    u32 zero = 0;
+    u32 *ndp_enabled = bpf_map_lookup_elem(&map_ndp_enabled, &zero);
+    return (ndp_enabled && *ndp_enabled);
+#endif
+}
+
+static __always_inline int is_my_ip6(const void *ip6_ptr)
+{
+#ifdef ENABLE_RODATA_MY_IP
+    xdp_rodata_ip6_t ip6;
+    __builtin_memcpy(&ip6, ip6_ptr, sizeof(ip6));
+    if (xdp_rodata_cfg.my_ip6_cnt > 0 && ip6.lo == xdp_rodata_cfg.my_ip6s[0].lo && ip6.hi == xdp_rodata_cfg.my_ip6s[0].hi) return 1;
+    if (xdp_rodata_cfg.my_ip6_cnt > 1 && ip6.lo == xdp_rodata_cfg.my_ip6s[1].lo && ip6.hi == xdp_rodata_cfg.my_ip6s[1].hi) return 1;
+    if (xdp_rodata_cfg.my_ip6_cnt > 2 && ip6.lo == xdp_rodata_cfg.my_ip6s[2].lo && ip6.hi == xdp_rodata_cfg.my_ip6s[2].hi) return 1;
+    if (xdp_rodata_cfg.my_ip6_cnt > 3 && ip6.lo == xdp_rodata_cfg.my_ip6s[3].lo && ip6.hi == xdp_rodata_cfg.my_ip6s[3].hi) return 1;
+    if (xdp_rodata_cfg.my_ip6_overflow)
+        return bpf_map_lookup_elem(&map_my_ip6, &ip6) != NULL;
+    return 0;
+#else
+    return bpf_map_lookup_elem(&map_my_ip6, ip6_ptr) != NULL;
+#endif
+}
+#endif
+
 #define likely(x) __builtin_expect(!!(x), 1)
 #define unlikely(x) __builtin_expect(!!(x), 0)
 
@@ -84,10 +142,7 @@ static __always_inline void junk_block_src(struct iphdr* iph, struct ipv6hdr* ip
         if (!is_private && src_msb < 224 && iph->saddr != 0)
         {
 #if defined(ENABLE_ARP_FILTER)
-            // u32 saddr_j;
-            // __builtin_memcpy(&saddr_j, &iph->saddr, sizeof(saddr_j));
-            // u8 *own = bpf_map_lookup_elem(&map_my_ip, &saddr_j);
-            if (!bpf_map_lookup_elem(&map_my_ip, &iph->saddr))
+            if (!is_my_ip4(iph->saddr))
 #endif
             {
                 u64 *allow_exp = bpf_map_lookup_elem(&map_allow_ip, &iph->saddr);
@@ -113,8 +168,7 @@ static __always_inline void junk_block_src(struct iphdr* iph, struct ipv6hdr* ip
         if (s6_msb != 0 && s6_msb < 0xfc)
         {
 #if defined(ENABLE_NDP_FILTER)
-            // u8 *own6 = bpf_map_lookup_elem(&map_my_ip6, src_ip6);
-            if (!bpf_map_lookup_elem(&map_my_ip6, src_ip6))
+            if (!is_my_ip6(src_ip6))
 #endif
             {
                 u64 *allow_exp6 = bpf_map_lookup_elem(&map_allow_ip6, src_ip6);

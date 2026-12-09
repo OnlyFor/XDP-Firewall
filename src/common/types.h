@@ -224,3 +224,23 @@ struct allow_key6
     u8  _pad[11];
 } typedef allow_key6_t;
 #endif
+
+#ifdef ENABLE_RODATA_MY_IP
+struct xdp_rodata_ip6
+{
+    u64 lo;
+    u64 hi;
+} typedef xdp_rodata_ip6_t;
+
+struct xdp_rodata_cfg
+{
+    u32 arp_enabled;
+    u32 my_ip_cnt;
+    u32 my_ip_overflow;
+    u32 ndp_enabled;
+    u32 my_ip6_cnt;
+    u32 my_ip6_overflow;
+    u32 my_ips[RODATA_MAX_MY_IPS];
+    xdp_rodata_ip6_t my_ip6s[RODATA_MAX_MY_IP6S];
+} __attribute__((__aligned__(8))) typedef xdp_rodata_cfg_t;
+#endif

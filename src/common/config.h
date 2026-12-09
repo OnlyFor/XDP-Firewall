@@ -95,6 +95,14 @@
 // 最多可以定义的 IP6 数
 #define MAX_MY_IP6S 32
 
+// 将 arp_enabled / ndp_enabled 及前 RODATA_MAX_MY_IPS(4) 个本机 IPv4/IPv6 放入只读 .rodata.cfg 段：
+// 内核加载时冻结为常量并由 JIT 直接折叠为寄存器立即数，每包 Stage 1 立省 2 次 Map Lookup；
+// 若配置的本机 IP 超过 4 个，自动回退到 map_my_ip / map_my_ip6 哈希表。
+// 注意：开启后 my_ips / my_ip6s 在程序加载时冻结，修改后需重启 xdpfw 生效（注释掉可恢复热重载）。
+#define ENABLE_RODATA_MY_IP
+#define RODATA_MAX_MY_IPS   4
+#define RODATA_MAX_MY_IP6S  4
+
 // 过滤常见的 VPS TCP 垃圾流量
 #define ENABLE_TCP_JUNK_FILTER
 // 过滤常见的 VPS UDP 垃圾流量
