@@ -289,3 +289,54 @@ int read_local_port_range(const char* path, u16* min_port, u16* max_port)
     *max_port = (u16)max;
     return 0;
 }
+
+/**
+ * Reads a single integer sysctl file (e.g. /proc/sys/net/ipv4/tcp_tw_reuse).
+ *
+ * @param path Path to the sysctl file.
+ * @param value Output pointer for the parsed integer.
+ *
+ * @return 0 on success, -1 on failure.
+ */
+int read_sysctl_int(const char* path, int* value)
+{
+    if (!path || !value)
+    {
+        return -1;
+    }
+
+    FILE* f = fopen(path, "r");
+    if (!f)
+    {
+        return -1;
+    }
+
+    char buf[64];
+    if (!fgets(buf, sizeof(buf), f))
+    {
+        fclose(f);
+        return -1;
+    }
+    fclose(f);
+
+    char* end = NULL;
+    errno = 0;
+    long v = strtol(buf, &end, 10);
+    if (errno || end == buf || v < INT_MIN || v > INT_MAX)
+    {
+        return -1;
+    }
+
+    while (isspace((unsigned char)*end))
+    {
+        end++;
+    }
+
+    if (*end != '\0')
+    {
+        return -1;
+    }
+
+    *value = (int)v;
+    return 0;
+}

@@ -13,6 +13,7 @@
 #include <sys/sysinfo.h>
 #include <time.h>
 #include <errno.h>
+#include <limits.h>
 
 struct ip_range
 {
@@ -31,6 +32,8 @@ struct port_range
 extern int cont;
 
 #define LOCAL_PORT_RANGE_PROC_PATH "/proc/sys/net/ipv4/ip_local_port_range"
+#define TCP_TIMESTAMPS_PROC_PATH   "/proc/sys/net/ipv4/tcp_timestamps"
+#define TCP_TW_REUSE_PROC_PATH     "/proc/sys/net/ipv4/tcp_tw_reuse"
 
 void print_help_menu();
 void hdl_signal(int code);
@@ -40,3 +43,4 @@ void print_tool_info();
 u64 get_boot_nano_time();
 port_range_t parse_port_range(const char* range_str);
 int read_local_port_range(const char* path, u16* min_port, u16* max_port);
+int read_sysctl_int(const char* path, int* value);

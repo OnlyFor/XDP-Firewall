@@ -49,6 +49,108 @@ struct frag_hdr {
 #endif
 
 #ifdef ENABLE_TCP_JUNK_FILTER
+static __noinline int is_tcp_junk_port(u16 dport)
+{
+    return (TCP_JUNK_PORTS(JUNK_MATCH_PORT, JUNK_MATCH_RANGE) 0);
+}
+#endif
+
+#ifdef ENABLE_UDP_JUNK_FILTER
+static __noinline int is_udp_junk_port(u16 dport)
+{
+    return (UDP_JUNK_PORTS(JUNK_MATCH_PORT, JUNK_MATCH_RANGE) 0);
+}
+#endif
+
+#ifdef ENABLE_ALLOW_CACHE
+static __noinline int allow_cache_check4(u32 src_ip, u32 dst_ip, u64 ports_proto, u64 now, int over_rate)
+{
+    allow_key4_t akey = {0};
+    akey.src_ip   = src_ip;
+    akey.dst_ip   = dst_ip;
+    akey.src_port = (u16)(ports_proto & 0xFFFF);
+    akey.dst_port = (u16)((ports_proto >> 16) & 0xFFFF);
+    akey.protocol = (u8)(ports_proto >> 32);
+
+    u64 *allowed = bpf_map_lookup_elem(&map_allow, &akey);
+    if (allowed && *allowed > now)
+    {
+        if (over_rate)
+        {
+            bpf_map_delete_elem(&map_allow, &akey);
+            bpf_map_delete_elem(&map_allow_ip, &src_ip);
+            return 0;
+        }
+        return 1;
+    }
+
+    return 0;
+}
+
+static __noinline void allow_cache_insert4(u32 src_ip, u32 dst_ip, u64 ports_proto, u64 expire)
+{
+    allow_key4_t akey = {0};
+    akey.src_ip   = src_ip;
+    akey.dst_ip   = dst_ip;
+    akey.src_port = (u16)(ports_proto & 0xFFFF);
+    akey.dst_port = (u16)((ports_proto >> 16) & 0xFFFF);
+    akey.protocol = (u8)(ports_proto >> 32);
+
+    bpf_map_update_elem(&map_allow, &akey, &expire, BPF_ANY);
+
+    u64 *old_ip_exp = bpf_map_lookup_elem(&map_allow_ip, &src_ip);
+    if (!old_ip_exp || expire > *old_ip_exp)
+    {
+        bpf_map_update_elem(&map_allow_ip, &src_ip, &expire, BPF_ANY);
+    }
+}
+
+#ifdef ENABLE_IPV6
+static __noinline int allow_cache_check6(const void *src_ip6, const void *dst_ip6, u64 ports_proto, u64 now, int over_rate)
+{
+    allow_key6_t akey6 = {0};
+    memcpy(&akey6.src_ip6, src_ip6, sizeof(akey6.src_ip6));
+    memcpy(&akey6.dst_ip6, dst_ip6, sizeof(akey6.dst_ip6));
+    akey6.src_port = (u16)(ports_proto & 0xFFFF);
+    akey6.dst_port = (u16)((ports_proto >> 16) & 0xFFFF);
+    akey6.protocol = (u8)(ports_proto >> 32);
+
+    u64 *allowed6 = bpf_map_lookup_elem(&map_allow6, &akey6);
+    if (allowed6 && *allowed6 > now)
+    {
+        if (over_rate)
+        {
+            bpf_map_delete_elem(&map_allow6, &akey6);
+            bpf_map_delete_elem(&map_allow_ip6, &akey6.src_ip6);
+            return 0;
+        }
+        return 1;
+    }
+
+    return 0;
+}
+
+static __noinline void allow_cache_insert6(const void *src_ip6, const void *dst_ip6, u64 ports_proto, u64 expire)
+{
+    allow_key6_t akey6 = {0};
+    memcpy(&akey6.src_ip6, src_ip6, sizeof(akey6.src_ip6));
+    memcpy(&akey6.dst_ip6, dst_ip6, sizeof(akey6.dst_ip6));
+    akey6.src_port = (u16)(ports_proto & 0xFFFF);
+    akey6.dst_port = (u16)((ports_proto >> 16) & 0xFFFF);
+    akey6.protocol = (u8)(ports_proto >> 32);
+
+    bpf_map_update_elem(&map_allow6, &akey6, &expire, BPF_ANY);
+
+    u64 *old_ip6_exp = bpf_map_lookup_elem(&map_allow_ip6, &akey6.src_ip6);
+    if (!old_ip6_exp || expire > *old_ip6_exp)
+    {
+        bpf_map_update_elem(&map_allow_ip6, &akey6.src_ip6, &expire, BPF_ANY);
+    }
+}
+#endif
+#endif
+
+#ifdef ENABLE_TCP_JUNK_FILTER
 struct tfo_scan_ctx
 {
     const u8 *options;
@@ -825,7 +927,7 @@ int xdp_prog_main(struct xdp_md *ctx)
 
         // ---- Step 0b: Junk destination ports ----
         // 注意本机 net.ipv4.ip_local_reserved_ports 需要预留高端口；端口表定义于 common/config.h
-        int junk_port = (TCP_JUNK_PORTS(JUNK_MATCH_PORT, JUNK_MATCH_RANGE) 0);
+        int junk_port = is_tcp_junk_port(dport);
 
         if (junk_port)
         {
@@ -1101,7 +1203,7 @@ int xdp_prog_main(struct xdp_md *ctx)
 
             // ---- Step E: Junk destination ports (dport) ----
             // 注意本机 net.ipv4.ip_local_reserved_ports 需要预留高端口；端口表定义于 common/config.h
-            int junk_port = (UDP_JUNK_PORTS(JUNK_MATCH_PORT, JUNK_MATCH_RANGE) 0);
+            int junk_port = is_udp_junk_port(dport);
 
             if (junk_port && sport != 53)
             {
@@ -1249,7 +1351,9 @@ int xdp_prog_main(struct xdp_md *ctx)
             outbound_over_rate = 1;
         }
 #endif
-        int outbound_match = outbound_over_rate ? OUTBOUND_MATCH_NONE : is_local_outbound_flow(ctx, iph, iph6, tcph, udph);
+        int outbound_match = outbound_over_rate
+            ? OUTBOUND_MATCH_NONE
+            : is_local_outbound_flow(ctx, iph, iph6, &src_ip6, &dst_ip6, tcph, udph);
         if (outbound_match)
         {
 #if defined(ENABLE_FILTER_LOGGING) && defined(ENABLE_OUTBOUND_BYPASS_LOG)
@@ -1269,113 +1373,42 @@ int xdp_prog_main(struct xdp_md *ctx)
 #ifdef ENABLE_ALLOW_CACHE
     // Check allow cache — skip filter loop if this flow was recently allowed.
     // Requires L4 headers parsed above (tcph/udph from ENABLE_FILTERS block).
-    if (protocol == IPPROTO_TCP || protocol == IPPROTO_UDP)
+    if (tcph || udph)
     {
-        u16 sport, dport;
-        u8 proto;
-        int has_l4 = 0;
-
-        if (tcph)
-        {
-            sport = tcph->source;
-            dport = tcph->dest;
-            proto = IPPROTO_TCP;
-            has_l4 = 1;
-        }
-        else if (udph)
-        {
-            sport = udph->source;
-            dport = udph->dest;
-            proto = IPPROTO_UDP;
-            has_l4 = 1;
-        }
-
-        if (has_l4)
-        {
-            if (iph)
-            {
-                allow_key4_t akey = {0};
-                akey.src_ip   = iph->saddr;
-                akey.dst_ip   = iph->daddr;
-                akey.src_port = sport;
-                akey.dst_port = dport;
-                akey.protocol = proto;
-
-                u64 *allowed = bpf_map_lookup_elem(&map_allow, &akey);
-
-                if (allowed && *allowed > now)
-                {
-                    int over_rate = 0;
+        int over_rate = 0;
 
 #ifdef ENABLE_RL_FLOW
-                    if ((ALLOW_CACHE_MAX_FLOW_PPS > 0 && flow_pps > ALLOW_CACHE_MAX_FLOW_PPS) ||
-                        (ALLOW_CACHE_MAX_FLOW_BPS > 0 && flow_bps > ALLOW_CACHE_MAX_FLOW_BPS))
-                    {
-                        over_rate = 1;
-                    }
+        if ((ALLOW_CACHE_MAX_FLOW_PPS > 0 && flow_pps > ALLOW_CACHE_MAX_FLOW_PPS) ||
+            (ALLOW_CACHE_MAX_FLOW_BPS > 0 && flow_bps > ALLOW_CACHE_MAX_FLOW_BPS))
+        {
+            over_rate = 1;
+        }
 #endif
 #ifdef ENABLE_RL_IP
-                    if ((ALLOW_CACHE_MAX_IP_PPS > 0 && ip_pps > ALLOW_CACHE_MAX_IP_PPS) ||
-                        (ALLOW_CACHE_MAX_IP_BPS > 0 && ip_bps > ALLOW_CACHE_MAX_IP_BPS))
-                    {
-                        over_rate = 1;
-                    }
+        if ((ALLOW_CACHE_MAX_IP_PPS > 0 && ip_pps > ALLOW_CACHE_MAX_IP_PPS) ||
+            (ALLOW_CACHE_MAX_IP_BPS > 0 && ip_bps > ALLOW_CACHE_MAX_IP_BPS))
+        {
+            over_rate = 1;
+        }
 #endif
-                    if (over_rate)
-                    {
-                        bpf_map_delete_elem(&map_allow, &akey);
-                        bpf_map_delete_elem(&map_allow_ip, &iph->saddr);
-                    }
-                    else
-                    {
-                        inc_pkt_stats(stats, STATS_TYPE_ALLOWED);
-                        return XDP_PASS;
-                    }
-                }
-            }
+        u64 ports_proto = ((u64)protocol << 32) | ((u64)dst_port << 16) | (u64)src_port;
+        int cache_hit = 0;
+
+        if (iph)
+        {
+            cache_hit = allow_cache_check4(iph->saddr, iph->daddr, ports_proto, now, over_rate);
+        }
 #ifdef ENABLE_IPV6
-            else if (iph6)
-            {
-                allow_key6_t akey6 = {0};
-                akey6.src_ip6   = src_ip6;
-                akey6.dst_ip6   = dst_ip6;
-                akey6.src_port  = sport;
-                akey6.dst_port  = dport;
-                akey6.protocol  = proto;
-
-                u64 *allowed6 = bpf_map_lookup_elem(&map_allow6, &akey6);
-
-                if (allowed6 && *allowed6 > now)
-                {
-                    int over_rate = 0;
-
-#ifdef ENABLE_RL_FLOW
-                    if ((ALLOW_CACHE_MAX_FLOW_PPS > 0 && flow_pps > ALLOW_CACHE_MAX_FLOW_PPS) ||
-                        (ALLOW_CACHE_MAX_FLOW_BPS > 0 && flow_bps > ALLOW_CACHE_MAX_FLOW_BPS))
-                    {
-                        over_rate = 1;
-                    }
+        else if (iph6)
+        {
+            cache_hit = allow_cache_check6(&src_ip6, &dst_ip6, ports_proto, now, over_rate);
+        }
 #endif
-#ifdef ENABLE_RL_IP
-                    if ((ALLOW_CACHE_MAX_IP_PPS > 0 && ip_pps > ALLOW_CACHE_MAX_IP_PPS) ||
-                        (ALLOW_CACHE_MAX_IP_BPS > 0 && ip_bps > ALLOW_CACHE_MAX_IP_BPS))
-                    {
-                        over_rate = 1;
-                    }
-#endif
-                    if (over_rate)
-                    {
-                        bpf_map_delete_elem(&map_allow6, &akey6);
-                        bpf_map_delete_elem(&map_allow_ip6, &src_ip6);
-                    }
-                    else
-                    {
-                        inc_pkt_stats(stats, STATS_TYPE_ALLOWED);
-                        return XDP_PASS;
-                    }
-                }
-            }
-#endif
+
+        if (cache_hit)
+        {
+            inc_pkt_stats(stats, STATS_TYPE_ALLOWED);
+            return XDP_PASS;
         }
     }
 #endif
@@ -1456,86 +1489,39 @@ matched:
     {
 #ifdef ENABLE_ALLOW_CACHE
         // Cache this flow (5-tuple) to skip filter loop on future packets.
-        if (rule.allow_time > 0 && (protocol == IPPROTO_TCP || protocol == IPPROTO_UDP))
+        if (rule.allow_time > 0 && (tcph || udph))
         {
-            u16 sport, dport;
-            u8 proto;
-            int has_l4 = 0;
-
-            if (tcph)
-            {
-                sport = tcph->source;
-                dport = tcph->dest;
-                proto = IPPROTO_TCP;
-                has_l4 = 1;
-            }
-            else if (udph)
-            {
-                sport = udph->source;
-                dport = udph->dest;
-                proto = IPPROTO_UDP;
-                has_l4 = 1;
-            }
-
-            if (has_l4)
-            {
-                int over_rate = 0;
+            int over_rate = 0;
 
 #ifdef ENABLE_RL_FLOW
-                if ((ALLOW_CACHE_MAX_FLOW_PPS > 0 && flow_pps > ALLOW_CACHE_MAX_FLOW_PPS) ||
-                    (ALLOW_CACHE_MAX_FLOW_BPS > 0 && flow_bps > ALLOW_CACHE_MAX_FLOW_BPS))
-                {
-                    over_rate = 1;
-                }
+            if ((ALLOW_CACHE_MAX_FLOW_PPS > 0 && flow_pps > ALLOW_CACHE_MAX_FLOW_PPS) ||
+                (ALLOW_CACHE_MAX_FLOW_BPS > 0 && flow_bps > ALLOW_CACHE_MAX_FLOW_BPS))
+            {
+                over_rate = 1;
+            }
 #endif
 #ifdef ENABLE_RL_IP
-                if ((ALLOW_CACHE_MAX_IP_PPS > 0 && ip_pps > ALLOW_CACHE_MAX_IP_PPS) ||
-                    (ALLOW_CACHE_MAX_IP_BPS > 0 && ip_bps > ALLOW_CACHE_MAX_IP_BPS))
-                {
-                    over_rate = 1;
-                }
+            if ((ALLOW_CACHE_MAX_IP_PPS > 0 && ip_pps > ALLOW_CACHE_MAX_IP_PPS) ||
+                (ALLOW_CACHE_MAX_IP_BPS > 0 && ip_bps > ALLOW_CACHE_MAX_IP_BPS))
+            {
+                over_rate = 1;
+            }
 #endif
-                if (!over_rate)
+            if (!over_rate)
+            {
+                u64 expire = now + (rule.allow_time * NANO_TO_SEC);
+                u64 ports_proto = ((u64)protocol << 32) | ((u64)dst_port << 16) | (u64)src_port;
+
+                if (iph)
                 {
-                    u64 expire = now + (rule.allow_time * NANO_TO_SEC);
-
-                    if (iph)
-                    {
-                        allow_key4_t akey = {0};
-                        akey.src_ip   = iph->saddr;
-                        akey.dst_ip   = iph->daddr;
-                        akey.src_port = sport;
-                        akey.dst_port = dport;
-                        akey.protocol = proto;
-
-                        bpf_map_update_elem(&map_allow, &akey, &expire, BPF_ANY);
-
-                        u64 *old_ip_exp = bpf_map_lookup_elem(&map_allow_ip, &iph->saddr);
-                        if (!old_ip_exp || expire > *old_ip_exp)
-                        {
-                            bpf_map_update_elem(&map_allow_ip, &iph->saddr, &expire, BPF_ANY);
-                        }
-                    }
+                    allow_cache_insert4(iph->saddr, iph->daddr, ports_proto, expire);
+                }
 #ifdef ENABLE_IPV6
-                    else if (iph6)
-                    {
-                        allow_key6_t akey6 = {0};
-                        akey6.src_ip6  = src_ip6;
-                        akey6.dst_ip6  = dst_ip6;
-                        akey6.src_port = sport;
-                        akey6.dst_port = dport;
-                        akey6.protocol = proto;
-
-                        bpf_map_update_elem(&map_allow6, &akey6, &expire, BPF_ANY);
-
-                        u64 *old_ip6_exp = bpf_map_lookup_elem(&map_allow_ip6, &src_ip6);
-                        if (!old_ip6_exp || expire > *old_ip6_exp)
-                        {
-                            bpf_map_update_elem(&map_allow_ip6, &src_ip6, &expire, BPF_ANY);
-                        }
-                    }
-#endif
+                else if (iph6)
+                {
+                    allow_cache_insert6(&src_ip6, &dst_ip6, ports_proto, expire);
                 }
+#endif
             }
         }
 #endif

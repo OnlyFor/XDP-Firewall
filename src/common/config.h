@@ -182,8 +182,18 @@
 #endif
 #define OUTBOUND_PORT_MIN 40000
 #define OUTBOUND_PORT_MAX 41999
-#if OUTBOUND_PORT_MIN < 1 || OUTBOUND_PORT_MAX > 65535 || OUTBOUND_PORT_MIN > OUTBOUND_PORT_MAX
-#error "OUTBOUND_PORT_MIN/OUTBOUND_PORT_MAX must satisfy 1 <= MIN <= MAX <= 65535"
+#if OUTBOUND_PORT_MIN < 1024 || OUTBOUND_PORT_MAX > 65535 || OUTBOUND_PORT_MIN > OUTBOUND_PORT_MAX
+#error "OUTBOUND_PORT_MIN/OUTBOUND_PORT_MAX must satisfy 1024 <= MIN <= MAX <= 65535"
+#endif
+// 启动时校验系统 sysctl tcp_timestamps / tcp_tw_reuse（防止小端口范围下 TIME_WAIT 耗尽可用端口）
+// Linux 中 tcp_tw_reuse=2 仅对 loopback 生效，外网出站需为 1；设为 -1 可跳过对应启动校验
+#define OUTBOUND_TCP_TIMESTAMPS 1
+#define OUTBOUND_TCP_TW_REUSE   1
+#if OUTBOUND_TCP_TIMESTAMPS < -1 || OUTBOUND_TCP_TIMESTAMPS > 2
+#error "OUTBOUND_TCP_TIMESTAMPS must be -1 (skip) or 0..2"
+#endif
+#if OUTBOUND_TCP_TW_REUSE < -1 || OUTBOUND_TCP_TW_REUSE > 2
+#error "OUTBOUND_TCP_TW_REUSE must be -1 (skip) or 0..2"
 #endif
 #define JUNK_ASSERT_NO_OUTBOUND_OVERLAP_PORT(p) \
     _Static_assert((p) < OUTBOUND_PORT_MIN || (p) > OUTBOUND_PORT_MAX, \

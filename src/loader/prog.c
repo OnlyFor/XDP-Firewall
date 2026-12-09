@@ -214,6 +214,42 @@ int main(int argc, char *argv[])
             free_cfg(&cfg);
             return EXIT_FAILURE;
         }
+
+#if OUTBOUND_TCP_TIMESTAMPS >= 0
+        int sys_tcp_timestamps = -1;
+        if (read_sysctl_int(TCP_TIMESTAMPS_PROC_PATH, &sys_tcp_timestamps) != 0)
+        {
+            log_msg(&cfg, 0, 1, "[ERROR] Failed to read '%s' for ENABLE_OUTBOUND_BYPASS verification.", TCP_TIMESTAMPS_PROC_PATH);
+            free_cfg(&cfg);
+            return EXIT_FAILURE;
+        }
+
+        if (sys_tcp_timestamps != OUTBOUND_TCP_TIMESTAMPS)
+        {
+            log_msg(&cfg, 0, 1, "[ERROR] Sysctl net.ipv4.tcp_timestamps (%d) does not match compiled OUTBOUND_TCP_TIMESTAMPS (%d). Run: sysctl -w net.ipv4.tcp_timestamps=%d",
+                    sys_tcp_timestamps, OUTBOUND_TCP_TIMESTAMPS, OUTBOUND_TCP_TIMESTAMPS);
+            free_cfg(&cfg);
+            return EXIT_FAILURE;
+        }
+#endif
+
+#if OUTBOUND_TCP_TW_REUSE >= 0
+        int sys_tcp_tw_reuse = -1;
+        if (read_sysctl_int(TCP_TW_REUSE_PROC_PATH, &sys_tcp_tw_reuse) != 0)
+        {
+            log_msg(&cfg, 0, 1, "[ERROR] Failed to read '%s' for ENABLE_OUTBOUND_BYPASS verification.", TCP_TW_REUSE_PROC_PATH);
+            free_cfg(&cfg);
+            return EXIT_FAILURE;
+        }
+
+        if (sys_tcp_tw_reuse != OUTBOUND_TCP_TW_REUSE)
+        {
+            log_msg(&cfg, 0, 1, "[ERROR] Sysctl net.ipv4.tcp_tw_reuse (%d) does not match compiled OUTBOUND_TCP_TW_REUSE (%d). Run: sysctl -w net.ipv4.tcp_tw_reuse=%d",
+                    sys_tcp_tw_reuse, OUTBOUND_TCP_TW_REUSE, OUTBOUND_TCP_TW_REUSE);
+            free_cfg(&cfg);
+            return EXIT_FAILURE;
+        }
+#endif
     }
 #endif
 

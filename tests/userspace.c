@@ -102,8 +102,29 @@ static void test_parsers(void)
         assert(pr_f && fputs(bad_pr[i], pr_f) >= 0 && fclose(pr_f) == 0);
         assert(read_local_port_range(pr_path, &pr_min, &pr_max) != 0);
     }
+
+    int sys_val = -1;
+    const char *good_int[] = {"0\n", "1\n", " 2 \t\n"};
+    const int good_int_expected[] = {0, 1, 2};
+    for (size_t i = 0; i < sizeof(good_int) / sizeof(*good_int); i++)
+    {
+        pr_f = fopen(pr_path, "w");
+        assert(pr_f && fputs(good_int[i], pr_f) >= 0 && fclose(pr_f) == 0);
+        assert(read_sysctl_int(pr_path, &sys_val) == 0 && sys_val == good_int_expected[i]);
+    }
+    const char *bad_int[] = {"", "\n", "1 extra\n", "abc\n", "99999999999999999999999\n"};
+    for (size_t i = 0; i < sizeof(bad_int) / sizeof(*bad_int); i++)
+    {
+        pr_f = fopen(pr_path, "w");
+        assert(pr_f && fputs(bad_int[i], pr_f) >= 0 && fclose(pr_f) == 0);
+        assert(read_sysctl_int(pr_path, &sys_val) != 0);
+    }
+    assert(read_sysctl_int(NULL, &sys_val) != 0);
+    assert(read_sysctl_int(pr_path, NULL) != 0);
+
     unlink(pr_path);
     assert(read_local_port_range(pr_path, &pr_min, &pr_max) != 0);
+    assert(read_sysctl_int(pr_path, &sys_val) != 0);
 }
 
 static void write_config(const char *path, const char *data)
