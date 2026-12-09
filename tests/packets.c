@@ -7,7 +7,8 @@
 
 static void *lookup(const void *map, const void *key);
 static long update(const void *map, const void *key, const void *value, u64 flags);
-static u64 mock_now(void) { return NANO_TO_SEC; }
+static u64 mock_time_ns = NANO_TO_SEC;
+static u64 mock_now(void) { return mock_time_ns; }
 static long loop(u32 count, long (*callback)(u32, void *), void *ctx, u64 flags)
 {
     for (u32 i = 0; i < count; i++)
@@ -101,11 +102,13 @@ static filter_t filter;
 static stats_t counters;
 static int blocked;
 static u64 expires;
+#ifdef ENABLE_IPV6
 static u128 blocked_ip6;
 static int check_block_key;
+#endif
+#ifdef ENABLE_RL_FLOW
 static int mock_use_flow_stats;
 static cl_stats_t mock_flow_stats;
-#ifdef ENABLE_RL_FLOW
 static flow_t mock_last_flow_key;
 static int mock_match_flow_dport;
 static u16 mock_flow_dport;
@@ -113,12 +116,54 @@ static u16 mock_flow_dport;
 static flow6_t mock_last_flow6_key;
 #endif
 #endif
+#ifdef ENABLE_RL_IP
 static int mock_use_ip_stats;
 static cl_stats_t mock_ip_stats;
+#endif
+#if defined(ENABLE_FILTERS) && defined(ENABLE_FILTER_LOGGING) && defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_BYPASS_LOG)
+#define MOCK_OB_LOG_CAP 16
+static struct { allow_key4_t key; u64 val; int used; } mock_ob_log[MOCK_OB_LOG_CAP];
+#ifdef ENABLE_IPV6
+static struct { allow_key6_t key; u64 val; int used; } mock_ob_log6[MOCK_OB_LOG_CAP];
+#endif
+static void mock_reset_ob_log(void)
+{
+    memset(mock_ob_log, 0, sizeof(mock_ob_log));
+#ifdef ENABLE_IPV6
+    memset(mock_ob_log6, 0, sizeof(mock_ob_log6));
+#endif
+}
+#endif
 static void *lookup(const void *map, const void *key)
 {
     if (map == &map_stats) return &counters;
     if (map == &map_filters) return *(const u32 *)key == 0 && filter.set ? &filter : NULL;
+#if defined(ENABLE_FILTERS) && defined(ENABLE_FILTER_LOGGING) && defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_BYPASS_LOG)
+    if (map == &map_outbound_log)
+    {
+        for (int i = 0; i < MOCK_OB_LOG_CAP; i++)
+        {
+            if (mock_ob_log[i].used && memcmp(&mock_ob_log[i].key, key, sizeof(allow_key4_t)) == 0)
+            {
+                return &mock_ob_log[i].val;
+            }
+        }
+        return NULL;
+    }
+#ifdef ENABLE_IPV6
+    if (map == &map_outbound_log6)
+    {
+        for (int i = 0; i < MOCK_OB_LOG_CAP; i++)
+        {
+            if (mock_ob_log6[i].used && memcmp(&mock_ob_log6[i].key, key, sizeof(allow_key6_t)) == 0)
+            {
+                return &mock_ob_log6[i].val;
+            }
+        }
+        return NULL;
+    }
+#endif
+#endif
 #ifdef ENABLE_RL_FLOW
     if (map == &map_flow_stats)
     {
@@ -148,15 +193,64 @@ static void *lookup(const void *map, const void *key)
 #endif
     )) return &mock_ip_stats;
 #endif
+#ifdef ENABLE_IPV6
     if (map == &map_block6 && check_block_key)
     {
         return memcmp(key, &blocked_ip6, 16) == 0 ? &expires : NULL;
     }
-    if (map == &map_block || map == &map_block6) return blocked ? &expires : NULL;
+    if (map == &map_block6) return blocked ? &expires : NULL;
+#endif
+    if (map == &map_block) return blocked ? &expires : NULL;
     return NULL;
 }
 static long update(const void *map, const void *key, const void *value, u64 flags)
 {
+#if defined(ENABLE_FILTERS) && defined(ENABLE_FILTER_LOGGING) && defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_BYPASS_LOG)
+    if (map == &map_outbound_log)
+    {
+        int free_idx = -1;
+        for (int i = 0; i < MOCK_OB_LOG_CAP; i++)
+        {
+            if (mock_ob_log[i].used && memcmp(&mock_ob_log[i].key, key, sizeof(allow_key4_t)) == 0)
+            {
+                if (flags == BPF_NOEXIST) return -1;
+                mock_ob_log[i].val = *(const u64 *)value;
+                return 0;
+            }
+            if (!mock_ob_log[i].used && free_idx < 0) free_idx = i;
+        }
+        if (free_idx < 0) free_idx = 0;
+        mock_ob_log[free_idx].key = *(const allow_key4_t *)key;
+        mock_ob_log[free_idx].val = *(const u64 *)value;
+        mock_ob_log[free_idx].used = 1;
+        return 0;
+    }
+#ifdef ENABLE_IPV6
+    if (map == &map_outbound_log6)
+    {
+        int free_idx = -1;
+        for (int i = 0; i < MOCK_OB_LOG_CAP; i++)
+        {
+            if (mock_ob_log6[i].used && memcmp(&mock_ob_log6[i].key, key, sizeof(allow_key6_t)) == 0)
+            {
+                if (flags == BPF_NOEXIST) return -1;
+                mock_ob_log6[i].val = *(const u64 *)value;
+                return 0;
+            }
+            if (!mock_ob_log6[i].used && free_idx < 0) free_idx = i;
+        }
+        if (free_idx < 0) free_idx = 0;
+        mock_ob_log6[free_idx].key = *(const allow_key6_t *)key;
+        mock_ob_log6[free_idx].val = *(const u64 *)value;
+        mock_ob_log6[free_idx].used = 1;
+        return 0;
+    }
+#endif
+#endif
+    (void)map;
+    (void)key;
+    (void)value;
+    (void)flags;
     return 0;
 }
 
@@ -180,6 +274,10 @@ static void test_outbound_bypass(void)
 
     // Configure a catch-all drop filter so only outbound bypass can return XDP_PASS.
     blocked = 0;
+    mock_time_ns = NANO_TO_SEC;
+#if defined(ENABLE_FILTERS) && defined(ENABLE_FILTER_LOGGING) && defined(ENABLE_OUTBOUND_BYPASS_LOG)
+    mock_reset_ob_log();
+#endif
     filter = (filter_t){.set = 1, .action = 0};
 
     ob_eth->h_proto = htons(ETH_P_IP);
@@ -258,6 +356,14 @@ static void test_outbound_bypass(void)
         assert(run(ob_pkt, tcp4_len) == XDP_PASS);
         assert(mock_log_submits == prev_logs);
         mock_use_flow_stats = 0;
+#else
+        // Without ENABLE_RL_FLOW, cache throttles duplicate SYN+ACK within 1s, then allows again after 1s.
+        prev_logs = mock_log_submits;
+        assert(run(ob_pkt, tcp4_len) == XDP_PASS);
+        assert(mock_log_submits == prev_logs);
+        mock_time_ns += 2 * NANO_TO_SEC;
+        assert(run(ob_pkt, tcp4_len) == XDP_PASS);
+        assert(mock_log_submits == prev_logs + 1);
 #endif
 #else
         (void)prev_logs;
@@ -376,20 +482,42 @@ static void test_outbound_bypass(void)
     assert(run(ob_pkt, udp4_len) == XDP_PASS);
     assert(mock_last_lookup_is_tcp == 0);
     assert(mock_sock_releases == prev_releases + 1);
-#if defined(ENABLE_FILTER_LOGGING) && defined(ENABLE_OUTBOUND_BYPASS_LOG) && defined(ENABLE_RL_FLOW)
-    // First UDP packet in the 1s window (flow_pps == 1) logs once; subsequent packets do not flood logs.
+#if defined(ENABLE_FILTER_LOGGING) && defined(ENABLE_OUTBOUND_BYPASS_LOG)
+    // First packet of a connected UDP flow logs once.
     assert(mock_log_submits == prev_logs + 1);
     assert(mock_log_event.filter_id == OUTBOUND_BYPASS_LOG_ID);
     assert(mock_log_event.protocol == IPPROTO_UDP);
 
-    mock_use_flow_stats = 1;
-    mock_flow_stats.pps = 1;
-    mock_flow_stats.bps = 0;
-    mock_flow_stats.next_update = mock_now() + NANO_TO_SEC;
+    // Subsequent packets stay silent across 1s flow_pps resets while within idle window.
     prev_logs = mock_log_submits;
+    mock_time_ns += 2 * NANO_TO_SEC;
     assert(run(ob_pkt, udp4_len) == XDP_PASS);
     assert(mock_log_submits == prev_logs);
-    mock_use_flow_stats = 0;
+
+    // Activity past half the idle TTL slides the expiry forward without re-logging.
+    u64 udp_idle_ns = (u64)OUTBOUND_BYPASS_UDP_LOG_IDLE_TIME * NANO_TO_SEC;
+    mock_time_ns += (udp_idle_ns / 2) + NANO_TO_SEC;
+    assert(run(ob_pkt, udp4_len) == XDP_PASS);
+    assert(mock_log_submits == prev_logs);
+
+    // Past the original deadline (but still within the slid deadline) remains silent.
+    mock_time_ns += (udp_idle_ns / 2) + NANO_TO_SEC;
+    assert(run(ob_pkt, udp4_len) == XDP_PASS);
+    assert(mock_log_submits == prev_logs);
+
+    // Once idle for >= OUTBOUND_BYPASS_UDP_LOG_IDLE_TIME, a new packet logs once again.
+    mock_time_ns += udp_idle_ns + NANO_TO_SEC;
+    assert(run(ob_pkt, udp4_len) == XDP_PASS);
+    assert(mock_log_submits == prev_logs + 1);
+
+#if OUTBOUND_PORT_MAX > OUTBOUND_PORT_MIN
+    // A second connected UDP flow on another local port logs independently.
+    prev_logs = mock_log_submits;
+    ob_udp->dest = htons(OUTBOUND_PORT_MIN + 1);
+    assert(run(ob_pkt, udp4_len) == XDP_PASS);
+    assert(mock_log_submits == prev_logs + 1);
+    ob_udp->dest = htons(OUTBOUND_PORT_MIN);
+#endif
 #else
     (void)prev_logs;
 #endif
@@ -448,10 +576,17 @@ static void test_outbound_bypass(void)
 
     mock_sock.state = BPF_TCP_ESTABLISHED;
     prev_releases = mock_sock_releases;
+    prev_logs = mock_log_submits;
     assert(run(ob_pkt, udp6_len) == XDP_PASS);
     assert(mock_last_lookup_is_tcp == 0);
     assert(mock_last_tuple_size == sizeof(mock_last_tuple.ipv6));
     assert(mock_sock_releases == prev_releases + 1);
+#if defined(ENABLE_FILTER_LOGGING) && defined(ENABLE_OUTBOUND_BYPASS_LOG)
+    assert(mock_log_submits == prev_logs + 1);
+    mock_time_ns += 2 * NANO_TO_SEC;
+    assert(run(ob_pkt, udp6_len) == XDP_PASS);
+    assert(mock_log_submits == prev_logs + 1);
+#endif
 
     mock_sock.state = BPF_TCP_CLOSE;
     prev_releases = mock_sock_releases;
@@ -471,6 +606,7 @@ int main(void)
     unsigned char *packet = storage + 2;
     const size_t packet_len = sizeof(storage) - 2;
     struct ethhdr *eth = (void *)packet;
+#ifdef ENABLE_IPV6
     struct ipv6hdr *ip6 = (void *)(eth + 1);
     struct icmp6hdr *icmp6 = (void *)(ip6 + 1);
     eth->h_proto = htons(ETH_P_IPV6);
@@ -498,11 +634,13 @@ int main(void)
     assert(run(packet, packet_len) == XDP_DROP);
     assert(run(packet, sizeof(*eth) + sizeof(*ip6)) == XDP_DROP);
     filter.set = 0;
+    // Stage 3 drops non-TCP/UDP/ICMP/ICMPv6 protocols (including GRE) whether blocked or not.
     blocked = 1;
     ip6->nexthdr = IPPROTO_GRE;
     assert(run(packet, packet_len) == XDP_DROP);
     blocked = 0;
-    assert(run(packet, packet_len) == XDP_PASS);
+    assert(run(packet, packet_len) == XDP_DROP);
+    ip6->nexthdr = IPPROTO_ICMPV6;
     ip6->saddr.s6_addr[15] = 1;
     memcpy(&blocked_ip6, &ip6->saddr, sizeof(blocked_ip6));
     check_block_key = 1;
@@ -510,26 +648,67 @@ int main(void)
     ip6->saddr.s6_addr[15] = 2;
     assert(run(packet, packet_len) == XDP_PASS);
     check_block_key = 0;
+#endif
 
     memset(packet, 0, packet_len);
     eth->h_proto = htons(ETH_P_IP);
     struct iphdr *ip = (void *)(eth + 1);
+    struct udphdr *udp = (void *)(ip + 1);
+    size_t udp4_len = sizeof(*eth) + sizeof(*ip) + sizeof(*udp);
     ip->version = 4;
     ip->ihl = 4;
+    ip->ttl = 64;
+    ip->tot_len = htons((u16)(sizeof(*ip) + sizeof(*udp)));
     ip->protocol = IPPROTO_UDP;
-    assert(run(packet, packet_len) == XDP_DROP);
+    ip->saddr = htonl(0xc0000201);
+    ip->daddr = htonl(0xcb007101);
+    udp->source = htons(12345);
+    udp->dest = htons(54321);
+    udp->len = htons(sizeof(*udp));
+    assert(run(packet, udp4_len) == XDP_DROP);
     ip->ihl = 5;
-    assert(run(packet, packet_len) == XDP_PASS);
+    assert(run(packet, udp4_len) == XDP_PASS);
+#ifdef ENABLE_UDP_JUNK_FILTER
+    // Shared UDP_JUNK_PORTS table drops configured junk destination ports.
+    udp->dest = htons(53413);
+    assert(run(packet, udp4_len) == XDP_DROP);
+    udp->dest = htons(54321);
+#endif
+#ifdef ENABLE_TCP_JUNK_FILTER
+    // Shared TCP_JUNK_PORTS table drops both single junk ports and junk ranges.
+    struct tcphdr *tcp = (void *)(ip + 1);
+    size_t tcp4_len = sizeof(*eth) + sizeof(*ip) + sizeof(*tcp);
+    memset(tcp, 0, sizeof(*tcp));
+    ip->tot_len = htons((u16)(sizeof(*ip) + sizeof(*tcp)));
+    ip->protocol = IPPROTO_TCP;
+    tcp->source = htons(12345);
+    tcp->doff = 5;
+    tcp->ack = 1;
+    tcp->dest = htons(37215);
+    assert(run(packet, tcp4_len) == XDP_DROP);
+    tcp->dest = htons(49665);
+    assert(run(packet, tcp4_len) == XDP_DROP);
+    tcp->dest = htons(54321);
+    assert(run(packet, tcp4_len) == XDP_PASS);
+    ip->tot_len = htons((u16)(sizeof(*ip) + sizeof(*udp)));
+    ip->protocol = IPPROTO_UDP;
+    memset(udp, 0, sizeof(*udp));
+    udp->source = htons(12345);
+    udp->dest = htons(54321);
+    udp->len = htons(sizeof(*udp));
+#endif
     filter = (filter_t){.set = 1};
     filter.ip.do_src_ip = 1;
+    filter.ip.src_ip = htonl(0xc0000202);
     filter.ip.src_cidr = 32;
-    ip->saddr = htonl(1);
-    assert(run(packet, packet_len) == XDP_PASS);
-    ip->saddr = 0;
-    assert(run(packet, packet_len) == XDP_DROP);
+    ip->saddr = htonl(0xc0000201);
+    assert(run(packet, udp4_len) == XDP_PASS);
+    ip->saddr = htonl(0xc0000202);
+    assert(run(packet, udp4_len) == XDP_DROP);
+    filter.ip.src_ip = 0;
     filter.ip.src_cidr = 0;
     ip->saddr = htonl(0xc0000201);
-    assert(run(packet, packet_len) == XDP_DROP);
+    assert(run(packet, udp4_len) == XDP_DROP);
     assert(is_ip_in_range(0, 0, 0));
     assert(!is_ip_in_range(0, 0, 33));
 #ifdef ENABLE_OUTBOUND_BYPASS

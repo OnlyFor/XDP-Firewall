@@ -324,4 +324,126 @@ static __always_inline int is_local_outbound_flow(
 
     return OUTBOUND_MATCH_NONE;
 }
+
+#if defined(ENABLE_FILTERS) && defined(ENABLE_FILTER_LOGGING) && defined(ENABLE_OUTBOUND_BYPASS_LOG)
+static __always_inline int outbound_log_check_exp(u64 *exp, u64 now, u64 ttl_ns, int slide)
+{
+    u64 new_exp = now + ttl_ns;
+
+    if (*exp <= now)
+    {
+        *exp = new_exp;
+        return 1;
+    }
+
+    // Slide the expiry window at most once per half-TTL to keep active flows read-only.
+    if (slide && *exp < now + (ttl_ns >> 1))
+    {
+        *exp = new_exp;
+    }
+
+    return 0;
+}
+
+static __always_inline int outbound_log_cache_check(
+    struct iphdr *iph,
+    struct ipv6hdr *iph6,
+    const u128 *src_ip6,
+    const u128 *dst_ip6,
+    u16 src_port,
+    u16 dst_port,
+    u8 protocol,
+    u64 now,
+    u64 ttl_ns,
+    int slide)
+{
+#ifndef ENABLE_IPV6
+    (void)iph6;
+    (void)src_ip6;
+    (void)dst_ip6;
+#endif
+    u64 new_exp = now + ttl_ns;
+
+    if (iph)
+    {
+        allow_key4_t key = {0};
+        key.src_ip   = iph->saddr;
+        key.dst_ip   = iph->daddr;
+        key.src_port = src_port;
+        key.dst_port = dst_port;
+        key.protocol = protocol;
+
+        u64 *exp = bpf_map_lookup_elem(&map_outbound_log, &key);
+        if (!exp)
+        {
+            return bpf_map_update_elem(&map_outbound_log, &key, &new_exp, BPF_NOEXIST) == 0;
+        }
+        return outbound_log_check_exp(exp, now, ttl_ns, slide);
+    }
+#ifdef ENABLE_IPV6
+    else if (iph6)
+    {
+        allow_key6_t key6 = {0};
+        key6.src_ip6  = *src_ip6;
+        key6.dst_ip6  = *dst_ip6;
+        key6.src_port = src_port;
+        key6.dst_port = dst_port;
+        key6.protocol = protocol;
+
+        u64 *exp6 = bpf_map_lookup_elem(&map_outbound_log6, &key6);
+        if (!exp6)
+        {
+            return bpf_map_update_elem(&map_outbound_log6, &key6, &new_exp, BPF_NOEXIST) == 0;
+        }
+        return outbound_log_check_exp(exp6, now, ttl_ns, slide);
+    }
+#endif
+
+    return 0;
+}
+
+/**
+ * Decides whether a matched outbound bypass packet should emit a log event.
+ *
+ * - TCP SYN_SENT SYN+ACK: logs once per handshake (throttled via flow_pps == 1, or a 1s
+ *   cache window when ENABLE_RL_FLOW is disabled).
+ * - Connected UDP: logs once on the first packet of a flow and silently slides the idle
+ *   deadline while traffic continues, logging again only after idle expiration or LRU eviction.
+ */
+static __always_inline int should_log_outbound_flow(
+    int outbound_match,
+    struct iphdr *iph,
+    struct ipv6hdr *iph6,
+    const u128 *src_ip6,
+    const u128 *dst_ip6,
+    u16 src_port,
+    u16 dst_port,
+    u8 protocol,
+    u64 now,
+    u64 flow_pps)
+{
+#ifndef ENABLE_RL_FLOW
+    (void)flow_pps;
+#endif
+
+    if (outbound_match == OUTBOUND_MATCH_TCP_NEW)
+    {
+#ifdef ENABLE_RL_FLOW
+        return flow_pps == 1;
+#else
+        return outbound_log_cache_check(iph, iph6, src_ip6, dst_ip6, src_port, dst_port,
+                                        protocol, now, NANO_TO_SEC, 0);
+#endif
+    }
+
+    if (outbound_match == OUTBOUND_MATCH_UDP)
+    {
+        u64 idle_ns = (u64)OUTBOUND_BYPASS_UDP_LOG_IDLE_TIME * NANO_TO_SEC;
+        return outbound_log_cache_check(iph, iph6, src_ip6, dst_ip6, src_port, dst_port,
+                                        protocol, now, idle_ns, 1);
+    }
+
+    return 0;
+}
+#endif
 #endif

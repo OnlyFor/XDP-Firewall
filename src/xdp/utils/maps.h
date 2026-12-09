@@ -97,6 +97,26 @@ struct
     __uint(type, BPF_MAP_TYPE_RINGBUF);
     __uint(max_entries, 1 << 16);
 } map_filter_log SEC(".maps");
+
+#if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_BYPASS_LOG)
+struct
+{
+    __uint(type, BPF_MAP_TYPE_LRU_HASH);
+    __uint(max_entries, OUTBOUND_BYPASS_LOG_MAX);
+    __type(key, allow_key4_t);
+    __type(value, u64);
+} map_outbound_log SEC(".maps");
+
+#ifdef ENABLE_IPV6
+struct
+{
+    __uint(type, BPF_MAP_TYPE_LRU_HASH);
+    __uint(max_entries, OUTBOUND_BYPASS_LOG_MAX);
+    __type(key, allow_key6_t);
+    __type(value, u64);
+} map_outbound_log6 SEC(".maps");
+#endif
+#endif
 #endif
 #endif
 

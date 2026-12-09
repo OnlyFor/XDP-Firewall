@@ -92,6 +92,66 @@
 #define JUNK_FILTER_BLOCK_TIME 900     // 扫描 junk 端口后封禁秒数，0 = 不封只丢
 #endif
 
+// Stage 5/6 垃圾目的端口单一数据源（供运行时匹配与编译期 OUTBOUND_PORT 冲突校验共同引用）
+#define TCP_JUNK_PORTS(PORT, RANGE) \
+    PORT(20)             /* FTP data */ \
+    PORT(21)             /* FTP control */ \
+    PORT(23)             /* Telnet — Mirai */ \
+    PORT(81)             /* Webcam/Web admin */ \
+    RANGE(135, 139)      /* MS-RPC/NetBIOS */ \
+    PORT(445)            /* SMB */ \
+    PORT(593)            /* MS-RPC HTTP */ \
+    PORT(631)            /* IPP/CUPS */ \
+    PORT(2323)           /* Telnet alt */ \
+    PORT(2375)           /* Docker API */ \
+    PORT(3306)           /* MySQL */ \
+    PORT(3389)           /* RDP */ \
+    PORT(3418)           /* IoT M2M */ \
+    PORT(5357)           /* WSD */ \
+    PORT(5358)           /* WSD Secure */ \
+    PORT(5432)           /* PostgreSQL */ \
+    PORT(5555)           /* Android ADB */ \
+    PORT(7547)           /* TR-069 CWMP */ \
+    PORT(7680)           /* Windows Delivery Optimization */ \
+    PORT(8291)           /* MikroTik WinBox */ \
+    PORT(8728)           /* MikroTik API */ \
+    PORT(8888)           /* Web admin scan */ \
+    PORT(9200)           /* Elasticsearch */ \
+    PORT(10250)          /* Kubernetes kubelet */ \
+    PORT(37215)          /* Huawei router scan */ \
+    RANGE(49664, 49670)  /* WinRPC dynamic range */ \
+    PORT(52869)          /* Realtek SDK scan */ \
+    PORT(53413)          /* Netis backdoor scan */ \
+    PORT(55552)          /* Mirai variant */
+
+#define UDP_JUNK_PORTS(PORT, RANGE) \
+    PORT(17)             /* QOTD */ \
+    PORT(19)             /* Chargen */ \
+    PORT(67)             /* DHCP server */ \
+    PORT(69)             /* TFTP */ \
+    PORT(111)            /* rpcbind/Portmapper */ \
+    RANGE(137, 138)      /* NetBIOS */ \
+    PORT(161)            /* SNMP */ \
+    PORT(389)            /* CLDAP */ \
+    PORT(520)            /* RIP */ \
+    PORT(623)            /* IPMI */ \
+    PORT(1434)           /* MS-SQL Browser */ \
+    PORT(1900)           /* UPnP/SSDP */ \
+    PORT(1968)           /* Cisco SLA / scan */ \
+    PORT(3418)           /* IoT M2M */ \
+    PORT(4466)           /* Common scan port */ \
+    PORT(5060)           /* SIP */ \
+    PORT(5353)           /* mDNS */ \
+    PORT(5355)           /* LLMNR */ \
+    PORT(5683)           /* CoAP/LwM2M */ \
+    PORT(11211)          /* Memcached */ \
+    PORT(17185)          /* VxWorks WDB / IoT worm */ \
+    PORT(21027)          /* Syncthing */ \
+    PORT(27015)          /* Steam/Source Engine query */ \
+    PORT(33445)          /* Tailscale */ \
+    PORT(53413)          /* Netis */ \
+    PORT(64738)          /* Mumble */
+
 // 新增 allow 缓存提升性能
 #define ENABLE_ALLOW_CACHE
 
@@ -125,6 +185,18 @@
 #if OUTBOUND_PORT_MIN < 1 || OUTBOUND_PORT_MAX > 65535 || OUTBOUND_PORT_MIN > OUTBOUND_PORT_MAX
 #error "OUTBOUND_PORT_MIN/OUTBOUND_PORT_MAX must satisfy 1 <= MIN <= MAX <= 65535"
 #endif
+#define JUNK_ASSERT_NO_OUTBOUND_OVERLAP_PORT(p) \
+    _Static_assert((p) < OUTBOUND_PORT_MIN || (p) > OUTBOUND_PORT_MAX, \
+                   "OUTBOUND_PORT_MIN..OUTBOUND_PORT_MAX must not overlap junk port " #p);
+#define JUNK_ASSERT_NO_OUTBOUND_OVERLAP_RANGE(lo, hi) \
+    _Static_assert((hi) < OUTBOUND_PORT_MIN || (lo) > OUTBOUND_PORT_MAX, \
+                   "OUTBOUND_PORT_MIN..OUTBOUND_PORT_MAX must not overlap junk port range " #lo ".." #hi);
+#ifdef ENABLE_TCP_JUNK_FILTER
+TCP_JUNK_PORTS(JUNK_ASSERT_NO_OUTBOUND_OVERLAP_PORT, JUNK_ASSERT_NO_OUTBOUND_OVERLAP_RANGE)
+#endif
+#ifdef ENABLE_UDP_JUNK_FILTER
+UDP_JUNK_PORTS(JUNK_ASSERT_NO_OUTBOUND_OVERLAP_PORT, JUNK_ASSERT_NO_OUTBOUND_OVERLAP_RANGE)
+#endif
 // 出站旁路兜底限速阈值（防止被利用或伪造四元组绕过限速打满协议栈；0 = 不检查）
 #define OUTBOUND_BYPASS_MAX_FLOW_PPS 100000   // 单流 PPS 阈值
 #define OUTBOUND_BYPASS_MAX_FLOW_BPS 0        // 单流 BPS 阈值（0 = 不限速，避免影响高速下载）
@@ -136,7 +208,19 @@
 #if (OUTBOUND_BYPASS_MAX_IP_PPS > 0 || OUTBOUND_BYPASS_MAX_IP_BPS > 0) && !defined(ENABLE_RL_IP)
 #error "OUTBOUND_BYPASS_MAX_IP_PPS/BPS > 0 requires ENABLE_RL_IP"
 #endif
-// 记录出站旁路命中日志（TCP 仅在 SYN_SENT 收到 SYN+ACK 且 flow_pps == 1 时记 1 条；UDP 仅在 flow_pps == 1 时每秒最多记 1 条，防刷屏）
+// 记录出站旁路命中日志：
+//   - TCP：仅在 SYN_SENT 收到 SYN+ACK 首包时记 1 条
+//   - UDP：通过 LRU 日志去重缓存（滑动空闲超时），活跃流整个生命周期仅记 1 条，空闲超时或被驱逐后再记
 #define ENABLE_OUTBOUND_BYPASS_LOG
 #define OUTBOUND_BYPASS_LOG_ID (-100)
+#ifdef ENABLE_OUTBOUND_BYPASS_LOG
+#define OUTBOUND_BYPASS_LOG_MAX           4096 // 出站日志去重缓存容量（LRU）
+#define OUTBOUND_BYPASS_UDP_LOG_IDLE_TIME 60   // UDP 流空闲超时秒数（活跃期间滑动续期不重复打日志）
+#if OUTBOUND_BYPASS_LOG_MAX < 1
+#error "OUTBOUND_BYPASS_LOG_MAX must be >= 1"
+#endif
+#if OUTBOUND_BYPASS_UDP_LOG_IDLE_TIME < 1
+#error "OUTBOUND_BYPASS_UDP_LOG_IDLE_TIME must be >= 1"
+#endif
+#endif
 #endif

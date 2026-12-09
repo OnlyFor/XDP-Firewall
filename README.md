@@ -191,8 +191,8 @@ Here are more details on the layout of the runtime configuration.
 | block_time | int | `1` | The amount of seconds to block the source IP for if matched. |
 | ip_pps | int64 | `NULL` | Matches if this threshold of packets per second is exceeded for a source IP. |
 | ip_bps | int64 | `NULL` | Matches if this threshold of bytes per second is exceeded for a source IP. |
-| flow_pps | int64 | `NULL` | Matches if this threshold of packets per second is exceeded for a source flow (IP and port). |
-| flow_bps | int64 | `NULL` | Matches if this threshold of bytes per second is exceeded for a source flow (IP and port). |
+| flow_pps | int64 | `NULL` | Matches if this threshold of packets per second is exceeded for a flow (source IP, source port, destination port, and protocol). |
+| flow_bps | int64 | `NULL` | Matches if this threshold of bytes per second is exceeded for a flow (source IP, source port, destination port, and protocol). |
 
 #### IP Options
 | Name | Type | Default | Description |

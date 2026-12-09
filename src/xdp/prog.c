@@ -43,6 +43,11 @@ struct frag_hdr {
 } __attribute__((packed));
 #endif
 
+#if defined(ENABLE_TCP_JUNK_FILTER) || defined(ENABLE_UDP_JUNK_FILTER)
+#define JUNK_MATCH_PORT(p)       (dport == (p)) ||
+#define JUNK_MATCH_RANGE(lo, hi) (dport >= (lo) && dport <= (hi)) ||
+#endif
+
 #ifdef ENABLE_TCP_JUNK_FILTER
 struct tfo_scan_ctx
 {
@@ -819,38 +824,8 @@ int xdp_prog_main(struct xdp_md *ctx)
         }
 
         // ---- Step 0b: Junk destination ports ----
-        // 注意本机 net.ipv4.ip_local_reserved_ports 需要预留高端口
-        int junk_port = (
-            dport == 20    ||                  // FTP data
-            dport == 21    ||                  // FTP control
-            dport == 631   ||                  // IPP/CUPS
-            dport == 3418  ||                  // IoT M2M
-            dport == 23    ||                  // Telnet — Mirai
-            dport == 2323  ||                  // Telnet alt
-            dport == 7547  ||                  // TR-069 CWMP
-            dport == 8291  ||                  // MikroTik WinBox
-            dport == 8728  ||                  // MikroTik API
-            dport == 5555  ||                  // Android ADB
-            dport == 2375  ||                  // Docker API
-            dport == 9200  ||                  // Elasticsearch
-            dport == 37215 ||                  // Huawei router scan
-            dport == 53413 ||                  // Netis backdoor scan
-            dport == 52869 ||                  // Realtek SDK scan
-            dport == 55552 ||                  // Mirai variant
-            dport == 81    ||                  // Webcam/Web admin
-            dport == 8888  ||                  // Web admin scan
-            dport == 10250 ||                  // Kubernetes kubelet
-            (dport >= 135 && dport <= 139) ||  // MS-RPC/NetBIOS
-            dport == 445   ||                  // SMB
-            dport == 593   ||                  // MS-RPC HTTP
-            dport == 7680  ||                  // Windows Delivery Optimization
-            dport == 5357  ||                  // WSD
-            dport == 5358  ||                  // WSD Secure
-            (dport >= 49664 && dport <= 49670) || // WinRPC dynamic range
-            dport == 3306  ||                  // MySQL
-            dport == 5432  ||                  // PostgreSQL
-            dport == 3389  ||                  // RDP
-            0);
+        // 注意本机 net.ipv4.ip_local_reserved_ports 需要预留高端口；端口表定义于 common/config.h
+        int junk_port = (TCP_JUNK_PORTS(JUNK_MATCH_PORT, JUNK_MATCH_RANGE) 0);
 
         if (junk_port)
         {
@@ -1125,35 +1100,8 @@ int xdp_prog_main(struct xdp_md *ctx)
             }
 
             // ---- Step E: Junk destination ports (dport) ----
-            // 注意本机 net.ipv4.ip_local_reserved_ports 需要预留高端口
-            int junk_port = (
-                dport == 3418  ||                  // IoT M2M
-                dport == 1434  ||                  // MS-SQL Browser
-                dport == 623   ||                  // IPMI
-                dport == 520   ||                  // RIP
-                dport == 53413 ||                  // Netis
-                dport == 17185 ||                  // VxWorks WDB / IoT worm
-                dport == 27015 ||                  // Steam/Source Engine query
-                dport == 64738 ||                  // Mumble
-                dport == 5353  ||                  // mDNS
-                dport == 1900  ||                  // UPnP/SSDP
-                dport == 5355  ||                  // LLMNR
-                dport == 5060  ||                  // SIP
-                dport == 161   ||                  // SNMP
-                dport == 389   ||                  // CLDAP
-                dport == 17    ||                  // QOTD
-                dport == 5683  ||                  // CoAP/LwM2M
-                dport == 69    ||                  // TFTP
-                dport == 19    ||                  // chargen
-                dport == 111   ||                  // rpcbind/Portmapper
-                (dport >= 137 && dport <= 138) ||  // NetBIOS
-                dport == 67    ||                  // DHCP server
-                dport == 21027 ||                  // Syncthing
-                dport == 1968  ||                  // Cisco SLA / scan
-                dport == 4466  ||                  // Common scan port
-                dport == 33445 ||                  // Tailscale
-                dport == 11211 ||                  // memcached
-                0);
+            // 注意本机 net.ipv4.ip_local_reserved_ports 需要预留高端口；端口表定义于 common/config.h
+            int junk_port = (UDP_JUNK_PORTS(JUNK_MATCH_PORT, JUNK_MATCH_RANGE) 0);
 
             if (junk_port && sport != 53)
             {
@@ -1305,20 +1253,8 @@ int xdp_prog_main(struct xdp_md *ctx)
         if (outbound_match)
         {
 #if defined(ENABLE_FILTER_LOGGING) && defined(ENABLE_OUTBOUND_BYPASS_LOG)
-            int should_log = 0;
-#ifdef ENABLE_RL_FLOW
-            if ((outbound_match == OUTBOUND_MATCH_TCP_NEW || outbound_match == OUTBOUND_MATCH_UDP) &&
-                flow_pps == 1)
-            {
-                should_log = 1;
-            }
-#else
-            if (outbound_match == OUTBOUND_MATCH_TCP_NEW)
-            {
-                should_log = 1;
-            }
-#endif
-            if (should_log)
+            if (should_log_outbound_flow(outbound_match, iph, iph6, &src_ip6, &dst_ip6,
+                                         src_port, dst_port, protocol, now, flow_pps))
             {
                 log_filter_msg(iph, iph6, src_port, dst_port, protocol, now,
                                ip_pps, ip_bps, flow_pps, flow_bps, pkt_len, OUTBOUND_BYPASS_LOG_ID);
