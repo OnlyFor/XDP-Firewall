@@ -15,11 +15,11 @@
 int cont = 0;
 int doing_stats = 0;
 
-// 与内核 bpf_ktime_get_ns() 完全一致的单调时钟（纳秒）
+// 与内核 bpf_ktime_get_coarse_ns() 完全一致的粗粒度单调时钟（纳秒）
 static u64 get_ktime_ns(void)
 {
     struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
+    clock_gettime(CLOCK_MONOTONIC_COARSE, &ts);
     return (u64)ts.tv_sec * 1000000000ULL + (u64)ts.tv_nsec;
 }
 

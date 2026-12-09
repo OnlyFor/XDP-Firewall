@@ -83,7 +83,7 @@ static void test_parsers(void)
         assert(!parse_port_range(bad_ports[i]).success);
     }
     struct timespec now;
-    clock_gettime(CLOCK_MONOTONIC, &now);
+    clock_gettime(CLOCK_MONOTONIC_COARSE, &now);
     u64 before = (u64)now.tv_sec * NANO_TO_SEC + now.tv_nsec;
     assert(get_boot_nano_time() >= before);
 

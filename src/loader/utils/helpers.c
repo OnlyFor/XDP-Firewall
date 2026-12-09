@@ -137,7 +137,7 @@ void print_tool_info()
 u64 get_boot_nano_time()
 {
     struct timespec now;
-    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0)
+    if (clock_gettime(CLOCK_MONOTONIC_COARSE, &now) != 0)
     {
         return 0;
     }

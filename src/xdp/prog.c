@@ -607,8 +607,8 @@ int xdp_prog_main(struct xdp_md *ctx)
     barrier_var(iph6);
 #endif
 
-    // Retrieve nanoseconds since system boot as timestamp.
-    u64 now = bpf_ktime_get_ns();
+    // Retrieve coarse nanoseconds since system boot as timestamp.
+    u64 now = bpf_ktime_get_coarse_ns();
 
     // Check block map.
     // =========================================================================

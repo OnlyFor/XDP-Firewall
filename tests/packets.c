@@ -89,6 +89,7 @@ struct test_xdp_md { unsigned long data, data_end; };
 #define bpf_map_lookup_elem lookup
 #define bpf_map_update_elem update
 #define bpf_ktime_get_ns() mock_now()
+#define bpf_ktime_get_coarse_ns() mock_now()
 #define bpf_xdp_get_buff_len(ctx) ((u64)((ctx)->data_end - (ctx)->data))
 #define bpf_loop loop
 #define bpf_skc_lookup_tcp mock_skc_lookup_tcp
