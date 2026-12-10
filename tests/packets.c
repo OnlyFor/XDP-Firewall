@@ -126,11 +126,13 @@ static int mock_use_ip_stats;
 static cl_stats_t mock_ip_stats;
 #endif
 #ifdef ENABLE_ARP_FILTER
+static u32 mock_arp_enabled_val;
 static int mock_my_ip_enabled;
 static u32 mock_my_ip_entry;
 static u8 mock_my_ip_val = 1;
 #endif
 #if defined(ENABLE_NDP_FILTER) && defined(ENABLE_IPV6)
+static u32 mock_ndp_enabled_val;
 static int mock_my_ip6_enabled;
 static xdp_rodata_ip6_t mock_my_ip6_entry;
 static u8 mock_my_ip6_val = 1;
@@ -217,12 +219,20 @@ static void *lookup(const void *map, const void *key)
 #endif
     if (map == &map_block) return blocked ? &expires : NULL;
 #ifdef ENABLE_ARP_FILTER
+    if (map == &map_arp_enabled)
+    {
+        return &mock_arp_enabled_val;
+    }
     if (map == &map_my_ip && mock_my_ip_enabled && *(const u32 *)key == mock_my_ip_entry)
     {
         return &mock_my_ip_val;
     }
 #endif
 #if defined(ENABLE_NDP_FILTER) && defined(ENABLE_IPV6)
+    if (map == &map_ndp_enabled)
+    {
+        return &mock_ndp_enabled_val;
+    }
     if (map == &map_my_ip6 && mock_my_ip6_enabled && memcmp(key, &mock_my_ip6_entry, sizeof(mock_my_ip6_entry)) == 0)
     {
         return &mock_my_ip6_val;
@@ -802,14 +812,21 @@ int main(void)
         ip->daddr = htonl(0xcb007199);
         assert(run(packet, udp4_len) == XDP_DROP);
 
-        // Overflow (> RODATA_MAX_MY_IPS) falls back to map_my_ip instead of dropping.
+        // Overflow (> RODATA_MAX_MY_IPS) gates on map_arp_enabled until map_my_ip is populated,
+        // then falls back to map_my_ip instead of dropping.
         mock_my_ip_enabled = 1;
         mock_my_ip_entry = htonl(0xcb007199);
         assert(run(packet, udp4_len) == XDP_DROP); // overflow flag still 0
         xdp_rodata_cfg.my_ip_overflow = 1;
+        mock_arp_enabled_val = 0;
+        ip->daddr = htonl(0xcb00719a);
+        assert(run(packet, udp4_len) == XDP_PASS); // startup window before map_arp_enabled=1
+        mock_arp_enabled_val = 1;
+        ip->daddr = htonl(0xcb007199);
         assert(run(packet, udp4_len) == XDP_PASS); // fallback hits map_my_ip
         ip->daddr = htonl(0xcb00719a);
         assert(run(packet, udp4_len) == XDP_DROP); // not in rodata nor map_my_ip
+        mock_arp_enabled_val = 0;
         mock_my_ip_enabled = 0;
 #endif
 #if defined(ENABLE_NDP_FILTER) && defined(ENABLE_IPV6)
@@ -847,16 +864,23 @@ int main(void)
         memcpy(&iph6_t->daddr, &xdp_rodata_cfg.my_ip6s[RODATA_MAX_MY_IP6S - 1], 16);
         assert(run(v6pkt, v6pkt_len) == XDP_PASS);
 
-        // Overflow (> RODATA_MAX_MY_IP6S) falls back to map_my_ip6 instead of dropping.
+        // Overflow (> RODATA_MAX_MY_IP6S) gates on map_ndp_enabled until map_my_ip6 is populated,
+        // then falls back to map_my_ip6 instead of dropping.
         u8 extra_v6[16] = {0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x99};
         memcpy(&iph6_t->daddr, extra_v6, 16);
         memcpy(&mock_my_ip6_entry, extra_v6, 16);
         mock_my_ip6_enabled = 1;
         assert(run(v6pkt, v6pkt_len) == XDP_DROP); // overflow flag still 0
         xdp_rodata_cfg.my_ip6_overflow = 1;
+        mock_ndp_enabled_val = 0;
+        iph6_t->daddr.s6_addr[15] = 0x9a;
+        assert(run(v6pkt, v6pkt_len) == XDP_PASS); // startup window before map_ndp_enabled=1
+        mock_ndp_enabled_val = 1;
+        memcpy(&iph6_t->daddr, extra_v6, 16);
         assert(run(v6pkt, v6pkt_len) == XDP_PASS); // fallback hits map_my_ip6
         iph6_t->daddr.s6_addr[15] = 0x9a;
         assert(run(v6pkt, v6pkt_len) == XDP_DROP); // not in rodata nor map_my_ip6
+        mock_ndp_enabled_val = 0;
         mock_my_ip6_enabled = 0;
 #endif
         memset(&xdp_rodata_cfg, 0, sizeof(xdp_rodata_cfg));

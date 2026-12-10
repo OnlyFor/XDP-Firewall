@@ -19,6 +19,12 @@
 static __always_inline int is_arp_filter_enabled(void)
 {
 #ifdef ENABLE_RODATA_MY_IP
+    if (xdp_rodata_cfg.my_ip_overflow)
+    {
+        u32 zero = 0;
+        u32 *arp_enabled = bpf_map_lookup_elem(&map_arp_enabled, &zero);
+        return (arp_enabled && *arp_enabled);
+    }
     return xdp_rodata_cfg.arp_enabled != 0;
 #else
     u32 zero = 0;
@@ -49,6 +55,12 @@ static __always_inline int is_my_ip4(u32 ip)
 static __always_inline int is_ndp_filter_enabled(void)
 {
 #ifdef ENABLE_RODATA_MY_IP
+    if (xdp_rodata_cfg.my_ip6_overflow)
+    {
+        u32 zero = 0;
+        u32 *ndp_enabled = bpf_map_lookup_elem(&map_ndp_enabled, &zero);
+        return (ndp_enabled && *ndp_enabled);
+    }
     return xdp_rodata_cfg.ndp_enabled != 0;
 #else
     u32 zero = 0;

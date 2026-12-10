@@ -127,7 +127,7 @@ static void unpin_needed_maps(config__t* cfg, struct bpf_object* obj, int ignore
 }
 
 #ifdef ENABLE_RODATA_MY_IP
-static void build_rodata_cfg(const config__t *cfg, xdp_rodata_cfg_t *rodata)
+static void build_rodata_cfg(config__t *cfg, xdp_rodata_cfg_t *rodata, int log_errors)
 {
     memset(rodata, 0, sizeof(*rodata));
 
@@ -135,38 +135,86 @@ static void build_rodata_cfg(const config__t *cfg, xdp_rodata_cfg_t *rodata)
     for (int i = 0; i < cfg->my_ips_cnt; i++)
     {
         struct in_addr addr4;
-        if (inet_pton(AF_INET, cfg->my_ips[i], &addr4) == 1)
+        if (inet_pton(AF_INET, cfg->my_ips[i], &addr4) != 1)
         {
-            if (rodata->my_ip_cnt < RODATA_MAX_MY_IPS)
+            if (log_errors)
             {
-                rodata->my_ips[rodata->my_ip_cnt++] = addr4.s_addr;
+                log_msg(cfg, 0, 1, "[ERROR] Invalid IPv4 address '%s' in 'my_ips'.", cfg->my_ips[i]);
             }
-            else
+            continue;
+        }
+
+        int dup = 0;
+        for (u32 j = 0; j < rodata->my_ip_cnt; j++)
+        {
+            if (rodata->my_ips[j] == addr4.s_addr)
             {
-                rodata->my_ip_overflow = 1;
+                dup = 1;
+                break;
             }
+        }
+        if (dup)
+        {
+            continue;
+        }
+
+        if (rodata->my_ip_cnt < RODATA_MAX_MY_IPS)
+        {
+            rodata->my_ips[rodata->my_ip_cnt++] = addr4.s_addr;
+        }
+        else
+        {
+            rodata->my_ip_overflow = 1;
         }
     }
     rodata->arp_enabled = (rodata->my_ip_cnt > 0) ? 1 : 0;
+    if (log_errors && cfg->my_ips_cnt > 0 && rodata->my_ip_cnt == 0)
+    {
+        log_msg(cfg, 0, 1, "[WARNING] No valid IPv4 addresses in 'my_ips'; ARP/IPv4 destination filter will be disabled.");
+    }
 #endif
 
 #ifdef ENABLE_NDP_FILTER
     for (int i = 0; i < cfg->my_ip6s_cnt; i++)
     {
         struct in6_addr addr6;
-        if (inet_pton(AF_INET6, cfg->my_ip6s[i], &addr6) == 1)
+        if (inet_pton(AF_INET6, cfg->my_ip6s[i], &addr6) != 1)
         {
-            if (rodata->my_ip6_cnt < RODATA_MAX_MY_IP6S)
+            if (log_errors)
             {
-                memcpy(&rodata->my_ip6s[rodata->my_ip6_cnt++], addr6.s6_addr, sizeof(xdp_rodata_ip6_t));
+                log_msg(cfg, 0, 1, "[ERROR] Invalid IPv6 address '%s' in 'my_ip6s'.", cfg->my_ip6s[i]);
             }
-            else
+            continue;
+        }
+
+        int dup = 0;
+        for (u32 j = 0; j < rodata->my_ip6_cnt; j++)
+        {
+            if (memcmp(&rodata->my_ip6s[j], addr6.s6_addr, sizeof(xdp_rodata_ip6_t)) == 0)
             {
-                rodata->my_ip6_overflow = 1;
+                dup = 1;
+                break;
             }
+        }
+        if (dup)
+        {
+            continue;
+        }
+
+        if (rodata->my_ip6_cnt < RODATA_MAX_MY_IP6S)
+        {
+            memcpy(&rodata->my_ip6s[rodata->my_ip6_cnt++], addr6.s6_addr, sizeof(xdp_rodata_ip6_t));
+        }
+        else
+        {
+            rodata->my_ip6_overflow = 1;
         }
     }
     rodata->ndp_enabled = (rodata->my_ip6_cnt > 0) ? 1 : 0;
+    if (log_errors && cfg->my_ip6s_cnt > 0 && rodata->my_ip6_cnt == 0)
+    {
+        log_msg(cfg, 0, 1, "[WARNING] No valid IPv6 addresses in 'my_ip6s'; NDP/IPv6 destination filter will be disabled.");
+    }
 #endif
 }
 #endif
@@ -345,7 +393,7 @@ int main(int argc, char *argv[])
             return EXIT_FAILURE;
         }
 
-        build_rodata_cfg(&cfg, &rodata_initial);
+        build_rodata_cfg(&cfg, &rodata_initial, 1);
 
         if ((ret = bpf_map__set_initial_value(rodata_map, &rodata_initial, sizeof(rodata_initial))) != 0)
         {
@@ -754,7 +802,7 @@ int main(int argc, char *argv[])
 #ifdef ENABLE_RODATA_MY_IP
                     {
                         xdp_rodata_cfg_t rodata_new = {0};
-                        build_rodata_cfg(&cfg, &rodata_new);
+                        build_rodata_cfg(&cfg, &rodata_new, 0);
                         if (memcmp(&rodata_new, &rodata_initial, sizeof(rodata_new)) != 0)
                         {
                             log_msg(&cfg, 1, 0, "[WARNING] 'my_ips'/'my_ip6s' changed while frozen in .rodata.cfg; restart xdpfw to apply.");

@@ -121,6 +121,7 @@ ifeq ($(LIBXDP_STATIC), 1)
 endif
 
 # Flags.
+# BPF ISA v4 requires Linux 6.6+ and Clang/LLVM 18+; override with `make xdp BPF_CPU=v3` for older kernels (5.3+).
 BPF_CPU ?= v4
 FLAGS = -g0 -O3 -ffast-math -march=$(MCPU) -mtune=$(MCPU) -flto -falign-functions=32 -falign-loops=32 -mprefer-vector-width=256
 FLAGS_XDP = -g -O2 -mcpu=$(BPF_CPU)

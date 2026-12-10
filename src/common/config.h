@@ -116,9 +116,16 @@
 #if defined(ENABLE_UDP_JUNK_FILTER) || defined(ENABLE_TCP_JUNK_FILTER)
 #define JUNK_FILTER_BLOCK_TIME 900     // 扫描 junk 端口后封禁秒数，0 = 不封只丢
 // 高频核心业务目的端口短路：命中后直接跳过 Stage 5 Step 0b / Stage 6 Step E 的 ~30 个垃圾端口判断与子函数调用
-// 注意：此处端口不可与下方 TCP_JUNK_PORTS / UDP_JUNK_PORTS 重叠；设为 (0) 可关闭短路
-#define IS_HOT_TCP_PORT(dport) ((dport) == 443 || (dport) == 8443)
-#define IS_HOT_UDP_PORT(dport) ((dport) == 443 || (dport) == 8443)
+// 注意：此处端口不可与下方 TCP_JUNK_PORTS / UDP_JUNK_PORTS 重叠；留空（#define HOT_TCP_PORTS(F, ...)）可关闭短路
+#define HOT_TCP_PORTS(F, ...) \
+    F(443, __VA_ARGS__) \
+    F(8443, __VA_ARGS__)
+#define HOT_UDP_PORTS(F, ...) \
+    F(443, __VA_ARGS__) \
+    F(8443, __VA_ARGS__)
+#define HOT_PORT_MATCH(p, dport) ((dport) == (p)) ||
+#define IS_HOT_TCP_PORT(dport)   (HOT_TCP_PORTS(HOT_PORT_MATCH, dport) 0)
+#define IS_HOT_UDP_PORT(dport)   (HOT_UDP_PORTS(HOT_PORT_MATCH, dport) 0)
 #endif
 
 // Stage 5/6 垃圾目的端口单一数据源（供运行时匹配与编译期 OUTBOUND_PORT 冲突校验共同引用）
@@ -181,20 +188,25 @@
     PORT(53413)          /* Netis */ \
     PORT(64738)          /* Mumble */
 
+#define HOT_PORT_NEQ(hp, jp)               ((hp) != (jp)) &&
+#define HOT_PORT_OUTSIDE_RANGE(hp, lo, hi) (((hp) < (lo)) || ((hp) > (hi))) &&
+
 #define HOT_ASSERT_NO_TCP_JUNK_PORT(p) \
-    _Static_assert(!IS_HOT_TCP_PORT(p), "IS_HOT_TCP_PORT must not overlap TCP junk port " #p);
+    _Static_assert(HOT_TCP_PORTS(HOT_PORT_NEQ, p) 1, \
+                   "HOT_TCP_PORTS must not overlap TCP junk port " #p);
 #define HOT_ASSERT_NO_TCP_JUNK_RANGE(lo, hi) \
-    _Static_assert(!IS_HOT_TCP_PORT(lo) && !IS_HOT_TCP_PORT(hi), \
-                   "IS_HOT_TCP_PORT must not overlap TCP junk port range " #lo ".." #hi);
+    _Static_assert(HOT_TCP_PORTS(HOT_PORT_OUTSIDE_RANGE, lo, hi) 1, \
+                   "HOT_TCP_PORTS must not overlap TCP junk port range " #lo ".." #hi);
 #ifdef ENABLE_TCP_JUNK_FILTER
 TCP_JUNK_PORTS(HOT_ASSERT_NO_TCP_JUNK_PORT, HOT_ASSERT_NO_TCP_JUNK_RANGE)
 #endif
 
 #define HOT_ASSERT_NO_UDP_JUNK_PORT(p) \
-    _Static_assert(!IS_HOT_UDP_PORT(p), "IS_HOT_UDP_PORT must not overlap UDP junk port " #p);
+    _Static_assert(HOT_UDP_PORTS(HOT_PORT_NEQ, p) 1, \
+                   "HOT_UDP_PORTS must not overlap UDP junk port " #p);
 #define HOT_ASSERT_NO_UDP_JUNK_RANGE(lo, hi) \
-    _Static_assert(!IS_HOT_UDP_PORT(lo) && !IS_HOT_UDP_PORT(hi), \
-                   "IS_HOT_UDP_PORT must not overlap UDP junk port range " #lo ".." #hi);
+    _Static_assert(HOT_UDP_PORTS(HOT_PORT_OUTSIDE_RANGE, lo, hi) 1, \
+                   "HOT_UDP_PORTS must not overlap UDP junk port range " #lo ".." #hi);
 #ifdef ENABLE_UDP_JUNK_FILTER
 UDP_JUNK_PORTS(HOT_ASSERT_NO_UDP_JUNK_PORT, HOT_ASSERT_NO_UDP_JUNK_RANGE)
 #endif
