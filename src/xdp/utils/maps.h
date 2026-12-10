@@ -14,7 +14,9 @@
 #endif
 
 #ifdef ENABLE_RODATA_MY_IP
+#ifndef XDP_RODATA_CFG_CUSTOM
 const volatile xdp_rodata_cfg_t xdp_rodata_cfg SEC(".rodata.cfg") = {0};
+#endif
 #endif
 
 struct

@@ -622,8 +622,12 @@ int main(int argc, char *argv[])
 
         for (int i = 0; i < cfg.my_ips_cnt; i++)
         {
-            u32 ip = inet_addr(cfg.my_ips[i]);
-            if (ip == INADDR_NONE) continue;
+            struct in_addr addr4;
+            if (inet_pton(AF_INET, cfg.my_ips[i], &addr4) != 1)
+            {
+                continue;
+            }
+            u32 ip = addr4.s_addr;
             u8 val = 1;
             if (bpf_map_update_elem(map_my_ip, &ip, &val, BPF_ANY) == 0)
             {

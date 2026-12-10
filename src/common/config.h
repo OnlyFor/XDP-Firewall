@@ -54,14 +54,16 @@
 // Maximum entries in allow map.
 #define MAX_ALLOW 65535
 
-// 多核无锁 LRU 优化（默认开启，2 核及以上 VPS 推荐开启）：
+// 多核无锁 LRU 优化（默认关闭；1G 及以下网口/小内存/单队列个人 VPS 建议保持关闭，
+// 仅在 10G+ 多队列高并发机器上按需开启）：
 //   - map_ip_stats / map_flow_stats（及 v6 版）使用 BPF_MAP_TYPE_LRU_PERCPU_HASH + BPF_F_NO_COMMON_LRU，
 //     计数改用普通自增，消除多核 RSS 下的 Cache Line Bouncing 和每包 LOCK XADD；
 //   - map_block / map_allow / map_allow_ip / map_outbound_log（及 v6 版）附加 BPF_F_NO_COMMON_LRU，
 //     每核维护独立 LRU 淘汰队列，消除随机源 IP 洪水时的全局 LRU 锁争用。
-// 注意：开启后 4 张限速统计表按核分配 per-CPU value（每核约增 ~9.6MB），
-//       且单 IP 跨多核分散流量时 ip_pps/ip_bps 为单核口径。注释掉可回退至全局共享 LRU。
-#define ENABLE_PERCPU_LRU
+// 注意：开启后 4 张限速统计表按 possible_cpus 分配 per-CPU value（每核约增 ~9.6MB 锁定内存），
+//       BPF_F_NO_COMMON_LRU 也会将各表容量按 possible_cpus 静态切分（不可跨核借用），
+//       且单 IP 跨多核分散流量时 ip_pps/ip_bps 为单核口径。注释掉即使用全局共享 LRU。
+// #define ENABLE_PERCPU_LRU
 
 // Enables IPv6.
 // If you're not using IPv6, this will speed up performance of the XDP program.
@@ -217,8 +219,11 @@ UDP_JUNK_PORTS(HOT_ASSERT_NO_UDP_JUNK_PORT, HOT_ASSERT_NO_UDP_JUNK_RANGE)
 #endif
 
 // 自动放行本机主动发起的已建立出站连接回包（TCP 含 TIME_WAIT + Connected UDP，不依赖 conntrack）
-// 注意：请确保本机对外监听服务端口不落在 [OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX] 范围内，
-// 且该范围与 sysctl net.ipv4.ip_local_port_range 保持一致，同时避免与 Stage 5/6 junk 端口重叠。
+// 注意：
+//   1. 请确保本机对外监听服务端口不落在 [OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX] 范围内；
+//   2. 该范围与 tcp_timestamps / tcp_tw_reuse 需写入 /etc/sysctl.d/ 持久化，否则重启后校验失败无法启动；
+//   3. 仅匹配已建立/半关闭 TCP 及 connected UDP；未 connect() 的 UDP（如部分 DNS/NTP/QUIC/代理转发）
+//      与 UDP 非首片分片不会命中旁路，会继续走后续 filter 规则处理。
 #define ENABLE_OUTBOUND_BYPASS
 
 #ifdef ENABLE_OUTBOUND_BYPASS

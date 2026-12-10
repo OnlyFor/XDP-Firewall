@@ -97,6 +97,10 @@ struct test_xdp_md { unsigned long data, data_end; };
 #define bpf_sk_release mock_sk_release
 #define bpf_ringbuf_reserve mock_ringbuf_reserve
 #define bpf_ringbuf_submit mock_ringbuf_submit
+#ifdef ENABLE_RODATA_MY_IP
+#define XDP_RODATA_CFG_CUSTOM
+static xdp_rodata_cfg_t xdp_rodata_cfg;
+#endif
 #include <xdp/prog.c>
 
 static filter_t filter;
@@ -120,6 +124,16 @@ static flow6_t mock_last_flow6_key;
 #ifdef ENABLE_RL_IP
 static int mock_use_ip_stats;
 static cl_stats_t mock_ip_stats;
+#endif
+#ifdef ENABLE_ARP_FILTER
+static int mock_my_ip_enabled;
+static u32 mock_my_ip_entry;
+static u8 mock_my_ip_val = 1;
+#endif
+#if defined(ENABLE_NDP_FILTER) && defined(ENABLE_IPV6)
+static int mock_my_ip6_enabled;
+static xdp_rodata_ip6_t mock_my_ip6_entry;
+static u8 mock_my_ip6_val = 1;
 #endif
 #if defined(ENABLE_FILTERS) && defined(ENABLE_FILTER_LOGGING) && defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_BYPASS_LOG)
 #define MOCK_OB_LOG_CAP 16
@@ -202,6 +216,18 @@ static void *lookup(const void *map, const void *key)
     if (map == &map_block6) return blocked ? &expires : NULL;
 #endif
     if (map == &map_block) return blocked ? &expires : NULL;
+#ifdef ENABLE_ARP_FILTER
+    if (map == &map_my_ip && mock_my_ip_enabled && *(const u32 *)key == mock_my_ip_entry)
+    {
+        return &mock_my_ip_val;
+    }
+#endif
+#if defined(ENABLE_NDP_FILTER) && defined(ENABLE_IPV6)
+    if (map == &map_my_ip6 && mock_my_ip6_enabled && memcmp(key, &mock_my_ip6_entry, sizeof(mock_my_ip6_entry)) == 0)
+    {
+        return &mock_my_ip6_val;
+    }
+#endif
     return NULL;
 }
 static long update(const void *map, const void *key, const void *value, u64 flags)
@@ -751,6 +777,90 @@ int main(void)
     assert(!is_ip_in_range(0, 0, 33));
 #ifdef ENABLE_OUTBOUND_BYPASS
     test_outbound_bypass();
+#endif
+#ifdef ENABLE_RODATA_MY_IP
+    {
+        memset(&xdp_rodata_cfg, 0, sizeof(xdp_rodata_cfg));
+        filter.set = 0;
+        blocked = 0;
+#ifdef ENABLE_ARP_FILTER
+        // Configure 4 IPv4 addresses in .rodata.cfg without overflow.
+        xdp_rodata_cfg.arp_enabled = 1;
+        xdp_rodata_cfg.my_ip_cnt = RODATA_MAX_MY_IPS;
+        xdp_rodata_cfg.my_ip_overflow = 0;
+        for (u32 i = 0; i < RODATA_MAX_MY_IPS; i++)
+        {
+            xdp_rodata_cfg.my_ips[i] = htonl(0xcb007101u + i);
+        }
+
+        ip->saddr = htonl(0xc0000201);
+        ip->daddr = xdp_rodata_cfg.my_ips[0];
+        assert(run(packet, udp4_len) == XDP_PASS);
+        ip->daddr = xdp_rodata_cfg.my_ips[RODATA_MAX_MY_IPS - 1];
+        assert(run(packet, udp4_len) == XDP_PASS);
+        // Unlisted IPv4 destination is dropped when overflow is 0.
+        ip->daddr = htonl(0xcb007199);
+        assert(run(packet, udp4_len) == XDP_DROP);
+
+        // Overflow (> RODATA_MAX_MY_IPS) falls back to map_my_ip instead of dropping.
+        mock_my_ip_enabled = 1;
+        mock_my_ip_entry = htonl(0xcb007199);
+        assert(run(packet, udp4_len) == XDP_DROP); // overflow flag still 0
+        xdp_rodata_cfg.my_ip_overflow = 1;
+        assert(run(packet, udp4_len) == XDP_PASS); // fallback hits map_my_ip
+        ip->daddr = htonl(0xcb00719a);
+        assert(run(packet, udp4_len) == XDP_DROP); // not in rodata nor map_my_ip
+        mock_my_ip_enabled = 0;
+#endif
+#if defined(ENABLE_NDP_FILTER) && defined(ENABLE_IPV6)
+        size_t v6pkt_len = sizeof(struct ethhdr) + sizeof(struct ipv6hdr) + sizeof(struct udphdr);
+        u8 v6pkt_buf[2 + sizeof(struct ethhdr) + sizeof(struct ipv6hdr) + sizeof(struct udphdr)] __attribute__((aligned(4))) = {0};
+        u8 *v6pkt = v6pkt_buf + 2;
+        struct ethhdr *eth6 = (void *)v6pkt;
+        struct ipv6hdr *iph6_t = (void *)(eth6 + 1);
+        struct udphdr *udph6_t = (void *)(iph6_t + 1);
+        eth6->h_proto = htons(ETH_P_IPV6);
+        iph6_t->version = 6;
+        iph6_t->payload_len = htons(sizeof(*udph6_t));
+        iph6_t->nexthdr = IPPROTO_UDP;
+        iph6_t->hop_limit = 64;
+        iph6_t->saddr.s6_addr[0] = 0x20;
+        iph6_t->saddr.s6_addr[1] = 0x01;
+        iph6_t->saddr.s6_addr[15] = 0x10;
+        udph6_t->source = htons(12345);
+        udph6_t->dest = htons(54321);
+        udph6_t->len = htons(sizeof(*udph6_t));
+        udph6_t->check = htons(0x1234);
+
+        xdp_rodata_cfg.ndp_enabled = 1;
+        xdp_rodata_cfg.my_ip6_cnt = RODATA_MAX_MY_IP6S;
+        xdp_rodata_cfg.my_ip6_overflow = 0;
+        for (u32 i = 0; i < RODATA_MAX_MY_IP6S; i++)
+        {
+            u8 addr[16] = {0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, (u8)(1 + i)};
+            memcpy(&xdp_rodata_cfg.my_ip6s[i], addr, sizeof(addr));
+        }
+
+        // Hits rodata IPv6 slots (first and last).
+        memcpy(&iph6_t->daddr, &xdp_rodata_cfg.my_ip6s[0], 16);
+        assert(run(v6pkt, v6pkt_len) == XDP_PASS);
+        memcpy(&iph6_t->daddr, &xdp_rodata_cfg.my_ip6s[RODATA_MAX_MY_IP6S - 1], 16);
+        assert(run(v6pkt, v6pkt_len) == XDP_PASS);
+
+        // Overflow (> RODATA_MAX_MY_IP6S) falls back to map_my_ip6 instead of dropping.
+        u8 extra_v6[16] = {0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x99};
+        memcpy(&iph6_t->daddr, extra_v6, 16);
+        memcpy(&mock_my_ip6_entry, extra_v6, 16);
+        mock_my_ip6_enabled = 1;
+        assert(run(v6pkt, v6pkt_len) == XDP_DROP); // overflow flag still 0
+        xdp_rodata_cfg.my_ip6_overflow = 1;
+        assert(run(v6pkt, v6pkt_len) == XDP_PASS); // fallback hits map_my_ip6
+        iph6_t->daddr.s6_addr[15] = 0x9a;
+        assert(run(v6pkt, v6pkt_len) == XDP_DROP); // not in rodata nor map_my_ip6
+        mock_my_ip6_enabled = 0;
+#endif
+        memset(&xdp_rodata_cfg, 0, sizeof(xdp_rodata_cfg));
+    }
 #endif
     puts("Packet regression tests passed.");
     return 0;
