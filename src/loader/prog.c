@@ -127,9 +127,30 @@ static void unpin_needed_maps(config__t* cfg, struct bpf_object* obj, int ignore
 }
 
 #ifdef ENABLE_RODATA_MY_IP
-static void build_rodata_cfg(config__t *cfg, xdp_rodata_cfg_t *rodata, int log_errors)
+typedef struct
+{
+    u32 v4_cnt;
+    u32 v4[MAX_MY_IPS];
+    u32 v6_cnt;
+    xdp_rodata_ip6_t v6[MAX_MY_IP6S];
+} my_ip_snapshot_t;
+
+static int cmp_u32(const void *a, const void *b)
+{
+    u32 va = *(const u32 *)a;
+    u32 vb = *(const u32 *)b;
+    return (va > vb) - (va < vb);
+}
+
+static int cmp_ip6(const void *a, const void *b)
+{
+    return memcmp(a, b, sizeof(xdp_rodata_ip6_t));
+}
+
+static void build_rodata_cfg(config__t *cfg, xdp_rodata_cfg_t *rodata, my_ip_snapshot_t *snap, int log_errors)
 {
     memset(rodata, 0, sizeof(*rodata));
+    memset(snap, 0, sizeof(*snap));
 
 #ifdef ENABLE_ARP_FILTER
     for (int i = 0; i < cfg->my_ips_cnt; i++)
@@ -145,9 +166,9 @@ static void build_rodata_cfg(config__t *cfg, xdp_rodata_cfg_t *rodata, int log_e
         }
 
         int dup = 0;
-        for (u32 j = 0; j < rodata->my_ip_cnt; j++)
+        for (u32 j = 0; j < snap->v4_cnt; j++)
         {
-            if (rodata->my_ips[j] == addr4.s_addr)
+            if (snap->v4[j] == addr4.s_addr)
             {
                 dup = 1;
                 break;
@@ -158,6 +179,11 @@ static void build_rodata_cfg(config__t *cfg, xdp_rodata_cfg_t *rodata, int log_e
             continue;
         }
 
+        if (snap->v4_cnt < MAX_MY_IPS)
+        {
+            snap->v4[snap->v4_cnt++] = addr4.s_addr;
+        }
+
         if (rodata->my_ip_cnt < RODATA_MAX_MY_IPS)
         {
             rodata->my_ips[rodata->my_ip_cnt++] = addr4.s_addr;
@@ -166,6 +192,10 @@ static void build_rodata_cfg(config__t *cfg, xdp_rodata_cfg_t *rodata, int log_e
         {
             rodata->my_ip_overflow = 1;
         }
+    }
+    if (snap->v4_cnt > 1)
+    {
+        qsort(snap->v4, snap->v4_cnt, sizeof(snap->v4[0]), cmp_u32);
     }
     rodata->arp_enabled = (rodata->my_ip_cnt > 0) ? 1 : 0;
     if (log_errors && cfg->my_ips_cnt > 0 && rodata->my_ip_cnt == 0)
@@ -188,9 +218,9 @@ static void build_rodata_cfg(config__t *cfg, xdp_rodata_cfg_t *rodata, int log_e
         }
 
         int dup = 0;
-        for (u32 j = 0; j < rodata->my_ip6_cnt; j++)
+        for (u32 j = 0; j < snap->v6_cnt; j++)
         {
-            if (memcmp(&rodata->my_ip6s[j], addr6.s6_addr, sizeof(xdp_rodata_ip6_t)) == 0)
+            if (memcmp(&snap->v6[j], addr6.s6_addr, sizeof(xdp_rodata_ip6_t)) == 0)
             {
                 dup = 1;
                 break;
@@ -201,6 +231,11 @@ static void build_rodata_cfg(config__t *cfg, xdp_rodata_cfg_t *rodata, int log_e
             continue;
         }
 
+        if (snap->v6_cnt < MAX_MY_IP6S)
+        {
+            memcpy(&snap->v6[snap->v6_cnt++], addr6.s6_addr, sizeof(xdp_rodata_ip6_t));
+        }
+
         if (rodata->my_ip6_cnt < RODATA_MAX_MY_IP6S)
         {
             memcpy(&rodata->my_ip6s[rodata->my_ip6_cnt++], addr6.s6_addr, sizeof(xdp_rodata_ip6_t));
@@ -209,6 +244,10 @@ static void build_rodata_cfg(config__t *cfg, xdp_rodata_cfg_t *rodata, int log_e
         {
             rodata->my_ip6_overflow = 1;
         }
+    }
+    if (snap->v6_cnt > 1)
+    {
+        qsort(snap->v6, snap->v6_cnt, sizeof(snap->v6[0]), cmp_ip6);
     }
     rodata->ndp_enabled = (rodata->my_ip6_cnt > 0) ? 1 : 0;
     if (log_errors && cfg->my_ip6s_cnt > 0 && rodata->my_ip6_cnt == 0)
@@ -382,6 +421,7 @@ int main(int argc, char *argv[])
 
 #ifdef ENABLE_RODATA_MY_IP
     xdp_rodata_cfg_t rodata_initial = {0};
+    my_ip_snapshot_t ip_snap_initial = {0};
     {
         struct bpf_object *obj = get_bpf_obj(prog);
         struct bpf_map *rodata_map = obj ? bpf_object__find_map_by_name(obj, ".rodata.cfg") : NULL;
@@ -393,7 +433,7 @@ int main(int argc, char *argv[])
             return EXIT_FAILURE;
         }
 
-        build_rodata_cfg(&cfg, &rodata_initial, 1);
+        build_rodata_cfg(&cfg, &rodata_initial, &ip_snap_initial, 1);
 
         if ((ret = bpf_map__set_initial_value(rodata_map, &rodata_initial, sizeof(rodata_initial))) != 0)
         {
@@ -802,14 +842,14 @@ int main(int argc, char *argv[])
 #ifdef ENABLE_RODATA_MY_IP
                     {
                         xdp_rodata_cfg_t rodata_new = {0};
-                        build_rodata_cfg(&cfg, &rodata_new, 0);
-                        if (memcmp(&rodata_new, &rodata_initial, sizeof(rodata_new)) != 0)
+                        my_ip_snapshot_t ip_snap_new = {0};
+                        build_rodata_cfg(&cfg, &rodata_new, &ip_snap_new, 0);
+                        if (memcmp(&ip_snap_new, &ip_snap_initial, sizeof(ip_snap_new)) != 0)
                         {
                             log_msg(&cfg, 1, 0, "[WARNING] 'my_ips'/'my_ip6s' changed while frozen in .rodata.cfg; restart xdpfw to apply.");
                         }
                     }
-#endif
-
+#else
 #ifdef ENABLE_ARP_FILTER
                     if (map_arp_enabled > -1 && map_my_ip > -1)
                     {
@@ -891,6 +931,7 @@ int main(int argc, char *argv[])
                             }
                         }
                     }
+#endif
 #endif
 
 #ifdef ENABLE_IP_RANGE_DROP

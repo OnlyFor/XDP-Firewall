@@ -118,6 +118,7 @@
 // 高频核心业务目的端口短路：命中后直接跳过 Stage 5 Step 0b / Stage 6 Step E 的 ~30 个垃圾端口判断与子函数调用
 // 注意：此处端口不可与下方 TCP_JUNK_PORTS / UDP_JUNK_PORTS 重叠；留空（#define HOT_TCP_PORTS(F, ...)）可关闭短路
 #define HOT_TCP_PORTS(F, ...) \
+    F(80, __VA_ARGS__) \
     F(443, __VA_ARGS__) \
     F(8443, __VA_ARGS__)
 #define HOT_UDP_PORTS(F, ...) \

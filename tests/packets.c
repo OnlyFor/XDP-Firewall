@@ -747,6 +747,8 @@ int main(void)
     tcp->dest = htons(49665);
     assert(run(packet, tcp4_len) == XDP_DROP);
     // Hot TCP service ports short-circuit junk-port checks cleanly.
+    tcp->dest = htons(80);
+    assert(run(packet, tcp4_len) == XDP_PASS);
     tcp->dest = htons(443);
     assert(run(packet, tcp4_len) == XDP_PASS);
     tcp->dest = htons(8443);
