@@ -1009,7 +1009,7 @@ int xdp_prog_main(struct xdp_md *ctx)
 
     u16 src_port = 0;
     u16 dst_port = 0;
-#ifdef ENABLE_ALLOW_CACHE
+#if defined(ENABLE_ALLOW_CACHE) || defined(ENABLE_OUTBOUND_BYPASS)
     int has_l4_ports = 0;
 #endif
 
@@ -1030,7 +1030,7 @@ int xdp_prog_main(struct xdp_md *ctx)
 
                 src_port = tcph->source;
                 dst_port = tcph->dest;
-#ifdef ENABLE_ALLOW_CACHE
+#if defined(ENABLE_ALLOW_CACHE) || defined(ENABLE_OUTBOUND_BYPASS)
                 has_l4_ports = 1;
 #endif
                 break;
@@ -1045,7 +1045,7 @@ int xdp_prog_main(struct xdp_md *ctx)
 
                 src_port = udph->source;
                 dst_port = udph->dest;
-#ifdef ENABLE_ALLOW_CACHE
+#if defined(ENABLE_ALLOW_CACHE) || defined(ENABLE_OUTBOUND_BYPASS)
                 has_l4_ports = 1;
 #endif
                 break;
@@ -1235,18 +1235,42 @@ matched:
         // Before dropping, update the block map.
         if (rule.block_time > 0)
         {
-            u64 new_time = now + (rule.block_time * NANO_TO_SEC);
-
-            if (iph)
+            int shielded = 0;
+#if defined(ENABLE_OUTBOUND_BYPASS) || defined(ENABLE_ALLOW_CACHE)
+            // Outbound ephemeral ports (OUTBOUND_PORT_MIN..MAX) have no local listening service,
+            // and non-first UDP fragments carry no L4 header. If the source IP is within its
+            // map_allow_ip shield window, drop the stray/post-close packet without banning the peer.
+            if ((has_l4_ports && IS_OUTBOUND_PORT(ntohs(dst_port))) || is_nonfirst_frag)
             {
-                bpf_map_update_elem(&map_block, &iph->saddr, &new_time, BPF_ANY);
-            }
+                if (iph)
+                {
+                    u64 *allow_exp = bpf_map_lookup_elem(&map_allow_ip, &iph->saddr);
+                    shielded = (allow_exp && *allow_exp > now);
+                }
 #ifdef ENABLE_IPV6
-            else if (iph6)
-            {
-                bpf_map_update_elem(&map_block6, &src_ip6, &new_time, BPF_ANY);
+                else if (iph6)
+                {
+                    u64 *allow_exp6 = bpf_map_lookup_elem(&map_allow_ip6, &src_ip6);
+                    shielded = (allow_exp6 && *allow_exp6 > now);
+                }
+#endif
             }
 #endif
+            if (!shielded)
+            {
+                u64 new_time = now + (rule.block_time * NANO_TO_SEC);
+
+                if (iph)
+                {
+                    bpf_map_update_elem(&map_block, &iph->saddr, &new_time, BPF_ANY);
+                }
+#ifdef ENABLE_IPV6
+                else if (iph6)
+                {
+                    bpf_map_update_elem(&map_block6, &src_ip6, &new_time, BPF_ANY);
+                }
+#endif
+            }
         }
 
         inc_pkt_stats(stats, XDP_REASON_DROP_FILTER);

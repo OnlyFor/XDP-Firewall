@@ -947,6 +947,100 @@ static void test_outbound_bypass(void)
     }
 #endif
 
+#ifdef ENABLE_OUTBOUND_ALLOW_IP_SHIELD
+    // Verify Stage 7 filter drop (rule.block_time > 0) respects map_allow_ip ONLY for
+    // outbound ephemeral ports and non-first UDP fragments:
+    //   1. Shielded peer's post-close TCP packet to OUTBOUND_PORT_MIN is dropped WITHOUT blocking;
+    //   2. Same shielded peer's packet to a service port (443) IS still blocked normally;
+    //   3. Unshielded scanner probing OUTBOUND_PORT_MIN IS still blocked normally;
+    //   4. Shielded peer's non-first UDP fragment is dropped WITHOUT blocking;
+    //   5. IPv6 mirrors the same behavior with map_allow_ip6.
+    {
+        mock_reset_allow_ip();
+        filter = (filter_t){.set = 1, .action = 0, .block_time = 60};
+        memset(ob_pkt, 0, sizeof(ob_storage) - 2);
+        ob_eth->h_proto = htons(ETH_P_IP);
+        ob_ip->version = 4;
+        ob_ip->ihl = 5;
+        ob_ip->ttl = 64;
+        ob_ip->tot_len = htons((u16)(sizeof(*ob_ip) + sizeof(*ob_tcp)));
+        ob_ip->protocol = IPPROTO_TCP;
+        ob_ip->saddr = htonl(0x01010101);
+        ob_ip->daddr = htonl(0xcb007101);
+        ob_tcp->source = htons(443);
+        ob_tcp->dest = htons(OUTBOUND_PORT_MIN);
+        ob_tcp->doff = 5;
+        ob_tcp->ack = 1;
+
+        // Populate IPv4 outbound shield via an active outbound packet.
+        mock_has_sock = 1;
+        mock_sock.state = BPF_TCP_ESTABLISHED;
+        assert(run(ob_pkt, tcp4_len) == XDP_PASS);
+
+        // 1. Socket closes (mock_has_sock = 0): late in-flight packet to OUTBOUND_PORT_MIN
+        //    drops via filter, but does NOT insert the shielded peer into map_block.
+        mock_has_sock = 0;
+        int prev_blocks = mock_block_updates;
+        assert(run(ob_pkt, tcp4_len) == XDP_DROP);
+        assert(mock_block_updates == prev_blocks);
+
+        // 2. Same shielded peer targeting a service port (443) MUST still be blocked.
+        ob_tcp->dest = htons(443);
+        assert(run(ob_pkt, tcp4_len) == XDP_DROP);
+        assert(mock_block_updates == prev_blocks + 1);
+
+        // 3. Unshielded IP probing OUTBOUND_PORT_MIN MUST still be blocked.
+        ob_ip->saddr = htonl(0xc6336409); // 198.51.100.9 (not in map_allow_ip)
+        ob_tcp->dest = htons(OUTBOUND_PORT_MIN);
+        prev_blocks = mock_block_updates;
+        assert(run(ob_pkt, tcp4_len) == XDP_DROP);
+        assert(mock_block_updates == prev_blocks + 1);
+
+        // 4. Shielded peer's non-first UDP fragment drops WITHOUT inserting into map_block.
+        ob_ip->saddr = htonl(0x01010101);
+        ob_ip->protocol = IPPROTO_UDP;
+        ob_ip->frag_off = htons(32); // offset = 256B, MF = 0 (non-first fragment)
+        ob_ip->tot_len = htons((u16)(sizeof(*ob_ip) + 8));
+        prev_blocks = mock_block_updates;
+        assert(run(ob_pkt, sizeof(*ob_eth) + sizeof(*ob_ip) + 8) == XDP_DROP);
+        assert(mock_block_updates == prev_blocks);
+
+#ifdef ENABLE_IPV6
+        // 5. IPv6 shielded peer: post-close OUTBOUND_PORT_MIN drops without blocking,
+        //    while service port 443 still blocks into map_block6.
+        memset(ob_pkt, 0, sizeof(ob_storage) - 2);
+        struct ipv6hdr *sh_ip6 = (void *)(ob_eth + 1);
+        struct tcphdr *sh_tcp6 = (void *)(sh_ip6 + 1);
+        size_t sh_tcp6_len = sizeof(*ob_eth) + sizeof(*sh_ip6) + sizeof(*sh_tcp6);
+        ob_eth->h_proto = htons(ETH_P_IPV6);
+        sh_ip6->version = 6;
+        sh_ip6->payload_len = htons(sizeof(*sh_tcp6));
+        sh_ip6->nexthdr = IPPROTO_TCP;
+        sh_ip6->saddr.s6_addr[0] = 0x20;
+        sh_ip6->saddr.s6_addr[15] = 0x55;
+        sh_ip6->daddr.s6_addr[0] = 0x20;
+        sh_ip6->daddr.s6_addr[15] = 0x02;
+        sh_tcp6->source = htons(443);
+        sh_tcp6->dest = htons(OUTBOUND_PORT_MIN);
+        sh_tcp6->doff = 5;
+        sh_tcp6->ack = 1;
+
+        mock_has_sock = 1;
+        mock_sock.state = BPF_TCP_ESTABLISHED;
+        assert(run(ob_pkt, sh_tcp6_len) == XDP_PASS);
+
+        mock_has_sock = 0;
+        prev_blocks = mock_block_updates;
+        assert(run(ob_pkt, sh_tcp6_len) == XDP_DROP);
+        assert(mock_block_updates == prev_blocks);
+
+        sh_tcp6->dest = htons(443);
+        assert(run(ob_pkt, sh_tcp6_len) == XDP_DROP);
+        assert(mock_block_updates == prev_blocks + 1);
+#endif
+    }
+#endif
+
     mock_reset_allow_ip();
     mock_has_sock = 0;
     filter = (filter_t){0};
