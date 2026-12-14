@@ -1,6 +1,8 @@
 #include <assert.h>
+#include <fcntl.h>
 #include <stdarg.h>
 #include <sys/epoll.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <loader/utils/xdp.h>
 #include <loader/utils/stats.h>
@@ -316,6 +318,8 @@ static void test_maps(void)
     assert(hdl_filters_rb_event(&cfg, &junk_ev, sizeof(junk_ev)) == 0);
     junk_ev.filter_id = -9999;
     assert(hdl_filters_rb_event(&cfg, &junk_ev, sizeof(junk_ev)) == 0);
+    junk_ev.filter_id = INT_MIN;
+    assert(hdl_filters_rb_event(&cfg, &junk_ev, sizeof(junk_ev)) == 0);
 
     // Verify unified stdout/stderr/log_file output:
     // 1) Non-TTY stdout/stderr are timestamped and flushed immediately.
@@ -376,8 +380,10 @@ static void test_maps(void)
         off_t sz_after_dup = lseek(tmp_fd, 0, SEEK_END);
         assert(sz_after_dup == sz_after_first);
 
-        // Verify per-second mode prints once then suppresses consecutive all-zero lines,
-        // and still reports low-rate non-zero deltas with drop details.
+        // Verify per-second mode skips the synthetic baseline-only sample, logs the first
+        // real zero interval once, suppresses consecutive all-zero lines, and reports non-zero deltas.
+        assert(calc_stats(3, possible_cpus, 1, cfg.log_file) == 0);
+        assert(lseek(tmp_fd, 0, SEEK_END) == sz_after_dup);
         assert(calc_stats(3, possible_cpus, 1, cfg.log_file) == 0);
         off_t sz_after_pps1 = lseek(tmp_fd, 0, SEEK_END);
         assert(sz_after_pps1 > sz_after_dup);
@@ -444,6 +450,42 @@ static void test_maps(void)
         reset_stats_state();
         assert(calc_stats(3, possible_cpus, 0, separate_log) == 0);
         assert(lseek(sep_fd, 0, SEEK_END) > sep_sz_before);
+
+        // Verify unlink() rotation recovery after LOG_RECHECK_SEC and sub-1 PPS ("<1") formatting.
+        reset_stats_state();
+        assert(calc_stats(3, possible_cpus, 1, separate_log) == 0);
+        assert(unlink(separate_log) == 0);
+        usleep(2100 * 1000);
+        mock_extra_drop++;
+        assert(calc_stats(3, possible_cpus, 1, separate_log) == 0);
+        int recreated_fd = open(separate_log, O_RDONLY);
+        assert(recreated_fd >= 0);
+        memset(buf, 0, sizeof(buf));
+        assert(pread(recreated_fd, buf, sizeof(buf) - 1, 0) > 0);
+        assert(strstr(buf, "Dropped: <1 PPS") != NULL);
+        assert(strstr(buf, "TCP=<1(TCP_JUNK_PORT:<1)") != NULL);
+        close(recreated_fd);
+
+        // Verify fopen() failure backoff suppresses immediate retries and recovers after log_sync_sink().
+        char missing_dir[] = P_tmpdir "/xdpfw-logdir-XXXXXX";
+        assert(mkdtemp(missing_dir) != NULL);
+        assert(rmdir(missing_dir) == 0);
+        char missing_log[256];
+        snprintf(missing_log, sizeof(missing_log), "%s/xdpfw.log", missing_dir);
+        log_write_line(NULL, 0, missing_log, "open-fail-initial");
+        assert(mkdir(missing_dir, 0700) == 0);
+        log_write_line(NULL, 0, missing_log, "open-fail-backed-off");
+        assert(access(missing_log, F_OK) != 0);
+        log_sync_sink(missing_log);
+        log_write_line(NULL, 0, missing_log, "open-recovered");
+        int rec_fd = open(missing_log, O_RDONLY);
+        assert(rec_fd >= 0);
+        memset(buf, 0, sizeof(buf));
+        assert(pread(rec_fd, buf, sizeof(buf) - 1, 0) > 0);
+        assert(strstr(buf, "]open-recovered\n") != NULL);
+        close(rec_fd);
+        assert(unlink(missing_log) == 0);
+        assert(rmdir(missing_dir) == 0);
 
         // Verify bounded batch polling in poll_filters_rb() avoids starvation under event bursts.
         assert(poll_filters_rb(NULL, 1) == 0);

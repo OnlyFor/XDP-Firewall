@@ -5,7 +5,9 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#ifndef LOG_RECHECK_SEC
 #define LOG_RECHECK_SEC 5
+#endif
 
 struct log_sink_state
 {
@@ -27,6 +29,7 @@ struct log_sink_state
     dev_t fp_dev;
     ino_t fp_ino;
     time_t fp_last_check;
+    time_t fp_last_fail;
 };
 
 static struct log_sink_state log_sink = {0};
@@ -95,6 +98,7 @@ void log_sync_sink(const char* log_path)
         free(log_sink.path);
         log_sink.path = log_path ? strdup(log_path) : NULL;
     }
+    log_sink.fp_last_fail = 0;
 
     log_sink.stdout_same = 0;
     log_sink.stderr_same = 0;
@@ -180,6 +184,13 @@ static FILE* get_log_fp(time_t now)
 
     if (!log_sink.fp)
     {
+        if (log_sink.fp_last_fail != 0 &&
+            now >= log_sink.fp_last_fail &&
+            (now - log_sink.fp_last_fail) < LOG_RECHECK_SEC)
+        {
+            return NULL;
+        }
+
         log_sink.fp = fopen(log_sink.path, "a");
         if (log_sink.fp)
         {
@@ -190,6 +201,11 @@ static FILE* get_log_fp(time_t now)
                 log_sink.fp_ino = st.st_ino;
             }
             log_sink.fp_last_check = now;
+            log_sink.fp_last_fail = 0;
+        }
+        else
+        {
+            log_sink.fp_last_fail = now;
         }
     }
 

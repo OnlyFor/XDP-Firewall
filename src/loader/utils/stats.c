@@ -34,8 +34,18 @@ static inline u64 calc_pps(u64 delta, double elapsed)
         return 0;
     }
 
-    u64 v = (u64)((double)delta / elapsed + 0.5);
-    return v > 0 ? v : 1;
+    return (u64)((double)delta / elapsed + 0.5);
+}
+
+static void format_stat_val(char *buf, size_t sz, u64 raw, u64 val, int per_second, const char *unit)
+{
+    if (per_second && raw > 0 && val == 0)
+    {
+        snprintf(buf, sz, "<1%s", unit);
+        return;
+    }
+
+    snprintf(buf, sz, "%llu%s", (unsigned long long)val, unit);
 }
 
 static int get_tty_max_cols(void)
@@ -173,6 +183,7 @@ int calc_stats(int map_stats, int cpus, int per_second, const char *log_file)
     u64 raw[XDP_REASON_MAX] = {0};
     u64 val[XDP_REASON_MAX] = {0};
     double elapsed_time = 0.0;
+    int is_baseline = 0;
 
     if (per_second)
     {
@@ -192,6 +203,10 @@ int calc_stats(int map_stats, int cpus, int per_second, const char *log_file)
                     val[r] = calc_pps(raw[r], elapsed_time);
                 }
             }
+        }
+        else
+        {
+            is_baseline = 1;
         }
 
         memcpy(last_cnt, total, sizeof(last_cnt));
@@ -245,18 +260,20 @@ int calc_stats(int map_stats, int cpus, int per_second, const char *log_file)
 
     char allow_detail[512] = "";
     size_t allow_len = 0;
-    if (allowed_val > 0)
+    if (allowed_raw > 0)
     {
         int first = 1;
         for (int r = XDP_REASON_NONE + 1; r < XDP_REASON_MAX; r++)
         {
             const xdp_reason_meta_t *meta = xdp_reason_get_meta(r);
-            if (val[r] == 0 || meta->cat != STAT_CAT_ALLOW)
+            if (raw[r] == 0 || meta->cat != STAT_CAT_ALLOW)
             {
                 continue;
             }
-            buf_appendf(allow_detail, sizeof(allow_detail), &allow_len, "%s%s:%llu",
-                        first ? "(" : ",", meta->name, (unsigned long long)val[r]);
+            char num[32];
+            format_stat_val(num, sizeof(num), raw[r], val[r], per_second, "");
+            buf_appendf(allow_detail, sizeof(allow_detail), &allow_len, "%s%s:%s",
+                        first ? "(" : ",", meta->name, num);
             first = 0;
         }
         if (!first)
@@ -267,29 +284,33 @@ int calc_stats(int map_stats, int cpus, int per_second, const char *log_file)
 
     char drops_detail[2048] = "";
     size_t drops_len = 0;
-    if (dropped_val > 0)
+    if (dropped_raw > 0)
     {
         for (int l = STAT_LAYER_BLOCK; l < STAT_LAYER_MAX; l++)
         {
-            u64 lv = per_second ? calc_pps(layer_raw[l], elapsed_time) : layer_raw[l];
-            if (lv == 0)
+            if (layer_raw[l] == 0)
             {
                 continue;
             }
+            u64 lv = per_second ? calc_pps(layer_raw[l], elapsed_time) : layer_raw[l];
+            char lnum[32];
+            format_stat_val(lnum, sizeof(lnum), layer_raw[l], lv, per_second, "");
 
-            buf_appendf(drops_detail, sizeof(drops_detail), &drops_len, " %s=%llu",
-                        xdp_layer_name((stat_layer_t)l), (unsigned long long)lv);
+            buf_appendf(drops_detail, sizeof(drops_detail), &drops_len, " %s=%s",
+                        xdp_layer_name((stat_layer_t)l), lnum);
 
             int first = 1;
             for (int r = XDP_REASON_NONE + 1; r < XDP_REASON_MAX; r++)
             {
                 const xdp_reason_meta_t *meta = xdp_reason_get_meta(r);
-                if (val[r] == 0 || meta->cat != STAT_CAT_DROP || meta->layer != (stat_layer_t)l)
+                if (raw[r] == 0 || meta->cat != STAT_CAT_DROP || meta->layer != (stat_layer_t)l)
                 {
                     continue;
                 }
-                buf_appendf(drops_detail, sizeof(drops_detail), &drops_len, "%s%s:%llu",
-                            first ? "(" : ",", meta->name, (unsigned long long)val[r]);
+                char num[32];
+                format_stat_val(num, sizeof(num), raw[r], val[r], per_second, "");
+                buf_appendf(drops_detail, sizeof(drops_detail), &drops_len, "%s%s:%s",
+                            first ? "(" : ",", meta->name, num);
                 first = 0;
             }
             if (!first)
@@ -303,9 +324,9 @@ int calc_stats(int map_stats, int cpus, int per_second, const char *log_file)
     char dropped_str[32];
     char passed_str[32];
     const char *unit = per_second ? " PPS" : "";
-    snprintf(allowed_str, sizeof(allowed_str), "%llu%s", (unsigned long long)allowed_val, unit);
-    snprintf(dropped_str, sizeof(dropped_str), "%llu%s", (unsigned long long)dropped_val, unit);
-    snprintf(passed_str, sizeof(passed_str), "%llu%s", (unsigned long long)passed_val, unit);
+    format_stat_val(allowed_str, sizeof(allowed_str), allowed_raw, allowed_val, per_second, unit);
+    format_stat_val(dropped_str, sizeof(dropped_str), dropped_raw, dropped_val, per_second, unit);
+    format_stat_val(passed_str, sizeof(passed_str), passed_raw, passed_val, per_second, unit);
 
     int is_tty = isatty(STDOUT_FILENO);
     if (is_tty)
@@ -318,14 +339,15 @@ int calc_stats(int map_stats, int cpus, int per_second, const char *log_file)
         print_tty_line(tty_line);
     }
 
-    // Emit timestamped plain-text stats to non-TTY stdout and/or log_file, skipping unchanged idle lines.
+    // Emit timestamped plain-text stats to non-TTY stdout and/or log_file, skipping unchanged idle lines
+    // and the synthetic baseline-only sample in per-second mode.
     int has_log_file = (log_file != NULL && log_file[0] != '\0');
-    if (!is_tty || has_log_file)
+    if ((!is_tty || has_log_file) && !is_baseline)
     {
         int skip = 0;
         if (per_second)
         {
-            int all_zero = (allowed_val == 0 && dropped_val == 0 && passed_val == 0);
+            int all_zero = (allowed_raw == 0 && dropped_raw == 0 && passed_raw == 0);
             skip = (has_last_logged && last_logged_per_second == 1 && all_zero && last_logged_all_zero);
             if (!skip)
             {

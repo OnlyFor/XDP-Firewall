@@ -143,7 +143,7 @@ TEST_INCS = -I $(SRC_DIR) -I $(XDP_TOOLS_HEADERS) -I $(LIBBPF_SRC)
 
 test:
 	mkdir -p $(BUILD_DIR)/tests
-	$(CC) $(TEST_INCS) $(TEST_FLAGS) -D__LIBXDP_STATIC__ -ffunction-sections -fdata-sections -Wl,--gc-sections -o $(BUILD_DIR)/tests/userspace tests/userspace.c $(LOADER_UTILS_DIR)/config.c $(LOADER_UTILS_DIR)/helpers.c $(LOADER_UTILS_DIR)/xdp.c $(LOADER_UTILS_DIR)/stats.c $(LOADER_UTILS_DIR)/logging.c -lconfig
+	$(CC) $(TEST_INCS) $(TEST_FLAGS) -D__LIBXDP_STATIC__ -DLOG_RECHECK_SEC=2 -ffunction-sections -fdata-sections -Wl,--gc-sections -o $(BUILD_DIR)/tests/userspace tests/userspace.c $(LOADER_UTILS_DIR)/config.c $(LOADER_UTILS_DIR)/helpers.c $(LOADER_UTILS_DIR)/xdp.c $(LOADER_UTILS_DIR)/stats.c $(LOADER_UTILS_DIR)/logging.c -lconfig
 	$(BUILD_DIR)/tests/userspace
 	$(CC) $(TEST_INCS) $(TEST_FLAGS) -D__LIBXDP_STATIC__ -Wno-pass-failed -o $(BUILD_DIR)/tests/packets tests/packets.c
 	$(BUILD_DIR)/tests/packets

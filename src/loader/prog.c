@@ -259,6 +259,24 @@ static void build_rodata_cfg(config__t *cfg, xdp_rodata_cfg_t *rodata, my_ip_sna
 }
 #endif
 
+static void detach_attached_interfaces(config__t *cfg, struct xdp_program *prog, const int if_idx[MAX_INTERFACES], int skb, int offload)
+{
+    for (int i = 0; i < MAX_INTERFACES; i++)
+    {
+        if (if_idx[i] <= 0)
+        {
+            continue;
+        }
+
+        char* mode_used = NULL;
+
+        if (attach_xdp(prog, &mode_used, if_idx[i], 1, skb, offload))
+        {
+            log_msg(cfg, 0, 0, "[WARNING] Failed to detach XDP program from interface index %d.", if_idx[i]);
+        }
+    }
+}
+
 int main(int argc, char *argv[])
 {
     int ret;
@@ -330,6 +348,8 @@ int main(int argc, char *argv[])
     if (!cfg.interfaces[0])
     {
         log_msg(&cfg, 0, 1, "[ERROR] No interface(s) specified in config or CLI override.");
+        log_close();
+        free_cfg(&cfg);
 
         return EXIT_FAILURE;
     }
@@ -400,6 +420,8 @@ int main(int argc, char *argv[])
     if (setrlimit(RLIMIT_MEMLOCK, &rl))
     {
         log_msg(&cfg, 0, 1, "[ERROR] Failed to raise rlimit. Please make sure this program is ran as root!");
+        log_close();
+        free_cfg(&cfg);
 
         return EXIT_FAILURE;
     }
@@ -422,6 +444,8 @@ int main(int argc, char *argv[])
     if (prog == NULL)
     {
         log_msg(&cfg, 0, 1, "[ERROR] Failed to load eBPF object file. Object path => %s.", XDP_OBJ_PATH);
+        log_close();
+        free_cfg(&cfg);
 
         return EXIT_FAILURE;
     }
@@ -459,6 +483,9 @@ int main(int argc, char *argv[])
         if (!rodata_map)
         {
             log_msg(&cfg, 0, 1, "[ERROR] Failed to find '.rodata.cfg' BPF map.");
+            xdp_program__close(prog);
+            log_close();
+            free_cfg(&cfg);
 
             return EXIT_FAILURE;
         }
@@ -468,6 +495,9 @@ int main(int argc, char *argv[])
         if ((ret = bpf_map__set_initial_value(rodata_map, &rodata_initial, sizeof(rodata_initial))) != 0)
         {
             log_msg(&cfg, 0, 1, "[ERROR] Failed to set '.rodata.cfg' initial value (%d).", ret);
+            xdp_program__close(prog);
+            log_close();
+            free_cfg(&cfg);
 
             return EXIT_FAILURE;
         }
@@ -533,6 +563,9 @@ int main(int argc, char *argv[])
     if (!attach_success)
     {
         log_msg(&cfg, 0, 1, "[ERROR] Failed to attach XDP program to any configured interfaces.");
+        xdp_program__close(prog);
+        log_close();
+        free_cfg(&cfg);
 
         return EXIT_FAILURE;
     }
@@ -545,6 +578,10 @@ int main(int argc, char *argv[])
     if (map_stats < 0)
     {
         log_msg(&cfg, 0, 1, "[ERROR] Failed to find 'map_stats' BPF map.");
+        detach_attached_interfaces(&cfg, prog, if_idx, cli.skb, cli.offload);
+        xdp_program__close(prog);
+        log_close();
+        free_cfg(&cfg);
 
         return EXIT_FAILURE;
     }
@@ -556,6 +593,10 @@ int main(int argc, char *argv[])
     if (map_filters < 0)
     {
         log_msg(&cfg, 0, 1, "[ERROR] Failed to find 'map_filters' BPF map.");
+        detach_attached_interfaces(&cfg, prog, if_idx, cli.skb, cli.offload);
+        xdp_program__close(prog);
+        log_close();
+        free_cfg(&cfg);
 
         return EXIT_FAILURE;
     }
@@ -1087,22 +1128,7 @@ int main(int argc, char *argv[])
 #endif
 
     // Detach XDP program from interfaces.
-    for (int i = 0; i < MAX_INTERFACES; i++)
-    {
-        const char* interface = cfg.interfaces[i];
-
-        if (!interface || if_idx[i] <= 0)
-        {
-            continue;
-        }
-
-        char* mode_used = NULL;
-
-        if (attach_xdp(prog, &mode_used, if_idx[i], 1, cli.skb, cli.offload))
-        {
-            log_msg(&cfg, 0, 0, "[WARNING] Failed to detach XDP program from interface index %d.", if_idx[i]);
-        }
-    }
+    detach_attached_interfaces(&cfg, prog, if_idx, cli.skb, cli.offload);
 
     // Unpin maps from file system.
     if (pin_maps)
