@@ -248,6 +248,7 @@ UDP_JUNK_PORTS(HOT_ASSERT_NO_UDP_JUNK_PORT, HOT_ASSERT_NO_UDP_JUNK_RANGE)
 #if OUTBOUND_PORT_MIN < 1024 || OUTBOUND_PORT_MAX > 65535 || OUTBOUND_PORT_MIN > OUTBOUND_PORT_MAX
 #error "OUTBOUND_PORT_MIN/OUTBOUND_PORT_MAX must satisfy 1024 <= MIN <= MAX <= 65535"
 #endif
+#define IS_OUTBOUND_PORT(dport) ((dport) >= OUTBOUND_PORT_MIN && (dport) <= OUTBOUND_PORT_MAX)
 // 启动时校验系统 sysctl tcp_timestamps / tcp_tw_reuse（防止小端口范围下 TIME_WAIT 耗尽可用端口）
 // Linux 中 tcp_tw_reuse=2 仅对 loopback 生效，外网出站需为 1；设为 -1 可跳过对应启动校验
 #define OUTBOUND_TCP_TIMESTAMPS 1
@@ -298,4 +299,6 @@ UDP_JUNK_PORTS(JUNK_ASSERT_NO_OUTBOUND_OVERLAP_PORT, JUNK_ASSERT_NO_OUTBOUND_OVE
 #error "OUTBOUND_BYPASS_UDP_LOG_IDLE_TIME must be >= 1"
 #endif
 #endif
+#else
+#define IS_OUTBOUND_PORT(dport) 0
 #endif

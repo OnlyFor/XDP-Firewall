@@ -705,7 +705,8 @@ int xdp_prog_main(struct xdp_md *ctx)
 
         // ---- Step 0b: Junk destination ports ----
         // 端口表定义于 common/config.h；若未通过 ENABLE_OUTBOUND_BYPASS 限定 ip_local_port_range，注意使用 ip_local_reserved_ports 避开高端口
-        if (unlikely(!IS_HOT_TCP_PORT(dport) && sport != 53 && is_tcp_junk_port(dport)))
+        // 编译期已通过 _Static_assert 保证 HOT_TCP_PORTS 与 OUTBOUND_PORT_MIN..MAX 均不与 TCP_JUNK_PORTS 重叠，直接短路避免子函数调用。
+        if (unlikely(!IS_HOT_TCP_PORT(dport) && !IS_OUTBOUND_PORT(dport) && sport != 53 && is_tcp_junk_port(dport)))
         {
 #if JUNK_FILTER_BLOCK_TIME > 0
             junk_block_src(iph, iph6, &src_ip6, now, IPPROTO_TCP, sport, dport, XDP_REASON_DROP_TCP_JUNK_PORT);
@@ -974,7 +975,8 @@ int xdp_prog_main(struct xdp_md *ctx)
 
             // ---- Step E: Junk destination ports (dport) ----
             // 端口表定义于 common/config.h；若未通过 ENABLE_OUTBOUND_BYPASS 限定 ip_local_port_range，注意使用 ip_local_reserved_ports 避开高端口
-            if (unlikely(!IS_HOT_UDP_PORT(dport) && sport != 53 && is_udp_junk_port(dport)))
+            // 编译期已通过 _Static_assert 保证 HOT_UDP_PORTS 与 OUTBOUND_PORT_MIN..MAX 均不与 UDP_JUNK_PORTS 重叠，直接短路避免子函数调用。
+            if (unlikely(!IS_HOT_UDP_PORT(dport) && !IS_OUTBOUND_PORT(dport) && sport != 53 && is_udp_junk_port(dport)))
             {
 #if JUNK_FILTER_BLOCK_TIME > 0
                 junk_block_src(iph, iph6, &src_ip6, now, IPPROTO_UDP, sport, dport, XDP_REASON_DROP_UDP_JUNK_PORT);
@@ -1103,7 +1105,6 @@ int xdp_prog_main(struct xdp_md *ctx)
     }
 #endif
 
-#ifdef ENABLE_FILTERS
     // Update client stats (PPS/BPS) for external inbound traffic only.
     u64 ip_pps = 0;
     u64 ip_bps = 0;
@@ -1133,7 +1134,6 @@ int xdp_prog_main(struct xdp_md *ctx)
         update_flow6_stats(&flow_pps, &flow_bps, &src_ip6, src_port, dst_port, protocol, pkt_len, now);
 #endif
     }
-#endif
 #endif
 #endif
 

@@ -505,7 +505,7 @@ static int run(void *data, size_t len)
 static void test_outbound_bypass(void)
 {
     // Outbound bypass regression tests (TCP via bpf_skc_lookup_tcp including TIME_WAIT,
-    // connected UDP via bpf_sk_lookup_udp, port-range fast path, IPv6, and rate guards).
+    // connected UDP via bpf_sk_lookup_udp, port-range fast path, IPv6, rate-limit bypass, and allow-IP shield).
     _Alignas(8) unsigned char ob_storage[130] = {0};
     unsigned char *ob_pkt = ob_storage + 2;
     struct ethhdr *ob_eth = (void *)ob_pkt;

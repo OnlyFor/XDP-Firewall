@@ -511,7 +511,7 @@ static __always_inline int is_local_outbound_flow(
 
     // Fast path: reject non-ephemeral destination ports inline with zero subprog call overhead.
     u16 dport_host = ntohs(dport);
-    if (dport_host < OUTBOUND_PORT_MIN || dport_host > OUTBOUND_PORT_MAX)
+    if (!IS_OUTBOUND_PORT(dport_host))
     {
         return OUTBOUND_MATCH_NONE;
     }
