@@ -293,23 +293,46 @@ static void test_maps(void)
     junk_ev.filter_id = -9999;
     assert(hdl_filters_rb_event(&cfg, &junk_ev, sizeof(junk_ev)) == 0);
 
-    // Verify dedup_log_file_with_stdout suppresses log_file when stdout points to the same file.
+    // Verify dedup_log_file_with_stdout suppresses log_file when stdout points to the same file,
+    // and verify non-TTY stdout/stderr are both timestamped and flushed immediately.
     {
         char log_tmp[] = P_tmpdir "/xdpfw-logdedup-XXXXXX";
         int tmp_fd = mkstemp(log_tmp);
         assert(tmp_fd >= 0);
         int saved_stdout = dup(STDOUT_FILENO);
-        assert(saved_stdout >= 0);
+        int saved_stderr = dup(STDERR_FILENO);
+        assert(saved_stdout >= 0 && saved_stderr >= 0);
         fflush(stdout);
+        fflush(stderr);
         assert(dup2(tmp_fd, STDOUT_FILENO) >= 0);
+        assert(dup2(tmp_fd, STDERR_FILENO) >= 0);
         free(cfg.log_file);
         cfg.log_file = strdup(log_tmp);
         cfg.verbose = 1;
         assert(dedup_log_file_with_stdout(&cfg) == 1);
         assert(cfg.log_file == NULL);
+        log_msg(&cfg, 0, 0, "flushed-stdout-line");
+        log_msg(&cfg, 0, 1, "timestamped-stderr-line");
+        char buf[1024] = {0};
+        ssize_t nread = pread(tmp_fd, buf, sizeof(buf) - 1, 0);
+        assert(nread > 0);
+        assert(strstr(buf, "][0] flushed-stdout-line\n") != NULL);
+        assert(strstr(buf, "][0] timestamped-stderr-line\n") != NULL);
+
+        // Verify non-TTY calc_stats skips redundant lines when counters are unchanged.
+        assert(calc_stats(3, possible_cpus, 0) == 0);
+        off_t sz_after_first = lseek(tmp_fd, 0, SEEK_END);
+        assert(sz_after_first > nread);
+        assert(calc_stats(3, possible_cpus, 0) == 0);
+        off_t sz_after_dup = lseek(tmp_fd, 0, SEEK_END);
+        assert(sz_after_dup == sz_after_first);
+
         fflush(stdout);
+        fflush(stderr);
         assert(dup2(saved_stdout, STDOUT_FILENO) >= 0);
+        assert(dup2(saved_stderr, STDERR_FILENO) >= 0);
         close(saved_stdout);
+        close(saved_stderr);
         close(tmp_fd);
         unlink(log_tmp);
     }

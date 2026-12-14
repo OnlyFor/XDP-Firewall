@@ -45,15 +45,15 @@ static void log_msg_raw(int req_lvl, int cur_lvl, int error, const char* log_pat
     snprintf(full_msg, sizeof(full_msg), "[%d] %s", req_lvl, f_msg);
 
     // If we're calculating stats on an interactive TTY, move up over the status line.
-    int is_tty = isatty(STDOUT_FILENO);
-    if (doing_stats && is_tty)
+    int pipe_is_tty = isatty(fileno(pipe));
+    if (doing_stats && pipe_is_tty && isatty(STDOUT_FILENO))
     {
         printf("\033[F");
+        fflush(stdout);
 
         fprintf(pipe, "\n%s\n", full_msg);
-
     }
-    else if (!error && !is_tty)
+    else if (!pipe_is_tty)
     {
         time_t now_wall = time(NULL);
         struct tm* tm_wall = localtime(&now_wall);
@@ -67,6 +67,7 @@ static void log_msg_raw(int req_lvl, int cur_lvl, int error, const char* log_pat
         {
             fprintf(pipe, "%s\n", full_msg);
         }
+        fflush(pipe);
     }
     else
     {

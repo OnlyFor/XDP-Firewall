@@ -262,6 +262,9 @@ int main(int argc, char *argv[])
 {
     int ret;
 
+    // Ensure line-buffered stdout even when redirected to a log file (e.g. systemd StandardOutput).
+    setvbuf(stdout, NULL, _IOLBF, 0);
+
     // Parse the command line.
     cli_t cli = {0};
     cli.cfg_file = CONFIG_DEFAULT_PATH;
