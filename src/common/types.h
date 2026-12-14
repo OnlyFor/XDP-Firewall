@@ -141,9 +141,7 @@ struct filter
 
 struct stats
 {
-    u64 allowed;
-    u64 dropped;
-    u64 passed;
+    u64 cnt[XDP_REASON_MAX];
 } typedef stats_t;
 
 struct cl_stats

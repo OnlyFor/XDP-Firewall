@@ -47,7 +47,13 @@ int bpf_map_lookup_elem(int fd, const void *key, void *value)
     stats_t *stats = value;
     for (int i = 0; i < possible_cpus; i++)
     {
-        stats[i] = (stats_t){.allowed = 1, .dropped = 2, .passed = 3};
+        memset(&stats[i], 0, sizeof(stats[i]));
+        stats[i].cnt[XDP_REASON_ALLOW_CACHE] = 4;
+        stats[i].cnt[XDP_REASON_ALLOW_OUTBOUND] = 2;
+        stats[i].cnt[XDP_REASON_ALLOW_FILTER] = 1;
+        stats[i].cnt[XDP_REASON_DROP_BLOCK_MAP] = 5;
+        stats[i].cnt[XDP_REASON_DROP_TCP_JUNK_PORT] = 2;
+        stats[i].cnt[XDP_REASON_PASS_DEFAULT] = 3;
     }
     return 0;
 }
@@ -229,6 +235,8 @@ static void test_maps(void)
     assert(delete_range_drop(2, 0, 0) == 0 && range_key.prefix_len == 0);
     assert(add_range_drop(2, 0, 33) != 0);
     assert(calc_stats(3, possible_cpus, 0) == 0);
+    assert(calc_stats(3, possible_cpus, 1) == 0);
+    assert(calc_stats(3, possible_cpus, 1) == 0);
     filter_rule_cfg_t invalid = {0};
     set_filter_defaults(&invalid);
     invalid.set = 1;
@@ -259,6 +267,52 @@ static void test_maps(void)
     };
     assert(hdl_filters_rb_event(&cfg, &ob_ev, sizeof(ob_ev)) == 0);
 #endif
+    // Unified reason metadata & negative junk-reason ringbuf events.
+    for (int r = XDP_REASON_NONE + 1; r < XDP_REASON_MAX; r++)
+    {
+        const xdp_reason_meta_t *meta = xdp_reason_get_meta(r);
+        assert(meta->cat != STAT_CAT_NONE);
+        assert(meta->layer > STAT_LAYER_NONE && meta->layer < STAT_LAYER_MAX);
+        assert(meta->name != NULL && meta->name[0] != '\0');
+        assert(strcmp(xdp_layer_name(meta->layer), "OTHER") != 0);
+    }
+    assert(strcmp(xdp_reason_get_meta(XDP_REASON_NONE)->name, "UNKNOWN") == 0);
+    assert(strcmp(xdp_reason_get_meta(-1)->name, "UNKNOWN") == 0);
+    assert(strcmp(xdp_reason_get_meta(XDP_REASON_MAX)->name, "UNKNOWN") == 0);
+
+    filter_log_event_t junk_ev = {
+        .filter_id = -(int)XDP_REASON_DROP_TCP_JUNK_PORT,
+        .src_ip = inet_addr("198.51.100.2"),
+        .dst_ip = inet_addr("203.0.113.1"),
+        .src_port = htons(54321),
+        .dst_port = htons(37215),
+        .protocol = IPPROTO_TCP,
+        .length = 54,
+    };
+    assert(hdl_filters_rb_event(&cfg, &junk_ev, sizeof(junk_ev)) == 0);
+    junk_ev.filter_id = -9999;
+    assert(hdl_filters_rb_event(&cfg, &junk_ev, sizeof(junk_ev)) == 0);
+
+    // Verify dedup_log_file_with_stdout suppresses log_file when stdout points to the same file.
+    {
+        char log_tmp[] = P_tmpdir "/xdpfw-logdedup-XXXXXX";
+        int tmp_fd = mkstemp(log_tmp);
+        assert(tmp_fd >= 0);
+        int saved_stdout = dup(STDOUT_FILENO);
+        assert(saved_stdout >= 0);
+        fflush(stdout);
+        assert(dup2(tmp_fd, STDOUT_FILENO) >= 0);
+        free(cfg.log_file);
+        cfg.log_file = strdup(log_tmp);
+        cfg.verbose = 1;
+        assert(dedup_log_file_with_stdout(&cfg) == 1);
+        assert(cfg.log_file == NULL);
+        fflush(stdout);
+        assert(dup2(saved_stdout, STDOUT_FILENO) >= 0);
+        close(saved_stdout);
+        close(tmp_fd);
+        unlink(log_tmp);
+    }
     free_cfg(&cfg);
 }
 

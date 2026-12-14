@@ -1,4 +1,6 @@
 #include <loader/utils/logging.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 /**
  * Prints a log message to stdout/stderr along with a file if specified.
@@ -42,13 +44,29 @@ static void log_msg_raw(int req_lvl, int cur_lvl, int error, const char* log_pat
     char full_msg[len + 6 + 1];
     snprintf(full_msg, sizeof(full_msg), "[%d] %s", req_lvl, f_msg);
 
-    // If we're calculating stats, we need to prepend a new line.
-    if (doing_stats)
+    // If we're calculating stats on an interactive TTY, move up over the status line.
+    int is_tty = isatty(STDOUT_FILENO);
+    if (doing_stats && is_tty)
     {
         printf("\033[F");
 
         fprintf(pipe, "\n%s\n", full_msg);
 
+    }
+    else if (!error && !is_tty)
+    {
+        time_t now_wall = time(NULL);
+        struct tm* tm_wall = localtime(&now_wall);
+        if (tm_wall)
+        {
+            fprintf(pipe, "[%02d-%02d-%02d %02d:%02d:%02d]%s\n",
+                    tm_wall->tm_year % 100, tm_wall->tm_mon + 1, tm_wall->tm_mday,
+                    tm_wall->tm_hour, tm_wall->tm_min, tm_wall->tm_sec, full_msg);
+        }
+        else
+        {
+            fprintf(pipe, "%s\n", full_msg);
+        }
     }
     else
     {
@@ -107,6 +125,45 @@ void log_msg(config__t* cfg, int req_lvl, int error, const char* msg, ...)
 }
 
 /**
+ * Checks whether cfg->log_file points to the same regular file as stdout
+ * (for example, when systemd sets StandardOutput=append:/var/log/xdpfw.log).
+ * If so, disables cfg->log_file and logs a warning to avoid duplicate lines.
+ *
+ * @param cfg A pointer to the config structure.
+ *
+ * @return 1 if cfg->log_file was cleared, 0 otherwise.
+ */
+int dedup_log_file_with_stdout(config__t* cfg)
+{
+    if (!cfg || !cfg->log_file)
+    {
+        return 0;
+    }
+
+    struct stat st_out;
+    struct stat st_log;
+    if (fstat(STDOUT_FILENO, &st_out) != 0 || !S_ISREG(st_out.st_mode))
+    {
+        return 0;
+    }
+    if (stat(cfg->log_file, &st_log) != 0)
+    {
+        return 0;
+    }
+
+    if (st_out.st_dev == st_log.st_dev && st_out.st_ino == st_log.st_ino)
+    {
+        char* dup_path = cfg->log_file;
+        cfg->log_file = NULL;
+        log_msg(cfg, 1, 0, "[WARNING] 'log_file' ('%s') points to the same file as stdout (e.g. systemd StandardOutput); ignoring 'log_file' to prevent duplicate log lines.", dup_path);
+        free(dup_path);
+        return 1;
+    }
+
+    return 0;
+}
+
+/**
  * Polls the filters map ringbuffer.
  *
  * @param rb A pointer to the ringbuffer.
@@ -121,27 +178,6 @@ void poll_filters_rb(struct ring_buffer* rb)
     }
 }
 
-
-static const char* get_junk_reason_str(int reason)
-{
-    switch (reason)
-    {
-        case 1:  return "TCP_PORT0";
-        case 2:  return "TCP_JUNK_PORT";
-        case 3:  return "TCP_MCAST_DST";
-        case 4:  return "TCP_SYN_COMBO";
-        case 5:  return "TCP_BAD_SYN";
-        case 6:  return "TCP_NULL_SCAN";
-        case 7:  return "TCP_STEALTH_SCAN";
-        case 8:  return "TCP_BAD_FLAGS";
-        case 9:  return "TCP_BAD_CWR";
-        case 10: return "UDP_MCAST_DST";
-        case 11: return "UDP_PORT0";
-        case 12: return "UDP_V6_ZERO_CSUM";
-        case 13: return "UDP_JUNK_PORT";
-        default: return "JUNK_UNKNOWN";
-    }
-}
 
 /**
  * Callback for BPF ringbuffer event (filter logging).
@@ -193,12 +229,13 @@ int hdl_filters_rb_event(void* ctx, void* data, size_t sz)
     if (e->filter_id < 0)
     {
         int reason = -e->filter_id;
+        const xdp_reason_meta_t* meta = xdp_reason_get_meta(reason);
         int block_time = 0;
 #ifdef JUNK_FILTER_BLOCK_TIME
         block_time = JUNK_FILTER_BLOCK_TIME;
 #endif
         log_msg(cfg, 0, 0, "[JUNK %d:%s] Blocked %s packet '%s:%d' => '%s:%d' (Junk Block Time => %d, length => %d)...",
-                reason, get_junk_reason_str(reason), protocol_str,
+                reason, meta->name, protocol_str,
                 src_ip_str, ntohs(e->src_port), dst_ip_str, ntohs(e->dst_port),
                 block_time, e->length);
         return 0;

@@ -264,7 +264,7 @@ int xdp_prog_main(struct xdp_md *ctx)
     // Check if the ethernet header is valid.
     if (unlikely(eth + 1 > (struct ethhdr *)data_end))
     {
-        inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+        inc_pkt_stats(stats, XDP_REASON_DROP_L2_MALFORMED);
 
         return XDP_DROP;
     }
@@ -279,7 +279,7 @@ int xdp_prog_main(struct xdp_md *ctx)
         // Ethernet ARP = arphdr(8) + SHA(6) + SPA(4) + THA(6) + TPA(4) = 28 bytes.
         if (unlikely((void *)arp + sizeof(struct arphdr) + 2 * ETH_ALEN + 2 * 4 > data_end))
         {
-            inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+            inc_pkt_stats(stats, XDP_REASON_DROP_ARP_INVALID);
             return XDP_DROP;
         }
 
@@ -291,7 +291,7 @@ int xdp_prog_main(struct xdp_md *ctx)
                         arp->ar_pln != 4 ||
                         (op != htons(1) && op != htons(2))))
         {
-            inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+            inc_pkt_stats(stats, XDP_REASON_DROP_ARP_INVALID);
             return XDP_DROP;
         }
 
@@ -304,7 +304,7 @@ int xdp_prog_main(struct xdp_md *ctx)
             __builtin_memcpy(&ar_tip, (u8 *)arp + 24, sizeof(ar_tip));
             if (!is_my_ip4(ar_tip))
             {
-                inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+                inc_pkt_stats(stats, XDP_REASON_DROP_ARP_FILTER);
                 return XDP_DROP;
             }
 
@@ -313,20 +313,20 @@ int xdp_prog_main(struct xdp_md *ctx)
             __builtin_memcpy(&ar_sip, (u8 *)arp + 14, sizeof(ar_sip));
             if (unlikely(is_my_ip4(ar_sip)))
             {
-                inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+                inc_pkt_stats(stats, XDP_REASON_DROP_ARP_FILTER);
                 return XDP_DROP;
             }
         }
 
         // Valid ARP packet — return XDP_PASS here so the L2 check below can
         // safely drop all non-IPv4 / non-IPv6 L2 junk frames.
-        inc_pkt_stats(stats, STATS_TYPE_ALLOWED);
+        inc_pkt_stats(stats, XDP_REASON_ALLOW_ARP);
         return XDP_PASS;
     }
 #else
     if (eth->h_proto == htons(ETH_P_ARP))
     {
-        inc_pkt_stats(stats, STATS_TYPE_ALLOWED);
+        inc_pkt_stats(stats, XDP_REASON_ALLOW_ARP);
         return XDP_PASS;
     }
 #endif
@@ -339,7 +339,7 @@ int xdp_prog_main(struct xdp_md *ctx)
     if (unlikely(eth->h_proto != htons(ETH_P_IP)))
 #endif
     {
-        inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+        inc_pkt_stats(stats, XDP_REASON_DROP_L2_PROTO);
         return XDP_DROP;
     }
 
@@ -369,7 +369,7 @@ int xdp_prog_main(struct xdp_md *ctx)
 
         if (unlikely(iph + 1 > (struct iphdr *)data_end))
         {
-            inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+            inc_pkt_stats(stats, XDP_REASON_DROP_L3_MALFORMED);
             return XDP_DROP;
         }
 
@@ -394,7 +394,7 @@ int xdp_prog_main(struct xdp_md *ctx)
                         iph->protocol == IPPROTO_ICMPV6 ||
                         (frag_off & 0x8000)))
         {
-            inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+            inc_pkt_stats(stats, XDP_REASON_DROP_L3_MALFORMED);
             return XDP_DROP;
         }
 
@@ -429,7 +429,7 @@ int xdp_prog_main(struct xdp_md *ctx)
                             (offset_bytes == 0 && l4_len < 256) ||
                             (offset_bytes > 0 && offset_bytes < 256)))
             {
-                inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+                inc_pkt_stats(stats, XDP_REASON_DROP_L3_FRAG);
                 return XDP_DROP;
             }
 
@@ -444,7 +444,7 @@ int xdp_prog_main(struct xdp_md *ctx)
         {
             if (!is_my_ip4(iph->daddr))
             {
-                inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+                inc_pkt_stats(stats, XDP_REASON_DROP_L3_NOT_MY_IP);
                 return XDP_DROP;
             }
         }
@@ -457,7 +457,7 @@ int xdp_prog_main(struct xdp_md *ctx)
 
         if (unlikely(iph6 + 1 > (struct ipv6hdr *)data_end))
         {
-            inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+            inc_pkt_stats(stats, XDP_REASON_DROP_L3_MALFORMED);
             return XDP_DROP;
         }
 
@@ -474,7 +474,7 @@ int xdp_prog_main(struct xdp_md *ctx)
                         s6_msb == 0xff ||
                         (__builtin_memcmp(&src_ip6, &dst_ip6, sizeof(src_ip6)) == 0)))
         {
-            inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+            inc_pkt_stats(stats, XDP_REASON_DROP_L3_MALFORMED);
             return XDP_DROP;
         }
 
@@ -494,7 +494,7 @@ int xdp_prog_main(struct xdp_md *ctx)
             // `plen - 8` below cannot underflow u16 if ipv6hdr->payload_len lied.
             if (unlikely((void *)(fhdr + 1) > data_end || plen <= sizeof(struct frag_hdr)))
             {
-                inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+                inc_pkt_stats(stats, XDP_REASON_DROP_L3_FRAG);
                 return XDP_DROP;
             }
 
@@ -506,7 +506,7 @@ int xdp_prog_main(struct xdp_md *ctx)
             // RFC 8200: Reserved fields (fhdr->reserved and bits 0x0006) MUST be 0.
             if (unlikely(fhdr->reserved != 0 || (f_off & 0x0006)))
             {
-                inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+                inc_pkt_stats(stats, XDP_REASON_DROP_L3_FRAG);
                 return XDP_DROP;
             }
 
@@ -533,7 +533,7 @@ int xdp_prog_main(struct xdp_md *ctx)
                                 (offset_bytes == 0 && frag_plen < 256) ||
                                 (offset_bytes > 0 && offset_bytes < 256)))
                 {
-                    inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+                    inc_pkt_stats(stats, XDP_REASON_DROP_L3_FRAG);
                     return XDP_DROP;
                 }
 
@@ -547,7 +547,7 @@ int xdp_prog_main(struct xdp_md *ctx)
                         protocol == IPPROTO_ICMP ||
                         protocol == 59))
         {
-            inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+            inc_pkt_stats(stats, XDP_REASON_DROP_L3_MALFORMED);
             return XDP_DROP;
         }
 
@@ -569,7 +569,7 @@ int xdp_prog_main(struct xdp_md *ctx)
             {
                 if (is_ndp_filter_enabled() && !is_my_ip6(&dst_ip6))
                 {
-                    inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+                    inc_pkt_stats(stats, XDP_REASON_DROP_L3_NOT_MY_IP);
                     return XDP_DROP;
                 }
             }
@@ -582,7 +582,7 @@ int xdp_prog_main(struct xdp_md *ctx)
     // this pointer even after it loses the relationship between family and protocol.
     if (unlikely(l4_offset > sizeof(struct ethhdr) + 60)) // Maximum IPv4 header length.
     {
-        inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+        inc_pkt_stats(stats, XDP_REASON_DROP_L3_MALFORMED);
         return XDP_DROP;
     }
     void *l4_hdr = data + l4_offset;
@@ -637,7 +637,7 @@ int xdp_prog_main(struct xdp_md *ctx)
         {
 #ifdef DO_STATS_ON_BLOCK_MAP
             // Increase blocked stats entry.
-            inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+            inc_pkt_stats(stats, XDP_REASON_DROP_BLOCK_MAP);
 #endif
 
             // They're still blocked. Drop the packet.
@@ -649,7 +649,7 @@ int xdp_prog_main(struct xdp_md *ctx)
     if (iph && check_ip_range_drop(iph->saddr))
     {
 #ifdef DO_STATS_ON_IP_RANGE_DROP_MAP
-        inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+        inc_pkt_stats(stats, XDP_REASON_DROP_IP_RANGE);
 #endif
 
         return XDP_DROP;
@@ -678,7 +678,7 @@ int xdp_prog_main(struct xdp_md *ctx)
         // }
         // inc_pkt_stats(stats, STATS_TYPE_PASSED);
         // return XDP_PASS;
-        inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+        inc_pkt_stats(stats, XDP_REASON_DROP_L3_PROTO);
         return XDP_DROP;
     }
 
@@ -699,7 +699,7 @@ int xdp_prog_main(struct xdp_md *ctx)
         // in case map_arp_enabled (my_ips) is not configured in xdpfw.conf.
         if (unlikely((d_msb >= 0xE0 && d_msb <= 0xEF) || iph->daddr == 0xFFFFFFFF))
         {
-            inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+            inc_pkt_stats(stats, XDP_REASON_DROP_ICMP4_INVALID);
             return XDP_DROP;
         }
 
@@ -707,7 +707,7 @@ int xdp_prog_main(struct xdp_md *ctx)
 
         if (unlikely((void *)icmph_j + sizeof(struct icmphdr) > data_end))
         {
-            inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+            inc_pkt_stats(stats, XDP_REASON_DROP_ICMP4_INVALID);
             return XDP_DROP;
         }
 
@@ -728,7 +728,7 @@ int xdp_prog_main(struct xdp_md *ctx)
 
         if (unlikely(!valid_icmp4))
         {
-            inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+            inc_pkt_stats(stats, XDP_REASON_DROP_ICMP4_INVALID);
             return XDP_DROP;
         }
 
@@ -745,7 +745,7 @@ int xdp_prog_main(struct xdp_md *ctx)
                             inner_iph->protocol != IPPROTO_UDP &&
                             inner_iph->protocol != IPPROTO_ICMP)))
             {
-                inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+                inc_pkt_stats(stats, XDP_REASON_DROP_ICMP4_INVALID);
                 return XDP_DROP;
             }
         }
@@ -762,7 +762,7 @@ int xdp_prog_main(struct xdp_md *ctx)
 
         if (unlikely((void *)icmp6_hdr + sizeof(struct icmp6hdr) > data_end))
         {
-            inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+            inc_pkt_stats(stats, XDP_REASON_DROP_ICMP6_INVALID);
             return XDP_DROP;
         }
 
@@ -775,7 +775,7 @@ int xdp_prog_main(struct xdp_md *ctx)
             // RFC 4861: hop_limit MUST be 255 and code MUST be 0.
             if (unlikely(iph6->hop_limit != 255 || code != 0))
             {
-                inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+                inc_pkt_stats(stats, XDP_REASON_DROP_NDP_INVALID);
                 return XDP_DROP;
             }
 
@@ -785,7 +785,7 @@ int xdp_prog_main(struct xdp_md *ctx)
                 u8 s1 = iph6->saddr.in6_u.u6_addr8[1];
                 if (unlikely(s0 != 0xfe || (s1 & 0xc0) != 0x80))
                 {
-                    inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+                    inc_pkt_stats(stats, XDP_REASON_DROP_NDP_INVALID);
                     return XDP_DROP;
                 }
             }
@@ -793,7 +793,7 @@ int xdp_prog_main(struct xdp_md *ctx)
             {
                 if (unlikely((void *)icmp6_hdr + 24 > data_end))
                 {
-                    inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+                    inc_pkt_stats(stats, XDP_REASON_DROP_NDP_INVALID);
                     return XDP_DROP;
                 }
 
@@ -802,7 +802,7 @@ int xdp_prog_main(struct xdp_md *ctx)
                 {
                     if (!is_my_ip6((u8 *)icmp6_hdr + 8))
                     {
-                        inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+                        inc_pkt_stats(stats, XDP_REASON_DROP_NDP_INVALID);
                         return XDP_DROP;
                     }
                 }
@@ -820,7 +820,7 @@ int xdp_prog_main(struct xdp_md *ctx)
             if (unlikely(!valid_icmp6 || src_ip6 == 0 ||
                             iph6->daddr.in6_u.u6_addr8[0] == 0xff))
             {
-                inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+                inc_pkt_stats(stats, XDP_REASON_DROP_ICMP6_INVALID);
                 return XDP_DROP;
             }
 
@@ -831,7 +831,7 @@ int xdp_prog_main(struct xdp_md *ctx)
             {
                 if (is_ndp_filter_enabled() && !is_my_ip6(&dst_ip6))
                 {
-                    inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+                    inc_pkt_stats(stats, XDP_REASON_DROP_L3_NOT_MY_IP);
                     return XDP_DROP;
                 }
             }
@@ -846,7 +846,7 @@ int xdp_prog_main(struct xdp_md *ctx)
                                 inner_iph6->version != 6 ||
                                 (__builtin_memcmp(&inner_iph6->saddr, &dst_ip6, sizeof(dst_ip6)) != 0)))
                 {
-                    inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+                    inc_pkt_stats(stats, XDP_REASON_DROP_ICMP6_INVALID);
                     return XDP_DROP;
                 }
             }
@@ -865,7 +865,7 @@ int xdp_prog_main(struct xdp_md *ctx)
         // RFC 7126: Drop TCP packets carrying IPv4 Options (ihl > 5).
         if (unlikely(iph && iph->ihl != 5))
         {
-            inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+            inc_pkt_stats(stats, XDP_REASON_DROP_TCP_MALFORMED);
             return XDP_DROP;
         }
 
@@ -876,7 +876,7 @@ int xdp_prog_main(struct xdp_md *ctx)
                         tcph_j->doff < 5 ||
                         (void *)tcph_j + (tcph_j->doff * 4) > data_end))
         {
-            inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+            inc_pkt_stats(stats, XDP_REASON_DROP_TCP_MALFORMED);
             return XDP_DROP;
         }
 
@@ -884,7 +884,7 @@ int xdp_prog_main(struct xdp_md *ctx)
         // exceed the L3 payload length declared by IPv4 tot_len or IPv6 payload_len.
         if (unlikely((u16)(tcph_j->doff * 4) > l4_len))
         {
-            inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+            inc_pkt_stats(stats, XDP_REASON_DROP_TCP_MALFORMED);
             return XDP_DROP;
         }
 
@@ -895,9 +895,9 @@ int xdp_prog_main(struct xdp_md *ctx)
         if (tcph_j->source == 0 || tcph_j->dest == 0)
         {
 #if JUNK_FILTER_BLOCK_TIME > 0
-            junk_block_src(iph, iph6, &src_ip6, now, IPPROTO_TCP, sport, dport, JUNK_REASON_TCP_PORT0);
+            junk_block_src(iph, iph6, &src_ip6, now, IPPROTO_TCP, sport, dport, XDP_REASON_DROP_TCP_PORT0);
 #endif
-            inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+            inc_pkt_stats(stats, XDP_REASON_DROP_TCP_PORT0);
             return XDP_DROP;
         }
 
@@ -906,9 +906,9 @@ int xdp_prog_main(struct xdp_md *ctx)
         if (unlikely(!IS_HOT_TCP_PORT(dport) && sport != 53 && is_tcp_junk_port(dport)))
         {
 #if JUNK_FILTER_BLOCK_TIME > 0
-            junk_block_src(iph, iph6, &src_ip6, now, IPPROTO_TCP, sport, dport, JUNK_REASON_TCP_JUNK_PORT);
+            junk_block_src(iph, iph6, &src_ip6, now, IPPROTO_TCP, sport, dport, XDP_REASON_DROP_TCP_JUNK_PORT);
 #endif
-            inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+            inc_pkt_stats(stats, XDP_REASON_DROP_TCP_JUNK_PORT);
             return XDP_DROP;
         }
 
@@ -928,9 +928,9 @@ int xdp_prog_main(struct xdp_md *ctx)
         if (junk_dst)
         {
 #if JUNK_FILTER_BLOCK_TIME > 0
-            junk_block_src(iph, iph6, &src_ip6, now, IPPROTO_TCP, sport, dport, JUNK_REASON_TCP_MCAST_DST);
+            junk_block_src(iph, iph6, &src_ip6, now, IPPROTO_TCP, sport, dport, XDP_REASON_DROP_TCP_MCAST_DST);
 #endif
-            inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+            inc_pkt_stats(stats, XDP_REASON_DROP_TCP_MCAST_DST);
             return XDP_DROP;
         }
 
@@ -938,16 +938,16 @@ int xdp_prog_main(struct xdp_md *ctx)
         if (tcph_j->syn && (tcph_j->fin || tcph_j->rst || tcph_j->urg))
         {
 #if JUNK_FILTER_BLOCK_TIME > 0
-            junk_block_src(iph, iph6, &src_ip6, now, IPPROTO_TCP, sport, dport, JUNK_REASON_TCP_SYN_COMBO);
+            junk_block_src(iph, iph6, &src_ip6, now, IPPROTO_TCP, sport, dport, XDP_REASON_DROP_TCP_SYN_COMBO);
 #endif
-            inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+            inc_pkt_stats(stats, XDP_REASON_DROP_TCP_SYN_COMBO);
             return XDP_DROP;
         }
 
         // SYN+ACK reflection to privileged ports: drop ONLY (do not ban innocent reflector IPs).
         if (tcph_j->syn && tcph_j->ack && dport < 1024 && dport != 53)
         {
-            inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+            inc_pkt_stats(stats, XDP_REASON_DROP_TCP_SYNACK_REF);
             return XDP_DROP;
         }
 
@@ -964,9 +964,9 @@ int xdp_prog_main(struct xdp_md *ctx)
             if (tcph_j->doff < 6 || tcph_j->window == 0 || spoofed_syn_sport)
             {
 #if JUNK_FILTER_BLOCK_TIME > 0
-                junk_block_src(iph, iph6, &src_ip6, now, IPPROTO_TCP, sport, dport, JUNK_REASON_TCP_BAD_SYN);
+                junk_block_src(iph, iph6, &src_ip6, now, IPPROTO_TCP, sport, dport, XDP_REASON_DROP_TCP_BAD_SYN);
 #endif
-                inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+                inc_pkt_stats(stats, XDP_REASON_DROP_TCP_BAD_SYN);
                 return XDP_DROP;
             }
 
@@ -977,7 +977,7 @@ int xdp_prog_main(struct xdp_md *ctx)
                 // TFO Cookie option (frame integrity/MTU bound is already enforced by Stage 1
                 // buff_len + NIC MTU, so both 1500B and Jumbo-Frame TFO work without magic caps).
                 // Drop ONLY this packet without source-IP ban to preserve plain-SYN fallback.
-                inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+                inc_pkt_stats(stats, XDP_REASON_DROP_TCP_SYN_DATA);
                 return XDP_DROP;
             }
         }
@@ -987,9 +987,9 @@ int xdp_prog_main(struct xdp_md *ctx)
             !tcph_j->rst && !tcph_j->psh && !tcph_j->urg)
         {
 #if JUNK_FILTER_BLOCK_TIME > 0
-            junk_block_src(iph, iph6, &src_ip6, now, IPPROTO_TCP, sport, dport, JUNK_REASON_TCP_NULL_SCAN);
+            junk_block_src(iph, iph6, &src_ip6, now, IPPROTO_TCP, sport, dport, XDP_REASON_DROP_TCP_NULL_SCAN);
 #endif
-            inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+            inc_pkt_stats(stats, XDP_REASON_DROP_TCP_NULL_SCAN);
             return XDP_DROP;
         }
 
@@ -998,9 +998,9 @@ int xdp_prog_main(struct xdp_md *ctx)
             (tcph_j->fin || tcph_j->psh || tcph_j->urg))
         {
 #if JUNK_FILTER_BLOCK_TIME > 0
-            junk_block_src(iph, iph6, &src_ip6, now, IPPROTO_TCP, sport, dport, JUNK_REASON_TCP_STEALTH_SCAN);
+            junk_block_src(iph, iph6, &src_ip6, now, IPPROTO_TCP, sport, dport, XDP_REASON_DROP_TCP_STEALTH);
 #endif
-            inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+            inc_pkt_stats(stats, XDP_REASON_DROP_TCP_STEALTH);
             return XDP_DROP;
         }
 
@@ -1011,9 +1011,9 @@ int xdp_prog_main(struct xdp_md *ctx)
             (tcph_j->urg && tcph_j->urg_ptr == 0))
         {
 #if JUNK_FILTER_BLOCK_TIME > 0
-            junk_block_src(iph, iph6, &src_ip6, now, IPPROTO_TCP, sport, dport, JUNK_REASON_TCP_BAD_FLAGS);
+            junk_block_src(iph, iph6, &src_ip6, now, IPPROTO_TCP, sport, dport, XDP_REASON_DROP_TCP_BAD_FLAGS);
 #endif
-            inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+            inc_pkt_stats(stats, XDP_REASON_DROP_TCP_BAD_FLAGS);
             return XDP_DROP;
         }
 
@@ -1022,9 +1022,9 @@ int xdp_prog_main(struct xdp_md *ctx)
         if (tcph_j->syn && tcph_j->cwr && (!tcph_j->ack && !tcph_j->ece))
         {
 #if JUNK_FILTER_BLOCK_TIME > 0
-            junk_block_src(iph, iph6, &src_ip6, now, IPPROTO_TCP, sport, dport, JUNK_REASON_TCP_BAD_CWR);
+            junk_block_src(iph, iph6, &src_ip6, now, IPPROTO_TCP, sport, dport, XDP_REASON_DROP_TCP_BAD_CWR);
 #endif
-            inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+            inc_pkt_stats(stats, XDP_REASON_DROP_TCP_BAD_CWR);
             return XDP_DROP;
         }
     }
@@ -1040,7 +1040,7 @@ int xdp_prog_main(struct xdp_md *ctx)
         // 1. RFC 7126: Drop UDP packets carrying IPv4 Options (ihl > 5).
         if (unlikely(iph && iph->ihl != 5))
         {
-            inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+            inc_pkt_stats(stats, XDP_REASON_DROP_UDP_MALFORMED);
             return XDP_DROP;
         }
 
@@ -1079,13 +1079,13 @@ int xdp_prog_main(struct xdp_md *ctx)
             if (!is_loopback)
             {
 #if JUNK_FILTER_BLOCK_TIME > 0
-                junk_block_src(iph, iph6, &src_ip6, now, IPPROTO_UDP, 0, 0, JUNK_REASON_UDP_MCAST_DST);
+                junk_block_src(iph, iph6, &src_ip6, now, IPPROTO_UDP, 0, 0, XDP_REASON_DROP_UDP_MCAST_DST);
 #endif
-                inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+                inc_pkt_stats(stats, XDP_REASON_DROP_UDP_MCAST_DST);
                 return XDP_DROP;
             }
 #else
-            inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+            inc_pkt_stats(stats, XDP_REASON_DROP_UDP_MCAST_DST);
             return XDP_DROP;
 #endif
         }
@@ -1098,7 +1098,7 @@ int xdp_prog_main(struct xdp_md *ctx)
             // RFC 7112 / Guard Clause: first/unfragmented UDP packet must contain full 8B UDP header.
             if (unlikely((void *)udph_j + sizeof(struct udphdr) > data_end))
             {
-                inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+                inc_pkt_stats(stats, XDP_REASON_DROP_UDP_MALFORMED);
                 return XDP_DROP;
             }
 
@@ -1114,7 +1114,7 @@ int xdp_prog_main(struct xdp_md *ctx)
                             (!is_frag_pkt && udp_len > l4_len) ||
                             (is_frag_pkt  && udp_len <= l4_len)))
             {
-                inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+                inc_pkt_stats(stats, XDP_REASON_DROP_UDP_MALFORMED);
                 return XDP_DROP;
             }
 
@@ -1125,9 +1125,9 @@ int xdp_prog_main(struct xdp_md *ctx)
             if (dport == 0 || sport == 0)
             {
 #if JUNK_FILTER_BLOCK_TIME > 0
-                junk_block_src(iph, iph6, &src_ip6, now, IPPROTO_UDP, sport, dport, JUNK_REASON_UDP_PORT0);
+                junk_block_src(iph, iph6, &src_ip6, now, IPPROTO_UDP, sport, dport, XDP_REASON_DROP_UDP_PORT0);
 #endif
-                inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+                inc_pkt_stats(stats, XDP_REASON_DROP_UDP_PORT0);
                 return XDP_DROP;
             }
 
@@ -1135,9 +1135,9 @@ int xdp_prog_main(struct xdp_md *ctx)
             if (iph6 && udph_j->check == 0)
             {
 #if JUNK_FILTER_BLOCK_TIME > 0
-                junk_block_src(iph, iph6, &src_ip6, now, IPPROTO_UDP, sport, dport, JUNK_REASON_UDP_V6_ZERO_CSUM);
+                junk_block_src(iph, iph6, &src_ip6, now, IPPROTO_UDP, sport, dport, XDP_REASON_DROP_UDP_V6_ZCSUM);
 #endif
-                inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+                inc_pkt_stats(stats, XDP_REASON_DROP_UDP_V6_ZCSUM);
                 return XDP_DROP;
             }
 
@@ -1166,7 +1166,7 @@ int xdp_prog_main(struct xdp_md *ctx)
 
             if (amp_sport)
             {
-                inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+                inc_pkt_stats(stats, XDP_REASON_DROP_UDP_AMP_SPORT);
                 return XDP_DROP;
             }
 
@@ -1175,9 +1175,9 @@ int xdp_prog_main(struct xdp_md *ctx)
             if (unlikely(!IS_HOT_UDP_PORT(dport) && sport != 53 && is_udp_junk_port(dport)))
             {
 #if JUNK_FILTER_BLOCK_TIME > 0
-                junk_block_src(iph, iph6, &src_ip6, now, IPPROTO_UDP, sport, dport, JUNK_REASON_UDP_JUNK_PORT);
+                junk_block_src(iph, iph6, &src_ip6, now, IPPROTO_UDP, sport, dport, XDP_REASON_DROP_UDP_JUNK_PORT);
 #endif
-                inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+                inc_pkt_stats(stats, XDP_REASON_DROP_UDP_JUNK_PORT);
                 return XDP_DROP;
             }
         }
@@ -1220,7 +1220,7 @@ int xdp_prog_main(struct xdp_md *ctx)
                              tcph->doff < 5 ||
                              (void *)tcph + (tcph->doff * 4) > data_end))
                 {
-                    inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+                    inc_pkt_stats(stats, XDP_REASON_DROP_TCP_MALFORMED);
                     return XDP_DROP;
                 }
 
@@ -1235,7 +1235,7 @@ int xdp_prog_main(struct xdp_md *ctx)
                 udph = l4_hdr;
                 if (unlikely((void *)(udph + 1) > data_end))
                 {
-                    inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+                    inc_pkt_stats(stats, XDP_REASON_DROP_UDP_MALFORMED);
                     return XDP_DROP;
                 }
 
@@ -1250,7 +1250,7 @@ int xdp_prog_main(struct xdp_md *ctx)
                 icmph = l4_hdr;
                 if (unlikely((void *)(icmph + 1) > data_end))
                 {
-                    inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+                    inc_pkt_stats(stats, XDP_REASON_DROP_ICMP4_INVALID);
                     return XDP_DROP;
                 }
                 break;
@@ -1260,7 +1260,7 @@ int xdp_prog_main(struct xdp_md *ctx)
                 icmp6h = l4_hdr;
                 if (unlikely((void *)(icmp6h + 1) > data_end))
                 {
-                    inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+                    inc_pkt_stats(stats, XDP_REASON_DROP_ICMP6_INVALID);
                     return XDP_DROP;
                 }
                 break;
@@ -1340,7 +1340,7 @@ int xdp_prog_main(struct xdp_md *ctx)
                                ip_pps, ip_bps, flow_pps, flow_bps, pkt_len, OUTBOUND_BYPASS_LOG_ID);
             }
 #endif
-            inc_pkt_stats(stats, STATS_TYPE_ALLOWED);
+            inc_pkt_stats(stats, XDP_REASON_ALLOW_OUTBOUND);
             return XDP_PASS;
         }
     }
@@ -1384,7 +1384,7 @@ int xdp_prog_main(struct xdp_md *ctx)
 
         if (cache_hit)
         {
-            inc_pkt_stats(stats, STATS_TYPE_ALLOWED);
+            inc_pkt_stats(stats, XDP_REASON_ALLOW_CACHE);
             return XDP_PASS;
         }
     }
@@ -1433,7 +1433,7 @@ int xdp_prog_main(struct xdp_md *ctx)
     }
 #endif
 
-    inc_pkt_stats(stats, STATS_TYPE_PASSED);
+    inc_pkt_stats(stats, XDP_REASON_PASS_DEFAULT);
 
     return XDP_PASS;
 
@@ -1458,7 +1458,7 @@ matched:
 #endif
         }
 
-        inc_pkt_stats(stats, STATS_TYPE_DROPPED);
+        inc_pkt_stats(stats, XDP_REASON_DROP_FILTER);
 
         return XDP_DROP;
     }
@@ -1503,7 +1503,7 @@ matched:
         }
 #endif
 
-        inc_pkt_stats(stats, STATS_TYPE_ALLOWED);
+        inc_pkt_stats(stats, XDP_REASON_ALLOW_FILTER);
     }
 
     return XDP_PASS;

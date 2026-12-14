@@ -1,29 +1,13 @@
 #include <xdp/utils/stats.h>
 
-static __always_inline int inc_pkt_stats(stats_t* stats, STATS_TYPE_T type)
+static __always_inline int inc_pkt_stats(stats_t* stats, xdp_reason_t reason)
 {
-    if (!stats)
+    if (!stats || reason <= XDP_REASON_NONE || reason >= XDP_REASON_MAX)
     {
         return 1;
     }
 
-    switch (type)
-    {
-        case STATS_TYPE_ALLOWED:
-            stats->allowed++;
-
-            break;
-
-        case STATS_TYPE_PASSED:
-            stats->passed++;
-
-            break;
-
-        case STATS_TYPE_DROPPED:
-            stats->dropped++;
-
-            break;
-    }
+    stats->cnt[reason]++;
 
     return 0;
 }

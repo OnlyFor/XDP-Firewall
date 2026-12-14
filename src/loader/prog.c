@@ -313,6 +313,9 @@ int main(int argc, char *argv[])
         return EXIT_SUCCESS;
     }
 
+    // Avoid duplicate log lines when stdout is already redirected to cfg.log_file.
+    dedup_log_file_with_stdout(&cfg);
+
     // Print tool info.
     if (cfg.verbose > 0)
     {
@@ -819,6 +822,8 @@ int main(int argc, char *argv[])
                 else
                 {
                     int reload_ok = 1;
+
+                    dedup_log_file_with_stdout(&cfg);
 
                     // Make sure we set doing_stats properly.
                     if (!cfg.no_stats && !doing_stats)

@@ -17,6 +17,7 @@
 extern int doing_stats;
 
 void log_msg(config__t* cfg, int req_lvl, int error, const char* msg, ...);
+int dedup_log_file_with_stdout(config__t* cfg);
 
 void poll_filters_rb(struct ring_buffer* rb);
 int hdl_filters_rb_event(void* ctx, void* data, size_t sz);

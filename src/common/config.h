@@ -17,7 +17,7 @@
 
 // Feel free to comment this out if you don't want the `blocked` entry on the stats map to be incremented every single time a packet is dropped from the source IP being on the blocked map.
 // Commenting this line out should increase performance when blocking malicious traffic.
-// #define DO_STATS_ON_BLOCK_MAP
+#define DO_STATS_ON_BLOCK_MAP
 
 // Similar to DO_STATS_ON_BLOCK_MAP, but for IPv4 range drop map.
 // #define DO_STATS_ON_IP_RANGE_DROP_MAP
@@ -285,7 +285,6 @@ UDP_JUNK_PORTS(JUNK_ASSERT_NO_OUTBOUND_OVERLAP_PORT, JUNK_ASSERT_NO_OUTBOUND_OVE
 //   - TCP：仅在 SYN_SENT 收到 SYN+ACK 首包时记 1 条
 //   - UDP：通过 LRU 日志去重缓存（滑动空闲超时），活跃流整个生命周期仅记 1 条，空闲超时或被驱逐后再记
 #define ENABLE_OUTBOUND_BYPASS_LOG
-#define OUTBOUND_BYPASS_LOG_ID (-100)
 #ifdef ENABLE_OUTBOUND_BYPASS_LOG
 #define OUTBOUND_BYPASS_LOG_MAX           4096 // 出站日志去重缓存容量（LRU）
 #define OUTBOUND_BYPASS_UDP_LOG_IDLE_TIME 60   // UDP 流空闲超时秒数（活跃期间滑动续期不重复打日志）

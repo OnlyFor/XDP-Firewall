@@ -125,24 +125,10 @@ static __always_inline int check_ip_range_drop(u32 ip);
 // More Info: https://stackoverflow.com/questions/24289599/always-inline-does-not-work-when-function-is-implemented-in-different-file
 #include "helpers.c"
 
-// 前置 Junk 过滤器拉黑原因码（在日志事件中以负数 filter_id = -reason 传递）
-#define JUNK_REASON_TCP_PORT0          1   // TCP 源或目的端口为 0
-#define JUNK_REASON_TCP_JUNK_PORT      2   // TCP 扫描常见高危/垃圾端口
-#define JUNK_REASON_TCP_MCAST_DST      3   // TCP 目的地址为组播/广播
-#define JUNK_REASON_TCP_SYN_COMBO      4   // TCP 非法 SYN 标志组合或 SYN+ACK 反射
-#define JUNK_REASON_TCP_BAD_SYN        5   // TCP 畸形 SYN (doff<6 / win=0 / 超长 / 伪造源端口)
-#define JUNK_REASON_TCP_NULL_SCAN      6   // TCP NULL 扫描 (全标志位为 0)
-#define JUNK_REASON_TCP_STEALTH_SCAN   7   // TCP 慢速隐蔽扫描 (无 SYN/ACK/RST 的 FIN/PSH/URG)
-#define JUNK_REASON_TCP_BAD_FLAGS      8   // TCP 非法 RST/FIN/URG 组合或 URG_PTR=0
-#define JUNK_REASON_TCP_BAD_CWR        9   // TCP 非法 SYN+CWR 握手包
-#define JUNK_REASON_UDP_MCAST_DST      10  // UDP 外部发往组播/广播地址
-#define JUNK_REASON_UDP_PORT0          11  // UDP 源或目的端口为 0
-#define JUNK_REASON_UDP_V6_ZERO_CSUM   12  // UDP IPv6 零校验和 (违反 RFC 8200)
-#define JUNK_REASON_UDP_JUNK_PORT      13  // UDP 扫描常见反射/垃圾端口
-
+// 前置 Junk 过滤器拉黑原因码统一复用 common/reasons.h 中的 xdp_reason_t（日志事件中以负数 filter_id = -(int)reason 传递）
 #if defined(ENABLE_UDP_JUNK_FILTER) || defined(ENABLE_TCP_JUNK_FILTER)
 #if JUNK_FILTER_BLOCK_TIME > 0
-static __always_inline void junk_block_src(struct iphdr* iph, struct ipv6hdr* iph6, u128* src_ip6, u64 now, u8 protocol, u16 sport, u16 dport, int reason)
+static __always_inline void junk_block_src(struct iphdr* iph, struct ipv6hdr* iph6, u128* src_ip6, u64 now, u8 protocol, u16 sport, u16 dport, xdp_reason_t reason)
 {
     int did_block = 0;
 
@@ -210,7 +196,7 @@ static __always_inline void junk_block_src(struct iphdr* iph, struct ipv6hdr* ip
         if (e)
         {
             e->ts = now;
-            e->filter_id = -reason;
+            e->filter_id = -(int)reason;
             e->src_port = htons(sport);
             e->dst_port = htons(dport);
             e->ip_pps = 0;

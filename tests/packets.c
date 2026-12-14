@@ -347,8 +347,10 @@ static void test_outbound_bypass(void)
         int prev_lookups = mock_lookup_calls;
         int prev_releases = mock_sock_releases;
         int prev_logs = mock_log_submits;
+        u64 prev_ob_cnt = counters.cnt[XDP_REASON_ALLOW_OUTBOUND];
         mock_sock.state = tcp_allow_states[i];
         assert(run(ob_pkt, tcp4_len) == XDP_PASS);
+        assert(counters.cnt[XDP_REASON_ALLOW_OUTBOUND] == prev_ob_cnt + 1);
         assert(mock_lookup_calls == prev_lookups + 1);
         assert(mock_sock_releases == prev_releases + 1);
         assert(mock_last_lookup_is_tcp == 1);
@@ -718,13 +720,22 @@ int main(void)
     udp->source = htons(12345);
     udp->dest = htons(54321);
     udp->len = htons(sizeof(*udp));
+    u64 prev_l3_mal = counters.cnt[XDP_REASON_DROP_L3_MALFORMED];
     assert(run(packet, udp4_len) == XDP_DROP);
+    assert(counters.cnt[XDP_REASON_DROP_L3_MALFORMED] == prev_l3_mal + 1);
     ip->ihl = 5;
+    u64 prev_pass = counters.cnt[XDP_REASON_PASS_DEFAULT];
     assert(run(packet, udp4_len) == XDP_PASS);
+    assert(counters.cnt[XDP_REASON_PASS_DEFAULT] == prev_pass + 1);
 #ifdef ENABLE_UDP_JUNK_FILTER
     // Shared UDP_JUNK_PORTS table drops configured junk destination ports.
     udp->dest = htons(53413);
+    u64 prev_udp_junk = counters.cnt[XDP_REASON_DROP_UDP_JUNK_PORT];
     assert(run(packet, udp4_len) == XDP_DROP);
+    assert(counters.cnt[XDP_REASON_DROP_UDP_JUNK_PORT] == prev_udp_junk + 1);
+#if JUNK_FILTER_BLOCK_TIME > 0 && defined(ENABLE_FILTER_LOGGING)
+    assert(mock_log_event.filter_id == -(int)XDP_REASON_DROP_UDP_JUNK_PORT);
+#endif
     // Hot UDP service ports short-circuit junk-port checks cleanly.
     udp->dest = htons(443);
     assert(run(packet, udp4_len) == XDP_PASS);
@@ -743,7 +754,12 @@ int main(void)
     tcp->doff = 5;
     tcp->ack = 1;
     tcp->dest = htons(37215);
+    u64 prev_tcp_junk = counters.cnt[XDP_REASON_DROP_TCP_JUNK_PORT];
     assert(run(packet, tcp4_len) == XDP_DROP);
+    assert(counters.cnt[XDP_REASON_DROP_TCP_JUNK_PORT] == prev_tcp_junk + 1);
+#if JUNK_FILTER_BLOCK_TIME > 0 && defined(ENABLE_FILTER_LOGGING)
+    assert(mock_log_event.filter_id == -(int)XDP_REASON_DROP_TCP_JUNK_PORT);
+#endif
     tcp->dest = htons(49665);
     assert(run(packet, tcp4_len) == XDP_DROP);
     // Hot TCP service ports short-circuit junk-port checks cleanly.
@@ -760,7 +776,12 @@ int main(void)
     tcp->ack = 0;
     tcp->syn = 1;
     tcp->window = htons(65535);
+    u64 prev_bad_syn = counters.cnt[XDP_REASON_DROP_TCP_BAD_SYN];
     assert(run(packet, tcp4_len) == XDP_DROP);
+    assert(counters.cnt[XDP_REASON_DROP_TCP_BAD_SYN] == prev_bad_syn + 1);
+#if JUNK_FILTER_BLOCK_TIME > 0 && defined(ENABLE_FILTER_LOGGING)
+    assert(mock_log_event.filter_id == -(int)XDP_REASON_DROP_TCP_BAD_SYN);
+#endif
     tcp->syn = 0;
     tcp->ack = 1;
     tcp->source = htons(12345);
@@ -780,7 +801,9 @@ int main(void)
     ip->saddr = htonl(0xc0000201);
     assert(run(packet, udp4_len) == XDP_PASS);
     ip->saddr = htonl(0xc0000202);
+    u64 prev_filter_drop = counters.cnt[XDP_REASON_DROP_FILTER];
     assert(run(packet, udp4_len) == XDP_DROP);
+    assert(counters.cnt[XDP_REASON_DROP_FILTER] == prev_filter_drop + 1);
     filter.ip.src_ip = 0;
     filter.ip.src_cidr = 0;
     ip->saddr = htonl(0xc0000201);
