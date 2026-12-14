@@ -276,8 +276,9 @@ UDP_JUNK_PORTS(JUNK_ASSERT_NO_OUTBOUND_OVERLAP_PORT, JUNK_ASSERT_NO_OUTBOUND_OVE
 // 落入 Stage 7 动态规则（rule.block_time > 0）将合法对端拉黑进 map_block；
 // 仅写单 IP 护盾（不写 5 元组 map_allow，不放行其他端口规则，也不豁免非出站服务端口的动态拉黑），
 // 活跃期间每半个 TTL 滑动续期一次。
-// 注：map_allow_ip 与入站 allow_cache 有意共用：入站超速驱逐会同步删掉该 IP 护盾，
-//     活跃出站连接会在下一个回包立即自愈续上，而空闲/历史出站对端若发起入站超速则立刻失去护盾。
+// 注：map_allow_ip 与入站 allow_cache 有意共用，并复用 ALLOW_CACHE_MAX_* 超速阈值：
+//     入站 allow_cache 命中或 Stage 7 护盾检查触发超速时均会同步删掉该 IP 护盾并走正常封禁；
+//     活跃出站连接在未被拉黑的前提下会在下一个回包立即自愈续上，空闲/历史出站对端超速则立刻失去护盾。
 #define OUTBOUND_BYPASS_ALLOW_IP_TIME 300
 #if OUTBOUND_BYPASS_ALLOW_IP_TIME < 0
 #error "OUTBOUND_BYPASS_ALLOW_IP_TIME must be >= 0"
