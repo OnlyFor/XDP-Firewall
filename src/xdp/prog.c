@@ -1332,6 +1332,9 @@ int xdp_prog_main(struct xdp_md *ctx)
             : is_local_outbound_flow(ctx, iph, iph6, &src_ip6, &dst_ip6, tcph, udph);
         if (outbound_match)
         {
+#if OUTBOUND_BYPASS_ALLOW_IP_TIME > 0
+            outbound_allow_ip_touch(iph, iph6, &src_ip6, now);
+#endif
 #if defined(ENABLE_FILTER_LOGGING) && defined(ENABLE_OUTBOUND_BYPASS_LOG)
             if (should_log_outbound_flow(outbound_match, iph, iph6, &src_ip6, &dst_ip6,
                                          src_port, dst_port, protocol, now, flow_pps))

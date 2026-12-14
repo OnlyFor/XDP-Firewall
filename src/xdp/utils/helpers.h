@@ -422,6 +422,67 @@ static __always_inline int is_local_outbound_flow(
     return OUTBOUND_MATCH_NONE;
 }
 
+#if OUTBOUND_BYPASS_ALLOW_IP_TIME > 0
+static __noinline void outbound_allow_ip_touch4(u32 src_ip, u64 now)
+{
+    u64 ttl_ns = (u64)OUTBOUND_BYPASS_ALLOW_IP_TIME * NANO_TO_SEC;
+    u64 expire = now + ttl_ns;
+    u64 *old_exp = bpf_map_lookup_elem(&map_allow_ip, &src_ip);
+
+    if (!old_exp)
+    {
+        bpf_map_update_elem(&map_allow_ip, &src_ip, &expire, BPF_ANY);
+    }
+    else if (*old_exp < now + (ttl_ns >> 1))
+    {
+        *old_exp = expire;
+    }
+}
+
+#ifdef ENABLE_IPV6
+static __noinline void outbound_allow_ip_touch6(const u128 *src_ip6, u64 now)
+{
+    u64 ttl_ns = (u64)OUTBOUND_BYPASS_ALLOW_IP_TIME * NANO_TO_SEC;
+    u64 expire = now + ttl_ns;
+    u128 key6 = 0;
+    memcpy(&key6, src_ip6, sizeof(key6));
+    u64 *old_exp = bpf_map_lookup_elem(&map_allow_ip6, &key6);
+
+    if (!old_exp)
+    {
+        bpf_map_update_elem(&map_allow_ip6, &key6, &expire, BPF_ANY);
+    }
+    else if (*old_exp < now + (ttl_ns >> 1))
+    {
+        *old_exp = expire;
+    }
+}
+#endif
+
+static __always_inline void outbound_allow_ip_touch(
+    struct iphdr *iph,
+    struct ipv6hdr *iph6,
+    const u128 *src_ip6,
+    u64 now)
+{
+#ifndef ENABLE_IPV6
+    (void)iph6;
+    (void)src_ip6;
+#endif
+
+    if (iph)
+    {
+        outbound_allow_ip_touch4(iph->saddr, now);
+    }
+#ifdef ENABLE_IPV6
+    else if (iph6)
+    {
+        outbound_allow_ip_touch6(src_ip6, now);
+    }
+#endif
+}
+#endif
+
 #if defined(ENABLE_FILTERS) && defined(ENABLE_FILTER_LOGGING) && defined(ENABLE_OUTBOUND_BYPASS_LOG)
 static __always_inline int outbound_log_check_exp(u64 *exp, u64 now, u64 ttl_ns, int slide)
 {

@@ -275,6 +275,13 @@ UDP_JUNK_PORTS(JUNK_ASSERT_NO_OUTBOUND_OVERLAP_PORT, JUNK_ASSERT_NO_OUTBOUND_OVE
 #define OUTBOUND_BYPASS_MAX_FLOW_BPS 0        // 单流 BPS 阈值（0 = 不限速，避免影响高速下载）
 #define OUTBOUND_BYPASS_MAX_IP_PPS   150000   // 单 IP 总 PPS 阈值
 #define OUTBOUND_BYPASS_MAX_IP_BPS   0        // 单 IP 总 BPS 阈值（0 = 不限速）
+// 出站旁路命中后将对端 IP 写入 map_allow_ip/map_allow_ip6 的护盾时长（秒，0 = 关闭）：
+// 防止下载/同步途中因偶发异常包触发 Stage 5/6 junk_block_src 将合法对端拉黑进 map_block；
+// 仅写单 IP 护盾（不写 5 元组 map_allow，不放行其他端口规则），活跃期间每半个 TTL 滑动续期一次。
+#define OUTBOUND_BYPASS_ALLOW_IP_TIME 60
+#if OUTBOUND_BYPASS_ALLOW_IP_TIME < 0
+#error "OUTBOUND_BYPASS_ALLOW_IP_TIME must be >= 0"
+#endif
 #if (OUTBOUND_BYPASS_MAX_FLOW_PPS > 0 || OUTBOUND_BYPASS_MAX_FLOW_BPS > 0) && !defined(ENABLE_RL_FLOW)
 #error "OUTBOUND_BYPASS_MAX_FLOW_PPS/BPS > 0 requires ENABLE_RL_FLOW"
 #endif
