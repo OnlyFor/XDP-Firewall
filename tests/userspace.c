@@ -121,6 +121,8 @@ static void test_parsers(void)
     clock_gettime(CLOCK_MONOTONIC_COARSE, &now);
     u64 before = (u64)now.tv_sec * NANO_TO_SEC + now.tv_nsec;
     assert(get_boot_nano_time() >= before);
+    u64 mono_before = get_monotonic_ms();
+    assert(get_monotonic_ms() >= mono_before);
 
     char pr_path[] = P_tmpdir "/xdpfw-pr-XXXXXX";
     int pr_fd = mkstemp(pr_path);

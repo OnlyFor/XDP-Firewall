@@ -28,8 +28,9 @@ struct log_sink_state
     FILE* fp;
     dev_t fp_dev;
     ino_t fp_ino;
-    time_t fp_last_check;
-    time_t fp_last_fail;
+    u64 fp_last_check_ms;
+    int fp_has_fail;
+    u64 fp_last_fail_ms;
 };
 
 static struct log_sink_state log_sink = {0};
@@ -42,7 +43,7 @@ static void close_log_fp(void)
         log_sink.fp = NULL;
         log_sink.fp_dev = 0;
         log_sink.fp_ino = 0;
-        log_sink.fp_last_check = 0;
+        log_sink.fp_last_check_ms = 0;
     }
 }
 
@@ -98,7 +99,8 @@ void log_sync_sink(const char* log_path)
         free(log_sink.path);
         log_sink.path = log_path ? strdup(log_path) : NULL;
     }
-    log_sink.fp_last_fail = 0;
+    log_sink.fp_has_fail = 0;
+    log_sink.fp_last_fail_ms = 0;
 
     log_sink.stdout_same = 0;
     log_sink.stderr_same = 0;
@@ -158,20 +160,22 @@ static int stream_is_same_as_log(FILE* pipe)
     return 0;
 }
 
-static FILE* get_log_fp(time_t now)
+static FILE* get_log_fp(u64 now_ms)
 {
     if (!log_sink.path)
     {
         return NULL;
     }
 
+    const u64 recheck_ms = (u64)LOG_RECHECK_SEC * 1000ULL;
+
     if (log_sink.fp)
     {
         // Periodically verify the path still maps to the same inode so external
         // unlink/cleanup recreates the file without per-line stat/fopen overhead.
-        if (now < log_sink.fp_last_check || (now - log_sink.fp_last_check) >= LOG_RECHECK_SEC)
+        if (now_ms < log_sink.fp_last_check_ms || (now_ms - log_sink.fp_last_check_ms) >= recheck_ms)
         {
-            log_sink.fp_last_check = now;
+            log_sink.fp_last_check_ms = now_ms;
             struct stat st;
             if (stat(log_sink.path, &st) != 0 ||
                 st.st_dev != log_sink.fp_dev ||
@@ -184,9 +188,9 @@ static FILE* get_log_fp(time_t now)
 
     if (!log_sink.fp)
     {
-        if (log_sink.fp_last_fail != 0 &&
-            now >= log_sink.fp_last_fail &&
-            (now - log_sink.fp_last_fail) < LOG_RECHECK_SEC)
+        if (log_sink.fp_has_fail &&
+            now_ms >= log_sink.fp_last_fail_ms &&
+            (now_ms - log_sink.fp_last_fail_ms) < recheck_ms)
         {
             return NULL;
         }
@@ -200,12 +204,14 @@ static FILE* get_log_fp(time_t now)
                 log_sink.fp_dev = st.st_dev;
                 log_sink.fp_ino = st.st_ino;
             }
-            log_sink.fp_last_check = now;
-            log_sink.fp_last_fail = 0;
+            log_sink.fp_last_check_ms = now_ms;
+            log_sink.fp_has_fail = 0;
+            log_sink.fp_last_fail_ms = 0;
         }
         else
         {
-            log_sink.fp_last_fail = now;
+            log_sink.fp_has_fail = 1;
+            log_sink.fp_last_fail_ms = now_ms;
         }
     }
 
@@ -251,13 +257,15 @@ void log_write_line(FILE* pipe, int write_pipe, const char* log_path, const char
 
     if (need_file)
     {
-        FILE* fp = get_log_fp(now);
+        u64 now_ms = get_monotonic_ms();
+        FILE* fp = get_log_fp(now_ms);
         if (fp)
         {
             if (fprintf(fp, "%s%s\n", ts, line) < 0 || fflush(fp) != 0)
             {
                 close_log_fp();
-                log_sink.fp_last_fail = now;
+                log_sink.fp_has_fail = 1;
+                log_sink.fp_last_fail_ms = now_ms;
             }
         }
     }

@@ -146,6 +146,22 @@ u64 get_boot_nano_time()
 }
 
 /**
+ * Retrieves monotonic time in milliseconds.
+ *
+ * @return Monotonic milliseconds, or 0 on clock failure.
+ */
+u64 get_monotonic_ms(void)
+{
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+    {
+        return 0;
+    }
+
+    return (u64)ts.tv_sec * 1000ULL + (u64)ts.tv_nsec / 1000000ULL;
+}
+
+/**
  * Parses a port range string and returns the minimum and maximum port.
  *
  * @param range_str The port range string.

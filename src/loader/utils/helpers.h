@@ -42,6 +42,7 @@ ip_range_t parse_ip_range(const char* ip);
 const char* get_protocol_str_by_id(int id);
 void print_tool_info();
 u64 get_boot_nano_time();
+u64 get_monotonic_ms(void);
 port_range_t parse_port_range(const char* range_str);
 int read_local_port_range(const char* path, u16* min_port, u16* max_port);
 int read_sysctl_int(const char* path, int* value);

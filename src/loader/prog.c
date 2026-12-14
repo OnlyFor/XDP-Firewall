@@ -259,13 +259,6 @@ static void build_rodata_cfg(config__t *cfg, xdp_rodata_cfg_t *rodata, my_ip_sna
 }
 #endif
 
-static u64 get_monotonic_ms(void)
-{
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (u64)ts.tv_sec * 1000ULL + (u64)ts.tv_nsec / 1000000ULL;
-}
-
 static void detach_attached_interfaces(config__t *cfg, struct xdp_program *prog, const int if_idx[MAX_INTERFACES], int skb, int offload)
 {
     for (int i = 0; i < MAX_INTERFACES; i++)
