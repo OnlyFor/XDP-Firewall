@@ -14,6 +14,14 @@ static int last_logged_per_second = -1;
 static int last_logged_all_zero = 0;
 static u64 last_logged_total[XDP_REASON_MAX] = {0};
 
+void reset_stats_state(void)
+{
+    has_last_sample = 0;
+    has_last_logged = 0;
+    last_logged_per_second = -1;
+    last_logged_all_zero = 0;
+}
+
 static inline u64 calc_pps(u64 delta, double elapsed)
 {
     if (delta == 0 || elapsed <= 0.0)
@@ -336,11 +344,7 @@ int calc_stats(int map_stats, int cpus, int per_second, const char *log_file)
                      allowed_str, allow_detail, dropped_str, passed_str,
                      drops_detail[0] ? "  |  Drops:" : "", drops_detail);
 
-            if (!is_tty)
-            {
-                log_write_stream(stdout, plain_line);
-            }
-            log_write_file(log_file, is_tty ? NULL : stdout, plain_line);
+            log_write_line(is_tty ? NULL : stdout, !is_tty, log_file, plain_line);
         }
     }
 

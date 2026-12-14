@@ -1,30 +1,208 @@
 #include <loader/utils/logging.h>
+#include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
-static int is_same_regular_file(FILE* pipe, const char* path)
-{
-    struct stat st_pipe;
-    struct stat st_path;
+#define LOG_RECHECK_SEC 5
 
-    return pipe && path &&
-           fstat(fileno(pipe), &st_pipe) == 0 &&
-           S_ISREG(st_pipe.st_mode) &&
-           stat(path, &st_path) == 0 &&
-           st_pipe.st_dev == st_path.st_dev &&
-           st_pipe.st_ino == st_path.st_ino;
+struct log_sink_state
+{
+    int initialized;
+    int stdout_tty;
+    int stderr_tty;
+    int stdout_is_reg;
+    dev_t stdout_dev;
+    ino_t stdout_ino;
+    int stderr_is_reg;
+    dev_t stderr_dev;
+    ino_t stderr_ino;
+
+    char* path;
+    int stdout_same;
+    int stderr_same;
+
+    FILE* fp;
+    dev_t fp_dev;
+    ino_t fp_ino;
+    time_t fp_last_check;
+};
+
+static struct log_sink_state log_sink = {0};
+
+static void close_log_fp(void)
+{
+    if (log_sink.fp)
+    {
+        fclose(log_sink.fp);
+        log_sink.fp = NULL;
+        log_sink.fp_dev = 0;
+        log_sink.fp_ino = 0;
+        log_sink.fp_last_check = 0;
+    }
 }
 
-static void format_timestamp(char* buf, size_t sz)
+void log_close(void)
 {
-    time_t now = time(NULL);
-    struct tm* tm_val = localtime(&now);
+    close_log_fp();
+    free(log_sink.path);
+    memset(&log_sink, 0, sizeof(log_sink));
+}
 
-    if (tm_val)
+void log_sync_sink(const char* log_path)
+{
+    if (log_path && log_path[0] == '\0')
+    {
+        log_path = NULL;
+    }
+
+    struct stat st;
+    log_sink.stdout_tty = isatty(STDOUT_FILENO);
+    log_sink.stderr_tty = isatty(STDERR_FILENO);
+
+    if (fstat(STDOUT_FILENO, &st) == 0 && S_ISREG(st.st_mode))
+    {
+        log_sink.stdout_is_reg = 1;
+        log_sink.stdout_dev = st.st_dev;
+        log_sink.stdout_ino = st.st_ino;
+    }
+    else
+    {
+        log_sink.stdout_is_reg = 0;
+        log_sink.stdout_dev = 0;
+        log_sink.stdout_ino = 0;
+    }
+
+    if (fstat(STDERR_FILENO, &st) == 0 && S_ISREG(st.st_mode))
+    {
+        log_sink.stderr_is_reg = 1;
+        log_sink.stderr_dev = st.st_dev;
+        log_sink.stderr_ino = st.st_ino;
+    }
+    else
+    {
+        log_sink.stderr_is_reg = 0;
+        log_sink.stderr_dev = 0;
+        log_sink.stderr_ino = 0;
+    }
+
+    int same_path = (log_path == NULL && log_sink.path == NULL) ||
+                    (log_path != NULL && log_sink.path != NULL && strcmp(log_path, log_sink.path) == 0);
+    if (!same_path)
+    {
+        close_log_fp();
+        free(log_sink.path);
+        log_sink.path = log_path ? strdup(log_path) : NULL;
+    }
+
+    log_sink.stdout_same = 0;
+    log_sink.stderr_same = 0;
+    if (log_sink.path && (log_sink.stdout_is_reg || log_sink.stderr_is_reg))
+    {
+        struct stat st_path;
+        if (stat(log_sink.path, &st_path) == 0)
+        {
+            log_sink.stdout_same = log_sink.stdout_is_reg &&
+                                   st_path.st_dev == log_sink.stdout_dev &&
+                                   st_path.st_ino == log_sink.stdout_ino;
+            log_sink.stderr_same = log_sink.stderr_is_reg &&
+                                   st_path.st_dev == log_sink.stderr_dev &&
+                                   st_path.st_ino == log_sink.stderr_ino;
+        }
+    }
+
+    if (log_sink.fp && log_sink.stdout_same && log_sink.stderr_same)
+    {
+        close_log_fp();
+    }
+
+    log_sink.initialized = 1;
+}
+
+static void ensure_log_sink(const char* log_path)
+{
+    if (log_path && log_path[0] == '\0')
+    {
+        log_path = NULL;
+    }
+
+    if (!log_sink.initialized)
+    {
+        log_sync_sink(log_path);
+        return;
+    }
+
+    int same_path = (log_path == NULL && log_sink.path == NULL) ||
+                    (log_path != NULL && log_sink.path != NULL && strcmp(log_path, log_sink.path) == 0);
+    if (!same_path)
+    {
+        log_sync_sink(log_path);
+    }
+}
+
+static int stream_is_same_as_log(FILE* pipe)
+{
+    if (pipe == stdout)
+    {
+        return log_sink.stdout_same;
+    }
+    if (pipe == stderr)
+    {
+        return log_sink.stderr_same;
+    }
+    return 0;
+}
+
+static FILE* get_log_fp(time_t now)
+{
+    if (!log_sink.path)
+    {
+        return NULL;
+    }
+
+    if (log_sink.fp)
+    {
+        // Periodically verify the path still maps to the same inode so external
+        // unlink/cleanup recreates the file without per-line stat/fopen overhead.
+        if (now < log_sink.fp_last_check || (now - log_sink.fp_last_check) >= LOG_RECHECK_SEC)
+        {
+            log_sink.fp_last_check = now;
+            struct stat st;
+            if (stat(log_sink.path, &st) != 0 ||
+                st.st_dev != log_sink.fp_dev ||
+                st.st_ino != log_sink.fp_ino)
+            {
+                close_log_fp();
+            }
+        }
+    }
+
+    if (!log_sink.fp)
+    {
+        log_sink.fp = fopen(log_sink.path, "a");
+        if (log_sink.fp)
+        {
+            struct stat st;
+            if (fstat(fileno(log_sink.fp), &st) == 0)
+            {
+                log_sink.fp_dev = st.st_dev;
+                log_sink.fp_ino = st.st_ino;
+            }
+            log_sink.fp_last_check = now;
+        }
+    }
+
+    return log_sink.fp;
+}
+
+static void format_timestamp(time_t now, char* buf, size_t sz)
+{
+    struct tm tm_val;
+
+    if (localtime_r(&now, &tm_val))
     {
         snprintf(buf, sz, "[%02d-%02d-%02d %02d:%02d:%02d]",
-                 tm_val->tm_year % 100, tm_val->tm_mon + 1, tm_val->tm_mday,
-                 tm_val->tm_hour, tm_val->tm_min, tm_val->tm_sec);
+                 tm_val.tm_year % 100, tm_val.tm_mon + 1, tm_val.tm_mday,
+                 tm_val.tm_hour, tm_val.tm_min, tm_val.tm_sec);
     }
     else
     {
@@ -32,31 +210,38 @@ static void format_timestamp(char* buf, size_t sz)
     }
 }
 
-void log_write_stream(FILE* pipe, const char* line)
+void log_write_line(FILE* pipe, int write_pipe, const char* log_path, const char* line)
 {
-    char ts[24];
-    format_timestamp(ts, sizeof(ts));
-    fprintf(pipe, "%s%s\n", ts, line);
-    fflush(pipe);
-}
+    ensure_log_sink(log_path);
 
-void log_write_file(const char* log_path, FILE* dedup_pipe, const char* line)
-{
-    if (!log_path || is_same_regular_file(dedup_pipe, log_path))
+    int need_pipe = (write_pipe && pipe != NULL);
+    int need_file = (log_sink.path != NULL && !stream_is_same_as_log(pipe));
+    if (!need_pipe && !need_file)
     {
         return;
     }
 
-    FILE* log_file = fopen(log_path, "a");
-    if (!log_file)
+    time_t now = time(NULL);
+    char ts[24];
+    format_timestamp(now, ts, sizeof(ts));
+
+    if (need_pipe)
     {
-        return;
+        fprintf(pipe, "%s%s\n", ts, line);
+        fflush(pipe);
     }
 
-    char ts[24];
-    format_timestamp(ts, sizeof(ts));
-    fprintf(log_file, "%s%s\n", ts, line);
-    fclose(log_file);
+    if (need_file)
+    {
+        FILE* fp = get_log_fp(now);
+        if (fp)
+        {
+            if (fprintf(fp, "%s%s\n", ts, line) < 0 || fflush(fp) != 0)
+            {
+                close_log_fp();
+            }
+        }
+    }
 }
 
 /**
@@ -78,6 +263,7 @@ static void log_msg_raw(int req_lvl, int cur_lvl, int error, const char* log_pat
     }
 
     FILE* pipe = error ? stderr : stdout;
+    ensure_log_sink(log_path);
 
     // We need to format the message.
     va_list args_copy;
@@ -93,27 +279,27 @@ static void log_msg_raw(int req_lvl, int cur_lvl, int error, const char* log_pat
     char f_msg[len + 1];
     vsnprintf(f_msg, sizeof(f_msg), msg, args);
 
-    char full_msg[len + 6 + 1];
+    char full_msg[len + 16];
     snprintf(full_msg, sizeof(full_msg), "[%d] %s", req_lvl, f_msg);
 
     // Clear the live stats line before printing on an interactive TTY.
-    int pipe_is_tty = isatty(fileno(pipe));
-    if (doing_stats && pipe_is_tty && isatty(STDOUT_FILENO))
+    int pipe_is_tty = error ? log_sink.stderr_tty : log_sink.stdout_tty;
+    if (doing_stats && pipe_is_tty && log_sink.stdout_tty)
     {
         printf("\r\033[K");
         fflush(stdout);
         fprintf(pipe, "%s\n", full_msg);
+        log_write_line(pipe, 0, log_path, full_msg);
     }
     else if (!pipe_is_tty)
     {
-        log_write_stream(pipe, full_msg);
+        log_write_line(pipe, 1, log_path, full_msg);
     }
     else
     {
         fprintf(pipe, "%s\n", full_msg);
+        log_write_line(pipe, 0, log_path, full_msg);
     }
-
-    log_write_file(log_path, pipe, full_msg);
 }
 
 /**
@@ -140,15 +326,18 @@ void log_msg(config__t* cfg, int req_lvl, int error, const char* msg, ...)
  * Polls the filters map ringbuffer.
  *
  * @param rb A pointer to the ringbuffer.
+ * @param timeout_ms Maximum wait time in milliseconds.
  *
- * @return void
+ * @return Number of consumed events, or negative errno on failure.
  */
-void poll_filters_rb(struct ring_buffer* rb)
+int poll_filters_rb(struct ring_buffer* rb, int timeout_ms)
 {
-    if (rb)
+    if (!rb)
     {
-        ring_buffer__poll(rb, RB_TIMEOUT);
+        return 0;
     }
+
+    return ring_buffer__poll(rb, timeout_ms);
 }
 
 
@@ -201,13 +390,15 @@ int hdl_filters_rb_event(void* ctx, void* data, size_t sz)
     // 负数 filter_id 代表 junk_block_src 前置拦截并拉黑事件
     if (e->filter_id < 0)
     {
-        int reason = -e->filter_id;
-        const xdp_reason_meta_t* meta = xdp_reason_get_meta(reason);
+        unsigned int reason = (unsigned int)(-(long long)e->filter_id);
+        const xdp_reason_meta_t* meta = (reason < (unsigned int)XDP_REASON_MAX)
+            ? xdp_reason_get_meta((int)reason)
+            : xdp_reason_get_meta(XDP_REASON_NONE);
         int block_time = 0;
 #ifdef JUNK_FILTER_BLOCK_TIME
         block_time = JUNK_FILTER_BLOCK_TIME;
 #endif
-        log_msg(cfg, 0, 0, "[JUNK %d:%s] Blocked %s packet '%s:%d' => '%s:%d' (Junk Block Time => %d, length => %d)...",
+        log_msg(cfg, 0, 0, "[JUNK %u:%s] Blocked %s packet '%s:%d' => '%s:%d' (Junk Block Time => %d, length => %d)...",
                 reason, meta->name, protocol_str,
                 src_ip_str, ntohs(e->src_port), dst_ip_str, ntohs(e->dst_port),
                 block_time, e->length);

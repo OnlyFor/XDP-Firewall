@@ -324,6 +324,7 @@ static void test_maps(void)
         // Redirect stderr elsewhere while stdout still points to log_tmp: error must still reach log_tmp once.
         fflush(stderr);
         assert(dup2(err_fd, STDERR_FILENO) >= 0);
+        log_sync_sink(cfg.log_file);
         log_msg(&cfg, 0, 1, "separate-stderr-line");
 
         char buf[4096] = {0};
@@ -369,7 +370,8 @@ static void test_maps(void)
         assert(strstr(buf, "TCP_JUNK_PORT:") != NULL);
         assert(strstr(buf, "\033[") == NULL);
 
-        // Verify calc_stats writes to a distinct log_file even when stdout points elsewhere.
+        // Verify calc_stats writes to a distinct log_file even when stdout points elsewhere,
+        // and continues writing cleanly at offset 0 after external truncation (`truncate -s 0`).
         char separate_log[] = P_tmpdir "/xdpfw-statslog-XXXXXX";
         int sep_fd = mkstemp(separate_log);
         assert(sep_fd >= 0);
@@ -378,10 +380,28 @@ static void test_maps(void)
         assert(pread(sep_fd, buf, sizeof(buf) - 1, 0) > 0);
         assert(strstr(buf, "][STATS] Allowed: ") != NULL);
 
+        assert(ftruncate(sep_fd, 0) == 0);
+        mock_extra_drop++;
+        assert(calc_stats(3, possible_cpus, 0, separate_log) == 0);
+        memset(buf, 0, sizeof(buf));
+        ssize_t sep_read = pread(sep_fd, buf, sizeof(buf) - 1, 0);
+        assert(sep_read > 0 && buf[0] == '[');
+        assert(strstr(buf, "][STATS] Allowed: ") != NULL);
+
+        // Verify reset_stats_state() forces a fresh baseline emit even if counters are unchanged.
+        off_t sep_sz_before = lseek(sep_fd, 0, SEEK_END);
+        assert(calc_stats(3, possible_cpus, 0, separate_log) == 0);
+        assert(lseek(sep_fd, 0, SEEK_END) == sep_sz_before);
+        reset_stats_state();
+        assert(calc_stats(3, possible_cpus, 0, separate_log) == 0);
+        assert(lseek(sep_fd, 0, SEEK_END) > sep_sz_before);
+
+        log_close();
         fflush(stdout);
         fflush(stderr);
         assert(dup2(saved_stdout, STDOUT_FILENO) >= 0);
         assert(dup2(saved_stderr, STDERR_FILENO) >= 0);
+        log_sync_sink(NULL);
         close(saved_stdout);
         close(saved_stderr);
         close(sep_fd);

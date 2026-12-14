@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <unistd.h>
 #include <time.h>
+#include <errno.h>
 
 #include <signal.h>
 
@@ -316,6 +317,9 @@ int main(int argc, char *argv[])
         return EXIT_SUCCESS;
     }
 
+    // Sync cached log sink after config load.
+    log_sync_sink(cfg.log_file);
+
     // Print tool info.
     if (cfg.verbose > 0)
     {
@@ -395,7 +399,7 @@ int main(int argc, char *argv[])
 
     if (setrlimit(RLIMIT_MEMLOCK, &rl))
     {
-        log_msg(&cfg, 0, 1, "[ERROR] Failed to raise rlimit. Please make sure this program is ran as root!\n");
+        log_msg(&cfg, 0, 1, "[ERROR] Failed to raise rlimit. Please make sure this program is ran as root!");
 
         return EXIT_FAILURE;
     }
@@ -417,7 +421,7 @@ int main(int argc, char *argv[])
 
     if (prog == NULL)
     {
-        log_msg(&cfg, 0, 1, "[ERROR] Failed to load eBPF object file. Object path => %s.\n", XDP_OBJ_PATH);
+        log_msg(&cfg, 0, 1, "[ERROR] Failed to load eBPF object file. Object path => %s.", XDP_OBJ_PATH);
 
         return EXIT_FAILURE;
     }
@@ -431,7 +435,7 @@ int main(int argc, char *argv[])
 
         if (!rodata_map)
         {
-            log_msg(&cfg, 0, 1, "[ERROR] Failed to find '.rodata.cfg' BPF map.\n");
+            log_msg(&cfg, 0, 1, "[ERROR] Failed to find '.rodata.cfg' BPF map.");
 
             return EXIT_FAILURE;
         }
@@ -440,7 +444,7 @@ int main(int argc, char *argv[])
 
         if ((ret = bpf_map__set_initial_value(rodata_map, &rodata_initial, sizeof(rodata_initial))) != 0)
         {
-            log_msg(&cfg, 0, 1, "[ERROR] Failed to set '.rodata.cfg' initial value (%d).\n", ret);
+            log_msg(&cfg, 0, 1, "[ERROR] Failed to set '.rodata.cfg' initial value (%d).", ret);
 
             return EXIT_FAILURE;
         }
@@ -471,7 +475,7 @@ int main(int argc, char *argv[])
 
         if (if_idx[i] <= 0)
         {
-            log_msg(&cfg, 0, 1, "[WARNING] Failed to retrieve index of network interface '%s'.\n", interface);
+            log_msg(&cfg, 0, 1, "[WARNING] Failed to retrieve index of network interface '%s'.", interface);
 
             continue;
         }
@@ -485,7 +489,7 @@ int main(int argc, char *argv[])
 
         if ((ret = attach_xdp(prog, &mode_used, if_idx[i], 0, cli.skb, cli.offload)) != 0)
         {
-            log_msg(&cfg, 0, 1, "[WARNING] Failed to attach XDP program to interface '%s' using available modes (%d).\n", interface, ret);
+            log_msg(&cfg, 0, 1, "[WARNING] Failed to attach XDP program to interface '%s' using available modes (%d).", interface, ret);
             if_idx[i] = 0;
 
             continue;
@@ -516,7 +520,7 @@ int main(int argc, char *argv[])
 
     if (map_stats < 0)
     {
-        log_msg(&cfg, 0, 1, "[ERROR] Failed to find 'map_stats' BPF map.\n");
+        log_msg(&cfg, 0, 1, "[ERROR] Failed to find 'map_stats' BPF map.");
 
         return EXIT_FAILURE;
     }
@@ -527,7 +531,7 @@ int main(int argc, char *argv[])
     // Check for valid maps.
     if (map_filters < 0)
     {
-        log_msg(&cfg, 0, 1, "[ERROR] Failed to find 'map_filters' BPF map.\n");
+        log_msg(&cfg, 0, 1, "[ERROR] Failed to find 'map_filters' BPF map.");
 
         return EXIT_FAILURE;
     }
@@ -818,13 +822,23 @@ int main(int argc, char *argv[])
 
                 // Reload config.
                 int prev_update_time = cfg.update_time;
+                char* prev_log_file = cfg.log_file ? strdup(cfg.log_file) : NULL;
                 if ((ret = load_cfg(&cfg, cli.cfg_file, 1, &cfg_overrides)) != 0)
                 {
-                    log_msg(&cfg, 1, 0, "[WARNING] Failed to load config after update check (%d)...\n", ret);
+                    log_msg(&cfg, 1, 0, "[WARNING] Failed to load config after update check (%d)...", ret);
                 }
                 else
                 {
                     int reload_ok = 1;
+                    int log_file_changed = !((prev_log_file == NULL && cfg.log_file == NULL) ||
+                                             (prev_log_file != NULL && cfg.log_file != NULL &&
+                                              strcmp(prev_log_file, cfg.log_file) == 0));
+
+                    log_sync_sink(cfg.log_file);
+                    if (log_file_changed)
+                    {
+                        reset_stats_state();
+                    }
 
                     // Make sure we set doing_stats properly.
                     if (!cfg.no_stats && !doing_stats)
@@ -833,7 +847,13 @@ int main(int argc, char *argv[])
                     }
                     else if (cfg.no_stats && doing_stats)
                     {
+                        if (isatty(STDOUT_FILENO))
+                        {
+                            printf("\r\033[K");
+                            fflush(stdout);
+                        }
                         doing_stats = 0;
+                        reset_stats_state();
                     }
 
 #ifdef ENABLE_FILTERS
@@ -964,6 +984,7 @@ int main(int argc, char *argv[])
                     }
 
                 }
+                free(prev_log_file);
 
             }
 
@@ -972,20 +993,35 @@ int main(int argc, char *argv[])
         }
 
         // Calculate and display stats on the configured interval while polling ringbuf promptly.
+        int wait_ms = 500;
         if (!cfg.no_stats)
         {
             struct timespec ts_now;
             clock_gettime(CLOCK_MONOTONIC, &ts_now);
             u64 now_ms = (u64)ts_now.tv_sec * 1000ULL + (u64)(ts_now.tv_nsec / 1000000ULL);
+            u64 interval_ms = (u64)cfg.stdout_update_time;
 
-            if (!has_stats_tick || (now_ms - last_stats_ms) >= (u64)cfg.stdout_update_time)
+            if (!has_stats_tick || (now_ms - last_stats_ms) >= interval_ms)
             {
                 if (calc_stats(map_stats, cpus, cfg.stats_per_second, cfg.log_file))
                 {
-                    log_msg(&cfg, 1, 0, "[WARNING] Failed to calculate packet stats. Stats map FD => %d...\n", map_stats);
+                    log_msg(&cfg, 1, 0, "[WARNING] Failed to calculate packet stats. Stats map FD => %d...", map_stats);
                 }
+                clock_gettime(CLOCK_MONOTONIC, &ts_now);
+                now_ms = (u64)ts_now.tv_sec * 1000ULL + (u64)(ts_now.tv_nsec / 1000000ULL);
                 last_stats_ms = now_ms;
                 has_stats_tick = 1;
+            }
+
+            u64 elapsed_ms = now_ms - last_stats_ms;
+            u64 rem_ms = (elapsed_ms < interval_ms) ? (interval_ms - elapsed_ms) : 0;
+            if (rem_ms < (u64)wait_ms)
+            {
+                wait_ms = (int)rem_ms;
+            }
+            if (wait_ms < 1)
+            {
+                wait_ms = 1;
             }
         }
         else
@@ -996,14 +1032,18 @@ int main(int argc, char *argv[])
 #if defined(ENABLE_FILTERS) && defined(ENABLE_FILTER_LOGGING)
         if (rb)
         {
-            poll_filters_rb(rb);
+            int poll_ret = poll_filters_rb(rb, wait_ms);
+            if (poll_ret < 0 && poll_ret != -EINTR)
+            {
+                usleep(RB_TIMEOUT * 1000);
+            }
         }
         else
         {
-            usleep(RB_TIMEOUT * 1000);
+            usleep((unsigned int)wait_ms * 1000U);
         }
 #else
-        usleep(RB_TIMEOUT * 1000);
+        usleep((unsigned int)wait_ms * 1000U);
 #endif
     }
 
@@ -1036,7 +1076,7 @@ int main(int argc, char *argv[])
 
         if (attach_xdp(prog, &mode_used, if_idx[i], 1, cli.skb, cli.offload))
         {
-            log_msg(&cfg, 0, 0, "[WARNING] Failed to detach XDP program from interface index %d.\n", if_idx[i]);
+            log_msg(&cfg, 0, 0, "[WARNING] Failed to detach XDP program from interface index %d.", if_idx[i]);
         }
     }
 
@@ -1053,7 +1093,8 @@ int main(int argc, char *argv[])
     // Lastly, close the XDP program.
     xdp_program__close(prog);
 
-    log_msg(&cfg, 1, 0, "Exiting.\n");
+    log_msg(&cfg, 1, 0, "Exiting.");
+    log_close();
     free_cfg(&cfg);
 
     // Exit program successfully.

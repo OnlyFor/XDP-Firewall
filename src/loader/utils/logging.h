@@ -16,9 +16,10 @@
 
 extern int doing_stats;
 
+void log_sync_sink(const char* log_path);
+void log_close(void);
+void log_write_line(FILE* pipe, int write_pipe, const char* log_path, const char* line);
 void log_msg(config__t* cfg, int req_lvl, int error, const char* msg, ...);
-void log_write_stream(FILE* pipe, const char* line);
-void log_write_file(const char* log_path, FILE* dedup_pipe, const char* line);
 
-void poll_filters_rb(struct ring_buffer* rb);
+int poll_filters_rb(struct ring_buffer* rb, int timeout_ms);
 int hdl_filters_rb_event(void* ctx, void* data, size_t sz);
