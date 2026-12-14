@@ -1026,6 +1026,25 @@ static void test_outbound_bypass(void)
         assert((mock_log_event.flags & FILTER_LOG_FLAG_BLOCK_SHIELDED) != 0);
 #endif
 
+#if defined(ENABLE_ALLOW_CACHE) && defined(ENABLE_RL_IP) && (ALLOW_CACHE_MAX_IP_BPS > 0)
+        // 4b. Over-rate flood from a shielded IP revokes map_allow_ip and blocks normally
+        //     (prevents abusing the shield to evade map_block or amplify shielded logs).
+        mock_use_ip_stats = 1;
+        mock_ip_stats.pps = 1;
+        mock_ip_stats.bps = ALLOW_CACHE_MAX_IP_BPS;
+        mock_ip_stats.next_update = mock_time_ns + NANO_TO_SEC;
+        prev_blocks = mock_block_updates;
+        prev_logs = mock_log_submits;
+        assert(run(ob_pkt, sizeof(*ob_eth) + sizeof(*ob_ip) + 8) == XDP_DROP);
+        mock_use_ip_stats = 0;
+        assert(mock_block_updates == prev_blocks + 1);
+        assert(lookup(&map_allow_ip, &ob_ip->saddr) == NULL);
+#ifdef ENABLE_FILTER_LOGGING
+        assert(mock_log_submits == prev_logs + 1);
+        assert(mock_log_event.flags == 0);
+#endif
+#endif
+
 #ifdef ENABLE_IPV6
         // 5. IPv6 shielded peer: post-close OUTBOUND_PORT_MIN drops without blocking,
         //    while service port 443 still blocks into map_block6.
@@ -1067,6 +1086,28 @@ static void test_outbound_bypass(void)
 #ifdef ENABLE_FILTER_LOGGING
         assert(mock_log_submits == prev_logs + 1);
         assert(mock_log_event.flags == 0);
+#endif
+
+#if defined(ENABLE_ALLOW_CACHE) && defined(ENABLE_RL_IP) && (ALLOW_CACHE_MAX_IP_BPS > 0)
+        // 5b. IPv6 over-rate flood to OUTBOUND_PORT_MIN revokes map_allow_ip6 and blocks normally.
+        u128 sh_s6 = 0;
+        memcpy(&sh_s6, &sh_ip6->saddr, sizeof(sh_s6));
+        assert(lookup(&map_allow_ip6, &sh_s6) != NULL);
+        sh_tcp6->dest = htons(OUTBOUND_PORT_MIN);
+        mock_use_ip_stats = 1;
+        mock_ip_stats.pps = 1;
+        mock_ip_stats.bps = ALLOW_CACHE_MAX_IP_BPS;
+        mock_ip_stats.next_update = mock_time_ns + NANO_TO_SEC;
+        prev_blocks = mock_block_updates;
+        prev_logs = mock_log_submits;
+        assert(run(ob_pkt, sh_tcp6_len) == XDP_DROP);
+        mock_use_ip_stats = 0;
+        assert(mock_block_updates == prev_blocks + 1);
+        assert(lookup(&map_allow_ip6, &sh_s6) == NULL);
+#ifdef ENABLE_FILTER_LOGGING
+        assert(mock_log_submits == prev_logs + 1);
+        assert(mock_log_event.flags == 0);
+#endif
 #endif
 #endif
     }

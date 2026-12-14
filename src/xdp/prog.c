@@ -1138,38 +1138,39 @@ int xdp_prog_main(struct xdp_md *ctx)
 #endif
 
 #ifdef ENABLE_ALLOW_CACHE
+    int allow_over_rate = 0;
+
+#ifdef ENABLE_RL_FLOW
+    if ((ALLOW_CACHE_MAX_FLOW_PPS > 0 && flow_pps > ALLOW_CACHE_MAX_FLOW_PPS) ||
+        (ALLOW_CACHE_MAX_FLOW_BPS > 0 && flow_bps > ALLOW_CACHE_MAX_FLOW_BPS))
+    {
+        allow_over_rate = 1;
+    }
+#endif
+#ifdef ENABLE_RL_IP
+    if ((ALLOW_CACHE_MAX_IP_PPS > 0 && ip_pps > ALLOW_CACHE_MAX_IP_PPS) ||
+        (ALLOW_CACHE_MAX_IP_BPS > 0 && ip_bps > ALLOW_CACHE_MAX_IP_BPS))
+    {
+        allow_over_rate = 1;
+    }
+#endif
+
     // Check allow cache — skip filter loop if this flow was recently allowed.
     // Use scalar has_l4_ports instead of (tcph || udph) so Clang never emits a
     // forbidden bitwise OR on packet pointer registers.
     if (has_l4_ports)
     {
-        int over_rate = 0;
-
-#ifdef ENABLE_RL_FLOW
-        if ((ALLOW_CACHE_MAX_FLOW_PPS > 0 && flow_pps > ALLOW_CACHE_MAX_FLOW_PPS) ||
-            (ALLOW_CACHE_MAX_FLOW_BPS > 0 && flow_bps > ALLOW_CACHE_MAX_FLOW_BPS))
-        {
-            over_rate = 1;
-        }
-#endif
-#ifdef ENABLE_RL_IP
-        if ((ALLOW_CACHE_MAX_IP_PPS > 0 && ip_pps > ALLOW_CACHE_MAX_IP_PPS) ||
-            (ALLOW_CACHE_MAX_IP_BPS > 0 && ip_bps > ALLOW_CACHE_MAX_IP_BPS))
-        {
-            over_rate = 1;
-        }
-#endif
         u64 ports_proto = ((u64)protocol << 32) | ((u64)dst_port << 16) | (u64)src_port;
         int cache_hit = 0;
 
         if (iph)
         {
-            cache_hit = allow_cache_check4(iph->saddr, iph->daddr, ports_proto, now, over_rate);
+            cache_hit = allow_cache_check4(iph->saddr, iph->daddr, ports_proto, now, allow_over_rate);
         }
 #ifdef ENABLE_IPV6
         else if (iph6)
         {
-            cache_hit = allow_cache_check6(&src_ip6, &dst_ip6, ports_proto, now, over_rate);
+            cache_hit = allow_cache_check6(&src_ip6, &dst_ip6, ports_proto, now, allow_over_rate);
         }
 #endif
 
@@ -1233,9 +1234,27 @@ matched:
 #if defined(ENABLE_OUTBOUND_ALLOW_IP_SHIELD) || defined(ENABLE_ALLOW_CACHE)
             // Outbound ephemeral ports (OUTBOUND_PORT_MIN..MAX) have no local listening service,
             // and non-first UDP fragments carry no L4 header. If the source IP is within its
-            // map_allow_ip shield window, drop the stray/post-close packet without banning the peer.
+            // map_allow_ip shield window and within the allow-cache rate guard, drop the
+            // stray/post-close packet without banning the peer; if over-rate, revoke the shield
+            // and fall through to normal blocking.
             if ((has_l4_ports && IS_OUTBOUND_PORT(ntohs(dst_port))) || is_nonfirst_frag)
             {
+#ifdef ENABLE_ALLOW_CACHE
+                if (allow_over_rate)
+                {
+                    if (iph)
+                    {
+                        bpf_map_delete_elem(&map_allow_ip, &iph->saddr);
+                    }
+#ifdef ENABLE_IPV6
+                    else if (iph6)
+                    {
+                        bpf_map_delete_elem(&map_allow_ip6, &src_ip6);
+                    }
+#endif
+                }
+                else
+#endif
                 if (iph)
                 {
                     u64 *allow_exp = bpf_map_lookup_elem(&map_allow_ip, &iph->saddr);
@@ -1293,40 +1312,21 @@ matched:
 #endif
 #ifdef ENABLE_ALLOW_CACHE
         // Cache this flow (5-tuple) to skip filter loop on future packets.
-        if (rule.allow_time > 0 && has_l4_ports)
+        if (rule.allow_time > 0 && has_l4_ports && !allow_over_rate)
         {
-            int over_rate = 0;
+            u64 expire = now + (rule.allow_time * NANO_TO_SEC);
+            u64 ports_proto = ((u64)protocol << 32) | ((u64)dst_port << 16) | (u64)src_port;
 
-#ifdef ENABLE_RL_FLOW
-            if ((ALLOW_CACHE_MAX_FLOW_PPS > 0 && flow_pps > ALLOW_CACHE_MAX_FLOW_PPS) ||
-                (ALLOW_CACHE_MAX_FLOW_BPS > 0 && flow_bps > ALLOW_CACHE_MAX_FLOW_BPS))
+            if (iph)
             {
-                over_rate = 1;
+                allow_cache_insert4(iph->saddr, iph->daddr, ports_proto, expire);
             }
-#endif
-#ifdef ENABLE_RL_IP
-            if ((ALLOW_CACHE_MAX_IP_PPS > 0 && ip_pps > ALLOW_CACHE_MAX_IP_PPS) ||
-                (ALLOW_CACHE_MAX_IP_BPS > 0 && ip_bps > ALLOW_CACHE_MAX_IP_BPS))
-            {
-                over_rate = 1;
-            }
-#endif
-            if (!over_rate)
-            {
-                u64 expire = now + (rule.allow_time * NANO_TO_SEC);
-                u64 ports_proto = ((u64)protocol << 32) | ((u64)dst_port << 16) | (u64)src_port;
-
-                if (iph)
-                {
-                    allow_cache_insert4(iph->saddr, iph->daddr, ports_proto, expire);
-                }
 #ifdef ENABLE_IPV6
-                else if (iph6)
-                {
-                    allow_cache_insert6(&src_ip6, &dst_ip6, ports_proto, expire);
-                }
-#endif
+            else if (iph6)
+            {
+                allow_cache_insert6(&src_ip6, &dst_ip6, ports_proto, expire);
             }
+#endif
         }
 #endif
 
