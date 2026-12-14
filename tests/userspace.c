@@ -349,6 +349,31 @@ static void test_maps(void)
         log_msg(&cfg, 0, 0, "flushed-stdout-line");
         log_msg(&cfg, 0, 1, "timestamped-stderr-line");
 
+        // Verify FILTER drop log reflects shielded block suppression accurately.
+        {
+            filter_rule_cfg_t saved_f0 = cfg.filters[0];
+            cfg.filters[0].set = 1;
+            cfg.filters[0].enabled = 1;
+            cfg.filters[0].action = 0;
+            cfg.filters[0].block_time = 60;
+            cfg.filters[0].allow_time = 0;
+
+            filter_log_event_t f_ev = {
+                .filter_id = 0,
+                .src_ip = inet_addr("1.1.1.1"),
+                .dst_ip = inet_addr("203.0.113.1"),
+                .src_port = htons(443),
+                .dst_port = htons(40000),
+                .protocol = IPPROTO_TCP,
+                .flags = 0,
+                .length = 60,
+            };
+            assert(hdl_filters_rb_event(&cfg, &f_ev, sizeof(f_ev)) == 0);
+            f_ev.flags = FILTER_LOG_FLAG_BLOCK_SHIELDED;
+            assert(hdl_filters_rb_event(&cfg, &f_ev, sizeof(f_ev)) == 0);
+            cfg.filters[0] = saved_f0;
+        }
+
         // Redirect stderr elsewhere while stdout still points to log_tmp: error must still reach log_tmp once.
         fflush(stderr);
         assert(dup2(err_fd, STDERR_FILENO) >= 0);
@@ -364,6 +389,8 @@ static void test_maps(void)
         assert(p2 != NULL && strstr(p2 + 1, "][0] timestamped-stderr-line\n") == NULL);
         const char *p3 = strstr(buf, "][0] separate-stderr-line\n");
         assert(p3 != NULL && strstr(p3 + 1, "][0] separate-stderr-line\n") == NULL);
+        assert(strstr(buf, "Filter Block Time => 60, Filter Allow Time => 0") != NULL);
+        assert(strstr(buf, "Filter Block Time => 0 [shielded], Filter Allow Time => 0") != NULL);
 
         // Advance stdout fd to EOF (simulating O_APPEND) before calc_stats writes to stdout.
         assert(lseek(tmp_fd, 0, SEEK_END) == nread);

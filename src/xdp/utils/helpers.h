@@ -315,6 +315,7 @@ static __always_inline void junk_block_src(struct iphdr* iph, struct ipv6hdr* ip
             e->flow_bps = 0;
 
             e->protocol = protocol;
+            e->flags = 0;
 
             if (iph)
             {

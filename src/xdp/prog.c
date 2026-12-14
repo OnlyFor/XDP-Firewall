@@ -1009,7 +1009,7 @@ int xdp_prog_main(struct xdp_md *ctx)
 
     u16 src_port = 0;
     u16 dst_port = 0;
-#if defined(ENABLE_ALLOW_CACHE) || defined(ENABLE_OUTBOUND_BYPASS)
+#if defined(ENABLE_ALLOW_CACHE) || defined(ENABLE_OUTBOUND_ALLOW_IP_SHIELD)
     int has_l4_ports = 0;
 #endif
 
@@ -1030,7 +1030,7 @@ int xdp_prog_main(struct xdp_md *ctx)
 
                 src_port = tcph->source;
                 dst_port = tcph->dest;
-#if defined(ENABLE_ALLOW_CACHE) || defined(ENABLE_OUTBOUND_BYPASS)
+#if defined(ENABLE_ALLOW_CACHE) || defined(ENABLE_OUTBOUND_ALLOW_IP_SHIELD)
                 has_l4_ports = 1;
 #endif
                 break;
@@ -1045,7 +1045,7 @@ int xdp_prog_main(struct xdp_md *ctx)
 
                 src_port = udph->source;
                 dst_port = udph->dest;
-#if defined(ENABLE_ALLOW_CACHE) || defined(ENABLE_OUTBOUND_BYPASS)
+#if defined(ENABLE_ALLOW_CACHE) || defined(ENABLE_OUTBOUND_ALLOW_IP_SHIELD)
                 has_l4_ports = 1;
 #endif
                 break;
@@ -1096,7 +1096,7 @@ int xdp_prog_main(struct xdp_md *ctx)
             {
                 // Outbound bypass is not rate-accounted; rate fields are intentionally 0.
                 log_filter_msg(iph, iph6, src_port, dst_port, protocol, now,
-                               0, 0, 0, 0, pkt_len, OUTBOUND_BYPASS_LOG_ID);
+                               0, 0, 0, 0, pkt_len, OUTBOUND_BYPASS_LOG_ID, 0);
             }
 #endif
             inc_pkt_stats(stats, XDP_REASON_ALLOW_OUTBOUND);
@@ -1189,13 +1189,6 @@ int xdp_prog_main(struct xdp_md *ctx)
     rule.ip_bps = ip_bps;
     rule.pkt_len = pkt_len;
 
-#ifdef ENABLE_FILTER_LOGGING
-    rule.now = now;
-    rule.protocol = protocol;
-    rule.src_port = src_port;
-    rule.dst_port = dst_port;
-#endif
-
     rule.iph = iph;
 
     rule.tcph = tcph;
@@ -1232,11 +1225,12 @@ int xdp_prog_main(struct xdp_md *ctx)
 matched:
     if (rule.action == 0)
     {
+        int shielded = 0;
+
         // Before dropping, update the block map.
         if (rule.block_time > 0)
         {
-            int shielded = 0;
-#if defined(ENABLE_OUTBOUND_BYPASS) || defined(ENABLE_ALLOW_CACHE)
+#if defined(ENABLE_OUTBOUND_ALLOW_IP_SHIELD) || defined(ENABLE_ALLOW_CACHE)
             // Outbound ephemeral ports (OUTBOUND_PORT_MIN..MAX) have no local listening service,
             // and non-first UDP fragments carry no L4 header. If the source IP is within its
             // map_allow_ip shield window, drop the stray/post-close packet without banning the peer.
@@ -1273,12 +1267,30 @@ matched:
             }
         }
 
+#ifdef ENABLE_FILTER_LOGGING
+        if (rule.log > 0)
+        {
+            log_filter_msg(iph, iph6, src_port, dst_port, protocol, now,
+                           ip_pps, ip_bps, flow_pps, flow_bps, pkt_len,
+                           (int)rule.matched_id,
+                           shielded ? FILTER_LOG_FLAG_BLOCK_SHIELDED : 0);
+        }
+#endif
+
         inc_pkt_stats(stats, XDP_REASON_DROP_FILTER);
 
         return XDP_DROP;
     }
     else
     {
+#ifdef ENABLE_FILTER_LOGGING
+        if (rule.log > 0)
+        {
+            log_filter_msg(iph, iph6, src_port, dst_port, protocol, now,
+                           ip_pps, ip_bps, flow_pps, flow_bps, pkt_len,
+                           (int)rule.matched_id, 0);
+        }
+#endif
 #ifdef ENABLE_ALLOW_CACHE
         // Cache this flow (5-tuple) to skip filter loop on future packets.
         if (rule.allow_time > 0 && has_l4_ports)

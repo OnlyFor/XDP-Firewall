@@ -30,11 +30,8 @@ struct rule_ctx
     u64 flow_bps;
 
 #ifdef ENABLE_FILTER_LOGGING
-    u64 now;
-
-    u8 protocol;
-    u16 src_port;
-    u16 dst_port;
+    u8 log;
+    u32 matched_id;
 #endif
 
     struct iphdr* iph;

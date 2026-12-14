@@ -170,6 +170,8 @@ struct flow6
     u8   _pad[11];
 } typedef flow6_t;
 
+#define FILTER_LOG_FLAG_BLOCK_SHIELDED (1U << 0)
+
 struct filter_log_event
 {
     u64 ts;
@@ -188,6 +190,7 @@ struct filter_log_event
     u16 dst_port;
 
     u8 protocol;
+    u8 flags;
 
     u64 ip_pps;
     u64 ip_bps;

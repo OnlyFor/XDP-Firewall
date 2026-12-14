@@ -23,7 +23,7 @@
  *
  * @return always 0
  */
-static __always_inline int log_filter_msg(struct iphdr* iph, struct ipv6hdr* iph6, u16 src_port, u16 dst_port, u8 protocol, u64 now, u64 ip_pps, u64 ip_bps, u64 flow_pps, u64 flow_bps, int pkt_len, int filter_id)
+static __always_inline int log_filter_msg(struct iphdr* iph, struct ipv6hdr* iph6, u16 src_port, u16 dst_port, u8 protocol, u64 now, u64 ip_pps, u64 ip_bps, u64 flow_pps, u64 flow_bps, int pkt_len, int filter_id, u8 flags)
 {
     filter_log_event_t* e = bpf_ringbuf_reserve(&map_filter_log, sizeof(*e), 0);
 
@@ -62,6 +62,7 @@ static __always_inline int log_filter_msg(struct iphdr* iph, struct ipv6hdr* iph
         e->dst_port = dst_port;
 
         e->protocol = protocol;
+        e->flags = flags;
 
         e->ip_pps = ip_pps;
         e->ip_bps = ip_bps;

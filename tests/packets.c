@@ -957,7 +957,7 @@ static void test_outbound_bypass(void)
     //   5. IPv6 mirrors the same behavior with map_allow_ip6.
     {
         mock_reset_allow_ip();
-        filter = (filter_t){.set = 1, .action = 0, .block_time = 60};
+        filter = (filter_t){.set = 1, .log = 1, .action = 0, .block_time = 60};
         memset(ob_pkt, 0, sizeof(ob_storage) - 2);
         ob_eth->h_proto = htons(ETH_P_IP);
         ob_ip->version = 4;
@@ -978,23 +978,39 @@ static void test_outbound_bypass(void)
         assert(run(ob_pkt, tcp4_len) == XDP_PASS);
 
         // 1. Socket closes (mock_has_sock = 0): late in-flight packet to OUTBOUND_PORT_MIN
-        //    drops via filter, but does NOT insert the shielded peer into map_block.
+        //    drops via filter, does NOT insert the shielded peer into map_block, and flags the log event.
         mock_has_sock = 0;
         int prev_blocks = mock_block_updates;
+        prev_logs = mock_log_submits;
         assert(run(ob_pkt, tcp4_len) == XDP_DROP);
         assert(mock_block_updates == prev_blocks);
+#ifdef ENABLE_FILTER_LOGGING
+        assert(mock_log_submits == prev_logs + 1);
+        assert(mock_log_event.filter_id == 0);
+        assert((mock_log_event.flags & FILTER_LOG_FLAG_BLOCK_SHIELDED) != 0);
+#endif
 
-        // 2. Same shielded peer targeting a service port (443) MUST still be blocked.
+        // 2. Same shielded peer targeting a service port (443) MUST still be blocked (unshielded log).
         ob_tcp->dest = htons(443);
+        prev_logs = mock_log_submits;
         assert(run(ob_pkt, tcp4_len) == XDP_DROP);
         assert(mock_block_updates == prev_blocks + 1);
+#ifdef ENABLE_FILTER_LOGGING
+        assert(mock_log_submits == prev_logs + 1);
+        assert(mock_log_event.flags == 0);
+#endif
 
-        // 3. Unshielded IP probing OUTBOUND_PORT_MIN MUST still be blocked.
+        // 3. Unshielded IP probing OUTBOUND_PORT_MIN MUST still be blocked (unshielded log).
         ob_ip->saddr = htonl(0xc6336409); // 198.51.100.9 (not in map_allow_ip)
         ob_tcp->dest = htons(OUTBOUND_PORT_MIN);
         prev_blocks = mock_block_updates;
+        prev_logs = mock_log_submits;
         assert(run(ob_pkt, tcp4_len) == XDP_DROP);
         assert(mock_block_updates == prev_blocks + 1);
+#ifdef ENABLE_FILTER_LOGGING
+        assert(mock_log_submits == prev_logs + 1);
+        assert(mock_log_event.flags == 0);
+#endif
 
         // 4. Shielded peer's non-first UDP fragment drops WITHOUT inserting into map_block.
         ob_ip->saddr = htonl(0x01010101);
@@ -1002,8 +1018,13 @@ static void test_outbound_bypass(void)
         ob_ip->frag_off = htons(32); // offset = 256B, MF = 0 (non-first fragment)
         ob_ip->tot_len = htons((u16)(sizeof(*ob_ip) + 8));
         prev_blocks = mock_block_updates;
+        prev_logs = mock_log_submits;
         assert(run(ob_pkt, sizeof(*ob_eth) + sizeof(*ob_ip) + 8) == XDP_DROP);
         assert(mock_block_updates == prev_blocks);
+#ifdef ENABLE_FILTER_LOGGING
+        assert(mock_log_submits == prev_logs + 1);
+        assert((mock_log_event.flags & FILTER_LOG_FLAG_BLOCK_SHIELDED) != 0);
+#endif
 
 #ifdef ENABLE_IPV6
         // 5. IPv6 shielded peer: post-close OUTBOUND_PORT_MIN drops without blocking,
@@ -1031,12 +1052,22 @@ static void test_outbound_bypass(void)
 
         mock_has_sock = 0;
         prev_blocks = mock_block_updates;
+        prev_logs = mock_log_submits;
         assert(run(ob_pkt, sh_tcp6_len) == XDP_DROP);
         assert(mock_block_updates == prev_blocks);
+#ifdef ENABLE_FILTER_LOGGING
+        assert(mock_log_submits == prev_logs + 1);
+        assert((mock_log_event.flags & FILTER_LOG_FLAG_BLOCK_SHIELDED) != 0);
+#endif
 
         sh_tcp6->dest = htons(443);
+        prev_logs = mock_log_submits;
         assert(run(ob_pkt, sh_tcp6_len) == XDP_DROP);
         assert(mock_block_updates == prev_blocks + 1);
+#ifdef ENABLE_FILTER_LOGGING
+        assert(mock_log_submits == prev_logs + 1);
+        assert(mock_log_event.flags == 0);
+#endif
 #endif
     }
 #endif

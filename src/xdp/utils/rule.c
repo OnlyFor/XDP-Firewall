@@ -287,10 +287,8 @@ static __always_inline long process_rule(u32 idx, void* data)
     }
 
 #ifdef ENABLE_FILTER_LOGGING
-    if (filter->log > 0)
-    {
-        log_filter_msg(ctx->iph, ctx->iph6, ctx->src_port, ctx->dst_port, ctx->protocol, ctx->now, ctx->ip_pps, ctx->ip_bps, ctx->flow_pps, ctx->flow_bps, ctx->pkt_len, idx);
-    }
+    ctx->log = filter->log;
+    ctx->matched_id = idx;
 #endif
 
     // Matched.
