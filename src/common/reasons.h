@@ -1,5 +1,7 @@
 #pragma once
 
+#include <common/config.h>
+
 // Unified single source of truth for XDP packet statistics and negative ringbuf log reason codes.
 // Every XDP exit point increments stats->cnt[XDP_REASON_*], and negative filter_log_event_t.filter_id
 // carries -(int)XDP_REASON_* so counters and log tags always stay 1-to-1 aligned.

@@ -11,6 +11,7 @@ static filter_t rules[MAX_FILTERS];
 static int writes;
 static int fail_key = -1;
 static lpm_trie_key_t range_key;
+static u64 mock_extra_drop = 0;
 
 int libbpf_num_possible_cpus(void)
 {
@@ -52,7 +53,7 @@ int bpf_map_lookup_elem(int fd, const void *key, void *value)
         stats[i].cnt[XDP_REASON_ALLOW_OUTBOUND] = 2;
         stats[i].cnt[XDP_REASON_ALLOW_FILTER] = 1;
         stats[i].cnt[XDP_REASON_DROP_BLOCK_MAP] = 5;
-        stats[i].cnt[XDP_REASON_DROP_TCP_JUNK_PORT] = 2;
+        stats[i].cnt[XDP_REASON_DROP_TCP_JUNK_PORT] = 2 + (i == 0 ? mock_extra_drop : 0);
         stats[i].cnt[XDP_REASON_PASS_DEFAULT] = 3;
     }
     return 0;
@@ -351,12 +352,22 @@ static void test_maps(void)
         off_t sz_after_dup = lseek(tmp_fd, 0, SEEK_END);
         assert(sz_after_dup == sz_after_first);
 
-        // Verify per-second mode prints once then suppresses consecutive all-zero lines.
+        // Verify per-second mode prints once then suppresses consecutive all-zero lines,
+        // and still reports low-rate non-zero deltas with drop details.
         assert(calc_stats(3, possible_cpus, 1, cfg.log_file) == 0);
         off_t sz_after_pps1 = lseek(tmp_fd, 0, SEEK_END);
         assert(sz_after_pps1 > sz_after_dup);
         assert(calc_stats(3, possible_cpus, 1, cfg.log_file) == 0);
         assert(lseek(tmp_fd, 0, SEEK_END) == sz_after_pps1);
+
+        mock_extra_drop++;
+        assert(calc_stats(3, possible_cpus, 1, cfg.log_file) == 0);
+        off_t sz_after_pps2 = lseek(tmp_fd, 0, SEEK_END);
+        assert(sz_after_pps2 > sz_after_pps1);
+        memset(buf, 0, sizeof(buf));
+        assert(pread(tmp_fd, buf, sizeof(buf) - 1, sz_after_pps1) > 0);
+        assert(strstr(buf, "TCP_JUNK_PORT:") != NULL);
+        assert(strstr(buf, "\033[") == NULL);
 
         // Verify calc_stats writes to a distinct log_file even when stdout points elsewhere.
         char separate_log[] = P_tmpdir "/xdpfw-statslog-XXXXXX";

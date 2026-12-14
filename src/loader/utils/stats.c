@@ -1,6 +1,8 @@
 #include <loader/utils/stats.h>
+#include <loader/utils/logging.h>
 #include <stdarg.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <unistd.h>
 
 static struct timespec last_update_time = {0};
@@ -19,7 +21,73 @@ static inline u64 calc_pps(u64 delta, double elapsed)
         return 0;
     }
 
-    return (u64)((double)delta / elapsed + 0.5);
+    u64 v = (u64)((double)delta / elapsed + 0.5);
+    return v > 0 ? v : 1;
+}
+
+static int get_tty_max_cols(void)
+{
+    struct winsize ws;
+    if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 1)
+    {
+        // Leave 1 column unused so the cursor never triggers terminal auto-wrap.
+        return (int)ws.ws_col - 1;
+    }
+
+    return 79;
+}
+
+static void print_tty_line(const char *s)
+{
+    int max_cols = get_tty_max_cols();
+    int vis_cols = 0;
+    const char *safe_end = s;
+    const char *p = s;
+
+    while (*p != '\0')
+    {
+        if (*p == '\033' && p[1] == '[')
+        {
+            p += 2;
+            while (*p != '\0' && (*p < 0x40 || *p > 0x7E))
+            {
+                p++;
+            }
+            if (*p != '\0')
+            {
+                p++;
+            }
+            if (vis_cols <= max_cols - 3)
+            {
+                safe_end = p;
+            }
+            continue;
+        }
+
+        if (vis_cols >= max_cols)
+        {
+            if (max_cols >= 3)
+            {
+                printf("\r%.*s\033[0m...\033[K", (int)(safe_end - s), s);
+            }
+            else
+            {
+                printf("\r%.*s\033[0m\033[K", (int)(p - s), s);
+            }
+            fflush(stdout);
+            return;
+        }
+
+        p++;
+        vis_cols++;
+        if (vis_cols <= max_cols - 3)
+        {
+            safe_end = p;
+        }
+    }
+
+    printf("\r%s\033[K", s);
+    fflush(stdout);
 }
 
 static void buf_appendf(char *buf, size_t sz, size_t *len, const char *fmt, ...)
@@ -229,14 +297,12 @@ int calc_stats(int map_stats, int cpus, int per_second, const char *log_file)
     int is_tty = isatty(STDOUT_FILENO);
     if (is_tty)
     {
-        printf("\r\033[1;32mAllowed:\033[0m %s%s  |  \033[1;31mDropped:\033[0m %s  |  \033[1;34mPassed:\033[0m %s",
-               allowed_str, allow_detail, dropped_str, passed_str);
-        if (drops_detail[0] != '\0')
-        {
-            printf("  |  \033[1;33mDrops:\033[0m%s", drops_detail);
-        }
-        printf("\033[K");
-        fflush(stdout);
+        char tty_line[3072];
+        snprintf(tty_line, sizeof(tty_line),
+                 "\033[1;32mAllowed:\033[0m %s%s  |  \033[1;31mDropped:\033[0m %s  |  \033[1;34mPassed:\033[0m %s%s%s",
+                 allowed_str, allow_detail, dropped_str, passed_str,
+                 drops_detail[0] ? "  |  \033[1;33mDrops:\033[0m" : "", drops_detail);
+        print_tty_line(tty_line);
     }
 
     // Emit timestamped plain-text stats to non-TTY stdout and/or log_file, skipping unchanged idle lines.

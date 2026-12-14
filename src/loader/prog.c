@@ -793,6 +793,9 @@ int main(int argc, char *argv[])
         doing_stats = 1;
     }
 
+    int has_stats_tick = 0;
+    u64 last_stats_ms = 0;
+
     while (cont)
     {
         // Get current time.
@@ -968,23 +971,47 @@ int main(int argc, char *argv[])
             last_update_check = time(NULL);
         }
 
-        // Calculate and display stats if enabled.
+        // Calculate and display stats on the configured interval while polling ringbuf promptly.
         if (!cfg.no_stats)
         {
-            if (calc_stats(map_stats, cpus, cfg.stats_per_second, cfg.log_file))
+            struct timespec ts_now;
+            clock_gettime(CLOCK_MONOTONIC, &ts_now);
+            u64 now_ms = (u64)ts_now.tv_sec * 1000ULL + (u64)(ts_now.tv_nsec / 1000000ULL);
+
+            if (!has_stats_tick || (now_ms - last_stats_ms) >= (u64)cfg.stdout_update_time)
             {
-                log_msg(&cfg, 1, 0, "[WARNING] Failed to calculate packet stats. Stats map FD => %d...\n", map_stats);
+                if (calc_stats(map_stats, cpus, cfg.stats_per_second, cfg.log_file))
+                {
+                    log_msg(&cfg, 1, 0, "[WARNING] Failed to calculate packet stats. Stats map FD => %d...\n", map_stats);
+                }
+                last_stats_ms = now_ms;
+                has_stats_tick = 1;
             }
+        }
+        else
+        {
+            has_stats_tick = 0;
         }
 
 #if defined(ENABLE_FILTERS) && defined(ENABLE_FILTER_LOGGING)
-        poll_filters_rb(rb);
+        if (rb)
+        {
+            poll_filters_rb(rb);
+        }
+        else
+        {
+            usleep(RB_TIMEOUT * 1000);
+        }
+#else
+        usleep(RB_TIMEOUT * 1000);
 #endif
-
-        usleep((unsigned int)cfg.stdout_update_time * 1000);
     }
 
-    fprintf(stdout, "\n");
+    if (doing_stats && isatty(STDOUT_FILENO))
+    {
+        fprintf(stdout, "\n");
+    }
+    doing_stats = 0;
 
     log_msg(&cfg, 2, 0, "Cleaning up...");
 
