@@ -14,6 +14,7 @@
 #include <time.h>
 #include <errno.h>
 #include <limits.h>
+#include <signal.h>
 
 struct ip_range
 {
@@ -29,7 +30,7 @@ struct port_range
     u16 max;
 } typedef port_range_t;
 
-extern int cont;
+extern volatile sig_atomic_t cont;
 
 #define LOCAL_PORT_RANGE_PROC_PATH "/proc/sys/net/ipv4/ip_local_port_range"
 #define TCP_TIMESTAMPS_PROC_PATH   "/proc/sys/net/ipv4/tcp_timestamps"

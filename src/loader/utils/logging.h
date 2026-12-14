@@ -13,6 +13,7 @@
 #include <xdp/libxdp.h>
 
 #define RB_TIMEOUT 100
+#define RB_POLL_BATCH 128
 
 extern int doing_stats;
 

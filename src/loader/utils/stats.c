@@ -14,12 +14,17 @@ static int last_logged_per_second = -1;
 static int last_logged_all_zero = 0;
 static u64 last_logged_total[XDP_REASON_MAX] = {0};
 
-void reset_stats_state(void)
+void reset_stats_log_state(void)
 {
-    has_last_sample = 0;
     has_last_logged = 0;
     last_logged_per_second = -1;
     last_logged_all_zero = 0;
+}
+
+void reset_stats_state(void)
+{
+    has_last_sample = 0;
+    reset_stats_log_state();
 }
 
 static inline u64 calc_pps(u64 delta, double elapsed)
@@ -143,7 +148,7 @@ int calc_stats(int map_stats, int cpus, int per_second, const char *log_file)
     {
         return EXIT_FAILURE;
     }
-    stats_t *stats = malloc((size_t)cpus * sizeof(*stats));
+    stats_t *stats = calloc((size_t)cpus, sizeof(*stats));
     if (!stats)
     {
         return EXIT_FAILURE;
@@ -176,8 +181,8 @@ int calc_stats(int map_stats, int cpus, int per_second, const char *log_file)
 
         if (has_last_sample)
         {
-            elapsed_time = (now.tv_sec - last_update_time.tv_sec) +
-                           (now.tv_nsec - last_update_time.tv_nsec) / 1e9;
+            elapsed_time = (double)(now.tv_sec - last_update_time.tv_sec) +
+                           (double)(now.tv_nsec - last_update_time.tv_nsec) / 1e9;
 
             if (elapsed_time > 0.0)
             {
@@ -314,7 +319,8 @@ int calc_stats(int map_stats, int cpus, int per_second, const char *log_file)
     }
 
     // Emit timestamped plain-text stats to non-TTY stdout and/or log_file, skipping unchanged idle lines.
-    if (!is_tty || log_file != NULL)
+    int has_log_file = (log_file != NULL && log_file[0] != '\0');
+    if (!is_tty || has_log_file)
     {
         int skip = 0;
         if (per_second)
@@ -344,7 +350,7 @@ int calc_stats(int map_stats, int cpus, int per_second, const char *log_file)
                      allowed_str, allow_detail, dropped_str, passed_str,
                      drops_detail[0] ? "  |  Drops:" : "", drops_detail);
 
-            log_write_line(is_tty ? NULL : stdout, !is_tty, log_file, plain_line);
+            log_write_line(is_tty ? NULL : stdout, !is_tty, has_log_file ? log_file : NULL, plain_line);
         }
     }
 

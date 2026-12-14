@@ -1,10 +1,11 @@
 #include <assert.h>
 #include <stdarg.h>
+#include <sys/epoll.h>
 #include <unistd.h>
 #include <loader/utils/xdp.h>
 #include <loader/utils/stats.h>
 
-int cont;
+volatile sig_atomic_t cont;
 int doing_stats;
 static int possible_cpus = 300;
 static filter_t rules[MAX_FILTERS];
@@ -12,6 +13,28 @@ static int writes;
 static int fail_key = -1;
 static lpm_trie_key_t range_key;
 static u64 mock_extra_drop = 0;
+static int mock_rb_queued = 0;
+static int mock_rb_epfd = -1;
+static size_t mock_rb_last_max = 0;
+
+int ring_buffer__consume_n(struct ring_buffer *rb, size_t n)
+{
+    (void)rb;
+    mock_rb_last_max = n;
+    if (mock_rb_queued <= 0)
+    {
+        return 0;
+    }
+    int take = ((size_t)mock_rb_queued > n) ? (int)n : mock_rb_queued;
+    mock_rb_queued -= take;
+    return take;
+}
+
+int ring_buffer__epoll_fd(const struct ring_buffer *rb)
+{
+    (void)rb;
+    return mock_rb_epfd;
+}
 
 int libbpf_num_possible_cpus(void)
 {
@@ -388,13 +411,60 @@ static void test_maps(void)
         assert(sep_read > 0 && buf[0] == '[');
         assert(strstr(buf, "][STATS] Allowed: ") != NULL);
 
-        // Verify reset_stats_state() forces a fresh baseline emit even if counters are unchanged.
+        // Verify log_write_line with write_pipe=0 still writes to log_file even when stdout overlaps it.
+        off_t sz_before_fileonly = lseek(tmp_fd, 0, SEEK_END);
+        log_write_line(stdout, 0, cfg.log_file, "file-only-same-stdout");
+        off_t sz_after_fileonly = lseek(tmp_fd, 0, SEEK_END);
+        assert(sz_after_fileonly > sz_before_fileonly);
+        memset(buf, 0, sizeof(buf));
+        assert(pread(tmp_fd, buf, sizeof(buf) - 1, sz_before_fileonly) > 0);
+        assert(strstr(buf, "]file-only-same-stdout\n") != NULL);
+
+        // Verify reset_stats_log_state() forces a fresh emit while preserving PPS sample baseline.
+        assert(calc_stats(3, possible_cpus, 1, separate_log) == 0);
+        off_t sep_sz_pps0 = lseek(sep_fd, 0, SEEK_END);
+        reset_stats_log_state();
+        mock_extra_drop++;
+        assert(calc_stats(3, possible_cpus, 1, separate_log) == 0);
+        off_t sep_sz_pps1 = lseek(sep_fd, 0, SEEK_END);
+        assert(sep_sz_pps1 > sep_sz_pps0);
+        memset(buf, 0, sizeof(buf));
+        assert(pread(sep_fd, buf, sizeof(buf) - 1, sep_sz_pps0) > 0);
+        assert(strstr(buf, "TCP_JUNK_PORT:") != NULL);
+
+        // Verify reset_stats_state() forces a fresh baseline emit even if counters are unchanged,
+        // and empty log_file "" is treated as unset.
+        assert(calc_stats(3, possible_cpus, 0, separate_log) == 0);
         off_t sep_sz_before = lseek(sep_fd, 0, SEEK_END);
         assert(calc_stats(3, possible_cpus, 0, separate_log) == 0);
         assert(lseek(sep_fd, 0, SEEK_END) == sep_sz_before);
         reset_stats_state();
+        assert(calc_stats(3, possible_cpus, 0, "") == 0);
+        assert(lseek(sep_fd, 0, SEEK_END) == sep_sz_before);
+        reset_stats_state();
         assert(calc_stats(3, possible_cpus, 0, separate_log) == 0);
         assert(lseek(sep_fd, 0, SEEK_END) > sep_sz_before);
+
+        // Verify bounded batch polling in poll_filters_rb() avoids starvation under event bursts.
+        assert(poll_filters_rb(NULL, 1) == 0);
+        struct ring_buffer *fake_rb = (struct ring_buffer *)(uintptr_t)1;
+        mock_rb_epfd = epoll_create1(0);
+        assert(mock_rb_epfd >= 0);
+        mock_rb_queued = RB_POLL_BATCH + 5;
+        assert(poll_filters_rb(fake_rb, 50) == RB_POLL_BATCH);
+        assert(mock_rb_last_max == RB_POLL_BATCH && mock_rb_queued == 5);
+        assert(poll_filters_rb(fake_rb, 50) == 5);
+        assert(poll_filters_rb(fake_rb, 1) == 0);
+        int pfd[2];
+        assert(pipe(pfd) == 0);
+        struct epoll_event ev = { .events = EPOLLIN, .data.fd = pfd[0] };
+        assert(epoll_ctl(mock_rb_epfd, EPOLL_CTL_ADD, pfd[0], &ev) == 0);
+        assert(write(pfd[1], "x", 1) == 1);
+        assert(poll_filters_rb(fake_rb, 10) == 0);
+        close(pfd[0]);
+        close(pfd[1]);
+        close(mock_rb_epfd);
+        mock_rb_epfd = -1;
 
         log_close();
         fflush(stdout);

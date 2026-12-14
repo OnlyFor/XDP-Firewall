@@ -19,7 +19,7 @@
 #include <loader/utils/stats.h>
 #include <loader/utils/helpers.h>
 
-int cont = 1;
+volatile sig_atomic_t cont = 1;
 int doing_stats = 0;
 
 /**
@@ -426,6 +426,29 @@ int main(int argc, char *argv[])
         return EXIT_FAILURE;
     }
 
+    // Verify map_stats ABI matches compiled stats_t before attaching to interfaces.
+    {
+        struct bpf_object *obj = get_bpf_obj(prog);
+        struct bpf_map *stats_map = obj ? bpf_object__find_map_by_name(obj, "map_stats") : NULL;
+        if (!stats_map)
+        {
+            log_msg(&cfg, 0, 1, "[ERROR] Failed to find 'map_stats' BPF map.");
+            xdp_program__close(prog);
+            log_close();
+            free_cfg(&cfg);
+            return EXIT_FAILURE;
+        }
+        if (bpf_map__value_size(stats_map) != sizeof(stats_t))
+        {
+            log_msg(&cfg, 0, 1, "[ERROR] 'map_stats' value size mismatch (BPF=%u, userspace=%zu); rebuild/reinstall xdpfw and xdp_prog.o together.",
+                    bpf_map__value_size(stats_map), sizeof(stats_t));
+            xdp_program__close(prog);
+            log_close();
+            free_cfg(&cfg);
+            return EXIT_FAILURE;
+        }
+    }
+
 #ifdef ENABLE_RODATA_MY_IP
     xdp_rodata_cfg_t rodata_initial = {0};
     my_ip_snapshot_t ip_snap_initial = {0};
@@ -471,14 +494,15 @@ int main(int argc, char *argv[])
         log_msg(&cfg, 4, 0, "Retrieving interface index for '%s'...", interface);
 
         // Get interface index.
-        if_idx[i] = if_nametoindex(interface);
+        unsigned int idx = if_nametoindex(interface);
 
-        if (if_idx[i] <= 0)
+        if (idx == 0 || idx > (unsigned int)INT_MAX)
         {
             log_msg(&cfg, 0, 1, "[WARNING] Failed to retrieve index of network interface '%s'.", interface);
 
             continue;
         }
+        if_idx[i] = (int)idx;
 
         log_msg(&cfg, 3, 0, "Interface index for '%s' => %d.", interface, if_idx[i]);
 
@@ -783,7 +807,7 @@ int main(int argc, char *argv[])
 
     log_msg(&cfg, 4, 0, "Retrieved %d CPUs on host.", cpus);
 
-    unsigned int end_time = (cli.time > 0) ? time(NULL) + cli.time : 0;
+    time_t end_time = (cli.time > 0) ? time(NULL) + (time_t)cli.time : 0;
 
     // Create last updated variables.
     time_t last_update_check = time(NULL);
@@ -837,7 +861,7 @@ int main(int argc, char *argv[])
                     log_sync_sink(cfg.log_file);
                     if (log_file_changed)
                     {
-                        reset_stats_state();
+                        reset_stats_log_state();
                     }
 
                     // Make sure we set doing_stats properly.
@@ -998,7 +1022,7 @@ int main(int argc, char *argv[])
         {
             struct timespec ts_now;
             clock_gettime(CLOCK_MONOTONIC, &ts_now);
-            u64 now_ms = (u64)ts_now.tv_sec * 1000ULL + (u64)(ts_now.tv_nsec / 1000000ULL);
+            u64 now_ms = (u64)ts_now.tv_sec * 1000ULL + (u64)ts_now.tv_nsec / 1000000ULL;
             u64 interval_ms = (u64)cfg.stdout_update_time;
 
             if (!has_stats_tick || (now_ms - last_stats_ms) >= interval_ms)
@@ -1008,7 +1032,7 @@ int main(int argc, char *argv[])
                     log_msg(&cfg, 1, 0, "[WARNING] Failed to calculate packet stats. Stats map FD => %d...", map_stats);
                 }
                 clock_gettime(CLOCK_MONOTONIC, &ts_now);
-                now_ms = (u64)ts_now.tv_sec * 1000ULL + (u64)(ts_now.tv_nsec / 1000000ULL);
+                now_ms = (u64)ts_now.tv_sec * 1000ULL + (u64)ts_now.tv_nsec / 1000000ULL;
                 last_stats_ms = now_ms;
                 has_stats_tick = 1;
             }

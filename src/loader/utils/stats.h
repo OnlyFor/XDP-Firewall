@@ -9,5 +9,6 @@
 
 #include <time.h>
 
+void reset_stats_log_state(void);
 void reset_stats_state(void);
 int calc_stats(int map_stats, int cpus, int per_second, const char *log_file);

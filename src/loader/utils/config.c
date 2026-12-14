@@ -1548,7 +1548,7 @@ void set_cfg_defaults(config__t* cfg)
     cfg->pin_maps = 1;
     cfg->no_stats = 0;
     cfg->stats_per_second = 0;
-    cfg->stdout_update_time = 1000;
+    cfg->stdout_update_time = 10000;
 
     // cfg->my_ip = NULL;
     cfg->my_ips_cnt = 0;

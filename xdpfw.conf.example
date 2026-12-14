@@ -4,7 +4,7 @@ interface = "ens18";
 update_time = 15;
 no_stats = false;
 stats_per_second = false;
-stdout_update_time = 1000;
+stdout_update_time = 10000;
 
 filters = (
     {

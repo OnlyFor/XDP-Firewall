@@ -1,5 +1,7 @@
 #include <loader/utils/logging.h>
+#include <errno.h>
 #include <string.h>
+#include <sys/epoll.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -215,7 +217,7 @@ void log_write_line(FILE* pipe, int write_pipe, const char* log_path, const char
     ensure_log_sink(log_path);
 
     int need_pipe = (write_pipe && pipe != NULL);
-    int need_file = (log_sink.path != NULL && !stream_is_same_as_log(pipe));
+    int need_file = (log_sink.path != NULL && !(need_pipe && stream_is_same_as_log(pipe)));
     if (!need_pipe && !need_file)
     {
         return;
@@ -337,7 +339,30 @@ int poll_filters_rb(struct ring_buffer* rb, int timeout_ms)
         return 0;
     }
 
-    return ring_buffer__poll(rb, timeout_ms);
+    int n = ring_buffer__consume_n(rb, RB_POLL_BATCH);
+    if (n != 0)
+    {
+        return n;
+    }
+
+    int epfd = ring_buffer__epoll_fd(rb);
+    if (epfd < 0)
+    {
+        return -EINVAL;
+    }
+
+    struct epoll_event ev;
+    int cnt = epoll_wait(epfd, &ev, 1, timeout_ms);
+    if (cnt < 0)
+    {
+        return -errno;
+    }
+    if (cnt == 0)
+    {
+        return 0;
+    }
+
+    return ring_buffer__consume_n(rb, RB_POLL_BATCH);
 }
 
 
