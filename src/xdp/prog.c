@@ -43,204 +43,6 @@ struct frag_hdr {
 } __attribute__((packed));
 #endif
 
-#if defined(ENABLE_TCP_JUNK_FILTER) || defined(ENABLE_UDP_JUNK_FILTER)
-#define JUNK_MATCH_PORT(p)       (dport == (p)) ||
-#define JUNK_MATCH_RANGE(lo, hi) (dport >= (lo) && dport <= (hi)) ||
-#endif
-
-#ifdef ENABLE_TCP_JUNK_FILTER
-static __noinline int is_tcp_junk_port(u16 dport)
-{
-    return (TCP_JUNK_PORTS(JUNK_MATCH_PORT, JUNK_MATCH_RANGE) 0);
-}
-#endif
-
-#ifdef ENABLE_UDP_JUNK_FILTER
-static __noinline int is_udp_junk_port(u16 dport)
-{
-    return (UDP_JUNK_PORTS(JUNK_MATCH_PORT, JUNK_MATCH_RANGE) 0);
-}
-#endif
-
-#ifdef ENABLE_ALLOW_CACHE
-static __noinline int allow_cache_check4(u32 src_ip, u32 dst_ip, u64 ports_proto, u64 now, int over_rate)
-{
-    allow_key4_t akey = {0};
-    akey.src_ip   = src_ip;
-    akey.dst_ip   = dst_ip;
-    akey.src_port = (u16)(ports_proto & 0xFFFF);
-    akey.dst_port = (u16)((ports_proto >> 16) & 0xFFFF);
-    akey.protocol = (u8)(ports_proto >> 32);
-
-    u64 *allowed = bpf_map_lookup_elem(&map_allow, &akey);
-    if (allowed && *allowed > now)
-    {
-        if (over_rate)
-        {
-            bpf_map_delete_elem(&map_allow, &akey);
-            bpf_map_delete_elem(&map_allow_ip, &src_ip);
-            return 0;
-        }
-        return 1;
-    }
-
-    return 0;
-}
-
-static __noinline void allow_cache_insert4(u32 src_ip, u32 dst_ip, u64 ports_proto, u64 expire)
-{
-    allow_key4_t akey = {0};
-    akey.src_ip   = src_ip;
-    akey.dst_ip   = dst_ip;
-    akey.src_port = (u16)(ports_proto & 0xFFFF);
-    akey.dst_port = (u16)((ports_proto >> 16) & 0xFFFF);
-    akey.protocol = (u8)(ports_proto >> 32);
-
-    bpf_map_update_elem(&map_allow, &akey, &expire, BPF_ANY);
-
-    u64 *old_ip_exp = bpf_map_lookup_elem(&map_allow_ip, &src_ip);
-    if (!old_ip_exp || expire > *old_ip_exp)
-    {
-        bpf_map_update_elem(&map_allow_ip, &src_ip, &expire, BPF_ANY);
-    }
-}
-
-#ifdef ENABLE_IPV6
-static __noinline int allow_cache_check6(const u128 *src_ip6, const u128 *dst_ip6, u64 ports_proto, u64 now, int over_rate)
-{
-    allow_key6_t akey6 = {0};
-    memcpy(&akey6.src_ip6, src_ip6, sizeof(akey6.src_ip6));
-    memcpy(&akey6.dst_ip6, dst_ip6, sizeof(akey6.dst_ip6));
-    akey6.src_port = (u16)(ports_proto & 0xFFFF);
-    akey6.dst_port = (u16)((ports_proto >> 16) & 0xFFFF);
-    akey6.protocol = (u8)(ports_proto >> 32);
-
-    u64 *allowed6 = bpf_map_lookup_elem(&map_allow6, &akey6);
-    if (allowed6 && *allowed6 > now)
-    {
-        if (over_rate)
-        {
-            bpf_map_delete_elem(&map_allow6, &akey6);
-            bpf_map_delete_elem(&map_allow_ip6, &akey6.src_ip6);
-            return 0;
-        }
-        return 1;
-    }
-
-    return 0;
-}
-
-static __noinline void allow_cache_insert6(const u128 *src_ip6, const u128 *dst_ip6, u64 ports_proto, u64 expire)
-{
-    allow_key6_t akey6 = {0};
-    memcpy(&akey6.src_ip6, src_ip6, sizeof(akey6.src_ip6));
-    memcpy(&akey6.dst_ip6, dst_ip6, sizeof(akey6.dst_ip6));
-    akey6.src_port = (u16)(ports_proto & 0xFFFF);
-    akey6.dst_port = (u16)((ports_proto >> 16) & 0xFFFF);
-    akey6.protocol = (u8)(ports_proto >> 32);
-
-    bpf_map_update_elem(&map_allow6, &akey6, &expire, BPF_ANY);
-
-    u64 *old_ip6_exp = bpf_map_lookup_elem(&map_allow_ip6, &akey6.src_ip6);
-    if (!old_ip6_exp || expire > *old_ip6_exp)
-    {
-        bpf_map_update_elem(&map_allow_ip6, &akey6.src_ip6, &expire, BPF_ANY);
-    }
-}
-#endif
-#endif
-
-#ifdef ENABLE_TCP_JUNK_FILTER
-struct tfo_scan_ctx
-{
-    const u8 *options;
-    const void *data_end;
-    u32 opt_len;
-    u32 pos;
-    int found;
-};
-
-static long scan_tfo_option(u32 index, void *data)
-{
-    struct tfo_scan_ctx *scan = data;
-    u32 pos = scan->pos;
-    u32 opt_len = scan->opt_len;
-
-    // A cookie-bearing option needs at least six bytes in the TCP header.
-    if (pos > 34 || pos + 6 > opt_len)
-    {
-        return 1;
-    }
-
-    const u8 *p = scan->options + pos;
-    if ((const void *)(p + 2) > scan->data_end)
-    {
-        return 1;
-    }
-
-    u8 kind = p[0];
-    if (kind == 0) // EOL
-    {
-        return 1;
-    }
-    if (kind == 1) // NOP
-    {
-        scan->pos = pos + 1;
-        return 0;
-    }
-
-    u32 len = p[1];
-    if (len < 2 || len > 40 || pos + len > opt_len)
-    {
-        return 1;
-    }
-
-    // RFC 7413: Kind=34, even length 6..18 for a nonempty cookie.
-    if (kind == 34 && len >= 6 && len <= 18 && !(len & 1))
-    {
-        scan->found = 1;
-        return 1;
-    }
-
-    // Legacy experimental TFO: Kind=254, ExID=0xF989, even length 8..20.
-    if (kind == 254 && len >= 8 && len <= 20 && !(len & 1) &&
-        (const void *)(p + 4) <= scan->data_end && p[2] == 0xF9 && p[3] == 0x89)
-    {
-        scan->found = 1;
-        return 1;
-    }
-
-    scan->pos = pos + len;
-    return 0;
-}
-
-// Scan only SYNs carrying data. The kernel TCP stack authenticates the cookie.
-static __always_inline int tcp_has_tfo_cookie(struct tcphdr *tcph, void *data_end)
-{
-    if (tcph->doff < 7)
-    {
-        return 0;
-    }
-
-    u32 opt_len = (u32)(tcph->doff - 5) * 4;
-    if (opt_len > 40)
-    {
-        return 0;
-    }
-
-    struct tfo_scan_ctx scan = {
-        .options = (const u8 *)(tcph + 1),
-        .data_end = data_end,
-        .opt_len = opt_len,
-    };
-
-    // Use a helper callback to avoid expanding the packet-dependent loop in the verifier.
-    // A 6-byte option in a 40-byte options area can start at offsets 0 through 34.
-    bpf_loop(35, scan_tfo_option, &scan, 0);
-    return scan.found;
-}
-#endif
-
 struct
 {
     __uint(priority, 10);
@@ -1273,8 +1075,33 @@ int xdp_prog_main(struct xdp_md *ctx)
     barrier_var(tcph);
     barrier_var(udph);
 #endif
+
+#ifdef ENABLE_OUTBOUND_BYPASS
+    // Bypass rate-limiting and filter rules for return traffic of locally initiated outbound sockets
+    // so outbound downloads never trigger or pollute inbound PPS/BPS counters.
+    {
+        int outbound_match = is_local_outbound_flow(ctx, iph, iph6, &src_ip6, &dst_ip6, tcph, udph);
+        if (outbound_match)
+        {
+#ifdef ENABLE_OUTBOUND_ALLOW_IP_SHIELD
+            outbound_allow_ip_touch(iph, iph6, &src_ip6, now);
+#endif
+#if defined(ENABLE_FILTER_LOGGING) && defined(ENABLE_OUTBOUND_BYPASS_LOG)
+            if (should_log_outbound_flow(outbound_match, iph, iph6, &src_ip6, &dst_ip6,
+                                         src_port, dst_port, protocol, now))
+            {
+                log_filter_msg(iph, iph6, src_port, dst_port, protocol, now,
+                               0, 0, 0, 0, pkt_len, OUTBOUND_BYPASS_LOG_ID);
+            }
+#endif
+            inc_pkt_stats(stats, XDP_REASON_ALLOW_OUTBOUND);
+            return XDP_PASS;
+        }
+    }
+#endif
+
 #ifdef ENABLE_FILTERS
-    // Update client stats (PPS/BPS).
+    // Update client stats (PPS/BPS) for external inbound traffic only.
     u64 ip_pps = 0;
     u64 ip_bps = 0;
 
@@ -1305,48 +1132,6 @@ int xdp_prog_main(struct xdp_md *ctx)
     }
 #endif
 #endif
-#endif
-
-#ifdef ENABLE_OUTBOUND_BYPASS
-    // Bypass filter rules for return traffic of locally initiated outbound sockets,
-    // while enforcing fallback rate guards so matched 4-tuples cannot flood the stack.
-    {
-        int outbound_over_rate = 0;
-
-#ifdef ENABLE_RL_FLOW
-        if ((OUTBOUND_BYPASS_MAX_FLOW_PPS > 0 && flow_pps > OUTBOUND_BYPASS_MAX_FLOW_PPS) ||
-            (OUTBOUND_BYPASS_MAX_FLOW_BPS > 0 && flow_bps > OUTBOUND_BYPASS_MAX_FLOW_BPS))
-        {
-            outbound_over_rate = 1;
-        }
-#endif
-#ifdef ENABLE_RL_IP
-        if ((OUTBOUND_BYPASS_MAX_IP_PPS > 0 && ip_pps > OUTBOUND_BYPASS_MAX_IP_PPS) ||
-            (OUTBOUND_BYPASS_MAX_IP_BPS > 0 && ip_bps > OUTBOUND_BYPASS_MAX_IP_BPS))
-        {
-            outbound_over_rate = 1;
-        }
-#endif
-        int outbound_match = outbound_over_rate
-            ? OUTBOUND_MATCH_NONE
-            : is_local_outbound_flow(ctx, iph, iph6, &src_ip6, &dst_ip6, tcph, udph);
-        if (outbound_match)
-        {
-#if OUTBOUND_BYPASS_ALLOW_IP_TIME > 0
-            outbound_allow_ip_touch(iph, iph6, &src_ip6, now);
-#endif
-#if defined(ENABLE_FILTER_LOGGING) && defined(ENABLE_OUTBOUND_BYPASS_LOG)
-            if (should_log_outbound_flow(outbound_match, iph, iph6, &src_ip6, &dst_ip6,
-                                         src_port, dst_port, protocol, now, flow_pps))
-            {
-                log_filter_msg(iph, iph6, src_port, dst_port, protocol, now,
-                               ip_pps, ip_bps, flow_pps, flow_bps, pkt_len, OUTBOUND_BYPASS_LOG_ID);
-            }
-#endif
-            inc_pkt_stats(stats, XDP_REASON_ALLOW_OUTBOUND);
-            return XDP_PASS;
-        }
-    }
 #endif
 
 #ifdef ENABLE_ALLOW_CACHE

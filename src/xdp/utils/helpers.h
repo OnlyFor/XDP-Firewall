@@ -125,6 +125,116 @@ static __always_inline int check_ip_range_drop(u32 ip);
 // More Info: https://stackoverflow.com/questions/24289599/always-inline-does-not-work-when-function-is-implemented-in-different-file
 #include "helpers.c"
 
+#if defined(ENABLE_TCP_JUNK_FILTER) || defined(ENABLE_UDP_JUNK_FILTER)
+#define JUNK_MATCH_PORT(p)       (dport == (p)) ||
+#define JUNK_MATCH_RANGE(lo, hi) (dport >= (lo) && dport <= (hi)) ||
+#endif
+
+#ifdef ENABLE_TCP_JUNK_FILTER
+#include <linux/tcp.h>
+
+static __noinline int is_tcp_junk_port(u16 dport)
+{
+    return (TCP_JUNK_PORTS(JUNK_MATCH_PORT, JUNK_MATCH_RANGE) 0);
+}
+
+struct tfo_scan_ctx
+{
+    const u8 *options;
+    const void *data_end;
+    u32 opt_len;
+    u32 pos;
+    int found;
+};
+
+static long scan_tfo_option(u32 index, void *data)
+{
+    struct tfo_scan_ctx *scan = data;
+    u32 pos = scan->pos;
+    u32 opt_len = scan->opt_len;
+
+    // A cookie-bearing option needs at least six bytes in the TCP header.
+    if (pos > 34 || pos + 6 > opt_len)
+    {
+        return 1;
+    }
+
+    const u8 *p = scan->options + pos;
+    if ((const void *)(p + 2) > scan->data_end)
+    {
+        return 1;
+    }
+
+    u8 kind = p[0];
+    if (kind == 0) // EOL
+    {
+        return 1;
+    }
+    if (kind == 1) // NOP
+    {
+        scan->pos = pos + 1;
+        return 0;
+    }
+
+    u32 len = p[1];
+    if (len < 2 || len > 40 || pos + len > opt_len)
+    {
+        return 1;
+    }
+
+    // RFC 7413: Kind=34, even length 6..18 for a nonempty cookie.
+    if (kind == 34 && len >= 6 && len <= 18 && !(len & 1))
+    {
+        scan->found = 1;
+        return 1;
+    }
+
+    // Legacy experimental TFO: Kind=254, ExID=0xF989, even length 8..20.
+    if (kind == 254 && len >= 8 && len <= 20 && !(len & 1) &&
+        (const void *)(p + 4) <= scan->data_end && p[2] == 0xF9 && p[3] == 0x89)
+    {
+        scan->found = 1;
+        return 1;
+    }
+
+    scan->pos = pos + len;
+    return 0;
+}
+
+// Scan only SYNs carrying data. The kernel TCP stack authenticates the cookie.
+static __always_inline int tcp_has_tfo_cookie(struct tcphdr *tcph, void *data_end)
+{
+    if (tcph->doff < 7)
+    {
+        return 0;
+    }
+
+    u32 opt_len = (u32)(tcph->doff - 5) * 4;
+    if (opt_len > 40)
+    {
+        return 0;
+    }
+
+    struct tfo_scan_ctx scan = {
+        .options = (const u8 *)(tcph + 1),
+        .data_end = data_end,
+        .opt_len = opt_len,
+    };
+
+    // Use a helper callback to avoid expanding the packet-dependent loop in the verifier.
+    // A 6-byte option in a 40-byte options area can start at offsets 0 through 34.
+    bpf_loop(35, scan_tfo_option, &scan, 0);
+    return scan.found;
+}
+#endif
+
+#ifdef ENABLE_UDP_JUNK_FILTER
+static __noinline int is_udp_junk_port(u16 dport)
+{
+    return (UDP_JUNK_PORTS(JUNK_MATCH_PORT, JUNK_MATCH_RANGE) 0);
+}
+#endif
+
 // 前置 Junk 过滤器拉黑原因码统一复用 common/reasons.h 中的 xdp_reason_t（日志事件中以负数 filter_id = -(int)reason 传递）
 #if defined(ENABLE_UDP_JUNK_FILTER) || defined(ENABLE_TCP_JUNK_FILTER)
 #if JUNK_FILTER_BLOCK_TIME > 0
@@ -422,7 +532,7 @@ static __always_inline int is_local_outbound_flow(
     return OUTBOUND_MATCH_NONE;
 }
 
-#if OUTBOUND_BYPASS_ALLOW_IP_TIME > 0
+#ifdef ENABLE_OUTBOUND_ALLOW_IP_SHIELD
 static __noinline void outbound_allow_ip_touch4(u32 src_ip, u64 now)
 {
     u64 ttl_ns = (u64)OUTBOUND_BYPASS_ALLOW_IP_TIME * NANO_TO_SEC;
@@ -591,8 +701,7 @@ static __always_inline int outbound_log_cache_check(
 /**
  * Decides whether a matched outbound bypass packet should emit a log event.
  *
- * - TCP SYN_SENT SYN+ACK: logs once per handshake (throttled via flow_pps == 1, or a 1s
- *   cache window when ENABLE_RL_FLOW is disabled).
+ * - TCP SYN_SENT SYN+ACK: logs once per handshake (throttled via a 1s cache window).
  * - Connected UDP: logs once on the first packet of a flow and silently slides the idle
  *   deadline while traffic continues, logging again only after idle expiration or LRU eviction.
  */
@@ -605,30 +714,103 @@ static __always_inline int should_log_outbound_flow(
     u16 src_port,
     u16 dst_port,
     u8 protocol,
-    u64 now,
-    u64 flow_pps)
+    u64 now)
 {
-#ifndef ENABLE_RL_FLOW
-    (void)flow_pps;
-#endif
-
-    if (outbound_match == OUTBOUND_MATCH_TCP_NEW)
-    {
-#ifdef ENABLE_RL_FLOW
-        return flow_pps == 1;
-#else
-        return outbound_log_cache_check(iph, iph6, src_ip6, dst_ip6, src_port, dst_port,
-                                        protocol, now);
-#endif
-    }
-
-    if (outbound_match == OUTBOUND_MATCH_UDP)
+    if (outbound_match == OUTBOUND_MATCH_TCP_NEW || outbound_match == OUTBOUND_MATCH_UDP)
     {
         return outbound_log_cache_check(iph, iph6, src_ip6, dst_ip6, src_port, dst_port,
                                         protocol, now);
     }
 
     return 0;
+}
+#endif
+#endif
+
+#ifdef ENABLE_ALLOW_CACHE
+static __noinline int allow_cache_check4(u32 src_ip, u32 dst_ip, u64 ports_proto, u64 now, int over_rate)
+{
+    allow_key4_t akey = {0};
+    akey.src_ip   = src_ip;
+    akey.dst_ip   = dst_ip;
+    akey.src_port = (u16)(ports_proto & 0xFFFF);
+    akey.dst_port = (u16)((ports_proto >> 16) & 0xFFFF);
+    akey.protocol = (u8)(ports_proto >> 32);
+
+    u64 *allowed = bpf_map_lookup_elem(&map_allow, &akey);
+    if (allowed && *allowed > now)
+    {
+        if (over_rate)
+        {
+            bpf_map_delete_elem(&map_allow, &akey);
+            bpf_map_delete_elem(&map_allow_ip, &src_ip);
+            return 0;
+        }
+        return 1;
+    }
+
+    return 0;
+}
+
+static __noinline void allow_cache_insert4(u32 src_ip, u32 dst_ip, u64 ports_proto, u64 expire)
+{
+    allow_key4_t akey = {0};
+    akey.src_ip   = src_ip;
+    akey.dst_ip   = dst_ip;
+    akey.src_port = (u16)(ports_proto & 0xFFFF);
+    akey.dst_port = (u16)((ports_proto >> 16) & 0xFFFF);
+    akey.protocol = (u8)(ports_proto >> 32);
+
+    bpf_map_update_elem(&map_allow, &akey, &expire, BPF_ANY);
+
+    u64 *old_ip_exp = bpf_map_lookup_elem(&map_allow_ip, &src_ip);
+    if (!old_ip_exp || expire > *old_ip_exp)
+    {
+        bpf_map_update_elem(&map_allow_ip, &src_ip, &expire, BPF_ANY);
+    }
+}
+
+#ifdef ENABLE_IPV6
+static __noinline int allow_cache_check6(const u128 *src_ip6, const u128 *dst_ip6, u64 ports_proto, u64 now, int over_rate)
+{
+    allow_key6_t akey6 = {0};
+    memcpy(&akey6.src_ip6, src_ip6, sizeof(akey6.src_ip6));
+    memcpy(&akey6.dst_ip6, dst_ip6, sizeof(akey6.dst_ip6));
+    akey6.src_port = (u16)(ports_proto & 0xFFFF);
+    akey6.dst_port = (u16)((ports_proto >> 16) & 0xFFFF);
+    akey6.protocol = (u8)(ports_proto >> 32);
+
+    u64 *allowed6 = bpf_map_lookup_elem(&map_allow6, &akey6);
+    if (allowed6 && *allowed6 > now)
+    {
+        if (over_rate)
+        {
+            bpf_map_delete_elem(&map_allow6, &akey6);
+            bpf_map_delete_elem(&map_allow_ip6, &akey6.src_ip6);
+            return 0;
+        }
+        return 1;
+    }
+
+    return 0;
+}
+
+static __noinline void allow_cache_insert6(const u128 *src_ip6, const u128 *dst_ip6, u64 ports_proto, u64 expire)
+{
+    allow_key6_t akey6 = {0};
+    memcpy(&akey6.src_ip6, src_ip6, sizeof(akey6.src_ip6));
+    memcpy(&akey6.dst_ip6, dst_ip6, sizeof(akey6.dst_ip6));
+    akey6.src_port = (u16)(ports_proto & 0xFFFF);
+    akey6.dst_port = (u16)((ports_proto >> 16) & 0xFFFF);
+    akey6.protocol = (u8)(ports_proto >> 32);
+
+    bpf_map_update_elem(&map_allow6, &akey6, &expire, BPF_ANY);
+
+    u64 *old_ip6_exp = bpf_map_lookup_elem(&map_allow_ip6, &akey6.src_ip6);
+    if (!old_ip6_exp || expire > *old_ip6_exp)
+    {
+        bpf_map_update_elem(&map_allow_ip6, &akey6.src_ip6, &expire, BPF_ANY);
+    }
 }
 #endif
 #endif
