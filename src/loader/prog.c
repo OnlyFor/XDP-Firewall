@@ -259,6 +259,13 @@ static void build_rodata_cfg(config__t *cfg, xdp_rodata_cfg_t *rodata, my_ip_sna
 }
 #endif
 
+static u64 get_monotonic_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (u64)ts.tv_sec * 1000ULL + (u64)ts.tv_nsec / 1000000ULL;
+}
+
 static void detach_attached_interfaces(config__t *cfg, struct xdp_program *prog, const int if_idx[MAX_INTERFACES], int skb, int offload)
 {
     for (int i = 0; i < MAX_INTERFACES; i++)
@@ -362,6 +369,7 @@ int main(int argc, char *argv[])
         if (read_local_port_range(LOCAL_PORT_RANGE_PROC_PATH, &sys_port_min, &sys_port_max) != 0)
         {
             log_msg(&cfg, 0, 1, "[ERROR] Failed to read '%s' for ENABLE_OUTBOUND_BYPASS verification.", LOCAL_PORT_RANGE_PROC_PATH);
+            log_close();
             free_cfg(&cfg);
             return EXIT_FAILURE;
         }
@@ -370,6 +378,7 @@ int main(int argc, char *argv[])
         {
             log_msg(&cfg, 0, 1, "[ERROR] Sysctl net.ipv4.ip_local_port_range (%u %u) does not match compiled OUTBOUND_PORT_MIN/MAX (%d %d). Run: sysctl -w net.ipv4.ip_local_port_range=\"%d %d\"",
                     sys_port_min, sys_port_max, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX);
+            log_close();
             free_cfg(&cfg);
             return EXIT_FAILURE;
         }
@@ -379,6 +388,7 @@ int main(int argc, char *argv[])
         if (read_sysctl_int(TCP_TIMESTAMPS_PROC_PATH, &sys_tcp_timestamps) != 0)
         {
             log_msg(&cfg, 0, 1, "[ERROR] Failed to read '%s' for ENABLE_OUTBOUND_BYPASS verification.", TCP_TIMESTAMPS_PROC_PATH);
+            log_close();
             free_cfg(&cfg);
             return EXIT_FAILURE;
         }
@@ -387,6 +397,7 @@ int main(int argc, char *argv[])
         {
             log_msg(&cfg, 0, 1, "[ERROR] Sysctl net.ipv4.tcp_timestamps (%d) does not match compiled OUTBOUND_TCP_TIMESTAMPS (%d). Run: sysctl -w net.ipv4.tcp_timestamps=%d",
                     sys_tcp_timestamps, OUTBOUND_TCP_TIMESTAMPS, OUTBOUND_TCP_TIMESTAMPS);
+            log_close();
             free_cfg(&cfg);
             return EXIT_FAILURE;
         }
@@ -397,6 +408,7 @@ int main(int argc, char *argv[])
         if (read_sysctl_int(TCP_TW_REUSE_PROC_PATH, &sys_tcp_tw_reuse) != 0)
         {
             log_msg(&cfg, 0, 1, "[ERROR] Failed to read '%s' for ENABLE_OUTBOUND_BYPASS verification.", TCP_TW_REUSE_PROC_PATH);
+            log_close();
             free_cfg(&cfg);
             return EXIT_FAILURE;
         }
@@ -405,6 +417,7 @@ int main(int argc, char *argv[])
         {
             log_msg(&cfg, 0, 1, "[ERROR] Sysctl net.ipv4.tcp_tw_reuse (%d) does not match compiled OUTBOUND_TCP_TW_REUSE (%d). Run: sysctl -w net.ipv4.tcp_tw_reuse=%d",
                     sys_tcp_tw_reuse, OUTBOUND_TCP_TW_REUSE, OUTBOUND_TCP_TW_REUSE);
+            log_close();
             free_cfg(&cfg);
             return EXIT_FAILURE;
         }
@@ -848,10 +861,12 @@ int main(int argc, char *argv[])
 
     log_msg(&cfg, 4, 0, "Retrieved %d CPUs on host.", cpus);
 
-    time_t end_time = (cli.time > 0) ? time(NULL) + (time_t)cli.time : 0;
+    u64 start_ms = get_monotonic_ms();
+    int has_end_time = (cli.time > 0);
+    u64 end_time_ms = has_end_time ? (start_ms + (u64)cli.time * 1000ULL) : 0;
 
     // Create last updated variables.
-    time_t last_update_check = time(NULL);
+    u64 last_update_check_ms = start_ms;
     time_t last_config_check = time(NULL);
 
     struct stat conf_stat;
@@ -867,17 +882,16 @@ int main(int argc, char *argv[])
 
     while (cont)
     {
-        // Get current time.
-        time_t cur_time = time(NULL);
+        u64 now_ms = get_monotonic_ms();
 
         // Check if we should end the program.
-        if (end_time > 0 && cur_time >= end_time)
+        if (has_end_time && now_ms >= end_time_ms)
         {
             break;
         }
 
         // Check for auto-update.
-        if (cfg.update_time > 0 && (cur_time - last_update_check) > cfg.update_time)
+        if (cfg.update_time > 0 && (now_ms - last_update_check_ms) >= (u64)cfg.update_time * 1000ULL)
         {
             log_msg(&cfg, 6, 0, "Checking for config updates...");
 
@@ -1054,16 +1068,14 @@ int main(int argc, char *argv[])
             }
 
             // Update last updated variable.
-            last_update_check = time(NULL);
+            last_update_check_ms = get_monotonic_ms();
+            now_ms = last_update_check_ms;
         }
 
         // Calculate and display stats on the configured interval while polling ringbuf promptly.
         int wait_ms = 500;
         if (!cfg.no_stats)
         {
-            struct timespec ts_now;
-            clock_gettime(CLOCK_MONOTONIC, &ts_now);
-            u64 now_ms = (u64)ts_now.tv_sec * 1000ULL + (u64)ts_now.tv_nsec / 1000000ULL;
             u64 interval_ms = (u64)cfg.stdout_update_time;
 
             if (!has_stats_tick || (now_ms - last_stats_ms) >= interval_ms)
@@ -1072,8 +1084,7 @@ int main(int argc, char *argv[])
                 {
                     log_msg(&cfg, 1, 0, "[WARNING] Failed to calculate packet stats. Stats map FD => %d...", map_stats);
                 }
-                clock_gettime(CLOCK_MONOTONIC, &ts_now);
-                now_ms = (u64)ts_now.tv_sec * 1000ULL + (u64)ts_now.tv_nsec / 1000000ULL;
+                now_ms = get_monotonic_ms();
                 last_stats_ms = now_ms;
                 has_stats_tick = 1;
             }
@@ -1084,14 +1095,27 @@ int main(int argc, char *argv[])
             {
                 wait_ms = (int)rem_ms;
             }
-            if (wait_ms < 1)
-            {
-                wait_ms = 1;
-            }
         }
         else
         {
             has_stats_tick = 0;
+        }
+
+        if (has_end_time)
+        {
+            u64 rem_end_ms = (end_time_ms > now_ms) ? (end_time_ms - now_ms) : 0;
+            if (rem_end_ms == 0)
+            {
+                break;
+            }
+            if (rem_end_ms < (u64)wait_ms)
+            {
+                wait_ms = (int)rem_end_ms;
+            }
+        }
+        if (wait_ms < 1)
+        {
+            wait_ms = 1;
         }
 
 #if defined(ENABLE_FILTERS) && defined(ENABLE_FILTER_LOGGING)

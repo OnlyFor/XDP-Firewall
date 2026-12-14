@@ -1,8 +1,11 @@
+#define _GNU_SOURCE
 #include <assert.h>
 #include <fcntl.h>
 #include <stdarg.h>
 #include <sys/epoll.h>
+#include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <termios.h>
 #include <unistd.h>
 #include <loader/utils/xdp.h>
 #include <loader/utils/stats.h>
@@ -486,6 +489,115 @@ static void test_maps(void)
         close(rec_fd);
         assert(unlink(missing_log) == 0);
         assert(rmdir(missing_dir) == 0);
+
+        // Verify write/flush failure (ENOSPC via /dev/full) also triggers backoff and recovers after log_sync_sink().
+        char full_dir[] = P_tmpdir "/xdpfw-enospc-XXXXXX";
+        assert(mkdtemp(full_dir) != NULL);
+        char full_link[256];
+        char real_log[256];
+        snprintf(full_link, sizeof(full_link), "%s/current.log", full_dir);
+        snprintf(real_log, sizeof(real_log), "%s/real.log", full_dir);
+        int real_fd = open(real_log, O_CREAT | O_RDWR | O_TRUNC, 0600);
+        assert(real_fd >= 0);
+        assert(symlink("/dev/full", full_link) == 0);
+        log_write_line(NULL, 0, full_link, "write-fail-enospc");
+        assert(unlink(full_link) == 0);
+        assert(symlink(real_log, full_link) == 0);
+        log_write_line(NULL, 0, full_link, "write-fail-backed-off");
+        assert(lseek(real_fd, 0, SEEK_END) == 0);
+        log_sync_sink(full_link);
+        log_write_line(NULL, 0, full_link, "write-recovered");
+        memset(buf, 0, sizeof(buf));
+        assert(pread(real_fd, buf, sizeof(buf) - 1, 0) > 0);
+        assert(strstr(buf, "]write-recovered\n") != NULL);
+        assert(strstr(buf, "write-fail-backed-off") == NULL);
+        close(real_fd);
+        assert(unlink(full_link) == 0);
+        assert(unlink(real_log) == 0);
+        assert(rmdir(full_dir) == 0);
+
+        // Verify narrow/ultra-narrow/wide TTY stats truncation preserves valid ANSI sequences and column bounds.
+        {
+            int pty_master = posix_openpt(O_RDWR | O_NOCTTY | O_NONBLOCK);
+            assert(pty_master >= 0);
+            assert(grantpt(pty_master) == 0);
+            assert(unlockpt(pty_master) == 0);
+            const char *slave_name = ptsname(pty_master);
+            assert(slave_name != NULL);
+            int pty_slave = open(slave_name, O_RDWR | O_NOCTTY);
+            assert(pty_slave >= 0);
+
+            struct termios tio;
+            assert(tcgetattr(pty_slave, &tio) == 0);
+            tio.c_oflag &= ~(tcflag_t)OPOST;
+            assert(tcsetattr(pty_slave, TCSANOW, &tio) == 0);
+
+            fflush(stdout);
+            assert(dup2(pty_slave, STDOUT_FILENO) >= 0);
+            log_sync_sink(NULL);
+
+            const unsigned short widths[] = { 40, 3, 240 };
+            for (size_t wi = 0; wi < sizeof(widths) / sizeof(*widths); wi++)
+            {
+                struct winsize ws = { .ws_row = 24, .ws_col = widths[wi] };
+                assert(ioctl(pty_master, TIOCSWINSZ, &ws) == 0);
+
+                assert(calc_stats(3, possible_cpus, 0, NULL) == 0);
+
+                char tty_buf[4096] = {0};
+                ssize_t n = read(pty_master, tty_buf, sizeof(tty_buf) - 1);
+                assert(n > 0);
+                tty_buf[n] = '\0';
+
+                assert(tty_buf[0] == '\r');
+                int vis_cols = 0;
+                for (const char *p = tty_buf + 1; *p != '\0'; )
+                {
+                    if (*p == '\033')
+                    {
+                        assert(p[1] == '[');
+                        p += 2;
+                        while (*p != '\0' && (*p < 0x40 || *p > 0x7E))
+                        {
+                            p++;
+                        }
+                        assert(*p >= 0x40 && *p <= 0x7E);
+                        p++;
+                        continue;
+                    }
+                    assert(*p != '\n');
+                    vis_cols++;
+                    p++;
+                }
+
+                int max_cols = (int)widths[wi] - 1;
+                assert(vis_cols <= max_cols);
+
+                if (widths[wi] == 40)
+                {
+                    assert(vis_cols == 39);
+                    assert(strstr(tty_buf, "\033[0m...\033[K") != NULL);
+                }
+                else if (widths[wi] == 3)
+                {
+                    assert(vis_cols == 2);
+                    assert(strstr(tty_buf, "\033[0m\033[K") != NULL);
+                    assert(strstr(tty_buf, "...") == NULL);
+                }
+                else
+                {
+                    assert(strstr(tty_buf, "...") == NULL);
+                    assert(strstr(tty_buf, "\033[K") != NULL);
+                    assert(strstr(tty_buf, "TCP_JUNK_PORT:") != NULL);
+                }
+            }
+
+            fflush(stdout);
+            assert(dup2(tmp_fd, STDOUT_FILENO) >= 0);
+            log_sync_sink(cfg.log_file);
+            close(pty_slave);
+            close(pty_master);
+        }
 
         // Verify bounded batch polling in poll_filters_rb() avoids starvation under event bursts.
         assert(poll_filters_rb(NULL, 1) == 0);

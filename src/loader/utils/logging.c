@@ -257,6 +257,7 @@ void log_write_line(FILE* pipe, int write_pipe, const char* log_path, const char
             if (fprintf(fp, "%s%s\n", ts, line) < 0 || fflush(fp) != 0)
             {
                 close_log_fp();
+                log_sink.fp_last_fail = now;
             }
         }
     }
