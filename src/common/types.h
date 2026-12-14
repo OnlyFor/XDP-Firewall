@@ -1,6 +1,7 @@
 #pragma once
 
 #include <common/int_types.h>
+#include <common/reasons.h>
 
 struct filter_ip
 {

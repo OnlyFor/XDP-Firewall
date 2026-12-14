@@ -2,6 +2,63 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+static int is_same_regular_file(FILE* pipe, const char* path)
+{
+    struct stat st_pipe;
+    struct stat st_path;
+
+    return pipe && path &&
+           fstat(fileno(pipe), &st_pipe) == 0 &&
+           S_ISREG(st_pipe.st_mode) &&
+           stat(path, &st_path) == 0 &&
+           st_pipe.st_dev == st_path.st_dev &&
+           st_pipe.st_ino == st_path.st_ino;
+}
+
+static void format_timestamp(char* buf, size_t sz)
+{
+    time_t now = time(NULL);
+    struct tm* tm_val = localtime(&now);
+
+    if (tm_val)
+    {
+        snprintf(buf, sz, "[%02d-%02d-%02d %02d:%02d:%02d]",
+                 tm_val->tm_year % 100, tm_val->tm_mon + 1, tm_val->tm_mday,
+                 tm_val->tm_hour, tm_val->tm_min, tm_val->tm_sec);
+    }
+    else
+    {
+        buf[0] = '\0';
+    }
+}
+
+void log_write_stream(FILE* pipe, const char* line)
+{
+    char ts[24];
+    format_timestamp(ts, sizeof(ts));
+    fprintf(pipe, "%s%s\n", ts, line);
+    fflush(pipe);
+}
+
+void log_write_file(const char* log_path, FILE* dedup_pipe, const char* line)
+{
+    if (!log_path || is_same_regular_file(dedup_pipe, log_path))
+    {
+        return;
+    }
+
+    FILE* log_file = fopen(log_path, "a");
+    if (!log_file)
+    {
+        return;
+    }
+
+    char ts[24];
+    format_timestamp(ts, sizeof(ts));
+    fprintf(log_file, "%s%s\n", ts, line);
+    fclose(log_file);
+}
+
 /**
  * Prints a log message to stdout/stderr along with a file if specified.
  *
@@ -20,12 +77,7 @@ static void log_msg_raw(int req_lvl, int cur_lvl, int error, const char* log_pat
         return;
     }
 
-    FILE* pipe = stdout;
-
-    if (error)
-    {
-        pipe = stderr;
-    }
+    FILE* pipe = error ? stderr : stdout;
 
     // We need to format the message.
     va_list args_copy;
@@ -44,65 +96,24 @@ static void log_msg_raw(int req_lvl, int cur_lvl, int error, const char* log_pat
     char full_msg[len + 6 + 1];
     snprintf(full_msg, sizeof(full_msg), "[%d] %s", req_lvl, f_msg);
 
-    // If we're calculating stats on an interactive TTY, move up over the status line.
+    // Clear the live stats line before printing on an interactive TTY.
     int pipe_is_tty = isatty(fileno(pipe));
     if (doing_stats && pipe_is_tty && isatty(STDOUT_FILENO))
     {
-        printf("\033[F");
+        printf("\r\033[K");
         fflush(stdout);
-
-        fprintf(pipe, "\n%s\n", full_msg);
+        fprintf(pipe, "%s\n", full_msg);
     }
     else if (!pipe_is_tty)
     {
-        time_t now_wall = time(NULL);
-        struct tm* tm_wall = localtime(&now_wall);
-        if (tm_wall)
-        {
-            fprintf(pipe, "[%02d-%02d-%02d %02d:%02d:%02d]%s\n",
-                    tm_wall->tm_year % 100, tm_wall->tm_mon + 1, tm_wall->tm_mday,
-                    tm_wall->tm_hour, tm_wall->tm_min, tm_wall->tm_sec, full_msg);
-        }
-        else
-        {
-            fprintf(pipe, "%s\n", full_msg);
-        }
-        fflush(pipe);
+        log_write_stream(pipe, full_msg);
     }
     else
     {
         fprintf(pipe, "%s\n", full_msg);
     }
 
-    if (log_path != NULL)
-    {
-        FILE* log_file = fopen(log_path, "a");
-
-        if (!log_file)
-        {
-            return;
-        }
-
-        time_t now = time(NULL);
-        struct tm* tm_val = localtime(&now);
-
-        if (!tm_val)
-        {
-            fclose(log_file);
-
-            return;
-        }
-
-        // "[YY-MM-DD HH:MM:SS]" (19 bytes) + full_msg (includes NUL).
-        char log_file_msg[sizeof(full_msg) + 20];
-
-        snprintf(log_file_msg, sizeof(log_file_msg), "[%02d-%02d-%02d %02d:%02d:%02d]%s", tm_val->tm_year % 100, tm_val->tm_mon + 1, tm_val->tm_mday,
-        tm_val->tm_hour, tm_val->tm_min, tm_val->tm_sec, full_msg);
-
-        fprintf(log_file, "%s\n", log_file_msg);
-
-        fclose(log_file);
-    }
+    log_write_file(log_path, pipe, full_msg);
 }
 
 /**
@@ -123,45 +134,6 @@ void log_msg(config__t* cfg, int req_lvl, int error, const char* msg, ...)
     log_msg_raw(req_lvl, cfg->verbose, error, (const char*)cfg->log_file, msg, args);
 
     va_end(args);
-}
-
-/**
- * Checks whether cfg->log_file points to the same regular file as stdout
- * (for example, when systemd sets StandardOutput=append:/var/log/xdpfw.log).
- * If so, disables cfg->log_file and logs a warning to avoid duplicate lines.
- *
- * @param cfg A pointer to the config structure.
- *
- * @return 1 if cfg->log_file was cleared, 0 otherwise.
- */
-int dedup_log_file_with_stdout(config__t* cfg)
-{
-    if (!cfg || !cfg->log_file)
-    {
-        return 0;
-    }
-
-    struct stat st_out;
-    struct stat st_log;
-    if (fstat(STDOUT_FILENO, &st_out) != 0 || !S_ISREG(st_out.st_mode))
-    {
-        return 0;
-    }
-    if (stat(cfg->log_file, &st_log) != 0)
-    {
-        return 0;
-    }
-
-    if (st_out.st_dev == st_log.st_dev && st_out.st_ino == st_log.st_ino)
-    {
-        char* dup_path = cfg->log_file;
-        cfg->log_file = NULL;
-        log_msg(cfg, 1, 0, "[WARNING] 'log_file' ('%s') points to the same file as stdout (e.g. systemd StandardOutput); ignoring 'log_file' to prevent duplicate log lines.", dup_path);
-        free(dup_path);
-        return 1;
-    }
-
-    return 0;
 }
 
 /**

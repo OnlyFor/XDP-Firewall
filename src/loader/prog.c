@@ -316,9 +316,6 @@ int main(int argc, char *argv[])
         return EXIT_SUCCESS;
     }
 
-    // Avoid duplicate log lines when stdout is already redirected to cfg.log_file.
-    dedup_log_file_with_stdout(&cfg);
-
     // Print tool info.
     if (cfg.verbose > 0)
     {
@@ -826,8 +823,6 @@ int main(int argc, char *argv[])
                 {
                     int reload_ok = 1;
 
-                    dedup_log_file_with_stdout(&cfg);
-
                     // Make sure we set doing_stats properly.
                     if (!cfg.no_stats && !doing_stats)
                     {
@@ -976,7 +971,7 @@ int main(int argc, char *argv[])
         // Calculate and display stats if enabled.
         if (!cfg.no_stats)
         {
-            if (calc_stats(map_stats, cpus, cfg.stats_per_second))
+            if (calc_stats(map_stats, cpus, cfg.stats_per_second, cfg.log_file))
             {
                 log_msg(&cfg, 1, 0, "[WARNING] Failed to calculate packet stats. Stats map FD => %d...\n", map_stats);
             }

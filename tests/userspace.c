@@ -234,9 +234,9 @@ static void test_maps(void)
     assert(add_range_drop(2, 0, 0) == 0 && range_key.data == 0);
     assert(delete_range_drop(2, 0, 0) == 0 && range_key.prefix_len == 0);
     assert(add_range_drop(2, 0, 33) != 0);
-    assert(calc_stats(3, possible_cpus, 0) == 0);
-    assert(calc_stats(3, possible_cpus, 1) == 0);
-    assert(calc_stats(3, possible_cpus, 1) == 0);
+    assert(calc_stats(3, possible_cpus, 0, NULL) == 0);
+    assert(calc_stats(3, possible_cpus, 1, NULL) == 0);
+    assert(calc_stats(3, possible_cpus, 1, NULL) == 0);
     filter_rule_cfg_t invalid = {0};
     set_filter_defaults(&invalid);
     invalid.set = 1;
@@ -249,7 +249,7 @@ static void test_maps(void)
     possible_cpus = -1;
     assert(update_filters(1, &cfg) != 0);
     assert(delete_filter(1, 0) != 0);
-    assert(calc_stats(3, possible_cpus, 0) != 0);
+    assert(calc_stats(3, possible_cpus, 0, NULL) != 0);
     possible_cpus = 300;
 #ifdef OUTBOUND_BYPASS_LOG_ID
     filter_log_event_t ob_ev = {
@@ -293,12 +293,19 @@ static void test_maps(void)
     junk_ev.filter_id = -9999;
     assert(hdl_filters_rb_event(&cfg, &junk_ev, sizeof(junk_ev)) == 0);
 
-    // Verify dedup_log_file_with_stdout suppresses log_file when stdout points to the same file,
-    // and verify non-TTY stdout/stderr are both timestamped and flushed immediately.
+    // Verify unified stdout/stderr/log_file output:
+    // 1) Non-TTY stdout/stderr are timestamped and flushed immediately.
+    // 2) Same regular file as log_file is deduplicated per-stream (no duplicate lines).
+    // 3) Separate stderr errors still reach log_file when only stdout points to log_file.
+    // 4) calc_stats writes the same timestamped [STATS] line to log_file / non-TTY stdout
+    //    and suppresses redundant unchanged / all-zero lines.
     {
         char log_tmp[] = P_tmpdir "/xdpfw-logdedup-XXXXXX";
         int tmp_fd = mkstemp(log_tmp);
         assert(tmp_fd >= 0);
+        char err_tmp[] = P_tmpdir "/xdpfw-err-XXXXXX";
+        int err_fd = mkstemp(err_tmp);
+        assert(err_fd >= 0);
         int saved_stdout = dup(STDOUT_FILENO);
         int saved_stderr = dup(STDERR_FILENO);
         assert(saved_stdout >= 0 && saved_stderr >= 0);
@@ -309,23 +316,56 @@ static void test_maps(void)
         free(cfg.log_file);
         cfg.log_file = strdup(log_tmp);
         cfg.verbose = 1;
-        assert(dedup_log_file_with_stdout(&cfg) == 1);
-        assert(cfg.log_file == NULL);
+
         log_msg(&cfg, 0, 0, "flushed-stdout-line");
         log_msg(&cfg, 0, 1, "timestamped-stderr-line");
-        char buf[1024] = {0};
+
+        // Redirect stderr elsewhere while stdout still points to log_tmp: error must still reach log_tmp once.
+        fflush(stderr);
+        assert(dup2(err_fd, STDERR_FILENO) >= 0);
+        log_msg(&cfg, 0, 1, "separate-stderr-line");
+
+        char buf[4096] = {0};
         ssize_t nread = pread(tmp_fd, buf, sizeof(buf) - 1, 0);
         assert(nread > 0);
-        assert(strstr(buf, "][0] flushed-stdout-line\n") != NULL);
-        assert(strstr(buf, "][0] timestamped-stderr-line\n") != NULL);
+        const char *p1 = strstr(buf, "][0] flushed-stdout-line\n");
+        assert(p1 != NULL && strstr(p1 + 1, "][0] flushed-stdout-line\n") == NULL);
+        const char *p2 = strstr(buf, "][0] timestamped-stderr-line\n");
+        assert(p2 != NULL && strstr(p2 + 1, "][0] timestamped-stderr-line\n") == NULL);
+        const char *p3 = strstr(buf, "][0] separate-stderr-line\n");
+        assert(p3 != NULL && strstr(p3 + 1, "][0] separate-stderr-line\n") == NULL);
 
-        // Verify non-TTY calc_stats skips redundant lines when counters are unchanged.
-        assert(calc_stats(3, possible_cpus, 0) == 0);
+        // Advance stdout fd to EOF (simulating O_APPEND) before calc_stats writes to stdout.
+        assert(lseek(tmp_fd, 0, SEEK_END) == nread);
+
+        // Verify calc_stats writes once (no dup with log_file) and skips unchanged lines.
+        assert(calc_stats(3, possible_cpus, 0, cfg.log_file) == 0);
         off_t sz_after_first = lseek(tmp_fd, 0, SEEK_END);
         assert(sz_after_first > nread);
-        assert(calc_stats(3, possible_cpus, 0) == 0);
+        memset(buf, 0, sizeof(buf));
+        assert(pread(tmp_fd, buf, sizeof(buf) - 1, nread) > 0);
+        const char *s1 = strstr(buf, "][STATS] Allowed: ");
+        assert(s1 != NULL && strstr(s1 + 1, "][STATS] Allowed: ") == NULL);
+
+        assert(calc_stats(3, possible_cpus, 0, cfg.log_file) == 0);
         off_t sz_after_dup = lseek(tmp_fd, 0, SEEK_END);
         assert(sz_after_dup == sz_after_first);
+
+        // Verify per-second mode prints once then suppresses consecutive all-zero lines.
+        assert(calc_stats(3, possible_cpus, 1, cfg.log_file) == 0);
+        off_t sz_after_pps1 = lseek(tmp_fd, 0, SEEK_END);
+        assert(sz_after_pps1 > sz_after_dup);
+        assert(calc_stats(3, possible_cpus, 1, cfg.log_file) == 0);
+        assert(lseek(tmp_fd, 0, SEEK_END) == sz_after_pps1);
+
+        // Verify calc_stats writes to a distinct log_file even when stdout points elsewhere.
+        char separate_log[] = P_tmpdir "/xdpfw-statslog-XXXXXX";
+        int sep_fd = mkstemp(separate_log);
+        assert(sep_fd >= 0);
+        assert(calc_stats(3, possible_cpus, 0, separate_log) == 0);
+        memset(buf, 0, sizeof(buf));
+        assert(pread(sep_fd, buf, sizeof(buf) - 1, 0) > 0);
+        assert(strstr(buf, "][STATS] Allowed: ") != NULL);
 
         fflush(stdout);
         fflush(stderr);
@@ -333,6 +373,10 @@ static void test_maps(void)
         assert(dup2(saved_stderr, STDERR_FILENO) >= 0);
         close(saved_stdout);
         close(saved_stderr);
+        close(sep_fd);
+        unlink(separate_log);
+        close(err_fd);
+        unlink(err_tmp);
         close(tmp_fd);
         unlink(log_tmp);
     }

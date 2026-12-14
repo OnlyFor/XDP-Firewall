@@ -1,27 +1,16 @@
 #include <loader/utils/stats.h>
 #include <stdarg.h>
 #include <string.h>
-#include <sys/ioctl.h>
 #include <unistd.h>
 
 static struct timespec last_update_time = {0};
 static int has_last_sample = 0;
 static u64 last_cnt[XDP_REASON_MAX] = {0};
 
-static int has_last_printed = 0;
-static int last_printed_per_second = -1;
-static int last_printed_all_zero = 0;
-static u64 last_printed_total[XDP_REASON_MAX] = {0};
-
-typedef struct
-{
-    char buf[4096];
-    size_t len;
-    size_t safe_len;
-    int vis_cols;
-    int max_cols;
-    int truncated;
-} tty_line_t;
+static int has_last_logged = 0;
+static int last_logged_per_second = -1;
+static int last_logged_all_zero = 0;
+static u64 last_logged_total[XDP_REASON_MAX] = {0};
 
 static inline u64 calc_pps(u64 delta, double elapsed)
 {
@@ -33,96 +22,31 @@ static inline u64 calc_pps(u64 delta, double elapsed)
     return (u64)((double)delta / elapsed + 0.5);
 }
 
-static int get_tty_max_cols(void)
+static void buf_appendf(char *buf, size_t sz, size_t *len, const char *fmt, ...)
 {
-    struct winsize ws;
-    if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 1)
-    {
-        // Leave 1 column unused so the cursor never triggers terminal auto-wrap.
-        return (int)ws.ws_col - 1;
-    }
-
-    return 79;
-}
-
-static void tty_line_init(tty_line_t *l, int max_cols)
-{
-    l->buf[0] = '\0';
-    l->len = 0;
-    l->safe_len = 0;
-    l->vis_cols = 0;
-    l->max_cols = (max_cols > 0) ? max_cols : 79;
-    l->truncated = 0;
-}
-
-static void tty_append_ansi(tty_line_t *l, const char *seq)
-{
-    if (l->truncated)
+    if (*len + 1 >= sz)
     {
         return;
     }
 
-    size_t slen = strlen(seq);
-    if (l->len + slen + 16 >= sizeof(l->buf))
-    {
-        return;
-    }
-
-    memcpy(l->buf + l->len, seq, slen);
-    l->len += slen;
-    l->buf[l->len] = '\0';
-    if (l->vis_cols <= l->max_cols - 3)
-    {
-        l->safe_len = l->len;
-    }
-}
-
-static void tty_append_text(tty_line_t *l, const char *s)
-{
-    if (l->truncated)
-    {
-        return;
-    }
-
-    for (const char *p = s; *p != '\0'; p++)
-    {
-        if (l->vis_cols >= l->max_cols || l->len + 16 >= sizeof(l->buf))
-        {
-            if (l->max_cols >= 3)
-            {
-                l->len = l->safe_len;
-                memcpy(l->buf + l->len, "\033[0m...", 7);
-                l->len += 7;
-                l->buf[l->len] = '\0';
-            }
-            l->truncated = 1;
-            return;
-        }
-
-        l->buf[l->len++] = *p;
-        l->buf[l->len] = '\0';
-        l->vis_cols++;
-        if (l->vis_cols <= l->max_cols - 3)
-        {
-            l->safe_len = l->len;
-        }
-    }
-}
-
-static void tty_append_fmt(tty_line_t *l, const char *fmt, ...)
-{
-    if (l->truncated)
-    {
-        return;
-    }
-
-    char tmp[128];
     va_list ap;
     va_start(ap, fmt);
-    vsnprintf(tmp, sizeof(tmp), fmt, ap);
+    int n = vsnprintf(buf + *len, sz - *len, fmt, ap);
     va_end(ap);
 
-    tty_append_text(l, tmp);
+    if (n <= 0)
+    {
+        return;
+    }
+
+    if ((size_t)n >= sz - *len)
+    {
+        *len = sz - 1;
+    }
+    else
+    {
+        *len += (size_t)n;
+    }
 }
 
 /**
@@ -131,10 +55,11 @@ static void tty_append_fmt(tty_line_t *l, const char *fmt, ...)
  * @param map_stats The stats map BPF FD.
  * @param cpus The amount of CPUs the host has.
  * @param per_second Calculate packet counters per second (PPS).
+ * @param log_file Optional log file path to receive the same timestamped stats line.
  *
  * @return 0 on success or 1 on failure.
  */
-int calc_stats(int map_stats, int cpus, int per_second)
+int calc_stats(int map_stats, int cpus, int per_second, const char *log_file)
 {
     u32 key = 0;
 
@@ -194,6 +119,7 @@ int calc_stats(int map_stats, int cpus, int per_second)
     }
     else
     {
+        has_last_sample = 0;
         memcpy(raw, total, sizeof(raw));
         memcpy(val, total, sizeof(val));
     }
@@ -235,256 +161,122 @@ int calc_stats(int map_stats, int cpus, int per_second)
     u64 allowed_val = per_second ? calc_pps(allowed_raw, elapsed_time) : allowed_raw;
     u64 dropped_val = per_second ? calc_pps(dropped_raw, elapsed_time) : dropped_raw;
     u64 passed_val = per_second ? calc_pps(passed_raw, elapsed_time) : passed_raw;
-    u64 layer_val[STAT_LAYER_MAX] = {0};
-    int has_allow_detail = 0;
-    int has_drop_layer = 0;
 
-    for (int r = XDP_REASON_NONE + 1; r < XDP_REASON_MAX; r++)
+    char allow_detail[512] = "";
+    size_t allow_len = 0;
+    if (allowed_val > 0)
     {
-        if (val[r] > 0 && xdp_reason_get_meta(r)->cat == STAT_CAT_ALLOW)
+        int first = 1;
+        for (int r = XDP_REASON_NONE + 1; r < XDP_REASON_MAX; r++)
         {
-            has_allow_detail = 1;
-            break;
+            const xdp_reason_meta_t *meta = xdp_reason_get_meta(r);
+            if (val[r] == 0 || meta->cat != STAT_CAT_ALLOW)
+            {
+                continue;
+            }
+            buf_appendf(allow_detail, sizeof(allow_detail), &allow_len, "%s%s:%llu",
+                        first ? "(" : ",", meta->name, (unsigned long long)val[r]);
+            first = 0;
+        }
+        if (!first)
+        {
+            buf_appendf(allow_detail, sizeof(allow_detail), &allow_len, ")");
         }
     }
 
-    for (int l = STAT_LAYER_BLOCK; l < STAT_LAYER_MAX; l++)
+    char drops_detail[2048] = "";
+    size_t drops_len = 0;
+    if (dropped_val > 0)
     {
-        layer_val[l] = per_second ? calc_pps(layer_raw[l], elapsed_time) : layer_raw[l];
-        if (layer_val[l] > 0)
+        for (int l = STAT_LAYER_BLOCK; l < STAT_LAYER_MAX; l++)
         {
-            has_drop_layer = 1;
-        }
-    }
-
-    int is_tty = isatty(STDOUT_FILENO);
-
-    // Avoid spamming identical lines to non-TTY log files when traffic is idle/unchanged.
-    if (!is_tty)
-    {
-        if (per_second)
-        {
-            int all_zero = (allowed_val == 0 && dropped_val == 0 && passed_val == 0);
-            if (has_last_printed && last_printed_per_second == 1 && all_zero && last_printed_all_zero)
+            u64 lv = per_second ? calc_pps(layer_raw[l], elapsed_time) : layer_raw[l];
+            if (lv == 0)
             {
-                return EXIT_SUCCESS;
+                continue;
             }
-            last_printed_all_zero = all_zero;
-        }
-        else
-        {
-            if (has_last_printed && last_printed_per_second == 0 &&
-                memcmp(total, last_printed_total, sizeof(total)) == 0)
+
+            buf_appendf(drops_detail, sizeof(drops_detail), &drops_len, " %s=%llu",
+                        xdp_layer_name((stat_layer_t)l), (unsigned long long)lv);
+
+            int first = 1;
+            for (int r = XDP_REASON_NONE + 1; r < XDP_REASON_MAX; r++)
             {
-                return EXIT_SUCCESS;
+                const xdp_reason_meta_t *meta = xdp_reason_get_meta(r);
+                if (val[r] == 0 || meta->cat != STAT_CAT_DROP || meta->layer != (stat_layer_t)l)
+                {
+                    continue;
+                }
+                buf_appendf(drops_detail, sizeof(drops_detail), &drops_len, "%s%s:%llu",
+                            first ? "(" : ",", meta->name, (unsigned long long)val[r]);
+                first = 0;
+            }
+            if (!first)
+            {
+                buf_appendf(drops_detail, sizeof(drops_detail), &drops_len, ")");
             }
         }
-        memcpy(last_printed_total, total, sizeof(last_printed_total));
-        last_printed_per_second = per_second;
-        has_last_printed = 1;
     }
 
     char allowed_str[32];
     char dropped_str[32];
     char passed_str[32];
+    const char *unit = per_second ? " PPS" : "";
+    snprintf(allowed_str, sizeof(allowed_str), "%llu%s", (unsigned long long)allowed_val, unit);
+    snprintf(dropped_str, sizeof(dropped_str), "%llu%s", (unsigned long long)dropped_val, unit);
+    snprintf(passed_str, sizeof(passed_str), "%llu%s", (unsigned long long)passed_val, unit);
 
-    if (per_second)
-    {
-        snprintf(allowed_str, sizeof(allowed_str), "%llu PPS", (unsigned long long)allowed_val);
-        snprintf(dropped_str, sizeof(dropped_str), "%llu PPS", (unsigned long long)dropped_val);
-        snprintf(passed_str, sizeof(passed_str), "%llu PPS", (unsigned long long)passed_val);
-    }
-    else
-    {
-        snprintf(allowed_str, sizeof(allowed_str), "%llu", (unsigned long long)allowed_val);
-        snprintf(dropped_str, sizeof(dropped_str), "%llu", (unsigned long long)dropped_val);
-        snprintf(passed_str, sizeof(passed_str), "%llu", (unsigned long long)passed_val);
-    }
-
+    int is_tty = isatty(STDOUT_FILENO);
     if (is_tty)
     {
-        tty_line_t line;
-        tty_line_init(&line, get_tty_max_cols());
-
-        tty_append_ansi(&line, "\033[1;32m");
-        tty_append_text(&line, "Allowed:");
-        tty_append_ansi(&line, "\033[0m");
-        tty_append_fmt(&line, " %s", allowed_str);
-
-        if (allowed_val > 0 && has_allow_detail)
+        printf("\r\033[1;32mAllowed:\033[0m %s%s  |  \033[1;31mDropped:\033[0m %s  |  \033[1;34mPassed:\033[0m %s",
+               allowed_str, allow_detail, dropped_str, passed_str);
+        if (drops_detail[0] != '\0')
         {
-            tty_append_text(&line, "(");
-            int first = 1;
-            for (int r = XDP_REASON_NONE + 1; r < XDP_REASON_MAX; r++)
-            {
-                if (val[r] == 0)
-                {
-                    continue;
-                }
-                const xdp_reason_meta_t *meta = xdp_reason_get_meta(r);
-                if (meta->cat != STAT_CAT_ALLOW)
-                {
-                    continue;
-                }
-                tty_append_fmt(&line, "%s%s:%llu", first ? "" : ",", meta->name, (unsigned long long)val[r]);
-                first = 0;
-            }
-            tty_append_text(&line, ")");
+            printf("  |  \033[1;33mDrops:\033[0m%s", drops_detail);
         }
-
-        tty_append_text(&line, "  |  ");
-        tty_append_ansi(&line, "\033[1;31m");
-        tty_append_text(&line, "Dropped:");
-        tty_append_ansi(&line, "\033[0m");
-        tty_append_fmt(&line, " %s  |  ", dropped_str);
-        tty_append_ansi(&line, "\033[1;34m");
-        tty_append_text(&line, "Passed:");
-        tty_append_ansi(&line, "\033[0m");
-        tty_append_fmt(&line, " %s", passed_str);
-
-        if (dropped_val > 0 && has_drop_layer)
-        {
-            tty_append_text(&line, "  |  ");
-            tty_append_ansi(&line, "\033[1;33m");
-            tty_append_text(&line, "Drops:");
-            tty_append_ansi(&line, "\033[0m");
-
-            for (int l = STAT_LAYER_BLOCK; l < STAT_LAYER_MAX; l++)
-            {
-                if (layer_val[l] == 0)
-                {
-                    continue;
-                }
-
-                int has_layer_detail = 0;
-                for (int r = XDP_REASON_NONE + 1; r < XDP_REASON_MAX; r++)
-                {
-                    if (val[r] > 0)
-                    {
-                        const xdp_reason_meta_t *meta = xdp_reason_get_meta(r);
-                        if (meta->cat == STAT_CAT_DROP && meta->layer == (stat_layer_t)l)
-                        {
-                            has_layer_detail = 1;
-                            break;
-                        }
-                    }
-                }
-
-                tty_append_fmt(&line, " %s=%llu", xdp_layer_name((stat_layer_t)l), (unsigned long long)layer_val[l]);
-                if (has_layer_detail)
-                {
-                    tty_append_text(&line, "(");
-                    int first = 1;
-                    for (int r = XDP_REASON_NONE + 1; r < XDP_REASON_MAX; r++)
-                    {
-                        if (val[r] == 0)
-                        {
-                            continue;
-                        }
-                        const xdp_reason_meta_t *meta = xdp_reason_get_meta(r);
-                        if (meta->cat != STAT_CAT_DROP || meta->layer != (stat_layer_t)l)
-                        {
-                            continue;
-                        }
-                        tty_append_fmt(&line, "%s%s:%llu", first ? "" : ",", meta->name, (unsigned long long)val[r]);
-                        first = 0;
-                    }
-                    tty_append_text(&line, ")");
-                }
-            }
-        }
-
-        printf("\r%s\033[K", line.buf);
+        printf("\033[K");
         fflush(stdout);
-        return EXIT_SUCCESS;
     }
 
-    time_t now_wall = time(NULL);
-    struct tm *tm_val = localtime(&now_wall);
-    if (tm_val)
+    // Emit timestamped plain-text stats to non-TTY stdout and/or log_file, skipping unchanged idle lines.
+    if (!is_tty || log_file != NULL)
     {
-        printf("[%02d-%02d-%02d %02d:%02d:%02d][STATS] Allowed: %s",
-               tm_val->tm_year % 100, tm_val->tm_mon + 1, tm_val->tm_mday,
-               tm_val->tm_hour, tm_val->tm_min, tm_val->tm_sec, allowed_str);
-    }
-    else
-    {
-        printf("[STATS] Allowed: %s", allowed_str);
-    }
-
-    if (allowed_val > 0 && has_allow_detail)
-    {
-        printf("(");
-        int first = 1;
-        for (int r = XDP_REASON_NONE + 1; r < XDP_REASON_MAX; r++)
+        int skip = 0;
+        if (per_second)
         {
-            if (val[r] == 0)
+            int all_zero = (allowed_val == 0 && dropped_val == 0 && passed_val == 0);
+            skip = (has_last_logged && last_logged_per_second == 1 && all_zero && last_logged_all_zero);
+            if (!skip)
             {
-                continue;
-            }
-            const xdp_reason_meta_t *meta = xdp_reason_get_meta(r);
-            if (meta->cat != STAT_CAT_ALLOW)
-            {
-                continue;
-            }
-            printf("%s%s:%llu", first ? "" : ",", meta->name, (unsigned long long)val[r]);
-            first = 0;
-        }
-        printf(")");
-    }
-
-    printf("  |  Dropped: %s  |  Passed: %s", dropped_str, passed_str);
-
-    if (dropped_val > 0 && has_drop_layer)
-    {
-        printf("  |  Drops:");
-        for (int l = STAT_LAYER_BLOCK; l < STAT_LAYER_MAX; l++)
-        {
-            if (layer_val[l] == 0)
-            {
-                continue;
-            }
-
-            int has_layer_detail = 0;
-            for (int r = XDP_REASON_NONE + 1; r < XDP_REASON_MAX; r++)
-            {
-                if (val[r] > 0)
-                {
-                    const xdp_reason_meta_t *meta = xdp_reason_get_meta(r);
-                    if (meta->cat == STAT_CAT_DROP && meta->layer == (stat_layer_t)l)
-                    {
-                        has_layer_detail = 1;
-                        break;
-                    }
-                }
-            }
-
-            printf(" %s=%llu", xdp_layer_name((stat_layer_t)l), (unsigned long long)layer_val[l]);
-            if (has_layer_detail)
-            {
-                printf("(");
-                int first = 1;
-                for (int r = XDP_REASON_NONE + 1; r < XDP_REASON_MAX; r++)
-                {
-                    if (val[r] == 0)
-                    {
-                        continue;
-                    }
-                    const xdp_reason_meta_t *meta = xdp_reason_get_meta(r);
-                    if (meta->cat != STAT_CAT_DROP || meta->layer != (stat_layer_t)l)
-                    {
-                        continue;
-                    }
-                    printf("%s%s:%llu", first ? "" : ",", meta->name, (unsigned long long)val[r]);
-                    first = 0;
-                }
-                printf(")");
+                last_logged_all_zero = all_zero;
             }
         }
-    }
+        else
+        {
+            skip = (has_last_logged && last_logged_per_second == 0 &&
+                    memcmp(total, last_logged_total, sizeof(total)) == 0);
+        }
 
-    printf("\n");
-    fflush(stdout);
+        if (!skip)
+        {
+            memcpy(last_logged_total, total, sizeof(last_logged_total));
+            last_logged_per_second = per_second;
+            has_last_logged = 1;
+
+            char plain_line[3072];
+            snprintf(plain_line, sizeof(plain_line),
+                     "[STATS] Allowed: %s%s  |  Dropped: %s  |  Passed: %s%s%s",
+                     allowed_str, allow_detail, dropped_str, passed_str,
+                     drops_detail[0] ? "  |  Drops:" : "", drops_detail);
+
+            if (!is_tty)
+            {
+                log_write_stream(stdout, plain_line);
+            }
+            log_write_file(log_file, is_tty ? NULL : stdout, plain_line);
+        }
+    }
 
     return EXIT_SUCCESS;
 }
