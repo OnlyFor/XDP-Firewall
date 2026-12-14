@@ -1077,8 +1077,10 @@ int xdp_prog_main(struct xdp_md *ctx)
 #endif
 
 #ifdef ENABLE_OUTBOUND_BYPASS
-    // Bypass rate-limiting and filter rules for return traffic of locally initiated outbound sockets
-    // so outbound downloads never trigger or pollute inbound PPS/BPS counters.
+    // Deliberately placed ahead of inbound PPS/BPS accounting so return traffic of locally
+    // initiated sockets skips rate-limit map atomics and never pollutes inbound counters.
+    // Non-matching packets targeting OUTBOUND_PORT_MIN..MAX still fall through to rate-limiting
+    // and dynamic filters (and Stage 2 map_block still takes precedence over outbound bypass).
     {
         int outbound_match = is_local_outbound_flow(ctx, iph, iph6, &src_ip6, &dst_ip6, tcph, udph);
         if (outbound_match)
@@ -1090,6 +1092,7 @@ int xdp_prog_main(struct xdp_md *ctx)
             if (should_log_outbound_flow(outbound_match, iph, iph6, &src_ip6, &dst_ip6,
                                          src_port, dst_port, protocol, now))
             {
+                // Outbound bypass is not rate-accounted; rate fields are intentionally 0.
                 log_filter_msg(iph, iph6, src_port, dst_port, protocol, now,
                                0, 0, 0, 0, pkt_len, OUTBOUND_BYPASS_LOG_ID);
             }

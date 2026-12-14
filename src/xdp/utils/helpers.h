@@ -728,6 +728,10 @@ static __always_inline int should_log_outbound_flow(
 #endif
 
 #ifdef ENABLE_ALLOW_CACHE
+// Note: map_allow_ip / map_allow_ip6 are intentionally shared with outbound_allow_ip_touch.
+// On inbound over_rate eviction we still delete map_allow_ip so an idle/past outbound peer
+// flooding inbound loses its junk-block shield immediately; an active outbound flow self-heals
+// on its next return packet without adding flag bits or extra map overhead.
 static __noinline int allow_cache_check4(u32 src_ip, u32 dst_ip, u64 ports_proto, u64 now, int over_rate)
 {
     allow_key4_t akey = {0};

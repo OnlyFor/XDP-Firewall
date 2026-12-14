@@ -859,8 +859,8 @@ static void test_outbound_bypass(void)
 
 #if defined(ENABLE_OUTBOUND_ALLOW_IP_SHIELD) && defined(ENABLE_TCP_JUNK_FILTER)
     // Verify IPv4 outbound bypass populates map_allow_ip, stays read-only within half-TTL,
-    // slides TTL past half-window, does not shorten a longer existing TTL, survives inbound
-    // allow-cache over-rate eviction, and shields peer from junk_block_src until expiry.
+    // slides TTL past half-window, does not shorten a longer existing TTL, shields peer from
+    // junk_block_src until expiry, and restores map_allow_ip after inbound over-rate eviction.
     {
         mock_reset_allow_ip();
         memset(ob_pkt, 0, sizeof(ob_storage) - 2);
@@ -937,7 +937,12 @@ static void test_outbound_bypass(void)
         mock_use_ip_stats = 0;
         assert(lookup(&map_allow, &in_key) == NULL);
         assert(lookup(&map_allow_ip, &ob_ip->saddr) == NULL);
+        // Subsequent outbound return traffic immediately restores the IP shield.
         ob_tcp->source = htons(443);
+        ob_tcp->dest = htons(OUTBOUND_PORT_MIN);
+        assert(run(ob_pkt, tcp4_len) == XDP_PASS);
+        exp4 = lookup(&map_allow_ip, &ob_ip->saddr);
+        assert(exp4 != NULL && *exp4 == mock_time_ns + allow_ttl_ns);
 #endif
     }
 #endif

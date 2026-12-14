@@ -273,6 +273,8 @@ UDP_JUNK_PORTS(JUNK_ASSERT_NO_OUTBOUND_OVERLAP_PORT, JUNK_ASSERT_NO_OUTBOUND_OVE
 // 出站旁路命中后将对端 IP 写入 map_allow_ip/map_allow_ip6 的护盾时长（秒，0 = 关闭）：
 // 防止下载/同步途中因偶发异常包触发 Stage 5/6 junk_block_src 将合法对端拉黑进 map_block；
 // 仅写单 IP 护盾（不写 5 元组 map_allow，不放行其他端口规则），活跃期间每半个 TTL 滑动续期一次。
+// 注：map_allow_ip 与入站 allow_cache 有意共用：入站超速驱逐会同步删掉该 IP 护盾，
+//     活跃出站连接会在下一个回包立即自愈续上，而空闲/历史出站对端若发起入站超速则立刻失去护盾。
 #define OUTBOUND_BYPASS_ALLOW_IP_TIME 300
 #if OUTBOUND_BYPASS_ALLOW_IP_TIME < 0
 #error "OUTBOUND_BYPASS_ALLOW_IP_TIME must be >= 0"
