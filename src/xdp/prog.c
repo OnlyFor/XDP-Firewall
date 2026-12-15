@@ -49,6 +49,88 @@ struct
     __uint(XDP_PASS, 1);
 } XDP_RUN_CONFIG(xdp_prog_main);
 
+#if defined(ENABLE_TCP_SYN_IP_RL) || defined(ENABLE_ICMP_IP_RL)
+static __always_inline int check_per_ip_syn_icmp_rl(
+    stats_t *stats,
+    struct iphdr *iph,
+    struct ipv6hdr *iph6,
+    const u128 *src_ip6,
+    const u128 *dst_ip6,
+    u64 now,
+    u8 protocol,
+    int is_pure_syn,
+    u16 syn_sport,
+    u16 syn_dport,
+    int is_non_ndp_icmp)
+{
+#ifndef ENABLE_IPV6
+    (void)iph6;
+    (void)src_ip6;
+    (void)dst_ip6;
+#endif
+#ifndef ENABLE_TCP_SYN_IP_RL
+    (void)is_pure_syn;
+    (void)syn_sport;
+    (void)syn_dport;
+#else
+    if (unlikely(is_pure_syn))
+    {
+        u64 syn_pps = 0;
+        if (iph)
+        {
+            syn_pps = syn_ip_rl_check4(iph->saddr, now);
+        }
+#ifdef ENABLE_IPV6
+        else if (iph6)
+        {
+            syn_pps = syn_ip_rl_check6(src_ip6, now);
+        }
+#endif
+        if (unlikely(syn_pps > TCP_SYN_IP_MAX_PPS))
+        {
+#if TCP_SYN_IP_BLOCK_TIME > 0
+            block_src_with_log(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP, syn_sport, syn_dport,
+                               syn_pps, TCP_SYN_IP_BLOCK_TIME, XDP_REASON_DROP_TCP_SYN_IP_RL);
+#endif
+            inc_pkt_stats(stats, XDP_REASON_DROP_TCP_SYN_IP_RL);
+            return 1;
+        }
+    }
+#endif
+#ifndef ENABLE_ICMP_IP_RL
+    (void)protocol;
+    (void)is_non_ndp_icmp;
+#else
+    if (unlikely(is_non_ndp_icmp))
+    {
+        u64 icmp_pps = 0;
+#ifdef ENABLE_ARP_FILTER
+        if (iph)
+        {
+            icmp_pps = icmp_ip_rl_check4(iph->saddr, now);
+        }
+#endif
+#if defined(ENABLE_IPV6) && defined(ENABLE_NDP_FILTER)
+        else if (iph6)
+        {
+            icmp_pps = icmp_ip_rl_check6(src_ip6, now);
+        }
+#endif
+        if (unlikely(icmp_pps > ICMP_IP_MAX_PPS))
+        {
+#if ICMP_IP_BLOCK_TIME > 0
+            block_src_with_log(iph, iph6, src_ip6, dst_ip6, now, protocol, 0, 0,
+                               icmp_pps, ICMP_IP_BLOCK_TIME, XDP_REASON_DROP_ICMP_IP_RL);
+#endif
+            inc_pkt_stats(stats, XDP_REASON_DROP_ICMP_IP_RL);
+            return 1;
+        }
+    }
+#endif
+    return 0;
+}
+#endif
+
 SEC("xdp_prog")
 int xdp_prog_main(struct xdp_md *ctx)
 {
@@ -731,7 +813,7 @@ int xdp_prog_main(struct xdp_md *ctx)
         if (tcph_j->source == 0 || tcph_j->dest == 0)
         {
 #if JUNK_FILTER_BLOCK_TIME > 0
-            junk_block_src(iph, iph6, &src_ip6, now, IPPROTO_TCP, sport, dport, XDP_REASON_DROP_TCP_PORT0);
+            junk_block_src(iph, iph6, &src_ip6, &dst_ip6, now, IPPROTO_TCP, sport, dport, XDP_REASON_DROP_TCP_PORT0);
 #endif
             inc_pkt_stats(stats, XDP_REASON_DROP_TCP_PORT0);
             return XDP_DROP;
@@ -743,7 +825,7 @@ int xdp_prog_main(struct xdp_md *ctx)
         if (unlikely(!IS_HOT_TCP_PORT(dport) && !IS_OUTBOUND_PORT(dport) && sport != 53 && is_tcp_junk_port(dport)))
         {
 #if JUNK_FILTER_BLOCK_TIME > 0
-            junk_block_src(iph, iph6, &src_ip6, now, IPPROTO_TCP, sport, dport, XDP_REASON_DROP_TCP_JUNK_PORT);
+            junk_block_src(iph, iph6, &src_ip6, &dst_ip6, now, IPPROTO_TCP, sport, dport, XDP_REASON_DROP_TCP_JUNK_PORT);
 #endif
             inc_pkt_stats(stats, XDP_REASON_DROP_TCP_JUNK_PORT);
             return XDP_DROP;
@@ -765,7 +847,7 @@ int xdp_prog_main(struct xdp_md *ctx)
         if (junk_dst)
         {
 #if JUNK_FILTER_BLOCK_TIME > 0
-            junk_block_src(iph, iph6, &src_ip6, now, IPPROTO_TCP, sport, dport, XDP_REASON_DROP_TCP_MCAST_DST);
+            junk_block_src(iph, iph6, &src_ip6, &dst_ip6, now, IPPROTO_TCP, sport, dport, XDP_REASON_DROP_TCP_MCAST_DST);
 #endif
             inc_pkt_stats(stats, XDP_REASON_DROP_TCP_MCAST_DST);
             return XDP_DROP;
@@ -775,7 +857,7 @@ int xdp_prog_main(struct xdp_md *ctx)
         if (tcph_j->syn && (tcph_j->fin || tcph_j->rst || tcph_j->urg))
         {
 #if JUNK_FILTER_BLOCK_TIME > 0
-            junk_block_src(iph, iph6, &src_ip6, now, IPPROTO_TCP, sport, dport, XDP_REASON_DROP_TCP_SYN_COMBO);
+            junk_block_src(iph, iph6, &src_ip6, &dst_ip6, now, IPPROTO_TCP, sport, dport, XDP_REASON_DROP_TCP_SYN_COMBO);
 #endif
             inc_pkt_stats(stats, XDP_REASON_DROP_TCP_SYN_COMBO);
             return XDP_DROP;
@@ -801,7 +883,7 @@ int xdp_prog_main(struct xdp_md *ctx)
             if (tcph_j->doff < 6 || tcph_j->window == 0 || spoofed_syn_sport)
             {
 #if JUNK_FILTER_BLOCK_TIME > 0
-                junk_block_src(iph, iph6, &src_ip6, now, IPPROTO_TCP, sport, dport, XDP_REASON_DROP_TCP_BAD_SYN);
+                junk_block_src(iph, iph6, &src_ip6, &dst_ip6, now, IPPROTO_TCP, sport, dport, XDP_REASON_DROP_TCP_BAD_SYN);
 #endif
                 inc_pkt_stats(stats, XDP_REASON_DROP_TCP_BAD_SYN);
                 return XDP_DROP;
@@ -839,7 +921,7 @@ int xdp_prog_main(struct xdp_md *ctx)
             !tcph_j->rst && !tcph_j->psh && !tcph_j->urg)
         {
 #if JUNK_FILTER_BLOCK_TIME > 0
-            junk_block_src(iph, iph6, &src_ip6, now, IPPROTO_TCP, sport, dport, XDP_REASON_DROP_TCP_NULL_SCAN);
+            junk_block_src(iph, iph6, &src_ip6, &dst_ip6, now, IPPROTO_TCP, sport, dport, XDP_REASON_DROP_TCP_NULL_SCAN);
 #endif
             inc_pkt_stats(stats, XDP_REASON_DROP_TCP_NULL_SCAN);
             return XDP_DROP;
@@ -850,7 +932,7 @@ int xdp_prog_main(struct xdp_md *ctx)
             (tcph_j->fin || tcph_j->psh || tcph_j->urg))
         {
 #if JUNK_FILTER_BLOCK_TIME > 0
-            junk_block_src(iph, iph6, &src_ip6, now, IPPROTO_TCP, sport, dport, XDP_REASON_DROP_TCP_STEALTH);
+            junk_block_src(iph, iph6, &src_ip6, &dst_ip6, now, IPPROTO_TCP, sport, dport, XDP_REASON_DROP_TCP_STEALTH);
 #endif
             inc_pkt_stats(stats, XDP_REASON_DROP_TCP_STEALTH);
             return XDP_DROP;
@@ -863,7 +945,7 @@ int xdp_prog_main(struct xdp_md *ctx)
             (tcph_j->urg && tcph_j->urg_ptr == 0))
         {
 #if JUNK_FILTER_BLOCK_TIME > 0
-            junk_block_src(iph, iph6, &src_ip6, now, IPPROTO_TCP, sport, dport, XDP_REASON_DROP_TCP_BAD_FLAGS);
+            junk_block_src(iph, iph6, &src_ip6, &dst_ip6, now, IPPROTO_TCP, sport, dport, XDP_REASON_DROP_TCP_BAD_FLAGS);
 #endif
             inc_pkt_stats(stats, XDP_REASON_DROP_TCP_BAD_FLAGS);
             return XDP_DROP;
@@ -874,7 +956,7 @@ int xdp_prog_main(struct xdp_md *ctx)
         if (tcph_j->syn && tcph_j->cwr && (!tcph_j->ack && !tcph_j->ece))
         {
 #if JUNK_FILTER_BLOCK_TIME > 0
-            junk_block_src(iph, iph6, &src_ip6, now, IPPROTO_TCP, sport, dport, XDP_REASON_DROP_TCP_BAD_CWR);
+            junk_block_src(iph, iph6, &src_ip6, &dst_ip6, now, IPPROTO_TCP, sport, dport, XDP_REASON_DROP_TCP_BAD_CWR);
 #endif
             inc_pkt_stats(stats, XDP_REASON_DROP_TCP_BAD_CWR);
             return XDP_DROP;
@@ -931,7 +1013,7 @@ int xdp_prog_main(struct xdp_md *ctx)
             if (!is_loopback)
             {
 #if JUNK_FILTER_BLOCK_TIME > 0
-                junk_block_src(iph, iph6, &src_ip6, now, IPPROTO_UDP, 0, 0, XDP_REASON_DROP_UDP_MCAST_DST);
+                junk_block_src(iph, iph6, &src_ip6, &dst_ip6, now, IPPROTO_UDP, 0, 0, XDP_REASON_DROP_UDP_MCAST_DST);
 #endif
                 inc_pkt_stats(stats, XDP_REASON_DROP_UDP_MCAST_DST);
                 return XDP_DROP;
@@ -977,7 +1059,7 @@ int xdp_prog_main(struct xdp_md *ctx)
             if (dport == 0 || sport == 0)
             {
 #if JUNK_FILTER_BLOCK_TIME > 0
-                junk_block_src(iph, iph6, &src_ip6, now, IPPROTO_UDP, sport, dport, XDP_REASON_DROP_UDP_PORT0);
+                junk_block_src(iph, iph6, &src_ip6, &dst_ip6, now, IPPROTO_UDP, sport, dport, XDP_REASON_DROP_UDP_PORT0);
 #endif
                 inc_pkt_stats(stats, XDP_REASON_DROP_UDP_PORT0);
                 return XDP_DROP;
@@ -987,7 +1069,7 @@ int xdp_prog_main(struct xdp_md *ctx)
             if (iph6 && udph_j->check == 0)
             {
 #if JUNK_FILTER_BLOCK_TIME > 0
-                junk_block_src(iph, iph6, &src_ip6, now, IPPROTO_UDP, sport, dport, XDP_REASON_DROP_UDP_V6_ZCSUM);
+                junk_block_src(iph, iph6, &src_ip6, &dst_ip6, now, IPPROTO_UDP, sport, dport, XDP_REASON_DROP_UDP_V6_ZCSUM);
 #endif
                 inc_pkt_stats(stats, XDP_REASON_DROP_UDP_V6_ZCSUM);
                 return XDP_DROP;
@@ -1028,7 +1110,7 @@ int xdp_prog_main(struct xdp_md *ctx)
             if (unlikely(!IS_HOT_UDP_PORT(dport) && !IS_OUTBOUND_PORT(dport) && sport != 53 && is_udp_junk_port(dport)))
             {
 #if JUNK_FILTER_BLOCK_TIME > 0
-                junk_block_src(iph, iph6, &src_ip6, now, IPPROTO_UDP, sport, dport, XDP_REASON_DROP_UDP_JUNK_PORT);
+                junk_block_src(iph, iph6, &src_ip6, &dst_ip6, now, IPPROTO_UDP, sport, dport, XDP_REASON_DROP_UDP_JUNK_PORT);
 #endif
                 inc_pkt_stats(stats, XDP_REASON_DROP_UDP_JUNK_PORT);
                 return XDP_DROP;
@@ -1235,7 +1317,7 @@ int xdp_prog_main(struct xdp_md *ctx)
             // Block single-IP abusers into map_block (honoring map_allow_ip shield and private/own
             // IP checks) so Stage 2 silences them before they can saturate the shared per-port bucket.
 #if OUTBOUND_UDP_UNCONN_BLOCK_TIME > 0
-            block_src_with_log(iph, iph6, &src_ip6, now, IPPROTO_UDP,
+            block_src_with_log(iph, iph6, &src_ip6, &dst_ip6, now, IPPROTO_UDP,
                                ntohs(src_port), ntohs(dst_port), ip_pps,
                                OUTBOUND_UDP_UNCONN_BLOCK_TIME, XDP_REASON_DROP_UDP_UNCONN_RL);
 #endif
@@ -1340,56 +1422,21 @@ int xdp_prog_main(struct xdp_md *ctx)
     }
 #endif
 
+#if defined(ENABLE_TCP_SYN_IP_RL) || defined(ENABLE_ICMP_IP_RL)
+    if (check_per_ip_syn_icmp_rl(stats, iph, iph6, &src_ip6, &dst_ip6, now, protocol,
 #ifdef ENABLE_TCP_SYN_IP_RL
-    if (unlikely(is_pure_syn))
-    {
-        u64 syn_pps = 0;
-        if (iph)
-        {
-            syn_pps = syn_ip_rl_check4(iph->saddr, now);
-        }
-#ifdef ENABLE_IPV6
-        else if (iph6)
-        {
-            syn_pps = syn_ip_rl_check6(&src_ip6, now);
-        }
-#endif
-        if (unlikely(syn_pps > TCP_SYN_IP_MAX_PPS))
-        {
-#if TCP_SYN_IP_BLOCK_TIME > 0
-            block_src_with_log(iph, iph6, &src_ip6, now, IPPROTO_TCP, syn_sport, syn_dport,
-                               syn_pps, TCP_SYN_IP_BLOCK_TIME, XDP_REASON_DROP_TCP_SYN_IP_RL);
-#endif
-            inc_pkt_stats(stats, XDP_REASON_DROP_TCP_SYN_IP_RL);
-            return XDP_DROP;
-        }
-    }
+                                 is_pure_syn, syn_sport, syn_dport,
+#else
+                                 0, 0, 0,
 #endif
 #ifdef ENABLE_ICMP_IP_RL
-    if (unlikely(is_non_ndp_icmp))
+                                 is_non_ndp_icmp
+#else
+                                 0
+#endif
+                                 ))
     {
-        u64 icmp_pps = 0;
-#ifdef ENABLE_ARP_FILTER
-        if (iph)
-        {
-            icmp_pps = icmp_ip_rl_check4(iph->saddr, now);
-        }
-#endif
-#if defined(ENABLE_IPV6) && defined(ENABLE_NDP_FILTER)
-        else if (iph6)
-        {
-            icmp_pps = icmp_ip_rl_check6(&src_ip6, now);
-        }
-#endif
-        if (unlikely(icmp_pps > ICMP_IP_MAX_PPS))
-        {
-#if ICMP_IP_BLOCK_TIME > 0
-            block_src_with_log(iph, iph6, &src_ip6, now, protocol, 0, 0,
-                               icmp_pps, ICMP_IP_BLOCK_TIME, XDP_REASON_DROP_ICMP_IP_RL);
-#endif
-            inc_pkt_stats(stats, XDP_REASON_DROP_ICMP_IP_RL);
-            return XDP_DROP;
-        }
+        return XDP_DROP;
     }
 #endif
 
@@ -1495,61 +1542,24 @@ matched:
     {
         // Per-IP pure-SYN and ICMP rate limits apply to public allow rules (no explicit src_ip/src_ip6),
         // while explicit source-IP whitelist rules bypass them so trusted peers are never blocked.
-        if (!rule.has_src_ip)
-        {
+#if defined(ENABLE_TCP_SYN_IP_RL) || defined(ENABLE_ICMP_IP_RL)
+        if (!rule.has_src_ip &&
+            check_per_ip_syn_icmp_rl(stats, iph, iph6, &src_ip6, &dst_ip6, now, protocol,
 #ifdef ENABLE_TCP_SYN_IP_RL
-            if (unlikely(is_pure_syn))
-            {
-                u64 syn_pps = 0;
-                if (iph)
-                {
-                    syn_pps = syn_ip_rl_check4(iph->saddr, now);
-                }
-#ifdef ENABLE_IPV6
-                else if (iph6)
-                {
-                    syn_pps = syn_ip_rl_check6(&src_ip6, now);
-                }
-#endif
-                if (unlikely(syn_pps > TCP_SYN_IP_MAX_PPS))
-                {
-#if TCP_SYN_IP_BLOCK_TIME > 0
-                    block_src_with_log(iph, iph6, &src_ip6, now, IPPROTO_TCP, syn_sport, syn_dport,
-                                       syn_pps, TCP_SYN_IP_BLOCK_TIME, XDP_REASON_DROP_TCP_SYN_IP_RL);
-#endif
-                    inc_pkt_stats(stats, XDP_REASON_DROP_TCP_SYN_IP_RL);
-                    return XDP_DROP;
-                }
-            }
+                                     is_pure_syn, syn_sport, syn_dport,
+#else
+                                     0, 0, 0,
 #endif
 #ifdef ENABLE_ICMP_IP_RL
-            if (unlikely(is_non_ndp_icmp))
-            {
-                u64 icmp_pps = 0;
-#ifdef ENABLE_ARP_FILTER
-                if (iph)
-                {
-                    icmp_pps = icmp_ip_rl_check4(iph->saddr, now);
-                }
+                                     is_non_ndp_icmp
+#else
+                                     0
 #endif
-#if defined(ENABLE_IPV6) && defined(ENABLE_NDP_FILTER)
-                else if (iph6)
-                {
-                    icmp_pps = icmp_ip_rl_check6(&src_ip6, now);
-                }
-#endif
-                if (unlikely(icmp_pps > ICMP_IP_MAX_PPS))
-                {
-#if ICMP_IP_BLOCK_TIME > 0
-                    block_src_with_log(iph, iph6, &src_ip6, now, protocol, 0, 0,
-                                       icmp_pps, ICMP_IP_BLOCK_TIME, XDP_REASON_DROP_ICMP_IP_RL);
-#endif
-                    inc_pkt_stats(stats, XDP_REASON_DROP_ICMP_IP_RL);
-                    return XDP_DROP;
-                }
-            }
-#endif
+                                     ))
+        {
+            return XDP_DROP;
         }
+#endif
 
 #ifdef ENABLE_FILTER_LOGGING
         if (rule.log > 0)

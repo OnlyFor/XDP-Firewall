@@ -145,7 +145,7 @@
 //     超限丢弃并可选拉黑（ICMP_IP_BLOCK_TIME 秒，0 = 只丢不封）；
 //   - 对应阈值设为 0 即编译期关闭该项。
 #define ICMP_IP_MAX_PPS          20      // 单 IP ICMP/ICMPv6 上限（PPS），0 = 关闭
-#define ICMP_IP_BLOCK_TIME       300     // 单 IP ICMP 超限封禁秒数，0 = 只丢不封
+#define ICMP_IP_BLOCK_TIME       0       // 单 IP ICMP 超限封禁秒数（默认 0 = 只丢不封，避免 PMTUD/中间路由器突发误封）
 #define ICMP_IP_RL_MAX           4096    // 单 IP ICMP 限速 LRU 容量（v4/v6 各 ~0.2 MB）
 #define ICMP_GLOBAL_MAX_PPS      200     // 全局 ICMP/ICMPv6 总上限（PPS），0 = 关闭
 #if ICMP_IP_MAX_PPS < 0 || ICMP_IP_BLOCK_TIME < 0 || ICMP_GLOBAL_MAX_PPS < 0 || ICMP_IP_RL_MAX < 1

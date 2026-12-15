@@ -1897,6 +1897,9 @@ int main(void)
         assert(mock_log_event.filter_id == -(int)XDP_REASON_DROP_ICMP_IP_RL);
         assert(mock_log_event.ip_pps == ICMP_IP_MAX_PPS + 1);
 #endif
+#else
+        assert(mock_block_updates == prev_ic_blocks);
+        (void)prev_ic_logs;
 #endif
         // Explicit src_ip whitelist rule MUST exempt the peer from per-IP ICMP RL.
         filter = (filter_t){.set = 1, .action = 1, .ip = {.do_src_ip = 1, .src_ip = ic_ip->saddr, .src_cidr = 32}};
