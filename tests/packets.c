@@ -214,7 +214,7 @@ static struct { u128 key; pps_rl_stats_t val; int used; } mock_icmp_rl6[MOCK_PPS
 #endif
 #ifdef ENABLE_PERCPU_LRU
 static pps_rl_stats_t mock_syn_global_rl;
-static pps_rl_stats_t mock_icmp_global_rl;
+static pps_rl_stats_t mock_icmp_global_rl[2];
 #else
 #ifdef ENABLE_TCP_SYN_GLOBAL_RL
 #define mock_syn_global_rl syn_global_rl_state
@@ -326,7 +326,11 @@ static void *lookup(const void *map, const void *key)
 #endif
 #endif
 #if defined(ENABLE_ICMP_GLOBAL_RL) && defined(ENABLE_PERCPU_LRU)
-    if (map == &map_icmp_global_rl) return &mock_icmp_global_rl;
+    if (map == &map_icmp_global_rl)
+    {
+        u32 idx = *(const u32 *)key;
+        return (idx < 2) ? &mock_icmp_global_rl[idx] : NULL;
+    }
 #endif
 #ifdef ENABLE_RL_FLOW
     if (map == &map_flow_stats)
@@ -1996,8 +2000,8 @@ int main(void)
 
 #ifdef ENABLE_ICMP_GLOBAL_RL
         mock_reset_syn_icmp_rl();
-        mock_icmp_global_rl.pps = ICMP_GLOBAL_MAX_PPS;
-        mock_icmp_global_rl.next_update = mock_time_ns + NANO_TO_SEC;
+        mock_icmp_global_rl[0].pps = ICMP_GLOBAL_MAX_PPS;
+        mock_icmp_global_rl[0].next_update = mock_time_ns + NANO_TO_SEC;
         ic_ip->saddr = htonl(0xc6336432);
         int prev_icg_blocks = mock_block_updates;
         u64 prev_icg_cnt = counters.cnt[XDP_REASON_DROP_ICMP_GLOBAL_RL];
@@ -2005,10 +2009,37 @@ int main(void)
         assert(counters.cnt[XDP_REASON_DROP_ICMP_GLOBAL_RL] == prev_icg_cnt + 1);
         assert(mock_block_updates == prev_icg_blocks);
         // Once saturated (> ICMP_GLOBAL_MAX_PPS), subsequent drops stay read-only (no further increment).
-        u64 sat_ic_pps = mock_icmp_global_rl.pps;
+        u64 sat_ic_pps = mock_icmp_global_rl[0].pps;
         assert(sat_ic_pps == ICMP_GLOBAL_MAX_PPS + 1);
         assert(run(ic_pkt, ic_len) == XDP_DROP);
-        assert(mock_icmp_global_rl.pps == sat_ic_pps);
+        assert(mock_icmp_global_rl[0].pps == sat_ic_pps);
+
+        // Saturated ICMP Echo bucket [0] MUST NOT starve IPv4 PMTUD (Type 3 Code 4, bucket [1])!
+        {
+            _Alignas(8) unsigned char pmtud_buf[2 + sizeof(struct ethhdr) + sizeof(struct iphdr) + 36] = {0};
+            unsigned char *pmtud_pkt = pmtud_buf + 2;
+            struct ethhdr *pm_eth = (void *)pmtud_pkt;
+            struct iphdr *pm_ip = (void *)(pm_eth + 1);
+            struct icmphdr *pm_ic = (void *)(pm_ip + 1);
+            struct iphdr *pm_inner = (void *)(pm_ic + 1);
+            size_t pm_len = sizeof(*pm_eth) + sizeof(*pm_ip) + 36;
+            pm_eth->h_proto = htons(ETH_P_IP);
+            pm_ip->version = 4;
+            pm_ip->ihl = 5;
+            pm_ip->ttl = 64;
+            pm_ip->protocol = IPPROTO_ICMP;
+            pm_ip->tot_len = htons(sizeof(*pm_ip) + 36);
+            pm_ip->saddr = htonl(0xc6336433);
+            pm_ip->daddr = htonl(0xcb007101);
+            pm_ic->type = 3;
+            pm_ic->code = 4;
+            pm_inner->version = 4;
+            pm_inner->ihl = 5;
+            pm_inner->saddr = pm_ip->daddr;
+            pm_inner->protocol = IPPROTO_TCP;
+            assert(run(pmtud_pkt, pm_len) == XDP_PASS);
+            assert(mock_icmp_global_rl[1].pps == 1);
+        }
 
 #if defined(ENABLE_NDP_FILTER) && defined(ENABLE_IPV6)
         // NDP (ICMPv6 Type 135 NS) MUST be exempt even when global ICMP bucket is full!

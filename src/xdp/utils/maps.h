@@ -210,7 +210,7 @@ struct
     __type(value, pps_rl_stats_t);
 } map_syn_global_rl SEC(".maps");
 #else
-static pps_rl_stats_t syn_global_rl_state;
+static pps_rl_stats_t syn_global_rl_state __attribute__((aligned(64)));
 #endif
 #endif
 
@@ -243,12 +243,13 @@ struct
 struct
 {
     __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
-    __uint(max_entries, 1);
+    __uint(max_entries, 2);
     __type(key, u32);
     __type(value, pps_rl_stats_t);
 } map_icmp_global_rl SEC(".maps");
 #else
-static pps_rl_stats_t icmp_global_rl_state;
+// [0] = ICMP Echo (v4 0/8, v6 128/129), [1] = ICMP Error/PMTUD (v4 3/11/12, v6 1..4).
+static pps_rl_stats_t icmp_global_rl_state[2] __attribute__((aligned(64)));
 #endif
 #endif
 
@@ -262,7 +263,7 @@ struct
     __type(value, pps_rl_stats_t);
 } map_tcp_no_sock_global_rl SEC(".maps");
 #else
-static pps_rl_stats_t tcp_no_sock_global_rl_state;
+static pps_rl_stats_t tcp_no_sock_global_rl_state __attribute__((aligned(64)));
 #endif
 #endif
 

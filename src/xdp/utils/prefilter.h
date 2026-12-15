@@ -249,7 +249,8 @@ static __always_inline int prefilter_icmp4(
     }
 
 #ifdef ENABLE_ICMP_GLOBAL_RL
-    if (unlikely(icmp_global_rl_check(now) > ICMP_GLOBAL_MAX_PPS))
+    int is_icmp4_err = (type == 3 || type == 11 || type == 12);
+    if (unlikely(icmp_global_rl_check(now, is_icmp4_err) > ICMP_GLOBAL_MAX_PPS))
     {
         inc_pkt_stats(stats, XDP_REASON_DROP_ICMP_GLOBAL_RL);
         return 1;
@@ -369,7 +370,7 @@ static __always_inline int prefilter_icmp6(
     // Global rate-limit non-NDP ICMPv6 (Case A NDP 134/135/136 is intentionally exempt).
     // Per-IP ICMP rate limiting runs after Stage 7 so explicit src_ip6 whitelists are exempt.
 #ifdef ENABLE_ICMP_GLOBAL_RL
-    if (unlikely(icmp_global_rl_check(now) > ICMP_GLOBAL_MAX_PPS))
+    if (unlikely(icmp_global_rl_check(now, type <= 4) > ICMP_GLOBAL_MAX_PPS))
     {
         inc_pkt_stats(stats, XDP_REASON_DROP_ICMP_GLOBAL_RL);
         return 1;
