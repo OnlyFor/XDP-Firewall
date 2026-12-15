@@ -400,6 +400,12 @@ int xdp_prog_main(struct xdp_md *ctx)
     barrier_var(udph);
 #endif
 
+    // Update client stats (PPS/BPS) for external inbound traffic only.
+    u64 ip_pps = 0;
+    u64 ip_bps = 0;
+    u64 flow_pps = 0;
+    u64 flow_bps = 0;
+
 #ifdef ENABLE_OUTBOUND_BYPASS
     int outbound_match = is_local_outbound_flow(ctx, iph, iph6, &src_ip6, &dst_ip6, tcph, udph);
     if (outbound_match && outbound_match != OUTBOUND_MATCH_UDP_UNCONN)
@@ -418,12 +424,7 @@ int xdp_prog_main(struct xdp_md *ctx)
         inc_pkt_stats(stats, XDP_REASON_ALLOW_OUTBOUND);
         return XDP_PASS;
     }
-    // Update client stats (PPS/BPS) for external inbound traffic only.
-    u64 ip_pps = 0;
-    u64 ip_bps = 0;
-    u64 flow_pps = 0;
-    u64 flow_bps = 0;
-#if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
+#ifdef ENABLE_OUTBOUND_UDP_UNCONN
     int unconn_rl_defer = 0;
     if (outbound_match == OUTBOUND_MATCH_UDP_UNCONN)
     {
@@ -469,15 +470,13 @@ int xdp_prog_main(struct xdp_md *ctx)
 
 #ifdef ENABLE_ALLOW_CACHE
 #ifdef ENABLE_RL_FLOW
-    if ((ALLOW_CACHE_MAX_FLOW_PPS > 0 && flow_pps > ALLOW_CACHE_MAX_FLOW_PPS) ||
-        (ALLOW_CACHE_MAX_FLOW_BPS > 0 && flow_bps > ALLOW_CACHE_MAX_FLOW_BPS))
+    if (rl_exceeds(flow_pps, flow_bps, ALLOW_CACHE_MAX_FLOW_PPS, ALLOW_CACHE_MAX_FLOW_BPS))
     {
         allow_over_rate = 1;
     }
 #endif
 #ifdef ENABLE_RL_IP
-    if ((ALLOW_CACHE_MAX_IP_PPS > 0 && ip_pps > ALLOW_CACHE_MAX_IP_PPS) ||
-        (ALLOW_CACHE_MAX_IP_BPS > 0 && ip_bps > ALLOW_CACHE_MAX_IP_BPS))
+    if (rl_exceeds(ip_pps, ip_bps, ALLOW_CACHE_MAX_IP_PPS, ALLOW_CACHE_MAX_IP_BPS))
     {
         allow_over_rate = 1;
     }

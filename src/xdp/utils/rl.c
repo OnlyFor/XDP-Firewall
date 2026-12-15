@@ -2,6 +2,11 @@
 
 #ifdef ENABLE_FILTERS
 
+static __always_inline int rl_exceeds(u64 pps, u64 bps, u64 max_pps, u64 max_bps)
+{
+    return (max_pps > 0 && pps > max_pps) || (max_bps > 0 && bps > max_bps);
+}
+
 static __always_inline void rl_inc_stats(cl_stats_t *stats, u16 pkt_len, u64 *pps, u64 *bps)
 {
 #ifdef ENABLE_PERCPU_LRU
@@ -17,129 +22,58 @@ static __always_inline void rl_inc_stats(cl_stats_t *stats, u16 pkt_len, u64 *pp
 #endif
 }
 
-#ifdef ENABLE_RL_IP
-/**
- * Updates source IPv4 address stats.
- *
- * @param pps A pointer to the PPS integer.
- * @param bps A pointer to the BPS integer.
- * @param ip The client's source IP.
- * @param pkt_len The total packet length.
- * @param now The current time since boot in nanoseconds.alignas
- *
- * @return always 0
- */
-static __always_inline int update_ip_stats(u64 *pps, u64 *bps, u32 ip, u16 pkt_len, u64 now)
+static __always_inline void rl_cl_stats_bump(cl_stats_t *stats, u16 pkt_len, u64 now, u64 *pps, u64 *bps)
 {
-    cl_stats_t* stats = bpf_map_lookup_elem(&map_ip_stats, &ip);
-
-    if (stats)
+    if (now > stats->next_update)
     {
-        // Check for next update.
-        if (now > stats->next_update)
-        {
-            stats->pps = 1;
-            stats->bps = pkt_len;
-            stats->next_update = now + NANO_TO_SEC;
-            *pps = 1;
-            *bps = pkt_len;
-        }
-        else
-        {
-            rl_inc_stats(stats, pkt_len, pps, bps);
-        }
-
-        // *pps = stats->pps;
-        // *bps = stats->bps;
+        stats->pps = 1;
+        stats->bps = pkt_len;
+        stats->next_update = now + NANO_TO_SEC;
+        *pps = 1;
+        *bps = pkt_len;
     }
     else
     {
-        // Create new entry.
-        cl_stats_t new = {0};
+        rl_inc_stats(stats, pkt_len, pps, bps);
+    }
+}
 
-        new.pps = 1;
-        new.bps = pkt_len;
-        new.next_update = now + NANO_TO_SEC;
+#if defined(ENABLE_RL_IP) || defined(ENABLE_RL_FLOW) || defined(ENABLE_OUTBOUND_UDP_UNCONN_IP_RL)
+static __always_inline int rl_cl_stats_lru_update(void *map, const void *key, u16 pkt_len, u64 now, u64 *pps, u64 *bps)
+{
+    cl_stats_t *stats = bpf_map_lookup_elem(map, key);
 
-        *pps = new.pps;
-        *bps = new.bps;
-
-        bpf_map_update_elem(&map_ip_stats, &ip, &new, BPF_ANY);
+    if (stats)
+    {
+        rl_cl_stats_bump(stats, pkt_len, now, pps, bps);
+    }
+    else
+    {
+        cl_stats_t init = { .pps = 1, .bps = pkt_len, .next_update = now + NANO_TO_SEC };
+        *pps = 1;
+        *bps = pkt_len;
+        bpf_map_update_elem(map, key, &init, BPF_ANY);
     }
 
     return 0;
 }
+#endif
+
+#ifdef ENABLE_RL_IP
+static __always_inline int update_ip_stats(u64 *pps, u64 *bps, u32 ip, u16 pkt_len, u64 now)
+{
+    return rl_cl_stats_lru_update(&map_ip_stats, &ip, pkt_len, now, pps, bps);
+}
 
 #ifdef ENABLE_IPV6
-/**
- * Updates source IPv6 address stats.
- *
- * @param pps A pointer to the PPS integer.
- * @param bps A pointer to the BPS integer.
- * @param ip The client's source IP.
- * @param pkt_len The total packet length.
- * @param now The current time since boot in nanoseconds.alignas
- *
- * @return always 0
- */
 static __always_inline int update_ip6_stats(u64 *pps, u64 *bps, const u128 *ip, u16 pkt_len, u64 now)
 {
-    cl_stats_t* stats = bpf_map_lookup_elem(&map_ip6_stats, ip);
-
-    if (stats)
-    {
-        // Check for next update.
-        if (now > stats->next_update)
-        {
-            stats->pps = 1;
-            stats->bps = pkt_len;
-            stats->next_update = now + NANO_TO_SEC;
-            *pps = 1;
-            *bps = pkt_len;
-        }
-        else
-        {
-            rl_inc_stats(stats, pkt_len, pps, bps);
-        }
-
-        // *pps = stats->pps;
-        // *bps = stats->bps;
-    }
-    else
-    {
-        // Create new entry.
-        cl_stats_t new = {0};
-
-        new.pps = 1;
-        new.bps = pkt_len;
-        new.next_update = now + NANO_TO_SEC;
-
-        *pps = new.pps;
-        *bps = new.bps;
-
-        bpf_map_update_elem(&map_ip6_stats, ip, &new, BPF_ANY);
-    }
-
-    return 0;
+    return rl_cl_stats_lru_update(&map_ip6_stats, ip, pkt_len, now, pps, bps);
 }
 #endif
 #endif
 
 #ifdef ENABLE_RL_FLOW
-/**
- * Updates IPv4 flow stats.
- *
- * @param pps A pointer to the PPS integer.
- * @param bps A pointer to the BPS integer.
- * @param ip The client's source IP.
- * @param src_port The client's source port.
- * @param dst_port The destination port.
- * @param protocol The client's protocol.
- * @param pkt_len The total packet length.
- * @param now The current time since boot in nanoseconds.
- *
- * @return always 0
- */
 static __always_inline int update_flow_stats(u64 *pps, u64 *bps, u32 ip, u16 src_port, u16 dst_port, u8 protocol, u16 pkt_len, u64 now)
 {
     flow_t key = {0};
@@ -148,60 +82,10 @@ static __always_inline int update_flow_stats(u64 *pps, u64 *bps, u32 ip, u16 src
     key.dst_port = dst_port;
     key.protocol = protocol;
 
-    cl_stats_t* stats = bpf_map_lookup_elem(&map_flow_stats, &key);
-
-    if (stats)
-    {
-        // Check for next update.
-        if (now > stats->next_update)
-        {
-            stats->pps = 1;
-            stats->bps = pkt_len;
-            stats->next_update = now + NANO_TO_SEC;
-            *pps = 1;
-            *bps = pkt_len;
-        }
-        else
-        {
-            rl_inc_stats(stats, pkt_len, pps, bps);
-        }
-
-        // *pps = stats->pps;
-        // *bps = stats->bps;
-    }
-    else
-    {
-        // Create new entry.
-        cl_stats_t new = {0};
-
-        new.pps = 1;
-        new.bps = pkt_len;
-        new.next_update = now + NANO_TO_SEC;
-
-        *pps = new.pps;
-        *bps = new.bps;
-
-        bpf_map_update_elem(&map_flow_stats, &key, &new, BPF_ANY);
-    }
-
-    return 0;
+    return rl_cl_stats_lru_update(&map_flow_stats, &key, pkt_len, now, pps, bps);
 }
 
 #ifdef ENABLE_IPV6
-/**
- * Updates IPv6 flow stats.
- *
- * @param pps A pointer to the PPS integer.
- * @param bps A pointer to the BPS integer.
- * @param ip The client's source IP.
- * @param src_port The client's source port.
- * @param dst_port The destination port.
- * @param protocol The client's protocol.
- * @param pkt_len The total packet length.
- * @param now The current time since boot in nanoseconds.
- *
- * @return always 0
- */
 static __always_inline int update_flow6_stats(u64 *pps, u64 *bps, const u128 *ip, u16 src_port, u16 dst_port, u8 protocol, u16 pkt_len, u64 now)
 {
     flow6_t key = {0};
@@ -210,43 +94,7 @@ static __always_inline int update_flow6_stats(u64 *pps, u64 *bps, const u128 *ip
     key.dst_port = dst_port;
     key.protocol = protocol;
 
-    cl_stats_t* stats = bpf_map_lookup_elem(&map_flow6_stats, &key);
-
-    if (stats)
-    {
-        // Check for next update.
-        if (now > stats->next_update)
-        {
-            stats->pps = 1;
-            stats->bps = pkt_len;
-            stats->next_update = now + NANO_TO_SEC;
-            *pps = 1;
-            *bps = pkt_len;
-        }
-        else
-        {
-            rl_inc_stats(stats, pkt_len, pps, bps);
-        }
-
-        // *pps = stats->pps;
-        // *bps = stats->bps;
-    }
-    else
-    {
-        // Create new entry.
-        cl_stats_t new = {0};
-
-        new.pps = 1;
-        new.bps = pkt_len;
-        new.next_update = now + NANO_TO_SEC;
-
-        *pps = new.pps;
-        *bps = new.bps;
-
-        bpf_map_update_elem(&map_flow6_stats, &key, &new, BPF_ANY);
-    }
-
-    return 0;
+    return rl_cl_stats_lru_update(&map_flow6_stats, &key, pkt_len, now, pps, bps);
 }
 #endif
 #endif
@@ -254,63 +102,13 @@ static __always_inline int update_flow6_stats(u64 *pps, u64 *bps, const u128 *ip
 #ifdef ENABLE_OUTBOUND_UDP_UNCONN_IP_RL
 static __always_inline int update_outbound_udp_ip_stats(u64 *pps, u64 *bps, u32 ip, u16 pkt_len, u64 now)
 {
-    cl_stats_t *stats = bpf_map_lookup_elem(&map_udp_unconn_ip_stats, &ip);
-
-    if (stats)
-    {
-        if (now > stats->next_update)
-        {
-            stats->pps = 1;
-            stats->bps = pkt_len;
-            stats->next_update = now + NANO_TO_SEC;
-            *pps = 1;
-            *bps = pkt_len;
-        }
-        else
-        {
-            rl_inc_stats(stats, pkt_len, pps, bps);
-        }
-    }
-    else
-    {
-        cl_stats_t init = { .pps = 1, .bps = pkt_len, .next_update = now + NANO_TO_SEC };
-        *pps = 1;
-        *bps = pkt_len;
-        bpf_map_update_elem(&map_udp_unconn_ip_stats, &ip, &init, BPF_ANY);
-    }
-
-    return 0;
+    return rl_cl_stats_lru_update(&map_udp_unconn_ip_stats, &ip, pkt_len, now, pps, bps);
 }
 
 #ifdef ENABLE_IPV6
 static __always_inline int update_outbound_udp_ip6_stats(u64 *pps, u64 *bps, const u128 *ip, u16 pkt_len, u64 now)
 {
-    cl_stats_t *stats = bpf_map_lookup_elem(&map_udp_unconn_ip6_stats, ip);
-
-    if (stats)
-    {
-        if (now > stats->next_update)
-        {
-            stats->pps = 1;
-            stats->bps = pkt_len;
-            stats->next_update = now + NANO_TO_SEC;
-            *pps = 1;
-            *bps = pkt_len;
-        }
-        else
-        {
-            rl_inc_stats(stats, pkt_len, pps, bps);
-        }
-    }
-    else
-    {
-        cl_stats_t init = { .pps = 1, .bps = pkt_len, .next_update = now + NANO_TO_SEC };
-        *pps = 1;
-        *bps = pkt_len;
-        bpf_map_update_elem(&map_udp_unconn_ip6_stats, ip, &init, BPF_ANY);
-    }
-
-    return 0;
+    return rl_cl_stats_lru_update(&map_udp_unconn_ip6_stats, ip, pkt_len, now, pps, bps);
 }
 #endif
 #endif
@@ -333,8 +131,7 @@ static __always_inline int outbound_udp_port_is_saturated(const cl_stats_t *stat
         return 0;
     }
 
-    return (OUTBOUND_UDP_UNCONN_PORT_MAX_PPS > 0 && stats->pps > OUTBOUND_UDP_UNCONN_PORT_MAX_PPS) ||
-           (OUTBOUND_UDP_UNCONN_PORT_MAX_BPS > 0 && stats->bps > OUTBOUND_UDP_UNCONN_PORT_MAX_BPS);
+    return rl_exceeds(stats->pps, stats->bps, OUTBOUND_UDP_UNCONN_PORT_MAX_PPS, OUTBOUND_UDP_UNCONN_PORT_MAX_BPS);
 }
 
 static __always_inline int outbound_udp_port_commit(cl_stats_t *stats, u16 pkt_len, u64 now)
@@ -346,22 +143,9 @@ static __always_inline int outbound_udp_port_commit(cl_stats_t *stats, u16 pkt_l
 
     u64 pps = 0;
     u64 bps = 0;
+    rl_cl_stats_bump(stats, pkt_len, now, &pps, &bps);
 
-    if (now > stats->next_update)
-    {
-        stats->pps = 1;
-        stats->bps = pkt_len;
-        stats->next_update = now + NANO_TO_SEC;
-        pps = 1;
-        bps = pkt_len;
-    }
-    else
-    {
-        rl_inc_stats(stats, pkt_len, &pps, &bps);
-    }
-
-    return (OUTBOUND_UDP_UNCONN_PORT_MAX_PPS > 0 && pps > OUTBOUND_UDP_UNCONN_PORT_MAX_PPS) ||
-           (OUTBOUND_UDP_UNCONN_PORT_MAX_BPS > 0 && bps > OUTBOUND_UDP_UNCONN_PORT_MAX_BPS);
+    return rl_exceeds(pps, bps, OUTBOUND_UDP_UNCONN_PORT_MAX_PPS, OUTBOUND_UDP_UNCONN_PORT_MAX_BPS);
 }
 #endif
 #endif

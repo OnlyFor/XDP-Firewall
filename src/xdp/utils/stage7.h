@@ -171,6 +171,8 @@ static __always_inline int check_allow_guards(
     (void)ctx;
     (void)l4_offset;
     (void)has_tcph;
+#endif
+#if !defined(ENABLE_TCP_INBOUND_SOCK_CHECK) || !defined(ENABLE_OUTBOUND_BYPASS)
     (void)dst_port;
 #endif
 #if !defined(ENABLE_TCP_INBOUND_SOCK_CHECK) || (TCP_NO_SOCK_PASS_MAX_PPS == 0)
@@ -246,6 +248,8 @@ static __always_inline int handle_outbound_udp_unconn(
     (void)iph6;
     (void)src_ip6;
     (void)dst_ip6;
+#elif !defined(ENABLE_FILTER_LOGGING) || !defined(ENABLE_OUTBOUND_BYPASS) || !defined(ENABLE_OUTBOUND_BYPASS_LOG)
+    (void)dst_ip6;
 #endif
 #ifdef ENABLE_OUTBOUND_UDP_UNCONN_PORT_RL
     cl_stats_t *port_stats = outbound_udp_port_stats_get(ntohs(dst_port));
@@ -260,51 +264,51 @@ static __always_inline int handle_outbound_udp_unconn(
     u64 unconn_ip_bps = 0;
     u64 unconn_flow_pps = 0;
     u64 unconn_flow_bps = 0;
+    int unconn_over_rate = 0;
 
+#ifdef ENABLE_OUTBOUND_UDP_UNCONN_IP_RL
     if (iph)
     {
-#ifdef ENABLE_OUTBOUND_UDP_UNCONN_IP_RL
         update_outbound_udp_ip_stats(&unconn_ip_pps, &unconn_ip_bps, iph->saddr, pkt_len, now);
-#endif
-#if defined(ENABLE_RL_FLOW) && (OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS > 0 || OUTBOUND_UDP_UNCONN_MAX_FLOW_BPS > 0)
-        update_flow_stats(&unconn_flow_pps, &unconn_flow_bps, iph->saddr, src_port, dst_port, protocol, pkt_len, now);
-#endif
     }
 #ifdef ENABLE_IPV6
     else if (iph6)
     {
-#ifdef ENABLE_OUTBOUND_UDP_UNCONN_IP_RL
         update_outbound_udp_ip6_stats(&unconn_ip_pps, &unconn_ip_bps, src_ip6, pkt_len, now);
-#endif
-#if defined(ENABLE_RL_FLOW) && (OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS > 0 || OUTBOUND_UDP_UNCONN_MAX_FLOW_BPS > 0)
-        update_flow6_stats(&unconn_flow_pps, &unconn_flow_bps, src_ip6, src_port, dst_port, protocol, pkt_len, now);
-#endif
     }
 #endif
-
-    int unconn_over_rate = 0;
-
-#if defined(ENABLE_RL_FLOW) && (OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS > 0 || OUTBOUND_UDP_UNCONN_MAX_FLOW_BPS > 0)
-    if ((OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS > 0 && unconn_flow_pps > OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS) ||
-        (OUTBOUND_UDP_UNCONN_MAX_FLOW_BPS > 0 && unconn_flow_bps > OUTBOUND_UDP_UNCONN_MAX_FLOW_BPS))
-    {
-        unconn_over_rate = 1;
-    }
-#endif
-#ifdef ENABLE_OUTBOUND_UDP_UNCONN_IP_RL
-    if ((OUTBOUND_UDP_UNCONN_MAX_IP_PPS > 0 && unconn_ip_pps > OUTBOUND_UDP_UNCONN_MAX_IP_PPS) ||
-        (OUTBOUND_UDP_UNCONN_MAX_IP_BPS > 0 && unconn_ip_bps > OUTBOUND_UDP_UNCONN_MAX_IP_BPS))
+    if (rl_exceeds(unconn_ip_pps, unconn_ip_bps, OUTBOUND_UDP_UNCONN_MAX_IP_PPS, OUTBOUND_UDP_UNCONN_MAX_IP_BPS))
     {
         unconn_over_rate = 1;
     }
 #endif
 #ifdef ENABLE_OUTBOUND_UDP_UNCONN_BLOCK
-    int unconn_hard_abuse =
-        (OUTBOUND_UDP_UNCONN_BLOCK_IP_PPS > 0 && unconn_ip_pps > OUTBOUND_UDP_UNCONN_BLOCK_IP_PPS) ||
-        (OUTBOUND_UDP_UNCONN_BLOCK_IP_BPS > 0 && unconn_ip_bps > OUTBOUND_UDP_UNCONN_BLOCK_IP_BPS);
+    int unconn_hard_abuse = rl_exceeds(unconn_ip_pps, unconn_ip_bps, OUTBOUND_UDP_UNCONN_BLOCK_IP_PPS, OUTBOUND_UDP_UNCONN_BLOCK_IP_BPS);
     if (unlikely(unconn_hard_abuse))
     {
         unconn_over_rate = 1;
+    }
+#endif
+
+#if defined(ENABLE_RL_FLOW) && (OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS > 0 || OUTBOUND_UDP_UNCONN_MAX_FLOW_BPS > 0)
+    // Skip shared map_flow_stats updates once per-IP limits are already exceeded so a single-IP
+    // random-src_port flood cannot pollute the shared flow LRU during Tier-1 drops.
+    if (likely(!unconn_over_rate))
+    {
+        if (iph)
+        {
+            update_flow_stats(&unconn_flow_pps, &unconn_flow_bps, iph->saddr, src_port, dst_port, protocol, pkt_len, now);
+        }
+#ifdef ENABLE_IPV6
+        else if (iph6)
+        {
+            update_flow6_stats(&unconn_flow_pps, &unconn_flow_bps, src_ip6, src_port, dst_port, protocol, pkt_len, now);
+        }
+#endif
+        if (rl_exceeds(unconn_flow_pps, unconn_flow_bps, OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS, OUTBOUND_UDP_UNCONN_MAX_FLOW_BPS))
+        {
+            unconn_over_rate = 1;
+        }
     }
 #endif
 
@@ -422,6 +426,8 @@ static __always_inline int handle_filter_drop(
 #ifndef ENABLE_IPV6
     (void)iph6;
     (void)src_ip6;
+    (void)dst_ip6;
+#elif !defined(ENABLE_FILTER_LOGGING) || !defined(ENABLE_OUTBOUND_BYPASS) || !defined(ENABLE_OUTBOUND_BYPASS_LOG)
     (void)dst_ip6;
 #endif
 #ifndef ENABLE_ALLOW_CACHE

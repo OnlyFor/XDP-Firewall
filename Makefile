@@ -148,6 +148,24 @@ test:
 	$(CC) $(TEST_INCS) $(TEST_FLAGS) -D__LIBXDP_STATIC__ -Wno-pass-failed -o $(BUILD_DIR)/tests/packets tests/packets.c
 	$(BUILD_DIR)/tests/packets
 
+# Compile-matrix guard for common config.h macro combinations (catches #ifdef rot with -Wall -Wextra -Werror).
+check-configs:
+	@set -e; \
+	tmp=$$(mktemp -d); \
+	trap 'rm -rf "$$tmp"' EXIT; \
+	mkdir -p "$$tmp/common"; \
+	run_cfg() { \
+		name="$$1"; mcpu="$$2"; shift 2; \
+		sed "$$@" $(COMMON_DIR)/config.h > "$$tmp/common/config.h"; \
+		$(CC) -I "$$tmp" $(INCS) -g -O2 -Wall -Wextra -Werror -mcpu="$$mcpu" -target bpf -c -o /dev/null $(XDP_DIR)/$(XDP_SRC); \
+		echo "[OK] check-configs: $$name"; \
+	}; \
+	run_cfg "default (v4)" v4 -e ''; \
+	run_cfg "percpu-lru (v3)" v3 -e 's|^// #define ENABLE_PERCPU_LRU|#define ENABLE_PERCPU_LRU|'; \
+	run_cfg "no-bpf-for + strict-no-sock (v3)" v3 -e 's|^#define USE_BPF_FOR|// #define USE_BPF_FOR|' -e 's|^#define TCP_NO_SOCK_PASS_MAX_PPS .*|#define TCP_NO_SOCK_PASS_MAX_PPS 0|'; \
+	run_cfg "ipv4-only + no-logging (v4)" v4 -e 's|^#define ENABLE_IPV6|// #define ENABLE_IPV6|' -e 's|^#define ENABLE_NDP_FILTER|// #define ENABLE_NDP_FILTER|' -e 's|^#define ENABLE_FILTER_LOGGING|// #define ENABLE_FILTER_LOGGING|'; \
+	run_cfg "no-outbound-bypass (v4)" v4 -e 's|^#define ENABLE_OUTBOUND_BYPASS|// #define ENABLE_OUTBOUND_BYPASS|'
+
 # Loader program.
 loader: loader_utils
 	$(CC) $(INCS) $(FLAGS) $(FLAGS_LOADER) -o $(BUILD_LOADER_DIR)/$(LOADER_OUT) $(LOADER_OBJS) $(LOADER_DIR)/$(LOADER_SRC)
@@ -306,5 +324,5 @@ clean:
 	find $(BUILD_RULE_ADD_DIR) -type f ! -name ".*" -exec rm -f {} +
 	find $(BUILD_RULE_DEL_DIR) -type f ! -name ".*" -exec rm -f {} +
 
-.PHONY: all libxdp
+.PHONY: all libxdp test check-configs
 .DEFAULT: all

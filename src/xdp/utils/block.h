@@ -34,6 +34,10 @@ static long scan_tfo_option(u32 index, void *data)
     {
         return 1;
     }
+    // Keep the register added to scan->options explicitly bounded for Linux 5.18-5.19 verifiers
+    // (which predate 6.0's find_equal_scalars() register-bound propagation).
+    barrier_var(pos);
+    pos &= 0x3F;
 
     const u8 *p = scan->options + pos;
     if ((const void *)(p + 2) > scan->data_end)
