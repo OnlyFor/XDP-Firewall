@@ -762,8 +762,41 @@ static void test_outbound_bypass(void)
 
     mock_sock.state = BPF_TCP_CLOSE;
     prev_releases = mock_sock_releases;
+#ifdef ENABLE_ALLOW_CACHE
+    // Unconnected ephemeral UDP (BPF_TCP_CLOSE): passes within ALLOW_CACHE_MAX_* rate guard,
+    // is rate-accounted, does NOT grant map_allow_ip shield, and flags the log event as unconn.
+    mock_reset_allow_ip();
+    mock_reset_ob_log();
+    prev_logs = mock_log_submits;
+    assert(run(ob_pkt, udp4_len) == XDP_PASS);
+    assert(mock_sock_releases == prev_releases + 1);
+    assert(lookup(&map_allow_ip, &ob_ip->saddr) == NULL);
+#if defined(ENABLE_FILTER_LOGGING) && defined(ENABLE_OUTBOUND_BYPASS_LOG)
+    assert(mock_log_submits == prev_logs + 1);
+    assert((mock_log_event.flags & FILTER_LOG_FLAG_OUTBOUND_UNCONN) != 0);
+#endif
+#if defined(ENABLE_RL_IP) && (ALLOW_CACHE_MAX_IP_BPS > 0)
+    // Over-rate unconnected UDP must NOT bypass: falls through to Stage 7 drop + block.
+    filter.block_time = 60;
+    mock_use_ip_stats = 1;
+    mock_ip_stats.pps = 1;
+    mock_ip_stats.bps = ALLOW_CACHE_MAX_IP_BPS;
+    mock_ip_stats.next_update = mock_time_ns + NANO_TO_SEC;
+    int prev_blocks_u4 = mock_block_updates;
+    assert(run(ob_pkt, udp4_len) == XDP_DROP);
+    mock_use_ip_stats = 0;
+    filter.block_time = 0;
+    assert(mock_block_updates == prev_blocks_u4 + 1);
+#endif
+    // Non-ESTABLISHED/non-CLOSE socket states still fall through to drop.
+    mock_sock.state = BPF_TCP_LISTEN;
+    prev_releases = mock_sock_releases;
     assert(run(ob_pkt, udp4_len) == XDP_DROP);
     assert(mock_sock_releases == prev_releases + 1);
+#else
+    assert(run(ob_pkt, udp4_len) == XDP_DROP);
+    assert(mock_sock_releases == prev_releases + 1);
+#endif
 
 #ifdef ENABLE_IPV6
     // IPv6 TCP TIME_WAIT & connected UDP outbound replies.
@@ -829,6 +862,44 @@ static void test_outbound_bypass(void)
 
     mock_sock.state = BPF_TCP_CLOSE;
     prev_releases = mock_sock_releases;
+#ifdef ENABLE_ALLOW_CACHE
+    // IPv6 unconnected ephemeral UDP (BPF_TCP_CLOSE): passes within rate guard, updates flow6
+    // stats, does NOT grant map_allow_ip6 shield, and drops when over rate.
+    {
+        u8 saved_s6_last = ob_ip6->saddr.s6_addr[15];
+        ob_ip6->saddr.s6_addr[15] = 0x99;
+        mock_reset_ob_log();
+        prev_logs = mock_log_submits;
+        assert(run(ob_pkt, udp6_len) == XDP_PASS);
+        assert(mock_sock_releases == prev_releases + 1);
+        u128 ob_s6_unconn = 0;
+        memcpy(&ob_s6_unconn, &ob_ip6->saddr, sizeof(ob_s6_unconn));
+        assert(lookup(&map_allow_ip6, &ob_s6_unconn) == NULL);
+#if defined(ENABLE_FILTER_LOGGING) && defined(ENABLE_OUTBOUND_BYPASS_LOG)
+        assert(mock_log_submits == prev_logs + 1);
+        assert((mock_log_event.flags & FILTER_LOG_FLAG_OUTBOUND_UNCONN) != 0);
+#endif
+#ifdef ENABLE_RL_FLOW
+        assert(memcmp(&mock_last_flow6_key.ip, &ob_ip6->saddr, 16) == 0);
+        assert(mock_last_flow6_key.src_port == ob_udp6->source);
+        assert(mock_last_flow6_key.dst_port == ob_udp6->dest);
+        assert(mock_last_flow6_key.protocol == IPPROTO_UDP);
+#endif
+#if defined(ENABLE_RL_IP) && (ALLOW_CACHE_MAX_IP_BPS > 0)
+        filter.block_time = 60;
+        mock_use_ip_stats = 1;
+        mock_ip_stats.pps = 1;
+        mock_ip_stats.bps = ALLOW_CACHE_MAX_IP_BPS;
+        mock_ip_stats.next_update = mock_time_ns + NANO_TO_SEC;
+        int prev_blocks_u6 = mock_block_updates;
+        assert(run(ob_pkt, udp6_len) == XDP_DROP);
+        mock_use_ip_stats = 0;
+        filter.block_time = 0;
+        assert(mock_block_updates == prev_blocks_u6 + 1);
+#endif
+        ob_ip6->saddr.s6_addr[15] = saved_s6_last;
+    }
+#else
     assert(run(ob_pkt, udp6_len) == XDP_DROP);
     assert(mock_sock_releases == prev_releases + 1);
 #ifdef ENABLE_RL_FLOW
@@ -836,6 +907,7 @@ static void test_outbound_bypass(void)
     assert(mock_last_flow6_key.src_port == ob_udp6->source);
     assert(mock_last_flow6_key.dst_port == ob_udp6->dest);
     assert(mock_last_flow6_key.protocol == IPPROTO_UDP);
+#endif
 #endif
 
 #if defined(ENABLE_OUTBOUND_ALLOW_IP_SHIELD) && defined(ENABLE_TCP_JUNK_FILTER)

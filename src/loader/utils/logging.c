@@ -430,13 +430,17 @@ int hdl_filters_rb_event(void* ctx, void* data, size_t sz)
     // 特定负数 filter_id 代表本机出站旁路首包放行事件
     if (e->filter_id == OUTBOUND_BYPASS_LOG_ID)
     {
+        int is_unconn = (e->flags & FILTER_LOG_FLAG_OUTBOUND_UNCONN) != 0;
         int allow_ip_time = 0;
 #ifdef ENABLE_OUTBOUND_ALLOW_IP_SHIELD
-        allow_ip_time = OUTBOUND_BYPASS_ALLOW_IP_TIME;
+        if (!is_unconn)
+        {
+            allow_ip_time = OUTBOUND_BYPASS_ALLOW_IP_TIME;
+        }
 #endif
-        log_msg(cfg, 0, 0, "[OUTBOUND] Passed %s packet '%s:%d' => '%s:%d' (Allow IP Time => %d, length => %d)...",
+        log_msg(cfg, 0, 0, "[OUTBOUND] Passed %s packet '%s:%d' => '%s:%d' (Allow IP Time => %d%s, length => %d)...",
                 protocol_str, src_ip_str, ntohs(e->src_port), dst_ip_str, ntohs(e->dst_port),
-                allow_ip_time, e->length);
+                allow_ip_time, is_unconn ? " [unconn]" : "", e->length);
         return 0;
     }
 #endif

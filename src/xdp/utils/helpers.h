@@ -355,10 +355,11 @@ static __always_inline void junk_block_src(struct iphdr* iph, struct ipv6hdr* ip
 #include <linux/tcp.h>
 #include <linux/udp.h>
 
-#define OUTBOUND_MATCH_NONE    0
-#define OUTBOUND_MATCH_TCP     1
-#define OUTBOUND_MATCH_TCP_NEW 2
-#define OUTBOUND_MATCH_UDP     3
+#define OUTBOUND_MATCH_NONE       0
+#define OUTBOUND_MATCH_TCP        1
+#define OUTBOUND_MATCH_TCP_NEW    2
+#define OUTBOUND_MATCH_UDP        3
+#define OUTBOUND_MATCH_UDP_UNCONN 4
 
 #define OUTBOUND_LOOKUP_UDP         0
 #define OUTBOUND_LOOKUP_TCP         1
@@ -414,8 +415,20 @@ static __noinline int lookup_outbound_sk4(
 
     if (mode == OUTBOUND_LOOKUP_UDP)
     {
-        // UDP: only allow connected sockets bound to an exact 4-tuple (never unconnected BPF_TCP_CLOSE).
-        return (state == BPF_TCP_ESTABLISHED) ? OUTBOUND_MATCH_UDP : OUTBOUND_MATCH_NONE;
+        // Connected UDP matches exact 4-tuple (full bypass + IP shield).
+        if (state == BPF_TCP_ESTABLISHED)
+        {
+            return OUTBOUND_MATCH_UDP;
+        }
+#ifdef ENABLE_ALLOW_CACHE
+        // Unconnected local ephemeral UDP socket (BPF_TCP_CLOSE): allow only under the
+        // ALLOW_CACHE_MAX_* rate guard and without granting an IP shield.
+        if (state == BPF_TCP_CLOSE)
+        {
+            return OUTBOUND_MATCH_UDP_UNCONN;
+        }
+#endif
+        return OUTBOUND_MATCH_NONE;
     }
 
     return classify_outbound_tcp_state(state, mode == OUTBOUND_LOOKUP_TCP_SYN_ACK);
@@ -449,8 +462,20 @@ static __noinline int lookup_outbound_sk6(
 
     if (mode == OUTBOUND_LOOKUP_UDP)
     {
-        // UDP: only allow connected sockets bound to an exact 4-tuple (never unconnected BPF_TCP_CLOSE).
-        return (state == BPF_TCP_ESTABLISHED) ? OUTBOUND_MATCH_UDP : OUTBOUND_MATCH_NONE;
+        // Connected UDP matches exact 4-tuple (full bypass + IP shield).
+        if (state == BPF_TCP_ESTABLISHED)
+        {
+            return OUTBOUND_MATCH_UDP;
+        }
+#ifdef ENABLE_ALLOW_CACHE
+        // Unconnected local ephemeral UDP socket (BPF_TCP_CLOSE): allow only under the
+        // ALLOW_CACHE_MAX_* rate guard and without granting an IP shield.
+        if (state == BPF_TCP_CLOSE)
+        {
+            return OUTBOUND_MATCH_UDP_UNCONN;
+        }
+#endif
+        return OUTBOUND_MATCH_NONE;
     }
 
     return classify_outbound_tcp_state(state, mode == OUTBOUND_LOOKUP_TCP_SYN_ACK);
@@ -717,7 +742,9 @@ static __always_inline int should_log_outbound_flow(
     u8 protocol,
     u64 now)
 {
-    if (outbound_match == OUTBOUND_MATCH_TCP_NEW || outbound_match == OUTBOUND_MATCH_UDP)
+    if (outbound_match == OUTBOUND_MATCH_TCP_NEW ||
+        outbound_match == OUTBOUND_MATCH_UDP ||
+        outbound_match == OUTBOUND_MATCH_UDP_UNCONN)
     {
         return outbound_log_cache_check(iph, iph6, src_ip6, dst_ip6, src_port, dst_port,
                                         protocol, now);

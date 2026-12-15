@@ -1081,27 +1081,28 @@ int xdp_prog_main(struct xdp_md *ctx)
 #ifdef ENABLE_OUTBOUND_BYPASS
     // Deliberately placed ahead of inbound PPS/BPS accounting so return traffic of locally
     // initiated sockets skips rate-limit map atomics and never pollutes inbound counters.
+    // Unconnected ephemeral UDP sockets (OUTBOUND_MATCH_UDP_UNCONN) do NOT early-bypass here:
+    // they fall through to inbound rate accounting and are allowed below only while within
+    // ALLOW_CACHE_MAX_* thresholds (and without granting a map_allow_ip shield).
     // Non-matching packets targeting OUTBOUND_PORT_MIN..MAX still fall through to rate-limiting
     // and dynamic filters (and Stage 2 map_block still takes precedence over outbound bypass).
+    int outbound_match = is_local_outbound_flow(ctx, iph, iph6, &src_ip6, &dst_ip6, tcph, udph);
+    if (outbound_match && outbound_match != OUTBOUND_MATCH_UDP_UNCONN)
     {
-        int outbound_match = is_local_outbound_flow(ctx, iph, iph6, &src_ip6, &dst_ip6, tcph, udph);
-        if (outbound_match)
-        {
 #ifdef ENABLE_OUTBOUND_ALLOW_IP_SHIELD
-            outbound_allow_ip_touch(iph, iph6, &src_ip6, now);
+        outbound_allow_ip_touch(iph, iph6, &src_ip6, now);
 #endif
 #if defined(ENABLE_FILTER_LOGGING) && defined(ENABLE_OUTBOUND_BYPASS_LOG)
-            if (should_log_outbound_flow(outbound_match, iph, iph6, &src_ip6, &dst_ip6,
-                                         src_port, dst_port, protocol, now))
-            {
-                // Outbound bypass is not rate-accounted; rate fields are intentionally 0.
-                log_filter_msg(iph, iph6, src_port, dst_port, protocol, now,
-                               0, 0, 0, 0, pkt_len, OUTBOUND_BYPASS_LOG_ID, 0);
-            }
-#endif
-            inc_pkt_stats(stats, XDP_REASON_ALLOW_OUTBOUND);
-            return XDP_PASS;
+        if (should_log_outbound_flow(outbound_match, iph, iph6, &src_ip6, &dst_ip6,
+                                     src_port, dst_port, protocol, now))
+        {
+            // Outbound bypass is not rate-accounted; rate fields are intentionally 0.
+            log_filter_msg(iph, iph6, src_port, dst_port, protocol, now,
+                           0, 0, 0, 0, pkt_len, OUTBOUND_BYPASS_LOG_ID, 0);
         }
+#endif
+        inc_pkt_stats(stats, XDP_REASON_ALLOW_OUTBOUND);
+        return XDP_PASS;
     }
 #endif
 
@@ -1152,6 +1153,25 @@ int xdp_prog_main(struct xdp_md *ctx)
         (ALLOW_CACHE_MAX_IP_BPS > 0 && ip_bps > ALLOW_CACHE_MAX_IP_BPS))
     {
         allow_over_rate = 1;
+    }
+#endif
+
+#ifdef ENABLE_OUTBOUND_BYPASS
+    // Bounded pass for unconnected local ephemeral UDP sockets (BPF_TCP_CLOSE):
+    // requires staying within ALLOW_CACHE_MAX_* rate thresholds and never grants map_allow_ip.
+    if (outbound_match == OUTBOUND_MATCH_UDP_UNCONN && !allow_over_rate)
+    {
+#if defined(ENABLE_FILTER_LOGGING) && defined(ENABLE_OUTBOUND_BYPASS_LOG)
+        if (should_log_outbound_flow(outbound_match, iph, iph6, &src_ip6, &dst_ip6,
+                                     src_port, dst_port, protocol, now))
+        {
+            log_filter_msg(iph, iph6, src_port, dst_port, protocol, now,
+                           ip_pps, ip_bps, flow_pps, flow_bps, pkt_len,
+                           OUTBOUND_BYPASS_LOG_ID, FILTER_LOG_FLAG_OUTBOUND_UNCONN);
+        }
+#endif
+        inc_pkt_stats(stats, XDP_REASON_ALLOW_OUTBOUND);
+        return XDP_PASS;
     }
 #endif
 

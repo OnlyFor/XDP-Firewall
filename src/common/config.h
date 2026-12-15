@@ -235,8 +235,9 @@ UDP_JUNK_PORTS(HOT_ASSERT_NO_UDP_JUNK_PORT, HOT_ASSERT_NO_UDP_JUNK_RANGE)
 // 注意：
 //   1. 请确保本机对外监听服务端口不落在 [OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX] 范围内；
 //   2. 该范围与 tcp_timestamps / tcp_tw_reuse 需写入 /etc/sysctl.d/ 持久化，否则重启后校验失败无法启动；
-//   3. 仅匹配已建立/半关闭 TCP 及 connected UDP；未 connect() 的 UDP（如部分 DNS/NTP/QUIC/代理转发）
-//      与 UDP 非首片分片不会命中旁路，会继续走后续 filter 规则处理。
+//   3. 已建立/半关闭 TCP 及 connected UDP 免入站限速直接放行并刷新对端 IP 护盾；
+//      未 connect() 的本地临时端口 UDP（BPF_TCP_CLOSE）在开启 ENABLE_ALLOW_CACHE 时按 ALLOW_CACHE_MAX_*
+//      限速有界放行且不授予 IP 护盾；UDP 非首片分片不会命中旁路，继续走后续 filter 规则处理。
 #define ENABLE_OUTBOUND_BYPASS
 
 #ifdef ENABLE_OUTBOUND_BYPASS

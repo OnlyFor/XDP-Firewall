@@ -371,6 +371,19 @@ static void test_maps(void)
             assert(hdl_filters_rb_event(&cfg, &f_ev, sizeof(f_ev)) == 0);
             f_ev.flags = FILTER_LOG_FLAG_BLOCK_SHIELDED;
             assert(hdl_filters_rb_event(&cfg, &f_ev, sizeof(f_ev)) == 0);
+#ifdef OUTBOUND_BYPASS_LOG_ID
+            filter_log_event_t ob_u_ev = {
+                .filter_id = OUTBOUND_BYPASS_LOG_ID,
+                .src_ip = inet_addr("1.1.1.1"),
+                .dst_ip = inet_addr("203.0.113.1"),
+                .src_port = htons(443),
+                .dst_port = htons(40000),
+                .protocol = IPPROTO_UDP,
+                .flags = FILTER_LOG_FLAG_OUTBOUND_UNCONN,
+                .length = 60,
+            };
+            assert(hdl_filters_rb_event(&cfg, &ob_u_ev, sizeof(ob_u_ev)) == 0);
+#endif
             cfg.filters[0] = saved_f0;
         }
 
@@ -391,6 +404,9 @@ static void test_maps(void)
         assert(p3 != NULL && strstr(p3 + 1, "][0] separate-stderr-line\n") == NULL);
         assert(strstr(buf, "Filter Block Time => 60, Filter Allow Time => 0") != NULL);
         assert(strstr(buf, "Filter Block Time => 0 [shielded], Filter Allow Time => 0") != NULL);
+#ifdef OUTBOUND_BYPASS_LOG_ID
+        assert(strstr(buf, "Allow IP Time => 0 [unconn], length => 60") != NULL);
+#endif
 
         // Advance stdout fd to EOF (simulating O_APPEND) before calc_stats writes to stdout.
         assert(lseek(tmp_fd, 0, SEEK_END) == nread);

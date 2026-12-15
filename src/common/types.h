@@ -170,7 +170,8 @@ struct flow6
     u8   _pad[11];
 } typedef flow6_t;
 
-#define FILTER_LOG_FLAG_BLOCK_SHIELDED (1U << 0)
+#define FILTER_LOG_FLAG_BLOCK_SHIELDED  (1U << 0)
+#define FILTER_LOG_FLAG_OUTBOUND_UNCONN (1U << 1)
 
 struct filter_log_event
 {
