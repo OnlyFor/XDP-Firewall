@@ -569,7 +569,7 @@ int xdp_prog_main(struct xdp_md *ctx)
         }
 
 #ifdef ENABLE_FILTER_LOGGING
-        if (rule.log > 0)
+        if (rule.log > 0 && !skip_allow_cache)
         {
             log_filter_msg(iph, iph6, src_port, dst_port, protocol, now,
                            ip_pps, ip_bps, flow_pps, flow_bps, pkt_len,

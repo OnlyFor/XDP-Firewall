@@ -173,8 +173,44 @@ loader_utils_helpers:
 	$(CC) $(INCS) $(FLAGS) -c -o $(BUILD_LOADER_DIR)/$(LOADER_UTILS_HELPERS_OBJ) $(LOADER_UTILS_DIR)/$(LOADER_UTILS_HELPERS_SRC)
 
 # XDP program.
+# Set SKIP_KERNEL_CHECK=1 when cross-compiling for a different target kernel.
+SKIP_KERNEL_CHECK ?= 0
+
 xdp:
+	@if [ "$(SKIP_KERNEL_CHECK)" != "1" ]; then \
+		krel=$$(uname -r); \
+		kver=$$(echo "$$krel" | awk -F. '{printf "%d", $$1 * 1000 + $$2}'); \
+		if [ "$$kver" -lt 5018 ]; then \
+			echo "[ERROR] Kernel $$krel < 5.18 (bpf_xdp_get_buff_len/bpf_loop require Linux 5.18+; pass SKIP_KERNEL_CHECK=1 to bypass)." >&2; \
+			exit 1; \
+		fi; \
+		if [ "$(BPF_CPU)" = "v4" ] && [ "$$kver" -lt 6006 ]; then \
+			echo "[ERROR] BPF_CPU=v4 requires Linux 6.6+ (running $$krel). Rebuild with: make xdp BPF_CPU=v3" >&2; \
+			exit 1; \
+		fi; \
+		if $(CC) -E -dM -I $(SRC_DIR) $(COMMON_DIR)/config.h | grep -q '^#define USE_BPF_FOR'; then \
+			if [ "$$kver" -lt 6004 ]; then \
+				echo "[ERROR] USE_BPF_FOR requires Linux 6.4+ (running $$krel). Comment out USE_BPF_FOR in $(COMMON_DIR)/config.h." >&2; \
+				exit 1; \
+			fi; \
+			if [ ! -r /sys/kernel/btf/vmlinux ]; then \
+				echo "[ERROR] USE_BPF_FOR requires CONFIG_DEBUG_INFO_BTF=y (/sys/kernel/btf/vmlinux missing). Comment out USE_BPF_FOR in $(COMMON_DIR)/config.h." >&2; \
+				exit 1; \
+			fi; \
+		fi; \
+	fi
 	$(CC) $(INCS) $(FLAGS_XDP) -target bpf -c -o $(BUILD_XDP_DIR)/$(XDP_OBJ) $(XDP_DIR)/$(XDP_SRC)
+	@if command -v llvm-readelf >/dev/null 2>&1; then \
+		secs=$$(llvm-readelf -S $(BUILD_XDP_DIR)/$(XDP_OBJ)); \
+	elif command -v readelf >/dev/null 2>&1; then \
+		secs=$$(readelf -S $(BUILD_XDP_DIR)/$(XDP_OBJ)); \
+	else \
+		secs=""; \
+	fi; \
+	if [ -n "$$secs" ]; then \
+		echo "$$secs" | grep -q ' license ' || { echo "[ERROR] $(BUILD_XDP_DIR)/$(XDP_OBJ) is missing SEC(\"license\")!" >&2; exit 1; }; \
+		echo "$$secs" | grep -q ' xdp_metadata ' || { echo "[ERROR] $(BUILD_XDP_DIR)/$(XDP_OBJ) is missing SEC(XDP_METADATA_SECTION)!" >&2; exit 1; }; \
+	fi
 
 # Rule add.
 rule_add: loader_utils rule_add_utils

@@ -123,8 +123,10 @@ static __always_inline int check_allow_guards(
     (void)syn_dport;
     (void)is_non_ndp_icmp;
 #endif
-#if !defined(ENABLE_TCP_SYN_IP_RL) && !defined(ENABLE_ICMP_IP_RL) && !defined(ENABLE_TCP_INBOUND_SOCK_CHECK)
+#if !defined(ENABLE_TCP_SYN_IP_RL) && !defined(ENABLE_ICMP_IP_RL) && !(defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && (TCP_NO_SOCK_PASS_MAX_PPS > 0))
     (void)now;
+#endif
+#if !defined(ENABLE_TCP_SYN_IP_RL) && !defined(ENABLE_ICMP_IP_RL) && !defined(ENABLE_TCP_INBOUND_SOCK_CHECK)
     (void)exempt_per_ip_rl;
     (void)stats;
     (void)iph;
