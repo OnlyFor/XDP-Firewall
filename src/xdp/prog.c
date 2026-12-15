@@ -1425,11 +1425,12 @@ matched:
             int should_log = 1;
             if (shielded)
             {
-                // Throttle shielded drop logs via the outbound log LRU cache so a shielded peer
-                // sending bursts of stray packets cannot flood the ringbuf or disk log.
+                // Throttle shielded drop logs per (src_ip, dst_ip, 0, 0, protocol) via map_outbound_log
+                // so a shielded peer scanning ports or varying src_port uses at most 1 slot and never
+                // collides with real outbound 5-tuple or unconnected-UDP local-endpoint keys.
 #if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_BYPASS_LOG)
                 should_log = outbound_log_cache_check(iph, iph6, &src_ip6, &dst_ip6,
-                                                      src_port, dst_port, protocol, now);
+                                                      0, 0, protocol, now);
 #else
                 should_log = 0;
 #endif

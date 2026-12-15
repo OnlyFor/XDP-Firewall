@@ -193,6 +193,7 @@ struct
 #endif
 
 #ifdef ENABLE_ICMP_IP_RL
+#ifdef ENABLE_ARP_FILTER
 struct
 {
     __uint(type, XDP_RL_LRU_MAP_TYPE);
@@ -201,8 +202,9 @@ struct
     __type(key, u32);
     __type(value, pps_rl_stats_t);
 } map_icmp_rl SEC(".maps");
+#endif
 
-#ifdef ENABLE_IPV6
+#if defined(ENABLE_IPV6) && defined(ENABLE_NDP_FILTER)
 struct
 {
     __uint(type, XDP_RL_LRU_MAP_TYPE);

@@ -1345,10 +1345,15 @@ static void test_outbound_bypass(void)
         assert(mock_log_submits == prev_logs + 1);
         assert(mock_log_event.filter_id == 0);
         assert((mock_log_event.flags & FILTER_LOG_FLAG_BLOCK_SHIELDED) != 0);
-        // Immediate second shielded stray packet is throttled (no log flood).
+        // Immediate second shielded stray packet (even with different sport/dport) is throttled
+        // per (src_ip, dst_ip, 0, 0, protocol) so port scanning cannot flood logs.
+        ob_tcp->source = htons(54321);
+        ob_tcp->dest = htons(OUTBOUND_PORT_MIN + 1);
         assert(run(ob_pkt, tcp4_len) == XDP_DROP);
         assert(mock_block_updates == prev_blocks);
         assert(mock_log_submits == prev_logs + 1);
+        ob_tcp->source = htons(443);
+        ob_tcp->dest = htons(OUTBOUND_PORT_MIN);
 #endif
 
         // 2. Same shielded peer targeting a service port (443) MUST still be blocked (unshielded log).

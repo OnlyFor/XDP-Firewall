@@ -149,9 +149,15 @@
 #error "ICMP_* rate-limit settings must be non-negative (ICMP_IP_RL_MAX >= 1)"
 #endif
 #if ICMP_IP_MAX_PPS > 0
+#if !defined(ENABLE_ARP_FILTER) && !defined(ENABLE_NDP_FILTER)
+#error "ICMP_IP_MAX_PPS > 0 requires ENABLE_ARP_FILTER or ENABLE_NDP_FILTER"
+#endif
 #define ENABLE_ICMP_IP_RL
 #endif
 #if ICMP_GLOBAL_MAX_PPS > 0
+#if !defined(ENABLE_ARP_FILTER) && !defined(ENABLE_NDP_FILTER)
+#error "ICMP_GLOBAL_MAX_PPS > 0 requires ENABLE_ARP_FILTER or ENABLE_NDP_FILTER"
+#endif
 #define ENABLE_ICMP_GLOBAL_RL
 #endif
 

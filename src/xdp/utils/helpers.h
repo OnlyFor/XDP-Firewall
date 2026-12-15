@@ -430,6 +430,7 @@ static __noinline u64 syn_global_rl_check(u64 now)
 #endif
 
 #ifdef ENABLE_ICMP_IP_RL
+#ifdef ENABLE_ARP_FILTER
 static __noinline u64 icmp_ip_rl_check4(u32 src_ip, u64 now)
 {
     pps_rl_stats_t *st = bpf_map_lookup_elem(&map_icmp_rl, &src_ip);
@@ -442,8 +443,9 @@ static __noinline u64 icmp_ip_rl_check4(u32 src_ip, u64 now)
     bpf_map_update_elem(&map_icmp_rl, &src_ip, &init, BPF_ANY);
     return 1;
 }
+#endif
 
-#ifdef ENABLE_IPV6
+#if defined(ENABLE_IPV6) && defined(ENABLE_NDP_FILTER)
 static __noinline u64 icmp_ip_rl_check6(const u128 *src_ip6, u64 now)
 {
     u128 key6 = 0;
