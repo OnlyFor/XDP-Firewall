@@ -418,21 +418,32 @@ int xdp_prog_main(struct xdp_md *ctx)
         inc_pkt_stats(stats, XDP_REASON_ALLOW_OUTBOUND);
         return XDP_PASS;
     }
-#ifdef ENABLE_OUTBOUND_UDP_UNCONN
-    if (outbound_match == OUTBOUND_MATCH_UDP_UNCONN)
-    {
-        return handle_outbound_udp_unconn(stats, iph, iph6, &src_ip6, &dst_ip6,
-                                          src_port, dst_port, protocol, pkt_len, now);
-    }
-#endif
-#endif
-
     // Update client stats (PPS/BPS) for external inbound traffic only.
     u64 ip_pps = 0;
     u64 ip_bps = 0;
     u64 flow_pps = 0;
     u64 flow_bps = 0;
+#if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
+    int unconn_rl_defer = 0;
+    if (outbound_match == OUTBOUND_MATCH_UDP_UNCONN)
+    {
+        int unconn_res = handle_outbound_udp_unconn(stats, iph, iph6, &src_ip6, &dst_ip6,
+                                                    src_port, dst_port, protocol, pkt_len, now,
+                                                    &ip_pps, &ip_bps, &flow_pps, &flow_bps);
+        if (likely(unconn_res >= 0))
+        {
+            return unconn_res;
+        }
+        unconn_rl_defer = unconn_res;
+    }
+#endif
+#endif
 
+    int allow_over_rate = 0;
+#if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
+    if (likely(!unconn_rl_defer))
+    {
+#endif
 #if defined(ENABLE_RL_IP) || defined(ENABLE_RL_FLOW)
     if (iph)
     {
@@ -456,7 +467,6 @@ int xdp_prog_main(struct xdp_md *ctx)
 #endif
 #endif
 
-    int allow_over_rate = 0;
 #ifdef ENABLE_ALLOW_CACHE
 #ifdef ENABLE_RL_FLOW
     if ((ALLOW_CACHE_MAX_FLOW_PPS > 0 && flow_pps > ALLOW_CACHE_MAX_FLOW_PPS) ||
@@ -497,6 +507,9 @@ int xdp_prog_main(struct xdp_md *ctx)
         }
     }
 #endif
+#if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
+    }
+#endif
 
     rule_ctx_t rule = {0};
     rule.flow_pps = flow_pps;
@@ -530,6 +543,16 @@ int xdp_prog_main(struct xdp_md *ctx)
         {
             break;
         }
+    }
+#endif
+
+#if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
+    if (unlikely(unconn_rl_defer))
+    {
+        return finish_outbound_udp_unconn_defer(stats, iph, iph6, &src_ip6, &dst_ip6,
+                                                src_port, dst_port, now,
+                                                ip_pps ? ip_pps : flow_pps,
+                                                unconn_rl_defer, &rule);
     }
 #endif
 

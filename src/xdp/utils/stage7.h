@@ -216,10 +216,14 @@ static __always_inline int check_allow_guards(
 }
 
 #if defined(ENABLE_FILTERS) && defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
+#define UNCONN_UDP_RL_DEFER_SOFT (-1)
+#define UNCONN_UDP_RL_DEFER_HARD (-2)
+
 // Bounded pass for unconnected local ephemeral UDP sockets (BPF_TCP_CLOSE):
 //   1. Read-only port-bucket saturation short-circuit (O(1) drop on spoofed-source floods before LRU);
 //   2. Dedicated per-IP LRU stats (isolated from inbound map_ip_stats) + per-flow stats:
-//      abusers are dropped and banned without charging the shared port bucket;
+//      on Tier-1/Tier-2 excess, defers to Stage 7 rule loop (without charging the port bucket) so
+//      explicit src_ip/src_ip6 ALLOW whitelists are exempt, while non-whitelisted traffic fails closed;
 //   3. Commit to shared per-port bucket only for packets passing per-flow/per-IP checks;
 //   4. Never grants map_allow_ip.
 static __always_inline int handle_outbound_udp_unconn(
@@ -232,7 +236,11 @@ static __always_inline int handle_outbound_udp_unconn(
     u16 dst_port,
     u8 protocol,
     u16 pkt_len,
-    u64 now)
+    u64 now,
+    u64 *out_ip_pps,
+    u64 *out_ip_bps,
+    u64 *out_flow_pps,
+    u64 *out_flow_bps)
 {
 #ifndef ENABLE_IPV6
     (void)iph6;
@@ -302,21 +310,18 @@ static __always_inline int handle_outbound_udp_unconn(
 
     if (unlikely(unconn_over_rate))
     {
-        // Two-tier policy: Tier-1 soft limit excess is drop-only (lets QUIC/BBR back off without
-        // false-banning CDN IPs or charging the port bucket); only Tier-2 hard abuse revokes
-        // map_allow_ip and bans the source into map_block.
+        // Slow path: defer to Stage 7 rule loop so explicit src_ip/src_ip6 ALLOW rules are exempt.
+        *out_ip_pps = unconn_ip_pps;
+        *out_ip_bps = unconn_ip_bps;
+        *out_flow_pps = unconn_flow_pps;
+        *out_flow_bps = unconn_flow_bps;
 #ifdef ENABLE_OUTBOUND_UDP_UNCONN_BLOCK
         if (unlikely(unconn_hard_abuse))
         {
-            revoke_allow_ip_shield(iph, iph6, src_ip6);
-            block_src_with_log(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_UDP,
-                               ntohs(src_port), ntohs(dst_port),
-                               unconn_ip_pps ? unconn_ip_pps : unconn_flow_pps,
-                               OUTBOUND_UDP_UNCONN_BLOCK_TIME, XDP_REASON_DROP_UDP_UNCONN_RL);
+            return UNCONN_UDP_RL_DEFER_HARD;
         }
 #endif
-        inc_pkt_stats(stats, XDP_REASON_DROP_UDP_UNCONN_RL);
-        return XDP_DROP;
+        return UNCONN_UDP_RL_DEFER_SOFT;
     }
 
 #ifdef ENABLE_OUTBOUND_UDP_UNCONN_PORT_RL
@@ -341,6 +346,55 @@ static __always_inline int handle_outbound_udp_unconn(
 #endif
     inc_pkt_stats(stats, XDP_REASON_ALLOW_OUTBOUND);
     return XDP_PASS;
+}
+
+static __always_inline int finish_outbound_udp_unconn_defer(
+    stats_t *stats,
+    struct iphdr *iph,
+    struct ipv6hdr *iph6,
+    const u128 *src_ip6,
+    const u128 *dst_ip6,
+    u16 src_port,
+    u16 dst_port,
+    u64 now,
+    u64 log_pps,
+    int unconn_rl_defer,
+    const rule_ctx_t *rule)
+{
+#if !defined(ENABLE_OUTBOUND_UDP_UNCONN_BLOCK)
+    (void)iph;
+    (void)iph6;
+    (void)src_ip6;
+    (void)dst_ip6;
+    (void)src_port;
+    (void)dst_port;
+    (void)now;
+    (void)log_pps;
+    (void)unconn_rl_defer;
+#elif !defined(ENABLE_IPV6)
+    (void)iph6;
+    (void)src_ip6;
+    (void)dst_ip6;
+#endif
+    if (rule->matched && rule->action != 0 && rule->has_src_ip)
+    {
+        inc_pkt_stats(stats, XDP_REASON_ALLOW_OUTBOUND);
+        return XDP_PASS;
+    }
+
+    // Two-tier fail-closed policy: Tier-1 soft limit excess is drop-only (lets QUIC/BBR back off
+    // without false-banning CDN IPs); only Tier-2 hard abuse revokes map_allow_ip and bans.
+#ifdef ENABLE_OUTBOUND_UDP_UNCONN_BLOCK
+    if (unlikely(unconn_rl_defer == UNCONN_UDP_RL_DEFER_HARD))
+    {
+        revoke_allow_ip_shield(iph, iph6, src_ip6);
+        block_src_with_log(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_UDP,
+                           ntohs(src_port), ntohs(dst_port), log_pps,
+                           OUTBOUND_UDP_UNCONN_BLOCK_TIME, XDP_REASON_DROP_UDP_UNCONN_RL);
+    }
+#endif
+    inc_pkt_stats(stats, XDP_REASON_DROP_UDP_UNCONN_RL);
+    return XDP_DROP;
 }
 #endif
 

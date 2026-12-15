@@ -1079,12 +1079,31 @@ static void test_outbound_bypass(void)
 #endif
 
 #if defined(ENABLE_OUTBOUND_ALLOW_IP_SHIELD) && defined(ENABLE_ALLOW_CACHE) && defined(ENABLE_OUTBOUND_UDP_UNCONN_BLOCK) && (OUTBOUND_UDP_UNCONN_BLOCK_IP_BPS > 0)
-    // Tier 1 keeps map_allow_ip intact; Tier 2 (> OUTBOUND_UDP_UNCONN_BLOCK_IP_BPS) revokes
-    // map_allow_ip and bans into map_block so a shielded flooder is silenced at Stage 2.
+    // Explicit src_ip ALLOW whitelist MUST exempt trusted peers even above Tier-2 BLOCK_IP_BPS
+    // (passes without banning or revoking map_allow_ip).
     u64 dual_exp = mock_time_ns + (u64)OUTBOUND_BYPASS_ALLOW_IP_TIME * NANO_TO_SEC;
     assert(update(&map_allow_ip, &ob_ip->saddr, &dual_exp, BPF_ANY) == 0);
-    filter.block_time = 60;
+    filter_t saved_wl_f = filter;
+    filter = (filter_t){0};
+    filter.set = 1;
+    filter.enabled = 1;
+    filter.action = 1;
+    filter.ip.do_src_ip = 1;
+    filter.ip.src_ip = ob_ip->saddr;
+    filter.ip.src_cidr = 32;
     mock_use_udp_unconn_ip_stats = 1;
+    mock_udp_unconn_ip_stats.pps = 1;
+    mock_udp_unconn_ip_stats.bps = OUTBOUND_UDP_UNCONN_BLOCK_IP_BPS;
+    mock_udp_unconn_ip_stats.next_update = mock_time_ns + NANO_TO_SEC;
+    prev_blocks_u4 = mock_block_updates;
+    assert(run(ob_pkt, udp4_len) == XDP_PASS);
+    assert(mock_block_updates == prev_blocks_u4);
+    assert(lookup(&map_allow_ip, &ob_ip->saddr) != NULL);
+    filter = saved_wl_f;
+
+    // Non-whitelisted shielded peer exceeding Tier-2 (> OUTBOUND_UDP_UNCONN_BLOCK_IP_BPS)
+    // revokes map_allow_ip and bans into map_block so a flooder is silenced at Stage 2.
+    filter.block_time = 60;
     mock_udp_unconn_ip_stats.pps = 1;
     mock_udp_unconn_ip_stats.bps = OUTBOUND_UDP_UNCONN_BLOCK_IP_BPS;
     mock_udp_unconn_ip_stats.next_update = mock_time_ns + NANO_TO_SEC;
