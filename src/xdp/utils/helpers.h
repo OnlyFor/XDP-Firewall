@@ -13,6 +13,13 @@
 #include <bpf/bpf_helpers.h>
 #endif
 
+#if defined(USE_BPF_FOR) && defined(__bpf__) && !defined(__BPF_FUNC_MAPPER_APPLY)
+// Bundled xdp-tools UAPI <linux/bpf.h> predates Linux 6.4 open-coded iterators.
+struct bpf_iter_num {
+    __u64 __opaque[1];
+} __attribute__((aligned(8)));
+#endif
+
 #include <xdp/utils/maps.h>
 
 #ifdef ENABLE_ARP_FILTER
@@ -147,7 +154,11 @@ struct tfo_scan_ctx
     int found;
 };
 
+#ifdef USE_BPF_FOR
+static __always_inline long scan_tfo_option(u32 index, void *data)
+#else
 static long scan_tfo_option(u32 index, void *data)
+#endif
 {
     struct tfo_scan_ctx *scan = data;
     u32 pos = scan->pos;
@@ -221,9 +232,20 @@ static __always_inline int tcp_has_tfo_cookie(struct tcphdr *tcph, void *data_en
         .opt_len = opt_len,
     };
 
-    // Use a helper callback to avoid expanding the packet-dependent loop in the verifier.
     // A 6-byte option in a 40-byte options area can start at offsets 0 through 34.
+#ifdef USE_BPF_FOR
+    int i;
+    bpf_for(i, 0, 35)
+    {
+        if (scan_tfo_option((u32)i, &scan))
+        {
+            break;
+        }
+    }
+#else
+    // Use a helper callback to avoid expanding the packet-dependent loop in the verifier.
     bpf_loop(35, scan_tfo_option, &scan, 0);
+#endif
     return scan.found;
 }
 #endif
@@ -503,12 +525,16 @@ static __noinline u64 syn_ip_rl_check6(const u128 *src_ip6, u64 now)
 #ifdef ENABLE_TCP_SYN_GLOBAL_RL
 static __noinline u64 syn_global_rl_check(u64 now)
 {
+#ifdef ENABLE_PERCPU_LRU
     u32 zero = 0;
     pps_rl_stats_t *st = bpf_map_lookup_elem(&map_syn_global_rl, &zero);
     if (!st)
     {
         return 0;
     }
+#else
+    pps_rl_stats_t *st = &syn_global_rl_state;
+#endif
     // Read-only saturation short-circuit: once over cap in this 1s window, avoid LOCK XADD bouncing.
     if (now <= st->next_update && st->pps > TCP_SYN_GLOBAL_MAX_PPS)
     {
@@ -555,12 +581,16 @@ static __noinline u64 icmp_ip_rl_check6(const u128 *src_ip6, u64 now)
 #ifdef ENABLE_ICMP_GLOBAL_RL
 static __noinline u64 icmp_global_rl_check(u64 now)
 {
+#ifdef ENABLE_PERCPU_LRU
     u32 zero = 0;
     pps_rl_stats_t *st = bpf_map_lookup_elem(&map_icmp_global_rl, &zero);
     if (!st)
     {
         return 0;
     }
+#else
+    pps_rl_stats_t *st = &icmp_global_rl_state;
+#endif
     // Read-only saturation short-circuit: once over cap in this 1s window, avoid LOCK XADD bouncing.
     if (now <= st->next_update && st->pps > ICMP_GLOBAL_MAX_PPS)
     {

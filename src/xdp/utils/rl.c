@@ -255,12 +255,16 @@ static __always_inline int update_flow6_stats(u64 *pps, u64 *bps, u128 *ip, u16 
 static __always_inline int update_outbound_udp_port_stats(u64 *pps, u64 *bps, u16 dport_host, u16 pkt_len, u64 now)
 {
     u32 key = (u32)(dport_host & (OUTBOUND_UDP_UNCONN_PORT_BUCKETS - 1));
+#ifdef ENABLE_PERCPU_LRU
     cl_stats_t *stats = bpf_map_lookup_elem(&map_outbound_udp_port_stats, &key);
 
     if (!stats)
     {
         return 0;
     }
+#else
+    cl_stats_t *stats = &outbound_udp_port_stats[key];
+#endif
 
     if (now > stats->next_update)
     {

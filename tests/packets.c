@@ -94,6 +94,10 @@ struct test_xdp_md { unsigned long data, data_end; };
 #define bpf_ktime_get_coarse_ns() mock_now()
 #define bpf_xdp_get_buff_len(ctx) ((u64)((ctx)->data_end - (ctx)->data))
 #define bpf_loop loop
+#ifdef bpf_for
+#undef bpf_for
+#endif
+#define bpf_for(i, start, end) for ((i) = (start); (i) < (end); (i)++)
 #define bpf_skc_lookup_tcp mock_skc_lookup_tcp
 #define bpf_sk_lookup_udp mock_sk_lookup_udp
 #define bpf_sk_release mock_sk_release
@@ -171,7 +175,11 @@ static void mock_reset_ob_log(void)
 }
 #endif
 #ifdef ENABLE_OUTBOUND_UDP_UNCONN_PORT_RL
+#ifdef ENABLE_PERCPU_LRU
 static cl_stats_t mock_outbound_udp_port_stats[OUTBOUND_UDP_UNCONN_PORT_BUCKETS];
+#else
+#define mock_outbound_udp_port_stats outbound_udp_port_stats
+#endif
 static void mock_reset_udp_port_stats(void)
 {
     memset(mock_outbound_udp_port_stats, 0, sizeof(mock_outbound_udp_port_stats));
@@ -186,8 +194,17 @@ static struct { u32 key; pps_rl_stats_t val; int used; } mock_icmp_rl[MOCK_PPS_R
 static struct { u128 key; pps_rl_stats_t val; int used; } mock_syn_rl6[MOCK_PPS_RL_CAP];
 static struct { u128 key; pps_rl_stats_t val; int used; } mock_icmp_rl6[MOCK_PPS_RL_CAP];
 #endif
+#ifdef ENABLE_PERCPU_LRU
 static pps_rl_stats_t mock_syn_global_rl;
 static pps_rl_stats_t mock_icmp_global_rl;
+#else
+#ifdef ENABLE_TCP_SYN_GLOBAL_RL
+#define mock_syn_global_rl syn_global_rl_state
+#endif
+#ifdef ENABLE_ICMP_GLOBAL_RL
+#define mock_icmp_global_rl icmp_global_rl_state
+#endif
+#endif
 static void mock_reset_syn_icmp_rl(void)
 {
     memset(mock_syn_rl, 0, sizeof(mock_syn_rl));
@@ -196,8 +213,12 @@ static void mock_reset_syn_icmp_rl(void)
     memset(mock_syn_rl6, 0, sizeof(mock_syn_rl6));
     memset(mock_icmp_rl6, 0, sizeof(mock_icmp_rl6));
 #endif
+#ifdef ENABLE_TCP_SYN_GLOBAL_RL
     memset(&mock_syn_global_rl, 0, sizeof(mock_syn_global_rl));
+#endif
+#ifdef ENABLE_ICMP_GLOBAL_RL
     memset(&mock_icmp_global_rl, 0, sizeof(mock_icmp_global_rl));
+#endif
 }
 #endif
 static void *lookup(const void *map, const void *key)
@@ -230,7 +251,7 @@ static void *lookup(const void *map, const void *key)
     }
 #endif
 #endif
-#ifdef ENABLE_OUTBOUND_UDP_UNCONN_PORT_RL
+#if defined(ENABLE_OUTBOUND_UDP_UNCONN_PORT_RL) && defined(ENABLE_PERCPU_LRU)
     if (map == &map_outbound_udp_port_stats)
     {
         u32 idx = *(const u32 *)key;
@@ -257,7 +278,7 @@ static void *lookup(const void *map, const void *key)
     }
 #endif
 #endif
-#ifdef ENABLE_TCP_SYN_GLOBAL_RL
+#if defined(ENABLE_TCP_SYN_GLOBAL_RL) && defined(ENABLE_PERCPU_LRU)
     if (map == &map_syn_global_rl) return &mock_syn_global_rl;
 #endif
 #ifdef ENABLE_ICMP_IP_RL
@@ -280,7 +301,7 @@ static void *lookup(const void *map, const void *key)
     }
 #endif
 #endif
-#ifdef ENABLE_ICMP_GLOBAL_RL
+#if defined(ENABLE_ICMP_GLOBAL_RL) && defined(ENABLE_PERCPU_LRU)
     if (map == &map_icmp_global_rl) return &mock_icmp_global_rl;
 #endif
 #ifdef ENABLE_RL_FLOW

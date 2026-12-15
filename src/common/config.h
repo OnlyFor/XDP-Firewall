@@ -70,6 +70,10 @@
 // If you're not using IPv6, this will speed up performance of the XDP program.
 #define ENABLE_IPV6
 
+// If enabled, uses BPF open-coded numeric iterator bpf_for() (Linux 6.4+) for rule/option loops,
+// avoiding bpf_loop() callback indirection overhead. Comment out to fall back to USE_NEW_LOOP (bpf_loop).
+#define USE_BPF_FOR
+
 // If enabled, uses a newer bpf_loop() function when choosing a source port for a new connection.
 // This allows for a much higher source port range. However, it requires a more recent kernel.
 #define USE_NEW_LOOP

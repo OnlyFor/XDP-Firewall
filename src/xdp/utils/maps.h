@@ -104,17 +104,17 @@ struct
 #endif
 
 #ifdef ENABLE_OUTBOUND_UDP_UNCONN_PORT_RL
+#ifdef ENABLE_PERCPU_LRU
 struct
 {
-#ifdef ENABLE_PERCPU_LRU
     __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
-#else
-    __uint(type, BPF_MAP_TYPE_ARRAY);
-#endif
     __uint(max_entries, OUTBOUND_UDP_UNCONN_PORT_BUCKETS);
     __type(key, u32);
     __type(value, cl_stats_t);
 } map_outbound_udp_port_stats SEC(".maps");
+#else
+static cl_stats_t outbound_udp_port_stats[OUTBOUND_UDP_UNCONN_PORT_BUCKETS];
+#endif
 #endif
 
 struct
@@ -179,17 +179,17 @@ struct
 #endif
 
 #ifdef ENABLE_TCP_SYN_GLOBAL_RL
+#ifdef ENABLE_PERCPU_LRU
 struct
 {
-#ifdef ENABLE_PERCPU_LRU
     __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
-#else
-    __uint(type, BPF_MAP_TYPE_ARRAY);
-#endif
     __uint(max_entries, 1);
     __type(key, u32);
     __type(value, pps_rl_stats_t);
 } map_syn_global_rl SEC(".maps");
+#else
+static pps_rl_stats_t syn_global_rl_state;
+#endif
 #endif
 
 #ifdef ENABLE_ICMP_IP_RL
@@ -217,17 +217,17 @@ struct
 #endif
 
 #ifdef ENABLE_ICMP_GLOBAL_RL
+#ifdef ENABLE_PERCPU_LRU
 struct
 {
-#ifdef ENABLE_PERCPU_LRU
     __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
-#else
-    __uint(type, BPF_MAP_TYPE_ARRAY);
-#endif
     __uint(max_entries, 1);
     __type(key, u32);
     __type(value, pps_rl_stats_t);
 } map_icmp_global_rl SEC(".maps");
+#else
+static pps_rl_stats_t icmp_global_rl_state;
+#endif
 #endif
 
 // new added

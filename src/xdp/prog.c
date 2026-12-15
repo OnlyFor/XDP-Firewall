@@ -1403,7 +1403,16 @@ int xdp_prog_main(struct xdp_md *ctx)
     rule.iph6 = iph6;
     rule.icmph6 = icmp6h;
 
-#ifdef USE_NEW_LOOP
+#ifdef USE_BPF_FOR
+    int i;
+    bpf_for(i, 0, MAX_FILTERS)
+    {
+        if (process_rule((u32)i, &rule))
+        {
+            break;
+        }
+    }
+#elif defined(USE_NEW_LOOP)
     bpf_loop(MAX_FILTERS, process_rule, &rule, 0);
 #else
 #pragma unroll 30
