@@ -124,10 +124,11 @@
 //     仅对全网公开端口生效，超限丢弃并可选拉黑（TCP_SYN_IP_BLOCK_TIME 秒，0 = 只丢不封）；
 //   - 对应阈值设为 0 即编译期关闭该项。
 #define TCP_SYN_IP_MAX_PPS       40      // 单 IP 纯 SYN 上限（PPS），0 = 关闭
+#define TCP_SYN_IP_SHIELD_REVOKE_PPS 200 // 带 map_allow_ip 护盾单 IP 纯 SYN 吊销护盾阈值（PPS），0 = 不吊销
 #define TCP_SYN_IP_BLOCK_TIME    300     // 单 IP 纯 SYN 超限封禁秒数，0 = 只丢不封
 #define TCP_SYN_IP_RL_MAX        16384   // 单 IP 纯 SYN 限速 LRU 容量（v4/v6 各 ~0.8–1.0 MB）
 #define TCP_SYN_GLOBAL_MAX_PPS   2000    // 全局纯 SYN 总上限（PPS），0 = 关闭
-#if TCP_SYN_IP_MAX_PPS < 0 || TCP_SYN_IP_BLOCK_TIME < 0 || TCP_SYN_IP_BLOCK_TIME > 16777215 || TCP_SYN_GLOBAL_MAX_PPS < 0 || TCP_SYN_IP_RL_MAX < 1
+#if TCP_SYN_IP_MAX_PPS < 0 || TCP_SYN_IP_SHIELD_REVOKE_PPS < 0 || TCP_SYN_IP_BLOCK_TIME < 0 || TCP_SYN_IP_BLOCK_TIME > 16777215 || TCP_SYN_GLOBAL_MAX_PPS < 0 || TCP_SYN_IP_RL_MAX < 1
 #error "TCP_SYN_* settings out of range (TCP_SYN_IP_BLOCK_TIME 0..16777215, TCP_SYN_IP_RL_MAX >= 1)"
 #endif
 #if TCP_SYN_IP_MAX_PPS > 0

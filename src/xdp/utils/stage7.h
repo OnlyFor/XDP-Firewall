@@ -11,6 +11,30 @@
 #include <xdp/utils/helpers.h>
 #include <xdp/utils/maps.h>
 
+#if (defined(ENABLE_TCP_SYN_IP_RL) && (TCP_SYN_IP_BLOCK_TIME > 0) && (TCP_SYN_IP_SHIELD_REVOKE_PPS > 0)) || \
+    (defined(ENABLE_FILTERS) && defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN) && (OUTBOUND_UDP_UNCONN_BLOCK_TIME > 0))
+static __always_inline void revoke_allow_ip_shield(
+    struct iphdr *iph,
+    struct ipv6hdr *iph6,
+    const u128 *src_ip6)
+{
+#ifndef ENABLE_IPV6
+    (void)iph6;
+    (void)src_ip6;
+#endif
+    if (iph)
+    {
+        bpf_map_delete_elem(&map_allow_ip, &iph->saddr);
+    }
+#ifdef ENABLE_IPV6
+    else if (iph6)
+    {
+        bpf_map_delete_elem(&map_allow_ip6, src_ip6);
+    }
+#endif
+}
+#endif
+
 #if defined(ENABLE_TCP_SYN_IP_RL) || defined(ENABLE_ICMP_IP_RL)
 static __always_inline int check_per_ip_syn_icmp_rl(
     stats_t *stats,
@@ -51,6 +75,15 @@ static __always_inline int check_per_ip_syn_icmp_rl(
         if (unlikely(syn_pps > TCP_SYN_IP_MAX_PPS))
         {
 #if TCP_SYN_IP_BLOCK_TIME > 0
+#if TCP_SYN_IP_SHIELD_REVOKE_PPS > 0
+            // Two-tier shield handling: normal NAT bursts (MAX_PPS..SHIELD_REVOKE_PPS) keep
+            // map_allow_ip intact, while blatant floods (> SHIELD_REVOKE_PPS) revoke the shield
+            // so Stage 2 silences the source before it can starve TCP_SYN_GLOBAL_MAX_PPS.
+            if (unlikely(syn_pps > TCP_SYN_IP_SHIELD_REVOKE_PPS))
+            {
+                revoke_allow_ip_shield(iph, iph6, src_ip6);
+            }
+#endif
             block_src_with_log(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP, syn_sport, syn_dport,
                                syn_pps, TCP_SYN_IP_BLOCK_TIME, XDP_REASON_DROP_TCP_SYN_IP_RL);
 #endif
@@ -253,9 +286,10 @@ static __always_inline int handle_outbound_udp_unconn(
 
     if (unlikely(unconn_over_rate))
     {
-        // Block single-IP abusers into map_block (honoring map_allow_ip shield and private/own
-        // IP checks) so Stage 2 silences them before they can saturate the shared per-port bucket.
+        // Unconnected UDP stats are isolated from inbound 443; revoke any map_allow_ip shield
+        // on excess so a shielded single IP cannot starve the shared per-port bucket.
 #if OUTBOUND_UDP_UNCONN_BLOCK_TIME > 0
+        revoke_allow_ip_shield(iph, iph6, src_ip6);
         block_src_with_log(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_UDP,
                            ntohs(src_port), ntohs(dst_port), unconn_ip_pps,
                            OUTBOUND_UDP_UNCONN_BLOCK_TIME, XDP_REASON_DROP_UDP_UNCONN_RL);

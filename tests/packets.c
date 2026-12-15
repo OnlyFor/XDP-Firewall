@@ -1064,9 +1064,9 @@ static void test_outbound_bypass(void)
     assert(mock_block_updates == prev_blocks_u4);
 #endif
 
-#if defined(ENABLE_OUTBOUND_ALLOW_IP_SHIELD) && defined(ENABLE_ALLOW_CACHE) && (OUTBOUND_UDP_UNCONN_MAX_IP_BPS < ALLOW_CACHE_MAX_IP_BPS)
-    // Dual-role peer holding map_allow_ip shield whose rate exceeds OUTBOUND_UDP_UNCONN_MAX_IP_BPS
-    // drops directly with DROP_UDP_UNCONN_RL WITHOUT revoking its shield or spamming logs.
+#if defined(ENABLE_OUTBOUND_ALLOW_IP_SHIELD) && defined(ENABLE_ALLOW_CACHE) && (OUTBOUND_UDP_UNCONN_BLOCK_TIME > 0)
+    // Shielded peer exceeding dedicated unconnected UDP rate limit revokes map_allow_ip and
+    // gets banned into map_block so a single shielded IP cannot starve the shared per-port bucket.
     u64 dual_exp = mock_time_ns + (u64)OUTBOUND_BYPASS_ALLOW_IP_TIME * NANO_TO_SEC;
     assert(update(&map_allow_ip, &ob_ip->saddr, &dual_exp, BPF_ANY) == 0);
     filter.block_time = 60;
@@ -1079,9 +1079,12 @@ static void test_outbound_bypass(void)
     assert(run(ob_pkt, udp4_len) == XDP_DROP);
     mock_use_udp_unconn_ip_stats = 0;
     filter.block_time = 0;
-    assert(mock_block_updates == prev_blocks_u4);
-    assert(mock_log_submits == prev_logs);
-    assert(lookup(&map_allow_ip, &ob_ip->saddr) != NULL);
+    assert(mock_block_updates == prev_blocks_u4 + 1);
+#ifdef ENABLE_FILTER_LOGGING
+    assert(mock_log_submits == prev_logs + 1);
+    assert(mock_log_event.filter_id == -(int)XDP_REASON_DROP_UDP_UNCONN_RL);
+#endif
+    assert(lookup(&map_allow_ip, &ob_ip->saddr) == NULL);
     mock_reset_allow_ip();
 #endif
 #endif
@@ -1896,6 +1899,23 @@ int main(void)
 #endif
 #endif
         mock_reset_allow_ip();
+#if defined(ENABLE_ALLOW_CACHE) && (TCP_SYN_IP_BLOCK_TIME > 0) && (TCP_SYN_IP_SHIELD_REVOKE_PPS > TCP_SYN_IP_MAX_PPS)
+        // 2a. Two-tier shield handling for per-IP pure-SYN RL:
+        //     - Moderate burst (TCP_SYN_IP_MAX_PPS..SHIELD_REVOKE_PPS): drop excess SYN, keep shield;
+        //     - Blatant flood (> SHIELD_REVOKE_PPS): revoke shield and ban into map_block.
+        u64 syn_shield_exp = mock_time_ns + 60 * NANO_TO_SEC;
+        assert(update(&map_allow_ip, &s_ip->saddr, &syn_shield_exp, BPF_ANY) == 0);
+        syn_st->pps = TCP_SYN_IP_MAX_PPS;
+        prev_blocks = mock_block_updates;
+        assert(run(syn_pkt, syn_len) == XDP_DROP);
+        assert(mock_block_updates == prev_blocks);
+        assert(lookup(&map_allow_ip, &s_ip->saddr) != NULL);
+
+        syn_st->pps = TCP_SYN_IP_SHIELD_REVOKE_PPS;
+        assert(run(syn_pkt, syn_len) == XDP_DROP);
+        assert(mock_block_updates == prev_blocks + 1);
+        assert(lookup(&map_allow_ip, &s_ip->saddr) == NULL);
+#endif
         // 2b. Explicit src_ip whitelist rule MUST exempt the peer from per-IP pure-SYN RL.
         filter = (filter_t){.set = 1, .action = 1, .ip = {.do_src_ip = 1, .src_ip = s_ip->saddr, .src_cidr = 32}};
         syn_st->pps = TCP_SYN_IP_MAX_PPS + 100;
