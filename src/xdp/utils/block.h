@@ -1,0 +1,325 @@
+#pragma once
+
+#if defined(ENABLE_TCP_JUNK_FILTER) || defined(ENABLE_UDP_JUNK_FILTER)
+#define JUNK_MATCH_PORT(p)       (dport == (p)) ||
+#define JUNK_MATCH_RANGE(lo, hi) (dport >= (lo) && dport <= (hi)) ||
+#endif
+
+#ifdef ENABLE_TCP_JUNK_FILTER
+#include <linux/tcp.h>
+
+static __noinline int is_tcp_junk_port(u16 dport)
+{
+    return (TCP_JUNK_PORTS(JUNK_MATCH_PORT, JUNK_MATCH_RANGE) 0);
+}
+
+struct tfo_scan_ctx
+{
+    const u8 *options;
+    const void *data_end;
+    u32 opt_len;
+    u32 pos;
+    int found;
+};
+
+static long scan_tfo_option(u32 index, void *data)
+{
+    struct tfo_scan_ctx *scan = data;
+    u32 pos = scan->pos;
+    u32 opt_len = scan->opt_len;
+
+    // A cookie-bearing option needs at least six bytes in the TCP header.
+    if (pos > 34 || pos + 6 > opt_len)
+    {
+        return 1;
+    }
+
+    const u8 *p = scan->options + pos;
+    if ((const void *)(p + 2) > scan->data_end)
+    {
+        return 1;
+    }
+
+    u8 kind = p[0];
+    if (kind == 0) // EOL
+    {
+        return 1;
+    }
+    if (kind == 1) // NOP
+    {
+        scan->pos = pos + 1;
+        return 0;
+    }
+
+    u32 len = p[1];
+    if (len < 2 || len > 40 || pos + len > opt_len)
+    {
+        return 1;
+    }
+
+    // RFC 7413: Kind=34, even length 6..18 for a nonempty cookie.
+    if (kind == 34 && len >= 6 && len <= 18 && !(len & 1))
+    {
+        scan->found = 1;
+        return 1;
+    }
+
+    // Legacy experimental TFO: Kind=254, ExID=0xF989, even length 8..20.
+    if (kind == 254 && len >= 8 && len <= 20 && !(len & 1) &&
+        (const void *)(p + 4) <= scan->data_end && p[2] == 0xF9 && p[3] == 0x89)
+    {
+        scan->found = 1;
+        return 1;
+    }
+
+    scan->pos = pos + len;
+    return 0;
+}
+
+// Scan only SYNs carrying data. The kernel TCP stack authenticates the cookie.
+static __always_inline int tcp_has_tfo_cookie(struct tcphdr *tcph, void *data_end)
+{
+    if (tcph->doff < 7)
+    {
+        return 0;
+    }
+
+    u32 opt_len = (u32)(tcph->doff - 5) * 4;
+    if (opt_len > 40)
+    {
+        return 0;
+    }
+
+    struct tfo_scan_ctx scan = {
+        .options = (const u8 *)(tcph + 1),
+        .data_end = data_end,
+        .opt_len = opt_len,
+    };
+
+    // Use a helper callback to avoid expanding the packet-dependent loop in the verifier.
+    // A 6-byte option in a 40-byte options area can start at offsets 0 through 34.
+    bpf_loop(35, scan_tfo_option, &scan, 0);
+    return scan.found;
+}
+#endif
+
+#ifdef ENABLE_UDP_JUNK_FILTER
+static __noinline int is_udp_junk_port(u16 dport)
+{
+    return (UDP_JUNK_PORTS(JUNK_MATCH_PORT, JUNK_MATCH_RANGE) 0);
+}
+#endif
+
+// 前置过滤器拉黑原因码统一复用 common/reasons.h 中的 xdp_reason_t（日志事件中以负数 filter_id = -(int)reason 传递）
+// 慢路径使用 __noinline 拆分为 IPv4/IPv6 子程序，避免在 Stage 5/6/7 展开 ~18 次导致主栈深和指令数膨胀。
+#if (defined(ENABLE_UDP_JUNK_FILTER) || defined(ENABLE_TCP_JUNK_FILTER)) && (JUNK_FILTER_BLOCK_TIME > 0) || \
+    (defined(ENABLE_TCP_SYN_IP_RL) && (TCP_SYN_IP_BLOCK_TIME > 0)) || \
+    (defined(ENABLE_ICMP_IP_RL) && (ICMP_IP_BLOCK_TIME > 0)) || \
+    (defined(ENABLE_OUTBOUND_UDP_UNCONN) && (OUTBOUND_UDP_UNCONN_BLOCK_TIME > 0))
+static __noinline void block_src4_with_log(
+    u64 addrs,
+    u64 now,
+    u64 ports_proto_len,
+    u64 ip_pps,
+    u64 block_sec_reason)
+{
+    u32 saddr = (u32)(addrs & 0xFFFFFFFFULL);
+    u32 daddr = (u32)(addrs >> 32);
+    u16 sport = (u16)(ports_proto_len & 0xFFFFULL);
+    u16 dport = (u16)((ports_proto_len >> 16) & 0xFFFFULL);
+    u8 protocol = (u8)((ports_proto_len >> 32) & 0xFFULL);
+    u16 pkt_len = (u16)((ports_proto_len >> 40) & 0xFFFFULL);
+    u64 block_sec = (u64)(u32)(block_sec_reason & 0xFFFFFFFFULL);
+    u32 reason = (u32)(block_sec_reason >> 32);
+
+    u8 src_msb = *((u8 *)&saddr);
+    u8 src_b1  = *((u8 *)&saddr + 1);
+    int is_private = (src_msb == 10) ||                                      // 10/8
+                     (src_msb == 100 && src_b1 >= 64 && src_b1 <= 127) ||    // 100.64/10 CGNAT
+                     (src_msb == 127) ||                                     // 127/8
+                     (src_msb == 169 && src_b1 == 254) ||                    // 169.254/16 link-local/metadata
+                     (src_msb == 172 && src_b1 >= 16 && src_b1 <= 31) ||     // 172.16/12
+                     (src_msb == 192 && src_b1 == 168);                      // 192.168/16
+
+    if (is_private || src_msb >= 224 || saddr == 0)
+    {
+        return;
+    }
+#if defined(ENABLE_ARP_FILTER)
+    if (is_my_ip4(saddr))
+    {
+        return;
+    }
+#endif
+    u64 *allow_exp = bpf_map_lookup_elem(&map_allow_ip, &saddr);
+    if (allow_exp && *allow_exp > now)
+    {
+        return;
+    }
+
+    u64 expire = now + (block_sec * NANO_TO_SEC);
+    if (bpf_map_update_elem(&map_block, &saddr, &expire, BPF_ANY) != 0)
+    {
+        return;
+    }
+
+#if defined(ENABLE_FILTERS) && defined(ENABLE_FILTER_LOGGING)
+    filter_log_event_t *e = bpf_ringbuf_reserve(&map_filter_log, sizeof(*e), 0);
+    if (e)
+    {
+        e->ts = now;
+        e->filter_id = -(int)reason;
+        e->src_port = htons(sport);
+        e->dst_port = htons(dport);
+        e->ip_pps = ip_pps;
+        e->ip_bps = 0;
+        e->flow_pps = 0;
+        e->flow_bps = 0;
+        e->protocol = protocol;
+        e->flags = 0;
+        e->src_ip = saddr;
+        e->dst_ip = daddr;
+        e->src_ip6[0] = 0;
+        e->src_ip6[1] = 0;
+        e->src_ip6[2] = 0;
+        e->src_ip6[3] = 0;
+        e->dst_ip6[0] = 0;
+        e->dst_ip6[1] = 0;
+        e->dst_ip6[2] = 0;
+        e->dst_ip6[3] = 0;
+        e->length = (int)pkt_len;
+        bpf_ringbuf_submit(e, 0);
+    }
+#else
+    (void)daddr;
+    (void)sport;
+    (void)dport;
+    (void)protocol;
+    (void)pkt_len;
+    (void)ip_pps;
+    (void)reason;
+#endif
+}
+
+#ifdef ENABLE_IPV6
+static __noinline void block_src6_with_log(
+    const u128 *src_ip6,
+    const u128 *dst_ip6,
+    u64 now,
+    u64 ports_proto_len,
+    u64 pps_sec_reason)
+{
+    u128 s6 = 0;
+    memcpy(&s6, src_ip6, sizeof(s6));
+    u8 s6_msb = *((u8 *)&s6);
+    if (s6_msb == 0 || s6_msb >= 0xfc)
+    {
+        return;
+    }
+#if defined(ENABLE_NDP_FILTER)
+    if (is_my_ip6(&s6))
+    {
+        return;
+    }
+#endif
+    u64 *allow_exp6 = bpf_map_lookup_elem(&map_allow_ip6, &s6);
+    if (allow_exp6 && *allow_exp6 > now)
+    {
+        return;
+    }
+
+    u64 block_sec = (u64)(pps_sec_reason & 0xFFFFFFULL);
+    u64 expire = now + (block_sec * NANO_TO_SEC);
+    if (bpf_map_update_elem(&map_block6, &s6, &expire, BPF_ANY) != 0)
+    {
+        return;
+    }
+
+#if defined(ENABLE_FILTERS) && defined(ENABLE_FILTER_LOGGING)
+    u16 sport = (u16)(ports_proto_len & 0xFFFFULL);
+    u16 dport = (u16)((ports_proto_len >> 16) & 0xFFFFULL);
+    u8 protocol = (u8)((ports_proto_len >> 32) & 0xFFULL);
+    u16 pkt_len = (u16)((ports_proto_len >> 40) & 0xFFFFULL);
+    u32 reason = (u32)((pps_sec_reason >> 24) & 0xFFULL);
+    u64 ip_pps = (u64)(u32)(pps_sec_reason >> 32);
+
+    filter_log_event_t *e = bpf_ringbuf_reserve(&map_filter_log, sizeof(*e), 0);
+    if (e)
+    {
+        e->ts = now;
+        e->filter_id = -(int)reason;
+        e->src_port = htons(sport);
+        e->dst_port = htons(dport);
+        e->ip_pps = ip_pps;
+        e->ip_bps = 0;
+        e->flow_pps = 0;
+        e->flow_bps = 0;
+        e->protocol = protocol;
+        e->flags = 0;
+        e->src_ip = 0;
+        e->dst_ip = 0;
+        memcpy(e->src_ip6, &s6, sizeof(e->src_ip6));
+        memcpy(e->dst_ip6, dst_ip6, sizeof(e->dst_ip6));
+        e->length = (int)pkt_len;
+        bpf_ringbuf_submit(e, 0);
+    }
+#else
+    (void)dst_ip6;
+    (void)ports_proto_len;
+#endif
+}
+#endif
+
+static __always_inline void block_src_with_log(
+    struct iphdr *iph,
+    struct ipv6hdr *iph6,
+    const u128 *src_ip6,
+    const u128 *dst_ip6,
+    u64 now,
+    u8 protocol,
+    u16 sport,
+    u16 dport,
+    u64 ip_pps,
+    u64 block_sec,
+    xdp_reason_t reason)
+{
+#ifndef ENABLE_IPV6
+    (void)iph6;
+    (void)src_ip6;
+    (void)dst_ip6;
+#endif
+    if (iph)
+    {
+        u32 full_len = (u32)ntohs(iph->tot_len) + 14U;
+        u16 pkt_len = (full_len > 65535U) ? 65535U : (u16)full_len;
+        u64 addrs = ((u64)iph->daddr << 32) | (u64)iph->saddr;
+        u64 ports_proto_len = ((u64)pkt_len << 40) | ((u64)protocol << 32) |
+                              ((u64)dport << 16) | (u64)sport;
+        u64 block_sec_reason = ((u64)(u32)reason << 32) | (u64)(u32)block_sec;
+        block_src4_with_log(addrs, now, ports_proto_len, ip_pps, block_sec_reason);
+    }
+#ifdef ENABLE_IPV6
+    else if (iph6)
+    {
+        _Static_assert(XDP_REASON_MAX <= 255, "XDP_REASON_MAX must fit in 8 bits for block_src6_with_log");
+        u32 full_len = (u32)ntohs(iph6->payload_len) + 54U;
+        u16 pkt_len = (full_len > 65535U) ? 65535U : (u16)full_len;
+        u64 ports_proto_len = ((u64)pkt_len << 40) | ((u64)protocol << 32) |
+                              ((u64)dport << 16) | (u64)sport;
+        u32 pps32 = (ip_pps > 0xFFFFFFFFULL) ? 0xFFFFFFFFU : (u32)ip_pps;
+        u32 sec24 = (block_sec > 0xFFFFFFULL) ? 0xFFFFFFU : (u32)block_sec;
+        u64 pps_sec_reason = ((u64)pps32 << 32) | ((u64)(u8)reason << 24) | (u64)sec24;
+        block_src6_with_log(src_ip6, dst_ip6, now, ports_proto_len, pps_sec_reason);
+    }
+#endif
+}
+#endif
+
+#if defined(ENABLE_UDP_JUNK_FILTER) || defined(ENABLE_TCP_JUNK_FILTER)
+#if JUNK_FILTER_BLOCK_TIME > 0
+static __always_inline void junk_block_src(struct iphdr* iph, struct ipv6hdr* iph6, const u128* src_ip6, const u128* dst_ip6, u64 now, u8 protocol, u16 sport, u16 dport, xdp_reason_t reason)
+{
+    block_src_with_log(iph, iph6, src_ip6, dst_ip6, now, protocol, sport, dport, 0, JUNK_FILTER_BLOCK_TIME, reason);
+}
+#endif
+#endif
