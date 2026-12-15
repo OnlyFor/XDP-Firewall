@@ -218,6 +218,9 @@ static pps_rl_stats_t mock_icmp_global_rl;
 #ifdef ENABLE_ICMP_GLOBAL_RL
 #define mock_icmp_global_rl icmp_global_rl_state
 #endif
+#if defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && (TCP_NO_SOCK_PASS_MAX_PPS > 0)
+#define mock_tcp_no_sock_global_rl tcp_no_sock_global_rl_state
+#endif
 #endif
 static void mock_reset_syn_icmp_rl(void)
 {
@@ -232,6 +235,9 @@ static void mock_reset_syn_icmp_rl(void)
 #endif
 #ifdef ENABLE_ICMP_GLOBAL_RL
     memset(&mock_icmp_global_rl, 0, sizeof(mock_icmp_global_rl));
+#endif
+#if defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && (TCP_NO_SOCK_PASS_MAX_PPS > 0)
+    memset(&mock_tcp_no_sock_global_rl, 0, sizeof(mock_tcp_no_sock_global_rl));
 #endif
 }
 #endif
@@ -2022,29 +2028,65 @@ int main(void)
         ack_tcp->ack = 1;
         ack_tcp->window = htons(1024);
 
-        // 1. Orphan ACK to LISTEN socket with invalid SYN cookie -> DROP (TCP_NO_SOCK), no allow_cache entry.
+        // 1. Small-volume orphan ACK/PSH+ACK to LISTEN socket:
+        //    - When TCP_NO_SOCK_PASS_MAX_PPS > 0: PASS to kernel for 1-RTT RST, but NEVER populate allow_cache!
+        //    - When TCP_NO_SOCK_PASS_MAX_PPS == 0: DROP immediately (TCP_NO_SOCK).
         u64 prev_nosock = counters.cnt[XDP_REASON_DROP_TCP_NO_SOCK];
         int prev_releases = mock_sock_releases;
+#if TCP_NO_SOCK_PASS_MAX_PPS > 0
+        memset(&mock_tcp_no_sock_global_rl, 0, sizeof(mock_tcp_no_sock_global_rl));
+        ack_tcp->psh = 1;
+        assert(run(ack_pkt, ack_len) == XDP_PASS);
+        assert(counters.cnt[XDP_REASON_DROP_TCP_NO_SOCK] == prev_nosock);
+        assert(mock_syncookie_calls == 1);
+        assert(mock_sock_releases == prev_releases + 1);
+        assert(lookup(&map_allow_ip, &ack_ip->saddr) == NULL);
+
+        // Once global orphan ACK budget is exhausted, further orphan ACKs are dropped (read-only saturation).
+        mock_tcp_no_sock_global_rl.pps = TCP_NO_SOCK_PASS_MAX_PPS;
+        mock_tcp_no_sock_global_rl.next_update = mock_time_ns + NANO_TO_SEC;
+        assert(run(ack_pkt, ack_len) == XDP_DROP);
+        assert(counters.cnt[XDP_REASON_DROP_TCP_NO_SOCK] == prev_nosock + 1);
+        assert(lookup(&map_allow_ip, &ack_ip->saddr) == NULL);
+        u64 sat_nosock_pps = mock_tcp_no_sock_global_rl.pps;
+        assert(sat_nosock_pps == TCP_NO_SOCK_PASS_MAX_PPS + 1);
+        assert(run(ack_pkt, ack_len) == XDP_DROP);
+        assert(mock_tcp_no_sock_global_rl.pps == sat_nosock_pps);
+
+        // Explicit src_ip whitelist rule MUST bypass orphan ACK global cap (still skips allow_cache).
+        filter.ip.do_src_ip = 1;
+        filter.ip.src_ip = ack_ip->saddr;
+        filter.ip.src_cidr = 32;
+        assert(run(ack_pkt, ack_len) == XDP_PASS);
+        assert(lookup(&map_allow_ip, &ack_ip->saddr) == NULL);
+        filter.ip.do_src_ip = 0;
+        filter.ip.src_ip = 0;
+        filter.ip.src_cidr = 0;
+        ack_tcp->psh = 0;
+#else
         assert(run(ack_pkt, ack_len) == XDP_DROP);
         assert(counters.cnt[XDP_REASON_DROP_TCP_NO_SOCK] == prev_nosock + 1);
         assert(mock_syncookie_calls == 1);
         assert(mock_sock_releases == prev_releases + 1);
         assert(lookup(&map_allow_ip, &ack_ip->saddr) == NULL);
+#endif
 
-        // 2. Orphan RST to LISTEN socket -> DROP without calling bpf_tcp_check_syncookie.
+        // 2. Orphan RST to LISTEN socket -> ALWAYS DROP without calling bpf_tcp_check_syncookie.
         ack_tcp->ack = 0;
         ack_tcp->rst = 1;
+        int sc_before_rst = mock_syncookie_calls;
         prev_nosock = counters.cnt[XDP_REASON_DROP_TCP_NO_SOCK];
         assert(run(ack_pkt, ack_len) == XDP_DROP);
         assert(counters.cnt[XDP_REASON_DROP_TCP_NO_SOCK] == prev_nosock + 1);
-        assert(mock_syncookie_calls == 1);
+        assert(mock_syncookie_calls == sc_before_rst);
 
         // 3. Valid SYN-cookie ACK to LISTEN socket -> PASS and populate allow_cache.
         ack_tcp->rst = 0;
         ack_tcp->ack = 1;
         mock_syncookie_ret = 0;
+        int sc_before_valid = mock_syncookie_calls;
         assert(run(ack_pkt, ack_len) == XDP_PASS);
-        assert(mock_syncookie_calls == 2);
+        assert(mock_syncookie_calls == sc_before_valid + 1);
         assert(lookup(&map_allow_ip, &ack_ip->saddr) != NULL);
 
         // 4. Subsequent ACK hits allow_cache fast path without calling bpf_skc_lookup_tcp.
@@ -2056,8 +2098,9 @@ int main(void)
         mock_reset_allow_ip();
         mock_sock.state = BPF_TCP_ESTABLISHED;
         mock_syncookie_ret = -1;
+        int sc_before_est = mock_syncookie_calls;
         assert(run(ack_pkt, ack_len) == XDP_PASS);
-        assert(mock_syncookie_calls == 2);
+        assert(mock_syncookie_calls == sc_before_est);
 
         // 6. No host-netns socket (sk == NULL, e.g. Docker/DNAT) -> falls through to Stage 7 (PASS).
         mock_reset_allow_ip();
@@ -2093,12 +2136,25 @@ int main(void)
         mock_has_sock = 1;
         mock_sock.state = BPF_TCP_LISTEN;
         mock_syncookie_ret = -1;
+#if TCP_NO_SOCK_PASS_MAX_PPS > 0
+        memset(&mock_tcp_no_sock_global_rl, 0, sizeof(mock_tcp_no_sock_global_rl));
+        assert(run(ack6_pkt, ack6_len) == XDP_PASS);
+        u128 ack6_src = 0;
+        memcpy(&ack6_src, &ack6_ip->saddr, sizeof(ack6_src));
+        assert(lookup(&map_allow_ip6, &ack6_src) == NULL);
+
+        mock_tcp_no_sock_global_rl.pps = TCP_NO_SOCK_PASS_MAX_PPS;
+        mock_tcp_no_sock_global_rl.next_update = mock_time_ns + NANO_TO_SEC;
+#endif
         prev_nosock = counters.cnt[XDP_REASON_DROP_TCP_NO_SOCK];
         assert(run(ack6_pkt, ack6_len) == XDP_DROP);
         assert(counters.cnt[XDP_REASON_DROP_TCP_NO_SOCK] == prev_nosock + 1);
 
         mock_syncookie_ret = 0;
         assert(run(ack6_pkt, ack6_len) == XDP_PASS);
+#if TCP_NO_SOCK_PASS_MAX_PPS > 0
+        memset(&mock_tcp_no_sock_global_rl, 0, sizeof(mock_tcp_no_sock_global_rl));
+#endif
 #endif
 
         mock_has_sock = 0;

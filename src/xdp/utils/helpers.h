@@ -472,7 +472,8 @@ static __always_inline void junk_block_src(struct iphdr* iph, struct ipv6hdr* ip
 #endif
 
 #if defined(ENABLE_TCP_SYN_IP_RL) || defined(ENABLE_TCP_SYN_GLOBAL_RL) || \
-    defined(ENABLE_ICMP_IP_RL) || defined(ENABLE_ICMP_GLOBAL_RL)
+    defined(ENABLE_ICMP_IP_RL) || defined(ENABLE_ICMP_GLOBAL_RL) || \
+    (defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && (TCP_NO_SOCK_PASS_MAX_PPS > 0))
 static __always_inline u64 pps_rl_bump(pps_rl_stats_t *st, u64 now)
 {
     if (now > st->next_update)
@@ -606,6 +607,31 @@ static __noinline u64 icmp_global_rl_check(u64 now)
 #include <linux/ipv6.h>
 #include <linux/tcp.h>
 
+#define INBOUND_TCP_OK          0
+#define INBOUND_TCP_ORPHAN_DROP 1
+#define INBOUND_TCP_ORPHAN_ACK  2
+
+#if TCP_NO_SOCK_PASS_MAX_PPS > 0
+static __noinline u64 tcp_no_sock_global_rl_check(u64 now)
+{
+#ifdef ENABLE_PERCPU_LRU
+    u32 zero = 0;
+    pps_rl_stats_t *st = bpf_map_lookup_elem(&map_tcp_no_sock_global_rl, &zero);
+    if (!st)
+    {
+        return 0;
+    }
+#else
+    pps_rl_stats_t *st = &tcp_no_sock_global_rl_state;
+#endif
+    if (now <= st->next_update && st->pps > TCP_NO_SOCK_PASS_MAX_PPS)
+    {
+        return st->pps;
+    }
+    return pps_rl_bump(st, now);
+}
+#endif
+
 static __noinline int is_orphan_inbound_tcp4(struct xdp_md *ctx, u32 l4_offset)
 {
     void *data = (void *)(long)ctx->data;
@@ -613,14 +639,14 @@ static __noinline int is_orphan_inbound_tcp4(struct xdp_md *ctx, u32 l4_offset)
 
     if (unlikely(l4_offset > sizeof(struct ethhdr) + 60))
     {
-        return 0;
+        return INBOUND_TCP_OK;
     }
 
     struct iphdr *iph = data + sizeof(struct ethhdr);
     struct tcphdr *tcph = data + l4_offset;
     if (unlikely((void *)(iph + 1) > data_end || (void *)(tcph + 1) > data_end))
     {
-        return 0;
+        return INBOUND_TCP_OK;
     }
 
     struct bpf_sock_tuple tuple = {0};
@@ -632,24 +658,32 @@ static __noinline int is_orphan_inbound_tcp4(struct xdp_md *ctx, u32 l4_offset)
     struct bpf_sock *sk = bpf_skc_lookup_tcp(ctx, &tuple, sizeof(tuple.ipv4), (u64)BPF_F_CURRENT_NETNS, 0);
     if (!sk)
     {
-        return 0;
+        return INBOUND_TCP_OK;
     }
 
-    int is_orphan = 0;
+    int ret = INBOUND_TCP_OK;
     if (sk->state == BPF_TCP_LISTEN)
     {
-        if (tcph->ack && !tcph->syn && !tcph->rst && !tcph->fin && iph->ihl == 5)
+        if (tcph->ack && !tcph->syn && !tcph->rst)
         {
-            is_orphan = (bpf_tcp_check_syncookie(sk, iph, sizeof(*iph), tcph, sizeof(*tcph)) != 0);
+            if (!tcph->fin && iph->ihl == 5 &&
+                bpf_tcp_check_syncookie(sk, iph, sizeof(*iph), tcph, sizeof(*tcph)) == 0)
+            {
+                ret = INBOUND_TCP_OK;
+            }
+            else
+            {
+                ret = INBOUND_TCP_ORPHAN_ACK;
+            }
         }
         else
         {
-            is_orphan = 1;
+            ret = INBOUND_TCP_ORPHAN_DROP;
         }
     }
 
     bpf_sk_release(sk);
-    return is_orphan;
+    return ret;
 }
 
 #ifdef ENABLE_IPV6
@@ -660,14 +694,14 @@ static __noinline int is_orphan_inbound_tcp6(struct xdp_md *ctx, u32 l4_offset)
 
     if (unlikely(l4_offset > sizeof(struct ethhdr) + 60))
     {
-        return 0;
+        return INBOUND_TCP_OK;
     }
 
     struct ipv6hdr *iph6 = data + sizeof(struct ethhdr);
     struct tcphdr *tcph = data + l4_offset;
     if (unlikely((void *)(iph6 + 1) > data_end || (void *)(tcph + 1) > data_end))
     {
-        return 0;
+        return INBOUND_TCP_OK;
     }
 
     struct bpf_sock_tuple tuple = {0};
@@ -679,24 +713,32 @@ static __noinline int is_orphan_inbound_tcp6(struct xdp_md *ctx, u32 l4_offset)
     struct bpf_sock *sk = bpf_skc_lookup_tcp(ctx, &tuple, sizeof(tuple.ipv6), (u64)BPF_F_CURRENT_NETNS, 0);
     if (!sk)
     {
-        return 0;
+        return INBOUND_TCP_OK;
     }
 
-    int is_orphan = 0;
+    int ret = INBOUND_TCP_OK;
     if (sk->state == BPF_TCP_LISTEN)
     {
-        if (tcph->ack && !tcph->syn && !tcph->rst && !tcph->fin)
+        if (tcph->ack && !tcph->syn && !tcph->rst)
         {
-            is_orphan = (bpf_tcp_check_syncookie(sk, iph6, sizeof(*iph6), tcph, sizeof(*tcph)) != 0);
+            if (!tcph->fin &&
+                bpf_tcp_check_syncookie(sk, iph6, sizeof(*iph6), tcph, sizeof(*tcph)) == 0)
+            {
+                ret = INBOUND_TCP_OK;
+            }
+            else
+            {
+                ret = INBOUND_TCP_ORPHAN_ACK;
+            }
         }
         else
         {
-            is_orphan = 1;
+            ret = INBOUND_TCP_ORPHAN_DROP;
         }
     }
 
     bpf_sk_release(sk);
-    return is_orphan;
+    return ret;
 }
 #endif
 
@@ -719,7 +761,7 @@ static __always_inline int is_orphan_inbound_tcp(
         return is_orphan_inbound_tcp6(ctx, l4_offset);
     }
 #endif
-    return 0;
+    return INBOUND_TCP_OK;
 }
 #endif
 

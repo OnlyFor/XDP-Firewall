@@ -230,6 +230,20 @@ static pps_rl_stats_t icmp_global_rl_state;
 #endif
 #endif
 
+#if defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && (TCP_NO_SOCK_PASS_MAX_PPS > 0)
+#ifdef ENABLE_PERCPU_LRU
+struct
+{
+    __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+    __uint(max_entries, 1);
+    __type(key, u32);
+    __type(value, pps_rl_stats_t);
+} map_tcp_no_sock_global_rl SEC(".maps");
+#else
+static pps_rl_stats_t tcp_no_sock_global_rl_state;
+#endif
+#endif
+
 // new added
 
 struct

@@ -559,9 +559,11 @@ int xdp_prog_main(struct xdp_md *ctx)
                                       has_l4_ports, is_nonfirst_frag, allow_over_rate, &rule);
         }
 
+        int skip_allow_cache = 0;
         if (check_allow_guards(ctx, stats, iph, iph6, &src_ip6, &dst_ip6, l4_offset, now,
                                protocol, tcph != NULL, dst_port, is_pure_syn,
-                               syn_sport, syn_dport, is_non_ndp_icmp, rule.has_src_ip))
+                               syn_sport, syn_dport, is_non_ndp_icmp, rule.has_src_ip,
+                               &skip_allow_cache))
         {
             return XDP_DROP;
         }
@@ -575,7 +577,7 @@ int xdp_prog_main(struct xdp_md *ctx)
         }
 #endif
 #ifdef ENABLE_ALLOW_CACHE
-        if (rule.allow_time > 0 && has_l4_ports && !is_pure_syn && !allow_over_rate)
+        if (rule.allow_time > 0 && has_l4_ports && !is_pure_syn && !allow_over_rate && !skip_allow_cache)
         {
             u64 expire = now + (rule.allow_time * NANO_TO_SEC);
             u64 ports_proto = ((u64)protocol << 32) | ((u64)dst_port << 16) | (u64)src_port;
@@ -600,7 +602,7 @@ int xdp_prog_main(struct xdp_md *ctx)
 
     if (check_allow_guards(ctx, stats, iph, iph6, &src_ip6, &dst_ip6, l4_offset, now,
                            protocol, tcph != NULL, dst_port, is_pure_syn,
-                           syn_sport, syn_dport, is_non_ndp_icmp, 0))
+                           syn_sport, syn_dport, is_non_ndp_icmp, 0, NULL))
     {
         return XDP_DROP;
     }
