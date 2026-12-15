@@ -123,8 +123,8 @@
 #define TCP_SYN_IP_BLOCK_TIME    300     // 单 IP 纯 SYN 超限封禁秒数，0 = 只丢不封
 #define TCP_SYN_IP_RL_MAX        16384   // 单 IP 纯 SYN 限速 LRU 容量（v4/v6 各 ~0.8–1.0 MB）
 #define TCP_SYN_GLOBAL_MAX_PPS   2000    // 全局纯 SYN 总上限（PPS），0 = 关闭
-#if TCP_SYN_IP_MAX_PPS < 0 || TCP_SYN_IP_BLOCK_TIME < 0 || TCP_SYN_GLOBAL_MAX_PPS < 0 || TCP_SYN_IP_RL_MAX < 1
-#error "TCP_SYN_* rate-limit settings must be non-negative (TCP_SYN_IP_RL_MAX >= 1)"
+#if TCP_SYN_IP_MAX_PPS < 0 || TCP_SYN_IP_BLOCK_TIME < 0 || TCP_SYN_IP_BLOCK_TIME > 16777215 || TCP_SYN_GLOBAL_MAX_PPS < 0 || TCP_SYN_IP_RL_MAX < 1
+#error "TCP_SYN_* settings out of range (TCP_SYN_IP_BLOCK_TIME 0..16777215, TCP_SYN_IP_RL_MAX >= 1)"
 #endif
 #if TCP_SYN_IP_MAX_PPS > 0
 #ifndef ENABLE_TCP_JUNK_FILTER
@@ -148,8 +148,8 @@
 #define ICMP_IP_BLOCK_TIME       0       // 单 IP ICMP 超限封禁秒数（默认 0 = 只丢不封，避免 PMTUD/中间路由器突发误封）
 #define ICMP_IP_RL_MAX           4096    // 单 IP ICMP 限速 LRU 容量（v4/v6 各 ~0.2 MB）
 #define ICMP_GLOBAL_MAX_PPS      200     // 全局 ICMP/ICMPv6 总上限（PPS），0 = 关闭
-#if ICMP_IP_MAX_PPS < 0 || ICMP_IP_BLOCK_TIME < 0 || ICMP_GLOBAL_MAX_PPS < 0 || ICMP_IP_RL_MAX < 1
-#error "ICMP_* rate-limit settings must be non-negative (ICMP_IP_RL_MAX >= 1)"
+#if ICMP_IP_MAX_PPS < 0 || ICMP_IP_BLOCK_TIME < 0 || ICMP_IP_BLOCK_TIME > 16777215 || ICMP_GLOBAL_MAX_PPS < 0 || ICMP_IP_RL_MAX < 1
+#error "ICMP_* settings out of range (ICMP_IP_BLOCK_TIME 0..16777215, ICMP_IP_RL_MAX >= 1)"
 #endif
 #if ICMP_IP_MAX_PPS > 0
 #if !defined(ENABLE_ARP_FILTER) && !defined(ENABLE_NDP_FILTER)
@@ -166,8 +166,8 @@
 
 #if defined(ENABLE_UDP_JUNK_FILTER) || defined(ENABLE_TCP_JUNK_FILTER)
 #define JUNK_FILTER_BLOCK_TIME 900     // 扫描 junk 端口后封禁秒数，0 = 不封只丢
-#if JUNK_FILTER_BLOCK_TIME < 0
-#error "JUNK_FILTER_BLOCK_TIME must be >= 0"
+#if JUNK_FILTER_BLOCK_TIME < 0 || JUNK_FILTER_BLOCK_TIME > 16777215
+#error "JUNK_FILTER_BLOCK_TIME must be 0..16777215"
 #endif
 // 高频核心业务目的端口短路：命中后直接跳过 Stage 5 Step 0b / Stage 6 Step E 的 ~30 个垃圾端口判断与子函数调用
 // 注意：此处端口不可与下方 TCP_JUNK_PORTS / UDP_JUNK_PORTS 重叠；留空（#define HOT_TCP_PORTS(F, ...)）可关闭短路
@@ -362,8 +362,8 @@ UDP_JUNK_PORTS(JUNK_ASSERT_NO_OUTBOUND_OVERLAP_PORT, JUNK_ASSERT_NO_OUTBOUND_OVE
 #if (OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS < 0 || OUTBOUND_UDP_UNCONN_MAX_FLOW_BPS < 0 || \
      OUTBOUND_UDP_UNCONN_MAX_IP_PPS < 0   || OUTBOUND_UDP_UNCONN_MAX_IP_BPS < 0   || \
      OUTBOUND_UDP_UNCONN_PORT_MAX_PPS < 0 || OUTBOUND_UDP_UNCONN_PORT_MAX_BPS < 0 || \
-     OUTBOUND_UDP_UNCONN_BLOCK_TIME < 0)
-#error "OUTBOUND_UDP_UNCONN_* rate limits and block time must be >= 0"
+     OUTBOUND_UDP_UNCONN_BLOCK_TIME < 0   || OUTBOUND_UDP_UNCONN_BLOCK_TIME > 16777215)
+#error "OUTBOUND_UDP_UNCONN_* settings out of range (BLOCK_TIME 0..16777215)"
 #endif
 #if (OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS > 0 || OUTBOUND_UDP_UNCONN_MAX_FLOW_BPS > 0 || \
      OUTBOUND_UDP_UNCONN_MAX_IP_PPS > 0   || OUTBOUND_UDP_UNCONN_MAX_IP_BPS > 0   || \

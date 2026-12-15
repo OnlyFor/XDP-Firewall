@@ -111,7 +111,7 @@ static __always_inline int check_per_ip_syn_icmp_rl(
         }
 #endif
 #if defined(ENABLE_IPV6) && defined(ENABLE_NDP_FILTER)
-        else if (iph6)
+        if (iph6)
         {
             icmp_pps = icmp_ip_rl_check6(src_ip6, now);
         }
@@ -1005,7 +1005,7 @@ int xdp_prog_main(struct xdp_md *ctx)
             }
 #endif
 #if defined(ENABLE_NDP_FILTER) && defined(ENABLE_IPV6)
-            else if (iph6)
+            if (iph6)
             {
                 is_loopback = is_my_ip6(&src_ip6);
             }
