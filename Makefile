@@ -164,7 +164,8 @@ check-configs:
 	run_cfg "percpu-lru (v3)" v3 -e 's|^// #define ENABLE_PERCPU_LRU|#define ENABLE_PERCPU_LRU|'; \
 	run_cfg "no-bpf-for + strict-no-sock (v3)" v3 -e 's|^#define USE_BPF_FOR|// #define USE_BPF_FOR|' -e 's|^#define TCP_NO_SOCK_PASS_MAX_PPS .*|#define TCP_NO_SOCK_PASS_MAX_PPS 0|'; \
 	run_cfg "ipv4-only + no-logging (v4)" v4 -e 's|^#define ENABLE_IPV6|// #define ENABLE_IPV6|' -e 's|^#define ENABLE_NDP_FILTER|// #define ENABLE_NDP_FILTER|' -e 's|^#define ENABLE_FILTER_LOGGING|// #define ENABLE_FILTER_LOGGING|'; \
-	run_cfg "no-outbound-bypass (v4)" v4 -e 's|^#define ENABLE_OUTBOUND_BYPASS|// #define ENABLE_OUTBOUND_BYPASS|'
+	run_cfg "no-outbound-bypass (v4)" v4 -e 's|^#define ENABLE_OUTBOUND_BYPASS|// #define ENABLE_OUTBOUND_BYPASS|'; \
+	run_cfg "no-tcp-junk + no-syn-rl (v4)" v4 -e 's|^#define ENABLE_TCP_JUNK_FILTER|// #define ENABLE_TCP_JUNK_FILTER|' -e 's|^#define TCP_SYN_IP_MAX_PPS .*|#define TCP_SYN_IP_MAX_PPS 0|' -e 's|^#define TCP_SYN_GLOBAL_MAX_PPS .*|#define TCP_SYN_GLOBAL_MAX_PPS 0|'
 
 # Loader program.
 loader: loader_utils

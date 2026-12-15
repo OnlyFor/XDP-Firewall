@@ -53,6 +53,9 @@ static __always_inline int check_per_ip_syn_icmp_rl(
     (void)iph6;
     (void)src_ip6;
     (void)dst_ip6;
+#elif !(defined(ENABLE_TCP_SYN_IP_RL) && (TCP_SYN_IP_BLOCK_TIME > 0)) && \
+      !(defined(ENABLE_ICMP_IP_RL) && (ICMP_IP_BLOCK_TIME > 0))
+    (void)dst_ip6;
 #endif
 #ifndef ENABLE_TCP_SYN_IP_RL
     (void)is_pure_syn;
