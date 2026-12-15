@@ -1161,13 +1161,16 @@ int xdp_prog_main(struct xdp_md *ctx)
         }
 #endif
 #ifdef ENABLE_OUTBOUND_UDP_UNCONN_PORT_RL
-        u64 port_pps = 0;
-        u64 port_bps = 0;
-        update_outbound_udp_port_stats(&port_pps, &port_bps, ntohs(dst_port), pkt_len, now);
-        if ((OUTBOUND_UDP_UNCONN_PORT_MAX_PPS > 0 && port_pps > OUTBOUND_UDP_UNCONN_PORT_MAX_PPS) ||
-            (OUTBOUND_UDP_UNCONN_PORT_MAX_BPS > 0 && port_bps > OUTBOUND_UDP_UNCONN_PORT_MAX_BPS))
+        if (!unconn_over_rate)
         {
-            unconn_over_rate = 1;
+            u64 port_pps = 0;
+            u64 port_bps = 0;
+            update_outbound_udp_port_stats(&port_pps, &port_bps, ntohs(dst_port), pkt_len, now);
+            if ((OUTBOUND_UDP_UNCONN_PORT_MAX_PPS > 0 && port_pps > OUTBOUND_UDP_UNCONN_PORT_MAX_PPS) ||
+                (OUTBOUND_UDP_UNCONN_PORT_MAX_BPS > 0 && port_bps > OUTBOUND_UDP_UNCONN_PORT_MAX_BPS))
+            {
+                unconn_over_rate = 1;
+            }
         }
 #endif
 

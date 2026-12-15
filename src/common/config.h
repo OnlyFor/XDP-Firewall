@@ -316,11 +316,16 @@ UDP_JUNK_PORTS(JUNK_ASSERT_NO_OUTBOUND_OVERLAP_PORT, JUNK_ASSERT_NO_OUTBOUND_OVE
 #if OUTBOUND_UDP_UNCONN_PORT_MAX_PPS > 0 || OUTBOUND_UDP_UNCONN_PORT_MAX_BPS > 0
 #define ENABLE_OUTBOUND_UDP_UNCONN_PORT_RL
 #define OUTBOUND_UDP_UNCONN_PORT_BUCKETS 1024
+#if (OUTBOUND_UDP_UNCONN_PORT_BUCKETS < 1) || ((OUTBOUND_UDP_UNCONN_PORT_BUCKETS & (OUTBOUND_UDP_UNCONN_PORT_BUCKETS - 1)) != 0)
+#error "OUTBOUND_UDP_UNCONN_PORT_BUCKETS must be a positive power of two"
+#endif
 #endif
 #endif
 // 记录出站旁路命中日志：
 //   - TCP：仅在 SYN_SENT 收到 SYN+ACK 首包时记 1 条
-//   - UDP：通过 LRU 日志去重缓存（滑动空闲超时），活跃流整个生命周期仅记 1 条，空闲超时或被驱逐后再记
+//   - Connected UDP：按 5 元组通过 LRU 日志去重缓存（滑动空闲超时），活跃流仅记 1 条
+//   - Unconnected UDP：按本地端点 (dst_ip, dst_port, UDP) 去重，防止单 IP 扫源端口或随机源 IP 泛洪打爆日志；
+//     触发的首包日志仍如实记录真实 src_ip:src_port
 #define ENABLE_OUTBOUND_BYPASS_LOG
 #ifdef ENABLE_OUTBOUND_BYPASS_LOG
 #define OUTBOUND_BYPASS_LOG_MAX           4096 // 出站日志去重缓存容量（LRU）

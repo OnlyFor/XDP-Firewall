@@ -791,10 +791,38 @@ static void test_outbound_bypass(void)
 #if defined(ENABLE_FILTER_LOGGING) && defined(ENABLE_OUTBOUND_BYPASS_LOG)
     assert(mock_log_submits == prev_logs + 1);
     assert((mock_log_event.flags & FILTER_LOG_FLAG_OUTBOUND_UNCONN) != 0);
+    assert(mock_log_event.src_ip == ob_ip->saddr);
+    assert(mock_log_event.src_port == ob_udp->source);
+    // Unconnected UDP logs deduplicate by local endpoint (0, dst_ip, 0, dst_port, UDP):
+    // varying src_port or src_ip to the same local port must NOT emit extra logs,
+    // while a different local port still logs once.
+    {
+        u16 saved_sport = ob_udp->source;
+        u32 saved_saddr_log = ob_ip->saddr;
+        ob_udp->source = htons(5354);
+        assert(run(ob_pkt, udp4_len) == XDP_PASS);
+        assert(mock_log_submits == prev_logs + 1);
+        ob_ip->saddr = htonl(0xc6336477);
+        ob_udp->source = htons(5356);
+        assert(run(ob_pkt, udp4_len) == XDP_PASS);
+        assert(mock_log_submits == prev_logs + 1);
+        ob_udp->dest = htons(OUTBOUND_PORT_MIN + 1);
+        assert(run(ob_pkt, udp4_len) == XDP_PASS);
+        assert(mock_log_submits == prev_logs + 2);
+        assert(mock_log_event.src_ip == ob_ip->saddr);
+        assert(mock_log_event.src_port == ob_udp->source);
+        ob_udp->dest = htons(OUTBOUND_PORT_MIN);
+        ob_udp->source = saved_sport;
+        ob_ip->saddr = saved_saddr_log;
+    }
 #endif
 #if defined(ENABLE_RL_IP) && (OUTBOUND_UDP_UNCONN_MAX_IP_BPS > 0)
     // Over dedicated OUTBOUND_UDP_UNCONN_MAX_IP_BPS (tighter than ALLOW_CACHE_MAX_IP_BPS):
-    // falls through to Stage 7 drop + blocks unshielded IP.
+    // falls through to Stage 7 drop + blocks unshielded IP, and does NOT pollute per-port bucket.
+#ifdef ENABLE_OUTBOUND_UDP_UNCONN_PORT_RL
+    mock_reset_udp_port_stats();
+    u32 u4_port_bucket = OUTBOUND_PORT_MIN & (OUTBOUND_UDP_UNCONN_PORT_BUCKETS - 1);
+#endif
     filter.block_time = 60;
     mock_use_ip_stats = 1;
     mock_ip_stats.pps = 1;
@@ -805,6 +833,10 @@ static void test_outbound_bypass(void)
     mock_use_ip_stats = 0;
     filter.block_time = 0;
     assert(mock_block_updates == prev_blocks_u4 + 1);
+#ifdef ENABLE_OUTBOUND_UDP_UNCONN_PORT_RL
+    assert(mock_outbound_udp_port_stats[u4_port_bucket].pps == 0);
+    assert(mock_outbound_udp_port_stats[u4_port_bucket].bps == 0);
+#endif
 
 #if defined(ENABLE_OUTBOUND_ALLOW_IP_SHIELD) && defined(ENABLE_ALLOW_CACHE) && (OUTBOUND_UDP_UNCONN_MAX_IP_BPS < ALLOW_CACHE_MAX_IP_BPS)
     // Dual-role peer holding map_allow_ip shield whose rate exceeds OUTBOUND_UDP_UNCONN_MAX_IP_BPS
@@ -936,12 +968,36 @@ static void test_outbound_bypass(void)
 #if defined(ENABLE_FILTER_LOGGING) && defined(ENABLE_OUTBOUND_BYPASS_LOG)
         assert(mock_log_submits == prev_logs + 1);
         assert((mock_log_event.flags & FILTER_LOG_FLAG_OUTBOUND_UNCONN) != 0);
+        assert(memcmp(mock_log_event.src_ip6, &ob_ip6->saddr, 16) == 0);
+        assert(mock_log_event.src_port == ob_udp6->source);
 #endif
 #ifdef ENABLE_RL_FLOW
         assert(memcmp(&mock_last_flow6_key.ip, &ob_ip6->saddr, 16) == 0);
         assert(mock_last_flow6_key.src_port == ob_udp6->source);
         assert(mock_last_flow6_key.dst_port == ob_udp6->dest);
         assert(mock_last_flow6_key.protocol == IPPROTO_UDP);
+#endif
+#if defined(ENABLE_FILTER_LOGGING) && defined(ENABLE_OUTBOUND_BYPASS_LOG)
+        // IPv6 unconnected UDP logs also deduplicate by local endpoint (::, dst_ip6, 0, dst_port, UDP).
+        {
+            u16 saved_sport6 = ob_udp6->source;
+            u8 saved_s6_cur = ob_ip6->saddr.s6_addr[15];
+            ob_udp6->source = htons(5354);
+            assert(run(ob_pkt, udp6_len) == XDP_PASS);
+            assert(mock_log_submits == prev_logs + 1);
+            ob_ip6->saddr.s6_addr[15] = 0xaa;
+            ob_udp6->source = htons(5356);
+            assert(run(ob_pkt, udp6_len) == XDP_PASS);
+            assert(mock_log_submits == prev_logs + 1);
+            ob_udp6->dest = htons(OUTBOUND_PORT_MIN + 1);
+            assert(run(ob_pkt, udp6_len) == XDP_PASS);
+            assert(mock_log_submits == prev_logs + 2);
+            assert(memcmp(mock_log_event.src_ip6, &ob_ip6->saddr, 16) == 0);
+            assert(mock_log_event.src_port == ob_udp6->source);
+            ob_udp6->dest = htons(OUTBOUND_PORT_MIN);
+            ob_udp6->source = saved_sport6;
+            ob_ip6->saddr.s6_addr[15] = saved_s6_cur;
+        }
 #endif
 #if defined(ENABLE_RL_IP) && (OUTBOUND_UDP_UNCONN_MAX_IP_BPS > 0)
         filter.block_time = 60;

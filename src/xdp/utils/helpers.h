@@ -728,8 +728,11 @@ static __always_inline int outbound_log_cache_check(
  * Decides whether a matched outbound bypass packet should emit a log event.
  *
  * - TCP SYN_SENT SYN+ACK: logs once per handshake (throttled via a 1s cache window).
- * - Connected UDP: logs once on the first packet of a flow and silently slides the idle
- *   deadline while traffic continues, logging again only after idle expiration or LRU eviction.
+ * - Connected UDP: logs once per 5-tuple and silently slides the idle deadline while traffic
+ *   continues, logging again only after idle expiration or LRU eviction.
+ * - Unconnected UDP: deduplicates by local endpoint (0, dst_ip, 0, dst_port, UDP) so neither
+ *   a single-IP src_port sweep nor a spoofed-source flood can thrash map_outbound_log or
+ *   flood the ringbuf; the emitted event still reports the real src_ip:src_port.
  */
 static __always_inline int should_log_outbound_flow(
     int outbound_match,
@@ -743,11 +746,27 @@ static __always_inline int should_log_outbound_flow(
     u64 now)
 {
     if (outbound_match == OUTBOUND_MATCH_TCP_NEW ||
-        outbound_match == OUTBOUND_MATCH_UDP ||
-        outbound_match == OUTBOUND_MATCH_UDP_UNCONN)
+        outbound_match == OUTBOUND_MATCH_UDP)
     {
         return outbound_log_cache_check(iph, iph6, src_ip6, dst_ip6, src_port, dst_port,
                                         protocol, now);
+    }
+
+    if (outbound_match == OUTBOUND_MATCH_UDP_UNCONN)
+    {
+        u64 ports_proto = ((u64)protocol << 32) | ((u64)dst_port << 16);
+
+        if (iph)
+        {
+            return outbound_log_cache_check4(0, iph->daddr, ports_proto, now);
+        }
+#ifdef ENABLE_IPV6
+        else if (iph6)
+        {
+            u128 zero_ip6 = 0;
+            return outbound_log_cache_check6(&zero_ip6, dst_ip6, ports_proto, now);
+        }
+#endif
     }
 
     return 0;
