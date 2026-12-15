@@ -187,8 +187,9 @@ static __always_inline int check_allow_guards(
 
 #if defined(ENABLE_FILTERS) && defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
 // Bounded pass for unconnected local ephemeral UDP sockets (BPF_TCP_CLOSE):
-// drops directly on dedicated per-flow/per-IP excess (fail-closed even without a Stage 7
-// catch-all DROP rule, and avoids shielded log amplification), and never grants map_allow_ip.
+// uses dedicated per-IP LRU stats (isolated from inbound map_ip_stats) + per-flow stats,
+// drops directly on excess (fail-closed even without a Stage 7 catch-all DROP rule),
+// and never grants map_allow_ip.
 static __always_inline int handle_outbound_udp_unconn(
     stats_t *stats,
     struct iphdr *iph,
@@ -199,41 +200,55 @@ static __always_inline int handle_outbound_udp_unconn(
     u16 dst_port,
     u8 protocol,
     u16 pkt_len,
-    u64 now,
-    u64 ip_pps,
-    u64 ip_bps,
-    u64 flow_pps,
-    u64 flow_bps)
+    u64 now)
 {
 #ifndef ENABLE_IPV6
     (void)iph6;
     (void)src_ip6;
     (void)dst_ip6;
 #endif
-#if !defined(ENABLE_FILTER_LOGGING) || !defined(ENABLE_OUTBOUND_BYPASS_LOG)
-    (void)protocol;
-    (void)pkt_len;
+    u64 unconn_ip_pps = 0;
+    u64 unconn_ip_bps = 0;
+    u64 unconn_flow_pps = 0;
+    u64 unconn_flow_bps = 0;
+
+    if (iph)
+    {
+#ifdef ENABLE_OUTBOUND_UDP_UNCONN_IP_RL
+        update_outbound_udp_ip_stats(&unconn_ip_pps, &unconn_ip_bps, iph->saddr, pkt_len, now);
 #endif
+#if defined(ENABLE_RL_FLOW) && (OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS > 0 || OUTBOUND_UDP_UNCONN_MAX_FLOW_BPS > 0)
+        update_flow_stats(&unconn_flow_pps, &unconn_flow_bps, iph->saddr, src_port, dst_port, protocol, pkt_len, now);
+#endif
+    }
+#ifdef ENABLE_IPV6
+    else if (iph6)
+    {
+#ifdef ENABLE_OUTBOUND_UDP_UNCONN_IP_RL
+        update_outbound_udp_ip6_stats(&unconn_ip_pps, &unconn_ip_bps, src_ip6, pkt_len, now);
+#endif
+#if defined(ENABLE_RL_FLOW) && (OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS > 0 || OUTBOUND_UDP_UNCONN_MAX_FLOW_BPS > 0)
+        u128 s6_key = *src_ip6;
+        update_flow6_stats(&unconn_flow_pps, &unconn_flow_bps, &s6_key, src_port, dst_port, protocol, pkt_len, now);
+#endif
+    }
+#endif
+
     int unconn_over_rate = 0;
 
 #if defined(ENABLE_RL_FLOW) && (OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS > 0 || OUTBOUND_UDP_UNCONN_MAX_FLOW_BPS > 0)
-    if ((OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS > 0 && flow_pps > OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS) ||
-        (OUTBOUND_UDP_UNCONN_MAX_FLOW_BPS > 0 && flow_bps > OUTBOUND_UDP_UNCONN_MAX_FLOW_BPS))
+    if ((OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS > 0 && unconn_flow_pps > OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS) ||
+        (OUTBOUND_UDP_UNCONN_MAX_FLOW_BPS > 0 && unconn_flow_bps > OUTBOUND_UDP_UNCONN_MAX_FLOW_BPS))
     {
         unconn_over_rate = 1;
     }
-#else
-    (void)flow_pps;
-    (void)flow_bps;
 #endif
-#if defined(ENABLE_RL_IP) && (OUTBOUND_UDP_UNCONN_MAX_IP_PPS > 0 || OUTBOUND_UDP_UNCONN_MAX_IP_BPS > 0)
-    if ((OUTBOUND_UDP_UNCONN_MAX_IP_PPS > 0 && ip_pps > OUTBOUND_UDP_UNCONN_MAX_IP_PPS) ||
-        (OUTBOUND_UDP_UNCONN_MAX_IP_BPS > 0 && ip_bps > OUTBOUND_UDP_UNCONN_MAX_IP_BPS))
+#ifdef ENABLE_OUTBOUND_UDP_UNCONN_IP_RL
+    if ((OUTBOUND_UDP_UNCONN_MAX_IP_PPS > 0 && unconn_ip_pps > OUTBOUND_UDP_UNCONN_MAX_IP_PPS) ||
+        (OUTBOUND_UDP_UNCONN_MAX_IP_BPS > 0 && unconn_ip_bps > OUTBOUND_UDP_UNCONN_MAX_IP_BPS))
     {
         unconn_over_rate = 1;
     }
-#else
-    (void)ip_bps;
 #endif
 
     if (unlikely(unconn_over_rate))
@@ -242,7 +257,7 @@ static __always_inline int handle_outbound_udp_unconn(
         // IP checks) so Stage 2 silences them before they can saturate the shared per-port bucket.
 #if OUTBOUND_UDP_UNCONN_BLOCK_TIME > 0
         block_src_with_log(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_UDP,
-                           ntohs(src_port), ntohs(dst_port), ip_pps,
+                           ntohs(src_port), ntohs(dst_port), unconn_ip_pps,
                            OUTBOUND_UDP_UNCONN_BLOCK_TIME, XDP_REASON_DROP_UDP_UNCONN_RL);
 #endif
         inc_pkt_stats(stats, XDP_REASON_DROP_UDP_UNCONN_RL);
@@ -254,9 +269,12 @@ static __always_inline int handle_outbound_udp_unconn(
                                  src_port, dst_port, protocol, now))
     {
         log_filter_msg(iph, iph6, src_port, dst_port, protocol, now,
-                       ip_pps, ip_bps, flow_pps, flow_bps, pkt_len,
+                       unconn_ip_pps, unconn_ip_bps, unconn_flow_pps, unconn_flow_bps, pkt_len,
                        OUTBOUND_BYPASS_LOG_ID, FILTER_LOG_FLAG_OUTBOUND_UNCONN);
     }
+#else
+    (void)protocol;
+    (void)pkt_len;
 #endif
     inc_pkt_stats(stats, XDP_REASON_ALLOW_OUTBOUND);
     return XDP_PASS;

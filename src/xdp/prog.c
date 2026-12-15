@@ -418,9 +418,10 @@ int xdp_prog_main(struct xdp_md *ctx)
         inc_pkt_stats(stats, XDP_REASON_ALLOW_OUTBOUND);
         return XDP_PASS;
     }
-#ifdef ENABLE_OUTBOUND_UDP_UNCONN_PORT_RL
+#ifdef ENABLE_OUTBOUND_UDP_UNCONN
     if (outbound_match == OUTBOUND_MATCH_UDP_UNCONN)
     {
+#ifdef ENABLE_OUTBOUND_UDP_UNCONN_PORT_RL
         u64 port_pps = 0;
         u64 port_bps = 0;
         update_outbound_udp_port_stats(&port_pps, &port_bps, ntohs(dst_port), pkt_len, now);
@@ -430,6 +431,9 @@ int xdp_prog_main(struct xdp_md *ctx)
             inc_pkt_stats(stats, XDP_REASON_DROP_UDP_UNCONN_RL);
             return XDP_DROP;
         }
+#endif
+        return handle_outbound_udp_unconn(stats, iph, iph6, &src_ip6, &dst_ip6,
+                                          src_port, dst_port, protocol, pkt_len, now);
     }
 #endif
 #endif
@@ -461,15 +465,6 @@ int xdp_prog_main(struct xdp_md *ctx)
 #endif
     }
 #endif
-#endif
-
-#if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
-    if (outbound_match == OUTBOUND_MATCH_UDP_UNCONN)
-    {
-        return handle_outbound_udp_unconn(stats, iph, iph6, &src_ip6, &dst_ip6,
-                                          src_port, dst_port, protocol, pkt_len, now,
-                                          ip_pps, ip_bps, flow_pps, flow_bps);
-    }
 #endif
 
     int allow_over_rate = 0;

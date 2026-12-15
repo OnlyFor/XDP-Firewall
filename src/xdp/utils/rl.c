@@ -251,6 +251,70 @@ static __always_inline int update_flow6_stats(u64 *pps, u64 *bps, u128 *ip, u16 
 #endif
 #endif
 
+#ifdef ENABLE_OUTBOUND_UDP_UNCONN_IP_RL
+static __always_inline int update_outbound_udp_ip_stats(u64 *pps, u64 *bps, u32 ip, u16 pkt_len, u64 now)
+{
+    cl_stats_t *stats = bpf_map_lookup_elem(&map_udp_unconn_ip_stats, &ip);
+
+    if (stats)
+    {
+        if (now > stats->next_update)
+        {
+            stats->pps = 1;
+            stats->bps = pkt_len;
+            stats->next_update = now + NANO_TO_SEC;
+            *pps = 1;
+            *bps = pkt_len;
+        }
+        else
+        {
+            rl_inc_stats(stats, pkt_len, pps, bps);
+        }
+    }
+    else
+    {
+        cl_stats_t init = { .pps = 1, .bps = pkt_len, .next_update = now + NANO_TO_SEC };
+        *pps = 1;
+        *bps = pkt_len;
+        bpf_map_update_elem(&map_udp_unconn_ip_stats, &ip, &init, BPF_ANY);
+    }
+
+    return 0;
+}
+
+#ifdef ENABLE_IPV6
+static __always_inline int update_outbound_udp_ip6_stats(u64 *pps, u64 *bps, const u128 *ip, u16 pkt_len, u64 now)
+{
+    cl_stats_t *stats = bpf_map_lookup_elem(&map_udp_unconn_ip6_stats, ip);
+
+    if (stats)
+    {
+        if (now > stats->next_update)
+        {
+            stats->pps = 1;
+            stats->bps = pkt_len;
+            stats->next_update = now + NANO_TO_SEC;
+            *pps = 1;
+            *bps = pkt_len;
+        }
+        else
+        {
+            rl_inc_stats(stats, pkt_len, pps, bps);
+        }
+    }
+    else
+    {
+        cl_stats_t init = { .pps = 1, .bps = pkt_len, .next_update = now + NANO_TO_SEC };
+        *pps = 1;
+        *bps = pkt_len;
+        bpf_map_update_elem(&map_udp_unconn_ip6_stats, ip, &init, BPF_ANY);
+    }
+
+    return 0;
+}
+#endif
+#endif
+
 #ifdef ENABLE_OUTBOUND_UDP_UNCONN_PORT_RL
 static __always_inline int update_outbound_udp_port_stats(u64 *pps, u64 *bps, u16 dport_host, u16 pkt_len, u64 now)
 {
