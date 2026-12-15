@@ -374,7 +374,7 @@ UDP_JUNK_PORTS(JUNK_ASSERT_NO_OUTBOUND_OVERLAP_PORT, JUNK_ASSERT_NO_OUTBOUND_OVE
 //     建议在其前一行加 { action = 0, udp_enabled = true, udp_dport = "40000-41999", block_time = 0 } 防止滞后包误封。
 #define OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS 15000     // 单流 PPS 上限，0 = 不检查
 #define OUTBOUND_UDP_UNCONN_MAX_FLOW_BPS 20000000  // 单流 BPS 上限（~160 Mbps），0 = 不检查
-#define OUTBOUND_UDP_UNCONN_MAX_IP_PPS   25000     // 单 IP PPS 上限，0 = 不检查
+#define OUTBOUND_UDP_UNCONN_MAX_IP_PPS   80000     // 单 IP PPS 上限（与 ALLOW_CACHE_MAX_IP_PPS 对齐防入站 443 串扰），0 = 不检查
 #define OUTBOUND_UDP_UNCONN_MAX_IP_BPS   62500000  // 单 IP BPS 上限（~500 Mbps，与 ALLOW_CACHE_MAX_IP_BPS 对齐防入站 443 串扰），0 = 不检查
 #define OUTBOUND_UDP_UNCONN_PORT_MAX_PPS 30000     // 单本地端口总 PPS 上限（防随机源 IP 泛洪），0 = 不检查
 #define OUTBOUND_UDP_UNCONN_PORT_MAX_BPS 35000000  // 单本地端口总 BPS 上限（~280 Mbps），0 = 不检查
