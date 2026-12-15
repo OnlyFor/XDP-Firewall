@@ -1073,7 +1073,9 @@ static void test_outbound_bypass(void)
 #endif
 #if defined(ENABLE_OUTBOUND_UDP_UNCONN_BLOCK) && (OUTBOUND_UDP_UNCONN_BLOCK_IP_BPS == 0 || OUTBOUND_UDP_UNCONN_BLOCK_IP_BPS > OUTBOUND_UDP_UNCONN_MAX_IP_BPS + 64)
     assert(mock_block_updates == prev_blocks_u4);
+#ifdef ENABLE_FILTER_LOGGING
     assert(mock_log_submits == prev_logs);
+#endif
 #endif
 
 #if defined(ENABLE_OUTBOUND_ALLOW_IP_SHIELD) && defined(ENABLE_ALLOW_CACHE) && defined(ENABLE_OUTBOUND_UDP_UNCONN_BLOCK) && (OUTBOUND_UDP_UNCONN_BLOCK_IP_BPS > 0)
@@ -1119,11 +1121,15 @@ static void test_outbound_bypass(void)
     ob_ip->saddr = htonl(0xc63364aa); // fresh spoofed src IP (ip_pps = 1)
     u64 prev_port_rl = counters.cnt[XDP_REASON_DROP_UDP_UNCONN_RL];
     int prev_port_blocks = mock_block_updates;
+#ifdef ENABLE_FILTER_LOGGING
     int prev_port_logs = mock_log_submits;
+#endif
     assert(run(ob_pkt, udp4_len) == XDP_DROP);
     assert(counters.cnt[XDP_REASON_DROP_UDP_UNCONN_RL] == prev_port_rl + 1);
     assert(mock_block_updates == prev_port_blocks);
+#ifdef ENABLE_FILTER_LOGGING
     assert(mock_log_submits == prev_port_logs);
+#endif
     // Bucket is now saturated (> PORT_MAX_PPS/BPS): next packet must short-circuit in Step 1
     // before touching per-IP LRU stats.
 #ifdef ENABLE_OUTBOUND_UDP_UNCONN_IP_RL
