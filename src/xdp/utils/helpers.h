@@ -426,6 +426,11 @@ static __noinline u64 syn_global_rl_check(u64 now)
     {
         return 0;
     }
+    // Read-only saturation short-circuit: once over cap in this 1s window, avoid LOCK XADD bouncing.
+    if (now <= st->next_update && st->pps > TCP_SYN_GLOBAL_MAX_PPS)
+    {
+        return st->pps;
+    }
     return pps_rl_bump(st, now);
 }
 #endif
@@ -472,6 +477,11 @@ static __noinline u64 icmp_global_rl_check(u64 now)
     if (!st)
     {
         return 0;
+    }
+    // Read-only saturation short-circuit: once over cap in this 1s window, avoid LOCK XADD bouncing.
+    if (now <= st->next_update && st->pps > ICMP_GLOBAL_MAX_PPS)
+    {
+        return st->pps;
     }
     return pps_rl_bump(st, now);
 }

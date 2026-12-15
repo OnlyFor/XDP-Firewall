@@ -1833,6 +1833,11 @@ int main(void)
         assert(run(syn_pkt, syn_len) == XDP_DROP);
         assert(counters.cnt[XDP_REASON_DROP_TCP_SYN_GLOBAL_RL] == prev_syn_g_cnt + 1);
         assert(mock_block_updates == prev_g_blocks);
+        // Once saturated (> TCP_SYN_GLOBAL_MAX_PPS), subsequent drops stay read-only (no further increment).
+        u64 sat_syn_pps = mock_syn_global_rl.pps;
+        assert(sat_syn_pps == TCP_SYN_GLOBAL_MAX_PPS + 1);
+        assert(run(syn_pkt, syn_len) == XDP_DROP);
+        assert(mock_syn_global_rl.pps == sat_syn_pps);
 #endif
 #endif
 
@@ -1893,6 +1898,11 @@ int main(void)
         assert(run(ic_pkt, ic_len) == XDP_DROP);
         assert(counters.cnt[XDP_REASON_DROP_ICMP_GLOBAL_RL] == prev_icg_cnt + 1);
         assert(mock_block_updates == prev_icg_blocks);
+        // Once saturated (> ICMP_GLOBAL_MAX_PPS), subsequent drops stay read-only (no further increment).
+        u64 sat_ic_pps = mock_icmp_global_rl.pps;
+        assert(sat_ic_pps == ICMP_GLOBAL_MAX_PPS + 1);
+        assert(run(ic_pkt, ic_len) == XDP_DROP);
+        assert(mock_icmp_global_rl.pps == sat_ic_pps);
 
 #if defined(ENABLE_NDP_FILTER) && defined(ENABLE_IPV6)
         // NDP (ICMPv6 Type 135 NS) MUST be exempt even when global ICMP bucket is full!

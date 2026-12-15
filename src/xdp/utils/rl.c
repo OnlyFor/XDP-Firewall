@@ -270,6 +270,13 @@ static __always_inline int update_outbound_udp_port_stats(u64 *pps, u64 *bps, u1
         *pps = 1;
         *bps = pkt_len;
     }
+    else if ((OUTBOUND_UDP_UNCONN_PORT_MAX_PPS > 0 && stats->pps > OUTBOUND_UDP_UNCONN_PORT_MAX_PPS) ||
+             (OUTBOUND_UDP_UNCONN_PORT_MAX_BPS > 0 && stats->bps > OUTBOUND_UDP_UNCONN_PORT_MAX_BPS))
+    {
+        // Read-only saturation short-circuit: avoid LOCK XADD bouncing once this port bucket is full.
+        *pps = stats->pps;
+        *bps = stats->bps;
+    }
     else
     {
         rl_inc_stats(stats, pkt_len, pps, bps);
