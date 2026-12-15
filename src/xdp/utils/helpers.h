@@ -154,11 +154,7 @@ struct tfo_scan_ctx
     int found;
 };
 
-#ifdef USE_BPF_FOR
-static __always_inline long scan_tfo_option(u32 index, void *data)
-#else
 static long scan_tfo_option(u32 index, void *data)
-#endif
 {
     struct tfo_scan_ctx *scan = data;
     u32 pos = scan->pos;
@@ -232,20 +228,9 @@ static __always_inline int tcp_has_tfo_cookie(struct tcphdr *tcph, void *data_en
         .opt_len = opt_len,
     };
 
-    // A 6-byte option in a 40-byte options area can start at offsets 0 through 34.
-#ifdef USE_BPF_FOR
-    int i;
-    bpf_for(i, 0, 35)
-    {
-        if (scan_tfo_option((u32)i, &scan))
-        {
-            break;
-        }
-    }
-#else
     // Use a helper callback to avoid expanding the packet-dependent loop in the verifier.
+    // A 6-byte option in a 40-byte options area can start at offsets 0 through 34.
     bpf_loop(35, scan_tfo_option, &scan, 0);
-#endif
     return scan.found;
 }
 #endif
