@@ -975,29 +975,25 @@ static void test_outbound_bypass(void)
 #endif
 #if defined(ENABLE_RL_IP) && (OUTBOUND_UDP_UNCONN_MAX_IP_BPS > 0)
     // Over dedicated OUTBOUND_UDP_UNCONN_MAX_IP_BPS (tighter than ALLOW_CACHE_MAX_IP_BPS):
-    // falls through to Stage 7 drop + blocks unshielded IP, and does NOT pollute per-port bucket.
-#ifdef ENABLE_OUTBOUND_UDP_UNCONN_PORT_RL
-    mock_reset_udp_port_stats();
-    u32 u4_port_bucket = OUTBOUND_PORT_MIN & (OUTBOUND_UDP_UNCONN_PORT_BUCKETS - 1);
-#endif
-    filter.block_time = 60;
+    // drops directly with DROP_UDP_UNCONN_RL (fail-closed even without a Stage 7 DROP rule,
+    // without touching map_block or revoking a dual-role peer's map_allow_ip shield).
+    filter_t saved_unconn_f = filter;
+    filter = (filter_t){0}; // no Stage 7 DROP rule at all -> must still fail-closed!
     mock_use_ip_stats = 1;
     mock_ip_stats.pps = 1;
     mock_ip_stats.bps = OUTBOUND_UDP_UNCONN_MAX_IP_BPS;
     mock_ip_stats.next_update = mock_time_ns + NANO_TO_SEC;
     int prev_blocks_u4 = mock_block_updates;
+    u64 prev_u4_rl = counters.cnt[XDP_REASON_DROP_UDP_UNCONN_RL];
     assert(run(ob_pkt, udp4_len) == XDP_DROP);
     mock_use_ip_stats = 0;
-    filter.block_time = 0;
-    assert(mock_block_updates == prev_blocks_u4 + 1);
-#ifdef ENABLE_OUTBOUND_UDP_UNCONN_PORT_RL
-    assert(mock_outbound_udp_port_stats[u4_port_bucket].pps == 0);
-    assert(mock_outbound_udp_port_stats[u4_port_bucket].bps == 0);
-#endif
+    filter = saved_unconn_f;
+    assert(counters.cnt[XDP_REASON_DROP_UDP_UNCONN_RL] == prev_u4_rl + 1);
+    assert(mock_block_updates == prev_blocks_u4);
 
 #if defined(ENABLE_OUTBOUND_ALLOW_IP_SHIELD) && defined(ENABLE_ALLOW_CACHE) && (OUTBOUND_UDP_UNCONN_MAX_IP_BPS < ALLOW_CACHE_MAX_IP_BPS)
     // Dual-role peer holding map_allow_ip shield whose rate exceeds OUTBOUND_UDP_UNCONN_MAX_IP_BPS
-    // but stays below ALLOW_CACHE_MAX_IP_BPS: drops excess unconn UDP WITHOUT revoking its shield.
+    // drops directly with DROP_UDP_UNCONN_RL WITHOUT revoking its shield or spamming logs.
     u64 dual_exp = mock_time_ns + (u64)OUTBOUND_BYPASS_ALLOW_IP_TIME * NANO_TO_SEC;
     assert(update(&map_allow_ip, &ob_ip->saddr, &dual_exp, BPF_ANY) == 0);
     filter.block_time = 60;
@@ -1006,30 +1002,44 @@ static void test_outbound_bypass(void)
     mock_ip_stats.bps = OUTBOUND_UDP_UNCONN_MAX_IP_BPS;
     mock_ip_stats.next_update = mock_time_ns + NANO_TO_SEC;
     prev_blocks_u4 = mock_block_updates;
+    prev_logs = mock_log_submits;
     assert(run(ob_pkt, udp4_len) == XDP_DROP);
     mock_use_ip_stats = 0;
     filter.block_time = 0;
     assert(mock_block_updates == prev_blocks_u4);
+    assert(mock_log_submits == prev_logs);
     assert(lookup(&map_allow_ip, &ob_ip->saddr) != NULL);
     mock_reset_allow_ip();
 #endif
 #endif
 #ifdef ENABLE_OUTBOUND_UDP_UNCONN_PORT_RL
     // Spoofed/multi-source flood targeting a single open local UDP port:
-    // even with a brand-new src_ip (ip_pps == 1), hitting the per-port bucket cap drops it,
-    // while another local port (OUTBOUND_PORT_MIN + 1) remains unaffected.
+    // even with a brand-new src_ip (ip_pps == 1) and no Stage 7 DROP rule, hitting the per-port
+    // bucket cap drops directly BEFORE inbound IP/flow LRU accounting, without polluting
+    // map_block or colliding with OUTBOUND_PORT_MIN + 1024 (2048 buckets cover all 2000 ports).
     mock_reset_udp_port_stats();
     u32 port_bucket = OUTBOUND_PORT_MIN & (OUTBOUND_UDP_UNCONN_PORT_BUCKETS - 1);
     mock_outbound_udp_port_stats[port_bucket].pps = OUTBOUND_UDP_UNCONN_PORT_MAX_PPS > 0 ? OUTBOUND_UDP_UNCONN_PORT_MAX_PPS : 1;
     mock_outbound_udp_port_stats[port_bucket].bps = OUTBOUND_UDP_UNCONN_PORT_MAX_BPS;
     mock_outbound_udp_port_stats[port_bucket].next_update = mock_time_ns + NANO_TO_SEC;
     u32 saved_saddr = ob_ip->saddr;
+    filter_t saved_port_f = filter;
+    filter = (filter_t){0};
     ob_ip->saddr = htonl(0xc63364aa); // fresh spoofed src IP (ip_pps = 1)
+    u64 prev_port_rl = counters.cnt[XDP_REASON_DROP_UDP_UNCONN_RL];
+    int prev_port_blocks = mock_block_updates;
     assert(run(ob_pkt, udp4_len) == XDP_DROP);
+    assert(counters.cnt[XDP_REASON_DROP_UDP_UNCONN_RL] == prev_port_rl + 1);
+    assert(mock_block_updates == prev_port_blocks);
     ob_udp->dest = htons(OUTBOUND_PORT_MIN + 1);
     assert(run(ob_pkt, udp4_len) == XDP_PASS);
+#if (OUTBOUND_PORT_MIN + 1024) <= OUTBOUND_PORT_MAX
+    ob_udp->dest = htons(OUTBOUND_PORT_MIN + 1024);
+    assert(run(ob_pkt, udp4_len) == XDP_PASS);
+#endif
     ob_udp->dest = htons(OUTBOUND_PORT_MIN);
     ob_ip->saddr = saved_saddr;
+    filter = saved_port_f;
     mock_reset_udp_port_stats();
 #endif
     // Non-ESTABLISHED/non-CLOSE socket states still fall through to drop.
@@ -1163,10 +1173,12 @@ static void test_outbound_bypass(void)
         mock_ip_stats.bps = OUTBOUND_UDP_UNCONN_MAX_IP_BPS;
         mock_ip_stats.next_update = mock_time_ns + NANO_TO_SEC;
         int prev_blocks_u6 = mock_block_updates;
+        u64 prev_u6_rl = counters.cnt[XDP_REASON_DROP_UDP_UNCONN_RL];
         assert(run(ob_pkt, udp6_len) == XDP_DROP);
         mock_use_ip_stats = 0;
         filter.block_time = 0;
-        assert(mock_block_updates == prev_blocks_u6 + 1);
+        assert(counters.cnt[XDP_REASON_DROP_UDP_UNCONN_RL] == prev_u6_rl + 1);
+        assert(mock_block_updates == prev_blocks_u6);
 #endif
         ob_ip6->saddr.s6_addr[15] = saved_s6_last;
     }
@@ -1321,7 +1333,9 @@ static void test_outbound_bypass(void)
         assert(run(ob_pkt, tcp4_len) == XDP_PASS);
 
         // 1. Socket closes (mock_has_sock = 0): late in-flight packet to OUTBOUND_PORT_MIN
-        //    drops via filter, does NOT insert the shielded peer into map_block, and flags the log event.
+        //    drops via filter, does NOT insert the shielded peer into map_block, flags the log event,
+        //    and throttles immediate duplicate shielded logs via map_outbound_log.
+        mock_reset_ob_log();
         mock_has_sock = 0;
         int prev_blocks = mock_block_updates;
         prev_logs = mock_log_submits;
@@ -1331,6 +1345,10 @@ static void test_outbound_bypass(void)
         assert(mock_log_submits == prev_logs + 1);
         assert(mock_log_event.filter_id == 0);
         assert((mock_log_event.flags & FILTER_LOG_FLAG_BLOCK_SHIELDED) != 0);
+        // Immediate second shielded stray packet is throttled (no log flood).
+        assert(run(ob_pkt, tcp4_len) == XDP_DROP);
+        assert(mock_block_updates == prev_blocks);
+        assert(mock_log_submits == prev_logs + 1);
 #endif
 
         // 2. Same shielded peer targeting a service port (443) MUST still be blocked (unshielded log).

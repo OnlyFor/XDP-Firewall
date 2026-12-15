@@ -1176,6 +1176,23 @@ int xdp_prog_main(struct xdp_md *ctx)
         inc_pkt_stats(stats, XDP_REASON_ALLOW_OUTBOUND);
         return XDP_PASS;
     }
+#ifdef ENABLE_OUTBOUND_UDP_UNCONN_PORT_RL
+    // Enforce the per-local-port total cap BEFORE inbound IP/flow LRU updates so a
+    // spoofed-source flood targeting an open unconnected UDP port is dropped directly
+    // without churning map_ip_stats/map_flow_stats/map_block or failing open without Stage 7 rules.
+    if (outbound_match == OUTBOUND_MATCH_UDP_UNCONN)
+    {
+        u64 port_pps = 0;
+        u64 port_bps = 0;
+        update_outbound_udp_port_stats(&port_pps, &port_bps, ntohs(dst_port), pkt_len, now);
+        if ((OUTBOUND_UDP_UNCONN_PORT_MAX_PPS > 0 && port_pps > OUTBOUND_UDP_UNCONN_PORT_MAX_PPS) ||
+            (OUTBOUND_UDP_UNCONN_PORT_MAX_BPS > 0 && port_bps > OUTBOUND_UDP_UNCONN_PORT_MAX_BPS))
+        {
+            inc_pkt_stats(stats, XDP_REASON_DROP_UDP_UNCONN_RL);
+            return XDP_DROP;
+        }
+    }
+#endif
 #endif
 
     // Update client stats (PPS/BPS) for external inbound traffic only.
@@ -1212,8 +1229,8 @@ int xdp_prog_main(struct xdp_md *ctx)
 
 #if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
     // Bounded pass for unconnected local ephemeral UDP sockets (BPF_TCP_CLOSE):
-    // uses dedicated per-flow/per-IP limits plus a fixed O(1) per-local-port array cap
-    // against spoofed-source floods, and never grants map_allow_ip.
+    // drops directly on dedicated per-flow/per-IP excess (fail-closed even without a Stage 7
+    // catch-all DROP rule, and avoids shielded log amplification), and never grants map_allow_ip.
     if (outbound_match == OUTBOUND_MATCH_UDP_UNCONN)
     {
         int unconn_over_rate = 0;
@@ -1232,34 +1249,24 @@ int xdp_prog_main(struct xdp_md *ctx)
             unconn_over_rate = 1;
         }
 #endif
-#ifdef ENABLE_OUTBOUND_UDP_UNCONN_PORT_RL
-        if (!unconn_over_rate)
-        {
-            u64 port_pps = 0;
-            u64 port_bps = 0;
-            update_outbound_udp_port_stats(&port_pps, &port_bps, ntohs(dst_port), pkt_len, now);
-            if ((OUTBOUND_UDP_UNCONN_PORT_MAX_PPS > 0 && port_pps > OUTBOUND_UDP_UNCONN_PORT_MAX_PPS) ||
-                (OUTBOUND_UDP_UNCONN_PORT_MAX_BPS > 0 && port_bps > OUTBOUND_UDP_UNCONN_PORT_MAX_BPS))
-            {
-                unconn_over_rate = 1;
-            }
-        }
-#endif
 
-        if (!unconn_over_rate)
+        if (unlikely(unconn_over_rate))
         {
-#if defined(ENABLE_FILTER_LOGGING) && defined(ENABLE_OUTBOUND_BYPASS_LOG)
-            if (should_log_outbound_flow(outbound_match, iph, iph6, &src_ip6, &dst_ip6,
-                                         src_port, dst_port, protocol, now))
-            {
-                log_filter_msg(iph, iph6, src_port, dst_port, protocol, now,
-                               ip_pps, ip_bps, flow_pps, flow_bps, pkt_len,
-                               OUTBOUND_BYPASS_LOG_ID, FILTER_LOG_FLAG_OUTBOUND_UNCONN);
-            }
-#endif
-            inc_pkt_stats(stats, XDP_REASON_ALLOW_OUTBOUND);
-            return XDP_PASS;
+            inc_pkt_stats(stats, XDP_REASON_DROP_UDP_UNCONN_RL);
+            return XDP_DROP;
         }
+
+#if defined(ENABLE_FILTER_LOGGING) && defined(ENABLE_OUTBOUND_BYPASS_LOG)
+        if (should_log_outbound_flow(outbound_match, iph, iph6, &src_ip6, &dst_ip6,
+                                     src_port, dst_port, protocol, now))
+        {
+            log_filter_msg(iph, iph6, src_port, dst_port, protocol, now,
+                           ip_pps, ip_bps, flow_pps, flow_bps, pkt_len,
+                           OUTBOUND_BYPASS_LOG_ID, FILTER_LOG_FLAG_OUTBOUND_UNCONN);
+        }
+#endif
+        inc_pkt_stats(stats, XDP_REASON_ALLOW_OUTBOUND);
+        return XDP_PASS;
     }
 #endif
 
@@ -1415,10 +1422,25 @@ matched:
 #ifdef ENABLE_FILTER_LOGGING
         if (rule.log > 0)
         {
-            log_filter_msg(iph, iph6, src_port, dst_port, protocol, now,
-                           ip_pps, ip_bps, flow_pps, flow_bps, pkt_len,
-                           (int)rule.matched_id,
-                           shielded ? FILTER_LOG_FLAG_BLOCK_SHIELDED : 0);
+            int should_log = 1;
+            if (shielded)
+            {
+                // Throttle shielded drop logs via the outbound log LRU cache so a shielded peer
+                // sending bursts of stray packets cannot flood the ringbuf or disk log.
+#if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_BYPASS_LOG)
+                should_log = outbound_log_cache_check(iph, iph6, &src_ip6, &dst_ip6,
+                                                      src_port, dst_port, protocol, now);
+#else
+                should_log = 0;
+#endif
+            }
+            if (should_log)
+            {
+                log_filter_msg(iph, iph6, src_port, dst_port, protocol, now,
+                               ip_pps, ip_bps, flow_pps, flow_bps, pkt_len,
+                               (int)rule.matched_id,
+                               shielded ? FILTER_LOG_FLAG_BLOCK_SHIELDED : 0);
+            }
         }
 #endif
 
