@@ -12,7 +12,7 @@
 #include <xdp/utils/maps.h>
 
 #if (defined(ENABLE_TCP_SYN_IP_RL) && (TCP_SYN_IP_BLOCK_TIME > 0) && (TCP_SYN_IP_SHIELD_REVOKE_PPS > 0)) || \
-    (defined(ENABLE_FILTERS) && defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN) && (OUTBOUND_UDP_UNCONN_BLOCK_TIME > 0))
+    (defined(ENABLE_FILTERS) && defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN) && defined(ENABLE_OUTBOUND_UDP_UNCONN_BLOCK))
 static __always_inline void revoke_allow_ip_shield(
     struct iphdr *iph,
     struct ipv6hdr *iph6,
@@ -289,16 +289,29 @@ static __always_inline int handle_outbound_udp_unconn(
         unconn_over_rate = 1;
     }
 #endif
+#ifdef ENABLE_OUTBOUND_UDP_UNCONN_BLOCK
+    int unconn_hard_abuse =
+        (OUTBOUND_UDP_UNCONN_BLOCK_IP_PPS > 0 && unconn_ip_pps > OUTBOUND_UDP_UNCONN_BLOCK_IP_PPS) ||
+        (OUTBOUND_UDP_UNCONN_BLOCK_IP_BPS > 0 && unconn_ip_bps > OUTBOUND_UDP_UNCONN_BLOCK_IP_BPS);
+    if (unlikely(unconn_hard_abuse))
+    {
+        unconn_over_rate = 1;
+    }
+#endif
 
     if (unlikely(unconn_over_rate))
     {
-        // Unconnected UDP stats are isolated from inbound 443; revoke any map_allow_ip shield
-        // on excess so a shielded single IP cannot starve the shared per-port bucket.
-#if OUTBOUND_UDP_UNCONN_BLOCK_TIME > 0
-        revoke_allow_ip_shield(iph, iph6, src_ip6);
-        block_src_with_log(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_UDP,
-                           ntohs(src_port), ntohs(dst_port), unconn_ip_pps,
-                           OUTBOUND_UDP_UNCONN_BLOCK_TIME, XDP_REASON_DROP_UDP_UNCONN_RL);
+        // Two-tier policy: Tier-1 soft limit excess is drop-only (lets QUIC/BBR back off without
+        // false-banning CDN IPs or charging the port bucket); only Tier-2 hard abuse revokes
+        // map_allow_ip and bans the source into map_block.
+#ifdef ENABLE_OUTBOUND_UDP_UNCONN_BLOCK
+        if (unlikely(unconn_hard_abuse))
+        {
+            revoke_allow_ip_shield(iph, iph6, src_ip6);
+            block_src_with_log(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_UDP,
+                               ntohs(src_port), ntohs(dst_port), unconn_ip_pps,
+                               OUTBOUND_UDP_UNCONN_BLOCK_TIME, XDP_REASON_DROP_UDP_UNCONN_RL);
+        }
 #endif
         inc_pkt_stats(stats, XDP_REASON_DROP_UDP_UNCONN_RL);
         return XDP_DROP;

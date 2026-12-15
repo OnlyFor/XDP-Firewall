@@ -115,7 +115,7 @@ static __noinline int is_udp_junk_port(u16 dport)
 #if (defined(ENABLE_UDP_JUNK_FILTER) || defined(ENABLE_TCP_JUNK_FILTER)) && (JUNK_FILTER_BLOCK_TIME > 0) || \
     (defined(ENABLE_TCP_SYN_IP_RL) && (TCP_SYN_IP_BLOCK_TIME > 0)) || \
     (defined(ENABLE_ICMP_IP_RL) && (ICMP_IP_BLOCK_TIME > 0)) || \
-    (defined(ENABLE_OUTBOUND_UDP_UNCONN) && (OUTBOUND_UDP_UNCONN_BLOCK_TIME > 0))
+    (defined(ENABLE_OUTBOUND_UDP_UNCONN) && defined(ENABLE_OUTBOUND_UDP_UNCONN_BLOCK))
 static __noinline void block_src4_with_log(
     u64 addrs,
     u64 now,
