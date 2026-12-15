@@ -250,4 +250,32 @@ static __always_inline int update_flow6_stats(u64 *pps, u64 *bps, u128 *ip, u16 
 }
 #endif
 #endif
+
+#ifdef ENABLE_OUTBOUND_UDP_UNCONN_PORT_RL
+static __always_inline int update_outbound_udp_port_stats(u64 *pps, u64 *bps, u16 dport_host, u16 pkt_len, u64 now)
+{
+    u32 key = (u32)(dport_host & (OUTBOUND_UDP_UNCONN_PORT_BUCKETS - 1));
+    cl_stats_t *stats = bpf_map_lookup_elem(&map_outbound_udp_port_stats, &key);
+
+    if (!stats)
+    {
+        return 0;
+    }
+
+    if (now > stats->next_update)
+    {
+        stats->pps = 1;
+        stats->bps = pkt_len;
+        stats->next_update = now + NANO_TO_SEC;
+        *pps = 1;
+        *bps = pkt_len;
+    }
+    else
+    {
+        rl_inc_stats(stats, pkt_len, pps, bps);
+    }
+
+    return 0;
+}
+#endif
 #endif

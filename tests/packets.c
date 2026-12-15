@@ -170,6 +170,13 @@ static void mock_reset_ob_log(void)
 #endif
 }
 #endif
+#ifdef ENABLE_OUTBOUND_UDP_UNCONN_PORT_RL
+static cl_stats_t mock_outbound_udp_port_stats[OUTBOUND_UDP_UNCONN_PORT_BUCKETS];
+static void mock_reset_udp_port_stats(void)
+{
+    memset(mock_outbound_udp_port_stats, 0, sizeof(mock_outbound_udp_port_stats));
+}
+#endif
 static void *lookup(const void *map, const void *key)
 {
     if (map == &map_stats) return &counters;
@@ -199,6 +206,13 @@ static void *lookup(const void *map, const void *key)
         return NULL;
     }
 #endif
+#endif
+#ifdef ENABLE_OUTBOUND_UDP_UNCONN_PORT_RL
+    if (map == &map_outbound_udp_port_stats)
+    {
+        u32 idx = *(const u32 *)key;
+        return (idx < OUTBOUND_UDP_UNCONN_PORT_BUCKETS) ? &mock_outbound_udp_port_stats[idx] : NULL;
+    }
 #endif
 #ifdef ENABLE_RL_FLOW
     if (map == &map_flow_stats)
@@ -762,11 +776,14 @@ static void test_outbound_bypass(void)
 
     mock_sock.state = BPF_TCP_CLOSE;
     prev_releases = mock_sock_releases;
-#ifdef ENABLE_ALLOW_CACHE
-    // Unconnected ephemeral UDP (BPF_TCP_CLOSE): passes within ALLOW_CACHE_MAX_* rate guard,
-    // is rate-accounted, does NOT grant map_allow_ip shield, and flags the log event as unconn.
+#ifdef ENABLE_OUTBOUND_UDP_UNCONN
+    // Unconnected ephemeral UDP (BPF_TCP_CLOSE): passes within dedicated OUTBOUND_UDP_UNCONN_*
+    // limits, is rate-accounted, does NOT grant map_allow_ip shield, and flags log as unconn.
     mock_reset_allow_ip();
     mock_reset_ob_log();
+#ifdef ENABLE_OUTBOUND_UDP_UNCONN_PORT_RL
+    mock_reset_udp_port_stats();
+#endif
     prev_logs = mock_log_submits;
     assert(run(ob_pkt, udp4_len) == XDP_PASS);
     assert(mock_sock_releases == prev_releases + 1);
@@ -775,18 +792,56 @@ static void test_outbound_bypass(void)
     assert(mock_log_submits == prev_logs + 1);
     assert((mock_log_event.flags & FILTER_LOG_FLAG_OUTBOUND_UNCONN) != 0);
 #endif
-#if defined(ENABLE_RL_IP) && (ALLOW_CACHE_MAX_IP_BPS > 0)
-    // Over-rate unconnected UDP must NOT bypass: falls through to Stage 7 drop + block.
+#if defined(ENABLE_RL_IP) && (OUTBOUND_UDP_UNCONN_MAX_IP_BPS > 0)
+    // Over dedicated OUTBOUND_UDP_UNCONN_MAX_IP_BPS (tighter than ALLOW_CACHE_MAX_IP_BPS):
+    // falls through to Stage 7 drop + blocks unshielded IP.
     filter.block_time = 60;
     mock_use_ip_stats = 1;
     mock_ip_stats.pps = 1;
-    mock_ip_stats.bps = ALLOW_CACHE_MAX_IP_BPS;
+    mock_ip_stats.bps = OUTBOUND_UDP_UNCONN_MAX_IP_BPS;
     mock_ip_stats.next_update = mock_time_ns + NANO_TO_SEC;
     int prev_blocks_u4 = mock_block_updates;
     assert(run(ob_pkt, udp4_len) == XDP_DROP);
     mock_use_ip_stats = 0;
     filter.block_time = 0;
     assert(mock_block_updates == prev_blocks_u4 + 1);
+
+#if defined(ENABLE_OUTBOUND_ALLOW_IP_SHIELD) && defined(ENABLE_ALLOW_CACHE) && (OUTBOUND_UDP_UNCONN_MAX_IP_BPS < ALLOW_CACHE_MAX_IP_BPS)
+    // Dual-role peer holding map_allow_ip shield whose rate exceeds OUTBOUND_UDP_UNCONN_MAX_IP_BPS
+    // but stays below ALLOW_CACHE_MAX_IP_BPS: drops excess unconn UDP WITHOUT revoking its shield.
+    u64 dual_exp = mock_time_ns + (u64)OUTBOUND_BYPASS_ALLOW_IP_TIME * NANO_TO_SEC;
+    assert(update(&map_allow_ip, &ob_ip->saddr, &dual_exp, BPF_ANY) == 0);
+    filter.block_time = 60;
+    mock_use_ip_stats = 1;
+    mock_ip_stats.pps = 1;
+    mock_ip_stats.bps = OUTBOUND_UDP_UNCONN_MAX_IP_BPS;
+    mock_ip_stats.next_update = mock_time_ns + NANO_TO_SEC;
+    prev_blocks_u4 = mock_block_updates;
+    assert(run(ob_pkt, udp4_len) == XDP_DROP);
+    mock_use_ip_stats = 0;
+    filter.block_time = 0;
+    assert(mock_block_updates == prev_blocks_u4);
+    assert(lookup(&map_allow_ip, &ob_ip->saddr) != NULL);
+    mock_reset_allow_ip();
+#endif
+#endif
+#ifdef ENABLE_OUTBOUND_UDP_UNCONN_PORT_RL
+    // Spoofed/multi-source flood targeting a single open local UDP port:
+    // even with a brand-new src_ip (ip_pps == 1), hitting the per-port bucket cap drops it,
+    // while another local port (OUTBOUND_PORT_MIN + 1) remains unaffected.
+    mock_reset_udp_port_stats();
+    u32 port_bucket = OUTBOUND_PORT_MIN & (OUTBOUND_UDP_UNCONN_PORT_BUCKETS - 1);
+    mock_outbound_udp_port_stats[port_bucket].pps = OUTBOUND_UDP_UNCONN_PORT_MAX_PPS > 0 ? OUTBOUND_UDP_UNCONN_PORT_MAX_PPS : 1;
+    mock_outbound_udp_port_stats[port_bucket].bps = OUTBOUND_UDP_UNCONN_PORT_MAX_BPS;
+    mock_outbound_udp_port_stats[port_bucket].next_update = mock_time_ns + NANO_TO_SEC;
+    u32 saved_saddr = ob_ip->saddr;
+    ob_ip->saddr = htonl(0xc63364aa); // fresh spoofed src IP (ip_pps = 1)
+    assert(run(ob_pkt, udp4_len) == XDP_DROP);
+    ob_udp->dest = htons(OUTBOUND_PORT_MIN + 1);
+    assert(run(ob_pkt, udp4_len) == XDP_PASS);
+    ob_udp->dest = htons(OUTBOUND_PORT_MIN);
+    ob_ip->saddr = saved_saddr;
+    mock_reset_udp_port_stats();
 #endif
     // Non-ESTABLISHED/non-CLOSE socket states still fall through to drop.
     mock_sock.state = BPF_TCP_LISTEN;
@@ -862,13 +917,16 @@ static void test_outbound_bypass(void)
 
     mock_sock.state = BPF_TCP_CLOSE;
     prev_releases = mock_sock_releases;
-#ifdef ENABLE_ALLOW_CACHE
-    // IPv6 unconnected ephemeral UDP (BPF_TCP_CLOSE): passes within rate guard, updates flow6
-    // stats, does NOT grant map_allow_ip6 shield, and drops when over rate.
+#ifdef ENABLE_OUTBOUND_UDP_UNCONN
+    // IPv6 unconnected ephemeral UDP (BPF_TCP_CLOSE): passes within dedicated limits, updates
+    // flow6 stats, does NOT grant map_allow_ip6 shield, and drops when over IP/port rate.
     {
         u8 saved_s6_last = ob_ip6->saddr.s6_addr[15];
         ob_ip6->saddr.s6_addr[15] = 0x99;
         mock_reset_ob_log();
+#ifdef ENABLE_OUTBOUND_UDP_UNCONN_PORT_RL
+        mock_reset_udp_port_stats();
+#endif
         prev_logs = mock_log_submits;
         assert(run(ob_pkt, udp6_len) == XDP_PASS);
         assert(mock_sock_releases == prev_releases + 1);
@@ -885,11 +943,11 @@ static void test_outbound_bypass(void)
         assert(mock_last_flow6_key.dst_port == ob_udp6->dest);
         assert(mock_last_flow6_key.protocol == IPPROTO_UDP);
 #endif
-#if defined(ENABLE_RL_IP) && (ALLOW_CACHE_MAX_IP_BPS > 0)
+#if defined(ENABLE_RL_IP) && (OUTBOUND_UDP_UNCONN_MAX_IP_BPS > 0)
         filter.block_time = 60;
         mock_use_ip_stats = 1;
         mock_ip_stats.pps = 1;
-        mock_ip_stats.bps = ALLOW_CACHE_MAX_IP_BPS;
+        mock_ip_stats.bps = OUTBOUND_UDP_UNCONN_MAX_IP_BPS;
         mock_ip_stats.next_update = mock_time_ns + NANO_TO_SEC;
         int prev_blocks_u6 = mock_block_updates;
         assert(run(ob_pkt, udp6_len) == XDP_DROP);

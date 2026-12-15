@@ -236,8 +236,9 @@ UDP_JUNK_PORTS(HOT_ASSERT_NO_UDP_JUNK_PORT, HOT_ASSERT_NO_UDP_JUNK_RANGE)
 //   1. 请确保本机对外监听服务端口不落在 [OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX] 范围内；
 //   2. 该范围与 tcp_timestamps / tcp_tw_reuse 需写入 /etc/sysctl.d/ 持久化，否则重启后校验失败无法启动；
 //   3. 已建立/半关闭 TCP 及 connected UDP 免入站限速直接放行并刷新对端 IP 护盾；
-//      未 connect() 的本地临时端口 UDP（BPF_TCP_CLOSE）在开启 ENABLE_ALLOW_CACHE 时按 ALLOW_CACHE_MAX_*
-//      限速有界放行且不授予 IP 护盾；UDP 非首片分片不会命中旁路，继续走后续 filter 规则处理。
+//      未 connect() 的本地临时端口 UDP（BPF_TCP_CLOSE）在配置了独立限速阈值时按
+//      OUTBOUND_UDP_UNCONN_*（单流/单 IP + 本地端口总桶）有界放行且不授予 IP 护盾；
+//      UDP 非首片分片不会命中旁路，继续走后续 filter 规则处理。
 #define ENABLE_OUTBOUND_BYPASS
 
 #ifdef ENABLE_OUTBOUND_BYPASS
@@ -286,6 +287,36 @@ UDP_JUNK_PORTS(JUNK_ASSERT_NO_OUTBOUND_OVERLAP_PORT, JUNK_ASSERT_NO_OUTBOUND_OVE
 #endif
 #if OUTBOUND_BYPASS_ALLOW_IP_TIME > 0
 #define ENABLE_OUTBOUND_ALLOW_IP_SHIELD
+#endif
+// 未 connect() 的本地临时端口 UDP（BPF_TCP_CLOSE，如代理 UDP relay / QUIC / DNS）独立有界限速阈值：
+//   - 全部设为 0 则编译期直接禁用未连接 UDP 放行（防止误配为无限速放行）；
+//   - 仅跑 DNS/NTP/STUN 时可收紧为 FLOW 1000/1MB、IP 2000/2MB、PORT 4000/4MB；
+//   - PORT_* 为按本地目标端口（dport & 1023，固定 24KB ARRAY）统计的总上限，用于防御随机源 IP 泛洪。
+#define OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS 15000     // 单流 PPS 上限，0 = 不检查
+#define OUTBOUND_UDP_UNCONN_MAX_FLOW_BPS 20000000  // 单流 BPS 上限（~160 Mbps），0 = 不检查
+#define OUTBOUND_UDP_UNCONN_MAX_IP_PPS   25000     // 单 IP PPS 上限，0 = 不检查
+#define OUTBOUND_UDP_UNCONN_MAX_IP_BPS   30000000  // 单 IP BPS 上限（~240 Mbps），0 = 不检查
+#define OUTBOUND_UDP_UNCONN_PORT_MAX_PPS 30000     // 单本地端口总 PPS 上限（防随机源 IP 泛洪），0 = 不检查
+#define OUTBOUND_UDP_UNCONN_PORT_MAX_BPS 35000000  // 单本地端口总 BPS 上限（~280 Mbps），0 = 不检查
+#if (OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS < 0 || OUTBOUND_UDP_UNCONN_MAX_FLOW_BPS < 0 || \
+     OUTBOUND_UDP_UNCONN_MAX_IP_PPS < 0   || OUTBOUND_UDP_UNCONN_MAX_IP_BPS < 0   || \
+     OUTBOUND_UDP_UNCONN_PORT_MAX_PPS < 0 || OUTBOUND_UDP_UNCONN_PORT_MAX_BPS < 0)
+#error "OUTBOUND_UDP_UNCONN_* rate limits must be >= 0"
+#endif
+#if (OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS > 0 || OUTBOUND_UDP_UNCONN_MAX_FLOW_BPS > 0 || \
+     OUTBOUND_UDP_UNCONN_MAX_IP_PPS > 0   || OUTBOUND_UDP_UNCONN_MAX_IP_BPS > 0   || \
+     OUTBOUND_UDP_UNCONN_PORT_MAX_PPS > 0 || OUTBOUND_UDP_UNCONN_PORT_MAX_BPS > 0)
+#define ENABLE_OUTBOUND_UDP_UNCONN
+#if (OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS > 0 || OUTBOUND_UDP_UNCONN_MAX_FLOW_BPS > 0) && !defined(ENABLE_RL_FLOW)
+#error "OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS/BPS > 0 requires ENABLE_RL_FLOW"
+#endif
+#if (OUTBOUND_UDP_UNCONN_MAX_IP_PPS > 0 || OUTBOUND_UDP_UNCONN_MAX_IP_BPS > 0) && !defined(ENABLE_RL_IP)
+#error "OUTBOUND_UDP_UNCONN_MAX_IP_PPS/BPS > 0 requires ENABLE_RL_IP"
+#endif
+#if OUTBOUND_UDP_UNCONN_PORT_MAX_PPS > 0 || OUTBOUND_UDP_UNCONN_PORT_MAX_BPS > 0
+#define ENABLE_OUTBOUND_UDP_UNCONN_PORT_RL
+#define OUTBOUND_UDP_UNCONN_PORT_BUCKETS 1024
+#endif
 #endif
 // 记录出站旁路命中日志：
 //   - TCP：仅在 SYN_SENT 收到 SYN+ACK 首包时记 1 条

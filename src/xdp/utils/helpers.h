@@ -420,9 +420,9 @@ static __noinline int lookup_outbound_sk4(
         {
             return OUTBOUND_MATCH_UDP;
         }
-#ifdef ENABLE_ALLOW_CACHE
+#ifdef ENABLE_OUTBOUND_UDP_UNCONN
         // Unconnected local ephemeral UDP socket (BPF_TCP_CLOSE): allow only under the
-        // ALLOW_CACHE_MAX_* rate guard and without granting an IP shield.
+        // dedicated OUTBOUND_UDP_UNCONN_* rate guards and without granting an IP shield.
         if (state == BPF_TCP_CLOSE)
         {
             return OUTBOUND_MATCH_UDP_UNCONN;
@@ -467,9 +467,9 @@ static __noinline int lookup_outbound_sk6(
         {
             return OUTBOUND_MATCH_UDP;
         }
-#ifdef ENABLE_ALLOW_CACHE
+#ifdef ENABLE_OUTBOUND_UDP_UNCONN
         // Unconnected local ephemeral UDP socket (BPF_TCP_CLOSE): allow only under the
-        // ALLOW_CACHE_MAX_* rate guard and without granting an IP shield.
+        // dedicated OUTBOUND_UDP_UNCONN_* rate guards and without granting an IP shield.
         if (state == BPF_TCP_CLOSE)
         {
             return OUTBOUND_MATCH_UDP_UNCONN;

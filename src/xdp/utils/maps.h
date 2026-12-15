@@ -103,6 +103,20 @@ struct
 #endif
 #endif
 
+#ifdef ENABLE_OUTBOUND_UDP_UNCONN_PORT_RL
+struct
+{
+#ifdef ENABLE_PERCPU_LRU
+    __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+#else
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+#endif
+    __uint(max_entries, OUTBOUND_UDP_UNCONN_PORT_BUCKETS);
+    __type(key, u32);
+    __type(value, cl_stats_t);
+} map_outbound_udp_port_stats SEC(".maps");
+#endif
+
 struct
 {
     __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
