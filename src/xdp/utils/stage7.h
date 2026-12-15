@@ -1,0 +1,373 @@
+#pragma once
+
+#include <linux/ip.h>
+#include <linux/ipv6.h>
+#include <linux/tcp.h>
+#include <linux/in.h>
+
+#include <common/all.h>
+#include <xdp/utils/rule.h>
+#include <xdp/utils/stats.h>
+#include <xdp/utils/helpers.h>
+#include <xdp/utils/maps.h>
+
+#if defined(ENABLE_TCP_SYN_IP_RL) || defined(ENABLE_ICMP_IP_RL)
+static __always_inline int check_per_ip_syn_icmp_rl(
+    stats_t *stats,
+    struct iphdr *iph,
+    struct ipv6hdr *iph6,
+    const u128 *src_ip6,
+    const u128 *dst_ip6,
+    u64 now,
+    u8 protocol,
+    int is_pure_syn,
+    u16 syn_sport,
+    u16 syn_dport,
+    int is_non_ndp_icmp)
+{
+#ifndef ENABLE_IPV6
+    (void)iph6;
+    (void)src_ip6;
+    (void)dst_ip6;
+#endif
+#ifndef ENABLE_TCP_SYN_IP_RL
+    (void)is_pure_syn;
+    (void)syn_sport;
+    (void)syn_dport;
+#else
+    if (unlikely(is_pure_syn))
+    {
+        u64 syn_pps = 0;
+        if (iph)
+        {
+            syn_pps = syn_ip_rl_check4(iph->saddr, now);
+        }
+#ifdef ENABLE_IPV6
+        else if (iph6)
+        {
+            syn_pps = syn_ip_rl_check6(src_ip6, now);
+        }
+#endif
+        if (unlikely(syn_pps > TCP_SYN_IP_MAX_PPS))
+        {
+#if TCP_SYN_IP_BLOCK_TIME > 0
+            block_src_with_log(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP, syn_sport, syn_dport,
+                               syn_pps, TCP_SYN_IP_BLOCK_TIME, XDP_REASON_DROP_TCP_SYN_IP_RL);
+#endif
+            inc_pkt_stats(stats, XDP_REASON_DROP_TCP_SYN_IP_RL);
+            return 1;
+        }
+    }
+#endif
+#ifndef ENABLE_ICMP_IP_RL
+    (void)protocol;
+    (void)is_non_ndp_icmp;
+#else
+    if (unlikely(is_non_ndp_icmp))
+    {
+        u64 icmp_pps = 0;
+#ifdef ENABLE_ARP_FILTER
+        if (iph)
+        {
+            icmp_pps = icmp_ip_rl_check4(iph->saddr, now);
+        }
+#endif
+#if defined(ENABLE_IPV6) && defined(ENABLE_NDP_FILTER)
+        if (iph6)
+        {
+            icmp_pps = icmp_ip_rl_check6(src_ip6, now);
+        }
+#endif
+        if (unlikely(icmp_pps > ICMP_IP_MAX_PPS))
+        {
+#if ICMP_IP_BLOCK_TIME > 0
+            block_src_with_log(iph, iph6, src_ip6, dst_ip6, now, protocol, 0, 0,
+                               icmp_pps, ICMP_IP_BLOCK_TIME, XDP_REASON_DROP_ICMP_IP_RL);
+#endif
+            inc_pkt_stats(stats, XDP_REASON_DROP_ICMP_IP_RL);
+            return 1;
+        }
+    }
+#endif
+    return 0;
+}
+#endif
+
+// Unified allow-path guards shared by both Stage 7 ALLOW rules and default PASS:
+//   1. Per-IP pure-SYN and ICMP rate limits (exempt when exempt_per_ip_rl != 0, i.e. explicit src_ip whitelist);
+//   2. Inbound non-SYN orphan TCP socket check (drops packets to local LISTEN sockets without a connection or valid SYN cookie).
+static __always_inline int check_allow_guards(
+    struct xdp_md *ctx,
+    stats_t *stats,
+    struct iphdr *iph,
+    struct ipv6hdr *iph6,
+    const u128 *src_ip6,
+    const u128 *dst_ip6,
+    u32 l4_offset,
+    u64 now,
+    u8 protocol,
+    int has_tcph,
+    u16 dst_port,
+    int is_pure_syn,
+    u16 syn_sport,
+    u16 syn_dport,
+    int is_non_ndp_icmp,
+    int exempt_per_ip_rl)
+{
+#if !defined(ENABLE_TCP_SYN_IP_RL) && !defined(ENABLE_ICMP_IP_RL)
+    (void)src_ip6;
+    (void)dst_ip6;
+    (void)now;
+    (void)protocol;
+    (void)syn_sport;
+    (void)syn_dport;
+    (void)is_non_ndp_icmp;
+    (void)exempt_per_ip_rl;
+#endif
+#ifndef ENABLE_TCP_INBOUND_SOCK_CHECK
+    (void)ctx;
+    (void)l4_offset;
+    (void)has_tcph;
+    (void)dst_port;
+#endif
+#if !defined(ENABLE_TCP_SYN_IP_RL) && !defined(ENABLE_TCP_INBOUND_SOCK_CHECK)
+    (void)is_pure_syn;
+#endif
+#if !defined(ENABLE_TCP_SYN_IP_RL) && !defined(ENABLE_ICMP_IP_RL) && !defined(ENABLE_TCP_INBOUND_SOCK_CHECK)
+    (void)stats;
+    (void)iph;
+    (void)iph6;
+#endif
+
+#if defined(ENABLE_TCP_SYN_IP_RL) || defined(ENABLE_ICMP_IP_RL)
+    if (!exempt_per_ip_rl &&
+        check_per_ip_syn_icmp_rl(stats, iph, iph6, src_ip6, dst_ip6, now, protocol,
+                                 is_pure_syn, syn_sport, syn_dport, is_non_ndp_icmp))
+    {
+        return 1;
+    }
+#endif
+
+#ifdef ENABLE_TCP_INBOUND_SOCK_CHECK
+    if (has_tcph && !is_pure_syn && !IS_OUTBOUND_PORT(ntohs(dst_port)) &&
+        is_orphan_inbound_tcp(ctx, iph, iph6, l4_offset))
+    {
+        inc_pkt_stats(stats, XDP_REASON_DROP_TCP_NO_SOCK);
+        return 1;
+    }
+#endif
+
+    return 0;
+}
+
+#if defined(ENABLE_FILTERS) && defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
+// Bounded pass for unconnected local ephemeral UDP sockets (BPF_TCP_CLOSE):
+// drops directly on dedicated per-flow/per-IP excess (fail-closed even without a Stage 7
+// catch-all DROP rule, and avoids shielded log amplification), and never grants map_allow_ip.
+static __always_inline int handle_outbound_udp_unconn(
+    stats_t *stats,
+    struct iphdr *iph,
+    struct ipv6hdr *iph6,
+    const u128 *src_ip6,
+    const u128 *dst_ip6,
+    u16 src_port,
+    u16 dst_port,
+    u8 protocol,
+    u16 pkt_len,
+    u64 now,
+    u64 ip_pps,
+    u64 ip_bps,
+    u64 flow_pps,
+    u64 flow_bps)
+{
+#ifndef ENABLE_IPV6
+    (void)iph6;
+    (void)src_ip6;
+    (void)dst_ip6;
+#endif
+#if !defined(ENABLE_FILTER_LOGGING) || !defined(ENABLE_OUTBOUND_BYPASS_LOG)
+    (void)protocol;
+    (void)pkt_len;
+#endif
+    int unconn_over_rate = 0;
+
+#if defined(ENABLE_RL_FLOW) && (OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS > 0 || OUTBOUND_UDP_UNCONN_MAX_FLOW_BPS > 0)
+    if ((OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS > 0 && flow_pps > OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS) ||
+        (OUTBOUND_UDP_UNCONN_MAX_FLOW_BPS > 0 && flow_bps > OUTBOUND_UDP_UNCONN_MAX_FLOW_BPS))
+    {
+        unconn_over_rate = 1;
+    }
+#else
+    (void)flow_pps;
+    (void)flow_bps;
+#endif
+#if defined(ENABLE_RL_IP) && (OUTBOUND_UDP_UNCONN_MAX_IP_PPS > 0 || OUTBOUND_UDP_UNCONN_MAX_IP_BPS > 0)
+    if ((OUTBOUND_UDP_UNCONN_MAX_IP_PPS > 0 && ip_pps > OUTBOUND_UDP_UNCONN_MAX_IP_PPS) ||
+        (OUTBOUND_UDP_UNCONN_MAX_IP_BPS > 0 && ip_bps > OUTBOUND_UDP_UNCONN_MAX_IP_BPS))
+    {
+        unconn_over_rate = 1;
+    }
+#else
+    (void)ip_bps;
+#endif
+
+    if (unlikely(unconn_over_rate))
+    {
+        // Block single-IP abusers into map_block (honoring map_allow_ip shield and private/own
+        // IP checks) so Stage 2 silences them before they can saturate the shared per-port bucket.
+#if OUTBOUND_UDP_UNCONN_BLOCK_TIME > 0
+        block_src_with_log(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_UDP,
+                           ntohs(src_port), ntohs(dst_port), ip_pps,
+                           OUTBOUND_UDP_UNCONN_BLOCK_TIME, XDP_REASON_DROP_UDP_UNCONN_RL);
+#endif
+        inc_pkt_stats(stats, XDP_REASON_DROP_UDP_UNCONN_RL);
+        return XDP_DROP;
+    }
+
+#if defined(ENABLE_FILTER_LOGGING) && defined(ENABLE_OUTBOUND_BYPASS_LOG)
+    if (should_log_outbound_flow(OUTBOUND_MATCH_UDP_UNCONN, iph, iph6, src_ip6, dst_ip6,
+                                 src_port, dst_port, protocol, now))
+    {
+        log_filter_msg(iph, iph6, src_port, dst_port, protocol, now,
+                       ip_pps, ip_bps, flow_pps, flow_bps, pkt_len,
+                       OUTBOUND_BYPASS_LOG_ID, FILTER_LOG_FLAG_OUTBOUND_UNCONN);
+    }
+#endif
+    inc_pkt_stats(stats, XDP_REASON_ALLOW_OUTBOUND);
+    return XDP_PASS;
+}
+#endif
+
+#ifdef ENABLE_FILTERS
+static __always_inline int handle_filter_drop(
+    stats_t *stats,
+    struct iphdr *iph,
+    struct ipv6hdr *iph6,
+    const u128 *src_ip6,
+    const u128 *dst_ip6,
+    u16 src_port,
+    u16 dst_port,
+    u8 protocol,
+    u16 pkt_len,
+    u64 now,
+    u64 ip_pps,
+    u64 ip_bps,
+    u64 flow_pps,
+    u64 flow_bps,
+    int has_l4_ports,
+    int is_nonfirst_frag,
+    int allow_over_rate,
+    const rule_ctx_t *rule)
+{
+#ifndef ENABLE_IPV6
+    (void)iph6;
+    (void)src_ip6;
+    (void)dst_ip6;
+#endif
+#ifndef ENABLE_ALLOW_CACHE
+    (void)allow_over_rate;
+#endif
+#if !defined(ENABLE_OUTBOUND_ALLOW_IP_SHIELD) && !defined(ENABLE_ALLOW_CACHE)
+    (void)has_l4_ports;
+    (void)is_nonfirst_frag;
+#endif
+#ifndef ENABLE_FILTER_LOGGING
+    (void)src_port;
+    (void)dst_port;
+    (void)protocol;
+    (void)pkt_len;
+    (void)ip_pps;
+    (void)ip_bps;
+    (void)flow_pps;
+    (void)flow_bps;
+#endif
+    int shielded = 0;
+
+    // Before dropping, update the block map.
+    if (rule->block_time > 0)
+    {
+#if defined(ENABLE_OUTBOUND_ALLOW_IP_SHIELD) || defined(ENABLE_ALLOW_CACHE)
+        // Outbound ephemeral ports (OUTBOUND_PORT_MIN..MAX) have no local listening service,
+        // and non-first UDP fragments carry no L4 header. If the source IP is within its
+        // map_allow_ip shield window and within the allow-cache rate guard, drop the
+        // stray/post-close packet without banning the peer; if over-rate, revoke the shield
+        // and fall through to normal blocking.
+        if ((has_l4_ports && IS_OUTBOUND_PORT(ntohs(dst_port))) || is_nonfirst_frag)
+        {
+#ifdef ENABLE_ALLOW_CACHE
+            if (allow_over_rate)
+            {
+                if (iph)
+                {
+                    bpf_map_delete_elem(&map_allow_ip, &iph->saddr);
+                }
+#ifdef ENABLE_IPV6
+                else if (iph6)
+                {
+                    bpf_map_delete_elem(&map_allow_ip6, src_ip6);
+                }
+#endif
+            }
+            else
+#endif
+            if (iph)
+            {
+                u64 *allow_exp = bpf_map_lookup_elem(&map_allow_ip, &iph->saddr);
+                shielded = (allow_exp && *allow_exp > now);
+            }
+#ifdef ENABLE_IPV6
+            else if (iph6)
+            {
+                u64 *allow_exp6 = bpf_map_lookup_elem(&map_allow_ip6, src_ip6);
+                shielded = (allow_exp6 && *allow_exp6 > now);
+            }
+#endif
+        }
+#endif
+        if (!shielded)
+        {
+            u64 new_time = now + (rule->block_time * NANO_TO_SEC);
+
+            if (iph)
+            {
+                bpf_map_update_elem(&map_block, &iph->saddr, &new_time, BPF_ANY);
+            }
+#ifdef ENABLE_IPV6
+            else if (iph6)
+            {
+                bpf_map_update_elem(&map_block6, src_ip6, &new_time, BPF_ANY);
+            }
+#endif
+        }
+    }
+
+#ifdef ENABLE_FILTER_LOGGING
+    if (rule->log > 0)
+    {
+        int should_log = 1;
+        if (shielded)
+        {
+            // Throttle shielded drop logs per (src_ip, dst_ip, 0, 0, protocol) via map_outbound_log
+            // so a shielded peer scanning ports or varying src_port uses at most 1 slot and never
+            // collides with real outbound 5-tuple or unconnected-UDP local-endpoint keys.
+#if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_BYPASS_LOG)
+            should_log = outbound_log_cache_check(iph, iph6, src_ip6, dst_ip6,
+                                                  0, 0, protocol, now);
+#else
+            should_log = 0;
+#endif
+        }
+        if (should_log)
+        {
+            log_filter_msg(iph, iph6, src_port, dst_port, protocol, now,
+                           ip_pps, ip_bps, flow_pps, flow_bps, pkt_len,
+                           (int)rule->matched_id,
+                           shielded ? FILTER_LOG_FLAG_BLOCK_SHIELDED : 0);
+        }
+    }
+#endif
+
+    inc_pkt_stats(stats, XDP_REASON_DROP_FILTER);
+    return XDP_DROP;
+}
+#endif
