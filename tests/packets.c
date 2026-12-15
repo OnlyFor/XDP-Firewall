@@ -1780,7 +1780,9 @@ int main(void)
         assert(run(syn_pkt, syn_len) == XDP_PASS);
         mock_use_ip_stats = 0;
 
-        // 2. Exceeding TCP_SYN_IP_MAX_PPS drops with DROP_TCP_SYN_IP_RL, blocks, and logs syn_pps.
+        // 2. Public allow rule (no src_ip): exceeding TCP_SYN_IP_MAX_PPS drops with
+        //    DROP_TCP_SYN_IP_RL, blocks, logs syn_pps, and does NOT populate allow_cache.
+        filter = (filter_t){.set = 1, .action = 1, .allow_time = 60, .tcp = {.enabled = 1, .do_dport_min = 1, .dport_min = 443, .do_dport_max = 1, .dport_max = 443}};
         pps_rl_stats_t *syn_st = lookup(&map_syn_rl, &s_ip->saddr);
         assert(syn_st != NULL);
         syn_st->pps = TCP_SYN_IP_MAX_PPS;
@@ -1797,6 +1799,13 @@ int main(void)
         assert(mock_log_event.ip_pps == TCP_SYN_IP_MAX_PPS + 1);
 #endif
 #endif
+        // 2b. Explicit src_ip whitelist rule MUST exempt the peer from per-IP pure-SYN RL.
+        filter = (filter_t){.set = 1, .action = 1, .ip = {.do_src_ip = 1, .src_ip = s_ip->saddr, .src_cidr = 32}};
+        syn_st->pps = TCP_SYN_IP_MAX_PPS + 100;
+        prev_blocks = mock_block_updates;
+        assert(run(syn_pkt, syn_len) == XDP_PASS);
+        assert(mock_block_updates == prev_blocks);
+        filter = (filter_t){0};
 #endif
 
 #ifdef ENABLE_TCP_SYN_GLOBAL_RL
@@ -1851,6 +1860,13 @@ int main(void)
         assert(mock_log_event.ip_pps == ICMP_IP_MAX_PPS + 1);
 #endif
 #endif
+        // Explicit src_ip whitelist rule MUST exempt the peer from per-IP ICMP RL.
+        filter = (filter_t){.set = 1, .action = 1, .ip = {.do_src_ip = 1, .src_ip = ic_ip->saddr, .src_cidr = 32}};
+        ic_st->pps = ICMP_IP_MAX_PPS + 100;
+        prev_ic_blocks = mock_block_updates;
+        assert(run(ic_pkt, ic_len) == XDP_PASS);
+        assert(mock_block_updates == prev_ic_blocks);
+        filter = (filter_t){0};
 #endif
 
 #ifdef ENABLE_ICMP_GLOBAL_RL

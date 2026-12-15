@@ -294,6 +294,11 @@ static __always_inline long process_rule(u32 idx, void* data)
     // Matched.
     ctx->matched = 1;
     ctx->action = filter->action;
+    ctx->has_src_ip = (filter->ip.do_src_ip && filter->ip.src_cidr > 0)
+#ifdef ENABLE_IPV6
+                      || filter->ip.do_src_ip6
+#endif
+                      ;
     ctx->block_time = filter->block_time;
 
     ctx->allow_time = filter->allow_time;

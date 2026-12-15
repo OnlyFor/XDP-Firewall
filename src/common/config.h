@@ -56,7 +56,8 @@
 
 // 多核无锁 LRU 优化（默认关闭；1G 及以下网口/小内存/单队列个人 VPS 建议保持关闭，
 // 仅在 10G+ 多队列高并发机器上按需开启）：
-//   - map_ip_stats / map_flow_stats（及 v6 版）使用 BPF_MAP_TYPE_LRU_PERCPU_HASH + BPF_F_NO_COMMON_LRU，
+//   - map_ip_stats / map_flow_stats / map_syn_rl / map_icmp_rl（及 v6 版）使用 BPF_MAP_TYPE_LRU_PERCPU_HASH + BPF_F_NO_COMMON_LRU，
+//     map_outbound_udp_port_stats / map_syn_global_rl / map_icmp_global_rl 切换为 BPF_MAP_TYPE_PERCPU_ARRAY，
 //     计数改用普通自增，消除多核 RSS 下的 Cache Line Bouncing 和每包 LOCK XADD；
 //   - map_block / map_allow / map_allow_ip / map_outbound_log（及 v6 版）附加 BPF_F_NO_COMMON_LRU，
 //     每核维护独立 LRU 淘汰队列，消除随机源 IP 洪水时的全局 LRU 锁争用。
@@ -113,12 +114,13 @@
 // 过滤常见的 VPS UDP 垃圾流量
 #define ENABLE_UDP_JUNK_FILTER
 
-// 前置入站纯 SYN 独立限速（仅统计 syn && !ack，不受已建立连接 ACK/数据流干扰；对已建立连接零开销）：
-//   - 单 IP 超限（TCP_SYN_IP_MAX_PPS）丢弃并可选拉黑（TCP_SYN_IP_BLOCK_TIME 秒，0 = 只丢不封）；
-//   - 全局总桶超限（TCP_SYN_GLOBAL_MAX_PPS）仅丢弃不拉黑，防随机源 IP SYN Flood 打满内核队列；
+// 入站纯 SYN 独立限速（仅统计 syn && !ack，不受已建立连接 ACK/数据流干扰；对已建立连接零开销）：
+//   - 全局总桶（TCP_SYN_GLOBAL_MAX_PPS）位于 Stage 5 前置，超限仅丢弃不拉黑，防随机源 IP SYN Flood；
+//   - 单 IP 限速（TCP_SYN_IP_MAX_PPS）位于 Stage 7 放行分支，自动豁免显式 src_ip/src_ip6 白名单规则，
+//     仅对全网公开端口生效，超限丢弃并可选拉黑（TCP_SYN_IP_BLOCK_TIME 秒，0 = 只丢不封）；
 //   - 对应阈值设为 0 即编译期关闭该项。
 #define TCP_SYN_IP_MAX_PPS       40      // 单 IP 纯 SYN 上限（PPS），0 = 关闭
-#define TCP_SYN_IP_BLOCK_TIME    120     // 单 IP 纯 SYN 超限封禁秒数，0 = 只丢不封
+#define TCP_SYN_IP_BLOCK_TIME    300     // 单 IP 纯 SYN 超限封禁秒数，0 = 只丢不封
 #define TCP_SYN_IP_RL_MAX        16384   // 单 IP 纯 SYN 限速 LRU 容量（v4/v6 各 ~0.8–1.0 MB）
 #define TCP_SYN_GLOBAL_MAX_PPS   2000    // 全局纯 SYN 总上限（PPS），0 = 关闭
 #if TCP_SYN_IP_MAX_PPS < 0 || TCP_SYN_IP_BLOCK_TIME < 0 || TCP_SYN_GLOBAL_MAX_PPS < 0 || TCP_SYN_IP_RL_MAX < 1
@@ -137,12 +139,13 @@
 #define ENABLE_TCP_SYN_GLOBAL_RL
 #endif
 
-// 前置全局 ICMP / ICMPv6 独立限速（仅作用于非 NDP 报文，豁免 NDP 134 RA / 135 NS / 136 NA）：
-//   - 单 IP 超限（ICMP_IP_MAX_PPS）丢弃并可选拉黑（ICMP_IP_BLOCK_TIME 秒，0 = 只丢不封）；
-//   - 全局总桶超限（ICMP_GLOBAL_MAX_PPS）仅丢弃不拉黑，防伪造源 ICMP Flood；
+// 全局 ICMP / ICMPv6 独立限速（仅作用于非 NDP 报文，豁免 NDP 134 RA / 135 NS / 136 NA）：
+//   - 全局总桶（ICMP_GLOBAL_MAX_PPS）位于 Stage 4 前置，超限仅丢弃不拉黑，防伪造源 ICMP Flood；
+//   - 单 IP 限速（ICMP_IP_MAX_PPS）位于 Stage 7 放行分支，自动豁免显式 src_ip/src_ip6 白名单规则，
+//     超限丢弃并可选拉黑（ICMP_IP_BLOCK_TIME 秒，0 = 只丢不封）；
 //   - 对应阈值设为 0 即编译期关闭该项。
 #define ICMP_IP_MAX_PPS          20      // 单 IP ICMP/ICMPv6 上限（PPS），0 = 关闭
-#define ICMP_IP_BLOCK_TIME       120     // 单 IP ICMP 超限封禁秒数，0 = 只丢不封
+#define ICMP_IP_BLOCK_TIME       300     // 单 IP ICMP 超限封禁秒数，0 = 只丢不封
 #define ICMP_IP_RL_MAX           4096    // 单 IP ICMP 限速 LRU 容量（v4/v6 各 ~0.2 MB）
 #define ICMP_GLOBAL_MAX_PPS      200     // 全局 ICMP/ICMPv6 总上限（PPS），0 = 关闭
 #if ICMP_IP_MAX_PPS < 0 || ICMP_IP_BLOCK_TIME < 0 || ICMP_GLOBAL_MAX_PPS < 0 || ICMP_IP_RL_MAX < 1
@@ -163,6 +166,9 @@
 
 #if defined(ENABLE_UDP_JUNK_FILTER) || defined(ENABLE_TCP_JUNK_FILTER)
 #define JUNK_FILTER_BLOCK_TIME 900     // 扫描 junk 端口后封禁秒数，0 = 不封只丢
+#if JUNK_FILTER_BLOCK_TIME < 0
+#error "JUNK_FILTER_BLOCK_TIME must be >= 0"
+#endif
 // 高频核心业务目的端口短路：命中后直接跳过 Stage 5 Step 0b / Stage 6 Step E 的 ~30 个垃圾端口判断与子函数调用
 // 注意：此处端口不可与下方 TCP_JUNK_PORTS / UDP_JUNK_PORTS 重叠；留空（#define HOT_TCP_PORTS(F, ...)）可关闭短路
 #define HOT_TCP_PORTS(F, ...) \
@@ -273,10 +279,14 @@ UDP_JUNK_PORTS(HOT_ASSERT_NO_UDP_JUNK_PORT, HOT_ASSERT_NO_UDP_JUNK_RANGE)
 #ifndef ENABLE_RL_IP
 #error "ENABLE_ALLOW_CACHE requires ENABLE_RL_IP (needs IP-level rate guard: ip_pps/ip_bps)"
 #endif
-#define ALLOW_CACHE_MAX_FLOW_PPS 50000       // 单流 PPS 阈值，阈值，0 = 不检查
+#define ALLOW_CACHE_MAX_FLOW_PPS 50000       // 单流 PPS 阈值，0 = 不检查
 #define ALLOW_CACHE_MAX_FLOW_BPS 50000000    // 单流 BPS 阈值
 #define ALLOW_CACHE_MAX_IP_PPS   80000       // 单 IP 总 PPS 阈值
 #define ALLOW_CACHE_MAX_IP_BPS   62500000    // 单 IP 总 BPS 阈值（~500Mbps）
+#if (ALLOW_CACHE_MAX_FLOW_PPS < 0 || ALLOW_CACHE_MAX_FLOW_BPS < 0 || \
+     ALLOW_CACHE_MAX_IP_PPS < 0   || ALLOW_CACHE_MAX_IP_BPS < 0)
+#error "ALLOW_CACHE_MAX_* rate limits must be >= 0"
+#endif
 #endif
 
 // 自动放行本机主动发起的已建立出站连接回包（TCP 含 TIME_WAIT + Connected UDP，不依赖 conntrack）

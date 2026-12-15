@@ -17,6 +17,7 @@ struct rule_ctx
 {
     int matched;
     int action;
+    u8 has_src_ip;
     u64 block_time;
 
     u64 allow_time;

@@ -158,6 +158,14 @@ int xdp_prog_main(struct xdp_md *ctx)
     u8    protocol         = 0;
     u32   l4_offset        = 0;
     u16   l4_len           = 0;
+#ifdef ENABLE_TCP_SYN_IP_RL
+    int   is_pure_syn      = 0;
+    u16   syn_sport        = 0;
+    u16   syn_dport        = 0;
+#endif
+#ifdef ENABLE_ICMP_IP_RL
+    int   is_non_ndp_icmp  = 0;
+#endif
 
     // Total Ethernet frame length across linear + paged xdp_frags (Linux 5.18+).
     u64 buff_len = bpf_xdp_get_buff_len(ctx);
@@ -552,24 +560,15 @@ int xdp_prog_main(struct xdp_md *ctx)
             }
         }
 
-#ifdef ENABLE_ICMP_IP_RL
-        u64 icmp4_pps = icmp_ip_rl_check4(iph->saddr, now);
-        if (unlikely(icmp4_pps > ICMP_IP_MAX_PPS))
-        {
-#if ICMP_IP_BLOCK_TIME > 0
-            block_src_with_log(iph, iph6, &src_ip6, now, IPPROTO_ICMP, 0, 0,
-                               icmp4_pps, ICMP_IP_BLOCK_TIME, XDP_REASON_DROP_ICMP_IP_RL);
-#endif
-            inc_pkt_stats(stats, XDP_REASON_DROP_ICMP_IP_RL);
-            return XDP_DROP;
-        }
-#endif
 #ifdef ENABLE_ICMP_GLOBAL_RL
         if (unlikely(icmp_global_rl_check(now) > ICMP_GLOBAL_MAX_PPS))
         {
             inc_pkt_stats(stats, XDP_REASON_DROP_ICMP_GLOBAL_RL);
             return XDP_DROP;
         }
+#endif
+#ifdef ENABLE_ICMP_IP_RL
+        is_non_ndp_icmp = 1;
 #endif
     }
 #endif
@@ -673,25 +672,17 @@ int xdp_prog_main(struct xdp_md *ctx)
                 }
             }
 
-            // Rate-limit non-NDP ICMPv6 (Case A NDP 134/135/136 is intentionally exempt).
-#ifdef ENABLE_ICMP_IP_RL
-            u64 icmp6_pps = icmp_ip_rl_check6(&src_ip6, now);
-            if (unlikely(icmp6_pps > ICMP_IP_MAX_PPS))
-            {
-#if ICMP_IP_BLOCK_TIME > 0
-                block_src_with_log(iph, iph6, &src_ip6, now, IPPROTO_ICMPV6, 0, 0,
-                                   icmp6_pps, ICMP_IP_BLOCK_TIME, XDP_REASON_DROP_ICMP_IP_RL);
-#endif
-                inc_pkt_stats(stats, XDP_REASON_DROP_ICMP_IP_RL);
-                return XDP_DROP;
-            }
-#endif
+            // Global rate-limit non-NDP ICMPv6 (Case A NDP 134/135/136 is intentionally exempt).
+            // Per-IP ICMP rate limiting runs after Stage 7 so explicit src_ip6 whitelists are exempt.
 #ifdef ENABLE_ICMP_GLOBAL_RL
             if (unlikely(icmp_global_rl_check(now) > ICMP_GLOBAL_MAX_PPS))
             {
                 inc_pkt_stats(stats, XDP_REASON_DROP_ICMP_GLOBAL_RL);
                 return XDP_DROP;
             }
+#endif
+#ifdef ENABLE_ICMP_IP_RL
+            is_non_ndp_icmp = 1;
 #endif
         }
     }
@@ -825,35 +816,19 @@ int xdp_prog_main(struct xdp_md *ctx)
                 return XDP_DROP;
             }
 
-            // Dedicated pure-SYN rate limit (counts ONLY syn && !ack, unaffected by established ACK traffic).
-#ifdef ENABLE_TCP_SYN_IP_RL
-            u64 syn_pps = 0;
-            if (iph)
-            {
-                syn_pps = syn_ip_rl_check4(iph->saddr, now);
-            }
-#ifdef ENABLE_IPV6
-            else if (iph6)
-            {
-                syn_pps = syn_ip_rl_check6(&src_ip6, now);
-            }
-#endif
-            if (unlikely(syn_pps > TCP_SYN_IP_MAX_PPS))
-            {
-#if TCP_SYN_IP_BLOCK_TIME > 0
-                block_src_with_log(iph, iph6, &src_ip6, now, IPPROTO_TCP, sport, dport,
-                                   syn_pps, TCP_SYN_IP_BLOCK_TIME, XDP_REASON_DROP_TCP_SYN_IP_RL);
-#endif
-                inc_pkt_stats(stats, XDP_REASON_DROP_TCP_SYN_IP_RL);
-                return XDP_DROP;
-            }
-#endif
+            // Global pure-SYN flood cap runs in Stage 5 before inbound LRU/filter work.
+            // Per-IP pure-SYN rate limiting runs after Stage 7 so explicit src_ip whitelists are exempt.
 #ifdef ENABLE_TCP_SYN_GLOBAL_RL
             if (unlikely(syn_global_rl_check(now) > TCP_SYN_GLOBAL_MAX_PPS))
             {
                 inc_pkt_stats(stats, XDP_REASON_DROP_TCP_SYN_GLOBAL_RL);
                 return XDP_DROP;
             }
+#endif
+#ifdef ENABLE_TCP_SYN_IP_RL
+            is_pure_syn = 1;
+            syn_sport = sport;
+            syn_dport = dport;
 #endif
         }
 
@@ -1351,6 +1326,59 @@ int xdp_prog_main(struct xdp_md *ctx)
     }
 #endif
 
+#ifdef ENABLE_TCP_SYN_IP_RL
+    if (unlikely(is_pure_syn))
+    {
+        u64 syn_pps = 0;
+        if (iph)
+        {
+            syn_pps = syn_ip_rl_check4(iph->saddr, now);
+        }
+#ifdef ENABLE_IPV6
+        else if (iph6)
+        {
+            syn_pps = syn_ip_rl_check6(&src_ip6, now);
+        }
+#endif
+        if (unlikely(syn_pps > TCP_SYN_IP_MAX_PPS))
+        {
+#if TCP_SYN_IP_BLOCK_TIME > 0
+            block_src_with_log(iph, iph6, &src_ip6, now, IPPROTO_TCP, syn_sport, syn_dport,
+                               syn_pps, TCP_SYN_IP_BLOCK_TIME, XDP_REASON_DROP_TCP_SYN_IP_RL);
+#endif
+            inc_pkt_stats(stats, XDP_REASON_DROP_TCP_SYN_IP_RL);
+            return XDP_DROP;
+        }
+    }
+#endif
+#ifdef ENABLE_ICMP_IP_RL
+    if (unlikely(is_non_ndp_icmp))
+    {
+        u64 icmp_pps = 0;
+#ifdef ENABLE_ARP_FILTER
+        if (iph)
+        {
+            icmp_pps = icmp_ip_rl_check4(iph->saddr, now);
+        }
+#endif
+#if defined(ENABLE_IPV6) && defined(ENABLE_NDP_FILTER)
+        else if (iph6)
+        {
+            icmp_pps = icmp_ip_rl_check6(&src_ip6, now);
+        }
+#endif
+        if (unlikely(icmp_pps > ICMP_IP_MAX_PPS))
+        {
+#if ICMP_IP_BLOCK_TIME > 0
+            block_src_with_log(iph, iph6, &src_ip6, now, protocol, 0, 0,
+                               icmp_pps, ICMP_IP_BLOCK_TIME, XDP_REASON_DROP_ICMP_IP_RL);
+#endif
+            inc_pkt_stats(stats, XDP_REASON_DROP_ICMP_IP_RL);
+            return XDP_DROP;
+        }
+    }
+#endif
+
     inc_pkt_stats(stats, XDP_REASON_PASS_DEFAULT);
 
     return XDP_PASS;
@@ -1451,6 +1479,64 @@ matched:
     }
     else
     {
+        // Per-IP pure-SYN and ICMP rate limits apply to public allow rules (no explicit src_ip/src_ip6),
+        // while explicit source-IP whitelist rules bypass them so trusted peers are never blocked.
+        if (!rule.has_src_ip)
+        {
+#ifdef ENABLE_TCP_SYN_IP_RL
+            if (unlikely(is_pure_syn))
+            {
+                u64 syn_pps = 0;
+                if (iph)
+                {
+                    syn_pps = syn_ip_rl_check4(iph->saddr, now);
+                }
+#ifdef ENABLE_IPV6
+                else if (iph6)
+                {
+                    syn_pps = syn_ip_rl_check6(&src_ip6, now);
+                }
+#endif
+                if (unlikely(syn_pps > TCP_SYN_IP_MAX_PPS))
+                {
+#if TCP_SYN_IP_BLOCK_TIME > 0
+                    block_src_with_log(iph, iph6, &src_ip6, now, IPPROTO_TCP, syn_sport, syn_dport,
+                                       syn_pps, TCP_SYN_IP_BLOCK_TIME, XDP_REASON_DROP_TCP_SYN_IP_RL);
+#endif
+                    inc_pkt_stats(stats, XDP_REASON_DROP_TCP_SYN_IP_RL);
+                    return XDP_DROP;
+                }
+            }
+#endif
+#ifdef ENABLE_ICMP_IP_RL
+            if (unlikely(is_non_ndp_icmp))
+            {
+                u64 icmp_pps = 0;
+#ifdef ENABLE_ARP_FILTER
+                if (iph)
+                {
+                    icmp_pps = icmp_ip_rl_check4(iph->saddr, now);
+                }
+#endif
+#if defined(ENABLE_IPV6) && defined(ENABLE_NDP_FILTER)
+                else if (iph6)
+                {
+                    icmp_pps = icmp_ip_rl_check6(&src_ip6, now);
+                }
+#endif
+                if (unlikely(icmp_pps > ICMP_IP_MAX_PPS))
+                {
+#if ICMP_IP_BLOCK_TIME > 0
+                    block_src_with_log(iph, iph6, &src_ip6, now, protocol, 0, 0,
+                                       icmp_pps, ICMP_IP_BLOCK_TIME, XDP_REASON_DROP_ICMP_IP_RL);
+#endif
+                    inc_pkt_stats(stats, XDP_REASON_DROP_ICMP_IP_RL);
+                    return XDP_DROP;
+                }
+            }
+#endif
+        }
+
 #ifdef ENABLE_FILTER_LOGGING
         if (rule.log > 0)
         {
