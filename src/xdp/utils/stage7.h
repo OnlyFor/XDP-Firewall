@@ -170,6 +170,8 @@ static __always_inline int check_allow_guards(
     (void)l4_offset;
     (void)has_tcph;
     (void)dst_port;
+#endif
+#if !defined(ENABLE_TCP_INBOUND_SOCK_CHECK) || (TCP_NO_SOCK_PASS_MAX_PPS == 0)
     (void)skip_allow_cache;
 #endif
 #if !defined(ENABLE_TCP_SYN_IP_RL) && !defined(ENABLE_TCP_INBOUND_SOCK_CHECK)
