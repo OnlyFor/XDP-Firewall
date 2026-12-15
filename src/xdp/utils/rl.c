@@ -316,41 +316,52 @@ static __always_inline int update_outbound_udp_ip6_stats(u64 *pps, u64 *bps, con
 #endif
 
 #ifdef ENABLE_OUTBOUND_UDP_UNCONN_PORT_RL
-static __always_inline int update_outbound_udp_port_stats(u64 *pps, u64 *bps, u16 dport_host, u16 pkt_len, u64 now)
+static __always_inline cl_stats_t *outbound_udp_port_stats_get(u16 dport_host)
 {
     u32 key = (u32)(dport_host & (OUTBOUND_UDP_UNCONN_PORT_BUCKETS - 1));
 #ifdef ENABLE_PERCPU_LRU
-    cl_stats_t *stats = bpf_map_lookup_elem(&map_outbound_udp_port_stats, &key);
+    return bpf_map_lookup_elem(&map_outbound_udp_port_stats, &key);
+#else
+    return &outbound_udp_port_stats[key];
+#endif
+}
 
+static __always_inline int outbound_udp_port_is_saturated(const cl_stats_t *stats, u64 now)
+{
+    if (!stats || now > stats->next_update)
+    {
+        return 0;
+    }
+
+    return (OUTBOUND_UDP_UNCONN_PORT_MAX_PPS > 0 && stats->pps > OUTBOUND_UDP_UNCONN_PORT_MAX_PPS) ||
+           (OUTBOUND_UDP_UNCONN_PORT_MAX_BPS > 0 && stats->bps > OUTBOUND_UDP_UNCONN_PORT_MAX_BPS);
+}
+
+static __always_inline int outbound_udp_port_commit(cl_stats_t *stats, u16 pkt_len, u64 now)
+{
     if (!stats)
     {
         return 0;
     }
-#else
-    cl_stats_t *stats = &outbound_udp_port_stats[key];
-#endif
+
+    u64 pps = 0;
+    u64 bps = 0;
 
     if (now > stats->next_update)
     {
         stats->pps = 1;
         stats->bps = pkt_len;
         stats->next_update = now + NANO_TO_SEC;
-        *pps = 1;
-        *bps = pkt_len;
-    }
-    else if ((OUTBOUND_UDP_UNCONN_PORT_MAX_PPS > 0 && stats->pps > OUTBOUND_UDP_UNCONN_PORT_MAX_PPS) ||
-             (OUTBOUND_UDP_UNCONN_PORT_MAX_BPS > 0 && stats->bps > OUTBOUND_UDP_UNCONN_PORT_MAX_BPS))
-    {
-        // Read-only saturation short-circuit: avoid LOCK XADD bouncing once this port bucket is full.
-        *pps = stats->pps;
-        *bps = stats->bps;
+        pps = 1;
+        bps = pkt_len;
     }
     else
     {
-        rl_inc_stats(stats, pkt_len, pps, bps);
+        rl_inc_stats(stats, pkt_len, &pps, &bps);
     }
 
-    return 0;
+    return (OUTBOUND_UDP_UNCONN_PORT_MAX_PPS > 0 && pps > OUTBOUND_UDP_UNCONN_PORT_MAX_PPS) ||
+           (OUTBOUND_UDP_UNCONN_PORT_MAX_BPS > 0 && bps > OUTBOUND_UDP_UNCONN_PORT_MAX_BPS);
 }
 #endif
 #endif

@@ -1042,11 +1042,19 @@ static void test_outbound_bypass(void)
 #endif
 #if OUTBOUND_UDP_UNCONN_MAX_IP_BPS > 0
     // Over dedicated OUTBOUND_UDP_UNCONN_MAX_IP_BPS (strictly < PORT_MAX_BPS):
-    // drops directly with DROP_UDP_UNCONN_RL (fail-closed even without a Stage 7 DROP rule)
-    // and bans unshielded single-IP abusers into map_block before they can saturate the shared
-    // per-port bucket.
+    // drops directly with DROP_UDP_UNCONN_RL (fail-closed even without a Stage 7 DROP rule),
+    // bans unshielded single-IP abusers into map_block, and does NOT charge the shared per-port
+    // bucket (even if the port bucket is already at PORT_MAX_PPS / PORT_MAX_BPS, not yet saturated).
     filter_t saved_unconn_f = filter;
     filter = (filter_t){0}; // no Stage 7 DROP rule at all -> must still fail-closed!
+#ifdef ENABLE_OUTBOUND_UDP_UNCONN_PORT_RL
+    u32 unconn_port_bkt = OUTBOUND_PORT_MIN & (OUTBOUND_UDP_UNCONN_PORT_BUCKETS - 1);
+    u64 pre_port_pps = OUTBOUND_UDP_UNCONN_PORT_MAX_PPS > 0 ? OUTBOUND_UDP_UNCONN_PORT_MAX_PPS : 1;
+    u64 pre_port_bps = OUTBOUND_UDP_UNCONN_PORT_MAX_BPS;
+    mock_outbound_udp_port_stats[unconn_port_bkt].pps = pre_port_pps;
+    mock_outbound_udp_port_stats[unconn_port_bkt].bps = pre_port_bps;
+    mock_outbound_udp_port_stats[unconn_port_bkt].next_update = mock_time_ns + NANO_TO_SEC;
+#endif
     mock_use_udp_unconn_ip_stats = 1;
     mock_udp_unconn_ip_stats.pps = 1;
     mock_udp_unconn_ip_stats.bps = OUTBOUND_UDP_UNCONN_MAX_IP_BPS;
@@ -1058,6 +1066,12 @@ static void test_outbound_bypass(void)
     mock_use_udp_unconn_ip_stats = 0;
     filter = saved_unconn_f;
     assert(counters.cnt[XDP_REASON_DROP_UDP_UNCONN_RL] == prev_u4_rl + 1);
+#ifdef ENABLE_OUTBOUND_UDP_UNCONN_PORT_RL
+    // Abusive packet dropped in Step 2 must not charge or saturate the shared port bucket.
+    assert(mock_outbound_udp_port_stats[unconn_port_bkt].pps == pre_port_pps);
+    assert(mock_outbound_udp_port_stats[unconn_port_bkt].bps == pre_port_bps);
+    mock_reset_udp_port_stats();
+#endif
 #if OUTBOUND_UDP_UNCONN_BLOCK_TIME > 0
     assert(mock_block_updates == prev_blocks_u4 + 1);
 #ifdef ENABLE_FILTER_LOGGING
@@ -1095,9 +1109,11 @@ static void test_outbound_bypass(void)
 #endif
 #ifdef ENABLE_OUTBOUND_UDP_UNCONN_PORT_RL
     // Spoofed/multi-source flood targeting a single open local UDP port:
-    // even with a brand-new src_ip (ip_pps == 1) and no Stage 7 DROP rule, hitting the per-port
-    // bucket cap drops directly BEFORE inbound IP/flow LRU accounting, without polluting
-    // map_block or colliding with OUTBOUND_PORT_MIN + 1024 (2048 buckets cover all 2000 ports).
+    // 1) Boundary commit (pps == PORT_MAX_PPS): Step 3 drops without emitting an OUTBOUND pass log
+    //    or polluting map_block;
+    // 2) Already-saturated bucket (pps > PORT_MAX_PPS): Step 1 short-circuits O(1) before LRU
+    //    per-IP accounting (leaving mock_udp_unconn_ip_stats untouched) and without colliding with
+    //    OUTBOUND_PORT_MIN + 1024 (2048 buckets cover all 2000 ports).
     mock_reset_udp_port_stats();
     u32 port_bucket = OUTBOUND_PORT_MIN & (OUTBOUND_UDP_UNCONN_PORT_BUCKETS - 1);
     mock_outbound_udp_port_stats[port_bucket].pps = OUTBOUND_UDP_UNCONN_PORT_MAX_PPS > 0 ? OUTBOUND_UDP_UNCONN_PORT_MAX_PPS : 1;
@@ -1109,9 +1125,27 @@ static void test_outbound_bypass(void)
     ob_ip->saddr = htonl(0xc63364aa); // fresh spoofed src IP (ip_pps = 1)
     u64 prev_port_rl = counters.cnt[XDP_REASON_DROP_UDP_UNCONN_RL];
     int prev_port_blocks = mock_block_updates;
+    int prev_port_logs = mock_log_submits;
     assert(run(ob_pkt, udp4_len) == XDP_DROP);
     assert(counters.cnt[XDP_REASON_DROP_UDP_UNCONN_RL] == prev_port_rl + 1);
     assert(mock_block_updates == prev_port_blocks);
+    assert(mock_log_submits == prev_port_logs);
+    // Bucket is now saturated (> PORT_MAX_PPS/BPS): next packet must short-circuit in Step 1
+    // before touching per-IP LRU stats.
+#ifdef ENABLE_OUTBOUND_UDP_UNCONN_IP_RL
+    mock_use_udp_unconn_ip_stats = 1;
+    mock_udp_unconn_ip_stats.pps = 7;
+    mock_udp_unconn_ip_stats.bps = 700;
+    mock_udp_unconn_ip_stats.next_update = mock_time_ns + NANO_TO_SEC;
+#endif
+    assert(run(ob_pkt, udp4_len) == XDP_DROP);
+    assert(counters.cnt[XDP_REASON_DROP_UDP_UNCONN_RL] == prev_port_rl + 2);
+    assert(mock_block_updates == prev_port_blocks);
+#ifdef ENABLE_OUTBOUND_UDP_UNCONN_IP_RL
+    assert(mock_udp_unconn_ip_stats.pps == 7);
+    assert(mock_udp_unconn_ip_stats.bps == 700);
+    mock_use_udp_unconn_ip_stats = 0;
+#endif
     ob_udp->dest = htons(OUTBOUND_PORT_MIN + 1);
     assert(run(ob_pkt, udp4_len) == XDP_PASS);
 #if (OUTBOUND_PORT_MIN + 1024) <= OUTBOUND_PORT_MAX

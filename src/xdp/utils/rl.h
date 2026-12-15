@@ -18,7 +18,9 @@ static __always_inline int update_outbound_udp_ip6_stats(u64 *pps, u64 *bps, con
 #endif
 #endif
 #ifdef ENABLE_OUTBOUND_UDP_UNCONN_PORT_RL
-static __always_inline int update_outbound_udp_port_stats(u64 *pps, u64 *bps, u16 dport_host, u16 pkt_len, u64 now);
+static __always_inline cl_stats_t *outbound_udp_port_stats_get(u16 dport_host);
+static __always_inline int outbound_udp_port_is_saturated(const cl_stats_t *stats, u64 now);
+static __always_inline int outbound_udp_port_commit(cl_stats_t *stats, u16 pkt_len, u64 now);
 #endif
 #endif
 

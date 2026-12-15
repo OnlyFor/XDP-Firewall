@@ -373,13 +373,13 @@ UDP_JUNK_PORTS(JUNK_ASSERT_NO_OUTBOUND_OVERLAP_PORT, JUNK_ASSERT_NO_OUTBOUND_OVE
 //   - PORT_* 为按本地目标端口（dport & 2047，固定 48KB ARRAY，覆盖 2000 端口零碰撞）统计的总上限，用于防御随机源 IP 泛洪；
 //   - 未连接 UDP 有意不授予 map_allow_ip 护盾：若 xdpfw.conf 末尾为带 block_time > 0 的默认 DROP 规则，
 //     建议在其前一行加 { action = 0, udp_enabled = true, udp_dport = "40000-41999", block_time = 0 } 防止滞后包误封。
-#define OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS 15000     // 单流 PPS 上限，0 = 不检查
-#define OUTBOUND_UDP_UNCONN_MAX_FLOW_BPS 20000000  // 单流 BPS 上限（~160 Mbps），0 = 不检查
-#define OUTBOUND_UDP_UNCONN_MAX_IP_PPS   25000     // 单 IP 独立 PPS 上限（严格低于 PORT 上限，与入站 map_ip_stats 隔离），0 = 不检查
-#define OUTBOUND_UDP_UNCONN_MAX_IP_BPS   30000000  // 单 IP 独立 BPS 上限（~240 Mbps，严格低于 PORT 上限），0 = 不检查
+#define OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS 12000     // 单流 PPS 上限，0 = 不检查
+#define OUTBOUND_UDP_UNCONN_MAX_FLOW_BPS 15000000  // 单流 BPS 上限（~120 Mbps），0 = 不检查
+#define OUTBOUND_UDP_UNCONN_MAX_IP_PPS   18000     // 单 IP 独立 PPS 上限（建议 <= PORT/2，与入站 map_ip_stats 隔离），0 = 不检查
+#define OUTBOUND_UDP_UNCONN_MAX_IP_BPS   20000000  // 单 IP 独立 BPS 上限（~160 Mbps，建议 <= PORT/2），0 = 不检查
 #define OUTBOUND_UDP_UNCONN_IP_RL_MAX    4096      // 单 IP 未连接 UDP 独立限速 LRU 容量（v4/v6 合计 ~0.8 MB）
-#define OUTBOUND_UDP_UNCONN_PORT_MAX_PPS 30000     // 单本地端口总 PPS 上限（防随机源 IP 泛洪），0 = 不检查
-#define OUTBOUND_UDP_UNCONN_PORT_MAX_BPS 35000000  // 单本地端口总 BPS 上限（~280 Mbps），0 = 不检查
+#define OUTBOUND_UDP_UNCONN_PORT_MAX_PPS 40000     // 单本地端口总 PPS 上限（防随机源 IP 泛洪），0 = 不检查
+#define OUTBOUND_UDP_UNCONN_PORT_MAX_BPS 45000000  // 单本地端口总 BPS 上限（~360 Mbps），0 = 不检查
 #define OUTBOUND_UDP_UNCONN_BLOCK_TIME   300       // 单流/单 IP 超限封禁秒数（防单 IP 耗尽共享端口桶），0 = 只丢不封
 #if (OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS < 0 || OUTBOUND_UDP_UNCONN_MAX_FLOW_BPS < 0 || \
      OUTBOUND_UDP_UNCONN_MAX_IP_PPS < 0   || OUTBOUND_UDP_UNCONN_MAX_IP_BPS < 0   || \

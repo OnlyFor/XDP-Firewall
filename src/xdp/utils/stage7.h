@@ -220,9 +220,11 @@ static __always_inline int check_allow_guards(
 
 #if defined(ENABLE_FILTERS) && defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
 // Bounded pass for unconnected local ephemeral UDP sockets (BPF_TCP_CLOSE):
-// uses dedicated per-IP LRU stats (isolated from inbound map_ip_stats) + per-flow stats,
-// drops directly on excess (fail-closed even without a Stage 7 catch-all DROP rule),
-// and never grants map_allow_ip.
+//   1. Read-only port-bucket saturation short-circuit (O(1) drop on spoofed-source floods before LRU);
+//   2. Dedicated per-IP LRU stats (isolated from inbound map_ip_stats) + per-flow stats:
+//      abusers are dropped and banned without charging the shared port bucket;
+//   3. Commit to shared per-port bucket only for packets passing per-flow/per-IP checks;
+//   4. Never grants map_allow_ip.
 static __always_inline int handle_outbound_udp_unconn(
     stats_t *stats,
     struct iphdr *iph,
@@ -240,6 +242,15 @@ static __always_inline int handle_outbound_udp_unconn(
     (void)src_ip6;
     (void)dst_ip6;
 #endif
+#ifdef ENABLE_OUTBOUND_UDP_UNCONN_PORT_RL
+    cl_stats_t *port_stats = outbound_udp_port_stats_get(ntohs(dst_port));
+    if (unlikely(outbound_udp_port_is_saturated(port_stats, now)))
+    {
+        inc_pkt_stats(stats, XDP_REASON_DROP_UDP_UNCONN_RL);
+        return XDP_DROP;
+    }
+#endif
+
     u64 unconn_ip_pps = 0;
     u64 unconn_ip_bps = 0;
     u64 unconn_flow_pps = 0;
@@ -297,6 +308,14 @@ static __always_inline int handle_outbound_udp_unconn(
         inc_pkt_stats(stats, XDP_REASON_DROP_UDP_UNCONN_RL);
         return XDP_DROP;
     }
+
+#ifdef ENABLE_OUTBOUND_UDP_UNCONN_PORT_RL
+    if (unlikely(outbound_udp_port_commit(port_stats, pkt_len, now)))
+    {
+        inc_pkt_stats(stats, XDP_REASON_DROP_UDP_UNCONN_RL);
+        return XDP_DROP;
+    }
+#endif
 
 #if defined(ENABLE_FILTER_LOGGING) && defined(ENABLE_OUTBOUND_BYPASS_LOG)
     if (should_log_outbound_flow(OUTBOUND_MATCH_UDP_UNCONN, iph, iph6, src_ip6, dst_ip6,
