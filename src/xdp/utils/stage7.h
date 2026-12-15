@@ -92,8 +92,10 @@ static __always_inline int check_per_ip_syn_icmp_rl(
         }
     }
 #endif
-#ifndef ENABLE_ICMP_IP_RL
+#if !defined(ENABLE_ICMP_IP_RL) || (ICMP_IP_BLOCK_TIME == 0)
     (void)protocol;
+#endif
+#ifndef ENABLE_ICMP_IP_RL
     (void)is_non_ndp_icmp;
 #else
     if (unlikely(is_non_ndp_icmp))
@@ -267,8 +269,7 @@ static __always_inline int handle_outbound_udp_unconn(
         update_outbound_udp_ip6_stats(&unconn_ip_pps, &unconn_ip_bps, src_ip6, pkt_len, now);
 #endif
 #if defined(ENABLE_RL_FLOW) && (OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS > 0 || OUTBOUND_UDP_UNCONN_MAX_FLOW_BPS > 0)
-        u128 s6_key = *src_ip6;
-        update_flow6_stats(&unconn_flow_pps, &unconn_flow_bps, &s6_key, src_port, dst_port, protocol, pkt_len, now);
+        update_flow6_stats(&unconn_flow_pps, &unconn_flow_bps, src_ip6, src_port, dst_port, protocol, pkt_len, now);
 #endif
     }
 #endif
@@ -309,7 +310,8 @@ static __always_inline int handle_outbound_udp_unconn(
         {
             revoke_allow_ip_shield(iph, iph6, src_ip6);
             block_src_with_log(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_UDP,
-                               ntohs(src_port), ntohs(dst_port), unconn_ip_pps,
+                               ntohs(src_port), ntohs(dst_port),
+                               unconn_ip_pps ? unconn_ip_pps : unconn_flow_pps,
                                OUTBOUND_UDP_UNCONN_BLOCK_TIME, XDP_REASON_DROP_UDP_UNCONN_RL);
         }
 #endif

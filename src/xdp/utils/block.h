@@ -24,6 +24,7 @@ struct tfo_scan_ctx
 
 static long scan_tfo_option(u32 index, void *data)
 {
+    (void)index;
     struct tfo_scan_ctx *scan = data;
     u32 pos = scan->pos;
     u32 opt_len = scan->opt_len;

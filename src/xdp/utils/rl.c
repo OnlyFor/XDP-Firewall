@@ -82,7 +82,7 @@ static __always_inline int update_ip_stats(u64 *pps, u64 *bps, u32 ip, u16 pkt_l
  *
  * @return always 0
  */
-static __always_inline int update_ip6_stats(u64 *pps, u64 *bps, u128 *ip, u16 pkt_len, u64 now)
+static __always_inline int update_ip6_stats(u64 *pps, u64 *bps, const u128 *ip, u16 pkt_len, u64 now)
 {
     cl_stats_t* stats = bpf_map_lookup_elem(&map_ip6_stats, ip);
 
@@ -202,7 +202,7 @@ static __always_inline int update_flow_stats(u64 *pps, u64 *bps, u32 ip, u16 src
  *
  * @return always 0
  */
-static __always_inline int update_flow6_stats(u64 *pps, u64 *bps, u128 *ip, u16 src_port, u16 dst_port, u8 protocol, u16 pkt_len, u64 now)
+static __always_inline int update_flow6_stats(u64 *pps, u64 *bps, const u128 *ip, u16 src_port, u16 dst_port, u8 protocol, u16 pkt_len, u64 now)
 {
     flow6_t key = {0};
     key.ip = *ip;
