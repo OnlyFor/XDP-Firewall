@@ -11,4 +11,10 @@ filters = (
         enabled = true,
         action = 1
     }
+    # 若采用“末尾默认拒绝 + block_time > 0”的白名单模式，且本机存在短生命周期未 connect() 出站 UDP：
+    # 因未连接 UDP 有意不授予 map_allow_ip 护盾，建议在末尾兜底 DROP 规则前加一条临时端口 UDP 只丢不封规则，
+    # 避免 socket 关闭后的滞后重传包落入末尾兜底规则误封合法对端（注意：UDP 非首片分片无 UDP 头，不匹配
+    # udp_enabled 规则；常规系统/Go DNS 走 connected UDP 已有护盾保护，仅未 connect 的自定义 DNS 需另加白名单）：
+    # { enabled = true, log = false, action = 0, udp_enabled = true, udp_dport = "40000-41999", block_time = 0 },
+    # { enabled = true, log = true,  action = 0, dst_ip = "1.2.3.4", block_time = 120 }
 );

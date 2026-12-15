@@ -975,8 +975,9 @@ static void test_outbound_bypass(void)
 #endif
 #if defined(ENABLE_RL_IP) && (OUTBOUND_UDP_UNCONN_MAX_IP_BPS > 0)
     // Over dedicated OUTBOUND_UDP_UNCONN_MAX_IP_BPS (tighter than ALLOW_CACHE_MAX_IP_BPS):
-    // drops directly with DROP_UDP_UNCONN_RL (fail-closed even without a Stage 7 DROP rule,
-    // without touching map_block or revoking a dual-role peer's map_allow_ip shield).
+    // drops directly with DROP_UDP_UNCONN_RL (fail-closed even without a Stage 7 DROP rule)
+    // and bans unshielded single-IP abusers into map_block so they cannot saturate the shared
+    // per-port bucket.
     filter_t saved_unconn_f = filter;
     filter = (filter_t){0}; // no Stage 7 DROP rule at all -> must still fail-closed!
     mock_use_ip_stats = 1;
@@ -984,12 +985,21 @@ static void test_outbound_bypass(void)
     mock_ip_stats.bps = OUTBOUND_UDP_UNCONN_MAX_IP_BPS;
     mock_ip_stats.next_update = mock_time_ns + NANO_TO_SEC;
     int prev_blocks_u4 = mock_block_updates;
+    prev_logs = mock_log_submits;
     u64 prev_u4_rl = counters.cnt[XDP_REASON_DROP_UDP_UNCONN_RL];
     assert(run(ob_pkt, udp4_len) == XDP_DROP);
     mock_use_ip_stats = 0;
     filter = saved_unconn_f;
     assert(counters.cnt[XDP_REASON_DROP_UDP_UNCONN_RL] == prev_u4_rl + 1);
+#if OUTBOUND_UDP_UNCONN_BLOCK_TIME > 0
+    assert(mock_block_updates == prev_blocks_u4 + 1);
+#ifdef ENABLE_FILTER_LOGGING
+    assert(mock_log_submits == prev_logs + 1);
+    assert(mock_log_event.filter_id == -(int)XDP_REASON_DROP_UDP_UNCONN_RL);
+#endif
+#else
     assert(mock_block_updates == prev_blocks_u4);
+#endif
 
 #if defined(ENABLE_OUTBOUND_ALLOW_IP_SHIELD) && defined(ENABLE_ALLOW_CACHE) && (OUTBOUND_UDP_UNCONN_MAX_IP_BPS < ALLOW_CACHE_MAX_IP_BPS)
     // Dual-role peer holding map_allow_ip shield whose rate exceeds OUTBOUND_UDP_UNCONN_MAX_IP_BPS
@@ -1178,7 +1188,11 @@ static void test_outbound_bypass(void)
         mock_use_ip_stats = 0;
         filter.block_time = 0;
         assert(counters.cnt[XDP_REASON_DROP_UDP_UNCONN_RL] == prev_u6_rl + 1);
+#if OUTBOUND_UDP_UNCONN_BLOCK_TIME > 0
+        assert(mock_block_updates == prev_blocks_u6 + 1);
+#else
         assert(mock_block_updates == prev_blocks_u6);
+#endif
 #endif
         ob_ip6->saddr.s6_addr[15] = saved_s6_last;
     }

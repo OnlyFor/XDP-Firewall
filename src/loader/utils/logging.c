@@ -479,6 +479,19 @@ int hdl_filters_rb_event(void* ctx, void* data, size_t sz)
             return 0;
         }
 
+        if (reason == (unsigned int)XDP_REASON_DROP_UDP_UNCONN_RL)
+        {
+            int block_time = 0;
+#ifdef OUTBOUND_UDP_UNCONN_BLOCK_TIME
+            block_time = OUTBOUND_UDP_UNCONN_BLOCK_TIME;
+#endif
+            log_msg(cfg, 0, 0, "[UDP_UNCONN_RL %u:%s] Blocked %s packet '%s:%d' => '%s:%d' (IP PPS => %llu, Block Time => %d, length => %d)...",
+                    reason, meta->name, protocol_str,
+                    src_ip_str, ntohs(e->src_port), dst_ip_str, ntohs(e->dst_port),
+                    e->ip_pps, block_time, e->length);
+            return 0;
+        }
+
         int block_time = 0;
 #ifdef JUNK_FILTER_BLOCK_TIME
         block_time = JUNK_FILTER_BLOCK_TIME;

@@ -238,7 +238,8 @@ static __noinline int is_udp_junk_port(u16 dport)
 // 前置过滤器拉黑原因码统一复用 common/reasons.h 中的 xdp_reason_t（日志事件中以负数 filter_id = -(int)reason 传递）
 #if (defined(ENABLE_UDP_JUNK_FILTER) || defined(ENABLE_TCP_JUNK_FILTER)) && (JUNK_FILTER_BLOCK_TIME > 0) || \
     (defined(ENABLE_TCP_SYN_IP_RL) && (TCP_SYN_IP_BLOCK_TIME > 0)) || \
-    (defined(ENABLE_ICMP_IP_RL) && (ICMP_IP_BLOCK_TIME > 0))
+    (defined(ENABLE_ICMP_IP_RL) && (ICMP_IP_BLOCK_TIME > 0)) || \
+    (defined(ENABLE_OUTBOUND_UDP_UNCONN) && (OUTBOUND_UDP_UNCONN_BLOCK_TIME > 0))
 static __always_inline void block_src_with_log(
     struct iphdr *iph,
     struct ipv6hdr *iph6,

@@ -1227,6 +1227,13 @@ int xdp_prog_main(struct xdp_md *ctx)
 
         if (unlikely(unconn_over_rate))
         {
+            // Block single-IP abusers into map_block (honoring map_allow_ip shield and private/own
+            // IP checks) so Stage 2 silences them before they can saturate the shared per-port bucket.
+#if OUTBOUND_UDP_UNCONN_BLOCK_TIME > 0
+            block_src_with_log(iph, iph6, &src_ip6, now, IPPROTO_UDP,
+                               ntohs(src_port), ntohs(dst_port), ip_pps,
+                               OUTBOUND_UDP_UNCONN_BLOCK_TIME, XDP_REASON_DROP_UDP_UNCONN_RL);
+#endif
             inc_pkt_stats(stats, XDP_REASON_DROP_UDP_UNCONN_RL);
             return XDP_DROP;
         }
