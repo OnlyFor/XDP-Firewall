@@ -608,3 +608,7 @@ int xdp_prog_main(struct xdp_md *ctx)
     inc_pkt_stats(stats, XDP_REASON_PASS_DEFAULT);
     return XDP_PASS;
 }
+
+char _license[] SEC("license") = "GPL";
+
+__uint(xsk_prog_version, XDP_DISPATCHER_VERSION) SEC(XDP_METADATA_SECTION);
