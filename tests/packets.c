@@ -2161,16 +2161,27 @@ int main(void)
         assert(run(ack_pkt, ack_len) == XDP_DROP);
         assert(mock_tcp_no_sock_global_rl.pps == sat_nosock_pps);
 
-        // Explicit src_ip whitelist rule MUST bypass orphan ACK global cap (still skips allow_cache).
+        // Explicit src_ip whitelist rule MUST skip inbound socket check completely (passes ACK and
+        // RST without calling bpf_skc_lookup_tcp, and populates allow_cache — e.g. for PREROUTING REDIRECT).
         filter.ip.do_src_ip = 1;
         filter.ip.src_ip = ack_ip->saddr;
         filter.ip.src_cidr = 32;
+        int rel_before_wl = mock_sock_releases;
         assert(run(ack_pkt, ack_len) == XDP_PASS);
-        assert(lookup(&map_allow_ip, &ack_ip->saddr) == NULL);
+        assert(mock_sock_releases == rel_before_wl);
+        assert(lookup(&map_allow_ip, &ack_ip->saddr) != NULL);
+        mock_reset_allow_ip();
+        ack_tcp->psh = 0;
+        ack_tcp->ack = 0;
+        ack_tcp->rst = 1;
+        assert(run(ack_pkt, ack_len) == XDP_PASS);
+        assert(mock_sock_releases == rel_before_wl);
+        mock_reset_allow_ip();
+        ack_tcp->rst = 0;
+        ack_tcp->ack = 1;
         filter.ip.do_src_ip = 0;
         filter.ip.src_ip = 0;
         filter.ip.src_cidr = 0;
-        ack_tcp->psh = 0;
 #else
         assert(run(ack_pkt, ack_len) == XDP_DROP);
         assert(counters.cnt[XDP_REASON_DROP_TCP_NO_SOCK] == prev_nosock + 1);

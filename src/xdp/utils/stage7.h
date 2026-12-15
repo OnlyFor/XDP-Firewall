@@ -186,29 +186,22 @@ static __always_inline int check_allow_guards(
 #endif
 
 #ifdef ENABLE_TCP_INBOUND_SOCK_CHECK
-    if (has_tcph && !is_pure_syn && !IS_OUTBOUND_PORT(ntohs(dst_port)))
+    if (!exempt_per_ip_rl && has_tcph && !is_pure_syn && !IS_OUTBOUND_PORT(ntohs(dst_port)))
     {
         int inbound_state = is_orphan_inbound_tcp(ctx, iph, iph6, l4_offset);
         if (unlikely(inbound_state != INBOUND_TCP_OK))
         {
-            if (inbound_state == INBOUND_TCP_ORPHAN_ACK)
-            {
-                int allow_for_rst = exempt_per_ip_rl;
 #if TCP_NO_SOCK_PASS_MAX_PPS > 0
-                if (!allow_for_rst)
+            if (inbound_state == INBOUND_TCP_ORPHAN_ACK &&
+                tcp_no_sock_global_rl_check(now) <= TCP_NO_SOCK_PASS_MAX_PPS)
+            {
+                if (skip_allow_cache)
                 {
-                    allow_for_rst = (tcp_no_sock_global_rl_check(now) <= TCP_NO_SOCK_PASS_MAX_PPS);
+                    *skip_allow_cache = 1;
                 }
-#endif
-                if (allow_for_rst)
-                {
-                    if (skip_allow_cache)
-                    {
-                        *skip_allow_cache = 1;
-                    }
-                    return 0;
-                }
+                return 0;
             }
+#endif
             inc_pkt_stats(stats, XDP_REASON_DROP_TCP_NO_SOCK);
             return 1;
         }

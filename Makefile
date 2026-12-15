@@ -175,6 +175,10 @@ loader_utils_helpers:
 # XDP program.
 # Set SKIP_KERNEL_CHECK=1 when cross-compiling for a different target kernel.
 SKIP_KERNEL_CHECK ?= 0
+# Set SKIP_NAT_CHECK=1 to skip checking host iptables/nftables for DNAT/REDIRECT/TPROXY rules.
+# Set NAT_CHECK_WARN=1 to downgrade detected DNAT/REDIRECT/TPROXY rules from an error to a warning.
+SKIP_NAT_CHECK ?= 0
+NAT_CHECK_WARN ?= 0
 
 xdp:
 	@if [ "$(SKIP_KERNEL_CHECK)" != "1" ]; then \
@@ -196,6 +200,46 @@ xdp:
 			if [ ! -r /sys/kernel/btf/vmlinux ]; then \
 				echo "[ERROR] USE_BPF_FOR requires CONFIG_DEBUG_INFO_BTF=y (/sys/kernel/btf/vmlinux missing). Comment out USE_BPF_FOR in $(COMMON_DIR)/config.h." >&2; \
 				exit 1; \
+			fi; \
+		fi; \
+	fi
+	@if [ "$(SKIP_KERNEL_CHECK)" != "1" ] && [ "$(SKIP_NAT_CHECK)" != "1" ] && \
+	    $(CC) -E -dM -I $(SRC_DIR) $(COMMON_DIR)/config.h | grep -q '^#define ENABLE_TCP_INBOUND_SOCK_CHECK'; then \
+		run_priv=""; \
+		if [ "$$(id -u)" -ne 0 ]; then \
+			if command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then \
+				run_priv="sudo -n"; \
+			else \
+				echo "[WARNING] Skipping DNAT/REDIRECT/TPROXY check (requires root or passwordless sudo; pass SKIP_NAT_CHECK=1 to silence)." >&2; \
+				run_priv="NO_PRIV"; \
+			fi; \
+		fi; \
+		if [ "$$run_priv" != "NO_PRIV" ]; then \
+			nat_hits=$$( { \
+				if command -v iptables >/dev/null 2>&1; then \
+					$$run_priv iptables -t nat -S 2>/dev/null | grep -E -- '-j (DNAT|REDIRECT)\b' | grep -v -- '^-A OUTPUT ' | sed 's/^/  [iptables\/nat] /'; \
+					$$run_priv iptables -t mangle -S 2>/dev/null | grep -E -- '-j TPROXY\b' | sed 's/^/  [iptables\/mangle] /'; \
+				fi; \
+				if command -v ip6tables >/dev/null 2>&1; then \
+					$$run_priv ip6tables -t nat -S 2>/dev/null | grep -E -- '-j (DNAT|REDIRECT)\b' | grep -v -- '^-A OUTPUT ' | sed 's/^/  [ip6tables\/nat] /'; \
+					$$run_priv ip6tables -t mangle -S 2>/dev/null | grep -E -- '-j TPROXY\b' | sed 's/^/  [ip6tables\/mangle] /'; \
+				fi; \
+				if command -v nft >/dev/null 2>&1; then \
+					$$run_priv nft list ruleset 2>/dev/null | grep -iE '\b(dnat|redirect|tproxy)\b' | sed 's/^/  [nft] /'; \
+				fi; \
+			} || true ); \
+			if [ -n "$$nat_hits" ]; then \
+				if [ "$(NAT_CHECK_WARN)" = "1" ]; then \
+					echo "[WARNING] Detected DNAT/REDIRECT/TPROXY rules while ENABLE_TCP_INBOUND_SOCK_CHECK is enabled:" >&2; \
+					printf '%s\n' "$$nat_hits" >&2; \
+					echo "[WARNING] Verify none of these rules overlap with a host LISTEN port (check 'ss -tlnp'), or whitelist src_ip / disable ENABLE_TCP_INBOUND_SOCK_CHECK." >&2; \
+				else \
+					echo "[ERROR] Detected DNAT/REDIRECT/TPROXY rules while ENABLE_TCP_INBOUND_SOCK_CHECK is enabled:" >&2; \
+					printf '%s\n' "$$nat_hits" >&2; \
+					echo "[ERROR] If any rule overlaps with a host LISTEN port, XDP will misclassify redirected TCP traffic as orphan packets." >&2; \
+					echo "[ERROR] Verify with 'ss -tlnp', then pass NAT_CHECK_WARN=1 (or SKIP_NAT_CHECK=1), or comment out ENABLE_TCP_INBOUND_SOCK_CHECK in $(COMMON_DIR)/config.h." >&2; \
+					exit 1; \
+				fi; \
 			fi; \
 		fi; \
 	fi

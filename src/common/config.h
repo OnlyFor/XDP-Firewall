@@ -145,12 +145,14 @@
 #endif
 
 // 入站非 SYN TCP 报文的内核 Socket 存在性校验（专防随机源 ACK/RST Flood、高位 SYN+ACK 反射及 map_allow 缓存污染）：
-//   - 仅对未命中 allow_cache 的非纯 SYN、非出站临时端口入站 TCP 包执行 bpf_skc_lookup_tcp；
+//   - 仅对未命中 allow_cache、未命中显式 src_ip/src_ip6 白名单的非纯 SYN、非出站临时端口入站 TCP 包执行 bpf_skc_lookup_tcp；
 //   - 若仅命中 TCP_LISTEN（无对应四元组连接）且未通过 bpf_tcp_check_syncookie：
 //     * 孤儿 RST / SYN+ACK 反射始终直接 XDP_DROP（记 TCP_NO_SOCK）；
-//     * 孤儿 ACK（含 PSH+ACK / FIN+ACK）按 TCP_NO_SOCK_PASS_MAX_PPS 允许小额透传给内核回 1-RTT RST
-//       （显式 src_ip 白名单豁免），且透传包绝不写入 map_allow / map_allow_ip；超限后饱和直丢；
-//   - 若无本机 socket（如 Docker bridge/DNAT 转发或未开放端口），直接放行给 Stage 7 规则处理，零误杀。
+//     * 孤儿 ACK（含 PSH+ACK / FIN+ACK）按 TCP_NO_SOCK_PASS_MAX_PPS 允许小额透传给内核回 1-RTT RST，
+//       且透传包绝不写入 map_allow / map_allow_ip；超限后饱和直丢；
+//   - 若宿主机该端口无 LISTEN socket（如纯 Docker bridge/DNAT 转发或未开放端口），直接放行给 Stage 7 规则处理；
+//   - 注意：若同一端口既有宿主机通配 LISTEN（如 0.0.0.0:443 / [::]:443），又用 iptables PREROUTING REDIRECT/DNAT
+//     对非白名单来源做转发，XDP 位于 PREROUTING 之前会回退命中宿主机 LISTEN 导致误判，需走显式 src_ip 白名单或关闭本开关。
 #define ENABLE_TCP_INBOUND_SOCK_CHECK
 #define TCP_NO_SOCK_PASS_MAX_PPS 100     // 孤儿 ACK 透传内核回 RST 全局上限（PPS），0 = 严格全丢
 #if defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && !defined(ENABLE_FILTERS)
