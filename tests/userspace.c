@@ -440,7 +440,7 @@ static void test_maps(void)
 #endif
         assert(strstr(buf, "TCP_SYN_IP_RL] Blocked TCP packet '198.51.100.33:54321' => '203.0.113.1:443' (SYN PPS => 41, Block Time => ") != NULL);
         assert(strstr(buf, "ICMP_IP_RL] Blocked ICMP packet '198.51.100.34:0' => '203.0.113.1:0' (ICMP PPS => 21, Block Time => ") != NULL);
-        assert(strstr(buf, "UDP_UNCONN_RL] Blocked UDP packet '198.51.100.35:53' => '203.0.113.1:40000' (IP PPS => 25001, Block Time => ") != NULL);
+        assert(strstr(buf, "UDP_UNCONN_RL] Blocked UDP packet '198.51.100.35:53' => '203.0.113.1:40000' (IP PPS => 25001 [PPS/BPS limit], Block Time => ") != NULL);
 
         // Advance stdout fd to EOF (simulating O_APPEND) before calc_stats writes to stdout.
         assert(lseek(tmp_fd, 0, SEEK_END) == nread);

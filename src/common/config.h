@@ -61,7 +61,7 @@
 //     计数改用普通自增，消除多核 RSS 下的 Cache Line Bouncing 和每包 LOCK XADD；
 //   - map_block / map_allow / map_allow_ip / map_outbound_log（及 v6 版）附加 BPF_F_NO_COMMON_LRU，
 //     每核维护独立 LRU 淘汰队列，消除随机源 IP 洪水时的全局 LRU 锁争用。
-// 注意：开启后 4 张限速统计表按 possible_cpus 分配 per-CPU value（每核约增 ~9.6MB 锁定内存），
+// 注意：开启后各限速统计表（ip/flow/syn/icmp，v4/v6）按 possible_cpus 分配 per-CPU value（每核约增 ~10+ MB 锁定内存），
 //       BPF_F_NO_COMMON_LRU 也会将各表容量按 possible_cpus 静态切分（不可跨核借用），
 //       且单 IP 跨多核分散流量时 ip_pps/ip_bps 为单核口径。注释掉即使用全局共享 LRU。
 // #define ENABLE_PERCPU_LRU

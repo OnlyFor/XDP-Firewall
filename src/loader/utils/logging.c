@@ -485,7 +485,7 @@ int hdl_filters_rb_event(void* ctx, void* data, size_t sz)
 #ifdef OUTBOUND_UDP_UNCONN_BLOCK_TIME
             block_time = OUTBOUND_UDP_UNCONN_BLOCK_TIME;
 #endif
-            log_msg(cfg, 0, 0, "[UDP_UNCONN_RL %u:%s] Blocked %s packet '%s:%d' => '%s:%d' (IP PPS => %llu, Block Time => %d, length => %d)...",
+            log_msg(cfg, 0, 0, "[UDP_UNCONN_RL %u:%s] Blocked %s packet '%s:%d' => '%s:%d' (IP PPS => %llu [PPS/BPS limit], Block Time => %d, length => %d)...",
                     reason, meta->name, protocol_str,
                     src_ip_str, ntohs(e->src_port), dst_ip_str, ntohs(e->dst_port),
                     e->ip_pps, block_time, e->length);
