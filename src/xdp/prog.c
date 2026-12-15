@@ -240,7 +240,7 @@ int xdp_prog_main(struct xdp_md *ctx)
     u8    protocol         = 0;
     u32   l4_offset        = 0;
     u16   l4_len           = 0;
-#if defined(ENABLE_TCP_SYN_IP_RL) || defined(ENABLE_ALLOW_CACHE)
+#if defined(ENABLE_TCP_SYN_IP_RL) || defined(ENABLE_ALLOW_CACHE) || defined(ENABLE_TCP_INBOUND_SOCK_CHECK)
     int   is_pure_syn      = 0;
 #endif
 #ifdef ENABLE_TCP_SYN_IP_RL
@@ -1164,7 +1164,7 @@ int xdp_prog_main(struct xdp_md *ctx)
 #if defined(ENABLE_ALLOW_CACHE) || defined(ENABLE_OUTBOUND_ALLOW_IP_SHIELD)
                 has_l4_ports = 1;
 #endif
-#if defined(ENABLE_TCP_SYN_IP_RL) || defined(ENABLE_ALLOW_CACHE)
+#if defined(ENABLE_TCP_SYN_IP_RL) || defined(ENABLE_ALLOW_CACHE) || defined(ENABLE_TCP_INBOUND_SOCK_CHECK)
                 is_pure_syn = (tcph->syn && !tcph->ack);
 #endif
                 break;
@@ -1449,6 +1449,15 @@ int xdp_prog_main(struct xdp_md *ctx)
     }
 #endif
 
+#ifdef ENABLE_TCP_INBOUND_SOCK_CHECK
+    if (tcph && !is_pure_syn && !IS_OUTBOUND_PORT(ntohs(dst_port)) &&
+        is_orphan_inbound_tcp(ctx, iph, iph6, l4_offset))
+    {
+        inc_pkt_stats(stats, XDP_REASON_DROP_TCP_NO_SOCK);
+        return XDP_DROP;
+    }
+#endif
+
     inc_pkt_stats(stats, XDP_REASON_PASS_DEFAULT);
 
     return XDP_PASS;
@@ -1566,6 +1575,17 @@ matched:
 #endif
                                      ))
         {
+            return XDP_DROP;
+        }
+#endif
+
+#ifdef ENABLE_TCP_INBOUND_SOCK_CHECK
+        // Drop orphan non-SYN TCP packets targeting a local LISTEN socket (no matching 4-tuple
+        // socket and invalid SYN cookie) before logging, allow_cache insertion, or kernel pass.
+        if (tcph && !is_pure_syn && !IS_OUTBOUND_PORT(ntohs(dst_port)) &&
+            is_orphan_inbound_tcp(ctx, iph, iph6, l4_offset))
+        {
+            inc_pkt_stats(stats, XDP_REASON_DROP_TCP_NO_SOCK);
             return XDP_DROP;
         }
 #endif

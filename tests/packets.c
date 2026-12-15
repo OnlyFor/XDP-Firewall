@@ -62,6 +62,19 @@ static long mock_sk_release(void *sock)
     return 0;
 }
 
+static long mock_syncookie_ret = -1;
+static int mock_syncookie_calls;
+static long mock_tcp_check_syncookie(void *sk, void *iph, __u32 iph_len, struct tcphdr *th, __u32 th_len)
+{
+    (void)sk;
+    (void)iph;
+    (void)iph_len;
+    (void)th;
+    (void)th_len;
+    mock_syncookie_calls++;
+    return mock_syncookie_ret;
+}
+
 static filter_log_event_t mock_log_event;
 static int mock_log_submits;
 static void *mock_ringbuf_reserve(void *ringbuf, __u64 size, __u64 flags)
@@ -101,6 +114,7 @@ struct test_xdp_md { unsigned long data, data_end; };
 #define bpf_skc_lookup_tcp mock_skc_lookup_tcp
 #define bpf_sk_lookup_udp mock_sk_lookup_udp
 #define bpf_sk_release mock_sk_release
+#define bpf_tcp_check_syncookie mock_tcp_check_syncookie
 #define bpf_ringbuf_reserve mock_ringbuf_reserve
 #define bpf_ringbuf_submit mock_ringbuf_submit
 #ifdef ENABLE_RODATA_MY_IP
@@ -1974,6 +1988,125 @@ int main(void)
         mock_reset_syn_icmp_rl();
 #endif
     }
+
+#ifdef ENABLE_TCP_INBOUND_SOCK_CHECK
+    {
+        // Inbound non-SYN TCP socket validation + SYN cookie synergy (IPv4 & IPv6).
+        filter = (filter_t){.set = 1, .action = 1, .allow_time = 60,
+                            .tcp = {.enabled = 1, .do_dport_min = 1, .dport_min = 443,
+                                    .do_dport_max = 1, .dport_max = 443}};
+        mock_reset_allow_ip();
+        mock_has_sock = 1;
+        mock_sock.state = BPF_TCP_LISTEN;
+        mock_syncookie_ret = -1;
+        mock_syncookie_calls = 0;
+
+        _Alignas(8) unsigned char ack_buf[2 + sizeof(struct ethhdr) + sizeof(struct iphdr) + sizeof(struct tcphdr)] = {0};
+        unsigned char *ack_pkt = ack_buf + 2;
+        struct ethhdr *ack_eth = (void *)ack_pkt;
+        struct iphdr *ack_ip = (void *)(ack_eth + 1);
+        struct tcphdr *ack_tcp = (void *)(ack_ip + 1);
+        size_t ack_len = sizeof(*ack_eth) + sizeof(*ack_ip) + sizeof(*ack_tcp);
+
+        ack_eth->h_proto = htons(ETH_P_IP);
+        ack_ip->version = 4;
+        ack_ip->ihl = 5;
+        ack_ip->ttl = 64;
+        ack_ip->protocol = IPPROTO_TCP;
+        ack_ip->tot_len = htons(sizeof(*ack_ip) + sizeof(*ack_tcp));
+        ack_ip->saddr = htonl(0xc6336455);
+        ack_ip->daddr = htonl(0xcb007101);
+        ack_tcp->source = htons(54321);
+        ack_tcp->dest = htons(443);
+        ack_tcp->doff = 5;
+        ack_tcp->ack = 1;
+        ack_tcp->window = htons(1024);
+
+        // 1. Orphan ACK to LISTEN socket with invalid SYN cookie -> DROP (TCP_NO_SOCK), no allow_cache entry.
+        u64 prev_nosock = counters.cnt[XDP_REASON_DROP_TCP_NO_SOCK];
+        int prev_releases = mock_sock_releases;
+        assert(run(ack_pkt, ack_len) == XDP_DROP);
+        assert(counters.cnt[XDP_REASON_DROP_TCP_NO_SOCK] == prev_nosock + 1);
+        assert(mock_syncookie_calls == 1);
+        assert(mock_sock_releases == prev_releases + 1);
+        assert(lookup(&map_allow_ip, &ack_ip->saddr) == NULL);
+
+        // 2. Orphan RST to LISTEN socket -> DROP without calling bpf_tcp_check_syncookie.
+        ack_tcp->ack = 0;
+        ack_tcp->rst = 1;
+        prev_nosock = counters.cnt[XDP_REASON_DROP_TCP_NO_SOCK];
+        assert(run(ack_pkt, ack_len) == XDP_DROP);
+        assert(counters.cnt[XDP_REASON_DROP_TCP_NO_SOCK] == prev_nosock + 1);
+        assert(mock_syncookie_calls == 1);
+
+        // 3. Valid SYN-cookie ACK to LISTEN socket -> PASS and populate allow_cache.
+        ack_tcp->rst = 0;
+        ack_tcp->ack = 1;
+        mock_syncookie_ret = 0;
+        assert(run(ack_pkt, ack_len) == XDP_PASS);
+        assert(mock_syncookie_calls == 2);
+        assert(lookup(&map_allow_ip, &ack_ip->saddr) != NULL);
+
+        // 4. Subsequent ACK hits allow_cache fast path without calling bpf_skc_lookup_tcp.
+        int prev_lookups = mock_lookup_calls;
+        assert(run(ack_pkt, ack_len) == XDP_PASS);
+        assert(mock_lookup_calls == prev_lookups);
+
+        // 5. Established / NEW_SYN_RECV socket -> PASS without syncookie check.
+        mock_reset_allow_ip();
+        mock_sock.state = BPF_TCP_ESTABLISHED;
+        mock_syncookie_ret = -1;
+        assert(run(ack_pkt, ack_len) == XDP_PASS);
+        assert(mock_syncookie_calls == 2);
+
+        // 6. No host-netns socket (sk == NULL, e.g. Docker/DNAT) -> falls through to Stage 7 (PASS).
+        mock_reset_allow_ip();
+        mock_has_sock = 0;
+        assert(run(ack_pkt, ack_len) == XDP_PASS);
+
+#ifdef ENABLE_IPV6
+        _Alignas(8) unsigned char ack6_buf[2 + sizeof(struct ethhdr) + sizeof(struct ipv6hdr) + sizeof(struct tcphdr)] = {0};
+        unsigned char *ack6_pkt = ack6_buf + 2;
+        struct ethhdr *ack6_eth = (void *)ack6_pkt;
+        struct ipv6hdr *ack6_ip = (void *)(ack6_eth + 1);
+        struct tcphdr *ack6_tcp = (void *)(ack6_ip + 1);
+        size_t ack6_len = sizeof(*ack6_eth) + sizeof(*ack6_ip) + sizeof(*ack6_tcp);
+
+        ack6_eth->h_proto = htons(ETH_P_IPV6);
+        ack6_ip->version = 6;
+        ack6_ip->payload_len = htons(sizeof(*ack6_tcp));
+        ack6_ip->nexthdr = IPPROTO_TCP;
+        ack6_ip->hop_limit = 64;
+        ack6_ip->saddr.s6_addr[0] = 0x20;
+        ack6_ip->saddr.s6_addr[1] = 0x01;
+        ack6_ip->saddr.s6_addr[15] = 0x55;
+        ack6_ip->daddr.s6_addr[0] = 0x20;
+        ack6_ip->daddr.s6_addr[1] = 0x01;
+        ack6_ip->daddr.s6_addr[15] = 0x01;
+        ack6_tcp->source = htons(54322);
+        ack6_tcp->dest = htons(443);
+        ack6_tcp->doff = 5;
+        ack6_tcp->ack = 1;
+        ack6_tcp->window = htons(1024);
+
+        mock_reset_allow_ip();
+        mock_has_sock = 1;
+        mock_sock.state = BPF_TCP_LISTEN;
+        mock_syncookie_ret = -1;
+        prev_nosock = counters.cnt[XDP_REASON_DROP_TCP_NO_SOCK];
+        assert(run(ack6_pkt, ack6_len) == XDP_DROP);
+        assert(counters.cnt[XDP_REASON_DROP_TCP_NO_SOCK] == prev_nosock + 1);
+
+        mock_syncookie_ret = 0;
+        assert(run(ack6_pkt, ack6_len) == XDP_PASS);
+#endif
+
+        mock_has_sock = 0;
+        mock_syncookie_ret = -1;
+        mock_reset_allow_ip();
+        filter = (filter_t){0};
+    }
+#endif
 
     puts("Packet regression tests passed.");
     return 0;

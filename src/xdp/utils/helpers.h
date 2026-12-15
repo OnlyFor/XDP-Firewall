@@ -600,6 +600,129 @@ static __noinline u64 icmp_global_rl_check(u64 now)
 }
 #endif
 
+#ifdef ENABLE_TCP_INBOUND_SOCK_CHECK
+#include <linux/if_ether.h>
+#include <linux/ip.h>
+#include <linux/ipv6.h>
+#include <linux/tcp.h>
+
+static __noinline int is_orphan_inbound_tcp4(struct xdp_md *ctx, u32 l4_offset)
+{
+    void *data = (void *)(long)ctx->data;
+    void *data_end = (void *)(long)ctx->data_end;
+
+    if (unlikely(l4_offset > sizeof(struct ethhdr) + 60))
+    {
+        return 0;
+    }
+
+    struct iphdr *iph = data + sizeof(struct ethhdr);
+    struct tcphdr *tcph = data + l4_offset;
+    if (unlikely((void *)(iph + 1) > data_end || (void *)(tcph + 1) > data_end))
+    {
+        return 0;
+    }
+
+    struct bpf_sock_tuple tuple = {0};
+    tuple.ipv4.saddr = iph->saddr;
+    tuple.ipv4.daddr = iph->daddr;
+    tuple.ipv4.sport = tcph->source;
+    tuple.ipv4.dport = tcph->dest;
+
+    struct bpf_sock *sk = bpf_skc_lookup_tcp(ctx, &tuple, sizeof(tuple.ipv4), (u64)BPF_F_CURRENT_NETNS, 0);
+    if (!sk)
+    {
+        return 0;
+    }
+
+    int is_orphan = 0;
+    if (sk->state == BPF_TCP_LISTEN)
+    {
+        if (tcph->ack && !tcph->syn && !tcph->rst && !tcph->fin && iph->ihl == 5)
+        {
+            is_orphan = (bpf_tcp_check_syncookie(sk, iph, sizeof(*iph), tcph, sizeof(*tcph)) != 0);
+        }
+        else
+        {
+            is_orphan = 1;
+        }
+    }
+
+    bpf_sk_release(sk);
+    return is_orphan;
+}
+
+#ifdef ENABLE_IPV6
+static __noinline int is_orphan_inbound_tcp6(struct xdp_md *ctx, u32 l4_offset)
+{
+    void *data = (void *)(long)ctx->data;
+    void *data_end = (void *)(long)ctx->data_end;
+
+    if (unlikely(l4_offset > sizeof(struct ethhdr) + 60))
+    {
+        return 0;
+    }
+
+    struct ipv6hdr *iph6 = data + sizeof(struct ethhdr);
+    struct tcphdr *tcph = data + l4_offset;
+    if (unlikely((void *)(iph6 + 1) > data_end || (void *)(tcph + 1) > data_end))
+    {
+        return 0;
+    }
+
+    struct bpf_sock_tuple tuple = {0};
+    memcpy(tuple.ipv6.saddr, iph6->saddr.in6_u.u6_addr32, sizeof(tuple.ipv6.saddr));
+    memcpy(tuple.ipv6.daddr, iph6->daddr.in6_u.u6_addr32, sizeof(tuple.ipv6.daddr));
+    tuple.ipv6.sport = tcph->source;
+    tuple.ipv6.dport = tcph->dest;
+
+    struct bpf_sock *sk = bpf_skc_lookup_tcp(ctx, &tuple, sizeof(tuple.ipv6), (u64)BPF_F_CURRENT_NETNS, 0);
+    if (!sk)
+    {
+        return 0;
+    }
+
+    int is_orphan = 0;
+    if (sk->state == BPF_TCP_LISTEN)
+    {
+        if (tcph->ack && !tcph->syn && !tcph->rst && !tcph->fin)
+        {
+            is_orphan = (bpf_tcp_check_syncookie(sk, iph6, sizeof(*iph6), tcph, sizeof(*tcph)) != 0);
+        }
+        else
+        {
+            is_orphan = 1;
+        }
+    }
+
+    bpf_sk_release(sk);
+    return is_orphan;
+}
+#endif
+
+static __always_inline int is_orphan_inbound_tcp(
+    struct xdp_md *ctx,
+    struct iphdr *iph,
+    struct ipv6hdr *iph6,
+    u32 l4_offset)
+{
+#ifndef ENABLE_IPV6
+    (void)iph6;
+#endif
+    if (iph)
+    {
+        return is_orphan_inbound_tcp4(ctx, l4_offset);
+    }
+#ifdef ENABLE_IPV6
+    else if (iph6)
+    {
+        return is_orphan_inbound_tcp6(ctx, l4_offset);
+    }
+#endif
+    return 0;
+}
+#endif
+
 #ifdef ENABLE_OUTBOUND_BYPASS
 #include <linux/ip.h>
 #include <linux/ipv6.h>

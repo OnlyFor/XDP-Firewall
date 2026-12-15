@@ -143,6 +143,15 @@
 #define ENABLE_TCP_SYN_GLOBAL_RL
 #endif
 
+// 入站非 SYN TCP 报文的内核 Socket 存在性校验（专防随机源 ACK/RST Flood、高位 SYN+ACK 反射及 map_allow 缓存污染）：
+//   - 仅对未命中 allow_cache 的非纯 SYN、非出站临时端口入站 TCP 包执行 bpf_skc_lookup_tcp；
+//   - 若仅命中 TCP_LISTEN（无对应四元组连接）且未通过 bpf_tcp_check_syncookie，则直接 XDP_DROP（记 TCP_NO_SOCK）；
+//   - 若无本机 socket（如 Docker bridge/DNAT 转发或未开放端口），直接放行给 Stage 7 规则处理，零误杀。
+#define ENABLE_TCP_INBOUND_SOCK_CHECK
+#if defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && !defined(ENABLE_FILTERS)
+#error "ENABLE_TCP_INBOUND_SOCK_CHECK requires ENABLE_FILTERS"
+#endif
+
 // 全局 ICMP / ICMPv6 独立限速（仅作用于非 NDP 报文，豁免 NDP 134 RA / 135 NS / 136 NA）：
 //   - 全局总桶（ICMP_GLOBAL_MAX_PPS）位于 Stage 4 前置，超限仅丢弃不拉黑，防伪造源 ICMP Flood；
 //   - 单 IP 限速（ICMP_IP_MAX_PPS）位于 Stage 7 放行分支，自动豁免显式 src_ip/src_ip6 白名单规则，
