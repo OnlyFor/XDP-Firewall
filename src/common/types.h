@@ -152,6 +152,12 @@ struct cl_stats
     u64 next_update;
 } typedef cl_stats_t;
 
+struct pps_rl_stats
+{
+    u64 pps;
+    u64 next_update;
+} typedef pps_rl_stats_t;
+
 struct flow
 {
     u32 ip;

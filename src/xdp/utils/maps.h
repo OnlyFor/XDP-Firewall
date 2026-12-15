@@ -156,6 +156,78 @@ struct
 #endif
 #endif
 
+#ifdef ENABLE_TCP_SYN_IP_RL
+struct
+{
+    __uint(type, XDP_RL_LRU_MAP_TYPE);
+    __uint(max_entries, TCP_SYN_IP_RL_MAX);
+    XDP_LRU_FLAGS
+    __type(key, u32);
+    __type(value, pps_rl_stats_t);
+} map_syn_rl SEC(".maps");
+
+#ifdef ENABLE_IPV6
+struct
+{
+    __uint(type, XDP_RL_LRU_MAP_TYPE);
+    __uint(max_entries, TCP_SYN_IP_RL_MAX);
+    XDP_LRU_FLAGS
+    __type(key, u128);
+    __type(value, pps_rl_stats_t);
+} map_syn_rl6 SEC(".maps");
+#endif
+#endif
+
+#ifdef ENABLE_TCP_SYN_GLOBAL_RL
+struct
+{
+#ifdef ENABLE_PERCPU_LRU
+    __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+#else
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+#endif
+    __uint(max_entries, 1);
+    __type(key, u32);
+    __type(value, pps_rl_stats_t);
+} map_syn_global_rl SEC(".maps");
+#endif
+
+#ifdef ENABLE_ICMP_IP_RL
+struct
+{
+    __uint(type, XDP_RL_LRU_MAP_TYPE);
+    __uint(max_entries, ICMP_IP_RL_MAX);
+    XDP_LRU_FLAGS
+    __type(key, u32);
+    __type(value, pps_rl_stats_t);
+} map_icmp_rl SEC(".maps");
+
+#ifdef ENABLE_IPV6
+struct
+{
+    __uint(type, XDP_RL_LRU_MAP_TYPE);
+    __uint(max_entries, ICMP_IP_RL_MAX);
+    XDP_LRU_FLAGS
+    __type(key, u128);
+    __type(value, pps_rl_stats_t);
+} map_icmp_rl6 SEC(".maps");
+#endif
+#endif
+
+#ifdef ENABLE_ICMP_GLOBAL_RL
+struct
+{
+#ifdef ENABLE_PERCPU_LRU
+    __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+#else
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+#endif
+    __uint(max_entries, 1);
+    __type(key, u32);
+    __type(value, pps_rl_stats_t);
+} map_icmp_global_rl SEC(".maps");
+#endif
+
 // new added
 
 struct

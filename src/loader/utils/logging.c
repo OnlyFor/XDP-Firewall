@@ -445,13 +445,40 @@ int hdl_filters_rb_event(void* ctx, void* data, size_t sz)
     }
 #endif
 
-    // 负数 filter_id 代表 junk_block_src 前置拦截并拉黑事件
+    // 负数 filter_id 代表前置拦截并拉黑事件（SYN_RL / ICMP_RL / JUNK）
     if (e->filter_id < 0)
     {
         unsigned int reason = (unsigned int)(-(long long)e->filter_id);
         const xdp_reason_meta_t* meta = (reason < (unsigned int)XDP_REASON_MAX)
             ? xdp_reason_get_meta((int)reason)
             : xdp_reason_get_meta(XDP_REASON_NONE);
+
+        if (reason == (unsigned int)XDP_REASON_DROP_TCP_SYN_IP_RL)
+        {
+            int block_time = 0;
+#ifdef TCP_SYN_IP_BLOCK_TIME
+            block_time = TCP_SYN_IP_BLOCK_TIME;
+#endif
+            log_msg(cfg, 0, 0, "[SYN_RL %u:%s] Blocked %s packet '%s:%d' => '%s:%d' (SYN PPS => %llu, Block Time => %d, length => %d)...",
+                    reason, meta->name, protocol_str,
+                    src_ip_str, ntohs(e->src_port), dst_ip_str, ntohs(e->dst_port),
+                    e->ip_pps, block_time, e->length);
+            return 0;
+        }
+
+        if (reason == (unsigned int)XDP_REASON_DROP_ICMP_IP_RL)
+        {
+            int block_time = 0;
+#ifdef ICMP_IP_BLOCK_TIME
+            block_time = ICMP_IP_BLOCK_TIME;
+#endif
+            log_msg(cfg, 0, 0, "[ICMP_RL %u:%s] Blocked %s packet '%s:%d' => '%s:%d' (ICMP PPS => %llu, Block Time => %d, length => %d)...",
+                    reason, meta->name, protocol_str,
+                    src_ip_str, ntohs(e->src_port), dst_ip_str, ntohs(e->dst_port),
+                    e->ip_pps, block_time, e->length);
+            return 0;
+        }
+
         int block_time = 0;
 #ifdef JUNK_FILTER_BLOCK_TIME
         block_time = JUNK_FILTER_BLOCK_TIME;

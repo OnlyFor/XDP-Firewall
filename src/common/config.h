@@ -113,6 +113,48 @@
 // 过滤常见的 VPS UDP 垃圾流量
 #define ENABLE_UDP_JUNK_FILTER
 
+// 前置入站纯 SYN 独立限速（仅统计 syn && !ack，不受已建立连接 ACK/数据流干扰；对已建立连接零开销）：
+//   - 单 IP 超限（TCP_SYN_IP_MAX_PPS）丢弃并可选拉黑（TCP_SYN_IP_BLOCK_TIME 秒，0 = 只丢不封）；
+//   - 全局总桶超限（TCP_SYN_GLOBAL_MAX_PPS）仅丢弃不拉黑，防随机源 IP SYN Flood 打满内核队列；
+//   - 对应阈值设为 0 即编译期关闭该项。
+#define TCP_SYN_IP_MAX_PPS       40      // 单 IP 纯 SYN 上限（PPS），0 = 关闭
+#define TCP_SYN_IP_BLOCK_TIME    120     // 单 IP 纯 SYN 超限封禁秒数，0 = 只丢不封
+#define TCP_SYN_IP_RL_MAX        16384   // 单 IP 纯 SYN 限速 LRU 容量（v4/v6 各 ~0.8–1.0 MB）
+#define TCP_SYN_GLOBAL_MAX_PPS   2000    // 全局纯 SYN 总上限（PPS），0 = 关闭
+#if TCP_SYN_IP_MAX_PPS < 0 || TCP_SYN_IP_BLOCK_TIME < 0 || TCP_SYN_GLOBAL_MAX_PPS < 0 || TCP_SYN_IP_RL_MAX < 1
+#error "TCP_SYN_* rate-limit settings must be non-negative (TCP_SYN_IP_RL_MAX >= 1)"
+#endif
+#if TCP_SYN_IP_MAX_PPS > 0
+#ifndef ENABLE_TCP_JUNK_FILTER
+#error "TCP_SYN_IP_MAX_PPS > 0 requires ENABLE_TCP_JUNK_FILTER"
+#endif
+#define ENABLE_TCP_SYN_IP_RL
+#endif
+#if TCP_SYN_GLOBAL_MAX_PPS > 0
+#ifndef ENABLE_TCP_JUNK_FILTER
+#error "TCP_SYN_GLOBAL_MAX_PPS > 0 requires ENABLE_TCP_JUNK_FILTER"
+#endif
+#define ENABLE_TCP_SYN_GLOBAL_RL
+#endif
+
+// 前置全局 ICMP / ICMPv6 独立限速（仅作用于非 NDP 报文，豁免 NDP 134 RA / 135 NS / 136 NA）：
+//   - 单 IP 超限（ICMP_IP_MAX_PPS）丢弃并可选拉黑（ICMP_IP_BLOCK_TIME 秒，0 = 只丢不封）；
+//   - 全局总桶超限（ICMP_GLOBAL_MAX_PPS）仅丢弃不拉黑，防伪造源 ICMP Flood；
+//   - 对应阈值设为 0 即编译期关闭该项。
+#define ICMP_IP_MAX_PPS          20      // 单 IP ICMP/ICMPv6 上限（PPS），0 = 关闭
+#define ICMP_IP_BLOCK_TIME       120     // 单 IP ICMP 超限封禁秒数，0 = 只丢不封
+#define ICMP_IP_RL_MAX           4096    // 单 IP ICMP 限速 LRU 容量（v4/v6 各 ~0.2 MB）
+#define ICMP_GLOBAL_MAX_PPS      200     // 全局 ICMP/ICMPv6 总上限（PPS），0 = 关闭
+#if ICMP_IP_MAX_PPS < 0 || ICMP_IP_BLOCK_TIME < 0 || ICMP_GLOBAL_MAX_PPS < 0 || ICMP_IP_RL_MAX < 1
+#error "ICMP_* rate-limit settings must be non-negative (ICMP_IP_RL_MAX >= 1)"
+#endif
+#if ICMP_IP_MAX_PPS > 0
+#define ENABLE_ICMP_IP_RL
+#endif
+#if ICMP_GLOBAL_MAX_PPS > 0
+#define ENABLE_ICMP_GLOBAL_RL
+#endif
+
 #if defined(ENABLE_UDP_JUNK_FILTER) || defined(ENABLE_TCP_JUNK_FILTER)
 #define JUNK_FILTER_BLOCK_TIME 900     // 扫描 junk 端口后封禁秒数，0 = 不封只丢
 // 高频核心业务目的端口短路：命中后直接跳过 Stage 5 Step 0b / Stage 6 Step E 的 ~30 个垃圾端口判断与子函数调用

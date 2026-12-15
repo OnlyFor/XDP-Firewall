@@ -177,6 +177,29 @@ static void mock_reset_udp_port_stats(void)
     memset(mock_outbound_udp_port_stats, 0, sizeof(mock_outbound_udp_port_stats));
 }
 #endif
+#if defined(ENABLE_TCP_SYN_IP_RL) || defined(ENABLE_TCP_SYN_GLOBAL_RL) || \
+    defined(ENABLE_ICMP_IP_RL) || defined(ENABLE_ICMP_GLOBAL_RL)
+#define MOCK_PPS_RL_CAP 16
+static struct { u32 key; pps_rl_stats_t val; int used; } mock_syn_rl[MOCK_PPS_RL_CAP];
+static struct { u32 key; pps_rl_stats_t val; int used; } mock_icmp_rl[MOCK_PPS_RL_CAP];
+#ifdef ENABLE_IPV6
+static struct { u128 key; pps_rl_stats_t val; int used; } mock_syn_rl6[MOCK_PPS_RL_CAP];
+static struct { u128 key; pps_rl_stats_t val; int used; } mock_icmp_rl6[MOCK_PPS_RL_CAP];
+#endif
+static pps_rl_stats_t mock_syn_global_rl;
+static pps_rl_stats_t mock_icmp_global_rl;
+static void mock_reset_syn_icmp_rl(void)
+{
+    memset(mock_syn_rl, 0, sizeof(mock_syn_rl));
+    memset(mock_icmp_rl, 0, sizeof(mock_icmp_rl));
+#ifdef ENABLE_IPV6
+    memset(mock_syn_rl6, 0, sizeof(mock_syn_rl6));
+    memset(mock_icmp_rl6, 0, sizeof(mock_icmp_rl6));
+#endif
+    memset(&mock_syn_global_rl, 0, sizeof(mock_syn_global_rl));
+    memset(&mock_icmp_global_rl, 0, sizeof(mock_icmp_global_rl));
+}
+#endif
 static void *lookup(const void *map, const void *key)
 {
     if (map == &map_stats) return &counters;
@@ -213,6 +236,52 @@ static void *lookup(const void *map, const void *key)
         u32 idx = *(const u32 *)key;
         return (idx < OUTBOUND_UDP_UNCONN_PORT_BUCKETS) ? &mock_outbound_udp_port_stats[idx] : NULL;
     }
+#endif
+#ifdef ENABLE_TCP_SYN_IP_RL
+    if (map == &map_syn_rl)
+    {
+        for (int i = 0; i < MOCK_PPS_RL_CAP; i++)
+        {
+            if (mock_syn_rl[i].used && mock_syn_rl[i].key == *(const u32 *)key) return &mock_syn_rl[i].val;
+        }
+        return NULL;
+    }
+#ifdef ENABLE_IPV6
+    if (map == &map_syn_rl6)
+    {
+        for (int i = 0; i < MOCK_PPS_RL_CAP; i++)
+        {
+            if (mock_syn_rl6[i].used && memcmp(&mock_syn_rl6[i].key, key, sizeof(u128)) == 0) return &mock_syn_rl6[i].val;
+        }
+        return NULL;
+    }
+#endif
+#endif
+#ifdef ENABLE_TCP_SYN_GLOBAL_RL
+    if (map == &map_syn_global_rl) return &mock_syn_global_rl;
+#endif
+#ifdef ENABLE_ICMP_IP_RL
+    if (map == &map_icmp_rl)
+    {
+        for (int i = 0; i < MOCK_PPS_RL_CAP; i++)
+        {
+            if (mock_icmp_rl[i].used && mock_icmp_rl[i].key == *(const u32 *)key) return &mock_icmp_rl[i].val;
+        }
+        return NULL;
+    }
+#ifdef ENABLE_IPV6
+    if (map == &map_icmp_rl6)
+    {
+        for (int i = 0; i < MOCK_PPS_RL_CAP; i++)
+        {
+            if (mock_icmp_rl6[i].used && memcmp(&mock_icmp_rl6[i].key, key, sizeof(u128)) == 0) return &mock_icmp_rl6[i].val;
+        }
+        return NULL;
+    }
+#endif
+#endif
+#ifdef ENABLE_ICMP_GLOBAL_RL
+    if (map == &map_icmp_global_rl) return &mock_icmp_global_rl;
 #endif
 #ifdef ENABLE_RL_FLOW
     if (map == &map_flow_stats)
@@ -319,6 +388,94 @@ static void *lookup(const void *map, const void *key)
 }
 static long update(const void *map, const void *key, const void *value, u64 flags)
 {
+#ifdef ENABLE_TCP_SYN_IP_RL
+    if (map == &map_syn_rl)
+    {
+        int free_idx = -1;
+        for (int i = 0; i < MOCK_PPS_RL_CAP; i++)
+        {
+            if (mock_syn_rl[i].used && mock_syn_rl[i].key == *(const u32 *)key)
+            {
+                mock_syn_rl[i].val = *(const pps_rl_stats_t *)value;
+                return 0;
+            }
+            if (!mock_syn_rl[i].used && free_idx < 0) free_idx = i;
+        }
+        if (free_idx >= 0)
+        {
+            mock_syn_rl[free_idx].used = 1;
+            mock_syn_rl[free_idx].key = *(const u32 *)key;
+            mock_syn_rl[free_idx].val = *(const pps_rl_stats_t *)value;
+        }
+        return 0;
+    }
+#ifdef ENABLE_IPV6
+    if (map == &map_syn_rl6)
+    {
+        int free_idx = -1;
+        for (int i = 0; i < MOCK_PPS_RL_CAP; i++)
+        {
+            if (mock_syn_rl6[i].used && memcmp(&mock_syn_rl6[i].key, key, sizeof(u128)) == 0)
+            {
+                mock_syn_rl6[i].val = *(const pps_rl_stats_t *)value;
+                return 0;
+            }
+            if (!mock_syn_rl6[i].used && free_idx < 0) free_idx = i;
+        }
+        if (free_idx >= 0)
+        {
+            mock_syn_rl6[free_idx].used = 1;
+            memcpy(&mock_syn_rl6[free_idx].key, key, sizeof(u128));
+            mock_syn_rl6[free_idx].val = *(const pps_rl_stats_t *)value;
+        }
+        return 0;
+    }
+#endif
+#endif
+#ifdef ENABLE_ICMP_IP_RL
+    if (map == &map_icmp_rl)
+    {
+        int free_idx = -1;
+        for (int i = 0; i < MOCK_PPS_RL_CAP; i++)
+        {
+            if (mock_icmp_rl[i].used && mock_icmp_rl[i].key == *(const u32 *)key)
+            {
+                mock_icmp_rl[i].val = *(const pps_rl_stats_t *)value;
+                return 0;
+            }
+            if (!mock_icmp_rl[i].used && free_idx < 0) free_idx = i;
+        }
+        if (free_idx >= 0)
+        {
+            mock_icmp_rl[free_idx].used = 1;
+            mock_icmp_rl[free_idx].key = *(const u32 *)key;
+            mock_icmp_rl[free_idx].val = *(const pps_rl_stats_t *)value;
+        }
+        return 0;
+    }
+#ifdef ENABLE_IPV6
+    if (map == &map_icmp_rl6)
+    {
+        int free_idx = -1;
+        for (int i = 0; i < MOCK_PPS_RL_CAP; i++)
+        {
+            if (mock_icmp_rl6[i].used && memcmp(&mock_icmp_rl6[i].key, key, sizeof(u128)) == 0)
+            {
+                mock_icmp_rl6[i].val = *(const pps_rl_stats_t *)value;
+                return 0;
+            }
+            if (!mock_icmp_rl6[i].used && free_idx < 0) free_idx = i;
+        }
+        if (free_idx >= 0)
+        {
+            mock_icmp_rl6[free_idx].used = 1;
+            memcpy(&mock_icmp_rl6[free_idx].key, key, sizeof(u128));
+            mock_icmp_rl6[free_idx].val = *(const pps_rl_stats_t *)value;
+        }
+        return 0;
+    }
+#endif
+#endif
 #if defined(ENABLE_FILTERS) && defined(ENABLE_FILTER_LOGGING) && defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_BYPASS_LOG)
     if (map == &map_outbound_log)
     {
@@ -1562,6 +1719,156 @@ int main(void)
         memset(&xdp_rodata_cfg, 0, sizeof(xdp_rodata_cfg));
     }
 #endif
+    // Dedicated pre-filter pure-SYN and ICMP/ICMPv6 rate limit regression tests.
+    {
+        mock_reset_allow_ip();
+        mock_reset_syn_icmp_rl();
+        filter = (filter_t){0};
+        mock_time_ns = 100 * NANO_TO_SEC;
+
+#if defined(ENABLE_TCP_SYN_IP_RL) || defined(ENABLE_TCP_SYN_GLOBAL_RL)
+        // Build a valid pure SYN packet (doff=6, window=65535, sport=54321, dport=443).
+        _Alignas(8) unsigned char syn_buf[2 + sizeof(struct ethhdr) + sizeof(struct iphdr) + 24] = {0};
+        unsigned char *syn_pkt = syn_buf + 2;
+        struct ethhdr *s_eth = (void *)syn_pkt;
+        struct iphdr *s_ip = (void *)(s_eth + 1);
+        struct tcphdr *s_tcp = (void *)(s_ip + 1);
+        size_t syn_len = sizeof(*s_eth) + sizeof(*s_ip) + 24;
+        s_eth->h_proto = htons(ETH_P_IP);
+        s_ip->version = 4;
+        s_ip->ihl = 5;
+        s_ip->ttl = 64;
+        s_ip->tot_len = htons((u16)(sizeof(*s_ip) + 24));
+        s_ip->protocol = IPPROTO_TCP;
+        s_ip->saddr = htonl(0xc6336421); // 198.51.100.33
+        s_ip->daddr = htonl(0xcb007101);
+        s_tcp->source = htons(54321);
+        s_tcp->dest = htons(443);
+        s_tcp->doff = 6;
+        s_tcp->syn = 1;
+        s_tcp->window = htons(65535);
+
+#ifdef ENABLE_TCP_SYN_IP_RL
+        // 1. High established ACK rate (ip_pps = 5000) must NOT trip pure-SYN IP rate limit!
+        mock_use_ip_stats = 1;
+        mock_ip_stats.pps = 5000;
+        mock_ip_stats.bps = 5000000;
+        mock_ip_stats.next_update = mock_time_ns + NANO_TO_SEC;
+        assert(run(syn_pkt, syn_len) == XDP_PASS);
+        mock_use_ip_stats = 0;
+
+        // 2. Exceeding TCP_SYN_IP_MAX_PPS drops with DROP_TCP_SYN_IP_RL, blocks, and logs syn_pps.
+        pps_rl_stats_t *syn_st = lookup(&map_syn_rl, &s_ip->saddr);
+        assert(syn_st != NULL);
+        syn_st->pps = TCP_SYN_IP_MAX_PPS;
+        int prev_blocks = mock_block_updates;
+        int prev_logs = mock_log_submits;
+        u64 prev_syn_ip_cnt = counters.cnt[XDP_REASON_DROP_TCP_SYN_IP_RL];
+        assert(run(syn_pkt, syn_len) == XDP_DROP);
+        assert(counters.cnt[XDP_REASON_DROP_TCP_SYN_IP_RL] == prev_syn_ip_cnt + 1);
+#if TCP_SYN_IP_BLOCK_TIME > 0
+        assert(mock_block_updates == prev_blocks + 1);
+#ifdef ENABLE_FILTER_LOGGING
+        assert(mock_log_submits == prev_logs + 1);
+        assert(mock_log_event.filter_id == -(int)XDP_REASON_DROP_TCP_SYN_IP_RL);
+        assert(mock_log_event.ip_pps == TCP_SYN_IP_MAX_PPS + 1);
+#endif
+#endif
+#endif
+
+#ifdef ENABLE_TCP_SYN_GLOBAL_RL
+        // 3. Spoofed-source SYN flood hitting TCP_SYN_GLOBAL_MAX_PPS drops WITHOUT banning.
+        mock_reset_syn_icmp_rl();
+        mock_syn_global_rl.pps = TCP_SYN_GLOBAL_MAX_PPS;
+        mock_syn_global_rl.next_update = mock_time_ns + NANO_TO_SEC;
+        s_ip->saddr = htonl(0xc6336422);
+        int prev_g_blocks = mock_block_updates;
+        u64 prev_syn_g_cnt = counters.cnt[XDP_REASON_DROP_TCP_SYN_GLOBAL_RL];
+        assert(run(syn_pkt, syn_len) == XDP_DROP);
+        assert(counters.cnt[XDP_REASON_DROP_TCP_SYN_GLOBAL_RL] == prev_syn_g_cnt + 1);
+        assert(mock_block_updates == prev_g_blocks);
+#endif
+#endif
+
+#if defined(ENABLE_ICMP_IP_RL) || defined(ENABLE_ICMP_GLOBAL_RL)
+        // Build a valid ICMPv4 Echo Request (type=8, code=0).
+        mock_reset_syn_icmp_rl();
+        _Alignas(8) unsigned char ic_buf[2 + sizeof(struct ethhdr) + sizeof(struct iphdr) + sizeof(struct icmphdr)] = {0};
+        unsigned char *ic_pkt = ic_buf + 2;
+        struct ethhdr *ic_eth = (void *)ic_pkt;
+        struct iphdr *ic_ip = (void *)(ic_eth + 1);
+        struct icmphdr *ic_h = (void *)(ic_ip + 1);
+        size_t ic_len = sizeof(*ic_eth) + sizeof(*ic_ip) + sizeof(*ic_h);
+        ic_eth->h_proto = htons(ETH_P_IP);
+        ic_ip->version = 4;
+        ic_ip->ihl = 5;
+        ic_ip->ttl = 64;
+        ic_ip->tot_len = htons((u16)(sizeof(*ic_ip) + sizeof(*ic_h)));
+        ic_ip->protocol = IPPROTO_ICMP;
+        ic_ip->saddr = htonl(0xc6336431);
+        ic_ip->daddr = htonl(0xcb007101);
+        ic_h->type = 8;
+        ic_h->code = 0;
+
+#ifdef ENABLE_ICMP_IP_RL
+        assert(run(ic_pkt, ic_len) == XDP_PASS);
+        pps_rl_stats_t *ic_st = lookup(&map_icmp_rl, &ic_ip->saddr);
+        assert(ic_st != NULL);
+        ic_st->pps = ICMP_IP_MAX_PPS;
+        int prev_ic_blocks = mock_block_updates;
+        int prev_ic_logs = mock_log_submits;
+        u64 prev_ic_cnt = counters.cnt[XDP_REASON_DROP_ICMP_IP_RL];
+        assert(run(ic_pkt, ic_len) == XDP_DROP);
+        assert(counters.cnt[XDP_REASON_DROP_ICMP_IP_RL] == prev_ic_cnt + 1);
+#if ICMP_IP_BLOCK_TIME > 0
+        assert(mock_block_updates == prev_ic_blocks + 1);
+#ifdef ENABLE_FILTER_LOGGING
+        assert(mock_log_submits == prev_ic_logs + 1);
+        assert(mock_log_event.filter_id == -(int)XDP_REASON_DROP_ICMP_IP_RL);
+        assert(mock_log_event.ip_pps == ICMP_IP_MAX_PPS + 1);
+#endif
+#endif
+#endif
+
+#ifdef ENABLE_ICMP_GLOBAL_RL
+        mock_reset_syn_icmp_rl();
+        mock_icmp_global_rl.pps = ICMP_GLOBAL_MAX_PPS;
+        mock_icmp_global_rl.next_update = mock_time_ns + NANO_TO_SEC;
+        ic_ip->saddr = htonl(0xc6336432);
+        int prev_icg_blocks = mock_block_updates;
+        u64 prev_icg_cnt = counters.cnt[XDP_REASON_DROP_ICMP_GLOBAL_RL];
+        assert(run(ic_pkt, ic_len) == XDP_DROP);
+        assert(counters.cnt[XDP_REASON_DROP_ICMP_GLOBAL_RL] == prev_icg_cnt + 1);
+        assert(mock_block_updates == prev_icg_blocks);
+
+#if defined(ENABLE_NDP_FILTER) && defined(ENABLE_IPV6)
+        // NDP (ICMPv6 Type 135 NS) MUST be exempt even when global ICMP bucket is full!
+        _Alignas(8) unsigned char ndp_buf[2 + sizeof(struct ethhdr) + sizeof(struct ipv6hdr) + 24] = {0};
+        unsigned char *ndp_pkt = ndp_buf + 2;
+        struct ethhdr *ndp_eth = (void *)ndp_pkt;
+        struct ipv6hdr *ndp_ip6 = (void *)(ndp_eth + 1);
+        struct icmp6hdr *ndp_h = (void *)(ndp_ip6 + 1);
+        size_t ndp_len = sizeof(*ndp_eth) + sizeof(*ndp_ip6) + 24;
+        ndp_eth->h_proto = htons(ETH_P_IPV6);
+        ndp_ip6->version = 6;
+        ndp_ip6->payload_len = htons(24);
+        ndp_ip6->nexthdr = IPPROTO_ICMPV6;
+        ndp_ip6->hop_limit = 255;
+        ndp_ip6->saddr.s6_addr[0] = 0xfe;
+        ndp_ip6->saddr.s6_addr[1] = 0x80;
+        ndp_ip6->saddr.s6_addr[15] = 0x01;
+        ndp_ip6->daddr.s6_addr[0] = 0xff;
+        ndp_ip6->daddr.s6_addr[1] = 0x02;
+        ndp_ip6->daddr.s6_addr[15] = 0x02;
+        ndp_h->icmp6_type = 135;
+        ndp_h->icmp6_code = 0;
+        assert(run(ndp_pkt, ndp_len) == XDP_PASS);
+#endif
+#endif
+        mock_reset_syn_icmp_rl();
+#endif
+    }
+
     puts("Packet regression tests passed.");
     return 0;
 }

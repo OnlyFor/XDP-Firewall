@@ -235,10 +235,21 @@ static __noinline int is_udp_junk_port(u16 dport)
 }
 #endif
 
-// 前置 Junk 过滤器拉黑原因码统一复用 common/reasons.h 中的 xdp_reason_t（日志事件中以负数 filter_id = -(int)reason 传递）
-#if defined(ENABLE_UDP_JUNK_FILTER) || defined(ENABLE_TCP_JUNK_FILTER)
-#if JUNK_FILTER_BLOCK_TIME > 0
-static __always_inline void junk_block_src(struct iphdr* iph, struct ipv6hdr* iph6, u128* src_ip6, u64 now, u8 protocol, u16 sport, u16 dport, xdp_reason_t reason)
+// 前置过滤器拉黑原因码统一复用 common/reasons.h 中的 xdp_reason_t（日志事件中以负数 filter_id = -(int)reason 传递）
+#if (defined(ENABLE_UDP_JUNK_FILTER) || defined(ENABLE_TCP_JUNK_FILTER)) && (JUNK_FILTER_BLOCK_TIME > 0) || \
+    (defined(ENABLE_TCP_SYN_IP_RL) && (TCP_SYN_IP_BLOCK_TIME > 0)) || \
+    (defined(ENABLE_ICMP_IP_RL) && (ICMP_IP_BLOCK_TIME > 0))
+static __always_inline void block_src_with_log(
+    struct iphdr *iph,
+    struct ipv6hdr *iph6,
+    u128 *src_ip6,
+    u64 now,
+    u8 protocol,
+    u16 sport,
+    u16 dport,
+    u64 ip_pps,
+    u64 block_sec,
+    xdp_reason_t reason)
 {
     int did_block = 0;
 
@@ -262,10 +273,7 @@ static __always_inline void junk_block_src(struct iphdr* iph, struct ipv6hdr* ip
                 u64 *allow_exp = bpf_map_lookup_elem(&map_allow_ip, &iph->saddr);
                 if (!allow_exp || *allow_exp <= now)
                 {
-                    // u32 saddr_b;
-                    // __builtin_memcpy(&saddr_b, &iph->saddr, sizeof(saddr_b));  // ← 栈上拷贝
-                    u64 expire = now + (JUNK_FILTER_BLOCK_TIME * NANO_TO_SEC);
-                    // bpf_map_update_elem(&map_block, &saddr_b, &expire, BPF_ANY);  // ← 用栈变量
+                    u64 expire = now + (block_sec * NANO_TO_SEC);
                     if (bpf_map_update_elem(&map_block, &iph->saddr, &expire, BPF_ANY) == 0)
                     {
                         did_block = 1;
@@ -288,7 +296,7 @@ static __always_inline void junk_block_src(struct iphdr* iph, struct ipv6hdr* ip
                 u64 *allow_exp6 = bpf_map_lookup_elem(&map_allow_ip6, src_ip6);
                 if (!allow_exp6 || *allow_exp6 <= now)
                 {
-                    u64 expire = now + (JUNK_FILTER_BLOCK_TIME * NANO_TO_SEC);
+                    u64 expire = now + (block_sec * NANO_TO_SEC);
                     if (bpf_map_update_elem(&map_block6, src_ip6, &expire, BPF_ANY) == 0)  // src_ip6 已是栈变量，OK
                     {
                         did_block = 1;
@@ -309,7 +317,7 @@ static __always_inline void junk_block_src(struct iphdr* iph, struct ipv6hdr* ip
             e->filter_id = -(int)reason;
             e->src_port = htons(sport);
             e->dst_port = htons(dport);
-            e->ip_pps = 0;
+            e->ip_pps = ip_pps;
             e->ip_bps = 0;
             e->flow_pps = 0;
             e->flow_bps = 0;
@@ -347,6 +355,123 @@ static __always_inline void junk_block_src(struct iphdr* iph, struct ipv6hdr* ip
 #endif
 }
 #endif
+
+#if defined(ENABLE_UDP_JUNK_FILTER) || defined(ENABLE_TCP_JUNK_FILTER)
+#if JUNK_FILTER_BLOCK_TIME > 0
+static __always_inline void junk_block_src(struct iphdr* iph, struct ipv6hdr* iph6, u128* src_ip6, u64 now, u8 protocol, u16 sport, u16 dport, xdp_reason_t reason)
+{
+    block_src_with_log(iph, iph6, src_ip6, now, protocol, sport, dport, 0, JUNK_FILTER_BLOCK_TIME, reason);
+}
+#endif
+#endif
+
+#if defined(ENABLE_TCP_SYN_IP_RL) || defined(ENABLE_TCP_SYN_GLOBAL_RL) || \
+    defined(ENABLE_ICMP_IP_RL) || defined(ENABLE_ICMP_GLOBAL_RL)
+static __always_inline u64 pps_rl_bump(pps_rl_stats_t *st, u64 now)
+{
+    if (now > st->next_update)
+    {
+        st->pps = 1;
+        st->next_update = now + NANO_TO_SEC;
+        return 1;
+    }
+#ifdef ENABLE_PERCPU_LRU
+    st->pps++;
+    return st->pps;
+#else
+    return __sync_add_and_fetch(&st->pps, 1);
+#endif
+}
+#endif
+
+#ifdef ENABLE_TCP_SYN_IP_RL
+static __noinline u64 syn_ip_rl_check4(u32 src_ip, u64 now)
+{
+    pps_rl_stats_t *st = bpf_map_lookup_elem(&map_syn_rl, &src_ip);
+    if (st)
+    {
+        return pps_rl_bump(st, now);
+    }
+
+    pps_rl_stats_t init = { .pps = 1, .next_update = now + NANO_TO_SEC };
+    bpf_map_update_elem(&map_syn_rl, &src_ip, &init, BPF_ANY);
+    return 1;
+}
+
+#ifdef ENABLE_IPV6
+static __noinline u64 syn_ip_rl_check6(const u128 *src_ip6, u64 now)
+{
+    u128 key6 = 0;
+    memcpy(&key6, src_ip6, sizeof(key6));
+    pps_rl_stats_t *st = bpf_map_lookup_elem(&map_syn_rl6, &key6);
+    if (st)
+    {
+        return pps_rl_bump(st, now);
+    }
+
+    pps_rl_stats_t init = { .pps = 1, .next_update = now + NANO_TO_SEC };
+    bpf_map_update_elem(&map_syn_rl6, &key6, &init, BPF_ANY);
+    return 1;
+}
+#endif
+#endif
+
+#ifdef ENABLE_TCP_SYN_GLOBAL_RL
+static __noinline u64 syn_global_rl_check(u64 now)
+{
+    u32 zero = 0;
+    pps_rl_stats_t *st = bpf_map_lookup_elem(&map_syn_global_rl, &zero);
+    if (!st)
+    {
+        return 0;
+    }
+    return pps_rl_bump(st, now);
+}
+#endif
+
+#ifdef ENABLE_ICMP_IP_RL
+static __noinline u64 icmp_ip_rl_check4(u32 src_ip, u64 now)
+{
+    pps_rl_stats_t *st = bpf_map_lookup_elem(&map_icmp_rl, &src_ip);
+    if (st)
+    {
+        return pps_rl_bump(st, now);
+    }
+
+    pps_rl_stats_t init = { .pps = 1, .next_update = now + NANO_TO_SEC };
+    bpf_map_update_elem(&map_icmp_rl, &src_ip, &init, BPF_ANY);
+    return 1;
+}
+
+#ifdef ENABLE_IPV6
+static __noinline u64 icmp_ip_rl_check6(const u128 *src_ip6, u64 now)
+{
+    u128 key6 = 0;
+    memcpy(&key6, src_ip6, sizeof(key6));
+    pps_rl_stats_t *st = bpf_map_lookup_elem(&map_icmp_rl6, &key6);
+    if (st)
+    {
+        return pps_rl_bump(st, now);
+    }
+
+    pps_rl_stats_t init = { .pps = 1, .next_update = now + NANO_TO_SEC };
+    bpf_map_update_elem(&map_icmp_rl6, &key6, &init, BPF_ANY);
+    return 1;
+}
+#endif
+#endif
+
+#ifdef ENABLE_ICMP_GLOBAL_RL
+static __noinline u64 icmp_global_rl_check(u64 now)
+{
+    u32 zero = 0;
+    pps_rl_stats_t *st = bpf_map_lookup_elem(&map_icmp_global_rl, &zero);
+    if (!st)
+    {
+        return 0;
+    }
+    return pps_rl_bump(st, now);
+}
 #endif
 
 #ifdef ENABLE_OUTBOUND_BYPASS
