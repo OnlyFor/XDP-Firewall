@@ -135,7 +135,7 @@ struct
     __type(value, cl_stats_t);
 } map_outbound_udp_port_stats SEC(".maps");
 #else
-static cl_stats_t outbound_udp_port_stats[OUTBOUND_UDP_UNCONN_PORT_BUCKETS];
+static cl_stats_t outbound_udp_port_stats[OUTBOUND_UDP_UNCONN_PORT_BUCKETS] __attribute__((aligned(64)));
 #endif
 #endif
 

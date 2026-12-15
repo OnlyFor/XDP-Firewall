@@ -131,6 +131,9 @@
 #if TCP_SYN_IP_MAX_PPS < 0 || TCP_SYN_IP_SHIELD_REVOKE_PPS < 0 || TCP_SYN_IP_BLOCK_TIME < 0 || TCP_SYN_IP_BLOCK_TIME > 16777215 || TCP_SYN_GLOBAL_MAX_PPS < 0 || TCP_SYN_IP_RL_MAX < 1
 #error "TCP_SYN_* settings out of range (TCP_SYN_IP_BLOCK_TIME 0..16777215, TCP_SYN_IP_RL_MAX >= 1)"
 #endif
+#if TCP_SYN_IP_SHIELD_REVOKE_PPS > 0 && TCP_SYN_IP_MAX_PPS > 0 && TCP_SYN_IP_SHIELD_REVOKE_PPS < TCP_SYN_IP_MAX_PPS
+#error "TCP_SYN_IP_SHIELD_REVOKE_PPS must be 0 or >= TCP_SYN_IP_MAX_PPS"
+#endif
 #if TCP_SYN_IP_MAX_PPS > 0
 #ifndef ENABLE_TCP_JUNK_FILTER
 #error "TCP_SYN_IP_MAX_PPS > 0 requires ENABLE_TCP_JUNK_FILTER"
@@ -175,14 +178,20 @@
 #error "ICMP_* settings out of range (ICMP_IP_BLOCK_TIME 0..16777215, ICMP_IP_RL_MAX >= 1)"
 #endif
 #if ICMP_IP_MAX_PPS > 0
-#if !defined(ENABLE_ARP_FILTER) && !defined(ENABLE_NDP_FILTER)
-#error "ICMP_IP_MAX_PPS > 0 requires ENABLE_ARP_FILTER or ENABLE_NDP_FILTER"
+#ifndef ENABLE_ARP_FILTER
+#error "ICMP_IP_MAX_PPS > 0 requires ENABLE_ARP_FILTER for IPv4 ICMPv4 prefilter"
+#endif
+#if defined(ENABLE_IPV6) && !defined(ENABLE_NDP_FILTER)
+#error "ICMP_IP_MAX_PPS > 0 with ENABLE_IPV6 requires ENABLE_NDP_FILTER so IPv6 ICMPv6 is not silently bypassed"
 #endif
 #define ENABLE_ICMP_IP_RL
 #endif
 #if ICMP_GLOBAL_MAX_PPS > 0
-#if !defined(ENABLE_ARP_FILTER) && !defined(ENABLE_NDP_FILTER)
-#error "ICMP_GLOBAL_MAX_PPS > 0 requires ENABLE_ARP_FILTER or ENABLE_NDP_FILTER"
+#ifndef ENABLE_ARP_FILTER
+#error "ICMP_GLOBAL_MAX_PPS > 0 requires ENABLE_ARP_FILTER for IPv4 ICMPv4 prefilter"
+#endif
+#if defined(ENABLE_IPV6) && !defined(ENABLE_NDP_FILTER)
+#error "ICMP_GLOBAL_MAX_PPS > 0 with ENABLE_IPV6 requires ENABLE_NDP_FILTER so IPv6 ICMPv6 is not silently bypassed"
 #endif
 #define ENABLE_ICMP_GLOBAL_RL
 #endif

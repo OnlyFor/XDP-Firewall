@@ -31,8 +31,8 @@ struct frag_hdr {
 
 struct
 {
-    __uint(priority, 10);
-    __uint(XDP_PASS, 1);
+    __uint(priority, XDP_MULTIPROG_PRIORITY);
+    __uint(XDP_MULTIPROG_ACTION, XDP_MULTIPROG_ENABLED);
 } XDP_RUN_CONFIG(xdp_prog_main);
 
 SEC("xdp_prog")
