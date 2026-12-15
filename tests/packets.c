@@ -1787,16 +1787,34 @@ int main(void)
 
 #ifdef ENABLE_TCP_SYN_IP_RL
         // 1. High established ACK rate (ip_pps = 5000) must NOT trip pure-SYN IP rate limit!
+        //    Also verify pure SYN matching an allow_time > 0 rule does NOT populate map_allow
+        //    or map_allow_ip (prevents Path A fixed-sport bypass and Path B shield minting).
+        filter = (filter_t){.set = 1, .action = 1, .allow_time = 60, .tcp = {.enabled = 1, .do_dport_min = 1, .dport_min = 443, .do_dport_max = 1, .dport_max = 443}};
         mock_use_ip_stats = 1;
         mock_ip_stats.pps = 5000;
         mock_ip_stats.bps = 5000000;
         mock_ip_stats.next_update = mock_time_ns + NANO_TO_SEC;
         assert(run(syn_pkt, syn_len) == XDP_PASS);
         mock_use_ip_stats = 0;
+#ifdef ENABLE_ALLOW_CACHE
+        assert(lookup(&map_allow_ip, &s_ip->saddr) == NULL);
+        allow_key4_t syn_akey = {
+            .src_ip = s_ip->saddr,
+            .dst_ip = s_ip->daddr,
+            .src_port = s_tcp->source,
+            .dst_port = s_tcp->dest,
+            .protocol = IPPROTO_TCP,
+        };
+        assert(lookup(&map_allow, &syn_akey) == NULL);
+#endif
 
         // 2. Public allow rule (no src_ip): exceeding TCP_SYN_IP_MAX_PPS drops with
-        //    DROP_TCP_SYN_IP_RL, blocks, logs syn_pps, and does NOT populate allow_cache.
-        filter = (filter_t){.set = 1, .action = 1, .allow_time = 60, .tcp = {.enabled = 1, .do_dport_min = 1, .dport_min = 443, .do_dport_max = 1, .dport_max = 443}};
+        //    DROP_TCP_SYN_IP_RL, blocks (not shielded by prior SYN), and logs syn_pps,
+        //    even if the same 5-tuple was already in map_allow!
+#ifdef ENABLE_ALLOW_CACHE
+        u64 fake_allow_exp = mock_time_ns + 60 * NANO_TO_SEC;
+        assert(update(&map_allow, &syn_akey, &fake_allow_exp, BPF_ANY) == 0);
+#endif
         pps_rl_stats_t *syn_st = lookup(&map_syn_rl, &s_ip->saddr);
         assert(syn_st != NULL);
         syn_st->pps = TCP_SYN_IP_MAX_PPS;
@@ -1813,6 +1831,7 @@ int main(void)
         assert(mock_log_event.ip_pps == TCP_SYN_IP_MAX_PPS + 1);
 #endif
 #endif
+        mock_reset_allow_ip();
         // 2b. Explicit src_ip whitelist rule MUST exempt the peer from per-IP pure-SYN RL.
         filter = (filter_t){.set = 1, .action = 1, .ip = {.do_src_ip = 1, .src_ip = s_ip->saddr, .src_cidr = 32}};
         syn_st->pps = TCP_SYN_IP_MAX_PPS + 100;

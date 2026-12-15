@@ -158,8 +158,10 @@ int xdp_prog_main(struct xdp_md *ctx)
     u8    protocol         = 0;
     u32   l4_offset        = 0;
     u16   l4_len           = 0;
-#ifdef ENABLE_TCP_SYN_IP_RL
+#if defined(ENABLE_TCP_SYN_IP_RL) || defined(ENABLE_ALLOW_CACHE)
     int   is_pure_syn      = 0;
+#endif
+#ifdef ENABLE_TCP_SYN_IP_RL
     u16   syn_sport        = 0;
     u16   syn_dport        = 0;
 #endif
@@ -1080,6 +1082,9 @@ int xdp_prog_main(struct xdp_md *ctx)
 #if defined(ENABLE_ALLOW_CACHE) || defined(ENABLE_OUTBOUND_ALLOW_IP_SHIELD)
                 has_l4_ports = 1;
 #endif
+#if defined(ENABLE_TCP_SYN_IP_RL) || defined(ENABLE_ALLOW_CACHE)
+                is_pure_syn = (tcph->syn && !tcph->ack);
+#endif
                 break;
 
             case IPPROTO_UDP:
@@ -1271,9 +1276,11 @@ int xdp_prog_main(struct xdp_md *ctx)
 #endif
 
     // Check allow cache — skip filter loop if this flow was recently allowed.
+    // Never match pure TCP SYN (uncompleted 3-way handshake) against allow_cache so a single
+    // IP cannot replay a cached 5-tuple SYN to bypass Stage 7 per-IP SYN rate limiting.
     // Use scalar has_l4_ports instead of (tcph || udph) so Clang never emits a
     // forbidden bitwise OR on packet pointer registers.
-    if (has_l4_ports)
+    if (has_l4_ports && !is_pure_syn)
     {
         u64 ports_proto = ((u64)protocol << 32) | ((u64)dst_port << 16) | (u64)src_port;
         int cache_hit = 0;
@@ -1554,7 +1561,9 @@ matched:
 #endif
 #ifdef ENABLE_ALLOW_CACHE
         // Cache this flow (5-tuple) to skip filter loop on future packets.
-        if (rule.allow_time > 0 && has_l4_ports && !allow_over_rate)
+        // Never insert on pure TCP SYN: require at least a non-SYN packet (e.g. handshake ACK)
+        // so unverified/spoofed SYNs cannot populate map_allow or mint a map_allow_ip shield.
+        if (rule.allow_time > 0 && has_l4_ports && !is_pure_syn && !allow_over_rate)
         {
             u64 expire = now + (rule.allow_time * NANO_TO_SEC);
             u64 ports_proto = ((u64)protocol << 32) | ((u64)dst_port << 16) | (u64)src_port;
