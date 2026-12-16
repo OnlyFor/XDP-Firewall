@@ -509,6 +509,7 @@ static __always_inline int prefilter_tcp_junk(
     // OUTBOUND_PORT_MIN..MAX, so any SYN+ACK outside that range is reflection noise.
     // Note: if Docker bridge / SNAT containers initiating outbound TCP are added later,
     // either run containers with --network host or narrow this back to (dport < 1024 && dport != 53).
+    // Stage 7 src_ip whitelists run after Stage 5 and cannot exempt this check.
 #ifdef ENABLE_OUTBOUND_BYPASS
     if (tcph_j->syn && tcph_j->ack && !IS_OUTBOUND_PORT(dport))
 #else

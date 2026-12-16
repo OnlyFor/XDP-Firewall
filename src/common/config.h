@@ -170,7 +170,8 @@
 // 入站纯 SYN 独立限速（仅统计 syn && !ack，不受已建立连接 ACK/数据流干扰；对已建立连接零开销）：
 //   - 全局总桶（TCP_SYN_GLOBAL_MAX_PPS）位于 Stage 5 前置，超限仅丢弃不拉黑，防随机源 IP SYN Flood；
 //   - 单 IP 双档限速位于 Stage 7 放行分支，自动豁免显式 src_ip/src_ip6 白名单规则：
-//     * 陌生 IP（不在 map_allow_ip 中）：按 TCP_SYN_IP_COLD_MAX_PPS 严格限速（默认 15 PPS），压制半开扫描；
+//     * 陌生 IP（不在 map_allow_ip 中）：超过 TCP_SYN_IP_COLD_MAX_PPS（默认 15 PPS）且 <= MAX_PPS 时只丢不封
+//       （压制半开扫描同时避免冷启动并发误封），超过 TCP_SYN_IP_MAX_PPS（默认 40 PPS）再拉黑；
 //     * 已知对端/NAT（在 map_allow_ip 中）：放宽至 TCP_SYN_IP_MAX_PPS（默认 40 PPS），超限保留护盾只丢不封，
 //       仅超过 TCP_SYN_IP_SHIELD_REVOKE_PPS（默认 200 PPS）才吊销护盾并拉黑；
 //   - 对应阈值设为 0 即编译期关闭该项（TCP_SYN_IP_COLD_MAX_PPS 设为 0 则统一使用 TCP_SYN_IP_MAX_PPS）。

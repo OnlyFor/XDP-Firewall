@@ -2100,15 +2100,14 @@ int main(void)
         mock_reset_allow_ip();
 #if (TCP_SYN_IP_COLD_MAX_PPS > 0) && (TCP_SYN_IP_COLD_MAX_PPS < TCP_SYN_IP_MAX_PPS)
         // 2-cold. Cold-IP dual-tier SYN RL: unshielded stranger exceeding TCP_SYN_IP_COLD_MAX_PPS
-        //         is dropped and banned, while a shielded peer (in map_allow_ip) passes up to TCP_SYN_IP_MAX_PPS.
+        //         (but <= TCP_SYN_IP_MAX_PPS) is drop-only (no false ban on cold-start burst),
+        //         while a shielded peer (in map_allow_ip) passes up to TCP_SYN_IP_MAX_PPS.
         syn_st->pps = TCP_SYN_IP_COLD_MAX_PPS;
         prev_blocks = mock_block_updates;
         prev_syn_ip_cnt = counters.cnt[XDP_REASON_DROP_TCP_SYN_IP_RL];
         assert(run(syn_pkt, syn_len) == XDP_DROP);
         assert(counters.cnt[XDP_REASON_DROP_TCP_SYN_IP_RL] == prev_syn_ip_cnt + 1);
-#if TCP_SYN_IP_BLOCK_TIME > 0
-        assert(mock_block_updates == prev_blocks + 1);
-#endif
+        assert(mock_block_updates == prev_blocks);
         u64 warm_exp = mock_time_ns + 60 * NANO_TO_SEC;
         assert(update(&map_allow_ip, &s_ip->saddr, &warm_exp, BPF_ANY) == 0);
         syn_st->pps = TCP_SYN_IP_COLD_MAX_PPS;
@@ -2723,49 +2722,62 @@ int main(void)
 
 #ifdef ENABLE_PORT_SCAN_STRIKES
         // 7) Port-scan strike counter on soft-drop (block_time == 0) rule:
-        //    - Repeated hits to the SAME port stay drop-only (no ban);
-        //    - Shielded peer hitting distinct ports stays drop-only (no ban);
-        //    - Unshielded scanner probing >= PORT_SCAN_STRIKES distinct ports is banned with DROP_PORT_SCAN.
+        //    - Ephemeral OUTBOUND_PORT_MIN..MAX ports (late unconnected UDP replies) never strike;
+        //    - Repeated hits to the SAME port or alternating 2 ports (A -> B -> A) stay drop-only;
+        //    - Shielded peer hitting distinct ports stays drop-only;
+        //    - Unshielded scanner probing >= PORT_SCAN_STRIKES distinct non-ephemeral ports bans with DROP_PORT_SCAN.
         mock_reset_port_scan();
         mock_reset_allow_ip();
         filter = (filter_t){.set = 1, .log = 0, .action = 0, .block_time = 0};
         p4_ip->saddr = htonl(0xC6336477u); // 198.51.100.119
         p4_ip->daddr = htonl(0xCB007101u);
         p4_udp->source = htons(55555);
-        p4_udp->dest = htons(40100);
         prev_blk = mock_block_updates;
         u64 prev_ps = counters.cnt[XDP_REASON_DROP_PORT_SCAN];
-        for (int k = 0; k < PORT_SCAN_STRIKES + 2; k++)
+
+        // Outbound ephemeral ports (40100..40103) are exempt even without map_allow_ip shield.
+        for (int k = 0; k < PORT_SCAN_STRIKES + 1; k++)
         {
+            p4_udp->dest = htons((u16)(OUTBOUND_PORT_MIN + 100 + k));
             assert(run(priv4_pkt, p4_len) == XDP_DROP);
         }
         assert(mock_block_updates == prev_blk);
         assert(counters.cnt[XDP_REASON_DROP_PORT_SCAN] == prev_ps);
 
-        // Shielded peer hitting distinct ports must NOT be escalated to a port-scan ban.
+        // Two-port alternation (8080 -> 8081 -> 8080 -> 8081) must NOT trigger PORT_SCAN_STRIKES=3.
+        for (int k = 0; k < 4; k++)
+        {
+            p4_udp->dest = htons((u16)(8080 + (k & 1)));
+            assert(run(priv4_pkt, p4_len) == XDP_DROP);
+        }
+        assert(mock_block_updates == prev_blk);
+        assert(counters.cnt[XDP_REASON_DROP_PORT_SCAN] == prev_ps);
+
+        // Shielded peer hitting distinct non-ephemeral ports must NOT be escalated to a port-scan ban.
+        mock_reset_port_scan();
         u64 ps_shield_exp = mock_time_ns + 60 * NANO_TO_SEC;
         assert(update(&map_allow_ip, &p4_ip->saddr, &ps_shield_exp, BPF_ANY) == 0);
         for (int k = 0; k < PORT_SCAN_STRIKES + 1; k++)
         {
-            p4_udp->dest = htons((u16)(40100 + k));
+            p4_udp->dest = htons((u16)(8100 + k));
             assert(run(priv4_pkt, p4_len) == XDP_DROP);
         }
         assert(mock_block_updates == prev_blk);
         assert(counters.cnt[XDP_REASON_DROP_PORT_SCAN] == prev_ps);
         mock_reset_allow_ip();
 
-        // Unshielded scanner sweeping distinct ports escalates on strike PORT_SCAN_STRIKES.
+        // Unshielded scanner sweeping distinct non-ephemeral ports escalates on strike PORT_SCAN_STRIKES.
         mock_reset_port_scan();
 #ifdef ENABLE_FILTER_LOGGING
         int prev_ps_logs = mock_log_submits;
 #endif
         for (int k = 0; k < PORT_SCAN_STRIKES - 1; k++)
         {
-            p4_udp->dest = htons((u16)(40200 + k));
+            p4_udp->dest = htons((u16)(8200 + k));
             assert(run(priv4_pkt, p4_len) == XDP_DROP);
         }
         assert(mock_block_updates == prev_blk);
-        p4_udp->dest = htons((u16)(40200 + PORT_SCAN_STRIKES - 1));
+        p4_udp->dest = htons((u16)(8200 + PORT_SCAN_STRIKES - 1));
         assert(run(priv4_pkt, p4_len) == XDP_DROP);
         assert(mock_block_updates == prev_blk + 1);
         assert(counters.cnt[XDP_REASON_DROP_PORT_SCAN] == prev_ps + 1);

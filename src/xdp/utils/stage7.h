@@ -75,13 +75,15 @@ static __always_inline int port_scan_strike_update(void *map, const void *key, u
         {
             st->expire = now + win_ns;
             st->last_dport = dport_host;
+            st->prev_dport = 0;
             st->strikes = 1;
             return 0;
         }
-        if (st->last_dport == dport_host)
+        if (st->last_dport == dport_host || (st->prev_dport != 0 && st->prev_dport == dport_host))
         {
             return 0;
         }
+        st->prev_dport = st->last_dport;
         st->last_dport = dport_host;
         st->expire = now + win_ns;
         if (st->strikes < 255)
@@ -99,6 +101,7 @@ static __always_inline int port_scan_strike_update(void *map, const void *key, u
     port_scan_state_t init = {
         .expire = now + win_ns,
         .last_dport = dport_host,
+        .prev_dport = 0,
         .strikes = 1,
     };
     bpf_map_update_elem(map, key, &init, BPF_ANY);
@@ -167,17 +170,22 @@ static __always_inline int check_per_ip_syn_icmp_rl(
             if (over_max || !has_allow_ip_shield(iph, iph6, src_ip6, now))
             {
 #if TCP_SYN_IP_BLOCK_TIME > 0
-#if TCP_SYN_IP_SHIELD_REVOKE_PPS > 0
-                // Two-tier shield handling: normal NAT bursts (MAX_PPS..SHIELD_REVOKE_PPS) keep
-                // map_allow_ip intact, while blatant floods (> SHIELD_REVOKE_PPS) revoke the shield
-                // so Stage 2 silences the source before it can starve TCP_SYN_GLOBAL_MAX_PPS.
-                if (unlikely(syn_pps > TCP_SYN_IP_SHIELD_REVOKE_PPS))
+                // Cold-IP range (COLD_MAX_PPS..MAX_PPS] is drop-only so legitimate cold-start
+                // bursts smooth out via TCP SYN retransmit without false bans; ban only > MAX_PPS.
+                if (over_max)
                 {
-                    revoke_allow_ip_shield(iph, iph6, src_ip6);
-                }
+#if TCP_SYN_IP_SHIELD_REVOKE_PPS > 0
+                    // Two-tier shield handling: normal NAT bursts (MAX_PPS..SHIELD_REVOKE_PPS) keep
+                    // map_allow_ip intact, while blatant floods (> SHIELD_REVOKE_PPS) revoke the shield
+                    // so Stage 2 silences the source before it can starve TCP_SYN_GLOBAL_MAX_PPS.
+                    if (unlikely(syn_pps > TCP_SYN_IP_SHIELD_REVOKE_PPS))
+                    {
+                        revoke_allow_ip_shield(iph, iph6, src_ip6);
+                    }
 #endif
-                block_src_with_log(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP, syn_sport, syn_dport,
-                                   syn_pps, TCP_SYN_IP_BLOCK_TIME, XDP_REASON_DROP_TCP_SYN_IP_RL);
+                    block_src_with_log(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP, syn_sport, syn_dport,
+                                       syn_pps, TCP_SYN_IP_BLOCK_TIME, XDP_REASON_DROP_TCP_SYN_IP_RL);
+                }
 #endif
                 inc_pkt_stats(stats, XDP_REASON_DROP_TCP_SYN_IP_RL);
                 return XDP_DROP;
@@ -306,7 +314,7 @@ static __always_inline int check_allow_guards(
 #if !defined(ENABLE_PORT_SCAN_STRIKES) && (!defined(ENABLE_TCP_INBOUND_SOCK_CHECK) || (TCP_NO_SOCK_PASS_MAX_PPS == 0))
     (void)guard_mode;
 #endif
-#if !defined(ENABLE_TCP_SYN_IP_RL) && !defined(ENABLE_TCP_INBOUND_SOCK_CHECK)
+#if !defined(ENABLE_TCP_SYN_IP_RL) && (!defined(ENABLE_TCP_INBOUND_SOCK_CHECK) || defined(ENABLE_PORT_SCAN_STRIKES))
     (void)is_pure_syn;
 #endif
 
@@ -715,11 +723,14 @@ static __always_inline int handle_filter_drop(
         }
     }
 #ifdef ENABLE_PORT_SCAN_STRIKES
-    else if (has_l4_ports && !has_allow_ip_shield(iph, iph6, src_ip6, now))
+    else if (has_l4_ports && !IS_OUTBOUND_PORT(ntohs(dst_port)) &&
+             !has_allow_ip_shield(iph, iph6, src_ip6, now))
     {
-        // Soft-drop rule (block_time == 0): single-port retries/late packets stay drop-only,
-        // while an unshielded source probing >= PORT_SCAN_STRIKES distinct destination ports
-        // within PORT_SCAN_WINDOW_SEC is escalated to a map_block ban.
+        // Soft-drop rule (block_time == 0) on non-ephemeral ports: single/two-port retries stay
+        // drop-only (ephemeral OUTBOUND_PORT_MIN..MAX is exempt so unconnected outbound UDP late
+        // replies protected by block_time = 0 rules are never falsely banned), while an unshielded
+        // source probing >= PORT_SCAN_STRIKES distinct destination ports within PORT_SCAN_WINDOW_SEC
+        // is escalated to a map_block ban.
         int scan_banned = 0;
         u16 dport_host = ntohs(dst_port);
 

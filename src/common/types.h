@@ -162,8 +162,9 @@ struct port_scan_state
 {
     u64 expire;
     u16 last_dport;
+    u16 prev_dport;
     u8  strikes;
-    u8  _pad[5];
+    u8  _pad[3];
 } typedef port_scan_state_t;
 
 struct flow

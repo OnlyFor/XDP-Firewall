@@ -271,14 +271,14 @@ xdp:
 			} || true ); \
 			if [ -n "$$nat_hits" ]; then \
 				if [ "$(NAT_CHECK_WARN)" = "1" ]; then \
-					echo "[WARNING] Detected DNAT/REDIRECT/TPROXY rules while ENABLE_TCP_INBOUND_SOCK_CHECK is enabled:" >&2; \
+					echo "[WARNING] Detected DNAT/REDIRECT/TPROXY rules while ENABLE_TCP_INBOUND_SOCK_CHECK / ENABLE_PORT_SCAN_STRIKES is enabled:" >&2; \
 					printf '%s\n' "$$nat_hits" >&2; \
-					echo "[WARNING] Verify none of these rules overlap with a host LISTEN port (check 'ss -tlnp'), or whitelist src_ip / disable ENABLE_TCP_INBOUND_SOCK_CHECK." >&2; \
+					echo "[WARNING] Verify TCP DNAT does not overlap host LISTEN ports ('ss -tlnp'), and set PORT_SCAN_STRIKES 0 if using Docker bridge port mapping or UDP port hopping." >&2; \
 				else \
-					echo "[ERROR] Detected DNAT/REDIRECT/TPROXY rules while ENABLE_TCP_INBOUND_SOCK_CHECK is enabled:" >&2; \
+					echo "[ERROR] Detected DNAT/REDIRECT/TPROXY rules while ENABLE_TCP_INBOUND_SOCK_CHECK / ENABLE_PORT_SCAN_STRIKES is enabled:" >&2; \
 					printf '%s\n' "$$nat_hits" >&2; \
-					echo "[ERROR] If any rule overlaps with a host LISTEN port, XDP will misclassify redirected TCP traffic as orphan packets." >&2; \
-					echo "[ERROR] Verify with 'ss -tlnp', then pass NAT_CHECK_WARN=1 (or SKIP_NAT_CHECK=1), or comment out ENABLE_TCP_INBOUND_SOCK_CHECK in $(COMMON_DIR)/config.h." >&2; \
+					echo "[ERROR] TCP DNAT overlapping a host LISTEN port misclassifies traffic as orphan packets; Docker bridge mapping or UDP port hopping triggers PORT_SCAN_STRIKES false bans." >&2; \
+					echo "[ERROR] Verify with 'ss -tulnp', set PORT_SCAN_STRIKES 0 if using PREROUTING DNAT/REDIRECT, then pass NAT_CHECK_WARN=1 (or SKIP_NAT_CHECK=1), or disable these options in $(COMMON_DIR)/config.h." >&2; \
 					exit 1; \
 				fi; \
 			fi; \
