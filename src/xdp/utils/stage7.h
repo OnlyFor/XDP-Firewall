@@ -36,6 +36,90 @@ static __always_inline void revoke_allow_ip_shield(
 }
 #endif
 
+#if (defined(ENABLE_TCP_SYN_IP_RL) && (TCP_SYN_IP_COLD_MAX_PPS > 0) && (TCP_SYN_IP_COLD_MAX_PPS < TCP_SYN_IP_MAX_PPS)) || \
+    defined(ENABLE_PORT_SCAN_STRIKES)
+static __always_inline int has_allow_ip_shield(
+    struct iphdr *iph,
+    struct ipv6hdr *iph6,
+    const u128 *src_ip6,
+    u64 now)
+{
+#ifndef ENABLE_IPV6
+    (void)iph6;
+    (void)src_ip6;
+#endif
+    if (iph)
+    {
+        u64 *allow_exp = bpf_map_lookup_elem(&map_allow_ip, &iph->saddr);
+        return (allow_exp && *allow_exp > now);
+    }
+#ifdef ENABLE_IPV6
+    else if (iph6)
+    {
+        u64 *allow_exp6 = bpf_map_lookup_elem(&map_allow_ip6, src_ip6);
+        return (allow_exp6 && *allow_exp6 > now);
+    }
+#endif
+    return 0;
+}
+#endif
+
+#ifdef ENABLE_PORT_SCAN_STRIKES
+static __always_inline int port_scan_strike_update(void *map, const void *key, u16 dport_host, u64 now)
+{
+    u64 win_ns = (u64)PORT_SCAN_WINDOW_SEC * NANO_TO_SEC;
+    port_scan_state_t *st = bpf_map_lookup_elem(map, key);
+    if (st)
+    {
+        if (now > st->expire)
+        {
+            st->expire = now + win_ns;
+            st->last_dport = dport_host;
+            st->strikes = 1;
+            return 0;
+        }
+        if (st->last_dport == dport_host)
+        {
+            return 0;
+        }
+        st->last_dport = dport_host;
+        st->expire = now + win_ns;
+        if (st->strikes < 255)
+        {
+            st->strikes++;
+        }
+        if (st->strikes >= PORT_SCAN_STRIKES)
+        {
+            bpf_map_delete_elem(map, key);
+            return 1;
+        }
+        return 0;
+    }
+
+    port_scan_state_t init = {
+        .expire = now + win_ns,
+        .last_dport = dport_host,
+        .strikes = 1,
+    };
+    bpf_map_update_elem(map, key, &init, BPF_ANY);
+    return 0;
+}
+
+static __noinline int port_scan_strike4(u32 src_ip, u16 dport_host, u64 now)
+{
+    return port_scan_strike_update(&map_port_scan, &src_ip, dport_host, now);
+}
+
+#ifdef ENABLE_IPV6
+static __noinline int port_scan_strike6(const u128 *src_ip6, u16 dport_host, u64 now)
+{
+    u128 key6 = 0;
+    memcpy(&key6, src_ip6, sizeof(key6));
+    return port_scan_strike_update(&map_port_scan6, &key6, dport_host, now);
+}
+#endif
+#endif
+
 #if defined(ENABLE_TCP_SYN_IP_RL) || defined(ENABLE_ICMP_IP_RL)
 static __always_inline int check_per_ip_syn_icmp_rl(
     stats_t *stats,
@@ -76,6 +160,30 @@ static __always_inline int check_per_ip_syn_icmp_rl(
             syn_pps = syn_ip_rl_check6(src_ip6, now);
         }
 #endif
+#if (TCP_SYN_IP_COLD_MAX_PPS > 0) && (TCP_SYN_IP_COLD_MAX_PPS < TCP_SYN_IP_MAX_PPS)
+        if (unlikely(syn_pps > TCP_SYN_IP_COLD_MAX_PPS))
+        {
+            int over_max = (syn_pps > TCP_SYN_IP_MAX_PPS);
+            if (over_max || !has_allow_ip_shield(iph, iph6, src_ip6, now))
+            {
+#if TCP_SYN_IP_BLOCK_TIME > 0
+#if TCP_SYN_IP_SHIELD_REVOKE_PPS > 0
+                // Two-tier shield handling: normal NAT bursts (MAX_PPS..SHIELD_REVOKE_PPS) keep
+                // map_allow_ip intact, while blatant floods (> SHIELD_REVOKE_PPS) revoke the shield
+                // so Stage 2 silences the source before it can starve TCP_SYN_GLOBAL_MAX_PPS.
+                if (unlikely(syn_pps > TCP_SYN_IP_SHIELD_REVOKE_PPS))
+                {
+                    revoke_allow_ip_shield(iph, iph6, src_ip6);
+                }
+#endif
+                block_src_with_log(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP, syn_sport, syn_dport,
+                                   syn_pps, TCP_SYN_IP_BLOCK_TIME, XDP_REASON_DROP_TCP_SYN_IP_RL);
+#endif
+                inc_pkt_stats(stats, XDP_REASON_DROP_TCP_SYN_IP_RL);
+                return XDP_DROP;
+            }
+        }
+#else
         if (unlikely(syn_pps > TCP_SYN_IP_MAX_PPS))
         {
 #if TCP_SYN_IP_BLOCK_TIME > 0
@@ -94,6 +202,7 @@ static __always_inline int check_per_ip_syn_icmp_rl(
             inc_pkt_stats(stats, XDP_REASON_DROP_TCP_SYN_IP_RL);
             return XDP_DROP;
         }
+#endif
     }
 #endif
 #if !defined(ENABLE_ICMP_IP_RL) || (ICMP_IP_BLOCK_TIME == 0)
@@ -132,9 +241,16 @@ static __always_inline int check_per_ip_syn_icmp_rl(
 }
 #endif
 
+#define ALLOW_GUARD_NORMAL      0
+#define ALLOW_GUARD_ORPHAN_ACK  1
+#define ALLOW_GUARD_NO_LISTENER 2
+
 // Unified allow-path guards shared by both Stage 7 ALLOW rules and default PASS:
 //   1. Per-IP pure-SYN and ICMP rate limits (exempt when exempt_per_ip_rl != 0, i.e. explicit src_ip whitelist);
-//   2. Inbound non-SYN orphan TCP socket check (drops packets to local LISTEN sockets without a connection or valid SYN cookie).
+//   2. Inbound non-SYN orphan TCP socket check (drops packets to local LISTEN sockets without a connection or valid SYN cookie);
+//   3. Closed-port strike counter (ENABLE_PORT_SCAN_STRIKES): for non-whitelisted TCP/UDP packets targeting a local port
+//      with no bound kernel socket, suppresses allow_cache/map_allow_ip minting (ALLOW_GUARD_NO_LISTENER) and escalates
+//      unshielded multi-port scanners to a map_block ban. (Assumes host-local services without PREROUTING DNAT.)
 static __always_inline int check_allow_guards(
     struct xdp_md *ctx,
     stats_t *stats,
@@ -146,41 +262,49 @@ static __always_inline int check_allow_guards(
     u64 now,
     u8 protocol,
     int has_tcph,
+    int has_udph,
+    u16 src_port,
     u16 dst_port,
     int is_pure_syn,
     u16 syn_sport,
     u16 syn_dport,
     int is_non_ndp_icmp,
     int exempt_per_ip_rl,
-    int *skip_allow_cache)
+    int *guard_mode)
 {
-#if !defined(ENABLE_TCP_SYN_IP_RL) && !defined(ENABLE_ICMP_IP_RL)
+#if !defined(ENABLE_TCP_SYN_IP_RL) && !defined(ENABLE_ICMP_IP_RL) && !defined(ENABLE_PORT_SCAN_STRIKES)
     (void)src_ip6;
     (void)dst_ip6;
     (void)protocol;
+#endif
+#if !defined(ENABLE_TCP_SYN_IP_RL) && !defined(ENABLE_ICMP_IP_RL)
     (void)syn_sport;
     (void)syn_dport;
     (void)is_non_ndp_icmp;
 #endif
-#if !defined(ENABLE_TCP_SYN_IP_RL) && !defined(ENABLE_ICMP_IP_RL) && !(defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && (TCP_NO_SOCK_PASS_MAX_PPS > 0))
+#if !defined(ENABLE_TCP_SYN_IP_RL) && !defined(ENABLE_ICMP_IP_RL) && !(defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && (TCP_NO_SOCK_PASS_MAX_PPS > 0)) && !defined(ENABLE_PORT_SCAN_STRIKES)
     (void)now;
 #endif
-#if !defined(ENABLE_TCP_SYN_IP_RL) && !defined(ENABLE_ICMP_IP_RL) && !defined(ENABLE_TCP_INBOUND_SOCK_CHECK)
+#if !defined(ENABLE_TCP_SYN_IP_RL) && !defined(ENABLE_ICMP_IP_RL) && !defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && !defined(ENABLE_PORT_SCAN_STRIKES)
     (void)exempt_per_ip_rl;
     (void)stats;
     (void)iph;
     (void)iph6;
 #endif
-#ifndef ENABLE_TCP_INBOUND_SOCK_CHECK
+#if !defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && !defined(ENABLE_PORT_SCAN_STRIKES)
     (void)ctx;
     (void)l4_offset;
     (void)has_tcph;
 #endif
-#if !defined(ENABLE_TCP_INBOUND_SOCK_CHECK) || !defined(ENABLE_OUTBOUND_BYPASS)
+#ifndef ENABLE_PORT_SCAN_STRIKES
+    (void)has_udph;
+    (void)src_port;
+#endif
+#if !defined(ENABLE_PORT_SCAN_STRIKES) && (!defined(ENABLE_TCP_INBOUND_SOCK_CHECK) || !defined(ENABLE_OUTBOUND_BYPASS))
     (void)dst_port;
 #endif
-#if !defined(ENABLE_TCP_INBOUND_SOCK_CHECK) || (TCP_NO_SOCK_PASS_MAX_PPS == 0)
-    (void)skip_allow_cache;
+#if !defined(ENABLE_PORT_SCAN_STRIKES) && (!defined(ENABLE_TCP_INBOUND_SOCK_CHECK) || (TCP_NO_SOCK_PASS_MAX_PPS == 0))
+    (void)guard_mode;
 #endif
 #if !defined(ENABLE_TCP_SYN_IP_RL) && !defined(ENABLE_TCP_INBOUND_SOCK_CHECK)
     (void)is_pure_syn;
@@ -198,26 +322,91 @@ static __always_inline int check_allow_guards(
     }
 #endif
 
-#ifdef ENABLE_TCP_INBOUND_SOCK_CHECK
-    if (!exempt_per_ip_rl && has_tcph && !is_pure_syn && !IS_OUTBOUND_PORT(ntohs(dst_port)))
+#if defined(ENABLE_TCP_INBOUND_SOCK_CHECK) || defined(ENABLE_PORT_SCAN_STRIKES)
+    if (!exempt_per_ip_rl && !IS_OUTBOUND_PORT(ntohs(dst_port)))
     {
-        int inbound_state = is_orphan_inbound_tcp(ctx, iph, iph6, l4_offset);
-        if (unlikely(inbound_state != INBOUND_TCP_OK))
+        int no_listener = 0;
+
+        if (has_tcph)
         {
-#if TCP_NO_SOCK_PASS_MAX_PPS > 0
-            if (inbound_state == INBOUND_TCP_ORPHAN_ACK &&
-                tcp_no_sock_global_rl_check(now) <= TCP_NO_SOCK_PASS_MAX_PPS)
+#ifdef ENABLE_PORT_SCAN_STRIKES
+            int inbound_state = is_orphan_inbound_tcp(ctx, iph, iph6, l4_offset);
+            if (unlikely(inbound_state == INBOUND_TCP_NO_LISTENER))
             {
-                if (skip_allow_cache)
+                no_listener = 1;
+            }
+            else if (unlikely(inbound_state != INBOUND_TCP_OK))
+#else
+            if (!is_pure_syn)
+            {
+                int inbound_state = is_orphan_inbound_tcp(ctx, iph, iph6, l4_offset);
+                if (unlikely(inbound_state != INBOUND_TCP_OK && inbound_state != INBOUND_TCP_NO_LISTENER))
+#endif
+            {
+#ifdef ENABLE_TCP_INBOUND_SOCK_CHECK
+#if TCP_NO_SOCK_PASS_MAX_PPS > 0
+                if (inbound_state == INBOUND_TCP_ORPHAN_ACK &&
+                    tcp_no_sock_global_rl_check(now) <= TCP_NO_SOCK_PASS_MAX_PPS)
                 {
-                    *skip_allow_cache = 1;
+                    if (guard_mode)
+                    {
+                        *guard_mode = ALLOW_GUARD_ORPHAN_ACK;
+                    }
+                    return XDP_CONTINUE;
                 }
-                return XDP_CONTINUE;
+#endif
+                inc_pkt_stats(stats, XDP_REASON_DROP_TCP_NO_SOCK);
+                return XDP_DROP;
+#endif
+            }
+#ifndef ENABLE_PORT_SCAN_STRIKES
             }
 #endif
-            inc_pkt_stats(stats, XDP_REASON_DROP_TCP_NO_SOCK);
-            return XDP_DROP;
         }
+#ifdef ENABLE_PORT_SCAN_STRIKES
+        else if (has_udph)
+        {
+            if (unlikely(!has_inbound_udp_sock(ctx, iph, iph6, l4_offset)))
+            {
+                no_listener = 1;
+            }
+        }
+
+        if (unlikely(no_listener))
+        {
+            if (guard_mode)
+            {
+                *guard_mode = ALLOW_GUARD_NO_LISTENER;
+            }
+            if (!has_allow_ip_shield(iph, iph6, src_ip6, now))
+            {
+                int scan_banned = 0;
+                u16 dport_host = ntohs(dst_port);
+
+                if (iph && !is_non_blockable_src4(iph->saddr))
+                {
+                    scan_banned = port_scan_strike4(iph->saddr, dport_host, now);
+                }
+#ifdef ENABLE_IPV6
+                else if (iph6 && !is_non_blockable_src6(src_ip6))
+                {
+                    scan_banned = port_scan_strike6(src_ip6, dport_host, now);
+                }
+#endif
+                if (unlikely(scan_banned))
+                {
+                    block_src_with_log(iph, iph6, src_ip6, dst_ip6, now, protocol,
+                                       ntohs(src_port), dport_host, PORT_SCAN_STRIKES,
+                                       PORT_SCAN_BLOCK_TIME, XDP_REASON_DROP_PORT_SCAN);
+                    inc_pkt_stats(stats, XDP_REASON_DROP_PORT_SCAN);
+                    return XDP_DROP;
+                }
+            }
+            return XDP_CONTINUE;
+        }
+#else
+        (void)no_listener;
+#endif
     }
 #endif
 
@@ -436,20 +625,24 @@ static __always_inline int handle_filter_drop(
     (void)iph6;
     (void)src_ip6;
     (void)dst_ip6;
-#elif !defined(ENABLE_FILTER_LOGGING) || !defined(ENABLE_OUTBOUND_BYPASS) || !defined(ENABLE_OUTBOUND_BYPASS_LOG)
+#elif !defined(ENABLE_PORT_SCAN_STRIKES) && (!defined(ENABLE_FILTER_LOGGING) || !defined(ENABLE_OUTBOUND_BYPASS) || !defined(ENABLE_OUTBOUND_BYPASS_LOG))
     (void)dst_ip6;
 #endif
 #ifndef ENABLE_ALLOW_CACHE
     (void)allow_over_rate;
 #endif
-#if !defined(ENABLE_OUTBOUND_ALLOW_IP_SHIELD) && !defined(ENABLE_ALLOW_CACHE)
+#if !defined(ENABLE_OUTBOUND_ALLOW_IP_SHIELD) && !defined(ENABLE_ALLOW_CACHE) && !defined(ENABLE_PORT_SCAN_STRIKES)
     (void)has_l4_ports;
+#endif
+#if !defined(ENABLE_OUTBOUND_ALLOW_IP_SHIELD) && !defined(ENABLE_ALLOW_CACHE)
     (void)is_nonfirst_frag;
 #endif
-#ifndef ENABLE_FILTER_LOGGING
+#if !defined(ENABLE_FILTER_LOGGING) && !defined(ENABLE_PORT_SCAN_STRIKES)
     (void)src_port;
     (void)dst_port;
     (void)protocol;
+#endif
+#ifndef ENABLE_FILTER_LOGGING
     (void)pkt_len;
     (void)ip_pps;
     (void)ip_bps;
@@ -521,6 +714,35 @@ static __always_inline int handle_filter_drop(
 #endif
         }
     }
+#ifdef ENABLE_PORT_SCAN_STRIKES
+    else if (has_l4_ports && !has_allow_ip_shield(iph, iph6, src_ip6, now))
+    {
+        // Soft-drop rule (block_time == 0): single-port retries/late packets stay drop-only,
+        // while an unshielded source probing >= PORT_SCAN_STRIKES distinct destination ports
+        // within PORT_SCAN_WINDOW_SEC is escalated to a map_block ban.
+        int scan_banned = 0;
+        u16 dport_host = ntohs(dst_port);
+
+        if (iph && !is_non_blockable_src4(iph->saddr))
+        {
+            scan_banned = port_scan_strike4(iph->saddr, dport_host, now);
+        }
+#ifdef ENABLE_IPV6
+        else if (iph6 && !is_non_blockable_src6(src_ip6))
+        {
+            scan_banned = port_scan_strike6(src_ip6, dport_host, now);
+        }
+#endif
+        if (unlikely(scan_banned))
+        {
+            block_src_with_log(iph, iph6, src_ip6, dst_ip6, now, protocol,
+                               ntohs(src_port), dport_host, PORT_SCAN_STRIKES,
+                               PORT_SCAN_BLOCK_TIME, XDP_REASON_DROP_PORT_SCAN);
+            inc_pkt_stats(stats, XDP_REASON_DROP_PORT_SCAN);
+            return XDP_DROP;
+        }
+    }
+#endif
 
 #ifdef ENABLE_FILTER_LOGGING
     if (rule->log > 0)

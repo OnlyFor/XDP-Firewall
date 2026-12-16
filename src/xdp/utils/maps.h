@@ -267,6 +267,28 @@ static pps_rl_stats_t tcp_no_sock_global_rl_state __attribute__((aligned(64)));
 #endif
 #endif
 
+#ifdef ENABLE_PORT_SCAN_STRIKES
+struct
+{
+    __uint(type, BPF_MAP_TYPE_LRU_HASH);
+    __uint(max_entries, PORT_SCAN_RL_MAX);
+    XDP_LRU_FLAGS
+    __type(key, u32);
+    __type(value, port_scan_state_t);
+} map_port_scan SEC(".maps");
+
+#ifdef ENABLE_IPV6
+struct
+{
+    __uint(type, BPF_MAP_TYPE_LRU_HASH);
+    __uint(max_entries, PORT_SCAN_RL_MAX);
+    XDP_LRU_FLAGS
+    __type(key, u128);
+    __type(value, port_scan_state_t);
+} map_port_scan6 SEC(".maps");
+#endif
+#endif
+
 // new added
 
 struct

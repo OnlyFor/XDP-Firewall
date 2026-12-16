@@ -185,6 +185,7 @@ check-configs:
 	run_cfg "no-tcp-junk + no-syn-rl (v4)" v4 -e 's|^#define ENABLE_TCP_JUNK_FILTER|// #define ENABLE_TCP_JUNK_FILTER|' -e 's|^#define TCP_SYN_IP_MAX_PPS .*|#define TCP_SYN_IP_MAX_PPS 0|' -e 's|^#define TCP_SYN_GLOBAL_MAX_PPS .*|#define TCP_SYN_GLOBAL_MAX_PPS 0|'; \
 	run_cfg "junk-block-0 (v4)" v4 -e 's|^#define JUNK_FILTER_BLOCK_TIME .*|#define JUNK_FILTER_BLOCK_TIME 0|'; \
 	run_cfg "no-udp-junk (v4)" v4 -e 's|^#define ENABLE_UDP_JUNK_FILTER|// #define ENABLE_UDP_JUNK_FILTER|'; \
+	run_cfg "no-port-scan + unified-syn (v4)" v4 -e 's|^#define PORT_SCAN_STRIKES .*|#define PORT_SCAN_STRIKES 0|' -e 's|^#define TCP_SYN_IP_COLD_MAX_PPS .*|#define TCP_SYN_IP_COLD_MAX_PPS 0|'; \
 	$(CC) -DXDPFW_MEM_TIER=1 $(INCS) -g -O2 -Wall -Wextra -Werror -mcpu=v4 -target bpf -c -o /dev/null $(XDP_DIR)/$(XDP_SRC); \
 	echo "[OK] check-configs: mem-tier-1g (v4)"
 
@@ -244,7 +245,7 @@ xdp:
 		fi; \
 	fi
 	@if [ "$(SKIP_KERNEL_CHECK)" != "1" ] && [ "$(SKIP_NAT_CHECK)" != "1" ] && \
-	    $(CC) -E -dM -I $(SRC_DIR) $(COMMON_DIR)/config.h | grep -q '^#define ENABLE_TCP_INBOUND_SOCK_CHECK'; then \
+	    $(CC) -E -dM -I $(SRC_DIR) $(COMMON_DIR)/config.h | grep -Eq '^#define (ENABLE_TCP_INBOUND_SOCK_CHECK|ENABLE_PORT_SCAN_STRIKES)'; then \
 		run_priv=""; \
 		if [ "$$(id -u)" -ne 0 ]; then \
 			if command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then \

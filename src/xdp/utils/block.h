@@ -165,7 +165,8 @@ static __always_inline int is_non_blockable_src6(const u128 *src_ip6)
 #if (defined(ENABLE_UDP_JUNK_FILTER) || defined(ENABLE_TCP_JUNK_FILTER)) && (JUNK_FILTER_BLOCK_TIME > 0) || \
     (defined(ENABLE_TCP_SYN_IP_RL) && (TCP_SYN_IP_BLOCK_TIME > 0)) || \
     (defined(ENABLE_ICMP_IP_RL) && (ICMP_IP_BLOCK_TIME > 0)) || \
-    (defined(ENABLE_OUTBOUND_UDP_UNCONN) && defined(ENABLE_OUTBOUND_UDP_UNCONN_BLOCK))
+    (defined(ENABLE_OUTBOUND_UDP_UNCONN) && defined(ENABLE_OUTBOUND_UDP_UNCONN_BLOCK)) || \
+    defined(ENABLE_PORT_SCAN_STRIKES)
 static __noinline void block_src4_with_log(
     u64 addrs,
     u64 now,

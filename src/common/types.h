@@ -158,6 +158,14 @@ struct pps_rl_stats
     u64 next_update;
 } typedef pps_rl_stats_t;
 
+struct port_scan_state
+{
+    u64 expire;
+    u16 last_dport;
+    u8  strikes;
+    u8  _pad[5];
+} typedef port_scan_state_t;
+
 struct flow
 {
     u32 ip;

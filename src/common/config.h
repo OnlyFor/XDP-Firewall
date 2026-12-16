@@ -93,6 +93,28 @@
 //       且单 IP 跨多核分散流量时 ip_pps/ip_bps 为单核口径。注释掉即使用全局共享 LRU。
 // #define ENABLE_PERCPU_LRU
 
+// 跨端口“踩雷计数”（Port-Scan Strike Counter，默认开启；设为 0 即编译期关闭）：
+//   - 覆盖两条非白名单慢路径（热路径零开销，均豁免显式 src_ip 白名单、map_allow_ip 护盾与非可拉黑源 IP）：
+//     1. Stage 7 命中 block_time == 0 的软丢弃 DROP 规则（如临时端口滞后包保护规则或软丢弃兜底规则）；
+//     2. Stage 7 命中宽泛 ALLOW 规则或默认 PASS，但宿主机无对应监听 socket（sk == NULL）的未开放 TCP/UDP 端口：
+//        同时禁止写入 map_allow / map_allow_ip（防白嫖护盾），前 N-1 次记 PASS_CLOSED_PORT；
+//   - 单端口滞后重传/输错端口反复命中同一 dport 时 strikes 不递增（永远只丢/透传不封）；
+//   - 在 PORT_SCAN_WINDOW_SEC 秒内连续撞击 >= PORT_SCAN_STRIKES 个不同目的端口，判定为低速跨端口扫描，
+//     直接写入 map_block 封禁 PORT_SCAN_BLOCK_TIME 秒并记 DROP_PORT_SCAN / [PORT_SCAN] 日志；
+//   - 注意：路径 2 假设服务运行在宿主机本地（无 PREROUTING DNAT / Docker bridge 转发）。
+#define PORT_SCAN_STRIKES    3     // 触发封禁的不同目的端口踩雷次数（>= 2 启用，0 = 关闭）
+#define PORT_SCAN_WINDOW_SEC 60    // 踩雷统计滑动窗口（秒）
+#define PORT_SCAN_BLOCK_TIME 900   // 命中跨端口扫描后的封禁秒数（默认 15 分钟，与 JUNK_FILTER_BLOCK_TIME 对齐）
+#define PORT_SCAN_RL_MAX     4096  // 踩雷状态 LRU 容量（v4/v6 合计 ~0.4 MB）
+#if PORT_SCAN_STRIKES < 0 || PORT_SCAN_STRIKES == 1 || PORT_SCAN_STRIKES > 255 || \
+    PORT_SCAN_WINDOW_SEC < 1 || PORT_SCAN_BLOCK_TIME < 1 || PORT_SCAN_BLOCK_TIME > 16777215 || \
+    PORT_SCAN_RL_MAX < 1
+#error "PORT_SCAN_* settings out of range (STRIKES 0 or 2..255, WINDOW >= 1, BLOCK_TIME 1..16777215, RL_MAX >= 1)"
+#endif
+#if defined(ENABLE_FILTERS) && (PORT_SCAN_STRIKES >= 2)
+#define ENABLE_PORT_SCAN_STRIKES
+#endif
+
 // Enables IPv6.
 // If you're not using IPv6, this will speed up performance of the XDP program.
 #define ENABLE_IPV6
@@ -147,16 +169,22 @@
 
 // 入站纯 SYN 独立限速（仅统计 syn && !ack，不受已建立连接 ACK/数据流干扰；对已建立连接零开销）：
 //   - 全局总桶（TCP_SYN_GLOBAL_MAX_PPS）位于 Stage 5 前置，超限仅丢弃不拉黑，防随机源 IP SYN Flood；
-//   - 单 IP 限速（TCP_SYN_IP_MAX_PPS）位于 Stage 7 放行分支，自动豁免显式 src_ip/src_ip6 白名单规则，
-//     仅对全网公开端口生效，超限丢弃并可选拉黑（TCP_SYN_IP_BLOCK_TIME 秒，0 = 只丢不封）；
-//   - 对应阈值设为 0 即编译期关闭该项。
-#define TCP_SYN_IP_MAX_PPS       40      // 单 IP 纯 SYN 上限（PPS），0 = 关闭
+//   - 单 IP 双档限速位于 Stage 7 放行分支，自动豁免显式 src_ip/src_ip6 白名单规则：
+//     * 陌生 IP（不在 map_allow_ip 中）：按 TCP_SYN_IP_COLD_MAX_PPS 严格限速（默认 15 PPS），压制半开扫描；
+//     * 已知对端/NAT（在 map_allow_ip 中）：放宽至 TCP_SYN_IP_MAX_PPS（默认 40 PPS），超限保留护盾只丢不封，
+//       仅超过 TCP_SYN_IP_SHIELD_REVOKE_PPS（默认 200 PPS）才吊销护盾并拉黑；
+//   - 对应阈值设为 0 即编译期关闭该项（TCP_SYN_IP_COLD_MAX_PPS 设为 0 则统一使用 TCP_SYN_IP_MAX_PPS）。
+#define TCP_SYN_IP_COLD_MAX_PPS      15  // 陌生 IP（无 map_allow_ip）纯 SYN 上限（PPS），0 = 复用 MAX_PPS
+#define TCP_SYN_IP_MAX_PPS           40  // 已知对端/NAT（有 map_allow_ip）纯 SYN 上限（PPS），0 = 关闭
 #define TCP_SYN_IP_SHIELD_REVOKE_PPS 200 // 带 map_allow_ip 护盾单 IP 纯 SYN 吊销护盾阈值（PPS），0 = 不吊销
-#define TCP_SYN_IP_BLOCK_TIME    300     // 单 IP 纯 SYN 超限封禁秒数，0 = 只丢不封
-#define TCP_SYN_IP_RL_MAX        16384   // 单 IP 纯 SYN 限速 LRU 容量（v4/v6 各 ~0.8–1.0 MB）
-#define TCP_SYN_GLOBAL_MAX_PPS   2000    // 全局纯 SYN 总上限（PPS），0 = 关闭
-#if TCP_SYN_IP_MAX_PPS < 0 || TCP_SYN_IP_SHIELD_REVOKE_PPS < 0 || TCP_SYN_IP_BLOCK_TIME < 0 || TCP_SYN_IP_BLOCK_TIME > 16777215 || TCP_SYN_GLOBAL_MAX_PPS < 0 || TCP_SYN_IP_RL_MAX < 1
+#define TCP_SYN_IP_BLOCK_TIME        300 // 单 IP 纯 SYN 超限封禁秒数，0 = 只丢不封
+#define TCP_SYN_IP_RL_MAX            16384 // 单 IP 纯 SYN 限速 LRU 容量（v4/v6 各 ~0.8–1.0 MB）
+#define TCP_SYN_GLOBAL_MAX_PPS       2000  // 全局纯 SYN 总上限（PPS），0 = 关闭
+#if TCP_SYN_IP_COLD_MAX_PPS < 0 || TCP_SYN_IP_MAX_PPS < 0 || TCP_SYN_IP_SHIELD_REVOKE_PPS < 0 || TCP_SYN_IP_BLOCK_TIME < 0 || TCP_SYN_IP_BLOCK_TIME > 16777215 || TCP_SYN_GLOBAL_MAX_PPS < 0 || TCP_SYN_IP_RL_MAX < 1
 #error "TCP_SYN_* settings out of range (TCP_SYN_IP_BLOCK_TIME 0..16777215, TCP_SYN_IP_RL_MAX >= 1)"
+#endif
+#if TCP_SYN_IP_COLD_MAX_PPS > 0 && TCP_SYN_IP_MAX_PPS > 0 && TCP_SYN_IP_COLD_MAX_PPS > TCP_SYN_IP_MAX_PPS
+#error "TCP_SYN_IP_COLD_MAX_PPS must be 0 or <= TCP_SYN_IP_MAX_PPS"
 #endif
 #if TCP_SYN_IP_SHIELD_REVOKE_PPS > 0 && TCP_SYN_IP_MAX_PPS > 0 && TCP_SYN_IP_SHIELD_REVOKE_PPS < TCP_SYN_IP_MAX_PPS
 #error "TCP_SYN_IP_SHIELD_REVOKE_PPS must be 0 or >= TCP_SYN_IP_MAX_PPS"

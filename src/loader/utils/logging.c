@@ -492,6 +492,19 @@ int hdl_filters_rb_event(void* ctx, void* data, size_t sz)
             return 0;
         }
 
+        if (reason == (unsigned int)XDP_REASON_DROP_PORT_SCAN)
+        {
+            int block_time = 0;
+#ifdef PORT_SCAN_BLOCK_TIME
+            block_time = PORT_SCAN_BLOCK_TIME;
+#endif
+            log_msg(cfg, 0, 0, "[PORT_SCAN %u:%s] Blocked %s packet '%s:%d' => '%s:%d' (Strikes => %llu, Block Time => %d, length => %d)...",
+                    reason, meta->name, protocol_str,
+                    src_ip_str, ntohs(e->src_port), dst_ip_str, ntohs(e->dst_port),
+                    e->ip_pps, block_time, e->length);
+            return 0;
+        }
+
         int block_time = 0;
 #ifdef JUNK_FILTER_BLOCK_TIME
         block_time = JUNK_FILTER_BLOCK_TIME;

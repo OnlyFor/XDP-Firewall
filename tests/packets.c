@@ -245,9 +245,46 @@ static void mock_reset_syn_icmp_rl(void)
 #endif
 }
 #endif
+#ifdef ENABLE_PORT_SCAN_STRIKES
+#define MOCK_PORT_SCAN_CAP 8
+static struct { int used; u32 key; port_scan_state_t val; } mock_port_scan[MOCK_PORT_SCAN_CAP];
+#ifdef ENABLE_IPV6
+static struct { int used; u128 key; port_scan_state_t val; } mock_port_scan6[MOCK_PORT_SCAN_CAP];
+#endif
+static void mock_reset_port_scan(void)
+{
+    memset(mock_port_scan, 0, sizeof(mock_port_scan));
+#ifdef ENABLE_IPV6
+    memset(mock_port_scan6, 0, sizeof(mock_port_scan6));
+#endif
+}
+#endif
+
 static void *lookup(const void *map, const void *key)
 {
     if (map == &map_stats) return &counters;
+#ifdef ENABLE_PORT_SCAN_STRIKES
+    if (map == &map_port_scan)
+    {
+        for (int i = 0; i < MOCK_PORT_SCAN_CAP; i++)
+        {
+            if (mock_port_scan[i].used && mock_port_scan[i].key == *(const u32 *)key)
+                return &mock_port_scan[i].val;
+        }
+        return NULL;
+    }
+#ifdef ENABLE_IPV6
+    if (map == &map_port_scan6)
+    {
+        for (int i = 0; i < MOCK_PORT_SCAN_CAP; i++)
+        {
+            if (mock_port_scan6[i].used && memcmp(&mock_port_scan6[i].key, key, sizeof(u128)) == 0)
+                return &mock_port_scan6[i].val;
+        }
+        return NULL;
+    }
+#endif
+#endif
     if (map == &map_filters) return *(const u32 *)key == 0 && filter.set ? &filter : NULL;
 #if defined(ENABLE_FILTERS) && defined(ENABLE_FILTER_LOGGING) && defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_BYPASS_LOG)
     if (map == &map_outbound_log)
@@ -444,6 +481,50 @@ static void *lookup(const void *map, const void *key)
 }
 static long update(const void *map, const void *key, const void *value, u64 flags)
 {
+#ifdef ENABLE_PORT_SCAN_STRIKES
+    if (map == &map_port_scan)
+    {
+        int free_idx = -1;
+        for (int i = 0; i < MOCK_PORT_SCAN_CAP; i++)
+        {
+            if (mock_port_scan[i].used && mock_port_scan[i].key == *(const u32 *)key)
+            {
+                mock_port_scan[i].val = *(const port_scan_state_t *)value;
+                return 0;
+            }
+            if (!mock_port_scan[i].used && free_idx < 0) free_idx = i;
+        }
+        if (free_idx >= 0)
+        {
+            mock_port_scan[free_idx].used = 1;
+            mock_port_scan[free_idx].key = *(const u32 *)key;
+            mock_port_scan[free_idx].val = *(const port_scan_state_t *)value;
+        }
+        return 0;
+    }
+#ifdef ENABLE_IPV6
+    if (map == &map_port_scan6)
+    {
+        int free_idx = -1;
+        for (int i = 0; i < MOCK_PORT_SCAN_CAP; i++)
+        {
+            if (mock_port_scan6[i].used && memcmp(&mock_port_scan6[i].key, key, sizeof(u128)) == 0)
+            {
+                mock_port_scan6[i].val = *(const port_scan_state_t *)value;
+                return 0;
+            }
+            if (!mock_port_scan6[i].used && free_idx < 0) free_idx = i;
+        }
+        if (free_idx >= 0)
+        {
+            mock_port_scan6[free_idx].used = 1;
+            memcpy(&mock_port_scan6[free_idx].key, key, sizeof(u128));
+            mock_port_scan6[free_idx].val = *(const port_scan_state_t *)value;
+        }
+        return 0;
+    }
+#endif
+#endif
 #ifdef ENABLE_TCP_SYN_IP_RL
     if (map == &map_syn_rl)
     {
@@ -667,6 +748,34 @@ static long update(const void *map, const void *key, const void *value, u64 flag
 
 static long del_elem(const void *map, const void *key)
 {
+#ifdef ENABLE_PORT_SCAN_STRIKES
+    if (map == &map_port_scan)
+    {
+        for (int i = 0; i < MOCK_PORT_SCAN_CAP; i++)
+        {
+            if (mock_port_scan[i].used && mock_port_scan[i].key == *(const u32 *)key)
+            {
+                mock_port_scan[i].used = 0;
+                return 0;
+            }
+        }
+        return -1;
+    }
+#ifdef ENABLE_IPV6
+    if (map == &map_port_scan6)
+    {
+        for (int i = 0; i < MOCK_PORT_SCAN_CAP; i++)
+        {
+            if (mock_port_scan6[i].used && memcmp(&mock_port_scan6[i].key, key, sizeof(u128)) == 0)
+            {
+                mock_port_scan6[i].used = 0;
+                return 0;
+            }
+        }
+        return -1;
+    }
+#endif
+#endif
     if (map == &map_allow)
     {
         for (int i = 0; i < MOCK_ALLOW_IP_CAP; i++)
@@ -1709,9 +1818,11 @@ int main(void)
     assert(run(packet, udp4_len) == XDP_DROP);
     assert(counters.cnt[XDP_REASON_DROP_L3_MALFORMED] == prev_l3_mal + 1);
     ip->ihl = 5;
+    mock_has_sock = 1;
     u64 prev_pass = counters.cnt[XDP_REASON_PASS_DEFAULT_UDP];
     assert(run(packet, udp4_len) == XDP_PASS);
     assert(counters.cnt[XDP_REASON_PASS_DEFAULT_UDP] == prev_pass + 1);
+    mock_has_sock = 0;
 #ifdef ENABLE_UDP_JUNK_FILTER
     // Shared UDP_JUNK_PORTS table drops configured junk destination ports.
     udp->dest = htons(53413);
@@ -1748,12 +1859,18 @@ int main(void)
     tcp->dest = htons(49665);
     assert(run(packet, tcp4_len) == XDP_DROP);
     // Hot TCP service ports short-circuit junk-port checks cleanly.
+    mock_has_sock = 1;
+    mock_sock.state = BPF_TCP_ESTABLISHED;
     tcp->dest = htons(80);
     assert(run(packet, tcp4_len) == XDP_PASS);
     tcp->dest = htons(443);
     assert(run(packet, tcp4_len) == XDP_PASS);
     tcp->dest = htons(8443);
     assert(run(packet, tcp4_len) == XDP_PASS);
+    mock_has_sock = 0;
+#ifdef ENABLE_PORT_SCAN_STRIKES
+    mock_reset_port_scan();
+#endif
 #ifdef ENABLE_OUTBOUND_BYPASS
     // With ENABLE_OUTBOUND_BYPASS, sport==53 no longer bypasses Step 0b junk-port drop;
     // spoofed pure SYN with sport==53 to a non-junk port is still dropped by Step 2.
@@ -1981,6 +2098,23 @@ int main(void)
 #endif
 #endif
         mock_reset_allow_ip();
+#if (TCP_SYN_IP_COLD_MAX_PPS > 0) && (TCP_SYN_IP_COLD_MAX_PPS < TCP_SYN_IP_MAX_PPS)
+        // 2-cold. Cold-IP dual-tier SYN RL: unshielded stranger exceeding TCP_SYN_IP_COLD_MAX_PPS
+        //         is dropped and banned, while a shielded peer (in map_allow_ip) passes up to TCP_SYN_IP_MAX_PPS.
+        syn_st->pps = TCP_SYN_IP_COLD_MAX_PPS;
+        prev_blocks = mock_block_updates;
+        prev_syn_ip_cnt = counters.cnt[XDP_REASON_DROP_TCP_SYN_IP_RL];
+        assert(run(syn_pkt, syn_len) == XDP_DROP);
+        assert(counters.cnt[XDP_REASON_DROP_TCP_SYN_IP_RL] == prev_syn_ip_cnt + 1);
+#if TCP_SYN_IP_BLOCK_TIME > 0
+        assert(mock_block_updates == prev_blocks + 1);
+#endif
+        u64 warm_exp = mock_time_ns + 60 * NANO_TO_SEC;
+        assert(update(&map_allow_ip, &s_ip->saddr, &warm_exp, BPF_ANY) == 0);
+        syn_st->pps = TCP_SYN_IP_COLD_MAX_PPS;
+        assert(run(syn_pkt, syn_len) == XDP_PASS);
+        mock_reset_allow_ip();
+#endif
 #if defined(ENABLE_ALLOW_CACHE) && (TCP_SYN_IP_BLOCK_TIME > 0) && (TCP_SYN_IP_SHIELD_REVOKE_PPS > TCP_SYN_IP_MAX_PPS)
         // 2a. Two-tier shield handling for per-IP pure-SYN RL:
         //     - Moderate burst (TCP_SYN_IP_MAX_PPS..SHIELD_REVOKE_PPS): drop excess SYN, keep shield;
@@ -2531,11 +2665,13 @@ int main(void)
         v6_ip->daddr.s6_addr[15] = 0x00; // ::
         assert(run(v6chk_pkt, v6_len) == XDP_DROP);
         assert(counters.cnt[XDP_REASON_DROP_L3_MALFORMED] == prev_l3m + 4);
+#endif
 
         // 5) IPv4 0.0.0.0/8 destination -> DROP_L3_MALFORMED.
+        u64 prev_l3m4 = counters.cnt[XDP_REASON_DROP_L3_MALFORMED];
         p4_ip->daddr = htonl(0x00000001u);
         assert(run(priv4_pkt, p4_len) == XDP_DROP);
-        assert(counters.cnt[XDP_REASON_DROP_L3_MALFORMED] == prev_l3m + 5);
+        assert(counters.cnt[XDP_REASON_DROP_L3_MALFORMED] == prev_l3m4 + 1);
         p4_ip->daddr = htonl(0xCB007101u);
 
 #if defined(ENABLE_TCP_JUNK_FILTER) && defined(ENABLE_OUTBOUND_BYPASS)
@@ -2584,6 +2720,103 @@ int main(void)
         assert(run(t4_pkt, t4_len) == XDP_DROP);
         assert(counters.cnt[XDP_REASON_DROP_TCP_JUNK_PORT] == prev_tj + 1);
 #endif
+
+#ifdef ENABLE_PORT_SCAN_STRIKES
+        // 7) Port-scan strike counter on soft-drop (block_time == 0) rule:
+        //    - Repeated hits to the SAME port stay drop-only (no ban);
+        //    - Shielded peer hitting distinct ports stays drop-only (no ban);
+        //    - Unshielded scanner probing >= PORT_SCAN_STRIKES distinct ports is banned with DROP_PORT_SCAN.
+        mock_reset_port_scan();
+        mock_reset_allow_ip();
+        filter = (filter_t){.set = 1, .log = 0, .action = 0, .block_time = 0};
+        p4_ip->saddr = htonl(0xC6336477u); // 198.51.100.119
+        p4_ip->daddr = htonl(0xCB007101u);
+        p4_udp->source = htons(55555);
+        p4_udp->dest = htons(40100);
+        prev_blk = mock_block_updates;
+        u64 prev_ps = counters.cnt[XDP_REASON_DROP_PORT_SCAN];
+        for (int k = 0; k < PORT_SCAN_STRIKES + 2; k++)
+        {
+            assert(run(priv4_pkt, p4_len) == XDP_DROP);
+        }
+        assert(mock_block_updates == prev_blk);
+        assert(counters.cnt[XDP_REASON_DROP_PORT_SCAN] == prev_ps);
+
+        // Shielded peer hitting distinct ports must NOT be escalated to a port-scan ban.
+        u64 ps_shield_exp = mock_time_ns + 60 * NANO_TO_SEC;
+        assert(update(&map_allow_ip, &p4_ip->saddr, &ps_shield_exp, BPF_ANY) == 0);
+        for (int k = 0; k < PORT_SCAN_STRIKES + 1; k++)
+        {
+            p4_udp->dest = htons((u16)(40100 + k));
+            assert(run(priv4_pkt, p4_len) == XDP_DROP);
+        }
+        assert(mock_block_updates == prev_blk);
+        assert(counters.cnt[XDP_REASON_DROP_PORT_SCAN] == prev_ps);
+        mock_reset_allow_ip();
+
+        // Unshielded scanner sweeping distinct ports escalates on strike PORT_SCAN_STRIKES.
+        mock_reset_port_scan();
+#ifdef ENABLE_FILTER_LOGGING
+        int prev_ps_logs = mock_log_submits;
+#endif
+        for (int k = 0; k < PORT_SCAN_STRIKES - 1; k++)
+        {
+            p4_udp->dest = htons((u16)(40200 + k));
+            assert(run(priv4_pkt, p4_len) == XDP_DROP);
+        }
+        assert(mock_block_updates == prev_blk);
+        p4_udp->dest = htons((u16)(40200 + PORT_SCAN_STRIKES - 1));
+        assert(run(priv4_pkt, p4_len) == XDP_DROP);
+        assert(mock_block_updates == prev_blk + 1);
+        assert(counters.cnt[XDP_REASON_DROP_PORT_SCAN] == prev_ps + 1);
+#ifdef ENABLE_FILTER_LOGGING
+        assert(mock_log_submits == prev_ps_logs + 1);
+        assert(mock_log_event.filter_id == -(int)XDP_REASON_DROP_PORT_SCAN);
+        assert(mock_log_event.ip_pps == PORT_SCAN_STRIKES);
+#endif
+        mock_reset_port_scan();
+
+        // 8) Broad ALLOW rule (allow_time > 0, e.g. allow all traffic to host IP) targeting CLOSED
+        //    ports (mock_has_sock = 0):
+        //    - Strikes 1..(N-1) pass as PASS_CLOSED_PORT and MUST NOT mint map_allow / map_allow_ip;
+        //    - Strike N escalates to XDP_DROP + map_block ban + DROP_PORT_SCAN;
+        //    - Open port (mock_has_sock = 1) passes as ALLOW_FILTER and populates allow_cache normally.
+        filter = (filter_t){.set = 1, .log = 0, .action = 1, .allow_time = 60};
+        p4_ip->saddr = htonl(0xC6336488u); // 198.51.100.136
+        p4_ip->daddr = htonl(0xCB007101u);
+        p4_udp->source = htons(55556);
+        mock_has_sock = 0;
+        mock_reset_allow_ip();
+        prev_blk = mock_block_updates;
+        prev_ps = counters.cnt[XDP_REASON_DROP_PORT_SCAN];
+        u64 prev_closed = counters.cnt[XDP_REASON_PASS_CLOSED_PORT];
+        for (int k = 0; k < PORT_SCAN_STRIKES - 1; k++)
+        {
+            p4_udp->dest = htons((u16)(10001 + k));
+            assert(run(priv4_pkt, p4_len) == XDP_PASS);
+            assert(counters.cnt[XDP_REASON_PASS_CLOSED_PORT] == prev_closed + (u64)(k + 1));
+#ifdef ENABLE_ALLOW_CACHE
+            assert(lookup(&map_allow_ip, &p4_ip->saddr) == NULL);
+#endif
+        }
+        assert(mock_block_updates == prev_blk);
+        p4_udp->dest = htons((u16)(10001 + PORT_SCAN_STRIKES - 1));
+        assert(run(priv4_pkt, p4_len) == XDP_DROP);
+        assert(mock_block_updates == prev_blk + 1);
+        assert(counters.cnt[XDP_REASON_DROP_PORT_SCAN] == prev_ps + 1);
+
+        // Open UDP listener (mock_has_sock = 1) passes as ALLOW_FILTER and populates map_allow_ip.
+        mock_has_sock = 1;
+        p4_udp->dest = htons(443);
+        u64 prev_flt_allow = counters.cnt[XDP_REASON_ALLOW_FILTER];
+        assert(run(priv4_pkt, p4_len) == XDP_PASS);
+        assert(counters.cnt[XDP_REASON_ALLOW_FILTER] == prev_flt_allow + 1);
+#ifdef ENABLE_ALLOW_CACHE
+        assert(lookup(&map_allow_ip, &p4_ip->saddr) != NULL);
+#endif
+        mock_has_sock = 0;
+        mock_reset_allow_ip();
+        mock_reset_port_scan();
 #endif
 
         filter = (filter_t){0};

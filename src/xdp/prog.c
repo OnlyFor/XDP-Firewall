@@ -352,16 +352,16 @@ int xdp_prog_main(struct xdp_md *ctx)
     // Stage 7: Outbound Bypass, Rate Accounting, Allow Cache & Dynamic Filters
     // =========================================================================
     struct tcphdr *tcph = NULL;
+    struct udphdr *udph = NULL;
+    u16 src_port = 0;
     u16 dst_port = 0;
 
 #ifdef ENABLE_FILTERS
     u16 pkt_len = (buff_len > 65535) ? 65535 : (u16)buff_len;
 
-    struct udphdr *udph = NULL;
     struct icmphdr *icmph = NULL;
     struct icmp6hdr *icmp6h = NULL;
 
-    u16 src_port = 0;
     int has_l4_ports = 0;
 
     // Non-first UDP fragments have no transport header; IP rules still run.
@@ -588,18 +588,18 @@ int xdp_prog_main(struct xdp_md *ctx)
                                       has_l4_ports, is_nonfirst_frag, allow_over_rate, &rule);
         }
 
-        int skip_allow_cache = 0;
+        int guard_mode = ALLOW_GUARD_NORMAL;
         stage_rc = check_allow_guards(ctx, stats, iph, iph6, &src_ip6, &dst_ip6, l4_offset, now,
-                                      protocol, tcph != NULL, dst_port, is_pure_syn,
-                                      syn_sport, syn_dport, is_non_ndp_icmp, rule.has_src_ip,
-                                      &skip_allow_cache);
+                                      protocol, tcph != NULL, udph != NULL, src_port, dst_port,
+                                      is_pure_syn, syn_sport, syn_dport, is_non_ndp_icmp,
+                                      rule.has_src_ip, &guard_mode);
         if (unlikely(stage_rc >= 0))
         {
             return stage_rc;
         }
 
 #ifdef ENABLE_FILTER_LOGGING
-        if (rule.log > 0 && !skip_allow_cache)
+        if (rule.log > 0 && guard_mode != ALLOW_GUARD_ORPHAN_ACK)
         {
             log_filter_msg(iph, iph6, src_port, dst_port, protocol, now,
                            ip_pps, ip_bps, flow_pps, flow_bps, pkt_len,
@@ -607,7 +607,8 @@ int xdp_prog_main(struct xdp_md *ctx)
         }
 #endif
 #ifdef ENABLE_ALLOW_CACHE
-        if (rule.allow_time > 0 && has_l4_ports && !is_pure_syn && !allow_over_rate && !skip_allow_cache)
+        if (rule.allow_time > 0 && has_l4_ports && !is_pure_syn && !allow_over_rate &&
+            guard_mode == ALLOW_GUARD_NORMAL)
         {
             u64 expire = now + (rule.allow_time * NANO_TO_SEC);
             u64 ports_proto = ((u64)protocol << 32) | ((u64)dst_port << 16) | (u64)src_port;
@@ -625,23 +626,38 @@ int xdp_prog_main(struct xdp_md *ctx)
         }
 #endif
 
-        inc_pkt_stats(stats, skip_allow_cache ? XDP_REASON_PASS_TCP_ORPHAN_ACK : XDP_REASON_ALLOW_FILTER);
+        if (unlikely(guard_mode == ALLOW_GUARD_ORPHAN_ACK))
+        {
+            inc_pkt_stats(stats, XDP_REASON_PASS_TCP_ORPHAN_ACK);
+        }
+        else if (unlikely(guard_mode == ALLOW_GUARD_NO_LISTENER))
+        {
+            inc_pkt_stats(stats, XDP_REASON_PASS_CLOSED_PORT);
+        }
+        else
+        {
+            inc_pkt_stats(stats, XDP_REASON_ALLOW_FILTER);
+        }
         return XDP_PASS;
     }
 #endif
 
-    int default_orphan_ack = 0;
+    int default_guard = ALLOW_GUARD_NORMAL;
     stage_rc = check_allow_guards(ctx, stats, iph, iph6, &src_ip6, &dst_ip6, l4_offset, now,
-                                  protocol, tcph != NULL, dst_port, is_pure_syn,
-                                  syn_sport, syn_dport, is_non_ndp_icmp, 0, &default_orphan_ack);
+                                  protocol, tcph != NULL, udph != NULL, src_port, dst_port,
+                                  is_pure_syn, syn_sport, syn_dport, is_non_ndp_icmp, 0, &default_guard);
     if (unlikely(stage_rc >= 0))
     {
         return stage_rc;
     }
 
-    if (unlikely(default_orphan_ack))
+    if (unlikely(default_guard == ALLOW_GUARD_ORPHAN_ACK))
     {
         inc_pkt_stats(stats, XDP_REASON_PASS_TCP_ORPHAN_ACK);
+    }
+    else if (unlikely(default_guard == ALLOW_GUARD_NO_LISTENER))
+    {
+        inc_pkt_stats(stats, XDP_REASON_PASS_CLOSED_PORT);
     }
     else if (protocol == IPPROTO_TCP)
     {
