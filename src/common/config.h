@@ -42,6 +42,31 @@
 // Enable source flow rate limiting.
 #define ENABLE_RL_FLOW
 
+// BPF LRU Map 容量档位（由 Makefile 根据本机内存自动传入 XDPFW_MEM_TIER，亦可 `make MEM_TIER=1g|2g|4g|high` 手动指定）：
+//   1 (<=1.5G, 512M–1G 小鸡): 16384 全套（锁定内核内存 ~18 MB，更利于 L3 Cache 命中）
+//   2 (<=3G,   2G VPS):       32768 全套（~33 MB）
+//   3 (<=6G,   4G VPS):       65536 / 65535（~64 MB）
+//   4 (>6G,    8G+ 机器默认): 100000 / 65535（~95 MB）
+#ifndef XDPFW_MEM_TIER
+#define XDPFW_MEM_TIER 4
+#endif
+
+#if XDPFW_MEM_TIER == 1
+#define MAX_RL_IP   16384
+#define MAX_RL_FLOW 16384
+#define MAX_BLOCK   16384
+#define MAX_ALLOW   16384
+#elif XDPFW_MEM_TIER == 2
+#define MAX_RL_IP   32768
+#define MAX_RL_FLOW 32768
+#define MAX_BLOCK   32768
+#define MAX_ALLOW   32768
+#elif XDPFW_MEM_TIER == 3
+#define MAX_RL_IP   65536
+#define MAX_RL_FLOW 65536
+#define MAX_BLOCK   65536
+#define MAX_ALLOW   65535
+#else
 // Maximum entries in source IP rate limit map.
 #define MAX_RL_IP 100000
 
@@ -53,6 +78,7 @@
 
 // Maximum entries in allow map.
 #define MAX_ALLOW 65535
+#endif
 
 // 多核无锁 LRU 优化（默认关闭；1G 及以下网口/小内存/单队列个人 VPS 建议保持关闭，
 // 仅在 10G+ 多队列高并发机器上按需开启）：

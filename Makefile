@@ -120,11 +120,28 @@ ifeq ($(LIBXDP_STATIC), 1)
 	INCS += -I $(XDP_TOOLS_HEADERS) -I $(LIBBPF_SRC)
 endif
 
+# Memory tier auto-detection for BPF map capacities (override with MEM_TIER=1g|2g|4g|high when cross-compiling).
+MEM_TIER ?= auto
+ifeq ($(MEM_TIER), auto)
+	MEM_TOTAL_KB := $(shell awk '/^MemTotal:/ {print $$2}' /proc/meminfo 2>/dev/null || echo 0)
+	MEM_TIER_ID := $(shell awk -v kb="$(MEM_TOTAL_KB)" 'BEGIN { if (kb <= 0) print 4; else if (kb <= 1572864) print 1; else if (kb <= 3145728) print 2; else if (kb <= 6291456) print 3; else print 4 }')
+else ifeq ($(MEM_TIER), 1g)
+	MEM_TIER_ID := 1
+else ifeq ($(MEM_TIER), 2g)
+	MEM_TIER_ID := 2
+else ifeq ($(MEM_TIER), 4g)
+	MEM_TIER_ID := 3
+else ifeq ($(MEM_TIER), high)
+	MEM_TIER_ID := 4
+else
+	$(error Invalid MEM_TIER='$(MEM_TIER)' (expected auto, 1g, 2g, 4g, or high))
+endif
+
 # Flags.
 # BPF ISA v4 requires Linux 6.6+ and Clang/LLVM 18+; override with `make xdp BPF_CPU=v3` for older kernels (5.3+).
 BPF_CPU ?= v4
-FLAGS = -g0 -O3 -ffast-math -march=$(MCPU) -mtune=$(MCPU) -flto -falign-functions=32 -falign-loops=32 -mprefer-vector-width=256
-FLAGS_XDP = -g -O2 -mcpu=$(BPF_CPU)
+FLAGS = -g0 -O3 -ffast-math -march=$(MCPU) -mtune=$(MCPU) -flto -falign-functions=32 -falign-loops=32 -mprefer-vector-width=256 -DXDPFW_MEM_TIER=$(MEM_TIER_ID)
+FLAGS_XDP = -g -O2 -mcpu=$(BPF_CPU) -DXDPFW_MEM_TIER=$(MEM_TIER_ID)
 FLAGS_LOADER =
 
 ifeq ($(LIBXDP_STATIC), 1)
@@ -167,7 +184,9 @@ check-configs:
 	run_cfg "no-outbound-bypass (v4)" v4 -e 's|^#define ENABLE_OUTBOUND_BYPASS|// #define ENABLE_OUTBOUND_BYPASS|'; \
 	run_cfg "no-tcp-junk + no-syn-rl (v4)" v4 -e 's|^#define ENABLE_TCP_JUNK_FILTER|// #define ENABLE_TCP_JUNK_FILTER|' -e 's|^#define TCP_SYN_IP_MAX_PPS .*|#define TCP_SYN_IP_MAX_PPS 0|' -e 's|^#define TCP_SYN_GLOBAL_MAX_PPS .*|#define TCP_SYN_GLOBAL_MAX_PPS 0|'; \
 	run_cfg "junk-block-0 (v4)" v4 -e 's|^#define JUNK_FILTER_BLOCK_TIME .*|#define JUNK_FILTER_BLOCK_TIME 0|'; \
-	run_cfg "no-udp-junk (v4)" v4 -e 's|^#define ENABLE_UDP_JUNK_FILTER|// #define ENABLE_UDP_JUNK_FILTER|'
+	run_cfg "no-udp-junk (v4)" v4 -e 's|^#define ENABLE_UDP_JUNK_FILTER|// #define ENABLE_UDP_JUNK_FILTER|'; \
+	$(CC) -DXDPFW_MEM_TIER=1 $(INCS) -g -O2 -Wall -Wextra -Werror -mcpu=v4 -target bpf -c -o /dev/null $(XDP_DIR)/$(XDP_SRC); \
+	echo "[OK] check-configs: mem-tier-1g (v4)"
 
 # Loader program.
 loader: loader_utils

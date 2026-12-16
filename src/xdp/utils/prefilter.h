@@ -152,7 +152,7 @@ static __always_inline int prefilter_block_map(
     return XDP_CONTINUE;
 }
 
-#if defined(ENABLE_TCP_JUNK_FILTER) || defined(ENABLE_UDP_JUNK_FILTER)
+#if defined(ENABLE_ARP_FILTER) || defined(ENABLE_TCP_JUNK_FILTER) || defined(ENABLE_UDP_JUNK_FILTER)
 static __always_inline int is_mcast_or_bcast_dst(struct iphdr *iph, struct ipv6hdr *iph6)
 {
 #ifndef ENABLE_IPV6
@@ -192,11 +192,9 @@ static __always_inline int prefilter_icmp4(
 #ifndef ENABLE_ICMP_IP_RL
     (void)is_non_ndp_icmp;
 #endif
-    u8 d_msb = *((u8 *)&iph->daddr);
-
     // Fallback multicast/broadcast destination drop (Smurf amplification, RFC 2644)
     // in case map_arp_enabled (my_ips) is not configured in xdpfw.conf.
-    if (unlikely((d_msb >= 0xE0 && d_msb <= 0xEF) || iph->daddr == 0xFFFFFFFF))
+    if (unlikely(is_mcast_or_bcast_dst(iph, NULL)))
     {
         inc_pkt_stats(stats, XDP_REASON_DROP_ICMP4_INVALID);
         return XDP_DROP;
@@ -363,14 +361,19 @@ static __always_inline int prefilter_icmp6(
     }
 
     // RFC 4443 §2.4(c): ICMPv6 Error (Type 1..4) must carry >= 48B
-    // (8B icmp6hdr + 40B inner ipv6hdr), and inner saddr must match dst_ip6.
+    // (8B icmp6hdr + 40B inner ipv6hdr), inner saddr must match dst_ip6,
+    // and inner nexthdr must be TCP/UDP/ICMPv6/FragHdr (44).
     if (type <= 4)
     {
         struct ipv6hdr *inner_iph6 = (struct ipv6hdr *)(icmp6_hdr + 1);
 
         if (unlikely((void *)icmp6_hdr + 48 > data_end ||
                         inner_iph6->version != 6 ||
-                        (__builtin_memcmp(&inner_iph6->saddr, dst_ip6, sizeof(*dst_ip6)) != 0)))
+                        (__builtin_memcmp(&inner_iph6->saddr, dst_ip6, sizeof(*dst_ip6)) != 0) ||
+                        (inner_iph6->nexthdr != IPPROTO_TCP &&
+                         inner_iph6->nexthdr != IPPROTO_UDP &&
+                         inner_iph6->nexthdr != IPPROTO_ICMPV6 &&
+                         inner_iph6->nexthdr != 44)))
         {
             inc_pkt_stats(stats, XDP_REASON_DROP_ICMP6_INVALID);
             return XDP_DROP;
@@ -468,7 +471,11 @@ static __always_inline int prefilter_tcp_junk(
     }
 
     // ---- Step 0b: Junk destination ports ----
-    if (unlikely(!IS_HOT_TCP_PORT(dport) && !IS_OUTBOUND_PORT(dport) && sport != 53 && is_tcp_junk_port(dport)))
+#ifdef ENABLE_OUTBOUND_BYPASS
+    if (unlikely(!IS_HOT_TCP_PORT(dport) && !IS_OUTBOUND_PORT(dport) && is_tcp_junk_port(dport)))
+#else
+    if (unlikely(!IS_HOT_TCP_PORT(dport) && sport != 53 && is_tcp_junk_port(dport)))
+#endif
     {
 #if JUNK_FILTER_BLOCK_TIME > 0
         junk_block_src(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP, sport, dport, XDP_REASON_DROP_TCP_JUNK_PORT);
@@ -487,7 +494,7 @@ static __always_inline int prefilter_tcp_junk(
         return XDP_DROP;
     }
 
-    // ---- Step 1: Illegal SYN flag combos & SYN+ACK reflection to privileged ports ----
+    // ---- Step 1: Illegal SYN flag combos & SYN+ACK reflection ----
     if (tcph_j->syn && (tcph_j->fin || tcph_j->rst || tcph_j->urg))
     {
 #if JUNK_FILTER_BLOCK_TIME > 0
@@ -497,8 +504,16 @@ static __always_inline int prefilter_tcp_junk(
         return XDP_DROP;
     }
 
-    // SYN+ACK reflection to privileged ports: drop ONLY (do not ban innocent reflector IPs).
+    // SYN+ACK reflection: drop ONLY (do not ban innocent reflector IPs).
+    // With ENABLE_OUTBOUND_BYPASS, host outbound TCP ephemeral ports are constrained to
+    // OUTBOUND_PORT_MIN..MAX, so any SYN+ACK outside that range is reflection noise.
+    // Note: if Docker bridge / SNAT containers initiating outbound TCP are added later,
+    // either run containers with --network host or narrow this back to (dport < 1024 && dport != 53).
+#ifdef ENABLE_OUTBOUND_BYPASS
+    if (tcph_j->syn && tcph_j->ack && !IS_OUTBOUND_PORT(dport))
+#else
     if (tcph_j->syn && tcph_j->ack && dport < 1024 && dport != 53)
+#endif
     {
         inc_pkt_stats(stats, XDP_REASON_DROP_TCP_SYNACK_REF);
         return XDP_DROP;
@@ -580,7 +595,8 @@ static __always_inline int prefilter_tcp_junk(
     }
 
     // ---- Step 5b: Illegal CWR on handshake packets (RFC 3168 §6.1.1) ----
-    if (tcph_j->syn && tcph_j->cwr && (!tcph_j->ack && !tcph_j->ece))
+    // Pure SYN may set CWR only with ECE=1; SYN+ACK must never set CWR=1.
+    if (tcph_j->syn && tcph_j->cwr && (tcph_j->ack || !tcph_j->ece))
     {
 #if JUNK_FILTER_BLOCK_TIME > 0
         junk_block_src(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP, sport, dport, XDP_REASON_DROP_TCP_BAD_CWR);
@@ -615,10 +631,8 @@ static __always_inline int prefilter_udp_junk(
     (void)src_ip6;
     (void)dst_ip6;
 #elif JUNK_FILTER_BLOCK_TIME == 0
-    (void)dst_ip6;
-#ifndef ENABLE_NDP_FILTER
     (void)src_ip6;
-#endif
+    (void)dst_ip6;
 #endif
 #if JUNK_FILTER_BLOCK_TIME == 0
     (void)now;
@@ -631,36 +645,14 @@ static __always_inline int prefilter_udp_junk(
         return XDP_DROP;
     }
 
-    // 2. Multicast/broadcast destination check (with loopback exemption).
+    // 2. Multicast/broadcast destination check (fallback when my_ips/my_ip6s is not configured).
     if (is_mcast_or_bcast_dst(iph, iph6))
     {
-#if defined(ENABLE_ARP_FILTER) || defined(ENABLE_NDP_FILTER)
-        int is_loopback = 0;
-
-#ifdef ENABLE_ARP_FILTER
-        if (iph)
-        {
-            is_loopback = is_my_ip4(iph->saddr);
-        }
-#endif
-#if defined(ENABLE_NDP_FILTER) && defined(ENABLE_IPV6)
-        if (iph6)
-        {
-            is_loopback = is_my_ip6(src_ip6);
-        }
-#endif
-        if (!is_loopback)
-        {
 #if JUNK_FILTER_BLOCK_TIME > 0
-            junk_block_src(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_UDP, 0, 0, XDP_REASON_DROP_UDP_MCAST_DST);
+        junk_block_src(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_UDP, 0, 0, XDP_REASON_DROP_UDP_MCAST_DST);
 #endif
-            inc_pkt_stats(stats, XDP_REASON_DROP_UDP_MCAST_DST);
-            return XDP_DROP;
-        }
-#else
         inc_pkt_stats(stats, XDP_REASON_DROP_UDP_MCAST_DST);
         return XDP_DROP;
-#endif
     }
 
     // ---- L4-level UDP header checks (for unfragmented & first fragments) ----
@@ -735,7 +727,11 @@ static __always_inline int prefilter_udp_junk(
         }
 
         // ---- Step E: Junk destination ports (dport) ----
-        if (unlikely(!IS_HOT_UDP_PORT(dport) && !IS_OUTBOUND_PORT(dport) && sport != 53 && is_udp_junk_port(dport)))
+#ifdef ENABLE_OUTBOUND_BYPASS
+        if (unlikely(!IS_HOT_UDP_PORT(dport) && !IS_OUTBOUND_PORT(dport) && is_udp_junk_port(dport)))
+#else
+        if (unlikely(!IS_HOT_UDP_PORT(dport) && sport != 53 && is_udp_junk_port(dport)))
+#endif
         {
 #if JUNK_FILTER_BLOCK_TIME > 0
             junk_block_src(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_UDP, sport, dport, XDP_REASON_DROP_UDP_JUNK_PORT);

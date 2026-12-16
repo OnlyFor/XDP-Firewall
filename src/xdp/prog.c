@@ -107,7 +107,7 @@ int xdp_prog_main(struct xdp_md *ctx)
         u16 frag_off = ntohs(iph->frag_off);
 
         // 1. Version == 4; ihl >= 20B; tot_len >= ihl_len; frame not truncated;
-        // 2. Bogon saddr (0.0.0.0/8, 127.0.0.0/8, 224.0.0.0/3) or loopback daddr;
+        // 2. Bogon saddr/daddr (0.0.0.0/8, 127.0.0.0/8, multicast/reserved saddr >= 224.0.0.0);
         // 3. LAND attack (saddr == daddr) or cross-protocol IPPROTO_ICMPV6 (58);
         // 4. RFC 3514: Reserved bit (0x8000 "Evil Bit") in frag_off MUST be 0.
         if (unlikely(iph->version != 4 ||
@@ -116,7 +116,7 @@ int xdp_prog_main(struct xdp_md *ctx)
                         tot_len < ihl_len ||
                         (u64)sizeof(struct ethhdr) + tot_len > buff_len ||
                         (void *)iph + ihl_len > data_end ||
-                        s_msb == 0 || s_msb == 127 || d_msb == 127 || s_msb >= 0xE0 ||
+                        s_msb == 0 || d_msb == 0 || s_msb == 127 || d_msb == 127 || s_msb >= 0xE0 ||
                         iph->saddr == iph->daddr ||
                         iph->protocol == IPPROTO_ICMPV6 ||
                         (frag_off & 0x8000)))
@@ -184,6 +184,7 @@ int xdp_prog_main(struct xdp_md *ctx)
                         iph6->hop_limit == 0 ||
                         (u64)sizeof(struct ethhdr) + sizeof(struct ipv6hdr) + plen > buff_len ||
                         s6_msb == 0xff ||
+                        dst_ip6 == 0 ||
                         is_loopback_v6 ||
                         (__builtin_memcmp(&src_ip6, &dst_ip6, sizeof(src_ip6)) == 0)))
         {

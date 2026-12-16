@@ -1651,6 +1651,8 @@ int main(void)
     ip6->hop_limit = 64;
     ip6->saddr.s6_addr[0] = 0x20;
     ip6->saddr.s6_addr[15] = 1;
+    ip6->daddr.s6_addr[0] = 0x20;
+    ip6->daddr.s6_addr[15] = 0xfe;
     icmp6->icmp6_type = 128;
     filter.set = 1;
     filter.icmp.enabled = 1;
@@ -1752,10 +1754,19 @@ int main(void)
     assert(run(packet, tcp4_len) == XDP_PASS);
     tcp->dest = htons(8443);
     assert(run(packet, tcp4_len) == XDP_PASS);
-    // TCP sport==53 ACK replies bypass Step 0b junk-port drop, while spoofed pure SYN with sport==53 is still dropped by Step 2.
+#ifdef ENABLE_OUTBOUND_BYPASS
+    // With ENABLE_OUTBOUND_BYPASS, sport==53 no longer bypasses Step 0b junk-port drop;
+    // spoofed pure SYN with sport==53 to a non-junk port is still dropped by Step 2.
+    tcp->source = htons(53);
+    tcp->dest = htons(37215);
+    assert(run(packet, tcp4_len) == XDP_DROP);
+    tcp->dest = htons(54321);
+#else
+    // Without ENABLE_OUTBOUND_BYPASS, TCP sport==53 ACK replies bypass Step 0b junk-port drop.
     tcp->source = htons(53);
     tcp->dest = htons(37215);
     assert(run(packet, tcp4_len) == XDP_PASS);
+#endif
     tcp->ack = 0;
     tcp->syn = 1;
     tcp->window = htons(65535);
@@ -2507,7 +2518,7 @@ int main(void)
         assert(counters.cnt[XDP_REASON_DROP_L3_MALFORMED] == prev_l3m + 1);
         v6_ip->hop_limit = 64;
 
-        // 4) IPv6 loopback ::1 as saddr or daddr -> DROP_L3_MALFORMED.
+        // 4) IPv6 loopback ::1 as saddr or daddr, and unspecified :: as daddr -> DROP_L3_MALFORMED.
         memset(&v6_ip->saddr, 0, sizeof(v6_ip->saddr));
         v6_ip->saddr.s6_addr[15] = 0x01; // ::1
         assert(run(v6chk_pkt, v6_len) == XDP_DROP);
@@ -2517,6 +2528,62 @@ int main(void)
         v6_ip->daddr.s6_addr[15] = 0x01; // ::1
         assert(run(v6chk_pkt, v6_len) == XDP_DROP);
         assert(counters.cnt[XDP_REASON_DROP_L3_MALFORMED] == prev_l3m + 3);
+        v6_ip->daddr.s6_addr[15] = 0x00; // ::
+        assert(run(v6chk_pkt, v6_len) == XDP_DROP);
+        assert(counters.cnt[XDP_REASON_DROP_L3_MALFORMED] == prev_l3m + 4);
+
+        // 5) IPv4 0.0.0.0/8 destination -> DROP_L3_MALFORMED.
+        p4_ip->daddr = htonl(0x00000001u);
+        assert(run(priv4_pkt, p4_len) == XDP_DROP);
+        assert(counters.cnt[XDP_REASON_DROP_L3_MALFORMED] == prev_l3m + 5);
+        p4_ip->daddr = htonl(0xCB007101u);
+
+#if defined(ENABLE_TCP_JUNK_FILTER) && defined(ENABLE_OUTBOUND_BYPASS)
+        // 6) High-port SYN+ACK reflection (!IS_OUTBOUND_PORT) drops in Stage 5 without banning;
+        //    SYN+ACK with CWR=1 on outbound port drops as DROP_TCP_BAD_CWR;
+        //    sport=53 to TCP junk port (3306) no longer bypasses Stage 5 junk filter.
+        _Alignas(8) unsigned char tcp4_buf[2 + sizeof(struct ethhdr) + sizeof(struct iphdr) + sizeof(struct tcphdr)] = {0};
+        unsigned char *t4_pkt = tcp4_buf + 2;
+        struct ethhdr *t4_eth = (void *)t4_pkt;
+        struct iphdr *t4_ip = (void *)(t4_eth + 1);
+        struct tcphdr *t4_tcp = (void *)(t4_ip + 1);
+        size_t t4_len = sizeof(*t4_eth) + sizeof(*t4_ip) + sizeof(*t4_tcp);
+        t4_eth->h_proto = htons(ETH_P_IP);
+        t4_ip->version = 4;
+        t4_ip->ihl = 5;
+        t4_ip->ttl = 64;
+        t4_ip->tot_len = htons(sizeof(*t4_ip) + sizeof(*t4_tcp));
+        t4_ip->protocol = IPPROTO_TCP;
+        t4_ip->saddr = htonl(0xC6336466u);
+        t4_ip->daddr = htonl(0xCB007101u);
+        t4_tcp->doff = 5;
+        t4_tcp->source = htons(443);
+        t4_tcp->dest = htons(8443); // non-outbound high port
+        t4_tcp->syn = 1;
+        t4_tcp->ack = 1;
+        t4_tcp->window = htons(1024);
+        prev_blk = mock_block_updates;
+        u64 prev_synack_ref = counters.cnt[XDP_REASON_DROP_TCP_SYNACK_REF];
+        assert(run(t4_pkt, t4_len) == XDP_DROP);
+        assert(counters.cnt[XDP_REASON_DROP_TCP_SYNACK_REF] == prev_synack_ref + 1);
+        assert(mock_block_updates == prev_blk);
+
+        // SYN+ACK with CWR=1 targeting outbound port -> DROP_TCP_BAD_CWR.
+        t4_tcp->dest = htons(OUTBOUND_PORT_MIN);
+        t4_tcp->cwr = 1;
+        u64 prev_cwr = counters.cnt[XDP_REASON_DROP_TCP_BAD_CWR];
+        assert(run(t4_pkt, t4_len) == XDP_DROP);
+        assert(counters.cnt[XDP_REASON_DROP_TCP_BAD_CWR] == prev_cwr + 1);
+
+        // sport=53 non-SYN targeting junk port 3306 -> DROP_TCP_JUNK_PORT.
+        t4_tcp->syn = 0;
+        t4_tcp->cwr = 0;
+        t4_tcp->source = htons(53);
+        t4_tcp->dest = htons(3306);
+        u64 prev_tj = counters.cnt[XDP_REASON_DROP_TCP_JUNK_PORT];
+        assert(run(t4_pkt, t4_len) == XDP_DROP);
+        assert(counters.cnt[XDP_REASON_DROP_TCP_JUNK_PORT] == prev_tj + 1);
+#endif
 #endif
 
         filter = (filter_t){0};
