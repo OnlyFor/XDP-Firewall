@@ -282,6 +282,30 @@ int calc_stats(int map_stats, int cpus, int per_second, const char *log_file)
         }
     }
 
+    char pass_detail[256] = "";
+    size_t pass_len = 0;
+    if (passed_raw > 0)
+    {
+        int first = 1;
+        for (int r = XDP_REASON_NONE + 1; r < XDP_REASON_MAX; r++)
+        {
+            const xdp_reason_meta_t *meta = xdp_reason_get_meta(r);
+            if (raw[r] == 0 || meta->cat != STAT_CAT_PASS)
+            {
+                continue;
+            }
+            char num[32];
+            format_stat_val(num, sizeof(num), raw[r], val[r], per_second, "");
+            buf_appendf(pass_detail, sizeof(pass_detail), &pass_len, "%s%s:%s",
+                        first ? "(" : ",", meta->name, num);
+            first = 0;
+        }
+        if (!first)
+        {
+            buf_appendf(pass_detail, sizeof(pass_detail), &pass_len, ")");
+        }
+    }
+
     char drops_detail[2048] = "";
     size_t drops_len = 0;
     if (dropped_raw > 0)
@@ -333,8 +357,8 @@ int calc_stats(int map_stats, int cpus, int per_second, const char *log_file)
     {
         char tty_line[3072];
         snprintf(tty_line, sizeof(tty_line),
-                 "\033[1;32mAllowed:\033[0m %s%s  |  \033[1;31mDropped:\033[0m %s  |  \033[1;34mPassed:\033[0m %s%s%s",
-                 allowed_str, allow_detail, dropped_str, passed_str,
+                 "\033[1;32mAllowed:\033[0m %s%s  |  \033[1;31mDropped:\033[0m %s  |  \033[1;34mPassed:\033[0m %s%s%s%s",
+                 allowed_str, allow_detail, dropped_str, passed_str, pass_detail,
                  drops_detail[0] ? "  |  \033[1;33mDrops:\033[0m" : "", drops_detail);
         print_tty_line(tty_line);
     }
@@ -368,8 +392,8 @@ int calc_stats(int map_stats, int cpus, int per_second, const char *log_file)
 
             char plain_line[3072];
             snprintf(plain_line, sizeof(plain_line),
-                     "[STATS] Allowed: %s%s  |  Dropped: %s  |  Passed: %s%s%s",
-                     allowed_str, allow_detail, dropped_str, passed_str,
+                     "[STATS] Allowed: %s%s  |  Dropped: %s  |  Passed: %s%s%s%s",
+                     allowed_str, allow_detail, dropped_str, passed_str, pass_detail,
                      drops_detail[0] ? "  |  Drops:" : "", drops_detail);
 
             log_write_line(is_tty ? NULL : stdout, !is_tty, has_log_file ? log_file : NULL, plain_line);

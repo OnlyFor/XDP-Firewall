@@ -479,7 +479,7 @@ int hdl_filters_rb_event(void* ctx, void* data, size_t sz)
             return 0;
         }
 
-        if (reason == (unsigned int)XDP_REASON_DROP_UDP_UNCONN_RL)
+        if (reason == (unsigned int)XDP_REASON_DROP_UDP_UNCONN_HARD)
         {
             int block_time = 0;
 #ifdef OUTBOUND_UDP_UNCONN_BLOCK_TIME

@@ -91,7 +91,7 @@ static __always_inline int check_per_ip_syn_icmp_rl(
                                syn_pps, TCP_SYN_IP_BLOCK_TIME, XDP_REASON_DROP_TCP_SYN_IP_RL);
 #endif
             inc_pkt_stats(stats, XDP_REASON_DROP_TCP_SYN_IP_RL);
-            return 1;
+            return XDP_DROP;
         }
     }
 #endif
@@ -123,11 +123,11 @@ static __always_inline int check_per_ip_syn_icmp_rl(
                                icmp_pps, ICMP_IP_BLOCK_TIME, XDP_REASON_DROP_ICMP_IP_RL);
 #endif
             inc_pkt_stats(stats, XDP_REASON_DROP_ICMP_IP_RL);
-            return 1;
+            return XDP_DROP;
         }
     }
 #endif
-    return 0;
+    return XDP_CONTINUE;
 }
 #endif
 
@@ -186,11 +186,14 @@ static __always_inline int check_allow_guards(
 #endif
 
 #if defined(ENABLE_TCP_SYN_IP_RL) || defined(ENABLE_ICMP_IP_RL)
-    if (!exempt_per_ip_rl &&
-        check_per_ip_syn_icmp_rl(stats, iph, iph6, src_ip6, dst_ip6, now, protocol,
-                                 is_pure_syn, syn_sport, syn_dport, is_non_ndp_icmp))
+    if (!exempt_per_ip_rl)
     {
-        return 1;
+        int rl_res = check_per_ip_syn_icmp_rl(stats, iph, iph6, src_ip6, dst_ip6, now, protocol,
+                                              is_pure_syn, syn_sport, syn_dport, is_non_ndp_icmp);
+        if (unlikely(rl_res >= 0))
+        {
+            return rl_res;
+        }
     }
 #endif
 
@@ -208,16 +211,16 @@ static __always_inline int check_allow_guards(
                 {
                     *skip_allow_cache = 1;
                 }
-                return 0;
+                return XDP_CONTINUE;
             }
 #endif
             inc_pkt_stats(stats, XDP_REASON_DROP_TCP_NO_SOCK);
-            return 1;
+            return XDP_DROP;
         }
     }
 #endif
 
-    return 0;
+    return XDP_CONTINUE;
 }
 
 #if defined(ENABLE_FILTERS) && defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
@@ -258,7 +261,7 @@ static __always_inline int handle_outbound_udp_unconn(
     cl_stats_t *port_stats = outbound_udp_port_stats_get(ntohs(dst_port));
     if (unlikely(outbound_udp_port_is_saturated(port_stats, now)))
     {
-        inc_pkt_stats(stats, XDP_REASON_DROP_UDP_UNCONN_RL);
+        inc_pkt_stats(stats, XDP_REASON_DROP_UDP_UNCONN_PORT);
         return XDP_DROP;
     }
 #endif
@@ -334,7 +337,7 @@ static __always_inline int handle_outbound_udp_unconn(
 #ifdef ENABLE_OUTBOUND_UDP_UNCONN_PORT_RL
     if (unlikely(outbound_udp_port_commit(port_stats, pkt_len, now)))
     {
-        inc_pkt_stats(stats, XDP_REASON_DROP_UDP_UNCONN_RL);
+        inc_pkt_stats(stats, XDP_REASON_DROP_UDP_UNCONN_PORT);
         return XDP_DROP;
     }
 #endif
@@ -351,7 +354,7 @@ static __always_inline int handle_outbound_udp_unconn(
     (void)protocol;
     (void)pkt_len;
 #endif
-    inc_pkt_stats(stats, XDP_REASON_ALLOW_OUTBOUND);
+    inc_pkt_stats(stats, XDP_REASON_ALLOW_OUTBOUND_UNCONN);
     return XDP_PASS;
 }
 
@@ -385,7 +388,7 @@ static __always_inline int finish_outbound_udp_unconn_defer(
 #endif
     if (rule->matched && rule->action != 0 && rule->has_src_ip)
     {
-        inc_pkt_stats(stats, XDP_REASON_ALLOW_OUTBOUND);
+        inc_pkt_stats(stats, XDP_REASON_ALLOW_OUTBOUND_UNCONN);
         return XDP_PASS;
     }
 
@@ -397,10 +400,12 @@ static __always_inline int finish_outbound_udp_unconn_defer(
         revoke_allow_ip_shield(iph, iph6, src_ip6);
         block_src_with_log(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_UDP,
                            ntohs(src_port), ntohs(dst_port), log_pps,
-                           OUTBOUND_UDP_UNCONN_BLOCK_TIME, XDP_REASON_DROP_UDP_UNCONN_RL);
+                           OUTBOUND_UDP_UNCONN_BLOCK_TIME, XDP_REASON_DROP_UDP_UNCONN_HARD);
+        inc_pkt_stats(stats, XDP_REASON_DROP_UDP_UNCONN_HARD);
+        return XDP_DROP;
     }
 #endif
-    inc_pkt_stats(stats, XDP_REASON_DROP_UDP_UNCONN_RL);
+    inc_pkt_stats(stats, XDP_REASON_DROP_UDP_UNCONN_SOFT);
     return XDP_DROP;
 }
 #endif
@@ -499,12 +504,18 @@ static __always_inline int handle_filter_drop(
 
             if (iph)
             {
-                bpf_map_update_elem(&map_block, &iph->saddr, &new_time, BPF_ANY);
+                if (!is_non_blockable_src4(iph->saddr))
+                {
+                    bpf_map_update_elem(&map_block, &iph->saddr, &new_time, BPF_ANY);
+                }
             }
 #ifdef ENABLE_IPV6
             else if (iph6)
             {
-                bpf_map_update_elem(&map_block6, src_ip6, &new_time, BPF_ANY);
+                if (!is_non_blockable_src6(src_ip6))
+                {
+                    bpf_map_update_elem(&map_block6, src_ip6, &new_time, BPF_ANY);
+                }
             }
 #endif
         }
@@ -536,7 +547,7 @@ static __always_inline int handle_filter_drop(
     }
 #endif
 
-    inc_pkt_stats(stats, XDP_REASON_DROP_FILTER);
+    inc_pkt_stats(stats, shielded ? XDP_REASON_DROP_FILTER_SHIELDED : XDP_REASON_DROP_FILTER);
     return XDP_DROP;
 }
 #endif

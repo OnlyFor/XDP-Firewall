@@ -214,6 +214,13 @@
 #define HOT_PORT_MATCH(p, dport) ((dport) == (p)) ||
 #define IS_HOT_TCP_PORT(dport)   (HOT_TCP_PORTS(HOT_PORT_MATCH, dport) 0)
 #define IS_HOT_UDP_PORT(dport)   (HOT_UDP_PORTS(HOT_PORT_MATCH, dport) 0)
+// 反射放大高危源端口（针对非同端口的特权目的端口 < 1024，避免误伤本机 DNS/NTP 等出站回包）：
+// 命中 (sport == p && dport < 1024 && dport != p) 时按 UDP_AMP_SPORT 只丢不封；留空可关闭。
+#define UDP_AMP_PRIV_SPORTS(F, ...) \
+    F(53,  __VA_ARGS__) /* DNS amplification */ \
+    F(123, __VA_ARGS__) /* NTP monlist amplification */
+#define UDP_AMP_PRIV_MATCH(p, sport, dport) (((sport) == (p)) && ((dport) < 1024) && ((dport) != (p))) ||
+#define IS_UDP_AMP_PRIV_SPORT(sport, dport) (UDP_AMP_PRIV_SPORTS(UDP_AMP_PRIV_MATCH, sport, dport) 0)
 #endif
 
 // Stage 5/6 垃圾目的端口单一数据源（供运行时匹配与编译期 OUTBOUND_PORT 冲突校验共同引用）
@@ -272,7 +279,7 @@
     PORT(17185)          /* VxWorks WDB / IoT worm */ \
     PORT(21027)          /* Syncthing */ \
     PORT(27015)          /* Steam/Source Engine query */ \
-    PORT(33445)          /* Tailscale */ \
+    PORT(33445)          /* Tox / common scan */ \
     PORT(53413)          /* Netis */ \
     PORT(64738)          /* Mumble */
 
@@ -312,10 +319,10 @@ UDP_JUNK_PORTS(HOT_ASSERT_NO_UDP_JUNK_PORT, HOT_ASSERT_NO_UDP_JUNK_RANGE)
 #ifndef ENABLE_RL_IP
 #error "ENABLE_ALLOW_CACHE requires ENABLE_RL_IP (needs IP-level rate guard: ip_pps/ip_bps)"
 #endif
-#define ALLOW_CACHE_MAX_FLOW_PPS 50000       // 单流 PPS 阈值，0 = 不检查
-#define ALLOW_CACHE_MAX_FLOW_BPS 50000000    // 单流 BPS 阈值
-#define ALLOW_CACHE_MAX_IP_PPS   80000       // 单 IP 总 PPS 阈值
-#define ALLOW_CACHE_MAX_IP_BPS   62500000    // 单 IP 总 BPS 阈值（~500Mbps）
+#define ALLOW_CACHE_MAX_FLOW_PPS 20000       // 单流 PPS 阈值，0 = 不检查
+#define ALLOW_CACHE_MAX_FLOW_BPS 25000000    // 单流 BPS 阈值（~200Mbps）
+#define ALLOW_CACHE_MAX_IP_PPS   30000       // 单 IP 总 PPS 阈值
+#define ALLOW_CACHE_MAX_IP_BPS   37500000    // 单 IP 总 BPS 阈值（~300Mbps）
 #if (ALLOW_CACHE_MAX_FLOW_PPS < 0 || ALLOW_CACHE_MAX_FLOW_BPS < 0 || \
      ALLOW_CACHE_MAX_IP_PPS < 0   || ALLOW_CACHE_MAX_IP_BPS < 0)
 #error "ALLOW_CACHE_MAX_* rate limits must be >= 0"
@@ -388,15 +395,15 @@ UDP_JUNK_PORTS(JUNK_ASSERT_NO_OUTBOUND_OVERLAP_PORT, JUNK_ASSERT_NO_OUTBOUND_OVE
 //   - PORT_* 为按本地目标端口（dport & 2047，固定 48KB ARRAY，覆盖 2000 端口零碰撞）统计的总上限，用于防御随机源 IP 泛洪；
 //   - 未连接 UDP 有意不授予 map_allow_ip 护盾：若 xdpfw.conf 末尾为带 block_time > 0 的默认 DROP 规则，
 //     建议在其前一行加 { action = 0, udp_enabled = true, udp_dport = "40000-41999", block_time = 0 } 防止滞后包误封。
-#define OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS 25000     // Tier 1 单流软限速 PPS（超限只丢不封），0 = 不检查
-#define OUTBOUND_UDP_UNCONN_MAX_FLOW_BPS 45000000  // Tier 1 单流软限速 BPS（~360 Mbps，超限只丢不封），0 = 不检查
-#define OUTBOUND_UDP_UNCONN_MAX_IP_PPS   30000     // Tier 1 单 IP 独立软限速 PPS（建议 <= PORT/2，超限只丢不封），0 = 不检查
-#define OUTBOUND_UDP_UNCONN_MAX_IP_BPS   50000000  // Tier 1 单 IP 独立软限速 BPS（~400 Mbps，建议 <= PORT/2，超限只丢不封），0 = 不检查
+#define OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS 6000      // Tier 1 单流软限速 PPS（超限只丢不封），0 = 不检查
+#define OUTBOUND_UDP_UNCONN_MAX_FLOW_BPS 12500000  // Tier 1 单流软限速 BPS（~100 Mbps，超限只丢不封），0 = 不检查
+#define OUTBOUND_UDP_UNCONN_MAX_IP_PPS   10000     // Tier 1 单 IP 独立软限速 PPS（建议 <= PORT/2，超限只丢不封），0 = 不检查
+#define OUTBOUND_UDP_UNCONN_MAX_IP_BPS   15000000  // Tier 1 单 IP 独立软限速 BPS（~120 Mbps，建议 <= PORT/2，超限只丢不封），0 = 不检查
 #define OUTBOUND_UDP_UNCONN_IP_RL_MAX    4096      // 单 IP 未连接 UDP 独立限速 LRU 容量（v4/v6 合计 ~0.8 MB）
-#define OUTBOUND_UDP_UNCONN_PORT_MAX_PPS 60000     // 单本地端口总 PPS 上限（防随机源 IP 泛洪），0 = 不检查
-#define OUTBOUND_UDP_UNCONN_PORT_MAX_BPS 80000000  // 单本地端口总 BPS 上限（~640 Mbps），0 = 不检查
-#define OUTBOUND_UDP_UNCONN_BLOCK_IP_PPS 50000     // Tier 2 单 IP 硬拉黑 PPS（无视丢包持续泛洪时吊销护盾并封禁），0 = 不按 PPS 拉黑
-#define OUTBOUND_UDP_UNCONN_BLOCK_IP_BPS 75000000  // Tier 2 单 IP 硬拉黑 BPS（~600 Mbps，吊销护盾并封禁），0 = 不按 BPS 拉黑
+#define OUTBOUND_UDP_UNCONN_PORT_MAX_PPS 20000     // 单本地端口总 PPS 上限（防随机源 IP 泛洪），0 = 不检查
+#define OUTBOUND_UDP_UNCONN_PORT_MAX_BPS 30000000  // 单本地端口总 BPS 上限（~240 Mbps），0 = 不检查
+#define OUTBOUND_UDP_UNCONN_BLOCK_IP_PPS 18000     // Tier 2 单 IP 硬拉黑 PPS（无视丢包持续泛洪时吊销护盾并封禁），0 = 不按 PPS 拉黑
+#define OUTBOUND_UDP_UNCONN_BLOCK_IP_BPS 25000000  // Tier 2 单 IP 硬拉黑 BPS（~200 Mbps，吊销护盾并封禁），0 = 不按 BPS 拉黑
 #define OUTBOUND_UDP_UNCONN_BLOCK_TIME   300       // Tier 2 硬拉黑封禁秒数，0 = 全局只丢不封
 #if (OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS < 0 || OUTBOUND_UDP_UNCONN_MAX_FLOW_BPS < 0 || \
      OUTBOUND_UDP_UNCONN_MAX_IP_PPS < 0   || OUTBOUND_UDP_UNCONN_MAX_IP_BPS < 0   || \

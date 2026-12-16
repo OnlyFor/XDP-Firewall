@@ -1060,11 +1060,11 @@ static void test_outbound_bypass(void)
     mock_udp_unconn_ip_stats.next_update = mock_time_ns + NANO_TO_SEC;
     int prev_blocks_u4 = mock_block_updates;
     prev_logs = mock_log_submits;
-    u64 prev_u4_rl = counters.cnt[XDP_REASON_DROP_UDP_UNCONN_RL];
+    u64 prev_u4_soft = counters.cnt[XDP_REASON_DROP_UDP_UNCONN_SOFT];
     assert(run(ob_pkt, udp4_len) == XDP_DROP);
     mock_use_udp_unconn_ip_stats = 0;
     filter = saved_unconn_f;
-    assert(counters.cnt[XDP_REASON_DROP_UDP_UNCONN_RL] == prev_u4_rl + 1);
+    assert(counters.cnt[XDP_REASON_DROP_UDP_UNCONN_SOFT] == prev_u4_soft + 1);
 #ifdef ENABLE_OUTBOUND_UDP_UNCONN_PORT_RL
     // Tier-1 dropped packet must not charge or saturate the shared port bucket.
     assert(mock_outbound_udp_port_stats[unconn_port_bkt].pps == pre_port_pps);
@@ -1096,7 +1096,9 @@ static void test_outbound_bypass(void)
     mock_udp_unconn_ip_stats.bps = OUTBOUND_UDP_UNCONN_BLOCK_IP_BPS;
     mock_udp_unconn_ip_stats.next_update = mock_time_ns + NANO_TO_SEC;
     prev_blocks_u4 = mock_block_updates;
+    u64 prev_unconn_allow = counters.cnt[XDP_REASON_ALLOW_OUTBOUND_UNCONN];
     assert(run(ob_pkt, udp4_len) == XDP_PASS);
+    assert(counters.cnt[XDP_REASON_ALLOW_OUTBOUND_UNCONN] == prev_unconn_allow + 1);
     assert(mock_block_updates == prev_blocks_u4);
     assert(lookup(&map_allow_ip, &ob_ip->saddr) != NULL);
     filter = saved_wl_f;
@@ -1109,13 +1111,15 @@ static void test_outbound_bypass(void)
     mock_udp_unconn_ip_stats.next_update = mock_time_ns + NANO_TO_SEC;
     prev_blocks_u4 = mock_block_updates;
     prev_logs = mock_log_submits;
+    u64 prev_u4_hard = counters.cnt[XDP_REASON_DROP_UDP_UNCONN_HARD];
     assert(run(ob_pkt, udp4_len) == XDP_DROP);
     mock_use_udp_unconn_ip_stats = 0;
     filter.block_time = 0;
+    assert(counters.cnt[XDP_REASON_DROP_UDP_UNCONN_HARD] == prev_u4_hard + 1);
     assert(mock_block_updates == prev_blocks_u4 + 1);
 #ifdef ENABLE_FILTER_LOGGING
     assert(mock_log_submits == prev_logs + 1);
-    assert(mock_log_event.filter_id == -(int)XDP_REASON_DROP_UDP_UNCONN_RL);
+    assert(mock_log_event.filter_id == -(int)XDP_REASON_DROP_UDP_UNCONN_HARD);
 #endif
     assert(lookup(&map_allow_ip, &ob_ip->saddr) == NULL);
     mock_reset_allow_ip();
@@ -1138,13 +1142,13 @@ static void test_outbound_bypass(void)
     filter_t saved_port_f = filter;
     filter = (filter_t){0};
     ob_ip->saddr = htonl(0xc63364aa); // fresh spoofed src IP (ip_pps = 1)
-    u64 prev_port_rl = counters.cnt[XDP_REASON_DROP_UDP_UNCONN_RL];
+    u64 prev_port_rl = counters.cnt[XDP_REASON_DROP_UDP_UNCONN_PORT];
     int prev_port_blocks = mock_block_updates;
 #ifdef ENABLE_FILTER_LOGGING
     int prev_port_logs = mock_log_submits;
 #endif
     assert(run(ob_pkt, udp4_len) == XDP_DROP);
-    assert(counters.cnt[XDP_REASON_DROP_UDP_UNCONN_RL] == prev_port_rl + 1);
+    assert(counters.cnt[XDP_REASON_DROP_UDP_UNCONN_PORT] == prev_port_rl + 1);
     assert(mock_block_updates == prev_port_blocks);
 #ifdef ENABLE_FILTER_LOGGING
     assert(mock_log_submits == prev_port_logs);
@@ -1158,7 +1162,7 @@ static void test_outbound_bypass(void)
     mock_udp_unconn_ip_stats.next_update = mock_time_ns + NANO_TO_SEC;
 #endif
     assert(run(ob_pkt, udp4_len) == XDP_DROP);
-    assert(counters.cnt[XDP_REASON_DROP_UDP_UNCONN_RL] == prev_port_rl + 2);
+    assert(counters.cnt[XDP_REASON_DROP_UDP_UNCONN_PORT] == prev_port_rl + 2);
     assert(mock_block_updates == prev_port_blocks);
 #ifdef ENABLE_OUTBOUND_UDP_UNCONN_IP_RL
     assert(mock_udp_unconn_ip_stats.pps == 7);
@@ -1196,6 +1200,7 @@ static void test_outbound_bypass(void)
     ob_ip6->version = 6;
     ob_ip6->payload_len = htons(sizeof(*ob_tcp6));
     ob_ip6->nexthdr = IPPROTO_TCP;
+    ob_ip6->hop_limit = 64;
     ob_ip6->saddr.s6_addr[0] = 0x20;
     ob_ip6->saddr.s6_addr[15] = 1;
     ob_ip6->daddr.s6_addr[0] = 0x20;
@@ -1308,16 +1313,17 @@ static void test_outbound_bypass(void)
         mock_udp_unconn_ip_stats.bps = OUTBOUND_UDP_UNCONN_MAX_IP_BPS;
         mock_udp_unconn_ip_stats.next_update = mock_time_ns + NANO_TO_SEC;
         int prev_blocks_u6 = mock_block_updates;
-        u64 prev_u6_rl = counters.cnt[XDP_REASON_DROP_UDP_UNCONN_RL];
+        u64 prev_u6_soft = counters.cnt[XDP_REASON_DROP_UDP_UNCONN_SOFT];
         assert(run(ob_pkt, udp6_len) == XDP_DROP);
-        assert(counters.cnt[XDP_REASON_DROP_UDP_UNCONN_RL] == prev_u6_rl + 1);
+        assert(counters.cnt[XDP_REASON_DROP_UDP_UNCONN_SOFT] == prev_u6_soft + 1);
 #if defined(ENABLE_OUTBOUND_UDP_UNCONN_BLOCK) && (OUTBOUND_UDP_UNCONN_BLOCK_IP_BPS == 0 || OUTBOUND_UDP_UNCONN_BLOCK_IP_BPS > OUTBOUND_UDP_UNCONN_MAX_IP_BPS + 80)
         assert(mock_block_updates == prev_blocks_u6);
 #endif
 #if defined(ENABLE_OUTBOUND_UDP_UNCONN_BLOCK) && (OUTBOUND_UDP_UNCONN_BLOCK_IP_BPS > 0)
+        u64 prev_u6_hard = counters.cnt[XDP_REASON_DROP_UDP_UNCONN_HARD];
         mock_udp_unconn_ip_stats.bps = OUTBOUND_UDP_UNCONN_BLOCK_IP_BPS;
         assert(run(ob_pkt, udp6_len) == XDP_DROP);
-        assert(counters.cnt[XDP_REASON_DROP_UDP_UNCONN_RL] == prev_u6_rl + 2);
+        assert(counters.cnt[XDP_REASON_DROP_UDP_UNCONN_HARD] == prev_u6_hard + 1);
         assert(mock_block_updates == prev_blocks_u6 + 1);
 #endif
         mock_use_udp_unconn_ip_stats = 0;
@@ -1565,6 +1571,7 @@ static void test_outbound_bypass(void)
         sh_ip6->version = 6;
         sh_ip6->payload_len = htons(sizeof(*sh_tcp6));
         sh_ip6->nexthdr = IPPROTO_TCP;
+        sh_ip6->hop_limit = 64;
         sh_ip6->saddr.s6_addr[0] = 0x20;
         sh_ip6->saddr.s6_addr[15] = 0x55;
         sh_ip6->daddr.s6_addr[0] = 0x20;
@@ -1641,6 +1648,8 @@ int main(void)
     eth->h_proto = htons(ETH_P_IPV6);
     ip6->version = 6;
     ip6->nexthdr = IPPROTO_ICMPV6;
+    ip6->hop_limit = 64;
+    ip6->saddr.s6_addr[0] = 0x20;
     ip6->saddr.s6_addr[15] = 1;
     icmp6->icmp6_type = 128;
     filter.set = 1;
@@ -1698,9 +1707,9 @@ int main(void)
     assert(run(packet, udp4_len) == XDP_DROP);
     assert(counters.cnt[XDP_REASON_DROP_L3_MALFORMED] == prev_l3_mal + 1);
     ip->ihl = 5;
-    u64 prev_pass = counters.cnt[XDP_REASON_PASS_DEFAULT];
+    u64 prev_pass = counters.cnt[XDP_REASON_PASS_DEFAULT_UDP];
     assert(run(packet, udp4_len) == XDP_PASS);
-    assert(counters.cnt[XDP_REASON_PASS_DEFAULT] == prev_pass + 1);
+    assert(counters.cnt[XDP_REASON_PASS_DEFAULT_UDP] == prev_pass + 1);
 #ifdef ENABLE_UDP_JUNK_FILTER
     // Shared UDP_JUNK_PORTS table drops configured junk destination ports.
     udp->dest = htons(53413);
@@ -2062,9 +2071,9 @@ int main(void)
         mock_icmp_global_rl[0].next_update = mock_time_ns + NANO_TO_SEC;
         ic_ip->saddr = htonl(0xc6336432);
         int prev_icg_blocks = mock_block_updates;
-        u64 prev_icg_cnt = counters.cnt[XDP_REASON_DROP_ICMP_GLOBAL_RL];
+        u64 prev_icg_cnt = counters.cnt[XDP_REASON_DROP_ICMP_ECHO_RL];
         assert(run(ic_pkt, ic_len) == XDP_DROP);
-        assert(counters.cnt[XDP_REASON_DROP_ICMP_GLOBAL_RL] == prev_icg_cnt + 1);
+        assert(counters.cnt[XDP_REASON_DROP_ICMP_ECHO_RL] == prev_icg_cnt + 1);
         assert(mock_block_updates == prev_icg_blocks);
         // Once saturated (> ICMP_GLOBAL_MAX_PPS), subsequent drops stay read-only (no further increment).
         u64 sat_ic_pps = mock_icmp_global_rl[0].pps;
@@ -2097,6 +2106,11 @@ int main(void)
             pm_inner->protocol = IPPROTO_TCP;
             assert(run(pmtud_pkt, pm_len) == XDP_PASS);
             assert(mock_icmp_global_rl[1].pps == 1);
+            // Saturating ICMP Error bucket [1] drops with DROP_ICMP_ERR_RL.
+            mock_icmp_global_rl[1].pps = ICMP_GLOBAL_MAX_PPS;
+            u64 prev_ic_err = counters.cnt[XDP_REASON_DROP_ICMP_ERR_RL];
+            assert(run(pmtud_pkt, pm_len) == XDP_DROP);
+            assert(counters.cnt[XDP_REASON_DROP_ICMP_ERR_RL] == prev_ic_err + 1);
         }
 
 #if defined(ENABLE_NDP_FILTER) && defined(ENABLE_IPV6)
@@ -2306,6 +2320,188 @@ int main(void)
         filter = (filter_t){0};
     }
 #endif
+
+#if defined(ENABLE_NDP_FILTER) && defined(ENABLE_IPV6)
+    {
+        // Stage 4 NDP parity with ARP: valid NDP (134 RA / 135 NS for my_ip6 / 136 NA)
+        // immediately XDP_PASSes with ALLOW_NDP (immune to Stage 7 catch-all DROP/ban),
+        // non-my-IP NS drops with DROP_NDP_FILTER, and malformed NDP drops with DROP_NDP_INVALID.
+        xdp_rodata_cfg_t saved_rodata = xdp_rodata_cfg;
+        memset(&xdp_rodata_cfg, 0, sizeof(xdp_rodata_cfg));
+        xdp_rodata_cfg.ndp_enabled = 1;
+        xdp_rodata_cfg.my_ip6_cnt = 1;
+        unsigned char my_v6[16] = {0};
+        my_v6[0] = 0x20;
+        my_v6[1] = 0x01;
+        my_v6[15] = 0x01;
+        memcpy(&xdp_rodata_cfg.my_ip6s[0], my_v6, sizeof(my_v6));
+
+        // Catch-all Stage 7 DROP + block_time > 0 rule must NOT catch or ban valid NDP.
+        filter = (filter_t){.set = 1, .action = 0, .block_time = 120};
+        int prev_block_updates = mock_block_updates;
+
+        _Alignas(8) unsigned char ndp_buf[2 + sizeof(struct ethhdr) + sizeof(struct ipv6hdr) + 24] = {0};
+        unsigned char *ndp_pkt = ndp_buf + 2;
+        struct ethhdr *ndp_eth = (void *)ndp_pkt;
+        struct ipv6hdr *ndp_ip6 = (void *)(ndp_eth + 1);
+        struct icmp6hdr *ndp_h = (void *)(ndp_ip6 + 1);
+        size_t ndp_len = sizeof(*ndp_eth) + sizeof(*ndp_ip6) + 24;
+
+        ndp_eth->h_proto = htons(ETH_P_IPV6);
+        ndp_ip6->version = 6;
+        ndp_ip6->payload_len = htons(24);
+        ndp_ip6->nexthdr = IPPROTO_ICMPV6;
+        ndp_ip6->hop_limit = 255;
+        ndp_ip6->saddr.s6_addr[0] = 0xfe;
+        ndp_ip6->saddr.s6_addr[1] = 0x80;
+        ndp_ip6->saddr.s6_addr[15] = 0x01;
+        ndp_ip6->daddr.s6_addr[0] = 0xff;
+        ndp_ip6->daddr.s6_addr[1] = 0x02;
+        ndp_ip6->daddr.s6_addr[15] = 0x01;
+
+        // 1) NS (135) targeting my_ip6 -> XDP_PASS + ALLOW_NDP (not PASS_DEFAULT_ICMP / DROP_FILTER).
+        ndp_h->icmp6_type = 135;
+        ndp_h->icmp6_code = 0;
+        memcpy((unsigned char *)ndp_h + 8, my_v6, sizeof(my_v6));
+        u64 prev_allow_ndp = counters.cnt[XDP_REASON_ALLOW_NDP];
+        u64 prev_pass_def = counters.cnt[XDP_REASON_PASS_DEFAULT_ICMP];
+        u64 prev_drop_flt = counters.cnt[XDP_REASON_DROP_FILTER];
+        assert(run(ndp_pkt, ndp_len) == XDP_PASS);
+        assert(counters.cnt[XDP_REASON_ALLOW_NDP] == prev_allow_ndp + 1);
+        assert(counters.cnt[XDP_REASON_PASS_DEFAULT_ICMP] == prev_pass_def);
+        assert(counters.cnt[XDP_REASON_DROP_FILTER] == prev_drop_flt);
+        assert(mock_block_updates == prev_block_updates);
+
+        // 2) NS (135) targeting another host's IPv6 -> XDP_DROP + DROP_NDP_FILTER.
+        unsigned char other_v6[16] = {0};
+        other_v6[0] = 0x20;
+        other_v6[1] = 0x01;
+        other_v6[15] = 0x99;
+        memcpy((unsigned char *)ndp_h + 8, other_v6, sizeof(other_v6));
+        u64 prev_ndp_flt = counters.cnt[XDP_REASON_DROP_NDP_FILTER];
+        u64 prev_ndp_inv = counters.cnt[XDP_REASON_DROP_NDP_INVALID];
+        assert(run(ndp_pkt, ndp_len) == XDP_DROP);
+        assert(counters.cnt[XDP_REASON_DROP_NDP_FILTER] == prev_ndp_flt + 1);
+        assert(counters.cnt[XDP_REASON_DROP_NDP_INVALID] == prev_ndp_inv);
+
+        // 3) Malformed NDP (hop_limit != 255) -> XDP_DROP + DROP_NDP_INVALID.
+        ndp_ip6->hop_limit = 64;
+        assert(run(ndp_pkt, ndp_len) == XDP_DROP);
+        assert(counters.cnt[XDP_REASON_DROP_NDP_INVALID] == prev_ndp_inv + 1);
+        ndp_ip6->hop_limit = 255;
+
+        // 4) Valid RA (134) and NA (136) -> XDP_PASS + ALLOW_NDP.
+        ndp_h->icmp6_type = 134;
+        assert(run(ndp_pkt, ndp_len) == XDP_PASS);
+        assert(counters.cnt[XDP_REASON_ALLOW_NDP] == prev_allow_ndp + 2);
+        ndp_h->icmp6_type = 136;
+        assert(run(ndp_pkt, ndp_len) == XDP_PASS);
+        assert(counters.cnt[XDP_REASON_ALLOW_NDP] == prev_allow_ndp + 3);
+
+        filter = (filter_t){0};
+        xdp_rodata_cfg = saved_rodata;
+    }
+#endif
+
+    // Stage 1 IPv6 L3 parity (hop_limit == 0, loopback ::1) and Stage 7 blocklist guardrails
+    // (private/link-local/ULA sources are dropped by rule, never inserted into map_block/map_block6).
+    {
+        filter = (filter_t){.set = 1, .action = 0, .block_time = 120};
+
+        // 1) IPv4 private/metadata source (169.254.169.254) hitting Stage 7 DROP+block_time:
+        //    dropped as DROP_FILTER, NOT written to map_block.
+        _Alignas(8) unsigned char priv4_buf[2 + sizeof(struct ethhdr) + sizeof(struct iphdr) + sizeof(struct udphdr)] = {0};
+        unsigned char *priv4_pkt = priv4_buf + 2;
+        struct ethhdr *p4_eth = (void *)priv4_pkt;
+        struct iphdr *p4_ip = (void *)(p4_eth + 1);
+        struct udphdr *p4_udp = (void *)(p4_ip + 1);
+        size_t p4_len = sizeof(*p4_eth) + sizeof(*p4_ip) + sizeof(*p4_udp);
+        p4_eth->h_proto = htons(ETH_P_IP);
+        p4_ip->version = 4;
+        p4_ip->ihl = 5;
+        p4_ip->ttl = 64;
+        p4_ip->tot_len = htons(sizeof(*p4_ip) + sizeof(*p4_udp));
+        p4_ip->protocol = IPPROTO_UDP;
+        p4_ip->saddr = htonl(0xA9FEA9FEu); // 169.254.169.254
+        p4_ip->daddr = htonl(0xCB007101u); // 203.0.113.1
+        p4_udp->source = htons(12345);
+        p4_udp->dest = htons(8080);
+        p4_udp->len = htons(sizeof(*p4_udp));
+        int prev_blk = mock_block_updates;
+        u64 prev_flt = counters.cnt[XDP_REASON_DROP_FILTER];
+        assert(run(priv4_pkt, p4_len) == XDP_DROP);
+        assert(counters.cnt[XDP_REASON_DROP_FILTER] == prev_flt + 1);
+        assert(mock_block_updates == prev_blk);
+
+#ifdef ENABLE_UDP_JUNK_FILTER
+        // 1b) UDP_AMP_PRIV_SPORTS (NTP sport=123): drops to privileged dport=443 without banning,
+        //     but does NOT drop symmetric dport=123 or ephemeral return port.
+        filter = (filter_t){0};
+        p4_ip->saddr = htonl(0xC6336455u); // 198.51.100.85
+        p4_udp->source = htons(123);
+        p4_udp->dest = htons(443);
+        prev_blk = mock_block_updates;
+        u64 prev_amp = counters.cnt[XDP_REASON_DROP_UDP_AMP_SPORT];
+        assert(run(priv4_pkt, p4_len) == XDP_DROP);
+        assert(counters.cnt[XDP_REASON_DROP_UDP_AMP_SPORT] == prev_amp + 1);
+        assert(mock_block_updates == prev_blk);
+        p4_udp->dest = htons(123);
+        assert(run(priv4_pkt, p4_len) == XDP_PASS);
+        p4_udp->dest = htons(40000);
+        assert(run(priv4_pkt, p4_len) == XDP_PASS);
+        filter = (filter_t){.set = 1, .action = 0, .block_time = 120};
+#endif
+
+#ifdef ENABLE_IPV6
+        _Alignas(8) unsigned char v6chk_buf[2 + sizeof(struct ethhdr) + sizeof(struct ipv6hdr) + sizeof(struct udphdr)] = {0};
+        unsigned char *v6chk_pkt = v6chk_buf + 2;
+        struct ethhdr *v6_eth = (void *)v6chk_pkt;
+        struct ipv6hdr *v6_ip = (void *)(v6_eth + 1);
+        struct udphdr *v6_udp = (void *)(v6_ip + 1);
+        size_t v6_len = sizeof(*v6_eth) + sizeof(*v6_ip) + sizeof(*v6_udp);
+        v6_eth->h_proto = htons(ETH_P_IPV6);
+        v6_ip->version = 6;
+        v6_ip->payload_len = htons(sizeof(*v6_udp));
+        v6_ip->nexthdr = IPPROTO_UDP;
+        v6_ip->hop_limit = 64;
+        v6_ip->saddr.s6_addr[0] = 0xfc; // fc00::2 (ULA)
+        v6_ip->saddr.s6_addr[15] = 0x02;
+        v6_ip->daddr.s6_addr[0] = 0x20;
+        v6_ip->daddr.s6_addr[1] = 0x01;
+        v6_ip->daddr.s6_addr[15] = 0x01;
+        v6_udp->source = htons(12345);
+        v6_udp->dest = htons(8080);
+        v6_udp->len = htons(sizeof(*v6_udp));
+        v6_udp->check = htons(0x1234);
+
+        // 2) IPv6 ULA source (fc00::2) hitting Stage 7 DROP+block_time: dropped, NOT written to map_block6.
+        prev_blk = mock_block_updates;
+        prev_flt = counters.cnt[XDP_REASON_DROP_FILTER];
+        assert(run(v6chk_pkt, v6_len) == XDP_DROP);
+        assert(counters.cnt[XDP_REASON_DROP_FILTER] == prev_flt + 1);
+        assert(mock_block_updates == prev_blk);
+
+        // 3) IPv6 hop_limit == 0 -> DROP_L3_MALFORMED.
+        u64 prev_l3m = counters.cnt[XDP_REASON_DROP_L3_MALFORMED];
+        v6_ip->hop_limit = 0;
+        assert(run(v6chk_pkt, v6_len) == XDP_DROP);
+        assert(counters.cnt[XDP_REASON_DROP_L3_MALFORMED] == prev_l3m + 1);
+        v6_ip->hop_limit = 64;
+
+        // 4) IPv6 loopback ::1 as saddr or daddr -> DROP_L3_MALFORMED.
+        memset(&v6_ip->saddr, 0, sizeof(v6_ip->saddr));
+        v6_ip->saddr.s6_addr[15] = 0x01; // ::1
+        assert(run(v6chk_pkt, v6_len) == XDP_DROP);
+        assert(counters.cnt[XDP_REASON_DROP_L3_MALFORMED] == prev_l3m + 2);
+        v6_ip->saddr.s6_addr[0] = 0x20;
+        memset(&v6_ip->daddr, 0, sizeof(v6_ip->daddr));
+        v6_ip->daddr.s6_addr[15] = 0x01; // ::1
+        assert(run(v6chk_pkt, v6_len) == XDP_DROP);
+        assert(counters.cnt[XDP_REASON_DROP_L3_MALFORMED] == prev_l3m + 3);
+#endif
+
+        filter = (filter_t){0};
+    }
 
     puts("Packet regression tests passed.");
     return 0;

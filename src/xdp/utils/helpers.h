@@ -101,6 +101,10 @@ static __always_inline int is_my_ip6(const void *ip6_ptr)
 #define likely(x) __builtin_expect(!!(x), 1)
 #define unlikely(x) __builtin_expect(!!(x), 0)
 
+// Sentinel return value for XDP pipeline stage helpers meaning "no final verdict yet;
+// continue to the next stage" (distinct from all non-negative enum xdp_action values).
+#define XDP_CONTINUE (-1)
+
 #ifndef __noinline
 #define __noinline __attribute__((noinline))
 #endif

@@ -174,10 +174,17 @@ int xdp_prog_main(struct xdp_md *ctx)
 
         u16 plen   = ntohs(iph6->payload_len);
         u8  s6_msb = iph6->saddr.in6_u.u6_addr8[0];
+        int is_loopback_v6 =
+            (iph6->saddr.in6_u.u6_addr32[0] == 0 && iph6->saddr.in6_u.u6_addr32[1] == 0 &&
+             iph6->saddr.in6_u.u6_addr32[2] == 0 && iph6->saddr.in6_u.u6_addr32[3] == htonl(1)) ||
+            (iph6->daddr.in6_u.u6_addr32[0] == 0 && iph6->daddr.in6_u.u6_addr32[1] == 0 &&
+             iph6->daddr.in6_u.u6_addr32[2] == 0 && iph6->daddr.in6_u.u6_addr32[3] == htonl(1));
 
         if (unlikely(iph6->version != 6 ||
+                        iph6->hop_limit == 0 ||
                         (u64)sizeof(struct ethhdr) + sizeof(struct ipv6hdr) + plen > buff_len ||
                         s6_msb == 0xff ||
+                        is_loopback_v6 ||
                         (__builtin_memcmp(&src_ip6, &dst_ip6, sizeof(src_ip6)) == 0)))
         {
             inc_pkt_stats(stats, XDP_REASON_DROP_L3_MALFORMED);
@@ -268,9 +275,10 @@ int xdp_prog_main(struct xdp_md *ctx)
     // =========================================================================
     // Stage 2: Block Map & IP Range Drop
     // =========================================================================
-    if (prefilter_block_map(stats, iph, &src_ip6, now))
+    int stage_rc = prefilter_block_map(stats, iph, &src_ip6, now);
+    if (unlikely(stage_rc >= 0))
     {
-        return XDP_DROP;
+        return stage_rc;
     }
 
     // =========================================================================
@@ -287,17 +295,23 @@ int xdp_prog_main(struct xdp_md *ctx)
     // Stage 4: ICMPv4 & ICMPv6 / NDP Pre-Filters
     // =========================================================================
 #ifdef ENABLE_ARP_FILTER
-    if (iph && protocol == IPPROTO_ICMP &&
-        prefilter_icmp4(stats, iph, l4_hdr, data_end, now, &is_non_ndp_icmp))
+    if (iph && protocol == IPPROTO_ICMP)
     {
-        return XDP_DROP;
+        stage_rc = prefilter_icmp4(stats, iph, l4_hdr, data_end, now, &is_non_ndp_icmp);
+        if (unlikely(stage_rc >= 0))
+        {
+            return stage_rc;
+        }
     }
 #endif
 #if defined(ENABLE_NDP_FILTER) && defined(ENABLE_IPV6)
-    if (iph6 && protocol == IPPROTO_ICMPV6 &&
-        prefilter_icmp6(stats, iph6, &src_ip6, &dst_ip6, l4_hdr, data_end, now, &is_non_ndp_icmp))
+    if (iph6 && protocol == IPPROTO_ICMPV6)
     {
-        return XDP_DROP;
+        stage_rc = prefilter_icmp6(stats, iph6, &src_ip6, &dst_ip6, l4_hdr, data_end, now, &is_non_ndp_icmp);
+        if (unlikely(stage_rc >= 0))
+        {
+            return stage_rc;
+        }
     }
 #endif
 
@@ -305,11 +319,14 @@ int xdp_prog_main(struct xdp_md *ctx)
     // Stage 5: TCP Stateless Pre-Filter
     // =========================================================================
 #ifdef ENABLE_TCP_JUNK_FILTER
-    if (protocol == IPPROTO_TCP &&
-        prefilter_tcp_junk(stats, iph, iph6, &src_ip6, &dst_ip6, l4_hdr, data_end,
-                           l4_len, now, &is_pure_syn, &syn_sport, &syn_dport))
+    if (protocol == IPPROTO_TCP)
     {
-        return XDP_DROP;
+        stage_rc = prefilter_tcp_junk(stats, iph, iph6, &src_ip6, &dst_ip6, l4_hdr, data_end,
+                                      l4_len, now, &is_pure_syn, &syn_sport, &syn_dport);
+        if (unlikely(stage_rc >= 0))
+        {
+            return stage_rc;
+        }
     }
 #endif
 
@@ -317,11 +334,14 @@ int xdp_prog_main(struct xdp_md *ctx)
     // Stage 6: UDP Stateless Pre-Filter
     // =========================================================================
 #ifdef ENABLE_UDP_JUNK_FILTER
-    if (protocol == IPPROTO_UDP &&
-        prefilter_udp_junk(stats, iph, iph6, &src_ip6, &dst_ip6, l4_hdr, data_end,
-                           l4_len, is_frag_pkt, is_nonfirst_frag, now))
+    if (protocol == IPPROTO_UDP)
     {
-        return XDP_DROP;
+        stage_rc = prefilter_udp_junk(stats, iph, iph6, &src_ip6, &dst_ip6, l4_hdr, data_end,
+                                      l4_len, is_frag_pkt, is_nonfirst_frag, now);
+        if (unlikely(stage_rc >= 0))
+        {
+            return stage_rc;
+        }
     }
 #endif
 
@@ -566,12 +586,13 @@ int xdp_prog_main(struct xdp_md *ctx)
         }
 
         int skip_allow_cache = 0;
-        if (check_allow_guards(ctx, stats, iph, iph6, &src_ip6, &dst_ip6, l4_offset, now,
-                               protocol, tcph != NULL, dst_port, is_pure_syn,
-                               syn_sport, syn_dport, is_non_ndp_icmp, rule.has_src_ip,
-                               &skip_allow_cache))
+        stage_rc = check_allow_guards(ctx, stats, iph, iph6, &src_ip6, &dst_ip6, l4_offset, now,
+                                      protocol, tcph != NULL, dst_port, is_pure_syn,
+                                      syn_sport, syn_dport, is_non_ndp_icmp, rule.has_src_ip,
+                                      &skip_allow_cache);
+        if (unlikely(stage_rc >= 0))
         {
-            return XDP_DROP;
+            return stage_rc;
         }
 
 #ifdef ENABLE_FILTER_LOGGING
@@ -601,19 +622,36 @@ int xdp_prog_main(struct xdp_md *ctx)
         }
 #endif
 
-        inc_pkt_stats(stats, XDP_REASON_ALLOW_FILTER);
+        inc_pkt_stats(stats, skip_allow_cache ? XDP_REASON_PASS_TCP_ORPHAN_ACK : XDP_REASON_ALLOW_FILTER);
         return XDP_PASS;
     }
 #endif
 
-    if (check_allow_guards(ctx, stats, iph, iph6, &src_ip6, &dst_ip6, l4_offset, now,
-                           protocol, tcph != NULL, dst_port, is_pure_syn,
-                           syn_sport, syn_dport, is_non_ndp_icmp, 0, NULL))
+    int default_orphan_ack = 0;
+    stage_rc = check_allow_guards(ctx, stats, iph, iph6, &src_ip6, &dst_ip6, l4_offset, now,
+                                  protocol, tcph != NULL, dst_port, is_pure_syn,
+                                  syn_sport, syn_dport, is_non_ndp_icmp, 0, &default_orphan_ack);
+    if (unlikely(stage_rc >= 0))
     {
-        return XDP_DROP;
+        return stage_rc;
     }
 
-    inc_pkt_stats(stats, XDP_REASON_PASS_DEFAULT);
+    if (unlikely(default_orphan_ack))
+    {
+        inc_pkt_stats(stats, XDP_REASON_PASS_TCP_ORPHAN_ACK);
+    }
+    else if (protocol == IPPROTO_TCP)
+    {
+        inc_pkt_stats(stats, XDP_REASON_PASS_DEFAULT_TCP);
+    }
+    else if (protocol == IPPROTO_UDP)
+    {
+        inc_pkt_stats(stats, XDP_REASON_PASS_DEFAULT_UDP);
+    }
+    else
+    {
+        inc_pkt_stats(stats, XDP_REASON_PASS_DEFAULT_ICMP);
+    }
     return XDP_PASS;
 }
 

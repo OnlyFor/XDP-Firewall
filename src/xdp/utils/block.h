@@ -115,6 +115,51 @@ static __noinline int is_udp_junk_port(u16 dport)
 }
 #endif
 
+// Shared source-IP blocklist guardrails used by both prefilter bans (block_src*_with_log)
+// and Stage 7 dynamic filter bans (handle_filter_drop): never ban private, link-local,
+// CGNAT, multicast, unspecified, or local host addresses.
+static __always_inline int is_non_blockable_src4(u32 saddr)
+{
+    u8 src_msb = *((u8 *)&saddr);
+    u8 src_b1  = *((u8 *)&saddr + 1);
+    int is_private = (src_msb == 10) ||                                      // 10/8
+                     (src_msb == 100 && src_b1 >= 64 && src_b1 <= 127) ||    // 100.64/10 CGNAT
+                     (src_msb == 127) ||                                     // 127/8
+                     (src_msb == 169 && src_b1 == 254) ||                    // 169.254/16 link-local/metadata
+                     (src_msb == 172 && src_b1 >= 16 && src_b1 <= 31) ||     // 172.16/12
+                     (src_msb == 192 && src_b1 == 168);                      // 192.168/16
+
+    if (is_private || src_msb >= 224 || saddr == 0)
+    {
+        return 1;
+    }
+#if defined(ENABLE_ARP_FILTER)
+    if (is_my_ip4(saddr))
+    {
+        return 1;
+    }
+#endif
+    return 0;
+}
+
+#ifdef ENABLE_IPV6
+static __always_inline int is_non_blockable_src6(const u128 *src_ip6)
+{
+    u8 s6_msb = *((const u8 *)src_ip6);
+    if (s6_msb == 0 || s6_msb >= 0xfc)
+    {
+        return 1;
+    }
+#if defined(ENABLE_NDP_FILTER)
+    if (is_my_ip6(src_ip6))
+    {
+        return 1;
+    }
+#endif
+    return 0;
+}
+#endif
+
 // 前置过滤器拉黑原因码统一复用 common/reasons.h 中的 xdp_reason_t（日志事件中以负数 filter_id = -(int)reason 传递）
 // 慢路径使用 __noinline 拆分为 IPv4/IPv6 子程序，避免在 Stage 5/6/7 展开 ~18 次导致主栈深和指令数膨胀。
 #if (defined(ENABLE_UDP_JUNK_FILTER) || defined(ENABLE_TCP_JUNK_FILTER)) && (JUNK_FILTER_BLOCK_TIME > 0) || \
@@ -137,25 +182,10 @@ static __noinline void block_src4_with_log(
     u64 block_sec = (u64)(u32)(block_sec_reason & 0xFFFFFFFFULL);
     u32 reason = (u32)(block_sec_reason >> 32);
 
-    u8 src_msb = *((u8 *)&saddr);
-    u8 src_b1  = *((u8 *)&saddr + 1);
-    int is_private = (src_msb == 10) ||                                      // 10/8
-                     (src_msb == 100 && src_b1 >= 64 && src_b1 <= 127) ||    // 100.64/10 CGNAT
-                     (src_msb == 127) ||                                     // 127/8
-                     (src_msb == 169 && src_b1 == 254) ||                    // 169.254/16 link-local/metadata
-                     (src_msb == 172 && src_b1 >= 16 && src_b1 <= 31) ||     // 172.16/12
-                     (src_msb == 192 && src_b1 == 168);                      // 192.168/16
-
-    if (is_private || src_msb >= 224 || saddr == 0)
+    if (is_non_blockable_src4(saddr))
     {
         return;
     }
-#if defined(ENABLE_ARP_FILTER)
-    if (is_my_ip4(saddr))
-    {
-        return;
-    }
-#endif
     u64 *allow_exp = bpf_map_lookup_elem(&map_allow_ip, &saddr);
     if (allow_exp && *allow_exp > now)
     {
@@ -216,17 +246,10 @@ static __noinline void block_src6_with_log(
 {
     u128 s6 = 0;
     memcpy(&s6, src_ip6, sizeof(s6));
-    u8 s6_msb = *((u8 *)&s6);
-    if (s6_msb == 0 || s6_msb >= 0xfc)
+    if (is_non_blockable_src6(&s6))
     {
         return;
     }
-#if defined(ENABLE_NDP_FILTER)
-    if (is_my_ip6(&s6))
-    {
-        return;
-    }
-#endif
     u64 *allow_exp6 = bpf_map_lookup_elem(&map_allow_ip6, &s6);
     if (allow_exp6 && *allow_exp6 > now)
     {

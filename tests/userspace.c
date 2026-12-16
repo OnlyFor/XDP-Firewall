@@ -82,7 +82,8 @@ int bpf_map_lookup_elem(int fd, const void *key, void *value)
         stats[i].cnt[XDP_REASON_ALLOW_FILTER] = 1;
         stats[i].cnt[XDP_REASON_DROP_BLOCK_MAP] = 5;
         stats[i].cnt[XDP_REASON_DROP_TCP_JUNK_PORT] = 2 + (i == 0 ? mock_extra_drop : 0);
-        stats[i].cnt[XDP_REASON_PASS_DEFAULT] = 3;
+        stats[i].cnt[XDP_REASON_PASS_DEFAULT_TCP] = 2;
+        stats[i].cnt[XDP_REASON_PASS_TCP_ORPHAN_ACK] = 1;
     }
     return 0;
 }
@@ -405,7 +406,7 @@ static void test_maps(void)
             };
             assert(hdl_filters_rb_event(&cfg, &icmp_rl_ev, sizeof(icmp_rl_ev)) == 0);
             filter_log_event_t udp_rl_ev = {
-                .filter_id = -(int)XDP_REASON_DROP_UDP_UNCONN_RL,
+                .filter_id = -(int)XDP_REASON_DROP_UDP_UNCONN_HARD,
                 .src_ip = inet_addr("198.51.100.35"),
                 .dst_ip = inet_addr("203.0.113.1"),
                 .src_port = htons(53),
@@ -440,7 +441,7 @@ static void test_maps(void)
 #endif
         assert(strstr(buf, "TCP_SYN_IP_RL] Blocked TCP packet '198.51.100.33:54321' => '203.0.113.1:443' (SYN PPS => 41, Block Time => ") != NULL);
         assert(strstr(buf, "ICMP_IP_RL] Blocked ICMP packet '198.51.100.34:0' => '203.0.113.1:0' (ICMP PPS => 21, Block Time => ") != NULL);
-        assert(strstr(buf, "UDP_UNCONN_RL] Blocked UDP packet '198.51.100.35:53' => '203.0.113.1:40000' (IP PPS => 25001 [PPS/BPS limit], Block Time => ") != NULL);
+        assert(strstr(buf, "UDP_UNCONN_HARD] Blocked UDP packet '198.51.100.35:53' => '203.0.113.1:40000' (IP PPS => 25001 [PPS/BPS limit], Block Time => ") != NULL);
 
         // Advance stdout fd to EOF (simulating O_APPEND) before calc_stats writes to stdout.
         assert(lseek(tmp_fd, 0, SEEK_END) == nread);
@@ -453,6 +454,7 @@ static void test_maps(void)
         assert(pread(tmp_fd, buf, sizeof(buf) - 1, nread) > 0);
         const char *s1 = strstr(buf, "][STATS] Allowed: ");
         assert(s1 != NULL && strstr(s1 + 1, "][STATS] Allowed: ") == NULL);
+        assert(strstr(s1, "Passed: ") != NULL && strstr(s1, "TCP_ORPHAN_ACK:") != NULL && strstr(s1, "DEFAULT_TCP:") != NULL);
 
         assert(calc_stats(3, possible_cpus, 0, cfg.log_file) == 0);
         off_t sz_after_dup = lseek(tmp_fd, 0, SEEK_END);
