@@ -2882,6 +2882,55 @@ int main(void)
         assert(mock_block_updates == prev_blk);
         assert(counters.cnt[XDP_REASON_DROP_PORT_SCAN] == prev_ps);
         mock_reset_port_scan();
+
+#ifdef ENABLE_RL_IP
+        // 10b) Rate-limited soft-drop rule (action = 0, block_time = 0, do_ip_pps = 1) across
+        //      distinct ports must remain drop-only and NOT escalate to a PORT_SCAN ban.
+        p4_ip->saddr = htonl(0xC633648Cu); // 198.51.100.140
+        filter = (filter_t){.set = 1, .log = 0, .action = 0, .block_time = 0, .do_ip_pps = 1, .ip_pps = 1};
+        mock_reset_allow_ip();
+        mock_reset_port_scan();
+        prev_blk = mock_block_updates;
+        prev_ps = counters.cnt[XDP_REASON_DROP_PORT_SCAN];
+        for (int k = 0; k < PORT_SCAN_STRIKES + 1; k++)
+        {
+            p4_udp->dest = htons((u16)(8400 + k));
+            assert(run(priv4_pkt, p4_len) == XDP_DROP);
+        }
+        assert(mock_block_updates == prev_blk);
+        assert(counters.cnt[XDP_REASON_DROP_PORT_SCAN] == prev_ps);
+        mock_reset_port_scan();
+#endif
+
+#if defined(ENABLE_ALLOW_CACHE) && defined(ENABLE_RL_IP) && (ALLOW_CACHE_MAX_IP_BPS > 0)
+        // 10c) Shielded source exceeding ALLOW_CACHE_MAX_IP_BPS while probing closed ports under
+        //      a broad ALLOW rule must revoke map_allow_ip and escalate to a PORT_SCAN ban.
+        p4_ip->saddr = htonl(0xC633648Du); // 198.51.100.141
+        filter = (filter_t){.set = 1, .log = 0, .action = 1, .allow_time = 60};
+        mock_has_sock = 0;
+        mock_reset_allow_ip();
+        mock_reset_port_scan();
+        u64 shield_exp = mock_time_ns + 60ULL * NANO_TO_SEC;
+        assert(bpf_map_update_elem(&map_allow_ip, &p4_ip->saddr, &shield_exp, BPF_ANY) == 0);
+        mock_use_ip_stats = 1;
+        mock_ip_stats.pps = 1;
+        mock_ip_stats.bps = ALLOW_CACHE_MAX_IP_BPS;
+        mock_ip_stats.next_update = mock_time_ns + NANO_TO_SEC;
+        prev_blk = mock_block_updates;
+        prev_ps = counters.cnt[XDP_REASON_DROP_PORT_SCAN];
+        for (int k = 0; k < PORT_SCAN_STRIKES - 1; k++)
+        {
+            p4_udp->dest = htons((u16)(11000 + k));
+            assert(run(priv4_pkt, p4_len) == XDP_PASS);
+            assert(lookup(&map_allow_ip, &p4_ip->saddr) == NULL);
+        }
+        p4_udp->dest = htons((u16)(11000 + PORT_SCAN_STRIKES - 1));
+        assert(run(priv4_pkt, p4_len) == XDP_DROP);
+        mock_use_ip_stats = 0;
+        assert(mock_block_updates == prev_blk + 1);
+        assert(counters.cnt[XDP_REASON_DROP_PORT_SCAN] == prev_ps + 1);
+        mock_reset_port_scan();
+#endif
 #endif
 
 #ifdef ENABLE_ARP_FILTER

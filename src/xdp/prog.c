@@ -355,6 +355,7 @@ int xdp_prog_main(struct xdp_md *ctx)
     struct udphdr *udph = NULL;
     u16 src_port = 0;
     u16 dst_port = 0;
+    int allow_over_rate = 0;
 
 #ifdef ENABLE_FILTERS
     u16 pkt_len = (buff_len > 65535) ? 65535 : (u16)buff_len;
@@ -371,8 +372,10 @@ int xdp_prog_main(struct xdp_md *ctx)
         {
             case IPPROTO_TCP:
                 tcph = l4_hdr;
-                if (unlikely((void *)(tcph + 1) > data_end ||
+                if (unlikely(l4_len < sizeof(*tcph) ||
+                             (void *)(tcph + 1) > data_end ||
                              tcph->doff < 5 ||
+                             (u16)(tcph->doff * 4) > l4_len ||
                              (void *)tcph + (tcph->doff * 4) > data_end))
                 {
                     inc_pkt_stats(stats, XDP_REASON_DROP_TCP_MALFORMED);
@@ -386,7 +389,7 @@ int xdp_prog_main(struct xdp_md *ctx)
 
             case IPPROTO_UDP:
                 udph = l4_hdr;
-                if (unlikely((void *)(udph + 1) > data_end))
+                if (unlikely(l4_len < sizeof(*udph) || (void *)(udph + 1) > data_end))
                 {
                     inc_pkt_stats(stats, XDP_REASON_DROP_UDP_MALFORMED);
                     return XDP_DROP;
@@ -398,7 +401,7 @@ int xdp_prog_main(struct xdp_md *ctx)
 
             case IPPROTO_ICMP:
                 icmph = l4_hdr;
-                if (unlikely((void *)(icmph + 1) > data_end))
+                if (unlikely(l4_len < sizeof(*icmph) || (void *)(icmph + 1) > data_end))
                 {
                     inc_pkt_stats(stats, XDP_REASON_DROP_ICMP4_INVALID);
                     return XDP_DROP;
@@ -408,7 +411,7 @@ int xdp_prog_main(struct xdp_md *ctx)
 #ifdef ENABLE_IPV6
             case IPPROTO_ICMPV6:
                 icmp6h = l4_hdr;
-                if (unlikely((void *)(icmp6h + 1) > data_end))
+                if (unlikely(l4_len < sizeof(*icmp6h) || (void *)(icmp6h + 1) > data_end))
                 {
                     inc_pkt_stats(stats, XDP_REASON_DROP_ICMP6_INVALID);
                     return XDP_DROP;
@@ -463,7 +466,6 @@ int xdp_prog_main(struct xdp_md *ctx)
 #endif
 #endif
 
-    int allow_over_rate = 0;
 #if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
     if (likely(!unconn_rl_defer))
     {
@@ -592,7 +594,7 @@ int xdp_prog_main(struct xdp_md *ctx)
         stage_rc = check_allow_guards(ctx, stats, iph, iph6, &src_ip6, &dst_ip6, l4_offset, now,
                                       protocol, tcph != NULL, udph != NULL, src_port, dst_port,
                                       is_pure_syn, syn_sport, syn_dport, is_non_ndp_icmp,
-                                      rule.has_src_ip, &guard_mode);
+                                      rule.has_src_ip, allow_over_rate, &guard_mode);
         if (unlikely(stage_rc >= 0))
         {
             return stage_rc;
@@ -645,7 +647,8 @@ int xdp_prog_main(struct xdp_md *ctx)
     int default_guard = ALLOW_GUARD_NORMAL;
     stage_rc = check_allow_guards(ctx, stats, iph, iph6, &src_ip6, &dst_ip6, l4_offset, now,
                                   protocol, tcph != NULL, udph != NULL, src_port, dst_port,
-                                  is_pure_syn, syn_sport, syn_dport, is_non_ndp_icmp, 0, &default_guard);
+                                  is_pure_syn, syn_sport, syn_dport, is_non_ndp_icmp,
+                                  0, allow_over_rate, &default_guard);
     if (unlikely(stage_rc >= 0))
     {
         return stage_rc;

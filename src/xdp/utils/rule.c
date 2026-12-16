@@ -299,6 +299,14 @@ static __always_inline long process_rule(u32 idx, void* data)
                       || (ctx->iph6 && filter->ip.do_src_ip6)
 #endif
                       ;
+    ctx->has_rl = 0
+#ifdef ENABLE_RL_IP
+                  || filter->do_ip_pps || filter->do_ip_bps
+#endif
+#ifdef ENABLE_RL_FLOW
+                  || filter->do_flow_pps || filter->do_flow_bps
+#endif
+                  ;
     ctx->block_time = filter->block_time;
 
     ctx->allow_time = filter->allow_time;

@@ -535,7 +535,7 @@ UDP_JUNK_PORTS(JUNK_ASSERT_NO_OUTBOUND_OVERLAP_PORT, JUNK_ASSERT_NO_OUTBOUND_OVE
 
 // 跨端口“踩雷计数”（Port-Scan Strike Counter，默认开启；设为 0 即编译期关闭）：
 //   - 覆盖两条非白名单慢路径（热路径零开销，均豁免显式 src_ip 白名单、map_allow_ip 护盾、出站临时端口与非可拉黑源 IP）：
-//     1. Stage 7 命中通用 block_time == 0 的软丢弃 DROP 规则（非显式 src_ip 且非出站临时端口的软丢弃兜底规则）；
+//     1. Stage 7 命中通用 block_time == 0 的软丢弃 DROP 规则（非显式 src_ip、非限速条件且非出站临时端口的软丢弃兜底规则）；
 //     2. Stage 7 命中宽泛 ALLOW 规则或默认 PASS，但宿主机无对应监听 socket（sk == NULL）的未开放 TCP/UDP 端口：
 //        同时禁止写入 map_allow / map_allow_ip（防白嫖护盾），前 N-1 次记 PASS_CLOSED_PORT；
 //   - 单/双端口滞后重传或输错端口反复命中（A->A 或 A->B->A）时 strikes 不递增（永远只丢/透传不封）；

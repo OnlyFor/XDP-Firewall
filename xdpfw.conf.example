@@ -11,7 +11,8 @@ filters = (
     # 让已建立的合法 TCP/UDP 流走 allow_cache 热路径，避免每包触发内核 socket lookup。
     {
         enabled = true,
-        action = 1
+        action = 1,
+        allow_time = 60
     }
     # 若采用“末尾默认拒绝 + block_time > 0”的白名单模式，且本机存在短生命周期未 connect() 出站 UDP：
     # 因未连接 UDP 有意不授予 map_allow_ip 护盾，建议在末尾兜底 DROP 规则前加一条临时端口 UDP 只丢不封规则，

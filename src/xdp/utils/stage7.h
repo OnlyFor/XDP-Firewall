@@ -280,8 +280,12 @@ static __always_inline int check_allow_guards(
     u16 syn_dport,
     int is_non_ndp_icmp,
     int exempt_per_ip_rl,
+    int allow_over_rate,
     int *guard_mode)
 {
+#if !defined(ENABLE_PORT_SCAN_STRIKES) || !defined(ENABLE_ALLOW_CACHE)
+    (void)allow_over_rate;
+#endif
 #if !defined(ENABLE_TCP_SYN_IP_RL) && !defined(ENABLE_ICMP_IP_RL) && !defined(ENABLE_PORT_SCAN_STRIKES)
     (void)src_ip6;
     (void)dst_ip6;
@@ -407,7 +411,18 @@ static __always_inline int check_allow_guards(
             {
                 *guard_mode = ALLOW_GUARD_NO_LISTENER;
             }
-            if (!has_allow_ip_shield(iph, iph6, src_ip6, now))
+            int scan_shielded = 0;
+#ifdef ENABLE_ALLOW_CACHE
+            if (allow_over_rate)
+            {
+                revoke_allow_ip_shield(iph, iph6, src_ip6);
+            }
+            else
+#endif
+            {
+                scan_shielded = has_allow_ip_shield(iph, iph6, src_ip6, now);
+            }
+            if (!scan_shielded)
             {
                 int scan_banned = 0;
                 u16 dport_host = ntohs(dst_port);
@@ -735,11 +750,11 @@ static __always_inline int handle_filter_drop(
         }
     }
 #ifdef ENABLE_PORT_SCAN_STRIKES
-    else if (!rule->has_src_ip && has_l4_ports && !IS_OUTBOUND_PORT(ntohs(dst_port)))
+    else if (!rule->has_src_ip && !rule->has_rl && has_l4_ports && !IS_OUTBOUND_PORT(ntohs(dst_port)))
     {
-        // Generic soft-drop rule (block_time == 0, no explicit src_ip) on non-ephemeral ports:
-        // single/two-port retries stay drop-only (ephemeral OUTBOUND_PORT_MIN..MAX is exempt so
-        // unconnected outbound UDP late replies protected by block_time = 0 rules are never
+        // Generic soft-drop rule (block_time == 0, no explicit src_ip or rate-limit condition) on
+        // non-ephemeral ports: single/two-port retries stay drop-only (ephemeral OUTBOUND_PORT_MIN..MAX
+        // is exempt so unconnected outbound UDP late replies protected by block_time = 0 rules are never
         // falsely banned), while an unshielded (or over-rate) source probing >= PORT_SCAN_STRIKES
         // distinct destination ports within PORT_SCAN_WINDOW_SEC is escalated to a map_block ban.
         int scan_shielded = 0;

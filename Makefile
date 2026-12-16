@@ -169,9 +169,9 @@ TEST_INCS = -I $(SRC_DIR) -I $(XDP_TOOLS_HEADERS) -I $(LIBBPF_SRC)
 
 test:
 	mkdir -p $(BUILD_DIR)/tests
-	$(CC) $(TEST_INCS) $(TEST_FLAGS) $(OUTBOUND_PORT_FLAGS) -D__LIBXDP_STATIC__ -DLOG_RECHECK_SEC=2 -ffunction-sections -fdata-sections -Wl,--gc-sections -o $(BUILD_DIR)/tests/userspace tests/userspace.c $(LOADER_UTILS_DIR)/config.c $(LOADER_UTILS_DIR)/helpers.c $(LOADER_UTILS_DIR)/xdp.c $(LOADER_UTILS_DIR)/stats.c $(LOADER_UTILS_DIR)/logging.c -lconfig
+	$(CC) $(TEST_INCS) $(TEST_FLAGS) -DXDPFW_MEM_TIER=$(MEM_TIER_ID) $(OUTBOUND_PORT_FLAGS) -D__LIBXDP_STATIC__ -DLOG_RECHECK_SEC=2 -ffunction-sections -fdata-sections -Wl,--gc-sections -o $(BUILD_DIR)/tests/userspace tests/userspace.c $(LOADER_UTILS_DIR)/config.c $(LOADER_UTILS_DIR)/helpers.c $(LOADER_UTILS_DIR)/xdp.c $(LOADER_UTILS_DIR)/stats.c $(LOADER_UTILS_DIR)/logging.c -lconfig
 	$(BUILD_DIR)/tests/userspace
-	$(CC) $(TEST_INCS) $(TEST_FLAGS) $(OUTBOUND_PORT_FLAGS) -D__LIBXDP_STATIC__ -Wno-pass-failed -o $(BUILD_DIR)/tests/packets tests/packets.c
+	$(CC) $(TEST_INCS) $(TEST_FLAGS) -DXDPFW_MEM_TIER=$(MEM_TIER_ID) $(OUTBOUND_PORT_FLAGS) -D__LIBXDP_STATIC__ -Wno-pass-failed -o $(BUILD_DIR)/tests/packets tests/packets.c
 	$(BUILD_DIR)/tests/packets
 
 # Compile-matrix guard for common config.h macro combinations (catches #ifdef rot with -Wall -Wextra -Werror).
@@ -198,6 +198,7 @@ check-configs:
 	run_cfg "syn-block-0 (v4)" v4 -e 's|^#define TCP_SYN_IP_BLOCK_TIME .*|#define TCP_SYN_IP_BLOCK_TIME 0|'; \
 	run_cfg "no-inbound-sock (v4)" v4 -e 's|^#define ENABLE_TCP_INBOUND_SOCK_CHECK|// #define ENABLE_TCP_INBOUND_SOCK_CHECK|'; \
 	run_cfg "no-allow-cache (v4)" v4 -e 's|^#define ENABLE_ALLOW_CACHE|// #define ENABLE_ALLOW_CACHE|'; \
+	run_cfg "no-filters (v4)" v4 -e 's|^#define ENABLE_FILTERS|// #define ENABLE_FILTERS|' -e 's|^#define ENABLE_ALLOW_CACHE|// #define ENABLE_ALLOW_CACHE|' -e 's|^#define ENABLE_OUTBOUND_BYPASS|// #define ENABLE_OUTBOUND_BYPASS|' -e 's|^#define ENABLE_TCP_INBOUND_SOCK_CHECK|// #define ENABLE_TCP_INBOUND_SOCK_CHECK|'; \
 	$(CC) -DXDPFW_MEM_TIER=1 $(INCS) -g -O2 -Wall -Wextra -Werror -mcpu=v4 -target bpf -c -o /dev/null $(XDP_DIR)/$(XDP_SRC); \
 	echo "[OK] check-configs: mem-tier-1g (v4)"; \
 	$(CC) -DOUTBOUND_PORT_MIN=38000 -DOUTBOUND_PORT_MAX=42999 $(INCS) -g -O2 -Wall -Wextra -Werror -mcpu=v4 -target bpf -c -o /dev/null $(XDP_DIR)/$(XDP_SRC); \
