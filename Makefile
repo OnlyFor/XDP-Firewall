@@ -137,11 +137,20 @@ else
 	$(error Invalid MEM_TIER='$(MEM_TIER)' (expected auto, 1g, 2g, 4g, or high))
 endif
 
+# Optional compile-time override for outbound ephemeral port range (e.g. `make OUTBOUND_PORT_MIN=38000 OUTBOUND_PORT_MAX=42999`).
+OUTBOUND_PORT_FLAGS :=
+ifdef OUTBOUND_PORT_MIN
+	OUTBOUND_PORT_FLAGS += -DOUTBOUND_PORT_MIN=$(OUTBOUND_PORT_MIN)
+endif
+ifdef OUTBOUND_PORT_MAX
+	OUTBOUND_PORT_FLAGS += -DOUTBOUND_PORT_MAX=$(OUTBOUND_PORT_MAX)
+endif
+
 # Flags.
 # BPF ISA v4 requires Linux 6.6+ and Clang/LLVM 18+; override with `make xdp BPF_CPU=v3` for older kernels (5.3+).
 BPF_CPU ?= v4
-FLAGS = -g0 -O3 -ffast-math -march=$(MCPU) -mtune=$(MCPU) -flto -falign-functions=32 -falign-loops=32 -mprefer-vector-width=256 -DXDPFW_MEM_TIER=$(MEM_TIER_ID)
-FLAGS_XDP = -g -O2 -mcpu=$(BPF_CPU) -DXDPFW_MEM_TIER=$(MEM_TIER_ID)
+FLAGS = -g0 -O3 -ffast-math -march=$(MCPU) -mtune=$(MCPU) -flto -falign-functions=32 -falign-loops=32 -mprefer-vector-width=256 -DXDPFW_MEM_TIER=$(MEM_TIER_ID) $(OUTBOUND_PORT_FLAGS)
+FLAGS_XDP = -g -O2 -mcpu=$(BPF_CPU) -DXDPFW_MEM_TIER=$(MEM_TIER_ID) $(OUTBOUND_PORT_FLAGS)
 FLAGS_LOADER =
 
 ifeq ($(LIBXDP_STATIC), 1)
@@ -160,9 +169,9 @@ TEST_INCS = -I $(SRC_DIR) -I $(XDP_TOOLS_HEADERS) -I $(LIBBPF_SRC)
 
 test:
 	mkdir -p $(BUILD_DIR)/tests
-	$(CC) $(TEST_INCS) $(TEST_FLAGS) -D__LIBXDP_STATIC__ -DLOG_RECHECK_SEC=2 -ffunction-sections -fdata-sections -Wl,--gc-sections -o $(BUILD_DIR)/tests/userspace tests/userspace.c $(LOADER_UTILS_DIR)/config.c $(LOADER_UTILS_DIR)/helpers.c $(LOADER_UTILS_DIR)/xdp.c $(LOADER_UTILS_DIR)/stats.c $(LOADER_UTILS_DIR)/logging.c -lconfig
+	$(CC) $(TEST_INCS) $(TEST_FLAGS) $(OUTBOUND_PORT_FLAGS) -D__LIBXDP_STATIC__ -DLOG_RECHECK_SEC=2 -ffunction-sections -fdata-sections -Wl,--gc-sections -o $(BUILD_DIR)/tests/userspace tests/userspace.c $(LOADER_UTILS_DIR)/config.c $(LOADER_UTILS_DIR)/helpers.c $(LOADER_UTILS_DIR)/xdp.c $(LOADER_UTILS_DIR)/stats.c $(LOADER_UTILS_DIR)/logging.c -lconfig
 	$(BUILD_DIR)/tests/userspace
-	$(CC) $(TEST_INCS) $(TEST_FLAGS) -D__LIBXDP_STATIC__ -Wno-pass-failed -o $(BUILD_DIR)/tests/packets tests/packets.c
+	$(CC) $(TEST_INCS) $(TEST_FLAGS) $(OUTBOUND_PORT_FLAGS) -D__LIBXDP_STATIC__ -Wno-pass-failed -o $(BUILD_DIR)/tests/packets tests/packets.c
 	$(BUILD_DIR)/tests/packets
 
 # Compile-matrix guard for common config.h macro combinations (catches #ifdef rot with -Wall -Wextra -Werror).
@@ -190,7 +199,9 @@ check-configs:
 	run_cfg "no-inbound-sock (v4)" v4 -e 's|^#define ENABLE_TCP_INBOUND_SOCK_CHECK|// #define ENABLE_TCP_INBOUND_SOCK_CHECK|'; \
 	run_cfg "no-allow-cache (v4)" v4 -e 's|^#define ENABLE_ALLOW_CACHE|// #define ENABLE_ALLOW_CACHE|'; \
 	$(CC) -DXDPFW_MEM_TIER=1 $(INCS) -g -O2 -Wall -Wextra -Werror -mcpu=v4 -target bpf -c -o /dev/null $(XDP_DIR)/$(XDP_SRC); \
-	echo "[OK] check-configs: mem-tier-1g (v4)"
+	echo "[OK] check-configs: mem-tier-1g (v4)"; \
+	$(CC) -DOUTBOUND_PORT_MIN=38000 -DOUTBOUND_PORT_MAX=42999 $(INCS) -g -O2 -Wall -Wextra -Werror -mcpu=v4 -target bpf -c -o /dev/null $(XDP_DIR)/$(XDP_SRC); \
+	echo "[OK] check-configs: custom-outbound-range-5000 (v4)"
 
 # Loader program.
 loader: loader_utils
@@ -283,6 +294,26 @@ xdp:
 					echo "[ERROR] TCP DNAT overlapping a host LISTEN port misclassifies traffic as orphan packets; Docker bridge mapping or UDP port hopping triggers PORT_SCAN_STRIKES false bans." >&2; \
 					echo "[ERROR] Verify with 'ss -tulnp', set PORT_SCAN_STRIKES 0 if using PREROUTING DNAT/REDIRECT, then pass NAT_CHECK_WARN=1 (or SKIP_NAT_CHECK=1), or disable these options in $(COMMON_DIR)/config.h." >&2; \
 					exit 1; \
+				fi; \
+			fi; \
+		fi; \
+	fi
+	@if [ "$(SKIP_KERNEL_CHECK)" != "1" ] && command -v ss >/dev/null 2>&1; then \
+		ob_defs=$$($(CC) -E -dM -I $(SRC_DIR) $(OUTBOUND_PORT_FLAGS) $(COMMON_DIR)/config.h); \
+		if printf '%s\n' "$$ob_defs" | grep -q '^#define ENABLE_OUTBOUND_BYPASS'; then \
+			ob_min=$$(printf '%s\n' "$$ob_defs" | awk '/^#define OUTBOUND_PORT_MIN / {print $$3}'); \
+			ob_max=$$(printf '%s\n' "$$ob_defs" | awk '/^#define OUTBOUND_PORT_MAX / {print $$3}'); \
+			if [ -n "$$ob_min" ] && [ -n "$$ob_max" ]; then \
+				port_hits=$$(ss -tulnH 2>/dev/null | awk -v pmin="$$ob_min" -v pmax="$$ob_max" '{ \
+					if ($$1 != "tcp" && $$1 != "udp") next; \
+					port = $$5; sub(/.*:/, "", port); \
+					if (port ~ /^[0-9]+$$/ && (port + 0) >= pmin && (port + 0) <= pmax) \
+						printf "  [%s/%s] %s\n", $$1, $$2, $$5; \
+				}' || true); \
+				if [ -n "$$port_hits" ]; then \
+					echo "[WARNING] Detected host sockets bound within OUTBOUND_PORT_MIN..MAX ($$ob_min..$$ob_max):" >&2; \
+					printf '%s\n' "$$port_hits" >&2; \
+					echo "[WARNING] Host listening services must not overlap OUTBOUND_PORT_MIN..MAX (UDP listeners bypass Stage 7 rules; TCP listeners risk EADDRINUSE). Adjust OUTBOUND_PORT_MIN/MAX (e.g. make OUTBOUND_PORT_MIN=44000 OUTBOUND_PORT_MAX=45999) or ignore active ephemeral UDP outbound sockets." >&2; \
 				fi; \
 			fi; \
 		fi; \

@@ -2611,7 +2611,11 @@ int main(void)
         assert(mock_block_updates == prev_blk);
         p4_udp->dest = htons(123);
         assert(run(priv4_pkt, p4_len) == XDP_PASS);
-        p4_udp->dest = htons(40000);
+#ifdef ENABLE_OUTBOUND_BYPASS
+        p4_udp->dest = htons(OUTBOUND_PORT_MIN);
+#else
+        p4_udp->dest = htons(42000);
+#endif
         assert(run(priv4_pkt, p4_len) == XDP_PASS);
         filter = (filter_t){.set = 1, .action = 0, .block_time = 120};
 #endif

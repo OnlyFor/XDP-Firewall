@@ -376,8 +376,14 @@ UDP_JUNK_PORTS(HOT_ASSERT_NO_UDP_JUNK_PORT, HOT_ASSERT_NO_UDP_JUNK_RANGE)
 #ifndef ENABLE_FILTERS
 #error "ENABLE_OUTBOUND_BYPASS requires ENABLE_FILTERS (needs L4 header parsing: tcph/udph)"
 #endif
-#define OUTBOUND_PORT_MIN 40000
-#define OUTBOUND_PORT_MAX 41999
+// 允许在编译时通过 `make OUTBOUND_PORT_MIN=38000 OUTBOUND_PORT_MAX=42999` 覆写，或直接修改下方默认值；
+// OUTBOUND_UDP_UNCONN_PORT_BUCKETS 会自动按范围长度向上取整到 2 的幂（建议控制在 2000–4096 以内以兼顾桶内存与缓存命中）。
+#ifndef OUTBOUND_PORT_MIN
+#define OUTBOUND_PORT_MIN 42000
+#endif
+#ifndef OUTBOUND_PORT_MAX
+#define OUTBOUND_PORT_MAX 43999
+#endif
 #if OUTBOUND_PORT_MIN < 1024 || OUTBOUND_PORT_MAX > 65535 || OUTBOUND_PORT_MIN > OUTBOUND_PORT_MAX
 #error "OUTBOUND_PORT_MIN/OUTBOUND_PORT_MAX must satisfy 1024 <= MIN <= MAX <= 65535"
 #endif
@@ -425,9 +431,9 @@ UDP_JUNK_PORTS(JUNK_ASSERT_NO_OUTBOUND_OVERLAP_PORT, JUNK_ASSERT_NO_OUTBOUND_OVE
 //     让正常高速 QUIC/BBR/Hysteria2 通过丢包自然降速，避免 1G VPS 跑高速代理/HTTP3 时误封 CDN IP；
 //   - Tier 2（硬滥用，BLOCK_IP_*）：仅当单 IP 无视拥塞控制持续猛灌超出硬阈值时，才吊销 map_allow_ip 并封禁 BLOCK_TIME 秒；
 //   - 仅跑 DNS/NTP/STUN 时可收紧为 FLOW 1000/1MB、IP 2000/2MB、PORT 4000/4MB、BLOCK_IP 5000/5MB；
-//   - PORT_* 为按本地目标端口（dport & 2047，固定 48KB ARRAY，覆盖 2000 端口零碰撞）统计的总上限，用于防御随机源 IP 泛洪；
+//   - PORT_* 为按本地目标端口（dport & (BUCKETS - 1)，按范围长度自动向上取整为 2 的幂，默认 2048 桶 / 48KB 零碰撞）统计的总上限，用于防御随机源 IP 泛洪；
 //   - 未连接 UDP 有意不授予 map_allow_ip 护盾：若 xdpfw.conf 末尾为带 block_time > 0 的默认 DROP 规则，
-//     建议在其前一行加 { action = 0, udp_enabled = true, udp_dport = "40000-41999", block_time = 0 } 防止滞后包误封。
+//     建议在其前一行加 { action = 0, udp_enabled = true, udp_dport = "42000-43999", block_time = 0 } 防止滞后包误封。
 #define OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS 10000     // Tier 1 单流软限速 PPS（超限只丢不封，~100 Mbps @1250B），0 = 不检查
 #define OUTBOUND_UDP_UNCONN_MAX_FLOW_BPS 12500000  // Tier 1 单流软限速 BPS（~100 Mbps，超限只丢不封），0 = 不检查
 #define OUTBOUND_UDP_UNCONN_MAX_IP_PPS   12000     // Tier 1 单 IP 独立软限速 PPS（建议 <= PORT/2，~120 Mbps @1250B），0 = 不检查
@@ -477,7 +483,28 @@ UDP_JUNK_PORTS(JUNK_ASSERT_NO_OUTBOUND_OVERLAP_PORT, JUNK_ASSERT_NO_OUTBOUND_OVE
 #endif
 #if OUTBOUND_UDP_UNCONN_PORT_MAX_PPS > 0 || OUTBOUND_UDP_UNCONN_PORT_MAX_BPS > 0
 #define ENABLE_OUTBOUND_UDP_UNCONN_PORT_RL
+#ifndef OUTBOUND_UDP_UNCONN_PORT_BUCKETS
+#define OUTBOUND_PORT_COUNT (OUTBOUND_PORT_MAX - OUTBOUND_PORT_MIN + 1)
+#if OUTBOUND_PORT_COUNT <= 256
+#define OUTBOUND_UDP_UNCONN_PORT_BUCKETS 256
+#elif OUTBOUND_PORT_COUNT <= 512
+#define OUTBOUND_UDP_UNCONN_PORT_BUCKETS 512
+#elif OUTBOUND_PORT_COUNT <= 1024
+#define OUTBOUND_UDP_UNCONN_PORT_BUCKETS 1024
+#elif OUTBOUND_PORT_COUNT <= 2048
 #define OUTBOUND_UDP_UNCONN_PORT_BUCKETS 2048
+#elif OUTBOUND_PORT_COUNT <= 4096
+#define OUTBOUND_UDP_UNCONN_PORT_BUCKETS 4096
+#elif OUTBOUND_PORT_COUNT <= 8192
+#define OUTBOUND_UDP_UNCONN_PORT_BUCKETS 8192
+#elif OUTBOUND_PORT_COUNT <= 16384
+#define OUTBOUND_UDP_UNCONN_PORT_BUCKETS 16384
+#elif OUTBOUND_PORT_COUNT <= 32768
+#define OUTBOUND_UDP_UNCONN_PORT_BUCKETS 32768
+#else
+#define OUTBOUND_UDP_UNCONN_PORT_BUCKETS 65536
+#endif
+#endif
 #if (OUTBOUND_UDP_UNCONN_PORT_BUCKETS < 1) || ((OUTBOUND_UDP_UNCONN_PORT_BUCKETS & (OUTBOUND_UDP_UNCONN_PORT_BUCKETS - 1)) != 0)
 #error "OUTBOUND_UDP_UNCONN_PORT_BUCKETS must be a positive power of two"
 #endif
