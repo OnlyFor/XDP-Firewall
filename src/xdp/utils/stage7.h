@@ -37,7 +37,8 @@ static __always_inline void revoke_allow_ip_shield(
 #endif
 
 #if (defined(ENABLE_TCP_SYN_IP_RL) && (TCP_SYN_IP_COLD_MAX_PPS > 0) && (TCP_SYN_IP_COLD_MAX_PPS < TCP_SYN_IP_MAX_PPS)) || \
-    defined(ENABLE_PORT_SCAN_STRIKES)
+    defined(ENABLE_PORT_SCAN_STRIKES) || \
+    (defined(ENABLE_FILTERS) && (defined(ENABLE_OUTBOUND_ALLOW_IP_SHIELD) || defined(ENABLE_ALLOW_CACHE)))
 static __always_inline int has_allow_ip_shield(
     struct iphdr *iph,
     struct ipv6hdr *iph6,
@@ -85,7 +86,6 @@ static __always_inline int port_scan_strike_update(void *map, const void *key, u
         }
         st->prev_dport = st->last_dport;
         st->last_dport = dport_host;
-        st->expire = now + win_ns;
         if (st->strikes < 255)
         {
             st->strikes++;
@@ -145,10 +145,12 @@ static __always_inline int check_per_ip_syn_icmp_rl(
       !(defined(ENABLE_ICMP_IP_RL) && (ICMP_IP_BLOCK_TIME > 0))
     (void)dst_ip6;
 #endif
-#ifndef ENABLE_TCP_SYN_IP_RL
-    (void)is_pure_syn;
+#if !defined(ENABLE_TCP_SYN_IP_RL) || (TCP_SYN_IP_BLOCK_TIME == 0)
     (void)syn_sport;
     (void)syn_dport;
+#endif
+#ifndef ENABLE_TCP_SYN_IP_RL
+    (void)is_pure_syn;
 #else
     if (unlikely(is_pure_syn))
     {
@@ -678,18 +680,9 @@ static __always_inline int handle_filter_drop(
             }
             else
 #endif
-            if (iph)
             {
-                u64 *allow_exp = bpf_map_lookup_elem(&map_allow_ip, &iph->saddr);
-                shielded = (allow_exp && *allow_exp > now);
+                shielded = has_allow_ip_shield(iph, iph6, src_ip6, now);
             }
-#ifdef ENABLE_IPV6
-            else if (iph6)
-            {
-                u64 *allow_exp6 = bpf_map_lookup_elem(&map_allow_ip6, src_ip6);
-                shielded = (allow_exp6 && *allow_exp6 > now);
-            }
-#endif
         }
 #endif
         if (!shielded)

@@ -599,7 +599,7 @@ int xdp_prog_main(struct xdp_md *ctx)
         }
 
 #ifdef ENABLE_FILTER_LOGGING
-        if (rule.log > 0 && guard_mode != ALLOW_GUARD_ORPHAN_ACK)
+        if (rule.log > 0 && guard_mode == ALLOW_GUARD_NORMAL)
         {
             log_filter_msg(iph, iph6, src_port, dst_port, protocol, now,
                            ip_pps, ip_bps, flow_pps, flow_bps, pkt_len,

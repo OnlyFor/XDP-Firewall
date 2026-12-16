@@ -44,6 +44,7 @@ static __noinline int is_orphan_inbound_tcp4(struct xdp_md *ctx, u32 l4_offset)
     }
 
     int ret = INBOUND_TCP_OK;
+#ifdef ENABLE_TCP_INBOUND_SOCK_CHECK
     if (sk->state == BPF_TCP_LISTEN)
     {
         if (tcph->syn && !tcph->ack && !tcph->rst && !tcph->fin)
@@ -67,6 +68,7 @@ static __noinline int is_orphan_inbound_tcp4(struct xdp_md *ctx, u32 l4_offset)
             ret = INBOUND_TCP_ORPHAN_DROP;
         }
     }
+#endif
 
     bpf_sk_release(sk);
     return ret;
@@ -103,6 +105,7 @@ static __noinline int is_orphan_inbound_tcp6(struct xdp_md *ctx, u32 l4_offset)
     }
 
     int ret = INBOUND_TCP_OK;
+#ifdef ENABLE_TCP_INBOUND_SOCK_CHECK
     if (sk->state == BPF_TCP_LISTEN)
     {
         if (tcph->syn && !tcph->ack && !tcph->rst && !tcph->fin)
@@ -126,6 +129,7 @@ static __noinline int is_orphan_inbound_tcp6(struct xdp_md *ctx, u32 l4_offset)
             ret = INBOUND_TCP_ORPHAN_DROP;
         }
     }
+#endif
 
     bpf_sk_release(sk);
     return ret;

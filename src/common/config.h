@@ -99,11 +99,12 @@
 //     2. Stage 7 命中宽泛 ALLOW 规则或默认 PASS，但宿主机无对应监听 socket（sk == NULL）的未开放 TCP/UDP 端口：
 //        同时禁止写入 map_allow / map_allow_ip（防白嫖护盾），前 N-1 次记 PASS_CLOSED_PORT；
 //   - 单/双端口滞后重传或输错端口反复命中（A->A 或 A->B->A）时 strikes 不递增（永远只丢/透传不封）；
-//   - 在 PORT_SCAN_WINDOW_SEC 秒内连续撞击 >= PORT_SCAN_STRIKES 个不同目的端口，判定为低速跨端口扫描，
+//   - 在 PORT_SCAN_WINDOW_SEC 秒固定窗口内连续撞击 >= PORT_SCAN_STRIKES 个不同目的端口，判定为低速跨端口扫描，
 //     直接写入 map_block 封禁 PORT_SCAN_BLOCK_TIME 秒并记 DROP_PORT_SCAN / [PORT_SCAN] 日志；
-//   - 注意：路径 2 假设服务运行在宿主机本地（无 PREROUTING DNAT / Docker bridge 转发）。
+//   - 注意：依赖 ENABLE_OUTBOUND_BYPASS 约束本机出站临时端口范围（关闭出站旁路时自动禁用，避免误封滞后出站回包），
+//     且路径 2 假设服务运行在宿主机本地（无 PREROUTING DNAT / Docker bridge 转发）。
 #define PORT_SCAN_STRIKES    3     // 触发封禁的不同目的端口踩雷次数（>= 2 启用，0 = 关闭）
-#define PORT_SCAN_WINDOW_SEC 60    // 踩雷统计滑动窗口（秒）
+#define PORT_SCAN_WINDOW_SEC 60    // 踩雷统计时间窗口（秒）
 #define PORT_SCAN_BLOCK_TIME 900   // 命中跨端口扫描后的封禁秒数（默认 15 分钟，与 JUNK_FILTER_BLOCK_TIME 对齐）
 #define PORT_SCAN_RL_MAX     4096  // 踩雷状态 LRU 容量（v4/v6 合计 ~0.4 MB）
 #if PORT_SCAN_STRIKES < 0 || PORT_SCAN_STRIKES == 1 || PORT_SCAN_STRIKES > 255 || \
@@ -111,7 +112,7 @@
     PORT_SCAN_RL_MAX < 1
 #error "PORT_SCAN_* settings out of range (STRIKES 0 or 2..255, WINDOW >= 1, BLOCK_TIME 1..16777215, RL_MAX >= 1)"
 #endif
-#if defined(ENABLE_FILTERS) && (PORT_SCAN_STRIKES >= 2)
+#if defined(ENABLE_FILTERS) && defined(ENABLE_OUTBOUND_BYPASS) && (PORT_SCAN_STRIKES >= 2)
 #define ENABLE_PORT_SCAN_STRIKES
 #endif
 
