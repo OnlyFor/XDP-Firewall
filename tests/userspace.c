@@ -372,6 +372,8 @@ static void test_maps(void)
             assert(hdl_filters_rb_event(&cfg, &f_ev, sizeof(f_ev)) == 0);
             f_ev.flags = FILTER_LOG_FLAG_BLOCK_SHIELDED;
             assert(hdl_filters_rb_event(&cfg, &f_ev, sizeof(f_ev)) == 0);
+            f_ev.flags = FILTER_LOG_FLAG_BLOCK_SKIPPED;
+            assert(hdl_filters_rb_event(&cfg, &f_ev, sizeof(f_ev)) == 0);
 #ifdef OUTBOUND_BYPASS_LOG_ID
             filter_log_event_t ob_u_ev = {
                 .filter_id = OUTBOUND_BYPASS_LOG_ID,
@@ -436,6 +438,7 @@ static void test_maps(void)
         assert(p3 != NULL && strstr(p3 + 1, "][0] separate-stderr-line\n") == NULL);
         assert(strstr(buf, "Filter Block Time => 60, Filter Allow Time => 0") != NULL);
         assert(strstr(buf, "Filter Block Time => 0 [shielded], Filter Allow Time => 0") != NULL);
+        assert(strstr(buf, "Filter Block Time => 0 [non-blockable], Filter Allow Time => 0") != NULL);
 #ifdef OUTBOUND_BYPASS_LOG_ID
         assert(strstr(buf, "Allow IP Time => 0 [unconn], length => 60") != NULL);
 #endif

@@ -12,7 +12,8 @@
 #include <xdp/utils/maps.h>
 
 #if (defined(ENABLE_TCP_SYN_IP_RL) && (TCP_SYN_IP_BLOCK_TIME > 0) && (TCP_SYN_IP_SHIELD_REVOKE_PPS > 0)) || \
-    (defined(ENABLE_FILTERS) && defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN) && defined(ENABLE_OUTBOUND_UDP_UNCONN_BLOCK))
+    (defined(ENABLE_FILTERS) && defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN) && defined(ENABLE_OUTBOUND_UDP_UNCONN_BLOCK)) || \
+    (defined(ENABLE_FILTERS) && defined(ENABLE_ALLOW_CACHE))
 static __always_inline void revoke_allow_ip_shield(
     struct iphdr *iph,
     struct ipv6hdr *iph6,
@@ -456,6 +457,7 @@ static __always_inline int handle_filter_drop(
     (void)flow_bps;
 #endif
     int shielded = 0;
+    int block_skipped = 0;
 
     // Before dropping, update the block map.
     if (rule->block_time > 0)
@@ -471,16 +473,7 @@ static __always_inline int handle_filter_drop(
 #ifdef ENABLE_ALLOW_CACHE
             if (allow_over_rate)
             {
-                if (iph)
-                {
-                    bpf_map_delete_elem(&map_allow_ip, &iph->saddr);
-                }
-#ifdef ENABLE_IPV6
-                else if (iph6)
-                {
-                    bpf_map_delete_elem(&map_allow_ip6, src_ip6);
-                }
-#endif
+                revoke_allow_ip_shield(iph, iph6, src_ip6);
             }
             else
 #endif
@@ -508,6 +501,10 @@ static __always_inline int handle_filter_drop(
                 {
                     bpf_map_update_elem(&map_block, &iph->saddr, &new_time, BPF_ANY);
                 }
+                else
+                {
+                    block_skipped = 1;
+                }
             }
 #ifdef ENABLE_IPV6
             else if (iph6)
@@ -515,6 +512,10 @@ static __always_inline int handle_filter_drop(
                 if (!is_non_blockable_src6(src_ip6))
                 {
                     bpf_map_update_elem(&map_block6, src_ip6, &new_time, BPF_ANY);
+                }
+                else
+                {
+                    block_skipped = 1;
                 }
             }
 #endif
@@ -525,11 +526,11 @@ static __always_inline int handle_filter_drop(
     if (rule->log > 0)
     {
         int should_log = 1;
-        if (shielded)
+        if (shielded || block_skipped)
         {
-            // Throttle shielded drop logs per (src_ip, dst_ip, 0, 0, protocol) via map_outbound_log
-            // so a shielded peer scanning ports or varying src_port uses at most 1 slot and never
-            // collides with real outbound 5-tuple or unconnected-UDP local-endpoint keys.
+            // Throttle non-banned drop logs (shielded peers & non-blockable internal/local sources)
+            // per (src_ip, dst_ip, 0, 0, protocol) via map_outbound_log so repeated packets cannot
+            // flood the ringbuf.
 #if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_BYPASS_LOG)
             should_log = outbound_log_cache_check(iph, iph6, src_ip6, dst_ip6,
                                                   0, 0, protocol, now);
@@ -539,12 +540,15 @@ static __always_inline int handle_filter_drop(
         }
         if (should_log)
         {
+            u8 log_flags = shielded ? FILTER_LOG_FLAG_BLOCK_SHIELDED
+                         : (block_skipped ? FILTER_LOG_FLAG_BLOCK_SKIPPED : 0);
             log_filter_msg(iph, iph6, src_port, dst_port, protocol, now,
                            ip_pps, ip_bps, flow_pps, flow_bps, pkt_len,
-                           (int)rule->matched_id,
-                           shielded ? FILTER_LOG_FLAG_BLOCK_SHIELDED : 0);
+                           (int)rule->matched_id, log_flags);
         }
     }
+#else
+    (void)block_skipped;
 #endif
 
     inc_pkt_stats(stats, shielded ? XDP_REASON_DROP_FILTER_SHIELDED : XDP_REASON_DROP_FILTER);

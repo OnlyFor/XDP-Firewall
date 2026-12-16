@@ -178,6 +178,7 @@ struct flow6
 
 #define FILTER_LOG_FLAG_BLOCK_SHIELDED  (1U << 0)
 #define FILTER_LOG_FLAG_OUTBOUND_UNCONN (1U << 1)
+#define FILTER_LOG_FLAG_BLOCK_SKIPPED   (1U << 2)
 
 struct filter_log_event
 {

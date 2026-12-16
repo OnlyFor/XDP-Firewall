@@ -95,7 +95,7 @@
 #define MAX_MY_IPS 32
 
 // Enables NDP filtering.
-// Drops NDP NS/NA whose target address does not match configured IPv6 addresses.
+// Drops NDP NS whose target address does not match configured IPv6 addresses.
 #define ENABLE_NDP_FILTER
 #if defined(ENABLE_NDP_FILTER) && !defined(ENABLE_IPV6)
 #error "ENABLE_NDP_FILTER requires ENABLE_IPV6"
@@ -395,14 +395,14 @@ UDP_JUNK_PORTS(JUNK_ASSERT_NO_OUTBOUND_OVERLAP_PORT, JUNK_ASSERT_NO_OUTBOUND_OVE
 //   - PORT_* 为按本地目标端口（dport & 2047，固定 48KB ARRAY，覆盖 2000 端口零碰撞）统计的总上限，用于防御随机源 IP 泛洪；
 //   - 未连接 UDP 有意不授予 map_allow_ip 护盾：若 xdpfw.conf 末尾为带 block_time > 0 的默认 DROP 规则，
 //     建议在其前一行加 { action = 0, udp_enabled = true, udp_dport = "40000-41999", block_time = 0 } 防止滞后包误封。
-#define OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS 6000      // Tier 1 单流软限速 PPS（超限只丢不封），0 = 不检查
+#define OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS 10000     // Tier 1 单流软限速 PPS（超限只丢不封，~100 Mbps @1250B），0 = 不检查
 #define OUTBOUND_UDP_UNCONN_MAX_FLOW_BPS 12500000  // Tier 1 单流软限速 BPS（~100 Mbps，超限只丢不封），0 = 不检查
-#define OUTBOUND_UDP_UNCONN_MAX_IP_PPS   10000     // Tier 1 单 IP 独立软限速 PPS（建议 <= PORT/2，超限只丢不封），0 = 不检查
+#define OUTBOUND_UDP_UNCONN_MAX_IP_PPS   12000     // Tier 1 单 IP 独立软限速 PPS（建议 <= PORT/2，~120 Mbps @1250B），0 = 不检查
 #define OUTBOUND_UDP_UNCONN_MAX_IP_BPS   15000000  // Tier 1 单 IP 独立软限速 BPS（~120 Mbps，建议 <= PORT/2，超限只丢不封），0 = 不检查
 #define OUTBOUND_UDP_UNCONN_IP_RL_MAX    4096      // 单 IP 未连接 UDP 独立限速 LRU 容量（v4/v6 合计 ~0.8 MB）
-#define OUTBOUND_UDP_UNCONN_PORT_MAX_PPS 20000     // 单本地端口总 PPS 上限（防随机源 IP 泛洪），0 = 不检查
+#define OUTBOUND_UDP_UNCONN_PORT_MAX_PPS 24000     // 单本地端口总 PPS 上限（防随机源 IP 泛洪，~240 Mbps @1250B），0 = 不检查
 #define OUTBOUND_UDP_UNCONN_PORT_MAX_BPS 30000000  // 单本地端口总 BPS 上限（~240 Mbps），0 = 不检查
-#define OUTBOUND_UDP_UNCONN_BLOCK_IP_PPS 18000     // Tier 2 单 IP 硬拉黑 PPS（无视丢包持续泛洪时吊销护盾并封禁），0 = 不按 PPS 拉黑
+#define OUTBOUND_UDP_UNCONN_BLOCK_IP_PPS 20000     // Tier 2 单 IP 硬拉黑 PPS（~200 Mbps @1250B，吊销护盾并封禁），0 = 不按 PPS 拉黑
 #define OUTBOUND_UDP_UNCONN_BLOCK_IP_BPS 25000000  // Tier 2 单 IP 硬拉黑 BPS（~200 Mbps，吊销护盾并封禁），0 = 不按 BPS 拉黑
 #define OUTBOUND_UDP_UNCONN_BLOCK_TIME   300       // Tier 2 硬拉黑封禁秒数，0 = 全局只丢不封
 #if (OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS < 0 || OUTBOUND_UDP_UNCONN_MAX_FLOW_BPS < 0 || \

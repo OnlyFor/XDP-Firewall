@@ -2390,13 +2390,21 @@ int main(void)
         assert(counters.cnt[XDP_REASON_DROP_NDP_INVALID] == prev_ndp_inv + 1);
         ndp_ip6->hop_limit = 255;
 
-        // 4) Valid RA (134) and NA (136) -> XDP_PASS + ALLOW_NDP.
+        // 4) Valid RA (134) and NA (136) -> XDP_PASS + ALLOW_NDP;
+        //    truncated RA (< 16B) and NA with unspecified :: source -> DROP_NDP_INVALID.
         ndp_h->icmp6_type = 134;
         assert(run(ndp_pkt, ndp_len) == XDP_PASS);
         assert(counters.cnt[XDP_REASON_ALLOW_NDP] == prev_allow_ndp + 2);
+        ndp_ip6->payload_len = htons(12);
+        assert(run(ndp_pkt, sizeof(*ndp_eth) + sizeof(*ndp_ip6) + 12) == XDP_DROP);
+        assert(counters.cnt[XDP_REASON_DROP_NDP_INVALID] == prev_ndp_inv + 2);
+        ndp_ip6->payload_len = htons(24);
         ndp_h->icmp6_type = 136;
         assert(run(ndp_pkt, ndp_len) == XDP_PASS);
         assert(counters.cnt[XDP_REASON_ALLOW_NDP] == prev_allow_ndp + 3);
+        memset(&ndp_ip6->saddr, 0, sizeof(ndp_ip6->saddr));
+        assert(run(ndp_pkt, ndp_len) == XDP_DROP);
+        assert(counters.cnt[XDP_REASON_DROP_NDP_INVALID] == prev_ndp_inv + 3);
 
         filter = (filter_t){0};
         xdp_rodata_cfg = saved_rodata;
@@ -2406,10 +2414,11 @@ int main(void)
     // Stage 1 IPv6 L3 parity (hop_limit == 0, loopback ::1) and Stage 7 blocklist guardrails
     // (private/link-local/ULA sources are dropped by rule, never inserted into map_block/map_block6).
     {
-        filter = (filter_t){.set = 1, .action = 0, .block_time = 120};
+        filter = (filter_t){.set = 1, .log = 1, .action = 0, .block_time = 120};
+        mock_reset_ob_log();
 
         // 1) IPv4 private/metadata source (169.254.169.254) hitting Stage 7 DROP+block_time:
-        //    dropped as DROP_FILTER, NOT written to map_block.
+        //    dropped as DROP_FILTER, NOT written to map_block, flagged BLOCK_SKIPPED and log-throttled.
         _Alignas(8) unsigned char priv4_buf[2 + sizeof(struct ethhdr) + sizeof(struct iphdr) + sizeof(struct udphdr)] = {0};
         unsigned char *priv4_pkt = priv4_buf + 2;
         struct ethhdr *p4_eth = (void *)priv4_pkt;
@@ -2429,9 +2438,19 @@ int main(void)
         p4_udp->len = htons(sizeof(*p4_udp));
         int prev_blk = mock_block_updates;
         u64 prev_flt = counters.cnt[XDP_REASON_DROP_FILTER];
+#ifdef ENABLE_FILTER_LOGGING
+        int prev_priv_logs = mock_log_submits;
+#endif
         assert(run(priv4_pkt, p4_len) == XDP_DROP);
         assert(counters.cnt[XDP_REASON_DROP_FILTER] == prev_flt + 1);
         assert(mock_block_updates == prev_blk);
+#ifdef ENABLE_FILTER_LOGGING
+        assert(mock_log_submits == prev_priv_logs + 1);
+        assert((mock_log_event.flags & FILTER_LOG_FLAG_BLOCK_SKIPPED) != 0);
+        // Second immediate packet from same non-blockable source is throttled.
+        assert(run(priv4_pkt, p4_len) == XDP_DROP);
+        assert(mock_log_submits == prev_priv_logs + 1);
+#endif
 
 #ifdef ENABLE_UDP_JUNK_FILTER
         // 1b) UDP_AMP_PRIV_SPORTS (NTP sport=123): drops to privileged dport=443 without banning,

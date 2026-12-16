@@ -308,7 +308,8 @@ static __always_inline int prefilter_icmp6(
         {
             u8 s0 = iph6->saddr.in6_u.u6_addr8[0];
             u8 s1 = iph6->saddr.in6_u.u6_addr8[1];
-            if (unlikely(s0 != 0xfe || (s1 & 0xc0) != 0x80))
+            // RFC 4861 §4.2: Router Advertisement fixed header is 16 bytes.
+            if (unlikely((void *)icmp6_hdr + 16 > data_end || s0 != 0xfe || (s1 & 0xc0) != 0x80))
             {
                 inc_pkt_stats(stats, XDP_REASON_DROP_NDP_INVALID);
                 return XDP_DROP;
@@ -316,7 +317,8 @@ static __always_inline int prefilter_icmp6(
         }
         else
         {
-            if (unlikely((void *)icmp6_hdr + 24 > data_end))
+            // RFC 4861 §7.1.2: NA (136) must not use unspecified source address ::.
+            if (unlikely((void *)icmp6_hdr + 24 > data_end || (type == 136 && *src_ip6 == 0)))
             {
                 inc_pkt_stats(stats, XDP_REASON_DROP_NDP_INVALID);
                 return XDP_DROP;
@@ -412,6 +414,9 @@ static __always_inline int prefilter_tcp_junk(
 {
 #ifndef ENABLE_IPV6
     (void)iph6;
+    (void)src_ip6;
+    (void)dst_ip6;
+#elif JUNK_FILTER_BLOCK_TIME == 0
     (void)src_ip6;
     (void)dst_ip6;
 #endif
@@ -609,6 +614,11 @@ static __always_inline int prefilter_udp_junk(
     (void)iph6;
     (void)src_ip6;
     (void)dst_ip6;
+#elif JUNK_FILTER_BLOCK_TIME == 0
+    (void)dst_ip6;
+#ifndef ENABLE_NDP_FILTER
+    (void)src_ip6;
+#endif
 #endif
 #if JUNK_FILTER_BLOCK_TIME == 0
     (void)now;

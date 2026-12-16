@@ -343,6 +343,8 @@ int xdp_prog_main(struct xdp_md *ctx)
             return stage_rc;
         }
     }
+#else
+    (void)is_frag_pkt;
 #endif
 
     // =========================================================================
