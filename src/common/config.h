@@ -415,7 +415,8 @@ UDP_JUNK_PORTS(JUNK_ASSERT_NO_OUTBOUND_OVERLAP_PORT, JUNK_ASSERT_NO_OUTBOUND_OVE
 // 落入 Stage 7 动态规则（rule.block_time > 0）将合法对端拉黑进 map_block；
 // 仅写单 IP 护盾（不写 5 元组 map_allow，不放行其他端口规则，也不豁免非出站服务端口的动态拉黑），
 // 活跃期间每半个 TTL 滑动续期一次。
-// 注：map_allow_ip 与入站 allow_cache 有意共用，并复用 ALLOW_CACHE_MAX_* 超速阈值：
+// 注：map_allow_ip 与入站 allow_cache 有意共用（入站 allow_cache 仅对已完成握手的 TCP 授予单 IP 护盾，
+//     入站 UDP 仅写 5 元组 map_allow 保持热路径性能而不授予全局护盾），并复用 ALLOW_CACHE_MAX_* 超速阈值：
 //     入站 allow_cache 命中或 Stage 7 护盾检查触发超速时均会同步删掉该 IP 护盾并走正常封禁；
 //     活跃出站连接在未被拉黑的前提下会在下一个回包立即自愈续上，空闲/历史出站对端超速则立刻失去护盾。
 #define OUTBOUND_BYPASS_ALLOW_IP_TIME 300
@@ -535,7 +536,8 @@ UDP_JUNK_PORTS(JUNK_ASSERT_NO_OUTBOUND_OVERLAP_PORT, JUNK_ASSERT_NO_OUTBOUND_OVE
 
 // 跨端口“踩雷计数”（Port-Scan Strike Counter，默认开启；设为 0 即编译期关闭）：
 //   - 覆盖两条非白名单慢路径（热路径零开销，均豁免显式 src_ip 白名单、map_allow_ip 护盾、出站临时端口与非可拉黑源 IP）：
-//     1. Stage 7 命中通用 block_time == 0 的软丢弃 DROP 规则（非显式 src_ip、非限速条件且非出站临时端口的软丢弃兜底规则）；
+//     1. Stage 7 命中通用 block_time == 0 的软丢弃 DROP 规则（非显式 src_ip、非限速条件且非出站临时端口的软丢弃兜底规则；
+//        若配置了按包特征过滤的 block_time == 0 细粒度软丢弃规则，跨端口命中同样会计入）；
 //     2. Stage 7 命中宽泛 ALLOW 规则或默认 PASS，但宿主机无对应监听 socket（sk == NULL）的未开放 TCP/UDP 端口：
 //        同时禁止写入 map_allow / map_allow_ip（防白嫖护盾），前 N-1 次记 PASS_CLOSED_PORT；
 //   - 单/双端口滞后重传或输错端口反复命中（A->A 或 A->B->A）时 strikes 不递增（永远只丢/透传不封）；

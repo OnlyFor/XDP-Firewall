@@ -2822,14 +2822,22 @@ int main(void)
         assert(mock_block_updates == prev_blk + 1);
         assert(counters.cnt[XDP_REASON_DROP_PORT_SCAN] == prev_ps + 1);
 
-        // Open UDP listener (mock_has_sock = 1) passes as ALLOW_FILTER and populates map_allow_ip.
+        // Open UDP listener (mock_has_sock = 1) passes as ALLOW_FILTER and populates 5-tuple map_allow,
+        // but MUST NOT mint a global map_allow_ip shield (stateless UDP cannot prove a handshake).
         mock_has_sock = 1;
         p4_udp->dest = htons(443);
         u64 prev_flt_allow = counters.cnt[XDP_REASON_ALLOW_FILTER];
+        u64 prev_cache_allow = counters.cnt[XDP_REASON_ALLOW_CACHE];
         assert(run(priv4_pkt, p4_len) == XDP_PASS);
         assert(counters.cnt[XDP_REASON_ALLOW_FILTER] == prev_flt_allow + 1);
 #ifdef ENABLE_ALLOW_CACHE
-        assert(lookup(&map_allow_ip, &p4_ip->saddr) != NULL);
+        assert(lookup(&map_allow_ip, &p4_ip->saddr) == NULL);
+        // Second packet on the same 5-tuple still hits map_allow fast path.
+        assert(run(priv4_pkt, p4_len) == XDP_PASS);
+        assert(counters.cnt[XDP_REASON_ALLOW_CACHE] == prev_cache_allow + 1);
+        assert(lookup(&map_allow_ip, &p4_ip->saddr) == NULL);
+#else
+        (void)prev_cache_allow;
 #endif
         mock_has_sock = 0;
         mock_reset_allow_ip();

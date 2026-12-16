@@ -252,7 +252,10 @@ static __always_inline int has_inbound_udp_sock(
 #endif
 
 #ifdef ENABLE_ALLOW_CACHE
+#include <linux/in.h>
 // Note: map_allow_ip / map_allow_ip6 are intentionally shared with outbound_allow_ip_touch.
+// Only handshake-verified inbound TCP flows mint map_allow_ip here (inbound UDP still populates
+// the 5-tuple map_allow fast path, but cannot forge a global IP shield with a single stateless packet).
 // On inbound over_rate (both allow-cache eviction here and Stage 7 shield checks) we delete
 // map_allow_ip so an idle/past outbound peer flooding inbound loses its shield immediately;
 // an unblocked active outbound flow self-heals on its next return packet without extra map overhead.
@@ -291,10 +294,13 @@ static __noinline void allow_cache_insert4(u32 src_ip, u32 dst_ip, u64 ports_pro
 
     bpf_map_update_elem(&map_allow, &akey, &expire, BPF_ANY);
 
-    u64 *old_ip_exp = bpf_map_lookup_elem(&map_allow_ip, &src_ip);
-    if (!old_ip_exp || expire > *old_ip_exp)
+    if (akey.protocol == IPPROTO_TCP)
     {
-        bpf_map_update_elem(&map_allow_ip, &src_ip, &expire, BPF_ANY);
+        u64 *old_ip_exp = bpf_map_lookup_elem(&map_allow_ip, &src_ip);
+        if (!old_ip_exp || expire > *old_ip_exp)
+        {
+            bpf_map_update_elem(&map_allow_ip, &src_ip, &expire, BPF_ANY);
+        }
     }
 }
 
@@ -334,10 +340,13 @@ static __noinline void allow_cache_insert6(const u128 *src_ip6, const u128 *dst_
 
     bpf_map_update_elem(&map_allow6, &akey6, &expire, BPF_ANY);
 
-    u64 *old_ip6_exp = bpf_map_lookup_elem(&map_allow_ip6, &akey6.src_ip6);
-    if (!old_ip6_exp || expire > *old_ip6_exp)
+    if (akey6.protocol == IPPROTO_TCP)
     {
-        bpf_map_update_elem(&map_allow_ip6, &akey6.src_ip6, &expire, BPF_ANY);
+        u64 *old_ip6_exp = bpf_map_lookup_elem(&map_allow_ip6, &akey6.src_ip6);
+        if (!old_ip6_exp || expire > *old_ip6_exp)
+        {
+            bpf_map_update_elem(&map_allow_ip6, &akey6.src_ip6, &expire, BPF_ANY);
+        }
     }
 }
 #endif

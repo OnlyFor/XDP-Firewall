@@ -665,7 +665,7 @@ static __always_inline int prefilter_udp_junk(
     {
         struct udphdr *udph_j = l4_hdr;
 
-        if (unlikely((void *)udph_j + sizeof(struct udphdr) > data_end))
+        if (unlikely(l4_len < sizeof(struct udphdr) || (void *)udph_j + sizeof(struct udphdr) > data_end))
         {
             inc_pkt_stats(stats, XDP_REASON_DROP_UDP_MALFORMED);
             return XDP_DROP;
