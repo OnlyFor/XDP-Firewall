@@ -7,6 +7,8 @@ stats_per_second = false;
 stdout_update_time = 10000;
 
 filters = (
+    # 开启 ENABLE_PORT_SCAN_STRIKES 后，建议对开放业务端口的 ALLOW 规则配置 allow_time（如 60），
+    # 让已建立的合法 TCP/UDP 流走 allow_cache 热路径，避免每包触发内核 socket lookup。
     {
         enabled = true,
         action = 1

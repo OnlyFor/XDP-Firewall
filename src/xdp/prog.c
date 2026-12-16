@@ -298,7 +298,7 @@ int xdp_prog_main(struct xdp_md *ctx)
 #ifdef ENABLE_ARP_FILTER
     if (iph && protocol == IPPROTO_ICMP)
     {
-        stage_rc = prefilter_icmp4(stats, iph, l4_hdr, data_end, now, &is_non_ndp_icmp);
+        stage_rc = prefilter_icmp4(stats, iph, l4_hdr, data_end, l4_len, now, &is_non_ndp_icmp);
         if (unlikely(stage_rc >= 0))
         {
             return stage_rc;
@@ -308,7 +308,7 @@ int xdp_prog_main(struct xdp_md *ctx)
 #if defined(ENABLE_NDP_FILTER) && defined(ENABLE_IPV6)
     if (iph6 && protocol == IPPROTO_ICMPV6)
     {
-        stage_rc = prefilter_icmp6(stats, iph6, &src_ip6, &dst_ip6, l4_hdr, data_end, now, &is_non_ndp_icmp);
+        stage_rc = prefilter_icmp6(stats, iph6, &src_ip6, &dst_ip6, l4_hdr, data_end, l4_len, now, &is_non_ndp_icmp);
         if (unlikely(stage_rc >= 0))
         {
             return stage_rc;

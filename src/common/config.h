@@ -86,7 +86,7 @@
 //     使用 BPF_MAP_TYPE_LRU_PERCPU_HASH + BPF_F_NO_COMMON_LRU，
 //     map_outbound_udp_port_stats / map_syn_global_rl / map_icmp_global_rl / map_tcp_no_sock_global_rl
 //     切换为 BPF_MAP_TYPE_PERCPU_ARRAY，计数改用普通自增，消除多核 RSS 下的 Cache Line Bouncing 和每包 LOCK XADD；
-//   - map_block / map_allow / map_allow_ip / map_outbound_log（及 v6 版）附加 BPF_F_NO_COMMON_LRU，
+//   - map_block / map_allow / map_allow_ip / map_outbound_log / map_port_scan（及 v6 版）附加 BPF_F_NO_COMMON_LRU，
 //     每核维护独立 LRU 淘汰队列，消除随机源 IP 洪水时的全局 LRU 锁争用。
 // 注意：开启后各限速统计表（ip/flow/udp_unconn_ip/syn/icmp，v4/v6）按 possible_cpus 分配 per-CPU value（每核约增 ~10+ MB 锁定内存），
 //       BPF_F_NO_COMMON_LRU 也会将各表容量按 possible_cpus 静态切分（不可跨核借用），
@@ -508,7 +508,7 @@ UDP_JUNK_PORTS(JUNK_ASSERT_NO_OUTBOUND_OVERLAP_PORT, JUNK_ASSERT_NO_OUTBOUND_OVE
 
 // 跨端口“踩雷计数”（Port-Scan Strike Counter，默认开启；设为 0 即编译期关闭）：
 //   - 覆盖两条非白名单慢路径（热路径零开销，均豁免显式 src_ip 白名单、map_allow_ip 护盾、出站临时端口与非可拉黑源 IP）：
-//     1. Stage 7 命中 block_time == 0 的软丢弃 DROP 规则（非出站临时端口的软丢弃兜底规则）；
+//     1. Stage 7 命中通用 block_time == 0 的软丢弃 DROP 规则（非显式 src_ip 且非出站临时端口的软丢弃兜底规则）；
 //     2. Stage 7 命中宽泛 ALLOW 规则或默认 PASS，但宿主机无对应监听 socket（sk == NULL）的未开放 TCP/UDP 端口：
 //        同时禁止写入 map_allow / map_allow_ip（防白嫖护盾），前 N-1 次记 PASS_CLOSED_PORT；
 //   - 单/双端口滞后重传或输错端口反复命中（A->A 或 A->B->A）时 strikes 不递增（永远只丢/透传不封）；

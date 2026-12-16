@@ -1756,6 +1756,7 @@ int main(void)
     struct icmp6hdr *icmp6 = (void *)(ip6 + 1);
     eth->h_proto = htons(ETH_P_IPV6);
     ip6->version = 6;
+    ip6->payload_len = htons(sizeof(*icmp6));
     ip6->nexthdr = IPPROTO_ICMPV6;
     ip6->hop_limit = 64;
     ip6->saddr.s6_addr[0] = 0x20;
@@ -2829,6 +2830,76 @@ int main(void)
         mock_has_sock = 0;
         mock_reset_allow_ip();
         mock_reset_port_scan();
+
+        // 9) Broad ALLOW rule (allow_time > 0, log = 1) targeting un-socketed outbound ephemeral
+        //    ports (OUTBOUND_PORT_MIN..MAX): MUST pass as PASS_CLOSED_PORT without minting
+        //    map_allow / map_allow_ip, without emitting filter logs, and without port-scan bans.
+        filter = (filter_t){.set = 1, .log = 1, .action = 1, .allow_time = 60};
+        p4_ip->saddr = htonl(0xC6336489u); // 198.51.100.137
+        p4_ip->daddr = htonl(0xCB007101u);
+        p4_udp->source = htons(55557);
+        mock_has_sock = 0;
+        mock_reset_allow_ip();
+        mock_reset_port_scan();
+        prev_blk = mock_block_updates;
+        prev_ps = counters.cnt[XDP_REASON_DROP_PORT_SCAN];
+        prev_closed = counters.cnt[XDP_REASON_PASS_CLOSED_PORT];
+#ifdef ENABLE_FILTER_LOGGING
+        u64 prev_ob_logs = mock_log_submits;
+#endif
+        for (int k = 0; k < PORT_SCAN_STRIKES + 1; k++)
+        {
+            p4_udp->dest = htons((u16)(OUTBOUND_PORT_MIN + 200 + k));
+            assert(run(priv4_pkt, p4_len) == XDP_PASS);
+            assert(counters.cnt[XDP_REASON_PASS_CLOSED_PORT] == prev_closed + (u64)(k + 1));
+#ifdef ENABLE_ALLOW_CACHE
+            assert(lookup(&map_allow_ip, &p4_ip->saddr) == NULL);
+#endif
+        }
+        assert(mock_block_updates == prev_blk);
+        assert(counters.cnt[XDP_REASON_DROP_PORT_SCAN] == prev_ps);
+#ifdef ENABLE_FILTER_LOGGING
+        assert(mock_log_submits == prev_ob_logs);
+#endif
+
+        // 10) Explicit src_ip soft-drop rule (action = 0, block_time = 0) across distinct ports
+        //     must remain drop-only and NOT escalate to a PORT_SCAN ban.
+        p4_ip->saddr = htonl(0xC633648Au); // 198.51.100.138
+        filter = (filter_t){.set = 1, .log = 0, .action = 0, .block_time = 0, .ip.do_src_ip = 1, .ip.src_ip = p4_ip->saddr, .ip.src_cidr = 32};
+        mock_reset_allow_ip();
+        mock_reset_port_scan();
+        prev_blk = mock_block_updates;
+        prev_ps = counters.cnt[XDP_REASON_DROP_PORT_SCAN];
+        for (int k = 0; k < PORT_SCAN_STRIKES + 1; k++)
+        {
+            p4_udp->dest = htons((u16)(8300 + k));
+            assert(run(priv4_pkt, p4_len) == XDP_DROP);
+        }
+        assert(mock_block_updates == prev_blk);
+        assert(counters.cnt[XDP_REASON_DROP_PORT_SCAN] == prev_ps);
+        mock_reset_port_scan();
+#endif
+
+#ifdef ENABLE_ARP_FILTER
+        // 11) Padded 60-byte Ethernet frame carrying IPv4 tot_len = 24 (l4_len = 4 < 8B icmphdr)
+        //     must be rejected as DROP_ICMP4_INVALID even though data_end covers 60 bytes.
+        {
+            _Alignas(8) u8 pad_storage[62] = {0};
+            u8 *pad_icmp4 = pad_storage + 2;
+            struct ethhdr *pe = (struct ethhdr *)pad_icmp4;
+            struct iphdr *pi = (struct iphdr *)(pe + 1);
+            pe->h_proto = htons(ETH_P_IP);
+            pi->version = 4;
+            pi->ihl = 5;
+            pi->ttl = 64;
+            pi->tot_len = htons(24); // 20B IPv4 + 4B truncated ICMPv4 (rest is L2 padding)
+            pi->protocol = IPPROTO_ICMP;
+            pi->saddr = htonl(0xC633648Bu);
+            pi->daddr = htonl(0xCB007101u);
+            u64 prev_icmp4_inv = counters.cnt[XDP_REASON_DROP_ICMP4_INVALID];
+            assert(run(pad_icmp4, 60) == XDP_DROP);
+            assert(counters.cnt[XDP_REASON_DROP_ICMP4_INVALID] == prev_icmp4_inv + 1);
+        }
 #endif
 
         filter = (filter_t){0};

@@ -183,6 +183,7 @@ static __always_inline int prefilter_icmp4(
     struct iphdr *iph,
     void *l4_hdr,
     void *data_end,
+    u16 l4_len,
     u64 now,
     int *is_non_ndp_icmp)
 {
@@ -202,7 +203,7 @@ static __always_inline int prefilter_icmp4(
 
     struct icmphdr *icmph_j = l4_hdr;
 
-    if (unlikely((void *)icmph_j + sizeof(struct icmphdr) > data_end))
+    if (unlikely(l4_len < sizeof(struct icmphdr) || (void *)icmph_j + sizeof(struct icmphdr) > data_end))
     {
         inc_pkt_stats(stats, XDP_REASON_DROP_ICMP4_INVALID);
         return XDP_DROP;
@@ -233,7 +234,8 @@ static __always_inline int prefilter_icmp4(
     {
         struct iphdr *inner_iph = (struct iphdr *)(icmph_j + 1);
 
-        if (unlikely((void *)icmph_j + 36 > data_end ||
+        if (unlikely(l4_len < 36 ||
+                        (void *)icmph_j + 36 > data_end ||
                         inner_iph->version != 4 ||
                         inner_iph->ihl < 5 ||
                         inner_iph->saddr != iph->daddr ||
@@ -269,6 +271,7 @@ static __always_inline int prefilter_icmp6(
     const u128 *dst_ip6,
     void *l4_hdr,
     void *data_end,
+    u16 l4_len,
     u64 now,
     int *is_non_ndp_icmp)
 {
@@ -280,7 +283,7 @@ static __always_inline int prefilter_icmp6(
 #endif
     struct icmp6hdr *icmp6_hdr = l4_hdr;
 
-    if (unlikely((void *)icmp6_hdr + sizeof(struct icmp6hdr) > data_end))
+    if (unlikely(l4_len < sizeof(struct icmp6hdr) || (void *)icmp6_hdr + sizeof(struct icmp6hdr) > data_end))
     {
         inc_pkt_stats(stats, XDP_REASON_DROP_ICMP6_INVALID);
         return XDP_DROP;
@@ -307,7 +310,7 @@ static __always_inline int prefilter_icmp6(
             u8 s0 = iph6->saddr.in6_u.u6_addr8[0];
             u8 s1 = iph6->saddr.in6_u.u6_addr8[1];
             // RFC 4861 §4.2: Router Advertisement fixed header is 16 bytes.
-            if (unlikely((void *)icmp6_hdr + 16 > data_end || s0 != 0xfe || (s1 & 0xc0) != 0x80))
+            if (unlikely(l4_len < 16 || (void *)icmp6_hdr + 16 > data_end || s0 != 0xfe || (s1 & 0xc0) != 0x80))
             {
                 inc_pkt_stats(stats, XDP_REASON_DROP_NDP_INVALID);
                 return XDP_DROP;
@@ -316,7 +319,7 @@ static __always_inline int prefilter_icmp6(
         else
         {
             // RFC 4861 §7.1.2: NA (136) must not use unspecified source address ::.
-            if (unlikely((void *)icmp6_hdr + 24 > data_end || (type == 136 && *src_ip6 == 0)))
+            if (unlikely(l4_len < 24 || (void *)icmp6_hdr + 24 > data_end || (type == 136 && *src_ip6 == 0)))
             {
                 inc_pkt_stats(stats, XDP_REASON_DROP_NDP_INVALID);
                 return XDP_DROP;
@@ -367,7 +370,8 @@ static __always_inline int prefilter_icmp6(
     {
         struct ipv6hdr *inner_iph6 = (struct ipv6hdr *)(icmp6_hdr + 1);
 
-        if (unlikely((void *)icmp6_hdr + 48 > data_end ||
+        if (unlikely(l4_len < 48 ||
+                        (void *)icmp6_hdr + 48 > data_end ||
                         inner_iph6->version != 6 ||
                         (__builtin_memcmp(&inner_iph6->saddr, dst_ip6, sizeof(*dst_ip6)) != 0) ||
                         (inner_iph6->nexthdr != IPPROTO_TCP &&

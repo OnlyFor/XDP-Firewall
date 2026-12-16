@@ -296,24 +296,28 @@ static __always_inline int check_allow_guards(
     (void)now;
 #endif
 #if !defined(ENABLE_TCP_SYN_IP_RL) && !defined(ENABLE_ICMP_IP_RL) && !defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && !defined(ENABLE_PORT_SCAN_STRIKES)
-    (void)exempt_per_ip_rl;
     (void)stats;
     (void)iph;
     (void)iph6;
 #endif
+#if !defined(ENABLE_TCP_SYN_IP_RL) && !defined(ENABLE_ICMP_IP_RL) && !defined(ENABLE_OUTBOUND_BYPASS) && !defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && !defined(ENABLE_PORT_SCAN_STRIKES)
+    (void)exempt_per_ip_rl;
+#endif
 #if !defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && !defined(ENABLE_PORT_SCAN_STRIKES)
     (void)ctx;
     (void)l4_offset;
+#endif
+#if !defined(ENABLE_OUTBOUND_BYPASS) && !defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && !defined(ENABLE_PORT_SCAN_STRIKES)
     (void)has_tcph;
 #endif
-#ifndef ENABLE_PORT_SCAN_STRIKES
+#if !defined(ENABLE_OUTBOUND_BYPASS) && !defined(ENABLE_PORT_SCAN_STRIKES)
     (void)has_udph;
-    (void)src_port;
-#endif
-#if !defined(ENABLE_PORT_SCAN_STRIKES) && (!defined(ENABLE_TCP_INBOUND_SOCK_CHECK) || !defined(ENABLE_OUTBOUND_BYPASS))
     (void)dst_port;
 #endif
-#if !defined(ENABLE_PORT_SCAN_STRIKES) && (!defined(ENABLE_TCP_INBOUND_SOCK_CHECK) || (TCP_NO_SOCK_PASS_MAX_PPS == 0))
+#ifndef ENABLE_PORT_SCAN_STRIKES
+    (void)src_port;
+#endif
+#if !defined(ENABLE_OUTBOUND_BYPASS) && !defined(ENABLE_PORT_SCAN_STRIKES) && (!defined(ENABLE_TCP_INBOUND_SOCK_CHECK) || (TCP_NO_SOCK_PASS_MAX_PPS == 0))
     (void)guard_mode;
 #endif
 #if !defined(ENABLE_TCP_SYN_IP_RL) && (!defined(ENABLE_TCP_INBOUND_SOCK_CHECK) || defined(ENABLE_PORT_SCAN_STRIKES))
@@ -329,6 +333,21 @@ static __always_inline int check_allow_guards(
         {
             return rl_res;
         }
+    }
+#endif
+
+#ifdef ENABLE_OUTBOUND_BYPASS
+    // Outbound ephemeral ports (OUTBOUND_PORT_MIN..MAX) never host local listening services.
+    // Packets reaching here already missed is_local_outbound_flow(), so suppress allow_cache /
+    // map_allow_ip minting (and filter logging) via ALLOW_GUARD_NO_LISTENER while exempting
+    // them from port_scan_strikes so late post-close replies are not falsely banned.
+    if (!exempt_per_ip_rl && (has_tcph || has_udph) && IS_OUTBOUND_PORT(ntohs(dst_port)))
+    {
+        if (guard_mode)
+        {
+            *guard_mode = ALLOW_GUARD_NO_LISTENER;
+        }
+        return XDP_CONTINUE;
     }
 #endif
 
@@ -716,34 +735,47 @@ static __always_inline int handle_filter_drop(
         }
     }
 #ifdef ENABLE_PORT_SCAN_STRIKES
-    else if (has_l4_ports && !IS_OUTBOUND_PORT(ntohs(dst_port)) &&
-             !has_allow_ip_shield(iph, iph6, src_ip6, now))
+    else if (!rule->has_src_ip && has_l4_ports && !IS_OUTBOUND_PORT(ntohs(dst_port)))
     {
-        // Soft-drop rule (block_time == 0) on non-ephemeral ports: single/two-port retries stay
-        // drop-only (ephemeral OUTBOUND_PORT_MIN..MAX is exempt so unconnected outbound UDP late
-        // replies protected by block_time = 0 rules are never falsely banned), while an unshielded
-        // source probing >= PORT_SCAN_STRIKES distinct destination ports within PORT_SCAN_WINDOW_SEC
-        // is escalated to a map_block ban.
-        int scan_banned = 0;
-        u16 dport_host = ntohs(dst_port);
-
-        if (iph && !is_non_blockable_src4(iph->saddr))
+        // Generic soft-drop rule (block_time == 0, no explicit src_ip) on non-ephemeral ports:
+        // single/two-port retries stay drop-only (ephemeral OUTBOUND_PORT_MIN..MAX is exempt so
+        // unconnected outbound UDP late replies protected by block_time = 0 rules are never
+        // falsely banned), while an unshielded (or over-rate) source probing >= PORT_SCAN_STRIKES
+        // distinct destination ports within PORT_SCAN_WINDOW_SEC is escalated to a map_block ban.
+        int scan_shielded = 0;
+#ifdef ENABLE_ALLOW_CACHE
+        if (allow_over_rate)
         {
-            scan_banned = port_scan_strike4(iph->saddr, dport_host, now);
+            revoke_allow_ip_shield(iph, iph6, src_ip6);
         }
-#ifdef ENABLE_IPV6
-        else if (iph6 && !is_non_blockable_src6(src_ip6))
-        {
-            scan_banned = port_scan_strike6(src_ip6, dport_host, now);
-        }
+        else
 #endif
-        if (unlikely(scan_banned))
         {
-            block_src_with_log(iph, iph6, src_ip6, dst_ip6, now, protocol,
-                               ntohs(src_port), dport_host, PORT_SCAN_STRIKES,
-                               PORT_SCAN_BLOCK_TIME, XDP_REASON_DROP_PORT_SCAN);
-            inc_pkt_stats(stats, XDP_REASON_DROP_PORT_SCAN);
-            return XDP_DROP;
+            scan_shielded = has_allow_ip_shield(iph, iph6, src_ip6, now);
+        }
+        if (!scan_shielded)
+        {
+            int scan_banned = 0;
+            u16 dport_host = ntohs(dst_port);
+
+            if (iph && !is_non_blockable_src4(iph->saddr))
+            {
+                scan_banned = port_scan_strike4(iph->saddr, dport_host, now);
+            }
+#ifdef ENABLE_IPV6
+            else if (iph6 && !is_non_blockable_src6(src_ip6))
+            {
+                scan_banned = port_scan_strike6(src_ip6, dport_host, now);
+            }
+#endif
+            if (unlikely(scan_banned))
+            {
+                block_src_with_log(iph, iph6, src_ip6, dst_ip6, now, protocol,
+                                   ntohs(src_port), dport_host, PORT_SCAN_STRIKES,
+                                   PORT_SCAN_BLOCK_TIME, XDP_REASON_DROP_PORT_SCAN);
+                inc_pkt_stats(stats, XDP_REASON_DROP_PORT_SCAN);
+                return XDP_DROP;
+            }
         }
     }
 #endif
