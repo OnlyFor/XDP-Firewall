@@ -351,19 +351,18 @@ int xdp_prog_main(struct xdp_md *ctx)
     // =========================================================================
     // Stage 7: Outbound Bypass, Rate Accounting, Allow Cache & Dynamic Filters
     // =========================================================================
-    struct tcphdr *tcph = NULL;
-    struct udphdr *udph = NULL;
     u16 src_port = 0;
     u16 dst_port = 0;
+    int has_l4_ports = 0;
     int allow_over_rate = 0;
 
 #ifdef ENABLE_FILTERS
     u16 pkt_len = (buff_len > 65535) ? 65535 : (u16)buff_len;
 
+    struct tcphdr *tcph = NULL;
+    struct udphdr *udph = NULL;
     struct icmphdr *icmph = NULL;
     struct icmp6hdr *icmp6h = NULL;
-
-    int has_l4_ports = 0;
 
     // Non-first UDP fragments have no transport header; IP rules still run.
     if (!is_nonfirst_frag)
@@ -592,7 +591,7 @@ int xdp_prog_main(struct xdp_md *ctx)
 
         int guard_mode = ALLOW_GUARD_NORMAL;
         stage_rc = check_allow_guards(ctx, stats, iph, iph6, &src_ip6, &dst_ip6, l4_offset, now,
-                                      protocol, tcph != NULL, udph != NULL, src_port, dst_port,
+                                      protocol, has_l4_ports, src_port, dst_port,
                                       is_pure_syn, syn_sport, syn_dport, is_non_ndp_icmp,
                                       rule.has_src_ip, allow_over_rate, &guard_mode);
         if (unlikely(stage_rc >= 0))
@@ -646,7 +645,7 @@ int xdp_prog_main(struct xdp_md *ctx)
 
     int default_guard = ALLOW_GUARD_NORMAL;
     stage_rc = check_allow_guards(ctx, stats, iph, iph6, &src_ip6, &dst_ip6, l4_offset, now,
-                                  protocol, tcph != NULL, udph != NULL, src_port, dst_port,
+                                  protocol, has_l4_ports, src_port, dst_port,
                                   is_pure_syn, syn_sport, syn_dport, is_non_ndp_icmp,
                                   0, allow_over_rate, &default_guard);
     if (unlikely(stage_rc >= 0))

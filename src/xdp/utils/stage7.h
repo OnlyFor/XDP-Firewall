@@ -271,8 +271,7 @@ static __always_inline int check_allow_guards(
     u32 l4_offset,
     u64 now,
     u8 protocol,
-    int has_tcph,
-    int has_udph,
+    int has_l4_ports,
     u16 src_port,
     u16 dst_port,
     int is_pure_syn,
@@ -289,6 +288,8 @@ static __always_inline int check_allow_guards(
 #if !defined(ENABLE_TCP_SYN_IP_RL) && !defined(ENABLE_ICMP_IP_RL) && !defined(ENABLE_PORT_SCAN_STRIKES)
     (void)src_ip6;
     (void)dst_ip6;
+#endif
+#if !defined(ENABLE_TCP_SYN_IP_RL) && !defined(ENABLE_ICMP_IP_RL) && !defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && !defined(ENABLE_PORT_SCAN_STRIKES)
     (void)protocol;
 #endif
 #if !defined(ENABLE_TCP_SYN_IP_RL) && !defined(ENABLE_ICMP_IP_RL)
@@ -312,10 +313,9 @@ static __always_inline int check_allow_guards(
     (void)l4_offset;
 #endif
 #if !defined(ENABLE_OUTBOUND_BYPASS) && !defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && !defined(ENABLE_PORT_SCAN_STRIKES)
-    (void)has_tcph;
+    (void)has_l4_ports;
 #endif
 #if !defined(ENABLE_OUTBOUND_BYPASS) && !defined(ENABLE_PORT_SCAN_STRIKES)
-    (void)has_udph;
     (void)dst_port;
 #endif
 #ifndef ENABLE_PORT_SCAN_STRIKES
@@ -345,7 +345,7 @@ static __always_inline int check_allow_guards(
     // Packets reaching here already missed is_local_outbound_flow(), so suppress allow_cache /
     // map_allow_ip minting (and filter logging) via ALLOW_GUARD_NO_LISTENER while exempting
     // them from port_scan_strikes so late post-close replies are not falsely banned.
-    if (!exempt_per_ip_rl && (has_tcph || has_udph) && IS_OUTBOUND_PORT(ntohs(dst_port)))
+    if (!exempt_per_ip_rl && has_l4_ports && IS_OUTBOUND_PORT(ntohs(dst_port)))
     {
         if (guard_mode)
         {
@@ -360,7 +360,7 @@ static __always_inline int check_allow_guards(
     {
         int no_listener = 0;
 
-        if (has_tcph)
+        if (has_l4_ports && protocol == IPPROTO_TCP)
         {
 #ifdef ENABLE_PORT_SCAN_STRIKES
             int inbound_state = is_orphan_inbound_tcp(ctx, iph, iph6, l4_offset);
@@ -397,7 +397,7 @@ static __always_inline int check_allow_guards(
 #endif
         }
 #ifdef ENABLE_PORT_SCAN_STRIKES
-        else if (has_udph)
+        else if (has_l4_ports && protocol == IPPROTO_UDP)
         {
             if (unlikely(!has_inbound_udp_sock(ctx, iph, iph6, l4_offset)))
             {
