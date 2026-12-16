@@ -437,6 +437,7 @@ static void test_maps(void)
         assert(dup2(err_fd, STDERR_FILENO) >= 0);
         log_sync_sink(cfg.log_file);
         log_msg(&cfg, 0, 1, "separate-stderr-line");
+        log_flush();
 
         char buf[4096] = {0};
         ssize_t nread = pread(tmp_fd, buf, sizeof(buf) - 1, 0);
@@ -511,6 +512,41 @@ static void test_maps(void)
         ssize_t sep_read = pread(sep_fd, buf, sizeof(buf) - 1, 0);
         assert(sep_read > 0 && buf[0] == '[');
         assert(strstr(buf, "][STATS] Allowed: ") != NULL);
+
+        // Verify ringbuf event logs are buffered in log_file (no per-event fflush)
+        // and written out cleanly on log_flush().
+        {
+            char batch_log[] = P_tmpdir "/xdpfw-batchlog-XXXXXX";
+            int batch_fd = mkstemp(batch_log);
+            assert(batch_fd >= 0);
+            char *saved_log_file = cfg.log_file;
+            cfg.log_file = strdup(batch_log);
+            log_sync_sink(cfg.log_file);
+
+            filter_log_event_t batch_ev = {
+                .filter_id = -(int)XDP_REASON_DROP_PORT_SCAN,
+                .src_ip = inet_addr("198.51.100.37"),
+                .dst_ip = inet_addr("203.0.113.1"),
+                .src_port = htons(54322),
+                .dst_port = htons(8083),
+                .protocol = IPPROTO_TCP,
+                .ip_pps = 3,
+                .length = 60,
+            };
+            assert(hdl_filters_rb_event(&cfg, &batch_ev, sizeof(batch_ev)) == 0);
+            assert(lseek(batch_fd, 0, SEEK_END) == 0);
+            log_flush();
+            assert(lseek(batch_fd, 0, SEEK_END) > 0);
+            memset(buf, 0, sizeof(buf));
+            assert(pread(batch_fd, buf, sizeof(buf) - 1, 0) > 0);
+            assert(strstr(buf, "PORT_SCAN] Blocked TCP packet '198.51.100.37:54322'") != NULL);
+
+            free(cfg.log_file);
+            cfg.log_file = saved_log_file;
+            log_sync_sink(cfg.log_file);
+            close(batch_fd);
+            unlink(batch_log);
+        }
 
         // Verify log_write_line with write_pipe=0 still writes to log_file even when stdout overlaps it.
         off_t sz_before_fileonly = lseek(tmp_fd, 0, SEEK_END);

@@ -47,8 +47,25 @@ static void close_log_fp(void)
     }
 }
 
+void log_flush(void)
+{
+    fflush(stdout);
+    fflush(stderr);
+    if (log_sink.fp)
+    {
+        if (fflush(log_sink.fp) != 0)
+        {
+            u64 now_ms = get_monotonic_ms();
+            close_log_fp();
+            log_sink.fp_has_fail = 1;
+            log_sink.fp_last_fail_ms = now_ms;
+        }
+    }
+}
+
 void log_close(void)
 {
+    log_flush();
     close_log_fp();
     free(log_sink.path);
     memset(&log_sink, 0, sizeof(log_sink));
@@ -198,6 +215,7 @@ static FILE* get_log_fp(u64 now_ms)
         log_sink.fp = fopen(log_sink.path, "a");
         if (log_sink.fp)
         {
+            setvbuf(log_sink.fp, NULL, _IOFBF, 65536);
             struct stat st;
             if (fstat(fileno(log_sink.fp), &st) == 0)
             {
@@ -234,7 +252,7 @@ static void format_timestamp(time_t now, char* buf, size_t sz)
     }
 }
 
-void log_write_line(FILE* pipe, int write_pipe, const char* log_path, const char* line)
+static void log_write_line_ex(FILE* pipe, int write_pipe, const char* log_path, const char* line, int flush_now)
 {
     ensure_log_sink(log_path);
 
@@ -252,7 +270,10 @@ void log_write_line(FILE* pipe, int write_pipe, const char* log_path, const char
     if (need_pipe)
     {
         fprintf(pipe, "%s%s\n", ts, line);
-        fflush(pipe);
+        if (flush_now)
+        {
+            fflush(pipe);
+        }
     }
 
     if (need_file)
@@ -261,7 +282,7 @@ void log_write_line(FILE* pipe, int write_pipe, const char* log_path, const char
         FILE* fp = get_log_fp(now_ms);
         if (fp)
         {
-            if (fprintf(fp, "%s%s\n", ts, line) < 0 || fflush(fp) != 0)
+            if (fprintf(fp, "%s%s\n", ts, line) < 0 || (flush_now && fflush(fp) != 0))
             {
                 close_log_fp();
                 log_sink.fp_has_fail = 1;
@@ -271,18 +292,25 @@ void log_write_line(FILE* pipe, int write_pipe, const char* log_path, const char
     }
 }
 
+void log_write_line(FILE* pipe, int write_pipe, const char* log_path, const char* line)
+{
+    log_write_line_ex(pipe, write_pipe, log_path, line, 1);
+}
+
 /**
  * Prints a log message to stdout/stderr along with a file if specified.
  *
  * @param req_lvl The required level for this message.
  * @param cur_lvl The current verbose level.
  * @param error If 1, sets pipe to stderr instead of stdout.
+ * @param flush_now If 1, flushes immediately; if 0, buffers for periodic batch flush.
+ * @param log_path The configured log file path.
  * @param msg The log message.
  * @param args A VA list of arguments for the message.
  *
  * @return void
  */
-static void log_msg_raw(int req_lvl, int cur_lvl, int error, const char* log_path, const char* msg, va_list args)
+static void log_msg_raw(int req_lvl, int cur_lvl, int error, int flush_now, const char* log_path, const char* msg, va_list args)
 {
     if (cur_lvl < req_lvl)
     {
@@ -316,21 +344,21 @@ static void log_msg_raw(int req_lvl, int cur_lvl, int error, const char* log_pat
         printf("\r\033[K");
         fflush(stdout);
         fprintf(pipe, "%s\n", full_msg);
-        log_write_line(pipe, 0, log_path, full_msg);
+        log_write_line_ex(pipe, 0, log_path, full_msg, flush_now);
     }
     else if (!pipe_is_tty)
     {
-        log_write_line(pipe, 1, log_path, full_msg);
+        log_write_line_ex(pipe, 1, log_path, full_msg, flush_now);
     }
     else
     {
         fprintf(pipe, "%s\n", full_msg);
-        log_write_line(pipe, 0, log_path, full_msg);
+        log_write_line_ex(pipe, 0, log_path, full_msg, flush_now);
     }
 }
 
 /**
- * Prints a log message using log_msg_raw().
+ * Prints a log message using log_msg_raw() with immediate flush.
  *
  * @param cfg A pointer to the config structure.
  * @param req_lvl The required level for this message.
@@ -344,7 +372,17 @@ void log_msg(config__t* cfg, int req_lvl, int error, const char* msg, ...)
     va_list args;
     va_start(args, msg);
 
-    log_msg_raw(req_lvl, cfg->verbose, error, (const char*)cfg->log_file, msg, args);
+    log_msg_raw(req_lvl, cfg->verbose, error, 1, (const char*)cfg->log_file, msg, args);
+
+    va_end(args);
+}
+
+static void log_event_msg(config__t* cfg, const char* msg, ...)
+{
+    va_list args;
+    va_start(args, msg);
+
+    log_msg_raw(0, cfg->verbose, 0, 0, (const char*)cfg->log_file, msg, args);
 
     va_end(args);
 }
@@ -438,9 +476,9 @@ int hdl_filters_rb_event(void* ctx, void* data, size_t sz)
             allow_ip_time = OUTBOUND_BYPASS_ALLOW_IP_TIME;
         }
 #endif
-        log_msg(cfg, 0, 0, "[OUTBOUND] Passed %s packet '%s:%d' => '%s:%d' (Allow IP Time => %d%s, length => %d)...",
-                protocol_str, src_ip_str, ntohs(e->src_port), dst_ip_str, ntohs(e->dst_port),
-                allow_ip_time, is_unconn ? " [unconn]" : "", e->length);
+        log_event_msg(cfg, "[OUTBOUND] Passed %s packet '%s:%d' => '%s:%d' (Allow IP Time => %d%s, length => %d)...",
+                      protocol_str, src_ip_str, ntohs(e->src_port), dst_ip_str, ntohs(e->dst_port),
+                      allow_ip_time, is_unconn ? " [unconn]" : "", e->length);
         return 0;
     }
 #endif
@@ -459,10 +497,10 @@ int hdl_filters_rb_event(void* ctx, void* data, size_t sz)
 #ifdef TCP_SYN_IP_BLOCK_TIME
             block_time = TCP_SYN_IP_BLOCK_TIME;
 #endif
-            log_msg(cfg, 0, 0, "[SYN_RL %u:%s] Blocked %s packet '%s:%d' => '%s:%d' (SYN PPS => %llu, Block Time => %d, length => %d)...",
-                    reason, meta->name, protocol_str,
-                    src_ip_str, ntohs(e->src_port), dst_ip_str, ntohs(e->dst_port),
-                    e->ip_pps, block_time, e->length);
+            log_event_msg(cfg, "[SYN_RL %u:%s] Blocked %s packet '%s:%d' => '%s:%d' (SYN PPS => %llu, Block Time => %d, length => %d)...",
+                          reason, meta->name, protocol_str,
+                          src_ip_str, ntohs(e->src_port), dst_ip_str, ntohs(e->dst_port),
+                          e->ip_pps, block_time, e->length);
             return 0;
         }
 
@@ -472,10 +510,10 @@ int hdl_filters_rb_event(void* ctx, void* data, size_t sz)
 #ifdef ICMP_IP_BLOCK_TIME
             block_time = ICMP_IP_BLOCK_TIME;
 #endif
-            log_msg(cfg, 0, 0, "[ICMP_RL %u:%s] Blocked %s packet '%s:%d' => '%s:%d' (ICMP PPS => %llu, Block Time => %d, length => %d)...",
-                    reason, meta->name, protocol_str,
-                    src_ip_str, ntohs(e->src_port), dst_ip_str, ntohs(e->dst_port),
-                    e->ip_pps, block_time, e->length);
+            log_event_msg(cfg, "[ICMP_RL %u:%s] Blocked %s packet '%s:%d' => '%s:%d' (ICMP PPS => %llu, Block Time => %d, length => %d)...",
+                          reason, meta->name, protocol_str,
+                          src_ip_str, ntohs(e->src_port), dst_ip_str, ntohs(e->dst_port),
+                          e->ip_pps, block_time, e->length);
             return 0;
         }
 
@@ -485,10 +523,10 @@ int hdl_filters_rb_event(void* ctx, void* data, size_t sz)
 #ifdef OUTBOUND_UDP_UNCONN_BLOCK_TIME
             block_time = OUTBOUND_UDP_UNCONN_BLOCK_TIME;
 #endif
-            log_msg(cfg, 0, 0, "[UDP_UNCONN_RL %u:%s] Blocked %s packet '%s:%d' => '%s:%d' (IP PPS => %llu [PPS/BPS limit], Block Time => %d, length => %d)...",
-                    reason, meta->name, protocol_str,
-                    src_ip_str, ntohs(e->src_port), dst_ip_str, ntohs(e->dst_port),
-                    e->ip_pps, block_time, e->length);
+            log_event_msg(cfg, "[UDP_UNCONN_RL %u:%s] Blocked %s packet '%s:%d' => '%s:%d' (IP PPS => %llu [PPS/BPS limit], Block Time => %d, length => %d)...",
+                          reason, meta->name, protocol_str,
+                          src_ip_str, ntohs(e->src_port), dst_ip_str, ntohs(e->dst_port),
+                          e->ip_pps, block_time, e->length);
             return 0;
         }
 
@@ -498,10 +536,10 @@ int hdl_filters_rb_event(void* ctx, void* data, size_t sz)
 #ifdef PORT_SCAN_BLOCK_TIME
             block_time = PORT_SCAN_BLOCK_TIME;
 #endif
-            log_msg(cfg, 0, 0, "[PORT_SCAN %u:%s] Blocked %s packet '%s:%d' => '%s:%d' (Strikes => %llu, Block Time => %d, length => %d)...",
-                    reason, meta->name, protocol_str,
-                    src_ip_str, ntohs(e->src_port), dst_ip_str, ntohs(e->dst_port),
-                    e->ip_pps, block_time, e->length);
+            log_event_msg(cfg, "[PORT_SCAN %u:%s] Blocked %s packet '%s:%d' => '%s:%d' (Strikes => %llu, Block Time => %d, length => %d)...",
+                          reason, meta->name, protocol_str,
+                          src_ip_str, ntohs(e->src_port), dst_ip_str, ntohs(e->dst_port),
+                          e->ip_pps, block_time, e->length);
             return 0;
         }
 
@@ -509,10 +547,10 @@ int hdl_filters_rb_event(void* ctx, void* data, size_t sz)
 #ifdef JUNK_FILTER_BLOCK_TIME
         block_time = JUNK_FILTER_BLOCK_TIME;
 #endif
-        log_msg(cfg, 0, 0, "[JUNK %u:%s] Blocked %s packet '%s:%d' => '%s:%d' (Junk Block Time => %d, length => %d)...",
-                reason, meta->name, protocol_str,
-                src_ip_str, ntohs(e->src_port), dst_ip_str, ntohs(e->dst_port),
-                block_time, e->length);
+        log_event_msg(cfg, "[JUNK %u:%s] Blocked %s packet '%s:%d' => '%s:%d' (Junk Block Time => %d, length => %d)...",
+                      reason, meta->name, protocol_str,
+                      src_ip_str, ntohs(e->src_port), dst_ip_str, ntohs(e->dst_port),
+                      block_time, e->length);
         return 0;
     }
 
@@ -561,7 +599,7 @@ int hdl_filters_rb_event(void* ctx, void* data, size_t sz)
         shield_note = " [non-blockable]";
     }
 
-    log_msg(cfg, 0, 0, "[FILTER %d] %s %s packet '%s:%d' => '%s:%d' (IP PPS => %llu, IP BPS => %llu, Flow PPS => %llu, Flow BPS => %llu Filter Block Time => %d%s, Filter Allow Time => %d, length => %d)...", cfg_idx + 1, action, protocol_str, src_ip_str, ntohs(e->src_port), dst_ip_str, ntohs(e->dst_port), e->ip_pps, e->ip_bps, e->flow_pps, e->flow_bps, block_time, shield_note, filter->allow_time, e->length);
+    log_event_msg(cfg, "[FILTER %d] %s %s packet '%s:%d' => '%s:%d' (IP PPS => %llu, IP BPS => %llu, Flow PPS => %llu, Flow BPS => %llu Filter Block Time => %d%s, Filter Allow Time => %d, length => %d)...", cfg_idx + 1, action, protocol_str, src_ip_str, ntohs(e->src_port), dst_ip_str, ntohs(e->dst_port), e->ip_pps, e->ip_bps, e->flow_pps, e->flow_bps, block_time, shield_note, filter->allow_time, e->length);
 
     return 0;
 }

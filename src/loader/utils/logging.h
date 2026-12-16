@@ -18,6 +18,7 @@
 extern int doing_stats;
 
 void log_sync_sink(const char* log_path);
+void log_flush(void);
 void log_close(void);
 void log_write_line(FILE* pipe, int write_pipe, const char* log_path, const char* line);
 void log_msg(config__t* cfg, int req_lvl, int error, const char* msg, ...);

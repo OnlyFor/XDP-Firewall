@@ -281,8 +281,17 @@ int main(int argc, char *argv[])
 {
     int ret;
 
-    // Ensure line-buffered stdout even when redirected to a log file (e.g. systemd StandardOutput).
-    setvbuf(stdout, NULL, _IOLBF, 0);
+    // Use full 64 KB buffering for non-TTY stdout (e.g. systemd StandardOutput=append:...)
+    // so ringbuf event logs batch-flush together with [STATS] every stdout_update_time,
+    // while interactive TTY stays line-buffered.
+    if (isatty(STDOUT_FILENO))
+    {
+        setvbuf(stdout, NULL, _IOLBF, 0);
+    }
+    else
+    {
+        setvbuf(stdout, NULL, _IOFBF, 65536);
+    }
 
     // Parse the command line.
     cli_t cli = {0};
@@ -1065,33 +1074,31 @@ int main(int argc, char *argv[])
             now_ms = last_update_check_ms;
         }
 
-        // Calculate and display stats on the configured interval while polling ringbuf promptly.
+        // Flush buffered event logs and calculate/display stats on the unified stdout_update_time
+        // interval while continuing to drain the kernel ringbuf promptly (prevents ringbuf overflow).
         int wait_ms = 500;
-        if (!cfg.no_stats)
-        {
-            u64 interval_ms = (u64)cfg.stdout_update_time;
+        u64 interval_ms = (u64)cfg.stdout_update_time;
 
-            if (!has_stats_tick || (now_ms - last_stats_ms) >= interval_ms)
+        if (!has_stats_tick || (now_ms - last_stats_ms) >= interval_ms)
+        {
+            if (!cfg.no_stats)
             {
                 if (calc_stats(map_stats, cpus, cfg.stats_per_second, cfg.log_file))
                 {
                     log_msg(&cfg, 1, 0, "[WARNING] Failed to calculate packet stats. Stats map FD => %d...", map_stats);
                 }
-                now_ms = get_monotonic_ms();
-                last_stats_ms = now_ms;
-                has_stats_tick = 1;
             }
-
-            u64 elapsed_ms = now_ms - last_stats_ms;
-            u64 rem_ms = (elapsed_ms < interval_ms) ? (interval_ms - elapsed_ms) : 0;
-            if (rem_ms < (u64)wait_ms)
-            {
-                wait_ms = (int)rem_ms;
-            }
+            log_flush();
+            now_ms = get_monotonic_ms();
+            last_stats_ms = now_ms;
+            has_stats_tick = 1;
         }
-        else
+
+        u64 elapsed_ms = now_ms - last_stats_ms;
+        u64 rem_ms = (elapsed_ms < interval_ms) ? (interval_ms - elapsed_ms) : 0;
+        if (rem_ms < (u64)wait_ms)
         {
-            has_stats_tick = 0;
+            wait_ms = (int)rem_ms;
         }
 
         if (has_end_time)
