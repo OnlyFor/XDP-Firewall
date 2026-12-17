@@ -213,6 +213,7 @@ static __noinline void block_src4_with_log(
         e->flow_bps = 0;
         e->protocol = protocol;
         e->flags = 0;
+        e->rule_time = 0;
         e->src_ip = saddr;
         e->dst_ip = daddr;
         e->src_ip6[0] = 0;
@@ -285,6 +286,7 @@ static __noinline void block_src6_with_log(
         e->flow_bps = 0;
         e->protocol = protocol;
         e->flags = 0;
+        e->rule_time = 0;
         e->src_ip = 0;
         e->dst_ip = 0;
         memcpy(e->src_ip6, &s6, sizeof(e->src_ip6));

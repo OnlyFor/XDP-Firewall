@@ -167,14 +167,20 @@ all: loader xdp rule_add rule_del
 TEST_FLAGS ?= -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
 TEST_INCS = -I $(SRC_DIR) -I $(XDP_TOOLS_HEADERS) -I $(LIBBPF_SRC)
 
+TEST_USER_FLAGS = $(TEST_INCS) $(TEST_FLAGS) -DXDPFW_MEM_TIER=$(MEM_TIER_ID) $(OUTBOUND_PORT_FLAGS) -D__LIBXDP_STATIC__ -ffunction-sections -fdata-sections -Wl,--gc-sections
+TEST_USER_SRCS = $(LOADER_UTILS_DIR)/config.c $(LOADER_UTILS_DIR)/helpers.c $(LOADER_UTILS_DIR)/xdp.c $(LOADER_UTILS_DIR)/logging.c
+
 test:
 	mkdir -p $(BUILD_DIR)/tests
-	$(CC) $(TEST_INCS) $(TEST_FLAGS) -DXDPFW_MEM_TIER=$(MEM_TIER_ID) $(OUTBOUND_PORT_FLAGS) -D__LIBXDP_STATIC__ -DLOG_RECHECK_SEC=2 -ffunction-sections -fdata-sections -Wl,--gc-sections -o $(BUILD_DIR)/tests/userspace tests/userspace.c $(LOADER_UTILS_DIR)/config.c $(LOADER_UTILS_DIR)/helpers.c $(LOADER_UTILS_DIR)/xdp.c $(LOADER_UTILS_DIR)/stats.c $(LOADER_UTILS_DIR)/logging.c -lconfig
+	$(CC) $(TEST_USER_FLAGS) -DLOG_RECHECK_SEC=2 -o $(BUILD_DIR)/tests/userspace tests/userspace.c $(TEST_USER_SRCS) $(LOADER_UTILS_DIR)/stats.c -lconfig
 	$(BUILD_DIR)/tests/userspace
+	$(CC) $(TEST_USER_FLAGS) -o $(BUILD_DIR)/tests/maps tests/maps.c $(TEST_USER_SRCS) $(RULE_DEL_UTILS_DIR)/cli.c -lconfig
+	$(BUILD_DIR)/tests/maps
 	$(CC) $(TEST_INCS) $(TEST_FLAGS) -DXDPFW_MEM_TIER=$(MEM_TIER_ID) $(OUTBOUND_PORT_FLAGS) -D__LIBXDP_STATIC__ -Wno-pass-failed -o $(BUILD_DIR)/tests/packets tests/packets.c
 	$(BUILD_DIR)/tests/packets
 
-# Compile-matrix guard for common config.h macro combinations (catches #ifdef rot with -Wall -Wextra -Werror).
+# Build BPF with strict warnings and syntax-check all userspace consumers of the same config.
+USER_SOURCES = $(LOADER_DIR)/*.c $(LOADER_UTILS_DIR)/*.c $(RULE_ADD_DIR)/*.c $(RULE_ADD_UTILS_DIR)/*.c $(RULE_DEL_DIR)/*.c $(RULE_DEL_UTILS_DIR)/*.c
 check-configs:
 	@set -e; \
 	tmp=$$(mktemp -d); \
@@ -184,9 +190,11 @@ check-configs:
 		name="$$1"; mcpu="$$2"; shift 2; \
 		sed "$$@" $(COMMON_DIR)/config.h > "$$tmp/common/config.h"; \
 		$(CC) -I "$$tmp" $(INCS) -g -O2 -Wall -Wextra -Werror -mcpu="$$mcpu" -target bpf -c -o /dev/null $(XDP_DIR)/$(XDP_SRC); \
+		$(CC) -I "$$tmp" $(INCS) $(if $(filter 1,$(LIBXDP_STATIC)),-D__LIBXDP_STATIC__) -fsyntax-only $(USER_SOURCES); \
 		echo "[OK] check-configs: $$name"; \
 	}; \
 	run_cfg "default (v4)" v4 -e ''; \
+	run_cfg "map-based local IPs (v4)" v4 -e 's|^#define ENABLE_RODATA_MY_IP|// #define ENABLE_RODATA_MY_IP|'; \
 	run_cfg "percpu-lru (v3)" v3 -e 's|^// #define ENABLE_PERCPU_LRU|#define ENABLE_PERCPU_LRU|'; \
 	run_cfg "no-bpf-for + strict-no-sock (v3)" v3 -e 's|^#define USE_BPF_FOR|// #define USE_BPF_FOR|' -e 's|^#define TCP_NO_SOCK_PASS_MAX_PPS .*|#define TCP_NO_SOCK_PASS_MAX_PPS 0|'; \
 	run_cfg "ipv4-only + no-logging (v4)" v4 -e 's|^#define ENABLE_IPV6|// #define ENABLE_IPV6|' -e 's|^#define ENABLE_NDP_FILTER|// #define ENABLE_NDP_FILTER|' -e 's|^#define ENABLE_FILTER_LOGGING|// #define ENABLE_FILTER_LOGGING|'; \

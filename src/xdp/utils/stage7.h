@@ -582,7 +582,7 @@ static __always_inline int handle_outbound_udp_unconn(
     {
         log_filter_msg(iph, iph6, src_port, dst_port, protocol, now,
                        unconn_ip_pps, unconn_ip_bps, unconn_flow_pps, unconn_flow_bps, pkt_len,
-                       OUTBOUND_BYPASS_LOG_ID, FILTER_LOG_FLAG_OUTBOUND_UNCONN);
+                       OUTBOUND_BYPASS_LOG_ID, FILTER_LOG_FLAG_OUTBOUND_UNCONN, 0);
     }
 #else
     (void)protocol;
@@ -817,7 +817,7 @@ static __always_inline int handle_filter_drop(
                          : (block_skipped ? FILTER_LOG_FLAG_BLOCK_SKIPPED : 0);
             log_filter_msg(iph, iph6, src_port, dst_port, protocol, now,
                            ip_pps, ip_bps, flow_pps, flow_bps, pkt_len,
-                           (int)rule->matched_id, log_flags);
+                           (int)rule->matched_id, log_flags | FILTER_LOG_FLAG_RULE_SNAPSHOT, rule->block_time);
         }
     }
 #else

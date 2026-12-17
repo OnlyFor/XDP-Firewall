@@ -1,5 +1,134 @@
 #include <loader/utils/xdp.h>
 
+// Store IPv4 in the first four bytes and zero the tail for comparisons.
+typedef struct { unsigned char bytes[16]; } local_ip_t;
+
+static int local_ip_index(const local_ip_t *ips, int count, const local_ip_t *key)
+{
+    for (int i = 0; i < count; i++)
+    {
+        if (memcmp(&ips[i], key, sizeof(*key)) == 0)
+        {
+            return i;
+        }
+    }
+    return -1;
+}
+
+// Reconcile one loader-owned hash with the complete configured set. Snapshot
+// before deleting: get_next_key restarts at the first key if its cursor vanished.
+int sync_local_ips(int map_fd, int enabled_fd, int family, char *const *ips, int count)
+{
+    const int capacity = family == AF_INET ? MAX_MY_IPS : MAX_MY_IP6S;
+    local_ip_t missing[capacity], stale[capacity];
+    int nadd = 0, ndel = 0, size = 0;
+    u32 zero = 0, old_enabled, enabled = count > 0;
+    u8 present = 1;
+
+    if ((family != AF_INET && family != AF_INET6) || count < 0 || count > capacity || (count && !ips))
+    {
+        return -EINVAL;
+    }
+    for (int i = 0; i < count; i++)
+    {
+        local_ip_t ip = {0};
+        if (!ips[i] || inet_pton(family, ips[i], ip.bytes) != 1)
+        {
+            return -EINVAL;
+        }
+        if (local_ip_index(missing, nadd, &ip) < 0)
+        {
+            missing[nadd++] = ip;
+        }
+    }
+
+    if (bpf_map_lookup_elem(enabled_fd, &zero, &old_enabled) != 0)
+    {
+        return -errno;
+    }
+    local_ip_t prev, key = {0};
+    while (bpf_map_get_next_key(map_fd, size ? &prev : NULL, &key) == 0)
+    {
+        if (++size > capacity)
+        {
+            return -EOVERFLOW;
+        }
+        prev = key;
+        int idx = local_ip_index(missing, nadd, &key);
+        if (idx >= 0)
+        {
+            missing[idx] = missing[--nadd];
+        }
+        else
+        {
+            stale[ndel++] = key;
+        }
+    }
+    if (errno != ENOENT)
+    {
+        return -errno;
+    }
+
+    // Disable before clearing. Otherwise add first, making room one key at a
+    // time only if the hash is full. Never remove a retained address.
+    if (!enabled && old_enabled && bpf_map_update_elem(enabled_fd, &zero, &enabled, BPF_ANY) != 0)
+    {
+        return -errno;
+    }
+    int added = 0, removed = 0;
+    while (added < nadd || removed < ndel)
+    {
+        if (added < nadd && size < capacity)
+        {
+            if (bpf_map_update_elem(map_fd, &missing[added], &present, BPF_NOEXIST) != 0)
+            {
+                goto rollback;
+            }
+            added++;
+            size++;
+        }
+        else
+        {
+            if (bpf_map_delete_elem(map_fd, &stale[removed]) != 0)
+            {
+                goto rollback;
+            }
+            removed++;
+            size--;
+        }
+    }
+    if (enabled && !old_enabled && bpf_map_update_elem(enabled_fd, &zero, &enabled, BPF_ANY) != 0)
+    {
+        goto rollback;
+    }
+    return 0;
+
+rollback:
+    // Best effort. A later reload always reads the actual keys again.
+    {
+        int error = -errno;
+        while (added > 0)
+        {
+            if (bpf_map_delete_elem(map_fd, &missing[--added]) != 0)
+            {
+                error = -EIO;
+            }
+        }
+        while (removed > 0)
+        {
+            if (bpf_map_update_elem(map_fd, &stale[--removed], &present, BPF_ANY) != 0)
+            {
+                error = -EIO;
+            }
+        }
+        if (!enabled && old_enabled && bpf_map_update_elem(enabled_fd, &zero, &old_enabled, BPF_ANY) != 0)
+        {
+            error = -EIO;
+        }
+        return error;
+    }
+}
+
 /**
  * Finds a BPF map's FD.
  *
@@ -245,11 +374,12 @@ void delete_filters(int map_filters)
  *
  * @param map_filters The filters BPF map FD.
  * @param filter_cfg A pointer to the filter config rule.
- * @param idx The filter index to insert or update.
+ * @param idx Compacted map key.
+ * @param config_idx Original index in the configuration.
  *
  * @return 0 on success or error value of bpf_map_update_elem().
  */
-static int update_filter_cpus(int map_filters, filter_rule_cfg_t* filter_cfg, int idx, filter_t *filter_cpus, int cpus)
+static int update_filter_cpus(int map_filters, filter_rule_cfg_t* filter_cfg, int idx, int config_idx, filter_t *filter_cpus, int cpus)
 {
     if (validate_filter(filter_cfg) != 0)
     {
@@ -261,6 +391,7 @@ static int update_filter_cpus(int map_filters, filter_rule_cfg_t* filter_cfg, in
     filter.allow_time = 0;
 
     filter.set = filter_cfg->set;
+    filter.config_idx = config_idx;
 
     if (!filter_cfg->enabled)
     {
@@ -581,7 +712,7 @@ int update_filter(int map_filters, filter_rule_cfg_t* filter_cfg, int idx)
     {
         return -1;
     }
-    int ret = update_filter_cpus(map_filters, filter_cfg, idx, values, cpus);
+    int ret = update_filter_cpus(map_filters, filter_cfg, idx, idx, values, cpus);
     free(values);
     return ret;
 }
@@ -621,7 +752,7 @@ int update_filters(int map_filters, config__t *cfg)
         }
 
         // Attempt to update filter.
-        if ((ret = update_filter_cpus(map_filters, filter, cur_idx, values, cpus)) != 0)
+        if ((ret = update_filter_cpus(map_filters, filter, cur_idx, i, values, cpus)) != 0)
         {
             fprintf(stderr, "[WARNING] Failed to update filter #%d due to BPF update error (%d)...\n", cur_idx, ret);
 

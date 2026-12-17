@@ -443,7 +443,7 @@ int xdp_prog_main(struct xdp_md *ctx)
                                      src_port, dst_port, protocol, now))
         {
             log_filter_msg(iph, iph6, src_port, dst_port, protocol, now,
-                           0, 0, 0, 0, pkt_len, OUTBOUND_BYPASS_LOG_ID, 0);
+                           0, 0, 0, 0, pkt_len, OUTBOUND_BYPASS_LOG_ID, 0, 0);
         }
 #endif
         inc_pkt_stats(stats, XDP_REASON_ALLOW_OUTBOUND);
@@ -604,7 +604,8 @@ int xdp_prog_main(struct xdp_md *ctx)
         {
             log_filter_msg(iph, iph6, src_port, dst_port, protocol, now,
                            ip_pps, ip_bps, flow_pps, flow_bps, pkt_len,
-                           (int)rule.matched_id, 0);
+                           (int)rule.matched_id, FILTER_LOG_FLAG_RULE_SNAPSHOT | FILTER_LOG_FLAG_RULE_ALLOW,
+                           rule.allow_time);
         }
 #endif
 #ifdef ENABLE_ALLOW_CACHE

@@ -1,0 +1,170 @@
+// Exercise the real GC entry point and loader reconciliation without pinned maps.
+#include <assert.h>
+#define main xdpfw_del_main
+#include <rule_del/prog.c>
+#undef main
+
+enum { LOCAL = 1, ENABLED, FLOW4, FLOW6, SHIELD, BLOCK };
+static unsigned char keys[MAX_MY_IPS + MAX_MY_IP6S][16];
+static int width, capacity, count, fail_at;
+static u32 enabled;
+static int protocol, blocked, shielded, expired, deleted;
+
+static int key_index(const void *key)
+{
+    for (int i = 0; i < count; i++)
+    {
+        if (!memcmp(key, keys[i], width))
+        {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static int fail(int err)
+{
+    errno = err;
+    return -err;
+}
+
+int libbpf_num_possible_cpus(void) { return 1; }
+
+int bpf_obj_get(const char *path)
+{
+    const char *name = strrchr(path, '/') + 1;
+    if (!strcmp(name, "map_allow")) return FLOW4;
+    if (!strcmp(name, "map_allow6")) return FLOW6;
+    if (!strncmp(name, "map_allow_ip", 12)) return SHIELD;
+    if (!strncmp(name, "map_block", 9)) return BLOCK;
+    assert(0);
+}
+
+int bpf_map_get_next_key(int fd, const void *key, void *next)
+{
+    if (fd == LOCAL)
+    {
+        int i = key ? key_index(key) + 1 : 0;
+        if (i >= count) return fail(ENOENT);
+        memcpy(next, keys[i], width);
+        return 0;
+    }
+    if (key || fd == BLOCK || fd == SHIELD) return fail(ENOENT);
+    if (fd == FLOW4)
+        *(allow_key4_t *)next = (allow_key4_t){.protocol = protocol};
+#ifdef ENABLE_IPV6
+    else if (fd == FLOW6)
+        *(allow_key6_t *)next = (allow_key6_t){.protocol = protocol};
+#endif
+    else
+        assert(0);
+    return 0;
+}
+
+int bpf_map_lookup_elem(int fd, const void *key, void *value)
+{
+    if (fd == ENABLED)
+    {
+        *(u32 *)value = enabled;
+        return 0;
+    }
+    if (fd == BLOCK && !blocked) return fail(ENOENT);
+    if (fd == SHIELD && !shielded) return fail(ENOENT);
+    if (fd == SHIELD && shielded < 0) return fail(EIO);
+    *(u64 *)value = expired || fd == BLOCK ? 0 : ~0ULL;
+    return 0;
+}
+
+int bpf_map_update_elem(int fd, const void *key, const void *value, __u64 flags)
+{
+    if (fail_at && --fail_at == 0) return fail(EPERM);
+    if (fd == ENABLED)
+    {
+        enabled = *(const u32 *)value;
+        return 0;
+    }
+    assert(fd == LOCAL && count < capacity && key_index(key) == -1);
+    assert(*(const u8 *)value == 1);
+    memcpy(keys[count++], key, width);
+    return 0;
+}
+
+int bpf_map_delete_elem(int fd, const void *key)
+{
+    if (fd == LOCAL)
+    {
+        if (fail_at && --fail_at == 0) return fail(EPERM);
+        int idx = key_index(key);
+        assert(idx >= 0);
+        --count;
+        if (idx != count) memcpy(keys[idx], keys[count], width);
+        return 0;
+    }
+    assert(fd == FLOW4 || fd == FLOW6);
+    deleted |= 1 << fd;
+    return 0;
+}
+
+static void check_gc(int proto, int ttl_elapsed, int block, int shield, int should_delete)
+{
+    char *args[] = {"xdpfw-del", "-m", "3", NULL};
+    protocol = proto;
+    expired = ttl_elapsed;
+    blocked = block;
+    shielded = shield;
+    deleted = 0;
+    optind = 0;
+    assert(xdpfw_del_main(3, args) == 0);
+    int expected = 1 << FLOW4;
+#ifdef ENABLE_IPV6
+    expected |= 1 << FLOW6;
+#endif
+    assert(deleted == (should_delete ? expected : 0));
+}
+
+static void test_addresses(int family)
+{
+    width = family == AF_INET ? 4 : 16;
+    capacity = family == AF_INET ? MAX_MY_IPS : MAX_MY_IP6S;
+    char buf[capacity * 2][INET6_ADDRSTRLEN];
+    char *ips[capacity * 2];
+    for (int i = 0; i < capacity * 2; i++)
+    {
+        ips[i] = buf[i];
+        snprintf(ips[i], sizeof(buf[i]), family == AF_INET ? "192.0.2.%d" : "2001:db8::%x", i + 1);
+    }
+    char *duplicates[] = {ips[0], ips[0], ips[1]};
+    assert(sync_local_ips(LOCAL, ENABLED, family, duplicates, 3) == 0 && count == 2 && enabled);
+    assert(sync_local_ips(LOCAL, ENABLED, family, ips + 1, 2) == 0 && count == 2);
+    unsigned char key[16];
+    assert(inet_pton(family, ips[0], key) == 1 && key_index(key) < 0);
+    assert(sync_local_ips(LOCAL, ENABLED, family, ips, capacity) == 0 && count == capacity);
+    // Fail after making room and inserting the first new address in a full hash.
+    fail_at = 4;
+    assert(sync_local_ips(LOCAL, ENABLED, family, ips + capacity, capacity) == -EPERM);
+    assert(enabled && count == capacity);
+    for (int i = 0; i < capacity; i++)
+        assert(inet_pton(family, ips[i], key) == 1 && key_index(key) >= 0);
+    assert(sync_local_ips(LOCAL, ENABLED, family, ips + capacity, capacity) == 0 && count == capacity);
+    for (int i = capacity; i < capacity * 2; i++)
+        assert(inet_pton(family, ips[i], key) == 1 && key_index(key) >= 0);
+    fail_at = 3;
+    assert(sync_local_ips(LOCAL, ENABLED, family, NULL, 0) == -EPERM && enabled && count == capacity);
+    assert(sync_local_ips(LOCAL, ENABLED, family, NULL, 0) == 0 && !enabled && count == 0);
+    fail_at = 2;
+    assert(sync_local_ips(LOCAL, ENABLED, family, ips, 1) == -EPERM && !enabled && count == 0);
+}
+
+int main(void)
+{
+    test_addresses(AF_INET);
+    test_addresses(AF_INET6);
+    check_gc(IPPROTO_UDP, 0, 0, 0, 0);
+    check_gc(IPPROTO_UDP, 1, 0, 0, 1);
+    check_gc(IPPROTO_UDP, 0, 1, 0, 1);
+    check_gc(IPPROTO_TCP, 0, 0, 0, 1);
+    check_gc(IPPROTO_TCP, 0, 0, 1, 0);
+    check_gc(IPPROTO_TCP, 0, 0, -1, 0);
+    puts("Map regression tests passed.");
+    return 0;
+}

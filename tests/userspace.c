@@ -199,6 +199,16 @@ static void test_config(void)
     assert(update_filter(1, &cfg.filters[0], 0) == 0);
     assert(rules[0].action == 1 && rules[0].block_time == 1);
     assert(rules[0].ip.do_src_ip6);
+    assert(cfg.filters[0].block_time == 1);
+    write_config(path, "log_file=\"\"; filters=({action=0;block_time=-1;},{action=0;block_time=0;});");
+    assert(load_cfg(&cfg, path, 1, NULL) == 0);
+    assert(cfg.filters[0].block_time == 1 && cfg.filters[1].block_time == 0);
+    assert(update_filter(1, &cfg.filters[0], 0) == 0 && rules[0].block_time == 1);
+    assert(update_filter(1, &cfg.filters[1], 1) == 0 && rules[1].block_time == 0);
+    assert(save_cfg(&cfg, path) == 0 && load_cfg(&cfg, path, 1, NULL) == 0);
+    assert(cfg.filters[0].block_time == 1 && cfg.filters[1].block_time == 0);
+    write_config(path, "log_file=\"\"; filters=({action=0;block_time=-2;});");
+    assert(load_cfg(&cfg, path, 1, NULL) != 0);
     write_config(path, "log_file=\"\"; interface=(\"eth0\",\"eth1\"); filters=({tcp_enabled=true;tcp_syn=false;});");
     assert(load_cfg(&cfg, path, 1, NULL) == 0);
     write_config(path, "broken = ;");
@@ -252,6 +262,7 @@ static void test_maps(void)
     assert(rules[1].ip.do_src_ip && rules[1].ip.src_cidr == 0);
     assert(rules[1].tcp.do_dport_min && rules[1].tcp.dport_min == 0);
     assert(!rules[2].set);
+    assert(rules[0].config_idx == 1 && rules[1].config_idx == 5);
     cfg.filters[1].set = 0;
     cfg.filters[5].set = 0;
     assert(update_filters(1, &cfg) == 0 && !rules[0].set);
@@ -370,7 +381,17 @@ static void test_maps(void)
                 .length = 60,
             };
             assert(hdl_filters_rb_event(&cfg, &f_ev, sizeof(f_ev)) == 0);
-            f_ev.flags = FILTER_LOG_FLAG_BLOCK_SHIELDED;
+            // A queued ALLOW survives a reload to DROP, and a removed DROP
+            // still has its original index and duration.
+            f_ev.flags = FILTER_LOG_FLAG_RULE_SNAPSHOT | FILTER_LOG_FLAG_RULE_ALLOW;
+            f_ev.rule_time = 65535;
+            assert(hdl_filters_rb_event(&cfg, &f_ev, sizeof(f_ev)) == 0);
+            f_ev.filter_id = 17;
+            f_ev.flags = FILTER_LOG_FLAG_RULE_SNAPSHOT;
+            f_ev.rule_time = 1;
+            assert(hdl_filters_rb_event(&cfg, &f_ev, sizeof(f_ev)) == 0);
+            f_ev.filter_id = 0;
+            f_ev.flags = FILTER_LOG_FLAG_BLOCK_SHIELDED | FILTER_LOG_FLAG_RULE_SNAPSHOT;
             assert(hdl_filters_rb_event(&cfg, &f_ev, sizeof(f_ev)) == 0);
             f_ev.flags = FILTER_LOG_FLAG_BLOCK_SKIPPED;
             assert(hdl_filters_rb_event(&cfg, &f_ev, sizeof(f_ev)) == 0);
@@ -449,6 +470,10 @@ static void test_maps(void)
         const char *p3 = strstr(buf, "][0] separate-stderr-line\n");
         assert(p3 != NULL && strstr(p3 + 1, "][0] separate-stderr-line\n") == NULL);
         assert(strstr(buf, "Filter Block Time => 60, Filter Allow Time => 0") != NULL);
+        assert(strstr(buf, "[FILTER 1] Passed TCP") != NULL);
+        assert(strstr(buf, "Filter Block Time => 0, Filter Allow Time => 65535") != NULL);
+        assert(strstr(buf, "[FILTER 18] Dropped TCP") != NULL);
+        assert(strstr(buf, "Filter Block Time => 1, Filter Allow Time => 0") != NULL);
         assert(strstr(buf, "Filter Block Time => 0 [shielded], Filter Allow Time => 0") != NULL);
         assert(strstr(buf, "Filter Block Time => 0 [non-blockable], Filter Allow Time => 0") != NULL);
 #ifdef OUTBOUND_BYPASS_LOG_ID
@@ -459,8 +484,8 @@ static void test_maps(void)
         assert(strstr(buf, "UDP_UNCONN_HARD] Blocked UDP packet '198.51.100.35:53' => '203.0.113.1:40000' (IP PPS => 25001 [PPS/BPS limit], Block Time => ") != NULL);
         assert(strstr(buf, "PORT_SCAN] Blocked TCP packet '198.51.100.36:54321' => '203.0.113.1:8082' (Strikes => 3, Block Time => ") != NULL);
 
-        // Advance stdout fd to EOF (simulating O_APPEND) before calc_stats writes to stdout.
-        assert(lseek(tmp_fd, 0, SEEK_END) == nread);
+        // A separate append stream would leave stdout behind the end of the file.
+        assert(lseek(tmp_fd, 0, SEEK_CUR) == nread);
 
         // Verify calc_stats writes once (no dup with log_file) and skips unchanged lines.
         assert(calc_stats(3, possible_cpus, 0, cfg.log_file) == 0);

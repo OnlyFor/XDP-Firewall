@@ -1602,6 +1602,9 @@ static void test_outbound_bypass(void)
 #ifdef ENABLE_FILTER_LOGGING
         assert(mock_log_submits == prev_logs + 1);
         assert(mock_log_event.filter_id == 0);
+        assert(mock_log_event.rule_time == 60);
+        assert(mock_log_event.flags & FILTER_LOG_FLAG_RULE_SNAPSHOT);
+        assert(!(mock_log_event.flags & FILTER_LOG_FLAG_RULE_ALLOW));
         assert((mock_log_event.flags & FILTER_LOG_FLAG_BLOCK_SHIELDED) != 0);
         // Immediate second shielded stray packet (even with different sport/dport) is throttled
         // per (src_ip, dst_ip, 0, 0, protocol) so port scanning cannot flood logs.
@@ -1621,7 +1624,7 @@ static void test_outbound_bypass(void)
         assert(mock_block_updates == prev_blocks + 1);
 #ifdef ENABLE_FILTER_LOGGING
         assert(mock_log_submits == prev_logs + 1);
-        assert(mock_log_event.flags == 0);
+        assert(mock_log_event.flags == FILTER_LOG_FLAG_RULE_SNAPSHOT);
 #endif
 
         // 3. Unshielded IP probing OUTBOUND_PORT_MIN MUST still be blocked (unshielded log).
@@ -1633,7 +1636,7 @@ static void test_outbound_bypass(void)
         assert(mock_block_updates == prev_blocks + 1);
 #ifdef ENABLE_FILTER_LOGGING
         assert(mock_log_submits == prev_logs + 1);
-        assert(mock_log_event.flags == 0);
+        assert(mock_log_event.flags == FILTER_LOG_FLAG_RULE_SNAPSHOT);
 #endif
 
         // 4. Shielded peer's non-first UDP fragment drops WITHOUT inserting into map_block.
@@ -1665,7 +1668,7 @@ static void test_outbound_bypass(void)
         assert(lookup(&map_allow_ip, &ob_ip->saddr) == NULL);
 #ifdef ENABLE_FILTER_LOGGING
         assert(mock_log_submits == prev_logs + 1);
-        assert(mock_log_event.flags == 0);
+        assert(mock_log_event.flags == FILTER_LOG_FLAG_RULE_SNAPSHOT);
 #endif
 #endif
 
@@ -1710,7 +1713,7 @@ static void test_outbound_bypass(void)
         assert(mock_block_updates == prev_blocks + 1);
 #ifdef ENABLE_FILTER_LOGGING
         assert(mock_log_submits == prev_logs + 1);
-        assert(mock_log_event.flags == 0);
+        assert(mock_log_event.flags == FILTER_LOG_FLAG_RULE_SNAPSHOT);
 #endif
 
 #if defined(ENABLE_ALLOW_CACHE) && defined(ENABLE_RL_IP) && (ALLOW_CACHE_MAX_IP_BPS > 0)
@@ -1731,7 +1734,7 @@ static void test_outbound_bypass(void)
         assert(lookup(&map_allow_ip6, &sh_s6) == NULL);
 #ifdef ENABLE_FILTER_LOGGING
         assert(mock_log_submits == prev_logs + 1);
-        assert(mock_log_event.flags == 0);
+        assert(mock_log_event.flags == FILTER_LOG_FLAG_RULE_SNAPSHOT);
 #endif
 #endif
 #endif
@@ -2826,10 +2829,16 @@ int main(void)
         // but MUST NOT mint a global map_allow_ip shield (stateless UDP cannot prove a handshake).
         mock_has_sock = 1;
         p4_udp->dest = htons(443);
+        filter.log = 1;
+        filter.config_idx = 17;
         u64 prev_flt_allow = counters.cnt[XDP_REASON_ALLOW_FILTER];
         u64 prev_cache_allow = counters.cnt[XDP_REASON_ALLOW_CACHE];
         assert(run(priv4_pkt, p4_len) == XDP_PASS);
         assert(counters.cnt[XDP_REASON_ALLOW_FILTER] == prev_flt_allow + 1);
+#ifdef ENABLE_FILTER_LOGGING
+        assert(mock_log_event.filter_id == 17 && mock_log_event.rule_time == 60);
+        assert(mock_log_event.flags == (FILTER_LOG_FLAG_RULE_SNAPSHOT | FILTER_LOG_FLAG_RULE_ALLOW));
+#endif
 #ifdef ENABLE_ALLOW_CACHE
         assert(lookup(&map_allow_ip, &p4_ip->saddr) == NULL);
         // Second packet on the same 5-tuple still hits map_allow fast path.

@@ -533,13 +533,10 @@ int parse_cfg(config__t *cfg, const char* data, config_overrides_t* overrides)
             int block_time;
             int has_block_time = 0;
 
-            if (config_setting_lookup_int(filter_cfg, "block_time", &block_time) == CONFIG_TRUE)
+            if (config_setting_lookup_int(filter_cfg, "block_time", &block_time) == CONFIG_TRUE && block_time != -1)
             {
                 filter->block_time = block_time;
-                if (block_time > -1)
-                {
-                    has_block_time = 1;
-                }
+                has_block_time = 1;
             }
 
             int allow_time;

@@ -1,5 +1,6 @@
 #include <common/all.h>
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -21,6 +22,27 @@ static u64 get_ktime_ns(void)
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC_COARSE, &ts);
     return (u64)ts.tv_sec * 1000000000ULL + (u64)ts.tv_nsec;
+}
+
+// UDP flows have their own TTL and never require a TCP/outbound IP shield.
+// A failed lookup other than ENOENT is insufficient evidence to delete a flow.
+static int stale_allow_flow(int protocol, int shield_fd, int block_fd, const void *src, u64 now)
+{
+    u64 exp;
+    if (protocol == IPPROTO_UDP)
+    {
+        return block_fd >= 0 && bpf_map_lookup_elem(block_fd, src, &exp) == 0 &&
+               (exp == 0 || exp > now);
+    }
+    if (shield_fd < 0)
+    {
+        return 0;
+    }
+    if (bpf_map_lookup_elem(shield_fd, src, &exp) != 0)
+    {
+        return errno == ENOENT;
+    }
+    return now >= exp;
 }
 
 int main(int argc, char *argv[])
@@ -261,9 +283,11 @@ int main(int argc, char *argv[])
         int map_block     = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_block");
         int map_allow     = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_allow");
         int map_allow_ip  = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_allow_ip");
+#ifdef ENABLE_IPV6
         int map_block6    = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_block6");
         int map_allow6    = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_allow6");
         int map_allow_ip6 = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_allow_ip6");
+#endif
 
         // 1. GC IPv4 map_block (删除已到期黑名单)
         if (map_block >= 0)
@@ -329,11 +353,11 @@ int main(int argc, char *argv[])
             printf("  [map_allow_ip]  active: %-6llu | expired_del: %-6llu | blocked_del: %-6llu\n", active, expired, conflict);
         }
 
-        // 3. GC IPv4 map_allow (删除已到期，或源 IP 已不在 map_allow_ip 中的孤儿五元组)
+        // 3. GC IPv4 map_allow (删除过期五元组、失去护盾的 TCP 和已封禁来源的 UDP)
         if (map_allow >= 0)
         {
             allow_key4_t cur_k = {0}, next_k = {0};
-            u64 exp = 0, ip_exp = 0;
+            u64 exp = 0;
             u64 active = 0, expired = 0, orphan = 0;
             int has_cur = (bpf_map_get_next_key(map_allow, NULL, &cur_k) == 0);
 
@@ -347,10 +371,8 @@ int main(int argc, char *argv[])
                         bpf_map_delete_elem(map_allow, &cur_k);
                         expired++;
                     }
-                    else if (map_allow_ip >= 0 &&
-                                (bpf_map_lookup_elem(map_allow_ip, &cur_k.src_ip, &ip_exp) != 0 || now >= ip_exp))
+                    else if (stale_allow_flow(cur_k.protocol, map_allow_ip, map_block, &cur_k.src_ip, now))
                     {
-                        // 单 IP 白名单已被踢出或过期，连带清理该 IP 残留的五元组
                         bpf_map_delete_elem(map_allow, &cur_k);
                         orphan++;
                     }
@@ -365,6 +387,7 @@ int main(int argc, char *argv[])
             printf("  [map_allow]     active: %-6llu | expired_del: %-6llu | orphan_del:  %-6llu\n", active, expired, orphan);
         }
 
+#ifdef ENABLE_IPV6
         // 4. GC IPv6 map_block6
         if (map_block6 >= 0)
         {
@@ -433,7 +456,7 @@ int main(int argc, char *argv[])
         if (map_allow6 >= 0)
         {
             allow_key6_t cur_k = {0}, next_k = {0};
-            u64 exp = 0, ip_exp = 0;
+            u64 exp = 0;
             u64 active = 0, expired = 0, orphan = 0;
             int has_cur = (bpf_map_get_next_key(map_allow6, NULL, &cur_k) == 0);
 
@@ -447,8 +470,7 @@ int main(int argc, char *argv[])
                         bpf_map_delete_elem(map_allow6, &cur_k);
                         expired++;
                     }
-                    else if (map_allow_ip6 >= 0 &&
-                                (bpf_map_lookup_elem(map_allow_ip6, &cur_k.src_ip6, &ip_exp) != 0 || now >= ip_exp))
+                    else if (stale_allow_flow(cur_k.protocol, map_allow_ip6, map_block6, &cur_k.src_ip6, now))
                     {
                         bpf_map_delete_elem(map_allow6, &cur_k);
                         orphan++;
@@ -463,6 +485,7 @@ int main(int argc, char *argv[])
             }
             printf("  [map_allow6]    active: %-6llu | expired_del: %-6llu | orphan_del:  %-6llu\n", active, expired, orphan);
         }
+#endif
     }
     // Handle allow map single-IP eviction mode (mode 4: 删除某 IP 的白名单及所有关联五元组).
     else if (cli.mode == 4)
@@ -478,6 +501,10 @@ int main(int argc, char *argv[])
 
         if (cli.v6)
         {
+#ifndef ENABLE_IPV6
+            fprintf(stderr, "IPv6 support is disabled in this build.\n");
+            return EXIT_FAILURE;
+#else
             struct in6_addr addr;
             if ((ret = inet_pton(AF_INET6, cli.ip, &addr)) != 1)
             {
@@ -514,6 +541,7 @@ int main(int argc, char *argv[])
                 }
             }
             printf("Removed IPv6 '%s' from allow_ip6 and deleted %llu flow(s) from map_allow6.\n", cli.ip, del_flows);
+#endif
         }
         else
         {

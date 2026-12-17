@@ -276,7 +276,18 @@ static void log_write_line_ex(FILE* pipe, int write_pipe, const char* log_path, 
         }
     }
 
-    if (need_file)
+    // Keep the file copy on the same stream as buffered events when stdout
+    // already targets log_path. A second append fd can be overwritten by a
+    // later stdout flush if stdout was redirected without O_APPEND.
+    if (need_file && log_sink.stdout_same)
+    {
+        fprintf(stdout, "%s%s\n", ts, line);
+        if (flush_now)
+        {
+            fflush(stdout);
+        }
+    }
+    else if (need_file)
     {
         u64 now_ms = get_monotonic_ms();
         FILE* fp = get_log_fp(now_ms);
@@ -558,48 +569,44 @@ int hdl_filters_rb_event(void* ctx, void* data, size_t sz)
     {
         return 1;
     }
-    // Event IDs are compacted BPF keys, not config array indexes.
-    filter_rule_cfg_t* filter = NULL;
-    int key = 0;
-    int cfg_idx = 0;
-    for (; cfg_idx < MAX_FILTERS; cfg_idx++)
+    int cfg_idx = e->filter_id;
+    int allowed = (e->flags & FILTER_LOG_FLAG_RULE_ALLOW) != 0;
+    int block_time = allowed ? 0 : e->rule_time;
+    int allow_time = allowed ? e->rule_time : 0;
+    if (!(e->flags & FILTER_LOG_FLAG_RULE_SNAPSHOT))
     {
-        if (!cfg->filters[cfg_idx].set || !cfg->filters[cfg_idx].enabled)
+        // Older BPF objects emitted only the compacted map key.
+        int key = 0;
+        for (cfg_idx = 0; cfg_idx < MAX_FILTERS; cfg_idx++)
         {
-            continue;
+            const filter_rule_cfg_t *filter = &cfg->filters[cfg_idx];
+            if (filter->set && filter->enabled && key++ == e->filter_id)
+            {
+                allowed = filter->action != 0;
+                block_time = allowed ? 0 : filter->block_time;
+                allow_time = allowed ? filter->allow_time : 0;
+                break;
+            }
         }
-        if (key++ == e->filter_id)
+        if (cfg_idx == MAX_FILTERS)
         {
-            filter = &cfg->filters[cfg_idx];
-            break;
+            return 1;
         }
     }
-    if (!filter)
-    {
-        return 1;
-    }
-
-    char* action = "Dropped";
-
-    if (filter->action != 0)
-    {
-        action = "Passed";
-    }
-
-    int block_time = filter->block_time;
+    const char *action = allowed ? "Passed" : "Dropped";
     const char* shield_note = "";
-    if (filter->action == 0 && (e->flags & FILTER_LOG_FLAG_BLOCK_SHIELDED))
+    if (!allowed && (e->flags & FILTER_LOG_FLAG_BLOCK_SHIELDED))
     {
         block_time = 0;
         shield_note = " [shielded]";
     }
-    else if (filter->action == 0 && (e->flags & FILTER_LOG_FLAG_BLOCK_SKIPPED))
+    else if (!allowed && (e->flags & FILTER_LOG_FLAG_BLOCK_SKIPPED))
     {
         block_time = 0;
         shield_note = " [non-blockable]";
     }
 
-    log_event_msg(cfg, "[FILTER %d] %s %s packet '%s:%d' => '%s:%d' (IP PPS => %llu, IP BPS => %llu, Flow PPS => %llu, Flow BPS => %llu Filter Block Time => %d%s, Filter Allow Time => %d, length => %d)...", cfg_idx + 1, action, protocol_str, src_ip_str, ntohs(e->src_port), dst_ip_str, ntohs(e->dst_port), e->ip_pps, e->ip_bps, e->flow_pps, e->flow_bps, block_time, shield_note, filter->allow_time, e->length);
+    log_event_msg(cfg, "[FILTER %d] %s %s packet '%s:%d' => '%s:%d' (IP PPS => %llu, IP BPS => %llu, Flow PPS => %llu, Flow BPS => %llu Filter Block Time => %d%s, Filter Allow Time => %d, length => %d)...", cfg_idx + 1, action, protocol_str, src_ip_str, ntohs(e->src_port), dst_ip_str, ntohs(e->dst_port), e->ip_pps, e->ip_bps, e->flow_pps, e->flow_bps, block_time, shield_note, allow_time, e->length);
 
     return 0;
 }

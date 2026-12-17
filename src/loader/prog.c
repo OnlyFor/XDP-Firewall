@@ -785,59 +785,15 @@ int main(int argc, char *argv[])
 #endif
 
 #ifdef ENABLE_ARP_FILTER
-//     if (map_my_ip > -1 && cfg.my_ip)
-//     {
-//         u32 key = 0;
-//         u32 val = inet_addr(cfg.my_ip);
-//         bpf_map_update_elem(map_my_ip, &key, &val, BPF_ANY);
-//     }
-    if (map_arp_enabled > -1 && map_my_ip > -1)
+    if ((ret = sync_local_ips(map_my_ip, map_arp_enabled, AF_INET, cfg.my_ips, cfg.my_ips_cnt)) != 0)
     {
-        int written = 0;
-
-        for (int i = 0; i < cfg.my_ips_cnt; i++)
-        {
-            struct in_addr addr4;
-            if (inet_pton(AF_INET, cfg.my_ips[i], &addr4) != 1)
-            {
-                continue;
-            }
-            u32 ip = addr4.s_addr;
-            u8 val = 1;
-            if (bpf_map_update_elem(map_my_ip, &ip, &val, BPF_ANY) == 0)
-            {
-                written++;
-            }
-        }
-        u32 zero = 0;
-        u32 enabled = (written > 0) ? 1 : 0;
-        bpf_map_update_elem(map_arp_enabled, &zero, &enabled, BPF_ANY);
+        log_msg(&cfg, 0, 1, "[ERROR] Failed to synchronize my_ips (%d).", ret);
     }
 #endif
-
 #ifdef ENABLE_NDP_FILTER
-    if (map_ndp_enabled > -1 && map_my_ip6 > -1)
+    if ((ret = sync_local_ips(map_my_ip6, map_ndp_enabled, AF_INET6, cfg.my_ip6s, cfg.my_ip6s_cnt)) != 0)
     {
-        int written = 0;
-
-        for (int i = 0; i < cfg.my_ip6s_cnt; i++)
-        {
-            struct in6_addr addr6;
-
-            if (inet_pton(AF_INET6, cfg.my_ip6s[i], &addr6) == 1)
-            {
-                u8 val = 1;
-
-                if (bpf_map_update_elem(map_my_ip6, addr6.s6_addr, &val, BPF_ANY) == 0)
-                {
-                    written++;
-                }
-            }
-        }
-
-        u32 zero = 0;
-        u32 enabled = (written > 0) ? 1 : 0;
-        bpf_map_update_elem(map_ndp_enabled, &zero, &enabled, BPF_ANY);
+        log_msg(&cfg, 0, 1, "[ERROR] Failed to synchronize my_ip6s (%d).", ret);
     }
 #endif
 
@@ -958,85 +914,17 @@ int main(int argc, char *argv[])
                     }
 #else
 #ifdef ENABLE_ARP_FILTER
-                    if (map_arp_enabled > -1 && map_my_ip > -1)
+                    if ((ret = sync_local_ips(map_my_ip, map_arp_enabled, AF_INET, cfg.my_ips, cfg.my_ips_cnt)) != 0)
                     {
-                        int written = 0;
-                        int arp_ok = 1;
-                        for (int i = 0; i < cfg.my_ips_cnt; i++)
-                        {
-                            struct in_addr addr4;
-                            if (inet_pton(AF_INET, cfg.my_ips[i], &addr4) != 1)
-                            {
-                                log_msg(&cfg, 0, 1, "[ERROR] Invalid IPv4 address '%s' in 'my_ips'.", cfg.my_ips[i]);
-                                arp_ok = 0;
-                                reload_ok = 0;
-                                continue;
-                            }
-                            u32 ip = addr4.s_addr;
-                            u8 val = 1;
-                            if (bpf_map_update_elem(map_my_ip, &ip, &val, BPF_ANY) == 0)
-                            {
-                                written++;
-                            }
-                            else
-                            {
-                                log_msg(&cfg, 0, 1, "[ERROR] Failed to update 'map_my_ip' entry '%s'.", cfg.my_ips[i]);
-                                arp_ok = 0;
-                                reload_ok = 0;
-                            }
-                        }
-                        // Only update map_arp_enabled when all configured entries succeeded
-                        // (so an empty list disables it, while errors preserve the previous flag).
-                        if (arp_ok)
-                        {
-                            u32 zero = 0;
-                            u32 enabled = (written > 0) ? 1 : 0;
-                            if (bpf_map_update_elem(map_arp_enabled, &zero, &enabled, BPF_ANY) != 0)
-                            {
-                                log_msg(&cfg, 0, 1, "[ERROR] Failed to update 'map_arp_enabled'.");
-                                reload_ok = 0;
-                            }
-                        }
+                        log_msg(&cfg, 0, 1, "[ERROR] Failed to synchronize my_ips (%d).", ret);
+                        reload_ok = 0;
                     }
 #endif
-
 #ifdef ENABLE_NDP_FILTER
-                    if (map_ndp_enabled > -1 && map_my_ip6 > -1)
+                    if ((ret = sync_local_ips(map_my_ip6, map_ndp_enabled, AF_INET6, cfg.my_ip6s, cfg.my_ip6s_cnt)) != 0)
                     {
-                        int written = 0;
-                        int ndp_ok = 1;
-                        for (int i = 0; i < cfg.my_ip6s_cnt; i++)
-                        {
-                            struct in6_addr addr6;
-                            if (inet_pton(AF_INET6, cfg.my_ip6s[i], &addr6) != 1)
-                            {
-                                log_msg(&cfg, 0, 1, "[ERROR] Invalid IPv6 address '%s' in 'my_ip6s'.", cfg.my_ip6s[i]);
-                                ndp_ok = 0;
-                                reload_ok = 0;
-                                continue;
-                            }
-                            u8 val = 1;
-                            if (bpf_map_update_elem(map_my_ip6, addr6.s6_addr, &val, BPF_ANY) == 0)
-                            {
-                                written++;
-                            }
-                            else
-                            {
-                                log_msg(&cfg, 0, 1, "[ERROR] Failed to update 'map_my_ip6' entry '%s'.", cfg.my_ip6s[i]);
-                                ndp_ok = 0;
-                                reload_ok = 0;
-                            }
-                        }
-                        if (ndp_ok)
-                        {
-                            u32 zero = 0;
-                            u32 enabled = (written > 0) ? 1 : 0;
-                            if (bpf_map_update_elem(map_ndp_enabled, &zero, &enabled, BPF_ANY) != 0)
-                            {
-                                log_msg(&cfg, 0, 1, "[ERROR] Failed to update 'map_ndp_enabled'.");
-                                reload_ok = 0;
-                            }
-                        }
+                        log_msg(&cfg, 0, 1, "[ERROR] Failed to synchronize my_ip6s (%d).", ret);
+                        reload_ok = 0;
                     }
 #endif
 #endif

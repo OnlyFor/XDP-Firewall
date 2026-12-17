@@ -122,6 +122,13 @@ struct filter
     u64 ip_pps;
 
     unsigned int do_ip_bps : 1;
+#endif
+
+    // Zero-based config index before compaction. Reuse the alignment gap
+    // before ip_bps so the per-CPU rule stride stays unchanged.
+    u32 config_idx;
+
+#ifdef ENABLE_RL_IP
     u64 ip_bps;
 #endif
 
@@ -188,6 +195,8 @@ struct flow6
 #define FILTER_LOG_FLAG_BLOCK_SHIELDED  (1U << 0)
 #define FILTER_LOG_FLAG_OUTBOUND_UNCONN (1U << 1)
 #define FILTER_LOG_FLAG_BLOCK_SKIPPED   (1U << 2)
+#define FILTER_LOG_FLAG_RULE_SNAPSHOT   (1U << 3)
+#define FILTER_LOG_FLAG_RULE_ALLOW      (1U << 4)
 
 struct filter_log_event
 {
@@ -200,6 +209,7 @@ struct filter_log_event
     u32 src_ip6[4];
 
     u16 src_port;
+    u16 rule_time; // In the former padding. ALLOW and DROP times are mutually exclusive.
 
     u32 dst_ip;
     u32 dst_ip6[4];
