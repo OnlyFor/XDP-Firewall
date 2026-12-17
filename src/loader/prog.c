@@ -563,7 +563,7 @@ int main(int argc, char *argv[])
         }
         if_idx[i] = (int)idx;
     }
-    if (record_service(maps.stats, if_idx))
+    if (record_service(get_bpf_obj(prog), maps.stats, if_idx))
     {
         log_msg(&cfg, 0, 1, "[ERROR] Cannot record service ownership. No interface was attached.");
         xdp_program__close(prog);

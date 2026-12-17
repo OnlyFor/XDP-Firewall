@@ -855,6 +855,46 @@ int add_block6(int map_block6, u128 ip, u64 expires)
     return bpf_map_update_elem(map_block6, &ip, &expires, BPF_ANY);
 }
 
+int evict_allow_flows(int v6, const void *ip)
+{
+    int fd = get_map_fd_pin(XDP_MAP_PIN_DIR, v6 ? "map_allow6" : "map_allow");
+    struct bpf_map_info info = {0};
+    u32 len = sizeof(info);
+    if (fd < 0 || bpf_obj_get_info_by_fd(fd, &info, &len) || !info.max_entries)
+    {
+        if (fd >= 0) close(fd);
+        return -1;
+    }
+
+    union {
+        allow_key4_t v4;
+#ifdef ENABLE_IPV6
+        allow_key6_t v6;
+#endif
+    } cur = {0}, next = {0};
+
+    u64 remaining = (u64)info.max_entries * 2;
+    size_t ip_len = v6 ? sizeof(u128) : sizeof(u32);
+    int found = bpf_map_get_next_key(fd, NULL, &cur);
+    if (found && errno != ENOENT) { close(fd); return -1; }
+
+    while (!found)
+    {
+        if (!remaining--) { close(fd); return -1; }
+        found = bpf_map_get_next_key(fd, &cur, &next);
+        if (found && errno != ENOENT) { close(fd); return -1; }
+
+        if (!memcmp(&cur, ip, ip_len) && bpf_map_delete_elem(fd, &cur) && errno != ENOENT)
+        {
+            close(fd);
+            return -1;
+        }
+        cur = next;
+    }
+    close(fd);
+    return 0;
+}
+
 /**
  * Deletes an IPv4 range from the drop map.
  *

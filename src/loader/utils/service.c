@@ -8,9 +8,19 @@
 // Record the unique stats map *before* attach, even when pin_maps is false.
 // A kill between attach and pinning must not leave an unidentifiable program.
 #define SERVICE_DIR "/run/xdpfw"
+
+static const char *const pins[] = {
+    "map_stats", "map_block", "map_block6", "map_allow", "map_allow6",
+    "map_allow_ip", "map_allow_ip6", "map_range_drop", "map_filter_log",
+    "map_filters", "map_policy"
+};
+#define PIN_COUNT (sizeof(pins) / sizeof(*pins))
+
 struct service_state
 {
     u32 stats_id;
+    u32 pin_count;
+    u32 pin_ids[PIN_COUNT];
     int ifindex[MAX_INTERFACES];
 };
 
@@ -31,13 +41,26 @@ static u32 map_id(int fd)
     return fd >= 0 && !bpf_obj_get_info_by_fd(fd, &info, &len) ? info.id : 0;
 }
 
-int record_service(int stats_fd, const int ifindex[MAX_INTERFACES])
+static u32 collect_pin_ids(struct bpf_object *obj, u32 ids[PIN_COUNT])
+{
+    u32 count = 0;
+    if (!obj) return 0;
+    for (size_t i = 0; i < PIN_COUNT; i++)
+    {
+        struct bpf_map *map = bpf_object__find_map_by_name(obj, pins[i]);
+        if (map) ids[count++] = map_id(bpf_map__fd(map));
+    }
+    return count;
+}
+
+int record_service(struct bpf_object *obj, int stats_fd, const int ifindex[MAX_INTERFACES])
 {
     char path[PATH_MAX];
     int enabled = service_path(path);
     if (enabled <= 0) return enabled;
     struct service_state state = {.stats_id = map_id(stats_fd)};
     if (!state.stats_id) return -1;
+    state.pin_count = collect_pin_ids(obj, state.pin_ids);
     memcpy(state.ifindex, ifindex, sizeof(state.ifindex));
     int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
     if (fd < 0) return -1;
@@ -60,12 +83,6 @@ int claim_pins(void)
     return -1;
 }
 
-static const char *const pins[] = {
-    "map_stats", "map_block", "map_block6", "map_allow", "map_allow6",
-    "map_allow_ip", "map_allow_ip6", "map_range_drop", "map_filter_log",
-    "map_filters", "map_policy"
-};
-
 static int contains_id(const u32 *ids, u32 count, u32 id)
 {
     if (!id) return 0;
@@ -77,10 +94,10 @@ static int contains_id(const u32 *ids, u32 count, u32 id)
 // Never unlink a pin replaced by another loader after this instance started.
 static void unpin_owned(const u32 *ids, u32 count)
 {
-    for (size_t i = 0; i < sizeof(pins) / sizeof(*pins); i++)
+    for (size_t i = sizeof(pins) / sizeof(*pins); i > 0; i--)
     {
         char path[PATH_MAX];
-        snprintf(path, sizeof(path), XDP_MAP_PIN_DIR "/%s", pins[i]);
+        snprintf(path, sizeof(path), XDP_MAP_PIN_DIR "/%s", pins[i - 1]);
         int fd = bpf_obj_get(path);
         if (fd < 0) continue;
         if (contains_id(ids, count, map_id(fd)) && unlink(path) && errno != ENOENT)
@@ -95,11 +112,8 @@ void sync_pins(config__t *cfg, struct bpf_object *obj, int startup)
     u32 count = 0;
     if (!startup)
     {
-        for (size_t i = 0; i < sizeof(pins) / sizeof(*pins); i++)
-        {
-            struct bpf_map *map = bpf_object__find_map_by_name(obj, pins[i]);
-            if (map) ids[count++] = map_id(bpf_map__fd(map));
-        }
+        u32 ids[PIN_COUNT];
+        u32 count = collect_pin_ids(obj, ids);
         unpin_owned(ids, count);
         return;
     }
@@ -166,7 +180,7 @@ int cleanup_service(void)
     struct service_state state;
     ssize_t n = read(fd, &state, sizeof(state));
     close(fd);
-    if (n != sizeof(state) || !state.stats_id)
+    if (n != sizeof(state) || !state.stats_id || state.pin_count > PIN_COUNT)
     {
         close(lock);
         return EXIT_FAILURE;
@@ -195,8 +209,13 @@ int cleanup_service(void)
         err |= detach_owned(xdp_multiprog__hw_prog(mp), idx, XDP_MODE_HW, state.stats_id);
         xdp_multiprog__close(mp);
     }
-    if (err) fprintf(stderr, "Could not verify or detach all xdpfw service attachments.\n");
-    else unlink(path);
+    if (err)
+        fprintf(stderr, "Could not verify or detach all xdpfw service attachments.\n");
+    else
+    {
+        unpin_owned(state.pin_ids, state.pin_count);
+        unlink(path);
+    }
     close(lock);
     return err ? EXIT_FAILURE : EXIT_SUCCESS;
 }

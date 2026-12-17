@@ -418,11 +418,29 @@ int main(int argc, char *argv[])
 
         if (cli.save)
         {
-            int idx = get_next_ip_drop_range_idx(&cfg);
-            if (idx < 0 || !(cfg.drop_ranges[idx] = strdup(cli.ip)))
+            int exists = 0;
+            u32 mask = range.cidr ? htonl(~0u << (32 - range.cidr)) : 0;
+
+            for (int i = 0; i < MAX_IP_RANGES; i++)
             {
-                fprintf(stderr, "Cannot add IPv4 range to config.\n");
-                return EXIT_FAILURE;
+                if (!cfg.drop_ranges[i]) continue;
+                ip_range_t configured = parse_ip_range(cfg.drop_ranges[i]);
+                if (configured.success && configured.cidr == range.cidr &&
+                    (configured.ip & mask) == (range.ip & mask))
+                {
+                    exists = 1;
+                    break;
+                }
+            }
+
+            if (!exists)
+            {
+                int idx = get_next_ip_drop_range_idx(&cfg);
+                if (idx < 0 || !(cfg.drop_ranges[idx] = strdup(cli.ip)))
+                {
+                    fprintf(stderr, "Cannot add IPv4 range to config.\n");
+                    return EXIT_FAILURE;
+                }
             }
         }
 
@@ -476,6 +494,11 @@ int main(int argc, char *argv[])
         if (bpf_map_delete_elem(shield, ip) != 0 && errno != ENOENT)
         {
             perror("Block installed but failed to revoke IP shield");
+            return EXIT_FAILURE;
+        }
+        if (evict_allow_flows(cli.v6, ip) != 0)
+        {
+            fprintf(stderr, "Block installed, but failed to evict allow flows.\n");
             return EXIT_FAILURE;
         }
         if (cli.expires) printf("Blocked %s for %lld seconds.\n", cli.ip, cli.expires);

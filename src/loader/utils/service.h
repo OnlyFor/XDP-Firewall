@@ -4,6 +4,6 @@
 
 // Called with the same writer lock used by loader startup and policy updates.
 int claim_pins(void);
-int record_service(int stats_fd, const int ifindex[MAX_INTERFACES]);
+int record_service(struct bpf_object *obj, int stats_fd, const int ifindex[MAX_INTERFACES]);
 int cleanup_service(void);
 void sync_pins(config__t *cfg, struct bpf_object *obj, int startup);

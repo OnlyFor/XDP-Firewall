@@ -32,6 +32,7 @@ int add_block(int map_block, u32 ip, u64 expires);
 
 int delete_block6(int map_block6, u128 ip);
 int add_block6(int map_block6, u128 ip, u64 expires);
+int evict_allow_flows(int v6, const void *ip);
 
 int delete_range_drop(int map_range_drop, u32 net, u8 cidr);
 int add_range_drop(int map_range_drop, u32 net, u8 cidr);

@@ -340,6 +340,12 @@ int main(int argc, char *argv[])
 
                 return EXIT_FAILURE;
             }
+
+            if (maintain_family(1, 0, 0, &ip) != 0)
+            {
+                fprintf(stderr, "Unblocked '%s', but failed to evict allow cache.\n", cli.ip);
+                return EXIT_FAILURE;
+            }
         }
         else
         {
@@ -368,6 +374,11 @@ int main(int argc, char *argv[])
                 return EXIT_FAILURE;
             }
 
+            if (maintain_family(0, 0, 0, &addr.s_addr) != 0)
+            {
+                fprintf(stderr, "Unblocked '%s', but failed to evict allow cache.\n", cli.ip);
+                return EXIT_FAILURE;
+            }
             printf("Deleted IP '%s'...\n", cli.ip);
         }
     }
