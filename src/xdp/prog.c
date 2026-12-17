@@ -510,16 +510,17 @@ int xdp_prog_main(struct xdp_md *ctx)
     if (has_l4_ports && !is_pure_syn)
     {
         u64 ports_proto = ((u64)protocol << 32) | ((u64)dst_port << 16) | (u64)src_port;
+        enum allow_cache_mode mode = allow_over_rate ? ALLOW_CACHE_OVER_RATE : ALLOW_CACHE_LOOKUP;
         int cache_hit = 0;
 
         if (iph)
         {
-            cache_hit = allow_cache_check4(iph->saddr, iph->daddr, ports_proto, now, allow_over_rate);
+            cache_hit = allow_cache_check4(iph->saddr, iph->daddr, ports_proto, now, mode);
         }
 #ifdef ENABLE_IPV6
         else if (iph6)
         {
-            cache_hit = allow_cache_check6(&src_ip6, &dst_ip6, ports_proto, now, allow_over_rate);
+            cache_hit = allow_cache_check6(&src_ip6, &dst_ip6, ports_proto, now, mode);
         }
 #endif
 
@@ -600,7 +601,7 @@ int xdp_prog_main(struct xdp_md *ctx)
         }
 
 #ifdef ENABLE_FILTER_LOGGING
-        if (rule.log > 0 && guard_mode == ALLOW_GUARD_NORMAL)
+        if (rule.log > 0 && (guard_mode == ALLOW_GUARD_NORMAL || guard_mode == ALLOW_GUARD_PASS_ONLY))
         {
             log_filter_msg(iph, iph6, src_port, dst_port, protocol, now,
                            ip_pps, ip_bps, flow_pps, flow_bps, pkt_len,

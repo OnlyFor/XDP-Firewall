@@ -13,8 +13,37 @@
 #define INBOUND_TCP_ORPHAN_DROP 1
 #define INBOUND_TCP_ORPHAN_ACK  2
 #define INBOUND_TCP_NO_LISTENER 3
+#define INBOUND_TCP_ESTABLISHED 4
 
-static __noinline int is_orphan_inbound_tcp4(struct xdp_md *ctx, u32 l4_offset)
+#ifdef ENABLE_TCP_INBOUND_SOCK_CHECK
+// XDP sees the handshake ACK before the stack accepts it. Even a valid
+// cookie only permits delivery. Only a later established ACK can seed trust.
+static __always_inline int classify_inbound_tcp(struct bpf_sock *sk, struct tcphdr *tcp,
+                                                void *ip, u32 ip_len, int can_check_cookie)
+{
+    u32 state = sk->state;
+    if (state == BPF_TCP_ESTABLISHED && tcp->ack && !tcp->syn && !tcp->rst && !tcp->fin)
+    {
+        return INBOUND_TCP_ESTABLISHED;
+    }
+    if (state != BPF_TCP_LISTEN || (tcp->syn && !tcp->ack && !tcp->rst && !tcp->fin))
+    {
+        return INBOUND_TCP_OK;
+    }
+    if (!tcp->ack || tcp->syn || tcp->rst)
+    {
+        return INBOUND_TCP_ORPHAN_DROP;
+    }
+    if (!tcp->fin && can_check_cookie &&
+        bpf_tcp_check_syncookie(sk, ip, ip_len, tcp, sizeof(*tcp)) == 0)
+    {
+        return INBOUND_TCP_OK;
+    }
+    return INBOUND_TCP_ORPHAN_ACK;
+}
+#endif
+
+static __noinline int lookup_inbound_tcp4(struct xdp_md *ctx, u32 l4_offset)
 {
     void *data = (void *)(long)ctx->data;
     void *data_end = (void *)(long)ctx->data_end;
@@ -45,37 +74,14 @@ static __noinline int is_orphan_inbound_tcp4(struct xdp_md *ctx, u32 l4_offset)
 
     int ret = INBOUND_TCP_OK;
 #ifdef ENABLE_TCP_INBOUND_SOCK_CHECK
-    if (sk->state == BPF_TCP_LISTEN)
-    {
-        if (tcph->syn && !tcph->ack && !tcph->rst && !tcph->fin)
-        {
-            ret = INBOUND_TCP_OK;
-        }
-        else if (tcph->ack && !tcph->syn && !tcph->rst)
-        {
-            if (!tcph->fin && iph->ihl == 5 &&
-                bpf_tcp_check_syncookie(sk, iph, sizeof(*iph), tcph, sizeof(*tcph)) == 0)
-            {
-                ret = INBOUND_TCP_OK;
-            }
-            else
-            {
-                ret = INBOUND_TCP_ORPHAN_ACK;
-            }
-        }
-        else
-        {
-            ret = INBOUND_TCP_ORPHAN_DROP;
-        }
-    }
+    ret = classify_inbound_tcp(sk, tcph, iph, sizeof(*iph), iph->ihl == 5);
 #endif
-
     bpf_sk_release(sk);
     return ret;
 }
 
 #ifdef ENABLE_IPV6
-static __noinline int is_orphan_inbound_tcp6(struct xdp_md *ctx, u32 l4_offset)
+static __noinline int lookup_inbound_tcp6(struct xdp_md *ctx, u32 l4_offset)
 {
     void *data = (void *)(long)ctx->data;
     void *data_end = (void *)(long)ctx->data_end;
@@ -106,37 +112,14 @@ static __noinline int is_orphan_inbound_tcp6(struct xdp_md *ctx, u32 l4_offset)
 
     int ret = INBOUND_TCP_OK;
 #ifdef ENABLE_TCP_INBOUND_SOCK_CHECK
-    if (sk->state == BPF_TCP_LISTEN)
-    {
-        if (tcph->syn && !tcph->ack && !tcph->rst && !tcph->fin)
-        {
-            ret = INBOUND_TCP_OK;
-        }
-        else if (tcph->ack && !tcph->syn && !tcph->rst)
-        {
-            if (!tcph->fin &&
-                bpf_tcp_check_syncookie(sk, iph6, sizeof(*iph6), tcph, sizeof(*tcph)) == 0)
-            {
-                ret = INBOUND_TCP_OK;
-            }
-            else
-            {
-                ret = INBOUND_TCP_ORPHAN_ACK;
-            }
-        }
-        else
-        {
-            ret = INBOUND_TCP_ORPHAN_DROP;
-        }
-    }
+    ret = classify_inbound_tcp(sk, tcph, iph6, sizeof(*iph6), 1);
 #endif
-
     bpf_sk_release(sk);
     return ret;
 }
 #endif
 
-static __always_inline int is_orphan_inbound_tcp(
+static __always_inline int lookup_inbound_tcp(
     struct xdp_md *ctx,
     struct iphdr *iph,
     struct ipv6hdr *iph6,
@@ -147,12 +130,12 @@ static __always_inline int is_orphan_inbound_tcp(
 #endif
     if (iph)
     {
-        return is_orphan_inbound_tcp4(ctx, l4_offset);
+        return lookup_inbound_tcp4(ctx, l4_offset);
     }
 #ifdef ENABLE_IPV6
     else if (iph6)
     {
-        return is_orphan_inbound_tcp6(ctx, l4_offset);
+        return lookup_inbound_tcp6(ctx, l4_offset);
     }
 #endif
     return INBOUND_TCP_OK;
@@ -254,12 +237,19 @@ static __always_inline int has_inbound_udp_sock(
 #ifdef ENABLE_ALLOW_CACHE
 #include <linux/in.h>
 // Note: map_allow_ip / map_allow_ip6 are intentionally shared with outbound_allow_ip_touch.
-// Only handshake-verified inbound TCP flows mint map_allow_ip here (inbound UDP still populates
-// the 5-tuple map_allow fast path, but cannot forge a global IP shield with a single stateless packet).
+// With inbound socket checks enabled, only established or explicitly trusted TCP
+// sources mint map_allow_ip here. Inbound UDP can only populate the 5-tuple cache.
 // On inbound over_rate (both allow-cache eviction here and Stage 7 shield checks) we delete
 // map_allow_ip so an idle/past outbound peer flooding inbound loses its shield immediately;
 // an unblocked active outbound flow self-heals on its next return packet without extra map overhead.
-static __noinline int allow_cache_check4(u32 src_ip, u32 dst_ip, u64 ports_proto, u64 now, int over_rate)
+enum allow_cache_mode
+{
+    ALLOW_CACHE_LOOKUP,
+    ALLOW_CACHE_OVER_RATE,
+    ALLOW_CACHE_NEW_SYN,
+};
+
+static __noinline int allow_cache_check4(u32 src_ip, u32 dst_ip, u64 ports_proto, u64 now, enum allow_cache_mode mode)
 {
     allow_key4_t akey = {0};
     akey.src_ip   = src_ip;
@@ -271,13 +261,15 @@ static __noinline int allow_cache_check4(u32 src_ip, u32 dst_ip, u64 ports_proto
     u64 *allowed = bpf_map_lookup_elem(&map_allow, &akey);
     if (allowed && *allowed > now)
     {
-        if (over_rate)
+        if (mode == ALLOW_CACHE_LOOKUP)
         {
-            bpf_map_delete_elem(&map_allow, &akey);
-            bpf_map_delete_elem(&map_allow_ip, &src_ip);
-            return 0;
+            return 1;
         }
-        return 1;
+        bpf_map_delete_elem(&map_allow, &akey);
+        if (mode == ALLOW_CACHE_OVER_RATE)
+        {
+            bpf_map_delete_elem(&map_allow_ip, &src_ip);
+        }
     }
 
     return 0;
@@ -305,7 +297,7 @@ static __noinline void allow_cache_insert4(u32 src_ip, u32 dst_ip, u64 ports_pro
 }
 
 #ifdef ENABLE_IPV6
-static __noinline int allow_cache_check6(const u128 *src_ip6, const u128 *dst_ip6, u64 ports_proto, u64 now, int over_rate)
+static __noinline int allow_cache_check6(const u128 *src_ip6, const u128 *dst_ip6, u64 ports_proto, u64 now, enum allow_cache_mode mode)
 {
     allow_key6_t akey6 = {0};
     memcpy(&akey6.src_ip6, src_ip6, sizeof(akey6.src_ip6));
@@ -317,13 +309,15 @@ static __noinline int allow_cache_check6(const u128 *src_ip6, const u128 *dst_ip
     u64 *allowed6 = bpf_map_lookup_elem(&map_allow6, &akey6);
     if (allowed6 && *allowed6 > now)
     {
-        if (over_rate)
+        if (mode == ALLOW_CACHE_LOOKUP)
         {
-            bpf_map_delete_elem(&map_allow6, &akey6);
-            bpf_map_delete_elem(&map_allow_ip6, &akey6.src_ip6);
-            return 0;
+            return 1;
         }
-        return 1;
+        bpf_map_delete_elem(&map_allow6, &akey6);
+        if (mode == ALLOW_CACHE_OVER_RATE)
+        {
+            bpf_map_delete_elem(&map_allow_ip6, &akey6.src_ip6);
+        }
     }
 
     return 0;

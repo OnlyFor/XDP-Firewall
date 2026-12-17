@@ -181,13 +181,14 @@
 #define ENABLE_TCP_SYN_GLOBAL_RL
 #endif
 
-// 入站非 SYN TCP 报文的内核 Socket 存在性校验（专防随机源 ACK/RST Flood、高位 SYN+ACK 反射及 map_allow 缓存污染）：
-//   - 仅对未命中 allow_cache、未命中显式 src_ip/src_ip6 白名单的非纯 SYN、非出站临时端口入站 TCP 包执行 bpf_skc_lookup_tcp；
-//   - 若仅命中 TCP_LISTEN（无对应四元组连接）且未通过 bpf_tcp_check_syncookie：
-//     * 孤儿 RST / SYN+ACK 反射始终直接 XDP_DROP（记 TCP_NO_SOCK）；
-//     * 孤儿 ACK（含 PSH+ACK / FIN+ACK）按 TCP_NO_SOCK_PASS_MAX_PPS 允许小额透传给内核回 1-RTT RST，
-//       且透传包绝不写入 map_allow / map_allow_ip；超限后饱和直丢；
-//   - 若宿主机该端口无 LISTEN socket（如纯 Docker bridge/DNAT 转发或未开放端口），直接放行给 Stage 7 规则处理；
+// 入站 TCP 的 socket 状态检查与缓存授权。只在 Stage 7 规则允许或默认放行的路径上执行。
+//   - 显式来源 ALLOW（IPv4 前缀长度 > 0 或指定 IPv6 地址）沿用原有豁免，跳过入站 socket 检查。
+//     出站临时端口仍由出站旁路处理。普通缓存命中时不重复查 socket，超速时撤销缓存和共享护盾并重走规则。
+//   - 纯 SYN 不走缓存，通过规则和 SYN 限速后清除同五元组的旧缓存，保留其他流共用的 IP 护盾。
+//   - 普通入站 TCP 仅在看到 ESTABLISHED 且 ACK 置位、无 SYN/FIN/RST 时允许新建缓存和 IP 护盾。
+//     仍需命中 allow_time > 0 的规则且未超速。半连接、有效的 SYN Cookie ACK 和关闭中的连接交由协议栈处理。
+//   - 仅命中 LISTEN 时，孤儿 RST / SYN+ACK 直接丢弃，孤儿 ACK 按 TCP_NO_SOCK_PASS_MAX_PPS 限额透传，
+//     供内核回 RST。没有对应 socket 的流量继续按端口扫描策略处理。这些情况均不授予缓存或护盾。
 //   - 注意：若同一端口既有宿主机通配 LISTEN（如 0.0.0.0:443 / [::]:443），又用 iptables PREROUTING REDIRECT/DNAT
 //     对非白名单来源做转发，XDP 位于 PREROUTING 之前会回退命中宿主机 LISTEN 导致误判，需走显式 src_ip 白名单或关闭本开关。
 #define ENABLE_TCP_INBOUND_SOCK_CHECK
@@ -415,7 +416,7 @@ UDP_JUNK_PORTS(JUNK_ASSERT_NO_OUTBOUND_OVERLAP_PORT, JUNK_ASSERT_NO_OUTBOUND_OVE
 // 落入 Stage 7 动态规则（rule.block_time > 0）将合法对端拉黑进 map_block；
 // 仅写单 IP 护盾（不写 5 元组 map_allow，不放行其他端口规则，也不豁免非出站服务端口的动态拉黑），
 // 活跃期间每半个 TTL 滑动续期一次。
-// 注：map_allow_ip 与入站 allow_cache 有意共用（入站 allow_cache 仅对已完成握手的 TCP 授予单 IP 护盾，
+// 注：map_allow_ip 与入站 allow_cache 有意共用（开启入站 TCP 检查时，仅已建立连接及显式来源白名单可通过 TCP 规则获得护盾，
 //     入站 UDP 仅写 5 元组 map_allow 保持热路径性能而不授予全局护盾），并复用 ALLOW_CACHE_MAX_* 超速阈值：
 //     入站 allow_cache 命中或 Stage 7 护盾检查触发超速时均会同步删掉该 IP 护盾并走正常封禁；
 //     活跃出站连接在未被拉黑的前提下会在下一个回包立即自愈续上，空闲/历史出站对端超速则立刻失去护盾。

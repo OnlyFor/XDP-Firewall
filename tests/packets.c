@@ -124,6 +124,7 @@ static xdp_rodata_cfg_t xdp_rodata_cfg;
 #include <xdp/prog.c>
 
 static filter_t filter;
+static int mock_filter_lookups;
 static stats_t counters;
 static int blocked;
 static u64 expires;
@@ -137,7 +138,6 @@ static int check_block_key;
 static struct { allow_key6_t key; u64 val; int used; } mock_allow6[MOCK_ALLOW_IP_CAP];
 static struct { u128 key; u64 val; int used; } mock_allow_ip6[MOCK_ALLOW_IP_CAP];
 #endif
-#ifdef ENABLE_OUTBOUND_BYPASS
 static void mock_reset_allow_ip(void)
 {
     memset(mock_allow, 0, sizeof(mock_allow));
@@ -147,7 +147,6 @@ static void mock_reset_allow_ip(void)
     memset(mock_allow_ip6, 0, sizeof(mock_allow_ip6));
 #endif
 }
-#endif
 #ifdef ENABLE_RL_FLOW
 static int mock_use_flow_stats;
 static cl_stats_t mock_flow_stats;
@@ -184,14 +183,16 @@ static struct { allow_key4_t key; u64 val; int used; } mock_ob_log[MOCK_OB_LOG_C
 #ifdef ENABLE_IPV6
 static struct { allow_key6_t key; u64 val; int used; } mock_ob_log6[MOCK_OB_LOG_CAP];
 #endif
+#endif
 static void mock_reset_ob_log(void)
 {
+#if defined(ENABLE_FILTERS) && defined(ENABLE_FILTER_LOGGING) && defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_BYPASS_LOG)
     memset(mock_ob_log, 0, sizeof(mock_ob_log));
 #ifdef ENABLE_IPV6
     memset(mock_ob_log6, 0, sizeof(mock_ob_log6));
 #endif
-}
 #endif
+}
 #ifdef ENABLE_OUTBOUND_UDP_UNCONN_PORT_RL
 #ifdef ENABLE_PERCPU_LRU
 static cl_stats_t mock_outbound_udp_port_stats[OUTBOUND_UDP_UNCONN_PORT_BUCKETS];
@@ -215,6 +216,9 @@ static struct { u128 key; pps_rl_stats_t val; int used; } mock_icmp_rl6[MOCK_PPS
 #ifdef ENABLE_PERCPU_LRU
 static pps_rl_stats_t mock_syn_global_rl;
 static pps_rl_stats_t mock_icmp_global_rl[2];
+#if defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && (TCP_NO_SOCK_PASS_MAX_PPS > 0)
+static pps_rl_stats_t mock_tcp_no_sock_global_rl;
+#endif
 #else
 #ifdef ENABLE_TCP_SYN_GLOBAL_RL
 #define mock_syn_global_rl syn_global_rl_state
@@ -263,6 +267,9 @@ static void mock_reset_port_scan(void)
 static void *lookup(const void *map, const void *key)
 {
     if (map == &map_stats) return &counters;
+#if defined(ENABLE_PERCPU_LRU) && defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && (TCP_NO_SOCK_PASS_MAX_PPS > 0)
+    if (map == &map_tcp_no_sock_global_rl) return &mock_tcp_no_sock_global_rl;
+#endif
 #ifdef ENABLE_PORT_SCAN_STRIKES
     if (map == &map_port_scan)
     {
@@ -285,7 +292,11 @@ static void *lookup(const void *map, const void *key)
     }
 #endif
 #endif
-    if (map == &map_filters) return *(const u32 *)key == 0 && filter.set ? &filter : NULL;
+    if (map == &map_filters)
+    {
+        mock_filter_lookups++;
+        return *(const u32 *)key == 0 && filter.set ? &filter : NULL;
+    }
 #if defined(ENABLE_FILTERS) && defined(ENABLE_FILTER_LOGGING) && defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_BYPASS_LOG)
     if (map == &map_outbound_log)
     {
@@ -1499,6 +1510,23 @@ static void test_outbound_bypass(void)
         u64 initial_exp = mock_time_ns + allow_ttl_ns;
         assert(exp4 != NULL && *exp4 == initial_exp);
 
+#if defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && defined(ENABLE_ALLOW_CACHE)
+        // The same peer now opens an inbound connection. Its outbound shield
+        // cannot authorize the pending tuple, and the pending ACK cannot extend it.
+        filter_t saved_filter = filter;
+        filter = (filter_t){.set = 1, .action = 1, .allow_time = 65535};
+        ob_tcp->source = htons(54321);
+        ob_tcp->dest = htons(443);
+        mock_sock.state = BPF_TCP_NEW_SYN_RECV;
+        int before_lookup = mock_lookup_calls;
+        assert(run(ob_pkt, tcp4_len) == XDP_PASS && mock_lookup_calls == before_lookup + 1);
+        assert(!mock_allow[0].used && *exp4 == initial_exp);
+        filter = saved_filter;
+        mock_sock.state = BPF_TCP_ESTABLISHED;
+        ob_tcp->source = htons(443);
+        ob_tcp->dest = htons(OUTBOUND_PORT_MIN);
+#endif
+
         // Within half-TTL, subsequent outbound traffic keeps the entry read-only.
         mock_time_ns += allow_ttl_ns / 4;
         assert(run(ob_pkt, tcp4_len) == XDP_PASS);
@@ -2301,7 +2329,7 @@ int main(void)
         mock_syncookie_ret = -1;
         mock_syncookie_calls = 0;
 
-        _Alignas(8) unsigned char ack_buf[2 + sizeof(struct ethhdr) + sizeof(struct iphdr) + sizeof(struct tcphdr)] = {0};
+        _Alignas(8) unsigned char ack_buf[2 + sizeof(struct ethhdr) + sizeof(struct iphdr) + sizeof(struct tcphdr) + 4] = {0};
         unsigned char *ack_pkt = ack_buf + 2;
         struct ethhdr *ack_eth = (void *)ack_pkt;
         struct iphdr *ack_ip = (void *)(ack_eth + 1);
@@ -2355,7 +2383,11 @@ int main(void)
         int rel_before_wl = mock_sock_releases;
         assert(run(ack_pkt, ack_len) == XDP_PASS);
         assert(mock_sock_releases == rel_before_wl);
+#ifdef ENABLE_ALLOW_CACHE
         assert(lookup(&map_allow_ip, &ack_ip->saddr) != NULL);
+#else
+        assert(lookup(&map_allow_ip, &ack_ip->saddr) == NULL);
+#endif
         mock_reset_allow_ip();
         ack_tcp->psh = 0;
         ack_tcp->ack = 0;
@@ -2385,35 +2417,129 @@ int main(void)
         assert(counters.cnt[XDP_REASON_DROP_TCP_NO_SOCK] == prev_nosock + 1);
         assert(mock_syncookie_calls == sc_before_rst);
 
-        // 3. Valid SYN-cookie ACK to LISTEN socket -> PASS and populate allow_cache.
+        // A valid SYN cookie and half-open sockets may pass, without either cache.
+        filter.log = 1;
+#ifdef ENABLE_FILTER_LOGGING
+        int before_logs = mock_log_submits;
+#endif
+        u64 before_filter = counters.cnt[XDP_REASON_ALLOW_FILTER];
         ack_tcp->rst = 0;
         ack_tcp->ack = 1;
         mock_syncookie_ret = 0;
         int sc_before_valid = mock_syncookie_calls;
         assert(run(ack_pkt, ack_len) == XDP_PASS);
         assert(mock_syncookie_calls == sc_before_valid + 1);
-        assert(lookup(&map_allow_ip, &ack_ip->saddr) != NULL);
-
-        // 4. Subsequent ACK hits allow_cache fast path without calling bpf_skc_lookup_tcp.
-        int prev_lookups = mock_lookup_calls;
-        assert(run(ack_pkt, ack_len) == XDP_PASS);
-        assert(mock_lookup_calls == prev_lookups);
-
-        // 5. Established / NEW_SYN_RECV socket -> PASS without syncookie check.
-        mock_reset_allow_ip();
-        mock_sock.state = BPF_TCP_ESTABLISHED;
+        assert(!mock_allow[0].used && !mock_allow_ip[0].used);
+        assert(counters.cnt[XDP_REASON_ALLOW_FILTER] == before_filter + 1);
+#ifdef ENABLE_FILTER_LOGGING
+        assert(mock_log_submits == before_logs + 1);
+        assert(mock_log_event.flags == (FILTER_LOG_FLAG_RULE_SNAPSHOT | FILTER_LOG_FLAG_RULE_ALLOW));
+#endif
+        // A port-only rule or a catch-all IPv4 /0 is not a source whitelist.
+        filter.ip.do_src_ip = 1;
+        filter.ip.src_cidr = 0;
+        const int pass_only[] = {BPF_TCP_NEW_SYN_RECV, BPF_TCP_SYN_RECV, BPF_TCP_TIME_WAIT,
+                           BPF_TCP_FIN_WAIT1, BPF_TCP_FIN_WAIT2, BPF_TCP_CLOSE_WAIT,
+                           BPF_TCP_LAST_ACK, BPF_TCP_CLOSING, BPF_TCP_CLOSE, BPF_TCP_SYN_SENT};
         mock_syncookie_ret = -1;
-        int sc_before_est = mock_syncookie_calls;
+        for (size_t i = 0; i < sizeof(pass_only) / sizeof(pass_only[0]); i++)
+        {
+            prev_releases = mock_sock_releases;
+            mock_sock.state = pass_only[i];
+            assert(run(ack_pkt, ack_len) == XDP_PASS);
+            assert(!mock_allow[0].used && !mock_allow_ip[0].used);
+            assert(mock_sock_releases == prev_releases + 1);
+        }
+        filter.ip.do_src_ip = 0;
+        mock_sock.state = BPF_TCP_ESTABLISHED;
+        ack_tcp->rst = 1;
         assert(run(ack_pkt, ack_len) == XDP_PASS);
-        assert(mock_syncookie_calls == sc_before_est);
+        assert(!mock_allow[0].used && !mock_allow_ip[0].used);
+        ack_tcp->rst = 0;
+        ack_tcp->fin = 1;
+        assert(run(ack_pkt, ack_len) == XDP_PASS);
+        assert(!mock_allow[0].used && !mock_allow_ip[0].used);
+        ack_tcp->fin = 0;
+        assert(run(ack_pkt, ack_len) == XDP_PASS);
+        assert(mock_syncookie_calls == sc_before_valid + 1);
+        int prev_lookups = mock_lookup_calls;
+#ifdef ENABLE_ALLOW_CACHE
+        assert(mock_allow[0].used && mock_allow_ip[0].used);
+        int prev_rules = mock_filter_lookups;
+        u64 prev_hits = counters.cnt[XDP_REASON_ALLOW_CACHE];
+        assert(run(ack_pkt, ack_len) == XDP_PASS);
+        assert(mock_lookup_calls == prev_lookups && mock_filter_lookups == prev_rules);
+        assert(counters.cnt[XDP_REASON_ALLOW_CACHE] == prev_hits + 1);
 
-        // 6. No host-netns socket (sk == NULL, e.g. Docker/DNAT) -> falls through to Stage 7 (PASS).
+        // A new SYN on the same tuple must not let its handshake ACK inherit
+        // an old fast path. Keep the shared shield and unrelated flows intact.
+        allow_key4_t old_key = mock_allow[0].key, other_key = old_key;
+        other_key.src_port = htons(54320);
+        u64 old_exp = mock_allow[0].val;
+        assert(update(&map_allow, &other_key, &old_exp, BPF_ANY) == 0);
+        mock_sock.state = BPF_TCP_LISTEN;
+        ack_tcp->syn = 1;
+        ack_tcp->ack = 0;
+        ack_tcp->doff = 6;
+        ack_ip->tot_len = htons(sizeof(*ack_ip) + 24);
+        assert(run(ack_pkt, ack_len + 4) == XDP_PASS);
+        assert(lookup(&map_allow, &old_key) == NULL);
+        assert(lookup(&map_allow, &other_key) != NULL);
+        assert(mock_allow_ip[0].used && mock_allow_ip[0].val == old_exp);
+        ack_tcp->syn = 0;
+        ack_tcp->ack = 1;
+        ack_tcp->doff = 5;
+        ack_ip->tot_len = htons(sizeof(*ack_ip) + sizeof(*ack_tcp));
+        mock_sock.state = BPF_TCP_NEW_SYN_RECV;
+        prev_lookups = mock_lookup_calls;
+        assert(run(ack_pkt, ack_len) == XDP_PASS && mock_lookup_calls == prev_lookups + 1);
+        assert(lookup(&map_allow, &old_key) == NULL);
+        assert(mock_allow_ip[0].used && mock_allow_ip[0].val == old_exp);
+        mock_sock.state = BPF_TCP_ESTABLISHED;
+        assert(run(ack_pkt, ack_len) == XDP_PASS && lookup(&map_allow, &old_key));
+
+#if ALLOW_CACHE_MAX_FLOW_PPS > 0
+        // Exactly at the limit is a hit. Above it, re-scan even when an ALLOW
+        // rule still matches, without immediately re-creating either entry.
+        mock_use_flow_stats = 1;
+        mock_flow_stats = (cl_stats_t){.pps = ALLOW_CACHE_MAX_FLOW_PPS - 1, .next_update = mock_time_ns + NANO_TO_SEC};
+        prev_rules = mock_filter_lookups;
+        assert(run(ack_pkt, ack_len) == XDP_PASS && mock_filter_lookups == prev_rules);
+        assert(mock_flow_stats.pps == ALLOW_CACHE_MAX_FLOW_PPS);
+        assert(run(ack_pkt, ack_len) == XDP_PASS && mock_filter_lookups > prev_rules);
+        assert(!lookup(&map_allow, &old_key) && !lookup(&map_allow_ip, &ack_ip->saddr));
+        mock_flow_stats = (cl_stats_t){0};
+        mock_sock.state = BPF_TCP_SYN_RECV;
+        assert(run(ack_pkt, ack_len) == XDP_PASS);
+        assert(!lookup(&map_allow, &old_key) && !lookup(&map_allow_ip, &ack_ip->saddr));
+        mock_sock.state = BPF_TCP_ESTABLISHED;
+        assert(run(ack_pkt, ack_len) == XDP_PASS);
+        assert(lookup(&map_allow, &old_key) && lookup(&map_allow_ip, &ack_ip->saddr));
+        mock_use_flow_stats = 0;
+#endif
+#else
+        assert(!mock_allow[0].used && !mock_allow_ip[0].used);
+        assert(run(ack_pkt, ack_len) == XDP_PASS && mock_lookup_calls == prev_lookups + 1);
+#endif
+        // An established socket alone does not authorize either map.
+        mock_reset_allow_ip();
+        filter.allow_time = 0;
+        assert(run(ack_pkt, ack_len) == XDP_PASS);
+        assert(!mock_allow[0].used && !mock_allow_ip[0].used);
+        filter.allow_time = 60;
+        filter.set = 0;
+        assert(run(ack_pkt, ack_len) == XDP_PASS);
+        assert(!mock_allow[0].used && !mock_allow_ip[0].used);
+        filter.set = 1;
+
+        // A missing host socket can pass but never seeds trust, even without scan tracking.
         mock_reset_allow_ip();
         mock_has_sock = 0;
         assert(run(ack_pkt, ack_len) == XDP_PASS);
+        assert(!mock_allow[0].used && !mock_allow_ip[0].used);
 
 #ifdef ENABLE_IPV6
-        _Alignas(8) unsigned char ack6_buf[2 + sizeof(struct ethhdr) + sizeof(struct ipv6hdr) + sizeof(struct tcphdr)] = {0};
+        _Alignas(8) unsigned char ack6_buf[2 + sizeof(struct ethhdr) + sizeof(struct ipv6hdr) + sizeof(struct tcphdr) + 4] = {0};
         unsigned char *ack6_pkt = ack6_buf + 2;
         struct ethhdr *ack6_eth = (void *)ack6_pkt;
         struct ipv6hdr *ack6_ip = (void *)(ack6_eth + 1);
@@ -2457,6 +2583,39 @@ int main(void)
 
         mock_syncookie_ret = 0;
         assert(run(ack6_pkt, ack6_len) == XDP_PASS);
+        assert(!mock_allow6[0].used && !mock_allow_ip6[0].used);
+        mock_sock.state = BPF_TCP_NEW_SYN_RECV;
+        assert(run(ack6_pkt, ack6_len) == XDP_PASS);
+        assert(!mock_allow6[0].used && !mock_allow_ip6[0].used);
+        mock_sock.state = BPF_TCP_ESTABLISHED;
+        assert(run(ack6_pkt, ack6_len) == XDP_PASS);
+#ifdef ENABLE_ALLOW_CACHE
+        assert(mock_allow6[0].used && mock_allow_ip6[0].used);
+        mock_sock.state = BPF_TCP_LISTEN;
+        ack6_tcp->syn = 1;
+        ack6_tcp->ack = 0;
+        ack6_tcp->doff = 6;
+        ack6_ip->payload_len = htons(24);
+        assert(run(ack6_pkt, ack6_len + 4) == XDP_PASS);
+        assert(!mock_allow6[0].used && mock_allow_ip6[0].used);
+        ack6_tcp->syn = 0;
+        ack6_tcp->ack = 1;
+        ack6_tcp->doff = 5;
+        ack6_ip->payload_len = htons(sizeof(*ack6_tcp));
+#else
+        assert(!mock_allow6[0].used && !mock_allow_ip6[0].used);
+#endif
+        mock_reset_allow_ip();
+        mock_has_sock = 0;
+        filter.ip.do_src_ip6 = 1;
+        memcpy(filter.ip.src_ip6, &ack6_ip->saddr, sizeof(filter.ip.src_ip6));
+        prev_lookups = mock_lookup_calls;
+        assert(run(ack6_pkt, ack6_len) == XDP_PASS && mock_lookup_calls == prev_lookups);
+#ifdef ENABLE_ALLOW_CACHE
+        assert(mock_allow6[0].used && mock_allow_ip6[0].used);
+#else
+        assert(!mock_allow6[0].used && !mock_allow_ip6[0].used);
+#endif
 #if TCP_NO_SOCK_PASS_MAX_PPS > 0
         memset(&mock_tcp_no_sock_global_rl, 0, sizeof(mock_tcp_no_sock_global_rl));
 #endif
@@ -2592,12 +2751,14 @@ int main(void)
         assert(run(priv4_pkt, p4_len) == XDP_DROP);
         assert(counters.cnt[XDP_REASON_DROP_FILTER] == prev_flt + 1);
         assert(mock_block_updates == prev_blk);
-#ifdef ENABLE_FILTER_LOGGING
+#if defined(ENABLE_FILTER_LOGGING) && defined(ENABLE_OUTBOUND_BYPASS_LOG)
         assert(mock_log_submits == prev_priv_logs + 1);
         assert((mock_log_event.flags & FILTER_LOG_FLAG_BLOCK_SKIPPED) != 0);
         // Second immediate packet from same non-blockable source is throttled.
         assert(run(priv4_pkt, p4_len) == XDP_DROP);
         assert(mock_log_submits == prev_priv_logs + 1);
+#elif defined(ENABLE_FILTER_LOGGING)
+        assert(mock_log_submits == prev_priv_logs);
 #endif
 
 #ifdef ENABLE_UDP_JUNK_FILTER

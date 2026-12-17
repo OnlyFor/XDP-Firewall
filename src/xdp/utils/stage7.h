@@ -254,10 +254,11 @@ static __always_inline int check_per_ip_syn_icmp_rl(
 #define ALLOW_GUARD_NORMAL      0
 #define ALLOW_GUARD_ORPHAN_ACK  1
 #define ALLOW_GUARD_NO_LISTENER 2
+#define ALLOW_GUARD_PASS_ONLY   3 // Normal rule logging and stats, no new cache or shield.
 
 // Unified allow-path guards shared by both Stage 7 ALLOW rules and default PASS:
 //   1. Per-IP pure-SYN and ICMP rate limits (exempt when exempt_per_ip_rl != 0, i.e. explicit src_ip whitelist);
-//   2. Inbound non-SYN orphan TCP socket check (drops packets to local LISTEN sockets without a connection or valid SYN cookie);
+//   2. Retire stale TCP tuples on SYN, apply orphan checks and gate new trust on ESTABLISHED;
 //   3. Closed-port strike counter (ENABLE_PORT_SCAN_STRIKES): for non-whitelisted TCP/UDP packets targeting a local port
 //      with no bound kernel socket, suppresses allow_cache/map_allow_ip minting (ALLOW_GUARD_NO_LISTENER) and escalates
 //      unshielded multi-port scanners to a map_block ban. (Assumes host-local services without PREROUTING DNAT.)
@@ -340,6 +341,26 @@ static __always_inline int check_allow_guards(
     }
 #endif
 
+#if defined(ENABLE_ALLOW_CACHE) && defined(ENABLE_TCP_INBOUND_SOCK_CHECK)
+    // A SYN never consumes a cache hit. Once it passes the rules and SYN
+    // limits, retire any previous connection on this tuple before its ACK.
+    // The IP shield may belong to other inbound flows or an outbound peer.
+    if (unlikely(is_pure_syn))
+    {
+        u64 ports_proto = ((u64)IPPROTO_TCP << 32) | ((u64)dst_port << 16) | src_port;
+        if (iph)
+        {
+            allow_cache_check4(iph->saddr, iph->daddr, ports_proto, now, ALLOW_CACHE_NEW_SYN);
+        }
+#ifdef ENABLE_IPV6
+        else if (iph6)
+        {
+            allow_cache_check6(src_ip6, dst_ip6, ports_proto, now, ALLOW_CACHE_NEW_SYN);
+        }
+#endif
+    }
+#endif
+
 #ifdef ENABLE_OUTBOUND_BYPASS
     // Outbound ephemeral ports (OUTBOUND_PORT_MIN..MAX) never host local listening services.
     // Packets reaching here already missed is_local_outbound_flow(), so suppress allow_cache /
@@ -362,19 +383,28 @@ static __always_inline int check_allow_guards(
 
         if (has_l4_ports && protocol == IPPROTO_TCP)
         {
-#ifdef ENABLE_PORT_SCAN_STRIKES
-            int inbound_state = is_orphan_inbound_tcp(ctx, iph, iph6, l4_offset);
+#ifndef ENABLE_PORT_SCAN_STRIKES
+            if (is_pure_syn)
+            {
+                return XDP_CONTINUE;
+            }
+#endif
+            int inbound_state = lookup_inbound_tcp(ctx, iph, iph6, l4_offset);
+#ifdef ENABLE_TCP_INBOUND_SOCK_CHECK
+            if (inbound_state == INBOUND_TCP_ESTABLISHED)
+            {
+                return XDP_CONTINUE;
+            }
+            if (guard_mode)
+            {
+                *guard_mode = ALLOW_GUARD_PASS_ONLY;
+            }
+#endif
             if (unlikely(inbound_state == INBOUND_TCP_NO_LISTENER))
             {
                 no_listener = 1;
             }
             else if (unlikely(inbound_state != INBOUND_TCP_OK))
-#else
-            if (!is_pure_syn)
-            {
-                int inbound_state = is_orphan_inbound_tcp(ctx, iph, iph6, l4_offset);
-                if (unlikely(inbound_state != INBOUND_TCP_OK && inbound_state != INBOUND_TCP_NO_LISTENER))
-#endif
             {
 #ifdef ENABLE_TCP_INBOUND_SOCK_CHECK
 #if TCP_NO_SOCK_PASS_MAX_PPS > 0
@@ -392,9 +422,6 @@ static __always_inline int check_allow_guards(
                 return XDP_DROP;
 #endif
             }
-#ifndef ENABLE_PORT_SCAN_STRIKES
-            }
-#endif
         }
 #ifdef ENABLE_PORT_SCAN_STRIKES
         else if (has_l4_ports && protocol == IPPROTO_UDP)
