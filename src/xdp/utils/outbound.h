@@ -209,24 +209,32 @@ static __always_inline int is_local_outbound_flow(
     return OUTBOUND_MATCH_NONE;
 }
 
-#ifdef ENABLE_OUTBOUND_ALLOW_IP_SHIELD
-static __always_inline void touch_outbound_shield(void *map, const void *ip, u64 now)
+static __always_inline void touch_outbound_shield(void *map, void *blocks, const void *ip, u64 now)
 {
     u64 ttl_ns = (u64)OUTBOUND_BYPASS_ALLOW_IP_TIME * NANO_TO_SEC;
+    int updated = 0;
     shield_value_t *peer = bpf_map_lookup_elem(map, ip);
     if (!peer)
     {
         shield_value_t init = {.outbound_expires = now + ttl_ns};
-        if (!bpf_map_update_elem(map, ip, &init, BPF_NOEXIST)) return;
-        peer = bpf_map_lookup_elem(map, ip);
+        if (!bpf_map_update_elem(map, ip, &init, BPF_NOEXIST))
+            updated = 1;
+        else
+            peer = bpf_map_lookup_elem(map, ip);
     }
-    if (peer && peer->outbound_expires < now + (ttl_ns >> 1))
-        peer->outbound_expires = now + ttl_ns;
+    if (!updated && peer && *(const volatile u64 *)&peer->outbound_expires < now + (ttl_ns >> 1))
+    {
+        *(volatile u64 *)&peer->outbound_expires = now + ttl_ns;
+        updated = 1;
+    }
+    // Stage 2 can precede a concurrent block; drop any shield resurrected after ban publish.
+    if (updated && bpf_map_lookup_elem(blocks, ip))
+        bpf_map_delete_elem(map, ip);
 }
 
 static __noinline void outbound_allow_ip_touch4(u32 src_ip, u64 now)
 {
-    touch_outbound_shield(&map_allow_ip, &src_ip, now);
+    touch_outbound_shield(&map_allow_ip, &map_block, &src_ip, now);
 }
 
 #ifdef ENABLE_IPV6
@@ -234,7 +242,7 @@ static __noinline void outbound_allow_ip_touch6(const u128 *src_ip6, u64 now)
 {
     u128 key6;
     memcpy(&key6, src_ip6, sizeof(key6));
-    touch_outbound_shield(&map_allow_ip6, &key6, now);
+    touch_outbound_shield(&map_allow_ip6, &map_block6, &key6, now);
 }
 #endif
 

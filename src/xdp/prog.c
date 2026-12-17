@@ -292,6 +292,9 @@ int xdp_prog_main(struct xdp_md *ctx)
 
 #ifdef ENABLE_FILTERS
     int allow_over_rate = 0;
+#ifdef ENABLE_ALLOW_CACHE
+    int allow_ip_over_rate = 0;
+#endif
     u64 udp_id __attribute__((unused)) = 0;
     u16 pkt_len = (buff_len > 65535) ? 65535 : (u16)buff_len;
 
@@ -434,6 +437,7 @@ int xdp_prog_main(struct xdp_md *ctx)
     if (rl_exceeds(ip_pps, ip_bps, ALLOW_CACHE_MAX_IP_PPS, ALLOW_CACHE_MAX_IP_BPS))
     {
         allow_over_rate = 1;
+        allow_ip_over_rate = 1;
     }
 #endif
 
@@ -534,9 +538,9 @@ int xdp_prog_main(struct xdp_md *ctx)
 
 #ifdef ENABLE_ALLOW_CACHE
     // Covers cache misses, new tuples and traffic without ports (e.g. ICMP).
-    // Keep explicit source ALLOW priority and revoke only the inbound shield so
-    // active outbound_expires protection is preserved on soft rate-limit excess.
-    if (unlikely(allow_over_rate) && !(rule.matched && rule.action && rule.has_src_ip))
+    // Keep explicit source ALLOW priority and revoke only the inbound shield on
+    // IP-level soft rate-limit excess, leaving single-flow excess to evict only its tuple.
+    if (unlikely(allow_ip_over_rate) && !(rule.matched && rule.action && rule.has_src_ip))
     {
         revoke_inbound_allow_shield(iph, iph6, &src_ip6);
     }
@@ -562,21 +566,24 @@ int xdp_prog_main(struct xdp_md *ctx)
             return stage_rc;
         }
 
+        int will_cache = 0;
+#ifdef ENABLE_ALLOW_CACHE
+        will_cache = (rule.allow_time > 0 && has_l4_ports && !is_pure_syn &&
+                        !allow_over_rate && guard_mode == ALLOW_GUARD_NORMAL);
+#endif
 #ifdef ENABLE_FILTER_LOGGING
         if (rule.log > 0 &&
             (guard_mode == ALLOW_GUARD_NORMAL || guard_mode == ALLOW_GUARD_PASS_ONLY) &&
-            ((guard_mode == ALLOW_GUARD_NORMAL && !allow_over_rate) ||
-                sample_allow_log(iph, iph6, &src_ip6, &dst_ip6, rule.matched_id, now)))
+            (will_cache || sample_allow_log(rule.matched_id, now)))
         {
             log_filter_msg(iph, iph6, src_port, dst_port, protocol, now,
                             ip_pps, ip_bps, flow_pps, flow_bps, pkt_len,
                             (int)rule.matched_id, FILTER_LOG_FLAG_RULE_SNAPSHOT | FILTER_LOG_FLAG_RULE_ALLOW,
-                            guard_mode == ALLOW_GUARD_NORMAL ? rule.allow_time : 0);
+                            will_cache ? rule.allow_time : 0);
         }
 #endif
 #ifdef ENABLE_ALLOW_CACHE
-        if (rule.allow_time > 0 && has_l4_ports && !is_pure_syn && !allow_over_rate &&
-            guard_mode == ALLOW_GUARD_NORMAL && likely(generation == policy_generation()))
+        if (will_cache && likely(generation == policy_generation()))
         {
             allow_value_t entry = {.expires = now + rule.allow_time * NANO_TO_SEC,
                                    .generation = generation, .admission_id = udp_id};

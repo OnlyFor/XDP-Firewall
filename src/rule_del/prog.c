@@ -149,10 +149,18 @@ static int maintain_family(int v6, u64 now, u32 generation, const void *evict)
     udp = get_map_fd_pin(XDP_MAP_PIN_DIR, v6 ? "map_udp_id6" : "map_udp_id");
     if (udp < 0) goto out;
 #endif
+    block = get_map_fd_pin(XDP_MAP_PIN_DIR, block_name);
     if (evict)
     {
 #ifdef ENABLE_ALLOW_CACHE
+#ifdef ENABLE_PERCPU_LRU
         if (revoke_blocked_udp(udp, evict)) goto out;
+#else
+        u64 ban_exp = 0;
+        if (block >= 0 && !bpf_map_lookup_elem(block, evict, &ban_exp) &&
+            revoke_blocked_udp(udp, evict))
+            goto out;
+#endif
 #endif
         if (bpf_map_delete_elem(shield, evict) && errno != ENOENT) goto out;
         u64 removed = 0;
@@ -160,7 +168,6 @@ static int maintain_family(int v6, u64 now, u32 generation, const void *evict)
         if (!ret) printf("Removed %llu flow(s) from %s.\n", removed, flow_name);
         goto out;
     }
-    block = get_map_fd_pin(XDP_MAP_PIN_DIR, block_name);
     if (sweep(block, block_name, BLOCKS, v6, block, shield, udp, now, generation) ||
         sweep(shield, shield_name, SHIELDS, v6, block, shield, udp, now, generation)) goto out;
     ret = sweep(flows, flow_name, FLOWS, v6, block, shield, udp, now, generation);

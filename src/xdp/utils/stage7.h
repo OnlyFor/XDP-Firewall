@@ -401,6 +401,10 @@ static __always_inline int check_allow_guards(
 #ifndef ENABLE_PORT_SCAN_STRIKES
             if (is_pure_syn)
             {
+                if (guard_mode)
+                {
+                    *guard_mode = ALLOW_GUARD_PASS_ONLY;
+                }
                 return XDP_CONTINUE;
             }
 #endif
@@ -647,21 +651,14 @@ static __always_inline int finish_outbound_udp_unconn_defer(
 #endif
 
 #if defined(ENABLE_FILTERS) && defined(ENABLE_FILTER_LOGGING)
-// Over-rate packets scan every rule again. Sample these ALLOW logs even for
-// allow_time=0 and explicit whitelists, without charging ordinary cache hits.
-static __always_inline int sample_allow_log(struct iphdr *iph, struct ipv6hdr *iph6,
-                                             const u128 *src6, const u128 *dst6, u32 rule, u64 now)
+// Sample uncached or over-rate ALLOW logs at most once per second per rule so
+// random-source floods cannot thrash map_outbound_log or saturate the ringbuf.
+static __always_inline int sample_allow_log(u32 rule, u64 now)
 {
-#if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_BYPASS_LOG)
-    // Protocol zero is reserved here and cannot alias a transport or shielded DROP key.
-    return outbound_log_cache_check(iph, iph6, src6, dst6, (u16)(rule + 1), 0, 0, now);
-#else
-    (void)iph; (void)iph6; (void)src6; (void)dst6;
     static u64 next_log[MAX_FILTERS];
     if (rule >= MAX_FILTERS) return 0;
-    u64 last = next_log[rule];
+    u64 last = *(const volatile u64 *)&next_log[rule];
     return last <= now && __sync_val_compare_and_swap(&next_log[rule], last, now + NANO_TO_SEC) == last;
-#endif
 }
 #endif
 
