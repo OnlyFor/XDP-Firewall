@@ -48,26 +48,32 @@ static u32 collect_pin_ids(struct bpf_object *obj, u32 ids[PIN_COUNT])
     for (size_t i = 0; i < PIN_COUNT; i++)
     {
         struct bpf_map *map = bpf_object__find_map_by_name(obj, pins[i]);
-        if (map) ids[count++] = map_id(bpf_map__fd(map));
+        if (!map) continue;
+        u32 id = map_id(bpf_map__fd(map));
+        if (id) ids[count++] = id;
     }
     return count;
 }
 
 int record_service(struct bpf_object *obj, int stats_fd, const int ifindex[MAX_INTERFACES])
 {
-    char path[PATH_MAX];
+    char path[PATH_MAX], tmp[PATH_MAX];
     int enabled = service_path(path);
     if (enabled <= 0) return enabled;
     struct service_state state = {.stats_id = map_id(stats_fd)};
     if (!state.stats_id) return -1;
     state.pin_count = collect_pin_ids(obj, state.pin_ids);
     memcpy(state.ifindex, ifindex, sizeof(state.ifindex));
-    int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+
+    int n = snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    if (n < 0 || (size_t)n >= sizeof(tmp)) return -1;
+    unlink(tmp);
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
     if (fd < 0) return -1;
     int failed = write(fd, &state, sizeof(state)) != sizeof(state);
-    if (close(fd) || failed)
+    if (close(fd) || failed || rename(tmp, path))
     {
-        unlink(path);
+        unlink(tmp);
         return -1;
     }
     return 0;
@@ -108,8 +114,6 @@ static void unpin_owned(const u32 *ids, u32 count)
 
 void sync_pins(config__t *cfg, struct bpf_object *obj, int startup)
 {
-    u32 ids[sizeof(pins) / sizeof(*pins)];
-    u32 count = 0;
     if (!startup)
     {
         u32 ids[PIN_COUNT];

@@ -639,9 +639,25 @@ int main(int argc, char *argv[])
 
     log_msg(&cfg, 3, 0, "map_stats FD => %d.", map_stats);
 
+    // Refresh service state now that all BPF maps are created and if_idx reflects attached NICs.
+    if (record_service(get_bpf_obj(prog), maps.stats, if_idx))
+    {
+        log_msg(&cfg, 0, 1, "[ERROR] Cannot update service ownership after attach. Detaching.");
+#if defined(ENABLE_FILTERS) && defined(ENABLE_FILTER_LOGGING)
+        if (rb) ring_buffer__free(rb);
+#endif
+        detach_attached_interfaces(&cfg, prog, if_idx, cli.skb, cli.offload);
+        close(lock);
+        if (owner >= 0) close(owner);
+        xdp_program__close(prog);
+        log_close();
+        free_cfg(&cfg);
+        return EXIT_FAILURE;
+    }
+
     // Pin BPF maps to file system if we need to.
     const int pin_maps = cfg.pin_maps;
-    if (pin_maps)
+    if (pin_maps && cont)
     {
         log_msg(&cfg, 2, 0, "Pinning BPF maps...");
 

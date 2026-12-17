@@ -125,19 +125,25 @@ static int maintain_family(int v6, u64 now, u32 generation, const void *evict)
     const char *block_name = v6 ? "map_block6" : "map_block";
     int flows = get_map_fd_pin(XDP_MAP_PIN_DIR, flow_name);
     int shield = get_map_fd_pin(XDP_MAP_PIN_DIR, shield_name);
-    if (flows < 0 || shield < 0) return -1;
     int block = -1;
+    int ret = -1;
+    if (flows < 0 || shield < 0) goto out;
     if (evict)
     {
-        if (bpf_map_delete_elem(shield, evict) && errno != ENOENT) return -1;
+        if (bpf_map_delete_elem(shield, evict) && errno != ENOENT) goto out;
     }
     else
     {
         block = get_map_fd_pin(XDP_MAP_PIN_DIR, block_name);
         if (sweep(block, block_name, BLOCKS, v6, block, shield, now, generation, NULL) ||
-            sweep(shield, shield_name, SHIELDS, v6, block, shield, now, generation, NULL)) return -1;
+            sweep(shield, shield_name, SHIELDS, v6, block, shield, now, generation, NULL)) goto out;
     }
-    return sweep(flows, flow_name, FLOWS, v6, block, shield, now, generation, evict);
+    ret = sweep(flows, flow_name, FLOWS, v6, block, shield, now, generation, evict);
+out:
+    if (block >= 0) close(block);
+    if (shield >= 0) close(shield);
+    if (flows >= 0) close(flows);
+    return ret;
 }
 
 int main(int argc, char *argv[])
@@ -345,6 +351,7 @@ int main(int argc, char *argv[])
             {
                 fprintf(stderr, "Unblocked '%s', but failed to evict allow cache.\n", cli.ip);
                 return EXIT_FAILURE;
+                printf("Deleted IP '%s'...\n", cli.ip);
             }
         }
         else

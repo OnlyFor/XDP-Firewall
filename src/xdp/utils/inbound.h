@@ -251,6 +251,9 @@ static __always_inline int has_inbound_udp_sock(
 // sources mint map_allow_ip here. Inbound UDP can only populate the 5-tuple cache.
 // Over-rate flow eviction is independent of shield revocation. Stage 7
 // resolves explicit source allows before revoking a shared IP shield.
+// Inbound UDP does not mint map_allow_ip, so dynamic bans cannot revoke existing
+// UDP 5-tuple entries in-place; keep UDP rule allow_time <= typical block_time
+// (or run `xdpfw-del -m 3` within the ban window) to avoid post-unban cache reuse.
 enum allow_cache_mode
 {
     ALLOW_CACHE_LOOKUP,
@@ -272,6 +275,15 @@ static __noinline int allow_cache_check4(u32 src_ip, u32 dst_ip, u64 ports_proto
     {
         if (mode == ALLOW_CACHE_LOOKUP)
         {
+            if (akey.protocol == IPPROTO_TCP)
+            {
+                shield_value_t *peer = bpf_map_lookup_elem(&map_allow_ip, &src_ip);
+                if (!peer || !allow_valid(&peer->inbound, now))
+                {
+                    bpf_map_delete_elem(&map_allow, &akey);
+                    return 0;
+                }
+            }
             return 1;
         }
         bpf_map_delete_elem(&map_allow, &akey);
@@ -331,6 +343,15 @@ static __noinline int allow_cache_check6(const u128 *src_ip6, const u128 *dst_ip
     {
         if (mode == ALLOW_CACHE_LOOKUP)
         {
+            if (akey6.protocol == IPPROTO_TCP)
+            {
+                shield_value_t *peer6 = bpf_map_lookup_elem(&map_allow_ip6, &akey6.src_ip6);
+                if (!peer6 || !allow_valid(&peer6->inbound, now))
+                {
+                    bpf_map_delete_elem(&map_allow6, &akey6);
+                    return 0;
+                }
+            }
             return 1;
         }
         bpf_map_delete_elem(&map_allow6, &akey6);
