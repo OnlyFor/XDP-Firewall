@@ -11,8 +11,7 @@
 #include <xdp/utils/helpers.h>
 #include <xdp/utils/maps.h>
 
-#if (defined(ENABLE_TCP_SYN_IP_RL) && (TCP_SYN_IP_BLOCK_TIME > 0) && (TCP_SYN_IP_SHIELD_REVOKE_PPS > 0)) || \
-    defined(ENABLE_FILTERS)
+#ifdef ENABLE_FILTERS
 static __always_inline void revoke_allow_ip_shield(
     struct iphdr *iph,
     struct ipv6hdr *iph6,
@@ -32,6 +31,34 @@ static __always_inline void revoke_allow_ip_shield(
         bpf_map_delete_elem(&map_allow_ip6, src_ip6);
     }
 #endif
+}
+#endif
+
+#ifdef ENABLE_ALLOW_CACHE
+static __always_inline void revoke_inbound_allow_shield(
+    struct iphdr *iph,
+    struct ipv6hdr *iph6,
+    const u128 *src_ip6)
+{
+#ifndef ENABLE_IPV6
+    (void)iph6;
+    (void)src_ip6;
+#endif
+    shield_value_t *peer = NULL;
+    if (iph)
+    {
+        peer = bpf_map_lookup_elem(&map_allow_ip, &iph->saddr);
+    }
+#ifdef ENABLE_IPV6
+    else if (iph6)
+    {
+        peer = bpf_map_lookup_elem(&map_allow_ip6, src_ip6);
+    }
+#endif
+    if (peer && *(const volatile u64 *)&peer->inbound.expires)
+    {
+        *(volatile u64 *)&peer->inbound.expires = 0;
+    }
 }
 #endif
 
@@ -482,7 +509,9 @@ static __always_inline int check_allow_guards(
 #define UNCONN_UDP_RL_DEFER_HARD (-2)
 
 // Bounded pass for unconnected local ephemeral UDP sockets (BPF_TCP_CLOSE):
-//   1. Read-only port-bucket saturation short-circuit (O(1) drop on spoofed-source floods before LRU);
+//   1. Read-only port-bucket saturation short-circuit (O(1) drop on spoofed-source floods before LRU
+//      and Stage 7 rule scan; intentionally precedes src_ip ALLOW exemptions since MAX_IP < PORT_MAX
+//      ensures single-IP traffic defers via step 2 before saturating the port bucket);
 //   2. Dedicated per-IP LRU stats (isolated from inbound map_ip_stats) + per-flow stats:
 //      on Tier-1/Tier-2 excess, defers to Stage 7 rule loop (without charging the port bucket) so
 //      explicit src_ip/src_ip6 ALLOW whitelists are exempt, while non-whitelisted traffic fails closed;

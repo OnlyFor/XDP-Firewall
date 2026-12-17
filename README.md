@@ -212,9 +212,9 @@ Here are more details on the layout of the runtime configuration.
 | update_time | int | `0` | How often to update the config and filtering rules from the file system in seconds (0 disables). |
 | no_stats | bool | `false` | Whether to enable or disable packet counters. Disabling packet counters will improve performance, but result in less visibility on what the XDP Firewall is doing. |
 | stats_per_second | bool | `false` | If true, packet counters and stats are calculated per second. `stdout_update_time` must be 1000 or less for this to work properly. |
-| stdout_update_time | int | `1000` | How often to update `stdout` when displaying packet counters in milliseconds. |
+| stdout_update_time | int | `10000` | How often to update `stdout` when displaying packet counters in milliseconds. |
 | filters | list of filter objects | `()` | A list of filters to use with the XDP Firewall. |
-| ip_drop_ranges | list of strings | `()` | A list of IP ranges (strings) to drop if the IP range drop feature is enabled. | 
+| ip_drop_ranges | list of strings | `()` | A list of IP ranges (strings) to drop if the IP range drop feature is enabled. |
 
 ### Filter Object
 | Name | Type | Default | Description |

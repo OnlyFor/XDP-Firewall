@@ -325,12 +325,13 @@ static __noinline void allow_cache_insert4(u32 src_ip, u32 dst_ip, u64 ports_pro
     akey.dst_port = (u16)((ports_proto >> 16) & 0xFFFF);
     akey.protocol = (u8)(ports_proto >> 32);
 
-    bpf_map_update_elem(&map_allow, &akey, &entry, BPF_ANY);
-
     if (akey.protocol == IPPROTO_TCP)
     {
         touch_inbound_shield(&map_allow_ip, &src_ip, entry);
     }
+
+    bpf_map_update_elem(&map_allow, &akey, &entry, BPF_ANY);
+
 }
 
 #ifdef ENABLE_IPV6
@@ -375,12 +376,13 @@ static __noinline void allow_cache_insert6(const u128 *src_ip6, const u128 *dst_
     akey6.dst_port = (u16)((ports_proto >> 16) & 0xFFFF);
     akey6.protocol = (u8)(ports_proto >> 32);
 
-    bpf_map_update_elem(&map_allow6, &akey6, &entry, BPF_ANY);
-
     if (akey6.protocol == IPPROTO_TCP)
     {
         touch_inbound_shield(&map_allow_ip6, &akey6.src_ip6, entry);
     }
+
+    bpf_map_update_elem(&map_allow6, &akey6, &entry, BPF_ANY);
+
 }
 #endif
 #endif

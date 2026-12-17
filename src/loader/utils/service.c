@@ -194,11 +194,12 @@ int cleanup_service(void)
     {
         int idx = state.ifindex[i];
         if (idx <= 0) continue;
+        errno = 0;
         struct xdp_multiprog *mp = xdp_multiprog__get_from_ifindex(idx);
         long rc = libxdp_get_error(mp);
         if (!mp || rc)
         {
-            if (rc != -ENOENT && rc != -ENODEV) err = 1;
+            if (rc && rc != -ENOENT && rc != -ENODEV) err = 1;
             continue;
         }
         enum xdp_attach_mode mode = xdp_multiprog__attach_mode(mp);

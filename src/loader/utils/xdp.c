@@ -661,7 +661,7 @@ static int compile_filter(filter_rule_cfg_t *filter_cfg, int config_idx, filter_
         filter.icmp.type = filter_cfg->icmp.type;
     }
 
-    *out = filter;
+    memcpy(out, &filter, sizeof(*out));
     return 0;
 }
 
