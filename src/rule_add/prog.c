@@ -153,6 +153,8 @@ int main(int argc, char *argv[])
     if (cli.mode == 0)
     {
         printf("Using filters mode (0)...\n");
+        if (!cli.save)
+            fprintf(stderr, "[WARNING] Without -s, mode 0 rebuilds live filters from '%s' and discards prior unsaved CLI edits.\n", cli.cfg_file);
 
         // Create new base filter and set its defaults.
         filter_rule_cfg_t new_filter = {0};

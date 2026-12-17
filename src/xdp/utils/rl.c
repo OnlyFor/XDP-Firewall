@@ -28,6 +28,9 @@ static __always_inline void rl_cl_stats_bump(cl_stats_t *stats, u16 pkt_len, u64
     {
         stats->pps = 1;
         stats->bps = pkt_len;
+#ifndef ENABLE_PERCPU_LRU
+        barrier();
+#endif
         stats->next_update = now + NANO_TO_SEC;
         *pps = 1;
         *bps = pkt_len;
@@ -52,7 +55,15 @@ static __always_inline int rl_cl_stats_lru_update(void *map, const void *key, u1
         cl_stats_t init = { .pps = 1, .bps = pkt_len, .next_update = now + NANO_TO_SEC };
         *pps = 1;
         *bps = pkt_len;
+#ifdef ENABLE_PERCPU_LRU
         bpf_map_update_elem(map, key, &init, BPF_ANY);
+#else
+        if (bpf_map_update_elem(map, key, &init, BPF_NOEXIST) != 0)
+        {
+            stats = bpf_map_lookup_elem(map, key);
+            if (stats) rl_cl_stats_bump(stats, pkt_len, now, pps, bps);
+        }
+#endif
     }
 
     return 0;
@@ -126,12 +137,14 @@ static __always_inline cl_stats_t *outbound_udp_port_stats_get(u16 dport_host)
 
 static __always_inline int outbound_udp_port_is_saturated(const cl_stats_t *stats, u64 now)
 {
-    if (!stats || now > stats->next_update)
+    if (!stats || now > *(const volatile u64 *)&stats->next_update)
     {
         return 0;
     }
 
-    return rl_exceeds(stats->pps, stats->bps, OUTBOUND_UDP_UNCONN_PORT_MAX_PPS, OUTBOUND_UDP_UNCONN_PORT_MAX_BPS);
+    u64 pps = *(const volatile u64 *)&stats->pps;
+    u64 bps = *(const volatile u64 *)&stats->bps;
+    return rl_exceeds(pps, bps, OUTBOUND_UDP_UNCONN_PORT_MAX_PPS, OUTBOUND_UDP_UNCONN_PORT_MAX_BPS);
 }
 
 static __always_inline int outbound_udp_port_commit(cl_stats_t *stats, u16 pkt_len, u64 now)

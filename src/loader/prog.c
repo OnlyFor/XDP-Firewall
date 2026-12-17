@@ -21,7 +21,14 @@
 #include <loader/utils/helpers.h>
 
 volatile sig_atomic_t cont = 1;
+static volatile sig_atomic_t reload_req = 0;
 int doing_stats = 0;
+
+static void hdl_sighup(int sig)
+{
+    (void)sig;
+    reload_req = 1;
+}
 
 #ifdef ENABLE_RODATA_MY_IP
 typedef struct
@@ -573,6 +580,7 @@ int main(int argc, char *argv[])
     }
     signal(SIGINT, hdl_signal);
     signal(SIGTERM, hdl_signal);
+    signal(SIGHUP, hdl_sighup);
     for (int i = 0; cont && i < cfg.interfaces_cnt; i++)
     {
         if (!if_idx[i]) continue;
@@ -701,12 +709,14 @@ int main(int argc, char *argv[])
         }
 
         // Check for auto-update.
-        if (cfg.update_time > 0 && (now_ms - last_update_check_ms) >= (u64)cfg.update_time * 1000ULL)
+        int manual_reload = reload_req;
+        if (manual_reload) reload_req = 0;
+        if (manual_reload || (cfg.update_time > 0 && (now_ms - last_update_check_ms) >= (u64)cfg.update_time * 1000ULL))
         {
             log_msg(&cfg, 6, 0, "Checking for config updates...");
 
             // Re-stat after taking the lock so a waiting CLI writer cannot be overwritten.
-            if (!stat(cli.cfg_file, &conf_stat) && !same_config(&conf_stat, &last_config) &&
+            if (!stat(cli.cfg_file, &conf_stat) && (manual_reload || !same_config(&conf_stat, &last_config)) &&
                 (lock = lock_policy()) >= 0)
             {
                 config__t candidate = {0};
@@ -723,9 +733,9 @@ int main(int argc, char *argv[])
 #ifdef ENABLE_RODATA_MY_IP
                     xdp_rodata_cfg_t rodata_new = {0};
                     my_ip_snapshot_t ip_snap_new = {0};
-                    build_rodata_cfg(&candidate, &rodata_new, &ip_snap_new, 0);
+                    build_rodata_cfg(&candidate, &rodata_new, &ip_snap_new, 1);
                     if (memcmp(&ip_snap_new, &ip_snap_initial, sizeof(ip_snap_new)))
-                        log_msg(&cfg, 1, 0, "[WARNING] 'my_ips'/'my_ip6s' changed while frozen in .rodata.cfg. Restart xdpfw to apply.");
+                        log_msg(&candidate, 0, 1, "[WARNING] 'my_ips'/'my_ip6s' changed while frozen in .rodata.cfg. Restart xdpfw to apply.");
 #endif
                     if (!!cfg.log_file != !!candidate.log_file ||
                         (cfg.log_file && strcmp(cfg.log_file, candidate.log_file)))

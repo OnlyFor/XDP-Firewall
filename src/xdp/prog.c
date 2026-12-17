@@ -549,7 +549,8 @@ int xdp_prog_main(struct xdp_md *ctx)
         }
 
 #ifdef ENABLE_FILTER_LOGGING
-        if (rule.log > 0 && (guard_mode == ALLOW_GUARD_NORMAL || guard_mode == ALLOW_GUARD_PASS_ONLY))
+        if (rule.log > 0 && !allow_over_rate &&
+            (guard_mode == ALLOW_GUARD_NORMAL || guard_mode == ALLOW_GUARD_PASS_ONLY))
         {
             log_filter_msg(iph, iph6, src_port, dst_port, protocol, now,
                            ip_pps, ip_bps, flow_pps, flow_bps, pkt_len,
@@ -559,7 +560,7 @@ int xdp_prog_main(struct xdp_md *ctx)
 #endif
 #ifdef ENABLE_ALLOW_CACHE
         if (rule.allow_time > 0 && has_l4_ports && !is_pure_syn && !allow_over_rate &&
-            guard_mode == ALLOW_GUARD_NORMAL)
+            guard_mode == ALLOW_GUARD_NORMAL && likely(generation == policy_generation()))
         {
             u64 expire = now + (rule.allow_time * NANO_TO_SEC);
             u64 ports_proto = ((u64)protocol << 32) | ((u64)dst_port << 16) | (u64)src_port;

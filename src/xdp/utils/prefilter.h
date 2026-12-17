@@ -475,10 +475,11 @@ static __always_inline int prefilter_tcp_junk(
     }
 
     // ---- Step 0b: Junk destination ports ----
+    // Let SYN+ACK fall through to Step 1 so innocent reflectors are dropped without banning.
 #ifdef ENABLE_OUTBOUND_BYPASS
-    if (unlikely(!IS_HOT_TCP_PORT(dport) && !IS_OUTBOUND_PORT(dport) && is_tcp_junk_port(dport)))
+    if (unlikely(!(tcph_j->syn && tcph_j->ack) && !IS_HOT_TCP_PORT(dport) && !IS_OUTBOUND_PORT(dport) && is_tcp_junk_port(dport)))
 #else
-    if (unlikely(!IS_HOT_TCP_PORT(dport) && sport != 53 && is_tcp_junk_port(dport)))
+    if (unlikely(!(tcph_j->syn && tcph_j->ack) && !IS_HOT_TCP_PORT(dport) && sport != 53 && is_tcp_junk_port(dport)))
 #endif
     {
 #if JUNK_FILTER_BLOCK_TIME > 0
@@ -521,6 +522,17 @@ static __always_inline int prefilter_tcp_junk(
 #endif
     {
         inc_pkt_stats(stats, XDP_REASON_DROP_TCP_SYNACK_REF);
+        return XDP_DROP;
+    }
+
+    // ---- Step 1b: Illegal CWR on handshake packets (RFC 3168 §6.1.1) ----
+    // Pure SYN may set CWR only with ECE=1; SYN+ACK must never set CWR=1.
+    if (tcph_j->syn && tcph_j->cwr && (tcph_j->ack || !tcph_j->ece))
+    {
+#if JUNK_FILTER_BLOCK_TIME > 0
+        junk_block_src(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP, sport, dport, XDP_REASON_DROP_TCP_BAD_CWR);
+#endif
+        inc_pkt_stats(stats, XDP_REASON_DROP_TCP_BAD_CWR);
         return XDP_DROP;
     }
 
@@ -596,17 +608,6 @@ static __always_inline int prefilter_tcp_junk(
         junk_block_src(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP, sport, dport, XDP_REASON_DROP_TCP_BAD_FLAGS);
 #endif
         inc_pkt_stats(stats, XDP_REASON_DROP_TCP_BAD_FLAGS);
-        return XDP_DROP;
-    }
-
-    // ---- Step 5b: Illegal CWR on handshake packets (RFC 3168 §6.1.1) ----
-    // Pure SYN may set CWR only with ECE=1; SYN+ACK must never set CWR=1.
-    if (tcph_j->syn && tcph_j->cwr && (tcph_j->ack || !tcph_j->ece))
-    {
-#if JUNK_FILTER_BLOCK_TIME > 0
-        junk_block_src(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP, sport, dport, XDP_REASON_DROP_TCP_BAD_CWR);
-#endif
-        inc_pkt_stats(stats, XDP_REASON_DROP_TCP_BAD_CWR);
         return XDP_DROP;
     }
 

@@ -179,13 +179,12 @@ static __always_inline int check_per_ip_syn_icmp_rl(
                     // Two-tier shield handling: normal NAT bursts (MAX_PPS..SHIELD_REVOKE_PPS) keep
                     // map_allow_ip intact, while blatant floods (> SHIELD_REVOKE_PPS) revoke the shield
                     // so Stage 2 silences the source before it can starve TCP_SYN_GLOBAL_MAX_PPS.
-                    if (unlikely(syn_pps > TCP_SYN_IP_SHIELD_REVOKE_PPS))
-                    {
-                        revoke_allow_ip_shield(iph, iph6, src_ip6);
-                    }
+                    int force = unlikely(syn_pps > TCP_SYN_IP_SHIELD_REVOKE_PPS);
+#else
+                    int force = 0;
 #endif
-                    block_src_with_log(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP, syn_sport, syn_dport,
-                                       syn_pps, TCP_SYN_IP_BLOCK_TIME, XDP_REASON_DROP_TCP_SYN_IP_RL);
+                    block_src_with_log_ex(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP, syn_sport, syn_dport,
+                                          syn_pps, TCP_SYN_IP_BLOCK_TIME, XDP_REASON_DROP_TCP_SYN_IP_RL, force);
                 }
 #endif
                 inc_pkt_stats(stats, XDP_REASON_DROP_TCP_SYN_IP_RL);
@@ -652,10 +651,9 @@ static __always_inline int finish_outbound_udp_unconn_defer(
 #ifdef ENABLE_OUTBOUND_UDP_UNCONN_BLOCK
     if (unlikely(unconn_rl_defer == UNCONN_UDP_RL_DEFER_HARD))
     {
-        revoke_allow_ip_shield(iph, iph6, src_ip6);
-        block_src_with_log(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_UDP,
-                           ntohs(src_port), ntohs(dst_port), log_pps,
-                           OUTBOUND_UDP_UNCONN_BLOCK_TIME, XDP_REASON_DROP_UDP_UNCONN_HARD);
+        block_src_with_log_ex(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_UDP,
+                              ntohs(src_port), ntohs(dst_port), log_pps,
+                              OUTBOUND_UDP_UNCONN_BLOCK_TIME, XDP_REASON_DROP_UDP_UNCONN_HARD, 1);
         inc_pkt_stats(stats, XDP_REASON_DROP_UDP_UNCONN_HARD);
         return XDP_DROP;
     }
@@ -758,7 +756,7 @@ static __always_inline int handle_filter_drop(
             }
 #endif
             // Over-rate traffic has already revoked its shield before dispatch.
-            if (blocked && !allow_over_rate)
+            if (blocked)
             {
                 revoke_allow_ip_shield(iph, iph6, src_ip6);
             }

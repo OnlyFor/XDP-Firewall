@@ -301,12 +301,17 @@ static __always_inline void touch_inbound_shield(void *map, const void *ip, allo
         if (!bpf_map_update_elem(map, ip, &init, BPF_NOEXIST)) return;
         peer = bpf_map_lookup_elem(map, ip);
     }
-    if (peer && (peer->inbound.generation < entry.generation ||
-                 (peer->inbound.generation == entry.generation && peer->inbound.expires < entry.expires)))
+    if (peer)
     {
-        peer->inbound.expires = entry.expires;
-        barrier();
-        peer->inbound.generation = entry.generation;
+        u64 cur_gen = *(const volatile u64 *)&peer->inbound.generation;
+        u64 cur_exp = *(const volatile u64 *)&peer->inbound.expires;
+        if (cur_gen < entry.generation ||
+            (cur_gen == entry.generation && cur_exp < entry.expires))
+        {
+            *(volatile u64 *)&peer->inbound.expires = entry.expires;
+            barrier();
+            *(volatile u64 *)&peer->inbound.generation = entry.generation;
+        }
     }
 }
 

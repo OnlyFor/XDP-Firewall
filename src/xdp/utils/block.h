@@ -180,6 +180,7 @@ static __noinline void block_src4_with_log(
     u16 dport = (u16)((ports_proto_len >> 16) & 0xFFFFULL);
     u8 protocol = (u8)((ports_proto_len >> 32) & 0xFFULL);
     u16 pkt_len = (u16)((ports_proto_len >> 40) & 0xFFFFULL);
+    int force = (int)((ports_proto_len >> 56) & 1ULL);
     u64 block_sec = (u64)(u32)(block_sec_reason & 0xFFFFFFFFULL);
     u32 reason = (u32)(block_sec_reason >> 32);
 
@@ -187,16 +188,23 @@ static __noinline void block_src4_with_log(
     {
         return;
     }
-    shield_value_t *allow_exp = bpf_map_lookup_elem(&map_allow_ip, &saddr);
-    if (shield_valid(allow_exp, now))
+    if (!force)
     {
-        return;
+        shield_value_t *allow_exp = bpf_map_lookup_elem(&map_allow_ip, &saddr);
+        if (shield_valid(allow_exp, now))
+        {
+            return;
+        }
     }
 
     u64 expire = now + (block_sec * NANO_TO_SEC);
     if (bpf_map_update_elem(&map_block, &saddr, &expire, BPF_ANY) != 0)
     {
         return;
+    }
+    if (force)
+    {
+        bpf_map_delete_elem(&map_allow_ip, &saddr);
     }
 
 #if defined(ENABLE_FILTERS) && defined(ENABLE_FILTER_LOGGING)
@@ -252,10 +260,14 @@ static __noinline void block_src6_with_log(
     {
         return;
     }
-    shield_value_t *allow_exp6 = bpf_map_lookup_elem(&map_allow_ip6, &s6);
-    if (shield_valid(allow_exp6, now))
+    int force = (int)((ports_proto_len >> 56) & 1ULL);
+    if (!force)
     {
-        return;
+        shield_value_t *allow_exp6 = bpf_map_lookup_elem(&map_allow_ip6, &s6);
+        if (shield_valid(allow_exp6, now))
+        {
+            return;
+        }
     }
 
     u64 block_sec = (u64)(pps_sec_reason & 0xFFFFFFULL);
@@ -263,6 +275,10 @@ static __noinline void block_src6_with_log(
     if (bpf_map_update_elem(&map_block6, &s6, &expire, BPF_ANY) != 0)
     {
         return;
+    }
+    if (force)
+    {
+        bpf_map_delete_elem(&map_allow_ip6, &s6);
     }
 
 #if defined(ENABLE_FILTERS) && defined(ENABLE_FILTER_LOGGING)
@@ -301,7 +317,7 @@ static __noinline void block_src6_with_log(
 }
 #endif
 
-static __always_inline void block_src_with_log(
+static __always_inline void block_src_with_log_ex(
     struct iphdr *iph,
     struct ipv6hdr *iph6,
     const u128 *src_ip6,
@@ -312,7 +328,8 @@ static __always_inline void block_src_with_log(
     u16 dport,
     u64 ip_pps,
     u64 block_sec,
-    xdp_reason_t reason)
+    xdp_reason_t reason,
+    int force)
 {
 #ifndef ENABLE_IPV6
     (void)iph6;
@@ -324,7 +341,7 @@ static __always_inline void block_src_with_log(
         u32 full_len = (u32)ntohs(iph->tot_len) + 14U;
         u16 pkt_len = (full_len > 65535U) ? 65535U : (u16)full_len;
         u64 addrs = ((u64)iph->daddr << 32) | (u64)iph->saddr;
-        u64 ports_proto_len = ((u64)pkt_len << 40) | ((u64)protocol << 32) |
+        u64 ports_proto_len = ((u64)(force ? 1U : 0U) << 56) | ((u64)pkt_len << 40) | ((u64)protocol << 32) |
                               ((u64)dport << 16) | (u64)sport;
         u64 block_sec_reason = ((u64)(u32)reason << 32) | (u64)(u32)block_sec;
         block_src4_with_log(addrs, now, ports_proto_len, ip_pps, block_sec_reason);
@@ -335,7 +352,7 @@ static __always_inline void block_src_with_log(
         _Static_assert(XDP_REASON_MAX <= 255, "XDP_REASON_MAX must fit in 8 bits for block_src6_with_log");
         u32 full_len = (u32)ntohs(iph6->payload_len) + 54U;
         u16 pkt_len = (full_len > 65535U) ? 65535U : (u16)full_len;
-        u64 ports_proto_len = ((u64)pkt_len << 40) | ((u64)protocol << 32) |
+        u64 ports_proto_len = ((u64)(force ? 1U : 0U) << 56) | ((u64)pkt_len << 40) | ((u64)protocol << 32) |
                               ((u64)dport << 16) | (u64)sport;
         u32 pps32 = (ip_pps > 0xFFFFFFFFULL) ? 0xFFFFFFFFU : (u32)ip_pps;
         u32 sec24 = (block_sec > 0xFFFFFFULL) ? 0xFFFFFFU : (u32)block_sec;
@@ -343,6 +360,14 @@ static __always_inline void block_src_with_log(
         block_src6_with_log(src_ip6, dst_ip6, now, ports_proto_len, pps_sec_reason);
     }
 #endif
+}
+
+static __always_inline void block_src_with_log(
+    struct iphdr *iph, struct ipv6hdr *iph6, const u128 *src_ip6, const u128 *dst_ip6,
+    u64 now, u8 protocol, u16 sport, u16 dport, u64 ip_pps, u64 block_sec, xdp_reason_t reason)
+{
+    block_src_with_log_ex(iph, iph6, src_ip6, dst_ip6, now, protocol,
+                          sport, dport, ip_pps, block_sec, reason, 0);
 }
 #endif
 

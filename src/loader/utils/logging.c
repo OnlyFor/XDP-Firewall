@@ -464,7 +464,9 @@ int hdl_filters_rb_event(void* ctx, void* data, size_t sz)
     char src_ip_str[INET6_ADDRSTRLEN];
     char dst_ip_str[INET6_ADDRSTRLEN];
 
-    if (memcmp(e->src_ip6, "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0", 16) != 0)
+    static const u32 zero_ip6[4] = {0};
+    if (memcmp(e->src_ip6, zero_ip6, sizeof(zero_ip6)) != 0 ||
+        memcmp(e->dst_ip6, zero_ip6, sizeof(zero_ip6)) != 0)
     {
         inet_ntop(AF_INET6, e->src_ip6, src_ip_str, sizeof(src_ip_str));
         inet_ntop(AF_INET6, e->dst_ip6, dst_ip_str, sizeof(dst_ip_str));

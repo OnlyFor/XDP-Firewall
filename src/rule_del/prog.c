@@ -96,7 +96,8 @@ static int sweep(int fd, const char *name, enum sweep_kind kind, int v6, int blo
                 {
                     shield_value_t peer;
                     remove = bpf_map_lookup_elem(shield, &cur, &peer) ? errno == ENOENT :
-                             stale_shield(&peer, now, generation);
+                             (peer.inbound.expires <= now ||
+                             peer.inbound.generation != generation);
                 }
             }
         }
@@ -205,6 +206,8 @@ int main(int argc, char *argv[])
     if (cli.mode == 0)
     {
         printf("Using filters mode (0)...\n");
+        if (!cli.save)
+            fprintf(stderr, "[WARNING] Without -s, mode 0 rebuilds live filters from '%s' and discards prior unsaved CLI edits.\n", cli.cfg_file);
 
         // Check index.
         if (cli.idx < 1 || cli.idx > MAX_FILTERS || !cfg.filters[cli.idx - 1].set)
@@ -314,11 +317,11 @@ int main(int argc, char *argv[])
             return EXIT_FAILURE;
         }
 
-        int map_block = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_block");
-        int map_block6 = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_block6");
 
         if (cli.v6)
         {
+            int map_block6 = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_block6");
+
             if (map_block6 < 0)
             {
                 fprintf(stderr, "Failed to find the 'map_block6' BPF map.\n");
@@ -351,11 +354,13 @@ int main(int argc, char *argv[])
             {
                 fprintf(stderr, "Unblocked '%s', but failed to evict allow cache.\n", cli.ip);
                 return EXIT_FAILURE;
-                printf("Deleted IP '%s'...\n", cli.ip);
             }
+            printf("Deleted IP '%s'...\n", cli.ip);
         }
         else
         {
+            int map_block = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_block");
+
             if (map_block < 0)
             {
                 fprintf(stderr, "Failed to find the 'map_block' BPF map.\n");

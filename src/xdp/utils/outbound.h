@@ -289,7 +289,7 @@ static __noinline int outbound_log_cache_check4(
     u64 now)
 {
     u8 protocol = (u8)(ports_proto >> 32);
-    int slide = (protocol == IPPROTO_UDP);
+    int slide = (protocol == IPPROTO_UDP && (u32)(ports_proto & 0xFFFFFFFFULL) != 0);
     u64 ttl_ns = slide ? ((u64)OUTBOUND_BYPASS_UDP_LOG_IDLE_TIME * NANO_TO_SEC) : NANO_TO_SEC;
     u64 new_exp = now + ttl_ns;
 
@@ -316,7 +316,7 @@ static __noinline int outbound_log_cache_check6(
     u64 now)
 {
     u8 protocol = (u8)(ports_proto >> 32);
-    int slide = (protocol == IPPROTO_UDP);
+    int slide = (protocol == IPPROTO_UDP && (u32)(ports_proto & 0xFFFFFFFFULL) != 0);
     u64 ttl_ns = slide ? ((u64)OUTBOUND_BYPASS_UDP_LOG_IDLE_TIME * NANO_TO_SEC) : NANO_TO_SEC;
     u64 new_exp = now + ttl_ns;
 

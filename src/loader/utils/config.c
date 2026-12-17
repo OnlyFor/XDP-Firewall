@@ -397,7 +397,12 @@ int parse_cfg(config__t *cfg, const char* data, config_overrides_t* overrides)
             cfg->interfaces[i] = NULL;
         }
         cfg->interfaces_cnt = 0;
-        if (config_setting_is_list(interfaces))
+        if (overrides && overrides->interface)
+        {
+            if (!(cfg->interfaces[0] = strdup(overrides->interface))) goto no_memory;
+            cfg->interfaces_cnt = 1;
+        }
+        else if (config_setting_is_list(interfaces))
         {
             for (int i = 0; i < config_setting_length(interfaces); i++)
             {
@@ -415,14 +420,7 @@ int parse_cfg(config__t *cfg, const char* data, config_overrides_t* overrides)
                     return EXIT_FAILURE;
                 }
 
-                if (cfg->interfaces_cnt == 0 && overrides && overrides->interface)
-                {
-                    if (!(cfg->interfaces[cfg->interfaces_cnt] = strdup(overrides->interface))) goto no_memory;
-                }
-                else
-                {
-                    if (!(cfg->interfaces[cfg->interfaces_cnt] = strdup(interface))) goto no_memory;
-                }
+                if (!(cfg->interfaces[cfg->interfaces_cnt] = strdup(interface))) goto no_memory;
 
                 cfg->interfaces_cnt++;
             }
@@ -439,14 +437,7 @@ int parse_cfg(config__t *cfg, const char* data, config_overrides_t* overrides)
                     cfg->interfaces[0] = NULL;
                 }
 
-                if (overrides && overrides->interface)
-                {
-                    if (!(cfg->interfaces[0] = strdup(overrides->interface))) goto no_memory;
-                }
-                else
-                {
-                    if (!(cfg->interfaces[0] = strdup(interface))) goto no_memory;
-                }
+                if (!(cfg->interfaces[0] = strdup(interface))) goto no_memory;
 
                 cfg->interfaces_cnt = 1;
             }

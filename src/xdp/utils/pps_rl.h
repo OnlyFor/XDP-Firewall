@@ -8,6 +8,9 @@ static __always_inline u64 pps_rl_bump(pps_rl_stats_t *st, u64 now)
     if (now > st->next_update)
     {
         st->pps = 1;
+#ifndef ENABLE_PERCPU_LRU
+        barrier();
+#endif
         st->next_update = now + NANO_TO_SEC;
         return 1;
     }
@@ -30,7 +33,15 @@ static __always_inline u64 pps_rl_lru_check(void *map, const void *key, u64 now)
     }
 
     pps_rl_stats_t init = { .pps = 1, .next_update = now + NANO_TO_SEC };
+#ifdef ENABLE_PERCPU_LRU
     bpf_map_update_elem(map, key, &init, BPF_ANY);
+#else
+    if (bpf_map_update_elem(map, key, &init, BPF_NOEXIST) != 0)
+    {
+        st = bpf_map_lookup_elem(map, key);
+        if (st) return pps_rl_bump(st, now);
+    }
+#endif
     return 1;
 }
 #endif
@@ -44,9 +55,13 @@ static __always_inline u64 pps_rl_global_check(pps_rl_stats_t *st, u64 max_pps, 
         return 0;
     }
     // Read-only saturation short-circuit: once over cap in this 1s window, avoid LOCK XADD bouncing.
-    if (now <= st->next_update && st->pps > max_pps)
+    if (now <= *(const volatile u64 *)&st->next_update)
     {
-        return st->pps;
+        u64 pps = *(const volatile u64 *)&st->pps;
+        if (pps > max_pps)
+        {
+            return pps;
+        }
     }
     return pps_rl_bump(st, now);
 }
