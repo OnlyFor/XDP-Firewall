@@ -158,6 +158,24 @@ struct cl_stats
     u64 next_update;
 } typedef cl_stats_t;
 
+// Only the shared inbound IP counters can carry a cross-CPU UDP token.
+// Per-CPU counters instead use a separate shared hash containing just the ID.
+#if defined(ENABLE_ALLOW_CACHE) && !defined(ENABLE_PERCPU_LRU)
+typedef struct
+{
+    cl_stats_t rate;
+    u64 udp_id;
+} ip_stats_t;
+typedef ip_stats_t udp_admission_t;
+#define UDP_ADMISSION_MAP4 "map_ip_stats"
+#define UDP_ADMISSION_MAP6 "map_ip6_stats"
+#else
+typedef cl_stats_t ip_stats_t;
+typedef struct { u64 udp_id; } udp_admission_t;
+#define UDP_ADMISSION_MAP4 "map_udp_id"
+#define UDP_ADMISSION_MAP6 "map_udp_id6"
+#endif
+
 struct pps_rl_stats
 {
     u64 pps;
@@ -196,6 +214,7 @@ struct flow6
 #define FILTER_LOG_FLAG_BLOCK_SKIPPED   (1U << 2)
 #define FILTER_LOG_FLAG_RULE_SNAPSHOT   (1U << 3)
 #define FILTER_LOG_FLAG_RULE_ALLOW      (1U << 4)
+#define FILTER_LOG_FLAG_BLOCK_FAILED    (1U << 5)
 
 struct filter_log_event
 {
@@ -231,12 +250,16 @@ struct lpm_trie_key
     u32 data;
 } typedef lpm_trie_key_t;
 
+// Outside the u32 selector range. Only visible while replacing an invalid grant.
+#define ALLOW_GENERATION_BUSY (~0ULL)
+
 // A policy switch invalidates old admissions even if an in-flight packet
 // finishes inserting an old-generation entry after publication.
 typedef struct
 {
     u64 expires;
     u64 generation;
+    u64 admission_id; // TCP inbound grant or UDP invalidation token. Zero never authorizes a hit.
 } allow_value_t;
 
 // One revocation key, two independent grants. Only rule-derived trust is

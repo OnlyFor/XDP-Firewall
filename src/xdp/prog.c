@@ -288,10 +288,11 @@ int xdp_prog_main(struct xdp_md *ctx)
     u16 src_port = 0;
     u16 dst_port = 0;
     int has_l4_ports = 0;
-    int allow_over_rate = 0;
     struct tcphdr *tcph = NULL;
 
 #ifdef ENABLE_FILTERS
+    int allow_over_rate = 0;
+    u64 udp_id __attribute__((unused)) = 0;
     u16 pkt_len = (buff_len > 65535) ? 65535 : (u16)buff_len;
 
     struct udphdr *udph = NULL;
@@ -403,7 +404,7 @@ int xdp_prog_main(struct xdp_md *ctx)
     if (iph)
     {
 #ifdef ENABLE_RL_IP
-        update_ip_stats(&ip_pps, &ip_bps, iph->saddr, pkt_len, now);
+        udp_id = update_ip_stats(&map_ip_stats, &iph->saddr, pkt_len, now, &ip_pps, &ip_bps, protocol);
 #endif
 #ifdef ENABLE_RL_FLOW
         update_flow_stats(&flow_pps, &flow_bps, iph->saddr, src_port, dst_port, protocol, pkt_len, now);
@@ -413,7 +414,7 @@ int xdp_prog_main(struct xdp_md *ctx)
     else if (iph6)
     {
 #ifdef ENABLE_RL_IP
-        update_ip6_stats(&ip_pps, &ip_bps, &src_ip6, pkt_len, now);
+        udp_id = update_ip_stats(&map_ip6_stats, &src_ip6, pkt_len, now, &ip_pps, &ip_bps, protocol);
 #endif
 #ifdef ENABLE_RL_FLOW
         update_flow6_stats(&flow_pps, &flow_bps, &src_ip6, src_port, dst_port, protocol, pkt_len, now);
@@ -436,6 +437,18 @@ int xdp_prog_main(struct xdp_md *ctx)
     }
 #endif
 
+#ifdef ENABLE_PERCPU_LRU
+    // Rate counters are CPU-local. Only inbound UDP needs the shared token.
+    if (protocol == IPPROTO_UDP && !allow_over_rate)
+    {
+        udp_admission_t *source = NULL;
+        if (iph) source = bpf_map_lookup_elem(&map_udp_id, &iph->saddr);
+#ifdef ENABLE_IPV6
+        else if (iph6) source = bpf_map_lookup_elem(&map_udp_id6, &src_ip6);
+#endif
+        if (source) udp_id = *(const volatile u64 *)&source->udp_id;
+    }
+#endif
     // Skip filter loop if this non-SYN flow was recently allowed.
     if (has_l4_ports && !is_pure_syn)
     {
@@ -445,12 +458,12 @@ int xdp_prog_main(struct xdp_md *ctx)
 
         if (iph)
         {
-            cache_hit = allow_cache_check4(iph->saddr, iph->daddr, ports_proto, now, mode);
+            cache_hit = allow_cache_check4(iph->saddr, iph->daddr, cache_request(ports_proto, mode), now, udp_id);
         }
 #ifdef ENABLE_IPV6
         else if (iph6)
         {
-            cache_hit = allow_cache_check6(&src_ip6, &dst_ip6, ports_proto, now, mode);
+            cache_hit = allow_cache_check6(&src_ip6, &dst_ip6, cache_request(ports_proto, mode), now, udp_id);
         }
 #endif
 
@@ -525,7 +538,7 @@ int xdp_prog_main(struct xdp_md *ctx)
     // active outbound_expires protection is preserved on soft rate-limit excess.
     if (unlikely(allow_over_rate) && !(rule.matched && rule.action && rule.has_src_ip))
     {
-        revoke_inbound_allow_shield(iph, iph6, &src_ip6, now);
+        revoke_inbound_allow_shield(iph, iph6, &src_ip6);
     }
 #endif
 
@@ -543,15 +556,16 @@ int xdp_prog_main(struct xdp_md *ctx)
         stage_rc = check_allow_guards(ctx, stats, iph, iph6, &src_ip6, &dst_ip6, l4_offset, now,
                                       protocol, tcph, has_l4_ports, src_port, dst_port,
                                       is_pure_syn, syn_sport, syn_dport, is_non_ndp_icmp,
-                                      rule.has_src_ip, allow_over_rate, &guard_mode);
+                                      rule.has_src_ip, &guard_mode);
         if (unlikely(stage_rc >= 0))
         {
             return stage_rc;
         }
 
 #ifdef ENABLE_FILTER_LOGGING
-        if (rule.log > 0 && !allow_over_rate &&
-            (guard_mode == ALLOW_GUARD_NORMAL || guard_mode == ALLOW_GUARD_PASS_ONLY))
+        if (rule.log > 0 &&
+            (guard_mode == ALLOW_GUARD_NORMAL || guard_mode == ALLOW_GUARD_PASS_ONLY) &&
+            (!allow_over_rate || sample_allow_log(iph, iph6, &src_ip6, &dst_ip6, rule.matched_id, now)))
         {
             log_filter_msg(iph, iph6, src_port, dst_port, protocol, now,
                            ip_pps, ip_bps, flow_pps, flow_bps, pkt_len,
@@ -563,17 +577,18 @@ int xdp_prog_main(struct xdp_md *ctx)
         if (rule.allow_time > 0 && has_l4_ports && !is_pure_syn && !allow_over_rate &&
             guard_mode == ALLOW_GUARD_NORMAL && likely(generation == policy_generation()))
         {
-            u64 expire = now + (rule.allow_time * NANO_TO_SEC);
+            allow_value_t entry = {.expires = now + rule.allow_time * NANO_TO_SEC,
+                                   .generation = generation, .admission_id = udp_id};
             u64 ports_proto = ((u64)protocol << 32) | ((u64)dst_port << 16) | (u64)src_port;
 
             if (iph)
             {
-                allow_cache_insert4(iph->saddr, iph->daddr, ports_proto, expire, generation);
+                allow_cache_insert4(iph->saddr, iph->daddr, ports_proto, now, &entry);
             }
 #ifdef ENABLE_IPV6
             else if (iph6)
             {
-                allow_cache_insert6(&src_ip6, &dst_ip6, ports_proto, expire, generation);
+                allow_cache_insert6(&src_ip6, &dst_ip6, ports_proto, now, &entry);
             }
 #endif
         }
@@ -599,7 +614,7 @@ int xdp_prog_main(struct xdp_md *ctx)
     stage_rc = check_allow_guards(ctx, stats, iph, iph6, &src_ip6, &dst_ip6, l4_offset, now,
                                   protocol, tcph, has_l4_ports, src_port, dst_port,
                                   is_pure_syn, syn_sport, syn_dport, is_non_ndp_icmp,
-                                  0, allow_over_rate, &default_guard);
+                                  0, &default_guard);
     if (unlikely(stage_rc >= 0))
     {
         return stage_rc;

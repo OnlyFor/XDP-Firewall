@@ -488,21 +488,36 @@ int main(int argc, char *argv[])
         }
         int block = get_map_fd_pin(XDP_MAP_PIN_DIR, cli.v6 ? "map_block6" : "map_block");
         int shield = get_map_fd_pin(XDP_MAP_PIN_DIR, cli.v6 ? "map_allow_ip6" : "map_allow_ip");
-        if (block < 0 || shield < 0 || bpf_map_update_elem(block, ip, &expires_rel, BPF_ANY) != 0)
+        int flows = get_map_fd_pin(XDP_MAP_PIN_DIR, cli.v6 ? "map_allow6" : "map_allow");
+#ifdef ENABLE_ALLOW_CACHE
+        int udp = get_map_fd_pin(XDP_MAP_PIN_DIR, cli.v6 ? "map_udp_id6" : "map_udp_id");
+        if (udp < 0) { perror("Cannot open UDP admission map"); return EXIT_FAILURE; }
+#endif
+        if (block < 0 || shield < 0 || flows < 0 || bpf_map_update_elem(block, ip, &expires_rel, BPF_ANY) != 0)
         {
             perror("Cannot install block");
             return EXIT_FAILURE;
         }
+        // Attempt every independent cleanup even if one map operation fails.
+        int incomplete = 0;
+#ifdef ENABLE_ALLOW_CACHE
+        if (revoke_blocked_udp(udp, ip))
+        {
+            perror("Block installed but failed to revoke UDP admission");
+            incomplete = 1;
+        }
+#endif
         if (bpf_map_delete_elem(shield, ip) != 0 && errno != ENOENT)
         {
             perror("Block installed but failed to revoke IP shield");
-            return EXIT_FAILURE;
+            incomplete = 1;
         }
-        if (evict_allow_flows(cli.v6, ip) != 0)
+        if (evict_allow_flows(flows, cli.v6, ip, NULL) != 0)
         {
             fprintf(stderr, "Block installed, but failed to evict allow flows.\n");
-            return EXIT_FAILURE;
+            incomplete = 1;
         }
+        if (incomplete) return EXIT_FAILURE;
         if (cli.expires) printf("Blocked %s for %lld seconds.\n", cli.ip, cli.expires);
         else printf("Blocked %s indefinitely.\n", cli.ip);
     }

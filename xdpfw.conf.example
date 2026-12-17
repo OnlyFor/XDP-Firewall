@@ -13,6 +13,7 @@ stdout_update_time = 10000;
 # 布尔字段使用 true/false，action 使用整数 0/1。端口条件需同时启用对应协议。
 # DROP 的 block_time = 0 表示只丢不封，-1 使用默认 1 秒。ALLOW 使用 allow_time。
 # 动态规则表变更会让旧五元组及规则授予的护盾失效。出站 socket 护盾与已有封禁保留至到期。
+# 热重载时若已有规则（含 CLI 临时添加的规则），必须保留 filters 字段。明确清空规则请写 filters = ();
 # 下方示例无匹配条件，会放行所有通过前置检查及入站保护的流量。使用白名单时请替换此规则。
 filters = (
     # 开启 ENABLE_PORT_SCAN_STRIKES 后，建议对开放业务端口的 ALLOW 规则配置 allow_time（如 60），

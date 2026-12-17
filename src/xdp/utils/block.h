@@ -167,7 +167,9 @@ static __always_inline int is_non_blockable_src6(const u128 *src_ip6)
     (defined(ENABLE_ICMP_IP_RL) && (ICMP_IP_BLOCK_TIME > 0)) || \
     (defined(ENABLE_OUTBOUND_UDP_UNCONN) && defined(ENABLE_OUTBOUND_UDP_UNCONN_BLOCK)) || \
     defined(ENABLE_PORT_SCAN_STRIKES)
-static __noinline void block_src4_with_log(
+enum block_result { BLOCK_APPLIED, BLOCK_SHIELDED, BLOCK_NON_BLOCKABLE, BLOCK_FAILED };
+
+static __noinline enum block_result block_src4_with_log(
     u64 addrs,
     u64 now,
     u64 ports_proto_len,
@@ -186,22 +188,25 @@ static __noinline void block_src4_with_log(
 
     if (is_non_blockable_src4(saddr))
     {
-        return;
+        return BLOCK_NON_BLOCKABLE;
     }
     if (!force)
     {
         shield_value_t *allow_exp = bpf_map_lookup_elem(&map_allow_ip, &saddr);
         if (shield_valid(allow_exp, now))
         {
-            return;
+            return BLOCK_SHIELDED;
         }
     }
 
     u64 expire = now + (block_sec * NANO_TO_SEC);
     if (bpf_map_update_elem(&map_block, &saddr, &expire, BPF_ANY) != 0)
     {
-        return;
+        return BLOCK_FAILED;
     }
+#ifdef ENABLE_ALLOW_CACHE
+    revoke_udp_admission(&map_udp_id, &saddr);
+#endif
     if (force)
     {
         bpf_map_delete_elem(&map_allow_ip, &saddr);
@@ -244,10 +249,11 @@ static __noinline void block_src4_with_log(
     (void)ip_pps;
     (void)reason;
 #endif
+    return BLOCK_APPLIED;
 }
 
 #ifdef ENABLE_IPV6
-static __noinline void block_src6_with_log(
+static __noinline enum block_result block_src6_with_log(
     const u128 *src_ip6,
     const u128 *dst_ip6,
     u64 now,
@@ -258,7 +264,7 @@ static __noinline void block_src6_with_log(
     memcpy(&s6, src_ip6, sizeof(s6));
     if (is_non_blockable_src6(&s6))
     {
-        return;
+        return BLOCK_NON_BLOCKABLE;
     }
     int force = (int)((ports_proto_len >> 56) & 1ULL);
     if (!force)
@@ -266,7 +272,7 @@ static __noinline void block_src6_with_log(
         shield_value_t *allow_exp6 = bpf_map_lookup_elem(&map_allow_ip6, &s6);
         if (shield_valid(allow_exp6, now))
         {
-            return;
+            return BLOCK_SHIELDED;
         }
     }
 
@@ -274,8 +280,11 @@ static __noinline void block_src6_with_log(
     u64 expire = now + (block_sec * NANO_TO_SEC);
     if (bpf_map_update_elem(&map_block6, &s6, &expire, BPF_ANY) != 0)
     {
-        return;
+        return BLOCK_FAILED;
     }
+#ifdef ENABLE_ALLOW_CACHE
+    revoke_udp_admission(&map_udp_id6, &s6);
+#endif
     if (force)
     {
         bpf_map_delete_elem(&map_allow_ip6, &s6);
@@ -314,10 +323,11 @@ static __noinline void block_src6_with_log(
     (void)dst_ip6;
     (void)ports_proto_len;
 #endif
+    return BLOCK_APPLIED;
 }
 #endif
 
-static __always_inline void block_src_with_log_ex(
+static __always_inline enum block_result block_src_with_log_ex(
     struct iphdr *iph,
     struct ipv6hdr *iph6,
     const u128 *src_ip6,
@@ -344,7 +354,7 @@ static __always_inline void block_src_with_log_ex(
         u64 ports_proto_len = ((u64)(force ? 1U : 0U) << 56) | ((u64)pkt_len << 40) | ((u64)protocol << 32) |
                               ((u64)dport << 16) | (u64)sport;
         u64 block_sec_reason = ((u64)(u32)reason << 32) | (u64)(u32)block_sec;
-        block_src4_with_log(addrs, now, ports_proto_len, ip_pps, block_sec_reason);
+        return block_src4_with_log(addrs, now, ports_proto_len, ip_pps, block_sec_reason);
     }
 #ifdef ENABLE_IPV6
     else if (iph6)
@@ -357,16 +367,17 @@ static __always_inline void block_src_with_log_ex(
         u32 pps32 = (ip_pps > 0xFFFFFFFFULL) ? 0xFFFFFFFFU : (u32)ip_pps;
         u32 sec24 = (block_sec > 0xFFFFFFULL) ? 0xFFFFFFU : (u32)block_sec;
         u64 pps_sec_reason = ((u64)pps32 << 32) | ((u64)(u8)reason << 24) | (u64)sec24;
-        block_src6_with_log(src_ip6, dst_ip6, now, ports_proto_len, pps_sec_reason);
+        return block_src6_with_log(src_ip6, dst_ip6, now, ports_proto_len, pps_sec_reason);
     }
 #endif
+    return BLOCK_NON_BLOCKABLE;
 }
 
-static __always_inline void block_src_with_log(
+static __always_inline enum block_result block_src_with_log(
     struct iphdr *iph, struct ipv6hdr *iph6, const u128 *src_ip6, const u128 *dst_ip6,
     u64 now, u8 protocol, u16 sport, u16 dport, u64 ip_pps, u64 block_sec, xdp_reason_t reason)
 {
-    block_src_with_log_ex(iph, iph6, src_ip6, dst_ip6, now, protocol,
+    return block_src_with_log_ex(iph, iph6, src_ip6, dst_ip6, now, protocol,
                           sport, dport, ip_pps, block_sec, reason, 0);
 }
 #endif

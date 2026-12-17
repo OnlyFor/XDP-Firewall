@@ -725,21 +725,14 @@ int update_pinned_filters(config__t *cfg)
 /**
  * Pins a BPF map to the file system.
  *
- * @param obj A pointer to the BPF object.
+ * @param map The live map to pin.
  * @param pin_dir The pin directory.
  * @param map_name The map name.
  *
  * @return 0 on success or value of bpf_map__pin() on error.
  */
-int pin_bpf_map(struct bpf_object* obj, const char* pin_dir, const char* map_name)
+int pin_bpf_map(struct bpf_map* map, const char* pin_dir, const char* map_name)
 {
-    struct bpf_map* map = bpf_object__find_map_by_name(obj, map_name);
-
-    if (!map)
-    {
-        return -1;
-    }
-
     char full_path[255];
     snprintf(full_path, sizeof(full_path), "%s/%s", pin_dir, map_name);
 
@@ -775,6 +768,12 @@ int get_map_fd_pin(const char* pin_dir, const char* map_name)
     {
         if (info.type != BPF_MAP_TYPE_ARRAY || info.key_size != sizeof(u32) ||
             info.value_size != sizeof(u32) || info.max_entries != 1) goto invalid;
+    }
+    else if (!strcmp(map_name, "map_udp_id") || !strcmp(map_name, "map_udp_id6"))
+    {
+        u32 key = !strcmp(map_name, "map_udp_id6") ? sizeof(u128) : sizeof(u32);
+        if (info.type != BPF_MAP_TYPE_LRU_HASH || info.key_size != key ||
+            info.value_size != sizeof(udp_admission_t)) goto invalid;
     }
     else if (!strcmp(map_name, "map_range_drop"))
     {
@@ -855,14 +854,25 @@ int add_block6(int map_block6, u128 ip, u64 expires)
     return bpf_map_update_elem(map_block6, &ip, &expires, BPF_ANY);
 }
 
-int evict_allow_flows(int v6, const void *ip)
+// Called only after installing the block. Stage 2 then prevents new
+// accounting for this source. Preserve the rate window and never recreate
+// an LRU entry that disappeared between lookup and update.
+int revoke_blocked_udp(int fd, const void *ip)
 {
-    int fd = get_map_fd_pin(XDP_MAP_PIN_DIR, v6 ? "map_allow6" : "map_allow");
+    udp_admission_t source;
+    if (bpf_map_lookup_elem(fd, ip, &source)) return errno == ENOENT ? 0 : -1;
+    if (!source.udp_id) return 0;
+    source.udp_id = 0;
+    if (bpf_map_update_elem(fd, ip, &source, BPF_EXIST)) return errno == ENOENT ? 0 : -1;
+    return 0;
+}
+
+int evict_allow_flows(int fd, int v6, const void *ip, u64 *removed)
+{
     struct bpf_map_info info = {0};
     u32 len = sizeof(info);
     if (fd < 0 || bpf_obj_get_info_by_fd(fd, &info, &len) || !info.max_entries)
     {
-        if (fd >= 0) close(fd);
         return -1;
     }
 
@@ -876,22 +886,24 @@ int evict_allow_flows(int v6, const void *ip)
     u64 remaining = (u64)info.max_entries * 2;
     size_t ip_len = v6 ? sizeof(u128) : sizeof(u32);
     int found = bpf_map_get_next_key(fd, NULL, &cur);
-    if (found && errno != ENOENT) { close(fd); return -1; }
+    if (found && errno != ENOENT) return -1;
 
     while (!found)
     {
-        if (!remaining--) { close(fd); return -1; }
+        if (!remaining--) return -1;
         found = bpf_map_get_next_key(fd, &cur, &next);
-        if (found && errno != ENOENT) { close(fd); return -1; }
+        if (found && errno != ENOENT) return -1;
 
-        if (!memcmp(&cur, ip, ip_len) && bpf_map_delete_elem(fd, &cur) && errno != ENOENT)
+        if (!memcmp(&cur, ip, ip_len))
         {
-            close(fd);
-            return -1;
+            if (!bpf_map_delete_elem(fd, &cur))
+            {
+                if (removed) (*removed)++;
+            }
+            else if (errno != ENOENT) return -1;
         }
         cur = next;
     }
-    close(fd);
     return 0;
 }
 

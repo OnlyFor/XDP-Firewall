@@ -5,11 +5,22 @@
 #include <loader/utils/xdp.h>
 #include <unistd.h>
 
-static int writes, expect_block, fail_block;
+static int writes, expect_block, fail_block, fail_sweep, expect_v6;
+static unsigned char blocked_ip[16];
+static int udp_cleared, fail_udp, missing_udp;
+
 static int pin(const char *dir, const char *name)
 {
+    if (!strncmp(name, "map_udp_id", 10))
+    {
+        assert(!strcmp(name, expect_v6 ? "map_udp_id6" : "map_udp_id"));
+        if (missing_udp) { errno = ENOENT; return -1; }
+        return 5;
+    }
     if (!strncmp(name, "map_block", 9)) return 1;
     if (!strncmp(name, "map_allow_ip", 12)) return 2;
+    if (!strcmp(name, "map_allow")) return 3;
+    if (!strcmp(name, "map_allow6")) return 4;
     assert(0);
 }
 static int publish(config__t *cfg)
@@ -18,10 +29,32 @@ static int publish(config__t *cfg)
     writes++;
     return 0;
 }
+int bpf_map_lookup_elem(int fd, const void *key, void *value)
+{
+    assert(fd == 5 && writes == 1 && !memcmp(key, blocked_ip, expect_v6 ? 16 : 4));
+    udp_admission_t *source = value;
+    source->udp_id = 27;
+#if defined(ENABLE_ALLOW_CACHE) && !defined(ENABLE_PERCPU_LRU)
+    source->rate = (cl_stats_t){.pps = 17, .bps = 2048, .next_update = 456};
+#endif
+    return 0;
+}
 int bpf_map_update_elem(int fd, const void *key, const void *value, u64 flags)
 {
+    if (fd == 5)
+    {
+        const udp_admission_t *source = value;
+        assert(writes == 1 && flags == BPF_EXIST && !source->udp_id);
+#if defined(ENABLE_ALLOW_CACHE) && !defined(ENABLE_PERCPU_LRU)
+        assert(source->rate.pps == 17 && source->rate.bps == 2048 && source->rate.next_update == 456);
+#endif
+        if (fail_udp) { errno = EIO; return -1; }
+        udp_cleared = 1;
+        return 0;
+    }
     assert(expect_block && fd == 1 && !writes);
     if (fail_block) { errno = EPERM; return -1; }
+    memcpy(blocked_ip, key, expect_v6 ? 16 : 4);
     u64 expiry = *(const u64 *)value;
     if (expect_block == 60)
         assert(expiry > get_boot_nano_time() + 59 * NANO_TO_SEC && expiry <= get_boot_nano_time() + 60 * NANO_TO_SEC);
@@ -31,8 +64,25 @@ int bpf_map_update_elem(int fd, const void *key, const void *value, u64 flags)
 }
 int bpf_map_delete_elem(int fd, const void *key)
 {
-    assert(fd == 2 && writes == 1);
+#ifdef ENABLE_ALLOW_CACHE
+    assert(udp_cleared || fail_udp);
+#endif
+    assert((fd == 2 && writes == 1) || (fd == (expect_v6 ? 4 : 3) && writes == 2));
+    assert(!memcmp(key, blocked_ip, expect_v6 ? 16 : 4));
     writes++;
+    return 0;
+}
+int bpf_obj_get_info_by_fd(int fd, void *data, __u32 *len)
+{
+    assert(fd == (expect_v6 ? 4 : 3) && writes == 2);
+    ((struct bpf_map_info *)data)->max_entries = 2;
+    return 0;
+}
+int bpf_map_get_next_key(int fd, const void *key, void *next)
+{
+    assert(fd == (expect_v6 ? 4 : 3));
+    if (fail_sweep || key) { errno = fail_sweep ? EIO : ENOENT; return -1; }
+    memcpy(next, blocked_ip, expect_v6 ? 16 : 4);
     return 0;
 }
 #define lock_policy() 0
@@ -50,7 +100,7 @@ static void check(int ok, int n, char **args)
     {
         optind = 0;
         int rc = add_main(n, args);
-        assert(writes == (ok ? (expect_block ? 2 : 1) : 0));
+        assert(writes == (ok ? (expect_block ? 3 : 1) : (fail_sweep ? 2 : fail_udp ? 3 : 0)));
         _exit(rc);
     }
     int status;
@@ -89,12 +139,25 @@ int main(void)
     CHECK(0, "-m", "2", "-d", "192.0.2.1", "-e", "18446744074");
     CHECK(1, "-m", "2", "-d", "192.0.2.1", "-e", "60");
 #ifdef ENABLE_IPV6
+    expect_v6 = 1;
     CHECK(1, "-m", "2", "-v", "-d", "2001:db8::1", "-e", "60");
+    expect_v6 = 0;
 #else
     CHECK(0, "-c", path, "--sip6", "2001:db8::1");
 #endif
     expect_block = 1;
     CHECK(1, "-m", "2", "-d", "192.0.2.1");
+    fail_sweep = 1;
+    CHECK(0, "-m", "2", "-d", "192.0.2.1");
+    fail_sweep = 0;
+#ifdef ENABLE_ALLOW_CACHE
+    missing_udp = 1;
+    CHECK(0, "-m", "2", "-d", "192.0.2.1");
+    missing_udp = 0;
+    fail_udp = 1;
+    CHECK(0, "-m", "2", "-d", "192.0.2.1");
+    fail_udp = 0;
+#endif
     fail_block = 1;
     CHECK(0, "-m", "2", "-d", "192.0.2.1");
     unlink(path);

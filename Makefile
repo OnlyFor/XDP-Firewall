@@ -212,6 +212,7 @@ check-configs:
 	run_cfg "no-inbound-sock (v4)" v4 -e 's|^#define ENABLE_TCP_INBOUND_SOCK_CHECK|// #define ENABLE_TCP_INBOUND_SOCK_CHECK|'; \
 	run_cfg "no-allow-cache (v4)" v4 -e 's|^#define ENABLE_ALLOW_CACHE|// #define ENABLE_ALLOW_CACHE|'; \
 	run_cfg "no-filters (v4)" v4 -e 's|^#define ENABLE_FILTERS|// #define ENABLE_FILTERS|' -e 's|^#define ENABLE_ALLOW_CACHE|// #define ENABLE_ALLOW_CACHE|' -e 's|^#define ENABLE_OUTBOUND_BYPASS|// #define ENABLE_OUTBOUND_BYPASS|' -e 's|^#define ENABLE_TCP_INBOUND_SOCK_CHECK|// #define ENABLE_TCP_INBOUND_SOCK_CHECK|'; \
+	run_cfg "no-filters + unified-syn (v4)" v4 -e 's|^#define ENABLE_FILTERS|// #define ENABLE_FILTERS|' -e 's|^#define ENABLE_ALLOW_CACHE|// #define ENABLE_ALLOW_CACHE|' -e 's|^#define ENABLE_OUTBOUND_BYPASS|// #define ENABLE_OUTBOUND_BYPASS|' -e 's|^#define ENABLE_TCP_INBOUND_SOCK_CHECK|// #define ENABLE_TCP_INBOUND_SOCK_CHECK|' -e 's|^#define TCP_SYN_IP_COLD_MAX_PPS .*|#define TCP_SYN_IP_COLD_MAX_PPS 0|'; \
 	$(CC) -DXDPFW_MEM_TIER=1 $(INCS) -g -O2 -Wall -Wextra -Werror -mcpu=v4 -target bpf -c -o /dev/null $(XDP_DIR)/$(XDP_SRC); \
 	echo "[OK] check-configs: mem-tier-1g (v4)"; \
 	$(CC) -DOUTBOUND_PORT_MIN=38000 -DOUTBOUND_PORT_MAX=42999 $(INCS) -g -O2 -Wall -Wextra -Werror -mcpu=v4 -target bpf -c -o /dev/null $(XDP_DIR)/$(XDP_SRC); \

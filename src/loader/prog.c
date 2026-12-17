@@ -191,6 +191,12 @@ static int prepare_policy(struct xdp_program *prog, policy_maps_t *m)
     // The selector and filter bank may still match when the shield ABI changes.
     struct bpf_object *obj = get_bpf_obj(prog);
     static const struct { const char *name; u32 key, value; } caches[] = {
+#ifdef ENABLE_ALLOW_CACHE
+        {UDP_ADMISSION_MAP4, sizeof(u32), sizeof(udp_admission_t)},
+#ifdef ENABLE_IPV6
+        {UDP_ADMISSION_MAP6, sizeof(u128), sizeof(udp_admission_t)},
+#endif
+#endif
         {"map_allow", sizeof(allow_key4_t), sizeof(allow_value_t)},
         {"map_allow_ip", sizeof(u32), sizeof(shield_value_t)},
 #ifdef ENABLE_IPV6
@@ -293,9 +299,50 @@ static int same_config(const struct stat *a, const struct stat *b)
            a->st_ctim.tv_sec == b->st_ctim.tv_sec && a->st_ctim.tv_nsec == b->st_ctim.tv_nsec;
 }
 
+static void reload_failed(config__t *cfg)
+{
+    log_msg(cfg, 0, 1, "[ERROR] Config reload failed. Keeping previous configuration. %s",
+            cfg->update_time ? "Will retry changed files at the next check." :
+                               "Automatic reload is disabled. Send SIGHUP to retry.");
+}
+
+static void preserve_startup_settings(config__t *live, config__t *candidate)
+{
+    if (candidate->pin_maps != live->pin_maps)
+    {
+        log_msg(live, 0, 1, "[WARNING] Changed pin_maps requires a restart. Keeping startup pin settings.");
+        candidate->pin_maps = live->pin_maps;
+    }
+    int changed = candidate->interfaces_cnt != live->interfaces_cnt;
+    for (int i = 0; !changed && i < live->interfaces_cnt; i++)
+        changed = strcmp(live->interfaces[i], candidate->interfaces[i]) != 0;
+    if (changed)
+    {
+        log_msg(live, 0, 1, "[WARNING] Changed interface list requires a restart. Keeping startup interfaces.");
+        for (int i = 0; i < MAX_INTERFACES; i++)
+        {
+            free(candidate->interfaces[i]);
+            candidate->interfaces[i] = live->interfaces[i];
+            live->interfaces[i] = NULL;
+        }
+        candidate->interfaces_cnt = live->interfaces_cnt;
+    }
+}
+
 int main(int argc, char *argv[])
 {
     int ret;
+
+    // systemd may send a reload while maps are still being prepared.
+    struct sigaction sa = {.sa_handler = hdl_sighup, .sa_flags = SA_RESTART};
+    sigemptyset(&sa.sa_mask);
+    if (sigaction(SIGHUP, &sa, NULL)) { perror("sigaction SIGHUP"); return EXIT_FAILURE; }
+    sa.sa_handler = hdl_signal;
+    if (sigaction(SIGINT, &sa, NULL) || sigaction(SIGTERM, &sa, NULL))
+    {
+        perror("sigaction shutdown");
+        return EXIT_FAILURE;
+    }
 
     // Use full 64 KB buffering for non-TTY stdout (e.g. systemd StandardOutput=append:...)
     // so ringbuf event logs batch-flush together with [STATS] every stdout_update_time,
@@ -578,9 +625,6 @@ int main(int argc, char *argv[])
         free_cfg(&cfg);
         return EXIT_FAILURE;
     }
-    signal(SIGINT, hdl_signal);
-    signal(SIGTERM, hdl_signal);
-    signal(SIGHUP, hdl_sighup);
     for (int i = 0; cont && i < cfg.interfaces_cnt; i++)
     {
         if (!if_idx[i]) continue;
@@ -716,16 +760,30 @@ int main(int argc, char *argv[])
             log_msg(&cfg, 6, 0, "Checking for config updates...");
 
             // Re-stat after taking the lock so a waiting CLI writer cannot be overwritten.
-            if (!stat(cli.cfg_file, &conf_stat) && (manual_reload || !same_config(&conf_stat, &last_config)) &&
-                (lock = lock_policy()) >= 0)
+            int stat_err = stat(cli.cfg_file, &conf_stat);
+            int changed = manual_reload || (!stat_err && !same_config(&conf_stat, &last_config));
+            if (stat_err || (changed && (lock = lock_policy()) < 0))
+            {
+                reload_failed(&cfg);
+            }
+            else if (changed)
             {
                 config__t candidate = {0};
+#ifdef ENABLE_FILTERS
+                // Include unsaved CLI additions even when the file started without filters.
+                u32 zero = 0, current = 0;
+                filter_t first;
+                int read_error = bpf_map_lookup_elem(maps.policy, &zero, &current);
+                u32 first_slot = (current & 1) * MAX_FILTERS;
+                if (!read_error) read_error = bpf_map_lookup_elem(maps.filters, &first_slot, &first);
+                cfg_overrides.require_filters = cfg.filters_cnt || read_error || first.set;
+#endif
                 if (stat(cli.cfg_file, &conf_stat) ||
                     load_cfg(&candidate, cli.cfg_file, 1, &cfg_overrides) ||
                     stat(cli.cfg_file, &after) || !same_config(&conf_stat, &after) ||
                     apply_policy(&maps, &candidate, &cfg))
                 {
-                    log_msg(&cfg, 0, 1, "[ERROR] Config reload failed. Keeping previous configuration and retrying.");
+                    reload_failed(&cfg);
                     free_cfg(&candidate);
                 }
                 else
@@ -749,12 +807,20 @@ int main(int argc, char *argv[])
                         }
                         reset_stats_state();
                     }
+                    preserve_startup_settings(&cfg, &candidate);
                     free_cfg(&cfg);
                     cfg = candidate;
                     log_sync_sink(cfg.log_file);
                     doing_stats = !cfg.no_stats;
                     last_config = conf_stat;
-                    log_msg(&cfg, 4, 0, "Config reloaded successfully...");
+#ifdef ENABLE_FILTERS
+                    if (!bpf_map_lookup_elem(maps.policy, &zero, &current))
+                        log_msg(&cfg, 1, 0, "Config reloaded successfully (generation %u).", current);
+                    else
+                        log_msg(&cfg, 0, 1, "[WARNING] Config reloaded but cannot read the active generation.");
+#else
+                    log_msg(&cfg, 1, 0, "Config reloaded successfully.");
+#endif
                 }
                 close(lock);
             }

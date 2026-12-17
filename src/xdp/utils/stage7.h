@@ -36,49 +36,21 @@ static __always_inline void revoke_allow_ip_shield(
 
 #ifdef ENABLE_ALLOW_CACHE
 static __always_inline void revoke_inbound_allow_shield(
-    struct iphdr *iph,
-    struct ipv6hdr *iph6,
-    const u128 *src_ip6,
-    u64 now)
+    struct iphdr *iph, struct ipv6hdr *iph6, const u128 *src_ip6)
 {
-#ifndef ENABLE_IPV6
+    shield_value_t *peer = NULL;
+    if (iph)
+        peer = bpf_map_lookup_elem(&map_allow_ip, &iph->saddr);
+#ifdef ENABLE_IPV6
+    else if (iph6)
+        peer = bpf_map_lookup_elem(&map_allow_ip6, src_ip6);
+#else
     (void)iph6;
     (void)src_ip6;
 #endif
-    if (iph)
-    {
-        shield_value_t *peer = bpf_map_lookup_elem(&map_allow_ip, &iph->saddr);
-        if (!peer)
-        {
-            return;
-        }
-        if (*(const volatile u64 *)&peer->outbound_expires <= now)
-        {
-            bpf_map_delete_elem(&map_allow_ip, &iph->saddr);
-        }
-        else if (*(const volatile u64 *)&peer->inbound.expires)
-        {
-            *(volatile u64 *)&peer->inbound.expires = 0;
-        }
-    }
-#ifdef ENABLE_IPV6
-    else if (iph6)
-    {
-        shield_value_t *peer = bpf_map_lookup_elem(&map_allow_ip6, src_ip6);
-        if (!peer)
-        {
-            return;
-        }
-        if (*(const volatile u64 *)&peer->outbound_expires <= now)
-        {
-            bpf_map_delete_elem(&map_allow_ip6, src_ip6);
-        }
-        else if (*(const volatile u64 *)&peer->inbound.expires)
-        {
-            *(volatile u64 *)&peer->inbound.expires = 0;
-        }
-    }
-#endif
+    // Never delete the shared key here. Outbound may renew in parallel.
+    if (peer && *(const volatile u64 *)&peer->inbound.expires)
+        __sync_lock_test_and_set(&peer->inbound.expires, 0);
 }
 #endif
 
@@ -167,6 +139,30 @@ static __noinline int port_scan_strike6(const u128 *src_ip6, u16 dport_host, u64
     return port_scan_strike_update(&map_port_scan6, &key6, dport_host, now);
 }
 #endif
+
+// Both closed ports and generic soft drops honor a live outbound grant.
+// Recheck at block time in case an outbound reply renewed it after the strike.
+static __always_inline int scan_drop(stats_t *stats, struct iphdr *iph, struct ipv6hdr *iph6,
+                                     const u128 *src_ip6, const u128 *dst_ip6, u64 now,
+                                     u8 protocol, u16 src_port, u16 dst_port)
+{
+    if (has_allow_ip_shield(iph, iph6, src_ip6, now)) return 0;
+    u16 port = ntohs(dst_port);
+    int triggered = 0;
+    if (iph && !is_non_blockable_src4(iph->saddr))
+        triggered = port_scan_strike4(iph->saddr, port, now);
+#ifdef ENABLE_IPV6
+    else if (iph6 && !is_non_blockable_src6(src_ip6))
+        triggered = port_scan_strike6(src_ip6, port, now);
+#endif
+    if (!triggered) return 0;
+    enum block_result result = block_src_with_log(iph, iph6, src_ip6, dst_ip6, now, protocol,
+                                                  ntohs(src_port), port, PORT_SCAN_STRIKES,
+                                                  PORT_SCAN_BLOCK_TIME, XDP_REASON_DROP_PORT_SCAN);
+    if (result == BLOCK_SHIELDED || result == BLOCK_NON_BLOCKABLE) return 0;
+    inc_pkt_stats(stats, result == BLOCK_APPLIED ? XDP_REASON_DROP_PORT_SCAN : XDP_REASON_DROP_PORT_SCAN_FAILED);
+    return 1;
+}
 #endif
 
 #if defined(ENABLE_TCP_SYN_IP_RL) || defined(ENABLE_ICMP_IP_RL)
@@ -211,49 +207,20 @@ static __always_inline int check_per_ip_syn_icmp_rl(
             syn_pps = syn_ip_rl_check6(src_ip6, now);
         }
 #endif
-#if (TCP_SYN_IP_COLD_MAX_PPS > 0) && (TCP_SYN_IP_COLD_MAX_PPS < TCP_SYN_IP_MAX_PPS)
-        if (unlikely(syn_pps > TCP_SYN_IP_COLD_MAX_PPS))
-        {
-            int over_max = (syn_pps > TCP_SYN_IP_MAX_PPS);
-            if (over_max || !has_allow_ip_shield(iph, iph6, src_ip6, now))
-            {
-#if TCP_SYN_IP_BLOCK_TIME > 0
-                // Cold-IP range (COLD_MAX_PPS..MAX_PPS] is drop-only so legitimate cold-start
-                // bursts smooth out via TCP SYN retransmit without false bans; ban only > MAX_PPS.
-                if (over_max)
-                {
-#if TCP_SYN_IP_SHIELD_REVOKE_PPS > 0
-                    // Two-tier shield handling: normal NAT bursts (MAX_PPS..SHIELD_REVOKE_PPS) keep
-                    // map_allow_ip intact, while blatant floods (> SHIELD_REVOKE_PPS) revoke the shield
-                    // so Stage 2 silences the source before it can starve TCP_SYN_GLOBAL_MAX_PPS.
-                    int force = unlikely(syn_pps > TCP_SYN_IP_SHIELD_REVOKE_PPS);
-#else
-                    int force = 0;
-#endif
-                    block_src_with_log_ex(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP, syn_sport, syn_dport,
-                                          syn_pps, TCP_SYN_IP_BLOCK_TIME, XDP_REASON_DROP_TCP_SYN_IP_RL, force);
-                }
-#endif
-                inc_pkt_stats(stats, XDP_REASON_DROP_TCP_SYN_IP_RL);
-                return XDP_DROP;
-            }
-        }
-#else
         if (unlikely(syn_pps > TCP_SYN_IP_MAX_PPS))
         {
 #if TCP_SYN_IP_BLOCK_TIME > 0
-#if TCP_SYN_IP_SHIELD_REVOKE_PPS > 0
-            // Two-tier shield handling: normal NAT bursts (MAX_PPS..SHIELD_REVOKE_PPS) keep
-            // map_allow_ip intact, while blatant floods (> SHIELD_REVOKE_PPS) revoke the shield
-            // so Stage 2 silences the source before it can starve TCP_SYN_GLOBAL_MAX_PPS.
-            if (unlikely(syn_pps > TCP_SYN_IP_SHIELD_REVOKE_PPS))
-            {
-                revoke_allow_ip_shield(iph, iph6, src_ip6);
-            }
+            int force = TCP_SYN_IP_SHIELD_REVOKE_PPS > 0 && syn_pps > TCP_SYN_IP_SHIELD_REVOKE_PPS;
+            block_src_with_log_ex(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP, syn_sport, syn_dport,
+                                  syn_pps, TCP_SYN_IP_BLOCK_TIME, XDP_REASON_DROP_TCP_SYN_IP_RL, force);
 #endif
-            block_src_with_log(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP, syn_sport, syn_dport,
-                               syn_pps, TCP_SYN_IP_BLOCK_TIME, XDP_REASON_DROP_TCP_SYN_IP_RL);
-#endif
+            inc_pkt_stats(stats, XDP_REASON_DROP_TCP_SYN_IP_RL);
+            return XDP_DROP;
+        }
+#if (TCP_SYN_IP_COLD_MAX_PPS > 0) && (TCP_SYN_IP_COLD_MAX_PPS < TCP_SYN_IP_MAX_PPS)
+        // Unshielded cold-start bursts below the hard limit are drop-only.
+        if (unlikely(syn_pps > TCP_SYN_IP_COLD_MAX_PPS) && !has_allow_ip_shield(iph, iph6, src_ip6, now))
+        {
             inc_pkt_stats(stats, XDP_REASON_DROP_TCP_SYN_IP_RL);
             return XDP_DROP;
         }
@@ -326,14 +293,10 @@ static __always_inline int check_allow_guards(
     u16 syn_dport,
     int is_non_ndp_icmp,
     int exempt_per_ip_rl,
-    int allow_over_rate,
     int *guard_mode)
 {
 #ifndef ENABLE_TCP_INBOUND_SOCK_CHECK
     (void)tcph;
-#endif
-#if !defined(ENABLE_PORT_SCAN_STRIKES) || !defined(ENABLE_ALLOW_CACHE)
-    (void)allow_over_rate;
 #endif
 #if !defined(ENABLE_TCP_SYN_IP_RL) && !defined(ENABLE_ICMP_IP_RL) && !defined(ENABLE_PORT_SCAN_STRIKES)
     (void)src_ip6;
@@ -399,12 +362,12 @@ static __always_inline int check_allow_guards(
         u64 ports_proto = ((u64)IPPROTO_TCP << 32) | ((u64)dst_port << 16) | src_port;
         if (iph)
         {
-            allow_cache_check4(iph->saddr, iph->daddr, ports_proto, now, ALLOW_CACHE_NEW_SYN);
+            allow_cache_check4(iph->saddr, iph->daddr, cache_request(ports_proto, ALLOW_CACHE_NEW_SYN), now, 0);
         }
 #ifdef ENABLE_IPV6
         else if (iph6)
         {
-            allow_cache_check6(src_ip6, dst_ip6, ports_proto, now, ALLOW_CACHE_NEW_SYN);
+            allow_cache_check6(src_ip6, dst_ip6, cache_request(ports_proto, ALLOW_CACHE_NEW_SYN), now, 0);
         }
 #endif
     }
@@ -462,37 +425,8 @@ static __always_inline int check_allow_guards(
             {
                 *guard_mode = ALLOW_GUARD_NO_LISTENER;
             }
-            int scan_shielded = 0;
-#ifdef ENABLE_ALLOW_CACHE
-            if (!allow_over_rate)
-#endif
-            {
-                scan_shielded = has_allow_ip_shield(iph, iph6, src_ip6, now);
-            }
-            if (!scan_shielded)
-            {
-                int scan_banned = 0;
-                u16 dport_host = ntohs(dst_port);
-
-                if (iph && !is_non_blockable_src4(iph->saddr))
-                {
-                    scan_banned = port_scan_strike4(iph->saddr, dport_host, now);
-                }
-#ifdef ENABLE_IPV6
-                else if (iph6 && !is_non_blockable_src6(src_ip6))
-                {
-                    scan_banned = port_scan_strike6(src_ip6, dport_host, now);
-                }
-#endif
-                if (unlikely(scan_banned))
-                {
-                    block_src_with_log(iph, iph6, src_ip6, dst_ip6, now, protocol,
-                                       ntohs(src_port), dport_host, PORT_SCAN_STRIKES,
-                                       PORT_SCAN_BLOCK_TIME, XDP_REASON_DROP_PORT_SCAN);
-                    inc_pkt_stats(stats, XDP_REASON_DROP_PORT_SCAN);
-                    return XDP_DROP;
-                }
-            }
+            if (scan_drop(stats, iph, iph6, src_ip6, dst_ip6, now, protocol, src_port, dst_port))
+                return XDP_DROP;
         }
 #endif
 #ifdef ENABLE_TCP_INBOUND_SOCK_CHECK
@@ -712,6 +646,25 @@ static __always_inline int finish_outbound_udp_unconn_defer(
 }
 #endif
 
+#if defined(ENABLE_FILTERS) && defined(ENABLE_FILTER_LOGGING)
+// Over-rate packets scan every rule again. Sample these ALLOW logs even for
+// allow_time=0 and explicit whitelists, without charging ordinary cache hits.
+static __always_inline int sample_allow_log(struct iphdr *iph, struct ipv6hdr *iph6,
+                                             const u128 *src6, const u128 *dst6, u32 rule, u64 now)
+{
+#if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_BYPASS_LOG)
+    // Protocol zero is reserved here and cannot alias a transport or shielded DROP key.
+    return outbound_log_cache_check(iph, iph6, src6, dst6, (u16)(rule + 1), 0, 0, now);
+#else
+    (void)iph; (void)iph6; (void)src6; (void)dst6;
+    static u64 next_log[MAX_FILTERS];
+    if (rule >= MAX_FILTERS) return 0;
+    u64 last = next_log[rule];
+    return last <= now && __sync_val_compare_and_swap(&next_log[rule], last, now + NANO_TO_SEC) == last;
+#endif
+}
+#endif
+
 #ifdef ENABLE_FILTERS
 static __always_inline int handle_filter_drop(
     stats_t *stats,
@@ -759,6 +712,7 @@ static __always_inline int handle_filter_drop(
 #endif
     int shielded = 0;
     int block_skipped = 0;
+    int block_failed = 0;
 
     // Before dropping, update the block map.
     if (rule->block_time > 0)
@@ -804,9 +758,16 @@ static __always_inline int handle_filter_drop(
                 }
             }
 #endif
-            // Over-rate traffic has already revoked its shield before dispatch.
+            block_failed = !blocked && !block_skipped;
+            // A successful hard ban retires both grants, even after a soft revocation.
             if (blocked)
             {
+#ifdef ENABLE_ALLOW_CACHE
+                if (iph) revoke_udp_admission(&map_udp_id, &iph->saddr);
+#ifdef ENABLE_IPV6
+                else if (iph6) revoke_udp_admission(&map_udp_id6, src_ip6);
+#endif
+#endif
                 revoke_allow_ip_shield(iph, iph6, src_ip6);
             }
         }
@@ -817,39 +778,10 @@ static __always_inline int handle_filter_drop(
         // Generic soft-drop rule (block_time == 0, no explicit src_ip or rate-limit condition) on
         // non-ephemeral ports: single/two-port retries stay drop-only (ephemeral OUTBOUND_PORT_MIN..MAX
         // is exempt so unconnected outbound UDP late replies protected by block_time = 0 rules are never
-        // falsely banned), while an unshielded (or over-rate) source probing >= PORT_SCAN_STRIKES
+        // falsely banned), while an unshielded source probing >= PORT_SCAN_STRIKES
         // distinct destination ports within PORT_SCAN_WINDOW_SEC is escalated to a map_block ban.
-        int scan_shielded = 0;
-#ifdef ENABLE_ALLOW_CACHE
-        if (!allow_over_rate)
-#endif
-        {
-            scan_shielded = has_allow_ip_shield(iph, iph6, src_ip6, now);
-        }
-        if (!scan_shielded)
-        {
-            int scan_banned = 0;
-            u16 dport_host = ntohs(dst_port);
-
-            if (iph && !is_non_blockable_src4(iph->saddr))
-            {
-                scan_banned = port_scan_strike4(iph->saddr, dport_host, now);
-            }
-#ifdef ENABLE_IPV6
-            else if (iph6 && !is_non_blockable_src6(src_ip6))
-            {
-                scan_banned = port_scan_strike6(src_ip6, dport_host, now);
-            }
-#endif
-            if (unlikely(scan_banned))
-            {
-                block_src_with_log(iph, iph6, src_ip6, dst_ip6, now, protocol,
-                                   ntohs(src_port), dport_host, PORT_SCAN_STRIKES,
-                                   PORT_SCAN_BLOCK_TIME, XDP_REASON_DROP_PORT_SCAN);
-                inc_pkt_stats(stats, XDP_REASON_DROP_PORT_SCAN);
-                return XDP_DROP;
-            }
-        }
+        if (scan_drop(stats, iph, iph6, src_ip6, dst_ip6, now, protocol, src_port, dst_port))
+            return XDP_DROP;
     }
 #endif
 
@@ -872,6 +804,7 @@ static __always_inline int handle_filter_drop(
         if (should_log)
         {
             u8 log_flags = shielded ? FILTER_LOG_FLAG_BLOCK_SHIELDED
+                         : block_failed ? FILTER_LOG_FLAG_BLOCK_FAILED
                          : (block_skipped ? FILTER_LOG_FLAG_BLOCK_SKIPPED : 0);
             log_filter_msg(iph, iph6, src_port, dst_port, protocol, now,
                            ip_pps, ip_bps, flow_pps, flow_bps, pkt_len,
@@ -882,7 +815,8 @@ static __always_inline int handle_filter_drop(
     (void)block_skipped;
 #endif
 
-    inc_pkt_stats(stats, shielded ? XDP_REASON_DROP_FILTER_SHIELDED : XDP_REASON_DROP_FILTER);
+    inc_pkt_stats(stats, shielded ? XDP_REASON_DROP_FILTER_SHIELDED :
+                         block_failed ? XDP_REASON_DROP_FILTER_BLOCK_FAILED : XDP_REASON_DROP_FILTER);
     return XDP_DROP;
 }
 #endif

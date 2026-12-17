@@ -66,7 +66,7 @@ struct
     __uint(max_entries, MAX_RL_IP);
     XDP_LRU_FLAGS
     __type(key, u32);
-    __type(value, cl_stats_t);
+    __type(value, ip_stats_t);
 } map_ip_stats SEC(".maps");
 
 #ifdef ENABLE_IPV6
@@ -76,8 +76,33 @@ struct
     __uint(max_entries, MAX_RL_IP);
     XDP_LRU_FLAGS
     __type(key, u128);
-    __type(value, cl_stats_t);
+    __type(value, ip_stats_t);
 } map_ip6_stats SEC(".maps");
+#endif
+#endif
+
+#ifdef ENABLE_ALLOW_CACHE
+#ifdef ENABLE_PERCPU_LRU
+// Shared values, including when rate counters are private to each CPU.
+struct
+{
+    __uint(type, BPF_MAP_TYPE_LRU_HASH);
+    __uint(max_entries, MAX_ALLOW);
+    __type(key, u32);
+    __type(value, udp_admission_t);
+} map_udp_id SEC(".maps");
+#ifdef ENABLE_IPV6
+struct
+{
+    __uint(type, BPF_MAP_TYPE_LRU_HASH);
+    __uint(max_entries, MAX_ALLOW);
+    __type(key, u128);
+    __type(value, udp_admission_t);
+} map_udp_id6 SEC(".maps");
+#endif
+#else
+#define map_udp_id map_ip_stats
+#define map_udp_id6 map_ip6_stats
 #endif
 #endif
 

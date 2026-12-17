@@ -7,11 +7,15 @@
 #undef main
 #undef lock_policy
 
-enum { LOCAL = 1, ENABLED, FLOW4, FLOW6, SHIELD, BLOCK, POLICY, SHIELD6, BLOCK6, RANGES };
+enum { LOCAL = 1, ENABLED, FLOW4, FLOW6, SHIELD, BLOCK, POLICY, SHIELD6, BLOCK6, RANGES, UDP4, UDP6 };
 static unsigned char keys[MAX_MY_IPS + MAX_MY_IP6S][16];
 static int width, capacity, count, fail_at;
 static u32 enabled;
 static int protocol, blocked, shielded, expired, deleted;
+static int bad_size, udp_error, changed_ban;
+static u64 udp_token = 7;
+static int unban, unban_step, missing_flows, fail_flow;
+static unsigned char unban_ip[16];
 
 static int key_index(const void *key)
 {
@@ -36,9 +40,12 @@ int libbpf_num_possible_cpus(void) { return 1; }
 int bpf_obj_get(const char *path)
 {
     const char *name = strrchr(path, '/') + 1;
+    if (!strcmp(name, "map_udp_id")) return UDP4;
+    if (!strcmp(name, "map_udp_id6")) return UDP6;
     if (!strcmp(name, "map_policy")) return POLICY;
     if (!strcmp(name, "map_allow_ip6")) return SHIELD6;
     if (!strcmp(name, "map_block6")) return BLOCK6;
+    if (missing_flows && !strncmp(name, "map_allow", 9) && !strstr(name, "_ip")) return fail(ENOENT);
     if (!strcmp(name, "map_allow")) return FLOW4;
     if (!strcmp(name, "map_allow6")) return FLOW6;
     if (!strncmp(name, "map_allow_ip", 12)) return SHIELD;
@@ -54,6 +61,12 @@ int bpf_obj_get_info_by_fd(int fd, void *data, __u32 *len)
     info->max_entries = 1;
     info->type = fd == POLICY ? BPF_MAP_TYPE_ARRAY : BPF_MAP_TYPE_LRU_HASH;
     info->value_size = fd == SHIELD || fd == SHIELD6 ? sizeof(shield_value_t) : fd == POLICY ? sizeof(u32) : (fd == BLOCK || fd == BLOCK6 ? sizeof(u64) : sizeof(allow_value_t));
+    if (fd == UDP4 || fd == UDP6)
+    {
+        info->value_size = sizeof(udp_admission_t) + bad_size;
+        info->key_size = fd == UDP4 ? 4 : 16;
+        return 0;
+    }
     info->key_size = fd == FLOW4 ? sizeof(allow_key4_t) :
 #ifdef ENABLE_IPV6
                      fd == FLOW6 ? sizeof(allow_key6_t) :
@@ -69,6 +82,13 @@ int bpf_map_get_next_key(int fd, const void *key, void *next)
         int i = key ? key_index(key) + 1 : 0;
         if (i >= count) return fail(ENOENT);
         memcpy(next, keys[i], width);
+        return 0;
+    }
+    if (unban)
+    {
+        assert(blocked && unban_step == 1);
+        if (key) return fail(ENOENT);
+        memcpy(next, unban_ip, fd == FLOW4 ? 4 : 16);
         return 0;
     }
     if (churn && fd == FLOW4)
@@ -97,21 +117,38 @@ int bpf_map_lookup_elem(int fd, const void *key, void *value)
         return 0;
     }
     if (fd == POLICY) { *(u32 *)value = 0; return 0; }
+    if (fd == UDP4 || fd == UDP6)
+    {
+        if (udp_error) return fail(udp_error);
+        *(udp_admission_t *)value = (udp_admission_t){.udp_id = udp_token};
+        return 0;
+    }
     if (fd == BLOCK6) fd = BLOCK;
     if (fd == SHIELD6) fd = SHIELD;
     if (fd == BLOCK && !blocked) return fail(ENOENT);
     if (fd == SHIELD && !shielded) return fail(ENOENT);
     if (fd == SHIELD && shielded < 0) return fail(EIO);
-    if (fd == BLOCK) *(u64 *)value = 0;
+    if (fd == BLOCK) *(u64 *)value = changed_ban && unban_step == 2 ? ~0ULL : 0;
     else if (fd == SHIELD)
-        *(shield_value_t *)value = (shield_value_t){.outbound_expires = ~0ULL};
-    else *(allow_value_t *)value = (allow_value_t){.expires = expired ? 0 : ~0ULL};
+        *(shield_value_t *)value = (shield_value_t){.outbound_expires = ~0ULL,
+            .inbound = {.expires = shielded >= 2 ? ~0ULL : 0, .generation = shielded == 5 ? ALLOW_GENERATION_BUSY : (shielded == 3),
+                        .admission_id = shielded == 4 ? 8 : 7}};
+    else *(allow_value_t *)value = (allow_value_t){.expires = expired ? 0 : ~0ULL,
+                                                    .admission_id = 7};
     return 0;
 }
 
 int bpf_map_update_elem(int fd, const void *key, const void *value, __u64 flags)
 {
     if (fail_at && --fail_at == 0) return fail(EPERM);
+    if (fd == UDP4 || fd == UDP6)
+    {
+        assert(unban && blocked && flags == BPF_EXIST && !unban_step);
+        assert(fd == (unban == 6 ? UDP6 : UDP4));
+        assert(!((const udp_admission_t *)value)->udp_id);
+        udp_token = 0;
+        return 0;
+    }
     if (fd == ENABLED)
     {
         enabled = *(const u32 *)value;
@@ -132,6 +169,19 @@ int bpf_map_delete_elem(int fd, const void *key)
         assert(idx >= 0);
         --count;
         if (idx != count) memcpy(keys[idx], keys[count], width);
+        return 0;
+    }
+    if (unban)
+    {
+        assert(blocked && !memcmp(key, unban_ip, unban == 6 ? 16 : 4));
+        if (fd == SHIELD || fd == SHIELD6) assert(unban_step == 0);
+        else if (fd == FLOW4 || fd == FLOW6)
+        {
+            assert(unban_step == 1);
+            if (fail_flow) return fail(EIO);
+        }
+        else { assert((fd == BLOCK || fd == BLOCK6) && unban_step == 2); blocked = 0; }
+        unban_step++;
         return 0;
     }
     assert(fd == FLOW4 || fd == FLOW6);
@@ -223,25 +273,80 @@ static void test_ranges(void)
     assert(!sync_ranges(&cfg) && !count);
 }
 
+static void test_unban(int v6)
+{
+    char *args[] = {"xdpfw-del", "-m", "2", "-d", v6 ? "2001:db8::1" : "192.0.2.1", "-v", NULL};
+    if (!v6) args[5] = NULL;
+    int n = v6 ? 6 : 5;
+    assert(inet_pton(v6 ? AF_INET6 : AF_INET, args[4], unban_ip) == 1);
+    unban = v6 ? 6 : 4;
+    blocked = 1;
+#ifdef ENABLE_ALLOW_CACHE
+    udp_token = 7;
+    unban_step = optind = 0;
+    udp_error = EIO;
+    assert(xdpfw_del_main(n, args) && blocked && !unban_step && udp_token == 7);
+    udp_error = 0;
+#endif
+    missing_flows = 1;
+    unban_step = optind = 0;
+    assert(xdpfw_del_main(n, args) && blocked && !unban_step);
+    missing_flows = 0;
+    fail_flow = 1;
+    optind = 0;
+    assert(xdpfw_del_main(n, args) && blocked && unban_step == 1);
+    fail_flow = unban_step = optind = 0;
+    changed_ban = 1;
+    assert(xdpfw_del_main(n, args) && blocked && unban_step == 2);
+    changed_ban = unban_step = optind = 0;
+    assert(!xdpfw_del_main(n, args) && !blocked && unban_step == 3);
+    unban = 0;
+}
+
 int main(void)
 {
-    shield_value_t mixed = {.inbound = {.generation = 2, .expires = 300}, .outbound_expires = 200};
+    shield_value_t mixed = {.inbound = {.generation = 2, .expires = 300, .admission_id = 7}, .outbound_expires = 200};
     assert(!stale_shield(&mixed, 199, 3) && stale_shield(&mixed, 200, 3));
     assert(!stale_shield(&mixed, 200, 2) && stale_shield(&mixed, 300, 2));
     test_ranges();
     test_addresses(AF_INET);
     test_addresses(AF_INET6);
     check_gc(IPPROTO_UDP, 0, 0, 0, 0);
+#ifdef ENABLE_ALLOW_CACHE
+    udp_token = 8;
+    check_gc(IPPROTO_UDP, 0, 0, 2, 1);
+    udp_token = 0;
+    check_gc(IPPROTO_UDP, 0, 0, 1, 1);
+    udp_token = 7;
+    udp_error = ENOENT;
+    check_gc(IPPROTO_UDP, 0, 0, 0, 1);
+    udp_error = EIO;
+    deleted = 0;
+    assert(sweep(FLOW4, "map_allow", FLOWS, 0, BLOCK, SHIELD, UDP4, 1, 0) && !deleted);
+    udp_error = 0;
+    bad_size = 8;
+    assert(get_map_fd_pin(XDP_MAP_PIN_DIR, "map_udp_id") < 0);
+    bad_size = 0;
+#endif
     check_gc(IPPROTO_UDP, 1, 0, 0, 1);
     check_gc(IPPROTO_UDP, 0, 1, 0, 1);
     check_gc(IPPROTO_TCP, 0, 0, 0, 1);
-    check_gc(IPPROTO_TCP, 0, 0, 1, 0);
+    check_gc(IPPROTO_TCP, 0, 0, 1, 1); // Outbound only
+    check_gc(IPPROTO_TCP, 0, 0, 2, 0); // Matching inbound grant
+    check_gc(IPPROTO_TCP, 0, 0, 3, 1); // Old generation
+    check_gc(IPPROTO_TCP, 0, 0, 4, 1); // Different admission
+    check_gc(IPPROTO_TCP, 0, 0, 5, 0); // In-flight grant replacement
+    check_gc(IPPROTO_TCP, 0, 1, 2, 1);
+    test_unban(0);
+#ifdef ENABLE_IPV6
+    test_unban(1);
+#endif
     check_gc(IPPROTO_TCP, 0, 0, -1, 0);
     churn = 1;
-    assert(sweep(FLOW4, "map_allow", FLOWS, 0, BLOCK, SHIELD, 1, 0, NULL) != 0 && steps == 3);
+    assert(sweep(FLOW4, "map_allow", FLOWS, 0, BLOCK, SHIELD, UDP4, 1, 0) != 0 && steps == 3);
     steps = 0;
     u32 ip = 0;
-    assert(sweep(FLOW4, "map_allow", FLOWS, 0, BLOCK, SHIELD, 1, 0, &ip) != 0 && steps == 3);
+    assert(evict_allow_flows(FLOW4, 0, &ip, NULL) != 0 && steps == 3);
     puts("Map regression tests passed.");
     return 0;
 }

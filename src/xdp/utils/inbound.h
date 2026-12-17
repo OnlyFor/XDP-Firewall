@@ -251,9 +251,7 @@ static __always_inline int has_inbound_udp_sock(
 // sources mint map_allow_ip here. Inbound UDP can only populate the 5-tuple cache.
 // Over-rate flow eviction is independent of shield revocation. Stage 7
 // resolves explicit source allows before revoking a shared IP shield.
-// Inbound UDP does not mint map_allow_ip, so dynamic bans cannot revoke existing
-// UDP 5-tuple entries in-place; keep UDP rule allow_time <= typical block_time
-// (or run `xdpfw-del -m 3` within the ban window) to avoid post-unban cache reuse.
+// UDP tokens are solely for invalidation. They never confer IP trust.
 enum allow_cache_mode
 {
     ALLOW_CACHE_LOOKUP,
@@ -261,8 +259,22 @@ enum allow_cache_mode
     ALLOW_CACHE_NEW_SYN,
 };
 
-static __noinline int allow_cache_check4(u32 src_ip, u32 dst_ip, u64 ports_proto, u64 now, enum allow_cache_mode mode)
+// Keep the fifth BPF argument available for the UDP token snapshot.
+static __always_inline u64 cache_request(u64 ports_proto, enum allow_cache_mode mode)
 {
+    return ports_proto | ((u64)mode << 40);
+}
+
+static __always_inline int tcp_grant_matches(const allow_value_t *flow, const shield_value_t *peer, u64 now)
+{
+    if (!peer || !allow_valid(&peer->inbound, now)) return 0;
+    u64 id = *(const volatile u64 *)&peer->inbound.admission_id;
+    return id && id == flow->admission_id;
+}
+
+static __noinline int allow_cache_check4(u32 src_ip, u32 dst_ip, u64 ports_proto, u64 now, u64 udp_id)
+{
+    u8 mode = ports_proto >> 40;
     allow_key4_t akey = {0};
     akey.src_ip   = src_ip;
     akey.dst_ip   = dst_ip;
@@ -278,11 +290,17 @@ static __noinline int allow_cache_check4(u32 src_ip, u32 dst_ip, u64 ports_proto
             if (akey.protocol == IPPROTO_TCP)
             {
                 shield_value_t *peer = bpf_map_lookup_elem(&map_allow_ip, &src_ip);
-                if (!peer || !allow_valid(&peer->inbound, now))
+                if (!tcp_grant_matches(allowed, peer, now))
                 {
                     bpf_map_delete_elem(&map_allow, &akey);
                     return 0;
                 }
+            }
+            else if (!udp_id || allowed->admission_id != udp_id)
+            {
+                // A racing writer may already have replaced the tuple.
+                // Leave stale entries for a successful refill or GC.
+                return 0;
             }
             return 1;
         }
@@ -292,31 +310,93 @@ static __noinline int allow_cache_check4(u32 src_ip, u32 dst_ip, u64 ports_proto
     return 0;
 }
 
-static __always_inline void touch_inbound_shield(void *map, const void *ip, allow_value_t entry)
+// Allocated on new TCP grants and first UDP admissions. Maps and sequence
+// share an object lifetime. Deletion, LRU eviction and same-tick re-admission
+// must never recycle the previous grant, even within one policy generation.
+static u64 admission_seq;
+
+// Bind a refill to the token observed before rule evaluation. A competing
+// admission or revocation may cost one cache fill, never the packet verdict.
+static __always_inline u64 bind_udp_admission(void *map, void *blocks, const void *key, u64 snapshot)
+{
+    u64 id = snapshot;
+    if (!id)
+    {
+        udp_admission_t *source = bpf_map_lookup_elem(map, key);
+        id = __sync_add_and_fetch(&admission_seq, 1);
+#ifdef ENABLE_PERCPU_LRU
+        if (!source)
+        {
+            udp_admission_t init = {.udp_id = id};
+            if (bpf_map_update_elem(map, key, &init, BPF_NOEXIST)) return 0;
+        }
+        else
+#endif
+        {
+            if (!source || __sync_val_compare_and_swap(&source->udp_id, 0, id)) return 0;
+        }
+    }
+    // Stage 2 can precede a concurrent block. Check again only on refill.
+    // Any ban published after this point retires the ID we are about to store.
+    if (bpf_map_lookup_elem(blocks, key)) return 0;
+    return id;
+}
+
+static __always_inline u64 touch_inbound_shield(void *map, const void *ip, u64 now,
+                                                const allow_value_t *entry)
 {
     shield_value_t *peer = bpf_map_lookup_elem(map, ip);
     if (!peer)
     {
-        shield_value_t init = {.inbound = entry};
-        if (!bpf_map_update_elem(map, ip, &init, BPF_NOEXIST)) return;
+        shield_value_t init = {.inbound = *entry};
+        init.inbound.admission_id = __sync_add_and_fetch(&admission_seq, 1);
+        if (!bpf_map_update_elem(map, ip, &init, BPF_NOEXIST))
+            return init.inbound.admission_id;
         peer = bpf_map_lookup_elem(map, ip);
+        if (!peer) return 0;
     }
-    if (peer)
+
+    // Only writers changing an existing grant need exclusion. The selector
+    // is u32, so ALLOW_GENERATION_BUSY cannot match a published generation.
+    // On contention skip caching this packet and keep its verdict.
+    allow_value_t *grant = &peer->inbound;
+    u64 gen = *(const volatile u64 *)&grant->generation;
+    if (gen == entry->generation)
     {
-        u64 cur_gen = *(const volatile u64 *)&peer->inbound.generation;
-        u64 cur_exp = *(const volatile u64 *)&peer->inbound.expires;
-        if (cur_gen < entry.generation ||
-            (cur_gen == entry.generation && cur_exp < entry.expires))
+        u64 expires = *(const volatile u64 *)&grant->expires;
+        u64 id = *(const volatile u64 *)&grant->admission_id;
+        if (id && expires > now)
         {
-            *(volatile u64 *)&peer->inbound.expires = entry.expires;
-            __sync_lock_test_and_set(&peer->inbound.generation, entry.generation);
+            if (expires < entry->expires &&
+                __sync_val_compare_and_swap(&grant->expires, expires, entry->expires) != expires)
+                return 0;
+            return id;
         }
     }
+    if (gen == ALLOW_GENERATION_BUSY || policy_generation() != entry->generation ||
+        __sync_val_compare_and_swap(&grant->generation, gen, ALLOW_GENERATION_BUSY) != gen)
+        return 0;
+
+    u64 expires = *(const volatile u64 *)&grant->expires;
+    u64 id = grant->admission_id;
+    if (!id || gen != entry->generation || expires <= now)
+    {
+        id = __sync_add_and_fetch(&admission_seq, 1);
+        grant->admission_id = id;
+        *(volatile u64 *)&grant->expires = entry->expires;
+    }
+    else if (expires < entry->expires)
+    {
+        // A concurrent soft revocation (expires = 0) wins over renewal.
+        if (__sync_val_compare_and_swap(&grant->expires, expires, entry->expires) != expires)
+            id = 0;
+    }
+    __sync_lock_test_and_set(&grant->generation, entry->generation);
+    return id;
 }
 
-static __noinline void allow_cache_insert4(u32 src_ip, u32 dst_ip, u64 ports_proto, u64 expire, u32 generation)
+static __noinline void allow_cache_insert4(u32 src_ip, u32 dst_ip, u64 ports_proto, u64 now, allow_value_t *entry)
 {
-    allow_value_t entry = {.expires = expire, .generation = generation};
     allow_key4_t akey = {0};
     akey.src_ip   = src_ip;
     akey.dst_ip   = dst_ip;
@@ -326,16 +406,19 @@ static __noinline void allow_cache_insert4(u32 src_ip, u32 dst_ip, u64 ports_pro
 
     if (akey.protocol == IPPROTO_TCP)
     {
-        touch_inbound_shield(&map_allow_ip, &src_ip, entry);
+        entry->admission_id = touch_inbound_shield(&map_allow_ip, &src_ip, now, entry);
     }
-
-    bpf_map_update_elem(&map_allow, &akey, &entry, BPF_ANY);
-
+    else
+    {
+        entry->admission_id = bind_udp_admission(&map_udp_id, &map_block, &src_ip, entry->admission_id);
+    }
+    if (entry->admission_id) bpf_map_update_elem(&map_allow, &akey, entry, BPF_ANY);
 }
 
 #ifdef ENABLE_IPV6
-static __noinline int allow_cache_check6(const u128 *src_ip6, const u128 *dst_ip6, u64 ports_proto, u64 now, enum allow_cache_mode mode)
+static __noinline int allow_cache_check6(const u128 *src_ip6, const u128 *dst_ip6, u64 ports_proto, u64 now, u64 udp_id)
 {
+    u8 mode = ports_proto >> 40;
     allow_key6_t akey6 = {0};
     memcpy(&akey6.src_ip6, src_ip6, sizeof(akey6.src_ip6));
     memcpy(&akey6.dst_ip6, dst_ip6, sizeof(akey6.dst_ip6));
@@ -351,11 +434,17 @@ static __noinline int allow_cache_check6(const u128 *src_ip6, const u128 *dst_ip
             if (akey6.protocol == IPPROTO_TCP)
             {
                 shield_value_t *peer6 = bpf_map_lookup_elem(&map_allow_ip6, &akey6.src_ip6);
-                if (!peer6 || !allow_valid(&peer6->inbound, now))
+                if (!tcp_grant_matches(allowed6, peer6, now))
                 {
                     bpf_map_delete_elem(&map_allow6, &akey6);
                     return 0;
                 }
+            }
+            else if (!udp_id || allowed6->admission_id != udp_id)
+            {
+                // A racing writer may already have replaced the tuple.
+                // Leave stale entries for a successful refill or GC.
+                return 0;
             }
             return 1;
         }
@@ -365,9 +454,8 @@ static __noinline int allow_cache_check6(const u128 *src_ip6, const u128 *dst_ip
     return 0;
 }
 
-static __noinline void allow_cache_insert6(const u128 *src_ip6, const u128 *dst_ip6, u64 ports_proto, u64 expire, u32 generation)
+static __noinline void allow_cache_insert6(const u128 *src_ip6, const u128 *dst_ip6, u64 ports_proto, u64 now, allow_value_t *entry)
 {
-    allow_value_t entry = {.expires = expire, .generation = generation};
     allow_key6_t akey6 = {0};
     memcpy(&akey6.src_ip6, src_ip6, sizeof(akey6.src_ip6));
     memcpy(&akey6.dst_ip6, dst_ip6, sizeof(akey6.dst_ip6));
@@ -377,11 +465,13 @@ static __noinline void allow_cache_insert6(const u128 *src_ip6, const u128 *dst_
 
     if (akey6.protocol == IPPROTO_TCP)
     {
-        touch_inbound_shield(&map_allow_ip6, &akey6.src_ip6, entry);
+        entry->admission_id = touch_inbound_shield(&map_allow_ip6, &akey6.src_ip6, now, entry);
     }
-
-    bpf_map_update_elem(&map_allow6, &akey6, &entry, BPF_ANY);
-
+    else
+    {
+        entry->admission_id = bind_udp_admission(&map_udp_id6, &map_block6, &akey6.src_ip6, entry->admission_id);
+    }
+    if (entry->admission_id) bpf_map_update_elem(&map_allow6, &akey6, entry, BPF_ANY);
 }
 #endif
 #endif

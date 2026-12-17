@@ -119,6 +119,7 @@ struct config_overrides
     int verbose;
     const char* log_file;
     const char* interface;
+    int require_filters; // Preserve a live policy unless filters = () explicitly clears it.
     int pin_maps;
     int update_time;
     int no_stats;

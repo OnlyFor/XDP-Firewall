@@ -155,14 +155,25 @@ static __always_inline int allow_valid(const allow_value_t *entry, u64 now)
 {
     if (!entry || *(const volatile u64 *)&entry->generation != policy_generation())
         return 0;
-        barrier();
+    barrier();
     return *(const volatile u64 *)&entry->expires > now;
 }
 
 static __always_inline int shield_valid(const shield_value_t *peer, u64 now)
 {
-    return peer && (peer->outbound_expires > now || allow_valid(&peer->inbound, now));
+    return peer && (peer->outbound_expires > now ||
+                    (peer->inbound.admission_id && allow_valid(&peer->inbound, now)));
 }
+
+#ifdef ENABLE_ALLOW_CACHE
+// A successful source ban invalidates every UDP tuple, regardless of
+// which protocol triggered it. Leave the rate window and both shields alone.
+static __always_inline void revoke_udp_admission(void *map, const void *key)
+{
+    udp_admission_t *source = bpf_map_lookup_elem(map, key);
+    if (source) __sync_lock_test_and_set(&source->udp_id, 0);
+}
+#endif
 
 #include <xdp/utils/block.h>
 #include <xdp/utils/pps_rl.h>

@@ -597,7 +597,12 @@ int hdl_filters_rb_event(void* ctx, void* data, size_t sz)
     }
     const char *action = allowed ? "Passed" : "Dropped";
     const char* shield_note = "";
-    if (!allowed && (e->flags & FILTER_LOG_FLAG_BLOCK_SHIELDED))
+    if (!allowed && (e->flags & FILTER_LOG_FLAG_BLOCK_FAILED))
+    {
+        block_time = 0;
+        shield_note = " [block-failed]";
+    }
+    else if (!allowed && (e->flags & FILTER_LOG_FLAG_BLOCK_SHIELDED))
     {
         block_time = 0;
         shield_note = " [shielded]";

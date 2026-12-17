@@ -272,6 +272,31 @@ static void test_config(void)
     assert(load_cfg(&cfg, path, 1, NULL) == 0);
     assert(cfg.interfaces_cnt == 1 && cfg.filters_cnt == 0);
     assert(!cfg.interfaces[1]);
+    // A syntactically valid partial write must not replace the running policy.
+    config_overrides_t opts = {.verbose = -1, .pin_maps = -1, .update_time = -1,
+        .no_stats = -1, .stats_per_second = -1, .stdout_update_time = -1};
+    write_config(path, "interface=\"eth0\"; update_time=15; filters=({action=0;});");
+    assert(!load_cfg(&cfg, path, 1, &opts) && !update_filters(1, 4, &cfg));
+    u32 before = generation;
+    opts.require_filters = 1;
+    const char *partial[] = {"interface=\"eth0\";", "# comment only", "filter=({action=0;});",
+                             "filters=(); updat_time=10;"};
+    for (size_t i = 0; i < sizeof(partial)/sizeof(*partial); i++)
+    {
+        write_config(path, partial[i]);
+        assert(load_cfg(&cfg, path, 1, &opts) != 0);
+        assert(cfg.filters_cnt == 1 && cfg.update_time == 15 && generation == before && rules[0].set);
+    }
+    write_config(path, "interface=(\"eth0\",\"eth1\"); filters=();");
+    FILE *truncated = fopen(path, "ab");
+    assert(truncated && fputc(0, truncated) == 0 && fputs("bad", truncated) >= 0);
+    assert(!fclose(truncated));
+    assert(load_cfg(&cfg, path, 1, &opts) && cfg.filters_cnt == 1 && generation == before);
+    write_config(path, "interface=(\"eth0\",\"eth1\"); filters=();");
+    opts.interface = "eth9";
+    assert(!load_cfg(&cfg, path, 1, &opts) && !update_filters(1, 4, &cfg));
+    assert(cfg.interfaces_cnt == 1 && !strcmp(cfg.interfaces[0], "eth9"));
+    assert(generation == before + 1 && !rules[0].set);
     free_cfg(&cfg);
     unlink(path);
 }
@@ -439,6 +464,9 @@ static void test_maps(void)
             f_ev.filter_id = 0;
             f_ev.flags = FILTER_LOG_FLAG_BLOCK_SHIELDED | FILTER_LOG_FLAG_RULE_SNAPSHOT;
             assert(hdl_filters_rb_event(&cfg, &f_ev, sizeof(f_ev)) == 0);
+            f_ev.flags = FILTER_LOG_FLAG_RULE_SNAPSHOT | FILTER_LOG_FLAG_BLOCK_FAILED;
+            f_ev.rule_time = 60;
+            assert(hdl_filters_rb_event(&cfg, &f_ev, sizeof(f_ev)) == 0);
             f_ev.flags = FILTER_LOG_FLAG_BLOCK_SKIPPED;
             assert(hdl_filters_rb_event(&cfg, &f_ev, sizeof(f_ev)) == 0);
 #ifdef OUTBOUND_BYPASS_LOG_ID
@@ -521,6 +549,7 @@ static void test_maps(void)
         assert(strstr(buf, "[FILTER 18] Dropped TCP") != NULL);
         assert(strstr(buf, "Filter Block Time => 1, Filter Allow Time => 0") != NULL);
         assert(strstr(buf, "Filter Block Time => 0 [shielded], Filter Allow Time => 0") != NULL);
+        assert(strstr(buf, "Filter Block Time => 0 [block-failed]") != NULL);
         assert(strstr(buf, "Filter Block Time => 0 [non-blockable], Filter Allow Time => 0") != NULL);
 #ifdef OUTBOUND_BYPASS_LOG_ID
         assert(strstr(buf, "Allow IP Time => 0 [unconn], length => 60") != NULL);

@@ -128,8 +128,9 @@ and isolated network tests require a separate environment.
 
 **Upgrade** — Rebuild and install `xdpfw`, `xdpfw-add`, `xdpfw-del` and
 `xdp_prog.o` together, then restart the service. The filter array now has two
-shared banks and a `map_policy` selector. Flow and IP shield values now include
-a generation. Older binaries and pinned maps are incompatible.
+shared banks and a `map_policy` selector. Flow and IP shield values now carry
+a policy generation and a 64-bit TCP `admission_id`. Older binaries and pinned
+maps are incompatible, including versions with generation-only values.
 
 `make install` preserves existing systemd units. Merge the changes from
 [other/xdpfw.service](./other/xdpfw.service) into an existing unit, removing
@@ -145,18 +146,24 @@ pin directory. Independent loaders can run with `pin_maps=false`.
 The loader validates and populates policy maps before attaching to an interface.
 An initialization error stops startup. With `update_time` enabled, the loader
 checks file identity, size and nanosecond timestamps. After a failed reload it
-keeps the previous configuration and retries at the next check.
+keeps the previous configuration and retries changed files at the next check.
 
+* `systemctl reload xdpfw` sends SIGHUP asynchronously. Check the loader log
+  for the active generation on success (`verbose >= 1`) or a reload error.
+  With `update_time = 0`, send SIGHUP again after correcting a failed reload.
+  Interface and `pin_maps` changes require a restart.
+* Unknown top-level names, empty files and embedded NUL bytes fail validation.
+  If the previous configuration contained rules or the live table has entries
+  (including unsaved CLI changes), reload requires a `filters` list. Use
+  `filters = ();` to clear all rules explicitly.
 * A writer compiles enabled rules in order, fills the inactive bank and switches
   the selector only after all writes succeed. A packet that detects a switch
   during its scan is dropped without blocking its source and counted under
   `POLICY_SWITCH`.
 * Changing the compiled table invalidates cached flows and rule-derived IP
-  shields. A socket-derived outbound grant retains its own expiry, so a late
-  reply can still be dropped without banning the peer. Neither grant bypasses
-  a service-port DROP. Revocation removes both grants. Existing bans and
-  rate counters keep their original lifetimes. An unchanged table preserves
-  caches, including when only the log file or statistics interval changes.
+  shields. Socket-derived outbound grants, existing bans and rate counters
+  keep their original lifetimes. An unchanged table preserves caches,
+  including when only the log file or statistics interval changes.
 * With `ENABLE_IP_RANGE_DROP`, the file defines the entire IPv4 drop list at
   each successful reload. Unsaved ranges can disappear. Range and local IP
   updates are separate from the rule switch and use best-effort rollback.
@@ -184,7 +191,7 @@ Additionally, there are command line overrides for base config options you may i
 | ---- | ------- | ----------- |
 | -v, --verbose | `-v 3` | Overrides the config's verbose value. |
 | --log-file | `--log-file ./test.log` | Overrides the config's log file value. |
-| -i, --interface | `-i enp1s0` | Overrides the config's first interface value. |
+| -i, --interface | `-i enp1s0` | Replaces the entire configured interface list with one interface. |
 | -p, --pin-maps | `-p 0` | Overrides the config's pin maps value. |
 | -u, --update-time | `-u 30` | Overrides the config's update time value. |
 | -n, --no-stats | `-n 1` | Overrides the config's no stats value. |
@@ -280,10 +287,14 @@ ICMPv4 and ICMPv6 share numeric `icmp_type` and `icmp_code` filters. Type 3 mean
 #### Notes
 * Stage 1 drops IPv4 fragments and IPv6 packets carrying a Fragment header, including atomic fragments. This applies before source allowlists, outbound socket checks and dynamic rules. Fragments cannot trigger a source ban. Keep UDP datagrams within the path MTU. Losing a fragmented DNS reply may cause a timeout instead of TCP fallback.
 * For host-local TCP services, orphan ACKs on listening and closed ports share `TCP_NO_SOCK_PASS_MAX_PPS` when `ENABLE_TCP_INBOUND_SOCK_CHECK` is enabled. Closed service ports count toward scan detection first. Unmatched outbound ports skip scan detection. Explicit source allow rules retain their exemption. Forwarded services behind DNAT may lack a matching host socket.
-* When a dynamic DROP rule successfully bans a source, its shared IP shield is revoked. A drop with `block_time = 0` alone does not revoke the shield.
+* A successful dynamic ban revokes both grants. A service-port DROP can ban a shielded peer. On ephemeral ports, a shield normally prevents a late reply from triggering a ban. A reply over the cache limit can still trigger a positive `block_time`.
+* A failed block-map write still drops the packet. Check `FILTER_BLOCK_FAILED` and `PORT_SCAN_FAILED` in the counters. Dynamic rule logs mark a failed write with `[block-failed]` and a zero effective block time.
 * Omit optional fields to use their defaults. Unknown rule fields and incorrect types fail validation. Use `true` or `false` for booleans, integer `0` or `1` for actions, and a single integer or string for each port or port range.
 * Enable the corresponding protocol for TCP, UDP or ICMP conditions. Use separate rules for different protocols. IPv6 address conditions require an IPv6 build.
-* Within one policy generation, a valid cache hit skips the rule scan. Exceeding an `ALLOW_CACHE_MAX_*` threshold forces a rescan and prevents re-caching while over the limit. Stage 7 revokes the shared shield even on a new tuple or ICMP, except for an explicit source ALLOW.
+* A valid cache hit skips the rule scan. TCP requires a live inbound grant with the same generation and nonzero `admission_id` as the tuple. Renewal keeps the ID. Re-admission after expiry, revocation or eviction assigns a new ID, so old tuples must pass the checks again.
+* Inbound UDP caches only the tuple. A short dynamic ban can expire before a UDP tuple does. Keep UDP `allow_time` within the expected ban duration or run `xdpfw-del -m 3` during the ban to remove those tuples.
+* Exceeding an `ALLOW_CACHE_MAX_*` threshold forces a rescan and prevents re-caching until the rate falls. Stage 7 revokes inbound trust even on a new tuple or ICMP. An explicit source ALLOW keeps its exemption. A live outbound grant retains its own expiry and prevents scan strikes on closed ports and generic soft drops.
+* During cache-limit excess, ALLOW logs are sampled approximately once per second per source, destination and rule slot, including explicit allows and rules with `allow_time = 0`. Builds without the outbound log cache sample per rule slot.
 * When a filter rule's setting is set, but doesn't match the packet, the program moves onto the next filter rule. Therefore, all of the filter rule's settings that are set must match the packet in order to perform the action specified. Think of it as something like `if src_ip == "10.50.0.3" and udp_dport == 27015: action`. 
 * As of right now, you can specify up to **1000 total** dynamic filter rules. You may increase this limit by raising the `MAX_FILTERS` constant in the `src/common/config.h` [file](https://github.com/gamemann/XDP-Firewall/blob/master/src/common/config.h#L5) and then recompile the firewall.
 * At this time, each port value supports a single port range per filter rule. This is because adding support for multiple ports/port ranges would require an additional `for` loop which would make the BPF program larger and result in slower performance, etc.
@@ -337,6 +348,11 @@ ip_drop_ranges = ( "192.168.1.0/24", "10.3.0.0/24" );
 
 ## 🔧 The `xdpfw-add` & `xdpfw-del` Utilities
 When the main BPF maps are pinned to the file system (depending on the `pin_maps` runtime option detailed above), this allows you to add or delete rules while the firewall is running using the `xdpfw-add` and `xdpfw-del` utilities.
+
+Manual blocking installs the ban before clearing the source's shield and
+cached flows. Manual unblocking (`xdpfw-del -m 2`) clears both before deleting
+the ban. If cleanup fails, the command reports an error and leaves the ban
+to its original expiry. Mode 4 clears cached state without changing the ban.
 
 ### General CLI Usage
 The following general CLI arguments are supported with these utilities.

@@ -29,14 +29,17 @@ typedef union
 static int stale_shield(const shield_value_t *peer, u64 now, u32 generation)
 {
     return peer->outbound_expires <= now &&
-           (peer->inbound.expires <= now || peer->inbound.generation != generation);
+           (!peer->inbound.admission_id || peer->inbound.expires <= now || peer->inbound.generation != generation);
 }
 
 // All four key formats begin with the source address. Prefetch before
 // deletion and bound restarts if the LRU also evicts our next cursor.
 static int sweep(int fd, const char *name, enum sweep_kind kind, int v6, int block,
-                 int shield, u64 now, u32 generation, const void *evict)
+                 int shield, int udp, u64 now, u32 generation)
 {
+#ifndef ENABLE_ALLOW_CACHE
+    (void)udp;
+#endif
     struct bpf_map_info info = {0};
     u32 len = sizeof(info);
     if (fd < 0 || bpf_obj_get_info_by_fd(fd, &info, &len) || !info.max_entries) return -1;
@@ -55,50 +58,60 @@ static int sweep(int fd, const char *name, enum sweep_kind kind, int v6, int blo
         found = bpf_map_get_next_key(fd, &cur, &next);
         if (found && errno != ENOENT) return -1;
         int stale = 0, remove = 0;
-        if (evict)
+        union {
+            u64 block_until;
+            allow_value_t flow;
+            shield_value_t shield;
+        } entry = {0};
+        if (bpf_map_lookup_elem(fd, &cur, &entry))
         {
-            remove = !memcmp(&cur, evict, v6 ? sizeof(u128) : sizeof(u32));
+            if (errno != ENOENT) return -1;
+            cur = next;
+            continue;
+        }
+        if (kind == BLOCKS)
+        {
+            stale = entry.block_until && now > entry.block_until;
+        }
+        else if (kind == SHIELDS && entry.shield.inbound.generation == ALLOW_GENERATION_BUSY)
+        {
+            // A writer is installing a replacement grant.
+            active++;
+            cur = next;
+            continue;
+        }
+        else if (kind == SHIELDS ? stale_shield(&entry.shield, now, generation) :
+                 now >= entry.flow.expires || entry.flow.generation != generation)
+        {
+            stale = 1;
         }
         else
         {
-            union {
-                u64 block_until;
-                allow_value_t flow;
-                shield_value_t shield;
-            } entry = {0};
-            if (bpf_map_lookup_elem(fd, &cur, &entry))
-            {
-                if (errno != ENOENT) return -1;
-                cur = next;
-                continue;
-            }
-            if (kind == BLOCKS)
-            {
-                stale = entry.block_until && now > entry.block_until;
-            }
-            else if (kind == SHIELDS ? stale_shield(&entry.shield, now, generation) :
-                     now >= entry.flow.expires || entry.flow.generation != generation)
-            {
-                stale = 1;
-            }
-            else if (kind == SHIELDS || entry.flow.generation == generation)
-            {
-                int protocol = cur.v4.protocol;
+            int protocol = cur.v4.protocol;
 #ifdef ENABLE_IPV6
-                if (v6) protocol = cur.v6.protocol;
+            if (v6) protocol = cur.v6.protocol;
 #endif
-                if (kind == SHIELDS || protocol == IPPROTO_UDP)
+            u64 until;
+            remove = !bpf_map_lookup_elem(block, &cur, &until) && (!until || until >= now);
+#ifdef ENABLE_ALLOW_CACHE
+            if (!remove && kind == FLOWS && protocol == IPPROTO_UDP)
+            {
+                udp_admission_t source;
+                if (bpf_map_lookup_elem(udp, &cur, &source))
                 {
-                    u64 until;
-                    remove = !bpf_map_lookup_elem(block, &cur, &until) && (!until || until >= now);
+                    if (errno != ENOENT) return -1;
+                    remove = 1;
                 }
-                else
-                {
-                    shield_value_t peer;
-                    remove = bpf_map_lookup_elem(shield, &cur, &peer) ? errno == ENOENT :
-                             (peer.inbound.expires <= now ||
-                             peer.inbound.generation != generation);
-                }
+                else remove = !source.udp_id || entry.flow.admission_id != source.udp_id;
+            }
+#endif
+            if (!remove && kind == FLOWS && protocol == IPPROTO_TCP)
+            {
+                shield_value_t peer;
+                remove = bpf_map_lookup_elem(shield, &cur, &peer) ? errno == ENOENT :
+                         peer.inbound.generation != ALLOW_GENERATION_BUSY &&
+                         (peer.inbound.expires <= now || peer.inbound.generation != generation ||
+                          !entry.flow.admission_id || peer.inbound.admission_id != entry.flow.admission_id);
             }
         }
         if (remove || stale)
@@ -113,8 +126,7 @@ static int sweep(int fd, const char *name, enum sweep_kind kind, int v6, int blo
         else active++;
         cur = next;
     }
-    if (evict) printf("Removed %llu flow(s) from %s.\n", conflict, name);
-    else printf("  [%s] active: %llu | expired_del: %llu | %s: %llu\n", name, active, expired,
+    printf("  [%s] active: %llu | expired_del: %llu | %s: %llu\n", name, active, expired,
                 kind == SHIELDS ? "blocked_del" : "orphan_del", conflict);
     return 0;
 }
@@ -126,21 +138,27 @@ static int maintain_family(int v6, u64 now, u32 generation, const void *evict)
     const char *block_name = v6 ? "map_block6" : "map_block";
     int flows = get_map_fd_pin(XDP_MAP_PIN_DIR, flow_name);
     int shield = get_map_fd_pin(XDP_MAP_PIN_DIR, shield_name);
-    int block = -1;
+    int block = -1, udp = -1;
     int ret = -1;
     if (flows < 0 || shield < 0) goto out;
     if (evict)
     {
         if (bpf_map_delete_elem(shield, evict) && errno != ENOENT) goto out;
+        u64 removed = 0;
+        ret = evict_allow_flows(flows, v6, evict, &removed);
+        if (!ret) printf("Removed %llu flow(s) from %s.\n", removed, flow_name);
+        goto out;
     }
-    else
-    {
-        block = get_map_fd_pin(XDP_MAP_PIN_DIR, block_name);
-        if (sweep(block, block_name, BLOCKS, v6, block, shield, now, generation, NULL) ||
-            sweep(shield, shield_name, SHIELDS, v6, block, shield, now, generation, NULL)) goto out;
-    }
-    ret = sweep(flows, flow_name, FLOWS, v6, block, shield, now, generation, evict);
+#ifdef ENABLE_ALLOW_CACHE
+    udp = get_map_fd_pin(XDP_MAP_PIN_DIR, v6 ? "map_udp_id6" : "map_udp_id");
+    if (udp < 0) goto out;
+#endif
+    block = get_map_fd_pin(XDP_MAP_PIN_DIR, block_name);
+    if (sweep(block, block_name, BLOCKS, v6, block, shield, udp, now, generation) ||
+        sweep(shield, shield_name, SHIELDS, v6, block, shield, udp, now, generation)) goto out;
+    ret = sweep(flows, flow_name, FLOWS, v6, block, shield, udp, now, generation);
 out:
+    if (udp >= 0) close(udp);
     if (block >= 0) close(block);
     if (shield >= 0) close(shield);
     if (flows >= 0) close(flows);
@@ -318,81 +336,48 @@ int main(int argc, char *argv[])
         }
 
 
-        if (cli.v6)
+        unsigned char ip[16] = {0};
+        if (inet_pton(cli.v6 ? AF_INET6 : AF_INET, cli.ip, ip) != 1)
         {
-            int map_block6 = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_block6");
-
-            if (map_block6 < 0)
-            {
-                fprintf(stderr, "Failed to find the 'map_block6' BPF map.\n");
-
-                return EXIT_FAILURE;
-            }
-
-            printf("Using 'map_block6' FD => %d.\n", map_block6);
-
-            struct in6_addr addr;
-
-            if ((ret = inet_pton(AF_INET6, cli.ip, &addr)) != 1)
-            {
-                fprintf(stderr, "Failed to convert IPv6 address '%s' to decimal (%d).\n", cli.ip, ret);
-
-                return EXIT_FAILURE;
-            }
-
-            u128 ip;
-            memcpy(&ip, &addr, sizeof(ip));
-
-            if ((ret = delete_block6(map_block6, ip)) != 0)
-            {
-                fprintf(stderr, "Failed to delete IP '%s' from BPF map (%d).\n", cli.ip, ret);
-
-                return EXIT_FAILURE;
-            }
-
-            if (maintain_family(1, 0, 0, &ip) != 0)
-            {
-                fprintf(stderr, "Unblocked '%s', but failed to evict allow cache.\n", cli.ip);
-                return EXIT_FAILURE;
-            }
-            printf("Deleted IP '%s'...\n", cli.ip);
+            fprintf(stderr, "Invalid IP address '%s'.\n", cli.ip);
+            return EXIT_FAILURE;
         }
-        else
+
+        // The writer lock does not stop XDP. Keep the block in force while
+        // draining stale grants and tuples, including when a sweep fails.
+        int block = get_map_fd_pin(XDP_MAP_PIN_DIR, cli.v6 ? "map_block6" : "map_block");
+        u64 until;
+        if (block < 0 || bpf_map_lookup_elem(block, ip, &until))
         {
-            int map_block = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_block");
-
-            if (map_block < 0)
-            {
-                fprintf(stderr, "Failed to find the 'map_block' BPF map.\n");
-
-                return EXIT_FAILURE;
-            }
-
-            printf("Using 'map_block' FD => %d.\n", map_block);
-
-            struct in_addr addr;
-
-            if ((ret = inet_pton(AF_INET, cli.ip, &addr)) != 1)
-            {
-                fprintf(stderr, "Failed to convert IP address '%s' to decimal (%d).\n", cli.ip, ret);
-
-                return EXIT_FAILURE;
-            }
-
-            if ((ret = delete_block(map_block, addr.s_addr)) != 0)
-            {
-                fprintf(stderr, "Failed to delete IP '%s' from BPF map (%d).\n", cli.ip, ret);
-
-                return EXIT_FAILURE;
-            }
-
-            if (maintain_family(0, 0, 0, &addr.s_addr) != 0)
-            {
-                fprintf(stderr, "Unblocked '%s', but failed to evict allow cache.\n", cli.ip);
-                return EXIT_FAILURE;
-            }
-            printf("Deleted IP '%s'...\n", cli.ip);
+            perror("Cannot find block");
+            return EXIT_FAILURE;
         }
+#ifdef ENABLE_ALLOW_CACHE
+        int udp = get_map_fd_pin(XDP_MAP_PIN_DIR, cli.v6 ? "map_udp_id6" : "map_udp_id");
+        if (udp < 0 || revoke_blocked_udp(udp, ip))
+        {
+            perror("Cannot revoke UDP admission before unblocking");
+            return EXIT_FAILURE;
+        }
+#endif
+        if (maintain_family(cli.v6, 0, 0, ip))
+        {
+            fprintf(stderr, "Could not evict allow cache. Block was not removed.\n");
+            return EXIT_FAILURE;
+        }
+        // An expired entry may have been replaced during a long sweep.
+        u64 current;
+        if (bpf_map_lookup_elem(block, ip, &current) || current != until)
+        {
+            fprintf(stderr, "Block changed during cleanup. Skipping removal.\n");
+            return EXIT_FAILURE;
+        }
+        if (bpf_map_delete_elem(block, ip))
+        {
+            perror("Cannot remove block");
+            return EXIT_FAILURE;
+        }
+        printf("Deleted IP '%s'...\n", cli.ip);
     }
     else if (cli.mode == 3)
     {

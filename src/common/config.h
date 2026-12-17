@@ -342,6 +342,7 @@ UDP_JUNK_PORTS(HOT_ASSERT_NO_UDP_JUNK_PORT, HOT_ASSERT_NO_UDP_JUNK_RANGE)
 #endif
 
 // 有效五元组缓存命中后跳过规则扫描。动态规则表切换时，旧五元组和规则授予的护盾按代失效。
+// TCP 五元组还需匹配当前入站护盾的 admission_id。续期沿用原值，重新授权会换号。
 // ALLOW_CACHE_MAX_* 是软阈值。超速时重新扫描规则，降速后才可重新缓存。
 #define ENABLE_ALLOW_CACHE
 
@@ -418,10 +419,10 @@ UDP_JUNK_PORTS(JUNK_ASSERT_NO_OUTBOUND_OVERLAP_PORT, JUNK_ASSERT_NO_OUTBOUND_OVE
 // 落入 Stage 7 动态规则（rule.block_time > 0）将合法对端拉黑进 map_block；
 // 仅写单 IP 护盾（不写 5 元组 map_allow，不放行其他端口规则，也不豁免非出站服务端口的动态拉黑），
 // 活跃期间每半个 TTL 滑动续期一次。出站护盾有独立有效期，不受动态规则重载影响。
-// 动态 DROP 或手动封禁成功后撤销两种授权。map_allow_ip 与入站 allow_cache 有意共用（开启入站 TCP 检查时，仅已建立连接及显式来源白名单可通过 TCP 规则获得护盾，
-//     入站 UDP 仅写 5 元组 map_allow 保持热路径性能而不授予全局护盾），并复用 ALLOW_CACHE_MAX_* 超速阈值：
-//     Stage 7 入站超速时撤销护盾（含新五元组、纯 SYN 和 ICMP），显式来源 ALLOW 保持优先；
-//     活跃出站连接在未被拉黑的前提下会在下一个回包立即自愈续上，空闲/历史出站对端超速则立刻失去护盾。
+// 成功的动态封禁和手动封禁撤销两种授权。开启入站 TCP 检查时，仅已建立连接及显式来源白名单
+// 可通过 TCP 规则获得入站护盾。入站 UDP 仅写五元组缓存。
+// Stage 7 入站软超限仅撤销入站授权（含新五元组、纯 SYN 和 ICMP），显式来源 ALLOW 保持优先。
+// 有效出站护盾继续豁免未监听端口及通用软丢弃的扫描记分。超速的临时端口滞后回包仍可能命中动态封禁。
 #define OUTBOUND_BYPASS_ALLOW_IP_TIME 300
 #if OUTBOUND_BYPASS_ALLOW_IP_TIME < 0
 #error "OUTBOUND_BYPASS_ALLOW_IP_TIME must be >= 0"
@@ -546,7 +547,7 @@ UDP_JUNK_PORTS(JUNK_ASSERT_NO_OUTBOUND_OVERLAP_PORT, JUNK_ASSERT_NO_OUTBOUND_OVE
 //        开启入站 TCP 检查后，孤儿包按检查结果记 PASS_TCP_ORPHAN_ACK 或 DROP_TCP_NO_SOCK；
 //   - 单/双端口滞后重传或输错端口反复命中（A->A 或 A->B->A）时 strikes 不递增（永远只丢/透传不封）；
 //   - 在 PORT_SCAN_WINDOW_SEC 秒固定窗口内连续撞击 >= PORT_SCAN_STRIKES 个不同目的端口，判定为低速跨端口扫描，
-//     直接写入 map_block 封禁 PORT_SCAN_BLOCK_TIME 秒并记 DROP_PORT_SCAN / [PORT_SCAN] 日志；
+//     成功写入 map_block 后封禁 PORT_SCAN_BLOCK_TIME 秒并记 DROP_PORT_SCAN，写入失败时丢包并记 DROP_PORT_SCAN_FAILED。
 //   - 注意：依赖 ENABLE_OUTBOUND_BYPASS 约束本机出站临时端口范围（关闭出站旁路时自动禁用，避免误封滞后出站回包），
 //     且路径 2 假设服务运行在宿主机本地（无 PREROUTING DNAT / Docker bridge 转发）。
 #define PORT_SCAN_STRIKES    3     // 触发封禁的不同目的端口踩雷次数（>= 2 启用，0 = 关闭）

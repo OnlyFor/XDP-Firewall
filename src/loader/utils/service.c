@@ -12,7 +12,7 @@
 static const char *const pins[] = {
     "map_stats", "map_block", "map_block6", "map_allow", "map_allow6",
     "map_allow_ip", "map_allow_ip6", "map_range_drop", "map_filter_log",
-    "map_filters", "map_policy"
+    "map_udp_id", "map_udp_id6", "map_filters", "map_policy"
 };
 #define PIN_COUNT (sizeof(pins) / sizeof(*pins))
 
@@ -41,13 +41,24 @@ static u32 map_id(int fd)
     return fd >= 0 && !bpf_obj_get_info_by_fd(fd, &info, &len) ? info.id : 0;
 }
 
+// Use stable pin paths in both builds. Never expose a per-CPU value to
+// the CLI, which reads one shared record per source.
+static struct bpf_map *pin_source(struct bpf_object *obj, const char *name)
+{
+#ifdef ENABLE_ALLOW_CACHE
+    if (!strcmp(name, "map_udp_id")) name = UDP_ADMISSION_MAP4;
+    if (!strcmp(name, "map_udp_id6")) name = UDP_ADMISSION_MAP6;
+#endif
+    return bpf_object__find_map_by_name(obj, name);
+}
+
 static u32 collect_pin_ids(struct bpf_object *obj, u32 ids[PIN_COUNT])
 {
     u32 count = 0;
     if (!obj) return 0;
     for (size_t i = 0; i < PIN_COUNT; i++)
     {
-        struct bpf_map *map = bpf_object__find_map_by_name(obj, pins[i]);
+        struct bpf_map *map = pin_source(obj, pins[i]);
         if (!map) continue;
         u32 id = map_id(bpf_map__fd(map));
         if (id) ids[count++] = id;
@@ -141,9 +152,10 @@ void sync_pins(config__t *cfg, struct bpf_object *obj, int startup)
     for (size_t i = 0; i < sizeof(pins) / sizeof(*pins); i++)
     {
         const char *name = pins[i];
-        if (!bpf_object__find_map_by_name(obj, name)) continue;
+        struct bpf_map *map = pin_source(obj, name);
+        if (!map) continue;
         if (!strcmp(name, "map_policy") && !filters_ready) continue;
-        if (pin_bpf_map(obj, XDP_MAP_PIN_DIR, name))
+        if (pin_bpf_map(map, XDP_MAP_PIN_DIR, name))
             log_msg(cfg, 0, 1, "[WARNING] Failed to pin '%s'.", name);
         else if (!strcmp(name, "map_filters"))
             filters_ready = 1;
@@ -184,6 +196,13 @@ int cleanup_service(void)
     struct service_state state;
     ssize_t n = read(fd, &state, sizeof(state));
     close(fd);
+    // ExecStopPost can run the newly installed loader for the old service.
+    // Previous records had two fewer pin ID slots before the interface list.
+    if (n == sizeof(state) - 2 * sizeof(u32) && state.pin_count <= PIN_COUNT - 2)
+    {
+        memmove(state.ifindex, &state.pin_ids[PIN_COUNT - 2], sizeof(state.ifindex));
+        n = sizeof(state);
+    }
     if (n != sizeof(state) || !state.stats_id || state.pin_count > PIN_COUNT)
     {
         close(lock);

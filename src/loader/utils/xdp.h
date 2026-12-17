@@ -24,7 +24,7 @@ int update_pinned_filters(config__t *cfg);
 int sync_local_ips(int map_fd, int enabled_fd, int family, char *const *ips, int count);
 int update_filters(int map_filters, int map_policy, config__t *cfg);
 
-int pin_bpf_map(struct bpf_object* obj, const char* pin_dir, const char* map_name);
+int pin_bpf_map(struct bpf_map* map, const char* pin_dir, const char* map_name);
 int get_map_fd_pin(const char* pin_dir, const char* map_name);
 
 int delete_block(int map_block, u32 ip);
@@ -32,7 +32,8 @@ int add_block(int map_block, u32 ip, u64 expires);
 
 int delete_block6(int map_block6, u128 ip);
 int add_block6(int map_block6, u128 ip, u64 expires);
-int evict_allow_flows(int v6, const void *ip);
+int revoke_blocked_udp(int fd, const void *ip);
+int evict_allow_flows(int fd, int v6, const void *ip, u64 *removed);
 
 int delete_range_drop(int map_range_drop, u32 net, u8 cidr);
 int add_range_drop(int map_range_drop, u32 net, u8 cidr);

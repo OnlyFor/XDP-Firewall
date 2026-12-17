@@ -148,7 +148,7 @@ int read_cfg(FILE* file, char** buffer)
     }
 
     size_t read = fread(*buffer, 1, file_size, file);
-    if (read != (size_t)file_size || ferror(file))
+    if (read != (size_t)file_size || ferror(file) || memchr(*buffer, 0, read))
     {
         free(*buffer);
         *buffer = NULL;
@@ -304,7 +304,14 @@ int parse_cfg(config__t *cfg, const char* data, config_overrides_t* overrides)
         return EXIT_FAILURE;
     }
 
+    config_setting_t *root = config_root_setting(&conf);
     setting = config_lookup(&conf, "filters");
+    if (!config_setting_length(root) || (!setting && overrides && overrides->require_filters))
+    {
+        fprintf(stderr, "Incomplete configuration. Use filters = () to clear the rule table explicitly.\n");
+        config_destroy(&conf);
+        return EXIT_FAILURE;
+    }
     if (setting && (!config_setting_is_list(setting) || config_setting_length(setting) > MAX_FILTERS))
     {
         fprintf(stderr, "Filters must be a list with at most %d entries.\n", MAX_FILTERS);
@@ -312,18 +319,24 @@ int parse_cfg(config__t *cfg, const char* data, config_overrides_t* overrides)
         return EXIT_FAILURE;
     }
 
-    static const struct { const char *name; int type; } scalar_types[] = {
+    static const struct { const char *name; int type; } top_fields[] = {
         {"verbose", CONFIG_TYPE_INT}, {"log_file", CONFIG_TYPE_STRING},
         {"pin_maps", CONFIG_TYPE_BOOL}, {"update_time", CONFIG_TYPE_INT},
         {"no_stats", CONFIG_TYPE_BOOL}, {"stats_per_second", CONFIG_TYPE_BOOL},
         {"stdout_update_time", CONFIG_TYPE_INT},
+        // These aggregate settings have their own type and length checks below.
+        {"interface", 0}, {"filters", 0}, {"my_ips", 0}, {"my_ip6s", 0}, {"ip_drop_ranges", 0},
     };
-    for (size_t i = 0; i < sizeof(scalar_types)/sizeof(scalar_types[0]); i++)
+    for (int i = 0; i < config_setting_length(root); i++)
     {
-        setting = config_lookup(&conf, scalar_types[i].name);
-        if (setting && config_setting_type(setting) != scalar_types[i].type)
+        setting = config_setting_get_elem(root, i);
+        const char *name = config_setting_name(setting);
+        size_t j, count = sizeof(top_fields) / sizeof(top_fields[0]);
+        for (j = 0; j < count; j++)
+            if (!strcmp(name, top_fields[j].name)) break;
+        if (j == count || (top_fields[j].type && config_setting_type(setting) != top_fields[j].type))
         {
-            fprintf(stderr, "Wrong type for setting '%s'.\n", scalar_types[i].name);
+            fprintf(stderr, "%s setting '%s'.\n", j == count ? "Unknown" : "Wrong type for", name);
             config_destroy(&conf);
             return EXIT_FAILURE;
         }
