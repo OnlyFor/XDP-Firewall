@@ -12,8 +12,18 @@
 
 volatile sig_atomic_t cont;
 int doing_stats;
+static const char *fail_copy;
+char *__real_strdup(const char *s);
+char *__wrap_strdup(const char *s)
+{
+    if (fail_copy && !strcmp(s, fail_copy)) return NULL;
+    return __real_strdup(s);
+}
+
 static int possible_cpus = 300;
-static filter_t rules[MAX_FILTERS];
+static filter_t banks[2 * MAX_FILTERS];
+static u32 generation;
+#define rules (banks + (generation & 1) * MAX_FILTERS)
 static int writes;
 static int fail_key = -1;
 static lpm_trie_key_t range_key;
@@ -53,25 +63,36 @@ int bpf_map_update_elem(int fd, const void *key, const void *value, __u64 flags)
         range_key = *(const lpm_trie_key_t *)key;
         return 0;
     }
+    if (fd == 4)
+    {
+        if (fail_key == -2) return -1;
+        generation = *(const u32 *)value;
+        return 0;
+    }
     assert(fd == 1);
     int idx = *(const int *)key;
-    assert(idx >= 0 && idx < MAX_FILTERS);
-    if (idx == fail_key)
+    assert(idx >= 0 && idx < 2 * MAX_FILTERS);
+    if (idx % MAX_FILTERS == fail_key)
     {
         return -1;
     }
-    const filter_t *values = value;
-    for (int i = 1; i < possible_cpus; i++)
-    {
-        assert(memcmp(values, &values[i], sizeof(*values)) == 0);
-    }
-    rules[idx] = values[0];
+    banks[idx] = *(const filter_t *)value;
     writes++;
     return 0;
 }
 
 int bpf_map_lookup_elem(int fd, const void *key, void *value)
 {
+    if (fd == 4)
+    {
+        *(u32 *)value = generation;
+        return 0;
+    }
+    if (fd == 1)
+    {
+        *(filter_t *)value = banks[*(const u32 *)key];
+        return 0;
+    }
     assert(fd == 3);
     stats_t *stats = value;
     for (int i = 0; i < possible_cpus; i++)
@@ -196,21 +217,40 @@ static void test_config(void)
     assert(cfg.interfaces_cnt == 2);
     write_config(path, "log_file=\"\"; filters=({action=-1;block_time=-1;src_ip6=\"::\";});");
     assert(load_cfg(&cfg, path, 1, NULL) == 0);
-    assert(update_filter(1, &cfg.filters[0], 0) == 0);
+    assert(update_filters(1, 4, &cfg) == 0);
     assert(rules[0].action == 1 && rules[0].block_time == 1);
     assert(rules[0].ip.do_src_ip6);
     assert(cfg.filters[0].block_time == 1);
     write_config(path, "log_file=\"\"; filters=({action=0;block_time=-1;},{action=0;block_time=0;});");
     assert(load_cfg(&cfg, path, 1, NULL) == 0);
     assert(cfg.filters[0].block_time == 1 && cfg.filters[1].block_time == 0);
-    assert(update_filter(1, &cfg.filters[0], 0) == 0 && rules[0].block_time == 1);
-    assert(update_filter(1, &cfg.filters[1], 1) == 0 && rules[1].block_time == 0);
+    assert(update_filters(1, 4, &cfg) == 0 && rules[0].block_time == 1);
+    assert(update_filters(1, 4, &cfg) == 0 && rules[1].block_time == 0);
     assert(save_cfg(&cfg, path) == 0 && load_cfg(&cfg, path, 1, NULL) == 0);
     assert(cfg.filters[0].block_time == 1 && cfg.filters[1].block_time == 0);
     write_config(path, "log_file=\"\"; filters=({action=0;block_time=-2;});");
     assert(load_cfg(&cfg, path, 1, NULL) != 0);
     write_config(path, "log_file=\"\"; interface=(\"eth0\",\"eth1\"); filters=({tcp_enabled=true;tcp_syn=false;});");
     assert(load_cfg(&cfg, path, 1, NULL) == 0);
+    write_config(path, "filters=({tcp_enabled=true;tcp_dport=\"4444\";});");
+    fail_copy = "4444";
+    assert(load_cfg(&cfg, path, 1, NULL) != 0);
+    fail_copy = NULL;
+    assert(cfg.filters[0].tcp.syn == 0 && cfg.interfaces_cnt == 2);
+    const char *bad_rules[] = {
+        "tcp_enabled=true;tcp_dport=(80,443);", "tcp_enabled=1;", "action=\"drop\";",
+        "src_ip=123;", "udp_dport=53;", "tcp_enabled=true;udp_enabled=true;",
+        "action=0;allow_time=0;", "action=1;block_time=0;", "tcp_dpport=80;",
+        "allow_time=1;block_time=0;", "ip_pps=\"20\";"
+    };
+    for (size_t i = 0; i < sizeof(bad_rules)/sizeof(*bad_rules); i++)
+    {
+        char input[256];
+        snprintf(input, sizeof(input), "filters=({%s});", bad_rules[i]);
+        write_config(path, input);
+        assert(load_cfg(&cfg, path, 1, NULL) != 0);
+        assert(cfg.filters[0].tcp.syn == 0 && cfg.interfaces_cnt == 2);
+    }
     write_config(path, "broken = ;");
     assert(load_cfg(&cfg, path, 1, NULL) != 0);
     assert(cfg.interfaces_cnt == 2);
@@ -251,7 +291,7 @@ static void test_maps(void)
     cfg.filters[5].tcp.enabled = 1;
     cfg.filters[5].tcp.dport = strdup("0");
     // Deliberately leave filters_cnt at zero: sparse CLI additions still work.
-    assert(update_filters(1, &cfg) == 0);
+    assert(update_filters(1, 4, &cfg) == 0);
     assert(writes == 3); // Two active rules and one sentinel; no deletes.
     struct in6_addr addr;
     inet_pton(AF_INET6, "2001:db8:1234:5678::abcd", &addr);
@@ -265,13 +305,20 @@ static void test_maps(void)
     assert(rules[0].config_idx == 1 && rules[1].config_idx == 5);
     cfg.filters[1].set = 0;
     cfg.filters[5].set = 0;
-    assert(update_filters(1, &cfg) == 0 && !rules[0].set);
+    assert(update_filters(1, 4, &cfg) == 0 && !rules[0].set);
     cfg.filters[1].set = 1;
     fail_key = 0;
-    assert(update_filters(1, &cfg) != 0);
+    assert(update_filters(1, 4, &cfg) != 0);
     fail_key = -1;
-    assert(delete_filter(1, 0) == 0 && !rules[0].set);
-    assert(update_filter(1, &cfg.filters[1], MAX_FILTERS) != 0);
+    u32 before = generation;
+    // Fail after writing a prefix, then at the selector. Neither failure is visible.
+    fail_key = 1;
+    assert(update_filters(1, 4, &cfg) != 0 && generation == before && !rules[0].set);
+    fail_key = -2;
+    assert(update_filters(1, 4, &cfg) != 0 && generation == before && !rules[0].set);
+    fail_key = -1;
+    assert(update_filters(1, 4, &cfg) == 0 && rules[0].set && !rules[1].set);
+    assert(update_filters(1, 4, &cfg) == 0 && generation == before + 1);
     assert(add_range_drop(2, inet_addr("192.0.2.12"), 24) == 0);
     assert(range_key.prefix_len == 24 && range_key.data == inet_addr("192.0.2.0"));
     assert(add_range_drop(2, 0, 0) == 0 && range_key.data == 0);
@@ -284,14 +331,13 @@ static void test_maps(void)
     set_filter_defaults(&invalid);
     invalid.set = 1;
     invalid.tcp.dport = strdup("65536");
-    assert(update_filter(1, &invalid, 0) != 0);
+    assert(validate_filter(&invalid) != 0);
     set_filter_defaults(&invalid);
     invalid.ip.min_ttl = 256;
     assert(validate_filter(&invalid) != 0);
     set_filter_defaults(&invalid);
     possible_cpus = -1;
-    assert(update_filters(1, &cfg) != 0);
-    assert(delete_filter(1, 0) != 0);
+    assert(update_filters(1, 4, &cfg) == 0); // Shared read-only banks do not depend on CPU count.
     assert(calc_stats(3, possible_cpus, 0, NULL) != 0);
     possible_cpus = 300;
 #ifdef OUTBOUND_BYPASS_LOG_ID

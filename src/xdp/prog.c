@@ -314,7 +314,7 @@ int xdp_prog_main(struct xdp_md *ctx)
             src_port = tcph->source;
             dst_port = tcph->dest;
             has_l4_ports = 1;
-            is_pure_syn = (tcph->syn && !tcph->ack);
+            is_pure_syn = (tcph->syn && !tcph->ack && !tcph->rst && !tcph->fin);
             break;
 
         case IPPROTO_UDP:
@@ -465,7 +465,9 @@ int xdp_prog_main(struct xdp_md *ctx)
     }
 #endif
 
+    u32 generation = policy_generation();
     rule_ctx_t rule = {0};
+    rule.bank = (generation & 1) * MAX_FILTERS;
     rule.flow_pps = flow_pps;
     rule.flow_bps = flow_bps;
     rule.ip_pps = ip_pps;
@@ -500,6 +502,13 @@ int xdp_prog_main(struct xdp_md *ctx)
     }
 #endif
 
+    if (unlikely(generation != policy_generation()))
+    {
+        // Never act on a mixture of rules from different generations.
+        inc_pkt_stats(stats, XDP_REASON_DROP_POLICY_SWITCH);
+        return XDP_DROP;
+    }
+
 #if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
     if (unlikely(unconn_rl_defer))
     {
@@ -507,6 +516,15 @@ int xdp_prog_main(struct xdp_md *ctx)
                                                 src_port, dst_port, now,
                                                 ip_pps ? ip_pps : flow_pps,
                                                 unconn_rl_defer, &rule);
+    }
+#endif
+
+#ifdef ENABLE_ALLOW_CACHE
+    // Covers cache misses, new tuples and traffic without ports (e.g. ICMP).
+    // Keep explicit source ALLOW priority and revoke before SYN/scan guards.
+    if (unlikely(allow_over_rate) && !(rule.matched && rule.action && rule.has_src_ip))
+    {
+        revoke_allow_ip_shield(iph, iph6, &src_ip6);
     }
 #endif
 
@@ -548,12 +566,12 @@ int xdp_prog_main(struct xdp_md *ctx)
 
             if (iph)
             {
-                allow_cache_insert4(iph->saddr, iph->daddr, ports_proto, expire);
+                allow_cache_insert4(iph->saddr, iph->daddr, ports_proto, expire, generation);
             }
 #ifdef ENABLE_IPV6
             else if (iph6)
             {
-                allow_cache_insert6(&src_ip6, &dst_ip6, ports_proto, expire);
+                allow_cache_insert6(&src_ip6, &dst_ip6, ports_proto, expire, generation);
             }
 #endif
         }

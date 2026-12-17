@@ -1,0 +1,202 @@
+#include <loader/utils/service.h>
+#include <loader/utils/logging.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/file.h>
+
+// The unit gives each invocation a private, root-only directory in /run.
+// Record the unique stats map *before* attach, even when pin_maps is false.
+// A kill between attach and pinning must not leave an unidentifiable program.
+#define SERVICE_DIR "/run/xdpfw"
+struct service_state
+{
+    u32 stats_id;
+    int ifindex[MAX_INTERFACES];
+};
+
+static int service_path(char path[PATH_MAX])
+{
+    const char *dir = getenv("RUNTIME_DIRECTORY");
+    const char *id = getenv("INVOCATION_ID");
+    if (!dir || strcmp(dir, SERVICE_DIR)) return 0; // standalone loader
+    if (!id || strlen(id) != 32 || strspn(id, "0123456789abcdef") != 32) return -1;
+    snprintf(path, PATH_MAX, SERVICE_DIR "/%s", id);
+    return 1;
+}
+
+static u32 map_id(int fd)
+{
+    struct bpf_map_info info = {0};
+    u32 len = sizeof(info);
+    return fd >= 0 && !bpf_obj_get_info_by_fd(fd, &info, &len) ? info.id : 0;
+}
+
+int record_service(int stats_fd, const int ifindex[MAX_INTERFACES])
+{
+    char path[PATH_MAX];
+    int enabled = service_path(path);
+    if (enabled <= 0) return enabled;
+    struct service_state state = {.stats_id = map_id(stats_fd)};
+    if (!state.stats_id) return -1;
+    memcpy(state.ifindex, ifindex, sizeof(state.ifindex));
+    int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd < 0) return -1;
+    int failed = write(fd, &state, sizeof(state)) != sizeof(state);
+    if (close(fd) || failed)
+    {
+        unlink(path);
+        return -1;
+    }
+    return 0;
+}
+
+// The CLI has one global pin directory. A second active owner would replace
+// the first loader's map handles even though both programs are still running.
+int claim_pins(void)
+{
+    int fd = open("/run/xdpfw.pins.lock", O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd >= 0 && !flock(fd, LOCK_EX | LOCK_NB)) return fd;
+    if (fd >= 0) close(fd);
+    return -1;
+}
+
+static const char *const pins[] = {
+    "map_stats", "map_block", "map_block6", "map_allow", "map_allow6",
+    "map_allow_ip", "map_allow_ip6", "map_range_drop", "map_filter_log",
+    "map_filters", "map_policy"
+};
+
+static int contains_id(const u32 *ids, u32 count, u32 id)
+{
+    if (!id) return 0;
+    for (u32 i = 0; i < count; i++)
+        if (ids[i] == id) return 1;
+    return 0;
+}
+
+// Never unlink a pin replaced by another loader after this instance started.
+static void unpin_owned(const u32 *ids, u32 count)
+{
+    for (size_t i = 0; i < sizeof(pins) / sizeof(*pins); i++)
+    {
+        char path[PATH_MAX];
+        snprintf(path, sizeof(path), XDP_MAP_PIN_DIR "/%s", pins[i]);
+        int fd = bpf_obj_get(path);
+        if (fd < 0) continue;
+        if (contains_id(ids, count, map_id(fd)) && unlink(path) && errno != ENOENT)
+            perror(path);
+        close(fd);
+    }
+}
+
+void sync_pins(config__t *cfg, struct bpf_object *obj, int startup)
+{
+    u32 ids[sizeof(pins) / sizeof(*pins)];
+    u32 count = 0;
+    if (!startup)
+    {
+        for (size_t i = 0; i < sizeof(pins) / sizeof(*pins); i++)
+        {
+            struct bpf_map *map = bpf_object__find_map_by_name(obj, pins[i]);
+            if (map) ids[count++] = map_id(bpf_map__fd(map));
+        }
+        unpin_owned(ids, count);
+        return;
+    }
+
+    // The CLI must never see a new selector paired with an old filter bank.
+    // Remove the old selector first and publish it last, under the writer lock.
+    int filters_ready = 0;
+    for (size_t i = sizeof(pins) / sizeof(*pins); i > 0; i--)
+    {
+        char path[PATH_MAX];
+        snprintf(path, sizeof(path), XDP_MAP_PIN_DIR "/%s", pins[i - 1]);
+        int fd = bpf_obj_get(path);
+        if (fd < 0 && errno == ENOENT) continue;
+        if (fd >= 0) close(fd);
+        if (fd < 0 || (unlink(path) && errno != ENOENT))
+        {
+            log_msg(cfg, 0, 1, "[WARNING] Cannot replace %s. Skipping map pinning.", path);
+            return;
+        }
+    }
+    for (size_t i = 0; i < sizeof(pins) / sizeof(*pins); i++)
+    {
+        const char *name = pins[i];
+        if (!bpf_object__find_map_by_name(obj, name)) continue;
+        if (!strcmp(name, "map_policy") && !filters_ready) continue;
+        if (pin_bpf_map(obj, XDP_MAP_PIN_DIR, name))
+            log_msg(cfg, 0, 1, "[WARNING] Failed to pin '%s'.", name);
+        else if (!strcmp(name, "map_filters"))
+            filters_ready = 1;
+    }
+}
+
+// Identify our component inside a dispatcher as well as legacy and HW programs.
+// libxdp checks program IDs again at detach, preserving other components.
+static int detach_owned(struct xdp_program *prog, int ifindex, enum xdp_attach_mode mode, u32 stats_id)
+{
+    if (!prog) return 0;
+    u32 ids[128];
+    struct bpf_prog_info info = {.map_ids = (uintptr_t)ids, .nr_map_ids = sizeof(ids) / sizeof(*ids)};
+    u32 len = sizeof(info);
+    if (bpf_obj_get_info_by_fd(xdp_program__fd(prog), &info, &len)) return -1;
+    if (strcmp(info.name, "xdp_prog_main")) return 0;
+    if (info.nr_map_ids > sizeof(ids) / sizeof(*ids)) return -1;
+    if (!contains_id(ids, info.nr_map_ids, stats_id)) return 0;
+    int rc = xdp_program__detach(prog, ifindex, mode, 0);
+    if (rc && rc != -ENOENT) return -1;
+    unpin_owned(ids, info.nr_map_ids);
+    return 0;
+}
+
+int cleanup_service(void)
+{
+    char path[PATH_MAX];
+    if (service_path(path) != 1) return EXIT_FAILURE;
+    int lock = lock_policy();
+    if (lock < 0) return EXIT_FAILURE;
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0)
+    {
+        int missing = errno == ENOENT;
+        close(lock);
+        return missing ? EXIT_SUCCESS : EXIT_FAILURE;
+    }
+    struct service_state state;
+    ssize_t n = read(fd, &state, sizeof(state));
+    close(fd);
+    if (n != sizeof(state) || !state.stats_id)
+    {
+        close(lock);
+        return EXIT_FAILURE;
+    }
+    int err = 0;
+    for (int i = 0; i < MAX_INTERFACES; i++)
+    {
+        int idx = state.ifindex[i];
+        if (idx <= 0) continue;
+        struct xdp_multiprog *mp = xdp_multiprog__get_from_ifindex(idx);
+        long rc = libxdp_get_error(mp);
+        if (!mp || rc)
+        {
+            if (rc != -ENOENT && rc != -ENODEV) err = 1;
+            continue;
+        }
+        enum xdp_attach_mode mode = xdp_multiprog__attach_mode(mp);
+        if (xdp_multiprog__is_legacy(mp))
+            err |= detach_owned(xdp_multiprog__main_prog(mp), idx, mode, state.stats_id);
+        else
+        {
+            struct xdp_program *p = NULL;
+            while ((p = xdp_multiprog__next_prog(p, mp)))
+                err |= detach_owned(p, idx, mode, state.stats_id);
+        }
+        err |= detach_owned(xdp_multiprog__hw_prog(mp), idx, XDP_MODE_HW, state.stats_id);
+        xdp_multiprog__close(mp);
+    }
+    if (err) fprintf(stderr, "Could not verify or detach all xdpfw service attachments.\n");
+    else unlink(path);
+    close(lock);
+    return err ? EXIT_FAILURE : EXIT_SUCCESS;
+}

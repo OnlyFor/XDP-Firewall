@@ -50,14 +50,14 @@ static __always_inline int has_allow_ip_shield(
 #endif
     if (iph)
     {
-        u64 *allow_exp = bpf_map_lookup_elem(&map_allow_ip, &iph->saddr);
-        return (allow_exp && *allow_exp > now);
+        shield_value_t *allow_exp = bpf_map_lookup_elem(&map_allow_ip, &iph->saddr);
+        return (shield_valid(allow_exp, now));
     }
 #ifdef ENABLE_IPV6
     else if (iph6)
     {
-        u64 *allow_exp6 = bpf_map_lookup_elem(&map_allow_ip6, src_ip6);
-        return (allow_exp6 && *allow_exp6 > now);
+        shield_value_t *allow_exp6 = bpf_map_lookup_elem(&map_allow_ip6, src_ip6);
+        return (shield_valid(allow_exp6, now));
     }
 #endif
     return 0;
@@ -418,11 +418,7 @@ static __always_inline int check_allow_guards(
             }
             int scan_shielded = 0;
 #ifdef ENABLE_ALLOW_CACHE
-            if (allow_over_rate)
-            {
-                revoke_allow_ip_shield(iph, iph6, src_ip6);
-            }
-            else
+            if (!allow_over_rate)
 #endif
             {
                 scan_shielded = has_allow_ip_shield(iph, iph6, src_ip6, now);
@@ -720,17 +716,12 @@ static __always_inline int handle_filter_drop(
     // Before dropping, update the block map.
     if (rule->block_time > 0)
     {
-        int revoke_over_rate = 0;
 #if defined(ENABLE_OUTBOUND_ALLOW_IP_SHIELD) || defined(ENABLE_ALLOW_CACHE)
         // Only late replies on outbound ports may use the IP shield to avoid a ban.
         if (has_l4_ports && IS_OUTBOUND_PORT(ntohs(dst_port)))
         {
 #ifdef ENABLE_ALLOW_CACHE
-            if (allow_over_rate)
-            {
-                revoke_over_rate = 1;
-            }
-            else
+            if (!allow_over_rate)
 #endif
             {
                 shielded = has_allow_ip_shield(iph, iph6, src_ip6, now);
@@ -766,9 +757,8 @@ static __always_inline int handle_filter_drop(
                 }
             }
 #endif
-            // A short ban must not leave a longer-lived shield behind. Over-rate
-            // outbound peers lose it even if a ban could not be installed.
-            if (blocked || revoke_over_rate)
+            // Over-rate traffic has already revoked its shield before dispatch.
+            if (blocked && !allow_over_rate)
             {
                 revoke_allow_ip_shield(iph, iph6, src_ip6);
             }
@@ -784,11 +774,7 @@ static __always_inline int handle_filter_drop(
         // distinct destination ports within PORT_SCAN_WINDOW_SEC is escalated to a map_block ban.
         int scan_shielded = 0;
 #ifdef ENABLE_ALLOW_CACHE
-        if (allow_over_rate)
-        {
-            revoke_allow_ip_shield(iph, iph6, src_ip6);
-        }
-        else
+        if (!allow_over_rate)
 #endif
         {
             scan_shielded = has_allow_ip_shield(iph, iph6, src_ip6, now);

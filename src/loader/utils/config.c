@@ -1,4 +1,7 @@
 #include <loader/utils/config.h>
+#include <stddef.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 /**
  * Loads the config from the file system.
@@ -19,6 +22,10 @@ int load_cfg(config__t *cfg, const char* cfg_file, int load_defaults, config_ove
     if (load_defaults)
     {
         set_cfg_defaults(target);
+        if (!target->log_file)
+        {
+            return EXIT_FAILURE;
+        }
     }
 
     FILE *file = NULL;
@@ -152,6 +159,124 @@ int read_cfg(FILE* file, char** buffer)
     return 0;
 }
 
+// Missing fields inherit defaults. A present field must never silently lose its constraint.
+enum field_kind { FIELD_BOOL, FIELD_INT, FIELD_RATE, FIELD_STRING, FIELD_PORT };
+static const struct
+{
+    const char *name;
+    enum field_kind kind;
+    size_t offset;
+} rule_fields[] = {
+    {"enabled", FIELD_BOOL, offsetof(filter_rule_cfg_t, enabled)},
+    {"log", FIELD_BOOL, offsetof(filter_rule_cfg_t, log)},
+    {"action", FIELD_INT, offsetof(filter_rule_cfg_t, action)},
+    {"block_time", FIELD_INT, offsetof(filter_rule_cfg_t, block_time)},
+    {"allow_time", FIELD_INT, offsetof(filter_rule_cfg_t, allow_time)},
+    {"ip_pps", FIELD_RATE, offsetof(filter_rule_cfg_t, ip_pps)},
+    {"ip_bps", FIELD_RATE, offsetof(filter_rule_cfg_t, ip_bps)},
+    {"flow_pps", FIELD_RATE, offsetof(filter_rule_cfg_t, flow_pps)},
+    {"flow_bps", FIELD_RATE, offsetof(filter_rule_cfg_t, flow_bps)},
+    {"src_ip", FIELD_STRING, offsetof(filter_rule_cfg_t, ip.src_ip)},
+    {"dst_ip", FIELD_STRING, offsetof(filter_rule_cfg_t, ip.dst_ip)},
+    {"src_ip6", FIELD_STRING, offsetof(filter_rule_cfg_t, ip.src_ip6)},
+    {"dst_ip6", FIELD_STRING, offsetof(filter_rule_cfg_t, ip.dst_ip6)},
+    {"min_ttl", FIELD_INT, offsetof(filter_rule_cfg_t, ip.min_ttl)},
+    {"max_ttl", FIELD_INT, offsetof(filter_rule_cfg_t, ip.max_ttl)},
+    {"min_len", FIELD_INT, offsetof(filter_rule_cfg_t, ip.min_len)},
+    {"max_len", FIELD_INT, offsetof(filter_rule_cfg_t, ip.max_len)},
+    {"tos", FIELD_INT, offsetof(filter_rule_cfg_t, ip.tos)},
+    {"tcp_enabled", FIELD_BOOL, offsetof(filter_rule_cfg_t, tcp.enabled)},
+    {"tcp_sport", FIELD_PORT, offsetof(filter_rule_cfg_t, tcp.sport)},
+    {"tcp_dport", FIELD_PORT, offsetof(filter_rule_cfg_t, tcp.dport)},
+    {"tcp_urg", FIELD_BOOL, offsetof(filter_rule_cfg_t, tcp.urg)},
+    {"tcp_ack", FIELD_BOOL, offsetof(filter_rule_cfg_t, tcp.ack)},
+    {"tcp_rst", FIELD_BOOL, offsetof(filter_rule_cfg_t, tcp.rst)},
+    {"tcp_psh", FIELD_BOOL, offsetof(filter_rule_cfg_t, tcp.psh)},
+    {"tcp_syn", FIELD_BOOL, offsetof(filter_rule_cfg_t, tcp.syn)},
+    {"tcp_fin", FIELD_BOOL, offsetof(filter_rule_cfg_t, tcp.fin)},
+    {"tcp_ece", FIELD_BOOL, offsetof(filter_rule_cfg_t, tcp.ece)},
+    {"tcp_cwr", FIELD_BOOL, offsetof(filter_rule_cfg_t, tcp.cwr)},
+    {"udp_enabled", FIELD_BOOL, offsetof(filter_rule_cfg_t, udp.enabled)},
+    {"udp_sport", FIELD_PORT, offsetof(filter_rule_cfg_t, udp.sport)},
+    {"udp_dport", FIELD_PORT, offsetof(filter_rule_cfg_t, udp.dport)},
+    {"icmp_enabled", FIELD_BOOL, offsetof(filter_rule_cfg_t, icmp.enabled)},
+    {"icmp_code", FIELD_INT, offsetof(filter_rule_cfg_t, icmp.code)},
+    {"icmp_type", FIELD_INT, offsetof(filter_rule_cfg_t, icmp.type)},
+};
+
+int valid_rule_times(int action, int has_block, int has_allow)
+{
+    return action == 0 ? !has_allow : !has_block;
+}
+
+static int read_filter(filter_rule_cfg_t *filter, config_setting_t *group, int index)
+{
+    for (int i = 0; i < config_setting_length(group); i++)
+    {
+        config_setting_t *item = config_setting_get_elem(group, i);
+        const char *name = config_setting_name(item);
+        int type = config_setting_type(item);
+        size_t j;
+        for (j = 0; j < sizeof(rule_fields) / sizeof(rule_fields[0]); j++)
+        {
+            if (!strcmp(name, rule_fields[j].name)) break;
+        }
+        if (j == sizeof(rule_fields) / sizeof(rule_fields[0]))
+        {
+            fprintf(stderr, "Unknown field '%s' in filter #%d.\n", name, index);
+            return -1;
+        }
+        void *dst = (char *)filter + rule_fields[j].offset;
+        enum field_kind kind = rule_fields[j].kind;
+        if (kind == FIELD_BOOL && type == CONFIG_TYPE_BOOL)
+        {
+            *(int *)dst = config_setting_get_bool(item);
+        }
+        else if (kind == FIELD_INT && type == CONFIG_TYPE_INT)
+        {
+            *(int *)dst = config_setting_get_int(item);
+        }
+        else if (kind == FIELD_RATE && (type == CONFIG_TYPE_INT || type == CONFIG_TYPE_INT64))
+        {
+            *(s64 *)dst = type == CONFIG_TYPE_INT ? config_setting_get_int(item) : config_setting_get_int64(item);
+        }
+        else if ((kind == FIELD_PORT && type == CONFIG_TYPE_INT) ||
+                 ((kind == FIELD_STRING || kind == FIELD_PORT) && type == CONFIG_TYPE_STRING))
+        {
+            char buf[16];
+            const char *value;
+            if (type == CONFIG_TYPE_INT)
+            {
+                snprintf(buf, sizeof(buf), "%d", config_setting_get_int(item));
+                value = buf;
+            }
+            else
+            {
+                value = config_setting_get_string(item);
+            }
+            if (!value || !(*(char **)dst = strdup(value)))
+            {
+                fprintf(stderr, "Cannot copy '%s' in filter #%d.\n", name, index);
+                return -1;
+            }
+        }
+        else
+        {
+            fprintf(stderr, "Wrong type for '%s' in filter #%d.\n", name, index);
+            return -1;
+        }
+    }
+    int block_set = config_setting_get_member(group, "block_time") && filter->block_time != -1;
+    int allow_set = config_setting_get_member(group, "allow_time") != NULL;
+    if (!valid_rule_times(filter->action, block_set, allow_set))
+    {
+        fprintf(stderr, "Filter #%d requires block_time for DROP or allow_time for ALLOW, if specified.\n", index);
+        return -1;
+    }
+    if (filter->block_time == -1) filter->block_time = 1;
+    return 0;
+}
+
 /**
  * Read the config file and stores values in config structure.
  *
@@ -187,6 +312,23 @@ int parse_cfg(config__t *cfg, const char* data, config_overrides_t* overrides)
         return EXIT_FAILURE;
     }
 
+    static const struct { const char *name; int type; } scalar_types[] = {
+        {"verbose", CONFIG_TYPE_INT}, {"log_file", CONFIG_TYPE_STRING},
+        {"pin_maps", CONFIG_TYPE_BOOL}, {"update_time", CONFIG_TYPE_INT},
+        {"no_stats", CONFIG_TYPE_BOOL}, {"stats_per_second", CONFIG_TYPE_BOOL},
+        {"stdout_update_time", CONFIG_TYPE_INT},
+    };
+    for (size_t i = 0; i < sizeof(scalar_types)/sizeof(scalar_types[0]); i++)
+    {
+        setting = config_lookup(&conf, scalar_types[i].name);
+        if (setting && config_setting_type(setting) != scalar_types[i].type)
+        {
+            fprintf(stderr, "Wrong type for setting '%s'.\n", scalar_types[i].name);
+            config_destroy(&conf);
+            return EXIT_FAILURE;
+        }
+    }
+
     int verbose;
 
     if (config_lookup_int(&conf, "verbose", &verbose) == CONFIG_TRUE || (overrides && overrides->verbose > -1))
@@ -216,7 +358,7 @@ int parse_cfg(config__t *cfg, const char* data, config_overrides_t* overrides)
         {
             if (strlen(overrides->log_file) > 0)
             {
-                cfg->log_file = strdup(overrides->log_file);
+                if (!(cfg->log_file = strdup(overrides->log_file))) goto no_memory;
 
             }
             else
@@ -228,7 +370,7 @@ int parse_cfg(config__t *cfg, const char* data, config_overrides_t* overrides)
         {
             if (strlen(log_file) > 0)
             {
-                cfg->log_file = strdup(log_file);
+                if (!(cfg->log_file = strdup(log_file))) goto no_memory;
             }
             else
             {
@@ -242,6 +384,13 @@ int parse_cfg(config__t *cfg, const char* data, config_overrides_t* overrides)
 
     if (interfaces)
     {
+        if (config_setting_type(interfaces) != CONFIG_TYPE_STRING &&
+            (!config_setting_is_list(interfaces) || config_setting_length(interfaces) > MAX_INTERFACES))
+        {
+            fprintf(stderr, "Invalid interface setting.\n");
+            config_destroy(&conf);
+            return EXIT_FAILURE;
+        }
         for (int i = 0; i < MAX_INTERFACES; i++)
         {
             free(cfg->interfaces[i]);
@@ -261,16 +410,18 @@ int parse_cfg(config__t *cfg, const char* data, config_overrides_t* overrides)
 
                 if (!interface)
                 {
-                    continue;
+                    fprintf(stderr, "Invalid interface at index #%d.\n", i + 1);
+                    config_destroy(&conf);
+                    return EXIT_FAILURE;
                 }
 
                 if (cfg->interfaces_cnt == 0 && overrides && overrides->interface)
                 {
-                    cfg->interfaces[cfg->interfaces_cnt] = strdup(overrides->interface);
+                    if (!(cfg->interfaces[cfg->interfaces_cnt] = strdup(overrides->interface))) goto no_memory;
                 }
                 else
                 {
-                    cfg->interfaces[cfg->interfaces_cnt] = strdup(interface);
+                    if (!(cfg->interfaces[cfg->interfaces_cnt] = strdup(interface))) goto no_memory;
                 }
 
                 cfg->interfaces_cnt++;
@@ -290,11 +441,11 @@ int parse_cfg(config__t *cfg, const char* data, config_overrides_t* overrides)
 
                 if (overrides && overrides->interface)
                 {
-                    cfg->interfaces[0] = strdup(overrides->interface);
+                    if (!(cfg->interfaces[0] = strdup(overrides->interface))) goto no_memory;
                 }
                 else
                 {
-                    cfg->interfaces[0] = strdup(interface);
+                    if (!(cfg->interfaces[0] = strdup(interface))) goto no_memory;
                 }
 
                 cfg->interfaces_cnt = 1;
@@ -309,7 +460,7 @@ int parse_cfg(config__t *cfg, const char* data, config_overrides_t* overrides)
             cfg->interfaces[0] = NULL;
         }
 
-        cfg->interfaces[0] = strdup(overrides->interface);
+        if (!(cfg->interfaces[0] = strdup(overrides->interface))) goto no_memory;
         cfg->interfaces_cnt = 1;
     }
 
@@ -388,16 +539,6 @@ int parse_cfg(config__t *cfg, const char* data, config_overrides_t* overrides)
         }
     }
 
-//     const char *my_ip_str = NULL;
-//     if (config_lookup_string(&conf, "my_ip", &my_ip_str) == CONFIG_TRUE)
-//     {
-//         if (cfg->my_ip)
-//         {
-//             free(cfg->my_ip);
-//             cfg->my_ip = NULL;
-//         }
-//         cfg->my_ip = strdup(my_ip_str);
-//     }
     setting = config_lookup(&conf, "my_ips");
 
     if (setting)
@@ -429,7 +570,7 @@ int parse_cfg(config__t *cfg, const char* data, config_overrides_t* overrides)
             {
                 free(cfg->my_ips[cfg->my_ips_cnt]);
             }
-            cfg->my_ips[cfg->my_ips_cnt] = strdup(ip_str);
+            if (!(cfg->my_ips[cfg->my_ips_cnt] = strdup(ip_str))) goto no_memory;
             cfg->my_ips_cnt++;
         }
     }
@@ -465,7 +606,7 @@ int parse_cfg(config__t *cfg, const char* data, config_overrides_t* overrides)
             {
                 free(cfg->my_ip6s[cfg->my_ip6s_cnt]);
             }
-            cfg->my_ip6s[cfg->my_ip6s_cnt] = strdup(ip6_str);
+            if (!(cfg->my_ip6s[cfg->my_ip6s_cnt] = strdup(ip6_str))) goto no_memory;
             cfg->my_ip6s_cnt++;
         }
     }
@@ -505,394 +646,8 @@ int parse_cfg(config__t *cfg, const char* data, config_overrides_t* overrides)
             // Make sure filter is set.
             filter->set = 1;
 
-            // Enabled.
-            int enabled;
-
-            if (config_setting_lookup_bool(filter_cfg, "enabled",  &enabled) == CONFIG_TRUE)
+            if (read_filter(filter, filter_cfg, i + 1) != 0)
             {
-                filter->enabled = enabled;
-            }
-
-            // Log.
-            int log;
-
-            if (config_setting_lookup_bool(filter_cfg, "log", &log) == CONFIG_TRUE)
-            {
-                filter->log = log;
-            }
-
-            // Action (default 1 = allow, set by set_filter_defaults()).
-            int action;
-
-            if (config_setting_lookup_int(filter_cfg, "action", &action) == CONFIG_TRUE)
-            {
-                filter->action = action;
-            }
-
-            // Block time (default 1; -1 explicitly means unset).
-            int block_time;
-            int has_block_time = 0;
-
-            if (config_setting_lookup_int(filter_cfg, "block_time", &block_time) == CONFIG_TRUE && block_time != -1)
-            {
-                filter->block_time = block_time;
-                has_block_time = 1;
-            }
-
-            int allow_time;
-            int has_allow_time = 0;
-
-            if (config_setting_lookup_int(filter_cfg, "allow_time", &allow_time) == CONFIG_TRUE)
-            {
-                filter->allow_time = allow_time;
-                has_allow_time = 1;
-            }
-
-            // IP PPS (not required).
-            s64 ip_pps;
-
-            if (config_setting_lookup_int64(filter_cfg, "ip_pps", &ip_pps) == CONFIG_TRUE)
-            {
-                filter->ip_pps = ip_pps;
-            }
-
-            // IP BPS (not required).
-            s64 ip_bps;
-
-            if (config_setting_lookup_int64(filter_cfg, "ip_bps", &ip_bps) == CONFIG_TRUE)
-            {
-                filter->ip_bps = ip_bps;
-            }
-
-            // Flow PPS (not required).
-            s64 flow_pps;
-
-            if (config_setting_lookup_int64(filter_cfg, "flow_pps", &flow_pps) == CONFIG_TRUE)
-            {
-                filter->flow_pps = flow_pps;
-            }
-
-            // Flow BPS (not required).
-            s64 flow_bps;
-
-            if (config_setting_lookup_int64(filter_cfg, "flow_bps", &flow_bps) == CONFIG_TRUE)
-            {
-                filter->flow_bps = flow_bps;
-            }
-
-            /* IP Options */
-
-            // Source IP (not required).
-            const char *sip;
-
-            if (config_setting_lookup_string(filter_cfg, "src_ip", &sip) == CONFIG_TRUE)
-            {
-                filter->ip.src_ip = strdup(sip);
-            }
-
-            // Destination IP (not required).
-            const char *dip;
-
-            if (config_setting_lookup_string(filter_cfg, "dst_ip", &dip) == CONFIG_TRUE)
-            {
-                filter->ip.dst_ip = strdup(dip);
-            }
-
-            // Source IP (IPv6) (not required).
-            const char *sip6;
-
-            if (config_setting_lookup_string(filter_cfg, "src_ip6", &sip6) == CONFIG_TRUE)
-            {
-                filter->ip.src_ip6 = strdup(sip6);
-            }
-
-            // Destination IP (IPv6) (not required).
-            const char *dip6;
-
-            if (config_setting_lookup_string(filter_cfg, "dst_ip6", &dip6) == CONFIG_TRUE)
-            {
-                filter->ip.dst_ip6 = strdup(dip6);
-            }
-
-            // Minimum TTL (not required).
-            int min_ttl;
-
-            if (config_setting_lookup_int(filter_cfg, "min_ttl", &min_ttl) == CONFIG_TRUE)
-            {
-                filter->ip.min_ttl = min_ttl;
-            }
-
-            // Maximum TTL (not required).
-            int max_ttl;
-
-            if (config_setting_lookup_int(filter_cfg, "max_ttl", &max_ttl) == CONFIG_TRUE)
-            {
-                filter->ip.max_ttl = max_ttl;
-            }
-
-            // Minimum length (not required).
-            int min_len;
-
-            if (config_setting_lookup_int(filter_cfg, "min_len", &min_len) == CONFIG_TRUE)
-            {
-                filter->ip.min_len = min_len;
-            }
-
-            // Maximum length (not required).
-            int max_len;
-
-            if (config_setting_lookup_int(filter_cfg, "max_len", &max_len) == CONFIG_TRUE)
-            {
-                filter->ip.max_len = max_len;
-            }
-
-            // TOS (not required).
-            int tos;
-
-            if (config_setting_lookup_int(filter_cfg, "tos", &tos) == CONFIG_TRUE)
-            {
-                filter->ip.tos = tos;
-            }
-
-            /* TCP options */
-
-            // Enabled.
-            int tcp_enabled;
-
-            if (config_setting_lookup_bool(filter_cfg, "tcp_enabled", &tcp_enabled) == CONFIG_TRUE)
-            {
-                filter->tcp.enabled = tcp_enabled;
-            }
-
-            // Source port.
-            config_setting_t* tcp_sport = config_setting_lookup(filter_cfg, "tcp_sport");
-
-            if (tcp_sport)
-            {
-                int type = config_setting_type(tcp_sport);
-
-                if (type == CONFIG_TYPE_STRING)
-                {
-                    const char* val = config_setting_get_string(tcp_sport);
-
-                    if (val)
-                    {
-                        filter->tcp.sport = strdup(val);
-                    }
-                }
-                else if (type == CONFIG_TYPE_INT)
-                {
-                    int val = config_setting_get_int(tcp_sport);
-
-                    char val_str[12];
-                    snprintf(val_str, sizeof(val_str), "%d", val);
-
-                    filter->tcp.sport = strdup(val_str);
-                }
-            }
-
-            // Destination port.
-            config_setting_t* tcp_dport = config_setting_lookup(filter_cfg, "tcp_dport");
-
-            if (tcp_dport)
-            {
-                int type = config_setting_type(tcp_dport);
-
-                if (type == CONFIG_TYPE_STRING)
-                {
-                    const char* val = config_setting_get_string(tcp_dport);
-
-                    if (val)
-                    {
-                        filter->tcp.dport = strdup(val);
-                    }
-                }
-                else if (type == CONFIG_TYPE_INT)
-                {
-                    int val = config_setting_get_int(tcp_dport);
-
-                    char val_str[12];
-                    snprintf(val_str, sizeof(val_str), "%d", val);
-
-                    filter->tcp.dport = strdup(val_str);
-                }
-            }
-
-            // URG flag.
-            int tcp_urg;
-
-            if (config_setting_lookup_bool(filter_cfg, "tcp_urg", &tcp_urg) == CONFIG_TRUE)
-            {
-                filter->tcp.urg = tcp_urg;
-            }
-
-            // ACK flag.
-            int tcp_ack;
-
-            if (config_setting_lookup_bool(filter_cfg, "tcp_ack", &tcp_ack) == CONFIG_TRUE)
-            {
-                filter->tcp.ack = tcp_ack;
-            }
-
-            // RST flag.
-            int tcp_rst;
-
-            if (config_setting_lookup_bool(filter_cfg, "tcp_rst", &tcp_rst) == CONFIG_TRUE)
-            {
-                filter->tcp.rst = tcp_rst;
-            }
-
-            // PSH flag.
-            int tcp_psh;
-
-            if (config_setting_lookup_bool(filter_cfg, "tcp_psh", &tcp_psh) == CONFIG_TRUE)
-            {
-                filter->tcp.psh = tcp_psh;
-            }
-
-            // SYN flag.
-            int tcp_syn;
-
-            if (config_setting_lookup_bool(filter_cfg, "tcp_syn", &tcp_syn) == CONFIG_TRUE)
-            {
-                filter->tcp.syn = tcp_syn;
-            }
-
-            // FIN flag.
-            int tcp_fin;
-
-            if (config_setting_lookup_bool(filter_cfg, "tcp_fin", &tcp_fin) == CONFIG_TRUE)
-            {
-                filter->tcp.fin = tcp_fin;
-            }
-
-            // ECE flag.
-            int tcp_ece;
-
-            if (config_setting_lookup_bool(filter_cfg, "tcp_ece", &tcp_ece) == CONFIG_TRUE)
-            {
-                filter->tcp.ece = tcp_ece;
-            }
-
-            // CWR flag.
-            int tcp_cwr;
-
-            if (config_setting_lookup_bool(filter_cfg, "tcp_cwr", &tcp_cwr) == CONFIG_TRUE)
-            {
-                filter->tcp.cwr = tcp_cwr;
-            }
-
-            /* UDP options */
-
-            // Enabled.
-            int udp_enabled;
-
-            if (config_setting_lookup_bool(filter_cfg, "udp_enabled", &udp_enabled) == CONFIG_TRUE)
-            {
-                filter->udp.enabled = udp_enabled;
-            }
-
-            // Source port.
-            config_setting_t* udp_sport = config_setting_lookup(filter_cfg, "udp_sport");
-
-            if (udp_sport)
-            {
-                int type = config_setting_type(udp_sport);
-
-                if (type == CONFIG_TYPE_STRING)
-                {
-                    const char* val = config_setting_get_string(udp_sport);
-
-                    if (val)
-                    {
-                        filter->udp.sport = strdup(val);
-                    }
-                }
-                else if (type == CONFIG_TYPE_INT)
-                {
-                    int val = config_setting_get_int(udp_sport);
-
-                    char val_str[12];
-                    snprintf(val_str, sizeof(val_str), "%d", val);
-
-                    filter->udp.sport = strdup(val_str);
-                }
-            }
-
-            // Destination port.
-            config_setting_t* udp_dport = config_setting_lookup(filter_cfg, "udp_dport");
-
-            if (udp_dport)
-            {
-                int type = config_setting_type(udp_dport);
-
-                if (type == CONFIG_TYPE_STRING)
-                {
-                    const char* val = config_setting_get_string(udp_dport);
-
-                    if (val)
-                    {
-                        filter->udp.dport = strdup(val);
-                    }
-                }
-                else if (type == CONFIG_TYPE_INT)
-                {
-                    int val = config_setting_get_int(udp_dport);
-
-                    char val_str[12];
-                    snprintf(val_str, sizeof(val_str), "%d", val);
-
-                    filter->udp.dport = strdup(val_str);
-                }
-            }
-
-            /* ICMP options */
-
-            // Enabled.
-            int icmp_enabled;
-
-            if (config_setting_lookup_bool(filter_cfg, "icmp_enabled", &icmp_enabled) == CONFIG_TRUE)
-            {
-                filter->icmp.enabled = icmp_enabled;
-            }
-
-            // ICMP code.
-            int icmp_code;
-
-            if (config_setting_lookup_int(filter_cfg, "icmp_code", &icmp_code) == CONFIG_TRUE)
-            {
-                filter->icmp.code = icmp_code;
-            }
-
-            // ICMP type.
-            int icmp_type;
-
-            if (config_setting_lookup_int(filter_cfg, "icmp_type", &icmp_type) == CONFIG_TRUE)
-            {
-                filter->icmp.type = icmp_type;
-            }
-
-            // Mutual exclusion: block_time belongs to action=0, allow_time to action=1 (or unset -1).
-            // Matches BPF loader and save_cfg semantics while letting invalid action values hit validate_filter().
-            int action_is_block = (filter->action == 0);
-            int action_is_allow = (filter->action == 1 || filter->action == -1);
-
-            // Both set: ambiguous regardless of action.
-            if (has_block_time && has_allow_time)
-            {
-                log_msg(cfg, 0, 1, "[ERROR] Filter #%d: both 'block_time' and 'allow_time' set — remove one.", i + 1);
-                config_destroy(&conf);
-                return EXIT_FAILURE;
-            }
-            if (action_is_block && has_allow_time)
-            {
-                log_msg(cfg, 0, 1, "[ERROR] Filter #%d: 'allow_time' set on a block rule (action=0). Remove it or set action=1.", i + 1);
-                config_destroy(&conf);
-                return EXIT_FAILURE;
-            }
-            if (action_is_allow && has_block_time)
-            {
-                log_msg(cfg, 0, 1, "[ERROR] Filter #%d: 'block_time' set on an allow rule (action=1). Remove it or set action=0.", i + 1);
                 config_destroy(&conf);
                 return EXIT_FAILURE;
             }
@@ -901,6 +656,12 @@ int parse_cfg(config__t *cfg, const char* data, config_overrides_t* overrides)
 
     // Read IP range drops.
     setting = config_lookup(&conf, "ip_drop_ranges");
+    if (setting && (!config_setting_is_list(setting) || config_setting_length(setting) > MAX_IP_RANGES))
+    {
+        fprintf(stderr, "Invalid ip_drop_ranges list. Maximum length is %d.\n", MAX_IP_RANGES);
+        config_destroy(&conf);
+        return EXIT_FAILURE;
+    }
 
     if (setting && config_setting_is_list(setting))
     {
@@ -916,10 +677,12 @@ int parse_cfg(config__t *cfg, const char* data, config_overrides_t* overrides)
 
             if (!new_range)
             {
-                continue;
+                fprintf(stderr, "Invalid ip_drop_ranges entry #%d.\n", i + 1);
+                config_destroy(&conf);
+                return EXIT_FAILURE;
             }
 
-            cfg->drop_ranges[i] = strdup(new_range);
+            if (!(cfg->drop_ranges[i] = strdup(new_range))) goto no_memory;
 
             cfg->drop_ranges_cnt++;
         }
@@ -950,10 +713,34 @@ int parse_cfg(config__t *cfg, const char* data, config_overrides_t* overrides)
         }
     }
     return EXIT_SUCCESS;
+
+no_memory:
+    fprintf(stderr, "Out of memory reading configuration.\n");
+    config_destroy(&conf);
+    return EXIT_FAILURE;
 }
 
 int validate_filter(const filter_rule_cfg_t *filter)
 {
+#ifndef ENABLE_IPV6
+    if (filter->ip.src_ip6 || filter->ip.dst_ip6) return EXIT_FAILURE;
+#endif
+#ifndef ENABLE_RL_IP
+    if (filter->ip_pps >= 0 || filter->ip_bps >= 0) return EXIT_FAILURE;
+#endif
+#ifndef ENABLE_RL_FLOW
+    if (filter->flow_pps >= 0 || filter->flow_bps >= 0) return EXIT_FAILURE;
+#endif
+    // L4 subconditions are ignored by the matcher unless their protocol is enabled.
+    if ((filter->tcp.enabled == 1) + (filter->udp.enabled == 1) + (filter->icmp.enabled == 1) > 1 ||
+        (filter->tcp.enabled != 1 && (filter->tcp.sport || filter->tcp.dport ||
+         filter->tcp.urg >= 0 || filter->tcp.ack >= 0 || filter->tcp.rst >= 0 || filter->tcp.psh >= 0 ||
+         filter->tcp.syn >= 0 || filter->tcp.fin >= 0 || filter->tcp.ece >= 0 || filter->tcp.cwr >= 0)) ||
+        (filter->udp.enabled != 1 && (filter->udp.sport || filter->udp.dport)) ||
+        (filter->icmp.enabled != 1 && (filter->icmp.code >= 0 || filter->icmp.type >= 0)))
+    {
+        return EXIT_FAILURE;
+    }
     struct in6_addr addr;
     if ((filter->ip.src_ip && !parse_ip_range(filter->ip.src_ip).success) ||
         (filter->ip.dst_ip && !parse_ip_range(filter->ip.dst_ip).success) ||
@@ -1009,8 +796,6 @@ int save_cfg(config__t* cfg, const char* file_path)
     config_t conf;
     config_setting_t *root, *setting;
 
-    FILE* file;
-
     config_init(&conf);
     root = config_root_setting(&conf);
 
@@ -1035,7 +820,9 @@ int save_cfg(config__t* cfg, const char* file_path)
 
                 if (!interface)
                 {
-                    continue;
+                    fprintf(stderr, "Invalid interface at index #%d.\n", i + 1);
+                    config_destroy(&conf);
+                    return EXIT_FAILURE;
                 }
 
                 config_setting_t* setting_interface = config_setting_add(setting, NULL, CONFIG_TYPE_STRING);
@@ -1404,25 +1191,29 @@ int save_cfg(config__t* cfg, const char* file_path)
         }
     }
 
-    // Write config to file.
-    file = fopen(file_path, "w");
-
-    if (!file)
+    // Never truncate a live config. Publish a complete sibling file under
+    // the writer lock, preserving symlinks and the target's owner and mode.
+    char target[PATH_MAX], temp[PATH_MAX];
+    struct stat st;
+    int failed = 1;
+    if (!realpath(file_path, target) || stat(target, &st) || !S_ISREG(st.st_mode) ||
+        snprintf(temp, sizeof(temp), "%s.XXXXXX", target) >= (int)sizeof(temp))
+        goto done;
+    int fd = mkstemp(temp);
+    if (fd < 0) goto done;
+    FILE *file = fdopen(fd, "w");
+    if (file)
     {
-        config_destroy(&conf);
-
-        return 1;
+        config_write(&conf, file);
+        failed = ferror(file) || fflush(file) || fchown(fd, st.st_uid, st.st_gid) ||
+                 fchmod(fd, st.st_mode & 0777) || fsync(fd);
+        if (fclose(file)) failed = 1;
+        if (!failed && rename(temp, target)) failed = 1;
     }
-
-    config_write(&conf, file);
-
-    int failed = ferror(file);
-    if (fclose(file) != 0)
-    {
-        failed = 1;
-    }
+    else close(fd);
+    if (failed) unlink(temp);
+done:
     config_destroy(&conf);
-
     return failed;
 }
 

@@ -28,7 +28,7 @@ int main(int argc, char *argv[])
 
     cli.action = -1;
     cli.block_time = -1;
-    cli.allow_time = 0;
+    cli.allow_time = -1;
 
     cli.ip_pps = -1;
     cli.ip_bps = -1;
@@ -70,19 +70,20 @@ int main(int argc, char *argv[])
 
         printf("OPTIONS:\n");
         printf("  -c, --cfg         The path to the config file (default /etc/xdpfw/xdpfw.conf).\n");
-        printf("  -s, --save        Saves the new config to file system.\n");
+        printf("  -s, --save        Saves the new config to disk (modes 0 and 1).\n");
         printf("  -m, --mode        The mode to use (0 = filters, 1 = IPv4 range drop, 2 = IP block map).\n");
         printf("  -i, --idx         The filters index to update when using filters mode (0) (index starts from 1; retrieve index using xdpfw -l).\n");
         printf("  -d, --ip          The IP range or single IP to add (for modes 1 and 2).\n");
         printf("  -v, --v6          If set, parses IP address as IPv6 when adding to block map (for mode 2).\n");
-        printf("  -e, --expires     How long to block the IP for in seconds (for mode 2).\n\n");
+        printf("  -e, --expires     Block duration in seconds (mode 2, omitted or 0 = indefinite).\n\n");
 
         printf("Filter Mode Options:\n");
+        printf("  --match-all       Explicitly create a rule with no match conditions.\n");
         printf("  --enabled         Enables or disables the dynamic filter.\n");
         printf("  --action          The action when a packet matches (0 = drop, 1 = allow).\n");
         printf("  --log             Enables or disables logging for this filter.\n");
         printf("  --block-time      How long to add the source IP to the block list for if matched and the action is drop (0 = no time).\n\n");
-        printf("  --allow-time      How long to cache the source IP in allow list if matched and the action is allow (0 = no cache).\n\n");
+        printf("  --allow-time      Cache eligible flows for this many seconds on ALLOW (0 = no cache).\n\n");
 
         printf("  --sip             The source IPv4 address (with CIDR support).\n");
         printf("  --dip             The destination IPv4 address (with CIDR support).\n");
@@ -130,6 +131,9 @@ int main(int argc, char *argv[])
         return EXIT_FAILURE;
     }
 
+    // Serialize the entire read/modify/publish/save transaction. Process exit closes the fd.
+    if (cli.mode <= 2 && lock_policy() < 0) return EXIT_FAILURE;
+
     // Load config.
     config__t cfg = {0};
 
@@ -149,18 +153,6 @@ int main(int argc, char *argv[])
     if (cli.mode == 0)
     {
         printf("Using filters mode (0)...\n");
-
-        // Retrieve filters map FD.
-        int map_filters = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_filters");
-
-        if (map_filters < 0)
-        {
-            fprintf(stderr, "[ERROR] Failed to retrieve BPF map 'map_filters' from file system.\n");
-
-            return EXIT_FAILURE;
-        }
-
-        printf("Using 'map_filters' FD => %d...\n", map_filters);
 
         // Create new base filter and set its defaults.
         filter_rule_cfg_t new_filter = {0};
@@ -186,6 +178,10 @@ int main(int argc, char *argv[])
 
             return EXIT_FAILURE;
         }
+
+        // The saved list cannot contain holes. Use the same log index now
+        // and after the loader rereads the file, avoiding a second switch.
+        if (cli.save && idx > cfg.filters_cnt) idx = cfg.filters_cnt;
 
         // Fill out new filter.
         if (cli.enabled > -1)
@@ -366,9 +362,10 @@ int main(int argc, char *argv[])
         }
 
         // Set filter at index.
-        if (validate_filter(&new_filter) != 0)
+        if (!valid_rule_times(new_filter.action, cli.block_time != -1, cli.allow_time != -1) ||
+            validate_filter(&new_filter) != 0)
         {
-            fprintf(stderr, "Invalid filter address, port, or scalar value.\n");
+            fprintf(stderr, "Invalid rule conditions or block/allow time for selected action.\n");
             return EXIT_FAILURE;
         }
         set_filter_defaults(&cfg.filters[idx]);
@@ -378,15 +375,10 @@ int main(int argc, char *argv[])
             cfg.filters_cnt = idx + 1;
         }
 
-        if (idx >= cfg.filters_cnt)
-        {
-            cfg.filters_cnt = idx + 1;
-        }
-
         // Update filters.
-        fprintf(stdout, "Updating filters (index %d)...\n", idx);
+        fprintf(stdout, "Updating filters (index %d)...\n", idx + 1);
 
-        if (update_filters(map_filters, &cfg) != 0)
+        if (update_pinned_filters(&cfg) != 0)
         {
             return EXIT_FAILURE;
         }
@@ -424,6 +416,16 @@ int main(int argc, char *argv[])
             return EXIT_FAILURE;
         }
 
+        if (cli.save)
+        {
+            int idx = get_next_ip_drop_range_idx(&cfg);
+            if (idx < 0 || !(cfg.drop_ranges[idx] = strdup(cli.ip)))
+            {
+                fprintf(stderr, "Cannot add IPv4 range to config.\n");
+                return EXIT_FAILURE;
+            }
+        }
+
         // Attempt to add range.
         if ((ret = add_range_drop(map_range_drop, range.ip, range.cidr)) != 0)
         {
@@ -434,109 +436,50 @@ int main(int argc, char *argv[])
 
         printf("Added IP range '%s' to IP range drop map...\n", cli.ip);
 
-        if (cli.save)
-        {
-            // Get next available index.
-            int idx = get_next_ip_drop_range_idx(&cfg);
-
-            if (idx < 0)
-            {
-                fprintf(stderr, "No available IP drop range indexes. Perhaps the maximum IP ranges has been exceeded?\n");
-
-                return EXIT_FAILURE;
-            }
-
-            cfg.drop_ranges[idx] = strdup(cli.ip);
-        }
     }
     // Handle block map mode.
-    else
+    else if (cli.mode == 2)
     {
         printf("Using source IP block mode (2)...\n");
 
         if (!cli.ip)
         {
-            fprintf(stderr, "No source IP address specified. Please set an IP using -s, --ip arguments.\n");
+            fprintf(stderr, "No source IP address specified. Please set an IP using -d, --ip arguments.\n");
 
             return EXIT_FAILURE;
         }
 
         u64 expires_rel = 0;
-
         if (cli.expires > 0)
         {
-            expires_rel = get_boot_nano_time() + ((u64)cli.expires * 1e9);
+            u64 now = get_boot_nano_time();
+            if (!now || (u64)cli.expires > (~0ULL - now) / NANO_TO_SEC)
+            {
+                fprintf(stderr, "Invalid expiration time.\n");
+                return EXIT_FAILURE;
+            }
+            expires_rel = now + (u64)cli.expires * NANO_TO_SEC;
         }
-
-        int map_block = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_block");
-        int map_block6 = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_block6");
-
-        if (cli.v6)
+        unsigned char ip[16] = {0};
+        if (inet_pton(cli.v6 ? AF_INET6 : AF_INET, cli.ip, ip) != 1)
         {
-            if (map_block6 < 0)
-            {
-                fprintf(stderr, "Failed to find the 'map_block6' BPF map.\n");
-
-                return EXIT_FAILURE;
-            }
-
-            printf("Using 'map_block6' FD => %d.\n", map_block6);
-
-            struct in6_addr addr;
-
-            if ((ret = inet_pton(AF_INET6, cli.ip, &addr)) != 1)
-            {
-                fprintf(stderr, "Failed to convert IPv6 address '%s' to decimal (%d).\n", cli.ip, ret);
-
-                return EXIT_FAILURE;
-            }
-
-            u128 ip;
-            memcpy(&ip, &addr, sizeof(ip));
-
-            if ((ret = add_block6(map_block6, ip, expires_rel)) != 0)
-            {
-                fprintf(stderr, "Failed to add IP '%s' to BPF map (%d).\n", cli.ip, ret);
-
-                return EXIT_FAILURE;
-            }
+            fprintf(stderr, "Invalid IP address '%s'.\n", cli.ip);
+            return EXIT_FAILURE;
         }
-        else
+        int block = get_map_fd_pin(XDP_MAP_PIN_DIR, cli.v6 ? "map_block6" : "map_block");
+        int shield = get_map_fd_pin(XDP_MAP_PIN_DIR, cli.v6 ? "map_allow_ip6" : "map_allow_ip");
+        if (block < 0 || shield < 0 || bpf_map_update_elem(block, ip, &expires_rel, BPF_ANY) != 0)
         {
-            if (map_block < 0)
-            {
-                fprintf(stderr, "Failed to find the 'map_block' BPF map.\n");
-
-                return EXIT_FAILURE;
-            }
-
-            printf("Using 'map_block' FD => %d.\n", map_block);
-
-            struct in_addr addr;
-
-            if ((ret = inet_pton(AF_INET, cli.ip, &addr)) != 1)
-            {
-                fprintf(stderr, "Failed to convert IP address '%s' to decimal (%d).\n", cli.ip, ret);
-
-                return EXIT_FAILURE;
-            }
-
-            if ((ret = add_block(map_block, addr.s_addr, expires_rel)) != 0)
-            {
-                fprintf(stderr, "Failed to add IP '%s' too BPF map (%d).\n", cli.ip, ret);
-
-                return EXIT_FAILURE;
-            }
-
-            if (cli.expires > 0)
-            {
-                printf("Added '%s' to block map for %lld seconds...\n", cli.ip, cli.expires);
-            }
-            else
-            {
-                printf("Added '%s' to block map indefinitely...\n", cli.ip);
-            }
+            perror("Cannot install block");
+            return EXIT_FAILURE;
         }
+        if (bpf_map_delete_elem(shield, ip) != 0 && errno != ENOENT)
+        {
+            perror("Block installed but failed to revoke IP shield");
+            return EXIT_FAILURE;
+        }
+        if (cli.expires) printf("Blocked %s for %lld seconds.\n", cli.ip, cli.expires);
+        else printf("Blocked %s indefinitely.\n", cli.ip);
     }
 
     if (cli.save)
@@ -546,7 +489,7 @@ int main(int argc, char *argv[])
 
         if ((ret = save_cfg(&cfg, cli.cfg_file)) != 0)
         {
-            fprintf(stderr, "[ERROR] Failed to save config.\n");
+            fprintf(stderr, "[ERROR] Live policy changed, but saving the configuration failed.\n");
 
             return EXIT_FAILURE;
         }

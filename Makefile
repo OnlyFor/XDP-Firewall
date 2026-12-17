@@ -172,10 +172,14 @@ TEST_USER_SRCS = $(LOADER_UTILS_DIR)/config.c $(LOADER_UTILS_DIR)/helpers.c $(LO
 
 test:
 	mkdir -p $(BUILD_DIR)/tests
-	$(CC) $(TEST_USER_FLAGS) -DLOG_RECHECK_SEC=2 -o $(BUILD_DIR)/tests/userspace tests/userspace.c $(TEST_USER_SRCS) $(LOADER_UTILS_DIR)/stats.c -lconfig
+	$(CC) $(TEST_USER_FLAGS) -Wl,--wrap=strdup -DLOG_RECHECK_SEC=2 -o $(BUILD_DIR)/tests/userspace tests/userspace.c $(TEST_USER_SRCS) $(LOADER_UTILS_DIR)/stats.c -lconfig
 	$(BUILD_DIR)/tests/userspace
 	$(CC) $(TEST_USER_FLAGS) -o $(BUILD_DIR)/tests/maps tests/maps.c $(TEST_USER_SRCS) $(RULE_DEL_UTILS_DIR)/cli.c -lconfig
 	$(BUILD_DIR)/tests/maps
+	$(CC) $(TEST_USER_FLAGS) -o $(BUILD_DIR)/tests/cli tests/cli.c $(TEST_USER_SRCS) $(RULE_ADD_UTILS_DIR)/cli.c -lconfig
+	$(BUILD_DIR)/tests/cli
+	$(CC) $(TEST_USER_FLAGS) -o $(BUILD_DIR)/tests/service tests/service.c
+	$(BUILD_DIR)/tests/service
 	$(CC) $(TEST_INCS) $(TEST_FLAGS) -DXDPFW_MEM_TIER=$(MEM_TIER_ID) $(OUTBOUND_PORT_FLAGS) -D__LIBXDP_STATIC__ -Wno-pass-failed -o $(BUILD_DIR)/tests/packets tests/packets.c
 	$(BUILD_DIR)/tests/packets
 
@@ -194,6 +198,7 @@ check-configs:
 		echo "[OK] check-configs: $$name"; \
 	}; \
 	run_cfg "default (v4)" v4 -e ''; \
+	run_cfg "IPv4 range drops (v4)" v4 -e 's|^//#define ENABLE_IP_RANGE_DROP|#define ENABLE_IP_RANGE_DROP|'; \
 	run_cfg "map-based local IPs (v4)" v4 -e 's|^#define ENABLE_RODATA_MY_IP|// #define ENABLE_RODATA_MY_IP|'; \
 	run_cfg "percpu-lru (v3)" v3 -e 's|^// #define ENABLE_PERCPU_LRU|#define ENABLE_PERCPU_LRU|'; \
 	run_cfg "no-bpf-for + strict-no-sock (v3)" v3 -e 's|^#define USE_BPF_FOR|// #define USE_BPF_FOR|' -e 's|^#define TCP_NO_SOCK_PASS_MAX_PPS .*|#define TCP_NO_SOCK_PASS_MAX_PPS 0|'; \
@@ -214,7 +219,7 @@ check-configs:
 
 # Loader program.
 loader: loader_utils
-	$(CC) $(INCS) $(FLAGS) $(FLAGS_LOADER) -o $(BUILD_LOADER_DIR)/$(LOADER_OUT) $(LOADER_OBJS) $(LOADER_DIR)/$(LOADER_SRC)
+	$(CC) $(INCS) $(FLAGS) $(FLAGS_LOADER) -o $(BUILD_LOADER_DIR)/$(LOADER_OUT) $(LOADER_OBJS) $(LOADER_DIR)/$(LOADER_SRC) $(LOADER_UTILS_DIR)/service.c
 
 loader_utils: loader_utils_config loader_utils_cli loader_utils_helpers loader_utils_xdp loader_utils_logging loader_utils_stats
 

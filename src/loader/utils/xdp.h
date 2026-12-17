@@ -18,15 +18,13 @@ struct bpf_object* get_bpf_obj(struct xdp_program* prog);
 
 int attach_xdp(struct xdp_program *prog, char** mode, int ifidx, int detach, int force_skb, int force_offload);
 
-int delete_filter(int map_filters, u32 idx);
-void delete_filters(int map_filters);
-
-int update_filter(int map_filters, filter_rule_cfg_t* filter, int idx);
+int prepare_map(struct xdp_program *prog, const char *name, enum bpf_map_type type,
+                u32 key_size, u32 value_size, u32 capacity);
+int update_pinned_filters(config__t *cfg);
 int sync_local_ips(int map_fd, int enabled_fd, int family, char *const *ips, int count);
-int update_filters(int map_filters, config__t *cfg);
+int update_filters(int map_filters, int map_policy, config__t *cfg);
 
 int pin_bpf_map(struct bpf_object* obj, const char* pin_dir, const char* map_name);
-int unpin_bpf_map(struct bpf_object* obj, const char* pin_dir, const char* map_name);
 int get_map_fd_pin(const char* pin_dir, const char* map_name);
 
 int delete_block(int map_block, u32 ip);
@@ -37,4 +35,11 @@ int add_block6(int map_block6, u128 ip, u64 expires);
 
 int delete_range_drop(int map_range_drop, u32 net, u8 cidr);
 int add_range_drop(int map_range_drop, u32 net, u8 cidr);
-int update_range_drops(int map_range_drop, config__t* cfg);
+typedef struct
+{
+    lpm_trie_key_t *added, *removed;
+    int nadded, nremoved;
+} range_delta_t;
+
+int update_range_drops(int fd, config__t *cfg, range_delta_t *delta);
+int finish_range_drops(int fd, range_delta_t *delta, int rollback);

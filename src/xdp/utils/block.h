@@ -187,8 +187,8 @@ static __noinline void block_src4_with_log(
     {
         return;
     }
-    u64 *allow_exp = bpf_map_lookup_elem(&map_allow_ip, &saddr);
-    if (allow_exp && *allow_exp > now)
+    shield_value_t *allow_exp = bpf_map_lookup_elem(&map_allow_ip, &saddr);
+    if (shield_valid(allow_exp, now))
     {
         return;
     }
@@ -252,8 +252,8 @@ static __noinline void block_src6_with_log(
     {
         return;
     }
-    u64 *allow_exp6 = bpf_map_lookup_elem(&map_allow_ip6, &s6);
-    if (allow_exp6 && *allow_exp6 > now)
+    shield_value_t *allow_exp6 = bpf_map_lookup_elem(&map_allow_ip6, &s6);
+    if (shield_valid(allow_exp6, now))
     {
         return;
     }

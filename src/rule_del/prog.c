@@ -16,33 +16,128 @@
 volatile sig_atomic_t cont = 0;
 int doing_stats = 0;
 
-// 与内核 bpf_ktime_get_coarse_ns() 完全一致的粗粒度单调时钟（纳秒）
-static u64 get_ktime_ns(void)
+enum sweep_kind { BLOCKS, SHIELDS, FLOWS };
+typedef union
 {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC_COARSE, &ts);
-    return (u64)ts.tv_sec * 1000000000ULL + (u64)ts.tv_nsec;
+    u128 ip;
+    allow_key4_t v4;
+#ifdef ENABLE_IPV6
+    allow_key6_t v6;
+#endif
+} sweep_key_t;
+
+static int stale_shield(const shield_value_t *peer, u64 now, u32 generation)
+{
+    return peer->outbound_expires <= now &&
+           (peer->inbound.expires <= now || peer->inbound.generation < generation);
 }
 
-// UDP flows have their own TTL and never require a TCP/outbound IP shield.
-// A failed lookup other than ENOENT is insufficient evidence to delete a flow.
-static int stale_allow_flow(int protocol, int shield_fd, int block_fd, const void *src, u64 now)
+// All four key formats begin with the source address. Prefetch before
+// deletion and bound restarts if the LRU also evicts our next cursor.
+static int sweep(int fd, const char *name, enum sweep_kind kind, int v6, int block,
+                 int shield, u64 now, u32 generation, const void *evict)
 {
-    u64 exp;
-    if (protocol == IPPROTO_UDP)
+    struct bpf_map_info info = {0};
+    u32 len = sizeof(info);
+    if (fd < 0 || bpf_obj_get_info_by_fd(fd, &info, &len) || !info.max_entries) return -1;
+    u64 remaining = (u64)info.max_entries * 2;
+    u64 active = 0, expired = 0, conflict = 0;
+    sweep_key_t cur = {0}, next = {0};
+    int found = bpf_map_get_next_key(fd, NULL, &cur);
+    if (found && errno != ENOENT) return -1;
+    while (!found)
     {
-        return block_fd >= 0 && bpf_map_lookup_elem(block_fd, src, &exp) == 0 &&
-               (exp == 0 || exp > now);
+        if (!remaining--)
+        {
+            fprintf(stderr, "Incomplete sweep of %s due to concurrent eviction.\n", name);
+            return -1;
+        }
+        found = bpf_map_get_next_key(fd, &cur, &next);
+        if (found && errno != ENOENT) return -1;
+        int stale = 0, remove = 0;
+        if (evict)
+        {
+            remove = !memcmp(&cur, evict, v6 ? sizeof(u128) : sizeof(u32));
+        }
+        else
+        {
+            union {
+                u64 block_until;
+                allow_value_t flow;
+                shield_value_t shield;
+            } entry = {0};
+            if (bpf_map_lookup_elem(fd, &cur, &entry))
+            {
+                if (errno != ENOENT) return -1;
+                cur = next;
+                continue;
+            }
+            if (kind == BLOCKS)
+            {
+                stale = entry.block_until && now > entry.block_until;
+            }
+            else if (kind == SHIELDS ? stale_shield(&entry.shield, now, generation) :
+                     now >= entry.flow.expires || entry.flow.generation < generation)
+            {
+                stale = 1;
+            }
+            else if (kind == SHIELDS || entry.flow.generation == generation)
+            {
+                int protocol = cur.v4.protocol;
+#ifdef ENABLE_IPV6
+                if (v6) protocol = cur.v6.protocol;
+#endif
+                if (kind == SHIELDS || protocol == IPPROTO_UDP)
+                {
+                    u64 until;
+                    remove = !bpf_map_lookup_elem(block, &cur, &until) && (!until || until >= now);
+                }
+                else
+                {
+                    shield_value_t peer;
+                    remove = bpf_map_lookup_elem(shield, &cur, &peer) ? errno == ENOENT :
+                             stale_shield(&peer, now, generation);
+                }
+            }
+        }
+        if (remove || stale)
+        {
+            if (!bpf_map_delete_elem(fd, &cur))
+            {
+                if (stale) expired++;
+                else conflict++;
+            }
+            else if (errno != ENOENT) return -1;
+        }
+        else active++;
+        cur = next;
     }
-    if (shield_fd < 0)
+    if (evict) printf("Removed %llu flow(s) from %s.\n", conflict, name);
+    else printf("  [%s] active: %llu | expired_del: %llu | %s: %llu\n", name, active, expired,
+                kind == SHIELDS ? "blocked_del" : "orphan_del", conflict);
+    return 0;
+}
+
+static int maintain_family(int v6, u64 now, u32 generation, const void *evict)
+{
+    const char *flow_name = v6 ? "map_allow6" : "map_allow";
+    const char *shield_name = v6 ? "map_allow_ip6" : "map_allow_ip";
+    const char *block_name = v6 ? "map_block6" : "map_block";
+    int flows = get_map_fd_pin(XDP_MAP_PIN_DIR, flow_name);
+    int shield = get_map_fd_pin(XDP_MAP_PIN_DIR, shield_name);
+    if (flows < 0 || shield < 0) return -1;
+    int block = -1;
+    if (evict)
     {
-        return 0;
+        if (bpf_map_delete_elem(shield, evict) && errno != ENOENT) return -1;
     }
-    if (bpf_map_lookup_elem(shield_fd, src, &exp) != 0)
+    else
     {
-        return errno == ENOENT;
+        block = get_map_fd_pin(XDP_MAP_PIN_DIR, block_name);
+        if (sweep(block, block_name, BLOCKS, v6, block, shield, now, generation, NULL) ||
+            sweep(shield, shield_name, SHIELDS, v6, block, shield, now, generation, NULL)) return -1;
     }
-    return now >= exp;
+    return sweep(flows, flow_name, FLOWS, v6, block, shield, now, generation, evict);
 }
 
 int main(int argc, char *argv[])
@@ -63,11 +158,11 @@ int main(int argc, char *argv[])
         printf("Usage: xdpfw-del [OPTIONS]\n\n");
         printf("OPTIONS:\n");
         printf("  -c, --cfg         The path to the config file (default /etc/xdpfw/xdpfw.conf).\n");
-        printf("  -s, --save        Saves the new config to file system.\n");
+        printf("  -s, --save        Saves the new config to disk (modes 0 and 1).\n");
         printf("  -m, --mode        The mode to use (0 = filters, 1 = IPv4 range drop, 2 = IP block map, 3 = GC & stats all maps, 4 = IP allow map).\n");
         printf("  -i, --idx         The filters index to remove when using filters mode (0) (index starts from 1; retrieve index using xdpfw -l).\n");
-        printf("  -d, --ip          The IP range or single IP to use (for modes 1 and 2).\n");
-        printf("  -v, --v6          If set, parses IP address as IPv6 when removing from block map (for mode 2).\n");
+        printf("  -d, --ip          IPv4 range (mode 1) or source IP (modes 2 and 4).\n");
+        printf("  -v, --v6          Parse the source IP as IPv6 (modes 2 and 4).\n");
 
         return EXIT_SUCCESS;
     }
@@ -79,6 +174,11 @@ int main(int argc, char *argv[])
 
         return EXIT_FAILURE;
     }
+
+    // Serialize the entire read/modify/publish/save transaction. Process exit closes the fd.
+    // GC/eviction also open several related pins. Never mix two loader
+    // instances or delete a replacement manual ban during a sweep.
+    if (lock_policy() < 0) return EXIT_FAILURE;
 
     // Load config.
     config__t cfg = {0};
@@ -108,27 +208,22 @@ int main(int argc, char *argv[])
             return EXIT_FAILURE;
         }
 
-        // Retrieve filters map FD.
-        int map_filters = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_filters");
-
-        if (map_filters < 0)
-        {
-            fprintf(stderr, "[ERROR] Failed to retrieve BPF map 'map_filters' from file system.\n");
-
-            return EXIT_FAILURE;
-        }
-
-        printf("Using 'map_filters' FD => %d...\n", map_filters);
-
         int cfg_idx = cli.idx - 1;
-        // Always remove from the in-memory config; --save only controls disk IO.
-        // update_filters() handles compaction around disabled/unset rules.
-        cfg.filters[cfg_idx].set = 0;
+        // A saved list closes the gap (including disabled rules). Match
+        // its indices before publication so the next reload is a no-op.
+        set_filter_defaults(&cfg.filters[cfg_idx]);
+        if (cli.save)
+        {
+            cfg.filters_cnt--;
+            memmove(&cfg.filters[cfg_idx], &cfg.filters[cfg_idx + 1],
+                    (cfg.filters_cnt - cfg_idx) * sizeof(cfg.filters[0]));
+            cfg.filters[cfg.filters_cnt] = (filter_rule_cfg_t){0};
+        }
 
         // Update filters.
         fprintf(stdout, "Updating filters...\n");
 
-        if (update_filters(map_filters, &cfg) != 0)
+        if (update_pinned_filters(&cfg) != 0)
         {
             return EXIT_FAILURE;
         }
@@ -141,7 +236,7 @@ int main(int argc, char *argv[])
         // Make sure IP range is specified.
         if (!cli.ip)
         {
-            fprintf(stderr, "No IP address or range specified. Please set an IP range using -s, --ip arguments.\n");
+            fprintf(stderr, "No IP address or range specified. Please set an IP range using -d, --ip arguments.\n");
 
             return EXIT_FAILURE;
         }
@@ -188,7 +283,10 @@ int main(int argc, char *argv[])
                     continue;
                 }
 
-                if (strcmp(cur_range, cli.ip) != 0)
+                ip_range_t configured = parse_ip_range(cur_range);
+                u32 mask = range.cidr ? htonl(~0u << (32 - range.cidr)) : 0;
+                if (!configured.success || configured.cidr != range.cidr ||
+                    (configured.ip & mask) != (range.ip & mask))
                 {
                     continue;
                 }
@@ -205,7 +303,7 @@ int main(int argc, char *argv[])
 
         if (!cli.ip)
         {
-            fprintf(stderr, "No source IP address specified. Please set an IP using -s, --ip arguments.\n");
+            fprintf(stderr, "No source IP address specified. Please set an IP using -d, --ip arguments.\n");
 
             return EXIT_FAILURE;
         }
@@ -273,318 +371,29 @@ int main(int argc, char *argv[])
             printf("Deleted IP '%s'...\n", cli.ip);
         }
     }
-    // Handle GC & real-time stats mode (mode 3).
     else if (cli.mode == 3)
     {
-        printf("Running GC & consistency cleanup on pinned BPF maps (mode 3)...\n");
-
-        u64 now = get_ktime_ns();
-
-        int map_block     = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_block");
-        int map_allow     = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_allow");
-        int map_allow_ip  = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_allow_ip");
-#ifdef ENABLE_IPV6
-        int map_block6    = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_block6");
-        int map_allow6    = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_allow6");
-        int map_allow_ip6 = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_allow_ip6");
+        u32 generation = 0;
+#ifdef ENABLE_FILTERS
+        u32 zero = 0;
+        int policy = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_policy");
+        if (policy < 0 || bpf_map_lookup_elem(policy, &zero, &generation)) return EXIT_FAILURE;
 #endif
-
-        // 1. GC IPv4 map_block (删除已到期黑名单)
-        if (map_block >= 0)
-        {
-            u32 cur_k = 0, next_k = 0;
-            u64 exp = 0;
-            u64 active = 0, expired = 0;
-            int has_cur = (bpf_map_get_next_key(map_block, NULL, &cur_k) == 0);
-
-            while (has_cur)
-            {
-                int has_next = (bpf_map_get_next_key(map_block, &cur_k, &next_k) == 0);
-                if (bpf_map_lookup_elem(map_block, &cur_k, &exp) == 0)
-                {
-                    if (exp > 0 && now > exp)
-                    {
-                        bpf_map_delete_elem(map_block, &cur_k);
-                        expired++;
-                    }
-                    else
-                    {
-                        active++;
-                    }
-                }
-                cur_k = next_k;
-                has_cur = has_next;
-            }
-            printf("  [map_block]     active: %-6llu | expired_del: %-6llu\n", active, expired);
-        }
-
-        // 2. GC IPv4 map_allow_ip (删除已到期，或已被 map_block 封禁的单 IP 白名单)
-        if (map_allow_ip >= 0)
-        {
-            u32 cur_k = 0, next_k = 0;
-            u64 exp = 0, blk_exp = 0;
-            u64 active = 0, expired = 0, conflict = 0;
-            int has_cur = (bpf_map_get_next_key(map_allow_ip, NULL, &cur_k) == 0);
-
-            while (has_cur)
-            {
-                int has_next = (bpf_map_get_next_key(map_allow_ip, &cur_k, &next_k) == 0);
-                if (bpf_map_lookup_elem(map_allow_ip, &cur_k, &exp) == 0)
-                {
-                    if (now >= exp)
-                    {
-                        bpf_map_delete_elem(map_allow_ip, &cur_k);
-                        expired++;
-                    }
-                    else if (map_block >= 0 && bpf_map_lookup_elem(map_block, &cur_k, &blk_exp) == 0 &&
-                                (blk_exp == 0 || blk_exp > now))
-                    {
-                        bpf_map_delete_elem(map_allow_ip, &cur_k);
-                        conflict++;
-                    }
-                    else
-                    {
-                        active++;
-                    }
-                }
-                cur_k = next_k;
-                has_cur = has_next;
-            }
-            printf("  [map_allow_ip]  active: %-6llu | expired_del: %-6llu | blocked_del: %-6llu\n", active, expired, conflict);
-        }
-
-        // 3. GC IPv4 map_allow (删除过期五元组、失去护盾的 TCP 和已封禁来源的 UDP)
-        if (map_allow >= 0)
-        {
-            allow_key4_t cur_k = {0}, next_k = {0};
-            u64 exp = 0;
-            u64 active = 0, expired = 0, orphan = 0;
-            int has_cur = (bpf_map_get_next_key(map_allow, NULL, &cur_k) == 0);
-
-            while (has_cur)
-            {
-                int has_next = (bpf_map_get_next_key(map_allow, &cur_k, &next_k) == 0);
-                if (bpf_map_lookup_elem(map_allow, &cur_k, &exp) == 0)
-                {
-                    if (now >= exp)
-                    {
-                        bpf_map_delete_elem(map_allow, &cur_k);
-                        expired++;
-                    }
-                    else if (stale_allow_flow(cur_k.protocol, map_allow_ip, map_block, &cur_k.src_ip, now))
-                    {
-                        bpf_map_delete_elem(map_allow, &cur_k);
-                        orphan++;
-                    }
-                    else
-                    {
-                        active++;
-                    }
-                }
-                cur_k = next_k;
-                has_cur = has_next;
-            }
-            printf("  [map_allow]     active: %-6llu | expired_del: %-6llu | orphan_del:  %-6llu\n", active, expired, orphan);
-        }
-
+        u64 now = get_boot_nano_time();
+        if (!now || maintain_family(0, now, generation, NULL)) return EXIT_FAILURE;
 #ifdef ENABLE_IPV6
-        // 4. GC IPv6 map_block6
-        if (map_block6 >= 0)
-        {
-            u128 cur_k = 0, next_k = 0;
-            u64 exp = 0;
-            u64 active = 0, expired = 0;
-            int has_cur = (bpf_map_get_next_key(map_block6, NULL, &cur_k) == 0);
-
-            while (has_cur)
-            {
-                int has_next = (bpf_map_get_next_key(map_block6, &cur_k, &next_k) == 0);
-                if (bpf_map_lookup_elem(map_block6, &cur_k, &exp) == 0)
-                {
-                    if (exp > 0 && now > exp)
-                    {
-                        bpf_map_delete_elem(map_block6, &cur_k);
-                        expired++;
-                    }
-                    else
-                    {
-                        active++;
-                    }
-                }
-                cur_k = next_k;
-                has_cur = has_next;
-            }
-            printf("  [map_block6]    active: %-6llu | expired_del: %-6llu\n", active, expired);
-        }
-
-        // 5. GC IPv6 map_allow_ip6
-        if (map_allow_ip6 >= 0)
-        {
-            u128 cur_k = 0, next_k = 0;
-            u64 exp = 0, blk_exp = 0;
-            u64 active = 0, expired = 0, conflict = 0;
-            int has_cur = (bpf_map_get_next_key(map_allow_ip6, NULL, &cur_k) == 0);
-
-            while (has_cur)
-            {
-                int has_next = (bpf_map_get_next_key(map_allow_ip6, &cur_k, &next_k) == 0);
-                if (bpf_map_lookup_elem(map_allow_ip6, &cur_k, &exp) == 0)
-                {
-                    if (now >= exp)
-                    {
-                        bpf_map_delete_elem(map_allow_ip6, &cur_k);
-                        expired++;
-                    }
-                    else if (map_block6 >= 0 && bpf_map_lookup_elem(map_block6, &cur_k, &blk_exp) == 0 &&
-                                (blk_exp == 0 || blk_exp > now))
-                    {
-                        bpf_map_delete_elem(map_allow_ip6, &cur_k);
-                        conflict++;
-                    }
-                    else
-                    {
-                        active++;
-                    }
-                }
-                cur_k = next_k;
-                has_cur = has_next;
-            }
-            printf("  [map_allow_ip6] active: %-6llu | expired_del: %-6llu | blocked_del: %-6llu\n", active, expired, conflict);
-        }
-
-        // 6. GC IPv6 map_allow6
-        if (map_allow6 >= 0)
-        {
-            allow_key6_t cur_k = {0}, next_k = {0};
-            u64 exp = 0;
-            u64 active = 0, expired = 0, orphan = 0;
-            int has_cur = (bpf_map_get_next_key(map_allow6, NULL, &cur_k) == 0);
-
-            while (has_cur)
-            {
-                int has_next = (bpf_map_get_next_key(map_allow6, &cur_k, &next_k) == 0);
-                if (bpf_map_lookup_elem(map_allow6, &cur_k, &exp) == 0)
-                {
-                    if (now >= exp)
-                    {
-                        bpf_map_delete_elem(map_allow6, &cur_k);
-                        expired++;
-                    }
-                    else if (stale_allow_flow(cur_k.protocol, map_allow_ip6, map_block6, &cur_k.src_ip6, now))
-                    {
-                        bpf_map_delete_elem(map_allow6, &cur_k);
-                        orphan++;
-                    }
-                    else
-                    {
-                        active++;
-                    }
-                }
-                cur_k = next_k;
-                has_cur = has_next;
-            }
-            printf("  [map_allow6]    active: %-6llu | expired_del: %-6llu | orphan_del:  %-6llu\n", active, expired, orphan);
-        }
+        if (maintain_family(1, now, generation, NULL)) return EXIT_FAILURE;
 #endif
     }
-    // Handle allow map single-IP eviction mode (mode 4: 删除某 IP 的白名单及所有关联五元组).
     else if (cli.mode == 4)
     {
-        printf("Using source IP allow-evict mode (4)...\n");
-
-        if (!cli.ip)
+        unsigned char ip[16] = {0};
+        if (!cli.ip || inet_pton(cli.v6 ? AF_INET6 : AF_INET, cli.ip, ip) != 1)
         {
-            fprintf(stderr, "No source IP address specified. Please set an IP using -d, --ip arguments.\n");
-
+            fprintf(stderr, "Specify a valid IP address using -d.\n");
             return EXIT_FAILURE;
         }
-
-        if (cli.v6)
-        {
-#ifndef ENABLE_IPV6
-            fprintf(stderr, "IPv6 support is disabled in this build.\n");
-            return EXIT_FAILURE;
-#else
-            struct in6_addr addr;
-            if ((ret = inet_pton(AF_INET6, cli.ip, &addr)) != 1)
-            {
-                fprintf(stderr, "Failed to parse IPv6 address '%s'.\n", cli.ip);
-                return EXIT_FAILURE;
-            }
-
-            u128 ip6 = 0;
-            memcpy(&ip6, &addr, sizeof(ip6));
-
-            int map_allow_ip6 = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_allow_ip6");
-            int map_allow6    = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_allow6");
-
-            if (map_allow_ip6 >= 0)
-            {
-                bpf_map_delete_elem(map_allow_ip6, &ip6);
-            }
-
-            u64 del_flows = 0;
-            if (map_allow6 >= 0)
-            {
-                allow_key6_t cur_k = {0}, next_k = {0};
-                int has_cur = (bpf_map_get_next_key(map_allow6, NULL, &cur_k) == 0);
-                while (has_cur)
-                {
-                    int has_next = (bpf_map_get_next_key(map_allow6, &cur_k, &next_k) == 0);
-                    if (cur_k.src_ip6 == ip6)
-                    {
-                        bpf_map_delete_elem(map_allow6, &cur_k);
-                        del_flows++;
-                    }
-                    cur_k = next_k;
-                    has_cur = has_next;
-                }
-            }
-            printf("Removed IPv6 '%s' from allow_ip6 and deleted %llu flow(s) from map_allow6.\n", cli.ip, del_flows);
-#endif
-        }
-        else
-        {
-            struct in_addr addr;
-            if ((ret = inet_pton(AF_INET, cli.ip, &addr)) != 1)
-            {
-                fprintf(stderr, "Failed to parse IPv4 address '%s'.\n", cli.ip);
-                return EXIT_FAILURE;
-            }
-
-            u32 ip4 = addr.s_addr;
-            int map_allow_ip = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_allow_ip");
-            int map_allow    = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_allow");
-
-            if (map_allow_ip >= 0)
-            {
-                bpf_map_delete_elem(map_allow_ip, &ip4);
-            }
-
-            u64 del_flows = 0;
-            if (map_allow >= 0)
-            {
-                allow_key4_t cur_k = {0}, next_k = {0};
-                int has_cur = (bpf_map_get_next_key(map_allow, NULL, &cur_k) == 0);
-                while (has_cur)
-                {
-                    int has_next = (bpf_map_get_next_key(map_allow, &cur_k, &next_k) == 0);
-                    if (cur_k.src_ip == ip4)
-                    {
-                        bpf_map_delete_elem(map_allow, &cur_k);
-                        del_flows++;
-                    }
-                    cur_k = next_k;
-                    has_cur = has_next;
-                }
-            }
-            printf("Removed IPv4 '%s' from allow_ip and deleted %llu flow(s) from map_allow.\n", cli.ip, del_flows);
-        }
-    }
-    else
-    {
-        fprintf(stderr, "Invalid mode '%d'. Valid modes: 0 (filters), 1 (range), 2 (block IP), 3 (GC all), 4 (allow IP).\n", cli.mode);
-        return EXIT_FAILURE;
+        if (maintain_family(cli.v6, 0, 0, ip)) return EXIT_FAILURE;
     }
 
     if (cli.save)
@@ -594,7 +403,7 @@ int main(int argc, char *argv[])
 
         if ((ret = save_cfg(&cfg, cli.cfg_file)) != 0)
         {
-            fprintf(stderr, "[ERROR] Failed to save config.\n");
+            fprintf(stderr, "[ERROR] Live policy changed, but saving the configuration failed.\n");
 
             return EXIT_FAILURE;
         }

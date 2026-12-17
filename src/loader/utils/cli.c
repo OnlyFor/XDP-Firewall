@@ -1,3 +1,4 @@
+#include <loader/utils/helpers.h>
 #include <loader/utils/cli.h>
 
 const struct option opts[] =
@@ -32,7 +33,7 @@ void parse_cli(cli_t *cli, int argc, char *argv[])
 {
     int c;
 
-    while ((c = getopt_long(argc, argv, "c:ost:lhv:i:p:u:n:", opts, NULL)) != -1)
+    while ((c = cli_option(argc, argv, "c:ost:lhv:i:p:u:n:", opts)) != -1)
     {
         switch (c)
         {
@@ -52,7 +53,7 @@ void parse_cli(cli_t *cli, int argc, char *argv[])
                 break;
 
             case 't':
-                cli->time = atoi(optarg);
+                cli->time = cli_number(optarg, 0, INT_MAX);
 
                 break;
 
@@ -67,7 +68,7 @@ void parse_cli(cli_t *cli, int argc, char *argv[])
                 break;
 
             case 'v':
-                cli->verbose = atoi(optarg);
+                cli->verbose = cli_number(optarg, 0, INT_MAX);
 
                 break;
 
@@ -82,37 +83,34 @@ void parse_cli(cli_t *cli, int argc, char *argv[])
                 break;
 
             case 'p':
-                cli->pin_maps = atoi(optarg);
+                cli->pin_maps = cli_number(optarg, 0, 1);
 
                 break;
 
             case 'u':
-                cli->update_time = atoi(optarg);
+                cli->update_time = cli_number(optarg, 0, INT_MAX);
 
                 break;
 
             case 'n':
-                cli->no_stats = atoi(optarg);
+                cli->no_stats = cli_number(optarg, 0, 1);
 
                 break;
 
             case 1:
-                cli->stats_per_second = atoi(optarg);
+                cli->stats_per_second = cli_number(optarg, 0, 1);
 
                 break;
 
             case 2:
-                cli->stdout_update_time = atoi(optarg);
+                cli->stdout_update_time = cli_number(optarg, 1, 3600000);
                 
                 break;
 
             case '?':
-                fprintf(stderr, "Missing argument option...\n");
-
-                break;
-
             default:
-                break;
+                cli_invalid(argv[optind - 1]);
         }
     }
+    if (optind != argc) cli_invalid(argv[optind]);
 }

@@ -1,4 +1,53 @@
 #include <loader/utils/helpers.h>
+#include <sys/file.h>
+#include <unistd.h>
+
+// All writers use one stable inode, independent of config path and atomic renames.
+int lock_policy(void)
+{
+    int fd = open("/run/xdpfw.lock", O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd < 0 || flock(fd, LOCK_EX) != 0)
+    {
+        perror("Cannot lock /run/xdpfw.lock");
+        if (fd >= 0) close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+void cli_invalid(const char *arg)
+{
+    fprintf(stderr, "Invalid argument or option combination: %s\n", arg ? arg : "(missing)");
+    exit(EXIT_FAILURE);
+}
+
+// getopt_long accepts unambiguous prefixes by default. Require full names
+// for policy-changing options, especially --match-all and --expires.
+int cli_option(int argc, char **argv, const char *shorts, const struct option *options)
+{
+    int index = -1;
+    int option = getopt_long(argc, argv, shorts, options, &index);
+    if (index >= 0)
+    {
+        const char *arg = argv[optind - 1];
+        if (optarg && arg == optarg) arg = argv[optind - 2];
+        if (strcspn(arg + 2, "=") != strlen(options[index].name)) cli_invalid(arg);
+    }
+    return option;
+}
+
+s64 cli_number(const char *arg, s64 min, s64 max)
+{
+    char *end;
+    errno = 0;
+    s64 val = strtoll(arg, &end, 10);
+    if (errno || end == arg || *end || (!isdigit((unsigned char)*arg) &&
+        !(min < 0 && !strcmp(arg, "-1"))) || val < min || val > max)
+    {
+        cli_invalid(arg);
+    }
+    return val;
+}
 
 /**
  * Prints help menu.

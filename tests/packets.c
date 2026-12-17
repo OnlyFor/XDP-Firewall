@@ -124,6 +124,8 @@ static xdp_rodata_cfg_t xdp_rodata_cfg;
 #include <xdp/prog.c>
 
 static filter_t filter;
+static u32 mock_generation;
+static int switch_during_scan;
 static int mock_filter_lookups;
 static stats_t counters;
 static int blocked;
@@ -131,13 +133,13 @@ static u64 expires;
 static int mock_block_updates;
 static int mock_block_failure;
 #define MOCK_ALLOW_IP_CAP 8
-static struct { allow_key4_t key; u64 val; int used; } mock_allow[MOCK_ALLOW_IP_CAP];
-static struct { u32 key; u64 val; int used; } mock_allow_ip[MOCK_ALLOW_IP_CAP];
+static struct { allow_key4_t key; allow_value_t val; int used; } mock_allow[MOCK_ALLOW_IP_CAP];
+static struct { u32 key; shield_value_t val; int used; } mock_allow_ip[MOCK_ALLOW_IP_CAP];
 #ifdef ENABLE_IPV6
 static u128 blocked_ip6;
 static int check_block_key;
-static struct { allow_key6_t key; u64 val; int used; } mock_allow6[MOCK_ALLOW_IP_CAP];
-static struct { u128 key; u64 val; int used; } mock_allow_ip6[MOCK_ALLOW_IP_CAP];
+static struct { allow_key6_t key; allow_value_t val; int used; } mock_allow6[MOCK_ALLOW_IP_CAP];
+static struct { u128 key; shield_value_t val; int used; } mock_allow_ip6[MOCK_ALLOW_IP_CAP];
 #endif
 static void mock_reset_allow_ip(void)
 {
@@ -293,10 +295,17 @@ static void *lookup(const void *map, const void *key)
     }
 #endif
 #endif
+    if (map == &map_policy) return &mock_generation;
     if (map == &map_filters)
     {
         mock_filter_lookups++;
-        return *(const u32 *)key == 0 && filter.set ? &filter : NULL;
+        u32 bank = (mock_generation & 1) * MAX_FILTERS;
+        if (switch_during_scan)
+        {
+            mock_generation++;
+            switch_during_scan = 0;
+        }
+        return *(const u32 *)key == bank && filter.set ? &filter : NULL;
     }
 #if defined(ENABLE_FILTERS) && defined(ENABLE_FILTER_LOGGING) && defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_BYPASS_LOG)
     if (map == &map_outbound_log)
@@ -674,14 +683,14 @@ static long update(const void *map, const void *key, const void *value, u64 flag
         {
             if (mock_allow[i].used && memcmp(&mock_allow[i].key, key, sizeof(allow_key4_t)) == 0)
             {
-                mock_allow[i].val = *(const u64 *)value;
+                mock_allow[i].val = *(const allow_value_t *)value;
                 return 0;
             }
             if (!mock_allow[i].used && free_idx < 0) free_idx = i;
         }
         if (free_idx < 0) free_idx = 0;
         mock_allow[free_idx].key = *(const allow_key4_t *)key;
-        mock_allow[free_idx].val = *(const u64 *)value;
+        mock_allow[free_idx].val = *(const allow_value_t *)value;
         mock_allow[free_idx].used = 1;
         return 0;
     }
@@ -692,14 +701,14 @@ static long update(const void *map, const void *key, const void *value, u64 flag
         {
             if (mock_allow_ip[i].used && mock_allow_ip[i].key == *(const u32 *)key)
             {
-                mock_allow_ip[i].val = *(const u64 *)value;
+                mock_allow_ip[i].val = *(const shield_value_t *)value;
                 return 0;
             }
             if (!mock_allow_ip[i].used && free_idx < 0) free_idx = i;
         }
         if (free_idx < 0) free_idx = 0;
         mock_allow_ip[free_idx].key = *(const u32 *)key;
-        mock_allow_ip[free_idx].val = *(const u64 *)value;
+        mock_allow_ip[free_idx].val = *(const shield_value_t *)value;
         mock_allow_ip[free_idx].used = 1;
         return 0;
     }
@@ -711,14 +720,14 @@ static long update(const void *map, const void *key, const void *value, u64 flag
         {
             if (mock_allow6[i].used && memcmp(&mock_allow6[i].key, key, sizeof(allow_key6_t)) == 0)
             {
-                mock_allow6[i].val = *(const u64 *)value;
+                mock_allow6[i].val = *(const allow_value_t *)value;
                 return 0;
             }
             if (!mock_allow6[i].used && free_idx < 0) free_idx = i;
         }
         if (free_idx < 0) free_idx = 0;
         mock_allow6[free_idx].key = *(const allow_key6_t *)key;
-        mock_allow6[free_idx].val = *(const u64 *)value;
+        mock_allow6[free_idx].val = *(const allow_value_t *)value;
         mock_allow6[free_idx].used = 1;
         return 0;
     }
@@ -729,14 +738,14 @@ static long update(const void *map, const void *key, const void *value, u64 flag
         {
             if (mock_allow_ip6[i].used && memcmp(&mock_allow_ip6[i].key, key, sizeof(u128)) == 0)
             {
-                mock_allow_ip6[i].val = *(const u64 *)value;
+                mock_allow_ip6[i].val = *(const shield_value_t *)value;
                 return 0;
             }
             if (!mock_allow_ip6[i].used && free_idx < 0) free_idx = i;
         }
         if (free_idx < 0) free_idx = 0;
         memcpy(&mock_allow_ip6[free_idx].key, key, sizeof(u128));
-        mock_allow_ip6[free_idx].val = *(const u64 *)value;
+        mock_allow_ip6[free_idx].val = *(const shield_value_t *)value;
         mock_allow_ip6[free_idx].used = 1;
         return 0;
     }
@@ -1203,7 +1212,7 @@ static void test_outbound_bypass(void)
     // Explicit src_ip ALLOW whitelist MUST exempt trusted peers even above Tier-2 BLOCK_IP_BPS
     // (passes without banning or revoking map_allow_ip).
     u64 dual_exp = mock_time_ns + (u64)OUTBOUND_BYPASS_ALLOW_IP_TIME * NANO_TO_SEC;
-    assert(update(&map_allow_ip, &ob_ip->saddr, &dual_exp, BPF_ANY) == 0);
+    assert(update(&map_allow_ip, &ob_ip->saddr, &(shield_value_t){.inbound = {.expires = dual_exp, .generation = mock_generation}}, BPF_ANY) == 0);
     filter_t saved_wl_f = filter;
     filter = (filter_t){0};
     filter.set = 1;
@@ -1466,8 +1475,8 @@ static void test_outbound_bypass(void)
 #if defined(ENABLE_OUTBOUND_ALLOW_IP_SHIELD) && defined(ENABLE_TCP_JUNK_FILTER)
     // Verify IPv6 outbound bypass also populates map_allow_ip6 and shields peer from junk_block_src.
     {
-        u64 *exp6 = lookup(&map_allow_ip6, &ob_ip6->saddr);
-        assert(exp6 != NULL && *exp6 > mock_time_ns);
+        shield_value_t *exp6 = lookup(&map_allow_ip6, &ob_ip6->saddr);
+        assert(exp6 != NULL && exp6->outbound_expires > mock_time_ns);
         memset(ob_tcp6, 0, sizeof(*ob_tcp6));
         ob_ip6->payload_len = htons(sizeof(*ob_tcp6));
         ob_ip6->nexthdr = IPPROTO_TCP;
@@ -1507,9 +1516,9 @@ static void test_outbound_bypass(void)
         mock_sock.state = BPF_TCP_ESTABLISHED;
         assert(run(ob_pkt, tcp4_len) == XDP_PASS);
 
-        u64 *exp4 = lookup(&map_allow_ip, &ob_ip->saddr);
+        shield_value_t *exp4 = lookup(&map_allow_ip, &ob_ip->saddr);
         u64 initial_exp = mock_time_ns + allow_ttl_ns;
-        assert(exp4 != NULL && *exp4 == initial_exp);
+        assert(exp4 != NULL && exp4->outbound_expires == initial_exp);
 
 #if defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && defined(ENABLE_ALLOW_CACHE)
         // The same peer now opens an inbound connection. Its outbound shield
@@ -1521,7 +1530,7 @@ static void test_outbound_bypass(void)
         mock_sock.state = BPF_TCP_NEW_SYN_RECV;
         int before_lookup = mock_lookup_calls;
         assert(run(ob_pkt, tcp4_len) == XDP_PASS && mock_lookup_calls == before_lookup + 1);
-        assert(!mock_allow[0].used && *exp4 == initial_exp);
+        assert(!mock_allow[0].used && exp4->outbound_expires == initial_exp);
         filter = saved_filter;
         mock_sock.state = BPF_TCP_ESTABLISHED;
         ob_tcp->source = htons(443);
@@ -1531,7 +1540,7 @@ static void test_outbound_bypass(void)
         // Within half-TTL, subsequent outbound traffic keeps the entry read-only.
         mock_time_ns += allow_ttl_ns / 4;
         assert(run(ob_pkt, tcp4_len) == XDP_PASS);
-        assert(*exp4 == initial_exp);
+        assert(exp4->outbound_expires == initial_exp);
 
         // Junk packet from this peer is dropped, but NOT inserted into map_block while shielded.
         ob_tcp->dest = htons(37215);
@@ -1543,13 +1552,17 @@ static void test_outbound_bypass(void)
         ob_tcp->dest = htons(OUTBOUND_PORT_MIN);
         mock_time_ns = initial_exp - (allow_ttl_ns / 2) + NANO_TO_SEC;
         assert(run(ob_pkt, tcp4_len) == XDP_PASS);
-        assert(*exp4 == mock_time_ns + allow_ttl_ns);
+        assert(exp4->outbound_expires == mock_time_ns + allow_ttl_ns);
 
         // Existing longer TTL (e.g. from a filter allow_time) must not be shortened.
         u64 long_exp = mock_time_ns + allow_ttl_ns * 5;
-        *exp4 = long_exp;
+        exp4->inbound = (allow_value_t){.expires = long_exp, .generation = mock_generation};
+        u64 outbound_exp = exp4->outbound_expires;
         assert(run(ob_pkt, tcp4_len) == XDP_PASS);
-        assert(*exp4 == long_exp);
+        assert(exp4->outbound_expires == outbound_exp && exp4->inbound.expires == long_exp);
+        assert(shield_valid(exp4, outbound_exp));
+        mock_generation++;
+        assert(shield_valid(exp4, outbound_exp - 1) && !shield_valid(exp4, outbound_exp));
 
         // Once expired, junk_block_src blocks the peer normally again.
         mock_time_ns = long_exp + NANO_TO_SEC;
@@ -1567,8 +1580,8 @@ static void test_outbound_bypass(void)
         in_key.dst_port = htons(443);
         in_key.protocol = IPPROTO_TCP;
         u64 in_exp = mock_time_ns + allow_ttl_ns;
-        assert(update(&map_allow, &in_key, &in_exp, BPF_ANY) == 0);
-        assert(update(&map_allow_ip, &ob_ip->saddr, &in_exp, BPF_ANY) == 0);
+        assert(update(&map_allow, &in_key, &(allow_value_t){.expires = in_exp, .generation = mock_generation}, BPF_ANY) == 0);
+        assert(update(&map_allow_ip, &ob_ip->saddr, &(shield_value_t){.inbound = {.expires = in_exp, .generation = mock_generation}}, BPF_ANY) == 0);
         ob_tcp->source = htons(54321);
         ob_tcp->dest = htons(443);
         mock_use_ip_stats = 1;
@@ -1584,7 +1597,7 @@ static void test_outbound_bypass(void)
         ob_tcp->dest = htons(OUTBOUND_PORT_MIN);
         assert(run(ob_pkt, tcp4_len) == XDP_PASS);
         exp4 = lookup(&map_allow_ip, &ob_ip->saddr);
-        assert(exp4 != NULL && *exp4 == mock_time_ns + allow_ttl_ns);
+        assert(exp4 != NULL && exp4->outbound_expires == mock_time_ns + allow_ttl_ns);
 #endif
     }
 #endif
@@ -1619,6 +1632,7 @@ static void test_outbound_bypass(void)
         mock_sock.state = BPF_TCP_ESTABLISHED;
         assert(run(ob_pkt, tcp4_len) == XDP_PASS);
 
+        mock_generation++; // A new rule table must not remove a socket-derived grant.
         // 1. Socket closes (mock_has_sock = 0): late in-flight packet to OUTBOUND_PORT_MIN
         //    drops via filter, does NOT insert the shielded peer into map_block, flags the log event,
         //    and throttles immediate duplicate shielded logs via map_outbound_log.
@@ -1727,6 +1741,7 @@ static void test_outbound_bypass(void)
         mock_has_sock = 1;
         mock_sock.state = BPF_TCP_ESTABLISHED;
         assert(run(ob_pkt, sh_tcp6_len) == XDP_PASS);
+        mock_generation++;
 
         mock_has_sock = 0;
         prev_blocks = mock_block_updates;
@@ -1806,7 +1821,7 @@ static void test_fragments(void)
     assert(counters.cnt[XDP_REASON_DROP_L3_FRAG] == drops + 2);
     // A shielded peer gets the same early drop and keeps its existing shield.
     u64 expiry = mock_time_ns + NANO_TO_SEC;
-    assert(update(&map_allow_ip, &ip->saddr, &expiry, BPF_ANY) == 0);
+    assert(update(&map_allow_ip, &ip->saddr, &(shield_value_t){.inbound = {.expires = expiry, .generation = mock_generation}}, BPF_ANY) == 0);
     assert(run(eth, sizeof(*eth) + sizeof(*ip) + 256) == XDP_DROP);
     assert(counters.cnt[XDP_REASON_DROP_L3_FRAG] == drops + 3);
     assert(lookup(&map_allow_ip, &ip->saddr));
@@ -2038,6 +2053,9 @@ int main(void)
     udp->dest = htons(54321);
     udp->len = htons(sizeof(*udp));
 #endif
+#ifdef ENABLE_PORT_SCAN_STRIKES
+    mock_reset_port_scan();
+#endif
     filter = (filter_t){.set = 1};
     filter.ip.do_src_ip = 1;
     filter.ip.src_ip = htonl(0xc0000202);
@@ -2212,7 +2230,7 @@ int main(void)
         //    even if the same 5-tuple was already in map_allow!
 #ifdef ENABLE_ALLOW_CACHE
         u64 fake_allow_exp = mock_time_ns + 60 * NANO_TO_SEC;
-        assert(update(&map_allow, &syn_akey, &fake_allow_exp, BPF_ANY) == 0);
+        assert(update(&map_allow, &syn_akey, &(allow_value_t){.expires = fake_allow_exp, .generation = mock_generation}, BPF_ANY) == 0);
 #endif
         pps_rl_stats_t *syn_st = lookup(&map_syn_rl, &s_ip->saddr);
         assert(syn_st != NULL);
@@ -2242,7 +2260,7 @@ int main(void)
         assert(counters.cnt[XDP_REASON_DROP_TCP_SYN_IP_RL] == prev_syn_ip_cnt + 1);
         assert(mock_block_updates == prev_blocks);
         u64 warm_exp = mock_time_ns + 60 * NANO_TO_SEC;
-        assert(update(&map_allow_ip, &s_ip->saddr, &warm_exp, BPF_ANY) == 0);
+        assert(update(&map_allow_ip, &s_ip->saddr, &(shield_value_t){.inbound = {.expires = warm_exp, .generation = mock_generation}}, BPF_ANY) == 0);
         syn_st->pps = TCP_SYN_IP_COLD_MAX_PPS;
         assert(run(syn_pkt, syn_len) == XDP_PASS);
         mock_reset_allow_ip();
@@ -2252,7 +2270,7 @@ int main(void)
         //     - Moderate burst (TCP_SYN_IP_MAX_PPS..SHIELD_REVOKE_PPS): drop excess SYN, keep shield;
         //     - Blatant flood (> SHIELD_REVOKE_PPS): revoke shield and ban into map_block.
         u64 syn_shield_exp = mock_time_ns + 60 * NANO_TO_SEC;
-        assert(update(&map_allow_ip, &s_ip->saddr, &syn_shield_exp, BPF_ANY) == 0);
+        assert(update(&map_allow_ip, &s_ip->saddr, &(shield_value_t){.inbound = {.expires = syn_shield_exp, .generation = mock_generation}}, BPF_ANY) == 0);
         syn_st->pps = TCP_SYN_IP_MAX_PPS;
         prev_blocks = mock_block_updates;
         assert(run(syn_pkt, syn_len) == XDP_DROP);
@@ -2575,12 +2593,46 @@ int main(void)
         assert(mock_lookup_calls == prev_lookups && mock_filter_lookups == prev_rules);
         assert(counters.cnt[XDP_REASON_ALLOW_CACHE] == prev_hits + 1);
 
+        // Simulate a switch while reading an old bank. Even a matched
+        // blocking rule must cause no persistent side effects in this case.
+        mock_generation++;
+        switch_during_scan = 1;
+        filter.action = 0;
+        u16 saved_block_time = filter.block_time;
+        filter.block_time = 60;
+        int saved_blocks = mock_block_updates;
+        u64 switched = counters.cnt[XDP_REASON_DROP_POLICY_SWITCH];
+        assert(run(ack_pkt, ack_len) == XDP_DROP && !switch_during_scan);
+        assert(counters.cnt[XDP_REASON_DROP_POLICY_SWITCH] == switched + 1);
+        assert(mock_block_updates == saved_blocks);
+        filter.block_time = saved_block_time;
+
+        // Publishing a DROP retires the cached tuple and shield logically, without a sweep.
+        mock_generation++;
+        filter.action = 0;
+        assert(!has_allow_ip_shield(ack_ip, NULL, NULL, mock_time_ns));
+        assert(run(ack_pkt, ack_len) == XDP_DROP);
+        filter.action = 1;
+        assert(run(ack_pkt, ack_len) == XDP_PASS);
+        assert(mock_allow[0].val.generation == mock_generation);
+        assert(mock_allow_ip[0].val.inbound.generation == mock_generation);
+#ifndef ENABLE_TCP_JUNK_FILTER
+        ack_tcp->ack = 0;
+        ack_tcp->syn = ack_tcp->rst = 1;
+        assert(run(ack_pkt, ack_len) == XDP_PASS && mock_allow[0].used);
+        ack_tcp->rst = 0;
+        ack_tcp->fin = 1;
+        assert(run(ack_pkt, ack_len) == XDP_PASS && mock_allow[0].used);
+        ack_tcp->syn = ack_tcp->fin = 0;
+        ack_tcp->ack = 1;
+#endif
+
         // A new SYN on the same tuple must not let its handshake ACK inherit
         // an old fast path. Keep the shared shield and unrelated flows intact.
         allow_key4_t old_key = mock_allow[0].key, other_key = old_key;
         other_key.src_port = htons(54320);
-        u64 old_exp = mock_allow[0].val;
-        assert(update(&map_allow, &other_key, &old_exp, BPF_ANY) == 0);
+        u64 old_exp = mock_allow[0].val.expires;
+        assert(update(&map_allow, &other_key, &(allow_value_t){.expires = old_exp, .generation = mock_generation}, BPF_ANY) == 0);
         mock_sock.state = BPF_TCP_LISTEN;
         ack_tcp->syn = 1;
         ack_tcp->ack = 0;
@@ -2589,7 +2641,7 @@ int main(void)
         assert(run(ack_pkt, ack_len + 4) == XDP_PASS);
         assert(lookup(&map_allow, &old_key) == NULL);
         assert(lookup(&map_allow, &other_key) != NULL);
-        assert(mock_allow_ip[0].used && mock_allow_ip[0].val == old_exp);
+        assert(mock_allow_ip[0].used && mock_allow_ip[0].val.inbound.expires == old_exp);
         ack_tcp->syn = 0;
         ack_tcp->ack = 1;
         ack_tcp->doff = 5;
@@ -2598,7 +2650,7 @@ int main(void)
         prev_lookups = mock_lookup_calls;
         assert(run(ack_pkt, ack_len) == XDP_PASS && mock_lookup_calls == prev_lookups + 1);
         assert(lookup(&map_allow, &old_key) == NULL);
-        assert(mock_allow_ip[0].used && mock_allow_ip[0].val == old_exp);
+        assert(mock_allow_ip[0].used && mock_allow_ip[0].val.inbound.expires == old_exp);
         mock_sock.state = BPF_TCP_ESTABLISHED;
         assert(run(ack_pkt, ack_len) == XDP_PASS && lookup(&map_allow, &old_key));
 
@@ -2624,6 +2676,41 @@ int main(void)
 #else
         assert(!mock_allow[0].used && !mock_allow_ip[0].used);
         assert(run(ack_pkt, ack_len) == XDP_PASS && mock_lookup_calls == prev_lookups + 1);
+#endif
+#if defined(ENABLE_ALLOW_CACHE) && ALLOW_CACHE_MAX_IP_PPS > 0
+        // A different tuple can exceed the source budget without a cache hit.
+        mock_reset_allow_ip();
+        mock_use_ip_stats = 1;
+        mock_ip_stats = (cl_stats_t){.pps = ALLOW_CACHE_MAX_IP_PPS, .next_update = mock_time_ns + NANO_TO_SEC};
+        shield_value_t trust = {.inbound = {.expires = mock_time_ns + NANO_TO_SEC, .generation = mock_generation}};
+        assert(!update(&map_allow_ip, &ack_ip->saddr, &trust, BPF_ANY));
+        filter.ip.do_src_ip = 1;
+        filter.ip.src_cidr = 32;
+        filter.ip.src_ip = ack_ip->saddr;
+        assert(run(ack_pkt, ack_len) == XDP_PASS && mock_allow_ip[0].used);
+        filter.ip.do_src_ip = 0;
+        assert(run(ack_pkt, ack_len) == XDP_PASS);
+        assert(!mock_allow_ip[0].used && !mock_allow[0].used);
+        assert(!update(&map_allow_ip, &ack_ip->saddr, &trust, BPF_ANY));
+        struct tcphdr saved = *ack_tcp;
+        ack_tcp->ack = 0;
+        ack_tcp->syn = 1;
+        ack_tcp->doff = 6;
+        ack_ip->tot_len = htons(sizeof(*ack_ip) + 24);
+        mock_sock.state = BPF_TCP_LISTEN;
+        assert(run(ack_pkt, ack_len + 4) == XDP_PASS && !mock_allow_ip[0].used);
+        mock_sock.state = BPF_TCP_ESTABLISHED;
+        assert(!update(&map_allow_ip, &ack_ip->saddr, &trust, BPF_ANY));
+        struct icmphdr *echo = (void *)ack_tcp;
+        *echo = (struct icmphdr){.type = ICMP_ECHO};
+        ack_ip->protocol = IPPROTO_ICMP;
+        ack_ip->tot_len = htons(sizeof(*ack_ip) + sizeof(*echo));
+        assert(run(ack_pkt, sizeof(*ack_eth) + sizeof(*ack_ip) + sizeof(*echo)) == XDP_PASS);
+        assert(!mock_allow_ip[0].used);
+        *ack_tcp = saved;
+        ack_ip->protocol = IPPROTO_TCP;
+        ack_ip->tot_len = htons(sizeof(*ack_ip) + sizeof(*ack_tcp));
+        mock_use_ip_stats = 0;
 #endif
         // An established socket alone does not authorize either map.
         mock_reset_allow_ip();
@@ -3081,7 +3168,7 @@ int main(void)
         // Shielded peer hitting distinct non-ephemeral ports must NOT be escalated to a port-scan ban.
         mock_reset_port_scan();
         u64 ps_shield_exp = mock_time_ns + 60 * NANO_TO_SEC;
-        assert(update(&map_allow_ip, &p4_ip->saddr, &ps_shield_exp, BPF_ANY) == 0);
+        assert(update(&map_allow_ip, &p4_ip->saddr, &(shield_value_t){.inbound = {.expires = ps_shield_exp, .generation = mock_generation}}, BPF_ANY) == 0);
         for (int k = 0; k < PORT_SCAN_STRIKES + 1; k++)
         {
             p4_udp->dest = htons((u16)(8100 + k));
@@ -3245,7 +3332,7 @@ int main(void)
         mock_reset_allow_ip();
         mock_reset_port_scan();
         u64 shield_exp = mock_time_ns + 60ULL * NANO_TO_SEC;
-        assert(bpf_map_update_elem(&map_allow_ip, &p4_ip->saddr, &shield_exp, BPF_ANY) == 0);
+        assert(bpf_map_update_elem(&map_allow_ip, &p4_ip->saddr, &(shield_value_t){.inbound = {.expires = shield_exp, .generation = mock_generation}}, BPF_ANY) == 0);
         mock_use_ip_stats = 1;
         mock_ip_stats.pps = 1;
         mock_ip_stats.bps = ALLOW_CACHE_MAX_IP_BPS;

@@ -122,15 +122,49 @@ dependencies. The tests use mocked BPF maps/helpers and require no root privileg
 or network attachment. AddressSanitizer and UndefinedBehaviorSanitizer are enabled
 by default; override `TEST_FLAGS` if your compiler does not support them.
 
-The tests cover configuration limits and failed reloads, address/port parsing,
-filter compaction and clearing, per-CPU buffers beyond 256 CPUs, and packet
-matching (including ICMPv6). They do not replace kernel BPF verifier or isolated
-interface tests.
+The tests cover configuration errors, CLI input, failed rule publication, CIDR
+rollback, bounded GC, packet decisions and cache invalidation. Kernel verifier
+and isolated network tests require a separate environment.
 
-**Upgrade note:** rebuild and deploy the loader, rule tools, and XDP object
-together. The filter map layout includes explicit address-match flags, so existing
-pinned filter maps from older builds are not compatible. Restart the firewall
-with the new object rather than updating an old process's maps with new tools.
+**Upgrade** — Rebuild and install `xdpfw`, `xdpfw-add`, `xdpfw-del` and
+`xdp_prog.o` together, then restart the service. The filter array now has two
+shared banks and a `map_policy` selector. Flow and IP shield values now include
+a generation. Older binaries and pinned maps are incompatible.
+
+`make install` preserves existing systemd units. Merge the changes from
+[other/xdpfw.service](./other/xdpfw.service) into an existing unit, removing
+the old `ip link ... xdp off` command. Run `systemctl daemon-reload` before
+restarting. The unit uses `RuntimeDirectory=xdpfw` and a per-invocation
+ownership record. Recovery verifies the program and its private stats map on
+each original interface before detaching it through libxdp. It requires no
+working configuration file. Only one loader at a time can own the shared CLI
+pin directory. Independent loaders can run with `pin_maps=false`.
+
+### Startup and policy reloads
+
+The loader validates and populates policy maps before attaching to an interface.
+An initialization error stops startup. With `update_time` enabled, the loader
+checks file identity, size and nanosecond timestamps. After a failed reload it
+keeps the previous configuration and retries at the next check.
+
+* A writer compiles enabled rules in order, fills the inactive bank and switches
+  the selector only after all writes succeed. A packet that detects a switch
+  during its scan is dropped without blocking its source and counted under
+  `POLICY_SWITCH`.
+* Changing the compiled table invalidates cached flows and rule-derived IP
+  shields. A socket-derived outbound grant retains its own expiry, so a late
+  reply can still be dropped without banning the peer. Neither grant bypasses
+  a service-port DROP. Revocation removes both grants. Existing bans and
+  rate counters keep their original lifetimes. An unchanged table preserves
+  caches, including when only the log file or statistics interval changes.
+* With `ENABLE_IP_RANGE_DROP`, the file defines the entire IPv4 drop list at
+  each successful reload. Unsaved ranges can disappear. Range and local IP
+  updates are separate from the rule switch and use best-effort rollback.
+  When `ENABLE_RODATA_MY_IP` is enabled, changing local IPs requires a restart.
+* The loader and rule writers serialize changes with `/run/xdpfw.lock`.
+  External editors should replace the file atomically. A CLI `-s` operation
+  updates live maps first, then replaces the configuration file. If saving
+  fails, the CLI reports that the live change is already in effect.
 
 ## 💻 CLI Usage
 The following command line arguments are supported when running the firewall.
@@ -188,7 +222,8 @@ Here are more details on the layout of the runtime configuration.
 | enabled | bool | `true` | Whether the rule is enabled or not. |
 | log | bool | `false` | Whether to log packets that are matched. |
 | action | int | `1` | The value of `0` drops or blocks the packet while `1` allows/passes the packet through. |
-| block_time | int | `1` | The amount of seconds to block the source IP for if matched. |
+| block_time | int | `1` | DROP only. Seconds to block the source. Zero drops only the packet and `-1` uses the default. |
+| allow_time | int | `0` | ALLOW only. Seconds to cache eligible flows. Zero disables caching for the rule. |
 | ip_pps | int64 | `NULL` | Matches if this threshold of packets per second is exceeded for a source IP. |
 | ip_bps | int64 | `NULL` | Matches if this threshold of bytes per second is exceeded for a source IP. |
 | flow_pps | int64 | `NULL` | Matches if this threshold of packets per second is exceeded for a flow (source IP, source port, destination port, and protocol). |
@@ -246,7 +281,9 @@ ICMPv4 and ICMPv6 share numeric `icmp_type` and `icmp_code` filters. Type 3 mean
 * Stage 1 drops IPv4 fragments and IPv6 packets carrying a Fragment header, including atomic fragments. This applies before source allowlists, outbound socket checks and dynamic rules. Fragments cannot trigger a source ban. Keep UDP datagrams within the path MTU. Losing a fragmented DNS reply may cause a timeout instead of TCP fallback.
 * For host-local TCP services, orphan ACKs on listening and closed ports share `TCP_NO_SOCK_PASS_MAX_PPS` when `ENABLE_TCP_INBOUND_SOCK_CHECK` is enabled. Closed service ports count toward scan detection first. Unmatched outbound ports skip scan detection. Explicit source allow rules retain their exemption. Forwarded services behind DNAT may lack a matching host socket.
 * When a dynamic DROP rule successfully bans a source, its shared IP shield is revoked. A drop with `block_time = 0` alone does not revoke the shield.
-* When a setting field inside of a filter rule is not set or if it's set to `-1` (or `NULL`), the default setting value will be used (see [`set_filter_defaults()`](https://github.com/gamemann/XDP-Firewall/blob/master/src/loader/utils/config.c#L1047)).
+* Omit optional fields to use their defaults. Unknown rule fields and incorrect types fail validation. Use `true` or `false` for booleans, integer `0` or `1` for actions, and a single integer or string for each port or port range.
+* Enable the corresponding protocol for TCP, UDP or ICMP conditions. Use separate rules for different protocols. IPv6 address conditions require an IPv6 build.
+* Within one policy generation, a valid cache hit skips the rule scan. Exceeding an `ALLOW_CACHE_MAX_*` threshold forces a rescan and prevents re-caching while over the limit. Stage 7 revokes the shared shield even on a new tuple or ICMP, except for an explicit source ALLOW.
 * When a filter rule's setting is set, but doesn't match the packet, the program moves onto the next filter rule. Therefore, all of the filter rule's settings that are set must match the packet in order to perform the action specified. Think of it as something like `if src_ip == "10.50.0.3" and udp_dport == 27015: action`. 
 * As of right now, you can specify up to **1000 total** dynamic filter rules. You may increase this limit by raising the `MAX_FILTERS` constant in the `src/common/config.h` [file](https://github.com/gamemann/XDP-Firewall/blob/master/src/common/config.h#L5) and then recompile the firewall.
 * At this time, each port value supports a single port range per filter rule. This is because adding support for multiple ports/port ranges would require an additional `for` loop which would make the BPF program larger and result in slower performance, etc.
@@ -307,8 +344,8 @@ The following general CLI arguments are supported with these utilities.
 | Name | Example | Description |
 | ---- | ------- | ----------- |
 | -c, --cfg | `-c ./local/conf` | The path to the configuration file (required if the save argument is specified or if you're using dynamic filters mode). |
-| -s, --save | `-s` | Updates the runtime config file. |
-| -m, --mode | `-m 1` | The mode to use (0 = dynamic filters, 1 = IP range drop list, 2 = source IP block list). |
+| -s, --save | `-s` | Save changes in modes 0 and 1. Mode 0 builds the whole table from the specified config on each invocation. |
+| -m, --mode | `-m 1` | The mode to use (0 = dynamic filters, 1 = IP range drop list, 2 = source IP block list). For `xdpfw-del`, mode 3 sweeps expired entries and mode 4 evicts a source’s shield and cached flows. Both stop with an error if a sweep exceeds twice the map capacity. |
 | -i, --idx | `-i 3` | The index to update or delete when running in filters mode. |
 | -d, --ip | `-d 192.168.1.0/24` | The IP range or source IP when running in IP range drop list or source IP block list modes. |
 | -v, --v6 | `-v` | Parses and adds the IP address as IPv6 when running in source IP block list mode. |
@@ -321,15 +358,17 @@ The following CLI arguments are supported.
 
 | Name | Example | Description |
 | ---- | ------- | ----------- |
-| -e, --expires | `-e 60` | When the source IP block expires in seconds when running in IP block list mode. |
+| -e, --expires | `-e 60` | Mode 2 duration in seconds. Omit or use zero for an indefinite block. A successful block revokes the source IP shield. |
+| --match-all | `--match-all --action 0` | Explicitly create a mode 0 rule with no match conditions. Required for a catch-all. |
+| --allow-time | `--allow-time 60` | Cache eligible flows for this many seconds on ALLOW. |
 | --enabled | `--enabled 0` | Enables or disables dynamic filter. |
 | --action | `--action 1` | The action to perform on packets that match the filter (0 = drop, 1 = allow). |
 | --log | `--log 1` | Enables or disables logging for the dynamic filter. |
 | --block-time | `--block-time 60` | How long to block the source IP for if the packet is matched and the action is drop in the dynamic filter (0 = no time). | 
 | --sip | `--sip 192.168.1.0/24` | The source IPv4 address/range to match with the dynamic filter. |
 | --dip | `--dip 10.90.0.0/24` | The destination IPv4 address/range to match with the dynamic filter. |
-| --sip6 | `--sip6 192.168.1.0/24` | The source IPv6 address to match with the dynamic filter. |
-| --dip6 | `--dip6 192.168.1.0/24` | The destination IPv6 address to match with the dynamic filter. |
+| --sip6 | `--sip6 2001:db8::1` | The source IPv6 address to match with the dynamic filter. |
+| --dip6 | `--dip6 2001:db8::2` | The destination IPv6 address to match with the dynamic filter. |
 | --min-ttl | `--min-ttl 0` | The IP's minimum TTL to match with the dynamic filter. |
 | --max-ttl | `--max-ttl 6` | The IP's maximum TTL to match with the dynamic filter. |
 | --min-len | `--min-len 42` | The packet's mimimum length to match with the dynamic filter. |

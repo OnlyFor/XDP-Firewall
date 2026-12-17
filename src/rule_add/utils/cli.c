@@ -1,3 +1,4 @@
+#include <loader/utils/helpers.h>
 #include <rule_add/utils/cli.h>
 
 const struct option opts[] =
@@ -19,7 +20,8 @@ const struct option opts[] =
     { "action", required_argument, NULL, 29 },
     { "log", required_argument, NULL, 30 },
     { "block-time", required_argument, NULL, 31 },
-    { "allow-time", required_argument, NULL, 98 },       // ← 新增，98 避免冲突
+    { "allow-time", required_argument, NULL, 98 },
+    { "match-all", no_argument, NULL, 1000 },
 
     { "sip", required_argument, NULL, 0 },
     { "dip", required_argument, NULL, 1 },
@@ -63,9 +65,11 @@ const struct option opts[] =
 void parse_cli(cli_t* cli, int argc, char* argv[])
 {
     int c;
+    int filter_option = 0, has_expires = 0;
 
-    while ((c = getopt_long(argc, argv, "c:lhm:i:d:e:rsv", opts, NULL)) != -1)
+    while ((c = cli_option(argc, argv, "c:hm:i:d:e:sv", opts)) != -1)
     {
+        if ((c >= 0 && c <= 33) || c == 98 || c == 1000) filter_option = 1;
         switch (c)
         {
             case 'c':
@@ -84,12 +88,12 @@ void parse_cli(cli_t* cli, int argc, char* argv[])
                 break;
 
             case 'm':
-                cli->mode = atoi(optarg);
+                cli->mode = cli_number(optarg, 0, 2);
 
                 break;
 
             case 'i':
-                cli->idx = atoi(optarg);
+                cli->idx = cli_number(optarg, 1, MAX_FILTERS);
 
                 break;
 
@@ -103,33 +107,38 @@ void parse_cli(cli_t* cli, int argc, char* argv[])
 
                 break;
 
+            case 1000:
+                cli->match_all = 1;
+                break;
+
             case 'e':
-                cli->expires = strtoll(optarg, NULL, 10);
+                has_expires = 1;
+                cli->expires = cli_number(optarg, 0, LLONG_MAX);
 
                 break;
 
             case 28:
-                cli->enabled = atoi(optarg);
+                cli->enabled = cli_number(optarg, 0, 1);
 
                 break;
 
             case 29:
-                cli->action = atoi(optarg);
+                cli->action = cli_number(optarg, 0, 1);
 
                 break;
 
             case 30:
-                cli->log = atoi(optarg);
+                cli->log = cli_number(optarg, 0, 1);
 
                 break;
 
             case 31:
-                cli->block_time = atoi(optarg);
+                cli->block_time = cli_number(optarg, -1, 65535);
 
                 break;
 
             case 98:
-                cli->allow_time = atoi(optarg);
+                cli->allow_time = cli_number(optarg, 0, 65535);
 
                 break;
 
@@ -154,52 +163,52 @@ void parse_cli(cli_t* cli, int argc, char* argv[])
                 break;
 
             case 4:
-                cli->min_ttl = atoi(optarg);
+                cli->min_ttl = cli_number(optarg, 0, 255);
 
                 break;
 
             case 5:
-                cli->max_ttl = atoi(optarg);
+                cli->max_ttl = cli_number(optarg, 0, 255);
 
                 break;
 
             case 6:
-                cli->min_len = atoi(optarg);
+                cli->min_len = cli_number(optarg, 0, 65535);
 
                 break;
 
             case 7:
-                cli->max_len = atoi(optarg);
+                cli->max_len = cli_number(optarg, 0, 65535);
 
                 break;
 
             case 8:
-                cli->tos = atoi(optarg);
+                cli->tos = cli_number(optarg, 0, 255);
 
                 break;
 
             case 9:
-                cli->ip_pps = strtoll(optarg, NULL, 10);
+                cli->ip_pps = cli_number(optarg, 0, LLONG_MAX);
 
                 break;
 
             case 10:
-                cli->ip_bps = strtoll(optarg, NULL, 10);
+                cli->ip_bps = cli_number(optarg, 0, LLONG_MAX);
 
                 break;
 
             case 32:
-                cli->flow_pps = strtoll(optarg, NULL, 10);
+                cli->flow_pps = cli_number(optarg, 0, LLONG_MAX);
 
                 break;
 
             case 33:
-                cli->flow_bps = strtoll(optarg, NULL, 10);
+                cli->flow_bps = cli_number(optarg, 0, LLONG_MAX);
 
                 break;
 
             case 11:
-                cli->tcp_enabled = atoi(optarg);
+                cli->tcp_enabled = cli_number(optarg, 0, 1);
 
                 break;
 
@@ -214,47 +223,47 @@ void parse_cli(cli_t* cli, int argc, char* argv[])
                 break;
 
             case 14:
-                cli->tcp_urg = atoi(optarg);
+                cli->tcp_urg = cli_number(optarg, 0, 1);
 
                 break;
 
             case 15:
-                cli->tcp_ack = atoi(optarg);
+                cli->tcp_ack = cli_number(optarg, 0, 1);
 
                 break;
 
             case 16:
-                cli->tcp_rst = atoi(optarg);
+                cli->tcp_rst = cli_number(optarg, 0, 1);
 
                 break;
 
             case 17:
-                cli->tcp_psh = atoi(optarg);
+                cli->tcp_psh = cli_number(optarg, 0, 1);
 
                 break;
 
             case 18:
-                cli->tcp_syn = atoi(optarg);
+                cli->tcp_syn = cli_number(optarg, 0, 1);
 
                 break;
 
             case 19:
-                cli->tcp_fin = atoi(optarg);
+                cli->tcp_fin = cli_number(optarg, 0, 1);
 
                 break;
 
             case 20:
-                cli->tcp_ece = atoi(optarg);
+                cli->tcp_ece = cli_number(optarg, 0, 1);
 
                 break;
 
             case 21:
-                cli->tcp_cwr = atoi(optarg);
+                cli->tcp_cwr = cli_number(optarg, 0, 1);
 
                 break;
 
             case 22:
-                cli->udp_enabled = atoi(optarg);
+                cli->udp_enabled = cli_number(optarg, 0, 1);
 
                 break;
 
@@ -269,27 +278,43 @@ void parse_cli(cli_t* cli, int argc, char* argv[])
                 break;
 
             case 25:
-                cli->icmp_enabled = atoi(optarg);
+                cli->icmp_enabled = cli_number(optarg, 0, 1);
 
                 break;
 
             case 26:
-                cli->icmp_code = atoi(optarg);
+                cli->icmp_code = cli_number(optarg, 0, 255);
 
                 break;
 
             case 27:
-                cli->icmp_type = atoi(optarg);
+                cli->icmp_type = cli_number(optarg, 0, 255);
 
                 break;
 
             case '?':
-                fprintf(stderr, "Missing argument option...\n");
-
-                break;
-
             default:
-                break;
+                cli_invalid(argv[optind - 1]);
         }
+    }
+    if (optind != argc) cli_invalid(argv[optind]);
+    if (cli->help) return;
+    if ((cli->idx && cli->mode != 0) || (cli->save && cli->mode > 1) ||
+        (cli->ip && cli->mode != 1 && cli->mode != 2) ||
+        (cli->v6 && cli->mode != 2))
+        cli_invalid("--mode");
+#ifndef ENABLE_IPV6
+    if (cli->v6) cli_invalid("--v6");
+#endif
+    if ((has_expires && cli->mode != 2) || (filter_option && cli->mode != 0))
+        cli_invalid("--mode");
+    if (cli->mode == 0)
+    {
+        int match = cli->src_ip || cli->dst_ip || cli->src_ip6 || cli->dst_ip6 ||
+                    cli->tcp_enabled == 1 || cli->udp_enabled == 1 || cli->icmp_enabled == 1 ||
+                    cli->min_ttl >= 0 || cli->max_ttl >= 0 || cli->min_len >= 0 ||
+                    cli->max_len >= 0 || cli->tos >= 0 || cli->ip_pps >= 0 || cli->ip_bps >= 0 ||
+                    cli->flow_pps >= 0 || cli->flow_bps >= 0;
+        if (match == cli->match_all) cli_invalid("specify a match or explicitly use --match-all");
     }
 }

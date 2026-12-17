@@ -136,6 +136,29 @@ static __always_inline int check_ip_range_drop(u32 ip);
 // More Info: https://stackoverflow.com/questions/24289599/always-inline-does-not-work-when-function-is-implemented-in-different-file
 #include "helpers.c"
 
+// Read the selector once per decision. A second read after the loop detects
+// reuse of a bank by consecutive updates while a packet was scanning it.
+static __always_inline u32 policy_generation(void)
+{
+#ifdef ENABLE_FILTERS
+    u32 zero = 0;
+    const volatile u32 *gen = bpf_map_lookup_elem(&map_policy, &zero);
+    return gen ? *gen : 0;
+#else
+    return 0;
+#endif
+}
+
+static __always_inline int allow_valid(const allow_value_t *entry, u64 now)
+{
+    return entry && entry->expires > now && entry->generation == policy_generation();
+}
+
+static __always_inline int shield_valid(const shield_value_t *peer, u64 now)
+{
+    return peer && (peer->outbound_expires > now || allow_valid(&peer->inbound, now));
+}
+
 #include <xdp/utils/block.h>
 #include <xdp/utils/pps_rl.h>
 #include <xdp/utils/inbound.h>

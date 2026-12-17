@@ -13,6 +13,7 @@
 #include <net/if.h>
 
 #include <loader/utils/cli.h>
+#include <loader/utils/service.h>
 #include <loader/utils/config.h>
 #include <loader/utils/xdp.h>
 #include <loader/utils/logging.h>
@@ -21,111 +22,6 @@
 
 volatile sig_atomic_t cont = 1;
 int doing_stats = 0;
-
-/**
- * Unpins required BPF maps from file system.
- *
- * @param cfg A pointer to the config structure.
- * @param obj A pointer to the BPF object.
- * @param ignore_errors Whether to ignore errors.
- */
-static void unpin_needed_maps(config__t* cfg, struct bpf_object* obj, int ignore_errors)
-{
-    int ret;
-
-    // Unpin stats map.
-    if ((ret = unpin_bpf_map(obj, XDP_MAP_PIN_DIR, "map_stats")) != 0)
-    {
-        if (!ignore_errors)
-        {
-            log_msg(cfg, 1, 0, "[WARNING] Failed to un-pin BPF map 'map_stats' from file system (%d).", ret);
-        }
-    }
-
-    // Unpin block map.
-    if ((ret = unpin_bpf_map(obj, XDP_MAP_PIN_DIR, "map_block")) != 0)
-    {
-        if (!ignore_errors)
-        {
-            log_msg(cfg, 1, 0, "[WARNING] Failed to un-pin BPF map 'map_block' from file system (%d).", ret);
-        }
-    }
-    // Unpin allow cache map.
-    if ((ret = unpin_bpf_map(obj, XDP_MAP_PIN_DIR, "map_allow")) != 0)
-    {
-        if (!ignore_errors)
-        {
-            log_msg(cfg, 1, 0, "[WARNING] Failed to un-pin BPF map 'map_allow' from file system (%d).", ret);
-        }
-    }
-    // Unpin allow cache map.
-    if ((ret = unpin_bpf_map(obj, XDP_MAP_PIN_DIR, "map_allow_ip")) != 0)
-    {
-        if (!ignore_errors)
-        {
-            log_msg(cfg, 1, 0, "[WARNING] Failed to un-pin BPF map 'map_allow_ip' from file system (%d).", ret);
-        }
-    }
-#ifdef ENABLE_IPV6
-    // Unpin block (IPv6) map.
-    if ((ret = unpin_bpf_map(obj, XDP_MAP_PIN_DIR, "map_block6")) != 0)
-    {
-        if (!ignore_errors)
-        {
-            log_msg(cfg, 1, 0, "[WARNING] Failed to un-pin BPF map 'map_block6' from file system (%d).", ret);
-        }
-    }
-    // Unpin allow cache (IPv6) map.
-    if ((ret = unpin_bpf_map(obj, XDP_MAP_PIN_DIR, "map_allow6")) != 0)
-    {
-        if (!ignore_errors)
-        {
-            log_msg(cfg, 1, 0, "[WARNING] Failed to un-pin BPF map 'map_allow6' from file system (%d).", ret);
-        }
-    }
-    // Unpin allow cache (IPv6) map.
-    if ((ret = unpin_bpf_map(obj, XDP_MAP_PIN_DIR, "map_allow_ip6")) != 0)
-    {
-        if (!ignore_errors)
-        {
-            log_msg(cfg, 1, 0, "[WARNING] Failed to un-pin BPF map 'map_allow_ip6' from file system (%d).", ret);
-        }
-    }
-#endif
-
-#ifdef ENABLE_IP_RANGE_DROP
-    // Unpin IPv4 range drop map.
-    if ((ret = unpin_bpf_map(obj, XDP_MAP_PIN_DIR, "map_range_drop")) != 0)
-    {
-        if (!ignore_errors)
-        {
-            log_msg(cfg, 1, 0, "[WARNING] Failed to un-pin BPF map 'map_range_drop' from file system (%d).", ret);
-        }
-    }
-#endif
-
-#ifdef ENABLE_FILTERS
-    // Unpin filters map.
-    if ((ret = unpin_bpf_map(obj, XDP_MAP_PIN_DIR, "map_filters")) != 0)
-    {
-        if (!ignore_errors)
-        {
-            log_msg(cfg, 1, 0, "[WARNING] Failed to un-pin BPF map 'map_filters' from file system (%d).", ret);
-        }
-    }
-
-#ifdef ENABLE_FILTER_LOGGING
-    // Unpin filters log map.
-    if ((ret = unpin_bpf_map(obj, XDP_MAP_PIN_DIR, "map_filter_log")) != 0)
-    {
-        if (!ignore_errors)
-        {
-            log_msg(cfg, 1, 0, "[WARNING] Failed to un-pin BPF map 'map_filter_log' from file system (%d).", ret);
-        }
-    }
-#endif
-#endif
-}
 
 #ifdef ENABLE_RODATA_MY_IP
 typedef struct
@@ -277,6 +173,119 @@ static void detach_attached_interfaces(config__t *cfg, struct xdp_program *prog,
     }
 }
 
+typedef struct
+{
+    int stats, filters, policy, ranges;
+    int my_ip, arp, my_ip6, ndp;
+} policy_maps_t;
+
+static int prepare_policy(struct xdp_program *prog, policy_maps_t *m)
+{
+    // The selector and filter bank may still match when the shield ABI changes.
+    struct bpf_object *obj = get_bpf_obj(prog);
+    static const struct { const char *name; u32 key, value; } caches[] = {
+        {"map_allow", sizeof(allow_key4_t), sizeof(allow_value_t)},
+        {"map_allow_ip", sizeof(u32), sizeof(shield_value_t)},
+#ifdef ENABLE_IPV6
+        {"map_allow6", sizeof(allow_key6_t), sizeof(allow_value_t)},
+        {"map_allow_ip6", sizeof(u128), sizeof(shield_value_t)},
+#endif
+    };
+    for (size_t i = 0; i < sizeof(caches) / sizeof(*caches); i++)
+    {
+        struct bpf_map *map = bpf_object__find_map_by_name(obj, caches[i].name);
+        if (!map || bpf_map__type(map) != BPF_MAP_TYPE_LRU_HASH ||
+            bpf_map__key_size(map) != caches[i].key || bpf_map__value_size(map) != caches[i].value)
+        {
+            fprintf(stderr, "Incompatible '%s'. Rebuild the loader and XDP object together.\n", caches[i].name);
+            return -1;
+        }
+    }
+    m->stats = prepare_map(prog, "map_stats", BPF_MAP_TYPE_PERCPU_ARRAY, sizeof(u32), sizeof(stats_t), 1);
+    if (m->stats < 0) return -1;
+#ifdef ENABLE_FILTERS
+    m->filters = prepare_map(prog, "map_filters", BPF_MAP_TYPE_ARRAY, sizeof(u32), sizeof(filter_t), 2 * MAX_FILTERS);
+    m->policy = prepare_map(prog, "map_policy", BPF_MAP_TYPE_ARRAY, sizeof(u32), sizeof(u32), 1);
+    if (m->filters < 0 || m->policy < 0) return -1;
+#else
+    if (bpf_object__find_map_by_name(get_bpf_obj(prog), "map_filters")) return -1;
+#endif
+#ifdef ENABLE_IP_RANGE_DROP
+    m->ranges = prepare_map(prog, "map_range_drop", BPF_MAP_TYPE_LPM_TRIE, sizeof(lpm_trie_key_t), sizeof(u64), MAX_IP_RANGES);
+    if (m->ranges < 0) return -1;
+#endif
+#ifdef ENABLE_ARP_FILTER
+    m->my_ip = prepare_map(prog, "map_my_ip", BPF_MAP_TYPE_HASH, sizeof(u32), sizeof(u8), MAX_MY_IPS);
+    m->arp = prepare_map(prog, "map_arp_enabled", BPF_MAP_TYPE_ARRAY, sizeof(u32), sizeof(u32), 1);
+    if (m->my_ip < 0 || m->arp < 0) return -1;
+#endif
+#ifdef ENABLE_NDP_FILTER
+    m->my_ip6 = prepare_map(prog, "map_my_ip6", BPF_MAP_TYPE_HASH, sizeof(u128), sizeof(u8), MAX_MY_IP6S);
+    m->ndp = prepare_map(prog, "map_ndp_enabled", BPF_MAP_TYPE_ARRAY, sizeof(u32), sizeof(u32), 1);
+    if (m->my_ip6 < 0 || m->ndp < 0) return -1;
+#endif
+    return 0;
+}
+
+// Publish the filter bank last. Reconcile previously completed maps if a
+// later operation fails, keeping the previous userspace config for retries.
+static int apply_policy(policy_maps_t *m, config__t *next, config__t *old)
+{
+    int v4_done = 0, v6_done = 0;
+#ifdef ENABLE_IP_RANGE_DROP
+    range_delta_t delta = {0};
+#endif
+#ifdef ENABLE_RODATA_MY_IP
+    int sync_ips = !old;
+#else
+    int sync_ips = 1;
+#endif
+#ifdef ENABLE_ARP_FILTER
+    if (sync_ips)
+    {
+        if (sync_local_ips(m->my_ip, m->arp, AF_INET, next->my_ips, next->my_ips_cnt)) goto failed;
+        v4_done = 1;
+    }
+#endif
+#ifdef ENABLE_NDP_FILTER
+    if (sync_ips)
+    {
+        if (sync_local_ips(m->my_ip6, m->ndp, AF_INET6, next->my_ip6s, next->my_ip6s_cnt)) goto failed;
+        v6_done = 1;
+    }
+#endif
+#ifdef ENABLE_IP_RANGE_DROP
+    if (update_range_drops(m->ranges, next, &delta)) goto failed;
+#endif
+#ifdef ENABLE_FILTERS
+    if (update_filters(m->filters, m->policy, next)) goto failed;
+#endif
+#ifdef ENABLE_IP_RANGE_DROP
+    finish_range_drops(m->ranges, &delta, 0);
+#endif
+    return 0;
+
+failed:
+    {
+        int err = 0;
+#ifdef ENABLE_IP_RANGE_DROP
+        err = finish_range_drops(m->ranges, &delta, 1);
+#endif
+        if (!old) return -1;
+        if (v6_done) err |= sync_local_ips(m->my_ip6, m->ndp, AF_INET6, old->my_ip6s, old->my_ip6s_cnt);
+        if (v4_done) err |= sync_local_ips(m->my_ip, m->arp, AF_INET, old->my_ips, old->my_ips_cnt);
+        if (err) log_msg(old, 0, 1, "[ERROR] Incomplete policy rollback. Will retry.");
+    }
+    return -1;
+}
+
+static int same_config(const struct stat *a, const struct stat *b)
+{
+    return a->st_dev == b->st_dev && a->st_ino == b->st_ino && a->st_size == b->st_size &&
+           a->st_mtim.tv_sec == b->st_mtim.tv_sec && a->st_mtim.tv_nsec == b->st_mtim.tv_nsec &&
+           a->st_ctim.tv_sec == b->st_ctim.tv_sec && a->st_ctim.tv_nsec == b->st_ctim.tv_nsec;
+}
+
 int main(int argc, char *argv[])
 {
     int ret;
@@ -292,6 +301,9 @@ int main(int argc, char *argv[])
     {
         setvbuf(stdout, NULL, _IOFBF, 65536);
     }
+
+    // Recovery must also work when the config has been modified or removed.
+    if (argc == 2 && !strcmp(argv[1], "--cleanup-service")) return cleanup_service();
 
     // Parse the command line.
     cli_t cli = {0};
@@ -327,10 +339,16 @@ int main(int argc, char *argv[])
     cfg_overrides.stats_per_second = cli.stats_per_second;
     cfg_overrides.stdout_update_time = cli.stdout_update_time;
 
-    // Load config.
-    if ((ret = load_cfg(&cfg, cli.cfg_file, 1, &cfg_overrides)) != 0)
+    // Hold the writer lock from the initial snapshot through pinning.
+    int lock = cli.list ? -1 : lock_policy();
+    if (!cli.list && lock < 0) return EXIT_FAILURE;
+    struct stat last_config, after;
+    if (stat(cli.cfg_file, &last_config) ||
+        load_cfg(&cfg, cli.cfg_file, 1, &cfg_overrides) ||
+        stat(cli.cfg_file, &after) || !same_config(&last_config, &after))
     {
-        fprintf(stderr, "[ERROR] Failed to load config from file system (%s)(%d).\n", cli.cfg_file, ret);
+        fprintf(stderr, "[ERROR] Cannot read a stable configuration from %s.\n", cli.cfg_file);
+        free_cfg(&cfg);
 
         return EXIT_FAILURE;
     }
@@ -342,6 +360,15 @@ int main(int argc, char *argv[])
         free_cfg(&cfg);
 
         return EXIT_SUCCESS;
+    }
+
+    // Hold the separate pin-directory lock for the lifetime of this loader.
+    int owner = cfg.pin_maps ? claim_pins() : -1;
+    if (cfg.pin_maps && owner < 0)
+    {
+        fprintf(stderr, "[ERROR] Cannot claim the shared pin directory. Check for another running xdpfw with pin_maps enabled.\n");
+        free_cfg(&cfg);
+        return EXIT_FAILURE;
     }
 
     // Sync cached log sink after config load.
@@ -465,29 +492,6 @@ int main(int argc, char *argv[])
         return EXIT_FAILURE;
     }
 
-    // Verify map_stats ABI matches compiled stats_t before attaching to interfaces.
-    {
-        struct bpf_object *obj = get_bpf_obj(prog);
-        struct bpf_map *stats_map = obj ? bpf_object__find_map_by_name(obj, "map_stats") : NULL;
-        if (!stats_map)
-        {
-            log_msg(&cfg, 0, 1, "[ERROR] Failed to find 'map_stats' BPF map.");
-            xdp_program__close(prog);
-            log_close();
-            free_cfg(&cfg);
-            return EXIT_FAILURE;
-        }
-        if (bpf_map__value_size(stats_map) != sizeof(stats_t))
-        {
-            log_msg(&cfg, 0, 1, "[ERROR] 'map_stats' value size mismatch (BPF=%u, userspace=%zu); rebuild/reinstall xdpfw and xdp_prog.o together.",
-                    bpf_map__value_size(stats_map), sizeof(stats_t));
-            xdp_program__close(prog);
-            log_close();
-            free_cfg(&cfg);
-            return EXIT_FAILURE;
-        }
-    }
-
 #ifdef ENABLE_RODATA_MY_IP
     xdp_rodata_cfg_t rodata_initial = {0};
     my_ip_snapshot_t ip_snap_initial = {0};
@@ -523,10 +527,20 @@ int main(int argc, char *argv[])
     }
 #endif
 
+    policy_maps_t maps = {0};
+    if (prepare_policy(prog, &maps) || apply_policy(&maps, &cfg, NULL))
+    {
+        log_msg(&cfg, 0, 1, "[ERROR] Initial policy failed. No interface was attached.");
+        xdp_program__close(prog);
+        log_close();
+        free_cfg(&cfg);
+        return EXIT_FAILURE;
+    }
+
     int if_idx[MAX_INTERFACES] = {0};
     int attach_success = 0;
 
-    // Attach XDP program to interface(s).
+    // Resolve once. The configuration can change before service cleanup.
     for (int i = 0; i < cfg.interfaces_cnt; i++)
     {
         const char* interface = cfg.interfaces[i];
@@ -548,7 +562,21 @@ int main(int argc, char *argv[])
             continue;
         }
         if_idx[i] = (int)idx;
-
+    }
+    if (record_service(maps.stats, if_idx))
+    {
+        log_msg(&cfg, 0, 1, "[ERROR] Cannot record service ownership. No interface was attached.");
+        xdp_program__close(prog);
+        log_close();
+        free_cfg(&cfg);
+        return EXIT_FAILURE;
+    }
+    signal(SIGINT, hdl_signal);
+    signal(SIGTERM, hdl_signal);
+    for (int i = 0; cont && i < cfg.interfaces_cnt; i++)
+    {
+        if (!if_idx[i]) continue;
+        const char *interface = cfg.interfaces[i];
         log_msg(&cfg, 3, 0, "Interface index for '%s' => %d.", interface, if_idx[i]);
 
         log_msg(&cfg, 2, 0, "Attaching XDP program to interface '%s'...", interface);
@@ -588,36 +616,9 @@ int main(int argc, char *argv[])
     log_msg(&cfg, 2, 0, "Retrieving BPF map FDs...");
 
     // Retrieve BPF maps.
-    int map_stats = get_map_fd(prog, "map_stats");
-
-    if (map_stats < 0)
-    {
-        log_msg(&cfg, 0, 1, "[ERROR] Failed to find 'map_stats' BPF map.");
-        detach_attached_interfaces(&cfg, prog, if_idx, cli.skb, cli.offload);
-        xdp_program__close(prog);
-        log_close();
-        free_cfg(&cfg);
-
-        return EXIT_FAILURE;
-    }
+    int map_stats = maps.stats;
 
 #ifdef ENABLE_FILTERS
-    int map_filters = get_map_fd(prog, "map_filters");
-
-    // Check for valid maps.
-    if (map_filters < 0)
-    {
-        log_msg(&cfg, 0, 1, "[ERROR] Failed to find 'map_filters' BPF map.");
-        detach_attached_interfaces(&cfg, prog, if_idx, cli.skb, cli.offload);
-        xdp_program__close(prog);
-        log_close();
-        free_cfg(&cfg);
-
-        return EXIT_FAILURE;
-    }
-
-    log_msg(&cfg, 3, 0, "map_filters FD => %d.", map_filters);
-
 #ifdef ENABLE_FILTER_LOGGING
     int map_filter_log = get_map_fd(prog, "map_filter_log");
 
@@ -636,29 +637,6 @@ int main(int argc, char *argv[])
 #endif
 #endif
 
-#ifdef ENABLE_ARP_FILTER
-    int map_my_ip = get_map_fd(prog, "map_my_ip");
-    int map_arp_enabled = get_map_fd(prog, "map_arp_enabled");
-#endif
-
-#ifdef ENABLE_NDP_FILTER
-    int map_ndp_enabled = get_map_fd(prog, "map_ndp_enabled");
-    int map_my_ip6 = get_map_fd(prog, "map_my_ip6");
-#endif
-
-#ifdef ENABLE_IP_RANGE_DROP
-    int map_range_drop = get_map_fd(prog, "map_range_drop");
-
-    if (map_range_drop < 0)
-    {
-        log_msg(&cfg, 1, 0, "[WARNING] Failed to find 'map_range_drop' BPF map. IP range drops will be disabled...");
-    }
-    else
-    {
-        log_msg(&cfg, 3, 0, "map_range_drop FD => %d.", map_range_drop);
-    }
-#endif
-
     log_msg(&cfg, 3, 0, "map_stats FD => %d.", map_stats);
 
     // Pin BPF maps to file system if we need to.
@@ -669,150 +647,10 @@ int main(int argc, char *argv[])
 
         struct bpf_object* obj = get_bpf_obj(prog);
 
-        // There are times where the BPF maps from the last run weren't cleaned up properly.
-        // So it's best to attempt to unpin the maps before pinning while ignoring errors.
-        unpin_needed_maps(&cfg, obj, 1);
-
-        // Pin the stats map.
-        if ((ret = pin_bpf_map(obj, XDP_MAP_PIN_DIR, "map_stats")) != 0)
-        {
-            log_msg(&cfg, 1, 0, "[WARNING] Failed to pin 'map_stats' to file system (%d)...", ret);
-        }
-        else
-        {
-            log_msg(&cfg, 3, 0, "BPF map 'map_stats' pinned to '%s/map_stats'.", XDP_MAP_PIN_DIR);
-        }
-
-        // Pin the block maps.
-        if ((ret = pin_bpf_map(obj, XDP_MAP_PIN_DIR, "map_block")) != 0)
-        {
-            log_msg(&cfg, 1, 0, "[WARNING] Failed to pin 'map_block' to file system (%d)...", ret);
-        }
-        else
-        {
-            log_msg(&cfg, 3, 0, "BPF map 'map_block' pinned to '%s/map_block'.", XDP_MAP_PIN_DIR);
-        }
-        // Pin the allow cache maps.
-        if ((ret = pin_bpf_map(obj, XDP_MAP_PIN_DIR, "map_allow")) != 0)
-        {
-            log_msg(&cfg, 1, 0, "[WARNING] Failed to pin 'map_allow' to file system (%d)...", ret);
-        }
-        else
-        {
-            log_msg(&cfg, 3, 0, "BPF map 'map_allow' pinned to '%s/map_allow'.", XDP_MAP_PIN_DIR);
-        }
-        // Pin the allow cache maps.
-        if ((ret = pin_bpf_map(obj, XDP_MAP_PIN_DIR, "map_allow_ip")) != 0)
-        {
-            log_msg(&cfg, 1, 0, "[WARNING] Failed to pin 'map_allow_ip' to file system (%d)...", ret);
-        }
-        else
-        {
-            log_msg(&cfg, 3, 0, "BPF map 'map_allow_ip' pinned to '%s/map_allow_ip'.", XDP_MAP_PIN_DIR);
-        }
-#ifdef ENABLE_IPV6
-        if ((ret = pin_bpf_map(obj, XDP_MAP_PIN_DIR, "map_block6")) != 0)
-        {
-            log_msg(&cfg, 1, 0, "[WARNING] Failed to pin 'map_block6' to file system (%d)...", ret);
-        }
-        else
-        {
-            log_msg(&cfg, 3, 0, "BPF map 'map_block6' pinned to '%s/map_block6'.", XDP_MAP_PIN_DIR);
-        }
-        if ((ret = pin_bpf_map(obj, XDP_MAP_PIN_DIR, "map_allow6")) != 0)
-        {
-            log_msg(&cfg, 1, 0, "[WARNING] Failed to pin 'map_allow6' to file system (%d)...", ret);
-        }
-        else
-        {
-            log_msg(&cfg, 3, 0, "BPF map 'map_allow6' pinned to '%s/map_allow6'.", XDP_MAP_PIN_DIR);
-        }
-        if ((ret = pin_bpf_map(obj, XDP_MAP_PIN_DIR, "map_allow_ip6")) != 0)
-        {
-            log_msg(&cfg, 1, 0, "[WARNING] Failed to pin 'map_allow_ip6' to file system (%d)...", ret);
-        }
-        else
-        {
-            log_msg(&cfg, 3, 0, "BPF map 'map_allow_ip6' pinned to '%s/map_allow_ip6'.", XDP_MAP_PIN_DIR);
-        }
-#endif
-
-#ifdef ENABLE_IP_RANGE_DROP
-        // Pin the IPv4 range drop map.
-        if ((ret = pin_bpf_map(obj, XDP_MAP_PIN_DIR, "map_range_drop")) != 0)
-        {
-            log_msg(&cfg, 1, 0, "[WARNING] Failed to pin 'map_range_drop' to file system (%d)...", ret);
-        }
-        else
-        {
-            log_msg(&cfg, 3, 0, "BPF map 'map_range_drop' pinned to '%s/map_range_drop'.", XDP_MAP_PIN_DIR);
-        }
-#endif
-
-#ifdef ENABLE_FILTERS
-        // Pin the filters map.
-        if ((ret = pin_bpf_map(obj, XDP_MAP_PIN_DIR, "map_filters")) != 0)
-        {
-            log_msg(&cfg, 1, 0, "[WARNING] Failed to pin 'map_filters' to file system (%d)...", ret);
-        }
-        else
-        {
-            log_msg(&cfg, 3, 0, "BPF map 'map_filters' pinned to '%s/map_filters'.", XDP_MAP_PIN_DIR);
-        }
-
-#ifdef ENABLE_FILTER_LOGGING
-        // Pin the filters log map.
-        if ((ret = pin_bpf_map(obj, XDP_MAP_PIN_DIR, "map_filter_log")) != 0)
-        {
-            log_msg(&cfg, 1, 0, "[WARNING] Failed to pin 'map_filter_log' to file system (%d)...", ret);
-        }
-        else
-        {
-            log_msg(&cfg, 3, 0, "BPF map 'map_filter_log' pinned to '%s/map_filter_log'.", XDP_MAP_PIN_DIR);
-        }
-#endif
-#endif
+        sync_pins(&cfg, obj, 1);
     }
 
-#ifdef ENABLE_FILTERS
-    log_msg(&cfg, 2, 0, "Updating filters...");
-
-    // Update filters.
-    if (update_filters(map_filters, &cfg) != 0)
-    {
-        log_msg(&cfg, 0, 1, "[ERROR] Failed to populate filter map.");
-    }
-#endif
-
-#ifdef ENABLE_ARP_FILTER
-    if ((ret = sync_local_ips(map_my_ip, map_arp_enabled, AF_INET, cfg.my_ips, cfg.my_ips_cnt)) != 0)
-    {
-        log_msg(&cfg, 0, 1, "[ERROR] Failed to synchronize my_ips (%d).", ret);
-    }
-#endif
-#ifdef ENABLE_NDP_FILTER
-    if ((ret = sync_local_ips(map_my_ip6, map_ndp_enabled, AF_INET6, cfg.my_ip6s, cfg.my_ip6s_cnt)) != 0)
-    {
-        log_msg(&cfg, 0, 1, "[ERROR] Failed to synchronize my_ip6s (%d).", ret);
-    }
-#endif
-
-#ifdef ENABLE_IP_RANGE_DROP
-    if (map_range_drop > -1)
-    {
-        log_msg(&cfg, 2, 0, "Updating IP drop ranges...");
-
-        // Update IP range drops.
-        if (update_range_drops(map_range_drop, &cfg) != 0)
-        {
-            log_msg(&cfg, 0, 1, "[ERROR] Failed to populate IP range drop map.");
-        }
-    }
-#endif
-
-    // Signal.
-    signal(SIGINT, hdl_signal);
-    signal(SIGTERM, hdl_signal);
+    close(lock);
 
     // Receive CPU count for stats map parsing.
     int cpus = libbpf_num_possible_cpus();
@@ -825,8 +663,6 @@ int main(int argc, char *argv[])
 
     // Create last updated variables.
     u64 last_update_check_ms = start_ms;
-    time_t last_config_check = time(NULL);
-
     struct stat conf_stat;
 
     // Check if we're doing stats.
@@ -853,108 +689,48 @@ int main(int argc, char *argv[])
         {
             log_msg(&cfg, 6, 0, "Checking for config updates...");
 
-            // Check if config file have been modified
-            if (stat(cli.cfg_file, &conf_stat) == 0 && conf_stat.st_mtime > last_config_check) {
-                log_msg(&cfg, 3, 0, "Config file change detected during update. Attempting to reload config...");
-
-                // Reload config.
-                int prev_update_time = cfg.update_time;
-                char* prev_log_file = cfg.log_file ? strdup(cfg.log_file) : NULL;
-                if ((ret = load_cfg(&cfg, cli.cfg_file, 1, &cfg_overrides)) != 0)
+            // Re-stat after taking the lock so a waiting CLI writer cannot be overwritten.
+            if (!stat(cli.cfg_file, &conf_stat) && !same_config(&conf_stat, &last_config) &&
+                (lock = lock_policy()) >= 0)
+            {
+                config__t candidate = {0};
+                if (stat(cli.cfg_file, &conf_stat) ||
+                    load_cfg(&candidate, cli.cfg_file, 1, &cfg_overrides) ||
+                    stat(cli.cfg_file, &after) || !same_config(&conf_stat, &after) ||
+                    apply_policy(&maps, &candidate, &cfg))
                 {
-                    log_msg(&cfg, 1, 0, "[WARNING] Failed to load config after update check (%d)...", ret);
+                    log_msg(&cfg, 0, 1, "[ERROR] Config reload failed. Keeping previous configuration and retrying.");
+                    free_cfg(&candidate);
                 }
                 else
                 {
-                    int reload_ok = 1;
-                    int log_file_changed = !((prev_log_file == NULL && cfg.log_file == NULL) ||
-                                             (prev_log_file != NULL && cfg.log_file != NULL &&
-                                              strcmp(prev_log_file, cfg.log_file) == 0));
-
-                    log_sync_sink(cfg.log_file);
-                    if (log_file_changed)
-                    {
+#ifdef ENABLE_RODATA_MY_IP
+                    xdp_rodata_cfg_t rodata_new = {0};
+                    my_ip_snapshot_t ip_snap_new = {0};
+                    build_rodata_cfg(&candidate, &rodata_new, &ip_snap_new, 0);
+                    if (memcmp(&ip_snap_new, &ip_snap_initial, sizeof(ip_snap_new)))
+                        log_msg(&cfg, 1, 0, "[WARNING] 'my_ips'/'my_ip6s' changed while frozen in .rodata.cfg. Restart xdpfw to apply.");
+#endif
+                    if (!!cfg.log_file != !!candidate.log_file ||
+                        (cfg.log_file && strcmp(cfg.log_file, candidate.log_file)))
                         reset_stats_log_state();
-                    }
-
-                    // Make sure we set doing_stats properly.
-                    if (!cfg.no_stats && !doing_stats)
-                    {
-                        doing_stats = 1;
-                    }
-                    else if (cfg.no_stats && doing_stats)
+                    if (doing_stats && candidate.no_stats)
                     {
                         if (isatty(STDOUT_FILENO))
                         {
                             printf("\r\033[K");
                             fflush(stdout);
                         }
-                        doing_stats = 0;
                         reset_stats_state();
                     }
-
-#ifdef ENABLE_FILTERS
-                    // Update filters.
-                    if (update_filters(map_filters, &cfg) != 0)
-                    {
-                        log_msg(&cfg, 0, 1, "[ERROR] Failed to update filter map.");
-                        reload_ok = 0;
-                    }
-#endif
-
-#ifdef ENABLE_RODATA_MY_IP
-                    {
-                        xdp_rodata_cfg_t rodata_new = {0};
-                        my_ip_snapshot_t ip_snap_new = {0};
-                        build_rodata_cfg(&cfg, &rodata_new, &ip_snap_new, 0);
-                        if (memcmp(&ip_snap_new, &ip_snap_initial, sizeof(ip_snap_new)) != 0)
-                        {
-                            log_msg(&cfg, 1, 0, "[WARNING] 'my_ips'/'my_ip6s' changed while frozen in .rodata.cfg; restart xdpfw to apply.");
-                        }
-                    }
-#else
-#ifdef ENABLE_ARP_FILTER
-                    if ((ret = sync_local_ips(map_my_ip, map_arp_enabled, AF_INET, cfg.my_ips, cfg.my_ips_cnt)) != 0)
-                    {
-                        log_msg(&cfg, 0, 1, "[ERROR] Failed to synchronize my_ips (%d).", ret);
-                        reload_ok = 0;
-                    }
-#endif
-#ifdef ENABLE_NDP_FILTER
-                    if ((ret = sync_local_ips(map_my_ip6, map_ndp_enabled, AF_INET6, cfg.my_ip6s, cfg.my_ip6s_cnt)) != 0)
-                    {
-                        log_msg(&cfg, 0, 1, "[ERROR] Failed to synchronize my_ip6s (%d).", ret);
-                        reload_ok = 0;
-                    }
-#endif
-#endif
-
-#ifdef ENABLE_IP_RANGE_DROP
-                    if (map_range_drop > -1)
-                    {
-                        if (update_range_drops(map_range_drop, &cfg) != 0)
-                        {
-                            log_msg(&cfg, 0, 1, "[ERROR] Failed to update IP range drop map.");
-                            reload_ok = 0;
-                        }
-                    }
-#endif
-
-                    // Update last check timer and log success only when all map updates succeeded.
-                    if (reload_ok)
-                    {
-                        log_msg(&cfg, 4, 0, "Config reloaded successfully...");
-                        last_config_check = conf_stat.st_mtime;
-                    }
-                    else
-                    {
-                        // Keep the last known-good polling interval so retries still run even if the failed config set update_time=0.
-                        cfg.update_time = prev_update_time;
-                    }
-
+                    free_cfg(&cfg);
+                    cfg = candidate;
+                    log_sync_sink(cfg.log_file);
+                    doing_stats = !cfg.no_stats;
+                    last_config = conf_stat;
+                    log_msg(&cfg, 4, 0, "Config reloaded successfully...");
                 }
-                free(prev_log_file);
-
+                close(lock);
             }
 
             // Update last updated variable.
@@ -1043,14 +819,17 @@ int main(int argc, char *argv[])
     detach_attached_interfaces(&cfg, prog, if_idx, cli.skb, cli.offload);
 
     // Unpin maps from file system.
-    if (pin_maps)
+    if (pin_maps && (lock = lock_policy()) >= 0)
     {
         log_msg(&cfg, 2, 0, "Un-pinning BPF maps from file system...");
 
         struct bpf_object* obj = get_bpf_obj(prog);
 
-        unpin_needed_maps(&cfg, obj, 0);
+        sync_pins(&cfg, obj, 0);
+        close(lock);
     }
+
+    if (owner >= 0) close(owner);
 
     // Lastly, close the XDP program.
     xdp_program__close(prog);

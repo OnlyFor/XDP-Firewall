@@ -15,6 +15,7 @@
 
 struct rule_ctx
 {
+    u32 bank;
     int matched;
     int action;
     u8 has_src_ip;

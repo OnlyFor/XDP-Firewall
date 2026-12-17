@@ -124,8 +124,7 @@ struct filter
     unsigned int do_ip_bps : 1;
 #endif
 
-    // Zero-based config index before compaction. Reuse the alignment gap
-    // before ip_bps so the per-CPU rule stride stays unchanged.
+    // Zero-based config index before compaction.
     u32 config_idx;
 
 #ifdef ENABLE_RL_IP
@@ -231,6 +230,22 @@ struct lpm_trie_key
     u32 prefix_len;
     u32 data;
 } typedef lpm_trie_key_t;
+
+// A policy switch invalidates old admissions even if an in-flight packet
+// finishes inserting an old-generation entry after publication.
+typedef struct
+{
+    u64 expires;
+    u64 generation;
+} allow_value_t;
+
+// One revocation key, two independent grants. Only rule-derived trust is
+// invalidated by reload. The socket grant cannot inherit a longer rule TTL.
+typedef struct
+{
+    allow_value_t inbound;
+    u64 outbound_expires;
+} shield_value_t;
 
 struct allow_key4
 {

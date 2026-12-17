@@ -1,10 +1,13 @@
 // Exercise the real GC entry point and loader reconciliation without pinned maps.
 #include <assert.h>
+#include <loader/utils/helpers.h>
+#define lock_policy() 0
 #define main xdpfw_del_main
 #include <rule_del/prog.c>
 #undef main
+#undef lock_policy
 
-enum { LOCAL = 1, ENABLED, FLOW4, FLOW6, SHIELD, BLOCK };
+enum { LOCAL = 1, ENABLED, FLOW4, FLOW6, SHIELD, BLOCK, POLICY, SHIELD6, BLOCK6, RANGES };
 static unsigned char keys[MAX_MY_IPS + MAX_MY_IP6S][16];
 static int width, capacity, count, fail_at;
 static u32 enabled;
@@ -33,6 +36,9 @@ int libbpf_num_possible_cpus(void) { return 1; }
 int bpf_obj_get(const char *path)
 {
     const char *name = strrchr(path, '/') + 1;
+    if (!strcmp(name, "map_policy")) return POLICY;
+    if (!strcmp(name, "map_allow_ip6")) return SHIELD6;
+    if (!strcmp(name, "map_block6")) return BLOCK6;
     if (!strcmp(name, "map_allow")) return FLOW4;
     if (!strcmp(name, "map_allow6")) return FLOW6;
     if (!strncmp(name, "map_allow_ip", 12)) return SHIELD;
@@ -40,16 +46,38 @@ int bpf_obj_get(const char *path)
     assert(0);
 }
 
+static int churn, steps;
+
+int bpf_obj_get_info_by_fd(int fd, void *data, __u32 *len)
+{
+    struct bpf_map_info *info = data;
+    info->max_entries = 1;
+    info->type = fd == POLICY ? BPF_MAP_TYPE_ARRAY : BPF_MAP_TYPE_LRU_HASH;
+    info->value_size = fd == SHIELD || fd == SHIELD6 ? sizeof(shield_value_t) : fd == POLICY ? sizeof(u32) : (fd == BLOCK || fd == BLOCK6 ? sizeof(u64) : sizeof(allow_value_t));
+    info->key_size = fd == FLOW4 ? sizeof(allow_key4_t) :
+#ifdef ENABLE_IPV6
+                     fd == FLOW6 ? sizeof(allow_key6_t) :
+#endif
+                     fd == SHIELD6 || fd == BLOCK6 ? sizeof(u128) : sizeof(u32);
+    return 0;
+}
+
 int bpf_map_get_next_key(int fd, const void *key, void *next)
 {
-    if (fd == LOCAL)
+    if (fd == LOCAL || fd == RANGES)
     {
         int i = key ? key_index(key) + 1 : 0;
         if (i >= count) return fail(ENOENT);
         memcpy(next, keys[i], width);
         return 0;
     }
-    if (key || fd == BLOCK || fd == SHIELD) return fail(ENOENT);
+    if (churn && fd == FLOW4)
+    {
+        assert(++steps <= 3);
+        *(allow_key4_t *)next = (allow_key4_t){.protocol = IPPROTO_UDP};
+        return 0;
+    }
+    if (key || fd == BLOCK || fd == SHIELD || fd == BLOCK6 || fd == SHIELD6) return fail(ENOENT);
     if (fd == FLOW4)
         *(allow_key4_t *)next = (allow_key4_t){.protocol = protocol};
 #ifdef ENABLE_IPV6
@@ -68,10 +96,16 @@ int bpf_map_lookup_elem(int fd, const void *key, void *value)
         *(u32 *)value = enabled;
         return 0;
     }
+    if (fd == POLICY) { *(u32 *)value = 0; return 0; }
+    if (fd == BLOCK6) fd = BLOCK;
+    if (fd == SHIELD6) fd = SHIELD;
     if (fd == BLOCK && !blocked) return fail(ENOENT);
     if (fd == SHIELD && !shielded) return fail(ENOENT);
     if (fd == SHIELD && shielded < 0) return fail(EIO);
-    *(u64 *)value = expired || fd == BLOCK ? 0 : ~0ULL;
+    if (fd == BLOCK) *(u64 *)value = 0;
+    else if (fd == SHIELD)
+        *(shield_value_t *)value = (shield_value_t){.outbound_expires = ~0ULL};
+    else *(allow_value_t *)value = (allow_value_t){.expires = expired ? 0 : ~0ULL};
     return 0;
 }
 
@@ -83,15 +117,15 @@ int bpf_map_update_elem(int fd, const void *key, const void *value, __u64 flags)
         enabled = *(const u32 *)value;
         return 0;
     }
-    assert(fd == LOCAL && count < capacity && key_index(key) == -1);
-    assert(*(const u8 *)value == 1);
+    assert((fd == LOCAL || fd == RANGES) && count < capacity && key_index(key) == -1);
+    if (fd == LOCAL) assert(*(const u8 *)value == 1);
     memcpy(keys[count++], key, width);
     return 0;
 }
 
 int bpf_map_delete_elem(int fd, const void *key)
 {
-    if (fd == LOCAL)
+    if (fd == LOCAL || fd == RANGES)
     {
         if (fail_at && --fail_at == 0) return fail(EPERM);
         int idx = key_index(key);
@@ -155,8 +189,46 @@ static void test_addresses(int family)
     assert(sync_local_ips(LOCAL, ENABLED, family, ips, 1) == -EPERM && !enabled && count == 0);
 }
 
+static int sync_ranges(config__t *cfg)
+{
+    range_delta_t delta;
+    if (update_range_drops(RANGES, cfg, &delta)) return -1;
+    return finish_range_drops(RANGES, &delta, 0);
+}
+
+static void test_ranges(void)
+{
+    width = sizeof(lpm_trie_key_t);
+    capacity = 8;
+    config__t cfg = {0};
+    cfg.drop_ranges[0] = "192.0.2.42/24";
+    cfg.drop_ranges[1] = "192.0.2.0/24";
+    cfg.drop_ranges[2] = "192.0.2.42/32";
+    cfg.drop_ranges[3] = "0.0.0.0/0";
+    assert(!sync_ranges(&cfg) && count == 3);
+    lpm_trie_key_t parent = {.prefix_len=24, .data=inet_addr("192.0.2.0")};
+    lpm_trie_key_t child = {.prefix_len=32, .data=inet_addr("192.0.2.42")};
+    assert(key_index(&parent) >= 0 && key_index(&child) >= 0);
+    cfg.drop_ranges[0] = "198.51.100.0/24";
+    cfg.drop_ranges[1] = cfg.drop_ranges[3] = NULL;
+    fail_at = 3; // Add one prefix, delete one, then fail on the next deletion.
+    assert(sync_ranges(&cfg) && count == 3 && key_index(&parent) >= 0);
+    range_delta_t delta;
+    assert(!update_range_drops(RANGES, &cfg, &delta) && count == 2);
+    // A failed filter publication must also restore live-only prefixes.
+    assert(!finish_range_drops(RANGES, &delta, 1) && count == 3 && key_index(&parent) >= 0);
+    assert(!sync_ranges(&cfg) && count == 2);
+    assert(key_index(&parent) == -1 && key_index(&child) >= 0);
+    cfg.drop_ranges[0] = cfg.drop_ranges[2] = NULL;
+    assert(!sync_ranges(&cfg) && !count);
+}
+
 int main(void)
 {
+    shield_value_t mixed = {.inbound = {.generation = 2, .expires = 300}, .outbound_expires = 200};
+    assert(!stale_shield(&mixed, 199, 3) && stale_shield(&mixed, 200, 3));
+    assert(!stale_shield(&mixed, 200, 2) && stale_shield(&mixed, 300, 2));
+    test_ranges();
     test_addresses(AF_INET);
     test_addresses(AF_INET6);
     check_gc(IPPROTO_UDP, 0, 0, 0, 0);
@@ -165,6 +237,11 @@ int main(void)
     check_gc(IPPROTO_TCP, 0, 0, 0, 1);
     check_gc(IPPROTO_TCP, 0, 0, 1, 0);
     check_gc(IPPROTO_TCP, 0, 0, -1, 0);
+    churn = 1;
+    assert(sweep(FLOW4, "map_allow", FLOWS, 0, BLOCK, SHIELD, 1, 0, NULL) != 0 && steps == 3);
+    steps = 0;
+    u32 ip = 0;
+    assert(sweep(FLOW4, "map_allow", FLOWS, 0, BLOCK, SHIELD, 1, 0, &ip) != 0 && steps == 3);
     puts("Map regression tests passed.");
     return 0;
 }

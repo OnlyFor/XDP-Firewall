@@ -141,11 +141,20 @@ static cl_stats_t outbound_udp_port_stats[OUTBOUND_UDP_UNCONN_PORT_BUCKETS] __at
 
 struct
 {
-    __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
-    __uint(max_entries, MAX_FILTERS);
+    // Both banks are read-only in XDP. Only userspace writes the inactive bank.
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(max_entries, 2 * MAX_FILTERS);
     __type(key, u32);
     __type(value, filter_t);
 } map_filters SEC(".maps");
+
+struct
+{
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(max_entries, 1);
+    __type(key, u32);
+    __type(value, u32);
+} map_policy SEC(".maps");
 
 #ifdef ENABLE_FILTER_LOGGING
 struct
@@ -297,7 +306,7 @@ struct
     __uint(max_entries, MAX_ALLOW);
     XDP_LRU_FLAGS
     __type(key, allow_key4_t);
-    __type(value, u64);
+    __type(value, allow_value_t);
 } map_allow SEC(".maps");
 
 struct
@@ -306,7 +315,7 @@ struct
     __uint(max_entries, MAX_ALLOW);
     XDP_LRU_FLAGS
     __type(key, u32);
-    __type(value, u64);
+    __type(value, shield_value_t);
 } map_allow_ip SEC(".maps");
 
 #ifdef ENABLE_ARP_FILTER
@@ -335,7 +344,7 @@ struct
     __uint(max_entries, MAX_ALLOW);
     XDP_LRU_FLAGS
     __type(key, allow_key6_t);
-    __type(value, u64);
+    __type(value, allow_value_t);
 } map_allow6 SEC(".maps");
 
 struct
@@ -344,7 +353,7 @@ struct
     __uint(max_entries, MAX_ALLOW);
     XDP_LRU_FLAGS
     __type(key, u128);
-    __type(value, u64);
+    __type(value, shield_value_t);
 } map_allow_ip6 SEC(".maps");
 
 #ifdef ENABLE_NDP_FILTER

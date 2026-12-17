@@ -1,4 +1,5 @@
 #include <loader/utils/xdp.h>
+#include <unistd.h>
 
 // Store IPv4 in the first four bytes and zero the tail for comparisons.
 typedef struct { unsigned char bytes[16]; } local_ip_t;
@@ -205,7 +206,7 @@ struct xdp_program *load_bpf_obj(const char *file_name)
 {
     struct xdp_program *prog = xdp_program__open_file(file_name, "xdp_prog", NULL);
 
-    if (prog == NULL)
+    if (!prog || libxdp_get_error(prog))
     {
         // The main function handles this error.
         return NULL;
@@ -326,66 +327,38 @@ int attach_xdp(struct xdp_program *prog, char** mode, int ifidx, int detach, int
     return EXIT_SUCCESS;
 }
 
-/**
- * Deletes a filter.
- *
- * @param map_filters The filters BPF map FD.
- * @param idx The filter index to delete.
- *
- * @return 0 on success or the error value of bpf_map_delete_elem().
- */
-int delete_filter(int map_filters, u32 idx)
+// libxdp chooses EXT vs XDP and the dispatcher target at attach time. Create
+// the policy maps first and hand their initialized FDs back to libbpf.
+int prepare_map(struct xdp_program *prog, const char *name, enum bpf_map_type type,
+                u32 key_size, u32 value_size, u32 capacity)
 {
-
-    int cpus = libbpf_num_possible_cpus();
-    if (cpus < 1)
+    struct bpf_map *map = bpf_object__find_map_by_name(get_bpf_obj(prog), name);
+    if (!map || bpf_map__type(map) != type || bpf_map__key_size(map) != key_size ||
+        bpf_map__value_size(map) != value_size || bpf_map__max_entries(map) != capacity)
     {
+        fprintf(stderr, "Missing or incompatible BPF map '%s'. Rebuild the loader and XDP object together.\n", name);
         return -1;
     }
-    filter_t *empty = calloc(cpus, sizeof(*empty));
-    if (!empty)
+    struct bpf_map_create_opts opts = {.sz = sizeof(opts), .map_flags = bpf_map__map_flags(map)};
+    int fd = bpf_map_create(type, name, key_size, value_size, capacity, &opts);
+    if (fd < 0)
     {
+        fprintf(stderr, "Cannot create %s: %s\n", name, strerror(errno));
         return -1;
     }
-    // Array maps cannot delete elements; an unset value terminates matching.
-    int ret = bpf_map_update_elem(map_filters, &idx, empty, BPF_ANY);
-    free(empty);
-    return ret;
-
+    int err = bpf_map__reuse_fd(map, fd);
+    close(fd);
+    return err ? -1 : bpf_map__fd(map);
 }
 
-/**
- * Deletes all filters.
- *
- * @param map_filters The filters BPF map FD.
- *
- * @return void
- */
-void delete_filters(int map_filters)
-{
-    for (int i = 0; i < MAX_FILTERS; i++)
-    {
-        delete_filter(map_filters, i);
-    }
-}
-
-/**
- * Updates a filter rule.
- *
- * @param map_filters The filters BPF map FD.
- * @param filter_cfg A pointer to the filter config rule.
- * @param idx Compacted map key.
- * @param config_idx Original index in the configuration.
- *
- * @return 0 on success or error value of bpf_map_update_elem().
- */
-static int update_filter_cpus(int map_filters, filter_rule_cfg_t* filter_cfg, int idx, int config_idx, filter_t *filter_cpus, int cpus)
+static int compile_filter(filter_rule_cfg_t *filter_cfg, int config_idx, filter_t *out)
 {
     if (validate_filter(filter_cfg) != 0)
     {
         return -1;
     }
-    filter_t filter = {0};
+    filter_t filter;
+    memset(&filter, 0, sizeof(filter));
     filter.action = 1;
     filter.block_time = 1;
     filter.allow_time = 0;
@@ -688,95 +661,64 @@ static int update_filter_cpus(int map_filters, filter_rule_cfg_t* filter_cfg, in
         filter.icmp.type = filter_cfg->icmp.type;
     }
 
-    for (int j = 0; j < cpus; j++)
-    {
-        filter_cpus[j] = filter;
-    }
-
-    return bpf_map_update_elem(map_filters, &idx, filter_cpus, BPF_ANY);
+    *out = filter;
+    return 0;
 }
 
-int update_filter(int map_filters, filter_rule_cfg_t* filter_cfg, int idx)
+// Writers hold the policy lock. A failed write can only dirty the inactive
+// bank. Its complete prefix and sentinel are rewritten before publication.
+int update_filters(int map_filters, int map_policy, config__t *cfg)
 {
-    int cpus = libbpf_num_possible_cpus();
-    if (cpus < 1 || idx < 0 || idx >= MAX_FILTERS)
+    u32 zero = 0, generation;
+    if (bpf_map_lookup_elem(map_policy, &zero, &generation) != 0) return -1;
+    filter_t *next = calloc(MAX_FILTERS, sizeof(*next));
+    if (!next) return -1;
+    int ret = -1;
+    u32 count = 0;
+    for (int i = 0; i < MAX_FILTERS; i++)
     {
-        return -1;
+        filter_rule_cfg_t *rule = &cfg->filters[i];
+        if (!rule->set || !rule->enabled) continue;
+        if (compile_filter(rule, i, &next[count]) != 0)
+        {
+            fprintf(stderr, "Invalid filter #%d.\n", i + 1);
+            goto done;
+        }
+        count++;
     }
-    if (!filter_cfg->set || !filter_cfg->enabled)
+    if (count < MAX_FILTERS) count++; // include the first unset slot
+    u32 active = (generation & 1) * MAX_FILTERS;
+    for (u32 i = 0; i < count; i++)
     {
-        return delete_filter(map_filters, idx);
+        filter_t live;
+        u32 slot = active + i;
+        if (bpf_map_lookup_elem(map_filters, &slot, &live) != 0) goto done;
+        if (memcmp(&live, &next[i], sizeof(live)) != 0) goto publish;
     }
-    filter_t *values = calloc(cpus, sizeof(*values));
-    if (!values)
+    ret = 0; // Log, stats and other unrelated edits must not evict healthy caches.
+    goto done;
+
+publish:
+    generation++;
+    for (u32 i = 0; i < count; i++)
     {
-        return -1;
+        u32 slot = (generation & 1) * MAX_FILTERS + i;
+        if (bpf_map_update_elem(map_filters, &slot, &next[i], BPF_ANY) != 0) goto done;
     }
-    int ret = update_filter_cpus(map_filters, filter_cfg, idx, idx, values, cpus);
-    free(values);
+    ret = bpf_map_update_elem(map_policy, &zero, &generation, BPF_ANY);
+done:
+    free(next);
     return ret;
 }
 
-/**
- * Updates the filter's BPF map with current config settings.
- *
- * @param map_filters The filter's BPF map FD.
- * @param cfg A pointer to the config structure.
- *
- * @return 0 on success or -1 on failure.
- */
-int update_filters(int map_filters, config__t *cfg)
+int update_pinned_filters(config__t *cfg)
 {
-    int ret = 0;
-    int cur_idx = 0;
-    int cpus = libbpf_num_possible_cpus();
-    if (cpus < 1)
-    {
-        return -1;
-    }
-    filter_t *values = calloc(cpus, sizeof(*values));
-    if (!values)
-    {
-        return -1;
-    }
-
-    // Add a filter to the filter maps.
-    for (int i = 0; i < MAX_FILTERS; i++)
-    {
-        filter_rule_cfg_t* filter = &cfg->filters[i];
-
-        // Only insert set and enabled filters.
-        if (!filter->set || !filter->enabled)
-        {
-            continue;
-        }
-
-        // Attempt to update filter.
-        if ((ret = update_filter_cpus(map_filters, filter, cur_idx, i, values, cpus)) != 0)
-        {
-            fprintf(stderr, "[WARNING] Failed to update filter #%d due to BPF update error (%d)...\n", cur_idx, ret);
-
-            break;
-        }
-
-        cur_idx++;
-    }
-    if (ret != 0)
-    {
-        free(values);
-        return ret;
-    }
-    // Invalidate the old tail after shrinking or disabling rules. The kernel
-    // stops at this sentinel, so clearing every remaining slot is unnecessary.
-    if (cur_idx < MAX_FILTERS)
-    {
-        memset(values, 0, cpus * sizeof(*values));
-        if (bpf_map_update_elem(map_filters, &cur_idx, values, BPF_ANY) != 0)
-        {
-            ret = -1;
-        }
-    }
-    free(values);
+    int filters = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_filters");
+    int policy = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_policy");
+    int ret = (filters < 0 || policy < 0) ? -1 : update_filters(filters, policy, cfg);
+    if (ret) fprintf(stderr, "Failed to publish the new filter table.\n");
+    if (filters >= 0) close(filters);
+    if (policy >= 0) close(policy);
     return ret;
 }
 
@@ -805,30 +747,6 @@ int pin_bpf_map(struct bpf_object* obj, const char* pin_dir, const char* map_nam
 }
 
 /**
- * Unpins a BPF map from the file system.
- *
- * @param obj A pointer to the BPF object.
- * @param pin_dir The pin directory.
- * @param map_name The map name.
- *
- * @return
- */
-int unpin_bpf_map(struct bpf_object* obj, const char* pin_dir, const char* map_name)
-{
-    struct bpf_map* map = bpf_object__find_map_by_name(obj, map_name);
-
-    if (!map)
-    {
-        return 1;
-    }
-
-    char full_path[255];
-    snprintf(full_path, sizeof(full_path), "%s/%s", pin_dir, map_name);
-
-    return bpf_map__unpin(map, full_path);
-}
-
-/**
  * Retrieves a map FD on the file system (pinned).
  *
  * @param pin_dir The pin directory.
@@ -841,7 +759,46 @@ int get_map_fd_pin(const char* pin_dir, const char* map_name)
     char full_path[255];
     snprintf(full_path, sizeof(full_path), "%s/%s", pin_dir, map_name);
 
-    return bpf_obj_get(full_path);
+    int fd = bpf_obj_get(full_path);
+    if (fd < 0) return fd;
+
+    // A mismatched pinned value size can overrun userspace buffers.
+    struct bpf_map_info info = {0};
+    u32 size = sizeof(info);
+    if (bpf_obj_get_info_by_fd(fd, &info, &size) != 0) goto invalid;
+    if (!strcmp(map_name, "map_filters"))
+    {
+        if (info.type != BPF_MAP_TYPE_ARRAY || info.key_size != sizeof(u32) ||
+            info.value_size != sizeof(filter_t) || info.max_entries != 2 * MAX_FILTERS) goto invalid;
+    }
+    else if (!strcmp(map_name, "map_policy"))
+    {
+        if (info.type != BPF_MAP_TYPE_ARRAY || info.key_size != sizeof(u32) ||
+            info.value_size != sizeof(u32) || info.max_entries != 1) goto invalid;
+    }
+    else if (!strcmp(map_name, "map_range_drop"))
+    {
+        if (info.type != BPF_MAP_TYPE_LPM_TRIE || info.key_size != sizeof(lpm_trie_key_t) ||
+            info.value_size != sizeof(u64)) goto invalid;
+    }
+    else if (!strncmp(map_name, "map_allow", 9) || !strncmp(map_name, "map_block", 9))
+    {
+        u32 key = map_name[strlen(map_name)-1] == '6' ? sizeof(u128) : sizeof(u32);
+        if (!strcmp(map_name, "map_allow")) key = sizeof(allow_key4_t);
+#ifdef ENABLE_IPV6
+        if (!strcmp(map_name, "map_allow6")) key = sizeof(allow_key6_t);
+#endif
+        u32 value = !strncmp(map_name, "map_allow_ip", 12) ? sizeof(shield_value_t) :
+                    !strncmp(map_name, "map_allow", 9) ? sizeof(allow_value_t) : sizeof(u64);
+        if (info.type != BPF_MAP_TYPE_LRU_HASH || info.key_size != key || info.value_size != value) goto invalid;
+    }
+    return fd;
+
+invalid:
+    fprintf(stderr, "Cannot verify pinned BPF map '%s'. Check the installed versions.\n", map_name);
+    close(fd);
+    errno = EINVAL;
+    return -1;
 }
 
 /**
@@ -950,42 +907,90 @@ int add_range_drop(int map_range_drop, u32 net, u8 cidr)
     return bpf_map_update_elem(map_range_drop, &key, &val, BPF_ANY);
 }
 
-/**
- * Updates IP ranges from config file.
- *
- * @param map_range_drop The IPv4 range drop map's FD.
- * @param cfg A pointer to the config file
- *
- * @return 0 on success or -1 if any entry failed.
- */
-int update_range_drops(int map_range_drop, config__t* cfg)
+// Compare exact canonical keys. LPM lookup alone could match a parent prefix.
+static int range_cmp(const void *a, const void *b)
+{
+    return memcmp(a, b, sizeof(lpm_trie_key_t));
+}
+
+// Keep the live delta until the filter selector has been published. A failed
+// publication must restore even temporary CIDRs added by the CLI without -s.
+int finish_range_drops(int fd, range_delta_t *delta, int rollback)
 {
     int ret = 0;
-
-    for (int i = 0; i < MAX_IP_RANGES; i++)
+    if (rollback)
     {
-        const char* range = cfg->drop_ranges[i];
-
-        if (!range)
+        while (delta->nadded)
+            if (bpf_map_delete_elem(fd, &delta->added[--delta->nadded])) ret = -EIO;
+        while (delta->nremoved)
         {
-            continue;
-        }
-
-        // Parse IP range string and return network IP and CIDR.
-        ip_range_t t = parse_ip_range(range);
-        if (!t.success)
-        {
-            fprintf(stderr, "[WARNING] Invalid IP drop range: %s\n", range);
-            ret = -1;
-            continue;
-        }
-
-        if (add_range_drop(map_range_drop, t.ip, t.cidr) != 0)
-        {
-            fprintf(stderr, "[WARNING] Failed to update IP drop range: %s\n", range);
-            ret = -1;
+            lpm_trie_key_t key = delta->removed[--delta->nremoved];
+            if (add_range_drop(fd, key.data, key.prefix_len)) ret = -EIO;
         }
     }
-
+    free(delta->added);
+    free(delta->removed);
+    *delta = (range_delta_t){0};
     return ret;
+}
+
+int update_range_drops(int fd, config__t *cfg, range_delta_t *delta)
+{
+    lpm_trie_key_t *old = calloc(MAX_IP_RANGES, sizeof(*old));
+    lpm_trie_key_t *want = calloc(MAX_IP_RANGES, sizeof(*want));
+    int nold = 0, nwant = 0;
+    *delta = (range_delta_t){.added = want, .removed = old};
+    if (!old || !want) goto rollback;
+    for (int i = 0; i < MAX_IP_RANGES; i++)
+    {
+        if (!cfg->drop_ranges[i]) continue;
+        ip_range_t r = parse_ip_range(cfg->drop_ranges[i]);
+        if (!r.success) goto rollback;
+        u32 mask = r.cidr ? htonl(~0u << (32 - r.cidr)) : 0;
+        want[nwant++] = (lpm_trie_key_t){.prefix_len = r.cidr, .data = r.ip & mask};
+    }
+    lpm_trie_key_t key;
+    while (bpf_map_get_next_key(fd, nold ? &old[nold - 1] : NULL, &key) == 0)
+    {
+        if (nold >= MAX_IP_RANGES) goto rollback;
+        old[nold++] = key;
+    }
+    if (errno != ENOENT) goto rollback;
+    qsort(old, nold, sizeof(key), range_cmp);
+    qsort(want, nwant, sizeof(key), range_cmp);
+    // Compact the differences in place, never touching a retained prefix.
+    int i = 0, j = 0, remove = 0, add = 0;
+    while (i < nold || j < nwant)
+    {
+        int cmp = i == nold ? 1 : j == nwant ? -1 : range_cmp(&old[i], &want[j]);
+        if (cmp < 0) old[remove++] = old[i];
+        if (cmp > 0) want[add++] = want[j];
+        if (cmp <= 0) i++;
+        if (cmp >= 0)
+        {
+            key = want[j++];
+            while (j < nwant && !range_cmp(&want[j], &key)) j++;
+        }
+    }
+    while (delta->nadded < add || delta->nremoved < remove)
+    {
+        if (delta->nadded < add && nold + delta->nadded - delta->nremoved < MAX_IP_RANGES)
+        {
+            key = want[delta->nadded];
+            if (add_range_drop(fd, key.data, key.prefix_len)) goto rollback;
+            delta->nadded++;
+        }
+        else
+        {
+            if (bpf_map_delete_elem(fd, &old[delta->nremoved])) goto rollback;
+            delta->nremoved++;
+        }
+    }
+    if (!delta->nadded && !delta->nremoved) finish_range_drops(fd, delta, 0);
+    return 0;
+
+rollback:
+    if (finish_range_drops(fd, delta, 1))
+        fprintf(stderr, "Incomplete IPv4 range rollback.\n");
+    return -1;
 }

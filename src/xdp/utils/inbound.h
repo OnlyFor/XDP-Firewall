@@ -249,9 +249,8 @@ static __always_inline int has_inbound_udp_sock(
 // Note: map_allow_ip / map_allow_ip6 are intentionally shared with outbound_allow_ip_touch.
 // With inbound socket checks enabled, only established or explicitly trusted TCP
 // sources mint map_allow_ip here. Inbound UDP can only populate the 5-tuple cache.
-// On inbound over_rate (both allow-cache eviction here and Stage 7 shield checks) we delete
-// map_allow_ip so an idle/past outbound peer flooding inbound loses its shield immediately;
-// an unblocked active outbound flow self-heals on its next return packet without extra map overhead.
+// Over-rate flow eviction is independent of shield revocation. Stage 7
+// resolves explicit source allows before revoking a shared IP shield.
 enum allow_cache_mode
 {
     ALLOW_CACHE_LOOKUP,
@@ -268,25 +267,35 @@ static __noinline int allow_cache_check4(u32 src_ip, u32 dst_ip, u64 ports_proto
     akey.dst_port = (u16)((ports_proto >> 16) & 0xFFFF);
     akey.protocol = (u8)(ports_proto >> 32);
 
-    u64 *allowed = bpf_map_lookup_elem(&map_allow, &akey);
-    if (allowed && *allowed > now)
+    allow_value_t *allowed = bpf_map_lookup_elem(&map_allow, &akey);
+    if (allow_valid(allowed, now))
     {
         if (mode == ALLOW_CACHE_LOOKUP)
         {
             return 1;
         }
         bpf_map_delete_elem(&map_allow, &akey);
-        if (mode == ALLOW_CACHE_OVER_RATE)
-        {
-            bpf_map_delete_elem(&map_allow_ip, &src_ip);
-        }
     }
 
     return 0;
 }
 
-static __noinline void allow_cache_insert4(u32 src_ip, u32 dst_ip, u64 ports_proto, u64 expire)
+static __always_inline void touch_inbound_shield(void *map, const void *ip, allow_value_t entry)
 {
+    shield_value_t *peer = bpf_map_lookup_elem(map, ip);
+    if (!peer)
+    {
+        shield_value_t init = {.inbound = entry};
+        if (!bpf_map_update_elem(map, ip, &init, BPF_NOEXIST)) return;
+        peer = bpf_map_lookup_elem(map, ip);
+    }
+    if (peer && (peer->inbound.generation != entry.generation || peer->inbound.expires < entry.expires))
+        peer->inbound = entry;
+}
+
+static __noinline void allow_cache_insert4(u32 src_ip, u32 dst_ip, u64 ports_proto, u64 expire, u32 generation)
+{
+    allow_value_t entry = {.expires = expire, .generation = generation};
     allow_key4_t akey = {0};
     akey.src_ip   = src_ip;
     akey.dst_ip   = dst_ip;
@@ -294,15 +303,11 @@ static __noinline void allow_cache_insert4(u32 src_ip, u32 dst_ip, u64 ports_pro
     akey.dst_port = (u16)((ports_proto >> 16) & 0xFFFF);
     akey.protocol = (u8)(ports_proto >> 32);
 
-    bpf_map_update_elem(&map_allow, &akey, &expire, BPF_ANY);
+    bpf_map_update_elem(&map_allow, &akey, &entry, BPF_ANY);
 
     if (akey.protocol == IPPROTO_TCP)
     {
-        u64 *old_ip_exp = bpf_map_lookup_elem(&map_allow_ip, &src_ip);
-        if (!old_ip_exp || expire > *old_ip_exp)
-        {
-            bpf_map_update_elem(&map_allow_ip, &src_ip, &expire, BPF_ANY);
-        }
+        touch_inbound_shield(&map_allow_ip, &src_ip, entry);
     }
 }
 
@@ -316,25 +321,22 @@ static __noinline int allow_cache_check6(const u128 *src_ip6, const u128 *dst_ip
     akey6.dst_port = (u16)((ports_proto >> 16) & 0xFFFF);
     akey6.protocol = (u8)(ports_proto >> 32);
 
-    u64 *allowed6 = bpf_map_lookup_elem(&map_allow6, &akey6);
-    if (allowed6 && *allowed6 > now)
+    allow_value_t *allowed6 = bpf_map_lookup_elem(&map_allow6, &akey6);
+    if (allow_valid(allowed6, now))
     {
         if (mode == ALLOW_CACHE_LOOKUP)
         {
             return 1;
         }
         bpf_map_delete_elem(&map_allow6, &akey6);
-        if (mode == ALLOW_CACHE_OVER_RATE)
-        {
-            bpf_map_delete_elem(&map_allow_ip6, &akey6.src_ip6);
-        }
     }
 
     return 0;
 }
 
-static __noinline void allow_cache_insert6(const u128 *src_ip6, const u128 *dst_ip6, u64 ports_proto, u64 expire)
+static __noinline void allow_cache_insert6(const u128 *src_ip6, const u128 *dst_ip6, u64 ports_proto, u64 expire, u32 generation)
 {
+    allow_value_t entry = {.expires = expire, .generation = generation};
     allow_key6_t akey6 = {0};
     memcpy(&akey6.src_ip6, src_ip6, sizeof(akey6.src_ip6));
     memcpy(&akey6.dst_ip6, dst_ip6, sizeof(akey6.dst_ip6));
@@ -342,15 +344,11 @@ static __noinline void allow_cache_insert6(const u128 *src_ip6, const u128 *dst_
     akey6.dst_port = (u16)((ports_proto >> 16) & 0xFFFF);
     akey6.protocol = (u8)(ports_proto >> 32);
 
-    bpf_map_update_elem(&map_allow6, &akey6, &expire, BPF_ANY);
+    bpf_map_update_elem(&map_allow6, &akey6, &entry, BPF_ANY);
 
     if (akey6.protocol == IPPROTO_TCP)
     {
-        u64 *old_ip6_exp = bpf_map_lookup_elem(&map_allow_ip6, &akey6.src_ip6);
-        if (!old_ip6_exp || expire > *old_ip6_exp)
-        {
-            bpf_map_update_elem(&map_allow_ip6, &akey6.src_ip6, &expire, BPF_ANY);
-        }
+        touch_inbound_shield(&map_allow_ip6, &akey6.src_ip6, entry);
     }
 }
 #endif

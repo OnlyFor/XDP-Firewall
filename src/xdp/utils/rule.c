@@ -13,7 +13,8 @@ static __always_inline long process_rule(u32 idx, void* data)
 {
     rule_ctx_t* ctx = data;
 
-    filter_t *filter = bpf_map_lookup_elem(&map_filters, &idx);
+    u32 slot = ctx->bank + idx;
+    filter_t *filter = bpf_map_lookup_elem(&map_filters, &slot);
 
     if (!filter || !filter->set)
     {

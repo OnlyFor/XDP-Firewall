@@ -10,6 +10,10 @@ stdout_update_time = 10000;
 # 即使配置了显式白名单或启用出站旁路，也需要让 UDP 数据报适配路径 MTU。
 # icmp_type / icmp_code 按数值匹配两个协议族。默认开启 ALLOW_SINGLE_IP_V4_V6 时，
 # 请用 dst_ip 或 dst_ip6 分开写规则，例如 type 3 在 IPv4 表示目的不可达，在 IPv6 表示超时。
+# 布尔字段使用 true/false，action 使用整数 0/1。端口条件需同时启用对应协议。
+# DROP 的 block_time = 0 表示只丢不封，-1 使用默认 1 秒。ALLOW 使用 allow_time。
+# 动态规则表变更会让旧五元组及规则授予的护盾失效。出站 socket 护盾与已有封禁保留至到期。
+# 下方示例无匹配条件，会放行所有通过前置检查及入站保护的流量。使用白名单时请替换此规则。
 filters = (
     # 开启 ENABLE_PORT_SCAN_STRIKES 后，建议对开放业务端口的 ALLOW 规则配置 allow_time（如 60），
     # 让已建立的合法 TCP/UDP 流走 allow_cache 热路径，避免每包触发内核 socket lookup。

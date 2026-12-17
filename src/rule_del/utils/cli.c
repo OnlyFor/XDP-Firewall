@@ -1,3 +1,4 @@
+#include <loader/utils/helpers.h>
 #include <rule_del/utils/cli.h>
 
 const struct option opts[] =
@@ -20,7 +21,7 @@ void parse_cli(cli_t* cli, int argc, char* argv[])
 {
     int c;
 
-    while ((c = getopt_long(argc, argv, "c:lhm:i:d:rsv", opts, NULL)) != -1)
+    while ((c = cli_option(argc, argv, "c:hm:i:d:sv", opts)) != -1)
     {
         switch (c)
         {
@@ -40,12 +41,12 @@ void parse_cli(cli_t* cli, int argc, char* argv[])
                 break;
 
             case 'm':
-                cli->mode = atoi(optarg);
+                cli->mode = cli_number(optarg, 0, 4);
 
                 break;
 
             case 'i':
-                cli->idx = atoi(optarg);
+                cli->idx = cli_number(optarg, 1, MAX_FILTERS);
 
                 break;
 
@@ -60,12 +61,17 @@ void parse_cli(cli_t* cli, int argc, char* argv[])
                 break;
 
             case '?':
-                fprintf(stderr, "Missing argument option...\n");
-
-                break;
-
             default:
-                break;
+                cli_invalid(argv[optind - 1]);
         }
     }
+    if (optind != argc) cli_invalid(argv[optind]);
+    if (cli->help) return;
+    if ((cli->idx && cli->mode != 0) || (cli->save && cli->mode > 1) ||
+        (cli->ip && cli->mode != 1 && cli->mode != 2 && cli->mode != 4) ||
+        (cli->v6 && cli->mode != 2 && cli->mode != 4))
+        cli_invalid("--mode");
+#ifndef ENABLE_IPV6
+    if (cli->v6) cli_invalid("--v6");
+#endif
 }
