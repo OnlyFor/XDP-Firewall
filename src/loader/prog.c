@@ -735,7 +735,7 @@ int main(int argc, char *argv[])
                     my_ip_snapshot_t ip_snap_new = {0};
                     build_rodata_cfg(&candidate, &rodata_new, &ip_snap_new, 1);
                     if (memcmp(&ip_snap_new, &ip_snap_initial, sizeof(ip_snap_new)))
-                        log_msg(&candidate, 0, 1, "[WARNING] 'my_ips'/'my_ip6s' changed while frozen in .rodata.cfg. Restart xdpfw to apply.");
+                        log_msg(&candidate, 0, 1, "[WARNING] 'my_ips'/'my_ip6s' changed while frozen in .rodata.cfg; live XDP still filters with startup addresses until xdpfw is restarted.");
 #endif
                     if (!!cfg.log_file != !!candidate.log_file ||
                         (cfg.log_file && strcmp(cfg.log_file, candidate.log_file)))
@@ -841,20 +841,22 @@ int main(int argc, char *argv[])
     }
 #endif
 
-    // Detach XDP program from interfaces.
-    detach_attached_interfaces(&cfg, prog, if_idx, cli.skb, cli.offload);
-
-    // Unpin maps from file system.
-    if (pin_maps && (lock = lock_policy()) >= 0)
+    // Unpin maps under the policy lock before detaching so CLI writers cannot
+    // succeed against an already-detached instance.
+    lock = pin_maps ? lock_policy() : -1;
+    if (pin_maps && lock >= 0)
     {
         log_msg(&cfg, 2, 0, "Un-pinning BPF maps from file system...");
 
         struct bpf_object* obj = get_bpf_obj(prog);
 
         sync_pins(&cfg, obj, 0);
-        close(lock);
     }
 
+    // Detach XDP program from interfaces.
+    detach_attached_interfaces(&cfg, prog, if_idx, cli.skb, cli.offload);
+
+    if (lock >= 0) close(lock);
     if (owner >= 0) close(owner);
 
     // Lastly, close the XDP program.

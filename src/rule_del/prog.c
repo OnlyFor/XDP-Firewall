@@ -29,7 +29,7 @@ typedef union
 static int stale_shield(const shield_value_t *peer, u64 now, u32 generation)
 {
     return peer->outbound_expires <= now &&
-           (peer->inbound.expires <= now || peer->inbound.generation < generation);
+           (peer->inbound.expires <= now || peer->inbound.generation != generation);
 }
 
 // All four key formats begin with the source address. Prefetch before
@@ -77,7 +77,7 @@ static int sweep(int fd, const char *name, enum sweep_kind kind, int v6, int blo
                 stale = entry.block_until && now > entry.block_until;
             }
             else if (kind == SHIELDS ? stale_shield(&entry.shield, now, generation) :
-                     now >= entry.flow.expires || entry.flow.generation < generation)
+                     now >= entry.flow.expires || entry.flow.generation != generation)
             {
                 stale = 1;
             }

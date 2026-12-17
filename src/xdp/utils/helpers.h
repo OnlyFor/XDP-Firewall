@@ -27,6 +27,7 @@ static __always_inline int is_arp_filter_enabled(void)
 {
 #ifdef ENABLE_RODATA_MY_IP
     if (xdp_rodata_cfg.my_ip_overflow)
+    // Keep map_arp_enabled as a fail-open gate when overflowed (eliminated by JIT when 0).
     {
         u32 zero = 0;
         u32 *arp_enabled = bpf_map_lookup_elem(&map_arp_enabled, &zero);
@@ -63,6 +64,7 @@ static __always_inline int is_ndp_filter_enabled(void)
 {
 #ifdef ENABLE_RODATA_MY_IP
     if (xdp_rodata_cfg.my_ip6_overflow)
+    // Keep map_ndp_enabled as a fail-open gate when overflowed (eliminated by JIT when 0).
     {
         u32 zero = 0;
         u32 *ndp_enabled = bpf_map_lookup_elem(&map_ndp_enabled, &zero);
@@ -151,7 +153,10 @@ static __always_inline u32 policy_generation(void)
 
 static __always_inline int allow_valid(const allow_value_t *entry, u64 now)
 {
-    return entry && entry->expires > now && entry->generation == policy_generation();
+    if (!entry || *(const volatile u64 *)&entry->generation != policy_generation())
+        return 0;
+        barrier();
+    return *(const volatile u64 *)&entry->expires > now;
 }
 
 static __always_inline int shield_valid(const shield_value_t *peer, u64 now)

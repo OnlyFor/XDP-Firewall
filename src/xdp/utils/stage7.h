@@ -38,27 +38,47 @@ static __always_inline void revoke_allow_ip_shield(
 static __always_inline void revoke_inbound_allow_shield(
     struct iphdr *iph,
     struct ipv6hdr *iph6,
-    const u128 *src_ip6)
+    const u128 *src_ip6,
+    u64 now)
 {
 #ifndef ENABLE_IPV6
     (void)iph6;
     (void)src_ip6;
 #endif
-    shield_value_t *peer = NULL;
     if (iph)
     {
-        peer = bpf_map_lookup_elem(&map_allow_ip, &iph->saddr);
+        shield_value_t *peer = bpf_map_lookup_elem(&map_allow_ip, &iph->saddr);
+        if (!peer)
+        {
+            return;
+        }
+        if (*(const volatile u64 *)&peer->outbound_expires <= now)
+        {
+            bpf_map_delete_elem(&map_allow_ip, &iph->saddr);
+        }
+        else if (*(const volatile u64 *)&peer->inbound.expires)
+        {
+            *(volatile u64 *)&peer->inbound.expires = 0;
+        }
     }
 #ifdef ENABLE_IPV6
     else if (iph6)
     {
-        peer = bpf_map_lookup_elem(&map_allow_ip6, src_ip6);
+        shield_value_t *peer = bpf_map_lookup_elem(&map_allow_ip6, src_ip6);
+        if (!peer)
+        {
+            return;
+        }
+        if (*(const volatile u64 *)&peer->outbound_expires <= now)
+        {
+            bpf_map_delete_elem(&map_allow_ip6, src_ip6);
+        }
+        else if (*(const volatile u64 *)&peer->inbound.expires)
+        {
+            *(volatile u64 *)&peer->inbound.expires = 0;
+        }
     }
 #endif
-    if (peer && *(const volatile u64 *)&peer->inbound.expires)
-    {
-        *(volatile u64 *)&peer->inbound.expires = 0;
-    }
 }
 #endif
 

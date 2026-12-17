@@ -3351,6 +3351,26 @@ int main(void)
         assert(mock_block_updates == prev_blk + 1);
         assert(counters.cnt[XDP_REASON_DROP_PORT_SCAN] == prev_ps + 1);
         mock_reset_port_scan();
+
+        // 10d) Over-rate revocation clears inbound shield while preserving an active outbound_expires.
+        p4_ip->saddr = htonl(0xC633648Eu); // 198.51.100.142
+        mock_reset_allow_ip();
+        mock_reset_port_scan();
+        u64 ob_exp = mock_time_ns + 60ULL * NANO_TO_SEC;
+        assert(bpf_map_update_elem(&map_allow_ip, &p4_ip->saddr,
+                &(shield_value_t){.inbound = {.expires = shield_exp, .generation = mock_generation},
+                                    .outbound_expires = ob_exp}, BPF_ANY) == 0);
+        mock_use_ip_stats = 1;
+        mock_ip_stats.pps = 1;
+        mock_ip_stats.bps = ALLOW_CACHE_MAX_IP_BPS;
+        mock_ip_stats.next_update = mock_time_ns + NANO_TO_SEC;
+        p4_udp->dest = htons(11200);
+        assert(run(priv4_pkt, p4_len) == XDP_PASS);
+        mock_use_ip_stats = 0;
+        shield_value_t *kept = lookup(&map_allow_ip, &p4_ip->saddr);
+        assert(kept != NULL && kept->inbound.expires == 0 && kept->outbound_expires == ob_exp);
+        mock_reset_port_scan();
+
 #endif
 #endif
 

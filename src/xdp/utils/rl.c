@@ -28,10 +28,11 @@ static __always_inline void rl_cl_stats_bump(cl_stats_t *stats, u16 pkt_len, u64
     {
         stats->pps = 1;
         stats->bps = pkt_len;
-#ifndef ENABLE_PERCPU_LRU
-        barrier();
-#endif
+#ifdef ENABLE_PERCPU_LRU
         stats->next_update = now + NANO_TO_SEC;
+#else
+        __sync_lock_test_and_set(&stats->next_update, now + NANO_TO_SEC);
+#endif
         *pps = 1;
         *bps = pkt_len;
     }

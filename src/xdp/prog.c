@@ -525,7 +525,7 @@ int xdp_prog_main(struct xdp_md *ctx)
     // active outbound_expires protection is preserved on soft rate-limit excess.
     if (unlikely(allow_over_rate) && !(rule.matched && rule.action && rule.has_src_ip))
     {
-        revoke_inbound_allow_shield(iph, iph6, &src_ip6);
+        revoke_inbound_allow_shield(iph, iph6, &src_ip6, now);
     }
 #endif
 

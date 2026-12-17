@@ -309,8 +309,7 @@ static __always_inline void touch_inbound_shield(void *map, const void *ip, allo
             (cur_gen == entry.generation && cur_exp < entry.expires))
         {
             *(volatile u64 *)&peer->inbound.expires = entry.expires;
-            barrier();
-            *(volatile u64 *)&peer->inbound.generation = entry.generation;
+            __sync_lock_test_and_set(&peer->inbound.generation, entry.generation);
         }
     }
 }

@@ -8,10 +8,11 @@ static __always_inline u64 pps_rl_bump(pps_rl_stats_t *st, u64 now)
     if (now > st->next_update)
     {
         st->pps = 1;
-#ifndef ENABLE_PERCPU_LRU
-        barrier();
-#endif
+#ifdef ENABLE_PERCPU_LRU
         st->next_update = now + NANO_TO_SEC;
+#else
+        __sync_lock_test_and_set(&st->next_update, now + NANO_TO_SEC);
+#endif
         return 1;
     }
 #ifdef ENABLE_PERCPU_LRU
