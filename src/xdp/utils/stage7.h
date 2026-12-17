@@ -12,8 +12,7 @@
 #include <xdp/utils/maps.h>
 
 #if (defined(ENABLE_TCP_SYN_IP_RL) && (TCP_SYN_IP_BLOCK_TIME > 0) && (TCP_SYN_IP_SHIELD_REVOKE_PPS > 0)) || \
-    (defined(ENABLE_FILTERS) && defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN) && defined(ENABLE_OUTBOUND_UDP_UNCONN_BLOCK)) || \
-    (defined(ENABLE_FILTERS) && defined(ENABLE_ALLOW_CACHE))
+    defined(ENABLE_FILTERS)
 static __always_inline void revoke_allow_ip_shield(
     struct iphdr *iph,
     struct ipv6hdr *iph6,
@@ -272,6 +271,7 @@ static __always_inline int check_allow_guards(
     u32 l4_offset,
     u64 now,
     u8 protocol,
+    const struct tcphdr *tcph,
     int has_l4_ports,
     u16 src_port,
     u16 dst_port,
@@ -283,6 +283,9 @@ static __always_inline int check_allow_guards(
     int allow_over_rate,
     int *guard_mode)
 {
+#ifndef ENABLE_TCP_INBOUND_SOCK_CHECK
+    (void)tcph;
+#endif
 #if !defined(ENABLE_PORT_SCAN_STRIKES) || !defined(ENABLE_ALLOW_CACHE)
     (void)allow_over_rate;
 #endif
@@ -361,27 +364,30 @@ static __always_inline int check_allow_guards(
     }
 #endif
 
-#ifdef ENABLE_OUTBOUND_BYPASS
-    // Outbound ephemeral ports (OUTBOUND_PORT_MIN..MAX) never host local listening services.
-    // Packets reaching here already missed is_local_outbound_flow(), so suppress allow_cache /
-    // map_allow_ip minting (and filter logging) via ALLOW_GUARD_NO_LISTENER while exempting
-    // them from port_scan_strikes so late post-close replies are not falsely banned.
-    if (!exempt_per_ip_rl && has_l4_ports && IS_OUTBOUND_PORT(ntohs(dst_port)))
+#if defined(ENABLE_OUTBOUND_BYPASS) || defined(ENABLE_TCP_INBOUND_SOCK_CHECK) || defined(ENABLE_PORT_SCAN_STRIKES)
+    if (!exempt_per_ip_rl && has_l4_ports)
     {
-        if (guard_mode)
-        {
-            *guard_mode = ALLOW_GUARD_NO_LISTENER;
-        }
-        return XDP_CONTINUE;
-    }
-#endif
-
 #if defined(ENABLE_TCP_INBOUND_SOCK_CHECK) || defined(ENABLE_PORT_SCAN_STRIKES)
-    if (!exempt_per_ip_rl && !IS_OUTBOUND_PORT(ntohs(dst_port)))
-    {
-        int no_listener = 0;
-
-        if (has_l4_ports && protocol == IPPROTO_TCP)
+        int inbound_state = INBOUND_TCP_OK;
+#endif
+        // Active outbound sockets already passed. Late replies are exempt from
+        // scan strikes, but unmatched TCP still shares the orphan ACK budget.
+        int ephemeral = IS_OUTBOUND_PORT(ntohs(dst_port));
+        if (ephemeral)
+        {
+            if (guard_mode)
+            {
+                *guard_mode = ALLOW_GUARD_NO_LISTENER;
+            }
+#ifdef ENABLE_TCP_INBOUND_SOCK_CHECK
+            if (tcph)
+            {
+                inbound_state = INBOUND_TCP_NO_LISTENER;
+            }
+#endif
+        }
+#if defined(ENABLE_TCP_INBOUND_SOCK_CHECK) || defined(ENABLE_PORT_SCAN_STRIKES)
+        else if (protocol == IPPROTO_TCP)
         {
 #ifndef ENABLE_PORT_SCAN_STRIKES
             if (is_pure_syn)
@@ -389,7 +395,7 @@ static __always_inline int check_allow_guards(
                 return XDP_CONTINUE;
             }
 #endif
-            int inbound_state = lookup_inbound_tcp(ctx, iph, iph6, l4_offset);
+            inbound_state = lookup_inbound_tcp(ctx, iph, iph6, l4_offset);
 #ifdef ENABLE_TCP_INBOUND_SOCK_CHECK
             if (inbound_state == INBOUND_TCP_ESTABLISHED)
             {
@@ -400,39 +406,11 @@ static __always_inline int check_allow_guards(
                 *guard_mode = ALLOW_GUARD_PASS_ONLY;
             }
 #endif
-            if (unlikely(inbound_state == INBOUND_TCP_NO_LISTENER))
-            {
-                no_listener = 1;
-            }
-            else if (unlikely(inbound_state != INBOUND_TCP_OK))
-            {
-#ifdef ENABLE_TCP_INBOUND_SOCK_CHECK
-#if TCP_NO_SOCK_PASS_MAX_PPS > 0
-                if (inbound_state == INBOUND_TCP_ORPHAN_ACK &&
-                    tcp_no_sock_global_rl_check(now) <= TCP_NO_SOCK_PASS_MAX_PPS)
-                {
-                    if (guard_mode)
-                    {
-                        *guard_mode = ALLOW_GUARD_ORPHAN_ACK;
-                    }
-                    return XDP_CONTINUE;
-                }
-#endif
-                inc_pkt_stats(stats, XDP_REASON_DROP_TCP_NO_SOCK);
-                return XDP_DROP;
-#endif
-            }
         }
+#endif
 #ifdef ENABLE_PORT_SCAN_STRIKES
-        else if (has_l4_ports && protocol == IPPROTO_UDP)
-        {
-            if (unlikely(!has_inbound_udp_sock(ctx, iph, iph6, l4_offset)))
-            {
-                no_listener = 1;
-            }
-        }
-
-        if (unlikely(no_listener))
+        if (!ephemeral && unlikely(inbound_state == INBOUND_TCP_NO_LISTENER ||
+                                   (protocol == IPPROTO_UDP && !has_inbound_udp_sock(ctx, iph, iph6, l4_offset))))
         {
             if (guard_mode)
             {
@@ -473,10 +451,30 @@ static __always_inline int check_allow_guards(
                     return XDP_DROP;
                 }
             }
-            return XDP_CONTINUE;
         }
-#else
-        (void)no_listener;
+#endif
+#ifdef ENABLE_TCP_INBOUND_SOCK_CHECK
+        // A scan ban takes precedence. Otherwise LISTEN and closed ports share one ACK budget.
+        if (inbound_state == INBOUND_TCP_NO_LISTENER && tcph)
+        {
+            inbound_state = classify_orphan_tcp(tcph);
+        }
+        if (unlikely(inbound_state == INBOUND_TCP_ORPHAN_ACK || inbound_state == INBOUND_TCP_ORPHAN_DROP))
+        {
+#if TCP_NO_SOCK_PASS_MAX_PPS > 0
+            if (inbound_state == INBOUND_TCP_ORPHAN_ACK &&
+                tcp_no_sock_global_rl_check(now) <= TCP_NO_SOCK_PASS_MAX_PPS)
+            {
+                if (guard_mode)
+                {
+                    *guard_mode = ALLOW_GUARD_ORPHAN_ACK;
+                }
+                return XDP_CONTINUE;
+            }
+#endif
+            inc_pkt_stats(stats, XDP_REASON_DROP_TCP_NO_SOCK);
+            return XDP_DROP;
+        }
 #endif
     }
 #endif
@@ -688,7 +686,6 @@ static __always_inline int handle_filter_drop(
     u64 flow_pps,
     u64 flow_bps,
     int has_l4_ports,
-    int is_nonfirst_frag,
     int allow_over_rate,
     const rule_ctx_t *rule)
 {
@@ -704,9 +701,6 @@ static __always_inline int handle_filter_drop(
 #endif
 #if !defined(ENABLE_OUTBOUND_ALLOW_IP_SHIELD) && !defined(ENABLE_ALLOW_CACHE) && !defined(ENABLE_PORT_SCAN_STRIKES)
     (void)has_l4_ports;
-#endif
-#if !defined(ENABLE_OUTBOUND_ALLOW_IP_SHIELD) && !defined(ENABLE_ALLOW_CACHE)
-    (void)is_nonfirst_frag;
 #endif
 #if !defined(ENABLE_FILTER_LOGGING) && !defined(ENABLE_PORT_SCAN_STRIKES)
     (void)src_port;
@@ -726,18 +720,15 @@ static __always_inline int handle_filter_drop(
     // Before dropping, update the block map.
     if (rule->block_time > 0)
     {
+        int revoke_over_rate = 0;
 #if defined(ENABLE_OUTBOUND_ALLOW_IP_SHIELD) || defined(ENABLE_ALLOW_CACHE)
-        // Outbound ephemeral ports (OUTBOUND_PORT_MIN..MAX) have no local listening service,
-        // and non-first UDP fragments carry no L4 header. If the source IP is within its
-        // map_allow_ip shield window and within the allow-cache rate guard, drop the
-        // stray/post-close packet without banning the peer; if over-rate, revoke the shield
-        // and fall through to normal blocking.
-        if ((has_l4_ports && IS_OUTBOUND_PORT(ntohs(dst_port))) || is_nonfirst_frag)
+        // Only late replies on outbound ports may use the IP shield to avoid a ban.
+        if (has_l4_ports && IS_OUTBOUND_PORT(ntohs(dst_port)))
         {
 #ifdef ENABLE_ALLOW_CACHE
             if (allow_over_rate)
             {
-                revoke_allow_ip_shield(iph, iph6, src_ip6);
+                revoke_over_rate = 1;
             }
             else
 #endif
@@ -749,12 +740,13 @@ static __always_inline int handle_filter_drop(
         if (!shielded)
         {
             u64 new_time = now + (rule->block_time * NANO_TO_SEC);
+            int blocked = 0;
 
             if (iph)
             {
                 if (!is_non_blockable_src4(iph->saddr))
                 {
-                    bpf_map_update_elem(&map_block, &iph->saddr, &new_time, BPF_ANY);
+                    blocked = bpf_map_update_elem(&map_block, &iph->saddr, &new_time, BPF_ANY) == 0;
                 }
                 else
                 {
@@ -766,7 +758,7 @@ static __always_inline int handle_filter_drop(
             {
                 if (!is_non_blockable_src6(src_ip6))
                 {
-                    bpf_map_update_elem(&map_block6, src_ip6, &new_time, BPF_ANY);
+                    blocked = bpf_map_update_elem(&map_block6, src_ip6, &new_time, BPF_ANY) == 0;
                 }
                 else
                 {
@@ -774,6 +766,12 @@ static __always_inline int handle_filter_drop(
                 }
             }
 #endif
+            // A short ban must not leave a longer-lived shield behind. Over-rate
+            // outbound peers lose it even if a ban could not be installed.
+            if (blocked || revoke_over_rate)
+            {
+                revoke_allow_ip_shield(iph, iph6, src_ip6);
+            }
         }
     }
 #ifdef ENABLE_PORT_SCAN_STRIKES

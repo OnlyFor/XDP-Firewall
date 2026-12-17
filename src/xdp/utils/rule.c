@@ -126,6 +126,12 @@ static __always_inline long process_rule(u32 idx, void* data)
         }
 #endif
 
+        // Traffic Class spans both nibbles around the version and flow label.
+        if (filter->ip.do_tos && filter->ip.tos != ((ctx->iph6->priority << 4) | (ctx->iph6->flow_lbl[0] >> 4)))
+        {
+            return 0;
+        }
+
         // Max TTL length.
         if (filter->ip.do_max_ttl && filter->ip.max_ttl < ctx->iph6->hop_limit)
         {

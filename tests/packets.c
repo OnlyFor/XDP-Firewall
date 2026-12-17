@@ -129,6 +129,7 @@ static stats_t counters;
 static int blocked;
 static u64 expires;
 static int mock_block_updates;
+static int mock_block_failure;
 #define MOCK_ALLOW_IP_CAP 8
 static struct { allow_key4_t key; u64 val; int used; } mock_allow[MOCK_ALLOW_IP_CAP];
 static struct { u32 key; u64 val; int used; } mock_allow_ip[MOCK_ALLOW_IP_CAP];
@@ -742,13 +743,13 @@ static long update(const void *map, const void *key, const void *value, u64 flag
     if (map == &map_block6)
     {
         mock_block_updates++;
-        return 0;
+        return mock_block_failure ? -1 : 0;
     }
 #endif
     if (map == &map_block)
     {
         mock_block_updates++;
-        return 0;
+        return mock_block_failure ? -1 : 0;
     }
     (void)map;
     (void)key;
@@ -1590,11 +1591,11 @@ static void test_outbound_bypass(void)
 
 #ifdef ENABLE_OUTBOUND_ALLOW_IP_SHIELD
     // Verify Stage 7 filter drop (rule.block_time > 0) respects map_allow_ip ONLY for
-    // outbound ephemeral ports and non-first UDP fragments:
+    // outbound ephemeral ports:
     //   1. Shielded peer's post-close TCP packet to OUTBOUND_PORT_MIN is dropped WITHOUT blocking;
     //   2. Same shielded peer's packet to a service port (443) IS still blocked normally;
     //   3. Unshielded scanner probing OUTBOUND_PORT_MIN IS still blocked normally;
-    //   4. Shielded peer's non-first UDP fragment is dropped WITHOUT blocking;
+    //   4. An over-rate peer loses the shield even on an outbound port.
     //   5. IPv6 mirrors the same behavior with map_allow_ip6.
     {
         mock_reset_allow_ip();
@@ -1645,8 +1646,18 @@ static void test_outbound_bypass(void)
         ob_tcp->dest = htons(OUTBOUND_PORT_MIN);
 #endif
 
-        // 2. Same shielded peer targeting a service port (443) MUST still be blocked (unshielded log).
+        // 2. A service-port soft drop or failed ban leaves the shield intact.
         ob_tcp->dest = htons(443);
+        filter.block_time = 0;
+        assert(run(ob_pkt, tcp4_len) == XDP_DROP && mock_block_updates == prev_blocks);
+        assert(lookup(&map_allow_ip, &ob_ip->saddr));
+        filter.block_time = 60;
+        mock_block_failure = 1;
+        assert(run(ob_pkt, tcp4_len) == XDP_DROP);
+        mock_block_failure = 0;
+        assert(lookup(&map_allow_ip, &ob_ip->saddr));
+        prev_blocks = mock_block_updates;
+        // A successful ban must retire the old shield even if its TTL exceeds the ban.
         prev_logs = mock_log_submits;
         assert(run(ob_pkt, tcp4_len) == XDP_DROP);
         assert(mock_block_updates == prev_blocks + 1);
@@ -1654,6 +1665,8 @@ static void test_outbound_bypass(void)
         assert(mock_log_submits == prev_logs + 1);
         assert(mock_log_event.flags == FILTER_LOG_FLAG_RULE_SNAPSHOT);
 #endif
+
+        assert(!lookup(&map_allow_ip, &ob_ip->saddr));
 
         // 3. Unshielded IP probing OUTBOUND_PORT_MIN MUST still be blocked (unshielded log).
         ob_ip->saddr = htonl(0xc6336409); // 198.51.100.9 (not in map_allow_ip)
@@ -1667,30 +1680,20 @@ static void test_outbound_bypass(void)
         assert(mock_log_event.flags == FILTER_LOG_FLAG_RULE_SNAPSHOT);
 #endif
 
-        // 4. Shielded peer's non-first UDP fragment drops WITHOUT inserting into map_block.
-        ob_ip->saddr = htonl(0x01010101);
-        ob_ip->protocol = IPPROTO_UDP;
-        ob_ip->frag_off = htons(32); // offset = 256B, MF = 0 (non-first fragment)
-        ob_ip->tot_len = htons((u16)(sizeof(*ob_ip) + 8));
-        prev_blocks = mock_block_updates;
-        prev_logs = mock_log_submits;
-        assert(run(ob_pkt, sizeof(*ob_eth) + sizeof(*ob_ip) + 8) == XDP_DROP);
-        assert(mock_block_updates == prev_blocks);
-#ifdef ENABLE_FILTER_LOGGING
-        assert(mock_log_submits == prev_logs + 1);
-        assert((mock_log_event.flags & FILTER_LOG_FLAG_BLOCK_SHIELDED) != 0);
-#endif
-
 #if defined(ENABLE_ALLOW_CACHE) && defined(ENABLE_RL_IP) && (ALLOW_CACHE_MAX_IP_BPS > 0)
-        // 4b. Over-rate flood from a shielded IP revokes map_allow_ip and blocks normally
-        //     (prevents abusing the shield to evade map_block or amplify shielded logs).
+        // 4. A fresh outbound connection restores the shield. Over-rate late replies revoke it.
+        ob_ip->saddr = htonl(0x01010101);
+        mock_has_sock = 1;
+        assert(run(ob_pkt, tcp4_len) == XDP_PASS);
+        assert(lookup(&map_allow_ip, &ob_ip->saddr));
+        mock_has_sock = 0;
         mock_use_ip_stats = 1;
         mock_ip_stats.pps = 1;
         mock_ip_stats.bps = ALLOW_CACHE_MAX_IP_BPS;
         mock_ip_stats.next_update = mock_time_ns + NANO_TO_SEC;
         prev_blocks = mock_block_updates;
         prev_logs = mock_log_submits;
-        assert(run(ob_pkt, sizeof(*ob_eth) + sizeof(*ob_ip) + 8) == XDP_DROP);
+        assert(run(ob_pkt, tcp4_len) == XDP_DROP);
         mock_use_ip_stats = 0;
         assert(mock_block_updates == prev_blocks + 1);
         assert(lookup(&map_allow_ip, &ob_ip->saddr) == NULL);
@@ -1735,6 +1738,9 @@ static void test_outbound_bypass(void)
         assert((mock_log_event.flags & FILTER_LOG_FLAG_BLOCK_SHIELDED) != 0);
 #endif
 
+        u128 sh_s6 = 0;
+        memcpy(&sh_s6, &sh_ip6->saddr, sizeof(sh_s6));
+        assert(lookup(&map_allow_ip6, &sh_s6));
         sh_tcp6->dest = htons(443);
         prev_logs = mock_log_submits;
         assert(run(ob_pkt, sh_tcp6_len) == XDP_DROP);
@@ -1744,12 +1750,14 @@ static void test_outbound_bypass(void)
         assert(mock_log_event.flags == FILTER_LOG_FLAG_RULE_SNAPSHOT);
 #endif
 
+        assert(!lookup(&map_allow_ip6, &sh_s6));
 #if defined(ENABLE_ALLOW_CACHE) && defined(ENABLE_RL_IP) && (ALLOW_CACHE_MAX_IP_BPS > 0)
-        // 5b. IPv6 over-rate flood to OUTBOUND_PORT_MIN revokes map_allow_ip6 and blocks normally.
-        u128 sh_s6 = 0;
-        memcpy(&sh_s6, &sh_ip6->saddr, sizeof(sh_s6));
-        assert(lookup(&map_allow_ip6, &sh_s6) != NULL);
+        // 5b. Repeat with a fresh IPv6 outbound shield.
         sh_tcp6->dest = htons(OUTBOUND_PORT_MIN);
+        mock_has_sock = 1;
+        assert(run(ob_pkt, sh_tcp6_len) == XDP_PASS);
+        assert(lookup(&map_allow_ip6, &sh_s6));
+        mock_has_sock = 0;
         mock_use_ip_stats = 1;
         mock_ip_stats.pps = 1;
         mock_ip_stats.bps = ALLOW_CACHE_MAX_IP_BPS;
@@ -1775,8 +1783,65 @@ static void test_outbound_bypass(void)
 }
 #endif
 
+static void test_fragments(void)
+{
+    // A valid-sized first fragment and a late fragment must both stop before
+    // socket lookup, filter logging, cache admission, or a catch-all ban.
+    _Alignas(8) unsigned char storage[2 + sizeof(struct ethhdr) + 40 + 8 + 256] = {0};
+    struct ethhdr *eth = (void *)(storage + 2);
+    struct iphdr *ip = (void *)(eth + 1);
+    *eth = (struct ethhdr){.h_proto = htons(ETH_P_IP)};
+    *ip = (struct iphdr){.version = 4, .ihl = 5, .ttl = 64, .protocol = IPPROTO_UDP,
+                         .saddr = htonl(0xc0000201), .daddr = htonl(0xcb007101),
+                         .tot_len = htons(sizeof(*ip) + 256)};
+    struct udphdr *udp = (void *)(ip + 1);
+    *udp = (struct udphdr){.source = htons(53000), .dest = htons(443), .len = htons(512), .check = htons(1)};
+    filter = (filter_t){.set = 1, .log = 1, .block_time = 120};
+    int rules = mock_filter_lookups, socks = mock_lookup_calls, bans = mock_block_updates, logs = mock_log_submits;
+    u64 drops = counters.cnt[XDP_REASON_DROP_L3_FRAG];
+    ip->frag_off = htons(0x2000);
+    assert(run(eth, sizeof(*eth) + sizeof(*ip) + 256) == XDP_DROP);
+    ip->frag_off = htons(32);
+    assert(run(eth, sizeof(*eth) + sizeof(*ip) + 256) == XDP_DROP);
+    assert(counters.cnt[XDP_REASON_DROP_L3_FRAG] == drops + 2);
+    // A shielded peer gets the same early drop and keeps its existing shield.
+    u64 expiry = mock_time_ns + NANO_TO_SEC;
+    assert(update(&map_allow_ip, &ip->saddr, &expiry, BPF_ANY) == 0);
+    assert(run(eth, sizeof(*eth) + sizeof(*ip) + 256) == XDP_DROP);
+    assert(counters.cnt[XDP_REASON_DROP_L3_FRAG] == drops + 3);
+    assert(lookup(&map_allow_ip, &ip->saddr));
+    mock_reset_allow_ip();
+#ifdef ENABLE_IPV6
+    struct ipv6hdr *ip6 = (void *)(eth + 1);
+    eth->h_proto = htons(ETH_P_IPV6);
+    *ip6 = (struct ipv6hdr){.version = 6, .hop_limit = 64, .nexthdr = IPPROTO_FRAGMENT, .payload_len = htons(264)};
+    ip6->saddr.s6_addr[0] = ip6->daddr.s6_addr[0] = 0x20;
+    ip6->saddr.s6_addr[15] = 1;
+    ip6->daddr.s6_addr[15] = 2;
+    unsigned char *frag = (void *)(ip6 + 1);
+    frag[0] = IPPROTO_UDP;
+    struct udphdr *udp6 = (void *)(frag + 8);
+    *udp6 = (struct udphdr){.source = htons(53000), .dest = htons(443), .len = htons(512), .check = htons(1)};
+    filter.action = 1;
+    filter.allow_time = 60;
+    frag[3] = 1; // M flag
+    assert(run(eth, sizeof(storage) - 2) == XDP_DROP);
+    frag[3] = 0;
+    frag[2] = 1; // Offset 256
+    assert(run(eth, sizeof(storage) - 2) == XDP_DROP);
+    frag[2] = 0; // Atomic fragment
+    udp6->len = htons(256);
+    assert(run(eth, sizeof(storage) - 2) == XDP_DROP);
+    assert(counters.cnt[XDP_REASON_DROP_L3_FRAG] == drops + 6);
+#endif
+    assert(mock_filter_lookups == rules && mock_lookup_calls == socks);
+    assert(mock_block_updates == bans && mock_log_submits == logs);
+    filter = (filter_t){0};
+}
+
 int main(void)
 {
+    test_fragments();
     // Ethernet's 14-byte header needs two bytes of headroom for aligned IP/L4.
     _Alignas(8) unsigned char storage[130] = {0};
     unsigned char *packet = storage + 2;
@@ -1800,6 +1865,35 @@ int main(void)
     filter.icmp.do_type = 1;
     filter.icmp.type = 128;
     assert(run(packet, sizeof(*eth) + sizeof(*ip6) + sizeof(*icmp6)) == XDP_DROP);
+    // ICMP type/code numbers are shared. A destination selects one address family.
+#ifdef ALLOW_SINGLE_IP_V4_V6
+    struct iphdr v4 = {.daddr = htonl(0xcb007101)};
+    struct icmphdr icmp4 = {.type = 3};
+    rule_ctx_t v4_ctx = {.iph = &v4, .icmph = &icmp4};
+    rule_ctx_t v6_ctx = {.iph6 = ip6, .icmph6 = icmp6};
+    filter.icmp.type = icmp6->icmp6_type = 3;
+    filter.ip.do_dst_ip = 1;
+    filter.ip.dst_ip = v4.daddr;
+    filter.ip.dst_cidr = 32;
+    assert(process_rule(0, &v4_ctx) && !process_rule(0, &v6_ctx));
+    filter.ip.do_dst_ip = 0;
+    filter.ip.do_dst_ip6 = 1;
+    memcpy(filter.ip.dst_ip6, &ip6->daddr, 16);
+    assert(process_rule(0, &v6_ctx) && !process_rule(0, &v4_ctx));
+    filter.ip.do_dst_ip6 = 0;
+    filter.icmp.type = icmp6->icmp6_type = 128;
+#endif
+    // Both nibbles of Traffic Class matter, the high flow-label nibble does not.
+    filter.ip.do_tos = 1;
+    filter.ip.tos = 0xab;
+    ip6->priority = 0xa;
+    ip6->flow_lbl[0] = 0xbf;
+    assert(run(packet, packet_len) == XDP_DROP);
+    filter.ip.tos = 0xaa;
+    assert(run(packet, packet_len) == XDP_PASS);
+    filter.ip.tos = 0x0b;
+    assert(run(packet, packet_len) == XDP_PASS);
+    filter.ip.do_tos = 0;
     filter.icmp.type = 129;
     assert(run(packet, sizeof(*eth) + sizeof(*ip6) + sizeof(*icmp6)) == XDP_PASS);
     filter.icmp.enabled = 0;
@@ -1850,6 +1944,7 @@ int main(void)
     assert(run(packet, udp4_len) == XDP_DROP);
     assert(counters.cnt[XDP_REASON_DROP_L3_MALFORMED] == prev_l3_mal + 1);
     ip->ihl = 5;
+    ip->frag_off = htons(0x4000); // DF alone is not fragmentation.
     mock_has_sock = 1;
     u64 prev_pass = counters.cnt[XDP_REASON_PASS_DEFAULT_UDP];
     assert(run(packet, udp4_len) == XDP_PASS);
@@ -1914,7 +2009,10 @@ int main(void)
     // Without ENABLE_OUTBOUND_BYPASS, TCP sport==53 ACK replies bypass Step 0b junk-port drop.
     tcp->source = htons(53);
     tcp->dest = htons(37215);
+    mock_has_sock = 1;
+    mock_sock.state = BPF_TCP_ESTABLISHED;
     assert(run(packet, tcp4_len) == XDP_PASS);
+    mock_has_sock = 0;
 #endif
     tcp->ack = 0;
     tcp->syn = 1;
@@ -1929,7 +2027,10 @@ int main(void)
     tcp->ack = 1;
     tcp->source = htons(12345);
     tcp->dest = htons(54321);
+    mock_has_sock = 1;
+    mock_sock.state = BPF_TCP_ESTABLISHED;
     assert(run(packet, tcp4_len) == XDP_PASS);
+    mock_has_sock = 0;
     ip->tot_len = htons((u16)(sizeof(*ip) + sizeof(*udp)));
     ip->protocol = IPPROTO_UDP;
     memset(udp, 0, sizeof(*udp));
@@ -2467,7 +2568,10 @@ int main(void)
         assert(mock_allow[0].used && mock_allow_ip[0].used);
         int prev_rules = mock_filter_lookups;
         u64 prev_hits = counters.cnt[XDP_REASON_ALLOW_CACHE];
+        // Even after the socket closes, a healthy cache hit skips rules and socket checks.
+        mock_has_sock = 0;
         assert(run(ack_pkt, ack_len) == XDP_PASS);
+        mock_has_sock = 1;
         assert(mock_lookup_calls == prev_lookups && mock_filter_lookups == prev_rules);
         assert(counters.cnt[XDP_REASON_ALLOW_CACHE] == prev_hits + 1);
 
@@ -2532,10 +2636,60 @@ int main(void)
         assert(!mock_allow[0].used && !mock_allow_ip[0].used);
         filter.set = 1;
 
-        // A missing host socket can pass but never seeds trust, even without scan tracking.
+        // A closed service port shares the exhausted LISTEN budget.
         mock_reset_allow_ip();
         mock_has_sock = 0;
+#ifdef ENABLE_PORT_SCAN_STRIKES
+        mock_reset_port_scan();
+#endif
+        prev_nosock = counters.cnt[XDP_REASON_DROP_TCP_NO_SOCK];
+        assert(run(ack_pkt, ack_len) == XDP_DROP);
+#if TCP_NO_SOCK_PASS_MAX_PPS > 0
+        mock_tcp_no_sock_global_rl.pps = 0;
+#endif
+        ack_tcp->rst = 1;
+        assert(run(ack_pkt, ack_len) == XDP_DROP); // RST+ACK
+        ack_tcp->ack = 0;
+        assert(run(ack_pkt, ack_len) == XDP_DROP); // RST
+        assert(counters.cnt[XDP_REASON_DROP_TCP_NO_SOCK] == prev_nosock + 3);
+        ack_tcp->rst = 0;
+        ack_tcp->syn = 1;
+        ack_tcp->doff = 6;
+        ack_ip->tot_len = htons(sizeof(*ack_ip) + 24);
+        assert(run(ack_pkt, ack_len + 4) == XDP_PASS);
+        ack_tcp->syn = 0;
+        ack_tcp->ack = 1;
+        ack_tcp->doff = 5;
+        ack_ip->tot_len = htons(sizeof(*ack_ip) + 20);
+        filter.set = 0; // Default PASS also enforces the orphan policy.
+#if TCP_NO_SOCK_PASS_MAX_PPS > 0
+        assert(mock_tcp_no_sock_global_rl.pps == 0);
+        mock_tcp_no_sock_global_rl.pps = TCP_NO_SOCK_PASS_MAX_PPS - 1;
+        mock_tcp_no_sock_global_rl.next_update = mock_time_ns + NANO_TO_SEC;
+        u64 orphan_pass = counters.cnt[XDP_REASON_PASS_TCP_ORPHAN_ACK];
         assert(run(ack_pkt, ack_len) == XDP_PASS);
+        assert(counters.cnt[XDP_REASON_PASS_TCP_ORPHAN_ACK] == orphan_pass + 1);
+#endif
+        assert(run(ack_pkt, ack_len) == XDP_DROP);
+#ifdef ENABLE_OUTBOUND_BYPASS
+        ack_tcp->dest = htons(OUTBOUND_PORT_MIN);
+        prev_lookups = mock_lookup_calls;
+        assert(run(ack_pkt, ack_len) == XDP_DROP && mock_lookup_calls == prev_lookups + 1);
+#endif
+#ifdef ENABLE_PORT_SCAN_STRIKES
+        // A ban on the Nth distinct port wins even when every ACK is over budget.
+        mock_reset_port_scan();
+        u64 scans = counters.cnt[XDP_REASON_DROP_PORT_SCAN];
+        for (int k = 0; k < PORT_SCAN_STRIKES; k++)
+        {
+            ack_tcp->dest = htons(10001 + k);
+            assert(run(ack_pkt, ack_len) == XDP_DROP);
+            assert(counters.cnt[XDP_REASON_DROP_PORT_SCAN] == scans + (k + 1 == PORT_SCAN_STRIKES));
+        }
+        mock_reset_port_scan();
+#endif
+        ack_tcp->dest = htons(443);
+        filter.set = 1;
         assert(!mock_allow[0].used && !mock_allow_ip[0].used);
 
 #ifdef ENABLE_IPV6
@@ -2607,6 +2761,8 @@ int main(void)
 #endif
         mock_reset_allow_ip();
         mock_has_sock = 0;
+        assert(run(ack6_pkt, ack6_len) == XDP_DROP);
+        assert(!mock_allow6[0].used && !mock_allow_ip6[0].used);
         filter.ip.do_src_ip6 = 1;
         memcpy(filter.ip.src_ip6, &ack6_ip->saddr, sizeof(filter.ip.src_ip6));
         prev_lookups = mock_lookup_calls;

@@ -615,7 +615,7 @@ static __always_inline int prefilter_tcp_junk(
 #endif
 
 // =========================================================================
-// Stage 6: UDP Stateless Pre-Filter (Covers Both First & Non-First Fragments)
+// Stage 6: UDP Stateless Pre-Filter
 // =========================================================================
 #ifdef ENABLE_UDP_JUNK_FILTER
 static __always_inline int prefilter_udp_junk(
@@ -627,8 +627,6 @@ static __always_inline int prefilter_udp_junk(
     void *l4_hdr,
     void *data_end,
     u16 l4_len,
-    int is_frag_pkt,
-    int is_nonfirst_frag,
     u64 now)
 {
 #ifndef ENABLE_IPV6
@@ -642,7 +640,6 @@ static __always_inline int prefilter_udp_junk(
 #if JUNK_FILTER_BLOCK_TIME == 0
     (void)now;
 #endif
-    // ---- L3-level UDP checks (apply to ALL fragments, including is_nonfirst_frag == 1) ----
     // 1. RFC 7126: Drop UDP packets carrying IPv4 Options (ihl > 5).
     if (unlikely(iph && iph->ihl != 5))
     {
@@ -660,90 +657,84 @@ static __always_inline int prefilter_udp_junk(
         return XDP_DROP;
     }
 
-    // ---- L4-level UDP header checks (for unfragmented & first fragments) ----
-    if (!is_nonfirst_frag)
+    struct udphdr *udph_j = l4_hdr;
+
+    if (unlikely(l4_len < sizeof(struct udphdr) || (void *)udph_j + sizeof(struct udphdr) > data_end))
     {
-        struct udphdr *udph_j = l4_hdr;
+        inc_pkt_stats(stats, XDP_REASON_DROP_UDP_MALFORMED);
+        return XDP_DROP;
+    }
 
-        if (unlikely(l4_len < sizeof(struct udphdr) || (void *)udph_j + sizeof(struct udphdr) > data_end))
-        {
-            inc_pkt_stats(stats, XDP_REASON_DROP_UDP_MALFORMED);
-            return XDP_DROP;
-        }
+    u16 udp_len = ntohs(udph_j->len);
+    if (unlikely(udp_len < sizeof(*udph_j) || udp_len > l4_len))
+    {
+        inc_pkt_stats(stats, XDP_REASON_DROP_UDP_MALFORMED);
+        return XDP_DROP;
+    }
 
-        u16 udp_len = ntohs(udph_j->len);
-        if (unlikely(udp_len < 8 ||
-                        (!is_frag_pkt && udp_len > l4_len) ||
-                        (is_frag_pkt  && udp_len <= l4_len)))
-        {
-            inc_pkt_stats(stats, XDP_REASON_DROP_UDP_MALFORMED);
-            return XDP_DROP;
-        }
+    u16 dport = ntohs(udph_j->dest);
+    u16 sport = ntohs(udph_j->source);
 
-        u16 dport = ntohs(udph_j->dest);
-        u16 sport = ntohs(udph_j->source);
-
-        // ---- Step B: Port 0 is never valid ----
-        if (dport == 0 || sport == 0)
-        {
+    // ---- Step B: Port 0 is never valid ----
+    if (dport == 0 || sport == 0)
+    {
 #if JUNK_FILTER_BLOCK_TIME > 0
-            junk_block_src(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_UDP, sport, dport, XDP_REASON_DROP_UDP_PORT0);
+        junk_block_src(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_UDP, sport, dport, XDP_REASON_DROP_UDP_PORT0);
 #endif
-            inc_pkt_stats(stats, XDP_REASON_DROP_UDP_PORT0);
-            return XDP_DROP;
-        }
+        inc_pkt_stats(stats, XDP_REASON_DROP_UDP_PORT0);
+        return XDP_DROP;
+    }
 
-        // ---- Step C: UDP checksum mandatory on IPv6 (RFC 8200 §8.1) ----
-        if (iph6 && udph_j->check == 0)
-        {
+    // ---- Step C: UDP checksum mandatory on IPv6 (RFC 8200 §8.1) ----
+    if (iph6 && udph_j->check == 0)
+    {
 #if JUNK_FILTER_BLOCK_TIME > 0
-            junk_block_src(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_UDP, sport, dport, XDP_REASON_DROP_UDP_V6_ZCSUM);
+        junk_block_src(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_UDP, sport, dport, XDP_REASON_DROP_UDP_V6_ZCSUM);
 #endif
-            inc_pkt_stats(stats, XDP_REASON_DROP_UDP_V6_ZCSUM);
-            return XDP_DROP;
-        }
+        inc_pkt_stats(stats, XDP_REASON_DROP_UDP_V6_ZCSUM);
+        return XDP_DROP;
+    }
 
-        // ---- Step D: UDP Reflection / Amplification Source Ports (sport) ----
-        int amp_sport = (
-            sport == 17    ||                  // QOTD (~100x amp)
-            sport == 19    ||                  // Chargen (~358x amp)
-            sport == 68    ||                  // DHCP client
-            sport == 69    ||                  // TFTP
-            sport == 111   ||                  // rpcbind/Portmapper
-            (sport >= 137 && sport <= 138) ||  // NetBIOS
-            sport == 161   ||                  // SNMP
-            sport == 389   ||                  // CLDAP (~56-70x amp)
-            sport == 520   ||                  // RIP
-            sport == 623   ||                  // IPMI
-            sport == 1434  ||                  // MS-SQL Browser
-            sport == 1900  ||                  // UPnP/SSDP
-            sport == 3702  ||                  // WS-Discovery
-            sport == 5353  ||                  // mDNS
-            sport == 5355  ||                  // LLMNR
-            sport == 5683  ||                  // CoAP
-            sport == 11211 ||                  // Memcached (~50000x amp)
-            IS_UDP_AMP_PRIV_SPORT(sport, dport) || // DNS/NTP amp to non-matching privileged ports
-            0);
+    // ---- Step D: UDP Reflection / Amplification Source Ports (sport) ----
+    int amp_sport = (
+        sport == 17    ||                  // QOTD (~100x amp)
+        sport == 19    ||                  // Chargen (~358x amp)
+        sport == 68    ||                  // DHCP client
+        sport == 69    ||                  // TFTP
+        sport == 111   ||                  // rpcbind/Portmapper
+        (sport >= 137 && sport <= 138) ||  // NetBIOS
+        sport == 161   ||                  // SNMP
+        sport == 389   ||                  // CLDAP (~56-70x amp)
+        sport == 520   ||                  // RIP
+        sport == 623   ||                  // IPMI
+        sport == 1434  ||                  // MS-SQL Browser
+        sport == 1900  ||                  // UPnP/SSDP
+        sport == 3702  ||                  // WS-Discovery
+        sport == 5353  ||                  // mDNS
+        sport == 5355  ||                  // LLMNR
+        sport == 5683  ||                  // CoAP
+        sport == 11211 ||                  // Memcached (~50000x amp)
+        IS_UDP_AMP_PRIV_SPORT(sport, dport) || // DNS/NTP amp to non-matching privileged ports
+        0);
 
-        if (amp_sport)
-        {
-            inc_pkt_stats(stats, XDP_REASON_DROP_UDP_AMP_SPORT);
-            return XDP_DROP;
-        }
+    if (amp_sport)
+    {
+        inc_pkt_stats(stats, XDP_REASON_DROP_UDP_AMP_SPORT);
+        return XDP_DROP;
+    }
 
-        // ---- Step E: Junk destination ports (dport) ----
+    // ---- Step E: Junk destination ports (dport) ----
 #ifdef ENABLE_OUTBOUND_BYPASS
-        if (unlikely(!IS_HOT_UDP_PORT(dport) && !IS_OUTBOUND_PORT(dport) && is_udp_junk_port(dport)))
+    if (unlikely(!IS_HOT_UDP_PORT(dport) && !IS_OUTBOUND_PORT(dport) && is_udp_junk_port(dport)))
 #else
-        if (unlikely(!IS_HOT_UDP_PORT(dport) && sport != 53 && is_udp_junk_port(dport)))
+    if (unlikely(!IS_HOT_UDP_PORT(dport) && sport != 53 && is_udp_junk_port(dport)))
 #endif
-        {
+    {
 #if JUNK_FILTER_BLOCK_TIME > 0
-            junk_block_src(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_UDP, sport, dport, XDP_REASON_DROP_UDP_JUNK_PORT);
+        junk_block_src(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_UDP, sport, dport, XDP_REASON_DROP_UDP_JUNK_PORT);
 #endif
-            inc_pkt_stats(stats, XDP_REASON_DROP_UDP_JUNK_PORT);
-            return XDP_DROP;
-        }
+        inc_pkt_stats(stats, XDP_REASON_DROP_UDP_JUNK_PORT);
+        return XDP_DROP;
     }
 
     return XDP_CONTINUE;

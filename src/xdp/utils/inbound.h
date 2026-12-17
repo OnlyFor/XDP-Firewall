@@ -16,6 +16,15 @@
 #define INBOUND_TCP_ESTABLISHED 4
 
 #ifdef ENABLE_TCP_INBOUND_SOCK_CHECK
+static __always_inline int classify_orphan_tcp(const struct tcphdr *tcp)
+{
+    if (tcp->syn && !tcp->ack && !tcp->rst && !tcp->fin)
+    {
+        return INBOUND_TCP_OK;
+    }
+    return tcp->ack && !tcp->syn && !tcp->rst ? INBOUND_TCP_ORPHAN_ACK : INBOUND_TCP_ORPHAN_DROP;
+}
+
 // XDP sees the handshake ACK before the stack accepts it. Even a valid
 // cookie only permits delivery. Only a later established ACK can seed trust.
 static __always_inline int classify_inbound_tcp(struct bpf_sock *sk, struct tcphdr *tcp,
@@ -26,13 +35,14 @@ static __always_inline int classify_inbound_tcp(struct bpf_sock *sk, struct tcph
     {
         return INBOUND_TCP_ESTABLISHED;
     }
-    if (state != BPF_TCP_LISTEN || (tcp->syn && !tcp->ack && !tcp->rst && !tcp->fin))
+    if (state != BPF_TCP_LISTEN)
     {
         return INBOUND_TCP_OK;
     }
-    if (!tcp->ack || tcp->syn || tcp->rst)
+    int verdict = classify_orphan_tcp(tcp);
+    if (verdict != INBOUND_TCP_ORPHAN_ACK)
     {
-        return INBOUND_TCP_ORPHAN_DROP;
+        return verdict;
     }
     if (!tcp->fin && can_check_cookie &&
         bpf_tcp_check_syncookie(sk, ip, ip_len, tcp, sizeof(*tcp)) == 0)

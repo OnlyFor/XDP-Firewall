@@ -296,12 +296,12 @@ xdp:
 				if [ "$(NAT_CHECK_WARN)" = "1" ]; then \
 					echo "[WARNING] Detected DNAT/REDIRECT/TPROXY rules while ENABLE_TCP_INBOUND_SOCK_CHECK / ENABLE_PORT_SCAN_STRIKES is enabled:" >&2; \
 					printf '%s\n' "$$nat_hits" >&2; \
-					echo "[WARNING] Verify TCP DNAT does not overlap host LISTEN ports ('ss -tlnp'), and set PORT_SCAN_STRIKES 0 if using Docker bridge port mapping or UDP port hopping." >&2; \
+					echo "[WARNING] Forwarded TCP can hit orphan limits even without a host listener. Review ENABLE_TCP_INBOUND_SOCK_CHECK and PORT_SCAN_STRIKES for forwarded services." >&2; \
 				else \
 					echo "[ERROR] Detected DNAT/REDIRECT/TPROXY rules while ENABLE_TCP_INBOUND_SOCK_CHECK / ENABLE_PORT_SCAN_STRIKES is enabled:" >&2; \
 					printf '%s\n' "$$nat_hits" >&2; \
-					echo "[ERROR] TCP DNAT overlapping a host LISTEN port misclassifies traffic as orphan packets; Docker bridge mapping or UDP port hopping triggers PORT_SCAN_STRIKES false bans." >&2; \
-					echo "[ERROR] Verify with 'ss -tulnp', set PORT_SCAN_STRIKES 0 if using PREROUTING DNAT/REDIRECT, then pass NAT_CHECK_WARN=1 (or SKIP_NAT_CHECK=1), or disable these options in $(COMMON_DIR)/config.h." >&2; \
+					echo "[ERROR] XDP runs before PREROUTING. Forwarded TCP can hit orphan limits with or without a host listener. Port mapping can also cause false scan bans." >&2; \
+					echo "[ERROR] Review ENABLE_TCP_INBOUND_SOCK_CHECK and PORT_SCAN_STRIKES in $(COMMON_DIR)/config.h or allowlist trusted sources. NAT_CHECK_WARN=1 only changes this build check." >&2; \
 					exit 1; \
 				fi; \
 			fi; \

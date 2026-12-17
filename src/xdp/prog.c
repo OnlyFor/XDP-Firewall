@@ -18,17 +18,6 @@
 #include <xdp/utils/prefilter.h>
 #include <xdp/utils/stage7.h>
 
-#ifdef ENABLE_IPV6
-// UAPI <linux/ipv6.h> does not expose struct frag_hdr (it lives in kernel-internal
-// <net/ipv6.h>), so define it locally here with standard kernel field names.
-struct frag_hdr {
-    u8     nexthdr;
-    u8     reserved;
-    __be16 frag_off;
-    __be32 identification;
-} __attribute__((packed));
-#endif
-
 struct
 {
     __uint(priority, XDP_MULTIPROG_PRIORITY);
@@ -75,8 +64,6 @@ int xdp_prog_main(struct xdp_md *ctx)
     u128 src_ip6 = 0;
     u128 dst_ip6 = 0;
 
-    int   is_nonfirst_frag = 0;    // 1 if UDP non-first fragment (offset > 0)
-    int   is_frag_pkt      = 0;    // 1 if multi-part UDP fragment (offset > 0 or MF/M == 1)
     u8    protocol         = 0;
     u32   l4_offset        = 0;
     u16   l4_len           = 0;
@@ -89,7 +76,7 @@ int xdp_prog_main(struct xdp_md *ctx)
     u64 buff_len = bpf_xdp_get_buff_len(ctx);
 
     // =========================================================================
-    // Stage 1: L3 Header Parsing, Sanity, Fragment Integrity & "Not-My-IP" Filter
+    // Stage 1: L3 Header Parsing, Sanity, Fragment Rejection & "Not-My-IP" Filter
     // =========================================================================
     if (eth->h_proto == htons(ETH_P_IP))
     {
@@ -129,26 +116,11 @@ int xdp_prog_main(struct xdp_md *ctx)
         l4_offset = sizeof(struct ethhdr) + ihl_len;
         l4_len = tot_len - ihl_len;
 
-        // IPv4 fragmentation integrity pre-filter: only legitimate UDP fragments may pass.
+        // Reject MF or a nonzero offset before any rule, cache, or ban. DF alone is fine.
         if (unlikely(frag_off & 0x3FFF))
         {
-            u16 offset_bytes = (frag_off & 0x1FFF) * 8;
-            int mf           = (frag_off & 0x2000) != 0;
-
-            if (unlikely(protocol != IPPROTO_UDP ||
-                            (frag_off & 0x4000) ||
-                            l4_len == 0 ||
-                            (mf && (l4_len & 7)) ||
-                            ((u32)offset_bytes + tot_len > 65535) ||
-                            (offset_bytes == 0 && l4_len < 256) ||
-                            (offset_bytes > 0 && offset_bytes < 256)))
-            {
-                inc_pkt_stats(stats, XDP_REASON_DROP_L3_FRAG);
-                return XDP_DROP;
-            }
-
-            is_nonfirst_frag = (offset_bytes > 0);
-            is_frag_pkt      = 1;
+            inc_pkt_stats(stats, XDP_REASON_DROP_L3_FRAG);
+            return XDP_DROP;
         }
 
 #ifdef ENABLE_ARP_FILTER
@@ -196,47 +168,11 @@ int xdp_prog_main(struct xdp_md *ctx)
         l4_offset = sizeof(struct ethhdr) + sizeof(struct ipv6hdr);
         l4_len = plen;
 
-        // Unwrap & validate 8-byte IPv6 Fragment Header (nexthdr == 44).
-        if (unlikely(protocol == 44))
+        // Reject the Fragment header uniformly, including atomic fragments.
+        if (unlikely(protocol == IPPROTO_FRAGMENT))
         {
-            struct frag_hdr *fhdr = (void *)(iph6 + 1);
-            if (unlikely((void *)(fhdr + 1) > data_end || plen <= sizeof(struct frag_hdr)))
-            {
-                inc_pkt_stats(stats, XDP_REASON_DROP_L3_FRAG);
-                return XDP_DROP;
-            }
-
-            u16 f_off        = ntohs(fhdr->frag_off);
-            u16 offset_bytes = (f_off & 0xFFF8);
-            u16 frag_plen    = plen - sizeof(struct frag_hdr);
-            int mf6          = (f_off & 0x0001) != 0;
-
-            if (unlikely(fhdr->reserved != 0 || (f_off & 0x0006)))
-            {
-                inc_pkt_stats(stats, XDP_REASON_DROP_L3_FRAG);
-                return XDP_DROP;
-            }
-
-            protocol = fhdr->nexthdr;
-            l4_offset += sizeof(struct frag_hdr);
-            l4_len = frag_plen;
-
-            // RFC 6946 atomic fragments (offset == 0 && M == 0) fall through as unfragmented.
-            if (offset_bytes > 0 || mf6)
-            {
-                if (unlikely(protocol != IPPROTO_UDP ||
-                                (mf6 && (frag_plen & 7)) ||
-                                ((u32)offset_bytes + frag_plen > 65535) ||
-                                (offset_bytes == 0 && frag_plen < 256) ||
-                                (offset_bytes > 0 && offset_bytes < 256)))
-                {
-                    inc_pkt_stats(stats, XDP_REASON_DROP_L3_FRAG);
-                    return XDP_DROP;
-                }
-
-                is_nonfirst_frag = (offset_bytes > 0);
-                is_frag_pkt      = 1;
-            }
+            inc_pkt_stats(stats, XDP_REASON_DROP_L3_FRAG);
+            return XDP_DROP;
         }
 
         if (unlikely((src_ip6 == 0 && protocol != IPPROTO_ICMPV6) ||
@@ -338,14 +274,12 @@ int xdp_prog_main(struct xdp_md *ctx)
     if (protocol == IPPROTO_UDP)
     {
         stage_rc = prefilter_udp_junk(stats, iph, iph6, &src_ip6, &dst_ip6, l4_hdr, data_end,
-                                      l4_len, is_frag_pkt, is_nonfirst_frag, now);
+                                      l4_len, now);
         if (unlikely(stage_rc >= 0))
         {
             return stage_rc;
         }
     }
-#else
-    (void)is_frag_pkt;
 #endif
 
     // =========================================================================
@@ -355,69 +289,65 @@ int xdp_prog_main(struct xdp_md *ctx)
     u16 dst_port = 0;
     int has_l4_ports = 0;
     int allow_over_rate = 0;
+    struct tcphdr *tcph = NULL;
 
 #ifdef ENABLE_FILTERS
     u16 pkt_len = (buff_len > 65535) ? 65535 : (u16)buff_len;
 
-    struct tcphdr *tcph = NULL;
     struct udphdr *udph = NULL;
     struct icmphdr *icmph = NULL;
     struct icmp6hdr *icmp6h = NULL;
 
-    // Non-first UDP fragments have no transport header; IP rules still run.
-    if (!is_nonfirst_frag)
+    switch (protocol)
     {
-        switch (protocol)
-        {
-            case IPPROTO_TCP:
-                tcph = l4_hdr;
-                if (unlikely(l4_len < sizeof(*tcph) ||
-                             (void *)(tcph + 1) > data_end ||
-                             tcph->doff < 5 ||
-                             (u16)(tcph->doff * 4) > l4_len ||
-                             (void *)tcph + (tcph->doff * 4) > data_end))
-                {
-                    inc_pkt_stats(stats, XDP_REASON_DROP_TCP_MALFORMED);
-                    return XDP_DROP;
-                }
-                src_port = tcph->source;
-                dst_port = tcph->dest;
-                has_l4_ports = 1;
-                is_pure_syn = (tcph->syn && !tcph->ack);
-                break;
+        case IPPROTO_TCP:
+            tcph = l4_hdr;
+            if (unlikely(l4_len < sizeof(*tcph) ||
+                         (void *)(tcph + 1) > data_end ||
+                         tcph->doff < 5 ||
+                         (u16)(tcph->doff * 4) > l4_len ||
+                         (void *)tcph + (tcph->doff * 4) > data_end))
+            {
+                inc_pkt_stats(stats, XDP_REASON_DROP_TCP_MALFORMED);
+                return XDP_DROP;
+            }
+            src_port = tcph->source;
+            dst_port = tcph->dest;
+            has_l4_ports = 1;
+            is_pure_syn = (tcph->syn && !tcph->ack);
+            break;
 
-            case IPPROTO_UDP:
-                udph = l4_hdr;
-                if (unlikely(l4_len < sizeof(*udph) || (void *)(udph + 1) > data_end))
-                {
-                    inc_pkt_stats(stats, XDP_REASON_DROP_UDP_MALFORMED);
-                    return XDP_DROP;
-                }
-                src_port = udph->source;
-                dst_port = udph->dest;
-                has_l4_ports = 1;
-                break;
+        case IPPROTO_UDP:
+            udph = l4_hdr;
+            if (unlikely(l4_len < sizeof(*udph) || (void *)(udph + 1) > data_end))
+            {
+                inc_pkt_stats(stats, XDP_REASON_DROP_UDP_MALFORMED);
+                return XDP_DROP;
+            }
+            src_port = udph->source;
+            dst_port = udph->dest;
+            has_l4_ports = 1;
+            break;
 
-            case IPPROTO_ICMP:
-                icmph = l4_hdr;
-                if (unlikely(l4_len < sizeof(*icmph) || (void *)(icmph + 1) > data_end))
-                {
-                    inc_pkt_stats(stats, XDP_REASON_DROP_ICMP4_INVALID);
-                    return XDP_DROP;
-                }
-                break;
+        case IPPROTO_ICMP:
+            icmph = l4_hdr;
+            if (unlikely(l4_len < sizeof(*icmph) || (void *)(icmph + 1) > data_end))
+            {
+                inc_pkt_stats(stats, XDP_REASON_DROP_ICMP4_INVALID);
+                return XDP_DROP;
+            }
+            break;
 
 #ifdef ENABLE_IPV6
-            case IPPROTO_ICMPV6:
-                icmp6h = l4_hdr;
-                if (unlikely(l4_len < sizeof(*icmp6h) || (void *)(icmp6h + 1) > data_end))
-                {
-                    inc_pkt_stats(stats, XDP_REASON_DROP_ICMP6_INVALID);
-                    return XDP_DROP;
-                }
-                break;
+        case IPPROTO_ICMPV6:
+            icmp6h = l4_hdr;
+            if (unlikely(l4_len < sizeof(*icmp6h) || (void *)(icmp6h + 1) > data_end))
+            {
+                inc_pkt_stats(stats, XDP_REASON_DROP_ICMP6_INVALID);
+                return XDP_DROP;
+            }
+            break;
 #endif
-        }
     }
 
 #if defined(ENABLE_ALLOW_CACHE) || defined(ENABLE_OUTBOUND_BYPASS)
@@ -587,12 +517,12 @@ int xdp_prog_main(struct xdp_md *ctx)
             return handle_filter_drop(stats, iph, iph6, &src_ip6, &dst_ip6,
                                       src_port, dst_port, protocol, pkt_len, now,
                                       ip_pps, ip_bps, flow_pps, flow_bps,
-                                      has_l4_ports, is_nonfirst_frag, allow_over_rate, &rule);
+                                      has_l4_ports, allow_over_rate, &rule);
         }
 
         int guard_mode = ALLOW_GUARD_NORMAL;
         stage_rc = check_allow_guards(ctx, stats, iph, iph6, &src_ip6, &dst_ip6, l4_offset, now,
-                                      protocol, has_l4_ports, src_port, dst_port,
+                                      protocol, tcph, has_l4_ports, src_port, dst_port,
                                       is_pure_syn, syn_sport, syn_dport, is_non_ndp_icmp,
                                       rule.has_src_ip, allow_over_rate, &guard_mode);
         if (unlikely(stage_rc >= 0))
@@ -647,7 +577,7 @@ int xdp_prog_main(struct xdp_md *ctx)
 
     int default_guard = ALLOW_GUARD_NORMAL;
     stage_rc = check_allow_guards(ctx, stats, iph, iph6, &src_ip6, &dst_ip6, l4_offset, now,
-                                  protocol, has_l4_ports, src_port, dst_port,
+                                  protocol, tcph, has_l4_ports, src_port, dst_port,
                                   is_pure_syn, syn_sport, syn_dport, is_non_ndp_icmp,
                                   0, allow_over_rate, &default_guard);
     if (unlikely(stage_rc >= 0))

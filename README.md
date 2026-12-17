@@ -205,7 +205,7 @@ Here are more details on the layout of the runtime configuration.
 | max_ttl | int | `NULL` | The maximum TTL (time-to-live) to match. |
 | min_len | int | `NULL` | The minimum packet length to match (includes the entire packet including the ethernet header and payload). |
 | max_len | int | `NULL` | The maximum packet length to match (includes the entire packet including the ethernet header and payload). |
-| tos | int | `NULL` | The ToS (type-of-service) to match. |
+| tos | int | `NULL` | Exact 8-bit IPv4 ToS or IPv6 Traffic Class, including DSCP and ECN (0–255). |
 
 #### TCP Options
 You may additionally specified TCP header options for a filter rule which start with `tcp_`.
@@ -234,7 +234,7 @@ You may additionally specified UDP header options for a filter rule which start 
 | udp_dport | int \| string | `NULL` | The UDP destination port to match with single range support (e.g., `"27000-27015"`). |
 
 #### ICMP Options
-You may additionally specified UDP header options for a filter rule which start with `icmp_`.
+ICMPv4 and ICMPv6 share numeric `icmp_type` and `icmp_code` filters. Type 3 means Destination Unreachable in IPv4 and Time Exceeded in IPv6. With the default `ALLOW_SINGLE_IP_V4_V6` setting, use separate rules with `dst_ip` for IPv4 and `dst_ip6` for IPv6. A rule with no address condition can match both families.
 
 | Name | Type | Default | Description |
 | ---- | ---- | ------- | ----------- |
@@ -243,6 +243,9 @@ You may additionally specified UDP header options for a filter rule which start 
 | icmp_type | int | `NULL` | The ICMP type to match. |
 
 #### Notes
+* Stage 1 drops IPv4 fragments and IPv6 packets carrying a Fragment header, including atomic fragments. This applies before source allowlists, outbound socket checks and dynamic rules. Fragments cannot trigger a source ban. Keep UDP datagrams within the path MTU. Losing a fragmented DNS reply may cause a timeout instead of TCP fallback.
+* For host-local TCP services, orphan ACKs on listening and closed ports share `TCP_NO_SOCK_PASS_MAX_PPS` when `ENABLE_TCP_INBOUND_SOCK_CHECK` is enabled. Closed service ports count toward scan detection first. Unmatched outbound ports skip scan detection. Explicit source allow rules retain their exemption. Forwarded services behind DNAT may lack a matching host socket.
+* When a dynamic DROP rule successfully bans a source, its shared IP shield is revoked. A drop with `block_time = 0` alone does not revoke the shield.
 * When a setting field inside of a filter rule is not set or if it's set to `-1` (or `NULL`), the default setting value will be used (see [`set_filter_defaults()`](https://github.com/gamemann/XDP-Firewall/blob/master/src/loader/utils/config.c#L1047)).
 * When a filter rule's setting is set, but doesn't match the packet, the program moves onto the next filter rule. Therefore, all of the filter rule's settings that are set must match the packet in order to perform the action specified. Think of it as something like `if src_ip == "10.50.0.3" and udp_dport == 27015: action`. 
 * As of right now, you can specify up to **1000 total** dynamic filter rules. You may increase this limit by raising the `MAX_FILTERS` constant in the `src/common/config.h` [file](https://github.com/gamemann/XDP-Firewall/blob/master/src/common/config.h#L5) and then recompile the firewall.
@@ -280,7 +283,9 @@ filters = (
         enabled = true,
         action = 0,
 
+        dst_ip = "192.0.2.1",
         icmp_enabled = true,
+        icmp_type = 8,
         icmp_code = 0
     },
     {
@@ -329,7 +334,7 @@ The following CLI arguments are supported.
 | --max-ttl | `--max-ttl 6` | The IP's maximum TTL to match with the dynamic filter. |
 | --min-len | `--min-len 42` | The packet's mimimum length to match with the dynamic filter. |
 | --max-len | `--max-len 96` | The packet's maximum length to match with the dynamic filter. |
-| --tos | `--tos 1` | The IP's Type of Service to match with the dynamic filter. |
+| --tos | `--tos 1` | Match the IPv4 ToS or IPv6 Traffic Class byte. |
 | --ip-pps | `--ip-pps 10000` | The minimum PPS rate of a source IP to match with the dynamic filter. |
 | --ip-bps | `--ip-bps 126000` | The minimum BPS rate of a source IP to match with the dynamic filter. |
 | --flow-pps | `--flow-pps 3000` | The minimum PPS rate of a source flow to match with the dynamic filter. |

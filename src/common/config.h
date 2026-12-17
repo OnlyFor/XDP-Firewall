@@ -187,10 +187,11 @@
 //   - 纯 SYN 不走缓存，通过规则和 SYN 限速后清除同五元组的旧缓存，保留其他流共用的 IP 护盾。
 //   - 普通入站 TCP 仅在看到 ESTABLISHED 且 ACK 置位、无 SYN/FIN/RST 时允许新建缓存和 IP 护盾。
 //     仍需命中 allow_time > 0 的规则且未超速。半连接、有效的 SYN Cookie ACK 和关闭中的连接交由协议栈处理。
-//   - 仅命中 LISTEN 时，孤儿 RST / SYN+ACK 直接丢弃，孤儿 ACK 按 TCP_NO_SOCK_PASS_MAX_PPS 限额透传，
-//     供内核回 RST。没有对应 socket 的流量继续按端口扫描策略处理。这些情况均不授予缓存或护盾。
-//   - 注意：若同一端口既有宿主机通配 LISTEN（如 0.0.0.0:443 / [::]:443），又用 iptables PREROUTING REDIRECT/DNAT
-//     对非白名单来源做转发，XDP 位于 PREROUTING 之前会回退命中宿主机 LISTEN 导致误判，需走显式 src_ip 白名单或关闭本开关。
+//   - 仅命中 LISTEN 或查不到 socket 时，孤儿 RST（含 RST+ACK）和 SYN+ACK 直接丢弃，
+//     孤儿 ACK 共用 TCP_NO_SOCK_PASS_MAX_PPS 额度，均不授予缓存或护盾。无监听端口先记扫描次数。
+//     未匹配出站连接的临时端口免记扫描次数，仍执行 TCP 孤儿包检查。
+//   - XDP 早于 PREROUTING。DNAT、REDIRECT 或 Docker bridge 转发可能查不到实际服务 socket，
+//     请为可信来源配置显式白名单，或关闭此检查并评估 PORT_SCAN_STRIKES 的影响。
 #define ENABLE_TCP_INBOUND_SOCK_CHECK
 #define TCP_NO_SOCK_PASS_MAX_PPS 100     // 孤儿 ACK 透传内核回 RST 全局上限（PPS），0 = 严格全丢
 #if defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && !defined(ENABLE_FILTERS)
@@ -370,7 +371,7 @@ UDP_JUNK_PORTS(HOT_ASSERT_NO_UDP_JUNK_PORT, HOT_ASSERT_NO_UDP_JUNK_RANGE)
 //   3. 已建立/半关闭 TCP 及 connected UDP 免入站限速直接放行并刷新对端 IP 护盾；
 //      未 connect() 的本地临时端口 UDP（BPF_TCP_CLOSE）在配置了独立限速阈值时按
 //      OUTBOUND_UDP_UNCONN_*（单流/单 IP + 本地端口总桶）有界放行且不授予 IP 护盾；
-//      UDP 非首片分片不会命中旁路，继续走后续 filter 规则处理。
+//   4. Stage 1 直接丢弃 IPv4 分片和带 Fragment 头的 IPv6 报文（含原子分片），白名单和出站旁路均不例外。
 #define ENABLE_OUTBOUND_BYPASS
 
 #ifdef ENABLE_OUTBOUND_BYPASS
@@ -412,10 +413,10 @@ TCP_JUNK_PORTS(JUNK_ASSERT_NO_OUTBOUND_OVERLAP_PORT, JUNK_ASSERT_NO_OUTBOUND_OVE
 UDP_JUNK_PORTS(JUNK_ASSERT_NO_OUTBOUND_OVERLAP_PORT, JUNK_ASSERT_NO_OUTBOUND_OVERLAP_RANGE)
 #endif
 // 出站旁路命中后将对端 IP 写入 map_allow_ip/map_allow_ip6 的护盾时长（秒，0 = 关闭）：
-// 防止下载/同步途中因偶发异常包触发 Stage 5/6 junk_block_src，或因连接关闭后的滞后在途包/UDP 非首片分片
+// 防止下载/同步途中因偶发异常包触发 Stage 5/6 junk_block_src，或因连接关闭后的滞后在途包
 // 落入 Stage 7 动态规则（rule.block_time > 0）将合法对端拉黑进 map_block；
 // 仅写单 IP 护盾（不写 5 元组 map_allow，不放行其他端口规则，也不豁免非出站服务端口的动态拉黑），
-// 活跃期间每半个 TTL 滑动续期一次。
+// 活跃期间每半个 TTL 滑动续期一次。动态 DROP 规则成功拉黑来源时撤销旧护盾。
 // 注：map_allow_ip 与入站 allow_cache 有意共用（开启入站 TCP 检查时，仅已建立连接及显式来源白名单可通过 TCP 规则获得护盾，
 //     入站 UDP 仅写 5 元组 map_allow 保持热路径性能而不授予全局护盾），并复用 ALLOW_CACHE_MAX_* 超速阈值：
 //     入站 allow_cache 命中或 Stage 7 护盾检查触发超速时均会同步删掉该 IP 护盾并走正常封禁；
@@ -540,7 +541,8 @@ UDP_JUNK_PORTS(JUNK_ASSERT_NO_OUTBOUND_OVERLAP_PORT, JUNK_ASSERT_NO_OUTBOUND_OVE
 //     1. Stage 7 命中通用 block_time == 0 的软丢弃 DROP 规则（非显式 src_ip、非限速条件且非出站临时端口的软丢弃兜底规则；
 //        若配置了按包特征过滤的 block_time == 0 细粒度软丢弃规则，跨端口命中同样会计入）；
 //     2. Stage 7 命中宽泛 ALLOW 规则或默认 PASS，但宿主机无对应监听 socket（sk == NULL）的未开放 TCP/UDP 端口：
-//        同时禁止写入 map_allow / map_allow_ip（防白嫖护盾），前 N-1 次记 PASS_CLOSED_PORT；
+//        禁止写入 map_allow / map_allow_ip。未封禁时，纯 SYN 和 UDP 记 PASS_CLOSED_PORT，
+//        开启入站 TCP 检查后，孤儿包按检查结果记 PASS_TCP_ORPHAN_ACK 或 DROP_TCP_NO_SOCK；
 //   - 单/双端口滞后重传或输错端口反复命中（A->A 或 A->B->A）时 strikes 不递增（永远只丢/透传不封）；
 //   - 在 PORT_SCAN_WINDOW_SEC 秒固定窗口内连续撞击 >= PORT_SCAN_STRIKES 个不同目的端口，判定为低速跨端口扫描，
 //     直接写入 map_block 封禁 PORT_SCAN_BLOCK_TIME 秒并记 DROP_PORT_SCAN / [PORT_SCAN] 日志；
