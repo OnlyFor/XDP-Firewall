@@ -108,10 +108,14 @@ static int sweep(int fd, const char *name, enum sweep_kind kind, int v6, int blo
             if (!remove && kind == FLOWS && protocol == IPPROTO_TCP)
             {
                 shield_value_t peer;
-                remove = bpf_map_lookup_elem(shield, &cur, &peer) ? errno == ENOENT :
-                         peer.inbound.generation != ALLOW_GENERATION_BUSY &&
-                         (peer.inbound.expires <= now || peer.inbound.generation != generation ||
-                          !entry.flow.admission_id || peer.inbound.admission_id != entry.flow.admission_id);
+                if (bpf_map_lookup_elem(shield, &cur, &peer))
+                {
+                    if (errno != ENOENT) return -1;
+                    remove = 1;
+                }
+                else remove = peer.inbound.generation != ALLOW_GENERATION_BUSY &&
+                              (peer.inbound.expires <= now || peer.inbound.generation != generation ||
+                               !entry.flow.admission_id || peer.inbound.admission_id != entry.flow.admission_id);
             }
         }
         if (remove || stale)
@@ -141,18 +145,21 @@ static int maintain_family(int v6, u64 now, u32 generation, const void *evict)
     int block = -1, udp = -1;
     int ret = -1;
     if (flows < 0 || shield < 0) goto out;
+#ifdef ENABLE_ALLOW_CACHE
+    udp = get_map_fd_pin(XDP_MAP_PIN_DIR, v6 ? "map_udp_id6" : "map_udp_id");
+    if (udp < 0) goto out;
+#endif
     if (evict)
     {
+#ifdef ENABLE_ALLOW_CACHE
+        if (revoke_blocked_udp(udp, evict)) goto out;
+#endif
         if (bpf_map_delete_elem(shield, evict) && errno != ENOENT) goto out;
         u64 removed = 0;
         ret = evict_allow_flows(flows, v6, evict, &removed);
         if (!ret) printf("Removed %llu flow(s) from %s.\n", removed, flow_name);
         goto out;
     }
-#ifdef ENABLE_ALLOW_CACHE
-    udp = get_map_fd_pin(XDP_MAP_PIN_DIR, v6 ? "map_udp_id6" : "map_udp_id");
-    if (udp < 0) goto out;
-#endif
     block = get_map_fd_pin(XDP_MAP_PIN_DIR, block_name);
     if (sweep(block, block_name, BLOCKS, v6, block, shield, udp, now, generation) ||
         sweep(shield, shield_name, SHIELDS, v6, block, shield, udp, now, generation)) goto out;
@@ -352,14 +359,6 @@ int main(int argc, char *argv[])
             perror("Cannot find block");
             return EXIT_FAILURE;
         }
-#ifdef ENABLE_ALLOW_CACHE
-        int udp = get_map_fd_pin(XDP_MAP_PIN_DIR, cli.v6 ? "map_udp_id6" : "map_udp_id");
-        if (udp < 0 || revoke_blocked_udp(udp, ip))
-        {
-            perror("Cannot revoke UDP admission before unblocking");
-            return EXIT_FAILURE;
-        }
-#endif
         if (maintain_family(cli.v6, 0, 0, ip))
         {
             fprintf(stderr, "Could not evict allow cache. Block was not removed.\n");

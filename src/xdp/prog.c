@@ -565,12 +565,13 @@ int xdp_prog_main(struct xdp_md *ctx)
 #ifdef ENABLE_FILTER_LOGGING
         if (rule.log > 0 &&
             (guard_mode == ALLOW_GUARD_NORMAL || guard_mode == ALLOW_GUARD_PASS_ONLY) &&
-            (!allow_over_rate || sample_allow_log(iph, iph6, &src_ip6, &dst_ip6, rule.matched_id, now)))
+            ((guard_mode == ALLOW_GUARD_NORMAL && !allow_over_rate) ||
+                sample_allow_log(iph, iph6, &src_ip6, &dst_ip6, rule.matched_id, now)))
         {
             log_filter_msg(iph, iph6, src_port, dst_port, protocol, now,
-                           ip_pps, ip_bps, flow_pps, flow_bps, pkt_len,
-                           (int)rule.matched_id, FILTER_LOG_FLAG_RULE_SNAPSHOT | FILTER_LOG_FLAG_RULE_ALLOW,
-                           rule.allow_time);
+                            ip_pps, ip_bps, flow_pps, flow_bps, pkt_len,
+                            (int)rule.matched_id, FILTER_LOG_FLAG_RULE_SNAPSHOT | FILTER_LOG_FLAG_RULE_ALLOW,
+                            guard_mode == ALLOW_GUARD_NORMAL ? rule.allow_time : 0);
         }
 #endif
 #ifdef ENABLE_ALLOW_CACHE

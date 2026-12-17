@@ -341,7 +341,11 @@ int main(void)
 #ifdef ENABLE_IPV6
     test_unban(1);
 #endif
-    check_gc(IPPROTO_TCP, 0, 0, -1, 0);
+    protocol = IPPROTO_TCP;
+    expired = blocked = deleted = 0;
+    shielded = -1;
+    assert(sweep(FLOW4, "map_allow", FLOWS, 0, BLOCK, SHIELD, UDP4, 1, 0) && !deleted);
+    shielded = 0;
     churn = 1;
     assert(sweep(FLOW4, "map_allow", FLOWS, 0, BLOCK, SHIELD, UDP4, 1, 0) != 0 && steps == 3);
     steps = 0;

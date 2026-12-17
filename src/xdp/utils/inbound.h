@@ -407,6 +407,11 @@ static __noinline void allow_cache_insert4(u32 src_ip, u32 dst_ip, u64 ports_pro
     if (akey.protocol == IPPROTO_TCP)
     {
         entry->admission_id = touch_inbound_shield(&map_allow_ip, &src_ip, now, entry);
+        if (entry->admission_id && bpf_map_lookup_elem(&map_block, &src_ip))
+        {
+            bpf_map_delete_elem(&map_allow_ip, &src_ip);
+            return;
+        }
     }
     else
     {
@@ -466,6 +471,11 @@ static __noinline void allow_cache_insert6(const u128 *src_ip6, const u128 *dst_
     if (akey6.protocol == IPPROTO_TCP)
     {
         entry->admission_id = touch_inbound_shield(&map_allow_ip6, &akey6.src_ip6, now, entry);
+        if (entry->admission_id && bpf_map_lookup_elem(&map_block6, &akey6.src_ip6))
+        {
+            bpf_map_delete_elem(&map_allow_ip6, &akey6.src_ip6);
+            return;
+        }
     }
     else
     {

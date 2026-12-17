@@ -207,10 +207,7 @@ static __noinline enum block_result block_src4_with_log(
 #ifdef ENABLE_ALLOW_CACHE
     revoke_udp_admission(&map_udp_id, &saddr);
 #endif
-    if (force)
-    {
-        bpf_map_delete_elem(&map_allow_ip, &saddr);
-    }
+    bpf_map_delete_elem(&map_allow_ip, &saddr);
 
 #if defined(ENABLE_FILTERS) && defined(ENABLE_FILTER_LOGGING)
     filter_log_event_t *e = bpf_ringbuf_reserve(&map_filter_log, sizeof(*e), 0);
@@ -285,10 +282,7 @@ static __noinline enum block_result block_src6_with_log(
 #ifdef ENABLE_ALLOW_CACHE
     revoke_udp_admission(&map_udp_id6, &s6);
 #endif
-    if (force)
-    {
-        bpf_map_delete_elem(&map_allow_ip6, &s6);
-    }
+    bpf_map_delete_elem(&map_allow_ip6, &s6);
 
 #if defined(ENABLE_FILTERS) && defined(ENABLE_FILTER_LOGGING)
     u16 sport = (u16)(ports_proto_len & 0xFFFFULL);
