@@ -633,9 +633,10 @@ int main(int argc, char *argv[])
     }
 
     int state_dir;
+    u32 restored[2];
     u64 instance = 0;
     if (open_block_state(cli.cfg_file, cli.interface, cfg.preserve_blocks, &state_dir, &instance) ||
-        restore_blocks(state_dir, cfg.preserve_blocks, maps.block, maps.capacity))
+        restore_blocks(state_dir, cfg.preserve_blocks, maps.block, maps.capacity, restored))
     {
         log_msg(&cfg, 0, 1, "[ERROR] Cannot open or restore block state. No interface was attached.");
         xdp_program__close(prog);
@@ -807,14 +808,20 @@ int main(int argc, char *argv[])
     block_gc_t gc[2] = {0};
     u64 last_checkpoint_ms = start_ms, checkpoint_retry_ms = 0;
     int pressure[2] = {0};
-    u64 collect_at[2] = {start_ms + 60000, start_ms + 60000};
+    u64 collect_at[2] = {0};
+    for (int family = 0; family < 2; family++)
+    {
+        if (maps.block[family] < 0) continue;
+        pressure[family] = block_gc_pressure(restored[family], maps.capacity[family], 0);
+        collect_at[family] = start_ms + block_gc_initial_delay(pressure[family]);
+    }
     while (cont)
     {
         u64 now_ms = get_monotonic_ms();
         for (int family = 0; family < 2; family++)
         {
             if (maps.block[family] < 0 || now_ms < collect_at[family]) continue;
-            collect_at[family] = now_ms + (pressure[family] ? 50 : 100);
+            collect_at[family] = now_ms + (pressure[family] ? BLOCK_GC_BUSY_BATCH_MS : BLOCK_GC_BATCH_MS);
             int gc_lock = try_lock_policy();
             if (gc_lock < 0) continue;
             int more = collect_block_batch(maps.block[family], maps.guard[family], family,
@@ -828,13 +835,8 @@ int main(int argc, char *argv[])
                     block_gc_t *sample = &gc[family];
                     // Batch walks are approximate under churn. Accelerate GC,
                     // but never refuse new bans based on a stale occupancy.
-                    u64 percent = 100 * (sample->active + sample->skipped) / maps.capacity[family];
-                    int level = percent >= 95 ? 3 : percent >= 90 ? 2 : percent >= 80 ? 1 : 0;
-                    if (level < pressure[family])
-                    {
-                        int floor = pressure[family] == 3 ? 90 : pressure[family] == 2 ? 85 : 75;
-                        if (percent >= (u64)floor) level = pressure[family];
-                    }
+                    int level = block_gc_pressure(sample->active + sample->skipped,
+                                                  maps.capacity[family], pressure[family]);
                     if (level != pressure[family] || sample->recovered || cfg.verbose >= 5)
                         log_msg(&cfg, 0, level > pressure[family],
                                 "[BLOCK] IPv%d active ~%llu/%u, permanent %llu, expired removed %llu, busy/changed %llu, recovered guards %llu, pressure %d.",
@@ -843,7 +845,7 @@ int main(int argc, char *argv[])
                     pressure[family] = level;
                 }
                 gc[family] = (block_gc_t){0};
-                collect_at[family] = now_ms + ((more < 0 || !pressure[family]) ? 60000 : 1000);
+                collect_at[family] = now_ms + ((more < 0 || !pressure[family]) ? BLOCK_GC_IDLE_MS : BLOCK_GC_PRESSURE_MS);
             }
         }
 

@@ -166,7 +166,9 @@ keeps the previous configuration and retries changed files at the next check.
   Permanent means no expiry. It does not guarantee retention under pressure
   or across restarts. Use configuration rules for durable deny policies.
   Expired bans stop matching immediately. The loader reclaims them in batches
-  and speeds up collection at approximately 80% occupancy.
+  and speeds up collection at approximately 80% occupancy. After restore,
+  each family starts GC after 60 seconds below 80%, 5 seconds at 80%,
+  1 second at 90%, or immediately at 95%. Later passes use live samples.
 * Set `preserve_blocks = 2;` to keep active IPv4 and IPv6 bans, or `1` for
   permanent bans only. Mode `0` (default) discards the previous snapshot
   on successful startup. Enable preservation before the first stop.

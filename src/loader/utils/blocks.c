@@ -229,8 +229,9 @@ static size_t compact(struct entry *rows, size_t n, u32 capacity)
     return capacity;
 }
 
-int restore_blocks(int dir, int mode, const int maps[2], const u32 capacity[2])
+int restore_blocks(int dir, int mode, const int maps[2], const u32 capacity[2], u32 restored[2])
 {
+    restored[0] = restored[1] = 0;
     if (!mode) return 0;
     FILE *f;
     if (open_snapshot(dir, &f)) return -1;
@@ -271,6 +272,9 @@ int restore_blocks(int dir, int mode, const int maps[2], const u32 capacity[2])
             if (bpf_map_update_elem(maps[v6], &e->ip, &e->until, BPF_NOEXIST)) goto out;
         }
     }
+    // Publish only after both families have been imported successfully.
+    restored[0] = n[0];
+    restored[1] = n[1];
     ret = 0;
     goto out;
 invalid:
