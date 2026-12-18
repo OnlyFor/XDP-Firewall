@@ -16,15 +16,15 @@
 struct rule_ctx
 {
     u32 bank;
-    int matched;
-    int action;
+    u8 matched;
+    u8 action;
     u8 has_src_ip;
     u8 has_rl;
-    u64 block_time;
+    u16 block_time;
 
-    u64 allow_time;
+    u16 allow_time;
 
-    int pkt_len;
+    u16 pkt_len;
 
     u64 ip_pps;
     u64 ip_bps;
