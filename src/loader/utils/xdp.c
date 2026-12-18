@@ -812,7 +812,14 @@ int get_map_fd_pin(const char* pin_dir, const char* map_name)
         if (info.type != BPF_MAP_TYPE_LPM_TRIE || info.key_size != sizeof(lpm_trie_key_t) ||
             info.value_size != sizeof(u64)) goto invalid;
     }
-    else if (!strncmp(map_name, "map_allow", 9) || !strncmp(map_name, "map_block", 9))
+    else if (!strncmp(map_name, "map_block", 9) || !strncmp(map_name, "map_ban_guard", 13))
+    {
+        u32 key = map_name[strlen(map_name)-1] == '6' ? sizeof(u128) : sizeof(u32);
+        int block = !strncmp(map_name, "map_block", 9);
+        if (info.type != (block ? BPF_MAP_TYPE_LRU_HASH : BPF_MAP_TYPE_HASH) ||
+            info.key_size != key || info.value_size != (block ? sizeof(u64) : sizeof(u32))) goto invalid;
+    }
+    else if (!strncmp(map_name, "map_allow", 9))
     {
         u32 key = map_name[strlen(map_name)-1] == '6' ? sizeof(u128) : sizeof(u32);
         if (!strcmp(map_name, "map_allow")) key = sizeof(allow_key4_t);
@@ -820,7 +827,7 @@ int get_map_fd_pin(const char* pin_dir, const char* map_name)
         if (!strcmp(map_name, "map_allow6")) key = sizeof(allow_key6_t);
 #endif
         u32 value = !strncmp(map_name, "map_allow_ip", 12) ? sizeof(shield_value_t) :
-                    !strncmp(map_name, "map_allow", 9) ? sizeof(allow_value_t) : sizeof(u64);
+                    sizeof(allow_value_t);
         if (info.type != BPF_MAP_TYPE_LRU_HASH || info.key_size != key || info.value_size != value) goto invalid;
     }
     return fd;
@@ -832,58 +839,222 @@ invalid:
     return -1;
 }
 
-/**
- * Deletes IPv4 address from block map.
- *
- * @param map_block The block map's FD.
- * @param ip The IP address to remove.
- *
- * @return 0 on success or error value of bpf_map_delete_elem().
- */
-int delete_block(int map_block, u32 ip)
+void close_peer_maps(peer_maps_t *m)
 {
-    return bpf_map_delete_elem(map_block, &ip);
+    if (m->udp >= 0) close(m->udp);
+    if (m->flows >= 0) close(m->flows);
+    if (m->shield >= 0) close(m->shield);
+    if (m->guard >= 0) close(m->guard);
+    if (m->block >= 0) close(m->block);
 }
 
-/**
- * Adds an IPv4 address to the block map.
- *
- * @param map_block The block map's FD.
- * @param ip The IP address to add.
- * @param expires When the block expires (nanoseconds since system boot).
- *
- * @return 0 on success or error value of bpf_map_update_elem().
- */
-int add_block(int map_block, u32 ip, u64 expires)
+int open_peer_maps(peer_maps_t *m, int v6)
 {
-    return bpf_map_update_elem(map_block, &ip, &expires, BPF_ANY);
+    *m = (peer_maps_t){.v6 = v6, .udp = -1};
+    m->block = get_map_fd_pin(XDP_MAP_PIN_DIR, v6 ? "map_block6" : "map_block");
+    m->guard = get_map_fd_pin(XDP_MAP_PIN_DIR, v6 ? "map_ban_guard6" : "map_ban_guard");
+    m->shield = get_map_fd_pin(XDP_MAP_PIN_DIR, v6 ? "map_allow_ip6" : "map_allow_ip");
+    m->flows = get_map_fd_pin(XDP_MAP_PIN_DIR, v6 ? "map_allow6" : "map_allow");
+#ifdef ENABLE_ALLOW_CACHE
+    m->udp = get_map_fd_pin(XDP_MAP_PIN_DIR, v6 ? "map_udp_id6" : "map_udp_id");
+    if (m->udp < 0)
+    {
+        close_peer_maps(m);
+        return -1;
+    }
+#endif
+    if (m->block >= 0 && m->guard >= 0 && m->shield >= 0 && m->flows >= 0) return 0;
+    close_peer_maps(m);
+    return -1;
 }
 
-/**
- * Deletes IPv6 address from block map.
- *
- * @param map_block6 The block map's FD.
- * @param ip The IP address to remove.
- *
- * @return 0 on success or error value of bpf_map_delete_elem().
- */
-int delete_block6(int map_block6, u128 ip)
+// All userspace owners hold the same flock, so any pre-existing userspace
+// marker is orphaned. An XDP owner must always release its own marker.
+static int acquire_ban_guard(int guard, const void *ip, u32 owner)
 {
-    return bpf_map_delete_elem(map_block6, &ip);
+    for (int i = 0; i < BAN_GUARD_RETRIES; i++)
+    {
+        if (!bpf_map_update_elem(guard, ip, &owner, BPF_NOEXIST)) return 1;
+        if (errno != EEXIST) return -1;
+        u32 held;
+        if (bpf_map_lookup_elem(guard, ip, &held))
+        {
+            if (errno != ENOENT) return -1;
+            continue;
+        }
+        if (held == BAN_GUARD_GC || held == BAN_GUARD_MANUAL)
+            return bpf_map_update_elem(guard, ip, &owner, BPF_EXIST) ? -1 : 1;
+        if (owner == BAN_GUARD_GC) break;
+        // The CLI can yield briefly to an in-flight XDP writer.
+        if (i + 1 < BAN_GUARD_RETRIES) usleep(50);
+    }
+    errno = EBUSY;
+    return 0;
 }
 
-/**
- * Adds an IPv6 address to the block map.
- *
- * @param map_block6 The block map's FD.
- * @param ip The IP address to add.
- * @param expires When the block expires (nanoseconds since system boot).
- *
- * @return 0 on success or error value of bpf_map_update_elem().
- */
-int add_block6(int map_block6, u128 ip, u64 expires)
+static int reap_ban_guards(int guard, block_gc_t *gc)
 {
-    return bpf_map_update_elem(map_block6, &ip, &expires, BPF_ANY);
+    u128 cur = 0, next = 0;
+    int found = bpf_map_get_next_key(guard, NULL, &cur);
+    if (found && errno != ENOENT) return -1;
+    for (int i = 0; !found && i < 2 * MAX_BAN_GUARDS; i++)
+    {
+        found = bpf_map_get_next_key(guard, &cur, &next);
+        if (found && errno != ENOENT) return -1;
+        u32 owner;
+        if (bpf_map_lookup_elem(guard, &cur, &owner))
+        {
+            if (errno != ENOENT) return -1;
+        }
+        else if (owner == BAN_GUARD_GC || owner == BAN_GUARD_MANUAL)
+        {
+            if (bpf_map_delete_elem(guard, &cur)) return -1;
+            gc->recovered++;
+        }
+        cur = next;
+    }
+    return 0;
+}
+
+static int delete_matching_block(int block, const void *ip, u64 expected)
+{
+    int ret = 0;
+    u64 current;
+    if (bpf_map_lookup_elem(block, ip, &current))
+    {
+        if (errno != ENOENT) ret = -1;
+    }
+    else if (current == expected)
+    {
+        if (!bpf_map_delete_elem(block, ip)) ret = 1;
+        else if (errno != ENOENT) ret = -1; // LRU eviction during the comparison
+    }
+    return ret;
+}
+
+static int remove_expired_block(int block, int guard, const void *ip, u64 expected)
+{
+    int acquired = acquire_ban_guard(guard, ip, BAN_GUARD_GC);
+    if (acquired != 1) return acquired;
+    int ret = delete_matching_block(block, ip, expected);
+    return bpf_map_delete_elem(guard, ip) ? -1 : ret;
+}
+
+// Hold the manual marker across the entire drain, including the first
+// lookup. An LRU eviction cannot be followed by a same-key reinsert until
+// we release the marker, even if a replacement would have the same TTL.
+int clear_manual_block(const peer_maps_t *m, const void *ip)
+{
+    if (acquire_ban_guard(m->guard, ip, BAN_GUARD_MANUAL) != 1) return -1;
+    u64 until;
+    int ret = -1;
+    if (!bpf_map_lookup_elem(m->block, ip, &until))
+    {
+        u64 now = get_boot_nano_time();
+        if (now && (!ban_in_force(until, now) || !retire_peer(m, ip, 1, 0, NULL)))
+            ret = delete_matching_block(m->block, ip, until);
+    }
+    return bpf_map_delete_elem(m->guard, ip) ? -1 : ret;
+}
+
+// LRU hash batch cursors identify buckets, so removing an expired key does not
+// restart the walk. ENOENT can carry a nonempty final batch.
+int collect_block_batch(int block, int guard, int v6, u64 now, block_gc_t *gc)
+{
+    // Reap first: even a guard table exhausted by interrupted operators
+    // must be recoverable before trying to lock an expired block.
+    if (!now || (!gc->cursor && reap_ban_guards(guard, gc))) return -1;
+    enum { BATCH = 256 };
+    u128 keys[BATCH];
+    u64 deadlines[BATCH];
+    u32 count = BATCH, next = 0;
+    int end = bpf_map_lookup_batch(block, gc->cursor ? &gc->cursor : NULL, &next,
+                                   keys, deadlines, &count, NULL);
+    if ((end && errno != ENOENT) || (!end && (!count || next <= gc->cursor))) return -1;
+    for (u32 i = 0; i < count; i++)
+    {
+        if (ban_in_force(deadlines[i], now))
+        {
+            gc->active++;
+            if (!deadlines[i]) gc->permanent++;
+            continue;
+        }
+        const void *key = (const u8 *)keys + i * (v6 ? sizeof(u128) : sizeof(u32));
+        int removed = remove_expired_block(block, guard, key, deadlines[i]);
+        if (removed < 0) return -1;
+        if (removed) gc->deleted++;
+        else gc->skipped++;
+    }
+    gc->cursor = end ? 0 : next;
+    return !end;
+}
+
+// A manual sweep must terminate even while new entries are inserted.
+// The kernel returns whole buckets in increasing order, never a restarted key walk.
+int collect_blocks(int block, int guard, int v6, u64 now, block_gc_t *gc)
+{
+    struct bpf_map_info info = {0};
+    u32 len = sizeof(info);
+    if (!now || bpf_obj_get_info_by_fd(block, &info, &len) || !info.max_entries) return -1;
+    gc->capacity = info.max_entries;
+    for (u64 i = 0; i <= info.max_entries; i++)
+    {
+        int more = collect_block_batch(block, guard, v6, now, gc);
+        if (more <= 0) return more;
+    }
+    return -1;
+}
+
+// Recompute a relative TTL after any recovery pass. The explicit operator
+// can replace a permanent or longer ban, unlike an automatic writer.
+int set_manual_block(const peer_maps_t *m, const void *ip, u64 seconds)
+{
+    for (int attempt = 0; attempt < 2; attempt++)
+    {
+        if (acquire_ban_guard(m->guard, ip, BAN_GUARD_MANUAL) != 1) return -1;
+        u64 now = get_boot_nano_time();
+        int ret = -1;
+        if (!now || seconds > (~0ULL - now) / NANO_TO_SEC)
+            errno = EOVERFLOW;
+        else
+        {
+            u64 until = seconds ? now + seconds * NANO_TO_SEC : 0;
+            ret = bpf_map_update_elem(m->block, ip, &until, BPF_ANY);
+        }
+        int saved = errno;
+        if (bpf_map_delete_elem(m->guard, ip))
+        {
+            if (ret) return -1;
+            perror("Block installed but guard cleanup failed");
+            return 0; // still retire all grants
+        }
+        errno = saved;
+        if (!ret || attempt || (saved != E2BIG && saved != ENOSPC)) return ret;
+        block_gc_t gc = {0};
+        if (collect_blocks(m->block, m->guard, m->v6, now, &gc)) return -1;
+    }
+    return -1;
+}
+
+int retire_peer(const peer_maps_t *m, const void *ip, int revoke_udp, int best_effort, u64 *removed)
+{
+    int failed = 0;
+#ifdef ENABLE_ALLOW_CACHE
+    if (revoke_udp && revoke_blocked_udp(m->udp, ip))
+    {
+        if (!best_effort) return -1;
+        failed = 1;
+    }
+#else
+    (void)revoke_udp;
+#endif
+    if (bpf_map_delete_elem(m->shield, ip) && errno != ENOENT)
+    {
+        if (!best_effort) return -1;
+        failed = 1;
+    }
+    if (evict_allow_flows(m->flows, m->v6, ip, removed)) return -1;
+    return failed ? -1 : 0;
 }
 
 // Called only after installing the block. Stage 2 then prevents new

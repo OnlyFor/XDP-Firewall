@@ -7,12 +7,13 @@
 #undef main
 #undef lock_policy
 
-enum { LOCAL = 1, ENABLED, FLOW4, FLOW6, SHIELD, BLOCK, POLICY, SHIELD6, BLOCK6, RANGES, UDP4, UDP6 };
+enum { LOCAL = 1, ENABLED, FLOW4, FLOW6, SHIELD, BLOCK, POLICY, SHIELD6, BLOCK6, RANGES, UDP4, UDP6, GUARD, GUARD6 };
+static u32 owner;
 static unsigned char keys[MAX_MY_IPS + MAX_MY_IP6S][16];
 static int width, capacity, count, fail_at;
 static u32 enabled;
 static int protocol, blocked, shielded, expired, deleted;
-static int bad_size, udp_error, changed_ban;
+static int bad_size, udp_error, changed_ban, block_error, retained;
 static u64 udp_token = 7;
 static int unban, unban_step, missing_flows, fail_flow;
 static unsigned char unban_ip[16];
@@ -42,6 +43,8 @@ int bpf_obj_get(const char *path)
     const char *name = strrchr(path, '/') + 1;
     if (!strcmp(name, "map_udp_id")) return UDP4;
     if (!strcmp(name, "map_udp_id6")) return UDP6;
+    if (!strcmp(name, "map_ban_guard")) return GUARD;
+    if (!strcmp(name, "map_ban_guard6")) return GUARD6;
     if (!strcmp(name, "map_policy")) return POLICY;
     if (!strcmp(name, "map_allow_ip6")) return SHIELD6;
     if (!strcmp(name, "map_block6")) return BLOCK6;
@@ -61,6 +64,13 @@ int bpf_obj_get_info_by_fd(int fd, void *data, __u32 *len)
     info->max_entries = 1;
     info->type = fd == POLICY ? BPF_MAP_TYPE_ARRAY : BPF_MAP_TYPE_LRU_HASH;
     info->value_size = fd == SHIELD || fd == SHIELD6 ? sizeof(shield_value_t) : fd == POLICY ? sizeof(u32) : (fd == BLOCK || fd == BLOCK6 ? sizeof(u64) : sizeof(allow_value_t));
+    if (fd == BLOCK || fd == BLOCK6 || fd == GUARD || fd == GUARD6)
+    {
+        info->type = fd == GUARD || fd == GUARD6 ? BPF_MAP_TYPE_HASH : BPF_MAP_TYPE_LRU_HASH;
+        info->key_size = fd == BLOCK6 || fd == GUARD6 ? 16 : 4;
+        info->value_size = fd == GUARD || fd == GUARD6 ? 4 : 8;
+        return 0;
+    }
     if (fd == UDP4 || fd == UDP6)
     {
         info->value_size = sizeof(udp_admission_t) + bad_size;
@@ -77,6 +87,12 @@ int bpf_obj_get_info_by_fd(int fd, void *data, __u32 *len)
 
 int bpf_map_get_next_key(int fd, const void *key, void *next)
 {
+    if (fd == GUARD || fd == GUARD6)
+    {
+        if (!owner || key) return fail(ENOENT);
+        memset(next, 0, fd == GUARD ? 4 : 16);
+        return 0;
+    }
     if (fd == LOCAL || fd == RANGES)
     {
         int i = key ? key_index(key) + 1 : 0;
@@ -86,7 +102,7 @@ int bpf_map_get_next_key(int fd, const void *key, void *next)
     }
     if (unban)
     {
-        assert(blocked && unban_step == 1);
+        assert(blocked && unban_step == 1 && owner == BAN_GUARD_MANUAL);
         if (key) return fail(ENOENT);
         memcpy(next, unban_ip, fd == FLOW4 ? 4 : 16);
         return 0;
@@ -109,8 +125,23 @@ int bpf_map_get_next_key(int fd, const void *key, void *next)
     return 0;
 }
 
+int bpf_map_lookup_batch(int fd, void *in, void *out, void *keys, void *values,
+                         u32 *count, const struct bpf_map_batch_opts *opts)
+{
+    assert(!in && (fd == BLOCK || fd == BLOCK6));
+    *count = retained ? 2 : 0;
+    if (retained)
+    {
+        memset(keys, 0, 32);
+        ((u64 *)values)[0] = 0;
+        ((u64 *)values)[1] = 1;
+    }
+    return fail(ENOENT);
+}
+
 int bpf_map_lookup_elem(int fd, const void *key, void *value)
 {
+    if (fd == GUARD || fd == GUARD6) { *(u32 *)value = owner; return 0; }
     if (fd == ENABLED)
     {
         *(u32 *)value = enabled;
@@ -125,6 +156,8 @@ int bpf_map_lookup_elem(int fd, const void *key, void *value)
     }
     if (fd == BLOCK6) fd = BLOCK;
     if (fd == SHIELD6) fd = SHIELD;
+    if (fd == BLOCK && block_error) return fail(block_error);
+    if (fd == BLOCK && retained) { *(u64 *)value = retained; return 0; }
     if (fd == BLOCK && !blocked) return fail(ENOENT);
     if (fd == SHIELD && !shielded) return fail(ENOENT);
     if (fd == SHIELD && shielded < 0) return fail(EIO);
@@ -140,6 +173,15 @@ int bpf_map_lookup_elem(int fd, const void *key, void *value)
 
 int bpf_map_update_elem(int fd, const void *key, const void *value, __u64 flags)
 {
+    if (fd == GUARD || fd == GUARD6)
+    {
+        u32 request = *(const u32 *)value;
+        assert(request == (unban ? BAN_GUARD_MANUAL : BAN_GUARD_GC));
+        if (owner && flags == BPF_NOEXIST) return fail(EEXIST);
+        assert(owner != BAN_GUARD_XDP);
+        owner = request;
+        return 0;
+    }
     if (fail_at && --fail_at == 0) return fail(EPERM);
     if (fd == UDP4 || fd == UDP6)
     {
@@ -162,6 +204,12 @@ int bpf_map_update_elem(int fd, const void *key, const void *value, __u64 flags)
 
 int bpf_map_delete_elem(int fd, const void *key)
 {
+    if (fd == GUARD || fd == GUARD6) { assert(owner == BAN_GUARD_MANUAL || owner == BAN_GUARD_GC); owner = 0; return 0; }
+    if (fd == BLOCK || fd == BLOCK6)
+    {
+        assert(owner == BAN_GUARD_MANUAL || owner == BAN_GUARD_GC);
+        if (retained) { retained = 0; return 0; }
+    }
     if (fd == LOCAL || fd == RANGES)
     {
         if (fail_at && --fail_at == 0) return fail(EPERM);
@@ -281,6 +329,10 @@ static void test_unban(int v6)
     assert(inet_pton(v6 ? AF_INET6 : AF_INET, args[4], unban_ip) == 1);
     unban = v6 ? 6 : 4;
     blocked = 1;
+    unban_step = optind = 0;
+    retained = 1;
+    assert(!xdpfw_del_main(n, args) && !retained && !owner && !unban_step);
+    retained = 0;
 #ifdef ENABLE_ALLOW_CACHE
     udp_token = 7;
     unban_step = optind = 0;
@@ -294,7 +346,7 @@ static void test_unban(int v6)
     missing_flows = 0;
     fail_flow = 1;
     optind = 0;
-    assert(xdpfw_del_main(n, args) && blocked && unban_step == 1);
+    assert(xdpfw_del_main(n, args) && blocked && unban_step == 1 && !owner);
     fail_flow = unban_step = optind = 0;
     changed_ban = 1;
     assert(xdpfw_del_main(n, args) && blocked && unban_step == 2);
@@ -308,6 +360,24 @@ int main(void)
     shield_value_t mixed = {.inbound = {.generation = 2, .expires = 300, .admission_id = 7}, .outbound_expires = 200};
     assert(!stale_shield(&mixed, 199, 3) && stale_shield(&mixed, 200, 3));
     assert(!stale_shield(&mixed, 200, 2) && stale_shield(&mixed, 300, 2));
+    retained = 1;
+    block_gc_t gc = {0};
+    owner = BAN_GUARD_XDP;
+    assert(!collect_block_batch(BLOCK, GUARD, 0, 2, &gc) && gc.skipped == 1 && retained);
+    assert(owner == BAN_GUARD_XDP);
+    owner = BAN_GUARD_MANUAL; // abandoned by a previous flock holder
+    retained = 42; // renewal between batch snapshot and guarded re-read
+    assert(!collect_block_batch(BLOCK, GUARD, 0, 2, &gc) && gc.skipped == 2 && retained && !owner);
+    retained = 1;
+    assert(!collect_block_batch(BLOCK, GUARD, 0, 2, &gc) && gc.deleted == 1 && !retained && !owner);
+    assert(gc.active == 3 && gc.permanent == 3);
+    owner = BAN_GUARD_MANUAL;
+    assert(!collect_block_batch(BLOCK, GUARD, 0, 2, &gc) && gc.recovered == 2 && !owner);
+    retained = 0;
+    block_error = EIO;
+    protocol = IPPROTO_UDP;
+    assert(sweep(FLOW4, "map_allow", FLOWS, 0, BLOCK, SHIELD, UDP4, 1, 0) && !deleted);
+    block_error = 0;
     test_ranges();
     test_addresses(AF_INET);
     test_addresses(AF_INET6);

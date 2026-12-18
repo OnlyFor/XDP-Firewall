@@ -8,11 +8,13 @@
 static int writes, expect_block, fail_block, fail_sweep, expect_v6;
 static unsigned char blocked_ip[16];
 static int udp_cleared, fail_udp, missing_udp;
-static int live, policy_fd, filters_fd;
+static int live, policy_fd, filters_fd, full, swept;
 
+static int pin(const char *dir, const char *name);
 int bpf_obj_get(const char *path)
 {
     const char *name = strrchr(path, '/') + 1;
+    if (expect_block) return pin(NULL, name);
     if (!strcmp(name, "map_policy")) return policy_fd = dup(STDIN_FILENO);
     assert(!strcmp(name, "map_filters"));
     return filters_fd = dup(STDIN_FILENO);
@@ -26,6 +28,7 @@ static int pin(const char *dir, const char *name)
         if (missing_udp) { errno = ENOENT; return -1; }
         return 5;
     }
+    if (!strncmp(name, "map_ban_guard", 13)) return 6;
     if (!strncmp(name, "map_block", 9)) return 1;
     if (!strncmp(name, "map_allow_ip", 12)) return 2;
     if (!strcmp(name, "map_allow")) return 3;
@@ -58,6 +61,7 @@ int bpf_map_lookup_elem(int fd, const void *key, void *value)
 }
 int bpf_map_update_elem(int fd, const void *key, const void *value, u64 flags)
 {
+    if (fd == 6) { assert(*(u32 *)value == BAN_GUARD_MANUAL); return 0; }
     if (fd == 5)
     {
         const udp_admission_t *source = value;
@@ -71,6 +75,7 @@ int bpf_map_update_elem(int fd, const void *key, const void *value, u64 flags)
     }
     assert(expect_block && fd == 1 && !writes);
     if (fail_block) { errno = EPERM; return -1; }
+    if (full && (!swept || full == 2)) { errno = E2BIG; return -1; }
     memcpy(blocked_ip, key, expect_v6 ? 16 : 4);
     u64 expiry = *(const u64 *)value;
     if (expect_block == 60)
@@ -81,6 +86,7 @@ int bpf_map_update_elem(int fd, const void *key, const void *value, u64 flags)
 }
 int bpf_map_delete_elem(int fd, const void *key)
 {
+    if (fd == 6) return 0;
 #ifdef ENABLE_ALLOW_CACHE
     assert(udp_cleared || fail_udp);
 #endif
@@ -91,6 +97,20 @@ int bpf_map_delete_elem(int fd, const void *key)
 }
 int bpf_obj_get_info_by_fd(int fd, void *data, __u32 *len)
 {
+    if (expect_block)
+    {
+        struct bpf_map_info *info = data;
+        info->max_entries = 2;
+        info->type = fd == 6 ? BPF_MAP_TYPE_HASH : BPF_MAP_TYPE_LRU_HASH;
+        info->key_size = expect_v6 ? 16 : 4;
+        info->value_size = fd == 1 ? 8 : fd == 6 ? 4 : fd == 5 ? sizeof(udp_admission_t) :
+                           fd == 2 ? sizeof(shield_value_t) : sizeof(allow_value_t);
+        if (fd == 3) info->key_size = sizeof(allow_key4_t);
+#ifdef ENABLE_IPV6
+        if (fd == 4) info->key_size = sizeof(allow_key6_t);
+#endif
+        return 0;
+    }
     if (fd == policy_fd || fd == filters_fd)
     {
         *(struct bpf_map_info *)data = (struct bpf_map_info){.type = BPF_MAP_TYPE_ARRAY, .key_size = 4,
@@ -102,15 +122,25 @@ int bpf_obj_get_info_by_fd(int fd, void *data, __u32 *len)
     ((struct bpf_map_info *)data)->max_entries = 2;
     return 0;
 }
+int bpf_map_lookup_batch(int fd, void *in, void *out, void *keys, void *values,
+                         u32 *count, const struct bpf_map_batch_opts *opts)
+{
+    assert(fd == 1 && full && !swept);
+    swept = 1;
+    *count = 0;
+    errno = ENOENT;
+    return -1;
+}
+
 int bpf_map_get_next_key(int fd, const void *key, void *next)
 {
+    if (fd == 6) { errno = ENOENT; return -1; }
     assert(fd == (expect_v6 ? 4 : 3));
     if (fail_sweep || key) { errno = fail_sweep ? EIO : ENOENT; return -1; }
     memcpy(next, blocked_ip, expect_v6 ? 16 : 4);
     return 0;
 }
 #define lock_policy() 0
-#define get_map_fd_pin pin
 #define update_pinned_filters publish
 #define main add_main
 #include <rule_add/prog.c>
@@ -191,6 +221,11 @@ int main(void)
     CHECK(0, "-m", "2", "-d", "192.0.2.1");
     fail_udp = 0;
 #endif
+    full = 1;
+    CHECK(1, "-m", "2", "-d", "192.0.2.1");
+    full = 2;
+    CHECK(0, "-m", "2", "-d", "192.0.2.1");
+    full = 0;
     fail_block = 1;
     CHECK(0, "-m", "2", "-d", "192.0.2.1");
     unlink(path);

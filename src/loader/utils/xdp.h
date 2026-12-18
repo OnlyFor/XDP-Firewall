@@ -29,11 +29,25 @@ int update_filters(int map_filters, int map_policy, config__t *cfg);
 int pin_bpf_map(struct bpf_map* map, const char* pin_dir, const char* map_name);
 int get_map_fd_pin(const char* pin_dir, const char* map_name);
 
-int delete_block(int map_block, u32 ip);
-int add_block(int map_block, u32 ip, u64 expires);
+typedef struct {
+    u32 cursor, capacity;
+    u64 active, permanent, deleted, skipped, recovered;
+} block_gc_t;
 
-int delete_block6(int map_block6, u128 ip);
-int add_block6(int map_block6, u128 ip, u64 expires);
+typedef struct {
+    int block, guard, shield, flows, udp, v6;
+} peer_maps_t;
+
+int open_peer_maps(peer_maps_t *maps, int v6);
+void close_peer_maps(peer_maps_t *maps);
+int set_manual_block(const peer_maps_t *maps, const void *ip, u64 seconds);
+int retire_peer(const peer_maps_t *maps, const void *ip, int revoke_udp, int best_effort, u64 *removed);
+
+// All removers hold the policy writer lock. Return 1 for removed, 0 for
+// changed/busy, -1 for an unexpected map error.
+int clear_manual_block(const peer_maps_t *maps, const void *ip);
+int collect_block_batch(int block, int guard, int v6, u64 now, block_gc_t *gc);
+int collect_blocks(int block, int guard, int v6, u64 now, block_gc_t *gc);
 int revoke_blocked_udp(int fd, const void *ip);
 int evict_allow_flows(int fd, int v6, const void *ip, u64 *removed);
 

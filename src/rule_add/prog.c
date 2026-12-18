@@ -469,55 +469,25 @@ int main(int argc, char *argv[])
             return EXIT_FAILURE;
         }
 
-        u64 expires_rel = 0;
-        if (cli.expires > 0)
-        {
-            u64 now = get_boot_nano_time();
-            if (!now || (u64)cli.expires > (~0ULL - now) / NANO_TO_SEC)
-            {
-                fprintf(stderr, "Invalid expiration time.\n");
-                return EXIT_FAILURE;
-            }
-            expires_rel = now + (u64)cli.expires * NANO_TO_SEC;
-        }
         unsigned char ip[16] = {0};
         if (inet_pton(cli.v6 ? AF_INET6 : AF_INET, cli.ip, ip) != 1)
         {
             fprintf(stderr, "Invalid IP address '%s'.\n", cli.ip);
             return EXIT_FAILURE;
         }
-        int block = get_map_fd_pin(XDP_MAP_PIN_DIR, cli.v6 ? "map_block6" : "map_block");
-        int shield = get_map_fd_pin(XDP_MAP_PIN_DIR, cli.v6 ? "map_allow_ip6" : "map_allow_ip");
-        int flows = get_map_fd_pin(XDP_MAP_PIN_DIR, cli.v6 ? "map_allow6" : "map_allow");
-#ifdef ENABLE_ALLOW_CACHE
-        int udp = get_map_fd_pin(XDP_MAP_PIN_DIR, cli.v6 ? "map_udp_id6" : "map_udp_id");
-        if (udp < 0) { perror("Cannot open UDP admission map"); return EXIT_FAILURE; }
-#endif
-        if (block < 0 || shield < 0 || flows < 0 || bpf_map_update_elem(block, ip, &expires_rel, BPF_ANY) != 0)
+        peer_maps_t maps;
+        if (open_peer_maps(&maps, cli.v6) || set_manual_block(&maps, ip, cli.expires))
         {
             perror("Cannot install block");
             return EXIT_FAILURE;
         }
-        // Attempt every independent cleanup even if one map operation fails.
-        int incomplete = 0;
-#ifdef ENABLE_ALLOW_CACHE
-        if (revoke_blocked_udp(udp, ip))
+        int incomplete = retire_peer(&maps, ip, 1, 1, NULL);
+        close_peer_maps(&maps);
+        if (incomplete)
         {
-            perror("Block installed but failed to revoke UDP admission");
-            incomplete = 1;
+            fprintf(stderr, "Block installed but grant cleanup was incomplete.\n");
+            return EXIT_FAILURE;
         }
-#endif
-        if (bpf_map_delete_elem(shield, ip) != 0 && errno != ENOENT)
-        {
-            perror("Block installed but failed to revoke IP shield");
-            incomplete = 1;
-        }
-        if (evict_allow_flows(flows, cli.v6, ip, NULL) != 0)
-        {
-            fprintf(stderr, "Block installed, but failed to evict allow flows.\n");
-            incomplete = 1;
-        }
-        if (incomplete) return EXIT_FAILURE;
         if (cli.expires) printf("Blocked %s for %lld seconds.\n", cli.ip, cli.expires);
         else printf("Blocked %s indefinitely.\n", cli.ip);
     }
