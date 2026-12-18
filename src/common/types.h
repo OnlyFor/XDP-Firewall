@@ -150,6 +150,10 @@ struct filter
     filter_tcp_t tcp;
     filter_udp_t udp;
     filter_icmp_t icmp;
+#if defined(ENABLE_IPV6) && defined(ALLOW_SINGLE_IP_V4_V6)
+    // A full trailing word makes older rule maps fail the value-size check.
+    u64 ip_version; // 0 for both families, otherwise 4 or 6
+#endif
 } __attribute__((__aligned__(8))) typedef filter_t;
 
 struct stats

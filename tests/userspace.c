@@ -238,6 +238,8 @@ static void test_config(void)
     fail_copy = NULL;
     assert(cfg.filters[0].tcp.syn == 0 && cfg.interfaces_cnt == 2);
     const char *bad_rules[] = {
+        "src_ip=\"192.0.2.1\";dst_ip6=\"::1\";", "src_ip6=\"::1\";dst_ip=\"192.0.2.1\";",
+        "src_ip=\"192.0.2.1\";src_ip6=\"::1\";dst_ip6=\"::2\";",
         "tcp_enabled=true;tcp_dport=(80,443);", "tcp_enabled=1;", "action=\"drop\";",
         "src_ip=123;", "udp_dport=53;", "tcp_enabled=true;udp_enabled=true;",
         "action=0;allow_time=0;", "action=1;block_time=0;", "tcp_dpport=80;",
@@ -335,6 +337,19 @@ static void test_maps(void)
     assert(rules[1].tcp.do_dport_min && rules[1].tcp.dport_min == 0);
     assert(!rules[2].set);
     assert(rules[0].config_idx == 1 && rules[1].config_idx == 5);
+#ifdef ALLOW_SINGLE_IP_V4_V6
+    assert(rules[0].ip_version == 6 && rules[1].ip_version == 4);
+    u32 initial = generation;
+    cfg.filters[1].ip.src_ip = strdup("192.0.2.1");
+    assert(update_filters(1, 4, &cfg) && generation == initial && rules[0].ip_version == 6);
+    cfg.filters[1].ip.dst_ip = strdup("192.0.2.2");
+    assert(!update_filters(1, 4, &cfg) && generation == initial + 1 && !rules[0].ip_version);
+    assert(!update_filters(1, 4, &cfg) && generation == initial + 1);
+    free(cfg.filters[1].ip.src_ip);
+    free(cfg.filters[1].ip.dst_ip);
+    cfg.filters[1].ip.src_ip = cfg.filters[1].ip.dst_ip = NULL;
+    assert(!update_filters(1, 4, &cfg) && generation == initial + 2 && rules[0].ip_version == 6);
+#endif
     cfg.filters[1].set = 0;
     cfg.filters[5].set = 0;
     assert(update_filters(1, 4, &cfg) == 0 && !rules[0].set);

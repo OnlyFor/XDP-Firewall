@@ -747,6 +747,15 @@ int validate_filter(const filter_rule_cfg_t *filter)
 #ifndef ENABLE_RL_FLOW
     if (filter->flow_pps >= 0 || filter->flow_bps >= 0) return EXIT_FAILURE;
 #endif
+#ifdef ENABLE_IPV6
+    // A missing counterpart would silently wildcard one direction in one family.
+    if ((filter->ip.src_ip || filter->ip.dst_ip) && (filter->ip.src_ip6 || filter->ip.dst_ip6) &&
+        (!!filter->ip.src_ip != !!filter->ip.src_ip6 || !!filter->ip.dst_ip != !!filter->ip.dst_ip6))
+    {
+        fprintf(stderr, "Asymmetric IPv4/IPv6 conditions. Split the rule by address family.\n");
+        return EXIT_FAILURE;
+    }
+#endif
     // L4 subconditions are ignored by the matcher unless their protocol is enabled.
     if ((filter->tcp.enabled == 1) + (filter->udp.enabled == 1) + (filter->icmp.enabled == 1) > 1 ||
         (filter->tcp.enabled != 1 && (filter->tcp.sport || filter->tcp.dport ||

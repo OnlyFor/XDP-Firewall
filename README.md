@@ -128,9 +128,9 @@ and isolated network tests require a separate environment.
 
 **Upgrade** — Rebuild and install `xdpfw`, `xdpfw-add`, `xdpfw-del` and
 `xdp_prog.o` together, then restart the service. The filter array now has two
-shared banks and a `map_policy` selector. Flow and IP shield values now carry
-a policy generation and a 64-bit TCP `admission_id`. Older binaries and pinned
-maps are incompatible, including versions with generation-only values.
+shared banks and a `map_policy` selector. Dual-stack rules now include a
+precomputed IP version. The loader and CLI reject older filter map sizes.
+Flow entries carry a policy generation and a 64-bit admission ID.
 
 `make install` preserves existing systemd units. Merge the changes from
 [other/xdpfw.service](./other/xdpfw.service) into an existing unit, removing
@@ -297,6 +297,11 @@ ICMPv4 and ICMPv6 share numeric `icmp_type` and `icmp_code` filters. Type 3 mean
 | icmp_type | int | `NULL` | The ICMP type to match. |
 
 #### Notes
+* Single-family address conditions restrict the rule to that family by default.
+  Dual-stack rules must specify the same directions in both families. For
+  example, `src_ip` with `src_ip6` is valid. Split `src_ip` with `dst_ip6`
+  into separate rules. Source exemptions still require a matching explicit
+  source address in the packet's own family. IPv4 /0 grants no exemption.
 * Stage 1 drops IPv4 fragments and IPv6 packets carrying a Fragment header, including atomic fragments. This applies before source allowlists, outbound socket checks and dynamic rules. Fragments cannot trigger a source ban. Keep UDP datagrams within the path MTU. Losing a fragmented DNS reply may cause a timeout instead of TCP fallback.
 * For host-local TCP services, orphan ACKs on listening and closed ports share `TCP_NO_SOCK_PASS_MAX_PPS` when `ENABLE_TCP_INBOUND_SOCK_CHECK` is enabled. Closed service ports count toward scan detection first. Unmatched outbound ports skip scan detection. Explicit source allow rules retain their exemption. Forwarded services behind DNAT may lack a matching host socket.
 * A successful dynamic ban revokes both grants. A service-port DROP can ban a shielded peer. On ephemeral ports, a shield normally prevents a late reply from triggering a ban. A reply over the cache limit can still trigger a positive `block_time`.

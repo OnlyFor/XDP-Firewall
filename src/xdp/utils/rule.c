@@ -81,8 +81,7 @@ static __always_inline long process_rule(u32 idx, void* data)
         }
 
 #if defined(ENABLE_IPV6) && defined(ALLOW_SINGLE_IP_V4_V6)
-        if (!filter->ip.do_src_ip && !filter->ip.do_dst_ip &&
-            (filter->ip.do_src_ip6 || filter->ip.do_dst_ip6))
+        if (filter->ip_version == 6)
         {
             return 0;
         }
@@ -122,8 +121,7 @@ static __always_inline long process_rule(u32 idx, void* data)
         }
 
 #ifdef ALLOW_SINGLE_IP_V4_V6
-        if (!filter->ip.do_src_ip6 && !filter->ip.do_dst_ip6 &&
-            (filter->ip.do_src_ip || filter->ip.do_dst_ip))
+        if (filter->ip_version == 4)
         {
             return 0;
         }

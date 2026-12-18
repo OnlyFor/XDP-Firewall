@@ -481,6 +481,12 @@ static int compile_filter(filter_rule_cfg_t *filter_cfg, int config_idx, filter_
     }
 #endif
 
+#if defined(ENABLE_IPV6) && defined(ALLOW_SINGLE_IP_V4_V6)
+    int v4 = filter.ip.do_src_ip || filter.ip.do_dst_ip;
+    int v6 = filter.ip.do_src_ip6 || filter.ip.do_dst_ip6;
+    if (v4 != v6) filter.ip_version = v4 ? 4 : 6;
+#endif
+
     if (filter_cfg->ip.min_ttl > -1)
     {
         filter.ip.do_min_ttl = 1;

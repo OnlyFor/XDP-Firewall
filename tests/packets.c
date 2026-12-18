@@ -2151,14 +2151,27 @@ int main(void)
     rule_ctx_t v4_ctx = {.iph = &v4, .icmph = &icmp4};
     rule_ctx_t v6_ctx = {.iph6 = ip6, .icmph6 = icmp6};
     filter.icmp.type = icmp6->icmp6_type = 3;
+    filter.ip_version = 4;
     filter.ip.do_dst_ip = 1;
     filter.ip.dst_ip = v4.daddr;
     filter.ip.dst_cidr = 32;
     assert(process_rule(0, &v4_ctx) && !process_rule(0, &v6_ctx));
     filter.ip.do_dst_ip = 0;
+    filter.ip_version = 6;
     filter.ip.do_dst_ip6 = 1;
     memcpy(filter.ip.dst_ip6, &ip6->daddr, 16);
     assert(process_rule(0, &v6_ctx) && !process_rule(0, &v4_ctx));
+    filter.ip_version = 0;
+    filter.ip.do_dst_ip = filter.ip.do_src_ip = filter.ip.do_src_ip6 = 1;
+    filter.ip.src_cidr = 32;
+    filter.ip.src_ip = v4.saddr;
+    memcpy(filter.ip.src_ip6, &ip6->saddr, 16);
+    assert(process_rule(0, &v4_ctx) && v4_ctx.has_src_ip);
+    assert(process_rule(0, &v6_ctx) && v6_ctx.has_src_ip);
+    filter.ip.src_ip ^= 1;
+    filter.ip.src_ip6[0] ^= 1;
+    assert(!process_rule(0, &v4_ctx) && !process_rule(0, &v6_ctx));
+    filter.ip.do_dst_ip = filter.ip.do_src_ip = filter.ip.do_src_ip6 = 0;
     filter.ip.do_dst_ip6 = 0;
     filter.icmp.type = icmp6->icmp6_type = 128;
 #endif
