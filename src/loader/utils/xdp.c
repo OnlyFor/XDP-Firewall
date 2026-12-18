@@ -1006,34 +1006,50 @@ int clear_manual_block(const peer_maps_t *m, const void *ip)
 
 // LRU hash batch cursors identify buckets, so removing an expired key does not
 // restart the walk. ENOENT can carry a nonempty final batch.
+int read_block_batch(int block, u32 cursor, block_batch_t *batch)
+{
+    batch->count = BLOCK_BATCH_SIZE;
+    batch->next = 0;
+    if (bpf_map_lookup_batch(block, cursor ? &cursor : NULL, &batch->next,
+                             &batch->keys, batch->deadlines, &batch->count, NULL))
+    {
+        if (errno != ENOENT) return -1;
+        batch->next = 0;
+        return 0;
+    }
+    if (!batch->count || batch->next <= cursor)
+    {
+        errno = EIO;
+        return -1;
+    }
+    return 1;
+}
+
 int collect_block_batch(int block, int guard, int v6, u64 now, block_gc_t *gc)
 {
     // Reap first: even a guard table exhausted by interrupted operators
     // must be recoverable before trying to lock an expired block.
     if (!now || (!gc->cursor && reap_ban_guards(guard, gc))) return -1;
-    enum { BATCH = 256 };
-    u128 keys[BATCH];
-    u64 deadlines[BATCH];
-    u32 count = BATCH, next = 0;
-    int end = bpf_map_lookup_batch(block, gc->cursor ? &gc->cursor : NULL, &next,
-                                   keys, deadlines, &count, NULL);
-    if ((end && errno != ENOENT) || (!end && (!count || next <= gc->cursor))) return -1;
-    for (u32 i = 0; i < count; i++)
+    block_batch_t batch;
+    int more = read_block_batch(block, gc->cursor, &batch);
+    if (more < 0) return -1;
+    for (u32 i = 0; i < batch.count; i++)
     {
-        if (ban_in_force(deadlines[i], now))
+        u64 until = batch.deadlines[i];
+        if (ban_in_force(until, now))
         {
             gc->active++;
-            if (!deadlines[i]) gc->permanent++;
+            if (!until) gc->permanent++;
             continue;
         }
-        const void *key = (const u8 *)keys + i * (v6 ? sizeof(u128) : sizeof(u32));
-        int removed = remove_expired_block(block, guard, key, deadlines[i]);
+        const void *key = v6 ? (const void *)&batch.keys.v6[i] : (const void *)&batch.keys.v4[i];
+        int removed = remove_expired_block(block, guard, key, until);
         if (removed < 0) return -1;
         if (removed) gc->deleted++;
         else gc->skipped++;
     }
-    gc->cursor = end ? 0 : next;
-    return !end;
+    gc->cursor = batch.next;
+    return more;
 }
 
 // A manual sweep must terminate even while new entries are inserted.

@@ -29,6 +29,20 @@ int update_filters(int map_filters, int map_policy, config__t *cfg);
 int pin_bpf_map(struct bpf_map* map, const char* pin_dir, const char* map_name);
 int get_map_fd_pin(const char* pin_dir, const char* map_name);
 
+enum { BLOCK_BATCH_SIZE = 256 };
+typedef struct {
+    union {
+        u32 v4[BLOCK_BATCH_SIZE];
+        u128 v6[BLOCK_BATCH_SIZE];
+    } keys;
+    u64 deadlines[BLOCK_BATCH_SIZE];
+    u32 count, next;
+} block_batch_t;
+
+// Start at cursor 0. Consume count entries even on the final batch.
+// Returns 1 for more, 0 for end, -1 for a read or cursor error.
+int read_block_batch(int block, u32 cursor, block_batch_t *batch);
+
 typedef struct {
     u32 cursor, capacity;
     u64 active, permanent, deleted, skipped, recovered;

@@ -122,7 +122,19 @@ int bpf_map_get_next_key(int fd, const void *key, void *next)
 int bpf_map_lookup_batch(int fd, void *in, void *out, void *keys, void *values,
                          u32 *count, const struct bpf_map_batch_opts *opts)
 {
-    assert(!in && (fd == BLOCK || fd == BLOCK6));
+    assert(*count == BLOCK_BATCH_SIZE);
+    if (fd == BLOCK6)
+    {
+        *count = 2;
+        ((u128 *)keys)[0] = 1;
+        ((u128 *)keys)[1] = ((u128)1 << 96) | 2;
+        ((u64 *)values)[0] = 0;
+        ((u64 *)values)[1] = 42;
+        *(u32 *)out = 7;
+        if (in && *(u32 *)in == 7) return fail(ENOENT);
+        return 0;
+    }
+    assert(!in && fd == BLOCK);
     *count = retained ? 2 : 0;
     if (retained)
     {
@@ -359,6 +371,13 @@ int main(void)
     shield_value_t mixed = {.inbound = {.generation = 2, .expires = 300, .admission_id = 7}, .outbound_expires = 200};
     assert(!stale_shield(&mixed, 199, 3) && stale_shield(&mixed, 200, 3));
     assert(!stale_shield(&mixed, 200, 2) && stale_shield(&mixed, 300, 2));
+    // A read-only consumer and GC see the same final batch, including its data.
+    block_batch_t batch;
+    assert(read_block_batch(BLOCK6, 0, &batch) == 1 && batch.next == 7);
+    assert(batch.count == 2 && batch.keys.v6[1] == (((u128)1 << 96) | 2));
+    assert(read_block_batch(BLOCK6, batch.next, &batch) == 0 && !batch.next);
+    assert(batch.count == 2 && !batch.deadlines[0] && batch.deadlines[1] == 42);
+    assert(read_block_batch(BLOCK6, 8, &batch) == -1 && errno == EIO);
     retained = 1;
     block_gc_t gc = {0};
     owner = BAN_GUARD_XDP;
