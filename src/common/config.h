@@ -100,7 +100,7 @@
 
 // If enabled, uses BPF open-coded numeric iterator bpf_for() (Linux 6.4+) for the Stage 7 rule loop,
 // avoiding bpf_loop() callback indirection overhead. Comment out to fall back to USE_NEW_LOOP (bpf_loop).
-#define USE_BPF_FOR
+// #define USE_BPF_FOR
 
 // If enabled, uses a newer bpf_loop() function when choosing a source port for a new connection.
 // This allows for a much higher source port range. However, it requires a more recent kernel.
