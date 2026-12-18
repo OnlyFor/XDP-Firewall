@@ -13,34 +13,44 @@ static __always_inline void rl_cl_stats_bump(cl_stats_t *stats, u16 pkt_len, u64
 }
 
 #if defined(ENABLE_RL_IP) || defined(ENABLE_RL_FLOW) || defined(ENABLE_OUTBOUND_UDP_UNCONN_IP_RL)
-// The rate counters are the first member of an extended IP entry. Supply
-// the full zero-initialized value on insert, never overwrite a live UDP ID.
-static __always_inline void *bump_lru(void *map, const void *key, u16 pkt_len, u64 now,
-                                       u64 *pps, u64 *bps, void *init)
+static __noinline void *lru_insert_cl(void *map, const void *key, u16 pkt_len, u64 now)
+{
+    cl_stats_t init = {.pps = 1, .bps = pkt_len, .next_update = now + NANO_TO_SEC};
+#ifdef ENABLE_PERCPU_LRU
+    bpf_map_update_elem(map, key, &init, BPF_ANY);
+    return NULL;
+#else
+    if (!bpf_map_update_elem(map, key, &init, BPF_NOEXIST)) return NULL;
+    return bpf_map_lookup_elem(map, key);
+#endif
+}
+
+#ifdef ENABLE_RL_IP
+static __noinline void *lru_insert_ip(void *map, const void *key, u16 pkt_len, u64 now)
+{
+    ip_stats_t init = {0};
+    *(cl_stats_t *)&init = (cl_stats_t){.pps = 1, .bps = pkt_len, .next_update = now + NANO_TO_SEC};
+#ifdef ENABLE_PERCPU_LRU
+    bpf_map_update_elem(map, key, &init, BPF_ANY);
+    return NULL;
+#else
+    if (!bpf_map_update_elem(map, key, &init, BPF_NOEXIST)) return NULL;
+    return bpf_map_lookup_elem(map, key);
+#endif
+}
+#endif
+
+static __always_inline int rl_cl_stats_lru_update(void *map, const void *key, u16 pkt_len, u64 now, u64 *pps, u64 *bps)
 {
     cl_stats_t *stats = bpf_map_lookup_elem(map, key);
     if (!stats)
     {
         *pps = 1;
         *bps = pkt_len;
-        *(cl_stats_t *)init = (cl_stats_t){.pps = 1, .bps = pkt_len, .next_update = now + NANO_TO_SEC};
-#ifdef ENABLE_PERCPU_LRU
-        bpf_map_update_elem(map, key, init, BPF_ANY);
-        return NULL;
-#else
-        if (!bpf_map_update_elem(map, key, init, BPF_NOEXIST)) return NULL;
-        stats = bpf_map_lookup_elem(map, key);
-        if (!stats) return NULL;
-#endif
+        stats = lru_insert_cl(map, key, pkt_len, now);
+        if (!stats) return 0;
     }
     rl_cl_stats_bump(stats, pkt_len, now, pps, bps);
-    return stats;
-}
-
-static __always_inline int rl_cl_stats_lru_update(void *map, const void *key, u16 pkt_len, u64 now, u64 *pps, u64 *bps)
-{
-    cl_stats_t init;
-    bump_lru(map, key, pkt_len, now, pps, bps, &init);
     return 0;
 }
 #endif
@@ -49,12 +59,18 @@ static __always_inline int rl_cl_stats_lru_update(void *map, const void *key, u1
 static __always_inline u64 update_ip_stats(void *map, const void *key, u16 len, u64 now,
                                             u64 *pps, u64 *bps, u8 protocol)
 {
-    ip_stats_t init = {0};
-    ip_stats_t *ip = bump_lru(map, key, len, now, pps, bps, &init);
+    ip_stats_t *ip = bpf_map_lookup_elem(map, key);
+    if (!ip)
+    {
+        *pps = 1;
+        *bps = len;
+        ip = lru_insert_ip(map, key, len, now);
+        if (!ip) return 0;
+    }
+    rl_cl_stats_bump((cl_stats_t *)ip, len, now, pps, bps);
 #if defined(ENABLE_ALLOW_CACHE) && !defined(ENABLE_PERCPU_LRU)
-    if (protocol == IPPROTO_UDP && ip) return *(const volatile u64 *)&ip->udp_id;
+    if (protocol == IPPROTO_UDP) return *(const volatile u64 *)&ip->udp_id;
 #else
-    (void)ip;
     (void)protocol;
 #endif
     return 0;

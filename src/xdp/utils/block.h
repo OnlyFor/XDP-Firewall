@@ -147,7 +147,7 @@ static long scan_tfo_option(u32 index, void *data)
 }
 
 // Scan only SYNs carrying data. The kernel TCP stack authenticates the cookie.
-static __always_inline int tcp_has_tfo_cookie(struct tcphdr *tcph, void *data_end)
+static __noinline int tcp_has_tfo_cookie(struct tcphdr *tcph, void *data_end)
 {
     if (tcph->doff < 7)
     {
