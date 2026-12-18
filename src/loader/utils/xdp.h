@@ -29,6 +29,11 @@ int update_filters(int map_filters, int map_policy, config__t *cfg);
 int pin_bpf_map(struct bpf_map* map, const char* pin_dir, const char* map_name);
 int get_map_fd_pin(const char* pin_dir, const char* map_name);
 
+// Stable userspace pin names, including the shared UDP admission aliases.
+#define PEER_PIN(base, v6) ((v6) ? "map_" #base "6" : "map_" #base)
+#define PEER_PINS(base) PEER_PIN(base, 0), PEER_PIN(base, 1)
+#define IS_PEER_PIN(name, base) (!strcmp(name, PEER_PIN(base, 0)) || !strcmp(name, PEER_PIN(base, 1)))
+
 enum { BLOCK_BATCH_SIZE = 256 };
 typedef struct {
     union {

@@ -10,9 +10,9 @@
 #define SERVICE_DIR "/run/xdpfw"
 
 static const char *const pins[] = {
-    "map_stats", "map_ban_guard", "map_ban_guard6", "map_block", "map_block6", "map_allow", "map_allow6",
-    "map_allow_ip", "map_allow_ip6", "map_range_drop", "map_filter_log",
-    "map_udp_id", "map_udp_id6", "map_filters", "map_policy"
+    "map_stats", PEER_PINS(ban_guard), PEER_PINS(block), PEER_PINS(allow),
+    PEER_PINS(allow_ip), "map_range_drop", "map_filter_log",
+    PEER_PINS(udp_id), "map_filters", "map_policy"
 };
 #define PIN_COUNT (sizeof(pins) / sizeof(*pins))
 
@@ -46,8 +46,8 @@ static u32 map_id(int fd)
 static struct bpf_map *pin_source(struct bpf_object *obj, const char *name)
 {
 #ifdef ENABLE_ALLOW_CACHE
-    if (!strcmp(name, "map_udp_id")) name = UDP_ADMISSION_MAP4;
-    if (!strcmp(name, "map_udp_id6")) name = UDP_ADMISSION_MAP6;
+    if (!strcmp(name, PEER_PIN(udp_id, 0))) name = UDP_ADMISSION_MAP4;
+    if (!strcmp(name, PEER_PIN(udp_id, 1))) name = UDP_ADMISSION_MAP6;
 #endif
     return bpf_object__find_map_by_name(obj, name);
 }

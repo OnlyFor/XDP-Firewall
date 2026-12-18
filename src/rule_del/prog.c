@@ -138,9 +138,9 @@ static int sweep(int fd, const char *name, enum sweep_kind kind, int v6, int blo
 
 static int maintain_family(int v6, u64 now, u32 generation, const void *evict)
 {
-    const char *flow_name = v6 ? "map_allow6" : "map_allow";
-    const char *shield_name = v6 ? "map_allow_ip6" : "map_allow_ip";
-    const char *block_name = v6 ? "map_block6" : "map_block";
+    const char *flow_name = PEER_PIN(allow, v6);
+    const char *shield_name = PEER_PIN(allow_ip, v6);
+    const char *block_name = PEER_PIN(block, v6);
     peer_maps_t m;
     if (open_peer_maps(&m, v6, 1)) return -1;
     int ret = -1;

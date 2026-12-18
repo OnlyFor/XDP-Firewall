@@ -808,9 +808,9 @@ int get_map_fd_pin(const char* pin_dir, const char* map_name)
         if (info.type != BPF_MAP_TYPE_ARRAY || info.key_size != sizeof(u32) ||
             info.value_size != sizeof(u32) || info.max_entries != 1) goto invalid;
     }
-    else if (!strcmp(map_name, "map_udp_id") || !strcmp(map_name, "map_udp_id6"))
+    else if (IS_PEER_PIN(map_name, udp_id))
     {
-        u32 key = !strcmp(map_name, "map_udp_id6") ? sizeof(u128) : sizeof(u32);
+        u32 key = !strcmp(map_name, PEER_PIN(udp_id, 1)) ? sizeof(u128) : sizeof(u32);
         if (info.type != BPF_MAP_TYPE_LRU_HASH || info.key_size != key ||
             info.value_size != sizeof(udp_admission_t)) goto invalid;
     }
@@ -819,21 +819,21 @@ int get_map_fd_pin(const char* pin_dir, const char* map_name)
         if (info.type != BPF_MAP_TYPE_LPM_TRIE || info.key_size != sizeof(lpm_trie_key_t) ||
             info.value_size != sizeof(u64)) goto invalid;
     }
-    else if (!strncmp(map_name, "map_block", 9) || !strncmp(map_name, "map_ban_guard", 13))
+    else if (IS_PEER_PIN(map_name, block) || IS_PEER_PIN(map_name, ban_guard))
     {
         u32 key = map_name[strlen(map_name)-1] == '6' ? sizeof(u128) : sizeof(u32);
-        int block = !strncmp(map_name, "map_block", 9);
+        int block = IS_PEER_PIN(map_name, block);
         if (info.type != (block ? BPF_MAP_TYPE_LRU_HASH : BPF_MAP_TYPE_HASH) ||
             info.key_size != key || info.value_size != (block ? sizeof(u64) : sizeof(u32))) goto invalid;
     }
-    else if (!strncmp(map_name, "map_allow", 9))
+    else if (IS_PEER_PIN(map_name, allow) || IS_PEER_PIN(map_name, allow_ip))
     {
         u32 key = map_name[strlen(map_name)-1] == '6' ? sizeof(u128) : sizeof(u32);
-        if (!strcmp(map_name, "map_allow")) key = sizeof(allow_key4_t);
+        if (!strcmp(map_name, PEER_PIN(allow, 0))) key = sizeof(allow_key4_t);
 #ifdef ENABLE_IPV6
-        if (!strcmp(map_name, "map_allow6")) key = sizeof(allow_key6_t);
+        if (!strcmp(map_name, PEER_PIN(allow, 1))) key = sizeof(allow_key6_t);
 #endif
-        u32 value = !strncmp(map_name, "map_allow_ip", 12) ? sizeof(shield_value_t) :
+        u32 value = IS_PEER_PIN(map_name, allow_ip) ? sizeof(shield_value_t) :
                     sizeof(allow_value_t);
         if (info.type != BPF_MAP_TYPE_LRU_HASH || info.key_size != key || info.value_size != value) goto invalid;
     }
@@ -858,12 +858,12 @@ void close_peer_maps(peer_maps_t *m)
 int open_peer_maps(peer_maps_t *m, int v6, int with_flows)
 {
     *m = (peer_maps_t){.v6 = v6, .udp = -1};
-    m->block = get_map_fd_pin(XDP_MAP_PIN_DIR, v6 ? "map_block6" : "map_block");
-    m->guard = get_map_fd_pin(XDP_MAP_PIN_DIR, v6 ? "map_ban_guard6" : "map_ban_guard");
-    m->shield = get_map_fd_pin(XDP_MAP_PIN_DIR, v6 ? "map_allow_ip6" : "map_allow_ip");
-    m->flows = with_flows ? get_map_fd_pin(XDP_MAP_PIN_DIR, v6 ? "map_allow6" : "map_allow") : -1;
+    m->block = get_map_fd_pin(XDP_MAP_PIN_DIR, PEER_PIN(block, v6));
+    m->guard = get_map_fd_pin(XDP_MAP_PIN_DIR, PEER_PIN(ban_guard, v6));
+    m->shield = get_map_fd_pin(XDP_MAP_PIN_DIR, PEER_PIN(allow_ip, v6));
+    m->flows = with_flows ? get_map_fd_pin(XDP_MAP_PIN_DIR, PEER_PIN(allow, v6)) : -1;
 #ifdef ENABLE_ALLOW_CACHE
-    m->udp = get_map_fd_pin(XDP_MAP_PIN_DIR, v6 ? "map_udp_id6" : "map_udp_id");
+    m->udp = get_map_fd_pin(XDP_MAP_PIN_DIR, PEER_PIN(udp_id, v6));
     if (m->udp < 0)
     {
         close_peer_maps(m);

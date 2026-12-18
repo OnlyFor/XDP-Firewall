@@ -199,11 +199,11 @@ static int prepare_policy(struct xdp_program *prog, policy_maps_t *m, const conf
         {UDP_ADMISSION_MAP6, sizeof(u128), sizeof(udp_admission_t)},
 #endif
 #endif
-        {"map_allow", sizeof(allow_key4_t), sizeof(allow_value_t)},
-        {"map_allow_ip", sizeof(u32), sizeof(shield_value_t)},
+        {PEER_PIN(allow, 0), sizeof(allow_key4_t), sizeof(allow_value_t)},
+        {PEER_PIN(allow_ip, 0), sizeof(u32), sizeof(shield_value_t)},
 #ifdef ENABLE_IPV6
-        {"map_allow6", sizeof(allow_key6_t), sizeof(allow_value_t)},
-        {"map_allow_ip6", sizeof(u128), sizeof(shield_value_t)},
+        {PEER_PIN(allow, 1), sizeof(allow_key6_t), sizeof(allow_value_t)},
+        {PEER_PIN(allow_ip, 1), sizeof(u128), sizeof(shield_value_t)},
 #endif
     };
     for (size_t i = 0; i < sizeof(caches) / sizeof(*caches); i++)
@@ -223,12 +223,12 @@ static int prepare_policy(struct xdp_program *prog, policy_maps_t *m, const conf
 #ifndef ENABLE_IPV6
         if (family) { m->block[family] = -1; break; }
 #endif
-        const char *name = family ? "map_block6" : "map_block";
+        const char *name = PEER_PIN(block, family);
         u32 key_size = family ? sizeof(u128) : sizeof(u32);
         struct bpf_map *map = bpf_object__find_map_by_name(obj, name);
         if (!map || bpf_map__set_max_entries(map, m->capacity[family])) return -1;
         m->block[family] = prepare_map(prog, name, BPF_MAP_TYPE_LRU_HASH, key_size, sizeof(u64), m->capacity[family]);
-        m->guard[family] = prepare_map(prog, family ? "map_ban_guard6" : "map_ban_guard",
+        m->guard[family] = prepare_map(prog, PEER_PIN(ban_guard, family),
                                       BPF_MAP_TYPE_HASH, key_size, sizeof(u32), MAX_BAN_GUARDS);
         if (m->block[family] < 0 || m->guard[family] < 0) return -1;
     }
