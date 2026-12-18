@@ -1068,6 +1068,19 @@ int collect_blocks(int block, int guard, int v6, u64 now, block_gc_t *gc)
     return -1;
 }
 
+// Only CLI durations are relative. Snapshot and map values are already
+// absolute CLOCK_MONOTONIC_COARSE deadlines and must never be rebased.
+static int manual_deadline(u64 now, u64 seconds, u64 *until)
+{
+    if (!now || seconds > (~0ULL - now) / NANO_TO_SEC)
+    {
+        errno = EOVERFLOW;
+        return -1;
+    }
+    *until = seconds ? now + seconds * NANO_TO_SEC : 0;
+    return 0;
+}
+
 // Recompute a relative TTL after any recovery pass. The explicit operator
 // can replace a permanent or longer ban, unlike an automatic writer.
 int set_manual_block(const peer_maps_t *m, const void *ip, u64 seconds)
@@ -1076,14 +1089,9 @@ int set_manual_block(const peer_maps_t *m, const void *ip, u64 seconds)
     {
         if (acquire_ban_guard(m->guard, ip, BAN_GUARD_MANUAL) != 1) return -1;
         u64 now = get_boot_nano_time();
-        int ret = -1;
-        if (!now || seconds > (~0ULL - now) / NANO_TO_SEC)
-            errno = EOVERFLOW;
-        else
-        {
-            u64 until = seconds ? now + seconds * NANO_TO_SEC : 0;
-            ret = bpf_map_update_elem(m->block, ip, &until, BPF_ANY);
-        }
+        u64 until;
+        int ret = manual_deadline(now, seconds, &until);
+        if (!ret) ret = bpf_map_update_elem(m->block, ip, &until, BPF_ANY);
         int saved = errno;
         int revoked = !ret ? revoke_peer_grants(m, ip, 1, 1) : 0;
         if (bpf_map_delete_elem(m->guard, ip))
