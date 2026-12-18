@@ -84,12 +84,17 @@ int main(void)
     assert(checkpoint_pins(0) && faccessat(dir, "blocks", F_OK, 0));
     wrong_id = 0;
     assert(!checkpoint_pins(12));
+    struct stat original, current;
+    assert(!fstatat(dir, "blocks", &original, 0));
+    assert(!checkpoint_pins(0));
+    assert(!fstatat(dir, "blocks", &current, 0) && original.st_ino == current.st_ino);
     // A renewal after pin verification but before the final detach must
     // be visible to crash cleanup even with an unchanged record count.
     block_checkpoint_t cp;
     assert(!open_checkpoint(&cp, 12));
     renewal = 401;
     assert(!finish_checkpoint(&cp));
+    assert(!fstatat(dir, "blocks", &current, 0) && original.st_ino != current.st_ino);
     assert(!restore_blocks(dir, 2, maps, capacity) && restored[0][5] == 401);
     writes = 0;
     renewal = 400;

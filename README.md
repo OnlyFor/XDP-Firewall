@@ -172,7 +172,9 @@ keeps the previous configuration and retries changed files at the next check.
   private directory keyed by the resolved config path and CLI interface
   override. Keep both stable across restarts. This works without map pinning.
   Restore runs before attach. After attach, about once a minute and after
-  clean detach, the loader atomically replaces the file under the policy lock.
+  clean detach, the loader checks the block maps under the policy lock.
+  Equal contents skip file replacement and fsync unless the boot or clock
+  anchor changed. A changed snapshot is replaced atomically.
   Manual block and unblock commands refresh it under the same lock. When
   pins are available, systemd's `ExecStopPost` also attempts a final save
   after a crash, checking map ownership before cleanup. Use matching loader

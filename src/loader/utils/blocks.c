@@ -99,21 +99,79 @@ static int selected(int mode, u64 until, u64 now)
     return mode == 2 ? ban_in_force(until, now) : mode == 1 && !until;
 }
 
-// Independent batch cursor under the policy lock. Live checkpoints are
+static int open_snapshot(int dir, FILE **file)
+{
+    *file = NULL;
+    int fd = openat(dir, "blocks", O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return errno == ENOENT ? 0 : -1;
+    struct stat st;
+    if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & 077))
+    {
+        close(fd);
+        return -1;
+    }
+    *file = fdopen(fd, "r");
+    if (!*file) { close(fd); return -1; }
+
+    return 0;
+}
+
+// Compare the body exactly, including deadlines. Counts alone miss
+// renewals and LRU replacements. Refresh the cross-boot clock anchor
+// after a significant wall-clock correction even if no bans changed.
+static int unchanged(int dir, const struct anchor *now, const char *body, size_t len)
+{
+    FILE *f;
+    if (open_snapshot(dir, &f) || !f) return 0;
+    struct anchor old;
+    char buf[4096];
+    int same = 0;
+    if (!fgets(buf, 112, f) || parse_anchor(buf, &old) || strcmp(old.boot, now->boot) ||
+        old.mono > now->mono || old.wall > now->wall) goto out;
+    u64 wall = now->wall - old.wall, mono = now->mono - old.mono;
+    if ((wall > mono ? wall - mono : mono - wall) > NANO_TO_SEC) goto out;
+    while (len)
+    {
+        size_t n = len < sizeof(buf) ? len : sizeof(buf);
+        if (fread(buf, 1, n, f) != n || memcmp(buf, body, n)) goto out;
+        body += n;
+        len -= n;
+    }
+    same = fgetc(f) == EOF && !ferror(f);
+out:
+    fclose(f);
+    return same;
+}
+
+static int write_snapshot(int dir, const struct anchor *now, const char *body, size_t len)
+{
+    if (unchanged(dir, now, body, len)) return 0;
+    int fd = openat(dir, "blocks.tmp", O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) return -1;
+    FILE *f = fdopen(fd, "w");
+    if (!f) { close(fd); goto fail; }
+    int failed = fprintf(f, "# xdpfw-blocks-v2 %s %llu %llu\n", now->boot, now->mono, now->wall) < 0 ||
+                 fwrite(body, 1, len, f) != len || fflush(f) || fsync(fd);
+    if (fclose(f) || failed || renameat(dir, "blocks.tmp", dir, "blocks")) goto fail;
+    return fsync(dir);
+fail:
+    unlinkat(dir, "blocks.tmp", 0);
+    return -1;
+}
+
+// One independent batch walk under the policy lock. Live checkpoints are
 // approximate under XDP churn. After detach the final walk is stable.
 int save_blocks(int dir, int mode, const int maps[2])
 {
     char address[INET6_ADDRSTRLEN];
     struct anchor now;
     if (read_anchor(&now)) return -1;
-    // A previous writer may have been killed before rename. The policy
-    // lock serializes every writer, including a later CLI invocation.
     if (unlinkat(dir, "blocks.tmp", 0) && errno != ENOENT) return -1;
-    int fd = openat(dir, "blocks.tmp", O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
-    if (fd < 0) return -1;
-    FILE *f = fdopen(fd, "w");
-    if (!f) { close(fd); goto fail; }
-    if (fprintf(f, "# xdpfw-blocks-v2 %s %llu %llu\n", now.boot, now.mono, now.wall) < 0) goto error;
+    char *body = NULL;
+    size_t len = 0;
+    FILE *f = open_memstream(&body, &len);
+    if (!f) return -1;
+    int ret = -1;
     for (int v6 = 0; v6 < 2; v6++)
     {
         if (maps[v6] < 0) continue;
@@ -132,14 +190,13 @@ int save_blocks(int dir, int mode, const int maps[2])
             }
         } while (cursor);
     }
-    // Also publish a header-only file after the last unban.
-    if (fflush(f) || fsync(fd)) goto error;
-    if (fclose(f) || renameat(dir, "blocks.tmp", dir, "blocks")) goto fail;
-    return fsync(dir);
+    if (ferror(f)) goto error;
+    if (!fclose(f) && body) ret = write_snapshot(dir, &now, body, len);
+    free(body);
+    return ret;
 error:
     fclose(f);
-fail:
-    unlinkat(dir, "blocks.tmp", 0);
+    free(body);
     return -1;
 }
 
@@ -175,16 +232,9 @@ static size_t compact(struct entry *rows, size_t n, u32 capacity)
 int restore_blocks(int dir, int mode, const int maps[2], const u32 capacity[2])
 {
     if (!mode) return 0;
-    int fd = openat(dir, "blocks", O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
-    if (fd < 0) return errno == ENOENT ? 0 : -1;
-    struct stat st;
-    if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & 077))
-    {
-        close(fd);
-        return -1;
-    }
-    FILE *f = fdopen(fd, "r");
-    if (!f) { close(fd); return -1; }
+    FILE *f;
+    if (open_snapshot(dir, &f)) return -1;
+    if (!f) return 0;
 
     struct entry *rows[2] = {0};
     size_t n[2] = {0};
