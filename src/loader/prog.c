@@ -372,6 +372,7 @@ int main(int argc, char *argv[])
     sigemptyset(&sa.sa_mask);
     if (sigaction(SIGHUP, &sa, NULL)) { perror("sigaction SIGHUP"); return EXIT_FAILURE; }
     sa.sa_handler = hdl_signal;
+    sa.sa_flags = 0;
     if (sigaction(SIGINT, &sa, NULL) || sigaction(SIGTERM, &sa, NULL))
     {
         perror("sigaction shutdown");
@@ -806,7 +807,7 @@ int main(int argc, char *argv[])
     block_gc_t gc[2] = {0};
     u64 last_checkpoint_ms = start_ms, checkpoint_retry_ms = 0;
     int pressure[2] = {0};
-    u64 collect_at[2] = {start_ms + 1000, start_ms + 1000};
+    u64 collect_at[2] = {start_ms + 60000, start_ms + 60000};
     while (cont)
     {
         u64 now_ms = get_monotonic_ms();
@@ -842,7 +843,7 @@ int main(int argc, char *argv[])
                     pressure[family] = level;
                 }
                 gc[family] = (block_gc_t){0};
-                collect_at[family] = now_ms + ((more < 0 || !pressure[family]) ? 5000 : 1000);
+                collect_at[family] = now_ms + ((more < 0 || !pressure[family]) ? 60000 : 1000);
             }
         }
 
@@ -945,7 +946,7 @@ int main(int argc, char *argv[])
 
         // Flush buffered event logs and calculate/display stats on the unified stdout_update_time
         // interval while continuing to drain the kernel ringbuf promptly (prevents ringbuf overflow).
-        int wait_ms = 500;
+        int wait_ms = 1000;
         for (int family = 0; family < 2; family++)
         {
             if (maps.block[family] < 0) continue;

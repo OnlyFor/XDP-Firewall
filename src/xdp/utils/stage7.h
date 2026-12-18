@@ -771,9 +771,9 @@ static __always_inline int handle_filter_drop(
             // flood the ringbuf.
 #if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_BYPASS_LOG)
             should_log = outbound_log_cache_check(iph, iph6, src_ip6, dst_ip6,
-                                                  0, 0, protocol, now);
+                                                    0, 0, protocol, now);
 #else
-            should_log = 0;
+            should_log = sample_drop_log(rule->matched_id, 0, now);
 #endif
         }
         else if (block_failed || !rule->block_time)
