@@ -388,6 +388,12 @@ static __always_inline int prefilter_icmp6(
 // Stage 5: TCP Stateless Pre-Filter
 // =========================================================================
 #ifdef ENABLE_TCP_JUNK_FILTER
+// AE is the low bit of wire byte 12 (part of res1 on older kernels).
+static __always_inline int tcp_ae(const struct tcphdr *tcp)
+{
+    return ((const u8 *)tcp)[12] & 1;
+}
+
 static __always_inline int prefilter_tcp_junk(
     stats_t *stats,
     struct iphdr *iph,
@@ -508,9 +514,19 @@ static __always_inline int prefilter_tcp_junk(
         return XDP_DROP;
     }
 
-    // ---- Step 1b: Illegal CWR on handshake packets (RFC 3168 §6.1.1) ----
-    // Pure SYN may set CWR only with ECE=1; SYN+ACK must never set CWR=1.
-    if (tcph_j->syn && tcph_j->cwr && (tcph_j->ack || !tcph_j->ece))
+    // RFC 9768 Table 2: AccECN SYN+ACK uses ACE 010, 011, 100 or 110.
+    // Other AE/CWR replies are drop-only. Valid ones still require SYN_SENT.
+    if (tcph_j->syn && tcph_j->ack &&
+#ifdef ENABLE_OUTBOUND_BYPASS
+        tcp_ae(tcph_j) && tcph_j->ece)
+#else
+        (tcp_ae(tcph_j) || tcph_j->cwr))
+#endif
+    {
+        inc_pkt_stats(stats, XDP_REASON_DROP_TCP_BAD_CWR);
+        return XDP_DROP;
+    }
+    if (tcph_j->syn && !tcph_j->ack && tcph_j->cwr && !tcph_j->ece)
     {
 #if JUNK_FILTER_BLOCK_TIME > 0
         junk_block_src(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP, sport, dport, XDP_REASON_DROP_TCP_BAD_CWR);
@@ -519,14 +535,21 @@ static __always_inline int prefilter_tcp_junk(
         return XDP_DROP;
     }
 
-    // ---- Step 2: Illegal pure SYN (doff < 6, window == 0, spoofed sport, or non-TFO data) ----
+    // ---- Step 2: Pure SYN checks ----
     if (tcp_is_pure_syn(tcph_j))
     {
-        if (tcph_j->doff < 6 || tcph_j->window == 0 || is_spoofed_syn_port(sport))
+        if (tcph_j->window == 0 || is_spoofed_syn_port(sport))
         {
 #if JUNK_FILTER_BLOCK_TIME > 0
             junk_block_src(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP, sport, dport, XDP_REASON_DROP_TCP_BAD_SYN);
 #endif
+            inc_pkt_stats(stats, XDP_REASON_DROP_TCP_BAD_SYN);
+            return XDP_DROP;
+        }
+
+        // Options are optional. Keep the early drop, without penalizing the peer.
+        if (tcph_j->doff == 5)
+        {
             inc_pkt_stats(stats, XDP_REASON_DROP_TCP_BAD_SYN);
             return XDP_DROP;
         }

@@ -938,6 +938,45 @@ static int run(void *data, size_t len)
 }
 
 #ifdef ENABLE_OUTBOUND_BYPASS
+#ifdef ENABLE_TCP_JUNK_FILTER
+static void test_accecn(void *packet, size_t len, struct tcphdr *tcp)
+{
+    const struct tcphdr saved = *tcp;
+    int blocks = mock_block_updates;
+    u64 allowed = counters.cnt[XDP_REASON_ALLOW_OUTBOUND];
+    u64 rejected = counters.cnt[XDP_REASON_DROP_TCP_BAD_CWR];
+    tcp->syn = tcp->ack = 1;
+    for (int ace = 2; ace <= 7; ace++)
+    {
+        ((u8 *)tcp)[12] = (tcp->doff << 4) | (ace >> 2);
+        tcp->cwr = (ace >> 1) & 1;
+        tcp->ece = ace & 1;
+        int valid = ace != 5 && ace != 7;
+        int lookups = mock_lookup_calls, releases = mock_sock_releases;
+        mock_sock.state = BPF_TCP_SYN_SENT;
+        assert(run(packet, len) == (valid ? XDP_PASS : XDP_DROP));
+        assert(mock_lookup_calls == lookups + valid && mock_sock_releases == releases + valid);
+        mock_sock.state = BPF_TCP_ESTABLISHED;
+        assert(run(packet, len) == XDP_DROP);
+        mock_has_sock = 0;
+        assert(run(packet, len) == XDP_DROP);
+        mock_has_sock = 1;
+    }
+    assert(counters.cnt[XDP_REASON_ALLOW_OUTBOUND] == allowed + 4);
+    assert(counters.cnt[XDP_REASON_DROP_TCP_BAD_CWR] == rejected + 14);
+    // Both ordinary and classic ECN fallback replies still use the existing path.
+    *tcp = saved;
+    tcp->syn = tcp->ack = 1;
+    mock_sock.state = BPF_TCP_SYN_SENT;
+    assert(run(packet, len) == XDP_PASS);
+    tcp->ece = 1;
+    assert(run(packet, len) == XDP_PASS);
+    assert(counters.cnt[XDP_REASON_ALLOW_OUTBOUND] == allowed + 6);
+    assert(mock_block_updates == blocks);
+    *tcp = saved;
+}
+#endif
+
 static void test_outbound_bypass(void)
 {
     // Outbound bypass regression tests (TCP via bpf_skc_lookup_tcp including TIME_WAIT,
@@ -1039,6 +1078,27 @@ static void test_outbound_bypass(void)
         (void)prev_logs;
 #endif
     }
+#ifdef ENABLE_TCP_JUNK_FILTER
+    test_accecn(ob_pkt, tcp4_len, ob_tcp);
+    // Even an explicit allow cannot turn a stray handshake into a trusted reply.
+    mock_reset_allow_ip();
+    filter = (filter_t){.set = 1, .action = 1, .allow_time = 60,
+                        .ip = {.do_src_ip = 1, .src_ip = ob_ip->saddr, .src_cidr = 32}};
+    mock_has_sock = 0;
+    ob_tcp->cwr = 1;
+    assert(run(ob_pkt, tcp4_len) == XDP_DROP);
+    assert(!mock_allow_ip[0].used && !mock_allow[0].used);
+    mock_has_sock = 1;
+    mock_sock.state = BPF_TCP_SYN_SENT;
+    assert(run(ob_pkt, tcp4_len) == XDP_PASS);
+    assert(!mock_allow[0].used);
+#ifdef ENABLE_OUTBOUND_ALLOW_IP_SHIELD
+    assert(mock_allow_ip[0].used && mock_allow_ip[0].val.outbound_expires > mock_time_ns);
+    assert(!mock_allow_ip[0].val.inbound.admission_id);
+#endif
+    ob_tcp->cwr = 0;
+    filter = (filter_t){.set = 1, .action = 0};
+#endif
     ob_tcp->syn = 0;
 
     // Disallowed TCP states must fall through to drop filter and still release sk.
@@ -1443,6 +1503,9 @@ static void test_outbound_bypass(void)
     assert(mock_last_flow6_key.protocol == 0);
 #endif
 
+#ifdef ENABLE_TCP_JUNK_FILTER
+    test_accecn(ob_pkt, tcp6_len, ob_tcp6);
+#endif
     struct udphdr *ob_udp6 = (void *)(ob_ip6 + 1);
     size_t udp6_len = sizeof(*ob_eth) + sizeof(*ob_ip6) + sizeof(*ob_udp6);
     memset(ob_udp6, 0, sizeof(*ob_udp6));
@@ -3514,6 +3577,18 @@ int main(void)
         u64 prev_cwr = counters.cnt[XDP_REASON_DROP_TCP_BAD_CWR];
         assert(run(t4_pkt, t4_len) == XDP_DROP);
         assert(counters.cnt[XDP_REASON_DROP_TCP_BAD_CWR] == prev_cwr + 1);
+
+        assert(mock_block_updates == prev_blk);
+
+        // No options alone must not ban, even on a service port.
+        t4_tcp->dest = htons(443);
+        t4_tcp->source = htons(50123);
+        t4_tcp->cwr = t4_tcp->ack = 0;
+        u64 bad_syn = counters.cnt[XDP_REASON_DROP_TCP_BAD_SYN];
+        assert(run(t4_pkt, t4_len) == XDP_DROP);
+        assert(counters.cnt[XDP_REASON_DROP_TCP_BAD_SYN] == bad_syn + 1);
+        assert(mock_block_updates == prev_blk);
+        t4_tcp->ack = 1;
 
         // sport=53 non-SYN targeting junk port 3306 -> DROP_TCP_JUNK_PORT.
         t4_tcp->syn = 0;

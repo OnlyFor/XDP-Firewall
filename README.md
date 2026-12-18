@@ -115,6 +115,16 @@ make
 sudo make install
 ```
 
+### TCP handshake policy
+
+With the default TCP prefilter, a pure SYN without options is dropped. Missing
+options alone never trigger an IP ban. AccECN SYN+ACK replies (ACE 010, 011,
+100 or 110) require outbound bypass and a matching SYN_SENT socket. Unmatched
+replies are dropped before dynamic rules, including source allowlists. The
+kernel completes TCP validation. The prefilter also drops reserved ACE 101
+and reflected ACE 111 replies without banning the peer. Ordinary and classic
+ECN fallback replies keep the existing socket policy.
+
 ### Regression Tests
 
 Run `make test` after initializing the submodules and installing the build
