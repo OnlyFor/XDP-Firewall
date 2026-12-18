@@ -339,6 +339,8 @@ ICMPv4 and ICMPv6 share numeric `icmp_type` and `icmp_code` filters. Type 3 mean
 * Reserve the whole compiled `OUTBOUND_PORT_MIN..OUTBOUND_PORT_MAX` interval
   for outbound traffic, even when the system's ephemeral range is narrower.
   A UDP listener in this interval can take the unconnected UDP bypass.
+  The build warning skips loopback bindings. Wildcard and private-network
+  bindings can still receive traffic on a protected interface.
 * Stage 1 drops IPv4 fragments and IPv6 packets carrying a Fragment header, including atomic fragments. This applies before source allowlists, outbound socket checks and dynamic rules. Fragments cannot trigger a source ban. Keep UDP datagrams within the path MTU. Losing a fragmented DNS reply may cause a timeout instead of TCP fallback.
 * For host-local TCP services, orphan ACKs on listening and closed ports share `TCP_NO_SOCK_PASS_MAX_PPS` when `ENABLE_TCP_INBOUND_SOCK_CHECK` is enabled. Closed service ports count toward scan detection first. Unmatched outbound ports skip scan detection. Explicit source allow rules retain their exemption. Forwarded services behind DNAT may lack a matching host socket.
 * A successful dynamic ban revokes both grants. A service-port DROP can ban a shielded peer. On ephemeral ports, a shield normally prevents a late reply from triggering a ban. A reply over the cache limit can still trigger a positive `block_time`.

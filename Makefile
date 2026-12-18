@@ -335,6 +335,11 @@ xdp:
 			if [ -n "$$ob_min" ] && [ -n "$$ob_max" ]; then \
 				port_hits=$$(ss -tulnH 2>/dev/null | awk -v pmin="$$ob_min" -v pmax="$$ob_max" '{ \
 					if ($$1 != "tcp" && $$1 != "udp") next; \
+					addr = tolower($$5); sub(/:[^:]*$$/, "", addr); \
+					sub(/^\[/, "", addr); sub(/\]$$/, "", addr); \
+					if (addr ~ /%lo$$/) next; \
+					sub(/%.*/, "", addr); \
+					if (addr == "::1" || addr ~ /^(::ffff:)?127[.]/) next; \
 					port = $$5; sub(/.*:/, "", port); \
 					if (port ~ /^[0-9]+$$/ && (port + 0) >= pmin && (port + 0) <= pmax) \
 						printf "  [%s/%s] %s\n", $$1, $$2, $$5; \
