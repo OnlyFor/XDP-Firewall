@@ -2536,6 +2536,7 @@ int main(void)
         assert(mock_log_submits == prev_logs + 1);
         assert(mock_log_event.filter_id == -(int)XDP_REASON_DROP_TCP_SYN_IP_RL);
         assert(mock_log_event.ip_pps == TCP_SYN_IP_MAX_PPS + 1);
+        assert(mock_log_event.src_port == s_tcp->source && mock_log_event.dst_port == s_tcp->dest);
 #endif
 #endif
         mock_reset_allow_ip();

@@ -399,8 +399,8 @@ static __always_inline int prefilter_tcp_junk(
     u16 l4_len,
     u64 now,
     int *is_pure_syn,
-    u16 *syn_sport,
-    u16 *syn_dport)
+    u16 *src_port,
+    u16 *dst_port)
 {
 #ifndef ENABLE_IPV6
     (void)iph6;
@@ -415,8 +415,8 @@ static __always_inline int prefilter_tcp_junk(
 #endif
 #ifndef ENABLE_TCP_SYN_IP_RL
     (void)is_pure_syn;
-    (void)syn_sport;
-    (void)syn_dport;
+    (void)src_port;
+    (void)dst_port;
 #endif
     // RFC 7126: Drop TCP packets carrying IPv4 Options (ihl > 5).
     if (unlikely(iph && iph->ihl != 5))
@@ -549,8 +549,8 @@ static __always_inline int prefilter_tcp_junk(
 #endif
 #ifdef ENABLE_TCP_SYN_IP_RL
         *is_pure_syn = 1;
-        *syn_sport = sport;
-        *syn_dport = dport;
+        *src_port = tcph_j->source;
+        *dst_port = tcph_j->dest;
 #endif
     }
 

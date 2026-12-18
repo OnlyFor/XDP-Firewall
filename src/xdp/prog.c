@@ -68,8 +68,8 @@ int xdp_prog_main(struct xdp_md *ctx)
     u32   l4_offset        = 0;
     u16   l4_len           = 0;
     int   is_pure_syn      = 0;
-    u16   syn_sport        = 0;
-    u16   syn_dport        = 0;
+    u16   src_port         = 0;
+    u16   dst_port         = 0;
     int   is_non_ndp_icmp  = 0;
 
     // Total Ethernet frame length across linear + paged xdp_frags (Linux 5.18+).
@@ -259,7 +259,7 @@ int xdp_prog_main(struct xdp_md *ctx)
     if (protocol == IPPROTO_TCP)
     {
         stage_rc = prefilter_tcp_junk(stats, iph, iph6, &src_ip6, &dst_ip6, l4_hdr, data_end,
-                                      l4_len, now, &is_pure_syn, &syn_sport, &syn_dport);
+                                      l4_len, now, &is_pure_syn, &src_port, &dst_port);
         if (unlikely(stage_rc >= 0))
         {
             return stage_rc;
@@ -285,8 +285,6 @@ int xdp_prog_main(struct xdp_md *ctx)
     // =========================================================================
     // Stage 7: Outbound Bypass, Rate Accounting, Allow Cache & Dynamic Filters
     // =========================================================================
-    u16 src_port = 0;
-    u16 dst_port = 0;
     int has_l4_ports = 0;
     struct tcphdr *tcph = NULL;
 
@@ -560,7 +558,7 @@ int xdp_prog_main(struct xdp_md *ctx)
         int guard_mode = ALLOW_GUARD_NORMAL;
         stage_rc = check_allow_guards(ctx, stats, iph, iph6, &src_ip6, &dst_ip6, l4_offset, now,
                                       protocol, tcph, has_l4_ports, src_port, dst_port,
-                                      is_pure_syn, syn_sport, syn_dport, is_non_ndp_icmp,
+                                      is_pure_syn, is_non_ndp_icmp,
                                       rule.has_src_ip, &guard_mode);
         if (unlikely(stage_rc >= 0))
         {
@@ -622,7 +620,7 @@ int xdp_prog_main(struct xdp_md *ctx)
     int default_guard = ALLOW_GUARD_NORMAL;
     stage_rc = check_allow_guards(ctx, stats, iph, iph6, &src_ip6, &dst_ip6, l4_offset, now,
                                   protocol, tcph, has_l4_ports, src_port, dst_port,
-                                  is_pure_syn, syn_sport, syn_dport, is_non_ndp_icmp,
+                                  is_pure_syn, is_non_ndp_icmp,
                                   0, &default_guard);
     if (unlikely(stage_rc >= 0))
     {

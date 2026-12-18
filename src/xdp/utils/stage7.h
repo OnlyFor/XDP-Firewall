@@ -287,8 +287,6 @@ static __always_inline int check_allow_guards(
     u16 src_port,
     u16 dst_port,
     int is_pure_syn,
-    u16 syn_sport,
-    u16 syn_dport,
     int is_non_ndp_icmp,
     int exempt_per_ip_rl,
     int *guard_mode)
@@ -304,8 +302,6 @@ static __always_inline int check_allow_guards(
     (void)protocol;
 #endif
 #if !defined(ENABLE_TCP_SYN_IP_RL) && !defined(ENABLE_ICMP_IP_RL)
-    (void)syn_sport;
-    (void)syn_dport;
     (void)is_non_ndp_icmp;
 #endif
 #if !defined(ENABLE_TCP_SYN_IP_RL) && !defined(ENABLE_ICMP_IP_RL) && !(defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && (TCP_NO_SOCK_PASS_MAX_PPS > 0)) && !defined(ENABLE_PORT_SCAN_STRIKES)
@@ -343,7 +339,7 @@ static __always_inline int check_allow_guards(
     if (!exempt_per_ip_rl)
     {
         int rl_res = check_per_ip_syn_icmp_rl(stats, iph, iph6, src_ip6, dst_ip6, now, protocol,
-                                              is_pure_syn, syn_sport, syn_dport, is_non_ndp_icmp);
+                                              is_pure_syn, ntohs(src_port), ntohs(dst_port), is_non_ndp_icmp);
         if (unlikely(rl_res >= 0))
         {
             return rl_res;
