@@ -270,7 +270,10 @@ SKIP_KERNEL_CHECK ?= 0
 SKIP_NAT_CHECK ?= 0
 NAT_CHECK_WARN ?= 0
 
-xdp:
+XDP_CONFIG_CC = $(CC) $(INCS) $(FLAGS_XDP) -target bpf -include $(COMMON_DIR)/config.h -x c /dev/null
+XDP_CONFIG_DEFS = $(XDP_CONFIG_CC) -E -dM
+
+check-xdp-env:
 	@if [ "$(SKIP_KERNEL_CHECK)" != "1" ]; then \
 		krel=$$(uname -r); \
 		kver=$$(echo "$$krel" | awk -F. '{printf "%d", $$1 * 1000 + $$2}'); \
@@ -282,7 +285,7 @@ xdp:
 			echo "[ERROR] BPF_CPU=v4 requires Linux 6.6+ (running $$krel). Rebuild with: make xdp BPF_CPU=v3" >&2; \
 			exit 1; \
 		fi; \
-		if $(CC) -E -dM -I $(SRC_DIR) $(COMMON_DIR)/config.h | grep -q '^#define USE_BPF_FOR'; then \
+		if $(XDP_CONFIG_DEFS) | grep -q '^#define USE_BPF_FOR'; then \
 			if [ "$$kver" -lt 6004 ]; then \
 				echo "[ERROR] USE_BPF_FOR requires Linux 6.4+ (running $$krel). Comment out USE_BPF_FOR in $(COMMON_DIR)/config.h." >&2; \
 				exit 1; \
@@ -294,7 +297,7 @@ xdp:
 		fi; \
 	fi
 	@if [ "$(SKIP_KERNEL_CHECK)" != "1" ] && [ "$(SKIP_NAT_CHECK)" != "1" ] && \
-	    $(CC) -E -dM -I $(SRC_DIR) $(COMMON_DIR)/config.h | grep -Eq '^#define (ENABLE_TCP_INBOUND_SOCK_CHECK|ENABLE_PORT_SCAN_STRIKES)'; then \
+	    $(XDP_CONFIG_DEFS) | grep -Eq '^#define (ENABLE_TCP_INBOUND_SOCK_CHECK|ENABLE_PORT_SCAN_STRIKES)'; then \
 		run_priv=""; \
 		if [ "$$(id -u)" -ne 0 ]; then \
 			if command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then \
@@ -305,19 +308,21 @@ xdp:
 			fi; \
 		fi; \
 		if [ "$$run_priv" != "NO_PRIV" ]; then \
+			read_rules() { $$run_priv "$$@" 2>/dev/null || echo "[WARNING] Cannot inspect $$*" >&2; }; \
 			nat_hits=$$( { \
-				if command -v iptables >/dev/null 2>&1; then \
-					$$run_priv iptables -t nat -S 2>/dev/null | grep -E -- '-j (DNAT|REDIRECT)\b' | grep -v -- '^-A OUTPUT ' | sed 's/^/  [iptables\/nat] /'; \
-					$$run_priv iptables -t mangle -S 2>/dev/null | grep -E -- '-j TPROXY\b' | sed 's/^/  [iptables\/mangle] /'; \
-				fi; \
-				if command -v ip6tables >/dev/null 2>&1; then \
-					$$run_priv ip6tables -t nat -S 2>/dev/null | grep -E -- '-j (DNAT|REDIRECT)\b' | grep -v -- '^-A OUTPUT ' | sed 's/^/  [ip6tables\/nat] /'; \
-					$$run_priv ip6tables -t mangle -S 2>/dev/null | grep -E -- '-j TPROXY\b' | sed 's/^/  [ip6tables\/mangle] /'; \
-				fi; \
+				found=0; \
+				for tool in iptables ip6tables; do \
+					command -v "$$tool" >/dev/null 2>&1 || continue; \
+					found=1; \
+					read_rules "$$tool" -t nat -S | grep -E -- '-j (DNAT|REDIRECT)\b' | grep -v -- '^-A OUTPUT ' | sed "s|^|  [$$tool/nat] |"; \
+					read_rules "$$tool" -t mangle -S | grep -E -- '-j TPROXY\b' | sed "s|^|  [$$tool/mangle] |"; \
+				done; \
 				if command -v nft >/dev/null 2>&1; then \
-					$$run_priv nft list ruleset 2>/dev/null | grep -iE '\b(dnat|redirect|tproxy)\b' | sed 's/^/  [nft] /'; \
+					found=1; \
+					read_rules nft list ruleset | grep -iE '\b(dnat|redirect|tproxy)\b' | sed 's/^/  [nft] /'; \
 				fi; \
-			} || true ); \
+				[ "$$found" = 1 ] || echo "[WARNING] Cannot check NAT rules without iptables, ip6tables or nft" >&2; \
+			} ); \
 			if [ -n "$$nat_hits" ]; then \
 				if [ "$(NAT_CHECK_WARN)" = "1" ]; then \
 					echo "[WARNING] Detected DNAT/REDIRECT/TPROXY rules while ENABLE_TCP_INBOUND_SOCK_CHECK / ENABLE_PORT_SCAN_STRIKES is enabled:" >&2; \
@@ -334,12 +339,12 @@ xdp:
 		fi; \
 	fi
 	@if [ "$(SKIP_KERNEL_CHECK)" != "1" ] && command -v ss >/dev/null 2>&1; then \
-		ob_defs=$$($(CC) -E -dM -I $(SRC_DIR) $(OUTBOUND_PORT_FLAGS) $(COMMON_DIR)/config.h); \
+		ob_defs=$$($(XDP_CONFIG_DEFS)); \
 		if printf '%s\n' "$$ob_defs" | grep -q '^#define ENABLE_OUTBOUND_BYPASS'; then \
 			ob_min=$$(printf '%s\n' "$$ob_defs" | awk '/^#define OUTBOUND_PORT_MIN / {print $$3}'); \
 			ob_max=$$(printf '%s\n' "$$ob_defs" | awk '/^#define OUTBOUND_PORT_MAX / {print $$3}'); \
 			if [ -n "$$ob_min" ] && [ -n "$$ob_max" ]; then \
-				port_hits=$$(ss -tulnH 2>/dev/null | awk -v pmin="$$ob_min" -v pmax="$$ob_max" '{ \
+				port_hits=$$({ ss -tulnH 2>/dev/null || echo "[WARNING] Cannot read host sockets with ss" >&2; } | awk -v pmin="$$ob_min" -v pmax="$$ob_max" '{ \
 					if ($$1 != "tcp" && $$1 != "udp") next; \
 					addr = tolower($$5); sub(/:[^:]*$$/, "", addr); \
 					sub(/^\[/, "", addr); sub(/\]$$/, "", addr); \
@@ -358,6 +363,13 @@ xdp:
 			fi; \
 		fi; \
 	fi
+
+check-host: check-xdp-env
+	@$(XDP_CONFIG_CC) -fsyntax-only
+	@defs=$$($(XDP_CONFIG_DEFS)) || exit 1; \
+	printf '%s\n' "$$defs" | sh scripts/check-host.sh "$(BPF_CPU)"
+
+xdp: check-xdp-env
 	$(CC) $(INCS) $(FLAGS_XDP) -target bpf -c -o $(BUILD_XDP_DIR)/$(XDP_OBJ) $(XDP_DIR)/$(XDP_SRC)
 	@if command -v llvm-readelf >/dev/null 2>&1; then \
 		secs=$$(llvm-readelf -S $(BUILD_XDP_DIR)/$(XDP_OBJ)); \
@@ -427,5 +439,5 @@ clean:
 	find $(BUILD_RULE_ADD_DIR) -type f ! -name ".*" -exec rm -f {} +
 	find $(BUILD_RULE_DEL_DIR) -type f ! -name ".*" -exec rm -f {} +
 
-.PHONY: all libxdp test check-configs check-verifier
+.PHONY: all libxdp test check-configs check-verifier check-xdp-env check-host
 .DEFAULT: all

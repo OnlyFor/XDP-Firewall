@@ -1,0 +1,71 @@
+#!/bin/sh
+# Read the same preprocessed config as the build. Never attach or change sysctls.
+set -u
+defs=$(cat)
+macro() { printf '%s\n' "$defs" | awk -v name="$1" '$2 == name {print $3; exit}'; }
+enabled() { printf '%s\n' "$defs" | grep -Eq "^#define $1([[:space:]]|$)"; }
+failed=0
+error() { echo "[ERROR] $*" >&2; failed=1; }
+warn() { echo "[WARNING] $*" >&2; }
+setting() { cat "/proc/sys/net/$1" 2>/dev/null || echo unavailable; }
+
+echo "Kernel $(uname -r), BPF ISA $1"
+[ -r /sys/kernel/btf/vmlinux ] && echo "Kernel BTF available" || warn "Kernel BTF unavailable"
+for key in ipv4/tcp_ecn ipv4/tcp_fastopen ipv4/tcp_congestion_control mptcp/enabled ipv6/conf/all/disable_ipv6; do
+    echo "net.$(echo "$key" | tr / .) = $(setting "$key")"
+done
+
+if enabled ENABLE_OUTBOUND_BYPASS; then
+    low=$(macro OUTBOUND_PORT_MIN)
+    high=$(macro OUTBOUND_PORT_MAX)
+    range=$(setting ipv4/ip_local_port_range)
+    echo "net.ipv4.ip_local_port_range = $range (reserved $low..$high)"
+    read -r first last <<RANGE
+$range
+RANGE
+    if ! printf '%s\n' "$range" | grep -Eq '^[[:space:]]*[0-9]+[[:space:]]+[0-9]+[[:space:]]*$' ||
+       [ "$first" -lt "$low" ] || [ "$last" -gt "$high" ] || [ "$first" -gt "$last" ]; then
+        error "Local port range must be contained in $low..$high"
+    elif [ "$first" != "$low" ] || [ "$last" != "$high" ]; then
+        warn "Keep listeners outside the entire reserved range $low..$high"
+    fi
+    for key in tcp_timestamps tcp_tw_reuse; do
+        want=$(macro "OUTBOUND_$(echo "$key" | tr a-z A-Z)")
+        actual=$(setting "ipv4/$key")
+        echo "net.ipv4.$key = $actual"
+        if [ "$want" != -1 ] && [ "$actual" != "$want" ]; then
+            error "Loader requires net.ipv4.$key=$want"
+        fi
+    done
+    command -v ss >/dev/null || warn "Cannot inspect listening ports with ss"
+fi
+
+for dev in /sys/class/net/*; do
+    [ -r "$dev/mtu" ] && [ "${dev##*/}" != lo ] || continue
+    echo "${dev##*/} MTU $(cat "$dev/mtu")"
+    xdp-loader features "${dev##*/}" 2>/dev/null || warn "XDP features unknown for ${dev##*/} (requires xdp-loader and driver support)"
+done
+
+if probe=$(bpftool feature probe kernel 2>/dev/null) && echo "$probe" | grep -q 'helpers supported for program type xdp:'; then
+    helpers=$(echo "$probe" | awk '/helpers supported for program type/ {xdp = /type xdp:/} xdp {print $NF}')
+    required="bpf_xdp_get_buff_len bpf_ktime_get_coarse_ns"
+    if enabled ENABLE_FILTERS && enabled ENABLE_FILTER_LOGGING; then
+        required="$required bpf_ringbuf_reserve bpf_ringbuf_submit"
+    fi
+    if enabled ENABLE_TCP_JUNK_FILTER || { enabled USE_NEW_LOOP && ! enabled USE_BPF_FOR; }; then
+        required="$required bpf_loop"
+    fi
+    if enabled ENABLE_OUTBOUND_BYPASS || enabled ENABLE_PORT_SCAN_STRIKES; then
+        required="$required bpf_sk_lookup_udp"
+    fi
+    if enabled ENABLE_TCP_INBOUND_SOCK_CHECK; then required="$required bpf_tcp_check_syncookie"; fi
+    if enabled ENABLE_TCP_INBOUND_SOCK_CHECK || enabled ENABLE_OUTBOUND_BYPASS || enabled ENABLE_PORT_SCAN_STRIKES; then
+        required="$required bpf_skc_lookup_tcp bpf_sk_release"
+    fi
+    for helper in $required; do
+        echo "$helpers" | grep -qx "$helper" || warn "bpftool did not report XDP helper $helper"
+    done
+else
+    warn "XDP helper probe unavailable (requires bpftool and BPF privileges)"
+fi
+exit "$failed"

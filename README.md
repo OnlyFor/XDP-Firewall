@@ -115,6 +115,17 @@ make
 sudo make install
 ```
 
+### Host preflight
+
+Run `make check-host` on the target VPS with the same `BPF_CPU` and
+`OUTBOUND_PORT_MIN/MAX` overrides as the build. It reuses the kernel, NAT
+and listener checks, compiles the configuration assertions and verifies
+the loader's outbound sysctl requirements.
+Blocking mismatches return nonzero. Missing optional tools or privileges
+can leave probes incomplete. Use `xdp-loader` for driver features and
+`bpftool` for XDP helper discovery. This target does not attach a program
+or change network settings.
+
 ### TCP handshake policy
 
 With the default TCP prefilter, a pure SYN without options is dropped. Missing
