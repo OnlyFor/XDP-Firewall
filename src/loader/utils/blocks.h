@@ -13,4 +13,7 @@ int save_blocks(int dir, int mode, const int maps[2]);
 #endif
 
 int publish_block_owner(int owner, u64 instance, int mode, int stats, const int maps[2]);
+typedef struct { int dir, mode, maps[2]; } block_checkpoint_t;
+int open_checkpoint(block_checkpoint_t *cp, u32 expected_stats);
+int finish_checkpoint(block_checkpoint_t *cp);
 int checkpoint_pins(u32 expected_stats);

@@ -249,8 +249,9 @@ int publish_block_owner(int owner, u64 instance, int mode, int stats, const int 
     return pwrite(owner, &target, sizeof(target), 0) == sizeof(target) ? 0 : -1;
 }
 
-int checkpoint_pins(u32 expected_stats)
+int open_checkpoint(block_checkpoint_t *cp, u32 expected_stats)
 {
+    *cp = (block_checkpoint_t){.dir = -1, .maps = {-1, -1}};
     int owner = open(PIN_OWNER_PATH, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
     if (owner < 0) return errno == ENOENT ? 0 : -1;
     struct block_owner target;
@@ -261,22 +262,34 @@ int checkpoint_pins(u32 expected_stats)
         (target.mode != 1 && target.mode != 2)) return -1;
     if (expected_stats && expected_stats != target.stats) return 0;
 
-    int maps[2] = {-1, -1}, ret = -1;
+    cp->mode = target.mode;
     for (int v6 = 0; v6 < 2; v6++)
     {
         if (!target.ids[v6]) continue;
-        maps[v6] = get_map_fd_pin(XDP_MAP_PIN_DIR, PEER_PIN(block, v6));
-        if (map_id(maps[v6]) != target.ids[v6]) goto out;
+        cp->maps[v6] = get_map_fd_pin(XDP_MAP_PIN_DIR, PEER_PIN(block, v6));
+        if (map_id(cp->maps[v6]) != target.ids[v6]) goto fail;
     }
     char path[PATH_MAX];
     snprintf(path, sizeof(path), BLOCK_STATE_DIR "/%016llx", target.instance);
-    int dir = open(path, O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-    if (dir >= 0)
-    {
-        ret = save_blocks(dir, target.mode, maps);
-        close(dir);
-    }
-out:
-    for (int i = 0; i < 2; i++) if (maps[i] >= 0) close(maps[i]);
+    cp->dir = open(path, O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (cp->dir >= 0) return 0;
+fail:
+    for (int i = 0; i < 2; i++) if (cp->maps[i] >= 0) close(cp->maps[i]);
+    return -1;
+}
+
+int finish_checkpoint(block_checkpoint_t *cp)
+{
+    if (cp->dir < 0) return 0;
+    int ret = save_blocks(cp->dir, cp->mode, cp->maps);
+    close(cp->dir);
+    for (int i = 0; i < 2; i++) if (cp->maps[i] >= 0) close(cp->maps[i]);
     return ret;
+}
+
+int checkpoint_pins(u32 expected_stats)
+{
+    block_checkpoint_t cp;
+    if (open_checkpoint(&cp, expected_stats)) return -1;
+    return finish_checkpoint(&cp);
 }

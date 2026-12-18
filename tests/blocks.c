@@ -23,7 +23,7 @@ int bpf_obj_get_info_by_fd(int fd, void *data, u32 *len)
     return 0;
 }
 
-static u64 now = 100;
+static u64 now = 100, renewal = 400;
 static int writes, fail_read, fail_write;
 static u64 restored[2][8];
 u64 get_boot_nano_time(void) { return now; }
@@ -34,7 +34,7 @@ int read_block_batch(int fd, u32 cursor, block_batch_t *b)
     if (fd == pinned[0]) fd = 0;
     else if (fd == pinned[1]) fd = 1;
     *b = (block_batch_t){.count = 3, .next = cursor ? 0 : 1};
-    u64 deadlines[] = {99, 100, 200, 0, 150, 400};
+    u64 deadlines[] = {99, 100, 200, 0, 150, renewal};
     for (int i = 0; i < 3; i++)
     {
         int k = i + 3 * cursor;
@@ -83,7 +83,17 @@ int main(void)
     wrong_id = 1;
     assert(checkpoint_pins(0) && faccessat(dir, "blocks", F_OK, 0));
     wrong_id = 0;
-    assert(!checkpoint_pins(12) && !checkpoint_pins(0));
+    assert(!checkpoint_pins(12));
+    // A renewal after pin verification but before the final detach must
+    // be visible to crash cleanup even with an unchanged record count.
+    block_checkpoint_t cp;
+    assert(!open_checkpoint(&cp, 12));
+    renewal = 401;
+    assert(!finish_checkpoint(&cp));
+    assert(!restore_blocks(dir, 2, maps, capacity) && restored[0][5] == 401);
+    writes = 0;
+    renewal = 400;
+    assert(!checkpoint_pins(0));
     assert(!publish_block_owner(owner, instance, 0, 2, maps) && !checkpoint_pins(0));
     close(owner);
     assert(!unlink(PIN_OWNER_PATH));

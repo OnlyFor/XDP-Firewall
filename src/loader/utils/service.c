@@ -208,10 +208,10 @@ int cleanup_service(void)
         close(lock);
         return EXIT_FAILURE;
     }
-    // A killed loader may still have live pinned maps. Snapshot only
-    // this invocation before detach_owned removes those pins.
-    if (checkpoint_pins(state.stats_id))
-        fprintf(stderr, "Cannot refresh block snapshot during service cleanup.\n");
+    // Retain verified FDs before detach_owned unpins them. Read only
+    // after detaching all interfaces so late automatic renewals survive.
+    block_checkpoint_t checkpoint;
+    int checkpoint_error = open_checkpoint(&checkpoint, state.stats_id);
     int err = 0;
     for (int i = 0; i < MAX_INTERFACES; i++)
     {
@@ -237,6 +237,8 @@ int cleanup_service(void)
         err |= detach_owned(xdp_multiprog__hw_prog(mp), idx, XDP_MODE_HW, state.stats_id);
         xdp_multiprog__close(mp);
     }
+    if (checkpoint_error || finish_checkpoint(&checkpoint))
+        fprintf(stderr, "Cannot refresh block snapshot during service cleanup.\n");
     if (err)
         fprintf(stderr, "Could not verify or detach all xdpfw service attachments.\n");
     else
