@@ -625,7 +625,8 @@ int main(int argc, char *argv[])
         free_cfg(&cfg);
         return EXIT_FAILURE;
     }
-    for (int i = 0; cont && i < cfg.interfaces_cnt; i++)
+    int i = 0;
+    for (; cont && i < cfg.interfaces_cnt; i++)
     {
         if (!if_idx[i]) continue;
         const char *interface = cfg.interfaces[i];

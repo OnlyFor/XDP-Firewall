@@ -2869,27 +2869,39 @@ int main(void)
 
 #if ALLOW_CACHE_MAX_FLOW_PPS > 0
         // Exactly at the limit is a hit. Above it, re-scan even when an ALLOW
-        // rule still matches, without immediately re-creating either entry.
+        // rule still matches, keeping the shared grant and unrelated tuple.
         mock_use_flow_stats = 1;
         mock_flow_stats = (cl_stats_t){.pps = ALLOW_CACHE_MAX_FLOW_PPS - 1, .next_update = mock_time_ns + NANO_TO_SEC};
         prev_rules = mock_filter_lookups;
         assert(run(ack_pkt, ack_len) == XDP_PASS && mock_filter_lookups == prev_rules);
         assert(mock_flow_stats.pps == ALLOW_CACHE_MAX_FLOW_PPS);
         assert(run(ack_pkt, ack_len) == XDP_PASS && mock_filter_lookups > prev_rules);
-        assert(!lookup(&map_allow, &old_key) && !mock_allow_ip[0].val.inbound.expires);
+        assert(!lookup(&map_allow, &old_key) && mock_allow_ip[0].val.inbound.expires);
         mock_flow_stats = (cl_stats_t){0};
         mock_sock.state = BPF_TCP_SYN_RECV;
         assert(run(ack_pkt, ack_len) == XDP_PASS);
-        assert(!lookup(&map_allow, &old_key) && !mock_allow_ip[0].val.inbound.expires);
+        assert(!lookup(&map_allow, &old_key) && mock_allow_ip[0].val.inbound.expires);
         mock_sock.state = BPF_TCP_ESTABLISHED;
         assert(run(ack_pkt, ack_len) == XDP_PASS);
         assert(lookup(&map_allow, &old_key) && mock_allow_ip[0].val.inbound.expires);
         allow_value_t *other = lookup(&map_allow, &other_key);
-        assert(other && other->admission_id != mock_allow_ip[0].val.inbound.admission_id);
+        assert(other && other->admission_id == mock_allow_ip[0].val.inbound.admission_id);
         u64 old_ports = ((u64)other_key.protocol << 32) | ((u64)other_key.dst_port << 16) | other_key.src_port;
-        assert(!allow_cache_check4(other_key.src_ip, other_key.dst_ip, cache_request(old_ports, ALLOW_CACHE_LOOKUP), mock_time_ns, 0));
-        assert(!lookup(&map_allow, &other_key));
+        assert(allow_cache_check4(other_key.src_ip, other_key.dst_ip, cache_request(old_ports, ALLOW_CACHE_LOOKUP), mock_time_ns, 0));
+        assert(lookup(&map_allow, &other_key));
         mock_use_flow_stats = 0;
+#if ALLOW_CACHE_MAX_IP_PPS > 0
+        // Source-wide pressure retires both connections. Re-admission
+        // under the same policy must not validate the previous sibling.
+        u64 shared_id = other->admission_id;
+        mock_use_ip_stats = 1;
+        mock_ip_stats = (cl_stats_t){.pps = ALLOW_CACHE_MAX_IP_PPS, .next_update = mock_time_ns + NANO_TO_SEC};
+        assert(run(ack_pkt, ack_len) == XDP_PASS && !mock_allow_ip[0].val.inbound.expires);
+        mock_use_ip_stats = 0;
+        assert(run(ack_pkt, ack_len) == XDP_PASS && mock_allow_ip[0].val.inbound.expires);
+        assert(shared_id != mock_allow_ip[0].val.inbound.admission_id);
+        assert(!allow_cache_check4(other_key.src_ip, other_key.dst_ip, cache_request(old_ports, ALLOW_CACHE_LOOKUP), mock_time_ns, 0));
+#endif
 #endif
 #else
         assert(!mock_allow[0].used && !mock_allow_ip[0].used);
@@ -3483,7 +3495,12 @@ int main(void)
         assert(run(priv4_pkt, p4_len) == XDP_PASS);
         assert(counters.cnt[XDP_REASON_ALLOW_FILTER] == prev_flt_allow + 1);
 #ifdef ENABLE_FILTER_LOGGING
-        assert(mock_log_event.filter_id == 17 && mock_log_event.rule_time == 60);
+        assert(mock_log_event.filter_id == 17);
+#ifdef ENABLE_ALLOW_CACHE
+        assert(mock_log_event.rule_time == 60);
+#else
+        assert(mock_log_event.rule_time == 0);
+#endif
         assert(mock_log_event.flags == (FILTER_LOG_FLAG_RULE_SNAPSHOT | FILTER_LOG_FLAG_RULE_ALLOW));
 #endif
 #ifdef ENABLE_ALLOW_CACHE

@@ -209,6 +209,7 @@ static __always_inline int is_local_outbound_flow(
     return OUTBOUND_MATCH_NONE;
 }
 
+#ifdef ENABLE_OUTBOUND_ALLOW_IP_SHIELD
 static __always_inline void touch_outbound_shield(void *map, void *blocks, const void *ip, u64 now)
 {
     u64 ttl_ns = (u64)OUTBOUND_BYPASS_ALLOW_IP_TIME * NANO_TO_SEC;
