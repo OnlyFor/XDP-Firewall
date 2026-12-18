@@ -68,12 +68,12 @@ static __always_inline int tcp_is_pure_syn(const struct tcphdr *tcp)
 #ifdef ENABLE_TCP_JUNK_FILTER
 #include <linux/tcp.h>
 
-static __always_inline int is_spoofed_syn_port(u16 port)
+__noinline int is_spoofed_syn_port(u16 port)
 {
     return (TCP_SYN_SPOOF_SPORTS(JUNK_MATCH_PORT, JUNK_MATCH_RANGE) 0);
 }
 
-static __noinline int is_tcp_junk_port(u16 port)
+__noinline int is_tcp_junk_port(u16 port)
 {
     return (TCP_JUNK_PORTS(JUNK_MATCH_PORT, JUNK_MATCH_RANGE) 0);
 }
@@ -174,12 +174,12 @@ static __always_inline int tcp_has_tfo_cookie(struct tcphdr *tcph, void *data_en
 #endif
 
 #ifdef ENABLE_UDP_JUNK_FILTER
-static __always_inline int is_udp_amp_port(u16 port, u16 dest)
+__noinline int is_udp_amp_port(u16 port, u16 dest)
 {
     return (UDP_AMP_SPORTS(JUNK_MATCH_PORT, JUNK_MATCH_RANGE) IS_UDP_AMP_PRIV_SPORT(port, dest));
 }
 
-static __noinline int is_udp_junk_port(u16 port)
+__noinline int is_udp_junk_port(u16 port)
 {
     return (UDP_JUNK_PORTS(JUNK_MATCH_PORT, JUNK_MATCH_RANGE) 0);
 }
@@ -266,7 +266,7 @@ static __always_inline enum block_result ban_source6(const u128 *ip, u64 until, 
     (defined(ENABLE_OUTBOUND_UDP_UNCONN) && defined(ENABLE_OUTBOUND_UDP_UNCONN_BLOCK)) || \
     defined(ENABLE_PORT_SCAN_STRIKES)
 
-static __noinline enum block_result block_src4_with_log(
+__noinline int block_src4_with_log(
     u64 addrs,
     u64 now,
     u64 ports_proto_len,
