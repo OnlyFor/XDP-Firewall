@@ -27,7 +27,7 @@ static u32 generation;
 static int writes;
 static int fail_key = -1;
 static lpm_trie_key_t range_key;
-static u64 mock_extra_drop = 0;
+static u64 mock_extra_drop = 0, mock_busy = 0;
 static int mock_rb_queued = 0;
 static int mock_rb_epfd = -1;
 static size_t mock_rb_last_max = 0;
@@ -98,6 +98,7 @@ int bpf_map_lookup_elem(int fd, const void *key, void *value)
     for (int i = 0; i < possible_cpus; i++)
     {
         memset(&stats[i], 0, sizeof(stats[i]));
+        if (!i) stats[i].ban_busy = mock_busy;
         stats[i].cnt[XDP_REASON_ALLOW_CACHE] = 4;
         stats[i].cnt[XDP_REASON_ALLOW_OUTBOUND] = 2;
         stats[i].cnt[XDP_REASON_ALLOW_FILTER] = 1;
@@ -704,6 +705,20 @@ static void test_maps(void)
         assert(calc_stats(3, possible_cpus, 0, separate_log) == 0);
         assert(lseek(sep_fd, 0, SEEK_END) > sep_sz_before);
 
+        // Ban-only changes must survive both cumulative and idle PPS deduplication.
+        for (int per_sec = 0; per_sec <= 1; per_sec++)
+        {
+            reset_stats_state();
+            for (int i = 0; i < 3; i++) assert(!calc_stats(3, possible_cpus, per_sec, separate_log));
+            off_t pos = lseek(sep_fd, 0, SEEK_END);
+            mock_busy++;
+            assert(!calc_stats(3, possible_cpus, per_sec, separate_log));
+            memset(buf, 0, sizeof(buf));
+            assert(pread(sep_fd, buf, sizeof(buf) - 1, pos) > 0);
+            assert(strstr(buf, per_sec ? "Ban failures (delta) busy=1" : "Ban failures (total) busy=1"));
+        }
+
+        mock_busy = 0;
         // Verify unlink() rotation recovery after LOG_RECHECK_SEC and sub-1 PPS ("<1") formatting.
         reset_stats_state();
         assert(calc_stats(3, possible_cpus, 1, separate_log) == 0);

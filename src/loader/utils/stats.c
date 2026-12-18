@@ -13,6 +13,7 @@ static u64 last_ban[3] = {0};
 static int has_last_logged = 0;
 static int last_logged_per_second = -1;
 static int last_logged_all_zero = 0;
+static u64 last_logged_ban[3];
 static u64 last_logged_total[XDP_REASON_MAX] = {0};
 
 void reset_stats_log_state(void)
@@ -191,7 +192,7 @@ int calc_stats(int map_stats, int cpus, int per_second, const char *log_file)
     int is_baseline = 0;
 
     u64 ban_total[3] = {busy, full, errors};
-     u64 ban_val[3] = {0};
+    u64 ban_val[3] = {0};
 
     if (per_second)
     {
@@ -389,7 +390,8 @@ int calc_stats(int map_stats, int cpus, int per_second, const char *log_file)
         int skip = 0;
         if (per_second)
         {
-            int all_zero = (allowed_raw == 0 && dropped_raw == 0 && passed_raw == 0);
+            int all_zero = (allowed_raw == 0 && dropped_raw == 0 && passed_raw == 0 &&
+                            !ban_val[0] && !ban_val[1] && !ban_val[2]);
             skip = (has_last_logged && last_logged_per_second == 1 && all_zero && last_logged_all_zero);
             if (!skip)
             {
@@ -399,12 +401,14 @@ int calc_stats(int map_stats, int cpus, int per_second, const char *log_file)
         else
         {
             skip = (has_last_logged && last_logged_per_second == 0 &&
-                    memcmp(total, last_logged_total, sizeof(total)) == 0);
+                    memcmp(total, last_logged_total, sizeof(total)) == 0 &&
+                    memcmp(ban_total, last_logged_ban, sizeof(ban_total)) == 0);
         }
 
         if (!skip)
         {
             memcpy(last_logged_total, total, sizeof(last_logged_total));
+            memcpy(last_logged_ban, ban_total, sizeof(last_logged_ban));
             last_logged_per_second = per_second;
             has_last_logged = 1;
 

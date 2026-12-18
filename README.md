@@ -305,6 +305,9 @@ ICMPv4 and ICMPv6 share numeric `icmp_type` and `icmp_code` filters. Type 3 mean
   example, `src_ip` with `src_ip6` is valid. Split `src_ip` with `dst_ip6`
   into separate rules. Source exemptions still require a matching explicit
   source address in the packet's own family. IPv4 /0 grants no exemption.
+* Reserve the whole compiled `OUTBOUND_PORT_MIN..OUTBOUND_PORT_MAX` interval
+  for outbound traffic, even when the system's ephemeral range is narrower.
+  A UDP listener in this interval can take the unconnected UDP bypass.
 * Stage 1 drops IPv4 fragments and IPv6 packets carrying a Fragment header, including atomic fragments. This applies before source allowlists, outbound socket checks and dynamic rules. Fragments cannot trigger a source ban. Keep UDP datagrams within the path MTU. Losing a fragmented DNS reply may cause a timeout instead of TCP fallback.
 * For host-local TCP services, orphan ACKs on listening and closed ports share `TCP_NO_SOCK_PASS_MAX_PPS` when `ENABLE_TCP_INBOUND_SOCK_CHECK` is enabled. Closed service ports count toward scan detection first. Unmatched outbound ports skip scan detection. Explicit source allow rules retain their exemption. Forwarded services behind DNAT may lack a matching host socket.
 * A successful dynamic ban revokes both grants. A service-port DROP can ban a shielded peer. On ephemeral ports, a shield normally prevents a late reply from triggering a ban. A reply over the cache limit can still trigger a positive `block_time`.
@@ -312,9 +315,9 @@ ICMPv4 and ICMPv6 share numeric `icmp_type` and `icmp_code` filters. Type 3 mean
 * Omit optional fields to use their defaults. Unknown rule fields and incorrect types fail validation. Use `true` or `false` for booleans, integer `0` or `1` for actions, and a single integer or string for each port or port range.
 * Enable the corresponding protocol for TCP, UDP or ICMP conditions. Use separate rules for different protocols. IPv6 address conditions require an IPv6 build.
 * A valid cache hit skips the rule scan. TCP requires a live inbound grant with the same generation and nonzero `admission_id` as the tuple. Renewal keeps the ID. Re-admission after expiry, revocation or eviction assigns a new ID, so old tuples must pass the checks again.
-* Inbound UDP caches only the tuple. A short dynamic ban can expire before a UDP tuple does. Keep UDP `allow_time` within the expected ban duration or run `xdpfw-del -m 3` during the ban to remove those tuples.
-* Exceeding an `ALLOW_CACHE_MAX_*` threshold forces a rescan and prevents re-caching until the rate falls. Stage 7 revokes inbound trust even on a new tuple or ICMP. An explicit source ALLOW keeps its exemption. A live outbound grant retains its own expiry and prevents scan strikes on closed ports and generic soft drops.
-* During cache-limit excess, ALLOW logs are sampled approximately once per second per source, destination and rule slot, including explicit allows and rules with `allow_time = 0`. Builds without the outbound log cache sample per rule slot.
+* Inbound UDP caches only the tuple and never grants an IP shield. A successful ban revokes the source's UDP admission ID. Re-admission assigns a new ID, so old tuples cannot resume after a short ban. A stale ID misses without deleting a newer tuple.
+* Exceeding an `ALLOW_CACHE_MAX_*` threshold forces a rescan and prevents re-caching until the rate falls. A flow excess evicts only the affected tuple. An IP excess revokes inbound TCP trust even on a new tuple or ICMP. An explicit source ALLOW keeps its exemption. A live outbound grant retains its own expiry and prevents scan strikes on closed ports and generic soft drops.
+* Uncached and over-limit ALLOW logs are sampled at most once per second per rule slot. Ban write failures report busy, full and other errors separately, as totals or deltas over each stats interval.
 * When a filter rule's setting is set, but doesn't match the packet, the program moves onto the next filter rule. Therefore, all of the filter rule's settings that are set must match the packet in order to perform the action specified. Think of it as something like `if src_ip == "10.50.0.3" and udp_dport == 27015: action`. 
 * As of right now, you can specify up to **1000 total** dynamic filter rules. You may increase this limit by raising the `MAX_FILTERS` constant in the `src/common/config.h` [file](https://github.com/gamemann/XDP-Firewall/blob/master/src/common/config.h#L5) and then recompile the firewall.
 * At this time, each port value supports a single port range per filter rule. This is because adding support for multiple ports/port ranges would require an additional `for` loop which would make the BPF program larger and result in slower performance, etc.
@@ -369,11 +372,11 @@ ip_drop_ranges = ( "192.168.1.0/24", "10.3.0.0/24" );
 ## 🔧 The `xdpfw-add` & `xdpfw-del` Utilities
 When the main BPF maps are pinned to the file system (depending on the `pin_maps` runtime option detailed above), this allows you to add or delete rules while the firewall is running using the `xdpfw-add` and `xdpfw-del` utilities.
 
-Manual blocking installs the ban before clearing the source's shield and
-cached flows. Manual unblocking (`xdpfw-del -m 2`) revokes the UDP admission
-ID and IP shield before removing an active ban. Old tuples can no longer match,
-so unblocking skips the flow table scan. If revocation fails, the ban stays in
-place. Mode 4 explicitly evicts cached flows without changing the ban.
+Manual blocking installs the ban before revoking the UDP admission ID and
+IP shield. Manual unblocking (`xdpfw-del -m 2`) revokes both before removing
+an active ban. Both operations skip the flow table scan. If revocation fails,
+the ban stays in place and the command reports an error. Mode 4 explicitly
+evicts cached flows without changing the ban.
 
 ### General CLI Usage
 The following general CLI arguments are supported with these utilities.
