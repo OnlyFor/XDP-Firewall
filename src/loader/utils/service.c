@@ -74,7 +74,7 @@ int record_service(struct bpf_object *obj, int stats_fd, const int ifindex[MAX_I
     if (enabled == 0 && !warned && getenv("INVOCATION_ID"))
     {
         warned = 1;
-        fprintf(stderr, "[WARNING] Running under systemd without RuntimeDirectory=%s; service crash cleanup is disabled. Update xdpfw.service and run 'systemctl daemon-reload'.\n", SERVICE_DIR);
+        fprintf(stderr, "[WARNING] Running under systemd without RuntimeDirectory=xdpfw; service crash cleanup is disabled. Update xdpfw.service and run 'systemctl daemon-reload'.\n");
     }
     if (enabled <= 0) return enabled;
     struct service_state state = {.stats_id = map_id(stats_fd)};

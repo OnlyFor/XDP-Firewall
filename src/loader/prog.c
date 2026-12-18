@@ -491,6 +491,12 @@ int main(int argc, char *argv[])
             return EXIT_FAILURE;
         }
 
+        if (sys_port_min != OUTBOUND_PORT_MIN || sys_port_max != OUTBOUND_PORT_MAX)
+        {
+            log_msg(&cfg, 0, 1, "[WARNING] Local port range %u-%u is narrower than XDP's reserved range %d-%d. Keep listeners outside the full XDP range to avoid bypass and scan exemptions.",
+                    sys_port_min, sys_port_max, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX);
+        }
+
 #if OUTBOUND_TCP_TIMESTAMPS >= 0
         int sys_tcp_timestamps = -1;
         if (read_sysctl_int(TCP_TIMESTAMPS_PROC_PATH, &sys_tcp_timestamps) != 0)

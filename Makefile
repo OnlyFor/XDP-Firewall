@@ -381,13 +381,13 @@ install:
 
 	cp -n xdpfw.conf.example $(ETC_DIR)/xdpfw.conf
 
-    @if [ ! -e /etc/systemd/system/xdpfw.service ]; then \
+	@if [ ! -e /etc/systemd/system/xdpfw.service ]; then \
 		cp other/xdpfw.service /etc/systemd/system/; \
 	elif ! cmp -s other/xdpfw.service /etc/systemd/system/xdpfw.service; then \
 		echo "[WARNING] /etc/systemd/system/xdpfw.service differs from other/xdpfw.service; update it and run 'systemctl daemon-reload' (needed for RuntimeDirectory=xdpfw & --cleanup-service)." >&2; \
 	fi
 
-    @if [ -d /etc/logrotate.d ]; then cp -n other/xdpfw.logrotate /etc/logrotate.d/xdpfw; fi
+	@if [ -d /etc/logrotate.d ]; then cp -n other/xdpfw.logrotate /etc/logrotate.d/xdpfw; fi
 
 	cp -f $(BUILD_LOADER_DIR)/$(LOADER_OUT) /usr/bin
 	cp -f $(BUILD_RULE_ADD_DIR)/$(RULE_ADD_OUT) /usr/bin

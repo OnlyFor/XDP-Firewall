@@ -34,10 +34,11 @@ ExecReload=/bin/kill -HUP $MAINPID
 # ExecStopPost=/bin/bash -c "ip link set dev $(grep -E ^interface /etc/xdpfw/xdpfw.conf | sed -En 's/^.+=|[\"; ]//gp') xdp off"
 # Recover only this invocation's program after a crash or interrupted startup.
 ExecStopPost=/usr/bin/xdpfw --cleanup-service
-# Restart=always
+Restart=on-failure
+RestartSec=3s
 # limitNice=-20
-# StandardOutput=append:/var/log/xdpfw.log
 StandardOutput=null
+StandardError=journal
 
 [Install]
 WantedBy=multi-user.target

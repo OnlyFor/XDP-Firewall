@@ -140,6 +140,10 @@ ownership record. Recovery verifies the program and its private stats map on
 each original interface before detaching it through libxdp. It requires no
 working configuration file. Only one loader at a time can own the shared CLI
 pin directory. Independent loaders can run with `pin_maps=false`.
+The shipped unit restarts on failure after three seconds and sends stderr
+to the journal. Normal output goes to the configured log file when enabled.
+Installation preserves an existing `/etc/logrotate.d/xdpfw` configuration.
+The supplied rotation policy covers `/var/log/xdpfw.log` only.
 
 ### Startup and policy reloads
 
