@@ -289,15 +289,11 @@ static __always_inline int check_cached_tuple(void *flows, void *shields, const 
     if (!allow_valid_gen(flow, now, gen)) return 0;
     if (mode == ALLOW_CACHE_LOOKUP)
     {
+        // The UDP snapshot can predate a concurrent refill of this same tuple.
         if (protocol != IPPROTO_TCP)
-        {
-            if (udp_id && flow->admission_id == udp_id) return 1;
-        }
-        else
-        {
-            shield_value_t *peer = bpf_map_lookup_elem(shields, ip);
-            if (tcp_grant_matches_gen(flow, peer, now, gen)) return 1;
-        }
+            return udp_id && flow->admission_id == udp_id;
+        shield_value_t *peer = bpf_map_lookup_elem(shields, ip);
+        if (tcp_grant_matches_gen(flow, peer, now, gen)) return 1;
     }
     bpf_map_delete_elem(flows, key);
     return 0;

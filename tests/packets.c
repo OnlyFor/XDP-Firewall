@@ -2017,6 +2017,12 @@ static void test_udp_admission(void)
     blocked = 0;
     u64 second = source->udp_id;
     assert(second && second != first && mock_allow[1].val.admission_id == second);
+    // A delayed lookup from before the ban cannot erase the replacement tuple.
+    allow_key4_t *fresh = &mock_allow[1].key;
+    assert(!check_cached_tuple(&map_allow, &map_allow_ip, fresh, &ip->saddr,
+                               IPPROTO_UDP, ALLOW_CACHE_LOOKUP, mock_time_ns, first));
+    assert(check_cached_tuple(&map_allow, &map_allow_ip, fresh, &ip->saddr,
+                              IPPROTO_UDP, ALLOW_CACHE_LOOKUP, mock_time_ns, second));
     // A late writer with the old snapshot cannot adopt the replacement ID.
     assert(!bind_udp_admission(&map_udp_id, &map_block, &ip->saddr, 0, mock_time_ns));
     assert(source->udp_id == second);
