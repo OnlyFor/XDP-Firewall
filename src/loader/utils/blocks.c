@@ -306,6 +306,9 @@ int open_checkpoint(block_checkpoint_t *cp, u32 expected_stats)
     if (owner < 0) return errno == ENOENT ? 0 : -1;
     struct block_owner target;
     ssize_t n = read(owner, &target, sizeof(target));
+    // A live pinned loader owns both the pin lock and the instance
+    // directory. After a crash only the old metadata and pins remain.
+    int live = !expected_stats && n > 0 && flock(owner, LOCK_SH | LOCK_NB) < 0 && errno == EWOULDBLOCK;
     close(owner);
     if (!n) return 0;
     if (n != sizeof(target) || !target.ids[0] || !target.stats ||
@@ -322,7 +325,14 @@ int open_checkpoint(block_checkpoint_t *cp, u32 expected_stats)
     char path[PATH_MAX];
     snprintf(path, sizeof(path), BLOCK_STATE_DIR "/%016llx", target.instance);
     cp->dir = open(path, O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-    if (cp->dir >= 0) return 0;
+    if (cp->dir >= 0)
+    {
+        // A replacement with pin_maps=false leaves the old IDs intact.
+        // Only checkpoint orphaned pins if the instance is still free.
+        if (live || !flock(cp->dir, LOCK_EX | LOCK_NB)) return 0;
+        close(cp->dir);
+        cp->dir = -1;
+    }
 fail:
     for (int i = 0; i < 2; i++) if (cp->maps[i] >= 0) close(cp->maps[i]);
     return -1;

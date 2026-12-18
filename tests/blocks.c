@@ -79,11 +79,12 @@ int main(void)
     assert(open_block_state(".", NULL, 2, &other, &instance));
     int owner = open(PIN_OWNER_PATH, O_CREAT | O_RDWR, 0600);
     assert(owner >= 0 && !publish_block_owner(owner, instance, 2, 2, maps));
+    assert(!flock(owner, LOCK_EX | LOCK_NB));
     assert(!checkpoint_pins(55) && faccessat(dir, "blocks", F_OK, 0));
     wrong_id = 1;
     assert(checkpoint_pins(0) && faccessat(dir, "blocks", F_OK, 0));
     wrong_id = 0;
-    assert(!checkpoint_pins(12));
+    assert(!checkpoint_pins(0));
     struct stat original, current;
     assert(!fstatat(dir, "blocks", &original, 0));
     assert(!checkpoint_pins(0));
@@ -91,6 +92,12 @@ int main(void)
     // A renewal after pin verification but before the final detach must
     // be visible to crash cleanup even with an unchanged record count.
     block_checkpoint_t cp;
+    // The old pin record can still match after a crash if a new loader
+    // has claimed the same state directory with pin_maps=false.
+    assert(!flock(owner, LOCK_UN));
+    assert(open_checkpoint(&cp, 12));
+    assert(open_checkpoint(&cp, 0));
+    assert(!flock(dir, LOCK_UN));
     assert(!open_checkpoint(&cp, 12));
     renewal = 401;
     assert(!finish_checkpoint(&cp));
