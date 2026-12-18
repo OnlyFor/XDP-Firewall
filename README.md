@@ -126,7 +126,9 @@ The tests cover configuration errors, CLI input, failed rule publication, CIDR
 rollback, bounded GC, packet decisions and cache invalidation. `make check-configs`
 checks compilation only. Run `make check-verifier MEM_TIER=1g` with BPF load
 privileges and system libbpf development files to load both shared and Per-CPU
-variants without attaching or pinning them. Add `BPF_CPU=v3` to check v3.
+variants with each of `bpf_for` and `bpf_loop`, without attaching or pinning
+them. The full matrix requires a kernel supporting both loops. Add
+`BPF_CPU=v3` to check v3.
 The reported budget measures kernel verification work, not per-packet cost.
 
 **Upgrade** — Rebuild and install `xdpfw`, `xdpfw-add`, `xdpfw-del` and

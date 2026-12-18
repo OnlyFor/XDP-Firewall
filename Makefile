@@ -185,17 +185,23 @@ test:
 	$(CC) $(TEST_INCS) $(TEST_FLAGS) -DXDPFW_MEM_TIER=$(MEM_TIER_ID) $(OUTBOUND_PORT_FLAGS) -D__LIBXDP_STATIC__ -Wno-pass-failed -o $(BUILD_DIR)/tests/packets tests/packets.c
 	$(BUILD_DIR)/tests/packets
 
-# Load and close both XDP variants without attaching or pinning. Requires
+# Check both rule loops and both LRU layouts without attaching or pinning. Requires
 # system libbpf development files and permission to load BPF programs.
 check-verifier:
 	mkdir -p $(BUILD_DIR)/tests/common
 	$(CC) -O2 -Wall -Wextra -Werror tests/verifier.c -o $(BUILD_DIR)/tests/verifier -lbpf
-	sed '/^[[:space:]]*#[[:space:]]*define[[:space:]]\+ENABLE_PERCPU_LRU\>/d' $(COMMON_DIR)/config.h > $(BUILD_DIR)/tests/common/config.h
-	@set -e; for mode in shared percpu; do \
-		opt=""; if [ "$$mode" = percpu ]; then opt=-DENABLE_PERCPU_LRU; fi; \
-		$(CC) -I $(BUILD_DIR)/tests $(INCS) $(FLAGS_XDP) $$opt -target bpf -c $(XDP_DIR)/$(XDP_SRC) -o $(BUILD_DIR)/tests/$$mode.o; \
-	done
-	$(BUILD_DIR)/tests/verifier $(BUILD_DIR)/tests/shared.o $(BUILD_DIR)/tests/percpu.o
+	sed -E '/^[[:space:]]*#[[:space:]]*define[[:space:]]+(ENABLE_PERCPU_LRU|USE_BPF_FOR|USE_NEW_LOOP)\>/d' $(COMMON_DIR)/config.h > $(BUILD_DIR)/tests/common/config.h
+	@set -e; set --; \
+	for loop in bpf_for bpf_loop; do \
+		iter=""; if [ "$$loop" = bpf_for ]; then iter=-DUSE_BPF_FOR; fi; \
+		for mode in shared percpu; do \
+			opt=""; if [ "$$mode" = percpu ]; then opt=-DENABLE_PERCPU_LRU; fi; \
+			obj="$(BUILD_DIR)/tests/$$loop-$$mode.o"; \
+			$(CC) -I $(BUILD_DIR)/tests $(INCS) $(FLAGS_XDP) -DUSE_NEW_LOOP $$iter $$opt -target bpf -c $(XDP_DIR)/$(XDP_SRC) -o "$$obj"; \
+			set -- "$$@" "$$obj"; \
+		done; \
+	done; \
+	$(BUILD_DIR)/tests/verifier "$$@"
 
 # Build BPF with strict warnings and syntax-check all userspace consumers of the same config.
 USER_SOURCES = $(LOADER_DIR)/*.c $(LOADER_UTILS_DIR)/*.c $(RULE_ADD_DIR)/*.c $(RULE_ADD_UTILS_DIR)/*.c $(RULE_DEL_DIR)/*.c $(RULE_DEL_UTILS_DIR)/*.c
