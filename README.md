@@ -123,8 +123,11 @@ or network attachment. AddressSanitizer and UndefinedBehaviorSanitizer are enabl
 by default; override `TEST_FLAGS` if your compiler does not support them.
 
 The tests cover configuration errors, CLI input, failed rule publication, CIDR
-rollback, bounded GC, packet decisions and cache invalidation. Kernel verifier
-and isolated network tests require a separate environment.
+rollback, bounded GC, packet decisions and cache invalidation. `make check-configs`
+checks compilation only. Run `make check-verifier MEM_TIER=1g` with BPF load
+privileges and system libbpf development files to load both shared and Per-CPU
+variants without attaching or pinning them. Add `BPF_CPU=v3` to check v3.
+The reported budget measures kernel verification work, not per-packet cost.
 
 **Upgrade** — Rebuild and install `xdpfw`, `xdpfw-add`, `xdpfw-del` and
 `xdp_prog.o` together, then restart the service. The filter array now has two
