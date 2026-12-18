@@ -114,29 +114,12 @@ static __always_inline int prefilter_block_map(
     }
 #endif
 
-    if (blocked != NULL)
+    if (block_active(blocked, now))
     {
-        if (*blocked > 0 && now > *blocked)
-        {
-            // Remove expired element from map.
-            if (iph)
-            {
-                bpf_map_delete_elem(&map_block, &iph->saddr);
-            }
-#ifdef ENABLE_IPV6
-            else
-            {
-                bpf_map_delete_elem(&map_block6, src_ip6);
-            }
-#endif
-        }
-        else
-        {
 #ifdef DO_STATS_ON_BLOCK_MAP
-            inc_pkt_stats(stats, XDP_REASON_DROP_BLOCK_MAP);
+        inc_pkt_stats(stats, XDP_REASON_DROP_BLOCK_MAP);
 #endif
-            return XDP_DROP;
-        }
+        return XDP_DROP;
     }
 
 #ifdef ENABLE_IP_RANGE_DROP

@@ -10,7 +10,7 @@
 #define SERVICE_DIR "/run/xdpfw"
 
 static const char *const pins[] = {
-    "map_stats", "map_block", "map_block6", "map_allow", "map_allow6",
+    "map_stats", "map_ban_guard", "map_ban_guard6", "map_block", "map_block6", "map_allow", "map_allow6",
     "map_allow_ip", "map_allow_ip6", "map_range_drop", "map_filter_log",
     "map_udp_id", "map_udp_id6", "map_filters", "map_policy"
 };

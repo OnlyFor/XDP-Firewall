@@ -1,5 +1,9 @@
 #pragma once
 
 #define MAX_PCKT_LENGTH 65535
-#define MAX_CPUS 256
+#define MAX_BAN_GUARDS 256
+#define BAN_GUARD_XDP 1U
+#define BAN_GUARD_GC 2U
+#define BAN_GUARD_MANUAL 3U
+#define BAN_GUARD_RETRIES 8
 #define NANO_TO_SEC 1000000000ULL

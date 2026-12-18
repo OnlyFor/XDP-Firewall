@@ -319,7 +319,7 @@ static u64 admission_seq;
 
 // Bind a refill to the token observed before rule evaluation. A competing
 // admission or revocation may cost one cache fill, never the packet verdict.
-static __always_inline u64 bind_udp_admission(void *map, void *blocks, const void *key, u64 snapshot)
+static __always_inline u64 bind_udp_admission(void *map, void *blocks, const void *key, u64 snapshot, u64 now)
 {
     u64 id = snapshot;
     if (!id)
@@ -340,7 +340,7 @@ static __always_inline u64 bind_udp_admission(void *map, void *blocks, const voi
     }
     // Stage 2 can precede a concurrent block. Check again only on refill.
     // Any ban published after this point retires the ID we are about to store.
-    if (bpf_map_lookup_elem(blocks, key)) return 0;
+    if (block_active(bpf_map_lookup_elem(blocks, key), now)) return 0;
     return id;
 }
 
@@ -409,7 +409,7 @@ static __noinline int allow_cache_insert4(u32 src_ip, u32 dst_ip, u64 ports_prot
     if (akey.protocol == IPPROTO_TCP)
     {
         entry->admission_id = touch_inbound_shield(&map_allow_ip, &src_ip, now, entry);
-        if (entry->admission_id && bpf_map_lookup_elem(&map_block, &src_ip))
+        if (entry->admission_id && block_active(bpf_map_lookup_elem(&map_block, &src_ip), now))
         {
             bpf_map_delete_elem(&map_allow_ip, &src_ip);
             return 0;
@@ -417,7 +417,7 @@ static __noinline int allow_cache_insert4(u32 src_ip, u32 dst_ip, u64 ports_prot
     }
     else
     {
-        entry->admission_id = bind_udp_admission(&map_udp_id, &map_block, &src_ip, entry->admission_id);
+        entry->admission_id = bind_udp_admission(&map_udp_id, &map_block, &src_ip, entry->admission_id, now);
     }
     if (!entry->admission_id) return 0;
     return bpf_map_update_elem(&map_allow, &akey, entry, BPF_ANY) == 0;
@@ -450,7 +450,7 @@ static __noinline int allow_cache_insert6(const u128 *src_ip6, const u128 *dst_i
     if (akey6.protocol == IPPROTO_TCP)
     {
         entry->admission_id = touch_inbound_shield(&map_allow_ip6, &akey6.src_ip6, now, entry);
-        if (entry->admission_id && bpf_map_lookup_elem(&map_block6, &akey6.src_ip6))
+        if (entry->admission_id && block_active(bpf_map_lookup_elem(&map_block6, &akey6.src_ip6), now))
         {
             bpf_map_delete_elem(&map_allow_ip6, &akey6.src_ip6);
             return 0;
@@ -458,7 +458,7 @@ static __noinline int allow_cache_insert6(const u128 *src_ip6, const u128 *dst_i
     }
     else
     {
-        entry->admission_id = bind_udp_admission(&map_udp_id6, &map_block6, &akey6.src_ip6, entry->admission_id);
+        entry->admission_id = bind_udp_admission(&map_udp_id6, &map_block6, &akey6.src_ip6, entry->admission_id, now);
     }
     if (!entry->admission_id) return 0;
     return bpf_map_update_elem(&map_allow6, &akey6, entry, BPF_ANY) == 0;

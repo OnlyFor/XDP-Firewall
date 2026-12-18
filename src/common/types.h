@@ -3,6 +3,12 @@
 #include <common/int_types.h>
 #include <common/reasons.h>
 
+// Both XDP and userspace use the same inclusive monotonic deadline.
+static inline int ban_in_force(u64 until, u64 now)
+{
+    return !until || until >= now;
+}
+
 struct filter_ip
 {
     unsigned int do_src_ip : 1;
@@ -149,6 +155,8 @@ struct filter
 struct stats
 {
     u64 cnt[XDP_REASON_MAX];
+    // Separate diagnostics: never double-count a packet in the verdict totals.
+    u64 ban_busy, ban_full, ban_error;
 } typedef stats_t;
 
 struct cl_stats
@@ -185,6 +193,7 @@ struct pps_rl_stats
 struct port_scan_state
 {
     u64 expire;
+    u64 retry_after;
     u16 last_dport;
     u16 prev_dport;
     u8  strikes;

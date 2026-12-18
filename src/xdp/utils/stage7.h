@@ -11,29 +11,6 @@
 #include <xdp/utils/helpers.h>
 #include <xdp/utils/maps.h>
 
-#ifdef ENABLE_FILTERS
-static __always_inline void revoke_allow_ip_shield(
-    struct iphdr *iph,
-    struct ipv6hdr *iph6,
-    const u128 *src_ip6)
-{
-#ifndef ENABLE_IPV6
-    (void)iph6;
-    (void)src_ip6;
-#endif
-    if (iph)
-    {
-        bpf_map_delete_elem(&map_allow_ip, &iph->saddr);
-    }
-#ifdef ENABLE_IPV6
-    else if (iph6)
-    {
-        bpf_map_delete_elem(&map_allow_ip6, src_ip6);
-    }
-#endif
-}
-#endif
-
 #ifdef ENABLE_ALLOW_CACHE
 static __always_inline void revoke_inbound_allow_shield(
     struct iphdr *iph, struct ipv6hdr *iph6, const u128 *src_ip6)
@@ -96,7 +73,16 @@ static __always_inline int port_scan_strike_update(void *map, const void *key, u
             st->last_dport = dport_host;
             st->prev_dport = 0;
             st->strikes = 1;
+            st->retry_after = 0;
             return 0;
+        }
+        // Saturation precedes deduplication. Keep dropping during a failed
+        // ban's retry interval, even on repeated probes of the same port.
+        if (st->strikes >= PORT_SCAN_STRIKES)
+        {
+            if (now < st->retry_after) return -1;
+            st->retry_after = now + NANO_TO_SEC / 4;
+            return 1;
         }
         if (st->last_dport == dport_host || (st->prev_dport != 0 && st->prev_dport == dport_host))
         {
@@ -110,7 +96,7 @@ static __always_inline int port_scan_strike_update(void *map, const void *key, u
         }
         if (st->strikes >= PORT_SCAN_STRIKES)
         {
-            bpf_map_delete_elem(map, key);
+            st->retry_after = now + NANO_TO_SEC / 4;
             return 1;
         }
         return 0;
@@ -156,10 +142,22 @@ static __always_inline int scan_drop(stats_t *stats, struct iphdr *iph, struct i
         triggered = port_scan_strike6(src_ip6, port, now);
 #endif
     if (!triggered) return 0;
+    if (triggered < 0)
+    {
+        inc_pkt_stats(stats, XDP_REASON_DROP_PORT_SCAN_FAILED);
+        return 1;
+    }
     enum block_result result = block_src_with_log(iph, iph6, src_ip6, dst_ip6, now, protocol,
                                                   ntohs(src_port), port, PORT_SCAN_STRIKES,
                                                   PORT_SCAN_BLOCK_TIME, XDP_REASON_DROP_PORT_SCAN);
     if (result == BLOCK_SHIELDED || result == BLOCK_NON_BLOCKABLE) return 0;
+    if (result == BLOCK_APPLIED)
+    {
+        if (iph) bpf_map_delete_elem(&map_port_scan, &iph->saddr);
+#ifdef ENABLE_IPV6
+        else if (iph6) bpf_map_delete_elem(&map_port_scan6, src_ip6);
+#endif
+    }
     inc_pkt_stats(stats, result == BLOCK_APPLIED ? XDP_REASON_DROP_PORT_SCAN : XDP_REASON_DROP_PORT_SCAN_FAILED);
     return 1;
 }
@@ -738,44 +736,15 @@ static __always_inline int handle_filter_drop(
         if (!shielded)
         {
             u64 new_time = now + (rule->block_time * NANO_TO_SEC);
-            int blocked = 0;
-
-            if (iph)
-            {
-                if (!is_non_blockable_src4(iph->saddr))
-                {
-                    blocked = bpf_map_update_elem(&map_block, &iph->saddr, &new_time, BPF_ANY) == 0;
-                }
-                else
-                {
-                    block_skipped = 1;
-                }
-            }
+            enum block_result result = BLOCK_NON_BLOCKABLE;
+            if (iph && !is_non_blockable_src4(iph->saddr))
+                result = ban_source4(iph->saddr, new_time, 0);
 #ifdef ENABLE_IPV6
-            else if (iph6)
-            {
-                if (!is_non_blockable_src6(src_ip6))
-                {
-                    blocked = bpf_map_update_elem(&map_block6, src_ip6, &new_time, BPF_ANY) == 0;
-                }
-                else
-                {
-                    block_skipped = 1;
-                }
-            }
+            else if (iph6 && !is_non_blockable_src6(src_ip6))
+                result = ban_source6(src_ip6, new_time, 0);
 #endif
-            block_failed = !blocked && !block_skipped;
-            // A successful hard ban retires both grants, even after a soft revocation.
-            if (blocked)
-            {
-#ifdef ENABLE_ALLOW_CACHE
-                if (iph) revoke_udp_admission(&map_udp_id, &iph->saddr);
-#ifdef ENABLE_IPV6
-                else if (iph6) revoke_udp_admission(&map_udp_id6, src_ip6);
-#endif
-#endif
-                revoke_allow_ip_shield(iph, iph6, src_ip6);
-            }
+            block_skipped = result == BLOCK_NON_BLOCKABLE;
+            block_failed = result == BLOCK_FAILED;
         }
     }
 #ifdef ENABLE_PORT_SCAN_STRIKES

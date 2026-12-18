@@ -229,7 +229,7 @@ static __always_inline void touch_outbound_shield(void *map, void *blocks, const
         updated = 1;
     }
     // Stage 2 can precede a concurrent block; drop any shield resurrected after ban publish.
-    if (updated && bpf_map_lookup_elem(blocks, ip))
+    if (updated && block_active(bpf_map_lookup_elem(blocks, ip), now))
         bpf_map_delete_elem(map, ip);
 }
 

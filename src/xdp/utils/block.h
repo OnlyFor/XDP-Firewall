@@ -1,5 +1,60 @@
 #pragma once
 
+#include <linux/errno.h>
+
+// Zero denotes a permanent ban. Expiry takes effect independently of GC.
+static __always_inline int block_active(const volatile u64 *value, u64 now)
+{
+    if (!value) return 0;
+    return ban_in_force(*value, now);
+}
+
+static __always_inline int ban_write_failed(int busy, long err)
+{
+    u32 zero = 0;
+    stats_t *stats = bpf_map_lookup_elem(&map_stats, &zero);
+    if (stats)
+    {
+        if (busy) stats->ban_busy++;
+        else if (err == -E2BIG || err == -ENOSPC) stats->ban_full++;
+        else stats->ban_error++;
+    }
+    return 0;
+}
+
+// LRU can evict a key between a remover's comparison and deletion.
+// Serialize even first insertion. Never mutate a possibly recycled LRU
+// value through a stale pointer. Only the ban slow path takes this guard.
+static __always_inline int install_auto_block(void *map, void *guards, const void *key, u64 until)
+{
+    u32 owner = BAN_GUARD_XDP;
+#pragma clang loop unroll(disable)
+    for (int attempt = 0; attempt < BAN_GUARD_RETRIES; attempt++)
+    {
+        long err = bpf_map_update_elem(guards, key, &owner, BPF_NOEXIST);
+        if (!err)
+        {
+            const volatile u64 *value = bpf_map_lookup_elem(map, key);
+            u64 old = value ? *value : 0;
+            if (!value || (old && old < until))
+                err = bpf_map_update_elem(map, key, &until, BPF_ANY);
+            bpf_map_delete_elem(guards, key);
+            return !err || ban_write_failed(0, err);
+        }
+        if (err != -EEXIST) return ban_write_failed(0, err);
+        const u32 *holder = bpf_map_lookup_elem(guards, key);
+        if (holder && *holder == BAN_GUARD_MANUAL) break;
+        // A concurrent XDP writer may already have satisfied this request.
+        // Avoid competing for the guard again when its deadline suffices.
+        if (holder && *holder == BAN_GUARD_XDP)
+        {
+            const volatile u64 *published = bpf_map_lookup_elem(map, key);
+            if (published && ban_in_force(*published, until)) return 1;
+        }
+    }
+    return ban_write_failed(1, 0);
+}
+
 static __always_inline int tcp_is_pure_syn(const struct tcphdr *tcp)
 {
     return tcp->syn && !tcp->ack && !tcp->rst && !tcp->fin;
@@ -175,6 +230,34 @@ static __always_inline int is_non_blockable_src6(const u128 *src_ip6)
 }
 #endif
 
+enum block_result { BLOCK_APPLIED, BLOCK_SHIELDED, BLOCK_NON_BLOCKABLE, BLOCK_FAILED };
+
+// All automatic bans publish the deadline before retiring UDP authorization
+// and both IP grants. Forced abuse decisions revoke even on write failure.
+static __always_inline enum block_result ban_source4(u32 ip, u64 until, int force)
+{
+    int applied = install_auto_block(&map_block, &map_ban_guard, &ip, until);
+    if (!applied && !force) return BLOCK_FAILED;
+#ifdef ENABLE_ALLOW_CACHE
+    revoke_udp_admission(&map_udp_id, &ip);
+#endif
+    bpf_map_delete_elem(&map_allow_ip, &ip);
+    return applied ? BLOCK_APPLIED : BLOCK_FAILED;
+}
+
+#ifdef ENABLE_IPV6
+static __always_inline enum block_result ban_source6(const u128 *ip, u64 until, int force)
+{
+    int applied = install_auto_block(&map_block6, &map_ban_guard6, ip, until);
+    if (!applied && !force) return BLOCK_FAILED;
+#ifdef ENABLE_ALLOW_CACHE
+    revoke_udp_admission(&map_udp_id6, ip);
+#endif
+    bpf_map_delete_elem(&map_allow_ip6, ip);
+    return applied ? BLOCK_APPLIED : BLOCK_FAILED;
+}
+#endif
+
 // 前置过滤器拉黑原因码统一复用 common/reasons.h 中的 xdp_reason_t（日志事件中以负数 filter_id = -(int)reason 传递）
 // 慢路径使用 __noinline 拆分为 IPv4/IPv6 子程序，避免在 Stage 5/6/7 展开 ~18 次导致主栈深和指令数膨胀。
 #if (defined(ENABLE_UDP_JUNK_FILTER) || defined(ENABLE_TCP_JUNK_FILTER)) && (JUNK_FILTER_BLOCK_TIME > 0) || \
@@ -182,7 +265,6 @@ static __always_inline int is_non_blockable_src6(const u128 *src_ip6)
     (defined(ENABLE_ICMP_IP_RL) && (ICMP_IP_BLOCK_TIME > 0)) || \
     (defined(ENABLE_OUTBOUND_UDP_UNCONN) && defined(ENABLE_OUTBOUND_UDP_UNCONN_BLOCK)) || \
     defined(ENABLE_PORT_SCAN_STRIKES)
-enum block_result { BLOCK_APPLIED, BLOCK_SHIELDED, BLOCK_NON_BLOCKABLE, BLOCK_FAILED };
 
 static __noinline enum block_result block_src4_with_log(
     u64 addrs,
@@ -215,14 +297,7 @@ static __noinline enum block_result block_src4_with_log(
     }
 
     u64 expire = now + (block_sec * NANO_TO_SEC);
-    if (bpf_map_update_elem(&map_block, &saddr, &expire, BPF_ANY) != 0)
-    {
-        return BLOCK_FAILED;
-    }
-#ifdef ENABLE_ALLOW_CACHE
-    revoke_udp_admission(&map_udp_id, &saddr);
-#endif
-    bpf_map_delete_elem(&map_allow_ip, &saddr);
+    if (ban_source4(saddr, expire, force) != BLOCK_APPLIED) return BLOCK_FAILED;
 
 #if defined(ENABLE_FILTERS) && defined(ENABLE_FILTER_LOGGING)
     filter_log_event_t *e = bpf_ringbuf_reserve(&map_filter_log, sizeof(*e), 0);
@@ -290,14 +365,7 @@ static __noinline enum block_result block_src6_with_log(
 
     u64 block_sec = (u64)(pps_sec_reason & 0xFFFFFFULL);
     u64 expire = now + (block_sec * NANO_TO_SEC);
-    if (bpf_map_update_elem(&map_block6, &s6, &expire, BPF_ANY) != 0)
-    {
-        return BLOCK_FAILED;
-    }
-#ifdef ENABLE_ALLOW_CACHE
-    revoke_udp_admission(&map_udp_id6, &s6);
-#endif
-    bpf_map_delete_elem(&map_allow_ip6, &s6);
+    if (ban_source6(&s6, expire, force) != BLOCK_APPLIED) return BLOCK_FAILED;
 
 #if defined(ENABLE_FILTERS) && defined(ENABLE_FILTER_LOGGING)
     u16 sport = (u16)(ports_proto_len & 0xFFFFULL);

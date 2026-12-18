@@ -171,12 +171,16 @@ int calc_stats(int map_stats, int cpus, int per_second, const char *log_file)
     }
 
     u64 total[XDP_REASON_MAX] = {0};
+    u64 busy = 0, full = 0, errors = 0;
     for (int i = 0; i < cpus; i++)
     {
         for (int r = XDP_REASON_NONE + 1; r < XDP_REASON_MAX; r++)
         {
             total[r] += stats[i].cnt[r];
         }
+        busy += stats[i].ban_busy;
+        full += stats[i].ban_full;
+        errors += stats[i].ban_error;
     }
     free(stats);
 
@@ -352,6 +356,9 @@ int calc_stats(int map_stats, int cpus, int per_second, const char *log_file)
     format_stat_val(dropped_str, sizeof(dropped_str), dropped_raw, dropped_val, per_second, unit);
     format_stat_val(passed_str, sizeof(passed_str), passed_raw, passed_val, per_second, unit);
 
+    char bans[160] = "";
+    if (busy || full || errors)
+        snprintf(bans, sizeof(bans), "  |  Ban failures (total) busy=%llu full=%llu error=%llu", busy, full, errors);
     int is_tty = isatty(STDOUT_FILENO);
     if (is_tty)
     {
@@ -360,6 +367,7 @@ int calc_stats(int map_stats, int cpus, int per_second, const char *log_file)
                  "\033[1;32mAllowed:\033[0m %s%s  |  \033[1;31mDropped:\033[0m %s  |  \033[1;34mPassed:\033[0m %s%s%s%s",
                  allowed_str, allow_detail, dropped_str, passed_str, pass_detail,
                  drops_detail[0] ? "  |  \033[1;33mDrops:\033[0m" : "", drops_detail);
+        strncat(tty_line, bans, sizeof(tty_line) - strlen(tty_line) - 1);
         print_tty_line(tty_line);
     }
 
@@ -396,6 +404,7 @@ int calc_stats(int map_stats, int cpus, int per_second, const char *log_file)
                      allowed_str, allow_detail, dropped_str, passed_str, pass_detail,
                      drops_detail[0] ? "  |  Drops:" : "", drops_detail);
 
+            strncat(plain_line, bans, sizeof(plain_line) - strlen(plain_line) - 1);
             log_write_line(is_tty ? NULL : stdout, !is_tty, has_log_file ? log_file : NULL, plain_line);
         }
     }

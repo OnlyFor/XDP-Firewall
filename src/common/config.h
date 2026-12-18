@@ -87,7 +87,7 @@
 //     使用 BPF_MAP_TYPE_LRU_PERCPU_HASH + BPF_F_NO_COMMON_LRU，
 //     map_outbound_udp_port_stats / map_syn_global_rl / map_icmp_global_rl / map_tcp_no_sock_global_rl
 //     切换为 BPF_MAP_TYPE_PERCPU_ARRAY，计数改用普通自增，消除多核 RSS 下的 Cache Line Bouncing 和每包 LOCK XADD；
-//   - map_block / map_allow / map_allow_ip / map_outbound_log / map_port_scan（及 v6 版）附加 BPF_F_NO_COMMON_LRU，
+//   - map_allow / map_allow_ip / map_outbound_log / map_port_scan（及 v6 版）附加 BPF_F_NO_COMMON_LRU，
 //     每核维护独立 LRU 淘汰队列，消除随机源 IP 洪水时的全局 LRU 锁争用。
 // 注意：开启后各限速统计表（ip/flow/udp_unconn_ip/syn/icmp，v4/v6）按 possible_cpus 分配 per-CPU value（每核约增 ~10+ MB 锁定内存），
 //       BPF_F_NO_COMMON_LRU 也会将各表容量按 possible_cpus 静态切分（不可跨核借用），

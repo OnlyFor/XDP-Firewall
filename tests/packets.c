@@ -124,6 +124,8 @@ static xdp_rodata_cfg_t xdp_rodata_cfg;
 #include <xdp/prog.c>
 
 static filter_t filter, fallback;
+static int policy_reads, guard_busy, guard_attempts;
+static u32 guard_owner;
 static u32 mock_generation;
 static int switch_during_scan;
 static int mock_filter_lookups;
@@ -332,7 +334,7 @@ static void *lookup(const void *map, const void *key)
     }
 #endif
 #endif
-    if (map == &map_policy) return &mock_generation;
+    if (map == &map_policy) { policy_reads++; return &mock_generation; }
     if (map == &map_filters)
     {
         mock_filter_lookups++;
@@ -522,6 +524,7 @@ static void *lookup(const void *map, const void *key)
         }
         return NULL;
     }
+    if (map == &map_ban_guard) return &guard_owner;
     if (map == &map_block) return blocked ? &expires : NULL;
 #ifdef ENABLE_ARP_FILTER
     if (map == &map_arp_enabled)
@@ -806,16 +809,27 @@ static long update(const void *map, const void *key, const void *value, u64 flag
         mock_allow_ip6[free_idx].used = 1;
         return 0;
     }
+    if (map == &map_ban_guard6) return 0;
     if (map == &map_block6)
     {
+        assert(flags == BPF_ANY);
+        if (blocked) { expires = *(const u64 *)value; return 0; }
         mock_block_updates++;
         return mock_block_failure ? -1 : 0;
     }
 #endif
+    if (map == &map_ban_guard)
+    {
+        assert(flags == BPF_NOEXIST);
+        guard_attempts++;
+        return guard_busy && guard_attempts <= guard_busy ? -EEXIST : 0;
+    }
     if (map == &map_block)
     {
+        assert(flags == BPF_ANY);
+        if (blocked) { expires = *(const u64 *)value; return 0; }
         mock_block_updates++;
-        return mock_block_failure ? -1 : 0;
+        return mock_block_failure ? -E2BIG : 0;
     }
     (void)map;
     (void)key;
@@ -826,6 +840,14 @@ static long update(const void *map, const void *key, const void *value, u64 flag
 
 static long del_elem(const void *map, const void *key)
 {
+    if (map == &map_ban_guard) return 0;
+#ifdef ENABLE_IPV6
+    if (map == &map_ban_guard6) return 0;
+#endif
+    assert(map != &map_block);
+#ifdef ENABLE_IPV6
+    assert(map != &map_block6);
+#endif
 #ifdef ENABLE_PORT_SCAN_STRIKES
     if (map == &map_port_scan)
     {
@@ -1293,6 +1315,11 @@ static void test_outbound_bypass(void)
     // Non-whitelisted shielded peer exceeding Tier-2 (> OUTBOUND_UDP_UNCONN_BLOCK_IP_BPS)
     // revokes map_allow_ip and bans into map_block so a flooder is silenced at Stage 2.
     filter.block_time = 60;
+    mock_block_failure = 1;
+    assert(run(ob_pkt, udp4_len) == XDP_DROP);
+    assert(!lookup(&map_allow_ip, &ob_ip->saddr));
+    mock_block_failure = 0;
+    assert(!update(&map_allow_ip, &ob_ip->saddr, &(shield_value_t){.outbound_expires = dual_exp}, BPF_ANY));
     mock_udp_unconn_ip_stats.pps = 1;
     mock_udp_unconn_ip_stats.bps = OUTBOUND_UDP_UNCONN_BLOCK_IP_BPS;
     mock_udp_unconn_ip_stats.next_update = mock_time_ns + NANO_TO_SEC;
@@ -1571,7 +1598,12 @@ static void test_outbound_bypass(void)
         u64 allow_ttl_ns = (u64)OUTBOUND_BYPASS_ALLOW_IP_TIME * NANO_TO_SEC;
         mock_has_sock = 1;
         mock_sock.state = BPF_TCP_ESTABLISHED;
+        blocked = 1;
+        expires = mock_time_ns;
+        assert(run(ob_pkt, tcp4_len) == XDP_DROP);
+        expires--;
         assert(run(ob_pkt, tcp4_len) == XDP_PASS);
+        blocked = 0;
 
         shield_value_t *exp4 = lookup(&map_allow_ip, &ob_ip->saddr);
         u64 initial_exp = mock_time_ns + allow_ttl_ns;
@@ -1977,15 +2009,16 @@ static void test_udp_admission(void)
     expires = mock_time_ns + NANO_TO_SEC;
     blocked = 1;
     assert(run(eth, 64) == XDP_DROP);
-    assert(!bind_udp_admission(&map_udp_id, &map_block, &ip->saddr, first));
+    assert(!bind_udp_admission(&map_udp_id, &map_block, &ip->saddr, first, mock_time_ns));
     mock_time_ns += 2 * NANO_TO_SEC;
-    blocked = 0;
+    // Stage 2 and the UDP refill must both ignore a retained expired ban.
     rules = mock_filter_lookups;
     assert(run(eth, 64) == XDP_PASS && mock_filter_lookups > rules);
+    blocked = 0;
     u64 second = source->udp_id;
     assert(second && second != first && mock_allow[1].val.admission_id == second);
     // A late writer with the old snapshot cannot adopt the replacement ID.
-    assert(!bind_udp_admission(&map_udp_id, &map_block, &ip->saddr, 0));
+    assert(!bind_udp_admission(&map_udp_id, &map_block, &ip->saddr, 0, mock_time_ns));
     assert(source->udp_id == second);
     udp->source = htons(51111);
     u64 ports = ((u64)IPPROTO_UDP << 32) | ((u64)udp->dest << 16) | udp->source;
@@ -2008,6 +2041,48 @@ static void test_udp_admission(void)
 }
 #endif
 
+static void test_block_merge(void)
+{
+    u32 ip = 1;
+    blocked = 1;
+    expires = 0;
+    assert(block_active(&expires, 100));
+    assert(install_auto_block(&map_block, &map_ban_guard, &ip, 40) && !expires);
+    expires = 80;
+    assert(install_auto_block(&map_block, &map_ban_guard, &ip, 60) && expires == 80);
+    assert(block_active(&expires, 80) && !block_active(&expires, 81));
+    guard_attempts = 0;
+    guard_busy = BAN_GUARD_RETRIES;
+    guard_owner = BAN_GUARD_MANUAL;
+    assert(!install_auto_block(&map_block, &map_ban_guard, &ip, 120) && expires == 80);
+    assert(guard_attempts == 1 && counters.ban_busy == 1);
+    guard_owner = BAN_GUARD_GC;
+    guard_attempts = 0;
+    guard_busy = 2;
+    assert(install_auto_block(&map_block, &map_ban_guard, &ip, 120) && expires == 120);
+    assert(guard_attempts == 3);
+    guard_attempts = 0;
+    guard_owner = BAN_GUARD_XDP;
+    assert(install_auto_block(&map_block, &map_ban_guard, &ip, 120) && guard_attempts == 1);
+    guard_attempts = 0;
+    assert(install_auto_block(&map_block, &map_ban_guard, &ip, 125) && guard_attempts == 3);
+    guard_busy = 0;
+#ifdef ENABLE_IPV6
+    u128 ip6 = 1;
+    assert(install_auto_block(&map_block6, &map_ban_guard6, &ip6, 100) && expires == 125);
+    assert(install_auto_block(&map_block6, &map_ban_guard6, &ip6, 160) && expires == 160);
+#endif
+    blocked = expires = 0;
+#ifdef ENABLE_ALLOW_CACHE
+    int before = policy_reads;
+    assert(!allow_cache_check4(ip, ip, 0, 1, 0));
+#ifdef ENABLE_IPV6
+    assert(!allow_cache_check6(&ip6, &ip6, 0, 1, 0));
+#endif
+    assert(policy_reads == before);
+#endif
+}
+
 int main(void)
 {
 #ifdef ENABLE_UDP_JUNK_FILTER
@@ -2018,6 +2093,7 @@ int main(void)
     assert(!is_udp_amp_port(1968, 443) && is_udp_junk_port(1968));
     assert(is_udp_amp_port(53, 443) && !is_udp_amp_port(53, 53) && !is_udp_amp_port(53, 5000));
 #endif
+    test_block_merge();
     test_fragments();
     // Ethernet's 14-byte header needs two bytes of headroom for aligned IP/L4.
     _Alignas(8) unsigned char storage[130] = {0};
@@ -2442,7 +2518,8 @@ int main(void)
         syn_st->pps = TCP_SYN_IP_SHIELD_REVOKE_PPS;
         mock_block_failure = 1;
         assert(run(syn_pkt, syn_len) == XDP_DROP);
-        assert(lookup(&map_allow_ip, &s_ip->saddr));
+        assert(!lookup(&map_allow_ip, &s_ip->saddr));
+        assert(counters.ban_full);
         mock_block_failure = 0;
         prev_blocks = mock_block_updates;
         assert(run(syn_pkt, syn_len) == XDP_DROP);
@@ -2792,9 +2869,9 @@ int main(void)
         ack_tcp->source = htons(54321);
         assert(run(ack_pkt, ack_len) == XDP_DROP);
         mock_time_ns += 3 * NANO_TO_SEC;
-        blocked = 0;
         ack_tcp->source = htons(54323);
         assert(run(ack_pkt, ack_len) == XDP_PASS);
+        blocked = 0; // TCP re-admission succeeded with the expired key still present.
         u64 second_id = mock_allow_ip[0].val.inbound.admission_id;
         assert(second_id && first_id != second_id);
         ack_tcp->source = htons(54321);
@@ -3664,6 +3741,11 @@ int main(void)
         mock_block_failure = 0;
         assert(counters.cnt[XDP_REASON_DROP_PORT_SCAN_FAILED] == prev_failed + 1);
         assert(counters.cnt[XDP_REASON_DROP_PORT_SCAN] == prev_ps);
+        int attempts = mock_block_updates;
+        assert(run(priv4_pkt, p4_len) == XDP_DROP && mock_block_updates == attempts);
+        mock_time_ns += NANO_TO_SEC / 4;
+        assert(run(priv4_pkt, p4_len) == XDP_DROP && mock_block_updates == attempts + 1);
+        assert(!lookup(&map_port_scan, &p4_ip->saddr));
         mock_reset_port_scan();
 
 #endif

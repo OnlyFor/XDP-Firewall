@@ -27,25 +27,26 @@ struct
     __type(value, stats_t);
 } map_stats SEC(".maps");
 
-struct
-{
-    __uint(type, BPF_MAP_TYPE_LRU_HASH);
-    __uint(max_entries, MAX_BLOCK);
-    XDP_LRU_FLAGS
-    __type(key, u32);
-    __type(value, u64);
-} map_block SEC(".maps");
-
+// One shared LRU per family, even with CPU-local rate limiting. A guard
+// must never be evicted while its owner is publishing or removing a ban.
+#define DECLARE_BLOCK_MAPS(suffix, addr) \
+struct { \
+    __uint(type, BPF_MAP_TYPE_LRU_HASH); \
+    __uint(max_entries, MAX_BLOCK); \
+    __type(key, addr); \
+    __type(value, u64); \
+} map_block##suffix SEC(".maps"); \
+struct { \
+    __uint(type, BPF_MAP_TYPE_HASH); \
+    __uint(max_entries, MAX_BAN_GUARDS); \
+    __type(key, addr); \
+    __type(value, u32); \
+} map_ban_guard##suffix SEC(".maps")
+DECLARE_BLOCK_MAPS(, u32);
 #ifdef ENABLE_IPV6
-struct
-{
-    __uint(type, BPF_MAP_TYPE_LRU_HASH);
-    __uint(max_entries, MAX_BLOCK);
-    XDP_LRU_FLAGS
-    __type(key, u128);
-    __type(value, u64);
-} map_block6 SEC(".maps");
+DECLARE_BLOCK_MAPS(6, u128);
 #endif
+#undef DECLARE_BLOCK_MAPS
 
 #ifdef ENABLE_IP_RANGE_DROP
 struct
