@@ -327,6 +327,7 @@ int parse_cfg(config__t *cfg, const char* data, config_overrides_t* overrides)
         {"stdout_update_time", CONFIG_TYPE_INT},
         {"block_max_entries", CONFIG_TYPE_INT}, {"block6_max_entries", CONFIG_TYPE_INT},
         {"preserve_blocks", CONFIG_TYPE_INT},
+        {"block_snapshot_interval", CONFIG_TYPE_INT},
         // These aggregate settings have their own type and length checks below.
         {"interface", 0}, {"filters", 0}, {"my_ips", 0}, {"my_ip6s", 0}, {"ip_drop_ranges", 0},
     };
@@ -475,6 +476,13 @@ int parse_cfg(config__t *cfg, const char* data, config_overrides_t* overrides)
     config_lookup_int(&conf, "block_max_entries", &cfg->block_max_entries);
     config_lookup_int(&conf, "block6_max_entries", &cfg->block6_max_entries);
     config_lookup_int(&conf, "preserve_blocks", &cfg->preserve_blocks);
+    config_lookup_int(&conf, "block_snapshot_interval", &cfg->block_snapshot_interval);
+    if (cfg->block_snapshot_interval < 0)
+    {
+        fprintf(stderr, "block_snapshot_interval must be nonnegative (seconds).\n");
+        config_destroy(&conf);
+        return EXIT_FAILURE;
+    }
     if (cfg->preserve_blocks < 0 || cfg->preserve_blocks > 2)
     {
         fprintf(stderr, "preserve_blocks must be 0, 1 or 2.\n");
@@ -883,6 +891,8 @@ int save_cfg(config__t* cfg, const char* file_path)
     config_setting_set_int(setting, cfg->block6_max_entries);
     setting = config_setting_add(root, "preserve_blocks", CONFIG_TYPE_INT);
     config_setting_set_int(setting, cfg->preserve_blocks);
+    setting = config_setting_add(root, "block_snapshot_interval", CONFIG_TYPE_INT);
+    config_setting_set_int(setting, cfg->block_snapshot_interval);
 
     // Add update time.
     setting = config_setting_add(root, "update_time", CONFIG_TYPE_INT);
@@ -1375,6 +1385,7 @@ void set_cfg_defaults(config__t* cfg)
     cfg->pin_maps = 1;
     cfg->block_max_entries = cfg->block6_max_entries = 0;
     cfg->preserve_blocks = 0;
+    cfg->block_snapshot_interval = 600;
     cfg->no_stats = 0;
     cfg->stats_per_second = 0;
     cfg->stdout_update_time = 10000;
@@ -1629,6 +1640,7 @@ void print_cfg(config__t* cfg)
     printf("\tBlock capacity (IPv4 / IPv6) => %d / %d\n",
            cfg->block_max_entries ?: MAX_BLOCK, cfg->block6_max_entries ?: MAX_BLOCK);
     printf("\tPreserve Blocks => %d\n", cfg->preserve_blocks);
+    printf("\tBlock Snapshot Interval (s) => %d\n", cfg->block_snapshot_interval);
     printf("\tUpdate Time => %d\n", cfg->update_time);
     printf("\tNo Stats => %d\n", cfg->no_stats);
     printf("\tStats Per Second => %d\n", cfg->stats_per_second);

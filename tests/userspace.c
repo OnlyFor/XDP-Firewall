@@ -275,9 +275,14 @@ static void test_config(void)
     assert(load_cfg(&cfg, path, 1, NULL) == 0);
     assert(cfg.interfaces_cnt == 1 && cfg.filters_cnt == 0);
     assert(!cfg.interfaces[1]);
-    write_config(path, "interface=\"eth2\"; block_max_entries=65536; block6_max_entries=8192; preserve_blocks=2;");
+    write_config(path, "interface=\"eth2\"; block_max_entries=65536; block6_max_entries=8192; preserve_blocks=2; block_snapshot_interval=300;");
     assert(!load_cfg(&cfg, path, 1, NULL) && !save_cfg(&cfg, path));
     assert(!load_cfg(&cfg, path, 1, NULL) && cfg.block_max_entries == 65536 && cfg.block6_max_entries == 8192 && cfg.preserve_blocks == 2);
+    assert(cfg.block_snapshot_interval == 300);
+    write_config(path, "block_snapshot_interval=-1;");
+    assert(load_cfg(&cfg, path, 1, NULL) && cfg.block_snapshot_interval == 300);
+    write_config(path, "block_snapshot_interval=true;");
+    assert(load_cfg(&cfg, path, 1, NULL));
     write_config(path, "preserve_blocks=3;");
     assert(load_cfg(&cfg, path, 1, NULL) && cfg.preserve_blocks == 2);
     write_config(path, "preserve_blocks=true;");
@@ -286,11 +291,14 @@ static void test_config(void)
     assert(load_cfg(&cfg, path, 1, NULL) && cfg.block_max_entries == 65536);
     write_config(path, "block6_max_entries=\"123\";");
     assert(load_cfg(&cfg, path, 1, NULL));
+    write_config(path, "block_snapshot_interval=0;");
+    assert(!load_cfg(&cfg, path, 1, NULL) && !cfg.block_snapshot_interval);
     // A syntactically valid partial write must not replace the running policy.
     config_overrides_t opts = {.verbose = -1, .pin_maps = -1, .update_time = -1,
         .no_stats = -1, .stats_per_second = -1, .stdout_update_time = -1};
     write_config(path, "interface=\"eth0\"; update_time=15; filters=({action=0;});");
     assert(!load_cfg(&cfg, path, 1, &opts) && !update_filters(1, 4, &cfg));
+    assert(cfg.block_snapshot_interval == 600);
     u32 before = generation;
     opts.require_filters = 1;
     const char *partial[] = {"interface=\"eth0\";", "# comment only", "filter=({action=0;});",

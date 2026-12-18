@@ -804,7 +804,7 @@ int main(int argc, char *argv[])
     // Reclaim expired bans even without CLI pins or an external GC timer.
     // Bound work per tick and yield to CLI writers. Rest between full walks.
     block_gc_t gc[2] = {0};
-    u64 checkpoint_at = start_ms + 60000;
+    u64 last_checkpoint_ms = start_ms, checkpoint_retry_ms = 0;
     int pressure[2] = {0};
     u64 collect_at[2] = {start_ms + 1000, start_ms + 1000};
     while (cont)
@@ -846,7 +846,11 @@ int main(int argc, char *argv[])
             }
         }
 
-        if (cfg.preserve_blocks && now_ms >= checkpoint_at)
+        // Use the live interval so reloads take effect without resetting
+        // the clock on unrelated changes. Back off on contention even
+        // when a busy ring buffer wakes the loop continuously.
+        if (cfg.preserve_blocks && cfg.block_snapshot_interval && now_ms >= checkpoint_retry_ms &&
+            now_ms - last_checkpoint_ms >= (u64)cfg.block_snapshot_interval * 1000)
         {
             int writer = try_lock_policy();
             if (writer >= 0)
@@ -854,9 +858,9 @@ int main(int argc, char *argv[])
                 if (save_blocks(state_dir, cfg.preserve_blocks, maps.block))
                     log_msg(&cfg, 0, 1, "[WARNING] Block checkpoint failed. Keeping the last complete snapshot.");
                 close(writer);
-                checkpoint_at = now_ms + 60000;
+                last_checkpoint_ms = now_ms = get_monotonic_ms();
             }
-            else checkpoint_at = now_ms + 1000;
+            else checkpoint_retry_ms = now_ms + 1000;
         }
 
         // Check if we should end the program.

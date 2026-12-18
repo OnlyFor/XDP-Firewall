@@ -171,10 +171,12 @@ keeps the previous configuration and retries changed files at the next check.
   The loader creates `/var/lib/xdpfw-state/<instance>/blocks` (0600) under a
   private directory keyed by the resolved config path and CLI interface
   override. Keep both stable across restarts. This works without map pinning.
-  Restore runs before attach. After attach, about once a minute and after
-  clean detach, the loader checks the block maps under the policy lock.
-  Equal contents skip file replacement and fsync unless the boot or clock
-  anchor changed. A changed snapshot is replaced atomically.
+  Restore runs before attach. The loader checks the snapshot after attach,
+  periodically and after clean detach. Set `block_snapshot_interval` in
+  seconds (default 600, reloadable). Zero disables only periodic checks.
+  Each check walks the block maps under the policy lock. Equal contents
+  skip file replacement and fsync unless the boot or clock anchor changed.
+  A changed snapshot is replaced atomically.
   Manual block and unblock commands refresh it under the same lock. When
   pins are available, systemd's `ExecStopPost` also attempts a final save
   after a crash, checking map ownership before cleanup. Use matching loader
@@ -254,6 +256,7 @@ Here are more details on the layout of the runtime configuration.
 | log_file | string | `/var/log/xdpfw.log` | The log file location. If the string is empty (`""`), the log file is disabled. |
 | interface | string \| list of strings | `NULL` | The network interface(s) to attach the XDP program to (usually retrieved with `ip a` or `ifconfig`). |
 | pin_maps | bool | `true` | Pins main BPF maps to `/sys/fs/bpf/xdpfw/[map_name]` on the file system. |
+| block_snapshot_interval | int | `600` | Seconds between periodic snapshots. `0` disables the timer. |
 | preserve_blocks | int | `0` | Persistent ban snapshots. `0` off, `1` permanent bans, `2` all active bans. |
 | block_max_entries | int | `0` | IPv4 ban capacity. Zero uses the build's memory tier. |
 | block6_max_entries | int | `0` | IPv6 ban capacity. Zero uses the build's memory tier. |

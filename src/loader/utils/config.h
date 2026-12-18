@@ -95,6 +95,7 @@ struct config
     int update_time;
     int block_max_entries, block6_max_entries;
     int preserve_blocks;
+    int block_snapshot_interval;
     unsigned int no_stats : 1;
     unsigned int stats_per_second : 1;
     int stdout_update_time;
