@@ -1,0 +1,236 @@
+#include <loader/utils/blocks.h>
+#include <fcntl.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#ifndef BLOCK_STATE_DIR
+#define BLOCK_STATE_DIR "/var/lib/xdpfw-state"
+#endif
+
+// Separate from systemd's per-invocation RuntimeDirectory. Never use the
+// config inode (atomic saves replace it) or the changing invocation ID.
+int open_block_state(const char *config, const char *interface, int mode, int *dir)
+{
+    *dir = -1;
+    if (mode && mkdir(BLOCK_STATE_DIR, 0700) && errno != EEXIST) return -1;
+    struct stat st;
+    if (lstat(BLOCK_STATE_DIR, &st)) return !mode && errno == ENOENT ? 0 : -1;
+    if (!S_ISDIR(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & 077)) return -1;
+
+    char path[PATH_MAX];
+    if (!realpath(config, path)) return -1;
+    u64 hash = 14695981039346656037ULL;
+    const char *parts[] = {path, interface ?: ""};
+    for (int i = 0; i < 2; i++)
+    {
+        const unsigned char *p = (const unsigned char *)parts[i];
+        do { hash = (hash ^ *p) * 1099511628211ULL; } while (*p++);
+    }
+    snprintf(path, sizeof(path), BLOCK_STATE_DIR "/%016llx", hash);
+    if (mode && mkdir(path, 0700) && errno != EEXIST) return -1;
+    int fd = open(path, O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return !mode && errno == ENOENT ? 0 : -1;
+    if (fstat(fd, &st) || st.st_uid != geteuid() || (st.st_mode & 077) || flock(fd, LOCK_EX | LOCK_NB))
+    {
+        close(fd);
+        return -1;
+    }
+    *dir = fd;
+    return 0;
+}
+
+int discard_blocks(int dir)
+{
+    if (dir >= 0 && unlinkat(dir, "blocks", 0) && errno != ENOENT) return -1;
+    return 0;
+}
+
+// Keep the exact kernel deadline on the same boot. A new boot needs
+// a wall-clock anchor since CLOCK_MONOTONIC restarts at zero.
+struct anchor { char boot[38]; u64 mono, wall; };
+
+static int read_anchor(struct anchor *a)
+{
+    struct timespec ts;
+    a->mono = get_boot_nano_time();
+    if (!a->mono || clock_gettime(CLOCK_REALTIME, &ts) || ts.tv_sec < 0) return -1;
+    a->wall = (u64)ts.tv_sec * NANO_TO_SEC + ts.tv_nsec;
+    FILE *f = fopen("/proc/sys/kernel/random/boot_id", "r");
+    if (!f) return -1;
+    int ok = fgets(a->boot, sizeof(a->boot), f) && strlen(a->boot) == 37 && a->boot[36] == '\n';
+    fclose(f);
+    a->boot[36] = 0;
+    return ok ? 0 : -1;
+}
+
+static int parse_number(char *s, char **end, u64 *number)
+{
+    if (!isdigit((unsigned char)*s)) return -1;
+    errno = 0;
+    *number = strtoull(s, end, 10);
+    return errno ? -1 : 0;
+}
+
+static int parse_anchor(char *line, struct anchor *a)
+{
+    int offset = 0;
+    if (sscanf(line, "# xdpfw-blocks-v2 %36[0-9a-f-] %n", a->boot, &offset) != 1 ||
+        strlen(a->boot) != 36 || !offset) return -1;
+    char *end;
+    if (parse_number(line + offset, &end, &a->mono) || *end != ' ' ||
+        parse_number(end + 1, &end, &a->wall) || strcmp(end, "\n")) return -1;
+    return a->mono && a->wall ? 0 : -1;
+}
+
+static int rebase(u64 *until, const struct anchor *old, const struct anchor *now)
+{
+    if (!*until || !strcmp(old->boot, now->boot)) return 1;
+    if (now->wall < old->wall || *until < old->mono) return 0;
+    u64 remaining = *until - old->mono, elapsed = now->wall - old->wall;
+    if (remaining < elapsed || remaining - elapsed > ~0ULL - now->mono) return 0;
+    *until = now->mono + (remaining - elapsed);
+    return 1;
+}
+
+static int selected(int mode, u64 until, u64 now)
+{
+    return mode == 2 ? ban_in_force(until, now) : mode == 1 && !until;
+}
+
+// Independent batch cursor under the policy lock. Live checkpoints are
+// approximate under XDP churn. After detach the final walk is stable.
+int save_blocks(int dir, int mode, const int maps[2])
+{
+    char address[INET6_ADDRSTRLEN];
+    struct anchor now;
+    if (read_anchor(&now)) return -1;
+    // A previous writer may have been killed before rename. The policy
+    // lock serializes every writer, including a later CLI invocation.
+    if (unlinkat(dir, "blocks.tmp", 0) && errno != ENOENT) return -1;
+    int fd = openat(dir, "blocks.tmp", O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) return -1;
+    FILE *f = fdopen(fd, "w");
+    if (!f) { close(fd); goto fail; }
+    if (fprintf(f, "# xdpfw-blocks-v2 %s %llu %llu\n", now.boot, now.mono, now.wall) < 0) goto error;
+    for (int v6 = 0; v6 < 2; v6++)
+    {
+        if (maps[v6] < 0) continue;
+        block_batch_t b;
+        u32 cursor = 0;
+        do
+        {
+            if (read_block_batch(maps[v6], cursor, &b) < 0) goto error;
+            cursor = b.next;
+            for (u32 i = 0; i < b.count; i++)
+            {
+                if (!selected(mode, b.deadlines[i], now.mono)) continue;
+                const void *key = v6 ? (void *)&b.keys.v6[i] : (void *)&b.keys.v4[i];
+                if (!inet_ntop(v6 ? AF_INET6 : AF_INET, key, address, sizeof(address)) ||
+                    fprintf(f, "%s %llu\n", address, b.deadlines[i]) < 0) goto error;
+            }
+        } while (cursor);
+    }
+    // Also publish a header-only file after the last unban.
+    if (fflush(f) || fsync(fd)) goto error;
+    if (fclose(f) || renameat(dir, "blocks.tmp", dir, "blocks")) goto fail;
+    return fsync(dir);
+error:
+    fclose(f);
+fail:
+    unlinkat(dir, "blocks.tmp", 0);
+    return -1;
+}
+
+struct entry { struct in6_addr ip; u64 until; };
+
+static int priority(const void *a, const void *b)
+{
+    u64 x = ((const struct entry *)a)->until, y = ((const struct entry *)b)->until;
+    if (!x || !y) return !!x - !!y;
+    return (x < y) - (x > y);
+}
+
+static int by_ip(const void *a, const void *b)
+{
+    const struct entry *x = a, *y = b;
+    return memcmp(&x->ip, &y->ip, sizeof(x->ip)) ?: priority(a, b);
+}
+
+// Keep the strongest record per IP. Compact periodically so even a large
+// reduction in map capacity needs only O(new capacity) temporary storage.
+static size_t compact(struct entry *rows, size_t n, u32 capacity)
+{
+    qsort(rows, n, sizeof(*rows), by_ip);
+    size_t count = 0;
+    for (size_t i = 0; i < n; i++)
+        if (!i || memcmp(&rows[i-1].ip, &rows[i].ip, sizeof(rows[i].ip)))
+            rows[count++] = rows[i];
+    if (count <= capacity) return count;
+    qsort(rows, count, sizeof(*rows), priority);
+    return capacity;
+}
+
+int restore_blocks(int dir, int mode, const int maps[2], const u32 capacity[2])
+{
+    if (!mode) return 0;
+    int fd = openat(dir, "blocks", O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return errno == ENOENT ? 0 : -1;
+    struct stat st;
+    if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & 077))
+    {
+        close(fd);
+        return -1;
+    }
+    FILE *f = fdopen(fd, "r");
+    if (!f) { close(fd); return -1; }
+
+    struct entry *rows[2] = {0};
+    size_t n[2] = {0};
+    int ret = -1;
+    char line[112];
+    struct anchor now, old;
+    if (read_anchor(&now)) goto out;
+    if (!fgets(line, sizeof(line), f) || parse_anchor(line, &old)) goto invalid;
+    while (fgets(line, sizeof(line), f))
+    {
+        struct entry e = {0};
+        char *value = strchr(line, ' '), *end;
+        if (!value) goto invalid;
+        *value++ = 0;
+        int v6 = strchr(line, ':') != NULL;
+        if (inet_pton(v6 ? AF_INET6 : AF_INET, line, &e.ip) != 1) goto invalid;
+        if (parse_number(value, &end, &e.until) || strcmp(end, "\n")) goto invalid;
+        if (maps[v6] < 0 || !rebase(&e.until, &old, &now) || !selected(mode, e.until, now.mono)) continue;
+        size_t limit = 2ULL * capacity[v6];
+        if (!rows[v6] && !(rows[v6] = calloc(limit, sizeof(e)))) goto out;
+        rows[v6][n[v6]++] = e;
+        if (n[v6] == limit) n[v6] = compact(rows[v6], n[v6], capacity[v6]);
+    }
+    if (ferror(f)) goto out;
+    // Validate the complete file before changing either fresh map. On map
+    // failure the caller discards the object and retains the file for retry.
+    for (int v6 = 0; v6 < 2; v6++)
+    {
+        if (!n[v6]) continue;
+        n[v6] = compact(rows[v6], n[v6], capacity[v6]);
+        for (size_t i = 0; i < n[v6]; i++)
+        {
+            struct entry *e = &rows[v6][i];
+            if (bpf_map_update_elem(maps[v6], &e->ip, &e->until, BPF_NOEXIST)) goto out;
+        }
+    }
+    ret = 0;
+    goto out;
+invalid:
+    if (!ferror(f))
+    {
+        fprintf(stderr, "[WARNING] Ignoring invalid block snapshot.\n");
+        ret = 0;
+    }
+out:
+    free(rows[0]);
+    free(rows[1]);
+    fclose(f);
+    return ret;
+}

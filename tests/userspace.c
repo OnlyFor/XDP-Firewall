@@ -275,9 +275,13 @@ static void test_config(void)
     assert(load_cfg(&cfg, path, 1, NULL) == 0);
     assert(cfg.interfaces_cnt == 1 && cfg.filters_cnt == 0);
     assert(!cfg.interfaces[1]);
-    write_config(path, "interface=\"eth2\"; block_max_entries=65536; block6_max_entries=8192;");
+    write_config(path, "interface=\"eth2\"; block_max_entries=65536; block6_max_entries=8192; preserve_blocks=2;");
     assert(!load_cfg(&cfg, path, 1, NULL) && !save_cfg(&cfg, path));
-    assert(!load_cfg(&cfg, path, 1, NULL) && cfg.block_max_entries == 65536 && cfg.block6_max_entries == 8192);
+    assert(!load_cfg(&cfg, path, 1, NULL) && cfg.block_max_entries == 65536 && cfg.block6_max_entries == 8192 && cfg.preserve_blocks == 2);
+    write_config(path, "preserve_blocks=3;");
+    assert(load_cfg(&cfg, path, 1, NULL) && cfg.preserve_blocks == 2);
+    write_config(path, "preserve_blocks=true;");
+    assert(load_cfg(&cfg, path, 1, NULL));
     write_config(path, "block_max_entries=-1;");
     assert(load_cfg(&cfg, path, 1, NULL) && cfg.block_max_entries == 65536);
     write_config(path, "block6_max_entries=\"123\";");

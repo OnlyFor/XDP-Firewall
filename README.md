@@ -158,13 +158,32 @@ keeps the previous configuration and retries changed files at the next check.
 * `systemctl reload xdpfw` sends SIGHUP asynchronously. Check the loader log
   for the active generation on success (`verbose >= 1`) or a reload error.
   With `update_time = 0`, send SIGHUP again after correcting a failed reload.
-  Changes to interfaces, `pin_maps`, `block_max_entries` or `block6_max_entries` require a restart.
+  Changes to interfaces, `pin_maps`, `preserve_blocks`, `block_max_entries` or `block6_max_entries` require a restart.
 * IPv4 and IPv6 bans use separate LRU maps, each shared across CPUs. When a
   map fills, new bans can evict active bans, including permanent ones.
   Permanent means no expiry. It does not guarantee retention under pressure
   or across restarts. Use configuration rules for durable deny policies.
   Expired bans stop matching immediately. The loader reclaims them in batches
   and speeds up collection at approximately 80% occupancy.
+* Set `preserve_blocks = 2;` to keep active IPv4 and IPv6 bans, or `1` for
+  permanent bans only. Mode `0` (default) discards the previous snapshot
+  on successful startup. Enable preservation before the first stop.
+  The loader creates `/var/lib/xdpfw-state/<instance>/blocks` (0600) under a
+  private directory keyed by the resolved config path and CLI interface
+  override. Keep both stable across restarts. This works without map pinning.
+  Restore runs before attach. After attach, about once a minute and after
+  clean detach, the loader atomically replaces the file under the policy lock.
+  Interrupted writes leave the last complete snapshot available. Live walks
+  can miss concurrent changes. A crash can lose changes since the last save.
+  Only bans survive. Caches, shields, guards and rate counters start fresh.
+* The text header stores a version, boot ID, monotonic time and Unix time
+  in nanoseconds. Each row contains an IP and its absolute monotonic deadline
+  (zero means permanent). Same-boot restarts preserve the exact deadline.
+  Across boots, elapsed wall time counts toward expiry. A correct host clock
+  is required. If it predates the snapshot, temporary bans are skipped.
+  Duplicate IPs keep the longest ban. Smaller maps favor permanent bans,
+  then later deadlines. Invalid files are ignored as a whole. Map import
+  errors stop startup and retain the snapshot.
 * Unknown top-level names, empty files and embedded NUL bytes fail validation.
   If the previous configuration contained rules or the live table has entries
   (including unsaved CLI changes), reload requires a `filters` list. Use
@@ -229,6 +248,7 @@ Here are more details on the layout of the runtime configuration.
 | log_file | string | `/var/log/xdpfw.log` | The log file location. If the string is empty (`""`), the log file is disabled. |
 | interface | string \| list of strings | `NULL` | The network interface(s) to attach the XDP program to (usually retrieved with `ip a` or `ifconfig`). |
 | pin_maps | bool | `true` | Pins main BPF maps to `/sys/fs/bpf/xdpfw/[map_name]` on the file system. |
+| preserve_blocks | int | `0` | Persistent ban snapshots. `0` off, `1` permanent bans, `2` all active bans. |
 | block_max_entries | int | `0` | IPv4 ban capacity. Zero uses the build's memory tier. |
 | block6_max_entries | int | `0` | IPv6 ban capacity. Zero uses the build's memory tier. |
 | update_time | int | `0` | How often to update the config and filtering rules from the file system in seconds (0 disables). |

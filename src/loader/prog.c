@@ -14,6 +14,7 @@
 
 #include <loader/utils/cli.h>
 #include <loader/utils/service.h>
+#include <loader/utils/blocks.h>
 #include <loader/utils/config.h>
 #include <loader/utils/xdp.h>
 #include <loader/utils/logging.h>
@@ -162,8 +163,9 @@ static void build_rodata_cfg(config__t *cfg, xdp_rodata_cfg_t *rodata, my_ip_sna
 }
 #endif
 
-static void detach_attached_interfaces(config__t *cfg, struct xdp_program *prog, const int if_idx[MAX_INTERFACES], int skb, int offload)
+static int detach_attached_interfaces(config__t *cfg, struct xdp_program *prog, const int if_idx[MAX_INTERFACES], int skb, int offload)
 {
+    int ret = 0;
     for (int i = 0; i < MAX_INTERFACES; i++)
     {
         if (if_idx[i] <= 0)
@@ -175,9 +177,11 @@ static void detach_attached_interfaces(config__t *cfg, struct xdp_program *prog,
 
         if (attach_xdp(prog, &mode_used, if_idx[i], 1, skb, offload))
         {
+            ret = -1;
             log_msg(cfg, 0, 0, "[WARNING] Failed to detach XDP program from interface index %d.", if_idx[i]);
         }
     }
+    return ret;
 }
 
 typedef struct
@@ -332,6 +336,11 @@ static void preserve_startup_settings(config__t *live, config__t *candidate)
         log_msg(live, 0, 1, "[WARNING] Changed block map capacity requires a restart.");
         candidate->block_max_entries = live->block_max_entries;
         candidate->block6_max_entries = live->block6_max_entries;
+    }
+    if (candidate->preserve_blocks != live->preserve_blocks)
+    {
+        log_msg(live, 0, 1, "[WARNING] Changed preserve_blocks requires a restart.");
+        candidate->preserve_blocks = live->preserve_blocks;
     }
     if (candidate->pin_maps != live->pin_maps)
     {
@@ -622,6 +631,17 @@ int main(int argc, char *argv[])
         return EXIT_FAILURE;
     }
 
+    int state_dir;
+    if (open_block_state(cli.cfg_file, cli.interface, cfg.preserve_blocks, &state_dir) ||
+        restore_blocks(state_dir, cfg.preserve_blocks, maps.block, maps.capacity))
+    {
+        log_msg(&cfg, 0, 1, "[ERROR] Cannot open or restore block state. No interface was attached.");
+        xdp_program__close(prog);
+        log_close();
+        free_cfg(&cfg);
+        return EXIT_FAILURE;
+    }
+
     int if_idx[MAX_INTERFACES] = {0};
     int attach_success = 0;
 
@@ -728,9 +748,10 @@ int main(int argc, char *argv[])
     log_msg(&cfg, 3, 0, "map_stats FD => %d.", map_stats);
 
     // Refresh service state now that all BPF maps are created and if_idx reflects attached NICs.
-    if (record_service(get_bpf_obj(prog), maps.stats, if_idx))
+    if (record_service(get_bpf_obj(prog), maps.stats, if_idx) ||
+        (cfg.preserve_blocks ? save_blocks(state_dir, cfg.preserve_blocks, maps.block) : discard_blocks(state_dir)))
     {
-        log_msg(&cfg, 0, 1, "[ERROR] Cannot update service ownership after attach. Detaching.");
+        log_msg(&cfg, 0, 1, "[ERROR] Cannot finalize service ownership or publish block state. Detaching.");
 #if defined(ENABLE_FILTERS) && defined(ENABLE_FILTER_LOGGING)
         if (rb) ring_buffer__free(rb);
 #endif
@@ -781,6 +802,7 @@ int main(int argc, char *argv[])
     // Reclaim expired bans even without CLI pins or an external GC timer.
     // Bound work per tick and yield to CLI writers. Rest between full walks.
     block_gc_t gc[2] = {0};
+    u64 checkpoint_at = start_ms + 60000;
     int pressure[2] = {0};
     u64 collect_at[2] = {start_ms + 1000, start_ms + 1000};
     while (cont)
@@ -820,6 +842,19 @@ int main(int argc, char *argv[])
                 gc[family] = (block_gc_t){0};
                 collect_at[family] = now_ms + ((more < 0 || !pressure[family]) ? 5000 : 1000);
             }
+        }
+
+        if (cfg.preserve_blocks && now_ms >= checkpoint_at)
+        {
+            int writer = try_lock_policy();
+            if (writer >= 0)
+            {
+                if (save_blocks(state_dir, cfg.preserve_blocks, maps.block))
+                    log_msg(&cfg, 0, 1, "[WARNING] Block checkpoint failed. Keeping the last complete snapshot.");
+                close(writer);
+                checkpoint_at = now_ms + 60000;
+            }
+            else checkpoint_at = now_ms + 1000;
         }
 
         // Check if we should end the program.
@@ -987,7 +1022,7 @@ int main(int argc, char *argv[])
 
     // Unpin maps under the policy lock before detaching so CLI writers cannot
     // succeed against an already-detached instance.
-    lock = pin_maps ? lock_policy() : -1;
+    lock = (pin_maps || cfg.preserve_blocks) ? lock_policy() : -1;
     if (pin_maps && lock >= 0)
     {
         log_msg(&cfg, 2, 0, "Un-pinning BPF maps from file system...");
@@ -998,7 +1033,10 @@ int main(int argc, char *argv[])
     }
 
     // Detach XDP program from interfaces.
-    detach_attached_interfaces(&cfg, prog, if_idx, cli.skb, cli.offload);
+    int detached = !detach_attached_interfaces(&cfg, prog, if_idx, cli.skb, cli.offload);
+    if (cfg.preserve_blocks && (lock < 0 || !detached || save_blocks(state_dir, cfg.preserve_blocks, maps.block)))
+        log_msg(&cfg, 0, 1, "[ERROR] Cannot save a consistent block snapshot. The previous snapshot may be stale.");
+    if (state_dir >= 0) close(state_dir);
 
     if (lock >= 0) close(lock);
     if (owner >= 0) close(owner);

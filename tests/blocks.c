@@ -1,0 +1,108 @@
+// Real files and instance locks, deterministic monotonic clock and map contents.
+#include <assert.h>
+#define BLOCK_STATE_DIR "state"
+#include <loader/utils/blocks.c>
+
+static u64 now = 100;
+static int writes, fail_read, fail_write;
+static u64 restored[2][8];
+u64 get_boot_nano_time(void) { return now; }
+
+int read_block_batch(int fd, u32 cursor, block_batch_t *b)
+{
+    if (fail_read) return -1;
+    *b = (block_batch_t){.count = 3, .next = cursor ? 0 : 1};
+    u64 deadlines[] = {99, 100, 200, 0, 150, 400};
+    for (int i = 0; i < 3; i++)
+    {
+        int k = i + 3 * cursor;
+        if (fd) b->keys.v6[i] = k;
+        else b->keys.v4[i] = htonl(k);
+        b->deadlines[i] = deadlines[k];
+    }
+    return !!b->next;
+}
+
+int bpf_map_update_elem(int fd, const void *key, const void *value, __u64 flags)
+{
+    if (fail_write) return -1;
+    u128 ip = 0;
+    if (fd) memcpy(&ip, key, 16);
+    else { u32 v4; memcpy(&v4, key, 4); ip = ntohl(v4); }
+    assert(ip < 8 && flags == BPF_NOEXIST);
+    restored[fd][ip] = *(const u64 *)value;
+    writes++;
+    return 0;
+}
+
+int main(void)
+{
+    struct anchor before = {"old", 1000, 5000}, after = {"new", 10, 5200};
+    u64 until = 1500;
+    assert(rebase(&until, &before, &after) && until == 310);
+    until = 1199;
+    assert(!rebase(&until, &before, &after));
+    until = 0;
+    assert(rebase(&until, &before, &after) && !until);
+    after.wall = 4999;
+    until = 1500;
+    assert(!rebase(&until, &before, &after));
+    char tmp[] = "/tmp/xdpfw-blocks-XXXXXX";
+    assert(mkdtemp(tmp) && !chdir(tmp));
+    int dir, other, maps[] = {0, 1};
+    u32 capacity[] = {2, 6};
+    assert(!open_block_state(".", NULL, 0, &dir) && dir == -1);
+    assert(!open_block_state(".", NULL, 2, &dir));
+    assert(open_block_state(".", NULL, 2, &other));
+    assert(!save_blocks(dir, 2, maps));
+    close(dir);
+    assert(!open_block_state(".", NULL, 2, &dir));
+    fail_write = 1;
+    assert(restore_blocks(dir, 2, maps, capacity));
+    fail_write = 0;
+    assert(!restore_blocks(dir, 2, maps, capacity) && writes == 7);
+    assert(restored[1][1] == 100 && restored[0][5] == 400 && !restored[0][2]);
+    now = 151;
+    writes = 0;
+    assert(!restore_blocks(dir, 2, maps, capacity) && writes == 5);
+    writes = 0;
+    assert(!restore_blocks(dir, 1, maps, capacity) && writes == 2);
+    writes = 0;
+    fail_read = 1;
+    assert(save_blocks(dir, 2, maps) && faccessat(dir, "blocks.tmp", F_OK, 0));
+    fail_read = 0;
+    assert(!restore_blocks(dir, 2, maps, capacity) && writes == 5);
+    writes = 0;
+    int empty[] = {-1, -1};
+    assert(!save_blocks(dir, 2, empty) && !faccessat(dir, "blocks", F_OK, 0));
+    assert(!restore_blocks(dir, 2, maps, capacity) && !writes);
+    assert(!save_blocks(dir, 1, maps));
+    assert(!restore_blocks(dir, 2, maps, capacity) && writes == 2);
+    int fd = openat(dir, "blocks", O_APPEND | O_WRONLY);
+    assert(fd >= 0 && write(fd, "bad\n", 4) == 4);
+    close(fd);
+    writes = 0;
+    assert(!restore_blocks(dir, 2, maps, capacity) && !writes);
+    assert(!discard_blocks(dir));
+    assert(!save_blocks(dir, 2, maps));
+    fd = openat(dir, "blocks", O_WRONLY | O_APPEND);
+    assert(fd >= 0 && dprintf(fd, "0.0.0.2 500\n0.0.0.2 450\n") > 0);
+    close(fd);
+    maps[1] = -1;
+    assert(!restore_blocks(dir, 2, maps, capacity) && writes == 2 && restored[0][2] == 500);
+    fd = openat(dir, "blocks", O_WRONLY);
+    assert(fd >= 0 && pwrite(fd, "x", 1, 18) == 1);
+    close(fd);
+    writes = 0;
+    assert(!restore_blocks(dir, 2, maps, capacity) && !writes);
+    close(dir);
+    assert(!open_block_state(".", NULL, 0, &dir));
+    assert(!restore_blocks(dir, 0, maps, capacity) && !writes && !discard_blocks(dir));
+    assert(faccessat(dir, "blocks", F_OK, 0) && errno == ENOENT);
+    assert(!fchdir(dir));
+    close(dir);
+    char path[PATH_MAX];
+    assert(getcwd(path, sizeof(path)) && !chdir(tmp) && !rmdir(path));
+    assert(!rmdir("state") && !chdir("/") && !rmdir(tmp));
+    puts("Block snapshot tests passed.");
+}

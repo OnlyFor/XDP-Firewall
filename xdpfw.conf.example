@@ -5,6 +5,8 @@ update_time = 15;
 # 0 使用编译时内存档位。修改容量需要重启。LRU 满表时可淘汰尚未到期或永久的封禁。
 block_max_entries = 0;
 block6_max_entries = 0;
+# 保存封禁快照，支持服务和主机重启。0 关闭，1 仅永久，2 所有未过期封禁。修改需重启。
+preserve_blocks = 0;
 no_stats = false;
 stats_per_second = false;
 stdout_update_time = 10000;

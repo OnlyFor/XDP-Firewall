@@ -180,6 +180,8 @@ test:
 	$(BUILD_DIR)/tests/cli
 	$(CC) $(TEST_USER_FLAGS) -o $(BUILD_DIR)/tests/service tests/service.c
 	$(BUILD_DIR)/tests/service
+	$(CC) $(TEST_USER_FLAGS) -o $(BUILD_DIR)/tests/blocks tests/blocks.c
+	$(BUILD_DIR)/tests/blocks
 	$(CC) $(TEST_INCS) $(TEST_FLAGS) -DXDPFW_MEM_TIER=$(MEM_TIER_ID) $(OUTBOUND_PORT_FLAGS) -D__LIBXDP_STATIC__ -Wno-pass-failed -o $(BUILD_DIR)/tests/packets tests/packets.c
 	$(BUILD_DIR)/tests/packets
 
@@ -232,7 +234,7 @@ check-configs:
 
 # Loader program.
 loader: loader_utils
-	$(CC) $(INCS) $(FLAGS) $(FLAGS_LOADER) -o $(BUILD_LOADER_DIR)/$(LOADER_OUT) $(LOADER_OBJS) $(LOADER_DIR)/$(LOADER_SRC) $(LOADER_UTILS_DIR)/service.c
+	$(CC) $(INCS) $(FLAGS) $(FLAGS_LOADER) -o $(BUILD_LOADER_DIR)/$(LOADER_OUT) $(LOADER_OBJS) $(LOADER_DIR)/$(LOADER_SRC) $(LOADER_UTILS_DIR)/service.c $(LOADER_UTILS_DIR)/blocks.c
 
 loader_utils: loader_utils_config loader_utils_cli loader_utils_helpers loader_utils_xdp loader_utils_logging loader_utils_stats
 
