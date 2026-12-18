@@ -151,7 +151,13 @@ keeps the previous configuration and retries changed files at the next check.
 * `systemctl reload xdpfw` sends SIGHUP asynchronously. Check the loader log
   for the active generation on success (`verbose >= 1`) or a reload error.
   With `update_time = 0`, send SIGHUP again after correcting a failed reload.
-  Interface and `pin_maps` changes require a restart.
+  Changes to interfaces, `pin_maps`, `block_max_entries` or `block6_max_entries` require a restart.
+* IPv4 and IPv6 bans use separate LRU maps, each shared across CPUs. When a
+  map fills, new bans can evict active bans, including permanent ones.
+  Permanent means no expiry. It does not guarantee retention under pressure
+  or across restarts. Use configuration rules for durable deny policies.
+  Expired bans stop matching immediately. The loader reclaims them in batches
+  and speeds up collection at approximately 80% occupancy.
 * Unknown top-level names, empty files and embedded NUL bytes fail validation.
   If the previous configuration contained rules or the live table has entries
   (including unsaved CLI changes), reload requires a `filters` list. Use
@@ -216,6 +222,8 @@ Here are more details on the layout of the runtime configuration.
 | log_file | string | `/var/log/xdpfw.log` | The log file location. If the string is empty (`""`), the log file is disabled. |
 | interface | string \| list of strings | `NULL` | The network interface(s) to attach the XDP program to (usually retrieved with `ip a` or `ifconfig`). |
 | pin_maps | bool | `true` | Pins main BPF maps to `/sys/fs/bpf/xdpfw/[map_name]` on the file system. |
+| block_max_entries | int | `0` | IPv4 ban capacity. Zero uses the build's memory tier. |
+| block6_max_entries | int | `0` | IPv6 ban capacity. Zero uses the build's memory tier. |
 | update_time | int | `0` | How often to update the config and filtering rules from the file system in seconds (0 disables). |
 | no_stats | bool | `false` | Whether to enable or disable packet counters. Disabling packet counters will improve performance, but result in less visibility on what the XDP Firewall is doing. |
 | stats_per_second | bool | `false` | If true, packet counters and stats are calculated per second. `stdout_update_time` must be 1000 or less for this to work properly. |

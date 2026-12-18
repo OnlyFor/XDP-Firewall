@@ -3,17 +3,20 @@
 #include <unistd.h>
 
 // All writers use one stable inode, independent of config path and atomic renames.
-int lock_policy(void)
+static int policy_lock(int flags)
 {
     int fd = open("/run/xdpfw.lock", O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
-    if (fd < 0 || flock(fd, LOCK_EX) != 0)
+    if (fd < 0 || flock(fd, LOCK_EX | flags) != 0)
     {
-        perror("Cannot lock /run/xdpfw.lock");
+        if (!flags || errno != EWOULDBLOCK) perror("Cannot lock /run/xdpfw.lock");
         if (fd >= 0) close(fd);
         return -1;
     }
     return fd;
 }
+
+int lock_policy(void) { return policy_lock(0); }
+int try_lock_policy(void) { return policy_lock(LOCK_NB); }
 
 void cli_invalid(const char *arg)
 {

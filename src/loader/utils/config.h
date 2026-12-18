@@ -93,6 +93,7 @@ struct config
     char *log_file;
     unsigned int pin_maps : 1;
     int update_time;
+    int block_max_entries, block6_max_entries;
     unsigned int no_stats : 1;
     unsigned int stats_per_second : 1;
     int stdout_update_time;

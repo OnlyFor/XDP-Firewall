@@ -2,6 +2,9 @@ verbose = 2;
 log_file = "/var/log/xdpfw.log";
 interface = "ens18";
 update_time = 15;
+# 0 使用编译时内存档位。修改容量需要重启。LRU 满表时可淘汰尚未到期或永久的封禁。
+block_max_entries = 0;
+block6_max_entries = 0;
 no_stats = false;
 stats_per_second = false;
 stdout_update_time = 10000;

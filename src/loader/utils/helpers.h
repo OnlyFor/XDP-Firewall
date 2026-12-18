@@ -49,6 +49,7 @@ int read_local_port_range(const char* path, u16* min_port, u16* max_port);
 int read_sysctl_int(const char* path, int* value);
 
 int lock_policy(void);
+int try_lock_policy(void);
 int cli_option(int argc, char **argv, const char *shorts, const struct option *options);
 s64 cli_number(const char *arg, s64 min, s64 max);
 void cli_invalid(const char *arg) __attribute__((noreturn));

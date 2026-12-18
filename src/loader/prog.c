@@ -183,10 +183,12 @@ static void detach_attached_interfaces(config__t *cfg, struct xdp_program *prog,
 typedef struct
 {
     int stats, filters, policy, ranges;
+    int block[2], guard[2];
+    u32 capacity[2];
     int my_ip, arp, my_ip6, ndp;
 } policy_maps_t;
 
-static int prepare_policy(struct xdp_program *prog, policy_maps_t *m)
+static int prepare_policy(struct xdp_program *prog, policy_maps_t *m, const config__t *cfg)
 {
     // The selector and filter bank may still match when the shield ABI changes.
     struct bpf_object *obj = get_bpf_obj(prog);
@@ -213,6 +215,22 @@ static int prepare_policy(struct xdp_program *prog, policy_maps_t *m)
             fprintf(stderr, "Incompatible '%s'. Rebuild the loader and XDP object together.\n", caches[i].name);
             return -1;
         }
+    }
+    m->capacity[0] = cfg->block_max_entries ?: MAX_BLOCK;
+    m->capacity[1] = cfg->block6_max_entries ?: MAX_BLOCK;
+    for (int family = 0; family < 2; family++)
+    {
+#ifndef ENABLE_IPV6
+        if (family) { m->block[family] = -1; break; }
+#endif
+        const char *name = family ? "map_block6" : "map_block";
+        u32 key_size = family ? sizeof(u128) : sizeof(u32);
+        struct bpf_map *map = bpf_object__find_map_by_name(obj, name);
+        if (!map || bpf_map__set_max_entries(map, m->capacity[family])) return -1;
+        m->block[family] = prepare_map(prog, name, BPF_MAP_TYPE_LRU_HASH, key_size, sizeof(u64), m->capacity[family]);
+        m->guard[family] = prepare_map(prog, family ? "map_ban_guard6" : "map_ban_guard",
+                                      BPF_MAP_TYPE_HASH, key_size, sizeof(u32), MAX_BAN_GUARDS);
+        if (m->block[family] < 0 || m->guard[family] < 0) return -1;
     }
     m->stats = prepare_map(prog, "map_stats", BPF_MAP_TYPE_PERCPU_ARRAY, sizeof(u32), sizeof(stats_t), 1);
     if (m->stats < 0) return -1;
@@ -308,6 +326,13 @@ static void reload_failed(config__t *cfg)
 
 static void preserve_startup_settings(config__t *live, config__t *candidate)
 {
+    if (candidate->block_max_entries != live->block_max_entries ||
+        candidate->block6_max_entries != live->block6_max_entries)
+    {
+        log_msg(live, 0, 1, "[WARNING] Changed block map capacity requires a restart.");
+        candidate->block_max_entries = live->block_max_entries;
+        candidate->block6_max_entries = live->block6_max_entries;
+    }
     if (candidate->pin_maps != live->pin_maps)
     {
         log_msg(live, 0, 1, "[WARNING] Changed pin_maps requires a restart. Keeping startup pin settings.");
@@ -582,7 +607,7 @@ int main(int argc, char *argv[])
 #endif
 
     policy_maps_t maps = {0};
-    if (prepare_policy(prog, &maps) || apply_policy(&maps, &cfg, NULL))
+    if (prepare_policy(prog, &maps, &cfg) || apply_policy(&maps, &cfg, NULL))
     {
         log_msg(&cfg, 0, 1, "[ERROR] Initial policy failed. No interface was attached.");
         xdp_program__close(prog);
@@ -747,9 +772,44 @@ int main(int argc, char *argv[])
     int has_stats_tick = 0;
     u64 last_stats_ms = 0;
 
+    // Reclaim expired bans even without CLI pins or an external GC timer.
+    // Bound work per tick and yield to CLI writers. Rest between full walks.
+    block_gc_t gc[2] = {0};
+    int pressure[2] = {0};
+    u64 collect_at[2] = {start_ms + 1000, start_ms + 1000};
     while (cont)
     {
         u64 now_ms = get_monotonic_ms();
+        for (int family = 0; family < 2; family++)
+        {
+            if (maps.block[family] < 0 || now_ms < collect_at[family]) continue;
+            collect_at[family] = now_ms + (pressure[family] ? 50 : 100);
+            int gc_lock = try_lock_policy();
+            if (gc_lock < 0) continue;
+            int more = collect_block_batch(maps.block[family], maps.guard[family], family,
+                                           get_boot_nano_time(), &gc[family]);
+            close(gc_lock);
+            if (more <= 0)
+            {
+                if (more < 0) log_msg(&cfg, 0, 1, "[WARNING] Block GC failed for IPv%d.", family ? 6 : 4);
+                else
+                {
+                    block_gc_t *sample = &gc[family];
+                    // Batch walks are approximate under churn. Accelerate GC,
+                    // but never refuse new bans based on a stale occupancy.
+                    u64 percent = 100 * (sample->active + sample->skipped) / maps.capacity[family];
+                    int level = percent >= 95 ? 3 : percent >= 90 ? 2 : percent >= 80;
+                    if (level != pressure[family] || sample->recovered || cfg.verbose >= 5)
+                        log_msg(&cfg, 0, level > pressure[family],
+                                "[BLOCK] IPv%d active ~%llu/%u, permanent %llu, expired removed %llu, busy/changed %llu, recovered guards %llu, pressure %d.",
+                                family ? 6 : 4, sample->active, maps.capacity[family], sample->permanent,
+                                sample->deleted, sample->skipped, sample->recovered, level);
+                    pressure[family] = level;
+                }
+                gc[family] = (block_gc_t){0};
+                collect_at[family] = now_ms + ((more < 0 || !pressure[family]) ? 5000 : 1000);
+            }
+        }
 
         // Check if we should end the program.
         if (has_end_time && now_ms >= end_time_ms)
@@ -834,6 +894,12 @@ int main(int argc, char *argv[])
         // Flush buffered event logs and calculate/display stats on the unified stdout_update_time
         // interval while continuing to drain the kernel ringbuf promptly (prevents ringbuf overflow).
         int wait_ms = 500;
+        for (int family = 0; family < 2; family++)
+        {
+            if (maps.block[family] < 0) continue;
+            u64 delay = collect_at[family] > now_ms ? collect_at[family] - now_ms : 1;
+            if (delay < (u64)wait_ms) wait_ms = (int)delay;
+        }
         u64 interval_ms = (u64)cfg.stdout_update_time;
 
         if (!has_stats_tick || (now_ms - last_stats_ms) >= interval_ms)
