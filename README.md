@@ -28,9 +28,8 @@ All features can be enabled or disabled through the build-time configuration ([`
 * Ideal for mitigating **non-spoofed (D)DoS attacks**.
 
 ### 🌍 IP Range Dropping (CIDR)
-* Block entire **IP subnets** efficiently at the XDP level.
-* Supports **CIDR-based filtering** (e.g., `192.168.1.0/24`).
-* Disabled by default but can be enabled in [`config.h`](./src/common/config.h).
+* Drop traffic from [static IPv4 source prefixes](#static-ipv4-source-denies) before dynamic rules or outbound bypass.
+* Disabled by default. Manual GC prefix statistics work with this feature off.
 
 ### 📊 Real-Time Packet Counters
 * Track **allowed, dropped, and passed** packets in real time.
@@ -435,6 +434,51 @@ IP shield. Manual unblocking (`xdpfw-del -m 2`) revokes both before removing
 an active ban. Both operations skip the flow table scan. If revocation fails,
 the ban stays in place and the command reports an error. Mode 4 explicitly
 evicts cached flows without changing the ban.
+
+### Static IPv4 source denies
+
+**Check your management IP and outbound dependencies first.** Stage 2 checks
+`map_range_drop` after the single-IP block map and before source allowlists,
+cached flows, IP shields and outbound socket checks. A matching prefix also
+drops replies from servers in that range. A later ALLOW rule cannot make an
+exception. Avoid `0.0.0.0/0`, which covers every IPv4 source.
+
+1. Uncomment `#define ENABLE_IP_RANGE_DROP` in [config.h](./src/common/config.h).
+   Rebuild and install the loader, CLI tools and XDP object together, then
+   restart the service. This adds a prefix lookup for IPv4 packets that pass
+   the single-IP block check. Leave it disabled if you only need GC reports.
+2. Set the top-level `ip_drop_ranges` list in the active configuration.
+   The default limit is 4,096 entries (`MAX_IP_RANGES`). For example, to
+   drop one network and one individual source, use the following list.
+
+   ```ini
+   ip_drop_ranges = ( "192.0.2.0/24", "198.51.100.42/32" );
+   ```
+
+3. After editing the list, run `sudo systemctl reload xdpfw` and check the
+   loader log. A successful reload reconciles the entire list, including
+   removals. Use `ip_drop_ranges = ();` to clear all static prefixes.
+
+With `pin_maps = true`, mode 1 can also change a running firewall. The
+examples below add a prefix and then undo that change. Use `-c PATH` with
+both commands if the loader uses a nondefault configuration file.
+
+```bash
+sudo xdpfw-add -m 1 -d 203.0.113.0/24 -s
+sudo xdpfw-del -m 1 -d 203.0.113.0/24 -s
+```
+
+* `-s` also saves the change to the config file. Without it, a reload or
+  restart can replace the live edit. If saving fails after the map update,
+  check both the running policy and the file.
+* Host bits are masked, so `192.0.2.42/24` targets `192.0.2.0/24`. A bare
+  IPv4 address means `/32`. Deleting a narrower prefix leaves any covering
+  prefix in force. To allow one IP inside a denied range, split the range
+  into prefixes that exclude that IP.
+* Static prefixes have no expiry. GC and `preserve_blocks` do not manage them.
+  Use mode 2 with `--expires` for a timed single-IP ban. Removing that ban
+  does not lift a static CIDR deny, and removing a CIDR leaves individual
+  bans intact.
 
 ### General CLI Usage
 The following general CLI arguments are supported with these utilities.
