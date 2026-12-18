@@ -679,12 +679,7 @@ static __always_inline int handle_filter_drop(
     u16 src_port,
     u16 dst_port,
     u8 protocol,
-    u16 pkt_len,
     u64 now,
-    u64 ip_pps,
-    u64 ip_bps,
-    u64 flow_pps,
-    u64 flow_bps,
     int has_l4_ports,
     int allow_over_rate,
     const rule_ctx_t *rule)
@@ -706,13 +701,6 @@ static __always_inline int handle_filter_drop(
     (void)src_port;
     (void)dst_port;
     (void)protocol;
-#endif
-#ifndef ENABLE_FILTER_LOGGING
-    (void)pkt_len;
-    (void)ip_pps;
-    (void)ip_bps;
-    (void)flow_pps;
-    (void)flow_bps;
 #endif
     int shielded = 0;
     int block_skipped = 0;
@@ -786,7 +774,7 @@ static __always_inline int handle_filter_drop(
                          : block_failed ? FILTER_LOG_FLAG_BLOCK_FAILED
                          : (block_skipped ? FILTER_LOG_FLAG_BLOCK_SKIPPED : 0);
             log_filter_msg(iph, iph6, src_port, dst_port, protocol, now,
-                           ip_pps, ip_bps, flow_pps, flow_bps, pkt_len,
+                           rule->ip_pps, rule->ip_bps, rule->flow_pps, rule->flow_bps, rule->pkt_len,
                            (int)rule->matched_id, log_flags | FILTER_LOG_FLAG_RULE_SNAPSHOT, rule->block_time);
         }
     }

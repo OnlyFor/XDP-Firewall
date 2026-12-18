@@ -1843,6 +1843,13 @@ static void test_outbound_bypass(void)
         assert(run(ob_pkt, sh_tcp6_len) == XDP_DROP);
         assert(mock_block_updates == prev_blocks);
 #ifdef ENABLE_FILTER_LOGGING
+#ifndef ENABLE_OUTBOUND_BYPASS_LOG
+        // The fallback sampler shares the IPv4 rule slot across families.
+        assert(mock_log_submits == prev_logs);
+        mock_time_ns += NANO_TO_SEC;
+        assert(run(ob_pkt, sh_tcp6_len) == XDP_DROP);
+        assert(mock_block_updates == prev_blocks);
+#endif
         assert(mock_log_submits == prev_logs + 1);
         assert((mock_log_event.flags & FILTER_LOG_FLAG_BLOCK_SHIELDED) != 0);
 #endif

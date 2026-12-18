@@ -485,6 +485,8 @@ int xdp_prog_main(struct xdp_md *ctx)
     u32 generation = policy_generation();
     rule_ctx_t rule = {0};
     rule.bank = (generation & 1) * MAX_FILTERS;
+    // Reuse these fields after matching. Keeping separate copies live
+    // across the bpf_loop callback can exceed the BPF stack limit.
     rule.flow_pps = flow_pps;
     rule.flow_bps = flow_bps;
     rule.ip_pps = ip_pps;
@@ -531,7 +533,7 @@ int xdp_prog_main(struct xdp_md *ctx)
     {
         return finish_outbound_udp_unconn_defer(stats, iph, iph6, &src_ip6, &dst_ip6,
                                                 src_port, dst_port, now,
-                                                ip_pps ? ip_pps : flow_pps,
+                                                rule.ip_pps ? rule.ip_pps : rule.flow_pps,
                                                 unconn_rl_defer, &rule);
     }
 #endif
@@ -551,8 +553,7 @@ int xdp_prog_main(struct xdp_md *ctx)
         if (rule.action == 0)
         {
             return handle_filter_drop(stats, iph, iph6, &src_ip6, &dst_ip6,
-                                      src_port, dst_port, protocol, pkt_len, now,
-                                      ip_pps, ip_bps, flow_pps, flow_bps,
+                                      src_port, dst_port, protocol, now,
                                       has_l4_ports, allow_over_rate, &rule);
         }
 
@@ -594,7 +595,7 @@ int xdp_prog_main(struct xdp_md *ctx)
             ((cached && protocol == IPPROTO_TCP) || sample_allow_log(rule.matched_id, now)))
         {
             log_filter_msg(iph, iph6, src_port, dst_port, protocol, now,
-                            ip_pps, ip_bps, flow_pps, flow_bps, pkt_len,
+                            rule.ip_pps, rule.ip_bps, rule.flow_pps, rule.flow_bps, rule.pkt_len,
                             (int)rule.matched_id, FILTER_LOG_FLAG_RULE_SNAPSHOT | FILTER_LOG_FLAG_RULE_ALLOW,
                             cached ? rule.allow_time : 0);
         }
