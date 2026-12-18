@@ -358,9 +358,10 @@ ip_drop_ranges = ( "192.168.1.0/24", "10.3.0.0/24" );
 When the main BPF maps are pinned to the file system (depending on the `pin_maps` runtime option detailed above), this allows you to add or delete rules while the firewall is running using the `xdpfw-add` and `xdpfw-del` utilities.
 
 Manual blocking installs the ban before clearing the source's shield and
-cached flows. Manual unblocking (`xdpfw-del -m 2`) clears both before deleting
-the ban. If cleanup fails, the command reports an error and leaves the ban
-to its original expiry. Mode 4 clears cached state without changing the ban.
+cached flows. Manual unblocking (`xdpfw-del -m 2`) revokes the UDP admission
+ID and IP shield before removing an active ban. Old tuples can no longer match,
+so unblocking skips the flow table scan. If revocation fails, the ban stays in
+place. Mode 4 explicitly evicts cached flows without changing the ban.
 
 ### General CLI Usage
 The following general CLI arguments are supported with these utilities.
@@ -370,7 +371,7 @@ The following general CLI arguments are supported with these utilities.
 | -c, --cfg | `-c ./local/conf` | The path to the configuration file (required if the save argument is specified or if you're using dynamic filters mode). |
 | -s, --save | `-s` | Save changes in modes 0 and 1. Mode 0 builds the whole table from the specified config on each invocation. |
 | -m, --mode | `-m 1` | The mode to use (0 = dynamic filters, 1 = IP range drop list, 2 = source IP block list). For `xdpfw-del`, mode 3 sweeps expired entries and mode 4 evicts a source’s shield and cached flows. Both stop with an error if a sweep exceeds twice the map capacity. |
-| -i, --idx | `-i 3` | The index to update or delete when running in filters mode. |
+| -i, --idx | `-i 3` | 1-based filter index. `xdpfw-add -i` replaces the entire rule and requires `--action`. Omitted fields use defaults. `xdpfw-del -i` deletes the rule. |
 | -d, --ip | `-d 192.168.1.0/24` | The IP range or source IP when running in IP range drop list or source IP block list modes. |
 | -v, --v6 | `-v` | Parses and adds the IP address as IPv6 when running in source IP block list mode. |
 

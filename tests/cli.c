@@ -183,6 +183,11 @@ int main(void)
     CHECK(0, "-c", path, "--tcp", "1", "--action", "0", "--allow-time", "0");
     CHECK(0, "-c", path, "--tcp", "1", "--min-ttl", "-2");
     CHECK(0, "-c", path, "--tdport", "80");
+    CHECK(0, "-c", path, "-i", "1", "--tcp", "1");
+    CHECK(0, "-c", path, "--idx", "1", "-s", "--match-all");
+    CHECK(1, "-c", path, "-i", "1", "--tcp", "1", "--action", "0");
+    CHECK(1, "-c", path, "--idx", "1", "--tcp", "1", "--action", "1");
+    CHECK(1, "-c", path, "--tcp", "1");
     CHECK(1, "-c", path, "--tcp", "1", "--tdport", "80", "--action", "1");
     CHECK(1, "-c", path, "--match-all", "--action", "0");
 #ifdef ENABLE_FILTERS

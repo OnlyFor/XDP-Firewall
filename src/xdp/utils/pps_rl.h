@@ -1,26 +1,70 @@
 #pragma once
 
+// A negative signed deadline denotes a rollover. Saturation shortcuts must
+// skip it as well, or old counts could trigger a ban in the new window.
+static __always_inline int rl_window_elapsed(u64 now, u64 deadline)
+{
+    return (s64)now > (s64)deadline;
+}
+
+// The optional byte counter is compiled out for PPS-only buckets. Only
+// the rollover path needs a CAS. Publishing a new deadline and then storing
+// 1 would overwrite increments by CPUs which already saw the new window.
+static __always_inline u64 rl_window_bump(u64 *deadline, u64 *packets, u64 *bytes,
+                                          u64 now, u16 len, u64 *bps)
+{
+#ifdef ENABLE_PERCPU_LRU
+    if (now > *deadline)
+    {
+        *deadline = now + NANO_TO_SEC;
+        *packets = 1;
+        if (bytes) *bps = *bytes = len;
+        return 1;
+    }
+    if (bytes) *bps = (*bytes += len);
+    return ++*packets;
+#else
+    u64 prev = *(const volatile u64 *)deadline;
+    if (rl_window_elapsed(now, prev))
+    {
+        if (prev == RL_WINDOW_BUSY) goto rolling;
+        // Retire only the counts observed before winning the window.
+        // Competing increments after the snapshot survive either ordering.
+        u64 old_pps = *(const volatile u64 *)packets;
+        u64 old_bps = bytes ? *(const volatile u64 *)bytes : 0;
+        u64 seen = __sync_val_compare_and_swap(deadline, prev, RL_WINDOW_BUSY);
+        if (seen == prev)
+        {
+            u64 pps = __sync_add_and_fetch(packets, 1 - old_pps);
+            if (bytes) *bps = __sync_add_and_fetch(bytes, (u64)len - old_bps);
+            __sync_lock_test_and_set(deadline, now + NANO_TO_SEC);
+            return pps;
+        }
+        if (seen == RL_WINDOW_BUSY) goto rolling;
+    }
+    u64 pps = __sync_add_and_fetch(packets, 1);
+    if (bytes) *bps = __sync_add_and_fetch(bytes, len);
+    return pps;
+
+rolling:
+    // Never spin on another CPU. Count this packet, but do not use the
+    // previous window's partially retired totals to decide its verdict.
+    __sync_fetch_and_add(packets, 1);
+    if (bytes)
+    {
+        __sync_fetch_and_add(bytes, len);
+        *bps = len;
+    }
+    return 1;
+#endif
+}
+
 #if defined(ENABLE_TCP_SYN_IP_RL) || defined(ENABLE_TCP_SYN_GLOBAL_RL) || \
     defined(ENABLE_ICMP_IP_RL) || defined(ENABLE_ICMP_GLOBAL_RL) || \
     (defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && (TCP_NO_SOCK_PASS_MAX_PPS > 0))
 static __always_inline u64 pps_rl_bump(pps_rl_stats_t *st, u64 now)
 {
-    if (now > st->next_update)
-    {
-        st->pps = 1;
-#ifdef ENABLE_PERCPU_LRU
-        st->next_update = now + NANO_TO_SEC;
-#else
-        __sync_lock_test_and_set(&st->next_update, now + NANO_TO_SEC);
-#endif
-        return 1;
-    }
-#ifdef ENABLE_PERCPU_LRU
-    st->pps++;
-    return st->pps;
-#else
-    return __sync_add_and_fetch(&st->pps, 1);
-#endif
+    return rl_window_bump(&st->next_update, &st->pps, NULL, now, 0, NULL);
 }
 #endif
 
@@ -56,7 +100,7 @@ static __always_inline u64 pps_rl_global_check(pps_rl_stats_t *st, u64 max_pps, 
         return 0;
     }
     // Read-only saturation short-circuit: once over cap in this 1s window, avoid LOCK XADD bouncing.
-    if (now <= *(const volatile u64 *)&st->next_update)
+    if (!rl_window_elapsed(now, *(const volatile u64 *)&st->next_update))
     {
         u64 pps = *(const volatile u64 *)&st->pps;
         if (pps > max_pps)

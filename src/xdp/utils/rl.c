@@ -7,39 +7,9 @@ static __always_inline int rl_exceeds(u64 pps, u64 bps, u64 max_pps, u64 max_bps
     return (max_pps > 0 && pps > max_pps) || (max_bps > 0 && bps > max_bps);
 }
 
-static __always_inline void rl_inc_stats(cl_stats_t *stats, u16 pkt_len, u64 *pps, u64 *bps)
-{
-#ifdef ENABLE_PERCPU_LRU
-    // Per-CPU LRU map: each CPU owns its slot exclusively, no atomic LOCK XADD needed.
-    stats->pps++;
-    stats->bps += pkt_len;
-    *pps = stats->pps;
-    *bps = stats->bps;
-#else
-    // Shared LRU map: increment PPS and BPS atomically across CPUs.
-    *pps = __sync_add_and_fetch(&stats->pps, 1);
-    *bps = __sync_add_and_fetch(&stats->bps, pkt_len);
-#endif
-}
-
 static __always_inline void rl_cl_stats_bump(cl_stats_t *stats, u16 pkt_len, u64 now, u64 *pps, u64 *bps)
 {
-    if (now > stats->next_update)
-    {
-        stats->pps = 1;
-        stats->bps = pkt_len;
-#ifdef ENABLE_PERCPU_LRU
-        stats->next_update = now + NANO_TO_SEC;
-#else
-        __sync_lock_test_and_set(&stats->next_update, now + NANO_TO_SEC);
-#endif
-        *pps = 1;
-        *bps = pkt_len;
-    }
-    else
-    {
-        rl_inc_stats(stats, pkt_len, pps, bps);
-    }
+    *pps = rl_window_bump(&stats->next_update, &stats->pps, &stats->bps, now, pkt_len, bps);
 }
 
 #if defined(ENABLE_RL_IP) || defined(ENABLE_RL_FLOW) || defined(ENABLE_OUTBOUND_UDP_UNCONN_IP_RL)
@@ -144,7 +114,7 @@ static __always_inline cl_stats_t *outbound_udp_port_stats_get(u16 dport_host)
 
 static __always_inline int outbound_udp_port_is_saturated(const cl_stats_t *stats, u64 now)
 {
-    if (!stats || now > *(const volatile u64 *)&stats->next_update)
+    if (!stats || rl_window_elapsed(now, *(const volatile u64 *)&stats->next_update))
     {
         return 0;
     }

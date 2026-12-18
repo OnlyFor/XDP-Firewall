@@ -38,7 +38,7 @@ typedef struct {
     int block, guard, shield, flows, udp, v6;
 } peer_maps_t;
 
-int open_peer_maps(peer_maps_t *maps, int v6);
+int open_peer_maps(peer_maps_t *m, int v6, int with_flows);
 void close_peer_maps(peer_maps_t *maps);
 int set_manual_block(const peer_maps_t *maps, const void *ip, u64 seconds);
 int retire_peer(const peer_maps_t *maps, const void *ip, int revoke_udp, int best_effort, u64 *removed);

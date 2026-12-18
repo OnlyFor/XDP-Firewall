@@ -15,7 +15,7 @@ static u32 enabled;
 static int protocol, blocked, shielded, expired, deleted;
 static int bad_size, udp_error, changed_ban, block_error, retained;
 static u64 udp_token = 7;
-static int unban, unban_step, missing_flows, fail_flow;
+static int unban, unban_step, fail_shield;
 static unsigned char unban_ip[16];
 
 static int key_index(const void *key)
@@ -48,7 +48,7 @@ int bpf_obj_get(const char *path)
     if (!strcmp(name, "map_policy")) return POLICY;
     if (!strcmp(name, "map_allow_ip6")) return SHIELD6;
     if (!strcmp(name, "map_block6")) return BLOCK6;
-    if (missing_flows && !strncmp(name, "map_allow", 9) && !strstr(name, "_ip")) return fail(ENOENT);
+    if (unban) assert(strcmp(name, "map_allow") && strcmp(name, "map_allow6"));
     if (!strcmp(name, "map_allow")) return FLOW4;
     if (!strcmp(name, "map_allow6")) return FLOW6;
     if (!strncmp(name, "map_allow_ip", 12)) return SHIELD;
@@ -100,13 +100,7 @@ int bpf_map_get_next_key(int fd, const void *key, void *next)
         memcpy(next, keys[i], width);
         return 0;
     }
-    if (unban)
-    {
-        assert(blocked && unban_step == 1 && owner == BAN_GUARD_MANUAL);
-        if (key) return fail(ENOENT);
-        memcpy(next, unban_ip, fd == FLOW4 ? 4 : 16);
-        return 0;
-    }
+    assert(!unban); // Emergency unblocking must never walk the tuple LRU.
     if (churn && fd == FLOW4)
     {
         assert(++steps <= 3);
@@ -152,6 +146,9 @@ int bpf_map_lookup_elem(int fd, const void *key, void *value)
     {
         if (udp_error) return fail(udp_error);
         *(udp_admission_t *)value = (udp_admission_t){.udp_id = udp_token};
+#if defined(ENABLE_ALLOW_CACHE) && !defined(ENABLE_PERCPU_LRU)
+        if (unban) ((udp_admission_t *)value)->rate.next_update = RL_WINDOW_BUSY;
+#endif
         return 0;
     }
     if (fd == BLOCK6) fd = BLOCK;
@@ -161,7 +158,7 @@ int bpf_map_lookup_elem(int fd, const void *key, void *value)
     if (fd == BLOCK && !blocked) return fail(ENOENT);
     if (fd == SHIELD && !shielded) return fail(ENOENT);
     if (fd == SHIELD && shielded < 0) return fail(EIO);
-    if (fd == BLOCK) *(u64 *)value = changed_ban && unban_step == 2 ? ~0ULL : 0;
+    if (fd == BLOCK) *(u64 *)value = changed_ban && unban_step == 1 ? ~0ULL : 0;
     else if (fd == SHIELD)
         *(shield_value_t *)value = (shield_value_t){.outbound_expires = ~0ULL,
             .inbound = {.expires = shielded >= 2 ? ~0ULL : 0, .generation = shielded == 5 ? ALLOW_GENERATION_BUSY : (shielded == 3),
@@ -188,6 +185,9 @@ int bpf_map_update_elem(int fd, const void *key, const void *value, __u64 flags)
         assert(unban && blocked && flags == BPF_EXIST && !unban_step);
         assert(fd == (unban == 6 ? UDP6 : UDP4));
         assert(!((const udp_admission_t *)value)->udp_id);
+#if defined(ENABLE_ALLOW_CACHE) && !defined(ENABLE_PERCPU_LRU)
+        assert(!((const udp_admission_t *)value)->rate.next_update);
+#endif
         udp_token = 0;
         return 0;
     }
@@ -222,13 +222,13 @@ int bpf_map_delete_elem(int fd, const void *key)
     if (unban)
     {
         assert(blocked && !memcmp(key, unban_ip, unban == 6 ? 16 : 4));
-        if (fd == SHIELD || fd == SHIELD6) assert(unban_step == 0);
-        else if (fd == FLOW4 || fd == FLOW6)
+        assert(owner == BAN_GUARD_MANUAL);
+        if (fd == SHIELD || fd == SHIELD6)
         {
-            assert(unban_step == 1);
-            if (fail_flow) return fail(EIO);
+            assert(!unban_step);
+            if (fail_shield) return fail(EIO);
         }
-        else { assert((fd == BLOCK || fd == BLOCK6) && unban_step == 2); blocked = 0; }
+        else { assert((fd == BLOCK || fd == BLOCK6) && unban_step == 1); blocked = 0; }
         unban_step++;
         return 0;
     }
@@ -340,18 +340,17 @@ static void test_unban(int v6)
     assert(xdpfw_del_main(n, args) && blocked && !unban_step && udp_token == 7);
     udp_error = 0;
 #endif
-    missing_flows = 1;
+    fail_shield = 1;
     unban_step = optind = 0;
-    assert(xdpfw_del_main(n, args) && blocked && !unban_step);
-    missing_flows = 0;
-    fail_flow = 1;
-    optind = 0;
-    assert(xdpfw_del_main(n, args) && blocked && unban_step == 1 && !owner);
-    fail_flow = unban_step = optind = 0;
+    assert(xdpfw_del_main(n, args) && blocked && !unban_step && !owner);
+#ifdef ENABLE_ALLOW_CACHE
+    assert(!udp_token);
+#endif
+    fail_shield = optind = 0;
     changed_ban = 1;
-    assert(xdpfw_del_main(n, args) && blocked && unban_step == 2);
+    assert(xdpfw_del_main(n, args) && blocked && unban_step == 1 && !owner);
     changed_ban = unban_step = optind = 0;
-    assert(!xdpfw_del_main(n, args) && !blocked && unban_step == 3);
+    assert(!xdpfw_del_main(n, args) && !blocked && unban_step == 2 && !owner);
     unban = 0;
 }
 

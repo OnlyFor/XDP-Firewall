@@ -72,7 +72,7 @@ int main(int argc, char *argv[])
         printf("  -c, --cfg         The path to the config file (default /etc/xdpfw/xdpfw.conf).\n");
         printf("  -s, --save        Saves the new config to disk (modes 0 and 1).\n");
         printf("  -m, --mode        The mode to use (0 = filters, 1 = IPv4 range drop, 2 = IP block map).\n");
-        printf("  -i, --idx         The filters index to update when using filters mode (0) (index starts from 1; retrieve index using xdpfw -l).\n");
+        printf("  -i, --idx         Replace the entire rule at this 1-based index (mode 0, see xdpfw -l). Requires --action. Omitted fields use defaults.\n");
         printf("  -d, --ip          The IP range or single IP to add (for modes 1 and 2).\n");
         printf("  -v, --v6          If set, parses IP address as IPv6 when adding to block map (for mode 2).\n");
         printf("  -e, --expires     Block duration in seconds (mode 2, omitted or 0 = indefinite).\n\n");
@@ -476,7 +476,7 @@ int main(int argc, char *argv[])
             return EXIT_FAILURE;
         }
         peer_maps_t maps;
-        if (open_peer_maps(&maps, cli.v6) || set_manual_block(&maps, ip, cli.expires))
+        if (open_peer_maps(&maps, cli.v6, 1) || set_manual_block(&maps, ip, cli.expires))
         {
             perror("Cannot install block");
             return EXIT_FAILURE;

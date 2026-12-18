@@ -310,6 +310,7 @@ void parse_cli(cli_t* cli, int argc, char* argv[])
         cli_invalid("--mode");
     if (cli->mode == 0)
     {
+        if (cli->idx && cli->action < 0) cli_invalid("--idx replaces the entire rule and requires --action");
         int match = cli->src_ip || cli->dst_ip || cli->src_ip6 || cli->dst_ip6 ||
                     cli->tcp_enabled == 1 || cli->udp_enabled == 1 || cli->icmp_enabled == 1 ||
                     cli->min_ttl >= 0 || cli->max_ttl >= 0 || cli->min_len >= 0 ||

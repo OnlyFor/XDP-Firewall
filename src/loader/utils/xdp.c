@@ -848,13 +848,13 @@ void close_peer_maps(peer_maps_t *m)
     if (m->block >= 0) close(m->block);
 }
 
-int open_peer_maps(peer_maps_t *m, int v6)
+int open_peer_maps(peer_maps_t *m, int v6, int with_flows)
 {
     *m = (peer_maps_t){.v6 = v6, .udp = -1};
     m->block = get_map_fd_pin(XDP_MAP_PIN_DIR, v6 ? "map_block6" : "map_block");
     m->guard = get_map_fd_pin(XDP_MAP_PIN_DIR, v6 ? "map_ban_guard6" : "map_ban_guard");
     m->shield = get_map_fd_pin(XDP_MAP_PIN_DIR, v6 ? "map_allow_ip6" : "map_allow_ip");
-    m->flows = get_map_fd_pin(XDP_MAP_PIN_DIR, v6 ? "map_allow6" : "map_allow");
+    m->flows = with_flows ? get_map_fd_pin(XDP_MAP_PIN_DIR, v6 ? "map_allow6" : "map_allow") : -1;
 #ifdef ENABLE_ALLOW_CACHE
     m->udp = get_map_fd_pin(XDP_MAP_PIN_DIR, v6 ? "map_udp_id6" : "map_udp_id");
     if (m->udp < 0)
@@ -863,7 +863,7 @@ int open_peer_maps(peer_maps_t *m, int v6)
         return -1;
     }
 #endif
-    if (m->block >= 0 && m->guard >= 0 && m->shield >= 0 && m->flows >= 0) return 0;
+    if (m->block >= 0 && m->guard >= 0 && m->shield >= 0 && (!with_flows || m->flows >= 0)) return 0;
     close_peer_maps(m);
     return -1;
 }
@@ -940,7 +940,29 @@ static int remove_expired_block(int block, int guard, const void *ip, u64 expect
     return bpf_map_delete_elem(guard, ip) ? -1 : ret;
 }
 
-// Hold the manual marker across the entire drain, including the first
+static int revoke_peer_grants(const peer_maps_t *m, const void *ip, int revoke_udp, int best_effort)
+{
+    int failed = 0;
+#ifdef ENABLE_ALLOW_CACHE
+    if (revoke_udp && revoke_blocked_udp(m->udp, ip))
+    {
+        if (!best_effort) return -1;
+        failed = 1;
+    }
+#else
+    (void)revoke_udp;
+#endif
+    if (bpf_map_delete_elem(m->shield, ip) && errno != ENOENT)
+    {
+        if (!best_effort) return -1;
+        failed = 1;
+    }
+    return failed ? -1 : 0;
+}
+
+// TCP and UDP tuples require a matching nonzero admission ID. Re-admission
+// allocates a fresh ID, so unblocking never needs to walk the tuple LRU.
+// Hold the manual marker across grant revocation, including the first
 // lookup. An LRU eviction cannot be followed by a same-key reinsert until
 // we release the marker, even if a replacement would have the same TTL.
 int clear_manual_block(const peer_maps_t *m, const void *ip)
@@ -951,7 +973,7 @@ int clear_manual_block(const peer_maps_t *m, const void *ip)
     if (!bpf_map_lookup_elem(m->block, ip, &until))
     {
         u64 now = get_boot_nano_time();
-        if (now && (!ban_in_force(until, now) || !retire_peer(m, ip, 1, 0, NULL)))
+        if (now && (!ban_in_force(until, now) || !revoke_peer_grants(m, ip, 1, 0)))
             ret = delete_matching_block(m->block, ip, until);
     }
     return bpf_map_delete_elem(m->guard, ip) ? -1 : ret;
@@ -1038,23 +1060,10 @@ int set_manual_block(const peer_maps_t *m, const void *ip, u64 seconds)
 
 int retire_peer(const peer_maps_t *m, const void *ip, int revoke_udp, int best_effort, u64 *removed)
 {
-    int failed = 0;
-#ifdef ENABLE_ALLOW_CACHE
-    if (revoke_udp && revoke_blocked_udp(m->udp, ip))
-    {
-        if (!best_effort) return -1;
-        failed = 1;
-    }
-#else
-    (void)revoke_udp;
-#endif
-    if (bpf_map_delete_elem(m->shield, ip) && errno != ENOENT)
-    {
-        if (!best_effort) return -1;
-        failed = 1;
-    }
+    int ret = revoke_peer_grants(m, ip, revoke_udp, best_effort);
+    if (ret && !best_effort) return ret;
     if (evict_allow_flows(m->flows, m->v6, ip, removed)) return -1;
-    return failed ? -1 : 0;
+    return ret;
 }
 
 // Called only after installing the block. Stage 2 then prevents new
@@ -1066,6 +1075,11 @@ int revoke_blocked_udp(int fd, const void *ip)
     if (bpf_map_lookup_elem(fd, ip, &source)) return errno == ENOENT ? 0 : -1;
     if (!source.udp_id) return 0;
     source.udp_id = 0;
+#if defined(ENABLE_ALLOW_CACHE) && !defined(ENABLE_PERCPU_LRU)
+    // A whole-value replacement must not strand a transient XDP marker.
+    // The previous window has already expired when a rollover is claimed.
+    if (source.rate.next_update == RL_WINDOW_BUSY) source.rate = (cl_stats_t){0};
+#endif
     if (bpf_map_update_elem(fd, ip, &source, BPF_EXIST)) return errno == ENOENT ? 0 : -1;
     return 0;
 }

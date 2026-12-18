@@ -2083,8 +2083,33 @@ static void test_block_merge(void)
 #endif
 }
 
+static void test_rate_rollover(void)
+{
+    cl_stats_t rate = {.pps = 70, .bps = 9000, .next_update = 100};
+    u64 bps;
+    assert(rl_window_bump(&rate.next_update, &rate.pps, &rate.bps, 100, 60, &bps) == 71);
+    assert(bps == 9060 && rate.next_update == 100);
+    assert(rl_window_bump(&rate.next_update, &rate.pps, &rate.bps, 101, 80, &bps) == 1);
+    assert(rate.pps == 1 && bps == 80 && rate.bps == 80 && rate.next_update == 101 + NANO_TO_SEC);
+    pps_rl_stats_t bucket = {.pps = 99, .next_update = 100};
+    assert(rl_window_bump(&bucket.next_update, &bucket.pps, NULL, 101, 0, NULL) == 1);
+    assert(bucket.pps == 1 && bucket.next_update == 101 + NANO_TO_SEC);
+#ifndef ENABLE_PERCPU_LRU
+    // Simulate arrival while another CPU owns rollover. The old totals
+    // must neither trigger a drop nor be overwritten by the contender.
+    rate = (cl_stats_t){.pps = 70, .bps = 9000, .next_update = RL_WINDOW_BUSY};
+    assert(rl_window_bump(&rate.next_update, &rate.pps, &rate.bps, 101, 80, &bps) == 1);
+    assert(bps == 80 && rate.pps == 71 && rate.bps == 9080 && rate.next_update == RL_WINDOW_BUSY);
+#if defined(ENABLE_TCP_SYN_GLOBAL_RL) || defined(ENABLE_ICMP_GLOBAL_RL)
+    bucket = (pps_rl_stats_t){.pps = 99, .next_update = RL_WINDOW_BUSY};
+    assert(pps_rl_global_check(&bucket, 10, 101) == 1 && bucket.pps == 100);
+#endif
+#endif
+}
+
 int main(void)
 {
+    test_rate_rollover();
 #ifdef ENABLE_UDP_JUNK_FILTER
     assert(is_udp_amp_port(137, 443) && is_udp_junk_port(138));
     assert(is_udp_amp_port(68, 443) && !is_udp_junk_port(68));

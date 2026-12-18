@@ -140,7 +140,7 @@ static int maintain_family(int v6, u64 now, u32 generation, const void *evict)
     const char *shield_name = v6 ? "map_allow_ip6" : "map_allow_ip";
     const char *block_name = v6 ? "map_block6" : "map_block";
     peer_maps_t m;
-    if (open_peer_maps(&m, v6)) return -1;
+    if (open_peer_maps(&m, v6, 1)) return -1;
     int ret = -1;
     if (evict)
     {
@@ -349,9 +349,9 @@ int main(int argc, char *argv[])
         }
 
         // The writer lock does not stop XDP. Keep the block in force while
-        // draining stale grants and tuples, including when a sweep fails.
+        // revoking source grants. No tuple sweep is needed for unblocking.
         peer_maps_t maps;
-        if (open_peer_maps(&maps, cli.v6)) return EXIT_FAILURE;
+        if (open_peer_maps(&maps, cli.v6, 0)) return EXIT_FAILURE;
         int removed = clear_manual_block(&maps, ip);
         close_peer_maps(&maps);
         if (removed != 1)
