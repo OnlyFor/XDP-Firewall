@@ -318,7 +318,7 @@ int xdp_prog_main(struct xdp_md *ctx)
             src_port = tcph->source;
             dst_port = tcph->dest;
             has_l4_ports = 1;
-            is_pure_syn = (tcph->syn && !tcph->ack && !tcph->rst && !tcph->fin);
+            is_pure_syn = tcp_is_pure_syn(tcph);
             break;
 
         case IPPROTO_UDP:

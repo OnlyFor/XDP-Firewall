@@ -18,7 +18,7 @@
 #ifdef ENABLE_TCP_INBOUND_SOCK_CHECK
 static __always_inline int classify_orphan_tcp(const struct tcphdr *tcp)
 {
-    if (tcp->syn && !tcp->ack && !tcp->rst && !tcp->fin)
+    if (tcp_is_pure_syn(tcp))
     {
         return INBOUND_TCP_OK;
     }
@@ -278,6 +278,26 @@ static __always_inline int tcp_grant_matches(const allow_value_t *flow, const sh
     return tcp_grant_matches_gen(flow, peer, now, policy_generation());
 }
 
+// Both families use identical generation and source-grant checks. Only
+// the tuple layout and the map pair differ.
+static __always_inline int check_cached_tuple(void *flows, void *shields, const void *key,
+                                              const void *ip, u8 protocol, u8 mode, u64 now, u64 udp_id)
+{
+    allow_value_t *flow = bpf_map_lookup_elem(flows, key);
+    if (!flow) return 0;
+    u32 gen = policy_generation();
+    if (!allow_valid_gen(flow, now, gen)) return 0;
+    if (mode == ALLOW_CACHE_LOOKUP)
+    {
+        if (protocol != IPPROTO_TCP)
+            return udp_id && flow->admission_id == udp_id;
+        shield_value_t *peer = bpf_map_lookup_elem(shields, ip);
+        if (tcp_grant_matches_gen(flow, peer, now, gen)) return 1;
+    }
+    bpf_map_delete_elem(flows, key);
+    return 0;
+}
+
 static __noinline int allow_cache_check4(u32 src_ip, u32 dst_ip, u64 ports_proto, u64 now, u64 udp_id)
 {
     u8 mode = ports_proto >> 40;
@@ -288,33 +308,8 @@ static __noinline int allow_cache_check4(u32 src_ip, u32 dst_ip, u64 ports_proto
     akey.dst_port = (u16)((ports_proto >> 16) & 0xFFFF);
     akey.protocol = (u8)(ports_proto >> 32);
 
-    allow_value_t *allowed = bpf_map_lookup_elem(&map_allow, &akey);
-    u32 gen = policy_generation();
-    if (allow_valid_gen(allowed, now, gen))
-    {
-        if (mode == ALLOW_CACHE_LOOKUP)
-        {
-            if (akey.protocol == IPPROTO_TCP)
-            {
-                shield_value_t *peer = bpf_map_lookup_elem(&map_allow_ip, &src_ip);
-                if (!tcp_grant_matches_gen(allowed, peer, now, gen))
-                {
-                    bpf_map_delete_elem(&map_allow, &akey);
-                    return 0;
-                }
-            }
-            else if (!udp_id || allowed->admission_id != udp_id)
-            {
-                // A racing writer may already have replaced the tuple.
-                // Leave stale entries for a successful refill or GC.
-                return 0;
-            }
-            return 1;
-        }
-        bpf_map_delete_elem(&map_allow, &akey);
-    }
-
-    return 0;
+    return check_cached_tuple(&map_allow, &map_allow_ip, &akey, &src_ip,
+                              akey.protocol, mode, now, udp_id);
 }
 
 // Allocated on new TCP grants and first UDP admissions. Maps and sequence
@@ -439,33 +434,8 @@ static __noinline int allow_cache_check6(const u128 *src_ip6, const u128 *dst_ip
     akey6.dst_port = (u16)((ports_proto >> 16) & 0xFFFF);
     akey6.protocol = (u8)(ports_proto >> 32);
 
-    allow_value_t *allowed6 = bpf_map_lookup_elem(&map_allow6, &akey6);
-    u32 gen = policy_generation();
-    if (allow_valid_gen(allowed6, now, gen))
-    {
-        if (mode == ALLOW_CACHE_LOOKUP)
-        {
-            if (akey6.protocol == IPPROTO_TCP)
-            {
-                shield_value_t *peer6 = bpf_map_lookup_elem(&map_allow_ip6, &akey6.src_ip6);
-                if (!tcp_grant_matches_gen(allowed6, peer6, now, gen))
-                {
-                    bpf_map_delete_elem(&map_allow6, &akey6);
-                    return 0;
-                }
-            }
-            else if (!udp_id || allowed6->admission_id != udp_id)
-            {
-                // A racing writer may already have replaced the tuple.
-                // Leave stale entries for a successful refill or GC.
-                return 0;
-            }
-            return 1;
-        }
-        bpf_map_delete_elem(&map_allow6, &akey6);
-    }
-
-    return 0;
+    return check_cached_tuple(&map_allow6, &map_allow_ip6, &akey6, &akey6.src_ip6,
+                              akey6.protocol, mode, now, udp_id);
 }
 
 static __noinline int allow_cache_insert6(const u128 *src_ip6, const u128 *dst_ip6, u64 ports_proto, u64 now, allow_value_t *entry)

@@ -260,6 +260,10 @@
 #endif
 
 // Stage 5/6 垃圾目的端口单一数据源（供运行时匹配与编译期 OUTBOUND_PORT 冲突校验共同引用）
+// Suspicious source ports on a pure SYN, independent of destination policy.
+#define TCP_SYN_SPOOF_SPORTS(PORT, RANGE) \
+    RANGE(20, 23) PORT(25) PORT(53) PORT(80) PORT(110) PORT(123) PORT(143) PORT(443)
+
 #define TCP_JUNK_PORTS(PORT, RANGE) \
     PORT(20)             /* FTP data */ \
     PORT(21)             /* FTP control */ \
@@ -291,10 +295,10 @@
     PORT(53413)          /* Netis backdoor scan */ \
     PORT(55552)          /* Mirai variant */
 
-#define UDP_JUNK_PORTS(PORT, RANGE) \
+// 两个方向共用的端口只定义一次。仅源端口命中时只丢包，目的端口另走封禁策略。
+#define UDP_JUNK_SHARED_PORTS(PORT, RANGE) \
     PORT(17)             /* QOTD */ \
     PORT(19)             /* Chargen */ \
-    PORT(67)             /* DHCP server */ \
     PORT(69)             /* TFTP */ \
     PORT(111)            /* rpcbind/Portmapper */ \
     RANGE(137, 138)      /* NetBIOS */ \
@@ -304,14 +308,23 @@
     PORT(623)            /* IPMI */ \
     PORT(1434)           /* MS-SQL Browser */ \
     PORT(1900)           /* UPnP/SSDP */ \
+    PORT(5353)           /* mDNS */ \
+    PORT(5355)           /* LLMNR */ \
+    PORT(5683)           /* CoAP/LwM2M */ \
+    PORT(11211)          /* Memcached */
+
+#define UDP_AMP_SPORTS(PORT, RANGE) \
+    UDP_JUNK_SHARED_PORTS(PORT, RANGE) \
+    PORT(68)             /* DHCP client */ \
+    PORT(3702)           /* WS-Discovery */
+
+#define UDP_JUNK_PORTS(PORT, RANGE) \
+    UDP_JUNK_SHARED_PORTS(PORT, RANGE) \
+    PORT(67)             /* DHCP server */ \
     PORT(1968)           /* Cisco SLA / scan */ \
     PORT(3418)           /* IoT M2M */ \
     PORT(4466)           /* Common scan port */ \
     PORT(5060)           /* SIP */ \
-    PORT(5353)           /* mDNS */ \
-    PORT(5355)           /* LLMNR */ \
-    PORT(5683)           /* CoAP/LwM2M */ \
-    PORT(11211)          /* Memcached */ \
     PORT(17185)          /* VxWorks WDB / IoT worm */ \
     PORT(21027)          /* Syncthing */ \
     PORT(27015)          /* Steam/Source Engine query */ \

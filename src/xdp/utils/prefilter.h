@@ -537,15 +537,9 @@ static __always_inline int prefilter_tcp_junk(
     }
 
     // ---- Step 2: Illegal pure SYN (doff < 6, window == 0, spoofed sport, or non-TFO data) ----
-    if (tcph_j->syn && !tcph_j->ack)
+    if (tcp_is_pure_syn(tcph_j))
     {
-        int spoofed_syn_sport = (
-            sport == 20 || sport == 21 || sport == 22  || sport == 23  ||
-            sport == 25 || sport == 53 || sport == 80  || sport == 110 ||
-            sport == 123 || sport == 143 || sport == 443
-        );
-
-        if (tcph_j->doff < 6 || tcph_j->window == 0 || spoofed_syn_sport)
+        if (tcph_j->doff < 6 || tcph_j->window == 0 || is_spoofed_syn_port(sport))
         {
 #if JUNK_FILTER_BLOCK_TIME > 0
             junk_block_src(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP, sport, dport, XDP_REASON_DROP_TCP_BAD_SYN);
@@ -697,28 +691,7 @@ static __always_inline int prefilter_udp_junk(
     }
 
     // ---- Step D: UDP Reflection / Amplification Source Ports (sport) ----
-    int amp_sport = (
-        sport == 17    ||                  // QOTD (~100x amp)
-        sport == 19    ||                  // Chargen (~358x amp)
-        sport == 68    ||                  // DHCP client
-        sport == 69    ||                  // TFTP
-        sport == 111   ||                  // rpcbind/Portmapper
-        (sport >= 137 && sport <= 138) ||  // NetBIOS
-        sport == 161   ||                  // SNMP
-        sport == 389   ||                  // CLDAP (~56-70x amp)
-        sport == 520   ||                  // RIP
-        sport == 623   ||                  // IPMI
-        sport == 1434  ||                  // MS-SQL Browser
-        sport == 1900  ||                  // UPnP/SSDP
-        sport == 3702  ||                  // WS-Discovery
-        sport == 5353  ||                  // mDNS
-        sport == 5355  ||                  // LLMNR
-        sport == 5683  ||                  // CoAP
-        sport == 11211 ||                  // Memcached (~50000x amp)
-        IS_UDP_AMP_PRIV_SPORT(sport, dport) || // DNS/NTP amp to non-matching privileged ports
-        0);
-
-    if (amp_sport)
+    if (is_udp_amp_port(sport, dport))
     {
         inc_pkt_stats(stats, XDP_REASON_DROP_UDP_AMP_SPORT);
         return XDP_DROP;

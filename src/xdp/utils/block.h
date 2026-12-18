@@ -1,14 +1,24 @@
 #pragma once
 
+static __always_inline int tcp_is_pure_syn(const struct tcphdr *tcp)
+{
+    return tcp->syn && !tcp->ack && !tcp->rst && !tcp->fin;
+}
+
 #if defined(ENABLE_TCP_JUNK_FILTER) || defined(ENABLE_UDP_JUNK_FILTER)
-#define JUNK_MATCH_PORT(p)       (dport == (p)) ||
-#define JUNK_MATCH_RANGE(lo, hi) (dport >= (lo) && dport <= (hi)) ||
+#define JUNK_MATCH_PORT(p)       (port == (p)) ||
+#define JUNK_MATCH_RANGE(lo, hi) (port >= (lo) && port <= (hi)) ||
 #endif
 
 #ifdef ENABLE_TCP_JUNK_FILTER
 #include <linux/tcp.h>
 
-static __noinline int is_tcp_junk_port(u16 dport)
+static __always_inline int is_spoofed_syn_port(u16 port)
+{
+    return (TCP_SYN_SPOOF_SPORTS(JUNK_MATCH_PORT, JUNK_MATCH_RANGE) 0);
+}
+
+static __noinline int is_tcp_junk_port(u16 port)
 {
     return (TCP_JUNK_PORTS(JUNK_MATCH_PORT, JUNK_MATCH_RANGE) 0);
 }
@@ -109,7 +119,12 @@ static __always_inline int tcp_has_tfo_cookie(struct tcphdr *tcph, void *data_en
 #endif
 
 #ifdef ENABLE_UDP_JUNK_FILTER
-static __noinline int is_udp_junk_port(u16 dport)
+static __always_inline int is_udp_amp_port(u16 port, u16 dest)
+{
+    return (UDP_AMP_SPORTS(JUNK_MATCH_PORT, JUNK_MATCH_RANGE) IS_UDP_AMP_PRIV_SPORT(port, dest));
+}
+
+static __noinline int is_udp_junk_port(u16 port)
 {
     return (UDP_JUNK_PORTS(JUNK_MATCH_PORT, JUNK_MATCH_RANGE) 0);
 }

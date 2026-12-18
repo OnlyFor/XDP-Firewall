@@ -2010,6 +2010,14 @@ static void test_udp_admission(void)
 
 int main(void)
 {
+#ifdef ENABLE_UDP_JUNK_FILTER
+    assert(is_udp_amp_port(137, 443) && is_udp_junk_port(138));
+    assert(is_udp_amp_port(68, 443) && !is_udp_junk_port(68));
+    assert(!is_udp_amp_port(67, 443) && is_udp_junk_port(67));
+    assert(is_udp_amp_port(3702, 443) && !is_udp_junk_port(3702));
+    assert(!is_udp_amp_port(1968, 443) && is_udp_junk_port(1968));
+    assert(is_udp_amp_port(53, 443) && !is_udp_amp_port(53, 53) && !is_udp_amp_port(53, 5000));
+#endif
     test_fragments();
     // Ethernet's 14-byte header needs two bytes of headroom for aligned IP/L4.
     _Alignas(8) unsigned char storage[130] = {0};
