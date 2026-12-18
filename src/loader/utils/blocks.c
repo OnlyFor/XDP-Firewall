@@ -10,7 +10,7 @@
 
 // Separate from systemd's per-invocation RuntimeDirectory. Never use the
 // config inode (atomic saves replace it) or the changing invocation ID.
-int open_block_state(const char *config, const char *interface, int mode, int *dir)
+int open_block_state(const char *config, const char *interface, int mode, int *dir, u64 *instance)
 {
     *dir = -1;
     if (mode && mkdir(BLOCK_STATE_DIR, 0700) && errno != EEXIST) return -1;
@@ -36,6 +36,7 @@ int open_block_state(const char *config, const char *interface, int mode, int *d
         close(fd);
         return -1;
     }
+    *instance = hash;
     *dir = fd;
     return 0;
 }
@@ -232,5 +233,50 @@ out:
     free(rows[0]);
     free(rows[1]);
     fclose(f);
+    return ret;
+}
+
+// The pin owner holds this inode for its lifetime. All accesses below also
+// hold the policy lock. Do not infer the live instance from a CLI config.
+struct block_owner { u64 instance; u32 mode, stats, ids[2]; };
+
+int publish_block_owner(int owner, u64 instance, int mode, int stats, const int maps[2])
+{
+    if (ftruncate(owner, 0)) return -1;
+    if (!mode) return 0;
+    struct block_owner target = {instance, mode, map_id(stats), {map_id(maps[0]), map_id(maps[1])}};
+    if (!target.stats || !target.ids[0] || (maps[1] >= 0 && !target.ids[1])) return -1;
+    return pwrite(owner, &target, sizeof(target), 0) == sizeof(target) ? 0 : -1;
+}
+
+int checkpoint_pins(u32 expected_stats)
+{
+    int owner = open(PIN_OWNER_PATH, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (owner < 0) return errno == ENOENT ? 0 : -1;
+    struct block_owner target;
+    ssize_t n = read(owner, &target, sizeof(target));
+    close(owner);
+    if (!n) return 0;
+    if (n != sizeof(target) || !target.ids[0] || !target.stats ||
+        (target.mode != 1 && target.mode != 2)) return -1;
+    if (expected_stats && expected_stats != target.stats) return 0;
+
+    int maps[2] = {-1, -1}, ret = -1;
+    for (int v6 = 0; v6 < 2; v6++)
+    {
+        if (!target.ids[v6]) continue;
+        maps[v6] = get_map_fd_pin(XDP_MAP_PIN_DIR, PEER_PIN(block, v6));
+        if (map_id(maps[v6]) != target.ids[v6]) goto out;
+    }
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), BLOCK_STATE_DIR "/%016llx", target.instance);
+    int dir = open(path, O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (dir >= 0)
+    {
+        ret = save_blocks(dir, target.mode, maps);
+        close(dir);
+    }
+out:
+    for (int i = 0; i < 2; i++) if (maps[i] >= 0) close(maps[i]);
     return ret;
 }

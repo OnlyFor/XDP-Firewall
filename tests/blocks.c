@@ -1,7 +1,27 @@
 // Real files and instance locks, deterministic monotonic clock and map contents.
 #include <assert.h>
 #define BLOCK_STATE_DIR "state"
+#define PIN_OWNER_PATH "owner"
 #include <loader/utils/blocks.c>
+
+static int wrong_id;
+static int pinned[2] = {-1, -1};
+
+int get_map_fd_pin(const char *dir, const char *name)
+{
+    int v6 = !strcmp(name, PEER_PIN(block, 1));
+    assert(!strcmp(name, PEER_PIN(block, v6)));
+    return pinned[v6] = open("/dev/null", O_RDONLY);
+}
+
+int bpf_obj_get_info_by_fd(int fd, void *data, u32 *len)
+{
+    struct bpf_map_info *info = data;
+    if (fd == pinned[0]) info->id = 10;
+    else if (fd == pinned[1]) info->id = wrong_id ? 99 : 11;
+    else info->id = fd + 10;
+    return 0;
+}
 
 static u64 now = 100;
 static int writes, fail_read, fail_write;
@@ -11,6 +31,8 @@ u64 get_boot_nano_time(void) { return now; }
 int read_block_batch(int fd, u32 cursor, block_batch_t *b)
 {
     if (fail_read) return -1;
+    if (fd == pinned[0]) fd = 0;
+    else if (fd == pinned[1]) fd = 1;
     *b = (block_batch_t){.count = 3, .next = cursor ? 0 : 1};
     u64 deadlines[] = {99, 100, 200, 0, 150, 400};
     for (int i = 0; i < 3; i++)
@@ -49,14 +71,24 @@ int main(void)
     assert(!rebase(&until, &before, &after));
     char tmp[] = "/tmp/xdpfw-blocks-XXXXXX";
     assert(mkdtemp(tmp) && !chdir(tmp));
+    u64 instance;
     int dir, other, maps[] = {0, 1};
     u32 capacity[] = {2, 6};
-    assert(!open_block_state(".", NULL, 0, &dir) && dir == -1);
-    assert(!open_block_state(".", NULL, 2, &dir));
-    assert(open_block_state(".", NULL, 2, &other));
-    assert(!save_blocks(dir, 2, maps));
+    assert(!open_block_state(".", NULL, 0, &dir, &instance) && dir == -1);
+    assert(!open_block_state(".", NULL, 2, &dir, &instance));
+    assert(open_block_state(".", NULL, 2, &other, &instance));
+    int owner = open(PIN_OWNER_PATH, O_CREAT | O_RDWR, 0600);
+    assert(owner >= 0 && !publish_block_owner(owner, instance, 2, 2, maps));
+    assert(!checkpoint_pins(55) && faccessat(dir, "blocks", F_OK, 0));
+    wrong_id = 1;
+    assert(checkpoint_pins(0) && faccessat(dir, "blocks", F_OK, 0));
+    wrong_id = 0;
+    assert(!checkpoint_pins(12) && !checkpoint_pins(0));
+    assert(!publish_block_owner(owner, instance, 0, 2, maps) && !checkpoint_pins(0));
+    close(owner);
+    assert(!unlink(PIN_OWNER_PATH));
     close(dir);
-    assert(!open_block_state(".", NULL, 2, &dir));
+    assert(!open_block_state(".", NULL, 2, &dir, &instance));
     fail_write = 1;
     assert(restore_blocks(dir, 2, maps, capacity));
     fail_write = 0;
@@ -96,7 +128,7 @@ int main(void)
     writes = 0;
     assert(!restore_blocks(dir, 2, maps, capacity) && !writes);
     close(dir);
-    assert(!open_block_state(".", NULL, 0, &dir));
+    assert(!open_block_state(".", NULL, 0, &dir, &instance));
     assert(!restore_blocks(dir, 0, maps, capacity) && !writes && !discard_blocks(dir));
     assert(faccessat(dir, "blocks", F_OK, 0) && errno == ENOENT);
     assert(!fchdir(dir));

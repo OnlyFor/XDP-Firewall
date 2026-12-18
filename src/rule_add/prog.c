@@ -5,6 +5,7 @@
 #include <unistd.h>
 
 #include <loader/utils/xdp.h>
+#include <loader/utils/blocks.h>
 #include <loader/utils/config.h>
 
 #include <rule_add/utils/cli.h>
@@ -486,6 +487,11 @@ int main(int argc, char *argv[])
         if (status < 0)
         {
             perror("Cannot install block");
+            return EXIT_FAILURE;
+        }
+        if (checkpoint_pins(0))
+        {
+            fprintf(stderr, "Live ban state changed, but the persistent snapshot could not be refreshed.\n");
             return EXIT_FAILURE;
         }
         if (status > 0)

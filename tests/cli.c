@@ -134,6 +134,8 @@ int bpf_map_get_next_key(int fd, const void *key, void *next)
     errno = ENOENT;
     return -1;
 }
+#include <loader/utils/blocks.h>
+#define checkpoint_pins(stats) 0
 #define lock_policy() 0
 #define update_pinned_filters publish
 #define main add_main

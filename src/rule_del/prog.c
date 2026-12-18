@@ -6,6 +6,7 @@
 #include <unistd.h>
 
 #include <loader/utils/xdp.h>
+#include <loader/utils/blocks.h>
 #include <loader/utils/config.h>
 
 #include <time.h>
@@ -361,11 +362,16 @@ int main(int argc, char *argv[])
         if (open_peer_maps(&maps, cli.v6, 0)) return EXIT_FAILURE;
         int removed = clear_manual_block(&maps, ip);
         close_peer_maps(&maps);
+        // Guard release can fail after deletion. Refresh even on partial
+        // failure so a removed ban cannot return from the old snapshot.
+        int stale = checkpoint_pins(0);
+        if (stale) fprintf(stderr, "Cannot refresh the persistent block snapshot.\n");
         if (removed != 1)
         {
             fprintf(stderr, "Block missing, changed, busy or cleanup failed. Check the current ban.\n");
             return EXIT_FAILURE;
         }
+        if (stale) return EXIT_FAILURE;
         printf("Deleted IP '%s'...\n", cli.ip);
     }
     else if (cli.mode == 3)

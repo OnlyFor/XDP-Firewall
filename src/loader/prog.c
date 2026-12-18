@@ -632,7 +632,8 @@ int main(int argc, char *argv[])
     }
 
     int state_dir;
-    if (open_block_state(cli.cfg_file, cli.interface, cfg.preserve_blocks, &state_dir) ||
+    u64 instance = 0;
+    if (open_block_state(cli.cfg_file, cli.interface, cfg.preserve_blocks, &state_dir, &instance) ||
         restore_blocks(state_dir, cfg.preserve_blocks, maps.block, maps.capacity))
     {
         log_msg(&cfg, 0, 1, "[ERROR] Cannot open or restore block state. No interface was attached.");
@@ -749,6 +750,7 @@ int main(int argc, char *argv[])
 
     // Refresh service state now that all BPF maps are created and if_idx reflects attached NICs.
     if (record_service(get_bpf_obj(prog), maps.stats, if_idx) ||
+        (owner >= 0 && publish_block_owner(owner, instance, cfg.preserve_blocks, maps.stats, maps.block)) ||
         (cfg.preserve_blocks ? save_blocks(state_dir, cfg.preserve_blocks, maps.block) : discard_blocks(state_dir)))
     {
         log_msg(&cfg, 0, 1, "[ERROR] Cannot finalize service ownership or publish block state. Detaching.");
@@ -1029,6 +1031,7 @@ int main(int argc, char *argv[])
 
         struct bpf_object* obj = get_bpf_obj(prog);
 
+        if (ftruncate(owner, 0)) perror("Cannot clear block snapshot owner");
         sync_pins(&cfg, obj, 0);
     }
 

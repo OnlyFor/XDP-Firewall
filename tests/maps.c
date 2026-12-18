@@ -1,6 +1,8 @@
 // Exercise the real GC entry point and loader reconciliation without pinned maps.
 #include <assert.h>
 #include <loader/utils/helpers.h>
+#include <loader/utils/blocks.h>
+#define checkpoint_pins(stats) 0
 #define lock_policy() 0
 #define main xdpfw_del_main
 #include <rule_del/prog.c>

@@ -10,6 +10,13 @@
 #define XDP_OBJ_PATH "/etc/xdpfw/xdp_prog.o"
 #define XDP_MAP_PIN_DIR "/sys/fs/bpf/xdpfw"
 
+static inline u32 map_id(int fd)
+{
+    struct bpf_map_info info = {0};
+    u32 len = sizeof(info);
+    return fd >= 0 && !bpf_obj_get_info_by_fd(fd, &info, &len) ? info.id : 0;
+}
+
 int get_map_fd(struct xdp_program *prog, const char *map_name);
 void set_libbpf_log_mode(int silent);
 

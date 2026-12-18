@@ -1,4 +1,5 @@
 #include <loader/utils/service.h>
+#include <loader/utils/blocks.h>
 #include <loader/utils/logging.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -32,13 +33,6 @@ static int service_path(char path[PATH_MAX])
     if (!id || strlen(id) != 32 || strspn(id, "0123456789abcdef") != 32) return -1;
     snprintf(path, PATH_MAX, SERVICE_DIR "/%s", id);
     return 1;
-}
-
-static u32 map_id(int fd)
-{
-    struct bpf_map_info info = {0};
-    u32 len = sizeof(info);
-    return fd >= 0 && !bpf_obj_get_info_by_fd(fd, &info, &len) ? info.id : 0;
 }
 
 // Use stable pin paths in both builds. Never expose a per-CPU value to
@@ -100,7 +94,7 @@ int record_service(struct bpf_object *obj, int stats_fd, const int ifindex[MAX_I
 // the first loader's map handles even though both programs are still running.
 int claim_pins(void)
 {
-    int fd = open("/run/xdpfw.pins.lock", O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
+    int fd = open(PIN_OWNER_PATH, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
     if (fd >= 0 && !flock(fd, LOCK_EX | LOCK_NB)) return fd;
     if (fd >= 0) close(fd);
     return -1;
@@ -214,6 +208,10 @@ int cleanup_service(void)
         close(lock);
         return EXIT_FAILURE;
     }
+    // A killed loader may still have live pinned maps. Snapshot only
+    // this invocation before detach_owned removes those pins.
+    if (checkpoint_pins(state.stats_id))
+        fprintf(stderr, "Cannot refresh block snapshot during service cleanup.\n");
     int err = 0;
     for (int i = 0; i < MAX_INTERFACES; i++)
     {

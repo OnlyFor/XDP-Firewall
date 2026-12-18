@@ -173,6 +173,10 @@ keeps the previous configuration and retries changed files at the next check.
   override. Keep both stable across restarts. This works without map pinning.
   Restore runs before attach. After attach, about once a minute and after
   clean detach, the loader atomically replaces the file under the policy lock.
+  Manual block and unblock commands refresh it under the same lock. When
+  pins are available, systemd's `ExecStopPost` also attempts a final save
+  after a crash, checking map ownership before cleanup. Use matching loader
+  and CLI versions. A snapshot error can follow a successful live change.
   Interrupted writes leave the last complete snapshot available. Live walks
   can miss concurrent changes. A crash can lose changes since the last save.
   Only bans survive. Caches, shields, guards and rate counters start fresh.
