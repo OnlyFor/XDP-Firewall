@@ -154,7 +154,7 @@ static void check(int ok, int n, char **args)
     {
         optind = 0;
         int rc = add_main(n, args);
-        assert(writes == (ok ? (expect_block ? 3 : 1) : (fail_sweep ? 2 : fail_udp ? 3 : 0)));
+        assert(writes == (ok ? (expect_block ? 2 : 1) : (fail_udp ? 2 : 0)));
         _exit(rc);
     }
     int status;
@@ -215,9 +215,6 @@ int main(void)
 #endif
     expect_block = 1;
     CHECK(1, "-m", "2", "-d", "192.0.2.1");
-    fail_sweep = 1;
-    CHECK(0, "-m", "2", "-d", "192.0.2.1");
-    fail_sweep = 0;
 #ifdef ENABLE_ALLOW_CACHE
     missing_udp = 1;
     CHECK(0, "-m", "2", "-d", "192.0.2.1");

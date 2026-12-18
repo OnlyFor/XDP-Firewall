@@ -8,6 +8,7 @@
 static struct timespec last_update_time = {0};
 static int has_last_sample = 0;
 static u64 last_cnt[XDP_REASON_MAX] = {0};
+static u64 last_ban[3] = {0};
 
 static int has_last_logged = 0;
 static int last_logged_per_second = -1;
@@ -189,6 +190,9 @@ int calc_stats(int map_stats, int cpus, int per_second, const char *log_file)
     double elapsed_time = 0.0;
     int is_baseline = 0;
 
+    u64 ban_total[3] = {busy, full, errors};
+     u64 ban_val[3] = {0};
+
     if (per_second)
     {
         struct timespec now;
@@ -206,6 +210,10 @@ int calc_stats(int map_stats, int cpus, int per_second, const char *log_file)
                     raw[r] = (total[r] >= last_cnt[r]) ? (total[r] - last_cnt[r]) : 0;
                     val[r] = calc_pps(raw[r], elapsed_time);
                 }
+                for (int b = 0; b < 3; b++)
+                {
+                    ban_val[b] = (ban_total[b] >= last_ban[b]) ? (ban_total[b] - last_ban[b]) : 0;
+                }
             }
         }
         else
@@ -214,6 +222,7 @@ int calc_stats(int map_stats, int cpus, int per_second, const char *log_file)
         }
 
         memcpy(last_cnt, total, sizeof(last_cnt));
+        memcpy(last_ban, ban_total, sizeof(last_ban));
         last_update_time = now;
         has_last_sample = 1;
     }
@@ -222,8 +231,8 @@ int calc_stats(int map_stats, int cpus, int per_second, const char *log_file)
         has_last_sample = 0;
         memcpy(raw, total, sizeof(raw));
         memcpy(val, total, sizeof(val));
+        memcpy(ban_val, ban_total, sizeof(ban_val));
     }
-
     u64 allowed_raw = 0;
     u64 dropped_raw = 0;
     u64 passed_raw = 0;
@@ -357,8 +366,9 @@ int calc_stats(int map_stats, int cpus, int per_second, const char *log_file)
     format_stat_val(passed_str, sizeof(passed_str), passed_raw, passed_val, per_second, unit);
 
     char bans[160] = "";
-    if (busy || full || errors)
-        snprintf(bans, sizeof(bans), "  |  Ban failures (total) busy=%llu full=%llu error=%llu", busy, full, errors);
+    if (ban_val[0] || ban_val[1] || ban_val[2])
+        snprintf(bans, sizeof(bans), "  |  Ban failures (%s) busy=%llu full=%llu error=%llu",
+                per_second ? "delta" : "total", ban_val[0], ban_val[1], ban_val[2]);
     int is_tty = isatty(STDOUT_FILENO);
     if (is_tty)
     {

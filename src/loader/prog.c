@@ -798,7 +798,12 @@ int main(int argc, char *argv[])
                     // Batch walks are approximate under churn. Accelerate GC,
                     // but never refuse new bans based on a stale occupancy.
                     u64 percent = 100 * (sample->active + sample->skipped) / maps.capacity[family];
-                    int level = percent >= 95 ? 3 : percent >= 90 ? 2 : percent >= 80;
+                    int level = percent >= 95 ? 3 : percent >= 90 ? 2 : percent >= 80 ? 1 : 0;
+                    if (level < pressure[family])
+                    {
+                        int floor = pressure[family] == 3 ? 90 : pressure[family] == 2 ? 85 : 75;
+                        if (percent >= (u64)floor) level = pressure[family];
+                    }
                     if (level != pressure[family] || sample->recovered || cfg.verbose >= 5)
                         log_msg(&cfg, 0, level > pressure[family],
                                 "[BLOCK] IPv%d active ~%llu/%u, permanent %llu, expired removed %llu, busy/changed %llu, recovered guards %llu, pressure %d.",

@@ -2059,8 +2059,9 @@ static void test_block_merge(void)
     guard_owner = BAN_GUARD_GC;
     guard_attempts = 0;
     guard_busy = 2;
-    assert(install_auto_block(&map_block, &map_ban_guard, &ip, 120) && expires == 120);
-    assert(guard_attempts == 3);
+    assert(!install_auto_block(&map_block, &map_ban_guard, &ip, 120) && expires == 80);
+    assert(guard_attempts == 1 && counters.ban_busy == 2);
+    expires = 120;
     guard_attempts = 0;
     guard_owner = BAN_GUARD_XDP;
     assert(install_auto_block(&map_block, &map_ban_guard, &ip, 120) && guard_attempts == 1);

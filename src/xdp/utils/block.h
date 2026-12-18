@@ -43,7 +43,7 @@ static __always_inline int install_auto_block(void *map, void *guards, const voi
         }
         if (err != -EEXIST) return ban_write_failed(0, err);
         const u32 *holder = bpf_map_lookup_elem(guards, key);
-        if (holder && *holder == BAN_GUARD_MANUAL) break;
+        if (holder && (*holder == BAN_GUARD_MANUAL || *holder == BAN_GUARD_GC)) break;
         // A concurrent XDP writer may already have satisfied this request.
         // Avoid competing for the guard again when its deadline suffices.
         if (holder && *holder == BAN_GUARD_XDP)

@@ -476,14 +476,19 @@ int main(int argc, char *argv[])
             return EXIT_FAILURE;
         }
         peer_maps_t maps;
-        if (open_peer_maps(&maps, cli.v6, 1) || set_manual_block(&maps, ip, cli.expires))
+        if (open_peer_maps(&maps, cli.v6, 0))
         {
             perror("Cannot install block");
             return EXIT_FAILURE;
         }
-        int incomplete = retire_peer(&maps, ip, 1, 1, NULL);
+        int status = set_manual_block(&maps, ip, cli.expires);
         close_peer_maps(&maps);
-        if (incomplete)
+        if (status < 0)
+        {
+            perror("Cannot install block");
+            return EXIT_FAILURE;
+        }
+        if (status > 0)
         {
             fprintf(stderr, "Block installed but grant cleanup was incomplete.\n");
             return EXIT_FAILURE;

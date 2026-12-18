@@ -869,30 +869,6 @@ int open_peer_maps(peer_maps_t *m, int v6, int with_flows)
     return -1;
 }
 
-// All userspace owners hold the same flock, so any pre-existing userspace
-// marker is orphaned. An XDP owner must always release its own marker.
-static int acquire_ban_guard(int guard, const void *ip, u32 owner)
-{
-    for (int i = 0; i < BAN_GUARD_RETRIES; i++)
-    {
-        if (!bpf_map_update_elem(guard, ip, &owner, BPF_NOEXIST)) return 1;
-        if (errno != EEXIST) return -1;
-        u32 held;
-        if (bpf_map_lookup_elem(guard, ip, &held))
-        {
-            if (errno != ENOENT) return -1;
-            continue;
-        }
-        if (held == BAN_GUARD_GC || held == BAN_GUARD_MANUAL)
-            return bpf_map_update_elem(guard, ip, &owner, BPF_EXIST) ? -1 : 1;
-        if (owner == BAN_GUARD_GC) break;
-        // The CLI can yield briefly to an in-flight XDP writer.
-        if (i + 1 < BAN_GUARD_RETRIES) usleep(50);
-    }
-    errno = EBUSY;
-    return 0;
-}
-
 static int reap_ban_guards(int guard, block_gc_t *gc)
 {
     u128 cur = 0, next = 0;
@@ -914,6 +890,48 @@ static int reap_ban_guards(int guard, block_gc_t *gc)
         }
         cur = next;
     }
+    return 0;
+}
+
+// All userspace owners hold the same flock, so any pre-existing userspace
+// marker is orphaned. An XDP owner must always release its own marker.
+static int acquire_ban_guard(int guard, const void *ip, u32 owner)
+{
+    int reaped = 0;
+    for (int i = 0; i < BAN_GUARD_RETRIES; i++)
+    {
+        if (!bpf_map_update_elem(guard, ip, &owner, BPF_NOEXIST)) return 1;
+        if (errno == E2BIG || errno == ENOSPC)
+        {
+            int err = errno;
+            if (!reaped)
+            {
+                block_gc_t gc = {0};
+                reaped = 1;
+                if (!reap_ban_guards(guard, &gc) && gc.recovered) continue;
+            }
+            if (owner != BAN_GUARD_GC && i + 1 < BAN_GUARD_RETRIES)
+            {
+                usleep(50);
+                continue;
+            }
+            errno = err;
+            return -1;
+        }
+        if (errno != EEXIST) return -1;
+        u32 held;
+        if (bpf_map_lookup_elem(guard, ip, &held))
+        {
+            if (errno != ENOENT) return -1;
+            continue;
+        }
+        if (held == BAN_GUARD_GC || held == BAN_GUARD_MANUAL)
+            return bpf_map_update_elem(guard, ip, &owner, BPF_EXIST) ? -1 : 1;
+        if (owner == BAN_GUARD_GC) break;
+        // The CLI can yield briefly to an in-flight XDP writer.
+        if (i + 1 < BAN_GUARD_RETRIES) usleep(50);
+    }
+    errno = EBUSY;
     return 0;
 }
 
@@ -1045,14 +1063,16 @@ int set_manual_block(const peer_maps_t *m, const void *ip, u64 seconds)
             ret = bpf_map_update_elem(m->block, ip, &until, BPF_ANY);
         }
         int saved = errno;
+        int revoked = !ret ? revoke_peer_grants(m, ip, 1, 1) : 0;
         if (bpf_map_delete_elem(m->guard, ip))
         {
             if (ret) return -1;
             perror("Block installed but guard cleanup failed");
-            return 0; // still retire all grants
+            return revoked ? 1 : 0;
         }
         errno = saved;
-        if (!ret || attempt || (saved != E2BIG && saved != ENOSPC)) return ret;
+        if (!ret) return revoked ? 1 : 0;
+        if (attempt || (saved != E2BIG && saved != ENOSPC)) return ret;
         block_gc_t gc = {0};
         if (collect_blocks(m->block, m->guard, m->v6, now, &gc)) return -1;
     }
@@ -1063,7 +1083,7 @@ int retire_peer(const peer_maps_t *m, const void *ip, int revoke_udp, int best_e
 {
     int ret = revoke_peer_grants(m, ip, revoke_udp, best_effort);
     if (ret && !best_effort) return ret;
-    if (evict_allow_flows(m->flows, m->v6, ip, removed)) return -1;
+    if (m->flows >= 0 && evict_allow_flows(m->flows, m->v6, ip, removed)) return -1;
     return ret;
 }
 
