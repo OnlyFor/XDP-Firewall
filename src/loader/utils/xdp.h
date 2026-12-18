@@ -40,6 +40,7 @@ typedef struct {
 
 int open_peer_maps(peer_maps_t *m, int v6, int with_flows);
 void close_peer_maps(peer_maps_t *maps);
+// 0 on success, 1 if installed with incomplete cleanup, -1 if not installed.
 int set_manual_block(const peer_maps_t *maps, const void *ip, u64 seconds);
 int retire_peer(const peer_maps_t *maps, const void *ip, int revoke_udp, int best_effort, u64 *removed);
 

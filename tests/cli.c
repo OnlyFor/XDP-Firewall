@@ -5,7 +5,7 @@
 #include <loader/utils/xdp.h>
 #include <unistd.h>
 
-static int writes, expect_block, fail_block, fail_sweep, expect_v6;
+static int writes, expect_block, fail_block, fail_guard_release, expect_v6;
 static unsigned char blocked_ip[16];
 static int udp_cleared, fail_udp, missing_udp;
 static int live, policy_fd, filters_fd, full, swept;
@@ -31,9 +31,7 @@ static int pin(const char *dir, const char *name)
     if (!strncmp(name, "map_ban_guard", 13)) return 6;
     if (!strncmp(name, "map_block", 9)) return 1;
     if (!strncmp(name, "map_allow_ip", 12)) return 2;
-    if (!strcmp(name, "map_allow")) return 3;
-    if (!strcmp(name, "map_allow6")) return 4;
-    assert(0);
+    assert(0 && "Manual blocking must not open the flow table");
 }
 static int publish(config__t *cfg)
 {
@@ -86,11 +84,15 @@ int bpf_map_update_elem(int fd, const void *key, const void *value, u64 flags)
 }
 int bpf_map_delete_elem(int fd, const void *key)
 {
-    if (fd == 6) return 0;
+    if (fd == 6)
+    {
+        if (fail_guard_release) { errno = EIO; return -1; }
+        return 0;
+    }
 #ifdef ENABLE_ALLOW_CACHE
     assert(udp_cleared || fail_udp);
 #endif
-    assert((fd == 2 && writes == 1) || (fd == (expect_v6 ? 4 : 3) && writes == 2));
+    assert(fd == 2 && writes == 1);
     assert(!memcmp(key, blocked_ip, expect_v6 ? 16 : 4));
     writes++;
     return 0;
@@ -104,11 +106,7 @@ int bpf_obj_get_info_by_fd(int fd, void *data, __u32 *len)
         info->type = fd == 6 ? BPF_MAP_TYPE_HASH : BPF_MAP_TYPE_LRU_HASH;
         info->key_size = expect_v6 ? 16 : 4;
         info->value_size = fd == 1 ? 8 : fd == 6 ? 4 : fd == 5 ? sizeof(udp_admission_t) :
-                           fd == 2 ? sizeof(shield_value_t) : sizeof(allow_value_t);
-        if (fd == 3) info->key_size = sizeof(allow_key4_t);
-#ifdef ENABLE_IPV6
-        if (fd == 4) info->key_size = sizeof(allow_key6_t);
-#endif
+                           sizeof(shield_value_t);
         return 0;
     }
     if (fd == policy_fd || fd == filters_fd)
@@ -118,9 +116,7 @@ int bpf_obj_get_info_by_fd(int fd, void *data, __u32 *len)
             .max_entries = fd == policy_fd ? 1 : 2 * MAX_FILTERS};
         return 0;
     }
-    assert(fd == (expect_v6 ? 4 : 3) && writes == 2);
-    ((struct bpf_map_info *)data)->max_entries = 2;
-    return 0;
+    assert(0 && "Unexpected map descriptor");
 }
 int bpf_map_lookup_batch(int fd, void *in, void *out, void *keys, void *values,
                          u32 *count, const struct bpf_map_batch_opts *opts)
@@ -134,11 +130,9 @@ int bpf_map_lookup_batch(int fd, void *in, void *out, void *keys, void *values,
 
 int bpf_map_get_next_key(int fd, const void *key, void *next)
 {
-    if (fd == 6) { errno = ENOENT; return -1; }
-    assert(fd == (expect_v6 ? 4 : 3));
-    if (fail_sweep || key) { errno = fail_sweep ? EIO : ENOENT; return -1; }
-    memcpy(next, blocked_ip, expect_v6 ? 16 : 4);
-    return 0;
+    assert(fd == 6);
+    errno = ENOENT;
+    return -1;
 }
 #define lock_policy() 0
 #define update_pinned_filters publish
@@ -154,7 +148,7 @@ static void check(int ok, int n, char **args)
     {
         optind = 0;
         int rc = add_main(n, args);
-        assert(writes == (ok ? (expect_block ? 2 : 1) : (fail_udp ? 2 : 0)));
+        assert(writes == (ok ? (expect_block ? 2 : 1) : ((fail_udp || fail_guard_release) ? 2 : 0)));
         _exit(rc);
     }
     int status;
@@ -223,6 +217,9 @@ int main(void)
     CHECK(0, "-m", "2", "-d", "192.0.2.1");
     fail_udp = 0;
 #endif
+    fail_guard_release = 1;
+    CHECK(0, "-m", "2", "-d", "192.0.2.1");
+    fail_guard_release = 0;
     full = 1;
     CHECK(1, "-m", "2", "-d", "192.0.2.1");
     full = 2;

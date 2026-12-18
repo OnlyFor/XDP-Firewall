@@ -490,7 +490,7 @@ int main(int argc, char *argv[])
         }
         if (status > 0)
         {
-            fprintf(stderr, "Block installed but grant cleanup was incomplete.\n");
+            fprintf(stderr, "Block installed but cleanup was incomplete.\n");
             return EXIT_FAILURE;
         }
         if (cli.expires) printf("Blocked %s for %lld seconds.\n", cli.ip, cli.expires);

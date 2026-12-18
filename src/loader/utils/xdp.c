@@ -1072,9 +1072,9 @@ int set_manual_block(const peer_maps_t *m, const void *ip, u64 seconds)
         int revoked = !ret ? revoke_peer_grants(m, ip, 1, 1) : 0;
         if (bpf_map_delete_elem(m->guard, ip))
         {
-            if (ret) return -1;
-            perror("Block installed but guard cleanup failed");
-            return revoked ? 1 : 0;
+            perror("Cannot release manual ban guard");
+            if (ret) errno = saved;
+            return ret ? -1 : 1;
         }
         errno = saved;
         if (!ret) return revoked ? 1 : 0;
