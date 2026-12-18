@@ -16,7 +16,7 @@ static __always_inline int ban_write_failed(int busy, long err)
     if (stats)
     {
         if (busy) stats->ban_busy++;
-        else if (err == -E2BIG || err == -ENOSPC) stats->ban_full++;
+        else if (err == -E2BIG || err == -ENOSPC || err == -ENOMEM) stats->ban_full++;
         else stats->ban_error++;
     }
     return 0;

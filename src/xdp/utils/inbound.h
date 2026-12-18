@@ -290,9 +290,14 @@ static __always_inline int check_cached_tuple(void *flows, void *shields, const 
     if (mode == ALLOW_CACHE_LOOKUP)
     {
         if (protocol != IPPROTO_TCP)
-            return udp_id && flow->admission_id == udp_id;
-        shield_value_t *peer = bpf_map_lookup_elem(shields, ip);
-        if (tcp_grant_matches_gen(flow, peer, now, gen)) return 1;
+        {
+            if (udp_id && flow->admission_id == udp_id) return 1;
+        }
+        else
+        {
+            shield_value_t *peer = bpf_map_lookup_elem(shields, ip);
+            if (tcp_grant_matches_gen(flow, peer, now, gen)) return 1;
+        }
     }
     bpf_map_delete_elem(flows, key);
     return 0;
@@ -322,9 +327,13 @@ static u64 admission_seq;
 static __always_inline u64 bind_udp_admission(void *map, void *blocks, const void *key, u64 snapshot, u64 now)
 {
     u64 id = snapshot;
+    udp_admission_t *source = NULL;
     if (!id)
     {
-        udp_admission_t *source = bpf_map_lookup_elem(map, key);
+        source = bpf_map_lookup_elem(map, key);
+#ifndef ENABLE_PERCPU_LRU
+        if (!source) return 0;
+#endif
         id = __sync_add_and_fetch(&admission_seq, 1);
 #ifdef ENABLE_PERCPU_LRU
         if (!source)
@@ -335,12 +344,22 @@ static __always_inline u64 bind_udp_admission(void *map, void *blocks, const voi
         else
 #endif
         {
-            if (!source || __sync_val_compare_and_swap(&source->udp_id, 0, id)) return 0;
+            if (__sync_val_compare_and_swap(&source->udp_id, 0, id)) return 0;
         }
     }
     // Stage 2 can precede a concurrent block. Check again only on refill.
     // Any ban published after this point retires the ID we are about to store.
-    if (block_active(bpf_map_lookup_elem(blocks, key), now)) return 0;
+    if (block_active(bpf_map_lookup_elem(blocks, key), now))
+    {
+        if (!snapshot)
+        {
+#ifdef ENABLE_PERCPU_LRU
+            if (!source) source = bpf_map_lookup_elem(map, key);
+#endif
+            if (source) __sync_val_compare_and_swap(&source->udp_id, id, 0);
+        }
+        return 0;
+    }
     return id;
 }
 

@@ -156,7 +156,12 @@ static int maintain_family(int v6, u64 now, u32 generation, const void *evict)
 #endif
         u64 removed = 0;
         ret = retire_peer(&m, evict, revoke, 0, &removed);
-        if (!ret) printf("Removed %llu flow(s) from %s.\n", removed, flow_name);
+        if (!ret)
+        {
+            printf("Removed %llu flow(s) from %s.\n", removed, flow_name);
+            if (!revoke)
+                printf("Note: IP is not blocked; UDP admission token was left intact (best-effort flow eviction).\n");
+        }
         goto out;
     }
     block_gc_t gc = {0};

@@ -482,9 +482,9 @@ int main(int argc, char *argv[])
             return EXIT_FAILURE;
         }
 
-        if (sys_port_min != OUTBOUND_PORT_MIN || sys_port_max != OUTBOUND_PORT_MAX)
+        if (sys_port_min < OUTBOUND_PORT_MIN || sys_port_max > OUTBOUND_PORT_MAX || sys_port_min > sys_port_max)
         {
-            log_msg(&cfg, 0, 1, "[ERROR] Sysctl net.ipv4.ip_local_port_range (%u %u) does not match compiled OUTBOUND_PORT_MIN/MAX (%d %d). Run: sysctl -w net.ipv4.ip_local_port_range=\"%d %d\"",
+            log_msg(&cfg, 0, 1, "[ERROR] Sysctl net.ipv4.ip_local_port_range (%u %u) is outside compiled OUTBOUND_PORT_MIN/MAX (%d %d). Run: sysctl -w net.ipv4.ip_local_port_range=\"%d %d\"",
                     sys_port_min, sys_port_max, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX);
             log_close();
             free_cfg(&cfg);

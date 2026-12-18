@@ -706,6 +706,7 @@ publish:
         if (bpf_map_update_elem(map_filters, &slot, &next[i], BPF_ANY) != 0) goto done;
     }
     ret = bpf_map_update_elem(map_policy, &zero, &generation, BPF_ANY);
+    if (ret == 0) usleep(1000);
 done:
     free(next);
     return ret;
