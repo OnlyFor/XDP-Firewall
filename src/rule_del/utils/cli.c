@@ -12,6 +12,7 @@ const struct option opts[] =
 
     { "idx", required_argument, NULL, 'i' },
     { "ip", required_argument, NULL, 'd' },
+    { "prefix-stats", no_argument, NULL, 'p' },
     { "v6", no_argument, NULL, 'v' },
 
     { NULL, 0, NULL, 0 }
@@ -21,7 +22,7 @@ void parse_cli(cli_t* cli, int argc, char* argv[])
 {
     int c;
 
-    while ((c = cli_option(argc, argv, "c:hm:i:d:sv", opts)) != -1)
+    while ((c = cli_option(argc, argv, "c:hm:i:d:svp", opts)) != -1)
     {
         switch (c)
         {
@@ -55,6 +56,10 @@ void parse_cli(cli_t* cli, int argc, char* argv[])
 
                 break;
 
+            case 'p':
+                cli->prefix_stats = 1;
+                break;
+
             case 'v':
                 cli->v6 = 1;
 
@@ -67,6 +72,7 @@ void parse_cli(cli_t* cli, int argc, char* argv[])
     }
     if (optind != argc) cli_invalid(argv[optind]);
     if (cli->help) return;
+    if (cli->prefix_stats && cli->mode != 3) cli_invalid("--prefix-stats");
     if ((cli->idx && cli->mode != 0) || (cli->save && cli->mode > 1) ||
         (cli->ip && cli->mode != 1 && cli->mode != 2 && cli->mode != 4) ||
         (cli->v6 && cli->mode != 2 && cli->mode != 4))

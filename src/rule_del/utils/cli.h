@@ -13,6 +13,7 @@ struct cli
     int save;
 
     int mode;
+    int prefix_stats;
 
     int idx;
 

@@ -74,7 +74,15 @@ int retire_peer(const peer_maps_t *maps, const void *ip, int revoke_udp, int bes
 // changed/busy, -1 for an unexpected map error.
 int clear_manual_block(const peer_maps_t *maps, const void *ip);
 int collect_block_batch(int block, int guard, int v6, u64 now, block_gc_t *gc);
-int collect_blocks(int block, int guard, int v6, u64 now, block_gc_t *gc);
+
+// Optional manual IPv4 report. Each host-order /24 uses bit 0 for permanence.
+// Caller frees entries on success. NULL entries on success means unavailable.
+typedef struct {
+    u32 *entries;
+    u32 count;
+} block_prefix_sample_t;
+
+int collect_blocks(int block, int guard, int v6, u64 now, block_gc_t *gc, block_prefix_sample_t *sample);
 int revoke_blocked_udp(int fd, const void *ip);
 int evict_allow_flows(int fd, int v6, const void *ip, u64 *removed);
 

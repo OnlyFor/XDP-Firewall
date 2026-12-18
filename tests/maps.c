@@ -59,11 +59,12 @@ int bpf_obj_get(const char *path)
 }
 
 static int churn, steps;
+static u32 sample_capacity, sample_batches;
 
 int bpf_obj_get_info_by_fd(int fd, void *data, __u32 *len)
 {
     struct bpf_map_info *info = data;
-    info->max_entries = 1;
+    info->max_entries = fd == BLOCK && sample_capacity ? sample_capacity : 1;
     info->type = fd == POLICY ? BPF_MAP_TYPE_ARRAY : BPF_MAP_TYPE_LRU_HASH;
     info->value_size = fd == SHIELD || fd == SHIELD6 ? sizeof(shield_value_t) : fd == POLICY ? sizeof(u32) : (fd == BLOCK || fd == BLOCK6 ? sizeof(u64) : sizeof(allow_value_t));
     if (fd == BLOCK || fd == BLOCK6 || fd == GUARD || fd == GUARD6)
@@ -134,6 +135,18 @@ int bpf_map_lookup_batch(int fd, void *in, void *out, void *keys, void *values,
         ((u64 *)values)[1] = 42;
         *(u32 *)out = 7;
         if (in && *(u32 *)in == 7) return fail(ENOENT);
+        return 0;
+    }
+    if (fd == BLOCK && sample_capacity)
+    {
+        sample_batches++;
+        *count = 2;
+        ((u32 *)keys)[0] = inet_addr(in ? "192.0.2.255" : "198.51.100.7");
+        ((u32 *)keys)[1] = inet_addr(in ? "192.0.2.9" : "192.0.2.0");
+        ((u64 *)values)[0] = in ? 42 : 0;
+        ((u64 *)values)[1] = in ? 1 : 0;
+        if (in) { assert(*(u32 *)in == 1); return fail(ENOENT); }
+        *(u32 *)out = 1;
         return 0;
     }
     assert(!in && fd == BLOCK);
@@ -368,8 +381,61 @@ static void test_unban(int v6)
     unban = 0;
 }
 
+static void test_prefix_stats(void)
+{
+    block_gc_t gc = {0};
+    block_prefix_sample_t sample = {0};
+    prefix_row_t top[PREFIX_TOP];
+    sample_capacity = 4;
+    retained = 1;
+    assert(!collect_blocks(BLOCK, GUARD, 0, 42, &gc, &sample));
+    assert(sample_batches == 2 && gc.active == 3 && gc.permanent == 2);
+    assert(gc.deleted == 1 && !retained && !owner && sample.count == 3);
+    assert(rank_prefixes(&sample, top) == 2);
+    assert(top[0].network == 0xc0000200 && top[0].active == 2 && top[0].permanent == 1);
+    assert(top[1].network == 0xc6336400 && top[1].active == 1 && top[1].permanent == 1);
+    free(sample.entries);
+
+    // More active entries than slots during churn: still reclaim stale bans.
+    gc = (block_gc_t){0};
+    sample = (block_prefix_sample_t){0};
+    sample_capacity = 2;
+    retained = 1;
+    assert(!collect_blocks(BLOCK, GUARD, 0, 42, &gc, &sample));
+    assert(gc.active == 3 && gc.deleted == 1 && !sample.entries && !owner);
+
+    // A renewal after the batch read survives guarded deletion. Do not
+    // invent a new sample for a key observed expired at the sweep cutoff.
+    gc = (block_gc_t){0};
+    sample_capacity = 4;
+    retained = 99;
+    assert(!collect_blocks(BLOCK, GUARD, 0, 42, &gc, &sample));
+    assert(gc.skipped == 1 && retained == 99 && !owner && sample.count == 3);
+    free(sample.entries);
+    retained = 0;
+
+    // Full /24 plus more tied prefixes than fit in the report.
+    u32 entries[256 + PREFIX_TOP + 1];
+    sample = (block_prefix_sample_t){.entries = entries};
+    assert(!rank_prefixes(&sample, top));
+    for (u32 i = PREFIX_TOP + 1; i; i--) entries[sample.count++] = i << 8;
+    for (int i = 0; i < 256; i++) entries[sample.count++] = 0xffffff00u | (i & 1);
+    assert(rank_prefixes(&sample, top) == PREFIX_TOP);
+    assert(top[0].network == 0xffffff00u && top[0].active == 256 && top[0].permanent == 128);
+    for (unsigned i = 1; i < PREFIX_TOP; i++) assert(top[i].network == i << 8);
+
+    char *args[] = {"xdpfw-del", "-m", "3", "--prefix-stats", NULL};
+    protocol = IPPROTO_UDP;
+    sample_capacity = 4;
+    sample_batches = optind = 0;
+    assert(!xdpfw_del_main(4, args) && sample_batches == 2);
+    sample_capacity = 0;
+    deleted = 0;
+}
+
 int main(void)
 {
+    test_prefix_stats();
     shield_value_t mixed = {.inbound = {.generation = 2, .expires = 300, .admission_id = 7}, .outbound_expires = 200};
     assert(!stale_shield(&mixed, 199, 3) && stale_shield(&mixed, 200, 3));
     assert(!stale_shield(&mixed, 200, 2) && stale_shield(&mixed, 300, 2));

@@ -443,7 +443,7 @@ The following general CLI arguments are supported with these utilities.
 | ---- | ------- | ----------- |
 | -c, --cfg | `-c ./local/conf` | The path to the configuration file (required if the save argument is specified or if you're using dynamic filters mode). |
 | -s, --save | `-s` | Save changes in modes 0 and 1. Mode 0 builds the whole table from the specified config on each invocation. |
-| -m, --mode | `-m 1` | The mode to use (0 = dynamic filters, 1 = IP range drop list, 2 = source IP block list). For `xdpfw-del`, mode 3 sweeps expired entries and mode 4 evicts a source’s shield and cached flows. Both stop with an error if a sweep exceeds twice the map capacity. |
+| -m, --mode | `-m 1` | The mode to use (0 = dynamic filters, 1 = IP range drop list, 2 = source IP block list). For `xdpfw-del`, mode 3 sweeps expired entries and mode 4 evicts a source’s shield and cached flows. Block GC uses bounded batches. Shield and flow sweeps stop with an error after twice the map capacity. |
 | -i, --idx | `-i 3` | 1-based filter index. `xdpfw-add -i` replaces the entire rule and requires `--action`. Omitted fields use defaults. `xdpfw-del -i` deletes the rule. |
 | -d, --ip | `-d 192.168.1.0/24` | The IP range or source IP when running in IP range drop list or source IP block list modes. |
 | -v, --v6 | `-v` | Parses and adds the IP address as IPv6 when running in source IP block list mode. |
@@ -497,7 +497,31 @@ The following CLI arguments are supported.
 ### The `xdpfw-del` Tool
 This CLI tool allows you to delete dynamic rules, IP ranges from the drop list, and source IPs from the block list.
 
-There is no additional CLI usage for this tool. Please refer to the general CLI usage above.
+#### Manual GC and IPv4 prefix statistics
+
+```bash
+sudo xdpfw-del -m 3
+sudo xdpfw-del -m 3 --prefix-stats
+```
+
+Both commands **run garbage collection** on the pinned maps, including the
+shield and flow sweeps. Add `-p` or `--prefix-stats` to rank up to ten IPv4
+`/24` networks by active single-address bans. Ties use ascending network
+order. IPv6 keeps its usual per-map totals. Static CIDRs are excluded.
+
+* **Active** includes temporary and permanent bans in each prefix. Permanent
+  means no deadline. LRU eviction can still remove the entry.
+* **Density** is the active count divided by 256. The summary gives the
+  combined share of all active IPv4 bans in the displayed prefixes.
+* The report uses the existing GC walk and its start time. Concurrent
+  renewals and evictions can change the live counts. If the walk observes
+  more active entries than the map capacity or the sample allocation fails,
+  GC continues and the command reports a nonzero exit status without a
+  partial ranking.
+
+Sorting runs after the policy lock is released. The option does not add
+prefixes, extend bans or write a `preserve_blocks` snapshot. A high density
+alone does not establish that every address in the network should be blocked.
 
 ## 📝 Notes
 ### XDP Attach Modes

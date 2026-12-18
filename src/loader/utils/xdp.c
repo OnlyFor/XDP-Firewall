@@ -1025,7 +1025,8 @@ int read_block_batch(int block, u32 cursor, block_batch_t *batch)
     return 1;
 }
 
-int collect_block_batch(int block, int guard, int v6, u64 now, block_gc_t *gc)
+// Specialize the incremental path with a constant NULL so it never samples.
+static __always_inline int collect_batch(int block, int guard, int v6, u64 now, block_gc_t *gc, u32 *prefixes)
 {
     // Reap first: even a guard table exhausted by interrupted operators
     // must be recoverable before trying to lock an expired block.
@@ -1038,6 +1039,8 @@ int collect_block_batch(int block, int guard, int v6, u64 now, block_gc_t *gc)
         u64 until = batch.deadlines[i];
         if (ban_in_force(until, now))
         {
+            if (prefixes && gc->active < gc->capacity)
+                prefixes[gc->active] = (ntohl(batch.keys.v4[i]) & 0xffffff00u) | !until;
             gc->active++;
             if (!until) gc->permanent++;
             continue;
@@ -1052,19 +1055,35 @@ int collect_block_batch(int block, int guard, int v6, u64 now, block_gc_t *gc)
     return more;
 }
 
+int collect_block_batch(int block, int guard, int v6, u64 now, block_gc_t *gc)
+{
+    return collect_batch(block, guard, v6, now, gc, NULL);
+}
+
 // A manual sweep must terminate even while new entries are inserted.
 // The kernel returns whole buckets in increasing order, never a restarted key walk.
-int collect_blocks(int block, int guard, int v6, u64 now, block_gc_t *gc)
+int collect_blocks(int block, int guard, int v6, u64 now, block_gc_t *gc, block_prefix_sample_t *sample)
 {
     struct bpf_map_info info = {0};
     u32 len = sizeof(info);
     if (!now || bpf_obj_get_info_by_fd(block, &info, &len) || !info.max_entries) return -1;
     gc->capacity = info.max_entries;
+    if (sample) *sample = (block_prefix_sample_t){0};
+    // Allocation failure or a moving LRU must never abort the cleanup itself.
+    u32 *prefixes = sample && !v6 ? calloc(gc->capacity, sizeof(*prefixes)) : NULL;
     for (u64 i = 0; i <= info.max_entries; i++)
     {
-        int more = collect_block_batch(block, guard, v6, now, gc);
-        if (more <= 0) return more;
+        int more = collect_batch(block, guard, v6, now, gc, prefixes);
+        if (more < 0) break;
+        if (more) continue;
+        // Under churn a sweep can see more keys than fit simultaneously.
+        // Never present a truncated first slice as the top prefixes.
+        if (prefixes && gc->active <= gc->capacity)
+            *sample = (block_prefix_sample_t){prefixes, (u32)gc->active};
+        else free(prefixes);
+        return 0;
     }
+    free(prefixes);
     return -1;
 }
 
@@ -1104,7 +1123,7 @@ int set_manual_block(const peer_maps_t *m, const void *ip, u64 seconds)
         if (!ret) return revoked ? 1 : 0;
         if (attempt || (saved != E2BIG && saved != ENOSPC)) return ret;
         block_gc_t gc = {0};
-        if (collect_blocks(m->block, m->guard, m->v6, now, &gc)) return -1;
+        if (collect_blocks(m->block, m->guard, m->v6, now, &gc, NULL)) return -1;
     }
     return -1;
 }

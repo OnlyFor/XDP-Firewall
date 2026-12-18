@@ -137,7 +137,65 @@ static int sweep(int fd, const char *name, enum sweep_kind kind, int v6, int blo
     return 0;
 }
 
-static int maintain_family(int v6, u64 now, u32 generation, const void *evict)
+enum { PREFIX_TOP = 10 };
+typedef struct { u32 network, active, permanent; } prefix_row_t;
+
+static int compare_prefix(const void *a, const void *b)
+{
+    u32 x = *(const u32 *)a, y = *(const u32 *)b;
+    return (x > y) - (x < y);
+}
+
+static unsigned rank_prefixes(block_prefix_sample_t *sample, prefix_row_t top[PREFIX_TOP])
+{
+    qsort(sample->entries, sample->count, sizeof(u32), compare_prefix);
+    unsigned count = 0;
+    for (u32 i = 0; i < sample->count;)
+    {
+        prefix_row_t row = {.network = sample->entries[i] & ~1u};
+        do
+        {
+            row.active++;
+            row.permanent += sample->entries[i++] & 1;
+        } while (i < sample->count && (sample->entries[i] & ~1u) == row.network);
+
+        // Equal counts keep the ascending network order from the sort.
+        unsigned pos = 0;
+        while (pos < count && top[pos].active >= row.active) pos++;
+        if (pos == PREFIX_TOP) continue;
+        if (count < PREFIX_TOP) count++;
+        for (unsigned j = count - 1; j > pos; j--) top[j] = top[j - 1];
+        top[pos] = row;
+    }
+    return count;
+}
+
+static void print_prefix_stats(block_prefix_sample_t *sample)
+{
+    prefix_row_t top[PREFIX_TOP];
+    unsigned count = rank_prefixes(sample, top);
+    if (!count)
+    {
+        puts("  No active IPv4 bans sampled during GC.");
+        return;
+    }
+    u32 covered = 0;
+    for (unsigned i = 0; i < count; i++) covered += top[i].active;
+    printf("  Top %u IPv4 /24 prefixes cover %u/%u active bans sampled during GC (%.2f%%)\n",
+           count, covered, sample->count, covered * 100.0 / sample->count);
+    printf("  %-18s %7s %10s %10s %9s\n", "Prefix", "Active", "Temporary", "Permanent", "Density");
+    for (unsigned i = 0; i < count; i++)
+    {
+        prefix_row_t row = top[i];
+        char prefix[INET_ADDRSTRLEN + 3];
+        snprintf(prefix, sizeof(prefix), "%u.%u.%u.0/24",
+                 row.network >> 24, (row.network >> 16) & 255, (row.network >> 8) & 255);
+        printf("  %-18s %7u %10u %10u %8.2f%%\n", prefix, row.active,
+               row.active - row.permanent, row.permanent, row.active * 100.0 / 256);
+    }
+}
+
+static int maintain_family(int v6, u64 now, u32 generation, const void *evict, block_prefix_sample_t *sample)
 {
     const char *flow_name = PEER_PIN(allow, v6);
     const char *shield_name = PEER_PIN(allow_ip, v6);
@@ -168,7 +226,7 @@ static int maintain_family(int v6, u64 now, u32 generation, const void *evict)
         goto out;
     }
     block_gc_t gc = {0};
-    if (collect_blocks(m.block, m.guard, v6, now, &gc)) goto out;
+    if (collect_blocks(m.block, m.guard, v6, now, &gc, sample)) goto out;
     printf("  [%s] active: %llu/%u | permanent: %llu | expired_del: %llu | changed_or_busy: %llu | recovered: %llu\n",
            block_name, gc.active, gc.capacity, gc.permanent, gc.deleted, gc.skipped, gc.recovered);
     if (sweep(m.shield, shield_name, SHIELDS, v6, m.block, m.shield, m.udp, now, generation)) goto out;
@@ -198,6 +256,7 @@ int main(int argc, char *argv[])
         printf("  -c, --cfg         The path to the config file (default /etc/xdpfw/xdpfw.conf).\n");
         printf("  -s, --save        Saves the new config to disk (modes 0 and 1).\n");
         printf("  -m, --mode        The mode to use (0 = filters, 1 = IPv4 range drop, 2 = IP block map, 3 = GC & stats all maps, 4 = IP allow map).\n");
+        printf("  -p, --prefix-stats  Show top 10 IPv4 /24 prefixes by active bans during GC (mode 3 only).\n");
         printf("  -i, --idx         The filters index to remove when using filters mode (0) (index starts from 1; retrieve index using xdpfw -l).\n");
         printf("  -d, --ip          IPv4 range (mode 1) or source IP (modes 2 and 4).\n");
         printf("  -v, --v6          Parse the source IP as IPv6 (modes 2 and 4).\n");
@@ -213,10 +272,11 @@ int main(int argc, char *argv[])
         return EXIT_FAILURE;
     }
 
-    // Serialize the entire read/modify/publish/save transaction. Process exit closes the fd.
+    // Serialize the entire read/modify/publish/save transaction.
     // GC/eviction also open several related pins. Never mix two loader
     // instances or delete a replacement manual ban during a sweep.
-    if (lock_policy() < 0) return EXIT_FAILURE;
+    int policy_lock = lock_policy();
+    if (policy_lock < 0) return EXIT_FAILURE;
 
     // Load config.
     config__t cfg = {0};
@@ -383,10 +443,24 @@ int main(int argc, char *argv[])
         if (policy < 0 || bpf_map_lookup_elem(policy, &zero, &generation)) return EXIT_FAILURE;
 #endif
         u64 now = get_boot_nano_time();
-        if (!now || maintain_family(0, now, generation, NULL)) return EXIT_FAILURE;
+        block_prefix_sample_t sample = {0};
+        ret = !now || maintain_family(0, now, generation, NULL, cli.prefix_stats ? &sample : NULL);
 #ifdef ENABLE_IPV6
-        if (maintain_family(1, now, generation, NULL)) return EXIT_FAILURE;
+        if (!ret) ret = maintain_family(1, now, generation, NULL, NULL);
 #endif
+        // The report owns a private copy. Never hold up policy writers while sorting it.
+        close(policy_lock);
+        if (!ret && cli.prefix_stats)
+        {
+            if (sample.entries) print_prefix_stats(&sample);
+            else
+            {
+                fprintf(stderr, "GC completed, but prefix statistics unavailable (allocation failed or sweep exceeded capacity).\n");
+                ret = -1;
+            }
+        }
+        free(sample.entries);
+        if (ret) return EXIT_FAILURE;
     }
     else if (cli.mode == 4)
     {
@@ -397,7 +471,7 @@ int main(int argc, char *argv[])
             return EXIT_FAILURE;
         }
         u64 now = get_boot_nano_time();
-        if (!now || maintain_family(cli.v6, now, 0, ip)) return EXIT_FAILURE;
+        if (!now || maintain_family(cli.v6, now, 0, ip, NULL)) return EXIT_FAILURE;
     }
 
     if (cli.save)
