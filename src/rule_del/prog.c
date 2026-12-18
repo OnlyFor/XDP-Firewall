@@ -75,8 +75,10 @@ static int sweep(int fd, const char *name, enum sweep_kind kind, int v6, int blo
             cur = next;
             continue;
         }
-        else if (kind == SHIELDS ? stale_shield(&entry.shield, now, generation) :
-                 now >= entry.flow.expires || entry.flow.generation != generation)
+        else if (kind == SHIELDS ? stale_shield(&entry.shield,
+                                                        now > 5ULL * NANO_TO_SEC ? now - 5ULL * NANO_TO_SEC : 0,
+                                                        generation) :
+                         now >= entry.flow.expires || entry.flow.generation != generation)
         {
             stale = 1;
         }

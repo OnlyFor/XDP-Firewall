@@ -68,8 +68,14 @@ static u32 collect_pin_ids(struct bpf_object *obj, u32 ids[PIN_COUNT])
 
 int record_service(struct bpf_object *obj, int stats_fd, const int ifindex[MAX_INTERFACES])
 {
+    static int warned = 0;
     char path[PATH_MAX], tmp[PATH_MAX];
     int enabled = service_path(path);
+    if (enabled == 0 && !warned && getenv("INVOCATION_ID"))
+    {
+        warned = 1;
+        fprintf(stderr, "[WARNING] Running under systemd without RuntimeDirectory=%s; service crash cleanup is disabled. Update xdpfw.service and run 'systemctl daemon-reload'.\n", SERVICE_DIR);
+    }
     if (enabled <= 0) return enabled;
     struct service_state state = {.stats_id = map_id(stats_fd)};
     if (!state.stats_id) return -1;
