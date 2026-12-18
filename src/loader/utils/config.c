@@ -306,6 +306,7 @@ int parse_cfg(config__t *cfg, const char* data, config_overrides_t* overrides)
 
     config_setting_t *root = config_root_setting(&conf);
     setting = config_lookup(&conf, "filters");
+    cfg->filters_present = setting != NULL;
     if (!config_setting_length(root) || (!setting && overrides && overrides->require_filters))
     {
         fprintf(stderr, "Incomplete configuration. Use filters = () to clear the rule table explicitly.\n");

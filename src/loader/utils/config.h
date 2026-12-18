@@ -107,6 +107,7 @@ struct config
     int my_ip6s_cnt;
     char* my_ip6s[MAX_MY_IP6S];
 
+    int filters_present;
     int filters_cnt;
     filter_rule_cfg_t filters[MAX_FILTERS];
 

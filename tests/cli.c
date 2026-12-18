@@ -8,6 +8,15 @@
 static int writes, expect_block, fail_block, fail_sweep, expect_v6;
 static unsigned char blocked_ip[16];
 static int udp_cleared, fail_udp, missing_udp;
+static int live, policy_fd, filters_fd;
+
+int bpf_obj_get(const char *path)
+{
+    const char *name = strrchr(path, '/') + 1;
+    if (!strcmp(name, "map_policy")) return policy_fd = dup(STDIN_FILENO);
+    assert(!strcmp(name, "map_filters"));
+    return filters_fd = dup(STDIN_FILENO);
+}
 
 static int pin(const char *dir, const char *name)
 {
@@ -31,6 +40,14 @@ static int publish(config__t *cfg)
 }
 int bpf_map_lookup_elem(int fd, const void *key, void *value)
 {
+    if (fd == policy_fd) { *(u32 *)value = 3; return 0; }
+    if (fd == filters_fd)
+    {
+        assert(*(const u32 *)key == MAX_FILTERS);
+        if (live < 0) { errno = EIO; return -1; }
+        *(filter_t *)value = (filter_t){.set = live};
+        return 0;
+    }
     assert(fd == 5 && writes == 1 && !memcmp(key, blocked_ip, expect_v6 ? 16 : 4));
     udp_admission_t *source = value;
     source->udp_id = 27;
@@ -74,6 +91,13 @@ int bpf_map_delete_elem(int fd, const void *key)
 }
 int bpf_obj_get_info_by_fd(int fd, void *data, __u32 *len)
 {
+    if (fd == policy_fd || fd == filters_fd)
+    {
+        *(struct bpf_map_info *)data = (struct bpf_map_info){.type = BPF_MAP_TYPE_ARRAY, .key_size = 4,
+            .value_size = fd == policy_fd ? 4 : sizeof(filter_t),
+            .max_entries = fd == policy_fd ? 1 : 2 * MAX_FILTERS};
+        return 0;
+    }
     assert(fd == (expect_v6 ? 4 : 3) && writes == 2);
     ((struct bpf_map_info *)data)->max_entries = 2;
     return 0;
@@ -131,6 +155,15 @@ int main(void)
     CHECK(0, "-c", path, "--tdport", "80");
     CHECK(1, "-c", path, "--tcp", "1", "--tdport", "80", "--action", "1");
     CHECK(1, "-c", path, "--match-all", "--action", "0");
+#ifdef ENABLE_FILTERS
+    assert(!truncate(path, strlen("log_file=\"\";")));
+    live = 1;
+    CHECK(0, "-c", path, "-s", "--tcp", "1", "--tdport", "80", "--action", "1");
+    live = -1;
+    CHECK(0, "-c", path, "--match-all", "--action", "0");
+    live = 0;
+    CHECK(1, "-c", path, "--match-all", "--action", "0");
+#endif
     expect_block = 60;
     CHECK(0, "-m", "4", "-d", "192.0.2.1");
     CHECK(0, "-m", "2", "-d", "192.0.2.1", "-e", "-60");

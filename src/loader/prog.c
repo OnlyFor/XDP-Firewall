@@ -776,12 +776,7 @@ int main(int argc, char *argv[])
                 config__t candidate = {0};
 #ifdef ENABLE_FILTERS
                 // Include unsaved CLI additions even when the file started without filters.
-                u32 zero = 0, current = 0;
-                filter_t first;
-                int read_error = bpf_map_lookup_elem(maps.policy, &zero, &current);
-                u32 first_slot = (current & 1) * MAX_FILTERS;
-                if (!read_error) read_error = bpf_map_lookup_elem(maps.filters, &first_slot, &first);
-                cfg_overrides.require_filters = cfg.filters_cnt || read_error || first.set;
+                cfg_overrides.require_filters = cfg.filters_cnt || live_filters_required(maps.filters, maps.policy);
 #endif
                 if (stat(cli.cfg_file, &conf_stat) ||
                     load_cfg(&candidate, cli.cfg_file, 1, &cfg_overrides) ||
@@ -819,6 +814,7 @@ int main(int argc, char *argv[])
                     doing_stats = !cfg.no_stats;
                     last_config = conf_stat;
 #ifdef ENABLE_FILTERS
+                    u32 zero = 0, current;
                     if (!bpf_map_lookup_elem(maps.policy, &zero, &current))
                         log_msg(&cfg, 1, 0, "Config reloaded successfully (generation %u).", current);
                     else

@@ -711,6 +711,38 @@ done:
     return ret;
 }
 
+// Called under the policy writer lock. An unreadable bank is not proof
+// that it is safe to replace a live policy with an implicit empty list.
+int live_filters_required(int filters, int policy)
+{
+    u32 zero = 0, current;
+    filter_t first;
+    if (filters < 0 || policy < 0 || bpf_map_lookup_elem(policy, &zero, &current)) return 1;
+    u32 slot = (current & 1) * MAX_FILTERS;
+    return bpf_map_lookup_elem(filters, &slot, &first) || first.set;
+}
+
+int load_cli_cfg(config__t *cfg, const char *path)
+{
+    int ret = load_cfg(cfg, path, 1, NULL);
+#ifdef ENABLE_FILTERS
+    if (!ret && !cfg->filters_present)
+    {
+        int filters = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_filters");
+        int policy = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_policy");
+        ret = live_filters_required(filters, policy);
+        if (filters >= 0) close(filters);
+        if (policy >= 0) close(policy);
+        if (ret)
+        {
+            fprintf(stderr, "Missing filters in configuration. Use filters = () to clear the table explicitly.\n");
+            free_cfg(cfg);
+        }
+    }
+#endif
+    return ret;
+}
+
 int update_pinned_filters(config__t *cfg)
 {
     int filters = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_filters");

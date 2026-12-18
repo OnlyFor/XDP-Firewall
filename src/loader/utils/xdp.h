@@ -20,6 +20,8 @@ int attach_xdp(struct xdp_program *prog, char** mode, int ifidx, int detach, int
 
 int prepare_map(struct xdp_program *prog, const char *name, enum bpf_map_type type,
                 u32 key_size, u32 value_size, u32 capacity);
+int live_filters_required(int filters, int policy);
+int load_cli_cfg(config__t *cfg, const char *path);
 int update_pinned_filters(config__t *cfg);
 int sync_local_ips(int map_fd, int enabled_fd, int family, char *const *ips, int count);
 int update_filters(int map_filters, int map_policy, config__t *cfg);
