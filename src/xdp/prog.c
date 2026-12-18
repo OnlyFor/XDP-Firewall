@@ -566,40 +566,40 @@ int xdp_prog_main(struct xdp_md *ctx)
             return stage_rc;
         }
 
-        int will_cache = 0;
+        int cached = 0;
 #ifdef ENABLE_ALLOW_CACHE
-        will_cache = (rule.allow_time > 0 && has_l4_ports && !is_pure_syn &&
-                        !allow_over_rate && guard_mode == ALLOW_GUARD_NORMAL);
-#endif
-#ifdef ENABLE_FILTER_LOGGING
-        if (rule.log > 0 &&
-            (guard_mode == ALLOW_GUARD_NORMAL || guard_mode == ALLOW_GUARD_PASS_ONLY) &&
-            (will_cache || sample_allow_log(rule.matched_id, now)))
-        {
-            log_filter_msg(iph, iph6, src_port, dst_port, protocol, now,
-                            ip_pps, ip_bps, flow_pps, flow_bps, pkt_len,
-                            (int)rule.matched_id, FILTER_LOG_FLAG_RULE_SNAPSHOT | FILTER_LOG_FLAG_RULE_ALLOW,
-                            will_cache ? rule.allow_time : 0);
-        }
-#endif
-#ifdef ENABLE_ALLOW_CACHE
+        int will_cache = (rule.allow_time > 0 && has_l4_ports && !is_pure_syn &&
+                            !allow_over_rate && guard_mode == ALLOW_GUARD_NORMAL);
         if (will_cache && likely(generation == policy_generation()))
         {
             allow_value_t entry = {.expires = now + rule.allow_time * NANO_TO_SEC,
-                                   .generation = generation, .admission_id = udp_id};
+                                    .generation = generation, .admission_id = udp_id};
             u64 ports_proto = ((u64)protocol << 32) | ((u64)dst_port << 16) | (u64)src_port;
 
             if (iph)
             {
-                allow_cache_insert4(iph->saddr, iph->daddr, ports_proto, now, &entry);
+                cached = allow_cache_insert4(iph->saddr, iph->daddr, ports_proto, now, &entry);
             }
 #ifdef ENABLE_IPV6
             else if (iph6)
             {
-                allow_cache_insert6(&src_ip6, &dst_ip6, ports_proto, now, &entry);
+                cached = allow_cache_insert6(&src_ip6, &dst_ip6, ports_proto, now, &entry);
             }
 #endif
         }
+#endif
+#ifdef ENABLE_FILTER_LOGGING
+        if (rule.log > 0 &&
+            (guard_mode == ALLOW_GUARD_NORMAL || guard_mode == ALLOW_GUARD_PASS_ONLY) &&
+            ((cached && protocol == IPPROTO_TCP) || sample_allow_log(rule.matched_id, now)))
+        {
+            log_filter_msg(iph, iph6, src_port, dst_port, protocol, now,
+                            ip_pps, ip_bps, flow_pps, flow_bps, pkt_len,
+                            (int)rule.matched_id, FILTER_LOG_FLAG_RULE_SNAPSHOT | FILTER_LOG_FLAG_RULE_ALLOW,
+                            cached ? rule.allow_time : 0);
+        }
+#else
+        (void)cached;
 #endif
 
         if (unlikely(guard_mode == ALLOW_GUARD_ORPHAN_ACK))

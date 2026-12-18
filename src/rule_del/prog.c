@@ -144,12 +144,12 @@ static int maintain_family(int v6, u64 now, u32 generation, const void *evict)
     int shield = get_map_fd_pin(XDP_MAP_PIN_DIR, shield_name);
     int block = -1, udp = -1;
     int ret = -1;
-    if (flows < 0 || shield < 0) goto out;
+    block = get_map_fd_pin(XDP_MAP_PIN_DIR, block_name);
+    if (flows < 0 || shield < 0 || block < 0) goto out;
 #ifdef ENABLE_ALLOW_CACHE
     udp = get_map_fd_pin(XDP_MAP_PIN_DIR, v6 ? "map_udp_id6" : "map_udp_id");
     if (udp < 0) goto out;
 #endif
-    block = get_map_fd_pin(XDP_MAP_PIN_DIR, block_name);
     if (evict)
     {
 #ifdef ENABLE_ALLOW_CACHE
@@ -157,9 +157,15 @@ static int maintain_family(int v6, u64 now, u32 generation, const void *evict)
         if (revoke_blocked_udp(udp, evict)) goto out;
 #else
         u64 ban_exp = 0;
-        if (block >= 0 && !bpf_map_lookup_elem(block, evict, &ban_exp) &&
-            revoke_blocked_udp(udp, evict))
+        if (bpf_map_lookup_elem(block, evict, &ban_exp))
+        {
+            if (errno != ENOENT) goto out;
+        }
+        else if ((!ban_exp || (now && ban_exp > now)) &&
+                    revoke_blocked_udp(udp, evict))
+        {
             goto out;
+        }
 #endif
 #endif
         if (bpf_map_delete_elem(shield, evict) && errno != ENOENT) goto out;
@@ -366,7 +372,8 @@ int main(int argc, char *argv[])
             perror("Cannot find block");
             return EXIT_FAILURE;
         }
-        if (maintain_family(cli.v6, 0, 0, ip))
+        u64 now = get_boot_nano_time();
+        if (!now || maintain_family(cli.v6, now, 0, ip))
         {
             fprintf(stderr, "Could not evict allow cache. Block was not removed.\n");
             return EXIT_FAILURE;
@@ -407,7 +414,8 @@ int main(int argc, char *argv[])
             fprintf(stderr, "Specify a valid IP address using -d.\n");
             return EXIT_FAILURE;
         }
-        if (maintain_family(cli.v6, 0, 0, ip)) return EXIT_FAILURE;
+        u64 now = get_boot_nano_time();
+        if (!now || maintain_family(cli.v6, now, 0, ip)) return EXIT_FAILURE;
     }
 
     if (cli.save)

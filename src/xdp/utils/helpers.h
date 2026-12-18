@@ -151,18 +151,25 @@ static __always_inline u32 policy_generation(void)
 #endif
 }
 
-static __always_inline int allow_valid(const allow_value_t *entry, u64 now)
+static __always_inline int allow_valid_gen(const allow_value_t *entry, u64 now, u32 gen)
 {
-    if (!entry || *(const volatile u64 *)&entry->generation != policy_generation())
+    if (!entry || *(const volatile u64 *)&entry->generation != gen)
         return 0;
     barrier();
     return *(const volatile u64 *)&entry->expires > now;
 }
 
+static __always_inline int allow_valid(const allow_value_t *entry, u64 now)
+{
+    return allow_valid_gen(entry, now, policy_generation());
+}
+
 static __always_inline int shield_valid(const shield_value_t *peer, u64 now)
 {
-    return peer && (peer->outbound_expires > now ||
-                    (peer->inbound.admission_id && allow_valid(&peer->inbound, now)));
+    if (!peer) return 0;
+    if (*(const volatile u64 *)&peer->outbound_expires > now) return 1;
+    return allow_valid(&peer->inbound, now) &&
+           *(const volatile u64 *)&peer->inbound.admission_id != 0;
 }
 
 #ifdef ENABLE_ALLOW_CACHE

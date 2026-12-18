@@ -654,6 +654,10 @@ int main(int argc, char *argv[])
             attach_success = 1;
         }
     }
+    for (; i < cfg.interfaces_cnt; i++)
+    {
+        if_idx[i] = 0;
+    }
 
     if (!attach_success)
     {

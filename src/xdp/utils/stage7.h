@@ -660,6 +660,15 @@ static __always_inline int sample_allow_log(u32 rule, u64 now)
     u64 last = *(const volatile u64 *)&next_log[rule];
     return last <= now && __sync_val_compare_and_swap(&next_log[rule], last, now + NANO_TO_SEC) == last;
 }
+
+static __always_inline int sample_drop_log(u32 rule, int failed, u64 now)
+{
+    static u64 next_log[2][MAX_FILTERS];
+    if (rule >= MAX_FILTERS) return 0;
+    u64 *slot = &next_log[failed ? 1 : 0][rule];
+    u64 last = *(const volatile u64 *)slot;
+    return last <= now && __sync_val_compare_and_swap(slot, last, now + NANO_TO_SEC) == last;
+}
 #endif
 
 #ifdef ENABLE_FILTERS
@@ -797,6 +806,10 @@ static __always_inline int handle_filter_drop(
 #else
             should_log = 0;
 #endif
+        }
+        else if (block_failed || !rule->block_time)
+        {
+            should_log = sample_drop_log(rule->matched_id, block_failed, now);
         }
         if (should_log)
         {

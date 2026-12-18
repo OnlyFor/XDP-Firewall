@@ -265,11 +265,17 @@ static __always_inline u64 cache_request(u64 ports_proto, enum allow_cache_mode 
     return ports_proto | ((u64)mode << 40);
 }
 
-static __always_inline int tcp_grant_matches(const allow_value_t *flow, const shield_value_t *peer, u64 now)
+static __always_inline int tcp_grant_matches_gen(const allow_value_t *flow, const shield_value_t *peer,
+                                                 u64 now, u32 gen)
 {
-    if (!peer || !allow_valid(&peer->inbound, now)) return 0;
+    if (!peer || !allow_valid_gen(&peer->inbound, now, gen)) return 0;
     u64 id = *(const volatile u64 *)&peer->inbound.admission_id;
     return id && id == flow->admission_id;
+}
+
+static __always_inline int tcp_grant_matches(const allow_value_t *flow, const shield_value_t *peer, u64 now)
+{
+    return tcp_grant_matches_gen(flow, peer, now, policy_generation());
 }
 
 static __noinline int allow_cache_check4(u32 src_ip, u32 dst_ip, u64 ports_proto, u64 now, u64 udp_id)
@@ -283,14 +289,15 @@ static __noinline int allow_cache_check4(u32 src_ip, u32 dst_ip, u64 ports_proto
     akey.protocol = (u8)(ports_proto >> 32);
 
     allow_value_t *allowed = bpf_map_lookup_elem(&map_allow, &akey);
-    if (allow_valid(allowed, now))
+    u32 gen = policy_generation();
+    if (allow_valid_gen(allowed, now, gen))
     {
         if (mode == ALLOW_CACHE_LOOKUP)
         {
             if (akey.protocol == IPPROTO_TCP)
             {
                 shield_value_t *peer = bpf_map_lookup_elem(&map_allow_ip, &src_ip);
-                if (!tcp_grant_matches(allowed, peer, now))
+                if (!tcp_grant_matches_gen(allowed, peer, now, gen))
                 {
                     bpf_map_delete_elem(&map_allow, &akey);
                     return 0;
@@ -395,7 +402,7 @@ static __always_inline u64 touch_inbound_shield(void *map, const void *ip, u64 n
     return id;
 }
 
-static __noinline void allow_cache_insert4(u32 src_ip, u32 dst_ip, u64 ports_proto, u64 now, allow_value_t *entry)
+static __noinline int allow_cache_insert4(u32 src_ip, u32 dst_ip, u64 ports_proto, u64 now, allow_value_t *entry)
 {
     allow_key4_t akey = {0};
     akey.src_ip   = src_ip;
@@ -410,14 +417,15 @@ static __noinline void allow_cache_insert4(u32 src_ip, u32 dst_ip, u64 ports_pro
         if (entry->admission_id && bpf_map_lookup_elem(&map_block, &src_ip))
         {
             bpf_map_delete_elem(&map_allow_ip, &src_ip);
-            return;
+            return 0;
         }
     }
     else
     {
         entry->admission_id = bind_udp_admission(&map_udp_id, &map_block, &src_ip, entry->admission_id);
     }
-    if (entry->admission_id) bpf_map_update_elem(&map_allow, &akey, entry, BPF_ANY);
+    if (!entry->admission_id) return 0;
+    return bpf_map_update_elem(&map_allow, &akey, entry, BPF_ANY) == 0;
 }
 
 #ifdef ENABLE_IPV6
@@ -432,14 +440,15 @@ static __noinline int allow_cache_check6(const u128 *src_ip6, const u128 *dst_ip
     akey6.protocol = (u8)(ports_proto >> 32);
 
     allow_value_t *allowed6 = bpf_map_lookup_elem(&map_allow6, &akey6);
-    if (allow_valid(allowed6, now))
+    u32 gen = policy_generation();
+    if (allow_valid_gen(allowed6, now, gen))
     {
         if (mode == ALLOW_CACHE_LOOKUP)
         {
             if (akey6.protocol == IPPROTO_TCP)
             {
                 shield_value_t *peer6 = bpf_map_lookup_elem(&map_allow_ip6, &akey6.src_ip6);
-                if (!tcp_grant_matches(allowed6, peer6, now))
+                if (!tcp_grant_matches_gen(allowed6, peer6, now, gen))
                 {
                     bpf_map_delete_elem(&map_allow6, &akey6);
                     return 0;
@@ -459,7 +468,7 @@ static __noinline int allow_cache_check6(const u128 *src_ip6, const u128 *dst_ip
     return 0;
 }
 
-static __noinline void allow_cache_insert6(const u128 *src_ip6, const u128 *dst_ip6, u64 ports_proto, u64 now, allow_value_t *entry)
+static __noinline int allow_cache_insert6(const u128 *src_ip6, const u128 *dst_ip6, u64 ports_proto, u64 now, allow_value_t *entry)
 {
     allow_key6_t akey6 = {0};
     memcpy(&akey6.src_ip6, src_ip6, sizeof(akey6.src_ip6));
@@ -474,14 +483,15 @@ static __noinline void allow_cache_insert6(const u128 *src_ip6, const u128 *dst_
         if (entry->admission_id && bpf_map_lookup_elem(&map_block6, &akey6.src_ip6))
         {
             bpf_map_delete_elem(&map_allow_ip6, &akey6.src_ip6);
-            return;
+            return 0;
         }
     }
     else
     {
         entry->admission_id = bind_udp_admission(&map_udp_id6, &map_block6, &akey6.src_ip6, entry->admission_id);
     }
-    if (entry->admission_id) bpf_map_update_elem(&map_allow6, &akey6, entry, BPF_ANY);
+    if (!entry->admission_id) return 0;
+    return bpf_map_update_elem(&map_allow6, &akey6, entry, BPF_ANY) == 0;
 }
 #endif
 #endif
