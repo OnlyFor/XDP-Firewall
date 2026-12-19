@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/file.h>
+#include <sys/stat.h>
 
 // The unit gives each invocation a private, root-only directory in /run.
 // Record the unique stats map *before* attach, even when pin_maps is false.
@@ -13,7 +14,7 @@
 static const char *const pins[] = {
     "map_stats", PEER_PINS(ban_guard), PEER_PINS(block), PEER_PINS(allow),
     PEER_PINS(allow_ip), "map_range_drop", "map_filter_log",
-    PEER_PINS(udp_id), "map_filters", "map_policy"
+    PEER_PINS(udp_id), PEER_PINS(udp_unconn_ip_stats), "map_filters", "map_policy"
 };
 #define PIN_COUNT (sizeof(pins) / sizeof(*pins))
 
@@ -42,14 +43,23 @@ int service_cleanup_pending(void)
     return service_path(path) == 1 && access(path, F_OK) == 0;
 }
 
-// Use stable pin paths in both builds. Never expose a per-CPU value to
-// the CLI, which reads one shared record per source.
+// The CLI reads one shared UDP admission record per source. The independent
+// unconnected rate pin is delete-only and may hold per-CPU values.
 static struct bpf_map *pin_source(struct bpf_object *obj, const char *name)
 {
 #ifdef ENABLE_ALLOW_CACHE
     if (!strcmp(name, PEER_PIN(udp_id, 0))) name = UDP_ADMISSION_MAP4;
     if (!strcmp(name, PEER_PIN(udp_id, 1))) name = UDP_ADMISSION_MAP6;
 #endif
+    // Only the two-window CLI needs these pins. Deleting a key resets all CPUs.
+    if (IS_PEER_PIN(name, udp_unconn_ip_stats))
+    {
+#ifdef ENABLE_UDP_UNCONN_CONFIRM
+        if (!strcmp(name, PEER_PIN(udp_unconn_ip_stats, 1))) name = "map_udp_unconn_ip6_stats";
+#else
+        return NULL;
+#endif
+    }
     return bpf_object__find_map_by_name(obj, name);
 }
 
@@ -187,6 +197,21 @@ static int detach_owned(struct xdp_program *prog, int ifindex, enum xdp_attach_m
     return 0;
 }
 
+// ExecStopPost may run a newer binary. Only known record sizes may relocate
+// the interface list. Reject truncated/oversized records before using any ID.
+static int valid_service_state(struct service_state *state, ssize_t size)
+{
+    for (size_t missing = 0; missing <= 4; missing += 2)
+    {
+        size_t slots = PIN_COUNT - missing;
+        if (size != (ssize_t)(sizeof(*state) - missing * sizeof(u32))) continue;
+        if (!state->stats_id || state->pin_count > slots) return 0;
+        if (missing) memmove(state->ifindex, &state->pin_ids[slots], sizeof(state->ifindex));
+        return 1;
+    }
+    return 0;
+}
+
 int cleanup_service(void)
 {
     char path[PATH_MAX];
@@ -200,17 +225,12 @@ int cleanup_service(void)
         close(lock);
         return missing ? EXIT_SUCCESS : EXIT_FAILURE;
     }
-    struct service_state state;
-    ssize_t n = read(fd, &state, sizeof(state));
+    struct service_state state = {0};
+    struct stat st;
+    ssize_t n = fstat(fd, &st) || st.st_size > (off_t)sizeof(state) ? -1 : read(fd, &state, sizeof(state));
+    if (n >= 0 && n != st.st_size) n = -1;
     close(fd);
-    // ExecStopPost can run the newly installed loader for the old service.
-    // Previous records had two fewer pin ID slots before the interface list.
-    if (n == sizeof(state) - 2 * sizeof(u32) && state.pin_count <= PIN_COUNT - 2)
-    {
-        memmove(state.ifindex, &state.pin_ids[PIN_COUNT - 2], sizeof(state.ifindex));
-        n = sizeof(state);
-    }
-    if (n != sizeof(state) || !state.stats_id || state.pin_count > PIN_COUNT)
+    if (!valid_service_state(&state, n))
     {
         close(lock);
         return EXIT_FAILURE;

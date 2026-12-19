@@ -40,8 +40,28 @@ int bpf_obj_get(const char *path)
     return -1;
 }
 
+static void test_service_layouts(void)
+{
+    for (size_t missing = 0; missing <= 4; missing += 2)
+    {
+        size_t slots = PIN_COUNT - missing;
+        struct service_state state = {.stats_id = 42, .pin_count = slots};
+        int indices[MAX_INTERFACES] = {9, 12};
+        ssize_t size = sizeof(state) - missing * sizeof(u32);
+        memcpy((char *)&state + size - sizeof(indices), indices, sizeof(indices));
+        assert(!valid_service_state(&state, size - 1));
+        assert(!valid_service_state(&state, size + 1));
+        state.pin_count++;
+        assert(!valid_service_state(&state, size));
+        state.pin_count--;
+        assert(valid_service_state(&state, size));
+        assert(!memcmp(state.ifindex, indices, sizeof(indices)));
+    }
+}
+
 int main(void)
 {
+    test_service_layouts();
     char path[PATH_MAX];
     unsetenv("RUNTIME_DIRECTORY");
     assert(!service_path(path));
