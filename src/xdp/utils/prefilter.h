@@ -212,7 +212,8 @@ static __always_inline int prefilter_icmp4(
         return XDP_DROP;
     }
 
-    // ICMPv4 Error (Type 3, 11, 12): >= 36B, and inner offending iphdr must match our IP.
+    // ICMPv4 errors quote the entire IPv4 header (including options) and
+    // at least eight data bytes. Ignore Ethernet padding beyond tot_len.
     if (type == 3 || type == 11 || type == 12)
     {
         struct iphdr *inner_iph = (struct iphdr *)(icmph_j + 1);
@@ -221,6 +222,7 @@ static __always_inline int prefilter_icmp4(
                         (void *)icmph_j + 36 > data_end ||
                         inner_iph->version != 4 ||
                         inner_iph->ihl < 5 ||
+                        l4_len < sizeof(*icmph_j) + inner_iph->ihl * 4U + 8U ||
                         inner_iph->saddr != iph->daddr ||
                         (inner_iph->protocol != IPPROTO_TCP &&
                         inner_iph->protocol != IPPROTO_UDP &&

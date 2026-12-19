@@ -2937,7 +2937,7 @@ int main(void)
 
         // Saturated ICMP Echo bucket [0] MUST NOT starve IPv4 PMTUD (Type 3 Code 4, bucket [1])!
         {
-            _Alignas(8) unsigned char pmtud_buf[2 + sizeof(struct ethhdr) + sizeof(struct iphdr) + 36] = {0};
+            _Alignas(8) unsigned char pmtud_buf[2 + sizeof(struct ethhdr) + sizeof(struct iphdr) + 40] = {0};
             unsigned char *pmtud_pkt = pmtud_buf + 2;
             struct ethhdr *pm_eth = (void *)pmtud_pkt;
             struct iphdr *pm_ip = (void *)(pm_eth + 1);
@@ -2960,6 +2960,15 @@ int main(void)
             pm_inner->protocol = IPPROTO_TCP;
             assert(run(pmtud_pkt, pm_len) == XDP_PASS);
             assert(mock_icmp_global_rl[1].pps == 1);
+            // The quoted IPv4 options cannot replace the first eight data bytes.
+            pm_inner->ihl = 6;
+            u64 invalid = counters.cnt[XDP_REASON_DROP_ICMP4_INVALID];
+            assert(run(pmtud_pkt, pm_len + 4) == XDP_DROP); // padding beyond outer tot_len
+            assert(counters.cnt[XDP_REASON_DROP_ICMP4_INVALID] == invalid + 1);
+            assert(mock_icmp_global_rl[1].pps == 1);
+            pm_ip->tot_len = htons(sizeof(*pm_ip) + 40);
+            pm_len += 4;
+            assert(run(pmtud_pkt, pm_len) == XDP_PASS);
             // Saturating ICMP Error bucket [1] drops with DROP_ICMP_ERR_RL.
             mock_icmp_global_rl[1].pps = ICMP_GLOBAL_MAX_PPS;
             u64 prev_ic_err = counters.cnt[XDP_REASON_DROP_ICMP_ERR_RL];
