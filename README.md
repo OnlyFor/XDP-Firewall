@@ -444,14 +444,36 @@ before enabling bans. Even a flow rule with a positive block time bans
 the entire source IP on the first matching packet. Allow for shared NAT,
 legitimate uploads and ACKs from clients downloading from the VPS.
 Verified outbound TCP and connected UDP replies bypass these counters.
+
+The unconnected UDP bypass requires a local destination port inside the
+compiled outbound range (default `42000–43999`) and a matching unconnected
+UDP socket. The remote source port and public/private address classification
+do not select this path. Keep UDP listeners outside the reserved range.
+
 Unconnected outbound UDP shares flow accounting but uses its own source
 and local port counters. Its first tier drops packets above 10,000 PPS or
 100 Mbps per flow, or 12,000 PPS or 120 Mbps per source. Dropped packets
 still count toward the source ban threshold of 20,000 PPS or 200 Mbps.
-A single burst within one window can trigger a 300-second ban. A matching
-explicit source ALLOW can exempt a peer from both tiers. A saturated
-local port bucket (24,000 PPS or 240 Mbps) drops before that exemption.
-These checks grant no IP shield.
+A saturated local port bucket (24,000 PPS or 240 Mbps) drops before source
+accounting. Otherwise a matching explicit source ALLOW exempts the packet
+from both tiers and does not record a strike. These checks grant no IP shield.
+
+By default, the first hard excess only drops packets and preserves existing
+grants. A 300-second source ban requires another hard excess in the next
+one-second source window, at least 1,000 ms after the first excess in the
+previous window. An earlier packet in that second window can still be
+dropped without a ban. A quiet window or a full window of idle time after
+expiry breaks the sequence. Per-CPU builds require both observations on
+the same CPU. The ban itself applies across CPUs and protocols.
+
+In `src/common/config.h`, set `OUTBOUND_UDP_UNCONN_CONFIRM_MS` (1–1000)
+to adjust the minimum separation without changing the rate counters.
+`OUTBOUND_UDP_UNCONN_BLOCK_WINDOWS` defaults to 2. Setting it to 1 restores
+immediate bans and removes confirmation history. Rebuild and restart after
+changes. History is transient and independent of policy reloads and ban
+snapshots. Manual unblock also attempts to clear that source's unconnected
+UDP counter across CPUs. A missing counter pin produces a warning and
+does not prevent the unblock.
 
 ### Runtime Example
 Here's a runtime config example.
