@@ -29,6 +29,7 @@ static inline u32 block_gc_initial_delay(int pressure)
 
 // Caller holds the policy lock. Keep the returned directory open until exit.
 int open_block_state(const char *config, char *const *interfaces, int interfaces_cnt, int mode, int *dir, u64 *instance);
+int migrate_blocks(const char *config, char *const *interfaces, int interfaces_cnt, int mode);
 int restore_blocks(int dir, int mode, const int maps[2], const u32 capacity[2], u32 restored[2]);
 int discard_blocks(int dir);
 int save_blocks(int dir, int mode, const int maps[2]);

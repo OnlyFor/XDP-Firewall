@@ -169,7 +169,7 @@ clang -O2 -DXDPFW_MEM_TIER=1 -ffunction-sections -fdata-sections -Wl,--gc-sectio
 sudo build/tests/policy build/xdp/xdp_prog.o
 ```
 
-**Upgrade** — Rebuild and install `xdpfw`, `xdpfw-add`, `xdpfw-del` and
+**Upgrade** — If preserving bans from a build keyed by config path and CLI override, follow the snapshot migration steps below before the first new startup. Rebuild and install `xdpfw`, `xdpfw-add`, `xdpfw-del` and
 `xdp_prog.o` together, then restart the service. The filter array now has two
 shared banks and a `map_policy` selector. The automatic ban counters also
 change the `map_stats` value size. Dual-stack rules now include a precomputed
@@ -223,9 +223,16 @@ keeps the previous configuration and retries changed files at the next check.
   private directory keyed by the resolved config path and the ordered
   interface list after applying any CLI override. Keep both stable across
   restarts. This works without map pinning. Older builds keyed the directory
-  by path and CLI override alone. When upgrading a deployment without an
-  override, the old snapshot stays in its original directory and is not
-  imported automatically. Verify ownership before migrating any state.
+  by path and CLI override alone. With the same single `-i` override the
+  key is unchanged. Without an override, the old file has no interface
+  metadata. To migrate it, stop the old loader, install the new binary
+  and confirm that the ordered interface list belongs to the old instance.
+  Keep `preserve_blocks` enabled and the config path unchanged. Before
+  first startup run `sudo xdpfw --migrate-blocks -c /etc/xdpfw/xdpfw.conf`
+  (adjust the path as needed). This offline command locks both directories,
+  validates the v2 file and moves it once without overwriting an existing
+  snapshot. It never attaches XDP. On success start the service normally.
+  A regular startup never imports another instance's legacy file.
   Restore runs before attach. The loader checks the snapshot after attach,
   periodically and after clean detach. Set `block_snapshot_interval` in
   seconds (default 600, reloadable). Zero disables only periodic checks.
@@ -295,6 +302,7 @@ Additionally, there are command line overrides for base config options you may i
 | ---- | ------- | ----------- |
 | -v, --verbose | `-v 3` | Overrides the config's verbose value. |
 | --log-file | `--log-file ./test.log` | Overrides the config's log file value. |
+| --migrate-blocks | `--migrate-blocks` | Move the legacy no-override snapshot to the configured interface list and exit. Incompatible with `-i` and `-l`. |
 | -i, --interface | `-i enp1s0` | Replaces the entire configured interface list with one interface. |
 | -p, --pin-maps | `-p 0` | Overrides the config's pin maps value. |
 | -u, --update-time | `-u 30` | Overrides the config's update time value. |

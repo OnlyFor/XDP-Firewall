@@ -7,6 +7,7 @@ const struct option opts[] =
     { "offload", no_argument, NULL, 'o' },
     { "skb", no_argument, NULL, 's' },
     { "time", required_argument, NULL, 't' },
+    { "migrate-blocks", no_argument, NULL, 3 },
     { "list", no_argument, NULL, 'l' },
     { "help", no_argument, NULL, 'h' },
 
@@ -55,6 +56,10 @@ void parse_cli(cli_t *cli, int argc, char *argv[])
             case 't':
                 cli->time = cli_number(optarg, 0, INT_MAX);
 
+                break;
+
+            case 3:
+                cli->migrate_blocks = 1;
                 break;
 
             case 'l':

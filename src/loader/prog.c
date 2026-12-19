@@ -593,6 +593,9 @@ int main(int argc, char *argv[])
         return EXIT_SUCCESS;
     }
 
+    if (cli.migrate_blocks && (cli.interface || cli.list))
+        cli_invalid("--migrate-blocks cannot be combined with -i or -l");
+
     // Initialize config.
     config__t cfg = {0};
 
@@ -619,6 +622,14 @@ int main(int argc, char *argv[])
         free_cfg(&cfg);
 
         return EXIT_FAILURE;
+    }
+
+    if (cli.migrate_blocks)
+    {
+        int result = migrate_blocks(cli.cfg_file, cfg.interfaces, cfg.interfaces_cnt, cfg.preserve_blocks);
+        free_cfg(&cfg);
+        close(lock);
+        return result ? EXIT_FAILURE : EXIT_SUCCESS;
     }
 
     // Check for list option.

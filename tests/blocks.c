@@ -57,6 +57,53 @@ int bpf_map_update_elem(int fd, const void *key, const void *value, __u64 flags)
     return 0;
 }
 
+static void check_migration(const char *config, char **interfaces, int *maps)
+{
+    // Construct the old directory independently from the new instance helper.
+    u64 hash = 14695981039346656037ULL, id;
+    for (size_t i = 0; i <= strlen(config); i++)
+        hash = (hash ^ (unsigned char)config[i]) * 1099511628211ULL;
+    hash *= 1099511628211ULL;
+    char path[64];
+    snprintf(path, sizeof(path), "state/%016llx", hash);
+    assert(!mkdir(path, 0700));
+    int src = open(path, O_DIRECTORY | O_RDONLY), dst;
+    assert(src >= 0 && !symlinkat("missing", src, "blocks"));
+    assert(migrate_blocks(config, interfaces, 2, 2));
+    assert(!unlinkat(src, "blocks", 0));
+    assert(!save_blocks(src, 2, maps));
+    int fd = openat(src, "blocks", O_WRONLY | O_APPEND);
+    assert(fd >= 0 && dprintf(fd, "bad row\n") > 0 && !close(fd));
+    assert(migrate_blocks(config, interfaces, 2, 2) && !writes);
+    assert(!discard_blocks(src) && !save_blocks(src, 2, maps));
+    struct stat original, current;
+    assert(!fstatat(src, "blocks", &original, 0));
+    assert(migrate_blocks(config, interfaces, 2, 0));
+    assert(!flock(src, LOCK_EX | LOCK_NB));
+    assert(migrate_blocks(config, interfaces, 2, 2));
+    assert(!flock(src, LOCK_UN));
+    assert(!open_block_state(config, interfaces, 2, 2, &dst, &id));
+    assert(migrate_blocks(config, interfaces, 2, 2));
+    assert(!save_blocks(dst, 1, maps));
+    assert(!flock(dst, LOCK_UN));
+    assert(migrate_blocks(config, interfaces, 2, 2));
+    assert(!fstatat(src, "blocks", &current, 0) && original.st_ino == current.st_ino);
+    assert(!discard_blocks(dst));
+    assert(!migrate_blocks(config, interfaces, 2, 2) && !writes);
+    assert(faccessat(src, "blocks", F_OK, 0) && errno == ENOENT);
+    assert(!fstatat(dst, "blocks", &current, 0) && original.st_ino == current.st_ino);
+    assert(migrate_blocks(config, interfaces, 2, 2));
+    u32 capacity[] = {8, 8}, counts[2];
+    assert(!restore_blocks(dst, 2, maps, capacity, counts));
+    assert(counts[0] == 5 && counts[1] == 5 && restored[0][5] == renewal && restored[1][5] == renewal);
+    writes = 0;
+    memset(restored, 0, sizeof(restored));
+    assert(!discard_blocks(dst));
+    close(dst);
+    close(src);
+    assert(!rmdir(path));
+}
+
 int main(void)
 {
     struct anchor before = {"old", 1000, 5000}, after = {"new", 10, 5200};
@@ -83,6 +130,8 @@ int main(void)
     assert(block_gc_pressure(85, 100, 2) == 2 && block_gc_pressure(84, 100, 2) == 1);
     assert(block_gc_pressure(75, 100, 1) == 1 && block_gc_pressure(74, 100, 1) == 0);
     assert(!open_block_state(".", interfaces, 2, 0, &dir, &instance) && dir == -1);
+    assert(!mkdir("state", 0700));
+    check_migration(tmp, interfaces, maps);
     assert(!open_block_state(".", interfaces, 2, 2, &dir, &instance));
     assert(open_block_state(".", interfaces, 2, 2, &other, &instance));
     // A different second interface must not share the lock or the snapshot.

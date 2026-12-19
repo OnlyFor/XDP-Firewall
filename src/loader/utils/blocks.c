@@ -1,5 +1,7 @@
 #include <loader/utils/blocks.h>
 #include <fcntl.h>
+#include <linux/fs.h>
+#include <sys/syscall.h>
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -239,13 +241,15 @@ static size_t compact(struct entry *rows, size_t n, u32 capacity)
     return capacity;
 }
 
-int restore_blocks(int dir, int mode, const int maps[2], const u32 capacity[2], u32 restored[2])
+// With no maps, validate a migration source without filtering or importing rows.
+// Missing or malformed files are fatal for migration only.
+static int read_blocks(int dir, int mode, const int maps[2], const u32 capacity[2], u32 restored[2])
 {
     restored[0] = restored[1] = 0;
     if (!mode) return 0;
     FILE *f;
     if (open_snapshot(dir, &f)) return -1;
-    if (!f) return 0;
+    if (!f) return maps ? 0 : -1;
 
     struct entry *rows[2] = {0};
     size_t n[2] = {0};
@@ -265,7 +269,7 @@ int restore_blocks(int dir, int mode, const int maps[2], const u32 capacity[2], 
         int v6 = strchr(line, ':') != NULL;
         if (inet_pton(v6 ? AF_INET6 : AF_INET, line, &e.ip) != 1) goto invalid;
         if (parse_number(value, &end, &e.until) || strcmp(end, "\n")) goto invalid;
-        if (maps[v6] < 0) continue;
+        if (!maps || maps[v6] < 0) continue;
         if (clock_backwards && e.until && mode == 2)
         {
             clock_skipped++;
@@ -298,7 +302,7 @@ int restore_blocks(int dir, int mode, const int maps[2], const u32 capacity[2], 
     ret = 0;
     goto out;
 invalid:
-    if (!ferror(f))
+    if (maps && !ferror(f))
     {
         fprintf(stderr, "[WARNING] Ignoring invalid block snapshot.\n");
         ret = 0;
@@ -308,6 +312,59 @@ out:
     free(rows[1]);
     fclose(f);
     return ret;
+}
+
+int restore_blocks(int dir, int mode, const int maps[2], const u32 capacity[2], u32 restored[2])
+{
+    return read_blocks(dir, mode, maps, capacity, restored);
+}
+
+int migrate_blocks(const char *config, char *const *interfaces, int interfaces_cnt, int mode)
+{
+    if (!mode || !interfaces_cnt)
+    {
+        fprintf(stderr, "[ERROR] Migration requires preserve_blocks and configured interfaces.\n");
+        return -1;
+    }
+    for (int i = 0; i < interfaces_cnt; i++)
+        if (!interfaces[i] || !*interfaces[i]) return -1;
+
+    // Before interface lists were included, a startup without -i hashed
+    // the resolved path followed by one empty string, including both NULs.
+    char *legacy[] = {""};
+    int src = -1, dst = -1, result = -1;
+    u64 old_id = 0, new_id = 0;
+    u32 counts[2];
+    if (open_block_state(config, legacy, 1, 0, &src, &old_id) || src < 0 ||
+        read_blocks(src, mode, NULL, NULL, counts))
+    {
+        fprintf(stderr, "[ERROR] Legacy snapshot missing, busy, unsafe or invalid.\n");
+        goto out;
+    }
+    if (open_block_state(config, interfaces, interfaces_cnt, mode, &dst, &new_id))
+    {
+        fprintf(stderr, "[ERROR] Cannot lock destination snapshot directory.\n");
+        goto out;
+    }
+    // Preserve the original clock anchor and deadlines. Never merge or overwrite.
+    if (syscall(SYS_renameat2, src, "blocks", dst, "blocks", RENAME_NOREPLACE))
+    {
+        perror("Cannot move legacy snapshot");
+        goto out;
+    }
+    int root = open(BLOCK_STATE_DIR, O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (root < 0 || fsync(dst) || fsync(root) || fsync(src))
+        perror("Snapshot moved but directory sync failed");
+    else
+    {
+        printf("Moved block snapshot %016llx -> %016llx.\n", old_id, new_id);
+        result = 0;
+    }
+    if (root >= 0) close(root);
+out:
+    if (src >= 0) close(src);
+    if (dst >= 0) close(dst);
+    return result;
 }
 
 // The pin owner holds this inode for its lifetime. All accesses below also
