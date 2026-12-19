@@ -91,6 +91,7 @@ struct config
 {
     int verbose;
     char *log_file;
+    int strict_attach;
     unsigned int pin_maps : 1;
     int update_time;
     int block_max_entries, block6_max_entries;

@@ -437,6 +437,7 @@ int parse_cfg(config__t *cfg, const char* data, config_overrides_t* overrides)
 
     static const struct { const char *name; int type; } top_fields[] = {
         {"verbose", CONFIG_TYPE_INT}, {"log_file", CONFIG_TYPE_STRING},
+        {"strict_attach", CONFIG_TYPE_BOOL},
         {"pin_maps", CONFIG_TYPE_BOOL}, {"update_time", CONFIG_TYPE_INT},
         {"no_stats", CONFIG_TYPE_BOOL}, {"stats_per_second", CONFIG_TYPE_BOOL},
         {"stdout_update_time", CONFIG_TYPE_INT},
@@ -612,6 +613,8 @@ int parse_cfg(config__t *cfg, const char* data, config_overrides_t* overrides)
     }
 
     // Pin BPF maps.
+    config_lookup_bool(&conf, "strict_attach", &cfg->strict_attach);
+
     int pin_maps;
 
     if (config_lookup_bool(&conf, "pin_maps", &pin_maps) == CONFIG_TRUE || (overrides && overrides->pin_maps > -1))
@@ -1035,6 +1038,9 @@ int save_cfg(config__t* cfg, const char* file_path)
     }
 
     // Add pin maps.
+    setting = config_setting_add(root, "strict_attach", CONFIG_TYPE_BOOL);
+    config_setting_set_bool(setting, cfg->strict_attach);
+
     setting = config_setting_add(root, "pin_maps", CONFIG_TYPE_BOOL);
     config_setting_set_bool(setting, cfg->pin_maps);
     setting = config_setting_add(root, "block_max_entries", CONFIG_TYPE_INT);
@@ -1524,6 +1530,7 @@ void set_cfg_defaults(config__t* cfg)
 {
     cfg->verbose = 2;
     cfg->update_time = 0;
+    cfg->strict_attach = 0;
     cfg->pin_maps = 1;
     cfg->block_max_entries = cfg->block6_max_entries = 0;
     cfg->preserve_blocks = 0;
@@ -1779,6 +1786,7 @@ void print_cfg(config__t* cfg)
     printf("General Settings\n");
     printf("\tVerbose => %d\n", cfg->verbose);
     printf("\tLog File => %s\n", log_file);
+    printf("\tStrict Attach => %d\n", cfg->strict_attach);
     printf("\tPin BPF Maps => %d\n", cfg->pin_maps);
     printf("\tBlock capacity (IPv4 / IPv6) => %d / %d\n",
            cfg->block_max_entries ?: MAX_BLOCK, cfg->block6_max_entries ?: MAX_BLOCK);

@@ -3,6 +3,8 @@ verbose = 2;
 # 若用 journalctl 查看它们，将单元改为 StandardOutput=journal，执行 systemctl daemon-reload 后重启服务。
 log_file = "/var/log/xdpfw.log";
 interface = "ens18";
+# true 要求全部目标网卡挂载成功，失败时回滚本次挂载。修改需重启。
+strict_attach = false;
 # 成功重载会用配置文件替换未加 -s 的临时规则，即使只修改了 verbose 等无关设置。
 update_time = 15;
 # 本机公网/内网 IP（启用 ARP/NDP 与非本机 IP 过滤；启用 ENABLE_RODATA_MY_IP 时修改需重启）：

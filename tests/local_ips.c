@@ -23,8 +23,63 @@ static void release(struct ifaddrs *list) { assert(list == entries); }
 
 void log_msg(config__t *cfg, int level, int error, const char *fmt, ...) {}
 
+static int events[16], total, fail_index, interrupt_index, record_error;
+unsigned int if_nametoindex(const char *name)
+{
+    return name[0] == 'n' ? name[1] - '0' : 0;
+}
+
+struct bpf_object *get_bpf_obj(struct xdp_program *prog) { return NULL; }
+
+int record_service(struct bpf_object *obj, int stats, const int indices[MAX_INTERFACES])
+{
+    assert(!total && indices[0] == 1 && indices[1] == 0 && indices[2] == 2);
+    return record_error;
+}
+
+int attach_xdp(struct xdp_program *prog, char **mode, int index, int detach, int skb, int offload)
+{
+    assert(skb && !offload);
+    events[total++] = detach ? -index : index;
+    if (index == interrupt_index) cont = 0;
+    return !detach && index == fail_index;
+}
+
+static void check_attach(void)
+{
+    static config__t cfg = {.interfaces = {"n1", "n1", "n2", "missing"}, .interfaces_cnt = 4};
+    static config__t live = {.interfaces = {"n1", "n1", "n2", "missing"}, .interfaces_cnt = 4, .strict_attach = 1};
+    preserve_startup_settings(&live, &cfg);
+    assert(cfg.strict_attach);
+    int attached[MAX_INTERFACES] = {0};
+    assert(attach_interfaces(&cfg, NULL, 0, attached, 1, 0) && !total);
+    cfg.interfaces[3] = "n3";
+    record_error = 1;
+    assert(attach_interfaces(&cfg, NULL, 0, attached, 1, 0) && !total);
+    record_error = 0;
+    fail_index = 2;
+    assert(attach_interfaces(&cfg, NULL, 0, attached, 1, 0));
+    assert(total == 3 && events[0] == 1 && events[1] == 2 && events[2] == -1);
+    total = fail_index = 0;
+    interrupt_index = 2;
+    assert(attach_interfaces(&cfg, NULL, 0, attached, 1, 0));
+    assert(total == 4 && events[2] == -1 && events[3] == -2);
+    total = interrupt_index = 0;
+    cont = 1;
+    assert(!attach_interfaces(&cfg, NULL, 0, attached, 1, 0) && total == 3);
+    assert(attached[0] == 1 && !attached[1] && attached[2] == 2 && attached[3] == 3);
+    memset(attached, 0, sizeof(attached));
+    total = 0;
+    cfg.strict_attach = 0;
+    cfg.interfaces[1] = "missing";
+    fail_index = 2;
+    assert(!attach_interfaces(&cfg, NULL, 0, attached, 1, 0) && total == 3);
+    assert(attached[0] == 1 && !attached[1] && !attached[2] && attached[3] == 3);
+}
+
 int main(void)
 {
+    check_attach();
     static config__t cfg, live;
     live.interfaces[0] = cfg.interfaces[0] = "eth0";
     live.interfaces_cnt = cfg.interfaces_cnt = 1;

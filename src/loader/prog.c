@@ -305,6 +305,63 @@ static int detach_attached_interfaces(config__t *cfg, struct xdp_program *prog, 
     return ret;
 }
 
+static int attach_interfaces(config__t *cfg, struct xdp_program *prog, int stats,
+                             int attached[MAX_INTERFACES], int skb, int offload)
+{
+    // Resolve the full list before attaching. Several names can refer to one NIC.
+    int targets[MAX_INTERFACES] = {0};
+    int count = 0;
+    for (int i = 0; i < cfg->interfaces_cnt; i++)
+    {
+        const char *name = cfg->interfaces[i];
+        unsigned int idx = name ? if_nametoindex(name) : 0;
+        if (!idx || idx > INT_MAX)
+        {
+            log_msg(cfg, 0, 1, "[%s] Cannot resolve interface '%s'.",
+                    cfg->strict_attach ? "ERROR" : "WARNING", name ?: "");
+            if (cfg->strict_attach) return -1;
+            continue;
+        }
+        int j = 0;
+        while (j < i && targets[j] != (int)idx) j++;
+        if (j == i) targets[i] = (int)idx;
+    }
+
+    // Record all targets for crash recovery, but roll back only known successes.
+    if (record_service(get_bpf_obj(prog), stats, targets))
+    {
+        log_msg(cfg, 0, 1, "[ERROR] Cannot record service ownership. No interface was attached.");
+        return -1;
+    }
+    for (int i = 0; cont && i < cfg->interfaces_cnt; i++)
+    {
+        if (!targets[i]) continue;
+        const char *name = cfg->interfaces[i];
+        char *mode = NULL;
+        log_msg(cfg, 2, 0, "Attaching XDP program to interface '%s' (index %d)...", name, targets[i]);
+        int err = attach_xdp(prog, &mode, targets[i], 0, skb, offload);
+        if (err)
+        {
+            log_msg(cfg, 0, 1, "[%s] Failed to attach XDP program to interface '%s' using available modes (%d).",
+                    cfg->strict_attach ? "ERROR" : "WARNING", name, err);
+            if (cfg->strict_attach) goto rollback;
+            continue;
+        }
+        attached[i] = targets[i];
+        count++;
+        if (mode) log_msg(cfg, 1, 0, "Attached XDP program to interface '%s' using mode '%s'.", name, mode);
+    }
+    if (!cont && cfg->strict_attach) goto rollback;
+    if (count) return 0;
+    log_msg(cfg, 0, 1, "[ERROR] Failed to attach XDP program to any configured interfaces.");
+    return -1;
+
+rollback:
+    log_msg(cfg, 0, 1, "[ERROR] Strict attachment incomplete. Rolling back %d attachment(s).", count);
+    detach_attached_interfaces(cfg, prog, attached, skb, offload);
+    return -1;
+}
+
 typedef struct
 {
     int stats, filters, policy, ranges;
@@ -458,6 +515,11 @@ static void preserve_startup_settings(config__t *live, config__t *candidate)
     {
         log_msg(live, 0, 1, "[WARNING] Changed preserve_blocks requires a restart.");
         candidate->preserve_blocks = live->preserve_blocks;
+    }
+    if (candidate->strict_attach != live->strict_attach)
+    {
+        log_msg(live, 0, 1, "[WARNING] Changed strict_attach requires a restart.");
+        candidate->strict_attach = live->strict_attach;
     }
     if (candidate->pin_maps != live->pin_maps)
     {
@@ -776,82 +838,9 @@ int main(int argc, char *argv[])
     }
 
     int if_idx[MAX_INTERFACES] = {0};
-    int attach_success = 0;
-
-    // Resolve once. The configuration can change before service cleanup.
-    for (int i = 0; i < cfg.interfaces_cnt; i++)
+    if (attach_interfaces(&cfg, prog, maps.stats, if_idx, cli.skb, cli.offload))
     {
-        const char* interface = cfg.interfaces[i];
-
-        if (!interface)
-        {
-            continue;
-        }
-
-        log_msg(&cfg, 4, 0, "Retrieving interface index for '%s'...", interface);
-
-        // Get interface index.
-        unsigned int idx = if_nametoindex(interface);
-
-        if (idx == 0 || idx > (unsigned int)INT_MAX)
-        {
-            log_msg(&cfg, 0, 1, "[WARNING] Failed to retrieve index of network interface '%s'.", interface);
-
-            continue;
-        }
-        int dup = 0;
-        for (int j = 0; j < i; j++)
-        {
-            if (if_idx[j] == (int)idx) { dup = 1; break; }
-        }
-        if (!dup) if_idx[i] = (int)idx;
-    }
-    if (record_service(get_bpf_obj(prog), maps.stats, if_idx))
-    {
-        log_msg(&cfg, 0, 1, "[ERROR] Cannot record service ownership. No interface was attached.");
-        xdp_program__close(prog);
-        log_close();
-        free_cfg(&cfg);
-        return EXIT_FAILURE;
-    }
-    int i = 0;
-    for (; cont && i < cfg.interfaces_cnt; i++)
-    {
-        if (!if_idx[i]) continue;
-        const char *interface = cfg.interfaces[i];
-        log_msg(&cfg, 3, 0, "Interface index for '%s' => %d.", interface, if_idx[i]);
-
-        log_msg(&cfg, 2, 0, "Attaching XDP program to interface '%s'...", interface);
-
-        // Attach XDP program.
-        char* mode_used = NULL;
-
-        if ((ret = attach_xdp(prog, &mode_used, if_idx[i], 0, cli.skb, cli.offload)) != 0)
-        {
-            log_msg(&cfg, 0, 1, "[WARNING] Failed to attach XDP program to interface '%s' using available modes (%d).", interface, ret);
-            if_idx[i] = 0;
-
-            continue;
-        }
-
-        if (mode_used != NULL)
-        {
-            log_msg(&cfg, 1, 0, "Attached XDP program to interface '%s' using mode '%s'...", interface, mode_used);
-        }
-
-        if (!attach_success)
-        {
-            attach_success = 1;
-        }
-    }
-    for (; i < cfg.interfaces_cnt; i++)
-    {
-        if_idx[i] = 0;
-    }
-
-    if (!attach_success)
-    {
-        log_msg(&cfg, 0, 1, "[ERROR] Failed to attach XDP program to any configured interfaces.");
+        if (state_dir >= 0) close(state_dir);
         xdp_program__close(prog);
         log_close();
         free_cfg(&cfg);

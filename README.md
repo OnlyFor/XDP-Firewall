@@ -207,7 +207,7 @@ keeps the previous configuration and retries changed files at the next check.
 * `systemctl reload xdpfw` sends SIGHUP asynchronously. Check the loader log
   for the active generation on success (`verbose >= 1`) or a reload error.
   With `update_time = 0`, send SIGHUP again after correcting a failed reload.
-  Changes to interfaces, `pin_maps`, `preserve_blocks`, `block_max_entries` or `block6_max_entries` require a restart.
+  Changes to interfaces, `strict_attach`, `pin_maps`, `preserve_blocks`, `block_max_entries` or `block6_max_entries` require a restart.
 * IPv4 and IPv6 bans use separate LRU maps, each shared across CPUs. When a
   map fills, new bans can evict active bans, including permanent ones.
   Permanent means no expiry. It does not guarantee retention under pressure
@@ -319,6 +319,7 @@ Here are more details on the layout of the runtime configuration.
 | verbose | int | `2` | The verbose level for logging (0 - 6 supported so far). |
 | log_file | string | `/var/log/xdpfw.log` | The log file location. If the string is empty (`""`), the log file is disabled. |
 | interface | string \| list of strings | `NULL` | The network interface(s) to attach the XDP program to (usually retrieved with `ip a` or `ifconfig`). |
+| strict_attach | bool | `false` | Require all distinct interface indices at startup. A missing NIC prevents attachment. A failed attach triggers rollback of earlier attachments and startup fails. By default one success suffices. |
 | pin_maps | bool | `true` | Pins main BPF maps to `/sys/fs/bpf/xdpfw/[map_name]` on the file system. |
 | block_snapshot_interval | int | `600` | Seconds between periodic snapshots. `0` disables the timer. |
 | preserve_blocks | int | `0` | Persistent ban snapshots. `0` off, `1` permanent bans, `2` all active bans. |

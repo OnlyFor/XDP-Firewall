@@ -372,11 +372,13 @@ static void test_config(void)
     write_config(path, "log_file=\"\"; interface=\"eth2\"; filters=();");
     assert(load_cfg(&cfg, path, 1, NULL) == 0);
     assert(cfg.interfaces_cnt == 1 && cfg.filters_cnt == 0);
-    assert(!cfg.interfaces[1]);
-    write_config(path, "interface=\"eth2\"; block_max_entries=65536; block6_max_entries=8192; preserve_blocks=2; block_snapshot_interval=300;");
+    assert(!cfg.interfaces[1] && !cfg.strict_attach);
+    write_config(path, "strict_attach=1;");
+    assert(load_cfg(&cfg, path, 1, NULL) && !cfg.strict_attach);
+    write_config(path, "interface=\"eth2\"; strict_attach=true; block_max_entries=65536; block6_max_entries=8192; preserve_blocks=2; block_snapshot_interval=300;");
     assert(!load_cfg(&cfg, path, 1, NULL) && !save_cfg(&cfg, path));
     assert(!load_cfg(&cfg, path, 1, NULL) && cfg.block_max_entries == 65536 && cfg.block6_max_entries == 8192 && cfg.preserve_blocks == 2);
-    assert(cfg.block_snapshot_interval == 300);
+    assert(cfg.strict_attach && cfg.block_snapshot_interval == 300);
     write_config(path, "block_snapshot_interval=-1;");
     assert(load_cfg(&cfg, path, 1, NULL) && cfg.block_snapshot_interval == 300);
     write_config(path, "block_snapshot_interval=true;");
