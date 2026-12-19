@@ -1,4 +1,5 @@
 #include <ifaddrs.h>
+#include <sysexits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -32,23 +33,50 @@ static void hdl_sighup(int sig)
     reload_req = 1;
 }
 
-#if defined(ENABLE_IPV6) && defined(ENABLE_NDP_FILTER)
-static int append_iface_link_local_ip6(config__t *dst, const config__t *iface_src)
+static int should_sync_local_ips(const config__t *old)
 {
-    // 仅在用户已配置 my_ip6s（启用 IPv6/NDP 目标过滤）时自动补齐本机 fe80::
-    if (dst->my_ip6s_cnt <= 0) return 0;
+#ifdef ENABLE_RODATA_MY_IP
+    return !old;
+#else
+    (void)old;
+    return 1;
+#endif
+}
 
+static int check_address_list(config__t *cfg, const char *name, char **ips, int count,
+                              const u8 *found, int applying)
+{
+    int matches = 0;
+    for (int i = 0; i < count; i++)
+    {
+        if (found[i]) matches++;
+        else log_msg(cfg, 0, 1, "[WARNING] %s address '%s' is absent from the target interfaces.", name, ips[i]);
+    }
+    if (!count || matches || !applying) return 0;
+    log_msg(cfg, 0, 1, "[ERROR] No configured address in %s matches a target interface. Refusing to apply the destination filter.", name);
+    return -1;
+}
+
+static int prepare_local_ips(config__t *dst, const config__t *old)
+{
+    const config__t *iface_src = old ? old : dst;
+    int applying = should_sync_local_ips(old);
+    // Only explicit addresses count toward the safety check, never auto-added fe80:: addresses.
+    const int configured6 = dst->my_ip6s_cnt;
+    if (!dst->my_ips_cnt && !configured6) return 0;
+    u8 found4[MAX_MY_IPS] = {0}, found6[MAX_MY_IP6S] = {0};
+    int full = 0, seen4 = 0, seen6 = 0;
     struct ifaddrs *ifaddr = NULL;
     if (getifaddrs(&ifaddr) != 0)
     {
-        log_msg(dst, 0, 1, "[ERROR] Cannot discover link-local IPv6 addresses: %s.", strerror(errno));
+        log_msg(dst, 0, 1, "[ERROR] Cannot enumerate interface addresses: %s.", strerror(errno));
         return -1;
     }
     int err = 0;
 
     for (struct ifaddrs *ifa = ifaddr; ifa; ifa = ifa->ifa_next)
     {
-        if (!ifa->ifa_name || !ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_INET6)
+        if (!ifa->ifa_name || !ifa->ifa_addr)
             continue;
 
         // 仅限当前挂载的目标网卡，绝不引入无关接口地址
@@ -63,29 +91,41 @@ static int append_iface_link_local_ip6(config__t *dst, const config__t *iface_sr
         }
         if (!matched) continue;
 
-        const struct sockaddr_in6 *sin6 = (const struct sockaddr_in6 *)ifa->ifa_addr;
-        if (!IN6_IS_ADDR_LINKLOCAL(&sin6->sin6_addr))
+        if (ifa->ifa_addr->sa_family == AF_INET)
+        {
+            seen4 = 1;
+            const struct sockaddr_in *sin = (const struct sockaddr_in *)ifa->ifa_addr;
+            for (int i = 0; i < dst->my_ips_cnt; i++)
+            {
+                struct in_addr ip;
+                if (inet_pton(AF_INET, dst->my_ips[i], &ip) == 1 && ip.s_addr == sin->sin_addr.s_addr)
+                    found4[i] = 1;
+            }
             continue;
-
-        // 按二进制地址去重（避免 fe80::0001 与 fe80::1 重复）
+        }
+        if (!configured6 || ifa->ifa_addr->sa_family != AF_INET6) continue;
+        const struct sockaddr_in6 *sin6 = (const struct sockaddr_in6 *)ifa->ifa_addr;
+        int link_local = IN6_IS_ADDR_LINKLOCAL(&sin6->sin6_addr);
+        if (!link_local) seen6 = 1;
         int dup = 0;
         for (int i = 0; i < dst->my_ip6s_cnt; i++)
         {
             struct in6_addr existing;
-            if (dst->my_ip6s[i] && inet_pton(AF_INET6, dst->my_ip6s[i], &existing) == 1 &&
-                memcmp(&existing, &sin6->sin6_addr, sizeof(existing)) == 0)
+            if (inet_pton(AF_INET6, dst->my_ip6s[i], &existing) == 1 &&
+                IN6_ARE_ADDR_EQUAL(&existing, &sin6->sin6_addr))
             {
+                if (i < configured6) found6[i] = 1;
                 dup = 1;
-                break;
             }
         }
-        if (dup) continue;
+        if (dup || full || !link_local) continue;
 
         if (dst->my_ip6s_cnt >= MAX_MY_IP6S)
         {
             log_msg(dst, 0, 1, "[WARNING] my_ip6s is full (%d). Cannot add link-local IPv6 on '%s'.",
                     MAX_MY_IP6S, ifa->ifa_name);
-            break;
+            full = 1;
+            continue;
         }
         char ip_str[INET6_ADDRSTRLEN];
         char *copy;
@@ -102,9 +142,14 @@ static int append_iface_link_local_ip6(config__t *dst, const config__t *iface_sr
     }
 
     freeifaddrs(ifaddr);
-    return err;
+    if (err) return err;
+    int v4 = check_address_list(dst, "my_ips", dst->my_ips, dst->my_ips_cnt, found4, applying);
+    int v6 = check_address_list(dst, "my_ip6s", dst->my_ip6s, configured6, found6, applying);
+    // DHCP/SLAAC may still be starting. Never sleep under the policy lock.
+    // An address already present but different is a configuration error.
+    if ((v4 && seen4) || (v6 && seen6)) return EXIT_FAILURE;
+    return v4 || v6 ? EX_TEMPFAIL : EXIT_SUCCESS;
 }
-#endif
 
 #ifdef ENABLE_RODATA_MY_IP
 typedef struct
@@ -345,11 +390,7 @@ static int apply_policy(policy_maps_t *m, config__t *next, config__t *old)
 #ifdef ENABLE_IP_RANGE_DROP
     range_delta_t delta = {0};
 #endif
-#ifdef ENABLE_RODATA_MY_IP
-    int sync_ips = !old;
-#else
-    int sync_ips = 1;
-#endif
+    int sync_ips = should_sync_local_ips(old);
 #ifdef ENABLE_ARP_FILTER
     if (sync_ips)
     {
@@ -650,14 +691,13 @@ int main(int argc, char *argv[])
 
     set_libbpf_log_mode(silent);
 
-#if defined(ENABLE_IPV6) && defined(ENABLE_NDP_FILTER)
-    if (append_iface_link_local_ip6(&cfg, &cfg))
+    int address_rc = prepare_local_ips(&cfg, NULL);
+    if (address_rc)
     {
         log_close();
         free_cfg(&cfg);
-        return EXIT_FAILURE;
+        return address_rc == EX_TEMPFAIL ? EX_TEMPFAIL : EXIT_FAILURE;
     }
-#endif
 
     // Load BPF object.
     struct xdp_program *prog = load_bpf_obj(XDP_OBJ_PATH);
@@ -990,9 +1030,7 @@ int main(int argc, char *argv[])
                 int reload_err = stat(cli.cfg_file, &conf_stat) ||
                                  load_cfg(&candidate, cli.cfg_file, 1, &cfg_overrides) ||
                                  stat(cli.cfg_file, &after) || !same_config(&conf_stat, &after);
-#if defined(ENABLE_IPV6) && defined(ENABLE_NDP_FILTER)
-                if (!reload_err) reload_err = append_iface_link_local_ip6(&candidate, &cfg);
-#endif
+                if (!reload_err) reload_err = prepare_local_ips(&candidate, &cfg);
                 if (reload_err || apply_policy(&maps, &candidate, &cfg))
                 {
                     reload_failed(&cfg);

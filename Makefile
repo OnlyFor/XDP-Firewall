@@ -182,6 +182,10 @@ test:
 	$(BUILD_DIR)/tests/cli
 	$(CC) $(TEST_USER_FLAGS) -o $(BUILD_DIR)/tests/service tests/service.c
 	$(BUILD_DIR)/tests/service
+	$(CC) $(TEST_USER_FLAGS) -o $(BUILD_DIR)/tests/local_ips tests/local_ips.c
+	$(BUILD_DIR)/tests/local_ips
+	$(CC) $(TEST_USER_FLAGS) -DTEST_MAP_IPS -o $(BUILD_DIR)/tests/local_ips_map tests/local_ips.c
+	$(BUILD_DIR)/tests/local_ips_map
 	$(CC) $(TEST_USER_FLAGS) -o $(BUILD_DIR)/tests/blocks tests/blocks.c
 	$(BUILD_DIR)/tests/blocks
 	$(CC) $(TEST_INCS) $(TEST_FLAGS) -DXDPFW_MEM_TIER=$(MEM_TIER_ID) $(OUTBOUND_PORT_FLAGS) -D__LIBXDP_STATIC__ -Wno-pass-failed -o $(BUILD_DIR)/tests/packets tests/packets.c

@@ -297,6 +297,22 @@ Here are more details on the layout of the runtime configuration.
 | my_ips | list of strings | `()` | Local IPv4 addresses for Stage 0/1 ARP & destination filtering (frozen in `.rodata.cfg` when `ENABLE_RODATA_MY_IP` is enabled; requires restart to update). |
 | my_ip6s | list of strings | `()` | Local IPv6 addresses for Stage 1/4 NDP & destination filtering. A nonempty list also includes link-local addresses discovered on the configured interfaces at startup and reload (frozen in `.rodata.cfg` when `ENABLE_RODATA_MY_IP` is enabled; requires restart to update). |
 
+Before attaching, the loader checks each nonempty local address list against
+the target interfaces. It warns about missing addresses and refuses to apply
+a list with no matches. Automatically discovered link-local addresses do not
+count. Map-based reloads use the same check and keep the old policy on failure.
+Frozen addresses only change on restart. Include the SSH destination address
+even when another address matches. A list containing only unbound VIPs or
+addresses on other interfaces will prevent startup.
+
+If a required family has no address yet (only link-local IPv6 also counts
+as pending for a missing global address), startup exits with status 75.
+The supplied systemd unit retries under its existing start limit. An address
+already assigned but different from the configured list requires correction.
+The loader does not follow lease or prefix changes automatically. Avoid
+static destination lists for rotating addresses, or update the configuration
+and reload map-based filters or restart frozen ones.
+
 ### Filter Object
 | Name | Type | Default | Description |
 | ---- | ---- | ------- | ----------- |
