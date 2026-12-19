@@ -164,7 +164,7 @@ static __always_inline int is_mcast_or_bcast_dst(struct iphdr *iph, struct ipv6h
 static __always_inline int prefilter_icmp4(
     stats_t *stats,
     struct iphdr *iph,
-    void *l4_hdr,
+    struct icmphdr *icmph_j,
     void *data_end,
     u16 l4_len,
     u64 now,
@@ -179,14 +179,6 @@ static __always_inline int prefilter_icmp4(
     // Fallback multicast/broadcast destination drop (Smurf amplification, RFC 2644)
     // in case map_arp_enabled (my_ips) is not configured in xdpfw.conf.
     if (unlikely(is_mcast_or_bcast_dst(iph, NULL)))
-    {
-        inc_pkt_stats(stats, XDP_REASON_DROP_ICMP4_INVALID);
-        return XDP_DROP;
-    }
-
-    struct icmphdr *icmph_j = l4_hdr;
-
-    if (unlikely(l4_len < sizeof(struct icmphdr) || (void *)icmph_j + sizeof(struct icmphdr) > data_end))
     {
         inc_pkt_stats(stats, XDP_REASON_DROP_ICMP4_INVALID);
         return XDP_DROP;
@@ -254,7 +246,7 @@ static __always_inline int prefilter_icmp6(
     struct ipv6hdr *iph6,
     const u128 *src_ip6,
     const u128 *dst_ip6,
-    void *l4_hdr,
+    struct icmp6hdr *icmp6_hdr,
     void *data_end,
     u16 l4_len,
     u64 now,
@@ -266,14 +258,6 @@ static __always_inline int prefilter_icmp6(
 #ifndef ENABLE_ICMP_IP_RL
     (void)is_non_ndp_icmp;
 #endif
-    struct icmp6hdr *icmp6_hdr = l4_hdr;
-
-    if (unlikely(l4_len < sizeof(struct icmp6hdr) || (void *)icmp6_hdr + sizeof(struct icmp6hdr) > data_end))
-    {
-        inc_pkt_stats(stats, XDP_REASON_DROP_ICMP6_INVALID);
-        return XDP_DROP;
-    }
-
     u8 type = icmp6_hdr->icmp6_type;
     u8 code = icmp6_hdr->icmp6_code;
 
@@ -629,7 +613,7 @@ static __always_inline int prefilter_udp_junk(
     u16 dport = ntohs(udph_j->dest);
     u16 sport = ntohs(udph_j->source);
 
-    // ---- Step B: Port 0 is never valid ----
+    // ---- Step B: Local policy rejects port 0, including an omitted UDP source port ----
     if (dport == 0 || sport == 0)
     {
 #if JUNK_FILTER_BLOCK_TIME > 0

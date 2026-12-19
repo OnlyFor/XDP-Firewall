@@ -231,24 +231,38 @@ int xdp_prog_main(struct xdp_md *ctx)
     // =========================================================================
     // Stage 4: ICMPv4 & ICMPv6 / NDP Pre-Filters
     // =========================================================================
-#ifdef ENABLE_ARP_FILTER
+    // Forward only the pointer whose bounds were checked in this branch.
+    const u8 *icmp_header __attribute__((unused)) = NULL;
     if (iph && protocol == IPPROTO_ICMP)
     {
-        stage_rc = prefilter_icmp4(stats, iph, l4_hdr, data_end, l4_len, now, &is_non_ndp_icmp);
-        if (unlikely(stage_rc >= 0))
+        struct icmphdr *icmp = l4_hdr;
+        if (unlikely(l4_len < sizeof(*icmp) || (void *)(icmp + 1) > data_end))
         {
-            return stage_rc;
+            inc_pkt_stats(stats, XDP_REASON_DROP_ICMP4_INVALID);
+            return XDP_DROP;
         }
-    }
+#ifdef ENABLE_ARP_FILTER
+        stage_rc = prefilter_icmp4(stats, iph, icmp, data_end, l4_len, now, &is_non_ndp_icmp);
+        if (unlikely(stage_rc >= 0)) return stage_rc;
 #endif
-#if defined(ENABLE_NDP_FILTER) && defined(ENABLE_IPV6)
+        icmp_header = l4_hdr;
+        barrier_var(icmp_header);
+    }
+#ifdef ENABLE_IPV6
     if (iph6 && protocol == IPPROTO_ICMPV6)
     {
-        stage_rc = prefilter_icmp6(stats, iph6, &src_ip6, &dst_ip6, l4_hdr, data_end, l4_len, now, &is_non_ndp_icmp);
-        if (unlikely(stage_rc >= 0))
+        struct icmp6hdr *icmp6 = l4_hdr;
+        if (unlikely(l4_len < sizeof(*icmp6) || (void *)(icmp6 + 1) > data_end))
         {
-            return stage_rc;
+            inc_pkt_stats(stats, XDP_REASON_DROP_ICMP6_INVALID);
+            return XDP_DROP;
         }
+#ifdef ENABLE_NDP_FILTER
+        stage_rc = prefilter_icmp6(stats, iph6, &src_ip6, &dst_ip6, icmp6, data_end, l4_len, now, &is_non_ndp_icmp);
+        if (unlikely(stage_rc >= 0)) return stage_rc;
+#endif
+        icmp_header = l4_hdr;
+        barrier_var(icmp_header);
     }
 #endif
 
@@ -297,12 +311,20 @@ int xdp_prog_main(struct xdp_md *ctx)
     // =========================================================================
     // Keep port values out of the prefilter calls' live state.
     struct tcphdr *tcph = protocol == IPPROTO_TCP ? l4_hdr : NULL;
+    struct udphdr *udph = NULL;
     int has_l4_ports = tcph != NULL;
     if (tcph)
     {
         src_port = tcph->source;
         dst_port = tcph->dest;
         is_pure_syn = tcp_is_pure_syn(tcph);
+    }
+    else if (protocol == IPPROTO_UDP)
+    {
+        udph = l4_hdr;
+        has_l4_ports = 1;
+        src_port = udph->source;
+        dst_port = udph->dest;
     }
 
 #ifdef ENABLE_FILTERS
@@ -312,40 +334,6 @@ int xdp_prog_main(struct xdp_md *ctx)
 #endif
     u64 udp_id __attribute__((unused)) = 0;
     u16 pkt_len = (buff_len > 65535) ? 65535 : (u16)buff_len;
-
-    struct udphdr *udph = NULL;
-    struct icmphdr *icmph = NULL;
-    struct icmp6hdr *icmp6h = NULL;
-
-    switch (protocol)
-    {
-        case IPPROTO_UDP:
-            udph = l4_hdr;
-            src_port = udph->source;
-            dst_port = udph->dest;
-            has_l4_ports = 1;
-            break;
-
-        case IPPROTO_ICMP:
-            icmph = l4_hdr;
-            if (unlikely(l4_len < sizeof(*icmph) || (void *)(icmph + 1) > data_end))
-            {
-                inc_pkt_stats(stats, XDP_REASON_DROP_ICMP4_INVALID);
-                return XDP_DROP;
-            }
-            break;
-
-#ifdef ENABLE_IPV6
-        case IPPROTO_ICMPV6:
-            icmp6h = l4_hdr;
-            if (unlikely(l4_len < sizeof(*icmp6h) || (void *)(icmp6h + 1) > data_end))
-            {
-                inc_pkt_stats(stats, XDP_REASON_DROP_ICMP6_INVALID);
-                return XDP_DROP;
-            }
-            break;
-#endif
-    }
 
 #if defined(ENABLE_ALLOW_CACHE) || defined(ENABLE_OUTBOUND_BYPASS)
     barrier_var(tcph);
@@ -508,7 +496,7 @@ int xdp_prog_main(struct xdp_md *ctx)
     rule.tcph = tcph;
     rule.udph = udph;
     rule.iph6 = iph6;
-    rule.icmp = icmph ? (const u8 *)icmph : (const u8 *)icmp6h;
+    rule.icmp = icmp_header;
 
 #ifdef USE_BPF_FOR
     int i;

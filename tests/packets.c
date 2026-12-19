@@ -2120,6 +2120,12 @@ static void test_fragments_and_lengths(void)
     tcp->doff = 6;
     assert(run(eth, sizeof(storage) - 2) == XDP_DROP);
     assert(counters.cnt[XDP_REASON_DROP_TCP_MALFORMED] == bad_tcp + 3);
+
+    ip->protocol = IPPROTO_ICMP;
+    ip->tot_len = htons(sizeof(*ip) + sizeof(struct icmphdr) - 1);
+    u64 bad_icmp = counters.cnt[XDP_REASON_DROP_ICMP4_INVALID];
+    assert(run(eth, sizeof(storage) - 2) == XDP_DROP);
+    assert(counters.cnt[XDP_REASON_DROP_ICMP4_INVALID] == bad_icmp + 1);
 #ifdef ENABLE_IPV6
     struct ipv6hdr *ip6 = (void *)(eth + 1);
     eth->h_proto = htons(ETH_P_IPV6);
@@ -2158,6 +2164,11 @@ static void test_fragments_and_lengths(void)
     *tcp = (struct tcphdr){.source = htons(53000), .dest = htons(443), .ack = 1, .doff = 6};
     assert(run(eth, sizeof(storage) - 2) == XDP_DROP);
     assert(counters.cnt[XDP_REASON_DROP_TCP_MALFORMED] == bad_tcp + 4);
+    ip6->nexthdr = IPPROTO_ICMPV6;
+    ip6->payload_len = htons(sizeof(struct icmp6hdr) - 1);
+    u64 bad_icmp6 = counters.cnt[XDP_REASON_DROP_ICMP6_INVALID];
+    assert(run(eth, sizeof(storage) - 2) == XDP_DROP);
+    assert(counters.cnt[XDP_REASON_DROP_ICMP6_INVALID] == bad_icmp6 + 1);
 #endif
     assert(mock_filter_lookups == rules && mock_lookup_calls == socks);
     assert(mock_block_updates == bans && mock_log_submits == logs);
