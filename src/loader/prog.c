@@ -770,6 +770,11 @@ int main(int argc, char *argv[])
         return EXIT_FAILURE;
     }
 
+    if (cfg.preserve_blocks && (restored[0] || restored[1]))
+    {
+        log_msg(&cfg, 1, 0, "Restored %u IPv4 and %u IPv6 block(s) from snapshot.", restored[0], restored[1]);
+    }
+
     int if_idx[MAX_INTERFACES] = {0};
     int attach_success = 0;
 

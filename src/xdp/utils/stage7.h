@@ -790,10 +790,10 @@ static __always_inline int handle_filter_drop(
             u64 new_time = now + (rule->block_time * NANO_TO_SEC);
             enum block_result result = BLOCK_NON_BLOCKABLE;
             if (iph && !is_non_blockable_src4(iph->saddr))
-                result = ban_source4(iph->saddr, new_time, BAN_DEFAULT, now);
+                result = ban_source4(iph->saddr, new_time, BAN_REVOKE_ON_FAILURE, now);
 #ifdef ENABLE_IPV6
             else if (iph6 && !is_non_blockable_src6(src_ip6))
-                result = ban_source6(src_ip6, new_time, BAN_DEFAULT, now);
+                result = ban_source6(src_ip6, new_time, BAN_REVOKE_ON_FAILURE, now);
 #endif
             block_skipped = result == BLOCK_NON_BLOCKABLE;
             block_failed = result == BLOCK_FAILED;

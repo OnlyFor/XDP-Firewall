@@ -245,6 +245,8 @@ int restore_blocks(int dir, int mode, const int maps[2], const u32 capacity[2], 
     struct anchor now, old;
     if (read_anchor(&now)) goto out;
     if (!fgets(line, sizeof(line), f) || parse_anchor(line, &old)) goto invalid;
+    int clock_backwards = strcmp(old.boot, now.boot) != 0 && now.wall < old.wall;
+    u64 clock_skipped = 0;
     while (fgets(line, sizeof(line), f))
     {
         struct entry e = {0};
@@ -254,13 +256,21 @@ int restore_blocks(int dir, int mode, const int maps[2], const u32 capacity[2], 
         int v6 = strchr(line, ':') != NULL;
         if (inet_pton(v6 ? AF_INET6 : AF_INET, line, &e.ip) != 1) goto invalid;
         if (parse_number(value, &end, &e.until) || strcmp(end, "\n")) goto invalid;
-        if (maps[v6] < 0 || !rebase(&e.until, &old, &now) || !selected(mode, e.until, now.mono)) continue;
+        if (maps[v6] < 0) continue;
+        if (clock_backwards && e.until && mode == 2)
+        {
+            clock_skipped++;
+            continue;
+        }
+        if (!rebase(&e.until, &old, &now) || !selected(mode, e.until, now.mono)) continue;
         size_t limit = 2ULL * capacity[v6];
         if (!rows[v6] && !(rows[v6] = calloc(limit, sizeof(e)))) goto out;
         rows[v6][n[v6]++] = e;
         if (n[v6] == limit) n[v6] = compact(rows[v6], n[v6], capacity[v6]);
     }
     if (ferror(f)) goto out;
+    if (clock_skipped)
+        fprintf(stderr, "[WARNING] Wall clock moved backwards across reboot; skipped %llu temporary ban(s).\n", clock_skipped);
     // Validate the complete file before changing either fresh map. On map
     // failure the caller discards the object and retains the file for retry.
     for (int v6 = 0; v6 < 2; v6++)
