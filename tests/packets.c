@@ -1469,7 +1469,7 @@ static void test_outbound_bypass(void)
     assert(counters.cnt[XDP_REASON_DROP_UDP_UNCONN_HARD] == prev_u4_hard + 1);
     assert(mock_block_updates == prev_blocks_u4 + 1);
 #ifdef ENABLE_UDP_UNCONN_CONFIRM
-    assert((u32)mock_unconn_entry.hard_history == UDP_CLAIMED);
+    assert(mock_unconn_entry.hard_history & UDP_CLAIMED);
     mock_unconn_entry = (udp_unconn_stats_t){0};
 #endif
 #ifdef ENABLE_FILTER_LOGGING
@@ -2283,6 +2283,34 @@ static void test_udp_confirmation(void)
     assert(!claim_udp_ban(&ip, end + 3) && ip.hard_history == early);
     rl_window_bump_with_history(&ip.rate.next_update, &ip.rate.pps, &ip.rate.bps, end + NANO_TO_SEC + 2, 60, &bps, &ip);
     assert(claim_udp_ban(&ip, end + NANO_TO_SEC + 2));
+
+    // Reproduce an old failed writer resuming after four real rollovers.
+    // The epoch and the age of the preceding strike both repeat.
+    u32 key = 42;
+    mock_use_udp_unconn_ip_stats = 1;
+    udp_unconn_stats_t *live = &mock_unconn_entry;
+    *live = (udp_unconn_stats_t){.rate.next_update = end};
+    assert(!claim_udp_ban(live, end - NANO_TO_SEC));
+    u64 first_time = end + 1, first_record = 0, latest = 0;
+    for (int i = 0; i <= 4; i++)
+    {
+        u64 start = live->rate.next_update + 1;
+        rl_window_bump_with_history(&live->rate.next_update, &live->rate.pps,
+                                    &live->rate.bps, start, 60, &bps, live);
+        if (i == 0) first_record = claim_udp_ban(live, start);
+        if (i == 3) assert(!claim_udp_ban(live, start));
+        if (i == 4) latest = claim_udp_ban(live, start);
+    }
+    assert(first_record && latest == first_record);
+    u64 claimed = live->hard_history;
+    rollback_udp_ban(&map_udp_unconn_ip_stats, &key, first_time, first_record);
+    assert(live->hard_history == claimed);
+    u64 current = live->rate.next_update - NANO_TO_SEC;
+    rollback_udp_ban(&map_udp_unconn_ip_stats, &key, current, latest);
+    assert(live->hard_history == latest && claim_udp_ban(live, current));
+
+    *live = (udp_unconn_stats_t){0};
+    mock_use_udp_unconn_ip_stats = 0;
 
     // A quiet window or a full idle gap breaks adjacency.
     ip = (udp_unconn_stats_t){.rate.next_update = end, .hard_history = 1};

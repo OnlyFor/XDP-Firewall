@@ -603,22 +603,31 @@ static __always_inline int handle_outbound_udp_unconn(
 #ifdef ENABLE_UDP_UNCONN_CONFIRM
 // Call only after the explicit source exemption and policy check. The first
 // excess in this window must survive even when it is too early to confirm.
-static __always_inline u64 claim_udp_ban(udp_unconn_stats_t *ip, u64 now)
+static __noinline u64 claim_udp_ban(udp_unconn_stats_t *ip, u64 now)
 {
     if (!ip) return 0;
     u64 end = *(volatile u64 *)&ip->rate.next_update;
     u64 left = end - now;
     if (left > NANO_TO_SEC) return 0; // busy, expired or not yet started
     u64 old = *(volatile u64 *)&ip->hard_history;
-    if ((u32)old == UDP_CLAIMED) return 0;
+    if (old & UDP_CLAIMED) return 0;
     u64 age = (old >> 32) & UDP_AGE_MASK;
     u64 recorded = (u32)old ? old : old | (left + 1);
     int confirm = age && age + NANO_TO_SEC - left > OUTBOUND_UDP_UNCONN_CONFIRM_MS * 1000000ULL;
     if (!confirm && recorded == old) return 0;
     if (*(volatile u64 *)&ip->rate.next_update != end) return 0;
-    u64 next = confirm ? recorded | UDP_CLAIMED : recorded;
+    u64 next = confirm ? (old & ~(UDP_EPOCH_STEP - 1)) | udp_claim_token(now) : recorded;
     if (__sync_val_compare_and_swap(&ip->hard_history, old, next) != old) return 0;
     return confirm ? recorded : 0;
+}
+
+// Helpers may have raced with LRU recycling or manual deletion. Reacquire
+// by key and undo only this packet's own claim.
+static __noinline void rollback_udp_ban(void *map, const void *key, u64 now, u64 recorded)
+{
+    udp_unconn_stats_t *ip = bpf_map_lookup_elem(map, key);
+    u64 expected = (recorded & ~(UDP_EPOCH_STEP - 1)) | udp_claim_token(now);
+    if (ip) __sync_val_compare_and_swap(&ip->hard_history, expected, recorded);
 }
 #endif
 
@@ -676,7 +685,12 @@ static __always_inline int finish_outbound_udp_unconn_defer(
 #ifdef ENABLE_UDP_UNCONN_CONFIRM
         // Retry a failed write without reviving a consumed or rolled window.
         if (result == BLOCK_FAILED)
-            __sync_val_compare_and_swap(&ip->hard_history, recorded | UDP_CLAIMED, recorded);
+        {
+            if (iph) rollback_udp_ban(&map_udp_unconn_ip_stats, &iph->saddr, now, recorded);
+#ifdef ENABLE_IPV6
+            else if (iph6) rollback_udp_ban(&map_udp_unconn_ip6_stats, src_ip6, now, recorded);
+#endif
+        }
 #else
         (void)result;
 #endif

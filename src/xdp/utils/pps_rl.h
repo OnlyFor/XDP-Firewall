@@ -9,12 +9,19 @@ static __always_inline int rl_window_elapsed(u64 now, u64 deadline)
 
 #ifdef ENABLE_UDP_UNCONN_CONFIRM
 // One atomic word. Low 32 bits: ns from first excess to window end, plus
-// one (zero = none, all ones = claimed). Upper 30 bits below the epoch:
+// one (zero = none, bit 31 = claimed). Upper 30 bits below the epoch:
 // age of the previous excess at window start, plus one, capped at 1 s.
 // Advance the epoch even across empty windows to reject racing old CASes.
-#define UDP_CLAIMED 0xffffffffULL
+#define UDP_CLAIMED (1ULL << 31)
 #define UDP_AGE_MASK ((1ULL << 30) - 1)
 #define UDP_EPOCH_STEP (1ULL << 62)
+
+// A consumed window needs no offsets. Keep its epoch and use the other
+// 61 free bits for the claiming packet's timestamp, not a repeating sentinel.
+static __always_inline u64 udp_claim_token(u64 now)
+{
+    return (((now >> 31) & UDP_AGE_MASK) << 32) | UDP_CLAIMED | (now & (UDP_CLAIMED - 1));
+}
 #endif
 
 // Only the rollover owner advances history before publishing the deadline.
@@ -25,7 +32,7 @@ static __always_inline void roll_udp_history(udp_unconn_stats_t *ip, u64 end, u6
     u64 old = __sync_lock_test_and_set(&ip->hard_history, ~0ULL);
     u64 next = (old + UDP_EPOCH_STEP) & ~(UDP_EPOCH_STEP - 1);
     u32 first = (u32)old;
-    if (first && first != UDP_CLAIMED && now - end < NANO_TO_SEC)
+    if (first && !(first & UDP_CLAIMED) && now - end < NANO_TO_SEC)
     {
         u64 age = first + (now - end);
         if (age > NANO_TO_SEC + 1) age = NANO_TO_SEC + 1;
