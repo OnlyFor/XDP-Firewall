@@ -12,6 +12,18 @@ int main(int argc, char **argv)
     struct xdp_program *prog = load_bpf_obj(argv[1]);
     assert(prog);
     struct bpf_object *obj = get_bpf_obj(prog);
+    // Cache-disabled builds keep the CLI ABI without allocating full tuple LRUs.
+#ifdef ENABLE_ALLOW_CACHE
+    const u32 tuples = MAX_ALLOW;
+#else
+    const u32 tuples = 1;
+#endif
+    assert(bpf_map__max_entries(bpf_object__find_map_by_name(obj, "map_allow")) == tuples);
+    assert(bpf_map__max_entries(bpf_object__find_map_by_name(obj, "map_allow_ip")) == MAX_ALLOW);
+#ifdef ENABLE_IPV6
+    assert(bpf_map__max_entries(bpf_object__find_map_by_name(obj, "map_allow6")) == tuples);
+    assert(bpf_map__max_entries(bpf_object__find_map_by_name(obj, "map_allow_ip6")) == MAX_ALLOW);
+#endif
     static config__t cfg;
     set_cfg_defaults(&cfg);
     cfg.filters_cnt = 1;

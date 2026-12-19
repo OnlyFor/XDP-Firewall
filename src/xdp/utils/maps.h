@@ -324,12 +324,18 @@ struct
 #endif
 #endif
 
-// new added
+// Keep the flow pins and key/value ABI for CLI maintenance even when
+// tuple caching is compiled out. IP shields still serve independent users.
+#ifdef ENABLE_ALLOW_CACHE
+#define ALLOW_FLOW_CAPACITY MAX_ALLOW
+#else
+#define ALLOW_FLOW_CAPACITY 1
+#endif
 
 struct
 {
     __uint(type, BPF_MAP_TYPE_LRU_HASH);
-    __uint(max_entries, MAX_ALLOW);
+    __uint(max_entries, ALLOW_FLOW_CAPACITY);
     XDP_LRU_FLAGS
     __type(key, allow_key4_t);
     __type(value, allow_value_t);
@@ -367,7 +373,7 @@ struct
 struct
 {
     __uint(type, BPF_MAP_TYPE_LRU_HASH);
-    __uint(max_entries, MAX_ALLOW);
+    __uint(max_entries, ALLOW_FLOW_CAPACITY);
     XDP_LRU_FLAGS
     __type(key, allow_key6_t);
     __type(value, allow_value_t);
