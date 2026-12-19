@@ -1,3 +1,4 @@
+#include <ifaddrs.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -51,6 +52,67 @@ static int cmp_ip6(const void *a, const void *b)
 {
     return memcmp(a, b, sizeof(xdp_rodata_ip6_t));
 }
+
+#if defined(ENABLE_IPV6) && defined(ENABLE_NDP_FILTER)
+static void append_iface_link_local_ip6(config__t *dst, const config__t *iface_src)
+{
+    // 仅在用户已配置 my_ip6s（启用 IPv6/NDP 目标过滤）时自动补齐本机 fe80::
+    if (!dst || !iface_src || dst->my_ip6s_cnt <= 0 || dst->my_ip6s_cnt >= MAX_MY_IP6S)
+        return;
+
+    struct ifaddrs *ifaddr = NULL;
+    if (getifaddrs(&ifaddr) != 0)
+        return;
+
+    for (struct ifaddrs *ifa = ifaddr; ifa && dst->my_ip6s_cnt < MAX_MY_IP6S; ifa = ifa->ifa_next)
+    {
+        if (!ifa->ifa_name || !ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_INET6)
+            continue;
+
+        // 仅限当前挂载的目标网卡，绝不引入无关接口地址
+        int matched = 0;
+        for (int i = 0; i < iface_src->interfaces_cnt; i++)
+        {
+            if (iface_src->interfaces[i] && strcmp(iface_src->interfaces[i], ifa->ifa_name) == 0)
+            {
+                matched = 1;
+                break;
+            }
+        }
+        if (!matched) continue;
+
+        const struct sockaddr_in6 *sin6 = (const struct sockaddr_in6 *)ifa->ifa_addr;
+        if (!IN6_IS_ADDR_LINKLOCAL(&sin6->sin6_addr))
+            continue;
+
+        // 按二进制地址去重（避免 fe80::0001 与 fe80::1 重复）
+        int dup = 0;
+        for (int i = 0; i < dst->my_ip6s_cnt; i++)
+        {
+            struct in6_addr existing;
+            if (dst->my_ip6s[i] && inet_pton(AF_INET6, dst->my_ip6s[i], &existing) == 1 &&
+                memcmp(&existing, &sin6->sin6_addr, sizeof(existing)) == 0)
+            {
+                dup = 1;
+                break;
+            }
+        }
+        if (dup) continue;
+
+        char ip_str[INET6_ADDRSTRLEN];
+        if (!inet_ntop(AF_INET6, &sin6->sin6_addr, ip_str, sizeof(ip_str)))
+            continue;
+        char *copy = strdup(ip_str);
+        if (!copy) break;
+
+        dst->my_ip6s[dst->my_ip6s_cnt++] = copy;
+        log_msg(dst, 2, 0, "Auto-added link-local IPv6 '%s' from interface '%s' to my_ip6s.",
+                ip_str, ifa->ifa_name);
+    }
+
+    freeifaddrs(ifaddr);
+}
+#endif
 
 static void build_rodata_cfg(config__t *cfg, xdp_rodata_cfg_t *rodata, my_ip_snapshot_t *snap, int log_errors)
 {
@@ -587,6 +649,10 @@ int main(int argc, char *argv[])
         return EXIT_FAILURE;
     }
 
+#if defined(ENABLE_IPV6) && defined(ENABLE_NDP_FILTER)
+    append_iface_link_local_ip6(&cfg, &cfg);
+#endif
+
 #ifdef ENABLE_RODATA_MY_IP
     xdp_rodata_cfg_t rodata_initial = {0};
     my_ip_snapshot_t ip_snap_initial = {0};
@@ -903,10 +969,13 @@ int main(int argc, char *argv[])
                 // Include unsaved CLI additions even when the file started without filters.
                 cfg_overrides.require_filters = cfg.filters_cnt || live_filters_required(maps.filters, maps.policy);
 #endif
-                if (stat(cli.cfg_file, &conf_stat) ||
-                    load_cfg(&candidate, cli.cfg_file, 1, &cfg_overrides) ||
-                    stat(cli.cfg_file, &after) || !same_config(&conf_stat, &after) ||
-                    apply_policy(&maps, &candidate, &cfg))
+                int reload_err = stat(cli.cfg_file, &conf_stat) ||
+                                 load_cfg(&candidate, cli.cfg_file, 1, &cfg_overrides) ||
+                                 stat(cli.cfg_file, &after) || !same_config(&conf_stat, &after);
+#if defined(ENABLE_IPV6) && defined(ENABLE_NDP_FILTER)
+                if (!reload_err) append_iface_link_local_ip6(&candidate, &cfg);
+#endif
+                if (reload_err || apply_policy(&maps, &candidate, &cfg))
                 {
                     reload_failed(&cfg);
                     free_cfg(&candidate);
