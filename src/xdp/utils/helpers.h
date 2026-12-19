@@ -182,7 +182,7 @@ static __always_inline void revoke_udp_admission(void *map, const void *key)
 }
 #endif
 
-#include <xdp/utils/block.h>
 #include <xdp/utils/pps_rl.h>
+#include <xdp/utils/block.h>
 #include <xdp/utils/inbound.h>
 #include <xdp/utils/outbound.h>

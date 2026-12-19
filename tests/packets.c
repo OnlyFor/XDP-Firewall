@@ -176,7 +176,7 @@ static ip_stats_t mock_ip_entry;
 static int mock_use_udp_unconn_ip_stats;
 static udp_unconn_stats_t mock_unconn_entry;
 #ifdef ENABLE_UDP_UNCONN_CONFIRM
-static int replace_unconn_during_scan;
+static int replace_unconn_during_scan, reset_on_guard;
 #endif
 #define mock_udp_unconn_ip_stats mock_unconn_entry.rate
 #endif
@@ -842,6 +842,13 @@ static long update(const void *map, const void *key, const void *value, u64 flag
     if (map == &map_ban_guard)
     {
         assert(flags == BPF_NOEXIST);
+#ifdef ENABLE_UDP_UNCONN_CONFIRM
+        if (reset_on_guard)
+        {
+            mock_unconn_entry = (udp_unconn_stats_t){0};
+            reset_on_guard = 0;
+        }
+#endif
         guard_attempts++;
         return guard_busy && guard_attempts <= guard_busy ? -EEXIST : 0;
     }
@@ -2217,31 +2224,32 @@ static void test_block_merge(void)
     blocked = 1;
     expires = 0;
     assert(block_active(&expires, 100));
-    assert(install_auto_block(&map_block, &map_ban_guard, &ip, 40) && !expires);
+    assert(install_auto_block(&map_block, &map_ban_guard, &ip, 40, 0) && !expires);
     expires = 80;
-    assert(install_auto_block(&map_block, &map_ban_guard, &ip, 60) && expires == 80);
+    assert(install_auto_block(&map_block, &map_ban_guard, &ip, 60, 0) && expires == 80);
     assert(block_active(&expires, 80) && !block_active(&expires, 81));
     guard_attempts = 0;
+    u64 busy_before = counters.ban_busy;
     guard_busy = BAN_GUARD_RETRIES;
     guard_owner = BAN_GUARD_MANUAL;
-    assert(!install_auto_block(&map_block, &map_ban_guard, &ip, 120) && expires == 80);
-    assert(guard_attempts == 1 && counters.ban_busy == 1);
+    assert(!install_auto_block(&map_block, &map_ban_guard, &ip, 120, 0) && expires == 80);
+    assert(guard_attempts == 1 && counters.ban_busy == busy_before + 1);
     guard_owner = BAN_GUARD_GC;
     guard_attempts = 0;
     guard_busy = 2;
-    assert(!install_auto_block(&map_block, &map_ban_guard, &ip, 120) && expires == 80);
-    assert(guard_attempts == 1 && counters.ban_busy == 2);
+    assert(!install_auto_block(&map_block, &map_ban_guard, &ip, 120, 0) && expires == 80);
+    assert(guard_attempts == 1 && counters.ban_busy == busy_before + 2);
     expires = 120;
     guard_attempts = 0;
     guard_owner = BAN_GUARD_XDP;
-    assert(install_auto_block(&map_block, &map_ban_guard, &ip, 120) && guard_attempts == 1);
+    assert(install_auto_block(&map_block, &map_ban_guard, &ip, 120, 0) && guard_attempts == 1);
     guard_attempts = 0;
-    assert(install_auto_block(&map_block, &map_ban_guard, &ip, 125) && guard_attempts == 3);
+    assert(install_auto_block(&map_block, &map_ban_guard, &ip, 125, 0) && guard_attempts == 3);
     guard_busy = 0;
 #ifdef ENABLE_IPV6
     u128 ip6 = 1;
-    assert(install_auto_block(&map_block6, &map_ban_guard6, &ip6, 100) && expires == 125);
-    assert(install_auto_block(&map_block6, &map_ban_guard6, &ip6, 160) && expires == 160);
+    assert(install_auto_block(&map_block6, &map_ban_guard6, &ip6, 100, 0) && expires == 125);
+    assert(install_auto_block(&map_block6, &map_ban_guard6, &ip6, 160, 0) && expires == 160);
 #endif
     blocked = expires = 0;
 #ifdef ENABLE_ALLOW_CACHE
@@ -2309,7 +2317,26 @@ static void test_udp_confirmation(void)
     rollback_udp_ban(&map_udp_unconn_ip_stats, &key, current, latest);
     assert(live->hard_history == latest && claim_udp_ban(live, current));
 
-    *live = (udp_unconn_stats_t){0};
+    // Unblock deleted the entry just before the writer acquired ban_guard.
+    int writes = mock_block_updates;
+    reset_on_guard = 1;
+    assert(ban_source4(key, current + NANO_TO_SEC, 1, current) == BLOCK_FAILED);
+    assert(!reset_on_guard && mock_block_updates == writes);
+    rollback_udp_ban(&map_udp_unconn_ip_stats, &key, current, latest);
+    assert(!live->hard_history);
+
+    // The manual writer can still hold the guard after resetting the record.
+    // A stale forced ban must not revoke a newly issued shield on contention.
+    assert(!update(&map_allow_ip, &key, &(shield_value_t){.outbound_expires = current + NANO_TO_SEC}, BPF_ANY));
+    guard_attempts = 0;
+    u64 busy_before = counters.ban_busy;
+    guard_busy = 1;
+    guard_owner = BAN_GUARD_MANUAL;
+    assert(ban_source4(key, current + NANO_TO_SEC, 1, current) == BLOCK_FAILED);
+    assert(counters.ban_busy == busy_before + 1 && guard_attempts == 1);
+    assert(lookup(&map_allow_ip, &key) && mock_block_updates == writes);
+    assert(!del_elem(&map_allow_ip, &key));
+    guard_busy = guard_attempts = guard_owner = 0;
     mock_use_udp_unconn_ip_stats = 0;
 
     // A quiet window or a full idle gap breaks adjacency.

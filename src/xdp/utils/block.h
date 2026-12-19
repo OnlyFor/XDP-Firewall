@@ -25,8 +25,12 @@ static __always_inline int ban_write_failed(int busy, long err)
 // LRU can evict a key between a remover's comparison and deletion.
 // Serialize even first insertion. Never mutate a possibly recycled LRU
 // value through a stale pointer. Only the ban slow path takes this guard.
-static __always_inline int install_auto_block(void *map, void *guards, const void *key, u64 until)
+// Return 1 for success, 0 for write failure, -1 for a cancelled UDP claim.
+static __always_inline int install_auto_block(void *map, void *guards, const void *key, u64 until, u64 udp_now)
 {
+#ifndef ENABLE_UDP_UNCONN_CONFIRM
+    (void)udp_now;
+#endif
     u32 owner = BAN_GUARD_XDP;
 #pragma clang loop unroll(disable)
     for (int attempt = 0; attempt < BAN_GUARD_RETRIES; attempt++)
@@ -34,6 +38,23 @@ static __always_inline int install_auto_block(void *map, void *guards, const voi
         long err = bpf_map_update_elem(guards, key, &owner, BPF_NOEXIST);
         if (!err)
         {
+#ifdef ENABLE_UDP_UNCONN_CONFIRM
+            // A manual unblock or LRU eviction may have retired this claim.
+            if (udp_now)
+            {
+                udp_unconn_stats_t *ip;
+#ifdef ENABLE_IPV6
+                if (map == &map_block6) ip = bpf_map_lookup_elem(&map_udp_unconn_ip6_stats, key);
+                else
+#endif
+                    ip = bpf_map_lookup_elem(&map_udp_unconn_ip_stats, key);
+                if (!ip || (ip->hard_history & (UDP_EPOCH_STEP - 1)) != udp_claim_token(udp_now))
+                {
+                    bpf_map_delete_elem(guards, key);
+                    return -1;
+                }
+            }
+#endif
             const volatile u64 *value = bpf_map_lookup_elem(map, key);
             u64 old = value ? *value : 0;
             if (!value || (old && old < until))
@@ -43,7 +64,19 @@ static __always_inline int install_auto_block(void *map, void *guards, const voi
         }
         if (err != -EEXIST) return ban_write_failed(0, err);
         const u32 *holder = bpf_map_lookup_elem(guards, key);
-        if (holder && (*holder == BAN_GUARD_MANUAL || *holder == BAN_GUARD_GC)) break;
+        if (holder && (*holder == BAN_GUARD_MANUAL || *holder == BAN_GUARD_GC))
+        {
+#ifdef ENABLE_UDP_UNCONN_CONFIRM
+            // Respect an in-flight manual reset even before it releases the
+            // guard. Retry via the normal rollback without revoking grants.
+            if (udp_now && *holder == BAN_GUARD_MANUAL)
+            {
+                ban_write_failed(1, 0);
+                return -1;
+            }
+#endif
+            break;
+        }
         // A concurrent XDP writer may already have satisfied this request.
         // Avoid competing for the guard again when its deadline suffices.
         if (holder && *holder == BAN_GUARD_XDP)
@@ -234,10 +267,10 @@ enum block_result { BLOCK_APPLIED, BLOCK_SHIELDED, BLOCK_NON_BLOCKABLE, BLOCK_FA
 
 // All automatic bans publish the deadline before retiring UDP authorization
 // and both IP grants. Forced abuse decisions revoke even on write failure.
-static __always_inline enum block_result ban_source4(u32 ip, u64 until, int force)
+static __always_inline enum block_result ban_source4(u32 ip, u64 until, int force, u64 udp_now)
 {
-    int applied = install_auto_block(&map_block, &map_ban_guard, &ip, until);
-    if (!applied && !force) return BLOCK_FAILED;
+    int applied = install_auto_block(&map_block, &map_ban_guard, &ip, until, udp_now);
+    if (applied < 0 || (!applied && !force)) return BLOCK_FAILED;
 #ifdef ENABLE_ALLOW_CACHE
     revoke_udp_admission(&map_udp_id, &ip);
 #endif
@@ -246,10 +279,10 @@ static __always_inline enum block_result ban_source4(u32 ip, u64 until, int forc
 }
 
 #ifdef ENABLE_IPV6
-static __always_inline enum block_result ban_source6(const u128 *ip, u64 until, int force)
+static __always_inline enum block_result ban_source6(const u128 *ip, u64 until, int force, u64 udp_now)
 {
-    int applied = install_auto_block(&map_block6, &map_ban_guard6, ip, until);
-    if (!applied && !force) return BLOCK_FAILED;
+    int applied = install_auto_block(&map_block6, &map_ban_guard6, ip, until, udp_now);
+    if (applied < 0 || (!applied && !force)) return BLOCK_FAILED;
 #ifdef ENABLE_ALLOW_CACHE
     revoke_udp_admission(&map_udp_id6, ip);
 #endif
@@ -297,7 +330,7 @@ __noinline int block_src4_with_log(
     }
 
     u64 expire = now + (block_sec * NANO_TO_SEC);
-    if (ban_source4(saddr, expire, force) != BLOCK_APPLIED) return BLOCK_FAILED;
+    if (ban_source4(saddr, expire, force, reason == XDP_REASON_DROP_UDP_UNCONN_HARD ? now : 0) != BLOCK_APPLIED) return BLOCK_FAILED;
 
 #if defined(ENABLE_FILTERS) && defined(ENABLE_FILTER_LOGGING)
     filter_log_event_t *e = bpf_ringbuf_reserve(&map_filter_log, sizeof(*e), 0);
@@ -347,32 +380,30 @@ static __noinline enum block_result block_src6_with_log(
     u64 ports_proto_len,
     u64 pps_sec_reason)
 {
-    u128 s6 = 0;
-    memcpy(&s6, src_ip6, sizeof(s6));
-    if (is_non_blockable_src6(&s6))
+    if (is_non_blockable_src6(src_ip6))
     {
         return BLOCK_NON_BLOCKABLE;
     }
     int force = (int)((ports_proto_len >> 56) & 1ULL);
     if (!force)
     {
-        shield_value_t *allow_exp6 = bpf_map_lookup_elem(&map_allow_ip6, &s6);
+        shield_value_t *allow_exp6 = bpf_map_lookup_elem(&map_allow_ip6, src_ip6);
         if (shield_valid(allow_exp6, now))
         {
             return BLOCK_SHIELDED;
         }
     }
 
+    u32 reason = (u32)((pps_sec_reason >> 24) & 0xFFULL);
     u64 block_sec = (u64)(pps_sec_reason & 0xFFFFFFULL);
     u64 expire = now + (block_sec * NANO_TO_SEC);
-    if (ban_source6(&s6, expire, force) != BLOCK_APPLIED) return BLOCK_FAILED;
+    if (ban_source6(src_ip6, expire, force, reason == XDP_REASON_DROP_UDP_UNCONN_HARD ? now : 0) != BLOCK_APPLIED) return BLOCK_FAILED;
 
 #if defined(ENABLE_FILTERS) && defined(ENABLE_FILTER_LOGGING)
     u16 sport = (u16)(ports_proto_len & 0xFFFFULL);
     u16 dport = (u16)((ports_proto_len >> 16) & 0xFFFFULL);
     u8 protocol = (u8)((ports_proto_len >> 32) & 0xFFULL);
     u16 pkt_len = (u16)((ports_proto_len >> 40) & 0xFFFFULL);
-    u32 reason = (u32)((pps_sec_reason >> 24) & 0xFFULL);
     u64 ip_pps = (u64)(u32)(pps_sec_reason >> 32);
 
     filter_log_event_t *e = bpf_ringbuf_reserve(&map_filter_log, sizeof(*e), 0);
@@ -391,7 +422,7 @@ static __noinline enum block_result block_src6_with_log(
         e->rule_time = 0;
         e->src_ip = 0;
         e->dst_ip = 0;
-        memcpy(e->src_ip6, &s6, sizeof(e->src_ip6));
+        memcpy(e->src_ip6, src_ip6, sizeof(e->src_ip6));
         memcpy(e->dst_ip6, dst_ip6, sizeof(e->dst_ip6));
         e->length = (int)pkt_len;
         bpf_ringbuf_submit(e, 0);
