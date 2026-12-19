@@ -813,6 +813,12 @@ int get_map_fd_pin(const char* pin_dir, const char* map_name)
         if (info.type != BPF_MAP_TYPE_LRU_HASH || info.key_size != key ||
             info.value_size != sizeof(udp_admission_t)) goto invalid;
     }
+    else if (IS_PEER_PIN(map_name, udp_unconn_ip_stats))
+    {
+        u32 key = !strcmp(map_name, PEER_PIN(udp_unconn_ip_stats, 1)) ? sizeof(u128) : sizeof(u32);
+        if ((info.type != BPF_MAP_TYPE_LRU_HASH && info.type != BPF_MAP_TYPE_LRU_PERCPU_HASH) ||
+            info.key_size != key || info.value_size != sizeof(udp_unconn_stats_t)) goto invalid;
+    }
     else if (!strcmp(map_name, "map_range_drop"))
     {
         if (info.type != BPF_MAP_TYPE_LPM_TRIE || info.key_size != sizeof(lpm_trie_key_t) ||
@@ -998,7 +1004,17 @@ int clear_manual_block(const peer_maps_t *m, const void *ip)
     {
         u64 now = get_boot_nano_time();
         if (now && (!ban_in_force(until, now) || !revoke_peer_grants(m, ip, 1, 0)))
+        {
+#ifdef ENABLE_UDP_UNCONN_CONFIRM
+            // Best effort while the ban and manual guard still hold. Do not let
+            // a missing optional pin prevent an emergency unblock.
+            int fd = get_map_fd_pin(XDP_MAP_PIN_DIR, PEER_PIN(udp_unconn_ip_stats, m->v6));
+            if (fd < 0 || (bpf_map_delete_elem(fd, ip) && errno != ENOENT))
+                fprintf(stderr, "[WARNING] Could not reset unconnected UDP rate history during unblock.\n");
+            if (fd >= 0) close(fd);
+#endif
             ret = delete_matching_block(m->block, ip, until);
+        }
     }
     return bpf_map_delete_elem(m->guard, ip) ? -1 : ret;
 }

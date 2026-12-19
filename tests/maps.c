@@ -10,7 +10,7 @@
 #undef main
 #undef lock_policy
 
-enum { LOCAL = 1, ENABLED, FLOW4, FLOW6, SHIELD, BLOCK, POLICY, SHIELD6, BLOCK6, RANGES, UDP4, UDP6, GUARD, GUARD6 };
+enum { LOCAL = 1, ENABLED, FLOW4, FLOW6, SHIELD, BLOCK, POLICY, SHIELD6, BLOCK6, RANGES, UDP4, UDP6, GUARD, GUARD6, UNCONN4, UNCONN6 };
 static u32 owner;
 static unsigned char keys[MAX_MY_IPS + MAX_MY_IP6S][16];
 static int width, capacity, count, fail_at;
@@ -18,7 +18,7 @@ static u32 enabled;
 static int protocol, blocked, shielded, expired, deleted;
 static int bad_size, udp_error, changed_ban, block_error, retained;
 static u64 udp_token = 7;
-static int unban, unban_step, fail_shield;
+static int unban, unban_step, fail_shield, history_reset;
 static unsigned char unban_ip[16];
 
 static int key_index(const void *key)
@@ -45,6 +45,8 @@ int bpf_obj_get(const char *path)
 {
     const char *name = strrchr(path, '/') + 1;
     if (!strcmp(name, "map_range_drop")) return RANGES;
+    if (!strcmp(name, "map_udp_unconn_ip_stats")) return UNCONN4;
+    if (!strcmp(name, "map_udp_unconn_ip_stats6")) return UNCONN6;
     if (!strcmp(name, "map_udp_id")) return UDP4;
     if (!strcmp(name, "map_udp_id6")) return UDP6;
     if (!strcmp(name, "map_ban_guard")) return GUARD;
@@ -82,6 +84,15 @@ int bpf_obj_get_info_by_fd(int fd, void *data, __u32 *len)
         info->type = fd == GUARD || fd == GUARD6 ? BPF_MAP_TYPE_HASH : BPF_MAP_TYPE_LRU_HASH;
         info->key_size = fd == BLOCK6 || fd == GUARD6 ? 16 : 4;
         info->value_size = fd == GUARD || fd == GUARD6 ? 4 : 8;
+        return 0;
+    }
+    if (fd == UNCONN4 || fd == UNCONN6)
+    {
+#ifdef ENABLE_PERCPU_LRU
+        info->type = BPF_MAP_TYPE_LRU_PERCPU_HASH;
+#endif
+        info->key_size = fd == UNCONN4 ? 4 : 16;
+        info->value_size = sizeof(udp_unconn_stats_t);
         return 0;
     }
     if (fd == UDP4 || fd == UDP6)
@@ -241,6 +252,13 @@ int bpf_map_update_elem(int fd, const void *key, const void *value, __u64 flags)
 
 int bpf_map_delete_elem(int fd, const void *key)
 {
+    if (fd == UNCONN4 || fd == UNCONN6)
+    {
+        assert(owner == BAN_GUARD_MANUAL && blocked && fd == (unban == 6 ? UNCONN6 : UNCONN4));
+        assert(!memcmp(key, unban_ip, unban == 6 ? 16 : 4));
+        history_reset++;
+        return 0;
+    }
     if (fd == GUARD || fd == GUARD6) { assert(owner == BAN_GUARD_MANUAL || owner == BAN_GUARD_GC); owner = 0; return 0; }
     if (fd == BLOCK || fd == BLOCK6)
     {
@@ -429,8 +447,11 @@ static void test_unban(int v6)
     fail_shield = optind = 0;
     changed_ban = 1;
     assert(xdpfw_del_main(n, args) && blocked && unban_step == 1 && !owner);
-    changed_ban = unban_step = optind = 0;
+    changed_ban = unban_step = optind = history_reset = 0;
     assert(!xdpfw_del_main(n, args) && !blocked && unban_step == 2 && !owner);
+#ifdef ENABLE_UDP_UNCONN_CONFIRM
+    assert(history_reset == 1);
+#endif
     unban = 0;
 }
 
