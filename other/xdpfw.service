@@ -41,6 +41,8 @@ Restart=on-abnormal
 RestartForceExitStatus=75
 RestartSec=3s
 # limitNice=-20
+# With log_file = "", set StandardOutput=journal to retain events and [STATS].
+# The default discards stdout. Only stderr goes to the journal.
 StandardOutput=null
 StandardError=journal
 

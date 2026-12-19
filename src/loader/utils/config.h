@@ -151,5 +151,6 @@ int validate_filter(const filter_rule_cfg_t *filter);
 
 int get_next_filter_idx(config__t* cfg);
 int edit_config_range(config__t *cfg, const char *text, int add);
+void warn_unsaved_filters(const char *path);
 
 #include <loader/utils/logging.h>

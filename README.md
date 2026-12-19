@@ -171,7 +171,10 @@ The shipped unit retries abnormal termination after three seconds, with
 at most three starts per 60 seconds. Exit 75 for pending local addresses
 also triggers a retry. Ordinary configuration errors do not. Stderr goes
 to the journal.
-Normal output goes to the configured log file when enabled.
+The unit discards stdout by default. To send events and `[STATS]` to
+`journalctl -u xdpfw`, set `StandardOutput=journal` in a service override,
+run `systemctl daemon-reload` and restart the service. Set `log_file = "";`
+to disable the separate file copy.
 Installation preserves an existing `/etc/logrotate.d/xdpfw` configuration.
 The supplied rotation policy covers `/var/log/xdpfw.log` only.
 
@@ -229,6 +232,9 @@ keeps the previous configuration and retries changed files at the next check.
   If the previous configuration contained rules or the live table has entries
   (including unsaved CLI changes), reload requires a `filters` list. Use
   `filters = ();` to clear all rules explicitly.
+* A successful reload replaces unsaved mode 0 CLI edits with the file's
+  rules, even when only `verbose` or `block_snapshot_interval` changed.
+  This applies to automatic reloads and SIGHUP. Use `-s` to persist edits.
 * A writer compiles enabled rules in order, fills the inactive bank and switches
   the selector only after all writes succeed. A packet that detects a switch
   during its scan is dropped without blocking its source and counted under

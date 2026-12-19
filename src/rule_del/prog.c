@@ -297,8 +297,7 @@ int main(int argc, char *argv[])
     if (cli.mode == 0)
     {
         printf("Using filters mode (0)...\n");
-        if (!cli.save)
-            fprintf(stderr, "[WARNING] Without -s, mode 0 rebuilds live filters from '%s' and discards prior unsaved CLI edits.\n", cli.cfg_file);
+        if (!cli.save) warn_unsaved_filters(cli.cfg_file);
 
         // Check index.
         if (cli.idx < 1 || cli.idx > MAX_FILTERS || !cfg.filters[cli.idx - 1].set)

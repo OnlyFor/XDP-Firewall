@@ -1,8 +1,13 @@
 verbose = 2;
+# 默认 systemd 单元丢弃 stdout，log_file = "" 时不会保留普通事件和 [STATS]。
+# 若用 journalctl 查看它们，将单元改为 StandardOutput=journal，执行 systemctl daemon-reload 后重启服务。
 log_file = "/var/log/xdpfw.log";
 interface = "ens18";
+# 成功重载会用配置文件替换未加 -s 的临时规则，即使只修改了 verbose 等无关设置。
 update_time = 15;
 # 本机公网/内网 IP（启用 ARP/NDP 与非本机 IP 过滤；启用 ENABLE_RODATA_MY_IP 时修改需重启）：
+# DHCP、PPPoE 或 SLAAC 换址后需同步修改列表。默认冻结地址，reload 不生效，需 restart。
+# 编译时关闭 ENABLE_RODATA_MY_IP 后可重载地址列表，仍需自行更新配置。
 # 启用前确认管理地址也在列表内。每个非空列表至少一个手填地址须绑定在目标接口上。
 # my_ips = ( "1.2.3.4" );
 # my_ip6s = ( "2001:db8::1" );
