@@ -146,6 +146,7 @@ int close_cfg(FILE* file);
 int read_cfg(FILE* file, char** buffer);
 int parse_cfg(config__t *cfg, const char* data, config_overrides_t* overrides);
 int valid_rule_times(int action, int has_block, int has_allow);
+void warn_filter_conflicts(const filter_rule_cfg_t *filter, int number);
 int validate_filter(const filter_rule_cfg_t *filter);
 
 int get_next_filter_idx(config__t* cfg);

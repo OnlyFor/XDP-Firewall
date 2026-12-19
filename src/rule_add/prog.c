@@ -374,6 +374,7 @@ int main(int argc, char *argv[])
             fprintf(stderr, "Invalid rule conditions or block/allow time for selected action.\n");
             return EXIT_FAILURE;
         }
+        warn_filter_conflicts(&new_filter, idx + 1);
         set_filter_defaults(&cfg.filters[idx]);
         cfg.filters[idx] = new_filter;
         if (cfg.filters_cnt <= idx)

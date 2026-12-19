@@ -302,6 +302,35 @@ static int range_hits_udp_junk(u16 lo, u16 hi)
 }
 #endif
 
+void warn_filter_conflicts(const filter_rule_cfg_t *filter, int number)
+{
+    if (filter->enabled == 0) return;
+#ifdef ENABLE_IPV6
+    if (filter->icmp.enabled == 1 && filter->icmp.type >= 0 &&
+        !filter->ip.src_ip && !filter->ip.dst_ip && !filter->ip.src_ip6 && !filter->ip.dst_ip6)
+    {
+        fprintf(stderr, "[WARNING] Filter #%d with icmp_type=%d has no IPv4/IPv6 address filter and matches both families by raw numeric type.\n", number, filter->icmp.type);
+    }
+#endif
+    if (filter->action != 1) return;
+#ifdef ENABLE_TCP_JUNK_FILTER
+    if (filter->tcp.enabled == 1 && filter->tcp.dport)
+    {
+        port_range_t pr = parse_port_range(filter->tcp.dport);
+        if (pr.success && range_hits_tcp_junk(pr.min, pr.max))
+            fprintf(stderr, "[WARNING] Filter #%d ALLOW tcp_dport=%s overlaps TCP_JUNK_PORTS (overlapping ports are filtered in Stage 5).\n", number, filter->tcp.dport);
+    }
+#endif
+#ifdef ENABLE_UDP_JUNK_FILTER
+    if (filter->udp.enabled == 1 && filter->udp.dport)
+    {
+        port_range_t pr = parse_port_range(filter->udp.dport);
+        if (pr.success && range_hits_udp_junk(pr.min, pr.max))
+            fprintf(stderr, "[WARNING] Filter #%d ALLOW udp_dport=%s overlaps UDP_JUNK_PORTS (overlapping ports are filtered in Stage 6).\n", number, filter->udp.dport);
+    }
+#endif
+}
+
 /**
  * Read the config file and stores values in config structure.
  *
@@ -786,25 +815,7 @@ int parse_cfg(config__t *cfg, const char* data, config_overrides_t* overrides)
             fprintf(stderr, "Invalid address, port, or scalar in filter #%d.\n", i + 1);
             return EXIT_FAILURE;
         }
-        if (filter->enabled != 0 && filter->action == 1)
-        {
-#ifdef ENABLE_TCP_JUNK_FILTER
-            if (filter->tcp.enabled == 1 && filter->tcp.dport)
-            {
-                port_range_t pr = parse_port_range(filter->tcp.dport);
-                if (pr.success && range_hits_tcp_junk(pr.min, pr.max))
-                    fprintf(stderr, "[WARNING] Filter #%d ALLOW tcp_dport=%s overlaps TCP_JUNK_PORTS and will be dropped/banned in Stage 5.\n", i + 1, filter->tcp.dport);
-            }
-#endif
-#ifdef ENABLE_UDP_JUNK_FILTER
-            if (filter->udp.enabled == 1 && filter->udp.dport)
-            {
-                port_range_t pr = parse_port_range(filter->udp.dport);
-                if (pr.success && range_hits_udp_junk(pr.min, pr.max))
-                    fprintf(stderr, "[WARNING] Filter #%d ALLOW udp_dport=%s overlaps UDP_JUNK_PORTS and will be dropped/banned in Stage 6.\n", i + 1, filter->udp.dport);
-            }
-#endif
-        }
+        warn_filter_conflicts(filter, i + 1);
     }
     for (int i = 0; i < MAX_IP_RANGES; i++)
     {
@@ -843,11 +854,6 @@ int validate_filter(const filter_rule_cfg_t *filter)
     {
         fprintf(stderr, "Asymmetric IPv4/IPv6 conditions. Split the rule by address family.\n");
         return EXIT_FAILURE;
-    }
-    if (filter->icmp.enabled == 1 && filter->icmp.type >= 0 &&
-        !filter->ip.src_ip && !filter->ip.dst_ip && !filter->ip.src_ip6 && !filter->ip.dst_ip6)
-    {
-        fprintf(stderr, "[WARNING] ICMP rule with icmp_type=%d has no IPv4/IPv6 address filter and matches both families by raw numeric type.\n", filter->icmp.type);
     }
 #endif
     // L4 subconditions are ignored by the matcher unless their protocol is enabled.
