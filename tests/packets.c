@@ -126,6 +126,7 @@ static xdp_rodata_cfg_t xdp_rodata_cfg;
 static filter_t filter, fallback;
 static int policy_reads, guard_busy, guard_attempts;
 static u32 guard_owner;
+static int guard_held, check_retirement;
 static u32 mock_generation;
 static int switch_during_scan;
 static int mock_filter_lookups;
@@ -850,7 +851,10 @@ static long update(const void *map, const void *key, const void *value, u64 flag
         }
 #endif
         guard_attempts++;
-        return guard_busy && guard_attempts <= guard_busy ? -EEXIST : 0;
+        if (guard_busy && guard_attempts <= guard_busy) return -EEXIST;
+        assert(!guard_held);
+        guard_held = 1;
+        return 0;
     }
     if (map == &map_block)
     {
@@ -868,7 +872,20 @@ static long update(const void *map, const void *key, const void *value, u64 flag
 
 static long del_elem(const void *map, const void *key)
 {
-    if (map == &map_ban_guard) return 0;
+    if (map == &map_ban_guard)
+    {
+        assert(guard_held);
+        if (check_retirement)
+        {
+            assert(!lookup(&map_allow_ip, key));
+#ifdef ENABLE_ALLOW_CACHE
+            assert(!udp_source(&map_udp_id, key, 0)->udp_id);
+#endif
+            check_retirement = 0;
+        }
+        guard_held = 0;
+        return 0;
+    }
 #ifdef ENABLE_IPV6
     if (map == &map_ban_guard6) return 0;
 #endif
@@ -2224,32 +2241,43 @@ static void test_block_merge(void)
     blocked = 1;
     expires = 0;
     assert(block_active(&expires, 100));
-    assert(install_auto_block(&map_block, &map_ban_guard, &ip, 40, 0) && !expires);
+    assert(ban_source4(ip, 40, 0, 0) == BLOCK_APPLIED && !expires);
     expires = 80;
-    assert(install_auto_block(&map_block, &map_ban_guard, &ip, 60, 0) && expires == 80);
+    assert(!update(&map_allow_ip, &ip, &(shield_value_t){.outbound_expires = 120}, BPF_ANY));
+#ifdef ENABLE_ALLOW_CACHE
+    udp_source(&map_udp_id, &ip, 1)->udp_id = 47;
+#endif
+    check_retirement = 1;
+    assert(ban_source4(ip, 60, 0, 0) == BLOCK_APPLIED && expires == 80);
+    assert(!guard_held && !check_retirement);
     assert(block_active(&expires, 80) && !block_active(&expires, 81));
     guard_attempts = 0;
     u64 busy_before = counters.ban_busy;
     guard_busy = BAN_GUARD_RETRIES;
     guard_owner = BAN_GUARD_MANUAL;
-    assert(!install_auto_block(&map_block, &map_ban_guard, &ip, 120, 0) && expires == 80);
+    assert(ban_source4(ip, 120, 0, 0) == BLOCK_FAILED && expires == 80);
     assert(guard_attempts == 1 && counters.ban_busy == busy_before + 1);
     guard_owner = BAN_GUARD_GC;
     guard_attempts = 0;
     guard_busy = 2;
-    assert(!install_auto_block(&map_block, &map_ban_guard, &ip, 120, 0) && expires == 80);
+    assert(ban_source4(ip, 120, 0, 0) == BLOCK_FAILED && expires == 80);
     assert(guard_attempts == 1 && counters.ban_busy == busy_before + 2);
     expires = 120;
     guard_attempts = 0;
     guard_owner = BAN_GUARD_XDP;
-    assert(install_auto_block(&map_block, &map_ban_guard, &ip, 120, 0) && guard_attempts == 1);
+    // The owning writer retires the grants. A waiter must not do so
+    // outside the guard, even if it observes a sufficient deadline.
+    assert(!update(&map_allow_ip, &ip, &(shield_value_t){.outbound_expires = 160}, BPF_ANY));
+    assert(ban_source4(ip, 120, 0, 0) == BLOCK_APPLIED && guard_attempts == 1);
+    assert(lookup(&map_allow_ip, &ip));
     guard_attempts = 0;
-    assert(install_auto_block(&map_block, &map_ban_guard, &ip, 125, 0) && guard_attempts == 3);
+    assert(ban_source4(ip, 125, 0, 0) == BLOCK_APPLIED && guard_attempts == 3);
+    assert(!lookup(&map_allow_ip, &ip));
     guard_busy = 0;
 #ifdef ENABLE_IPV6
     u128 ip6 = 1;
-    assert(install_auto_block(&map_block6, &map_ban_guard6, &ip6, 100, 0) && expires == 125);
-    assert(install_auto_block(&map_block6, &map_ban_guard6, &ip6, 160, 0) && expires == 160);
+    assert(ban_source6(&ip6, 100, 0, 0) == BLOCK_APPLIED && expires == 125);
+    assert(ban_source6(&ip6, 160, 0, 0) == BLOCK_APPLIED && expires == 160);
 #endif
     blocked = expires = 0;
 #ifdef ENABLE_ALLOW_CACHE
@@ -2320,7 +2348,7 @@ static void test_udp_confirmation(void)
     // Unblock deleted the entry just before the writer acquired ban_guard.
     int writes = mock_block_updates;
     reset_on_guard = 1;
-    assert(ban_source4(key, current + NANO_TO_SEC, 1, current) == BLOCK_FAILED);
+    assert(ban_source4(key, current + NANO_TO_SEC, 1, current) == BLOCK_CANCELLED);
     assert(!reset_on_guard && mock_block_updates == writes);
     rollback_udp_ban(&map_udp_unconn_ip_stats, &key, current, latest);
     assert(!live->hard_history);
