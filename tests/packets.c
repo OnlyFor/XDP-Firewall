@@ -307,8 +307,15 @@ static udp_admission_t *udp_source(const void *map, const void *key, int create)
 }
 #endif
 
+#ifdef ENABLE_IP_RANGE_DROP
+static u64 *mock_range;
+#endif
+
 static void *lookup(const void *map, const void *key)
 {
+#ifdef ENABLE_IP_RANGE_DROP
+    if (map == &map_range_drop) return mock_range;
+#endif
     if (map == &map_stats) return &counters;
 #if defined(ENABLE_PERCPU_LRU) && defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && (TCP_NO_SOCK_PASS_MAX_PPS > 0)
     if (map == &map_tcp_no_sock_global_rl) return &mock_tcp_no_sock_global_rl;
@@ -1028,6 +1035,20 @@ static void test_outbound_bypass(void)
     ob_tcp->doff = 5;
     ob_tcp->ack = 1;
 
+#ifdef ENABLE_IP_RANGE_DROP
+    // A live prefix deny takes precedence over even an established outbound socket.
+    {
+        u32 mask = htonl(0xffffff00u);
+        u64 range = ((u64)mask << 32) | (ob_ip->saddr & mask);
+        mock_range = &range;
+        mock_has_sock = 1;
+        mock_sock.state = BPF_TCP_ESTABLISHED;
+        int before = mock_lookup_calls, shields = mock_shield_lookups;
+        assert(run(ob_pkt, tcp4_len) == XDP_DROP && mock_lookup_calls == before);
+        assert(mock_shield_lookups == shields);
+        mock_range = NULL;
+    }
+#endif
     // Allowed TCP outbound states (including TIME_WAIT) must pass and release sk.
     const u32 tcp_allow_states[] = {
         BPF_TCP_ESTABLISHED,
@@ -2073,6 +2094,13 @@ static void test_udp_admission(void)
     assert(first == mock_allow[0].val.admission_id);
     int rules = mock_filter_lookups;
     int lookups = udp_lookups;
+#ifdef ENABLE_IP_RANGE_DROP
+    // A temporary /0 blocks a cached explicit allow without invalidating it.
+    u64 all_sources = 0;
+    mock_range = &all_sources;
+    assert(run(eth, 64) == XDP_DROP && udp_lookups == lookups && mock_allow[0].used);
+    mock_range = NULL;
+#endif
     mock_time_ns += 2 * NANO_TO_SEC;
 #ifdef ENABLE_PERCPU_LRU
     mock_use_ip_stats = 1;

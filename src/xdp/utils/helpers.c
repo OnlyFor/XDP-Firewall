@@ -36,12 +36,12 @@ static __always_inline int check_ip_range_drop(u32 ip)
     key.prefix_len = 32;
     key.data = ip;
 
-    u64 *lookup = bpf_map_lookup_elem(&map_range_drop, &key);
+    const u64 *entry = bpf_map_lookup_elem(&map_range_drop, &key);
 
-    if (lookup)
+    if (entry)
     {
-        u32 bit_mask = *lookup >> 32;
-        u32 prefix = *lookup & 0xFFFFFFFF;
+        u32 bit_mask = *entry >> 32;
+        u32 prefix = *entry & 0xFFFFFFFF;
 
         // Check if matched.
         if ((ip & bit_mask) == prefix)
