@@ -769,6 +769,7 @@ static __always_inline int handle_filter_drop(
     int shielded = 0;
     int block_skipped = 0;
     int block_failed = 0;
+    int block_already = 0;
 
     // Before dropping, update the block map.
     if (rule->block_time > 0)
@@ -797,6 +798,7 @@ static __always_inline int handle_filter_drop(
 #endif
             block_skipped = result == BLOCK_NON_BLOCKABLE;
             block_failed = result == BLOCK_FAILED;
+            block_already = result == BLOCK_ALREADY_APPLIED;
         }
     }
 #ifdef ENABLE_PORT_SCAN_STRIKES
@@ -813,7 +815,7 @@ static __always_inline int handle_filter_drop(
 #endif
 
 #ifdef ENABLE_FILTER_LOGGING
-    if (rule->log > 0)
+    if (rule->log > 0 && !block_already)
     {
         int should_log = 1;
         if (shielded || block_skipped)
@@ -844,6 +846,7 @@ static __always_inline int handle_filter_drop(
     }
 #else
     (void)block_skipped;
+    (void)block_already;
 #endif
 
     inc_pkt_stats(stats, shielded ? XDP_REASON_DROP_FILTER_SHIELDED :

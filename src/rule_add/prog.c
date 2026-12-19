@@ -181,8 +181,8 @@ int main(int argc, char *argv[])
             return EXIT_FAILURE;
         }
 
-        // The saved list cannot contain holes. Reject out-of-range -i instead of silently appending.
-        if (cli.save && idx > cfg.filters_cnt)
+        // Reject out-of-range -i in both live and saved modes so rule indices stay contiguous.
+        if (idx > cfg.filters_cnt)
         {
             fprintf(stderr, "Filter index %d is out of range (valid: 1..%d).\n", idx + 1, cfg.filters_cnt + 1);
             return EXIT_FAILURE;

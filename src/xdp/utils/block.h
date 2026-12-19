@@ -93,8 +93,13 @@ static __always_inline enum block_result install_auto_block(void *map, void *gua
 #endif
             const volatile u64 *value = bpf_map_lookup_elem(map, key);
             u64 old = value ? *value : 0;
-            if (!value || (old && old < until))
-                err = bpf_map_update_elem(map, key, &until, BPF_ANY);
+            int updated = (!value || (old && old < until));
+            if (!updated)
+            {
+                bpf_map_delete_elem(guards, key);
+                return BLOCK_ALREADY_APPLIED;
+            }
+            err = bpf_map_update_elem(map, key, &until, BPF_ANY);
             if (!err || (flags & BAN_REVOKE_ON_FAILURE)) revoke_banned_peer(map, key);
             bpf_map_delete_elem(guards, key);
             return record_ban_result(err ? BLOCK_FAILED : BLOCK_APPLIED, err);
