@@ -2,7 +2,7 @@
 #include <assert.h>
 #include <loader/utils/service.c>
 
-static int detached, fail_info, pin_reads;
+static int detached, fail_info, pin_reads, fail_pin;
 static const char *name = "xdp_prog_main";
 static struct xdp_program *const program = (void *)&detached;
 
@@ -36,7 +36,7 @@ int xdp_program__detach(struct xdp_program *p, int idx, enum xdp_attach_mode mod
 int bpf_obj_get(const char *path)
 {
     pin_reads++;
-    errno = ENOENT;
+    errno = fail_pin && !strcmp(path, XDP_MAP_PIN_DIR "/map_stats") ? EACCES : ENOENT;
     return -1;
 }
 
@@ -82,5 +82,9 @@ int main(void)
     fail_info = 0;
     assert(!detach_owned(program, 9, XDP_MODE_SKB, 42) && detached == 1);
     assert(!pin_reads); // A single detach must not unpin shared maps.
+    u32 ids[] = {42};
+    assert(!unpin_owned(ids, 1)); // already removed
+    fail_pin = 1;
+    assert(unpin_owned(ids, 1)); // inaccessible is not the same as absent
     puts("Service ownership regression tests passed.");
 }

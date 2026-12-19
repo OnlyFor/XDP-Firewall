@@ -126,18 +126,24 @@ static int contains_id(const u32 *ids, u32 count, u32 id)
 }
 
 // Never unlink a pin replaced by another loader after this instance started.
-static void unpin_owned(const u32 *ids, u32 count)
+static int unpin_owned(const u32 *ids, u32 count)
 {
+    int failed = 0;
     for (size_t i = sizeof(pins) / sizeof(*pins); i > 0; i--)
     {
         char path[PATH_MAX];
         snprintf(path, sizeof(path), XDP_MAP_PIN_DIR "/%s", pins[i - 1]);
         int fd = bpf_obj_get(path);
-        if (fd < 0) continue;
-        if (contains_id(ids, count, map_id(fd)) && unlink(path) && errno != ENOENT)
+        if (fd < 0 && errno == ENOENT) continue;
+        u32 id = fd < 0 ? 0 : map_id(fd);
+        if (!id || (contains_id(ids, count, id) && unlink(path) && errno != ENOENT))
+        {
             perror(path);
-        close(fd);
+            failed = 1;
+        }
+        if (fd >= 0) close(fd);
     }
+    return failed;
 }
 
 void sync_pins(config__t *cfg, struct bpf_object *obj, int startup)
@@ -206,7 +212,7 @@ static int valid_service_state(struct service_state *state, ssize_t size)
         size_t slots = PIN_COUNT - missing;
         if (size != (ssize_t)(sizeof(*state) - missing * sizeof(u32))) continue;
         if (!state->stats_id || state->pin_count > slots) return 0;
-        if (missing) memmove(state->ifindex, &state->pin_ids[slots], sizeof(state->ifindex));
+        if (missing) memmove(state->ifindex, (char *)state + size - sizeof(state->ifindex), sizeof(state->ifindex));
         return 1;
     }
     return 0;
@@ -272,8 +278,8 @@ int cleanup_service(void)
     {
         if (clear_orphan_block_owner(state.stats_id))
             fprintf(stderr, "Cannot clear block snapshot owner during service cleanup.\n");
-        unpin_owned(state.pin_ids, state.pin_count);
-        unlink(path);
+        err = unpin_owned(state.pin_ids, state.pin_count);
+        if (!err && unlink(path) && errno != ENOENT) err = 1;
     }
     close(lock);
     return err ? EXIT_FAILURE : EXIT_SUCCESS;

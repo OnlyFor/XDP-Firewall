@@ -1174,8 +1174,8 @@ int main(int argc, char *argv[])
                       (lock < 0 || !detached || save_blocks(state_dir, cfg.preserve_blocks, maps.block));
     if (save_failed)
         log_msg(&cfg, 0, 1, "[ERROR] Cannot save a consistent block snapshot. The previous snapshot may be stale.");
-    // ExecStopPost needs both the owner and the pins to retry after detach.
-    if (pin_maps && lock >= 0 && !(save_failed && service_cleanup_pending()))
+    // Keep pins for a partial detach even when snapshotting is disabled.
+    if (pin_maps && lock >= 0 && !((!detached || save_failed) && service_cleanup_pending()))
     {
         log_msg(&cfg, 2, 0, "Un-pinning BPF maps from file system...");
 
