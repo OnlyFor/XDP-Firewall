@@ -921,7 +921,8 @@ static int acquire_ban_guard(int guard, const void *ip, u32 owner)
                 reaped = 1;
                 if (!reap_ban_guards(guard, &gc) && gc.recovered) continue;
             }
-            if (owner != BAN_GUARD_GC && i + 1 < BAN_GUARD_RETRIES)
+            if (owner == BAN_GUARD_GC) break;
+            if (i + 1 < BAN_GUARD_RETRIES)
             {
                 usleep(50);
                 continue;

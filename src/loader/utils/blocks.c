@@ -10,7 +10,7 @@
 
 // Separate from systemd's per-invocation RuntimeDirectory. Never use the
 // config inode (atomic saves replace it) or the changing invocation ID.
-int open_block_state(const char *config, const char *interface, int mode, int *dir, u64 *instance)
+int open_block_state(const char *config, char *const *interfaces, int interfaces_cnt, int mode, int *dir, u64 *instance)
 {
     *dir = -1;
     if (mode && mkdir(BLOCK_STATE_DIR, 0700) && errno != EEXIST) return -1;
@@ -21,10 +21,11 @@ int open_block_state(const char *config, const char *interface, int mode, int *d
     char path[PATH_MAX];
     if (!realpath(config, path)) return -1;
     u64 hash = 14695981039346656037ULL;
-    const char *parts[] = {path, interface ?: ""};
-    for (int i = 0; i < 2; i++)
+    const unsigned char *p = (const unsigned char *)path;
+    do { hash = (hash ^ *p) * 1099511628211ULL; } while (*p++);
+    for (int i = 0; i < interfaces_cnt; i++)
     {
-        const unsigned char *p = (const unsigned char *)parts[i];
+        p = (const unsigned char *)(interfaces[i] ?: "");
         do { hash = (hash ^ *p) * 1099511628211ULL; } while (*p++);
     }
     snprintf(path, sizeof(path), BLOCK_STATE_DIR "/%016llx", hash);

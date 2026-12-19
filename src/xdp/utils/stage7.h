@@ -151,14 +151,15 @@ static __always_inline int scan_drop(stats_t *stats, struct iphdr *iph, struct i
                                                   ntohs(src_port), port, PORT_SCAN_STRIKES,
                                                   PORT_SCAN_BLOCK_TIME, XDP_REASON_DROP_PORT_SCAN);
     if (result == BLOCK_SHIELDED || result == BLOCK_NON_BLOCKABLE) return 0;
-    if (result == BLOCK_APPLIED)
+    int applied = (result == BLOCK_APPLIED || result == BLOCK_ALREADY_APPLIED);
+    if (applied)
     {
         if (iph) bpf_map_delete_elem(&map_port_scan, &iph->saddr);
 #ifdef ENABLE_IPV6
         else if (iph6) bpf_map_delete_elem(&map_port_scan6, src_ip6);
 #endif
     }
-    inc_pkt_stats(stats, result == BLOCK_APPLIED ? XDP_REASON_DROP_PORT_SCAN : XDP_REASON_DROP_PORT_SCAN_FAILED);
+    inc_pkt_stats(stats, applied ? XDP_REASON_DROP_PORT_SCAN : XDP_REASON_DROP_PORT_SCAN_FAILED);
     return 1;
 }
 #endif

@@ -760,7 +760,7 @@ int main(int argc, char *argv[])
     int state_dir;
     u32 restored[2];
     u64 instance = 0;
-    if (open_block_state(cli.cfg_file, cli.interface, cfg.preserve_blocks, &state_dir, &instance) ||
+    if (open_block_state(cli.cfg_file, cfg.interfaces, cfg.interfaces_cnt, cfg.preserve_blocks, &state_dir, &instance) ||
         restore_blocks(state_dir, cfg.preserve_blocks, maps.block, maps.capacity, restored))
     {
         log_msg(&cfg, 0, 1, "[ERROR] Cannot open or restore block state. No interface was attached.");
@@ -980,7 +980,9 @@ int main(int argc, char *argv[])
                     pressure[family] = level;
                 }
                 gc[family] = (block_gc_t){0};
-                collect_at[family] = now_ms + ((more < 0 || !pressure[family]) ? BLOCK_GC_IDLE_MS : BLOCK_GC_PRESSURE_MS);
+                u32 next_ms = !pressure[family] ? BLOCK_GC_IDLE_MS
+                                            : (more < 0 ? BLOCK_GC_WARM_START_MS : BLOCK_GC_PRESSURE_MS);
+                collect_at[family] = now_ms + next_ms;
             }
         }
 

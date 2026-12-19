@@ -9,7 +9,7 @@ static __always_inline int block_active(const volatile u64 *value, u64 now)
     return ban_in_force(*value, now);
 }
 
-enum block_result { BLOCK_APPLIED, BLOCK_SHIELDED, BLOCK_NON_BLOCKABLE, BLOCK_FAILED, BLOCK_CANCELLED };
+enum block_result { BLOCK_APPLIED, BLOCK_ALREADY_APPLIED, BLOCK_SHIELDED, BLOCK_NON_BLOCKABLE, BLOCK_FAILED, BLOCK_CANCELLED };
 
 // Packed in the high byte of ports_proto_len for the logging helpers.
 enum ban_flags {
@@ -108,7 +108,7 @@ static __always_inline enum block_result install_auto_block(void *map, void *gua
         {
             const volatile u64 *published = bpf_map_lookup_elem(map, key);
             if (published && ban_in_force(*published, until))
-                return record_ban_result(BLOCK_APPLIED, 0);
+                return BLOCK_ALREADY_APPLIED;
         }
     }
     return record_ban_result(BLOCK_FAILED, -EBUSY);

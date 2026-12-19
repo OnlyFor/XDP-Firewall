@@ -2,8 +2,8 @@
 Description=XDP Firewall tool.
 After=network-online.target systemd-sysctl.service time-sync.target
 Requires=network-online.target
-StartLimitIntervalSec=60s
-StartLimitBurst=3
+StartLimitIntervalSec=120s
+StartLimitBurst=15
 
 [Service]
 
@@ -39,7 +39,7 @@ ExecStopPost=/usr/bin/xdpfw --cleanup-service
 Restart=on-abnormal
 # DHCP/SLAAC may lag network-online. Retry EX_TEMPFAIL within the start limit.
 RestartForceExitStatus=75
-RestartSec=3s
+RestartSec=5s
 # limitNice=-20
 # With log_file = "", set StandardOutput=journal to retain events and [STATS].
 # The default discards stdout. Only stderr goes to the journal.
