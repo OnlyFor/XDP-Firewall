@@ -315,6 +315,11 @@ static __always_inline enum block_result ban_source6(const u128 *ip, u64 until, 
     (defined(ENABLE_OUTBOUND_UDP_UNCONN) && defined(ENABLE_OUTBOUND_UDP_UNCONN_BLOCK)) || \
     defined(ENABLE_PORT_SCAN_STRIKES)
 
+// Without event logging LLVM can omit the unused PPS argument. Keep the
+// function local then so the verifier checks only the arguments actually used.
+#if !defined(ENABLE_FILTERS) || !defined(ENABLE_FILTER_LOGGING)
+static
+#endif
 __noinline int block_src4_with_log(
     u64 addrs,
     u64 now,

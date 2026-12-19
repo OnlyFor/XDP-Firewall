@@ -1,0 +1,29 @@
+#!/bin/sh
+# Load feature combinations that can compile but fail kernel verification.
+# Uses temporary objects only. No XDP attachment or map pinning.
+set -eu
+cd "$(dirname "$0")/.."
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+mkdir "$tmp/common"
+cc=${CC:-clang}
+"$cc" -O2 -Wall -Wextra -Werror tests/verifier.c -o "$tmp/verifier" -lbpf
+
+variant() {
+    name=$1
+    shift
+    sed -E "$@" src/common/config.h > "$tmp/common/config.h"
+    "$cc" -I"$tmp" -Isrc -g -O2 -DXDPFW_MEM_TIER=1 -mcpu="${BPF_CPU:-v4}" \
+        -target bpf -c src/xdp/prog.c -o "$tmp/$name.o"
+}
+
+variant no-logging '/^#define ENABLE_FILTER_LOGGING/d'
+variant no-filters '/^#define ENABLE_(FILTERS|ALLOW_CACHE|TCP_INBOUND_SOCK_CHECK|OUTBOUND_BYPASS)([[:space:]]|$)/d'
+variant no-cache '/^#define ENABLE_ALLOW_CACHE/d'
+variant ipv4 '/^#define ENABLE_(IPV6|NDP_FILTER)/d'
+variant no-udp-junk '/^#define ENABLE_UDP_JUNK_FILTER/d'
+variant no-tcp-junk -e '/^#define ENABLE_TCP_JUNK_FILTER/d' \
+    -e 's/^#define (TCP_SYN_(IP|GLOBAL)_MAX_PPS) .*/#define \1 0/'
+variant no-icmp-policy -e '/^#define ENABLE_(ARP|NDP)_FILTER/d' \
+    -e 's/^#define (ICMP_(IP|GLOBAL)_MAX_PPS) .*/#define \1 0/'
+"$tmp/verifier" "$tmp"/*.o
