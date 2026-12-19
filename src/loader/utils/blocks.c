@@ -303,6 +303,29 @@ int publish_block_owner(int owner, u64 instance, int mode, int stats, const int 
     return pwrite(owner, &target, sizeof(target), 0) == sizeof(target) ? 0 : -1;
 }
 
+// ExecStopPost may belong to an unpinned or superseded instance. Under
+// the policy lock, clear only an abandoned record for this service.
+int clear_orphan_block_owner(u32 expected_stats)
+{
+    int fd = open(PIN_OWNER_PATH, O_RDWR | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0) return errno == ENOENT ? 0 : -1;
+    int ret = 0;
+    if (flock(fd, LOCK_EX | LOCK_NB))
+    {
+        if (errno != EWOULDBLOCK) ret = -1;
+    }
+    else
+    {
+        struct block_owner target;
+        ssize_t n = read(fd, &target, sizeof(target));
+        if (n && n != sizeof(target)) ret = -1;
+        else if (n && expected_stats && target.stats == expected_stats)
+            ret = ftruncate(fd, 0);
+    }
+    close(fd);
+    return ret;
+}
+
 int open_checkpoint(block_checkpoint_t *cp, u32 expected_stats)
 {
     *cp = (block_checkpoint_t){.dir = -1, .maps = {-1, -1}};

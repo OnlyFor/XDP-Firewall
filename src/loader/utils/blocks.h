@@ -37,6 +37,7 @@ int save_blocks(int dir, int mode, const int maps[2]);
 #define PIN_OWNER_PATH "/run/xdpfw.pins.lock"
 #endif
 
+int clear_orphan_block_owner(u32 expected_stats);
 int publish_block_owner(int owner, u64 instance, int mode, int stats, const int maps[2]);
 typedef struct { int dir, mode, maps[2]; } block_checkpoint_t;
 int open_checkpoint(block_checkpoint_t *cp, u32 expected_stats);

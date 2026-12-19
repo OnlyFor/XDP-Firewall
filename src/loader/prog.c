@@ -850,12 +850,12 @@ int main(int argc, char *argv[])
 #endif
         detach_attached_interfaces(&cfg, prog, if_idx, cli.skb, cli.offload);
         if (state_dir >= 0) close(state_dir);
-        close(lock);
         if (owner >= 0)
         {
             if (ftruncate(owner, 0)) perror("Cannot clear block snapshot owner");
             close(owner);
         }
+        close(lock);
         xdp_program__close(prog);
         log_close();
         free_cfg(&cfg);

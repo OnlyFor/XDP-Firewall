@@ -243,12 +243,8 @@ int cleanup_service(void)
         fprintf(stderr, "Could not verify or detach all xdpfw service attachments.\n");
     else
     {
-        int owner_fd = open(PIN_OWNER_PATH, O_WRONLY | O_CLOEXEC | O_NOFOLLOW);
-        if (owner_fd >= 0)
-        {
-            if (ftruncate(owner_fd, 0)) perror("Cannot clear block snapshot owner");
-            close(owner_fd);
-        }
+        if (clear_orphan_block_owner(state.stats_id))
+            fprintf(stderr, "Cannot clear block snapshot owner during service cleanup.\n");
         unpin_owned(state.pin_ids, state.pin_count);
         unlink(path);
     }

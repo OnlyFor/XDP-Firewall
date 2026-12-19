@@ -87,6 +87,8 @@ int main(void)
     int owner = open(PIN_OWNER_PATH, O_CREAT | O_RDWR, 0600);
     assert(owner >= 0 && !publish_block_owner(owner, instance, 2, 2, maps));
     assert(!flock(owner, LOCK_EX | LOCK_NB));
+    // Even matching metadata must survive while a live loader owns the lock.
+    assert(!clear_orphan_block_owner(12));
     assert(!checkpoint_pins(55) && faccessat(dir, "blocks", F_OK, 0));
     wrong_id = 1;
     assert(checkpoint_pins(0) && faccessat(dir, "blocks", F_OK, 0));
@@ -102,6 +104,7 @@ int main(void)
     // The old pin record can still match after a crash if a new loader
     // has claimed the same state directory with pin_maps=false.
     assert(!flock(owner, LOCK_UN));
+    assert(!clear_orphan_block_owner(55)); // delayed cleanup for another service
     assert(open_checkpoint(&cp, 12));
     assert(open_checkpoint(&cp, 0));
     assert(!flock(dir, LOCK_UN));
@@ -113,9 +116,13 @@ int main(void)
     writes = 0;
     renewal = 400;
     assert(!checkpoint_pins(0));
+    assert(!clear_orphan_block_owner(12));
+    assert(!fstat(owner, &current) && !current.st_size);
+    assert(!clear_orphan_block_owner(12));
     assert(!publish_block_owner(owner, instance, 0, 2, maps) && !checkpoint_pins(0));
     close(owner);
     assert(!unlink(PIN_OWNER_PATH));
+    assert(!clear_orphan_block_owner(12));
     close(dir);
     assert(!open_block_state(".", NULL, 2, &dir, &instance));
     fail_write = 1;
