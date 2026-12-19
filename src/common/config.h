@@ -371,9 +371,9 @@ UDP_JUNK_PORTS(HOT_ASSERT_NO_UDP_JUNK_PORT, HOT_ASSERT_NO_UDP_JUNK_RANGE)
 #error "ENABLE_ALLOW_CACHE requires ENABLE_RL_IP (needs IP-level rate guard: ip_pps/ip_bps)"
 #endif
 #define ALLOW_CACHE_MAX_FLOW_PPS 20000       // 单流 PPS 阈值，0 = 不检查
-#define ALLOW_CACHE_MAX_FLOW_BPS 25000000    // 单流 BPS 阈值（~200Mbps）
+#define ALLOW_CACHE_MAX_FLOW_BPS 12500000    // 单流 BPS 阈值（~100Mbps）
 #define ALLOW_CACHE_MAX_IP_PPS   30000       // 单 IP 总 PPS 阈值
-#define ALLOW_CACHE_MAX_IP_BPS   37500000    // 单 IP 总 BPS 阈值（~300Mbps）
+#define ALLOW_CACHE_MAX_IP_BPS   25000000    // 单 IP 总 BPS 阈值（~200Mbps）
 #if (ALLOW_CACHE_MAX_FLOW_PPS < 0 || ALLOW_CACHE_MAX_FLOW_BPS < 0 || \
      ALLOW_CACHE_MAX_IP_PPS < 0   || ALLOW_CACHE_MAX_IP_BPS < 0)
 #error "ALLOW_CACHE_MAX_* rate limits must be >= 0"

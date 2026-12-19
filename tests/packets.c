@@ -3114,6 +3114,20 @@ int main(void)
         mock_sock.state = BPF_TCP_ESTABLISHED;
         assert(run(ack_pkt, ack_len) == XDP_PASS && lookup(&map_allow, &old_key));
 
+#if ALLOW_CACHE_MAX_FLOW_BPS > 0 && ALLOW_CACHE_MAX_IP_BPS > 0
+        // Equality still hits. Flow excess evicts only this tuple, whereas
+        // source excess retires the inbound grant (tested below for PPS).
+        mock_use_flow_stats = mock_use_ip_stats = 1;
+        mock_flow_stats = (cl_stats_t){.bps = ALLOW_CACHE_MAX_FLOW_BPS - ack_len, .next_update = mock_time_ns + NANO_TO_SEC};
+        mock_ip_stats = (cl_stats_t){.bps = ALLOW_CACHE_MAX_IP_BPS - ack_len, .next_update = mock_time_ns + NANO_TO_SEC};
+        prev_rules = mock_filter_lookups;
+        assert(run(ack_pkt, ack_len) == XDP_PASS && mock_filter_lookups == prev_rules);
+        mock_use_ip_stats = 0;
+        assert(run(ack_pkt, ack_len) == XDP_PASS && mock_filter_lookups > prev_rules);
+        assert(!lookup(&map_allow, &old_key) && mock_allow_ip[0].val.inbound.expires);
+        mock_use_flow_stats = 0;
+        assert(run(ack_pkt, ack_len) == XDP_PASS && lookup(&map_allow, &old_key));
+#endif
 #if ALLOW_CACHE_MAX_FLOW_PPS > 0
         // Exactly at the limit is a hit. Above it, re-scan even when an ALLOW
         // rule still matches, keeping the shared grant and unrelated tuple.
@@ -3149,6 +3163,23 @@ int main(void)
         assert(shared_id != mock_allow_ip[0].val.inbound.admission_id);
         assert(!allow_cache_check4(other_key.src_ip, other_key.dst_ip, cache_request(old_ports, ALLOW_CACHE_LOOKUP), mock_time_ns, 0));
 #endif
+#endif
+#if ALLOW_CACHE_MAX_FLOW_BPS > 0
+        // Rate DROP before service ALLOW. Cache a fresh tuple under this
+        // policy, then reach the inclusive hard threshold in one packet.
+        mock_generation++;
+        fallback = filter;
+        filter = (filter_t){.set = 1, .block_time = 120, .do_flow_bps = 1,
+                            .flow_bps = 2ULL * ALLOW_CACHE_MAX_FLOW_BPS};
+        assert(run(ack_pkt, ack_len) == XDP_PASS && lookup(&map_allow, &old_key));
+        mock_use_flow_stats = 1;
+        mock_flow_stats = (cl_stats_t){.bps = filter.flow_bps - ack_len, .next_update = mock_time_ns + NANO_TO_SEC};
+        saved_blocks = mock_block_updates;
+        assert(run(ack_pkt, ack_len) == XDP_DROP && mock_block_updates == saved_blocks + 1);
+        assert(!lookup(&map_allow, &old_key) && !mock_allow_ip[0].used);
+        mock_use_flow_stats = 0;
+        filter = fallback;
+        fallback = (filter_t){0};
 #endif
 #else
         assert(!mock_allow[0].used && !mock_allow_ip[0].used);
