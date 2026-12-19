@@ -367,11 +367,20 @@ int xdp_prog_main(struct xdp_md *ctx)
     int outbound_match = is_local_outbound_flow(ctx, iph, iph6, &src_ip6, &dst_ip6, tcph, udph);
 #ifdef ENABLE_TCP_JUNK_FILTER
     // Reject before shield updates, logging, cache lookup or rule evaluation.
-    if (unlikely(tcph && tcph->syn && tcph->ack && (tcph->cwr || tcp_ae(tcph)) &&
-                 !outbound_match))
+    if (unlikely(tcph && tcph->syn && tcph->ack && (tcph->cwr || tcp_ae(tcph))))
     {
-        inc_pkt_stats(stats, XDP_REASON_DROP_TCP_BAD_CWR);
-        return XDP_DROP;
+        // A lost final ACK can cause a retransmission. Let TCP validate it
+        // without refreshing trust or logging another handshake.
+        if (outbound_match == OUTBOUND_MATCH_TCP_SYN_ACK_ESTABLISHED)
+        {
+            inc_pkt_stats(stats, XDP_REASON_ALLOW_OUTBOUND);
+            return XDP_PASS;
+        }
+        if (outbound_match != OUTBOUND_MATCH_TCP_NEW)
+        {
+            inc_pkt_stats(stats, XDP_REASON_DROP_TCP_BAD_CWR);
+            return XDP_DROP;
+        }
     }
 #endif
     if (outbound_match && outbound_match != OUTBOUND_MATCH_UDP_UNCONN)

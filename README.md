@@ -129,8 +129,10 @@ or change network settings.
 
 With the default TCP prefilter, a pure SYN without options is dropped. Missing
 options alone never trigger an IP ban. AccECN SYN+ACK replies (ACE 010, 011,
-100 or 110) require outbound bypass and a matching SYN_SENT socket. Unmatched
-replies are dropped before dynamic rules, including source allowlists. The
+100 or 110) require outbound bypass. Only SYN_SENT grants outbound trust.
+ESTABLISHED accepts potential retransmissions for kernel validation without
+refreshing the IP shield or logging a new handshake. Other states and
+unmatched replies are dropped before dynamic rules, including source allowlists. The
 kernel completes TCP validation. The prefilter also drops reserved ACE 101
 and reflected ACE 111 replies without banning the peer. Ordinary and classic
 ECN fallback replies keep the existing socket policy.

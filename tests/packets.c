@@ -945,6 +945,8 @@ static void test_accecn(void *packet, size_t len, struct tcphdr *tcp)
     int blocks = mock_block_updates;
     u64 allowed = counters.cnt[XDP_REASON_ALLOW_OUTBOUND];
     u64 rejected = counters.cnt[XDP_REASON_DROP_TCP_BAD_CWR];
+    const u32 closing[] = {BPF_TCP_FIN_WAIT1, BPF_TCP_FIN_WAIT2, BPF_TCP_CLOSE_WAIT,
+                           BPF_TCP_CLOSING, BPF_TCP_LAST_ACK, BPF_TCP_TIME_WAIT};
     tcp->syn = tcp->ack = 1;
     for (int ace = 2; ace <= 7; ace++)
     {
@@ -956,14 +958,26 @@ static void test_accecn(void *packet, size_t len, struct tcphdr *tcp)
         mock_sock.state = BPF_TCP_SYN_SENT;
         assert(run(packet, len) == (valid ? XDP_PASS : XDP_DROP));
         assert(mock_lookup_calls == lookups + valid && mock_sock_releases == releases + valid);
+        mock_reset_allow_ip();
+        int logs = mock_log_submits;
         mock_sock.state = BPF_TCP_ESTABLISHED;
-        assert(run(packet, len) == XDP_DROP);
+        assert(run(packet, len) == (valid ? XDP_PASS : XDP_DROP));
+        assert(mock_lookup_calls == lookups + 2 * valid && mock_sock_releases == releases + 2 * valid);
+        for (size_t i = 0; i < sizeof(closing) / sizeof(*closing); i++)
+        {
+            mock_sock.state = closing[i];
+            assert(run(packet, len) == XDP_DROP);
+        }
+        assert(mock_log_submits == logs && !mock_allow_ip[0].used && !mock_allow[0].used);
+#ifdef ENABLE_IPV6
+        assert(!mock_allow_ip6[0].used && !mock_allow6[0].used);
+#endif
         mock_has_sock = 0;
         assert(run(packet, len) == XDP_DROP);
         mock_has_sock = 1;
     }
-    assert(counters.cnt[XDP_REASON_ALLOW_OUTBOUND] == allowed + 4);
-    assert(counters.cnt[XDP_REASON_DROP_TCP_BAD_CWR] == rejected + 14);
+    assert(counters.cnt[XDP_REASON_ALLOW_OUTBOUND] == allowed + 8);
+    assert(counters.cnt[XDP_REASON_DROP_TCP_BAD_CWR] == rejected + 10 + 6 * (sizeof(closing) / sizeof(*closing)));
     // Both ordinary and classic ECN fallback replies still use the existing path.
     *tcp = saved;
     tcp->syn = tcp->ack = 1;
@@ -971,7 +985,7 @@ static void test_accecn(void *packet, size_t len, struct tcphdr *tcp)
     assert(run(packet, len) == XDP_PASS);
     tcp->ece = 1;
     assert(run(packet, len) == XDP_PASS);
-    assert(counters.cnt[XDP_REASON_ALLOW_OUTBOUND] == allowed + 6);
+    assert(counters.cnt[XDP_REASON_ALLOW_OUTBOUND] == allowed + 10);
     assert(mock_block_updates == blocks);
     *tcp = saved;
 }

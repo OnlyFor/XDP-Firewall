@@ -11,6 +11,7 @@
 #define OUTBOUND_MATCH_TCP_NEW    2
 #define OUTBOUND_MATCH_UDP        3
 #define OUTBOUND_MATCH_UDP_UNCONN 4
+#define OUTBOUND_MATCH_TCP_SYN_ACK_ESTABLISHED 5
 
 #define OUTBOUND_LOOKUP_UDP         0
 #define OUTBOUND_LOOKUP_TCP         1
@@ -22,6 +23,9 @@ static __always_inline int classify_outbound_tcp_state(u32 state, int is_syn_ack
     {
         return is_syn_ack ? OUTBOUND_MATCH_TCP_NEW : OUTBOUND_MATCH_TCP;
     }
+
+    if (is_syn_ack && state == BPF_TCP_ESTABLISHED)
+        return OUTBOUND_MATCH_TCP_SYN_ACK_ESTABLISHED;
 
     // Active & closing TCP socket states for outbound connections
     // (includes TIME_WAIT for late FIN/ACK retransmissions; excludes LISTEN / SYN_RECV / NEW_SYN_RECV / CLOSE).
@@ -146,7 +150,8 @@ static __noinline int lookup_outbound_sk6(
  * The actual socket lookups run in __noinline subprograms to keep xdp_prog_main's
  * stack frame well below the 512-byte combined BPF verifier limit.
  *
- * @return OUTBOUND_MATCH_TCP_NEW for TCP SYN_SENT SYN+ACK reply, OUTBOUND_MATCH_TCP for other
+ * @return OUTBOUND_MATCH_TCP_NEW for TCP SYN_SENT SYN+ACK reply,
+ *         OUTBOUND_MATCH_TCP_SYN_ACK_ESTABLISHED for a potential retransmission, OUTBOUND_MATCH_TCP for other
  *         active/closing TCP outbound states, OUTBOUND_MATCH_UDP for connected UDP, or
  *         OUTBOUND_MATCH_NONE otherwise.
  */
