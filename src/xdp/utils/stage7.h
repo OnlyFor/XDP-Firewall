@@ -460,6 +460,13 @@ static __always_inline int check_allow_guards(
 #define UNCONN_UDP_RL_DEFER_SOFT (-1)
 #define UNCONN_UDP_RL_DEFER_HARD (-2)
 
+#ifdef ENABLE_OUTBOUND_UDP_UNCONN_BLOCK
+static __always_inline int udp_hard_exceeded(u64 pps, u64 bps)
+{
+    return rl_exceeds(pps, bps, OUTBOUND_UDP_UNCONN_BLOCK_IP_PPS, OUTBOUND_UDP_UNCONN_BLOCK_IP_BPS);
+}
+#endif
+
 // Bounded pass for unconnected local ephemeral UDP sockets (BPF_TCP_CLOSE):
 //   1. Read-only port-bucket saturation short-circuit (O(1) drop on spoofed-source floods before LRU
 //      and Stage 7 rule scan; intentionally precedes src_ip ALLOW exemptions since MAX_IP < PORT_MAX
@@ -524,7 +531,7 @@ static __always_inline int handle_outbound_udp_unconn(
     }
 #endif
 #ifdef ENABLE_OUTBOUND_UDP_UNCONN_BLOCK
-    int unconn_hard_abuse = rl_exceeds(unconn_ip_pps, unconn_ip_bps, OUTBOUND_UDP_UNCONN_BLOCK_IP_PPS, OUTBOUND_UDP_UNCONN_BLOCK_IP_BPS);
+    int unconn_hard_abuse = udp_hard_exceeded(unconn_ip_pps, unconn_ip_bps);
     if (unlikely(unconn_hard_abuse))
     {
         unconn_over_rate = 1;
@@ -593,6 +600,28 @@ static __always_inline int handle_outbound_udp_unconn(
     return XDP_PASS;
 }
 
+#ifdef ENABLE_UDP_UNCONN_CONFIRM
+// Call only after the explicit source exemption and policy check. The first
+// excess in this window must survive even when it is too early to confirm.
+static __always_inline u64 claim_udp_ban(udp_unconn_stats_t *ip, u64 now)
+{
+    if (!ip) return 0;
+    u64 end = *(volatile u64 *)&ip->rate.next_update;
+    u64 left = end - now;
+    if (left > NANO_TO_SEC) return 0; // busy, expired or not yet started
+    u64 old = *(volatile u64 *)&ip->hard_history;
+    if ((u32)old == UDP_CLAIMED) return 0;
+    u64 age = (old >> 32) & UDP_AGE_MASK;
+    u64 recorded = (u32)old ? old : old | (left + 1);
+    int confirm = age && age + NANO_TO_SEC - left > OUTBOUND_UDP_UNCONN_CONFIRM_MS * 1000000ULL;
+    if (!confirm && recorded == old) return 0;
+    if (*(volatile u64 *)&ip->rate.next_update != end) return 0;
+    u64 next = confirm ? recorded | UDP_CLAIMED : recorded;
+    if (__sync_val_compare_and_swap(&ip->hard_history, old, next) != old) return 0;
+    return confirm ? recorded : 0;
+}
+#endif
+
 static __always_inline int finish_outbound_udp_unconn_defer(
     stats_t *stats,
     struct iphdr *iph,
@@ -627,17 +656,36 @@ static __always_inline int finish_outbound_udp_unconn_defer(
         return XDP_PASS;
     }
 
-    // Two-tier fail-closed policy: Tier-1 soft limit excess is drop-only (lets QUIC/BBR back off
-    // without false-banning CDN IPs); only Tier-2 hard abuse revokes map_allow_ip and bans.
 #ifdef ENABLE_OUTBOUND_UDP_UNCONN_BLOCK
     if (unlikely(unconn_rl_defer == UNCONN_UDP_RL_DEFER_HARD))
     {
-        block_src_with_log_ex(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_UDP,
+#ifdef ENABLE_UDP_UNCONN_CONFIRM
+        udp_unconn_stats_t *ip = NULL;
+        if (iph) ip = bpf_map_lookup_elem(&map_udp_unconn_ip_stats, &iph->saddr);
+#ifdef ENABLE_IPV6
+        else if (iph6) ip = bpf_map_lookup_elem(&map_udp_unconn_ip6_stats, src_ip6);
+#endif
+        // The LRU entry may have been evicted or manually cleared during the scan.
+        if (!ip || !udp_hard_exceeded(ip->rate.pps, ip->rate.bps)) goto drop_only;
+        u64 recorded = claim_udp_ban(ip, now);
+        if (!recorded) goto drop_only;
+#endif
+        enum block_result result = block_src_with_log_ex(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_UDP,
                               ntohs(src_port), ntohs(dst_port), log_pps,
                               OUTBOUND_UDP_UNCONN_BLOCK_TIME, XDP_REASON_DROP_UDP_UNCONN_HARD, 1);
+#ifdef ENABLE_UDP_UNCONN_CONFIRM
+        // Retry a failed write without reviving a consumed or rolled window.
+        if (result == BLOCK_FAILED)
+            __sync_val_compare_and_swap(&ip->hard_history, recorded | UDP_CLAIMED, recorded);
+#else
+        (void)result;
+#endif
         inc_pkt_stats(stats, XDP_REASON_DROP_UDP_UNCONN_HARD);
         return XDP_DROP;
     }
+#endif
+#ifdef ENABLE_UDP_UNCONN_CONFIRM
+drop_only:
 #endif
     inc_pkt_stats(stats, XDP_REASON_DROP_UDP_UNCONN_SOFT);
     return XDP_DROP;

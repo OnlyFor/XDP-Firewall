@@ -136,7 +136,7 @@ struct
     __uint(max_entries, OUTBOUND_UDP_UNCONN_IP_RL_MAX);
     XDP_LRU_FLAGS
     __type(key, u32);
-    __type(value, cl_stats_t);
+    __type(value, udp_unconn_stats_t);
 } map_udp_unconn_ip_stats SEC(".maps");
 
 #ifdef ENABLE_IPV6
@@ -146,7 +146,7 @@ struct
     __uint(max_entries, OUTBOUND_UDP_UNCONN_IP_RL_MAX);
     XDP_LRU_FLAGS
     __type(key, u128);
-    __type(value, cl_stats_t);
+    __type(value, udp_unconn_stats_t);
 } map_udp_unconn_ip6_stats SEC(".maps");
 #endif
 #endif

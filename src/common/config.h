@@ -448,7 +448,7 @@ UDP_JUNK_PORTS(JUNK_ASSERT_NO_OUTBOUND_OVERLAP_PORT, JUNK_ASSERT_NO_OUTBOUND_OVE
 //   - 全部设为 0 则编译期直接禁用未连接 UDP 放行（防止误配为无限速放行）；
 //   - Tier 1（MAX_FLOW_* / MAX_IP_*）超限只丢不封，不扣端口桶；Tier 2（BLOCK_IP_*）按单 IP 封禁并吊销护盾。
 //     两档超限都允许先匹配显式来源 ALLOW。端口桶已饱和时直接丢弃，不再检查白名单。
-//   - 单 IP 计数包含 Tier 1 丢弃的包。一个窗口内突发超过硬阈值即可触发封禁，无需连续多秒。
+//   - 单 IP 计数包含 Tier 1 丢弃的包。默认要求相邻两个计数窗口均硬超限，且达到最小确认间隔。
 //   - 仅跑 DNS/NTP/STUN 时可收紧为 FLOW 1000/1MB、IP 2000/2MB、PORT 4000/4MB、BLOCK_IP 5000/5MB；
 //   - PORT_* 为按本地目标端口（dport & (BUCKETS - 1)，按范围长度自动向上取整为 2 的幂，默认 2048 桶 / 48KB 零碰撞）统计的总上限，用于防御随机源 IP 泛洪；
 //   - 未连接 UDP 有意不授予 map_allow_ip 护盾：若 xdpfw.conf 末尾为带 block_time > 0 的默认 DROP 规则，
@@ -463,6 +463,18 @@ UDP_JUNK_PORTS(JUNK_ASSERT_NO_OUTBOUND_OVERLAP_PORT, JUNK_ASSERT_NO_OUTBOUND_OVE
 #define OUTBOUND_UDP_UNCONN_BLOCK_IP_PPS 20000     // Tier 2 单 IP 硬拉黑 PPS（~200 Mbps @1250B，吊销护盾并封禁），0 = 不按 PPS 拉黑
 #define OUTBOUND_UDP_UNCONN_BLOCK_IP_BPS 25000000  // Tier 2 单 IP 硬拉黑 BPS（~200 Mbps，吊销护盾并封禁），0 = 不按 BPS 拉黑
 #define OUTBOUND_UDP_UNCONN_BLOCK_TIME   300       // Tier 2 硬拉黑封禁秒数，0 = 全局只丢不封
+#ifndef OUTBOUND_UDP_UNCONN_BLOCK_WINDOWS
+#define OUTBOUND_UDP_UNCONN_BLOCK_WINDOWS 2 // 1 = 立即封禁，2 = 相邻窗口确认
+#endif
+#ifndef OUTBOUND_UDP_UNCONN_CONFIRM_MS
+#define OUTBOUND_UDP_UNCONN_CONFIRM_MS 1000 // 首次硬超限至下一窗口确认的最小间隔，不改变 PPS/BPS 的一秒口径
+#endif
+#if OUTBOUND_UDP_UNCONN_BLOCK_WINDOWS != 1 && OUTBOUND_UDP_UNCONN_BLOCK_WINDOWS != 2
+#error "OUTBOUND_UDP_UNCONN_BLOCK_WINDOWS must be 1 or 2"
+#endif
+#if OUTBOUND_UDP_UNCONN_CONFIRM_MS < 1 || OUTBOUND_UDP_UNCONN_CONFIRM_MS > 1000
+#error "OUTBOUND_UDP_UNCONN_CONFIRM_MS must be 1..1000"
+#endif
 #if (OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS < 0 || OUTBOUND_UDP_UNCONN_MAX_FLOW_BPS < 0 || \
      OUTBOUND_UDP_UNCONN_MAX_IP_PPS < 0   || OUTBOUND_UDP_UNCONN_MAX_IP_BPS < 0   || \
      OUTBOUND_UDP_UNCONN_IP_RL_MAX < 1    || \
@@ -496,6 +508,9 @@ UDP_JUNK_PORTS(JUNK_ASSERT_NO_OUTBOUND_OVERLAP_PORT, JUNK_ASSERT_NO_OUTBOUND_OVE
 #endif
 #if (OUTBOUND_UDP_UNCONN_BLOCK_TIME > 0) && (OUTBOUND_UDP_UNCONN_BLOCK_IP_PPS > 0 || OUTBOUND_UDP_UNCONN_BLOCK_IP_BPS > 0)
 #define ENABLE_OUTBOUND_UDP_UNCONN_BLOCK
+#if OUTBOUND_UDP_UNCONN_BLOCK_WINDOWS == 2
+#define ENABLE_UDP_UNCONN_CONFIRM
+#endif
 #endif
 #if OUTBOUND_UDP_UNCONN_MAX_IP_PPS > 0 || OUTBOUND_UDP_UNCONN_MAX_IP_BPS > 0 || defined(ENABLE_OUTBOUND_UDP_UNCONN_BLOCK)
 #define ENABLE_OUTBOUND_UDP_UNCONN_IP_RL

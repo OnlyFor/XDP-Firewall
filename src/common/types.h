@@ -170,6 +170,15 @@ struct cl_stats
     u64 next_update;
 } typedef cl_stats_t;
 
+// Only unconnected UDP source counters carry confirmation history.
+typedef struct
+{
+    cl_stats_t rate;
+#ifdef ENABLE_UDP_UNCONN_CONFIRM
+    u64 hard_history; // window-relative times, updated together by CAS
+#endif
+} udp_unconn_stats_t;
+
 // Only the shared inbound IP counters can carry a cross-CPU UDP token.
 // Per-CPU counters instead use a separate shared hash containing just the ID.
 #if defined(ENABLE_ALLOW_CACHE) && !defined(ENABLE_PERCPU_LRU)
