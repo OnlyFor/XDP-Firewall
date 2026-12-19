@@ -313,6 +313,10 @@ The loader does not follow lease or prefix changes automatically. Avoid
 static destination lists for rotating addresses, or update the configuration
 and reload map-based filters or restart frozen ones.
 
+For default-deny policies, place the PMTUD examples in `xdpfw.conf.example`
+before the final DROP and replace each destination with your local address.
+The TCP/UDP outbound bypass does not cover ICMP errors.
+
 ### Filter Object
 | Name | Type | Default | Description |
 | ---- | ---- | ------- | ----------- |

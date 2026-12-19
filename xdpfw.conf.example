@@ -27,6 +27,10 @@ stdout_update_time = 10000;
 # 热重载时若已有规则（含 CLI 临时添加的规则），必须保留 filters 字段。明确清空规则请写 filters = ();
 # 下方示例无匹配条件，会放行所有通过前置检查及入站保护的流量。使用白名单时请替换此规则。
 filters = (
+    # 白名单模式下将 PMTUD 放在兜底 DROP 前，替换为实际本机地址，每个地址各写一条。
+    # 否则大包可能卡住，带封禁的 DROP 还可能误封回报路径 MTU 的路由器。
+    # { enabled = true, log = false, action = 1, dst_ip = "1.2.3.4", icmp_enabled = true, icmp_type = 3, icmp_code = 4 },
+    # { enabled = true, log = false, action = 1, dst_ip6 = "2001:db8::1", icmp_enabled = true, icmp_type = 2, icmp_code = 0 },
     # 开启 ENABLE_PORT_SCAN_STRIKES 后，建议对开放业务端口的 ALLOW 规则配置 allow_time（如 60），
     # 让已建立的合法 TCP/UDP 流走 allow_cache 热路径，避免每包触发内核 socket lookup。
     {

@@ -209,10 +209,16 @@ static void test_config(void)
     while (fgets(line, sizeof(line), example))
     {
         int address = !strncmp(line, "# my_ips =", 10) || !strncmp(line, "# my_ip6s =", 11);
-        assert(fputs(address ? line + 2 : line, out) >= 0);
+        int pmtud = !strncmp(line, "    # {", 7) && strstr(line, "icmp_enabled = true");
+        assert(fputs(pmtud ? line + 6 : address ? line + 2 : line, out) >= 0);
     }
     assert(!ferror(example) && !fclose(example) && !fclose(out));
     assert(!load_cfg(&cfg, path, 1, NULL) && cfg.my_ips_cnt == 1 && cfg.my_ip6s_cnt == 1);
+    assert(cfg.filters_cnt == 3);
+    assert(cfg.filters[0].action == 1 && cfg.filters[0].ip.dst_ip &&
+           cfg.filters[0].icmp.type == 3 && cfg.filters[0].icmp.code == 4);
+    assert(cfg.filters[1].action == 1 && cfg.filters[1].ip.dst_ip6 &&
+           cfg.filters[1].icmp.type == 2 && cfg.filters[1].icmp.code == 0);
     write_config(path, "log_file = \"\"; interface = (\"eth0\", \"eth1\"); filters = ({tcp_enabled=true; tcp_syn=false; tcp_dport=0;});");
     assert(load_cfg(&cfg, path, 1, NULL) == 0);
     assert(cfg.interfaces_cnt == 2 && cfg.filters_cnt == 1);
