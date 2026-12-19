@@ -3,8 +3,8 @@ log_file = "/var/log/xdpfw.log";
 interface = "ens18";
 update_time = 15;
 # 本机公网/内网 IP（启用 ARP/NDP 与非本机 IP 过滤；启用 ENABLE_RODATA_MY_IP 时修改需重启）：
-# my_ips = [ "1.2.3.4" ];
-# my_ip6s = [ "2001:db8::1" ];
+# my_ips = ( "1.2.3.4" );
+# my_ip6s = ( "2001:db8::1" );
 # 0 使用编译时内存档位。修改容量需要重启。LRU 满表时可淘汰尚未到期或永久的封禁。
 block_max_entries = 0;
 block6_max_entries = 0;

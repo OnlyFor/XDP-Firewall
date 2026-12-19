@@ -201,7 +201,18 @@ static void test_config(void)
     char path[] = P_tmpdir "/xdpfw-test-XXXXXX";
     int fd = mkstemp(path);
     assert(fd >= 0);
-    close(fd);
+    // Load the shipped example with both optional address lists enabled.
+    FILE *example = fopen("xdpfw.conf.example", "r");
+    FILE *out = fdopen(fd, "w");
+    assert(example && out);
+    char line[1024];
+    while (fgets(line, sizeof(line), example))
+    {
+        int address = !strncmp(line, "# my_ips =", 10) || !strncmp(line, "# my_ip6s =", 11);
+        assert(fputs(address ? line + 2 : line, out) >= 0);
+    }
+    assert(!ferror(example) && !fclose(example) && !fclose(out));
+    assert(!load_cfg(&cfg, path, 1, NULL) && cfg.my_ips_cnt == 1 && cfg.my_ip6s_cnt == 1);
     write_config(path, "log_file = \"\"; interface = (\"eth0\", \"eth1\"); filters = ({tcp_enabled=true; tcp_syn=false; tcp_dport=0;});");
     assert(load_cfg(&cfg, path, 1, NULL) == 0);
     assert(cfg.interfaces_cnt == 2 && cfg.filters_cnt == 1);

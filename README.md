@@ -295,7 +295,7 @@ Here are more details on the layout of the runtime configuration.
 | filters | list of filter objects | `()` | A list of filters to use with the XDP Firewall. |
 | ip_drop_ranges | list of strings | `()` | A list of IP ranges (strings) to drop if the IP range drop feature is enabled. |
 | my_ips | list of strings | `()` | Local IPv4 addresses for Stage 0/1 ARP & destination filtering (frozen in `.rodata.cfg` when `ENABLE_RODATA_MY_IP` is enabled; requires restart to update). |
-| my_ip6s | list of strings | `()` | Local IPv6 addresses for Stage 1/4 NDP & destination filtering (frozen in `.rodata.cfg` when `ENABLE_RODATA_MY_IP` is enabled; requires restart to update). |
+| my_ip6s | list of strings | `()` | Local IPv6 addresses for Stage 1/4 NDP & destination filtering. A nonempty list also includes link-local addresses discovered on the configured interfaces at startup and reload (frozen in `.rodata.cfg` when `ENABLE_RODATA_MY_IP` is enabled; requires restart to update). |
 
 ### Filter Object
 | Name | Type | Default | Description |

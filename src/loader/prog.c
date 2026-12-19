@@ -32,39 +32,21 @@ static void hdl_sighup(int sig)
     reload_req = 1;
 }
 
-#ifdef ENABLE_RODATA_MY_IP
-typedef struct
-{
-    u32 v4_cnt;
-    u32 v4[MAX_MY_IPS];
-    u32 v6_cnt;
-    xdp_rodata_ip6_t v6[MAX_MY_IP6S];
-} my_ip_snapshot_t;
-
-static int cmp_u32(const void *a, const void *b)
-{
-    u32 va = *(const u32 *)a;
-    u32 vb = *(const u32 *)b;
-    return (va > vb) - (va < vb);
-}
-
-static int cmp_ip6(const void *a, const void *b)
-{
-    return memcmp(a, b, sizeof(xdp_rodata_ip6_t));
-}
-
 #if defined(ENABLE_IPV6) && defined(ENABLE_NDP_FILTER)
-static void append_iface_link_local_ip6(config__t *dst, const config__t *iface_src)
+static int append_iface_link_local_ip6(config__t *dst, const config__t *iface_src)
 {
     // 仅在用户已配置 my_ip6s（启用 IPv6/NDP 目标过滤）时自动补齐本机 fe80::
-    if (!dst || !iface_src || dst->my_ip6s_cnt <= 0 || dst->my_ip6s_cnt >= MAX_MY_IP6S)
-        return;
+    if (dst->my_ip6s_cnt <= 0) return 0;
 
     struct ifaddrs *ifaddr = NULL;
     if (getifaddrs(&ifaddr) != 0)
-        return;
+    {
+        log_msg(dst, 0, 1, "[ERROR] Cannot discover link-local IPv6 addresses: %s.", strerror(errno));
+        return -1;
+    }
+    int err = 0;
 
-    for (struct ifaddrs *ifa = ifaddr; ifa && dst->my_ip6s_cnt < MAX_MY_IP6S; ifa = ifa->ifa_next)
+    for (struct ifaddrs *ifa = ifaddr; ifa; ifa = ifa->ifa_next)
     {
         if (!ifa->ifa_name || !ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_INET6)
             continue;
@@ -99,11 +81,20 @@ static void append_iface_link_local_ip6(config__t *dst, const config__t *iface_s
         }
         if (dup) continue;
 
+        if (dst->my_ip6s_cnt >= MAX_MY_IP6S)
+        {
+            log_msg(dst, 0, 1, "[WARNING] my_ip6s is full (%d). Cannot add link-local IPv6 on '%s'.",
+                    MAX_MY_IP6S, ifa->ifa_name);
+            break;
+        }
         char ip_str[INET6_ADDRSTRLEN];
-        if (!inet_ntop(AF_INET6, &sin6->sin6_addr, ip_str, sizeof(ip_str)))
-            continue;
-        char *copy = strdup(ip_str);
-        if (!copy) break;
+        char *copy;
+        if (!inet_ntop(AF_INET6, &sin6->sin6_addr, ip_str, sizeof(ip_str)) || !(copy = strdup(ip_str)))
+        {
+            log_msg(dst, 0, 1, "[ERROR] Cannot copy link-local IPv6 on '%s': %s.", ifa->ifa_name, strerror(errno));
+            err = -1;
+            break;
+        }
 
         dst->my_ip6s[dst->my_ip6s_cnt++] = copy;
         log_msg(dst, 2, 0, "Auto-added link-local IPv6 '%s' from interface '%s' to my_ip6s.",
@@ -111,8 +102,30 @@ static void append_iface_link_local_ip6(config__t *dst, const config__t *iface_s
     }
 
     freeifaddrs(ifaddr);
+    return err;
 }
 #endif
+
+#ifdef ENABLE_RODATA_MY_IP
+typedef struct
+{
+    u32 v4_cnt;
+    u32 v4[MAX_MY_IPS];
+    u32 v6_cnt;
+    xdp_rodata_ip6_t v6[MAX_MY_IP6S];
+} my_ip_snapshot_t;
+
+static int cmp_u32(const void *a, const void *b)
+{
+    u32 va = *(const u32 *)a;
+    u32 vb = *(const u32 *)b;
+    return (va > vb) - (va < vb);
+}
+
+static int cmp_ip6(const void *a, const void *b)
+{
+    return memcmp(a, b, sizeof(xdp_rodata_ip6_t));
+}
 
 static void build_rodata_cfg(config__t *cfg, xdp_rodata_cfg_t *rodata, my_ip_snapshot_t *snap, int log_errors)
 {
@@ -637,6 +650,15 @@ int main(int argc, char *argv[])
 
     set_libbpf_log_mode(silent);
 
+#if defined(ENABLE_IPV6) && defined(ENABLE_NDP_FILTER)
+    if (append_iface_link_local_ip6(&cfg, &cfg))
+    {
+        log_close();
+        free_cfg(&cfg);
+        return EXIT_FAILURE;
+    }
+#endif
+
     // Load BPF object.
     struct xdp_program *prog = load_bpf_obj(XDP_OBJ_PATH);
 
@@ -648,10 +670,6 @@ int main(int argc, char *argv[])
 
         return EXIT_FAILURE;
     }
-
-#if defined(ENABLE_IPV6) && defined(ENABLE_NDP_FILTER)
-    append_iface_link_local_ip6(&cfg, &cfg);
-#endif
 
 #ifdef ENABLE_RODATA_MY_IP
     xdp_rodata_cfg_t rodata_initial = {0};
@@ -973,7 +991,7 @@ int main(int argc, char *argv[])
                                  load_cfg(&candidate, cli.cfg_file, 1, &cfg_overrides) ||
                                  stat(cli.cfg_file, &after) || !same_config(&conf_stat, &after);
 #if defined(ENABLE_IPV6) && defined(ENABLE_NDP_FILTER)
-                if (!reload_err) append_iface_link_local_ip6(&candidate, &cfg);
+                if (!reload_err) reload_err = append_iface_link_local_ip6(&candidate, &cfg);
 #endif
                 if (reload_err || apply_policy(&maps, &candidate, &cfg))
                 {
