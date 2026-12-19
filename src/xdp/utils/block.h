@@ -19,17 +19,21 @@ enum ban_flags {
     BAN_CHECK_UDP_CLAIM = 1U << 2,
 };
 
-static __always_inline enum block_result ban_write_failed(int busy, long err)
+// Count automatic decisions separately from packet verdicts. An existing
+// permanent or longer deadline also satisfies a request.
+static __always_inline enum block_result record_ban_result(enum block_result result, long err)
 {
     u32 zero = 0;
     stats_t *stats = bpf_map_lookup_elem(&map_stats, &zero);
     if (stats)
     {
-        if (busy) stats->ban_busy++;
+        if (result == BLOCK_APPLIED) stats->ban_applied++;
+        else if (result == BLOCK_CANCELLED) stats->ban_cancelled++;
+        else if (err == -EBUSY) stats->ban_busy++;
         else if (err == -E2BIG || err == -ENOSPC || err == -ENOMEM) stats->ban_full++;
         else stats->ban_error++;
     }
-    return BLOCK_FAILED;
+    return result;
 }
 
 // Only the guard owner may retire grants. A concurrent writer can observe
@@ -83,7 +87,7 @@ static __always_inline enum block_result install_auto_block(void *map, void *gua
                 if (!ip || (ip->hard_history & (UDP_EPOCH_STEP - 1)) != udp_claim_token(now))
                 {
                     bpf_map_delete_elem(guards, key);
-                    return BLOCK_CANCELLED;
+                    return record_ban_result(BLOCK_CANCELLED, 0);
                 }
             }
 #endif
@@ -93,9 +97,9 @@ static __always_inline enum block_result install_auto_block(void *map, void *gua
                 err = bpf_map_update_elem(map, key, &until, BPF_ANY);
             if (!err || (flags & BAN_REVOKE_ON_FAILURE)) revoke_banned_peer(map, key);
             bpf_map_delete_elem(guards, key);
-            return err ? ban_write_failed(0, err) : BLOCK_APPLIED;
+            return record_ban_result(err ? BLOCK_FAILED : BLOCK_APPLIED, err);
         }
-        if (err != -EEXIST) return ban_write_failed(0, err);
+        if (err != -EEXIST) return record_ban_result(BLOCK_FAILED, err);
         const u32 *holder = bpf_map_lookup_elem(guards, key);
         if (holder && (*holder == BAN_GUARD_MANUAL || *holder == BAN_GUARD_GC)) break;
         // A concurrent XDP writer may already have satisfied this request.
@@ -103,10 +107,11 @@ static __always_inline enum block_result install_auto_block(void *map, void *gua
         if (holder && *holder == BAN_GUARD_XDP)
         {
             const volatile u64 *published = bpf_map_lookup_elem(map, key);
-            if (published && ban_in_force(*published, until)) return BLOCK_APPLIED;
+            if (published && ban_in_force(*published, until))
+                return record_ban_result(BLOCK_APPLIED, 0);
         }
     }
-    return ban_write_failed(1, 0);
+    return record_ban_result(BLOCK_FAILED, -EBUSY);
 }
 
 static __always_inline int tcp_is_pure_syn(const struct tcphdr *tcp)

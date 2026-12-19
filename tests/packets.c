@@ -2241,7 +2241,9 @@ static void test_block_merge(void)
     blocked = 1;
     expires = 0;
     assert(block_active(&expires, 100));
+    u64 applied = counters.ban_applied;
     assert(ban_source4(ip, 40, 0, 0) == BLOCK_APPLIED && !expires);
+    assert(counters.ban_applied == applied + 1);
     expires = 80;
     assert(!update(&map_allow_ip, &ip, &(shield_value_t){.outbound_expires = 120}, BPF_ANY));
 #ifdef ENABLE_ALLOW_CACHE
@@ -2273,6 +2275,7 @@ static void test_block_merge(void)
     guard_attempts = 0;
     assert(ban_source4(ip, 125, 0, 0) == BLOCK_APPLIED && guard_attempts == 3);
     assert(!lookup(&map_allow_ip, &ip));
+    assert(counters.ban_applied == applied + 4); // two busy attempts excluded
     guard_busy = 0;
 #ifdef ENABLE_IPV6
     u128 ip6 = 1;
@@ -2359,9 +2362,11 @@ static void test_udp_confirmation(void)
     // Unblock deleted the entry just before the writer acquired ban_guard.
     int writes = mock_block_updates;
     u8 flags = BAN_IGNORE_SHIELD | BAN_REVOKE_ON_FAILURE | BAN_CHECK_UDP_CLAIM;
+    u64 cancelled = counters.ban_cancelled;
     reset_on_guard = 1;
     assert(ban_source4(key, current + NANO_TO_SEC, flags, current) == BLOCK_CANCELLED);
     assert(!reset_on_guard && mock_block_updates == writes);
+    assert(counters.ban_cancelled == cancelled + 1);
     rollback_udp_ban(&map_udp_unconn_ip_stats, &key, current, latest);
     assert(!live->hard_history);
 
@@ -2375,6 +2380,7 @@ static void test_udp_confirmation(void)
     assert(ban_source4(key, current + NANO_TO_SEC, flags, current) == BLOCK_FAILED);
     assert(counters.ban_busy == busy_before + 1 && guard_attempts == 1);
     assert(lookup(&map_allow_ip, &key) && mock_block_updates == writes);
+    assert(counters.ban_cancelled == cancelled + 1);
     assert(!del_elem(&map_allow_ip, &key));
     guard_busy = guard_attempts = guard_owner = 0;
     mock_use_udp_unconn_ip_stats = 0;

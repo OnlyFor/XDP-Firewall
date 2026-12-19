@@ -161,6 +161,7 @@ struct stats
     u64 cnt[XDP_REASON_MAX];
     // Separate diagnostics: never double-count a packet in the verdict totals.
     u64 ban_busy, ban_full, ban_error;
+    u64 ban_applied, ban_cancelled;
 } typedef stats_t;
 
 struct cl_stats

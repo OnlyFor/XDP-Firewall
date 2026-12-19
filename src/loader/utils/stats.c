@@ -8,12 +8,13 @@
 static struct timespec last_update_time = {0};
 static int has_last_sample = 0;
 static u64 last_cnt[XDP_REASON_MAX] = {0};
-static u64 last_ban[3] = {0};
+enum { BAN_BUSY, BAN_FULL, BAN_ERROR_COUNT, BAN_APPLIED, BAN_CANCELLED, BAN_COUNTERS };
+static u64 last_ban[BAN_COUNTERS] = {0};
 
 static int has_last_logged = 0;
 static int last_logged_per_second = -1;
 static int last_logged_all_zero = 0;
-static u64 last_logged_ban[3];
+static u64 last_logged_ban[BAN_COUNTERS];
 static u64 last_logged_total[XDP_REASON_MAX] = {0};
 
 void reset_stats_log_state(void)
@@ -173,16 +174,18 @@ int calc_stats(int map_stats, int cpus, int per_second, const char *log_file)
     }
 
     u64 total[XDP_REASON_MAX] = {0};
-    u64 busy = 0, full = 0, errors = 0;
+    u64 ban_total[BAN_COUNTERS] = {0};
     for (int i = 0; i < cpus; i++)
     {
         for (int r = XDP_REASON_NONE + 1; r < XDP_REASON_MAX; r++)
         {
             total[r] += stats[i].cnt[r];
         }
-        busy += stats[i].ban_busy;
-        full += stats[i].ban_full;
-        errors += stats[i].ban_error;
+        ban_total[BAN_BUSY] += stats[i].ban_busy;
+        ban_total[BAN_FULL] += stats[i].ban_full;
+        ban_total[BAN_ERROR_COUNT] += stats[i].ban_error;
+        ban_total[BAN_APPLIED] += stats[i].ban_applied;
+        ban_total[BAN_CANCELLED] += stats[i].ban_cancelled;
     }
     free(stats);
 
@@ -191,8 +194,7 @@ int calc_stats(int map_stats, int cpus, int per_second, const char *log_file)
     double elapsed_time = 0.0;
     int is_baseline = 0;
 
-    u64 ban_total[3] = {busy, full, errors};
-    u64 ban_val[3] = {0};
+    u64 ban_val[BAN_COUNTERS] = {0};
 
     if (per_second)
     {
@@ -211,7 +213,7 @@ int calc_stats(int map_stats, int cpus, int per_second, const char *log_file)
                     raw[r] = (total[r] >= last_cnt[r]) ? (total[r] - last_cnt[r]) : 0;
                     val[r] = calc_pps(raw[r], elapsed_time);
                 }
-                for (int b = 0; b < 3; b++)
+                for (int b = 0; b < BAN_COUNTERS; b++)
                 {
                     ban_val[b] = (ban_total[b] >= last_ban[b]) ? (ban_total[b] - last_ban[b]) : 0;
                 }
@@ -366,10 +368,17 @@ int calc_stats(int map_stats, int cpus, int per_second, const char *log_file)
     format_stat_val(dropped_str, sizeof(dropped_str), dropped_raw, dropped_val, per_second, unit);
     format_stat_val(passed_str, sizeof(passed_str), passed_raw, passed_val, per_second, unit);
 
-    char bans[160] = "";
-    if (ban_val[0] || ban_val[1] || ban_val[2])
+    char bans[256] = "";
+    const char *period = per_second ? "delta" : "total";
+    if (ban_val[BAN_BUSY] || ban_val[BAN_FULL] || ban_val[BAN_ERROR_COUNT])
         snprintf(bans, sizeof(bans), "  |  Ban failures (%s) busy=%llu full=%llu error=%llu",
-                per_second ? "delta" : "total", ban_val[0], ban_val[1], ban_val[2]);
+                 period, ban_val[BAN_BUSY], ban_val[BAN_FULL], ban_val[BAN_ERROR_COUNT]);
+    if (ban_val[BAN_APPLIED] || ban_val[BAN_CANCELLED])
+    {
+        size_t used = strlen(bans);
+        snprintf(bans + used, sizeof(bans) - used, "  |  Auto bans (%s) applied=%llu cancelled=%llu",
+                 period, ban_val[BAN_APPLIED], ban_val[BAN_CANCELLED]);
+    }
     int is_tty = isatty(STDOUT_FILENO);
     if (is_tty)
     {
@@ -391,7 +400,7 @@ int calc_stats(int map_stats, int cpus, int per_second, const char *log_file)
         if (per_second)
         {
             int all_zero = (allowed_raw == 0 && dropped_raw == 0 && passed_raw == 0 &&
-                            !ban_val[0] && !ban_val[1] && !ban_val[2]);
+                            !bans[0]);
             skip = (has_last_logged && last_logged_per_second == 1 && all_zero && last_logged_all_zero);
             if (!skip)
             {
