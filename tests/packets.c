@@ -2416,9 +2416,16 @@ int main(void)
 #ifdef ALLOW_SINGLE_IP_V4_V6
     struct iphdr v4 = {.daddr = htonl(0xcb007101)};
     struct icmphdr icmp4 = {.type = 3};
-    rule_ctx_t v4_ctx = {.iph = &v4, .icmph = &icmp4};
-    rule_ctx_t v6_ctx = {.iph6 = ip6, .icmph6 = icmp6};
+    rule_ctx_t v4_ctx = {.iph = &v4, .icmp = (const u8 *)&icmp4};
+    rule_ctx_t v6_ctx = {.iph6 = ip6, .icmp = (const u8 *)icmp6};
     filter.icmp.type = icmp6->icmp6_type = 3;
+    filter.icmp.do_code = 1;
+    filter.icmp.code = icmp4.code = 4;
+    assert(process_rule(0, &v4_ctx) && !process_rule(0, &v6_ctx));
+    filter.icmp.code = icmp6->icmp6_code;
+    assert(process_rule(0, &v6_ctx) && !process_rule(0, &v4_ctx));
+    assert(!process_rule(0, &(rule_ctx_t){.iph = &v4}));
+    filter.icmp.do_code = 0;
     filter.ip_version = 4;
     filter.ip.do_dst_ip = 1;
     filter.ip.dst_ip = v4.daddr;

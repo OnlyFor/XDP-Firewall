@@ -511,9 +511,8 @@ int xdp_prog_main(struct xdp_md *ctx)
     rule.iph = iph;
     rule.tcph = tcph;
     rule.udph = udph;
-    rule.icmph = icmph;
     rule.iph6 = iph6;
-    rule.icmph6 = icmp6h;
+    rule.icmp = icmph ? (const u8 *)icmph : (const u8 *)icmp6h;
 
 #ifdef USE_BPF_FOR
     int i;
@@ -526,6 +525,10 @@ int xdp_prog_main(struct xdp_md *ctx)
     }
 #elif defined(USE_NEW_LOOP)
     bpf_loop(MAX_FILTERS, process_rule, &rule, 0);
+    // Reload the unchanged pointers instead of spilling duplicate copies
+    // across the callback. The inline rule loop needs no such reload.
+    iph = rule.iph;
+    iph6 = rule.iph6;
 #else
 #pragma unroll 30
     for (int i = 0; i < MAX_FILTERS; i++)

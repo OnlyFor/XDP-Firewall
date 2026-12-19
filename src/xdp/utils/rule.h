@@ -42,9 +42,7 @@ struct rule_ctx
 
     struct tcphdr* tcph;
     struct udphdr* udph;
-    struct icmphdr* icmph;
-
-    struct icmp6hdr* icmph6;
+    const u8 *icmp; // Both ICMP headers start with type and code.
 } typedef rule_ctx_t;
 
 #ifdef ENABLE_FILTERS

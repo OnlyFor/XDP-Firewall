@@ -257,37 +257,9 @@ static __always_inline long process_rule(u32 idx, void* data)
     }
     else if (filter->icmp.enabled)
     {
-        if (ctx->icmph)
-        {
-            // Code.
-            if (filter->icmp.do_code && filter->icmp.code != ctx->icmph->code)
-            {
-                return 0;
-            }
-
-            // Type.
-            if (filter->icmp.do_type && filter->icmp.type != ctx->icmph->type)
-            {
-                return 0;
-            }
-        }
-#ifdef ENABLE_IPV6
-        else if (ctx->icmph6)
-        {
-            // Code.
-            if (filter->icmp.do_code && filter->icmp.code != ctx->icmph6->icmp6_code)
-            {
-                return 0;
-            }
-
-            // Type.
-            if (filter->icmp.do_type && filter->icmp.type != ctx->icmph6->icmp6_type)
-            {
-                return 0;
-            }
-        }
-#endif
-        else
+        if (!ctx->icmp ||
+            (filter->icmp.do_code && filter->icmp.code != ctx->icmp[1]) ||
+            (filter->icmp.do_type && filter->icmp.type != ctx->icmp[0]))
         {
             return 0;
         }
