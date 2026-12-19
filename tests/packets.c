@@ -2280,6 +2280,17 @@ static void test_block_merge(void)
     assert(ban_source6(&ip6, 160, 0, 0) == BLOCK_APPLIED && expires == 160);
 #endif
     blocked = expires = 0;
+    // Ignoring a shield does not imply revocation on a failed write.
+    struct iphdr hdr = {.saddr = htonl(0xc6336401)};
+    assert(!update(&map_allow_ip, &hdr.saddr, &(shield_value_t){.outbound_expires = 200}, BPF_ANY));
+    mock_block_failure = 1;
+    assert(block_src_with_log_ex(&hdr, NULL, NULL, NULL, 100, IPPROTO_TCP, 1, 2, 0, 60,
+                                 XDP_REASON_DROP_TCP_SYN_IP_RL, BAN_REVOKE_ON_FAILURE) == BLOCK_SHIELDED);
+    assert(block_src_with_log_ex(&hdr, NULL, NULL, NULL, 100, IPPROTO_TCP, 1, 2, 0, 60,
+                                 XDP_REASON_DROP_TCP_SYN_IP_RL, BAN_IGNORE_SHIELD) == BLOCK_FAILED);
+    assert(lookup(&map_allow_ip, &hdr.saddr));
+    assert(!del_elem(&map_allow_ip, &hdr.saddr));
+    mock_block_failure = 0;
 #ifdef ENABLE_ALLOW_CACHE
     int before = policy_reads;
     assert(!allow_cache_check4(ip, ip, 0, 1, 0));
@@ -2347,8 +2358,9 @@ static void test_udp_confirmation(void)
 
     // Unblock deleted the entry just before the writer acquired ban_guard.
     int writes = mock_block_updates;
+    u8 flags = BAN_IGNORE_SHIELD | BAN_REVOKE_ON_FAILURE | BAN_CHECK_UDP_CLAIM;
     reset_on_guard = 1;
-    assert(ban_source4(key, current + NANO_TO_SEC, 1, current) == BLOCK_CANCELLED);
+    assert(ban_source4(key, current + NANO_TO_SEC, flags, current) == BLOCK_CANCELLED);
     assert(!reset_on_guard && mock_block_updates == writes);
     rollback_udp_ban(&map_udp_unconn_ip_stats, &key, current, latest);
     assert(!live->hard_history);
@@ -2360,7 +2372,7 @@ static void test_udp_confirmation(void)
     u64 busy_before = counters.ban_busy;
     guard_busy = 1;
     guard_owner = BAN_GUARD_MANUAL;
-    assert(ban_source4(key, current + NANO_TO_SEC, 1, current) == BLOCK_FAILED);
+    assert(ban_source4(key, current + NANO_TO_SEC, flags, current) == BLOCK_FAILED);
     assert(counters.ban_busy == busy_before + 1 && guard_attempts == 1);
     assert(lookup(&map_allow_ip, &key) && mock_block_updates == writes);
     assert(!del_elem(&map_allow_ip, &key));

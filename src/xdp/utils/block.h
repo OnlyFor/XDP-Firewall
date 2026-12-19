@@ -11,6 +11,14 @@ static __always_inline int block_active(const volatile u64 *value, u64 now)
 
 enum block_result { BLOCK_APPLIED, BLOCK_SHIELDED, BLOCK_NON_BLOCKABLE, BLOCK_FAILED, BLOCK_CANCELLED };
 
+// Packed in the high byte of ports_proto_len for the logging helpers.
+enum ban_flags {
+    BAN_DEFAULT = 0,
+    BAN_IGNORE_SHIELD = 1U << 0,
+    BAN_REVOKE_ON_FAILURE = 1U << 1,
+    BAN_CHECK_UDP_CLAIM = 1U << 2,
+};
+
 static __always_inline enum block_result ban_write_failed(int busy, long err)
 {
     u32 zero = 0;
@@ -50,10 +58,10 @@ static __always_inline void revoke_banned_peer(void *map, const void *key)
 // Serialize even first insertion. Never mutate a possibly recycled LRU
 // value through a stale pointer. Only the ban slow path takes this guard.
 static __always_inline enum block_result install_auto_block(void *map, void *guards, const void *key,
-                                                            u64 until, u64 udp_now, int revoke_on_failure)
+                                                            u64 until, u8 flags, u64 now)
 {
 #ifndef ENABLE_UDP_UNCONN_CONFIRM
-    (void)udp_now;
+    (void)now;
 #endif
     u32 owner = BAN_GUARD_XDP;
 #pragma clang loop unroll(disable)
@@ -64,7 +72,7 @@ static __always_inline enum block_result install_auto_block(void *map, void *gua
         {
 #ifdef ENABLE_UDP_UNCONN_CONFIRM
             // A manual unblock or LRU eviction may have retired this claim.
-            if (udp_now)
+            if (flags & BAN_CHECK_UDP_CLAIM)
             {
                 udp_unconn_stats_t *ip;
 #ifdef ENABLE_IPV6
@@ -72,7 +80,7 @@ static __always_inline enum block_result install_auto_block(void *map, void *gua
                 else
 #endif
                     ip = bpf_map_lookup_elem(&map_udp_unconn_ip_stats, key);
-                if (!ip || (ip->hard_history & (UDP_EPOCH_STEP - 1)) != udp_claim_token(udp_now))
+                if (!ip || (ip->hard_history & (UDP_EPOCH_STEP - 1)) != udp_claim_token(now))
                 {
                     bpf_map_delete_elem(guards, key);
                     return BLOCK_CANCELLED;
@@ -83,7 +91,7 @@ static __always_inline enum block_result install_auto_block(void *map, void *gua
             u64 old = value ? *value : 0;
             if (!value || (old && old < until))
                 err = bpf_map_update_elem(map, key, &until, BPF_ANY);
-            if (!err || revoke_on_failure) revoke_banned_peer(map, key);
+            if (!err || (flags & BAN_REVOKE_ON_FAILURE)) revoke_banned_peer(map, key);
             bpf_map_delete_elem(guards, key);
             return err ? ban_write_failed(0, err) : BLOCK_APPLIED;
         }
@@ -277,15 +285,15 @@ static __always_inline int is_non_blockable_src6(const u128 *src_ip6)
 #endif
 
 // Forced revocation on write failure requires ownership of the guard.
-static __always_inline enum block_result ban_source4(u32 ip, u64 until, int force, u64 udp_now)
+static __always_inline enum block_result ban_source4(u32 ip, u64 until, u8 flags, u64 now)
 {
-    return install_auto_block(&map_block, &map_ban_guard, &ip, until, udp_now, force);
+    return install_auto_block(&map_block, &map_ban_guard, &ip, until, flags, now);
 }
 
 #ifdef ENABLE_IPV6
-static __always_inline enum block_result ban_source6(const u128 *ip, u64 until, int force, u64 udp_now)
+static __always_inline enum block_result ban_source6(const u128 *ip, u64 until, u8 flags, u64 now)
 {
-    return install_auto_block(&map_block6, &map_ban_guard6, ip, until, udp_now, force);
+    return install_auto_block(&map_block6, &map_ban_guard6, ip, until, flags, now);
 }
 #endif
 
@@ -310,7 +318,7 @@ __noinline int block_src4_with_log(
     u16 dport = (u16)((ports_proto_len >> 16) & 0xFFFFULL);
     u8 protocol = (u8)((ports_proto_len >> 32) & 0xFFULL);
     u16 pkt_len = (u16)((ports_proto_len >> 40) & 0xFFFFULL);
-    int force = (int)((ports_proto_len >> 56) & 1ULL);
+    u8 flags = ports_proto_len >> 56;
     u64 block_sec = (u64)(u32)(block_sec_reason & 0xFFFFFFFFULL);
     u32 reason = (u32)(block_sec_reason >> 32);
 
@@ -318,7 +326,7 @@ __noinline int block_src4_with_log(
     {
         return BLOCK_NON_BLOCKABLE;
     }
-    if (!force)
+    if (!(flags & BAN_IGNORE_SHIELD))
     {
         shield_value_t *allow_exp = bpf_map_lookup_elem(&map_allow_ip, &saddr);
         if (shield_valid(allow_exp, now))
@@ -328,7 +336,7 @@ __noinline int block_src4_with_log(
     }
 
     u64 expire = now + (block_sec * NANO_TO_SEC);
-    enum block_result result = ban_source4(saddr, expire, force, reason == XDP_REASON_DROP_UDP_UNCONN_HARD ? now : 0);
+    enum block_result result = ban_source4(saddr, expire, flags, now);
     if (result != BLOCK_APPLIED) return result;
 
 #if defined(ENABLE_FILTERS) && defined(ENABLE_FILTER_LOGGING)
@@ -383,8 +391,8 @@ static __noinline enum block_result block_src6_with_log(
     {
         return BLOCK_NON_BLOCKABLE;
     }
-    int force = (int)((ports_proto_len >> 56) & 1ULL);
-    if (!force)
+    u8 flags = ports_proto_len >> 56;
+    if (!(flags & BAN_IGNORE_SHIELD))
     {
         shield_value_t *allow_exp6 = bpf_map_lookup_elem(&map_allow_ip6, src_ip6);
         if (shield_valid(allow_exp6, now))
@@ -393,10 +401,9 @@ static __noinline enum block_result block_src6_with_log(
         }
     }
 
-    u32 reason = (u32)((pps_sec_reason >> 24) & 0xFFULL);
     u64 block_sec = (u64)(pps_sec_reason & 0xFFFFFFULL);
     u64 expire = now + (block_sec * NANO_TO_SEC);
-    enum block_result result = ban_source6(src_ip6, expire, force, reason == XDP_REASON_DROP_UDP_UNCONN_HARD ? now : 0);
+    enum block_result result = ban_source6(src_ip6, expire, flags, now);
     if (result != BLOCK_APPLIED) return result;
 
 #if defined(ENABLE_FILTERS) && defined(ENABLE_FILTER_LOGGING)
@@ -404,6 +411,7 @@ static __noinline enum block_result block_src6_with_log(
     u16 dport = (u16)((ports_proto_len >> 16) & 0xFFFFULL);
     u8 protocol = (u8)((ports_proto_len >> 32) & 0xFFULL);
     u16 pkt_len = (u16)((ports_proto_len >> 40) & 0xFFFFULL);
+    u32 reason = (u32)((pps_sec_reason >> 24) & 0xFFULL);
     u64 ip_pps = (u64)(u32)(pps_sec_reason >> 32);
 
     filter_log_event_t *e = bpf_ringbuf_reserve(&map_filter_log, sizeof(*e), 0);
@@ -447,7 +455,7 @@ static __always_inline enum block_result block_src_with_log_ex(
     u64 ip_pps,
     u64 block_sec,
     xdp_reason_t reason,
-    int force)
+    u8 flags)
 {
 #ifndef ENABLE_IPV6
     (void)iph6;
@@ -459,7 +467,7 @@ static __always_inline enum block_result block_src_with_log_ex(
         u32 full_len = (u32)ntohs(iph->tot_len) + 14U;
         u16 pkt_len = (full_len > 65535U) ? 65535U : (u16)full_len;
         u64 addrs = ((u64)iph->daddr << 32) | (u64)iph->saddr;
-        u64 ports_proto_len = ((u64)(force ? 1U : 0U) << 56) | ((u64)pkt_len << 40) | ((u64)protocol << 32) |
+        u64 ports_proto_len = ((u64)flags << 56) | ((u64)pkt_len << 40) | ((u64)protocol << 32) |
                               ((u64)dport << 16) | (u64)sport;
         u64 block_sec_reason = ((u64)(u32)reason << 32) | (u64)(u32)block_sec;
         return block_src4_with_log(addrs, now, ports_proto_len, ip_pps, block_sec_reason);
@@ -470,7 +478,7 @@ static __always_inline enum block_result block_src_with_log_ex(
         _Static_assert(XDP_REASON_MAX <= 255, "XDP_REASON_MAX must fit in 8 bits for block_src6_with_log");
         u32 full_len = (u32)ntohs(iph6->payload_len) + 54U;
         u16 pkt_len = (full_len > 65535U) ? 65535U : (u16)full_len;
-        u64 ports_proto_len = ((u64)(force ? 1U : 0U) << 56) | ((u64)pkt_len << 40) | ((u64)protocol << 32) |
+        u64 ports_proto_len = ((u64)flags << 56) | ((u64)pkt_len << 40) | ((u64)protocol << 32) |
                               ((u64)dport << 16) | (u64)sport;
         u32 pps32 = (ip_pps > 0xFFFFFFFFULL) ? 0xFFFFFFFFU : (u32)ip_pps;
         u32 sec24 = (block_sec > 0xFFFFFFULL) ? 0xFFFFFFU : (u32)block_sec;
@@ -486,7 +494,7 @@ static __always_inline enum block_result block_src_with_log(
     u64 now, u8 protocol, u16 sport, u16 dport, u64 ip_pps, u64 block_sec, xdp_reason_t reason)
 {
     return block_src_with_log_ex(iph, iph6, src_ip6, dst_ip6, now, protocol,
-                          sport, dport, ip_pps, block_sec, reason, 0);
+                          sport, dport, ip_pps, block_sec, reason, BAN_DEFAULT);
 }
 #endif
 

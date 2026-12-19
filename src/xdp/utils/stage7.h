@@ -208,9 +208,10 @@ static __always_inline int check_per_ip_syn_icmp_rl(
         if (unlikely(syn_pps > TCP_SYN_IP_MAX_PPS))
         {
 #if TCP_SYN_IP_BLOCK_TIME > 0
-            int force = TCP_SYN_IP_SHIELD_REVOKE_PPS > 0 && syn_pps > TCP_SYN_IP_SHIELD_REVOKE_PPS;
+            u8 flags = TCP_SYN_IP_SHIELD_REVOKE_PPS > 0 && syn_pps > TCP_SYN_IP_SHIELD_REVOKE_PPS
+                     ? BAN_IGNORE_SHIELD | BAN_REVOKE_ON_FAILURE : BAN_DEFAULT;
             block_src_with_log_ex(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP, syn_sport, syn_dport,
-                                  syn_pps, TCP_SYN_IP_BLOCK_TIME, XDP_REASON_DROP_TCP_SYN_IP_RL, force);
+                                  syn_pps, TCP_SYN_IP_BLOCK_TIME, XDP_REASON_DROP_TCP_SYN_IP_RL, flags);
 #endif
             inc_pkt_stats(stats, XDP_REASON_DROP_TCP_SYN_IP_RL);
             return XDP_DROP;
@@ -679,11 +680,15 @@ static __always_inline int finish_outbound_udp_unconn_defer(
         u64 recorded = claim_udp_ban(ip, now);
         if (!recorded) goto drop_only;
 #endif
+        u8 flags = BAN_IGNORE_SHIELD | BAN_REVOKE_ON_FAILURE;
+#ifdef ENABLE_UDP_UNCONN_CONFIRM
+        flags |= BAN_CHECK_UDP_CLAIM;
+#endif
         enum block_result result = block_src_with_log_ex(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_UDP,
                               ntohs(src_port), ntohs(dst_port), log_pps,
-                              OUTBOUND_UDP_UNCONN_BLOCK_TIME, XDP_REASON_DROP_UDP_UNCONN_HARD, 1);
+                              OUTBOUND_UDP_UNCONN_BLOCK_TIME, XDP_REASON_DROP_UDP_UNCONN_HARD, flags);
 #ifdef ENABLE_UDP_UNCONN_CONFIRM
-        // Retry a failed write without reviving a consumed or rolled window.
+        // Retry contention or a failed write. A cancelled claim is already stale.
         if (result == BLOCK_FAILED)
         {
             if (iph) rollback_udp_ban(&map_udp_unconn_ip_stats, &iph->saddr, now, recorded);
@@ -784,10 +789,10 @@ static __always_inline int handle_filter_drop(
             u64 new_time = now + (rule->block_time * NANO_TO_SEC);
             enum block_result result = BLOCK_NON_BLOCKABLE;
             if (iph && !is_non_blockable_src4(iph->saddr))
-                result = ban_source4(iph->saddr, new_time, 0, 0);
+                result = ban_source4(iph->saddr, new_time, BAN_DEFAULT, now);
 #ifdef ENABLE_IPV6
             else if (iph6 && !is_non_blockable_src6(src_ip6))
-                result = ban_source6(src_ip6, new_time, 0, 0);
+                result = ban_source6(src_ip6, new_time, BAN_DEFAULT, now);
 #endif
             block_skipped = result == BLOCK_NON_BLOCKABLE;
             block_failed = result == BLOCK_FAILED;
