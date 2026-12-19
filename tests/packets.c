@@ -129,6 +129,7 @@ static u32 guard_owner;
 static u32 mock_generation;
 static int switch_during_scan;
 static int mock_filter_lookups;
+static int mock_shield_lookups;
 static stats_t counters;
 static int blocked;
 static u64 expires;
@@ -487,6 +488,7 @@ static void *lookup(const void *map, const void *key)
     }
     if (map == &map_allow_ip6)
     {
+        mock_shield_lookups++;
         for (int i = 0; i < MOCK_ALLOW_IP_CAP; i++)
         {
             if (mock_allow_ip6[i].used && memcmp(&mock_allow_ip6[i].key, key, sizeof(u128)) == 0)
@@ -515,6 +517,7 @@ static void *lookup(const void *map, const void *key)
     }
     if (map == &map_allow_ip)
     {
+        mock_shield_lookups++;
         for (int i = 0; i < MOCK_ALLOW_IP_CAP; i++)
         {
             if (mock_allow_ip[i].used && mock_allow_ip[i].key == *(const u32 *)key)
@@ -959,9 +962,10 @@ static void test_accecn(void *packet, size_t len, struct tcphdr *tcp)
         assert(run(packet, len) == (valid ? XDP_PASS : XDP_DROP));
         assert(mock_lookup_calls == lookups + valid && mock_sock_releases == releases + valid);
         mock_reset_allow_ip();
-        int logs = mock_log_submits;
+        int logs = mock_log_submits, shields = mock_shield_lookups;
         mock_sock.state = BPF_TCP_ESTABLISHED;
         assert(run(packet, len) == (valid ? XDP_PASS : XDP_DROP));
+        assert(mock_shield_lookups == shields);
         assert(mock_lookup_calls == lookups + 2 * valid && mock_sock_releases == releases + 2 * valid);
         for (size_t i = 0; i < sizeof(closing) / sizeof(*closing); i++)
         {

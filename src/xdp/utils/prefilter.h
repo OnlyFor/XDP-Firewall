@@ -515,7 +515,7 @@ static __always_inline int prefilter_tcp_junk(
     }
 
     // RFC 9768 Table 2: AccECN SYN+ACK uses ACE 010, 011, 100 or 110.
-    // Other AE/CWR replies are drop-only. Valid ones still require SYN_SENT.
+    // Other AE/CWR replies are drop-only. Stage 7 checks socket state for valid replies.
     if (tcph_j->syn && tcph_j->ack &&
 #ifdef ENABLE_OUTBOUND_BYPASS
         tcp_ae(tcph_j) && tcph_j->ece)
