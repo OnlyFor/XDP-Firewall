@@ -1,5 +1,5 @@
 CC = clang
-MCPU = $(shell gcc -march=native -Q --help=target | grep "mtune=    " | awk '{print $$NF}')
+MCPU ?= $(or $(shell gcc -march=native -Q --help=target 2>/dev/null | awk '/-mtune=/{print $$NF; exit}'),native)
 ARCH := $(shell uname -m | sed 's/x86_64/x86/')
 
 LIBXDP_STATIC ?= 1
@@ -69,7 +69,8 @@ LOADER_UTILS_STATS_OBJ = stats.o
 LOADER_UTILS_HELPERS_SRC = helpers.c
 LOADER_UTILS_HELPERS_OBJ = helpers.o
 
-CUST_STATIC_OBJS = /opt/libs/libelf.a /usr/local/lib/libconfig.a /root/zlib/libz.a /usr/local/lib/libmimalloc.a
+CUST_STATIC_OBJS ?= /opt/libs/libelf.a /usr/local/lib/libconfig.a /root/zlib/libz.a /usr/local/lib/libmimalloc.a
+MIMALLOC_OBJ ?= /usr/local/lib/mimalloc.o
 
 # Loader objects.
 LOADER_OBJS = $(BUILD_LOADER_DIR)/$(LOADER_UTILS_CONFIG_OBJ) $(BUILD_LOADER_DIR)/$(LOADER_UTILS_cli_OBJ) $(BUILD_LOADER_DIR)/$(LOADER_UTILS_XDP_OBJ) $(BUILD_LOADER_DIR)/$(LOADER_UTILS_LOGGING_OBJ) $(BUILD_LOADER_DIR)/$(LOADER_UTILS_STATS_OBJ) $(BUILD_LOADER_DIR)/$(LOADER_UTILS_HELPERS_OBJ)
@@ -149,13 +150,14 @@ endif
 # Flags.
 # BPF ISA v4 requires Linux 6.6+ and Clang/LLVM 18+; override with `make xdp BPF_CPU=v3` for older kernels (5.3+).
 BPF_CPU ?= v4
-FLAGS = -g0 -O3 -ffast-math -march=$(MCPU) -mtune=$(MCPU) -flto -falign-functions=32 -falign-loops=32 -mprefer-vector-width=256 -DXDPFW_MEM_TIER=$(MEM_TIER_ID) $(OUTBOUND_PORT_FLAGS)
+X86_FLAGS := $(if $(filter x86,$(ARCH)),-mprefer-vector-width=256)
+FLAGS = -g0 -O3 -ffast-math -march=$(MCPU) -mtune=$(MCPU) -flto -falign-functions=32 -falign-loops=32 $(X86_FLAGS) -DXDPFW_MEM_TIER=$(MEM_TIER_ID) $(OUTBOUND_PORT_FLAGS)
 FLAGS_XDP = -g -O2 -mcpu=$(BPF_CPU) -DXDPFW_MEM_TIER=$(MEM_TIER_ID) $(OUTBOUND_PORT_FLAGS)
 FLAGS_LOADER =
 
 ifeq ($(LIBXDP_STATIC), 1)
 	FLAGS += -D__LIBXDP_STATIC__ -ftls-model=local-exec
-	FLAGS_LOADER += -static /usr/local/lib/mimalloc.o
+	FLAGS_LOADER += -static $(MIMALLOC_OBJ)
 else
 	FLAGS_LOADER += -lbpf -lxdp -lconfig -lelf -lz
 endif
@@ -416,7 +418,7 @@ libxdp_clean:
 install:
 	mkdir -p $(ETC_DIR)
 
-	cp -n xdpfw.conf.example $(ETC_DIR)/xdpfw.conf
+	@if [ ! -e $(ETC_DIR)/xdpfw.conf ]; then cp xdpfw.conf.example $(ETC_DIR)/xdpfw.conf; fi
 
 	@if [ ! -e /etc/systemd/system/xdpfw.service ]; then \
 		cp other/xdpfw.service /etc/systemd/system/; \
@@ -424,7 +426,7 @@ install:
 		echo "[WARNING] /etc/systemd/system/xdpfw.service differs from other/xdpfw.service; update it and run 'systemctl daemon-reload' (needed for RuntimeDirectory=xdpfw & --cleanup-service)." >&2; \
 	fi
 
-	@if [ -d /etc/logrotate.d ]; then cp -n other/xdpfw.logrotate /etc/logrotate.d/xdpfw; fi
+	@if [ -d /etc/logrotate.d ] && [ ! -e /etc/logrotate.d/xdpfw ]; then cp other/xdpfw.logrotate /etc/logrotate.d/xdpfw; fi
 
 	cp -f $(BUILD_LOADER_DIR)/$(LOADER_OUT) /usr/bin
 	cp -f $(BUILD_RULE_ADD_DIR)/$(RULE_ADD_OUT) /usr/bin
@@ -439,5 +441,5 @@ clean:
 	find $(BUILD_RULE_ADD_DIR) -type f ! -name ".*" -exec rm -f {} +
 	find $(BUILD_RULE_DEL_DIR) -type f ! -name ".*" -exec rm -f {} +
 
-.PHONY: all libxdp test check-configs check-verifier check-xdp-env check-host
+.PHONY: all loader xdp rule_add rule_del libxdp libxdp_install libxdp_clean install clean test check-configs check-verifier check-xdp-env check-host
 .DEFAULT: all

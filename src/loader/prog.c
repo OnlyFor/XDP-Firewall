@@ -669,7 +669,12 @@ int main(int argc, char *argv[])
 
             continue;
         }
-        if_idx[i] = (int)idx;
+        int dup = 0;
+        for (int j = 0; j < i; j++)
+        {
+            if (if_idx[j] == (int)idx) { dup = 1; break; }
+        }
+        if (!dup) if_idx[i] = (int)idx;
     }
     if (record_service(get_bpf_obj(prog), maps.stats, if_idx))
     {
@@ -760,8 +765,13 @@ int main(int argc, char *argv[])
         if (rb) ring_buffer__free(rb);
 #endif
         detach_attached_interfaces(&cfg, prog, if_idx, cli.skb, cli.offload);
+        if (state_dir >= 0) close(state_dir);
         close(lock);
-        if (owner >= 0) close(owner);
+        if (owner >= 0)
+        {
+            if (ftruncate(owner, 0)) perror("Cannot clear block snapshot owner");
+            close(owner);
+        }
         xdp_program__close(prog);
         log_close();
         free_cfg(&cfg);

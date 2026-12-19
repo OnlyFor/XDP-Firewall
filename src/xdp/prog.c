@@ -368,7 +368,7 @@ int xdp_prog_main(struct xdp_md *ctx)
 #ifdef ENABLE_TCP_JUNK_FILTER
     // Reject before shield updates, logging, cache lookup or rule evaluation.
     if (unlikely(tcph && tcph->syn && tcph->ack && (tcph->cwr || tcp_ae(tcph)) &&
-                 outbound_match != OUTBOUND_MATCH_TCP_NEW))
+                 !outbound_match))
     {
         inc_pkt_stats(stats, XDP_REASON_DROP_TCP_BAD_CWR);
         return XDP_DROP;

@@ -6,10 +6,20 @@
 static int policy_lock(int flags)
 {
     int fd = open("/run/xdpfw.lock", O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
-    if (fd < 0 || flock(fd, LOCK_EX | flags) != 0)
+    if (fd < 0)
+    {
+        perror("Cannot lock /run/xdpfw.lock");
+        return -1;
+    }
+    int rc;
+    do
+    {
+        rc = flock(fd, LOCK_EX | flags);
+    } while (rc != 0 && errno == EINTR && !(flags & LOCK_NB));
+    if (rc != 0)
     {
         if (!flags || errno != EWOULDBLOCK) perror("Cannot lock /run/xdpfw.lock");
-        if (fd >= 0) close(fd);
+        close(fd);
         return -1;
     }
     return fd;
@@ -64,6 +74,7 @@ void print_help_menu()
     printf("  -c, --config         Config file location (default: /etc/xdpfw/xdpfw.conf).\n");
     printf("  -o, --offload        Load the XDP program in hardware/offload mode.\n");
     printf("  -s, --skb            Force the XDP program to load with SKB mode instead of DRV.\n");
+    printf("  -p, --pin-maps       Override config's pin_maps value.\n");
     printf("  -t, --time           Duration to run the program (seconds). 0 or unset = infinite.\n");
     printf("  -l, --list           Print config details including filters (exits after execution).\n");
     printf("  -h, --help           Show this help message.\n\n");

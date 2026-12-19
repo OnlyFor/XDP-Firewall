@@ -2,6 +2,9 @@ verbose = 2;
 log_file = "/var/log/xdpfw.log";
 interface = "ens18";
 update_time = 15;
+# 本机公网/内网 IP（启用 ARP/NDP 与非本机 IP 过滤；启用 ENABLE_RODATA_MY_IP 时修改需重启）：
+# my_ips = [ "1.2.3.4" ];
+# my_ip6s = [ "2001:db8::1" ];
 # 0 使用编译时内存档位。修改容量需要重启。LRU 满表时可淘汰尚未到期或永久的封禁。
 block_max_entries = 0;
 block6_max_entries = 0;
@@ -34,5 +37,7 @@ filters = (
     # 因未连接 UDP 有意不授予 map_allow_ip 护盾，建议在末尾兜底 DROP 规则前加一条临时端口 UDP 只丢不封规则，
     # 避免 socket 关闭后的滞后重传包落入末尾兜底规则误封合法对端。端口范围应与编译配置一致。
     # { enabled = true, log = false, action = 0, udp_enabled = true, udp_dport = "42000-43999", block_time = 0 },
+    # 若 VPS 非静态 IP 而依赖 DHCP 续约（单播回包），在白名单模式下请于末尾兜底 DROP 前放行 DHCP：
+    # { enabled = true, log = false, action = 1, udp_enabled = true, udp_sport = "67", udp_dport = "68" },
     # { enabled = true, log = true,  action = 0, dst_ip = "1.2.3.4", block_time = 120 }
 );

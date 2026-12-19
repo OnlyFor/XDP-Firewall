@@ -278,7 +278,7 @@ Here are more details on the layout of the runtime configuration.
 ### Main
 | Name | Type | Default | Description |
 | ---- | ---- | ------- | ----------- |
-| verbose | int | `2` | The verbose level for logging (0 - 5 supported so far). |
+| verbose | int | `2` | The verbose level for logging (0 - 6 supported so far). |
 | log_file | string | `/var/log/xdpfw.log` | The log file location. If the string is empty (`""`), the log file is disabled. |
 | interface | string \| list of strings | `NULL` | The network interface(s) to attach the XDP program to (usually retrieved with `ip a` or `ifconfig`). |
 | pin_maps | bool | `true` | Pins main BPF maps to `/sys/fs/bpf/xdpfw/[map_name]` on the file system. |
@@ -288,10 +288,12 @@ Here are more details on the layout of the runtime configuration.
 | block6_max_entries | int | `0` | IPv6 ban capacity. Zero uses the build's memory tier. |
 | update_time | int | `0` | How often to update the config and filtering rules from the file system in seconds (0 disables). |
 | no_stats | bool | `false` | Whether to enable or disable packet counters. Disabling packet counters will improve performance, but result in less visibility on what the XDP Firewall is doing. |
-| stats_per_second | bool | `false` | If true, packet counters and stats are calculated per second. `stdout_update_time` must be 1000 or less for this to work properly. |
+| stats_per_second | bool | `false` | If true, packet counters and stats are calculated per second. |
 | stdout_update_time | int | `10000` | How often to update `stdout` when displaying packet counters in milliseconds. |
 | filters | list of filter objects | `()` | A list of filters to use with the XDP Firewall. |
 | ip_drop_ranges | list of strings | `()` | A list of IP ranges (strings) to drop if the IP range drop feature is enabled. |
+| my_ips | list of strings | `()` | Local IPv4 addresses for Stage 0/1 ARP & destination filtering (frozen in `.rodata.cfg` when `ENABLE_RODATA_MY_IP` is enabled; requires restart to update). |
+| my_ip6s | list of strings | `()` | Local IPv6 addresses for Stage 1/4 NDP & destination filtering (frozen in `.rodata.cfg` when `ENABLE_RODATA_MY_IP` is enabled; requires restart to update). |
 
 ### Filter Object
 | Name | Type | Default | Description |
@@ -327,14 +329,14 @@ You may additionally specified TCP header options for a filter rule which start 
 | tcp_enabled | bool | `false` | Whether to enable TCP on this filter rule. |
 | tcp_sport | int \| string | `NULL` | The TCP source port to match with single range support (e.g., `"20-22"`). |
 | tcp_dport | int \| string | `NULL` | The TCP destination port to match with single range support (e.g., `"20-22"`). |
-| tcp_syn | bool | `false` | Matches if the TCP SYN flag is set. |
-| tcp_ack | bool | `false` | Matches if the TCP ACK flag is set. |
-| tcp_rst | bool | `false` | Matches if the TCP RST flag is set. |
-| tcp_psh | bool | `false` | Matches if the TCP PSH flag is set. |
-| tcp_urg | bool | `false` | Matches if the TCP URG flag is set. |
-| tcp_fin | bool | `false` | Matches if the TCP FIN flag is set. |
-| tcp_ece | bool | `false` | Matches if the TCP ECE flag is set. |
-| tcp_cwr | bool | `false` | Matches if the TCP CWR flag is set. |
+| tcp_syn | bool | `unset` | Matches if the TCP SYN flag is set. |
+| tcp_ack | bool | `unset` | Matches if the TCP ACK flag is set. |
+| tcp_rst | bool | `unset` | Matches if the TCP RST flag is set. |
+| tcp_psh | bool | `unset` | Matches if the TCP PSH flag is set. |
+| tcp_urg | bool | `unset` | Matches if the TCP URG flag is set. |
+| tcp_fin | bool | `unset` | Matches if the TCP FIN flag is set. |
+| tcp_ece | bool | `unset` | Matches if the TCP ECE flag is set. |
+| tcp_cwr | bool | `unset` | Matches if the TCP CWR flag is set. |
 
 #### UDP Options
 You may additionally specified UDP header options for a filter rule which start with `udp_`.

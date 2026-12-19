@@ -277,6 +277,31 @@ static int read_filter(filter_rule_cfg_t *filter, config_setting_t *group, int i
     return 0;
 }
 
+
+#ifdef ENABLE_TCP_JUNK_FILTER
+static int range_hits_tcp_junk(u16 lo, u16 hi)
+{
+#define PORT(p)     if ((p) >= lo && (p) <= hi) return 1;
+#define RANGE(a, b) if ((a) <= hi && (b) >= lo) return 1;
+    TCP_JUNK_PORTS(PORT, RANGE)
+#undef PORT
+#undef RANGE
+    return 0;
+}
+#endif
+
+#ifdef ENABLE_UDP_JUNK_FILTER
+static int range_hits_udp_junk(u16 lo, u16 hi)
+{
+#define PORT(p)     if ((p) >= lo && (p) <= hi) return 1;
+#define RANGE(a, b) if ((a) <= hi && (b) >= lo) return 1;
+    UDP_JUNK_PORTS(PORT, RANGE)
+#undef PORT
+#undef RANGE
+    return 0;
+}
+#endif
+
 /**
  * Read the config file and stores values in config structure.
  *
@@ -722,11 +747,37 @@ int parse_cfg(config__t *cfg, const char* data, config_overrides_t* overrides)
 
     config_destroy(&conf);
 
+    if (cfg->verbose < 0)
+    {
+        fprintf(stderr, "Invalid verbose level. verbose must be >= 0.\n");
+        return EXIT_FAILURE;
+    }
     if (cfg->update_time < 0 || cfg->stdout_update_time <= 0 || cfg->stdout_update_time > 3600000)
     {
         fprintf(stderr, "Invalid update interval. stdout_update_time must be 1..3600000 ms.\n");
         return EXIT_FAILURE;
     }
+#ifndef ENABLE_IP_RANGE_DROP
+    if (cfg->drop_ranges_cnt > 0)
+    {
+        fprintf(stderr, "ip_drop_ranges requires ENABLE_IP_RANGE_DROP.\n");
+        return EXIT_FAILURE;
+    }
+#endif
+#ifndef ENABLE_ARP_FILTER
+    if (cfg->my_ips_cnt > 0)
+    {
+        fprintf(stderr, "my_ips requires ENABLE_ARP_FILTER.\n");
+        return EXIT_FAILURE;
+    }
+#endif
+#if !defined(ENABLE_IPV6) || !defined(ENABLE_NDP_FILTER)
+    if (cfg->my_ip6s_cnt > 0)
+    {
+        fprintf(stderr, "my_ip6s requires ENABLE_IPV6 and ENABLE_NDP_FILTER.\n");
+        return EXIT_FAILURE;
+    }
+#endif
     for (int i = 0; i < cfg->filters_cnt; i++)
     {
         filter_rule_cfg_t *filter = &cfg->filters[i];
@@ -734,6 +785,25 @@ int parse_cfg(config__t *cfg, const char* data, config_overrides_t* overrides)
         {
             fprintf(stderr, "Invalid address, port, or scalar in filter #%d.\n", i + 1);
             return EXIT_FAILURE;
+        }
+        if (filter->enabled != 0 && filter->action == 1)
+        {
+#ifdef ENABLE_TCP_JUNK_FILTER
+            if (filter->tcp.enabled == 1 && filter->tcp.dport)
+            {
+                port_range_t pr = parse_port_range(filter->tcp.dport);
+                if (pr.success && range_hits_tcp_junk(pr.min, pr.max))
+                    fprintf(stderr, "[WARNING] Filter #%d ALLOW tcp_dport=%s overlaps TCP_JUNK_PORTS and will be dropped/banned in Stage 5.\n", i + 1, filter->tcp.dport);
+            }
+#endif
+#ifdef ENABLE_UDP_JUNK_FILTER
+            if (filter->udp.enabled == 1 && filter->udp.dport)
+            {
+                port_range_t pr = parse_port_range(filter->udp.dport);
+                if (pr.success && range_hits_udp_junk(pr.min, pr.max))
+                    fprintf(stderr, "[WARNING] Filter #%d ALLOW udp_dport=%s overlaps UDP_JUNK_PORTS and will be dropped/banned in Stage 6.\n", i + 1, filter->udp.dport);
+            }
+#endif
         }
     }
     for (int i = 0; i < MAX_IP_RANGES; i++)
@@ -763,6 +833,9 @@ int validate_filter(const filter_rule_cfg_t *filter)
 #ifndef ENABLE_RL_FLOW
     if (filter->flow_pps >= 0 || filter->flow_bps >= 0) return EXIT_FAILURE;
 #endif
+#ifndef ENABLE_ALLOW_CACHE
+    if (filter->allow_time > 0) return EXIT_FAILURE;
+#endif
 #ifdef ENABLE_IPV6
     // A missing counterpart would silently wildcard one direction in one family.
     if ((filter->ip.src_ip || filter->ip.dst_ip) && (filter->ip.src_ip6 || filter->ip.dst_ip6) &&
@@ -770,6 +843,11 @@ int validate_filter(const filter_rule_cfg_t *filter)
     {
         fprintf(stderr, "Asymmetric IPv4/IPv6 conditions. Split the rule by address family.\n");
         return EXIT_FAILURE;
+    }
+    if (filter->icmp.enabled == 1 && filter->icmp.type >= 0 &&
+        !filter->ip.src_ip && !filter->ip.dst_ip && !filter->ip.src_ip6 && !filter->ip.dst_ip6)
+    {
+        fprintf(stderr, "[WARNING] ICMP rule with icmp_type=%d has no IPv4/IPv6 address filter and matches both families by raw numeric type.\n", filter->icmp.type);
     }
 #endif
     // L4 subconditions are ignored by the matcher unless their protocol is enabled.
@@ -1668,6 +1746,26 @@ void print_cfg(config__t* cfg)
     {
         printf("\t- None\n\n");
     }
+
+    printf("My IPs (IPv4)\n");
+
+    if (cfg->my_ips_cnt > 0)
+    {
+        for (int i = 0; i < cfg->my_ips_cnt; i++)
+            if (cfg->my_ips[i]) printf("\t- %s\n", cfg->my_ips[i]);
+        printf("\n");
+    }
+    else printf("\t- None\n\n");
+
+    printf("My IPs (IPv6)\n");
+
+    if (cfg->my_ip6s_cnt > 0)
+    {
+        for (int i = 0; i < cfg->my_ip6s_cnt; i++)
+            if (cfg->my_ip6s[i]) printf("\t- %s\n", cfg->my_ip6s[i]);
+        printf("\n");
+    }
+    else printf("\t- None\n\n");
 
     printf("Filters\n");
 

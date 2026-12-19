@@ -182,9 +182,12 @@ int main(int argc, char *argv[])
             return EXIT_FAILURE;
         }
 
-        // The saved list cannot contain holes. Use the same log index now
-        // and after the loader rereads the file, avoiding a second switch.
-        if (cli.save && idx > cfg.filters_cnt) idx = cfg.filters_cnt;
+        // The saved list cannot contain holes. Reject out-of-range -i instead of silently appending.
+        if (cli.save && idx > cfg.filters_cnt)
+        {
+            fprintf(stderr, "Filter index %d is out of range (valid: 1..%d).\n", idx + 1, cfg.filters_cnt + 1);
+            return EXIT_FAILURE;
+        }
 
         // Fill out new filter.
         if (cli.enabled > -1)
