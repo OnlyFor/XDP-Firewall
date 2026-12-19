@@ -255,17 +255,23 @@ int xdp_prog_main(struct xdp_md *ctx)
     // =========================================================================
     // Stage 5: TCP Stateless Pre-Filter
     // =========================================================================
-#ifdef ENABLE_TCP_JUNK_FILTER
+    // Both the IP payload and the linear XDP buffer must contain the
+    // entire TCP header, including options, before any TCP policy runs.
     if (protocol == IPPROTO_TCP)
     {
-        stage_rc = prefilter_tcp_junk(stats, iph, iph6, &src_ip6, &dst_ip6, l4_hdr, data_end,
-                                      l4_len, now, &is_pure_syn, &src_port, &dst_port);
-        if (unlikely(stage_rc >= 0))
+        struct tcphdr *tcp = l4_hdr;
+        if (unlikely(l4_len < sizeof(*tcp) || (void *)(tcp + 1) > data_end ||
+                     tcp->doff < 5 || tcp->doff * 4 > l4_len ||
+                     (void *)tcp + tcp->doff * 4 > data_end))
         {
-            return stage_rc;
+            inc_pkt_stats(stats, XDP_REASON_DROP_TCP_MALFORMED);
+            return XDP_DROP;
         }
-    }
+#ifdef ENABLE_TCP_JUNK_FILTER
+        stage_rc = prefilter_tcp_junk(stats, iph, iph6, &src_ip6, &dst_ip6, tcp, data_end, l4_len, now);
+        if (unlikely(stage_rc >= 0)) return stage_rc;
 #endif
+    }
 
     // =========================================================================
     // Stage 6: UDP Stateless Pre-Filter
@@ -289,8 +295,15 @@ int xdp_prog_main(struct xdp_md *ctx)
     // =========================================================================
     // Stage 7: Outbound Bypass, Rate Accounting, Allow Cache & Dynamic Filters
     // =========================================================================
-    int has_l4_ports = 0;
-    struct tcphdr *tcph = NULL;
+    // Keep port values out of the prefilter calls' live state.
+    struct tcphdr *tcph = protocol == IPPROTO_TCP ? l4_hdr : NULL;
+    int has_l4_ports = tcph != NULL;
+    if (tcph)
+    {
+        src_port = tcph->source;
+        dst_port = tcph->dest;
+        is_pure_syn = tcp_is_pure_syn(tcph);
+    }
 
 #ifdef ENABLE_FILTERS
     int allow_over_rate = 0;
@@ -306,23 +319,6 @@ int xdp_prog_main(struct xdp_md *ctx)
 
     switch (protocol)
     {
-        case IPPROTO_TCP:
-            tcph = l4_hdr;
-            if (unlikely(l4_len < sizeof(*tcph) ||
-                         (void *)(tcph + 1) > data_end ||
-                         tcph->doff < 5 ||
-                         (u16)(tcph->doff * 4) > l4_len ||
-                         (void *)tcph + (tcph->doff * 4) > data_end))
-            {
-                inc_pkt_stats(stats, XDP_REASON_DROP_TCP_MALFORMED);
-                return XDP_DROP;
-            }
-            src_port = tcph->source;
-            dst_port = tcph->dest;
-            has_l4_ports = 1;
-            is_pure_syn = tcp_is_pure_syn(tcph);
-            break;
-
         case IPPROTO_UDP:
             udph = l4_hdr;
             src_port = udph->source;

@@ -402,13 +402,10 @@ static __always_inline int prefilter_tcp_junk(
     struct ipv6hdr *iph6,
     const u128 *src_ip6,
     const u128 *dst_ip6,
-    void *l4_hdr,
+    struct tcphdr *tcph_j,
     void *data_end,
     u16 l4_len,
-    u64 now,
-    int *is_pure_syn,
-    u16 *src_port,
-    u16 *dst_port)
+    u64 now)
 {
 #ifndef ENABLE_IPV6
     (void)iph6;
@@ -421,32 +418,8 @@ static __always_inline int prefilter_tcp_junk(
 #if JUNK_FILTER_BLOCK_TIME == 0 && !defined(ENABLE_TCP_SYN_GLOBAL_RL)
     (void)now;
 #endif
-#ifndef ENABLE_TCP_SYN_IP_RL
-    (void)is_pure_syn;
-    (void)src_port;
-    (void)dst_port;
-#endif
     // RFC 7126: Drop TCP packets carrying IPv4 Options (ihl > 5).
     if (unlikely(iph && iph->ihl != 5))
-    {
-        inc_pkt_stats(stats, XDP_REASON_DROP_TCP_MALFORMED);
-        return XDP_DROP;
-    }
-
-    struct tcphdr *tcph_j = l4_hdr;
-
-    // Guard Clause: TCP packet MUST contain full 20B header AND full options (doff * 4).
-    if (unlikely((void *)tcph_j + sizeof(struct tcphdr) > data_end ||
-                    tcph_j->doff < 5 ||
-                    (void *)tcph_j + (tcph_j->doff * 4) > data_end))
-    {
-        inc_pkt_stats(stats, XDP_REASON_DROP_TCP_MALFORMED);
-        return XDP_DROP;
-    }
-
-    // Validate L3/L4 header-field consistency: TCP header (doff * 4) must not
-    // exceed the L3 payload length declared by IPv4 tot_len or IPv6 payload_len.
-    if (unlikely((u16)(tcph_j->doff * 4) > l4_len))
     {
         inc_pkt_stats(stats, XDP_REASON_DROP_TCP_MALFORMED);
         return XDP_DROP;
@@ -571,11 +544,6 @@ static __always_inline int prefilter_tcp_junk(
             inc_pkt_stats(stats, XDP_REASON_DROP_TCP_SYN_GLOBAL_RL);
             return XDP_DROP;
         }
-#endif
-#ifdef ENABLE_TCP_SYN_IP_RL
-        *is_pure_syn = 1;
-        *src_port = tcph_j->source;
-        *dst_port = tcph_j->dest;
 #endif
     }
 

@@ -2077,7 +2077,7 @@ static void test_outbound_bypass(void)
 }
 #endif
 
-static void test_fragments(void)
+static void test_fragments_and_lengths(void)
 {
     // A valid-sized first fragment and a late fragment must both stop before
     // socket lookup, filter logging, cache admission, or a catch-all ban.
@@ -2105,6 +2105,21 @@ static void test_fragments(void)
     assert(counters.cnt[XDP_REASON_DROP_L3_FRAG] == drops + 3);
     assert(lookup(&map_allow_ip, &ip->saddr));
     mock_reset_allow_ip();
+
+    // Frame padding cannot complete a TCP header outside the IP payload.
+    ip->frag_off = 0;
+    ip->protocol = IPPROTO_TCP;
+    struct tcphdr *tcp = (void *)(ip + 1);
+    *tcp = (struct tcphdr){.source = htons(53000), .dest = htons(443), .ack = 1, .doff = 5};
+    u64 bad_tcp = counters.cnt[XDP_REASON_DROP_TCP_MALFORMED];
+    ip->tot_len = htons(sizeof(*ip) + sizeof(*tcp) - 1);
+    assert(run(eth, sizeof(storage) - 2) == XDP_DROP);
+    ip->tot_len = htons(sizeof(*ip) + sizeof(*tcp));
+    tcp->doff = 4;
+    assert(run(eth, sizeof(storage) - 2) == XDP_DROP);
+    tcp->doff = 6;
+    assert(run(eth, sizeof(storage) - 2) == XDP_DROP);
+    assert(counters.cnt[XDP_REASON_DROP_TCP_MALFORMED] == bad_tcp + 3);
 #ifdef ENABLE_IPV6
     struct ipv6hdr *ip6 = (void *)(eth + 1);
     eth->h_proto = htons(ETH_P_IPV6);
@@ -2137,6 +2152,12 @@ static void test_fragments(void)
     udp6->len = htons(sizeof(*udp6) + 1);
     assert(run(eth, sizeof(storage) - 2) == XDP_DROP);
     assert(counters.cnt[XDP_REASON_DROP_UDP_MALFORMED] == bad_udp6 + 2);
+    ip6->nexthdr = IPPROTO_TCP;
+    ip6->payload_len = htons(sizeof(*tcp));
+    tcp = (void *)(ip6 + 1);
+    *tcp = (struct tcphdr){.source = htons(53000), .dest = htons(443), .ack = 1, .doff = 6};
+    assert(run(eth, sizeof(storage) - 2) == XDP_DROP);
+    assert(counters.cnt[XDP_REASON_DROP_TCP_MALFORMED] == bad_tcp + 4);
 #endif
     assert(mock_filter_lookups == rules && mock_lookup_calls == socks);
     assert(mock_block_updates == bans && mock_log_submits == logs);
@@ -2469,7 +2490,7 @@ int main(void)
     assert(is_udp_amp_port(53, 443) && !is_udp_amp_port(53, 53) && !is_udp_amp_port(53, 5000));
 #endif
     test_block_merge();
-    test_fragments();
+    test_fragments_and_lengths();
     // Ethernet's 14-byte header needs two bytes of headroom for aligned IP/L4.
     _Alignas(8) unsigned char storage[130] = {0};
     unsigned char *packet = storage + 2;
