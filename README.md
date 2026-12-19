@@ -158,8 +158,9 @@ instead of adding unrelated frames. These figures do not measure packet throughp
 
 **Upgrade** — Rebuild and install `xdpfw`, `xdpfw-add`, `xdpfw-del` and
 `xdp_prog.o` together, then restart the service. The filter array now has two
-shared banks and a `map_policy` selector. Dual-stack rules now include a
-precomputed IP version. The loader and CLI reject older filter map sizes.
+shared banks and a `map_policy` selector. The automatic ban counters also
+change the `map_stats` value size. Dual-stack rules now include a precomputed
+IP version. The loader and CLI reject older filter map sizes.
 Flow entries carry a policy generation and a 64-bit admission ID.
 
 `make install` preserves existing systemd units. Merge the changes from
@@ -340,7 +341,7 @@ The TCP/UDP outbound bypass does not cover ICMP errors.
 | enabled | bool | `true` | Whether the rule is enabled or not. |
 | log | bool | `false` | Whether to log packets that are matched. |
 | action | int | `1` | The value of `0` drops or blocks the packet while `1` allows/passes the packet through. |
-| block_time | int | `1` | DROP only. Seconds to block the source. Zero drops only the packet and `-1` uses the default. |
+| block_time | int | `1` | DROP only. Seconds to block the source. Zero disables a direct ban by this rule. Independent scan detection can still apply. `-1` uses the default. |
 | allow_time | int | `0` | ALLOW only. Seconds to cache eligible flows. Zero disables caching for the rule. |
 | ip_pps | int64 | `NULL` | Matches at or above this packets-per-second threshold for a source IP. |
 | ip_bps | int64 | `NULL` | Matches at or above this bytes-per-second threshold for a source IP. |
@@ -478,6 +479,39 @@ snapshots. Manual unblock also attempts to clear that source's unconnected
 UDP counter across CPUs. A missing counter pin produces a warning and
 does not prevent the unblock.
 
+### Ban lifetime and statistics
+
+A DROP with `block_time = 0` issues no direct ban. With scan detection
+enabled, a generic TCP/UDP DROP without a source address or rate condition
+can still count toward a scan ban outside the outbound port range. The
+default scan policy bans an unshielded peer for 900 seconds after three
+distinct destination ports in a 60-second window.
+
+Packets hitting an active ban drop before rule evaluation and leave the
+deadline unchanged. Concurrent automatic requests keep the longer deadline
+or an existing permanent ban. An explicit manual ban can replace either.
+After expiry, a new violation can start another ban before GC removes the
+old entry.
+
+The guard owner publishes the deadline and retires UDP admission and both
+IP grants before releasing the guard. Extreme SYN rates and confirmed
+unconnected UDP abuse can revoke grants even if the block write fails
+while holding the guard. A writer that cannot acquire the guard never
+revokes grants. A failed UDP attempt can retry while its claim still matches.
+
+Statistics count XDP ban requests separately from packet drops. They
+exclude manual changes, snapshot imports and decisions exempted by a
+shield or protected address. In per-second mode the values are deltas
+over the reporting interval.
+
+* `applied` counts requests satisfied by a new, extended or already sufficient
+  deadline. Multiple requests can refer to the same source.
+* `cancelled` counts UDP claims that failed revalidation under the guard,
+  for example after a window rollover, LRU eviction or manual reset.
+* `busy`, `full` and `error` report contention, capacity or allocation
+  failures, and other write errors. A hard-limit packet counter alone
+  cannot tell you whether the source was banned.
+
 ### Runtime Example
 Here's a runtime config example.
 
@@ -610,7 +644,7 @@ The following CLI arguments are supported.
 | --enabled | `--enabled 0` | Enables or disables dynamic filter. |
 | --action | `--action 1` | The action to perform on packets that match the filter (0 = drop, 1 = allow). |
 | --log | `--log 1` | Enables or disables logging for the dynamic filter. |
-| --block-time | `--block-time 60` | How long to block the source IP for if the packet is matched and the action is drop in the dynamic filter (0 = no time). | 
+| --block-time | `--block-time 60` | Source ban duration in seconds for a DROP. Zero disables the direct ban and leaves independent scan detection enabled when configured. |
 | --sip | `--sip 192.168.1.0/24` | The source IPv4 address/range to match with the dynamic filter. |
 | --dip | `--dip 10.90.0.0/24` | The destination IPv4 address/range to match with the dynamic filter. |
 | --sip6 | `--sip6 2001:db8::1` | The source IPv6 address to match with the dynamic filter. |

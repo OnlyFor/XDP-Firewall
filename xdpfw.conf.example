@@ -27,7 +27,9 @@ stdout_update_time = 10000;
 # icmp_type / icmp_code 按数值匹配两个协议族。默认开启 ALLOW_SINGLE_IP_V4_V6 时，
 # 请用 dst_ip 或 dst_ip6 分开写规则，例如 type 3 在 IPv4 表示目的不可达，在 IPv6 表示超时。
 # 布尔字段使用 true/false，action 使用整数 0/1。端口条件需同时启用对应协议。
-# DROP 的 block_time = 0 表示只丢不封，-1 使用默认 1 秒。ALLOW 使用 allow_time。
+# DROP 的 block_time = 0 表示本规则不直接封禁，-1 使用默认 1 秒。ALLOW 使用 allow_time。
+# 出站端口范围外，无显式来源和速率条件的通用 TCP/UDP DROP 仍可能触发独立的跨端口扫描封禁。
+# 已封禁 IP 的后续报文不会刷新到期时间。并发自动封禁保留更长或永久期限，手动封禁可覆盖。
 # 动态规则表变更会让旧五元组及规则授予的护盾失效。出站 socket 护盾与已有封禁保留至到期。
 # 热重载时若已有规则（含 CLI 临时添加的规则），必须保留 filters 字段。明确清空规则请写 filters = ();
 # 缓存软限制按 1 秒窗口计数，单流 20000 PPS / 12500000 字节，单 IP 30000 PPS / 25000000 字节。
