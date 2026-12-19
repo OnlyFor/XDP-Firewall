@@ -129,7 +129,7 @@ static u32 guard_owner;
 static int guard_held, check_retirement;
 static u32 mock_generation;
 static int switch_during_scan;
-static int mock_filter_lookups;
+static int mock_filter_lookups, mock_tuple_lookups;
 static int mock_shield_lookups;
 static stats_t counters;
 static int blocked;
@@ -496,6 +496,7 @@ static void *lookup(const void *map, const void *key)
 #ifdef ENABLE_IPV6
     if (map == &map_allow6)
     {
+        mock_tuple_lookups++;
         for (int i = 0; i < MOCK_ALLOW_IP_CAP; i++)
         {
             if (mock_allow6[i].used && memcmp(&mock_allow6[i].key, key, sizeof(allow_key6_t)) == 0)
@@ -525,6 +526,7 @@ static void *lookup(const void *map, const void *key)
 #endif
     if (map == &map_allow)
     {
+        mock_tuple_lookups++;
         for (int i = 0; i < MOCK_ALLOW_IP_CAP; i++)
         {
             if (mock_allow[i].used && memcmp(&mock_allow[i].key, key, sizeof(allow_key4_t)) == 0)
@@ -2168,10 +2170,12 @@ static void test_udp_admission(void)
         .udp = {.enabled = 1, .do_dport_max = 1, .dport_max = 443}};
     fallback = (filter_t){.set = 1, .block_time = 1};
     // A failed allocation only skips caching, including for explicit ALLOW.
+    int tuples = mock_tuple_lookups;
     fail_udp_insert = 1;
     assert(run(eth, 64) == XDP_PASS && !mock_allow[0].used);
     fail_udp_insert = 0;
     assert(run(eth, 64) == XDP_PASS && mock_allow[0].used);
+    assert(mock_tuple_lookups == tuples);
     udp_admission_t *source = udp_source(&map_udp_id, &ip->saddr, 0);
     assert(source && source->udp_id && !mock_allow_ip[0].used);
     u64 first = source->udp_id;
@@ -2191,6 +2195,7 @@ static void test_udp_admission(void)
     mock_ip_stats = (cl_stats_t){0};
 #endif
     assert(run(eth, 64) == XDP_PASS && mock_filter_lookups == rules);
+    assert(mock_tuple_lookups == tuples + 1);
     assert(udp_lookups == lookups + 1 && source->udp_id == first);
     udp->source = htons(51112);
     assert(run(eth, 64) == XDP_PASS && mock_allow[1].val.admission_id == first);

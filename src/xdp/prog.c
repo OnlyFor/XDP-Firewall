@@ -468,8 +468,9 @@ int xdp_prog_main(struct xdp_md *ctx)
         if (source) udp_id = *(const volatile u64 *)&source->udp_id;
     }
 #endif
-    // Skip filter loop if this non-SYN flow was recently allowed.
-    if (has_l4_ports && !is_pure_syn)
+    // UDP without an admission token cannot hit. Over-rate packets must
+    // still evict a previously cached tuple, even without a token snapshot.
+    if (has_l4_ports && !is_pure_syn && (protocol != IPPROTO_UDP || udp_id || allow_over_rate))
     {
         u64 ports_proto = ((u64)protocol << 32) | ((u64)dst_port << 16) | (u64)src_port;
         enum allow_cache_mode mode = allow_over_rate ? ALLOW_CACHE_OVER_RATE : ALLOW_CACHE_LOOKUP;
