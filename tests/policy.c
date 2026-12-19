@@ -2,6 +2,8 @@
 #include <assert.h>
 #include <linux/if_ether.h>
 #include <linux/ip.h>
+#include <linux/tcp.h>
+#include <linux/udp.h>
 #define main loader_main
 #include <loader/prog.c>
 #undef main
@@ -58,6 +60,53 @@ int main(int argc, char **argv)
         assert(!bpf_prog_test_run_opts(bpf_program__fd(p), &run));
         assert(run.retval == (rule->action ? XDP_PASS : XDP_DROP));
     }
+    // A TCP rule can ban a source with an existing UDP tuple. The block
+    // must take priority over that tuple and invalidate its admission ID.
+    cfg.filters_cnt = 2;
+    rule->icmp.enabled = 0;
+    rule->udp.enabled = 1;
+    rule->ip.src_ip = strdup("192.0.2.12");
+    assert(rule->ip.src_ip);
+#ifdef ENABLE_ALLOW_CACHE
+    rule->allow_time = 60;
+#endif
+    rule[1].set = rule[1].tcp.enabled = 1;
+    rule[1].action = 0;
+    rule[1].block_time = 60;
+    assert(!apply_policy(&maps, &cfg, &cfg));
+    struct bpf_test_run_opts run = {.sz = sizeof(run), .data_in = eth, .data_size_in = 64};
+    struct udphdr udp = {.source = htons(53000), .dest = htons(443), .len = htons(8)};
+    ip->protocol = IPPROTO_UDP;
+    memcpy(ip + 1, &udp, sizeof(udp));
+    int fd = bpf_program__fd(p);
+    assert(!bpf_prog_test_run_opts(fd, &run) && run.retval == XDP_PASS);
+#ifdef ENABLE_ALLOW_CACHE
+    int admissions = get_map_fd(prog, UDP_ADMISSION_MAP4);
+    udp_admission_t source;
+    assert(!bpf_map_lookup_elem(admissions, &ip->saddr, &source) && source.udp_id);
+    u64 original = source.udp_id;
+#endif
+    struct tcphdr tcp = {.source = htons(53000), .dest = htons(443), .ack = 1, .doff = 5};
+    ip->protocol = IPPROTO_TCP;
+    ip->tot_len = htons(sizeof(*ip) + sizeof(tcp));
+    memcpy(ip + 1, &tcp, sizeof(tcp));
+    assert(!bpf_prog_test_run_opts(fd, &run) && run.retval == XDP_DROP);
+    u64 until;
+    assert(!bpf_map_lookup_elem(maps.block[0], &ip->saddr, &until) && until);
+#ifdef ENABLE_ALLOW_CACHE
+    assert(!bpf_map_lookup_elem(admissions, &ip->saddr, &source) && !source.udp_id);
+#endif
+    ip->protocol = IPPROTO_UDP;
+    ip->tot_len = htons(sizeof(*ip) + sizeof(udp));
+    memcpy(ip + 1, &udp, sizeof(udp));
+    assert(!bpf_prog_test_run_opts(fd, &run) && run.retval == XDP_DROP);
+    // Remove only the test object's entry, without opening live CLI pins.
+    assert(!bpf_map_delete_elem(maps.block[0], &ip->saddr));
+    assert(!bpf_prog_test_run_opts(fd, &run) && run.retval == XDP_PASS);
+#ifdef ENABLE_ALLOW_CACHE
+    assert(!bpf_map_lookup_elem(admissions, &ip->saddr, &source));
+    assert(source.udp_id && source.udp_id != original);
+#endif
     xdp_program__close(prog);
     free_cfg(&cfg);
     puts("Kernel policy publication tests passed.");
