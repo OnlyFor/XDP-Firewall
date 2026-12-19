@@ -2,6 +2,30 @@
 #include <bpf/bpf.h>
 #include <bpf/libbpf.h>
 #include <stdio.h>
+#include <string.h>
+
+enum { VERIFIER_STATS = 4, XDP_STACK_LIMIT = 512 };
+
+// The '+' list contains individual frames, including siblings. Only the
+// kernel's 'max' accounts for call paths and per-frame alignment.
+static void print_stack(const char *log)
+{
+    const char *line = strstr(log, "stack depth ");
+    unsigned int main_depth, peak;
+    if (!line || sscanf(line, "stack depth %u", &main_depth) != 1)
+    {
+        printf(" stack=unavailable");
+        return;
+    }
+    printf(" main_frame=%uB", main_depth);
+    const char *end = strchr(line, '\n');
+    const char *max = strstr(line, " max ");
+    if (max && (!end || max < end) && sscanf(max, " max %u", &peak) == 1 &&
+        peak >= main_depth && peak <= XDP_STACK_LIMIT)
+        printf(" stack=%u/%uB (%uB left)", peak, XDP_STACK_LIMIT, XDP_STACK_LIMIT - peak);
+    else
+        printf(" stack_peak=unavailable");
+}
 
 static int verify(const char *path)
 {
@@ -10,17 +34,26 @@ static int verify(const char *path)
     struct bpf_program *prog = bpf_object__find_program_by_name(obj, "xdp_prog_main");
     struct bpf_prog_info info = {0};
     __u32 size = sizeof(info);
-    int failed = !prog || bpf_program__set_type(prog, BPF_PROG_TYPE_XDP) ||
+    char log[65536] = {0};
+    int failed = !prog || bpf_program__set_log_buf(prog, log, sizeof(log)) ||
+                 bpf_program__set_log_level(prog, VERIFIER_STATS) ||
+                 bpf_program__set_type(prog, BPF_PROG_TYPE_XDP) ||
                  bpf_program__set_flags(prog, BPF_F_XDP_HAS_FRAGS) ||
                  bpf_object__load(obj) ||
                  bpf_obj_get_info_by_fd(bpf_program__fd(prog), &info, &size);
     if (failed)
-        fprintf(stderr, "[FAIL] %s could not be loaded or inspected\n", path);
-    else if (!info.verified_insns)
-        printf("[OK] %s loaded, verifier count unavailable\n", path);
+        fprintf(stderr, "%s[FAIL] %s could not be loaded or inspected\n", log, path);
     else
-        printf("[OK] %s verified_insns=%u (%.2f%% left against 1M)\n",
-               path, info.verified_insns, 100.0 - info.verified_insns / 10000.0);
+    {
+        printf("[OK] %s", path);
+        if (info.verified_insns)
+            printf(" verified_insns=%u (%.2f%% left against 1M)",
+                   info.verified_insns, 100.0 - info.verified_insns / 10000.0);
+        else
+            printf(" verifier count unavailable");
+        print_stack(log);
+        putchar('\n');
+    }
     bpf_object__close(obj);
     return failed;
 }

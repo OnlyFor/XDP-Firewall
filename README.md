@@ -151,7 +151,10 @@ privileges and system libbpf development files to load both shared and Per-CPU
 variants with each of `bpf_for` and `bpf_loop`, without attaching or pinning
 them. The full matrix requires a kernel supporting both loops. Add
 `BPF_CPU=v3` to check v3.
-The reported budget measures kernel verification work, not per-packet cost.
+The check reports verifier work, the main frame, and the kernel's peak
+call-chain stack usage against the 512-byte XDP limit. Older kernels may
+omit the peak. In that case the check prints `stack_peak=unavailable`
+instead of adding unrelated frames. These figures do not measure packet throughput.
 
 **Upgrade** — Rebuild and install `xdpfw`, `xdpfw-add`, `xdpfw-del` and
 `xdp_prog.o` together, then restart the service. The filter array now has two
