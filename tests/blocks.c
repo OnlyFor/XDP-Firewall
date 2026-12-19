@@ -71,6 +71,7 @@ int main(void)
     assert(!rebase(&until, &before, &after));
     char tmp[] = "/tmp/xdpfw-blocks-XXXXXX";
     assert(mkdtemp(tmp) && !chdir(tmp));
+    char *interfaces[] = {"eth0", "eth1"};
     u64 instance;
     int dir, other, maps[] = {0, 1};
     u32 capacity[] = {2, 6}, counts[2];
@@ -81,9 +82,14 @@ int main(void)
     assert(block_gc_pressure(90, 100, 3) == 3 && block_gc_pressure(89, 100, 3) == 1);
     assert(block_gc_pressure(85, 100, 2) == 2 && block_gc_pressure(84, 100, 2) == 1);
     assert(block_gc_pressure(75, 100, 1) == 1 && block_gc_pressure(74, 100, 1) == 0);
-    assert(!open_block_state(".", NULL, 0, &dir, &instance) && dir == -1);
-    assert(!open_block_state(".", NULL, 2, &dir, &instance));
-    assert(open_block_state(".", NULL, 2, &other, &instance));
+    assert(!open_block_state(".", interfaces, 2, 0, &dir, &instance) && dir == -1);
+    assert(!open_block_state(".", interfaces, 2, 2, &dir, &instance));
+    assert(open_block_state(".", interfaces, 2, 2, &other, &instance));
+    // A different second interface must not share the lock or the snapshot.
+    char *different[] = {"eth0", "eth2"};
+    u64 other_instance = 0;
+    assert(!open_block_state(".", different, 2, 0, &other, &other_instance) && other == -1);
+    assert(!open_block_state(".", interfaces, 1, 0, &other, &other_instance) && other == -1);
     int owner = open(PIN_OWNER_PATH, O_CREAT | O_RDWR, 0600);
     assert(owner >= 0 && !publish_block_owner(owner, instance, 2, 2, maps));
     assert(!flock(owner, LOCK_EX | LOCK_NB));
@@ -129,7 +135,7 @@ int main(void)
     assert(!unlink(PIN_OWNER_PATH));
     assert(!clear_orphan_block_owner(12));
     close(dir);
-    assert(!open_block_state(".", NULL, 2, &dir, &instance));
+    assert(!open_block_state(".", interfaces, 2, 2, &dir, &instance));
     fail_write = 1;
     assert(restore_blocks(dir, 2, maps, capacity, counts));
     assert(!counts[0] && !counts[1]);
@@ -172,8 +178,19 @@ int main(void)
     close(fd);
     writes = 0;
     assert(!restore_blocks(dir, 2, maps, capacity, counts) && !writes);
+    // A malformed UUID must invalidate even permanent rows. A valid new
+    // boot with a backwards wall clock must retain only permanent bans.
+    fd = openat(dir, "blocks", O_WRONLY | O_TRUNC);
+    assert(fd >= 0 && dprintf(fd, "# xdpfw-blocks-v2 0000000000000-0000-0000-000000000000 1 %llu\n"
+                              "0.0.0.1 0\n0.0.0.2 500\n", ~0ULL) > 0);
+    assert(!restore_blocks(dir, 2, maps, capacity, counts) && !writes);
+    assert(pwrite(fd, "-", 1, strlen("# xdpfw-blocks-v2 00000000")) == 1);
+    close(fd);
+    assert(!restore_blocks(dir, 2, maps, capacity, counts) && writes == 1);
+    assert(counts[0] == 1 && !counts[1] && !restored[0][1]);
+    writes = 0;
     close(dir);
-    assert(!open_block_state(".", NULL, 0, &dir, &instance));
+    assert(!open_block_state(".", interfaces, 2, 0, &dir, &instance));
     assert(!restore_blocks(dir, 0, maps, capacity, counts) && !writes && !discard_blocks(dir));
     assert(!counts[0] && !counts[1]);
     assert(faccessat(dir, "blocks", F_OK, 0) && errno == ENOENT);

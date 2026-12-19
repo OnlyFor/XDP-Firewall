@@ -12,6 +12,7 @@
 
 enum { LOCAL = 1, ENABLED, FLOW4, FLOW6, SHIELD, BLOCK, POLICY, SHIELD6, BLOCK6, RANGES, UDP4, UDP6, GUARD, GUARD6, UNCONN4, UNCONN6 };
 static u32 owner;
+static int guard_error;
 static unsigned char keys[MAX_MY_IPS + MAX_MY_IP6S][16];
 static int width, capacity, count, fail_at;
 static u32 enabled;
@@ -220,6 +221,7 @@ int bpf_map_update_elem(int fd, const void *key, const void *value, __u64 flags)
 {
     if (fd == GUARD || fd == GUARD6)
     {
+        if (guard_error) return fail(guard_error);
         u32 request = *(const u32 *)value;
         assert(request == (unban ? BAN_GUARD_MANUAL : BAN_GUARD_GC));
         if (owner && flags == BPF_NOEXIST) return fail(EEXIST);
@@ -522,6 +524,12 @@ int main(void)
     assert(read_block_batch(BLOCK6, 8, &batch) == -1 && errno == EIO);
     retained = 1;
     block_gc_t gc = {0};
+    guard_error = ENOSPC;
+    assert(!collect_block_batch(BLOCK, GUARD, 0, 2, &gc) && gc.skipped == 1 && retained);
+    guard_error = EIO;
+    assert(collect_block_batch(BLOCK, GUARD, 0, 2, &gc) < 0 && retained);
+    guard_error = 0;
+    gc = (block_gc_t){0};
     owner = BAN_GUARD_XDP;
     assert(!collect_block_batch(BLOCK, GUARD, 0, 2, &gc) && gc.skipped == 1 && retained);
     assert(owner == BAN_GUARD_XDP);

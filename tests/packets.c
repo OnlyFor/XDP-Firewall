@@ -1923,7 +1923,7 @@ static void test_outbound_bypass(void)
         ob_tcp->dest = htons(OUTBOUND_PORT_MIN);
 #endif
 
-        // 2. A service-port soft drop or failed ban leaves the shield intact.
+        // 2. Only the soft drop preserves the shield. A failed guarded write revokes it.
         ob_tcp->dest = htons(443);
         filter.block_time = 0;
         assert(run(ob_pkt, tcp4_len) == XDP_DROP && mock_block_updates == prev_blocks);
@@ -1937,7 +1937,9 @@ static void test_outbound_bypass(void)
         assert(mock_log_event.flags == (FILTER_LOG_FLAG_RULE_SNAPSHOT | FILTER_LOG_FLAG_BLOCK_FAILED));
 #endif
         mock_block_failure = 0;
-        assert(lookup(&map_allow_ip, &ob_ip->saddr));
+        assert(!lookup(&map_allow_ip, &ob_ip->saddr));
+        assert(!update(&map_allow_ip, &ob_ip->saddr,
+                       &(shield_value_t){.outbound_expires = mock_time_ns + 120 * NANO_TO_SEC}, BPF_ANY));
         prev_blocks = mock_block_updates;
         // A successful ban must retire the old shield even if its TTL exceeds the ban.
         prev_logs = mock_log_submits;
@@ -2187,8 +2189,9 @@ static void test_udp_admission(void)
     assert(run(eth, 64) == XDP_DROP && source->udp_id == first);
     fallback.block_time = 1;
     mock_block_failure = 1;
-    assert(run(eth, 64) == XDP_DROP && source->udp_id == first);
+    assert(run(eth, 64) == XDP_DROP && !source->udp_id);
     mock_block_failure = 0;
+    source->udp_id = first; // Exercise successful retirement independently.
     assert(run(eth, 64) == XDP_DROP && !source->udp_id);
 #ifndef ENABLE_PERCPU_LRU
     assert(source->rate.pps == 5 && source->rate.bps == 5 * 64);
@@ -2242,16 +2245,31 @@ static void test_block_merge(void)
     expires = 0;
     assert(block_active(&expires, 100));
     u64 applied = counters.ban_applied;
-    assert(ban_source4(ip, 40, 0, 0) == BLOCK_APPLIED && !expires);
-    assert(counters.ban_applied == applied + 1);
+    assert(ban_source4(ip, 40, 0, 0) == BLOCK_ALREADY_APPLIED && !expires);
+    assert(counters.ban_applied == applied);
+    // Another CPU installed a sufficient ban after Stage 2. Still count the
+    // dropped packet, without emitting another log or counting another ban.
+    int logs = mock_log_submits;
+    u64 drops = counters.cnt[XDP_REASON_DROP_FILTER];
+    struct iphdr peer = {.saddr = htonl(0xc6336401)};
+    rule_ctx_t rule = {.block_time = 1};
+#ifdef ENABLE_FILTER_LOGGING
+    rule.log = 1;
+#endif
+    assert(handle_filter_drop(&counters, &peer, NULL, NULL, NULL, 0, 0,
+                              IPPROTO_ICMP, 100, 0, 0, &rule) == XDP_DROP);
+    assert(counters.cnt[XDP_REASON_DROP_FILTER] == drops + 1);
+    assert(mock_log_submits == logs && counters.ban_applied == applied);
     expires = 80;
     assert(!update(&map_allow_ip, &ip, &(shield_value_t){.outbound_expires = 120}, BPF_ANY));
 #ifdef ENABLE_ALLOW_CACHE
     udp_source(&map_udp_id, &ip, 1)->udp_id = 47;
 #endif
-    check_retirement = 1;
-    assert(ban_source4(ip, 60, 0, 0) == BLOCK_APPLIED && expires == 80);
-    assert(!guard_held && !check_retirement);
+    assert(ban_source4(ip, 60, 0, 0) == BLOCK_ALREADY_APPLIED && expires == 80);
+    assert(!guard_held && lookup(&map_allow_ip, &ip));
+#ifdef ENABLE_ALLOW_CACHE
+    assert(udp_source(&map_udp_id, &ip, 0)->udp_id == 47);
+#endif
     assert(block_active(&expires, 80) && !block_active(&expires, 81));
     guard_attempts = 0;
     u64 busy_before = counters.ban_busy;
@@ -2270,16 +2288,18 @@ static void test_block_merge(void)
     // The owning writer retires the grants. A waiter must not do so
     // outside the guard, even if it observes a sufficient deadline.
     assert(!update(&map_allow_ip, &ip, &(shield_value_t){.outbound_expires = 160}, BPF_ANY));
-    assert(ban_source4(ip, 120, 0, 0) == BLOCK_APPLIED && guard_attempts == 1);
+    assert(ban_source4(ip, 120, 0, 0) == BLOCK_ALREADY_APPLIED && guard_attempts == 1);
     assert(lookup(&map_allow_ip, &ip));
     guard_attempts = 0;
+    check_retirement = 1;
     assert(ban_source4(ip, 125, 0, 0) == BLOCK_APPLIED && guard_attempts == 3);
     assert(!lookup(&map_allow_ip, &ip));
-    assert(counters.ban_applied == applied + 4); // two busy attempts excluded
+    assert(!guard_held && !check_retirement);
+    assert(counters.ban_applied == applied + 1); // only the extension
     guard_busy = 0;
 #ifdef ENABLE_IPV6
     u128 ip6 = 1;
-    assert(ban_source6(&ip6, 100, 0, 0) == BLOCK_APPLIED && expires == 125);
+    assert(ban_source6(&ip6, 100, 0, 0) == BLOCK_ALREADY_APPLIED && expires == 125);
     assert(ban_source6(&ip6, 160, 0, 0) == BLOCK_APPLIED && expires == 160);
 #endif
     blocked = expires = 0;

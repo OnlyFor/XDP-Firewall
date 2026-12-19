@@ -19,8 +19,8 @@ enum ban_flags {
     BAN_CHECK_UDP_CLAIM = 1U << 2,
 };
 
-// Count automatic decisions separately from packet verdicts. An existing
-// permanent or longer deadline also satisfies a request.
+// Count automatic decisions separately from packet verdicts. Only new
+// or extended bans count as applied. Sufficient deadlines skip the write.
 static __always_inline enum block_result record_ban_result(enum block_result result, long err)
 {
     u32 zero = 0;

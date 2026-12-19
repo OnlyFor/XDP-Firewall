@@ -76,9 +76,18 @@ static int parse_number(char *s, char **end, u64 *number)
 
 static int parse_anchor(char *line, struct anchor *a)
 {
-    int offset = 0;
-    if (sscanf(line, "# xdpfw-blocks-v2 %36[0-9a-f-] %n", a->boot, &offset) != 1 ||
-        strlen(a->boot) != 36 || !offset) return -1;
+    static const char prefix[] = "# xdpfw-blocks-v2 ";
+    size_t offset = sizeof(prefix) - 1;
+    if (strncmp(line, prefix, offset)) return -1;
+    for (int i = 0; i < 36; i++)
+    {
+        unsigned char c = line[offset++];
+        int dash = i == 8 || i == 13 || i == 18 || i == 23;
+        if (dash ? c != '-' : !isxdigit(c)) return -1;
+        a->boot[i] = tolower(c);
+    }
+    a->boot[36] = 0;
+    if (line[offset++] != ' ') return -1;
     char *end;
     if (parse_number(line + offset, &end, &a->mono) || *end != ' ' ||
         parse_number(end + 1, &end, &a->wall) || strcmp(end, "\n")) return -1;
