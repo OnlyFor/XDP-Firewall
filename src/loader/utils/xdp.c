@@ -482,9 +482,7 @@ static int compile_filter(filter_rule_cfg_t *filter_cfg, int config_idx, filter_
 #endif
 
 #if defined(ENABLE_IPV6) && defined(ALLOW_SINGLE_IP_V4_V6)
-    int v4 = filter.ip.do_src_ip || filter.ip.do_dst_ip;
-    int v6 = filter.ip.do_src_ip6 || filter.ip.do_dst_ip6;
-    if (v4 != v6) filter.ip_version = v4 ? 4 : 6;
+    filter.ip_version = filter_ip_version(filter_cfg);
 #endif
 
     if (filter_cfg->ip.min_ttl > -1)
@@ -692,6 +690,7 @@ int update_filters(int map_filters, int map_policy, config__t *cfg)
         }
         count++;
     }
+    warn_cache_rate_conflicts(cfg);
     if (count < MAX_FILTERS) count++; // include the first unset slot
     u32 active = (generation & 1) * MAX_FILTERS;
     for (u32 i = 0; i < count; i++)

@@ -195,6 +195,60 @@ static void write_config(const char *path, const char *data)
     assert(fclose(file) == 0);
 }
 
+#ifdef ENABLE_ALLOW_CACHE
+static void test_cache_rate_warning(void)
+{
+    config__t cfg = {0};
+    cfg.filters_cnt = 3;
+    for (int i = 0; i < cfg.filters_cnt; i++)
+    {
+        set_filter_defaults(&cfg.filters[i]);
+        cfg.filters[i].set = 1;
+    }
+    filter_rule_cfg_t *drop = &cfg.filters[0], *allow = &cfg.filters[2];
+    drop->action = 0;
+    drop->flow_bps = ALLOW_CACHE_MAX_FLOW_BPS;
+    allow->tcp.enabled = 1;
+    FILE *log = tmpfile();
+    int saved = dup(STDERR_FILENO);
+    assert(log && saved >= 0 && dup2(fileno(log), STDERR_FILENO) >= 0);
+    warn_cache_rate_conflicts(&cfg); // no cached ALLOW
+    allow->allow_time = 60;
+    drop->udp.enabled = 1;
+    warn_cache_rate_conflicts(&cfg); // different protocols
+    drop->udp.enabled = 0;
+    drop->ip_bps = ALLOW_CACHE_MAX_IP_BPS + 1;
+#if ALLOW_CACHE_MAX_IP_BPS > 0
+    warn_cache_rate_conflicts(&cfg); // AND includes a guaranteed rescan
+#endif
+    drop->ip_bps = -1;
+#if ALLOW_CACHE_MAX_FLOW_PPS > 0
+    allow->flow_pps = ALLOW_CACHE_MAX_FLOW_PPS + 1;
+    warn_cache_rate_conflicts(&cfg); // ALLOW itself always exceeds the cache limit
+    allow->flow_pps = -1;
+#endif
+#if defined(ENABLE_IPV6) && defined(ALLOW_SINGLE_IP_V4_V6)
+    drop->ip.dst_ip = "192.0.2.1";
+    allow->ip.dst_ip6 = "2001:db8::1";
+    warn_cache_rate_conflicts(&cfg); // different address families
+    drop->ip.dst_ip = NULL;
+    allow->ip.dst_ip6 = NULL;
+#endif
+    drop->enabled = 0;
+    warn_cache_rate_conflicts(&cfg);
+    assert(!fflush(stderr) && ftell(log) == 0);
+    drop->enabled = 1;
+    warn_cache_rate_conflicts(&cfg); // equality can still hit the cache
+    assert(!fflush(stderr) && dup2(saved, STDERR_FILENO) >= 0);
+    rewind(log);
+    char line[512];
+    assert(fgets(line, sizeof(line), log) && strstr(line, "Filter #1 rate DROP"));
+    assert(!fgets(line, sizeof(line), log));
+    fclose(log);
+    close(saved);
+}
+#endif
+
 static void test_range_edits(void)
 {
     config__t cfg = {0};
@@ -957,6 +1011,9 @@ static void test_maps(void)
 int main(void)
 {
     test_parsers();
+#ifdef ENABLE_ALLOW_CACHE
+    test_cache_rate_warning();
+#endif
     test_range_edits();
     test_config();
     test_maps();
