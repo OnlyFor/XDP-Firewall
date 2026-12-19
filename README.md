@@ -156,17 +156,23 @@ call-chain stack usage against the 512-byte XDP limit. Older kernels may
 omit the peak. In that case the check prints `stack_peak=unavailable`
 instead of adding unrelated frames. These figures do not measure packet throughput.
 
-To check rule publication with real kernel maps and `BPF_PROG_TEST_RUN`,
+Run `sh tests/check-variants.sh` and `BPF_CPU=v3 sh tests/check-variants.sh`
+with the same privileges to verify seven additional feature combinations.
+These include builds without logging or dynamic rules, where the compiler
+can omit unused arguments to BPF subprograms.
+
+To check rule publication, cross-protocol bans and UDP re-admission
+with real kernel maps and `BPF_PROG_TEST_RUN`,
 use the default feature set and system development libraries in Bash.
 This test needs BPF privileges and does not attach to a NIC or pin maps.
 
 ```bash
-mkdir -p build/tests build/xdp
-make xdp MEM_TIER=1g
+mkdir -p build/tests/xdp
+make xdp MEM_TIER=1g BUILD_DIR=build/tests
 clang -O2 -DXDPFW_MEM_TIER=1 -ffunction-sections -fdata-sections -Wl,--gc-sections -Isrc \
   tests/policy.c src/loader/utils/{config,helpers,xdp,logging}.c \
   -lxdp -lbpf -lconfig -lelf -lz -o build/tests/policy
-sudo build/tests/policy build/xdp/xdp_prog.o
+sudo build/tests/policy build/tests/xdp/xdp_prog.o
 ```
 
 **Upgrade** — If preserving bans from a build keyed by config path and CLI override, follow the snapshot migration steps below before the first new startup. Rebuild and install `xdpfw`, `xdpfw-add`, `xdpfw-del` and
@@ -450,6 +456,43 @@ ICMPv4 and ICMPv6 share numeric `icmp_type` and `icmp_code` filters. Type 3 mean
 * When a filter rule's setting is set, but doesn't match the packet, the program moves onto the next filter rule. Therefore, all of the filter rule's settings that are set must match the packet in order to perform the action specified. Think of it as something like `if src_ip == "10.50.0.3" and udp_dport == 27015: action`. 
 * As of right now, you can specify up to **1000 total** dynamic filter rules. You may increase this limit by raising the `MAX_FILTERS` constant in the `src/common/config.h` [file](https://github.com/gamemann/XDP-Firewall/blob/master/src/common/config.h#L5) and then recompile the firewall.
 * At this time, each port value supports a single port range per filter rule. This is because adding support for multiple ports/port ranges would require an additional `for` loop which would make the BPF program larger and result in slower performance, etc.
+
+#### Packet processing and deployment limits
+
+The loader targets host-local services. An Ethernet VLAN tag still visible
+at XDP does not match the supported EtherTypes. Stage 3 accepts direct
+TCP, UDP and family-specific ICMP. GRE, ESP, SCTP and IPv6 extension
+header chains are outside this policy. A dynamic ALLOW cannot override
+an earlier drop. Check VLAN offload, tunnel endpoints and container port
+translation on the target host before enabling strict attachment.
+
+Stages 4–6 validate ICMP, TCP and UDP header bounds even when their
+optional policy checks are disabled. Ethernet padding cannot satisfy a
+short IP payload. The default TCP policy drops optionless SYNs and
+requires a recognized Fast Open cookie for SYN data. The UDP policy
+rejects zero source ports, including omitted source ports allowed by
+[RFC 768](https://www.rfc-editor.org/rfc/rfc768.html). These restrictions
+can affect specialized clients. Valid NDP exits in Stage 4 with the NDP
+filter enabled. Other accepted ICMP packets reach rules without a tuple.
+
+Stage 2 checks active bans before socket exceptions and cache hits. A ban
+applies to the source address across protocols in its family. Automatic
+writers share the per-address guard and only extend existing deadlines.
+A manual set can shorten a ban. GC rechecks the deadline under the guard.
+Startup imports into fresh maps before attachment. No live grants need
+revocation during that import.
+
+#### Map sizing
+
+Start with shared counters and measure on the deployment host. Per-CPU
+rate maps multiply value storage by the number of possible CPUs and
+change rate-limit semantics. Compare `memlock` in map FD information
+under `/proc/<loader-pid>/fdinfo`, counting each map ID once. This is
+kernel map accounting, separate from loader RSS and verifier stack use.
+Use `MEM_TIER` for general sizing and the two block capacity settings
+for the ban LRUs. Reducing capacity can evict active entries sooner.
+When `ENABLE_ALLOW_CACHE` is disabled, the two tuple maps request one
+entry each for CLI compatibility. IP shields retain their normal capacity.
 
 #### Rate rules and cached traffic
 
