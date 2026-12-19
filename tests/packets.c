@@ -2125,6 +2125,16 @@ static void test_fragments(void)
     udp6->len = htons(256);
     assert(run(eth, sizeof(storage) - 2) == XDP_DROP);
     assert(counters.cnt[XDP_REASON_DROP_L3_FRAG] == drops + 6);
+
+    ip6->nexthdr = IPPROTO_UDP;
+    ip6->payload_len = htons(sizeof(*udp6));
+    udp6 = (void *)(ip6 + 1);
+    *udp6 = (struct udphdr){.source = htons(53000), .dest = htons(443), .check = htons(1)};
+    u64 bad_udp6 = counters.cnt[XDP_REASON_DROP_UDP_MALFORMED];
+    assert(run(eth, sizeof(storage) - 2) == XDP_DROP);
+    udp6->len = htons(sizeof(*udp6) + 1);
+    assert(run(eth, sizeof(storage) - 2) == XDP_DROP);
+    assert(counters.cnt[XDP_REASON_DROP_UDP_MALFORMED] == bad_udp6 + 2);
 #endif
     assert(mock_filter_lookups == rules && mock_lookup_calls == socks);
     assert(mock_block_updates == bans && mock_log_submits == logs);
@@ -2579,6 +2589,16 @@ int main(void)
     ip->ihl = 5;
     ip->frag_off = htons(0x4000); // DF alone is not fragmentation.
     mock_has_sock = 1;
+    // UDP length is structural even with the optional junk policy disabled.
+    u64 malformed = counters.cnt[XDP_REASON_DROP_UDP_MALFORMED];
+    int udp_rules = mock_filter_lookups, udp_socks = mock_lookup_calls, udp_bans = mock_block_updates;
+    udp->len = htons(sizeof(*udp) - 1);
+    assert(run(packet, udp4_len) == XDP_DROP);
+    udp->len = htons(sizeof(*udp) + 1);
+    assert(run(packet, udp4_len + 1) == XDP_DROP); // Padding isn't part of the IP payload.
+    assert(counters.cnt[XDP_REASON_DROP_UDP_MALFORMED] == malformed + 2);
+    assert(udp_rules == mock_filter_lookups && udp_socks == mock_lookup_calls && udp_bans == mock_block_updates);
+    udp->len = htons(sizeof(*udp));
     u64 prev_pass = counters.cnt[XDP_REASON_PASS_DEFAULT_UDP];
     assert(run(packet, udp4_len) == XDP_PASS);
     assert(counters.cnt[XDP_REASON_PASS_DEFAULT_UDP] == prev_pass + 1);

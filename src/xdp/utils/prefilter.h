@@ -627,9 +627,7 @@ static __always_inline int prefilter_udp_junk(
     struct ipv6hdr *iph6,
     const u128 *src_ip6,
     const u128 *dst_ip6,
-    void *l4_hdr,
-    void *data_end,
-    u16 l4_len,
+    struct udphdr *udph_j,
     u64 now)
 {
 #ifndef ENABLE_IPV6
@@ -657,21 +655,6 @@ static __always_inline int prefilter_udp_junk(
         junk_block_src(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_UDP, 0, 0, XDP_REASON_DROP_UDP_MCAST_DST);
 #endif
         inc_pkt_stats(stats, XDP_REASON_DROP_UDP_MCAST_DST);
-        return XDP_DROP;
-    }
-
-    struct udphdr *udph_j = l4_hdr;
-
-    if (unlikely(l4_len < sizeof(struct udphdr) || (void *)udph_j + sizeof(struct udphdr) > data_end))
-    {
-        inc_pkt_stats(stats, XDP_REASON_DROP_UDP_MALFORMED);
-        return XDP_DROP;
-    }
-
-    u16 udp_len = ntohs(udph_j->len);
-    if (unlikely(udp_len < sizeof(*udph_j) || udp_len > l4_len))
-    {
-        inc_pkt_stats(stats, XDP_REASON_DROP_UDP_MALFORMED);
         return XDP_DROP;
     }
 

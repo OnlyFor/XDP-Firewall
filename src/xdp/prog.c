@@ -270,17 +270,21 @@ int xdp_prog_main(struct xdp_md *ctx)
     // =========================================================================
     // Stage 6: UDP Stateless Pre-Filter
     // =========================================================================
-#ifdef ENABLE_UDP_JUNK_FILTER
+    // Validate the datagram independently of the optional port and address policy.
     if (protocol == IPPROTO_UDP)
     {
-        stage_rc = prefilter_udp_junk(stats, iph, iph6, &src_ip6, &dst_ip6, l4_hdr, data_end,
-                                      l4_len, now);
-        if (unlikely(stage_rc >= 0))
+        struct udphdr *udp = l4_hdr;
+        if (unlikely(l4_len < sizeof(*udp) || (void *)(udp + 1) > data_end ||
+                     ntohs(udp->len) < sizeof(*udp) || ntohs(udp->len) > l4_len))
         {
-            return stage_rc;
+            inc_pkt_stats(stats, XDP_REASON_DROP_UDP_MALFORMED);
+            return XDP_DROP;
         }
-    }
+#ifdef ENABLE_UDP_JUNK_FILTER
+        stage_rc = prefilter_udp_junk(stats, iph, iph6, &src_ip6, &dst_ip6, udp, now);
+        if (unlikely(stage_rc >= 0)) return stage_rc;
 #endif
+    }
 
     // =========================================================================
     // Stage 7: Outbound Bypass, Rate Accounting, Allow Cache & Dynamic Filters
@@ -321,11 +325,6 @@ int xdp_prog_main(struct xdp_md *ctx)
 
         case IPPROTO_UDP:
             udph = l4_hdr;
-            if (unlikely(l4_len < sizeof(*udph) || (void *)(udph + 1) > data_end))
-            {
-                inc_pkt_stats(stats, XDP_REASON_DROP_UDP_MALFORMED);
-                return XDP_DROP;
-            }
             src_port = udph->source;
             dst_port = udph->dest;
             has_l4_ports = 1;
