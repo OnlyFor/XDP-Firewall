@@ -195,6 +195,28 @@ static void write_config(const char *path, const char *data)
     assert(fclose(file) == 0);
 }
 
+static void test_range_edits(void)
+{
+    config__t cfg = {0};
+    assert(!edit_config_range(&cfg, "192.0.2.1", 1));
+    assert(!edit_config_range(&cfg, "198.51.100.42/24", 1));
+    assert(!edit_config_range(&cfg, "198.51.100.0/24", 1));
+    assert(cfg.drop_ranges_cnt == 2);
+    // Hand-written files can contain multiple spellings of the same prefix.
+    cfg.drop_ranges[cfg.drop_ranges_cnt++] = strdup("198.51.100.1/24");
+    assert(!edit_config_range(&cfg, "203.0.113.0/24", 1));
+    assert(!edit_config_range(&cfg, "198.51.100.0/24", 0));
+    assert(cfg.drop_ranges_cnt == 2 && !strcmp(cfg.drop_ranges[1], "203.0.113.0/24"));
+    assert(!cfg.drop_ranges[2] && !cfg.drop_ranges[3]);
+    fail_copy = "0.0.0.0/0";
+    assert(edit_config_range(&cfg, fail_copy, 1) && cfg.drop_ranges_cnt == 2);
+    fail_copy = NULL;
+    assert(!edit_config_range(&cfg, "0.0.0.0/0", 1));
+    assert(!edit_config_range(&cfg, "192.0.2.1/32", 0));
+    assert(cfg.drop_ranges_cnt == 2 && !strcmp(cfg.drop_ranges[1], "0.0.0.0/0"));
+    free_cfg(&cfg);
+}
+
 static void test_config(void)
 {
     config__t cfg = {0};
@@ -935,6 +957,7 @@ static void test_maps(void)
 int main(void)
 {
     test_parsers();
+    test_range_edits();
     test_config();
     test_maps();
     puts("\nUserspace regression tests passed.");

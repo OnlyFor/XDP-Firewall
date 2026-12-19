@@ -1,5 +1,6 @@
 // Exercise the real GC entry point and loader reconciliation without pinned maps.
 #include <assert.h>
+#include <sys/wait.h>
 #include <loader/utils/helpers.h>
 #include <loader/utils/blocks.h>
 #define checkpoint_pins(stats) 0
@@ -43,6 +44,7 @@ int libbpf_num_possible_cpus(void) { return 1; }
 int bpf_obj_get(const char *path)
 {
     const char *name = strrchr(path, '/') + 1;
+    if (!strcmp(name, "map_range_drop")) return RANGES;
     if (!strcmp(name, "map_udp_id")) return UDP4;
     if (!strcmp(name, "map_udp_id6")) return UDP6;
     if (!strcmp(name, "map_ban_guard")) return GUARD;
@@ -64,6 +66,14 @@ static u32 sample_capacity, sample_batches;
 int bpf_obj_get_info_by_fd(int fd, void *data, __u32 *len)
 {
     struct bpf_map_info *info = data;
+    if (fd == RANGES)
+    {
+        info->type = BPF_MAP_TYPE_LPM_TRIE;
+        info->key_size = sizeof(lpm_trie_key_t);
+        info->value_size = sizeof(u64);
+        info->max_entries = MAX_IP_RANGES;
+        return 0;
+    }
     info->max_entries = fd == BLOCK && sample_capacity ? sample_capacity : 1;
     info->type = fd == POLICY ? BPF_MAP_TYPE_ARRAY : BPF_MAP_TYPE_LRU_HASH;
     info->value_size = fd == SHIELD || fd == SHIELD6 ? sizeof(shield_value_t) : fd == POLICY ? sizeof(u32) : (fd == BLOCK || fd == BLOCK6 ? sizeof(u64) : sizeof(allow_value_t));
@@ -241,6 +251,7 @@ int bpf_map_delete_elem(int fd, const void *key)
     {
         if (fail_at && --fail_at == 0) return fail(EPERM);
         int idx = key_index(key);
+        if (idx < 0 && fd == RANGES) return fail(ENOENT);
         assert(idx >= 0);
         --count;
         if (idx != count) memcpy(keys[idx], keys[count], width);
@@ -347,6 +358,48 @@ static void test_ranges(void)
     cfg.drop_ranges[0] = cfg.drop_ranges[2] = NULL;
     assert(!sync_ranges(&cfg) && !count);
 }
+
+#ifdef ENABLE_IP_RANGE_DROP
+static int delete_saved_range(char *path, int inject_error)
+{
+    pid_t pid = fork();
+    assert(pid >= 0);
+    if (!pid)
+    {
+        char *args[] = {"xdpfw-del", "-m", "1", "-d", "192.0.2.7/24", "-s", "-c", path, NULL};
+        fail_at = inject_error;
+        optind = 0;
+        _exit(xdpfw_del_main(8, args));
+    }
+    int status;
+    assert(waitpid(pid, &status, 0) == pid && WIFEXITED(status));
+    return WEXITSTATUS(status);
+}
+
+static void test_range_retry(void)
+{
+    width = sizeof(lpm_trie_key_t);
+    capacity = 8;
+    count = 0;
+    char path[] = "/tmp/xdpfw-range-XXXXXX";
+    int fd = mkstemp(path);
+    assert(fd >= 0);
+    assert(dprintf(fd, "filters = (); ip_drop_ranges = (\"192.0.2.0/24\", \"192.0.2.1/24\", \"192.0.2.7/32\");") > 0);
+    assert(!close(fd));
+    config__t cfg = {0};
+    assert(delete_saved_range(path, 1) == EXIT_FAILURE);
+    assert(!load_cli_cfg(&cfg, path) && cfg.drop_ranges_cnt == 3);
+    free_cfg(&cfg);
+    assert(!delete_saved_range(path, 0)); // ENOENT with a matching saved prefix
+    assert(!load_cli_cfg(&cfg, path) && cfg.drop_ranges_cnt == 1);
+    assert(!strcmp(cfg.drop_ranges[0], "192.0.2.7/32"));
+    assert(!sync_ranges(&cfg) && count == 1);
+    assert(delete_saved_range(path, 0) == EXIT_FAILURE); // absent from both
+    free_cfg(&cfg);
+    assert(!unlink(path));
+    count = 0;
+}
+#endif
 
 static void test_unban(int v6)
 {
@@ -465,6 +518,9 @@ int main(void)
     assert(sweep(FLOW4, "map_allow", FLOWS, 0, BLOCK, SHIELD, UDP4, 1, 0) && !deleted);
     block_error = 0;
     test_ranges();
+#ifdef ENABLE_IP_RANGE_DROP
+    test_range_retry();
+#endif
     test_addresses(AF_INET);
     test_addresses(AF_INET6);
     check_gc(IPPROTO_UDP, 0, 0, 0, 0);

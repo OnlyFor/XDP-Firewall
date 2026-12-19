@@ -361,40 +361,25 @@ int main(int argc, char *argv[])
             return EXIT_FAILURE;
         }
 
-        // Attempt to delete range.
-        if ((ret = delete_range_drop(map_range_drop, range.ip, range.cidr)) != 0)
+        int previous_count = cfg.drop_ranges_cnt;
+        if (cli.save && edit_config_range(&cfg, cli.ip, 0))
         {
-            fprintf(stderr, "Error deleting range from BPF map (%d).\n", ret);
-
+            fprintf(stderr, "Cannot remove IPv4 range from config.\n");
             return EXIT_FAILURE;
         }
 
-        printf("Removed IP range '%s'...\n", cli.ip);
-
-        if (cli.save)
+        // A prior live-only delete or failed save can leave a file-only prefix.
+        if ((ret = delete_range_drop(map_range_drop, range.ip, range.cidr)) != 0)
         {
-            // Loop through IP drop ranges and unset if found.
-            for (int i = 0; i < MAX_IP_RANGES; i++)
+            if (errno != ENOENT || !cli.save || cfg.drop_ranges_cnt == previous_count)
             {
-                const char* cur_range = cfg.drop_ranges[i];
-
-                if (!cur_range)
-                {
-                    continue;
-                }
-
-                ip_range_t configured = parse_ip_range(cur_range);
-                u32 mask = range.cidr ? htonl(~0u << (32 - range.cidr)) : 0;
-                if (!configured.success || configured.cidr != range.cidr ||
-                    (configured.ip & mask) != (range.ip & mask))
-                {
-                    continue;
-                }
-
-                free((void*)cfg.drop_ranges[i]);
-                cfg.drop_ranges[i] = NULL;
+                fprintf(stderr, "Error deleting range from BPF map (%d).\n", ret);
+                return EXIT_FAILURE;
             }
+            printf("Range '%s' already absent from live map. Removing from config.\n", cli.ip);
         }
+        else
+            printf("Removed IP range '%s'...\n", cli.ip);
     }
     // Handle block map mode.
     else if (cli.mode == 2)
@@ -481,7 +466,7 @@ int main(int argc, char *argv[])
 
         if ((ret = save_cfg(&cfg, cli.cfg_file)) != 0)
         {
-            fprintf(stderr, "[ERROR] Live policy changed, but saving the configuration failed.\n");
+            fprintf(stderr, "[ERROR] Saving the configuration failed. Check the live policy and config file.\n");
 
             return EXIT_FAILURE;
         }

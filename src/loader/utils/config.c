@@ -1303,32 +1303,22 @@ int save_cfg(config__t* cfg, const char* file_path)
         }
     }
 
-    // Add IP ranges.
+    // Never publish a partial deny list.
+    int failed = 1;
     config_setting_t* ip_drop_ranges = config_setting_add(root, "ip_drop_ranges", CONFIG_TYPE_LIST);
-
-    if (ip_drop_ranges)
+    if (!ip_drop_ranges) goto done;
+    for (int i = 0; i < MAX_IP_RANGES; i++)
     {
-        for (int i = 0; i < MAX_IP_RANGES; i++)
-        {
-            const char* range = cfg->drop_ranges[i];
-
-            if (range)
-            {
-                config_setting_t* elem = config_setting_add(ip_drop_ranges, NULL, CONFIG_TYPE_STRING);
-
-                if (elem)
-                {
-                    config_setting_set_string(elem, range);
-                }
-            }
-        }
+        const char* range = cfg->drop_ranges[i];
+        if (!range) continue;
+        config_setting_t* elem = config_setting_add(ip_drop_ranges, NULL, CONFIG_TYPE_STRING);
+        if (!elem || !config_setting_set_string(elem, range)) goto done;
     }
 
     // Never truncate a live config. Publish a complete sibling file under
     // the writer lock, preserving symlinks and the target's owner and mode.
     char target[PATH_MAX], temp[PATH_MAX];
     struct stat st;
-    int failed = 1;
     if (!realpath(file_path, target) || stat(target, &st) || !S_ISREG(st.st_mode) ||
         snprintf(temp, sizeof(temp), "%s.XXXXXX", target) >= (int)sizeof(temp))
         goto done;
@@ -1844,26 +1834,32 @@ int get_next_filter_idx(config__t* cfg)
     return -1;
 }
 
-/**
- * Retrieves the next available IP drop range index.
- *
- * @param cfg A pointer to the config structure.
- *
- * @return The next available index or -1 if there are no available indexes.
- */
-int get_next_ip_drop_range_idx(config__t* cfg)
+// CLI edits start from the packed list loaded from disk. Compare network
+// prefixes so host bits and equivalent spellings do not create duplicates.
+int edit_config_range(config__t *cfg, const char *text, int add)
 {
-    for (int i = 0; i < MAX_IP_RANGES; i++)
+    ip_range_t range = parse_ip_range(text);
+    if (!range.success) return -1;
+    u32 mask = range.cidr ? htonl(~0u << (32 - range.cidr)) : 0;
+    int kept = 0;
+    for (int i = 0; i < cfg->drop_ranges_cnt; i++)
     {
-        const char* range = cfg->drop_ranges[i];
-
-        if (range)
+        char *entry = cfg->drop_ranges[i];
+        ip_range_t cur = parse_ip_range(entry);
+        if (cur.success && cur.cidr == range.cidr && (cur.ip & mask) == (range.ip & mask))
         {
+            if (add) return 0;
+            free(entry);
             continue;
         }
-
-        return i;
+        cfg->drop_ranges[kept++] = entry;
     }
-
-    return -1;
+    if (add)
+    {
+        if (kept >= MAX_IP_RANGES || !(cfg->drop_ranges[kept] = strdup(text))) return -1;
+        kept++;
+    }
+    for (int i = kept; i < cfg->drop_ranges_cnt; i++) cfg->drop_ranges[i] = NULL;
+    cfg->drop_ranges_cnt = kept;
+    return 0;
 }

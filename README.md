@@ -502,7 +502,12 @@ sudo xdpfw-del -m 1 -d 203.0.113.0/24 -s
 
 * `-s` also saves the change to the config file. Without it, a reload or
   restart can replace the live edit. If saving fails after the map update,
-  check both the running policy and the file.
+  check both the running policy and the file. You can retry a deletion with
+  `-s` if the prefix is already absent from the map but still in the file.
+  This removes all equivalent spellings of that exact prefix.
+* A CIDR-only change does not flush cached flows or IP shields. The deny
+  takes precedence while present. After removal, still-valid entries can
+  apply again unless another prefix or single-IP ban blocks the source.
 * Host bits are masked, so `192.0.2.42/24` targets `192.0.2.0/24`. A bare
   IPv4 address means `/32`. Deleting a narrower prefix leaves any covering
   prefix in force. To allow one IP inside a denied range, split the range

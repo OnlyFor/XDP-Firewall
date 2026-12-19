@@ -423,32 +423,10 @@ int main(int argc, char *argv[])
             return EXIT_FAILURE;
         }
 
-        if (cli.save)
+        if (cli.save && edit_config_range(&cfg, cli.ip, 1))
         {
-            int exists = 0;
-            u32 mask = range.cidr ? htonl(~0u << (32 - range.cidr)) : 0;
-
-            for (int i = 0; i < MAX_IP_RANGES; i++)
-            {
-                if (!cfg.drop_ranges[i]) continue;
-                ip_range_t configured = parse_ip_range(cfg.drop_ranges[i]);
-                if (configured.success && configured.cidr == range.cidr &&
-                    (configured.ip & mask) == (range.ip & mask))
-                {
-                    exists = 1;
-                    break;
-                }
-            }
-
-            if (!exists)
-            {
-                int idx = get_next_ip_drop_range_idx(&cfg);
-                if (idx < 0 || !(cfg.drop_ranges[idx] = strdup(cli.ip)))
-                {
-                    fprintf(stderr, "Cannot add IPv4 range to config.\n");
-                    return EXIT_FAILURE;
-                }
-            }
+            fprintf(stderr, "Cannot add IPv4 range to config.\n");
+            return EXIT_FAILURE;
         }
 
         // Attempt to add range.

@@ -150,6 +150,6 @@ void warn_filter_conflicts(const filter_rule_cfg_t *filter, int number);
 int validate_filter(const filter_rule_cfg_t *filter);
 
 int get_next_filter_idx(config__t* cfg);
-int get_next_ip_drop_range_idx(config__t* cfg);
+int edit_config_range(config__t *cfg, const char *text, int add);
 
 #include <loader/utils/logging.h>
