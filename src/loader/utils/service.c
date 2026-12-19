@@ -35,6 +35,13 @@ static int service_path(char path[PATH_MAX])
     return 1;
 }
 
+// A failed final checkpoint can be retried by this invocation's ExecStopPost.
+int service_cleanup_pending(void)
+{
+    char path[PATH_MAX];
+    return service_path(path) == 1 && access(path, F_OK) == 0;
+}
+
 // Use stable pin paths in both builds. Never expose a per-CPU value to
 // the CLI, which reads one shared record per source.
 static struct bpf_map *pin_source(struct bpf_object *obj, const char *name)
@@ -176,7 +183,7 @@ static int detach_owned(struct xdp_program *prog, int ifindex, enum xdp_attach_m
     if (!contains_id(ids, info.nr_map_ids, stats_id)) return 0;
     int rc = xdp_program__detach(prog, ifindex, mode, 0);
     if (rc && rc != -ENOENT) return -1;
-    unpin_owned(ids, info.nr_map_ids);
+    // All interfaces share the pins. Release them once cleanup and the final save have run.
     return 0;
 }
 
@@ -208,8 +215,8 @@ int cleanup_service(void)
         close(lock);
         return EXIT_FAILURE;
     }
-    // Retain verified FDs before detach_owned unpins them. Read only
-    // after detaching all interfaces so late automatic renewals survive.
+    // Verify pin ownership first. Read after the detach attempts so late
+    // automatic renewals are included. Keep pins on partial detach failure.
     block_checkpoint_t checkpoint;
     int checkpoint_error = open_checkpoint(&checkpoint, state.stats_id);
     int err = 0;

@@ -207,8 +207,9 @@ keeps the previous configuration and retries changed files at the next check.
   A changed snapshot is replaced atomically.
   Manual block and unblock commands refresh it under the same lock. When
   pins are available, systemd's `ExecStopPost` also attempts a final save
-  after a crash, checking map ownership before cleanup. Use matching loader
-  and CLI versions. A snapshot error can follow a successful live change.
+  after a crash or failed shutdown checkpoint, checking map ownership before
+  cleanup. Use matching loader and CLI versions. A snapshot error can follow
+  a successful live change.
   Interrupted writes leave the last complete snapshot available. Live walks
   can miss concurrent changes. A crash can lose changes since the last save.
   Only bans survive. Caches, shields, guards and rate counters start fresh.

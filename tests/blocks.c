@@ -101,6 +101,11 @@ int main(void)
     // A renewal after pin verification but before the final detach must
     // be visible to crash cleanup even with an unchanged record count.
     block_checkpoint_t cp;
+    // A failed shutdown save leaves the previous snapshot available for retry.
+    fail_read = 1;
+    assert(save_blocks(dir, 2, maps));
+    fail_read = 0;
+    assert(!fstatat(dir, "blocks", &current, 0) && original.st_ino == current.st_ino);
     // The old pin record can still match after a crash if a new loader
     // has claimed the same state directory with pin_maps=false.
     assert(!flock(owner, LOCK_UN));
@@ -112,7 +117,7 @@ int main(void)
     renewal = 401;
     assert(!finish_checkpoint(&cp));
     assert(!fstatat(dir, "blocks", &current, 0) && original.st_ino != current.st_ino);
-    assert(!restore_blocks(dir, 2, maps, capacity, counts) && restored[0][5] == 401);
+    assert(!restore_blocks(dir, 2, maps, capacity, counts) && restored[0][5] == 401 && restored[1][5] == 401);
     writes = 0;
     renewal = 400;
     assert(!checkpoint_pins(0));

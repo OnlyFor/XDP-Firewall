@@ -1169,9 +1169,12 @@ int main(int argc, char *argv[])
     lock = (pin_maps || cfg.preserve_blocks) ? lock_policy() : -1;
     // Detach XDP program from interfaces.
     int detached = !detach_attached_interfaces(&cfg, prog, if_idx, cli.skb, cli.offload);
-    if (cfg.preserve_blocks && (lock < 0 || !detached || save_blocks(state_dir, cfg.preserve_blocks, maps.block)))
+    int save_failed = cfg.preserve_blocks &&
+                      (lock < 0 || !detached || save_blocks(state_dir, cfg.preserve_blocks, maps.block));
+    if (save_failed)
         log_msg(&cfg, 0, 1, "[ERROR] Cannot save a consistent block snapshot. The previous snapshot may be stale.");
-    if (pin_maps && lock >= 0)
+    // ExecStopPost needs both the owner and the pins to retry after detach.
+    if (pin_maps && lock >= 0 && !(save_failed && service_cleanup_pending()))
     {
         log_msg(&cfg, 2, 0, "Un-pinning BPF maps from file system...");
 
@@ -1183,8 +1186,8 @@ int main(int argc, char *argv[])
 
     if (state_dir >= 0) close(state_dir);
 
-    if (lock >= 0) close(lock);
     if (owner >= 0) close(owner);
+    if (lock >= 0) close(lock);
 
     // Lastly, close the XDP program.
     xdp_program__close(prog);
