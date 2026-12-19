@@ -156,6 +156,19 @@ call-chain stack usage against the 512-byte XDP limit. Older kernels may
 omit the peak. In that case the check prints `stack_peak=unavailable`
 instead of adding unrelated frames. These figures do not measure packet throughput.
 
+To check rule publication with real kernel maps and `BPF_PROG_TEST_RUN`,
+use the default feature set and system development libraries in Bash.
+This test needs BPF privileges and does not attach to a NIC or pin maps.
+
+```bash
+mkdir -p build/tests build/xdp
+make xdp MEM_TIER=1g
+clang -O2 -DXDPFW_MEM_TIER=1 -ffunction-sections -fdata-sections -Wl,--gc-sections -Isrc \
+  tests/policy.c src/loader/utils/{config,helpers,xdp,logging}.c \
+  -lxdp -lbpf -lconfig -lelf -lz -o build/tests/policy
+sudo build/tests/policy build/xdp/xdp_prog.o
+```
+
 **Upgrade** — Rebuild and install `xdpfw`, `xdpfw-add`, `xdpfw-del` and
 `xdp_prog.o` together, then restart the service. The filter array now has two
 shared banks and a `map_policy` selector. The automatic ban counters also
@@ -171,10 +184,12 @@ ownership record. Recovery verifies the program and its private stats map on
 each original interface before detaching it through libxdp. It requires no
 working configuration file. Only one loader at a time can own the shared CLI
 pin directory. Independent loaders can run with `pin_maps=false`.
-The shipped unit retries abnormal termination after three seconds, with
-at most three starts per 60 seconds. Exit 75 for pending local addresses
+The shipped unit retries abnormal termination after five seconds, with
+at most 15 starts per 120 seconds. Exit 75 for pending local addresses
 also triggers a retry. Ordinary configuration errors do not. Stderr goes
-to the journal.
+to the journal. The loader returns failure on incomplete detach, failed
+final snapshots or pin cleanup errors. Check the journal for the result
+of the separate `ExecStopPost` recovery attempt.
 The unit discards stdout by default. To send events and `[STATS]` to
 `journalctl -u xdpfw`, set `StandardOutput=journal` in a service override,
 run `systemctl daemon-reload` and restart the service. Set `log_file = "";`
@@ -205,8 +220,12 @@ keeps the previous configuration and retries changed files at the next check.
   permanent bans only. Mode `0` (default) discards the previous snapshot
   on successful startup. Enable preservation before the first stop.
   The loader creates `/var/lib/xdpfw-state/<instance>/blocks` (0600) under a
-  private directory keyed by the resolved config path and CLI interface
-  override. Keep both stable across restarts. This works without map pinning.
+  private directory keyed by the resolved config path and the ordered
+  interface list after applying any CLI override. Keep both stable across
+  restarts. This works without map pinning. Older builds keyed the directory
+  by path and CLI override alone. When upgrading a deployment without an
+  override, the old snapshot stays in its original directory and is not
+  imported automatically. Verify ownership before migrating any state.
   Restore runs before attach. The loader checks the snapshot after attach,
   periodically and after clean detach. Set `block_snapshot_interval` in
   seconds (default 600, reloadable). Zero disables only periodic checks.
@@ -232,6 +251,8 @@ keeps the previous configuration and retries changed files at the next check.
   Duplicate IPs keep the longest ban. Smaller maps favor permanent bans,
   then later deadlines. Invalid files are ignored as a whole. Map import
   errors stop startup and retain the snapshot.
+* Builds without `ENABLE_FILTERS` reject enabled dynamic rules. Use
+  `filters = ();` when running such a build.
 * Unknown top-level names, empty files and embedded NUL bytes fail validation.
   If the previous configuration contained rules or the live table has entries
   (including unsaved CLI changes), reload requires a `filters` list. Use
@@ -323,8 +344,8 @@ addresses on other interfaces will prevent startup.
 If an unmatched family has only link-local addresses or no addresses at
 all, startup exits with status 75. A family with non-link-local addresses
 but no match takes precedence and causes a configuration error.
-The supplied systemd unit allows three starts per minute with a 3-second
-restart delay. Three quick failures can exhaust the limit in about 6 seconds.
+The supplied systemd unit allows 15 starts per 120 seconds with a 5-second
+restart delay. Rapid failures can exhaust the limit in about 70 seconds.
 If the address arrives later, check the configuration and start the service
 again after the limit expires.
 The loader does not follow lease or prefix changes automatically. Avoid
@@ -494,8 +515,9 @@ After expiry, a new violation can start another ban before GC removes the
 old entry.
 
 The guard owner publishes the deadline and retires UDP admission and both
-IP grants before releasing the guard. Extreme SYN rates and confirmed
-unconnected UDP abuse can revoke grants even if the block write fails
+IP grants before releasing the guard. Dynamic DROP rules with a positive
+block time, extreme SYN rates and confirmed unconnected UDP abuse can
+revoke grants even if the block write fails
 while holding the guard. A writer that cannot acquire the guard never
 revokes grants. A failed UDP attempt can retry while its claim still matches.
 
@@ -504,8 +526,9 @@ exclude manual changes, snapshot imports and decisions exempted by a
 shield or protected address. In per-second mode the values are deltas
 over the reporting interval.
 
-* `applied` counts requests satisfied by a new, extended or already sufficient
-  deadline. Multiple requests can refer to the same source.
+* `applied` counts new bans and extensions. A concurrent request covered by
+  an existing deadline still drops its packet but skips the ban write,
+  duplicate ban log and counter increment.
 * `cancelled` counts UDP claims that failed revalidation under the guard,
   for example after a window rollover, LRU eviction or manual reset.
 * `busy`, `full` and `error` report contention, capacity or allocation
@@ -746,22 +769,17 @@ Unfortunately, we can't really eliminate the `for` loop with the current amount 
 The firewall is still decent at filtering non-spoofed attacks, especially when a block time is specified so that malicious IPs are filtered at the beginning of the program for some time.
 
 ### Rate Limiting
-This firewall supports both source **flow-based** (`flow_pps` and `flow_bps` settings) and **IP-based** (`ip_pps` and `ip_bps` settings) rate limiting. However, source IP-based rate limiting is disabled by default and can be enabled inside of the [`config.h`](https://github.com/gamemann/XDP-Firewall/blob/master/src/common/config.h#L40) file.
-
-The reason source IP-based rate limiting is disabled by default is because both methods require seperate calculations which isn't ideal if both methods aren't used inside of filter rules. I've found most users prefer flow-based rate limiting which is why I decided to only enable that by default.
-
-Additionally, if you're encountering a large amount of spoofed packets, it is **highly recommended** that you disable rate limiting entirely, at least temporarily until you stop receiving the spoofed packets. This is because a large amount of spoofed packets from different IPs and ports will cause the rate limit BPF maps to rapidly recycle entries and this can cause very high CPU usage depending on how many spoofed packets are being sent and the host's hardware.
+Both source IP and flow counters are enabled by default. The allow cache
+requires both. High source or port churn can increase LRU replacement work.
+See [rate rules and cached traffic](#rate-rules-and-cached-traffic) for
+thresholds and cache behavior.
 
 ### Filter Logging
-This tool uses `bpf_ringbuf_reserve()` and `bpf_ringbuf_submit()` for filter match logging. At this time, there is no rate limit for the amount of log messages that may be sent. Therefore, if you're encountering a spoofed attack that is matching a filter rule with logging enabled, it will cause additional processing and disk load.
-
-I recommend only enabling filter logging at this time for debugging. If you'd like to disable filter logging entirely (which will improve performance slightly), you may comment out the `ENABLE_FILTER_LOGGING` line [here](https://github.com/gamemann/XDP-Firewall/blob/master/src/common/config.h#L32).
-
-```C
-//#define ENABLE_FILTER_LOGGING
-```
-
-I will most likely implement functionality to rate limit log messages from XDP in the future.
+The XDP program sends events through a ring buffer. Sampling limits some
+events, including uncached ALLOW decisions and soft drops. There is no
+single global log limit. Monitor processing and disk usage when enabling
+logging on busy rules. To disable filter logging at build time, comment
+out `ENABLE_FILTER_LOGGING` in [config.h](./src/common/config.h).
 
 ### LibBPF Logging
 When loading the BPF/XDP program through LibXDP/LibBPF, logging is disabled unless if the `verbose` log setting is set to `5` or higher.
