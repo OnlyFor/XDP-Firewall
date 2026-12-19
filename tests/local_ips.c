@@ -42,6 +42,13 @@ int main(void)
     cfg.my_ips_cnt = 1;
     assert(prepare_local_ips(&cfg, NULL) == EX_TEMPFAIL);
     entries[1].ifa_name = "eth0";
+    // A fallback IPv4 link-local address can coexist with pending DHCP.
+    assert(inet_pton(AF_INET, "169.254.1.2", &v4.sin_addr) == 1);
+    assert(prepare_local_ips(&cfg, NULL) == EX_TEMPFAIL);
+    cfg.my_ips[0] = "169.254.1.2";
+    assert(!prepare_local_ips(&cfg, NULL));
+    cfg.my_ips[0] = "192.0.2.2";
+    assert(inet_pton(AF_INET, "192.0.2.1", &v4.sin_addr) == 1);
     assert(prepare_local_ips(&cfg, NULL) == EXIT_FAILURE);
     cfg.my_ips[1] = "192.0.2.1";
     cfg.my_ips_cnt++;

@@ -168,8 +168,9 @@ each original interface before detaching it through libxdp. It requires no
 working configuration file. Only one loader at a time can own the shared CLI
 pin directory. Independent loaders can run with `pin_maps=false`.
 The shipped unit retries abnormal termination after three seconds, with
-at most three starts per 60 seconds. A normal nonzero exit (including
-configuration errors) does not trigger a restart. Stderr goes to the journal.
+at most three starts per 60 seconds. Exit 75 for pending local addresses
+also triggers a retry. Ordinary configuration errors do not. Stderr goes
+to the journal.
 Normal output goes to the configured log file when enabled.
 Installation preserves an existing `/etc/logrotate.d/xdpfw` configuration.
 The supplied rotation policy covers `/var/log/xdpfw.log` only.
@@ -210,6 +211,9 @@ keeps the previous configuration and retries changed files at the next check.
   after a crash or failed shutdown checkpoint, checking map ownership before
   cleanup. Use matching loader and CLI versions. A snapshot error can follow
   a successful live change.
+  Wait for the old unit to finish stopping before launching a separate loader.
+  An independent process can otherwise restore an older snapshot and replace
+  the pins before the previous invocation finishes its recovery attempt.
   Interrupted writes leave the last complete snapshot available. Live walks
   can miss concurrent changes. A crash can lose changes since the last save.
   Only bans survive. Caches, shields, guards and rate counters start fresh.
@@ -306,10 +310,13 @@ Frozen addresses only change on restart. Include the SSH destination address
 even when another address matches. A list containing only unbound VIPs or
 addresses on other interfaces will prevent startup.
 
-If a required family has no address yet (only link-local IPv6 also counts
-as pending for a missing global address), startup exits with status 75.
-The supplied systemd unit retries under its existing start limit. An address
-already assigned but different from the configured list requires correction.
+If an unmatched family has only link-local addresses or no addresses at
+all, startup exits with status 75. A family with non-link-local addresses
+but no match takes precedence and causes a configuration error.
+The supplied systemd unit allows three starts per minute with a 3-second
+restart delay. Three quick failures can exhaust the limit in about 6 seconds.
+If the address arrives later, check the configuration and start the service
+again after the limit expires.
 The loader does not follow lease or prefix changes automatically. Avoid
 static destination lists for rotating addresses, or update the configuration
 and reload map-based filters or restart frozen ones.

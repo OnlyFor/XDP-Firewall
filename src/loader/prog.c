@@ -93,8 +93,9 @@ static int prepare_local_ips(config__t *dst, const config__t *old)
 
         if (ifa->ifa_addr->sa_family == AF_INET)
         {
-            seen4 = 1;
             const struct sockaddr_in *sin = (const struct sockaddr_in *)ifa->ifa_addr;
+            // 169.254/16 can precede DHCP. Count explicit matches even then.
+            if ((ntohl(sin->sin_addr.s_addr) >> 16) != 0xa9fe) seen4 = 1;
             for (int i = 0; i < dst->my_ips_cnt; i++)
             {
                 struct in_addr ip;
