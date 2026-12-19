@@ -1414,6 +1414,14 @@ static void test_outbound_bypass(void)
     // Non-whitelisted shielded peer exceeding Tier-2 (> OUTBOUND_UDP_UNCONN_BLOCK_IP_BPS)
     // revokes map_allow_ip and bans into map_block so a flooder is silenced at Stage 2.
     filter.block_time = 60;
+#if OUTBOUND_UDP_UNCONN_BLOCK_IP_BPS > OUTBOUND_UDP_UNCONN_MAX_IP_BPS
+    // Exactly at the hard limit is still Tier 1. Even this dropped packet
+    // counts toward the next packet's ban in the same window.
+    mock_udp_unconn_ip_stats.bps = OUTBOUND_UDP_UNCONN_BLOCK_IP_BPS - udp4_len;
+    assert(run(ob_pkt, udp4_len) == XDP_DROP && mock_block_updates == prev_blocks_u4);
+    assert(mock_udp_unconn_ip_stats.bps == OUTBOUND_UDP_UNCONN_BLOCK_IP_BPS);
+    assert(lookup(&map_allow_ip, &ob_ip->saddr));
+#endif
     mock_block_failure = 1;
     assert(run(ob_pkt, udp4_len) == XDP_DROP);
     assert(!lookup(&map_allow_ip, &ob_ip->saddr));

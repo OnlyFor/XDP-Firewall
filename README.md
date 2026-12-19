@@ -339,10 +339,10 @@ The TCP/UDP outbound bypass does not cover ICMP errors.
 | action | int | `1` | The value of `0` drops or blocks the packet while `1` allows/passes the packet through. |
 | block_time | int | `1` | DROP only. Seconds to block the source. Zero drops only the packet and `-1` uses the default. |
 | allow_time | int | `0` | ALLOW only. Seconds to cache eligible flows. Zero disables caching for the rule. |
-| ip_pps | int64 | `NULL` | Matches if this threshold of packets per second is exceeded for a source IP. |
-| ip_bps | int64 | `NULL` | Matches if this threshold of bytes per second is exceeded for a source IP. |
-| flow_pps | int64 | `NULL` | Matches if this threshold of packets per second is exceeded for a flow (source IP, source port, destination port, and protocol). |
-| flow_bps | int64 | `NULL` | Matches if this threshold of bytes per second is exceeded for a flow (source IP, source port, destination port, and protocol). |
+| ip_pps | int64 | `NULL` | Matches at or above this packets-per-second threshold for a source IP. |
+| ip_bps | int64 | `NULL` | Matches at or above this bytes-per-second threshold for a source IP. |
+| flow_pps | int64 | `NULL` | Matches at or above this packets-per-second threshold for a flow (source IP, source port, destination port, and protocol). |
+| flow_bps | int64 | `NULL` | Matches at or above this bytes-per-second threshold for a flow (source IP, source port, destination port, and protocol). |
 
 #### IP Options
 | Name | Type | Default | Description |
@@ -416,6 +416,42 @@ ICMPv4 and ICMPv6 share numeric `icmp_type` and `icmp_code` filters. Type 3 mean
 * When a filter rule's setting is set, but doesn't match the packet, the program moves onto the next filter rule. Therefore, all of the filter rule's settings that are set must match the packet in order to perform the action specified. Think of it as something like `if src_ip == "10.50.0.3" and udp_dport == 27015: action`. 
 * As of right now, you can specify up to **1000 total** dynamic filter rules. You may increase this limit by raising the `MAX_FILTERS` constant in the `src/common/config.h` [file](https://github.com/gamemann/XDP-Firewall/blob/master/src/common/config.h#L5) and then recompile the firewall.
 * At this time, each port value supports a single port range per filter rule. This is because adding support for multiple ports/port ranges would require an additional `for` loop which would make the BPF program larger and result in slower performance, etc.
+
+#### Rate rules and cached traffic
+
+Rate counters include the current packet in a one-second window. BPS counts
+bytes as seen by XDP, including headers. The default cache limits are
+20,000 packets/s or 12,500,000 bytes/s (100 Mbps) per flow and 30,000
+packets/s or 25,000,000 bytes/s (200 Mbps) per source IP. A flow counter
+groups the source IP, source port, destination port and protocol across
+local addresses. A source counter combines services and protocols.
+With `ENABLE_PERCPU_LRU`, each CPU applies the thresholds independently.
+
+A cache hit skips dynamic rules even at the exact soft limit. A counter
+**above** a nonzero soft limit forces a scan. Zero disables that cache
+check. A dynamic rate condition matches **at or above** its value.
+For example, a cached flow can skip a DROP at 10,000,000 bytes/s until
+it exceeds 12,500,000 bytes/s. To enforce the lower threshold, lower
+the corresponding cache limit below it or set `allow_time = 0` on every
+overlapping ALLOW. The loader and CLI warn about potential overlap by
+address family and protocol. Check addresses, ports and rule order yourself.
+Even above the cache limit, an earlier matching ALLOW wins the rescan.
+
+Put explicit source exemptions first, then rate DROPs, then ordinary
+service ALLOWs. Use separate rules to trigger on any threshold. Conditions
+in one rule must all match. Start with `block_time = 0` to observe drops
+before enabling bans. Even a flow rule with a positive block time bans
+the entire source IP on the first matching packet. Allow for shared NAT,
+legitimate uploads and ACKs from clients downloading from the VPS.
+Verified outbound TCP and connected UDP replies bypass these counters.
+Unconnected outbound UDP shares flow accounting but uses its own source
+and local port counters. Its first tier drops packets above 10,000 PPS or
+100 Mbps per flow, or 12,000 PPS or 120 Mbps per source. Dropped packets
+still count toward the source ban threshold of 20,000 PPS or 200 Mbps.
+A single burst within one window can trigger a 300-second ban. A matching
+explicit source ALLOW can exempt a peer from both tiers. A saturated
+local port bucket (24,000 PPS or 240 Mbps) drops before that exemption.
+These checks grant no IP shield.
 
 ### Runtime Example
 Here's a runtime config example.

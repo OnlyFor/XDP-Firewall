@@ -446,9 +446,9 @@ UDP_JUNK_PORTS(JUNK_ASSERT_NO_OUTBOUND_OVERLAP_PORT, JUNK_ASSERT_NO_OUTBOUND_OVE
 #endif
 // 未 connect() 的本地临时端口 UDP（BPF_TCP_CLOSE，如代理 UDP relay / QUIC / DNS）两级有界限速阈值：
 //   - 全部设为 0 则编译期直接禁用未连接 UDP 放行（防止误配为无限速放行）；
-//   - Tier 1（软限速，MAX_FLOW_* / MAX_IP_*）：超限仅 XDP_DROP、不拉黑、不吊销护盾、不扣端口桶，
-//     让正常高速 QUIC/BBR/Hysteria2 通过丢包自然降速，避免 1G VPS 跑高速代理/HTTP3 时误封 CDN IP；
-//   - Tier 2（硬滥用，BLOCK_IP_*）：仅当单 IP 无视拥塞控制持续猛灌超出硬阈值时，才吊销 map_allow_ip 并封禁 BLOCK_TIME 秒；
+//   - Tier 1（MAX_FLOW_* / MAX_IP_*）超限只丢不封，不扣端口桶；Tier 2（BLOCK_IP_*）按单 IP 封禁并吊销护盾。
+//     两档超限都允许先匹配显式来源 ALLOW。端口桶已饱和时直接丢弃，不再检查白名单。
+//   - 单 IP 计数包含 Tier 1 丢弃的包。一个窗口内突发超过硬阈值即可触发封禁，无需连续多秒。
 //   - 仅跑 DNS/NTP/STUN 时可收紧为 FLOW 1000/1MB、IP 2000/2MB、PORT 4000/4MB、BLOCK_IP 5000/5MB；
 //   - PORT_* 为按本地目标端口（dport & (BUCKETS - 1)，按范围长度自动向上取整为 2 的幂，默认 2048 桶 / 48KB 零碰撞）统计的总上限，用于防御随机源 IP 泛洪；
 //   - 未连接 UDP 有意不授予 map_allow_ip 护盾：若 xdpfw.conf 末尾为带 block_time > 0 的默认 DROP 规则，
