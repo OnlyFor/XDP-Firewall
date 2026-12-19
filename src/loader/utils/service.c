@@ -146,16 +146,15 @@ static int unpin_owned(const u32 *ids, u32 count)
     return failed;
 }
 
-void sync_pins(config__t *cfg, struct bpf_object *obj, int startup)
+int unpin_maps(struct bpf_object *obj)
 {
-    if (!startup)
-    {
-        u32 ids[PIN_COUNT];
-        u32 count = collect_pin_ids(obj, ids);
-        unpin_owned(ids, count);
-        return;
-    }
+    u32 ids[PIN_COUNT];
+    u32 count = collect_pin_ids(obj, ids);
+    return !count || unpin_owned(ids, count);
+}
 
+void pin_maps_for_cli(config__t *cfg, struct bpf_object *obj)
+{
     // The CLI must never see a new selector paired with an old filter bank.
     // Remove the old selector first and publish it last, under the writer lock.
     int filters_ready = 0;
@@ -218,6 +217,27 @@ static int valid_service_state(struct service_state *state, ssize_t size)
     return 0;
 }
 
+static int finish_service_cleanup(const char *path, const struct service_state *state,
+                                  int detach_error, int checkpoint_error)
+{
+    int err = detach_error;
+    if (checkpoint_error)
+        fprintf(stderr, "Cannot refresh block snapshot during service cleanup.\n");
+    if (err)
+        fprintf(stderr, "Could not verify or detach all xdpfw service attachments.\n");
+    else
+    {
+        if (clear_orphan_block_owner(state->stats_id))
+        {
+            fprintf(stderr, "Cannot clear block snapshot owner during service cleanup.\n");
+            err = 1;
+        }
+        err |= unpin_owned(state->pin_ids, state->pin_count);
+        if (!err && unlink(path) && errno != ENOENT) err = 1;
+    }
+    return err || checkpoint_error ? EXIT_FAILURE : EXIT_SUCCESS;
+}
+
 int cleanup_service(void)
 {
     char path[PATH_MAX];
@@ -270,17 +290,10 @@ int cleanup_service(void)
         err |= detach_owned(xdp_multiprog__hw_prog(mp), idx, XDP_MODE_HW, state.stats_id);
         xdp_multiprog__close(mp);
     }
-    if (checkpoint_error || finish_checkpoint(&checkpoint))
-        fprintf(stderr, "Cannot refresh block snapshot during service cleanup.\n");
-    if (err)
-        fprintf(stderr, "Could not verify or detach all xdpfw service attachments.\n");
-    else
-    {
-        if (clear_orphan_block_owner(state.stats_id))
-            fprintf(stderr, "Cannot clear block snapshot owner during service cleanup.\n");
-        err = unpin_owned(state.pin_ids, state.pin_count);
-        if (!err && unlink(path) && errno != ENOENT) err = 1;
-    }
+    // Report snapshot failures separately so they cannot suppress detach
+    // diagnostics or prevent cleanup of already detached programs.
+    if (!checkpoint_error) checkpoint_error = finish_checkpoint(&checkpoint);
+    int result = finish_service_cleanup(path, &state, err, checkpoint_error);
     close(lock);
-    return err ? EXIT_FAILURE : EXIT_SUCCESS;
+    return result;
 }

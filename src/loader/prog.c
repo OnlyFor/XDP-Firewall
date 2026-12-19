@@ -299,7 +299,7 @@ static int detach_attached_interfaces(config__t *cfg, struct xdp_program *prog, 
         if (attach_xdp(prog, &mode_used, if_idx[i], 1, skb, offload))
         {
             ret = -1;
-            log_msg(cfg, 0, 0, "[WARNING] Failed to detach XDP program from interface index %d.", if_idx[i]);
+            log_msg(cfg, 0, 1, "[ERROR] Failed to detach XDP program from interface index %d.", if_idx[i]);
         }
     }
     return ret;
@@ -879,6 +879,7 @@ int main(int argc, char *argv[])
         log_msg(&cfg, 3, 0, "map_filter_log FD => %d.", map_filter_log);
 
         rb = ring_buffer__new(map_filter_log, hdl_filters_rb_event, &cfg, NULL);
+        if (!rb) log_msg(&cfg, 0, 1, "[WARNING] Cannot initialize filter logging: %s.", strerror(errno));
     }
 #endif
 #endif
@@ -916,7 +917,7 @@ int main(int argc, char *argv[])
 
         struct bpf_object* obj = get_bpf_obj(prog);
 
-        sync_pins(&cfg, obj, 1);
+        pin_maps_for_cli(&cfg, obj);
     }
 
     close(lock);
@@ -1181,6 +1182,7 @@ int main(int argc, char *argv[])
                       (lock < 0 || !detached || save_blocks(state_dir, cfg.preserve_blocks, maps.block));
     if (save_failed)
         log_msg(&cfg, 0, 1, "[ERROR] Cannot save a consistent block snapshot. The previous snapshot may be stale.");
+    int cleanup_failed = !detached || save_failed || (pin_maps && lock < 0);
     // Keep pins for a partial detach even when snapshotting is disabled.
     if (pin_maps && lock >= 0 && !((!detached || save_failed) && service_cleanup_pending()))
     {
@@ -1188,8 +1190,12 @@ int main(int argc, char *argv[])
 
         struct bpf_object* obj = get_bpf_obj(prog);
 
-        if (ftruncate(owner, 0)) perror("Cannot clear block snapshot owner");
-        sync_pins(&cfg, obj, 0);
+        if (ftruncate(owner, 0))
+        {
+            perror("Cannot clear block snapshot owner");
+            cleanup_failed = 1;
+        }
+        if (unpin_maps(obj)) cleanup_failed = 1;
     }
 
     if (state_dir >= 0) close(state_dir);
@@ -1204,6 +1210,5 @@ int main(int argc, char *argv[])
     log_close();
     free_cfg(&cfg);
 
-    // Exit program successfully.
-    return EXIT_SUCCESS;
+    return cleanup_failed ? EXIT_FAILURE : EXIT_SUCCESS;
 }

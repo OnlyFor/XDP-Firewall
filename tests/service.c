@@ -2,7 +2,14 @@
 #include <assert.h>
 #include <loader/utils/service.c>
 
-static int detached, fail_info, pin_reads, fail_pin;
+static int detached, fail_info, pin_reads, fail_pin, fail_owner, owner_checks;
+
+int clear_orphan_block_owner(u32 id)
+{
+    assert(id == 42);
+    owner_checks++;
+    return fail_owner;
+}
 static const char *name = "xdp_prog_main";
 static struct xdp_program *const program = (void *)&detached;
 
@@ -86,5 +93,21 @@ int main(void)
     assert(!unpin_owned(ids, 1)); // already removed
     fail_pin = 1;
     assert(unpin_owned(ids, 1)); // inaccessible is not the same as absent
+    // No real pins. Use a private file for the service record.
+    char record[] = "/tmp/xdpfw-service-XXXXXX";
+    int fd = mkstemp(record);
+    assert(fd >= 0);
+    close(fd);
+    struct service_state state = {.stats_id = 42, .pin_count = 1, .pin_ids = {42}};
+    fail_pin = pin_reads = 0;
+    assert(finish_service_cleanup(record, &state, 1, 0) == EXIT_FAILURE);
+    assert(!owner_checks && !pin_reads && !access(record, F_OK));
+    fail_owner = 1;
+    assert(finish_service_cleanup(record, &state, 0, 0) == EXIT_FAILURE);
+    assert(owner_checks == 1 && pin_reads && !access(record, F_OK));
+    fail_owner = 0;
+    assert(finish_service_cleanup(record, &state, 0, 1) == EXIT_FAILURE);
+    assert(owner_checks == 2 && access(record, F_OK) && errno == ENOENT);
+    assert(finish_service_cleanup(record, &state, 0, 0) == EXIT_SUCCESS);
     puts("Service ownership regression tests passed.");
 }

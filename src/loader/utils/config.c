@@ -871,6 +871,13 @@ int parse_cfg(config__t *cfg, const char* data, config_overrides_t* overrides)
     for (int i = 0; i < cfg->filters_cnt; i++)
     {
         filter_rule_cfg_t *filter = &cfg->filters[i];
+#ifndef ENABLE_FILTERS
+        if (filter->enabled)
+        {
+            fprintf(stderr, "Enabled filter #%d requires ENABLE_FILTERS.\n", i + 1);
+            return EXIT_FAILURE;
+        }
+#endif
         if (validate_filter(filter) != 0)
         {
             fprintf(stderr, "Invalid address, port, or scalar in filter #%d.\n", i + 1);
