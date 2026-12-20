@@ -32,6 +32,7 @@ int load_cli_cfg(config__t *cfg, const char *path);
 int update_pinned_filters(config__t *cfg);
 int sync_local_ips(int map_fd, int enabled_fd, int family, char *const *ips, int count);
 int update_filters(int map_filters, int map_policy, config__t *cfg);
+int update_filters_pruned(int map_filters, int map_policy, config__t *cfg);
 
 int pin_bpf_map(struct bpf_map* map, const char* pin_dir, const char* map_name);
 int get_map_fd_pin(const char* pin_dir, const char* map_name);

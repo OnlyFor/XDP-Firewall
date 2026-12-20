@@ -2,6 +2,73 @@
 #include <loader/utils/xdp.h>
 #include <unistd.h>
 
+static int update_filters_impl(int map_filters, int map_policy, config__t *cfg, int prune_dead)
+{
+    u32 zero = 0, generation;
+    if (bpf_map_lookup_elem(map_policy, &zero, &generation) != 0) return -1;
+    filter_t *next = calloc(MAX_FILTERS, sizeof(*next));
+    if (!next) return -1;
+    int ret = -1;
+    u32 count = 0;
+    for (int i = 0; i < MAX_FILTERS; i++)
+    {
+        filter_rule_cfg_t *rule = &cfg->filters[i];
+        if (!rule->set || !rule->enabled) continue;
+        if (prune_dead)
+        {
+            const char *dead_reason = NULL;
+            if (audit_rule_is_dead(cfg, i, &dead_reason))
+            {
+                fprintf(stderr, "[INFO] [audit] Skipping dead Filter #%d at load time (%s).\n",
+                        i + 1, dead_reason ? dead_reason : "unreachable");
+                continue;
+            }
+        }
+        if (compile_filter(rule, i, &next[count]) != 0)
+        {
+            fprintf(stderr, "Invalid filter #%d.\n", i + 1);
+            goto done;
+        }
+        count++;
+    }
+    warn_cache_rate_conflicts(cfg);
+    audit_config(cfg);
+    if (count < MAX_FILTERS) count++; // include the first unset slot
+    u32 active = (generation & 1) * MAX_FILTERS;
+    for (u32 i = 0; i < count; i++)
+    {
+        filter_t live;
+        u32 slot = active + i;
+        if (bpf_map_lookup_elem(map_filters, &slot, &live) != 0) goto done;
+        if (memcmp(&live, &next[i], sizeof(live)) != 0) goto publish;
+    }
+    ret = 0; // Log, stats and other unrelated edits must not evict healthy caches.
+    goto done;
+
+publish:
+    generation++;
+    for (u32 i = 0; i < count; i++)
+    {
+        u32 slot = (generation & 1) * MAX_FILTERS + i;
+        if (bpf_map_update_elem(map_filters, &slot, &next[i], BPF_ANY) != 0) goto done;
+    }
+    ret = bpf_map_update_elem(map_policy, &zero, &generation, BPF_ANY);
+    if (ret == 0) usleep(1000);
+done:
+    free(next);
+    return ret;
+}
+
+int update_filters(int map_filters, int map_policy, config__t *cfg)
+{
+    return update_filters_impl(map_filters, map_policy, cfg, 0);
+}
+
+int update_filters_pruned(int map_filters, int map_policy, config__t *cfg)
+{
+    return update_filters_impl(map_filters, map_policy, cfg, 1);
+}
+
 // Store IPv4 in the first four bytes and zero the tail for comparisons.
 typedef struct { unsigned char bytes[16]; } local_ip_t;
 
@@ -755,7 +822,8 @@ int update_pinned_filters(config__t *cfg)
 {
     int filters = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_filters");
     int policy = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_policy");
-    int ret = (filters < 0 || policy < 0) ? -1 : update_filters(filters, policy, cfg);
+    // int ret = (filters < 0 || policy < 0) ? -1 : update_filters(filters, policy, cfg);
+    int ret = (filters < 0 || policy < 0) ? -1 : update_filters_pruned(filters, policy, cfg);
     if (ret) fprintf(stderr, "Failed to publish the new filter table.\n");
     if (filters >= 0) close(filters);
     if (policy >= 0) close(policy);
