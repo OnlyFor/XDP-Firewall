@@ -509,6 +509,15 @@ static void test_maps(void)
     assert(update_filters(1, 4, &cfg) != 0);
     fail_key = -1;
     u32 before = generation;
+    // An interrupted stage is invisible. A delayed commit cannot undo a
+    // later writer, even after two flips return to the same bank.
+    filter_update_t staged;
+    assert(!stage_filters(1, 4, &cfg, 0, &staged) && staged.changed);
+    assert(generation == before && !rules[0].set);
+    generation += 2;
+    assert(commit_filters(4, &staged) && errno == ESTALE && !rules[0].set);
+    assert(generation == before + 2);
+    before = generation;
     // Fail after writing a prefix, then at the selector. Neither failure is visible.
     fail_key = 1;
     assert(update_filters(1, 4, &cfg) != 0 && generation == before && !rules[0].set);

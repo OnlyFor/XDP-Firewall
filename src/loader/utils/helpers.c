@@ -2,13 +2,17 @@
 #include <sys/file.h>
 #include <unistd.h>
 
+#ifndef POLICY_LOCK_PATH
+#define POLICY_LOCK_PATH "/run/xdpfw.lock"
+#endif
+
 // All writers use one stable inode, independent of config path and atomic renames.
 static int policy_lock(int flags)
 {
-    int fd = open("/run/xdpfw.lock", O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
+    int fd = open(POLICY_LOCK_PATH, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
     if (fd < 0)
     {
-        perror("Cannot lock /run/xdpfw.lock");
+        perror("Cannot lock " POLICY_LOCK_PATH);
         return -1;
     }
     int rc;
@@ -18,7 +22,7 @@ static int policy_lock(int flags)
     } while (rc != 0 && errno == EINTR && !(flags & LOCK_NB));
     if (rc != 0)
     {
-        if (!flags || errno != EWOULDBLOCK) perror("Cannot lock /run/xdpfw.lock");
+        if (!flags || errno != EWOULDBLOCK) perror("Cannot lock " POLICY_LOCK_PATH);
         close(fd);
         return -1;
     }

@@ -1,5 +1,6 @@
 // Exercise the loader's actual banks through BPF_PROG_TEST_RUN. No attachment or pins.
 #include <assert.h>
+#include <sys/wait.h>
 #include <netinet/in.h>
 #include <linux/if_ether.h>
 #include <linux/ip.h>
@@ -291,9 +292,105 @@ static stats_t exercise(const char *path, int prune)
     return result;
 }
 
+#if defined(ENABLE_IP_RANGE_DROP) && defined(ENABLE_ARP_FILTER) && defined(ENABLE_NDP_FILTER) && !defined(ENABLE_RODATA_MY_IP)
+static void check_side_maps(policy_maps_t *m, int published)
+{
+    u32 zero = 0, generation, enabled;
+    assert(!bpf_map_lookup_elem(m->policy, &zero, &generation) && generation == (u32)published);
+    assert(!bpf_map_lookup_elem(m->arp, &zero, &enabled) && enabled == (u32)published);
+    assert(!bpf_map_lookup_elem(m->ndp, &zero, &enabled) && enabled == (u32)published);
+    u32 addr = inet_addr("198.51.100.5");
+    struct in6_addr addr6;
+    assert(inet_pton(AF_INET6, "2001:db8::5", &addr6) == 1);
+    u8 value;
+    assert(bpf_map_lookup_elem(m->my_ip, &addr, &value) == (published ? 0 : -ENOENT));
+    assert(bpf_map_lookup_elem(m->my_ip6, &addr6, &value) == (published ? 0 : -ENOENT));
+    lpm_trie_key_t key = {.prefix_len = 32, .data = inet_addr("203.0.113.4")};
+    u64 range;
+    assert(bpf_map_lookup_elem(m->ranges, &key, &range) == (published ? 0 : -ENOENT));
+    key.data = inet_addr("192.0.2.4");
+    assert(bpf_map_lookup_elem(m->ranges, &key, &range) == (published ? -ENOENT : 0));
+}
+
+static void check_rollback(const char *path)
+{
+    struct xdp_program *prog = load_bpf_obj(path);
+    policy_maps_t m = {0};
+    config__t old = {0}, next = {0};
+    set_cfg_defaults(&old);
+    set_cfg_defaults(&next);
+    assert(prog && !prepare_policy(prog, &m, &old));
+    // Unsaved CLI prefix, deliberately absent from the old file.
+    assert(!add_range_drop(m.ranges, inet_addr("192.0.2.0"), 24));
+    next.drop_ranges[next.drop_ranges_cnt++] = strdup("203.0.113.0/24");
+    next.my_ips[next.my_ips_cnt++] = strdup("198.51.100.5");
+    next.my_ip6s[next.my_ip6s_cnt++] = strdup("2001:db8::5");
+    next.filters_cnt = 1;
+    next.filters[0].set = next.filters[0].udp.enabled = 1;
+#ifdef POLICY_LOCK_PATH
+    // Kill a writer after staging. A competing writer must be excluded
+    // until exit and must be able to reuse the incomplete bank afterwards.
+    int ready[2];
+    assert(!pipe(ready));
+    pid_t child = fork();
+    assert(child >= 0);
+    if (!child)
+    {
+        close(ready[0]);
+        filter_update_t staged;
+        assert(lock_policy() >= 0);
+        next.filters[0].action = 0;
+        assert(!stage_filters(m.filters, m.policy, &next, 1, &staged) && staged.changed);
+        assert(write(ready[1], "x", 1) == 1);
+        alarm(10);
+        pause();
+        _exit(1);
+    }
+    close(ready[1]);
+    char token;
+    assert(read(ready[0], &token, 1) == 1);
+    close(ready[0]);
+    assert(try_lock_policy() < 0 && errno == EWOULDBLOCK);
+    check_side_maps(&m, 0);
+    int status;
+    assert(!kill(child, SIGKILL) && waitpid(child, &status, 0) == child);
+    assert(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
+    int lock = try_lock_policy();
+    assert(lock >= 0);
+    check_side_maps(&m, 0);
+#endif
+    int *targets[] = {&m.filters, &m.my_ip6, &m.ranges, &m.policy};
+    for (size_t i = 0; i < sizeof(targets) / sizeof(targets[0]); i++)
+    {
+        // A read-only FD permits snapshots but forces the actual write to fail.
+        struct bpf_get_fd_by_id_opts opts = {.sz = sizeof(opts), .open_flags = BPF_F_RDONLY};
+        int original = *targets[i];
+        *targets[i] = bpf_map_get_fd_by_id_opts(map_id(original), &opts);
+        assert(*targets[i] >= 0);
+        assert(apply_policy(&m, &next, &old) != 0);
+        close(*targets[i]);
+        *targets[i] = original;
+        check_side_maps(&m, 0);
+    }
+    assert(!apply_policy(&m, &next, &old));
+    check_side_maps(&m, 1);
+    assert(!apply_policy(&m, &next, &next));
+    check_side_maps(&m, 1);
+    xdp_program__close(prog);
+    free_cfg(&next);
+    free_cfg(&old);
+#ifdef POLICY_LOCK_PATH
+    close(lock);
+#endif
+}
+#endif
+
 int main(int argc, char **argv)
 {
     assert(argc == 2);
+#if defined(ENABLE_IP_RANGE_DROP) && defined(ENABLE_ARP_FILTER) && defined(ENABLE_NDP_FILTER) && !defined(ENABLE_RODATA_MY_IP)
+    check_rollback(argv[1]);
+#endif
     // Each run uses fresh maps, including rate windows and admissions.
     stats_t raw = exercise(argv[1], 0);
     stats_t pruned = exercise(argv[1], 1);

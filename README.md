@@ -186,7 +186,15 @@ with the same privileges to verify seven additional feature combinations.
 These include builds without logging or dynamic rules, where the compiler
 can omit unused arguments to BPF subprograms.
 
-To check rule publication, cross-protocol bans and UDP re-admission
+Run `sh tests/check-policy-maps.sh` with BPF privileges to enable the IPv4
+range trie and map-backed local addresses in a temporary build. It checks
+writer exclusion, interrupted staging, rollback on read-only map handles
+and retry. Reloads stage the inactive filter bank before changing live
+addresses or prefixes. The writer lock serializes policy writers. Packets
+can still observe intermediate address and prefix changes before the
+selector flips. A killed writer cannot run rollback code.
+
+To compare raw and pruned policies, cross-protocol bans and UDP re-admission
 with real kernel maps and `BPF_PROG_TEST_RUN`,
 use the default feature set and system development libraries in Bash.
 This test needs BPF privileges and does not attach to a NIC or pin maps.

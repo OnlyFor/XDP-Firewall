@@ -445,6 +445,12 @@ static int prepare_policy(struct xdp_program *prog, policy_maps_t *m, const conf
 // later operation fails, keeping the previous userspace config for retries.
 static int apply_policy(policy_maps_t *m, config__t *next, config__t *old)
 {
+#ifdef ENABLE_FILTERS
+    // Validation, auditing and all inactive bank writes must finish before
+    // touching the live address and range maps.
+    filter_update_t update;
+    if (stage_filters(m->filters, m->policy, next, 1, &update)) return -1;
+#endif
     int v4_done = 0, v6_done = 0;
 #ifdef ENABLE_IP_RANGE_DROP
     range_delta_t delta = {0};
@@ -468,7 +474,7 @@ static int apply_policy(policy_maps_t *m, config__t *next, config__t *old)
     if (update_range_drops(m->ranges, next, &delta)) goto failed;
 #endif
 #ifdef ENABLE_FILTERS
-    if (update_filters_pruned(m->filters, m->policy, next)) goto failed;
+    if (commit_filters(m->policy, &update)) goto failed;
 #endif
 #ifdef ENABLE_IP_RANGE_DROP
     finish_range_drops(m->ranges, &delta, 0);

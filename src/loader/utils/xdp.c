@@ -670,10 +670,11 @@ static int compile_filter(filter_rule_cfg_t *filter_cfg, int config_idx, filter_
     return 0;
 }
 
-static int update_filters_impl(int map_filters, int map_policy, config__t *cfg, int prune_dead)
+int stage_filters(int map_filters, int map_policy, config__t *cfg, int prune_dead, filter_update_t *update)
 {
     u32 zero = 0, generation;
     if (bpf_map_lookup_elem(map_policy, &zero, &generation) != 0) return -1;
+    *update = (filter_update_t){.generation = generation};
     filter_t *next = calloc(MAX_FILTERS, sizeof(*next));
     if (!next) return -1;
     int ret = -1;
@@ -712,23 +713,48 @@ static int update_filters_impl(int map_filters, int map_policy, config__t *cfg, 
         filter_t live;
         u32 slot = active + i;
         if (bpf_map_lookup_elem(map_filters, &slot, &live) != 0) goto done;
-        if (memcmp(&live, &next[i], sizeof(live)) != 0) goto publish;
+        if (memcmp(&live, &next[i], sizeof(live)) != 0) goto stage;
     }
     ret = 0; // Log, stats and other unrelated edits must not evict healthy caches.
     goto done;
 
-publish:
+stage:
     generation++;
     for (u32 i = 0; i < count; i++)
     {
         u32 slot = (generation & 1) * MAX_FILTERS + i;
         if (bpf_map_update_elem(map_filters, &slot, &next[i], BPF_ANY) != 0) goto done;
     }
-    ret = bpf_map_update_elem(map_policy, &zero, &generation, BPF_ANY);
-    if (ret == 0) usleep(1000);
+    update->changed = 1;
+    ret = 0;
 done:
     free(next);
     return ret;
+}
+
+int commit_filters(int policy, const filter_update_t *update)
+{
+    // The lock serializes writers. A stale candidate must never flip the
+    // selector back, even if its filter contents originally compared equal.
+    u32 zero = 0, generation;
+    if (bpf_map_lookup_elem(policy, &zero, &generation)) return -1;
+    if (generation != update->generation)
+    {
+        errno = ESTALE;
+        return -1;
+    }
+    if (!update->changed) return 0;
+    generation++;
+    if (bpf_map_update_elem(policy, &zero, &generation, BPF_ANY)) return -1;
+    usleep(1000);
+    return 0;
+}
+
+static int update_filters_impl(int filters, int policy, config__t *cfg, int prune_dead)
+{
+    filter_update_t update;
+    if (stage_filters(filters, policy, cfg, prune_dead, &update)) return -1;
+    return commit_filters(policy, &update);
 }
 
 int update_filters(int map_filters, int map_policy, config__t *cfg)

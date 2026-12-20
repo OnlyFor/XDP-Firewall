@@ -31,6 +31,10 @@ int live_filters_required(int filters, int policy);
 int load_cli_cfg(config__t *cfg, const char *path);
 int update_pinned_filters(config__t *cfg);
 int sync_local_ips(int map_fd, int enabled_fd, int family, char *const *ips, int count);
+// Hold the same policy writer lock across staging, side-map updates and commit.
+typedef struct { u32 generation; int changed; } filter_update_t;
+int stage_filters(int filters, int policy, config__t *cfg, int prune_dead, filter_update_t *update);
+int commit_filters(int policy, const filter_update_t *update);
 int update_filters(int map_filters, int map_policy, config__t *cfg);
 int update_filters_pruned(int map_filters, int map_policy, config__t *cfg);
 
