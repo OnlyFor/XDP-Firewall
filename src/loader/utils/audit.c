@@ -933,6 +933,134 @@ static int rule_shadows(const filter_rule_cfg_t *a, const filter_rule_cfg_t *b)
     return 0;
 }
 
+static void audit_rule_semantics(const config__t *cfg, int *warnings)
+{
+#ifdef ENABLE_ALLOW_CACHE
+    int has_cached_allow = 0;
+    for (int i = 0; i < cfg->filters_cnt; i++)
+    {
+        const filter_rule_cfg_t *f = &cfg->filters[i];
+        if (f->set && f->enabled && f->action == 1 && f->allow_time > 0 && f->icmp.enabled != 1)
+        {
+            has_cached_allow = 1;
+            break;
+        }
+    }
+#endif
+
+    for (int i = 0; i < cfg->filters_cnt; i++)
+    {
+        const filter_rule_cfg_t *f = &cfg->filters[i];
+        if (!f->set || !f->enabled)
+        {
+            continue;
+        }
+
+        int number = i + 1;
+
+        // Impossible IP header bounds.
+        if (f->ip.min_ttl >= 0 && f->ip.max_ttl >= 0 && f->ip.min_ttl > f->ip.max_ttl)
+        {
+            audit_warn(warnings,
+                       "Filter #%d has min_ttl=%d > max_ttl=%d; this rule can never match.",
+                       number, f->ip.min_ttl, f->ip.max_ttl);
+        }
+        if (f->ip.min_len >= 0 && f->ip.max_len >= 0 && f->ip.min_len > f->ip.max_len)
+        {
+            audit_warn(warnings,
+                       "Filter #%d has min_len=%d > max_len=%d; this rule can never match.",
+                       number, f->ip.min_len, f->ip.max_len);
+        }
+
+#ifdef ENABLE_TCP_JUNK_FILTER
+        if (f->tcp.enabled == 1 &&
+            ((f->tcp.syn == 1 && f->tcp.fin == 1) ||
+             (f->tcp.syn == 1 && f->tcp.rst == 1) ||
+             (f->tcp.fin == 1 && f->tcp.rst == 1)))
+        {
+            audit_warn(warnings,
+                       "Filter #%d matches an illegal TCP flag combination (SYN+FIN, SYN+RST, or FIN+RST) "
+                       "that Stage 5 already drops before Stage 7.",
+                       number);
+        }
+#endif
+
+        // Single-flow rate cannot logically exceed per-IP total rate on the same rule.
+        if (f->flow_pps >= 0 && f->ip_pps >= 0 && f->flow_pps > f->ip_pps)
+        {
+            audit_warn(warnings,
+                       "Filter #%d has flow_pps=%lld > ip_pps=%lld; a single flow cannot exceed the IP total rate.",
+                       number, (long long)f->flow_pps, (long long)f->ip_pps);
+        }
+        if (f->flow_bps >= 0 && f->ip_bps >= 0 && f->flow_bps > f->ip_bps)
+        {
+            audit_warn(warnings,
+                       "Filter #%d has flow_bps=%lld > ip_bps=%lld; a single flow cannot exceed the IP total rate.",
+                       number, (long long)f->flow_bps, (long long)f->ip_bps);
+        }
+
+#ifdef ENABLE_ALLOW_CACHE
+        // ICMP never populates the 5-tuple allow cache.
+        if (f->action == 1 && f->allow_time > 0 && f->icmp.enabled == 1)
+        {
+            audit_warn(warnings,
+                       "Filter #%d sets allow_time=%d on an ICMP rule, but the 5-tuple allow cache only applies to TCP/UDP.",
+                       number, f->allow_time);
+        }
+
+        // ALLOW with allow_time > 0 requiring rates above ALLOW_CACHE_MAX_* can never populate the cache.
+        if (f->action == 1 && f->allow_time > 0 && f->icmp.enabled != 1)
+        {
+            if ((ALLOW_CACHE_MAX_FLOW_PPS > 0 && f->flow_pps > ALLOW_CACHE_MAX_FLOW_PPS) ||
+                (ALLOW_CACHE_MAX_FLOW_BPS > 0 && f->flow_bps > ALLOW_CACHE_MAX_FLOW_BPS) ||
+                (ALLOW_CACHE_MAX_IP_PPS > 0 && f->ip_pps > ALLOW_CACHE_MAX_IP_PPS) ||
+                (ALLOW_CACHE_MAX_IP_BPS > 0 && f->ip_bps > ALLOW_CACHE_MAX_IP_BPS))
+            {
+                audit_warn(warnings,
+                           "Filter #%d ALLOW has allow_time=%d but its rate threshold exceeds ALLOW_CACHE_MAX_* "
+                           "(flow_pps=%lld flow_bps=%lld ip_pps=%lld ip_bps=%lld); it will never populate the allow cache.",
+                           number, f->allow_time,
+                           (long long)ALLOW_CACHE_MAX_FLOW_PPS, (long long)ALLOW_CACHE_MAX_FLOW_BPS,
+                           (long long)ALLOW_CACHE_MAX_IP_PPS, (long long)ALLOW_CACHE_MAX_IP_BPS);
+            }
+        }
+
+        // Rate-limited DROP below global ALLOW_CACHE_MAX_* soft limits can be bypassed on cache hits.
+        if (has_cached_allow && f->action == 0 && f->icmp.enabled != 1)
+        {
+            if (ALLOW_CACHE_MAX_FLOW_PPS > 0 && f->flow_pps >= 0 && f->flow_pps < ALLOW_CACHE_MAX_FLOW_PPS)
+            {
+                audit_warn(warnings,
+                           "Filter #%d DROP flow_pps=%lld is below global soft limit ALLOW_CACHE_MAX_FLOW_PPS=%lld; "
+                           "cached ALLOW flows stay below the soft limit and will bypass this DROP.",
+                           number, (long long)f->flow_pps, (long long)ALLOW_CACHE_MAX_FLOW_PPS);
+            }
+            if (ALLOW_CACHE_MAX_FLOW_BPS > 0 && f->flow_bps >= 0 && f->flow_bps < ALLOW_CACHE_MAX_FLOW_BPS)
+            {
+                audit_warn(warnings,
+                           "Filter #%d DROP flow_bps=%lld is below global soft limit ALLOW_CACHE_MAX_FLOW_BPS=%lld; "
+                           "cached ALLOW flows stay below the soft limit and will bypass this DROP.",
+                           number, (long long)f->flow_bps, (long long)ALLOW_CACHE_MAX_FLOW_BPS);
+            }
+            if (ALLOW_CACHE_MAX_IP_PPS > 0 && f->ip_pps >= 0 && f->ip_pps < ALLOW_CACHE_MAX_IP_PPS)
+            {
+                audit_warn(warnings,
+                           "Filter #%d DROP ip_pps=%lld is below global soft limit ALLOW_CACHE_MAX_IP_PPS=%lld; "
+                           "cached ALLOW flows stay below the soft limit and will bypass this DROP.",
+                           number, (long long)f->ip_pps, (long long)ALLOW_CACHE_MAX_IP_PPS);
+            }
+            if (ALLOW_CACHE_MAX_IP_BPS > 0 && f->ip_bps >= 0 && f->ip_bps < ALLOW_CACHE_MAX_IP_BPS)
+            {
+                audit_warn(warnings,
+                           "Filter #%d DROP ip_bps=%lld is below global soft limit ALLOW_CACHE_MAX_IP_BPS=%lld; "
+                           "cached ALLOW flows stay below the soft limit and will bypass this DROP.",
+                           number, (long long)f->ip_bps, (long long)ALLOW_CACHE_MAX_IP_BPS);
+            }
+        }
+#endif
+    }
+}
+
 static void audit_rule_shadowing(const config__t *cfg, int *warnings)
 {
     for (int j = 1; j < cfg->filters_cnt; j++)
@@ -1010,6 +1138,7 @@ int audit_config(const config__t *cfg)
     audit_outbound_port_traps(cfg, &warnings);
 #endif
 
+    audit_rule_semantics(cfg, &warnings);
     audit_catchall_icmp(cfg, &warnings);
     audit_rule_shadowing(cfg, &warnings);
 
