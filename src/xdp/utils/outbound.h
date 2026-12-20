@@ -236,9 +236,7 @@ static __noinline void outbound_allow_ip_touch4(u32 src_ip, u64 now)
 #ifdef ENABLE_IPV6
 static __noinline void outbound_allow_ip_touch6(const u128 *src_ip6, u64 now)
 {
-    u128 key6;
-    memcpy(&key6, src_ip6, sizeof(key6));
-    touch_outbound_shield(&map_allow_ip6, &map_block6, &key6, now);
+    touch_outbound_shield(&map_allow_ip6, &map_block6, src_ip6, now);
 }
 #endif
 

@@ -3810,8 +3810,9 @@ int main(void)
         filter = (filter_t){.set = 1, .action = 0, .block_time = 120};
         int prev_block_updates = mock_block_updates;
 
-        _Alignas(8) unsigned char ndp_buf[2 + sizeof(struct ethhdr) + sizeof(struct ipv6hdr) + 24] = {0};
-        unsigned char *ndp_pkt = ndp_buf + 2;
+        // Keep the NS target 4-byte aligned but off an 8-byte boundary.
+        _Alignas(16) unsigned char ndp_buf[6 + sizeof(struct ethhdr) + sizeof(struct ipv6hdr) + 24] = {0};
+        unsigned char *ndp_pkt = ndp_buf + 6;
         struct ethhdr *ndp_eth = (void *)ndp_pkt;
         struct ipv6hdr *ndp_ip6 = (void *)(ndp_eth + 1);
         struct icmp6hdr *ndp_h = (void *)(ndp_ip6 + 1);
@@ -3875,6 +3876,20 @@ int main(void)
         memset(&ndp_ip6->saddr, 0, sizeof(ndp_ip6->saddr));
         assert(run(ndp_pkt, ndp_len) == XDP_DROP);
         assert(counters.cnt[XDP_REASON_DROP_NDP_INVALID] == prev_ndp_inv + 3);
+
+        // When rodata overflows, match the full NS target against the fallback map.
+        ndp_h->icmp6_type = 135;
+        xdp_rodata_cfg.my_ip6_overflow = 1;
+        mock_ndp_enabled_val = mock_my_ip6_enabled = 1;
+        memcpy(&mock_my_ip6_entry, other_v6, sizeof(other_v6));
+        assert(run(ndp_pkt, ndp_len) == XDP_PASS);
+        ndp_pkt[ndp_len - 1] ^= 1;
+        assert(run(ndp_pkt, ndp_len) == XDP_DROP);
+        assert(counters.cnt[XDP_REASON_DROP_NDP_FILTER] == prev_ndp_flt + 2);
+        ndp_ip6->payload_len = htons(23);
+        assert(run(ndp_pkt, ndp_len - 1) == XDP_DROP);
+        assert(counters.cnt[XDP_REASON_DROP_NDP_INVALID] == prev_ndp_inv + 4);
+        mock_ndp_enabled_val = mock_my_ip6_enabled = 0;
 
         filter = (filter_t){0};
         xdp_rodata_cfg = saved_rodata;

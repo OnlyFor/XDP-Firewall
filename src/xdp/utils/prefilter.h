@@ -300,7 +300,9 @@ static __always_inline int prefilter_icmp6(
             // overhead and avoid virtual-bridge/DAD false positives.
             if (type == 135 && is_ndp_filter_enabled())
             {
-                if (!is_my_ip6((u8 *)icmp6_hdr + 8))
+                u128 target;
+                memcpy(&target, icmp6_hdr + 1, sizeof(target));
+                if (!is_my_ip6(&target))
                 {
                     inc_pkt_stats(stats, XDP_REASON_DROP_NDP_FILTER);
                     return XDP_DROP;

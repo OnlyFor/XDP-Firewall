@@ -78,7 +78,7 @@ static __always_inline int is_ndp_filter_enabled(void)
 #endif
 }
 
-static __always_inline int is_my_ip6(const void *ip6_ptr)
+static __always_inline int is_my_ip6(const u128 *ip6_ptr)
 {
 #ifdef ENABLE_RODATA_MY_IP
     xdp_rodata_ip6_t ip6;

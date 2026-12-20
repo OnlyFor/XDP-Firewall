@@ -120,9 +120,7 @@ static __noinline int port_scan_strike4(u32 src_ip, u16 dport_host, u64 now)
 #ifdef ENABLE_IPV6
 static __noinline int port_scan_strike6(const u128 *src_ip6, u16 dport_host, u64 now)
 {
-    u128 key6 = 0;
-    memcpy(&key6, src_ip6, sizeof(key6));
-    return port_scan_strike_update(&map_port_scan6, &key6, dport_host, now);
+    return port_scan_strike_update(&map_port_scan6, src_ip6, dport_host, now);
 }
 #endif
 
