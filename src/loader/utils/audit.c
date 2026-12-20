@@ -472,6 +472,48 @@ static int ipv4_field_is_wildcard(const char *ip_str)
     return r.success && r.cidr == 0;
 }
 
+static int dst4_targets_local(const char *dst_str, const audit_local_ips_t *local_ips)
+{
+    if (ipv4_field_is_wildcard(dst_str))
+    {
+        return 1;
+    }
+
+    ip_range_t r = parse_ip_range(dst_str);
+    if (!r.success || !local_ips || local_ips->v4_cnt <= 0)
+    {
+        return 0;
+    }
+
+    for (int i = 0; i < local_ips->v4_cnt; i++)
+    {
+        if (cidr4_contains(r.ip, r.cidr, local_ips->v4[i], 32))
+        {
+            return 1;
+        }
+    }
+
+    return 0;
+}
+
+#ifdef ENABLE_IPV6
+static int dst6_targets_local(const char *dst_str, const audit_local_ips_t *local_ips)
+{
+    if (!dst_str)
+    {
+        return 1;
+    }
+
+    struct in6_addr addr6;
+    if (inet_pton(AF_INET6, dst_str, &addr6) != 1 || !local_ips || local_ips->v6_cnt <= 0)
+    {
+        return 0;
+    }
+
+    return list_has_v6(local_ips->v6, local_ips->v6_cnt, &addr6);
+}
+#endif
+
 #ifdef ENABLE_IP_RANGE_DROP
 static void audit_drop_range_conflicts(const config__t *cfg, int *warnings)
 {
@@ -527,6 +569,11 @@ static void audit_drop_range_conflicts(const config__t *cfg, int *warnings)
 }
 #endif
 
+static int ipv4_opt_covers(const char *a_str, const char *b_str);
+#ifdef ENABLE_IPV6
+static int ipv6_opt_covers(const char *a_str, const char *b_str);
+#endif
+
 #ifdef ENABLE_OUTBOUND_BYPASS
 static int port_range_overlaps_outbound(const char *range_str)
 {
@@ -555,12 +602,10 @@ static int port_range_covers_outbound(const char *range_str)
     return pr.success && pr.min <= OUTBOUND_PORT_MIN && pr.max >= OUTBOUND_PORT_MAX;
 }
 
-static void audit_outbound_port_traps(const config__t *cfg, int *warnings)
+static void audit_outbound_port_traps(const config__t *cfg, const audit_local_ips_t *local_ips, int *warnings)
 {
-    int guard_v4_rule = 0;
     int checked_v4 = 0;
 #ifdef ENABLE_IPV6
-    int guard_v6_rule = 0;
     int checked_v6 = 0;
 #endif
 
@@ -591,7 +636,7 @@ static void audit_outbound_port_traps(const config__t *cfg, int *warnings)
             }
         }
 
-        if (rule_has_rate_cond(f) || rule_has_ip_hdr_cond(f))
+        if (f->action != 0 || f->block_time <= 0 || rule_has_rate_cond(f) || rule_has_ip_hdr_cond(f))
         {
             continue;
         }
@@ -607,183 +652,221 @@ static void audit_outbound_port_traps(const config__t *cfg, int *warnings)
         int fam = filter_ip_version(f);
         int covers_v4 = (fam == 0 || fam == 4) &&
                         ipv4_field_is_wildcard(f->ip.src_ip) &&
-                        ipv4_field_is_wildcard(f->ip.dst_ip);
+                        dst4_targets_local(f->ip.dst_ip, local_ips);
 #ifdef ENABLE_IPV6
-        int covers_v6 = (fam == 0 || fam == 6) && !f->ip.src_ip6 && !f->ip.dst_ip6;
+        int covers_v6 = (fam == 0 || fam == 6) &&
+                        !f->ip.src_ip6 &&
+                        dst6_targets_local(f->ip.dst_ip6, local_ips);
 #endif
 
-        // Track whether an earlier broad rule protects unconnected UDP ephemeral ports without banning.
-        if (f->action == 1 || f->block_time == 0)
-        {
-            if (covers_v4 && !guard_v4_rule)
-            {
-                guard_v4_rule = i + 1;
-            }
+        // Find preceding non-blocking UDP ephemeral port guard covering this catch-all DROP.
+        int guard_v4_rule = 0;
 #ifdef ENABLE_IPV6
-            if (covers_v6 && !guard_v6_rule)
-            {
-                guard_v6_rule = i + 1;
-            }
+        int guard_v6_rule = 0;
 #endif
-            continue;
-        }
-
-        if (f->action == 0 && f->block_time > 0)
+        for (int k = 0; k < i; k++)
         {
-#ifdef ENABLE_IPV6
-            if (covers_v4 && covers_v6 && !checked_v4 && !checked_v6 &&
-                guard_v4_rule == guard_v6_rule)
+            const filter_rule_cfg_t *g = &cfg->filters[k];
+            if (!g->set || !g->enabled || rule_has_rate_cond(g) || rule_has_ip_hdr_cond(g))
             {
-                checked_v4 = 1;
-                checked_v6 = 1;
-                if (guard_v4_rule > 0)
-                {
-                    audit_info("Catch-all blocking DROP Filter #%d (block_time=%d) is preceded by non-blocking "
-                               "UDP ephemeral port (%d-%d) guard Filter #%d; outbound UDP config OK.",
-                               i + 1, f->block_time, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX, guard_v4_rule);
-                }
-                else
-                {
-                    audit_warn(warnings,
-                               "Catch-all blocking DROP Filter #%d (block_time=%d) has no prior non-blocking rule for "
-                               "udp_dport='%d-%d'; lagging unconnected-UDP replies may ban legitimate peers. "
-                               "Consider adding { action = 0, udp_enabled = true, udp_dport = \"%d-%d\", block_time = 0 } before it.",
-                               i + 1, f->block_time, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX,
-                               OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX);
-                }
                 continue;
             }
-#endif
-            if (covers_v4 && !checked_v4)
+            if (!(g->action == 1 || g->block_time == 0))
             {
-                checked_v4 = 1;
-                if (guard_v4_rule > 0)
-                {
-                    audit_info("Catch-all blocking IPv4 DROP Filter #%d (block_time=%d) is preceded by non-blocking "
-                               "UDP ephemeral port (%d-%d) guard Filter #%d; outbound IPv4 UDP config OK.",
-                               i + 1, f->block_time, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX, guard_v4_rule);
-                }
-                else
-                {
-                    audit_warn(warnings,
-                               "Catch-all blocking IPv4 DROP Filter #%d (block_time=%d) has no prior non-blocking rule for "
-                               "udp_dport='%d-%d'; lagging unconnected-UDP replies may ban legitimate peers. "
-                               "Consider adding { action = 0, udp_enabled = true, udp_dport = \"%d-%d\", block_time = 0 } before it.",
-                               i + 1, f->block_time, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX,
-                               OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX);
-                }
+                continue;
+            }
+            int g_matches =
+                (g->udp.enabled == 1 && !g->udp.sport && port_range_covers_outbound(g->udp.dport)) ||
+                (g->tcp.enabled != 1 && g->udp.enabled != 1 && g->icmp.enabled != 1);
+            if (!g_matches)
+            {
+                continue;
+            }
+            int g_fam = filter_ip_version(g);
+            if (covers_v4 && !guard_v4_rule && (g_fam == 0 || g_fam == 4) &&
+                ipv4_field_is_wildcard(g->ip.src_ip) &&
+                ipv4_opt_covers(g->ip.dst_ip, f->ip.dst_ip))
+            {
+                guard_v4_rule = k + 1;
             }
 #ifdef ENABLE_IPV6
-            if (covers_v6 && !checked_v6)
+            if (covers_v6 && !guard_v6_rule && (g_fam == 0 || g_fam == 6) &&
+                !g->ip.src_ip6 &&
+                ipv6_opt_covers(g->ip.dst_ip6, f->ip.dst_ip6))
             {
-                checked_v6 = 1;
-                if (guard_v6_rule > 0)
-                {
-                    audit_info("Catch-all blocking IPv6 DROP Filter #%d (block_time=%d) is preceded by non-blocking "
-                               "UDP ephemeral port (%d-%d) guard Filter #%d; outbound IPv6 UDP config OK.",
-                               i + 1, f->block_time, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX, guard_v6_rule);
-                }
-                else
-                {
-                    audit_warn(warnings,
-                               "Catch-all blocking IPv6 DROP Filter #%d (block_time=%d) has no prior non-blocking rule for "
-                               "udp_dport='%d-%d'; lagging unconnected-UDP replies may ban legitimate peers. "
-                               "Consider adding { action = 0, udp_enabled = true, udp_dport = \"%d-%d\", block_time = 0 } before it.",
-                               i + 1, f->block_time, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX,
-                               OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX);
-                }
+                guard_v6_rule = k + 1;
             }
 #endif
         }
+
+#ifdef ENABLE_IPV6
+        if (covers_v4 && covers_v6 && !checked_v4 && !checked_v6 &&
+            guard_v4_rule == guard_v6_rule)
+        {
+            checked_v4 = 1;
+            checked_v6 = 1;
+            if (guard_v4_rule > 0)
+            {
+                audit_info("Catch-all blocking DROP Filter #%d (block_time=%d) is preceded by non-blocking "
+                           "UDP ephemeral port (%d-%d) guard Filter #%d; outbound UDP config OK.",
+                           i + 1, f->block_time, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX, guard_v4_rule);
+            }
+            else
+            {
+                audit_warn(warnings,
+                           "Catch-all blocking DROP Filter #%d (block_time=%d) has no prior non-blocking rule for "
+                           "udp_dport='%d-%d'; lagging unconnected-UDP replies may ban legitimate peers. "
+                           "Consider adding { action = 0, udp_enabled = true, udp_dport = \"%d-%d\", block_time = 0 } before it.",
+                           i + 1, f->block_time, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX,
+                           OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX);
+            }
+            continue;
+        }
+#endif
+        if (covers_v4 && !checked_v4)
+        {
+            checked_v4 = 1;
+            if (guard_v4_rule > 0)
+            {
+                audit_info("Catch-all blocking IPv4 DROP Filter #%d (block_time=%d) is preceded by non-blocking "
+                           "UDP ephemeral port (%d-%d) guard Filter #%d; outbound IPv4 UDP config OK.",
+                           i + 1, f->block_time, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX, guard_v4_rule);
+            }
+            else
+            {
+                audit_warn(warnings,
+                           "Catch-all blocking IPv4 DROP Filter #%d (block_time=%d) has no prior non-blocking rule for "
+                           "udp_dport='%d-%d'; lagging unconnected-UDP replies may ban legitimate peers. "
+                           "Consider adding { action = 0, udp_enabled = true, udp_dport = \"%d-%d\", block_time = 0 } before it.",
+                           i + 1, f->block_time, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX,
+                           OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX);
+            }
+        }
+#ifdef ENABLE_IPV6
+        if (covers_v6 && !checked_v6)
+        {
+            checked_v6 = 1;
+            if (guard_v6_rule > 0)
+            {
+                audit_info("Catch-all blocking IPv6 DROP Filter #%d (block_time=%d) is preceded by non-blocking "
+                           "UDP ephemeral port (%d-%d) guard Filter #%d; outbound IPv6 UDP config OK.",
+                           i + 1, f->block_time, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX, guard_v6_rule);
+            }
+            else
+            {
+                audit_warn(warnings,
+                           "Catch-all blocking IPv6 DROP Filter #%d (block_time=%d) has no prior non-blocking rule for "
+                           "udp_dport='%d-%d'; lagging unconnected-UDP replies may ban legitimate peers. "
+                           "Consider adding { action = 0, udp_enabled = true, udp_dport = \"%d-%d\", block_time = 0 } before it.",
+                           i + 1, f->block_time, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX,
+                           OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX);
+            }
+        }
+#endif
     }
 }
 #endif
 
-static void audit_catchall_icmp(const config__t *cfg, int *warnings)
+static void audit_catchall_icmp(const config__t *cfg, const audit_local_ips_t *local_ips, int *warnings)
 {
-    int allow_icmp4_rule = 0;
     int checked_v4 = 0;
 #ifdef ENABLE_IPV6
-    int allow_icmp6_rule = 0;
     int checked_v6 = 0;
 #endif
 
     for (int i = 0; i < cfg->filters_cnt; i++)
     {
         const filter_rule_cfg_t *f = &cfg->filters[i];
-        if (!f->set || !f->enabled)
+        if (!f->set || !f->enabled || rule_has_rate_cond(f) || rule_has_ip_hdr_cond(f))
         {
             continue;
         }
 
-        if (rule_has_rate_cond(f) || rule_has_ip_hdr_cond(f))
+        int no_l4 = (f->tcp.enabled != 1 && f->udp.enabled != 1 && f->icmp.enabled != 1);
+        if (f->action != 0 || !(no_l4 || (f->icmp.enabled == 1 && f->icmp.type < 0 && f->icmp.code < 0)))
         {
             continue;
         }
 
         int fam = filter_ip_version(f);
-        int no_l4 = (f->tcp.enabled != 1 && f->udp.enabled != 1 && f->icmp.enabled != 1);
-
-        // Track preceding broad ICMP ALLOW rules.
-        if (f->action == 1 && (f->icmp.enabled == 1 || no_l4))
-        {
-            if (!allow_icmp4_rule && (fam == 0 || fam == 4) &&
-                ipv4_field_is_wildcard(f->ip.src_ip) && ipv4_field_is_wildcard(f->ip.dst_ip))
-            {
-                allow_icmp4_rule = i + 1;
-            }
+        int covers_v4 = (fam == 0 || fam == 4) &&
+                        ipv4_field_is_wildcard(f->ip.src_ip) &&
+                        dst4_targets_local(f->ip.dst_ip, local_ips);
 #ifdef ENABLE_IPV6
-            if (!allow_icmp6_rule && (fam == 0 || fam == 6) &&
-                !f->ip.src_ip6 && !f->ip.dst_ip6)
-            {
-                allow_icmp6_rule = i + 1;
-            }
+        int covers_v6 = (fam == 0 || fam == 6) &&
+                        !f->ip.src_ip6 &&
+                        dst6_targets_local(f->ip.dst_ip6, local_ips);
 #endif
-            continue;
-        }
 
-        // Detect catch-all DROP rules (protocol-agnostic or broad ICMP DROP).
-        if (f->action == 0 && (no_l4 || (f->icmp.enabled == 1 && f->icmp.type < 0 && f->icmp.code < 0)))
+        int allow_icmp4_rule = 0;
+#ifdef ENABLE_IPV6
+        int allow_icmp6_rule = 0;
+#endif
+        for (int k = 0; k < i; k++)
         {
-            if (!checked_v4 && (fam == 0 || fam == 4) &&
-                ipv4_field_is_wildcard(f->ip.src_ip) && ipv4_field_is_wildcard(f->ip.dst_ip))
+            const filter_rule_cfg_t *g = &cfg->filters[k];
+            if (!g->set || !g->enabled || g->action != 1 || rule_has_rate_cond(g) || rule_has_ip_hdr_cond(g))
             {
-                checked_v4 = 1;
-                if (allow_icmp4_rule > 0)
-                {
-                    audit_info("Catch-all IPv4 DROP Filter #%d is preceded by ICMPv4 ALLOW Filter #%d; ICMPv4 config OK.",
-                               i + 1, allow_icmp4_rule);
-                }
-                else
-                {
-                    audit_warn(warnings,
-                               "Catch-all IPv4 DROP Filter #%d has no preceding ICMPv4 ALLOW rule; "
-                               "normal ICMPv4 (e.g. ping / diagnostics) will be dropped. "
-                               "Consider adding an ICMPv4 ALLOW rule before it.",
-                               i + 1);
-                }
+                continue;
+            }
+            int g_no_l4 = (g->tcp.enabled != 1 && g->udp.enabled != 1 && g->icmp.enabled != 1);
+            if (!(g->icmp.enabled == 1 || g_no_l4))
+            {
+                continue;
+            }
+            int g_fam = filter_ip_version(g);
+            if (covers_v4 && !allow_icmp4_rule && (g_fam == 0 || g_fam == 4) &&
+                ipv4_field_is_wildcard(g->ip.src_ip) &&
+                ipv4_opt_covers(g->ip.dst_ip, f->ip.dst_ip))
+            {
+                allow_icmp4_rule = k + 1;
             }
 #ifdef ENABLE_IPV6
-            if (!checked_v6 && (fam == 0 || fam == 6) &&
-                !f->ip.src_ip6 && !f->ip.dst_ip6)
+            if (covers_v6 && !allow_icmp6_rule && (g_fam == 0 || g_fam == 6) &&
+                !g->ip.src_ip6 &&
+                ipv6_opt_covers(g->ip.dst_ip6, f->ip.dst_ip6))
             {
-                checked_v6 = 1;
-                if (allow_icmp6_rule > 0)
-                {
-                    audit_info("Catch-all IPv6 DROP Filter #%d is preceded by ICMPv6 ALLOW Filter #%d; ICMPv6 config OK.",
-                               i + 1, allow_icmp6_rule);
-                }
-                else
-                {
-                    audit_warn(warnings,
-                               "Catch-all IPv6 DROP Filter #%d has no preceding ICMPv6 ALLOW rule; "
-                               "normal ICMPv6 (e.g. ping6 / diagnostics) will be dropped. "
-                               "Consider adding an ICMPv6 ALLOW rule before it.",
-                               i + 1);
-                }
+                allow_icmp6_rule = k + 1;
             }
 #endif
         }
+
+        if (covers_v4 && !checked_v4)
+        {
+            checked_v4 = 1;
+            if (allow_icmp4_rule > 0)
+            {
+                audit_info("Catch-all IPv4 DROP Filter #%d is preceded by ICMPv4 ALLOW Filter #%d; ICMPv4 config OK.",
+                           i + 1, allow_icmp4_rule);
+            }
+            else
+            {
+                audit_warn(warnings,
+                           "Catch-all IPv4 DROP Filter #%d has no preceding ICMPv4 ALLOW rule; "
+                           "normal ICMPv4 (e.g. ping / diagnostics) will be dropped. "
+                           "Consider adding an ICMPv4 ALLOW rule before it.",
+                           i + 1);
+            }
+        }
+#ifdef ENABLE_IPV6
+        if (covers_v6 && !checked_v6)
+        {
+            checked_v6 = 1;
+            if (allow_icmp6_rule > 0)
+            {
+                audit_info("Catch-all IPv6 DROP Filter #%d is preceded by ICMPv6 ALLOW Filter #%d; ICMPv6 config OK.",
+                           i + 1, allow_icmp6_rule);
+            }
+            else
+            {
+                audit_warn(warnings,
+                           "Catch-all IPv6 DROP Filter #%d has no preceding ICMPv6 ALLOW rule; "
+                           "normal ICMPv6 (e.g. ping6 / diagnostics) will be dropped. "
+                           "Consider adding an ICMPv6 ALLOW rule before it.",
+                           i + 1);
+            }
+        }
+#endif
     }
 }
 
@@ -1135,12 +1218,28 @@ int audit_config(const config__t *cfg)
 #endif
 
 #ifdef ENABLE_OUTBOUND_BYPASS
-    audit_outbound_port_traps(cfg, &warnings);
+    audit_outbound_port_traps(cfg, &local_ips, &warnings);
 #endif
 
     audit_rule_semantics(cfg, &warnings);
-    audit_catchall_icmp(cfg, &warnings);
+    audit_catchall_icmp(cfg, &local_ips, &warnings);
     audit_rule_shadowing(cfg, &warnings);
+
+    for (int i = 0; i < cfg->filters_cnt; i++)
+    {
+        const filter_rule_cfg_t *f = &cfg->filters[i];
+        if (!f->set || !f->enabled)
+        {
+            continue;
+        }
+
+        const char *dead_reason = NULL;
+        if (audit_rule_is_dead(cfg, i, &dead_reason))
+        {
+            audit_info("Filter #%d is dead and will be skipped at load time (%s).",
+                       i + 1, dead_reason ? dead_reason : "unreachable");
+        }
+    }
 
     return warnings;
 }

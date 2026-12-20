@@ -682,16 +682,7 @@ static int update_filters_impl(int map_filters, int map_policy, config__t *cfg, 
     {
         filter_rule_cfg_t *rule = &cfg->filters[i];
         if (!rule->set || !rule->enabled) continue;
-        if (prune_dead)
-        {
-            const char *dead_reason = NULL;
-            if (audit_rule_is_dead(cfg, i, &dead_reason))
-            {
-                fprintf(stderr, "[INFO] [audit] Skipping dead Filter #%d at load time (%s).\n",
-                        i + 1, dead_reason ? dead_reason : "unreachable");
-                continue;
-            }
-        }
+        if (prune_dead && audit_rule_is_dead(cfg, i, NULL)) continue;
         if (compile_filter(rule, i, &next[count]) != 0)
         {
             fprintf(stderr, "Invalid filter #%d.\n", i + 1);
