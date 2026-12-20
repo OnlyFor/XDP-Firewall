@@ -1,7 +1,7 @@
 #pragma once
 
 // Enables dynamic filters.
-// Disable this for better performance if you only plan on adding entries to the block and drop maps.
+// ENABLE_ALLOW_CACHE, ENABLE_OUTBOUND_BYPASS and ENABLE_TCP_INBOUND_SOCK_CHECK require this option.
 #define ENABLE_FILTERS
 
 // Enables IPv4 range drop map.
@@ -15,16 +15,13 @@
 // Decrease this value if you receive errors related to the BPF program being too large.
 #define MAX_FILTERS 1000
 
-// Feel free to comment this out if you don't want the `blocked` entry on the stats map to be incremented every single time a packet is dropped from the source IP being on the blocked map.
-// Commenting this line out should increase performance when blocking malicious traffic.
+// Count packets dropped by an existing ban under DROP_BLOCK_MAP.
 #define DO_STATS_ON_BLOCK_MAP
 
 // Similar to DO_STATS_ON_BLOCK_MAP, but for IPv4 range drop map.
 // #define DO_STATS_ON_IP_RANGE_DROP_MAP
 
-// When this is defined, a check will occur inside the IPv4 and IPv6 filters.
-// For IPv6 packets, if no IPv6 source/destination IP addresses are set, but there is an IPv4 address, it will ignore the filter.
-// The same goes for IPv4, if there is no IPv4 source/destination IP addresses set, if an IPv6 address is set, it will ignore the filter.
+// Restrict single-family address rules to that IP family. Dual-stack rules use the addresses for the packet family.
 #define ALLOW_SINGLE_IP_V4_V6
 
 // Enables filter logging through XDP.
@@ -34,20 +31,16 @@
 // Maximum interfaces the firewall can attach to.
 #define MAX_INTERFACES 6
 
-// NOTE - If you're receiving a high volume of spoofed packets, it is recommended you disable rate limiting below.
-// This is because the PPS/BPS counters are updated for every packet and with a spoofed attack, the LRU map will recycle a lot of entries resulting in additional load on the CPU.
-// Enable source IP rate limiting.
+// Enable source IP accounting. Outbound bypass can skip inbound counters.
+// ENABLE_ALLOW_CACHE requires both source IP and flow accounting.
 #define ENABLE_RL_IP
 
 // Enable source flow rate limiting.
 #define ENABLE_RL_FLOW
 
 // BPF LRU Map 容量档位（由 Makefile 根据本机内存自动传入 XDPFW_MEM_TIER，亦可 `make MEM_TIER=1g|2g|4g|high` 手动指定）：
-//   以下为默认开启 IPv6 且关闭 ENABLE_PERCPU_LRU 时的全套锁定内核内存估算（含辅助限速/日志/扫描 LRU）：
-//   1 (<=1.5G, 512M–1G 小鸡): 16384 主表（锁定内核内存 ~25 MB，更利于 L3 Cache 命中）
-//   2 (<=3G,   2G VPS):       32768 主表（~45 MB）
-//   3 (<=6G,   4G VPS):       65536 / 65535 主表（~85 MB）
-//   4 (>6G,    8G+ 机器默认): 100000 / 65535 主表（~120 MB）
+// 各档主表容量见下方 MAX_RL_IP / MAX_RL_FLOW / MAX_BLOCK / MAX_ALLOW，按单张表计算。
+// 实际内存还取决于封禁表容量覆盖值、启用的功能、辅助表和 CPU 数量。
 #ifndef XDPFW_MEM_TIER
 #define XDPFW_MEM_TIER 4
 #endif
@@ -81,29 +74,21 @@
 #define MAX_ALLOW 65535
 #endif
 
-// 多核无锁 LRU 优化（默认关闭；1G 及以下网口/小内存/单队列个人 VPS 建议保持关闭，
-// 仅在 10G+ 多队列高并发机器上按需开启）：
-//   - map_ip_stats / map_flow_stats / map_udp_unconn_ip_stats / map_syn_rl / map_icmp_rl（及 v6 版）
-//     使用 BPF_MAP_TYPE_LRU_PERCPU_HASH + BPF_F_NO_COMMON_LRU，
-//     map_outbound_udp_port_stats / map_syn_global_rl / map_icmp_global_rl / map_tcp_no_sock_global_rl
-//     切换为 BPF_MAP_TYPE_PERCPU_ARRAY，计数改用普通自增，消除多核 RSS 下的 Cache Line Bouncing 和每包 LOCK XADD；
-//   - map_allow / map_allow_ip / map_outbound_log / map_port_scan（及 v6 版）附加 BPF_F_NO_COMMON_LRU，
-//     每核维护独立 LRU 淘汰队列，消除随机源 IP 洪水时的全局 LRU 锁争用。
-// 注意：开启后各限速统计表（ip/flow/udp_unconn_ip/syn/icmp，v4/v6）按 possible_cpus 分配 per-CPU value（每核约增 ~10+ MB 锁定内存），
-//       BPF_F_NO_COMMON_LRU 也会将各表容量按 possible_cpus 静态切分（不可跨核借用），
-//       且单 IP 跨多核分散流量时 ip_pps/ip_bps 为单核口径。注释掉即使用全局共享 LRU。
+// 默认共享限速计数。开启后，IP、流、未连接 UDP、SYN、ICMP 等限速按 CPU 计数，
+// 包括相应的端口桶和全局桶。跨核流量可能合计超过配置阈值，内存随 possible_cpus 增加。
+// BPF_F_NO_COMMON_LRU 将淘汰队列按核分开，放行授权与封禁仍跨核共享。
 // #define ENABLE_PERCPU_LRU
 
 // Enables IPv6.
-// If you're not using IPv6, this will speed up performance of the XDP program.
+// Disable only if IPv6 filtering is unnecessary.
 #define ENABLE_IPV6
 
 // If enabled, uses BPF open-coded numeric iterator bpf_for() (Linux 6.4+) for the Stage 7 rule loop,
 // avoiding bpf_loop() callback indirection overhead. Comment out to fall back to USE_NEW_LOOP (bpf_loop).
 #define USE_BPF_FOR
 
-// If enabled, uses a newer bpf_loop() function when choosing a source port for a new connection.
-// This allows for a much higher source port range. However, it requires a more recent kernel.
+// Use bpf_loop() for Stage 7 when USE_BPF_FOR is disabled.
+// The TCP Fast Open option parser uses bpf_loop() independently.
 #define USE_NEW_LOOP
 
 // Whether to enable chaining multiple XDP programs with this tool (1 = enable. 0 = disable).
@@ -130,10 +115,9 @@
 // 最多可以定义的 IP6 数
 #define MAX_MY_IP6S 32
 
-// 将 arp_enabled / ndp_enabled 及前 RODATA_MAX_MY_IPS(4) 个本机 IPv4/IPv6 放入只读 .rodata.cfg 段：
-// 内核加载时冻结为常量并由 JIT 直接折叠为寄存器立即数，每包 Stage 1 立省 2 次 Map Lookup；
-// 若配置的本机 IP 超过 4 个，自动回退到 map_my_ip / map_my_ip6 哈希表。
-// 注意：开启后 my_ips / my_ip6s 在程序加载时冻结，修改后需重启 xdpfw 生效（注释掉可恢复热重载）。
+// 加载时将开关和每个地址族的前 RODATA_MAX_MY_IPS / RODATA_MAX_MY_IP6S 个地址写入 .rodata.cfg。
+// 列表超过对应容量时，内联地址未命中再查 map_my_ip / map_my_ip6。
+// 启用后修改 my_ips / my_ip6s 需重启，包括超出只读段容量的地址。
 #define ENABLE_RODATA_MY_IP
 #define RODATA_MAX_MY_IPS   4
 #define RODATA_MAX_MY_IP6S  4
@@ -146,12 +130,12 @@
 // 过滤常见的 VPS UDP 垃圾流量
 #define ENABLE_UDP_JUNK_FILTER
 
-// 入站纯 SYN 独立限速（仅统计 syn && !ack，不受已建立连接 ACK/数据流干扰；对已建立连接零开销）：
+// 入站纯 SYN 独立限速（统计 SYN 置位且 ACK、RST、FIN 均未置位的报文）：
 //   - 全局总桶（TCP_SYN_GLOBAL_MAX_PPS）位于 Stage 5 前置，超限仅丢弃不拉黑，防随机源 IP SYN Flood；
 //   - 单 IP 双档限速位于 Stage 7 放行分支，自动豁免显式 src_ip/src_ip6 白名单规则：
-//     * 陌生 IP（不在 map_allow_ip 中）：超过 TCP_SYN_IP_COLD_MAX_PPS（默认 15 PPS）且 <= MAX_PPS 时只丢不封
+//     * 陌生 IP（无有效护盾）：超过 TCP_SYN_IP_COLD_MAX_PPS（默认 15 PPS）且 <= MAX_PPS 时只丢不封
 //       （压制半开扫描同时避免冷启动并发误封），超过 TCP_SYN_IP_MAX_PPS（默认 40 PPS）再拉黑；
-//     * 已知对端/NAT（在 map_allow_ip 中）：放宽至 TCP_SYN_IP_MAX_PPS（默认 40 PPS），超限保留护盾只丢不封，
+//     * 已知对端/NAT（有有效护盾）：放宽至 TCP_SYN_IP_MAX_PPS（默认 40 PPS），超限保留护盾只丢不封，
 //       仅超过 TCP_SYN_IP_SHIELD_REVOKE_PPS（默认 200 PPS）才吊销护盾并拉黑；
 //   - 对应阈值设为 0 即编译期关闭该项（TCP_SYN_IP_COLD_MAX_PPS 设为 0 则统一使用 TCP_SYN_IP_MAX_PPS）。
 #define TCP_SYN_IP_COLD_MAX_PPS      15  // 陌生 IP（无 map_allow_ip）纯 SYN 上限（PPS），0 = 复用 MAX_PPS
@@ -184,7 +168,7 @@
 
 // 入站 TCP 的 socket 状态检查与缓存授权。只在 Stage 7 规则允许或默认放行的路径上执行。
 //   - 显式来源 ALLOW（IPv4 前缀长度 > 0 或指定 IPv6 地址）沿用原有豁免，跳过入站 socket 检查。
-//     出站临时端口仍由出站旁路处理。普通缓存命中时不重复查 socket，超速时撤销缓存和共享护盾并重走规则。
+//     出站临时端口仍由出站旁路处理。有效缓存命中时跳过入站 socket 检查。单流软超限使该流重走规则，IP 软超限还会撤销非豁免的入站授权。
 //   - 纯 SYN 不走缓存，通过规则和 SYN 限速后清除同五元组的旧缓存，保留其他流共用的 IP 护盾。
 //   - 普通入站 TCP 仅在看到 ESTABLISHED 且 ACK 置位、无 SYN/FIN/RST 时允许新建缓存和 IP 护盾。
 //     仍需命中 allow_time > 0 的规则且未超速。半连接、有效的 SYN Cookie ACK 和关闭中的连接交由协议栈处理。
@@ -203,7 +187,7 @@
 #endif
 
 // 全局 ICMP / ICMPv6 独立限速（仅作用于非 NDP 报文，豁免 NDP 134 RA / 135 NS / 136 NA）：
-//   - 全局总桶（ICMP_GLOBAL_MAX_PPS）位于 Stage 4 前置，超限仅丢弃不拉黑，防伪造源 ICMP Flood；
+//   - 错误报文和非错误报文分别计数（各用 ICMP_GLOBAL_MAX_PPS）位于 Stage 4 前置，超限仅丢弃不拉黑，防伪造源 ICMP Flood；
 //   - 单 IP 限速（ICMP_IP_MAX_PPS）位于 Stage 7 放行分支，自动豁免显式 src_ip/src_ip6 白名单规则，
 //     超限丢弃并可选拉黑（ICMP_IP_BLOCK_TIME 秒，0 = 只丢不封）；
 //   - 对应阈值设为 0 即编译期关闭该项。
@@ -356,8 +340,8 @@ UDP_JUNK_PORTS(HOT_ASSERT_NO_UDP_JUNK_PORT, HOT_ASSERT_NO_UDP_JUNK_RANGE)
 #endif
 
 // 有效五元组缓存命中后跳过规则扫描。动态规则表切换时，旧五元组和规则授予的护盾按代失效。
-// TCP 五元组还需匹配当前入站护盾的 admission_id。续期沿用原值，重新授权会换号。
-// ALLOW_CACHE_MAX_* 是软阈值。超速时重新扫描规则，降速后才可重新缓存。
+// TCP 五元组校验入站护盾的 admission_id，UDP 校验独立授权编号且不授予 IP 护盾。
+// 严格超过任一启用的 ALLOW_CACHE_MAX_* 软阈值时重扫规则。软超限本身不触发封禁。
 #define ENABLE_ALLOW_CACHE
 
 #ifdef ENABLE_ALLOW_CACHE
@@ -435,7 +419,7 @@ UDP_JUNK_PORTS(JUNK_ASSERT_NO_OUTBOUND_OVERLAP_PORT, JUNK_ASSERT_NO_OUTBOUND_OVE
 // 活跃期间每半个 TTL 滑动续期一次。出站护盾有独立有效期，不受动态规则重载影响。
 // 成功的动态封禁和手动封禁撤销两种授权。开启入站 TCP 检查时，仅已建立连接及显式来源白名单
 // 可通过 TCP 规则获得入站护盾。入站 UDP 仅写五元组缓存。
-// Stage 7 入站软超限仅撤销入站授权（含新五元组、纯 SYN 和 ICMP），显式来源 ALLOW 保持优先。
+// Stage 7 入站 IP 软超限仅撤销入站授权（含新五元组、纯 SYN 和 ICMP），显式来源 ALLOW 保持优先。
 // 有效出站护盾继续豁免未监听端口及通用软丢弃的扫描记分。超速的临时端口滞后回包仍可能命中动态封禁。
 #define OUTBOUND_BYPASS_ALLOW_IP_TIME 300
 #if OUTBOUND_BYPASS_ALLOW_IP_TIME < 0
@@ -574,12 +558,12 @@ UDP_JUNK_PORTS(JUNK_ASSERT_NO_OUTBOUND_OVERLAP_PORT, JUNK_ASSERT_NO_OUTBOUND_OVE
 //     2. Stage 7 命中宽泛 ALLOW 规则或默认 PASS，但宿主机无对应监听 socket（sk == NULL）的未开放 TCP/UDP 端口：
 //        禁止写入 map_allow / map_allow_ip。未封禁时，纯 SYN 和 UDP 记 PASS_CLOSED_PORT，
 //        开启入站 TCP 检查后，孤儿包按检查结果记 PASS_TCP_ORPHAN_ACK 或 DROP_TCP_NO_SOCK；
-//   - 单/双端口滞后重传或输错端口反复命中（A->A 或 A->B->A）时 strikes 不递增（永远只丢/透传不封）；
-//   - 在 PORT_SCAN_WINDOW_SEC 秒固定窗口内连续撞击 >= PORT_SCAN_STRIKES 个不同目的端口，判定为低速跨端口扫描，
+// 固定窗口内只对最近两次计分的目的端口去重。默认第 3 个不同端口触发，调高阈值后按计分次数判断。
+// 达到阈值后不再去重，封禁失败后 250 毫秒内继续丢包，之后可重试。
 //     成功写入 map_block 后封禁 PORT_SCAN_BLOCK_TIME 秒并记 DROP_PORT_SCAN，写入失败时丢包并记 DROP_PORT_SCAN_FAILED。
 //   - 注意：依赖 ENABLE_OUTBOUND_BYPASS 约束本机出站临时端口范围（关闭出站旁路时自动禁用，避免误封滞后出站回包），
 //     且路径 2 假设服务运行在宿主机本地（无 PREROUTING DNAT / Docker bridge 转发）。
-#define PORT_SCAN_STRIKES    3     // 触发封禁的不同目的端口踩雷次数（>= 2 启用，0 = 关闭）
+#define PORT_SCAN_STRIKES    3     // 固定窗口内触发封禁的计分次数（>= 2 启用，0 = 关闭）
 #define PORT_SCAN_WINDOW_SEC 60    // 踩雷统计时间窗口（秒）
 #define PORT_SCAN_BLOCK_TIME 900   // 命中跨端口扫描后的封禁秒数（默认 15 分钟，与 JUNK_FILTER_BLOCK_TIME 对齐）
 #define PORT_SCAN_RL_MAX     4096  // 踩雷状态 LRU 容量（v4/v6 合计 ~0.4 MB）

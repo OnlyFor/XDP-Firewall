@@ -114,7 +114,7 @@ int open_cfg(FILE** file, const char *file_name)
  *
  * @param file A pointer to the file to close.
  *
- * @param return 0 on success or error value of fclose().
+ * @return 0 on success or error value of fclose().
  */
 int close_cfg(FILE* file)
 {
@@ -125,7 +125,7 @@ int close_cfg(FILE* file)
  * Reads contents from the config file.
  *
  * @param file The file pointer.
- * @param buffer The buffer to store the data in (manually allocated).
+ * @param buffer Receives the allocated contents. The caller frees the buffer on success.
  */
 int read_cfg(FILE* file, char** buffer)
 {
@@ -997,7 +997,7 @@ int validate_filter(const filter_rule_cfg_t *filter)
  * @param cfg A pointer to the config.
  * @param file_path The file path to store the config into.
  *
- * @param return 0 on success or 1 on failure.
+ * @return 0 on success or 1 on failure.
  */
 int save_cfg(config__t* cfg, const char* file_path)
 {
@@ -1551,7 +1551,6 @@ void set_cfg_defaults(config__t* cfg)
     cfg->stats_per_second = 0;
     cfg->stdout_update_time = 10000;
 
-    // cfg->my_ip = NULL;
     cfg->my_ips_cnt = 0;
 
     for (int i = 0; i < MAX_MY_IPS; i++)

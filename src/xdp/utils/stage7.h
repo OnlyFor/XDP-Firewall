@@ -469,8 +469,7 @@ static __always_inline int udp_hard_exceeded(u64 pps, u64 bps)
 
 // Bounded pass for unconnected local ephemeral UDP sockets (BPF_TCP_CLOSE):
 //   1. Read-only port-bucket saturation short-circuit (O(1) drop on spoofed-source floods before LRU
-//      and Stage 7 rule scan; intentionally precedes src_ip ALLOW exemptions since MAX_IP < PORT_MAX
-//      ensures single-IP traffic defers via step 2 before saturating the port bucket);
+//      and the rule scan). An already saturated port also drops explicit source ALLOW traffic.
 //   2. Dedicated per-IP LRU stats (isolated from inbound map_ip_stats) + per-flow stats:
 //      on Tier-1/Tier-2 excess, defers to Stage 7 rule loop (without charging the port bucket) so
 //      explicit src_ip/src_ip6 ALLOW whitelists are exempt, while non-whitelisted traffic fails closed;

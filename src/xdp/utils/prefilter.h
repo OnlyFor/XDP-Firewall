@@ -356,7 +356,7 @@ static __always_inline int prefilter_icmp6(
     }
 
     // Global rate-limit non-NDP ICMPv6 (Case A NDP 134/135/136 is intentionally exempt).
-    // Per-IP ICMP rate limiting runs after Stage 7 so explicit src_ip6 whitelists are exempt.
+    // Per-IP ICMP rate limiting runs in Stage 7 after rule matching so explicit source ALLOW rules are exempt.
 #ifdef ENABLE_ICMP_GLOBAL_RL
     int is_icmp6_err = (type <= 4);
     if (unlikely(icmp_global_rl_check(now, is_icmp6_err) > ICMP_GLOBAL_MAX_PPS))
@@ -404,7 +404,7 @@ static __always_inline int prefilter_tcp_junk(
 #if JUNK_FILTER_BLOCK_TIME == 0 && !defined(ENABLE_TCP_SYN_GLOBAL_RL)
     (void)now;
 #endif
-    // RFC 7126: Drop TCP packets carrying IPv4 Options (ihl > 5).
+    // Local policy drops TCP packets carrying IPv4 Options (ihl > 5).
     if (unlikely(iph && iph->ihl != 5))
     {
         inc_pkt_stats(stats, XDP_REASON_DROP_TCP_MALFORMED);
@@ -523,7 +523,7 @@ static __always_inline int prefilter_tcp_junk(
         }
 
         // Global pure-SYN flood cap runs in Stage 5 before inbound LRU/filter work.
-        // Per-IP pure-SYN rate limiting runs after Stage 7 so explicit src_ip whitelists are exempt.
+        // Per-IP pure-SYN rate limiting runs in Stage 7 after rule matching so explicit source ALLOW rules are exempt.
 #ifdef ENABLE_TCP_SYN_GLOBAL_RL
         if (unlikely(syn_global_rl_check(now) > TCP_SYN_GLOBAL_MAX_PPS))
         {
@@ -595,7 +595,7 @@ static __always_inline int prefilter_udp_junk(
 #if JUNK_FILTER_BLOCK_TIME == 0
     (void)now;
 #endif
-    // 1. RFC 7126: Drop UDP packets carrying IPv4 Options (ihl > 5).
+    // 1. Local policy drops UDP packets carrying IPv4 Options (ihl > 5).
     if (unlikely(iph && iph->ihl != 5))
     {
         inc_pkt_stats(stats, XDP_REASON_DROP_UDP_MALFORMED);

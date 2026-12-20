@@ -132,22 +132,14 @@ static __noinline int lookup_outbound_sk6(
 #endif
 
 /**
- * Checks whether an incoming TCP or connected UDP packet belongs to a locally
- * initiated outbound socket in the current network namespace.
+ * Classify replies to local sockets in the configured ephemeral port range.
+ * Other ports skip this lookup and may still undergo inbound socket checks.
  *
- * Uses bpf_skc_lookup_tcp() for TCP so late retransmitted FIN/ACK packets during
- * TIME_WAIT are also matched cleanly instead of falling through to drop/block rules.
- * Uses bpf_sk_lookup_udp() for connected UDP sockets (there is no skc variant for UDP).
- *
- * Only inspects packets targeting the configured ephemeral port range so normal
- * inbound service traffic (e.g. 22/80/443) incurs zero socket-lookup overhead.
- * The actual socket lookups run in __noinline subprograms to keep xdp_prog_main's
- * stack frame well below the 512-byte combined BPF verifier limit.
- *
- * @return OUTBOUND_MATCH_TCP_NEW for TCP SYN_SENT SYN+ACK reply,
- *         OUTBOUND_MATCH_TCP_SYN_ACK_ESTABLISHED for a potential retransmission, OUTBOUND_MATCH_TCP for other
- *         active/closing TCP outbound states, OUTBOUND_MATCH_UDP for connected UDP, or
- *         OUTBOUND_MATCH_NONE otherwise.
+ * @return OUTBOUND_MATCH_TCP_NEW for SYN_SENT SYN+ACK, OUTBOUND_MATCH_TCP_SYN_ACK_ESTABLISHED
+ *         for a possible retransmission, or OUTBOUND_MATCH_TCP for other eligible
+ *         TCP replies (including TIME_WAIT). Connected UDP returns OUTBOUND_MATCH_UDP.
+ *         When enabled, OUTBOUND_MATCH_UDP_UNCONN requests the Stage 7 rate checks
+ *         for unconnected UDP and grants no IP shield. Otherwise OUTBOUND_MATCH_NONE.
  */
 static __always_inline int is_local_outbound_flow(
     struct xdp_md *ctx,

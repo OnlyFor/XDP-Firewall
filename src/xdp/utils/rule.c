@@ -4,7 +4,7 @@
 /**
  * Processes a filter rule.
  *
- * @param idx The rule index.
+ * @param idx Offset in the active rule bank. Logs use the original config_idx.
  * @param data A pointer to the rule context.
  *
  * @return 1 to break the loop or 0 to continue.

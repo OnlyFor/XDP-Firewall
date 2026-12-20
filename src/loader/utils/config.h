@@ -72,7 +72,7 @@ struct filter_rule_cfg
     int action;
     int block_time;
 
-    int allow_time;          // ← 新增
+    int allow_time;          // Eligible TCP/UDP cache lifetime in seconds (0 disables caching).
 
     s64 ip_pps;
     s64 ip_bps;
@@ -104,9 +104,8 @@ struct config
     int interfaces_cnt;
     char* interfaces[MAX_INTERFACES];
 
-    // char* my_ip;                          // ← 新增
-    int my_ips_cnt;                          // ← 新增
-    char* my_ips[MAX_MY_IPS];                // ← char* my_ip 改为数组
+    int my_ips_cnt;
+    char* my_ips[MAX_MY_IPS];
 
     int my_ip6s_cnt;
     char* my_ip6s[MAX_MY_IP6S];

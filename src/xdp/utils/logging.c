@@ -18,7 +18,7 @@
  * @param ip_bps The current IP BPS rate.
  * @param flow_pps The current flow PPS rate.
  * @param flow_bps The current flow BPS rate.
- * @param pkt_len The full packet length.
+ * @param pkt_len Frame length capped at 65535 bytes.
  * @param filter_id Original config index, or a negative built-in reason.
  * @param flags Event flags including the matched action.
  * @param rule_time Configured duration for the matched action, in seconds.

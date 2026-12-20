@@ -121,7 +121,7 @@ struct filter
     u8 action;
     u16 block_time;
 
-    u16 allow_time;          // ← 新增
+    u16 allow_time;          // Eligible TCP/UDP cache lifetime in seconds (0 disables caching).
 
 #ifdef ENABLE_RL_IP
     unsigned int do_ip_pps : 1;

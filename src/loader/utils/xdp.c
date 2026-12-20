@@ -195,7 +195,7 @@ int get_map_fd(struct xdp_program *prog, const char *map_name)
  * @param format The message format.
  * @param args Format arguments for the message.
  *
- * @return void
+ * @return 0 to suppress output.
  */
 static int libbpf_silent(enum libbpf_print_level level, const char *format, va_list args)
 {
@@ -263,7 +263,7 @@ struct bpf_object* get_bpf_obj(struct xdp_program* prog)
  * @param ifidx The index to the interface to attach to.
  * @param detach If above 0, attempts to detach XDP program.
  * @param force_skb If set, forces the XDP program to run in SKB mode.
- * @param force_offload If set, forces the XDP program to run in offload mode.
+ * @param force_offload Try hardware offload first, then native and generic mode.
  *
  * @return 0 on success and 1 on error.
  */
@@ -340,7 +340,7 @@ int attach_xdp(struct xdp_program *prog, char** mode, int ifidx, int detach, int
         break;
     }
 
-    // If exit is set to 1 or smode is NULL, it indicates full failure.
+    // If exit is set to 1 or *mode is NULL, it indicates full failure.
     if (exit || *mode == NULL)
     {
         return EXIT_FAILURE;
