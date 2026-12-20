@@ -37,6 +37,17 @@ static void audit_warn(int *count, const char *fmt, ...)
     }
 }
 
+static void audit_info(const char *fmt, ...)
+{
+    va_list args;
+
+    fprintf(stderr, "[INFO] [audit] ");
+    va_start(args, fmt);
+    vfprintf(stderr, fmt, args);
+    va_end(args);
+    fputc('\n', stderr);
+}
+
 static inline u32 ipv4_mask_be(u8 cidr)
 {
     if (cidr == 0)
@@ -83,106 +94,184 @@ static int iface_in_cfg(const config__t *cfg, const char *ifname)
     return 0;
 }
 
-static void add_local_v4(audit_local_ips_t *ips, u32 addr)
+static int list_has_v4(const u32 *list, int cnt, u32 addr)
 {
-    for (int i = 0; i < ips->v4_cnt; i++)
+    for (int i = 0; i < cnt; i++)
     {
-        if (ips->v4[i] == addr)
+        if (list[i] == addr)
         {
-            return;
+            return 1;
         }
     }
 
-    if (ips->v4_cnt < MAX_MY_IPS)
+    return 0;
+}
+
+static void add_v4_unique(u32 *list, int *cnt, int cap, u32 addr)
+{
+    if (list_has_v4(list, *cnt, addr))
     {
-        ips->v4[ips->v4_cnt++] = addr;
+        return;
+    }
+
+    if (*cnt < cap)
+    {
+        list[(*cnt)++] = addr;
     }
 }
 
 #ifdef ENABLE_IPV6
-static void add_local_v6(audit_local_ips_t *ips, const struct in6_addr *addr)
+static int list_has_v6(const struct in6_addr *list, int cnt, const struct in6_addr *addr)
 {
-    for (int i = 0; i < ips->v6_cnt; i++)
+    for (int i = 0; i < cnt; i++)
     {
-        if (IN6_ARE_ADDR_EQUAL(&ips->v6[i], addr))
+        if (IN6_ARE_ADDR_EQUAL(&list[i], addr))
         {
-            return;
+            return 1;
         }
     }
 
-    if (ips->v6_cnt < MAX_MY_IP6S)
+    return 0;
+}
+
+static void add_v6_unique(struct in6_addr *list, int *cnt, int cap, const struct in6_addr *addr)
+{
+    if (list_has_v6(list, *cnt, addr))
     {
-        ips->v6[ips->v6_cnt++] = *addr;
+        return;
+    }
+
+    if (*cnt < cap)
+    {
+        list[(*cnt)++] = *addr;
     }
 }
 #endif
 
-static void collect_local_ips(const config__t *cfg, audit_local_ips_t *ips)
+static void collect_local_ips(const config__t *cfg, audit_local_ips_t *ips, int *warnings)
 {
     memset(ips, 0, sizeof(*ips));
 
-    for (int i = 0; i < cfg->my_ips_cnt; i++)
+    u32 iface_v4[MAX_MY_IPS];
+    int iface_v4_cnt = 0;
+#ifdef ENABLE_IPV6
+    struct in6_addr iface_v6[MAX_MY_IP6S];
+    int iface_v6_cnt = 0;
+#endif
+
+    if (cfg->interfaces_cnt > 0)
     {
-        struct in_addr addr;
-        if (cfg->my_ips[i] && inet_pton(AF_INET, cfg->my_ips[i], &addr) == 1)
+        struct ifaddrs *ifaddr = NULL;
+        if (getifaddrs(&ifaddr) == 0)
         {
-            add_local_v4(ips, addr.s_addr);
+            for (struct ifaddrs *ifa = ifaddr; ifa; ifa = ifa->ifa_next)
+            {
+                if (!ifa->ifa_addr || !iface_in_cfg(cfg, ifa->ifa_name))
+                {
+                    continue;
+                }
+
+                if (ifa->ifa_addr->sa_family == AF_INET)
+                {
+                    const struct sockaddr_in *sin = (const struct sockaddr_in *)ifa->ifa_addr;
+                    add_v4_unique(iface_v4, &iface_v4_cnt, MAX_MY_IPS, sin->sin_addr.s_addr);
+                }
+#ifdef ENABLE_IPV6
+                else if (ifa->ifa_addr->sa_family == AF_INET6)
+                {
+                    const struct sockaddr_in6 *sin6 = (const struct sockaddr_in6 *)ifa->ifa_addr;
+                    add_v6_unique(iface_v6, &iface_v6_cnt, MAX_MY_IP6S, &sin6->sin6_addr);
+                }
+#endif
+            }
+
+            freeifaddrs(ifaddr);
+        }
+    }
+
+    if (cfg->my_ips_cnt > 0)
+    {
+        for (int i = 0; i < cfg->my_ips_cnt; i++)
+        {
+            struct in_addr addr;
+            if (!cfg->my_ips[i] || inet_pton(AF_INET, cfg->my_ips[i], &addr) != 1)
+            {
+                continue;
+            }
+
             ips->v4_from_cfg = 1;
+
+            if (iface_v4_cnt > 0 && !list_has_v4(iface_v4, iface_v4_cnt, addr.s_addr))
+            {
+                audit_warn(warnings,
+                           "my_ips entry '%s' is not present on any target interface; "
+                           "inbound XDP traffic on the target interface(s) will not match it.",
+                           cfg->my_ips[i]);
+                continue;
+            }
+
+            add_v4_unique(ips->v4, &ips->v4_cnt, MAX_MY_IPS, addr.s_addr);
+        }
+
+        // If every my_ips entry was absent from the target interface(s), still retain
+        // interface addresses (when known) so dst_ip checks do not silently skip.
+        if (ips->v4_cnt == 0 && iface_v4_cnt > 0)
+        {
+            for (int i = 0; i < iface_v4_cnt; i++)
+            {
+                add_v4_unique(ips->v4, &ips->v4_cnt, MAX_MY_IPS, iface_v4[i]);
+            }
+        }
+    }
+    else
+    {
+        for (int i = 0; i < iface_v4_cnt; i++)
+        {
+            add_v4_unique(ips->v4, &ips->v4_cnt, MAX_MY_IPS, iface_v4[i]);
         }
     }
 
 #ifdef ENABLE_IPV6
-    for (int i = 0; i < cfg->my_ip6s_cnt; i++)
+    if (cfg->my_ip6s_cnt > 0)
     {
-        struct in6_addr addr6;
-        if (cfg->my_ip6s[i] && inet_pton(AF_INET6, cfg->my_ip6s[i], &addr6) == 1)
+        for (int i = 0; i < cfg->my_ip6s_cnt; i++)
         {
-            add_local_v6(ips, &addr6);
+            struct in6_addr addr6;
+            if (!cfg->my_ip6s[i] || inet_pton(AF_INET6, cfg->my_ip6s[i], &addr6) != 1)
+            {
+                continue;
+            }
+
             ips->v6_from_cfg = 1;
+
+            if (iface_v6_cnt > 0 && !list_has_v6(iface_v6, iface_v6_cnt, &addr6))
+            {
+                audit_warn(warnings,
+                           "my_ip6s entry '%s' is not present on any target interface; "
+                           "inbound XDP traffic on the target interface(s) will not match it.",
+                           cfg->my_ip6s[i]);
+                continue;
+            }
+
+            add_v6_unique(ips->v6, &ips->v6_cnt, MAX_MY_IP6S, &addr6);
+        }
+
+        if (ips->v6_cnt == 0 && iface_v6_cnt > 0)
+        {
+            for (int i = 0; i < iface_v6_cnt; i++)
+            {
+                add_v6_unique(ips->v6, &ips->v6_cnt, MAX_MY_IP6S, &iface_v6[i]);
+            }
+        }
+    }
+    else
+    {
+        for (int i = 0; i < iface_v6_cnt; i++)
+        {
+            add_v6_unique(ips->v6, &ips->v6_cnt, MAX_MY_IP6S, &iface_v6[i]);
         }
     }
 #endif
-
-    int need_v4 = !ips->v4_from_cfg && cfg->interfaces_cnt > 0;
-#ifdef ENABLE_IPV6
-    int need_v6 = !ips->v6_from_cfg && cfg->interfaces_cnt > 0;
-#else
-    int need_v6 = 0;
-#endif
-
-    if (!need_v4 && !need_v6)
-    {
-        return;
-    }
-
-    struct ifaddrs *ifaddr = NULL;
-    if (getifaddrs(&ifaddr) != 0)
-    {
-        return;
-    }
-
-    for (struct ifaddrs *ifa = ifaddr; ifa; ifa = ifa->ifa_next)
-    {
-        if (!ifa->ifa_addr || !iface_in_cfg(cfg, ifa->ifa_name))
-        {
-            continue;
-        }
-
-        if (need_v4 && ifa->ifa_addr->sa_family == AF_INET)
-        {
-            const struct sockaddr_in *sin = (const struct sockaddr_in *)ifa->ifa_addr;
-            add_local_v4(ips, sin->sin_addr.s_addr);
-        }
-#ifdef ENABLE_IPV6
-        else if (need_v6 && ifa->ifa_addr->sa_family == AF_INET6)
-        {
-            const struct sockaddr_in6 *sin6 = (const struct sockaddr_in6 *)ifa->ifa_addr;
-            add_local_v6(ips, &sin6->sin6_addr);
-        }
-#endif
-    }
-
-    freeifaddrs(ifaddr);
 }
 
 static int ipv4_range_is_stage1_bogon(u32 ip, u8 cidr, int is_src)
@@ -211,7 +300,8 @@ static int ipv4_range_is_stage1_bogon(u32 ip, u8 cidr, int is_src)
 }
 
 static void audit_rule_ips(const filter_rule_cfg_t *f, int number,
-                           const audit_local_ips_t *local_ips, int *warnings)
+                           const audit_local_ips_t *local_ips,
+                           int *skipped_dst4, int *skipped_dst6, int *warnings)
 {
     ip_range_t src4 = {0};
     ip_range_t dst4 = {0};
@@ -257,29 +347,39 @@ static void audit_rule_ips(const filter_rule_cfg_t *f, int number,
                            "(0.0.0.0/8 or 127.0.0.0/8) and will never match.",
                            number, f->ip.dst_ip);
             }
-            else if (dst4.cidr > 0 && local_ips->v4_cnt > 0)
+            else if (dst4.cidr > 0)
             {
-                u8 msb = (u8)(ntohl(dst4.ip) >> 24);
-                int is_mcast_bcast = (dst4.cidr >= 4 && msb >= 0xE0);
-                int matched = 0;
-
-                for (int i = 0; i < local_ips->v4_cnt; i++)
+                if (local_ips->v4_cnt == 0)
                 {
-                    if (cidr4_contains(dst4.ip, dst4.cidr, local_ips->v4[i], 32))
+                    if (skipped_dst4)
                     {
-                        matched = 1;
-                        break;
+                        *skipped_dst4 = 1;
                     }
                 }
-
-                // When my_ips is active, Stage 1 drops non-my_ips destinations including mcast/bcast.
-                // When inferred from interface addresses only, skip mcast/bcast to avoid false positives.
-                if (!matched && (local_ips->v4_from_cfg || !is_mcast_bcast))
+                else
                 {
-                    audit_warn(warnings,
-                               "Filter #%d dst_ip='%s' does not match any local IPv4 address on the target interface(s) "
-                               "(source: %s); inbound XDP traffic will likely never hit this rule.",
-                               number, f->ip.dst_ip, local_ips->v4_from_cfg ? "my_ips" : "interface");
+                    u8 msb = (u8)(ntohl(dst4.ip) >> 24);
+                    int is_mcast_bcast = (dst4.cidr >= 4 && msb >= 0xE0);
+                    int matched = 0;
+
+                    for (int i = 0; i < local_ips->v4_cnt; i++)
+                    {
+                        if (cidr4_contains(dst4.ip, dst4.cidr, local_ips->v4[i], 32))
+                        {
+                            matched = 1;
+                            break;
+                        }
+                    }
+
+                    // When my_ips is active, Stage 1 drops non-my_ips destinations including mcast/bcast.
+                    // When inferred from interface addresses only, skip mcast/bcast to avoid false positives.
+                    if (!matched && (local_ips->v4_from_cfg || !is_mcast_bcast))
+                    {
+                        audit_warn(warnings,
+                                   "Filter #%d dst_ip='%s' does not match any local IPv4 address on the target interface(s) "
+                                   "(source: %s); inbound XDP traffic will likely never hit this rule.",
+                                   number, f->ip.dst_ip, local_ips->v4_from_cfg ? "my_ips" : "interface");
+                    }
                 }
             }
         }
@@ -318,17 +418,16 @@ static void audit_rule_ips(const filter_rule_cfg_t *f, int number,
                        "Filter #%d dst_ip6='%s' is dropped in Stage 1 (unspecified :: or loopback ::1) and will never match.",
                        number, f->ip.dst_ip6);
         }
-        else if (local_ips->v6_cnt > 0)
+        else if (local_ips->v6_cnt == 0)
         {
-            int matched = 0;
-            for (int i = 0; i < local_ips->v6_cnt; i++)
+            if (skipped_dst6)
             {
-                if (IN6_ARE_ADDR_EQUAL(&local_ips->v6[i], &dst6))
-                {
-                    matched = 1;
-                    break;
-                }
+                *skipped_dst6 = 1;
             }
+        }
+        else
+        {
+            int matched = list_has_v6(local_ips->v6, local_ips->v6_cnt, &dst6);
 
             if (!matched && (local_ips->v6_from_cfg || !IN6_IS_ADDR_MULTICAST(&dst6)))
             {
@@ -346,7 +445,31 @@ static void audit_rule_ips(const filter_rule_cfg_t *f, int number,
                    "Filter #%d has identical src_ip6 and dst_ip6 ('%s'); Stage 1 drops LAND packets (saddr == daddr).",
                    number, f->ip.src_ip6);
     }
+#else
+    (void)skipped_dst6;
 #endif
+}
+
+static int rule_has_rate_cond(const filter_rule_cfg_t *f)
+{
+    return f->ip_pps >= 0 || f->ip_bps >= 0 || f->flow_pps >= 0 || f->flow_bps >= 0;
+}
+
+static int rule_has_ip_hdr_cond(const filter_rule_cfg_t *f)
+{
+    return f->ip.min_ttl >= 0 || f->ip.max_ttl >= 0 ||
+           f->ip.min_len >= 0 || f->ip.max_len >= 0 || f->ip.tos >= 0;
+}
+
+static int ipv4_field_is_wildcard(const char *ip_str)
+{
+    if (!ip_str)
+    {
+        return 1;
+    }
+
+    ip_range_t r = parse_ip_range(ip_str);
+    return r.success && r.cidr == 0;
 }
 
 #ifdef ENABLE_IP_RANGE_DROP
@@ -432,36 +555,14 @@ static int port_range_covers_outbound(const char *range_str)
     return pr.success && pr.min <= OUTBOUND_PORT_MIN && pr.max >= OUTBOUND_PORT_MAX;
 }
 
-static int rule_has_rate_cond(const filter_rule_cfg_t *f)
-{
-    return f->ip_pps >= 0 || f->ip_bps >= 0 || f->flow_pps >= 0 || f->flow_bps >= 0;
-}
-
-static int rule_has_ip_hdr_cond(const filter_rule_cfg_t *f)
-{
-    return f->ip.min_ttl >= 0 || f->ip.max_ttl >= 0 ||
-           f->ip.min_len >= 0 || f->ip.max_len >= 0 || f->ip.tos >= 0;
-}
-
-static int rule_is_src_wildcard(const filter_rule_cfg_t *f)
-{
-    if (f->ip.src_ip6)
-    {
-        return 0;
-    }
-
-    if (!f->ip.src_ip)
-    {
-        return 1;
-    }
-
-    ip_range_t src = parse_ip_range(f->ip.src_ip);
-    return src.success && src.cidr == 0;
-}
-
 static void audit_outbound_port_traps(const config__t *cfg, int *warnings)
 {
-    int udp_ephemeral_guarded = 0;
+    int guard_v4_rule = 0;
+    int checked_v4 = 0;
+#ifdef ENABLE_IPV6
+    int guard_v6_rule = 0;
+    int checked_v6 = 0;
+#endif
 
     for (int i = 0; i < cfg->filters_cnt; i++)
     {
@@ -490,35 +591,201 @@ static void audit_outbound_port_traps(const config__t *cfg, int *warnings)
             }
         }
 
-        // Track whether an earlier broad rule protects unconnected UDP ephemeral ports without banning.
-        if (!rule_has_rate_cond(f) && !rule_has_ip_hdr_cond(f) && rule_is_src_wildcard(f) &&
-            !f->ip.dst_ip && !f->ip.dst_ip6 && filter_ip_version(f) == 0)
+        if (rule_has_rate_cond(f) || rule_has_ip_hdr_cond(f))
         {
-            int matches_udp_ephemeral =
-                (f->udp.enabled == 1 && !f->udp.sport && port_range_covers_outbound(f->udp.dport)) ||
-                (f->tcp.enabled != 1 && f->udp.enabled != 1 && f->icmp.enabled != 1);
+            continue;
+        }
 
-            if (matches_udp_ephemeral)
+        int matches_udp_ephemeral =
+            (f->udp.enabled == 1 && !f->udp.sport && port_range_covers_outbound(f->udp.dport)) ||
+            (f->tcp.enabled != 1 && f->udp.enabled != 1 && f->icmp.enabled != 1);
+        if (!matches_udp_ephemeral)
+        {
+            continue;
+        }
+
+        int fam = filter_ip_version(f);
+        int covers_v4 = (fam == 0 || fam == 4) &&
+                        ipv4_field_is_wildcard(f->ip.src_ip) &&
+                        ipv4_field_is_wildcard(f->ip.dst_ip);
+#ifdef ENABLE_IPV6
+        int covers_v6 = (fam == 0 || fam == 6) && !f->ip.src_ip6 && !f->ip.dst_ip6;
+#endif
+
+        // Track whether an earlier broad rule protects unconnected UDP ephemeral ports without banning.
+        if (f->action == 1 || f->block_time == 0)
+        {
+            if (covers_v4 && !guard_v4_rule)
             {
-                if (f->action == 1 || f->block_time == 0)
+                guard_v4_rule = i + 1;
+            }
+#ifdef ENABLE_IPV6
+            if (covers_v6 && !guard_v6_rule)
+            {
+                guard_v6_rule = i + 1;
+            }
+#endif
+            continue;
+        }
+
+        if (f->action == 0 && f->block_time > 0)
+        {
+#ifdef ENABLE_IPV6
+            if (covers_v4 && covers_v6 && !checked_v4 && !checked_v6 &&
+                guard_v4_rule == guard_v6_rule)
+            {
+                checked_v4 = 1;
+                checked_v6 = 1;
+                if (guard_v4_rule > 0)
                 {
-                    udp_ephemeral_guarded = 1;
+                    audit_info("Catch-all blocking DROP Filter #%d (block_time=%d) is preceded by non-blocking "
+                               "UDP ephemeral port (%d-%d) guard Filter #%d; outbound UDP config OK.",
+                               i + 1, f->block_time, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX, guard_v4_rule);
                 }
-                else if (f->action == 0 && f->block_time > 0 && !udp_ephemeral_guarded)
+                else
                 {
                     audit_warn(warnings,
-                               "Filter #%d is a catch-all DROP with block_time=%d and no prior non-blocking rule for "
+                               "Catch-all blocking DROP Filter #%d (block_time=%d) has no prior non-blocking rule for "
                                "udp_dport='%d-%d'; lagging unconnected-UDP replies may ban legitimate peers. "
                                "Consider adding { action = 0, udp_enabled = true, udp_dport = \"%d-%d\", block_time = 0 } before it.",
                                i + 1, f->block_time, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX,
                                OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX);
-                    udp_ephemeral_guarded = 1;
+                }
+                continue;
+            }
+#endif
+            if (covers_v4 && !checked_v4)
+            {
+                checked_v4 = 1;
+                if (guard_v4_rule > 0)
+                {
+                    audit_info("Catch-all blocking IPv4 DROP Filter #%d (block_time=%d) is preceded by non-blocking "
+                               "UDP ephemeral port (%d-%d) guard Filter #%d; outbound IPv4 UDP config OK.",
+                               i + 1, f->block_time, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX, guard_v4_rule);
+                }
+                else
+                {
+                    audit_warn(warnings,
+                               "Catch-all blocking IPv4 DROP Filter #%d (block_time=%d) has no prior non-blocking rule for "
+                               "udp_dport='%d-%d'; lagging unconnected-UDP replies may ban legitimate peers. "
+                               "Consider adding { action = 0, udp_enabled = true, udp_dport = \"%d-%d\", block_time = 0 } before it.",
+                               i + 1, f->block_time, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX,
+                               OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX);
                 }
             }
+#ifdef ENABLE_IPV6
+            if (covers_v6 && !checked_v6)
+            {
+                checked_v6 = 1;
+                if (guard_v6_rule > 0)
+                {
+                    audit_info("Catch-all blocking IPv6 DROP Filter #%d (block_time=%d) is preceded by non-blocking "
+                               "UDP ephemeral port (%d-%d) guard Filter #%d; outbound IPv6 UDP config OK.",
+                               i + 1, f->block_time, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX, guard_v6_rule);
+                }
+                else
+                {
+                    audit_warn(warnings,
+                               "Catch-all blocking IPv6 DROP Filter #%d (block_time=%d) has no prior non-blocking rule for "
+                               "udp_dport='%d-%d'; lagging unconnected-UDP replies may ban legitimate peers. "
+                               "Consider adding { action = 0, udp_enabled = true, udp_dport = \"%d-%d\", block_time = 0 } before it.",
+                               i + 1, f->block_time, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX,
+                               OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX);
+                }
+            }
+#endif
         }
     }
 }
 #endif
+
+static void audit_catchall_icmp(const config__t *cfg, int *warnings)
+{
+    int allow_icmp4_rule = 0;
+    int checked_v4 = 0;
+#ifdef ENABLE_IPV6
+    int allow_icmp6_rule = 0;
+    int checked_v6 = 0;
+#endif
+
+    for (int i = 0; i < cfg->filters_cnt; i++)
+    {
+        const filter_rule_cfg_t *f = &cfg->filters[i];
+        if (!f->set || !f->enabled)
+        {
+            continue;
+        }
+
+        if (rule_has_rate_cond(f) || rule_has_ip_hdr_cond(f))
+        {
+            continue;
+        }
+
+        int fam = filter_ip_version(f);
+        int no_l4 = (f->tcp.enabled != 1 && f->udp.enabled != 1 && f->icmp.enabled != 1);
+
+        // Track preceding broad ICMP ALLOW rules.
+        if (f->action == 1 && (f->icmp.enabled == 1 || no_l4))
+        {
+            if (!allow_icmp4_rule && (fam == 0 || fam == 4) &&
+                ipv4_field_is_wildcard(f->ip.src_ip) && ipv4_field_is_wildcard(f->ip.dst_ip))
+            {
+                allow_icmp4_rule = i + 1;
+            }
+#ifdef ENABLE_IPV6
+            if (!allow_icmp6_rule && (fam == 0 || fam == 6) &&
+                !f->ip.src_ip6 && !f->ip.dst_ip6)
+            {
+                allow_icmp6_rule = i + 1;
+            }
+#endif
+            continue;
+        }
+
+        // Detect catch-all DROP rules (protocol-agnostic or broad ICMP DROP).
+        if (f->action == 0 && (no_l4 || (f->icmp.enabled == 1 && f->icmp.type < 0 && f->icmp.code < 0)))
+        {
+            if (!checked_v4 && (fam == 0 || fam == 4) &&
+                ipv4_field_is_wildcard(f->ip.src_ip) && ipv4_field_is_wildcard(f->ip.dst_ip))
+            {
+                checked_v4 = 1;
+                if (allow_icmp4_rule > 0)
+                {
+                    audit_info("Catch-all IPv4 DROP Filter #%d is preceded by ICMPv4 ALLOW Filter #%d; ICMPv4 config OK.",
+                               i + 1, allow_icmp4_rule);
+                }
+                else
+                {
+                    audit_warn(warnings,
+                               "Catch-all IPv4 DROP Filter #%d has no preceding ICMPv4 ALLOW rule; "
+                               "normal ICMPv4 (e.g. ping / diagnostics) will be dropped. "
+                               "Consider adding an ICMPv4 ALLOW rule before it.",
+                               i + 1);
+                }
+            }
+#ifdef ENABLE_IPV6
+            if (!checked_v6 && (fam == 0 || fam == 6) &&
+                !f->ip.src_ip6 && !f->ip.dst_ip6)
+            {
+                checked_v6 = 1;
+                if (allow_icmp6_rule > 0)
+                {
+                    audit_info("Catch-all IPv6 DROP Filter #%d is preceded by ICMPv6 ALLOW Filter #%d; ICMPv6 config OK.",
+                               i + 1, allow_icmp6_rule);
+                }
+                else
+                {
+                    audit_warn(warnings,
+                               "Catch-all IPv6 DROP Filter #%d has no preceding ICMPv6 ALLOW rule; "
+                               "normal ICMPv6 (e.g. ping6 / diagnostics) will be dropped. "
+                               "Consider adding an ICMPv6 ALLOW rule before it.",
+                               i + 1);
+                }
+            }
+#endif
+        }
+    }
+}
 
 static int port_covers(const char *a_str, const char *b_str)
 {
@@ -594,13 +861,7 @@ static int tcp_flags_any_set(const filter_rule_filter_tcp_t *t)
 // packet that rule 'b' could match.
 static int rule_shadows(const filter_rule_cfg_t *a, const filter_rule_cfg_t *b)
 {
-    if (a->ip_pps >= 0 || a->ip_bps >= 0 || a->flow_pps >= 0 || a->flow_bps >= 0)
-    {
-        return 0;
-    }
-
-    if (a->ip.min_ttl >= 0 || a->ip.max_ttl >= 0 ||
-        a->ip.min_len >= 0 || a->ip.max_len >= 0 || a->ip.tos >= 0)
+    if (rule_has_rate_cond(a) || rule_has_ip_hdr_cond(a))
     {
         return 0;
     }
@@ -710,8 +971,10 @@ int audit_config(const config__t *cfg)
     }
 
     int warnings = 0;
+    int skipped_dst4 = 0;
+    int skipped_dst6 = 0;
     audit_local_ips_t local_ips;
-    collect_local_ips(cfg, &local_ips);
+    collect_local_ips(cfg, &local_ips, &warnings);
 
     for (int i = 0; i < cfg->filters_cnt; i++)
     {
@@ -721,8 +984,23 @@ int audit_config(const config__t *cfg)
             continue;
         }
 
-        audit_rule_ips(f, i + 1, &local_ips, &warnings);
+        audit_rule_ips(f, i + 1, &local_ips, &skipped_dst4, &skipped_dst6, &warnings);
     }
+
+    if (skipped_dst4)
+    {
+        audit_warn(&warnings,
+                   "Could not determine local IPv4 addresses (no my_ips and no IPv4 found on target interface(s)); "
+                   "skipped dst_ip local-address verification.");
+    }
+#ifdef ENABLE_IPV6
+    if (skipped_dst6)
+    {
+        audit_warn(&warnings,
+                   "Could not determine local IPv6 addresses (no my_ip6s and no IPv6 found on target interface(s)); "
+                   "skipped dst_ip6 local-address verification.");
+    }
+#endif
 
 #ifdef ENABLE_IP_RANGE_DROP
     audit_drop_range_conflicts(cfg, &warnings);
@@ -732,6 +1010,7 @@ int audit_config(const config__t *cfg)
     audit_outbound_port_traps(cfg, &warnings);
 #endif
 
+    audit_catchall_icmp(cfg, &warnings);
     audit_rule_shadowing(cfg, &warnings);
 
     return warnings;
