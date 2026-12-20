@@ -2417,11 +2417,20 @@ static void test_block_merge(void)
     // Ignoring a shield does not imply revocation on a failed write.
     struct iphdr hdr = {.saddr = htonl(0xc6336401)};
     assert(!update(&map_allow_ip, &hdr.saddr, &(shield_value_t){.outbound_expires = 200}, BPF_ANY));
+    stats_t snapshot = counters;
     mock_block_failure = 1;
     assert(block_src_with_log_ex(&hdr, NULL, NULL, NULL, 100, IPPROTO_TCP, 1, 2, 0, 60,
                                  XDP_REASON_DROP_TCP_SYN_IP_RL, BAN_REVOKE_ON_FAILURE) == BLOCK_SHIELDED);
+    assert(!memcmp(&counters, &snapshot, sizeof(snapshot)));
     assert(block_src_with_log_ex(&hdr, NULL, NULL, NULL, 100, IPPROTO_TCP, 1, 2, 0, 60,
                                  XDP_REASON_DROP_TCP_SYN_IP_RL, BAN_IGNORE_SHIELD) == BLOCK_FAILED);
+    snapshot.ban_full++; // IPv4 mock returns -E2BIG.
+    assert(!memcmp(&counters, &snapshot, sizeof(snapshot)));
+#ifdef ENABLE_IPV6
+    assert(ban_source6(&ip6, 200, 0, 100) == BLOCK_FAILED);
+    snapshot.ban_error++; // IPv6 mock returns -EPERM.
+    assert(!memcmp(&counters, &snapshot, sizeof(snapshot)));
+#endif
     assert(lookup(&map_allow_ip, &hdr.saddr));
     assert(!del_elem(&map_allow_ip, &hdr.saddr));
     mock_block_failure = 0;

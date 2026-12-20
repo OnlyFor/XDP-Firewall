@@ -203,7 +203,7 @@ This test needs BPF privileges and does not attach to a NIC or pin maps.
 mkdir -p build/tests/xdp
 make xdp MEM_TIER=1g BUILD_DIR=build/tests
 clang -O2 -DXDPFW_MEM_TIER=1 -ffunction-sections -fdata-sections -Wl,--gc-sections -Isrc \
-  tests/policy.c src/loader/utils/{config,helpers,xdp,logging,audit}.c \
+  tests/policy.c src/loader/utils/{config,helpers,xdp,logging,audit,blocks}.c \
   -lxdp -lbpf -lconfig -lelf -lz -o build/tests/policy
 sudo build/tests/policy build/tests/xdp/xdp_prog.o
 ```

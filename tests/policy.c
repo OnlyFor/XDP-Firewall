@@ -1,5 +1,6 @@
 // Exercise the loader's actual banks through BPF_PROG_TEST_RUN. No attachment or pins.
 #include <assert.h>
+#include <fcntl.h>
 #include <sys/wait.h>
 #include <netinet/in.h>
 #include <linux/if_ether.h>
@@ -99,6 +100,70 @@ static stats_t totals(int fd)
     }
     free(values);
     return sum;
+}
+
+// Manual decisions, snapshot import and GC must not inflate XDP ban counters.
+static void check_ban_lifecycle(struct xdp_program *prog, policy_maps_t *m)
+{
+    stats_t before = totals(m->stats);
+    char path[] = "/tmp/xdpfw-policy-XXXXXX";
+    assert(mkdtemp(path));
+    int dir = open(path, O_DIRECTORY | O_RDONLY | O_CLOEXEC);
+    assert(dir >= 0);
+    int restored[2] = {-1, -1};
+    u32 capacity[2] = {8, 8}, counts[2];
+    for (int v6 = 0; v6 < 2; v6++)
+    {
+        if (m->block[v6] < 0) continue;
+        peer_maps_t peer = {.block = m->block[v6], .guard = m->guard[v6], .v6 = v6,
+                            .shield = get_map_fd(prog, PEER_PIN(allow_ip, v6)), .flows = -1, .udp = -1};
+#ifdef ENABLE_ALLOW_CACHE
+        peer.udp = get_map_fd(prog, v6 ? UDP_ADMISSION_MAP6 : UDP_ADMISSION_MAP4);
+        assert(peer.udp >= 0);
+#endif
+        u128 ip = 0, other = 0;
+        assert(inet_pton(v6 ? AF_INET6 : AF_INET, v6 ? "2001:db8::21" : "192.0.2.21", &ip) == 1);
+        assert(inet_pton(v6 ? AF_INET6 : AF_INET, v6 ? "2001:db8::22" : "192.0.2.22", &other) == 1);
+        u64 until;
+        u32 owner = BAN_GUARD_XDP;
+        assert(!bpf_map_update_elem(peer.guard, &ip, &owner, BPF_NOEXIST));
+        assert(set_manual_block(&peer, &ip, 60) < 0 && errno == EBUSY);
+        assert(bpf_map_lookup_elem(peer.block, &ip, &until) == -ENOENT);
+        assert(!bpf_map_delete_elem(peer.guard, &ip));
+        assert(!set_manual_block(&peer, &ip, 0));
+        assert(!bpf_map_lookup_elem(peer.block, &ip, &until) && !until);
+        assert(!set_manual_block(&peer, &ip, 60));
+        assert(!bpf_map_lookup_elem(peer.block, &ip, &until) && until > get_boot_nano_time());
+        assert(!set_manual_block(&peer, &other, 0));
+        // Interrupted userspace guard and an expired ban sharing the same key.
+        owner = BAN_GUARD_MANUAL;
+        assert(!bpf_map_update_elem(peer.guard, &ip, &owner, BPF_NOEXIST));
+        block_gc_t gc = {0};
+        assert(!collect_blocks(peer.block, peer.guard, v6, until, &gc, NULL));
+        assert(gc.recovered == 1 && gc.active == 2 && gc.permanent == 1 && !gc.deleted);
+        gc = (block_gc_t){0};
+        assert(!collect_blocks(peer.block, peer.guard, v6, until + 1, &gc, NULL));
+        assert(gc.active == 1 && gc.permanent == 1 && gc.deleted == 1);
+        assert(bpf_map_lookup_elem(peer.block, &ip, &until) == -ENOENT);
+        restored[v6] = bpf_map_create(BPF_MAP_TYPE_LRU_HASH, "restore", v6 ? 16 : 4, 8, capacity[v6], NULL);
+        assert(restored[v6] >= 0);
+    }
+    assert(!save_blocks(dir, 2, m->block));
+    assert(!restore_blocks(dir, 2, restored, capacity, counts));
+    for (int v6 = 0; v6 < 2; v6++)
+    {
+        if (restored[v6] < 0) continue;
+        u128 ip = 0;
+        u64 until;
+        assert(inet_pton(v6 ? AF_INET6 : AF_INET, v6 ? "2001:db8::22" : "192.0.2.22", &ip) == 1);
+        assert(counts[v6] == 1 && !bpf_map_lookup_elem(restored[v6], &ip, &until) && !until);
+        close(restored[v6]);
+    }
+    assert(!discard_blocks(dir));
+    close(dir);
+    assert(!rmdir(path));
+    stats_t after = totals(m->stats);
+    assert(!memcmp(&before, &after, sizeof(before)));
 }
 
 static stats_t exercise(const char *path, int prune)
@@ -286,7 +351,12 @@ static stats_t exercise(const char *path, int prune)
 #ifdef ENABLE_ALLOW_CACHE
     assert(result.cnt[XDP_REASON_ALLOW_CACHE] == 1);
 #endif
-    assert(result.ban_applied == 1 && result.cnt[XDP_REASON_DROP_BLOCK_MAP] == 1);
+    assert(result.ban_applied == 1 && !result.ban_busy && !result.ban_full &&
+           !result.ban_error && !result.ban_cancelled);
+#ifdef DO_STATS_ON_BLOCK_MAP
+    assert(result.cnt[XDP_REASON_DROP_BLOCK_MAP] == 1);
+#endif
+    check_ban_lifecycle(prog, &maps);
     xdp_program__close(prog);
     free_cfg(&cfg);
     return result;
