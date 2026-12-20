@@ -8,6 +8,7 @@
 #include <termios.h>
 #include <unistd.h>
 #include <loader/utils/xdp.h>
+#include <loader/utils/audit.h>
 #include <loader/utils/stats.h>
 
 volatile sig_atomic_t cont;
@@ -214,17 +215,18 @@ static void test_cache_rate_warning(void)
     drop->action = 0;
     drop->flow_bps = ALLOW_CACHE_MAX_FLOW_BPS;
     allow->tcp.enabled = 1;
+    cfg.filters[1].set = 0;
     FILE *log = tmpfile();
     int saved = dup(STDERR_FILENO);
     assert(log && saved >= 0 && dup2(fileno(log), STDERR_FILENO) >= 0);
-    warn_cache_rate_conflicts(&cfg); // no cached ALLOW
+    assert(audit_config(&cfg) == 0); // no cached ALLOW
     allow->allow_time = 60;
     drop->udp.enabled = 1;
-    warn_cache_rate_conflicts(&cfg); // different protocols
+    assert(audit_config(&cfg) == 0); // different protocols
     drop->udp.enabled = 0;
     drop->ip_bps = ALLOW_CACHE_MAX_IP_BPS + 1;
 #if ALLOW_CACHE_MAX_IP_BPS > 0
-    warn_cache_rate_conflicts(&cfg); // AND includes a guaranteed rescan
+    assert(audit_config(&cfg) == 0); // AND includes a guaranteed rescan
 #endif
     drop->ip_bps = -1;
 #if ALLOW_CACHE_MAX_FLOW_PPS > 0
@@ -243,7 +245,7 @@ static void test_cache_rate_warning(void)
     warn_cache_rate_conflicts(&cfg);
     assert(!fflush(stderr) && ftell(log) == 0);
     drop->enabled = 1;
-    warn_cache_rate_conflicts(&cfg); // equality can still hit the cache
+    assert(audit_config(&cfg) == 1); // equality can still hit the cache
     assert(!fflush(stderr) && dup2(saved, STDERR_FILENO) >= 0);
     rewind(log);
     char line[512];

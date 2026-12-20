@@ -6,7 +6,7 @@
  * Performs read-only static diagnostics on parsed configuration and filter rules.
  * Emits [WARNING] and [INFO] lines to stderr for dead rules, my_ips/my_ip6s
  * interface mismatches, non-local dst_ip/dst_ip6, Stage 2 ip_drop_ranges vs
- * Stage 7 ALLOW conflicts, outbound ephemeral port traps, rate-limit inversions,
+ * Stage 7 ALLOW conflicts, outbound ephemeral port traps, allow-cache conflicts,
  * catch-all DROP ICMP checks, and unreachable shadowed rules.
  *
  * @param cfg A pointer to the parsed config structure (never modified).

@@ -303,23 +303,28 @@ static int range_hits_udp_junk(u16 lo, u16 hi)
 }
 #endif
 
-void warn_filter_conflicts(const filter_rule_cfg_t *filter, int number)
+int warn_filter_conflicts(const filter_rule_cfg_t *filter, int number)
 {
-    if (filter->enabled == 0) return;
+    if (!filter->enabled) return 0;
+    int warnings = 0;
 #ifdef ENABLE_IPV6
     if (filter->icmp.enabled == 1 && filter->icmp.type >= 0 &&
         !filter->ip.src_ip && !filter->ip.dst_ip && !filter->ip.src_ip6 && !filter->ip.dst_ip6)
     {
+        warnings++;
         fprintf(stderr, "[WARNING] Filter #%d with icmp_type=%d has no IPv4/IPv6 address filter and matches both families by raw numeric type.\n", number, filter->icmp.type);
     }
 #endif
-    if (filter->action != 1) return;
+    if (filter->action != 1) return warnings;
 #ifdef ENABLE_TCP_JUNK_FILTER
     if (filter->tcp.enabled == 1 && filter->tcp.dport)
     {
         port_range_t pr = parse_port_range(filter->tcp.dport);
         if (pr.success && range_hits_tcp_junk(pr.min, pr.max))
+        {
+            warnings++;
             fprintf(stderr, "[WARNING] Filter #%d ALLOW tcp_dport=%s overlaps TCP_JUNK_PORTS (overlapping ports are filtered in Stage 5).\n", number, filter->tcp.dport);
+        }
     }
 #endif
 #ifdef ENABLE_UDP_JUNK_FILTER
@@ -327,9 +332,13 @@ void warn_filter_conflicts(const filter_rule_cfg_t *filter, int number)
     {
         port_range_t pr = parse_port_range(filter->udp.dport);
         if (pr.success && range_hits_udp_junk(pr.min, pr.max))
+        {
+            warnings++;
             fprintf(stderr, "[WARNING] Filter #%d ALLOW udp_dport=%s overlaps UDP_JUNK_PORTS (overlapping ports are filtered in Stage 6).\n", number, filter->udp.dport);
+        }
     }
 #endif
+    return warnings;
 }
 
 // Zero means no family restriction. Keep the warning and compiled rule in sync.
@@ -367,8 +376,9 @@ static int cache_candidates(const filter_rule_cfg_t *f)
 
 // Check the complete candidate, including unsaved CLI edits. Address and
 // port overlap is deliberately left to the operator.
-void warn_cache_rate_conflicts(const config__t *cfg)
+int warn_cache_rate_conflicts(const config__t *cfg)
 {
+    int warnings = 0;
 #ifdef ENABLE_ALLOW_CACHE
     int protocols = 0;
     for (int i = 0; i < cfg->filters_cnt; i++)
@@ -376,12 +386,13 @@ void warn_cache_rate_conflicts(const config__t *cfg)
         const filter_rule_cfg_t *f = &cfg->filters[i];
         if (f->action == 1 && f->allow_time > 0) protocols |= cache_candidates(f);
     }
-    if (!protocols) return;
+    if (!protocols) return 0;
     for (int i = 0; i < cfg->filters_cnt; i++)
     {
         const filter_rule_cfg_t *f = &cfg->filters[i];
         if (f->action != 0 || !(protocols & cache_candidates(f))) continue;
         if (f->flow_pps < 0 && f->flow_bps < 0 && f->ip_pps < 0 && f->ip_bps < 0) continue;
+        warnings++;
         fprintf(stderr, "[WARNING] Filter #%d rate DROP may be skipped on cache hits if it overlaps a cached ALLOW. "
                 "Keep source exemptions first. For other traffic, put DROP before ALLOW and lower the relevant "
                 "nonzero cache limit or disable caching on that ALLOW. Cache limits (0 = off): flow_pps=%lld flow_bps=%lld ip_pps=%lld ip_bps=%lld.\n",
@@ -391,6 +402,7 @@ void warn_cache_rate_conflicts(const config__t *cfg)
 #else
     (void)cfg;
 #endif
+    return warnings;
 }
 
 /**
@@ -887,7 +899,6 @@ int parse_cfg(config__t *cfg, const char* data, config_overrides_t* overrides)
             fprintf(stderr, "Invalid address, port, or scalar in filter #%d.\n", i + 1);
             return EXIT_FAILURE;
         }
-        warn_filter_conflicts(filter, i + 1);
     }
     for (int i = 0; i < MAX_IP_RANGES; i++)
     {
@@ -1775,7 +1786,6 @@ void print_filter(filter_rule_cfg_t* filter, int idx)
  */
 void print_cfg(config__t* cfg)
 {
-    warn_cache_rate_conflicts(cfg);
     audit_config(cfg);
     const char* log_file = "N/A";
 

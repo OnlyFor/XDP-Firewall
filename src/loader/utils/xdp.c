@@ -696,7 +696,6 @@ static int update_filters_impl(int map_filters, int map_policy, config__t *cfg, 
         }
         count++;
     }
-    warn_cache_rate_conflicts(cfg);
     audit_config(cfg);
     if (count < MAX_FILTERS) count++; // include the first unset slot
     u32 active = (generation & 1) * MAX_FILTERS;

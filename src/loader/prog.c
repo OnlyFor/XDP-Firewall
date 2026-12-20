@@ -594,6 +594,8 @@ int main(int argc, char *argv[])
         return EXIT_SUCCESS;
     }
 
+    if (cli.audit && (cli.list || cli.migrate_blocks))
+        cli_invalid("--audit cannot be combined with --list or --migrate-blocks");
     if (cli.migrate_blocks && (cli.interface || cli.list))
         cli_invalid("--migrate-blocks cannot be combined with -i or -l");
 
@@ -646,7 +648,6 @@ int main(int argc, char *argv[])
 
     if (cli.audit)
     {
-        warn_cache_rate_conflicts(&cfg);
         int warnings = audit_config(&cfg);
         if (warnings == 0)
         {

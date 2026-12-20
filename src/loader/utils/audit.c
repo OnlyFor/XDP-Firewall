@@ -810,7 +810,7 @@ static void audit_catchall_icmp(const config__t *cfg, const audit_local_ips_t *l
                 continue;
             }
             int g_no_l4 = (g->tcp.enabled != 1 && g->udp.enabled != 1 && g->icmp.enabled != 1);
-            if (!(g->icmp.enabled == 1 || g_no_l4))
+            if (!g_no_l4 && !(g->icmp.enabled == 1 && g->icmp.type < 0 && g->icmp.code < 0))
             {
                 continue;
             }
@@ -836,15 +836,14 @@ static void audit_catchall_icmp(const config__t *cfg, const audit_local_ips_t *l
             checked_v4 = 1;
             if (allow_icmp4_rule > 0)
             {
-                audit_info("Catch-all IPv4 DROP Filter #%d is preceded by ICMPv4 ALLOW Filter #%d; ICMPv4 config OK.",
+                audit_info("Catch-all IPv4 DROP Filter #%d is preceded by ICMPv4 ALLOW Filter #%d covering all types and codes.",
                            i + 1, allow_icmp4_rule);
             }
             else
             {
                 audit_warn(warnings,
-                           "Catch-all IPv4 DROP Filter #%d has no preceding ICMPv4 ALLOW rule; "
-                           "normal ICMPv4 (e.g. ping / diagnostics) will be dropped. "
-                           "Consider adding an ICMPv4 ALLOW rule before it.",
+                           "Catch-all IPv4 DROP Filter #%d has no preceding unrestricted ICMPv4 ALLOW. "
+                           "Check that required ICMP types and codes are allowed.",
                            i + 1);
             }
         }
@@ -854,15 +853,14 @@ static void audit_catchall_icmp(const config__t *cfg, const audit_local_ips_t *l
             checked_v6 = 1;
             if (allow_icmp6_rule > 0)
             {
-                audit_info("Catch-all IPv6 DROP Filter #%d is preceded by ICMPv6 ALLOW Filter #%d; ICMPv6 config OK.",
+                audit_info("Catch-all IPv6 DROP Filter #%d is preceded by ICMPv6 ALLOW Filter #%d covering all types and codes.",
                            i + 1, allow_icmp6_rule);
             }
             else
             {
                 audit_warn(warnings,
-                           "Catch-all IPv6 DROP Filter #%d has no preceding ICMPv6 ALLOW rule; "
-                           "normal ICMPv6 (e.g. ping6 / diagnostics) will be dropped. "
-                           "Consider adding an ICMPv6 ALLOW rule before it.",
+                           "Catch-all IPv6 DROP Filter #%d has no preceding unrestricted ICMPv6 ALLOW. "
+                           "Check that required ICMP types and codes are allowed.",
                            i + 1);
             }
         }
@@ -1018,19 +1016,6 @@ static int rule_shadows(const filter_rule_cfg_t *a, const filter_rule_cfg_t *b)
 
 static void audit_rule_semantics(const config__t *cfg, int *warnings)
 {
-#ifdef ENABLE_ALLOW_CACHE
-    int has_cached_allow = 0;
-    for (int i = 0; i < cfg->filters_cnt; i++)
-    {
-        const filter_rule_cfg_t *f = &cfg->filters[i];
-        if (f->set && f->enabled && f->action == 1 && f->allow_time > 0 && f->icmp.enabled != 1)
-        {
-            has_cached_allow = 1;
-            break;
-        }
-    }
-#endif
-
     for (int i = 0; i < cfg->filters_cnt; i++)
     {
         const filter_rule_cfg_t *f = &cfg->filters[i];
@@ -1068,20 +1053,6 @@ static void audit_rule_semantics(const config__t *cfg, int *warnings)
         }
 #endif
 
-        // Single-flow rate cannot logically exceed per-IP total rate on the same rule.
-        if (f->flow_pps >= 0 && f->ip_pps >= 0 && f->flow_pps > f->ip_pps)
-        {
-            audit_warn(warnings,
-                       "Filter #%d has flow_pps=%lld > ip_pps=%lld; a single flow cannot exceed the IP total rate.",
-                       number, (long long)f->flow_pps, (long long)f->ip_pps);
-        }
-        if (f->flow_bps >= 0 && f->ip_bps >= 0 && f->flow_bps > f->ip_bps)
-        {
-            audit_warn(warnings,
-                       "Filter #%d has flow_bps=%lld > ip_bps=%lld; a single flow cannot exceed the IP total rate.",
-                       number, (long long)f->flow_bps, (long long)f->ip_bps);
-        }
-
 #ifdef ENABLE_ALLOW_CACHE
         // ICMP never populates the 5-tuple allow cache.
         if (f->action == 1 && f->allow_time > 0 && f->icmp.enabled == 1)
@@ -1105,39 +1076,6 @@ static void audit_rule_semantics(const config__t *cfg, int *warnings)
                            number, f->allow_time,
                            (long long)ALLOW_CACHE_MAX_FLOW_PPS, (long long)ALLOW_CACHE_MAX_FLOW_BPS,
                            (long long)ALLOW_CACHE_MAX_IP_PPS, (long long)ALLOW_CACHE_MAX_IP_BPS);
-            }
-        }
-
-        // Rate-limited DROP below global ALLOW_CACHE_MAX_* soft limits can be bypassed on cache hits.
-        if (has_cached_allow && f->action == 0 && f->icmp.enabled != 1)
-        {
-            if (ALLOW_CACHE_MAX_FLOW_PPS > 0 && f->flow_pps >= 0 && f->flow_pps < ALLOW_CACHE_MAX_FLOW_PPS)
-            {
-                audit_warn(warnings,
-                           "Filter #%d DROP flow_pps=%lld is below global soft limit ALLOW_CACHE_MAX_FLOW_PPS=%lld; "
-                           "cached ALLOW flows stay below the soft limit and will bypass this DROP.",
-                           number, (long long)f->flow_pps, (long long)ALLOW_CACHE_MAX_FLOW_PPS);
-            }
-            if (ALLOW_CACHE_MAX_FLOW_BPS > 0 && f->flow_bps >= 0 && f->flow_bps < ALLOW_CACHE_MAX_FLOW_BPS)
-            {
-                audit_warn(warnings,
-                           "Filter #%d DROP flow_bps=%lld is below global soft limit ALLOW_CACHE_MAX_FLOW_BPS=%lld; "
-                           "cached ALLOW flows stay below the soft limit and will bypass this DROP.",
-                           number, (long long)f->flow_bps, (long long)ALLOW_CACHE_MAX_FLOW_BPS);
-            }
-            if (ALLOW_CACHE_MAX_IP_PPS > 0 && f->ip_pps >= 0 && f->ip_pps < ALLOW_CACHE_MAX_IP_PPS)
-            {
-                audit_warn(warnings,
-                           "Filter #%d DROP ip_pps=%lld is below global soft limit ALLOW_CACHE_MAX_IP_PPS=%lld; "
-                           "cached ALLOW flows stay below the soft limit and will bypass this DROP.",
-                           number, (long long)f->ip_pps, (long long)ALLOW_CACHE_MAX_IP_PPS);
-            }
-            if (ALLOW_CACHE_MAX_IP_BPS > 0 && f->ip_bps >= 0 && f->ip_bps < ALLOW_CACHE_MAX_IP_BPS)
-            {
-                audit_warn(warnings,
-                           "Filter #%d DROP ip_bps=%lld is below global soft limit ALLOW_CACHE_MAX_IP_BPS=%lld; "
-                           "cached ALLOW flows stay below the soft limit and will bypass this DROP.",
-                           number, (long long)f->ip_bps, (long long)ALLOW_CACHE_MAX_IP_BPS);
             }
         }
 #endif
@@ -1181,7 +1119,7 @@ int audit_config(const config__t *cfg)
         return 0;
     }
 
-    int warnings = 0;
+    int warnings = warn_cache_rate_conflicts(cfg);
     int skipped_dst4 = 0;
     int skipped_dst6 = 0;
     audit_local_ips_t local_ips;
@@ -1195,6 +1133,7 @@ int audit_config(const config__t *cfg)
             continue;
         }
 
+        warnings += warn_filter_conflicts(f, i + 1);
         audit_rule_ips(f, i + 1, &local_ips, &skipped_dst4, &skipped_dst6, &warnings);
     }
 
