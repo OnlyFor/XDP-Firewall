@@ -64,6 +64,7 @@ int bpf_obj_get(const char *path)
 }
 
 static int churn, steps;
+static int renewing, reads;
 static u32 sample_capacity, sample_batches;
 
 int bpf_obj_get_info_by_fd(int fd, void *data, __u32 *len)
@@ -123,6 +124,11 @@ int bpf_map_get_next_key(int fd, const void *key, void *next)
         int i = key ? key_index(key) + 1 : 0;
         if (i >= count) return fail(ENOENT);
         memcpy(next, keys[i], width);
+        return 0;
+    }
+    if (fd == renewing && fd == SHIELD && !key)
+    {
+        *(u32 *)next = 0;
         return 0;
     }
     assert(!unban); // Emergency unblocking must never walk the tuple LRU.
@@ -198,6 +204,15 @@ int bpf_map_lookup_elem(int fd, const void *key, void *value)
 #if defined(ENABLE_ALLOW_CACHE) && !defined(ENABLE_PERCPU_LRU)
         if (unban) ((udp_admission_t *)value)->rate.next_update = RL_WINDOW_BUSY;
 #endif
+        return 0;
+    }
+    if (fd == renewing)
+    {
+        // The first lookup sees an expired grant. Simulate a replacement
+        // from XDP before the sweep can delete the key.
+        u64 expires = reads++ ? 60 * NANO_TO_SEC : 1;
+        if (fd == SHIELD) *(shield_value_t *)value = (shield_value_t){.outbound_expires = expires};
+        else *(allow_value_t *)value = (allow_value_t){.expires = expires, .admission_id = 7};
         return 0;
     }
     if (fd == BLOCK6) fd = BLOCK;
@@ -290,7 +305,7 @@ int bpf_map_delete_elem(int fd, const void *key)
         unban_step++;
         return 0;
     }
-    assert(fd == FLOW4 || fd == FLOW6);
+    assert(fd == FLOW4 || fd == FLOW6 || fd == SHIELD);
     deleted |= 1 << fd;
     return 0;
 }
@@ -578,6 +593,14 @@ int main(void)
     check_gc(IPPROTO_TCP, 0, 0, 4, 1); // Different admission
     check_gc(IPPROTO_TCP, 0, 0, 5, 0); // In-flight grant replacement
     check_gc(IPPROTO_TCP, 0, 1, 2, 1);
+    for (int i = 0; i < 2; i++)
+    {
+        renewing = i ? SHIELD : FLOW4;
+        reads = deleted = 0;
+        assert(!sweep(renewing, "renewal", i ? SHIELDS : FLOWS, 0, BLOCK, SHIELD, UDP4, 10 * NANO_TO_SEC, 0));
+        assert(!deleted && reads == 2);
+    }
+    renewing = 0;
     test_unban(0);
 #ifdef ENABLE_IPV6
     test_unban(1);

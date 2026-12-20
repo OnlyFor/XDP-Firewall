@@ -45,7 +45,7 @@ static int sweep(int fd, const char *name, enum sweep_kind kind, int v6, int blo
     u32 len = sizeof(info);
     if (fd < 0 || bpf_obj_get_info_by_fd(fd, &info, &len) || !info.max_entries) return -1;
     u64 remaining = (u64)info.max_entries * 2;
-    u64 active = 0, expired = 0, conflict = 0;
+    u64 active = 0, expired = 0, conflict = 0, changed = 0;
     sweep_key_t cur = {0}, next = {0};
     int found = bpf_map_get_next_key(fd, NULL, &cur);
     if (found && errno != ENOENT) return -1;
@@ -62,7 +62,7 @@ static int sweep(int fd, const char *name, enum sweep_kind kind, int v6, int blo
         union {
             allow_value_t flow;
             shield_value_t shield;
-        } entry = {0};
+        } entry = {0}, current = {0};
         if (bpf_map_lookup_elem(fd, &cur, &entry))
         {
             if (errno != ENOENT) return -1;
@@ -122,7 +122,16 @@ static int sweep(int fd, const char *name, enum sweep_kind kind, int v6, int blo
         }
         if (remove || stale)
         {
-            if (!bpf_map_delete_elem(fd, &cur))
+            // The policy lock excludes CLI writers, but XDP may renew a
+            // grant during the block/admission checks. Never delete a
+            // replacement we can observe. Lookup + delete is not atomic.
+            if (bpf_map_lookup_elem(fd, &cur, &current))
+            {
+                if (errno != ENOENT) return -1;
+            }
+            else if (memcmp(&entry, &current, kind == SHIELDS ? sizeof(entry.shield) : sizeof(entry.flow)))
+                changed++;
+            else if (!bpf_map_delete_elem(fd, &cur))
             {
                 if (stale) expired++;
                 else conflict++;
@@ -132,8 +141,8 @@ static int sweep(int fd, const char *name, enum sweep_kind kind, int v6, int blo
         else active++;
         cur = next;
     }
-    printf("  [%s] active: %llu | expired_del: %llu | %s: %llu\n", name, active, expired,
-                kind == SHIELDS ? "blocked_del" : "orphan_del", conflict);
+    printf("  [%s] active: %llu | expired_del: %llu | %s: %llu | changed: %llu\n", name, active, expired,
+                kind == SHIELDS ? "blocked_del" : "orphan_del", conflict, changed);
     return 0;
 }
 
