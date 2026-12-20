@@ -352,7 +352,7 @@ static __always_inline int check_allow_guards(
     // The IP shield may belong to other inbound flows or an outbound peer.
     if (unlikely(is_pure_syn))
     {
-        u64 ports_proto = ((u64)IPPROTO_TCP << 32) | ((u64)dst_port << 16) | src_port;
+        u64 ports_proto = pack_ports_proto(src_port, dst_port, IPPROTO_TCP);
         if (iph)
         {
             allow_cache_check4(iph->saddr, iph->daddr, cache_request(ports_proto, ALLOW_CACHE_NEW_SYN), now, 0);

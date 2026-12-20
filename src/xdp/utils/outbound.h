@@ -50,11 +50,8 @@ static __noinline int lookup_outbound_sk4(
     u32 ports,
     u32 mode)
 {
-    struct bpf_sock_tuple tuple = {0};
-    tuple.ipv4.saddr = saddr;
-    tuple.ipv4.daddr = daddr;
-    tuple.ipv4.sport = (u16)(ports & 0xFFFF);
-    tuple.ipv4.dport = (u16)(ports >> 16);
+    struct bpf_sock_tuple tuple;
+    init_sock_tuple4(&tuple, saddr, daddr, (u16)ports, (u16)(ports >> 16));
 
     struct bpf_sock *sk = (mode == OUTBOUND_LOOKUP_UDP)
         ? bpf_sk_lookup_udp(ctx, &tuple, sizeof(tuple.ipv4), (u64)BPF_F_CURRENT_NETNS, 0)
@@ -97,11 +94,8 @@ static __noinline int lookup_outbound_sk6(
     u32 ports,
     u32 mode)
 {
-    struct bpf_sock_tuple tuple = {0};
-    memcpy(tuple.ipv6.saddr, saddr, sizeof(tuple.ipv6.saddr));
-    memcpy(tuple.ipv6.daddr, daddr, sizeof(tuple.ipv6.daddr));
-    tuple.ipv6.sport = (u16)(ports & 0xFFFF);
-    tuple.ipv6.dport = (u16)(ports >> 16);
+    struct bpf_sock_tuple tuple;
+    init_sock_tuple6(&tuple, (const u32 *)saddr, (const u32 *)daddr, (u16)ports, (u16)(ports >> 16));
 
     struct bpf_sock *sk = (mode == OUTBOUND_LOOKUP_UDP)
         ? bpf_sk_lookup_udp(ctx, &tuple, sizeof(tuple.ipv6), (u64)BPF_F_CURRENT_NETNS, 0)
@@ -198,7 +192,7 @@ static __always_inline int is_local_outbound_flow(
         return OUTBOUND_MATCH_NONE;
     }
 
-    u32 ports = ((u32)dport << 16) | (u32)sport;
+    u32 ports = pack_ports(sport, dport);
 
     if (iph)
     {
@@ -307,12 +301,8 @@ static __noinline int outbound_log_cache_check4(
     u64 ttl_ns = slide ? ((u64)OUTBOUND_BYPASS_UDP_LOG_IDLE_TIME * NANO_TO_SEC) : NANO_TO_SEC;
     u64 new_exp = now + ttl_ns;
 
-    allow_key4_t key = {0};
-    key.src_ip   = src_ip;
-    key.dst_ip   = dst_ip;
-    key.src_port = (u16)(ports_proto & 0xFFFF);
-    key.dst_port = (u16)((ports_proto >> 16) & 0xFFFF);
-    key.protocol = protocol;
+    allow_key4_t key;
+    init_allow_key4(&key, src_ip, dst_ip, ports_proto);
 
     u64 *exp = bpf_map_lookup_elem(&map_outbound_log, &key);
     if (!exp)
@@ -334,12 +324,8 @@ static __noinline int outbound_log_cache_check6(
     u64 ttl_ns = slide ? ((u64)OUTBOUND_BYPASS_UDP_LOG_IDLE_TIME * NANO_TO_SEC) : NANO_TO_SEC;
     u64 new_exp = now + ttl_ns;
 
-    allow_key6_t key6 = {0};
-    memcpy(&key6.src_ip6, src_ip6, sizeof(key6.src_ip6));
-    memcpy(&key6.dst_ip6, dst_ip6, sizeof(key6.dst_ip6));
-    key6.src_port = (u16)(ports_proto & 0xFFFF);
-    key6.dst_port = (u16)((ports_proto >> 16) & 0xFFFF);
-    key6.protocol = protocol;
+    allow_key6_t key6;
+    init_allow_key6(&key6, src_ip6, dst_ip6, ports_proto);
 
     u64 *exp6 = bpf_map_lookup_elem(&map_outbound_log6, &key6);
     if (!exp6)
@@ -365,7 +351,7 @@ static __always_inline int outbound_log_cache_check(
     (void)src_ip6;
     (void)dst_ip6;
 #endif
-    u64 ports_proto = ((u64)protocol << 32) | ((u64)dst_port << 16) | (u64)src_port;
+    u64 ports_proto = pack_ports_proto(src_port, dst_port, protocol);
 
     if (iph)
     {
@@ -411,7 +397,7 @@ static __always_inline int should_log_outbound_flow(
 
     if (outbound_match == OUTBOUND_MATCH_UDP_UNCONN)
     {
-        u64 ports_proto = ((u64)protocol << 32) | ((u64)dst_port << 16);
+        u64 ports_proto = pack_ports_proto(0, dst_port, protocol);
 
         if (iph)
         {

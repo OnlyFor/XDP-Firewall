@@ -31,12 +31,12 @@ static struct bpf_sock_tuple mock_last_tuple;
 static __u32 mock_last_tuple_size;
 static __u64 mock_last_netns;
 static __u64 mock_last_flags;
+static void check_lookup_tuple(void *ctx, const struct bpf_sock_tuple *tuple, u32 size, int tcp);
 static struct bpf_sock *mock_skc_lookup_tcp(void *ctx, struct bpf_sock_tuple *tuple, __u32 tuple_size, __u64 netns, __u64 flags)
 {
-    (void)ctx;
     mock_lookup_calls++;
     mock_last_lookup_is_tcp = 1;
-    mock_last_tuple = *tuple;
+    check_lookup_tuple(ctx, tuple, tuple_size, mock_last_lookup_is_tcp);
     mock_last_tuple_size = tuple_size;
     mock_last_netns = netns;
     mock_last_flags = flags;
@@ -44,10 +44,9 @@ static struct bpf_sock *mock_skc_lookup_tcp(void *ctx, struct bpf_sock_tuple *tu
 }
 static struct bpf_sock *mock_sk_lookup_udp(void *ctx, struct bpf_sock_tuple *tuple, __u32 tuple_size, __u64 netns, __u64 flags)
 {
-    (void)ctx;
     mock_lookup_calls++;
     mock_last_lookup_is_tcp = 0;
-    mock_last_tuple = *tuple;
+    check_lookup_tuple(ctx, tuple, tuple_size, mock_last_lookup_is_tcp);
     mock_last_tuple_size = tuple_size;
     mock_last_netns = netns;
     mock_last_flags = flags;
@@ -976,6 +975,57 @@ static long del_elem(const void *map, const void *key)
     (void)map;
     (void)key;
     return 0;
+}
+
+// Check the exact bytes consumed by the kernel, including IPv4 options.
+static void check_lookup_tuple(void *ctx, const struct bpf_sock_tuple *tuple, u32 size, int tcp)
+{
+    const struct test_xdp_md *md = ctx;
+    const struct ethhdr *eth = (void *)md->data;
+    const u8 *ports;
+    if (eth->h_proto == htons(ETH_P_IP))
+    {
+        const struct iphdr *ip = (const void *)(eth + 1);
+        assert(size == sizeof(tuple->ipv4));
+        assert(ip->protocol == (tcp ? IPPROTO_TCP : IPPROTO_UDP));
+        assert(tuple->ipv4.saddr == ip->saddr && tuple->ipv4.daddr == ip->daddr);
+        ports = (const u8 *)ip + ip->ihl * 4;
+        assert(!memcmp(&tuple->ipv4.sport, ports, 4));
+    }
+    else
+    {
+        const struct ipv6hdr *ip = (const void *)(eth + 1);
+        assert(eth->h_proto == htons(ETH_P_IPV6) && size == sizeof(tuple->ipv6));
+        assert(ip->nexthdr == (tcp ? IPPROTO_TCP : IPPROTO_UDP));
+        assert(!memcmp(tuple->ipv6.saddr, &ip->saddr, sizeof(ip->saddr)));
+        assert(!memcmp(tuple->ipv6.daddr, &ip->daddr, sizeof(ip->daddr)));
+        ports = (const u8 *)(ip + 1);
+        assert(!memcmp(&tuple->ipv6.sport, ports, 4));
+    }
+    memcpy(&mock_last_tuple, tuple, size);
+}
+
+static void test_tuple_keys(void)
+{
+    u16 sport = htons(0x1234), dport = htons(0xabcd);
+    u64 packed = pack_ports_proto(sport, dport, IPPROTO_UDP);
+    assert((u32)packed == pack_ports(sport, dport));
+    assert((packed >> 32) == IPPROTO_UDP);
+
+    // Cache operations travel in the upper bits and must never enter map keys.
+    packed |= 0xffffffULL << 40;
+    allow_key4_t key4, expected4 = {.src_ip = htonl(0xc0000201), .dst_ip = htonl(0xc6336402),
+                                   .src_port = sport, .dst_port = dport, .protocol = IPPROTO_UDP};
+    memset(&key4, 0xff, sizeof(key4));
+    init_allow_key4(&key4, expected4.src_ip, expected4.dst_ip, packed);
+    assert(!memcmp(&key4, &expected4, sizeof(key4)));
+#ifdef ENABLE_IPV6
+    allow_key6_t key6, expected6 = {.src_ip6 = ((u128)1 << 96) | 2, .dst_ip6 = ((u128)3 << 96) | 4,
+                                   .src_port = sport, .dst_port = dport, .protocol = IPPROTO_UDP};
+    memset(&key6, 0xff, sizeof(key6));
+    init_allow_key6(&key6, &expected6.src_ip6, &expected6.dst_ip6, packed);
+    assert(!memcmp(&key6, &expected6, sizeof(key6)));
+#endif
 }
 
 static int run(void *data, size_t len)
@@ -2498,6 +2548,7 @@ static void test_rate_rollover(void)
 
 int main(void)
 {
+    test_tuple_keys();
     test_rate_rollover();
 #ifdef ENABLE_UDP_UNCONN_CONFIRM
     test_udp_confirmation();

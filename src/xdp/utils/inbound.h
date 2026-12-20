@@ -70,11 +70,8 @@ static __noinline int lookup_inbound_tcp4(struct xdp_md *ctx, u32 l4_offset)
         return INBOUND_TCP_OK;
     }
 
-    struct bpf_sock_tuple tuple = {0};
-    tuple.ipv4.saddr = iph->saddr;
-    tuple.ipv4.daddr = iph->daddr;
-    tuple.ipv4.sport = tcph->source;
-    tuple.ipv4.dport = tcph->dest;
+    struct bpf_sock_tuple tuple;
+    init_sock_tuple4(&tuple, iph->saddr, iph->daddr, tcph->source, tcph->dest);
 
     struct bpf_sock *sk = bpf_skc_lookup_tcp(ctx, &tuple, sizeof(tuple.ipv4), (u64)BPF_F_CURRENT_NETNS, 0);
     if (!sk)
@@ -108,11 +105,8 @@ static __noinline int lookup_inbound_tcp6(struct xdp_md *ctx, u32 l4_offset)
         return INBOUND_TCP_OK;
     }
 
-    struct bpf_sock_tuple tuple = {0};
-    memcpy(tuple.ipv6.saddr, iph6->saddr.in6_u.u6_addr32, sizeof(tuple.ipv6.saddr));
-    memcpy(tuple.ipv6.daddr, iph6->daddr.in6_u.u6_addr32, sizeof(tuple.ipv6.daddr));
-    tuple.ipv6.sport = tcph->source;
-    tuple.ipv6.dport = tcph->dest;
+    struct bpf_sock_tuple tuple;
+    init_sock_tuple6(&tuple, iph6->saddr.in6_u.u6_addr32, iph6->daddr.in6_u.u6_addr32, tcph->source, tcph->dest);
 
     struct bpf_sock *sk = bpf_skc_lookup_tcp(ctx, &tuple, sizeof(tuple.ipv6), (u64)BPF_F_CURRENT_NETNS, 0);
     if (!sk)
@@ -169,11 +163,8 @@ static __noinline int has_inbound_udp_sock4(struct xdp_md *ctx, u32 l4_offset)
         return 1;
     }
 
-    struct bpf_sock_tuple tuple = {0};
-    tuple.ipv4.saddr = iph->saddr;
-    tuple.ipv4.daddr = iph->daddr;
-    tuple.ipv4.sport = udph->source;
-    tuple.ipv4.dport = udph->dest;
+    struct bpf_sock_tuple tuple;
+    init_sock_tuple4(&tuple, iph->saddr, iph->daddr, udph->source, udph->dest);
 
     struct bpf_sock *sk = bpf_sk_lookup_udp(ctx, &tuple, sizeof(tuple.ipv4), (u64)BPF_F_CURRENT_NETNS, 0);
     if (!sk)
@@ -203,11 +194,8 @@ static __noinline int has_inbound_udp_sock6(struct xdp_md *ctx, u32 l4_offset)
         return 1;
     }
 
-    struct bpf_sock_tuple tuple = {0};
-    memcpy(tuple.ipv6.saddr, iph6->saddr.in6_u.u6_addr32, sizeof(tuple.ipv6.saddr));
-    memcpy(tuple.ipv6.daddr, iph6->daddr.in6_u.u6_addr32, sizeof(tuple.ipv6.daddr));
-    tuple.ipv6.sport = udph->source;
-    tuple.ipv6.dport = udph->dest;
+    struct bpf_sock_tuple tuple;
+    init_sock_tuple6(&tuple, iph6->saddr.in6_u.u6_addr32, iph6->daddr.in6_u.u6_addr32, udph->source, udph->dest);
 
     struct bpf_sock *sk = bpf_sk_lookup_udp(ctx, &tuple, sizeof(tuple.ipv6), (u64)BPF_F_CURRENT_NETNS, 0);
     if (!sk)
@@ -302,14 +290,10 @@ static __always_inline int check_cached_tuple(void *flows, void *shields, const 
 static __noinline int allow_cache_check4(u32 src_ip, u32 dst_ip, u64 ports_proto, u64 now, u64 udp_id)
 {
     u8 mode = ports_proto >> 40;
-    allow_key4_t akey = {0};
-    akey.src_ip   = src_ip;
-    akey.dst_ip   = dst_ip;
-    akey.src_port = (u16)(ports_proto & 0xFFFF);
-    akey.dst_port = (u16)((ports_proto >> 16) & 0xFFFF);
-    akey.protocol = (u8)(ports_proto >> 32);
+    allow_key4_t akey;
+    init_allow_key4(&akey, src_ip, dst_ip, ports_proto);
 
-    return check_cached_tuple(&map_allow, &map_allow_ip, &akey, &src_ip,
+    return check_cached_tuple(&map_allow, &map_allow_ip, &akey, &akey.src_ip,
                               akey.protocol, mode, now, udp_id);
 }
 
@@ -414,25 +398,21 @@ static __always_inline u64 touch_inbound_shield(void *map, const void *ip, u64 n
 
 static __noinline int allow_cache_insert4(u32 src_ip, u32 dst_ip, u64 ports_proto, u64 now, allow_value_t *entry)
 {
-    allow_key4_t akey = {0};
-    akey.src_ip   = src_ip;
-    akey.dst_ip   = dst_ip;
-    akey.src_port = (u16)(ports_proto & 0xFFFF);
-    akey.dst_port = (u16)((ports_proto >> 16) & 0xFFFF);
-    akey.protocol = (u8)(ports_proto >> 32);
+    allow_key4_t akey;
+    init_allow_key4(&akey, src_ip, dst_ip, ports_proto);
 
     if (akey.protocol == IPPROTO_TCP)
     {
-        entry->admission_id = touch_inbound_shield(&map_allow_ip, &src_ip, now, entry);
-        if (entry->admission_id && block_active(bpf_map_lookup_elem(&map_block, &src_ip), now))
+        entry->admission_id = touch_inbound_shield(&map_allow_ip, &akey.src_ip, now, entry);
+        if (entry->admission_id && block_active(bpf_map_lookup_elem(&map_block, &akey.src_ip), now))
         {
-            bpf_map_delete_elem(&map_allow_ip, &src_ip);
+            bpf_map_delete_elem(&map_allow_ip, &akey.src_ip);
             return 0;
         }
     }
     else
     {
-        entry->admission_id = bind_udp_admission(&map_udp_id, &map_block, &src_ip, entry->admission_id, now);
+        entry->admission_id = bind_udp_admission(&map_udp_id, &map_block, &akey.src_ip, entry->admission_id, now);
     }
     if (!entry->admission_id) return 0;
     return bpf_map_update_elem(&map_allow, &akey, entry, BPF_ANY) == 0;
@@ -442,12 +422,8 @@ static __noinline int allow_cache_insert4(u32 src_ip, u32 dst_ip, u64 ports_prot
 static __noinline int allow_cache_check6(const u128 *src_ip6, const u128 *dst_ip6, u64 ports_proto, u64 now, u64 udp_id)
 {
     u8 mode = ports_proto >> 40;
-    allow_key6_t akey6 = {0};
-    memcpy(&akey6.src_ip6, src_ip6, sizeof(akey6.src_ip6));
-    memcpy(&akey6.dst_ip6, dst_ip6, sizeof(akey6.dst_ip6));
-    akey6.src_port = (u16)(ports_proto & 0xFFFF);
-    akey6.dst_port = (u16)((ports_proto >> 16) & 0xFFFF);
-    akey6.protocol = (u8)(ports_proto >> 32);
+    allow_key6_t akey6;
+    init_allow_key6(&akey6, src_ip6, dst_ip6, ports_proto);
 
     return check_cached_tuple(&map_allow6, &map_allow_ip6, &akey6, &akey6.src_ip6,
                               akey6.protocol, mode, now, udp_id);
@@ -455,12 +431,8 @@ static __noinline int allow_cache_check6(const u128 *src_ip6, const u128 *dst_ip
 
 static __noinline int allow_cache_insert6(const u128 *src_ip6, const u128 *dst_ip6, u64 ports_proto, u64 now, allow_value_t *entry)
 {
-    allow_key6_t akey6 = {0};
-    memcpy(&akey6.src_ip6, src_ip6, sizeof(akey6.src_ip6));
-    memcpy(&akey6.dst_ip6, dst_ip6, sizeof(akey6.dst_ip6));
-    akey6.src_port = (u16)(ports_proto & 0xFFFF);
-    akey6.dst_port = (u16)((ports_proto >> 16) & 0xFFFF);
-    akey6.protocol = (u8)(ports_proto >> 32);
+    allow_key6_t akey6;
+    init_allow_key6(&akey6, src_ip6, dst_ip6, ports_proto);
 
     if (akey6.protocol == IPPROTO_TCP)
     {

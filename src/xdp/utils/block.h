@@ -495,8 +495,7 @@ static __always_inline enum block_result block_src_with_log_ex(
         u32 full_len = (u32)ntohs(iph->tot_len) + 14U;
         u16 pkt_len = (full_len > 65535U) ? 65535U : (u16)full_len;
         u64 addrs = ((u64)iph->daddr << 32) | (u64)iph->saddr;
-        u64 ports_proto_len = ((u64)flags << 56) | ((u64)pkt_len << 40) | ((u64)protocol << 32) |
-                              ((u64)dport << 16) | (u64)sport;
+        u64 ports_proto_len = ((u64)flags << 56) | ((u64)pkt_len << 40) | pack_ports_proto(sport, dport, protocol);
         u64 block_sec_reason = ((u64)(u32)reason << 32) | (u64)(u32)block_sec;
         return block_src4_with_log(addrs, now, ports_proto_len, ip_pps, block_sec_reason);
     }
@@ -506,8 +505,7 @@ static __always_inline enum block_result block_src_with_log_ex(
         _Static_assert(XDP_REASON_MAX <= 255, "XDP_REASON_MAX must fit in 8 bits for block_src6_with_log");
         u32 full_len = (u32)ntohs(iph6->payload_len) + 54U;
         u16 pkt_len = (full_len > 65535U) ? 65535U : (u16)full_len;
-        u64 ports_proto_len = ((u64)flags << 56) | ((u64)pkt_len << 40) | ((u64)protocol << 32) |
-                              ((u64)dport << 16) | (u64)sport;
+        u64 ports_proto_len = ((u64)flags << 56) | ((u64)pkt_len << 40) | pack_ports_proto(sport, dport, protocol);
         u32 pps32 = (ip_pps > 0xFFFFFFFFULL) ? 0xFFFFFFFFU : (u32)ip_pps;
         u32 sec24 = (block_sec > 0xFFFFFFULL) ? 0xFFFFFFU : (u32)block_sec;
         u64 pps_sec_reason = ((u64)pps32 << 32) | ((u64)(u8)reason << 24) | (u64)sec24;
