@@ -114,7 +114,9 @@ static __always_inline u64 pps_rl_bump(pps_rl_stats_t *st, u64 now)
 #endif
 
 #if defined(ENABLE_TCP_SYN_IP_RL) || defined(ENABLE_ICMP_IP_RL)
-static __always_inline u64 pps_rl_lru_check(void *map, const void *key, u64 now)
+// Share the LRU update across SYN and ICMP for both families. Inline only
+// the typed wrappers so each packet still makes a single BPF call.
+static __noinline u64 pps_rl_lru_check(void *map, const void *key, u64 now)
 {
     pps_rl_stats_t *st = bpf_map_lookup_elem(map, key);
     if (st)
@@ -158,17 +160,15 @@ static __always_inline u64 pps_rl_global_check(pps_rl_stats_t *st, u64 max_pps, 
 #endif
 
 #ifdef ENABLE_TCP_SYN_IP_RL
-static __noinline u64 syn_ip_rl_check4(u32 src_ip, u64 now)
+static __always_inline u64 syn_ip_rl_check4(u32 src_ip, u64 now)
 {
     return pps_rl_lru_check(&map_syn_rl, &src_ip, now);
 }
 
 #ifdef ENABLE_IPV6
-static __noinline u64 syn_ip_rl_check6(const u128 *src_ip6, u64 now)
+static __always_inline u64 syn_ip_rl_check6(const u128 *src_ip6, u64 now)
 {
-    u128 key6 = 0;
-    memcpy(&key6, src_ip6, sizeof(key6));
-    return pps_rl_lru_check(&map_syn_rl6, &key6, now);
+    return pps_rl_lru_check(&map_syn_rl6, src_ip6, now);
 }
 #endif
 #endif
@@ -188,18 +188,16 @@ static __noinline u64 syn_global_rl_check(u64 now)
 
 #ifdef ENABLE_ICMP_IP_RL
 #ifdef ENABLE_ARP_FILTER
-static __noinline u64 icmp_ip_rl_check4(u32 src_ip, u64 now)
+static __always_inline u64 icmp_ip_rl_check4(u32 src_ip, u64 now)
 {
     return pps_rl_lru_check(&map_icmp_rl, &src_ip, now);
 }
 #endif
 
 #if defined(ENABLE_IPV6) && defined(ENABLE_NDP_FILTER)
-static __noinline u64 icmp_ip_rl_check6(const u128 *src_ip6, u64 now)
+static __always_inline u64 icmp_ip_rl_check6(const u128 *src_ip6, u64 now)
 {
-    u128 key6 = 0;
-    memcpy(&key6, src_ip6, sizeof(key6));
-    return pps_rl_lru_check(&map_icmp_rl6, &key6, now);
+    return pps_rl_lru_check(&map_icmp_rl6, src_ip6, now);
 }
 #endif
 #endif
