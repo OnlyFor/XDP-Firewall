@@ -2999,9 +2999,9 @@ int main(void)
         //         while a shielded peer (in map_allow_ip) passes up to TCP_SYN_IP_MAX_PPS.
         syn_st->pps = TCP_SYN_IP_COLD_MAX_PPS;
         prev_blocks = mock_block_updates;
-        prev_syn_ip_cnt = counters.cnt[XDP_REASON_DROP_TCP_SYN_IP_RL];
+        u64 prev_syn_soft_cnt = counters.cnt[XDP_REASON_DROP_TCP_SYN_IP_SOFT];
         assert(run(syn_pkt, syn_len) == XDP_DROP);
-        assert(counters.cnt[XDP_REASON_DROP_TCP_SYN_IP_RL] == prev_syn_ip_cnt + 1);
+        assert(counters.cnt[XDP_REASON_DROP_TCP_SYN_IP_SOFT] == prev_syn_soft_cnt + 1);
         assert(mock_block_updates == prev_blocks);
         u64 warm_exp = mock_time_ns + 60 * NANO_TO_SEC;
         assert(update(&map_allow_ip, &s_ip->saddr, &(shield_value_t){.inbound = {.expires = warm_exp, .generation = mock_generation, .admission_id = 42}}, BPF_ANY) == 0);

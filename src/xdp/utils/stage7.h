@@ -206,20 +206,26 @@ static __always_inline int check_per_ip_syn_icmp_rl(
 #endif
         if (unlikely(syn_pps > TCP_SYN_IP_MAX_PPS))
         {
+            xdp_reason_t reason = XDP_REASON_DROP_TCP_SYN_IP_RL;
 #if TCP_SYN_IP_BLOCK_TIME > 0
             u8 flags = TCP_SYN_IP_SHIELD_REVOKE_PPS > 0 && syn_pps > TCP_SYN_IP_SHIELD_REVOKE_PPS
                      ? BAN_IGNORE_SHIELD | BAN_REVOKE_ON_FAILURE : BAN_DEFAULT;
-            block_src_with_log_ex(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP, syn_sport, syn_dport,
-                                  syn_pps, TCP_SYN_IP_BLOCK_TIME, XDP_REASON_DROP_TCP_SYN_IP_RL, flags);
+            enum block_result result = block_src_with_log_ex(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP,
+                                  syn_sport, syn_dport, syn_pps, TCP_SYN_IP_BLOCK_TIME,
+                                  XDP_REASON_DROP_TCP_SYN_IP_RL, flags);
+            if (result == BLOCK_SHIELDED || result == BLOCK_NON_BLOCKABLE)
+            {
+                reason = XDP_REASON_DROP_TCP_SYN_IP_SOFT;
+            }
 #endif
-            inc_pkt_stats(stats, XDP_REASON_DROP_TCP_SYN_IP_RL);
+            inc_pkt_stats(stats, reason);
             return XDP_DROP;
         }
 #if (TCP_SYN_IP_COLD_MAX_PPS > 0) && (TCP_SYN_IP_COLD_MAX_PPS < TCP_SYN_IP_MAX_PPS)
         // Unshielded cold-start bursts below the hard limit are drop-only.
         if (unlikely(syn_pps > TCP_SYN_IP_COLD_MAX_PPS) && !has_allow_ip_shield(iph, iph6, src_ip6, now))
         {
-            inc_pkt_stats(stats, XDP_REASON_DROP_TCP_SYN_IP_RL);
+            inc_pkt_stats(stats, XDP_REASON_DROP_TCP_SYN_IP_SOFT);
             return XDP_DROP;
         }
 #endif
@@ -689,11 +695,17 @@ static __always_inline int finish_outbound_udp_unconn_defer(
             else if (iph6) rollback_udp_ban(&map_udp_unconn_ip6_stats, src_ip6, now, recorded);
 #endif
         }
-#else
-        (void)result;
 #endif
-        inc_pkt_stats(stats, XDP_REASON_DROP_UDP_UNCONN_HARD);
-        return XDP_DROP;
+        if (result == BLOCK_APPLIED || result == BLOCK_ALREADY_APPLIED)
+        {
+            inc_pkt_stats(stats, XDP_REASON_DROP_UDP_UNCONN_HARD);
+            return XDP_DROP;
+        }
+        if (result == BLOCK_FAILED)
+        {
+            inc_pkt_stats(stats, XDP_REASON_DROP_UDP_UNCONN_HARD_FAILED);
+            return XDP_DROP;
+        }
     }
 #endif
 #ifdef ENABLE_UDP_UNCONN_CONFIRM
