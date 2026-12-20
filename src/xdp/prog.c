@@ -534,35 +534,39 @@ int xdp_prog_main(struct xdp_md *ctx)
     }
 #endif
 
+    int explicit_src_allow = rule.matched && rule.action && rule.has_src_ip;
 #ifdef ENABLE_ALLOW_CACHE
     // Covers cache misses, new tuples and traffic without ports (e.g. ICMP).
     // Keep explicit source ALLOW priority and revoke only the inbound shield on
     // IP-level soft rate-limit excess, leaving single-flow excess to evict only its tuple.
-    if (unlikely(allow_ip_over_rate) && !(rule.matched && rule.action && rule.has_src_ip))
+    if (unlikely(allow_ip_over_rate) && !explicit_src_allow)
     {
         revoke_inbound_allow_shield(iph, iph6, &src_ip6);
     }
 #endif
 
+    if (rule.matched && !rule.action)
+    {
+        return handle_filter_drop(stats, iph, iph6, &src_ip6, &dst_ip6,
+                                  src_port, dst_port, protocol, now,
+                                  has_l4_ports, allow_over_rate, &rule);
+    }
+#else
+    int explicit_src_allow = 0;
+#endif
+
+    int guard_mode = ALLOW_GUARD_NORMAL;
+    stage_rc = check_allow_guards(ctx, stats, iph, iph6, &src_ip6, &dst_ip6, l4_offset, now,
+                                  protocol, tcph, has_l4_ports, src_port, dst_port,
+                                  is_pure_syn, is_non_ndp_icmp, explicit_src_allow, &guard_mode);
+    if (unlikely(stage_rc >= 0))
+    {
+        return stage_rc;
+    }
+
+#ifdef ENABLE_FILTERS
     if (rule.matched)
     {
-        if (rule.action == 0)
-        {
-            return handle_filter_drop(stats, iph, iph6, &src_ip6, &dst_ip6,
-                                      src_port, dst_port, protocol, now,
-                                      has_l4_ports, allow_over_rate, &rule);
-        }
-
-        int guard_mode = ALLOW_GUARD_NORMAL;
-        stage_rc = check_allow_guards(ctx, stats, iph, iph6, &src_ip6, &dst_ip6, l4_offset, now,
-                                      protocol, tcph, has_l4_ports, src_port, dst_port,
-                                      is_pure_syn, is_non_ndp_icmp,
-                                      rule.has_src_ip, &guard_mode);
-        if (unlikely(stage_rc >= 0))
-        {
-            return stage_rc;
-        }
-
         int cached = 0;
 #ifdef ENABLE_ALLOW_CACHE
         int will_cache = (rule.allow_time > 0 && has_l4_ports && !is_pure_syn &&
@@ -598,41 +602,23 @@ int xdp_prog_main(struct xdp_md *ctx)
 #else
         (void)cached;
 #endif
-
-        if (unlikely(guard_mode == ALLOW_GUARD_ORPHAN_ACK))
-        {
-            inc_pkt_stats(stats, XDP_REASON_PASS_TCP_ORPHAN_ACK);
-        }
-        else if (unlikely(guard_mode == ALLOW_GUARD_NO_LISTENER))
-        {
-            inc_pkt_stats(stats, XDP_REASON_PASS_CLOSED_PORT);
-        }
-        else
-        {
-            inc_pkt_stats(stats, XDP_REASON_ALLOW_FILTER);
-        }
-        return XDP_PASS;
     }
 #endif
 
-    int default_guard = ALLOW_GUARD_NORMAL;
-    stage_rc = check_allow_guards(ctx, stats, iph, iph6, &src_ip6, &dst_ip6, l4_offset, now,
-                                  protocol, tcph, has_l4_ports, src_port, dst_port,
-                                  is_pure_syn, is_non_ndp_icmp,
-                                  0, &default_guard);
-    if (unlikely(stage_rc >= 0))
-    {
-        return stage_rc;
-    }
-
-    if (unlikely(default_guard == ALLOW_GUARD_ORPHAN_ACK))
+    if (unlikely(guard_mode == ALLOW_GUARD_ORPHAN_ACK))
     {
         inc_pkt_stats(stats, XDP_REASON_PASS_TCP_ORPHAN_ACK);
     }
-    else if (unlikely(default_guard == ALLOW_GUARD_NO_LISTENER))
+    else if (unlikely(guard_mode == ALLOW_GUARD_NO_LISTENER))
     {
         inc_pkt_stats(stats, XDP_REASON_PASS_CLOSED_PORT);
     }
+#ifdef ENABLE_FILTERS
+    else if (rule.matched)
+    {
+        inc_pkt_stats(stats, XDP_REASON_ALLOW_FILTER);
+    }
+#endif
     else if (protocol == IPPROTO_TCP)
     {
         inc_pkt_stats(stats, XDP_REASON_PASS_DEFAULT_TCP);

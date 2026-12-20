@@ -314,9 +314,6 @@ static __always_inline int check_allow_guards(
     (void)iph;
     (void)iph6;
 #endif
-#if !defined(ENABLE_TCP_SYN_IP_RL) && !defined(ENABLE_ICMP_IP_RL) && !defined(ENABLE_OUTBOUND_BYPASS) && !defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && !defined(ENABLE_PORT_SCAN_STRIKES)
-    (void)exempt_per_ip_rl;
-#endif
 #if !defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && !defined(ENABLE_PORT_SCAN_STRIKES)
     (void)ctx;
     (void)l4_offset;
@@ -333,9 +330,9 @@ static __always_inline int check_allow_guards(
 #if !defined(ENABLE_OUTBOUND_BYPASS) && !defined(ENABLE_PORT_SCAN_STRIKES) && (!defined(ENABLE_TCP_INBOUND_SOCK_CHECK) || (TCP_NO_SOCK_PASS_MAX_PPS == 0))
     (void)guard_mode;
 #endif
-#if !defined(ENABLE_TCP_SYN_IP_RL) && (!defined(ENABLE_TCP_INBOUND_SOCK_CHECK) || defined(ENABLE_PORT_SCAN_STRIKES))
-    (void)is_pure_syn;
-#endif
+
+    // Explicit source allows still retire stale TCP tuples on a new SYN.
+    if (exempt_per_ip_rl && !is_pure_syn) return XDP_CONTINUE;
 
 #if defined(ENABLE_TCP_SYN_IP_RL) || defined(ENABLE_ICMP_IP_RL)
     if (!exempt_per_ip_rl)

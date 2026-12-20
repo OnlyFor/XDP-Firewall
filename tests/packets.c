@@ -3397,6 +3397,17 @@ int main(void)
         assert(lookup(&map_allow, &old_key) == NULL);
         assert(lookup(&map_allow, &other_key) != NULL);
         assert(mock_allow_ip[0].used && mock_allow_ip[0].val.inbound.expires == old_exp);
+
+        // An explicit source ALLOW skips the socket check, but must also retire the old tuple.
+        assert(update(&map_allow, &old_key, lookup(&map_allow, &other_key), BPF_ANY) == 0);
+        filter.ip.do_src_ip = 1;
+        filter.ip.src_ip = ack_ip->saddr;
+        filter.ip.src_cidr = 32;
+        prev_lookups = mock_lookup_calls;
+        assert(run(ack_pkt, ack_len + 4) == XDP_PASS && mock_lookup_calls == prev_lookups);
+        assert(!lookup(&map_allow, &old_key) && lookup(&map_allow, &other_key));
+        assert(mock_allow_ip[0].used && mock_allow_ip[0].val.inbound.expires == old_exp);
+        filter.ip.do_src_ip = 0;
         ack_tcp->syn = 0;
         ack_tcp->ack = 1;
         ack_tcp->doff = 5;
