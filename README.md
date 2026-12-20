@@ -151,10 +151,19 @@ privileges and system libbpf development files to load both shared and Per-CPU
 variants with each of `bpf_for` and `bpf_loop`, without attaching or pinning
 them. The full matrix requires a kernel supporting both loops. Add
 `BPF_CPU=v3` to check v3.
-The check reports verifier work, the main frame, and the kernel's peak
+The check reports verifier work (`verified_insns`), translated 8-byte BPF
+instruction slots (`xlated_slots`), native code size when available
+(`jit_bytes`), the main frame, and the kernel's peak
 call-chain stack usage against the 512-byte XDP limit. Older kernels may
 omit the peak. In that case the check prints `stack_peak=unavailable`
 instead of adding unrelated frames. These figures do not measure packet throughput.
+
+For differential packet tests, build `tests/packets.c` with
+`-DTEST_PACKET_TRACE` using the same test harness and feature settings
+for both revisions. Compare stdout with `cmp`. Each packet row includes
+the length, verdict, cumulative socket lookups and releases, rule, tuple
+and shield lookups, block writes, log submissions, then reason and ban
+counters in `stats_t` order.
 
 Run `sh tests/check-variants.sh` and `BPF_CPU=v3 sh tests/check-variants.sh`
 with the same privileges to verify seven additional feature combinations.

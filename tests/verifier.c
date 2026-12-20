@@ -51,6 +51,12 @@ static int verify(const char *path)
                    info.verified_insns, 100.0 - info.verified_insns / 10000.0);
         else
             printf(" verifier count unavailable");
+        // Translated BPF slots and native code size describe the loaded
+        // program. verified_insns above counts work done by the verifier.
+        if (info.xlated_prog_len)
+            printf(" xlated_slots=%u", (unsigned)(info.xlated_prog_len / sizeof(struct bpf_insn)));
+        if (info.jited_prog_len)
+            printf(" jit_bytes=%u", info.jited_prog_len);
         print_stack(log);
         putchar('\n');
     }

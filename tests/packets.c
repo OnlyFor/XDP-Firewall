@@ -981,7 +981,17 @@ static long del_elem(const void *map, const void *key)
 static int run(void *data, size_t len)
 {
     struct test_xdp_md ctx = {.data = (unsigned long)data, .data_end = (unsigned long)data + len};
-    return xdp_prog_main(&ctx);
+    int verdict = xdp_prog_main(&ctx);
+#ifdef TEST_PACKET_TRACE
+    // Stable, pointer-free trace for differential tests across XDP builds.
+    printf("%zu %d %d %d %d %d %d %d %d", len, verdict, mock_lookup_calls,
+           mock_sock_releases, mock_filter_lookups, mock_tuple_lookups,
+           mock_shield_lookups, mock_block_updates, mock_log_submits);
+    for (int i = 0; i < XDP_REASON_MAX; i++) printf(" %llu", counters.cnt[i]);
+    printf(" %llu %llu %llu %llu %llu\n", counters.ban_busy, counters.ban_full,
+           counters.ban_error, counters.ban_applied, counters.ban_cancelled);
+#endif
+    return verdict;
 }
 
 #ifdef ENABLE_OUTBOUND_BYPASS
