@@ -6,7 +6,7 @@
 #undef ENABLE_RODATA_MY_IP
 #endif
 
-static struct ifaddrs entries[3];
+static struct ifaddrs entries[5];
 static int scans, failed;
 static int scan(struct ifaddrs **out)
 {
@@ -113,6 +113,55 @@ static void check_ipv4_labels(void)
     assert(!address_on_target(&cfg, &entries[1]));
 }
 
+static void check_dual_stack_addresses(int manual_link_local)
+{
+    static config__t cfg = {.interfaces = {"eth0"}, .interfaces_cnt = 1,
+                            .my_ips = {"1.2.3.174", "1.2.3.45"}, .my_ips_cnt = 2,
+                            .my_ip6s = {"aaa:bbb::109a", "aaa:bbb::10e3"}};
+    char *link_local = "fe80::401e:6bff:fe90:4201";
+    cfg.my_ip6s[2] = manual_link_local ? link_local : NULL;
+    cfg.my_ip6s_cnt = manual_link_local ? 3 : 2;
+
+    struct sockaddr_in v4[2] = {0};
+    struct sockaddr_in6 v6[3] = {0};
+    for (int i = 0; i < 2; i++)
+    {
+        v4[i].sin_family = AF_INET;
+        assert(inet_pton(AF_INET, cfg.my_ips[i], &v4[i].sin_addr) == 1);
+        entries[i] = (struct ifaddrs){.ifa_name = i ? "eth0:1" : "eth0", .ifa_addr = (void *)&v4[i],
+                                      .ifa_next = &entries[i + 1]};
+    }
+    for (int i = 0; i < 3; i++)
+    {
+        v6[i].sin6_family = AF_INET6;
+        assert(inet_pton(AF_INET6, i == 2 ? link_local : cfg.my_ip6s[i], &v6[i].sin6_addr) == 1);
+        entries[2 + i] = (struct ifaddrs){.ifa_name = "eth0", .ifa_addr = (void *)&v6[i],
+                                          .ifa_next = i == 2 ? NULL : &entries[3 + i]};
+    }
+
+    audit_local_ips_t ips;
+    int warnings = 0;
+    collect_local_ips(&cfg, &ips, &warnings);
+    assert(!warnings && ips.v4_cnt == 2 && ips.v6_cnt == cfg.my_ip6s_cnt);
+    assert(!prepare_local_ips(&cfg, NULL));
+    assert(cfg.my_ips_cnt == 2 && cfg.my_ip6s_cnt == 3);
+    assert(!strcmp(cfg.my_ip6s[2], link_local));
+    if (manual_link_local) assert(cfg.my_ip6s[2] == link_local);
+
+#ifdef ENABLE_RODATA_MY_IP
+    xdp_rodata_cfg_t rodata;
+    my_ip_snapshot_t snapshot;
+    build_rodata_cfg(&cfg, &rodata, &snapshot, 1);
+    assert(rodata.my_ip_cnt == 2 && rodata.my_ip6_cnt == 3);
+    assert(!rodata.my_ip_overflow && !rodata.my_ip6_overflow);
+    for (int i = 0; i < 2; i++) assert(rodata.my_ips[i] == v4[i].sin_addr.s_addr);
+    for (int i = 0; i < 3; i++)
+        assert(!memcmp(&rodata.my_ip6s[i], &v6[i].sin6_addr, sizeof(v6[i].sin6_addr)));
+#endif
+    if (!manual_link_local) free(cfg.my_ip6s[2]);
+    cfg.my_ip6s[2] = NULL;
+}
+
 int main(void)
 {
     check_attach();
@@ -168,5 +217,7 @@ int main(void)
     assert(prepare_local_ips(&cfg, &live));
     failed = 0;
     check_ipv4_labels();
+    check_dual_stack_addresses(1);
+    check_dual_stack_addresses(0);
     puts("Local address checks passed.");
 }
