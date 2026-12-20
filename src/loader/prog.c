@@ -612,8 +612,10 @@ int main(int argc, char *argv[])
     cfg_overrides.stdout_update_time = cli.stdout_update_time;
 
     // Hold the writer lock from the initial snapshot through pinning.
-    int lock = cli.list ? -1 : lock_policy();
-    if (!cli.list && lock < 0) return EXIT_FAILURE;
+    int read_only = cli.list || cli.audit;
+    int lock = read_only ? -1 : lock_policy();
+    if (!read_only && lock < 0) return EXIT_FAILURE;
+
     struct stat last_config, after;
     if (stat(cli.cfg_file, &last_config) ||
         load_cfg(&cfg, cli.cfg_file, 1, &cfg_overrides) ||
@@ -641,11 +643,6 @@ int main(int argc, char *argv[])
 
         return EXIT_SUCCESS;
     }
-
-    // Hold the writer lock from the initial snapshot through pinning.
-    int read_only = cli.list || cli.audit;
-    int lock = read_only ? -1 : lock_policy();
-    if (!read_only && lock < 0) return EXIT_FAILURE;
 
     if (cli.audit)
     {
