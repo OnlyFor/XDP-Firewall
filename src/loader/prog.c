@@ -490,7 +490,7 @@ failed:
         if (!old) return -1;
         if (v6_done) err |= sync_local_ips(m->my_ip6, m->ndp, AF_INET6, old->my_ip6s, old->my_ip6s_cnt);
         if (v4_done) err |= sync_local_ips(m->my_ip, m->arp, AF_INET, old->my_ips, old->my_ips_cnt);
-        if (err) log_msg(old, 0, 1, "[ERROR] Incomplete policy rollback. Will retry.");
+        if (err) log_msg(old, 0, 1, "[ERROR] Incomplete policy rollback. Live maps may differ from the previous configuration.");
     }
     return -1;
 }
@@ -504,7 +504,7 @@ static int same_config(const struct stat *a, const struct stat *b)
 
 static void reload_failed(config__t *cfg)
 {
-    log_msg(cfg, 0, 1, "[ERROR] Config reload failed. Keeping previous configuration. %s",
+    log_msg(cfg, 0, 1, "[ERROR] Config reload failed. Previous filter generation retained. %s",
             cfg->update_time ? "Will retry changed files at the next check." :
                                "Automatic reload is disabled. Send SIGHUP to retry.");
 }

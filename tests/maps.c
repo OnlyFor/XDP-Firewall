@@ -15,6 +15,16 @@ static u32 owner;
 static int guard_error;
 static unsigned char keys[MAX_MY_IPS + MAX_MY_IP6S][16];
 static int width, capacity, count, fail_at;
+static int fail_errno = EPERM, fail_undo;
+
+// Optionally fail the first undo operation after the primary error.
+static int inject_failure(void)
+{
+    if (!fail_at || --fail_at) return 0;
+    fail_at = fail_undo;
+    fail_undo = 0;
+    return 1;
+}
 static u32 enabled;
 static int protocol, blocked, shielded, expired, deleted;
 static int bad_size, udp_error, changed_ban, block_error, retained;
@@ -244,7 +254,7 @@ int bpf_map_update_elem(int fd, const void *key, const void *value, __u64 flags)
         owner = request;
         return 0;
     }
-    if (fail_at && --fail_at == 0) return fail(EPERM);
+    if (inject_failure()) return fail(fail_errno);
     if (fd == UDP4 || fd == UDP6)
     {
         assert(unban && blocked && flags == BPF_EXIST && !unban_step);
@@ -284,7 +294,7 @@ int bpf_map_delete_elem(int fd, const void *key)
     }
     if (fd == LOCAL || fd == RANGES)
     {
-        if (fail_at && --fail_at == 0) return fail(EPERM);
+        if (inject_failure()) return fail(fail_errno);
         int idx = key_index(key);
         if (idx < 0 && fd == RANGES) return fail(ENOENT);
         assert(idx >= 0);
@@ -353,6 +363,12 @@ static void test_addresses(int family)
     assert(sync_local_ips(LOCAL, ENABLED, family, ips + capacity, capacity) == 0 && count == capacity);
     for (int i = capacity; i < capacity * 2; i++)
         assert(inet_pton(family, ips[i], key) == 1 && key_index(key) >= 0);
+    fail_errno = EAGAIN;
+    fail_at = 3;
+    fail_undo = 1;
+    assert(sync_local_ips(LOCAL, ENABLED, family, NULL, 0) == -EAGAIN && enabled && count == capacity);
+    assert(!fail_at && !fail_undo);
+    fail_errno = EPERM;
     fail_at = 3;
     assert(sync_local_ips(LOCAL, ENABLED, family, NULL, 0) == -EPERM && enabled && count == capacity);
     assert(sync_local_ips(LOCAL, ENABLED, family, NULL, 0) == 0 && !enabled && count == 0);
@@ -388,6 +404,16 @@ static void test_ranges(void)
     assert(!update_range_drops(RANGES, &cfg, &delta) && count == 2);
     // A failed filter publication must also restore live-only prefixes.
     assert(!finish_range_drops(RANGES, &delta, 1) && count == 3 && key_index(&parent) >= 0);
+    // A transient error during undo must not lose the live-only /24.
+    fail_errno = ENOMEM;
+    for (int step = 1; step <= 3; step++)
+    {
+        assert(!update_range_drops(RANGES, &cfg, &delta) && count == 2);
+        fail_at = step;
+        assert(!finish_range_drops(RANGES, &delta, 1) && !fail_at);
+        assert(count == 3 && key_index(&parent) >= 0 && key_index(&child) >= 0);
+    }
+    fail_errno = EPERM;
     assert(!sync_ranges(&cfg) && count == 2);
     assert(key_index(&parent) == -1 && key_index(&child) >= 0);
     cfg.drop_ranges[0] = cfg.drop_ranges[2] = NULL;

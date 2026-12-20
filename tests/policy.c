@@ -444,6 +444,11 @@ static void check_rollback(const char *path)
     }
     assert(!apply_policy(&m, &next, &old));
     check_side_maps(&m, 1);
+    // Reconcile a partially modified live policy even if the bank already
+    // matches the file. The selector and cache generation must stay put.
+    assert(!sync_local_ips(m.my_ip, m.arp, AF_INET, NULL, 0));
+    assert(!add_range_drop(m.ranges, inet_addr("192.0.2.0"), 24));
+    assert(!delete_range_drop(m.ranges, inet_addr("203.0.113.0"), 24));
     assert(!apply_policy(&m, &next, &next));
     check_side_maps(&m, 1);
     xdp_program__close(prog);

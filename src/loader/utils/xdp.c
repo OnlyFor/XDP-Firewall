@@ -17,6 +17,27 @@ static int local_ip_index(const local_ip_t *ips, int count, const local_ip_t *ke
     return -1;
 }
 
+// Retry a transient rollback failure once while the writer still owns
+// the exact live delta. A later reload cannot reconstruct unsaved entries.
+static int transient_map_error(void)
+{
+    return errno == EINTR || errno == EAGAIN || errno == EBUSY || errno == ENOMEM;
+}
+
+static int undo_insert(int fd, const void *key)
+{
+    int ret = bpf_map_delete_elem(fd, key);
+    if (ret && transient_map_error()) ret = bpf_map_delete_elem(fd, key);
+    return ret && errno != ENOENT;
+}
+
+static int undo_update(int fd, const void *key, const void *value)
+{
+    int ret = bpf_map_update_elem(fd, key, value, BPF_ANY);
+    if (ret && transient_map_error()) ret = bpf_map_update_elem(fd, key, value, BPF_ANY);
+    return ret;
+}
+
 // Reconcile one loader-owned hash with the complete configured set. Snapshot
 // before deleting: get_next_key restarts at the first key if its cursor vanished.
 int sync_local_ips(int map_fd, int enabled_fd, int family, char *const *ips, int count)
@@ -111,19 +132,19 @@ rollback:
         int error = -errno;
         while (added > 0)
         {
-            if (bpf_map_delete_elem(map_fd, &missing[--added]) != 0)
+            if (undo_insert(map_fd, &missing[--added]) != 0)
             {
                 error = -EIO;
             }
         }
         while (removed > 0)
         {
-            if (bpf_map_update_elem(map_fd, &stale[--removed], &present, BPF_ANY) != 0)
+            if (undo_update(map_fd, &stale[--removed], &present) != 0)
             {
                 error = -EIO;
             }
         }
-        if (!enabled && old_enabled && bpf_map_update_elem(enabled_fd, &zero, &old_enabled, BPF_ANY) != 0)
+        if (!enabled && old_enabled && undo_update(enabled_fd, &zero, &old_enabled) != 0)
         {
             error = -EIO;
         }
@@ -1326,11 +1347,13 @@ int finish_range_drops(int fd, range_delta_t *delta, int rollback)
     if (rollback)
     {
         while (delta->nadded)
-            if (bpf_map_delete_elem(fd, &delta->added[--delta->nadded])) ret = -EIO;
+            if (undo_insert(fd, &delta->added[--delta->nadded])) ret = -EIO;
         while (delta->nremoved)
         {
             lpm_trie_key_t key = delta->removed[--delta->nremoved];
-            if (add_range_drop(fd, key.data, key.prefix_len)) ret = -EIO;
+            int err = add_range_drop(fd, key.data, key.prefix_len);
+            if (err && transient_map_error()) err = add_range_drop(fd, key.data, key.prefix_len);
+            if (err) ret = -EIO;
         }
     }
     free(delta->added);
