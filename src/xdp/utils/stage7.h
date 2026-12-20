@@ -421,10 +421,11 @@ static __always_inline int check_allow_guards(
         }
 #endif
 #ifdef ENABLE_TCP_INBOUND_SOCK_CHECK
-        // A scan ban takes precedence. Otherwise LISTEN and closed ports share one ACK budget.
-        if (inbound_state == INBOUND_TCP_NO_LISTENER && tcph)
+        // A scan ban takes precedence. Only the TCP branches above set NO_LISTENER,
+        // so the validated header and Stage 5 SYN classification are available here.
+        if (inbound_state == INBOUND_TCP_NO_LISTENER)
         {
-            inbound_state = classify_orphan_tcp(tcph);
+            inbound_state = classify_orphan_tcp(tcph, is_pure_syn);
         }
         if (unlikely(inbound_state == INBOUND_TCP_ORPHAN_ACK || inbound_state == INBOUND_TCP_ORPHAN_DROP))
         {

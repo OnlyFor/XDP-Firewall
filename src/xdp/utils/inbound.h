@@ -16,9 +16,9 @@
 #define INBOUND_TCP_ESTABLISHED 4
 
 #ifdef ENABLE_TCP_INBOUND_SOCK_CHECK
-static __always_inline int classify_orphan_tcp(const struct tcphdr *tcp)
+static __always_inline int classify_orphan_tcp(const struct tcphdr *tcp, int is_pure_syn)
 {
-    if (tcp_is_pure_syn(tcp))
+    if (is_pure_syn)
     {
         return INBOUND_TCP_OK;
     }
@@ -39,7 +39,7 @@ static __always_inline int classify_inbound_tcp(struct bpf_sock *sk, struct tcph
     {
         return INBOUND_TCP_OK;
     }
-    int verdict = classify_orphan_tcp(tcp);
+    int verdict = classify_orphan_tcp(tcp, tcp_is_pure_syn(tcp));
     if (verdict != INBOUND_TCP_ORPHAN_ACK)
     {
         return verdict;

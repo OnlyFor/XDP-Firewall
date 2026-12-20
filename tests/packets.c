@@ -3663,6 +3663,20 @@ int main(void)
         mock_tcp_no_sock_global_rl.pps = TCP_NO_SOCK_PASS_MAX_PPS - 1;
         mock_tcp_no_sock_global_rl.next_update = mock_time_ns + NANO_TO_SEC;
         u64 orphan_pass = counters.cnt[XDP_REASON_PASS_TCP_ORPHAN_ACK];
+#ifdef ENABLE_PORT_SCAN_STRIKES
+        // UDP on the same closed port must leave the final TCP ACK grant intact.
+        _Alignas(8) unsigned char closed_udp[sizeof(ack_buf)];
+        memcpy(closed_udp, ack_buf, sizeof(ack_buf));
+        struct iphdr *udp_ip = (void *)(closed_udp + 2 + sizeof(*ack_eth));
+        struct udphdr *udp = (void *)(udp_ip + 1);
+        udp_ip->protocol = IPPROTO_UDP;
+        udp_ip->tot_len = htons(sizeof(*udp_ip) + sizeof(*udp));
+        *udp = (struct udphdr){.source = ack_tcp->source, .dest = ack_tcp->dest, .len = htons(sizeof(*udp))};
+        u64 closed_before = counters.cnt[XDP_REASON_PASS_CLOSED_PORT];
+        assert(run(closed_udp + 2, sizeof(*ack_eth) + sizeof(*udp_ip) + sizeof(*udp)) == XDP_PASS);
+        assert(counters.cnt[XDP_REASON_PASS_CLOSED_PORT] == closed_before + 1);
+        assert(mock_tcp_no_sock_global_rl.pps == TCP_NO_SOCK_PASS_MAX_PPS - 1);
+#endif
         assert(run(ack_pkt, ack_len) == XDP_PASS);
         assert(counters.cnt[XDP_REASON_PASS_TCP_ORPHAN_ACK] == orphan_pass + 1);
 #endif
