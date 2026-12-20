@@ -69,11 +69,14 @@ LOADER_UTILS_STATS_OBJ = stats.o
 LOADER_UTILS_HELPERS_SRC = helpers.c
 LOADER_UTILS_HELPERS_OBJ = helpers.o
 
+LOADER_UTILS_AUDIT_SRC = audit.c
+LOADER_UTILS_AUDIT_OBJ = audit.o
+
 CUST_STATIC_OBJS ?= /opt/libs/libelf.a /usr/local/lib/libconfig.a /root/zlib/libz.a /usr/local/lib/libmimalloc.a
 MIMALLOC_OBJ ?= /usr/local/lib/mimalloc.o
 
 # Loader objects.
-LOADER_OBJS = $(BUILD_LOADER_DIR)/$(LOADER_UTILS_CONFIG_OBJ) $(BUILD_LOADER_DIR)/$(LOADER_UTILS_cli_OBJ) $(BUILD_LOADER_DIR)/$(LOADER_UTILS_XDP_OBJ) $(BUILD_LOADER_DIR)/$(LOADER_UTILS_LOGGING_OBJ) $(BUILD_LOADER_DIR)/$(LOADER_UTILS_STATS_OBJ) $(BUILD_LOADER_DIR)/$(LOADER_UTILS_HELPERS_OBJ)
+LOADER_OBJS = $(BUILD_LOADER_DIR)/$(LOADER_UTILS_CONFIG_OBJ) $(BUILD_LOADER_DIR)/$(LOADER_UTILS_cli_OBJ) $(BUILD_LOADER_DIR)/$(LOADER_UTILS_XDP_OBJ) $(BUILD_LOADER_DIR)/$(LOADER_UTILS_LOGGING_OBJ) $(BUILD_LOADER_DIR)/$(LOADER_UTILS_STATS_OBJ) $(BUILD_LOADER_DIR)/$(LOADER_UTILS_HELPERS_OBJ) $(BUILD_LOADER_DIR)/$(LOADER_UTILS_AUDIT_OBJ)
 
 ifeq ($(LIBXDP_STATIC), 1)
 	LOADER_OBJS := $(LIBBPF_OBJS) $(LIBXDP_OBJS) $(LOADER_OBJS) $(CUST_STATIC_OBJS)
@@ -84,7 +87,7 @@ XDP_SRC = prog.c
 XDP_OBJ = xdp_prog.o
 
 # Rule common.
-RULE_OBJS = $(BUILD_LOADER_DIR)/$(LOADER_UTILS_CONFIG_OBJ) $(BUILD_LOADER_DIR)/$(LOADER_UTILS_XDP_OBJ) $(BUILD_LOADER_DIR)/$(LOADER_UTILS_LOGGING_OBJ) $(BUILD_LOADER_DIR)/$(LOADER_UTILS_HELPERS_OBJ)
+RULE_OBJS = $(BUILD_LOADER_DIR)/$(LOADER_UTILS_CONFIG_OBJ) $(BUILD_LOADER_DIR)/$(LOADER_UTILS_XDP_OBJ) $(BUILD_LOADER_DIR)/$(LOADER_UTILS_LOGGING_OBJ) $(BUILD_LOADER_DIR)/$(LOADER_UTILS_HELPERS_OBJ) $(BUILD_LOADER_DIR)/$(LOADER_UTILS_AUDIT_OBJ)
 
 ifeq ($(LIBXDP_STATIC), 1)
 	RULE_OBJS := $(LIBBPF_OBJS) $(LIBXDP_OBJS) $(RULE_OBJS) $(CUST_STATIC_OBJS)
@@ -170,7 +173,7 @@ TEST_FLAGS ?= -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno
 TEST_INCS = -I $(SRC_DIR) -I $(XDP_TOOLS_HEADERS) -I $(LIBBPF_SRC)
 
 TEST_USER_FLAGS = $(TEST_INCS) $(TEST_FLAGS) -DXDPFW_MEM_TIER=$(MEM_TIER_ID) $(OUTBOUND_PORT_FLAGS) -D__LIBXDP_STATIC__ -ffunction-sections -fdata-sections -Wl,--gc-sections
-TEST_USER_SRCS = $(LOADER_UTILS_DIR)/config.c $(LOADER_UTILS_DIR)/helpers.c $(LOADER_UTILS_DIR)/xdp.c $(LOADER_UTILS_DIR)/logging.c
+TEST_USER_SRCS = $(LOADER_UTILS_DIR)/config.c $(LOADER_UTILS_DIR)/helpers.c $(LOADER_UTILS_DIR)/xdp.c $(LOADER_UTILS_DIR)/logging.c $(LOADER_UTILS_DIR)/audit.c
 
 test:
 	mkdir -p $(BUILD_DIR)/tests
@@ -248,7 +251,10 @@ check-configs:
 loader: loader_utils
 	$(CC) $(INCS) $(FLAGS) $(FLAGS_LOADER) -o $(BUILD_LOADER_DIR)/$(LOADER_OUT) $(LOADER_OBJS) $(LOADER_DIR)/$(LOADER_SRC) $(LOADER_UTILS_DIR)/service.c $(LOADER_UTILS_DIR)/blocks.c
 
-loader_utils: loader_utils_config loader_utils_cli loader_utils_helpers loader_utils_xdp loader_utils_logging loader_utils_stats
+loader_utils: loader_utils_config loader_utils_cli loader_utils_helpers loader_utils_xdp loader_utils_logging loader_utils_stats loader_utils_audit
+
+loader_utils_audit:
+	$(CC) $(INCS) $(FLAGS) -c -o $(BUILD_LOADER_DIR)/$(LOADER_UTILS_AUDIT_OBJ) $(LOADER_UTILS_DIR)/$(LOADER_UTILS_AUDIT_SRC)
 
 loader_utils_config:
 	$(CC) $(INCS) $(FLAGS) -c -o $(BUILD_LOADER_DIR)/$(LOADER_UTILS_CONFIG_OBJ) $(LOADER_UTILS_DIR)/$(LOADER_UTILS_CONFIG_SRC)

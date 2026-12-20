@@ -1,3 +1,4 @@
+#include <loader/utils/audit.h>
 #include <loader/utils/xdp.h>
 #include <unistd.h>
 
@@ -691,6 +692,7 @@ int update_filters(int map_filters, int map_policy, config__t *cfg)
         count++;
     }
     warn_cache_rate_conflicts(cfg);
+    audit_config(cfg);
     if (count < MAX_FILTERS) count++; // include the first unset slot
     u32 active = (generation & 1) * MAX_FILTERS;
     for (u32 i = 0; i < count; i++)

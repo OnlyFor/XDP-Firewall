@@ -1,0 +1,748 @@
+#include <loader/utils/audit.h>
+
+#include <arpa/inet.h>
+#include <ifaddrs.h>
+#include <netinet/in.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+
+#ifdef ENABLE_FILTERS
+
+typedef struct
+{
+    u32 v4[MAX_MY_IPS];
+    int v4_cnt;
+    int v4_from_cfg;
+#ifdef ENABLE_IPV6
+    struct in6_addr v6[MAX_MY_IP6S];
+    int v6_cnt;
+    int v6_from_cfg;
+#endif
+} audit_local_ips_t;
+
+static void audit_warn(int *count, const char *fmt, ...)
+{
+    va_list args;
+
+    fprintf(stderr, "[WARNING] [audit] ");
+    va_start(args, fmt);
+    vfprintf(stderr, fmt, args);
+    va_end(args);
+    fputc('\n', stderr);
+
+    if (count)
+    {
+        (*count)++;
+    }
+}
+
+static inline u32 ipv4_mask_be(u8 cidr)
+{
+    if (cidr == 0)
+    {
+        return 0u;
+    }
+
+    return htonl(~0u << (32u - cidr));
+}
+
+static inline int cidr4_contains(u32 outer_ip, u8 outer_cidr, u32 inner_ip, u8 inner_cidr)
+{
+    if (outer_cidr > inner_cidr)
+    {
+        return 0;
+    }
+
+    u32 mask = ipv4_mask_be(outer_cidr);
+    return (outer_ip & mask) == (inner_ip & mask);
+}
+
+static inline int cidr4_overlaps(u32 a_ip, u8 a_cidr, u32 b_ip, u8 b_cidr)
+{
+    u8 min_cidr = a_cidr < b_cidr ? a_cidr : b_cidr;
+    u32 mask = ipv4_mask_be(min_cidr);
+    return ((a_ip ^ b_ip) & mask) == 0;
+}
+
+static int iface_in_cfg(const config__t *cfg, const char *ifname)
+{
+    if (!ifname)
+    {
+        return 0;
+    }
+
+    for (int i = 0; i < cfg->interfaces_cnt; i++)
+    {
+        if (cfg->interfaces[i] && strcmp(cfg->interfaces[i], ifname) == 0)
+        {
+            return 1;
+        }
+    }
+
+    return 0;
+}
+
+static void add_local_v4(audit_local_ips_t *ips, u32 addr)
+{
+    for (int i = 0; i < ips->v4_cnt; i++)
+    {
+        if (ips->v4[i] == addr)
+        {
+            return;
+        }
+    }
+
+    if (ips->v4_cnt < MAX_MY_IPS)
+    {
+        ips->v4[ips->v4_cnt++] = addr;
+    }
+}
+
+#ifdef ENABLE_IPV6
+static void add_local_v6(audit_local_ips_t *ips, const struct in6_addr *addr)
+{
+    for (int i = 0; i < ips->v6_cnt; i++)
+    {
+        if (IN6_ARE_ADDR_EQUAL(&ips->v6[i], addr))
+        {
+            return;
+        }
+    }
+
+    if (ips->v6_cnt < MAX_MY_IP6S)
+    {
+        ips->v6[ips->v6_cnt++] = *addr;
+    }
+}
+#endif
+
+static void collect_local_ips(const config__t *cfg, audit_local_ips_t *ips)
+{
+    memset(ips, 0, sizeof(*ips));
+
+    for (int i = 0; i < cfg->my_ips_cnt; i++)
+    {
+        struct in_addr addr;
+        if (cfg->my_ips[i] && inet_pton(AF_INET, cfg->my_ips[i], &addr) == 1)
+        {
+            add_local_v4(ips, addr.s_addr);
+            ips->v4_from_cfg = 1;
+        }
+    }
+
+#ifdef ENABLE_IPV6
+    for (int i = 0; i < cfg->my_ip6s_cnt; i++)
+    {
+        struct in6_addr addr6;
+        if (cfg->my_ip6s[i] && inet_pton(AF_INET6, cfg->my_ip6s[i], &addr6) == 1)
+        {
+            add_local_v6(ips, &addr6);
+            ips->v6_from_cfg = 1;
+        }
+    }
+#endif
+
+    int need_v4 = !ips->v4_from_cfg && cfg->interfaces_cnt > 0;
+#ifdef ENABLE_IPV6
+    int need_v6 = !ips->v6_from_cfg && cfg->interfaces_cnt > 0;
+#else
+    int need_v6 = 0;
+#endif
+
+    if (!need_v4 && !need_v6)
+    {
+        return;
+    }
+
+    struct ifaddrs *ifaddr = NULL;
+    if (getifaddrs(&ifaddr) != 0)
+    {
+        return;
+    }
+
+    for (struct ifaddrs *ifa = ifaddr; ifa; ifa = ifa->ifa_next)
+    {
+        if (!ifa->ifa_addr || !iface_in_cfg(cfg, ifa->ifa_name))
+        {
+            continue;
+        }
+
+        if (need_v4 && ifa->ifa_addr->sa_family == AF_INET)
+        {
+            const struct sockaddr_in *sin = (const struct sockaddr_in *)ifa->ifa_addr;
+            add_local_v4(ips, sin->sin_addr.s_addr);
+        }
+#ifdef ENABLE_IPV6
+        else if (need_v6 && ifa->ifa_addr->sa_family == AF_INET6)
+        {
+            const struct sockaddr_in6 *sin6 = (const struct sockaddr_in6 *)ifa->ifa_addr;
+            add_local_v6(ips, &sin6->sin6_addr);
+        }
+#endif
+    }
+
+    freeifaddrs(ifaddr);
+}
+
+static int ipv4_range_is_stage1_bogon(u32 ip, u8 cidr, int is_src)
+{
+    if (cidr == 0)
+    {
+        return 0;
+    }
+
+    u32 host_ip = ntohl(ip);
+    u8 msb = (u8)(host_ip >> 24);
+
+    // Stage 1 (xdp/prog.c): s_msb == 0 || d_msb == 0 || s_msb == 127 || d_msb == 127
+    if (cidr >= 8 && (msb == 0 || msb == 127))
+    {
+        return 1;
+    }
+
+    // Stage 1 (xdp/prog.c): s_msb >= 0xE0 (224.0.0.0/3 multicast & reserved source)
+    if (is_src && cidr >= 3 && msb >= 0xE0)
+    {
+        return 1;
+    }
+
+    return 0;
+}
+
+static void audit_rule_ips(const filter_rule_cfg_t *f, int number,
+                           const audit_local_ips_t *local_ips, int *warnings)
+{
+    ip_range_t src4 = {0};
+    ip_range_t dst4 = {0};
+
+    if (f->ip.src_ip)
+    {
+        src4 = parse_ip_range(f->ip.src_ip);
+        if (src4.success)
+        {
+            if (src4.ip == 0 && src4.cidr == 32)
+            {
+                audit_warn(warnings,
+                           "Filter #%d src_ip='%s' parses as 0.0.0.0/32 and is dropped in Stage 1 (0.0.0.0/8). "
+                           "Use '0.0.0.0/0' for all IPv4, or omit src_ip to match both IPv4 and IPv6.",
+                           number, f->ip.src_ip);
+            }
+            else if (ipv4_range_is_stage1_bogon(src4.ip, src4.cidr, 1))
+            {
+                audit_warn(warnings,
+                           "Filter #%d src_ip='%s' falls inside Stage 1 bogon drop ranges "
+                           "(0.0.0.0/8, 127.0.0.0/8, or >=224.0.0.0/3) and will never match.",
+                           number, f->ip.src_ip);
+            }
+        }
+    }
+
+    if (f->ip.dst_ip)
+    {
+        dst4 = parse_ip_range(f->ip.dst_ip);
+        if (dst4.success)
+        {
+            if (dst4.ip == 0 && dst4.cidr == 32)
+            {
+                audit_warn(warnings,
+                           "Filter #%d dst_ip='%s' parses as 0.0.0.0/32 and is dropped in Stage 1 (0.0.0.0/8). "
+                           "Use '0.0.0.0/0' for all IPv4, or omit dst_ip to match both IPv4 and IPv6.",
+                           number, f->ip.dst_ip);
+            }
+            else if (ipv4_range_is_stage1_bogon(dst4.ip, dst4.cidr, 0))
+            {
+                audit_warn(warnings,
+                           "Filter #%d dst_ip='%s' falls inside Stage 1 bogon drop ranges "
+                           "(0.0.0.0/8 or 127.0.0.0/8) and will never match.",
+                           number, f->ip.dst_ip);
+            }
+            else if (dst4.cidr > 0 && local_ips->v4_cnt > 0)
+            {
+                u8 msb = (u8)(ntohl(dst4.ip) >> 24);
+                int is_mcast_bcast = (dst4.cidr >= 4 && msb >= 0xE0);
+                int matched = 0;
+
+                for (int i = 0; i < local_ips->v4_cnt; i++)
+                {
+                    if (cidr4_contains(dst4.ip, dst4.cidr, local_ips->v4[i], 32))
+                    {
+                        matched = 1;
+                        break;
+                    }
+                }
+
+                // When my_ips is active, Stage 1 drops non-my_ips destinations including mcast/bcast.
+                // When inferred from interface addresses only, skip mcast/bcast to avoid false positives.
+                if (!matched && (local_ips->v4_from_cfg || !is_mcast_bcast))
+                {
+                    audit_warn(warnings,
+                               "Filter #%d dst_ip='%s' does not match any local IPv4 address on the target interface(s) "
+                               "(source: %s); inbound XDP traffic will likely never hit this rule.",
+                               number, f->ip.dst_ip, local_ips->v4_from_cfg ? "my_ips" : "interface");
+                }
+            }
+        }
+    }
+
+    if (src4.success && dst4.success && src4.cidr == 32 && dst4.cidr == 32 && src4.ip == dst4.ip)
+    {
+        audit_warn(warnings,
+                   "Filter #%d has identical /32 src_ip and dst_ip ('%s'); Stage 1 drops LAND packets (saddr == daddr).",
+                   number, f->ip.src_ip);
+    }
+
+#ifdef ENABLE_IPV6
+    struct in6_addr src6 = {0};
+    struct in6_addr dst6 = {0};
+    int has_src6 = 0;
+    int has_dst6 = 0;
+
+    if (f->ip.src_ip6 && inet_pton(AF_INET6, f->ip.src_ip6, &src6) == 1)
+    {
+        has_src6 = 1;
+        if (IN6_IS_ADDR_LOOPBACK(&src6) || IN6_IS_ADDR_MULTICAST(&src6))
+        {
+            audit_warn(warnings,
+                       "Filter #%d src_ip6='%s' is dropped in Stage 1 (loopback ::1 or multicast ff00::/8) and will never match.",
+                       number, f->ip.src_ip6);
+        }
+    }
+
+    if (f->ip.dst_ip6 && inet_pton(AF_INET6, f->ip.dst_ip6, &dst6) == 1)
+    {
+        has_dst6 = 1;
+        if (IN6_IS_ADDR_UNSPECIFIED(&dst6) || IN6_IS_ADDR_LOOPBACK(&dst6))
+        {
+            audit_warn(warnings,
+                       "Filter #%d dst_ip6='%s' is dropped in Stage 1 (unspecified :: or loopback ::1) and will never match.",
+                       number, f->ip.dst_ip6);
+        }
+        else if (local_ips->v6_cnt > 0)
+        {
+            int matched = 0;
+            for (int i = 0; i < local_ips->v6_cnt; i++)
+            {
+                if (IN6_ARE_ADDR_EQUAL(&local_ips->v6[i], &dst6))
+                {
+                    matched = 1;
+                    break;
+                }
+            }
+
+            if (!matched && (local_ips->v6_from_cfg || !IN6_IS_ADDR_MULTICAST(&dst6)))
+            {
+                audit_warn(warnings,
+                           "Filter #%d dst_ip6='%s' does not match any local IPv6 address on the target interface(s) "
+                           "(source: %s); inbound XDP traffic will likely never hit this rule.",
+                           number, f->ip.dst_ip6, local_ips->v6_from_cfg ? "my_ip6s" : "interface");
+            }
+        }
+    }
+
+    if (has_src6 && has_dst6 && IN6_ARE_ADDR_EQUAL(&src6, &dst6))
+    {
+        audit_warn(warnings,
+                   "Filter #%d has identical src_ip6 and dst_ip6 ('%s'); Stage 1 drops LAND packets (saddr == daddr).",
+                   number, f->ip.src_ip6);
+    }
+#endif
+}
+
+#ifdef ENABLE_IP_RANGE_DROP
+static void audit_drop_range_conflicts(const config__t *cfg, int *warnings)
+{
+    if (cfg->drop_ranges_cnt <= 0)
+    {
+        return;
+    }
+
+    for (int i = 0; i < cfg->filters_cnt; i++)
+    {
+        const filter_rule_cfg_t *f = &cfg->filters[i];
+        if (!f->set || !f->enabled || f->action != 1 || !f->ip.src_ip)
+        {
+            continue;
+        }
+
+        ip_range_t src = parse_ip_range(f->ip.src_ip);
+        if (!src.success || src.cidr == 0)
+        {
+            continue;
+        }
+
+        for (int r = 0; r < cfg->drop_ranges_cnt; r++)
+        {
+            if (!cfg->drop_ranges[r])
+            {
+                continue;
+            }
+
+            ip_range_t dr = parse_ip_range(cfg->drop_ranges[r]);
+            if (!dr.success)
+            {
+                continue;
+            }
+
+            if (cidr4_contains(dr.ip, dr.cidr, src.ip, src.cidr))
+            {
+                audit_warn(warnings,
+                           "Filter #%d ALLOW src_ip='%s' is completely shadowed by Stage 2 ip_drop_ranges '%s'.",
+                           i + 1, f->ip.src_ip, cfg->drop_ranges[r]);
+                break;
+            }
+            else if (cidr4_overlaps(dr.ip, dr.cidr, src.ip, src.cidr))
+            {
+                audit_warn(warnings,
+                           "Filter #%d ALLOW src_ip='%s' partially overlaps Stage 2 ip_drop_ranges '%s' "
+                           "(overlapping addresses are dropped before Stage 7).",
+                           i + 1, f->ip.src_ip, cfg->drop_ranges[r]);
+                break;
+            }
+        }
+    }
+}
+#endif
+
+#ifdef ENABLE_OUTBOUND_BYPASS
+static int port_range_overlaps_outbound(const char *range_str)
+{
+    if (!range_str)
+    {
+        return 0;
+    }
+
+    port_range_t pr = parse_port_range(range_str);
+    if (!pr.success)
+    {
+        return 0;
+    }
+
+    return pr.min <= OUTBOUND_PORT_MAX && pr.max >= OUTBOUND_PORT_MIN;
+}
+
+static int port_range_covers_outbound(const char *range_str)
+{
+    if (!range_str)
+    {
+        return 1;
+    }
+
+    port_range_t pr = parse_port_range(range_str);
+    return pr.success && pr.min <= OUTBOUND_PORT_MIN && pr.max >= OUTBOUND_PORT_MAX;
+}
+
+static int rule_has_rate_cond(const filter_rule_cfg_t *f)
+{
+    return f->ip_pps >= 0 || f->ip_bps >= 0 || f->flow_pps >= 0 || f->flow_bps >= 0;
+}
+
+static int rule_has_ip_hdr_cond(const filter_rule_cfg_t *f)
+{
+    return f->ip.min_ttl >= 0 || f->ip.max_ttl >= 0 ||
+           f->ip.min_len >= 0 || f->ip.max_len >= 0 || f->ip.tos >= 0;
+}
+
+static int rule_is_src_wildcard(const filter_rule_cfg_t *f)
+{
+    if (f->ip.src_ip6)
+    {
+        return 0;
+    }
+
+    if (!f->ip.src_ip)
+    {
+        return 1;
+    }
+
+    ip_range_t src = parse_ip_range(f->ip.src_ip);
+    return src.success && src.cidr == 0;
+}
+
+static void audit_outbound_port_traps(const config__t *cfg, int *warnings)
+{
+    int udp_ephemeral_guarded = 0;
+
+    for (int i = 0; i < cfg->filters_cnt; i++)
+    {
+        const filter_rule_cfg_t *f = &cfg->filters[i];
+        if (!f->set || !f->enabled)
+        {
+            continue;
+        }
+
+        // Check if an explicit blocking DROP targets the outbound ephemeral port range.
+        if (f->action == 0 && f->block_time > 0)
+        {
+            if (f->tcp.enabled == 1 && port_range_overlaps_outbound(f->tcp.dport))
+            {
+                audit_warn(warnings,
+                           "Filter #%d DROP tcp_dport='%s' with block_time=%d overlaps outbound ephemeral ports %d-%d; "
+                           "lagging outbound replies after socket close may trigger false bans (consider block_time = 0).",
+                           i + 1, f->tcp.dport, f->block_time, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX);
+            }
+            if (f->udp.enabled == 1 && port_range_overlaps_outbound(f->udp.dport))
+            {
+                audit_warn(warnings,
+                           "Filter #%d DROP udp_dport='%s' with block_time=%d overlaps outbound ephemeral ports %d-%d; "
+                           "lagging unconnected-UDP replies may trigger false bans (consider block_time = 0).",
+                           i + 1, f->udp.dport, f->block_time, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX);
+            }
+        }
+
+        // Track whether an earlier broad rule protects unconnected UDP ephemeral ports without banning.
+        if (!rule_has_rate_cond(f) && !rule_has_ip_hdr_cond(f) && rule_is_src_wildcard(f) &&
+            !f->ip.dst_ip && !f->ip.dst_ip6 && filter_ip_version(f) == 0)
+        {
+            int matches_udp_ephemeral =
+                (f->udp.enabled == 1 && !f->udp.sport && port_range_covers_outbound(f->udp.dport)) ||
+                (f->tcp.enabled != 1 && f->udp.enabled != 1 && f->icmp.enabled != 1);
+
+            if (matches_udp_ephemeral)
+            {
+                if (f->action == 1 || f->block_time == 0)
+                {
+                    udp_ephemeral_guarded = 1;
+                }
+                else if (f->action == 0 && f->block_time > 0 && !udp_ephemeral_guarded)
+                {
+                    audit_warn(warnings,
+                               "Filter #%d is a catch-all DROP with block_time=%d and no prior non-blocking rule for "
+                               "udp_dport='%d-%d'; lagging unconnected-UDP replies may ban legitimate peers. "
+                               "Consider adding { action = 0, udp_enabled = true, udp_dport = \"%d-%d\", block_time = 0 } before it.",
+                               i + 1, f->block_time, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX,
+                               OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX);
+                    udp_ephemeral_guarded = 1;
+                }
+            }
+        }
+    }
+}
+#endif
+
+static int port_covers(const char *a_str, const char *b_str)
+{
+    if (!a_str)
+    {
+        return 1;
+    }
+
+    if (!b_str)
+    {
+        return 0;
+    }
+
+    port_range_t a = parse_port_range(a_str);
+    port_range_t b = parse_port_range(b_str);
+    return a.success && b.success && a.min <= b.min && a.max >= b.max;
+}
+
+static int ipv4_opt_covers(const char *a_str, const char *b_str)
+{
+    if (!a_str)
+    {
+        return 1;
+    }
+
+    ip_range_t a = parse_ip_range(a_str);
+    if (!a.success)
+    {
+        return 0;
+    }
+
+    if (a.cidr == 0)
+    {
+        return 1;
+    }
+
+    if (!b_str)
+    {
+        return 0;
+    }
+
+    ip_range_t b = parse_ip_range(b_str);
+    return b.success && cidr4_contains(a.ip, a.cidr, b.ip, b.cidr);
+}
+
+#ifdef ENABLE_IPV6
+static int ipv6_opt_covers(const char *a_str, const char *b_str)
+{
+    if (!a_str)
+    {
+        return 1;
+    }
+
+    if (!b_str)
+    {
+        return 0;
+    }
+
+    struct in6_addr a6, b6;
+    return inet_pton(AF_INET6, a_str, &a6) == 1 &&
+           inet_pton(AF_INET6, b_str, &b6) == 1 &&
+           IN6_ARE_ADDR_EQUAL(&a6, &b6);
+}
+#endif
+
+static int tcp_flags_any_set(const filter_rule_filter_tcp_t *t)
+{
+    return t->urg >= 0 || t->ack >= 0 || t->rst >= 0 || t->psh >= 0 ||
+           t->syn >= 0 || t->fin >= 0 || t->ece >= 0 || t->cwr >= 0;
+}
+
+// Conservative check: returns 1 only when rule 'a' is guaranteed to match every
+// packet that rule 'b' could match.
+static int rule_shadows(const filter_rule_cfg_t *a, const filter_rule_cfg_t *b)
+{
+    if (a->ip_pps >= 0 || a->ip_bps >= 0 || a->flow_pps >= 0 || a->flow_bps >= 0)
+    {
+        return 0;
+    }
+
+    if (a->ip.min_ttl >= 0 || a->ip.max_ttl >= 0 ||
+        a->ip.min_len >= 0 || a->ip.max_len >= 0 || a->ip.tos >= 0)
+    {
+        return 0;
+    }
+
+    int fam_a = filter_ip_version(a);
+    int fam_b = filter_ip_version(b);
+    if (fam_a != 0 && fam_a != fam_b)
+    {
+        return 0;
+    }
+
+    if (!ipv4_opt_covers(a->ip.src_ip, b->ip.src_ip) ||
+        !ipv4_opt_covers(a->ip.dst_ip, b->ip.dst_ip))
+    {
+        return 0;
+    }
+
+#ifdef ENABLE_IPV6
+    if (!ipv6_opt_covers(a->ip.src_ip6, b->ip.src_ip6) ||
+        !ipv6_opt_covers(a->ip.dst_ip6, b->ip.dst_ip6))
+    {
+        return 0;
+    }
+#endif
+
+    int a_l4 = (a->tcp.enabled == 1) || (a->udp.enabled == 1) || (a->icmp.enabled == 1);
+    if (!a_l4)
+    {
+        return 1;
+    }
+
+    if (a->tcp.enabled == 1)
+    {
+        if (b->tcp.enabled != 1 || tcp_flags_any_set(&a->tcp))
+        {
+            return 0;
+        }
+        return port_covers(a->tcp.sport, b->tcp.sport) &&
+               port_covers(a->tcp.dport, b->tcp.dport);
+    }
+
+    if (a->udp.enabled == 1)
+    {
+        if (b->udp.enabled != 1)
+        {
+            return 0;
+        }
+        return port_covers(a->udp.sport, b->udp.sport) &&
+               port_covers(a->udp.dport, b->udp.dport);
+    }
+
+    if (a->icmp.enabled == 1)
+    {
+        if (b->icmp.enabled != 1)
+        {
+            return 0;
+        }
+        if (a->icmp.type >= 0 && a->icmp.type != b->icmp.type)
+        {
+            return 0;
+        }
+        if (a->icmp.code >= 0 && a->icmp.code != b->icmp.code)
+        {
+            return 0;
+        }
+        return 1;
+    }
+
+    return 0;
+}
+
+static void audit_rule_shadowing(const config__t *cfg, int *warnings)
+{
+    for (int j = 1; j < cfg->filters_cnt; j++)
+    {
+        const filter_rule_cfg_t *later = &cfg->filters[j];
+        if (!later->set || !later->enabled)
+        {
+            continue;
+        }
+
+        for (int i = 0; i < j; i++)
+        {
+            const filter_rule_cfg_t *earlier = &cfg->filters[i];
+            if (!earlier->set || !earlier->enabled)
+            {
+                continue;
+            }
+
+            if (rule_shadows(earlier, later))
+            {
+                audit_warn(warnings,
+                           "Filter #%d (%s) is completely shadowed by earlier Filter #%d (%s) and will never be reached.",
+                           j + 1, later->action == 1 ? "ALLOW" : "DROP",
+                           i + 1, earlier->action == 1 ? "ALLOW" : "DROP");
+                break;
+            }
+        }
+    }
+}
+
+int audit_config(const config__t *cfg)
+{
+    if (!cfg)
+    {
+        return 0;
+    }
+
+    int warnings = 0;
+    audit_local_ips_t local_ips;
+    collect_local_ips(cfg, &local_ips);
+
+    for (int i = 0; i < cfg->filters_cnt; i++)
+    {
+        const filter_rule_cfg_t *f = &cfg->filters[i];
+        if (!f->set || !f->enabled)
+        {
+            continue;
+        }
+
+        audit_rule_ips(f, i + 1, &local_ips, &warnings);
+    }
+
+#ifdef ENABLE_IP_RANGE_DROP
+    audit_drop_range_conflicts(cfg, &warnings);
+#endif
+
+#ifdef ENABLE_OUTBOUND_BYPASS
+    audit_outbound_port_traps(cfg, &warnings);
+#endif
+
+    audit_rule_shadowing(cfg, &warnings);
+
+    return warnings;
+}
+
+#else
+
+int audit_config(const config__t *cfg)
+{
+    (void)cfg;
+    return 0;
+}
+
+#endif

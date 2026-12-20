@@ -1,3 +1,4 @@
+#include <loader/utils/audit.h>
 #include <ifaddrs.h>
 #include <sysexits.h>
 #include <stdio.h>
@@ -639,6 +640,23 @@ int main(int argc, char *argv[])
         free_cfg(&cfg);
 
         return EXIT_SUCCESS;
+    }
+
+    // Hold the writer lock from the initial snapshot through pinning.
+    int read_only = cli.list || cli.audit;
+    int lock = read_only ? -1 : lock_policy();
+    if (!read_only && lock < 0) return EXIT_FAILURE;
+
+    if (cli.audit)
+    {
+        warn_cache_rate_conflicts(&cfg);
+        int warnings = audit_config(&cfg);
+        if (warnings == 0)
+        {
+            printf("Audit passed: no issues found.\n");
+        }
+        free_cfg(&cfg);
+        return warnings ? EXIT_FAILURE : EXIT_SUCCESS;
     }
 
     // Hold the separate pin-directory lock for the lifetime of this loader.

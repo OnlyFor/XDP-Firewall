@@ -8,6 +8,7 @@ const struct option opts[] =
     { "skb", no_argument, NULL, 's' },
     { "time", required_argument, NULL, 't' },
     { "migrate-blocks", no_argument, NULL, 3 },
+    { "audit", no_argument, NULL, 'a' },
     { "list", no_argument, NULL, 'l' },
     { "help", no_argument, NULL, 'h' },
 
@@ -25,16 +26,16 @@ const struct option opts[] =
 
 /**
  * Parses the command line and stores values in the cli structure.
- * 
+ *
  * @param cli A pointer to the cli structure.
- * 
+ *
  * @return Void
  */
 void parse_cli(cli_t *cli, int argc, char *argv[])
 {
     int c;
 
-    while ((c = cli_option(argc, argv, "c:ost:lhv:i:p:u:n:", opts)) != -1)
+    while ((c = cli_option(argc, argv, "c:ost:lahv:i:p:u:n:", opts)) != -1)
     {
         switch (c)
         {
@@ -60,6 +61,10 @@ void parse_cli(cli_t *cli, int argc, char *argv[])
 
             case 3:
                 cli->migrate_blocks = 1;
+                break;
+
+            case 'a':
+                cli->audit = 1;
                 break;
 
             case 'l':
@@ -109,7 +114,7 @@ void parse_cli(cli_t *cli, int argc, char *argv[])
 
             case 2:
                 cli->stdout_update_time = cli_number(optarg, 1, 3600000);
-                
+
                 break;
 
             case '?':

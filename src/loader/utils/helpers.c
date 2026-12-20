@@ -78,6 +78,7 @@ void print_help_menu()
     printf("  -t, --time           Duration to run the program (seconds). 0 or unset = infinite.\n");
     printf("  -l, --list           Print config details including filters (exits after execution).\n");
     printf("  -h, --help           Show this help message.\n\n");
+    printf("  -a, --audit          Validate config and audit filter rules, then exit.\n");
     printf("  -v, --verbose        Override config's verbose value.\n");
     printf("      --log-file       Override config's log file value.\n");
     printf("      --migrate-blocks Move a legacy snapshot to the configured interfaces and exit.\n");

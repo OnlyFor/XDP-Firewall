@@ -1,3 +1,4 @@
+#include <loader/utils/audit.h>
 #include <loader/utils/config.h>
 #include <stddef.h>
 #include <sys/stat.h>
@@ -1775,6 +1776,7 @@ void print_filter(filter_rule_cfg_t* filter, int idx)
 void print_cfg(config__t* cfg)
 {
     warn_cache_rate_conflicts(cfg);
+    audit_config(cfg);
     const char* log_file = "N/A";
 
     if (cfg->log_file != NULL)
