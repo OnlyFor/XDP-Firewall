@@ -340,7 +340,7 @@ int xdp_prog_main(struct xdp_md *ctx)
     u64 flow_bps = 0;
 
 #ifdef ENABLE_OUTBOUND_BYPASS
-    int outbound_match = is_local_outbound_flow(ctx, iph, iph6, &src_ip6, &dst_ip6, tcph, udph);
+    int outbound_match = is_local_outbound_flow(ctx, iph, iph6, &src_ip6, &dst_ip6, tcph, udph, src_port, dst_port);
 #ifdef ENABLE_TCP_JUNK_FILTER
     // Reject before shield updates, logging, cache lookup or rule evaluation.
     if (unlikely(tcph && tcph->syn && tcph->ack && (tcph->cwr || tcp_ae(tcph))))
@@ -556,7 +556,7 @@ int xdp_prog_main(struct xdp_md *ctx)
 #endif
 
     int guard_mode = ALLOW_GUARD_NORMAL;
-    stage_rc = check_allow_guards(ctx, stats, iph, iph6, &src_ip6, &dst_ip6, l4_offset, now,
+    stage_rc = check_allow_guards(ctx, stats, iph, iph6, &src_ip6, &dst_ip6, now,
                                   protocol, tcph, has_l4_ports, src_port, dst_port,
                                   is_pure_syn, is_non_ndp_icmp, explicit_src_allow, &guard_mode);
     if (unlikely(stage_rc >= 0))

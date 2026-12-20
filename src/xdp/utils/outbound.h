@@ -156,7 +156,9 @@ static __always_inline int is_local_outbound_flow(
     const u128 *src_ip6,
     const u128 *dst_ip6,
     struct tcphdr *tcph,
-    struct udphdr *udph)
+    struct udphdr *udph,
+    u16 sport,
+    u16 dport)
 {
 #ifndef ENABLE_IPV6
     (void)iph6;
@@ -164,20 +166,14 @@ static __always_inline int is_local_outbound_flow(
     (void)dst_ip6;
 #endif
 
-    u16 sport = 0;
-    u16 dport = 0;
     u32 mode = 0;
 
     if (tcph)
     {
-        sport = tcph->source;
-        dport = tcph->dest;
         mode = (tcph->syn && tcph->ack) ? OUTBOUND_LOOKUP_TCP_SYN_ACK : OUTBOUND_LOOKUP_TCP;
     }
     else if (udph)
     {
-        sport = udph->source;
-        dport = udph->dest;
         mode = OUTBOUND_LOOKUP_UDP;
     }
     else

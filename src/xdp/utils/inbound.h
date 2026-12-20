@@ -53,23 +53,9 @@ static __always_inline int classify_inbound_tcp(struct bpf_sock *sk, struct tcph
 }
 #endif
 
-static __noinline int lookup_inbound_tcp4(struct xdp_md *ctx, u32 l4_offset)
+// Stage 5 validated both headers. Keep the cookie check restricted to IPv4 without options.
+static __noinline int lookup_inbound_tcp4(struct xdp_md *ctx, struct iphdr *iph, struct tcphdr *tcph)
 {
-    void *data = (void *)(long)ctx->data;
-    void *data_end = (void *)(long)ctx->data_end;
-
-    if (unlikely(l4_offset > sizeof(struct ethhdr) + 60))
-    {
-        return INBOUND_TCP_OK;
-    }
-
-    struct iphdr *iph = data + sizeof(struct ethhdr);
-    struct tcphdr *tcph = data + l4_offset;
-    if (unlikely((void *)(iph + 1) > data_end || (void *)(tcph + 1) > data_end))
-    {
-        return INBOUND_TCP_OK;
-    }
-
     struct bpf_sock_tuple tuple;
     init_sock_tuple4(&tuple, iph->saddr, iph->daddr, tcph->source, tcph->dest);
 
@@ -88,23 +74,8 @@ static __noinline int lookup_inbound_tcp4(struct xdp_md *ctx, u32 l4_offset)
 }
 
 #ifdef ENABLE_IPV6
-static __noinline int lookup_inbound_tcp6(struct xdp_md *ctx, u32 l4_offset)
+static __noinline int lookup_inbound_tcp6(struct xdp_md *ctx, struct ipv6hdr *iph6, struct tcphdr *tcph)
 {
-    void *data = (void *)(long)ctx->data;
-    void *data_end = (void *)(long)ctx->data_end;
-
-    if (unlikely(l4_offset > sizeof(struct ethhdr) + 60))
-    {
-        return INBOUND_TCP_OK;
-    }
-
-    struct ipv6hdr *iph6 = data + sizeof(struct ethhdr);
-    struct tcphdr *tcph = data + l4_offset;
-    if (unlikely((void *)(iph6 + 1) > data_end || (void *)(tcph + 1) > data_end))
-    {
-        return INBOUND_TCP_OK;
-    }
-
     struct bpf_sock_tuple tuple;
     init_sock_tuple6(&tuple, iph6->saddr.in6_u.u6_addr32, iph6->daddr.in6_u.u6_addr32, tcph->source, tcph->dest);
 
@@ -127,44 +98,29 @@ static __always_inline int lookup_inbound_tcp(
     struct xdp_md *ctx,
     struct iphdr *iph,
     struct ipv6hdr *iph6,
-    u32 l4_offset)
+    struct tcphdr *tcph)
 {
 #ifndef ENABLE_IPV6
     (void)iph6;
 #endif
     if (iph)
     {
-        return lookup_inbound_tcp4(ctx, l4_offset);
+        return lookup_inbound_tcp4(ctx, iph, tcph);
     }
 #ifdef ENABLE_IPV6
     else if (iph6)
     {
-        return lookup_inbound_tcp6(ctx, l4_offset);
+        return lookup_inbound_tcp6(ctx, iph6, tcph);
     }
 #endif
     return INBOUND_TCP_OK;
 }
 
 #ifdef ENABLE_PORT_SCAN_STRIKES
-static __noinline int has_inbound_udp_sock4(struct xdp_md *ctx, u32 l4_offset)
+static __noinline int has_inbound_udp_sock4(struct xdp_md *ctx, u32 src_ip, u32 dst_ip, u32 ports)
 {
-    void *data = (void *)(long)ctx->data;
-    void *data_end = (void *)(long)ctx->data_end;
-
-    if (unlikely(l4_offset > sizeof(struct ethhdr) + 60))
-    {
-        return 1;
-    }
-
-    struct iphdr *iph = data + sizeof(struct ethhdr);
-    struct udphdr *udph = data + l4_offset;
-    if (unlikely((void *)(iph + 1) > data_end || (void *)(udph + 1) > data_end))
-    {
-        return 1;
-    }
-
     struct bpf_sock_tuple tuple;
-    init_sock_tuple4(&tuple, iph->saddr, iph->daddr, udph->source, udph->dest);
+    init_sock_tuple4(&tuple, src_ip, dst_ip, (u16)ports, (u16)(ports >> 16));
 
     struct bpf_sock *sk = bpf_sk_lookup_udp(ctx, &tuple, sizeof(tuple.ipv4), (u64)BPF_F_CURRENT_NETNS, 0);
     if (!sk)
@@ -177,25 +133,10 @@ static __noinline int has_inbound_udp_sock4(struct xdp_md *ctx, u32 l4_offset)
 }
 
 #ifdef ENABLE_IPV6
-static __noinline int has_inbound_udp_sock6(struct xdp_md *ctx, u32 l4_offset)
+static __noinline int has_inbound_udp_sock6(struct xdp_md *ctx, const u128 *src_ip6, const u128 *dst_ip6, u32 ports)
 {
-    void *data = (void *)(long)ctx->data;
-    void *data_end = (void *)(long)ctx->data_end;
-
-    if (unlikely(l4_offset > sizeof(struct ethhdr) + 60))
-    {
-        return 1;
-    }
-
-    struct ipv6hdr *iph6 = data + sizeof(struct ethhdr);
-    struct udphdr *udph = data + l4_offset;
-    if (unlikely((void *)(iph6 + 1) > data_end || (void *)(udph + 1) > data_end))
-    {
-        return 1;
-    }
-
     struct bpf_sock_tuple tuple;
-    init_sock_tuple6(&tuple, iph6->saddr.in6_u.u6_addr32, iph6->daddr.in6_u.u6_addr32, udph->source, udph->dest);
+    init_sock_tuple6(&tuple, (const u32 *)src_ip6, (const u32 *)dst_ip6, (u16)ports, (u16)(ports >> 16));
 
     struct bpf_sock *sk = bpf_sk_lookup_udp(ctx, &tuple, sizeof(tuple.ipv6), (u64)BPF_F_CURRENT_NETNS, 0);
     if (!sk)
@@ -212,19 +153,25 @@ static __always_inline int has_inbound_udp_sock(
     struct xdp_md *ctx,
     struct iphdr *iph,
     struct ipv6hdr *iph6,
-    u32 l4_offset)
+    const u128 *src_ip6,
+    const u128 *dst_ip6,
+    u16 src_port,
+    u16 dst_port)
 {
+    u32 ports = pack_ports(src_port, dst_port);
 #ifndef ENABLE_IPV6
     (void)iph6;
+    (void)src_ip6;
+    (void)dst_ip6;
 #endif
     if (iph)
     {
-        return has_inbound_udp_sock4(ctx, l4_offset);
+        return has_inbound_udp_sock4(ctx, iph->saddr, iph->daddr, ports);
     }
 #ifdef ENABLE_IPV6
     else if (iph6)
     {
-        return has_inbound_udp_sock6(ctx, l4_offset);
+        return has_inbound_udp_sock6(ctx, src_ip6, dst_ip6, ports);
     }
 #endif
     return 1;

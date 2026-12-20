@@ -1397,7 +1397,7 @@ static void test_outbound_bypass(void)
 #ifdef ENABLE_OUTBOUND_UDP_UNCONN
     // Port range is checked before lookup even with a matching unconnected socket.
     ob_udp->dest = htons(OUTBOUND_PORT_MIN - 1);
-    assert(is_local_outbound_flow(NULL, ob_ip, NULL, NULL, NULL, NULL, ob_udp) == OUTBOUND_MATCH_NONE);
+    assert(is_local_outbound_flow(NULL, ob_ip, NULL, NULL, NULL, NULL, ob_udp, ob_udp->source, ob_udp->dest) == OUTBOUND_MATCH_NONE);
     assert(mock_sock_releases == prev_releases);
     ob_udp->dest = htons(OUTBOUND_PORT_MIN);
     // Unconnected ephemeral UDP (BPF_TCP_CLOSE): passes within dedicated OUTBOUND_UDP_UNCONN_*
@@ -3227,6 +3227,29 @@ int main(void)
         ack_tcp->doff = 5;
         ack_tcp->ack = 1;
         ack_tcp->window = htons(1024);
+
+        // A non-minimal IPv4 header shifts the ports and precludes the cookie helper.
+        _Alignas(8) unsigned char options_buf[sizeof(ack_buf)];
+        memcpy(options_buf, ack_buf, sizeof(ack_buf));
+        struct iphdr *options_ip = (void *)(options_buf + 2 + sizeof(*ack_eth));
+        options_ip->ihl = 6;
+        options_ip->tot_len = htons(24 + sizeof(*ack_tcp));
+        memset(options_ip + 1, 1, 4); // Four NOPs.
+        memcpy((u8 *)options_ip + 24, ack_tcp, sizeof(*ack_tcp));
+        int lookups_before_options = mock_lookup_calls;
+#ifdef ENABLE_TCP_JUNK_FILTER
+        assert(run(options_buf + 2, ack_len + 4) == XDP_DROP);
+        assert(mock_lookup_calls == lookups_before_options && mock_syncookie_calls == 0);
+#else
+#if TCP_NO_SOCK_PASS_MAX_PPS > 0
+        memset(&mock_tcp_no_sock_global_rl, 0, sizeof(mock_tcp_no_sock_global_rl));
+        assert(run(options_buf + 2, ack_len + 4) == XDP_PASS);
+#else
+        assert(run(options_buf + 2, ack_len + 4) == XDP_DROP);
+#endif
+        assert(mock_lookup_calls == lookups_before_options + 1 && mock_syncookie_calls == 0);
+        assert(mock_last_tuple.ipv4.sport == ack_tcp->source && mock_last_tuple.ipv4.dport == ack_tcp->dest);
+#endif
 
         // 1. Small-volume orphan ACK/PSH+ACK to LISTEN socket:
         //    - When TCP_NO_SOCK_PASS_MAX_PPS > 0: PASS to kernel for 1-RTT RST, but NEVER populate allow_cache!

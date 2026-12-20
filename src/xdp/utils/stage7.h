@@ -281,10 +281,9 @@ static __always_inline int check_allow_guards(
     struct ipv6hdr *iph6,
     const u128 *src_ip6,
     const u128 *dst_ip6,
-    u32 l4_offset,
     u64 now,
     u8 protocol,
-    const struct tcphdr *tcph,
+    struct tcphdr *tcph,
     int has_l4_ports,
     u16 src_port,
     u16 dst_port,
@@ -293,14 +292,13 @@ static __always_inline int check_allow_guards(
     int exempt_per_ip_rl,
     int *guard_mode)
 {
-#ifndef ENABLE_TCP_INBOUND_SOCK_CHECK
+#if !defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && !defined(ENABLE_PORT_SCAN_STRIKES)
     (void)tcph;
+    (void)ctx;
 #endif
 #if !defined(ENABLE_TCP_SYN_IP_RL) && !defined(ENABLE_ICMP_IP_RL) && !defined(ENABLE_PORT_SCAN_STRIKES)
     (void)src_ip6;
     (void)dst_ip6;
-#endif
-#if !defined(ENABLE_TCP_SYN_IP_RL) && !defined(ENABLE_ICMP_IP_RL) && !defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && !defined(ENABLE_PORT_SCAN_STRIKES)
     (void)protocol;
 #endif
 #if !defined(ENABLE_TCP_SYN_IP_RL) && !defined(ENABLE_ICMP_IP_RL)
@@ -313,10 +311,6 @@ static __always_inline int check_allow_guards(
     (void)stats;
     (void)iph;
     (void)iph6;
-#endif
-#if !defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && !defined(ENABLE_PORT_SCAN_STRIKES)
-    (void)ctx;
-    (void)l4_offset;
 #endif
 #if !defined(ENABLE_OUTBOUND_BYPASS) && !defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && !defined(ENABLE_PORT_SCAN_STRIKES)
     (void)has_l4_ports;
@@ -389,7 +383,7 @@ static __always_inline int check_allow_guards(
 #endif
         }
 #if defined(ENABLE_TCP_INBOUND_SOCK_CHECK) || defined(ENABLE_PORT_SCAN_STRIKES)
-        else if (protocol == IPPROTO_TCP)
+        else if (tcph)
         {
 #ifndef ENABLE_PORT_SCAN_STRIKES
             if (is_pure_syn)
@@ -401,7 +395,7 @@ static __always_inline int check_allow_guards(
                 return XDP_CONTINUE;
             }
 #endif
-            inbound_state = lookup_inbound_tcp(ctx, iph, iph6, l4_offset);
+            inbound_state = lookup_inbound_tcp(ctx, iph, iph6, tcph);
 #ifdef ENABLE_TCP_INBOUND_SOCK_CHECK
             if (inbound_state == INBOUND_TCP_ESTABLISHED)
             {
@@ -415,8 +409,10 @@ static __always_inline int check_allow_guards(
         }
 #endif
 #ifdef ENABLE_PORT_SCAN_STRIKES
+        // With L4 ports and no TCP header, Stage 6 validated UDP.
         if (!ephemeral && unlikely(inbound_state == INBOUND_TCP_NO_LISTENER ||
-                                   (protocol == IPPROTO_UDP && !has_inbound_udp_sock(ctx, iph, iph6, l4_offset))))
+                                   (!tcph && !has_inbound_udp_sock(ctx, iph, iph6, src_ip6, dst_ip6,
+                                                                  src_port, dst_port))))
         {
             if (guard_mode)
             {
