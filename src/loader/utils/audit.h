@@ -15,6 +15,9 @@
  */
 int audit_config(const config__t *cfg);
 
+// Also fill an optional MAX_FILTERS-byte pruning mask indexed by config slot.
+int audit_filters(const config__t *cfg, u8 *dead);
+
 /**
  * Checks whether cfg->filters[idx] is mathematically guaranteed to never match
  * any packet in the XDP pipeline (safe to skip when publishing to map_filters,

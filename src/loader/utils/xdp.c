@@ -687,17 +687,25 @@ static int update_filters_impl(int map_filters, int map_policy, config__t *cfg, 
             fprintf(stderr, "Invalid filter #%d.\n", i + 1);
             goto done;
         }
-        // Even unreachable rules must validate. A skipped slot must not
-        // leak into the sentinel when it is the last configured rule.
-        if (prune_dead && audit_rule_is_dead(cfg, i, NULL))
-        {
-            memset(&next[count], 0, sizeof(next[count]));
-            continue;
-        }
         count++;
     }
-    audit_config(cfg);
-    if (count < MAX_FILTERS) count++; // include the first unset slot
+
+    // Validate every rule before pruning. Reuse the audit decisions so the
+    // quadratic shadow check only runs once per candidate policy.
+    u8 dead[MAX_FILTERS];
+    audit_filters(cfg, prune_dead ? dead : NULL);
+    if (prune_dead)
+    {
+        u32 kept = 0;
+        for (u32 i = 0; i < count; i++)
+        {
+            if (dead[next[i].config_idx]) continue;
+            if (kept != i) memcpy(&next[kept], &next[i], sizeof(*next));
+            kept++;
+        }
+        count = kept;
+    }
+    if (count < MAX_FILTERS) memset(&next[count++], 0, sizeof(*next));
     u32 active = (generation & 1) * MAX_FILTERS;
     for (u32 i = 0; i < count; i++)
     {

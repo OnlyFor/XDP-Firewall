@@ -1082,108 +1082,7 @@ static void audit_rule_semantics(const config__t *cfg, int *warnings)
     }
 }
 
-static void audit_rule_shadowing(const config__t *cfg, int *warnings)
-{
-    for (int j = 1; j < cfg->filters_cnt; j++)
-    {
-        const filter_rule_cfg_t *later = &cfg->filters[j];
-        if (!later->set || !later->enabled)
-        {
-            continue;
-        }
-
-        for (int i = 0; i < j; i++)
-        {
-            const filter_rule_cfg_t *earlier = &cfg->filters[i];
-            if (!earlier->set || !earlier->enabled)
-            {
-                continue;
-            }
-
-            if (rule_shadows(earlier, later))
-            {
-                audit_warn(warnings,
-                           "Filter #%d (%s) is completely shadowed by earlier Filter #%d (%s) and will never be reached.",
-                           j + 1, later->action == 1 ? "ALLOW" : "DROP",
-                           i + 1, earlier->action == 1 ? "ALLOW" : "DROP");
-                break;
-            }
-        }
-    }
-}
-
-int audit_config(const config__t *cfg)
-{
-    if (!cfg)
-    {
-        return 0;
-    }
-
-    int warnings = warn_cache_rate_conflicts(cfg);
-    int skipped_dst4 = 0;
-    int skipped_dst6 = 0;
-    audit_local_ips_t local_ips;
-    collect_local_ips(cfg, &local_ips, &warnings);
-
-    for (int i = 0; i < cfg->filters_cnt; i++)
-    {
-        const filter_rule_cfg_t *f = &cfg->filters[i];
-        if (!f->set || !f->enabled)
-        {
-            continue;
-        }
-
-        warnings += warn_filter_conflicts(f, i + 1);
-        audit_rule_ips(f, i + 1, &local_ips, &skipped_dst4, &skipped_dst6, &warnings);
-    }
-
-    if (skipped_dst4)
-    {
-        audit_warn(&warnings,
-                   "Could not determine local IPv4 addresses (no my_ips and no IPv4 found on target interface(s)); "
-                   "skipped dst_ip local-address verification.");
-    }
-#ifdef ENABLE_IPV6
-    if (skipped_dst6)
-    {
-        audit_warn(&warnings,
-                   "Could not determine local IPv6 addresses (no my_ip6s and no IPv6 found on target interface(s)); "
-                   "skipped dst_ip6 local-address verification.");
-    }
-#endif
-
-#ifdef ENABLE_IP_RANGE_DROP
-    audit_drop_range_conflicts(cfg, &warnings);
-#endif
-
-#ifdef ENABLE_OUTBOUND_BYPASS
-    audit_outbound_port_traps(cfg, &local_ips, &warnings);
-#endif
-
-    audit_rule_semantics(cfg, &warnings);
-    audit_catchall_icmp(cfg, &local_ips, &warnings);
-    audit_rule_shadowing(cfg, &warnings);
-
-    for (int i = 0; i < cfg->filters_cnt; i++)
-    {
-        const filter_rule_cfg_t *f = &cfg->filters[i];
-        if (!f->set || !f->enabled)
-        {
-            continue;
-        }
-
-        const char *dead_reason = NULL;
-        if (audit_rule_is_dead(cfg, i, &dead_reason))
-        {
-            audit_info("Filter #%d is dead and will be skipped at load time (%s).",
-                       i + 1, dead_reason ? dead_reason : "unreachable");
-        }
-    }
-
-    return warnings;
-}
-
-int audit_rule_is_dead(const config__t *cfg, int idx, const char **reason)
+static int rule_is_dead(const config__t *cfg, int idx, const char **reason, int *warnings)
 {
     if (!cfg || idx < 0 || idx >= MAX_FILTERS)
     {
@@ -1259,6 +1158,11 @@ int audit_rule_is_dead(const config__t *cfg, int idx, const char **reason)
 
         if (rule_shadows(earlier, f))
         {
+            if (warnings)
+                audit_warn(warnings,
+                           "Filter #%d (%s) is completely shadowed by earlier Filter #%d (%s) and will never be reached.",
+                           idx + 1, f->action == 1 ? "ALLOW" : "DROP",
+                           i + 1, earlier->action == 1 ? "ALLOW" : "DROP");
             if (reason) *reason = "completely shadowed by an earlier rule";
             return 1;
         }
@@ -1267,11 +1171,87 @@ int audit_rule_is_dead(const config__t *cfg, int idx, const char **reason)
     return 0;
 }
 
+int audit_rule_is_dead(const config__t *cfg, int idx, const char **reason)
+{
+    return rule_is_dead(cfg, idx, reason, NULL);
+}
+
+int audit_filters(const config__t *cfg, u8 *dead)
+{
+    if (!cfg)
+    {
+        return 0;
+    }
+
+    int warnings = warn_cache_rate_conflicts(cfg);
+    int skipped_dst4 = 0;
+    int skipped_dst6 = 0;
+    audit_local_ips_t local_ips;
+    collect_local_ips(cfg, &local_ips, &warnings);
+
+    for (int i = 0; i < cfg->filters_cnt; i++)
+    {
+        const filter_rule_cfg_t *f = &cfg->filters[i];
+        if (!f->set || !f->enabled)
+        {
+            continue;
+        }
+
+        warnings += warn_filter_conflicts(f, i + 1);
+        audit_rule_ips(f, i + 1, &local_ips, &skipped_dst4, &skipped_dst6, &warnings);
+    }
+
+    if (skipped_dst4)
+    {
+        audit_warn(&warnings,
+                   "Could not determine local IPv4 addresses (no my_ips and no IPv4 found on target interface(s)); "
+                   "skipped dst_ip local-address verification.");
+    }
+#ifdef ENABLE_IPV6
+    if (skipped_dst6)
+    {
+        audit_warn(&warnings,
+                   "Could not determine local IPv6 addresses (no my_ip6s and no IPv6 found on target interface(s)); "
+                   "skipped dst_ip6 local-address verification.");
+    }
+#endif
+
+#ifdef ENABLE_IP_RANGE_DROP
+    audit_drop_range_conflicts(cfg, &warnings);
+#endif
+
+#ifdef ENABLE_OUTBOUND_BYPASS
+    audit_outbound_port_traps(cfg, &local_ips, &warnings);
+#endif
+
+    audit_rule_semantics(cfg, &warnings);
+    audit_catchall_icmp(cfg, &local_ips, &warnings);
+
+    // Publication also accepts sparse programmatic configs. Use the original
+    // config index so pruning cannot renumber logs or alter rule priority.
+    int limit = dead ? MAX_FILTERS : cfg->filters_cnt;
+    for (int i = 0; i < limit; i++)
+    {
+        const char *dead_reason = NULL;
+        int skip = rule_is_dead(cfg, i, &dead_reason, &warnings);
+        if (dead) dead[i] = skip;
+        if (skip)
+        {
+            audit_info("Filter #%d is dead and will be skipped at load time (%s).",
+                       i + 1, dead_reason ? dead_reason : "unreachable");
+        }
+    }
+
+    return warnings;
+}
+
+
 #else
 
-int audit_config(const config__t *cfg)
+int audit_filters(const config__t *cfg, u8 *dead)
 {
     (void)cfg;
+    if (dead) memset(dead, 0, MAX_FILTERS);
     return 0;
 }
 
@@ -1284,3 +1264,8 @@ int audit_rule_is_dead(const config__t *cfg, int idx, const char **reason)
 }
 
 #endif
+
+int audit_config(const config__t *cfg)
+{
+    return audit_filters(cfg, NULL);
+}
