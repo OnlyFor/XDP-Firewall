@@ -1,12 +1,73 @@
 // Exercise the loader's actual banks through BPF_PROG_TEST_RUN. No attachment or pins.
 #include <assert.h>
+#include <netinet/in.h>
 #include <linux/if_ether.h>
 #include <linux/ip.h>
+#include <linux/ipv6.h>
 #include <linux/tcp.h>
 #include <linux/udp.h>
 #define main loader_main
 #include <loader/prog.c>
 #undef main
+
+#if defined(ENABLE_TCP_SYN_IP_RL) && defined(ENABLE_ICMP_IP_RL)
+// A shared BPF subprogram must update only the selected family and protocol.
+static u64 rate_count(struct xdp_program *prog, const char *name, const void *key)
+{
+    struct bpf_map *map = bpf_object__find_map_by_name(get_bpf_obj(prog), name);
+    assert(map && bpf_map__value_size(map) == sizeof(pps_rl_stats_t));
+    int n = bpf_map__type(map) == BPF_MAP_TYPE_LRU_PERCPU_HASH ? libbpf_num_possible_cpus() : 1;
+    assert(n > 0);
+    pps_rl_stats_t *rates = calloc(n, sizeof(*rates));
+    assert(rates);
+    int err = bpf_map__lookup_elem(map, key, bpf_map__key_size(map), rates, n * sizeof(*rates), 0);
+    assert(!err || err == -ENOENT);
+    u64 count = 0;
+    for (int i = 0; i < n; i++) count += rates[i].pps;
+    free(rates);
+    return count;
+}
+
+static void check_rate_maps(struct xdp_program *prog, int fd, int v6)
+{
+    unsigned char storage[80] __attribute__((aligned(4))) = {0};
+    struct ethhdr *eth = (void *)(storage + 2);
+    struct iphdr *ip = (void *)(eth + 1);
+    struct ipv6hdr *ip6 = (void *)(eth + 1);
+    void *key, *l4;
+    if (v6)
+    {
+        eth->h_proto = htons(ETH_P_IPV6);
+        *ip6 = (struct ipv6hdr){.version = 6, .hop_limit = 64, .payload_len = htons(8), .nexthdr = IPPROTO_ICMPV6};
+        assert(inet_pton(AF_INET6, "2001:db8:1::123", &ip6->saddr) == 1);
+        assert(inet_pton(AF_INET6, "2001:db8:2::123", &ip6->daddr) == 1);
+        key = &ip6->saddr;
+        l4 = ip6 + 1;
+    }
+    else
+    {
+        eth->h_proto = htons(ETH_P_IP);
+        *ip = (struct iphdr){.version = 4, .ihl = 5, .ttl = 64, .tot_len = htons(28),
+                             .protocol = IPPROTO_ICMP, .saddr = inet_addr("192.0.2.13"),
+                             .daddr = inet_addr("198.51.100.5")};
+        key = &ip->saddr;
+        l4 = ip + 1;
+    }
+    const char *echo = v6 ? "map_icmp_rl6" : "map_icmp_rl";
+    const char *syn = v6 ? "map_syn_rl6" : "map_syn_rl";
+    struct bpf_test_run_opts run = {.sz = sizeof(run), .data_in = eth, .data_size_in = sizeof(storage) - 2};
+    *(u8 *)l4 = v6 ? 128 : 8;
+    assert(!bpf_prog_test_run_opts(fd, &run) && run.retval == XDP_PASS);
+    assert(rate_count(prog, echo, key) == 1 && rate_count(prog, syn, key) == 0);
+
+    if (v6) { ip6->nexthdr = IPPROTO_TCP; ip6->payload_len = htons(24); }
+    else { ip->protocol = IPPROTO_TCP; ip->tot_len = htons(44); }
+    *(struct tcphdr *)l4 = (struct tcphdr){.source = htons(53000), .dest = htons(443),
+                                         .doff = 6, .syn = 1, .window = htons(4096)};
+    assert(!bpf_prog_test_run_opts(fd, &run) && run.retval == XDP_PASS);
+    assert(rate_count(prog, echo, key) == 1 && rate_count(prog, syn, key) == 1);
+}
+#endif
 
 int main(int argc, char **argv)
 {
@@ -60,6 +121,12 @@ int main(int argc, char **argv)
         assert(!bpf_prog_test_run_opts(bpf_program__fd(p), &run));
         assert(run.retval == (rule->action ? XDP_PASS : XDP_DROP));
     }
+#if defined(ENABLE_TCP_SYN_IP_RL) && defined(ENABLE_ICMP_IP_RL)
+    check_rate_maps(prog, bpf_program__fd(p), 0);
+#ifdef ENABLE_IPV6
+    check_rate_maps(prog, bpf_program__fd(p), 1);
+#endif
+#endif
     // A TCP rule can ban a source with an existing UDP tuple. The block
     // must take priority over that tuple and invalidate its admission ID.
     cfg.filters_cnt = 2;
