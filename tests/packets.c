@@ -2503,6 +2503,13 @@ int main(void)
     test_udp_confirmation();
 #endif
 #ifdef ENABLE_UDP_JUNK_FILTER
+    // The fast path must agree with the full tables for every source port.
+    for (unsigned int port = 0; port <= 0xffff; port++)
+    {
+        assert(is_udp_amp_port(port, 443) == match_udp_amp_port(port, 443));
+        assert(is_udp_amp_port(port, 5000) == match_udp_amp_port(port, 5000));
+        assert(is_udp_amp_port(port, port) == match_udp_amp_port(port, port));
+    }
     assert(is_udp_amp_port(137, 443) && is_udp_junk_port(138));
     assert(is_udp_amp_port(68, 443) && !is_udp_junk_port(68));
     assert(!is_udp_amp_port(67, 443) && is_udp_junk_port(67));

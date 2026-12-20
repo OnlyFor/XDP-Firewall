@@ -238,9 +238,22 @@ static __noinline int tcp_has_tfo_cookie(struct tcphdr *tcph, void *data_end)
 #endif
 
 #ifdef ENABLE_UDP_JUNK_FILTER
-__noinline int is_udp_amp_port(u16 port, u16 dest)
+__noinline int match_udp_amp_port(u16 port, u16 dest)
 {
     return (UDP_AMP_SPORTS(JUNK_MATCH_PORT, JUNK_MATCH_RANGE) IS_UDP_AMP_PRIV_SPORT(port, dest));
+}
+
+// Skip the out-of-line table lookup above the highest configured source
+// port. Clang folds these comparisons into one constant bound.
+static __always_inline int is_udp_amp_port(u16 port, u16 dest)
+{
+#define AMP_ABOVE(p, ...) (port > (p)) &&
+#define AMP_ABOVE_RANGE(lo, hi) AMP_ABOVE(hi)
+    int above = UDP_AMP_SPORTS(AMP_ABOVE, AMP_ABOVE_RANGE)
+                UDP_AMP_PRIV_SPORTS(AMP_ABOVE) 1;
+#undef AMP_ABOVE_RANGE
+#undef AMP_ABOVE
+    return !above && match_udp_amp_port(port, dest);
 }
 
 __noinline int is_udp_junk_port(u16 port)
