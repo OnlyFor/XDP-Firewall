@@ -1538,8 +1538,12 @@ static void test_outbound_bypass(void)
     assert(run(ob_pkt, udp4_len) == XDP_PASS); // actual window rollover
     mock_udp_unconn_ip_stats.bps = OUTBOUND_UDP_UNCONN_BLOCK_IP_BPS;
 #endif
+    u64 failed_before = counters.cnt[XDP_REASON_DROP_UDP_UNCONN_HARD_FAILED];
+    u64 applied_before = counters.cnt[XDP_REASON_DROP_UDP_UNCONN_HARD];
     mock_block_failure = 1;
     assert(run(ob_pkt, udp4_len) == XDP_DROP);
+    assert(counters.cnt[XDP_REASON_DROP_UDP_UNCONN_HARD_FAILED] == failed_before + 1);
+    assert(counters.cnt[XDP_REASON_DROP_UDP_UNCONN_HARD] == applied_before);
     assert(!lookup(&map_allow_ip, &ob_ip->saddr));
     mock_block_failure = 0;
     assert(!update(&map_allow_ip, &ob_ip->saddr, &(shield_value_t){.outbound_expires = dual_exp}, BPF_ANY));
@@ -3017,7 +3021,11 @@ int main(void)
         assert(update(&map_allow_ip, &s_ip->saddr, &(shield_value_t){.inbound = {.expires = syn_shield_exp, .generation = mock_generation, .admission_id = 42}}, BPF_ANY) == 0);
         syn_st->pps = TCP_SYN_IP_MAX_PPS;
         prev_blocks = mock_block_updates;
+        u64 shield_soft = counters.cnt[XDP_REASON_DROP_TCP_SYN_IP_SOFT];
+        u64 shield_hard = counters.cnt[XDP_REASON_DROP_TCP_SYN_IP_RL];
         assert(run(syn_pkt, syn_len) == XDP_DROP);
+        assert(counters.cnt[XDP_REASON_DROP_TCP_SYN_IP_SOFT] == shield_soft + 1);
+        assert(counters.cnt[XDP_REASON_DROP_TCP_SYN_IP_RL] == shield_hard);
         assert(mock_block_updates == prev_blocks);
         assert(lookup(&map_allow_ip, &s_ip->saddr) != NULL);
 
