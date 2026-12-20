@@ -468,7 +468,6 @@ static int apply_policy(policy_maps_t *m, config__t *next, config__t *old)
     if (update_range_drops(m->ranges, next, &delta)) goto failed;
 #endif
 #ifdef ENABLE_FILTERS
-    // if (update_filters(m->filters, m->policy, next)) goto failed;
     if (update_filters_pruned(m->filters, m->policy, next)) goto failed;
 #endif
 #ifdef ENABLE_IP_RANGE_DROP

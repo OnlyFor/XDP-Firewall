@@ -21,11 +21,9 @@ int audit_config(const config__t *cfg);
  * without modifying cfg or the config file on disk).
  *
  * Only returns 1 for unconditionally unreachable rules:
- *  - Stage 1 bogon / LAND addresses
+ *  - Stage 1 bogon / LAND addresses in every eligible address family
  *  - Empty IP header bounds (min_ttl > max_ttl, min_len > max_len)
  *  - Stage 5 illegal TCP flag combinations (SYN+FIN, SYN+RST, FIN+RST)
- *  - dst_ip / dst_ip6 with zero overlap against explicitly configured my_ips / my_ip6s
- *    (only when ARP/NDP filtering is enabled and the rule cannot match the other IP family)
  *  - Completely shadowed by an earlier unconditional enabled rule
  *
  * @param cfg    A pointer to the parsed config structure (never modified).

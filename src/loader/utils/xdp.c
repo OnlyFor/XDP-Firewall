@@ -682,11 +682,17 @@ static int update_filters_impl(int map_filters, int map_policy, config__t *cfg, 
     {
         filter_rule_cfg_t *rule = &cfg->filters[i];
         if (!rule->set || !rule->enabled) continue;
-        if (prune_dead && audit_rule_is_dead(cfg, i, NULL)) continue;
         if (compile_filter(rule, i, &next[count]) != 0)
         {
             fprintf(stderr, "Invalid filter #%d.\n", i + 1);
             goto done;
+        }
+        // Even unreachable rules must validate. A skipped slot must not
+        // leak into the sentinel when it is the last configured rule.
+        if (prune_dead && audit_rule_is_dead(cfg, i, NULL))
+        {
+            memset(&next[count], 0, sizeof(next[count]));
+            continue;
         }
         count++;
     }
@@ -764,7 +770,6 @@ int update_pinned_filters(config__t *cfg)
 {
     int filters = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_filters");
     int policy = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_policy");
-    // int ret = (filters < 0 || policy < 0) ? -1 : update_filters(filters, policy, cfg);
     int ret = (filters < 0 || policy < 0) ? -1 : update_filters_pruned(filters, policy, cfg);
     if (ret) fprintf(stderr, "Failed to publish the new filter table.\n");
     if (filters >= 0) close(filters);

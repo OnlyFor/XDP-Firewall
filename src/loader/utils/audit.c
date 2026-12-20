@@ -1257,71 +1257,34 @@ int audit_rule_is_dead(const config__t *cfg, int idx, const char **reason)
         return 0;
     }
 
-    // 1. Stage 1 bogon / LAND IPv4 checks.
-    ip_range_t src4 = {0};
-    ip_range_t dst4 = {0};
-
-    if (f->ip.src_ip)
-    {
-        src4 = parse_ip_range(f->ip.src_ip);
-        if (src4.success && ipv4_range_is_stage1_bogon(src4.ip, src4.cidr, 1))
-        {
-            if (reason) *reason = "src_ip dropped in Stage 1 bogon filter";
-            return 1;
-        }
-    }
-
-    if (f->ip.dst_ip)
-    {
-        dst4 = parse_ip_range(f->ip.dst_ip);
-        if (dst4.success && ipv4_range_is_stage1_bogon(dst4.ip, dst4.cidr, 0))
-        {
-            if (reason) *reason = "dst_ip dropped in Stage 1 bogon filter";
-            return 1;
-        }
-    }
-
-    if (src4.success && dst4.success && src4.cidr == 32 && dst4.cidr == 32 && src4.ip == dst4.ip)
-    {
-        if (reason) *reason = "IPv4 LAND (src_ip == dst_ip) dropped in Stage 1";
-        return 1;
-    }
-
-    // 2. Stage 1 bogon / LAND IPv6 checks.
+    // The matcher evaluates each family independently. In particular, an
+    // unrestricted family can still match when the other one is impossible.
+    int family = filter_ip_version(f);
+    ip_range_t src4 = {0}, dst4 = {0};
+    if (f->ip.src_ip) src4 = parse_ip_range(f->ip.src_ip);
+    if (f->ip.dst_ip) dst4 = parse_ip_range(f->ip.dst_ip);
+    int dead4 = family == 6 ||
+                (src4.success && ipv4_range_is_stage1_bogon(src4.ip, src4.cidr, 1)) ||
+                (dst4.success && ipv4_range_is_stage1_bogon(dst4.ip, dst4.cidr, 0)) ||
+                (src4.success && dst4.success && src4.cidr == 32 && dst4.cidr == 32 && src4.ip == dst4.ip);
 #ifdef ENABLE_IPV6
-    struct in6_addr src6 = {0};
-    struct in6_addr dst6 = {0};
-    int has_src6 = 0;
-    int has_dst6 = 0;
-
-    if (f->ip.src_ip6 && inet_pton(AF_INET6, f->ip.src_ip6, &src6) == 1)
+    struct in6_addr src6, dst6;
+    int has_src6 = f->ip.src_ip6 && inet_pton(AF_INET6, f->ip.src_ip6, &src6) == 1;
+    int has_dst6 = f->ip.dst_ip6 && inet_pton(AF_INET6, f->ip.dst_ip6, &dst6) == 1;
+    int dead6 = family == 4 ||
+                (has_src6 && (IN6_IS_ADDR_LOOPBACK(&src6) || IN6_IS_ADDR_MULTICAST(&src6))) ||
+                (has_dst6 && (IN6_IS_ADDR_UNSPECIFIED(&dst6) || IN6_IS_ADDR_LOOPBACK(&dst6))) ||
+                (has_src6 && has_dst6 && IN6_ARE_ADDR_EQUAL(&src6, &dst6));
+#else
+    int dead6 = 1;
+#endif
+    if (dead4 && dead6)
     {
-        has_src6 = 1;
-        if (IN6_IS_ADDR_LOOPBACK(&src6) || IN6_IS_ADDR_MULTICAST(&src6))
-        {
-            if (reason) *reason = "src_ip6 dropped in Stage 1 bogon filter";
-            return 1;
-        }
-    }
-
-    if (f->ip.dst_ip6 && inet_pton(AF_INET6, f->ip.dst_ip6, &dst6) == 1)
-    {
-        has_dst6 = 1;
-        if (IN6_IS_ADDR_UNSPECIFIED(&dst6) || IN6_IS_ADDR_LOOPBACK(&dst6))
-        {
-            if (reason) *reason = "dst_ip6 dropped in Stage 1 bogon filter";
-            return 1;
-        }
-    }
-
-    if (has_src6 && has_dst6 && IN6_ARE_ADDR_EQUAL(&src6, &dst6))
-    {
-        if (reason) *reason = "IPv6 LAND (src_ip6 == dst_ip6) dropped in Stage 1";
+        if (reason) *reason = "Stage 1 rejects every eligible address family";
         return 1;
     }
-#endif
 
-    // 3. Impossible IP header bounds.
+    // Impossible IP header bounds.
     if (f->ip.min_ttl >= 0 && f->ip.max_ttl >= 0 && f->ip.min_ttl > f->ip.max_ttl)
     {
         if (reason) *reason = "min_ttl > max_ttl";
@@ -1333,7 +1296,7 @@ int audit_rule_is_dead(const config__t *cfg, int idx, const char **reason)
         return 1;
     }
 
-    // 4. Stage 5 illegal TCP flag combinations.
+    // Stage 5 illegal TCP flag combinations.
 #ifdef ENABLE_TCP_JUNK_FILTER
     if (f->tcp.enabled == 1 &&
         ((f->tcp.syn == 1 && f->tcp.fin == 1) ||
@@ -1345,77 +1308,8 @@ int audit_rule_is_dead(const config__t *cfg, int idx, const char **reason)
     }
 #endif
 
-    // 5. Explicit my_ips / my_ip6s zero-overlap (only when Stage 1 enforces my_ips/my_ip6s
-    //    and the rule cannot match the other IP family).
-    int v4_dead_my_ip = 0;
-#ifdef ENABLE_ARP_FILTER
-    if (dst4.success && dst4.cidr > 0 && cfg->my_ips_cnt > 0)
-    {
-        int any_valid = 0;
-        int matched = 0;
-        for (int i = 0; i < cfg->my_ips_cnt; i++)
-        {
-            struct in_addr addr;
-            if (cfg->my_ips[i] && inet_pton(AF_INET, cfg->my_ips[i], &addr) == 1)
-            {
-                any_valid = 1;
-                if (cidr4_contains(dst4.ip, dst4.cidr, addr.s_addr, 32))
-                {
-                    matched = 1;
-                    break;
-                }
-            }
-        }
-        if (any_valid && !matched)
-        {
-            v4_dead_my_ip = 1;
-        }
-    }
-#endif
-
-#ifdef ENABLE_IPV6
-    int v6_dead_my_ip = 0;
-#ifdef ENABLE_NDP_FILTER
-    if (has_dst6 && cfg->my_ip6s_cnt > 0)
-    {
-        int any_valid = 0;
-        int matched = 0;
-        for (int i = 0; i < cfg->my_ip6s_cnt; i++)
-        {
-            struct in6_addr addr6;
-            if (cfg->my_ip6s[i] && inet_pton(AF_INET6, cfg->my_ip6s[i], &addr6) == 1)
-            {
-                any_valid = 1;
-                if (IN6_ARE_ADDR_EQUAL(&addr6, &dst6))
-                {
-                    matched = 1;
-                    break;
-                }
-            }
-        }
-        if (any_valid && !matched)
-        {
-            v6_dead_my_ip = 1;
-        }
-    }
-#endif
-    int fam = filter_ip_version(f);
-    if ((fam == 4 && v4_dead_my_ip) ||
-        (fam == 6 && v6_dead_my_ip) ||
-        (fam == 0 && v4_dead_my_ip && v6_dead_my_ip))
-    {
-        if (reason) *reason = "dst_ip/dst_ip6 has zero overlap with Stage 1 my_ips/my_ip6s";
-        return 1;
-    }
-#else
-    if (v4_dead_my_ip)
-    {
-        if (reason) *reason = "dst_ip has zero overlap with Stage 1 my_ips";
-        return 1;
-    }
-#endif
-
-    // 6. Completely shadowed by an earlier enabled rule.
+    // Local addresses are diagnostic only. Reloads can retain startup
+    // rodata, and pinned CLI updates do not publish the address maps.
     for (int i = 0; i < idx; i++)
     {
         const filter_rule_cfg_t *earlier = &cfg->filters[i];

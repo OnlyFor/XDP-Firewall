@@ -423,6 +423,42 @@ static void test_config(void)
     unlink(path);
 }
 
+static void test_pruned_publication(void)
+{
+    config__t cfg = {0};
+    set_cfg_defaults(&cfg);
+    cfg.filters_cnt = 6;
+    filter_rule_cfg_t *f = cfg.filters;
+    for (int i = 0; i < cfg.filters_cnt; i++)
+    {
+        f[i].set = 1;
+        f[i].action = 0;
+    }
+    // Only one side of each dual-stack rule is rejected by Stage 1.
+    f[0].ip.src_ip = strdup("127.0.0.1");
+    f[0].ip.src_ip6 = strdup("2001:db8::1");
+    f[1].ip.src_ip = strdup("192.0.2.1");
+    f[1].ip.src_ip6 = strdup("::1");
+    f[2].ip.src_ip = strdup("127.0.0.2");
+    f[2].ip.src_ip6 = strdup("::1");
+    // The live local-address list can differ from the candidate on reload.
+    cfg.my_ips[cfg.my_ips_cnt++] = strdup("192.0.2.10");
+    cfg.my_ip6s[cfg.my_ip6s_cnt++] = strdup("2001:db8::10");
+    f[3].ip.dst_ip = strdup("192.0.2.20");
+    f[4].ip.dst_ip6 = strdup("2001:db8::20");
+    f[5].ip.dst_ip = strdup("192.0.2.20"); // Shadowed by rule 3.
+    assert(!update_filters_pruned(1, 4, &cfg));
+    assert(rules[0].config_idx == 0 && rules[0].ip.do_src_ip6);
+    assert(rules[1].config_idx == 1 && rules[1].ip.do_src_ip);
+    assert(rules[2].config_idx == 3 && rules[3].config_idx == 4);
+    assert(!rules[4].set && f[2].set && f[5].set);
+    u32 before = generation;
+    assert(!update_filters_pruned(1, 4, &cfg) && generation == before);
+    f[5].action = 2;
+    assert(update_filters_pruned(1, 4, &cfg) && generation == before);
+    free_cfg(&cfg);
+}
+
 static void test_maps(void)
 {
     writes = 0;
@@ -1033,6 +1069,7 @@ int main(void)
     test_range_edits();
     test_config();
     test_maps();
+    test_pruned_publication();
     puts("\nUserspace regression tests passed.");
     return 0;
 }

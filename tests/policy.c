@@ -127,6 +127,19 @@ int main(int argc, char **argv)
     check_rate_maps(prog, bpf_program__fd(p), 1);
 #endif
 #endif
+#ifdef ENABLE_IPV6
+    // Stage 1 rejects ::1, but the IPv4 half of this DROP must still run.
+    rule->action = 0;
+    rule->ip.src_ip = strdup("192.0.2.12");
+    rule->ip.src_ip6 = strdup("::1");
+    assert(rule->ip.src_ip && rule->ip.src_ip6 && !apply_policy(&maps, &cfg, &cfg));
+    struct bpf_test_run_opts dual = {.sz = sizeof(dual), .data_in = eth, .data_size_in = 64};
+    assert(!bpf_prog_test_run_opts(bpf_program__fd(p), &dual) && dual.retval == XDP_DROP);
+    free(rule->ip.src_ip);
+    free(rule->ip.src_ip6);
+    rule->ip.src_ip = rule->ip.src_ip6 = NULL;
+    rule->action = 1;
+#endif
     // A TCP rule can ban a source with an existing UDP tuple. The block
     // must take priority over that tuple and invalidate its admission ID.
     cfg.filters_cnt = 2;
