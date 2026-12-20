@@ -2,10 +2,14 @@ verbose = 2;
 # 默认 systemd 单元丢弃 stdout，log_file = "" 时不会保留普通事件和 [STATS]。
 # 若用 journalctl 查看它们，将单元改为 StandardOutput=journal，执行 systemctl daemon-reload 后重启服务。
 log_file = "/var/log/xdpfw.log";
+# 替换为实际网卡名。多网卡示例为 interface = ("ens18", "ens19");
+# 启动前用 make check-host 核对系统临时端口及 TCP 设置，服务监听端口应避开整个出站范围。
 interface = "ens18";
 # true 要求全部目标网卡挂载成功，失败时回滚本次挂载。修改需重启。
 strict_attach = false;
-# 成功重载会用配置文件替换未加 -s 的临时规则，即使只修改了 verbose 等无关设置。
+# update_time 单位为秒。0 仅关闭自动检查，仍可用 SIGHUP 重载。以下示例每 15 秒检查一次。
+# 成功重载以文件为准，未加 -s 的临时规则和静态网段可能丢失。手动封禁另行管理。
+# 保存前可用 xdpfw --audit -c 文件路径 检查。告警或错误会返回非零状态，审计不会发布规则。
 update_time = 15;
 # 本机公网/内网 IP（启用 ARP/NDP 与非本机 IP 过滤；启用 ENABLE_RODATA_MY_IP 时修改需重启）：
 # DHCP、PPPoE 或 SLAAC 换址后需同步修改列表。默认冻结地址，reload 不生效，需 restart。
@@ -18,8 +22,10 @@ block_max_entries = 0;
 block6_max_entries = 0;
 # 保存封禁快照，支持服务和主机重启。0 关闭，1 仅永久，2 所有未过期封禁。修改需重启。
 preserve_blocks = 0;
-# 封禁快照间隔（秒），支持热重载。0 仅关闭定时保存，手动封解封和启停仍同步。
+# 封禁快照间隔（秒），支持热重载。开启 preserve_blocks 后，0 仅关闭定时保存。
 block_snapshot_interval = 600;
+# no_stats 只关闭用户态统计输出，XDP 继续计数。事件日志独立开关。
+# stdout_update_time 单位为毫秒。开启 stats_per_second 后报文显示 PPS，自动封禁显示采样间隔内增量。
 no_stats = false;
 stats_per_second = false;
 stdout_update_time = 10000;
@@ -32,31 +38,36 @@ stdout_update_time = 10000;
 # DROP 的 block_time = 0 表示本规则不直接封禁，-1 使用默认 1 秒。ALLOW 使用 allow_time。
 # 出站端口范围外，无显式来源和速率条件的通用 TCP/UDP DROP 仍可能触发独立的跨端口扫描封禁。
 # 已封禁 IP 的后续报文不会刷新到期时间。并发自动封禁保留更长或永久期限，手动封禁可覆盖。
-# 动态规则表变更会让旧五元组及规则授予的护盾失效。出站 socket 护盾与已有封禁保留至到期。
+# 仅在编译后的规则表发生变化时切换代号，旧五元组及入站 TCP 护盾随之失效。
+# 规则切换不会重置出站 socket 护盾、已有封禁或限速窗口。
+# 发布前会跳过可证明不可达的规则。配置文件及日志中的规则编号不因裁剪而改变。
 # 热重载时若已有规则（含 CLI 临时添加的规则），必须保留 filters 字段。明确清空规则请写 filters = ();
 # 缓存软限制按 1 秒窗口计数，单流 20000 PPS / 12500000 字节，单 IP 30000 PPS / 25000000 字节。
 # 严格超过任一启用的软限制才因超速重扫规则；动态速率条件达到阈值即匹配。Per-CPU 模式按核计数。
 # 建议顺序为显式来源豁免、速率 DROP、普通服务 ALLOW。任一条件触发须分行写，同一规则内各条件需同时满足。
 # 若要在软限制以内就执行 DROP，需调低对应软限制或将重叠 ALLOW 的 allow_time 设为 0。
-# 单流超限也会按源 IP 封禁，建议先用 block_time = 0 观察丢包，再决定是否封禁。
+# 缓存软超限本身不封禁。单流速率 DROP 命中且 block_time > 0 时也会尝试封禁整个源 IP。
+# 建议先用 block_time = 0 观察丢包。流速率按源 IP、源端口、目的端口和协议统计，跨本机地址合并。
 # 下方示例无匹配条件，会放行所有通过前置检查及入站保护的流量。使用白名单时请替换此规则。
 filters = (
     # 白名单模式下将 PMTUD 放在兜底 DROP 前，替换为实际本机地址，每个地址各写一条。
     # 否则大包可能卡住，带封禁的 DROP 还可能误封回报路径 MTU 的路由器。
     # { enabled = true, log = false, action = 1, dst_ip = "1.2.3.4", icmp_enabled = true, icmp_type = 3, icmp_code = 4 },
     # { enabled = true, log = false, action = 1, dst_ip6 = "2001:db8::1", icmp_enabled = true, icmp_type = 2, icmp_code = 0 },
-    # 开启 ENABLE_PORT_SCAN_STRIKES 后，建议对开放业务端口的 ALLOW 规则配置 allow_time（如 60），
-    # 让已建立的合法 TCP/UDP 流走 allow_cache 热路径，避免每包触发内核 socket lookup。
+    # allow_time 单位为秒，仅缓存符合条件的入站 TCP/UDP 五元组。缓存命中可跳过规则扫描。
+    # 入站 UDP 不授予 IP 护盾。ICMP 不使用五元组缓存。
     {
         enabled = true,
         action = 1,
         allow_time = 60
     }
-    # 若采用“末尾默认拒绝 + block_time > 0”的白名单模式，且本机存在短生命周期未 connect() 出站 UDP：
+    # 以下是白名单模式的可选规则。先替换上方无条件 ALLOW，再用逗号分隔各规则。
+    # 若末尾默认拒绝且 block_time > 0，本机短生命周期的未连接出站 UDP 可能收到迟到回包。
     # 因未连接 UDP 有意不授予 map_allow_ip 护盾，建议在末尾兜底 DROP 规则前加一条临时端口 UDP 只丢不封规则，
     # 避免 socket 关闭后的滞后重传包落入末尾兜底规则误封合法对端。端口范围应与编译配置一致。
     # { enabled = true, log = false, action = 0, udp_enabled = true, udp_dport = "42000-43999", block_time = 0 },
     # 若 VPS 非静态 IP 而依赖 DHCP 续约（单播回包），在白名单模式下请于末尾兜底 DROP 前放行 DHCP：
     # { enabled = true, log = false, action = 1, udp_enabled = true, udp_sport = "67", udp_dport = "68" },
+    # 以下 DROP 仅覆盖指定 IPv4 目的地址。双栈默认拒绝需另外覆盖 IPv6，或省略目的地址。
     # { enabled = true, log = true,  action = 0, dst_ip = "1.2.3.4", block_time = 120 }
 );

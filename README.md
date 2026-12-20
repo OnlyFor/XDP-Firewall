@@ -1,8 +1,9 @@
-[![XDP Firewall Build Workflow](https://github.com/gamemann/XDP-Firewall/actions/workflows/build.yml/badge.svg)](https://github.com/gamemann/XDP-Firewall/actions/workflows/build.yml) [![XDP Firewall Run Workflow](https://github.com/gamemann/XDP-Firewall/actions/workflows/run.yml/badge.svg)](https://github.com/gamemann/XDP-Firewall/actions/workflows/run.yml)
+[![XDP Firewall Build Workflow](https://github.com/OnlyFor/XDP-Firewall/actions/workflows/build.yml/badge.svg)](https://github.com/OnlyFor/XDP-Firewall/actions/workflows/build.yml) [![XDP Firewall Run Workflow](https://github.com/OnlyFor/XDP-Firewall/actions/workflows/run.yml/badge.svg)](https://github.com/OnlyFor/XDP-Firewall/actions/workflows/run.yml)
 
-A *stateless* firewall that attaches to the [XDP](https://www.iovisor.org/technology/xdp) hook in the Linux kernel using [(e)BPF](https://ebpf.io/) for fast packet processing.
-
-This firewall is designed for performance and flexibility, offering features such as dynamic filtering, source IP blocking, IP range dropping, and real-time packet counters. This makes it a powerful tool for network engineers, security professionals, and anyone interested in XDP or high-performance firewalling.
+XDP Firewall filters incoming Ethernet traffic on Linux hosts. It combines
+packet header checks with local socket lookups, rate counters, temporary
+flow grants and source bans. It does not maintain a full TCP state machine.
+The kernel TCP stack validates packets passed by XDP.
 
 ![Demo Run](./images/run.gif)
 
@@ -45,76 +46,60 @@ All features can be enabled or disabled through the build-time configuration ([`
 * Supports integration with **user-space security systems** for enhanced protection.
 
 ## 🛠️ Building & Installing
-Before building, ensure the following packages are installed. These packages can be installed with `apt` on Debian-based systems (e.g. Ubuntu, etc.), but there should be similar names in other package managers.
+Clone this fork with its submodules. For an existing checkout run
+`git submodule update --init --recursive`.
 
 ```bash
-# Install dependencies.
-sudo apt install -y libconfig-dev llvm clang libelf-dev build-essential
-
-# Install dependencies for building LibXDP and LibBPF.
-sudo apt install -y libpcap-dev m4 gcc-multilib
-
-# You may need tools for your Linux kernel since BPFTool is required.
-# If this doesn't work and you still run into issues, I'd suggest building BPFTool from source (https://github.com/libbpf/bpftool).
-sudo apt install -y linux-tools-$(uname -r)
-```
-
-You can use `git` to clone this project. Make sure to include the `--recursive` flag so it downloads the XDP Tools sub-module! Otherwise, you will need to execute `git submodule update --init` while in the cloned repository's directory.
-
-```bash
-# Clone repository via Git. Use recursive flag to download XDP Tools sub-module.
-git clone --recursive https://github.com/gamemann/XDP-Firewall.git
-
-# Change directory to cloned repository.
+git clone --recursive https://github.com/OnlyFor/XDP-Firewall.git
 cd XDP-Firewall
 ```
 
-From here, you have two options to build and install the firewall.
+### Build with system libraries
 
-### With Bash Script
-The easiest way to build and install the firewall is to use the provided [`install.sh`](./install.sh) Bash script. This script relies on `sudo` being installed on your system. If you do not have sudo, please refer to the below steps on building and installing this tool without the Bash script.
-
-If you don't have LibXDP installed on your system yet, I'd recommend using the following command.
+On Debian-based systems with suitable package versions, install the build
+dependencies and use dynamic linking. The default `BPF_CPU=v4` build
+targets Linux 6.6+ and Clang/LLVM 18+. See [loop selection](#bpf-loop-selection)
+for older targets. Use the same feature flags and memory tier for the
+loader, CLI utilities and BPF object.
 
 ```bash
-./install.sh --libxdp
-```
-
-Otherwise, you can exclude the `--libxdp` flag if you'd like.
-
-Additionally, here is a list of flags you may pass to this script.
-
-| Name | Description |
-| ---- | ----------- |
-| --libxdp | Build and install LibXDP before building the tool. |
-| --no-install | Build the tool and/or LibXDP without installing them. |
-| --clean | Remove build files for the tool and LibXDP. |
-| --no-static | Do *not* statically link LibXDP and LibBPF object files when building the tool. This makes the build process faster, but you may need to alter your `LD_LIBRARY_PATH` env variable before running the tool and requires LibXDP to be installed on your system already. |
-| --objdump | Dumps the XDP/BPF object file using [`llvm-objdump`](https://llvm.org/docs/CommandGuide/llvm-objdump.html) to Assemby into `objdump.asm`. This is used for debugging. |
-| --help | Displays help message. |
-
-![Script Build Demo](./images/build_script.gif)
-
-### Without Bash Script
-If you do not want to use the Bash script above, you may use `make` to build and install this tool instead.
-
-```
-# Build XDP-Tools (LibXDP and LibBPF).
-make libxdp
-
-# Install LibXDP & LibBPF onto your system.
-# Warning: This command must be executed as root! `sudo` should do this for you if you have it installed and have privileges.
-sudo make libxdp_install
-
-# Build the firewall tool.
-make
-
-# Install the tool onto your system.
-# Warning: This command must be executed as root! `sudo` should do this for you if you have it installed and have privileges.
+sudo apt install -y build-essential clang llvm libconfig-dev libelf-dev zlib1g-dev libbpf-dev libxdp-dev
+make LIBXDP_STATIC=0
 sudo make install
 ```
 
+Installation copies the binaries and XDP object. It preserves an existing
+configuration. Before starting the service, review the interface, outbound
+port range and [upgrade instructions](#upgrading). The supplied
+[example](./xdpfw.conf.example) allows traffic that passes the built-in checks.
+
+### Static build and install script
+
+The Makefile defaults to `LIBXDP_STATIC=1`. This requires the bundled
+XDP Tools objects (`make libxdp`), static libraries at the paths listed in
+`CUST_STATIC_OBJS` and the mimalloc object specified by `MIMALLOC_OBJ`.
+Check those machine-specific paths in the [Makefile](./Makefile) or override
+them before running `make`. Building LibXDP alone does not provide those files.
+
+[install.sh](./install.sh) uses the same Makefile. With system development
+libraries installed, `./install.sh --no-static --no-install` builds without
+installing. Drop `--no-install` to install with `sudo`.
+
+| Flag | Effect |
+| ---- | ------ |
+| `--libxdp` | Build bundled LibXDP first and install the libraries if installation is enabled. |
+| `--no-install` | Skip installation. |
+| `--clean` | Clean firewall build files and exit. Add `--libxdp` to clean XDP Tools too. |
+| `--no-static` | Link the loader and CLI tools against shared libraries. |
+| `--objdump` | Disassemble the existing `build/xdp/xdp_prog.o` into `objdump.asm` and exit. |
+| `--help` | Print usage and exit. |
+
 ### Host preflight
+
+With outbound bypass enabled, the loader requires `net.ipv4.ip_local_port_range`
+to fit entirely within the compiled range (default `42000–43999`). By default
+it also requires `net.ipv4.tcp_timestamps=1` and `net.ipv4.tcp_tw_reuse=1`.
+Keep service listeners out of the entire reserved range.
 
 Run `make check-host` on the target VPS with the same `BPF_CPU` and
 `OUTBOUND_PORT_MIN/MAX` overrides as the build. It reuses the kernel, NAT
@@ -208,7 +193,9 @@ clang -O2 -DXDPFW_MEM_TIER=1 -ffunction-sections -fdata-sections -Wl,--gc-sectio
 sudo build/tests/policy build/tests/xdp/xdp_prog.o
 ```
 
-**Upgrade** — If preserving bans from a build keyed by config path and CLI override, follow the snapshot migration steps below before the first new startup. Rebuild and install `xdpfw`, `xdpfw-add`, `xdpfw-del` and
+### Upgrading
+
+If preserving bans from a build keyed by config path and CLI override, follow the snapshot migration steps below before the first new startup. Rebuild and install `xdpfw`, `xdpfw-add`, `xdpfw-del` and
 `xdp_prog.o` together, then restart the service. The filter array now has two
 shared banks and a `map_policy` selector. The automatic ban counters also
 change the `map_stats` value size. Dual-stack rules now include a precomputed
@@ -241,7 +228,8 @@ The supplied rotation policy covers `/var/log/xdpfw.log` only.
 The loader validates and populates policy maps before attaching to an interface.
 An initialization error stops startup. With `update_time` enabled, the loader
 checks file identity, size and nanosecond timestamps. After a failed reload it
-keeps the previous configuration and retries changed files at the next check.
+retains the previous configuration in memory and retries changed files at
+the next check. Check the logs for incomplete rollback of live maps.
 
 * `systemctl reload xdpfw` sends SIGHUP asynchronously. Check the loader log
   for the active generation on success (`verbose >= 1`) or a reload error.
@@ -332,7 +320,9 @@ The following command line arguments are supported when running the firewall.
 | -o, --offload | N/A | If set, attempts to load the XDP program in hardware/offload mode. |
 | -s, --skb | N/A | If set, forces the XDP program to be loaded using SKB mode instead of DRV mode. |
 | -t, --time | N/A | If set, will run the tool for this long in seconds. E.g. `--time 30` runs the tool for 30 seconds before exiting. |
-| -l, --list | N/A | If set, will print the current config values and exit. |
+| -l, --list | N/A | Print the configuration from disk with CLI overrides. Unsaved live edits are absent. |
+| -a, --audit | N/A | Check the file and local addresses. Warnings and errors return nonzero. Incompatible with `--list` and `--migrate-blocks`. |
+| --migrate-blocks | N/A | Move the legacy snapshot to the configured interface list and exit. Incompatible with `-i`, `-l` and `-a`. |
 | -h, --help | N/A | Prints a help message. |
 
 Additionally, there are command line overrides for base config options you may include.
@@ -341,7 +331,6 @@ Additionally, there are command line overrides for base config options you may i
 | ---- | ------- | ----------- |
 | -v, --verbose | `-v 3` | Overrides the config's verbose value. |
 | --log-file | `--log-file ./test.log` | Overrides the config's log file value. |
-| --migrate-blocks | `--migrate-blocks` | Move the legacy no-override snapshot to the configured interface list and exit. Incompatible with `-i` and `-l`. |
 | -i, --interface | `-i enp1s0` | Replaces the entire configured interface list with one interface. |
 | -p, --pin-maps | `-p 0` | Overrides the config's pin maps value. |
 | -u, --update-time | `-u 30` | Overrides the config's update time value. |
@@ -363,19 +352,19 @@ Here are more details on the layout of the runtime configuration.
 ### Main
 | Name | Type | Default | Description |
 | ---- | ---- | ------- | ----------- |
-| verbose | int | `2` | The verbose level for logging (0 - 6 supported so far). |
+| verbose | int | `2` | Logging verbosity. Use 5 or higher for LibBPF diagnostics at startup. |
 | log_file | string | `/var/log/xdpfw.log` | The log file location. If the string is empty (`""`), the log file is disabled. |
-| interface | string \| list of strings | `NULL` | The network interface(s) to attach the XDP program to (usually retrieved with `ip a` or `ifconfig`). |
+| interface | string \| list of strings | `NULL` | One interface name or an ordered list of up to six names by default. Required for startup unless overridden with `-i`. |
 | strict_attach | bool | `false` | Require all distinct interface indices at startup. A missing NIC prevents attachment. A failed attach triggers rollback of earlier attachments and startup fails. By default one success suffices. |
 | pin_maps | bool | `true` | Pins main BPF maps to `/sys/fs/bpf/xdpfw/[map_name]` on the file system. |
 | block_snapshot_interval | int | `600` | Seconds between periodic snapshots. `0` disables the timer. |
 | preserve_blocks | int | `0` | Persistent ban snapshots. `0` off, `1` permanent bans, `2` all active bans. |
 | block_max_entries | int | `0` | IPv4 ban capacity. Zero uses the build's memory tier. |
 | block6_max_entries | int | `0` | IPv6 ban capacity. Zero uses the build's memory tier. |
-| update_time | int | `0` | How often to update the config and filtering rules from the file system in seconds (0 disables). |
-| no_stats | bool | `false` | Whether to enable or disable packet counters. Disabling packet counters will improve performance, but result in less visibility on what the XDP Firewall is doing. |
-| stats_per_second | bool | `false` | If true, packet counters and stats are calculated per second. |
-| stdout_update_time | int | `10000` | How often to update `stdout` when displaying packet counters in milliseconds. |
+| update_time | int | `0` | Seconds between file checks. Zero disables polling. SIGHUP still requests a reload. The shipped example sets 15. |
+| no_stats | bool | `false` | Set to `true` to stop periodic userspace statistics reporting. XDP still updates counters and event logging remains independent. |
+| stats_per_second | bool | `false` | Display packet rates in PPS and automatic ban counts as changes since the previous sample. |
+| stdout_update_time | int | `10000` | Interval in milliseconds for reporting statistics and flushing buffered logs. |
 | filters | list of filter objects | `()` | A list of filters to use with the XDP Firewall. |
 | ip_drop_ranges | list of strings | `()` | A list of IP ranges (strings) to drop if the IP range drop feature is enabled. |
 | my_ips | list of strings | `()` | Local IPv4 addresses for Stage 0/1 ARP & destination filtering (frozen in `.rodata.cfg` when `ENABLE_RODATA_MY_IP` is enabled; requires restart to update). |
@@ -410,8 +399,8 @@ The TCP/UDP outbound bypass does not cover ICMP errors.
 | enabled | bool | `true` | Whether the rule is enabled or not. |
 | log | bool | `false` | Whether to log packets that are matched. |
 | action | int | `1` | The value of `0` drops or blocks the packet while `1` allows/passes the packet through. |
-| block_time | int | `1` | DROP only. Seconds to block the source. Zero disables a direct ban by this rule. Independent scan detection can still apply. `-1` uses the default. |
-| allow_time | int | `0` | ALLOW only. Seconds to cache eligible flows. Zero disables caching for the rule. |
+| block_time | int | `1` | DROP only. Seconds to request a source ban (0–65,535). Zero disables a direct ban by this rule. Independent scan detection can still apply. `-1` uses the default. |
+| allow_time | int | `0` | ALLOW only. Seconds to cache eligible TCP or UDP flows (0–65,535). Zero disables caching for the rule. |
 | ip_pps | int64 | `NULL` | Matches at or above this packets-per-second threshold for a source IP. |
 | ip_bps | int64 | `NULL` | Matches at or above this bytes-per-second threshold for a source IP. |
 | flow_pps | int64 | `NULL` | Matches at or above this packets-per-second threshold for a flow (source IP, source port, destination port, and protocol). |
@@ -424,37 +413,38 @@ The TCP/UDP outbound bypass does not cover ICMP errors.
 | dst_ip | string | `NULL` | The destination IPv4 address to match (e.g. `10.50.0.4`). CIDRs are also supported (e.g. `10.50.0.0/24`)! |
 | src_ip6 | string | `NULL` | The source IPv6 address to match (e.g. `fe80::18c4:dfff:fe70:d8a6`). |
 | dst_ip6 | string | `NULL` | The destination IPv6 address to match (e.g. `fe80::ac21:14ff:fe4b:3a6d`). |
-| min_ttl | int | `NULL` | The minimum TTL (time-to-live) to match. |
-| max_ttl | int | `NULL` | The maximum TTL (time-to-live) to match. |
-| min_len | int | `NULL` | The minimum packet length to match (includes the entire packet including the ethernet header and payload). |
-| max_len | int | `NULL` | The maximum packet length to match (includes the entire packet including the ethernet header and payload). |
+| min_ttl | int | `NULL` | The minimum IPv4 TTL or IPv6 Hop Limit to match. |
+| max_ttl | int | `NULL` | The maximum IPv4 TTL or IPv6 Hop Limit to match. |
+| min_len | int | `NULL` | Minimum XDP frame length in bytes, including Ethernet. |
+| max_len | int | `NULL` | Maximum XDP frame length in bytes, including Ethernet. The matcher caps length at 65,535. |
 | tos | int | `NULL` | Exact 8-bit IPv4 ToS or IPv6 Traffic Class, including DSCP and ECN (0–255). |
 
 #### TCP Options
-You may additionally specified TCP header options for a filter rule which start with `tcp_`.
+Set `tcp_enabled = true` to match TCP. Each flag accepts `true` (must be set)
+or `false` (must be clear). Omit the flag to ignore it.
 
 | Name | Type | Default | Description |
 | ---- | ---- | ------- | ----------- |
 | tcp_enabled | bool | `false` | Whether to enable TCP on this filter rule. |
 | tcp_sport | int \| string | `NULL` | The TCP source port to match with single range support (e.g., `"20-22"`). |
 | tcp_dport | int \| string | `NULL` | The TCP destination port to match with single range support (e.g., `"20-22"`). |
-| tcp_syn | bool | `unset` | Matches if the TCP SYN flag is set. |
-| tcp_ack | bool | `unset` | Matches if the TCP ACK flag is set. |
-| tcp_rst | bool | `unset` | Matches if the TCP RST flag is set. |
-| tcp_psh | bool | `unset` | Matches if the TCP PSH flag is set. |
-| tcp_urg | bool | `unset` | Matches if the TCP URG flag is set. |
-| tcp_fin | bool | `unset` | Matches if the TCP FIN flag is set. |
-| tcp_ece | bool | `unset` | Matches if the TCP ECE flag is set. |
-| tcp_cwr | bool | `unset` | Matches if the TCP CWR flag is set. |
+| tcp_syn | bool | `unset` | Required value of the SYN flag. |
+| tcp_ack | bool | `unset` | Required value of the ACK flag. |
+| tcp_rst | bool | `unset` | Required value of the RST flag. |
+| tcp_psh | bool | `unset` | Required value of the PSH flag. |
+| tcp_urg | bool | `unset` | Required value of the URG flag. |
+| tcp_fin | bool | `unset` | Required value of the FIN flag. |
+| tcp_ece | bool | `unset` | Required value of the ECE flag. |
+| tcp_cwr | bool | `unset` | Required value of the CWR flag. |
 
 #### UDP Options
-You may additionally specified UDP header options for a filter rule which start with `udp_`.
+Set `udp_enabled = true` to match UDP ports.
 
 | Name | Type | Default | Description |
 | ---- | ---- | ------- | ----------- |
 | udp_enabled | bool | `false` | Whether to enable UDP on this filter rule. |
-| udp_sport | int \| string | `NULL` | The UDP source port to match with single range support (e.g., `"27000-27015"`). |
-| udp_dport | int \| string | `NULL` | The UDP destination port to match with single range support (e.g., `"27000-27015"`). |
+| udp_sport | int \| string | `NULL` | The UDP source port to match with single range support (e.g., `"9000-9010"`). |
+| udp_dport | int \| string | `NULL` | The UDP destination port to match with single range support (e.g., `"9000-9010"`). |
 
 #### ICMP Options
 ICMPv4 and ICMPv6 share numeric `icmp_type` and `icmp_code` filters. Type 3 means Destination Unreachable in IPv4 and Time Exceeded in IPv6. With the default `ALLOW_SINGLE_IP_V4_V6` setting, use separate rules with `dst_ip` for IPv4 and `dst_ip6` for IPv6. A rule with no address condition can match both families.
@@ -486,9 +476,9 @@ ICMPv4 and ICMPv6 share numeric `icmp_type` and `icmp_code` filters. Type 3 mean
 * Inbound UDP caches only the tuple and never grants an IP shield. A successful ban revokes the source's UDP admission ID. Re-admission assigns a new ID, so old tuples cannot resume after a short ban. A stale ID misses without deleting a newer tuple.
 * Exceeding an `ALLOW_CACHE_MAX_*` threshold forces a rescan and prevents re-caching until the rate falls. A flow excess evicts only the affected tuple. An IP excess revokes inbound TCP trust even on a new tuple or ICMP. An explicit source ALLOW keeps its exemption. A live outbound grant retains its own expiry and prevents scan strikes on closed ports and generic soft drops.
 * Uncached and over-limit ALLOW logs are sampled at most once per second per rule slot. Ban write failures report busy, full and other errors separately, as totals or deltas over each stats interval.
-* When a filter rule's setting is set, but doesn't match the packet, the program moves onto the next filter rule. Therefore, all of the filter rule's settings that are set must match the packet in order to perform the action specified. Think of it as something like `if src_ip == "10.50.0.3" and udp_dport == 27015: action`. 
-* As of right now, you can specify up to **1000 total** dynamic filter rules. You may increase this limit by raising the `MAX_FILTERS` constant in the `src/common/config.h` [file](https://github.com/gamemann/XDP-Firewall/blob/master/src/common/config.h#L5) and then recompile the firewall.
-* At this time, each port value supports a single port range per filter rule. This is because adding support for multiple ports/port ranges would require an additional `for` loop which would make the BPF program larger and result in slower performance, etc.
+* The first matching rule wins. Conditions in the same rule are combined with AND. A packet without a match still goes through the applicable allow-path checks.
+* The default limit of 1,000 configured entries (`MAX_FILTERS` in [config.h](./src/common/config.h)) includes disabled and unreachable rules. Publication skips those entries and preserves the original indices for logs.
+* Each port field accepts a single port or one inclusive range. Use separate rules for disjoint ranges.
 
 #### Packet processing and deployment limits
 
@@ -505,8 +495,8 @@ short IP payload. The default TCP policy drops optionless SYNs and
 requires a recognized Fast Open cookie for SYN data. The UDP policy
 rejects zero source ports, including omitted source ports allowed by
 [RFC 768](https://www.rfc-editor.org/rfc/rfc768.html). These restrictions
-can affect specialized clients. Valid NDP exits in Stage 4 with the NDP
-filter enabled. Other accepted ICMP packets reach rules without a tuple.
+can affect specialized clients. With NDP filtering enabled, valid Router Advertisements, Neighbor
+Solicitations and Neighbor Advertisements exit in Stage 4. Other accepted ICMP packets reach rules without a tuple.
 
 Stage 2 checks active bans before socket exceptions and cache hits. A ban
 applies to the source address across protocols in its family. Automatic
@@ -550,7 +540,7 @@ Even above the cache limit, an earlier matching ALLOW wins the rescan.
 Put explicit source exemptions first, then rate DROPs, then ordinary
 service ALLOWs. Use separate rules to trigger on any threshold. Conditions
 in one rule must all match. Start with `block_time = 0` to observe drops
-before enabling bans. Even a flow rule with a positive block time bans
+before enabling bans. Even a flow rule with a positive block time can ban
 the entire source IP on the first matching packet. Allow for shared NAT,
 legitimate uploads and ACKs from clients downloading from the VPS.
 Verified outbound TCP and connected UDP replies bypass these counters.
@@ -591,7 +581,9 @@ A DROP with `block_time = 0` issues no direct ban. With scan detection
 enabled, a generic TCP/UDP DROP without a source address or rate condition
 can still count toward a scan ban outside the outbound port range. The
 default scan policy bans an unshielded peer for 900 seconds after three
-distinct destination ports in a 60-second window.
+distinct destination ports in a 60-second window. The counter remembers
+only the last two ports that earned a strike. With a threshold above
+three, a previously counted port can earn another strike in that window.
 
 Packets hitting an active ban drop before rule evaluation and leave the
 deadline unchanged. Concurrent automatic requests keep the longer deadline
@@ -621,11 +613,15 @@ over the reporting interval.
   cannot tell you whether the source was banned.
 
 ### Runtime Example
-Here's a runtime config example.
+This example uses the default build. It drops UDP traffic to port 9000
+without directly banning the source and caches eligible TCP flows to port
+443 for 60 seconds. Other traffic follows the built-in checks and default
+pass policy. Replace `ens18` with your interface. For static source denies,
+see [the optional range feature](#static-ipv4-source-denies).
 
-```squidconf
-verbose = 5;
-log_file = "";
+```ini
+verbose = 2;
+log_file = "/var/log/xdpfw.log";
 interface = "ens18";
 pin_maps = true;
 update_time = 15;
@@ -633,38 +629,9 @@ no_stats = false;
 stats_per_second = true;
 
 filters = (
-    {
-        enabled = true,
-        action = 0,
-
-        udp_enabled = true,
-        udp_dport = 27015
-    },
-    {
-        enabled = true,
-        action = 1,
-
-        tcp_enabled = true,
-        tcp_syn = true,
-        tcp_dport = 27015
-    },
-    {
-        enabled = true,
-        action = 0,
-
-        dst_ip = "192.0.2.1",
-        icmp_enabled = true,
-        icmp_type = 8,
-        icmp_code = 0
-    },
-    {
-        enabled = true,
-        action = 0,
-        src_ip = "10.50.0.4"
-    }
+    { action = 0; udp_enabled = true; udp_dport = 9000; block_time = 0; },
+    { action = 1; tcp_enabled = true; tcp_dport = 443; allow_time = 60; }
 );
-
-ip_drop_ranges = ( "192.168.1.0/24", "10.3.0.0/24" );
 ```
 
 ## 🔧 The `xdpfw-add` & `xdpfw-del` Utilities
@@ -731,12 +698,12 @@ The following general CLI arguments are supported with these utilities.
 
 | Name | Example | Description |
 | ---- | ------- | ----------- |
-| -c, --cfg | `-c ./local/conf` | The path to the configuration file (required if the save argument is specified or if you're using dynamic filters mode). |
+| -c, --cfg | `-c ./local/conf` | Config file for mode 0 and saved range edits. Defaults to `/etc/xdpfw/xdpfw.conf`. |
 | -s, --save | `-s` | Save changes in modes 0 and 1. Mode 0 builds the whole table from the specified config on each invocation. |
 | -m, --mode | `-m 1` | The mode to use (0 = dynamic filters, 1 = IP range drop list, 2 = source IP block list). For `xdpfw-del`, mode 3 sweeps expired entries and mode 4 evicts a source’s shield and cached flows. Block GC uses bounded batches. Shield and flow sweeps stop with an error after twice the map capacity. |
 | -i, --idx | `-i 3` | 1-based filter index. `xdpfw-add -i` replaces the entire rule and requires `--action`. Omitted fields use defaults. `xdpfw-del -i` deletes the rule. |
 | -d, --ip | `-d 192.168.1.0/24` | The IP range or source IP when running in IP range drop list or source IP block list modes. |
-| -v, --v6 | `-v` | Parses and adds the IP address as IPv6 when running in source IP block list mode. |
+| -v, --v6 | `-v` | Use IPv6 for mode 2 or `xdpfw-del` mode 4. |
 
 ### The `xdpfw-add` Tool
 This CLI tool allows you to add dynamic rules, IP ranges to the drop list, and source IPs to the block list. I'd recommend using `xdpfw-add -h` for more information.
@@ -757,9 +724,9 @@ The following CLI arguments are supported.
 | --dip | `--dip 10.90.0.0/24` | The destination IPv4 address/range to match with the dynamic filter. |
 | --sip6 | `--sip6 2001:db8::1` | The source IPv6 address to match with the dynamic filter. |
 | --dip6 | `--dip6 2001:db8::2` | The destination IPv6 address to match with the dynamic filter. |
-| --min-ttl | `--min-ttl 0` | The IP's minimum TTL to match with the dynamic filter. |
-| --max-ttl | `--max-ttl 6` | The IP's maximum TTL to match with the dynamic filter. |
-| --min-len | `--min-len 42` | The packet's mimimum length to match with the dynamic filter. |
+| --min-ttl | `--min-ttl 0` | Minimum IPv4 TTL or IPv6 Hop Limit. |
+| --max-ttl | `--max-ttl 6` | Maximum IPv4 TTL or IPv6 Hop Limit. |
+| --min-len | `--min-len 42` | The packet's minimum length to match with the dynamic filter. |
 | --max-len | `--max-len 96` | The packet's maximum length to match with the dynamic filter. |
 | --tos | `--tos 1` | Match the IPv4 ToS or IPv6 Traffic Class byte. |
 | --ip-pps | `--ip-pps 10000` | The minimum PPS rate of a source IP to match with the dynamic filter. |
@@ -769,17 +736,17 @@ The following CLI arguments are supported.
 | --tcp | `--tcp 1` | Enables or disables TCP matching with the dynamic filter. |
 | --tsport | `--tsport 22` | The TCP source port to match with the dynamic filter. |
 | --tdport | `--tdport 443` | The TCP destination port to match with the dynamic filter. |
-| --urg | `--urg 1` | Enables or disables TCP URG flag matching with the dynamic filter. |
-| --ack | `--ack 1` | Enables or disables TCP ACK flag matching with the dynamic filter. |
-| --rst | `--rst 1` | Enables or disables TCP RST flag matching with the dynamic filter. |
-| --psh | `--psh 1` | Enables or disables TCP PSH flag matching with the dynamic filter. |
-| --syn | `--syn 1` | Enables or disables TCP SYN flag matching with the dynamic filter. |
-| --fin | `--fin 1` | Enables or disables TCP FIN flag matching with the dynamic filter. |
-| --ece | `--ece 1` | Enables or disables TCP ECE flag matching with the dynamic filter. |
-| --cwr | `--cwr 1` | Enables or disables TCP CWR flag matching with the dynamic filter. |
+| --urg | `--urg 1` | Require URG set (`1`) or clear (`0`). Omit to ignore it. |
+| --ack | `--ack 1` | Require ACK set (`1`) or clear (`0`). Omit to ignore it. |
+| --rst | `--rst 1` | Require RST set (`1`) or clear (`0`). Omit to ignore it. |
+| --psh | `--psh 1` | Require PSH set (`1`) or clear (`0`). Omit to ignore it. |
+| --syn | `--syn 1` | Require SYN set (`1`) or clear (`0`). Omit to ignore it. |
+| --fin | `--fin 1` | Require FIN set (`1`) or clear (`0`). Omit to ignore it. |
+| --ece | `--ece 1` | Require ECE set (`1`) or clear (`0`). Omit to ignore it. |
+| --cwr | `--cwr 1` | Require CWR set (`1`) or clear (`0`). Omit to ignore it. |
 | --udp | `--udp 1` | Enables or disables UDP matching with the dynamic filter. |
 | --usport | `--usport 53` | The UDP source port to match with the dynamic filter. |
-| --udport | `--udport 27015` | The UDP destination port to match with the dynamic filter. |
+| --udport | `--udport 9000` | The UDP destination port to match with the dynamic filter. |
 | --icmp | `--icmp 1` | Enables or disables ICMP matching with the dynamic filter. |
 | --code | `--code 1` | The ICMP code to match with the dynamic filter. |
 | --type | `--type 8` | The ICMP type to match with the dynamic filter. |
@@ -793,6 +760,10 @@ This CLI tool allows you to delete dynamic rules, IP ranges from the drop list, 
 sudo xdpfw-del -m 3
 sudo xdpfw-del -m 3 --prefix-stats
 ```
+
+For candidate shield and tuple deletions, the sweep rereads the value.
+The `changed` count reports replacements observed and skipped. The final
+lookup and deletion are separate operations, so the sweep is best effort.
 
 Both commands **run garbage collection** on the pinned maps, including the
 shield and flow sweeps. Add `-p` or `--prefix-stats` to rank up to ten IPv4
@@ -815,43 +786,36 @@ alone does not establish that every address in the network should be blocked.
 
 ## 📝 Notes
 ### XDP Attach Modes
-By default, the firewall attaches to the Linux kernel's XDP hook using **DRV** mode (AKA native; occurs before [SKB creation](http://vger.kernel.org/~davem/skb.html)). If the host's network configuration or network interface card (NIC) doesn't support DRV mode, the program will attempt to attach to the XDP hook using **SKB** mode (AKA generic; occurs after SKB creation which is where IPTables and NFTables are processed via the `netfilter` kernel module). You may use overrides through the command-line to force SKB or offload modes.
+The default attach order is native (DRV), then generic (SKB) if native
+fails. `--skb` starts directly in generic mode. `--offload` tries hardware
+first, then native and generic modes. Hardware support depends on the
+driver, maps and helpers. `strict_attach` requires success on each target
+interface and still permits mode fallback.
 
-Reasons for a host's network configuration not supporting XDP's DRV mode may be the following.
+### BPF loop selection
 
-* Running an outdated kernel that doesn't support your NIC's driver.
-* Your NIC's driver not yet being supported. [Here's](https://github.com/iovisor/bcc/blob/master/docs/kernel-versions.md#xdp) a NIC driver XDP support list. With enough Linux kernel development knowledge, you could try implementing XDP DRV support into your non-supported NIC's driver (I'd highly recommend giving [this](https://www.youtube.com/watch?v=ayFWnFj5fY8) video a watch!).
-* You don't have enough RX/TX queues (e.g. not enabling multi-queue) or your RX/TX queue counts aren't matching. From the information I gathered, it's recommended to have one RX and TX queue per CPU core/thread. You could try learning how to use [ethtool](https://man7.org/linux/man-pages/man8/ethtool.8.html) and try altering the NIC's RX/TX queue settings ([this](https://www.linode.com/docs/guides/multiqueue-nic/) article may be helpful!).
+The [Makefile](./Makefile) checks the build host for Linux 5.18 or newer.
+`BPF_CPU=v4` also requires Linux 6.6+ in this check. The instruction set
+and the rule loop are separate build choices. Selecting `v3` leaves the
+5.18 minimum and the rule loop checks in place.
 
-#### Offload Information
-Offloading your XDP/BPF program to your system's NIC allows for the fastest packet processing you can achieve due to the NIC dropping the packets with its hardware. However, for one, there are **not** many NIC manufacturers that do support this feature **and** you're limited to the NIC's memory/processing (e.g. your BPF map sizes will be extremely limited). Additionally, there are usually stricter BPF verifier limitations for offloaded BPF programs, but you may try reaching out to the NIC's manufacturer to see if they will give you a special version of their NIC driver raising these limitations (this is what I did with one manufacturer I used).
+| Target kernel | Build settings for the rule scan |
+| --- | --- |
+| 6.6+ with kernel BTF | Defaults use `BPF_CPU=v4` and `USE_BPF_FOR`. |
+| 6.4–6.5 with kernel BTF | Use `BPF_CPU=v3` and keep `USE_BPF_FOR`. |
+| 5.18–6.3 or no readable `/sys/kernel/btf/vmlinux` | Disable `USE_BPF_FOR` in [config.h](./src/common/config.h) and keep `USE_NEW_LOOP` for `bpf_loop()`. Use `BPF_CPU=v3` below 6.6. |
 
-As of this time, I am not aware of any NIC manufacturers that will be able to offload this firewall completely to the NIC due to its BPF complexity. To be honest, in the current networking age, I believe it's best to leave offloaded programs to BPF map lookups and minimum packet inspection. For example, a BPF blacklist map lookup for malicious source IPs or ports. However, XDP is still very new and I would imagine we're going to see these limitations loosened or lifted in the next upcoming years. This is why I added support for offload mode on this firewall. 
+When both macros are defined, `bpf_for` takes precedence. Disabling both
+selects a plain bounded loop. The TCP Fast Open option parser also uses
+`bpf_loop()` independently of the rule scan. Check the actual build on
+the deployment kernel. Passing the version checks alone does not guarantee
+verifier acceptance.
 
-### BPF Loop Support + Performance Notes
-The dynamic filter rules feature requires general loop support along with support for the [`bpf_loop()`](https://docs.ebpf.io/linux/helper-function/bpf_loop/) function. Older kernels will not support general loops and output an error such as the following.
-
-```vim
-libbpf: load bpf program failed: Invalid argument
-libbpf: -- BEGIN DUMP LOG ---
-libbpf:
-back-edge from insn 113 to 100
-
-libbpf: -- END LOG --
-libbpf: failed to load program 'xdp_prog'
-libbpf: failed to load object '/etc/xdpfwd/xdp_prog.o'
-```
-
-It looks like general BPF loop [support](https://lwn.net/Articles/794934/) was added in kernel 5.3. Therefore, you'll need kernel 5.3 or above for this tool to run properly.
-
-With that said, the `bpf_loop()` function was added in kernel `5.17`, but *may* still require `6.4` or above due to support for open coded iterators. If you do not wish to upgrade your kernel to 6.4 or above, you will need to disable/comment out the `USE_NEW_LOOP` constant in the [`config.h`](./src/common/config.h) file. Please note if you do this, you will be **extremely limited** in how many filter rules you can create at once (I recommend up to 60). Therefore, it is recommended you use `bpf_loop()` since you will be able to create many more filter rules (over 1000)!
-
-#### Performance With Loops & Dynamic Filters
-Due to the usage of a [`for` loop](https://github.com/gamemann/XDP-Firewall/blob/master/src/xdp/prog.c#L339) inside the XDP program that handles looping through all filtering rules inside of a BPF array map, performance will be impacted depending on how many filtering rules you have configured (ultimately, the firewall **doesn't scale** that well). This firewall was designed to be as flexible as possible regarding configuration and is most effective when configured to add malicious source IPs to the block map for a certain amount of time which are then dropped at the beginning of the XDP program for the best performance.
-
-Unfortunately, we can't really eliminate the `for` loop with the current amount of flexibility we allow (especially minimum/maximum TTL, packet lengths, IDs, etc.), unless if we were to create more BPF maps and insert many more entries which would result in a lot more memory consumed and isn't ideal at all. If we were to remove flexibility, the best approach would be to store filtering rules inside a hashed BPF map using the packet's destination IP/port as the entry's key in my opinion (this would then eliminate flexibility related to being able to specify a filtering rule to match against a single destination IP without a port, unless if we implemented multiple BPF map lookups inside the XDP program which would then impact performance). However, there are currently no plans to switch to this format due to the amount of flexibility lost and also not having the time on my side (if somebody else creates a PR to implement this, I'd be willing to have a separate branch with the new functionality for others to use if the current branch isn't working out for their needs).
-
-The firewall is still decent at filtering non-spoofed attacks, especially when a block time is specified so that malicious IPs are filtered at the beginning of the program for some time.
+Only packets reaching the rule scan pay its per-rule cost. Stage 2 checks
+source bans and optional IPv4 denies first. Verified outbound TCP and
+connected UDP replies bypass the scan, as do valid inbound cache hits.
+For other traffic the scan stops at the first match, the first unset
+slot or `MAX_FILTERS`. Preserve rule priority when ordering frequent matches.
 
 ### Rate Limiting
 Both source IP and flow counters are enabled by default. The allow cache
@@ -867,9 +831,8 @@ logging on busy rules. To disable filter logging at build time, comment
 out `ENABLE_FILTER_LOGGING` in [config.h](./src/common/config.h).
 
 ### LibBPF Logging
-When loading the BPF/XDP program through LibXDP/LibBPF, logging is disabled unless if the `verbose` log setting is set to `5` or higher.
-
-If the tool fails to load or attach the XDP program, it is recommended you set `verbose` to 5 or above so LibXDP outputs specific warnings and errors.
+Start the loader with `-v 5` or higher to retain LibBPF diagnostics during
+load and attachment. The loader selects this setting at startup.
 
 ## ❓ F.A.Q.
 ### I receive an error related to failing to load shared libraries. How do I fix this?
@@ -879,13 +842,9 @@ If you receive an error similar to the one below when running the program and ha
 ./xdpfw: error while loading shared libraries: libxdp.so.1: cannot open shared object file: No such file or directory
 ```
 
-If you still run into issues, try adding `/usr/local/lib` to your `LD_LIBRARY_PATH` since that's where LibXDP installs the shared objects from my testing. Here's an example.
-
-```bash
-export LD_LIBRARY_PATH=/usr/local/lib
-
-sudo xdpfw
-```
+Check `ldd /usr/bin/xdpfw` and the system library search paths. After
+installing libraries into a configured directory, refresh the dynamic
+linker cache with `sudo ldconfig`.
 
 ### I receive an error related to toolchain hardening. How do I fix this?
 As stated in issue [#38](https://github.com/gamemann/XDP-Firewall/issues/38) by [g00g1](https://github.com/g00g1), if you have toolchain hardening enabled, you may receive the following error when compiling.
@@ -896,16 +855,14 @@ error: <unknown>:0:0: in function xdp_prog_main i32 (ptr): A call to built-in fu
 
 In order to fix this, you'll need to pass the `-fno-stack-protector` flag to Clang when building LibBPF and the firewall itself. You'll want to modify the `Makefile` for each project to add this flag. Patches for this may be found [here](https://github.com/gamemann/XDP-Firewall/issues/38#issuecomment-1547965524)!
 
-### I have issues running the firewall on Ubuntu 20.04. What could be the cause?
-If you have issues on Ubuntu 20.04 or earlier, please refer to the reply on [this](https://github.com/gamemann/XDP-Firewall/issues/41#issuecomment-1758701008) issue.
+### Does the firewall track connections?
 
-Basically, Clang/LLVM 12 or above is required and I'd recommend running Linux kernel 5.3 or above.
+The outbound bypass and inbound checks consult local sockets. The firewall
+also stores expiring grants, bans and rate windows in BPF maps. It does
+not reconstruct connection state for forwarded traffic. Check host socket
+visibility before using it with DNAT or container port forwarding.
 
-### Will you make this firewall stateful?
-At this time, there are no plans to make this firewall stateful. There is a chance I may make a separate firewall with basic connection tracking, but I have no ETA on that and haven't started its development. With that said, I cannot share code for things like layer-7 filters or a full TCP proxy with SYN cookies support.
-
-## 🌟 My Other XDP Projects
-I just wanted to share other open source projects I've made which also utilize XDP and AF_XDP sockets for those interested. I hope code from these other projects help programmers trying to utilize XDP in their own projects!
+## 🌟 Related upstream projects
 
 ### [XDP Proxy](https://github.com/gamemann/XDP-Proxy)
 A *stateless*, high-performance NAT-like proxy that uses **source-port mapping**, similar to [IPTables](https://linux.die.net/man/8/iptables) and [NFTables](https://wiki.nftables.org/wiki-nftables/index.php/Main_Page), to forward packets to different destination IPs and ports based on configurable rules.
