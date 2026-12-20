@@ -17,10 +17,17 @@ static int scan(struct ifaddrs **out)
 static void release(struct ifaddrs *list) { assert(list == entries); }
 #define getifaddrs scan
 #define freeifaddrs release
+#define get_bpf_obj mock_get_bpf_obj
+#define attach_xdp mock_attach_xdp
 #define main loader_main
 #include <loader/prog.c>
 #undef main
+#undef get_bpf_obj
+#undef attach_xdp
 #include <loader/utils/audit.c>
+#include <loader/utils/config.c>
+#include <loader/utils/helpers.c>
+#include <loader/utils/xdp.c>
 
 void log_msg(config__t *cfg, int level, int error, const char *fmt, ...) {}
 
@@ -30,7 +37,7 @@ unsigned int if_nametoindex(const char *name)
     return name[0] == 'n' ? name[1] - '0' : 0;
 }
 
-struct bpf_object *get_bpf_obj(struct xdp_program *prog) { return NULL; }
+struct bpf_object *mock_get_bpf_obj(struct xdp_program *prog) { return NULL; }
 
 int record_service(struct bpf_object *obj, int stats, const int indices[MAX_INTERFACES])
 {
@@ -38,7 +45,7 @@ int record_service(struct bpf_object *obj, int stats, const int indices[MAX_INTE
     return record_error;
 }
 
-int attach_xdp(struct xdp_program *prog, char **mode, int index, int detach, int skb, int offload)
+int mock_attach_xdp(struct xdp_program *prog, char **mode, int index, int detach, int skb, int offload)
 {
     assert(skb && !offload);
     events[total++] = detach ? -index : index;
@@ -104,13 +111,90 @@ static void check_ipv4_labels(void)
     assert(!prepare_local_ips(&cfg, NULL));
     entries[1].ifa_name = "eth01:1";
     assert(prepare_local_ips(&cfg, NULL) == EXIT_FAILURE);
-    collect_local_ips(&cfg, &ips, &warnings);
-    assert(warnings == 1);
+    assert(audit_config(&cfg) == 1);
     entries[1].ifa_name = "eth0.1";
     assert(prepare_local_ips(&cfg, NULL) == EXIT_FAILURE);
     struct sockaddr_in6 v6 = {.sin6_family = AF_INET6};
     entries[1] = (struct ifaddrs){.ifa_name = "eth0:1", .ifa_addr = (void *)&v6};
     assert(!address_on_target(&cfg, &entries[1]));
+}
+
+// Exercise apply_policy and sync_local_ips with separate in-memory address maps.
+// The empty rule bank and generation zero stay unchanged throughout this test.
+enum { IP4 = 1, IP6, ARP_FLAG, NDP_FLAG, FILTERS, GENERATION };
+static struct address_map {
+    unsigned char keys[3][16];
+    int count;
+    u32 enabled;
+} addresses[2];
+
+static int find_key(int fd, const void *key)
+{
+    assert(fd == IP4 || fd == IP6);
+    struct address_map *map = &addresses[fd - IP4];
+    for (int i = 0; i < map->count; i++)
+        if (!memcmp(map->keys[i], key, fd == IP4 ? 4 : 16)) return i;
+    return -1;
+}
+
+int bpf_map_lookup_elem(int fd, const void *key, void *value)
+{
+    assert(*(const u32 *)key == 0);
+    if (fd == FILTERS) memset(value, 0, sizeof(filter_t));
+    else if (fd == GENERATION) *(u32 *)value = 0;
+    else
+    {
+        assert(fd == ARP_FLAG || fd == NDP_FLAG);
+        *(u32 *)value = addresses[fd - ARP_FLAG].enabled;
+    }
+    return 0;
+}
+
+int bpf_map_get_next_key(int fd, const void *key, void *next)
+{
+    assert(fd == IP4 || fd == IP6);
+    struct address_map *map = &addresses[fd - IP4];
+    int i = key ? find_key(fd, key) + 1 : 0;
+    if (i == map->count)
+    {
+        errno = ENOENT;
+        return -ENOENT;
+    }
+    memcpy(next, map->keys[i], fd == IP4 ? 4 : 16);
+    return 0;
+}
+
+int bpf_map_update_elem(int fd, const void *key, const void *value, __u64 flags)
+{
+    if (fd == ARP_FLAG || fd == NDP_FLAG)
+    {
+        assert(flags == BPF_ANY && !*(const u32 *)key);
+        addresses[fd - ARP_FLAG].enabled = *(const u32 *)value;
+        return 0;
+    }
+    assert(flags == BPF_NOEXIST && *(const u8 *)value == 1 && find_key(fd, key) < 0);
+    struct address_map *map = &addresses[fd - IP4];
+    assert(map->count < 3);
+    memcpy(map->keys[map->count++], key, fd == IP4 ? 4 : 16);
+    return 0;
+}
+
+int bpf_map_delete_elem(int fd, const void *key)
+{
+    int i = find_key(fd, key);
+    assert(i >= 0);
+    struct address_map *map = &addresses[fd - IP4];
+    map->count--;
+    if (i != map->count) memcpy(map->keys[i], map->keys[map->count], 16);
+    return 0;
+}
+
+static void check_address_maps(const struct sockaddr_in *v4, const struct sockaddr_in6 *v6)
+{
+    assert(addresses[0].enabled == 1 && addresses[1].enabled == 1);
+    assert(addresses[0].count == 2 && addresses[1].count == 3);
+    for (int i = 0; i < 2; i++) assert(find_key(IP4, &v4[i].sin_addr) >= 0);
+    for (int i = 0; i < 3; i++) assert(find_key(IP6, &v6[i].sin6_addr) >= 0);
 }
 
 static void check_dual_stack_addresses(int manual_link_local)
@@ -143,6 +227,7 @@ static void check_dual_stack_addresses(int manual_link_local)
     int warnings = 0;
     collect_local_ips(&cfg, &ips, &warnings);
     assert(!warnings && ips.v4_cnt == 2 && ips.v6_cnt == cfg.my_ip6s_cnt);
+    assert(!audit_config(&cfg));
     assert(!prepare_local_ips(&cfg, NULL));
     assert(cfg.my_ips_cnt == 2 && cfg.my_ip6s_cnt == 3);
     assert(!strcmp(cfg.my_ip6s[2], link_local));
@@ -153,11 +238,56 @@ static void check_dual_stack_addresses(int manual_link_local)
     my_ip_snapshot_t snapshot;
     build_rodata_cfg(&cfg, &rodata, &snapshot, 1);
     assert(rodata.my_ip_cnt == 2 && rodata.my_ip6_cnt == 3);
+    assert(rodata.arp_enabled && rodata.ndp_enabled);
     assert(!rodata.my_ip_overflow && !rodata.my_ip6_overflow);
     for (int i = 0; i < 2; i++) assert(rodata.my_ips[i] == v4[i].sin_addr.s_addr);
     for (int i = 0; i < 3; i++)
         assert(!memcmp(&rodata.my_ip6s[i], &v6[i].sin6_addr, sizeof(v6[i].sin6_addr)));
 #endif
+
+    policy_maps_t maps = {.my_ip = IP4, .my_ip6 = IP6, .arp = ARP_FLAG, .ndp = NDP_FLAG,
+                          .filters = FILTERS, .policy = GENERATION};
+    memset(addresses, 0, sizeof(addresses));
+    assert(!apply_policy(&maps, &cfg, NULL));
+    check_address_maps(v4, v6);
+
+    // Reordering the same addresses must leave the frozen snapshot equal.
+    static config__t next;
+    next = cfg;
+    next.my_ips[0] = cfg.my_ips[1];
+    next.my_ips[1] = cfg.my_ips[0];
+    next.my_ip6s[0] = cfg.my_ip6s[1];
+    next.my_ip6s[1] = cfg.my_ip6s[0];
+    assert(!prepare_local_ips(&next, &cfg));
+    assert(!apply_policy(&maps, &next, &cfg));
+#ifdef ENABLE_RODATA_MY_IP
+    my_ip_snapshot_t changed;
+    build_rodata_cfg(&next, &rodata, &changed, 1);
+    assert(!memcmp(&changed, &snapshot, sizeof(snapshot)));
+#endif
+
+    // Keep only the labeled IPv4, one global IPv6 and the link-local address.
+    next = cfg;
+    next.my_ips[0] = cfg.my_ips[1];
+    next.my_ips_cnt = 1;
+    next.my_ip6s[0] = cfg.my_ip6s[1];
+    next.my_ip6s[1] = cfg.my_ip6s[2];
+    next.my_ip6s_cnt = 2;
+    assert(!prepare_local_ips(&next, &cfg));
+    assert(!apply_policy(&maps, &next, &cfg));
+#ifdef ENABLE_RODATA_MY_IP
+    build_rodata_cfg(&next, &rodata, &changed, 1);
+    assert(memcmp(&changed, &snapshot, sizeof(snapshot)) != 0);
+    check_address_maps(v4, v6);
+#else
+    assert(addresses[0].count == 1 && addresses[1].count == 2);
+    assert(find_key(IP4, &v4[0].sin_addr) < 0 && find_key(IP6, &v6[0].sin6_addr) < 0);
+#endif
+    assert(find_key(IP4, &v4[1].sin_addr) >= 0);
+    assert(find_key(IP6, &v6[1].sin6_addr) >= 0 && find_key(IP6, &v6[2].sin6_addr) >= 0);
+    // Restoring the full list on reload must recover all five keys.
+    assert(!apply_policy(&maps, &cfg, &next));
+    check_address_maps(v4, v6);
     if (!manual_link_local) free(cfg.my_ip6s[2]);
     cfg.my_ip6s[2] = NULL;
 }
