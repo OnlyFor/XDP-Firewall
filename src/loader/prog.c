@@ -865,7 +865,8 @@ int main(int argc, char *argv[])
         return EXIT_FAILURE;
     }
 
-    if (cfg.preserve_blocks && (restored[0] || restored[1]))
+    const u64 restored_total = (u64)restored[0] + restored[1];
+    if (restored_total)
     {
         log_msg(&cfg, 1, 0, "Restored %u IPv4 and %u IPv6 block(s) from snapshot.", restored[0], restored[1]);
     }
@@ -1127,7 +1128,7 @@ int main(int argc, char *argv[])
         {
             if (!cfg.no_stats)
             {
-                if (calc_stats(map_stats, cpus, cfg.stats_per_second, cfg.log_file))
+                if (calc_stats(map_stats, cpus, cfg.stats_per_second, cfg.log_file, restored_total))
                 {
                     log_msg(&cfg, 1, 0, "[WARNING] Failed to calculate packet stats. Stats map FD => %d...", map_stats);
                 }

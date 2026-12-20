@@ -598,11 +598,18 @@ revoke grants even if the block write fails
 while holding the guard. A writer that cannot acquire the guard never
 revokes grants. A failed UDP attempt can retry while its claim still matches.
 
-Statistics count XDP ban requests separately from packet drops. They
-exclude manual changes, snapshot imports and decisions exempted by a
-shield or protected address. In per-second mode the values are deltas
-over the reporting interval.
+Cumulative logs include the entries restored at startup. For example,
+`Bans (total) total=160 restored=128 applied=32 cancelled=2` reports
+128 restored entries plus 32 successful automatic ban writes since startup.
+The total counts both new bans and extensions. Expiry and removal do not
+decrease it, so it cannot tell you how many IPs are currently blocked.
 
+* `restored` counts IPv4 and IPv6 entries successfully imported from the
+  snapshot, including manual bans. The snapshot does not record their origin.
+* `total` is `restored + applied`. Manual edits during this run, exemptions,
+  failed writes and cancelled requests do not increase it. In per-second
+  mode, `Auto bans (delta)` reports only changes to `applied` and `cancelled`
+  over the reporting interval.
 * `applied` counts new bans and extensions. A concurrent request covered by
   an existing deadline still drops its packet but skips the ban write,
   duplicate ban log and counter increment.

@@ -150,10 +150,11 @@ static void buf_appendf(char *buf, size_t sz, size_t *len, const char *fmt, ...)
  * @param cpus The amount of CPUs the host has.
  * @param per_second Calculate packet counters per second (PPS).
  * @param log_file Optional log file path to receive the same timestamped stats line.
+ * @param restored Fixed count of IPv4 and IPv6 entries imported at startup.
  *
  * @return 0 on success or 1 on failure.
  */
-int calc_stats(int map_stats, int cpus, int per_second, const char *log_file)
+int calc_stats(int map_stats, int cpus, int per_second, const char *log_file, u64 restored)
 {
     u32 key = 0;
 
@@ -368,16 +369,23 @@ int calc_stats(int map_stats, int cpus, int per_second, const char *log_file)
     format_stat_val(dropped_str, sizeof(dropped_str), dropped_raw, dropped_val, per_second, unit);
     format_stat_val(passed_str, sizeof(passed_str), passed_raw, passed_val, per_second, unit);
 
-    char bans[256] = "";
+    char bans[320] = "";
     const char *period = per_second ? "delta" : "total";
     if (ban_val[BAN_BUSY] || ban_val[BAN_FULL] || ban_val[BAN_ERROR_COUNT])
         snprintf(bans, sizeof(bans), "  |  Ban failures (%s) busy=%llu full=%llu error=%llu",
                  period, ban_val[BAN_BUSY], ban_val[BAN_FULL], ban_val[BAN_ERROR_COUNT]);
-    if (ban_val[BAN_APPLIED] || ban_val[BAN_CANCELLED])
+    size_t used = strlen(bans);
+    if (per_second)
     {
-        size_t used = strlen(bans);
-        snprintf(bans + used, sizeof(bans) - used, "  |  Auto bans (%s) applied=%llu cancelled=%llu",
-                 period, ban_val[BAN_APPLIED], ban_val[BAN_CANCELLED]);
+        if (ban_val[BAN_APPLIED] || ban_val[BAN_CANCELLED])
+            snprintf(bans + used, sizeof(bans) - used, "  |  Auto bans (delta) applied=%llu cancelled=%llu",
+                     ban_val[BAN_APPLIED], ban_val[BAN_CANCELLED]);
+    }
+    else if (restored || ban_val[BAN_APPLIED] || ban_val[BAN_CANCELLED])
+    {
+        snprintf(bans + used, sizeof(bans) - used,
+                 "  |  Bans (total) total=%llu restored=%llu applied=%llu cancelled=%llu",
+                 restored + ban_val[BAN_APPLIED], restored, ban_val[BAN_APPLIED], ban_val[BAN_CANCELLED]);
     }
     int is_tty = isatty(STDOUT_FILENO);
     if (is_tty)

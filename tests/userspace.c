@@ -536,9 +536,9 @@ static void test_maps(void)
     assert(add_range_drop(2, 0, 0) == 0 && range_key.data == 0);
     assert(delete_range_drop(2, 0, 0) == 0 && range_key.prefix_len == 0);
     assert(add_range_drop(2, 0, 33) != 0);
-    assert(calc_stats(3, possible_cpus, 0, NULL) == 0);
-    assert(calc_stats(3, possible_cpus, 1, NULL) == 0);
-    assert(calc_stats(3, possible_cpus, 1, NULL) == 0);
+    assert(calc_stats(3, possible_cpus, 0, NULL, 0) == 0);
+    assert(calc_stats(3, possible_cpus, 1, NULL, 0) == 0);
+    assert(calc_stats(3, possible_cpus, 1, NULL, 0) == 0);
     filter_rule_cfg_t invalid = {0};
     set_filter_defaults(&invalid);
     invalid.set = 1;
@@ -550,7 +550,7 @@ static void test_maps(void)
     set_filter_defaults(&invalid);
     possible_cpus = -1;
     assert(update_filters(1, 4, &cfg) == 0); // Shared read-only banks do not depend on CPU count.
-    assert(calc_stats(3, possible_cpus, 0, NULL) != 0);
+    assert(calc_stats(3, possible_cpus, 0, NULL, 0) != 0);
     possible_cpus = 300;
 #ifdef OUTBOUND_BYPASS_LOG_ID
     filter_log_event_t ob_ev = {
@@ -750,7 +750,7 @@ static void test_maps(void)
         assert(lseek(tmp_fd, 0, SEEK_CUR) == nread);
 
         // Verify calc_stats writes once (no dup with log_file) and skips unchanged lines.
-        assert(calc_stats(3, possible_cpus, 0, cfg.log_file) == 0);
+        assert(calc_stats(3, possible_cpus, 0, cfg.log_file, 0) == 0);
         off_t sz_after_first = lseek(tmp_fd, 0, SEEK_END);
         assert(sz_after_first > nread);
         memset(buf, 0, sizeof(buf));
@@ -759,22 +759,22 @@ static void test_maps(void)
         assert(s1 != NULL && strstr(s1 + 1, "][STATS] Allowed: ") == NULL);
         assert(strstr(s1, "Passed: ") != NULL && strstr(s1, "TCP_ORPHAN_ACK:") != NULL && strstr(s1, "DEFAULT_TCP:") != NULL);
 
-        assert(calc_stats(3, possible_cpus, 0, cfg.log_file) == 0);
+        assert(calc_stats(3, possible_cpus, 0, cfg.log_file, 0) == 0);
         off_t sz_after_dup = lseek(tmp_fd, 0, SEEK_END);
         assert(sz_after_dup == sz_after_first);
 
         // Verify per-second mode skips the synthetic baseline-only sample, logs the first
         // real zero interval once, suppresses consecutive all-zero lines, and reports non-zero deltas.
-        assert(calc_stats(3, possible_cpus, 1, cfg.log_file) == 0);
+        assert(calc_stats(3, possible_cpus, 1, cfg.log_file, 0) == 0);
         assert(lseek(tmp_fd, 0, SEEK_END) == sz_after_dup);
-        assert(calc_stats(3, possible_cpus, 1, cfg.log_file) == 0);
+        assert(calc_stats(3, possible_cpus, 1, cfg.log_file, 0) == 0);
         off_t sz_after_pps1 = lseek(tmp_fd, 0, SEEK_END);
         assert(sz_after_pps1 > sz_after_dup);
-        assert(calc_stats(3, possible_cpus, 1, cfg.log_file) == 0);
+        assert(calc_stats(3, possible_cpus, 1, cfg.log_file, 0) == 0);
         assert(lseek(tmp_fd, 0, SEEK_END) == sz_after_pps1);
 
         mock_extra_drop++;
-        assert(calc_stats(3, possible_cpus, 1, cfg.log_file) == 0);
+        assert(calc_stats(3, possible_cpus, 1, cfg.log_file, 0) == 0);
         off_t sz_after_pps2 = lseek(tmp_fd, 0, SEEK_END);
         assert(sz_after_pps2 > sz_after_pps1);
         memset(buf, 0, sizeof(buf));
@@ -787,14 +787,14 @@ static void test_maps(void)
         char separate_log[] = P_tmpdir "/xdpfw-statslog-XXXXXX";
         int sep_fd = mkstemp(separate_log);
         assert(sep_fd >= 0);
-        assert(calc_stats(3, possible_cpus, 0, separate_log) == 0);
+        assert(calc_stats(3, possible_cpus, 0, separate_log, 0) == 0);
         memset(buf, 0, sizeof(buf));
         assert(pread(sep_fd, buf, sizeof(buf) - 1, 0) > 0);
         assert(strstr(buf, "][STATS] Allowed: ") != NULL);
 
         assert(ftruncate(sep_fd, 0) == 0);
         mock_extra_drop++;
-        assert(calc_stats(3, possible_cpus, 0, separate_log) == 0);
+        assert(calc_stats(3, possible_cpus, 0, separate_log, 0) == 0);
         memset(buf, 0, sizeof(buf));
         ssize_t sep_read = pread(sep_fd, buf, sizeof(buf) - 1, 0);
         assert(sep_read > 0 && buf[0] == '[');
@@ -845,11 +845,11 @@ static void test_maps(void)
         assert(strstr(buf, "]file-only-same-stdout\n") != NULL);
 
         // Verify reset_stats_log_state() forces a fresh emit while preserving PPS sample baseline.
-        assert(calc_stats(3, possible_cpus, 1, separate_log) == 0);
+        assert(calc_stats(3, possible_cpus, 1, separate_log, 0) == 0);
         off_t sep_sz_pps0 = lseek(sep_fd, 0, SEEK_END);
         reset_stats_log_state();
         mock_extra_drop++;
-        assert(calc_stats(3, possible_cpus, 1, separate_log) == 0);
+        assert(calc_stats(3, possible_cpus, 1, separate_log, 0) == 0);
         off_t sep_sz_pps1 = lseek(sep_fd, 0, SEEK_END);
         assert(sep_sz_pps1 > sep_sz_pps0);
         memset(buf, 0, sizeof(buf));
@@ -858,50 +858,71 @@ static void test_maps(void)
 
         // Verify reset_stats_state() forces a fresh baseline emit even if counters are unchanged,
         // and empty log_file "" is treated as unset.
-        assert(calc_stats(3, possible_cpus, 0, separate_log) == 0);
+        assert(calc_stats(3, possible_cpus, 0, separate_log, 0) == 0);
         off_t sep_sz_before = lseek(sep_fd, 0, SEEK_END);
-        assert(calc_stats(3, possible_cpus, 0, separate_log) == 0);
+        assert(calc_stats(3, possible_cpus, 0, separate_log, 0) == 0);
         assert(lseek(sep_fd, 0, SEEK_END) == sep_sz_before);
         reset_stats_state();
-        assert(calc_stats(3, possible_cpus, 0, "") == 0);
+        assert(calc_stats(3, possible_cpus, 0, "", 0) == 0);
         assert(lseek(sep_fd, 0, SEEK_END) == sep_sz_before);
         reset_stats_state();
-        assert(calc_stats(3, possible_cpus, 0, separate_log) == 0);
+        assert(calc_stats(3, possible_cpus, 0, separate_log, 0) == 0);
         assert(lseek(sep_fd, 0, SEEK_END) > sep_sz_before);
+
+        // A restore alone is visible once. Repeated samples and resets never add it again.
+        reset_stats_state();
+        off_t restored_pos = lseek(sep_fd, 0, SEEK_END);
+        assert(!calc_stats(3, possible_cpus, 0, separate_log, 128));
+        memset(buf, 0, sizeof(buf));
+        assert(pread(sep_fd, buf, sizeof(buf) - 1, restored_pos) > 0);
+        assert(strstr(buf, "Bans (total) total=128 restored=128 applied=0 cancelled=0"));
+        restored_pos = lseek(sep_fd, 0, SEEK_END);
+        assert(!calc_stats(3, possible_cpus, 0, separate_log, 128));
+        assert(lseek(sep_fd, 0, SEEK_END) == restored_pos);
 
         // Ban-only changes must survive both cumulative and idle PPS deduplication.
         for (int per_sec = 0; per_sec <= 1; per_sec++)
         {
             reset_stats_state();
-            for (int i = 0; i < 3; i++) assert(!calc_stats(3, possible_cpus, per_sec, separate_log));
+            for (int i = 0; i < 3; i++) assert(!calc_stats(3, possible_cpus, per_sec, separate_log, 128));
             off_t pos = lseek(sep_fd, 0, SEEK_END);
             mock_busy++;
             mock_full += 2;
             mock_error += 3;
-            assert(!calc_stats(3, possible_cpus, per_sec, separate_log));
+            assert(!calc_stats(3, possible_cpus, per_sec, separate_log, 128));
             memset(buf, 0, sizeof(buf));
             assert(pread(sep_fd, buf, sizeof(buf) - 1, pos) > 0);
             assert(strstr(buf, per_sec ? "Ban failures (delta) busy=1 full=2 error=3" :
                                          "Ban failures (total) busy=1 full=2 error=3"));
-            for (int i = 0; i < 2; i++) assert(!calc_stats(3, possible_cpus, per_sec, separate_log));
+            for (int i = 0; i < 2; i++) assert(!calc_stats(3, possible_cpus, per_sec, separate_log, 128));
             pos = lseek(sep_fd, 0, SEEK_END);
             mock_applied += 2;
             mock_cancelled++;
-            assert(!calc_stats(3, possible_cpus, per_sec, separate_log));
+            assert(!calc_stats(3, possible_cpus, per_sec, separate_log, 128));
             memset(buf, 0, sizeof(buf));
             assert(pread(sep_fd, buf, sizeof(buf) - 1, pos) > 0);
             assert(strstr(buf, per_sec ? "Auto bans (delta) applied=2 cancelled=1" :
-                                         "Auto bans (total) applied=2 cancelled=1"));
+                                         "Bans (total) total=130 restored=128 applied=2 cancelled=1"));
+            if (per_sec) assert(!strstr(buf, "restored="));
+            else
+            {
+                reset_stats_state();
+                pos = lseek(sep_fd, 0, SEEK_END);
+                assert(!calc_stats(3, possible_cpus, 0, separate_log, 0));
+                memset(buf, 0, sizeof(buf));
+                assert(pread(sep_fd, buf, sizeof(buf) - 1, pos) > 0);
+                assert(strstr(buf, "Bans (total) total=2 restored=0 applied=2 cancelled=1"));
+            }
         }
 
         mock_busy = mock_full = mock_error = mock_applied = mock_cancelled = 0;
         // Verify unlink() rotation recovery after LOG_RECHECK_SEC and sub-1 PPS ("<1") formatting.
         reset_stats_state();
-        assert(calc_stats(3, possible_cpus, 1, separate_log) == 0);
+        assert(calc_stats(3, possible_cpus, 1, separate_log, 0) == 0);
         assert(unlink(separate_log) == 0);
         usleep(2100 * 1000);
         mock_extra_drop++;
-        assert(calc_stats(3, possible_cpus, 1, separate_log) == 0);
+        assert(calc_stats(3, possible_cpus, 1, separate_log, 0) == 0);
         int recreated_fd = open(separate_log, O_RDONLY);
         assert(recreated_fd >= 0);
         memset(buf, 0, sizeof(buf));
@@ -983,7 +1004,7 @@ static void test_maps(void)
                 struct winsize ws = { .ws_row = 24, .ws_col = widths[wi] };
                 assert(ioctl(pty_master, TIOCSWINSZ, &ws) == 0);
 
-                assert(calc_stats(3, possible_cpus, 0, NULL) == 0);
+                assert(calc_stats(3, possible_cpus, 0, NULL, 0) == 0);
 
                 char tty_buf[4096] = {0};
                 ssize_t n = read(pty_master, tty_buf, sizeof(tty_buf) - 1);
