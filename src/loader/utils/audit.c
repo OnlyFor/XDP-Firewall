@@ -148,130 +148,83 @@ static void add_v6_unique(struct in6_addr *list, int *cnt, int cap, const struct
 }
 #endif
 
+// Check explicit addresses against the full interface list. The configured
+// address limit does not constrain how many addresses a NIC can have.
+static int iface_has_address(const config__t *cfg, const struct ifaddrs *list,
+                             int family, const void *addr)
+{
+    for (const struct ifaddrs *ifa = list; ifa; ifa = ifa->ifa_next)
+    {
+        if (!ifa->ifa_addr || ifa->ifa_addr->sa_family != family || !iface_in_cfg(cfg, ifa->ifa_name))
+            continue;
+        if (family == AF_INET)
+        {
+            const struct sockaddr_in *sin = (const struct sockaddr_in *)ifa->ifa_addr;
+            if (!memcmp(&sin->sin_addr, addr, sizeof(sin->sin_addr))) return 1;
+        }
+#ifdef ENABLE_IPV6
+        else if (family == AF_INET6)
+        {
+            const struct sockaddr_in6 *sin6 = (const struct sockaddr_in6 *)ifa->ifa_addr;
+            if (!memcmp(&sin6->sin6_addr, addr, sizeof(sin6->sin6_addr))) return 1;
+        }
+#endif
+    }
+    return 0;
+}
+
 static void collect_local_ips(const config__t *cfg, audit_local_ips_t *ips, int *warnings)
 {
     memset(ips, 0, sizeof(*ips));
+    struct ifaddrs *list = NULL;
+    int check = cfg->interfaces_cnt > 0;
+    if (check && getifaddrs(&list) != 0)
+    {
+        audit_warn(warnings, "Cannot enumerate interface addresses. Skipping interface checks.");
+        check = 0;
+        list = NULL;
+    }
 
-    u32 iface_v4[MAX_MY_IPS];
-    int iface_v4_cnt = 0;
+    // Keep the configured set intact even if an address is temporarily
+    // absent. Startup can accept a partially present list, e.g. during DHCP.
+    for (int i = 0; i < cfg->my_ips_cnt; i++)
+    {
+        struct in_addr addr;
+        if (!cfg->my_ips[i] || inet_pton(AF_INET, cfg->my_ips[i], &addr) != 1) continue;
+        ips->v4_from_cfg = 1;
+        add_v4_unique(ips->v4, &ips->v4_cnt, MAX_MY_IPS, addr.s_addr);
+        if (check && !iface_has_address(cfg, list, AF_INET, &addr))
+            audit_warn(warnings, "my_ips entry '%s' is absent from the target interfaces.", cfg->my_ips[i]);
+    }
 #ifdef ENABLE_IPV6
-    struct in6_addr iface_v6[MAX_MY_IP6S];
-    int iface_v6_cnt = 0;
+    for (int i = 0; i < cfg->my_ip6s_cnt; i++)
+    {
+        struct in6_addr addr;
+        if (!cfg->my_ip6s[i] || inet_pton(AF_INET6, cfg->my_ip6s[i], &addr) != 1) continue;
+        ips->v6_from_cfg = 1;
+        add_v6_unique(ips->v6, &ips->v6_cnt, MAX_MY_IP6S, &addr);
+        if (check && !iface_has_address(cfg, list, AF_INET6, &addr))
+            audit_warn(warnings, "my_ip6s entry '%s' is absent from the target interfaces.", cfg->my_ip6s[i]);
+    }
 #endif
 
-    if (cfg->interfaces_cnt > 0)
+    for (const struct ifaddrs *ifa = list; ifa; ifa = ifa->ifa_next)
     {
-        struct ifaddrs *ifaddr = NULL;
-        if (getifaddrs(&ifaddr) == 0)
+        if (!ifa->ifa_addr || !iface_in_cfg(cfg, ifa->ifa_name)) continue;
+        if (!ips->v4_from_cfg && ifa->ifa_addr->sa_family == AF_INET)
         {
-            for (struct ifaddrs *ifa = ifaddr; ifa; ifa = ifa->ifa_next)
-            {
-                if (!ifa->ifa_addr || !iface_in_cfg(cfg, ifa->ifa_name))
-                {
-                    continue;
-                }
-
-                if (ifa->ifa_addr->sa_family == AF_INET)
-                {
-                    const struct sockaddr_in *sin = (const struct sockaddr_in *)ifa->ifa_addr;
-                    add_v4_unique(iface_v4, &iface_v4_cnt, MAX_MY_IPS, sin->sin_addr.s_addr);
-                }
+            const struct sockaddr_in *sin = (const struct sockaddr_in *)ifa->ifa_addr;
+            add_v4_unique(ips->v4, &ips->v4_cnt, MAX_MY_IPS, sin->sin_addr.s_addr);
+        }
 #ifdef ENABLE_IPV6
-                else if (ifa->ifa_addr->sa_family == AF_INET6)
-                {
-                    const struct sockaddr_in6 *sin6 = (const struct sockaddr_in6 *)ifa->ifa_addr;
-                    add_v6_unique(iface_v6, &iface_v6_cnt, MAX_MY_IP6S, &sin6->sin6_addr);
-                }
+        if (!ips->v6_from_cfg && ifa->ifa_addr->sa_family == AF_INET6)
+        {
+            const struct sockaddr_in6 *sin6 = (const struct sockaddr_in6 *)ifa->ifa_addr;
+            add_v6_unique(ips->v6, &ips->v6_cnt, MAX_MY_IP6S, &sin6->sin6_addr);
+        }
 #endif
-            }
-
-            freeifaddrs(ifaddr);
-        }
     }
-
-    if (cfg->my_ips_cnt > 0)
-    {
-        for (int i = 0; i < cfg->my_ips_cnt; i++)
-        {
-            struct in_addr addr;
-            if (!cfg->my_ips[i] || inet_pton(AF_INET, cfg->my_ips[i], &addr) != 1)
-            {
-                continue;
-            }
-
-            ips->v4_from_cfg = 1;
-
-            if (iface_v4_cnt > 0 && !list_has_v4(iface_v4, iface_v4_cnt, addr.s_addr))
-            {
-                audit_warn(warnings,
-                           "my_ips entry '%s' is not present on any target interface; "
-                           "inbound XDP traffic on the target interface(s) will not match it.",
-                           cfg->my_ips[i]);
-                continue;
-            }
-
-            add_v4_unique(ips->v4, &ips->v4_cnt, MAX_MY_IPS, addr.s_addr);
-        }
-
-        // If every my_ips entry was absent from the target interface(s), still retain
-        // interface addresses (when known) so dst_ip checks do not silently skip.
-        if (ips->v4_cnt == 0 && iface_v4_cnt > 0)
-        {
-            for (int i = 0; i < iface_v4_cnt; i++)
-            {
-                add_v4_unique(ips->v4, &ips->v4_cnt, MAX_MY_IPS, iface_v4[i]);
-            }
-        }
-    }
-    else
-    {
-        for (int i = 0; i < iface_v4_cnt; i++)
-        {
-            add_v4_unique(ips->v4, &ips->v4_cnt, MAX_MY_IPS, iface_v4[i]);
-        }
-    }
-
-#ifdef ENABLE_IPV6
-    if (cfg->my_ip6s_cnt > 0)
-    {
-        for (int i = 0; i < cfg->my_ip6s_cnt; i++)
-        {
-            struct in6_addr addr6;
-            if (!cfg->my_ip6s[i] || inet_pton(AF_INET6, cfg->my_ip6s[i], &addr6) != 1)
-            {
-                continue;
-            }
-
-            ips->v6_from_cfg = 1;
-
-            if (iface_v6_cnt > 0 && !list_has_v6(iface_v6, iface_v6_cnt, &addr6))
-            {
-                audit_warn(warnings,
-                           "my_ip6s entry '%s' is not present on any target interface; "
-                           "inbound XDP traffic on the target interface(s) will not match it.",
-                           cfg->my_ip6s[i]);
-                continue;
-            }
-
-            add_v6_unique(ips->v6, &ips->v6_cnt, MAX_MY_IP6S, &addr6);
-        }
-
-        if (ips->v6_cnt == 0 && iface_v6_cnt > 0)
-        {
-            for (int i = 0; i < iface_v6_cnt; i++)
-            {
-                add_v6_unique(ips->v6, &ips->v6_cnt, MAX_MY_IP6S, &iface_v6[i]);
-            }
-        }
-    }
-    else
-    {
-        for (int i = 0; i < iface_v6_cnt; i++)
-        {
-            add_v6_unique(ips->v6, &ips->v6_cnt, MAX_MY_IP6S, &iface_v6[i]);
-        }
-    }
-#endif
+    if (list) freeifaddrs(list);
 }
 
 static int ipv4_range_is_stage1_bogon(u32 ip, u8 cidr, int is_src)
@@ -376,7 +329,7 @@ static void audit_rule_ips(const filter_rule_cfg_t *f, int number,
                     if (!matched && (local_ips->v4_from_cfg || !is_mcast_bcast))
                     {
                         audit_warn(warnings,
-                                   "Filter #%d dst_ip='%s' does not match any local IPv4 address on the target interface(s) "
+                                   "Filter #%d dst_ip='%s' does not match any known local IPv4 address "
                                    "(source: %s); inbound XDP traffic will likely never hit this rule.",
                                    number, f->ip.dst_ip, local_ips->v4_from_cfg ? "my_ips" : "interface");
                     }
@@ -432,7 +385,7 @@ static void audit_rule_ips(const filter_rule_cfg_t *f, int number,
             if (!matched && (local_ips->v6_from_cfg || !IN6_IS_ADDR_MULTICAST(&dst6)))
             {
                 audit_warn(warnings,
-                           "Filter #%d dst_ip6='%s' does not match any local IPv6 address on the target interface(s) "
+                           "Filter #%d dst_ip6='%s' does not match any known local IPv6 address "
                            "(source: %s); inbound XDP traffic will likely never hit this rule.",
                            number, f->ip.dst_ip6, local_ips->v6_from_cfg ? "my_ip6s" : "interface");
             }

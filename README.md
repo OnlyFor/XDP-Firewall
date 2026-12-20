@@ -137,12 +137,28 @@ kernel completes TCP validation. The prefilter also drops reserved ACE 101
 and reflected ACE 111 replies without banning the peer. Ordinary and classic
 ECN fallback replies keep the existing socket policy.
 
+### Configuration audit
+
+Run `xdpfw --audit -c /etc/xdpfw/xdpfw.conf` on the target host. It reads
+the configuration and local interface addresses without attaching XDP or
+changing maps. Warnings and errors return a nonzero status. Use `--list`
+and `--migrate-blocks` separately. A clean audit does not verify kernel
+support or predict the live policy after a failed reload.
+
+Publication validates every enabled rule before skipping unreachable rules.
+A rule can still match one address family even if Stage 1 rejects the other.
+Local address mismatches are diagnostic because live address filters can
+remain fixed at startup. Logs keep the original configuration indices.
+
 ### Regression Tests
 
 Run `make test` after initializing the submodules and installing the build
 dependencies. The tests use mocked BPF maps/helpers and require no root privileges
 or network attachment. AddressSanitizer and UndefinedBehaviorSanitizer are enabled
 by default; override `TEST_FLAGS` if your compiler does not support them.
+
+Run `sh tests/check-audit.sh build/loader/xdpfw` against a loader built with
+the default features to check audit exit codes and conflicting options.
 
 The tests cover configuration errors, CLI input, failed rule publication, CIDR
 rollback, bounded GC, packet decisions and cache invalidation. `make check-configs`
@@ -179,7 +195,7 @@ This test needs BPF privileges and does not attach to a NIC or pin maps.
 mkdir -p build/tests/xdp
 make xdp MEM_TIER=1g BUILD_DIR=build/tests
 clang -O2 -DXDPFW_MEM_TIER=1 -ffunction-sections -fdata-sections -Wl,--gc-sections -Isrc \
-  tests/policy.c src/loader/utils/{config,helpers,xdp,logging}.c \
+  tests/policy.c src/loader/utils/{config,helpers,xdp,logging,audit}.c \
   -lxdp -lbpf -lconfig -lelf -lz -o build/tests/policy
 sudo build/tests/policy build/tests/xdp/xdp_prog.o
 ```
