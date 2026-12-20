@@ -77,20 +77,7 @@ static int prepare_local_ips(config__t *dst, const config__t *old)
 
     for (struct ifaddrs *ifa = ifaddr; ifa; ifa = ifa->ifa_next)
     {
-        if (!ifa->ifa_name || !ifa->ifa_addr)
-            continue;
-
-        // 仅限当前挂载的目标网卡，绝不引入无关接口地址
-        int matched = 0;
-        for (int i = 0; i < iface_src->interfaces_cnt; i++)
-        {
-            if (iface_src->interfaces[i] && strcmp(iface_src->interfaces[i], ifa->ifa_name) == 0)
-            {
-                matched = 1;
-                break;
-            }
-        }
-        if (!matched) continue;
+        if (!address_on_target(iface_src, ifa)) continue;
 
         if (ifa->ifa_addr->sa_family == AF_INET)
         {

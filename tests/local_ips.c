@@ -20,6 +20,7 @@ static void release(struct ifaddrs *list) { assert(list == entries); }
 #define main loader_main
 #include <loader/prog.c>
 #undef main
+#include <loader/utils/audit.c>
 
 void log_msg(config__t *cfg, int level, int error, const char *fmt, ...) {}
 
@@ -77,6 +78,41 @@ static void check_attach(void)
     assert(attached[0] == 1 && !attached[1] && !attached[2] && attached[3] == 3);
 }
 
+static void check_ipv4_labels(void)
+{
+    static config__t cfg = {.interfaces = {"eth0"}, .interfaces_cnt = 1,
+                            .my_ips = {"1.2.3.45", "1.2.3.174"}, .my_ips_cnt = 2};
+    struct sockaddr_in primary = {.sin_family = AF_INET}, secondary = {.sin_family = AF_INET};
+    assert(inet_pton(AF_INET, cfg.my_ips[0], &secondary.sin_addr) == 1);
+    assert(inet_pton(AF_INET, cfg.my_ips[1], &primary.sin_addr) == 1);
+    entries[0] = (struct ifaddrs){.ifa_name = "eth0", .ifa_addr = (void *)&primary, .ifa_next = entries + 1};
+    entries[1] = (struct ifaddrs){.ifa_name = "eth0:1", .ifa_addr = (void *)&secondary};
+
+    audit_local_ips_t ips;
+    int warnings = 0;
+    collect_local_ips(&cfg, &ips, &warnings);
+    assert(!warnings && ips.v4_cnt == 2);
+    cfg.my_ips_cnt = 0;
+    collect_local_ips(&cfg, &ips, &warnings);
+    assert(!warnings && ips.v4_cnt == 2 && list_has_v4(ips.v4, 2, secondary.sin_addr.s_addr));
+
+    // A list containing only the secondary address must pass the startup check.
+    cfg.my_ips_cnt = 1;
+    assert(!prepare_local_ips(&cfg, NULL));
+    assert(!prepare_local_ips(&cfg, &cfg));
+    entries[1].ifa_name = "eth0:vip";
+    assert(!prepare_local_ips(&cfg, NULL));
+    entries[1].ifa_name = "eth01:1";
+    assert(prepare_local_ips(&cfg, NULL) == EXIT_FAILURE);
+    collect_local_ips(&cfg, &ips, &warnings);
+    assert(warnings == 1);
+    entries[1].ifa_name = "eth0.1";
+    assert(prepare_local_ips(&cfg, NULL) == EXIT_FAILURE);
+    struct sockaddr_in6 v6 = {.sin6_family = AF_INET6};
+    entries[1] = (struct ifaddrs){.ifa_name = "eth0:1", .ifa_addr = (void *)&v6};
+    assert(!address_on_target(&cfg, &entries[1]));
+}
+
 int main(void)
 {
     check_attach();
@@ -130,5 +166,7 @@ int main(void)
 #endif
     failed = -1;
     assert(prepare_local_ips(&cfg, &live));
+    failed = 0;
+    check_ipv4_labels();
     puts("Local address checks passed.");
 }

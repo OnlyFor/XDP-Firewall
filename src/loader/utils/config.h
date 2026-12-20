@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include <arpa/inet.h>
+#include <ifaddrs.h>
 
 #include <loader/utils/helpers.h>
 
@@ -130,6 +131,24 @@ struct config_overrides
     int stats_per_second;
     int stdout_update_time;
 } typedef config_overrides_t;
+
+// getifaddrs() can report an IPv4 address label (eth0:1) in place of
+// the interface name. Only fold labels when checking local addresses.
+static inline int address_on_target(const config__t *cfg, const struct ifaddrs *ifa)
+{
+    const char *name = ifa->ifa_name;
+    if (!name || !ifa->ifa_addr) return 0;
+    for (int i = 0; i < cfg->interfaces_cnt; i++)
+    {
+        const char *target = cfg->interfaces[i];
+        if (!target || !*target) continue;
+        size_t len = strlen(target);
+        if (strncmp(target, name, len)) continue;
+        if (!name[len]) return 1;
+        if (ifa->ifa_addr->sa_family == AF_INET && name[len] == ':' && name[len + 1]) return 1;
+    }
+    return 0;
+}
 
 void set_cfg_defaults(config__t *cfg);
 void free_cfg(config__t *cfg);

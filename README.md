@@ -371,7 +371,12 @@ Here are more details on the layout of the runtime configuration.
 | my_ip6s | list of strings | `()` | Local IPv6 addresses for Stage 1/4 NDP & destination filtering. A nonempty list also includes link-local addresses discovered on the configured interfaces at startup and reload (frozen in `.rodata.cfg` when `ENABLE_RODATA_MY_IP` is enabled; requires restart to update). |
 
 Before attaching, the loader checks each nonempty local address list against
-the target interfaces. It warns about missing addresses and refuses to apply
+the target interfaces. For a secondary IPv4 address labeled `eth0:1`, use
+`interface = "eth0";` and include the address in `my_ips`. The loader and
+`--audit` associate the label with `eth0`. A VLAN like `eth0.1` remains
+a separate interface.
+
+The loader warns about missing addresses and refuses to apply
 a list with no matches. Automatically discovered link-local addresses do not
 count. Map-based reloads use the same check and keep the old policy on failure.
 Frozen addresses only change on restart. Include the SSH destination address

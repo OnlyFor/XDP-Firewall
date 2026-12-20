@@ -76,24 +76,6 @@ static inline int cidr4_overlaps(u32 a_ip, u8 a_cidr, u32 b_ip, u8 b_cidr)
     return ((a_ip ^ b_ip) & mask) == 0;
 }
 
-static int iface_in_cfg(const config__t *cfg, const char *ifname)
-{
-    if (!ifname)
-    {
-        return 0;
-    }
-
-    for (int i = 0; i < cfg->interfaces_cnt; i++)
-    {
-        if (cfg->interfaces[i] && strcmp(cfg->interfaces[i], ifname) == 0)
-        {
-            return 1;
-        }
-    }
-
-    return 0;
-}
-
 static int list_has_v4(const u32 *list, int cnt, u32 addr)
 {
     for (int i = 0; i < cnt; i++)
@@ -155,7 +137,7 @@ static int iface_has_address(const config__t *cfg, const struct ifaddrs *list,
 {
     for (const struct ifaddrs *ifa = list; ifa; ifa = ifa->ifa_next)
     {
-        if (!ifa->ifa_addr || ifa->ifa_addr->sa_family != family || !iface_in_cfg(cfg, ifa->ifa_name))
+        if (!address_on_target(cfg, ifa) || ifa->ifa_addr->sa_family != family)
             continue;
         if (family == AF_INET)
         {
@@ -210,7 +192,7 @@ static void collect_local_ips(const config__t *cfg, audit_local_ips_t *ips, int 
 
     for (const struct ifaddrs *ifa = list; ifa; ifa = ifa->ifa_next)
     {
-        if (!ifa->ifa_addr || !iface_in_cfg(cfg, ifa->ifa_name)) continue;
+        if (!address_on_target(cfg, ifa)) continue;
         if (!ips->v4_from_cfg && ifa->ifa_addr->sa_family == AF_INET)
         {
             const struct sockaddr_in *sin = (const struct sockaddr_in *)ifa->ifa_addr;
