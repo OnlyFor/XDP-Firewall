@@ -69,10 +69,40 @@ static void check_rate_maps(struct xdp_program *prog, int fd, int v6)
 }
 #endif
 
-int main(int argc, char **argv)
+#ifdef ENABLE_FILTER_LOGGING
+static int check_ban_log(void *ctx, void *data, size_t size)
 {
-    assert(argc == 2);
-    struct xdp_program *prog = load_bpf_obj(argv[1]);
+    const filter_log_event_t *e = data;
+    assert(size == sizeof(*e) && e->filter_id == 3 && e->protocol == IPPROTO_TCP);
+    assert(e->flags == FILTER_LOG_FLAG_RULE_SNAPSHOT && e->rule_time == 60);
+    (*(int *)ctx)++;
+    return 0;
+}
+#endif
+
+static stats_t totals(int fd)
+{
+    int n = libbpf_num_possible_cpus();
+    assert(n > 0);
+    stats_t *values = calloc(n, sizeof(*values)), sum = {0};
+    u32 zero = 0;
+    assert(values && !bpf_map_lookup_elem(fd, &zero, values));
+    for (int i = 0; i < n; i++)
+    {
+        for (int r = 0; r < XDP_REASON_MAX; r++) sum.cnt[r] += values[i].cnt[r];
+        sum.ban_applied += values[i].ban_applied;
+        sum.ban_cancelled += values[i].ban_cancelled;
+        sum.ban_error += values[i].ban_error;
+        sum.ban_busy += values[i].ban_busy;
+        sum.ban_full += values[i].ban_full;
+    }
+    free(values);
+    return sum;
+}
+
+static stats_t exercise(const char *path, int prune)
+{
+    struct xdp_program *prog = load_bpf_obj(path);
     assert(prog);
     struct bpf_object *obj = get_bpf_obj(prog);
     // Cache-disabled builds keep the CLI ABI without allocating full tuple LRUs.
@@ -87,7 +117,7 @@ int main(int argc, char **argv)
     assert(bpf_map__max_entries(bpf_object__find_map_by_name(obj, "map_allow6")) == tuples);
     assert(bpf_map__max_entries(bpf_object__find_map_by_name(obj, "map_allow_ip6")) == MAX_ALLOW);
 #endif
-    static config__t cfg;
+    config__t cfg = {0};
     set_cfg_defaults(&cfg);
     cfg.filters_cnt = 1;
     filter_rule_cfg_t *rule = cfg.filters;
@@ -132,28 +162,87 @@ int main(int argc, char **argv)
     rule->action = 0;
     rule->ip.src_ip = strdup("192.0.2.12");
     rule->ip.src_ip6 = strdup("::1");
-    assert(rule->ip.src_ip && rule->ip.src_ip6 && !apply_policy(&maps, &cfg, &cfg));
+    assert(rule->ip.src_ip && rule->ip.src_ip6);
+    cfg.filters_cnt = 4;
+    rule[1].set = rule[1].icmp.enabled = 1;
+    rule[1].action = 1;
+    rule[1].ip.src_ip = strdup("192.0.2.12");
+    rule[1].ip.src_ip6 = strdup("::1");
+    rule[2].set = rule[2].icmp.enabled = 1;
+    rule[2].action = rule[2].block_time = 0;
+    rule[2].ip.src_ip = strdup("127.0.0.1");
+    rule[2].ip.src_ip6 = strdup("2001:db8::12");
+    rule[2].icmp.type = 128;
+    rule[3].set = rule[3].icmp.enabled = 1;
+    rule[3].action = 1;
+    if (prune) assert(!apply_policy(&maps, &cfg, &cfg));
+    else assert(!update_filters(maps.filters, maps.policy, &cfg));
     struct bpf_test_run_opts dual = {.sz = sizeof(dual), .data_in = eth, .data_size_in = 64};
     assert(!bpf_prog_test_run_opts(bpf_program__fd(p), &dual) && dual.retval == XDP_DROP);
-    free(rule->ip.src_ip);
-    free(rule->ip.src_ip6);
-    rule->ip.src_ip = rule->ip.src_ip6 = NULL;
-    rule->action = 1;
+    unsigned char buf6[66] __attribute__((aligned(4))) = {0};
+    struct ethhdr *eth6 = (void *)(buf6 + 2);
+    eth6->h_proto = htons(ETH_P_IPV6);
+    struct ipv6hdr *ip6 = (void *)(eth6 + 1);
+    *ip6 = (struct ipv6hdr){.version = 6, .hop_limit = 64, .payload_len = htons(8), .nexthdr = IPPROTO_ICMPV6};
+    assert(inet_pton(AF_INET6, "2001:db8::12", &ip6->saddr) == 1);
+    assert(inet_pton(AF_INET6, "2001:db8::15", &ip6->daddr) == 1);
+    *(u8 *)(ip6 + 1) = 128;
+    dual.data_in = eth6;
+    assert(!bpf_prog_test_run_opts(bpf_program__fd(p), &dual) && dual.retval == XDP_DROP);
+    assert(inet_pton(AF_INET6, "2001:db8::13", &ip6->saddr) == 1);
+    assert(!bpf_prog_test_run_opts(bpf_program__fd(p), &dual) && dual.retval == XDP_PASS);
+    free_cfg(&cfg);
+    set_cfg_defaults(&cfg);
 #endif
     // A TCP rule can ban a source with an existing UDP tuple. The block
     // must take priority over that tuple and invalidate its admission ID.
-    cfg.filters_cnt = 2;
+    // A dead dual-stack prefix, a live ALLOW, a narrower shadowed DROP,
+    // an ACK ban and a live fallback. The ban must retain config index 3.
+    cfg.filters_cnt = 5;
+    rule->set = 1;
+    rule->ip.src_ip = strdup("127.0.0.1");
+#ifdef ENABLE_IPV6
+    rule->ip.src_ip6 = strdup("::1");
+#endif
     rule->icmp.enabled = 0;
+    rule->action = 0;
+    rule++;
+    rule->set = rule->action = 1;
+    rule->udp.dport = strdup("442-444");
     rule->udp.enabled = 1;
     rule->ip.src_ip = strdup("192.0.2.12");
     assert(rule->ip.src_ip);
 #ifdef ENABLE_ALLOW_CACHE
     rule->allow_time = 60;
 #endif
-    rule[1].set = rule[1].tcp.enabled = 1;
+    rule[1].set = rule[1].udp.enabled = 1;
+    rule[1].ip.src_ip = strdup("192.0.2.12/32");
+    rule[1].udp.dport = strdup("443");
     rule[1].action = 0;
-    rule[1].block_time = 60;
-    assert(!apply_policy(&maps, &cfg, &cfg));
+    rule[2].set = rule[2].tcp.enabled = rule[2].tcp.ack = 1;
+    rule[2].action = 0;
+    rule[2].block_time = 60;
+    rule[3].set = rule[3].action = rule[3].tcp.enabled = 1;
+#ifdef ENABLE_FILTER_LOGGING
+    rule[2].log = 1;
+    int logs = 0;
+    struct ring_buffer *events = ring_buffer__new(get_map_fd(prog, "map_filter_log"), check_ban_log, &logs, NULL);
+    assert(events);
+#endif
+    if (prune) assert(!apply_policy(&maps, &cfg, &cfg));
+    else assert(!update_filters(maps.filters, maps.policy, &cfg));
+    u32 zero = 0, generation;
+    assert(!bpf_map_lookup_elem(maps.policy, &zero, &generation));
+    u32 base = (generation & 1) * MAX_FILTERS;
+    const u32 kept[] = {1, 3, 4};
+    for (u32 i = 0; i <= (prune ? 3 : 5); i++)
+    {
+        filter_t f;
+        u32 slot = base + i;
+        assert(!bpf_map_lookup_elem(maps.filters, &slot, &f));
+        if (i == (prune ? 3 : 5)) assert(!f.set);
+        else assert(f.set && f.config_idx == (prune ? kept[i] : i));
+    }
     struct bpf_test_run_opts run = {.sz = sizeof(run), .data_in = eth, .data_size_in = 64};
     struct udphdr udp = {.source = htons(53000), .dest = htons(443), .len = htons(8)};
     ip->protocol = IPPROTO_UDP;
@@ -165,6 +254,7 @@ int main(int argc, char **argv)
     udp_admission_t source;
     assert(!bpf_map_lookup_elem(admissions, &ip->saddr, &source) && source.udp_id);
     u64 original = source.udp_id;
+    assert(!bpf_prog_test_run_opts(fd, &run) && run.retval == XDP_PASS);
 #endif
     struct tcphdr tcp = {.source = htons(53000), .dest = htons(443), .ack = 1, .doff = 5};
     ip->protocol = IPPROTO_TCP;
@@ -187,7 +277,26 @@ int main(int argc, char **argv)
     assert(!bpf_map_lookup_elem(admissions, &ip->saddr, &source));
     assert(source.udp_id && source.udp_id != original);
 #endif
+#ifdef ENABLE_FILTER_LOGGING
+    assert(ring_buffer__consume(events) == 1 && logs == 1);
+    ring_buffer__free(events);
+#endif
+    stats_t result = totals(maps.stats);
+#ifdef ENABLE_ALLOW_CACHE
+    assert(result.cnt[XDP_REASON_ALLOW_CACHE] == 1);
+#endif
+    assert(result.ban_applied == 1 && result.cnt[XDP_REASON_DROP_BLOCK_MAP] == 1);
     xdp_program__close(prog);
     free_cfg(&cfg);
+    return result;
+}
+
+int main(int argc, char **argv)
+{
+    assert(argc == 2);
+    // Each run uses fresh maps, including rate windows and admissions.
+    stats_t raw = exercise(argv[1], 0);
+    stats_t pruned = exercise(argv[1], 1);
+    assert(!memcmp(&raw, &pruned, sizeof(raw)));
     puts("Kernel policy publication tests passed.");
 }
