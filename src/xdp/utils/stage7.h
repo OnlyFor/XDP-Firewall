@@ -439,6 +439,12 @@ static __always_inline int check_allow_guards(
         {
             return XDP_DROP;
         }
+        // A FIN/RST on an established socket proves the 3-way handshake completed;
+        // refund one pending half-SYN strike without clearing unrelated abuse score.
+        if (unlikely(inbound_state == INBOUND_TCP_ESTABLISHED_CLOSE && shield_ttl))
+        {
+            abuse_refund_syn(iph, iph6, src_ip6, now);
+        }
 #endif
 #endif
     }

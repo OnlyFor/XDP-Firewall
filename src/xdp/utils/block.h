@@ -683,6 +683,50 @@ static __noinline int abuse_ban6(const u128 *src_ip6, const u128 *dst_ip6, u64 n
 }
 #endif
 
+#if defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && defined(ENABLE_ALLOW_CACHE)
+static __always_inline void abuse_refund_syn_impl(void *map, const void *key, u64 now)
+{
+    abuse_state_t *st = bpf_map_lookup_elem(map, key);
+    if (!st || now > st->expire || !st->last_syn_ts)
+    {
+        return;
+    }
+    st->last_syn_ts = 0;
+    st->score = (st->score > ABUSE_WEIGHT_HALF_SYN) ? (u16)(st->score - ABUSE_WEIGHT_HALF_SYN) : 0;
+}
+
+static __noinline void abuse_refund_syn4(u32 saddr, u64 now)
+{
+    abuse_refund_syn_impl(&map_abuse, &saddr, now);
+}
+
+#ifdef ENABLE_IPV6
+static __noinline void abuse_refund_syn6(const u128 *src_ip6, u64 now)
+{
+    abuse_refund_syn_impl(&map_abuse6, src_ip6, now);
+}
+#endif
+
+static __always_inline void abuse_refund_syn(struct iphdr *iph, struct ipv6hdr *iph6,
+                                             const u128 *src_ip6, u64 now)
+{
+#ifndef ENABLE_IPV6
+    (void)iph6;
+    (void)src_ip6;
+#endif
+    if (iph)
+    {
+        abuse_refund_syn4(iph->saddr, now);
+    }
+#ifdef ENABLE_IPV6
+    else if (iph6)
+    {
+        abuse_refund_syn6(src_ip6, now);
+    }
+#endif
+}
+#endif
+
 // Pack event fields only when a ban is due. The ban helpers recheck the
 // shield and return zero if the caller should keep the original verdict.
 // A nonzero return here owns the drop counter, including retry backoff.

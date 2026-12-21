@@ -5069,6 +5069,46 @@ int main(void)
             mock_time_ns += NANO_TO_SEC + 1000;
             assert(run(ort, ort_len) == XDP_DROP);
             assert(counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE] == ab_cnt3 + 1 && mock_block_updates == ab_blks3 + 1);
+            // e) Established FIN+ACK or RST (SO_LINGER=0 health probe) refunds one pending half-SYN
+            //    strike without clearing unrelated abuse score or allowing replay underflow.
+            mock_reset_abuse();
+            u64 ab_cnt_probe = counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE];
+            int ab_blks_probe = mock_block_updates;
+            for (int k = 0; k < 8; k++)
+            {
+                mock_time_ns += NANO_TO_SEC + 1000;
+                mock_sock.state = BPF_TCP_LISTEN;
+                ot->syn = 1; ot->ack = 0; ot->fin = 0; ot->rst = 0;
+                assert(run(ort, ort_len) == XDP_PASS);
+                abuse_state_t *st_probe = lookup(&map_abuse, &ab_src);
+                assert(st_probe && st_probe->score == ABUSE_WEIGHT_HALF_SYN && st_probe->last_syn_ts != 0);
+                mock_sock.state = BPF_TCP_ESTABLISHED;
+                ot->syn = 0;
+                if (k & 1) { ot->ack = 1; ot->fin = 1; ot->rst = 0; }
+                else       { ot->ack = 1; ot->fin = 0; ot->rst = 1; }
+                assert(run(ort, ort_len) == XDP_PASS);
+                st_probe = lookup(&map_abuse, &ab_src);
+                assert(st_probe && st_probe->score == 0 && st_probe->last_syn_ts == 0);
+            }
+            assert(counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE] == ab_cnt_probe && mock_block_updates == ab_blks_probe);
+            // Unrelated malformed score (+3) + SYN (+2) = 5; FIN+ACK refunds only 2 (-> 3),
+            // and a replayed FIN+ACK must not deduct again.
+            mock_reset_abuse();
+            mock_time_ns += 2 * NANO_TO_SEC;
+            assert(!abuse_strike_update(&map_abuse, &ab_src, ABUSE_WEIGHT_MALFORMED, mock_time_ns));
+            mock_sock.state = BPF_TCP_LISTEN;
+            ot->syn = 1; ot->ack = 0; ot->fin = 0; ot->rst = 0;
+            assert(run(ort, ort_len) == XDP_PASS);
+            abuse_state_t *st_mix = lookup(&map_abuse, &ab_src);
+            assert(st_mix && st_mix->score == ABUSE_WEIGHT_MALFORMED + ABUSE_WEIGHT_HALF_SYN);
+            mock_sock.state = BPF_TCP_ESTABLISHED;
+            ot->syn = 0; ot->ack = 1; ot->fin = 1; ot->rst = 0;
+            assert(run(ort, ort_len) == XDP_PASS);
+            assert(st_mix->score == ABUSE_WEIGHT_MALFORMED && st_mix->last_syn_ts == 0);
+            assert(run(ort, ort_len) == XDP_PASS);
+            assert(st_mix->score == ABUSE_WEIGHT_MALFORMED && st_mix->last_syn_ts == 0);
+            mock_sock.state = BPF_TCP_LISTEN;
+            ot->syn = 1; ot->ack = 0; ot->fin = 0; ot->rst = 0;
 #endif
 #ifdef ENABLE_TCP_JUNK_FILTER
             // d) Mixed optionless pure SYN (doff=5) + non-TFO SYN+Data share the +3 malformed score:
