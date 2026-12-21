@@ -349,7 +349,9 @@ static __always_inline int is_non_blockable_src4(u32 saddr)
 }
 
 #ifdef ENABLE_IPV6
-static __always_inline int is_non_blockable_src6(const u128 *src_ip6)
+// Share the unrolled local IPv6 comparisons across ban and strike paths.
+// Splitting the IPv4 check as well increases peak stack on Clang 19.
+static __noinline int is_non_blockable_src6(const u128 *src_ip6)
 {
     u8 s6_msb = *((const u8 *)src_ip6);
     if (s6_msb == 0 || s6_msb >= 0xfc)
