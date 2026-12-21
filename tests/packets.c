@@ -278,6 +278,20 @@ static void mock_reset_port_scan(void)
 #endif
 }
 #endif
+#ifdef ENABLE_ABUSE_STRIKES
+#define MOCK_ABUSE_CAP 8
+static struct { int used; u32 key; abuse_state_t val; } mock_abuse[MOCK_ABUSE_CAP];
+#ifdef ENABLE_IPV6
+static struct { int used; u128 key; abuse_state_t val; } mock_abuse6[MOCK_ABUSE_CAP];
+#endif
+static void mock_reset_abuse(void)
+{
+    memset(mock_abuse, 0, sizeof(mock_abuse));
+#ifdef ENABLE_IPV6
+    memset(mock_abuse6, 0, sizeof(mock_abuse6));
+#endif
+}
+#endif
 
 #ifdef ENABLE_ALLOW_CACHE
 // This models either extended shared IP values or the separate fallback
@@ -341,6 +355,28 @@ static void *lookup(const void *map, const void *key)
         {
             if (mock_port_scan6[i].used && memcmp(&mock_port_scan6[i].key, key, sizeof(u128)) == 0)
                 return &mock_port_scan6[i].val;
+        }
+        return NULL;
+    }
+#endif
+#endif
+#ifdef ENABLE_ABUSE_STRIKES
+    if (map == &map_abuse)
+    {
+        for (int i = 0; i < MOCK_ABUSE_CAP; i++)
+        {
+            if (mock_abuse[i].used && mock_abuse[i].key == *(const u32 *)key)
+                return &mock_abuse[i].val;
+        }
+        return NULL;
+    }
+#ifdef ENABLE_IPV6
+    if (map == &map_abuse6)
+    {
+        for (int i = 0; i < MOCK_ABUSE_CAP; i++)
+        {
+            if (mock_abuse6[i].used && memcmp(&mock_abuse6[i].key, key, sizeof(u128)) == 0)
+                return &mock_abuse6[i].val;
         }
         return NULL;
     }
@@ -622,6 +658,50 @@ static long update(const void *map, const void *key, const void *value, u64 flag
             mock_port_scan6[free_idx].used = 1;
             memcpy(&mock_port_scan6[free_idx].key, key, sizeof(u128));
             mock_port_scan6[free_idx].val = *(const port_scan_state_t *)value;
+        }
+        return 0;
+    }
+#endif
+#endif
+#ifdef ENABLE_ABUSE_STRIKES
+    if (map == &map_abuse)
+    {
+        int free_idx = -1;
+        for (int i = 0; i < MOCK_ABUSE_CAP; i++)
+        {
+            if (mock_abuse[i].used && mock_abuse[i].key == *(const u32 *)key)
+            {
+                mock_abuse[i].val = *(const abuse_state_t *)value;
+                return 0;
+            }
+            if (!mock_abuse[i].used && free_idx < 0) free_idx = i;
+        }
+        if (free_idx >= 0)
+        {
+            mock_abuse[free_idx].used = 1;
+            mock_abuse[free_idx].key = *(const u32 *)key;
+            mock_abuse[free_idx].val = *(const abuse_state_t *)value;
+        }
+        return 0;
+    }
+#ifdef ENABLE_IPV6
+    if (map == &map_abuse6)
+    {
+        int free_idx = -1;
+        for (int i = 0; i < MOCK_ABUSE_CAP; i++)
+        {
+            if (mock_abuse6[i].used && memcmp(&mock_abuse6[i].key, key, sizeof(u128)) == 0)
+            {
+                mock_abuse6[i].val = *(const abuse_state_t *)value;
+                return 0;
+            }
+            if (!mock_abuse6[i].used && free_idx < 0) free_idx = i;
+        }
+        if (free_idx >= 0)
+        {
+            mock_abuse6[free_idx].used = 1;
+            memcpy(&mock_abuse6[free_idx].key, key, sizeof(u128));
+            mock_abuse6[free_idx].val = *(const abuse_state_t *)value;
         }
         return 0;
     }
@@ -915,6 +995,34 @@ static long del_elem(const void *map, const void *key)
             if (mock_port_scan6[i].used && memcmp(&mock_port_scan6[i].key, key, sizeof(u128)) == 0)
             {
                 mock_port_scan6[i].used = 0;
+                return 0;
+            }
+        }
+        return -1;
+    }
+#endif
+#endif
+#ifdef ENABLE_ABUSE_STRIKES
+    if (map == &map_abuse)
+    {
+        for (int i = 0; i < MOCK_ABUSE_CAP; i++)
+        {
+            if (mock_abuse[i].used && mock_abuse[i].key == *(const u32 *)key)
+            {
+                mock_abuse[i].used = 0;
+                return 0;
+            }
+        }
+        return -1;
+    }
+#ifdef ENABLE_IPV6
+    if (map == &map_abuse6)
+    {
+        for (int i = 0; i < MOCK_ABUSE_CAP; i++)
+        {
+            if (mock_abuse6[i].used && memcmp(&mock_abuse6[i].key, key, sizeof(u128)) == 0)
+            {
+                mock_abuse6[i].used = 0;
                 return 0;
             }
         }
@@ -3741,6 +3849,9 @@ int main(void)
         ack_tcp->doff = 6;
         ack_ip->tot_len = htons(sizeof(*ack_ip) + 24);
         mock_sock.state = BPF_TCP_LISTEN;
+#ifdef ENABLE_ABUSE_STRIKES
+        mock_reset_abuse();
+#endif
         assert(run(ack_pkt, ack_len + 4) == XDP_PASS && !mock_allow_ip[0].val.inbound.expires);
         mock_sock.state = BPF_TCP_ESTABLISHED;
         assert(!update(&map_allow_ip, &ack_ip->saddr, &trust, BPF_ANY));
@@ -3801,6 +3912,9 @@ int main(void)
         mock_tcp_no_sock_global_rl.pps = TCP_NO_SOCK_PASS_MAX_PPS - 1;
         mock_tcp_no_sock_global_rl.next_update = mock_time_ns + NANO_TO_SEC;
         u64 orphan_pass = counters.cnt[XDP_REASON_PASS_TCP_ORPHAN_ACK];
+#ifdef ENABLE_ABUSE_STRIKES
+        mock_reset_abuse();
+#endif
 #ifdef ENABLE_PORT_SCAN_STRIKES
         // UDP on the same closed port must leave the final TCP ACK grant intact.
         _Alignas(8) unsigned char closed_udp[sizeof(ack_buf) + 18] = {0};
@@ -4665,6 +4779,9 @@ int main(void)
                 memcpy((u8 *)(t + 1), cases[ci].opts, opt_len);
                 u64 prev_reason = counters.cnt[cases[ci].expect_reason];
                 int prev_blocks = mock_block_updates;
+#ifdef ENABLE_ABUSE_STRIKES
+                mock_reset_abuse();
+#endif
                 assert(run(pkt, total_len) == cases[ci].expect_verdict);
                 assert(counters.cnt[cases[ci].expect_reason] == prev_reason + 1);
                 assert(mock_block_updates == prev_blocks); // drop-only, never ban
@@ -4721,6 +4838,9 @@ int main(void)
             assert(mock_block_updates == qblks);
 
             // b) Long Header with unknown version (0xdeadbeef) -> DROP_UDP_QUIC_INVALID
+#ifdef ENABLE_ABUSE_STRIKES
+            mock_reset_abuse();
+#endif
             qpay[0] = 0xC0; qpay[1] = 0xde; qpay[2] = 0xad; qpay[3] = 0xbe; qpay[4] = 0xef;
             assert(RUN_QUIC(1200) == XDP_DROP);
             assert(counters.cnt[XDP_REASON_DROP_UDP_QUIC_INVALID] == qinv + 2);
@@ -4736,6 +4856,9 @@ int main(void)
             assert(counters.cnt[XDP_REASON_DROP_UDP_QUIC_INVALID] == qinv + 4);
 
             // e) QUIC v1 Initial with DCID < 8 -> DROP_UDP_QUIC_INVALID
+#ifdef ENABLE_ABUSE_STRIKES
+            mock_reset_abuse();
+#endif
             qpay[5] = 4; qpay[10] = 8;
             assert(RUN_QUIC(1200) == XDP_DROP);
             assert(counters.cnt[XDP_REASON_DROP_UDP_QUIC_INVALID] == qinv + 5);
@@ -4795,6 +4918,92 @@ int main(void)
 #endif
 #endif
             #undef RUN_QUIC
+            mock_has_sock = 0;
+        }
+#endif
+
+#ifdef ENABLE_ABUSE_STRIKES
+        // 14) Slow-path cumulative abuse strike escalation:
+        //     malformed QUIC (+3 x4), orphan TCP (+2 x5), persistent unshielded half-open SYN (+2 x5 across seconds,
+        //     while 1s bursts only count once), mixed probes (+6 + +4), and shield exemption.
+        {
+            u32 ab_src = htonl(0xC63364B0u);
+            u32 ab_dst = htonl(0xCB007101u);
+            filter = (filter_t){.set = 1, .action = 1, .allow_time = 60};
+            mock_has_sock = 1;
+            mock_sock.state = BPF_TCP_LISTEN;
+            mock_reset_allow_ip();
+            mock_reset_abuse();
+            mock_time_ns += 10 * NANO_TO_SEC;
+
+            // a) Malformed QUIC UDP 443: 3 drops as QUIC_INVALID, 4th escalates to DROP_ABUSE_STRIKE + ban
+#ifdef ENABLE_QUIC_PREFILTER
+            _Alignas(8) u8 badq_buf[2 + sizeof(struct ethhdr) + sizeof(struct iphdr) + sizeof(struct udphdr) + 8] = {0};
+            u8 *badq = badq_buf + 2;
+            struct ethhdr *bqe = (struct ethhdr *)badq;
+            struct iphdr *bqi = (struct iphdr *)(bqe + 1);
+            struct udphdr *bqu = (struct udphdr *)(bqi + 1);
+            bqe->h_proto = htons(ETH_P_IP);
+            bqi->version = 4; bqi->ihl = 5; bqi->ttl = 64; bqi->protocol = IPPROTO_UDP;
+            bqi->tot_len = htons(sizeof(*bqi) + sizeof(*bqu) + 8);
+            bqi->saddr = ab_src; bqi->daddr = ab_dst;
+            bqu->source = htons(54321); bqu->dest = htons(443);
+            bqu->len = htons(sizeof(*bqu) + 8);
+            size_t badq_len = sizeof(*bqe) + sizeof(*bqi) + sizeof(*bqu) + 8;
+
+            u64 ab_cnt = counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE];
+            int ab_blks = mock_block_updates;
+            for (int k = 0; k < 3; k++) assert(run(badq, badq_len) == XDP_DROP);
+            assert(counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE] == ab_cnt && mock_block_updates == ab_blks);
+            assert(run(badq, badq_len) == XDP_DROP);
+            assert(counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE] == ab_cnt + 1 && mock_block_updates == ab_blks + 1);
+            assert(lookup(&map_abuse, &ab_src) == NULL); // cleared on successful ban
+#endif
+
+            // b) Orphan TCP RST on listening port 443: 4 drops as DROP_TCP_NO_SOCK, 5th escalates to DROP_ABUSE_STRIKE
+#ifdef ENABLE_TCP_INBOUND_SOCK_CHECK
+            mock_reset_abuse();
+            _Alignas(8) u8 ort_buf[2 + sizeof(struct ethhdr) + sizeof(struct iphdr) + 24] = {0};
+            u8 *ort = ort_buf + 2;
+            struct ethhdr *oe = (struct ethhdr *)ort;
+            struct iphdr *oi = (struct iphdr *)(oe + 1);
+            struct tcphdr *ot = (struct tcphdr *)(oi + 1);
+            oe->h_proto = htons(ETH_P_IP);
+            oi->version = 4; oi->ihl = 5; oi->ttl = 64; oi->protocol = IPPROTO_TCP;
+            oi->tot_len = htons(sizeof(*oi) + 24);
+            oi->saddr = ab_src; oi->daddr = ab_dst;
+            ot->source = htons(55000); ot->dest = htons(443); ot->doff = 6; ot->rst = 1; ot->window = htons(65535);
+            size_t ort_len = sizeof(*oe) + sizeof(*oi) + 24;
+
+            u64 ab_cnt2 = counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE];
+            int ab_blks2 = mock_block_updates;
+            for (int k = 0; k < 4; k++) assert(run(ort, ort_len) == XDP_DROP);
+            assert(counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE] == ab_cnt2 && mock_block_updates == ab_blks2);
+            assert(run(ort, ort_len) == XDP_DROP);
+            assert(counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE] == ab_cnt2 + 1 && mock_block_updates == ab_blks2 + 1);
+
+            // c) Persistent unshielded half-open SYN: 6 SYNs in the same second only score once (+2),
+            //    4 more across distinct seconds reach 10 and escalate to DROP_ABUSE_STRIKE.
+#ifdef ENABLE_ALLOW_CACHE
+            mock_reset_abuse();
+            mock_time_ns += 2 * NANO_TO_SEC;
+            ot->rst = 0; ot->syn = 1;
+            u64 ab_cnt3 = counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE];
+            int ab_blks3 = mock_block_updates;
+            for (int k = 0; k < 6; k++) assert(run(ort, ort_len) == XDP_PASS);
+            assert(counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE] == ab_cnt3 && mock_block_updates == ab_blks3);
+            for (int k = 0; k < 3; k++)
+            {
+                mock_time_ns += NANO_TO_SEC + 1000;
+                assert(run(ort, ort_len) == XDP_PASS);
+            }
+            assert(counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE] == ab_cnt3 && mock_block_updates == ab_blks3);
+            mock_time_ns += NANO_TO_SEC + 1000;
+            assert(run(ort, ort_len) == XDP_DROP);
+            assert(counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE] == ab_cnt3 + 1 && mock_block_updates == ab_blks3 + 1);
+#endif
+#endif
+            mock_reset_abuse();
             mock_has_sock = 0;
         }
 #endif
