@@ -988,6 +988,7 @@ int main(int argc, char *argv[])
 
     // Create last updated variables.
     u64 last_update_check_ms = start_ms;
+    int my_ips_stale = 0;
     struct stat conf_stat;
 
     // Check if we're doing stats.
@@ -1124,7 +1125,8 @@ int main(int argc, char *argv[])
                     xdp_rodata_cfg_t rodata_new = {0};
                     my_ip_snapshot_t ip_snap_new = {0};
                     build_rodata_cfg(&candidate, &rodata_new, &ip_snap_new, 1);
-                    if (memcmp(&ip_snap_new, &ip_snap_initial, sizeof(ip_snap_new)))
+                    my_ips_stale = memcmp(&ip_snap_new, &ip_snap_initial, sizeof(ip_snap_new)) != 0;
+                    if (my_ips_stale)
                         log_msg(&candidate, 0, 1, "[WARNING] 'my_ips'/'my_ip6s' changed while frozen in .rodata.cfg; live XDP still filters with startup addresses until xdpfw is restarted.");
 #endif
                     if (!!cfg.log_file != !!candidate.log_file ||
@@ -1160,8 +1162,14 @@ int main(int argc, char *argv[])
 
             if (manual_reload)
             {
-                notify_service(reload_ok ? "STATUS=Active\nREADY=1"
-                                         : "STATUS=Config reload failed; previous policy retained\nREADY=1");
+                notify_service(!reload_ok ? "STATUS=Config reload failed; previous policy retained\nREADY=1"
+                               : my_ips_stale ? "STATUS=Active (restart required for my_ips/my_ip6s)\nREADY=1"
+                               : "STATUS=Active\nREADY=1");
+            }
+            else if (changed && reload_ok)
+            {
+                notify_service(my_ips_stale ? "STATUS=Active (restart required for my_ips/my_ip6s)"
+                                            : "STATUS=Active");
             }
 
             // Update last updated variable.
