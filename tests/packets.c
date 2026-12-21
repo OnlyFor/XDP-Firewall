@@ -3273,6 +3273,15 @@ int main(void)
             pm_inner->ihl = 5;
             pm_inner->saddr = pm_ip->daddr;
             pm_inner->protocol = IPPROTO_TCP;
+            u16 *pm_ports = (u16 *)(pm_inner + 1);
+            // Zero quoted TCP ports must be rejected as DROP_ICMP4_INVALID.
+            {
+                u64 inv0 = counters.cnt[XDP_REASON_DROP_ICMP4_INVALID];
+                assert(run(pmtud_pkt, pm_len) == XDP_DROP);
+                assert(counters.cnt[XDP_REASON_DROP_ICMP4_INVALID] == inv0 + 1);
+            }
+            pm_ports[0] = htons(443);
+            pm_ports[1] = htons(54321);
             assert(run(pmtud_pkt, pm_len) == XDP_PASS);
             assert(mock_icmp_global_rl[1].pps == 1);
             // The quoted IPv4 options cannot replace the first eight data bytes.
@@ -4515,6 +4524,61 @@ int main(void)
             u64 prev_icmp4_inv = counters.cnt[XDP_REASON_DROP_ICMP4_INVALID];
             assert(run(pad_icmp4, 60) == XDP_DROP);
             assert(counters.cnt[XDP_REASON_DROP_ICMP4_INVALID] == prev_icmp4_inv + 1);
+        }
+        // 11b) ICMPv4 carrying outer IPv4 options (ihl=6) must be dropped as DROP_ICMP4_INVALID.
+        {
+            _Alignas(8) u8 opt_storage[2 + sizeof(struct ethhdr) + 24 + sizeof(struct icmphdr)] = {0};
+            u8 *opt_icmp4 = opt_storage + 2;
+            struct ethhdr *oe = (struct ethhdr *)opt_icmp4;
+            struct iphdr *oi = (struct iphdr *)(oe + 1);
+            struct icmphdr *oc = (struct icmphdr *)((u8 *)oi + 24);
+            oe->h_proto = htons(ETH_P_IP);
+            oi->version = 4;
+            oi->ihl = 6;
+            oi->ttl = 64;
+            oi->tot_len = htons(24 + sizeof(*oc));
+            oi->protocol = IPPROTO_ICMP;
+            oi->saddr = htonl(0xC633648Cu);
+            oi->daddr = htonl(0xCB007101u);
+            oc->type = 8;
+            oc->code = 0;
+            u64 prev_icmp4_inv = counters.cnt[XDP_REASON_DROP_ICMP4_INVALID];
+            assert(run(opt_icmp4, sizeof(*oe) + 24 + sizeof(*oc)) == XDP_DROP);
+            assert(counters.cnt[XDP_REASON_DROP_ICMP4_INVALID] == prev_icmp4_inv + 1);
+        }
+#endif
+#if defined(ENABLE_NDP_FILTER) && defined(ENABLE_IPV6)
+        // 11c) ICMPv6 Packet Too Big (Type 2) with zero quoted TCP ports must drop as DROP_ICMP6_INVALID.
+        {
+            _Alignas(8) u8 ptb_storage[2 + sizeof(struct ethhdr) + sizeof(struct ipv6hdr) + 56] = {0};
+            u8 *ptb = ptb_storage + 2;
+            struct ethhdr *e6 = (struct ethhdr *)ptb;
+            struct ipv6hdr *ip6 = (struct ipv6hdr *)(e6 + 1);
+            struct icmp6hdr *ic6 = (struct icmp6hdr *)(ip6 + 1);
+            struct ipv6hdr *in6 = (struct ipv6hdr *)(ic6 + 1);
+            u16 *in6_ports = (u16 *)(in6 + 1);
+            e6->h_proto = htons(ETH_P_IPV6);
+            ip6->version = 6;
+            ip6->hop_limit = 64;
+            ip6->nexthdr = IPPROTO_ICMPV6;
+            ip6->payload_len = htons(56);
+            ip6->saddr.in6_u.u6_addr32[0] = htonl(0x20010db8u);
+            ip6->saddr.in6_u.u6_addr32[3] = htonl(0x00000088u);
+            ip6->daddr.in6_u.u6_addr32[0] = htonl(0x20010db8u);
+            ip6->daddr.in6_u.u6_addr32[3] = htonl(0x00000001u);
+            ic6->icmp6_type = 2;
+            ic6->icmp6_code = 0;
+            in6->version = 6;
+            in6->saddr = ip6->daddr;
+            in6->nexthdr = IPPROTO_TCP;
+            size_t ptb_len = sizeof(*e6) + sizeof(*ip6) + 56;
+            u64 prev_icmp6_inv = counters.cnt[XDP_REASON_DROP_ICMP6_INVALID];
+            assert(run(ptb, ptb_len) == XDP_DROP);
+            assert(counters.cnt[XDP_REASON_DROP_ICMP6_INVALID] == prev_icmp6_inv + 1);
+            in6_ports[0] = htons(443);
+            in6_ports[1] = htons(54321);
+            filter = (filter_t){.set = 1, .action = 1};
+            assert(run(ptb, ptb_len) == XDP_PASS);
         }
 #endif
 

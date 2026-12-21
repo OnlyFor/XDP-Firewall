@@ -168,9 +168,10 @@ static __always_inline int prefilter_icmp4(
 #ifndef ENABLE_ICMP_IP_RL
     (void)is_non_ndp_icmp;
 #endif
-    // Fallback multicast/broadcast destination drop (Smurf amplification, RFC 2644)
+    // Local policy drops ICMPv4 packets carrying IPv4 Options (ihl > 5), matching TCP/UDP.
+    // Also drop multicast/broadcast destinations (Smurf amplification, RFC 2644)
     // in case map_arp_enabled (my_ips) is not configured in xdpfw.conf.
-    if (unlikely(is_mcast_or_bcast_dst(iph, NULL)))
+    if (unlikely(iph->ihl != 5 || is_mcast_or_bcast_dst(iph, NULL)))
     {
         return drop_with_reason(stats, XDP_REASON_DROP_ICMP4_INVALID);
     }
@@ -211,6 +212,16 @@ static __always_inline int prefilter_icmp4(
                         inner_iph->protocol != IPPROTO_ICMP)))
         {
             return drop_with_reason(stats, XDP_REASON_DROP_ICMP4_INVALID);
+        }
+
+        if (inner_iph->ihl == 5 &&
+            (inner_iph->protocol == IPPROTO_TCP || inner_iph->protocol == IPPROTO_UDP))
+        {
+            const u16 *inner_ports = (const u16 *)(inner_iph + 1);
+            if (unlikely(!inner_ports[0] || !inner_ports[1]))
+            {
+                return drop_with_reason(stats, XDP_REASON_DROP_ICMP4_INVALID);
+            }
         }
     }
 
@@ -332,6 +343,16 @@ static __always_inline int prefilter_icmp6(
                          inner_iph6->nexthdr != 44)))
         {
             return drop_with_reason(stats, XDP_REASON_DROP_ICMP6_INVALID);
+        }
+
+        if (inner_iph6->nexthdr == IPPROTO_TCP || inner_iph6->nexthdr == IPPROTO_UDP)
+        {
+            const u16 *inner_ports = (const u16 *)(inner_iph6 + 1);
+            if (unlikely(l4_len < 52 || (void *)icmp6_hdr + 52 > data_end ||
+                         !inner_ports[0] || !inner_ports[1]))
+            {
+                return drop_with_reason(stats, XDP_REASON_DROP_ICMP6_INVALID);
+            }
         }
     }
 
