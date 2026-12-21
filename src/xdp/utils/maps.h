@@ -343,7 +343,7 @@ struct
 #endif
 
 #ifdef ENABLE_ABUSE_HALF_SYN
-// Set to 1 by the loader only after xdpfw_sockops_passive attaches to cgroup v2.
+// Set to 1 by the loader only after xdpfw_sockops attaches to cgroup v2.
 // Prevents add-only half-SYN scoring if cgroup v2 or sock_ops attach is unavailable.
 struct
 {

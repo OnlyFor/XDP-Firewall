@@ -908,7 +908,7 @@ int main(int argc, char *argv[])
 #ifdef ENABLE_ABUSE_HALF_SYN
     int sockops_cg2_ok = 0;
     {
-        struct bpf_program *sockops_prog = bpf_object__find_program_by_name(get_bpf_obj(prog), "xdpfw_sockops_passive");
+        struct bpf_program *sockops_prog = bpf_object__find_program_by_name(get_bpf_obj(prog), "xdpfw_sockops");
         if (sockops_prog)
         {
             struct statfs cg_fs;
@@ -975,7 +975,7 @@ int main(int argc, char *argv[])
     int sockops_pinned = 0;
     if (sockops_cg2_ok)
     {
-        struct bpf_program *sockops_prog = bpf_object__find_program_by_name(get_bpf_obj(prog), "xdpfw_sockops_passive");
+        struct bpf_program *sockops_prog = bpf_object__find_program_by_name(get_bpf_obj(prog), "xdpfw_sockops");
         if (sockops_prog)
         {
             int cg_fd = open("/sys/fs/cgroup", O_RDONLY | O_DIRECTORY | O_CLOEXEC);

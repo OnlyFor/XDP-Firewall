@@ -608,7 +608,7 @@ int xdp_prog_main(struct xdp_md *ctx)
 
 #ifdef ENABLE_ABUSE_HALF_SYN
 SEC("sockops")
-int xdpfw_sockops_passive(struct bpf_sock_ops *skops)
+int xdpfw_sockops(struct bpf_sock_ops *skops)
 {
     if (skops->op != BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB)
     {

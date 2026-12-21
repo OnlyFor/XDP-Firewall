@@ -165,8 +165,9 @@ static int unpin_owned_sockops_link(const u32 *ids, u32 count)
             u32 map_ids[128];
             struct bpf_prog_info pinfo = {.map_ids = (uintptr_t)map_ids, .nr_map_ids = 128};
             u32 plen = sizeof(pinfo);
+            _Static_assert(sizeof("xdpfw_sockops") <= BPF_OBJ_NAME_LEN, "sockops program name must not truncate");
             if (!bpf_obj_get_info_by_fd(pfd, &pinfo, &plen) &&
-                !strcmp(pinfo.name, "xdpfw_sockops_passive"))
+                !strcmp(pinfo.name, "xdpfw_sockops"))
             {
                 for (u32 i = 0; i < pinfo.nr_map_ids && i < 128; i++)
                 {

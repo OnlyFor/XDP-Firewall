@@ -4050,7 +4050,7 @@ int main(void)
         skops6_close.op = BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB;
         skops6_close.family = 10; // AF_INET6
         memcpy(skops6_close.remote_ip6, &ack6_ip->saddr, sizeof(ack6_ip->saddr));
-        assert(xdpfw_sockops_passive(&skops6_close) == 1);
+        assert(xdpfw_sockops(&skops6_close) == 1);
         assert(!pending6->tally);
         mock_sock.state = BPF_TCP_LISTEN;
 #endif
@@ -5130,12 +5130,12 @@ int main(void)
             skops.op = BPF_SOCK_OPS_ACTIVE_ESTABLISHED_CB;
             skops.family = 2; // AF_INET
             skops.remote_ip4 = ab_src;
-            assert(xdpfw_sockops_passive(&skops) == 1);
+            assert(xdpfw_sockops(&skops) == 1);
             assert(abuse_points(st_so) == 3 * ABUSE_WEIGHT_HALF_SYN);
             // A single passive handshake refunds at most 2 * ABUSE_WEIGHT_HALF_SYN (4 of 6 points),
             // covering SYN retransmissions without letting one handshake launder a full scan burst.
             skops.op = BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB;
-            assert(xdpfw_sockops_passive(&skops) == 1);
+            assert(xdpfw_sockops(&skops) == 1);
             assert(abuse_points(st_so) == ABUSE_WEIGHT_HALF_SYN &&
                    abuse_pending_syn(st_so) == ABUSE_WEIGHT_HALF_SYN &&
                    st_so->last_syn_ts == mock_time_ns);
@@ -5145,7 +5145,7 @@ int main(void)
             skops_mapped.family = 10; // AF_INET6
             skops_mapped.remote_ip6[2] = htonl(0x0000FFFFU);
             skops_mapped.remote_ip6[3] = ab_src;
-            assert(xdpfw_sockops_passive(&skops_mapped) == 1);
+            assert(xdpfw_sockops(&skops_mapped) == 1);
             assert(st_so->tally == 0 && st_so->last_syn_ts == mock_time_ns);
             // Cooldown preserved: SYN within 3s after refund does not score.
             mock_time_ns += 2ULL * NANO_TO_SEC;
@@ -5159,9 +5159,9 @@ int main(void)
             skops_lo.op = BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB;
             skops_lo.family = 2;
             skops_lo.remote_ip4 = htonl(0x7F000001U);
-            assert(xdpfw_sockops_passive(&skops_lo) == 1);
+            assert(xdpfw_sockops(&skops_lo) == 1);
             skops_mapped.remote_ip6[3] = htonl(0x7F000001U);
-            assert(xdpfw_sockops_passive(&skops_mapped) == 1);
+            assert(xdpfw_sockops(&skops_mapped) == 1);
             // f) Mixed malformed (+3) + SYN (+2) = 5; repeated PASSIVE_ESTABLISHED callbacks
             //    refund only the pending half-SYN (+2 -> 3) and never launder malformed points.
             mock_reset_abuse();
@@ -5173,9 +5173,9 @@ int main(void)
             abuse_state_t *st_mix = lookup(&map_abuse, &ab_src);
             assert(st_mix && abuse_points(st_mix) == ABUSE_WEIGHT_MALFORMED + ABUSE_WEIGHT_HALF_SYN &&
                    abuse_pending_syn(st_mix) == ABUSE_WEIGHT_HALF_SYN);
-            assert(xdpfw_sockops_passive(&skops) == 1);
-            assert(xdpfw_sockops_passive(&skops) == 1);
-            assert(xdpfw_sockops_passive(&skops) == 1);
+            assert(xdpfw_sockops(&skops) == 1);
+            assert(xdpfw_sockops(&skops) == 1);
+            assert(xdpfw_sockops(&skops) == 1);
             assert(abuse_points(st_mix) == ABUSE_WEIGHT_MALFORMED && abuse_pending_syn(st_mix) == 0);
 #ifdef ENABLE_IPV6
             // g) Native IPv6 PASSIVE_ESTABLISHED_CB refunds map_abuse6.
@@ -5190,7 +5190,7 @@ int main(void)
             skops6.op = BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB;
             skops6.family = 10; // AF_INET6
             memcpy(skops6.remote_ip6, ab6_words, sizeof(ab6_words));
-            assert(xdpfw_sockops_passive(&skops6) == 1);
+            assert(xdpfw_sockops(&skops6) == 1);
             assert(st6->tally == 0);
 #endif
             ot->source = htons(40000);

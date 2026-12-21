@@ -32,7 +32,7 @@ static int verify(const char *path)
     struct bpf_object *obj = bpf_object__open_file(path, NULL);
     if (libbpf_get_error(obj)) return 1;
     struct bpf_program *prog = bpf_object__find_program_by_name(obj, "xdp_prog_main");
-    struct bpf_program *sockops = bpf_object__find_program_by_name(obj, "xdpfw_sockops_passive");
+    struct bpf_program *sockops = bpf_object__find_program_by_name(obj, "xdpfw_sockops");
     struct bpf_prog_info info = {0};
     __u32 size = sizeof(info);
     char log[65536] = {0};
