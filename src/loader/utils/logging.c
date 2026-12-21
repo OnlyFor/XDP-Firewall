@@ -496,7 +496,7 @@ int hdl_filters_rb_event(void* ctx, void* data, size_t sz)
     }
 #endif
 
-    // 负数 filter_id 代表前置拦截并拉黑事件（SYN_RL / ICMP_RL / JUNK）
+    // After the outbound sentinel, negative IDs identify reason-coded automatic bans.
     if (e->filter_id < 0)
     {
         unsigned int reason = (unsigned int)(-(long long)e->filter_id);
@@ -504,29 +504,24 @@ int hdl_filters_rb_event(void* ctx, void* data, size_t sz)
             ? xdp_reason_get_meta((int)reason)
             : xdp_reason_get_meta(XDP_REASON_NONE);
 
-        if (reason == (unsigned int)XDP_REASON_DROP_TCP_SYN_IP_RL)
+        if (reason == (unsigned int)XDP_REASON_DROP_TCP_SYN_IP_RL ||
+            reason == (unsigned int)XDP_REASON_DROP_UDP_QUIC_IP_RL)
         {
             int block_time = 0;
 #ifdef TCP_SYN_IP_BLOCK_TIME
             block_time = TCP_SYN_IP_BLOCK_TIME;
 #endif
-            log_event_msg(cfg, "[SYN_RL %u:%s] Blocked %s packet '%s:%d' => '%s:%d' (SYN PPS => %llu, Block Time => %d, length => %d)...",
-                          reason, meta->name, protocol_str,
-                          src_ip_str, ntohs(e->src_port), dst_ip_str, ntohs(e->dst_port),
-                          e->ip_pps, block_time, e->length);
-            return 0;
-        }
-
-        if (reason == (unsigned int)XDP_REASON_DROP_UDP_QUIC_IP_RL)
-        {
-            int block_time = 0;
-#ifdef TCP_SYN_IP_BLOCK_TIME
-            block_time = TCP_SYN_IP_BLOCK_TIME;
+            // The tag identifies the triggering packet. Both use the same per-IP bucket.
+            const char *tag = reason == (unsigned int)XDP_REASON_DROP_TCP_SYN_IP_RL ? "SYN_RL" : "QUIC_RL";
+#ifdef ENABLE_QUIC_PREFILTER
+            const char *bucket = "QUIC/SYN";
+#else
+            const char *bucket = "SYN";
 #endif
-            log_event_msg(cfg, "[QUIC_RL %u:%s] Blocked %s packet '%s:%d' => '%s:%d' (QUIC/SYN PPS => %llu, Block Time => %d, length => %d)...",
-                          reason, meta->name, protocol_str,
+            log_event_msg(cfg, "[%s %u:%s] Blocked %s packet '%s:%d' => '%s:%d' (%s PPS => %llu, Block Time => %d, length => %d)...",
+                          tag, reason, meta->name, protocol_str,
                           src_ip_str, ntohs(e->src_port), dst_ip_str, ntohs(e->dst_port),
-                          e->ip_pps, block_time, e->length);
+                          bucket, e->ip_pps, block_time, e->length);
             return 0;
         }
 

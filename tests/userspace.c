@@ -111,6 +111,20 @@ int bpf_map_lookup_elem(int fd, const void *key, void *value)
             stats[i].ban_full = mock_full;
             stats[i].ban_error = mock_error;
         }
+        if (!i)
+        {
+            stats[i].cnt[XDP_REASON_DROP_TCP_SYN_IP_RL] = 2;
+            stats[i].cnt[XDP_REASON_DROP_UDP_QUIC_INVALID] = 3;
+            stats[i].cnt[XDP_REASON_DROP_UDP_QUIC_GLOBAL_RL] = 4;
+            stats[i].cnt[XDP_REASON_DROP_UDP_QUIC_IP_SOFT] = 5;
+            stats[i].cnt[XDP_REASON_DROP_UDP_QUIC_IP_RL] = 6;
+            stats[i].cnt[XDP_REASON_DROP_ABUSE_STRIKE] = 7;
+        }
+        if (i == possible_cpus - 1)
+        {
+            stats[i].cnt[XDP_REASON_DROP_ABUSE_STRIKE] += 2;
+            stats[i].cnt[XDP_REASON_DROP_ABUSE_STRIKE_FAILED] = 1;
+        }
         stats[i].cnt[XDP_REASON_ALLOW_CACHE] = 4;
         stats[i].cnt[XDP_REASON_ALLOW_OUTBOUND] = 2;
         stats[i].cnt[XDP_REASON_ALLOW_FILTER] = 1;
@@ -904,8 +918,12 @@ static void test_maps(void)
 #ifdef OUTBOUND_BYPASS_LOG_ID
         assert(strstr(buf, "Allow IP Time => 0 [unconn], length => 60") != NULL);
 #endif
-        assert(strstr(buf, "TCP_SYN_IP_RL] Blocked TCP packet '198.51.100.33:54321' => '203.0.113.1:443' (SYN PPS => 41, Block Time => ") != NULL);
+#ifdef ENABLE_QUIC_PREFILTER
+        assert(strstr(buf, "TCP_SYN_IP_RL] Blocked TCP packet '198.51.100.33:54321' => '203.0.113.1:443' (QUIC/SYN PPS => 41, Block Time => ") != NULL);
         assert(strstr(buf, "QUIC_IP_RL] Blocked UDP packet '198.51.100.38:54321' => '203.0.113.1:443' (QUIC/SYN PPS => 41, Block Time => ") != NULL);
+#else
+        assert(strstr(buf, "TCP_SYN_IP_RL] Blocked TCP packet '198.51.100.33:54321' => '203.0.113.1:443' (SYN PPS => 41, Block Time => ") != NULL);
+#endif
         assert(strstr(buf, "ICMP_IP_RL] Blocked ICMP packet '198.51.100.34:0' => '203.0.113.1:0' (ICMP PPS => 21, Block Time => ") != NULL);
         assert(strstr(buf, "UDP_UNCONN_HARD] Blocked UDP packet '198.51.100.35:53' => '203.0.113.1:40000' (IP PPS => 25001 [PPS/BPS limit], Block Time => ") != NULL);
         assert(strstr(buf, "PORT_SCAN] Blocked TCP packet '198.51.100.36:54321' => '203.0.113.1:8082' (Strikes => 3, Block Time => ") != NULL);
@@ -923,6 +941,11 @@ static void test_maps(void)
         const char *s1 = strstr(buf, "][STATS] Allowed: ");
         assert(s1 != NULL && strstr(s1 + 1, "][STATS] Allowed: ") == NULL);
         assert(strstr(s1, "Passed: ") != NULL && strstr(s1, "TCP_ORPHAN_ACK:") != NULL && strstr(s1, "DEFAULT_TCP:") != NULL);
+        // Across 300 CPUs, every verdict contributes to exactly one layer.
+        assert(strstr(s1, "Dropped: 2130  |"));
+        assert(strstr(s1, "TCP=602(") && strstr(s1, "TCP_SYN_IP_RL:2"));
+        assert(strstr(s1, "UDP=18(QUIC_INVALID:3,QUIC_GLOBAL_RL:4,QUIC_IP_SOFT:5,QUIC_IP_RL:6)"));
+        assert(strstr(s1, "FILTER=10(ABUSE_STRIKE:9,ABUSE_STRIKE_FAILED:1)"));
 
         assert(calc_stats(3, possible_cpus, 0, cfg.log_file, 0) == 0);
         off_t sz_after_dup = lseek(tmp_fd, 0, SEEK_END);
@@ -1165,7 +1188,7 @@ static void test_maps(void)
             assert(dup2(pty_slave, STDOUT_FILENO) >= 0);
             log_sync_sink(NULL);
 
-            const unsigned short widths[] = { 40, 3, 240 };
+            const unsigned short widths[] = { 40, 3, 240, 512 };
             for (size_t wi = 0; wi < sizeof(widths) / sizeof(*widths); wi++)
             {
                 struct winsize ws = { .ws_row = 24, .ws_col = widths[wi] };
@@ -1202,9 +1225,9 @@ static void test_maps(void)
                 int max_cols = (int)widths[wi] - 1;
                 assert(vis_cols <= max_cols);
 
-                if (widths[wi] == 40)
+                if (widths[wi] == 40 || widths[wi] == 240)
                 {
-                    assert(vis_cols == 39);
+                    assert(vis_cols == max_cols);
                     assert(strstr(tty_buf, "\033[0m...\033[K") != NULL);
                 }
                 else if (widths[wi] == 3)
@@ -1218,6 +1241,7 @@ static void test_maps(void)
                     assert(strstr(tty_buf, "...") == NULL);
                     assert(strstr(tty_buf, "\033[K") != NULL);
                     assert(strstr(tty_buf, "TCP_JUNK_PORT:") != NULL);
+                    assert(strstr(tty_buf, "ABUSE_STRIKE_FAILED:1)") != NULL);
                 }
             }
 

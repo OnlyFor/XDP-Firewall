@@ -650,6 +650,24 @@ A live IP shield suppresses scoring. Explicit source ALLOW rules exempt
 Stage 7 checks only. Earlier prefilter rejections still apply. Set
 `ABUSE_STRIKE_THRESHOLD` to zero at build time to disable scoring.
 
+Scoring does not emit a log for each point. Each counted packet has one
+verdict. For example, four invalid QUIC datagrams from a new, eligible
+source within the window produce three `QUIC_INVALID` drops under UDP
+and one `ABUSE_STRIKE` drop under FILTER on successful escalation. The
+ban event reports the triggering protocol, addresses, ports and cumulative
+score (12 in this example). With block map accounting enabled, subsequent
+packets during the ban count as `BLOCK_MAP`.
+
+An unsuccessful escalation and packets dropped during its 250 ms retry
+backoff count as `ABUSE_STRIKE_FAILED`. Only actual ban operation failures
+increment the busy, full or error diagnostics. An already sufficient ban
+counts as a successful escalation without another write or ban event.
+
+With QUIC filtering enabled, both `SYN_RL` and `QUIC_RL` ban events show
+the shared per-source `QUIC/SYN PPS`. Their tags identify which packet
+crossed the limit. Global and soft limit drops have separate TCP and UDP
+counters and do not generate ban events.
+
 A DROP with `block_time = 0` issues no direct ban. With scan detection
 enabled, a generic TCP/UDP DROP without a source address or rate condition
 can still count toward a scan ban outside the outbound port range. The
@@ -668,7 +686,7 @@ old entry.
 
 The guard owner publishes the deadline and retires UDP admission and both
 IP grants before releasing the guard. Dynamic DROP rules with a positive
-block time, extreme SYN rates and confirmed unconnected UDP abuse can
+block time, extreme handshake rates and confirmed unconnected UDP abuse can
 revoke grants even if the block write fails
 while holding the guard. A writer that cannot acquire the guard never
 revokes grants. A failed UDP attempt can retry while its claim still matches.

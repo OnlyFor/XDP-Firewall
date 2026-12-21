@@ -270,6 +270,7 @@ struct filter_log_event
     u8 protocol;
     u8 flags;
 
+    // Automatic ban events also use this field for scan strikes or abuse points.
     u64 ip_pps;
     u64 ip_bps;
 
