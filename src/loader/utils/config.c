@@ -1,5 +1,6 @@
 #include <loader/utils/audit.h>
 #include <loader/utils/config.h>
+#include <common/rate_limits.h>
 #include <stddef.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -355,15 +356,17 @@ int filter_ip_version(const filter_rule_cfg_t *f)
 }
 
 #ifdef ENABLE_ALLOW_CACHE
+// Rule thresholds are inclusive and ANDed. Treat unset (-1) thresholds
+// as zero before comparing them with the unsigned packet counters.
+int rule_exceeds_cache_limits(const filter_rule_cfg_t *f)
+{
+    return cache_flow_over_limit(f->flow_pps > 0 ? f->flow_pps : 0, f->flow_bps > 0 ? f->flow_bps : 0) ||
+           cache_ip_over_limit(f->ip_pps > 0 ? f->ip_pps : 0, f->ip_bps > 0 ? f->ip_bps : 0);
+}
+
 static int cache_candidates(const filter_rule_cfg_t *f)
 {
-    if (!f->set || !f->enabled) return 0;
-    // Rate conditions are ANDed. If any requires exceeding a soft limit,
-    // the ALLOW cannot populate the cache and the DROP requires a rescan.
-    if ((ALLOW_CACHE_MAX_FLOW_PPS && f->flow_pps > ALLOW_CACHE_MAX_FLOW_PPS) ||
-        (ALLOW_CACHE_MAX_FLOW_BPS && f->flow_bps > ALLOW_CACHE_MAX_FLOW_BPS) ||
-        (ALLOW_CACHE_MAX_IP_PPS && f->ip_pps > ALLOW_CACHE_MAX_IP_PPS) ||
-        (ALLOW_CACHE_MAX_IP_BPS && f->ip_bps > ALLOW_CACHE_MAX_IP_BPS)) return 0;
+    if (!f->set || !f->enabled || rule_exceeds_cache_limits(f)) return 0;
 
     enum { TCP4 = 1, UDP4 = 2, TCP6 = 4, UDP6 = 8 };
     int family = filter_ip_version(f);

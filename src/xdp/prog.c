@@ -402,13 +402,13 @@ int xdp_prog_main(struct xdp_md *ctx)
 
 #ifdef ENABLE_ALLOW_CACHE
 #ifdef ENABLE_RL_FLOW
-    if (rl_exceeds(flow_pps, flow_bps, ALLOW_CACHE_MAX_FLOW_PPS, ALLOW_CACHE_MAX_FLOW_BPS))
+    if (cache_flow_over_limit(flow_pps, flow_bps))
     {
         allow_over_rate = 1;
     }
 #endif
 #ifdef ENABLE_RL_IP
-    if (rl_exceeds(ip_pps, ip_bps, ALLOW_CACHE_MAX_IP_PPS, ALLOW_CACHE_MAX_IP_BPS))
+    if (cache_ip_over_limit(ip_pps, ip_bps))
     {
         allow_over_rate = 1;
         allow_ip_over_rate = 1;

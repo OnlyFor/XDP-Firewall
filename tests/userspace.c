@@ -218,6 +218,18 @@ static void test_cache_rate_warning(void)
     }
     filter_rule_cfg_t *drop = &cfg.filters[0], *allow = &cfg.filters[2];
     drop->action = 0;
+    s64 *rates[] = {&allow->flow_pps, &allow->flow_bps, &allow->ip_pps, &allow->ip_bps};
+    const s64 limits[] = {ALLOW_CACHE_MAX_FLOW_PPS, ALLOW_CACHE_MAX_FLOW_BPS,
+                          ALLOW_CACHE_MAX_IP_PPS, ALLOW_CACHE_MAX_IP_BPS};
+    assert(!rule_exceeds_cache_limits(allow));
+    for (int i = 0; i < 4; i++)
+    {
+        *rates[i] = limits[i];
+        assert(!rule_exceeds_cache_limits(allow));
+        *rates[i] = limits[i] + 1;
+        assert(rule_exceeds_cache_limits(allow) == (limits[i] != 0));
+        *rates[i] = -1;
+    }
     drop->flow_bps = ALLOW_CACHE_MAX_FLOW_BPS;
     allow->tcp.enabled = 1;
     cfg.filters[1].set = 0;

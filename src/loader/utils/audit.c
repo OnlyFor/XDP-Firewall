@@ -1039,21 +1039,14 @@ static void audit_rule_semantics(const config__t *cfg, int *warnings)
                        number, f->allow_time);
         }
 
-        // ALLOW with allow_time > 0 requiring rates above ALLOW_CACHE_MAX_* can never populate the cache.
-        if (f->action == 1 && f->allow_time > 0 && f->icmp.enabled != 1)
+        if (f->action == 1 && f->allow_time > 0 && f->icmp.enabled != 1 && rule_exceeds_cache_limits(f))
         {
-            if ((ALLOW_CACHE_MAX_FLOW_PPS > 0 && f->flow_pps > ALLOW_CACHE_MAX_FLOW_PPS) ||
-                (ALLOW_CACHE_MAX_FLOW_BPS > 0 && f->flow_bps > ALLOW_CACHE_MAX_FLOW_BPS) ||
-                (ALLOW_CACHE_MAX_IP_PPS > 0 && f->ip_pps > ALLOW_CACHE_MAX_IP_PPS) ||
-                (ALLOW_CACHE_MAX_IP_BPS > 0 && f->ip_bps > ALLOW_CACHE_MAX_IP_BPS))
-            {
-                audit_warn(warnings,
-                           "Filter #%d ALLOW has allow_time=%d but its rate threshold exceeds ALLOW_CACHE_MAX_* "
-                           "(flow_pps=%lld flow_bps=%lld ip_pps=%lld ip_bps=%lld); it will never populate the allow cache.",
-                           number, f->allow_time,
-                           (long long)ALLOW_CACHE_MAX_FLOW_PPS, (long long)ALLOW_CACHE_MAX_FLOW_BPS,
-                           (long long)ALLOW_CACHE_MAX_IP_PPS, (long long)ALLOW_CACHE_MAX_IP_BPS);
-            }
+            audit_warn(warnings,
+                       "Filter #%d ALLOW has allow_time=%d but its rate threshold exceeds ALLOW_CACHE_MAX_* "
+                       "(flow_pps=%lld flow_bps=%lld ip_pps=%lld ip_bps=%lld); it will never populate the allow cache.",
+                       number, f->allow_time,
+                       (long long)ALLOW_CACHE_MAX_FLOW_PPS, (long long)ALLOW_CACHE_MAX_FLOW_BPS,
+                       (long long)ALLOW_CACHE_MAX_IP_PPS, (long long)ALLOW_CACHE_MAX_IP_BPS);
         }
 #endif
     }

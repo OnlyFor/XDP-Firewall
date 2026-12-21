@@ -10,11 +10,6 @@ _Static_assert(__builtin_offsetof(ip_stats_t, rate) == 0,
                "ip_stats_t must begin with cl_stats_t");
 #endif
 
-static __always_inline int rl_exceeds(u64 pps, u64 bps, u64 max_pps, u64 max_bps)
-{
-    return (max_pps > 0 && pps > max_pps) || (max_bps > 0 && bps > max_bps);
-}
-
 static __always_inline void rl_cl_stats_bump(cl_stats_t *stats, u16 pkt_len, u64 now, u64 *pps, u64 *bps)
 {
     *pps = rl_window_bump(&stats->next_update, &stats->pps, &stats->bps, now, pkt_len, bps);

@@ -7,7 +7,8 @@
 #include <xdp/utils/maps.h>
 
 #ifdef ENABLE_FILTERS
-static __always_inline int rl_exceeds(u64 pps, u64 bps, u64 max_pps, u64 max_bps);
+#include <common/rate_limits.h>
+
 static __always_inline int update_flow_stats(u64 *pps, u64 *bps, u32 ip, u16 src_port, u16 dst_port, u8 protocol, u16 pkt_len, u64 now);
 static __always_inline int update_flow6_stats(u64 *pps, u64 *bps, const u128 *ip, u16 src_port, u16 dst_port, u8 protocol, u16 pkt_len, u64 now);
 #ifdef ENABLE_OUTBOUND_UDP_UNCONN_IP_RL
