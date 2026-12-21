@@ -11,6 +11,7 @@
 #define main loader_main
 #include <loader/prog.c>
 #undef main
+#include <loader/utils/service.c>
 
 // Exercise the CLI's real pin validation and publication without touching bpffs.
 // Only path resolution is replaced. Reopen the private kernel maps by ID.
@@ -19,7 +20,13 @@ int bpf_obj_get(const char *path)
 {
     const char prefix[] = XDP_MAP_PIN_DIR "/";
     assert(cli_prog && !strncmp(path, prefix, sizeof(prefix) - 1));
-    int fd = get_map_fd(cli_prog, path + sizeof(prefix) - 1);
+    const char *name = path + sizeof(prefix) - 1;
+    size_t i = 0;
+    while (i < PIN_COUNT && strcmp(name, pins[i])) i++;
+    assert(i < PIN_COUNT);
+    struct bpf_map *map = pin_source(get_bpf_obj(cli_prog), name);
+    assert(map);
+    int fd = bpf_map__fd(map);
     assert(fd >= 0);
     return bpf_map_get_fd_by_id(map_id(fd));
 }
@@ -173,6 +180,31 @@ static void check_ban_lifecycle(struct xdp_program *prog, policy_maps_t *m)
         assert(!set_manual_block(&peer, &ip, 60));
         assert(!bpf_map_lookup_elem(peer.block, &ip, &until) && until > get_boot_nano_time());
         assert(!set_manual_block(&peer, &other, 0));
+        // A manual ban can coexist with both partial strike histories.
+#ifdef ENABLE_ABUSE_STRIKES
+        int abuse = get_map_fd(prog, PEER_PIN(abuse, v6));
+        abuse_state_t score = {.score = 9, .expire = until};
+        assert(!bpf_map_update_elem(abuse, &ip, &score, BPF_ANY));
+        assert(!bpf_map_update_elem(abuse, &other, &score, BPF_ANY));
+#endif
+#ifdef ENABLE_PORT_SCAN_STRIKES
+        int scan = get_map_fd(prog, PEER_PIN(port_scan, v6));
+        port_scan_state_t history = {.strikes = 2, .last_dport = 80, .prev_dport = 443, .expire = until};
+        assert(!bpf_map_update_elem(scan, &ip, &history, BPF_ANY));
+        assert(!bpf_map_update_elem(scan, &other, &history, BPF_ANY));
+#endif
+        cli_prog = prog;
+        assert(clear_manual_block(&peer, &ip) == 1);
+        cli_prog = NULL;
+#ifdef ENABLE_ABUSE_STRIKES
+        assert(bpf_map_lookup_elem(abuse, &ip, &score) == -ENOENT);
+        assert(!bpf_map_lookup_elem(abuse, &other, &score) && score.score == 9);
+#endif
+#ifdef ENABLE_PORT_SCAN_STRIKES
+        assert(bpf_map_lookup_elem(scan, &ip, &history) == -ENOENT);
+        assert(!bpf_map_lookup_elem(scan, &other, &history) && history.strikes == 2);
+#endif
+        assert(!bpf_map_update_elem(peer.block, &ip, &until, BPF_NOEXIST));
         // Interrupted userspace guard and an expired ban sharing the same key.
         owner = BAN_GUARD_MANUAL;
         assert(!bpf_map_update_elem(peer.guard, &ip, &owner, BPF_NOEXIST));

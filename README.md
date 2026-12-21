@@ -785,6 +785,13 @@ an active ban. Both operations skip the flow table scan. If revocation fails,
 the ban stays in place and the command reports an error. Mode 4 explicitly
 evicts cached flows without changing the ban.
 
+Manual unblock also tries to delete that source's abuse score, scan history
+and unconnected UDP confirmation history before removing the ban. Automatic
+escalation normally clears only the score that triggered it. Missing or
+incompatible history pins produce warnings and do not prevent unblocking.
+Restart the updated loader to publish the new pins. An unblock does not
+reset unrelated rate limits or prevent fresh violations.
+
 ### Static IPv4 source denies
 
 **Check your management IP and outbound dependencies first.** Stage 2 checks

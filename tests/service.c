@@ -49,13 +49,18 @@ int bpf_obj_get(const char *path)
 
 static void test_service_layouts(void)
 {
-    for (size_t missing = 0; missing <= 4; missing += 2)
+    for (size_t missing = 0; missing <= 8; missing += 2)
     {
         size_t slots = PIN_COUNT - missing;
         struct service_state state = {.stats_id = 42, .pin_count = slots};
         int indices[MAX_INTERFACES] = {9, 12};
         ssize_t size = sizeof(state) - missing * sizeof(u32);
         memcpy((char *)&state + size - sizeof(indices), indices, sizeof(indices));
+        if (missing == 2)
+        {
+            assert(!valid_service_state(&state, size));
+            continue;
+        }
         assert(!valid_service_state(&state, size - 1));
         assert(!valid_service_state(&state, size + 1));
         state.pin_count++;

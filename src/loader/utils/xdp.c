@@ -885,6 +885,12 @@ int get_map_fd_pin(const char* pin_dir, const char* map_name)
         if (info.type != BPF_MAP_TYPE_LRU_HASH || info.key_size != key ||
             info.value_size != sizeof(udp_admission_t)) goto invalid;
     }
+    else if (IS_PEER_PIN(map_name, abuse) || IS_PEER_PIN(map_name, port_scan))
+    {
+        u32 key = map_name[strlen(map_name)-1] == '6' ? sizeof(u128) : sizeof(u32);
+        u32 value = IS_PEER_PIN(map_name, abuse) ? sizeof(abuse_state_t) : sizeof(port_scan_state_t);
+        if (info.type != BPF_MAP_TYPE_LRU_HASH || info.key_size != key || info.value_size != value) goto invalid;
+    }
     else if (IS_PEER_PIN(map_name, udp_unconn_ip_stats))
     {
         u32 key = !strcmp(map_name, PEER_PIN(udp_unconn_ip_stats, 1)) ? sizeof(u128) : sizeof(u32);
@@ -1063,6 +1069,18 @@ static int revoke_peer_grants(const peer_maps_t *m, const void *ip, int revoke_u
     return failed ? -1 : 0;
 }
 
+#if defined(ENABLE_UDP_UNCONN_CONFIRM) || defined(ENABLE_ABUSE_STRIKES) || defined(ENABLE_PORT_SCAN_STRIKES)
+// History pins may be absent on older loaders. Try each independently
+// while the guard and ban still hold, without blocking emergency removal.
+static void reset_peer_history(const char *name, const void *ip)
+{
+    int fd = get_map_fd_pin(XDP_MAP_PIN_DIR, name);
+    if (fd < 0 || (bpf_map_delete_elem(fd, ip) && errno != ENOENT))
+        fprintf(stderr, "[WARNING] Could not reset %s during unblock: %s.\n", name, strerror(errno));
+    if (fd >= 0) close(fd);
+}
+#endif
+
 // TCP and UDP tuples require a matching nonzero admission ID. Re-admission
 // allocates a fresh ID, so unblocking never needs to walk the tuple LRU.
 // Hold the manual marker across grant revocation, including the first
@@ -1079,12 +1097,13 @@ int clear_manual_block(const peer_maps_t *m, const void *ip)
         if (now && (!ban_in_force(until, now) || !revoke_peer_grants(m, ip, 1, 0)))
         {
 #ifdef ENABLE_UDP_UNCONN_CONFIRM
-            // Best effort while the ban and manual guard still hold. Do not let
-            // a missing optional pin prevent an emergency unblock.
-            int fd = get_map_fd_pin(XDP_MAP_PIN_DIR, PEER_PIN(udp_unconn_ip_stats, m->v6));
-            if (fd < 0 || (bpf_map_delete_elem(fd, ip) && errno != ENOENT))
-                fprintf(stderr, "[WARNING] Could not reset unconnected UDP rate history during unblock.\n");
-            if (fd >= 0) close(fd);
+            reset_peer_history(PEER_PIN(udp_unconn_ip_stats, m->v6), ip);
+#endif
+#ifdef ENABLE_ABUSE_STRIKES
+            reset_peer_history(PEER_PIN(abuse, m->v6), ip);
+#endif
+#ifdef ENABLE_PORT_SCAN_STRIKES
+            reset_peer_history(PEER_PIN(port_scan, m->v6), ip);
 #endif
             ret = delete_matching_block(m->block, ip, until);
         }

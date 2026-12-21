@@ -10,7 +10,7 @@
 #undef main
 #undef lock_policy
 
-enum { LOCAL = 1, ENABLED, FLOW4, FLOW6, SHIELD, BLOCK, POLICY, SHIELD6, BLOCK6, RANGES, UDP4, UDP6, GUARD, GUARD6, UNCONN4, UNCONN6 };
+enum { LOCAL = 1, ENABLED, FLOW4, FLOW6, SHIELD, BLOCK, POLICY, SHIELD6, BLOCK6, RANGES, UDP4, UDP6, GUARD, GUARD6, UNCONN4, UNCONN6, ABUSE4, ABUSE6, SCAN4, SCAN6 };
 static u32 owner;
 static int guard_error;
 static unsigned char keys[MAX_MY_IPS + MAX_MY_IP6S][16];
@@ -30,6 +30,7 @@ static int protocol, blocked, shielded, expired, deleted;
 static int bad_size, udp_error, changed_ban, block_error, retained;
 static u64 udp_token = 7;
 static int unban, unban_step, fail_shield, history_reset;
+static int missing_abuse, strike_reset;
 static unsigned char unban_ip[16];
 
 static int key_index(const void *key)
@@ -58,6 +59,10 @@ int bpf_obj_get(const char *path)
     if (!strcmp(name, "map_range_drop")) return RANGES;
     if (!strcmp(name, "map_udp_unconn_ip_stats")) return UNCONN4;
     if (!strcmp(name, "map_udp_unconn_ip_stats6")) return UNCONN6;
+    if (IS_PEER_PIN(name, abuse)) return missing_abuse ? fail(ENOENT) :
+        (!strcmp(name, "map_abuse") ? ABUSE4 : ABUSE6);
+    if (!strcmp(name, "map_port_scan")) return SCAN4;
+    if (!strcmp(name, "map_port_scan6")) return SCAN6;
     if (!strcmp(name, "map_udp_id")) return UDP4;
     if (!strcmp(name, "map_udp_id6")) return UDP6;
     if (!strcmp(name, "map_ban_guard")) return GUARD;
@@ -96,6 +101,12 @@ int bpf_obj_get_info_by_fd(int fd, void *data, __u32 *len)
         info->type = fd == GUARD || fd == GUARD6 ? BPF_MAP_TYPE_HASH : BPF_MAP_TYPE_LRU_HASH;
         info->key_size = fd == BLOCK6 || fd == GUARD6 ? 16 : 4;
         info->value_size = fd == GUARD || fd == GUARD6 ? 4 : 8;
+        return 0;
+    }
+    if (fd >= ABUSE4 && fd <= SCAN6)
+    {
+        info->key_size = fd == ABUSE4 || fd == SCAN4 ? 4 : 16;
+        info->value_size = fd <= ABUSE6 ? sizeof(abuse_state_t) : sizeof(port_scan_state_t);
         return 0;
     }
     if (fd == UNCONN4 || fd == UNCONN6)
@@ -279,6 +290,15 @@ int bpf_map_update_elem(int fd, const void *key, const void *value, __u64 flags)
 
 int bpf_map_delete_elem(int fd, const void *key)
 {
+    if (fd >= ABUSE4 && fd <= SCAN6)
+    {
+        assert(owner == BAN_GUARD_MANUAL && blocked && unban_step == !retained);
+        assert(!memcmp(key, unban_ip, unban == 6 ? 16 : 4));
+        int abuse = fd <= ABUSE6;
+        assert(fd == (abuse ? ABUSE4 : SCAN4) + (unban == 6));
+        strike_reset |= abuse ? 1 : 2;
+        return missing_abuse ? fail(EIO) : 0;
+    }
     if (fd == UNCONN4 || fd == UNCONN6)
     {
         assert(owner == BAN_GUARD_MANUAL && blocked && fd == (unban == 6 ? UNCONN6 : UNCONN4));
@@ -490,10 +510,21 @@ static void test_unban(int v6)
     fail_shield = optind = 0;
     changed_ban = 1;
     assert(xdpfw_del_main(n, args) && blocked && unban_step == 1 && !owner);
-    changed_ban = unban_step = optind = history_reset = 0;
+    changed_ban = unban_step = optind = history_reset = strike_reset = 0;
     assert(!xdpfw_del_main(n, args) && !blocked && unban_step == 2 && !owner);
 #ifdef ENABLE_UDP_UNCONN_CONFIRM
     assert(history_reset == 1);
+#endif
+#ifdef ENABLE_ABUSE_STRIKES
+    assert(strike_reset & 1);
+#endif
+#ifdef ENABLE_PORT_SCAN_STRIKES
+    assert(strike_reset & 2);
+    // Missing abuse pin and failed scan delete must not strand a ban.
+    missing_abuse = blocked = 1;
+    unban_step = optind = strike_reset = 0;
+    assert(!xdpfw_del_main(n, args) && !blocked && !owner && strike_reset == 2);
+    missing_abuse = 0;
 #endif
     unban = 0;
 }
