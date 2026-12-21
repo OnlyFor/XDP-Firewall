@@ -426,6 +426,12 @@ TCP_JUNK_PORTS(JUNK_ASSERT_NO_OUTBOUND_OVERLAP_PORT, JUNK_ASSERT_NO_OUTBOUND_OVE
 #ifdef ENABLE_UDP_JUNK_FILTER
 UDP_JUNK_PORTS(JUNK_ASSERT_NO_OUTBOUND_OVERLAP_PORT, JUNK_ASSERT_NO_OUTBOUND_OVERLAP_RANGE)
 #endif
+#ifdef ENABLE_QUIC_PREFILTER
+#define QUIC_ASSERT_NO_OUTBOUND_OVERLAP_PORT(p, ...) \
+    _Static_assert((p) < OUTBOUND_PORT_MIN || (p) > OUTBOUND_PORT_MAX, \
+                   "OUTBOUND_PORT_MIN..OUTBOUND_PORT_MAX must not overlap QUIC UDP port " #p);
+QUIC_UDP_PORTS(QUIC_ASSERT_NO_OUTBOUND_OVERLAP_PORT, 0)
+#endif
 // 出站旁路命中后将对端 IP 写入 map_allow_ip/map_allow_ip6 的护盾时长（秒，0 = 关闭）：
 // 防止下载/同步途中因偶发异常包触发 Stage 5/6 junk_block_src，或因连接关闭后的滞后在途包
 // 落入 Stage 7 动态规则（rule.block_time > 0）将合法对端拉黑进 map_block；
