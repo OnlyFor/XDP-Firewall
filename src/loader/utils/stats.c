@@ -8,7 +8,7 @@
 static struct timespec last_update_time = {0};
 static int has_last_sample = 0;
 static u64 last_cnt[XDP_REASON_MAX] = {0};
-enum { BAN_BUSY, BAN_FULL, BAN_ERROR_COUNT, BAN_APPLIED, BAN_CANCELLED, BAN_COUNTERS };
+enum { BAN_BUSY, BAN_FULL, BAN_ERROR_COUNT, BAN_APPLIED, BAN_CANCELLED, LOG_DROPPED, BAN_COUNTERS };
 static u64 last_ban[BAN_COUNTERS] = {0};
 
 static int has_last_logged = 0;
@@ -187,6 +187,7 @@ int calc_stats(int map_stats, int cpus, int per_second, const char *log_file, u6
         ban_total[BAN_ERROR_COUNT] += stats[i].ban_error;
         ban_total[BAN_APPLIED] += stats[i].ban_applied;
         ban_total[BAN_CANCELLED] += stats[i].ban_cancelled;
+        ban_total[LOG_DROPPED] += stats[i].log_dropped;
     }
     free(stats);
 
@@ -386,6 +387,12 @@ int calc_stats(int map_stats, int cpus, int per_second, const char *log_file, u6
         snprintf(bans + used, sizeof(bans) - used,
                  "  |  Bans (total) total=%llu restored=%llu applied=%llu cancelled=%llu",
                  restored + ban_val[BAN_APPLIED], restored, ban_val[BAN_APPLIED], ban_val[BAN_CANCELLED]);
+    }
+    if (ban_val[LOG_DROPPED])
+    {
+        used = strlen(bans);
+        snprintf(bans + used, sizeof(bans) - used, "  |  Logs dropped (%s)=%llu",
+                 period, ban_val[LOG_DROPPED]);
     }
     int is_tty = isatty(STDOUT_FILENO);
     if (is_tty)

@@ -77,6 +77,10 @@ static __always_inline int log_filter_msg(struct iphdr* iph, struct ipv6hdr* iph
 
         bpf_ringbuf_submit(e, 0);
     }
+    else
+    {
+        record_log_drop();
+    }
 
     return 0;
 }

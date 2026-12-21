@@ -23,6 +23,15 @@ struct bpf_iter_num {
 
 #include <xdp/utils/maps.h>
 
+#if defined(ENABLE_FILTERS) && defined(ENABLE_FILTER_LOGGING)
+static __always_inline void record_log_drop(void)
+{
+    u32 zero = 0;
+    stats_t *stats = bpf_map_lookup_elem(&map_stats, &zero);
+    if (stats) stats->log_dropped++;
+}
+#endif
+
 #ifdef ENABLE_ARP_FILTER
 static __always_inline int is_arp_filter_enabled(void)
 {

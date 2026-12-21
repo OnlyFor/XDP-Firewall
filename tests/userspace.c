@@ -28,7 +28,7 @@ static u32 generation;
 static int writes;
 static int fail_key = -1;
 static lpm_trie_key_t range_key;
-static u64 mock_extra_drop = 0, mock_busy = 0, mock_full, mock_error, mock_applied, mock_cancelled;
+static u64 mock_extra_drop = 0, mock_busy = 0, mock_full, mock_error, mock_applied, mock_cancelled, mock_log_dropped;
 static int mock_rb_queued = 0;
 static int mock_rb_epfd = -1;
 static size_t mock_rb_last_max = 0;
@@ -104,6 +104,7 @@ int bpf_map_lookup_elem(int fd, const void *key, void *value)
             stats[i].ban_busy = mock_busy;
             stats[i].ban_applied = mock_applied;
             stats[i].ban_cancelled = mock_cancelled;
+            stats[i].log_dropped = mock_log_dropped;
         }
         if (i == possible_cpus - 1)
         {
@@ -1038,11 +1039,13 @@ static void test_maps(void)
             pos = lseek(sep_fd, 0, SEEK_END);
             mock_applied += 2;
             mock_cancelled++;
+            mock_log_dropped += 5;
             assert(!calc_stats(3, possible_cpus, per_sec, separate_log, 128));
             memset(buf, 0, sizeof(buf));
             assert(pread(sep_fd, buf, sizeof(buf) - 1, pos) > 0);
             assert(strstr(buf, per_sec ? "Auto bans (delta) applied=2 cancelled=1" :
                                          "Bans (total) total=130 restored=128 applied=2 cancelled=1"));
+            assert(strstr(buf, per_sec ? "Logs dropped (delta)=5" : "Logs dropped (total)=5"));
             if (per_sec) assert(!strstr(buf, "restored="));
             else
             {
@@ -1055,7 +1058,7 @@ static void test_maps(void)
             }
         }
 
-        mock_busy = mock_full = mock_error = mock_applied = mock_cancelled = 0;
+        mock_busy = mock_full = mock_error = mock_applied = mock_cancelled = mock_log_dropped = 0;
         // Verify unlink() rotation recovery after LOG_RECHECK_SEC and sub-1 PPS ("<1") formatting.
         reset_stats_state();
         assert(calc_stats(3, possible_cpus, 1, separate_log, 0) == 0);

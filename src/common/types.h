@@ -162,6 +162,7 @@ struct stats
     // Separate diagnostics: never double-count a packet in the verdict totals.
     u64 ban_busy, ban_full, ban_error;
     u64 ban_applied, ban_cancelled;
+    u64 log_dropped;
 } typedef stats_t;
 
 struct cl_stats

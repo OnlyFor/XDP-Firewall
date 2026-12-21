@@ -391,6 +391,10 @@ __noinline int block_src4_with_log(
         e->length = (int)pkt_len;
         bpf_ringbuf_submit(e, 0);
     }
+    else
+    {
+        record_log_drop();
+    }
 #else
     (void)daddr;
     (void)sport;
@@ -458,6 +462,10 @@ static __noinline enum block_result block_src6_with_log(
         memcpy(e->dst_ip6, dst_ip6, sizeof(e->dst_ip6));
         e->length = (int)pkt_len;
         bpf_ringbuf_submit(e, 0);
+    }
+    else
+    {
+        record_log_drop();
     }
 #else
     (void)dst_ip6;
