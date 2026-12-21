@@ -5059,7 +5059,7 @@ int main(void)
             assert(counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE] == ab_cnt3 && mock_block_updates == ab_blks3);
             // Simulate a packet timestamped just before another CPU scored the SYN.
             assert(!abuse_strike_update(&map_abuse, &ab_src, (1U << 16) | ABUSE_WEIGHT_HALF_SYN, mock_time_ns - 1));
-            assert(((abuse_state_t *)lookup(&map_abuse, &ab_src))->score == ABUSE_WEIGHT_HALF_SYN);
+            assert(abuse_points(lookup(&map_abuse, &ab_src)) == ABUSE_WEIGHT_HALF_SYN);
             for (int k = 0; k < 3; k++)
             {
                 mock_time_ns += NANO_TO_SEC + 1000;
@@ -5081,14 +5081,14 @@ int main(void)
                 ot->syn = 1; ot->ack = 0; ot->fin = 0; ot->rst = 0;
                 assert(run(ort, ort_len) == XDP_PASS);
                 abuse_state_t *st_probe = lookup(&map_abuse, &ab_src);
-                assert(st_probe && st_probe->score == ABUSE_WEIGHT_HALF_SYN && st_probe->last_syn_ts != 0);
+                assert(st_probe && abuse_points(st_probe) == ABUSE_WEIGHT_HALF_SYN && st_probe->last_syn_ts != 0);
                 mock_sock.state = BPF_TCP_ESTABLISHED;
                 ot->syn = 0;
                 if (k & 1) { ot->ack = 1; ot->fin = 1; ot->rst = 0; }
                 else       { ot->ack = 1; ot->fin = 0; ot->rst = 1; }
                 assert(run(ort, ort_len) == XDP_PASS);
                 st_probe = lookup(&map_abuse, &ab_src);
-                assert(st_probe && st_probe->score == 0 && st_probe->last_syn_ts == 0);
+                assert(st_probe && st_probe->tally == 0 && st_probe->last_syn_ts == mock_time_ns);
             }
             assert(counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE] == ab_cnt_probe && mock_block_updates == ab_blks_probe);
             // Unrelated malformed score (+3) + SYN (+2) = 5; FIN+ACK refunds only 2 (-> 3),
@@ -5100,13 +5100,68 @@ int main(void)
             ot->syn = 1; ot->ack = 0; ot->fin = 0; ot->rst = 0;
             assert(run(ort, ort_len) == XDP_PASS);
             abuse_state_t *st_mix = lookup(&map_abuse, &ab_src);
-            assert(st_mix && st_mix->score == ABUSE_WEIGHT_MALFORMED + ABUSE_WEIGHT_HALF_SYN);
+            assert(st_mix && abuse_points(st_mix) == ABUSE_WEIGHT_MALFORMED + ABUSE_WEIGHT_HALF_SYN);
             mock_sock.state = BPF_TCP_ESTABLISHED;
             ot->syn = 0; ot->ack = 1; ot->fin = 1; ot->rst = 0;
             assert(run(ort, ort_len) == XDP_PASS);
-            assert(st_mix->score == ABUSE_WEIGHT_MALFORMED && st_mix->last_syn_ts == 0);
+            assert(st_mix->tally == ABUSE_WEIGHT_MALFORMED && st_mix->last_syn_ts == mock_time_ns);
             assert(run(ort, ort_len) == XDP_PASS);
-            assert(st_mix->score == ABUSE_WEIGHT_MALFORMED && st_mix->last_syn_ts == 0);
+            assert(st_mix->tally == ABUSE_WEIGHT_MALFORMED && st_mix->last_syn_ts == mock_time_ns);
+            // f) Short allow_time (5s) with normal data connections every 8s: ESTABLISHED ACK
+            //    refunds the pending SYN before seeding the cache, so cached FIN+ACK never causes a ban.
+            mock_reset_abuse();
+            filter.allow_time = 5;
+            u64 ab_cnt_short = counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE];
+            int ab_blks_short = mock_block_updates;
+            for (int k = 0; k < 6; k++)
+            {
+                mock_time_ns += 8 * NANO_TO_SEC;
+                ot->source = htons((u16)(41000 + k));
+                mock_sock.state = BPF_TCP_LISTEN;
+                ot->syn = 1; ot->ack = 0; ot->fin = 0; ot->rst = 0;
+                assert(run(ort, ort_len) == XDP_PASS);
+                abuse_state_t *st_s = lookup(&map_abuse, &ab_src);
+                assert(st_s && abuse_points(st_s) == ABUSE_WEIGHT_HALF_SYN);
+                mock_sock.state = BPF_TCP_ESTABLISHED;
+                ot->syn = 0; ot->ack = 1; ot->fin = 0; ot->rst = 0;
+                assert(run(ort, ort_len) == XDP_PASS);
+                assert(st_s->tally == 0);
+                // Subsequent FIN+ACK hits the allow cache; score remains 0.
+                ot->fin = 1;
+                assert(run(ort, ort_len) == XDP_PASS);
+                assert(st_s->tally == 0);
+            }
+            assert(counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE] == ab_cnt_short &&
+                   mock_block_updates == ab_blks_short);
+            filter.allow_time = 60;
+            // g) Tag isolation & cooldown preservation: a different source port cannot refund
+            //    another connection's SYN, and refunding preserves the 1s SYN scoring cooldown.
+            mock_reset_abuse();
+            mock_time_ns += 6 * NANO_TO_SEC;
+            ot->source = htons(42001);
+            mock_sock.state = BPF_TCP_LISTEN;
+            ot->syn = 1; ot->ack = 0; ot->fin = 0; ot->rst = 0;
+            assert(run(ort, ort_len) == XDP_PASS);
+            abuse_state_t *st_tag = lookup(&map_abuse, &ab_src);
+            assert(st_tag && abuse_points(st_tag) == ABUSE_WEIGHT_HALF_SYN);
+            // Conn B (different sport) ESTABLISHED FIN+ACK must NOT refund Conn A's pending SYN.
+            ot->source = htons(42002);
+            mock_sock.state = BPF_TCP_ESTABLISHED;
+            ot->syn = 0; ot->ack = 1; ot->fin = 1; ot->rst = 0;
+            assert(run(ort, ort_len) == XDP_PASS);
+            assert(abuse_points(st_tag) == ABUSE_WEIGHT_HALF_SYN);
+            // Conn A ESTABLISHED FIN+ACK refunds Conn A's SYN while keeping last_syn_ts intact.
+            ot->source = htons(42001);
+            assert(run(ort, ort_len) == XDP_PASS);
+            assert(st_tag->tally == 0 && st_tag->last_syn_ts == mock_time_ns);
+            // Conn C SYN within 1s after refund is still suppressed by the cooldown.
+            mock_time_ns += 1000;
+            ot->source = htons(42003);
+            mock_sock.state = BPF_TCP_LISTEN;
+            ot->syn = 1; ot->ack = 0; ot->fin = 0; ot->rst = 0;
+            assert(run(ort, ort_len) == XDP_PASS);
+            assert(st_tag->tally == 0);
+            ot->source = htons(40000);
             mock_sock.state = BPF_TCP_LISTEN;
             ot->syn = 1; ot->ack = 0; ot->fin = 0; ot->rst = 0;
 #endif

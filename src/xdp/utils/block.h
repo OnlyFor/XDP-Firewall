@@ -581,45 +581,68 @@ static __always_inline void junk_block_src(struct iphdr* iph, struct ipv6hdr* ip
 #endif
 
 #ifdef ENABLE_ABUSE_STRIKES
-// Inline the update into each family scorer to avoid a nested BPF call.
-// The initial map value leaves the stack before the ban path runs.
-static __always_inline int abuse_strike_update(void *map, const void *key, u32 weight_and_syn, u64 now)
+// The map key already identifies the source and family. Keep one refundable
+// SYN per source, using both ports and a folded destination (not a flow ID).
+// A nonzero tag leaves the low 16 bits free for the score.
+static __always_inline u64 abuse_syn_tag(const struct iphdr *iph, const u128 *dst_ip6,
+                                         u16 sport, u16 dport)
 {
-    u16 weight = (u16)(weight_and_syn & 0xFFFFU);
-    int is_syn = (int)(weight_and_syn >> 16);
+    u32 addr = 0;
+    if (iph) addr = iph->daddr;
+#ifdef ENABLE_IPV6
+    else
+    {
+        u32 words[4];
+        memcpy(words, dst_ip6, sizeof(words));
+        addr = words[0] ^ words[1] ^ words[2] ^ words[3];
+    }
+#else
+    (void)dst_ip6;
+#endif
+    u16 dest = (u16)(addr ^ (addr >> 16));
+    return ((u64)pack_ports(sport, dport) << 32) | ((u64)(dest ? dest : 1) << 16);
+}
+
+// Inline the update into each family scorer to avoid a nested BPF call.
+// Publish points and the tag together so a refund cannot clear a new strike.
+static __always_inline int abuse_strike_update(void *map, const void *key, u64 strike, u64 now)
+{
+    u16 weight = (u16)strike;
+    u64 tag = strike & ~0xffffULL;
     u64 win_ns = (u64)ABUSE_STRIKE_WINDOW_SEC * NANO_TO_SEC;
     abuse_state_t *st = bpf_map_lookup_elem(map, key);
-    if (st)
+    if (st && now <= st->expire)
     {
-        if (now > st->expire)
-        {
-            st->expire = now + win_ns;
-            st->retry_after = weight >= ABUSE_STRIKE_THRESHOLD ? now + NANO_TO_SEC / 4 : 0;
-            st->last_syn_ts = is_syn ? now : 0;
-            st->score = weight;
-            return (st->score >= ABUSE_STRIKE_THRESHOLD) ? (int)st->score : 0;
-        }
-        if (st->score >= ABUSE_STRIKE_THRESHOLD)
+        u64 old = *(volatile u64 *)&st->tally;
+        if ((u16)old >= ABUSE_STRIKE_THRESHOLD)
         {
             if (now < st->retry_after) return -1;
             st->retry_after = now + NANO_TO_SEC / 4;
-            return (int)st->score;
+            return (u16)old;
         }
-        // Another CPU can publish a newer timestamp before this packet runs.
-        if (is_syn && st->last_syn_ts && now < st->last_syn_ts + NANO_TO_SEC)
+        if (tag)
         {
-            return 0;
+            u64 last = *(volatile u64 *)&st->last_syn_ts;
+            if ((last && now < last + NANO_TO_SEC) ||
+                __sync_val_compare_and_swap(&st->last_syn_ts, last, now) != last)
+                return 0;
         }
-        if (is_syn)
+        // Retry once if a concurrent refund or another scorer won.
+#pragma unroll
+        for (int i = 0; i < 2; i++)
         {
-            st->last_syn_ts = now;
-        }
-        u32 next_score = (u32)st->score + weight;
-        st->score = (next_score > 65535U) ? 65535U : (u16)next_score;
-        if (st->score >= ABUSE_STRIKE_THRESHOLD)
-        {
-            st->retry_after = now + NANO_TO_SEC / 4;
-            return (int)st->score;
+            u32 sum = (u16)old + (u32)weight;
+            u16 points = sum > 65535U ? 65535U : (u16)sum;
+            u64 next = (tag ? tag : (old & ~0xffffULL)) | points;
+            u64 seen = __sync_val_compare_and_swap(&st->tally, old, next);
+            if (seen == old)
+            {
+                if (points < ABUSE_STRIKE_THRESHOLD) return 0;
+                st->retry_after = now + NANO_TO_SEC / 4;
+                return points;
+            }
+            if ((u16)seen >= ABUSE_STRIKE_THRESHOLD) return -1;
+            old = seen;
         }
         return 0;
     }
@@ -627,21 +650,22 @@ static __always_inline int abuse_strike_update(void *map, const void *key, u32 w
     abuse_state_t init = {
         .expire = now + win_ns,
         .retry_after = weight >= ABUSE_STRIKE_THRESHOLD ? now + NANO_TO_SEC / 4 : 0,
-        .last_syn_ts = is_syn ? now : 0,
-        .score = weight,
+        .last_syn_ts = tag ? now : 0,
+        .tally = strike,
     };
-    bpf_map_update_elem(map, key, &init, BPF_NOEXIST);
+    if (st) *st = init;
+    else bpf_map_update_elem(map, key, &init, BPF_NOEXIST);
     return (weight >= ABUSE_STRIKE_THRESHOLD) ? (int)weight : 0;
 }
 
 // Scorers return zero to continue, a negative value during retry backoff,
 // or the positive score to report when attempting a ban.
-static __noinline int abuse_score4(u32 saddr, u32 weight_and_syn, u64 now)
+static __noinline int abuse_score4(u32 saddr, u64 strike, u64 now)
 {
     if (is_non_blockable_src4(saddr)) return 0;
     shield_value_t *allow_exp = bpf_map_lookup_elem(&map_allow_ip, &saddr);
     if (shield_valid(allow_exp, now)) return 0;
-    return abuse_strike_update(&map_abuse, &saddr, weight_and_syn, now);
+    return abuse_strike_update(&map_abuse, &saddr, strike, now);
 }
 
 static __noinline int abuse_ban4(u64 addrs, u64 now, u64 ports_proto_len, int score)
@@ -659,12 +683,12 @@ static __noinline int abuse_ban4(u64 addrs, u64 now, u64 ports_proto_len, int sc
 }
 
 #ifdef ENABLE_IPV6
-static __noinline int abuse_score6(const u128 *src_ip6, u32 weight_and_syn, u64 now)
+static __noinline int abuse_score6(const u128 *src_ip6, u64 strike, u64 now)
 {
     if (is_non_blockable_src6(src_ip6)) return 0;
     shield_value_t *allow_exp6 = bpf_map_lookup_elem(&map_allow_ip6, src_ip6);
     if (shield_valid(allow_exp6, now)) return 0;
-    return abuse_strike_update(&map_abuse6, src_ip6, weight_and_syn, now);
+    return abuse_strike_update(&map_abuse6, src_ip6, strike, now);
 }
 
 static __noinline int abuse_ban6(const u128 *src_ip6, const u128 *dst_ip6, u64 now,
@@ -684,47 +708,29 @@ static __noinline int abuse_ban6(const u128 *src_ip6, const u128 *dst_ip6, u64 n
 #endif
 
 #if defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && defined(ENABLE_ALLOW_CACHE)
-static __always_inline void abuse_refund_syn_impl(void *map, const void *key, u64 now)
+static __always_inline void abuse_refund_syn_impl(void *map, const void *key, u64 tag, u64 now)
 {
     abuse_state_t *st = bpf_map_lookup_elem(map, key);
-    if (!st || now > st->expire || !st->last_syn_ts)
-    {
-        return;
-    }
-    st->last_syn_ts = 0;
-    st->score = (st->score > ABUSE_WEIGHT_HALF_SYN) ? (u16)(st->score - ABUSE_WEIGHT_HALF_SYN) : 0;
+    if (!st || now > st->expire || now < st->last_syn_ts) return;
+    u64 old = *(volatile u64 *)&st->tally;
+    if ((old & ~0xffffULL) != tag) return;
+    u16 score = (u16)old;
+    u64 next = score > ABUSE_WEIGHT_HALF_SYN ? score - ABUSE_WEIGHT_HALF_SYN : 0;
+    // Concurrent ACK, FIN and RST packets can claim the same credit only once.
+    __sync_val_compare_and_swap(&st->tally, old, next);
 }
 
-static __noinline void abuse_refund_syn4(u32 saddr, u64 now)
+static __noinline void abuse_refund_syn4(u32 saddr, u64 tag, u64 now)
 {
-    abuse_refund_syn_impl(&map_abuse, &saddr, now);
+    abuse_refund_syn_impl(&map_abuse, &saddr, tag, now);
 }
 
 #ifdef ENABLE_IPV6
-static __noinline void abuse_refund_syn6(const u128 *src_ip6, u64 now)
+static __noinline void abuse_refund_syn6(const u128 *src_ip6, u64 tag, u64 now)
 {
-    abuse_refund_syn_impl(&map_abuse6, src_ip6, now);
+    abuse_refund_syn_impl(&map_abuse6, src_ip6, tag, now);
 }
 #endif
-
-static __always_inline void abuse_refund_syn(struct iphdr *iph, struct ipv6hdr *iph6,
-                                             const u128 *src_ip6, u64 now)
-{
-#ifndef ENABLE_IPV6
-    (void)iph6;
-    (void)src_ip6;
-#endif
-    if (iph)
-    {
-        abuse_refund_syn4(iph->saddr, now);
-    }
-#ifdef ENABLE_IPV6
-    else if (iph6)
-    {
-        abuse_refund_syn6(src_ip6, now);
-    }
-#endif
-}
 #endif
 
 // Pack event fields only when a ban is due. The ban helpers recheck the
@@ -739,7 +745,8 @@ static __always_inline int abuse_drop(stats_t *stats, struct iphdr *iph, struct 
     (void)src_ip6;
     (void)dst_ip6;
 #endif
-    u32 packed = ((u32)(is_syn ? 1U : 0U) << 16) | weight;
+    u64 packed = weight;
+    if (is_syn) packed |= abuse_syn_tag(iph, dst_ip6, sport_host, dport_host);
     int rc = 0;
     if (iph)
     {

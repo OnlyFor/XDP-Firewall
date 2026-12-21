@@ -377,6 +377,19 @@ static __always_inline int check_allow_guards(
 #endif
             inbound_state = lookup_inbound_tcp(ctx, iph, iph6, tcph);
 #ifdef ENABLE_TCP_INBOUND_SOCK_CHECK
+#if defined(ENABLE_ABUSE_STRIKES) && defined(ENABLE_ALLOW_CACHE)
+            // Refund before an established ACK can seed the tuple cache.
+            // A connect-only probe may close before sending any such ACK.
+            if (shield_ttl && (inbound_state == INBOUND_TCP_ESTABLISHED ||
+                               inbound_state == INBOUND_TCP_ESTABLISHED_CLOSE))
+            {
+                u64 tag = abuse_syn_tag(iph, dst_ip6, ntohs(src_port), ntohs(dst_port));
+                if (iph) abuse_refund_syn4(iph->saddr, tag, now);
+#ifdef ENABLE_IPV6
+                else abuse_refund_syn6(src_ip6, tag, now);
+#endif
+            }
+#endif
             if (inbound_state == INBOUND_TCP_ESTABLISHED)
             {
                 return XDP_CONTINUE;
@@ -438,12 +451,6 @@ static __always_inline int check_allow_guards(
                        ntohs(src_port), ntohs(dst_port), ABUSE_WEIGHT_HALF_SYN, 1))
         {
             return XDP_DROP;
-        }
-        // A FIN/RST on an established socket proves the 3-way handshake completed;
-        // refund one pending half-SYN strike without clearing unrelated abuse score.
-        if (unlikely(inbound_state == INBOUND_TCP_ESTABLISHED_CLOSE && shield_ttl))
-        {
-            abuse_refund_syn(iph, iph6, src_ip6, now);
         }
 #endif
 #endif

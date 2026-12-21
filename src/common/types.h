@@ -219,10 +219,16 @@ struct abuse_state
 {
     u64 expire;
     u64 retry_after;
-    u64 last_syn_ts;
-    u16 score;
-    u16 _pad[3];
+    u64 last_syn_ts; // Scoring cooldown, independent of the refundable SYN.
+    u64 tally;       // Low 16 bits: score. High 48 bits: pending SYN tag, or zero.
 } typedef abuse_state_t;
+
+_Static_assert(sizeof(abuse_state_t) == 32, "Keep the per-source abuse map footprint stable");
+
+static inline u16 abuse_points(const abuse_state_t *st)
+{
+    return (u16)st->tally;
+}
 
 struct flow
 {

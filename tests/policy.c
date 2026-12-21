@@ -183,7 +183,7 @@ static void check_ban_lifecycle(struct xdp_program *prog, policy_maps_t *m)
         // A manual ban can coexist with both partial strike histories.
 #ifdef ENABLE_ABUSE_STRIKES
         int abuse = get_map_fd(prog, PEER_PIN(abuse, v6));
-        abuse_state_t score = {.score = 9, .expire = until};
+        abuse_state_t score = {.tally = 9, .expire = until};
         assert(!bpf_map_update_elem(abuse, &ip, &score, BPF_ANY));
         assert(!bpf_map_update_elem(abuse, &other, &score, BPF_ANY));
 #endif
@@ -198,7 +198,7 @@ static void check_ban_lifecycle(struct xdp_program *prog, policy_maps_t *m)
         cli_prog = NULL;
 #ifdef ENABLE_ABUSE_STRIKES
         assert(bpf_map_lookup_elem(abuse, &ip, &score) == -ENOENT);
-        assert(!bpf_map_lookup_elem(abuse, &other, &score) && score.score == 9);
+        assert(!bpf_map_lookup_elem(abuse, &other, &score) && abuse_points(&score) == 9);
 #endif
 #ifdef ENABLE_PORT_SCAN_STRIKES
         assert(bpf_map_lookup_elem(scan, &ip, &history) == -ENOENT);
