@@ -288,7 +288,7 @@
 #define PORT_SCAN_RL_MAX     4096  // 每个地址族的扫描计数 LRU 容量
 
 // 慢路径异常行为综合积分（Abuse Strike Counter；设为 0 即编译期关闭）：
-// 累计畸形协议包（+3）、孤儿 TCP 包（+2）与未护盾监听端口纯 SYN（+2，每来源每秒至多一次）。
+// 累计畸形协议包（+3）、孤儿 TCP 包（+2）与未护盾监听端口纯 SYN（+2，每来源每 3 秒至多一次）。
 #define ABUSE_STRIKE_THRESHOLD   10    // 窗口内触发封禁的积分阈值（>= 2 启用，0 = 关闭）
 #define ABUSE_STRIKE_WINDOW_SEC  60    // 统计时间窗口（秒）
 #define ABUSE_STRIKE_BLOCK_TIME  900   // 触发封禁秒数

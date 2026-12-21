@@ -5132,15 +5132,14 @@ int main(void)
             skops.remote_ip4 = ab_src;
             assert(xdpfw_sockops_passive(&skops) == 1);
             assert(abuse_points(st_so) == 3 * ABUSE_WEIGHT_HALF_SYN);
-            // A single real passive handshake clears all 6 pending half-SYN points at once.
+            // A single passive handshake refunds at most 2 * ABUSE_WEIGHT_HALF_SYN (4 of 6 points),
+            // covering SYN retransmissions without letting one handshake launder a full scan burst.
             skops.op = BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB;
             assert(xdpfw_sockops_passive(&skops) == 1);
-            assert(st_so->tally == 0 && st_so->last_syn_ts == mock_time_ns);
-            // Dual-stack AF_INET6 (::ffff:a.b.c.d) also refunds map_abuse.
-            mock_time_ns += 3ULL * NANO_TO_SEC + 1000;
-            assert(run(ort, ort_len) == XDP_PASS);
             assert(abuse_points(st_so) == ABUSE_WEIGHT_HALF_SYN &&
-                   abuse_pending_syn(st_so) == ABUSE_WEIGHT_HALF_SYN);
+                   abuse_pending_syn(st_so) == ABUSE_WEIGHT_HALF_SYN &&
+                   st_so->last_syn_ts == mock_time_ns);
+            // A second handshake via dual-stack AF_INET6 (::ffff:a.b.c.d) clears the remaining 2 points.
             struct bpf_sock_ops skops_mapped = {0};
             skops_mapped.op = BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB;
             skops_mapped.family = 10; // AF_INET6

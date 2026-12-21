@@ -701,9 +701,10 @@ static __always_inline int sockops_refund_active(void)
 }
 
 // Called from BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB once the kernel TCP stack
-// validates the 3-way handshake ACK. Clears all pending_syn points for this
-// source (covering earlier SYN retransmissions) while keeping malformed/orphan
-// points intact. Defers bpf_ktime_get_coarse_ns() until an entry exists.
+// validates the 3-way handshake ACK. Refunds up to 2 * ABUSE_WEIGHT_HALF_SYN
+// from pending_syn and total score together (covering normal SYN retransmissions
+// under the 3s cooldown without letting one handshake launder a full scan burst).
+// Defers bpf_ktime_get_coarse_ns() until an entry exists.
 static __always_inline void abuse_refund_syn_impl(void *map, const void *key)
 {
     abuse_state_t *st = bpf_map_lookup_elem(map, key);
@@ -716,8 +717,12 @@ static __always_inline void abuse_refund_syn_impl(void *map, const void *key)
     {
         u16 pending = (u16)(old >> 16);
         if (!pending) return;
+        u16 cap = (u16)(2U * ABUSE_WEIGHT_HALF_SYN);
+        u16 refund = pending > cap ? cap : pending;
         u16 score = (u16)old;
-        u64 next = score > pending ? (u64)(score - pending) : 0ULL;
+        u16 next_score = score > refund ? (u16)(score - refund) : 0;
+        u16 next_pending = (u16)(pending - refund);
+        u64 next = ((u64)next_pending << 16) | next_score;
         u64 seen = __sync_val_compare_and_swap(&st->tally, old, next);
         if (seen == old) return;
         old = seen;

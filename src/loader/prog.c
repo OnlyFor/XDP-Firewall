@@ -13,6 +13,8 @@
 #include <sys/resource.h>
 #include <sys/sysinfo.h>
 #include <sys/stat.h>
+#include <sys/vfs.h>
+#include <linux/magic.h>
 
 #include <net/if.h>
 
@@ -869,6 +871,26 @@ int main(int argc, char *argv[])
     }
 #endif
 
+#if defined(ENABLE_ABUSE_STRIKES) && defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && defined(ENABLE_ALLOW_CACHE)
+    int sockops_cg2_ok = 0;
+    {
+        struct bpf_program *sockops_prog = bpf_object__find_program_by_name(get_bpf_obj(prog), "xdpfw_sockops_passive");
+        if (sockops_prog)
+        {
+            struct statfs cg_fs;
+            if (statfs("/sys/fs/cgroup", &cg_fs) == 0 && (unsigned long)cg_fs.f_type == CGROUP2_SUPER_MAGIC)
+            {
+                sockops_cg2_ok = 1;
+            }
+            else
+            {
+                bpf_program__set_autoload(sockops_prog, false);
+                log_msg(&cfg, 0, 1, "[WARNING] /sys/fs/cgroup is not cgroup2fs; skipping sock_ops load and disabling half-SYN abuse scoring.");
+            }
+        }
+    }
+#endif
+
     policy_maps_t maps = {0};
     if (prepare_policy(prog, &maps, &cfg) || apply_policy(&maps, &cfg, NULL))
     {
@@ -913,6 +935,7 @@ int main(int argc, char *argv[])
 
 #if defined(ENABLE_ABUSE_STRIKES) && defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && defined(ENABLE_ALLOW_CACHE)
     struct bpf_link *sockops_link = NULL;
+    if (sockops_cg2_ok)
     {
         struct bpf_program *sockops_prog = bpf_object__find_program_by_name(get_bpf_obj(prog), "xdpfw_sockops_passive");
         if (sockops_prog)
@@ -943,7 +966,7 @@ int main(int argc, char *argv[])
                     else
                     {
                         sockops_link = link;
-                        log_msg(&cfg, 2, 0, "Attached sock_ops passive-established refund to /sys/fs/cgroup.");
+                        log_msg(&cfg, 1, 0, "Attached sock_ops passive-established refund to /sys/fs/cgroup (half-SYN abuse scoring active).");
                     }
                 }
             }

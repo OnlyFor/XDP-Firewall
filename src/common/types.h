@@ -219,7 +219,7 @@ struct abuse_state
 {
     u64 expire;
     u64 retry_after;
-    u64 last_syn_ts; // Scoring cooldown (1s per source), independent of pending_syn.
+    u64 last_syn_ts; // Scoring cooldown (3s per source), independent of pending_syn.
     u64 tally;       // Low 16 bits: total score. Bits 16..31: refundable pending half-SYN points.
 } typedef abuse_state_t;
 

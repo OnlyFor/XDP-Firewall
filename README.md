@@ -685,8 +685,8 @@ At 10 points it attempts a 900-second source ban across services.
   on `/sys/fs/cgroup` (cgroup v2). When the kernel TCP stack completes a
   passive 3-way handshake (including IPv4-mapped IPv6 sockets, idle browser
   preconnects, SYN retransmission bursts and short probes), the callback
-  atomically clears all pending half-SYN points for that source without
-  reducing malformed or orphan points.
+  atomically refunds up to 2 pending half-SYN strikes (4 points) per
+  handshake without reducing malformed or orphan points.
   If cgroup v2 or `sock_ops` attachment is unavailable, the loader logs a
   warning and leaves half-SYN scoring disabled.
 
