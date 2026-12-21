@@ -172,6 +172,7 @@ static __always_inline int check_per_ip_syn_icmp_rl(
     u64 now,
     u8 protocol,
     int is_pure_syn,
+    int is_quic_initial,
     u16 syn_sport,
     u16 syn_dport,
     int is_non_ndp_icmp)
@@ -190,8 +191,9 @@ static __always_inline int check_per_ip_syn_icmp_rl(
 #endif
 #ifndef ENABLE_TCP_SYN_IP_RL
     (void)is_pure_syn;
+    (void)is_quic_initial;
 #else
-    if (unlikely(is_pure_syn))
+    if (unlikely(is_pure_syn || is_quic_initial))
     {
         u64 syn_pps = 0;
         if (iph)
@@ -204,18 +206,20 @@ static __always_inline int check_per_ip_syn_icmp_rl(
             syn_pps = syn_ip_rl_check6(src_ip6, now);
         }
 #endif
+        xdp_reason_t hard_reason = is_quic_initial ? XDP_REASON_DROP_UDP_QUIC_IP_RL : XDP_REASON_DROP_TCP_SYN_IP_RL;
+        xdp_reason_t soft_reason = is_quic_initial ? XDP_REASON_DROP_UDP_QUIC_IP_SOFT : XDP_REASON_DROP_TCP_SYN_IP_SOFT;
         if (unlikely(syn_pps > TCP_SYN_IP_MAX_PPS))
         {
-            xdp_reason_t reason = XDP_REASON_DROP_TCP_SYN_IP_RL;
+            xdp_reason_t reason = hard_reason;
 #if TCP_SYN_IP_BLOCK_TIME > 0
             u8 flags = TCP_SYN_IP_SHIELD_REVOKE_PPS > 0 && syn_pps > TCP_SYN_IP_SHIELD_REVOKE_PPS
                      ? BAN_IGNORE_SHIELD | BAN_REVOKE_ON_FAILURE : BAN_DEFAULT;
-            enum block_result result = block_src_with_log_ex(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP,
+            enum block_result result = block_src_with_log_ex(iph, iph6, src_ip6, dst_ip6, now, protocol,
                                   syn_sport, syn_dport, syn_pps, TCP_SYN_IP_BLOCK_TIME,
-                                  XDP_REASON_DROP_TCP_SYN_IP_RL, flags);
+                                  hard_reason, flags);
             if (result == BLOCK_SHIELDED || result == BLOCK_NON_BLOCKABLE)
             {
-                reason = XDP_REASON_DROP_TCP_SYN_IP_SOFT;
+                reason = soft_reason;
             }
 #endif
             return drop_with_reason(stats, reason);
@@ -224,12 +228,12 @@ static __always_inline int check_per_ip_syn_icmp_rl(
         // Unshielded cold-start bursts below the hard limit are drop-only.
         if (unlikely(syn_pps > TCP_SYN_IP_COLD_MAX_PPS) && !has_allow_ip_shield(iph, iph6, src_ip6, now))
         {
-            return drop_with_reason(stats, XDP_REASON_DROP_TCP_SYN_IP_SOFT);
+            return drop_with_reason(stats, soft_reason);
         }
 #endif
     }
 #endif
-#if !defined(ENABLE_ICMP_IP_RL) || (ICMP_IP_BLOCK_TIME == 0)
+#if (!defined(ENABLE_ICMP_IP_RL) || (ICMP_IP_BLOCK_TIME == 0)) && (!defined(ENABLE_TCP_SYN_IP_RL) || (TCP_SYN_IP_BLOCK_TIME == 0))
     (void)protocol;
 #endif
 #ifndef ENABLE_ICMP_IP_RL
@@ -289,10 +293,14 @@ static __always_inline int check_allow_guards(
     u16 src_port,
     u16 dst_port,
     int is_pure_syn,
+    int is_quic_initial,
     int is_non_ndp_icmp,
     int exempt_per_ip_rl,
     int *guard_mode)
 {
+#ifndef ENABLE_TCP_SYN_IP_RL
+    (void)is_quic_initial;
+#endif
 #if !defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && !defined(ENABLE_PORT_SCAN_STRIKES)
     (void)tcph;
     (void)ctx;
@@ -333,7 +341,7 @@ static __always_inline int check_allow_guards(
     if (!exempt_per_ip_rl)
     {
         int rl_res = check_per_ip_syn_icmp_rl(stats, iph, iph6, src_ip6, dst_ip6, now, protocol,
-                                              is_pure_syn, ntohs(src_port), ntohs(dst_port), is_non_ndp_icmp);
+                                              is_pure_syn, is_quic_initial, ntohs(src_port), ntohs(dst_port), is_non_ndp_icmp);
         if (unlikely(rl_res >= 0))
         {
             return rl_res;
