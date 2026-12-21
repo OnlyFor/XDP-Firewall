@@ -3,6 +3,7 @@
 #include <loader/utils/config.h>
 #include <loader/utils/audit.h>
 #include <common/rate_limits.h>
+#include <fcntl.h>
 #include <stddef.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -1423,6 +1424,18 @@ int save_cfg(config__t* cfg, const char* file_path)
                  fchmod(fd, st.st_mode & 0777) || fsync(fd);
         if (fclose(file)) failed = 1;
         if (!failed && rename(temp, target)) failed = 1;
+        if (!failed)
+        {
+            char *slash = strrchr(target, '/');
+            if (slash)
+            {
+                if (slash == target) target[1] = '\0';
+                else *slash = '\0';
+                int dir_fd = open(target, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+                if (dir_fd < 0 || fsync(dir_fd)) failed = 1;
+                if (dir_fd >= 0) close(dir_fd);
+            }
+        }
     }
     else close(fd);
     if (failed) unlink(temp);
