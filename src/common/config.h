@@ -292,9 +292,9 @@
 #define ABUSE_STRIKE_THRESHOLD   10    // 窗口内触发封禁的积分阈值（>= 2 启用，0 = 关闭）
 #define ABUSE_STRIKE_WINDOW_SEC  60    // 统计时间窗口（秒）
 #define ABUSE_STRIKE_BLOCK_TIME  900   // 触发封禁秒数
-#define ABUSE_STRIKE_RL_MAX      4096  // 每个地址族的异常积分 LRU 容量
+#define ABUSE_STRIKE_RL_MAX      8192  // 每个地址族的异常积分 LRU 容量
 #define ABUSE_WEIGHT_MALFORMED   3
 #define ABUSE_WEIGHT_ORPHAN      2
-#define ABUSE_WEIGHT_HALF_SYN    2
+#define ABUSE_WEIGHT_HALF_SYN    2     // 0 = 仅关闭半连接计分与 sock_ops（如 HTTP/3 竞速敏感场景）
 
 #include <common/config_check.h>

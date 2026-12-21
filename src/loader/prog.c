@@ -577,6 +577,18 @@ static void preserve_startup_settings(config__t *live, config__t *candidate)
     }
 }
 
+#ifdef ENABLE_ABUSE_HALF_SYN
+static void detach_sockops(struct xdp_program *prog, struct bpf_link **link)
+{
+    if (!link || !*link) return;
+    int active_fd = get_map_fd(prog, "map_sockops_active");
+    u32 zero = 0;
+    if (active_fd >= 0) bpf_map_update_elem(active_fd, &zero, &zero, BPF_ANY);
+    bpf_link__destroy(*link);
+    *link = NULL;
+}
+#endif
+
 int main(int argc, char *argv[])
 {
     int ret;
@@ -871,21 +883,24 @@ int main(int argc, char *argv[])
     }
 #endif
 
-#if defined(ENABLE_ABUSE_STRIKES) && defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && defined(ENABLE_ALLOW_CACHE)
+#ifdef ENABLE_ABUSE_HALF_SYN
     int sockops_cg2_ok = 0;
     {
         struct bpf_program *sockops_prog = bpf_object__find_program_by_name(get_bpf_obj(prog), "xdpfw_sockops_passive");
         if (sockops_prog)
         {
             struct statfs cg_fs;
-            if (statfs("/sys/fs/cgroup", &cg_fs) == 0 && (unsigned long)cg_fs.f_type == CGROUP2_SUPER_MAGIC)
+            int cg2 = (statfs("/sys/fs/cgroup", &cg_fs) == 0 && (unsigned long)cg_fs.f_type == CGROUP2_SUPER_MAGIC);
+            int probed = cg2 ? libbpf_probe_bpf_prog_type(BPF_PROG_TYPE_SOCK_OPS, NULL) : 0;
+            if (cg2 && probed > 0)
             {
                 sockops_cg2_ok = 1;
             }
             else
             {
                 bpf_program__set_autoload(sockops_prog, false);
-                log_msg(&cfg, 0, 1, "[WARNING] /sys/fs/cgroup is not cgroup2fs; skipping sock_ops load and disabling half-SYN abuse scoring.");
+                log_msg(&cfg, 0, 1, "[WARNING] %s; skipping sock_ops load and disabling half-SYN abuse scoring.",
+                        !cg2 ? "/sys/fs/cgroup is not cgroup2fs" : "kernel does not support BPF_PROG_TYPE_SOCK_OPS");
             }
         }
     }
@@ -933,7 +948,7 @@ int main(int argc, char *argv[])
 
     log_msg(&cfg, 2, 0, "Retrieving BPF map FDs...");
 
-#if defined(ENABLE_ABUSE_STRIKES) && defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && defined(ENABLE_ALLOW_CACHE)
+#ifdef ENABLE_ABUSE_HALF_SYN
     struct bpf_link *sockops_link = NULL;
     if (sockops_cg2_ok)
     {
@@ -1025,8 +1040,8 @@ int main(int argc, char *argv[])
 #endif
         if (pinned) unpin_maps(obj);
         detach_attached_interfaces(&cfg, prog, if_idx, cli.skb, cli.offload);
-#if defined(ENABLE_ABUSE_STRIKES) && defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && defined(ENABLE_ALLOW_CACHE)
-        if (sockops_link) bpf_link__destroy(sockops_link);
+#ifdef ENABLE_ABUSE_HALF_SYN
+        detach_sockops(prog, &sockops_link);
 #endif
         if (state_dir >= 0) close(state_dir);
         if (owner >= 0)
@@ -1333,11 +1348,8 @@ int main(int argc, char *argv[])
     lock = (pinned || cfg.preserve_blocks) ? lock_policy() : -1;
     // Detach XDP program from interfaces before detaching sock_ops refund.
     int detached = !detach_attached_interfaces(&cfg, prog, if_idx, cli.skb, cli.offload);
-#if defined(ENABLE_ABUSE_STRIKES) && defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && defined(ENABLE_ALLOW_CACHE)
-    if (sockops_link)
-    {
-        bpf_link__destroy(sockops_link);
-    }
+#ifdef ENABLE_ABUSE_HALF_SYN
+    detach_sockops(prog, &sockops_link);
 #endif
     int save_failed = cfg.preserve_blocks &&
                       (lock < 0 || !detached || save_blocks(state_dir, cfg.preserve_blocks, maps.block));

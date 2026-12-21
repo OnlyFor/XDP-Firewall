@@ -46,7 +46,7 @@ for dev in /sys/class/net/*; do
     xdp-loader features "${dev##*/}" 2>/dev/null || warn "XDP features unknown for ${dev##*/} (requires xdp-loader and driver support)"
 done
 
-if enabled ENABLE_ABUSE_STRIKES && enabled ENABLE_TCP_INBOUND_SOCK_CHECK && enabled ENABLE_ALLOW_CACHE; then
+if enabled ENABLE_ABUSE_HALF_SYN; then
     cg_fs=$(stat -f -c %T /sys/fs/cgroup 2>/dev/null || echo unknown)
     if [ "$cg_fs" != "cgroup2fs" ]; then
         warn "/sys/fs/cgroup is '$cg_fs' (expected cgroup2fs); sock_ops half-SYN refund and half-SYN scoring will be disabled"
@@ -72,6 +72,14 @@ if probe=$(bpftool feature probe kernel 2>/dev/null) && echo "$probe" | grep -q 
     for helper in $required; do
         echo "$helpers" | grep -qx "$helper" || warn "bpftool did not report XDP helper $helper"
     done
+    if enabled ENABLE_ABUSE_HALF_SYN; then
+        if echo "$probe" | grep -q 'helpers supported for program type sock_ops:'; then
+            so_helpers=$(echo "$probe" | awk '/helpers supported for program type/ {so = /type sock_ops:/} so {print $NF}')
+            echo "$so_helpers" | grep -qx "bpf_ktime_get_coarse_ns" || warn "bpftool did not report sock_ops helper bpf_ktime_get_coarse_ns"
+        else
+            warn "bpftool did not report support for program type sock_ops; half-SYN abuse scoring will be disabled"
+        fi
+    fi
 else
     warn "XDP helper probe unavailable (requires bpftool and BPF privileges)"
 fi

@@ -431,7 +431,7 @@ static __always_inline int check_allow_guards(
 #endif
             return drop_with_reason(stats, XDP_REASON_DROP_TCP_NO_SOCK);
         }
-#if defined(ENABLE_ABUSE_STRIKES) && defined(ENABLE_ALLOW_CACHE)
+#ifdef ENABLE_ABUSE_HALF_SYN
         // A missing shield is only a heuristic. Never score a closed port as a listener,
         // and require the sock_ops passive-established refund callback to be attached.
         if (unlikely(inbound_state == INBOUND_TCP_LISTEN_SYN && shield_ttl && sockops_refund_active()) &&

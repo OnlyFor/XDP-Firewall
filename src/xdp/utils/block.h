@@ -692,7 +692,7 @@ static __noinline int abuse_ban6(const u128 *src_ip6, const u128 *dst_ip6, u64 n
 }
 #endif
 
-#if defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && defined(ENABLE_ALLOW_CACHE)
+#ifdef ENABLE_ABUSE_HALF_SYN
 static __always_inline int sockops_refund_active(void)
 {
     u32 zero = 0;
@@ -713,7 +713,7 @@ static __always_inline void abuse_refund_syn_impl(void *map, const void *key)
     if (now > *(volatile u64 *)&st->expire) return;
     u64 old = *(volatile u64 *)&st->tally;
 #pragma unroll
-    for (int i = 0; i < 2; i++)
+    for (int i = 0; i < 4; i++)
     {
         u16 pending = (u16)(old >> 16);
         if (!pending) return;

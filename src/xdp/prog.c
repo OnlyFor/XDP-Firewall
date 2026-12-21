@@ -606,7 +606,7 @@ int xdp_prog_main(struct xdp_md *ctx)
     return pass_with_reason(stats, XDP_REASON_PASS_DEFAULT_ICMP);
 }
 
-#if defined(ENABLE_ABUSE_STRIKES) && defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && defined(ENABLE_ALLOW_CACHE)
+#ifdef ENABLE_ABUSE_HALF_SYN
 SEC("sockops")
 int xdpfw_sockops_passive(struct bpf_sock_ops *skops)
 {
