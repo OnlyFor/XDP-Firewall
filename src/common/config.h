@@ -24,8 +24,8 @@
 // Restrict single-family address rules to that IP family. Dual-stack rules use the addresses for the packet family.
 #define ALLOW_SINGLE_IP_V4_V6
 
-// Enables filter logging through XDP.
-// If performance is a concern, it is best to disable this feature by commenting out the below line with //.
+// With ENABLE_FILTERS, enable ring buffer events for rules, built-in bans
+// and optional outbound logs. Packet and ban counters are independent.
 #define ENABLE_FILTER_LOGGING
 
 // Maximum interfaces the firewall can attach to.
@@ -74,9 +74,9 @@
 #define MAX_ALLOW 65535
 #endif
 
-// 默认共享限速计数。开启后，IP、流、未连接 UDP、SYN、ICMP 等限速按 CPU 计数，
+// 默认共享限速计数。开启后，IP、流、未连接 UDP、SYN/QUIC Initial、ICMP 等限速按 CPU 计数，
 // 包括相应的端口桶和全局桶。跨核流量可能合计超过配置阈值，内存随 possible_cpus 增加。
-// BPF_F_NO_COMMON_LRU 将淘汰队列按核分开，放行授权与封禁仍跨核共享。
+// BPF_F_NO_COMMON_LRU 将淘汰队列按核分开，放行授权、封禁、扫描次数和异常积分仍跨核共享。
 // #define ENABLE_PERCPU_LRU
 
 // Enables IPv6.
@@ -130,9 +130,9 @@
 // 过滤常见的 VPS UDP 垃圾流量
 #define ENABLE_UDP_JUNK_FILTER
 
-// 对指定 UDP 业务端口启用标准 QUIC (v1/v2) 前置过滤：
+// 对指定 UDP 目的端口做 QUIC 首部粗筛，先于出站旁路、缓存和规则：
 //   - 检查 UDP 负载首部（长度至少 18B、长首部版本、Retry、CID 长度、Initial 至少 1200B）。失败丢弃，开启异常积分时可累计封禁。
-//   - QUIC Initial 复用纯 SYN 建连限速（全局桶 + 单 IP 冷/热双档限速）且不写入 map_allow 缓存，防握手泛洪和 LRU 污染。
+//   - QUIC Initial 复用纯 SYN 建连限速（全局桶 + 单 IP 冷/热双档限速），不命中也不写入入站五元组缓存。
 #define ENABLE_QUIC_PREFILTER
 #ifdef ENABLE_QUIC_PREFILTER
 #ifndef ENABLE_UDP_JUNK_FILTER
@@ -152,12 +152,12 @@
 //     * 已知对端/NAT（有有效护盾）：放宽至 TCP_SYN_IP_MAX_PPS（默认 40 PPS），超限保留护盾只丢不封，
 //       仅超过 TCP_SYN_IP_SHIELD_REVOKE_PPS（默认 200 PPS）才吊销护盾并拉黑；
 //   - 对应阈值设为 0 即编译期关闭该项（TCP_SYN_IP_COLD_MAX_PPS 设为 0 则统一使用 TCP_SYN_IP_MAX_PPS）。
-#define TCP_SYN_IP_COLD_MAX_PPS      15  // 陌生 IP（无 map_allow_ip）纯 SYN 上限（PPS），0 = 复用 MAX_PPS
-#define TCP_SYN_IP_MAX_PPS           40  // 已知对端/NAT（有 map_allow_ip）纯 SYN 上限（PPS），0 = 关闭
-#define TCP_SYN_IP_SHIELD_REVOKE_PPS 200 // 带 map_allow_ip 护盾单 IP 纯 SYN 吊销护盾阈值（PPS），0 = 不吊销
-#define TCP_SYN_IP_BLOCK_TIME        300 // 单 IP 纯 SYN 超限封禁秒数，0 = 只丢不封
-#define TCP_SYN_IP_RL_MAX            16384 // 单 IP 纯 SYN 限速 LRU 容量（v4/v6 各 ~0.8–1.0 MB）
-#define TCP_SYN_GLOBAL_MAX_PPS       2000  // 全局纯 SYN 总上限（PPS），0 = 关闭
+#define TCP_SYN_IP_COLD_MAX_PPS      15  // 无有效护盾时的握手软上限（PPS），0 = 仅用硬上限
+#define TCP_SYN_IP_MAX_PPS           40  // 所有非豁免来源的握手硬上限（PPS），0 = 关闭单 IP 限速
+#define TCP_SYN_IP_SHIELD_REVOKE_PPS 200 // 握手超限时忽略护盾的阈值（PPS），0 = 不忽略
+#define TCP_SYN_IP_BLOCK_TIME        300 // 单 IP 握手超限封禁秒数，0 = 只丢不封
+#define TCP_SYN_IP_RL_MAX            16384 // 每个地址族的握手限速 LRU 容量
+#define TCP_SYN_GLOBAL_MAX_PPS       2000  // 全局共享握手上限（PPS），0 = 关闭
 #if TCP_SYN_IP_COLD_MAX_PPS < 0 || TCP_SYN_IP_MAX_PPS < 0 || TCP_SYN_IP_SHIELD_REVOKE_PPS < 0 || TCP_SYN_IP_BLOCK_TIME < 0 || TCP_SYN_IP_BLOCK_TIME > 16777215 || TCP_SYN_GLOBAL_MAX_PPS < 0 || TCP_SYN_IP_RL_MAX < 1
 #error "TCP_SYN_* settings out of range (TCP_SYN_IP_BLOCK_TIME 0..16777215, TCP_SYN_IP_RL_MAX >= 1)"
 #endif
@@ -188,7 +188,7 @@
 //     仍需命中 allow_time > 0 的规则且未超速。半连接、有效的 SYN Cookie ACK 和关闭中的连接交由协议栈处理。
 //   - 仅命中 LISTEN 或查不到 socket 时，孤儿 RST（含 RST+ACK）和 SYN+ACK 直接丢弃，
 //     孤儿 ACK 共用 TCP_NO_SOCK_PASS_MAX_PPS 额度，均不授予缓存或护盾。无监听端口先记扫描次数。
-//     未匹配出站连接的临时端口免记扫描次数，仍执行 TCP 孤儿包检查。
+//     未匹配出站连接的临时端口免记扫描次数和孤儿包积分，仍执行 TCP 孤儿包检查。
 //   - XDP 早于 PREROUTING。DNAT、REDIRECT 或 Docker bridge 转发可能查不到实际服务 socket，
 //     请为可信来源配置显式白名单，或关闭此检查并评估 PORT_SCAN_STRIKES 的影响。
 #define ENABLE_TCP_INBOUND_SOCK_CHECK
@@ -232,7 +232,7 @@
 #endif
 
 #if defined(ENABLE_UDP_JUNK_FILTER) || defined(ENABLE_TCP_JUNK_FILTER)
-#define JUNK_FILTER_BLOCK_TIME 900     // 扫描 junk 端口后封禁秒数，0 = 不封只丢
+#define JUNK_FILTER_BLOCK_TIME 900     // TCP/UDP 前置过滤直接封禁秒数，0 = 只丢弃，不影响独立异常积分
 #if JUNK_FILTER_BLOCK_TIME < 0 || JUNK_FILTER_BLOCK_TIME > 16777215
 #error "JUNK_FILTER_BLOCK_TIME must be 0..16777215"
 #endif
@@ -546,7 +546,7 @@ UDP_JUNK_PORTS(JUNK_ASSERT_NO_OUTBOUND_OVERLAP_PORT, JUNK_ASSERT_NO_OUTBOUND_OVE
 #endif
 #endif
 // 记录出站旁路命中日志：
-//   - TCP：仅在 SYN_SENT 收到 SYN+ACK 首包时记 1 条
+//   - TCP：仅 SYN_SENT 收到 SYN+ACK 时尝试记录，按五元组去重 1 秒
 //   - Connected UDP：按 5 元组通过 LRU 日志去重缓存（滑动空闲超时），活跃流仅记 1 条
 //   - Unconnected UDP：按本地端点 (dst_ip, dst_port, UDP) 去重，防止单 IP 扫源端口或随机源 IP 泛洪打爆日志；
 //     触发的首包日志仍如实记录真实 src_ip:src_port
@@ -566,13 +566,13 @@ UDP_JUNK_PORTS(JUNK_ASSERT_NO_OUTBOUND_OVERLAP_PORT, JUNK_ASSERT_NO_OUTBOUND_OVE
 #endif
 
 // 跨端口“踩雷计数”（Port-Scan Strike Counter，默认开启；设为 0 即编译期关闭）：
-//   - 覆盖两条非白名单慢路径（热路径零开销，均豁免显式 src_ip 白名单、map_allow_ip 护盾、出站临时端口与非可拉黑源 IP）：
+//   - 覆盖两条非白名单慢路径（热路径零开销，均豁免显式来源 ALLOW、有效 IP 护盾、出站临时端口与非可拉黑源 IP）：
 //     1. Stage 7 命中通用 block_time == 0 的软丢弃 DROP 规则（非显式 src_ip、非限速条件且非出站临时端口的软丢弃兜底规则；
 //        若配置了按包特征过滤的 block_time == 0 细粒度软丢弃规则，跨端口命中同样会计入）；
 //     2. Stage 7 命中宽泛 ALLOW 规则或默认 PASS，但宿主机无对应监听 socket（sk == NULL）的未开放 TCP/UDP 端口：
 //        禁止写入 map_allow / map_allow_ip。未封禁时，纯 SYN 和 UDP 记 PASS_CLOSED_PORT，
 //        开启入站 TCP 检查后，孤儿包按检查结果记 PASS_TCP_ORPHAN_ACK 或 DROP_TCP_NO_SOCK；
-// 固定窗口内只对最近两次计分的目的端口去重。默认第 3 个不同端口触发，调高阈值后按计分次数判断。
+// TCP/UDP 共享固定窗口，只对最近两次计分的目的端口去重。默认第 3 个不同端口触发，调高阈值后按计分次数判断。
 // 达到阈值后不再去重，封禁失败后 250 毫秒内继续丢包，之后可重试。
 //     成功写入 map_block 后封禁 PORT_SCAN_BLOCK_TIME 秒并记 DROP_PORT_SCAN，写入失败时丢包并记 DROP_PORT_SCAN_FAILED。
 //   - 注意：依赖 ENABLE_OUTBOUND_BYPASS 约束本机出站临时端口范围（关闭出站旁路时自动禁用，避免误封滞后出站回包），
@@ -580,7 +580,7 @@ UDP_JUNK_PORTS(JUNK_ASSERT_NO_OUTBOUND_OVERLAP_PORT, JUNK_ASSERT_NO_OUTBOUND_OVE
 #define PORT_SCAN_STRIKES    3     // 固定窗口内触发封禁的计分次数（>= 2 启用，0 = 关闭）
 #define PORT_SCAN_WINDOW_SEC 600   // 踩雷统计时间窗口（秒，10 分钟内跨端口跳跃扫描触发）
 #define PORT_SCAN_BLOCK_TIME 900   // 命中跨端口扫描后的封禁秒数（默认 15 分钟，与 JUNK_FILTER_BLOCK_TIME 对齐）
-#define PORT_SCAN_RL_MAX     4096  // 踩雷状态 LRU 容量（v4/v6 合计 ~0.4 MB）
+#define PORT_SCAN_RL_MAX     4096  // 每个地址族的扫描计数 LRU 容量
 #if PORT_SCAN_STRIKES < 0 || PORT_SCAN_STRIKES == 1 || PORT_SCAN_STRIKES > 255 || \
     PORT_SCAN_WINDOW_SEC < 1 || PORT_SCAN_BLOCK_TIME < 1 || PORT_SCAN_BLOCK_TIME > 16777215 || \
     PORT_SCAN_RL_MAX < 1
@@ -591,14 +591,16 @@ UDP_JUNK_PORTS(JUNK_ASSERT_NO_OUTBOUND_OVERLAP_PORT, JUNK_ASSERT_NO_OUTBOUND_OVE
 #endif
 
 // 慢路径异常行为综合积分（Abuse Strike Counter，默认开启；阈值设为 0 即编译期关闭）：
-//   - 有效 IP 护盾豁免计分。显式来源 ALLOW 仅豁免 Stage 7 计分，无法跳过 Stage 5/6 前置检查。
+//   - 按来源 IP 跨 TCP/UDP 和端口累计。不可封禁来源及有效 IP 护盾豁免计分。
+//   - 显式来源 ALLOW 仅豁免 Stage 7 计分，无法跳过 Stage 5/6 前置检查。
 //     1. 畸形协议包（QUIC_INVALID、无选项/畸形 SYN Options、无 TFO 的 SYN+Data）：+3 分（60s 内 4 次触发封禁）；
-//     2. 无连接孤儿 TCP 包（孤儿 RST/SYN+ACK/ACK）：+2 分（60s 内 5 次触发封禁）；
-//     3. 命中监听 socket 且规则允许缓存的纯 SYN：+2 分（每来源每秒至多一次，依赖入站 TCP 检查与 ALLOW_CACHE）。无护盾不等于握手失败。
+//     2. 通过前置检查且目的端口不在出站范围内的孤儿 TCP 包（先计分再判断 ACK 放行额度）：+2 分（60s 内 5 次触发封禁）；
+//     3. 命中监听 socket 且规则允许缓存、未超缓存软限制的纯 SYN：+2 分（每来源每秒至多一次，依赖入站 TCP 检查与 ALLOW_CACHE）。无护盾不等于握手失败。
+//   - 两种计分独立。异常积分达标后尝试封禁，失败及 250 ms 退避期间的相关丢包计入 ABUSE_STRIKE_FAILED。
 #define ABUSE_STRIKE_THRESHOLD   10    // 窗口内触发封禁的积分阈值（>= 2 启用，0 = 关闭）
 #define ABUSE_STRIKE_WINDOW_SEC  60    // 统计时间窗口（秒）
 #define ABUSE_STRIKE_BLOCK_TIME  900   // 触发封禁秒数（默认 15 分钟）
-#define ABUSE_STRIKE_RL_MAX      4096  // 状态 LRU 容量（v4/v6 合计 ~0.3 MB）
+#define ABUSE_STRIKE_RL_MAX      4096  // 每个地址族的异常积分 LRU 容量
 #define ABUSE_WEIGHT_MALFORMED   3
 #define ABUSE_WEIGHT_ORPHAN      2
 #define ABUSE_WEIGHT_HALF_SYN    2

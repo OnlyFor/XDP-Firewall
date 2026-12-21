@@ -114,8 +114,8 @@ static __always_inline u64 pps_rl_bump(pps_rl_stats_t *st, u64 now)
 #endif
 
 #if defined(ENABLE_TCP_SYN_IP_RL) || defined(ENABLE_ICMP_IP_RL)
-// Share the LRU update across SYN and ICMP for both families. Inline only
-// the typed wrappers so each packet still makes a single BPF call.
+// Reuse the LRU update for handshake and ICMP counters in both families.
+// Each typed wrapper inlines into its caller. The two counters use separate maps.
 static __noinline u64 pps_rl_lru_check(void *map, const void *key, u64 now)
 {
     pps_rl_stats_t *st = bpf_map_lookup_elem(map, key);

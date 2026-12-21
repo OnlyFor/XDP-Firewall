@@ -21,7 +21,7 @@
  * @param pkt_len Frame length capped at 65535 bytes.
  * @param filter_id Original config index, or a negative built-in reason.
  * @param flags Event flags including the matched action.
- * @param rule_time Configured duration for the matched action, in seconds.
+ * @param rule_time Requested DROP time or cached ALLOW time in seconds. Zero for uncached ALLOW and outbound events.
  *
  * @return always 0
  */

@@ -356,7 +356,7 @@ static __always_inline int outbound_log_cache_check(
 /**
  * Decides whether a matched outbound bypass packet should emit a log event.
  *
- * - TCP SYN_SENT SYN+ACK: logs once per handshake (throttled via a 1s cache window).
+ * - TCP SYN_SENT SYN+ACK: deduplicate by 5-tuple for one second.
  * - Connected UDP: logs once per 5-tuple and silently slides the idle deadline while traffic
  *   continues, logging again only after idle expiration or LRU eviction.
  * - Unconnected UDP: deduplicates by local endpoint (0, dst_ip, 0, dst_port, UDP) so neither

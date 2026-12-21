@@ -95,8 +95,8 @@ static __noinline int port_scan_strike6(const u128 *src_ip6, u16 dport_host, u64
 }
 #endif
 
-// Both closed ports and generic soft drops honor a live outbound grant.
-// Recheck at block time in case an outbound reply renewed it after the strike.
+// Closed ports and generic soft drops honor either live IP grant.
+// The ban helper rechecks the shield in case it changed after the strike.
 static __always_inline int scan_drop(stats_t *stats, struct iphdr *iph, struct ipv6hdr *iph6,
                                      const u128 *src_ip6, const u128 *dst_ip6, u64 now,
                                      u8 protocol, u16 src_port, u16 dst_port)
@@ -196,7 +196,7 @@ static __always_inline int check_per_ip_syn_icmp_rl(
             return drop_with_reason(stats, reason);
         }
 #if (TCP_SYN_IP_COLD_MAX_PPS > 0) && (TCP_SYN_IP_COLD_MAX_PPS < TCP_SYN_IP_MAX_PPS)
-        // Unshielded cold-start bursts below the hard limit are drop-only.
+        // Unshielded cold-start bursts up to the hard limit are drop-only.
         if (unlikely(syn_pps > TCP_SYN_IP_COLD_MAX_PPS) && !has_allow_ip_shield(iph, iph6, src_ip6, now))
         {
             return drop_with_reason(stats, soft_reason);
@@ -244,12 +244,11 @@ static __always_inline int check_per_ip_syn_icmp_rl(
 #define ALLOW_GUARD_NO_LISTENER 2
 #define ALLOW_GUARD_PASS_ONLY   3 // Normal rule logging and stats, no new cache or shield.
 
-// Unified allow-path guards shared by both Stage 7 ALLOW rules and default PASS:
-//   1. Per-IP pure-SYN and ICMP rate limits (exempt when exempt_per_ip_rl != 0, i.e. explicit src_ip whitelist);
-//   2. Retire stale TCP tuples on SYN, apply orphan checks and gate new trust on ESTABLISHED;
-//   3. Closed-port strike counter (ENABLE_PORT_SCAN_STRIKES): for non-whitelisted TCP/UDP packets targeting a local port
-//      with no bound kernel socket, suppresses allow_cache/map_allow_ip minting (ALLOW_GUARD_NO_LISTENER) and escalates
-//      unshielded multi-port scanners to a map_block ban. (Assumes host-local services without PREROUTING DNAT.)
+// Stage 7 checks for ALLOW and default PASS. Explicit source ALLOW skips
+// per-IP handshake and ICMP limits, socket checks and both strike counters.
+// A pure SYN still retires a stale tuple when inbound TCP checks are enabled.
+// Closed-port scan detection runs before orphan scoring and the ACK budget.
+// Listener SYN scoring requires a cacheable rule and no cache rate excess.
 static __always_inline int check_allow_guards(
     struct xdp_md *ctx,
     stats_t *stats,
@@ -701,8 +700,8 @@ drop_only:
 #endif
 
 #if defined(ENABLE_FILTERS) && defined(ENABLE_FILTER_LOGGING)
-// Sample uncached or over-rate ALLOW logs at most once per second per rule so
-// random-source floods cannot thrash map_outbound_log or saturate the ringbuf.
+// Only successful TCP cache fills bypass sampling for eligible rule logs.
+// All other ALLOW events share one sample per second per rule slot.
 static __always_inline int sample_allow_log(u32 rule, u64 now)
 {
     static u64 next_log[MAX_FILTERS];
@@ -792,11 +791,9 @@ static __always_inline int handle_filter_drop(
 #ifdef ENABLE_PORT_SCAN_STRIKES
     else if (!rule->has_src_ip && !rule->has_rl && has_l4_ports && !IS_OUTBOUND_PORT(ntohs(dst_port)))
     {
-        // Generic soft-drop rule (block_time == 0, no explicit src_ip or rate-limit condition) on
-        // non-ephemeral ports: single/two-port retries stay drop-only (ephemeral OUTBOUND_PORT_MIN..MAX
-        // is exempt so unconnected outbound UDP late replies protected by block_time = 0 rules are never
-        // falsely banned), while an unshielded source probing >= PORT_SCAN_STRIKES
-        // distinct destination ports within PORT_SCAN_WINDOW_SEC is escalated to a map_block ban.
+        // Share scan history with closed ports. Only the two most recent
+        // scored destination ports are remembered, regardless of protocol.
+        // Outbound ports and rules with source or rate conditions skip this path.
         if (scan_drop(stats, iph, iph6, src_ip6, dst_ip6, now, protocol, src_port, dst_port))
             return XDP_DROP;
     }

@@ -530,8 +530,8 @@ static __always_inline int prefilter_tcp_junk(
             return drop_with_reason(stats, syn_bad);
         }
 
-        // Global pure-SYN flood cap runs in Stage 5 before inbound LRU/filter work.
-        // Per-IP pure-SYN rate limiting runs in Stage 7 after rule matching so explicit source ALLOW rules are exempt.
+        // Share the global cap with Stage 6 QUIC Initials. Only the Stage 7
+        // per-source limit honors explicit source ALLOW rules.
 #ifdef ENABLE_TCP_SYN_GLOBAL_RL
         if (unlikely(syn_global_rl_check(now) > TCP_SYN_GLOBAL_MAX_PPS))
         {
