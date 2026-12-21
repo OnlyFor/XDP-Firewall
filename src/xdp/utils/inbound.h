@@ -339,7 +339,7 @@ static __always_inline u64 touch_inbound_shield(void *map, const void *ip, u64 n
         if (__sync_val_compare_and_swap(&grant->expires, expires, entry->expires) != expires)
             id = 0;
     }
-    __sync_lock_test_and_set(&grant->generation, entry->generation);
+    xdp_store_rel_u64(&grant->generation, entry->generation);
     return id;
 }
 

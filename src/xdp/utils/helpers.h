@@ -159,11 +159,34 @@ static __always_inline u32 policy_generation(void)
 #endif
 }
 
+// Native BPF_LOAD_ACQ / BPF_STORE_REL require Linux 6.15+ and Clang 21+.
+// On older toolchains or when disabled, fall back to volatile + barrier / xchg.
+#if defined(__bpf__) && !defined(DISABLE_BPF_ACQ_REL) && defined(__clang_major__) && (__clang_major__ >= 21) && (__BPF_CPU_VERSION__ >= 4)
+static __always_inline u64 xdp_load_acq_u64(const volatile u64 *ptr)
+{
+    return __atomic_load_n((const u64 *)ptr, __ATOMIC_ACQUIRE);
+}
+static __always_inline void xdp_store_rel_u64(volatile u64 *ptr, u64 val)
+{
+    __atomic_store_n((u64 *)ptr, val, __ATOMIC_RELEASE);
+}
+#else
+static __always_inline u64 xdp_load_acq_u64(const volatile u64 *ptr)
+{
+    u64 val = *ptr;
+    barrier();
+    return val;
+}
+static __always_inline void xdp_store_rel_u64(volatile u64 *ptr, u64 val)
+{
+    __sync_lock_test_and_set(ptr, val);
+}
+#endif
+
 static __always_inline int allow_valid_gen(const allow_value_t *entry, u64 now, u32 gen)
 {
-    if (!entry || *(const volatile u64 *)&entry->generation != gen)
+    if (!entry || xdp_load_acq_u64(&entry->generation) != gen)
         return 0;
-    barrier();
     return *(const volatile u64 *)&entry->expires > now;
 }
 

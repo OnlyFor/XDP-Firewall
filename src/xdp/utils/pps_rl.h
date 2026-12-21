@@ -76,7 +76,7 @@ static __always_inline u64 rl_window_bump_with_history(u64 *deadline, u64 *packe
             u64 pps = __sync_add_and_fetch(packets, 1 - old_pps);
             if (bytes) *bps = __sync_add_and_fetch(bytes, (u64)len - old_bps);
             roll_udp_history(history, prev, now);
-            __sync_lock_test_and_set(deadline, now + NANO_TO_SEC);
+            xdp_store_rel_u64(deadline, now + NANO_TO_SEC);
             return pps;
         }
         if (seen == RL_WINDOW_BUSY) goto rolling;
