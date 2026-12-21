@@ -14,6 +14,7 @@
 #define INBOUND_TCP_ORPHAN_ACK  2
 #define INBOUND_TCP_NO_LISTENER 3
 #define INBOUND_TCP_ESTABLISHED 4
+#define INBOUND_TCP_LISTEN_SYN  5
 
 #ifdef ENABLE_TCP_INBOUND_SOCK_CHECK
 static __always_inline int classify_orphan_tcp(const struct tcphdr *tcp, int is_pure_syn)
@@ -40,6 +41,8 @@ static __always_inline int classify_inbound_tcp(struct bpf_sock *sk, struct tcph
         return INBOUND_TCP_OK;
     }
     int verdict = classify_orphan_tcp(tcp, tcp_is_pure_syn(tcp));
+    // Keep listener SYNs distinct from established, closing and no-socket traffic.
+    if (verdict == INBOUND_TCP_OK) return INBOUND_TCP_LISTEN_SYN;
     if (verdict != INBOUND_TCP_ORPHAN_ACK)
     {
         return verdict;

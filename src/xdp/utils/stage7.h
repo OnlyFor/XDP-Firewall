@@ -267,6 +267,7 @@ static __always_inline int check_allow_guards(
     int is_quic_initial,
     int is_non_ndp_icmp,
     int exempt_per_ip_rl,
+    u16 shield_ttl __attribute__((unused)),
     int *guard_mode)
 {
 #ifndef ENABLE_TCP_SYN_IP_RL
@@ -366,7 +367,7 @@ static __always_inline int check_allow_guards(
         else if (tcph)
         {
 #ifndef ENABLE_PORT_SCAN_STRIKES
-            if (is_pure_syn)
+            if (is_pure_syn && !shield_ttl)
             {
                 if (guard_mode)
                 {
@@ -432,9 +433,8 @@ static __always_inline int check_allow_guards(
             return drop_with_reason(stats, XDP_REASON_DROP_TCP_NO_SOCK);
         }
 #if defined(ENABLE_ABUSE_STRIKES) && defined(ENABLE_ALLOW_CACHE)
-        // Persistent half-open SYN probes on an open port without ever establishing a shield
-        // (1s-throttled per source so cold-start bursts never trigger a ban).
-        if (unlikely(is_pure_syn && !ephemeral && inbound_state == INBOUND_TCP_OK) &&
+        // A missing shield is only a heuristic. Never score a closed port as a listener.
+        if (unlikely(inbound_state == INBOUND_TCP_LISTEN_SYN && shield_ttl) &&
             abuse_drop(stats, iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP,
                        ntohs(src_port), ntohs(dst_port), ABUSE_WEIGHT_HALF_SYN, 1))
         {

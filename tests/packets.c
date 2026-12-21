@@ -4704,7 +4704,7 @@ int main(void)
 #ifdef ENABLE_TCP_JUNK_FILTER
         // 12) Pure-SYN TCP options validation (RFC 9293 §3.1) + TFO compatibility:
         //     malformed option lengths/bounds or disallowed SYN SACK blocks drop as DROP_TCP_BAD_SYN
-        //     without banning, while unknown option kinds and valid TFO cookies pass.
+        //     without an immediate ban, while unknown option kinds and valid TFO cookies pass.
         {
             u32 syn_src = htonl(0xC6336499u);
             u32 syn_dst = htonl(0xCB007101u);
@@ -4784,7 +4784,7 @@ int main(void)
 #endif
                 assert(run(pkt, total_len) == cases[ci].expect_verdict);
                 assert(counters.cnt[cases[ci].expect_reason] == prev_reason + 1);
-                assert(mock_block_updates == prev_blocks); // drop-only, never ban
+                assert(mock_block_updates == prev_blocks); // First strike in an empty window.
                 mock_time_ns += NANO_TO_SEC; // keep SYN rate-limit windows fresh
             }
             mock_has_sock = 0;
@@ -4802,8 +4802,7 @@ int main(void)
             mock_has_sock = 1;
             mock_sock.state = BPF_TCP_CLOSE;
             mock_reset_allow_ip();
-            mock_syn_global_rl.pps = 0;
-            mock_syn_global_rl.next_update = 0;
+            mock_reset_syn_icmp_rl();
 
             _Alignas(8) u8 qbuf[2 + sizeof(struct ethhdr) + sizeof(struct iphdr) + sizeof(struct udphdr) + 1220] = {0};
             u8 *qpkt = qbuf + 2;
@@ -4855,11 +4854,11 @@ int main(void)
             assert(RUN_QUIC(1199) == XDP_DROP);
             assert(counters.cnt[XDP_REASON_DROP_UDP_QUIC_INVALID] == qinv + 4);
 
-            // e) QUIC v1 Initial with DCID < 8 -> DROP_UDP_QUIC_INVALID
+            // e) Reject oversized DCIDs before following the length field.
 #ifdef ENABLE_ABUSE_STRIKES
             mock_reset_abuse();
 #endif
-            qpay[5] = 4; qpay[10] = 8;
+            qpay[5] = 21;
             assert(RUN_QUIC(1200) == XDP_DROP);
             assert(counters.cnt[XDP_REASON_DROP_UDP_QUIC_INVALID] == qinv + 5);
 
@@ -4875,13 +4874,21 @@ int main(void)
             assert(RUN_QUIC(1200) == XDP_PASS);
             assert(!lookup(&map_allow, &qkey));
 
+            // A subsequent Initial can carry a short server-issued DCID or
+            // a greased QUIC bit. Both still bypass the tuple cache.
+            qpay[5] = 4; qpay[10] = 8;
+            assert(RUN_QUIC(1200) == XDP_PASS && !lookup(&map_allow, &qkey));
+            qpay[0] = 0x80; qpay[5] = 8;
+            assert(RUN_QUIC(1200) == XDP_PASS && !lookup(&map_allow, &qkey));
+            assert(counters.cnt[XDP_REASON_DROP_UDP_QUIC_INVALID] == qinv + 6);
+
             // h) Valid QUIC v2 Initial (version 0x6b3343cf, type=1 -> 0xD0) passes, does NOT populate map_allow
             qpay[0] = 0xD0; qpay[1] = 0x6b; qpay[2] = 0x33; qpay[3] = 0x43; qpay[4] = 0xcf;
             qpay[5] = 8; qpay[14] = 8;
             assert(RUN_QUIC(1200) == XDP_PASS);
             assert(!lookup(&map_allow, &qkey));
 
-            // i) Valid QUIC 1-RTT Short Header with Fixed Bit greased to 0 (RFC 9287, 18B) passes & populates map_allow
+            // i) Short header at the local 18B floor with a greased QUIC bit passes & populates map_allow
             memset(qpay, 0, 32);
             qpay[0] = 0x00; // Short header, Fixed Bit = 0 (greased)
             assert(RUN_QUIC(18) == XDP_PASS);
@@ -4958,12 +4965,18 @@ int main(void)
             assert(run(badq, badq_len) == XDP_DROP);
             assert(counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE] == ab_cnt + 1 && mock_block_updates == ab_blks + 1);
             assert(lookup(&map_abuse, &ab_src) == NULL); // cleared on successful ban
+            // A live shield exempts scoring, never the protocol rejection itself.
+            assert(!bpf_map_update_elem(&map_allow_ip, &ab_src,
+                   &(shield_value_t){.outbound_expires = mock_time_ns + NANO_TO_SEC}, BPF_ANY));
+            assert(run(badq, badq_len) == XDP_DROP);
+            assert(!lookup(&map_abuse, &ab_src));
+            mock_reset_allow_ip();
 #endif
 
             // b) Orphan TCP RST on listening port 443: 4 drops as DROP_TCP_NO_SOCK, 5th escalates to DROP_ABUSE_STRIKE
 #ifdef ENABLE_TCP_INBOUND_SOCK_CHECK
             mock_reset_abuse();
-            _Alignas(8) u8 ort_buf[2 + sizeof(struct ethhdr) + sizeof(struct iphdr) + 24] = {0};
+            _Alignas(8) u8 ort_buf[2 + sizeof(struct ethhdr) + sizeof(struct iphdr) + 28] = {0};
             u8 *ort = ort_buf + 2;
             struct ethhdr *oe = (struct ethhdr *)ort;
             struct iphdr *oi = (struct iphdr *)(oe + 1);
@@ -4975,6 +4988,22 @@ int main(void)
             ot->source = htons(55000); ot->dest = htons(443); ot->doff = 6; ot->rst = 1; ot->window = htons(65535);
             size_t ort_len = sizeof(*oe) + sizeof(*oi) + 24;
 
+#ifdef ENABLE_QUIC_PREFILTER
+            // Mixed UDP/TCP strikes, failed ban, cooldown and retry.
+            int before_mix = mock_block_updates;
+            u64 failed_mix = counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE_FAILED];
+            assert(run(badq, badq_len) == XDP_DROP);
+            assert(run(badq, badq_len) == XDP_DROP);
+            assert(run(ort, ort_len) == XDP_DROP && mock_block_updates == before_mix);
+            mock_block_failure = 1;
+            assert(run(ort, ort_len) == XDP_DROP && mock_block_updates == before_mix + 1);
+            mock_block_failure = 0;
+            assert(run(ort, ort_len) == XDP_DROP && mock_block_updates == before_mix + 1);
+            assert(counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE_FAILED] == failed_mix + 2);
+            mock_time_ns += NANO_TO_SEC / 4;
+            assert(run(ort, ort_len) == XDP_DROP && mock_block_updates == before_mix + 2);
+            assert(!lookup(&map_abuse, &ab_src));
+#endif
             u64 ab_cnt2 = counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE];
             int ab_blks2 = mock_block_updates;
             for (int k = 0; k < 4; k++) assert(run(ort, ort_len) == XDP_DROP);
@@ -4988,10 +5017,27 @@ int main(void)
             mock_reset_abuse();
             mock_time_ns += 2 * NANO_TO_SEC;
             ot->rst = 0; ot->syn = 1;
+            // Closed ports use scan strikes. Only a cacheable LISTEN SYN can
+            // reasonably be expected to earn a shield after the handshake.
+            for (int i = 0; i < 6; i++)
+            {
+                mock_time_ns += 2 * NANO_TO_SEC;
+                mock_has_sock = i != 0;
+                mock_sock.state = i == 1 ? BPF_TCP_ESTABLISHED : BPF_TCP_LISTEN;
+                filter.set = i != 2;
+                filter.allow_time = i < 3 ? 60 : 0;
+                assert(run(ort, ort_len) == XDP_PASS);
+                assert(!lookup(&map_abuse, &ab_src));
+            }
+            filter.allow_time = 60;
+            mock_time_ns += 2 * NANO_TO_SEC;
             u64 ab_cnt3 = counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE];
             int ab_blks3 = mock_block_updates;
             for (int k = 0; k < 6; k++) assert(run(ort, ort_len) == XDP_PASS);
             assert(counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE] == ab_cnt3 && mock_block_updates == ab_blks3);
+            // Simulate a packet timestamped just before another CPU scored the SYN.
+            assert(!abuse_strike_update(&map_abuse, &ab_src, (1U << 16) | ABUSE_WEIGHT_HALF_SYN, mock_time_ns - 1));
+            assert(((abuse_state_t *)lookup(&map_abuse, &ab_src))->score == ABUSE_WEIGHT_HALF_SYN);
             for (int k = 0; k < 3; k++)
             {
                 mock_time_ns += NANO_TO_SEC + 1000;

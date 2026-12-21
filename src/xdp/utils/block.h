@@ -612,7 +612,7 @@ static __always_inline int abuse_strike_update(void *map, const void *key, u32 w
         if (now > st->expire)
         {
             st->expire = now + win_ns;
-            st->retry_after = 0;
+            st->retry_after = weight >= ABUSE_STRIKE_THRESHOLD ? now + NANO_TO_SEC / 4 : 0;
             st->last_syn_ts = is_syn ? now : 0;
             st->score = weight;
             return (st->score >= ABUSE_STRIKE_THRESHOLD) ? (int)st->score : 0;
@@ -623,7 +623,8 @@ static __always_inline int abuse_strike_update(void *map, const void *key, u32 w
             st->retry_after = now + NANO_TO_SEC / 4;
             return (int)st->score;
         }
-        if (is_syn && st->last_syn_ts && (now - st->last_syn_ts) < NANO_TO_SEC)
+        // Another CPU can publish a newer timestamp before this packet runs.
+        if (is_syn && st->last_syn_ts && now < st->last_syn_ts + NANO_TO_SEC)
         {
             return 0;
         }
@@ -643,10 +644,11 @@ static __always_inline int abuse_strike_update(void *map, const void *key, u32 w
 
     abuse_state_t init = {
         .expire = now + win_ns,
+        .retry_after = weight >= ABUSE_STRIKE_THRESHOLD ? now + NANO_TO_SEC / 4 : 0,
         .last_syn_ts = is_syn ? now : 0,
         .score = weight,
     };
-    bpf_map_update_elem(map, key, &init, BPF_ANY);
+    bpf_map_update_elem(map, key, &init, BPF_NOEXIST);
     return (weight >= ABUSE_STRIKE_THRESHOLD) ? (int)weight : 0;
 }
 

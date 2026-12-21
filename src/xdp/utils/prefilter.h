@@ -652,7 +652,7 @@ static __always_inline int prefilter_udp_junk(
     {
         u16 udp_payload = ntohs(udph_j->len) - (u16)sizeof(*udph_j);
         const u8 *q = (const u8 *)(udph_j + 1);
-        // Minimum valid QUIC 1-RTT packet is 18B (1B flags + >=1B PN + 16B AEAD tag).
+        // Cheap local size floor, not a complete QUIC packet validation.
         if (unlikely(udp_payload < 18 || (const void *)(q + 1) > data_end))
         {
             goto quic_invalid;
@@ -660,8 +660,8 @@ static __always_inline int prefilter_udp_junk(
         u8 b0 = q[0];
         if (b0 & 0x80) // Long Header
         {
-            // QUIC v1/v2 handshake packets require Fixed Bit (0x40) set.
-            if (unlikely(!(b0 & 0x40) || (const void *)(q + 7) > data_end))
+            // RFC 9287 allows greasing the QUIC bit on long headers too.
+            if (unlikely((const void *)(q + 7) > data_end))
             {
                 goto quic_invalid;
             }
@@ -675,7 +675,7 @@ static __always_inline int prefilter_udp_junk(
                 goto quic_invalid;
             }
             u8 dcid_len = q[5];
-            if (unlikely(dcid_len > 20))
+            if (unlikely(dcid_len > 20 || 7U + dcid_len > udp_payload))
             {
                 goto quic_invalid;
             }
@@ -693,8 +693,9 @@ static __always_inline int prefilter_udp_junk(
             int is_initial = (is_v1 && ltype == 0) || (is_v2 && ltype == 1);
             if (is_initial)
             {
-                // RFC 9000 §14.1 (>=1200B anti-amplification padding) and §7.2 (client DCID >=8B).
-                if (unlikely(udp_payload < 1200 || dcid_len < 8))
+                // RFC 9000 §§7.2, 14.1: only the first client-chosen DCID needs
+                // eight bytes. Later Initials can use a shorter server-issued CID.
+                if (unlikely(udp_payload < 1200))
                 {
                     goto quic_invalid;
                 }

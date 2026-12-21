@@ -328,7 +328,8 @@ static stats_t exercise(const char *path, int prune)
     rule->action = 0;
     rule++;
     rule->set = rule->action = 1;
-    rule->udp.dport = strdup("442-444");
+    // Keep the empty UDP probe outside the QUIC-only service port.
+    rule->udp.dport = strdup("8442-8444");
     rule->udp.enabled = 1;
     rule->ip.src_ip = strdup("192.0.2.12");
     assert(rule->ip.src_ip);
@@ -337,7 +338,7 @@ static stats_t exercise(const char *path, int prune)
 #endif
     rule[1].set = rule[1].udp.enabled = 1;
     rule[1].ip.src_ip = strdup("192.0.2.12/32");
-    rule[1].udp.dport = strdup("443");
+    rule[1].udp.dport = strdup("8443");
     rule[1].action = 0;
     rule[2].set = rule[2].tcp.enabled = rule[2].tcp.ack = 1;
     rule[2].action = 0;
@@ -364,7 +365,7 @@ static stats_t exercise(const char *path, int prune)
         else assert(f.set && f.config_idx == (prune ? kept[i] : i));
     }
     struct bpf_test_run_opts run = {.sz = sizeof(run), .data_in = eth, .data_size_in = 64};
-    struct udphdr udp = {.source = htons(53000), .dest = htons(443), .len = htons(8)};
+    struct udphdr udp = {.source = htons(53000), .dest = htons(8443), .len = htons(8)};
     ip->protocol = IPPROTO_UDP;
     memcpy(ip + 1, &udp, sizeof(udp));
     int fd = bpf_program__fd(p);
