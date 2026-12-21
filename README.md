@@ -131,6 +131,9 @@ and `--migrate-blocks` separately. A clean audit does not verify kernel
 support or predict the live policy after a failed reload.
 
 Publication validates every enabled rule before skipping unreachable rules.
+Audit and publication both check for a zero maximum TTL or Hop Limit,
+zero-only port ranges and TCP flag combinations rejected by enabled
+prefilters. A range such as `0-53` can still match nonzero ports.
 A rule can still match one address family even if Stage 1 rejects the other.
 Local address mismatches are diagnostic because live address filters can
 remain fixed at startup. Logs keep the original configuration indices.

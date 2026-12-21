@@ -949,6 +949,42 @@ static int rule_shadows(const filter_rule_cfg_t *a, const filter_rule_cfg_t *b)
     return 0;
 }
 
+#if defined(ENABLE_TCP_JUNK_FILTER) || defined(ENABLE_UDP_JUNK_FILTER)
+static int only_port_zero(const char *range)
+{
+    if (!range) return 0;
+    port_range_t ports = parse_port_range(range);
+    return ports.success && ports.max == 0;
+}
+#endif
+
+// Only reject predicates that cannot reach the rule scan. An unset flag
+// (-1) is a wildcard, and a range starting at zero can include valid ports.
+static const char *prefilter_rejection(const filter_rule_cfg_t *f)
+{
+    if (f->ip.max_ttl == 0) return "Stage 1 rejects zero TTL or Hop Limit";
+#ifdef ENABLE_TCP_JUNK_FILTER
+    const filter_rule_filter_tcp_t *t = &f->tcp;
+    if (t->enabled == 1)
+    {
+        if (only_port_zero(t->sport) || only_port_zero(t->dport))
+            return "Stage 5 rejects TCP port zero";
+        // Stage 5 rejects every pair among SYN, FIN, RST and URG.
+        if ((t->syn == 1) + (t->fin == 1) + (t->rst == 1) + (t->urg == 1) >= 2)
+            return "Stage 5 rejects this TCP flag combination";
+        if (t->syn == 0 && t->ack == 0 && t->rst == 0)
+            return "Stage 5 rejects TCP without SYN, ACK or RST";
+        if (t->syn == 1 && t->ack == 0 && t->cwr == 1 && t->ece == 0)
+            return "Stage 5 rejects SYN=1 ACK=0 CWR=1 ECE=0";
+    }
+#endif
+#ifdef ENABLE_UDP_JUNK_FILTER
+    if (f->udp.enabled == 1 && (only_port_zero(f->udp.sport) || only_port_zero(f->udp.dport)))
+        return "Stage 6 rejects UDP port zero";
+#endif
+    return NULL;
+}
+
 static void audit_rule_semantics(const config__t *cfg, int *warnings)
 {
     for (int i = 0; i < cfg->filters_cnt; i++)
@@ -975,18 +1011,8 @@ static void audit_rule_semantics(const config__t *cfg, int *warnings)
                        number, f->ip.min_len, f->ip.max_len);
         }
 
-#ifdef ENABLE_TCP_JUNK_FILTER
-        if (f->tcp.enabled == 1 &&
-            ((f->tcp.syn == 1 && f->tcp.fin == 1) ||
-             (f->tcp.syn == 1 && f->tcp.rst == 1) ||
-             (f->tcp.fin == 1 && f->tcp.rst == 1)))
-        {
-            audit_warn(warnings,
-                       "Filter #%d matches an illegal TCP flag combination (SYN+FIN, SYN+RST, or FIN+RST) "
-                       "that Stage 5 already drops before Stage 7.",
-                       number);
-        }
-#endif
+        const char *rejection = prefilter_rejection(f);
+        if (rejection) audit_warn(warnings, "Filter #%d can never match. %s.", number, rejection);
 
 #ifdef ENABLE_ALLOW_CACHE
         // ICMP never populates the 5-tuple allow cache.
@@ -1069,17 +1095,12 @@ static int rule_is_dead(const config__t *cfg, int idx, const char **reason, int 
         return 1;
     }
 
-    // Stage 5 illegal TCP flag combinations.
-#ifdef ENABLE_TCP_JUNK_FILTER
-    if (f->tcp.enabled == 1 &&
-        ((f->tcp.syn == 1 && f->tcp.fin == 1) ||
-         (f->tcp.syn == 1 && f->tcp.rst == 1) ||
-         (f->tcp.fin == 1 && f->tcp.rst == 1)))
+    const char *rejection = prefilter_rejection(f);
+    if (rejection)
     {
-        if (reason) *reason = "illegal TCP flags dropped in Stage 5";
+        if (reason) *reason = rejection;
         return 1;
     }
-#endif
 
     // Local addresses are diagnostic only. Reloads can retain startup
     // rodata, and pinned CLI updates do not publish the address maps.

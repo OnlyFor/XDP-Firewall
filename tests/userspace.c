@@ -430,6 +430,64 @@ static void test_config(void)
     unlink(path);
 }
 
+static void test_prefilter_pruning(void)
+{
+    static config__t cfg;
+    cfg.filters_cnt = 1;
+    filter_rule_cfg_t *f = cfg.filters;
+    set_filter_defaults(f);
+    f->set = 1;
+    f->ip.max_ttl = 0;
+    assert(audit_rule_is_dead(&cfg, 0, NULL));
+    f->ip.max_ttl = 1;
+    assert(!audit_rule_is_dead(&cfg, 0, NULL));
+    f->tcp.enabled = 1;
+    f->tcp.sport = "0";
+#ifdef ENABLE_TCP_JUNK_FILTER
+    assert(audit_config(&cfg) == 1 && audit_rule_is_dead(&cfg, 0, NULL));
+    f->tcp.sport = "0-1";
+    assert(!audit_rule_is_dead(&cfg, 0, NULL));
+    int *flags[] = {&f->tcp.syn, &f->tcp.fin, &f->tcp.rst, &f->tcp.urg};
+    for (int i = 0; i < 4; i++)
+    {
+        *flags[i] = 1;
+        assert(!audit_rule_is_dead(&cfg, 0, NULL));
+        for (int j = i + 1; j < 4; j++)
+        {
+            *flags[j] = 1;
+            assert(audit_rule_is_dead(&cfg, 0, NULL));
+            *flags[j] = -1;
+        }
+        *flags[i] = -1;
+    }
+    f->tcp.syn = f->tcp.ack = 0;
+    assert(!audit_rule_is_dead(&cfg, 0, NULL));
+    f->tcp.rst = 0;
+    assert(audit_rule_is_dead(&cfg, 0, NULL));
+    f->tcp.syn = f->tcp.cwr = 1;
+    assert(!audit_rule_is_dead(&cfg, 0, NULL));
+    f->tcp.ece = 0;
+    assert(audit_rule_is_dead(&cfg, 0, NULL));
+#else
+    f->tcp.syn = f->tcp.fin = 1;
+    assert(!audit_config(&cfg) && !audit_rule_is_dead(&cfg, 0, NULL));
+#endif
+    f->tcp.sport = NULL;
+
+    set_filter_defaults(f);
+    f->set = 1;
+    f->udp.enabled = 1;
+    f->udp.dport = "0:0";
+#ifdef ENABLE_UDP_JUNK_FILTER
+    assert(audit_config(&cfg) == 1 && audit_rule_is_dead(&cfg, 0, NULL));
+    f->udp.dport = "0:53";
+    assert(!audit_rule_is_dead(&cfg, 0, NULL));
+#else
+    assert(!audit_config(&cfg) && !audit_rule_is_dead(&cfg, 0, NULL));
+#endif
+    f->udp.dport = NULL;
+}
+
 static void test_pruned_publication(void)
 {
     config__t cfg = {0};
@@ -1109,6 +1167,7 @@ int main(void)
     test_range_edits();
     test_config();
     test_maps();
+    test_prefilter_pruning();
     test_pruned_publication();
     puts("\nUserspace regression tests passed.");
     return 0;
