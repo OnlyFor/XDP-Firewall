@@ -157,7 +157,7 @@ int unpin_maps(struct bpf_object *obj)
     return !count || unpin_owned(ids, count);
 }
 
-void pin_maps_for_cli(config__t *cfg, struct bpf_object *obj)
+int pin_maps_for_cli(config__t *cfg, struct bpf_object *obj)
 {
     // The CLI must never see a new selector paired with an old filter bank.
     // Remove the old selector first and publish it last, under the writer lock.
@@ -171,8 +171,8 @@ void pin_maps_for_cli(config__t *cfg, struct bpf_object *obj)
         if (fd >= 0) close(fd);
         if (fd < 0 || (unlink(path) && errno != ENOENT))
         {
-            log_msg(cfg, 0, 1, "[WARNING] Cannot replace %s. Skipping map pinning.", path);
-            return;
+            log_msg(cfg, 0, 1, "[ERROR] Cannot replace %s. Aborting map pinning.", path);
+            return -1;
         }
     }
     for (size_t i = 0; i < sizeof(pins) / sizeof(*pins); i++)
@@ -182,10 +182,15 @@ void pin_maps_for_cli(config__t *cfg, struct bpf_object *obj)
         if (!map) continue;
         if (!strcmp(name, "map_policy") && !filters_ready) continue;
         if (pin_bpf_map(map, XDP_MAP_PIN_DIR, name))
-            log_msg(cfg, 0, 1, "[WARNING] Failed to pin '%s'.", name);
-        else if (!strcmp(name, "map_filters"))
+        {
+            log_msg(cfg, 0, 1, "[ERROR] Failed to pin '%s'.", name);
+            unpin_maps(obj);
+            return -1;
+        }
+        if (!strcmp(name, "map_filters"))
             filters_ready = 1;
     }
+    return 0;
 }
 
 // Identify our component inside a dispatcher as well as legacy and HW programs.

@@ -936,14 +936,30 @@ int main(int argc, char *argv[])
     log_msg(&cfg, 3, 0, "map_stats FD => %d.", map_stats);
 
     // Refresh service state now that all BPF maps are created and if_idx reflects attached NICs.
-    if (record_service(get_bpf_obj(prog), maps.stats, if_idx) ||
-        (owner >= 0 && publish_block_owner(owner, instance, cfg.preserve_blocks, maps.stats, maps.block)) ||
-        (cfg.preserve_blocks ? save_blocks(state_dir, cfg.preserve_blocks, maps.block) : discard_blocks(state_dir)))
+    // Pin CLI maps before publishing PIN_OWNER_PATH so checkpointing never sees an owner without pins.
+    const int pin_maps = cfg.pin_maps;
+    struct bpf_object *obj = get_bpf_obj(prog);
+    int pinned = 0;
+    int init_err = record_service(obj, maps.stats, if_idx);
+    if (!init_err && pin_maps && cont)
     {
-        log_msg(&cfg, 0, 1, "[ERROR] Cannot finalize service ownership or publish block state. Detaching.");
+        log_msg(&cfg, 2, 0, "Pinning BPF maps...");
+        if (pin_maps_for_cli(&cfg, obj) != 0) init_err = -1;
+        else pinned = 1;
+    }
+    if (!init_err &&
+        ((owner >= 0 && cont && publish_block_owner(owner, instance, cfg.preserve_blocks, maps.stats, maps.block)) ||
+         (cfg.preserve_blocks ? save_blocks(state_dir, cfg.preserve_blocks, maps.block) : discard_blocks(state_dir))))
+    {
+        init_err = -1;
+    }
+    if (init_err)
+    {
+        log_msg(&cfg, 0, 1, "[ERROR] Cannot finalize service ownership, map pins or block state. Detaching.");
 #if defined(ENABLE_FILTERS) && defined(ENABLE_FILTER_LOGGING)
         if (rb) ring_buffer__free(rb);
 #endif
+        if (pinned) unpin_maps(obj);
         detach_attached_interfaces(&cfg, prog, if_idx, cli.skb, cli.offload);
         if (state_dir >= 0) close(state_dir);
         if (owner >= 0)
@@ -956,17 +972,6 @@ int main(int argc, char *argv[])
         log_close();
         free_cfg(&cfg);
         return EXIT_FAILURE;
-    }
-
-    // Pin BPF maps to file system if we need to.
-    const int pin_maps = cfg.pin_maps;
-    if (pin_maps && cont)
-    {
-        log_msg(&cfg, 2, 0, "Pinning BPF maps...");
-
-        struct bpf_object* obj = get_bpf_obj(prog);
-
-        pin_maps_for_cli(&cfg, obj);
     }
 
     close(lock);
