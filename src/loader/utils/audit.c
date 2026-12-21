@@ -958,6 +958,27 @@ static int only_port_zero(const char *range)
 }
 #endif
 
+#ifdef ENABLE_TCP_JUNK_FILTER
+// Is there ANY completion of the unspecified flags that reaches the rule scan?
+// Stage 5 requires SYN, RST or ACK. Test each possible path independently.
+// tests/check-tcp-pruning.sh cross-checks these paths against the XDP program.
+static int tcp_flags_can_reach_scan(const filter_rule_filter_tcp_t *t)
+{
+    // SYN excludes FIN/RST/URG. With CWR, only SYN without ACK and with ECE
+    // can reach rules. SYN+ACK+CWR is dropped or handled by outbound bypass.
+    if (t->syn != 0 && t->fin != 1 && t->rst != 1 && t->urg != 1 &&
+        (t->cwr != 1 || (t->ack != 1 && t->ece != 0)))
+        return 1;
+
+    // RST excludes SYN/FIN/URG. ACK may be set or clear.
+    if (t->rst != 0 && t->syn != 1 && t->fin != 1 && t->urg != 1)
+        return 1;
+
+    // Without SYN or RST, ACK is required. FIN and URG cannot coexist.
+    return t->ack != 0 && t->syn != 1 && t->rst != 1 && !(t->fin == 1 && t->urg == 1);
+}
+#endif
+
 // Only reject predicates that cannot reach the rule scan. An unset flag
 // (-1) is a wildcard, and a range starting at zero can include valid ports.
 static const char *prefilter_rejection(const filter_rule_cfg_t *f)
@@ -969,13 +990,8 @@ static const char *prefilter_rejection(const filter_rule_cfg_t *f)
     {
         if (only_port_zero(t->sport) || only_port_zero(t->dport))
             return "Stage 5 rejects TCP port zero";
-        // Stage 5 rejects every pair among SYN, FIN, RST and URG.
-        if ((t->syn == 1) + (t->fin == 1) + (t->rst == 1) + (t->urg == 1) >= 2)
-            return "Stage 5 rejects this TCP flag combination";
-        if (t->syn == 0 && t->ack == 0 && t->rst == 0)
-            return "Stage 5 rejects TCP without SYN, ACK or RST";
-        if (t->syn == 1 && t->ack == 0 && t->cwr == 1 && t->ece == 0)
-            return "Stage 5 rejects SYN=1 ACK=0 CWR=1 ECE=0";
+        if (!tcp_flags_can_reach_scan(t))
+            return "TCP flags cannot reach the rule scan after prefiltering and outbound checks";
     }
 #endif
 #ifdef ENABLE_UDP_JUNK_FILTER

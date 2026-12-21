@@ -1,0 +1,22 @@
+// Use the loader's private compiler without exposing a new production API.
+#include <assert.h>
+#include <loader/utils/xdp.c>
+
+int compile_tcp_case(unsigned code, filter_t *out)
+{
+    static config__t cfg = {.filters_cnt = 1};
+    filter_rule_cfg_t *f = cfg.filters;
+    set_filter_defaults(f);
+    f->set = 1;
+    f->action = 0;
+    f->tcp.enabled = 1;
+    int *bits[] = {&f->tcp.fin, &f->tcp.syn, &f->tcp.rst, &f->tcp.psh,
+                   &f->tcp.ack, &f->tcp.urg, &f->tcp.ece, &f->tcp.cwr};
+    for (unsigned i = 0; i < 8; i++)
+    {
+        *bits[i] = (int)(code % 3) - 1;
+        code /= 3;
+    }
+    assert(!compile_filter(f, 0, out));
+    return audit_rule_is_dead(&cfg, 0, NULL);
+}

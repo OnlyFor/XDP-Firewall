@@ -145,6 +145,11 @@ dependencies. The tests use mocked BPF maps/helpers and require no root privileg
 or network attachment. AddressSanitizer and UndefinedBehaviorSanitizer are enabled
 by default; override `TEST_FLAGS` if your compiler does not support them.
 
+Run `sh tests/check-tcp-pruning.sh` to check all 6,561 combinations of
+unset, clear and set TCP flags against the 256 wire flag values. The
+test uses the loader compiler and mocked XDP pipeline with the default
+settings, outbound bypass disabled and TCP junk filtering disabled.
+
 Run `sh tests/check-audit.sh build/loader/xdpfw` against a loader built with
 the default features to check audit exit codes and conflicting options.
 

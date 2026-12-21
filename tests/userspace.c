@@ -488,6 +488,33 @@ static void test_prefilter_pruning(void)
     f->udp.dport = NULL;
 }
 
+#ifdef ENABLE_TCP_JUNK_FILTER
+static void test_tcp_pruned_publication(void)
+{
+    static config__t cfg;
+    cfg.filters_cnt = 4;
+    filter_rule_cfg_t *f = cfg.filters;
+    for (int i = 0; i < cfg.filters_cnt; i++)
+    {
+        set_filter_defaults(&f[i]);
+        f[i].set = 1;
+        f[i].tcp.enabled = 1;
+    }
+    // ACK=0 rules out FIN. An omitted ACK still permits FIN+ACK.
+    f[0].tcp.fin = 1;
+    f[0].tcp.ack = 0;
+    f[1].tcp.fin = 1;
+    // CWR+SYN needs ECE and a clear ACK. Wildcards can satisfy both.
+    f[2].tcp.syn = f[2].tcp.cwr = f[2].tcp.ack = 1;
+    f[3].tcp.syn = f[3].tcp.cwr = 1;
+    assert(!update_filters(1, 4, &cfg));
+    filter_t kept[] = {rules[1], rules[3]};
+    assert(kept[0].config_idx == 1 && kept[1].config_idx == 3);
+    assert(!update_filters_pruned(1, 4, &cfg));
+    assert(!memcmp(rules, kept, sizeof(kept)) && !rules[2].set);
+}
+#endif
+
 static void test_pruned_publication(void)
 {
     config__t cfg = {0};
@@ -1168,6 +1195,9 @@ int main(void)
     test_config();
     test_maps();
     test_prefilter_pruning();
+#ifdef ENABLE_TCP_JUNK_FILTER
+    test_tcp_pruned_publication();
+#endif
     test_pruned_publication();
     puts("\nUserspace regression tests passed.");
     return 0;
