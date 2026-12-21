@@ -1,6 +1,7 @@
 // Run the real add command in child processes. Replace all privileged operations
 // so a parser regression cannot modify a pinned map or a system configuration.
 #include <assert.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <loader/utils/xdp.h>
 #include <unistd.h>
@@ -9,6 +10,8 @@ static int writes, expect_block, fail_block, fail_guard_release, expect_v6;
 static unsigned char blocked_ip[16];
 static int udp_cleared, fail_udp, missing_udp;
 static int live, policy_fd, filters_fd, full, swept;
+static filter_t staged[MAX_FILTERS];
+static u32 staged_count;
 
 static int pin(const char *dir, const char *name);
 int bpf_obj_get(const char *path)
@@ -33,17 +36,18 @@ static int pin(const char *dir, const char *name)
     if (!strncmp(name, "map_allow_ip", 12)) return 2;
     assert(0 && "Manual blocking must not open the flow table");
 }
-static int publish(config__t *cfg)
-{
-    assert(!expect_block && cfg->filters[0].set);
-    writes++;
-    return 0;
-}
 int bpf_map_lookup_elem(int fd, const void *key, void *value)
 {
-    if (fd == policy_fd) { *(u32 *)value = 3; return 0; }
+    if (fd == policy_fd) { *(u32 *)value = 3 + writes; return 0; }
     if (fd == filters_fd)
     {
+        if (writes)
+        {
+            u32 slot = *(const u32 *)key;
+            assert(slot < staged_count);
+            memcpy(value, &staged[slot], sizeof(filter_t));
+            return 0;
+        }
         assert(*(const u32 *)key == MAX_FILTERS);
         if (live < 0) { errno = EIO; return -1; }
         *(filter_t *)value = (filter_t){.set = live};
@@ -59,6 +63,25 @@ int bpf_map_lookup_elem(int fd, const void *key, void *value)
 }
 int bpf_map_update_elem(int fd, const void *key, const void *value, u64 flags)
 {
+    // Generation 3 is active. Verify the real CLI fills the inactive bank
+    // in configuration order before committing generation 4.
+    if (!expect_block)
+    {
+        assert(flags == BPF_ANY && !writes);
+        if (fd == filters_fd)
+        {
+            assert(*(const u32 *)key == staged_count && staged_count < MAX_FILTERS);
+            memcpy(&staged[staged_count++], value, sizeof(filter_t));
+            return 0;
+        }
+        assert(fd == policy_fd && !*(const u32 *)key && *(const u32 *)value == 4);
+        assert(staged_count && staged[0].set);
+        assert(staged_count == MAX_FILTERS || !staged[staged_count - 1].set);
+        for (u32 i = 1; i + 1 < staged_count; i++)
+            assert(staged[i].set && staged[i].config_idx > staged[i - 1].config_idx);
+        writes++;
+        return 0;
+    }
     if (fd == 6) { assert(*(u32 *)value == BAN_GUARD_MANUAL); return 0; }
     if (fd == 5)
     {
@@ -134,14 +157,28 @@ int bpf_map_get_next_key(int fd, const void *key, void *next)
     errno = ENOENT;
     return -1;
 }
+// Simulate the loader observing each saved edit. The compiled bank must
+// match byte-for-byte so reload preserves existing cache generations.
+static int save_and_reload(config__t *cfg, const char *path)
+{
+    int rc = save_cli_cfg(cfg, path);
+    if (rc) return rc;
+    config__t saved = {0};
+    assert(!load_cli_cfg(&saved, path));
+    assert(!update_pinned_filters(&saved));
+    free_cfg(&saved);
+    return 0;
+}
+
 #include <loader/utils/blocks.h>
+#define save_cli_cfg save_and_reload
 #define checkpoint_pins(stats) 0
 #define lock_policy() 0
-#define update_pinned_filters publish
 #define main add_main
 #include <rule_add/prog.c>
 #undef main
 
+enum { UNCHANGED = 2 };
 static void check(int ok, int n, char **args)
 {
     pid_t child = fork();
@@ -150,7 +187,9 @@ static void check(int ok, int n, char **args)
     {
         optind = 0;
         int rc = add_main(n, args);
-        assert(writes == (ok ? (expect_block ? 2 : 1) : ((fail_udp || fail_guard_release) ? 2 : 0)));
+        if (expect_block) assert(writes == ((ok || fail_udp || fail_guard_release) ? 2 : 0));
+        else if (ok == 1) assert(writes == 1);
+        else assert(!staged_count && !writes);
         _exit(rc);
     }
     int status;
@@ -184,6 +223,7 @@ int main(void)
     CHECK(0, "-c", path, "-i", "2", "--action", "0", "--match-all");
     CHECK(0, "-c", path, "-i", "2", "--action", "0", "--match-all", "-s");
     CHECK(0, "-c", path, "--ephemeral", "-s", "--tcp", "1");
+    CHECK(UNCHANGED, "-c", path, "--ephemeral", "--tcp", "1", "--enabled", "0");
     CHECK(1, "-c", path, "--ephemeral", "--tcp", "1", "--action", "0");
     {
         config__t saved = {0};
@@ -191,14 +231,34 @@ int main(void)
         free_cfg(&saved);
     }
     CHECK(1, "-c", path, "-i", "1", "--tcp", "1", "--action", "0");
-    CHECK(1, "-c", path, "--idx", "1", "--tcp", "1", "--action", "1");
-    CHECK(1, "-c", path, "--tcp", "1");
+    CHECK(1, "-c", path, "--idx", "1", "--match-all", "--action", "1", "--allow-time", "60");
+    // The example's catch-all shadows an appended DROP. Reject before
+    // publication (writes == 0 in check()) and before atomic file replacement.
+    struct stat before, after;
+    assert(!stat(path, &before));
+    CHECK(0, "-c", path, "--tcp", "1", "--tdport", "8080", "--action", "0");
+    CHECK(0, "-c", path, "--ephemeral", "--tcp", "1", "--tdport", "8080", "--action", "0");
+    CHECK(0, "-c", path, "--insert-before", "2", "--tcp", "1");
+    CHECK(0, "-c", path, "--insert-before", "1", "-i", "1", "--tcp", "1", "--action", "1");
+    CHECK(0, "-m", "2", "--insert-before", "1", "-d", "192.0.2.1");
+#ifdef ENABLE_TCP_JUNK_FILTER
+    CHECK(0, "-c", path, "-i", "1", "--tcp", "1", "--syn", "1", "--fin", "1", "--action", "0");
+#endif
+    assert(!stat(path, &after) && before.st_ino == after.st_ino);
+    CHECK(1, "-c", path, "--insert-before", "1", "--tcp", "1", "--tdport", "8080", "--action", "0");
+    CHECK(0, "-c", path, "-i", "2", "--tcp", "1", "--tdport", "8080", "--action", "1");
+    CHECK(0, "-c", path, "--insert-before", "2", "--tcp", "1", "--tdport", "8080", "--action", "1");
+    CHECK(1, "-c", path, "--ephemeral", "--insert-before", "1", "--udp", "1", "--udport", "443");
     {
         config__t saved = {0};
         assert(!load_cli_cfg(&saved, path) && saved.filters_cnt == 2);
+        assert(!saved.filters[0].action && !strcmp(saved.filters[0].tcp.dport, "8080"));
+        assert(saved.filters[1].action && saved.filters[1].allow_time == 60);
         free_cfg(&saved);
     }
-    CHECK(1, "-c", path, "--tcp", "1", "--tdport", "80", "--action", "1");
+    CHECK(1, "-c", path, "--tcp", "1", "--enabled", "0");
+    CHECK(1, "-c", path, "-i", "2", "--match-all", "--action", "1", "--allow-time", "60");
+    CHECK(1, "-c", path, "-i", "2", "--tcp", "1", "--tdport", "80", "--action", "1");
     CHECK(1, "-c", path, "--match-all", "--action", "0");
 #ifdef ENABLE_FILTERS
     assert(!truncate(path, strlen("log_file=\"\";")));

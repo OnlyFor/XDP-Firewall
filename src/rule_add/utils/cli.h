@@ -21,6 +21,7 @@ struct cli
     int mode;
 
     int idx;
+    int insert_before;
 
     char* ip;
     int v6;

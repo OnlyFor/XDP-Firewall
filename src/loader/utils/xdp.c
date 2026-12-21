@@ -825,8 +825,11 @@ int update_pinned_filters(config__t *cfg)
 {
     int filters = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_filters");
     int policy = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_policy");
-    int ret = (filters < 0 || policy < 0) ? -1 : update_filters_pruned(filters, policy, cfg);
+    filter_update_t update;
+    int ret = (filters < 0 || policy < 0) ? -1 : stage_filters(filters, policy, cfg, 1, &update);
+    if (!ret) ret = commit_filters(policy, &update);
     if (ret) fprintf(stderr, "Failed to publish the new filter table.\n");
+    else if (!update.changed) printf("Live filters unchanged (generation %u).\n", update.generation);
     if (filters >= 0) close(filters);
     if (policy >= 0) close(policy);
     return ret;

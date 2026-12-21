@@ -12,6 +12,7 @@ const struct option opts[] =
     { "mode", required_argument, NULL, 'm' },
 
     { "idx", required_argument, NULL, 'i' },
+    { "insert-before", required_argument, NULL, 1002 },
 
     { "ip", required_argument, NULL, 'd' },
     { "v6", no_argument, NULL, 'v' },
@@ -114,6 +115,10 @@ void parse_cli(cli_t* cli, int argc, char* argv[])
 
             case 1001:
                 cli->ephemeral = 1;
+                break;
+
+            case 1002:
+                cli->insert_before = cli_number(optarg, 1, MAX_FILTERS);
                 break;
 
             case 'e':
@@ -306,6 +311,8 @@ void parse_cli(cli_t* cli, int argc, char* argv[])
     if (cli->help) return;
     if (cli->ephemeral && (cli->mode != 0 || cli->save))
         cli_invalid("--ephemeral");
+    if (cli->insert_before && (cli->mode != 0 || cli->idx))
+        cli_invalid("--insert-before requires mode 0 and conflicts with --idx");
     if ((cli->idx && cli->mode != 0) || (cli->save && cli->mode > 1) ||
         (cli->ip && cli->mode != 1 && cli->mode != 2) ||
         (cli->v6 && cli->mode != 2))

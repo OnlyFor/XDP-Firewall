@@ -5,6 +5,7 @@
 #include <unistd.h>
 
 #include <loader/utils/xdp.h>
+#include <loader/utils/audit.h>
 #include <loader/utils/blocks.h>
 #include <loader/utils/config.h>
 
@@ -75,6 +76,7 @@ int main(int argc, char *argv[])
         printf("  --ephemeral       Update live filters without saving to disk (mode 0 only; conflicts with -s).\n");
         printf("  -m, --mode        The mode to use (0 = filters, 1 = IPv4 range drop, 2 = IP block map).\n");
         printf("  -i, --idx         Replace the entire rule at this 1-based index (mode 0, see xdpfw -l). Requires --action. Omitted fields use defaults.\n");
+        printf("  --insert-before N Insert before existing rule N (mode 0, 1-based, conflicts with -i).\n");
         printf("  -d, --ip          The IP range or single IP to add (for modes 1 and 2).\n");
         printf("  -v, --v6          If set, parses IP address as IPv6 when adding to block map (for mode 2).\n");
         printf("  -e, --expires     Block duration in seconds (mode 2, omitted or 0 = indefinite).\n\n");
@@ -155,7 +157,6 @@ int main(int argc, char *argv[])
     if (cli.mode == 0)
     {
         printf("Using filters mode (0)...\n");
-        if (!cli.save) warn_unsaved_filters(cli.cfg_file);
 
         // Create new base filter and set its defaults.
         filter_rule_cfg_t new_filter = {0};
@@ -166,7 +167,17 @@ int main(int argc, char *argv[])
         // Determine what index we'll be storing this filter at.
         int idx = -1;
 
-        if (cli.idx > 0)
+        if (cli.insert_before)
+        {
+            if (cli.insert_before > cfg.filters_cnt || cfg.filters_cnt >= MAX_FILTERS)
+            {
+                fprintf(stderr, "Cannot insert before #%d. Need an existing index and a free slot (%d/%d used).\n",
+                        cli.insert_before, cfg.filters_cnt, MAX_FILTERS);
+                return EXIT_FAILURE;
+            }
+            idx = cli.insert_before - 1;
+        }
+        else if (cli.idx > 0)
         {
             idx = cli.idx - 1;
         }
@@ -374,14 +385,35 @@ int main(int argc, char *argv[])
             fprintf(stderr, "Invalid rule conditions or block/allow time for selected action.\n");
             return EXIT_FAILURE;
         }
-        set_filter_defaults(&cfg.filters[idx]);
+        if (cli.insert_before)
+        {
+            // Move ownership of the existing strings with their rules.
+            memmove(&cfg.filters[idx + 1], &cfg.filters[idx],
+                    (cfg.filters_cnt - idx) * sizeof(cfg.filters[0]));
+            cfg.filters_cnt++;
+        }
+        else
+        {
+            set_filter_defaults(&cfg.filters[idx]);
+        }
         cfg.filters[idx] = new_filter;
         if (cfg.filters_cnt <= idx)
         {
             cfg.filters_cnt = idx + 1;
         }
 
+        // Only reject the edit itself. Older unreachable rules remain editable.
+        const char *reason = NULL;
+        if (audit_rule_is_dead(&cfg, idx, &reason))
+        {
+            fprintf(stderr, "Filter #%d is unreachable (%s). No changes made. "
+                    "Check prefilters and rule order with xdpfw --audit -c '%s'. "
+                    "Use --insert-before N to precede an existing rule.\n", idx + 1, reason, cli.cfg_file);
+            return EXIT_FAILURE;
+        }
+
         // Update filters.
+        if (!cli.save) warn_unsaved_filters(cli.cfg_file);
         fprintf(stdout, "Updating filters (index %d)...\n", idx + 1);
 
         if (update_pinned_filters(&cfg) != 0)

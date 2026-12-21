@@ -874,6 +874,19 @@ The following general CLI arguments are supported with these utilities.
 ### The `xdpfw-add` Tool
 This CLI tool allows you to add dynamic rules, IP ranges to the drop list, and source IPs to the block list. I'd recommend using `xdpfw-add -h` for more information.
 
+Mode 0 appends by default. If the publication audit finds that the new
+or replacement rule is enabled but unreachable, the command fails before
+writing maps or saving the file. This also applies to `--ephemeral`.
+Disabled rules can still be saved. A successful edit that leaves the
+compiled table unchanged reports the current generation.
+
+With the example configuration, insert a TCP rule before the catch-all
+ALLOW to drop port 8080 without directly banning the source.
+
+```bash
+sudo xdpfw-add --insert-before 1 --tcp 1 --tdport 8080 --action 0 --block-time 0
+```
+
 #### Additional CLI Usage
 The following CLI arguments are supported.
 
@@ -881,6 +894,7 @@ The following CLI arguments are supported.
 | ---- | ------- | ----------- |
 | -e, --expires | `-e 60` | Mode 2 duration in seconds. Omit or use zero for an indefinite block. A successful block revokes the source IP shield. |
 | --match-all | `--match-all --action 0` | Explicitly create a mode 0 rule with no match conditions. Required for a catch-all. |
+| --insert-before | `--insert-before 1` | Insert before an existing 1-based mode 0 index. Shifts that rule and later rules down by one. Conflicts with `-i`. |
 | --allow-time | `--allow-time 60` | Cache eligible flows for this many seconds on ALLOW. |
 | --enabled | `--enabled 0` | Enables or disables dynamic filter. |
 | --action | `--action 1` | The action to perform on packets that match the filter (0 = drop, 1 = allow). |

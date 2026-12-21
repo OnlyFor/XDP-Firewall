@@ -76,6 +76,7 @@ filters = (
     # { enabled = true, log = false, action = 1, dst_ip6 = "2001:db8::1", icmp_enabled = true, icmp_type = 2, icmp_code = 0 },
     # allow_time 单位为秒，仅缓存符合条件的入站 TCP/UDP 五元组。缓存命中可跳过规则扫描。
     # 入站 UDP 不授予 IP 护盾。ICMP 不使用五元组缓存。
+    # 使用 xdpfw-add 时可用 --insert-before 1 在此兜底规则前插入规则。直接追加会因完全被遮蔽而失败。
     {
         enabled = true,
         action = 1,
