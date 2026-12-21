@@ -517,6 +517,19 @@ int hdl_filters_rb_event(void* ctx, void* data, size_t sz)
             return 0;
         }
 
+        if (reason == (unsigned int)XDP_REASON_DROP_UDP_QUIC_IP_RL)
+        {
+            int block_time = 0;
+#ifdef TCP_SYN_IP_BLOCK_TIME
+            block_time = TCP_SYN_IP_BLOCK_TIME;
+#endif
+            log_event_msg(cfg, "[QUIC_RL %u:%s] Blocked %s packet '%s:%d' => '%s:%d' (QUIC/SYN PPS => %llu, Block Time => %d, length => %d)...",
+                          reason, meta->name, protocol_str,
+                          src_ip_str, ntohs(e->src_port), dst_ip_str, ntohs(e->dst_port),
+                          e->ip_pps, block_time, e->length);
+            return 0;
+        }
+
         if (reason == (unsigned int)XDP_REASON_DROP_ICMP_IP_RL)
         {
             int block_time = 0;

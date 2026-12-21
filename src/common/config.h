@@ -130,6 +130,20 @@
 // 过滤常见的 VPS UDP 垃圾流量
 #define ENABLE_UDP_JUNK_FILTER
 
+// 对指定 UDP 业务端口启用标准 QUIC (v1/v2) 前置过滤：
+//   - 丢弃非 QUIC 垃圾包（<18B 短包、未知 Long Header 版本、客户端 Retry、CID>20B、Initial<1200B 等），只丢不封；
+//   - QUIC Initial 复用纯 SYN 建连限速（全局桶 + 单 IP 冷/热双档限速）且不写入 map_allow 缓存，防握手泛洪和 LRU 污染。
+#define ENABLE_QUIC_PREFILTER
+#ifdef ENABLE_QUIC_PREFILTER
+#ifndef ENABLE_UDP_JUNK_FILTER
+#error "ENABLE_QUIC_PREFILTER requires ENABLE_UDP_JUNK_FILTER"
+#endif
+#define QUIC_UDP_PORTS(F, ...) \
+    F(443, __VA_ARGS__)
+#define QUIC_PORT_MATCH(p, dport) ((dport) == (p)) ||
+#define IS_QUIC_UDP_PORT(dport)   (QUIC_UDP_PORTS(QUIC_PORT_MATCH, dport) 0)
+#endif
+
 // 入站纯 SYN 独立限速（统计 SYN 置位且 ACK、RST、FIN 均未置位的报文）：
 //   - 全局总桶（TCP_SYN_GLOBAL_MAX_PPS）位于 Stage 5 前置，超限仅丢弃不拉黑，防随机源 IP SYN Flood；
 //   - 单 IP 双档限速位于 Stage 7 放行分支，自动豁免显式 src_ip/src_ip6 白名单规则：
