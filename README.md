@@ -612,7 +612,7 @@ A DROP with `block_time = 0` issues no direct ban. With scan detection
 enabled, a generic TCP/UDP DROP without a source address or rate condition
 can still count toward a scan ban outside the outbound port range. The
 default scan policy bans an unshielded peer for 900 seconds after three
-distinct destination ports in a 60-second window. The counter remembers
+distinct destination ports in a 600-second window. The counter remembers
 only the last two ports that earned a strike. With a threshold above
 three, a previously counted port can earn another strike in that window.
 Repeated traffic to one port alone cannot reach the threshold. Eligible

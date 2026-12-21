@@ -578,7 +578,7 @@ UDP_JUNK_PORTS(JUNK_ASSERT_NO_OUTBOUND_OVERLAP_PORT, JUNK_ASSERT_NO_OUTBOUND_OVE
 //   - 注意：依赖 ENABLE_OUTBOUND_BYPASS 约束本机出站临时端口范围（关闭出站旁路时自动禁用，避免误封滞后出站回包），
 //     且路径 2 假设服务运行在宿主机本地（无 PREROUTING DNAT / Docker bridge 转发）。
 #define PORT_SCAN_STRIKES    3     // 固定窗口内触发封禁的计分次数（>= 2 启用，0 = 关闭）
-#define PORT_SCAN_WINDOW_SEC 60    // 踩雷统计时间窗口（秒）
+#define PORT_SCAN_WINDOW_SEC 600   // 踩雷统计时间窗口（秒，10 分钟内跨端口跳跃扫描触发）
 #define PORT_SCAN_BLOCK_TIME 900   // 命中跨端口扫描后的封禁秒数（默认 15 分钟，与 JUNK_FILTER_BLOCK_TIME 对齐）
 #define PORT_SCAN_RL_MAX     4096  // 踩雷状态 LRU 容量（v4/v6 合计 ~0.4 MB）
 #if PORT_SCAN_STRIKES < 0 || PORT_SCAN_STRIKES == 1 || PORT_SCAN_STRIKES > 255 || \
