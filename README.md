@@ -203,8 +203,11 @@ by default; override `TEST_FLAGS` if your compiler does not support them.
 
 Run `sh tests/check-tcp-pruning.sh` to check all 6,561 combinations of
 unset, clear and set TCP flags against the 256 wire flag values. The
-test uses the loader compiler and mocked XDP pipeline with the default
-settings, outbound bypass disabled and TCP junk filtering disabled.
+test uses the loader compiler and mocked XDP pipeline. It also compares
+packet verdicts before and after pruning for TCP and UDP port ranges,
+including SYN+ACK, DNS replies and UDP amplification exceptions. It runs
+with defaults and with outbound bypass, TCP junk filtering or UDP junk
+filtering disabled individually.
 
 Run `sh tests/check-audit.sh build/loader/xdpfw` against a loader built with
 the default features to check audit exit codes and conflicting options.

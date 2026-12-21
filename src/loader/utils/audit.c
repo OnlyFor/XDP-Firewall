@@ -1,5 +1,6 @@
 #include <loader/utils/audit.h>
 #include <common/ip_policy.h>
+#include <common/port_policy.h>
 #include <common/tcp_policy.h>
 
 #include <arpa/inet.h>
@@ -959,73 +960,68 @@ static int only_port_zero(const char *range)
     return ports.success && ports.max == 0;
 }
 
-static int all_ports_match(const char *range, int (*pred)(u16))
+// An unspecified port includes every nonzero value. Stage 5/6 reject
+// port zero separately. Invalid ranges never justify pruning.
+static port_range_t candidate_ports(const char *range)
 {
-    if (!range) return 0;
+    if (!range) return (port_range_t){.success = 1, .min = 1, .max = 65535};
     port_range_t ports = parse_port_range(range);
-    if (!ports.success) return 0;
-    for (u32 p = ports.min; p <= ports.max; p++)
+    if (!ports.min) ports.min = 1;
+    if (!ports.max) ports.success = 0;
+    return ports;
+}
+
+// Source 53 is the only possible source exception to either junk table.
+// For full coverage try the exception first, for overlap try a nonexception.
+static int junk_dports(const filter_rule_cfg_t *f, int all)
+{
+    const int tcp = f->tcp.enabled == 1;
+    const char *dest = tcp ? f->tcp.dport : f->udp.dport;
+    if (!dest) return 0;
+    port_range_t src = candidate_ports(tcp ? f->tcp.sport : f->udp.sport);
+    port_range_t dst = candidate_ports(dest);
+    if (!src.success || !dst.success) return 0;
+    u16 sport = src.min;
+    if (all && src.min <= DNS_REPLY_PORT && src.max >= DNS_REPLY_PORT) sport = DNS_REPLY_PORT;
+    if (!all && sport == DNS_REPLY_PORT) sport = src.max;
+    for (u32 p = dst.min; p <= dst.max; p++)
     {
-        if (!pred((u16)p)) return 0;
-    }
-    return 1;
-}
-
-static int any_port_matches(const char *range, int (*pred)(u16))
-{
-    if (!range) return 0;
-    port_range_t ports = parse_port_range(range);
-    if (!ports.success) return 0;
-    for (u32 p = ports.min; p <= ports.max; p++)
-    {
-        if (pred((u16)p)) return 1;
-    }
-    return 0;
-}
-
-#ifndef ENABLE_OUTBOUND_BYPASS
-static int sport_excludes_53(const char *range)
-{
-    if (!range) return 0;
-    port_range_t ports = parse_port_range(range);
-    return ports.success && (ports.max < 53 || ports.min > 53);
-}
-#endif
-#endif
-
+        int rejected = 0;
 #ifdef ENABLE_TCP_JUNK_FILTER
-static int is_stage5_tcp_junk_dport(u16 port)
-{
-    if (IS_HOT_TCP_PORT(port) || IS_OUTBOUND_PORT(port)) return 0;
-#define PORT(p)     if (port == (p)) return 1;
-#define RANGE(a, b) if (port >= (a) && port <= (b)) return 1;
-    TCP_JUNK_PORTS(PORT, RANGE)
-#undef PORT
-#undef RANGE
-    return 0;
+        if (tcp)
+        {
+            // SYN+ACK skips the junk table and faces a separate reflection
+            // check. A wildcard permits both paths, a forced flag may not.
+            int synack = all ? f->tcp.syn != 0 && f->tcp.ack != 0
+                             : f->tcp.syn == 1 && f->tcp.ack == 1;
+            rejected = TCP_JUNK_DST(sport, p, 0) && (!synack || TCP_SYNACK_REFLECTION(p));
+        }
+#endif
+#ifdef ENABLE_UDP_JUNK_FILTER
+        if (!tcp) rejected = UDP_JUNK_DST(sport, p);
+#endif
+        if (rejected != all) return !all;
+    }
+    return all;
 }
 #endif
 
 #ifdef ENABLE_UDP_JUNK_FILTER
-static int is_stage6_udp_junk_dport(u16 port)
+// Conditional amplification ports block privileged destinations except
+// the same port. One witness per source suffices even for wide ranges.
+static int udp_amp_sports(const filter_rule_filter_udp_t *u, int all)
 {
-    if (IS_HOT_UDP_PORT(port) || IS_OUTBOUND_PORT(port)) return 0;
-#define PORT(p)     if (port == (p)) return 1;
-#define RANGE(a, b) if (port >= (a) && port <= (b)) return 1;
-    UDP_JUNK_PORTS(PORT, RANGE)
-#undef PORT
-#undef RANGE
-    return 0;
-}
-
-static int is_stage6_udp_amp_sport(u16 port)
-{
-#define PORT(p)     if (port == (p)) return 1;
-#define RANGE(a, b) if (port >= (a) && port <= (b)) return 1;
-    UDP_AMP_SPORTS(PORT, RANGE)
-#undef PORT
-#undef RANGE
-    return 0;
+    if (!u->sport) return 0;
+    port_range_t src = candidate_ports(u->sport), dst = candidate_ports(u->dport);
+    if (!src.success || !dst.success) return 0;
+    for (u32 p = src.min; p <= src.max; p++)
+    {
+        u16 dest = all ? dst.max : dst.min;
+        if (all && dst.min <= p && p <= dst.max) dest = p;
+        if (!all && dest == p && dest < dst.max) dest++;
+        if (!!match_udp_amp_port(p, dest) != all) return !all;
+    }
+    return all;
 }
 #endif
 
@@ -1064,11 +1060,7 @@ static const char *prefilter_rejection(const filter_rule_cfg_t *f)
     {
         if (only_port_zero(t->sport) || only_port_zero(t->dport))
             return "Stage 5 rejects TCP port zero";
-        if (all_ports_match(t->dport, is_stage5_tcp_junk_dport)
-#ifndef ENABLE_OUTBOUND_BYPASS
-            && sport_excludes_53(t->sport)
-#endif
-           )
+        if (junk_dports(f, 1))
             return "Stage 5 rejects all ports in tcp_dport (TCP_JUNK_PORTS); edit src/common/config.h and rebuild if needed";
         if (!tcp_flags_can_reach_scan(t))
             return "TCP flags cannot reach the rule scan after prefiltering and outbound checks";
@@ -1079,13 +1071,9 @@ static const char *prefilter_rejection(const filter_rule_cfg_t *f)
     {
         if (only_port_zero(f->udp.sport) || only_port_zero(f->udp.dport))
             return "Stage 6 rejects UDP port zero";
-        if (all_ports_match(f->udp.sport, is_stage6_udp_amp_sport))
-            return "Stage 6 rejects all ports in udp_sport (UDP_AMP_SPORTS); edit src/common/config.h and rebuild if needed";
-        if (all_ports_match(f->udp.dport, is_stage6_udp_junk_dport)
-#ifndef ENABLE_OUTBOUND_BYPASS
-            && sport_excludes_53(f->udp.sport)
-#endif
-           )
+        if (udp_amp_sports(&f->udp, 1))
+            return "Stage 6 rejects all ports in udp_sport (UDP_AMP_SPORTS or UDP_AMP_PRIV_SPORTS); edit src/common/config.h and rebuild if needed";
+        if (junk_dports(f, 1))
             return "Stage 6 rejects all ports in udp_dport (UDP_JUNK_PORTS); edit src/common/config.h and rebuild if needed";
     }
 #endif
@@ -1126,7 +1114,7 @@ static void audit_rule_semantics(const config__t *cfg, int *warnings)
         else if (f->action == 1)
         {
 #ifdef ENABLE_TCP_JUNK_FILTER
-            if (f->tcp.enabled == 1 && any_port_matches(f->tcp.dport, is_stage5_tcp_junk_dport))
+            if (f->tcp.enabled == 1 && junk_dports(f, 0))
             {
                 audit_warn(warnings,
                            "Filter #%d ALLOW tcp_dport=%s overlaps TCP_JUNK_PORTS (overlapping ports are filtered in Stage 5).",
@@ -1134,16 +1122,16 @@ static void audit_rule_semantics(const config__t *cfg, int *warnings)
             }
 #endif
 #ifdef ENABLE_UDP_JUNK_FILTER
-            if (f->udp.enabled == 1 && any_port_matches(f->udp.dport, is_stage6_udp_junk_dport))
+            if (f->udp.enabled == 1 && junk_dports(f, 0))
             {
                 audit_warn(warnings,
                            "Filter #%d ALLOW udp_dport=%s overlaps UDP_JUNK_PORTS (overlapping ports are filtered in Stage 6).",
                            number, f->udp.dport);
             }
-            if (f->udp.enabled == 1 && any_port_matches(f->udp.sport, is_stage6_udp_amp_sport))
+            if (f->udp.enabled == 1 && udp_amp_sports(&f->udp, 0))
             {
                 audit_warn(warnings,
-                           "Filter #%d ALLOW udp_sport=%s overlaps UDP_AMP_SPORTS (overlapping ports are filtered in Stage 6).",
+                           "Filter #%d ALLOW udp_sport=%s overlaps UDP_AMP_SPORTS or UDP_AMP_PRIV_SPORTS (overlapping ports are filtered in Stage 6).",
                            number, f->udp.sport);
             }
 #endif

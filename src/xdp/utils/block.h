@@ -120,23 +120,10 @@ static __always_inline enum block_result install_auto_block(void *map, void *gua
     return record_ban_result(BLOCK_FAILED, -EBUSY);
 }
 
-#if defined(ENABLE_TCP_JUNK_FILTER) || defined(ENABLE_UDP_JUNK_FILTER)
-#define JUNK_MATCH_PORT(p)       (port == (p)) ||
-#define JUNK_MATCH_RANGE(lo, hi) (port >= (lo) && port <= (hi)) ||
-#endif
+#include <common/port_policy.h>
 
 #ifdef ENABLE_TCP_JUNK_FILTER
 #include <linux/tcp.h>
-
-__noinline int is_spoofed_syn_port(u16 port)
-{
-    return (TCP_SYN_SPOOF_SPORTS(JUNK_MATCH_PORT, JUNK_MATCH_RANGE) 0);
-}
-
-__noinline int is_tcp_junk_port(u16 port)
-{
-    return (TCP_JUNK_PORTS(JUNK_MATCH_PORT, JUNK_MATCH_RANGE) 0);
-}
 
 #define TCP_SYN_OPTS_INVALID (-1)
 #define TCP_SYN_OPTS_OK        0
@@ -297,11 +284,6 @@ static __noinline int tcp_inspect_syn_options(struct tcphdr *tcph, void *data_en
 #endif
 
 #ifdef ENABLE_UDP_JUNK_FILTER
-__noinline int match_udp_amp_port(u16 port, u16 dest)
-{
-    return (UDP_AMP_SPORTS(JUNK_MATCH_PORT, JUNK_MATCH_RANGE) IS_UDP_AMP_PRIV_SPORT(port, dest));
-}
-
 // Skip the out-of-line table lookup above the highest configured source
 // port. Clang folds these comparisons into one constant bound.
 static __always_inline int is_udp_amp_port(u16 port, u16 dest)
@@ -315,10 +297,6 @@ static __always_inline int is_udp_amp_port(u16 port, u16 dest)
     return !above && match_udp_amp_port(port, dest);
 }
 
-__noinline int is_udp_junk_port(u16 port)
-{
-    return (UDP_JUNK_PORTS(JUNK_MATCH_PORT, JUNK_MATCH_RANGE) 0);
-}
 #endif
 
 // Shared source-IP blocklist guardrails used by both prefilter bans (block_src*_with_log)

@@ -45,6 +45,98 @@ static void probe_tcp(int v6, u16 port, int reachable[256])
     }
 }
 
+int compile_port_case(int tcp, char *source, char *dest, int syn, int ack, filter_t *out);
+
+// Compare an explicit source ALLOW followed by DROP with the policy
+// actually retained by the loader. Age out strikes and invalidate caches
+// between runs so the second packet cannot inherit the first verdict.
+static int port_verdict(int tcp, u16 sport, u16 dport, int flags)
+{
+    _Alignas(8) u8 storage[80] = {0};
+    struct ethhdr *eth = (void *)(storage + 2);
+    struct iphdr *ip = (void *)(eth + 1);
+    // Include enough payload to pass the independent QUIC short-header floor.
+    u16 len = sizeof(*ip) + (tcp ? 24 : sizeof(struct udphdr) + 18);
+    eth->h_proto = htons(ETH_P_IP);
+    *ip = (struct iphdr){.version = 4, .ihl = 5, .ttl = 64, .tot_len = htons(len),
+                         .protocol = tcp ? IPPROTO_TCP : IPPROTO_UDP,
+                         .saddr = htonl(0xc633640a), .daddr = htonl(0xcb007101)};
+    if (tcp)
+    {
+        struct tcphdr *th = (void *)(ip + 1);
+        *th = (struct tcphdr){.source = htons(sport), .dest = htons(dport), .doff = 6,
+                              .window = htons(4096), .seq = htonl(1), .ack_seq = htonl(2)};
+        ((u8 *)th)[13] = flags;
+    }
+    else
+    {
+        struct udphdr *uh = (void *)(ip + 1);
+        *uh = (struct udphdr){.source = htons(sport), .dest = htons(dport), .len = htons(len - sizeof(*ip))};
+    }
+    blocked = 0;
+    mock_generation++;
+    mock_time_ns += 1000ULL * NANO_TO_SEC;
+    return run(eth, sizeof(*eth) + len);
+}
+
+static void check_ports(int tcp, char *source, char *dest, int syn, int ack,
+                        u16 sport, u16 dport, int expect_dead, int expect_pass)
+{
+    filter_t raw;
+    int dead = compile_port_case(tcp, source, dest, syn, ack, &raw);
+    assert(dead == expect_dead);
+    fallback = (filter_t){.set = 1, .enabled = 1, .action = 0, .config_idx = 1};
+    for (int flags = 0; flags < (tcp ? 256 : 1); flags++)
+    {
+        filter = raw;
+        int before = port_verdict(tcp, sport, dport, flags);
+        filter = dead ? fallback : raw;
+        int after = port_verdict(tcp, sport, dport, flags);
+        assert(before == after);
+        if ((!tcp || flags == 0x12) && (before == XDP_PASS) != expect_pass)
+            fprintf(stderr, "tcp=%d %u -> %u syn=%d ack=%d expected pass=%d\n", tcp, sport, dport, syn, ack, expect_pass);
+        if (!tcp || flags == 0x12) assert((before == XDP_PASS) == expect_pass);
+    }
+}
+
+static void test_port_pruning(void)
+{
+    int tcp_junk = 0, udp_junk = 0, bypass = 0;
+#ifdef ENABLE_TCP_JUNK_FILTER
+    tcp_junk = 1;
+#endif
+#ifdef ENABLE_UDP_JUNK_FILTER
+    udp_junk = 1;
+#endif
+#ifdef ENABLE_OUTBOUND_BYPASS
+    bypass = 1;
+#endif
+    for (int syn = -1; syn <= 1; syn++)
+    {
+        for (int ack = -1; ack <= 1; ack++)
+        {
+            int synack = syn != 0 && ack != 0;
+            check_ports(1, "55000", "37215", syn, ack, 55000, 37215,
+                        tcp_junk && (bypass || !synack), synack && !(tcp_junk && bypass));
+            check_ports(1, "55000", "23", syn, ack, 55000, 23, tcp_junk, synack && !tcp_junk);
+        }
+    }
+    check_ports(1, "52-54", "37215", -1, -1, 53, 37215, tcp_junk && bypass, !(tcp_junk && bypass));
+    check_ports(1, NULL, "23", -1, -1, 53, 23, tcp_junk && bypass, !tcp_junk);
+    check_ports(1, "55000", "49664-49670", -1, -1, 55000, 49670, tcp_junk && bypass, !(tcp_junk && bypass));
+    check_ports(0, "53", "443", -1, -1, 53, 443, udp_junk, !udp_junk);
+    check_ports(0, "123", "443", -1, -1, 123, 443, udp_junk, !udp_junk);
+    check_ports(0, "53", "53", -1, -1, 53, 53, 0, 1);
+    check_ports(0, "53", "52-54", -1, -1, 53, 53, 0, 1);
+    check_ports(0, "53", "54-1023", -1, -1, 53, 1023, udp_junk, !udp_junk);
+    check_ports(0, "53", "1023-1024", -1, -1, 53, 1024, 0, 1);
+    check_ports(0, "52-54", "443", -1, -1, 54, 443, 0, 1);
+    check_ports(0, "53", NULL, -1, -1, 53, 5000, 0, 1);
+    check_ports(0, "1900", NULL, -1, -1, 1900, 5000, udp_junk, !udp_junk);
+    check_ports(0, "52-54", "5060", -1, -1, 53, 5060, udp_junk && bypass, !(udp_junk && bypass));
+    check_ports(0, "55000", "5060", -1, -1, 55000, 5060, udp_junk, !udp_junk);
+}
+
 int main(void)
 {
     int reachable[256] = {0};
@@ -106,5 +198,6 @@ int main(void)
 #else
     assert(pruned == 0);
 #endif
-    printf("TCP pruning: 6561 rules x 256 flag combinations, %d pruned.\n", pruned);
+    test_port_pruning();
+    printf("TCP/UDP ports and TCP pruning: 6561 rules x 256 flag combinations, %d pruned.\n", pruned);
 }

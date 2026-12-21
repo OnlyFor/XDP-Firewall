@@ -432,11 +432,7 @@ static __always_inline int prefilter_tcp_junk(
 
     // ---- Junk destination ports ----
     // Skip this port check for SYN+ACK. Flag conflicts still take precedence over reflection checks.
-#ifdef ENABLE_OUTBOUND_BYPASS
-    if (unlikely(!(tcph_j->syn && tcph_j->ack) && !IS_HOT_TCP_PORT(dport) && !IS_OUTBOUND_PORT(dport) && is_tcp_junk_port(dport)))
-#else
-    if (unlikely(!(tcph_j->syn && tcph_j->ack) && !IS_HOT_TCP_PORT(dport) && sport != 53 && is_tcp_junk_port(dport)))
-#endif
+    if (unlikely(TCP_JUNK_DST(sport, dport, tcph_j->syn && tcph_j->ack)))
     {
 #if JUNK_FILTER_BLOCK_TIME > 0
         junk_block_src(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP, sport, dport, XDP_REASON_DROP_TCP_JUNK_PORT);
@@ -459,11 +455,7 @@ static __always_inline int prefilter_tcp_junk(
     // Note: if Docker bridge / SNAT containers initiating outbound TCP are added later,
     // either run containers with --network host or narrow this back to (dport < 1024 && dport != 53).
     // Stage 7 src_ip whitelists run after Stage 5 and cannot exempt this check.
-#ifdef ENABLE_OUTBOUND_BYPASS
-    if (tcph_j->syn && tcph_j->ack && !IS_OUTBOUND_PORT(dport))
-#else
-    if (tcph_j->syn && tcph_j->ack && dport < 1024 && dport != 53)
-#endif
+    if (tcph_j->syn && tcph_j->ack && TCP_SYNACK_REFLECTION(dport))
     {
         return drop_with_reason(stats, XDP_REASON_DROP_TCP_SYNACK_REF);
     }
@@ -635,11 +627,7 @@ static __always_inline int prefilter_udp_junk(
     }
 
     // ---- Junk destination ports (dport) ----
-#ifdef ENABLE_OUTBOUND_BYPASS
-    if (unlikely(!IS_HOT_UDP_PORT(dport) && !IS_OUTBOUND_PORT(dport) && is_udp_junk_port(dport)))
-#else
-    if (unlikely(!IS_HOT_UDP_PORT(dport) && sport != 53 && is_udp_junk_port(dport)))
-#endif
+    if (unlikely(UDP_JUNK_DST(sport, dport)))
     {
 #if JUNK_FILTER_BLOCK_TIME > 0
         junk_block_src(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_UDP, sport, dport, XDP_REASON_DROP_UDP_JUNK_PORT);

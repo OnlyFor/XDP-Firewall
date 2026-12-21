@@ -1337,7 +1337,15 @@ static void test_daemon_audit_logger(void)
     log_sync_sink(cfg.log_file);
     audit_set_logger(test_audit_log_cb);
     u8 dead[MAX_FILTERS] = {0};
-    assert(audit_filters(&cfg, dead) >= 4);
+    int warnings = audit_filters(&cfg, dead);
+    int expected = 1; // shadowed rule
+#ifdef ENABLE_TCP_JUNK_FILTER
+    expected += 2;
+#endif
+#ifdef ENABLE_UDP_JUNK_FILTER
+    expected += 2;
+#endif
+    assert(warnings >= expected);
 #if defined(ENABLE_TCP_JUNK_FILTER) && defined(ENABLE_OUTBOUND_BYPASS)
     assert(dead[0] == 1); // tcp_dport=23 is entirely in TCP_JUNK_PORTS
     assert(dead[1] == 0); // tcp_dport=22-23 partially overlaps; port 22 is live
@@ -1356,8 +1364,15 @@ static void test_daemon_audit_logger(void)
     char buf[8192] = {0};
     ssize_t n = pread(fd, buf, sizeof(buf) - 1, 0);
     assert(n > 0);
-    assert(strstr(buf, "[WARNING] [audit] Filter #1 ALLOW tcp_dport=23 overlaps TCP_JUNK_PORTS") == NULL);
+#ifdef ENABLE_TCP_JUNK_FILTER
+    const char *overlap = strstr(buf, "Filter #1 ALLOW tcp_dport=23 overlaps TCP_JUNK_PORTS");
+#ifdef ENABLE_OUTBOUND_BYPASS
+    assert(!overlap);
+#else
+    assert(!dead[0] && overlap); // sport 53 can reach the rule
+#endif
     assert(strstr(buf, "[WARNING] [audit] Filter #2 ALLOW tcp_dport=22-23 overlaps TCP_JUNK_PORTS") != NULL);
+#endif
     assert(strstr(buf, "[WARNING] [audit] Filter #4 (ALLOW) is completely shadowed") != NULL);
     assert(strstr(buf, "[INFO] [audit] Filter #4 is dead and will be skipped at load time") != NULL);
 #if defined(ENABLE_TCP_JUNK_FILTER) && defined(ENABLE_OUTBOUND_BYPASS)
@@ -1367,7 +1382,7 @@ static void test_daemon_audit_logger(void)
     assert(strstr(buf, "Stage 6 rejects all ports in udp_dport (UDP_JUNK_PORTS)") != NULL);
 #endif
 #ifdef ENABLE_UDP_JUNK_FILTER
-    assert(strstr(buf, "Stage 6 rejects all ports in udp_sport (UDP_AMP_SPORTS)") != NULL);
+    assert(strstr(buf, "Stage 6 rejects all ports in udp_sport (UDP_AMP_SPORTS or UDP_AMP_PRIV_SPORTS)") != NULL);
 #endif
 
     close(fd);
