@@ -821,6 +821,17 @@ static void test_maps(void)
                 .length = 64,
             };
             assert(hdl_filters_rb_event(&cfg, &syn_rl_ev, sizeof(syn_rl_ev)) == 0);
+            filter_log_event_t quic_rl_ev = {
+                .filter_id = -(int)XDP_REASON_DROP_UDP_QUIC_IP_RL,
+                .src_ip = inet_addr("198.51.100.38"),
+                .dst_ip = inet_addr("203.0.113.1"),
+                .src_port = htons(54321),
+                .dst_port = htons(443),
+                .protocol = IPPROTO_UDP,
+                .ip_pps = 41,
+                .length = 1242,
+            };
+            assert(hdl_filters_rb_event(&cfg, &quic_rl_ev, sizeof(quic_rl_ev)) == 0);
             filter_log_event_t icmp_rl_ev = {
                 .filter_id = -(int)XDP_REASON_DROP_ICMP_IP_RL,
                 .src_ip = inet_addr("198.51.100.34"),
@@ -883,6 +894,7 @@ static void test_maps(void)
         assert(strstr(buf, "Allow IP Time => 0 [unconn], length => 60") != NULL);
 #endif
         assert(strstr(buf, "TCP_SYN_IP_RL] Blocked TCP packet '198.51.100.33:54321' => '203.0.113.1:443' (SYN PPS => 41, Block Time => ") != NULL);
+        assert(strstr(buf, "QUIC_IP_RL] Blocked UDP packet '198.51.100.38:54321' => '203.0.113.1:443' (QUIC/SYN PPS => 41, Block Time => ") != NULL);
         assert(strstr(buf, "ICMP_IP_RL] Blocked ICMP packet '198.51.100.34:0' => '203.0.113.1:0' (ICMP PPS => 21, Block Time => ") != NULL);
         assert(strstr(buf, "UDP_UNCONN_HARD] Blocked UDP packet '198.51.100.35:53' => '203.0.113.1:40000' (IP PPS => 25001 [PPS/BPS limit], Block Time => ") != NULL);
         assert(strstr(buf, "PORT_SCAN] Blocked TCP packet '198.51.100.36:54321' => '203.0.113.1:8082' (Strikes => 3, Block Time => ") != NULL);

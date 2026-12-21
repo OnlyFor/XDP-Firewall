@@ -2831,8 +2831,13 @@ int main(void)
     assert(mock_log_event.filter_id == -(int)XDP_REASON_DROP_UDP_JUNK_PORT);
 #endif
     // Hot UDP service ports short-circuit junk-port checks cleanly.
+#ifndef ENABLE_QUIC_PREFILTER
     udp->dest = htons(443);
     assert(run(packet, udp4_len) == XDP_PASS);
+#else
+    udp->dest = htons(443);
+    assert(run(packet, udp4_len) == XDP_DROP); // Empty UDP payload rejected by QUIC prefilter
+#endif
     udp->dest = htons(8443);
     assert(run(packet, udp4_len) == XDP_PASS);
     udp->dest = htons(54321);
@@ -3798,15 +3803,15 @@ int main(void)
         u64 orphan_pass = counters.cnt[XDP_REASON_PASS_TCP_ORPHAN_ACK];
 #ifdef ENABLE_PORT_SCAN_STRIKES
         // UDP on the same closed port must leave the final TCP ACK grant intact.
-        _Alignas(8) unsigned char closed_udp[sizeof(ack_buf)];
+        _Alignas(8) unsigned char closed_udp[sizeof(ack_buf) + 18] = {0};
         memcpy(closed_udp, ack_buf, sizeof(ack_buf));
         struct iphdr *udp_ip = (void *)(closed_udp + 2 + sizeof(*ack_eth));
         struct udphdr *udp = (void *)(udp_ip + 1);
         udp_ip->protocol = IPPROTO_UDP;
-        udp_ip->tot_len = htons(sizeof(*udp_ip) + sizeof(*udp));
-        *udp = (struct udphdr){.source = ack_tcp->source, .dest = ack_tcp->dest, .len = htons(sizeof(*udp))};
+        udp_ip->tot_len = htons(sizeof(*udp_ip) + sizeof(*udp) + 18);
+        *udp = (struct udphdr){.source = ack_tcp->source, .dest = ack_tcp->dest, .len = htons(sizeof(*udp) + 18)};
         u64 closed_before = counters.cnt[XDP_REASON_PASS_CLOSED_PORT];
-        assert(run(closed_udp + 2, sizeof(*ack_eth) + sizeof(*udp_ip) + sizeof(*udp)) == XDP_PASS);
+        assert(run(closed_udp + 2, sizeof(*ack_eth) + sizeof(*udp_ip) + sizeof(*udp) + 18) == XDP_PASS);
         assert(counters.cnt[XDP_REASON_PASS_CLOSED_PORT] == closed_before + 1);
         assert(mock_tcp_no_sock_global_rl.pps == TCP_NO_SOCK_PASS_MAX_PPS - 1);
 #endif
@@ -4326,7 +4331,7 @@ int main(void)
         // Open UDP listener (mock_has_sock = 1) passes as ALLOW_FILTER and populates 5-tuple map_allow,
         // but MUST NOT mint a global map_allow_ip shield (stateless UDP cannot prove a handshake).
         mock_has_sock = 1;
-        p4_udp->dest = htons(443);
+        p4_udp->dest = htons(8443);
         filter.log = 1;
         filter.config_idx = 17;
         u64 prev_flt_allow = counters.cnt[XDP_REASON_ALLOW_FILTER];
@@ -4665,6 +4670,131 @@ int main(void)
                 assert(mock_block_updates == prev_blocks); // drop-only, never ban
                 mock_time_ns += NANO_TO_SEC; // keep SYN rate-limit windows fresh
             }
+            mock_has_sock = 0;
+        }
+#endif
+
+#ifdef ENABLE_QUIC_PREFILTER
+        // 13) QUIC v1/v2 prefilter on UDP 443 + unified SYN/QUIC Initial rate limits & cache skip:
+        {
+            u32 q_src = htonl(0xC63364AAu);
+            u32 q_dst = htonl(0xCB007101u);
+            filter = (filter_t){.set = 1, .action = 1, .allow_time = 60,
+                                .udp = {.enabled = 1, .do_dport_min = 1, .dport_min = 443,
+                                        .do_dport_max = 1, .dport_max = 443}};
+            mock_has_sock = 1;
+            mock_sock.state = BPF_TCP_CLOSE;
+            mock_reset_allow_ip();
+            mock_syn_global_rl.pps = 0;
+            mock_syn_global_rl.next_update = 0;
+
+            _Alignas(8) u8 qbuf[2 + sizeof(struct ethhdr) + sizeof(struct iphdr) + sizeof(struct udphdr) + 1220] = {0};
+            u8 *qpkt = qbuf + 2;
+            struct ethhdr *qe = (struct ethhdr *)qpkt;
+            struct iphdr *qip = (struct iphdr *)(qe + 1);
+            struct udphdr *qudp = (struct udphdr *)(qip + 1);
+            u8 *qpay = (u8 *)(qudp + 1);
+            qe->h_proto = htons(ETH_P_IP);
+            qip->version = 4;
+            qip->ihl = 5;
+            qip->ttl = 64;
+            qip->protocol = IPPROTO_UDP;
+            qip->saddr = q_src;
+            qip->daddr = q_dst;
+            qudp->source = htons(54321);
+            qudp->dest = htons(443);
+
+            // Helper lambda-style macro to size and run UDP 443 packet.
+            #define RUN_QUIC(paylen) ({ \
+                qip->tot_len = htons((u16)(sizeof(*qip) + sizeof(*qudp) + (paylen))); \
+                qudp->len = htons((u16)(sizeof(*qudp) + (paylen))); \
+                run(qpkt, sizeof(*qe) + sizeof(*qip) + sizeof(*qudp) + (paylen)); \
+            })
+
+            // a) Short non-QUIC payload (<18B) -> DROP_UDP_QUIC_INVALID (drop-only)
+            memset(qpay, 0, 1220);
+            qpay[0] = 0x40;
+            u64 qinv = counters.cnt[XDP_REASON_DROP_UDP_QUIC_INVALID];
+            int qblks = mock_block_updates;
+            assert(RUN_QUIC(17) == XDP_DROP);
+            assert(counters.cnt[XDP_REASON_DROP_UDP_QUIC_INVALID] == qinv + 1);
+            assert(mock_block_updates == qblks);
+
+            // b) Long Header with unknown version (0xdeadbeef) -> DROP_UDP_QUIC_INVALID
+            qpay[0] = 0xC0; qpay[1] = 0xde; qpay[2] = 0xad; qpay[3] = 0xbe; qpay[4] = 0xef;
+            assert(RUN_QUIC(1200) == XDP_DROP);
+            assert(counters.cnt[XDP_REASON_DROP_UDP_QUIC_INVALID] == qinv + 2);
+
+            // c) Long Header v1 Retry (type=3, 0xF0) from client -> DROP_UDP_QUIC_INVALID
+            qpay[0] = 0xF0; qpay[1] = 0; qpay[2] = 0; qpay[3] = 0; qpay[4] = 1; qpay[5] = 8; qpay[14] = 8;
+            assert(RUN_QUIC(1200) == XDP_DROP);
+            assert(counters.cnt[XDP_REASON_DROP_UDP_QUIC_INVALID] == qinv + 3);
+
+            // d) QUIC v1 Initial < 1200B -> DROP_UDP_QUIC_INVALID
+            qpay[0] = 0xC0; qpay[1] = 0; qpay[2] = 0; qpay[3] = 0; qpay[4] = 1; qpay[5] = 8; qpay[14] = 8;
+            assert(RUN_QUIC(1199) == XDP_DROP);
+            assert(counters.cnt[XDP_REASON_DROP_UDP_QUIC_INVALID] == qinv + 4);
+
+            // e) QUIC v1 Initial with DCID < 8 -> DROP_UDP_QUIC_INVALID
+            qpay[5] = 4; qpay[10] = 8;
+            assert(RUN_QUIC(1200) == XDP_DROP);
+            assert(counters.cnt[XDP_REASON_DROP_UDP_QUIC_INVALID] == qinv + 5);
+
+            // f) QUIC v1 Initial with SCID > 20 -> DROP_UDP_QUIC_INVALID
+            qpay[5] = 8; qpay[14] = 21;
+            assert(RUN_QUIC(1200) == XDP_DROP);
+            assert(counters.cnt[XDP_REASON_DROP_UDP_QUIC_INVALID] == qinv + 6);
+
+            // g) Valid QUIC v1 Initial (>=1200B, DCID=8, SCID=8) passes, does NOT populate map_allow
+            qpay[5] = 8; qpay[14] = 8;
+            allow_key4_t qkey = {.src_ip = q_src, .dst_ip = q_dst,
+                                 .src_port = qudp->source, .dst_port = qudp->dest, .protocol = IPPROTO_UDP};
+            assert(RUN_QUIC(1200) == XDP_PASS);
+            assert(!lookup(&map_allow, &qkey));
+
+            // h) Valid QUIC v2 Initial (version 0x6b3343cf, type=1 -> 0xD0) passes, does NOT populate map_allow
+            qpay[0] = 0xD0; qpay[1] = 0x6b; qpay[2] = 0x33; qpay[3] = 0x43; qpay[4] = 0xcf;
+            qpay[5] = 8; qpay[14] = 8;
+            assert(RUN_QUIC(1200) == XDP_PASS);
+            assert(!lookup(&map_allow, &qkey));
+
+            // i) Valid QUIC 1-RTT Short Header with Fixed Bit greased to 0 (RFC 9287, 18B) passes & populates map_allow
+            memset(qpay, 0, 32);
+            qpay[0] = 0x00; // Short header, Fixed Bit = 0 (greased)
+            assert(RUN_QUIC(18) == XDP_PASS);
+            assert(lookup(&map_allow, &qkey) != NULL);
+
+            // j) Subsequent QUIC v1 Initial still skips allow cache and hits unified SYN/QUIC rate limits!
+            qpay[0] = 0xC0; qpay[1] = 0; qpay[2] = 0; qpay[3] = 0; qpay[4] = 1; qpay[5] = 8; qpay[14] = 8;
+#ifdef ENABLE_TCP_SYN_GLOBAL_RL
+            mock_syn_global_rl.pps = TCP_SYN_GLOBAL_MAX_PPS;
+            mock_syn_global_rl.next_update = mock_time_ns + NANO_TO_SEC;
+            u64 qgrl = counters.cnt[XDP_REASON_DROP_UDP_QUIC_GLOBAL_RL];
+            assert(RUN_QUIC(1200) == XDP_DROP);
+            assert(counters.cnt[XDP_REASON_DROP_UDP_QUIC_GLOBAL_RL] == qgrl + 1);
+            mock_syn_global_rl.pps = 0;
+#endif
+#ifdef ENABLE_TCP_SYN_IP_RL
+            // Cold-start soft drop when unshielded (> TCP_SYN_IP_COLD_MAX_PPS)
+            mock_time_ns += 2 * NANO_TO_SEC;
+            u64 qsoft = counters.cnt[XDP_REASON_DROP_UDP_QUIC_IP_SOFT];
+            u64 qhard = counters.cnt[XDP_REASON_DROP_UDP_QUIC_IP_RL];
+            for (int k = 0; k < TCP_SYN_IP_COLD_MAX_PPS; k++) assert(RUN_QUIC(1200) == XDP_PASS);
+            assert(RUN_QUIC(1200) == XDP_DROP);
+            assert(counters.cnt[XDP_REASON_DROP_UDP_QUIC_IP_SOFT] == qsoft + 1);
+            // Hard limit (> TCP_SYN_IP_MAX_PPS) drops with DROP_UDP_QUIC_IP_RL and bans
+            int qblks_before = mock_block_updates;
+            for (int k = TCP_SYN_IP_COLD_MAX_PPS + 1; k < TCP_SYN_IP_MAX_PPS; k++) assert(RUN_QUIC(1200) == XDP_DROP);
+            assert(RUN_QUIC(1200) == XDP_DROP);
+            assert(counters.cnt[XDP_REASON_DROP_UDP_QUIC_IP_RL] == qhard + 1);
+#if TCP_SYN_IP_BLOCK_TIME > 0
+            assert(mock_block_updates == qblks_before + 1);
+#ifdef ENABLE_FILTER_LOGGING
+            assert(mock_log_event.filter_id == -(int)XDP_REASON_DROP_UDP_QUIC_IP_RL);
+#endif
+#endif
+#endif
+            #undef RUN_QUIC
             mock_has_sock = 0;
         }
 #endif
