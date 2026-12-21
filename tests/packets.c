@@ -4518,6 +4518,93 @@ int main(void)
         }
 #endif
 
+#ifdef ENABLE_TCP_JUNK_FILTER
+        // 12) Pure-SYN TCP options validation (RFC 9293 §3.1) + TFO compatibility:
+        //     malformed option lengths/bounds or disallowed SYN SACK blocks drop as DROP_TCP_BAD_SYN
+        //     without banning, while unknown option kinds and valid TFO cookies pass.
+        {
+            u32 syn_src = htonl(0xC6336499u);
+            u32 syn_dst = htonl(0xCB007101u);
+            filter = (filter_t){.set = 1, .action = 1};
+            mock_has_sock = 1;
+            mock_sock.state = BPF_TCP_LISTEN;
+
+            struct {
+                const u8 opts[24];
+                u8 doff;
+                u8 payload_len;
+                int expect_verdict;
+                xdp_reason_t expect_reason;
+            } cases[] = {
+                // Valid MSS(1460) + SACK_PERM + TS(nonzero TSecr allowed) + NOP + WScale + unknown(kind=253,len=4)
+                { { 2,4,5,180, 4,2, 8,10,0,0,0,1,0,0,0,9, 1, 3,3,7, 253,4,0,0 }, 11, 0, XDP_PASS, XDP_REASON_ALLOW_FILTER },
+                // Valid TFO cookie request (kind=34, len=2) without payload
+                { { 2,4,5,180, 34,2, 1, 0 }, 7, 0, XDP_PASS, XDP_REASON_ALLOW_FILTER },
+                // Valid TFO cookie (kind=34, len=10) with SYN payload
+                { { 2,4,5,180, 34,10,1,2,3,4,5,6,7,8, 1, 1 }, 9, 4, XDP_PASS, XDP_REASON_ALLOW_FILTER },
+                // Valid SYN options with payload but no TFO cookie -> DROP_TCP_SYN_DATA
+                { { 2,4,5,180, 4,2, 1, 1 }, 7, 4, XDP_DROP, XDP_REASON_DROP_TCP_SYN_DATA },
+                // Option length < 2 (len=0) -> DROP_TCP_BAD_SYN
+                { { 2,0,5,180 }, 6, 0, XDP_DROP, XDP_REASON_DROP_TCP_BAD_SYN },
+                // Option length < 2 (len=1) -> DROP_TCP_BAD_SYN
+                { { 30,1,0,0 }, 6, 0, XDP_DROP, XDP_REASON_DROP_TCP_BAD_SYN },
+                // Option length overruns TCP header (pos+len > opt_len) -> DROP_TCP_BAD_SYN
+                { { 2,4,5,180, 8,10,0,0 }, 7, 0, XDP_DROP, XDP_REASON_DROP_TCP_BAD_SYN },
+                // Truncated 1-byte option header at end of options -> DROP_TCP_BAD_SYN
+                { { 1,1,1,2 }, 6, 0, XDP_DROP, XDP_REASON_DROP_TCP_BAD_SYN },
+                // Wrong MSS length (len=3) -> DROP_TCP_BAD_SYN
+                { { 2,3,5,0 }, 6, 0, XDP_DROP, XDP_REASON_DROP_TCP_BAD_SYN },
+                // Tiny MSS (< 256) -> DROP_TCP_BAD_SYN
+                { { 2,4,0,64 }, 6, 0, XDP_DROP, XDP_REASON_DROP_TCP_BAD_SYN },
+                // Wrong Window Scale length (len=4) -> DROP_TCP_BAD_SYN
+                { { 3,4,7,0 }, 6, 0, XDP_DROP, XDP_REASON_DROP_TCP_BAD_SYN },
+                // Wrong SACK-Permitted length (len=4) -> DROP_TCP_BAD_SYN
+                { { 4,4,0,0 }, 6, 0, XDP_DROP, XDP_REASON_DROP_TCP_BAD_SYN },
+                // SACK data block (kind=5) on pure SYN -> DROP_TCP_BAD_SYN
+                { { 5,10,0,0,0,1,0,0,0,2, 1, 1 }, 8, 0, XDP_DROP, XDP_REASON_DROP_TCP_BAD_SYN },
+                // Wrong Timestamps length (len=8) -> DROP_TCP_BAD_SYN
+                { { 8,8,0,0,0,1,0,0 }, 7, 0, XDP_DROP, XDP_REASON_DROP_TCP_BAD_SYN },
+                // Invalid TFO length (len=4) -> DROP_TCP_BAD_SYN
+                { { 34,4,1,2 }, 6, 0, XDP_DROP, XDP_REASON_DROP_TCP_BAD_SYN },
+                // Invalid TFO odd length (len=7) -> DROP_TCP_BAD_SYN
+                { { 34,7,1,2,3,4,5, 0 }, 7, 4, XDP_DROP, XDP_REASON_DROP_TCP_BAD_SYN },
+            };
+
+            for (size_t ci = 0; ci < sizeof(cases) / sizeof(cases[0]); ci++)
+            {
+                _Alignas(8) u8 buf[2 + sizeof(struct ethhdr) + sizeof(struct iphdr) + 64] = {0};
+                u8 *pkt = buf + 2;
+                struct ethhdr *e = (struct ethhdr *)pkt;
+                struct iphdr *ip = (struct iphdr *)(e + 1);
+                struct tcphdr *t = (struct tcphdr *)(ip + 1);
+                size_t tcp_len = (size_t)cases[ci].doff * 4;
+                size_t opt_len = tcp_len - sizeof(*t);
+                size_t total_len = sizeof(*e) + sizeof(*ip) + tcp_len + cases[ci].payload_len;
+                e->h_proto = htons(ETH_P_IP);
+                ip->version = 4;
+                ip->ihl = 5;
+                ip->ttl = 64;
+                ip->tot_len = htons((u16)(sizeof(*ip) + tcp_len + cases[ci].payload_len));
+                ip->protocol = IPPROTO_TCP;
+                ip->saddr = syn_src;
+                ip->daddr = syn_dst;
+                t->source = htons(54321);
+                t->dest = htons(443);
+                t->doff = cases[ci].doff;
+                t->syn = 1;
+                t->window = htons(65535);
+                memcpy((u8 *)(t + 1), cases[ci].opts, opt_len);
+                u64 prev_reason = counters.cnt[cases[ci].expect_reason];
+                int prev_blocks = mock_block_updates;
+                assert(run(pkt, total_len) == cases[ci].expect_verdict);
+                assert(counters.cnt[cases[ci].expect_reason] == prev_reason + 1);
+                assert(mock_block_updates == prev_blocks); // drop-only, never ban
+                mock_time_ns += NANO_TO_SEC; // keep SYN rate-limit windows fresh
+            }
+            mock_has_sock = 0;
+        }
+#endif
+
         filter = (filter_t){0};
     }
 

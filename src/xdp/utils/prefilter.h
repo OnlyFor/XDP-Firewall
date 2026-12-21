@@ -482,8 +482,14 @@ static __always_inline int prefilter_tcp_junk(
             return drop_with_reason(stats, XDP_REASON_DROP_TCP_BAD_SYN);
         }
 
+        int syn_opts = tcp_inspect_syn_options(tcph_j, data_end);
+        if (unlikely(syn_opts < 0))
+        {
+            return drop_with_reason(stats, XDP_REASON_DROP_TCP_BAD_SYN);
+        }
+
         u16 tcp_payload = l4_len - (u16)(tcph_j->doff * 4);
-        if (unlikely(tcp_payload > 0 && !tcp_has_tfo_cookie(tcph_j, data_end)))
+        if (unlikely(tcp_payload > 0 && syn_opts != TCP_SYN_OPTS_TFO))
         {
             return drop_with_reason(stats, XDP_REASON_DROP_TCP_SYN_DATA);
         }

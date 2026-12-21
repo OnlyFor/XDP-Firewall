@@ -138,24 +138,28 @@ __noinline int is_tcp_junk_port(u16 port)
     return (TCP_JUNK_PORTS(JUNK_MATCH_PORT, JUNK_MATCH_RANGE) 0);
 }
 
-struct tfo_scan_ctx
+#define TCP_SYN_OPTS_INVALID (-1)
+#define TCP_SYN_OPTS_OK        0
+#define TCP_SYN_OPTS_TFO       1
+
+struct syn_opt_scan_ctx
 {
     const u8 *options;
     const void *data_end;
     u32 opt_len;
     u32 pos;
-    int found;
+    int has_tfo;
+    int invalid;
 };
 
-static long scan_tfo_option(u32 index, void *data)
+static long scan_syn_option(u32 index, void *data)
 {
     (void)index;
-    struct tfo_scan_ctx *scan = data;
+    struct syn_opt_scan_ctx *scan = data;
     u32 pos = scan->pos;
     u32 opt_len = scan->opt_len;
 
-    // A cookie-bearing option needs at least six bytes in the TCP header.
-    if (pos > 34 || pos + 6 > opt_len)
+    if (pos >= opt_len || pos >= 40)
     {
         return 1;
     }
@@ -165,8 +169,9 @@ static long scan_tfo_option(u32 index, void *data)
     pos &= 0x3F;
 
     const u8 *p = scan->options + pos;
-    if ((const void *)(p + 2) > scan->data_end)
+    if ((const void *)(p + 1) > scan->data_end)
     {
+        scan->invalid = 1;
         return 1;
     }
 
@@ -181,55 +186,113 @@ static long scan_tfo_option(u32 index, void *data)
         return 0;
     }
 
+    if (pos + 2 > opt_len || (const void *)(p + 2) > scan->data_end)
+    {
+        scan->invalid = 1;
+        return 1;
+    }
+
     u32 len = p[1];
     if (len < 2 || len > 40 || pos + len > opt_len)
     {
+        scan->invalid = 1;
         return 1;
     }
 
-    // RFC 7413: Kind=34, even length 6..18 for a nonempty cookie.
-    if (kind == 34 && len >= 6 && len <= 18 && !(len & 1))
+    // Validate fixed-length standard options (RFC 9293 §3.1, RFC 7323, RFC 2018)
+    // and reject SACK data blocks on a pure SYN. Ignore unknown option kinds.
+    if (kind == 2) // MSS
     {
-        scan->found = 1;
+        if (len != 4 || (const void *)(p + 4) > scan->data_end ||
+            (((u16)p[2] << 8) | p[3]) < 256)
+        {
+            scan->invalid = 1;
+            return 1;
+        }
+    }
+    else if (kind == 3) // Window Scale
+    {
+        if (len != 3)
+        {
+            scan->invalid = 1;
+            return 1;
+        }
+    }
+    else if (kind == 4) // SACK-Permitted
+    {
+        if (len != 2)
+        {
+            scan->invalid = 1;
+            return 1;
+        }
+    }
+    else if (kind == 5) // SACK data blocks are invalid on a pure SYN
+    {
+        scan->invalid = 1;
         return 1;
     }
-
-    // Legacy experimental TFO: Kind=254, ExID=0xF989, even length 8..20.
-    if (kind == 254 && len >= 8 && len <= 20 && !(len & 1) &&
-        (const void *)(p + 4) <= scan->data_end && p[2] == 0xF9 && p[3] == 0x89)
+    else if (kind == 8) // Timestamps (allow any TSecr to avoid middlebox false positives)
     {
-        scan->found = 1;
-        return 1;
+        if (len != 10)
+        {
+            scan->invalid = 1;
+            return 1;
+        }
+    }
+    else if (kind == 34) // RFC 7413: len 2 (cookie request) or even 6..18 (cookie)
+    {
+        if (len >= 6 && len <= 18 && !(len & 1))
+        {
+            scan->has_tfo = 1;
+        }
+        else if (len != 2)
+        {
+            scan->invalid = 1;
+            return 1;
+        }
+    }
+    else if (kind == 254) // Legacy experimental TFO: Kind=254, ExID=0xF989, even length 8..20
+    {
+        if (len >= 8 && len <= 20 && !(len & 1) &&
+            (const void *)(p + 4) <= scan->data_end && p[2] == 0xF9 && p[3] == 0x89)
+        {
+            scan->has_tfo = 1;
+        }
     }
 
     scan->pos = pos + len;
     return 0;
 }
 
-// Scan only SYNs carrying data. The kernel TCP stack authenticates the cookie.
-static __noinline int tcp_has_tfo_cookie(struct tcphdr *tcph, void *data_end)
+// Validate pure-SYN TCP options and detect a Fast Open cookie in one pass.
+// The kernel TCP stack authenticates the cookie.
+static __noinline int tcp_inspect_syn_options(struct tcphdr *tcph, void *data_end)
 {
-    if (tcph->doff < 7)
+    if (tcph->doff <= 5)
     {
-        return 0;
+        return TCP_SYN_OPTS_OK;
     }
 
     u32 opt_len = (u32)(tcph->doff - 5) * 4;
     if (opt_len > 40)
     {
-        return 0;
+        return TCP_SYN_OPTS_INVALID;
     }
 
-    struct tfo_scan_ctx scan = {
+    struct syn_opt_scan_ctx scan = {
         .options = (const u8 *)(tcph + 1),
         .data_end = data_end,
         .opt_len = opt_len,
     };
 
     // Use a helper callback to avoid expanding the packet-dependent loop in the verifier.
-    // A 6-byte option in a 40-byte options area can start at offsets 0 through 34.
-    bpf_loop(35, scan_tfo_option, &scan, 0);
-    return scan.found;
+    // A 40-byte TCP options area holds at most 40 single-byte NOP options.
+    bpf_loop(40, scan_syn_option, &scan, 0);
+    if (scan.invalid)
+    {
+        return TCP_SYN_OPTS_INVALID;
+    }
+    return scan.has_tfo ? TCP_SYN_OPTS_TFO : TCP_SYN_OPTS_OK;
 }
 #endif
 
