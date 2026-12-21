@@ -278,6 +278,25 @@ static void build_rodata_cfg(config__t *cfg, xdp_rodata_cfg_t *rodata, my_ip_sna
 }
 #endif
 
+enum
+{
+    ATTACHED_MODE_AUTO = 0,
+    ATTACHED_MODE_HW,
+    ATTACHED_MODE_NATIVE,
+    ATTACHED_MODE_SKB
+};
+
+static int attached_mode[MAX_INTERFACES] = {0};
+
+static int mode_name_to_id(const char *mode)
+{
+    if (!mode) return ATTACHED_MODE_AUTO;
+    if (strcmp(mode, "SKB/generic") == 0) return ATTACHED_MODE_SKB;
+    if (strcmp(mode, "DRV/native") == 0) return ATTACHED_MODE_NATIVE;
+    if (strcmp(mode, "HW/offload") == 0) return ATTACHED_MODE_HW;
+    return ATTACHED_MODE_AUTO;
+}
+
 static int detach_attached_interfaces(config__t *cfg, struct xdp_program *prog, const int if_idx[MAX_INTERFACES], int skb, int offload)
 {
     int ret = 0;
@@ -289,12 +308,17 @@ static int detach_attached_interfaces(config__t *cfg, struct xdp_program *prog, 
         }
 
         char* mode_used = NULL;
+        int d_skb = skb, d_offload = offload;
+        if (attached_mode[i] == ATTACHED_MODE_SKB) { d_skb = 1; d_offload = 0; }
+        else if (attached_mode[i] == ATTACHED_MODE_NATIVE) { d_skb = 0; d_offload = 0; }
+        else if (attached_mode[i] == ATTACHED_MODE_HW) { d_skb = 0; d_offload = 1; }
 
-        if (attach_xdp(prog, &mode_used, if_idx[i], 1, skb, offload))
+        if (attach_xdp(prog, &mode_used, if_idx[i], 1, d_skb, d_offload))
         {
             ret = -1;
             log_msg(cfg, 0, 1, "[ERROR] Failed to detach XDP program from interface index %d.", if_idx[i]);
         }
+        attached_mode[i] = ATTACHED_MODE_AUTO;
     }
     return ret;
 }
@@ -321,6 +345,7 @@ static int attach_interfaces(config__t *cfg, struct xdp_program *prog, int stats
         if (j == i) targets[i] = (int)idx;
     }
 
+    memset(attached_mode, 0, sizeof(attached_mode));
     // Record all targets for crash recovery, but roll back only known successes.
     if (record_service(get_bpf_obj(prog), stats, targets))
     {
@@ -342,8 +367,15 @@ static int attach_interfaces(config__t *cfg, struct xdp_program *prog, int stats
             continue;
         }
         attached[i] = targets[i];
+        attached_mode[i] = mode_name_to_id(mode);
         count++;
-        if (mode) log_msg(cfg, 1, 0, "Attached XDP program to interface '%s' using mode '%s'.", name, mode);
+        if (mode)
+        {
+            if (!skb && attached_mode[i] == ATTACHED_MODE_SKB)
+                log_msg(cfg, 0, 1, "[WARNING] Attached XDP program to interface '%s' in fallback 'SKB/generic' mode (native DRV mode unavailable).", name);
+            else
+                log_msg(cfg, 1, 0, "Attached XDP program to interface '%s' using mode '%s'.", name, mode);
+        }
     }
     if (!cont && cfg->strict_attach) goto rollback;
     if (count) return 0;

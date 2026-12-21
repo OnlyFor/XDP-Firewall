@@ -45,9 +45,13 @@ int record_service(struct bpf_object *obj, int stats, const int indices[MAX_INTE
     return record_error;
 }
 
+static int allow_auto_mode = 0, last_detach_skb = -1;
+
 int mock_attach_xdp(struct xdp_program *prog, char **mode, int index, int detach, int skb, int offload)
 {
-    assert(skb && !offload);
+    if (!allow_auto_mode) assert(skb && !offload);
+    if (!detach && allow_auto_mode && mode) *mode = "SKB/generic";
+    if (detach) last_detach_skb = skb;
     events[total++] = detach ? -index : index;
     if (index == interrupt_index) cont = 0;
     return !detach && index == fail_index;
@@ -83,6 +87,15 @@ static void check_attach(void)
     fail_index = 2;
     assert(!attach_interfaces(&cfg, NULL, 0, attached, 1, 0) && total == 3);
     assert(attached[0] == 1 && !attached[1] && !attached[2] && attached[3] == 3);
+
+    // Fallback to SKB/generic during auto-attach must be remembered for detach.
+    memset(attached, 0, sizeof(attached));
+    total = fail_index = 0;
+    allow_auto_mode = 1;
+    last_detach_skb = -1;
+    assert(!attach_interfaces(&cfg, NULL, 0, attached, 0, 0) && attached_mode[0] == ATTACHED_MODE_SKB);
+    assert(!detach_attached_interfaces(&cfg, NULL, attached, 0, 0) && last_detach_skb == 1);
+    allow_auto_mode = 0;
 }
 
 static void check_ipv4_labels(void)
