@@ -442,6 +442,37 @@ static void test_config(void)
     unlink(path);
 }
 
+static void test_stage1_prefix_pruning(void)
+{
+#if !defined(ENABLE_IPV6) || defined(ALLOW_SINGLE_IP_V4_V6)
+    static config__t cfg;
+    cfg.filters_cnt = 1;
+    filter_rule_cfg_t *f = cfg.filters;
+    set_filter_defaults(f);
+    f->set = 1;
+
+    // Derive containment from inclusive interval endpoints, independently of XDP masks.
+    char text[32];
+    for (unsigned prefix = 0; prefix <= 32; prefix++)
+    {
+        u64 span = 1ULL << (32 - prefix);
+        for (unsigned first = 0; first < 256; first++)
+        {
+            snprintf(text, sizeof(text), "%u.1.2.3/%u", first, prefix);
+            u64 start = ((first << 24) | 0x010203U) & ~(span - 1);
+            u64 end = start + span - 1;
+            int common = end <= 0x00ffffffU || (start >= 0x7f000000U && end <= 0x7fffffffU);
+            f->ip.src_ip = text;
+            assert(audit_rule_is_dead(&cfg, 0, NULL) == (common || start >= 0xe0000000U));
+            f->ip.src_ip = NULL;
+            f->ip.dst_ip = text;
+            assert(audit_rule_is_dead(&cfg, 0, NULL) == common);
+            f->ip.dst_ip = NULL;
+        }
+    }
+#endif
+}
+
 static void test_prefilter_pruning(void)
 {
     static config__t cfg;
@@ -1218,6 +1249,7 @@ int main(void)
     test_range_edits();
     test_config();
     test_maps();
+    test_stage1_prefix_pruning();
     test_prefilter_pruning();
 #ifdef ENABLE_TCP_JUNK_FILTER
     test_tcp_pruned_publication();

@@ -2926,6 +2926,13 @@ int main(void)
     filter.ip.src_cidr = 0;
     ip->saddr = htonl(0xc0000201);
     assert(run(packet, udp4_len) == XDP_DROP);
+    // Flip each address bit to check network byte order and the prefix boundary.
+    for (unsigned prefix = 0; prefix <= 32; prefix++)
+    {
+        u32 net = htonl(0xc0000201U);
+        for (unsigned bit = 0; bit < 32; bit++)
+            assert(is_ip_in_range(net ^ htonl(1U << bit), net, prefix) == (bit < 32 - prefix));
+    }
     assert(is_ip_in_range(0, 0, 0));
     assert(!is_ip_in_range(0, 0, 33));
 #ifdef ENABLE_OUTBOUND_BYPASS

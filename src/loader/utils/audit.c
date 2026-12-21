@@ -1,4 +1,5 @@
 #include <loader/utils/audit.h>
+#include <common/ip_policy.h>
 #include <common/tcp_policy.h>
 
 #include <arpa/inet.h>
@@ -49,33 +50,17 @@ static void audit_info(const char *fmt, ...)
     fputc('\n', stderr);
 }
 
-static inline u32 ipv4_mask_be(u8 cidr)
-{
-    if (cidr == 0)
-    {
-        return 0u;
-    }
-
-    return htonl(~0u << (32u - cidr));
-}
-
 static inline int cidr4_contains(u32 outer_ip, u8 outer_cidr, u32 inner_ip, u8 inner_cidr)
 {
-    if (outer_cidr > inner_cidr)
-    {
-        return 0;
-    }
-
-    u32 mask = ipv4_mask_be(outer_cidr);
-    return (outer_ip & mask) == (inner_ip & mask);
+    return outer_cidr <= inner_cidr && is_ip_in_range(inner_ip, outer_ip, outer_cidr);
 }
 
+#ifdef ENABLE_IP_RANGE_DROP
 static inline int cidr4_overlaps(u32 a_ip, u8 a_cidr, u32 b_ip, u8 b_cidr)
 {
-    u8 min_cidr = a_cidr < b_cidr ? a_cidr : b_cidr;
-    u32 mask = ipv4_mask_be(min_cidr);
-    return ((a_ip ^ b_ip) & mask) == 0;
+    return is_ip_in_range(a_ip, b_ip, a_cidr < b_cidr ? a_cidr : b_cidr);
 }
+#endif
 
 static int list_has_v4(const u32 *list, int cnt, u32 addr)
 {
@@ -210,29 +195,12 @@ static void collect_local_ips(const config__t *cfg, audit_local_ips_t *ips, int 
     if (list) freeifaddrs(list);
 }
 
-static int ipv4_range_is_stage1_bogon(u32 ip, u8 cidr, int is_src)
+static int ipv4_range_is_stage1_bogon(ip_range_t range, int is_src)
 {
-    if (cidr == 0)
-    {
-        return 0;
-    }
-
-    u32 host_ip = ntohl(ip);
-    u8 msb = (u8)(host_ip >> 24);
-
-    // Stage 1 (xdp/prog.c): s_msb == 0 || d_msb == 0 || s_msb == 127 || d_msb == 127
-    if (cidr >= 8 && (msb == 0 || msb == 127))
-    {
-        return 1;
-    }
-
-    // Stage 1 (xdp/prog.c): s_msb >= 0xE0 (224.0.0.0/3 multicast & reserved source)
-    if (is_src && cidr >= 3 && msb >= 0xE0)
-    {
-        return 1;
-    }
-
-    return 0;
+    if (!range.success) return 0;
+    u8 first = ntohl(range.ip) >> 24;
+    return is_src ? IPV4_STAGE1_BOGON(first, range.cidr, 0, 0)
+                  : IPV4_STAGE1_BOGON(0, 0, first, range.cidr);
 }
 
 static void audit_rule_ips(const filter_rule_cfg_t *f, int number,
@@ -254,7 +222,7 @@ static void audit_rule_ips(const filter_rule_cfg_t *f, int number,
                            "Use '0.0.0.0/0' for all IPv4, or omit src_ip to match both IPv4 and IPv6.",
                            number, f->ip.src_ip);
             }
-            else if (ipv4_range_is_stage1_bogon(src4.ip, src4.cidr, 1))
+            else if (ipv4_range_is_stage1_bogon(src4, 1))
             {
                 audit_warn(warnings,
                            "Filter #%d src_ip='%s' falls inside Stage 1 bogon drop ranges "
@@ -276,7 +244,7 @@ static void audit_rule_ips(const filter_rule_cfg_t *f, int number,
                            "Use '0.0.0.0/0' for all IPv4, or omit dst_ip to match both IPv4 and IPv6.",
                            number, f->ip.dst_ip);
             }
-            else if (ipv4_range_is_stage1_bogon(dst4.ip, dst4.cidr, 0))
+            else if (ipv4_range_is_stage1_bogon(dst4, 0))
             {
                 audit_warn(warnings,
                            "Filter #%d dst_ip='%s' falls inside Stage 1 bogon drop ranges "
@@ -1081,8 +1049,8 @@ static int rule_is_dead(const config__t *cfg, int idx, const char **reason, int 
     if (f->ip.src_ip) src4 = parse_ip_range(f->ip.src_ip);
     if (f->ip.dst_ip) dst4 = parse_ip_range(f->ip.dst_ip);
     int dead4 = family == 6 ||
-                (src4.success && ipv4_range_is_stage1_bogon(src4.ip, src4.cidr, 1)) ||
-                (dst4.success && ipv4_range_is_stage1_bogon(dst4.ip, dst4.cidr, 0)) ||
+                ipv4_range_is_stage1_bogon(src4, 1) ||
+                ipv4_range_is_stage1_bogon(dst4, 0) ||
                 (src4.success && dst4.success && src4.cidr == 32 && dst4.cidr == 32 && src4.ip == dst4.ip);
 #ifdef ENABLE_IPV6
     struct in6_addr src6, dst6;

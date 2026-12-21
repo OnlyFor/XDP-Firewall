@@ -100,7 +100,7 @@ int xdp_prog_main(struct xdp_md *ctx)
                         tot_len < ihl_len ||
                         (u64)sizeof(struct ethhdr) + tot_len > buff_len ||
                         (void *)iph + ihl_len > data_end ||
-                        s_msb == 0 || d_msb == 0 || s_msb == 127 || d_msb == 127 || s_msb >= 0xE0 ||
+                        IPV4_STAGE1_BOGON(s_msb, 32, d_msb, 32) ||
                         iph->saddr == iph->daddr ||
                         iph->protocol == IPPROTO_ICMPV6 ||
                         (frag_off & 0x8000)))

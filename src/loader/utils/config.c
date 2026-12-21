@@ -1,4 +1,5 @@
 #include <loader/utils/audit.h>
+#include <common/ip_policy.h>
 #include <loader/utils/config.h>
 #include <common/rate_limits.h>
 #include <stddef.h>
@@ -1931,7 +1932,7 @@ int edit_config_range(config__t *cfg, const char *text, int add)
 {
     ip_range_t range = parse_ip_range(text);
     if (!range.success) return -1;
-    u32 mask = range.cidr ? htonl(~0u << (32 - range.cidr)) : 0;
+    u32 mask = ipv4_mask_be(range.cidr);
     int kept = 0;
     for (int i = 0; i < cfg->drop_ranges_cnt; i++)
     {

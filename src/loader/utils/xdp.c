@@ -1,4 +1,5 @@
 #include <loader/utils/audit.h>
+#include <common/ip_policy.h>
 #include <loader/utils/xdp.h>
 #include <unistd.h>
 
@@ -1296,7 +1297,7 @@ int delete_range_drop(int map_range_drop, u32 net, u8 cidr)
     {
         return -1;
     }
-    u32 bit_mask = cidr ? htonl(0xFFFFFFFFu << (32 - cidr)) : 0;
+    u32 bit_mask = ipv4_mask_be(cidr);
     u32 start = net & bit_mask;
 
     lpm_trie_key_t key = {0};
@@ -1321,7 +1322,7 @@ int add_range_drop(int map_range_drop, u32 net, u8 cidr)
     {
         return -1;
     }
-    u32 bit_mask = cidr ? htonl(0xFFFFFFFFu << (32 - cidr)) : 0;
+    u32 bit_mask = ipv4_mask_be(cidr);
     u32 start = net & bit_mask;
 
     lpm_trie_key_t key = {0};
@@ -1374,7 +1375,7 @@ int update_range_drops(int fd, config__t *cfg, range_delta_t *delta)
         if (!cfg->drop_ranges[i]) continue;
         ip_range_t r = parse_ip_range(cfg->drop_ranges[i]);
         if (!r.success) goto rollback;
-        u32 mask = r.cidr ? htonl(~0u << (32 - r.cidr)) : 0;
+        u32 mask = ipv4_mask_be(r.cidr);
         want[nwant++] = (lpm_trie_key_t){.prefix_len = r.cidr, .data = r.ip & mask};
     }
     lpm_trie_key_t key;

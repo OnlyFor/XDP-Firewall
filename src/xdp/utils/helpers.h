@@ -1,6 +1,7 @@
 #pragma once
 
 #include <common/all.h>
+#include <common/ip_policy.h>
 
 #include <linux/bpf.h>
 
@@ -126,8 +127,6 @@ static __always_inline int is_my_ip6(const u128 *ip6_ptr)
 #ifndef memcpy
 #define memcpy(dest, src, n) __builtin_memcpy((dest), (src), (n))
 #endif
-
-static __always_inline int is_ip_in_range(u32 src_ip, u32 net_ip, u8 cidr);
 
 #ifdef ENABLE_IP_RANGE_DROP
 static __always_inline int check_ip_range_drop(u32 ip);
