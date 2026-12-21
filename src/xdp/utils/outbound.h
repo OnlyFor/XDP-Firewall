@@ -280,10 +280,9 @@ static __noinline int outbound_log_cache_check4(
     u32 src_ip,
     u32 dst_ip,
     u64 ports_proto,
-    u64 now)
+    u64 now,
+    int slide)
 {
-    u8 protocol = (u8)(ports_proto >> 32);
-    int slide = (protocol == IPPROTO_UDP && (u32)(ports_proto & 0xFFFFFFFFULL) != 0);
     u64 ttl_ns = slide ? ((u64)OUTBOUND_BYPASS_UDP_LOG_IDLE_TIME * NANO_TO_SEC) : NANO_TO_SEC;
     u64 new_exp = now + ttl_ns;
 
@@ -303,10 +302,9 @@ static __noinline int outbound_log_cache_check6(
     const u128 *src_ip6,
     const u128 *dst_ip6,
     u64 ports_proto,
-    u64 now)
+    u64 now,
+    int slide)
 {
-    u8 protocol = (u8)(ports_proto >> 32);
-    int slide = (protocol == IPPROTO_UDP && (u32)(ports_proto & 0xFFFFFFFFULL) != 0);
     u64 ttl_ns = slide ? ((u64)OUTBOUND_BYPASS_UDP_LOG_IDLE_TIME * NANO_TO_SEC) : NANO_TO_SEC;
     u64 new_exp = now + ttl_ns;
 
@@ -330,7 +328,8 @@ static __always_inline int outbound_log_cache_check(
     u16 src_port,
     u16 dst_port,
     u8 protocol,
-    u64 now)
+    u64 now,
+    int slide)
 {
 #ifndef ENABLE_IPV6
     (void)iph6;
@@ -341,12 +340,12 @@ static __always_inline int outbound_log_cache_check(
 
     if (iph)
     {
-        return outbound_log_cache_check4(iph->saddr, iph->daddr, ports_proto, now);
+        return outbound_log_cache_check4(iph->saddr, iph->daddr, ports_proto, now, slide);
     }
 #ifdef ENABLE_IPV6
     else if (iph6)
     {
-        return outbound_log_cache_check6(src_ip6, dst_ip6, ports_proto, now);
+        return outbound_log_cache_check6(src_ip6, dst_ip6, ports_proto, now, slide);
     }
 #endif
 
@@ -356,12 +355,13 @@ static __always_inline int outbound_log_cache_check(
 /**
  * Decides whether a matched outbound bypass packet should emit a log event.
  *
- * - TCP SYN_SENT SYN+ACK: deduplicate by 5-tuple for one second.
+ * - TCP SYN_SENT SYN+ACK: deduplicate by 5-tuple for one second (non-sliding).
  * - Connected UDP: logs once per 5-tuple and silently slides the idle deadline while traffic
  *   continues, logging again only after idle expiration or LRU eviction.
- * - Unconnected UDP: deduplicates by local endpoint (0, dst_ip, 0, dst_port, UDP) so neither
- *   a single-IP src_port sweep nor a spoofed-source flood can thrash map_outbound_log or
- *   flood the ringbuf; the emitted event still reports the real src_ip:src_port.
+ * - Unconnected UDP: deduplicates by local endpoint (0, dst_ip, 0, dst_port, UDP) with a fixed
+ *   one-second non-sliding window so neither a single-IP src_port sweep nor a spoofed-source
+ *   flood can thrash map_outbound_log or flood the ringbuf, while still sampling new sources;
+ *   the emitted event reports the real src_ip:src_port.
  */
 static __always_inline int should_log_outbound_flow(
     int outbound_match,
@@ -377,8 +377,9 @@ static __always_inline int should_log_outbound_flow(
     if (outbound_match == OUTBOUND_MATCH_TCP_NEW ||
         outbound_match == OUTBOUND_MATCH_UDP)
     {
+        int slide = (outbound_match == OUTBOUND_MATCH_UDP);
         return outbound_log_cache_check(iph, iph6, src_ip6, dst_ip6, src_port, dst_port,
-                                        protocol, now);
+                                        protocol, now, slide);
     }
 
     if (outbound_match == OUTBOUND_MATCH_UDP_UNCONN)
@@ -387,13 +388,13 @@ static __always_inline int should_log_outbound_flow(
 
         if (iph)
         {
-            return outbound_log_cache_check4(0, iph->daddr, ports_proto, now);
+            return outbound_log_cache_check4(0, iph->daddr, ports_proto, now, 0);
         }
 #ifdef ENABLE_IPV6
         else if (iph6)
         {
             u128 zero_ip6 = 0;
-            return outbound_log_cache_check6(&zero_ip6, dst_ip6, ports_proto, now);
+            return outbound_log_cache_check6(&zero_ip6, dst_ip6, ports_proto, now, 0);
         }
 #endif
     }
