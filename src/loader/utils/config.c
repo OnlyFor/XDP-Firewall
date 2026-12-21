@@ -1,6 +1,7 @@
 #include <loader/utils/audit.h>
 #include <common/ip_policy.h>
 #include <loader/utils/config.h>
+#include <loader/utils/audit.h>
 #include <common/rate_limits.h>
 #include <stddef.h>
 #include <sys/stat.h>
@@ -314,7 +315,7 @@ int warn_filter_conflicts(const filter_rule_cfg_t *filter, int number)
         !filter->ip.src_ip && !filter->ip.dst_ip && !filter->ip.src_ip6 && !filter->ip.dst_ip6)
     {
         warnings++;
-        fprintf(stderr, "[WARNING] Filter #%d with icmp_type=%d has no IPv4/IPv6 address filter and matches both families by raw numeric type.\n", number, filter->icmp.type);
+        audit_emit_warning(NULL, "Filter #%d with icmp_type=%d has no IPv4/IPv6 address filter and matches both families by raw numeric type.", number, filter->icmp.type);
     }
 #endif
     if (filter->action != 1) return warnings;
@@ -325,7 +326,7 @@ int warn_filter_conflicts(const filter_rule_cfg_t *filter, int number)
         if (pr.success && range_hits_tcp_junk(pr.min, pr.max))
         {
             warnings++;
-            fprintf(stderr, "[WARNING] Filter #%d ALLOW tcp_dport=%s overlaps TCP_JUNK_PORTS (overlapping ports are filtered in Stage 5).\n", number, filter->tcp.dport);
+            audit_emit_warning(NULL, "Filter #%d ALLOW tcp_dport=%s overlaps TCP_JUNK_PORTS (overlapping ports are filtered in Stage 5).", number, filter->tcp.dport);
         }
     }
 #endif
@@ -336,7 +337,7 @@ int warn_filter_conflicts(const filter_rule_cfg_t *filter, int number)
         if (pr.success && range_hits_udp_junk(pr.min, pr.max))
         {
             warnings++;
-            fprintf(stderr, "[WARNING] Filter #%d ALLOW udp_dport=%s overlaps UDP_JUNK_PORTS (overlapping ports are filtered in Stage 6).\n", number, filter->udp.dport);
+            audit_emit_warning(NULL, "Filter #%d ALLOW udp_dport=%s overlaps UDP_JUNK_PORTS (overlapping ports are filtered in Stage 6).", number, filter->udp.dport);
         }
     }
 #endif
@@ -397,9 +398,9 @@ int warn_cache_rate_conflicts(const config__t *cfg)
         if (f->action != 0 || !(protocols & cache_candidates(f))) continue;
         if (f->flow_pps < 0 && f->flow_bps < 0 && f->ip_pps < 0 && f->ip_bps < 0) continue;
         warnings++;
-        fprintf(stderr, "[WARNING] Filter #%d rate DROP may be skipped on cache hits if it overlaps a cached ALLOW. "
+        audit_emit_warning(cfg, "Filter #%d rate DROP may be skipped on cache hits if it overlaps a cached ALLOW. "
                 "Keep source exemptions first. For other traffic, put DROP before ALLOW and lower the relevant "
-                "nonzero cache limit or disable caching on that ALLOW. Cache limits (0 = off): flow_pps=%lld flow_bps=%lld ip_pps=%lld ip_bps=%lld.\n",
+                "nonzero cache limit or disable caching on that ALLOW. Cache limits (0 = off): flow_pps=%lld flow_bps=%lld ip_pps=%lld ip_bps=%lld.",
                 i + 1, (long long)ALLOW_CACHE_MAX_FLOW_PPS, (long long)ALLOW_CACHE_MAX_FLOW_BPS,
                 (long long)ALLOW_CACHE_MAX_IP_PPS, (long long)ALLOW_CACHE_MAX_IP_BPS);
     }

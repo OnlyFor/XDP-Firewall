@@ -34,6 +34,12 @@ static void hdl_sighup(int sig)
     reload_req = 1;
 }
 
+static void daemon_audit_logger(const config__t *cfg, int is_warn, const char *msg)
+{
+    log_msg((config__t *)cfg, is_warn ? 0 : 1, is_warn, "[%s] [audit] %s",
+            is_warn ? "WARNING" : "INFO", msg);
+}
+
 static int should_sync_local_ips(const config__t *old)
 {
 #ifdef ENABLE_RODATA_MY_IP
@@ -661,6 +667,7 @@ int main(int argc, char *argv[])
 
     // Sync cached log sink after config load.
     log_sync_sink(cfg.log_file);
+    audit_set_logger(daemon_audit_logger);
 
     // Print tool info.
     if (cfg.verbose > 0)

@@ -1240,6 +1240,53 @@ static void test_maps(void)
     free_cfg(&cfg);
 }
 
+static void test_audit_log_cb(const config__t *cfg, int is_warn, const char *msg)
+{
+    log_msg((config__t *)cfg, is_warn ? 0 : 1, is_warn, "[%s] [audit] %s",
+            is_warn ? "WARNING" : "INFO", msg);
+}
+
+static void test_daemon_audit_logger(void)
+{
+    char log_tmp[] = P_tmpdir "/xdpfw-auditlog-XXXXXX";
+    int fd = mkstemp(log_tmp);
+    assert(fd >= 0);
+
+    config__t cfg = {0};
+    set_cfg_defaults(&cfg);
+    cfg.verbose = 1;
+    free(cfg.log_file);
+    cfg.log_file = strdup(log_tmp);
+    cfg.filters_cnt = 2;
+    cfg.filters[0].set = 1;
+    cfg.filters[0].action = 1;
+    cfg.filters[0].tcp.enabled = 1;
+    cfg.filters[0].tcp.dport = strdup("23");
+    cfg.filters[1].set = 1;
+    cfg.filters[1].action = 1;
+    cfg.filters[1].tcp.enabled = 1;
+    cfg.filters[1].tcp.dport = strdup("23");
+
+    log_sync_sink(cfg.log_file);
+    audit_set_logger(test_audit_log_cb);
+    u8 dead[MAX_FILTERS] = {0};
+    assert(audit_filters(&cfg, dead) >= 2);
+    assert(dead[1] == 1);
+    audit_set_logger(NULL);
+    log_close();
+
+    char buf[4096] = {0};
+    ssize_t n = pread(fd, buf, sizeof(buf) - 1, 0);
+    assert(n > 0);
+    assert(strstr(buf, "[WARNING] [audit] Filter #1 ALLOW tcp_dport=23 overlaps TCP_JUNK_PORTS") != NULL);
+    assert(strstr(buf, "[WARNING] [audit] Filter #2 (ALLOW) is completely shadowed") != NULL);
+    assert(strstr(buf, "[INFO] [audit] Filter #2 is dead and will be skipped at load time") != NULL);
+
+    close(fd);
+    unlink(log_tmp);
+    free_cfg(&cfg);
+}
+
 int main(void)
 {
     test_parsers();
@@ -1255,6 +1302,7 @@ int main(void)
     test_tcp_pruned_publication();
 #endif
     test_pruned_publication();
+    test_daemon_audit_logger();
     puts("\nUserspace regression tests passed.");
     return 0;
 }

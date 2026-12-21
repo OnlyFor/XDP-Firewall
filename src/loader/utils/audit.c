@@ -9,6 +9,38 @@
 #include <stdio.h>
 #include <string.h>
 
+static audit_log_fn audit_logger = NULL;
+static const config__t *audit_active_cfg = NULL;
+
+void audit_set_logger(audit_log_fn fn)
+{
+    audit_logger = fn;
+}
+
+static void audit_vemit(const config__t *cfg, int is_warn, const char *fmt, va_list args)
+{
+    const config__t *target = cfg ? cfg : audit_active_cfg;
+    if (audit_logger && target)
+    {
+        char buf[1024];
+        vsnprintf(buf, sizeof(buf), fmt, args);
+        audit_logger(target, is_warn, buf);
+        return;
+    }
+
+    fprintf(stderr, is_warn ? "[WARNING] [audit] " : "[INFO] [audit] ");
+    vfprintf(stderr, fmt, args);
+    fputc('\n', stderr);
+}
+
+void audit_emit_warning(const config__t *cfg, const char *fmt, ...)
+{
+    va_list args;
+    va_start(args, fmt);
+    audit_vemit(cfg, 1, fmt, args);
+    va_end(args);
+}
+
 #ifdef ENABLE_FILTERS
 
 typedef struct
@@ -27,11 +59,9 @@ static void audit_warn(int *count, const char *fmt, ...)
 {
     va_list args;
 
-    fprintf(stderr, "[WARNING] [audit] ");
     va_start(args, fmt);
-    vfprintf(stderr, fmt, args);
+    audit_vemit(NULL, 1, fmt, args);
     va_end(args);
-    fputc('\n', stderr);
 
     if (count)
     {
@@ -43,11 +73,9 @@ static void audit_info(const char *fmt, ...)
 {
     va_list args;
 
-    fprintf(stderr, "[INFO] [audit] ");
     va_start(args, fmt);
-    vfprintf(stderr, fmt, args);
+    audit_vemit(NULL, 0, fmt, args);
     va_end(args);
-    fputc('\n', stderr);
 }
 
 static inline int cidr4_contains(u32 outer_ip, u8 outer_cidr, u32 inner_ip, u8 inner_cidr)
@@ -1125,6 +1153,8 @@ int audit_filters(const config__t *cfg, u8 *dead)
         return 0;
     }
 
+    const config__t *prev_cfg = audit_active_cfg;
+    audit_active_cfg = cfg;
     int warnings = warn_cache_rate_conflicts(cfg);
     int skipped_dst4 = 0;
     int skipped_dst6 = 0;
@@ -1184,6 +1214,7 @@ int audit_filters(const config__t *cfg, u8 *dead)
         }
     }
 
+    audit_active_cfg = prev_cfg;
     return warnings;
 }
 

@@ -13,6 +13,15 @@
  *
  * @return Number of warnings emitted (0 if clean; [INFO] lines do not increment).
  */
+typedef void (*audit_log_fn)(const config__t *cfg, int is_warn, const char *msg);
+
+// Route audit diagnostics through the daemon logger instead of raw stderr.
+// Pass NULL to restore the default stderr sink used by --audit and CLI tools.
+void audit_set_logger(audit_log_fn fn);
+
+// Emit a warning through the active audit logger (or stderr if unset).
+void audit_emit_warning(const config__t *cfg, const char *fmt, ...);
+
 int audit_config(const config__t *cfg);
 
 // Also fill an optional MAX_FILTERS-byte pruning mask indexed by config slot.
