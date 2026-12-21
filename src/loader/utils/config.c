@@ -1959,6 +1959,6 @@ int edit_config_range(config__t *cfg, const char *text, int add)
 
 void warn_unsaved_filters(const char *path)
 {
-    fprintf(stderr, "[WARNING] Without -s, mode 0 rebuilds live filters from '%s' and discards prior unsaved CLI edits. "
+    fprintf(stderr, "[WARNING] With --ephemeral, mode 0 rebuilds live filters from '%s' without saving and discards prior unsaved CLI edits. "
                     "A successful reload, including one triggered by editing unrelated settings, replaces unsaved rules.\n", path);
 }

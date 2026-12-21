@@ -358,9 +358,10 @@ the next check. Check the logs for incomplete rollback of live maps.
   If the previous configuration contained rules or the live table has entries
   (including unsaved CLI changes), reload requires a `filters` list. Use
   `filters = ();` to clear all rules explicitly.
-* A successful reload replaces unsaved mode 0 CLI edits with the file's
+* A successful reload replaces `--ephemeral` mode 0 CLI edits with the file's
   rules, even when only `verbose` or `block_snapshot_interval` changed.
-  This applies to automatic reloads and SIGHUP. Use `-s` to persist edits.
+  This applies to automatic reloads and SIGHUP. Mode 0 persists edits by
+  default unless `--ephemeral` is passed.
 * A writer compiles enabled rules in order, fills the inactive bank and switches
   the selector only after all writes succeed. A packet that detects a switch
   during its scan is dropped without blocking its source and counted under
@@ -848,7 +849,8 @@ The following general CLI arguments are supported with these utilities.
 | Name | Example | Description |
 | ---- | ------- | ----------- |
 | -c, --cfg | `-c ./local/conf` | Config file for mode 0 and saved range edits. Defaults to `/etc/xdpfw/xdpfw.conf`. |
-| -s, --save | `-s` | Save changes in modes 0 and 1. Mode 0 builds the whole table from the specified config on each invocation. |
+| -s, --save | `-s` | Save changes to the config file. Enabled by default in mode 0 (since mode 0 rebuilds the whole table from the config on each invocation); optional in mode 1. |
+| --ephemeral | `--ephemeral` | Update live filters in mode 0 without writing the config file (conflicts with `-s`). Prior unsaved edits and future reloads replace ephemeral rules. |
 | -m, --mode | `-m 1` | The mode to use (0 = dynamic filters, 1 = IP range drop list, 2 = source IP block list). For `xdpfw-del`, mode 3 sweeps expired entries and mode 4 evicts a source’s shield and cached flows. Block GC uses bounded batches. Shield and flow sweeps stop with an error after twice the map capacity. |
 | -i, --idx | `-i 3` | 1-based filter index. `xdpfw-add -i` replaces the entire rule and requires `--action`. Omitted fields use defaults. `xdpfw-del -i` deletes the rule. |
 | -d, --ip | `-d 192.168.1.0/24` | The IP range or source IP when running in IP range drop list or source IP block list modes. |

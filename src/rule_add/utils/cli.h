@@ -15,6 +15,7 @@ struct cli
     int help;
 
     int save;
+    int ephemeral;
     int match_all;
 
     int mode;

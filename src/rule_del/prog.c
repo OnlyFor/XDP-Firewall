@@ -263,7 +263,8 @@ int main(int argc, char *argv[])
         printf("Usage: xdpfw-del [OPTIONS]\n\n");
         printf("OPTIONS:\n");
         printf("  -c, --cfg         The path to the config file (default /etc/xdpfw/xdpfw.conf).\n");
-        printf("  -s, --save        Saves the new config to disk (modes 0 and 1).\n");
+        printf("  -s, --save        Saves the new config to disk (default in mode 0; optional in mode 1).\n");
+        printf("  --ephemeral       Update live filters without saving to disk (mode 0 only; conflicts with -s).\n");
         printf("  -m, --mode        The mode to use (0 = filters, 1 = IPv4 range drop, 2 = IP block map, 3 = GC & stats all maps, 4 = IP allow map).\n");
         printf("  -p, --prefix-stats  Show top 10 IPv4 /24 prefixes by active bans during GC (mode 3 only).\n");
         printf("  -i, --idx         The filters index to remove when using filters mode (0) (index starts from 1; retrieve index using xdpfw -l).\n");

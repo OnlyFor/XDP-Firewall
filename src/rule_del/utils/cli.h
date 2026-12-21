@@ -11,6 +11,7 @@ struct cli
     int help;
 
     int save;
+    int ephemeral;
 
     int mode;
     int prefix_stats;

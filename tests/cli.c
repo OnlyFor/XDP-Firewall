@@ -183,9 +183,21 @@ int main(void)
     CHECK(0, "-c", path, "--idx", "1", "-s", "--match-all");
     CHECK(0, "-c", path, "-i", "2", "--action", "0", "--match-all");
     CHECK(0, "-c", path, "-i", "2", "--action", "0", "--match-all", "-s");
+    CHECK(0, "-c", path, "--ephemeral", "-s", "--tcp", "1");
+    CHECK(1, "-c", path, "--ephemeral", "--tcp", "1", "--action", "0");
+    {
+        config__t saved = {0};
+        assert(!load_cli_cfg(&saved, path) && saved.filters_cnt == 0);
+        free_cfg(&saved);
+    }
     CHECK(1, "-c", path, "-i", "1", "--tcp", "1", "--action", "0");
     CHECK(1, "-c", path, "--idx", "1", "--tcp", "1", "--action", "1");
     CHECK(1, "-c", path, "--tcp", "1");
+    {
+        config__t saved = {0};
+        assert(!load_cli_cfg(&saved, path) && saved.filters_cnt == 2);
+        free_cfg(&saved);
+    }
     CHECK(1, "-c", path, "--tcp", "1", "--tdport", "80", "--action", "1");
     CHECK(1, "-c", path, "--match-all", "--action", "0");
 #ifdef ENABLE_FILTERS
@@ -195,9 +207,10 @@ int main(void)
     live = -1;
     CHECK(0, "-c", path, "--match-all", "--action", "0");
     live = 0;
-    CHECK(1, "-c", path, "--match-all", "--action", "0");
+    CHECK(1, "-c", path, "--ephemeral", "--match-all", "--action", "0");
 #endif
     expect_block = 60;
+    CHECK(0, "-m", "2", "--ephemeral", "-d", "192.0.2.1");
     CHECK(0, "-m", "4", "-d", "192.0.2.1");
     CHECK(0, "-m", "2", "-d", "192.0.2.1", "-e", "-60");
     CHECK(0, "-m", "2", "-d", "192.0.2.1", "-e", "abc");

@@ -7,6 +7,7 @@ const struct option opts[] =
     { "help", no_argument, NULL, 'h' },
 
     { "save", no_argument, NULL, 's' },
+    { "ephemeral", no_argument, NULL, 1001 },
 
     { "mode", required_argument, NULL, 'm' },
 
@@ -38,6 +39,11 @@ void parse_cli(cli_t* cli, int argc, char* argv[])
 
             case 's':
                 cli->save = 1;
+
+                break;
+
+            case 1001:
+                cli->ephemeral = 1;
 
                 break;
 
@@ -73,10 +79,13 @@ void parse_cli(cli_t* cli, int argc, char* argv[])
     if (optind != argc) cli_invalid(argv[optind]);
     if (cli->help) return;
     if (cli->prefix_stats && cli->mode != 3) cli_invalid("--prefix-stats");
+    if (cli->ephemeral && (cli->mode != 0 || cli->save))
+        cli_invalid("--ephemeral");
     if ((cli->idx && cli->mode != 0) || (cli->save && cli->mode > 1) ||
         (cli->ip && cli->mode != 1 && cli->mode != 2 && cli->mode != 4) ||
         (cli->v6 && cli->mode != 2 && cli->mode != 4))
         cli_invalid("--mode");
+    if (cli->mode == 0 && !cli->ephemeral) cli->save = 1;
 #ifndef ENABLE_IPV6
     if (cli->v6) cli_invalid("--v6");
 #endif
