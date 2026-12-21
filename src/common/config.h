@@ -88,7 +88,7 @@
 #define USE_BPF_FOR
 
 // Use bpf_loop() for Stage 7 when USE_BPF_FOR is disabled.
-// The TCP Fast Open option parser uses bpf_loop() independently.
+// The pure SYN option parser uses bpf_loop() independently.
 #define USE_NEW_LOOP
 
 // Whether to enable chaining multiple XDP programs with this tool (1 = enable. 0 = disable).
@@ -131,7 +131,7 @@
 #define ENABLE_UDP_JUNK_FILTER
 
 // 对指定 UDP 业务端口启用标准 QUIC (v1/v2) 前置过滤：
-//   - 丢弃非 QUIC 垃圾包（<18B 短包、未知 Long Header 版本、客户端 Retry、CID>20B、Initial<1200B 等），只丢不封；
+//   - 检查 UDP 负载首部（长度至少 18B、长首部版本、Retry、CID 长度、Initial 至少 1200B）。失败丢弃，开启异常积分时可累计封禁。
 //   - QUIC Initial 复用纯 SYN 建连限速（全局桶 + 单 IP 冷/热双档限速）且不写入 map_allow 缓存，防握手泛洪和 LRU 污染。
 #define ENABLE_QUIC_PREFILTER
 #ifdef ENABLE_QUIC_PREFILTER
@@ -144,8 +144,8 @@
 #define IS_QUIC_UDP_PORT(dport)   (QUIC_UDP_PORTS(QUIC_PORT_MATCH, dport) 0)
 #endif
 
-// 入站纯 SYN 独立限速（统计 SYN 置位且 ACK、RST、FIN 均未置位的报文）：
-//   - 全局总桶（TCP_SYN_GLOBAL_MAX_PPS）位于 Stage 5 前置，超限仅丢弃不拉黑，防随机源 IP SYN Flood；
+// 入站纯 SYN（SYN 置位且 ACK、RST、FIN 均未置位）与启用的 QUIC Initial 共享建连限速：
+//   - 全局总桶（TCP_SYN_GLOBAL_MAX_PPS）位于 Stage 5/6 前置，超限仅丢弃不拉黑，防随机源 IP SYN Flood；
 //   - 单 IP 双档限速位于 Stage 7 放行分支，自动豁免显式 src_ip/src_ip6 白名单规则：
 //     * 陌生 IP（无有效护盾）：超过 TCP_SYN_IP_COLD_MAX_PPS（默认 15 PPS）且 <= MAX_PPS 时只丢不封
 //       （压制半开扫描同时避免冷启动并发误封），超过 TCP_SYN_IP_MAX_PPS（默认 40 PPS）再拉黑；
@@ -591,10 +591,10 @@ UDP_JUNK_PORTS(JUNK_ASSERT_NO_OUTBOUND_OVERLAP_PORT, JUNK_ASSERT_NO_OUTBOUND_OVE
 #endif
 
 // 慢路径异常行为综合积分（Abuse Strike Counter，默认开启；阈值设为 0 即编译期关闭）：
-//   - 仅作用于无 map_allow_ip 护盾且非显式白名单的慢路径异常行为，正常已建连流量零开销：
+//   - 有效 IP 护盾豁免计分。显式来源 ALLOW 仅豁免 Stage 7 计分，无法跳过 Stage 5/6 前置检查。
 //     1. 畸形协议包（QUIC_INVALID、无选项/畸形 SYN Options、无 TFO 的 SYN+Data）：+3 分（60s 内 4 次触发封禁）；
 //     2. 无连接孤儿 TCP 包（孤儿 RST/SYN+ACK/ACK）：+2 分（60s 内 5 次触发封禁）；
-//     3. 持续半开纯 SYN（仅在开启 ALLOW_CACHE 与入站 TCP 检查时生效，按 1 秒去重豁免冷启动并发）：+2 分（60s 内跨 5 秒无建连触发封禁）。
+//     3. 命中监听 socket 且规则允许缓存的纯 SYN：+2 分（每来源每秒至多一次，依赖入站 TCP 检查与 ALLOW_CACHE）。无护盾不等于握手失败。
 #define ABUSE_STRIKE_THRESHOLD   10    // 窗口内触发封禁的积分阈值（>= 2 启用，0 = 关闭）
 #define ABUSE_STRIKE_WINDOW_SEC  60    // 统计时间窗口（秒）
 #define ABUSE_STRIKE_BLOCK_TIME  900   // 触发封禁秒数（默认 15 分钟）

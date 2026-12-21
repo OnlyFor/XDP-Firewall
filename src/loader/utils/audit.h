@@ -2,17 +2,6 @@
 
 #include <loader/utils/config.h>
 
-/**
- * Performs read-only static diagnostics on parsed configuration and filter rules.
- * Emits [WARNING] and [INFO] lines to stderr for dead rules, my_ips/my_ip6s
- * interface mismatches, non-local dst_ip/dst_ip6, Stage 2 ip_drop_ranges vs
- * Stage 7 ALLOW conflicts, outbound ephemeral port traps, allow-cache conflicts,
- * catch-all DROP ICMP checks, and unreachable shadowed rules.
- *
- * @param cfg A pointer to the parsed config structure (never modified).
- *
- * @return Number of warnings emitted (0 if clean; [INFO] lines do not increment).
- */
 typedef void (*audit_log_fn)(const config__t *cfg, int is_warn, const char *msg);
 
 // Route audit diagnostics through the daemon logger instead of raw stderr.
@@ -22,6 +11,17 @@ void audit_set_logger(audit_log_fn fn);
 // Emit a warning through the active audit logger (or stderr if unset).
 void audit_emit_warning(const config__t *cfg, const char *fmt, ...);
 
+/**
+ * Performs read-only static diagnostics on parsed configuration and filter rules.
+ * Emits [WARNING] and [INFO] lines to the configured sink for dead rules, my_ips/my_ip6s
+ * interface mismatches, non-local dst_ip/dst_ip6, Stage 2 ip_drop_ranges vs
+ * Stage 7 ALLOW conflicts, outbound ephemeral port traps, allow-cache conflicts,
+ * catch-all DROP ICMP checks, and unreachable shadowed rules.
+ *
+ * @param cfg A pointer to the parsed config structure (never modified).
+ *
+ * @return Number of warnings emitted (0 if clean; [INFO] lines do not increment).
+ */
 int audit_config(const config__t *cfg);
 
 // Also fill an optional MAX_FILTERS-byte pruning mask indexed by config slot.

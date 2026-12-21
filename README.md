@@ -115,8 +115,13 @@ or change network settings.
 
 ### TCP handshake policy
 
-With the default TCP prefilter, a pure SYN without options is dropped. Missing
-options alone never trigger an IP ban. AccECN SYN+ACK replies (ACE 010, 011,
+The default prefilter checks option boundaries on every pure SYN. It
+rejects missing options, malformed lengths, SACK data blocks, MSS values
+below the local floor of 256 bytes and SYN data without a recognized
+Fast Open cookie. Repeated failures can trigger an abuse ban. Unknown
+options with valid lengths are skipped. The kernel authenticates cookies.
+
+AccECN SYN+ACK replies (ACE 010, 011,
 100 or 110) require outbound bypass. Only SYN_SENT grants outbound trust.
 ESTABLISHED accepts potential retransmissions for kernel validation without
 refreshing the IP shield or logging a new handshake. Other states and
@@ -124,6 +129,22 @@ unmatched replies are dropped before dynamic rules, including source allowlists.
 kernel completes TCP validation. The prefilter also drops reserved ACE 101
 and reflected ACE 111 replies without banning the peer. Ordinary and classic
 ECN fallback replies keep the existing socket policy.
+
+### UDP 443 and QUIC
+
+By default, Stage 6 checks the first header on UDP destination port 443
+**before outbound bypass, cache lookup and rule evaluation**. If the port
+also carries other UDP protocols, adjust `QUIC_UDP_PORTS` or disable
+`ENABLE_QUIC_PREFILTER` in [config.h](./src/common/config.h). Disable it
+when turning off `ENABLE_UDP_JUNK_FILTER` too.
+
+This is a coarse screen. Short headers only face an 18-byte payload floor.
+Long headers must use v1 or v2, have bounded connection IDs and cannot be
+Retry packets. The QUIC bit can be greased. Subsequent Initials can use a
+short server-issued destination ID. Initials require a UDP payload of at
+least 1200 bytes, share the enabled global and per-source TCP SYN budgets
+and neither consume nor create a tuple cache entry. The application still
+validates the handshake.
 
 ### Configuration audit
 
@@ -231,7 +252,10 @@ ownership record. Recovery verifies the program and its private stats map on
 each original interface before detaching it through libxdp. It requires no
 working configuration file. Only one loader at a time can own the shared CLI
 pin directory. Independent loaders can run with `pin_maps=false`.
-The shipped unit retries abnormal termination after five seconds, with
+The shipped `Type=notify` unit expects a loader that sends `READY=1`.
+Upgrade the binary before switching the unit type. The loader reports
+readiness after attachment and the optional CLI pinning step, and sends
+reload status for SIGHUP. The shipped unit retries abnormal termination after five seconds, with
 at most 15 starts per 120 seconds. Exit 75 for pending local addresses
 also triggers a retry. Ordinary configuration errors do not. Stderr goes
 to the journal. The loader returns failure on incomplete detach, failed
@@ -608,6 +632,24 @@ does not prevent the unblock.
 
 ### Ban lifetime and statistics
 
+The default abuse counter is separate from the port scan counter. It
+combines TCP and UDP events per source in a fixed 60-second window.
+At 10 points it attempts a 900-second source ban across services.
+
+* Rejected SYN options, optionless SYNs, SYN data without a recognized
+  cookie and invalid QUIC headers add 3 points per packet.
+* Orphan TCP packets on non-ephemeral ports add 2 points, even if the
+  global ACK allowance would otherwise pass the packet.
+* A pure SYN to a listener adds 2 points at most once per second when
+  its ALLOW rule permits caching and the packet is within cache limits.
+  This heuristic requires inbound socket checks and the allow cache.
+  It does not prove handshake failure. Retransmissions and shared NAT
+  clients can contribute to the same score.
+
+A live IP shield suppresses scoring. Explicit source ALLOW rules exempt
+Stage 7 checks only. Earlier prefilter rejections still apply. Set
+`ABUSE_STRIKE_THRESHOLD` to zero at build time to disable scoring.
+
 A DROP with `block_time = 0` issues no direct ban. With scan detection
 enabled, a generic TCP/UDP DROP without a source address or rate condition
 can still count toward a scan ban outside the outbound port range. The
@@ -637,6 +679,8 @@ Cumulative logs include the entries restored at startup. For example,
 The total counts both new bans and extensions. Expiry and removal do not
 decrease it, so it cannot tell you how many IPs are currently blocked.
 
+* `Logs dropped` counts failed event reservations in the 256 KiB ring
+  buffer, excluding intentional sampling. It follows total or delta mode.
 * `restored` counts IPv4 and IPv6 entries successfully imported from the
   snapshot, including manual bans. The snapshot does not record their origin.
 * `total` is `restored + applied`. Manual edits during this run, exemptions,
@@ -830,7 +874,8 @@ The default attach order is native (DRV), then generic (SKB) if native
 fails. `--skb` starts directly in generic mode. `--offload` tries hardware
 first, then native and generic modes. Hardware support depends on the
 driver, maps and helpers. `strict_attach` requires success on each target
-interface and still permits mode fallback.
+interface and still permits mode fallback. The loader warns on automatic
+SKB fallback and remembers each interface’s mode for detach.
 
 ### BPF loop selection
 
@@ -845,8 +890,12 @@ and the rule loop are separate build choices. Selecting `v3` leaves the
 | 6.4–6.5 with kernel BTF | Use `BPF_CPU=v3` and keep `USE_BPF_FOR`. |
 | 5.18–6.3 or no readable `/sys/kernel/btf/vmlinux` | Disable `USE_BPF_FOR` in [config.h](./src/common/config.h) and keep `USE_NEW_LOOP` for `bpf_loop()`. Use `BPF_CPU=v3` below 6.6. |
 
+Clang 21+ targeting v4 can emit native acquire/release operations. For
+kernels or JITs without that support, define `DISABLE_BPF_ACQ_REL` in
+[config.h](./src/common/config.h) or build for v3.
+
 When both macros are defined, `bpf_for` takes precedence. Disabling both
-selects a plain bounded loop. The TCP Fast Open option parser also uses
+selects a plain bounded loop. The pure SYN option parser also uses
 `bpf_loop()` independently of the rule scan. Check the actual build on
 the deployment kernel. Passing the version checks alone does not guarantee
 verifier acceptance.
