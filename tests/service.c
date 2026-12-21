@@ -1,8 +1,14 @@
 // Verify ownership checks without touching a real interface, pin or service.
 #include <assert.h>
+#include <limits.h>
+static char sockops_pin_path[PATH_MAX];
+#define SOCKOPS_LINK_PIN sockops_pin_path
 #include <loader/utils/service.c>
 
 static int detached, fail_info, pin_reads, fail_pin, fail_owner, owner_checks;
+static int sockops_link_fd = -1, sockops_prog_fd = -1, fail_sockops_pin;
+static u32 sockops_prog_id = 77, sockops_map_id = 42;
+static const char *sockops_prog_name = "xdpfw_sockops";
 
 int clear_orphan_block_owner(u32 id)
 {
@@ -21,6 +27,24 @@ int xdp_program__fd(const struct xdp_program *p)
 
 int bpf_obj_get_info_by_fd(int fd, void *data, u32 *len)
 {
+    if (sockops_link_fd >= 0 && fd == sockops_link_fd)
+    {
+        struct bpf_link_info *linfo = data;
+        assert(*len == sizeof(*linfo));
+        linfo->prog_id = sockops_prog_id;
+        return 0;
+    }
+    if (sockops_prog_fd >= 0 && fd == sockops_prog_fd)
+    {
+        struct bpf_prog_info *pinfo = data;
+        assert(*len == sizeof(*pinfo));
+        snprintf(pinfo->name, sizeof(pinfo->name), "%s", sockops_prog_name);
+        u32 *ids = (void *)(uintptr_t)pinfo->map_ids;
+        assert(pinfo->nr_map_ids >= 1);
+        ids[0] = sockops_map_id;
+        pinfo->nr_map_ids = 1;
+        return 0;
+    }
     struct bpf_prog_info *info = data;
     assert(fd == 7 && *len == sizeof(*info));
     if (fail_info) return -1;
@@ -42,13 +66,34 @@ int xdp_program__detach(struct xdp_program *p, int idx, enum xdp_attach_mode mod
 
 int bpf_prog_get_fd_by_id(u32 id)
 {
-    (void)id;
+    if (id && id == sockops_prog_id)
+    {
+        sockops_prog_fd = open("/dev/null", O_RDONLY | O_CLOEXEC);
+        assert(sockops_prog_fd >= 0);
+        return sockops_prog_fd;
+    }
     errno = ENOENT;
     return -1;
 }
 
 int bpf_obj_get(const char *path)
 {
+    if (sockops_pin_path[0] && !strcmp(path, sockops_pin_path))
+    {
+        if (fail_sockops_pin)
+        {
+            errno = EACCES;
+            return -1;
+        }
+        if (access(path, F_OK) != 0)
+        {
+            errno = ENOENT;
+            return -1;
+        }
+        sockops_link_fd = open("/dev/null", O_RDONLY | O_CLOEXEC);
+        assert(sockops_link_fd >= 0);
+        return sockops_link_fd;
+    }
     pin_reads++;
     errno = fail_pin && !strcmp(path, XDP_MAP_PIN_DIR "/map_stats") ? EACCES : ENOENT;
     return -1;
@@ -121,6 +166,29 @@ int main(void)
     assert(finish_service_cleanup(record, &state, 0, 1) == EXIT_FAILURE);
     assert(owner_checks == 2 && access(record, F_OK) && errno == ENOENT);
     assert(finish_service_cleanup(record, &state, 0, 0) == EXIT_SUCCESS);
+
+    // Verify sockops_link ownership checks before unlinking.
+    snprintf(sockops_pin_path, sizeof(sockops_pin_path), "/tmp/xdpfw-sockops-XXXXXX");
+    int sfd = mkstemp(sockops_pin_path);
+    assert(sfd >= 0);
+    close(sfd);
+    fail_sockops_pin = 1;
+    assert(unpin_owned_sockops_link(ids, 1) != 0);
+    assert(access(sockops_pin_path, F_OK) == 0);
+    fail_sockops_pin = 0;
+    sockops_prog_name = "other_sockops";
+    sockops_map_id = 42;
+    assert(unpin_owned_sockops_link(ids, 1) == 0);
+    assert(access(sockops_pin_path, F_OK) == 0);
+    sockops_prog_name = "xdpfw_sockops";
+    sockops_map_id = 99;
+    assert(unpin_owned_sockops_link(ids, 1) == 0);
+    assert(access(sockops_pin_path, F_OK) == 0);
+    sockops_map_id = 42;
+    assert(unpin_owned_sockops_link(ids, 1) == 0);
+    assert(access(sockops_pin_path, F_OK) != 0 && errno == ENOENT);
+    assert(unpin_owned_sockops_link(ids, 1) == 0);
+    sockops_pin_path[0] = '\0';
 
     // Verify systemd Type=notify datagram delivery without libsystemd.
     unsetenv("NOTIFY_SOCKET");

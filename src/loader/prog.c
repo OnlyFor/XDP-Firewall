@@ -970,12 +970,17 @@ int main(int argc, char *argv[])
 
     log_msg(&cfg, 2, 0, "Retrieving BPF map FDs...");
 
+    struct bpf_object *obj = get_bpf_obj(prog);
+    // Refresh service state now that all BPF maps (including map_abuse/map_abuse6) are
+    // created and if_idx reflects attached NICs, before pinning sockops_link.
+    int init_err = record_service(obj, maps.stats, if_idx);
+
 #ifdef ENABLE_ABUSE_HALF_SYN
     struct bpf_link *sockops_link = NULL;
     int sockops_pinned = 0;
-    if (sockops_cg2_ok)
+    if (!init_err && sockops_cg2_ok)
     {
-        struct bpf_program *sockops_prog = bpf_object__find_program_by_name(get_bpf_obj(prog), "xdpfw_sockops");
+        struct bpf_program *sockops_prog = bpf_object__find_program_by_name(obj, "xdpfw_sockops");
         if (sockops_prog)
         {
             int cg_fd = open("/sys/fs/cgroup", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
@@ -1061,12 +1066,9 @@ int main(int argc, char *argv[])
 
     log_msg(&cfg, 3, 0, "map_stats FD => %d.", map_stats);
 
-    // Refresh service state now that all BPF maps are created and if_idx reflects attached NICs.
     // Pin CLI maps before publishing PIN_OWNER_PATH so checkpointing never sees an owner without pins.
     const int pin_maps = cfg.pin_maps;
-    struct bpf_object *obj = get_bpf_obj(prog);
     int pinned = 0;
-    int init_err = record_service(obj, maps.stats, if_idx);
     if (!init_err && pin_maps && cont)
     {
         log_msg(&cfg, 2, 0, "Pinning BPF maps...");
@@ -1397,7 +1399,12 @@ int main(int argc, char *argv[])
 
     // Hold the writer lock through unpinning. Keep the pins and owner
     // available to ExecStopPost if shutdown is interrupted during save.
-    lock = (pinned || cfg.preserve_blocks) ? lock_policy() : -1;
+#ifdef ENABLE_ABUSE_HALF_SYN
+    int need_shutdown_lock = pinned || sockops_pinned || cfg.preserve_blocks;
+#else
+    int need_shutdown_lock = pinned || cfg.preserve_blocks;
+#endif
+    lock = need_shutdown_lock ? lock_policy() : -1;
     // Detach XDP program from interfaces before detaching sock_ops refund.
     int detached = !detach_attached_interfaces(&cfg, prog, if_idx, cli.skb, cli.offload);
 #ifdef ENABLE_ABUSE_HALF_SYN

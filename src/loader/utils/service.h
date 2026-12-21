@@ -2,7 +2,9 @@
 
 #include <loader/utils/xdp.h>
 
+#ifndef SOCKOPS_LINK_PIN
 #define SOCKOPS_LINK_PIN XDP_MAP_PIN_DIR "/sockops_link"
+#endif
 
 // Called with the same writer lock used by loader startup and policy updates.
 int claim_pins(void);
