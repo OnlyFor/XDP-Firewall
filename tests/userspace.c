@@ -1356,7 +1356,8 @@ static void test_daemon_audit_logger(void)
     char buf[8192] = {0};
     ssize_t n = pread(fd, buf, sizeof(buf) - 1, 0);
     assert(n > 0);
-    assert(strstr(buf, "[WARNING] [audit] Filter #1 ALLOW tcp_dport=23 overlaps TCP_JUNK_PORTS") != NULL);
+    assert(strstr(buf, "[WARNING] [audit] Filter #1 ALLOW tcp_dport=23 overlaps TCP_JUNK_PORTS") == NULL);
+    assert(strstr(buf, "[WARNING] [audit] Filter #2 ALLOW tcp_dport=22-23 overlaps TCP_JUNK_PORTS") != NULL);
     assert(strstr(buf, "[WARNING] [audit] Filter #4 (ALLOW) is completely shadowed") != NULL);
     assert(strstr(buf, "[INFO] [audit] Filter #4 is dead and will be skipped at load time") != NULL);
 #if defined(ENABLE_TCP_JUNK_FILTER) && defined(ENABLE_OUTBOUND_BYPASS)

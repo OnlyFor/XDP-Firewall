@@ -971,6 +971,18 @@ static int all_ports_match(const char *range, int (*pred)(u16))
     return 1;
 }
 
+static int any_port_matches(const char *range, int (*pred)(u16))
+{
+    if (!range) return 0;
+    port_range_t ports = parse_port_range(range);
+    if (!ports.success) return 0;
+    for (u32 p = ports.min; p <= ports.max; p++)
+    {
+        if (pred((u16)p)) return 1;
+    }
+    return 0;
+}
+
 #ifndef ENABLE_OUTBOUND_BYPASS
 static int sport_excludes_53(const char *range)
 {
@@ -1107,7 +1119,45 @@ static void audit_rule_semantics(const config__t *cfg, int *warnings)
         }
 
         const char *rejection = prefilter_rejection(f);
-        if (rejection) audit_warn(warnings, "Filter #%d can never match. %s.", number, rejection);
+        if (rejection)
+        {
+            audit_warn(warnings, "Filter #%d can never match. %s.", number, rejection);
+        }
+        else if (f->action == 1)
+        {
+#ifdef ENABLE_TCP_JUNK_FILTER
+            if (f->tcp.enabled == 1 && any_port_matches(f->tcp.dport, is_stage5_tcp_junk_dport))
+            {
+                audit_warn(warnings,
+                           "Filter #%d ALLOW tcp_dport=%s overlaps TCP_JUNK_PORTS (overlapping ports are filtered in Stage 5).",
+                           number, f->tcp.dport);
+            }
+#endif
+#ifdef ENABLE_UDP_JUNK_FILTER
+            if (f->udp.enabled == 1 && any_port_matches(f->udp.dport, is_stage6_udp_junk_dport))
+            {
+                audit_warn(warnings,
+                           "Filter #%d ALLOW udp_dport=%s overlaps UDP_JUNK_PORTS (overlapping ports are filtered in Stage 6).",
+                           number, f->udp.dport);
+            }
+            if (f->udp.enabled == 1 && any_port_matches(f->udp.sport, is_stage6_udp_amp_sport))
+            {
+                audit_warn(warnings,
+                           "Filter #%d ALLOW udp_sport=%s overlaps UDP_AMP_SPORTS (overlapping ports are filtered in Stage 6).",
+                           number, f->udp.sport);
+            }
+#endif
+        }
+
+#ifdef ENABLE_IPV6
+        if (f->icmp.enabled == 1 && f->icmp.type >= 0 &&
+            !f->ip.src_ip && !f->ip.dst_ip && !f->ip.src_ip6 && !f->ip.dst_ip6)
+        {
+            audit_warn(warnings,
+                       "Filter #%d with icmp_type=%d has no IPv4/IPv6 address filter and matches both families by raw numeric type.",
+                       number, f->icmp.type);
+        }
+#endif
 
 #ifdef ENABLE_ALLOW_CACHE
         // ICMP never populates the 5-tuple allow cache.
@@ -1243,7 +1293,6 @@ int audit_filters(const config__t *cfg, u8 *dead)
             continue;
         }
 
-        warnings += warn_filter_conflicts(f, i + 1);
         audit_rule_ips(f, i + 1, &local_ips, &skipped_dst4, &skipped_dst6, &warnings);
     }
 

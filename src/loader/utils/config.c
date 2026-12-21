@@ -282,69 +282,6 @@ static int read_filter(filter_rule_cfg_t *filter, config_setting_t *group, int i
     return 0;
 }
 
-
-#ifdef ENABLE_TCP_JUNK_FILTER
-static int range_hits_tcp_junk(u16 lo, u16 hi)
-{
-#define PORT(p)     if ((p) >= lo && (p) <= hi) return 1;
-#define RANGE(a, b) if ((a) <= hi && (b) >= lo) return 1;
-    TCP_JUNK_PORTS(PORT, RANGE)
-#undef PORT
-#undef RANGE
-    return 0;
-}
-#endif
-
-#ifdef ENABLE_UDP_JUNK_FILTER
-static int range_hits_udp_junk(u16 lo, u16 hi)
-{
-#define PORT(p)     if ((p) >= lo && (p) <= hi) return 1;
-#define RANGE(a, b) if ((a) <= hi && (b) >= lo) return 1;
-    UDP_JUNK_PORTS(PORT, RANGE)
-#undef PORT
-#undef RANGE
-    return 0;
-}
-#endif
-
-int warn_filter_conflicts(const filter_rule_cfg_t *filter, int number)
-{
-    if (!filter->enabled) return 0;
-    int warnings = 0;
-#ifdef ENABLE_IPV6
-    if (filter->icmp.enabled == 1 && filter->icmp.type >= 0 &&
-        !filter->ip.src_ip && !filter->ip.dst_ip && !filter->ip.src_ip6 && !filter->ip.dst_ip6)
-    {
-        warnings++;
-        audit_emit_warning(NULL, "Filter #%d with icmp_type=%d has no IPv4/IPv6 address filter and matches both families by raw numeric type.", number, filter->icmp.type);
-    }
-#endif
-    if (filter->action != 1) return warnings;
-#ifdef ENABLE_TCP_JUNK_FILTER
-    if (filter->tcp.enabled == 1 && filter->tcp.dport)
-    {
-        port_range_t pr = parse_port_range(filter->tcp.dport);
-        if (pr.success && range_hits_tcp_junk(pr.min, pr.max))
-        {
-            warnings++;
-            audit_emit_warning(NULL, "Filter #%d ALLOW tcp_dport=%s overlaps TCP_JUNK_PORTS (overlapping ports are filtered in Stage 5).", number, filter->tcp.dport);
-        }
-    }
-#endif
-#ifdef ENABLE_UDP_JUNK_FILTER
-    if (filter->udp.enabled == 1 && filter->udp.dport)
-    {
-        port_range_t pr = parse_port_range(filter->udp.dport);
-        if (pr.success && range_hits_udp_junk(pr.min, pr.max))
-        {
-            warnings++;
-            audit_emit_warning(NULL, "Filter #%d ALLOW udp_dport=%s overlaps UDP_JUNK_PORTS (overlapping ports are filtered in Stage 6).", number, filter->udp.dport);
-        }
-    }
-#endif
-    return warnings;
-}
-
 // Zero means no family restriction. Keep the warning and compiled rule in sync.
 int filter_ip_version(const filter_rule_cfg_t *f)
 {
