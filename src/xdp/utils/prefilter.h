@@ -40,8 +40,7 @@ static __always_inline int prefilter_arp(void *data, void *data_end, stats_t *st
     // Ethernet ARP = arphdr(8) + SHA(6) + SPA(4) + THA(6) + TPA(4) = 28 bytes.
     if (unlikely((void *)arp + sizeof(struct arphdr) + 2 * ETH_ALEN + 2 * 4 > data_end))
     {
-        inc_pkt_stats(stats, XDP_REASON_DROP_ARP_INVALID);
-        return XDP_DROP;
+        return drop_with_reason(stats, XDP_REASON_DROP_ARP_INVALID);
     }
 
     // Strict RFC 826 sanity: Ethernet(1), IPv4(0x0800), hln=6, pln=4, op in {1, 2}.
@@ -52,8 +51,7 @@ static __always_inline int prefilter_arp(void *data, void *data_end, stats_t *st
                     arp->ar_pln != 4 ||
                     (op != htons(1) && op != htons(2))))
     {
-        inc_pkt_stats(stats, XDP_REASON_DROP_ARP_INVALID);
-        return XDP_DROP;
+        return drop_with_reason(stats, XDP_REASON_DROP_ARP_INVALID);
     }
 
     // Check if ARP filter is enabled (my_ips_cnt > 0).
@@ -65,8 +63,7 @@ static __always_inline int prefilter_arp(void *data, void *data_end, stats_t *st
         __builtin_memcpy(&ar_tip, (u8 *)arp + 24, sizeof(ar_tip));
         if (!is_my_ip4(ar_tip))
         {
-            inc_pkt_stats(stats, XDP_REASON_DROP_ARP_FILTER);
-            return XDP_DROP;
+            return drop_with_reason(stats, XDP_REASON_DROP_ARP_FILTER);
         }
 
         // 2. Anti-ARP-Spoofing: external host must never claim our own IP as Sender IP.
@@ -74,8 +71,7 @@ static __always_inline int prefilter_arp(void *data, void *data_end, stats_t *st
         __builtin_memcpy(&ar_sip, (u8 *)arp + 14, sizeof(ar_sip));
         if (unlikely(is_my_ip4(ar_sip)))
         {
-            inc_pkt_stats(stats, XDP_REASON_DROP_ARP_FILTER);
-            return XDP_DROP;
+            return drop_with_reason(stats, XDP_REASON_DROP_ARP_FILTER);
         }
     }
 
@@ -180,8 +176,7 @@ static __always_inline int prefilter_icmp4(
     // in case map_arp_enabled (my_ips) is not configured in xdpfw.conf.
     if (unlikely(is_mcast_or_bcast_dst(iph, NULL)))
     {
-        inc_pkt_stats(stats, XDP_REASON_DROP_ICMP4_INVALID);
-        return XDP_DROP;
+        return drop_with_reason(stats, XDP_REASON_DROP_ICMP4_INVALID);
     }
 
     u8 type = icmph_j->type;
@@ -200,8 +195,7 @@ static __always_inline int prefilter_icmp4(
 
     if (unlikely(!valid_icmp4))
     {
-        inc_pkt_stats(stats, XDP_REASON_DROP_ICMP4_INVALID);
-        return XDP_DROP;
+        return drop_with_reason(stats, XDP_REASON_DROP_ICMP4_INVALID);
     }
 
     // ICMPv4 errors quote the entire IPv4 header (including options) and
@@ -220,8 +214,7 @@ static __always_inline int prefilter_icmp4(
                         inner_iph->protocol != IPPROTO_UDP &&
                         inner_iph->protocol != IPPROTO_ICMP)))
         {
-            inc_pkt_stats(stats, XDP_REASON_DROP_ICMP4_INVALID);
-            return XDP_DROP;
+            return drop_with_reason(stats, XDP_REASON_DROP_ICMP4_INVALID);
         }
     }
 
@@ -229,8 +222,7 @@ static __always_inline int prefilter_icmp4(
     int is_icmp4_err = (type == 3 || type == 11 || type == 12);
     if (unlikely(icmp_global_rl_check(now, is_icmp4_err) > ICMP_GLOBAL_MAX_PPS))
     {
-        inc_pkt_stats(stats, is_icmp4_err ? XDP_REASON_DROP_ICMP_ERR_RL : XDP_REASON_DROP_ICMP_ECHO_RL);
-        return XDP_DROP;
+        return drop_with_reason(stats, is_icmp4_err ? XDP_REASON_DROP_ICMP_ERR_RL : XDP_REASON_DROP_ICMP_ECHO_RL);
     }
 #endif
 #ifdef ENABLE_ICMP_IP_RL
@@ -270,8 +262,7 @@ static __always_inline int prefilter_icmp6(
         // RFC 4861: hop_limit MUST be 255 and code MUST be 0.
         if (unlikely(iph6->hop_limit != 255 || code != 0))
         {
-            inc_pkt_stats(stats, XDP_REASON_DROP_NDP_INVALID);
-            return XDP_DROP;
+            return drop_with_reason(stats, XDP_REASON_DROP_NDP_INVALID);
         }
 
         if (type == 134)
@@ -281,8 +272,7 @@ static __always_inline int prefilter_icmp6(
             // RFC 4861 §4.2: Router Advertisement fixed header is 16 bytes.
             if (unlikely(l4_len < 16 || (void *)icmp6_hdr + 16 > data_end || s0 != 0xfe || (s1 & 0xc0) != 0x80))
             {
-                inc_pkt_stats(stats, XDP_REASON_DROP_NDP_INVALID);
-                return XDP_DROP;
+                return drop_with_reason(stats, XDP_REASON_DROP_NDP_INVALID);
             }
         }
         else
@@ -290,8 +280,7 @@ static __always_inline int prefilter_icmp6(
             // RFC 4861 §7.1.2: NA (136) must not use unspecified source address ::.
             if (unlikely(l4_len < 24 || (void *)icmp6_hdr + 24 > data_end || (type == 136 && *src_ip6 == 0)))
             {
-                inc_pkt_stats(stats, XDP_REASON_DROP_NDP_INVALID);
-                return XDP_DROP;
+                return drop_with_reason(stats, XDP_REASON_DROP_NDP_INVALID);
             }
 
             // my_ip6 must contain fe80::
@@ -304,8 +293,7 @@ static __always_inline int prefilter_icmp6(
                 memcpy(&target, icmp6_hdr + 1, sizeof(target));
                 if (!is_my_ip6(&target))
                 {
-                    inc_pkt_stats(stats, XDP_REASON_DROP_NDP_FILTER);
-                    return XDP_DROP;
+                    return drop_with_reason(stats, XDP_REASON_DROP_NDP_FILTER);
                 }
             }
         }
@@ -324,14 +312,12 @@ static __always_inline int prefilter_icmp6(
     if (unlikely(!valid_icmp6 || *src_ip6 == 0 ||
                     iph6->daddr.in6_u.u6_addr8[0] == 0xff))
     {
-        inc_pkt_stats(stats, XDP_REASON_DROP_ICMP6_INVALID);
-        return XDP_DROP;
+        return drop_with_reason(stats, XDP_REASON_DROP_ICMP6_INVALID);
     }
 
     if (is_ndp_filter_enabled() && !is_my_ip6(dst_ip6))
     {
-        inc_pkt_stats(stats, XDP_REASON_DROP_L3_NOT_MY_IP);
-        return XDP_DROP;
+        return drop_with_reason(stats, XDP_REASON_DROP_L3_NOT_MY_IP);
     }
 
     // RFC 4443 §2.4(c): ICMPv6 Error (Type 1..4) must carry >= 48B
@@ -350,8 +336,7 @@ static __always_inline int prefilter_icmp6(
                          inner_iph6->nexthdr != IPPROTO_ICMPV6 &&
                          inner_iph6->nexthdr != 44)))
         {
-            inc_pkt_stats(stats, XDP_REASON_DROP_ICMP6_INVALID);
-            return XDP_DROP;
+            return drop_with_reason(stats, XDP_REASON_DROP_ICMP6_INVALID);
         }
     }
 
@@ -361,8 +346,7 @@ static __always_inline int prefilter_icmp6(
     int is_icmp6_err = (type <= 4);
     if (unlikely(icmp_global_rl_check(now, is_icmp6_err) > ICMP_GLOBAL_MAX_PPS))
     {
-        inc_pkt_stats(stats, is_icmp6_err ? XDP_REASON_DROP_ICMP_ERR_RL : XDP_REASON_DROP_ICMP_ECHO_RL);
-        return XDP_DROP;
+        return drop_with_reason(stats, is_icmp6_err ? XDP_REASON_DROP_ICMP_ERR_RL : XDP_REASON_DROP_ICMP_ECHO_RL);
     }
 #endif
 #ifdef ENABLE_ICMP_IP_RL
@@ -421,8 +405,7 @@ static __always_inline int prefilter_tcp_junk(
     // Local policy drops TCP packets carrying IPv4 Options (ihl > 5).
     if (unlikely(iph && iph->ihl != 5))
     {
-        inc_pkt_stats(stats, XDP_REASON_DROP_TCP_MALFORMED);
-        return XDP_DROP;
+        return drop_with_reason(stats, XDP_REASON_DROP_TCP_MALFORMED);
     }
 
     u16 dport = ntohs(tcph_j->dest);
@@ -434,8 +417,7 @@ static __always_inline int prefilter_tcp_junk(
 #if JUNK_FILTER_BLOCK_TIME > 0
         junk_block_src(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP, sport, dport, reason);
 #endif
-        inc_pkt_stats(stats, reason);
-        return XDP_DROP;
+        return drop_with_reason(stats, reason);
     }
 
     // ---- Step 0b: Junk destination ports ----
@@ -449,8 +431,7 @@ static __always_inline int prefilter_tcp_junk(
 #if JUNK_FILTER_BLOCK_TIME > 0
         junk_block_src(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP, sport, dport, XDP_REASON_DROP_TCP_JUNK_PORT);
 #endif
-        inc_pkt_stats(stats, XDP_REASON_DROP_TCP_JUNK_PORT);
-        return XDP_DROP;
+        return drop_with_reason(stats, XDP_REASON_DROP_TCP_JUNK_PORT);
     }
 
     // ---- Step 1: Illegal SYN flag combos & SYN+ACK reflection ----
@@ -459,8 +440,7 @@ static __always_inline int prefilter_tcp_junk(
 #if JUNK_FILTER_BLOCK_TIME > 0
         junk_block_src(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP, sport, dport, XDP_REASON_DROP_TCP_SYN_COMBO);
 #endif
-        inc_pkt_stats(stats, XDP_REASON_DROP_TCP_SYN_COMBO);
-        return XDP_DROP;
+        return drop_with_reason(stats, XDP_REASON_DROP_TCP_SYN_COMBO);
     }
 
     // SYN+ACK reflection: drop ONLY (do not ban innocent reflector IPs).
@@ -475,8 +455,7 @@ static __always_inline int prefilter_tcp_junk(
     if (tcph_j->syn && tcph_j->ack && dport < 1024 && dport != 53)
 #endif
     {
-        inc_pkt_stats(stats, XDP_REASON_DROP_TCP_SYNACK_REF);
-        return XDP_DROP;
+        return drop_with_reason(stats, XDP_REASON_DROP_TCP_SYNACK_REF);
     }
 
     // RFC 9768 Table 2: AccECN SYN+ACK uses ACE 010, 011, 100 or 110.
@@ -488,16 +467,14 @@ static __always_inline int prefilter_tcp_junk(
         (tcp_ae(tcph_j) || tcph_j->cwr))
 #endif
     {
-        inc_pkt_stats(stats, XDP_REASON_DROP_TCP_BAD_CWR);
-        return XDP_DROP;
+        return drop_with_reason(stats, XDP_REASON_DROP_TCP_BAD_CWR);
     }
     if (tcph_j->syn && !tcph_j->ack && tcph_j->cwr && !tcph_j->ece)
     {
 #if JUNK_FILTER_BLOCK_TIME > 0
         junk_block_src(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP, sport, dport, XDP_REASON_DROP_TCP_BAD_CWR);
 #endif
-        inc_pkt_stats(stats, XDP_REASON_DROP_TCP_BAD_CWR);
-        return XDP_DROP;
+        return drop_with_reason(stats, XDP_REASON_DROP_TCP_BAD_CWR);
     }
 
     // ---- Step 2: Pure SYN checks ----
@@ -508,22 +485,19 @@ static __always_inline int prefilter_tcp_junk(
 #if JUNK_FILTER_BLOCK_TIME > 0
             junk_block_src(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP, sport, dport, XDP_REASON_DROP_TCP_BAD_SYN);
 #endif
-            inc_pkt_stats(stats, XDP_REASON_DROP_TCP_BAD_SYN);
-            return XDP_DROP;
+            return drop_with_reason(stats, XDP_REASON_DROP_TCP_BAD_SYN);
         }
 
         // Options are optional. Keep the early drop, without penalizing the peer.
         if (tcph_j->doff == 5)
         {
-            inc_pkt_stats(stats, XDP_REASON_DROP_TCP_BAD_SYN);
-            return XDP_DROP;
+            return drop_with_reason(stats, XDP_REASON_DROP_TCP_BAD_SYN);
         }
 
         u16 tcp_payload = l4_len - (u16)(tcph_j->doff * 4);
         if (unlikely(tcp_payload > 0 && !tcp_has_tfo_cookie(tcph_j, data_end)))
         {
-            inc_pkt_stats(stats, XDP_REASON_DROP_TCP_SYN_DATA);
-            return XDP_DROP;
+            return drop_with_reason(stats, XDP_REASON_DROP_TCP_SYN_DATA);
         }
 
         // Global pure-SYN flood cap runs in Stage 5 before inbound LRU/filter work.
@@ -531,8 +505,7 @@ static __always_inline int prefilter_tcp_junk(
 #ifdef ENABLE_TCP_SYN_GLOBAL_RL
         if (unlikely(syn_global_rl_check(now) > TCP_SYN_GLOBAL_MAX_PPS))
         {
-            inc_pkt_stats(stats, XDP_REASON_DROP_TCP_SYN_GLOBAL_RL);
-            return XDP_DROP;
+            return drop_with_reason(stats, XDP_REASON_DROP_TCP_SYN_GLOBAL_RL);
         }
 #endif
     }
@@ -544,8 +517,7 @@ static __always_inline int prefilter_tcp_junk(
 #if JUNK_FILTER_BLOCK_TIME > 0
         junk_block_src(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP, sport, dport, XDP_REASON_DROP_TCP_NULL_SCAN);
 #endif
-        inc_pkt_stats(stats, XDP_REASON_DROP_TCP_NULL_SCAN);
-        return XDP_DROP;
+        return drop_with_reason(stats, XDP_REASON_DROP_TCP_NULL_SCAN);
     }
 
     // ---- Step 4: Stealth scan (FIN/PSH/URG without SYN or ACK) ----
@@ -555,8 +527,7 @@ static __always_inline int prefilter_tcp_junk(
 #if JUNK_FILTER_BLOCK_TIME > 0
         junk_block_src(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP, sport, dport, XDP_REASON_DROP_TCP_STEALTH);
 #endif
-        inc_pkt_stats(stats, XDP_REASON_DROP_TCP_STEALTH);
-        return XDP_DROP;
+        return drop_with_reason(stats, XDP_REASON_DROP_TCP_STEALTH);
     }
 
     // ---- Step 5a: RST combined with FIN/URG, FIN+URG, or URG=1 with urg_ptr==0 ----
@@ -567,8 +538,7 @@ static __always_inline int prefilter_tcp_junk(
 #if JUNK_FILTER_BLOCK_TIME > 0
         junk_block_src(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP, sport, dport, XDP_REASON_DROP_TCP_BAD_FLAGS);
 #endif
-        inc_pkt_stats(stats, XDP_REASON_DROP_TCP_BAD_FLAGS);
-        return XDP_DROP;
+        return drop_with_reason(stats, XDP_REASON_DROP_TCP_BAD_FLAGS);
     }
 
     return XDP_CONTINUE;
@@ -602,8 +572,7 @@ static __always_inline int prefilter_udp_junk(
     // 1. Local policy drops UDP packets carrying IPv4 Options (ihl > 5).
     if (unlikely(iph && iph->ihl != 5))
     {
-        inc_pkt_stats(stats, XDP_REASON_DROP_UDP_MALFORMED);
-        return XDP_DROP;
+        return drop_with_reason(stats, XDP_REASON_DROP_UDP_MALFORMED);
     }
 
     u16 dport = ntohs(udph_j->dest);
@@ -615,8 +584,7 @@ static __always_inline int prefilter_udp_junk(
 #if JUNK_FILTER_BLOCK_TIME > 0
         junk_block_src(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_UDP, sport, dport, reason);
 #endif
-        inc_pkt_stats(stats, reason);
-        return XDP_DROP;
+        return drop_with_reason(stats, reason);
     }
 
     // ---- Step C: UDP checksum mandatory on IPv6 (RFC 8200 §8.1) ----
@@ -625,15 +593,13 @@ static __always_inline int prefilter_udp_junk(
 #if JUNK_FILTER_BLOCK_TIME > 0
         junk_block_src(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_UDP, sport, dport, XDP_REASON_DROP_UDP_V6_ZCSUM);
 #endif
-        inc_pkt_stats(stats, XDP_REASON_DROP_UDP_V6_ZCSUM);
-        return XDP_DROP;
+        return drop_with_reason(stats, XDP_REASON_DROP_UDP_V6_ZCSUM);
     }
 
     // ---- Step D: UDP Reflection / Amplification Source Ports (sport) ----
     if (is_udp_amp_port(sport, dport))
     {
-        inc_pkt_stats(stats, XDP_REASON_DROP_UDP_AMP_SPORT);
-        return XDP_DROP;
+        return drop_with_reason(stats, XDP_REASON_DROP_UDP_AMP_SPORT);
     }
 
     // ---- Step E: Junk destination ports (dport) ----
@@ -646,8 +612,7 @@ static __always_inline int prefilter_udp_junk(
 #if JUNK_FILTER_BLOCK_TIME > 0
         junk_block_src(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_UDP, sport, dport, XDP_REASON_DROP_UDP_JUNK_PORT);
 #endif
-        inc_pkt_stats(stats, XDP_REASON_DROP_UDP_JUNK_PORT);
-        return XDP_DROP;
+        return drop_with_reason(stats, XDP_REASON_DROP_UDP_JUNK_PORT);
     }
 
     return XDP_CONTINUE;

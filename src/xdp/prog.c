@@ -39,8 +39,7 @@ int xdp_prog_main(struct xdp_md *ctx)
     struct ethhdr *eth = data;
     if (unlikely(eth + 1 > (struct ethhdr *)data_end))
     {
-        inc_pkt_stats(stats, XDP_REASON_DROP_L2_MALFORMED);
-        return XDP_DROP;
+        return drop_with_reason(stats, XDP_REASON_DROP_L2_MALFORMED);
     }
 
     if (eth->h_proto == htons(ETH_P_ARP))
@@ -55,8 +54,7 @@ int xdp_prog_main(struct xdp_md *ctx)
     if (unlikely(eth->h_proto != htons(ETH_P_IP)))
 #endif
     {
-        inc_pkt_stats(stats, XDP_REASON_DROP_L2_PROTO);
-        return XDP_DROP;
+        return drop_with_reason(stats, XDP_REASON_DROP_L2_PROTO);
     }
 
     struct iphdr *iph = NULL;
@@ -83,8 +81,7 @@ int xdp_prog_main(struct xdp_md *ctx)
         iph = data + sizeof(struct ethhdr);
         if (unlikely(iph + 1 > (struct iphdr *)data_end))
         {
-            inc_pkt_stats(stats, XDP_REASON_DROP_L3_MALFORMED);
-            return XDP_DROP;
+            return drop_with_reason(stats, XDP_REASON_DROP_L3_MALFORMED);
         }
 
         u16 tot_len = ntohs(iph->tot_len);
@@ -108,8 +105,7 @@ int xdp_prog_main(struct xdp_md *ctx)
                         iph->protocol == IPPROTO_ICMPV6 ||
                         (frag_off & 0x8000)))
         {
-            inc_pkt_stats(stats, XDP_REASON_DROP_L3_MALFORMED);
-            return XDP_DROP;
+            return drop_with_reason(stats, XDP_REASON_DROP_L3_MALFORMED);
         }
 
         protocol = iph->protocol;
@@ -119,15 +115,13 @@ int xdp_prog_main(struct xdp_md *ctx)
         // Reject MF or a nonzero offset before any rule, cache, or ban. DF alone is fine.
         if (unlikely(frag_off & 0x3FFF))
         {
-            inc_pkt_stats(stats, XDP_REASON_DROP_L3_FRAG);
-            return XDP_DROP;
+            return drop_with_reason(stats, XDP_REASON_DROP_L3_FRAG);
         }
 
 #ifdef ENABLE_ARP_FILTER
         if (is_arp_filter_enabled() && !is_my_ip4(iph->daddr))
         {
-            inc_pkt_stats(stats, XDP_REASON_DROP_L3_NOT_MY_IP);
-            return XDP_DROP;
+            return drop_with_reason(stats, XDP_REASON_DROP_L3_NOT_MY_IP);
         }
 #endif
     }
@@ -137,8 +131,7 @@ int xdp_prog_main(struct xdp_md *ctx)
         iph6 = data + sizeof(struct ethhdr);
         if (unlikely(iph6 + 1 > (struct ipv6hdr *)data_end))
         {
-            inc_pkt_stats(stats, XDP_REASON_DROP_L3_MALFORMED);
-            return XDP_DROP;
+            return drop_with_reason(stats, XDP_REASON_DROP_L3_MALFORMED);
         }
 
         memcpy(&src_ip6, iph6->saddr.in6_u.u6_addr32, sizeof(src_ip6));
@@ -160,8 +153,7 @@ int xdp_prog_main(struct xdp_md *ctx)
                         is_loopback_v6 ||
                         (__builtin_memcmp(&src_ip6, &dst_ip6, sizeof(src_ip6)) == 0)))
         {
-            inc_pkt_stats(stats, XDP_REASON_DROP_L3_MALFORMED);
-            return XDP_DROP;
+            return drop_with_reason(stats, XDP_REASON_DROP_L3_MALFORMED);
         }
 
         protocol = iph6->nexthdr;
@@ -171,24 +163,21 @@ int xdp_prog_main(struct xdp_md *ctx)
         // Reject the Fragment header uniformly, including atomic fragments.
         if (unlikely(protocol == IPPROTO_FRAGMENT))
         {
-            inc_pkt_stats(stats, XDP_REASON_DROP_L3_FRAG);
-            return XDP_DROP;
+            return drop_with_reason(stats, XDP_REASON_DROP_L3_FRAG);
         }
 
         if (unlikely((src_ip6 == 0 && protocol != IPPROTO_ICMPV6) ||
                         protocol == IPPROTO_ICMP ||
                         protocol == 59))
         {
-            inc_pkt_stats(stats, XDP_REASON_DROP_L3_MALFORMED);
-            return XDP_DROP;
+            return drop_with_reason(stats, XDP_REASON_DROP_L3_MALFORMED);
         }
 
 #ifdef ENABLE_NDP_FILTER
         // IPPROTO_ICMPV6 is validated in Stage 4 (NDP uses multicast outer dst_ip6).
         if (protocol != IPPROTO_ICMPV6 && is_ndp_filter_enabled() && !is_my_ip6(&dst_ip6))
         {
-            inc_pkt_stats(stats, XDP_REASON_DROP_L3_NOT_MY_IP);
-            return XDP_DROP;
+            return drop_with_reason(stats, XDP_REASON_DROP_L3_NOT_MY_IP);
         }
 #endif
     }
@@ -197,8 +186,7 @@ int xdp_prog_main(struct xdp_md *ctx)
     // Derive L4 from packet base so the verifier tracks bounds after IPv4/IPv6 paths join.
     if (unlikely(l4_offset > sizeof(struct ethhdr) + 60))
     {
-        inc_pkt_stats(stats, XDP_REASON_DROP_L3_MALFORMED);
-        return XDP_DROP;
+        return drop_with_reason(stats, XDP_REASON_DROP_L3_MALFORMED);
     }
     void *l4_hdr = data + l4_offset;
 
@@ -224,8 +212,7 @@ int xdp_prog_main(struct xdp_md *ctx)
     if (protocol != IPPROTO_TCP && protocol != IPPROTO_UDP &&
         protocol != IPPROTO_ICMP && protocol != IPPROTO_ICMPV6)
     {
-        inc_pkt_stats(stats, XDP_REASON_DROP_L3_PROTO);
-        return XDP_DROP;
+        return drop_with_reason(stats, XDP_REASON_DROP_L3_PROTO);
     }
 
     // =========================================================================
@@ -238,8 +225,7 @@ int xdp_prog_main(struct xdp_md *ctx)
         struct icmphdr *icmp = l4_hdr;
         if (unlikely(l4_len < sizeof(*icmp) || (void *)(icmp + 1) > data_end))
         {
-            inc_pkt_stats(stats, XDP_REASON_DROP_ICMP4_INVALID);
-            return XDP_DROP;
+            return drop_with_reason(stats, XDP_REASON_DROP_ICMP4_INVALID);
         }
 #ifdef ENABLE_ARP_FILTER
         stage_rc = prefilter_icmp4(stats, iph, icmp, data_end, l4_len, now, &is_non_ndp_icmp);
@@ -254,8 +240,7 @@ int xdp_prog_main(struct xdp_md *ctx)
         struct icmp6hdr *icmp6 = l4_hdr;
         if (unlikely(l4_len < sizeof(*icmp6) || (void *)(icmp6 + 1) > data_end))
         {
-            inc_pkt_stats(stats, XDP_REASON_DROP_ICMP6_INVALID);
-            return XDP_DROP;
+            return drop_with_reason(stats, XDP_REASON_DROP_ICMP6_INVALID);
         }
 #ifdef ENABLE_NDP_FILTER
         stage_rc = prefilter_icmp6(stats, iph6, &src_ip6, &dst_ip6, icmp6, data_end, l4_len, now, &is_non_ndp_icmp);
@@ -282,8 +267,7 @@ int xdp_prog_main(struct xdp_md *ctx)
                      tcph->doff < 5 || tcph->doff * 4 > l4_len ||
                      (void *)tcph + tcph->doff * 4 > data_end))
         {
-            inc_pkt_stats(stats, XDP_REASON_DROP_TCP_MALFORMED);
-            return XDP_DROP;
+            return drop_with_reason(stats, XDP_REASON_DROP_TCP_MALFORMED);
         }
 #ifdef ENABLE_TCP_JUNK_FILTER
         stage_rc = prefilter_tcp_junk(stats, iph, iph6, &src_ip6, &dst_ip6, tcph, data_end, l4_len, now);
@@ -305,8 +289,7 @@ int xdp_prog_main(struct xdp_md *ctx)
         if (unlikely(l4_len < sizeof(*udph) || (void *)(udph + 1) > data_end ||
                      ntohs(udph->len) < sizeof(*udph) || ntohs(udph->len) > l4_len))
         {
-            inc_pkt_stats(stats, XDP_REASON_DROP_UDP_MALFORMED);
-            return XDP_DROP;
+            return drop_with_reason(stats, XDP_REASON_DROP_UDP_MALFORMED);
         }
 #ifdef ENABLE_UDP_JUNK_FILTER
         stage_rc = prefilter_udp_junk(stats, iph, iph6, &src_ip6, &dst_ip6, udph, now);
@@ -354,8 +337,7 @@ int xdp_prog_main(struct xdp_md *ctx)
         }
         if (outbound_match != OUTBOUND_MATCH_TCP_NEW)
         {
-            inc_pkt_stats(stats, XDP_REASON_DROP_TCP_BAD_CWR);
-            return XDP_DROP;
+            return drop_with_reason(stats, XDP_REASON_DROP_TCP_BAD_CWR);
         }
     }
 #endif
@@ -520,8 +502,7 @@ int xdp_prog_main(struct xdp_md *ctx)
     if (unlikely(generation != policy_generation()))
     {
         // Never act on a mixture of rules from different generations.
-        inc_pkt_stats(stats, XDP_REASON_DROP_POLICY_SWITCH);
-        return XDP_DROP;
+        return drop_with_reason(stats, XDP_REASON_DROP_POLICY_SWITCH);
     }
 
 #if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)

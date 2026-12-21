@@ -218,15 +218,13 @@ static __always_inline int check_per_ip_syn_icmp_rl(
                 reason = XDP_REASON_DROP_TCP_SYN_IP_SOFT;
             }
 #endif
-            inc_pkt_stats(stats, reason);
-            return XDP_DROP;
+            return drop_with_reason(stats, reason);
         }
 #if (TCP_SYN_IP_COLD_MAX_PPS > 0) && (TCP_SYN_IP_COLD_MAX_PPS < TCP_SYN_IP_MAX_PPS)
         // Unshielded cold-start bursts below the hard limit are drop-only.
         if (unlikely(syn_pps > TCP_SYN_IP_COLD_MAX_PPS) && !has_allow_ip_shield(iph, iph6, src_ip6, now))
         {
-            inc_pkt_stats(stats, XDP_REASON_DROP_TCP_SYN_IP_SOFT);
-            return XDP_DROP;
+            return drop_with_reason(stats, XDP_REASON_DROP_TCP_SYN_IP_SOFT);
         }
 #endif
     }
@@ -258,8 +256,7 @@ static __always_inline int check_per_ip_syn_icmp_rl(
             block_src_with_log(iph, iph6, src_ip6, dst_ip6, now, protocol, 0, 0,
                                icmp_pps, ICMP_IP_BLOCK_TIME, XDP_REASON_DROP_ICMP_IP_RL);
 #endif
-            inc_pkt_stats(stats, XDP_REASON_DROP_ICMP_IP_RL);
-            return XDP_DROP;
+            return drop_with_reason(stats, XDP_REASON_DROP_ICMP_IP_RL);
         }
     }
 #endif
@@ -446,8 +443,7 @@ static __always_inline int check_allow_guards(
                 return XDP_CONTINUE;
             }
 #endif
-            inc_pkt_stats(stats, XDP_REASON_DROP_TCP_NO_SOCK);
-            return XDP_DROP;
+            return drop_with_reason(stats, XDP_REASON_DROP_TCP_NO_SOCK);
         }
 #endif
     }
@@ -502,8 +498,7 @@ static __always_inline int handle_outbound_udp_unconn(
     cl_stats_t *port_stats = outbound_udp_port_stats_get(ntohs(dst_port));
     if (unlikely(outbound_udp_port_is_saturated(port_stats, now)))
     {
-        inc_pkt_stats(stats, XDP_REASON_DROP_UDP_UNCONN_PORT);
-        return XDP_DROP;
+        return drop_with_reason(stats, XDP_REASON_DROP_UDP_UNCONN_PORT);
     }
 #endif
 
@@ -578,8 +573,7 @@ static __always_inline int handle_outbound_udp_unconn(
 #ifdef ENABLE_OUTBOUND_UDP_UNCONN_PORT_RL
     if (unlikely(outbound_udp_port_commit(port_stats, pkt_len, now)))
     {
-        inc_pkt_stats(stats, XDP_REASON_DROP_UDP_UNCONN_PORT);
-        return XDP_DROP;
+        return drop_with_reason(stats, XDP_REASON_DROP_UDP_UNCONN_PORT);
     }
 #endif
 
@@ -697,21 +691,18 @@ static __always_inline int finish_outbound_udp_unconn_defer(
 #endif
         if (result == BLOCK_APPLIED || result == BLOCK_ALREADY_APPLIED)
         {
-            inc_pkt_stats(stats, XDP_REASON_DROP_UDP_UNCONN_HARD);
-            return XDP_DROP;
+            return drop_with_reason(stats, XDP_REASON_DROP_UDP_UNCONN_HARD);
         }
         if (result == BLOCK_FAILED)
         {
-            inc_pkt_stats(stats, XDP_REASON_DROP_UDP_UNCONN_HARD_FAILED);
-            return XDP_DROP;
+            return drop_with_reason(stats, XDP_REASON_DROP_UDP_UNCONN_HARD_FAILED);
         }
     }
 #endif
 #ifdef ENABLE_UDP_UNCONN_CONFIRM
 drop_only:
 #endif
-    inc_pkt_stats(stats, XDP_REASON_DROP_UDP_UNCONN_SOFT);
-    return XDP_DROP;
+    return drop_with_reason(stats, XDP_REASON_DROP_UDP_UNCONN_SOFT);
 }
 #endif
 
@@ -852,8 +843,7 @@ static __always_inline int handle_filter_drop(
     (void)block_already;
 #endif
 
-    inc_pkt_stats(stats, shielded ? XDP_REASON_DROP_FILTER_SHIELDED :
-                         block_failed ? XDP_REASON_DROP_FILTER_BLOCK_FAILED : XDP_REASON_DROP_FILTER);
-    return XDP_DROP;
+    return drop_with_reason(stats, shielded ? XDP_REASON_DROP_FILTER_SHIELDED :
+                                   block_failed ? XDP_REASON_DROP_FILTER_BLOCK_FAILED : XDP_REASON_DROP_FILTER);
 }
 #endif
