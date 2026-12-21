@@ -589,6 +589,23 @@ static void detach_sockops(struct xdp_program *prog, struct bpf_link **link)
 }
 #endif
 
+static void notify_active_status(int ready, int my_ips_stale, int half_syn_degraded)
+{
+    char buf[160];
+    if (my_ips_stale && half_syn_degraded)
+        snprintf(buf, sizeof(buf), "STATUS=Active (half-syn disabled; restart required for my_ips/my_ip6s)%s",
+                 ready ? "\nREADY=1" : "");
+    else if (my_ips_stale)
+        snprintf(buf, sizeof(buf), "STATUS=Active (restart required for my_ips/my_ip6s)%s",
+                 ready ? "\nREADY=1" : "");
+    else if (half_syn_degraded)
+        snprintf(buf, sizeof(buf), "STATUS=Active (half-syn disabled)%s",
+                 ready ? "\nREADY=1" : "");
+    else
+        snprintf(buf, sizeof(buf), "STATUS=Active%s", ready ? "\nREADY=1" : "");
+    notify_service(buf);
+}
+
 int main(int argc, char *argv[])
 {
     int ret;
@@ -1057,7 +1074,12 @@ int main(int argc, char *argv[])
     }
 
     close(lock);
-    if (cont) notify_service("READY=1");
+#ifdef ENABLE_ABUSE_HALF_SYN
+    const int half_syn_degraded = (sockops_link == NULL);
+#else
+    const int half_syn_degraded = 0;
+#endif
+    if (cont) notify_active_status(1, 0, half_syn_degraded);
 
     // Receive CPU count for stats map parsing.
     int cpus = libbpf_num_possible_cpus();
@@ -1244,14 +1266,14 @@ int main(int argc, char *argv[])
 
             if (manual_reload)
             {
-                notify_service(!reload_ok ? "STATUS=Config reload failed; previous policy retained\nREADY=1"
-                               : my_ips_stale ? "STATUS=Active (restart required for my_ips/my_ip6s)\nREADY=1"
-                               : "STATUS=Active\nREADY=1");
+                if (!reload_ok)
+                    notify_service("STATUS=Config reload failed; previous policy retained\nREADY=1");
+                else
+                    notify_active_status(1, my_ips_stale, half_syn_degraded);
             }
             else if (changed && reload_ok)
             {
-                notify_service(my_ips_stale ? "STATUS=Active (restart required for my_ips/my_ip6s)"
-                                            : "STATUS=Active");
+                notify_active_status(0, my_ips_stale, half_syn_degraded);
             }
 
             // Update last updated variable.

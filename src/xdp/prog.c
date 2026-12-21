@@ -618,7 +618,7 @@ int xdpfw_sockops_passive(struct bpf_sock_ops *skops)
     if (skops->family == 2) // AF_INET
     {
         u32 saddr = skops->remote_ip4;
-        if ((saddr & htonl(0xFF000000U)) == htonl(0x7F000000U)) return 1; // 127.0.0.0/8
+        if (is_non_blockable_src4(saddr)) return 1;
         abuse_refund_syn_impl(&map_abuse, &saddr);
     }
     else if (skops->family == 10) // AF_INET6 (including dual-stack ::ffff:a.b.c.d)
@@ -629,16 +629,16 @@ int xdpfw_sockops_passive(struct bpf_sock_ops *skops)
         u32 w3 = skops->remote_ip6[3];
         if (w0 == 0 && w1 == 0 && w2 == htonl(0x0000FFFFU))
         {
-            if ((w3 & htonl(0xFF000000U)) == htonl(0x7F000000U)) return 1; // ::ffff:127.0.0.0/8
+            if (is_non_blockable_src4(w3)) return 1;
             abuse_refund_syn_impl(&map_abuse, &w3);
         }
 #ifdef ENABLE_IPV6
         else
         {
-            if (w0 == 0 && w1 == 0 && w2 == 0 && w3 == htonl(1U)) return 1; // ::1
             u32 words[4] = {w0, w1, w2, w3};
             u128 src_ip6;
             __builtin_memcpy(&src_ip6, words, sizeof(src_ip6));
+            if (is_non_blockable_src6(&src_ip6)) return 1;
             abuse_refund_syn_impl(&map_abuse6, &src_ip6);
         }
 #endif
