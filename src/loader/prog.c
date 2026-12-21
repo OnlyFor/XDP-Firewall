@@ -994,17 +994,41 @@ int main(int argc, char *argv[])
                 }
                 else
                 {
-                    int active_fd = get_map_fd(prog, "map_sockops_active");
-                    u32 zero = 0, one = 1;
-                    if (active_fd < 0 || bpf_map_update_elem(active_fd, &zero, &one, BPF_ANY) != 0)
+                    // Pin the cgroup link independently of cfg.pin_maps so sock_ops stays alive
+                    // across OOM/SIGKILL until XDP is detached. Fail closed if bpffs pin fails.
+                    (void)mkdir(XDP_MAP_PIN_DIR, 0755);
+                    if (unlink(SOCKOPS_LINK_PIN) && errno != ENOENT)
                     {
-                        log_msg(&cfg, 0, 1, "[WARNING] Cannot enable map_sockops_active; half-SYN abuse scoring disabled.");
+                        log_msg(&cfg, 0, 1, "[WARNING] Cannot replace %s (%s); half-SYN abuse scoring disabled.",
+                                SOCKOPS_LINK_PIN, strerror(errno));
                         bpf_link__destroy(link);
                     }
                     else
                     {
-                        sockops_link = link;
-                        log_msg(&cfg, 1, 0, "Attached sock_ops passive-established refund to /sys/fs/cgroup (half-SYN abuse scoring active).");
+                        int pin_err = bpf_link__pin(link, SOCKOPS_LINK_PIN);
+                        if (pin_err)
+                        {
+                            log_msg(&cfg, 0, 1, "[WARNING] Cannot pin %s (%s); half-SYN abuse scoring disabled.",
+                                    SOCKOPS_LINK_PIN, strerror(-pin_err));
+                            bpf_link__destroy(link);
+                        }
+                        else
+                        {
+                            int active_fd = get_map_fd(prog, "map_sockops_active");
+                            u32 zero = 0, one = 1;
+                            if (active_fd < 0 || bpf_map_update_elem(active_fd, &zero, &one, BPF_ANY) != 0)
+                            {
+                                log_msg(&cfg, 0, 1, "[WARNING] Cannot enable map_sockops_active; half-SYN abuse scoring disabled.");
+                                bpf_link__unpin(link);
+                                bpf_link__destroy(link);
+                            }
+                            else
+                            {
+                                sockops_link = link;
+                                sockops_pinned = 1;
+                                log_msg(&cfg, 1, 0, "Attached and pinned sock_ops passive-established refund to /sys/fs/cgroup (half-SYN abuse scoring active).");
+                            }
+                        }
                     }
                 }
             }
@@ -1047,21 +1071,7 @@ int main(int argc, char *argv[])
     {
         log_msg(&cfg, 2, 0, "Pinning BPF maps...");
         if (pin_maps_for_cli(&cfg, obj) != 0) init_err = -1;
-        else
-        {
-            pinned = 1;
-#ifdef ENABLE_ABUSE_HALF_SYN
-            if (sockops_link)
-            {
-                int pin_err = bpf_link__pin(sockops_link, SOCKOPS_LINK_PIN);
-                if (pin_err)
-                    log_msg(&cfg, 0, 1, "[WARNING] Failed to pin %s (%s); sock_ops lifetime remains bound to this process.",
-                            SOCKOPS_LINK_PIN, strerror(-pin_err));
-                else
-                    sockops_pinned = 1;
-            }
-#endif
-        }
+        else pinned = 1;
     }
     if (!init_err &&
         ((owner >= 0 && cont && publish_block_owner(owner, instance, cfg.preserve_blocks, maps.stats, maps.block)) ||

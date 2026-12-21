@@ -216,14 +216,6 @@ int pin_maps_for_cli(config__t *cfg, struct bpf_object *obj)
             return -1;
         }
     }
-    // Remove stale sockops link pin if present before republishing maps.
-    int sfd = bpf_obj_get(SOCKOPS_LINK_PIN);
-    if (sfd >= 0) close(sfd);
-    if ((sfd >= 0 || errno != ENOENT) && unlink(SOCKOPS_LINK_PIN) && errno != ENOENT)
-    {
-        log_msg(cfg, 0, 1, "[ERROR] Cannot replace %s. Aborting map pinning.", SOCKOPS_LINK_PIN);
-        return -1;
-    }
     for (size_t i = 0; i < sizeof(pins) / sizeof(*pins); i++)
     {
         const char *name = pins[i];
