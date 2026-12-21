@@ -369,12 +369,6 @@ static __always_inline xdp_reason_t transport_drop_reason(struct iphdr *iph, str
 // Stage 5: TCP Stateless Pre-Filter
 // =========================================================================
 #ifdef ENABLE_TCP_JUNK_FILTER
-// AE is the low bit of wire byte 12 (part of res1 on older kernels).
-static __always_inline int tcp_ae(const struct tcphdr *tcp)
-{
-    return ((const u8 *)tcp)[12] & 1;
-}
-
 static __always_inline int prefilter_tcp_junk(
     stats_t *stats,
     struct iphdr *iph,
@@ -430,7 +424,7 @@ static __always_inline int prefilter_tcp_junk(
     }
 
     // ---- Step 1: Illegal SYN flag combos & SYN+ACK reflection ----
-    if (tcph_j->syn && (tcph_j->fin || tcph_j->rst || tcph_j->urg))
+    if (TCP_SYN_CONFLICT(tcph_j))
     {
 #if JUNK_FILTER_BLOCK_TIME > 0
         junk_block_src(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP, sport, dport, XDP_REASON_DROP_TCP_SYN_COMBO);
@@ -455,16 +449,15 @@ static __always_inline int prefilter_tcp_junk(
 
     // RFC 9768 Table 2: AccECN SYN+ACK uses ACE 010, 011, 100 or 110.
     // Other AE/CWR replies are drop-only. Stage 7 checks socket state for valid replies.
-    if (tcph_j->syn && tcph_j->ack &&
 #ifdef ENABLE_OUTBOUND_BYPASS
-        tcp_ae(tcph_j) && tcph_j->ece)
+    if (tcph_j->syn && tcph_j->ack && tcp_ae(tcph_j) && tcph_j->ece)
 #else
-        (tcp_ae(tcph_j) || tcph_j->cwr))
+    if (TCP_SYNACK_NEEDS_SOCKET(tcph_j))
 #endif
     {
         return drop_with_reason(stats, XDP_REASON_DROP_TCP_BAD_CWR);
     }
-    if (tcph_j->syn && !tcph_j->ack && tcph_j->cwr && !tcph_j->ece)
+    if (TCP_BAD_SYN_CWR(tcph_j))
     {
 #if JUNK_FILTER_BLOCK_TIME > 0
         junk_block_src(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP, sport, dport, XDP_REASON_DROP_TCP_BAD_CWR);
@@ -506,8 +499,7 @@ static __always_inline int prefilter_tcp_junk(
     }
 
     // ---- Step 3: NULL scan (all 6 flags clear) ----
-    if (!tcph_j->syn && !tcph_j->ack && !tcph_j->fin &&
-        !tcph_j->rst && !tcph_j->psh && !tcph_j->urg)
+    if (TCP_NULL_SCAN(tcph_j))
     {
 #if JUNK_FILTER_BLOCK_TIME > 0
         junk_block_src(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP, sport, dport, XDP_REASON_DROP_TCP_NULL_SCAN);
@@ -516,8 +508,7 @@ static __always_inline int prefilter_tcp_junk(
     }
 
     // ---- Step 4: Stealth scan (FIN/PSH/URG without SYN or ACK) ----
-    if (!tcph_j->syn && !tcph_j->ack && !tcph_j->rst &&
-        (tcph_j->fin || tcph_j->psh || tcph_j->urg))
+    if (TCP_STEALTH_SCAN(tcph_j))
     {
 #if JUNK_FILTER_BLOCK_TIME > 0
         junk_block_src(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP, sport, dport, XDP_REASON_DROP_TCP_STEALTH);
@@ -526,9 +517,7 @@ static __always_inline int prefilter_tcp_junk(
     }
 
     // ---- Step 5a: RST combined with FIN/URG, FIN+URG, or URG=1 with urg_ptr==0 ----
-    if ((tcph_j->rst && (tcph_j->fin || tcph_j->urg)) ||
-        (tcph_j->fin && tcph_j->urg) ||
-        (tcph_j->urg && tcph_j->urg_ptr == 0))
+    if (TCP_TERMINAL_CONFLICT(tcph_j) || (tcph_j->urg && tcph_j->urg_ptr == 0))
     {
 #if JUNK_FILTER_BLOCK_TIME > 0
         junk_block_src(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP, sport, dport, XDP_REASON_DROP_TCP_BAD_FLAGS);

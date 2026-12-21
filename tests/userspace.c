@@ -524,6 +524,18 @@ static void test_tcp_pruned_publication(void)
     assert(kept[0].config_idx == 1 && kept[1].config_idx == 3);
     assert(!update_filters_pruned(1, 4, &cfg));
     assert(!memcmp(rules, kept, sizeof(kept)) && !rules[2].set);
+
+    // An earlier TCP rule requiring even one clear bit cannot cover all TCP.
+    cfg.filters_cnt = 2;
+    set_filter_defaults(&f[0]);
+    set_filter_defaults(&f[1]);
+    f[0].set = f[1].set = 1;
+    f[0].tcp.enabled = f[1].tcp.enabled = 1;
+    assert(audit_rule_is_dead(&cfg, 1, NULL));
+    f[0].tcp.psh = 0;
+    assert(!audit_rule_is_dead(&cfg, 1, NULL));
+    f[0].tcp.psh = 1;
+    assert(!audit_rule_is_dead(&cfg, 1, NULL));
 }
 #endif
 

@@ -99,5 +99,12 @@ int main(void)
             assert(dead == !live);
         }
     }
+    // Pin the independently verified baseline as well as comparing both
+    // implementations. A shared predicate change can affect both at once.
+#ifdef ENABLE_TCP_JUNK_FILTER
+    assert(pruned == 3345);
+#else
+    assert(pruned == 0);
+#endif
     printf("TCP pruning: 6561 rules x 256 flag combinations, %d pruned.\n", pruned);
 }

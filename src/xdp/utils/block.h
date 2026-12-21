@@ -1,6 +1,7 @@
 #pragma once
 
 #include <linux/errno.h>
+#include <common/tcp_policy.h>
 
 // Zero denotes a permanent ban. Expiry takes effect independently of GC.
 static __always_inline int block_active(const volatile u64 *value, u64 now)
@@ -117,11 +118,6 @@ static __always_inline enum block_result install_auto_block(void *map, void *gua
         }
     }
     return record_ban_result(BLOCK_FAILED, -EBUSY);
-}
-
-static __always_inline int tcp_is_pure_syn(const struct tcphdr *tcp)
-{
-    return tcp->syn && !tcp->ack && !tcp->rst && !tcp->fin;
 }
 
 #if defined(ENABLE_TCP_JUNK_FILTER) || defined(ENABLE_UDP_JUNK_FILTER)

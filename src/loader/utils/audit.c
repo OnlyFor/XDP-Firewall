@@ -1,4 +1,5 @@
 #include <loader/utils/audit.h>
+#include <common/tcp_policy.h>
 
 #include <arpa/inet.h>
 #include <ifaddrs.h>
@@ -867,10 +868,15 @@ static int ipv6_opt_covers(const char *a_str, const char *b_str)
 }
 #endif
 
-static int tcp_flags_any_set(const filter_rule_filter_tcp_t *t)
+// Wire byte 13, built with the same bitfield layout as the packet matcher.
+static u8 tcp_rule_bits(const filter_rule_filter_tcp_t *t, int state)
 {
-    return t->urg >= 0 || t->ack >= 0 || t->rst >= 0 || t->psh >= 0 ||
-           t->syn >= 0 || t->fin >= 0 || t->ece >= 0 || t->cwr >= 0;
+    struct tcphdr tcp = {
+        .fin = t->fin == state, .syn = t->syn == state, .rst = t->rst == state,
+        .psh = t->psh == state, .ack = t->ack == state, .urg = t->urg == state,
+        .ece = t->ece == state, .cwr = t->cwr == state,
+    };
+    return ((const u8 *)&tcp)[13];
 }
 
 // Conservative check: returns 1 only when rule 'a' is guaranteed to match every
@@ -911,7 +917,7 @@ static int rule_shadows(const filter_rule_cfg_t *a, const filter_rule_cfg_t *b)
 
     if (a->tcp.enabled == 1)
     {
-        if (b->tcp.enabled != 1 || tcp_flags_any_set(&a->tcp))
+        if (b->tcp.enabled != 1 || tcp_rule_bits(&a->tcp, -1) != 0xff)
         {
             return 0;
         }
@@ -959,23 +965,26 @@ static int only_port_zero(const char *range)
 #endif
 
 #ifdef ENABLE_TCP_JUNK_FILTER
-// Is there ANY completion of the unspecified flags that reaches the rule scan?
-// Stage 5 requires SYN, RST or ACK. Test each possible path independently.
-// tests/check-tcp-pruning.sh cross-checks these paths against the XDP program.
+// Only the loader expands wildcards. Try subsets of unspecified bits until
+// one can reach the scan. AE can be clear and URG can have a valid pointer.
+// Socket, port and rate checks cannot establish that a flag pattern is dead.
 static int tcp_flags_can_reach_scan(const filter_rule_filter_tcp_t *t)
 {
-    // SYN excludes FIN/RST/URG. With CWR, only SYN without ACK and with ECE
-    // can reach rules. SYN+ACK+CWR is dropped or handled by outbound bypass.
-    if (t->syn != 0 && t->fin != 1 && t->rst != 1 && t->urg != 1 &&
-        (t->cwr != 1 || (t->ack != 1 && t->ece != 0)))
-        return 1;
-
-    // RST excludes SYN/FIN/URG. ACK may be set or clear.
-    if (t->rst != 0 && t->syn != 1 && t->fin != 1 && t->urg != 1)
-        return 1;
-
-    // Without SYN or RST, ACK is required. FIN and URG cannot coexist.
-    return t->ack != 0 && t->syn != 1 && t->rst != 1 && !(t->fin == 1 && t->urg == 1);
+    const u8 optional = tcp_rule_bits(t, -1);
+    if (optional == 0xff) return 1;
+    const u8 required = tcp_rule_bits(t, 1);
+    struct tcphdr tcp = {0};
+    unsigned subset = 0;
+    do
+    {
+        ((u8 *)&tcp)[13] = required | subset;
+        if (!TCP_SYN_CONFLICT(&tcp) && !TCP_SYNACK_NEEDS_SOCKET(&tcp) && !TCP_BAD_SYN_CWR(&tcp) &&
+            !TCP_NULL_SCAN(&tcp) && !TCP_STEALTH_SCAN(&tcp) && !TCP_TERMINAL_CONFLICT(&tcp))
+            return 1;
+        // Advance to the next subset in ascending order, wrapping at 0.
+        subset = (subset - optional) & optional;
+    } while (subset);
+    return 0;
 }
 #endif
 
