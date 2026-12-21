@@ -150,6 +150,46 @@ static int unpin_owned(const u32 *ids, u32 count)
     return failed;
 }
 
+static int unpin_owned_sockops_link(const u32 *ids, u32 count)
+{
+    int fd = bpf_obj_get(SOCKOPS_LINK_PIN);
+    if (fd < 0) return errno == ENOENT ? 0 : 1;
+    struct bpf_link_info linfo = {0};
+    u32 llen = sizeof(linfo);
+    int owned = 0;
+    if (!bpf_obj_get_info_by_fd(fd, &linfo, &llen) && linfo.prog_id)
+    {
+        int pfd = bpf_prog_get_fd_by_id(linfo.prog_id);
+        if (pfd >= 0)
+        {
+            u32 map_ids[128];
+            struct bpf_prog_info pinfo = {.map_ids = (uintptr_t)map_ids, .nr_map_ids = 128};
+            u32 plen = sizeof(pinfo);
+            if (!bpf_obj_get_info_by_fd(pfd, &pinfo, &plen) &&
+                !strcmp(pinfo.name, "xdpfw_sockops_passive"))
+            {
+                for (u32 i = 0; i < pinfo.nr_map_ids && i < 128; i++)
+                {
+                    if (contains_id(ids, count, map_ids[i]))
+                    {
+                        owned = 1;
+                        break;
+                    }
+                }
+            }
+            close(pfd);
+        }
+    }
+    close(fd);
+    if (!owned) return 0;
+    if (unlink(SOCKOPS_LINK_PIN) && errno != ENOENT)
+    {
+        perror(SOCKOPS_LINK_PIN);
+        return 1;
+    }
+    return 0;
+}
+
 int unpin_maps(struct bpf_object *obj)
 {
     u32 ids[PIN_COUNT];
@@ -174,6 +214,14 @@ int pin_maps_for_cli(config__t *cfg, struct bpf_object *obj)
             log_msg(cfg, 0, 1, "[ERROR] Cannot replace %s. Aborting map pinning.", path);
             return -1;
         }
+    }
+    // Remove stale sockops link pin if present before republishing maps.
+    int sfd = bpf_obj_get(SOCKOPS_LINK_PIN);
+    if (sfd >= 0) close(sfd);
+    if ((sfd >= 0 || errno != ENOENT) && unlink(SOCKOPS_LINK_PIN) && errno != ENOENT)
+    {
+        log_msg(cfg, 0, 1, "[ERROR] Cannot replace %s. Aborting map pinning.", SOCKOPS_LINK_PIN);
+        return -1;
     }
     for (size_t i = 0; i < sizeof(pins) / sizeof(*pins); i++)
     {
@@ -245,6 +293,7 @@ static int finish_service_cleanup(const char *path, const struct service_state *
             fprintf(stderr, "Cannot clear block snapshot owner during service cleanup.\n");
             err = 1;
         }
+        err |= unpin_owned_sockops_link(state->pin_ids, state->pin_count);
         err |= unpin_owned(state->pin_ids, state->pin_count);
         if (!err && unlink(path) && errno != ENOENT) err = 1;
     }

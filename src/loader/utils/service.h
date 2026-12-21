@@ -2,6 +2,8 @@
 
 #include <loader/utils/xdp.h>
 
+#define SOCKOPS_LINK_PIN XDP_MAP_PIN_DIR "/sockops_link"
+
 // Called with the same writer lock used by loader startup and policy updates.
 int claim_pins(void);
 int record_service(struct bpf_object *obj, int stats_fd, const int ifindex[MAX_INTERFACES]);

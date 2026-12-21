@@ -578,12 +578,17 @@ static void preserve_startup_settings(config__t *live, config__t *candidate)
 }
 
 #ifdef ENABLE_ABUSE_HALF_SYN
-static void detach_sockops(struct xdp_program *prog, struct bpf_link **link)
+static void detach_sockops(struct xdp_program *prog, struct bpf_link **link, int *pinned)
 {
     if (!link || !*link) return;
     int active_fd = get_map_fd(prog, "map_sockops_active");
     u32 zero = 0;
     if (active_fd >= 0) bpf_map_update_elem(active_fd, &zero, &zero, BPF_ANY);
+    if (pinned && *pinned)
+    {
+        bpf_link__unpin(*link);
+        *pinned = 0;
+    }
     bpf_link__destroy(*link);
     *link = NULL;
 }
@@ -967,6 +972,7 @@ int main(int argc, char *argv[])
 
 #ifdef ENABLE_ABUSE_HALF_SYN
     struct bpf_link *sockops_link = NULL;
+    int sockops_pinned = 0;
     if (sockops_cg2_ok)
     {
         struct bpf_program *sockops_prog = bpf_object__find_program_by_name(get_bpf_obj(prog), "xdpfw_sockops_passive");
@@ -1041,7 +1047,21 @@ int main(int argc, char *argv[])
     {
         log_msg(&cfg, 2, 0, "Pinning BPF maps...");
         if (pin_maps_for_cli(&cfg, obj) != 0) init_err = -1;
-        else pinned = 1;
+        else
+        {
+            pinned = 1;
+#ifdef ENABLE_ABUSE_HALF_SYN
+            if (sockops_link)
+            {
+                int pin_err = bpf_link__pin(sockops_link, SOCKOPS_LINK_PIN);
+                if (pin_err)
+                    log_msg(&cfg, 0, 1, "[WARNING] Failed to pin %s (%s); sock_ops lifetime remains bound to this process.",
+                            SOCKOPS_LINK_PIN, strerror(-pin_err));
+                else
+                    sockops_pinned = 1;
+            }
+#endif
+        }
     }
     if (!init_err &&
         ((owner >= 0 && cont && publish_block_owner(owner, instance, cfg.preserve_blocks, maps.stats, maps.block)) ||
@@ -1058,7 +1078,7 @@ int main(int argc, char *argv[])
         if (pinned) unpin_maps(obj);
         detach_attached_interfaces(&cfg, prog, if_idx, cli.skb, cli.offload);
 #ifdef ENABLE_ABUSE_HALF_SYN
-        detach_sockops(prog, &sockops_link);
+        detach_sockops(prog, &sockops_link, &sockops_pinned);
 #endif
         if (state_dir >= 0) close(state_dir);
         if (owner >= 0)
@@ -1371,7 +1391,7 @@ int main(int argc, char *argv[])
     // Detach XDP program from interfaces before detaching sock_ops refund.
     int detached = !detach_attached_interfaces(&cfg, prog, if_idx, cli.skb, cli.offload);
 #ifdef ENABLE_ABUSE_HALF_SYN
-    detach_sockops(prog, &sockops_link);
+    detach_sockops(prog, &sockops_link, &sockops_pinned);
 #endif
     int save_failed = cfg.preserve_blocks &&
                       (lock < 0 || !detached || save_blocks(state_dir, cfg.preserve_blocks, maps.block));

@@ -40,6 +40,13 @@ int xdp_program__detach(struct xdp_program *p, int idx, enum xdp_attach_mode mod
     return 0;
 }
 
+int bpf_prog_get_fd_by_id(u32 id)
+{
+    (void)id;
+    errno = ENOENT;
+    return -1;
+}
+
 int bpf_obj_get(const char *path)
 {
     pin_reads++;
