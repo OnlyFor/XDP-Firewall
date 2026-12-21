@@ -583,7 +583,7 @@ static __always_inline int prefilter_udp_junk(
     const u128 *dst_ip6,
     struct udphdr *udph_j,
     void *data_end,
-    int *is_quic_initial,
+    int *handshake_proto,
     u64 now)
 {
 #ifndef ENABLE_IPV6
@@ -596,7 +596,7 @@ static __always_inline int prefilter_udp_junk(
 #endif
 #ifndef ENABLE_QUIC_PREFILTER
     (void)data_end;
-    (void)is_quic_initial;
+    (void)handshake_proto;
 #endif
 #if JUNK_FILTER_BLOCK_TIME == 0 && !(defined(ENABLE_QUIC_PREFILTER) && (defined(ENABLE_TCP_SYN_GLOBAL_RL) || defined(ENABLE_ABUSE_STRIKES)))
     (void)now;
@@ -705,7 +705,7 @@ static __always_inline int prefilter_udp_junk(
                     return drop_with_reason(stats, XDP_REASON_DROP_UDP_QUIC_GLOBAL_RL);
                 }
 #endif
-                *is_quic_initial = 1;
+                *handshake_proto = IPPROTO_UDP;
             }
         }
         // Short Header (1-RTT): only enforce >=18B minimum so RFC 9287 QUIC Bit Grease stays valid.

@@ -65,8 +65,9 @@ int xdp_prog_main(struct xdp_md *ctx)
     u8    protocol         = 0;
     u32   l4_offset        = 0;
     u16   l4_len           = 0;
-    int   is_pure_syn      = 0;
-    int   is_quic_initial  = 0;
+    // Only pure SYN and QUIC Initial bypass the cache as handshakes.
+    // Keep one tag live across rule evaluation and decode it for the guards.
+    int   handshake_proto  = 0;
     u16   src_port         = 0;
     u16   dst_port         = 0;
     int   is_non_ndp_icmp  = 0;
@@ -277,7 +278,7 @@ int xdp_prog_main(struct xdp_md *ctx)
         src_port = tcph->source;
         dst_port = tcph->dest;
         has_l4_ports = 1;
-        is_pure_syn = tcp_is_pure_syn(tcph);
+        handshake_proto = tcp_is_pure_syn(tcph) ? IPPROTO_TCP : 0;
     }
 
     // =========================================================================
@@ -293,7 +294,7 @@ int xdp_prog_main(struct xdp_md *ctx)
             return drop_with_reason(stats, XDP_REASON_DROP_UDP_MALFORMED);
         }
 #ifdef ENABLE_UDP_JUNK_FILTER
-        stage_rc = prefilter_udp_junk(stats, iph, iph6, &src_ip6, &dst_ip6, udph, data_end, &is_quic_initial, now);
+        stage_rc = prefilter_udp_junk(stats, iph, iph6, &src_ip6, &dst_ip6, udph, data_end, &handshake_proto, now);
         if (unlikely(stage_rc >= 0)) return stage_rc;
 #endif
         src_port = udph->source;
@@ -428,7 +429,7 @@ int xdp_prog_main(struct xdp_md *ctx)
 #endif
     // UDP without an admission token cannot hit. QUIC Initial skips the allow
     // cache like a pure SYN so handshake floods cannot bypass rate limits or churn LRU.
-    if (has_l4_ports && !is_pure_syn && !is_quic_initial && (protocol != IPPROTO_UDP || udp_id || allow_over_rate))
+    if (has_l4_ports && !handshake_proto && (protocol != IPPROTO_UDP || udp_id || allow_over_rate))
     {
         u64 ports_proto = pack_ports_proto(src_port, dst_port, protocol);
         enum allow_cache_mode mode = allow_over_rate ? ALLOW_CACHE_OVER_RATE : ALLOW_CACHE_LOOKUP;
@@ -542,7 +543,8 @@ int xdp_prog_main(struct xdp_md *ctx)
     int guard_mode = ALLOW_GUARD_NORMAL;
     stage_rc = check_allow_guards(ctx, stats, iph, iph6, &src_ip6, &dst_ip6, now,
                                   protocol, tcph, has_l4_ports, src_port, dst_port,
-                                  is_pure_syn, is_quic_initial, is_non_ndp_icmp, explicit_src_allow, shield_ttl, &guard_mode);
+                                  handshake_proto == IPPROTO_TCP, handshake_proto == IPPROTO_UDP,
+                                  is_non_ndp_icmp, explicit_src_allow, shield_ttl, &guard_mode);
     if (unlikely(stage_rc >= 0))
     {
         return stage_rc;
@@ -553,7 +555,7 @@ int xdp_prog_main(struct xdp_md *ctx)
     {
         int cached = 0;
 #ifdef ENABLE_ALLOW_CACHE
-        int will_cache = (rule.allow_time > 0 && has_l4_ports && !is_pure_syn && !is_quic_initial &&
+        int will_cache = (rule.allow_time > 0 && has_l4_ports && !handshake_proto &&
                             !allow_over_rate && guard_mode == ALLOW_GUARD_NORMAL);
         if (will_cache && likely(generation == policy_generation()))
         {
