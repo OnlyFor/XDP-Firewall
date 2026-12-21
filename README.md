@@ -681,14 +681,14 @@ At 10 points it attempts a 900-second source ban across services.
 * A pure SYN to a listener adds 2 points at most once per second when
   its ALLOW rule permits caching and the packet is within cache limits.
   This heuristic requires inbound socket checks and the allow cache.
-  Each source has one pending SYN credit. A matching non-SYN ACK, FIN
-  or RST seen in ESTABLISHED, FIN_WAIT1 or FIN_WAIT2 can refund it once
-  while the rule remains cacheable. This covers services that send FIN
-  immediately after accepting a connection. The handshake ACK alone
-  cannot refund points. Closing packets never grant a cache entry or
-  IP shield through this check.
-  It does not prove handshake failure. Retransmissions and shared NAT
-  clients can contribute to the same score.
+  The loader attaches a lightweight `BPF_PROG_TYPE_SOCK_OPS` callback
+  (`BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB`) to `/sys/fs/cgroup` (cgroup v2)
+  that atomically refunds pending half-SYN points whenever the kernel TCP
+  stack completes a passive 3-way handshake (including IPv4-mapped IPv6
+  sockets, idle browser preconnects and short health probes) without
+  reducing malformed or orphan points.
+  If cgroup v2 is unavailable, the loader logs a warning and continues
+  without automatic half-SYN refunds.
 
 Both scoring systems skip sources excluded from automatic bans and
 peers with a live IP shield. An explicit source ALLOW skips Stage 7

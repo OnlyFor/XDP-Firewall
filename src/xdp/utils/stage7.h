@@ -377,19 +377,6 @@ static __always_inline int check_allow_guards(
 #endif
             inbound_state = lookup_inbound_tcp(ctx, iph, iph6, tcph);
 #ifdef ENABLE_TCP_INBOUND_SOCK_CHECK
-#if defined(ENABLE_ABUSE_STRIKES) && defined(ENABLE_ALLOW_CACHE)
-            // Refund before an established ACK can seed the tuple cache.
-            // Either peer can close before that ACK. Closing states stay PASS_ONLY.
-            if (shield_ttl && (inbound_state == INBOUND_TCP_ESTABLISHED ||
-                               inbound_state == INBOUND_TCP_REFUND_ONLY))
-            {
-                u64 tag = abuse_syn_tag(iph, dst_ip6, ntohs(src_port), ntohs(dst_port));
-                if (iph) abuse_refund_syn4(iph->saddr, tag, now);
-#ifdef ENABLE_IPV6
-                else abuse_refund_syn6(src_ip6, tag, now);
-#endif
-            }
-#endif
             if (inbound_state == INBOUND_TCP_ESTABLISHED)
             {
                 return XDP_CONTINUE;

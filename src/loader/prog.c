@@ -3,6 +3,7 @@
 #include <sysexits.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <fcntl.h>
 #include <unistd.h>
 #include <time.h>
 #include <errno.h>
@@ -910,6 +911,36 @@ int main(int argc, char *argv[])
 
     log_msg(&cfg, 2, 0, "Retrieving BPF map FDs...");
 
+#if defined(ENABLE_ABUSE_STRIKES) && defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && defined(ENABLE_ALLOW_CACHE)
+    struct bpf_link *sockops_link = NULL;
+    {
+        struct bpf_program *sockops_prog = bpf_object__find_program_by_name(get_bpf_obj(prog), "xdpfw_sockops_passive");
+        if (sockops_prog)
+        {
+            int cg_fd = open("/sys/fs/cgroup", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+            if (cg_fd < 0)
+            {
+                log_msg(&cfg, 0, 1, "[WARNING] Cannot open /sys/fs/cgroup (%s); sock_ops half-SYN refund disabled.", strerror(errno));
+            }
+            else
+            {
+                struct bpf_link *link = bpf_program__attach_cgroup(sockops_prog, cg_fd);
+                int attach_err = libbpf_get_error(link);
+                close(cg_fd);
+                if (attach_err)
+                {
+                    log_msg(&cfg, 0, 1, "[WARNING] Cannot attach sock_ops half-SYN refund to /sys/fs/cgroup (%s); half-SYN refund disabled.", strerror(-attach_err));
+                }
+                else
+                {
+                    sockops_link = link;
+                    log_msg(&cfg, 2, 0, "Attached sock_ops passive-established refund to /sys/fs/cgroup.");
+                }
+            }
+        }
+    }
+#endif
+
     // Retrieve BPF maps.
     int map_stats = maps.stats;
 
@@ -958,6 +989,9 @@ int main(int argc, char *argv[])
         log_msg(&cfg, 0, 1, "[ERROR] Cannot finalize service ownership, map pins or block state. Detaching.");
 #if defined(ENABLE_FILTERS) && defined(ENABLE_FILTER_LOGGING)
         if (rb) ring_buffer__free(rb);
+#endif
+#if defined(ENABLE_ABUSE_STRIKES) && defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && defined(ENABLE_ALLOW_CACHE)
+        if (sockops_link) bpf_link__destroy(sockops_link);
 #endif
         if (pinned) unpin_maps(obj);
         detach_attached_interfaces(&cfg, prog, if_idx, cli.skb, cli.offload);
@@ -1258,6 +1292,12 @@ int main(int argc, char *argv[])
     if (rb)
     {
         ring_buffer__free(rb);
+    }
+#endif
+#if defined(ENABLE_ABUSE_STRIKES) && defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && defined(ENABLE_ALLOW_CACHE)
+    if (sockops_link)
+    {
+        bpf_link__destroy(sockops_link);
     }
 #endif
 

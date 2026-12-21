@@ -606,6 +606,45 @@ int xdp_prog_main(struct xdp_md *ctx)
     return pass_with_reason(stats, XDP_REASON_PASS_DEFAULT_ICMP);
 }
 
+#if defined(ENABLE_ABUSE_STRIKES) && defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && defined(ENABLE_ALLOW_CACHE)
+SEC("sockops")
+int xdpfw_sockops_passive(struct bpf_sock_ops *skops)
+{
+    if (skops->op != BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB)
+    {
+        return 1;
+    }
+
+    u64 now = bpf_ktime_get_coarse_ns();
+    if (skops->family == 2) // AF_INET
+    {
+        u32 saddr = skops->remote_ip4;
+        abuse_refund_syn_impl(&map_abuse, &saddr, now);
+    }
+    else if (skops->family == 10) // AF_INET6 (including dual-stack ::ffff:a.b.c.d)
+    {
+        u32 w0 = skops->remote_ip6[0];
+        u32 w1 = skops->remote_ip6[1];
+        u32 w2 = skops->remote_ip6[2];
+        if (w0 == 0 && w1 == 0 && w2 == htonl(0x0000FFFFU))
+        {
+            u32 saddr = skops->remote_ip6[3];
+            abuse_refund_syn_impl(&map_abuse, &saddr, now);
+        }
+#ifdef ENABLE_IPV6
+        else
+        {
+            u32 words[4] = {w0, w1, w2, skops->remote_ip6[3]};
+            u128 src_ip6;
+            __builtin_memcpy(&src_ip6, words, sizeof(src_ip6));
+            abuse_refund_syn_impl(&map_abuse6, &src_ip6, now);
+        }
+#endif
+    }
+    return 1;
+}
+#endif
+
 char _license[] SEC("license") = "GPL";
 
 __uint(xsk_prog_version, XDP_DISPATCHER_VERSION) SEC(XDP_METADATA_SECTION);
