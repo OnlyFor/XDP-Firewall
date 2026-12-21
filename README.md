@@ -10,7 +10,7 @@ The kernel TCP stack validates packets passed by XDP.
 I ultimately hope this tool helps existing network engineers and programmers interested in utilizing XDP or anybody interested in getting into those fields! (D)DoS protection and mitigation is an important part of Cyber Security and understanding networking concepts and packet flow at a low-to-medium level would certainly help those who are pursuing a career in the field 🙂
 
 ## 🚀 Features Overview
-All features can be enabled or disabled through the build-time configuration ([`config.h`](./src/common/config.h) before compilation) or runtime configuration on disk. If you're planning to only use certain features such as the source IP block and drop functionality, it is recommended you disable other features like dynamic filtering to achieve best performance.
+Choose optional features in [`config.h`](./src/common/config.h) before compilation. The runtime configuration controls the features included in that build. Basic header bounds checks always run for supported protocols.
 
 ### 🔥 High-Performance Packet Filtering
 * **XDP-Powered** - Runs at the earliest point in the network stack for **minimal latency**.
@@ -33,7 +33,10 @@ All features can be enabled or disabled through the build-time configuration ([`
 * Disabled by default. Manual GC prefix statistics work with this feature off.
 
 ### 📊 Real-Time Packet Counters
-* Track **allowed, dropped, and passed** packets in real time.
+* Each counted packet contributes one final ALLOW, PASS or DROP reason.
+  Continuing to another stage adds no count. Block-map and IPv4 range
+  hits have separate build switches (`DO_STATS_ON_BLOCK_MAP` and
+  `DO_STATS_ON_IP_RANGE_DROP_MAP`).
 * Supports **per-second statistics** for better traffic analysis.
 
 ### 📜 Logging System
@@ -134,6 +137,16 @@ Publication validates every enabled rule before skipping unreachable rules.
 Audit and publication both check for a zero maximum TTL or Hop Limit,
 zero-only port ranges and TCP flag combinations rejected by enabled
 prefilters. A range such as `0-53` can still match nonzero ports.
+The loader tests combinations of unspecified TCP flags against the same
+flag checks as XDP. For example, with the TCP prefilter enabled, requiring
+SYN and FIN together makes a rule unreachable. Requiring SYN alone
+still allows packets with FIN clear. Publication also skips rules whose
+matches are fully covered by an earlier rule.
+
+Stage 1 rejects IPv4 sources and destinations in `0.0.0.0/8` and
+`127.0.0.0/8`, plus sources in `224.0.0.0/3`. Pruning requires full
+coverage. For example, `126.0.0.0/7` spans both `126.0.0.0/8` and
+`127.0.0.0/8`, so this check keeps it.
 A rule can still match one address family even if Stage 1 rejects the other.
 Local address mismatches are diagnostic because live address filters can
 remain fixed at startup. Logs keep the original configuration indices.
@@ -386,7 +399,9 @@ a separate interface.
 
 The loader warns about missing addresses and refuses to apply
 a list with no matches. Automatically discovered link-local addresses do not
-count. Map-based reloads use the same check and keep the old policy on failure.
+count toward this check. A matching link-local address listed explicitly
+counts and is not auto-added again. Map-based reloads use the
+same check and keep the old policy on failure.
 Frozen addresses only change on restart. Include the SSH destination address
 even when another address matches. A list containing only unbound VIPs or
 addresses on other interfaces will prevent startup.
@@ -504,9 +519,12 @@ translation on the target host before enabling strict attachment.
 
 Stages 4–6 validate ICMP, TCP and UDP header bounds even when their
 optional policy checks are disabled. Ethernet padding cannot satisfy a
-short IP payload. The default TCP policy drops optionless SYNs and
-requires a recognized Fast Open cookie for SYN data. The UDP policy
-rejects zero source ports, including omitted source ports allowed by
+short IP payload. The default TCP and UDP prefilters reject IPv4 options,
+then multicast destinations and IPv4 limited broadcast, then a zero
+source or destination port. The first rejection determines the reason.
+TCP also drops optionless pure SYNs and requires a recognized Fast Open
+cookie for data on a pure SYN. The UDP check rejects a zero source
+port even though it is allowed by
 [RFC 768](https://www.rfc-editor.org/rfc/rfc768.html). These restrictions
 can affect specialized clients. With NDP filtering enabled, valid Router Advertisements, Neighbor
 Solicitations and Neighbor Advertisements exit in Stage 4. Other accepted ICMP packets reach rules without a tuple.
@@ -597,6 +615,8 @@ default scan policy bans an unshielded peer for 900 seconds after three
 distinct destination ports in a 60-second window. The counter remembers
 only the last two ports that earned a strike. With a threshold above
 three, a previously counted port can earn another strike in that window.
+Repeated traffic to one port alone cannot reach the threshold. Eligible
+probes of closed host ports can also earn strikes on the allow path.
 
 Packets hitting an active ban drop before rule evaluation and leave the
 deadline unchanged. Concurrent automatic requests keep the longer deadline
@@ -874,6 +894,19 @@ error: <unknown>:0:0: in function xdp_prog_main i32 (ptr): A call to built-in fu
 ```
 
 In order to fix this, you'll need to pass the `-fno-stack-protector` flag to Clang when building LibBPF and the firewall itself. You'll want to modify the `Makefile` for each project to add this flag. Patches for this may be found [here](https://github.com/gamemann/XDP-Firewall/issues/38#issuecomment-1547965524)!
+
+### Can XDP distinguish an NGINX 444 from a 200 or 403?
+
+This program sees incoming packets. It cannot see the server's HTTP
+response, and HTTPS encrypts the status. [NGINX 444](https://nginx.org/en/docs/http/ngx_http_rewrite_module.html#return)
+closes the connection without sending response headers. Use the server's
+access log to count rejected requests, for example with Fail2Ban.
+
+Mode 2 bans the source across services. It shares one deadline per IP
+with automatic bans. A manual write can shorten a longer ban or replace
+a permanent one, and a later manual unblock can clear another policy's
+ban. Keep independent bans separate when their lifetimes must differ.
+Behind a reverse proxy, check which peer address XDP actually sees.
 
 ### Does the firewall track connections?
 

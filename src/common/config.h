@@ -222,7 +222,7 @@
 #if JUNK_FILTER_BLOCK_TIME < 0 || JUNK_FILTER_BLOCK_TIME > 16777215
 #error "JUNK_FILTER_BLOCK_TIME must be 0..16777215"
 #endif
-// 高频核心业务目的端口短路：命中后直接跳过 Stage 5 Step 0b / Stage 6 Step E 的 ~30 个垃圾端口判断与子函数调用
+// 高频核心业务目的端口短路：仅跳过 Stage 5/6 的垃圾目的端口列表检查，仍需通过组播、广播和零端口检查
 // 注意：此处端口不可与下方 TCP_JUNK_PORTS / UDP_JUNK_PORTS 重叠；留空（#define HOT_TCP_PORTS(F, ...)）可关闭短路
 #define HOT_TCP_PORTS(F, ...) \
     F(80, __VA_ARGS__) \

@@ -26,8 +26,9 @@ int audit_filters(const config__t *cfg, u8 *dead);
  * Only returns 1 for unconditionally unreachable rules:
  *  - Stage 1 bogon / LAND addresses in every eligible address family
  *  - Empty IP header bounds (min_ttl > max_ttl, min_len > max_len)
- *  - Zero TTL/Hop Limit, or TCP flags and zero-only ports rejected by enabled prefilters
- *  - Completely shadowed by an earlier unconditional enabled rule
+ *  - A zero maximum TTL/Hop Limit or a zero-only port rejected by an enabled prefilter
+ *  - No assignment of unspecified TCP flags can reach the rule scan
+ *  - An earlier enabled rule covers every possible match of this rule
  *
  * @param cfg    A pointer to the parsed config structure (never modified).
  * @param idx    0-based index into cfg->filters[].

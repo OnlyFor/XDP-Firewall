@@ -90,10 +90,10 @@ int xdp_prog_main(struct xdp_md *ctx)
         u8  d_msb   = *((u8 *)&iph->daddr);
         u16 frag_off = ntohs(iph->frag_off);
 
-        // 1. Version == 4; ihl >= 20B; tot_len >= ihl_len; frame not truncated;
+        // 1. IPv4 with nonzero TTL, IHL >= 5 words and a complete header and payload.
         // 2. Bogon saddr/daddr (0.0.0.0/8, 127.0.0.0/8, multicast/reserved saddr >= 224.0.0.0);
         // 3. LAND attack (saddr == daddr) or cross-protocol IPPROTO_ICMPV6 (58);
-        // 4. RFC 3514: Reserved bit (0x8000 "Evil Bit") in frag_off MUST be 0.
+        // 4. RFC 791 requires the reserved flag (0x8000) in frag_off to be zero.
         if (unlikely(iph->version != 4 ||
                         iph->ihl < 5 ||
                         iph->ttl == 0 ||
@@ -252,7 +252,7 @@ int xdp_prog_main(struct xdp_md *ctx)
 #endif
 
     // =========================================================================
-    // Stage 5: TCP Stateless Pre-Filter
+    // Stage 5: TCP Pre-Filter
     // =========================================================================
     struct tcphdr *tcph = NULL;
     struct udphdr *udph = NULL;
@@ -280,7 +280,7 @@ int xdp_prog_main(struct xdp_md *ctx)
     }
 
     // =========================================================================
-    // Stage 6: UDP Stateless Pre-Filter
+    // Stage 6: UDP Pre-Filter
     // =========================================================================
     // Validate the datagram independently of the optional port and address policy.
     else if (protocol == IPPROTO_UDP)

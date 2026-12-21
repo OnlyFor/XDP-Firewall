@@ -366,7 +366,7 @@ static __always_inline xdp_reason_t transport_drop_reason(struct iphdr *iph, str
 #endif
 
 // =========================================================================
-// Stage 5: TCP Stateless Pre-Filter
+// Stage 5: TCP Pre-Filter
 // =========================================================================
 #ifdef ENABLE_TCP_JUNK_FILTER
 static __always_inline int prefilter_tcp_junk(
@@ -409,8 +409,8 @@ static __always_inline int prefilter_tcp_junk(
         return drop_with_reason(stats, reason);
     }
 
-    // ---- Step 0b: Junk destination ports ----
-    // Let SYN+ACK fall through to Step 1 so innocent reflectors are dropped without banning.
+    // ---- Junk destination ports ----
+    // Skip this port check for SYN+ACK. Flag conflicts still take precedence over reflection checks.
 #ifdef ENABLE_OUTBOUND_BYPASS
     if (unlikely(!(tcph_j->syn && tcph_j->ack) && !IS_HOT_TCP_PORT(dport) && !IS_OUTBOUND_PORT(dport) && is_tcp_junk_port(dport)))
 #else
@@ -476,7 +476,7 @@ static __always_inline int prefilter_tcp_junk(
             return drop_with_reason(stats, XDP_REASON_DROP_TCP_BAD_SYN);
         }
 
-        // Options are optional. Keep the early drop, without penalizing the peer.
+        // Local policy drops optionless pure SYNs without a ban for missing options alone.
         if (tcph_j->doff == 5)
         {
             return drop_with_reason(stats, XDP_REASON_DROP_TCP_BAD_SYN);
@@ -498,7 +498,7 @@ static __always_inline int prefilter_tcp_junk(
 #endif
     }
 
-    // ---- Step 3: NULL scan (all 6 flags clear) ----
+    // ---- Step 3: NULL scan (SYN, ACK, FIN, RST, PSH and URG clear regardless of ECN bits) ----
     if (TCP_NULL_SCAN(tcph_j))
     {
 #if JUNK_FILTER_BLOCK_TIME > 0
@@ -507,7 +507,7 @@ static __always_inline int prefilter_tcp_junk(
         return drop_with_reason(stats, XDP_REASON_DROP_TCP_NULL_SCAN);
     }
 
-    // ---- Step 4: Stealth scan (FIN/PSH/URG without SYN or ACK) ----
+    // ---- Step 4: Stealth scan (FIN/PSH/URG without SYN, ACK or RST) ----
     if (TCP_STEALTH_SCAN(tcph_j))
     {
 #if JUNK_FILTER_BLOCK_TIME > 0
@@ -516,7 +516,7 @@ static __always_inline int prefilter_tcp_junk(
         return drop_with_reason(stats, XDP_REASON_DROP_TCP_STEALTH);
     }
 
-    // ---- Step 5a: RST combined with FIN/URG, FIN+URG, or URG=1 with urg_ptr==0 ----
+    // ---- Step 5: RST combined with FIN/URG, FIN+URG, or URG=1 with urg_ptr==0 ----
     if (TCP_TERMINAL_CONFLICT(tcph_j) || (tcph_j->urg && tcph_j->urg_ptr == 0))
     {
 #if JUNK_FILTER_BLOCK_TIME > 0
@@ -530,7 +530,7 @@ static __always_inline int prefilter_tcp_junk(
 #endif
 
 // =========================================================================
-// Stage 6: UDP Stateless Pre-Filter
+// Stage 6: UDP Pre-Filter
 // =========================================================================
 #ifdef ENABLE_UDP_JUNK_FILTER
 static __always_inline int prefilter_udp_junk(
@@ -553,7 +553,7 @@ static __always_inline int prefilter_udp_junk(
 #if JUNK_FILTER_BLOCK_TIME == 0
     (void)now;
 #endif
-    // 1. Local policy drops UDP packets carrying IPv4 Options (ihl > 5).
+    // Local policy drops UDP packets carrying IPv4 Options (ihl > 5).
     if (unlikely(iph && iph->ihl != 5))
     {
         return drop_with_reason(stats, XDP_REASON_DROP_UDP_MALFORMED);
@@ -571,7 +571,7 @@ static __always_inline int prefilter_udp_junk(
         return drop_with_reason(stats, reason);
     }
 
-    // ---- Step C: UDP checksum mandatory on IPv6 (RFC 8200 §8.1) ----
+    // ---- UDP checksum mandatory on IPv6 (RFC 8200 §8.1) ----
     if (iph6 && udph_j->check == 0)
     {
 #if JUNK_FILTER_BLOCK_TIME > 0
@@ -580,13 +580,13 @@ static __always_inline int prefilter_udp_junk(
         return drop_with_reason(stats, XDP_REASON_DROP_UDP_V6_ZCSUM);
     }
 
-    // ---- Step D: UDP Reflection / Amplification Source Ports (sport) ----
+    // ---- UDP Reflection / Amplification Source Ports (sport) ----
     if (is_udp_amp_port(sport, dport))
     {
         return drop_with_reason(stats, XDP_REASON_DROP_UDP_AMP_SPORT);
     }
 
-    // ---- Step E: Junk destination ports (dport) ----
+    // ---- Junk destination ports (dport) ----
 #ifdef ENABLE_OUTBOUND_BYPASS
     if (unlikely(!IS_HOT_UDP_PORT(dport) && !IS_OUTBOUND_PORT(dport) && is_udp_junk_port(dport)))
 #else
