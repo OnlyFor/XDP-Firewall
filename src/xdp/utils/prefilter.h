@@ -405,11 +405,11 @@ static __always_inline int prefilter_tcp_junk(
     (void)iph6;
     (void)src_ip6;
     (void)dst_ip6;
-#elif JUNK_FILTER_BLOCK_TIME == 0
+#elif JUNK_FILTER_BLOCK_TIME == 0 && !defined(ENABLE_ABUSE_STRIKES)
     (void)src_ip6;
     (void)dst_ip6;
 #endif
-#if JUNK_FILTER_BLOCK_TIME == 0 && !defined(ENABLE_TCP_SYN_GLOBAL_RL)
+#if JUNK_FILTER_BLOCK_TIME == 0 && !defined(ENABLE_TCP_SYN_GLOBAL_RL) && !defined(ENABLE_ABUSE_STRIKES)
     (void)now;
 #endif
     // Local policy drops TCP packets carrying IPv4 Options (ihl > 5).
@@ -506,6 +506,11 @@ static __always_inline int prefilter_tcp_junk(
         int syn_opts = tcp_inspect_syn_options(tcph_j, data_end);
         if (unlikely(syn_opts < 0))
         {
+#ifdef ENABLE_ABUSE_STRIKES
+            if (abuse_drop(stats, iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP, sport, dport,
+                           ABUSE_WEIGHT_MALFORMED, 0))
+                return XDP_DROP;
+#endif
             return drop_with_reason(stats, XDP_REASON_DROP_TCP_BAD_SYN);
         }
 
@@ -575,7 +580,7 @@ static __always_inline int prefilter_udp_junk(
     (void)iph6;
     (void)src_ip6;
     (void)dst_ip6;
-#elif JUNK_FILTER_BLOCK_TIME == 0
+#elif JUNK_FILTER_BLOCK_TIME == 0 && !(defined(ENABLE_QUIC_PREFILTER) && defined(ENABLE_ABUSE_STRIKES))
     (void)src_ip6;
     (void)dst_ip6;
 #endif
@@ -583,7 +588,7 @@ static __always_inline int prefilter_udp_junk(
     (void)data_end;
     (void)is_quic_initial;
 #endif
-#if JUNK_FILTER_BLOCK_TIME == 0 && !(defined(ENABLE_QUIC_PREFILTER) && defined(ENABLE_TCP_SYN_GLOBAL_RL))
+#if JUNK_FILTER_BLOCK_TIME == 0 && !(defined(ENABLE_QUIC_PREFILTER) && (defined(ENABLE_TCP_SYN_GLOBAL_RL) || defined(ENABLE_ABUSE_STRIKES)))
     (void)now;
 #endif
     // Local policy drops UDP packets carrying IPv4 Options (ihl > 5).
@@ -640,7 +645,7 @@ static __always_inline int prefilter_udp_junk(
         // Minimum valid QUIC 1-RTT packet is 18B (1B flags + >=1B PN + 16B AEAD tag).
         if (unlikely(udp_payload < 18 || (const void *)(q + 1) > data_end))
         {
-            return drop_with_reason(stats, XDP_REASON_DROP_UDP_QUIC_INVALID);
+            goto quic_invalid;
         }
         u8 b0 = q[0];
         if (b0 & 0x80) // Long Header
@@ -648,7 +653,7 @@ static __always_inline int prefilter_udp_junk(
             // QUIC v1/v2 handshake packets require Fixed Bit (0x40) set.
             if (unlikely(!(b0 & 0x40) || (const void *)(q + 7) > data_end))
             {
-                return drop_with_reason(stats, XDP_REASON_DROP_UDP_QUIC_INVALID);
+                goto quic_invalid;
             }
             u32 ver = ((u32)q[1] << 24) | ((u32)q[2] << 16) | ((u32)q[3] << 8) | q[4];
             u8 ltype = (b0 >> 4) & 3;
@@ -657,23 +662,23 @@ static __always_inline int prefilter_udp_junk(
             // Drop non-v1/v2 versions and server-only Retry packets (v1 type 3 / v2 type 0).
             if (unlikely((!is_v1 && !is_v2) || (is_v1 && ltype == 3) || (is_v2 && ltype == 0)))
             {
-                return drop_with_reason(stats, XDP_REASON_DROP_UDP_QUIC_INVALID);
+                goto quic_invalid;
             }
             u8 dcid_len = q[5];
             if (unlikely(dcid_len > 20))
             {
-                return drop_with_reason(stats, XDP_REASON_DROP_UDP_QUIC_INVALID);
+                goto quic_invalid;
             }
             barrier_var(dcid_len);
             const u8 *scid_p = q + 6 + dcid_len;
             if (unlikely((const void *)(scid_p + 1) > data_end))
             {
-                return drop_with_reason(stats, XDP_REASON_DROP_UDP_QUIC_INVALID);
+                goto quic_invalid;
             }
             u8 scid_len = *scid_p;
             if (unlikely(scid_len > 20 || (u16)(7U + dcid_len + scid_len) > udp_payload))
             {
-                return drop_with_reason(stats, XDP_REASON_DROP_UDP_QUIC_INVALID);
+                goto quic_invalid;
             }
             int is_initial = (is_v1 && ltype == 0) || (is_v2 && ltype == 1);
             if (is_initial)
@@ -681,7 +686,7 @@ static __always_inline int prefilter_udp_junk(
                 // RFC 9000 §14.1 (>=1200B anti-amplification padding) and §7.2 (client DCID >=8B).
                 if (unlikely(udp_payload < 1200 || dcid_len < 8))
                 {
-                    return drop_with_reason(stats, XDP_REASON_DROP_UDP_QUIC_INVALID);
+                    goto quic_invalid;
                 }
 #ifdef ENABLE_TCP_SYN_GLOBAL_RL
                 if (unlikely(syn_global_rl_check(now) > TCP_SYN_GLOBAL_MAX_PPS))
@@ -693,6 +698,15 @@ static __always_inline int prefilter_udp_junk(
             }
         }
         // Short Header (1-RTT): only enforce >=18B minimum so RFC 9287 QUIC Bit Grease stays valid.
+        return XDP_CONTINUE;
+
+quic_invalid:
+#ifdef ENABLE_ABUSE_STRIKES
+        if (abuse_drop(stats, iph, iph6, src_ip6, dst_ip6, now, IPPROTO_UDP, sport, dport,
+                       ABUSE_WEIGHT_MALFORMED, 0))
+            return XDP_DROP;
+#endif
+        return drop_with_reason(stats, XDP_REASON_DROP_UDP_QUIC_INVALID);
     }
 #endif
 

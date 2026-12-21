@@ -215,6 +215,15 @@ struct port_scan_state
     u8  _pad[3];
 } typedef port_scan_state_t;
 
+struct abuse_state
+{
+    u64 expire;
+    u64 retry_after;
+    u64 last_syn_ts;
+    u16 score;
+    u16 _pad[3];
+} typedef abuse_state_t;
+
 struct flow
 {
     u32 ip;

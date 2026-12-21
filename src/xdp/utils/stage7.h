@@ -31,35 +31,6 @@ static __always_inline void revoke_inbound_allow_shield(
 }
 #endif
 
-#if (defined(ENABLE_TCP_SYN_IP_RL) && (TCP_SYN_IP_COLD_MAX_PPS > 0) && (TCP_SYN_IP_COLD_MAX_PPS < TCP_SYN_IP_MAX_PPS)) || \
-    defined(ENABLE_PORT_SCAN_STRIKES) || \
-    (defined(ENABLE_FILTERS) && (defined(ENABLE_OUTBOUND_ALLOW_IP_SHIELD) || defined(ENABLE_ALLOW_CACHE)))
-static __always_inline int has_allow_ip_shield(
-    struct iphdr *iph,
-    struct ipv6hdr *iph6,
-    const u128 *src_ip6,
-    u64 now)
-{
-#ifndef ENABLE_IPV6
-    (void)iph6;
-    (void)src_ip6;
-#endif
-    if (iph)
-    {
-        shield_value_t *allow_exp = bpf_map_lookup_elem(&map_allow_ip, &iph->saddr);
-        return (shield_valid(allow_exp, now));
-    }
-#ifdef ENABLE_IPV6
-    else if (iph6)
-    {
-        shield_value_t *allow_exp6 = bpf_map_lookup_elem(&map_allow_ip6, src_ip6);
-        return (shield_valid(allow_exp6, now));
-    }
-#endif
-    return 0;
-}
-#endif
-
 #ifdef ENABLE_PORT_SCAN_STRIKES
 static __always_inline int port_scan_strike_update(void *map, const void *key, u16 dport_host, u64 now)
 {
@@ -440,6 +411,13 @@ static __always_inline int check_allow_guards(
         }
         if (unlikely(inbound_state == INBOUND_TCP_ORPHAN_ACK || inbound_state == INBOUND_TCP_ORPHAN_DROP))
         {
+#ifdef ENABLE_ABUSE_STRIKES
+            if (!ephemeral && abuse_drop(stats, iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP,
+                                         ntohs(src_port), ntohs(dst_port), ABUSE_WEIGHT_ORPHAN, 0))
+            {
+                return XDP_DROP;
+            }
+#endif
 #if TCP_NO_SOCK_PASS_MAX_PPS > 0
             if (inbound_state == INBOUND_TCP_ORPHAN_ACK &&
                 tcp_no_sock_global_rl_check(now) <= TCP_NO_SOCK_PASS_MAX_PPS)
@@ -453,6 +431,16 @@ static __always_inline int check_allow_guards(
 #endif
             return drop_with_reason(stats, XDP_REASON_DROP_TCP_NO_SOCK);
         }
+#if defined(ENABLE_ABUSE_STRIKES) && defined(ENABLE_ALLOW_CACHE)
+        // Persistent half-open SYN probes on an open port without ever establishing a shield
+        // (1s-throttled per source so cold-start bursts never trigger a ban).
+        if (unlikely(is_pure_syn && !ephemeral && inbound_state == INBOUND_TCP_OK) &&
+            abuse_drop(stats, iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP,
+                       ntohs(src_port), ntohs(dst_port), ABUSE_WEIGHT_HALF_SYN, 1))
+        {
+            return XDP_DROP;
+        }
+#endif
 #endif
     }
 #endif

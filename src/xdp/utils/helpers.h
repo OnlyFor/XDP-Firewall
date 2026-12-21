@@ -203,6 +203,31 @@ static __always_inline int shield_valid(const shield_value_t *peer, u64 now)
            *(const volatile u64 *)&peer->inbound.admission_id != 0;
 }
 
+static __always_inline int has_allow_ip_shield(
+    struct iphdr *iph,
+    struct ipv6hdr *iph6,
+    const u128 *src_ip6,
+    u64 now)
+{
+#ifndef ENABLE_IPV6
+    (void)iph6;
+    (void)src_ip6;
+#endif
+    if (iph)
+    {
+        shield_value_t *allow_exp = bpf_map_lookup_elem(&map_allow_ip, &iph->saddr);
+        return (shield_valid(allow_exp, now));
+    }
+#ifdef ENABLE_IPV6
+    else if (iph6)
+    {
+        shield_value_t *allow_exp6 = bpf_map_lookup_elem(&map_allow_ip6, src_ip6);
+        return (shield_valid(allow_exp6, now));
+    }
+#endif
+    return 0;
+}
+
 #ifdef ENABLE_ALLOW_CACHE
 // A successful source ban invalidates every UDP tuple, regardless of
 // which protocol triggered it. Leave the rate window and both shields alone.

@@ -589,3 +589,24 @@ UDP_JUNK_PORTS(JUNK_ASSERT_NO_OUTBOUND_OVERLAP_PORT, JUNK_ASSERT_NO_OUTBOUND_OVE
 #if defined(ENABLE_FILTERS) && defined(ENABLE_OUTBOUND_BYPASS) && (PORT_SCAN_STRIKES >= 2)
 #define ENABLE_PORT_SCAN_STRIKES
 #endif
+
+// 慢路径异常行为综合积分（Abuse Strike Counter，默认开启；阈值设为 0 即编译期关闭）：
+//   - 仅作用于无 map_allow_ip 护盾且非显式白名单的慢路径异常行为，正常已建连流量零开销：
+//     1. 畸形协议包（QUIC_INVALID、畸形 TCP SYN Options）：+3 分（60s 内 4 次触发封禁）；
+//     2. 无连接孤儿 TCP 包（孤儿 RST/SYN+ACK/ACK）：+2 分（60s 内 5 次触发封禁）；
+//     3. 持续半开纯 SYN（仅在开启 ALLOW_CACHE 与入站 TCP 检查时生效，按 1 秒去重豁免冷启动并发）：+2 分（60s 内跨 5 秒无建连触发封禁）。
+#define ABUSE_STRIKE_THRESHOLD   10    // 窗口内触发封禁的积分阈值（>= 2 启用，0 = 关闭）
+#define ABUSE_STRIKE_WINDOW_SEC  60    // 统计时间窗口（秒）
+#define ABUSE_STRIKE_BLOCK_TIME  900   // 触发封禁秒数（默认 15 分钟）
+#define ABUSE_STRIKE_RL_MAX      4096  // 状态 LRU 容量（v4/v6 合计 ~0.3 MB）
+#define ABUSE_WEIGHT_MALFORMED   3
+#define ABUSE_WEIGHT_ORPHAN      2
+#define ABUSE_WEIGHT_HALF_SYN    2
+#if ABUSE_STRIKE_THRESHOLD < 0 || ABUSE_STRIKE_THRESHOLD == 1 || ABUSE_STRIKE_THRESHOLD > 65535 || \
+    ABUSE_STRIKE_WINDOW_SEC < 1 || ABUSE_STRIKE_BLOCK_TIME < 1 || ABUSE_STRIKE_BLOCK_TIME > 16777215 || \
+    ABUSE_STRIKE_RL_MAX < 1
+#error "ABUSE_STRIKE_* settings out of range (THRESHOLD 0 or 2..65535, WINDOW >= 1, BLOCK_TIME 1..16777215, RL_MAX >= 1)"
+#endif
+#if ABUSE_STRIKE_THRESHOLD >= 2
+#define ENABLE_ABUSE_STRIKES
+#endif

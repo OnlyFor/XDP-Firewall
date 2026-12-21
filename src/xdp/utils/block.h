@@ -385,7 +385,7 @@ static __always_inline enum block_result ban_source6(const u128 *ip, u64 until, 
     (defined(ENABLE_TCP_SYN_IP_RL) && (TCP_SYN_IP_BLOCK_TIME > 0)) || \
     (defined(ENABLE_ICMP_IP_RL) && (ICMP_IP_BLOCK_TIME > 0)) || \
     (defined(ENABLE_OUTBOUND_UDP_UNCONN) && defined(ENABLE_OUTBOUND_UDP_UNCONN_BLOCK)) || \
-    defined(ENABLE_PORT_SCAN_STRIKES)
+    defined(ENABLE_PORT_SCAN_STRIKES) || defined(ENABLE_ABUSE_STRIKES)
 
 // Without event logging LLVM can omit the unused PPS argument. Keep the
 // function local then so the verifier checks only the arguments actually used.
@@ -598,4 +598,133 @@ static __always_inline void junk_block_src(struct iphdr* iph, struct ipv6hdr* ip
     block_src_with_log(iph, iph6, src_ip6, dst_ip6, now, protocol, sport, dport, 0, JUNK_FILTER_BLOCK_TIME, reason);
 }
 #endif
+#endif
+
+#ifdef ENABLE_ABUSE_STRIKES
+static __always_inline int abuse_strike_update(void *map, const void *key, u32 weight_and_syn, u64 now)
+{
+    u16 weight = (u16)(weight_and_syn & 0xFFFFU);
+    int is_syn = (int)(weight_and_syn >> 16);
+    u64 win_ns = (u64)ABUSE_STRIKE_WINDOW_SEC * NANO_TO_SEC;
+    abuse_state_t *st = bpf_map_lookup_elem(map, key);
+    if (st)
+    {
+        if (now > st->expire)
+        {
+            st->expire = now + win_ns;
+            st->retry_after = 0;
+            st->last_syn_ts = is_syn ? now : 0;
+            st->score = weight;
+            return (st->score >= ABUSE_STRIKE_THRESHOLD) ? (int)st->score : 0;
+        }
+        if (st->score >= ABUSE_STRIKE_THRESHOLD)
+        {
+            if (now < st->retry_after) return -1;
+            st->retry_after = now + NANO_TO_SEC / 4;
+            return (int)st->score;
+        }
+        if (is_syn && st->last_syn_ts && (now - st->last_syn_ts) < NANO_TO_SEC)
+        {
+            return 0;
+        }
+        if (is_syn)
+        {
+            st->last_syn_ts = now;
+        }
+        u32 next_score = (u32)st->score + weight;
+        st->score = (next_score > 65535U) ? 65535U : (u16)next_score;
+        if (st->score >= ABUSE_STRIKE_THRESHOLD)
+        {
+            st->retry_after = now + NANO_TO_SEC / 4;
+            return (int)st->score;
+        }
+        return 0;
+    }
+
+    abuse_state_t init = {
+        .expire = now + win_ns,
+        .last_syn_ts = is_syn ? now : 0,
+        .score = weight,
+    };
+    bpf_map_update_elem(map, key, &init, BPF_ANY);
+    return (weight >= ABUSE_STRIKE_THRESHOLD) ? (int)weight : 0;
+}
+
+static __noinline int abuse_drop4(u64 addrs, u64 now, u64 ports_proto_len, u32 weight_and_syn)
+{
+    u32 saddr = (u32)(addrs & 0xFFFFFFFFULL);
+    if (is_non_blockable_src4(saddr)) return 0;
+    shield_value_t *allow_exp = bpf_map_lookup_elem(&map_allow_ip, &saddr);
+    if (shield_valid(allow_exp, now)) return 0;
+    int score = abuse_strike_update(&map_abuse, &saddr, weight_and_syn, now);
+    if (!score) return 0;
+    if (score < 0) return -1;
+    u64 block_sec_reason = ((u64)(u32)XDP_REASON_DROP_ABUSE_STRIKE << 32) | (u64)(u32)ABUSE_STRIKE_BLOCK_TIME;
+    enum block_result result = block_src4_with_log(addrs, now, ports_proto_len, (u64)score, block_sec_reason);
+    if (result == BLOCK_SHIELDED || result == BLOCK_NON_BLOCKABLE) return 0;
+    if (result == BLOCK_APPLIED || result == BLOCK_ALREADY_APPLIED)
+    {
+        bpf_map_delete_elem(&map_abuse, &saddr);
+        return 1;
+    }
+    return -1;
+}
+
+#ifdef ENABLE_IPV6
+static __noinline int abuse_drop6(const u128 *src_ip6, const u128 *dst_ip6, u64 now,
+                                  u64 ports_proto_len, u32 weight_and_syn)
+{
+    if (is_non_blockable_src6(src_ip6)) return 0;
+    shield_value_t *allow_exp6 = bpf_map_lookup_elem(&map_allow_ip6, src_ip6);
+    if (shield_valid(allow_exp6, now)) return 0;
+    int score = abuse_strike_update(&map_abuse6, src_ip6, weight_and_syn, now);
+    if (!score) return 0;
+    if (score < 0) return -1;
+    u64 pps_sec_reason = ((u64)(u32)score << 32) | ((u64)(u8)XDP_REASON_DROP_ABUSE_STRIKE << 24) |
+                         (u64)(u32)ABUSE_STRIKE_BLOCK_TIME;
+    enum block_result result = block_src6_with_log(src_ip6, dst_ip6, now, ports_proto_len, pps_sec_reason);
+    if (result == BLOCK_SHIELDED || result == BLOCK_NON_BLOCKABLE) return 0;
+    if (result == BLOCK_APPLIED || result == BLOCK_ALREADY_APPLIED)
+    {
+        bpf_map_delete_elem(&map_abuse6, src_ip6);
+        return 1;
+    }
+    return -1;
+}
+#endif
+
+// Slow-path cumulative abuse escalation for unshielded sources.
+// Returns 1 when threshold is reached (and counts DROP_ABUSE_STRIKE[_FAILED]); 0 otherwise.
+static __always_inline int abuse_drop(stats_t *stats, struct iphdr *iph, struct ipv6hdr *iph6,
+                                      const u128 *src_ip6, const u128 *dst_ip6, u64 now,
+                                      u8 protocol, u16 sport_host, u16 dport_host, u16 weight, int is_syn)
+{
+#ifndef ENABLE_IPV6
+    (void)iph6;
+    (void)src_ip6;
+    (void)dst_ip6;
+#endif
+    u32 packed = ((u32)(is_syn ? 1U : 0U) << 16) | weight;
+    int rc = 0;
+    if (iph)
+    {
+        u32 full_len = (u32)ntohs(iph->tot_len) + 14U;
+        u16 pkt_len = (full_len > 65535U) ? 65535U : (u16)full_len;
+        u64 addrs = ((u64)iph->daddr << 32) | (u64)iph->saddr;
+        u64 ports_proto_len = ((u64)pkt_len << 40) | pack_ports_proto(sport_host, dport_host, protocol);
+        rc = abuse_drop4(addrs, now, ports_proto_len, packed);
+    }
+#ifdef ENABLE_IPV6
+    else if (iph6)
+    {
+        u32 full_len = (u32)ntohs(iph6->payload_len) + 54U;
+        u16 pkt_len = (full_len > 65535U) ? 65535U : (u16)full_len;
+        u64 ports_proto_len = ((u64)pkt_len << 40) | pack_ports_proto(sport_host, dport_host, protocol);
+        rc = abuse_drop6(src_ip6, dst_ip6, now, ports_proto_len, packed);
+    }
+#endif
+    if (!rc) return 0;
+    if (stats) stats->cnt[rc > 0 ? XDP_REASON_DROP_ABUSE_STRIKE : XDP_REASON_DROP_ABUSE_STRIKE_FAILED]++;
+    return 1;
+}
 #endif
