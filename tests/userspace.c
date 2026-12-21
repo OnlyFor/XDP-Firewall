@@ -796,6 +796,27 @@ static void test_maps(void)
         cfg.log_file = strdup(log_tmp);
         cfg.verbose = 1;
 
+        // Separate non-append redirections retain their offsets across
+        // copytruncate. Both streams must resume at the new end of file.
+        int second = open(log_tmp, O_WRONLY);
+        assert(second >= 0 && dup2(second, STDERR_FILENO) >= 0);
+        close(second);
+        log_sync_sink(log_tmp);
+        log_msg(&cfg, 0, 0, "before-rotation");
+        log_msg(&cfg, 0, 1, "before-rotation-error");
+        log_flush();
+        assert(!ftruncate(tmp_fd, 0));
+        log_msg(&cfg, 0, 0, "after-rotation");
+        log_msg(&cfg, 0, 1, "after-rotation-error");
+        log_flush();
+        char rotated[512] = {0};
+        ssize_t bytes = pread(tmp_fd, rotated, sizeof(rotated) - 1, 0);
+        assert(bytes > 0 && (size_t)bytes == strlen(rotated));
+        assert(strstr(rotated, "after-rotation\n") && strstr(rotated, "after-rotation-error\n"));
+        assert(!ftruncate(tmp_fd, 0));
+        assert(dup2(tmp_fd, STDERR_FILENO) >= 0);
+        log_sync_sink(log_tmp);
+
         log_msg(&cfg, 0, 0, "flushed-stdout-line");
         log_msg(&cfg, 0, 1, "timestamped-stderr-line");
 

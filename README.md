@@ -291,7 +291,10 @@ The unit discards stdout by default. To send events and `[STATS]` to
 run `systemctl daemon-reload` and restart the service. Set `log_file = "";`
 to disable the separate file copy.
 Installation preserves an existing `/etc/logrotate.d/xdpfw` configuration.
-The supplied rotation policy covers `/var/log/xdpfw.log` only.
+The supplied rotation policy uses `copytruncate` for `/var/log/xdpfw.log` only.
+For manual redirection, use `>>` to preserve existing logs at startup.
+When stdout or stderr points to the configured log file, the loader enables
+append mode so writes resume at the new end after truncation.
 
 ### Startup and policy reloads
 

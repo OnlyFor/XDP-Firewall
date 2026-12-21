@@ -1,5 +1,6 @@
 #include <loader/utils/logging.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <string.h>
 #include <sys/epoll.h>
 #include <sys/stat.h>
@@ -71,6 +72,15 @@ void log_close(void)
     memset(&log_sink, 0, sizeof(log_sink));
 }
 
+// copytruncate preserves the inode and the old descriptor offset. A shell
+// redirection with > would otherwise create a hole on the next flush.
+static void ensure_log_append(int fd)
+{
+    int flags = fcntl(fd, F_GETFL);
+    if (flags < 0 || (!(flags & O_APPEND) && fcntl(fd, F_SETFL, flags | O_APPEND) < 0))
+        fprintf(stderr, "[WARNING] Cannot enable append mode on log fd %d: %s\n", fd, strerror(errno));
+}
+
 void log_sync_sink(const char* log_path)
 {
     if (log_path && log_path[0] == '\0')
@@ -134,6 +144,9 @@ void log_sync_sink(const char* log_path)
                                    st_path.st_ino == log_sink.stderr_ino;
         }
     }
+
+    if (log_sink.stdout_same) ensure_log_append(STDOUT_FILENO);
+    if (log_sink.stderr_same) ensure_log_append(STDERR_FILENO);
 
     if (log_sink.fp && log_sink.stdout_same && log_sink.stderr_same)
     {
@@ -277,8 +290,7 @@ static void log_write_line_ex(FILE* pipe, int write_pipe, const char* log_path, 
     }
 
     // Keep the file copy on the same stream as buffered events when stdout
-    // already targets log_path. A second append fd can be overwritten by a
-    // later stdout flush if stdout was redirected without O_APPEND.
+    // already targets log_path so a second stream cannot reorder events.
     if (need_file && log_sink.stdout_same)
     {
         fprintf(stdout, "%s%s\n", ts, line);
