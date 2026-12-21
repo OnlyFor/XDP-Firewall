@@ -975,7 +975,7 @@ int main(int argc, char *argv[])
     }
 
     close(lock);
-    notify_service("READY=1");
+    if (cont) notify_service("READY=1");
 
     // Receive CPU count for stats map parsing.
     int cpus = libbpf_num_possible_cpus();
@@ -1263,16 +1263,16 @@ int main(int argc, char *argv[])
 
     // Hold the writer lock through unpinning. Keep the pins and owner
     // available to ExecStopPost if shutdown is interrupted during save.
-    lock = (pin_maps || cfg.preserve_blocks) ? lock_policy() : -1;
+    lock = (pinned || cfg.preserve_blocks) ? lock_policy() : -1;
     // Detach XDP program from interfaces.
     int detached = !detach_attached_interfaces(&cfg, prog, if_idx, cli.skb, cli.offload);
     int save_failed = cfg.preserve_blocks &&
                       (lock < 0 || !detached || save_blocks(state_dir, cfg.preserve_blocks, maps.block));
     if (save_failed)
         log_msg(&cfg, 0, 1, "[ERROR] Cannot save a consistent block snapshot. The previous snapshot may be stale.");
-    int cleanup_failed = !detached || save_failed || (pin_maps && lock < 0);
+    int cleanup_failed = !detached || save_failed || (pinned && lock < 0);
     // Keep pins for a partial detach even when snapshotting is disabled.
-    if (pin_maps && lock >= 0 && !((!detached || save_failed) && service_cleanup_pending()))
+    if (pinned && lock >= 0 && !((!detached || save_failed) && service_cleanup_pending()))
     {
         log_msg(&cfg, 2, 0, "Un-pinning BPF maps from file system...");
 
