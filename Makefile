@@ -3,6 +3,7 @@ MCPU ?= $(or $(shell gcc -march=native -Q --help=target 2>/dev/null | awk '/-mtu
 ARCH := $(shell uname -m | sed 's/x86_64/x86/')
 
 LIBXDP_STATIC ?= 1
+CUSTOM_STATIC ?= 0
 
 # Top-level directories.
 BUILD_DIR = build
@@ -72,14 +73,20 @@ LOADER_UTILS_HELPERS_OBJ = helpers.o
 LOADER_UTILS_AUDIT_SRC = audit.c
 LOADER_UTILS_AUDIT_OBJ = audit.o
 
+# Optional fully-static custom library paths (only used when CUSTOM_STATIC=1).
 CUST_STATIC_OBJS ?= /opt/libs/libelf.a /usr/local/lib/libconfig.a /root/zlib/libz.a /usr/local/lib/libmimalloc.a
 MIMALLOC_OBJ ?= /usr/local/lib/mimalloc.o
+
+SYS_LIBS := $(or $(shell pkg-config --libs libconfig libelf zlib 2>/dev/null),-lconfig -lelf -lz)
 
 # Loader objects.
 LOADER_OBJS = $(BUILD_LOADER_DIR)/$(LOADER_UTILS_CONFIG_OBJ) $(BUILD_LOADER_DIR)/$(LOADER_UTILS_cli_OBJ) $(BUILD_LOADER_DIR)/$(LOADER_UTILS_XDP_OBJ) $(BUILD_LOADER_DIR)/$(LOADER_UTILS_LOGGING_OBJ) $(BUILD_LOADER_DIR)/$(LOADER_UTILS_STATS_OBJ) $(BUILD_LOADER_DIR)/$(LOADER_UTILS_HELPERS_OBJ) $(BUILD_LOADER_DIR)/$(LOADER_UTILS_AUDIT_OBJ)
 
 ifeq ($(LIBXDP_STATIC), 1)
-	LOADER_OBJS := $(LIBBPF_OBJS) $(LIBXDP_OBJS) $(LOADER_OBJS) $(CUST_STATIC_OBJS)
+	LOADER_OBJS := $(LIBBPF_OBJS) $(LIBXDP_OBJS) $(LOADER_OBJS)
+ifeq ($(CUSTOM_STATIC), 1)
+	LOADER_OBJS += $(CUST_STATIC_OBJS)
+endif
 endif
 
 # XDP directories.
@@ -90,7 +97,10 @@ XDP_OBJ = xdp_prog.o
 RULE_OBJS = $(BUILD_LOADER_DIR)/$(LOADER_UTILS_CONFIG_OBJ) $(BUILD_LOADER_DIR)/$(LOADER_UTILS_XDP_OBJ) $(BUILD_LOADER_DIR)/$(LOADER_UTILS_LOGGING_OBJ) $(BUILD_LOADER_DIR)/$(LOADER_UTILS_HELPERS_OBJ) $(BUILD_LOADER_DIR)/$(LOADER_UTILS_AUDIT_OBJ)
 
 ifeq ($(LIBXDP_STATIC), 1)
-	RULE_OBJS := $(LIBBPF_OBJS) $(LIBXDP_OBJS) $(RULE_OBJS) $(CUST_STATIC_OBJS)
+	RULE_OBJS := $(LIBBPF_OBJS) $(LIBXDP_OBJS) $(RULE_OBJS)
+ifeq ($(CUSTOM_STATIC), 1)
+	RULE_OBJS += $(CUST_STATIC_OBJS)
+endif
 endif
 
 # Rule add.
@@ -157,12 +167,18 @@ X86_FLAGS := $(if $(filter x86,$(ARCH)),-mprefer-vector-width=256)
 FLAGS = -g0 -O3 -ffast-math -march=$(MCPU) -mtune=$(MCPU) -flto -falign-functions=32 -falign-loops=32 $(X86_FLAGS) -DXDPFW_MEM_TIER=$(MEM_TIER_ID) $(OUTBOUND_PORT_FLAGS)
 FLAGS_XDP = -g -O2 -mcpu=$(BPF_CPU) -DXDPFW_MEM_TIER=$(MEM_TIER_ID) $(OUTBOUND_PORT_FLAGS)
 FLAGS_LOADER =
+LOADER_LIBS =
 
 ifeq ($(LIBXDP_STATIC), 1)
-	FLAGS += -D__LIBXDP_STATIC__ -ftls-model=local-exec
+	FLAGS += -D__LIBXDP_STATIC__
+ifeq ($(CUSTOM_STATIC), 1)
+	FLAGS += -ftls-model=local-exec
 	FLAGS_LOADER += -static $(MIMALLOC_OBJ)
 else
-	FLAGS_LOADER += -lbpf -lxdp -lconfig -lelf -lz
+	LOADER_LIBS += $(SYS_LIBS)
+endif
+else
+	LOADER_LIBS += -lbpf -lxdp $(SYS_LIBS)
 endif
 
 # All chains.
@@ -251,7 +267,7 @@ check-configs:
 
 # Loader program.
 loader: loader_utils
-	$(CC) $(INCS) $(FLAGS) $(FLAGS_LOADER) -o $(BUILD_LOADER_DIR)/$(LOADER_OUT) $(LOADER_OBJS) $(LOADER_DIR)/$(LOADER_SRC) $(LOADER_UTILS_DIR)/service.c $(LOADER_UTILS_DIR)/blocks.c
+	$(CC) $(INCS) $(FLAGS) $(FLAGS_LOADER) -o $(BUILD_LOADER_DIR)/$(LOADER_OUT) $(LOADER_OBJS) $(LOADER_DIR)/$(LOADER_SRC) $(LOADER_UTILS_DIR)/service.c $(LOADER_UTILS_DIR)/blocks.c $(LOADER_LIBS)
 
 loader_utils: loader_utils_config loader_utils_cli loader_utils_helpers loader_utils_xdp loader_utils_logging loader_utils_stats loader_utils_audit
 
@@ -399,7 +415,7 @@ xdp: check-xdp-env
 
 # Rule add.
 rule_add: loader_utils rule_add_utils
-	$(CC) $(INCS) $(FLAGS) $(FLAGS_LOADER) -o $(BUILD_RULE_ADD_DIR)/$(RULE_ADD_OUT) $(RULE_OBJS) $(RULE_ADD_OBJS) $(RULE_ADD_DIR)/$(RULE_ADD_SRC) $(LOADER_UTILS_DIR)/blocks.c
+	$(CC) $(INCS) $(FLAGS) $(FLAGS_LOADER) -o $(BUILD_RULE_ADD_DIR)/$(RULE_ADD_OUT) $(RULE_OBJS) $(RULE_ADD_OBJS) $(RULE_ADD_DIR)/$(RULE_ADD_SRC) $(LOADER_UTILS_DIR)/blocks.c $(LOADER_LIBS)
 
 rule_add_utils: rule_add_utils_cli
 
@@ -408,7 +424,7 @@ rule_add_utils_cli:
 
 # Rule delete.
 rule_del: loader_utils rule_del_utils
-	$(CC) $(INCS) $(FLAGS) $(FLAGS_LOADER) -o $(BUILD_RULE_DEL_DIR)/$(RULE_DEL_OUT) $(RULE_OBJS) $(RULE_DEL_OBJS) $(RULE_DEL_DIR)/$(RULE_DEL_SRC) $(LOADER_UTILS_DIR)/blocks.c
+	$(CC) $(INCS) $(FLAGS) $(FLAGS_LOADER) -o $(BUILD_RULE_DEL_DIR)/$(RULE_DEL_OUT) $(RULE_OBJS) $(RULE_DEL_OBJS) $(RULE_DEL_DIR)/$(RULE_DEL_SRC) $(LOADER_UTILS_DIR)/blocks.c $(LOADER_LIBS)
 
 rule_del_utils: rule_del_utils_cli
 

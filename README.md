@@ -78,11 +78,12 @@ port range and [upgrade instructions](#upgrading). The supplied
 
 ### Static build and install script
 
-The Makefile defaults to `LIBXDP_STATIC=1`. This requires the bundled
-XDP Tools objects (`make libxdp`), static libraries at the paths listed in
-`CUST_STATIC_OBJS` and the mimalloc object specified by `MIMALLOC_OBJ`.
-Check those machine-specific paths in the [Makefile](./Makefile) or override
-them before running `make`. Building LibXDP alone does not provide those files.
+The Makefile defaults to `LIBXDP_STATIC=1` with `CUSTOM_STATIC=0`, linking the
+bundled XDP Tools objects (`make libxdp`) against system `libconfig`, `libelf`
+and `zlib` (discovered via `pkg-config` with `-lconfig -lelf -lz` fallback).
+Pass `CUSTOM_STATIC=1` to opt into a fully-static build using `CUST_STATIC_OBJS`
+and `MIMALLOC_OBJ` (override those paths if needed). Building LibXDP alone does
+not provide those custom static archives.
 
 [install.sh](./install.sh) uses the same Makefile. With system development
 libraries installed, `./install.sh --no-static --no-install` builds without
