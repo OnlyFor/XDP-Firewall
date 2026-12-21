@@ -958,6 +958,63 @@ static int only_port_zero(const char *range)
     port_range_t ports = parse_port_range(range);
     return ports.success && ports.max == 0;
 }
+
+static int all_ports_match(const char *range, int (*pred)(u16))
+{
+    if (!range) return 0;
+    port_range_t ports = parse_port_range(range);
+    if (!ports.success) return 0;
+    for (u32 p = ports.min; p <= ports.max; p++)
+    {
+        if (!pred((u16)p)) return 0;
+    }
+    return 1;
+}
+
+#ifndef ENABLE_OUTBOUND_BYPASS
+static int sport_excludes_53(const char *range)
+{
+    if (!range) return 0;
+    port_range_t ports = parse_port_range(range);
+    return ports.success && (ports.max < 53 || ports.min > 53);
+}
+#endif
+#endif
+
+#ifdef ENABLE_TCP_JUNK_FILTER
+static int is_stage5_tcp_junk_dport(u16 port)
+{
+    if (IS_HOT_TCP_PORT(port) || IS_OUTBOUND_PORT(port)) return 0;
+#define PORT(p)     if (port == (p)) return 1;
+#define RANGE(a, b) if (port >= (a) && port <= (b)) return 1;
+    TCP_JUNK_PORTS(PORT, RANGE)
+#undef PORT
+#undef RANGE
+    return 0;
+}
+#endif
+
+#ifdef ENABLE_UDP_JUNK_FILTER
+static int is_stage6_udp_junk_dport(u16 port)
+{
+    if (IS_HOT_UDP_PORT(port) || IS_OUTBOUND_PORT(port)) return 0;
+#define PORT(p)     if (port == (p)) return 1;
+#define RANGE(a, b) if (port >= (a) && port <= (b)) return 1;
+    UDP_JUNK_PORTS(PORT, RANGE)
+#undef PORT
+#undef RANGE
+    return 0;
+}
+
+static int is_stage6_udp_amp_sport(u16 port)
+{
+#define PORT(p)     if (port == (p)) return 1;
+#define RANGE(a, b) if (port >= (a) && port <= (b)) return 1;
+    UDP_AMP_SPORTS(PORT, RANGE)
+#undef PORT
+#undef RANGE
+    return 0;
+}
 #endif
 
 #ifdef ENABLE_TCP_JUNK_FILTER
@@ -995,13 +1052,30 @@ static const char *prefilter_rejection(const filter_rule_cfg_t *f)
     {
         if (only_port_zero(t->sport) || only_port_zero(t->dport))
             return "Stage 5 rejects TCP port zero";
+        if (all_ports_match(t->dport, is_stage5_tcp_junk_dport)
+#ifndef ENABLE_OUTBOUND_BYPASS
+            && sport_excludes_53(t->sport)
+#endif
+           )
+            return "Stage 5 rejects all ports in tcp_dport (TCP_JUNK_PORTS); edit src/common/config.h and rebuild if needed";
         if (!tcp_flags_can_reach_scan(t))
             return "TCP flags cannot reach the rule scan after prefiltering and outbound checks";
     }
 #endif
 #ifdef ENABLE_UDP_JUNK_FILTER
-    if (f->udp.enabled == 1 && (only_port_zero(f->udp.sport) || only_port_zero(f->udp.dport)))
-        return "Stage 6 rejects UDP port zero";
+    if (f->udp.enabled == 1)
+    {
+        if (only_port_zero(f->udp.sport) || only_port_zero(f->udp.dport))
+            return "Stage 6 rejects UDP port zero";
+        if (all_ports_match(f->udp.sport, is_stage6_udp_amp_sport))
+            return "Stage 6 rejects all ports in udp_sport (UDP_AMP_SPORTS); edit src/common/config.h and rebuild if needed";
+        if (all_ports_match(f->udp.dport, is_stage6_udp_junk_dport)
+#ifndef ENABLE_OUTBOUND_BYPASS
+            && sport_excludes_53(f->udp.sport)
+#endif
+           )
+            return "Stage 6 rejects all ports in udp_dport (UDP_JUNK_PORTS); edit src/common/config.h and rebuild if needed";
+    }
 #endif
     return NULL;
 }

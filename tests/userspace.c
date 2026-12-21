@@ -1308,7 +1308,7 @@ static void test_daemon_audit_logger(void)
     cfg.verbose = 1;
     free(cfg.log_file);
     cfg.log_file = strdup(log_tmp);
-    cfg.filters_cnt = 2;
+    cfg.filters_cnt = 6;
     cfg.filters[0].set = 1;
     cfg.filters[0].action = 1;
     cfg.filters[0].tcp.enabled = 1;
@@ -1316,22 +1316,58 @@ static void test_daemon_audit_logger(void)
     cfg.filters[1].set = 1;
     cfg.filters[1].action = 1;
     cfg.filters[1].tcp.enabled = 1;
-    cfg.filters[1].tcp.dport = strdup("23");
+    cfg.filters[1].tcp.dport = strdup("22-23");
+    cfg.filters[2].set = 1;
+    cfg.filters[2].action = 1;
+    cfg.filters[2].tcp.enabled = 1;
+    cfg.filters[2].tcp.dport = strdup("443");
+    cfg.filters[3].set = 1;
+    cfg.filters[3].action = 1;
+    cfg.filters[3].tcp.enabled = 1;
+    cfg.filters[3].tcp.dport = strdup("443");
+    cfg.filters[4].set = 1;
+    cfg.filters[4].action = 1;
+    cfg.filters[4].udp.enabled = 1;
+    cfg.filters[4].udp.dport = strdup("5060");
+    cfg.filters[5].set = 1;
+    cfg.filters[5].action = 1;
+    cfg.filters[5].udp.enabled = 1;
+    cfg.filters[5].udp.sport = strdup("1900");
 
     log_sync_sink(cfg.log_file);
     audit_set_logger(test_audit_log_cb);
     u8 dead[MAX_FILTERS] = {0};
-    assert(audit_filters(&cfg, dead) >= 2);
-    assert(dead[1] == 1);
+    assert(audit_filters(&cfg, dead) >= 4);
+#if defined(ENABLE_TCP_JUNK_FILTER) && defined(ENABLE_OUTBOUND_BYPASS)
+    assert(dead[0] == 1); // tcp_dport=23 is entirely in TCP_JUNK_PORTS
+    assert(dead[1] == 0); // tcp_dport=22-23 partially overlaps; port 22 is live
+#endif
+    assert(dead[2] == 0);
+    assert(dead[3] == 1); // shadowed by filter #3
+#if defined(ENABLE_UDP_JUNK_FILTER) && defined(ENABLE_OUTBOUND_BYPASS)
+    assert(dead[4] == 1); // udp_dport=5060 is entirely in UDP_JUNK_PORTS
+#endif
+#ifdef ENABLE_UDP_JUNK_FILTER
+    assert(dead[5] == 1); // udp_sport=1900 is entirely in UDP_AMP_SPORTS
+#endif
     audit_set_logger(NULL);
     log_close();
 
-    char buf[4096] = {0};
+    char buf[8192] = {0};
     ssize_t n = pread(fd, buf, sizeof(buf) - 1, 0);
     assert(n > 0);
     assert(strstr(buf, "[WARNING] [audit] Filter #1 ALLOW tcp_dport=23 overlaps TCP_JUNK_PORTS") != NULL);
-    assert(strstr(buf, "[WARNING] [audit] Filter #2 (ALLOW) is completely shadowed") != NULL);
-    assert(strstr(buf, "[INFO] [audit] Filter #2 is dead and will be skipped at load time") != NULL);
+    assert(strstr(buf, "[WARNING] [audit] Filter #4 (ALLOW) is completely shadowed") != NULL);
+    assert(strstr(buf, "[INFO] [audit] Filter #4 is dead and will be skipped at load time") != NULL);
+#if defined(ENABLE_TCP_JUNK_FILTER) && defined(ENABLE_OUTBOUND_BYPASS)
+    assert(strstr(buf, "Stage 5 rejects all ports in tcp_dport (TCP_JUNK_PORTS)") != NULL);
+#endif
+#if defined(ENABLE_UDP_JUNK_FILTER) && defined(ENABLE_OUTBOUND_BYPASS)
+    assert(strstr(buf, "Stage 6 rejects all ports in udp_dport (UDP_JUNK_PORTS)") != NULL);
+#endif
+#ifdef ENABLE_UDP_JUNK_FILTER
+    assert(strstr(buf, "Stage 6 rejects all ports in udp_sport (UDP_AMP_SPORTS)") != NULL);
+#endif
 
     close(fd);
     unlink(log_tmp);
