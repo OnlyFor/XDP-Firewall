@@ -76,7 +76,7 @@
 
 // 默认共享限速计数。开启后，IP、流、未连接 UDP、SYN/QUIC Initial、ICMP 等限速按 CPU 计数，
 // 包括相应的端口桶和全局桶。跨核流量可能合计超过配置阈值，内存随 possible_cpus 增加。
-// BPF_F_NO_COMMON_LRU 将淘汰队列按核分开，放行授权、封禁、扫描次数和异常积分仍跨核共享。
+// BPF_F_NO_COMMON_LRU 仅用于按核限速表以消除淘汰锁竞争；放行授权、封禁、扫描次数、异常积分与日志去重表仍共享容量与淘汰队列。
 // #define ENABLE_PERCPU_LRU
 
 // Enables IPv6.

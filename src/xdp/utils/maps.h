@@ -197,7 +197,6 @@ struct
 {
     __uint(type, BPF_MAP_TYPE_LRU_HASH);
     __uint(max_entries, OUTBOUND_BYPASS_LOG_MAX);
-    XDP_LRU_FLAGS
     __type(key, allow_key4_t);
     __type(value, u64);
 } map_outbound_log SEC(".maps");
@@ -207,7 +206,6 @@ struct
 {
     __uint(type, BPF_MAP_TYPE_LRU_HASH);
     __uint(max_entries, OUTBOUND_BYPASS_LOG_MAX);
-    XDP_LRU_FLAGS
     __type(key, allow_key6_t);
     __type(value, u64);
 } map_outbound_log6 SEC(".maps");
@@ -310,7 +308,6 @@ struct
 {
     __uint(type, BPF_MAP_TYPE_LRU_HASH);
     __uint(max_entries, PORT_SCAN_RL_MAX);
-    XDP_LRU_FLAGS
     __type(key, u32);
     __type(value, port_scan_state_t);
 } map_port_scan SEC(".maps");
@@ -320,7 +317,6 @@ struct
 {
     __uint(type, BPF_MAP_TYPE_LRU_HASH);
     __uint(max_entries, PORT_SCAN_RL_MAX);
-    XDP_LRU_FLAGS
     __type(key, u128);
     __type(value, port_scan_state_t);
 } map_port_scan6 SEC(".maps");
@@ -332,7 +328,6 @@ struct
 {
     __uint(type, BPF_MAP_TYPE_LRU_HASH);
     __uint(max_entries, ABUSE_STRIKE_RL_MAX);
-    XDP_LRU_FLAGS
     __type(key, u32);
     __type(value, abuse_state_t);
 } map_abuse SEC(".maps");
@@ -342,7 +337,6 @@ struct
 {
     __uint(type, BPF_MAP_TYPE_LRU_HASH);
     __uint(max_entries, ABUSE_STRIKE_RL_MAX);
-    XDP_LRU_FLAGS
     __type(key, u128);
     __type(value, abuse_state_t);
 } map_abuse6 SEC(".maps");
@@ -361,7 +355,6 @@ struct
 {
     __uint(type, BPF_MAP_TYPE_LRU_HASH);
     __uint(max_entries, ALLOW_FLOW_CAPACITY);
-    XDP_LRU_FLAGS
     __type(key, allow_key4_t);
     __type(value, allow_value_t);
 } map_allow SEC(".maps");
@@ -370,7 +363,6 @@ struct
 {
     __uint(type, BPF_MAP_TYPE_LRU_HASH);
     __uint(max_entries, MAX_ALLOW);
-    XDP_LRU_FLAGS
     __type(key, u32);
     __type(value, shield_value_t);
 } map_allow_ip SEC(".maps");
@@ -401,7 +393,6 @@ struct
 {
     __uint(type, BPF_MAP_TYPE_LRU_HASH);
     __uint(max_entries, ALLOW_FLOW_CAPACITY);
-    XDP_LRU_FLAGS
     __type(key, allow_key6_t);
     __type(value, allow_value_t);
 } map_allow6 SEC(".maps");
@@ -410,7 +401,6 @@ struct
 {
     __uint(type, BPF_MAP_TYPE_LRU_HASH);
     __uint(max_entries, MAX_ALLOW);
-    XDP_LRU_FLAGS
     __type(key, u128);
     __type(value, shield_value_t);
 } map_allow_ip6 SEC(".maps");
