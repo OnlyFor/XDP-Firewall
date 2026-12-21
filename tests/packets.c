@@ -4025,6 +4025,24 @@ int main(void)
         ack6_ip->payload_len = htons(24);
         assert(run(ack6_pkt, ack6_len + 4) == XDP_PASS);
         assert(!mock_allow6[0].used && mock_allow_ip6[0].used);
+#ifdef ENABLE_ABUSE_STRIKES
+        // A server-initiated close can refund only its own IPv6 tuple.
+        mock_reset_allow_ip();
+        mock_reset_abuse();
+        assert(run(ack6_pkt, ack6_len + 4) == XDP_PASS);
+        abuse_state_t *pending6 = lookup(&map_abuse6, &ack6_ip->saddr);
+        assert(pending6 && abuse_points(pending6) == ABUSE_WEIGHT_HALF_SYN);
+        mock_sock.state = BPF_TCP_FIN_WAIT1;
+        ack6_tcp->syn = 0;
+        ack6_tcp->ack = 1;
+        ack6_tcp->source = htons(54323);
+        assert(run(ack6_pkt, ack6_len + 4) == XDP_PASS);
+        assert(abuse_points(pending6) == ABUSE_WEIGHT_HALF_SYN);
+        ack6_tcp->source = port6;
+        assert(run(ack6_pkt, ack6_len + 4) == XDP_PASS);
+        assert(!pending6->tally && !mock_allow6[0].used && !mock_allow_ip6[0].used);
+        mock_sock.state = BPF_TCP_LISTEN;
+#endif
         ack6_tcp->syn = 0;
         ack6_tcp->ack = 1;
         ack6_tcp->doff = 5;
@@ -5091,6 +5109,33 @@ int main(void)
                 assert(st_probe && st_probe->tally == 0 && st_probe->last_syn_ts == mock_time_ns);
             }
             assert(counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE] == ab_cnt_probe && mock_block_updates == ab_blks_probe);
+            // Server closes before any inbound ESTABLISHED packet. The handshake
+            // ACK cannot refund, but the peer's reply to our FIN can.
+            mock_reset_allow_ip();
+            mock_reset_abuse();
+            for (int k = 0; k < 6; k++)
+            {
+                mock_time_ns += 10 * NANO_TO_SEC;
+                ot->source = htons(35000 + k);
+                ot->syn = 1; ot->ack = ot->fin = ot->rst = 0;
+                mock_sock.state = BPF_TCP_LISTEN;
+                assert(run(ort, ort_len) == XDP_PASS);
+                abuse_state_t *pending = lookup(&map_abuse, &ab_src);
+                assert(pending && abuse_points(pending) == ABUSE_WEIGHT_HALF_SYN);
+                ot->syn = 0; ot->ack = 1;
+                mock_sock.state = BPF_TCP_NEW_SYN_RECV;
+                assert(run(ort, ort_len) == XDP_PASS);
+                assert(abuse_points(pending) == ABUSE_WEIGHT_HALF_SYN);
+                mock_sock.state = k & 1 ? BPF_TCP_FIN_WAIT2 : BPF_TCP_FIN_WAIT1;
+                ot->fin = k % 3 == 1;
+                ot->rst = k % 3 == 2;
+                allow_key4_t key = {.src_ip = ab_src, .dst_ip = ab_dst, .src_port = ot->source,
+                                    .dst_port = ot->dest, .protocol = IPPROTO_TCP};
+                assert(run(ort, ort_len) == XDP_PASS);
+                assert(!pending->tally && pending->last_syn_ts == mock_time_ns);
+                assert(!lookup(&map_allow, &key) && !lookup(&map_allow_ip, &ab_src));
+            }
+            assert(mock_block_updates == ab_blks_probe);
             // Unrelated malformed score (+3) + SYN (+2) = 5; FIN+ACK refunds only 2 (-> 3),
             // and a replayed FIN+ACK must not deduct again.
             mock_reset_abuse();
@@ -5107,6 +5152,38 @@ int main(void)
             assert(st_mix->tally == ABUSE_WEIGHT_MALFORMED && st_mix->last_syn_ts == mock_time_ns);
             assert(run(ort, ort_len) == XDP_PASS);
             assert(st_mix->tally == ABUSE_WEIGHT_MALFORMED && st_mix->last_syn_ts == mock_time_ns);
+            // Another connection from this IP can acquire a shield while our
+            // SYN is pending. Our close must neither renew it nor evict its flow.
+            mock_time_ns += 2 * NANO_TO_SEC;
+            ot->source = htons(36000);
+            ot->syn = 1; ot->ack = ot->fin = 0;
+            mock_sock.state = BPF_TCP_LISTEN;
+            assert(run(ort, ort_len) == XDP_PASS);
+            ot->source = htons(36001);
+            ot->syn = 0; ot->ack = 1;
+            mock_sock.state = BPF_TCP_ESTABLISHED;
+            assert(run(ort, ort_len) == XDP_PASS);
+            assert(abuse_points(st_mix) == ABUSE_WEIGHT_MALFORMED + ABUSE_WEIGHT_HALF_SYN);
+            shield_value_t *shared = lookup(&map_allow_ip, &ab_src);
+            assert(shared && shield_valid(shared, mock_time_ns));
+            shield_value_t original = *shared;
+            mock_time_ns += NANO_TO_SEC;
+            ot->source = htons(36000);
+            mock_sock.state = BPF_TCP_FIN_WAIT1;
+            assert(run(ort, ort_len) == XDP_PASS);
+            assert(st_mix->tally == ABUSE_WEIGHT_MALFORMED);
+            mock_sock.state = BPF_TCP_FIN_WAIT2;
+            ot->fin = 1;
+            assert(run(ort, ort_len) == XDP_PASS);
+            assert(st_mix->tally == ABUSE_WEIGHT_MALFORMED);
+            shared = lookup(&map_allow_ip, &ab_src);
+            assert(shared && !memcmp(shared, &original, sizeof(original)));
+            ot->source = htons(36001);
+            ot->fin = 0;
+            mock_sock.state = BPF_TCP_ESTABLISHED;
+            u64 hits = counters.cnt[XDP_REASON_ALLOW_CACHE];
+            assert(run(ort, ort_len) == XDP_PASS && counters.cnt[XDP_REASON_ALLOW_CACHE] == hits + 1);
+            mock_reset_allow_ip();
             // f) Short allow_time (5s) with normal data connections every 8s: ESTABLISHED ACK
             //    refunds the pending SYN before seeding the cache, so cached FIN+ACK never causes a ban.
             mock_reset_abuse();

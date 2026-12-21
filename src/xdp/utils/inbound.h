@@ -15,7 +15,7 @@
 #define INBOUND_TCP_NO_LISTENER 3
 #define INBOUND_TCP_ESTABLISHED 4
 #define INBOUND_TCP_LISTEN_SYN        5
-#define INBOUND_TCP_ESTABLISHED_CLOSE 6
+#define INBOUND_TCP_REFUND_ONLY       6
 
 #ifdef ENABLE_TCP_INBOUND_SOCK_CHECK
 static __always_inline int classify_orphan_tcp(const struct tcphdr *tcp, int is_pure_syn)
@@ -33,19 +33,21 @@ static __always_inline int classify_inbound_tcp(struct bpf_sock *sk, struct tcph
                                                 void *ip, u32 ip_len, int can_check_cookie)
 {
     u32 state = sk->state;
-    if (state == BPF_TCP_ESTABLISHED && !tcp->syn)
-    {
-        if (tcp->ack && !tcp->rst && !tcp->fin)
-        {
-            return INBOUND_TCP_ESTABLISHED;
-        }
-        if (tcp->fin || tcp->rst)
-        {
-            return INBOUND_TCP_ESTABLISHED_CLOSE;
-        }
-    }
     if (state != BPF_TCP_LISTEN)
     {
+        if (state == BPF_TCP_ESTABLISHED)
+        {
+            if (tcp->syn) return INBOUND_TCP_OK;
+            if (tcp->ack && !tcp->rst && !tcp->fin) return INBOUND_TCP_ESTABLISHED;
+            if (tcp->fin || tcp->rst) return INBOUND_TCP_REFUND_ONLY;
+        }
+#if defined(ENABLE_ABUSE_STRIKES) && defined(ENABLE_ALLOW_CACHE)
+        // The server can send FIN before the first post-handshake packet.
+        // A reply in FIN_WAIT can refund the SYN without granting trust.
+        else if ((state == BPF_TCP_FIN_WAIT1 || state == BPF_TCP_FIN_WAIT2) &&
+                 !tcp->syn && (tcp->ack || tcp->fin || tcp->rst))
+            return INBOUND_TCP_REFUND_ONLY;
+#endif
         return INBOUND_TCP_OK;
     }
     int verdict = classify_orphan_tcp(tcp, tcp_is_pure_syn(tcp));

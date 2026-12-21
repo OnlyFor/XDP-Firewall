@@ -379,9 +379,9 @@ static __always_inline int check_allow_guards(
 #ifdef ENABLE_TCP_INBOUND_SOCK_CHECK
 #if defined(ENABLE_ABUSE_STRIKES) && defined(ENABLE_ALLOW_CACHE)
             // Refund before an established ACK can seed the tuple cache.
-            // A connect-only probe may close before sending any such ACK.
+            // Either peer can close before that ACK. Closing states stay PASS_ONLY.
             if (shield_ttl && (inbound_state == INBOUND_TCP_ESTABLISHED ||
-                               inbound_state == INBOUND_TCP_ESTABLISHED_CLOSE))
+                               inbound_state == INBOUND_TCP_REFUND_ONLY))
             {
                 u64 tag = abuse_syn_tag(iph, dst_ip6, ntohs(src_port), ntohs(dst_port));
                 if (iph) abuse_refund_syn4(iph->saddr, tag, now);

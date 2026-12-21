@@ -681,6 +681,12 @@ At 10 points it attempts a 900-second source ban across services.
 * A pure SYN to a listener adds 2 points at most once per second when
   its ALLOW rule permits caching and the packet is within cache limits.
   This heuristic requires inbound socket checks and the allow cache.
+  Each source has one pending SYN credit. A matching non-SYN ACK, FIN
+  or RST seen in ESTABLISHED, FIN_WAIT1 or FIN_WAIT2 can refund it once
+  while the rule remains cacheable. This covers services that send FIN
+  immediately after accepting a connection. The handshake ACK alone
+  cannot refund points. Closing packets never grant a cache entry or
+  IP shield through this check.
   It does not prove handshake failure. Retransmissions and shared NAT
   clients can contribute to the same score.
 
