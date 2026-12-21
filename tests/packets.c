@@ -2141,6 +2141,52 @@ static void test_outbound_bypass(void)
 }
 #endif
 
+#ifdef ENABLE_UDP_JUNK_FILTER
+static void check_udp_mcast_log(struct ethhdr *eth, struct udphdr *udp)
+{
+    *udp = (struct udphdr){.source = htons(53001), .dest = htons(5353),
+                           .len = htons(sizeof(*udp)), .check = htons(1)};
+    u64 drops = counters.cnt[XDP_REASON_DROP_UDP_MCAST_DST];
+    int logs = mock_log_submits;
+    assert(run(eth, (u8 *)(udp + 1) - (u8 *)eth) == XDP_DROP);
+    assert(counters.cnt[XDP_REASON_DROP_UDP_MCAST_DST] == drops + 1);
+#if JUNK_FILTER_BLOCK_TIME > 0 && defined(ENABLE_FILTER_LOGGING)
+    assert(mock_log_submits == logs + 1);
+    assert(mock_log_event.filter_id == -(int)XDP_REASON_DROP_UDP_MCAST_DST);
+    assert(mock_log_event.protocol == IPPROTO_UDP);
+    assert(mock_log_event.src_port == udp->source && mock_log_event.dst_port == udp->dest);
+#else
+    assert(mock_log_submits == logs);
+#endif
+}
+
+static void test_udp_mcast_logs(void)
+{
+    _Alignas(8) u8 storage[2 + sizeof(struct ethhdr) + sizeof(struct ipv6hdr) + sizeof(struct udphdr)] = {0};
+    struct ethhdr *eth = (void *)(storage + 2);
+    eth->h_proto = htons(ETH_P_IP);
+    struct iphdr *ip = (void *)(eth + 1);
+    *ip = (struct iphdr){.version = 4, .ihl = 5, .ttl = 64, .protocol = IPPROTO_UDP,
+                         .tot_len = htons(sizeof(*ip) + sizeof(struct udphdr)),
+                         .saddr = htonl(0xc0000201), .daddr = htonl(0xe00000fb)};
+    check_udp_mcast_log(eth, (void *)(ip + 1));
+    ip->saddr = htonl(0xc0000202);
+    ip->daddr = htonl(0xffffffff);
+    check_udp_mcast_log(eth, (void *)(ip + 1));
+#ifdef ENABLE_IPV6
+    eth->h_proto = htons(ETH_P_IPV6);
+    struct ipv6hdr *ip6 = (void *)(eth + 1);
+    *ip6 = (struct ipv6hdr){.version = 6, .hop_limit = 64, .nexthdr = IPPROTO_UDP,
+                            .payload_len = htons(sizeof(struct udphdr))};
+    ip6->saddr.s6_addr[0] = 0x20;
+    ip6->daddr.s6_addr[0] = 0xff;
+    ip6->daddr.s6_addr[1] = 2;
+    ip6->daddr.s6_addr[15] = 0xfb;
+    check_udp_mcast_log(eth, (void *)(ip6 + 1));
+#endif
+}
+#endif
+
 static void test_fragments_and_lengths(void)
 {
     // A valid-sized first fragment and a late fragment must both stop before
@@ -2583,6 +2629,9 @@ int main(void)
 #endif
     test_block_merge();
     test_fragments_and_lengths();
+#ifdef ENABLE_UDP_JUNK_FILTER
+    test_udp_mcast_logs();
+#endif
     // Ethernet's 14-byte header needs two bytes of headroom for aligned IP/L4.
     _Alignas(8) unsigned char storage[130] = {0};
     unsigned char *packet = storage + 2;

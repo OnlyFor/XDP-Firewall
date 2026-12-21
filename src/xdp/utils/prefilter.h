@@ -602,18 +602,18 @@ static __always_inline int prefilter_udp_junk(
         return XDP_DROP;
     }
 
+    u16 dport = ntohs(udph_j->dest);
+    u16 sport = ntohs(udph_j->source);
+
     // 2. Multicast/broadcast destination check (fallback when my_ips/my_ip6s is not configured).
     if (is_mcast_or_bcast_dst(iph, iph6))
     {
 #if JUNK_FILTER_BLOCK_TIME > 0
-        junk_block_src(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_UDP, 0, 0, XDP_REASON_DROP_UDP_MCAST_DST);
+        junk_block_src(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_UDP, sport, dport, XDP_REASON_DROP_UDP_MCAST_DST);
 #endif
         inc_pkt_stats(stats, XDP_REASON_DROP_UDP_MCAST_DST);
         return XDP_DROP;
     }
-
-    u16 dport = ntohs(udph_j->dest);
-    u16 sport = ntohs(udph_j->source);
 
     // ---- Step B: Local policy rejects port 0, including an omitted UDP source port ----
     if (dport == 0 || sport == 0)
