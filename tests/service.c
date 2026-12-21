@@ -109,5 +109,28 @@ int main(void)
     assert(finish_service_cleanup(record, &state, 0, 1) == EXIT_FAILURE);
     assert(owner_checks == 2 && access(record, F_OK) && errno == ENOENT);
     assert(finish_service_cleanup(record, &state, 0, 0) == EXIT_SUCCESS);
+
+    // Verify systemd Type=notify datagram delivery without libsystemd.
+    unsetenv("NOTIFY_SOCKET");
+    assert(notify_service("READY=1") == 0);
+    char sock_dir[] = "/tmp/xdpfw-notify-XXXXXX";
+    assert(mkdtemp(sock_dir) != NULL);
+    char sock_path[108];
+    snprintf(sock_path, sizeof(sock_path), "%s/notify.sock", sock_dir);
+    int srv = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    assert(srv >= 0);
+    struct sockaddr_un un = {.sun_family = AF_UNIX};
+    strcpy(un.sun_path, sock_path);
+    assert(bind(srv, (struct sockaddr *)&un, (socklen_t)(offsetof(struct sockaddr_un, sun_path) + strlen(sock_path) + 1)) == 0);
+    assert(setenv("NOTIFY_SOCKET", sock_path, 1) == 0);
+    assert(notify_service("READY=1") == 0);
+    char nbuf[64] = {0};
+    ssize_t nrecv = recv(srv, nbuf, sizeof(nbuf) - 1, 0);
+    assert(nrecv == 7 && strcmp(nbuf, "READY=1") == 0);
+    unsetenv("NOTIFY_SOCKET");
+    close(srv);
+    unlink(sock_path);
+    rmdir(sock_dir);
+
     puts("Service ownership regression tests passed.");
 }

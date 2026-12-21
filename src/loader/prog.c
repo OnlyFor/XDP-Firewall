@@ -970,6 +970,7 @@ int main(int argc, char *argv[])
     }
 
     close(lock);
+    notify_service("READY=1");
 
     // Receive CPU count for stats map parsing.
     int cpus = libbpf_num_possible_cpus();
@@ -1066,7 +1067,22 @@ int main(int argc, char *argv[])
 
         // Check for auto-update.
         int manual_reload = reload_req;
-        if (manual_reload) reload_req = 0;
+        if (manual_reload)
+        {
+            reload_req = 0;
+            struct timespec ts;
+            if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0 && ts.tv_sec >= 0)
+            {
+                char msg[96];
+                u64 usec = (u64)ts.tv_sec * 1000000ULL + (u64)ts.tv_nsec / 1000ULL;
+                snprintf(msg, sizeof(msg), "RELOADING=1\nMONOTONIC_USEC=%llu", (unsigned long long)usec);
+                notify_service(msg);
+            }
+            else
+            {
+                notify_service("RELOADING=1");
+            }
+        }
         if (manual_reload || (cfg.update_time > 0 && (now_ms - last_update_check_ms) >= (u64)cfg.update_time * 1000ULL))
         {
             log_msg(&cfg, 6, 0, "Checking for config updates...");
@@ -1074,9 +1090,11 @@ int main(int argc, char *argv[])
             // Re-stat after taking the lock so a waiting CLI writer cannot be overwritten.
             int stat_err = stat(cli.cfg_file, &conf_stat);
             int changed = manual_reload || (!stat_err && !same_config(&conf_stat, &last_config));
+            int reload_ok = 1;
             if (stat_err || (changed && (lock = lock_policy()) < 0))
             {
                 reload_failed(&cfg);
+                reload_ok = 0;
             }
             else if (changed)
             {
@@ -1093,6 +1111,7 @@ int main(int argc, char *argv[])
                 {
                     reload_failed(&cfg);
                     free_cfg(&candidate);
+                    reload_ok = 0;
                 }
                 else
                 {
@@ -1132,6 +1151,12 @@ int main(int argc, char *argv[])
 #endif
                 }
                 close(lock);
+            }
+
+            if (manual_reload)
+            {
+                notify_service(reload_ok ? "STATUS=Active\nREADY=1"
+                                         : "STATUS=Config reload failed; previous policy retained\nREADY=1");
             }
 
             // Update last updated variable.
@@ -1213,6 +1238,7 @@ int main(int argc, char *argv[])
     }
     doing_stats = 0;
 
+    notify_service("STOPPING=1");
     log_msg(&cfg, 2, 0, "Cleaning up...");
 
 #if defined(ENABLE_FILTERS) && defined(ENABLE_FILTER_LOGGING)

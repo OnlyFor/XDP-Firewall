@@ -45,6 +45,8 @@ int record_service(struct bpf_object *obj, int stats, const int indices[MAX_INTE
     return record_error;
 }
 
+int notify_service(const char *state) { (void)state; return 0; }
+
 static int allow_auto_mode = 0, last_detach_skb = -1;
 
 int mock_attach_xdp(struct xdp_program *prog, char **mode, int index, int detach, int skb, int offload)

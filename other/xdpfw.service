@@ -9,6 +9,7 @@ StartLimitBurst=15
 
 [Service]
 
+Type=notify
 IPAccounting=yes
 
 # reduce memory

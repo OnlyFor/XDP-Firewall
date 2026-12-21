@@ -2,9 +2,12 @@
 #include <loader/utils/blocks.h>
 #include <loader/utils/logging.h>
 #include <fcntl.h>
+#include <stddef.h>
 #include <unistd.h>
 #include <sys/file.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 
 // The unit gives each invocation a private, root-only directory in /run.
 // Record the unique stats map *before* attach, even when pin_maps is false.
@@ -236,6 +239,35 @@ static int finish_service_cleanup(const char *path, const struct service_state *
         if (!err && unlink(path) && errno != ENOENT) err = 1;
     }
     return err || checkpoint_error ? EXIT_FAILURE : EXIT_SUCCESS;
+}
+
+int notify_service(const char *state)
+{
+    const char *path = getenv("NOTIFY_SOCKET");
+    if (!state || !*state || !path || (path[0] != '/' && path[0] != '@'))
+        return 0;
+
+    size_t len = strlen(path);
+    struct sockaddr_un addr = {.sun_family = AF_UNIX};
+    if (len == 0 || len >= sizeof(addr.sun_path))
+        return -1;
+
+    int fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    if (fd < 0)
+        return -1;
+
+    memcpy(addr.sun_path, path, len + 1);
+    socklen_t addrlen = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + len + 1);
+    if (path[0] == '@')
+    {
+        addr.sun_path[0] = '\0';
+        addrlen--;
+    }
+
+    ssize_t sent = sendto(fd, state, strlen(state), MSG_NOSIGNAL,
+                          (const struct sockaddr *)&addr, addrlen);
+    close(fd);
+    return sent < 0 ? -1 : 0;
 }
 
 int cleanup_service(void)
