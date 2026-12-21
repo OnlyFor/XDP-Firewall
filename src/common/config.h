@@ -592,7 +592,7 @@ UDP_JUNK_PORTS(JUNK_ASSERT_NO_OUTBOUND_OVERLAP_PORT, JUNK_ASSERT_NO_OUTBOUND_OVE
 
 // 慢路径异常行为综合积分（Abuse Strike Counter，默认开启；阈值设为 0 即编译期关闭）：
 //   - 仅作用于无 map_allow_ip 护盾且非显式白名单的慢路径异常行为，正常已建连流量零开销：
-//     1. 畸形协议包（QUIC_INVALID、畸形 TCP SYN Options）：+3 分（60s 内 4 次触发封禁）；
+//     1. 畸形协议包（QUIC_INVALID、无选项/畸形 SYN Options、无 TFO 的 SYN+Data）：+3 分（60s 内 4 次触发封禁）；
 //     2. 无连接孤儿 TCP 包（孤儿 RST/SYN+ACK/ACK）：+2 分（60s 内 5 次触发封禁）；
 //     3. 持续半开纯 SYN（仅在开启 ALLOW_CACHE 与入站 TCP 检查时生效，按 1 秒去重豁免冷启动并发）：+2 分（60s 内跨 5 秒无建连触发封禁）。
 #define ABUSE_STRIKE_THRESHOLD   10    // 窗口内触发封禁的积分阈值（>= 2 启用，0 = 关闭）

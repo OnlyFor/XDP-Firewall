@@ -497,27 +497,37 @@ static __always_inline int prefilter_tcp_junk(
             return drop_with_reason(stats, XDP_REASON_DROP_TCP_BAD_SYN);
         }
 
-        // Local policy drops optionless pure SYNs without a ban for missing options alone.
+        // Drop optionless pure SYNs, malformed SYN options, and SYN+Data without a TFO cookie
+        // without an immediate ban; repeated unshielded probes escalate via abuse strikes.
+        xdp_reason_t syn_bad = XDP_REASON_NONE;
         if (tcph_j->doff == 5)
         {
-            return drop_with_reason(stats, XDP_REASON_DROP_TCP_BAD_SYN);
+            syn_bad = XDP_REASON_DROP_TCP_BAD_SYN;
         }
-
-        int syn_opts = tcp_inspect_syn_options(tcph_j, data_end);
-        if (unlikely(syn_opts < 0))
+        else
+        {
+            int syn_opts = tcp_inspect_syn_options(tcph_j, data_end);
+            if (unlikely(syn_opts < 0))
+            {
+                syn_bad = XDP_REASON_DROP_TCP_BAD_SYN;
+            }
+            else
+            {
+                u16 tcp_payload = l4_len - (u16)(tcph_j->doff * 4);
+                if (unlikely(tcp_payload > 0 && syn_opts != TCP_SYN_OPTS_TFO))
+                {
+                    syn_bad = XDP_REASON_DROP_TCP_SYN_DATA;
+                }
+            }
+        }
+        if (unlikely(syn_bad != XDP_REASON_NONE))
         {
 #ifdef ENABLE_ABUSE_STRIKES
             if (abuse_drop(stats, iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP, sport, dport,
                            ABUSE_WEIGHT_MALFORMED, 0))
                 return XDP_DROP;
 #endif
-            return drop_with_reason(stats, XDP_REASON_DROP_TCP_BAD_SYN);
-        }
-
-        u16 tcp_payload = l4_len - (u16)(tcph_j->doff * 4);
-        if (unlikely(tcp_payload > 0 && syn_opts != TCP_SYN_OPTS_TFO))
-        {
-            return drop_with_reason(stats, XDP_REASON_DROP_TCP_SYN_DATA);
+            return drop_with_reason(stats, syn_bad);
         }
 
         // Global pure-SYN flood cap runs in Stage 5 before inbound LRU/filter work.

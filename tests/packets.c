@@ -5002,6 +5002,27 @@ int main(void)
             assert(run(ort, ort_len) == XDP_DROP);
             assert(counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE] == ab_cnt3 + 1 && mock_block_updates == ab_blks3 + 1);
 #endif
+#ifdef ENABLE_TCP_JUNK_FILTER
+            // d) Mixed optionless pure SYN (doff=5) + non-TFO SYN+Data share the +3 malformed score:
+            //    2x optionless SYN (+6) + 1x SYN+Data (+3) = 9 (drop-only), 2nd SYN+Data (+3 = 12) bans.
+            mock_reset_abuse();
+            mock_time_ns += 2 * NANO_TO_SEC;
+            ot->rst = 0; ot->syn = 1; ot->doff = 5;
+            oi->tot_len = htons(sizeof(*oi) + 20);
+            size_t optless_len = sizeof(*oe) + sizeof(*oi) + 20;
+            u64 ab_cnt4 = counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE];
+            int ab_blks4 = mock_block_updates;
+            assert(run(ort, optless_len) == XDP_DROP);
+            assert(run(ort, optless_len) == XDP_DROP);
+            // Switch to doff=6 (4B EOL options) + 4B payload without TFO cookie.
+            ot->doff = 6;
+            oi->tot_len = htons(sizeof(*oi) + 28);
+            size_t syndata_len = sizeof(*oe) + sizeof(*oi) + 28;
+            assert(run(ort, syndata_len) == XDP_DROP);
+            assert(counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE] == ab_cnt4 && mock_block_updates == ab_blks4);
+            assert(run(ort, syndata_len) == XDP_DROP);
+            assert(counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE] == ab_cnt4 + 1 && mock_block_updates == ab_blks4 + 1);
+#endif
 #endif
             mock_reset_abuse();
             mock_has_sock = 0;
