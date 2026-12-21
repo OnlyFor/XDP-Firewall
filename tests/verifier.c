@@ -32,17 +32,21 @@ static int verify(const char *path)
     struct bpf_object *obj = bpf_object__open_file(path, NULL);
     if (libbpf_get_error(obj)) return 1;
     struct bpf_program *prog = bpf_object__find_program_by_name(obj, "xdp_prog_main");
+    struct bpf_program *sockops = bpf_object__find_program_by_name(obj, "xdpfw_sockops_passive");
     struct bpf_prog_info info = {0};
     __u32 size = sizeof(info);
     char log[65536] = {0};
+    char sockops_log[16384] = {0};
     int failed = !prog || bpf_program__set_log_buf(prog, log, sizeof(log)) ||
                  bpf_program__set_log_level(prog, VERIFIER_STATS) ||
                  bpf_program__set_type(prog, BPF_PROG_TYPE_XDP) ||
                  bpf_program__set_flags(prog, BPF_F_XDP_HAS_FRAGS) ||
+                 (sockops && (bpf_program__set_log_buf(sockops, sockops_log, sizeof(sockops_log)) ||
+                              bpf_program__set_log_level(sockops, VERIFIER_STATS))) ||
                  bpf_object__load(obj) ||
                  bpf_obj_get_info_by_fd(bpf_program__fd(prog), &info, &size);
     if (failed)
-        fprintf(stderr, "%s[FAIL] %s could not be loaded or inspected\n", log, path);
+        fprintf(stderr, "%s%s[FAIL] %s could not be loaded or inspected\n", log, sockops_log, path);
     else
     {
         printf("[OK] %s", path);
@@ -58,6 +62,13 @@ static int verify(const char *path)
         if (info.jited_prog_len)
             printf(" jit_bytes=%u", info.jited_prog_len);
         print_stack(log);
+        if (sockops)
+        {
+            struct bpf_prog_info so_info = {0};
+            __u32 so_size = sizeof(so_info);
+            if (!bpf_obj_get_info_by_fd(bpf_program__fd(sockops), &so_info, &so_size))
+                printf(" sockops_insns=%u", so_info.verified_insns);
+        }
         putchar('\n');
     }
     bpf_object__close(obj);

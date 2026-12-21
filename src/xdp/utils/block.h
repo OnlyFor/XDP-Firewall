@@ -601,8 +601,10 @@ static __always_inline int abuse_strike_update(void *map, const void *key, u32 w
         }
         if (is_syn)
         {
+            // 3s cooldown prevents normal TCP SYN exponential backoff (0s, 1s, 3s, 7s, 15s)
+            // during brief return-path loss from reaching the ban threshold on a single flow.
             u64 last = *(volatile u64 *)&st->last_syn_ts;
-            if ((last && now < last + NANO_TO_SEC) ||
+            if ((last && now < last + 3ULL * NANO_TO_SEC) ||
                 __sync_val_compare_and_swap(&st->last_syn_ts, last, now) != last)
                 return 0;
         }
@@ -635,8 +637,9 @@ static __always_inline int abuse_strike_update(void *map, const void *key, u32 w
         .last_syn_ts = is_syn ? now : 0,
         .tally = init_tally,
     };
-    if (st) *st = init;
-    else bpf_map_update_elem(map, key, &init, BPF_NOEXIST);
+    // Use BPF_ANY on expired entries so the kernel swaps a fresh RCU node
+    // instead of tearing fields concurrently read by sock_ops.
+    bpf_map_update_elem(map, key, &init, st ? BPF_ANY : BPF_NOEXIST);
     return (weight >= ABUSE_STRIKE_THRESHOLD) ? (int)weight : 0;
 }
 
@@ -690,24 +693,31 @@ static __noinline int abuse_ban6(const u128 *src_ip6, const u128 *dst_ip6, u64 n
 #endif
 
 #if defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && defined(ENABLE_ALLOW_CACHE)
+static __always_inline int sockops_refund_active(void)
+{
+    u32 zero = 0;
+    u32 *active = bpf_map_lookup_elem(&map_sockops_active, &zero);
+    return active && *active != 0;
+}
+
 // Called from BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB once the kernel TCP stack
-// validates the 3-way handshake ACK. Refunds up to ABUSE_WEIGHT_HALF_SYN from
-// pending_syn and total score together so malformed/orphan points stay intact.
-static __always_inline void abuse_refund_syn_impl(void *map, const void *key, u64 now)
+// validates the 3-way handshake ACK. Clears all pending_syn points for this
+// source (covering earlier SYN retransmissions) while keeping malformed/orphan
+// points intact. Defers bpf_ktime_get_coarse_ns() until an entry exists.
+static __always_inline void abuse_refund_syn_impl(void *map, const void *key)
 {
     abuse_state_t *st = bpf_map_lookup_elem(map, key);
-    if (!st || now > st->expire) return;
+    if (!st) return;
+    u64 now = bpf_ktime_get_coarse_ns();
+    if (now > *(volatile u64 *)&st->expire) return;
     u64 old = *(volatile u64 *)&st->tally;
 #pragma unroll
     for (int i = 0; i < 2; i++)
     {
         u16 pending = (u16)(old >> 16);
         if (!pending) return;
-        u16 refund = pending >= ABUSE_WEIGHT_HALF_SYN ? ABUSE_WEIGHT_HALF_SYN : pending;
         u16 score = (u16)old;
-        u16 next_score = score > refund ? (u16)(score - refund) : 0;
-        u16 next_pending = (u16)(pending - refund);
-        u64 next = ((u64)next_pending << 16) | next_score;
+        u64 next = score > pending ? (u64)(score - pending) : 0ULL;
         u64 seen = __sync_val_compare_and_swap(&st->tally, old, next);
         if (seen == old) return;
         old = seen;

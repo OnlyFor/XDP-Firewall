@@ -284,6 +284,9 @@ static struct { int used; u32 key; abuse_state_t val; } mock_abuse[MOCK_ABUSE_CA
 #ifdef ENABLE_IPV6
 static struct { int used; u128 key; abuse_state_t val; } mock_abuse6[MOCK_ABUSE_CAP];
 #endif
+#if defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && defined(ENABLE_ALLOW_CACHE)
+static u32 mock_sockops_active = 1;
+#endif
 static void mock_reset_abuse(void)
 {
     memset(mock_abuse, 0, sizeof(mock_abuse));
@@ -361,6 +364,12 @@ static void *lookup(const void *map, const void *key)
 #endif
 #endif
 #ifdef ENABLE_ABUSE_STRIKES
+#if defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && defined(ENABLE_ALLOW_CACHE)
+    if (map == &map_sockops_active)
+    {
+        return &mock_sockops_active;
+    }
+#endif
     if (map == &map_abuse)
     {
         for (int i = 0; i < MOCK_ABUSE_CAP; i++)
@@ -5082,24 +5091,32 @@ int main(void)
             assert(abuse_points(lookup(&map_abuse, &ab_src)) == ABUSE_WEIGHT_HALF_SYN);
             for (int k = 0; k < 3; k++)
             {
-                mock_time_ns += NANO_TO_SEC + 1000;
+                mock_time_ns += 3ULL * NANO_TO_SEC + 1000;
                 assert(run(ort, ort_len) == XDP_PASS);
             }
             assert(counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE] == ab_cnt3 && mock_block_updates == ab_blks3);
-            mock_time_ns += NANO_TO_SEC + 1000;
+            mock_time_ns += 3ULL * NANO_TO_SEC + 1000;
             assert(run(ort, ort_len) == XDP_DROP);
             assert(counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE] == ab_cnt3 + 1 && mock_block_updates == ab_blks3 + 1);
-            // e) sock_ops BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB refunds pending half-SYN points
-            //    atomically across concurrent/multi-connection SYNs (including Chrome idle preconnects
-            //    and dual-stack ::ffff:a.b.c.d sockets) without single-slot overwrite or laundering.
+            // Degraded mode: if sock_ops failed to attach (map_sockops_active == 0),
+            // half-SYN scoring must be skipped completely so add-only bans cannot occur.
+            mock_reset_abuse();
+            mock_sockops_active = 0;
+            mock_time_ns += 4ULL * NANO_TO_SEC;
+            assert(run(ort, ort_len) == XDP_PASS);
+            assert(!lookup(&map_abuse, &ab_src));
+            mock_sockops_active = 1;
+            // e) sock_ops BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB refunds ALL pending half-SYN points
+            //    atomically (covering SYN retransmissions, Chrome idle preconnects, and dual-stack
+            //    ::ffff:a.b.c.d sockets) without laundering malformed/orphan scores.
             mock_reset_abuse();
             mock_reset_allow_ip();
             u64 ab_cnt_probe = counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE];
             int ab_blks_probe = mock_block_updates;
-            // Stack 3 unrefunded SYNs across distinct seconds (NAT/concurrent preconnects).
+            // Stack 3 unrefunded SYNs across distinct 3s cooldown windows (e.g. SYN retransmissions).
             for (int k = 0; k < 3; k++)
             {
-                mock_time_ns += NANO_TO_SEC + 1000;
+                mock_time_ns += 3ULL * NANO_TO_SEC + 1000;
                 ot->source = htons((u16)(41000 + k));
                 mock_sock.state = BPF_TCP_LISTEN;
                 ot->syn = 1; ot->ack = 0; ot->fin = 0; ot->rst = 0;
@@ -5115,31 +5132,41 @@ int main(void)
             skops.remote_ip4 = ab_src;
             assert(xdpfw_sockops_passive(&skops) == 1);
             assert(abuse_points(st_so) == 3 * ABUSE_WEIGHT_HALF_SYN);
-            // 1st refund via native AF_INET.
+            // A single real passive handshake clears all 6 pending half-SYN points at once.
             skops.op = BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB;
             assert(xdpfw_sockops_passive(&skops) == 1);
-            assert(abuse_points(st_so) == 2 * ABUSE_WEIGHT_HALF_SYN &&
-                   abuse_pending_syn(st_so) == 2 * ABUSE_WEIGHT_HALF_SYN);
-            // 2nd & 3rd refunds via dual-stack AF_INET6 (::ffff:a.b.c.d).
+            assert(st_so->tally == 0 && st_so->last_syn_ts == mock_time_ns);
+            // Dual-stack AF_INET6 (::ffff:a.b.c.d) also refunds map_abuse.
+            mock_time_ns += 3ULL * NANO_TO_SEC + 1000;
+            assert(run(ort, ort_len) == XDP_PASS);
+            assert(abuse_points(st_so) == ABUSE_WEIGHT_HALF_SYN &&
+                   abuse_pending_syn(st_so) == ABUSE_WEIGHT_HALF_SYN);
             struct bpf_sock_ops skops_mapped = {0};
             skops_mapped.op = BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB;
             skops_mapped.family = 10; // AF_INET6
             skops_mapped.remote_ip6[2] = htonl(0x0000FFFFU);
             skops_mapped.remote_ip6[3] = ab_src;
             assert(xdpfw_sockops_passive(&skops_mapped) == 1);
-            assert(xdpfw_sockops_passive(&skops_mapped) == 1);
             assert(st_so->tally == 0 && st_so->last_syn_ts == mock_time_ns);
-            // Cooldown preserved: SYN within 1s after refund does not score.
-            mock_time_ns += 1000;
+            // Cooldown preserved: SYN within 3s after refund does not score.
+            mock_time_ns += 2ULL * NANO_TO_SEC;
             ot->source = htons(41099);
             assert(run(ort, ort_len) == XDP_PASS);
             assert(st_so->tally == 0);
             assert(counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE] == ab_cnt_probe &&
                    mock_block_updates == ab_blks_probe);
+            // Loopback addresses (127.0.0.1, ::ffff:127.0.0.1, ::1) exit early cleanly.
+            struct bpf_sock_ops skops_lo = {0};
+            skops_lo.op = BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB;
+            skops_lo.family = 2;
+            skops_lo.remote_ip4 = htonl(0x7F000001U);
+            assert(xdpfw_sockops_passive(&skops_lo) == 1);
+            skops_mapped.remote_ip6[3] = htonl(0x7F000001U);
+            assert(xdpfw_sockops_passive(&skops_mapped) == 1);
             // f) Mixed malformed (+3) + SYN (+2) = 5; repeated PASSIVE_ESTABLISHED callbacks
             //    refund only the pending half-SYN (+2 -> 3) and never launder malformed points.
             mock_reset_abuse();
-            mock_time_ns += 2 * NANO_TO_SEC;
+            mock_time_ns += 4ULL * NANO_TO_SEC;
             assert(!abuse_strike_update(&map_abuse, &ab_src, ABUSE_WEIGHT_MALFORMED, mock_time_ns));
             mock_sock.state = BPF_TCP_LISTEN;
             ot->syn = 1; ot->ack = 0; ot->fin = 0; ot->rst = 0;

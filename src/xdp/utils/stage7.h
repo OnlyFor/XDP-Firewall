@@ -432,8 +432,9 @@ static __always_inline int check_allow_guards(
             return drop_with_reason(stats, XDP_REASON_DROP_TCP_NO_SOCK);
         }
 #if defined(ENABLE_ABUSE_STRIKES) && defined(ENABLE_ALLOW_CACHE)
-        // A missing shield is only a heuristic. Never score a closed port as a listener.
-        if (unlikely(inbound_state == INBOUND_TCP_LISTEN_SYN && shield_ttl) &&
+        // A missing shield is only a heuristic. Never score a closed port as a listener,
+        // and require the sock_ops passive-established refund callback to be attached.
+        if (unlikely(inbound_state == INBOUND_TCP_LISTEN_SYN && shield_ttl && sockops_refund_active()) &&
             abuse_drop(stats, iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP,
                        ntohs(src_port), ntohs(dst_port), ABUSE_WEIGHT_HALF_SYN, 1))
         {

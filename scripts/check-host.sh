@@ -46,6 +46,13 @@ for dev in /sys/class/net/*; do
     xdp-loader features "${dev##*/}" 2>/dev/null || warn "XDP features unknown for ${dev##*/} (requires xdp-loader and driver support)"
 done
 
+if enabled ENABLE_ABUSE_STRIKES && enabled ENABLE_TCP_INBOUND_SOCK_CHECK && enabled ENABLE_ALLOW_CACHE; then
+    cg_fs=$(stat -f -c %T /sys/fs/cgroup 2>/dev/null || echo unknown)
+    if [ "$cg_fs" != "cgroup2fs" ]; then
+        warn "/sys/fs/cgroup is '$cg_fs' (expected cgroup2fs); sock_ops half-SYN refund and half-SYN scoring will be disabled"
+    fi
+fi
+
 if probe=$(bpftool feature probe kernel 2>/dev/null) && echo "$probe" | grep -q 'helpers supported for program type xdp:'; then
     helpers=$(echo "$probe" | awk '/helpers supported for program type/ {xdp = /type xdp:/} xdp {print $NF}')
     required="bpf_xdp_get_buff_len bpf_ktime_get_coarse_ns"

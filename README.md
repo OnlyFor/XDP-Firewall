@@ -678,17 +678,17 @@ At 10 points it attempts a 900-second source ban across services.
   cookie and invalid QUIC headers add 3 points per packet.
 * Orphan TCP packets on non-ephemeral ports add 2 points, even if the
   global ACK allowance would otherwise pass the packet.
-* A pure SYN to a listener adds 2 points at most once per second when
+* A pure SYN to a listener adds 2 points at most once every 3 seconds when
   its ALLOW rule permits caching and the packet is within cache limits.
-  This heuristic requires inbound socket checks and the allow cache.
-  The loader attaches a lightweight `BPF_PROG_TYPE_SOCK_OPS` callback
-  (`BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB`) to `/sys/fs/cgroup` (cgroup v2)
-  that atomically refunds pending half-SYN points whenever the kernel TCP
-  stack completes a passive 3-way handshake (including IPv4-mapped IPv6
-  sockets, idle browser preconnects and short health probes) without
+  This heuristic requires inbound socket checks, the allow cache, and an
+  attached `BPF_PROG_TYPE_SOCK_OPS` callback (`BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB`)
+  on `/sys/fs/cgroup` (cgroup v2). When the kernel TCP stack completes a
+  passive 3-way handshake (including IPv4-mapped IPv6 sockets, idle browser
+  preconnects, SYN retransmission bursts and short probes), the callback
+  atomically clears all pending half-SYN points for that source without
   reducing malformed or orphan points.
-  If cgroup v2 is unavailable, the loader logs a warning and continues
-  without automatic half-SYN refunds.
+  If cgroup v2 or `sock_ops` attachment is unavailable, the loader logs a
+  warning and leaves half-SYN scoring disabled.
 
 Both scoring systems skip sources excluded from automatic bans and
 peers with a live IP shield. An explicit source ALLOW skips Stage 7

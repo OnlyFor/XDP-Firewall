@@ -341,6 +341,19 @@ struct
     __type(value, abuse_state_t);
 } map_abuse6 SEC(".maps");
 #endif
+
+#if defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && defined(ENABLE_ALLOW_CACHE)
+// Set to 1 by the loader only after xdpfw_sockops_passive attaches to cgroup v2.
+// Prevents add-only half-SYN scoring if cgroup v2 or sock_ops attach is unavailable.
+struct
+{
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(map_flags, BPF_F_RDONLY_PROG);
+    __uint(max_entries, 1);
+    __type(key, u32);
+    __type(value, u32);
+} map_sockops_active SEC(".maps");
+#endif
 #endif
 
 // Keep the flow pins and key/value ABI for CLI maintenance even when

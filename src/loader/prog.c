@@ -920,7 +920,7 @@ int main(int argc, char *argv[])
             int cg_fd = open("/sys/fs/cgroup", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
             if (cg_fd < 0)
             {
-                log_msg(&cfg, 0, 1, "[WARNING] Cannot open /sys/fs/cgroup (%s); sock_ops half-SYN refund disabled.", strerror(errno));
+                log_msg(&cfg, 0, 1, "[WARNING] Cannot open /sys/fs/cgroup (%s); half-SYN abuse scoring disabled.", strerror(errno));
             }
             else
             {
@@ -929,12 +929,22 @@ int main(int argc, char *argv[])
                 close(cg_fd);
                 if (attach_err)
                 {
-                    log_msg(&cfg, 0, 1, "[WARNING] Cannot attach sock_ops half-SYN refund to /sys/fs/cgroup (%s); half-SYN refund disabled.", strerror(-attach_err));
+                    log_msg(&cfg, 0, 1, "[WARNING] Cannot attach sock_ops half-SYN refund to /sys/fs/cgroup (%s); half-SYN abuse scoring disabled.", strerror(-attach_err));
                 }
                 else
                 {
-                    sockops_link = link;
-                    log_msg(&cfg, 2, 0, "Attached sock_ops passive-established refund to /sys/fs/cgroup.");
+                    int active_fd = get_map_fd(prog, "map_sockops_active");
+                    u32 zero = 0, one = 1;
+                    if (active_fd < 0 || bpf_map_update_elem(active_fd, &zero, &one, BPF_ANY) != 0)
+                    {
+                        log_msg(&cfg, 0, 1, "[WARNING] Cannot enable map_sockops_active; half-SYN abuse scoring disabled.");
+                        bpf_link__destroy(link);
+                    }
+                    else
+                    {
+                        sockops_link = link;
+                        log_msg(&cfg, 2, 0, "Attached sock_ops passive-established refund to /sys/fs/cgroup.");
+                    }
                 }
             }
         }
@@ -990,11 +1000,11 @@ int main(int argc, char *argv[])
 #if defined(ENABLE_FILTERS) && defined(ENABLE_FILTER_LOGGING)
         if (rb) ring_buffer__free(rb);
 #endif
+        if (pinned) unpin_maps(obj);
+        detach_attached_interfaces(&cfg, prog, if_idx, cli.skb, cli.offload);
 #if defined(ENABLE_ABUSE_STRIKES) && defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && defined(ENABLE_ALLOW_CACHE)
         if (sockops_link) bpf_link__destroy(sockops_link);
 #endif
-        if (pinned) unpin_maps(obj);
-        detach_attached_interfaces(&cfg, prog, if_idx, cli.skb, cli.offload);
         if (state_dir >= 0) close(state_dir);
         if (owner >= 0)
         {
@@ -1294,18 +1304,18 @@ int main(int argc, char *argv[])
         ring_buffer__free(rb);
     }
 #endif
+
+    // Hold the writer lock through unpinning. Keep the pins and owner
+    // available to ExecStopPost if shutdown is interrupted during save.
+    lock = (pinned || cfg.preserve_blocks) ? lock_policy() : -1;
+    // Detach XDP program from interfaces before detaching sock_ops refund.
+    int detached = !detach_attached_interfaces(&cfg, prog, if_idx, cli.skb, cli.offload);
 #if defined(ENABLE_ABUSE_STRIKES) && defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && defined(ENABLE_ALLOW_CACHE)
     if (sockops_link)
     {
         bpf_link__destroy(sockops_link);
     }
 #endif
-
-    // Hold the writer lock through unpinning. Keep the pins and owner
-    // available to ExecStopPost if shutdown is interrupted during save.
-    lock = (pinned || cfg.preserve_blocks) ? lock_policy() : -1;
-    // Detach XDP program from interfaces.
-    int detached = !detach_attached_interfaces(&cfg, prog, if_idx, cli.skb, cli.offload);
     int save_failed = cfg.preserve_blocks &&
                       (lock < 0 || !detached || save_blocks(state_dir, cfg.preserve_blocks, maps.block));
     if (save_failed)
