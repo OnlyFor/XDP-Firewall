@@ -468,18 +468,7 @@ int main(int argc, char *argv[])
         if (!now || maintain_family(cli.v6, now, 0, ip, NULL)) return EXIT_FAILURE;
     }
 
-    if (cli.save)
-    {
-        // Save config.
-        printf("Saving config...\n");
-
-        if ((ret = save_cfg(&cfg, cli.cfg_file)) != 0)
-        {
-            fprintf(stderr, "[ERROR] Saving the configuration failed. Check the live policy and config file.\n");
-
-            return EXIT_FAILURE;
-        }
-    }
+    if (cli.save && save_cli_cfg(&cfg, cli.cfg_file)) return EXIT_FAILURE;
 
     printf("Success! Exiting.\n");
 

@@ -1,6 +1,8 @@
 #define _GNU_SOURCE
 #include <assert.h>
 #include <fcntl.h>
+#include <errno.h>
+#include <sys/syscall.h>
 #include <stdarg.h>
 #include <sys/epoll.h>
 #include <sys/ioctl.h>
@@ -19,6 +21,19 @@ char *__wrap_strdup(const char *s)
 {
     if (fail_copy && !strcmp(s, fail_copy)) return NULL;
     return __real_strdup(s);
+}
+
+// Inject failures on either side of the atomic rename.
+static mode_t fail_sync_type;
+int fsync(int fd)
+{
+    struct stat st;
+    if (fail_sync_type && !fstat(fd, &st) && (st.st_mode & S_IFMT) == fail_sync_type)
+    {
+        errno = EIO;
+        return -1;
+    }
+    return syscall(SYS_fsync, fd);
 }
 
 static int possible_cpus = 300;
@@ -340,7 +355,17 @@ static void test_config(void)
     assert(cfg.filters[0].tcp.syn == 0);
     assert(save_cfg(&cfg, "/dev/full") != 0);
     assert(cfg.filters[0].ip.min_ttl == -1);
-    assert(save_cfg(&cfg, path) == 0);
+    cfg.filters[0].tcp.syn = 1;
+    fail_sync_type = S_IFREG;
+    assert(save_cfg(&cfg, path) == CFG_SAVE_FAILED);
+    assert(!load_cfg(&cfg, path, 1, NULL) && cfg.filters[0].tcp.syn == 0);
+    cfg.filters[0].tcp.syn = 1;
+    fail_sync_type = S_IFDIR;
+    assert(save_cfg(&cfg, path) == CFG_DIR_SYNC_FAILED);
+    assert(!load_cfg(&cfg, path, 1, NULL) && cfg.filters[0].tcp.syn == 1);
+    fail_sync_type = 0;
+    cfg.filters[0].tcp.syn = 0;
+    assert(save_cfg(&cfg, path) == CFG_SAVED);
     assert(load_cfg(&cfg, path, 1, NULL) == 0);
     assert(cfg.log_file == NULL);
     assert(cfg.filters[0].tcp.syn == 0);

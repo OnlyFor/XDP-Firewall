@@ -378,9 +378,11 @@ the next check. Check the logs for incomplete rollback of live maps.
   updates are separate from the rule switch and use best-effort rollback.
   When `ENABLE_RODATA_MY_IP` is enabled, changing local IPs requires a restart.
 * The loader and rule writers serialize changes with `/run/xdpfw.lock`.
-  External editors should replace the file atomically. A CLI `-s` operation
-  updates live maps first, then replaces the configuration file. If saving
-  fails, the CLI reports that the live change is already in effect.
+  External editors should replace the file atomically. Mode 0 by default and
+  mode 1 with `-s` update live maps before replacing the file. A save error
+  leaves the live edit in effect. If only directory sync fails, the new
+  file is already visible but may not survive a crash. Both failures
+  return a nonzero status. Check the file before repeating an edit.
 
 ## 💻 CLI Usage
 The following command line arguments are supported when running the firewall.
@@ -853,7 +855,7 @@ The following general CLI arguments are supported with these utilities.
 | ---- | ------- | ----------- |
 | -c, --cfg | `-c ./local/conf` | Config file for mode 0 and saved range edits. Defaults to `/etc/xdpfw/xdpfw.conf`. |
 | -s, --save | `-s` | Save changes to the config file. Enabled by default in mode 0 (since mode 0 rebuilds the whole table from the config on each invocation); optional in mode 1. |
-| --ephemeral | `--ephemeral` | Update live filters in mode 0 without writing the config file (conflicts with `-s`). Prior unsaved edits and future reloads replace ephemeral rules. |
+| --ephemeral | `--ephemeral` | Update live filters in mode 0 without writing the config file (conflicts with `-s`). The next mode 0 edit or successful reload replaces unsaved rules. |
 | -m, --mode | `-m 1` | The mode to use (0 = dynamic filters, 1 = IP range drop list, 2 = source IP block list). For `xdpfw-del`, mode 3 sweeps expired entries and mode 4 evicts a source’s shield and cached flows. Block GC uses bounded batches. Shield and flow sweeps stop with an error after twice the map capacity. |
 | -i, --idx | `-i 3` | 1-based filter index. `xdpfw-add -i` replaces the entire rule and requires `--action`. Omitted fields use defaults. `xdpfw-del -i` deletes the rule. |
 | -d, --ip | `-d 192.168.1.0/24` | The IP range or source IP when running in IP range drop list or source IP block list modes. |

@@ -940,9 +940,9 @@ int validate_filter(const filter_rule_cfg_t *filter)
  * @param cfg A pointer to the config.
  * @param file_path The file path to store the config into.
  *
- * @return 0 on success or 1 on failure.
+ * @return CFG_DIR_SYNC_FAILED means rename succeeded but durability is uncertain.
  */
-int save_cfg(config__t* cfg, const char* file_path)
+enum cfg_save_result save_cfg(config__t* cfg, const char* file_path)
 {
     config_t conf;
     config_setting_t *root, *setting;
@@ -1333,7 +1333,7 @@ int save_cfg(config__t* cfg, const char* file_path)
     }
 
     // Never publish a partial deny list.
-    int failed = 1;
+    enum cfg_save_result result = CFG_SAVE_FAILED;
     config_setting_t* ip_drop_ranges = config_setting_add(root, "ip_drop_ranges", CONFIG_TYPE_LIST);
     if (!ip_drop_ranges) goto done;
     for (int i = 0; i < MAX_IP_RANGES; i++)
@@ -1357,28 +1357,45 @@ int save_cfg(config__t* cfg, const char* file_path)
     if (file)
     {
         config_write(&conf, file);
-        failed = ferror(file) || fflush(file) || fchown(fd, st.st_uid, st.st_gid) ||
-                 fchmod(fd, st.st_mode & 0777) || fsync(fd);
+        int failed = ferror(file) || fflush(file) || fchown(fd, st.st_uid, st.st_gid) ||
+                     fchmod(fd, st.st_mode & 0777) || fsync(fd);
         if (fclose(file)) failed = 1;
-        if (!failed && rename(temp, target)) failed = 1;
-        if (!failed)
+        if (!failed && !rename(temp, target))
         {
+            // The new file is visible. Never unlink the old temporary name
+            // or suggest replaying the edit if syncing the directory fails.
+            result = CFG_DIR_SYNC_FAILED;
             char *slash = strrchr(target, '/');
             if (slash)
             {
                 if (slash == target) target[1] = '\0';
                 else *slash = '\0';
                 int dir_fd = open(target, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-                if (dir_fd < 0 || fsync(dir_fd)) failed = 1;
-                if (dir_fd >= 0) close(dir_fd);
+                if (dir_fd >= 0)
+                {
+                    if (!fsync(dir_fd)) result = CFG_SAVED;
+                    close(dir_fd);
+                }
             }
         }
     }
     else close(fd);
-    if (failed) unlink(temp);
+    if (result == CFG_SAVE_FAILED) unlink(temp);
 done:
     config_destroy(&conf);
-    return failed;
+    return result;
+}
+
+int save_cli_cfg(config__t *cfg, const char *path)
+{
+    printf("Saving config...\n");
+    enum cfg_save_result result = save_cfg(cfg, path);
+    if (result == CFG_DIR_SYNC_FAILED)
+        fprintf(stderr, "[ERROR] Live policy and '%s' updated, but directory sync failed. "
+                        "Durability is uncertain. Check the file before retrying.\n", path);
+    else if (result == CFG_SAVE_FAILED)
+        fprintf(stderr, "[ERROR] Live policy updated, but '%s' was not replaced.\n", path);
+    return result != CFG_SAVED;
 }
 
 /**

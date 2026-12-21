@@ -158,7 +158,9 @@ void print_cfg(config__t* cfg);
 void print_filter(filter_rule_cfg_t* filter, int idx);
 
 int load_cfg(config__t *cfg, const char* cfg_file, int load_defaults, config_overrides_t* overrides);
-int save_cfg(config__t* cfg, const char* file_path);
+enum cfg_save_result { CFG_SAVED, CFG_SAVE_FAILED, CFG_DIR_SYNC_FAILED };
+enum cfg_save_result save_cfg(config__t* cfg, const char* file_path);
+int save_cli_cfg(config__t *cfg, const char *path);
 
 int open_cfg(FILE** file, const char *file_name);
 int close_cfg(FILE* file);

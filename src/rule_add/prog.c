@@ -484,18 +484,7 @@ int main(int argc, char *argv[])
         else printf("Blocked %s indefinitely.\n", cli.ip);
     }
 
-    if (cli.save)
-    {
-        // Save config.
-        printf("Saving config...\n");
-
-        if ((ret = save_cfg(&cfg, cli.cfg_file)) != 0)
-        {
-            fprintf(stderr, "[ERROR] Live policy changed, but saving the configuration failed.\n");
-
-            return EXIT_FAILURE;
-        }
-    }
+    if (cli.save && save_cli_cfg(&cfg, cli.cfg_file)) return EXIT_FAILURE;
 
     printf("Success! Exiting.\n");
 
