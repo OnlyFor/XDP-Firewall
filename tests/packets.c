@@ -2187,6 +2187,36 @@ static void test_udp_mcast_logs(void)
 }
 #endif
 
+#if defined(ENABLE_TCP_JUNK_FILTER) && defined(ENABLE_UDP_JUNK_FILTER)
+static void test_transport_drop_order(void)
+{
+    _Alignas(8) u8 storage[2 + sizeof(struct ethhdr) + sizeof(struct iphdr) + sizeof(struct tcphdr)] = {0};
+    struct ethhdr *eth = (void *)(storage + 2);
+    struct iphdr *ip = (void *)(eth + 1);
+    eth->h_proto = htons(ETH_P_IP);
+    for (int tcp = 0; tcp <= 1; tcp++)
+    {
+        u16 len = tcp ? sizeof(struct tcphdr) : sizeof(struct udphdr);
+        *ip = (struct iphdr){.version = 4, .ihl = 5, .ttl = 64, .protocol = tcp ? IPPROTO_TCP : IPPROTO_UDP,
+                             .tot_len = htons(sizeof(*ip) + len), .saddr = htonl(0xc0000205)};
+        size_t frame = sizeof(*eth) + sizeof(*ip) + len;
+        // Both packets start with a zero source port and a junk destination port.
+        if (tcp)
+            *(struct tcphdr *)(ip + 1) = (struct tcphdr){.dest = htons(37215), .doff = 5, .ack = 1};
+        else
+            *(struct udphdr *)(ip + 1) = (struct udphdr){.dest = htons(53413), .len = htons(len)};
+        xdp_reason_t mcast = tcp ? XDP_REASON_DROP_TCP_MCAST_DST : XDP_REASON_DROP_UDP_MCAST_DST;
+        xdp_reason_t zero = tcp ? XDP_REASON_DROP_TCP_PORT0 : XDP_REASON_DROP_UDP_PORT0;
+        u64 before = counters.cnt[mcast];
+        ip->daddr = htonl(0xe00000fb);
+        assert(run(eth, frame) == XDP_DROP && counters.cnt[mcast] == before + 1);
+        before = counters.cnt[zero];
+        ip->daddr = htonl(0xcb007101);
+        assert(run(eth, frame) == XDP_DROP && counters.cnt[zero] == before + 1);
+    }
+}
+#endif
+
 static void test_fragments_and_lengths(void)
 {
     // A valid-sized first fragment and a late fragment must both stop before
@@ -2629,6 +2659,9 @@ int main(void)
 #endif
     test_block_merge();
     test_fragments_and_lengths();
+#if defined(ENABLE_TCP_JUNK_FILTER) && defined(ENABLE_UDP_JUNK_FILTER)
+    test_transport_drop_order();
+#endif
 #ifdef ENABLE_UDP_JUNK_FILTER
     test_udp_mcast_logs();
 #endif

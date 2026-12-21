@@ -372,6 +372,20 @@ static __always_inline int prefilter_icmp6(
 }
 #endif
 
+#if defined(ENABLE_TCP_JUNK_FILTER) || defined(ENABLE_UDP_JUNK_FILTER)
+// After header validation, classify the destination before ports. Both
+// protocols use the same ban policy even when several checks match.
+static __always_inline xdp_reason_t transport_drop_reason(struct iphdr *iph, struct ipv6hdr *iph6,
+                                                         u16 sport, u16 dport, u8 protocol)
+{
+    if (is_mcast_or_bcast_dst(iph, iph6))
+        return protocol == IPPROTO_TCP ? XDP_REASON_DROP_TCP_MCAST_DST : XDP_REASON_DROP_UDP_MCAST_DST;
+    if (!sport || !dport)
+        return protocol == IPPROTO_TCP ? XDP_REASON_DROP_TCP_PORT0 : XDP_REASON_DROP_UDP_PORT0;
+    return XDP_REASON_NONE;
+}
+#endif
+
 // =========================================================================
 // Stage 5: TCP Stateless Pre-Filter
 // =========================================================================
@@ -414,13 +428,13 @@ static __always_inline int prefilter_tcp_junk(
     u16 dport = ntohs(tcph_j->dest);
     u16 sport = ntohs(tcph_j->source);
 
-    // ---- Step 0a: TCP port 0 — IANA reserved ----
-    if (tcph_j->source == 0 || tcph_j->dest == 0)
+    xdp_reason_t reason = transport_drop_reason(iph, iph6, sport, dport, IPPROTO_TCP);
+    if (reason != XDP_REASON_NONE)
     {
 #if JUNK_FILTER_BLOCK_TIME > 0
-        junk_block_src(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP, sport, dport, XDP_REASON_DROP_TCP_PORT0);
+        junk_block_src(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP, sport, dport, reason);
 #endif
-        inc_pkt_stats(stats, XDP_REASON_DROP_TCP_PORT0);
+        inc_pkt_stats(stats, reason);
         return XDP_DROP;
     }
 
@@ -436,16 +450,6 @@ static __always_inline int prefilter_tcp_junk(
         junk_block_src(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP, sport, dport, XDP_REASON_DROP_TCP_JUNK_PORT);
 #endif
         inc_pkt_stats(stats, XDP_REASON_DROP_TCP_JUNK_PORT);
-        return XDP_DROP;
-    }
-
-    // ---- Step 0c: Multicast/broadcast destination (invalid for TCP) ----
-    if (is_mcast_or_bcast_dst(iph, iph6))
-    {
-#if JUNK_FILTER_BLOCK_TIME > 0
-        junk_block_src(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP, sport, dport, XDP_REASON_DROP_TCP_MCAST_DST);
-#endif
-        inc_pkt_stats(stats, XDP_REASON_DROP_TCP_MCAST_DST);
         return XDP_DROP;
     }
 
@@ -605,23 +609,13 @@ static __always_inline int prefilter_udp_junk(
     u16 dport = ntohs(udph_j->dest);
     u16 sport = ntohs(udph_j->source);
 
-    // 2. Multicast/broadcast destination check (fallback when my_ips/my_ip6s is not configured).
-    if (is_mcast_or_bcast_dst(iph, iph6))
+    xdp_reason_t reason = transport_drop_reason(iph, iph6, sport, dport, IPPROTO_UDP);
+    if (reason != XDP_REASON_NONE)
     {
 #if JUNK_FILTER_BLOCK_TIME > 0
-        junk_block_src(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_UDP, sport, dport, XDP_REASON_DROP_UDP_MCAST_DST);
+        junk_block_src(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_UDP, sport, dport, reason);
 #endif
-        inc_pkt_stats(stats, XDP_REASON_DROP_UDP_MCAST_DST);
-        return XDP_DROP;
-    }
-
-    // ---- Step B: Local policy rejects port 0, including an omitted UDP source port ----
-    if (dport == 0 || sport == 0)
-    {
-#if JUNK_FILTER_BLOCK_TIME > 0
-        junk_block_src(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_UDP, sport, dport, XDP_REASON_DROP_UDP_PORT0);
-#endif
-        inc_pkt_stats(stats, XDP_REASON_DROP_UDP_PORT0);
+        inc_pkt_stats(stats, reason);
         return XDP_DROP;
     }
 
