@@ -74,15 +74,11 @@ static __always_inline int prefilter_arp(void *data, void *data_end, stats_t *st
             return drop_with_reason(stats, XDP_REASON_DROP_ARP_FILTER);
         }
     }
-
-    inc_pkt_stats(stats, XDP_REASON_ALLOW_ARP);
-    return XDP_PASS;
 #else
     (void)data;
     (void)data_end;
-    inc_pkt_stats(stats, XDP_REASON_ALLOW_ARP);
-    return XDP_PASS;
 #endif
+    return pass_with_reason(stats, XDP_REASON_ALLOW_ARP);
 }
 
 // =========================================================================
@@ -298,8 +294,7 @@ static __always_inline int prefilter_icmp6(
             }
         }
 
-        inc_pkt_stats(stats, XDP_REASON_ALLOW_NDP);
-        return XDP_PASS;
+        return pass_with_reason(stats, XDP_REASON_ALLOW_NDP);
     }
 
     // ---- Case B: Non-NDP ICMPv6 (Errors 1..4 & Echo 128/129) ----

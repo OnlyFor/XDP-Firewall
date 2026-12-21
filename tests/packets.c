@@ -1031,7 +1031,25 @@ static void test_tuple_keys(void)
 static int run(void *data, size_t len)
 {
     struct test_xdp_md ctx = {.data = (unsigned long)data, .data_end = (unsigned long)data + len};
+    stats_t before = counters;
     int verdict = xdp_prog_main(&ctx);
+    // A continued stage must not count a second verdict. Scan drops and
+    // optional map-hit statistics also pass through this check.
+    assert(verdict == XDP_PASS || verdict == XDP_DROP);
+    int counted = 0;
+    for (int i = 0; i < XDP_REASON_MAX; i++)
+    {
+        if (before.cnt[i] == counters.cnt[i]) continue;
+        assert(counters.cnt[i] == before.cnt[i] + 1);
+        stat_cat_t cat = xdp_reason_get_meta(i)->cat;
+        assert(verdict == XDP_PASS ? (cat == STAT_CAT_ALLOW || cat == STAT_CAT_PASS) : cat == STAT_CAT_DROP);
+        counted++;
+    }
+#if defined(DO_STATS_ON_BLOCK_MAP) && (!defined(ENABLE_IP_RANGE_DROP) || defined(DO_STATS_ON_IP_RANGE_DROP_MAP))
+    assert(counted == 1);
+#else
+    assert(counted == 1 || (verdict == XDP_DROP && !counted));
+#endif
 #ifdef TEST_PACKET_TRACE
     // Stable, pointer-free trace for differential tests across XDP builds.
     printf("%zu %d %d %d %d %d %d %d %d", len, verdict, mock_lookup_calls,

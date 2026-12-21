@@ -589,8 +589,7 @@ static __always_inline int handle_outbound_udp_unconn(
     (void)protocol;
     (void)pkt_len;
 #endif
-    inc_pkt_stats(stats, XDP_REASON_ALLOW_OUTBOUND_UNCONN);
-    return XDP_PASS;
+    return pass_with_reason(stats, XDP_REASON_ALLOW_OUTBOUND_UNCONN);
 }
 
 #ifdef ENABLE_UDP_UNCONN_CONFIRM
@@ -654,8 +653,7 @@ static __always_inline int finish_outbound_udp_unconn_defer(
 #endif
     if (rule->matched && rule->action != 0 && rule->has_src_ip)
     {
-        inc_pkt_stats(stats, XDP_REASON_ALLOW_OUTBOUND_UNCONN);
-        return XDP_PASS;
+        return pass_with_reason(stats, XDP_REASON_ALLOW_OUTBOUND_UNCONN);
     }
 
 #ifdef ENABLE_OUTBOUND_UDP_UNCONN_BLOCK

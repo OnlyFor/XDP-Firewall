@@ -9,6 +9,13 @@
 
 static __always_inline int inc_pkt_stats(stats_t* stats, xdp_reason_t reason);
 
+// Count final verdicts only. XDP_CONTINUE leaves the decision to a later stage.
+static __always_inline int pass_with_reason(stats_t *stats, xdp_reason_t reason)
+{
+    inc_pkt_stats(stats, reason);
+    return XDP_PASS;
+}
+
 // Only for paths that own the drop counter. Map hits can disable counting,
 // and scan_drop() already accounts for its own verdict.
 static __always_inline int drop_with_reason(stats_t *stats, xdp_reason_t reason)

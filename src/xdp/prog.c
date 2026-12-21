@@ -332,8 +332,7 @@ int xdp_prog_main(struct xdp_md *ctx)
         // without refreshing trust or logging another handshake.
         if (outbound_match == OUTBOUND_MATCH_TCP_SYN_ACK_ESTABLISHED)
         {
-            inc_pkt_stats(stats, XDP_REASON_ALLOW_OUTBOUND);
-            return XDP_PASS;
+            return pass_with_reason(stats, XDP_REASON_ALLOW_OUTBOUND);
         }
         if (outbound_match != OUTBOUND_MATCH_TCP_NEW)
         {
@@ -354,8 +353,7 @@ int xdp_prog_main(struct xdp_md *ctx)
                            0, 0, 0, 0, pkt_len, OUTBOUND_BYPASS_LOG_ID, 0, 0);
         }
 #endif
-        inc_pkt_stats(stats, XDP_REASON_ALLOW_OUTBOUND);
-        return XDP_PASS;
+        return pass_with_reason(stats, XDP_REASON_ALLOW_OUTBOUND);
     }
 #ifdef ENABLE_OUTBOUND_UDP_UNCONN
     int unconn_rl_defer = 0;
@@ -448,8 +446,7 @@ int xdp_prog_main(struct xdp_md *ctx)
 
         if (cache_hit)
         {
-            inc_pkt_stats(stats, XDP_REASON_ALLOW_CACHE);
-            return XDP_PASS;
+            return pass_with_reason(stats, XDP_REASON_ALLOW_CACHE);
         }
     }
 #endif
@@ -587,32 +584,18 @@ int xdp_prog_main(struct xdp_md *ctx)
 #endif
 
     if (unlikely(guard_mode == ALLOW_GUARD_ORPHAN_ACK))
-    {
-        inc_pkt_stats(stats, XDP_REASON_PASS_TCP_ORPHAN_ACK);
-    }
-    else if (unlikely(guard_mode == ALLOW_GUARD_NO_LISTENER))
-    {
-        inc_pkt_stats(stats, XDP_REASON_PASS_CLOSED_PORT);
-    }
+        return pass_with_reason(stats, XDP_REASON_PASS_TCP_ORPHAN_ACK);
+    if (unlikely(guard_mode == ALLOW_GUARD_NO_LISTENER))
+        return pass_with_reason(stats, XDP_REASON_PASS_CLOSED_PORT);
 #ifdef ENABLE_FILTERS
-    else if (rule.matched)
-    {
-        inc_pkt_stats(stats, XDP_REASON_ALLOW_FILTER);
-    }
+    if (rule.matched)
+        return pass_with_reason(stats, XDP_REASON_ALLOW_FILTER);
 #endif
-    else if (protocol == IPPROTO_TCP)
-    {
-        inc_pkt_stats(stats, XDP_REASON_PASS_DEFAULT_TCP);
-    }
-    else if (protocol == IPPROTO_UDP)
-    {
-        inc_pkt_stats(stats, XDP_REASON_PASS_DEFAULT_UDP);
-    }
-    else
-    {
-        inc_pkt_stats(stats, XDP_REASON_PASS_DEFAULT_ICMP);
-    }
-    return XDP_PASS;
+    if (protocol == IPPROTO_TCP)
+        return pass_with_reason(stats, XDP_REASON_PASS_DEFAULT_TCP);
+    if (protocol == IPPROTO_UDP)
+        return pass_with_reason(stats, XDP_REASON_PASS_DEFAULT_UDP);
+    return pass_with_reason(stats, XDP_REASON_PASS_DEFAULT_ICMP);
 }
 
 char _license[] SEC("license") = "GPL";
