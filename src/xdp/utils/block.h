@@ -601,7 +601,9 @@ static __always_inline void junk_block_src(struct iphdr* iph, struct ipv6hdr* ip
 #endif
 
 #ifdef ENABLE_ABUSE_STRIKES
-static __always_inline int abuse_strike_update(void *map, const void *key, u32 weight_and_syn, u64 now)
+// Share the update across families. Keep the initial map value off the
+// stack used during escalation to block_src*_with_log().
+static __noinline int abuse_strike_update(void *map, const void *key, u32 weight_and_syn, u64 now)
 {
     u16 weight = (u16)(weight_and_syn & 0xFFFFU);
     int is_syn = (int)(weight_and_syn >> 16);
@@ -652,13 +654,21 @@ static __always_inline int abuse_strike_update(void *map, const void *key, u32 w
     return (weight >= ABUSE_STRIKE_THRESHOLD) ? (int)weight : 0;
 }
 
-static __noinline int abuse_drop4(u64 addrs, u64 now, u64 ports_proto_len, u32 weight_and_syn)
+// Finish eligibility checks and scoring before entering the ban path.
+// Both families keep these temporaries out of the abuse_drop* frames.
+// The ban helpers still recheck the shield in case it changed meanwhile.
+static __noinline int abuse_score4(u32 saddr, u32 weight_and_syn, u64 now)
 {
-    u32 saddr = (u32)(addrs & 0xFFFFFFFFULL);
     if (is_non_blockable_src4(saddr)) return 0;
     shield_value_t *allow_exp = bpf_map_lookup_elem(&map_allow_ip, &saddr);
     if (shield_valid(allow_exp, now)) return 0;
-    int score = abuse_strike_update(&map_abuse, &saddr, weight_and_syn, now);
+    return abuse_strike_update(&map_abuse, &saddr, weight_and_syn, now);
+}
+
+static __noinline int abuse_drop4(u64 addrs, u64 now, u64 ports_proto_len, u32 weight_and_syn)
+{
+    u32 saddr = (u32)(addrs & 0xFFFFFFFFULL);
+    int score = abuse_score4(saddr, weight_and_syn, now);
     if (!score) return 0;
     if (score < 0) return -1;
     u64 block_sec_reason = ((u64)(u32)XDP_REASON_DROP_ABUSE_STRIKE << 32) | (u64)(u32)ABUSE_STRIKE_BLOCK_TIME;
@@ -673,13 +683,18 @@ static __noinline int abuse_drop4(u64 addrs, u64 now, u64 ports_proto_len, u32 w
 }
 
 #ifdef ENABLE_IPV6
-static __noinline int abuse_drop6(const u128 *src_ip6, const u128 *dst_ip6, u64 now,
-                                  u64 ports_proto_len, u32 weight_and_syn)
+static __noinline int abuse_score6(const u128 *src_ip6, u32 weight_and_syn, u64 now)
 {
     if (is_non_blockable_src6(src_ip6)) return 0;
     shield_value_t *allow_exp6 = bpf_map_lookup_elem(&map_allow_ip6, src_ip6);
     if (shield_valid(allow_exp6, now)) return 0;
-    int score = abuse_strike_update(&map_abuse6, src_ip6, weight_and_syn, now);
+    return abuse_strike_update(&map_abuse6, src_ip6, weight_and_syn, now);
+}
+
+static __noinline int abuse_drop6(const u128 *src_ip6, const u128 *dst_ip6, u64 now,
+                                  u64 ports_proto_len, u32 weight_and_syn)
+{
+    int score = abuse_score6(src_ip6, weight_and_syn, now);
     if (!score) return 0;
     if (score < 0) return -1;
     u64 pps_sec_reason = ((u64)(u32)score << 32) | ((u64)(u8)XDP_REASON_DROP_ABUSE_STRIKE << 24) |
