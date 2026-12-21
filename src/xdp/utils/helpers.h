@@ -31,13 +31,13 @@ static __always_inline int is_arp_filter_enabled(void)
     // Keep map_arp_enabled as a fail-open gate when overflowed (eliminated by JIT when 0).
     {
         u32 zero = 0;
-        u32 *arp_enabled = bpf_map_lookup_elem(&map_arp_enabled, &zero);
+        const u32 *arp_enabled = bpf_map_lookup_elem(&map_arp_enabled, &zero);
         return (arp_enabled && *arp_enabled);
     }
     return xdp_rodata_cfg.arp_enabled != 0;
 #else
     u32 zero = 0;
-    u32 *arp_enabled = bpf_map_lookup_elem(&map_arp_enabled, &zero);
+    const u32 *arp_enabled = bpf_map_lookup_elem(&map_arp_enabled, &zero);
     return (arp_enabled && *arp_enabled);
 #endif
 }
@@ -68,13 +68,13 @@ static __always_inline int is_ndp_filter_enabled(void)
     // Keep map_ndp_enabled as a fail-open gate when overflowed (eliminated by JIT when 0).
     {
         u32 zero = 0;
-        u32 *ndp_enabled = bpf_map_lookup_elem(&map_ndp_enabled, &zero);
+        const u32 *ndp_enabled = bpf_map_lookup_elem(&map_ndp_enabled, &zero);
         return (ndp_enabled && *ndp_enabled);
     }
     return xdp_rodata_cfg.ndp_enabled != 0;
 #else
     u32 zero = 0;
-    u32 *ndp_enabled = bpf_map_lookup_elem(&map_ndp_enabled, &zero);
+    const u32 *ndp_enabled = bpf_map_lookup_elem(&map_ndp_enabled, &zero);
     return (ndp_enabled && *ndp_enabled);
 #endif
 }

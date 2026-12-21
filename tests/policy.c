@@ -12,6 +12,44 @@
 #include <loader/prog.c>
 #undef main
 
+// Exercise the CLI's real pin validation and publication without touching bpffs.
+// Only path resolution is replaced. Reopen the private kernel maps by ID.
+static struct xdp_program *cli_prog;
+int bpf_obj_get(const char *path)
+{
+    const char prefix[] = XDP_MAP_PIN_DIR "/";
+    assert(cli_prog && !strncmp(path, prefix, sizeof(prefix) - 1));
+    int fd = get_map_fd(cli_prog, path + sizeof(prefix) - 1);
+    assert(fd >= 0);
+    return bpf_map_get_fd_by_id(map_id(fd));
+}
+
+static struct bpf_program *load_and_check_policy(struct bpf_object *obj)
+{
+    struct bpf_program *p = bpf_object__find_program_by_name(obj, "xdp_prog_main");
+    assert(p && !bpf_program__set_type(p, BPF_PROG_TYPE_XDP));
+    assert(!bpf_program__set_flags(p, BPF_F_XDP_HAS_FRAGS));
+    assert(!bpf_object__load(obj));
+
+    struct bpf_map *map;
+    bpf_object__for_each_map(map, obj)
+    {
+        const char *name = bpf_map__name(map);
+        if (strncmp(name, "map_", 4)) continue; // Exclude libbpf's internal data sections.
+        int policy = !strcmp(name, "map_filters") || !strcmp(name, "map_policy") ||
+                     !strcmp(name, "map_arp_enabled") || !strcmp(name, "map_ndp_enabled") ||
+                     !strcmp(name, "map_my_ip") || !strcmp(name, "map_my_ip6") ||
+                     !strcmp(name, "map_range_drop");
+        struct bpf_map_info info = {0};
+        u32 size = sizeof(info);
+        assert(!bpf_obj_get_info_by_fd(bpf_map__fd(map), &info, &size));
+        assert(!!(info.map_flags & BPF_F_RDONLY_PROG) == policy);
+        if (policy) assert(!(info.map_flags & (BPF_F_RDONLY | BPF_F_WRONLY | BPF_F_WRONLY_PROG)));
+        if (info.type == BPF_MAP_TYPE_LPM_TRIE) assert(info.map_flags & BPF_F_NO_PREALLOC);
+    }
+    return p;
+}
+
 #if defined(ENABLE_TCP_SYN_IP_RL) && defined(ENABLE_ICMP_IP_RL)
 // A shared BPF subprogram must update only the selected family and protocol.
 static u64 rate_count(struct xdp_program *prog, const char *name, const void *key)
@@ -192,10 +230,7 @@ static stats_t exercise(const char *path, int prune)
     policy_maps_t maps = {0};
     assert(!prepare_policy(prog, &maps, &cfg));
     assert(!apply_policy(&maps, &cfg, NULL));
-    struct bpf_program *p = bpf_object__find_program_by_name(obj, "xdp_prog_main");
-    assert(p && !bpf_program__set_type(p, BPF_PROG_TYPE_XDP));
-    assert(!bpf_program__set_flags(p, BPF_F_XDP_HAS_FRAGS));
-    assert(!bpf_object__load(obj));
+    struct bpf_program *p = load_and_check_policy(obj);
 
     // Keep the IPv4 header aligned after the 14-byte Ethernet header.
     unsigned char storage[66] __attribute__((aligned(4))) = {0};
@@ -209,7 +244,14 @@ static stats_t exercise(const char *path, int prune)
     for (int i = 0; i < 4; i++)
     {
         rule->action = i % 2;
-        assert(!apply_policy(&maps, &cfg, &cfg));
+        if (i == 2)
+        {
+            // Publish a DROP via the CLI, then let the next reload replace it.
+            cli_prog = prog;
+            assert(!update_pinned_filters(&cfg));
+            cli_prog = NULL;
+        }
+        else assert(!apply_policy(&maps, &cfg, &cfg));
         u32 zero = 0, generation;
         assert(!bpf_map_lookup_elem(maps.policy, &zero, &generation));
         assert(generation == (u32)i + 1); // First reload is a no-op.
@@ -217,6 +259,18 @@ static stats_t exercise(const char *path, int prune)
         assert(!bpf_prog_test_run_opts(bpf_program__fd(p), &run));
         assert(run.retval == (rule->action ? XDP_PASS : XDP_DROP));
     }
+#ifdef ENABLE_IP_RANGE_DROP
+    cli_prog = prog;
+    int ranges = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_range_drop");
+    cli_prog = NULL;
+    assert(ranges >= 0);
+    struct bpf_test_run_opts probe = {.sz = sizeof(probe), .data_in = eth, .data_size_in = 64};
+    assert(!add_range_drop(ranges, ip->saddr, 24));
+    assert(!bpf_prog_test_run_opts(bpf_program__fd(p), &probe) && probe.retval == XDP_DROP);
+    assert(!delete_range_drop(ranges, ip->saddr, 24));
+    assert(!bpf_prog_test_run_opts(bpf_program__fd(p), &probe) && probe.retval == XDP_PASS);
+    close(ranges);
+#endif
 #if defined(ENABLE_TCP_SYN_IP_RL) && defined(ENABLE_ICMP_IP_RL)
     check_rate_maps(prog, bpf_program__fd(p), 0);
 #ifdef ENABLE_IPV6
@@ -390,6 +444,7 @@ static void check_rollback(const char *path)
     set_cfg_defaults(&old);
     set_cfg_defaults(&next);
     assert(prog && !prepare_policy(prog, &m, &old));
+    load_and_check_policy(get_bpf_obj(prog));
     // Unsaved CLI prefix, deliberately absent from the old file.
     assert(!add_range_drop(m.ranges, inet_addr("192.0.2.0"), 24));
     next.drop_ranges[next.drop_ranges_cnt++] = strdup("203.0.113.0/24");

@@ -48,12 +48,13 @@ DECLARE_BLOCK_MAPS(6, u128);
 #endif
 #undef DECLARE_BLOCK_MAPS
 
+// Policy maps are writable by the loader and CLI, read-only to BPF.
 #ifdef ENABLE_IP_RANGE_DROP
 struct
 {
     __uint(type, BPF_MAP_TYPE_LPM_TRIE);
     __uint(max_entries, MAX_IP_RANGES);
-    __uint(map_flags, BPF_F_NO_PREALLOC);
+    __uint(map_flags, BPF_F_NO_PREALLOC | BPF_F_RDONLY_PROG);
     __type(key, lpm_trie_key_t);
     __type(value, u64);
 } map_range_drop SEC(".maps");
@@ -169,6 +170,7 @@ struct
 {
     // Both banks are read-only in XDP. Only userspace writes the inactive bank.
     __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(map_flags, BPF_F_RDONLY_PROG);
     __uint(max_entries, 2 * MAX_FILTERS);
     __type(key, u32);
     __type(value, filter_t);
@@ -177,6 +179,7 @@ struct
 struct
 {
     __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(map_flags, BPF_F_RDONLY_PROG);
     __uint(max_entries, 1);
     __type(key, u32);
     __type(value, u32);
@@ -354,6 +357,7 @@ struct
 struct
 {
     __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(map_flags, BPF_F_RDONLY_PROG);
     __uint(max_entries, 1);
     __type(key, u32);
     __type(value, u32);
@@ -362,6 +366,7 @@ struct
 struct
 {
     __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(map_flags, BPF_F_RDONLY_PROG);
     __uint(max_entries, MAX_MY_IPS);
     __type(key, u32);
     __type(value, u8);
@@ -392,6 +397,7 @@ struct
 struct
 {
     __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(map_flags, BPF_F_RDONLY_PROG);
     __uint(max_entries, 1);
     __type(key, u32);
     __type(value, u32);
@@ -400,6 +406,7 @@ struct
 struct
 {
     __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(map_flags, BPF_F_RDONLY_PROG);
     __uint(max_entries, MAX_MY_IP6S);
     __type(key, u128);
     __type(value, u8);
