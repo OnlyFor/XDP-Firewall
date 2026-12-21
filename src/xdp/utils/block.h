@@ -603,9 +603,9 @@ static __always_inline void junk_block_src(struct iphdr* iph, struct ipv6hdr* ip
 #endif
 
 #ifdef ENABLE_ABUSE_STRIKES
-// Share the update across families. Keep the initial map value off the
-// stack used during escalation to block_src*_with_log().
-static __noinline int abuse_strike_update(void *map, const void *key, u32 weight_and_syn, u64 now)
+// Inline the update into each family scorer to avoid a nested BPF call.
+// The initial map value leaves the stack before the ban path runs.
+static __always_inline int abuse_strike_update(void *map, const void *key, u32 weight_and_syn, u64 now)
 {
     u16 weight = (u16)(weight_and_syn & 0xFFFFU);
     int is_syn = (int)(weight_and_syn >> 16);
@@ -656,9 +656,8 @@ static __noinline int abuse_strike_update(void *map, const void *key, u32 weight
     return (weight >= ABUSE_STRIKE_THRESHOLD) ? (int)weight : 0;
 }
 
-// Finish eligibility checks and scoring before entering the ban path.
-// Both families keep these temporaries out of the abuse_drop* frames.
-// The ban helpers still recheck the shield in case it changed meanwhile.
+// Scorers return zero to continue, a negative value during retry backoff,
+// or the positive score to report when attempting a ban.
 static __noinline int abuse_score4(u32 saddr, u32 weight_and_syn, u64 now)
 {
     if (is_non_blockable_src4(saddr)) return 0;
@@ -667,12 +666,9 @@ static __noinline int abuse_score4(u32 saddr, u32 weight_and_syn, u64 now)
     return abuse_strike_update(&map_abuse, &saddr, weight_and_syn, now);
 }
 
-static __noinline int abuse_drop4(u64 addrs, u64 now, u64 ports_proto_len, u32 weight_and_syn)
+static __noinline int abuse_ban4(u64 addrs, u64 now, u64 ports_proto_len, int score)
 {
     u32 saddr = (u32)(addrs & 0xFFFFFFFFULL);
-    int score = abuse_score4(saddr, weight_and_syn, now);
-    if (!score) return 0;
-    if (score < 0) return -1;
     u64 block_sec_reason = ((u64)(u32)XDP_REASON_DROP_ABUSE_STRIKE << 32) | (u64)(u32)ABUSE_STRIKE_BLOCK_TIME;
     enum block_result result = block_src4_with_log(addrs, now, ports_proto_len, (u64)score, block_sec_reason);
     if (result == BLOCK_SHIELDED || result == BLOCK_NON_BLOCKABLE) return 0;
@@ -693,12 +689,9 @@ static __noinline int abuse_score6(const u128 *src_ip6, u32 weight_and_syn, u64 
     return abuse_strike_update(&map_abuse6, src_ip6, weight_and_syn, now);
 }
 
-static __noinline int abuse_drop6(const u128 *src_ip6, const u128 *dst_ip6, u64 now,
-                                  u64 ports_proto_len, u32 weight_and_syn)
+static __noinline int abuse_ban6(const u128 *src_ip6, const u128 *dst_ip6, u64 now,
+                                 u64 ports_proto_len, int score)
 {
-    int score = abuse_score6(src_ip6, weight_and_syn, now);
-    if (!score) return 0;
-    if (score < 0) return -1;
     u64 pps_sec_reason = ((u64)(u32)score << 32) | ((u64)(u8)XDP_REASON_DROP_ABUSE_STRIKE << 24) |
                          (u64)(u32)ABUSE_STRIKE_BLOCK_TIME;
     enum block_result result = block_src6_with_log(src_ip6, dst_ip6, now, ports_proto_len, pps_sec_reason);
@@ -712,8 +705,9 @@ static __noinline int abuse_drop6(const u128 *src_ip6, const u128 *dst_ip6, u64 
 }
 #endif
 
-// Slow-path cumulative abuse escalation for unshielded sources.
-// Returns 1 when threshold is reached (and counts DROP_ABUSE_STRIKE[_FAILED]); 0 otherwise.
+// Pack event fields only when a ban is due. The ban helpers recheck the
+// shield and return zero if the caller should keep the original verdict.
+// A nonzero return here owns the drop counter, including retry backoff.
 static __always_inline int abuse_drop(stats_t *stats, struct iphdr *iph, struct ipv6hdr *iph6,
                                       const u128 *src_ip6, const u128 *dst_ip6, u64 now,
                                       u8 protocol, u16 sport_host, u16 dport_host, u16 weight, int is_syn)
@@ -727,19 +721,27 @@ static __always_inline int abuse_drop(stats_t *stats, struct iphdr *iph, struct 
     int rc = 0;
     if (iph)
     {
-        u32 full_len = (u32)ntohs(iph->tot_len) + 14U;
-        u16 pkt_len = (full_len > 65535U) ? 65535U : (u16)full_len;
-        u64 addrs = ((u64)iph->daddr << 32) | (u64)iph->saddr;
-        u64 ports_proto_len = ((u64)pkt_len << 40) | pack_ports_proto(sport_host, dport_host, protocol);
-        rc = abuse_drop4(addrs, now, ports_proto_len, packed);
+        rc = abuse_score4(iph->saddr, packed, now);
+        if (rc > 0)
+        {
+            u32 full_len = (u32)ntohs(iph->tot_len) + 14U;
+            u16 pkt_len = (full_len > 65535U) ? 65535U : (u16)full_len;
+            u64 addrs = ((u64)iph->daddr << 32) | (u64)iph->saddr;
+            u64 ports_proto_len = ((u64)pkt_len << 40) | pack_ports_proto(sport_host, dport_host, protocol);
+            rc = abuse_ban4(addrs, now, ports_proto_len, rc);
+        }
     }
 #ifdef ENABLE_IPV6
     else if (iph6)
     {
-        u32 full_len = (u32)ntohs(iph6->payload_len) + 54U;
-        u16 pkt_len = (full_len > 65535U) ? 65535U : (u16)full_len;
-        u64 ports_proto_len = ((u64)pkt_len << 40) | pack_ports_proto(sport_host, dport_host, protocol);
-        rc = abuse_drop6(src_ip6, dst_ip6, now, ports_proto_len, packed);
+        rc = abuse_score6(src_ip6, packed, now);
+        if (rc > 0)
+        {
+            u32 full_len = (u32)ntohs(iph6->payload_len) + 54U;
+            u16 pkt_len = (full_len > 65535U) ? 65535U : (u16)full_len;
+            u64 ports_proto_len = ((u64)pkt_len << 40) | pack_ports_proto(sport_host, dport_host, protocol);
+            rc = abuse_ban6(src_ip6, dst_ip6, now, ports_proto_len, rc);
+        }
     }
 #endif
     if (!rc) return 0;

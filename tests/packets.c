@@ -4921,6 +4921,8 @@ int main(void)
             assert(mock_block_updates == qblks_before + 1);
 #ifdef ENABLE_FILTER_LOGGING
             assert(mock_log_event.filter_id == -(int)XDP_REASON_DROP_UDP_QUIC_IP_RL);
+            assert(mock_log_event.ip_pps == TCP_SYN_IP_MAX_PPS + 1);
+            assert(mock_log_event.src_port == qudp->source && mock_log_event.dst_port == qudp->dest);
 #endif
 #endif
 #endif
@@ -4960,10 +4962,20 @@ int main(void)
 
             u64 ab_cnt = counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE];
             int ab_blks = mock_block_updates;
+            int ab_logs = mock_log_submits;
+            u64 invalid_before = counters.cnt[XDP_REASON_DROP_UDP_QUIC_INVALID];
             for (int k = 0; k < 3; k++) assert(run(badq, badq_len) == XDP_DROP);
+            assert(mock_log_submits == ab_logs);
             assert(counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE] == ab_cnt && mock_block_updates == ab_blks);
             assert(run(badq, badq_len) == XDP_DROP);
             assert(counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE] == ab_cnt + 1 && mock_block_updates == ab_blks + 1);
+            assert(counters.cnt[XDP_REASON_DROP_UDP_QUIC_INVALID] == invalid_before + 3);
+#ifdef ENABLE_FILTER_LOGGING
+            assert(mock_log_submits == ab_logs + 1);
+            assert(mock_log_event.filter_id == -(int)XDP_REASON_DROP_ABUSE_STRIKE);
+            assert(mock_log_event.protocol == IPPROTO_UDP && mock_log_event.ip_pps == 12);
+            assert(mock_log_event.src_port == bqu->source && mock_log_event.dst_port == bqu->dest);
+#endif
             assert(lookup(&map_abuse, &ab_src) == NULL); // cleared on successful ban
             // A live shield exempts scoring, never the protocol rejection itself.
             assert(!bpf_map_update_elem(&map_allow_ip, &ab_src,
@@ -4991,6 +5003,8 @@ int main(void)
 #ifdef ENABLE_QUIC_PREFILTER
             // Mixed UDP/TCP strikes, failed ban, cooldown and retry.
             int before_mix = mock_block_updates;
+            int mix_logs = mock_log_submits;
+            u64 failures = counters.ban_busy + counters.ban_full + counters.ban_error;
             u64 failed_mix = counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE_FAILED];
             assert(run(badq, badq_len) == XDP_DROP);
             assert(run(badq, badq_len) == XDP_DROP);
@@ -5000,8 +5014,16 @@ int main(void)
             mock_block_failure = 0;
             assert(run(ort, ort_len) == XDP_DROP && mock_block_updates == before_mix + 1);
             assert(counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE_FAILED] == failed_mix + 2);
+            assert(counters.ban_busy + counters.ban_full + counters.ban_error == failures + 1);
+            assert(mock_log_submits == mix_logs);
             mock_time_ns += NANO_TO_SEC / 4;
             assert(run(ort, ort_len) == XDP_DROP && mock_block_updates == before_mix + 2);
+#ifdef ENABLE_FILTER_LOGGING
+            assert(mock_log_submits == mix_logs + 1);
+            assert(mock_log_event.filter_id == -(int)XDP_REASON_DROP_ABUSE_STRIKE);
+            assert(mock_log_event.protocol == IPPROTO_TCP && mock_log_event.ip_pps == 10);
+            assert(mock_log_event.src_port == ot->source && mock_log_event.dst_port == ot->dest);
+#endif
             assert(!lookup(&map_abuse, &ab_src));
 #endif
             u64 ab_cnt2 = counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE];
