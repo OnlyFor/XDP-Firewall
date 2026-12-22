@@ -787,6 +787,7 @@ static __always_inline void abuse_refund_syn_impl(void *map, const void *key)
         old = seen;
     }
 }
+#endif
 
 #ifdef ENABLE_ABUSE_EMPTY_CONN
 // Called from BPF_SOCK_OPS_STATE_CB when a passive inbound TCP connection enters
@@ -846,7 +847,6 @@ static __always_inline int abuse_pending_ban(struct iphdr *iph, struct ipv6hdr *
     u32 threshold = get_abuse_cfg().threshold;
     return (u16)(*(volatile u64 *)&st->tally) >= threshold;
 }
-#endif
 #endif
 
 // Pack event fields only when a ban is due. The ban helpers recheck the

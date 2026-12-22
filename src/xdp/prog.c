@@ -618,7 +618,7 @@ int xdp_prog_main(struct xdp_md *ctx)
     return action;
 }
 
-#ifdef ENABLE_ABUSE_HALF_SYN
+#ifdef ENABLE_SOCKOPS
 #ifdef ENABLE_ABUSE_EMPTY_CONN
 static __always_inline int sockops_had_real_exchange(const struct bpf_sock_ops *skops)
 {
@@ -633,7 +633,11 @@ static __always_inline int sockops_had_real_exchange(const struct bpf_sock_ops *
 SEC("sockops")
 int xdpfw_sockops(struct bpf_sock_ops *skops)
 {
+#if defined(ENABLE_ABUSE_HALF_SYN) || defined(ENABLE_ABUSE_EMPTY_CONN)
     int is_estab = (skops->op == BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB);
+#else
+    int is_estab = 0;
+#endif
 #ifdef ENABLE_OUTBOUND_ALLOW_IP_SHIELD
     int is_active = (skops->op == BPF_SOCK_OPS_ACTIVE_ESTABLISHED_CB);
 #else
@@ -659,7 +663,12 @@ int xdpfw_sockops(struct bpf_sock_ops *skops)
     {
         u32 saddr = skops->remote_ip4;
         if (is_non_blockable_src4(saddr)) return 1;
-        if (is_estab) abuse_refund_syn_impl(&map_abuse, &saddr);
+        if (is_estab)
+        {
+#ifdef ENABLE_ABUSE_HALF_SYN
+            abuse_refund_syn_impl(&map_abuse, &saddr);
+#endif
+        }
 #ifdef ENABLE_OUTBOUND_ALLOW_IP_SHIELD
         else if (is_active) touch_outbound_shield(&map_allow_ip, &map_block, &saddr, bpf_ktime_get_coarse_ns());
 #endif
@@ -676,7 +685,12 @@ int xdpfw_sockops(struct bpf_sock_ops *skops)
         if (w0 == 0 && w1 == 0 && w2 == htonl(0x0000FFFFU))
         {
             if (is_non_blockable_src4(w3)) return 1;
-            if (is_estab) abuse_refund_syn_impl(&map_abuse, &w3);
+            if (is_estab)
+            {
+#ifdef ENABLE_ABUSE_HALF_SYN
+                abuse_refund_syn_impl(&map_abuse, &w3);
+#endif
+            }
 #ifdef ENABLE_OUTBOUND_ALLOW_IP_SHIELD
             else if (is_active) touch_outbound_shield(&map_allow_ip, &map_block, &w3, bpf_ktime_get_coarse_ns());
 #endif
@@ -691,7 +705,12 @@ int xdpfw_sockops(struct bpf_sock_ops *skops)
             u128 src_ip6;
             __builtin_memcpy(&src_ip6, words, sizeof(src_ip6));
             if (is_non_blockable_src6(&src_ip6)) return 1;
-            if (is_estab) abuse_refund_syn_impl(&map_abuse6, &src_ip6);
+            if (is_estab)
+            {
+#ifdef ENABLE_ABUSE_HALF_SYN
+                abuse_refund_syn_impl(&map_abuse6, &src_ip6);
+#endif
+            }
 #ifdef ENABLE_OUTBOUND_ALLOW_IP_SHIELD
             else if (is_active) touch_outbound_shield(&map_allow_ip6, &map_block6, &src_ip6, bpf_ktime_get_coarse_ns());
 #endif

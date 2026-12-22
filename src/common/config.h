@@ -333,7 +333,9 @@
 #define ABUSE_STRIKE_RL_MAX      8192  // 每个地址族的异常积分 LRU 容量
 #define ABUSE_WEIGHT_MALFORMED   3
 #define ABUSE_WEIGHT_ORPHAN      2
-#define ABUSE_WEIGHT_HALF_SYN    2     // 0 = 仅关闭半连接计分与 sock_ops（如 HTTP/3 竞速敏感场景）
+#ifndef ABUSE_WEIGHT_HALF_SYN
+#define ABUSE_WEIGHT_HALF_SYN    2     // 0 = 仅关闭半连接计分（不影响空连检测与出站护盾预热；如 HTTP/3 竞速敏感场景）
+#endif
 #ifndef ABUSE_WEIGHT_EMPTY_CONN
 #define ABUSE_WEIGHT_EMPTY_CONN  2     // 0 = 关闭 sock_ops 空连/拒握检测（0 字节或短回包断开加分，正常交互退还）
 #endif

@@ -656,12 +656,12 @@ static int preserve_startup_settings(config__t *live, config__t *candidate)
     return stale;
 }
 
-#ifdef ENABLE_ABUSE_HALF_SYN
+#ifdef ENABLE_SOCKOPS
 static int detach_sockops(struct bpf_link *link, int active_fd, int detached)
 {
     if (!link) return 0;
     u32 zero = 0;
-    int failed = bpf_map_update_elem(active_fd, &zero, &zero, BPF_ANY) != 0;
+    int failed = (active_fd >= 0) ? (bpf_map_update_elem(active_fd, &zero, &zero, BPF_ANY) != 0) : 0;
     if (failed) perror("Cannot disable half-SYN scoring");
     // A remaining XDP attachment must keep its refund callback while scoring is active.
     if (detached || !failed)
@@ -698,11 +698,11 @@ static void notify_active_status(int ready, int my_ips_stale, int startup_stale,
                         : startup_stale ? "restart required for startup settings"
                         : NULL;
     if (half_syn_degraded && restart)
-        snprintf(buf, sizeof(buf), "STATUS=Active (half-syn disabled; %s)%s", restart, ready ? "\nREADY=1" : "");
+        snprintf(buf, sizeof(buf), "STATUS=Active (sock_ops disabled; %s)%s", restart, ready ? "\nREADY=1" : "");
     else if (restart)
         snprintf(buf, sizeof(buf), "STATUS=Active (%s)%s", restart, ready ? "\nREADY=1" : "");
     else if (half_syn_degraded)
-        snprintf(buf, sizeof(buf), "STATUS=Active (half-syn disabled)%s", ready ? "\nREADY=1" : "");
+        snprintf(buf, sizeof(buf), "STATUS=Active (sock_ops disabled)%s", ready ? "\nREADY=1" : "");
     else
         snprintf(buf, sizeof(buf), "STATUS=Active%s", ready ? "\nREADY=1" : "");
     notify_service(buf);
@@ -1000,7 +1000,7 @@ int main(int argc, char *argv[])
     }
 #endif
 
-#ifdef ENABLE_ABUSE_HALF_SYN
+#ifdef ENABLE_SOCKOPS
     int sockops_cg2_ok = 0;
     {
         struct bpf_program *sockops_prog = bpf_object__find_program_by_name(get_bpf_obj(prog), "xdpfw_sockops");
@@ -1016,7 +1016,7 @@ int main(int argc, char *argv[])
             else
             {
                 bpf_program__set_autoload(sockops_prog, false);
-                log_msg(&cfg, 0, 1, "[WARNING] %s; skipping sock_ops load and disabling half-SYN abuse scoring.",
+                log_msg(&cfg, 0, 1, "[WARNING] %s; skipping sock_ops load (half-SYN, empty-conn, and outbound shield warm-up disabled).",
                         !cg2 ? "/sys/fs/cgroup is not cgroup2fs" : "kernel does not support BPF_PROG_TYPE_SOCK_OPS");
             }
         }
@@ -1071,7 +1071,7 @@ int main(int argc, char *argv[])
     // created and if_idx reflects attached NICs, before pinning sockops_link.
     int init_err = record_service(obj, maps.stats, if_idx);
 
-#ifdef ENABLE_ABUSE_HALF_SYN
+#ifdef ENABLE_SOCKOPS
     struct bpf_link *sockops_link = NULL;
     int sockops_active_fd = -1;
     if (!init_err && sockops_cg2_ok)
@@ -1082,7 +1082,7 @@ int main(int argc, char *argv[])
             int cg_fd = open("/sys/fs/cgroup", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
             if (cg_fd < 0)
             {
-                log_msg(&cfg, 0, 1, "[WARNING] Cannot open /sys/fs/cgroup (%s); half-SYN abuse scoring disabled.", strerror(errno));
+                log_msg(&cfg, 0, 1, "[WARNING] Cannot open /sys/fs/cgroup (%s); sock_ops features disabled.", strerror(errno));
             }
             else
             {
@@ -1091,7 +1091,7 @@ int main(int argc, char *argv[])
                 close(cg_fd);
                 if (attach_err)
                 {
-                    log_msg(&cfg, 0, 1, "[WARNING] Cannot attach sock_ops half-SYN refund to /sys/fs/cgroup (%s); half-SYN abuse scoring disabled.", strerror(-attach_err));
+                    log_msg(&cfg, 0, 1, "[WARNING] Cannot attach sock_ops to /sys/fs/cgroup (%s); sock_ops features disabled.", strerror(-attach_err));
                 }
                 else
                 {
@@ -1101,7 +1101,7 @@ int main(int argc, char *argv[])
                     char link_path[PATH_MAX];
                     if (format_sockops_pin(link_path, map_id(maps.stats)))
                     {
-                        log_msg(&cfg, 0, 1, "[WARNING] Cannot determine sock_ops pin path; half-SYN abuse scoring disabled.");
+                        log_msg(&cfg, 0, 1, "[WARNING] Cannot determine sock_ops pin path; sock_ops features disabled.");
                         bpf_link__destroy(link);
                     }
                     else
@@ -1109,17 +1109,18 @@ int main(int argc, char *argv[])
                         int pin_err = bpf_link__pin(link, link_path);
                         if (pin_err)
                         {
-                            log_msg(&cfg, 0, 1, "[WARNING] Cannot pin %s (%s); half-SYN abuse scoring disabled.",
+                            log_msg(&cfg, 0, 1, "[WARNING] Cannot pin %s (%s); sock_ops features disabled.",
                                     link_path, strerror(-pin_err));
                             bpf_link__destroy(link);
                         }
                         else
                         {
+#ifdef ENABLE_ABUSE_HALF_SYN
                             int active_fd = get_map_fd(prog, "map_sockops_active");
                             u32 zero = 0, one = 1;
                             if (active_fd < 0 || bpf_map_update_elem(active_fd, &zero, &one, BPF_ANY) != 0)
                             {
-                                log_msg(&cfg, 0, 1, "[WARNING] Cannot enable map_sockops_active; half-SYN abuse scoring disabled.");
+                                log_msg(&cfg, 0, 1, "[WARNING] Cannot enable map_sockops_active; sock_ops features disabled.");
                                 bpf_link__unpin(link);
                                 bpf_link__destroy(link);
                             }
@@ -1127,8 +1128,12 @@ int main(int argc, char *argv[])
                             {
                                 sockops_link = link;
                                 sockops_active_fd = active_fd;
-                                log_msg(&cfg, 1, 0, "Attached and pinned sock_ops passive-established refund to /sys/fs/cgroup (half-SYN abuse scoring active).");
+                                log_msg(&cfg, 1, 0, "Attached and pinned sock_ops to /sys/fs/cgroup.");
                             }
+#else
+                            sockops_link = link;
+                            log_msg(&cfg, 1, 0, "Attached and pinned sock_ops to /sys/fs/cgroup.");
+#endif
                         }
                     }
                 }
@@ -1181,7 +1186,7 @@ int main(int argc, char *argv[])
     {
         log_msg(&cfg, 0, 1, "[ERROR] Cannot finalize service ownership, map pins or block state. Detaching.");
         int detached = !detach_attached_interfaces(&cfg, prog, if_idx, cli.skb, cli.offload);
-#ifdef ENABLE_ABUSE_HALF_SYN
+#ifdef ENABLE_SOCKOPS
         int sockops_failed = detach_sockops(sockops_link, sockops_active_fd, detached);
 #else
         int sockops_failed = 0;
@@ -1210,7 +1215,7 @@ int main(int argc, char *argv[])
     }
 
     close(lock);
-#ifdef ENABLE_ABUSE_HALF_SYN
+#ifdef ENABLE_SOCKOPS
     const int half_syn_degraded = (sockops_link == NULL);
 #else
     const int half_syn_degraded = 0;
@@ -1497,7 +1502,7 @@ int main(int argc, char *argv[])
 
     // Hold the writer lock through unpinning. Keep the pins and owner
     // available to ExecStopPost if shutdown is interrupted during save.
-#ifdef ENABLE_ABUSE_HALF_SYN
+#ifdef ENABLE_SOCKOPS
     int need_shutdown_lock = pinned || sockops_link || cfg.preserve_blocks;
 #else
     int need_shutdown_lock = pinned || cfg.preserve_blocks;
@@ -1505,7 +1510,7 @@ int main(int argc, char *argv[])
     lock = need_shutdown_lock ? lock_policy() : -1;
     // Detach XDP program from interfaces before detaching sock_ops refund.
     int detached = !detach_attached_interfaces(&cfg, prog, if_idx, cli.skb, cli.offload);
-#ifdef ENABLE_ABUSE_HALF_SYN
+#ifdef ENABLE_SOCKOPS
     int sockops_failed = detach_sockops(sockops_link, sockops_active_fd, detached);
 #else
     int sockops_failed = 0;
