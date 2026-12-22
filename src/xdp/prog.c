@@ -622,16 +622,32 @@ int xdp_prog_main(struct xdp_md *ctx)
 SEC("sockops")
 int xdpfw_sockops(struct bpf_sock_ops *skops)
 {
-    if (skops->op != BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB)
+    int is_estab = (skops->op == BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB);
+#ifdef ENABLE_ABUSE_EMPTY_CONN
+    int is_close = (skops->op == BPF_SOCK_OPS_STATE_CB && skops->args[1] == BPF_TCP_CLOSE);
+    if (!is_estab && !is_close)
     {
         return 1;
     }
+    if (is_estab)
+    {
+        bpf_sock_ops_cb_flags_set(skops, skops->bpf_sock_ops_cb_flags | BPF_SOCK_OPS_STATE_CB_FLAG);
+    }
+#else
+    if (!is_estab)
+    {
+        return 1;
+    }
+#endif
 
     if (skops->family == 2) // AF_INET
     {
         u32 saddr = skops->remote_ip4;
         if (is_non_blockable_src4(saddr)) return 1;
-        abuse_refund_syn_impl(&map_abuse, &saddr);
+        if (is_estab) abuse_refund_syn_impl(&map_abuse, &saddr);
+#ifdef ENABLE_ABUSE_EMPTY_CONN
+        else abuse_empty_conn_impl(&map_abuse, &map_allow_ip, &saddr, skops->bytes_received > 0);
+#endif
     }
     else if (skops->family == 10) // AF_INET6 (including dual-stack ::ffff:a.b.c.d)
     {
@@ -642,7 +658,10 @@ int xdpfw_sockops(struct bpf_sock_ops *skops)
         if (w0 == 0 && w1 == 0 && w2 == htonl(0x0000FFFFU))
         {
             if (is_non_blockable_src4(w3)) return 1;
-            abuse_refund_syn_impl(&map_abuse, &w3);
+            if (is_estab) abuse_refund_syn_impl(&map_abuse, &w3);
+#ifdef ENABLE_ABUSE_EMPTY_CONN
+            else abuse_empty_conn_impl(&map_abuse, &map_allow_ip, &w3, skops->bytes_received > 0);
+#endif
         }
 #ifdef ENABLE_IPV6
         else
@@ -651,7 +670,10 @@ int xdpfw_sockops(struct bpf_sock_ops *skops)
             u128 src_ip6;
             __builtin_memcpy(&src_ip6, words, sizeof(src_ip6));
             if (is_non_blockable_src6(&src_ip6)) return 1;
-            abuse_refund_syn_impl(&map_abuse6, &src_ip6);
+            if (is_estab) abuse_refund_syn_impl(&map_abuse6, &src_ip6);
+#ifdef ENABLE_ABUSE_EMPTY_CONN
+            else abuse_empty_conn_impl(&map_abuse6, &map_allow_ip6, &src_ip6, skops->bytes_received > 0);
+#endif
         }
 #endif
     }

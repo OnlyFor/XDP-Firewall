@@ -302,5 +302,8 @@
 #define ABUSE_WEIGHT_MALFORMED   3
 #define ABUSE_WEIGHT_ORPHAN      2
 #define ABUSE_WEIGHT_HALF_SYN    2     // 0 = 仅关闭半连接计分与 sock_ops（如 HTTP/3 竞速敏感场景）
+#ifndef ABUSE_WEIGHT_EMPTY_CONN
+#define ABUSE_WEIGHT_EMPTY_CONN  2     // 0 = 关闭 sock_ops 零字节空连接检测（0 字节断开加分，有数据收发退还）
+#endif
 
 #include <common/config_check.h>

@@ -582,12 +582,15 @@ static __always_inline void junk_block_src(struct iphdr* iph, struct ipv6hdr* ip
 
 #ifdef ENABLE_ABUSE_STRIKES
 // Inline the update into each family scorer to avoid a nested BPF call.
-// Pack total score (bits 0..15) and refundable half-SYN points (bits 16..31)
-// in one u64 so XDP scoring and sock_ops passive-established refunds are atomic.
-static __always_inline int abuse_strike_update(void *map, const void *key, u32 weight_and_syn, u64 now)
+// Pack total score (bits 0..15), refundable half-SYN points (bits 16..31) and
+// refundable empty-connection points (bits 32..47) in one u64 so XDP scoring
+// and sock_ops callbacks stay atomic.
+static __always_inline int abuse_strike_update(void *map, const void *key, u32 weight_and_kind, u64 now)
 {
-    u16 weight = (u16)weight_and_syn;
-    int is_syn = (int)(weight_and_syn >> 16);
+    u16 weight = (u16)weight_and_kind;
+    u32 kind = weight_and_kind >> 16;
+    int is_syn = (kind == 1U);
+    int is_empty = (kind == 2U);
     u64 win_ns = (u64)ABUSE_STRIKE_WINDOW_SEC * NANO_TO_SEC;
     abuse_state_t *st = bpf_map_lookup_elem(map, key);
     if (st && now <= st->expire)
@@ -614,14 +617,16 @@ static __always_inline int abuse_strike_update(void *map, const void *key, u32 w
         {
             u32 sum = (u16)old + (u32)weight;
             u16 points = sum > 65535U ? 65535U : (u16)sum;
-            u32 pending = (u16)(old >> 16) + (is_syn ? (u32)weight : 0U);
-            u16 next_pending = pending > 65535U ? 65535U : (u16)pending;
-            u64 next = ((u64)next_pending << 16) | points;
+            u32 pending_syn = (u16)(old >> 16) + (is_syn ? (u32)weight : 0U);
+            u16 next_syn = pending_syn > 65535U ? 65535U : (u16)pending_syn;
+            u32 pending_empty = (u16)(old >> 32) + (is_empty ? (u32)weight : 0U);
+            u16 next_empty = pending_empty > 65535U ? 65535U : (u16)pending_empty;
+            u64 next = ((u64)next_empty << 32) | ((u64)next_syn << 16) | points;
             u64 seen = __sync_val_compare_and_swap(&st->tally, old, next);
             if (seen == old)
             {
                 if (points < ABUSE_STRIKE_THRESHOLD) return 0;
-                st->retry_after = now + NANO_TO_SEC / 4;
+                if (!is_empty) st->retry_after = now + NANO_TO_SEC / 4;
                 return points;
             }
             if ((u16)seen >= ABUSE_STRIKE_THRESHOLD) return -1;
@@ -630,10 +635,11 @@ static __always_inline int abuse_strike_update(void *map, const void *key, u32 w
         return 0;
     }
 
-    u64 init_tally = ((u64)(is_syn ? weight : 0U) << 16) | weight;
+    u64 init_tally = ((u64)(is_empty ? weight : 0U) << 32) |
+                     ((u64)(is_syn ? weight : 0U) << 16) | weight;
     abuse_state_t init = {
         .expire = now + win_ns,
-        .retry_after = weight >= ABUSE_STRIKE_THRESHOLD ? now + NANO_TO_SEC / 4 : 0,
+        .retry_after = (!is_empty && weight >= ABUSE_STRIKE_THRESHOLD) ? now + NANO_TO_SEC / 4 : 0,
         .last_syn_ts = is_syn ? now : 0,
         .tally = init_tally,
     };
@@ -721,12 +727,56 @@ static __always_inline void abuse_refund_syn_impl(void *map, const void *key)
         u16 score = (u16)old;
         u16 next_score = score > refund ? (u16)(score - refund) : 0;
         u16 next_pending = (u16)(pending - refund);
-        u64 next = ((u64)next_pending << 16) | next_score;
+        u64 next = (old & 0xFFFF00000000ULL) | ((u64)next_pending << 16) | next_score;
         u64 seen = __sync_val_compare_and_swap(&st->tally, old, next);
         if (seen == old) return;
         old = seen;
     }
 }
+
+#ifdef ENABLE_ABUSE_EMPTY_CONN
+// Called from BPF_SOCK_OPS_STATE_CB when a passive inbound TCP connection enters
+// BPF_TCP_CLOSE. Zero-byte closes accumulate refundable empty-connection points
+// (revoking any inbound IP shield once threshold is reached so the next XDP packet
+// installs the ban); closes that received payload refund pending empty-conn points
+// to protect shared CGNAT/browser preconnect peers without laundering malformed/orphan scores.
+static __always_inline void abuse_empty_conn_impl(void *map, void *shield_map, const void *key, int had_data)
+{
+    u64 now = bpf_ktime_get_coarse_ns();
+    shield_value_t *shield = bpf_map_lookup_elem(shield_map, key);
+    if (shield && shield->outbound_expires && now <= shield->outbound_expires) return;
+
+    if (had_data)
+    {
+        abuse_state_t *st = bpf_map_lookup_elem(map, key);
+        if (!st || now > *(volatile u64 *)&st->expire) return;
+        u64 old = *(volatile u64 *)&st->tally;
+#pragma unroll
+        for (int i = 0; i < 4; i++)
+        {
+            u16 pending_empty = (u16)(old >> 32);
+            if (!pending_empty) return;
+            u16 cap = (u16)(2U * ABUSE_WEIGHT_EMPTY_CONN);
+            u16 refund = pending_empty > cap ? cap : pending_empty;
+            u16 score = (u16)old;
+            u16 next_score = score > refund ? (u16)(score - refund) : 0;
+            u16 next_empty = (u16)(pending_empty - refund);
+            u64 next = ((u64)next_empty << 32) | (old & 0xFFFF0000ULL) | next_score;
+            u64 seen = __sync_val_compare_and_swap(&st->tally, old, next);
+            if (seen == old) return;
+            old = seen;
+        }
+        return;
+    }
+
+    int score = abuse_strike_update(map, key, (2U << 16) | ABUSE_WEIGHT_EMPTY_CONN, now);
+    if (score >= ABUSE_STRIKE_THRESHOLD && shield)
+    {
+        shield->inbound.expires = 0;
+        shield->inbound.admission_id = 0;
+    }
+}
+#endif
 #endif
 
 // Pack event fields only when a ban is due. The ban helpers recheck the

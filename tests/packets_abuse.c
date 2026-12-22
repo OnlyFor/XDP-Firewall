@@ -1024,6 +1024,70 @@ int main(void)
             assert(xdpfw_sockops(&skops6) == 1);
             assert(st6->tally == 0);
 #endif
+#ifdef ENABLE_ABUSE_EMPTY_CONN
+            // h) Empty 0-byte TCP_CLOSE detection in sock_ops:
+            //    - PASSIVE_ESTABLISHED_CB enables BPF_SOCK_OPS_STATE_CB_FLAG.
+            //    - Non-CLOSE state transitions are ignored.
+            //    - 0-byte closes add refundable pending_empty points; closes with bytes_received > 0
+            //      refund up to 2 * ABUSE_WEIGHT_EMPTY_CONN without laundering malformed points.
+            //    - Reaching threshold revokes inbound shield so the next XDP SYN immediately bans.
+            //    - Outbound-shielded peers are never scored.
+            mock_reset_abuse();
+            mock_reset_allow_ip();
+            struct bpf_sock_ops sk_emp = {0};
+            sk_emp.op = BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB;
+            sk_emp.family = 2;
+            sk_emp.remote_ip4 = ab_src;
+            assert(xdpfw_sockops(&sk_emp) == 1);
+            assert((sk_emp.bpf_sock_ops_cb_flags & BPF_SOCK_OPS_STATE_CB_FLAG) != 0);
+
+            sk_emp.op = BPF_SOCK_OPS_STATE_CB;
+            sk_emp.args[0] = BPF_TCP_ESTABLISHED;
+            sk_emp.args[1] = BPF_TCP_CLOSE_WAIT;
+            sk_emp.bytes_received = 0;
+            assert(xdpfw_sockops(&sk_emp) == 1 && !lookup(&map_abuse, &ab_src));
+
+            // Mixed malformed (+3) + 2 empty closes (+4) = 7; real data close refunds only empty (+4 -> 3).
+            assert(!abuse_strike_update(&map_abuse, &ab_src, ABUSE_WEIGHT_MALFORMED, mock_time_ns));
+            sk_emp.args[1] = BPF_TCP_CLOSE;
+            sk_emp.bytes_received = 0;
+            assert(xdpfw_sockops(&sk_emp) == 1);
+            assert(xdpfw_sockops(&sk_emp) == 1);
+            abuse_state_t *st_emp = lookup(&map_abuse, &ab_src);
+            assert(st_emp && abuse_points(st_emp) == ABUSE_WEIGHT_MALFORMED + 2 * ABUSE_WEIGHT_EMPTY_CONN &&
+                   (u16)(st_emp->tally >> 32) == 2 * ABUSE_WEIGHT_EMPTY_CONN);
+            sk_emp.bytes_received = 128;
+            assert(xdpfw_sockops(&sk_emp) == 1);
+            assert(abuse_points(st_emp) == ABUSE_WEIGHT_MALFORMED && (u16)(st_emp->tally >> 32) == 0);
+
+            // Outbound-shielded peer is exempt from empty-close scoring.
+            mock_reset_abuse();
+            mock_reset_allow_ip();
+            shield_value_t ob_sh = {.outbound_expires = mock_time_ns + 60ULL * NANO_TO_SEC};
+            assert(update(&map_allow_ip, &ab_src, &ob_sh, BPF_ANY) == 0);
+            sk_emp.bytes_received = 0;
+            assert(xdpfw_sockops(&sk_emp) == 1 && !lookup(&map_abuse, &ab_src));
+
+            // Pure empty-conn scanner (even with inbound shield) hits threshold -> revokes inbound shield -> next SYN bans immediately.
+            mock_reset_abuse();
+            mock_reset_allow_ip();
+            shield_value_t ib_sh = {.inbound = {.expires = mock_time_ns + 60ULL * NANO_TO_SEC, .generation = mock_generation, .admission_id = 42}};
+            assert(update(&map_allow_ip, &ab_src, &ib_sh, BPF_ANY) == 0);
+            for (int k = 0; k < 5; k++)
+            {
+                assert(xdpfw_sockops(&sk_emp) == 1);
+            }
+            shield_value_t *sh_after = lookup(&map_allow_ip, &ab_src);
+            assert(sh_after && sh_after->inbound.expires == 0 && sh_after->inbound.admission_id == 0);
+            u64 emp_ban_before = counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE];
+            int emp_blk_before = mock_block_updates;
+            mock_sock.state = BPF_TCP_LISTEN;
+            ot->syn = 1; ot->ack = 0; ot->fin = 0; ot->rst = 0;
+            assert(run(ort, ort_len) == XDP_DROP);
+            assert(counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE] == emp_ban_before + 1);
+            assert(mock_block_updates == emp_blk_before + 1);
+            mock_reset_abuse();
+#endif
 #elif defined(ENABLE_ALLOW_CACHE)
             // Weight zero leaves orphan/malformed scoring active without a callback.
             mock_reset_abuse();

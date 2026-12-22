@@ -117,6 +117,12 @@ struct test_xdp_md { unsigned long data, data_end; };
 #define bpf_tcp_check_syncookie mock_tcp_check_syncookie
 #define bpf_ringbuf_reserve mock_ringbuf_reserve
 #define bpf_ringbuf_submit mock_ringbuf_submit
+static long mock_sock_ops_cb_flags_set(struct bpf_sock_ops *skops, int flags)
+{
+    skops->bpf_sock_ops_cb_flags = (u32)flags;
+    return 0;
+}
+#define bpf_sock_ops_cb_flags_set mock_sock_ops_cb_flags_set
 #ifdef ENABLE_RODATA_MY_IP
 #define XDP_RODATA_CFG_CUSTOM
 static xdp_rodata_cfg_t xdp_rodata_cfg;
