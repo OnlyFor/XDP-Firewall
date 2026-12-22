@@ -654,6 +654,14 @@ static __always_inline int abuse_strike_update(void *map, const void *key, u32 w
                 __sync_val_compare_and_swap(&st->last_syn_ts, last, now) != last)
                 return 0;
         }
+        else if (is_empty)
+        {
+            // 2s cooldown coalesces parallel browser speculative preconnect / HTTP/3 race closes.
+            u64 last = *(volatile u64 *)&st->last_empty_ts;
+            if ((last && now < last + 2ULL * NANO_TO_SEC) ||
+                __sync_val_compare_and_swap(&st->last_empty_ts, last, now) != last)
+                return 0;
+        }
         // Retry once if a concurrent sock_ops refund or another scorer won.
 #pragma unroll
         for (int i = 0; i < 2; i++)
@@ -684,6 +692,7 @@ static __always_inline int abuse_strike_update(void *map, const void *key, u32 w
         .expire = now + win_ns,
         .retry_after = (!is_empty && weight >= threshold) ? now + NANO_TO_SEC / 4 : 0,
         .last_syn_ts = is_syn ? now : 0,
+        .last_empty_ts = is_empty ? now : 0,
         .tally = init_tally,
     };
     // Use BPF_ANY on expired entries so the kernel swaps a fresh RCU node

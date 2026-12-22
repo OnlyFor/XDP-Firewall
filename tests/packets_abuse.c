@@ -1064,11 +1064,18 @@ int main(void)
             assert(xdpfw_sockops(&sk_emp) == 1 && !lookup(&map_abuse, &ab_src));
 
             // Mixed malformed (+3) + 2 empty/reject closes (+4) = 7; real exchange refunds only empty (+4 -> 3).
+            // Parallel empty closes within the 2s cooldown coalesce into a single strike (browser preconnect safety).
             assert(!abuse_strike_update(&map_abuse, &ab_src, ABUSE_WEIGHT_MALFORMED, mock_time_ns));
             sk_emp.args[1] = BPF_TCP_CLOSE;
             sk_emp.bytes_received = 0;
             sk_emp.bytes_acked = 0;
             assert(xdpfw_sockops(&sk_emp) == 1);
+            // Burst within 2s cooldown must not add another strike.
+            assert(xdpfw_sockops(&sk_emp) == 1);
+            assert(xdpfw_sockops(&sk_emp) == 1);
+            abuse_state_t *st_emp = lookup(&map_abuse, &ab_src);
+            assert(st_emp && abuse_points(st_emp) == ABUSE_WEIGHT_MALFORMED + ABUSE_WEIGHT_EMPTY_CONN);
+            mock_time_ns += 2ULL * NANO_TO_SEC + 1000;
 #if ABUSE_EMPTY_CONN_MAX_ACKED > 0
             // Simulate Nginx ssl_reject_handshake (ClientHello received, 7-byte TLS Alert acked)
             // and HTTP 444 (request received, 0 bytes acked).
@@ -1078,7 +1085,6 @@ int main(void)
 #else
             assert(xdpfw_sockops(&sk_emp) == 1);
 #endif
-            abuse_state_t *st_emp = lookup(&map_abuse, &ab_src);
             assert(st_emp && abuse_points(st_emp) == ABUSE_WEIGHT_MALFORMED + 2 * ABUSE_WEIGHT_EMPTY_CONN &&
                    (u16)(st_emp->tally >> 32) == 2 * ABUSE_WEIGHT_EMPTY_CONN);
             sk_emp.bytes_received = 128;
@@ -1095,13 +1101,14 @@ int main(void)
             sk_emp.bytes_received = 0;
             assert(xdpfw_sockops(&sk_emp) == 1 && !lookup(&map_abuse, &ab_src));
 
-            // Pure empty-conn scanner (even with inbound shield) hits threshold -> revokes inbound shield -> next SYN bans immediately.
+            // Pure empty-conn scanner (even with inbound shield) hits threshold -> revokes inbound shield -> next ACK bans immediately.
             mock_reset_abuse();
             mock_reset_allow_ip();
             shield_value_t ib_sh = {.inbound = {.expires = mock_time_ns + 60ULL * NANO_TO_SEC, .generation = mock_generation, .admission_id = 42}};
             assert(update(&map_allow_ip, &ab_src, &ib_sh, BPF_ANY) == 0);
             for (int k = 0; k < 5; k++)
             {
+                mock_time_ns += 2ULL * NANO_TO_SEC + 1000;
                 assert(xdpfw_sockops(&sk_emp) == 1);
             }
             shield_value_t *sh_after = lookup(&map_allow_ip, &ab_src);
@@ -1118,12 +1125,13 @@ int main(void)
             mock_reset_abuse();
 
             // Dynamic abuse_profile = "strict" (threshold=6, window=120s, block=1800s) + allow_time == 0:
-            // 3 empty closes trigger ban on the next SYN even when shield_ttl == 0.
+            // 3 empty closes spaced past the 2s cooldown trigger ban on the next SYN even when shield_ttl == 0.
             mock_abuse_cfg = (abuse_cfg_t){.threshold = 6, .window_sec = 120, .block_time = 1800};
             mock_reset_allow_ip();
             assert(update(&map_allow_ip, &ab_src, &ib_sh, BPF_ANY) == 0);
             for (int k = 0; k < 3; k++)
             {
+                mock_time_ns += 2ULL * NANO_TO_SEC + 1000;
                 assert(xdpfw_sockops(&sk_emp) == 1);
             }
             sh_after = lookup(&map_allow_ip, &ab_src);

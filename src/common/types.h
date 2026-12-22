@@ -242,11 +242,12 @@ struct abuse_state
 {
     u64 expire;
     u64 retry_after;
-    u64 last_syn_ts; // Scoring cooldown (3s per source), independent of pending_syn.
-    u64 tally;       // Low 16 bits: total score. Bits 16..31: refundable pending half-SYN points.
+    u64 last_syn_ts;   // Half-SYN scoring cooldown (3s per source), independent of pending_syn.
+    u64 last_empty_ts; // Empty/reject close scoring cooldown (2s per source), independent of pending_empty.
+    u64 tally;         // Bits 0..15: total score. Bits 16..31: pending_syn. Bits 32..47: pending_empty.
 } typedef abuse_state_t;
 
-_Static_assert(sizeof(abuse_state_t) == 32, "Keep the per-source abuse map footprint stable");
+_Static_assert(sizeof(abuse_state_t) == 40, "Keep the per-source abuse map footprint stable");
 
 static inline u16 abuse_points(const abuse_state_t *st)
 {
