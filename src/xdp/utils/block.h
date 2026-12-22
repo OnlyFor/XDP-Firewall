@@ -589,11 +589,21 @@ static __always_inline enum block_result block_src_with_log(
 }
 #endif
 
+static __always_inline u32 get_scanner_block_time(u32 fallback_sec)
+{
+#ifdef ENABLE_ABUSE_STRIKES
+    u32 zero = 0;
+    const abuse_cfg_t *c = bpf_map_lookup_elem(&map_abuse_cfg, &zero);
+    if (c && c->block_time >= 1) return c->block_time;
+#endif
+    return fallback_sec;
+}
+
 #if defined(ENABLE_UDP_JUNK_FILTER) || defined(ENABLE_TCP_JUNK_FILTER)
 #if JUNK_FILTER_BLOCK_TIME > 0
 static __always_inline void junk_block_src(struct iphdr* iph, struct ipv6hdr* iph6, const u128* src_ip6, const u128* dst_ip6, u64 now, u8 protocol, u16 sport, u16 dport, xdp_reason_t reason)
 {
-    block_src_with_log(iph, iph6, src_ip6, dst_ip6, now, protocol, sport, dport, 0, JUNK_FILTER_BLOCK_TIME, reason);
+    block_src_with_log(iph, iph6, src_ip6, dst_ip6, now, protocol, sport, dport, 0, get_scanner_block_time(JUNK_FILTER_BLOCK_TIME), reason);
 }
 #endif
 #endif

@@ -120,7 +120,7 @@ static __always_inline int scan_drop(stats_t *stats, struct iphdr *iph, struct i
     }
     enum block_result result = block_src_with_log(iph, iph6, src_ip6, dst_ip6, now, protocol,
                                                   ntohs(src_port), port, PORT_SCAN_STRIKES,
-                                                  PORT_SCAN_BLOCK_TIME, XDP_REASON_DROP_PORT_SCAN);
+                                                  get_scanner_block_time(PORT_SCAN_BLOCK_TIME), XDP_REASON_DROP_PORT_SCAN);
     if (result == BLOCK_SHIELDED || result == BLOCK_NON_BLOCKABLE) return 0;
     int applied = (result == BLOCK_APPLIED || result == BLOCK_ALREADY_APPLIED);
     if (applied)
