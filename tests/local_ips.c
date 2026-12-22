@@ -179,8 +179,43 @@ int bpf_map_get_next_key(int fd, const void *key, void *next)
     return 0;
 }
 
+#ifdef ENABLE_ABUSE_HALF_SYN
+static int fail_disable, unpins, destroys, unpin_error;
+int bpf_link__unpin(struct bpf_link *link)
+{
+    unpins++;
+    return unpin_error;
+}
+int bpf_link__destroy(struct bpf_link *link)
+{
+    destroys++;
+    return 0;
+}
+
+static void check_sockops_shutdown(void)
+{
+    struct bpf_link *link = (void *)&unpins;
+    assert(!detach_sockops(NULL, -1, 0));
+    fail_disable = 1;
+    assert(detach_sockops(link, 77, 0) && !unpins && destroys == 1);
+    assert(detach_sockops(link, 77, 1) && unpins == 1 && destroys == 2);
+    fail_disable = 0;
+    assert(!detach_sockops(link, 77, 0) && unpins == 2 && destroys == 3);
+    unpin_error = -EACCES;
+    assert(detach_sockops(link, 77, 1) && unpins == 3 && destroys == 4);
+}
+#endif
+
 int bpf_map_update_elem(int fd, const void *key, const void *value, __u64 flags)
 {
+#ifdef ENABLE_ABUSE_HALF_SYN
+    if (fd == 77)
+    {
+        assert(flags == BPF_ANY && !*(const u32 *)key && !*(const u32 *)value);
+        if (fail_disable) errno = EIO;
+        return fail_disable ? -1 : 0;
+    }
+#endif
     if (fd == ARP_FLAG || fd == NDP_FLAG)
     {
         assert(flags == BPF_ANY && !*(const u32 *)key);
@@ -310,6 +345,9 @@ static void check_dual_stack_addresses(int manual_link_local)
 int main(void)
 {
     check_attach();
+#ifdef ENABLE_ABUSE_HALF_SYN
+    check_sockops_shutdown();
+#endif
     static config__t cfg, live;
     live.interfaces[0] = cfg.interfaces[0] = "eth0";
     live.interfaces_cnt = cfg.interfaces_cnt = 1;

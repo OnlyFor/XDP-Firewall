@@ -578,19 +578,24 @@ static void preserve_startup_settings(config__t *live, config__t *candidate)
 }
 
 #ifdef ENABLE_ABUSE_HALF_SYN
-static void detach_sockops(struct xdp_program *prog, struct bpf_link **link, int *pinned)
+static int detach_sockops(struct bpf_link *link, int active_fd, int detached)
 {
-    if (!link || !*link) return;
-    int active_fd = get_map_fd(prog, "map_sockops_active");
+    if (!link) return 0;
     u32 zero = 0;
-    if (active_fd >= 0) bpf_map_update_elem(active_fd, &zero, &zero, BPF_ANY);
-    if (pinned && *pinned)
+    int failed = bpf_map_update_elem(active_fd, &zero, &zero, BPF_ANY) != 0;
+    if (failed) perror("Cannot disable half-SYN scoring");
+    // A remaining XDP attachment must keep its refund callback while scoring is active.
+    if (detached || !failed)
     {
-        bpf_link__unpin(*link);
-        *pinned = 0;
+        int err = bpf_link__unpin(link);
+        if (err && err != -ENOENT)
+        {
+            fprintf(stderr, "Cannot unpin sock_ops link: %s\n", strerror(-err));
+            failed = 1;
+        }
     }
-    bpf_link__destroy(*link);
-    *link = NULL;
+    if (bpf_link__destroy(link)) failed = 1;
+    return failed;
 }
 #endif
 
@@ -977,7 +982,7 @@ int main(int argc, char *argv[])
 
 #ifdef ENABLE_ABUSE_HALF_SYN
     struct bpf_link *sockops_link = NULL;
-    int sockops_pinned = 0;
+    int sockops_active_fd = -1;
     if (!init_err && sockops_cg2_ok)
     {
         struct bpf_program *sockops_prog = bpf_object__find_program_by_name(obj, "xdpfw_sockops");
@@ -1030,7 +1035,7 @@ int main(int argc, char *argv[])
                             else
                             {
                                 sockops_link = link;
-                                sockops_pinned = 1;
+                                sockops_active_fd = active_fd;
                                 log_msg(&cfg, 1, 0, "Attached and pinned sock_ops passive-established refund to /sys/fs/cgroup (half-SYN abuse scoring active).");
                             }
                         }
@@ -1088,9 +1093,11 @@ int main(int argc, char *argv[])
         if (rb) ring_buffer__free(rb);
 #endif
         if (pinned) unpin_maps(obj);
-        detach_attached_interfaces(&cfg, prog, if_idx, cli.skb, cli.offload);
+        int detached = !detach_attached_interfaces(&cfg, prog, if_idx, cli.skb, cli.offload);
 #ifdef ENABLE_ABUSE_HALF_SYN
-        detach_sockops(prog, &sockops_link, &sockops_pinned);
+        detach_sockops(sockops_link, sockops_active_fd, detached);
+#else
+        (void)detached;
 #endif
         if (state_dir >= 0) close(state_dir);
         if (owner >= 0)
@@ -1400,7 +1407,7 @@ int main(int argc, char *argv[])
     // Hold the writer lock through unpinning. Keep the pins and owner
     // available to ExecStopPost if shutdown is interrupted during save.
 #ifdef ENABLE_ABUSE_HALF_SYN
-    int need_shutdown_lock = pinned || sockops_pinned || cfg.preserve_blocks;
+    int need_shutdown_lock = pinned || sockops_link || cfg.preserve_blocks;
 #else
     int need_shutdown_lock = pinned || cfg.preserve_blocks;
 #endif
@@ -1408,13 +1415,15 @@ int main(int argc, char *argv[])
     // Detach XDP program from interfaces before detaching sock_ops refund.
     int detached = !detach_attached_interfaces(&cfg, prog, if_idx, cli.skb, cli.offload);
 #ifdef ENABLE_ABUSE_HALF_SYN
-    detach_sockops(prog, &sockops_link, &sockops_pinned);
+    int sockops_failed = detach_sockops(sockops_link, sockops_active_fd, detached);
+#else
+    int sockops_failed = 0;
 #endif
     int save_failed = cfg.preserve_blocks &&
                       (lock < 0 || !detached || save_blocks(state_dir, cfg.preserve_blocks, maps.block));
     if (save_failed)
         log_msg(&cfg, 0, 1, "[ERROR] Cannot save a consistent block snapshot. The previous snapshot may be stale.");
-    int cleanup_failed = !detached || save_failed || (pinned && lock < 0);
+    int cleanup_failed = !detached || sockops_failed || save_failed || (pinned && lock < 0);
     // Keep pins for a partial detach even when snapshotting is disabled.
     if (pinned && lock >= 0 && !((!detached || save_failed) && service_cleanup_pending()))
     {
