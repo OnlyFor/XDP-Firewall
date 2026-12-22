@@ -6,5 +6,7 @@
     notifempty
     compress
     delaycompress
-    copytruncate
+    # Daemon detects inode changes automatically; use copytruncate only if redirecting stdout.
+    create 0640 root root
+    # copytruncate
 }
