@@ -209,11 +209,20 @@ struct port_scan_state
 {
     u64 expire;
     u64 retry_after;
-    u16 last_dport;
-    u16 prev_dport;
-    u8  strikes;
-    u8  _pad[3];
+    u64 tally; // Bits 0..7: strikes. Bits 16..31: last_dport. Bits 32..47: prev_dport.
 } typedef port_scan_state_t;
+
+_Static_assert(sizeof(port_scan_state_t) == 24, "Keep the per-source port-scan map footprint stable");
+
+static inline u64 port_scan_pack(u8 strikes, u16 last_dport, u16 prev_dport)
+{
+    return (u64)strikes | ((u64)last_dport << 16) | ((u64)prev_dport << 32);
+}
+
+static inline u8 port_scan_strikes(const port_scan_state_t *st)
+{
+    return (u8)st->tally;
+}
 
 struct abuse_state
 {

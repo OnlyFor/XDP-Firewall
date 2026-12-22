@@ -189,7 +189,7 @@ static void check_ban_lifecycle(struct xdp_program *prog, policy_maps_t *m)
 #endif
 #ifdef ENABLE_PORT_SCAN_STRIKES
         int scan = get_map_fd(prog, PEER_PIN(port_scan, v6));
-        port_scan_state_t history = {.strikes = 2, .last_dport = 80, .prev_dport = 443, .expire = until};
+        port_scan_state_t history = {.tally = port_scan_pack(2, 80, 443), .expire = until};
         assert(!bpf_map_update_elem(scan, &ip, &history, BPF_ANY));
         assert(!bpf_map_update_elem(scan, &other, &history, BPF_ANY));
 #endif
@@ -202,7 +202,7 @@ static void check_ban_lifecycle(struct xdp_program *prog, policy_maps_t *m)
 #endif
 #ifdef ENABLE_PORT_SCAN_STRIKES
         assert(bpf_map_lookup_elem(scan, &ip, &history) == -ENOENT);
-        assert(!bpf_map_lookup_elem(scan, &other, &history) && history.strikes == 2);
+        assert(!bpf_map_lookup_elem(scan, &other, &history) && port_scan_strikes(&history) == 2);
 #endif
         assert(!bpf_map_update_elem(peer.block, &ip, &until, BPF_NOEXIST));
         // Interrupted userspace guard and an expired ban sharing the same key.

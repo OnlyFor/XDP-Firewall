@@ -36,50 +36,52 @@ static __always_inline int port_scan_strike_update(void *map, const void *key, u
 {
     u64 win_ns = (u64)PORT_SCAN_WINDOW_SEC * NANO_TO_SEC;
     port_scan_state_t *st = bpf_map_lookup_elem(map, key);
-    if (st)
+    if (st && now <= st->expire)
     {
-        if (now > st->expire)
-        {
-            st->expire = now + win_ns;
-            st->last_dport = dport_host;
-            st->prev_dport = 0;
-            st->strikes = 1;
-            st->retry_after = 0;
-            return 0;
-        }
+        u64 old = *(volatile u64 *)&st->tally;
         // Saturation precedes deduplication. Keep dropping during a failed
         // ban's retry interval, even on repeated probes of the same port.
-        if (st->strikes >= PORT_SCAN_STRIKES)
+        if ((u8)old >= PORT_SCAN_STRIKES)
         {
             if (now < st->retry_after) return -1;
             st->retry_after = now + NANO_TO_SEC / 4;
             return 1;
         }
-        if (st->last_dport == dport_host || (st->prev_dport != 0 && st->prev_dport == dport_host))
+#pragma unroll
+        for (int i = 0; i < 2; i++)
         {
-            return 0;
-        }
-        st->prev_dport = st->last_dport;
-        st->last_dport = dport_host;
-        if (st->strikes < 255)
-        {
-            st->strikes++;
-        }
-        if (st->strikes >= PORT_SCAN_STRIKES)
-        {
-            st->retry_after = now + NANO_TO_SEC / 4;
-            return 1;
+            u8 strikes = (u8)old;
+            u16 last_dport = (u16)(old >> 16);
+            u16 prev_dport = (u16)(old >> 32);
+            if (last_dport == dport_host || (prev_dport != 0 && prev_dport == dport_host))
+            {
+                return 0;
+            }
+            u8 next_strikes = strikes < 255 ? (u8)(strikes + 1) : 255;
+            u64 next = port_scan_pack(next_strikes, dport_host, last_dport);
+            u64 seen = __sync_val_compare_and_swap(&st->tally, old, next);
+            if (seen == old)
+            {
+                if (next_strikes >= PORT_SCAN_STRIKES)
+                {
+                    st->retry_after = now + NANO_TO_SEC / 4;
+                    return 1;
+                }
+                return 0;
+            }
+            if ((u8)seen >= PORT_SCAN_STRIKES) return -1;
+            old = seen;
         }
         return 0;
     }
 
     port_scan_state_t init = {
         .expire = now + win_ns,
-        .last_dport = dport_host,
-        .prev_dport = 0,
-        .strikes = 1,
+        .tally = port_scan_pack(1, dport_host, 0),
     };
-    bpf_map_update_elem(map, key, &init, BPF_ANY);
+    // Use BPF_ANY on expired entries so the kernel swaps a fresh RCU node
+    // instead of tearing fields concurrently read on another CPU.
+    bpf_map_update_elem(map, key, &init, st ? BPF_ANY : BPF_NOEXIST);
     return 0;
 }
 

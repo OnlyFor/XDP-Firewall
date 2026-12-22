@@ -637,6 +637,7 @@ static long update(const void *map, const void *key, const void *value, u64 flag
         {
             if (mock_port_scan[i].used && mock_port_scan[i].key == *(const u32 *)key)
             {
+                if (flags == BPF_NOEXIST) return -EEXIST;
                 mock_port_scan[i].val = *(const port_scan_state_t *)value;
                 return 0;
             }
@@ -658,6 +659,7 @@ static long update(const void *map, const void *key, const void *value, u64 flag
         {
             if (mock_port_scan6[i].used && memcmp(&mock_port_scan6[i].key, key, sizeof(u128)) == 0)
             {
+                if (flags == BPF_NOEXIST) return -EEXIST;
                 mock_port_scan6[i].val = *(const port_scan_state_t *)value;
                 return 0;
             }
