@@ -77,7 +77,7 @@ static u64 rate_count(struct xdp_program *prog, const char *name, const void *ke
 
 static void check_rate_maps(struct xdp_program *prog, int fd, int v6)
 {
-    unsigned char storage[80] __attribute__((aligned(4))) = {0};
+    unsigned char storage[88] __attribute__((aligned(4))) = {0};
     struct ethhdr *eth = (void *)(storage + 2);
     struct iphdr *ip = (void *)(eth + 1);
     struct ipv6hdr *ip6 = (void *)(eth + 1);
@@ -107,10 +107,12 @@ static void check_rate_maps(struct xdp_program *prog, int fd, int v6)
     assert(!bpf_prog_test_run_opts(fd, &run) && run.retval == XDP_PASS);
     assert(rate_count(prog, echo, key) == 1 && rate_count(prog, syn, key) == 0);
 
-    if (v6) { ip6->nexthdr = IPPROTO_TCP; ip6->payload_len = htons(24); }
-    else { ip->protocol = IPPROTO_TCP; ip->tot_len = htons(44); }
+    if (v6) { ip6->nexthdr = IPPROTO_TCP; ip6->payload_len = htons(28); }
+    else { ip->protocol = IPPROTO_TCP; ip->tot_len = htons(48); }
     *(struct tcphdr *)l4 = (struct tcphdr){.source = htons(53000), .dest = htons(443),
-                                         .doff = 6, .syn = 1, .window = htons(4096)};
+                                         .doff = 7, .syn = 1, .window = htons(4096)};
+    static const u8 syn_opts[8] = {2, 4, 5, 180, 4, 2, 1, 1};
+    memcpy((u8 *)l4 + sizeof(struct tcphdr), syn_opts, sizeof(syn_opts));
     assert(!bpf_prog_test_run_opts(fd, &run) && run.retval == XDP_PASS);
     assert(rate_count(prog, echo, key) == 1 && rate_count(prog, syn, key) == 1);
 }

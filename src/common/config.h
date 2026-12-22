@@ -112,6 +112,9 @@
 
 // 过滤常见的 VPS TCP / UDP 垃圾流量
 #define ENABLE_TCP_JUNK_FILTER
+// 要求入站纯 SYN 除 MSS 外至少携带一种现代 TCP 选项（WScale / SACK_PERM / Timestamps），
+// 可拦截仅带单一 MSS 的无状态扫描器（如 nmap -sS 默认包）；若需兼容极老嵌入式栈可注释此项。
+#define ENABLE_TCP_SYN_MODERN_OPTS
 #define ENABLE_UDP_JUNK_FILTER
 
 // 对指定 UDP 目的端口做 QUIC 首部粗筛，先于出站旁路、缓存和规则：

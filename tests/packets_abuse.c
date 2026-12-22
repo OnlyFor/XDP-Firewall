@@ -591,6 +591,12 @@ int main(void)
                 { { 8,8,0,0,0,1,0,0 }, 7, 0, XDP_DROP, XDP_REASON_DROP_TCP_BAD_SYN },
                 // Invalid TFO length (len=4) -> DROP_TCP_BAD_SYN
                 { { 34,4,1,2 }, 6, 0, XDP_DROP, XDP_REASON_DROP_TCP_BAD_SYN },
+                // NOP-only options (missing MSS) -> DROP_TCP_BAD_SYN
+                { { 1,1,1,1 }, 6, 0, XDP_DROP, XDP_REASON_DROP_TCP_BAD_SYN },
+#ifdef ENABLE_TCP_SYN_MODERN_OPTS
+                // Single MSS without any modern option (e.g. nmap -sS default) -> DROP_TCP_BAD_SYN
+                { { 2,4,5,180 }, 6, 0, XDP_DROP, XDP_REASON_DROP_TCP_BAD_SYN },
+#endif
                 // Invalid TFO odd length (len=7) -> DROP_TCP_BAD_SYN
                 { { 34,7,1,2,3,4,5, 0 }, 7, 4, XDP_DROP, XDP_REASON_DROP_TCP_BAD_SYN },
             };
@@ -830,17 +836,19 @@ int main(void)
             // b) Orphan TCP RST on listening port 443: 4 drops as DROP_TCP_NO_SOCK, 5th escalates to DROP_ABUSE_STRIKE
 #ifdef ENABLE_TCP_INBOUND_SOCK_CHECK
             mock_reset_abuse();
-            _Alignas(8) u8 ort_buf[2 + sizeof(struct ethhdr) + sizeof(struct iphdr) + 28] = {0};
+            _Alignas(8) u8 ort_buf[2 + sizeof(struct ethhdr) + sizeof(struct iphdr) + 32] = {0};
             u8 *ort = ort_buf + 2;
             struct ethhdr *oe = (struct ethhdr *)ort;
             struct iphdr *oi = (struct iphdr *)(oe + 1);
             struct tcphdr *ot = (struct tcphdr *)(oi + 1);
             oe->h_proto = htons(ETH_P_IP);
             oi->version = 4; oi->ihl = 5; oi->ttl = 64; oi->protocol = IPPROTO_TCP;
-            oi->tot_len = htons(sizeof(*oi) + 24);
+            oi->tot_len = htons(sizeof(*oi) + 28);
             oi->saddr = ab_src; oi->daddr = ab_dst;
-            ot->source = htons(55000); ot->dest = htons(443); ot->doff = 6; ot->rst = 1; ot->window = htons(65535);
-            size_t ort_len = sizeof(*oe) + sizeof(*oi) + 24;
+            ot->source = htons(55000); ot->dest = htons(443); ot->doff = 7; ot->rst = 1; ot->window = htons(65535);
+            static const u8 ort_syn_opts[8] = {2, 4, 5, 180, 4, 2, 1, 1};
+            memcpy((u8 *)(ot + 1), ort_syn_opts, sizeof(ort_syn_opts));
+            size_t ort_len = sizeof(*oe) + sizeof(*oi) + 28;
 
 #ifdef ENABLE_QUIC_PREFILTER
             // Mixed UDP/TCP strikes, failed ban, cooldown and retry.
@@ -1111,10 +1119,10 @@ int main(void)
             int ab_blks4 = mock_block_updates;
             assert(run(ort, optless_len) == XDP_DROP);
             assert(run(ort, optless_len) == XDP_DROP);
-            // Switch to doff=6 (4B EOL options) + 4B payload without TFO cookie.
-            ot->doff = 6;
-            oi->tot_len = htons(sizeof(*oi) + 28);
-            size_t syndata_len = sizeof(*oe) + sizeof(*oi) + 28;
+            // Switch to doff=7 (valid MSS+SACK_PERM options) + 4B payload without TFO cookie.
+            ot->doff = 7;
+            oi->tot_len = htons(sizeof(*oi) + 32);
+            size_t syndata_len = sizeof(*oe) + sizeof(*oi) + 32;
             assert(run(ort, syndata_len) == XDP_DROP);
             assert(counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE] == ab_cnt4 && mock_block_updates == ab_blks4);
             assert(run(ort, syndata_len) == XDP_DROP);

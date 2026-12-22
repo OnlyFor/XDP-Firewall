@@ -381,26 +381,28 @@ int main(void)
         mock_time_ns = 100 * NANO_TO_SEC;
 
 #if defined(ENABLE_TCP_SYN_IP_RL) || defined(ENABLE_TCP_SYN_GLOBAL_RL)
-        // Build a valid pure SYN packet (doff=6, window=65535, sport=54321, dport=443).
-        _Alignas(8) unsigned char syn_buf[2 + sizeof(struct ethhdr) + sizeof(struct iphdr) + 24] = {0};
+        // Build a valid pure SYN packet (doff=7 with MSS+SACK_PERM, window=65535, sport=54321, dport=443).
+        _Alignas(8) unsigned char syn_buf[2 + sizeof(struct ethhdr) + sizeof(struct iphdr) + 28] = {0};
         unsigned char *syn_pkt = syn_buf + 2;
         struct ethhdr *s_eth = (void *)syn_pkt;
         struct iphdr *s_ip = (void *)(s_eth + 1);
         struct tcphdr *s_tcp = (void *)(s_ip + 1);
-        size_t syn_len = sizeof(*s_eth) + sizeof(*s_ip) + 24;
+        size_t syn_len = sizeof(*s_eth) + sizeof(*s_ip) + 28;
         s_eth->h_proto = htons(ETH_P_IP);
         s_ip->version = 4;
         s_ip->ihl = 5;
         s_ip->ttl = 64;
-        s_ip->tot_len = htons((u16)(sizeof(*s_ip) + 24));
+        s_ip->tot_len = htons((u16)(sizeof(*s_ip) + 28));
         s_ip->protocol = IPPROTO_TCP;
         s_ip->saddr = htonl(0xc6336421); // 198.51.100.33
         s_ip->daddr = htonl(0xcb007101);
         s_tcp->source = htons(54321);
         s_tcp->dest = htons(443);
-        s_tcp->doff = 6;
+        s_tcp->doff = 7;
         s_tcp->syn = 1;
         s_tcp->window = htons(65535);
+        static const u8 syn_modern_opts[8] = {2, 4, 5, 180, 4, 2, 1, 1};
+        memcpy((u8 *)(s_tcp + 1), syn_modern_opts, sizeof(syn_modern_opts));
 
 #ifdef ENABLE_TCP_SYN_IP_RL
         // 1. High established ACK rate (ip_pps = 5000) must NOT trip pure-SYN IP rate limit!
@@ -677,7 +679,7 @@ int main(void)
         mock_syncookie_ret = -1;
         mock_syncookie_calls = 0;
 
-        _Alignas(8) unsigned char ack_buf[2 + sizeof(struct ethhdr) + sizeof(struct iphdr) + sizeof(struct tcphdr) + 4] = {0};
+        _Alignas(8) unsigned char ack_buf[2 + sizeof(struct ethhdr) + sizeof(struct iphdr) + sizeof(struct tcphdr) + 8] = {0};
         unsigned char *ack_pkt = ack_buf + 2;
         struct ethhdr *ack_eth = (void *)ack_pkt;
         struct iphdr *ack_ip = (void *)(ack_eth + 1);
@@ -939,12 +941,14 @@ int main(void)
         other_key.src_port = htons(54320);
         u64 old_exp = mock_allow[0].val.expires;
         assert(update(&map_allow, &other_key, &mock_allow[0].val, BPF_ANY) == 0);
+        static const u8 ack_syn_opts[8] = {2, 4, 5, 180, 4, 2, 1, 1};
+        memcpy((u8 *)(ack_tcp + 1), ack_syn_opts, sizeof(ack_syn_opts));
         mock_sock.state = BPF_TCP_LISTEN;
         ack_tcp->syn = 1;
         ack_tcp->ack = 0;
-        ack_tcp->doff = 6;
-        ack_ip->tot_len = htons(sizeof(*ack_ip) + 24);
-        assert(run(ack_pkt, ack_len + 4) == XDP_PASS);
+        ack_tcp->doff = 7;
+        ack_ip->tot_len = htons(sizeof(*ack_ip) + 28);
+        assert(run(ack_pkt, ack_len + 8) == XDP_PASS);
         assert(lookup(&map_allow, &old_key) == NULL);
         assert(lookup(&map_allow, &other_key) != NULL);
         assert(mock_allow_ip[0].used && mock_allow_ip[0].val.inbound.expires == old_exp);
@@ -955,7 +959,7 @@ int main(void)
         filter.ip.src_ip = ack_ip->saddr;
         filter.ip.src_cidr = 32;
         prev_lookups = mock_lookup_calls;
-        assert(run(ack_pkt, ack_len + 4) == XDP_PASS && mock_lookup_calls == prev_lookups);
+        assert(run(ack_pkt, ack_len + 8) == XDP_PASS && mock_lookup_calls == prev_lookups);
         assert(!lookup(&map_allow, &old_key) && lookup(&map_allow, &other_key));
         assert(mock_allow_ip[0].used && mock_allow_ip[0].val.inbound.expires == old_exp);
         filter.ip.do_src_ip = 0;
@@ -1070,13 +1074,13 @@ int main(void)
         struct tcphdr saved = *ack_tcp;
         ack_tcp->ack = 0;
         ack_tcp->syn = 1;
-        ack_tcp->doff = 6;
-        ack_ip->tot_len = htons(sizeof(*ack_ip) + 24);
+        ack_tcp->doff = 7;
+        ack_ip->tot_len = htons(sizeof(*ack_ip) + 28);
         mock_sock.state = BPF_TCP_LISTEN;
 #ifdef ENABLE_ABUSE_STRIKES
         mock_reset_abuse();
 #endif
-        assert(run(ack_pkt, ack_len + 4) == XDP_PASS && !mock_allow_ip[0].val.inbound.expires);
+        assert(run(ack_pkt, ack_len + 8) == XDP_PASS && !mock_allow_ip[0].val.inbound.expires);
         mock_sock.state = BPF_TCP_ESTABLISHED;
         assert(!update(&map_allow_ip, &ack_ip->saddr, &trust, BPF_ANY));
         struct icmphdr *echo = (void *)ack_tcp;
@@ -1123,9 +1127,9 @@ int main(void)
         assert(counters.cnt[XDP_REASON_DROP_TCP_NO_SOCK] == prev_nosock + 3);
         ack_tcp->rst = 0;
         ack_tcp->syn = 1;
-        ack_tcp->doff = 6;
-        ack_ip->tot_len = htons(sizeof(*ack_ip) + 24);
-        assert(run(ack_pkt, ack_len + 4) == XDP_PASS);
+        ack_tcp->doff = 7;
+        ack_ip->tot_len = htons(sizeof(*ack_ip) + 28);
+        assert(run(ack_pkt, ack_len + 8) == XDP_PASS);
         ack_tcp->syn = 0;
         ack_tcp->ack = 1;
         ack_tcp->doff = 5;
@@ -1179,7 +1183,7 @@ int main(void)
         assert(!mock_allow[0].used && !mock_allow_ip[0].used);
 
 #ifdef ENABLE_IPV6
-        _Alignas(8) unsigned char ack6_buf[2 + sizeof(struct ethhdr) + sizeof(struct ipv6hdr) + sizeof(struct tcphdr) + 4] = {0};
+        _Alignas(8) unsigned char ack6_buf[2 + sizeof(struct ethhdr) + sizeof(struct ipv6hdr) + sizeof(struct tcphdr) + 8] = {0};
         unsigned char *ack6_pkt = ack6_buf + 2;
         struct ethhdr *ack6_eth = (void *)ack6_pkt;
         struct ipv6hdr *ack6_ip = (void *)(ack6_eth + 1);
@@ -1242,24 +1246,26 @@ int main(void)
         prev_lookups = mock_lookup_calls;
         assert(run(ack6_pkt, ack6_len) == XDP_PASS && mock_lookup_calls > prev_lookups);
         assert(mock_allow6[0].val.admission_id == mock_allow_ip6[0].val.inbound.admission_id);
+        static const u8 ack6_syn_opts[8] = {2, 4, 5, 180, 4, 2, 1, 1};
+        memcpy((u8 *)(ack6_tcp + 1), ack6_syn_opts, sizeof(ack6_syn_opts));
         mock_sock.state = BPF_TCP_LISTEN;
         ack6_tcp->syn = 1;
         ack6_tcp->ack = 0;
-        ack6_tcp->doff = 6;
-        ack6_ip->payload_len = htons(24);
-        assert(run(ack6_pkt, ack6_len + 4) == XDP_PASS);
+        ack6_tcp->doff = 7;
+        ack6_ip->payload_len = htons(28);
+        assert(run(ack6_pkt, ack6_len + 8) == XDP_PASS);
         assert(!mock_allow6[0].used && mock_allow_ip6[0].used);
 #ifdef ENABLE_ABUSE_HALF_SYN
         // Closing IPv6 states stay pass-only; sock_ops PASSIVE_ESTABLISHED_CB refunds map_abuse6.
         mock_reset_allow_ip();
         mock_reset_abuse();
-        assert(run(ack6_pkt, ack6_len + 4) == XDP_PASS);
+        assert(run(ack6_pkt, ack6_len + 8) == XDP_PASS);
         abuse_state_t *pending6 = lookup(&map_abuse6, &ack6_ip->saddr);
         assert(pending6 && abuse_points(pending6) == ABUSE_WEIGHT_HALF_SYN);
         mock_sock.state = BPF_TCP_FIN_WAIT1;
         ack6_tcp->syn = 0;
         ack6_tcp->ack = 1;
-        assert(run(ack6_pkt, ack6_len + 4) == XDP_PASS);
+        assert(run(ack6_pkt, ack6_len + 8) == XDP_PASS);
         assert(!mock_allow6[0].used && !mock_allow_ip6[0].used);
         struct bpf_sock_ops skops6_close = {0};
         skops6_close.op = BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB;

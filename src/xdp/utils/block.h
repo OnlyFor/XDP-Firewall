@@ -135,6 +135,8 @@ struct syn_opt_scan_ctx
     const void *data_end;
     u32 opt_len;
     u32 pos;
+    int has_mss;
+    int has_modern;
     int has_tfo;
     int invalid;
 };
@@ -196,6 +198,7 @@ static long scan_syn_option(u32 index, void *data)
             scan->invalid = 1;
             return 1;
         }
+        scan->has_mss = 1;
     }
     else if (kind == 3) // Window Scale
     {
@@ -204,6 +207,7 @@ static long scan_syn_option(u32 index, void *data)
             scan->invalid = 1;
             return 1;
         }
+        scan->has_modern = 1;
     }
     else if (kind == 4) // SACK-Permitted
     {
@@ -212,6 +216,7 @@ static long scan_syn_option(u32 index, void *data)
             scan->invalid = 1;
             return 1;
         }
+        scan->has_modern = 1;
     }
     else if (kind == 5) // SACK data blocks are invalid on a pure SYN
     {
@@ -225,14 +230,20 @@ static long scan_syn_option(u32 index, void *data)
             scan->invalid = 1;
             return 1;
         }
+        scan->has_modern = 1;
     }
     else if (kind == 34) // RFC 7413: len 2 (cookie request) or even 6..18 (cookie)
     {
         if (len >= 6 && len <= 18 && !(len & 1))
         {
             scan->has_tfo = 1;
+            scan->has_modern = 1;
         }
-        else if (len != 2)
+        else if (len == 2)
+        {
+            scan->has_modern = 1;
+        }
+        else
         {
             scan->invalid = 1;
             return 1;
@@ -244,6 +255,7 @@ static long scan_syn_option(u32 index, void *data)
             (const void *)(p + 4) <= scan->data_end && p[2] == 0xF9 && p[3] == 0x89)
         {
             scan->has_tfo = 1;
+            scan->has_modern = 1;
         }
     }
 
@@ -275,10 +287,16 @@ static __noinline int tcp_inspect_syn_options(struct tcphdr *tcph, void *data_en
     // Use a helper callback to avoid expanding the packet-dependent loop in the verifier.
     // A 40-byte TCP options area holds at most 40 single-byte NOP options.
     bpf_loop(40, scan_syn_option, &scan, 0);
-    if (scan.invalid)
+    if (scan.invalid || !scan.has_mss)
     {
         return TCP_SYN_OPTS_INVALID;
     }
+#ifdef ENABLE_TCP_SYN_MODERN_OPTS
+    if (!scan.has_modern)
+    {
+        return TCP_SYN_OPTS_INVALID;
+    }
+#endif
     return scan.has_tfo ? TCP_SYN_OPTS_TFO : TCP_SYN_OPTS_OK;
 }
 #endif
