@@ -46,6 +46,11 @@ for dev in /sys/class/net/*; do
     xdp-loader features "${dev##*/}" 2>/dev/null || warn "XDP features unknown for ${dev##*/} (requires xdp-loader and driver support)"
 done
 
+bpf_fs=$(stat -f -c %T /sys/fs/bpf 2>/dev/null || echo unknown)
+if [ "$bpf_fs" != "bpf_fs" ] && [ "$bpf_fs" != "bpffs" ]; then
+    warn "/sys/fs/bpf is '$bpf_fs' (expected bpf_fs); map pinning (pin_maps/CLI) and sock_ops link pinning will fail unless bpffs is mounted"
+fi
+
 if enabled ENABLE_SOCKOPS; then
     cg_fs=$(stat -f -c %T /sys/fs/cgroup 2>/dev/null || echo unknown)
     if [ "$cg_fs" != "cgroup2fs" ]; then
