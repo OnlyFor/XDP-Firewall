@@ -424,11 +424,13 @@ static int attach_interfaces(config__t *cfg, struct xdp_program *prog, int stats
     if (!cont && cfg->strict_attach) goto rollback;
     if (count) return 0;
     log_msg(cfg, 0, 1, "[ERROR] Failed to attach XDP program to any configured interfaces.");
+    clear_service();
     return -1;
 
 rollback:
     log_msg(cfg, 0, 1, "[ERROR] Strict attachment incomplete. Rolling back %d attachment(s).", count);
-    detach_attached_interfaces(cfg, prog, attached, skb, offload);
+    if (!detach_attached_interfaces(cfg, prog, attached, skb, offload))
+        clear_service();
     return -1;
 }
 

@@ -85,6 +85,7 @@ int record_service(struct bpf_object *obj, int stats, const int indices[MAX_INTE
 }
 
 int notify_service(const char *state) { (void)state; return 0; }
+void clear_service(void) {}
 
 static int allow_auto_mode = 0, last_detach_skb = -1;
 
