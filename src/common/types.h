@@ -172,6 +172,14 @@ struct filter_stats
     u64 drop;
 } typedef filter_stats_t;
 
+typedef struct
+{
+    u32 threshold;
+    u32 window_sec;
+    u32 block_time;
+    u32 reserved;
+} abuse_cfg_t;
+
 struct cl_stats
 {
     u64 pps;

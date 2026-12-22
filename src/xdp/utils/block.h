@@ -600,21 +600,36 @@ static __always_inline void junk_block_src(struct iphdr* iph, struct ipv6hdr* ip
 
 #ifdef ENABLE_ABUSE_STRIKES
 // Inline the update into each family scorer to avoid a nested BPF call.
+static __always_inline abuse_cfg_t get_abuse_cfg(void)
+{
+    u32 zero = 0;
+    const abuse_cfg_t *c = bpf_map_lookup_elem(&map_abuse_cfg, &zero);
+    if (c && c->threshold >= 2 && c->window_sec >= 1 && c->block_time >= 1)
+        return *c;
+    return (abuse_cfg_t){
+        .threshold = ABUSE_STRIKE_THRESHOLD,
+        .window_sec = ABUSE_STRIKE_WINDOW_SEC,
+        .block_time = ABUSE_STRIKE_BLOCK_TIME,
+    };
+}
+
 // Pack total score (bits 0..15), refundable half-SYN points (bits 16..31) and
 // refundable empty-connection points (bits 32..47) in one u64 so XDP scoring
 // and sock_ops callbacks stay atomic.
 static __always_inline int abuse_strike_update(void *map, const void *key, u32 weight_and_kind, u64 now)
 {
+    abuse_cfg_t acfg = get_abuse_cfg();
+    u16 threshold = acfg.threshold > 65535U ? 65535U : (u16)acfg.threshold;
     u16 weight = (u16)weight_and_kind;
     u32 kind = weight_and_kind >> 16;
     int is_syn = (kind == 1U);
     int is_empty = (kind == 2U);
-    u64 win_ns = (u64)ABUSE_STRIKE_WINDOW_SEC * NANO_TO_SEC;
+    u64 win_ns = (u64)acfg.window_sec * NANO_TO_SEC;
     abuse_state_t *st = bpf_map_lookup_elem(map, key);
     if (st && now <= st->expire)
     {
         u64 old = *(volatile u64 *)&st->tally;
-        if ((u16)old >= ABUSE_STRIKE_THRESHOLD)
+        if ((u16)old >= threshold)
         {
             if (now < st->retry_after) return -1;
             st->retry_after = now + NANO_TO_SEC / 4;
@@ -643,11 +658,11 @@ static __always_inline int abuse_strike_update(void *map, const void *key, u32 w
             u64 seen = __sync_val_compare_and_swap(&st->tally, old, next);
             if (seen == old)
             {
-                if (points < ABUSE_STRIKE_THRESHOLD) return 0;
+                if (points < threshold) return 0;
                 if (!is_empty) st->retry_after = now + NANO_TO_SEC / 4;
                 return points;
             }
-            if ((u16)seen >= ABUSE_STRIKE_THRESHOLD) return -1;
+            if ((u16)seen >= threshold) return -1;
             old = seen;
         }
         return 0;
@@ -657,14 +672,14 @@ static __always_inline int abuse_strike_update(void *map, const void *key, u32 w
                      ((u64)(is_syn ? weight : 0U) << 16) | weight;
     abuse_state_t init = {
         .expire = now + win_ns,
-        .retry_after = (!is_empty && weight >= ABUSE_STRIKE_THRESHOLD) ? now + NANO_TO_SEC / 4 : 0,
+        .retry_after = (!is_empty && weight >= threshold) ? now + NANO_TO_SEC / 4 : 0,
         .last_syn_ts = is_syn ? now : 0,
         .tally = init_tally,
     };
     // Use BPF_ANY on expired entries so the kernel swaps a fresh RCU node
     // instead of tearing fields concurrently read by sock_ops.
     bpf_map_update_elem(map, key, &init, st ? BPF_ANY : BPF_NOEXIST);
-    return (weight >= ABUSE_STRIKE_THRESHOLD) ? (int)weight : 0;
+    return (weight >= threshold) ? (int)weight : 0;
 }
 
 // Scorers return zero to continue, a negative value during retry backoff,
@@ -680,7 +695,8 @@ static __noinline int abuse_score4(u32 saddr, u32 weight_and_syn, u64 now)
 static __noinline int abuse_ban4(u64 addrs, u64 now, u64 ports_proto_len, int score)
 {
     u32 saddr = (u32)(addrs & 0xFFFFFFFFULL);
-    u64 block_sec_reason = ((u64)(u32)XDP_REASON_DROP_ABUSE_STRIKE << 32) | (u64)(u32)ABUSE_STRIKE_BLOCK_TIME;
+    u32 block_time = get_abuse_cfg().block_time;
+    u64 block_sec_reason = ((u64)(u32)XDP_REASON_DROP_ABUSE_STRIKE << 32) | (u64)block_time;
     enum block_result result = block_src4_with_log(addrs, now, ports_proto_len, (u64)score, block_sec_reason);
     if (result == BLOCK_SHIELDED || result == BLOCK_NON_BLOCKABLE) return 0;
     if (result == BLOCK_APPLIED || result == BLOCK_ALREADY_APPLIED)
@@ -703,8 +719,9 @@ static __noinline int abuse_score6(const u128 *src_ip6, u32 weight_and_syn, u64 
 static __noinline int abuse_ban6(const u128 *src_ip6, const u128 *dst_ip6, u64 now,
                                  u64 ports_proto_len, int score)
 {
+    u32 block_time = get_abuse_cfg().block_time;
     u64 pps_sec_reason = ((u64)(u32)score << 32) | ((u64)(u8)XDP_REASON_DROP_ABUSE_STRIKE << 24) |
-                         (u64)(u32)ABUSE_STRIKE_BLOCK_TIME;
+                         (u64)block_time;
     enum block_result result = block_src6_with_log(src_ip6, dst_ip6, now, ports_proto_len, pps_sec_reason);
     if (result == BLOCK_SHIELDED || result == BLOCK_NON_BLOCKABLE) return 0;
     if (result == BLOCK_APPLIED || result == BLOCK_ALREADY_APPLIED)
@@ -788,7 +805,7 @@ static __always_inline void abuse_empty_conn_impl(void *map, void *shield_map, c
     }
 
     int score = abuse_strike_update(map, key, (2U << 16) | ABUSE_WEIGHT_EMPTY_CONN, now);
-    if (score >= ABUSE_STRIKE_THRESHOLD && shield)
+    if (score > 0 && shield)
     {
         shield->inbound.expires = 0;
         shield->inbound.admission_id = 0;

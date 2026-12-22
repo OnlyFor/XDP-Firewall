@@ -27,6 +27,9 @@ block6_max_entries = 0;
 preserve_blocks = 0;
 # 封禁快照间隔（秒），支持热重载。开启 preserve_blocks 后，0 仅关闭定时保存。
 block_snapshot_interval = 600;
+# 慢路径异常积分档位（支持热重载）："relaxed"（宽松 14/60s/600s）、"balanced"（均衡 10/60s/900s）、"strict"（严格 6/120s/1800s）。
+# 省略时沿用编译期 ABUSE_PROFILE 默认值。
+# abuse_profile = "balanced";
 # no_stats 只关闭用户态统计输出，XDP 继续计数。事件日志独立开关。
 # stdout_update_time 单位为毫秒。开启 stats_per_second 后报文显示 PPS，封禁及 Logs dropped 显示采样间隔内增量。
 # Logs dropped 只统计事件缓冲区预留失败。规则 log = false 不会关闭独立的扫描或异常积分封禁事件。

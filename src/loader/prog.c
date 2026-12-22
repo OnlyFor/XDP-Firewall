@@ -434,7 +434,7 @@ rollback:
 
 typedef struct
 {
-    int stats, filter_stats, filters, policy, ranges;
+    int stats, filter_stats, filters, policy, ranges, abuse_cfg;
     int block[2], guard[2];
     u32 capacity[2];
     int my_ip, arp, my_ip6, ndp;
@@ -510,6 +510,13 @@ static int prepare_policy(struct xdp_program *prog, policy_maps_t *m, const conf
     m->ndp = prepare_map(prog, "map_ndp_enabled", BPF_MAP_TYPE_ARRAY, sizeof(u32), sizeof(u32), 1);
     if (m->my_ip6 < 0 || m->ndp < 0) return -1;
 #endif
+    m->abuse_cfg = -1;
+#ifdef ENABLE_ABUSE_STRIKES
+    m->abuse_cfg = prepare_map(prog, "map_abuse_cfg", BPF_MAP_TYPE_ARRAY, sizeof(u32), sizeof(abuse_cfg_t), 1);
+    if (m->abuse_cfg < 0) return -1;
+#else
+    if (bpf_object__find_map_by_name(get_bpf_obj(prog), "map_abuse_cfg")) return -1;
+#endif
     return 0;
 }
 
@@ -524,6 +531,9 @@ static int apply_policy(policy_maps_t *m, config__t *next, config__t *old)
     if (stage_filters(m->filters, m->policy, next, 1, &update)) return -1;
 #endif
     int v4_done = 0, v6_done = 0;
+#ifdef ENABLE_ABUSE_STRIKES
+    int abuse_done = 0;
+#endif
 #ifdef ENABLE_IP_RANGE_DROP
     range_delta_t delta = {0};
 #endif
@@ -545,6 +555,15 @@ static int apply_policy(policy_maps_t *m, config__t *next, config__t *old)
 #ifdef ENABLE_IP_RANGE_DROP
     if (update_range_drops(m->ranges, next, &delta)) goto failed;
 #endif
+#ifdef ENABLE_ABUSE_STRIKES
+    if (m->abuse_cfg >= 0)
+    {
+        u32 zero = 0;
+        abuse_cfg_t acfg = abuse_cfg_for_profile(next->abuse_profile);
+        if (bpf_map_update_elem(m->abuse_cfg, &zero, &acfg, BPF_ANY)) goto failed;
+        abuse_done = 1;
+    }
+#endif
 #ifdef ENABLE_FILTERS
     if (commit_filters(m->policy, &update)) goto failed;
 #endif
@@ -560,6 +579,14 @@ failed:
         err = finish_range_drops(m->ranges, &delta, 1);
 #endif
         if (!old) return -1;
+#ifdef ENABLE_ABUSE_STRIKES
+        if (abuse_done)
+        {
+            u32 zero = 0;
+            abuse_cfg_t old_acfg = abuse_cfg_for_profile(old->abuse_profile);
+            err |= bpf_map_update_elem(m->abuse_cfg, &zero, &old_acfg, BPF_ANY) != 0;
+        }
+#endif
         if (v6_done) err |= sync_local_ips(m->my_ip6, m->ndp, AF_INET6, old->my_ip6s, old->my_ip6s_cnt);
         if (v4_done) err |= sync_local_ips(m->my_ip, m->arp, AF_INET, old->my_ips, old->my_ips_cnt);
         if (err) log_msg(old, 0, 1, "[ERROR] Incomplete policy rollback. Live maps may differ from the previous configuration.");

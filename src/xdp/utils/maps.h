@@ -334,6 +334,15 @@ struct
 #ifdef ENABLE_ABUSE_STRIKES
 struct
 {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(map_flags, BPF_F_RDONLY_PROG);
+    __uint(max_entries, 1);
+    __type(key, u32);
+    __type(value, abuse_cfg_t);
+} map_abuse_cfg SEC(".maps");
+
+struct
+{
     __uint(type, BPF_MAP_TYPE_LRU_HASH);
     __uint(max_entries, ABUSE_STRIKE_RL_MAX);
     __type(key, u32);

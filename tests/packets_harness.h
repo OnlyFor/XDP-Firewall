@@ -287,6 +287,7 @@ static void mock_reset_port_scan(void)
 }
 #endif
 #ifdef ENABLE_ABUSE_STRIKES
+static abuse_cfg_t mock_abuse_cfg;
 #define MOCK_ABUSE_CAP 8
 static struct { int used; u32 key; abuse_state_t val; } mock_abuse[MOCK_ABUSE_CAP];
 #ifdef ENABLE_IPV6
@@ -379,6 +380,10 @@ static void *lookup(const void *map, const void *key)
 #endif
 #endif
 #ifdef ENABLE_ABUSE_STRIKES
+    if (map == &map_abuse_cfg)
+    {
+        return &mock_abuse_cfg;
+    }
 #ifdef ENABLE_ABUSE_HALF_SYN
     if (map == &map_sockops_active)
     {

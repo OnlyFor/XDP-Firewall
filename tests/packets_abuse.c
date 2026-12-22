@@ -1114,6 +1114,24 @@ int main(void)
             assert(counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE] == emp_ban_before + 1);
             assert(mock_block_updates == emp_blk_before + 1);
             mock_reset_abuse();
+
+            // Dynamic abuse_profile = "strict" (threshold=6, window=120s, block=1800s): 3 empty closes trigger ban.
+            mock_abuse_cfg = (abuse_cfg_t){.threshold = 6, .window_sec = 120, .block_time = 1800};
+            mock_reset_allow_ip();
+            assert(update(&map_allow_ip, &ab_src, &ib_sh, BPF_ANY) == 0);
+            for (int k = 0; k < 3; k++)
+            {
+                assert(xdpfw_sockops(&sk_emp) == 1);
+            }
+            sh_after = lookup(&map_allow_ip, &ab_src);
+            assert(sh_after && sh_after->inbound.expires == 0);
+            emp_ban_before = counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE];
+            emp_blk_before = mock_block_updates;
+            assert(run(ort, ort_len) == XDP_DROP);
+            assert(counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE] == emp_ban_before + 1);
+            assert(mock_block_updates == emp_blk_before + 1);
+            mock_abuse_cfg = (abuse_cfg_t){0};
+            mock_reset_abuse();
 #endif
 #elif defined(ENABLE_ALLOW_CACHE)
             // Weight zero leaves orphan/malformed scoring active without a callback.

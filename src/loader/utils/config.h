@@ -98,6 +98,7 @@ struct config
     int block_max_entries, block6_max_entries;
     int preserve_blocks;
     int block_snapshot_interval;
+    int abuse_profile; // 0 = compile-time default, 1 = relaxed, 2 = balanced, 3 = strict
     unsigned int no_stats : 1;
     unsigned int stats_per_second : 1;
     int stdout_update_time;
@@ -175,6 +176,8 @@ int warn_cache_rate_conflicts(const config__t *cfg);
 int validate_filter(const filter_rule_cfg_t *filter);
 
 int get_next_filter_idx(config__t* cfg);
+const char *abuse_profile_name(int profile);
+abuse_cfg_t abuse_cfg_for_profile(int profile);
 int edit_config_range(config__t *cfg, const char *text, int add);
 void warn_unsaved_filters(const char *path);
 

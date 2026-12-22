@@ -399,6 +399,7 @@ int parse_cfg(config__t *cfg, const char* data, config_overrides_t* overrides)
         {"block_max_entries", CONFIG_TYPE_INT}, {"block6_max_entries", CONFIG_TYPE_INT},
         {"preserve_blocks", CONFIG_TYPE_INT},
         {"block_snapshot_interval", CONFIG_TYPE_INT},
+        {"abuse_profile", CONFIG_TYPE_STRING},
         // These aggregate settings have their own type and length checks below.
         {"interface", 0}, {"filters", 0}, {"my_ips", 0}, {"my_ip6s", 0}, {"ip_drop_ranges", 0},
     };
@@ -569,6 +570,20 @@ int parse_cfg(config__t *cfg, const char* data, config_overrides_t* overrides)
 
     // Pin BPF maps.
     config_lookup_bool(&conf, "strict_attach", &cfg->strict_attach);
+
+    const char *abuse_profile = NULL;
+    if (config_lookup_string(&conf, "abuse_profile", &abuse_profile) == CONFIG_TRUE)
+    {
+        if (!strcmp(abuse_profile, "relaxed")) cfg->abuse_profile = 1;
+        else if (!strcmp(abuse_profile, "balanced")) cfg->abuse_profile = 2;
+        else if (!strcmp(abuse_profile, "strict")) cfg->abuse_profile = 3;
+        else
+        {
+            fprintf(stderr, "Invalid abuse_profile '%s' (expected relaxed, balanced, or strict).\n", abuse_profile);
+            config_destroy(&conf);
+            return EXIT_FAILURE;
+        }
+    }
 
     int pin_maps;
 
@@ -1005,6 +1020,11 @@ enum cfg_save_result save_cfg(config__t* cfg, const char* file_path)
     config_setting_set_int(setting, cfg->preserve_blocks);
     setting = config_setting_add(root, "block_snapshot_interval", CONFIG_TYPE_INT);
     config_setting_set_int(setting, cfg->block_snapshot_interval);
+    if (abuse_profile_name(cfg->abuse_profile))
+    {
+        setting = config_setting_add(root, "abuse_profile", CONFIG_TYPE_STRING);
+        config_setting_set_string(setting, abuse_profile_name(cfg->abuse_profile));
+    }
 
     // Add update time.
     setting = config_setting_add(root, "update_time", CONFIG_TYPE_INT);
@@ -1509,6 +1529,33 @@ void set_filter_defaults(filter_rule_cfg_t* filter)
  *
  * @return void
  */
+const char *abuse_profile_name(int profile)
+{
+    switch (profile)
+    {
+        case 1: return "relaxed";
+        case 2: return "balanced";
+        case 3: return "strict";
+        default: return NULL;
+    }
+}
+
+abuse_cfg_t abuse_cfg_for_profile(int profile)
+{
+    switch (profile)
+    {
+        case 1: return (abuse_cfg_t){.threshold = 14, .window_sec = 60, .block_time = 600};
+        case 2: return (abuse_cfg_t){.threshold = 10, .window_sec = 60, .block_time = 900};
+        case 3: return (abuse_cfg_t){.threshold = 6, .window_sec = 120, .block_time = 1800};
+        default:
+            return (abuse_cfg_t){
+                .threshold = ABUSE_STRIKE_THRESHOLD,
+                .window_sec = ABUSE_STRIKE_WINDOW_SEC,
+                .block_time = ABUSE_STRIKE_BLOCK_TIME,
+            };
+    }
+}
+
 void set_cfg_defaults(config__t* cfg)
 {
     cfg->verbose = 2;
@@ -1518,6 +1565,7 @@ void set_cfg_defaults(config__t* cfg)
     cfg->block_max_entries = cfg->block6_max_entries = 0;
     cfg->preserve_blocks = 0;
     cfg->block_snapshot_interval = 600;
+    cfg->abuse_profile = 0;
     cfg->no_stats = 0;
     cfg->stats_per_second = 0;
     cfg->stdout_update_time = 10000;

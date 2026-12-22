@@ -46,7 +46,8 @@ static struct bpf_program *load_and_check_policy(struct bpf_object *obj)
         int policy = !strcmp(name, "map_filters") || !strcmp(name, "map_policy") ||
                      !strcmp(name, "map_arp_enabled") || !strcmp(name, "map_ndp_enabled") ||
                      !strcmp(name, "map_my_ip") || !strcmp(name, "map_my_ip6") ||
-                     !strcmp(name, "map_range_drop") || !strcmp(name, "map_sockops_active");
+                     !strcmp(name, "map_range_drop") || !strcmp(name, "map_sockops_active") ||
+                     !strcmp(name, "map_abuse_cfg");
         struct bpf_map_info info = {0};
         u32 size = sizeof(info);
         assert(!bpf_obj_get_info_by_fd(bpf_map__fd(map), &info, &size));
