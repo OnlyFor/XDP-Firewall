@@ -553,9 +553,30 @@ static int apply_policy(policy_maps_t *m, config__t *next, config__t *old)
         memcpy(saved_ifs, next->interfaces, sizeof(saved_ifs));
         memcpy(next->interfaces, old->interfaces, sizeof(next->interfaces));
         next->interfaces_cnt = old->interfaces_cnt;
+        char *saved_ips[MAX_MY_IPS];
+        char *saved_ip6s[MAX_MY_IP6S];
+        int saved_ips_cnt = next->my_ips_cnt;
+        int saved_ip6s_cnt = next->my_ip6s_cnt;
+        int frozen_ips = !should_sync_local_ips(old);
+        if (frozen_ips)
+        {
+            memcpy(saved_ips, next->my_ips, sizeof(saved_ips));
+            memcpy(saved_ip6s, next->my_ip6s, sizeof(saved_ip6s));
+            memcpy(next->my_ips, old->my_ips, sizeof(next->my_ips));
+            memcpy(next->my_ip6s, old->my_ip6s, sizeof(next->my_ip6s));
+            next->my_ips_cnt = old->my_ips_cnt;
+            next->my_ip6s_cnt = old->my_ip6s_cnt;
+        }
         stage_rc = stage_filters(m->filters, m->policy, next, 1, &update);
         memcpy(next->interfaces, saved_ifs, sizeof(saved_ifs));
         next->interfaces_cnt = saved_cnt;
+        if (frozen_ips)
+        {
+            memcpy(next->my_ips, saved_ips, sizeof(saved_ips));
+            memcpy(next->my_ip6s, saved_ip6s, sizeof(saved_ip6s));
+            next->my_ips_cnt = saved_ips_cnt;
+            next->my_ip6s_cnt = saved_ip6s_cnt;
+        }
     }
     else
     {
@@ -686,6 +707,23 @@ static int preserve_startup_settings(config__t *live, config__t *candidate)
         candidate->interfaces_cnt = live->interfaces_cnt;
         stale = 1;
     }
+#ifdef ENABLE_RODATA_MY_IP
+    // Keep userspace my_ips/my_ip6s aligned with frozen .rodata.cfg across reloads.
+    for (int i = 0; i < MAX_MY_IPS; i++)
+    {
+        free(candidate->my_ips[i]);
+        candidate->my_ips[i] = live->my_ips[i];
+        live->my_ips[i] = NULL;
+    }
+    candidate->my_ips_cnt = live->my_ips_cnt;
+    for (int i = 0; i < MAX_MY_IP6S; i++)
+    {
+        free(candidate->my_ip6s[i]);
+        candidate->my_ip6s[i] = live->my_ip6s[i];
+        live->my_ip6s[i] = NULL;
+    }
+    candidate->my_ip6s_cnt = live->my_ip6s_cnt;
+#endif
     return stale;
 }
 
