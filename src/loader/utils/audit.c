@@ -1311,40 +1311,9 @@ int audit_filters(const config__t *cfg, u8 *dead)
     audit_catchall_icmp(cfg, &local_ips, &warnings);
 
 #if defined(ENABLE_ABUSE_HALF_SYN) && defined(ENABLE_QUIC_PREFILTER)
-    {
-        int has_quic_udp = 0, has_quic_tcp_cached = 0;
-        for (int i = 0; i < cfg->filters_cnt; i++)
-        {
-            const filter_rule_cfg_t *f = &cfg->filters[i];
-            if (!f->set || !f->enabled || f->action != 1) continue;
-            if (f->udp.enabled == 1)
-            {
-                port_range_t dst = candidate_ports(f->udp.dport);
-                if (dst.success)
-                {
-#define QUIC_HIT(p, ...) if ((p) >= dst.min && (p) <= dst.max) has_quic_udp = 1;
-                    QUIC_UDP_PORTS(QUIC_HIT, 0)
-#undef QUIC_HIT
-                }
-            }
-            else if (f->tcp.enabled == 1 && f->allow_time > 0)
-            {
-                port_range_t dst = candidate_ports(f->tcp.dport);
-                if (dst.success)
-                {
-#define QUIC_HIT(p, ...) if ((p) >= dst.min && (p) <= dst.max) has_quic_tcp_cached = 1;
-                    QUIC_UDP_PORTS(QUIC_HIT, 0)
-#undef QUIC_HIT
-                }
-            }
-        }
-        if (has_quic_udp && has_quic_tcp_cached)
-        {
-            audit_info("Rules allow both cached TCP and UDP on QUIC_UDP_PORTS while ENABLE_ABUSE_HALF_SYN is active. "
-                       "HTTP/3 Happy Eyeballs races can occasionally abandon TCP SYNs without completing the handshake; "
-                       "set ABUSE_WEIGHT_HALF_SYN=0 in src/common/config.h if you observe false bans.");
-        }
-    }
+#define QUIC_PORT_ENTRY(p, ...) { .port = (p) },
+    struct { u16 port; u8 tcp, udp; } quic[] = { QUIC_UDP_PORTS(QUIC_PORT_ENTRY, 0) };
+#undef QUIC_PORT_ENTRY
 #endif
 
     // Publication also accepts sparse programmatic configs. Use the original
@@ -1360,7 +1329,39 @@ int audit_filters(const config__t *cfg, u8 *dead)
             audit_info("Filter #%d is dead and will be skipped at load time (%s).",
                        i + 1, dead_reason ? dead_reason : "unreachable");
         }
+#if defined(ENABLE_ABUSE_HALF_SYN) && defined(ENABLE_QUIC_PREFILTER)
+        // Only published rules on the same port and address family can overlap.
+        const filter_rule_cfg_t *f = &cfg->filters[i];
+        if (skip || !f->set || !f->enabled || f->action != 1 || f->icmp.enabled == 1) continue;
+        int tcp = f->tcp.enabled == 1, udp = f->udp.enabled == 1;
+        port_range_t dst = candidate_ports(tcp ? f->tcp.dport : udp ? f->udp.dport : NULL);
+        if (!dst.success) continue;
+        int family = filter_ip_version(f);
+        u8 families = family == 6 ? 0 : 1;
+        int cached_syn = !udp && f->allow_time > 0 && (!tcp || (f->tcp.syn != 0 && f->tcp.ack != 1));
+        u8 scored = f->ip.src_ip && parse_ip_range(f->ip.src_ip).cidr > 0 ? 0 : families;
+#ifdef ENABLE_IPV6
+        if (family != 4) families |= 2;
+        if (!f->ip.src_ip6) scored |= families & 2;
+#endif
+        for (size_t j = 0; j < sizeof(quic) / sizeof(*quic); j++)
+        {
+            if (quic[j].port < dst.min || quic[j].port > dst.max) continue;
+            if (!tcp) quic[j].udp |= families;
+            if (cached_syn) quic[j].tcp |= scored;
+        }
+#endif
     }
+#if defined(ENABLE_ABUSE_HALF_SYN) && defined(ENABLE_QUIC_PREFILTER)
+    for (size_t j = 0; j < sizeof(quic) / sizeof(*quic); j++)
+    {
+        if (!(quic[j].tcp & quic[j].udp)) continue;
+        audit_info("Rules allow both cached TCP and UDP on QUIC_UDP_PORTS while ENABLE_ABUSE_HALF_SYN is active. "
+                   "HTTP/3 Happy Eyeballs races can occasionally abandon TCP SYNs without completing the handshake; "
+                   "set ABUSE_WEIGHT_HALF_SYN=0 in src/common/config.h if you observe false bans.");
+        break;
+    }
+#endif
 
     audit_active_cfg = prev_cfg;
     return warnings;

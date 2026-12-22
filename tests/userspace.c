@@ -1343,6 +1343,49 @@ static void test_audit_log_cb(const config__t *cfg, int is_warn, const char *msg
             is_warn ? "WARNING" : "INFO", msg);
 }
 
+#if defined(ENABLE_ABUSE_HALF_SYN) && defined(ENABLE_QUIC_PREFILTER)
+static int race_notes;
+static void count_race_notes(const config__t *cfg, int is_warn, const char *msg)
+{
+    if (strstr(msg, "HTTP/3")) { assert(!is_warn); race_notes++; }
+}
+
+static void test_quic_race_audit(void)
+{
+    static config__t cfg;
+    set_cfg_defaults(&cfg);
+    audit_set_logger(count_race_notes);
+    u8 dead[MAX_FILTERS] = {0};
+    filter_rule_cfg_t *first = &cfg.filters[0], *second = &cfg.filters[1];
+    first->set = second->set = 1;
+    first->action = 0;
+    first->tcp.enabled = 1;
+    second->action = 1;
+    second->allow_time = 60;
+    second->tcp.enabled = 1;
+    cfg.filters[2].set = cfg.filters[2].action = cfg.filters[2].udp.enabled = 1;
+    cfg.filters_cnt = 3;
+    audit_filters(&cfg, dead);
+    assert(dead[1] && !race_notes);
+    first->enabled = 0;
+    audit_filters(&cfg, dead);
+    assert(!dead[1] && race_notes == 1);
+    second->tcp.enabled = 0;
+    cfg.filters_cnt = 2;
+    cfg.filters[2].set = 0;
+    audit_config(&cfg);
+    assert(race_notes == 2);
+    second->ip.src_ip = strdup("8.8.8.8");
+#ifdef ENABLE_IPV6
+    second->ip.src_ip6 = strdup("2001:db8::1");
+#endif
+    audit_config(&cfg);
+    assert(race_notes == 2); // Explicit source ALLOW skips scoring.
+    audit_set_logger(NULL);
+    free_cfg(&cfg);
+}
+#endif
+
 static void test_daemon_audit_logger(void)
 {
     char log_tmp[] = P_tmpdir "/xdpfw-auditlog-XXXXXX";
@@ -1451,6 +1494,9 @@ int main(void)
     test_tcp_pruned_publication();
 #endif
     test_pruned_publication();
+#if defined(ENABLE_ABUSE_HALF_SYN) && defined(ENABLE_QUIC_PREFILTER)
+    test_quic_race_audit();
+#endif
     test_daemon_audit_logger();
     puts("\nUserspace regression tests passed.");
     return 0;
