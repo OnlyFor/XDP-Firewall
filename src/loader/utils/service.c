@@ -47,6 +47,13 @@ int service_cleanup_pending(void)
     return service_path(path) == 1 && access(path, F_OK) == 0;
 }
 
+void clear_service(void)
+{
+    char path[PATH_MAX];
+    if (service_path(path) == 1)
+        (void)unlink(path);
+}
+
 // The CLI reads one shared UDP admission record per source. The independent
 // unconnected rate pin is delete-only and may hold per-CPU values.
 static struct bpf_map *pin_source(struct bpf_object *obj, const char *name)

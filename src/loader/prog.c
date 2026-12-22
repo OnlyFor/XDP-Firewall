@@ -1490,6 +1490,7 @@ int main(int argc, char *argv[])
         }
         if (unpin_maps(obj)) cleanup_failed = 1;
     }
+    if (!cleanup_failed) clear_service();
 
     if (state_dir >= 0) close(state_dir);
 

@@ -19,6 +19,7 @@ static inline int format_sockops_pin(char path[PATH_MAX], u32 stats_id)
 int claim_pins(void);
 int record_service(struct bpf_object *obj, int stats_fd, const int ifindex[MAX_INTERFACES]);
 int service_cleanup_pending(void);
+void clear_service(void);
 int cleanup_service(void);
 int pin_maps_for_cli(config__t *cfg, struct bpf_object *obj);
 int unpin_maps(struct bpf_object *obj);
