@@ -1,13 +1,19 @@
 #include <loader/utils/stats.h>
 #include <loader/utils/logging.h>
 #include <stdarg.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
 
+#define STATS_FILTER_TOP_N 8
+
 static struct timespec last_update_time = {0};
 static int has_last_sample = 0;
 static u64 last_cnt[XDP_REASON_MAX] = {0};
+static int has_last_filter_sample = 0;
+static u64 last_filter_allow[MAX_FILTERS] = {0};
+static u64 last_filter_drop[MAX_FILTERS] = {0};
 enum { BAN_BUSY, BAN_FULL, BAN_ERROR_COUNT, BAN_APPLIED, BAN_CANCELLED, LOG_DROPPED, BAN_COUNTERS };
 static u64 last_ban[BAN_COUNTERS] = {0};
 
@@ -27,6 +33,7 @@ void reset_stats_log_state(void)
 void reset_stats_state(void)
 {
     has_last_sample = 0;
+    has_last_filter_sample = 0;
     reset_stats_log_state();
 }
 
@@ -143,10 +150,68 @@ static void buf_appendf(char *buf, size_t sz, size_t *len, const char *fmt, ...)
     }
 }
 
+struct filter_stat_item
+{
+    u32 idx;
+    u64 raw;
+    u64 val;
+};
+
+static int cmp_filter_stat_item(const void *a, const void *b)
+{
+    const struct filter_stat_item *fa = a;
+    const struct filter_stat_item *fb = b;
+    if (fa->raw != fb->raw)
+    {
+        return (fa->raw < fb->raw) ? 1 : -1;
+    }
+    return (fa->idx > fb->idx) ? 1 : (fa->idx < fb->idx ? -1 : 0);
+}
+
+static void format_filter_breakdown(char *buf, size_t sz, const u64 *raw_rules, const u64 *val_rules, int per_second)
+{
+    struct filter_stat_item items[MAX_FILTERS];
+    int count = 0;
+
+    buf[0] = '\0';
+    for (u32 i = 0; i < MAX_FILTERS; i++)
+    {
+        if (raw_rules[i] == 0)
+        {
+            continue;
+        }
+        items[count].idx = i;
+        items[count].raw = raw_rules[i];
+        items[count].val = val_rules[i];
+        count++;
+    }
+    if (count == 0)
+    {
+        return;
+    }
+
+    qsort(items, (size_t)count, sizeof(items[0]), cmp_filter_stat_item);
+
+    size_t len = 0;
+    int limit = count < STATS_FILTER_TOP_N ? count : STATS_FILTER_TOP_N;
+    for (int i = 0; i < limit; i++)
+    {
+        char num[32];
+        format_stat_val(num, sizeof(num), items[i].raw, items[i].val, per_second, "");
+        buf_appendf(buf, sz, &len, "%s#%u:%s", i == 0 ? "[" : ",", items[i].idx + 1, num);
+    }
+    if (count > limit)
+    {
+        buf_appendf(buf, sz, &len, ",+%d", count - limit);
+    }
+    buf_appendf(buf, sz, &len, "]");
+}
+
 /**
  * Calculates and displays packet counters/stats.
  *
  * @param map_stats The stats map BPF FD.
+ * @param map_filter_stats Optional per-rule stats map BPF FD (-1 to disable).
  * @param cpus The amount of CPUs the host has.
  * @param per_second Calculate packet counters per second (PPS).
  * @param log_file Optional log file path to receive the same timestamped stats line.
@@ -154,7 +219,7 @@ static void buf_appendf(char *buf, size_t sz, size_t *len, const char *fmt, ...)
  *
  * @return 0 on success or 1 on failure.
  */
-int calc_stats(int map_stats, int cpus, int per_second, const char *log_file, u64 restored)
+int calc_stats_with_filters(int map_stats, int map_filter_stats, int cpus, int per_second, const char *log_file, u64 restored)
 {
     u32 key = 0;
 
@@ -234,9 +299,83 @@ int calc_stats(int map_stats, int cpus, int per_second, const char *log_file, u6
     else
     {
         has_last_sample = 0;
+        has_last_filter_sample = 0;
         memcpy(raw, total, sizeof(raw));
         memcpy(val, total, sizeof(val));
         memcpy(ban_val, ban_total, sizeof(ban_val));
+    }
+
+    char allow_rules_detail[256] = "";
+    char drop_rules_detail[256] = "";
+    u64 filter_drop_raw = raw[XDP_REASON_DROP_FILTER] +
+                          raw[XDP_REASON_DROP_FILTER_SHIELDED] +
+                          raw[XDP_REASON_DROP_FILTER_BLOCK_FAILED];
+    int need_filter_stats = (map_filter_stats >= 0) &&
+                            (is_baseline || (per_second && !has_last_filter_sample) ||
+                             raw[XDP_REASON_ALLOW_FILTER] > 0 || filter_drop_raw > 0);
+    if (need_filter_stats)
+    {
+        filter_stats_t *fstats = calloc((size_t)cpus, sizeof(*fstats));
+        if (fstats)
+        {
+            u64 cur_allow[MAX_FILTERS] = {0};
+            u64 cur_drop[MAX_FILTERS] = {0};
+            int filter_ok = 1;
+            for (u32 i = 0; i < MAX_FILTERS; i++)
+            {
+                if (bpf_map_lookup_elem(map_filter_stats, &i, fstats) != 0)
+                {
+                    filter_ok = 0;
+                    break;
+                }
+                for (int c = 0; c < cpus; c++)
+                {
+                    cur_allow[i] += fstats[c].allow;
+                    cur_drop[i] += fstats[c].drop;
+                }
+            }
+            free(fstats);
+
+            if (filter_ok)
+            {
+                u64 raw_allow[MAX_FILTERS] = {0};
+                u64 val_allow[MAX_FILTERS] = {0};
+                u64 raw_drop[MAX_FILTERS] = {0};
+                u64 val_drop[MAX_FILTERS] = {0};
+                if (per_second)
+                {
+                    if (has_last_filter_sample && elapsed_time > 0.0)
+                    {
+                        for (u32 i = 0; i < MAX_FILTERS; i++)
+                        {
+                            raw_allow[i] = (cur_allow[i] >= last_filter_allow[i]) ? (cur_allow[i] - last_filter_allow[i]) : 0;
+                            val_allow[i] = calc_pps(raw_allow[i], elapsed_time);
+                            raw_drop[i] = (cur_drop[i] >= last_filter_drop[i]) ? (cur_drop[i] - last_filter_drop[i]) : 0;
+                            val_drop[i] = calc_pps(raw_drop[i], elapsed_time);
+                        }
+                    }
+                    memcpy(last_filter_allow, cur_allow, sizeof(last_filter_allow));
+                    memcpy(last_filter_drop, cur_drop, sizeof(last_filter_drop));
+                    has_last_filter_sample = 1;
+                }
+                else
+                {
+                    memcpy(raw_allow, cur_allow, sizeof(raw_allow));
+                    memcpy(val_allow, cur_allow, sizeof(val_allow));
+                    memcpy(raw_drop, cur_drop, sizeof(raw_drop));
+                    memcpy(val_drop, cur_drop, sizeof(val_drop));
+                }
+
+                if (raw[XDP_REASON_ALLOW_FILTER] > 0)
+                {
+                    format_filter_breakdown(allow_rules_detail, sizeof(allow_rules_detail), raw_allow, val_allow, per_second);
+                }
+                if (filter_drop_raw > 0)
+                {
+                    format_filter_breakdown(drop_rules_detail, sizeof(drop_rules_detail), raw_drop, val_drop, per_second);
+                }
+            }
+        }
     }
     u64 allowed_raw = 0;
     u64 dropped_raw = 0;
@@ -276,7 +415,7 @@ int calc_stats(int map_stats, int cpus, int per_second, const char *log_file, u6
     u64 dropped_val = per_second ? calc_pps(dropped_raw, elapsed_time) : dropped_raw;
     u64 passed_val = per_second ? calc_pps(passed_raw, elapsed_time) : passed_raw;
 
-    char allow_detail[512] = "";
+    char allow_detail[768] = "";
     size_t allow_len = 0;
     if (allowed_raw > 0)
     {
@@ -290,8 +429,9 @@ int calc_stats(int map_stats, int cpus, int per_second, const char *log_file, u6
             }
             char num[32];
             format_stat_val(num, sizeof(num), raw[r], val[r], per_second, "");
-            buf_appendf(allow_detail, sizeof(allow_detail), &allow_len, "%s%s:%s",
-                        first ? "(" : ",", meta->name, num);
+            buf_appendf(allow_detail, sizeof(allow_detail), &allow_len, "%s%s:%s%s",
+                        first ? "(" : ",", meta->name, num,
+                        (r == XDP_REASON_ALLOW_FILTER) ? allow_rules_detail : "");
             first = 0;
         }
         if (!first)
@@ -341,6 +481,10 @@ int calc_stats(int map_stats, int cpus, int per_second, const char *log_file, u6
             buf_appendf(drops_detail, sizeof(drops_detail), &drops_len, " %s=%s",
                         xdp_layer_name((stat_layer_t)l), lnum);
 
+            int inline_on_drop_filter = (l == STAT_LAYER_FILTER &&
+                                         raw[XDP_REASON_DROP_FILTER] > 0 &&
+                                         raw[XDP_REASON_DROP_FILTER_SHIELDED] == 0 &&
+                                         raw[XDP_REASON_DROP_FILTER_BLOCK_FAILED] == 0);
             int first = 1;
             for (int r = XDP_REASON_NONE + 1; r < XDP_REASON_MAX; r++)
             {
@@ -351,13 +495,18 @@ int calc_stats(int map_stats, int cpus, int per_second, const char *log_file, u6
                 }
                 char num[32];
                 format_stat_val(num, sizeof(num), raw[r], val[r], per_second, "");
-                buf_appendf(drops_detail, sizeof(drops_detail), &drops_len, "%s%s:%s",
-                            first ? "(" : ",", meta->name, num);
+                buf_appendf(drops_detail, sizeof(drops_detail), &drops_len, "%s%s:%s%s",
+                            first ? "(" : ",", meta->name, num,
+                            (inline_on_drop_filter && r == XDP_REASON_DROP_FILTER) ? drop_rules_detail : "");
                 first = 0;
             }
             if (!first)
             {
                 buf_appendf(drops_detail, sizeof(drops_detail), &drops_len, ")");
+            }
+            if (l == STAT_LAYER_FILTER && !inline_on_drop_filter && drop_rules_detail[0])
+            {
+                buf_appendf(drops_detail, sizeof(drops_detail), &drops_len, "%s", drop_rules_detail);
             }
         }
     }
@@ -397,7 +546,7 @@ int calc_stats(int map_stats, int cpus, int per_second, const char *log_file, u6
     int is_tty = isatty(STDOUT_FILENO);
     if (is_tty)
     {
-        char tty_line[3072];
+        char tty_line[3584];
         snprintf(tty_line, sizeof(tty_line),
                  "\033[1;32mAllowed:\033[0m %s%s  |  \033[1;31mDropped:\033[0m %s  |  \033[1;34mPassed:\033[0m %s%s%s%s",
                  allowed_str, allow_detail, dropped_str, passed_str, pass_detail,
@@ -436,7 +585,7 @@ int calc_stats(int map_stats, int cpus, int per_second, const char *log_file, u6
             last_logged_per_second = per_second;
             has_last_logged = 1;
 
-            char plain_line[3072];
+            char plain_line[3584];
             snprintf(plain_line, sizeof(plain_line),
                      "[STATS] Allowed: %s%s  |  Dropped: %s  |  Passed: %s%s%s%s",
                      allowed_str, allow_detail, dropped_str, passed_str, pass_detail,
@@ -448,4 +597,9 @@ int calc_stats(int map_stats, int cpus, int per_second, const char *log_file, u6
     }
 
     return EXIT_SUCCESS;
+}
+
+int calc_stats(int map_stats, int cpus, int per_second, const char *log_file, u64 restored)
+{
+    return calc_stats_with_filters(map_stats, -1, cpus, per_second, log_file, restored);
 }

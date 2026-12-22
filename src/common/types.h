@@ -165,6 +165,12 @@ struct stats
     u64 log_dropped;
 } typedef stats_t;
 
+struct filter_stats
+{
+    u64 allow;
+    u64 drop;
+} typedef filter_stats_t;
+
 struct cl_stats
 {
     u64 pps;

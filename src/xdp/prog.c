@@ -597,7 +597,10 @@ int xdp_prog_main(struct xdp_md *ctx)
         return pass_with_reason(stats, XDP_REASON_PASS_CLOSED_PORT);
 #ifdef ENABLE_FILTERS
     if (rule.matched)
+    {
+        count_filter_stat(rule.matched_id, 1);
         return pass_with_reason(stats, XDP_REASON_ALLOW_FILTER);
+    }
 #endif
     if (protocol == IPPROTO_TCP)
         return pass_with_reason(stats, XDP_REASON_PASS_DEFAULT_TCP);

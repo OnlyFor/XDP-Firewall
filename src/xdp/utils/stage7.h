@@ -724,6 +724,14 @@ static __always_inline int sample_drop_log(u32 rule, int failed, u64 now)
 #endif
 
 #ifdef ENABLE_FILTERS
+static __always_inline void count_filter_stat(u32 rule_id, int is_allow)
+{
+    filter_stats_t *fs = bpf_map_lookup_elem(&map_filter_stats, &rule_id);
+    if (!fs) return;
+    if (is_allow) fs->allow++;
+    else fs->drop++;
+}
+
 static __always_inline int handle_filter_drop(
     stats_t *stats,
     struct iphdr *iph,
@@ -827,6 +835,7 @@ static __always_inline int handle_filter_drop(
     (void)block_already;
 #endif
 
+    count_filter_stat(rule->matched_id, 0);
     return drop_with_reason(stats, shielded ? XDP_REASON_DROP_FILTER_SHIELDED :
                                    block_failed ? XDP_REASON_DROP_FILTER_BLOCK_FAILED : XDP_REASON_DROP_FILTER);
 }

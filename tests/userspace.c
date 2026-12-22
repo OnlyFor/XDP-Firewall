@@ -44,6 +44,8 @@ static int writes;
 static int fail_key = -1;
 static lpm_trie_key_t range_key;
 static u64 mock_extra_drop = 0, mock_busy = 0, mock_full, mock_error, mock_applied, mock_cancelled, mock_log_dropped;
+static u64 mock_filter_allow_extra = 0, mock_filter_drop = 0, mock_filter_shielded = 0;
+static filter_stats_t mock_filter_stats[MAX_FILTERS];
 static int mock_rb_queued = 0;
 static int mock_rb_epfd = -1;
 static size_t mock_rb_last_max = 0;
@@ -109,6 +111,19 @@ int bpf_map_lookup_elem(int fd, const void *key, void *value)
         *(filter_t *)value = banks[*(const u32 *)key];
         return 0;
     }
+    if (fd == 5)
+    {
+        u32 idx = *(const u32 *)key;
+        assert(idx < MAX_FILTERS);
+        filter_stats_t *fstats = value;
+        for (int i = 0; i < possible_cpus; i++)
+        {
+            memset(&fstats[i], 0, sizeof(fstats[i]));
+        }
+        fstats[0].allow = mock_filter_stats[idx].allow;
+        fstats[possible_cpus - 1].drop = mock_filter_stats[idx].drop;
+        return 0;
+    }
     assert(fd == 3);
     stats_t *stats = value;
     for (int i = 0; i < possible_cpus; i++)
@@ -142,7 +157,9 @@ int bpf_map_lookup_elem(int fd, const void *key, void *value)
         }
         stats[i].cnt[XDP_REASON_ALLOW_CACHE] = 4;
         stats[i].cnt[XDP_REASON_ALLOW_OUTBOUND] = 2;
-        stats[i].cnt[XDP_REASON_ALLOW_FILTER] = 1;
+        stats[i].cnt[XDP_REASON_ALLOW_FILTER] = 1 + (i == 0 ? mock_filter_allow_extra : 0);
+        stats[i].cnt[XDP_REASON_DROP_FILTER] = (i == 0 ? mock_filter_drop : 0);
+        stats[i].cnt[XDP_REASON_DROP_FILTER_SHIELDED] = (i == 0 ? mock_filter_shielded : 0);
         stats[i].cnt[XDP_REASON_DROP_BLOCK_MAP] = 5;
         stats[i].cnt[XDP_REASON_DROP_TCP_JUNK_PORT] = 2 + (i == 0 ? mock_extra_drop : 0);
         stats[i].cnt[XDP_REASON_PASS_DEFAULT_TCP] = 2;
@@ -1166,6 +1183,64 @@ static void test_maps(void)
         assert(strstr(buf, "Dropped: <1 PPS") != NULL);
         assert(strstr(buf, "TCP=<1(TCP_JUNK_PORT:<1)") != NULL);
         close(recreated_fd);
+
+        // Verify per-rule inline breakdown for FILTER_ALLOW and FILTER_DROP (total, shielded, top-N, and per-second delta).
+        reset_stats_state();
+        memset(mock_filter_stats, 0, sizeof(mock_filter_stats));
+        mock_filter_allow_extra = 0;
+        mock_filter_drop = 440;
+        mock_filter_shielded = 0;
+        mock_filter_stats[0].allow = 200; // #1
+        mock_filter_stats[2].allow = 100; // #3
+        mock_filter_stats[7].drop = 420;  // #8
+        mock_filter_stats[8].drop = 20;   // #9
+        assert(calc_stats_with_filters(3, 5, possible_cpus, 0, separate_log, 0) == 0);
+        recreated_fd = open(separate_log, O_RDONLY);
+        assert(recreated_fd >= 0);
+        off_t pos = lseek(recreated_fd, 0, SEEK_END);
+        assert(pos > 0);
+        memset(buf, 0, sizeof(buf));
+        assert(pread(recreated_fd, buf, sizeof(buf) - 1, 0) > 0);
+        assert(strstr(buf, "FILTER_ALLOW:300[#1:200,#3:100]") != NULL);
+        assert(strstr(buf, "FILTER_DROP:440[#8:420,#9:20]") != NULL);
+
+        // When FILTER_SHIELDED is also present, rule drops attach after FILTER=(...) so totals stay consistent.
+        mock_filter_shielded = 10;
+        mock_filter_stats[7].drop = 430;
+        assert(calc_stats_with_filters(3, 5, possible_cpus, 0, separate_log, 0) == 0);
+        memset(buf, 0, sizeof(buf));
+        assert(pread(recreated_fd, buf, sizeof(buf) - 1, pos) > 0);
+        assert(strstr(buf, "FILTER_DROP:440,FILTER_SHIELDED:10") != NULL);
+        assert(strstr(buf, ")[#8:430,#9:20]") != NULL);
+        pos = lseek(recreated_fd, 0, SEEK_END);
+
+        // Top-8 sorting + ",+K" truncation when >8 rules match.
+        mock_filter_shielded = 0;
+        memset(mock_filter_stats, 0, sizeof(mock_filter_stats));
+        for (u32 r = 0; r < 10; r++) mock_filter_stats[r].drop = (u64)(r + 1) * 10;
+        mock_filter_drop = 550;
+        assert(calc_stats_with_filters(3, 5, possible_cpus, 0, separate_log, 0) == 0);
+        memset(buf, 0, sizeof(buf));
+        assert(pread(recreated_fd, buf, sizeof(buf) - 1, pos) > 0);
+        assert(strstr(buf, "FILTER_DROP:550[#10:100,#9:90,#8:80,#7:70,#6:60,#5:50,#4:40,#3:30,+2]") != NULL);
+        pos = lseek(recreated_fd, 0, SEEK_END);
+
+        // Per-second delta mode with sub-1 PPS ("<1") formatting.
+        reset_stats_state();
+        assert(calc_stats_with_filters(3, 5, possible_cpus, 1, separate_log, 0) == 0);
+        usleep(2100 * 1000);
+        mock_filter_allow_extra += 1;
+        mock_filter_stats[2].allow += 1;
+        mock_filter_drop += 1;
+        mock_filter_stats[8].drop += 1;
+        assert(calc_stats_with_filters(3, 5, possible_cpus, 1, separate_log, 0) == 0);
+        memset(buf, 0, sizeof(buf));
+        assert(pread(recreated_fd, buf, sizeof(buf) - 1, pos) > 0);
+        assert(strstr(buf, "FILTER_ALLOW:<1[#3:<1]") != NULL);
+        assert(strstr(buf, "FILTER_DROP:<1[#9:<1]") != NULL);
+        close(recreated_fd);
+        mock_filter_allow_extra = mock_filter_drop = mock_filter_shielded = 0;
+        memset(mock_filter_stats, 0, sizeof(mock_filter_stats));
 
         // Verify fopen() failure backoff suppresses immediate retries and recovers after log_sync_sink().
         char missing_dir[] = P_tmpdir "/xdpfw-logdir-XXXXXX";

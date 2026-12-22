@@ -185,6 +185,14 @@ struct
     __type(value, u32);
 } map_policy SEC(".maps");
 
+struct
+{
+    __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+    __uint(max_entries, MAX_FILTERS);
+    __type(key, u32);
+    __type(value, filter_stats_t);
+} map_filter_stats SEC(".maps");
+
 #ifdef ENABLE_FILTER_LOGGING
 struct
 {

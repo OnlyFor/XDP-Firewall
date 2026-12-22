@@ -132,6 +132,7 @@ static int switch_during_scan;
 static int mock_filter_lookups, mock_tuple_lookups;
 static int mock_shield_lookups;
 static stats_t counters;
+static filter_stats_t mock_filter_stats[MAX_FILTERS];
 static int blocked;
 static u64 expires;
 static int mock_block_updates;
@@ -339,6 +340,13 @@ static void *lookup(const void *map, const void *key)
     if (map == &map_range_drop) return mock_range;
 #endif
     if (map == &map_stats) return &counters;
+#ifdef ENABLE_FILTERS
+    if (map == &map_filter_stats)
+    {
+        u32 idx = *(const u32 *)key;
+        return idx < MAX_FILTERS ? &mock_filter_stats[idx] : NULL;
+    }
+#endif
 #if defined(ENABLE_PERCPU_LRU) && defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && (TCP_NO_SOCK_PASS_MAX_PPS > 0)
     if (map == &map_tcp_no_sock_global_rl) return &mock_tcp_no_sock_global_rl;
 #endif
