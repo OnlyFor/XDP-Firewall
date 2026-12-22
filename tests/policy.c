@@ -46,7 +46,7 @@ static struct bpf_program *load_and_check_policy(struct bpf_object *obj)
         int policy = !strcmp(name, "map_filters") || !strcmp(name, "map_policy") ||
                      !strcmp(name, "map_arp_enabled") || !strcmp(name, "map_ndp_enabled") ||
                      !strcmp(name, "map_my_ip") || !strcmp(name, "map_my_ip6") ||
-                     !strcmp(name, "map_range_drop");
+                     !strcmp(name, "map_range_drop") || !strcmp(name, "map_sockops_active");
         struct bpf_map_info info = {0};
         u32 size = sizeof(info);
         assert(!bpf_obj_get_info_by_fd(bpf_map__fd(map), &info, &size));
@@ -478,6 +478,14 @@ static void check_rollback(const char *path)
     set_cfg_defaults(&next);
     assert(prog && !prepare_policy(prog, &m, &old));
     load_and_check_policy(get_bpf_obj(prog));
+#ifdef ENABLE_ABUSE_HALF_SYN
+    // Only the loader's attach/detach path owns this flag. Simulate activation
+    // on private maps and verify that policy rollback and publication leave it alone.
+    int active_fd = get_map_fd(prog, "map_sockops_active");
+    u32 zero = 0, one = 1, active;
+    assert(!bpf_map_lookup_elem(active_fd, &zero, &active) && !active);
+    assert(!bpf_map_update_elem(active_fd, &zero, &one, BPF_ANY));
+#endif
     // Unsaved CLI prefix, deliberately absent from the old file.
     assert(!add_range_drop(m.ranges, inet_addr("192.0.2.0"), 24));
     next.drop_ranges[next.drop_ranges_cnt++] = strdup("203.0.113.0/24");
@@ -529,6 +537,9 @@ static void check_rollback(const char *path)
         close(*targets[i]);
         *targets[i] = original;
         check_side_maps(&m, 0);
+#ifdef ENABLE_ABUSE_HALF_SYN
+        assert(!bpf_map_lookup_elem(active_fd, &zero, &active) && active == 1);
+#endif
     }
     assert(!apply_policy(&m, &next, &old));
     check_side_maps(&m, 1);
@@ -539,6 +550,9 @@ static void check_rollback(const char *path)
     assert(!delete_range_drop(m.ranges, inet_addr("203.0.113.0"), 24));
     assert(!apply_policy(&m, &next, &next));
     check_side_maps(&m, 1);
+#ifdef ENABLE_ABUSE_HALF_SYN
+    assert(!bpf_map_lookup_elem(active_fd, &zero, &active) && active == 1);
+#endif
     xdp_program__close(prog);
     free_cfg(&next);
     free_cfg(&old);

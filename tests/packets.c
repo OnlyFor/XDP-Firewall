@@ -4962,8 +4962,8 @@ int main(void)
 
 #ifdef ENABLE_ABUSE_STRIKES
         // 14) Slow-path cumulative abuse strike escalation:
-        //     malformed QUIC (+3 x4), orphan TCP (+2 x5), persistent unshielded half-open SYN (+2 x5 across seconds,
-        //     while 1s bursts only count once), mixed probes (+6 + +4), and shield exemption.
+        //     malformed QUIC, orphan TCP, listener SYNs across 3s cooldowns,
+        //     mixed scores, passive refunds and shield exemptions.
         {
             u32 ab_src = htonl(0xC63364B0u);
             u32 ab_dst = htonl(0xCB007101u);
@@ -5067,8 +5067,8 @@ int main(void)
             mock_reset_abuse();
             mock_time_ns += 2 * NANO_TO_SEC;
             ot->rst = 0; ot->syn = 1;
-            // Closed ports use scan strikes. Only a cacheable LISTEN SYN can
-            // reasonably be expected to earn a shield after the handshake.
+            // Closed ports use scan strikes. Listener SYN scoring requires
+            // a cacheable ALLOW, even though the SYN itself is never cached.
             for (int i = 0; i < 6; i++)
             {
                 mock_time_ns += 2 * NANO_TO_SEC;
@@ -5173,10 +5173,19 @@ int main(void)
             abuse_state_t *st_mix = lookup(&map_abuse, &ab_src);
             assert(st_mix && abuse_points(st_mix) == ABUSE_WEIGHT_MALFORMED + ABUSE_WEIGHT_HALF_SYN &&
                    abuse_pending_syn(st_mix) == ABUSE_WEIGHT_HALF_SYN);
+            // A policy switch between SYN and handshake completion must not
+            // strand the score or issue a grant under the new policy.
+            mock_generation++;
+            u64 window_end = st_mix->expire;
             assert(xdpfw_sockops(&skops) == 1);
             assert(xdpfw_sockops(&skops) == 1);
             assert(xdpfw_sockops(&skops) == 1);
             assert(abuse_points(st_mix) == ABUSE_WEIGHT_MALFORMED && abuse_pending_syn(st_mix) == 0);
+            assert(st_mix->expire == window_end && st_mix->last_syn_ts == mock_time_ns);
+            assert(!mock_allow[0].used && !mock_allow_ip[0].used);
+            // An unblock can remove the score before a late callback arrives.
+            mock_reset_abuse();
+            assert(xdpfw_sockops(&skops) == 1 && !lookup(&map_abuse, &ab_src));
 #ifdef ENABLE_IPV6
             // g) Native IPv6 PASSIVE_ESTABLISHED_CB refunds map_abuse6.
             u32 ab6_words[4] = {htonl(0x20010db8U), 0, 0, htonl(0x00000099U)};
