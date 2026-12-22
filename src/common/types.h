@@ -119,9 +119,8 @@ struct filter
     unsigned int enabled : 1;
 
     u8 action;
-    u16 block_time;
-
     u16 allow_time;          // Eligible TCP/UDP cache lifetime in seconds (0 disables caching).
+    u32 block_time;
 
 #ifdef ENABLE_RL_IP
     unsigned int do_ip_pps : 1;
@@ -295,12 +294,12 @@ struct filter_log_event
     u32 src_ip6[4];
 
     u16 src_port;
-    u16 rule_time; // In the former padding. ALLOW and DROP times are mutually exclusive.
+    u16 dst_port;
 
     u32 dst_ip;
     u32 dst_ip6[4];
 
-    u16 dst_port;
+    u32 rule_time; // ALLOW and DROP times are mutually exclusive (up to XDP_MAX_BLOCK_TIME).
 
     u8 protocol;
     u8 flags;

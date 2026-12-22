@@ -796,7 +796,7 @@ static __always_inline int handle_filter_drop(
 #endif
         if (!shielded)
         {
-            u64 new_time = now + (rule->block_time * NANO_TO_SEC);
+            u64 new_time = now + ((u64)rule->block_time * NANO_TO_SEC);
             enum block_result result = BLOCK_NON_BLOCKABLE;
             if (iph && !is_non_blockable_src4(iph->saddr))
                 result = ban_source4(iph->saddr, new_time, BAN_REVOKE_ON_FAILURE, now);
