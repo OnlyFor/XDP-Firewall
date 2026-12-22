@@ -311,6 +311,11 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
     barrier_var(udph);
 #endif
 
+#if defined(USE_NEW_LOOP) && !defined(USE_BPF_FOR)
+    // Give deferred UDP and ordinary ingress separate rate lifetimes. Both
+    // fill the callback's slots directly, without four extra spills at the join.
+    rule_ctx_t rule;
+#endif
     // Update client stats (PPS/BPS) for external inbound traffic only.
     u64 ip_pps = 0;
     u64 ip_bps = 0;
@@ -356,7 +361,11 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
     {
         int unconn_res = handle_outbound_udp_unconn(stats, iph, iph6, &src_ip6, &dst_ip6,
                                                     src_port, dst_port, protocol, pkt_len, now,
+#if defined(USE_NEW_LOOP) && !defined(USE_BPF_FOR)
+                                                    &rule.ip_pps, &rule.ip_bps, &rule.flow_pps, &rule.flow_bps);
+#else
                                                     &ip_pps, &ip_bps, &flow_pps, &flow_bps);
+#endif
         if (likely(unconn_res >= 0))
         {
             return unconn_res;
@@ -445,19 +454,32 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
         }
     }
 #endif
+#if defined(USE_NEW_LOOP) && !defined(USE_BPF_FOR)
+    rule.ip_pps = ip_pps;
+    rule.ip_bps = ip_bps;
+    rule.flow_pps = flow_pps;
+    rule.flow_bps = flow_bps;
+#endif
 #if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
     }
 #endif
 
     u32 generation = policy_generation();
+#if defined(USE_NEW_LOOP) && !defined(USE_BPF_FOR)
+    // Only initialize match results once we actually need a rule scan.
+    rule = (rule_ctx_t){
+        .bank = (generation & 1) * MAX_FILTERS,
+        .ip_pps = rule.ip_pps, .ip_bps = rule.ip_bps,
+        .flow_pps = rule.flow_pps, .flow_bps = rule.flow_bps,
+    };
+#else
     rule_ctx_t rule = {0};
     rule.bank = (generation & 1) * MAX_FILTERS;
-    // Reuse these fields after matching. Keeping separate copies live
-    // across the bpf_loop callback can exceed the BPF stack limit.
     rule.flow_pps = flow_pps;
     rule.flow_bps = flow_bps;
     rule.ip_pps = ip_pps;
     rule.ip_bps = ip_bps;
+#endif
     rule.pkt_len = pkt_len;
     rule.iph = iph;
     rule.tcph = tcph;
