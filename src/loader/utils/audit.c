@@ -214,10 +214,13 @@ static void collect_local_ips(const config__t *cfg, audit_local_ips_t *ips, int 
             add_v4_unique(ips->v4, &ips->v4_cnt, MAX_MY_IPS, sin->sin_addr.s_addr);
         }
 #ifdef ENABLE_IPV6
-        if (!ips->v6_from_cfg && ifa->ifa_addr->sa_family == AF_INET6)
+        if (ifa->ifa_addr->sa_family == AF_INET6)
         {
             const struct sockaddr_in6 *sin6 = (const struct sockaddr_in6 *)ifa->ifa_addr;
-            add_v6_unique(ips->v6, &ips->v6_cnt, MAX_MY_IP6S, &sin6->sin6_addr);
+            if (!ips->v6_from_cfg || IN6_IS_ADDR_LINKLOCAL(&sin6->sin6_addr))
+            {
+                add_v6_unique(ips->v6, &ips->v6_cnt, MAX_MY_IP6S, &sin6->sin6_addr);
+            }
         }
 #endif
     }

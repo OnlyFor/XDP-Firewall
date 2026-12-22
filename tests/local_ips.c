@@ -276,7 +276,7 @@ static void check_dual_stack_addresses(int manual_link_local)
     audit_local_ips_t ips;
     int warnings = 0;
     collect_local_ips(&cfg, &ips, &warnings);
-    assert(!warnings && ips.v4_cnt == 2 && ips.v6_cnt == cfg.my_ip6s_cnt);
+    assert(!warnings && ips.v4_cnt == 2 && ips.v6_cnt == 3);
     assert(!audit_config(&cfg));
     assert(!prepare_local_ips(&cfg, NULL));
     assert(cfg.my_ips_cnt == 2 && cfg.my_ip6s_cnt == 3);
@@ -385,6 +385,25 @@ int main(void)
     entries[2].ifa_name = "eth0";
     assert(!prepare_local_ips(&cfg, NULL) && cfg.my_ip6s_cnt == 2);
     free(cfg.my_ip6s[1]);
+#if defined(ENABLE_FILTERS) && defined(ENABLE_IPV6)
+    {
+        // Audit must mirror daemon auto-addition of interface fe80:: link-local addresses.
+        static config__t audit_cfg;
+        audit_cfg = (config__t){0};
+        audit_cfg.interfaces[0] = "eth0";
+        audit_cfg.interfaces_cnt = 1;
+        audit_cfg.my_ip6s[0] = "2001:db8::1";
+        audit_cfg.my_ip6s_cnt = 1;
+        set_filter_defaults(&audit_cfg.filters[0]);
+        audit_cfg.filters[0].set = 1;
+        audit_cfg.filters[0].action = 1;
+        audit_cfg.filters[0].ip.dst_ip6 = "fe80::1";
+        audit_cfg.filters_cnt = 1;
+        assert(audit_config(&audit_cfg) == 0);
+        audit_cfg.filters[0].ip.dst_ip6 = "fe80::2";
+        assert(audit_config(&audit_cfg) == 1);
+    }
+#endif
     cfg.my_ip6s[1] = "fe80::0001";
     assert(!prepare_local_ips(&cfg, NULL) && cfg.my_ip6s_cnt == 2);
 
