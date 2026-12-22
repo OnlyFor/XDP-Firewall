@@ -104,6 +104,37 @@ static void check_migration(const char *config, char **interfaces, int *maps)
     assert(!rmdir(path));
 }
 
+static void check_order_upgrade(const char *config, int *maps)
+{
+    char *interfaces[] = {"wan1", "wan0"};
+    const char *names[] = {"wan1", "wan0"};
+    char path[64], target[64];
+    u64 ordered = snapshot_id(config, names, 2), instance = 0;
+    snprintf(path, sizeof(path), "state/%016llx", ordered);
+    assert(!mkdir(path, 0700));
+    int old = open(path, O_RDONLY | O_DIRECTORY), dir, other;
+    assert(old >= 0 && !flock(old, LOCK_EX | LOCK_NB));
+    assert(!save_blocks(old, 2, maps));
+    struct stat before, after;
+    assert(!fstatat(old, "blocks", &before, 0));
+    assert(open_block_state(config, interfaces, 2, 2, &dir, &instance));
+    close(old);
+    assert(!open_block_state(config, interfaces, 2, 2, &dir, &instance));
+    assert(instance != ordered && access(path, F_OK) && errno == ENOENT);
+    assert(!fstatat(dir, "blocks", &after, 0) && before.st_ino == after.st_ino);
+    char *sorted[] = {"wan0", "wan1"};
+    assert(open_block_state(config, sorted, 2, 2, &other, &instance));
+    close(dir);
+    // An existing canonical directory always wins, even if both exist.
+    assert(!mkdir(path, 0700));
+    assert(!open_block_state(config, interfaces, 2, 2, &dir, &instance));
+    assert(!fstatat(dir, "blocks", &after, 0) && before.st_ino == after.st_ino);
+    assert(!discard_blocks(dir));
+    close(dir);
+    snprintf(target, sizeof(target), "state/%016llx", instance);
+    assert(!rmdir(path) && !rmdir(target));
+}
+
 int main(void)
 {
     struct anchor before = {"old", 1000, 5000}, after = {"new", 10, 5200};
@@ -131,6 +162,7 @@ int main(void)
     assert(block_gc_pressure(75, 100, 1) == 1 && block_gc_pressure(74, 100, 1) == 0);
     assert(!open_block_state(".", interfaces, 2, 0, &dir, &instance) && dir == -1);
     assert(!mkdir("state", 0700));
+    check_order_upgrade(tmp, maps);
     check_migration(tmp, interfaces, maps);
     assert(!open_block_state(".", interfaces, 2, 2, &dir, &instance));
     assert(open_block_state(".", interfaces, 2, 2, &other, &instance));

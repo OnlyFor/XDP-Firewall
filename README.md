@@ -340,19 +340,25 @@ the next check. Check the logs for incomplete rollback of live maps.
   permanent bans only. Mode `0` (default) discards the previous snapshot
   on successful startup. Enable preservation before the first stop.
   The loader creates `/var/lib/xdpfw-state/<instance>/blocks` (0600) under a
-  private directory keyed by the resolved config path and the ordered
-  interface list after applying any CLI override. Keep both stable across
-  restarts. This works without map pinning. Older builds keyed the directory
+  private directory keyed by the resolved config path and the sorted
+  interface names after applying any CLI override. This works without map
+  pinning. When upgrading from an order-sensitive build, keep the original
+  interface order for the first start. If the sorted directory is absent,
+  the loader locks and renames the directory for that exact order. An
+  existing sorted directory takes precedence. No snapshots are merged.
+  Subsequent reordering keeps the same snapshot and lock.
+
+  Older builds keyed the directory
   by path and CLI override alone. With the same single `-i` override the
   key is unchanged. Without an override, the old file has no interface
   metadata. To migrate it, stop the old loader, install the new binary
-  and confirm that the ordered interface list belongs to the old instance.
+  and confirm that the interface list belongs to the old instance.
   Keep `preserve_blocks` enabled and the config path unchanged. Before
   first startup run `sudo xdpfw --migrate-blocks -c /etc/xdpfw/xdpfw.conf`
   (adjust the path as needed). This offline command locks both directories,
   validates the v2 file and moves it once without overwriting an existing
   snapshot. It never attaches XDP. On success start the service normally.
-  A regular startup never imports another instance's legacy file.
+  A regular startup never imports the path-only legacy file.
   Restore runs before attach. The loader checks the snapshot after attach,
   periodically and after clean detach. Set `block_snapshot_interval` in
   seconds (default 600, reloadable). Zero disables only periodic checks.

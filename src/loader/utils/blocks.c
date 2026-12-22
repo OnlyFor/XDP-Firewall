@@ -15,6 +15,19 @@ static int cmp_iface_name(const void *a, const void *b)
     return strcmp(*(const char *const *)a, *(const char *const *)b);
 }
 
+static u64 snapshot_id(const char *path, const char *const *names, int interfaces_cnt)
+{
+    u64 hash = 14695981039346656037ULL;
+    const unsigned char *p = (const unsigned char *)path;
+    do { hash = (hash ^ *p) * 1099511628211ULL; } while (*p++);
+    for (int i = 0; i < interfaces_cnt; i++)
+    {
+        p = (const unsigned char *)names[i];
+        do { hash = (hash ^ *p) * 1099511628211ULL; } while (*p++);
+    }
+    return hash;
+}
+
 // Separate from systemd's per-invocation RuntimeDirectory. Never use the
 // config inode (atomic saves replace it) or the changing invocation ID.
 int open_block_state(const char *config, char *const *interfaces, int interfaces_cnt, int mode, int *dir, u64 *instance)
@@ -31,24 +44,46 @@ int open_block_state(const char *config, char *const *interfaces, int interfaces
     const char *names[MAX_INTERFACES];
     for (int i = 0; i < interfaces_cnt; i++)
         names[i] = interfaces[i] ?: "";
+    u64 ordered = snapshot_id(path, names, interfaces_cnt);
     if (interfaces_cnt > 1)
         qsort(names, (size_t)interfaces_cnt, sizeof(*names), cmp_iface_name);
-    u64 hash = 14695981039346656037ULL;
-    const unsigned char *p = (const unsigned char *)path;
-    do { hash = (hash ^ *p) * 1099511628211ULL; } while (*p++);
-    for (int i = 0; i < interfaces_cnt; i++)
-    {
-        p = (const unsigned char *)names[i];
-        do { hash = (hash ^ *p) * 1099511628211ULL; } while (*p++);
-    }
+    u64 hash = snapshot_id(path, names, interfaces_cnt);
     snprintf(path, sizeof(path), BLOCK_STATE_DIR "/%016llx", hash);
-    if (mode && mkdir(path, 0700) && errno != EEXIST) return -1;
+
+    // Upgrade only the exact pre-sort interface list. Never merge directories
+    // or replace an existing canonical snapshot. Keep the lock across rename.
+    char previous[PATH_MAX];
     int fd = open(path, O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    int moving = 0;
+    if (fd < 0 && errno == ENOENT && ordered != hash)
+    {
+        snprintf(previous, sizeof(previous), BLOCK_STATE_DIR "/%016llx", ordered);
+        fd = open(previous, O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        moving = fd >= 0;
+    }
+    if (fd < 0 && errno == ENOENT && mode)
+    {
+        if (mkdir(path, 0700) && errno != EEXIST) return -1;
+        fd = open(path, O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    }
     if (fd < 0) return !mode && errno == ENOENT ? 0 : -1;
     if (fstat(fd, &st) || st.st_uid != geteuid() || (st.st_mode & 077) || flock(fd, LOCK_EX | LOCK_NB))
     {
         close(fd);
         return -1;
+    }
+    if (moving)
+    {
+        int root = open(BLOCK_STATE_DIR, O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (root < 0 || syscall(SYS_renameat2, AT_FDCWD, previous, AT_FDCWD, path, RENAME_NOREPLACE) ||
+            fsync(root))
+        {
+            perror("Cannot migrate ordered snapshot directory");
+            if (root >= 0) close(root);
+            close(fd);
+            return -1;
+        }
+        close(root);
     }
     *instance = hash;
     *dir = fd;
