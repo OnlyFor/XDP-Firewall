@@ -1032,6 +1032,19 @@ static int udp_amp_sports(const filter_rule_filter_udp_t *u, int all)
 // Only the loader expands wildcards. Try subsets of unspecified bits until
 // one can reach the scan. AE can be clear and URG can have a valid pointer.
 // Socket, port and rate checks cannot establish that a flag pattern is dead.
+static int tcp_syn_spoof_sports(const filter_rule_filter_tcp_t *t)
+{
+    // Stage 5 rejects TCP_SYN_SPOOF_SPORTS on pure SYN only.
+    if (t->syn != 1 || t->ack != 0 || !t->sport) return 0;
+    port_range_t src = candidate_ports(t->sport);
+    if (!src.success) return 0;
+    for (u32 p = src.min; p <= src.max; p++)
+    {
+        if (!is_spoofed_syn_port((u16)p)) return 0;
+    }
+    return 1;
+}
+
 static int tcp_flags_can_reach_scan(const filter_rule_filter_tcp_t *t)
 {
     const u8 optional = tcp_rule_bits(t, -1);
@@ -1065,6 +1078,8 @@ static const char *prefilter_rejection(const filter_rule_cfg_t *f)
             return "Stage 5 rejects TCP port zero";
         if (junk_dports(f, 1))
             return "Stage 5 rejects all ports in tcp_dport (TCP_JUNK_PORTS); edit src/common/config.h and rebuild if needed";
+        if (tcp_syn_spoof_sports(t))
+            return "Stage 5 rejects pure SYN from all ports in tcp_sport (TCP_SYN_SPOOF_SPORTS); edit src/common/config.h and rebuild if needed";
         if (!tcp_flags_can_reach_scan(t))
             return "TCP flags cannot reach the rule scan after prefiltering and outbound checks";
     }
