@@ -31,6 +31,45 @@ static void release(struct ifaddrs *list) { assert(list == entries); }
 
 void log_msg(config__t *cfg, int level, int error, const char *fmt, ...) {}
 
+#if defined(ENABLE_FILTERS) && defined(ENABLE_FILTER_LOGGING)
+static int log_cleanup_step;
+static size_t pending_events;
+
+int ring_buffer__consume_n(struct ring_buffer *rb, size_t n)
+{
+    assert(rb && log_cleanup_step == 0);
+    size_t consumed = pending_events < n ? pending_events : n;
+    pending_events -= consumed;
+    return consumed;
+}
+
+void ring_buffer__free(struct ring_buffer *rb)
+{
+    assert(rb && log_cleanup_step == 0);
+    log_cleanup_step = 1;
+}
+
+void log_flush(void)
+{
+    assert(log_cleanup_step == 1);
+    log_cleanup_step = 2;
+}
+
+static void check_log_cleanup(void)
+{
+    struct ring_buffer *rb = (void *)&pending_events;
+    close_filter_log(NULL);
+    assert(!log_cleanup_step);
+    pending_events = (1U << 18) / sizeof(filter_log_event_t);
+    close_filter_log(rb);
+    assert(!pending_events && log_cleanup_step == 2);
+    log_cleanup_step = 0;
+    pending_events = 32 * RB_POLL_BATCH + 1;
+    close_filter_log(rb);
+    assert(pending_events == 1 && log_cleanup_step == 2);
+}
+#endif
+
 static int events[16], total, fail_index, interrupt_index, record_error;
 unsigned int if_nametoindex(const char *name)
 {
@@ -345,6 +384,9 @@ static void check_dual_stack_addresses(int manual_link_local)
 int main(void)
 {
     check_attach();
+#if defined(ENABLE_FILTERS) && defined(ENABLE_FILTER_LOGGING)
+    check_log_cleanup();
+#endif
 #ifdef ENABLE_ABUSE_HALF_SYN
     check_sockops_shutdown();
 #endif

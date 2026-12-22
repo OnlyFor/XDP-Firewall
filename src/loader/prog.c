@@ -599,6 +599,18 @@ static int detach_sockops(struct bpf_link *link, int active_fd, int detached)
 }
 #endif
 
+#if defined(ENABLE_FILTERS) && defined(ENABLE_FILTER_LOGGING)
+static void close_filter_log(struct ring_buffer *rb)
+{
+    if (!rb) return;
+    // After detach the 256 KiB ring fits in this budget. Bound consumption
+    // in case a failed detach leaves a producer running.
+    ring_buffer__consume_n(rb, 32 * RB_POLL_BATCH);
+    ring_buffer__free(rb);
+    log_flush();
+}
+#endif
+
 static void notify_active_status(int ready, int my_ips_stale, int half_syn_degraded)
 {
     char buf[160];
@@ -1089,9 +1101,6 @@ int main(int argc, char *argv[])
     if (init_err)
     {
         log_msg(&cfg, 0, 1, "[ERROR] Cannot finalize service ownership, map pins or block state. Detaching.");
-#if defined(ENABLE_FILTERS) && defined(ENABLE_FILTER_LOGGING)
-        if (rb) ring_buffer__free(rb);
-#endif
         if (pinned) unpin_maps(obj);
         int detached = !detach_attached_interfaces(&cfg, prog, if_idx, cli.skb, cli.offload);
 #ifdef ENABLE_ABUSE_HALF_SYN
@@ -1106,6 +1115,9 @@ int main(int argc, char *argv[])
             close(owner);
         }
         close(lock);
+#if defined(ENABLE_FILTERS) && defined(ENABLE_FILTER_LOGGING)
+        close_filter_log(rb);
+#endif
         xdp_program__close(prog);
         log_close();
         free_cfg(&cfg);
@@ -1438,15 +1450,7 @@ int main(int argc, char *argv[])
     if (lock >= 0) close(lock);
 
 #if defined(ENABLE_FILTERS) && defined(ENABLE_FILTER_LOGGING)
-    if (rb)
-    {
-        // Drain trailing events emitted before XDP detach. Bound the pass so a
-        // partial detach failure cannot stall shutdown.
-        for (int i = 0; i < 32 && ring_buffer__consume_n(rb, RB_POLL_BATCH) > 0; i++)
-            ;
-        ring_buffer__free(rb);
-        log_flush();
-    }
+    close_filter_log(rb);
 #endif
 
     // Lastly, close the XDP program.
