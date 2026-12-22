@@ -807,9 +807,25 @@ static __always_inline void abuse_empty_conn_impl(void *map, void *shield_map, c
     int score = abuse_strike_update(map, key, (2U << 16) | ABUSE_WEIGHT_EMPTY_CONN, now);
     if (score > 0 && shield)
     {
-        shield->inbound.expires = 0;
-        shield->inbound.admission_id = 0;
+        __sync_lock_test_and_set(&shield->inbound.expires, 0);
     }
+}
+
+static __always_inline int abuse_pending_ban(struct iphdr *iph, struct ipv6hdr *iph6,
+                                             const u128 *src_ip6, u64 now)
+{
+#ifndef ENABLE_IPV6
+    (void)iph6;
+    (void)src_ip6;
+#endif
+    abuse_state_t *st = NULL;
+    if (iph) st = bpf_map_lookup_elem(&map_abuse, &iph->saddr);
+#ifdef ENABLE_IPV6
+    else if (iph6) st = bpf_map_lookup_elem(&map_abuse6, src_ip6);
+#endif
+    if (!st || now > *(volatile u64 *)&st->expire) return 0;
+    u32 threshold = get_abuse_cfg().threshold;
+    return (u16)(*(volatile u64 *)&st->tally) >= threshold;
 }
 #endif
 #endif

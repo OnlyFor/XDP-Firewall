@@ -1105,17 +1105,20 @@ int main(void)
                 assert(xdpfw_sockops(&sk_emp) == 1);
             }
             shield_value_t *sh_after = lookup(&map_allow_ip, &ab_src);
-            assert(sh_after && sh_after->inbound.expires == 0 && sh_after->inbound.admission_id == 0);
+            assert(sh_after && sh_after->inbound.expires == 0);
+            // Concurrent ESTABLISHED ACK must NOT re-mint the inbound shield; it lands the ban immediately.
             u64 emp_ban_before = counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE];
             int emp_blk_before = mock_block_updates;
-            mock_sock.state = BPF_TCP_LISTEN;
-            ot->syn = 1; ot->ack = 0; ot->fin = 0; ot->rst = 0;
+            mock_sock.state = BPF_TCP_ESTABLISHED;
+            ot->syn = 0; ot->ack = 1; ot->fin = 0; ot->rst = 0;
             assert(run(ort, ort_len) == XDP_DROP);
             assert(counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE] == emp_ban_before + 1);
             assert(mock_block_updates == emp_blk_before + 1);
+            assert(sh_after->inbound.expires == 0);
             mock_reset_abuse();
 
-            // Dynamic abuse_profile = "strict" (threshold=6, window=120s, block=1800s): 3 empty closes trigger ban.
+            // Dynamic abuse_profile = "strict" (threshold=6, window=120s, block=1800s) + allow_time == 0:
+            // 3 empty closes trigger ban on the next SYN even when shield_ttl == 0.
             mock_abuse_cfg = (abuse_cfg_t){.threshold = 6, .window_sec = 120, .block_time = 1800};
             mock_reset_allow_ip();
             assert(update(&map_allow_ip, &ab_src, &ib_sh, BPF_ANY) == 0);
@@ -1125,11 +1128,16 @@ int main(void)
             }
             sh_after = lookup(&map_allow_ip, &ab_src);
             assert(sh_after && sh_after->inbound.expires == 0);
+            u16 saved_allow_time = filter.allow_time;
+            filter.allow_time = 0;
             emp_ban_before = counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE];
             emp_blk_before = mock_block_updates;
+            mock_sock.state = BPF_TCP_LISTEN;
+            ot->syn = 1; ot->ack = 0; ot->fin = 0; ot->rst = 0;
             assert(run(ort, ort_len) == XDP_DROP);
             assert(counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE] == emp_ban_before + 1);
             assert(mock_block_updates == emp_blk_before + 1);
+            filter.allow_time = saved_allow_time;
             mock_abuse_cfg = (abuse_cfg_t){0};
             mock_reset_abuse();
 #endif
