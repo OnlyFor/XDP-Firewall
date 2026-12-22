@@ -413,13 +413,6 @@ static __always_inline int check_allow_guards(
         }
         if (unlikely(inbound_state == INBOUND_TCP_ORPHAN_ACK || inbound_state == INBOUND_TCP_ORPHAN_DROP))
         {
-#ifdef ENABLE_ABUSE_STRIKES
-            if (!ephemeral && abuse_drop(stats, iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP,
-                                         ntohs(src_port), ntohs(dst_port), ABUSE_WEIGHT_ORPHAN, 0))
-            {
-                return XDP_DROP;
-            }
-#endif
 #if TCP_NO_SOCK_PASS_MAX_PPS > 0
             if (inbound_state == INBOUND_TCP_ORPHAN_ACK &&
                 tcp_no_sock_global_rl_check(now) <= TCP_NO_SOCK_PASS_MAX_PPS)
@@ -429,6 +422,13 @@ static __always_inline int check_allow_guards(
                     *guard_mode = ALLOW_GUARD_ORPHAN_ACK;
                 }
                 return XDP_CONTINUE;
+            }
+#endif
+#ifdef ENABLE_ABUSE_STRIKES
+            if (!ephemeral && abuse_drop(stats, iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP,
+                                         ntohs(src_port), ntohs(dst_port), ABUSE_WEIGHT_ORPHAN, 0))
+            {
+                return XDP_DROP;
             }
 #endif
             return drop_with_reason(stats, XDP_REASON_DROP_TCP_NO_SOCK);

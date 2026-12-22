@@ -874,6 +874,15 @@ int main(void)
             assert(counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE] == ab_cnt2 && mock_block_updates == ab_blks2);
             assert(run(ort, ort_len) == XDP_DROP);
             assert(counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE] == ab_cnt2 + 1 && mock_block_updates == ab_blks2 + 1);
+#if TCP_NO_SOCK_PASS_MAX_PPS > 0
+            // Passed orphan ACKs within the RST budget must not accumulate abuse strikes.
+            mock_reset_abuse();
+            mock_reset_syn_icmp_rl();
+            ot->rst = 0; ot->ack = 1;
+            for (int k = 0; k < 6; k++) assert(run(ort, ort_len) == XDP_PASS);
+            assert(!lookup(&map_abuse, &ab_src));
+            ot->ack = 0; ot->rst = 1;
+#endif
 
 #ifdef ENABLE_ABUSE_HALF_SYN
             // c) Count one SYN per cooldown until the configured threshold.
