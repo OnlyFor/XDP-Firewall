@@ -74,7 +74,7 @@ LOADER_UTILS_AUDIT_SRC = audit.c
 LOADER_UTILS_AUDIT_OBJ = audit.o
 
 # Optional fully-static custom library paths (only used when CUSTOM_STATIC=1).
-CUST_STATIC_OBJS ?= /opt/libs/libelf.a /usr/local/lib/libconfig.a /root/zlib/libz.a /usr/local/lib/libmimalloc.a
+CUST_STATIC_OBJS ?= /opt/libs/libelf.a /usr/local/lib/libconfig.a /opt/libs/libz.a /usr/local/lib/libmimalloc.a
 MIMALLOC_OBJ ?= /usr/local/lib/mimalloc.o
 
 SYS_LIBS := $(or $(shell pkg-config --libs libconfig libelf zlib 2>/dev/null),-lconfig -lelf -lz)
