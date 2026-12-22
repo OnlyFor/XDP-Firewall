@@ -670,6 +670,11 @@ int parse_cfg(config__t *cfg, const char* data, config_overrides_t* overrides)
             return EXIT_FAILURE;
         }
 
+        for (int i = 0; i < MAX_MY_IPS; i++)
+        {
+            free(cfg->my_ips[i]);
+            cfg->my_ips[i] = NULL;
+        }
         cfg->my_ips_cnt = 0;
         for (int i = 0; i < config_setting_length(setting); i++)
         {
@@ -706,6 +711,11 @@ int parse_cfg(config__t *cfg, const char* data, config_overrides_t* overrides)
             return EXIT_FAILURE;
         }
 
+        for (int i = 0; i < MAX_MY_IP6S; i++)
+        {
+            free(cfg->my_ip6s[i]);
+            cfg->my_ip6s[i] = NULL;
+        }
         cfg->my_ip6s_cnt = 0;
         for (int i = 0; i < config_setting_length(setting); i++)
         {
@@ -1047,7 +1057,7 @@ enum cfg_save_result save_cfg(config__t* cfg, const char* file_path)
 
     if (my_ips)
     {
-        for (int i = 0; i < MAX_MY_IPS; i++)   // 用你实际的数组上限常量
+        for (int i = 0; i < cfg->my_ips_cnt && i < MAX_MY_IPS; i++)
         {
             const char* ip = cfg->my_ips[i];
 
@@ -1068,7 +1078,7 @@ enum cfg_save_result save_cfg(config__t* cfg, const char* file_path)
 
     if (my_ip6s)
     {
-        for (int i = 0; i < MAX_MY_IP6S; i++)
+        for (int i = 0; i < cfg->my_ip6s_cnt && i < MAX_MY_IP6S; i++)
         {
             const char* ip6 = cfg->my_ip6s[i];
 
