@@ -1137,23 +1137,23 @@ static int revoke_peer_grants(const peer_maps_t *m, const void *ip, int revoke_u
 #if defined(ENABLE_UDP_UNCONN_CONFIRM) || defined(ENABLE_ABUSE_STRIKES) || defined(ENABLE_PORT_SCAN_STRIKES)
 // History pins may be absent on older loaders. Try each independently
 // while the guard and ban still hold, without blocking emergency removal.
-static void reset_peer_history(const char *name, const void *ip)
+static void reset_peer_history(const char *name, const void *ip, const char *op)
 {
     int fd = get_map_fd_pin(XDP_MAP_PIN_DIR, name);
     if (fd < 0 || (bpf_map_delete_elem(fd, ip) && errno != ENOENT))
-        fprintf(stderr, "[WARNING] Could not reset %s during unblock: %s.\n", name, strerror(errno));
+        fprintf(stderr, "[WARNING] Could not reset %s during %s: %s.\n", name, op, strerror(errno));
     if (fd >= 0) close(fd);
 }
-static void reset_peer_histories(const peer_maps_t *m, const void *ip)
+static void reset_peer_histories(const peer_maps_t *m, const void *ip, const char *op)
 {
 #ifdef ENABLE_UDP_UNCONN_CONFIRM
-    reset_peer_history(PEER_PIN(udp_unconn_ip_stats, m->v6), ip);
+    reset_peer_history(PEER_PIN(udp_unconn_ip_stats, m->v6), ip, op);
 #endif
 #ifdef ENABLE_ABUSE_STRIKES
-    reset_peer_history(PEER_PIN(abuse, m->v6), ip);
+    reset_peer_history(PEER_PIN(abuse, m->v6), ip, op);
 #endif
 #ifdef ENABLE_PORT_SCAN_STRIKES
-    reset_peer_history(PEER_PIN(port_scan, m->v6), ip);
+    reset_peer_history(PEER_PIN(port_scan, m->v6), ip, op);
 #endif
 }
 #endif
@@ -1174,7 +1174,7 @@ int clear_manual_block(const peer_maps_t *m, const void *ip)
         if (now && (!ban_in_force(until, now) || !revoke_peer_grants(m, ip, 1, 0)))
         {
 #if defined(ENABLE_UDP_UNCONN_CONFIRM) || defined(ENABLE_ABUSE_STRIKES) || defined(ENABLE_PORT_SCAN_STRIKES)
-            reset_peer_histories(m, ip);
+            reset_peer_histories(m, ip, "unblock");
 #endif
             ret = delete_matching_block(m->block, ip, until);
         }
@@ -1292,7 +1292,7 @@ int set_manual_block(const peer_maps_t *m, const void *ip, u64 seconds)
         int saved = errno;
         int revoked = !ret ? revoke_peer_grants(m, ip, 1, 1) : 0;
 #if defined(ENABLE_UDP_UNCONN_CONFIRM) || defined(ENABLE_ABUSE_STRIKES) || defined(ENABLE_PORT_SCAN_STRIKES)
-        if (!ret) reset_peer_histories(m, ip);
+        if (!ret) reset_peer_histories(m, ip, "ban");
 #endif
         if (bpf_map_delete_elem(m->guard, ip))
         {
