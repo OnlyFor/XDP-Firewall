@@ -312,11 +312,9 @@ static __always_inline int check_allow_guards(
     // TCP health probes or 444 closes cannot accumulate to a ban or keep revoking shields.
     if (exempt_per_ip_rl)
     {
-        if (iph && bpf_map_lookup_elem(&map_abuse, &iph->saddr))
-            bpf_map_delete_elem(&map_abuse, &iph->saddr);
+        if (iph) abuse_refund_empty(bpf_map_lookup_elem(&map_abuse, &iph->saddr), now, 65535U);
 #ifdef ENABLE_IPV6
-        else if (iph6 && bpf_map_lookup_elem(&map_abuse6, src_ip6))
-            bpf_map_delete_elem(&map_abuse6, src_ip6);
+        else if (iph6) abuse_refund_empty(bpf_map_lookup_elem(&map_abuse6, src_ip6), now, 65535U);
 #endif
     }
 #endif

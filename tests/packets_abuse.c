@@ -1183,7 +1183,20 @@ int main(void)
             assert(run(ort, ort_len) == XDP_PASS);
             assert(counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE] == emp_ban_before);
             assert(mock_block_updates == emp_blk_before);
-            assert(lookup(&map_abuse, &ab_src) == NULL);
+            st_emp = lookup(&map_abuse, &ab_src);
+            assert(st_emp && st_emp->tally == 0);
+
+            // The same IP can have other traffic outside this allow rule.
+            assert(!abuse_strike_update(&map_abuse, &ab_src, ABUSE_WEIGHT_MALFORMED, mock_time_ns));
+            assert(!abuse_strike_update(&map_abuse, &ab_src, (1U << 16) | ABUSE_WEIGHT_HALF_SYN, mock_time_ns));
+            mock_time_ns += 3ULL * NANO_TO_SEC;
+            assert(xdpfw_sockops(&sk_emp) == 1 && (u16)(st_emp->tally >> 32) == ABUSE_WEIGHT_EMPTY_CONN);
+            assert(run(ort, ort_len) == XDP_PASS);
+            st_emp = lookup(&map_abuse, &ab_src);
+            assert(st_emp && abuse_points(st_emp) == ABUSE_WEIGHT_MALFORMED + ABUSE_WEIGHT_HALF_SYN);
+            assert(abuse_pending_syn(st_emp) == ABUSE_WEIGHT_HALF_SYN && !(st_emp->tally >> 32));
+            abuse_refund_syn_impl(&map_abuse, &ab_src);
+            assert(st_emp->tally == ABUSE_WEIGHT_MALFORMED);
             filter.ip.do_src_ip = 0;
             filter.ip.src_ip = 0;
             filter.ip.src_cidr = 0;

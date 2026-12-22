@@ -792,6 +792,28 @@ static __always_inline void abuse_refund_syn_impl(void *map, const void *key)
 #endif
 
 #ifdef ENABLE_ABUSE_EMPTY_CONN
+// XDP may forgive all empty closes for a source ALLOW. Keep other strikes,
+// outstanding SYN refunds and cooldowns intact across concurrent callbacks.
+static __always_inline void abuse_refund_empty(abuse_state_t *st, u64 now, u16 cap)
+{
+    if (!st || now > *(volatile u64 *)&st->expire) return;
+    u64 old = *(volatile u64 *)&st->tally;
+#pragma unroll
+    for (int i = 0; i < 4; i++)
+    {
+        u16 pending_empty = (u16)(old >> 32);
+        if (!pending_empty) return;
+        u16 refund = pending_empty > cap ? cap : pending_empty;
+        u16 score = (u16)old;
+        u16 next_score = score > refund ? (u16)(score - refund) : 0;
+        u16 next_empty = (u16)(pending_empty - refund);
+        u64 next = ((u64)next_empty << 32) | (old & 0xFFFF0000ULL) | next_score;
+        u64 seen = __sync_val_compare_and_swap(&st->tally, old, next);
+        if (seen == old) return;
+        old = seen;
+    }
+}
+
 // Called from BPF_SOCK_OPS_STATE_CB when a passive inbound TCP connection enters
 // BPF_TCP_CLOSE. Zero-byte closes accumulate refundable empty-connection points
 // (revoking any inbound IP shield once threshold is reached so the next XDP packet
@@ -805,24 +827,7 @@ static __always_inline void abuse_empty_conn_impl(void *map, void *shield_map, c
 
     if (had_data)
     {
-        abuse_state_t *st = bpf_map_lookup_elem(map, key);
-        if (!st || now > *(volatile u64 *)&st->expire) return;
-        u64 old = *(volatile u64 *)&st->tally;
-#pragma unroll
-        for (int i = 0; i < 4; i++)
-        {
-            u16 pending_empty = (u16)(old >> 32);
-            if (!pending_empty) return;
-            u16 cap = (u16)(2U * ABUSE_WEIGHT_EMPTY_CONN);
-            u16 refund = pending_empty > cap ? cap : pending_empty;
-            u16 score = (u16)old;
-            u16 next_score = score > refund ? (u16)(score - refund) : 0;
-            u16 next_empty = (u16)(pending_empty - refund);
-            u64 next = ((u64)next_empty << 32) | (old & 0xFFFF0000ULL) | next_score;
-            u64 seen = __sync_val_compare_and_swap(&st->tally, old, next);
-            if (seen == old) return;
-            old = seen;
-        }
+        abuse_refund_empty(bpf_map_lookup_elem(map, key), now, 2U * ABUSE_WEIGHT_EMPTY_CONN);
         return;
     }
 
