@@ -1822,6 +1822,15 @@ void print_cfg(config__t* cfg)
            cfg->block_max_entries ?: MAX_BLOCK, cfg->block6_max_entries ?: MAX_BLOCK);
     printf("\tPreserve Blocks => %d\n", cfg->preserve_blocks);
     printf("\tBlock Snapshot Interval (s) => %d\n", cfg->block_snapshot_interval);
+    {
+        const char *ap_name = abuse_profile_name(cfg->abuse_profile);
+        const char *def_name = abuse_profile_name(ABUSE_PROFILE);
+        abuse_cfg_t ap_cfg = abuse_cfg_for_profile(cfg->abuse_profile);
+        printf("\tAbuse Profile => %s%s (threshold=%u, window=%us, block=%us)\n",
+               ap_name ? ap_name : (def_name ? def_name : "custom"),
+               ap_name ? "" : " (default)",
+               ap_cfg.threshold, ap_cfg.window_sec, ap_cfg.block_time);
+    }
     printf("\tUpdate Time => %d\n", cfg->update_time);
     printf("\tNo Stats => %d\n", cfg->no_stats);
     printf("\tStats Per Second => %d\n", cfg->stats_per_second);

@@ -578,11 +578,9 @@ int hdl_filters_rb_event(void* ctx, void* data, size_t sz)
 
         if (reason == (unsigned int)XDP_REASON_DROP_ABUSE_STRIKE)
         {
-            int block_time = 0;
-#ifdef ABUSE_STRIKE_BLOCK_TIME
-            block_time = ABUSE_STRIKE_BLOCK_TIME;
-#endif
-            log_event_msg(cfg, "[ABUSE %u:%s] Blocked %s packet '%s:%d' => '%s:%d' (Score => %llu, Block Time => %d, length => %d)...",
+            u32 block_time = e->rule_time ? (u32)e->rule_time :
+                             abuse_cfg_for_profile(cfg ? cfg->abuse_profile : 0).block_time;
+            log_event_msg(cfg, "[ABUSE %u:%s] Blocked %s packet '%s:%d' => '%s:%d' (Score => %llu, Block Time => %u, length => %d)...",
                           reason, meta->name, protocol_str,
                           src_ip_str, ntohs(e->src_port), dst_ip_str, ntohs(e->dst_port),
                           e->ip_pps, block_time, e->length);
