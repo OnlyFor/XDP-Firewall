@@ -138,7 +138,7 @@ endif
 MEM_TIER ?= auto
 ifeq ($(MEM_TIER), auto)
 	MEM_TOTAL_KB := $(shell awk '/^MemTotal:/ {print $$2}' /proc/meminfo 2>/dev/null || echo 0)
-	MEM_TIER_ID := $(shell awk -v kb="$(MEM_TOTAL_KB)" 'BEGIN { if (kb <= 0) print 4; else if (kb <= 1572864) print 1; else if (kb <= 3145728) print 2; else if (kb <= 6291456) print 3; else print 4 }')
+	MEM_TIER_ID := $(shell awk -v kb="$(MEM_TOTAL_KB)" 'BEGIN { if (kb <= 0) print 1; else if (kb <= 1572864) print 1; else if (kb <= 3145728) print 2; else if (kb <= 6291456) print 3; else print 4 }')
 else ifeq ($(MEM_TIER), 1g)
 	MEM_TIER_ID := 1
 else ifeq ($(MEM_TIER), 2g)
