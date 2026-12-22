@@ -4,17 +4,19 @@
 int compile_tcp_case(unsigned code, filter_t *out);
 
 // Reachability depends on the flags, not the rule. Probe once per wire
-// combination. A nonempty TCP option area allows legitimate pure SYNs.
+// combination. Use valid MSS and SACK-Permitted options in both probes.
+static const u8 tcp_options[] = {2, 4, 5, 180, 4, 2, 0, 0};
+enum { TCP_LEN = sizeof(struct tcphdr) + sizeof(tcp_options) };
 static void probe_tcp(int v6, u16 port, int reachable[256])
 {
-    _Alignas(8) u8 storage[2 + sizeof(struct ethhdr) + sizeof(struct ipv6hdr) + 24] = {0};
+    _Alignas(8) u8 storage[2 + sizeof(struct ethhdr) + sizeof(struct ipv6hdr) + TCP_LEN] = {0};
     struct ethhdr *eth = (void *)(storage + 2);
     struct tcphdr *tcp;
     if (v6)
     {
         struct ipv6hdr *ip = (void *)(eth + 1);
         eth->h_proto = htons(ETH_P_IPV6);
-        *ip = (struct ipv6hdr){.version = 6, .hop_limit = 64, .nexthdr = IPPROTO_TCP, .payload_len = htons(24)};
+        *ip = (struct ipv6hdr){.version = 6, .hop_limit = 64, .nexthdr = IPPROTO_TCP, .payload_len = htons(TCP_LEN)};
         ip->saddr.s6_addr[0] = ip->daddr.s6_addr[0] = 0x20;
         ip->saddr.s6_addr[15] = 1;
         ip->daddr.s6_addr[15] = 2;
@@ -25,20 +27,21 @@ static void probe_tcp(int v6, u16 port, int reachable[256])
         struct iphdr *ip = (void *)(eth + 1);
         eth->h_proto = htons(ETH_P_IP);
         *ip = (struct iphdr){.version = 4, .ihl = 5, .ttl = 64, .protocol = IPPROTO_TCP,
-                             .tot_len = htons(sizeof(*ip) + 24),
+                             .tot_len = htons(sizeof(*ip) + TCP_LEN),
                              .saddr = htonl(0xc0000201), .daddr = htonl(0xcb007101)};
         tcp = (void *)(ip + 1);
     }
     *tcp = (struct tcphdr){.source = htons(53001), .dest = htons(port), .window = htons(4096),
-                           .doff = 6, .urg_ptr = htons(1)};
+                           .doff = TCP_LEN / 4, .urg_ptr = htons(1)};
+    memcpy(tcp + 1, tcp_options, sizeof(tcp_options));
     for (int flags = 0; flags < 512; flags++)
     {
-        ((u8 *)tcp)[12] = (6 << 4) | (flags >> 8); // AE is not a rule field.
+        ((u8 *)tcp)[12] = ((TCP_LEN / 4) << 4) | (flags >> 8); // AE is not a rule field.
         ((u8 *)tcp)[13] = (u8)flags;
         blocked = 0;
         mock_time_ns += 2 * NANO_TO_SEC;
         int before = mock_filter_lookups;
-        run(eth, (u8 *)tcp + 24 - (u8 *)eth);
+        run(eth, (u8 *)tcp + TCP_LEN - (u8 *)eth);
         reachable[flags & 255] |= mock_filter_lookups != before;
     }
 }
@@ -54,7 +57,7 @@ static int port_verdict(int tcp, u16 sport, u16 dport, int flags)
     struct ethhdr *eth = (void *)(storage + 2);
     struct iphdr *ip = (void *)(eth + 1);
     // Include enough payload to pass the independent QUIC short-header floor.
-    u16 len = sizeof(*ip) + (tcp ? 24 : sizeof(struct udphdr) + 18);
+    u16 len = sizeof(*ip) + (tcp ? TCP_LEN : sizeof(struct udphdr) + 18);
     eth->h_proto = htons(ETH_P_IP);
     *ip = (struct iphdr){.version = 4, .ihl = 5, .ttl = 64, .tot_len = htons(len),
                          .protocol = tcp ? IPPROTO_TCP : IPPROTO_UDP,
@@ -62,8 +65,9 @@ static int port_verdict(int tcp, u16 sport, u16 dport, int flags)
     if (tcp)
     {
         struct tcphdr *th = (void *)(ip + 1);
-        *th = (struct tcphdr){.source = htons(sport), .dest = htons(dport), .doff = 6,
+        *th = (struct tcphdr){.source = htons(sport), .dest = htons(dport), .doff = TCP_LEN / 4,
                               .window = htons(4096), .seq = htonl(1), .ack_seq = htonl(2)};
+        memcpy(th + 1, tcp_options, sizeof(tcp_options));
         ((u8 *)th)[13] = flags;
     }
     else

@@ -173,6 +173,7 @@ static void check_ban_lifecycle(struct xdp_program *prog, policy_maps_t *m)
         assert(inet_pton(v6 ? AF_INET6 : AF_INET, v6 ? "2001:db8::21" : "192.0.2.21", &ip) == 1);
         assert(inet_pton(v6 ? AF_INET6 : AF_INET, v6 ? "2001:db8::22" : "192.0.2.22", &other) == 1);
         u64 until;
+        cli_prog = prog;
         u32 owner = BAN_GUARD_XDP;
         assert(!bpf_map_update_elem(peer.guard, &ip, &owner, BPF_NOEXIST));
         assert(set_manual_block(&peer, &ip, 60) < 0 && errno == EBUSY);
@@ -196,7 +197,6 @@ static void check_ban_lifecycle(struct xdp_program *prog, policy_maps_t *m)
         assert(!bpf_map_update_elem(scan, &ip, &history, BPF_ANY));
         assert(!bpf_map_update_elem(scan, &other, &history, BPF_ANY));
 #endif
-        cli_prog = prog;
         assert(clear_manual_block(&peer, &ip) == 1);
         cli_prog = NULL;
 #ifdef ENABLE_ABUSE_STRIKES
