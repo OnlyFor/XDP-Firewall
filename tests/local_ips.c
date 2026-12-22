@@ -105,13 +105,13 @@ static void check_attach(void)
     preserve_startup_settings(&live, &cfg);
     assert(cfg.strict_attach);
     int attached[MAX_INTERFACES] = {0};
-    assert(attach_interfaces(&cfg, NULL, 0, attached, 1, 0) && !total);
+    assert(attach_interfaces(&cfg, NULL, 0, attached, 1, 0) == EX_TEMPFAIL && !total);
     cfg.interfaces[3] = "n3";
     record_error = 1;
-    assert(attach_interfaces(&cfg, NULL, 0, attached, 1, 0) && !total);
+    assert(attach_interfaces(&cfg, NULL, 0, attached, 1, 0) == -1 && !total);
     record_error = 0;
     fail_index = 2;
-    assert(attach_interfaces(&cfg, NULL, 0, attached, 1, 0));
+    assert(attach_interfaces(&cfg, NULL, 0, attached, 1, 0) == -1);
     assert(total == 3 && events[0] == 1 && events[1] == 2 && events[2] == -1);
     total = fail_index = 0;
     interrupt_index = 2;
@@ -137,6 +137,12 @@ static void check_attach(void)
     assert(!attach_interfaces(&cfg, NULL, 0, attached, 0, 0) && attached_mode[0] == ATTACHED_MODE_SKB);
     assert(!detach_attached_interfaces(&cfg, NULL, attached, 0, 0) && last_detach_skb == 1);
     allow_auto_mode = 0;
+
+    // Non-strict startup with no resolved interfaces yet must also request retry.
+    static config__t missing_cfg = {.interfaces = {"missing"}, .interfaces_cnt = 1};
+    memset(attached, 0, sizeof(attached));
+    total = 0;
+    assert(attach_interfaces(&missing_cfg, NULL, 0, attached, 1, 0) == EX_TEMPFAIL && !total);
 }
 
 static void check_ipv4_labels(void)

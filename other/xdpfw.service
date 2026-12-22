@@ -40,7 +40,7 @@ ExecReload=/bin/kill -HUP $MAINPID
 # Recover only this invocation's program after a crash or interrupted startup.
 ExecStopPost=/usr/bin/xdpfw --cleanup-service
 Restart=on-abnormal
-# DHCP/SLAAC may lag network-online. Retry EX_TEMPFAIL within the start limit.
+# DHCP/SLAAC or late interfaces may lag network-online. Retry EX_TEMPFAIL within the start limit.
 RestartForceExitStatus=75
 RestartSec=5s
 # limitNice=-20

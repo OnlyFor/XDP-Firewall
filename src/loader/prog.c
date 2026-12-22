@@ -331,7 +331,7 @@ static int attach_interfaces(config__t *cfg, struct xdp_program *prog, int stats
 {
     // Resolve the full list before attaching. Several names can refer to one NIC.
     int targets[MAX_INTERFACES] = {0};
-    int count = 0;
+    int count = 0, resolved = 0, unresolved = 0;
     for (int i = 0; i < cfg->interfaces_cnt; i++)
     {
         const char *name = cfg->interfaces[i];
@@ -340,12 +340,19 @@ static int attach_interfaces(config__t *cfg, struct xdp_program *prog, int stats
         {
             log_msg(cfg, 0, 1, "[%s] Cannot resolve interface '%s'.",
                     cfg->strict_attach ? "ERROR" : "WARNING", name ?: "");
-            if (cfg->strict_attach) return -1;
+            if (cfg->strict_attach) return EX_TEMPFAIL;
+            unresolved++;
             continue;
         }
+        resolved++;
         int j = 0;
         while (j < i && targets[j] != (int)idx) j++;
         if (j == i) targets[i] = (int)idx;
+    }
+    if (!resolved)
+    {
+        log_msg(cfg, 0, 1, "[ERROR] Failed to attach XDP program to any configured interfaces.");
+        return unresolved ? EX_TEMPFAIL : EXIT_FAILURE;
     }
 
     memset(attached_mode, 0, sizeof(attached_mode));
@@ -975,14 +982,15 @@ int main(int argc, char *argv[])
     }
 
     int if_idx[MAX_INTERFACES] = {0};
-    if (attach_interfaces(&cfg, prog, maps.stats, if_idx, cli.skb, cli.offload))
+    int attach_rc = attach_interfaces(&cfg, prog, maps.stats, if_idx, cli.skb, cli.offload);
+    if (attach_rc)
     {
         if (state_dir >= 0) close(state_dir);
         xdp_program__close(prog);
         log_close();
         free_cfg(&cfg);
 
-        return EXIT_FAILURE;
+        return attach_rc == EX_TEMPFAIL ? EX_TEMPFAIL : EXIT_FAILURE;
     }
 
     log_msg(&cfg, 2, 0, "Retrieving BPF map FDs...");
