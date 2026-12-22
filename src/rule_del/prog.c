@@ -389,6 +389,10 @@ int main(int argc, char *argv[])
         }
         else
             printf("Removed IP range '%s'...\n", cli.ip);
+        if (cli.save && cfg.drop_ranges_cnt == previous_count)
+        {
+            cli.save = 0;
+        }
     }
     // Handle block map mode.
     else if (cli.mode == 2)

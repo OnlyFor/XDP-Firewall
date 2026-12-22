@@ -454,6 +454,7 @@ int main(int argc, char *argv[])
             return EXIT_FAILURE;
         }
 
+        int previous_count = cfg.drop_ranges_cnt;
         if (cli.save && edit_config_range(&cfg, cli.ip, 1))
         {
             fprintf(stderr, "Cannot add IPv4 range to config.\n");
@@ -468,6 +469,10 @@ int main(int argc, char *argv[])
             return EXIT_FAILURE;
         }
 
+        if (cli.save && cfg.drop_ranges_cnt == previous_count)
+        {
+            cli.save = 0;
+        }
         printf("Added IP range '%s' to IP range drop map...\n", cli.ip);
 
     }
