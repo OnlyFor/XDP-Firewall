@@ -641,6 +641,7 @@ static __always_inline int abuse_strike_update(void *map, const void *key, u32 w
         u64 old = *(volatile u64 *)&st->tally;
         if ((u16)old >= threshold)
         {
+            if (is_empty) return (u16)old;
             if (now < st->retry_after) return -1;
             st->retry_after = now + NANO_TO_SEC / 4;
             return (u16)old;

@@ -1111,6 +1111,11 @@ int main(void)
                 mock_time_ns += 2ULL * NANO_TO_SEC + 1000;
                 assert(xdpfw_sockops(&sk_emp) == 1);
             }
+            // An extra empty close arriving after threshold must NOT arm retry_after
+            // before XDP drains the pending ban.
+            assert(xdpfw_sockops(&sk_emp) == 1);
+            abuse_state_t *st_reentry = lookup(&map_abuse, &ab_src);
+            assert(st_reentry && st_reentry->retry_after == 0);
             shield_value_t *sh_after = lookup(&map_allow_ip, &ab_src);
             assert(sh_after && sh_after->inbound.expires == 0);
             // Concurrent ESTABLISHED ACK must NOT re-mint the inbound shield; it lands the ban immediately.
