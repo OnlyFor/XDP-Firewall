@@ -47,8 +47,9 @@ while [[ $# -gt 0 ]]; do
             shift
             ;;
         *)
-
-            shift
+            echo "Unknown option: $key" >&2
+            echo "Run './install.sh --help' for usage." >&2
+            exit 1
             ;;
         esac
 done
