@@ -221,7 +221,7 @@ int main(int argc, char *argv[])
             new_filter.block_time = cli.block_time;
         }
 
-        if (cli.allow_time > 0)
+        if (cli.allow_time > -1)
         {
             new_filter.allow_time = cli.allow_time;
         }
