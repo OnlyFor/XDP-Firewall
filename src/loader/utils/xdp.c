@@ -1100,6 +1100,18 @@ static void reset_peer_history(const char *name, const void *ip)
         fprintf(stderr, "[WARNING] Could not reset %s during unblock: %s.\n", name, strerror(errno));
     if (fd >= 0) close(fd);
 }
+static void reset_peer_histories(const peer_maps_t *m, const void *ip)
+{
+#ifdef ENABLE_UDP_UNCONN_CONFIRM
+    reset_peer_history(PEER_PIN(udp_unconn_ip_stats, m->v6), ip);
+#endif
+#ifdef ENABLE_ABUSE_STRIKES
+    reset_peer_history(PEER_PIN(abuse, m->v6), ip);
+#endif
+#ifdef ENABLE_PORT_SCAN_STRIKES
+    reset_peer_history(PEER_PIN(port_scan, m->v6), ip);
+#endif
+}
 #endif
 
 // TCP and UDP tuples require a matching nonzero admission ID. Re-admission
@@ -1117,14 +1129,8 @@ int clear_manual_block(const peer_maps_t *m, const void *ip)
         u64 now = get_boot_nano_time();
         if (now && (!ban_in_force(until, now) || !revoke_peer_grants(m, ip, 1, 0)))
         {
-#ifdef ENABLE_UDP_UNCONN_CONFIRM
-            reset_peer_history(PEER_PIN(udp_unconn_ip_stats, m->v6), ip);
-#endif
-#ifdef ENABLE_ABUSE_STRIKES
-            reset_peer_history(PEER_PIN(abuse, m->v6), ip);
-#endif
-#ifdef ENABLE_PORT_SCAN_STRIKES
-            reset_peer_history(PEER_PIN(port_scan, m->v6), ip);
+#if defined(ENABLE_UDP_UNCONN_CONFIRM) || defined(ENABLE_ABUSE_STRIKES) || defined(ENABLE_PORT_SCAN_STRIKES)
+            reset_peer_histories(m, ip);
 #endif
             ret = delete_matching_block(m->block, ip, until);
         }
@@ -1241,6 +1247,9 @@ int set_manual_block(const peer_maps_t *m, const void *ip, u64 seconds)
         if (!ret) ret = bpf_map_update_elem(m->block, ip, &until, BPF_ANY);
         int saved = errno;
         int revoked = !ret ? revoke_peer_grants(m, ip, 1, 1) : 0;
+#if defined(ENABLE_UDP_UNCONN_CONFIRM) || defined(ENABLE_ABUSE_STRIKES) || defined(ENABLE_PORT_SCAN_STRIKES)
+        if (!ret) reset_peer_histories(m, ip);
+#endif
         if (bpf_map_delete_elem(m->guard, ip))
         {
             perror("Cannot release manual ban guard");

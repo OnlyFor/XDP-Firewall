@@ -34,6 +34,9 @@ static int pin(const char *dir, const char *name)
     if (!strncmp(name, "map_ban_guard", 13)) return 6;
     if (!strncmp(name, "map_block", 9)) return 1;
     if (!strncmp(name, "map_allow_ip", 12)) return 2;
+    if (!strncmp(name, "map_udp_unconn_ip_stats", 23)) return 7;
+    if (!strncmp(name, "map_abuse", 9)) return 8;
+    if (!strncmp(name, "map_port_scan", 13)) return 9;
     assert(0 && "Manual blocking must not open the flow table");
 }
 int bpf_map_lookup_elem(int fd, const void *key, void *value)
@@ -112,6 +115,11 @@ int bpf_map_delete_elem(int fd, const void *key)
         if (fail_guard_release) { errno = EIO; return -1; }
         return 0;
     }
+    if (fd == 7 || fd == 8 || fd == 9)
+    {
+        assert(writes == 2 && !memcmp(key, blocked_ip, expect_v6 ? 16 : 4));
+        return 0;
+    }
 #ifdef ENABLE_ALLOW_CACHE
     assert(udp_cleared || fail_udp);
 #endif
@@ -129,6 +137,9 @@ int bpf_obj_get_info_by_fd(int fd, void *data, __u32 *len)
         info->type = fd == 6 ? BPF_MAP_TYPE_HASH : BPF_MAP_TYPE_LRU_HASH;
         info->key_size = expect_v6 ? 16 : 4;
         info->value_size = fd == 1 ? 8 : fd == 6 ? 4 : fd == 5 ? sizeof(udp_admission_t) :
+                           fd == 7 ? sizeof(udp_unconn_stats_t) :
+                           fd == 8 ? sizeof(abuse_state_t) :
+                           fd == 9 ? sizeof(port_scan_state_t) :
                            sizeof(shield_value_t);
         return 0;
     }
