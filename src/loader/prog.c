@@ -1151,14 +1151,21 @@ int main(int argc, char *argv[])
         log_msg(&cfg, 0, 1, "[ERROR] Cannot finalize service ownership, map pins or block state. Detaching.");
         int detached = !detach_attached_interfaces(&cfg, prog, if_idx, cli.skb, cli.offload);
 #ifdef ENABLE_ABUSE_HALF_SYN
-        detach_sockops(sockops_link, sockops_active_fd, detached);
+        int sockops_failed = detach_sockops(sockops_link, sockops_active_fd, detached);
+#else
+        int sockops_failed = 0;
 #endif
+        int cleanup_failed = !detached || sockops_failed;
         if (detached || !service_cleanup_pending())
         {
             if (owner >= 0 && ftruncate(owner, 0))
+            {
                 perror("Cannot clear block snapshot owner");
-            if (pinned) unpin_maps(obj);
+                cleanup_failed = 1;
+            }
+            if (pinned && unpin_maps(obj)) cleanup_failed = 1;
         }
+        if (!cleanup_failed) clear_service();
         if (state_dir >= 0) close(state_dir);
         if (owner >= 0) close(owner);
         close(lock);
