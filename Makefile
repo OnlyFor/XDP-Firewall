@@ -254,6 +254,8 @@ check-configs:
 	run_cfg "no-udp-junk (v4)" v4 -e 's|^#define ENABLE_UDP_JUNK_FILTER|// #define ENABLE_UDP_JUNK_FILTER|' -e 's|^#define ENABLE_QUIC_PREFILTER|// #define ENABLE_QUIC_PREFILTER|'; \
 	run_cfg "no-quic (v4)" v4 -e 's|^#define ENABLE_QUIC_PREFILTER|// #define ENABLE_QUIC_PREFILTER|'; \
 	run_cfg "no-port-scan + unified-syn (v4)" v4 -e 's|^#define PORT_SCAN_STRIKES .*|#define PORT_SCAN_STRIKES 0|' -e 's|^#define TCP_SYN_IP_COLD_MAX_PPS .*|#define TCP_SYN_IP_COLD_MAX_PPS 0|'; \
+	run_cfg "no-half-syn (v4)" v4 -e 's|^#define ABUSE_WEIGHT_HALF_SYN .*|#define ABUSE_WEIGHT_HALF_SYN 0|'; \
+	$(CC) -I "$$tmp" $(TEST_INCS) -fsyntax-only tests/packets.c; \
 	run_cfg "no-abuse-strikes (v4)" v4 -e 's|^#define ABUSE_STRIKE_THRESHOLD .*|#define ABUSE_STRIKE_THRESHOLD 0|'; \
 	run_cfg "syn-block-0 (v4)" v4 -e 's|^#define TCP_SYN_IP_BLOCK_TIME .*|#define TCP_SYN_IP_BLOCK_TIME 0|'; \
 	run_cfg "no-inbound-sock (v4)" v4 -e 's|^#define ENABLE_TCP_INBOUND_SOCK_CHECK|// #define ENABLE_TCP_INBOUND_SOCK_CHECK|'; \

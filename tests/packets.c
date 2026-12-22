@@ -284,7 +284,7 @@ static struct { int used; u32 key; abuse_state_t val; } mock_abuse[MOCK_ABUSE_CA
 #ifdef ENABLE_IPV6
 static struct { int used; u128 key; abuse_state_t val; } mock_abuse6[MOCK_ABUSE_CAP];
 #endif
-#if defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && defined(ENABLE_ALLOW_CACHE)
+#ifdef ENABLE_ABUSE_HALF_SYN
 static u32 mock_sockops_active = 1;
 #endif
 static void mock_reset_abuse(void)
@@ -364,7 +364,7 @@ static void *lookup(const void *map, const void *key)
 #endif
 #endif
 #ifdef ENABLE_ABUSE_STRIKES
-#if defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && defined(ENABLE_ALLOW_CACHE)
+#ifdef ENABLE_ABUSE_HALF_SYN
     if (map == &map_sockops_active)
     {
         return &mock_sockops_active;
@@ -4034,7 +4034,7 @@ int main(void)
         ack6_ip->payload_len = htons(24);
         assert(run(ack6_pkt, ack6_len + 4) == XDP_PASS);
         assert(!mock_allow6[0].used && mock_allow_ip6[0].used);
-#ifdef ENABLE_ABUSE_STRIKES
+#ifdef ENABLE_ABUSE_HALF_SYN
         // Closing IPv6 states stay pass-only; sock_ops PASSIVE_ESTABLISHED_CB refunds map_abuse6.
         mock_reset_allow_ip();
         mock_reset_abuse();
@@ -5062,9 +5062,8 @@ int main(void)
             assert(run(ort, ort_len) == XDP_DROP);
             assert(counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE] == ab_cnt2 + 1 && mock_block_updates == ab_blks2 + 1);
 
-            // c) Persistent unshielded half-open SYN: 6 SYNs in the same second only score once (+2),
-            //    4 more across distinct seconds reach 10 and escalate to DROP_ABUSE_STRIKE.
-#ifdef ENABLE_ALLOW_CACHE
+#ifdef ENABLE_ABUSE_HALF_SYN
+            // c) Count one SYN per cooldown until the configured threshold.
             mock_reset_abuse();
             mock_time_ns += 2 * NANO_TO_SEC;
             ot->rst = 0; ot->syn = 1;
@@ -5089,7 +5088,8 @@ int main(void)
             // Simulate a packet timestamped just before another CPU scored the SYN.
             assert(!abuse_strike_update(&map_abuse, &ab_src, (1U << 16) | ABUSE_WEIGHT_HALF_SYN, mock_time_ns - 1));
             assert(abuse_points(lookup(&map_abuse, &ab_src)) == ABUSE_WEIGHT_HALF_SYN);
-            for (int k = 0; k < 3; k++)
+            int syn_steps = (ABUSE_STRIKE_THRESHOLD + ABUSE_WEIGHT_HALF_SYN - 1) / ABUSE_WEIGHT_HALF_SYN;
+            for (int k = 1; k < syn_steps - 1; k++)
             {
                 mock_time_ns += 3ULL * NANO_TO_SEC + 1000;
                 assert(run(ort, ort_len) == XDP_PASS);
@@ -5106,7 +5106,7 @@ int main(void)
             assert(run(ort, ort_len) == XDP_PASS);
             assert(!lookup(&map_abuse, &ab_src));
             mock_sockops_active = 1;
-            // e) sock_ops BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB refunds ALL pending half-SYN points
+            // e) sock_ops BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB refunds up to two pending strikes
             //    atomically (covering SYN retransmissions, Chrome idle preconnects, and dual-stack
             //    ::ffff:a.b.c.d sockets) without laundering malformed/orphan scores.
             mock_reset_abuse();
@@ -5193,10 +5193,17 @@ int main(void)
             assert(xdpfw_sockops(&skops6) == 1);
             assert(st6->tally == 0);
 #endif
+#elif defined(ENABLE_ALLOW_CACHE)
+            // Weight zero leaves orphan/malformed scoring active without a callback.
+            mock_reset_abuse();
+            mock_reset_allow_ip();
+            mock_sock.state = BPF_TCP_LISTEN;
+            ot->rst = 0; ot->syn = 1;
+            assert(run(ort, ort_len) == XDP_PASS && !lookup(&map_abuse, &ab_src));
+#endif
             ot->source = htons(40000);
             mock_sock.state = BPF_TCP_LISTEN;
             ot->syn = 1; ot->ack = 0; ot->fin = 0; ot->rst = 0;
-#endif
 #ifdef ENABLE_TCP_JUNK_FILTER
             // d) Mixed optionless pure SYN (doff=5) + non-TFO SYN+Data share the +3 malformed score:
             //    2x optionless SYN (+6) + 1x SYN+Data (+3) = 9 (drop-only), 2nd SYN+Data (+3 = 12) bans.
