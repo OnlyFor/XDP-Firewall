@@ -458,11 +458,11 @@ install:
 
 	@if [ -d /etc/logrotate.d ] && [ ! -e /etc/logrotate.d/xdpfw ]; then cp other/xdpfw.logrotate /etc/logrotate.d/xdpfw; fi
 
-	cp -f $(BUILD_LOADER_DIR)/$(LOADER_OUT) /usr/bin
-	cp -f $(BUILD_RULE_ADD_DIR)/$(RULE_ADD_OUT) /usr/bin
-	cp -f $(BUILD_RULE_DEL_DIR)/$(RULE_DEL_OUT) /usr/bin
+	install -m 0755 $(BUILD_LOADER_DIR)/$(LOADER_OUT) /usr/bin/$(LOADER_OUT)
+	install -m 0755 $(BUILD_RULE_ADD_DIR)/$(RULE_ADD_OUT) /usr/bin/$(RULE_ADD_OUT)
+	install -m 0755 $(BUILD_RULE_DEL_DIR)/$(RULE_DEL_OUT) /usr/bin/$(RULE_DEL_OUT)
 
-	cp -f $(BUILD_XDP_DIR)/$(XDP_OBJ) $(ETC_DIR)
+	install -m 0644 $(BUILD_XDP_DIR)/$(XDP_OBJ) $(ETC_DIR)/$(XDP_OBJ)
 
 clean:
 	find $(BUILD_DIR) -type f ! -name ".*" -exec rm -f {} +
