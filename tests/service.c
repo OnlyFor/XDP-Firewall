@@ -6,7 +6,7 @@ static char sockops_pin_path[PATH_MAX];
 #include <loader/utils/service.c>
 
 static int detached, fail_info, pin_reads, fail_pin, fail_owner, owner_checks;
-static int sockops_link_fd = -1, sockops_prog_fd = -1, fail_sockops_pin;
+static int sockops_link_fd = -1, sockops_prog_fd = -1, fail_sockops_pin, fail_link_info, fail_prog_info;
 static u32 sockops_prog_id = 77, sockops_map_id = 42;
 static const char *sockops_prog_name = "xdpfw_sockops";
 
@@ -31,6 +31,7 @@ int bpf_obj_get_info_by_fd(int fd, void *data, u32 *len)
     {
         struct bpf_link_info *linfo = data;
         assert(*len == sizeof(*linfo));
+        if (fail_link_info) return -1;
         linfo->prog_id = sockops_prog_id;
         return 0;
     }
@@ -38,6 +39,7 @@ int bpf_obj_get_info_by_fd(int fd, void *data, u32 *len)
     {
         struct bpf_prog_info *pinfo = data;
         assert(*len == sizeof(*pinfo));
+        if (fail_prog_info) return -1;
         snprintf(pinfo->name, sizeof(pinfo->name), "%s", sockops_prog_name);
         u32 *ids = (void *)(uintptr_t)pinfo->map_ids;
         assert(pinfo->nr_map_ids >= 1);
@@ -78,7 +80,7 @@ int bpf_prog_get_fd_by_id(u32 id)
 
 int bpf_obj_get(const char *path)
 {
-    if (sockops_pin_path[0] && !strcmp(path, sockops_pin_path))
+    if (sockops_pin_path[0] && !strncmp(path, sockops_pin_path, strlen(sockops_pin_path)))
     {
         if (fail_sockops_pin)
         {
@@ -172,22 +174,40 @@ int main(void)
     int sfd = mkstemp(sockops_pin_path);
     assert(sfd >= 0);
     close(sfd);
+    char own[PATH_MAX], other[PATH_MAX];
+    assert(format_sockops_pin(own, 0));
+    assert(!format_sockops_pin(own, state.stats_id));
+    assert(!format_sockops_pin(other, 43));
+    assert(strcmp(own, other) && strcmp(own, sockops_pin_path));
+    assert(!link(sockops_pin_path, own) && !link(sockops_pin_path, other));
+    assert(!link(sockops_pin_path, record));
+    fail_link_info = 1;
+    assert(finish_service_cleanup(record, &state, 0, 0) == EXIT_FAILURE);
+    assert(!access(record, F_OK) && !access(own, F_OK));
+    fail_link_info = 0;
+    fail_prog_info = 1;
+    assert(finish_service_cleanup(record, &state, 0, 0) == EXIT_FAILURE);
+    assert(!access(record, F_OK) && !access(own, F_OK));
+    fail_prog_info = 0;
+    assert(finish_service_cleanup(record, &state, 0, 0) == EXIT_SUCCESS);
+    assert(access(record, F_OK) && access(own, F_OK) && !access(other, F_OK));
+    assert(!rename(other, sockops_pin_path));
     fail_sockops_pin = 1;
-    assert(unpin_owned_sockops_link(ids, 1) != 0);
+    assert(unpin_owned_sockops_link(sockops_pin_path, ids, 1) != 0);
     assert(access(sockops_pin_path, F_OK) == 0);
     fail_sockops_pin = 0;
     sockops_prog_name = "other_sockops";
     sockops_map_id = 42;
-    assert(unpin_owned_sockops_link(ids, 1) == 0);
+    assert(unpin_owned_sockops_link(sockops_pin_path, ids, 1) == 0);
     assert(access(sockops_pin_path, F_OK) == 0);
     sockops_prog_name = "xdpfw_sockops";
     sockops_map_id = 99;
-    assert(unpin_owned_sockops_link(ids, 1) == 0);
+    assert(unpin_owned_sockops_link(sockops_pin_path, ids, 1) == 0);
     assert(access(sockops_pin_path, F_OK) == 0);
     sockops_map_id = 42;
-    assert(unpin_owned_sockops_link(ids, 1) == 0);
+    assert(unpin_owned_sockops_link(sockops_pin_path, ids, 1) == 0);
     assert(access(sockops_pin_path, F_OK) != 0 && errno == ENOENT);
-    assert(unpin_owned_sockops_link(ids, 1) == 0);
+    assert(unpin_owned_sockops_link(sockops_pin_path, ids, 1) == 0);
     sockops_pin_path[0] = '\0';
 
     // Verify systemd Type=notify datagram delivery without libsystemd.

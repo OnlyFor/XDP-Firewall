@@ -1002,19 +1002,19 @@ int main(int argc, char *argv[])
                     // Pin the cgroup link independently of cfg.pin_maps so sock_ops stays alive
                     // across OOM/SIGKILL until XDP is detached. Fail closed if bpffs pin fails.
                     (void)mkdir(XDP_MAP_PIN_DIR, 0755);
-                    if (unlink(SOCKOPS_LINK_PIN) && errno != ENOENT)
+                    char link_path[PATH_MAX];
+                    if (format_sockops_pin(link_path, map_id(maps.stats)))
                     {
-                        log_msg(&cfg, 0, 1, "[WARNING] Cannot replace %s (%s); half-SYN abuse scoring disabled.",
-                                SOCKOPS_LINK_PIN, strerror(errno));
+                        log_msg(&cfg, 0, 1, "[WARNING] Cannot determine sock_ops pin path; half-SYN abuse scoring disabled.");
                         bpf_link__destroy(link);
                     }
                     else
                     {
-                        int pin_err = bpf_link__pin(link, SOCKOPS_LINK_PIN);
+                        int pin_err = bpf_link__pin(link, link_path);
                         if (pin_err)
                         {
                             log_msg(&cfg, 0, 1, "[WARNING] Cannot pin %s (%s); half-SYN abuse scoring disabled.",
-                                    SOCKOPS_LINK_PIN, strerror(-pin_err));
+                                    link_path, strerror(-pin_err));
                             bpf_link__destroy(link);
                         }
                         else

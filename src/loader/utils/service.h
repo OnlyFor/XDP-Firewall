@@ -1,10 +1,19 @@
 #pragma once
 
 #include <loader/utils/xdp.h>
+#include <limits.h>
+#include <stdio.h>
 
 #ifndef SOCKOPS_LINK_PIN
 #define SOCKOPS_LINK_PIN XDP_MAP_PIN_DIR "/sockops_link"
 #endif
+
+// Each loader has a distinct stats map, even with CLI map pinning disabled.
+static inline int format_sockops_pin(char path[PATH_MAX], u32 stats_id)
+{
+    int n = snprintf(path, PATH_MAX, "%s_%u", SOCKOPS_LINK_PIN, stats_id);
+    return stats_id && n > 0 && n < PATH_MAX ? 0 : -1;
+}
 
 // Called with the same writer lock used by loader startup and policy updates.
 int claim_pins(void);

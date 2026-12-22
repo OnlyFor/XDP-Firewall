@@ -150,42 +150,30 @@ static int unpin_owned(const u32 *ids, u32 count)
     return failed;
 }
 
-static int unpin_owned_sockops_link(const u32 *ids, u32 count)
+static int unpin_owned_sockops_link(const char *path, const u32 *ids, u32 count)
 {
-    int fd = bpf_obj_get(SOCKOPS_LINK_PIN);
+    int fd = bpf_obj_get(path);
     if (fd < 0) return errno == ENOENT ? 0 : 1;
     struct bpf_link_info linfo = {0};
     u32 llen = sizeof(linfo);
-    int owned = 0;
-    if (!bpf_obj_get_info_by_fd(fd, &linfo, &llen) && linfo.prog_id)
-    {
-        int pfd = bpf_prog_get_fd_by_id(linfo.prog_id);
-        if (pfd >= 0)
-        {
-            u32 map_ids[128];
-            struct bpf_prog_info pinfo = {.map_ids = (uintptr_t)map_ids, .nr_map_ids = 128};
-            u32 plen = sizeof(pinfo);
-            _Static_assert(sizeof("xdpfw_sockops") <= BPF_OBJ_NAME_LEN, "sockops program name must not truncate");
-            if (!bpf_obj_get_info_by_fd(pfd, &pinfo, &plen) &&
-                !strcmp(pinfo.name, "xdpfw_sockops"))
-            {
-                for (u32 i = 0; i < pinfo.nr_map_ids && i < 128; i++)
-                {
-                    if (contains_id(ids, count, map_ids[i]))
-                    {
-                        owned = 1;
-                        break;
-                    }
-                }
-            }
-            close(pfd);
-        }
-    }
+    int err = bpf_obj_get_info_by_fd(fd, &linfo, &llen);
+    int pfd = !err && linfo.prog_id ? bpf_prog_get_fd_by_id(linfo.prog_id) : -1;
     close(fd);
-    if (!owned) return 0;
-    if (unlink(SOCKOPS_LINK_PIN) && errno != ENOENT)
+    if (pfd < 0) return 1;
+
+    u32 map_ids[128];
+    struct bpf_prog_info pinfo = {.map_ids = (uintptr_t)map_ids, .nr_map_ids = 128};
+    u32 plen = sizeof(pinfo);
+    err = bpf_obj_get_info_by_fd(pfd, &pinfo, &plen);
+    close(pfd);
+    if (err || pinfo.nr_map_ids > sizeof(map_ids) / sizeof(*map_ids)) return 1;
+    _Static_assert(sizeof("xdpfw_sockops") <= BPF_OBJ_NAME_LEN, "sockops program name must not truncate");
+    if (strcmp(pinfo.name, "xdpfw_sockops")) return 0;
+    for (u32 i = 0; i < pinfo.nr_map_ids; i++)
     {
-        perror(SOCKOPS_LINK_PIN);
+        if (!contains_id(ids, count, map_ids[i])) continue;
+        if (!unlink(path) || errno == ENOENT) return 0;
+        perror(path);
         return 1;
     }
     return 0;
@@ -286,7 +274,11 @@ static int finish_service_cleanup(const char *path, const struct service_state *
             fprintf(stderr, "Cannot clear block snapshot owner during service cleanup.\n");
             err = 1;
         }
-        err |= unpin_owned_sockops_link(state->pin_ids, state->pin_count);
+        char link_path[PATH_MAX];
+        if (format_sockops_pin(link_path, state->stats_id)) err = 1;
+        else err |= unpin_owned_sockops_link(link_path, state->pin_ids, state->pin_count);
+        // Older loaders used one shared path. Verify map ownership there too.
+        err |= unpin_owned_sockops_link(SOCKOPS_LINK_PIN, state->pin_ids, state->pin_count);
         err |= unpin_owned(state->pin_ids, state->pin_count);
         if (!err && unlink(path) && errno != ENOENT) err = 1;
     }

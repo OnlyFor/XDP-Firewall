@@ -688,7 +688,11 @@ At 10 points it attempts a 900-second source ban across services.
   atomically refunds up to 2 pending half-SYN strikes (4 points) per
   handshake without reducing malformed or orphan points.
   If cgroup v2 or `sock_ops` attachment is unavailable, the loader logs a
-  warning and leaves half-SYN scoring disabled.
+  warning and leaves half-SYN scoring disabled. Each loader pins its
+  callback as `sockops_link_<stats_map_id>` in the BPF pin directory,
+  even with `pin_maps` disabled. The systemd unit cleans up the link
+  after detaching XDP on abnormal exit. If a standalone loader is killed,
+  detach its XDP program before removing its link pin manually.
 
 Both scoring systems skip sources excluded from automatic bans and
 peers with a live IP shield. An explicit source ALLOW skips Stage 7
