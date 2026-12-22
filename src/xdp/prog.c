@@ -24,14 +24,10 @@ struct
     __uint(XDP_MULTIPROG_ACTION, XDP_MULTIPROG_ENABLED);
 } XDP_RUN_CONFIG(xdp_prog_main);
 
-SEC("xdp_prog")
-int xdp_prog_main(struct xdp_md *ctx)
+static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64 buff_len)
 {
     void *data_end = (void *)(long)ctx->data_end;
     void *data = (void *)(long)ctx->data;
-
-    u32 key = 0;
-    stats_t *stats = bpf_map_lookup_elem(&map_stats, &key);
 
     // =========================================================================
     // Stage 0: Ethernet Header & ARP Pre-Filter
@@ -71,9 +67,6 @@ int xdp_prog_main(struct xdp_md *ctx)
     u16   src_port         = 0;
     u16   dst_port         = 0;
     int   is_non_ndp_icmp  = 0;
-
-    // Total Ethernet frame length across linear + paged xdp_frags (Linux 5.18+).
-    u64 buff_len = bpf_xdp_get_buff_len(ctx);
 
     // =========================================================================
     // Stage 1: L3 Header Parsing, Sanity, Fragment Rejection & "Not-My-IP" Filter
@@ -607,6 +600,22 @@ int xdp_prog_main(struct xdp_md *ctx)
     if (protocol == IPPROTO_UDP)
         return pass_with_reason(stats, XDP_REASON_PASS_DEFAULT_UDP);
     return pass_with_reason(stats, XDP_REASON_PASS_DEFAULT_ICMP);
+}
+
+SEC("xdp_prog")
+int xdp_prog_main(struct xdp_md *ctx)
+{
+    u32 key = 0;
+    stats_t *stats = bpf_map_lookup_elem(&map_stats, &key);
+    // Total Ethernet frame length across linear + paged xdp_frags (Linux 5.18+).
+    u64 buff_len = bpf_xdp_get_buff_len(ctx);
+    int action = xdp_prog_eval(ctx, stats, buff_len);
+    if (stats)
+    {
+        if (action == XDP_DROP) stats->drop_bytes += buff_len;
+        else stats->pass_bytes += buff_len;
+    }
+    return action;
 }
 
 #ifdef ENABLE_ABUSE_HALF_SYN

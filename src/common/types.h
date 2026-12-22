@@ -163,6 +163,7 @@ struct stats
     u64 ban_busy, ban_full, ban_error;
     u64 ban_applied, ban_cancelled;
     u64 log_dropped;
+    u64 pass_bytes, drop_bytes;
 } typedef stats_t;
 
 struct filter_stats

@@ -19,12 +19,16 @@ static u64 last_filter_allow[MAX_FILTERS] = {0};
 static u64 last_filter_drop[MAX_FILTERS] = {0};
 enum { BAN_BUSY, BAN_FULL, BAN_ERROR_COUNT, BAN_APPLIED, BAN_CANCELLED, LOG_DROPPED, BAN_COUNTERS };
 static u64 last_ban[BAN_COUNTERS] = {0};
+static u64 last_pass_bytes = 0;
+static u64 last_drop_bytes = 0;
 
 static int has_last_logged = 0;
 static int last_logged_per_second = -1;
 static int last_logged_all_zero = 0;
 static u64 last_logged_ban[BAN_COUNTERS];
 static u64 last_logged_total[XDP_REASON_MAX] = {0};
+static u64 last_logged_pass_bytes = 0;
+static u64 last_logged_drop_bytes = 0;
 
 void reset_stats_log_state(void)
 {
@@ -59,6 +63,62 @@ static void format_stat_val(char *buf, size_t sz, u64 raw, u64 val, int per_seco
     }
 
     snprintf(buf, sz, "%llu%s", (unsigned long long)val, unit);
+}
+
+static void format_bytes_total(char *buf, size_t sz, u64 bytes)
+{
+    if (bytes < 1024ULL)
+    {
+        snprintf(buf, sz, "%llu B", (unsigned long long)bytes);
+        return;
+    }
+    if (bytes < (1024ULL * 1024ULL))
+    {
+        snprintf(buf, sz, "%.1f KiB", (double)bytes / 1024.0);
+        return;
+    }
+    if (bytes < (1024ULL * 1024ULL * 1024ULL))
+    {
+        snprintf(buf, sz, "%.1f MiB", (double)bytes / (1024.0 * 1024.0));
+        return;
+    }
+    if (bytes < (1024ULL * 1024ULL * 1024ULL * 1024ULL))
+    {
+        snprintf(buf, sz, "%.2f GiB", (double)bytes / (1024.0 * 1024.0 * 1024.0));
+        return;
+    }
+    snprintf(buf, sz, "%.2f TiB", (double)bytes / (1024.0 * 1024.0 * 1024.0 * 1024.0));
+}
+
+static void format_bits_rate(char *buf, size_t sz, u64 delta_bytes, double elapsed)
+{
+    if (delta_bytes == 0 || elapsed <= 0.0)
+    {
+        snprintf(buf, sz, "0 bps");
+        return;
+    }
+    double bps = ((double)delta_bytes * 8.0) / elapsed;
+    if (bps < 1.0)
+    {
+        snprintf(buf, sz, "<1 bps");
+        return;
+    }
+    if (bps < 1000.0)
+    {
+        snprintf(buf, sz, "%.0f bps", bps);
+        return;
+    }
+    if (bps < 1e6)
+    {
+        snprintf(buf, sz, "%.1f Kbps", bps / 1e3);
+        return;
+    }
+    if (bps < 1e9)
+    {
+        snprintf(buf, sz, "%.2f Mbps", bps / 1e6);
+        return;
+    }
+    snprintf(buf, sz, "%.2f Gbps", bps / 1e9);
 }
 
 static int get_tty_max_cols(void)
@@ -249,6 +309,8 @@ int calc_stats_with_filters(int map_stats, int map_filter_stats, int cpus, int p
 
     u64 total[XDP_REASON_MAX] = {0};
     u64 ban_total[BAN_COUNTERS] = {0};
+    u64 pass_bytes_total = 0;
+    u64 drop_bytes_total = 0;
     for (int i = 0; i < cpus; i++)
     {
         for (int r = XDP_REASON_NONE + 1; r < XDP_REASON_MAX; r++)
@@ -261,6 +323,8 @@ int calc_stats_with_filters(int map_stats, int map_filter_stats, int cpus, int p
         ban_total[BAN_APPLIED] += stats[i].ban_applied;
         ban_total[BAN_CANCELLED] += stats[i].ban_cancelled;
         ban_total[LOG_DROPPED] += stats[i].log_dropped;
+        pass_bytes_total += stats[i].pass_bytes;
+        drop_bytes_total += stats[i].drop_bytes;
     }
     free(stats);
 
@@ -270,6 +334,8 @@ int calc_stats_with_filters(int map_stats, int map_filter_stats, int cpus, int p
     int is_baseline = 0;
 
     u64 ban_val[BAN_COUNTERS] = {0};
+    u64 pass_bytes_raw = 0;
+    u64 drop_bytes_raw = 0;
 
     if (per_second)
     {
@@ -292,6 +358,8 @@ int calc_stats_with_filters(int map_stats, int map_filter_stats, int cpus, int p
                 {
                     ban_val[b] = (ban_total[b] >= last_ban[b]) ? (ban_total[b] - last_ban[b]) : 0;
                 }
+                pass_bytes_raw = (pass_bytes_total >= last_pass_bytes) ? (pass_bytes_total - last_pass_bytes) : 0;
+                drop_bytes_raw = (drop_bytes_total >= last_drop_bytes) ? (drop_bytes_total - last_drop_bytes) : 0;
             }
         }
         else
@@ -301,6 +369,8 @@ int calc_stats_with_filters(int map_stats, int map_filter_stats, int cpus, int p
 
         memcpy(last_cnt, total, sizeof(last_cnt));
         memcpy(last_ban, ban_total, sizeof(last_ban));
+        last_pass_bytes = pass_bytes_total;
+        last_drop_bytes = drop_bytes_total;
         last_update_time = now;
         has_last_sample = 1;
     }
@@ -311,6 +381,8 @@ int calc_stats_with_filters(int map_stats, int map_filter_stats, int cpus, int p
         memcpy(raw, total, sizeof(raw));
         memcpy(val, total, sizeof(val));
         memcpy(ban_val, ban_total, sizeof(ban_val));
+        pass_bytes_raw = pass_bytes_total;
+        drop_bytes_raw = drop_bytes_total;
     }
 
     char allow_rules_detail[STATS_FILTER_DETAIL_BUF] = "";
@@ -551,13 +623,33 @@ int calc_stats_with_filters(int map_stats, int map_filter_stats, int cpus, int p
         snprintf(bans + used, sizeof(bans) - used, "  |  Logs dropped (%s)=%llu",
                  period, ban_val[LOG_DROPPED]);
     }
+    char rx_plain[96] = "";
+    char rx_tty[128] = "";
+    if (pass_bytes_raw > 0 || drop_bytes_raw > 0)
+    {
+        char pass_b[32], drop_b[32];
+        if (per_second)
+        {
+            format_bits_rate(pass_b, sizeof(pass_b), pass_bytes_raw, elapsed_time);
+            format_bits_rate(drop_b, sizeof(drop_b), drop_bytes_raw, elapsed_time);
+        }
+        else
+        {
+            format_bytes_total(pass_b, sizeof(pass_b), pass_bytes_raw);
+            format_bytes_total(drop_b, sizeof(drop_b), drop_bytes_raw);
+        }
+        snprintf(rx_plain, sizeof(rx_plain), "  |  RX: pass=%s drop=%s", pass_b, drop_b);
+        snprintf(rx_tty, sizeof(rx_tty), "  |  \033[1;36mRX:\033[0m pass=%s drop=%s", pass_b, drop_b);
+    }
+
     int is_tty = isatty(STDOUT_FILENO);
     if (is_tty)
     {
         char tty_line[STATS_LINE_BUF];
         snprintf(tty_line, sizeof(tty_line),
-                 "\033[1;32mAllowed:\033[0m %s%s  |  \033[1;31mDropped:\033[0m %s  |  \033[1;34mPassed:\033[0m %s%s%s%s",
+                 "\033[1;32mAllowed:\033[0m %s%s  |  \033[1;31mDropped:\033[0m %s  |  \033[1;34mPassed:\033[0m %s%s%s%s%s",
                  allowed_str, allow_detail, dropped_str, passed_str, pass_detail,
+                 rx_tty,
                  drops_detail[0] ? "  |  \033[1;33mDrops:\033[0m" : "", drops_detail);
         strncat(tty_line, bans, sizeof(tty_line) - strlen(tty_line) - 1);
         print_tty_line(tty_line);
@@ -572,7 +664,7 @@ int calc_stats_with_filters(int map_stats, int map_filter_stats, int cpus, int p
         if (per_second)
         {
             int all_zero = (allowed_raw == 0 && dropped_raw == 0 && passed_raw == 0 &&
-                            !bans[0]);
+                            pass_bytes_raw == 0 && drop_bytes_raw == 0 && !bans[0]);
             skip = (has_last_logged && last_logged_per_second == 1 && all_zero && last_logged_all_zero);
             if (!skip)
             {
@@ -583,20 +675,25 @@ int calc_stats_with_filters(int map_stats, int map_filter_stats, int cpus, int p
         {
             skip = (has_last_logged && last_logged_per_second == 0 &&
                     memcmp(total, last_logged_total, sizeof(total)) == 0 &&
-                    memcmp(ban_total, last_logged_ban, sizeof(ban_total)) == 0);
+                    memcmp(ban_total, last_logged_ban, sizeof(ban_total)) == 0 &&
+                    pass_bytes_total == last_logged_pass_bytes &&
+                    drop_bytes_total == last_logged_drop_bytes);
         }
 
         if (!skip)
         {
             memcpy(last_logged_total, total, sizeof(last_logged_total));
             memcpy(last_logged_ban, ban_total, sizeof(last_logged_ban));
+            last_logged_pass_bytes = pass_bytes_total;
+            last_logged_drop_bytes = drop_bytes_total;
             last_logged_per_second = per_second;
             has_last_logged = 1;
 
             char plain_line[STATS_LINE_BUF];
             snprintf(plain_line, sizeof(plain_line),
-                     "[STATS] Allowed: %s%s  |  Dropped: %s  |  Passed: %s%s%s%s",
+                     "[STATS] Allowed: %s%s  |  Dropped: %s  |  Passed: %s%s%s%s%s",
                      allowed_str, allow_detail, dropped_str, passed_str, pass_detail,
+                     rx_plain,
                      drops_detail[0] ? "  |  Drops:" : "", drops_detail);
 
             strncat(plain_line, bans, sizeof(plain_line) - strlen(plain_line) - 1);

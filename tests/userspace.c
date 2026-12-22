@@ -45,6 +45,7 @@ static int fail_key = -1;
 static lpm_trie_key_t range_key;
 static u64 mock_extra_drop = 0, mock_busy = 0, mock_full, mock_error, mock_applied, mock_cancelled, mock_log_dropped;
 static u64 mock_filter_allow_extra = 0, mock_filter_drop = 0, mock_filter_shielded = 0;
+static u64 mock_pass_bytes = 0, mock_drop_bytes = 0;
 static filter_stats_t mock_filter_stats[MAX_FILTERS];
 static int mock_rb_queued = 0;
 static int mock_rb_epfd = -1;
@@ -135,11 +136,13 @@ int bpf_map_lookup_elem(int fd, const void *key, void *value)
             stats[i].ban_applied = mock_applied;
             stats[i].ban_cancelled = mock_cancelled;
             stats[i].log_dropped = mock_log_dropped;
+            stats[i].pass_bytes = mock_pass_bytes;
         }
         if (i == possible_cpus - 1)
         {
             stats[i].ban_full = mock_full;
             stats[i].ban_error = mock_error;
+            stats[i].drop_bytes = mock_drop_bytes;
         }
         if (!i)
         {
@@ -1241,6 +1244,33 @@ static void test_maps(void)
         close(recreated_fd);
         mock_filter_allow_extra = mock_filter_drop = mock_filter_shielded = 0;
         memset(mock_filter_stats, 0, sizeof(mock_filter_stats));
+
+        // Verify RX byte totals (KiB/MiB) and per-second bitrate (Kbps/Mbps).
+        reset_stats_state();
+        mock_pass_bytes = 12ULL * 1024ULL * 1024ULL + 512ULL * 1024ULL; // 12.5 MiB
+        mock_drop_bytes = 1536ULL;                                      // 1.5 KiB
+        recreated_fd = open(separate_log, O_RDONLY);
+        assert(recreated_fd >= 0);
+        pos = lseek(recreated_fd, 0, SEEK_END);
+        assert(calc_stats(3, possible_cpus, 0, separate_log, 0) == 0);
+        memset(buf, 0, sizeof(buf));
+        assert(pread(recreated_fd, buf, sizeof(buf) - 1, pos) > 0);
+        assert(strstr(buf, "RX: pass=12.5 MiB drop=1.5 KiB") != NULL);
+        pos = lseek(recreated_fd, 0, SEEK_END);
+
+        reset_stats_state();
+        assert(calc_stats(3, possible_cpus, 1, separate_log, 0) == 0);
+        usleep(1000 * 1000);
+        mock_pass_bytes += 1250000ULL; // ~10 Mbps over 1s
+        mock_drop_bytes += 12500ULL;   // ~100 Kbps over 1s
+        assert(calc_stats(3, possible_cpus, 1, separate_log, 0) == 0);
+        memset(buf, 0, sizeof(buf));
+        assert(pread(recreated_fd, buf, sizeof(buf) - 1, pos) > 0);
+        assert(strstr(buf, "RX: pass=") != NULL);
+        assert(strstr(buf, " Mbps drop=") != NULL);
+        assert(strstr(buf, " Kbps") != NULL);
+        close(recreated_fd);
+        mock_pass_bytes = mock_drop_bytes = 0;
 
         // Verify fopen() failure backoff suppresses immediate retries and recovers after log_sync_sink().
         char missing_dir[] = P_tmpdir "/xdpfw-logdir-XXXXXX";
