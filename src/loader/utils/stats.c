@@ -429,6 +429,15 @@ int calc_stats_with_filters(int map_stats, int map_filter_stats, int map_policy,
             }
             free(fstats);
 
+            if (filter_ok && map_policy >= 0)
+            {
+                u32 zero = 0, gen_after = 0;
+                if (bpf_map_lookup_elem(map_policy, &zero, &gen_after) != 0 || gen_after != generation)
+                {
+                    filter_ok = 0;
+                }
+            }
+
             if (filter_ok)
             {
                 u64 raw_allow[MAX_FILTERS] = {0};
