@@ -342,19 +342,20 @@ static __always_inline int check_allow_guards(
     }
 #endif
 
+#ifdef ENABLE_ABUSE_EMPTY_CONN
+    // Drain any pending abuse ban armed by sock_ops (e.g. empty/444 closes) before
+    // any guard path (TCP, UDP/QUIC, or ICMP/ICMPv6) can continue or re-mint an inbound shield.
+    if (!exempt_per_ip_rl && unlikely(abuse_pending_ban(iph, iph6, src_ip6, now)) &&
+        abuse_drop(stats, iph, iph6, src_ip6, dst_ip6, now, protocol,
+                   has_l4_ports ? ntohs(src_port) : 0, has_l4_ports ? ntohs(dst_port) : 0, 0, 0))
+    {
+        return XDP_DROP;
+    }
+#endif
+
 #if defined(ENABLE_OUTBOUND_BYPASS) || defined(ENABLE_TCP_INBOUND_SOCK_CHECK) || defined(ENABLE_PORT_SCAN_STRIKES)
     if (!exempt_per_ip_rl && has_l4_ports)
     {
-#ifdef ENABLE_ABUSE_EMPTY_CONN
-        // Drain any pending abuse ban armed by sock_ops (e.g. empty/444 closes) before
-        // any TCP/UDP/QUIC guard path can return XDP_CONTINUE or re-mint an inbound shield.
-        if (unlikely(abuse_pending_ban(iph, iph6, src_ip6, now)) &&
-            abuse_drop(stats, iph, iph6, src_ip6, dst_ip6, now, protocol,
-                       ntohs(src_port), ntohs(dst_port), 0, 0))
-        {
-            return XDP_DROP;
-        }
-#endif
 #if defined(ENABLE_TCP_INBOUND_SOCK_CHECK) || defined(ENABLE_PORT_SCAN_STRIKES)
         int inbound_state = INBOUND_TCP_OK;
 #endif
