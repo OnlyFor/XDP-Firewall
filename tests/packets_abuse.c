@@ -955,13 +955,21 @@ int main(void)
             abuse_state_t *st_so = lookup(&map_abuse, &ab_src);
             assert(st_so && abuse_points(st_so) == 3 * ABUSE_WEIGHT_HALF_SYN &&
                    abuse_pending_syn(st_so) == 3 * ABUSE_WEIGHT_HALF_SYN);
-            // Non-passive op (e.g. outbound ACTIVE_ESTABLISHED) must not refund.
+            // Non-passive op (outbound ACTIVE_ESTABLISHED) must not refund half-SYN points,
+            // and when ENABLE_OUTBOUND_ALLOW_IP_SHIELD is on it warms the outbound IP shield
+            // without enabling STATE_CB_FLAG.
             struct bpf_sock_ops skops = {0};
             skops.op = BPF_SOCK_OPS_ACTIVE_ESTABLISHED_CB;
             skops.family = 2; // AF_INET
             skops.remote_ip4 = ab_src;
             assert(xdpfw_sockops(&skops) == 1);
             assert(abuse_points(st_so) == 3 * ABUSE_WEIGHT_HALF_SYN);
+            assert((skops.bpf_sock_ops_cb_flags & BPF_SOCK_OPS_STATE_CB_FLAG) == 0);
+#ifdef ENABLE_OUTBOUND_ALLOW_IP_SHIELD
+            shield_value_t *warmed = lookup(&map_allow_ip, &ab_src);
+            assert(warmed && warmed->outbound_expires == mock_time_ns + (u64)OUTBOUND_BYPASS_ALLOW_IP_TIME * NANO_TO_SEC);
+            mock_reset_allow_ip();
+#endif
             // A single passive handshake refunds at most 2 * ABUSE_WEIGHT_HALF_SYN (4 of 6 points),
             // covering SYN retransmissions without letting one handshake launder a full scan burst.
             skops.op = BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB;
