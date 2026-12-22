@@ -309,6 +309,12 @@ int attach_xdp(struct xdp_program *prog, char** mode, int ifidx, int detach, int
 
         if (err)
         {
+            if (detach)
+            {
+                *mode = NULL;
+                return EXIT_FAILURE;
+            }
+
             // Decrease mode.
             switch (attach_mode)
             {
