@@ -10,11 +10,17 @@
 #define BLOCK_STATE_DIR "/var/lib/xdpfw-state"
 #endif
 
+static int cmp_iface_name(const void *a, const void *b)
+{
+    return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+
 // Separate from systemd's per-invocation RuntimeDirectory. Never use the
 // config inode (atomic saves replace it) or the changing invocation ID.
 int open_block_state(const char *config, char *const *interfaces, int interfaces_cnt, int mode, int *dir, u64 *instance)
 {
     *dir = -1;
+    if (interfaces_cnt < 0 || interfaces_cnt > MAX_INTERFACES) return -1;
     if (mode && mkdir(BLOCK_STATE_DIR, 0700) && errno != EEXIST) return -1;
     struct stat st;
     if (lstat(BLOCK_STATE_DIR, &st)) return !mode && errno == ENOENT ? 0 : -1;
@@ -22,12 +28,17 @@ int open_block_state(const char *config, char *const *interfaces, int interfaces
 
     char path[PATH_MAX];
     if (!realpath(config, path)) return -1;
+    const char *names[MAX_INTERFACES];
+    for (int i = 0; i < interfaces_cnt; i++)
+        names[i] = interfaces[i] ?: "";
+    if (interfaces_cnt > 1)
+        qsort(names, (size_t)interfaces_cnt, sizeof(*names), cmp_iface_name);
     u64 hash = 14695981039346656037ULL;
     const unsigned char *p = (const unsigned char *)path;
     do { hash = (hash ^ *p) * 1099511628211ULL; } while (*p++);
     for (int i = 0; i < interfaces_cnt; i++)
     {
-        p = (const unsigned char *)(interfaces[i] ?: "");
+        p = (const unsigned char *)names[i];
         do { hash = (hash ^ *p) * 1099511628211ULL; } while (*p++);
     }
     snprintf(path, sizeof(path), BLOCK_STATE_DIR "/%016llx", hash);

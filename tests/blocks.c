@@ -134,9 +134,14 @@ int main(void)
     check_migration(tmp, interfaces, maps);
     assert(!open_block_state(".", interfaces, 2, 2, &dir, &instance));
     assert(open_block_state(".", interfaces, 2, 2, &other, &instance));
+    // Reordered interface lists must resolve to the same snapshot directory and lock.
+    char *reordered[] = {"eth1", "eth0"};
+    u64 other_instance = 0;
+    assert(open_block_state(".", reordered, 2, 2, &other, &other_instance));
+    close(dir);
+    assert(!open_block_state(".", reordered, 2, 2, &dir, &other_instance) && other_instance == instance);
     // A different second interface must not share the lock or the snapshot.
     char *different[] = {"eth0", "eth2"};
-    u64 other_instance = 0;
     assert(!open_block_state(".", different, 2, 0, &other, &other_instance) && other == -1);
     assert(!open_block_state(".", interfaces, 1, 0, &other, &other_instance) && other == -1);
     int owner = open(PIN_OWNER_PATH, O_CREAT | O_RDWR, 0600);
