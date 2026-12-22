@@ -84,7 +84,13 @@ int record_service(struct bpf_object *obj, int stats, const int indices[MAX_INTE
     return record_error;
 }
 
-int notify_service(const char *state) { (void)state; return 0; }
+static char notification[256];
+int notify_service(const char *state)
+{
+    assert(strlen(state) < sizeof(notification));
+    strcpy(notification, state);
+    return 0;
+}
 void clear_service(void) {}
 
 static int allow_auto_mode = 0, last_detach_skb = -1;
@@ -107,6 +113,15 @@ static void check_attach(void)
     assert(preserve_startup_settings(&live, &cfg) == 1);
     assert(cfg.strict_attach);
     assert(preserve_startup_settings(&live, &cfg) == 0);
+    notify_active_status(1, 1, 1, 1, 1);
+    assert(!strcmp(notification, "STATUS=Config reload failed; previous policy retained "
+                                 "(sock_ops disabled; restart required for my_ips/my_ip6s and startup settings)\nREADY=1"));
+    notify_active_status(0, 1, 0, 0, 1);
+    assert(!strcmp(notification, "STATUS=Config reload failed; previous policy retained (sock_ops disabled)"));
+    notify_active_status(0, 0, 0, 1, 0);
+    assert(!strcmp(notification, "STATUS=Active (restart required for startup settings)"));
+    notify_active_status(1, 0, 0, 0, 0);
+    assert(!strcmp(notification, "STATUS=Active\nREADY=1"));
     int attached[MAX_INTERFACES] = {0};
     assert(attach_interfaces(&cfg, NULL, 0, attached, 1, 0) == EX_TEMPFAIL && !total);
     cfg.interfaces[3] = "n3";

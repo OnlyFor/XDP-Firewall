@@ -723,21 +723,19 @@ static void close_filter_log(struct ring_buffer *rb)
 }
 #endif
 
-static void notify_active_status(int ready, int my_ips_stale, int startup_stale, int half_syn_degraded)
+static void notify_active_status(int ready, int failed, int my_ips_stale, int startup_stale, int sockops_degraded)
 {
     char buf[192];
     const char *restart = (my_ips_stale && startup_stale) ? "restart required for my_ips/my_ip6s and startup settings"
                         : my_ips_stale ? "restart required for my_ips/my_ip6s"
                         : startup_stale ? "restart required for startup settings"
                         : NULL;
-    if (half_syn_degraded && restart)
-        snprintf(buf, sizeof(buf), "STATUS=Active (sock_ops disabled; %s)%s", restart, ready ? "\nREADY=1" : "");
-    else if (restart)
-        snprintf(buf, sizeof(buf), "STATUS=Active (%s)%s", restart, ready ? "\nREADY=1" : "");
-    else if (half_syn_degraded)
-        snprintf(buf, sizeof(buf), "STATUS=Active (sock_ops disabled)%s", ready ? "\nREADY=1" : "");
-    else
-        snprintf(buf, sizeof(buf), "STATUS=Active%s", ready ? "\nREADY=1" : "");
+    const char *status = failed ? "Config reload failed; previous policy retained" : "Active";
+    int detail = sockops_degraded || restart;
+    snprintf(buf, sizeof(buf), "STATUS=%s%s%s%s%s%s%s", status,
+             detail ? " (" : "", sockops_degraded ? "sock_ops disabled" : "",
+             sockops_degraded && restart ? "; " : "", restart ? restart : "",
+             detail ? ")" : "", ready ? "\nREADY=1" : "");
     notify_service(buf);
 }
 
@@ -1249,11 +1247,11 @@ int main(int argc, char *argv[])
 
     close(lock);
 #ifdef ENABLE_SOCKOPS
-    const int half_syn_degraded = (sockops_link == NULL);
+    const int sockops_degraded = (sockops_link == NULL);
 #else
-    const int half_syn_degraded = 0;
+    const int sockops_degraded = 0;
 #endif
-    if (cont) notify_active_status(1, 0, 0, half_syn_degraded);
+    if (cont) notify_active_status(1, 0, 0, 0, sockops_degraded);
 
     // Receive CPU count for stats map parsing.
     int cpus = libbpf_num_possible_cpus();
@@ -1268,6 +1266,7 @@ int main(int argc, char *argv[])
     u64 last_update_check_ms = start_ms;
     int my_ips_stale = 0;
     int startup_stale = 0;
+    int last_reload_failed = 0;
     struct stat conf_stat;
 
     // Check if we're doing stats.
@@ -1439,17 +1438,11 @@ int main(int argc, char *argv[])
                 close(lock);
             }
 
-            if (manual_reload)
-            {
-                if (!reload_ok)
-                    notify_service("STATUS=Config reload failed; previous policy retained\nREADY=1");
-                else
-                    notify_active_status(1, my_ips_stale, startup_stale, half_syn_degraded);
-            }
-            else if (changed && reload_ok)
-            {
-                notify_active_status(0, my_ips_stale, startup_stale, half_syn_degraded);
-            }
+            // Complete every SIGHUP handshake. Report an automatic failure once
+            // and retain the live warnings until the next successful reload.
+            if (manual_reload || (changed && reload_ok) || (!reload_ok && !last_reload_failed))
+                notify_active_status(manual_reload, !reload_ok, my_ips_stale, startup_stale, sockops_degraded);
+            if (changed || !reload_ok) last_reload_failed = !reload_ok;
 
             // Update last updated variable.
             last_update_check_ms = get_monotonic_ms();
