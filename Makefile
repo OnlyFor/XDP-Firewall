@@ -244,17 +244,17 @@ test-packets: test-packets-outbound test-packets-prefilter test-packets-abuse
 
 test-packets-outbound:
 	mkdir -p $(BUILD_DIR)/tests
-	$(CC) $(TEST_INCS) $(TEST_FLAGS) -DXDPFW_MEM_TIER=$(MEM_TIER_ID) $(OUTBOUND_PORT_FLAGS) -D__LIBXDP_STATIC__ -Wno-pass-failed -o $(BUILD_DIR)/tests/packets_outbound tests/packets_outbound.c
+	$(CC) $(TEST_INCS) $(TEST_FLAGS) -DXDPFW_MEM_TIER=$(MEM_TIER_ID) -DABUSE_PROFILE=$(ABUSE_PROFILE_ID) $(OUTBOUND_PORT_FLAGS) -D__LIBXDP_STATIC__ -Wno-pass-failed -o $(BUILD_DIR)/tests/packets_outbound tests/packets_outbound.c
 	$(BUILD_DIR)/tests/packets_outbound
 
 test-packets-prefilter:
 	mkdir -p $(BUILD_DIR)/tests
-	$(CC) $(TEST_INCS) $(TEST_FLAGS) -DXDPFW_MEM_TIER=$(MEM_TIER_ID) $(OUTBOUND_PORT_FLAGS) -D__LIBXDP_STATIC__ -Wno-pass-failed -o $(BUILD_DIR)/tests/packets_prefilter tests/packets_prefilter.c
+	$(CC) $(TEST_INCS) $(TEST_FLAGS) -DXDPFW_MEM_TIER=$(MEM_TIER_ID) -DABUSE_PROFILE=$(ABUSE_PROFILE_ID) $(OUTBOUND_PORT_FLAGS) -D__LIBXDP_STATIC__ -Wno-pass-failed -o $(BUILD_DIR)/tests/packets_prefilter tests/packets_prefilter.c
 	$(BUILD_DIR)/tests/packets_prefilter
 
 test-packets-abuse:
 	mkdir -p $(BUILD_DIR)/tests
-	$(CC) $(TEST_INCS) $(TEST_FLAGS) -DXDPFW_MEM_TIER=$(MEM_TIER_ID) $(OUTBOUND_PORT_FLAGS) -D__LIBXDP_STATIC__ -Wno-pass-failed -o $(BUILD_DIR)/tests/packets_abuse tests/packets_abuse.c
+	$(CC) $(TEST_INCS) $(TEST_FLAGS) -DXDPFW_MEM_TIER=$(MEM_TIER_ID) -DABUSE_PROFILE=$(ABUSE_PROFILE_ID) $(OUTBOUND_PORT_FLAGS) -D__LIBXDP_STATIC__ -Wno-pass-failed -o $(BUILD_DIR)/tests/packets_abuse tests/packets_abuse.c
 	$(BUILD_DIR)/tests/packets_abuse
 
 # Check both rule loops and both LRU layouts without attaching or pinning. Requires
