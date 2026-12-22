@@ -198,15 +198,17 @@ int get_map_fd(struct xdp_program *prog, const char *map_name)
  *
  * @return 0 to suppress output.
  */
-static int libbpf_silent(enum libbpf_print_level level, const char *format, va_list args)
+static int libbpf_warn_only(enum libbpf_print_level level, const char *format, va_list args)
 {
-    return 0;
+    if (level > LIBBPF_WARN)
+        return 0;
+    return vfprintf(stderr, format, args);
 }
 
 /**
  * Sets custom LibBPF log mode.
  *
- * @param silent If 1, disables LibBPF logging entirely.
+ * @param silent If 1, suppresses LIBBPF_INFO/DEBUG while keeping LIBBPF_WARN.
  *
  * @return void
  */
@@ -214,7 +216,7 @@ void set_libbpf_log_mode(int silent)
 {
     if (silent)
     {
-        libbpf_set_print(libbpf_silent);
+        libbpf_set_print(libbpf_warn_only);
     }
 }
 
@@ -292,6 +294,7 @@ int attach_xdp(struct xdp_program *prog, char** mode, int ifidx, int detach, int
     }
 
     int exit = 0;
+    int last_err = 0;
 
     while (!exit)
     {
@@ -309,11 +312,14 @@ int attach_xdp(struct xdp_program *prog, char** mode, int ifidx, int detach, int
 
         if (err)
         {
+            last_err = err;
             if (detach)
             {
                 *mode = NULL;
-                return EXIT_FAILURE;
+                return err;
             }
+
+            const char *prev_mode = *mode;
 
             // Decrease mode.
             switch (attach_mode)
@@ -339,6 +345,12 @@ int attach_xdp(struct xdp_program *prog, char** mode, int ifidx, int detach, int
                     break;
             }
 
+            if (*mode)
+            {
+                fprintf(stderr, "[WARNING] XDP attach (%s) on ifindex %d failed (%s); falling back to %s.\n",
+                        prev_mode, ifidx, strerror(err < 0 ? -err : err), *mode);
+            }
+
             // Retry.
             continue;
         }
@@ -350,7 +362,7 @@ int attach_xdp(struct xdp_program *prog, char** mode, int ifidx, int detach, int
     // If exit is set to 1 or *mode is NULL, it indicates full failure.
     if (exit || *mode == NULL)
     {
-        return EXIT_FAILURE;
+        return last_err ? last_err : EXIT_FAILURE;
     }
 
     return EXIT_SUCCESS;

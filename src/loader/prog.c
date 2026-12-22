@@ -348,10 +348,12 @@ static int detach_attached_interfaces(config__t *cfg, struct xdp_program *prog, 
         else if (attached_mode[i] == ATTACHED_MODE_NATIVE) { d_skb = 0; d_offload = 0; }
         else if (attached_mode[i] == ATTACHED_MODE_HW) { d_skb = 0; d_offload = 1; }
 
-        if (attach_xdp(prog, &mode_used, if_idx[i], 1, d_skb, d_offload))
+        int err = attach_xdp(prog, &mode_used, if_idx[i], 1, d_skb, d_offload);
+        if (err)
         {
             ret = -1;
-            log_msg(cfg, 0, 1, "[ERROR] Failed to detach XDP program from interface index %d.", if_idx[i]);
+            log_msg(cfg, 0, 1, "[ERROR] Failed to detach XDP program from interface index %d (%s).",
+                    if_idx[i], strerror(err < 0 ? -err : err));
         }
         attached_mode[i] = ATTACHED_MODE_AUTO;
     }
@@ -403,8 +405,8 @@ static int attach_interfaces(config__t *cfg, struct xdp_program *prog, int stats
         int err = attach_xdp(prog, &mode, targets[i], 0, skb, offload);
         if (err)
         {
-            log_msg(cfg, 0, 1, "[%s] Failed to attach XDP program to interface '%s' using available modes (%d).",
-                    cfg->strict_attach ? "ERROR" : "WARNING", name, err);
+            log_msg(cfg, 0, 1, "[%s] Failed to attach XDP program to interface '%s' using available modes (%s).",
+                    cfg->strict_attach ? "ERROR" : "WARNING", name, strerror(err < 0 ? -err : err));
             if (cfg->strict_attach) goto rollback;
             continue;
         }
