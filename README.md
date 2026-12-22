@@ -111,7 +111,7 @@ and listener checks, compiles the configuration assertions and verifies
 the loader's outbound sysctl requirements.
 Blocking mismatches return nonzero. Missing optional tools or privileges
 can leave probes incomplete. Use `xdp-loader` for driver features and
-`bpftool` for helper discovery. With half-SYN scoring enabled, the check
+`bpftool` for helper discovery. With `ENABLE_SOCKOPS` enabled, the check
 also inspects the cgroup v2 mount and looks for the `sock_ops` clock helper.
 It does not attach programs, test link pinning or change network settings.
 
@@ -120,9 +120,11 @@ It does not attach programs, test link pinning or change network settings.
 A pure SYN has SYN set and ACK, RST and FIN clear. The default prefilter
 first rejects a zero window or a source port on the spoofed SYN list.
 These checks can request an immediate junk ban. For remaining pure SYNs it
-rejects missing options, malformed lengths, SACK data blocks, MSS values
+rejects missing MSS, malformed lengths, SACK data blocks, MSS values
 below the local floor of 256 bytes and SYN data without a recognized
-Fast Open cookie. These rejections add points for eligible sources
+Fast Open cookie. With `ENABLE_TCP_SYN_MODERN_OPTS` enabled (the default),
+it also requires Window Scale, SACK-Permitted, timestamps or a recognized
+Fast Open option. These rejections add points for eligible sources
 instead of requesting an immediate ban. A cookie request alone does not
 permit SYN data. Unknown options with valid lengths are skipped. The
 kernel authenticates cookies.
@@ -226,13 +228,14 @@ instruction slots (`xlated_slots`), native code size when available
 (`jit_bytes`), the main frame, and the kernel's peak
 call-chain stack usage against the 512-byte XDP limit. Older kernels may
 omit the peak. In that case the check prints `stack_peak=unavailable`
-instead of adding unrelated frames. For builds with half-SYN scoring,
+instead of adding unrelated frames. For builds with `ENABLE_SOCKOPS`,
 `sockops_insns` reports verifier work for the separate callback. These
 figures do not measure packet throughput.
 
-For differential packet tests, build `tests/packets.c` with
-`-DTEST_PACKET_TRACE` using the same test harness and feature settings
-for both revisions. Compare stdout with `cmp`. Each packet row includes
+For differential packet tests, run
+`make -s -j1 test-packets TEST_FLAGS="-O1 -DTEST_PACKET_TRACE"`
+with the same harness and feature settings for both revisions. Compare
+stdout with `cmp`. Counters restart for each packet suite. Each packet row includes
 the length, verdict, cumulative socket lookups and releases, rule, tuple
 and shield lookups, block writes, log submissions, then reason and ban
 counters in `stats_t` order.
@@ -285,12 +288,13 @@ working configuration file. Only one loader at a time can own the shared CLI
 pin directory. Independent loaders can run with `pin_maps=false`.
 
 SIGHUP reloads configuration only. After restarting, check
-`systemctl status xdpfw` for `half-syn disabled` and
+`systemctl status xdpfw` for `sock_ops disabled` and
 `journalctl -u xdpfw -b` for startup warnings. If the loader could not
 attach or pin the callback, correct the mount or permission issue and
 restart to retry. Other abuse scoring and the SYN rate limits remain active.
 
-When half-SYN scoring is active, each loader pins its callback at
+When attached, the sock_ops callback handles passive SYN refunds, empty
+closes and outbound TCP shield warm-up as configured. Each loader pins it at
 `/sys/fs/bpf/xdpfw/sockops_link_<stats_map_id>` independently of CLI map
 pinning. This keeps refunds available after an abrupt exit while XDP
 remains attached. The shipped unit runs `--cleanup-service` before a
@@ -311,7 +315,9 @@ The unit discards stdout by default. To send events and `[STATS]` to
 run `systemctl daemon-reload` and restart the service. Set `log_file = "";`
 to disable the separate file copy.
 Installation preserves an existing `/etc/logrotate.d/xdpfw` configuration.
-The supplied rotation policy uses `copytruncate` for `/var/log/xdpfw.log` only.
+The supplied policy rotates `/var/log/xdpfw.log` by renaming it and creating
+a new file. The loader reopens the file when it detects the inode change.
+If redirecting stdout to this file, use `copytruncate` instead.
 For manual redirection, use `>>` to preserve existing logs at startup.
 When stdout or stderr points to the configured log file, the loader enables
 append mode so writes resume at the new end after truncation.
@@ -459,8 +465,9 @@ Here are more details on the layout of the runtime configuration.
 | verbose | int | `2` | Logging verbosity. Use 5 or higher for LibBPF diagnostics at startup. |
 | log_file | string | `/var/log/xdpfw.log` | The log file location. If the string is empty (`""`), the log file is disabled. |
 | interface | string \| list of strings | `NULL` | One interface name or an ordered list of up to six names by default. Required for startup unless overridden with `-i`. |
+| abuse_profile | string | Build preset (`balanced` by default) | Reloadable. Choose `relaxed`, `balanced` or `strict`. Omit to use the compiled settings. |
 | strict_attach | bool | `false` | Require all distinct interface indices at startup. A missing NIC prevents attachment. A failed attach triggers rollback of earlier attachments and startup fails. By default one success suffices. |
-| pin_maps | bool | `true` | Pins CLI maps under `/sys/fs/bpf/xdpfw/`. The half-SYN callback has its own link pin. |
+| pin_maps | bool | `true` | Pins CLI maps under `/sys/fs/bpf/xdpfw/`. The sock_ops callback has its own link pin. |
 | block_snapshot_interval | int | `600` | Seconds between periodic snapshots. `0` disables the timer. |
 | preserve_blocks | int | `0` | Persistent ban snapshots. `0` off, `1` permanent bans, `2` all active bans. |
 | block_max_entries | int | `0` | IPv4 ban capacity. Zero uses the build's memory tier. |
@@ -706,10 +713,20 @@ combines TCP and UDP events per source IP across ports in a fixed
 60-second window starting with the first scored packet.
 At 10 points it attempts a 900-second source ban across services.
 
+| abuse_profile | Threshold | Window | Ban duration |
+|---|---:|---:|---:|
+| relaxed | 14 | 60 s | 600 s |
+| balanced | 10 | 60 s | 900 s |
+| strict | 6 | 120 s | 1,800 s |
+
+Changing the profile leaves existing score windows and bans intact.
+The new threshold applies to existing scores. With abuse scoring enabled,
+the profile also sets the duration of new scan and junk bans where enabled.
+
 * Rejected SYN options, optionless SYNs, SYN data without a recognized
   cookie and invalid QUIC headers add 3 points per packet.
-* Orphan TCP packets on non-ephemeral ports add 2 points, even if the
-  global ACK allowance would otherwise pass the packet.
+* Dropped orphan TCP packets on non-ephemeral ports add 2 points.
+  ACKs admitted by the global allowance add none.
 * A pure SYN to a listener adds 2 points at most once every 3 seconds when
   its ALLOW rule permits caching and the packet is within cache limits.
   This requires inbound TCP socket checks and the allow cache.
@@ -732,9 +749,23 @@ completes, for example when HTTP/3 wins a connection race, produces no
 callback. A later refund cannot undo an existing ban. If this pattern
 causes false bans, set `ABUSE_WEIGHT_HALF_SYN` to zero in
 `src/common/config.h`, rebuild and restart to disable just this score
-and its callback.
+without disabling the other sock_ops features.
 
-Both scoring systems skip sources excluded from automatic bans and
+A passive close can add a separate 2 points even after the SYN refund.
+The default close check counts connections with no received bytes or at
+most 16 acknowledged bytes from the server. It scores at most once every
+2 seconds per source. A close with a larger exchange refunds up to two
+empty-close charges. Set `ABUSE_EMPTY_CONN_MAX_ACKED=0` at build time
+to count only zero-receive closes, or `ABUSE_WEIGHT_EMPTY_CONN=0` to
+disable close scoring. Check these settings for frequent TCP-only probes
+and services that normally send short replies.
+
+An outbound IP shield exempts the peer from close scoring. At threshold,
+sock_ops revokes inbound shield and UDP admission so a subsequent eligible
+packet can trigger the ban. An explicit source ALLOW reaching Stage 7
+clears outstanding empty-close points while preserving other scores.
+
+Packet scoring skips sources excluded from automatic bans and
 peers with a live IP shield. An explicit source ALLOW skips Stage 7
 scoring. It cannot bypass the TCP and UDP prefilters. Closed ports
 are checked for scans before orphan scoring. A scan that already
