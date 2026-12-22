@@ -1162,6 +1162,32 @@ int main(void)
             filter.allow_time = saved_allow_time;
             mock_abuse_cfg = (abuse_cfg_t){0};
             mock_reset_abuse();
+
+            // Explicit src_ip allowlist clears any sock_ops empty-conn score upon entering Stage 7,
+            // preventing stale threshold entries from repeatedly revoking shields or banning in Stage 5/6.
+            mock_time_ns += 1801ULL * NANO_TO_SEC;
+            mock_reset_allow_ip();
+            for (int k = 0; k < 5; k++)
+            {
+                mock_time_ns += 2ULL * NANO_TO_SEC + 1000;
+                assert(xdpfw_sockops(&sk_emp) == 1);
+            }
+            assert(lookup(&map_abuse, &ab_src) != NULL);
+            filter.ip.do_src_ip = 1;
+            filter.ip.src_ip = ab_src;
+            filter.ip.src_cidr = 32;
+            emp_ban_before = counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE];
+            emp_blk_before = mock_block_updates;
+            mock_sock.state = BPF_TCP_LISTEN;
+            ot->syn = 1; ot->ack = 0; ot->fin = 0; ot->rst = 0;
+            assert(run(ort, ort_len) == XDP_PASS);
+            assert(counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE] == emp_ban_before);
+            assert(mock_block_updates == emp_blk_before);
+            assert(lookup(&map_abuse, &ab_src) == NULL);
+            filter.ip.do_src_ip = 0;
+            filter.ip.src_ip = 0;
+            filter.ip.src_cidr = 0;
+            mock_reset_abuse();
 #endif
 #elif defined(ENABLE_ALLOW_CACHE)
             // Weight zero leaves orphan/malformed scoring active without a callback.

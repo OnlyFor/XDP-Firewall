@@ -307,6 +307,20 @@ static __always_inline int check_allow_guards(
     (void)guard_mode;
 #endif
 
+#ifdef ENABLE_ABUSE_EMPTY_CONN
+    // Clear any sock_ops empty-conn score for explicitly allowlisted sources so
+    // TCP health probes or 444 closes cannot accumulate to a ban or keep revoking shields.
+    if (exempt_per_ip_rl)
+    {
+        if (iph && bpf_map_lookup_elem(&map_abuse, &iph->saddr))
+            bpf_map_delete_elem(&map_abuse, &iph->saddr);
+#ifdef ENABLE_IPV6
+        else if (iph6 && bpf_map_lookup_elem(&map_abuse6, src_ip6))
+            bpf_map_delete_elem(&map_abuse6, src_ip6);
+#endif
+    }
+#endif
+
     // Explicit source allows still retire stale TCP tuples on a new SYN.
     if (exempt_per_ip_rl && !is_pure_syn) return XDP_CONTINUE;
 
