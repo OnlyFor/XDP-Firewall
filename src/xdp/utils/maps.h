@@ -343,8 +343,8 @@ struct
 #endif
 
 #ifdef ENABLE_ABUSE_HALF_SYN
-// Set to 1 by the loader only after xdpfw_sockops attaches to cgroup v2.
-// Prevents add-only half-SYN scoring if cgroup v2 or sock_ops attach is unavailable.
+// The loader sets this only after attaching and pinning the cgroup v2 link.
+// Policy reloads leave it alone. Zero disables listener SYN charges only.
 struct
 {
     __uint(type, BPF_MAP_TYPE_ARRAY);

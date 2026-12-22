@@ -1005,7 +1005,7 @@ int main(int argc, char *argv[])
                 else
                 {
                     // Pin the cgroup link independently of cfg.pin_maps so sock_ops stays alive
-                    // across OOM/SIGKILL until XDP is detached. Fail closed if bpffs pin fails.
+                    // across OOM/SIGKILL until XDP is detached. A pin failure leaves scoring off.
                     (void)mkdir(XDP_MAP_PIN_DIR, 0755);
                     char link_path[PATH_MAX];
                     if (format_sockops_pin(link_path, map_id(maps.stats)))

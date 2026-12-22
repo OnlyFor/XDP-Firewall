@@ -111,8 +111,9 @@ and listener checks, compiles the configuration assertions and verifies
 the loader's outbound sysctl requirements.
 Blocking mismatches return nonzero. Missing optional tools or privileges
 can leave probes incomplete. Use `xdp-loader` for driver features and
-`bpftool` for XDP helper discovery. This target does not attach a program
-or change network settings.
+`bpftool` for helper discovery. With half-SYN scoring enabled, the check
+also inspects the cgroup v2 mount and looks for the `sock_ops` clock helper.
+It does not attach programs, test link pinning or change network settings.
 
 ### TCP handshake policy
 
@@ -225,7 +226,9 @@ instruction slots (`xlated_slots`), native code size when available
 (`jit_bytes`), the main frame, and the kernel's peak
 call-chain stack usage against the 512-byte XDP limit. Older kernels may
 omit the peak. In that case the check prints `stack_peak=unavailable`
-instead of adding unrelated frames. These figures do not measure packet throughput.
+instead of adding unrelated frames. For builds with half-SYN scoring,
+`sockops_insns` reports verifier work for the separate callback. These
+figures do not measure packet throughput.
 
 For differential packet tests, build `tests/packets.c` with
 `-DTEST_PACKET_TRACE` using the same test harness and feature settings
@@ -242,7 +245,9 @@ can omit unused arguments to BPF subprograms.
 Run `sh tests/check-policy-maps.sh` with BPF privileges to enable the IPv4
 range trie and map-backed local addresses in a temporary build. It checks
 writer exclusion, interrupted staging, rollback on read-only map handles
-and retry. Reloads stage the inactive filter bank before changing live
+and retry. It also checks that the half-SYN activation flag starts at zero
+and survives publication and rollback once enabled by userspace.
+Reloads stage the inactive filter bank before changing live
 addresses or prefixes. The writer lock serializes policy writers. Packets
 can still observe intermediate address and prefix changes before the
 selector flips. A killed writer cannot run rollback code.
@@ -278,6 +283,20 @@ ownership record. Recovery verifies the program and its private stats map on
 each original interface before detaching it through libxdp. It requires no
 working configuration file. Only one loader at a time can own the shared CLI
 pin directory. Independent loaders can run with `pin_maps=false`.
+
+SIGHUP reloads configuration only. After restarting, check
+`systemctl status xdpfw` for `half-syn disabled` and
+`journalctl -u xdpfw -b` for startup warnings. If the loader could not
+attach or pin the callback, correct the mount or permission issue and
+restart to retry. Other abuse scoring and the SYN rate limits remain active.
+
+When half-SYN scoring is active, each loader pins its callback at
+`/sys/fs/bpf/xdpfw/sockops_link_<stats_map_id>` independently of CLI map
+pinning. This keeps refunds available after an abrupt exit while XDP
+remains attached. The shipped unit runs `--cleanup-service` before a
+restart. For a standalone loader killed without cleanup, detach its XDP
+program from all its interfaces before removing only its own link pin.
+
 The shipped `Type=notify` unit expects a loader that sends `READY=1`.
 Upgrade the binary before switching the unit type. The loader reports
 readiness after attachment and the optional CLI pinning step, and sends
@@ -374,9 +393,11 @@ the next check. Check the logs for incomplete rollback of live maps.
   during its scan is dropped without blocking its source and counted under
   `POLICY_SWITCH`.
 * Changing the compiled table invalidates cached flows and rule-derived IP
-  shields. Socket-derived outbound grants, existing bans and rate counters
-  keep their original lifetimes. An unchanged table preserves caches,
-  including when only the log file or statistics interval changes.
+  shields. Socket-derived outbound grants, existing bans, rate counters,
+  scan history and abuse scores keep their original lifetimes. A passive
+  handshake can still refund points recorded before the policy change.
+  An unchanged table preserves caches, including when only the log file
+  or statistics interval changes.
 * With `ENABLE_IP_RANGE_DROP`, the file defines the entire IPv4 drop list at
   each successful reload. Unsaved ranges can disappear. Range and local IP
   updates are separate from the rule switch and use best-effort rollback.
@@ -433,7 +454,7 @@ Here are more details on the layout of the runtime configuration.
 | log_file | string | `/var/log/xdpfw.log` | The log file location. If the string is empty (`""`), the log file is disabled. |
 | interface | string \| list of strings | `NULL` | One interface name or an ordered list of up to six names by default. Required for startup unless overridden with `-i`. |
 | strict_attach | bool | `false` | Require all distinct interface indices at startup. A missing NIC prevents attachment. A failed attach triggers rollback of earlier attachments and startup fails. By default one success suffices. |
-| pin_maps | bool | `true` | Pins main BPF maps to `/sys/fs/bpf/xdpfw/[map_name]` on the file system. |
+| pin_maps | bool | `true` | Pins CLI maps under `/sys/fs/bpf/xdpfw/`. The half-SYN callback has its own link pin. |
 | block_snapshot_interval | int | `600` | Seconds between periodic snapshots. `0` disables the timer. |
 | preserve_blocks | int | `0` | Persistent ban snapshots. `0` off, `1` permanent bans, `2` all active bans. |
 | block_max_entries | int | `0` | IPv4 ban capacity. Zero uses the build's memory tier. |
@@ -680,19 +701,27 @@ At 10 points it attempts a 900-second source ban across services.
   global ACK allowance would otherwise pass the packet.
 * A pure SYN to a listener adds 2 points at most once every 3 seconds when
   its ALLOW rule permits caching and the packet is within cache limits.
-  This heuristic requires inbound socket checks, the allow cache, and an
-  attached `BPF_PROG_TYPE_SOCK_OPS` callback (`BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB`)
-  on `/sys/fs/cgroup` (cgroup v2). When the kernel TCP stack completes a
-  passive 3-way handshake (including IPv4-mapped IPv6 sockets, idle browser
-  preconnects, SYN retransmission bursts and short probes), the callback
-  atomically refunds up to 2 pending half-SYN strikes (4 points) per
-  handshake without reducing malformed or orphan points.
-  If cgroup v2 or `sock_ops` attachment is unavailable, the loader logs a
-  warning and leaves half-SYN scoring disabled. Each loader pins its
-  callback as `sockops_link_<stats_map_id>` in the BPF pin directory,
-  even with `pin_maps` disabled. The systemd unit cleans up the link
-  after detaching XDP on abnormal exit. If a standalone loader is killed,
-  detach its XDP program before removing its link pin manually.
+  This requires inbound TCP socket checks and the allow cache.
+  The loader enables scoring only after attaching and pinning a
+  `BPF_PROG_TYPE_SOCK_OPS` program on `/sys/fs/cgroup` (cgroup v2).
+
+When the kernel completes a passive TCP handshake,
+`BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB` refunds up to two pending SYN
+charges (4 points by default) for the source IP. IPv4-mapped IPv6 peers
+use the IPv4 score. The callback can refund an idle preconnection or
+a short TCP probe before the client sends any data. It leaves malformed
+and orphan points, the scoring window and the SYN cooldown unchanged.
+It never grants a cached flow or IP shield. Those still require the
+normal XDP admission checks.
+
+Refunds use the source IP across ports and connections. A completed
+handshake can therefore refund another connection's pending points
+behind the same NAT. A TCP attempt abandoned before the handshake
+completes, for example when HTTP/3 wins a connection race, produces no
+callback. A later refund cannot undo an existing ban. If this pattern
+causes false bans, set `ABUSE_WEIGHT_HALF_SYN` to zero in
+`src/common/config.h`, rebuild and restart to disable just this score
+and its callback.
 
 Both scoring systems skip sources excluded from automatic bans and
 peers with a live IP shield. An explicit source ALLOW skips Stage 7

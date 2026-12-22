@@ -701,10 +701,9 @@ static __always_inline int sockops_refund_active(void)
 }
 
 // Called from BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB once the kernel TCP stack
-// validates the 3-way handshake ACK. Refunds up to 2 * ABUSE_WEIGHT_HALF_SYN
-// from pending_syn and total score together (covering normal SYN retransmissions
-// under the 3s cooldown without letting one handshake launder a full scan burst).
-// Defers bpf_ktime_get_coarse_ns() until an entry exists.
+// validates the handshake ACK. Pending SYN points are shared by source IP,
+// including across policy generations. Update both counters in one CAS,
+// preserving non-SYN points, the original window and the SYN cooldown.
 static __always_inline void abuse_refund_syn_impl(void *map, const void *key)
 {
     abuse_state_t *st = bpf_map_lookup_elem(map, key);
