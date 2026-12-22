@@ -1101,11 +1101,16 @@ int main(void)
             sk_emp.bytes_received = 0;
             assert(xdpfw_sockops(&sk_emp) == 1 && !lookup(&map_abuse, &ab_src));
 
-            // Pure empty-conn scanner (even with inbound shield) hits threshold -> revokes inbound shield -> next ACK bans immediately.
+            // Pure empty-conn scanner (even with inbound shield & cached UDP admission) hits threshold
+            // -> revokes inbound shield and UDP udp_id -> next ACK bans immediately.
             mock_reset_abuse();
             mock_reset_allow_ip();
             shield_value_t ib_sh = {.inbound = {.expires = mock_time_ns + 60ULL * NANO_TO_SEC, .generation = mock_generation, .admission_id = 42}};
             assert(update(&map_allow_ip, &ab_src, &ib_sh, BPF_ANY) == 0);
+#ifdef ENABLE_ALLOW_CACHE
+            udp_admission_t udp_adm = {.udp_id = 77};
+            assert(update(&map_udp_id, &ab_src, &udp_adm, BPF_ANY) == 0);
+#endif
             for (int k = 0; k < 5; k++)
             {
                 mock_time_ns += 2ULL * NANO_TO_SEC + 1000;
@@ -1118,6 +1123,10 @@ int main(void)
             assert(st_reentry && st_reentry->retry_after == 0);
             shield_value_t *sh_after = lookup(&map_allow_ip, &ab_src);
             assert(sh_after && sh_after->inbound.expires == 0);
+#ifdef ENABLE_ALLOW_CACHE
+            udp_admission_t *udp_after = lookup(&map_udp_id, &ab_src);
+            assert(udp_after && udp_after->udp_id == 0);
+#endif
             // Concurrent ESTABLISHED ACK must NOT re-mint the inbound shield; it lands the ban immediately.
             u64 emp_ban_before = counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE];
             int emp_blk_before = mock_block_updates;

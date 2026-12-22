@@ -826,9 +826,16 @@ static __always_inline void abuse_empty_conn_impl(void *map, void *shield_map, c
     }
 
     int score = abuse_strike_update(map, key, (2U << 16) | ABUSE_WEIGHT_EMPTY_CONN, now);
-    if (score > 0 && shield)
+    if (score > 0)
     {
-        __sync_lock_test_and_set(&shield->inbound.expires, 0);
+        if (shield) __sync_lock_test_and_set(&shield->inbound.expires, 0);
+#ifdef ENABLE_ALLOW_CACHE
+#ifdef ENABLE_IPV6
+        if (shield_map == &map_allow_ip6) revoke_udp_admission(&map_udp_id6, key);
+        else
+#endif
+        revoke_udp_admission(&map_udp_id, key);
+#endif
     }
 }
 
