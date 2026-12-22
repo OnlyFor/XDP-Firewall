@@ -1138,9 +1138,9 @@ int main(void)
             assert(sh_after->inbound.expires == 0);
             mock_reset_abuse();
 
-            // Dynamic abuse_profile = "strict" (threshold=6, window=120s, block=1800s) + allow_time == 0:
+            // Dynamic abuse_profile = "strict" (threshold=6, window=120s, block=3600s) + allow_time == 0:
             // 3 empty closes spaced past the 2s cooldown trigger ban on the next SYN even when shield_ttl == 0.
-            mock_abuse_cfg = (abuse_cfg_t){.threshold = 6, .window_sec = 120, .block_time = 1800};
+            mock_abuse_cfg = (abuse_cfg_t){.threshold = 6, .window_sec = 120, .block_time = 3600};
             mock_reset_allow_ip();
             assert(update(&map_allow_ip, &ab_src, &ib_sh, BPF_ANY) == 0);
             for (int k = 0; k < 3; k++)
@@ -1165,7 +1165,7 @@ int main(void)
 
             // Explicit src_ip allowlist clears any sock_ops empty-conn score upon entering Stage 7,
             // preventing stale threshold entries from repeatedly revoking shields or banning in Stage 5/6.
-            mock_time_ns += 1801ULL * NANO_TO_SEC;
+            mock_time_ns += 3601ULL * NANO_TO_SEC;
             mock_reset_allow_ip();
             for (int k = 0; k < 5; k++)
             {

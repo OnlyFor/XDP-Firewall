@@ -1555,8 +1555,8 @@ abuse_cfg_t abuse_cfg_for_profile(int profile)
     switch (profile)
     {
         case 1: return (abuse_cfg_t){.threshold = 14, .window_sec = 60, .block_time = 600};
-        case 2: return (abuse_cfg_t){.threshold = 10, .window_sec = 60, .block_time = 900};
-        case 3: return (abuse_cfg_t){.threshold = 6, .window_sec = 120, .block_time = 1800};
+        case 2: return (abuse_cfg_t){.threshold = 10, .window_sec = 60, .block_time = 1800};
+        case 3: return (abuse_cfg_t){.threshold = 6, .window_sec = 120, .block_time = 3600};
         default:
             return (abuse_cfg_t){
                 .threshold = ABUSE_STRIKE_THRESHOLD,

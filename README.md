@@ -711,13 +711,13 @@ does not prevent the unblock.
 The default abuse counter is separate from the port scan counter. It
 combines TCP and UDP events per source IP across ports in a fixed
 60-second window starting with the first scored packet.
-At 10 points it attempts a 900-second source ban across services.
+At 10 points it attempts a 1,800-second source ban across services.
 
 | abuse_profile | Threshold | Window | Ban duration |
 |---|---:|---:|---:|
 | relaxed | 14 | 60 s | 600 s |
-| balanced | 10 | 60 s | 900 s |
-| strict | 6 | 120 s | 1,800 s |
+| balanced | 10 | 60 s | 1,800 s |
+| strict | 6 | 120 s | 3,600 s |
 
 Changing the profile leaves existing score windows and bans intact.
 The new threshold applies to existing scores. With abuse scoring enabled,

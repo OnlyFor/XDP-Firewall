@@ -462,11 +462,13 @@ static void test_config(void)
     assert(!load_cfg(&cfg, path, 1, NULL) && cfg.abuse_profile == 3 && !save_cfg(&cfg, path));
     assert(!load_cfg(&cfg, path, 1, NULL) && cfg.abuse_profile == 3);
     abuse_cfg_t scfg = abuse_cfg_for_profile(cfg.abuse_profile);
-    assert(scfg.threshold == 6 && scfg.window_sec == 120 && scfg.block_time == 1800);
+    assert(scfg.threshold == 6 && scfg.window_sec == 120 && scfg.block_time == 3600);
     write_config(path, "interface=\"eth2\"; abuse_profile=\"relaxed\";");
     assert(!load_cfg(&cfg, path, 1, NULL) && cfg.abuse_profile == 1);
+    assert(abuse_cfg_for_profile(cfg.abuse_profile).block_time == 600);
     write_config(path, "interface=\"eth2\"; abuse_profile=\"balanced\";");
     assert(!load_cfg(&cfg, path, 1, NULL) && cfg.abuse_profile == 2);
+    assert(abuse_cfg_for_profile(cfg.abuse_profile).block_time == 1800);
     write_config(path, "interface=\"eth2\"; abuse_profile=\"invalid\";");
     assert(load_cfg(&cfg, path, 1, NULL) && cfg.abuse_profile == 2);
     write_config(path, "interface=\"eth2\"; strict_attach=true; block_max_entries=65536; block6_max_entries=8192; preserve_blocks=2; block_snapshot_interval=300;");
