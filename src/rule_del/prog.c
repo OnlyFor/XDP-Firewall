@@ -438,7 +438,10 @@ int main(int argc, char *argv[])
 #ifdef ENABLE_FILTERS
         u32 zero = 0;
         int policy = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_policy");
-        if (policy < 0 || bpf_map_lookup_elem(policy, &zero, &generation)) return EXIT_FAILURE;
+        if (policy < 0) return EXIT_FAILURE;
+        int policy_err = bpf_map_lookup_elem(policy, &zero, &generation);
+        close(policy);
+        if (policy_err) return EXIT_FAILURE;
 #endif
         u64 now = get_boot_nano_time();
         block_prefix_sample_t sample = {0};
