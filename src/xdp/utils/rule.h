@@ -21,9 +21,8 @@ struct rule_ctx
     u8 has_src_ip;
     u8 has_rl;
     u16 allow_time;
-    u32 block_time;
-
     u16 pkt_len;
+    u32 block_time;
 
     u64 ip_pps;
     u64 ip_bps;

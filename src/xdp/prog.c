@@ -480,6 +480,7 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
     // across the callback. The inline rule loop needs no such reload.
     iph = rule.iph;
     iph6 = rule.iph6;
+    tcph = rule.tcph;
 #else
 #pragma unroll 30
     for (int i = 0; i < MAX_FILTERS; i++)
