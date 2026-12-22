@@ -869,11 +869,21 @@ int update_pinned_filters(config__t *cfg)
     int ret = (filters < 0 || policy < 0) ? -1 : stage_filters(filters, policy, cfg, 1, &update);
     if (!ret && update.changed)
     {
+        errno = 0;
         int fstats = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_filter_stats");
         if (fstats >= 0)
         {
-            clear_filter_stats_bank(fstats, update.generation + 1);
+            if (clear_filter_stats_bank(fstats, update.generation + 1) != 0)
+            {
+                fprintf(stderr, "Failed to clear inactive filter stats bank.\n");
+                ret = -1;
+            }
             close(fstats);
+        }
+        else if (errno && errno != ENOENT)
+        {
+            fprintf(stderr, "Failed to open pinned map_filter_stats: %s.\n", strerror(errno));
+            ret = -1;
         }
     }
     if (!ret) ret = commit_filters(policy, &update);
