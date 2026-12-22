@@ -1171,8 +1171,8 @@ int main(int argc, char *argv[])
         if (pin_maps_for_cli(&cfg, obj) != 0) init_err = -1;
         else pinned = 1;
     }
-    if (!init_err &&
-        ((owner >= 0 && cont && publish_block_owner(owner, instance, cfg.preserve_blocks, maps.stats, maps.block)) ||
+    if (!init_err && cont &&
+        ((owner >= 0 && publish_block_owner(owner, instance, cfg.preserve_blocks, maps.stats, maps.block)) ||
          (cfg.preserve_blocks ? save_blocks(state_dir, cfg.preserve_blocks, maps.block) : discard_blocks(state_dir))))
     {
         init_err = -1;
