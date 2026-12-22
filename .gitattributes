@@ -1,0 +1,2 @@
+# Linux and WSL require LF line endings in shell script shebangs.
+*.sh text eol=lf
