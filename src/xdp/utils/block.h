@@ -740,8 +740,9 @@ static __noinline int abuse_ban6(const u128 *src_ip6, const u128 *dst_ip6, u64 n
                                  u64 ports_proto_len, int score)
 {
     u32 block_time = get_abuse_cfg().block_time;
+    u32 sec24 = (block_time > 0xFFFFFFU) ? 0xFFFFFFU : block_time;
     u64 pps_sec_reason = ((u64)(u32)score << 32) | ((u64)(u8)XDP_REASON_DROP_ABUSE_STRIKE << 24) |
-                         (u64)block_time;
+                         (u64)sec24;
     enum block_result result = block_src6_with_log(src_ip6, dst_ip6, now, ports_proto_len, pps_sec_reason);
     if (result == BLOCK_SHIELDED || result == BLOCK_NON_BLOCKABLE) return 0;
     if (result == BLOCK_APPLIED || result == BLOCK_ALREADY_APPLIED)
