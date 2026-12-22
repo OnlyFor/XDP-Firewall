@@ -973,7 +973,7 @@ enum cfg_save_result save_cfg(config__t* cfg, const char* file_path)
                 {
                     fprintf(stderr, "Invalid interface at index #%d.\n", i + 1);
                     config_destroy(&conf);
-                    return EXIT_FAILURE;
+                    return CFG_SAVE_FAILED;
                 }
 
                 config_setting_t* setting_interface = config_setting_add(setting, NULL, CONFIG_TYPE_STRING);
