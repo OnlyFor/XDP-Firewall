@@ -270,8 +270,9 @@ struct bpf_object* get_bpf_obj(struct xdp_program* prog)
  *
  * @return 0 on success and 1 on error.
  */
-int attach_xdp(struct xdp_program *prog, char** mode, int ifidx, int detach, int force_skb, int force_offload)
+int attach_xdp(struct xdp_program *prog, char** mode, int ifidx, int detach, int force_skb, int force_offload, int *fallback_err)
 {
+    if (fallback_err) *fallback_err = 0;
     // Before attaching, set chaining options.
     xdp_program__set_run_prio(prog, XDP_MULTIPROG_PRIORITY);
     xdp_program__set_chain_call_enabled(prog, XDP_MULTIPROG_ACTION, XDP_MULTIPROG_ENABLED);
@@ -319,8 +320,6 @@ int attach_xdp(struct xdp_program *prog, char** mode, int ifidx, int detach, int
                 return err;
             }
 
-            const char *prev_mode = *mode;
-
             // Decrease mode.
             switch (attach_mode)
             {
@@ -345,10 +344,9 @@ int attach_xdp(struct xdp_program *prog, char** mode, int ifidx, int detach, int
                     break;
             }
 
-            if (*mode)
+            if (*mode && fallback_err)
             {
-                fprintf(stderr, "[WARNING] XDP attach (%s) on ifindex %d failed (%s); falling back to %s.\n",
-                        prev_mode, ifidx, strerror(err < 0 ? -err : err), *mode);
+                *fallback_err = err;
             }
 
             // Retry.

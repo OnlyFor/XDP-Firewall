@@ -89,8 +89,9 @@ void clear_service(void) {}
 
 static int allow_auto_mode = 0, last_detach_skb = -1;
 
-int mock_attach_xdp(struct xdp_program *prog, char **mode, int index, int detach, int skb, int offload)
+int mock_attach_xdp(struct xdp_program *prog, char **mode, int index, int detach, int skb, int offload, int *fallback_err)
 {
+    if (fallback_err) *fallback_err = 0;
     if (!allow_auto_mode) assert(skb && !offload);
     if (!detach && allow_auto_mode && mode) *mode = "SKB/generic";
     if (detach) last_detach_skb = skb;

@@ -348,7 +348,7 @@ static int detach_attached_interfaces(config__t *cfg, struct xdp_program *prog, 
         else if (attached_mode[i] == ATTACHED_MODE_NATIVE) { d_skb = 0; d_offload = 0; }
         else if (attached_mode[i] == ATTACHED_MODE_HW) { d_skb = 0; d_offload = 1; }
 
-        int err = attach_xdp(prog, &mode_used, if_idx[i], 1, d_skb, d_offload);
+        int err = attach_xdp(prog, &mode_used, if_idx[i], 1, d_skb, d_offload, NULL);
         if (err)
         {
             ret = -1;
@@ -401,8 +401,9 @@ static int attach_interfaces(config__t *cfg, struct xdp_program *prog, int stats
         if (!targets[i]) continue;
         const char *name = cfg->interfaces[i];
         char *mode = NULL;
+        int fallback_err = 0;
         log_msg(cfg, 2, 0, "Attaching XDP program to interface '%s' (index %d)...", name, targets[i]);
-        int err = attach_xdp(prog, &mode, targets[i], 0, skb, offload);
+        int err = attach_xdp(prog, &mode, targets[i], 0, skb, offload, &fallback_err);
         if (err)
         {
             log_msg(cfg, 0, 1, "[%s] Failed to attach XDP program to interface '%s' using available modes (%s).",
@@ -416,9 +417,22 @@ static int attach_interfaces(config__t *cfg, struct xdp_program *prog, int stats
         if (mode)
         {
             if (!skb && attached_mode[i] == ATTACHED_MODE_SKB)
-                log_msg(cfg, 0, 1, "[WARNING] Attached XDP program to interface '%s' in fallback 'SKB/generic' mode (native DRV mode unavailable).", name);
+            {
+                if (fallback_err)
+                    log_msg(cfg, 0, 1, "[WARNING] Attached XDP program to interface '%s' in fallback 'SKB/generic' mode (native DRV mode failed: %s).",
+                            name, strerror(fallback_err < 0 ? -fallback_err : fallback_err));
+                else
+                    log_msg(cfg, 0, 1, "[WARNING] Attached XDP program to interface '%s' in fallback 'SKB/generic' mode (native DRV mode unavailable).", name);
+            }
+            else if (offload && attached_mode[i] == ATTACHED_MODE_NATIVE && fallback_err)
+            {
+                log_msg(cfg, 0, 1, "[WARNING] Attached XDP program to interface '%s' in fallback 'DRV/native' mode (HW offload failed: %s).",
+                        name, strerror(fallback_err < 0 ? -fallback_err : fallback_err));
+            }
             else
+            {
                 log_msg(cfg, 1, 0, "Attached XDP program to interface '%s' using mode '%s'.", name, mode);
+            }
         }
     }
     if (!cont && cfg->strict_attach) goto rollback;

@@ -23,7 +23,7 @@ void set_libbpf_log_mode(int silent);
 struct xdp_program *load_bpf_obj(const char *file_name);
 struct bpf_object* get_bpf_obj(struct xdp_program* prog);
 
-int attach_xdp(struct xdp_program *prog, char** mode, int ifidx, int detach, int force_skb, int force_offload);
+int attach_xdp(struct xdp_program *prog, char** mode, int ifidx, int detach, int force_skb, int force_offload, int *fallback_err);
 
 int prepare_map(struct xdp_program *prog, const char *name, enum bpf_map_type type,
                 u32 key_size, u32 value_size, u32 capacity);
