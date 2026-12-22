@@ -67,6 +67,38 @@ static int check_address_list(config__t *cfg, const char *name, char **ips, int 
     return -1;
 }
 
+static int check_startup_interfaces(config__t *cfg)
+{
+    int valid = 0;
+    for (int i = 0; i < cfg->interfaces_cnt; i++)
+    {
+        const char *name = cfg->interfaces[i];
+        if (name && *name && strlen(name) < IFNAMSIZ) valid++;
+        else if (cfg->strict_attach)
+        {
+            log_msg(cfg, 0, 1, "[ERROR] Empty or overlong interface name at position %d.", i + 1);
+            return EXIT_FAILURE;
+        }
+    }
+    if (!valid)
+    {
+        log_msg(cfg, 0, 1, "[ERROR] No valid interface specified in config or CLI override.");
+        return EXIT_FAILURE;
+    }
+    // A required NIC may carry the only matching address. Check before
+    // rejecting a mismatch on another NIC, then resolve again at attach.
+    if (cfg->strict_attach && (cfg->my_ips_cnt || cfg->my_ip6s_cnt))
+    {
+        for (int i = 0; i < cfg->interfaces_cnt; i++)
+        {
+            if (if_nametoindex(cfg->interfaces[i])) continue;
+            log_msg(cfg, 0, 1, "[ERROR] Cannot resolve required interface '%s'.", cfg->interfaces[i]);
+            return EX_TEMPFAIL;
+        }
+    }
+    return EXIT_SUCCESS;
+}
+
 static int prepare_local_ips(config__t *dst, const config__t *old)
 {
     const config__t *iface_src = old ? old : dst;
@@ -768,14 +800,12 @@ int main(int argc, char *argv[])
         print_tool_info();
     }
 
-    // Check first interface.
-    if (!cfg.interfaces[0])
+    int interface_rc = check_startup_interfaces(&cfg);
+    if (interface_rc)
     {
-        log_msg(&cfg, 0, 1, "[ERROR] No interface(s) specified in config or CLI override.");
         log_close();
         free_cfg(&cfg);
-
-        return EXIT_FAILURE;
+        return interface_rc;
     }
 
 #ifdef ENABLE_OUTBOUND_BYPASS

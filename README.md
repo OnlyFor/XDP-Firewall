@@ -302,7 +302,7 @@ Upgrade the binary before switching the unit type. The loader reports
 readiness after attachment and the optional CLI pinning step, and sends
 reload status for SIGHUP. The shipped unit retries abnormal termination after five seconds, with
 at most 15 starts per 120 seconds. Exit 75 for pending local addresses
-also triggers a retry. Ordinary configuration errors do not. Stderr goes
+or missing required interfaces also triggers a retry. Ordinary configuration errors do not. Stderr goes
 to the journal. The loader returns failure on incomplete detach, failed
 final snapshots or pin cleanup errors. Check the journal for the result
 of the separate `ExecStopPost` recovery attempt.
@@ -487,6 +487,11 @@ same check and keep the old policy on failure.
 Frozen addresses only change on restart. Include the SSH destination address
 even when another address matches. A list containing only unbound VIPs or
 addresses on other interfaces will prevent startup.
+
+With `strict_attach = true`, a missing interface triggers exit 75 before
+address validation. With the default best-effort setting, the loader can
+start on a subset of interfaces. It retries via exit 75 when none resolve.
+Restart to attach an interface that appeared after a successful start.
 
 If an unmatched family has only link-local addresses or no addresses at
 all, startup exits with status 75. A family with non-link-local addresses

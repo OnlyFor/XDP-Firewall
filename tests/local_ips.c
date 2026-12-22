@@ -143,6 +143,21 @@ static void check_attach(void)
     memset(attached, 0, sizeof(attached));
     total = 0;
     assert(attach_interfaces(&missing_cfg, NULL, 0, attached, 1, 0) == EX_TEMPFAIL && !total);
+    // The only matching local address may belong to the late second NIC.
+    missing_cfg.interfaces[0] = "n1";
+    missing_cfg.interfaces[1] = "missing";
+    missing_cfg.interfaces_cnt = 2;
+    missing_cfg.my_ips[0] = "192.0.2.3";
+    missing_cfg.my_ips_cnt = 1;
+    assert(!check_startup_interfaces(&missing_cfg));
+    missing_cfg.strict_attach = 1;
+    assert(check_startup_interfaces(&missing_cfg) == EX_TEMPFAIL);
+    missing_cfg.interfaces[1] = "n2";
+    assert(!check_startup_interfaces(&missing_cfg));
+    missing_cfg.interfaces[1] = "";
+    assert(check_startup_interfaces(&missing_cfg) == EXIT_FAILURE);
+    missing_cfg.interfaces[1] = "too-long-for-an-interface";
+    assert(check_startup_interfaces(&missing_cfg) == EXIT_FAILURE);
 }
 
 static void check_ipv4_labels(void)
