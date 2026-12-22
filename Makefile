@@ -191,22 +191,45 @@ TEST_INCS = -I $(SRC_DIR) -I $(XDP_TOOLS_HEADERS) -I $(LIBBPF_SRC)
 TEST_USER_FLAGS = $(TEST_INCS) $(TEST_FLAGS) -DXDPFW_MEM_TIER=$(MEM_TIER_ID) $(OUTBOUND_PORT_FLAGS) -D__LIBXDP_STATIC__ -ffunction-sections -fdata-sections -Wl,--gc-sections
 TEST_USER_SRCS = $(LOADER_UTILS_DIR)/config.c $(LOADER_UTILS_DIR)/helpers.c $(LOADER_UTILS_DIR)/xdp.c $(LOADER_UTILS_DIR)/logging.c $(LOADER_UTILS_DIR)/audit.c
 
-test:
+TESTS ?= userspace maps cli service local-ips blocks packets
+TEST_TARGETS = $(addprefix test-,$(TESTS))
+
+test: $(TEST_TARGETS)
+
+test-userspace:
 	mkdir -p $(BUILD_DIR)/tests
 	$(CC) $(TEST_USER_FLAGS) -Wl,--wrap=strdup -DLOG_RECHECK_SEC=2 -o $(BUILD_DIR)/tests/userspace tests/userspace.c $(TEST_USER_SRCS) $(LOADER_UTILS_DIR)/stats.c -lconfig
 	$(BUILD_DIR)/tests/userspace
+
+test-maps:
+	mkdir -p $(BUILD_DIR)/tests
 	$(CC) $(TEST_USER_FLAGS) -o $(BUILD_DIR)/tests/maps tests/maps.c $(TEST_USER_SRCS) $(RULE_DEL_UTILS_DIR)/cli.c -lconfig
 	$(BUILD_DIR)/tests/maps
+
+test-cli:
+	mkdir -p $(BUILD_DIR)/tests
 	$(CC) $(TEST_USER_FLAGS) -o $(BUILD_DIR)/tests/cli tests/cli.c $(TEST_USER_SRCS) $(RULE_ADD_UTILS_DIR)/cli.c -lconfig
 	$(BUILD_DIR)/tests/cli
+
+test-service:
+	mkdir -p $(BUILD_DIR)/tests
 	$(CC) $(TEST_USER_FLAGS) -o $(BUILD_DIR)/tests/service tests/service.c
 	$(BUILD_DIR)/tests/service
+
+test-local-ips:
+	mkdir -p $(BUILD_DIR)/tests
 	$(CC) $(TEST_USER_FLAGS) -o $(BUILD_DIR)/tests/local_ips tests/local_ips.c
 	$(BUILD_DIR)/tests/local_ips
 	$(CC) $(TEST_USER_FLAGS) -DTEST_MAP_IPS -o $(BUILD_DIR)/tests/local_ips_map tests/local_ips.c
 	$(BUILD_DIR)/tests/local_ips_map
+
+test-blocks:
+	mkdir -p $(BUILD_DIR)/tests
 	$(CC) $(TEST_USER_FLAGS) -o $(BUILD_DIR)/tests/blocks tests/blocks.c
 	$(BUILD_DIR)/tests/blocks
+
+test-packets:
+	mkdir -p $(BUILD_DIR)/tests
 	$(CC) $(TEST_INCS) $(TEST_FLAGS) -DXDPFW_MEM_TIER=$(MEM_TIER_ID) $(OUTBOUND_PORT_FLAGS) -D__LIBXDP_STATIC__ -Wno-pass-failed -o $(BUILD_DIR)/tests/packets tests/packets.c
 	$(BUILD_DIR)/tests/packets
 
@@ -471,5 +494,5 @@ clean:
 	find $(BUILD_RULE_ADD_DIR) -type f ! -name ".*" -exec rm -f {} +
 	find $(BUILD_RULE_DEL_DIR) -type f ! -name ".*" -exec rm -f {} +
 
-.PHONY: all loader xdp rule_add rule_del libxdp libxdp_install libxdp_clean install clean test check-configs check-verifier check-xdp-env check-host
+.PHONY: all loader xdp rule_add rule_del libxdp libxdp_install libxdp_clean install clean test test-userspace test-maps test-cli test-service test-local-ips test-blocks test-packets check-configs check-verifier check-xdp-env check-host
 .DEFAULT: all
