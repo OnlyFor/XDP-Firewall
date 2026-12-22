@@ -265,9 +265,9 @@ static __always_inline long process_rule(u32 idx, void* data)
         }
     }
 
+    ctx->matched_id = filter->config_idx;
 #ifdef ENABLE_FILTER_LOGGING
     ctx->log = filter->log;
-    ctx->matched_id = filter->config_idx;
 #endif
 
     // Matched.

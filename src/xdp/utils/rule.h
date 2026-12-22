@@ -32,9 +32,9 @@ struct rule_ctx
     u64 flow_pps;
     u64 flow_bps;
 
+    u32 matched_id;
 #ifdef ENABLE_FILTER_LOGGING
     u8 log;
-    u32 matched_id;
 #endif
 
     struct iphdr* iph;
