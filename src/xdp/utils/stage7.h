@@ -345,6 +345,16 @@ static __always_inline int check_allow_guards(
 #if defined(ENABLE_OUTBOUND_BYPASS) || defined(ENABLE_TCP_INBOUND_SOCK_CHECK) || defined(ENABLE_PORT_SCAN_STRIKES)
     if (!exempt_per_ip_rl && has_l4_ports)
     {
+#ifdef ENABLE_ABUSE_EMPTY_CONN
+        // Drain any pending abuse ban armed by sock_ops (e.g. empty/444 closes) before
+        // any TCP/UDP/QUIC guard path can return XDP_CONTINUE or re-mint an inbound shield.
+        if (unlikely(abuse_pending_ban(iph, iph6, src_ip6, now)) &&
+            abuse_drop(stats, iph, iph6, src_ip6, dst_ip6, now, protocol,
+                       ntohs(src_port), ntohs(dst_port), 0, 0))
+        {
+            return XDP_DROP;
+        }
+#endif
 #if defined(ENABLE_TCP_INBOUND_SOCK_CHECK) || defined(ENABLE_PORT_SCAN_STRIKES)
         int inbound_state = INBOUND_TCP_OK;
 #endif
@@ -381,14 +391,6 @@ static __always_inline int check_allow_guards(
 #ifdef ENABLE_TCP_INBOUND_SOCK_CHECK
             if (inbound_state == INBOUND_TCP_ESTABLISHED)
             {
-#ifdef ENABLE_ABUSE_EMPTY_CONN
-                if (unlikely(abuse_pending_ban(iph, iph6, src_ip6, now)) &&
-                    abuse_drop(stats, iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP,
-                               ntohs(src_port), ntohs(dst_port), 0, 0))
-                {
-                    return XDP_DROP;
-                }
-#endif
                 return XDP_CONTINUE;
             }
             if (guard_mode)
@@ -444,24 +446,11 @@ static __always_inline int check_allow_guards(
 #ifdef ENABLE_ABUSE_HALF_SYN
         // A missing shield is only a heuristic. Never score a closed port as a listener,
         // and require the sock_ops passive-established refund callback to be attached.
-        if (unlikely(inbound_state == INBOUND_TCP_LISTEN_SYN && sockops_refund_active()))
+        if (unlikely(inbound_state == INBOUND_TCP_LISTEN_SYN && shield_ttl && sockops_refund_active()) &&
+            abuse_drop(stats, iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP,
+                       ntohs(src_port), ntohs(dst_port), ABUSE_WEIGHT_HALF_SYN, 1))
         {
-            if (shield_ttl)
-            {
-                if (abuse_drop(stats, iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP,
-                               ntohs(src_port), ntohs(dst_port), ABUSE_WEIGHT_HALF_SYN, 1))
-                {
-                    return XDP_DROP;
-                }
-            }
-#ifdef ENABLE_ABUSE_EMPTY_CONN
-            else if (unlikely(abuse_pending_ban(iph, iph6, src_ip6, now)) &&
-                     abuse_drop(stats, iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP,
-                                ntohs(src_port), ntohs(dst_port), 0, 0))
-            {
-                return XDP_DROP;
-            }
-#endif
+            return XDP_DROP;
         }
 #endif
 #endif
