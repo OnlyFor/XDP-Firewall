@@ -576,29 +576,34 @@ static void reload_failed(config__t *cfg)
                                "Automatic reload is disabled. Send SIGHUP to retry.");
 }
 
-static void preserve_startup_settings(config__t *live, config__t *candidate)
+static int preserve_startup_settings(config__t *live, config__t *candidate)
 {
+    int stale = 0;
     if (candidate->block_max_entries != live->block_max_entries ||
         candidate->block6_max_entries != live->block6_max_entries)
     {
         log_msg(live, 0, 1, "[WARNING] Changed block map capacity requires a restart.");
         candidate->block_max_entries = live->block_max_entries;
         candidate->block6_max_entries = live->block6_max_entries;
+        stale = 1;
     }
     if (candidate->preserve_blocks != live->preserve_blocks)
     {
         log_msg(live, 0, 1, "[WARNING] Changed preserve_blocks requires a restart.");
         candidate->preserve_blocks = live->preserve_blocks;
+        stale = 1;
     }
     if (candidate->strict_attach != live->strict_attach)
     {
         log_msg(live, 0, 1, "[WARNING] Changed strict_attach requires a restart.");
         candidate->strict_attach = live->strict_attach;
+        stale = 1;
     }
     if (candidate->pin_maps != live->pin_maps)
     {
         log_msg(live, 0, 1, "[WARNING] Changed pin_maps requires a restart. Keeping startup pin settings.");
         candidate->pin_maps = live->pin_maps;
+        stale = 1;
     }
     int changed = candidate->interfaces_cnt != live->interfaces_cnt;
     for (int i = 0; !changed && i < live->interfaces_cnt; i++)
@@ -613,7 +618,9 @@ static void preserve_startup_settings(config__t *live, config__t *candidate)
             live->interfaces[i] = NULL;
         }
         candidate->interfaces_cnt = live->interfaces_cnt;
+        stale = 1;
     }
+    return stale;
 }
 
 #ifdef ENABLE_ABUSE_HALF_SYN
@@ -650,18 +657,19 @@ static void close_filter_log(struct ring_buffer *rb)
 }
 #endif
 
-static void notify_active_status(int ready, int my_ips_stale, int half_syn_degraded)
+static void notify_active_status(int ready, int my_ips_stale, int startup_stale, int half_syn_degraded)
 {
-    char buf[160];
-    if (my_ips_stale && half_syn_degraded)
-        snprintf(buf, sizeof(buf), "STATUS=Active (half-syn disabled; restart required for my_ips/my_ip6s)%s",
-                 ready ? "\nREADY=1" : "");
-    else if (my_ips_stale)
-        snprintf(buf, sizeof(buf), "STATUS=Active (restart required for my_ips/my_ip6s)%s",
-                 ready ? "\nREADY=1" : "");
+    char buf[192];
+    const char *restart = (my_ips_stale && startup_stale) ? "restart required for my_ips/my_ip6s and startup settings"
+                        : my_ips_stale ? "restart required for my_ips/my_ip6s"
+                        : startup_stale ? "restart required for startup settings"
+                        : NULL;
+    if (half_syn_degraded && restart)
+        snprintf(buf, sizeof(buf), "STATUS=Active (half-syn disabled; %s)%s", restart, ready ? "\nREADY=1" : "");
+    else if (restart)
+        snprintf(buf, sizeof(buf), "STATUS=Active (%s)%s", restart, ready ? "\nREADY=1" : "");
     else if (half_syn_degraded)
-        snprintf(buf, sizeof(buf), "STATUS=Active (half-syn disabled)%s",
-                 ready ? "\nREADY=1" : "");
+        snprintf(buf, sizeof(buf), "STATUS=Active (half-syn disabled)%s", ready ? "\nREADY=1" : "");
     else
         snprintf(buf, sizeof(buf), "STATUS=Active%s", ready ? "\nREADY=1" : "");
     notify_service(buf);
@@ -1168,7 +1176,7 @@ int main(int argc, char *argv[])
 #else
     const int half_syn_degraded = 0;
 #endif
-    if (cont) notify_active_status(1, 0, half_syn_degraded);
+    if (cont) notify_active_status(1, 0, 0, half_syn_degraded);
 
     // Receive CPU count for stats map parsing.
     int cpus = libbpf_num_possible_cpus();
@@ -1182,6 +1190,7 @@ int main(int argc, char *argv[])
     // Create last updated variables.
     u64 last_update_check_ms = start_ms;
     int my_ips_stale = 0;
+    int startup_stale = 0;
     struct stat conf_stat;
 
     // Check if we're doing stats.
@@ -1334,7 +1343,7 @@ int main(int argc, char *argv[])
                         }
                         reset_stats_state();
                     }
-                    preserve_startup_settings(&cfg, &candidate);
+                    startup_stale = preserve_startup_settings(&cfg, &candidate);
                     free_cfg(&cfg);
                     cfg = candidate;
                     log_sync_sink(cfg.log_file);
@@ -1358,11 +1367,11 @@ int main(int argc, char *argv[])
                 if (!reload_ok)
                     notify_service("STATUS=Config reload failed; previous policy retained\nREADY=1");
                 else
-                    notify_active_status(1, my_ips_stale, half_syn_degraded);
+                    notify_active_status(1, my_ips_stale, startup_stale, half_syn_degraded);
             }
             else if (changed && reload_ok)
             {
-                notify_active_status(0, my_ips_stale, half_syn_degraded);
+                notify_active_status(0, my_ips_stale, startup_stale, half_syn_degraded);
             }
 
             // Update last updated variable.

@@ -102,8 +102,9 @@ static void check_attach(void)
 {
     static config__t cfg = {.interfaces = {"n1", "n1", "n2", "missing"}, .interfaces_cnt = 4};
     static config__t live = {.interfaces = {"n1", "n1", "n2", "missing"}, .interfaces_cnt = 4, .strict_attach = 1};
-    preserve_startup_settings(&live, &cfg);
+    assert(preserve_startup_settings(&live, &cfg) == 1);
     assert(cfg.strict_attach);
+    assert(preserve_startup_settings(&live, &cfg) == 0);
     int attached[MAX_INTERFACES] = {0};
     assert(attach_interfaces(&cfg, NULL, 0, attached, 1, 0) == EX_TEMPFAIL && !total);
     cfg.interfaces[3] = "n3";
