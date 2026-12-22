@@ -228,10 +228,22 @@ test-blocks:
 	$(CC) $(TEST_USER_FLAGS) -o $(BUILD_DIR)/tests/blocks tests/blocks.c
 	$(BUILD_DIR)/tests/blocks
 
-test-packets:
+test-packets: test-packets-outbound test-packets-prefilter test-packets-abuse
+
+test-packets-outbound:
 	mkdir -p $(BUILD_DIR)/tests
-	$(CC) $(TEST_INCS) $(TEST_FLAGS) -DXDPFW_MEM_TIER=$(MEM_TIER_ID) $(OUTBOUND_PORT_FLAGS) -D__LIBXDP_STATIC__ -Wno-pass-failed -o $(BUILD_DIR)/tests/packets tests/packets.c
-	$(BUILD_DIR)/tests/packets
+	$(CC) $(TEST_INCS) $(TEST_FLAGS) -DXDPFW_MEM_TIER=$(MEM_TIER_ID) $(OUTBOUND_PORT_FLAGS) -D__LIBXDP_STATIC__ -Wno-pass-failed -o $(BUILD_DIR)/tests/packets_outbound tests/packets_outbound.c
+	$(BUILD_DIR)/tests/packets_outbound
+
+test-packets-prefilter:
+	mkdir -p $(BUILD_DIR)/tests
+	$(CC) $(TEST_INCS) $(TEST_FLAGS) -DXDPFW_MEM_TIER=$(MEM_TIER_ID) $(OUTBOUND_PORT_FLAGS) -D__LIBXDP_STATIC__ -Wno-pass-failed -o $(BUILD_DIR)/tests/packets_prefilter tests/packets_prefilter.c
+	$(BUILD_DIR)/tests/packets_prefilter
+
+test-packets-abuse:
+	mkdir -p $(BUILD_DIR)/tests
+	$(CC) $(TEST_INCS) $(TEST_FLAGS) -DXDPFW_MEM_TIER=$(MEM_TIER_ID) $(OUTBOUND_PORT_FLAGS) -D__LIBXDP_STATIC__ -Wno-pass-failed -o $(BUILD_DIR)/tests/packets_abuse tests/packets_abuse.c
+	$(BUILD_DIR)/tests/packets_abuse
 
 # Check both rule loops and both LRU layouts without attaching or pinning. Requires
 # system libbpf development files and permission to load BPF programs.
@@ -278,7 +290,7 @@ check-configs:
 	run_cfg "no-quic (v4)" v4 -e 's|^#define ENABLE_QUIC_PREFILTER|// #define ENABLE_QUIC_PREFILTER|'; \
 	run_cfg "no-port-scan + unified-syn (v4)" v4 -e 's|^#define PORT_SCAN_STRIKES .*|#define PORT_SCAN_STRIKES 0|' -e 's|^#define TCP_SYN_IP_COLD_MAX_PPS .*|#define TCP_SYN_IP_COLD_MAX_PPS 0|'; \
 	run_cfg "no-half-syn (v4)" v4 -e 's|^#define ABUSE_WEIGHT_HALF_SYN .*|#define ABUSE_WEIGHT_HALF_SYN 0|'; \
-	$(CC) -I "$$tmp" $(TEST_INCS) -fsyntax-only tests/packets.c; \
+	$(CC) -I "$$tmp" $(TEST_INCS) -fsyntax-only tests/packets_abuse.c; \
 	run_cfg "no-abuse-strikes (v4)" v4 -e 's|^#define ABUSE_STRIKE_THRESHOLD .*|#define ABUSE_STRIKE_THRESHOLD 0|'; \
 	run_cfg "syn-block-0 (v4)" v4 -e 's|^#define TCP_SYN_IP_BLOCK_TIME .*|#define TCP_SYN_IP_BLOCK_TIME 0|'; \
 	run_cfg "no-inbound-sock (v4)" v4 -e 's|^#define ENABLE_TCP_INBOUND_SOCK_CHECK|// #define ENABLE_TCP_INBOUND_SOCK_CHECK|'; \
@@ -494,5 +506,5 @@ clean:
 	find $(BUILD_RULE_ADD_DIR) -type f ! -name ".*" -exec rm -f {} +
 	find $(BUILD_RULE_DEL_DIR) -type f ! -name ".*" -exec rm -f {} +
 
-.PHONY: all loader xdp rule_add rule_del libxdp libxdp_install libxdp_clean install clean test test-userspace test-maps test-cli test-service test-local-ips test-blocks test-packets check-configs check-verifier check-xdp-env check-host
+.PHONY: all loader xdp rule_add rule_del libxdp libxdp_install libxdp_clean install clean test test-userspace test-maps test-cli test-service test-local-ips test-blocks test-packets test-packets-outbound test-packets-prefilter test-packets-abuse check-configs check-verifier check-xdp-env check-host
 .DEFAULT: all

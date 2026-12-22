@@ -1,7 +1,5 @@
 // Reuse the packet harness with its own fresh maps and clock.
-#define main packet_tests_main
-#include "packets.c"
-#undef main
+#include "packets_harness.h"
 
 int compile_tcp_case(unsigned code, filter_t *out);
 
