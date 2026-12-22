@@ -1375,8 +1375,8 @@ int audit_filters(const config__t *cfg, u8 *dead)
     {
         if (!(quic[j].tcp & quic[j].udp)) continue;
         audit_info("Rules allow both cached TCP and UDP on QUIC_UDP_PORTS while ENABLE_ABUSE_HALF_SYN is active. "
-                   "HTTP/3 Happy Eyeballs races can occasionally abandon TCP SYNs without completing the handshake; "
-                   "set ABUSE_WEIGHT_HALF_SYN=0 in src/common/config.h if you observe false bans.");
+                   "HTTP/3 Happy Eyeballs races can occasionally abandon TCP SYNs or close zero-byte/short TCP preconnections; "
+                   "adjust ABUSE_WEIGHT_HALF_SYN, ABUSE_WEIGHT_EMPTY_CONN, or ABUSE_EMPTY_CONN_MAX_ACKED in src/common/config.h if you observe false bans.");
         break;
     }
 #endif
