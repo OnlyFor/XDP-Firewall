@@ -2120,6 +2120,9 @@ static void test_outbound_bypass(void)
         assert(run(ob_pkt, tcp4_len) == XDP_DROP);
         assert(mock_block_updates == prev_blocks);
         assert(mock_log_submits == prev_logs + 1);
+#ifdef ENABLE_OUTBOUND_BYPASS_LOG
+        assert(!mock_ob_log[0].used);
+#endif
         ob_tcp->source = htons(443);
         ob_tcp->dest = htons(OUTBOUND_PORT_MIN);
 #endif
@@ -2129,12 +2132,17 @@ static void test_outbound_bypass(void)
         filter.block_time = 0;
         assert(run(ob_pkt, tcp4_len) == XDP_DROP && mock_block_updates == prev_blocks);
         assert(lookup(&map_allow_ip, &ob_ip->saddr));
+#ifdef ENABLE_FILTER_LOGGING
+        // The shielded drop already used this rule's soft-drop sample.
+        assert(mock_log_submits == prev_logs + 1);
+#endif
         filter.block_time = 60;
         mock_block_failure = 1;
         u64 failures = counters.cnt[XDP_REASON_DROP_FILTER_BLOCK_FAILED];
         assert(run(ob_pkt, tcp4_len) == XDP_DROP);
         assert(counters.cnt[XDP_REASON_DROP_FILTER_BLOCK_FAILED] == failures + 1);
 #ifdef ENABLE_FILTER_LOGGING
+        assert(mock_log_submits == prev_logs + 2);
         assert(mock_log_event.flags == (FILTER_LOG_FLAG_RULE_SNAPSHOT | FILTER_LOG_FLAG_BLOCK_FAILED));
 #endif
         mock_block_failure = 0;
@@ -2227,6 +2235,9 @@ static void test_outbound_bypass(void)
         assert(mock_block_updates == prev_blocks);
         assert(mock_log_submits == prev_logs + 1);
         assert((mock_log_event.flags & FILTER_LOG_FLAG_BLOCK_SHIELDED) != 0);
+#ifdef ENABLE_OUTBOUND_BYPASS_LOG
+        assert(!mock_ob_log6[0].used);
+#endif
 #endif
 
         u128 sh_s6 = 0;
@@ -4228,6 +4239,9 @@ int main(void)
         // Second immediate packet from same non-blockable source is throttled.
         assert(run(priv4_pkt, p4_len) == XDP_DROP);
         assert(mock_log_submits == prev_priv_logs + 1);
+#if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_BYPASS_LOG)
+        assert(!mock_ob_log[0].used);
+#endif
 #endif
 
 #ifdef ENABLE_UDP_JUNK_FILTER

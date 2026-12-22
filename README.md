@@ -1049,11 +1049,16 @@ abuse bans can still produce events with all rule logging flags off.
 * Cache hits skip rule logging. A newly cached TCP admission can log
   immediately. Other eligible ALLOW events, including UDP cache fills,
   are sampled at most once per second per rule slot.
-* Soft rule drops and failed rule ban writes have separate one-second
-  sampling windows per slot. Shielded and non-blockable drops use the
-  outbound log cache when enabled, otherwise the soft-drop sampler.
+* Soft rule drops, shielded drops and drops from non-blockable sources
+  share one sample per second per rule slot across IPv4 and IPv6. Failed
+  ban writes have a separate one-second window per slot. The outbound
+  log cache is reserved for outbound bypass events.
 * An existing sufficient ban suppresses duplicate ban events. Intentional
   sampling does not increment `Logs dropped`.
+
+On orderly shutdown or startup rollback, the loader attempts to detach
+XDP before draining queued events. It limits the drain to 4,096 events
+in case an interface remains attached. A forced kill can lose queued logs.
 
 There is no global log rate limit. Monitor disk usage on busy hosts.
 To disable event logging at build time, comment out
