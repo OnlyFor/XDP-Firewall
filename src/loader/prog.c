@@ -1397,13 +1397,6 @@ int main(int argc, char *argv[])
     notify_service("STOPPING=1");
     log_msg(&cfg, 2, 0, "Cleaning up...");
 
-#if defined(ENABLE_FILTERS) && defined(ENABLE_FILTER_LOGGING)
-    if (rb)
-    {
-        ring_buffer__free(rb);
-    }
-#endif
-
     // Hold the writer lock through unpinning. Keep the pins and owner
     // available to ExecStopPost if shutdown is interrupted during save.
 #ifdef ENABLE_ABUSE_HALF_SYN
@@ -1443,6 +1436,18 @@ int main(int argc, char *argv[])
 
     if (owner >= 0) close(owner);
     if (lock >= 0) close(lock);
+
+#if defined(ENABLE_FILTERS) && defined(ENABLE_FILTER_LOGGING)
+    if (rb)
+    {
+        // Drain trailing events emitted before XDP detach. Bound the pass so a
+        // partial detach failure cannot stall shutdown.
+        for (int i = 0; i < 32 && ring_buffer__consume_n(rb, RB_POLL_BATCH) > 0; i++)
+            ;
+        ring_buffer__free(rb);
+        log_flush();
+    }
+#endif
 
     // Lastly, close the XDP program.
     xdp_program__close(prog);
