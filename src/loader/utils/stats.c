@@ -15,6 +15,7 @@ static struct timespec last_update_time = {0};
 static int has_last_sample = 0;
 static u64 last_cnt[XDP_REASON_MAX] = {0};
 static int has_last_filter_sample = 0;
+static u32 last_filter_gen = 0;
 static u64 last_filter_allow[MAX_FILTERS] = {0};
 static u64 last_filter_drop[MAX_FILTERS] = {0};
 enum { BAN_BUSY, BAN_FULL, BAN_ERROR_COUNT, BAN_APPLIED, BAN_CANCELLED, LOG_DROPPED, BAN_COUNTERS };
@@ -287,7 +288,7 @@ static void format_filter_breakdown(char *buf, size_t sz, const u64 *raw_rules, 
  *
  * @return 0 on success or 1 on failure.
  */
-int calc_stats_with_filters(int map_stats, int map_filter_stats, int cpus, int per_second, const char *log_file, u64 restored)
+int calc_stats_with_filters(int map_stats, int map_filter_stats, int map_policy, int cpus, int per_second, const char *log_file, u64 restored)
 {
     u32 key = 0;
 
@@ -395,15 +396,27 @@ int calc_stats_with_filters(int map_stats, int map_filter_stats, int cpus, int p
                              raw[XDP_REASON_ALLOW_FILTER] > 0 || filter_drop_raw > 0);
     if (need_filter_stats)
     {
-        filter_stats_t *fstats = calloc((size_t)cpus, sizeof(*fstats));
+        u32 generation = 0;
+        int policy_ok = 1;
+        if (map_policy >= 0)
+        {
+            u32 zero = 0;
+            if (bpf_map_lookup_elem(map_policy, &zero, &generation) != 0)
+            {
+                policy_ok = 0;
+            }
+        }
+        filter_stats_t *fstats = policy_ok ? calloc((size_t)cpus, sizeof(*fstats)) : NULL;
         if (fstats)
         {
             u64 cur_allow[MAX_FILTERS] = {0};
             u64 cur_drop[MAX_FILTERS] = {0};
+            u32 bank = (generation & 1) * MAX_FILTERS;
             int filter_ok = 1;
             for (u32 i = 0; i < MAX_FILTERS; i++)
             {
-                if (bpf_map_lookup_elem(map_filter_stats, &i, fstats) != 0)
+                u32 slot = bank + i;
+                if (bpf_map_lookup_elem(map_filter_stats, &slot, fstats) != 0)
                 {
                     filter_ok = 0;
                     break;
@@ -426,16 +439,20 @@ int calc_stats_with_filters(int map_stats, int map_filter_stats, int cpus, int p
                 {
                     if (has_last_filter_sample && elapsed_time > 0.0)
                     {
+                        int same_gen = (generation == last_filter_gen);
                         for (u32 i = 0; i < MAX_FILTERS; i++)
                         {
-                            raw_allow[i] = (cur_allow[i] >= last_filter_allow[i]) ? (cur_allow[i] - last_filter_allow[i]) : 0;
+                            u64 prev_a = same_gen ? last_filter_allow[i] : 0;
+                            u64 prev_d = same_gen ? last_filter_drop[i] : 0;
+                            raw_allow[i] = (cur_allow[i] >= prev_a) ? (cur_allow[i] - prev_a) : 0;
                             val_allow[i] = calc_pps(raw_allow[i], elapsed_time);
-                            raw_drop[i] = (cur_drop[i] >= last_filter_drop[i]) ? (cur_drop[i] - last_filter_drop[i]) : 0;
+                            raw_drop[i] = (cur_drop[i] >= prev_d) ? (cur_drop[i] - prev_d) : 0;
                             val_drop[i] = calc_pps(raw_drop[i], elapsed_time);
                         }
                     }
                     memcpy(last_filter_allow, cur_allow, sizeof(last_filter_allow));
                     memcpy(last_filter_drop, cur_drop, sizeof(last_filter_drop));
+                    last_filter_gen = generation;
                     has_last_filter_sample = 1;
                 }
                 else
@@ -706,5 +723,5 @@ int calc_stats_with_filters(int map_stats, int map_filter_stats, int cpus, int p
 
 int calc_stats(int map_stats, int cpus, int per_second, const char *log_file, u64 restored)
 {
-    return calc_stats_with_filters(map_stats, -1, cpus, per_second, log_file, restored);
+    return calc_stats_with_filters(map_stats, -1, -1, cpus, per_second, log_file, restored);
 }

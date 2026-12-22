@@ -34,6 +34,7 @@ int sync_local_ips(int map_fd, int enabled_fd, int family, char *const *ips, int
 // Hold the same policy writer lock across staging, side-map updates and commit.
 typedef struct { u32 generation; int changed; } filter_update_t;
 int stage_filters(int filters, int policy, config__t *cfg, int prune_dead, filter_update_t *update);
+int clear_filter_stats_bank(int map_filter_stats, u32 next_generation);
 int commit_filters(int policy, const filter_update_t *update);
 int update_filters(int map_filters, int map_policy, config__t *cfg);
 int update_filters_pruned(int map_filters, int map_policy, config__t *cfg);

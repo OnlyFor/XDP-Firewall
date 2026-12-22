@@ -772,6 +772,28 @@ done:
     return ret;
 }
 
+int clear_filter_stats_bank(int map_filter_stats, u32 next_generation)
+{
+    if (map_filter_stats < 0) return 0;
+    int cpus = libbpf_num_possible_cpus();
+    if (cpus < 1) return -1;
+    filter_stats_t *zeros = calloc((size_t)cpus, sizeof(*zeros));
+    if (!zeros) return -1;
+    u32 base = (next_generation & 1) * MAX_FILTERS;
+    int ret = 0;
+    for (u32 i = 0; i < MAX_FILTERS; i++)
+    {
+        u32 slot = base + i;
+        if (bpf_map_update_elem(map_filter_stats, &slot, zeros, BPF_ANY) != 0)
+        {
+            ret = -1;
+            break;
+        }
+    }
+    free(zeros);
+    return ret;
+}
+
 int commit_filters(int policy, const filter_update_t *update)
 {
     // The lock serializes writers. A stale candidate must never flip the
@@ -845,6 +867,15 @@ int update_pinned_filters(config__t *cfg)
     int policy = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_policy");
     filter_update_t update;
     int ret = (filters < 0 || policy < 0) ? -1 : stage_filters(filters, policy, cfg, 1, &update);
+    if (!ret && update.changed)
+    {
+        int fstats = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_filter_stats");
+        if (fstats >= 0)
+        {
+            clear_filter_stats_bank(fstats, update.generation + 1);
+            close(fstats);
+        }
+    }
     if (!ret) ret = commit_filters(policy, &update);
     if (ret) fprintf(stderr, "Failed to publish the new filter table.\n");
     else if (!update.changed) printf("Live filters unchanged (generation %u).\n", update.generation);

@@ -490,7 +490,7 @@ static int prepare_policy(struct xdp_program *prog, policy_maps_t *m, const conf
 #ifdef ENABLE_FILTERS
     m->filters = prepare_map(prog, "map_filters", BPF_MAP_TYPE_ARRAY, sizeof(u32), sizeof(filter_t), 2 * MAX_FILTERS);
     m->policy = prepare_map(prog, "map_policy", BPF_MAP_TYPE_ARRAY, sizeof(u32), sizeof(u32), 1);
-    m->filter_stats = prepare_map(prog, "map_filter_stats", BPF_MAP_TYPE_PERCPU_ARRAY, sizeof(u32), sizeof(filter_stats_t), MAX_FILTERS);
+    m->filter_stats = prepare_map(prog, "map_filter_stats", BPF_MAP_TYPE_PERCPU_ARRAY, sizeof(u32), sizeof(filter_stats_t), 2 * MAX_FILTERS);
     if (m->filters < 0 || m->policy < 0 || m->filter_stats < 0) return -1;
 #else
     if (bpf_object__find_map_by_name(get_bpf_obj(prog), "map_filters")) return -1;
@@ -565,6 +565,7 @@ static int apply_policy(policy_maps_t *m, config__t *next, config__t *old)
     }
 #endif
 #ifdef ENABLE_FILTERS
+    if (update.changed && m->filter_stats >= 0 && clear_filter_stats_bank(m->filter_stats, update.generation + 1)) goto failed;
     if (commit_filters(m->policy, &update)) goto failed;
 #endif
 #ifdef ENABLE_IP_RANGE_DROP
@@ -1432,7 +1433,7 @@ int main(int argc, char *argv[])
         {
             if (!cfg.no_stats)
             {
-                if (calc_stats_with_filters(map_stats, maps.filter_stats, cpus, cfg.stats_per_second, cfg.log_file, restored_total))
+                if (calc_stats_with_filters(map_stats, maps.filter_stats, maps.policy, cpus, cfg.stats_per_second, cfg.log_file, restored_total))
                 {
                     log_msg(&cfg, 1, 0, "[WARNING] Failed to calculate packet stats. Stats map FD => %d...", map_stats);
                 }

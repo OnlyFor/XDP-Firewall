@@ -856,7 +856,7 @@ static __always_inline int handle_filter_drop(
     (void)block_already;
 #endif
 
-    count_filter_stat(rule->matched_id, 0);
+    count_filter_stat(rule->bank + rule->matched_id, 0);
     return drop_with_reason(stats, shielded ? XDP_REASON_DROP_FILTER_SHIELDED :
                                    block_failed ? XDP_REASON_DROP_FILTER_BLOCK_FAILED : XDP_REASON_DROP_FILTER);
 }

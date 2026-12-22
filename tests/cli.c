@@ -14,11 +14,13 @@ static filter_t staged[MAX_FILTERS];
 static u32 staged_count;
 
 static int pin(const char *dir, const char *name);
+int libbpf_num_possible_cpus(void) { return 2; }
 int bpf_obj_get(const char *path)
 {
     const char *name = strrchr(path, '/') + 1;
     if (expect_block) return pin(NULL, name);
     if (!strcmp(name, "map_policy")) return policy_fd = dup(STDIN_FILENO);
+    if (!strcmp(name, "map_filter_stats")) { errno = ENOENT; return -1; }
     assert(!strcmp(name, "map_filters"));
     return filters_fd = dup(STDIN_FILENO);
 }

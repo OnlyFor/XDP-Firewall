@@ -267,6 +267,7 @@ static void check_sockops_shutdown(void)
 }
 #endif
 
+int libbpf_num_possible_cpus(void) { return 2; }
 int bpf_map_update_elem(int fd, const void *key, const void *value, __u64 flags)
 {
 #ifdef ENABLE_ABUSE_HALF_SYN
@@ -357,7 +358,7 @@ static void check_dual_stack_addresses(int manual_link_local)
 #endif
 
     policy_maps_t maps = {.my_ip = IP4, .my_ip6 = IP6, .arp = ARP_FLAG, .ndp = NDP_FLAG,
-                          .filters = FILTERS, .policy = GENERATION, .abuse_cfg = -1};
+                          .filters = FILTERS, .policy = GENERATION, .filter_stats = -1, .abuse_cfg = -1};
     memset(addresses, 0, sizeof(addresses));
     assert(!apply_policy(&maps, &cfg, NULL));
     check_address_maps(v4, v6);

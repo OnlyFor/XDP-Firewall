@@ -46,7 +46,7 @@ static lpm_trie_key_t range_key;
 static u64 mock_extra_drop = 0, mock_busy = 0, mock_full, mock_error, mock_applied, mock_cancelled, mock_log_dropped;
 static u64 mock_filter_allow_extra = 0, mock_filter_drop = 0, mock_filter_shielded = 0;
 static u64 mock_pass_bytes = 0, mock_drop_bytes = 0;
-static filter_stats_t mock_filter_stats[MAX_FILTERS];
+static filter_stats_t mock_filter_stats[2 * MAX_FILTERS];
 static int mock_rb_queued = 0;
 static int mock_rb_epfd = -1;
 static size_t mock_rb_last_max = 0;
@@ -115,7 +115,7 @@ int bpf_map_lookup_elem(int fd, const void *key, void *value)
     if (fd == 5)
     {
         u32 idx = *(const u32 *)key;
-        assert(idx < MAX_FILTERS);
+        assert(idx < 2 * MAX_FILTERS);
         filter_stats_t *fstats = value;
         for (int i = 0; i < possible_cpus; i++)
         {
@@ -1210,7 +1210,7 @@ static void test_maps(void)
         mock_filter_stats[2].allow = 100; // #3
         mock_filter_stats[7].drop = 420;  // #8
         mock_filter_stats[8].drop = 20;   // #9
-        assert(calc_stats_with_filters(3, 5, possible_cpus, 0, separate_log, 0) == 0);
+        assert(calc_stats_with_filters(3, 5, -1, possible_cpus, 0, separate_log, 0) == 0);
         recreated_fd = open(separate_log, O_RDONLY);
         assert(recreated_fd >= 0);
         off_t pos = lseek(recreated_fd, 0, SEEK_END);
@@ -1223,7 +1223,7 @@ static void test_maps(void)
         // When FILTER_SHIELDED is also present, rule drops attach after FILTER=(...) so totals stay consistent.
         mock_filter_shielded = 10;
         mock_filter_stats[7].drop = 430;
-        assert(calc_stats_with_filters(3, 5, possible_cpus, 0, separate_log, 0) == 0);
+        assert(calc_stats_with_filters(3, 5, -1, possible_cpus, 0, separate_log, 0) == 0);
         memset(buf, 0, sizeof(buf));
         assert(pread(recreated_fd, buf, sizeof(buf) - 1, pos) > 0);
         assert(strstr(buf, "FILTER_DROP:440,FILTER_SHIELDED:10") != NULL);
@@ -1235,7 +1235,7 @@ static void test_maps(void)
         memset(mock_filter_stats, 0, sizeof(mock_filter_stats));
         for (u32 r = 0; r < 10; r++) mock_filter_stats[r].drop = (u64)(r + 1) * 10;
         mock_filter_drop = 550;
-        assert(calc_stats_with_filters(3, 5, possible_cpus, 0, separate_log, 0) == 0);
+        assert(calc_stats_with_filters(3, 5, -1, possible_cpus, 0, separate_log, 0) == 0);
         memset(buf, 0, sizeof(buf));
         assert(pread(recreated_fd, buf, sizeof(buf) - 1, pos) > 0);
         assert(strstr(buf, "FILTER_DROP:550[#10:100,#9:90,#8:80,#7:70,#6:60,#5:50,#4:40,#3:30,+2]") != NULL);
@@ -1243,13 +1243,13 @@ static void test_maps(void)
 
         // Per-second delta mode with sub-1 PPS ("<1") formatting.
         reset_stats_state();
-        assert(calc_stats_with_filters(3, 5, possible_cpus, 1, separate_log, 0) == 0);
+        assert(calc_stats_with_filters(3, 5, -1, possible_cpus, 1, separate_log, 0) == 0);
         usleep(2100 * 1000);
         mock_filter_allow_extra += 1;
         mock_filter_stats[2].allow += 1;
         mock_filter_drop += 1;
         mock_filter_stats[8].drop += 1;
-        assert(calc_stats_with_filters(3, 5, possible_cpus, 1, separate_log, 0) == 0);
+        assert(calc_stats_with_filters(3, 5, -1, possible_cpus, 1, separate_log, 0) == 0);
         memset(buf, 0, sizeof(buf));
         assert(pread(recreated_fd, buf, sizeof(buf) - 1, pos) > 0);
         assert(strstr(buf, "FILTER_ALLOW:<1[#3:<1]") != NULL);

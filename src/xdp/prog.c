@@ -591,7 +591,7 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
 #ifdef ENABLE_FILTERS
     if (rule.matched)
     {
-        count_filter_stat(rule.matched_id, 1);
+        count_filter_stat(rule.bank + rule.matched_id, 1);
         return pass_with_reason(stats, XDP_REASON_ALLOW_FILTER);
     }
 #endif
