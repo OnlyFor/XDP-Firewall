@@ -6,7 +6,10 @@
 #include <sys/ioctl.h>
 #include <unistd.h>
 
-#define STATS_FILTER_TOP_N 8
+#define STATS_FILTER_DETAIL_BUF ((size_t)(STATS_FILTER_TOP_N) * 28U + 16U)
+#define STATS_ALLOW_DETAIL_BUF  (512U + STATS_FILTER_DETAIL_BUF)
+#define STATS_DROPS_DETAIL_BUF  (2048U + STATS_FILTER_DETAIL_BUF)
+#define STATS_LINE_BUF          (3072U + 2U * STATS_FILTER_DETAIL_BUF)
 
 static struct timespec last_update_time = {0};
 static int has_last_sample = 0;
@@ -170,10 +173,15 @@ static int cmp_filter_stat_item(const void *a, const void *b)
 
 static void format_filter_breakdown(char *buf, size_t sz, const u64 *raw_rules, const u64 *val_rules, int per_second)
 {
+    buf[0] = '\0';
+    if (STATS_FILTER_TOP_N <= 0)
+    {
+        return;
+    }
+
     struct filter_stat_item items[MAX_FILTERS];
     int count = 0;
 
-    buf[0] = '\0';
     for (u32 i = 0; i < MAX_FILTERS; i++)
     {
         if (raw_rules[i] == 0)
@@ -305,12 +313,12 @@ int calc_stats_with_filters(int map_stats, int map_filter_stats, int cpus, int p
         memcpy(ban_val, ban_total, sizeof(ban_val));
     }
 
-    char allow_rules_detail[256] = "";
-    char drop_rules_detail[256] = "";
+    char allow_rules_detail[STATS_FILTER_DETAIL_BUF] = "";
+    char drop_rules_detail[STATS_FILTER_DETAIL_BUF] = "";
     u64 filter_drop_raw = raw[XDP_REASON_DROP_FILTER] +
                           raw[XDP_REASON_DROP_FILTER_SHIELDED] +
                           raw[XDP_REASON_DROP_FILTER_BLOCK_FAILED];
-    int need_filter_stats = (map_filter_stats >= 0) &&
+    int need_filter_stats = (STATS_FILTER_TOP_N > 0) && (map_filter_stats >= 0) &&
                             (is_baseline || (per_second && !has_last_filter_sample) ||
                              raw[XDP_REASON_ALLOW_FILTER] > 0 || filter_drop_raw > 0);
     if (need_filter_stats)
@@ -415,7 +423,7 @@ int calc_stats_with_filters(int map_stats, int map_filter_stats, int cpus, int p
     u64 dropped_val = per_second ? calc_pps(dropped_raw, elapsed_time) : dropped_raw;
     u64 passed_val = per_second ? calc_pps(passed_raw, elapsed_time) : passed_raw;
 
-    char allow_detail[768] = "";
+    char allow_detail[STATS_ALLOW_DETAIL_BUF] = "";
     size_t allow_len = 0;
     if (allowed_raw > 0)
     {
@@ -464,7 +472,7 @@ int calc_stats_with_filters(int map_stats, int map_filter_stats, int cpus, int p
         }
     }
 
-    char drops_detail[2048] = "";
+    char drops_detail[STATS_DROPS_DETAIL_BUF] = "";
     size_t drops_len = 0;
     if (dropped_raw > 0)
     {
@@ -546,7 +554,7 @@ int calc_stats_with_filters(int map_stats, int map_filter_stats, int cpus, int p
     int is_tty = isatty(STDOUT_FILENO);
     if (is_tty)
     {
-        char tty_line[3584];
+        char tty_line[STATS_LINE_BUF];
         snprintf(tty_line, sizeof(tty_line),
                  "\033[1;32mAllowed:\033[0m %s%s  |  \033[1;31mDropped:\033[0m %s  |  \033[1;34mPassed:\033[0m %s%s%s%s",
                  allowed_str, allow_detail, dropped_str, passed_str, pass_detail,
@@ -585,7 +593,7 @@ int calc_stats_with_filters(int map_stats, int map_filter_stats, int cpus, int p
             last_logged_per_second = per_second;
             has_last_logged = 1;
 
-            char plain_line[3584];
+            char plain_line[STATS_LINE_BUF];
             snprintf(plain_line, sizeof(plain_line),
                      "[STATS] Allowed: %s%s  |  Dropped: %s  |  Passed: %s%s%s%s",
                      allowed_str, allow_detail, dropped_str, passed_str, pass_detail,

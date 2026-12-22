@@ -15,6 +15,12 @@
 // Decrease this value if you receive errors related to the BPF program being too large.
 #define MAX_FILTERS 1000
 
+// Maximum per-rule entries expanded inline for FILTER_ALLOW / FILTER_DROP in [STATS]
+// (sorted by hit count descending; 0 disables inline per-rule breakdown, 1..MAX_FILTERS).
+#ifndef STATS_FILTER_TOP_N
+#define STATS_FILTER_TOP_N 8
+#endif
+
 // Count packets dropped by an existing ban under DROP_BLOCK_MAP.
 #define DO_STATS_ON_BLOCK_MAP
 
