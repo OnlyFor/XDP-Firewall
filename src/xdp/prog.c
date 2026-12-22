@@ -619,6 +619,17 @@ int xdp_prog_main(struct xdp_md *ctx)
 }
 
 #ifdef ENABLE_ABUSE_HALF_SYN
+#ifdef ENABLE_ABUSE_EMPTY_CONN
+static __always_inline int sockops_had_real_exchange(const struct bpf_sock_ops *skops)
+{
+    if (skops->bytes_received == 0) return 0;
+#if ABUSE_EMPTY_CONN_MAX_ACKED > 0
+    if (skops->bytes_acked <= (u64)ABUSE_EMPTY_CONN_MAX_ACKED) return 0;
+#endif
+    return 1;
+}
+#endif
+
 SEC("sockops")
 int xdpfw_sockops(struct bpf_sock_ops *skops)
 {
@@ -653,7 +664,7 @@ int xdpfw_sockops(struct bpf_sock_ops *skops)
         else if (is_active) touch_outbound_shield(&map_allow_ip, &map_block, &saddr, bpf_ktime_get_coarse_ns());
 #endif
 #ifdef ENABLE_ABUSE_EMPTY_CONN
-        else abuse_empty_conn_impl(&map_abuse, &map_allow_ip, &saddr, skops->bytes_received > 0);
+        else abuse_empty_conn_impl(&map_abuse, &map_allow_ip, &saddr, sockops_had_real_exchange(skops));
 #endif
     }
     else if (skops->family == 10) // AF_INET6 (including dual-stack ::ffff:a.b.c.d)
@@ -670,7 +681,7 @@ int xdpfw_sockops(struct bpf_sock_ops *skops)
             else if (is_active) touch_outbound_shield(&map_allow_ip, &map_block, &w3, bpf_ktime_get_coarse_ns());
 #endif
 #ifdef ENABLE_ABUSE_EMPTY_CONN
-            else abuse_empty_conn_impl(&map_abuse, &map_allow_ip, &w3, skops->bytes_received > 0);
+            else abuse_empty_conn_impl(&map_abuse, &map_allow_ip, &w3, sockops_had_real_exchange(skops));
 #endif
         }
 #ifdef ENABLE_IPV6
@@ -685,7 +696,7 @@ int xdpfw_sockops(struct bpf_sock_ops *skops)
             else if (is_active) touch_outbound_shield(&map_allow_ip6, &map_block6, &src_ip6, bpf_ktime_get_coarse_ns());
 #endif
 #ifdef ENABLE_ABUSE_EMPTY_CONN
-            else abuse_empty_conn_impl(&map_abuse6, &map_allow_ip6, &src_ip6, skops->bytes_received > 0);
+            else abuse_empty_conn_impl(&map_abuse6, &map_allow_ip6, &src_ip6, sockops_had_real_exchange(skops));
 #endif
         }
 #endif

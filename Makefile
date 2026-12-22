@@ -151,6 +151,18 @@ else
 	$(error Invalid MEM_TIER='$(MEM_TIER)' (expected auto, 1g, 2g, 4g, or high))
 endif
 
+# Abuse strike profile preset (override with ABUSE_PROFILE=relaxed|balanced|strict).
+ABUSE_PROFILE ?= balanced
+ifeq ($(ABUSE_PROFILE), relaxed)
+	ABUSE_PROFILE_ID := 1
+else ifeq ($(ABUSE_PROFILE), balanced)
+	ABUSE_PROFILE_ID := 2
+else ifeq ($(ABUSE_PROFILE), strict)
+	ABUSE_PROFILE_ID := 3
+else
+	$(error Invalid ABUSE_PROFILE='$(ABUSE_PROFILE)' (expected relaxed, balanced, or strict))
+endif
+
 # Optional compile-time override for outbound ephemeral port range (e.g. `make OUTBOUND_PORT_MIN=38000 OUTBOUND_PORT_MAX=42999`).
 OUTBOUND_PORT_FLAGS :=
 ifdef OUTBOUND_PORT_MIN
@@ -164,8 +176,8 @@ endif
 # BPF ISA v4 requires Linux 6.6+ and Clang/LLVM 18+; override with `make xdp BPF_CPU=v3` for older kernels (5.3+).
 BPF_CPU ?= v4
 X86_FLAGS := $(if $(filter x86,$(ARCH)),-mprefer-vector-width=256)
-FLAGS = -g0 -O3 -ffast-math -march=$(MCPU) -mtune=$(MCPU) -flto -falign-functions=32 -falign-loops=32 $(X86_FLAGS) -DXDPFW_MEM_TIER=$(MEM_TIER_ID) $(OUTBOUND_PORT_FLAGS)
-FLAGS_XDP = -g -O2 -mcpu=$(BPF_CPU) -DXDPFW_MEM_TIER=$(MEM_TIER_ID) $(OUTBOUND_PORT_FLAGS)
+FLAGS = -g0 -O3 -ffast-math -march=$(MCPU) -mtune=$(MCPU) -flto -falign-functions=32 -falign-loops=32 $(X86_FLAGS) -DXDPFW_MEM_TIER=$(MEM_TIER_ID) -DABUSE_PROFILE=$(ABUSE_PROFILE_ID) $(OUTBOUND_PORT_FLAGS)
+FLAGS_XDP = -g -O2 -mcpu=$(BPF_CPU) -DXDPFW_MEM_TIER=$(MEM_TIER_ID) -DABUSE_PROFILE=$(ABUSE_PROFILE_ID) $(OUTBOUND_PORT_FLAGS)
 FLAGS_LOADER =
 LOADER_LIBS =
 

@@ -1063,18 +1063,29 @@ int main(void)
             sk_emp.bytes_received = 0;
             assert(xdpfw_sockops(&sk_emp) == 1 && !lookup(&map_abuse, &ab_src));
 
-            // Mixed malformed (+3) + 2 empty closes (+4) = 7; real data close refunds only empty (+4 -> 3).
+            // Mixed malformed (+3) + 2 empty/reject closes (+4) = 7; real exchange refunds only empty (+4 -> 3).
             assert(!abuse_strike_update(&map_abuse, &ab_src, ABUSE_WEIGHT_MALFORMED, mock_time_ns));
             sk_emp.args[1] = BPF_TCP_CLOSE;
             sk_emp.bytes_received = 0;
+            sk_emp.bytes_acked = 0;
             assert(xdpfw_sockops(&sk_emp) == 1);
+#if ABUSE_EMPTY_CONN_MAX_ACKED > 0
+            // Simulate Nginx ssl_reject_handshake (ClientHello received, 7-byte TLS Alert acked)
+            // and HTTP 444 (request received, 0 bytes acked).
+            sk_emp.bytes_received = 256;
+            sk_emp.bytes_acked = 7;
             assert(xdpfw_sockops(&sk_emp) == 1);
+#else
+            assert(xdpfw_sockops(&sk_emp) == 1);
+#endif
             abuse_state_t *st_emp = lookup(&map_abuse, &ab_src);
             assert(st_emp && abuse_points(st_emp) == ABUSE_WEIGHT_MALFORMED + 2 * ABUSE_WEIGHT_EMPTY_CONN &&
                    (u16)(st_emp->tally >> 32) == 2 * ABUSE_WEIGHT_EMPTY_CONN);
             sk_emp.bytes_received = 128;
+            sk_emp.bytes_acked = 256;
             assert(xdpfw_sockops(&sk_emp) == 1);
             assert(abuse_points(st_emp) == ABUSE_WEIGHT_MALFORMED && (u16)(st_emp->tally >> 32) == 0);
+            sk_emp.bytes_acked = 0;
 
             // Outbound-shielded peer is exempt from empty-close scoring.
             mock_reset_abuse();

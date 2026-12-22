@@ -296,17 +296,49 @@
 #define PORT_SCAN_BLOCK_TIME 900   // 触发封禁秒数
 #define PORT_SCAN_RL_MAX     4096  // 每个地址族的扫描计数 LRU 容量
 
-// 慢路径异常行为综合积分（Abuse Strike Counter；设为 0 即编译期关闭）：
-// 累计畸形协议包（+3）、孤儿 TCP 包（+2）与未护盾监听端口纯 SYN（+2，每来源每 3 秒至多一次）。
-#define ABUSE_STRIKE_THRESHOLD   10    // 窗口内触发封禁的积分阈值（>= 2 启用，0 = 关闭）
-#define ABUSE_STRIKE_WINDOW_SEC  60    // 统计时间窗口（秒）
-#define ABUSE_STRIKE_BLOCK_TIME  900   // 触发封禁秒数
+// 慢路径异常行为综合积分预设档位（可通过 `make ABUSE_PROFILE=relaxed|balanced|strict` 覆盖，或单独覆写下方各宏）：
+//   1 = relaxed  (宽松: 阈值 14 / 60s / 封 600s，适合多用户 CGNAT 或初期观察)
+//   2 = balanced (均衡: 阈值 10 / 60s / 封 900s，默认，5 次空连/拒握或 4 次畸形即封)
+//   3 = strict   (严格: 阈值  6 / 120s / 封 1800s，个人独享强拦截，3 次空连/拒握或 2 次畸形即封)
+#ifndef ABUSE_PROFILE
+#define ABUSE_PROFILE 2
+#endif
+#if ABUSE_PROFILE == 1
+#define ABUSE_DEFAULT_THRESHOLD  14
+#define ABUSE_DEFAULT_WINDOW_SEC 60
+#define ABUSE_DEFAULT_BLOCK_TIME 600
+#elif ABUSE_PROFILE == 2
+#define ABUSE_DEFAULT_THRESHOLD  10
+#define ABUSE_DEFAULT_WINDOW_SEC 60
+#define ABUSE_DEFAULT_BLOCK_TIME 900
+#elif ABUSE_PROFILE == 3
+#define ABUSE_DEFAULT_THRESHOLD  6
+#define ABUSE_DEFAULT_WINDOW_SEC 120
+#define ABUSE_DEFAULT_BLOCK_TIME 1800
+#else
+#error "ABUSE_PROFILE must be 1 (relaxed), 2 (balanced), or 3 (strict)"
+#endif
+
+// 慢路径异常行为综合积分（Abuse Strike Counter；ABUSE_STRIKE_THRESHOLD 设为 0 即编译期关闭）：
+// 累计畸形协议包（+3）、被丢弃的孤儿 TCP 包（+2）、未护盾监听端口纯 SYN（+2，3s 冷却）及 sock_ops 空连/拒握（+2）。
+#ifndef ABUSE_STRIKE_THRESHOLD
+#define ABUSE_STRIKE_THRESHOLD   ABUSE_DEFAULT_THRESHOLD   // 窗口内触发封禁的积分阈值（>= 2 启用，0 = 关闭）
+#endif
+#ifndef ABUSE_STRIKE_WINDOW_SEC
+#define ABUSE_STRIKE_WINDOW_SEC  ABUSE_DEFAULT_WINDOW_SEC  // 统计时间窗口（秒）
+#endif
+#ifndef ABUSE_STRIKE_BLOCK_TIME
+#define ABUSE_STRIKE_BLOCK_TIME  ABUSE_DEFAULT_BLOCK_TIME  // 触发封禁秒数
+#endif
 #define ABUSE_STRIKE_RL_MAX      8192  // 每个地址族的异常积分 LRU 容量
 #define ABUSE_WEIGHT_MALFORMED   3
 #define ABUSE_WEIGHT_ORPHAN      2
 #define ABUSE_WEIGHT_HALF_SYN    2     // 0 = 仅关闭半连接计分与 sock_ops（如 HTTP/3 竞速敏感场景）
 #ifndef ABUSE_WEIGHT_EMPTY_CONN
-#define ABUSE_WEIGHT_EMPTY_CONN  2     // 0 = 关闭 sock_ops 零字节空连接检测（0 字节断开加分，有数据收发退还）
+#define ABUSE_WEIGHT_EMPTY_CONN  2     // 0 = 关闭 sock_ops 空连/拒握检测（0 字节或短回包断开加分，正常交互退还）
+#endif
+#ifndef ABUSE_EMPTY_CONN_MAX_ACKED
+#define ABUSE_EMPTY_CONN_MAX_ACKED 16  // <= 此回包字节数视为拒握/444 异常断开（如 7B TLS Alert / 0B HTTP 444），0 = 仅检测 0 字节请求
 #endif
 
 #include <common/config_check.h>
