@@ -328,10 +328,6 @@ int main(int argc, char *argv[])
                     (cfg.filters_cnt - cfg_idx) * sizeof(cfg.filters[0]));
             cfg.filters[cfg.filters_cnt] = (filter_rule_cfg_t){0};
         }
-        else
-        {
-            warn_unsaved_filters(cli.cfg_file);
-        }
 
         // Update filters.
         fprintf(stdout, "Updating filters...\n");
