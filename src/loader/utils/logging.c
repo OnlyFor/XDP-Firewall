@@ -520,10 +520,13 @@ int hdl_filters_rb_event(void* ctx, void* data, size_t sz)
         if (reason == (unsigned int)XDP_REASON_DROP_TCP_SYN_IP_RL ||
             reason == (unsigned int)XDP_REASON_DROP_UDP_QUIC_IP_RL)
         {
-            int block_time = 0;
+            u32 block_time = e->rule_time;
+            if (!block_time)
+            {
 #ifdef TCP_SYN_IP_BLOCK_TIME
-            block_time = TCP_SYN_IP_BLOCK_TIME;
+                block_time = TCP_SYN_IP_BLOCK_TIME;
 #endif
+            }
             // The tag identifies the triggering packet. Both use the same per-IP bucket.
             const char *tag = reason == (unsigned int)XDP_REASON_DROP_TCP_SYN_IP_RL ? "SYN_RL" : "QUIC_RL";
 #ifdef ENABLE_QUIC_PREFILTER
@@ -531,7 +534,7 @@ int hdl_filters_rb_event(void* ctx, void* data, size_t sz)
 #else
             const char *bucket = "SYN";
 #endif
-            log_event_msg(cfg, "[%s %u:%s] Blocked %s packet '%s:%d' => '%s:%d' (%s PPS => %llu, Block Time => %d, length => %d)...",
+            log_event_msg(cfg, "[%s %u:%s] Blocked %s packet '%s:%d' => '%s:%d' (%s PPS => %llu, Block Time => %u, length => %d)...",
                           tag, reason, meta->name, protocol_str,
                           src_ip_str, ntohs(e->src_port), dst_ip_str, ntohs(e->dst_port),
                           bucket, e->ip_pps, block_time, e->length);
@@ -540,11 +543,14 @@ int hdl_filters_rb_event(void* ctx, void* data, size_t sz)
 
         if (reason == (unsigned int)XDP_REASON_DROP_ICMP_IP_RL)
         {
-            int block_time = 0;
+            u32 block_time = e->rule_time;
+            if (!block_time)
+            {
 #ifdef ICMP_IP_BLOCK_TIME
-            block_time = ICMP_IP_BLOCK_TIME;
+                block_time = ICMP_IP_BLOCK_TIME;
 #endif
-            log_event_msg(cfg, "[ICMP_RL %u:%s] Blocked %s packet '%s:%d' => '%s:%d' (ICMP PPS => %llu, Block Time => %d, length => %d)...",
+            }
+            log_event_msg(cfg, "[ICMP_RL %u:%s] Blocked %s packet '%s:%d' => '%s:%d' (ICMP PPS => %llu, Block Time => %u, length => %d)...",
                           reason, meta->name, protocol_str,
                           src_ip_str, ntohs(e->src_port), dst_ip_str, ntohs(e->dst_port),
                           e->ip_pps, block_time, e->length);
@@ -553,11 +559,14 @@ int hdl_filters_rb_event(void* ctx, void* data, size_t sz)
 
         if (reason == (unsigned int)XDP_REASON_DROP_UDP_UNCONN_HARD)
         {
-            int block_time = 0;
+            u32 block_time = e->rule_time;
+            if (!block_time)
+            {
 #ifdef OUTBOUND_UDP_UNCONN_BLOCK_TIME
-            block_time = OUTBOUND_UDP_UNCONN_BLOCK_TIME;
+                block_time = OUTBOUND_UDP_UNCONN_BLOCK_TIME;
 #endif
-            log_event_msg(cfg, "[UDP_UNCONN_RL %u:%s] Blocked %s packet '%s:%d' => '%s:%d' (IP PPS => %llu [PPS/BPS limit], Block Time => %d, length => %d)...",
+            }
+            log_event_msg(cfg, "[UDP_UNCONN_RL %u:%s] Blocked %s packet '%s:%d' => '%s:%d' (IP PPS => %llu [PPS/BPS limit], Block Time => %u, length => %d)...",
                           reason, meta->name, protocol_str,
                           src_ip_str, ntohs(e->src_port), dst_ip_str, ntohs(e->dst_port),
                           e->ip_pps, block_time, e->length);
