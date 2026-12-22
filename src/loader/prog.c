@@ -528,9 +528,26 @@ static int apply_policy(policy_maps_t *m, config__t *next, config__t *old)
 {
 #ifdef ENABLE_FILTERS
     // Validation, auditing and all inactive bank writes must finish before
-    // touching the live address and range maps.
+    // touching the live address and range maps. On reload, audit against the
+    // live startup interfaces since interface edits do not take effect until restart.
     filter_update_t update;
-    if (stage_filters(m->filters, m->policy, next, 1, &update)) return -1;
+    int stage_rc;
+    if (old)
+    {
+        char *saved_ifs[MAX_INTERFACES];
+        int saved_cnt = next->interfaces_cnt;
+        memcpy(saved_ifs, next->interfaces, sizeof(saved_ifs));
+        memcpy(next->interfaces, old->interfaces, sizeof(next->interfaces));
+        next->interfaces_cnt = old->interfaces_cnt;
+        stage_rc = stage_filters(m->filters, m->policy, next, 1, &update);
+        memcpy(next->interfaces, saved_ifs, sizeof(saved_ifs));
+        next->interfaces_cnt = saved_cnt;
+    }
+    else
+    {
+        stage_rc = stage_filters(m->filters, m->policy, next, 1, &update);
+    }
+    if (stage_rc) return -1;
 #endif
     int v4_done = 0, v6_done = 0;
 #ifdef ENABLE_ABUSE_STRIKES
