@@ -740,7 +740,7 @@ static __always_inline int handle_filter_drop(
     (void)iph6;
     (void)src_ip6;
     (void)dst_ip6;
-#elif !defined(ENABLE_PORT_SCAN_STRIKES) && (!defined(ENABLE_FILTER_LOGGING) || !defined(ENABLE_OUTBOUND_BYPASS) || !defined(ENABLE_OUTBOUND_BYPASS_LOG))
+#elif !defined(ENABLE_PORT_SCAN_STRIKES)
     (void)dst_ip6;
 #endif
 #ifndef ENABLE_ALLOW_CACHE
@@ -804,20 +804,10 @@ static __always_inline int handle_filter_drop(
     if (rule->log > 0 && !block_already)
     {
         int should_log = 1;
-        if (shielded || block_skipped)
+        if (shielded || block_skipped || block_failed || !rule->block_time)
         {
-            // Throttle non-banned drop logs (shielded peers & non-blockable internal/local sources)
-            // per (src_ip, dst_ip, 0, 0, protocol) via map_outbound_log so repeated packets cannot
-            // flood the ringbuf.
-#if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_BYPASS_LOG)
-            should_log = outbound_log_cache_check(iph, iph6, src_ip6, dst_ip6,
-                                                    0, 0, protocol, now, 0);
-#else
-            should_log = sample_drop_log(rule->matched_id, 0, now);
-#endif
-        }
-        else if (block_failed || !rule->block_time)
-        {
+            // Keep map_outbound_log dedicated to outbound bypass deduplication.
+            // Throttle non-banned drop logs per rule slot via sample_drop_log().
             should_log = sample_drop_log(rule->matched_id, block_failed, now);
         }
         if (should_log)

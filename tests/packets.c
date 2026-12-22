@@ -2099,7 +2099,7 @@ static void test_outbound_bypass(void)
         mock_generation++; // A new rule table must not remove a socket-derived grant.
         // 1. Socket closes (mock_has_sock = 0): late in-flight packet to OUTBOUND_PORT_MIN
         //    drops via filter, does NOT insert the shielded peer into map_block, flags the log event,
-        //    and throttles immediate duplicate shielded logs via map_outbound_log.
+        //    and throttles immediate duplicate shielded logs via sample_drop_log without touching map_outbound_log.
         mock_reset_ob_log();
         mock_has_sock = 0;
         int prev_blocks = mock_block_updates;
@@ -2114,7 +2114,7 @@ static void test_outbound_bypass(void)
         assert(!(mock_log_event.flags & FILTER_LOG_FLAG_RULE_ALLOW));
         assert((mock_log_event.flags & FILTER_LOG_FLAG_BLOCK_SHIELDED) != 0);
         // Immediate second shielded stray packet (even with different sport/dport) is throttled
-        // per (src_ip, dst_ip, 0, 0, protocol) so port scanning cannot flood logs.
+        // per rule slot without evicting entries from map_outbound_log.
         ob_tcp->source = htons(54321);
         ob_tcp->dest = htons(OUTBOUND_PORT_MIN + 1);
         assert(run(ob_pkt, tcp4_len) == XDP_DROP);
@@ -2220,13 +2220,11 @@ static void test_outbound_bypass(void)
         assert(run(ob_pkt, sh_tcp6_len) == XDP_DROP);
         assert(mock_block_updates == prev_blocks);
 #ifdef ENABLE_FILTER_LOGGING
-#ifndef ENABLE_OUTBOUND_BYPASS_LOG
-        // The fallback sampler shares the IPv4 rule slot across families.
+        // Shielded drop logs use sample_drop_log(), sharing the rule slot across families.
         assert(mock_log_submits == prev_logs);
         mock_time_ns += NANO_TO_SEC;
         assert(run(ob_pkt, sh_tcp6_len) == XDP_DROP);
         assert(mock_block_updates == prev_blocks);
-#endif
         assert(mock_log_submits == prev_logs + 1);
         assert((mock_log_event.flags & FILTER_LOG_FLAG_BLOCK_SHIELDED) != 0);
 #endif
@@ -4194,7 +4192,7 @@ int main(void)
     // Stage 1 IPv6 L3 parity (hop_limit == 0, loopback ::1) and Stage 7 blocklist guardrails
     // (private/link-local/ULA sources are dropped by rule, never inserted into map_block/map_block6).
     {
-        filter = (filter_t){.set = 1, .log = 1, .action = 0, .block_time = 120};
+        filter = (filter_t){.set = 1, .log = 1, .action = 0, .block_time = 120, .config_idx = 1};
         mock_reset_ob_log();
 
         // 1) IPv4 private/metadata source (169.254.169.254) hitting Stage 7 DROP+block_time:
@@ -4224,14 +4222,12 @@ int main(void)
         assert(run(priv4_pkt, p4_len) == XDP_DROP);
         assert(counters.cnt[XDP_REASON_DROP_FILTER] == prev_flt + 1);
         assert(mock_block_updates == prev_blk);
-#if defined(ENABLE_FILTER_LOGGING) && defined(ENABLE_OUTBOUND_BYPASS_LOG)
+#ifdef ENABLE_FILTER_LOGGING
         assert(mock_log_submits == prev_priv_logs + 1);
         assert((mock_log_event.flags & FILTER_LOG_FLAG_BLOCK_SKIPPED) != 0);
         // Second immediate packet from same non-blockable source is throttled.
         assert(run(priv4_pkt, p4_len) == XDP_DROP);
         assert(mock_log_submits == prev_priv_logs + 1);
-#elif defined(ENABLE_FILTER_LOGGING)
-        assert(mock_log_submits == prev_priv_logs);
 #endif
 
 #ifdef ENABLE_UDP_JUNK_FILTER
