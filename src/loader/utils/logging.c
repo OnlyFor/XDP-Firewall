@@ -126,6 +126,7 @@ void log_sync_sink(const char* log_path)
         free(log_sink.path);
         log_sink.path = log_path ? strdup(log_path) : NULL;
     }
+    log_sink.fp_last_check_ms = 0;
     log_sink.fp_has_fail = 0;
     log_sink.fp_last_fail_ms = 0;
 
@@ -568,7 +569,9 @@ int hdl_filters_rb_event(void* ctx, void* data, size_t sz)
             u32 block_time = e->rule_time;
             if (!block_time)
             {
-#ifdef PORT_SCAN_BLOCK_TIME
+#ifdef ENABLE_ABUSE_STRIKES
+                block_time = abuse_cfg_for_profile(cfg ? cfg->abuse_profile : 0).block_time;
+#elif defined(PORT_SCAN_BLOCK_TIME)
                 block_time = PORT_SCAN_BLOCK_TIME;
 #endif
             }
@@ -593,7 +596,9 @@ int hdl_filters_rb_event(void* ctx, void* data, size_t sz)
         u32 block_time = e->rule_time;
         if (!block_time)
         {
-#ifdef JUNK_FILTER_BLOCK_TIME
+#if defined(ENABLE_ABUSE_STRIKES) && defined(JUNK_FILTER_BLOCK_TIME) && (JUNK_FILTER_BLOCK_TIME > 0)
+            block_time = abuse_cfg_for_profile(cfg ? cfg->abuse_profile : 0).block_time;
+#elif defined(JUNK_FILTER_BLOCK_TIME)
             block_time = JUNK_FILTER_BLOCK_TIME;
 #endif
         }

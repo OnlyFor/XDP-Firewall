@@ -147,7 +147,7 @@
 #define ICMP_GLOBAL_MAX_PPS      200       // 全局 ICMP/ICMPv6 总上限（PPS），0 = 关闭
 
 #if defined(ENABLE_UDP_JUNK_FILTER) || defined(ENABLE_TCP_JUNK_FILTER)
-#define JUNK_FILTER_BLOCK_TIME 900         // TCP/UDP 前置过滤直接封禁秒数，0 = 只丢弃
+#define JUNK_FILTER_BLOCK_TIME 900         // TCP/UDP 前置过滤直接封禁秒数，0 = 只丢弃（开启 ENABLE_ABUSE_STRIKES 时实际封禁时长随 abuse_profile 联动）
 
 // 高频核心业务目的端口短路：跳过 Stage 5/6 垃圾目的端口列表检查，不可与下方 JUNK_PORTS 重叠
 #define HOT_TCP_PORTS(F, ...) \
@@ -293,7 +293,7 @@
 // 覆盖 block_time == 0 通用软丢弃规则及未监听 TCP/UDP 端口（豁免白名单、护盾、出站临时端口）。
 #define PORT_SCAN_STRIKES    3     // 固定窗口内触发封禁的计分次数（>= 2 启用，0 = 关闭）
 #define PORT_SCAN_WINDOW_SEC 600   // 统计时间窗口（秒）
-#define PORT_SCAN_BLOCK_TIME 900   // 触发封禁秒数
+#define PORT_SCAN_BLOCK_TIME 900   // 触发封禁秒数（开启 ENABLE_ABUSE_STRIKES 时实际封禁时长随 abuse_profile 联动）
 #define PORT_SCAN_RL_MAX     4096  // 每个地址族的扫描计数 LRU 容量
 
 // 慢路径异常行为综合积分预设档位（可通过 `make ABUSE_PROFILE=relaxed|balanced|strict` 覆盖，或单独覆写下方各宏）：
