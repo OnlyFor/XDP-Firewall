@@ -941,6 +941,11 @@ int get_map_fd_pin(const char* pin_dir, const char* map_name)
         if (info.type != BPF_MAP_TYPE_ARRAY || info.key_size != sizeof(u32) ||
             info.value_size != sizeof(u32) || info.max_entries != 1) goto invalid;
     }
+    else if (!strcmp(map_name, "map_filter_stats"))
+    {
+        if (info.type != BPF_MAP_TYPE_PERCPU_ARRAY || info.key_size != sizeof(u32) ||
+            info.value_size != sizeof(filter_stats_t) || info.max_entries != 2 * MAX_FILTERS) goto invalid;
+    }
     else if (IS_PEER_PIN(map_name, udp_id))
     {
         u32 key = !strcmp(map_name, PEER_PIN(udp_id, 1)) ? sizeof(u128) : sizeof(u32);
