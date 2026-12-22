@@ -504,7 +504,13 @@ install:
 		echo "[WARNING] /etc/systemd/system/xdpfw.service differs from other/xdpfw.service; update it and run 'systemctl daemon-reload' (needed for RuntimeDirectory=xdpfw & --cleanup-service)." >&2; \
 	fi
 
-	@if [ -d /etc/logrotate.d ] && [ ! -e /etc/logrotate.d/xdpfw ]; then cp other/xdpfw.logrotate /etc/logrotate.d/xdpfw; fi
+	@if [ -d /etc/logrotate.d ]; then \
+		if [ ! -e /etc/logrotate.d/xdpfw ]; then \
+			cp other/xdpfw.logrotate /etc/logrotate.d/xdpfw; \
+		elif ! cmp -s other/xdpfw.logrotate /etc/logrotate.d/xdpfw; then \
+			echo "[WARNING] /etc/logrotate.d/xdpfw differs from other/xdpfw.logrotate; review and update it if needed." >&2; \
+		fi; \
+	fi
 
 	install -m 0755 $(BUILD_LOADER_DIR)/$(LOADER_OUT) /usr/bin/$(LOADER_OUT)
 	install -m 0755 $(BUILD_RULE_ADD_DIR)/$(RULE_ADD_OUT) /usr/bin/$(RULE_ADD_OUT)
