@@ -1,6 +1,12 @@
 CC = clang
-MCPU ?= $(or $(shell gcc -march=native -Q --help=target 2>/dev/null | awk '/-mtune=/{print $$NF; exit}'),native)
 ARCH := $(shell uname -m | sed 's/x86_64/x86/')
+ifeq ($(filter aarch64 arm64,$(ARCH)),)
+MCPU ?= $(or $(shell gcc -march=native -Q --help=target 2>/dev/null | awk '/-mtune=/{print $$NF; exit}'),native)
+CPU_FLAGS := -march=$(MCPU) -mtune=$(MCPU)
+else
+MCPU ?= $(or $(shell gcc -mcpu=native -Q --help=target 2>/dev/null | awk '/-mcpu=/{print $$NF; exit}'),native)
+CPU_FLAGS := -mcpu=$(MCPU)
+endif
 
 LIBXDP_STATIC ?= 1
 CUSTOM_STATIC ?= 0
@@ -182,7 +188,7 @@ FORCE_UNIT ?= 0
 # BPF ISA v4 requires Linux 6.6+ and Clang/LLVM 18+; override with `make xdp BPF_CPU=v3` for older kernels (5.3+).
 BPF_CPU ?= v4
 X86_FLAGS := $(if $(filter x86,$(ARCH)),-mprefer-vector-width=256)
-FLAGS = -g0 -O3 -ffast-math -march=$(MCPU) -mtune=$(MCPU) -flto -falign-functions=32 -falign-loops=32 $(X86_FLAGS) -DXDPFW_MEM_TIER=$(MEM_TIER_ID) -DABUSE_PROFILE=$(ABUSE_PROFILE_ID) $(OUTBOUND_PORT_FLAGS)
+FLAGS = -g0 -O3 -ffast-math $(CPU_FLAGS) -flto -falign-functions=32 -falign-loops=32 $(X86_FLAGS) -DXDPFW_MEM_TIER=$(MEM_TIER_ID) -DABUSE_PROFILE=$(ABUSE_PROFILE_ID) $(OUTBOUND_PORT_FLAGS)
 FLAGS_XDP = -g -O2 -mcpu=$(BPF_CPU) -DXDPFW_MEM_TIER=$(MEM_TIER_ID) -DABUSE_PROFILE=$(ABUSE_PROFILE_ID) $(OUTBOUND_PORT_FLAGS)
 FLAGS_LOADER =
 LOADER_LIBS =
@@ -402,6 +408,7 @@ check-xdp-env:
 			fi; \
 		fi; \
 		if [ "$$run_priv" != "NO_PRIV" ]; then \
+			PATH="$$PATH:/usr/local/sbin:/usr/sbin:/sbin"; export PATH; \
 			read_rules() { $$run_priv "$$@" 2>/dev/null || echo "[WARNING] Cannot inspect $$*" >&2; }; \
 			nat_hits=$$( { \
 				found=0; \
@@ -432,7 +439,8 @@ check-xdp-env:
 			fi; \
 		fi; \
 	fi
-	@if [ "$(SKIP_KERNEL_CHECK)" != "1" ] && command -v ss >/dev/null 2>&1; then \
+	@PATH="$$PATH:/usr/local/sbin:/usr/sbin:/sbin"; export PATH; \
+	if [ "$(SKIP_KERNEL_CHECK)" != "1" ] && command -v ss >/dev/null 2>&1; then \
 		ob_defs=$$($(XDP_CONFIG_DEFS)); \
 		if printf '%s\n' "$$ob_defs" | grep -q '^#define ENABLE_OUTBOUND_BYPASS'; then \
 			ob_min=$$(printf '%s\n' "$$ob_defs" | awk '/^#define OUTBOUND_PORT_MIN / {print $$3}'); \
@@ -508,27 +516,35 @@ libxdp_clean:
 	$(MAKE) -C $(XDP_TOOLS_DIR) clean
 	$(MAKE) -C $(LIBBPF_SRC) clean
 
-$(BUILD_DIR)/xdpfw-port-tune: scripts/xdpfw-port-tune.sh src/common/config.h
-	@mkdir -p $(BUILD_DIR)
-	@defs=$$($(XDP_CONFIG_DEFS)); \
+port-tune: scripts/xdpfw-port-tune.sh src/common/config.h
+	@set -e; \
+	mkdir -p $(BUILD_DIR); \
+	defs=$$($(XDP_CONFIG_DEFS)); \
 	has_ob=0; \
 	if printf '%s\n' "$$defs" | grep -Eq '^#define ENABLE_OUTBOUND_BYPASS([[:space:]]|$$)'; then has_ob=1; fi; \
 	low=$$(printf '%s\n' "$$defs" | awk '/^#define OUTBOUND_PORT_MIN / {print $$3; exit}'); \
 	high=$$(printf '%s\n' "$$defs" | awk '/^#define OUTBOUND_PORT_MAX / {print $$3; exit}'); \
 	ts=$$(printf '%s\n' "$$defs" | awk '/^#define OUTBOUND_TCP_TIMESTAMPS / {print $$3; exit}'); \
 	tw=$$(printf '%s\n' "$$defs" | awk '/^#define OUTBOUND_TCP_TW_REUSE / {print $$3; exit}'); \
+	tmp=$$(mktemp $(BUILD_DIR)/xdpfw-port-tune.XXXXXX); \
+	trap 'rm -f "$$tmp"' EXIT; \
 	sed -e "s|^DEFAULT_ENABLED=.*|DEFAULT_ENABLED=$$has_ob|" \
 	    -e "s|^DEFAULT_LOW=.*|DEFAULT_LOW=$${low:-42000}|" \
 	    -e "s|^DEFAULT_HIGH=.*|DEFAULT_HIGH=$${high:-43999}|" \
 	    -e "s|^DEFAULT_TIMESTAMPS=.*|DEFAULT_TIMESTAMPS=$${ts:-1}|" \
 	    -e "s|^DEFAULT_TW_REUSE=.*|DEFAULT_TW_REUSE=$${tw:-1}|" \
-	    scripts/xdpfw-port-tune.sh > $(BUILD_DIR)/xdpfw-port-tune
-	@chmod 0755 $(BUILD_DIR)/xdpfw-port-tune
+	    scripts/xdpfw-port-tune.sh > "$$tmp"; \
+	chmod 0755 "$$tmp"; \
+	mv -f "$$tmp" $(BUILD_DIR)/xdpfw-port-tune
 
-port-tune: $(BUILD_DIR)/xdpfw-port-tune
+$(BUILD_DIR)/xdpfw-port-tune: port-tune
 
-tune-sysctl: $(BUILD_DIR)/xdpfw-port-tune
-	@$(BUILD_DIR)/xdpfw-port-tune
+tune-sysctl:
+	@set -e; \
+	if [ ! -x $(BUILD_DIR)/xdpfw-port-tune ] || [ -n "$(OUTBOUND_PORT_FLAGS)" ]; then \
+		$(MAKE) port-tune; \
+	fi; \
+	$(BUILD_DIR)/xdpfw-port-tune
 
 install:
 	mkdir -p $(ETC_DIR)
@@ -558,7 +574,10 @@ install:
 
 	install -m 0644 $(BUILD_XDP_DIR)/$(XDP_OBJ) $(ETC_DIR)/$(XDP_OBJ)
 
-	@$(MAKE) $(BUILD_DIR)/xdpfw-port-tune; \
+	@set -e; \
+	if [ ! -x $(BUILD_DIR)/xdpfw-port-tune ] || [ -n "$(OUTBOUND_PORT_FLAGS)" ]; then \
+		$(MAKE) port-tune; \
+	fi; \
 	if [ "$(AUTO_TUNE_SYSCTL)" = "0" ]; then \
 		tmp=$$(mktemp); \
 		sed -e "s|^DEFAULT_ENABLED=.*|DEFAULT_ENABLED=0|" $(BUILD_DIR)/xdpfw-port-tune > "$$tmp"; \

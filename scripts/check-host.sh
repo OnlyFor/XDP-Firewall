@@ -1,6 +1,8 @@
 #!/bin/sh
 # Read the same preprocessed config as the build. Never attach or change sysctls.
 set -u
+PATH="$PATH:/usr/local/sbin:/usr/sbin:/sbin"
+export PATH
 defs=$(cat)
 macro() { printf '%s\n' "$defs" | awk -v name="$1" '$2 == name {print $3; exit}'; }
 enabled() { printf '%s\n' "$defs" | grep -Eq "^#define $1([[:space:]]|$)"; }
