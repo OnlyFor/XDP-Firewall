@@ -51,6 +51,16 @@ For example, 10 pure SYNs and 6 Initials in one source window exceed the unshiel
 
 ## Rate Rules and Cached Traffic
 
+Rate-limit scope by traffic class (XDP processes ingress only; host egress is never inspected):
+
+| Traffic class | Subject to Stage 7 `ip_*` / `flow_*` rules? | Effective rate-limiting path |
+|---|---|---|
+| **Explicit `src_ip`/`src_ip6` ALLOW** (placed before rate DROPs) | **No** | First-match allow exempts the source from subsequent Stage 7 rate rules |
+| **Uncached inbound traffic** | **Yes (every packet)** | Evaluated directly against Stage 7 `flow_pps`/`flow_bps`/`ip_pps`/`ip_bps` rules |
+| **Cached inbound traffic** (`allow_time > 0`) | **Only above `ALLOW_CACHE_MAX_*`** | Hits `ALLOW_CACHE` below soft limits (default 100 Mbps flow / 200 Mbps IP); exceeding forces eviction and Stage 7 rescan |
+| **Outbound TCP & connected UDP replies** | **No (bypassed)** | Fast-pathed via `ALLOW_OUTBOUND` without updating inbound rate counters or scanning Stage 7 rules |
+| **Outbound unconnected UDP replies (`[unconn]`)** | **Independent `OUTBOUND_UDP_UNCONN_*` limits** | Fast-pathed via `ALLOW_OUTBOUND_UNCONN` within Tier 1 limits (100M flow / 120M IP / 240M port); excess defers to Stage 7 only to check explicit `src_ip` ALLOW exemption, otherwise drops (Tier 1) or bans (Tier 2, 200M IP) |
+
 Rate counters include the current packet in a one-second window. BPS counts bytes as seen by XDP, including headers. The default cache limits are 20,000 packets/s or 12,500,000 bytes/s (100 Mbps) per flow and 30,000 packets/s or 25,000,000 bytes/s (200 Mbps) per source IP. A flow counter groups the source IP, source port, destination port and protocol across local addresses. A source counter combines services and protocols. With `ENABLE_PERCPU_LRU`, each CPU applies the thresholds independently.
 
 A cache hit skips dynamic rules even at the exact soft limit. A counter **above** a nonzero soft limit forces a scan. Zero disables that cache check. A dynamic rate condition matches **at or above** its value. For example, a cached flow can skip a DROP at 10,000,000 bytes/s until it exceeds 12,500,000 bytes/s. To enforce the lower threshold, lower the corresponding cache limit below it or set `allow_time = 0` on every overlapping ALLOW. The loader and CLI warn about potential overlap by address family and protocol. Check addresses, ports and rule order yourself. Even above the cache limit, an earlier matching ALLOW wins the rescan.
