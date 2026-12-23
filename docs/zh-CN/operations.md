@@ -12,6 +12,22 @@
 
 在目标 VPS 上用与构建相同的 `BPF_CPU` / `OUTBOUND_PORT_MIN/MAX` 参数执行 `make check-host`，它会自动检查内核版本、NAT/DNAT 冲突、监听端口重叠、出站 sysctl、`/sys/fs/bpf`（`bpffs`）、`/sys/fs/cgroup`（`cgroup2fs`）以及 `bpftool` helper 支持情况。
 
+#### Makefile 预检控制变量与端口重叠运行行为
+
+`check-xdp-env`（由 `make xdp` 和 `make check-host` 自动调用）直接复用编译展开后的 `OUTBOUND_PORT_MIN..OUTBOUND_PORT_MAX`，并支持以下控制变量：
+
+| Make 变量 | 默认值 | 作用 |
+|---|---|---|
+| `SKIP_KERNEL_CHECK=1` | `0` | 跳过宿主机内核版本、BTF、NAT 及 `ss` 端口检查（跨机编译时必用）。 |
+| `SKIP_NAT_CHECK=1` | `0` | 跳过 `iptables`/`ip6tables`/`nft` 的 `DNAT`/`REDIRECT`/`TPROXY` 冲突检查。 |
+| `NAT_CHECK_WARN=1` | `0` | 将检测到的 `DNAT`/`REDIRECT`/`TPROXY` 规则从报错阻断降级为 `[WARNING]`。 |
+| `MCPU=<arch>` | `native` | 指定用户态二进制的目标 CPU 架构（跨机编译到老 CPU VPS 时可设 `MCPU=x86-64-v2` 防 `SIGILL`）。 |
+
+**端口占用检测（`ss -tulnH`）与运行时重叠差异**：
+* 检测复用 `OUTBOUND_PORT_MIN..MAX`，刻意**排除了环回地址**（`127.0.0.0/8`、`::1`、`*%lo`）以及 **`UNCONN` 状态的 UDP socket**（避免把本机代理/QUIC 客户端已打开的临时出站 UDP 端口误报为冲突）。
+* **TCP 监听端口落入 `OUTBOUND_PORT_MIN..MAX`**：本机出站连接可能报 `EADDRINUSE`；入站包虽仍会进 Stage 7（`LISTEN` 状态不走 `ALLOW_OUTBOUND`），但 `IS_OUTBOUND_PORT(dst_port)` 会导致该端口无法签发 `map_allow` 缓存且跳过 `PORT_SCAN`。
+* **UDP 监听端口落入 `OUTBOUND_PORT_MIN..MAX`（风险更高）**：未 `connect()` 的 UDP 服务端（内核态为 `BPF_TCP_CLOSE`）会在 Fast Path 直接命中 **`OUTBOUND_MATCH_UDP_UNCONN`**，**绕过 Stage 7 全部规则表**（仅受 `OUTBOUND_UDP_UNCONN_*` 两级限速约束）。由于 `ss` 跳过了 `UNCONN` UDP，请务必人工确认 WireGuard、代理入站等所有 UDP 监听端口均避开 `OUTBOUND_PORT_MIN..MAX`。
+
 ### 配置审计（`xdpfw --audit`）
 
 在目标机器上运行 `xdpfw --audit -c /etc/xdpfw/xdpfw.conf`，在不挂载 XDP、不改写 BPF Map 的前提下校验配置语法、本机地址匹配、Stage 1 bogon、不可达 TCP flags、被覆盖死规则、ICMP `allow_time`、出站端口重叠及短 `block_time` 跳过 `PORT_SCAN` 等问题。存在告警或错误时返回非零退出码。

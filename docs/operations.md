@@ -12,6 +12,22 @@ With outbound bypass enabled, the loader requires `net.ipv4.ip_local_port_range`
 
 Run `make check-host` on the target VPS with the same `BPF_CPU` and `OUTBOUND_PORT_MIN/MAX` overrides as the build. It checks kernel version, NAT/DNAT conflicts, listening port overlaps, outbound sysctls, `/sys/fs/bpf` (`bpffs`), `/sys/fs/cgroup` (`cgroup2fs` when `ENABLE_SOCKOPS` is enabled), and `bpftool` helper support. Blocking mismatches return nonzero.
 
+#### Make Build / Preflight Overrides & Port-Overlap Behavior
+
+`check-xdp-env` (automatically run by `make xdp` and `make check-host`) reads the compiled `OUTBOUND_PORT_MIN..OUTBOUND_PORT_MAX` macros and supports the following overrides:
+
+| Make variable | Default | Purpose |
+|---|---|---|
+| `SKIP_KERNEL_CHECK=1` | `0` | Skip host kernel version, BTF, NAT, and `ss` port checks (useful when cross-compiling). |
+| `SKIP_NAT_CHECK=1` | `0` | Skip `iptables`/`ip6tables`/`nft` checks for `DNAT`/`REDIRECT`/`TPROXY` rules. |
+| `NAT_CHECK_WARN=1` | `0` | Downgrade detected `DNAT`/`REDIRECT`/`TPROXY` rules from a build error to a warning. |
+| `MCPU=<arch>` | `native` | Target CPU arch for userspace binaries (e.g. `MCPU=x86-64-v2` when cross-compiling for older VPS CPUs). |
+
+**Port-overlap detection (`ss -tulnH`) & runtime impact**:
+* The listener check inspects `ss -tulnH` against `OUTBOUND_PORT_MIN..MAX` and intentionally **skips loopback bindings** (`127.0.0.0/8`, `::1`, `*%lo`) and **`UNCONN` UDP sockets** (so active ephemeral outbound UDP clients do not trigger false warnings).
+* **If a TCP service listens inside `OUTBOUND_PORT_MIN..MAX`**: Outbound connections risk `EADDRINUSE`; inbound packets still reach Stage 7 (since `LISTEN` is not an outbound state), but `IS_OUTBOUND_PORT(dst_port)` suppresses `map_allow` caching and `PORT_SCAN` on that port.
+* **If a UDP service listens inside `OUTBOUND_PORT_MIN..MAX` (higher risk)**: Unconnected UDP server sockets (`BPF_TCP_CLOSE`) match `OUTBOUND_MATCH_UDP_UNCONN` on the Fast Path and **bypass all Stage 7 rules** (subject only to `OUTBOUND_UDP_UNCONN_*` rate limits). Because `ss` skips `UNCONN` sockets, always verify manually that no UDP listener (e.g. WireGuard, proxy inbound) falls inside `OUTBOUND_PORT_MIN..MAX`.
+
 ### Configuration Audit (`xdpfw --audit`)
 
 Run `xdpfw --audit -c /etc/xdpfw/xdpfw.conf` on the target host. It validates the configuration and local interface addresses without attaching XDP or changing maps. Warnings and errors return nonzero.
