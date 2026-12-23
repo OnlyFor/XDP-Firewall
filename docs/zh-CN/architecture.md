@@ -84,7 +84,7 @@ AccECN SYN+ACK 回包（复用 TCP 头部 `AE/CWR/ECE` 三位作为 ACE 反馈�
 
 | 公网高频被扫 UDP 端口 | 当前处理方式 | 为什么不做默认协议粗筛？ |
 |---|---|---|
-| **161 (SNMP)、1900 (SSDP)、5060 (SIP)、389 (CLDAP)、11211 (Memcached)、137–138、111、1434、5353、5683、623、19、69、27015** | **Stage 6 `UDP_JUNK_PORTS`**（1 包直封） | 已直接 1 包封禁，比协议解析更狠、开销更低 |
+| **161 (SNMP)、1900 (SSDP)、5060 (SIP)、389 (CLDAP)、11211 (Memcached)、137–138、111、1434、5353、5683、623、19、69、27015** | **Stage 6 `UDP_JUNK_PORTS`**（默认 `UDP_JUNK_BLOCK_TIME=0` 只丢不封；设为正值可 1 包直封） | 已在 Stage 6 直接无条件丢弃，比协议解析更狠、开销更低 |
 | **443 (QUIC) 与 51820 (WireGuard)** | **Stage 6 `ENABLE_QUIC_PREFILTER` / `ENABLE_WG_PREFILTER`** | 端口与协议强绑定、无状态首部特征极强，拦截收益高且误伤极低 |
 | **53 (DNS) 与 123 (NTP)** | 源端口反射在 `UDP_AMP_PRIV_SPORTS`；目的端口交由 Stage 7 | 90%+ 扫描器发的是合法标准查询（`ANY .`、NTP `monlist`）会绕过首部校验，且个人 VPS 常在 UDP 53 挂隧道；若不开公网 DNS/NTP，直接加进自己的 `UDP_JUNK_PORTS` 或 Stage 7 DROP 更彻底（不影响本机出站查 DNS/同步 NTP，回包走 `42000-43999`） |
 | **500 / 4500 (IKE) 与 1194 (OpenVPN)** | 交由 Stage 7（`PORT_SCAN`） | IKE 扫描器发合法 ISAKMP 头（且 Stage 3 已拦 ESP）；现代 OpenVPN `tls-crypt` 全加密首部，无状态粗筛会误杀正常客户端 |
@@ -167,7 +167,7 @@ Stage 4（严格无状态校验 + 全局双桶限速）配合 Stage 7（单 IP �
 
 * **被动握手退分（`BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB`）**：内核完成三次握手后最多退还 `2` 分（1 次待退 SYN 积分），避免单次握手洗白多轮半连接探测，且不洗白畸形/孤儿分。将 `ABUSE_WEIGHT_HALF_SYN` 设为 `0` 仅关闭半连接计分，不影响其余 `sock_ops` 功能。
 * **空连 / 拒握断连检测（`BPF_SOCK_OPS_STATE_CB` → `BPF_TCP_CLOSE`）**：对 `bytes_received == 0` 或 `bytes_acked <= 16`（如 NGINX `return 444` 或 TLS Alert 拒握）的被动关闭每 2 秒最多记 `+2` 分；正常收发断开最多退还 `2` 分。达阈值时原子吊销 `inbound` 护盾与 `udp_id`，由下一个 XDP 包落盘封禁。
-  * **为什么是 `≤ 16` 字节（以及为什么几乎无误伤）**：`bytes_acked` 统计的是服务端发出并被客户端 ACK 确认的纯 TCP 载荷字节数（不含 IP/TCP 报头和 SYN/FIN）。静默掐断（如 NGINX `return 444`）为 **0 字节**，TLS 致命告警拒握（如 `ssl_reject_handshake` / SNI 不匹配）在网络上仅 **7 字节**（`1B` 类型 `0x15` + `2B` 版本 + `2B` 长度 + `2B` 告警码）。相比之下，正常应用层协议的最短合法回包都远超 16 字节：HTTP/1.1（`HTTP/1.1 204 No Content\r\n\r\n`）至少 **27 字节**（带常见响应头通常 >100 字节），TLS `ServerHello` 单独就 **90–150+ 字节**（含证书 1–4 KB），SSH Banner 约 **25–40 字节**，SMTP/IMAP/FTP 欢迎语约 **20–50 字节**；叠加 2 秒冷却与正常断连退 4 分机制，常规业务几乎不会误伤。唯一需注意的例外是整条连接仅回复 `≤ 16` 字节的自研极简 TCP 探活（如只回 `OK\n` / `PONG\r\n`），可把探测源加入显式 `src_ip` 白名单，或将 `ABUSE_EMPTY_CONN_MAX_ACKED` 设为 `0`。
+  * **为什么是 `≤ 16` 字节（以及为什么几乎无误伤）**：`bytes_acked` 统计的是服务端发出并被客户端 ACK 确认的纯 TCP 载荷字节数（不含 IP/TCP 报头和 SYN/FIN）。静默掐断（如 NGINX `return 444`）为 **0 字节**，TLS 致命告警拒握（如 `ssl_reject_handshake` / SNI 不匹配）在网络上仅 **7 字节**（`1B` 类型 `0x15` + `2B` 版本 + `2B` 长度 + `2B` 告警码）。相比之下，正常应用层协议的最短合法回包都远超 16 字节：HTTP/1.1（`HTTP/1.1 204 No Content\r\n\r\n`）至少 **27 字节**（带常见响应头通常 >100 字节），TLS `ServerHello` 单独就 **90–150+ 字节**（含证书 1–4 KB），SSH Banner 约 **25–40 字节**，SMTP/IMAP/FTP 欢迎语约 **20–50 字节**；叠加 2 秒冷却与正常断连退 2 分机制，常规业务几乎不会误伤。唯一需注意的例外是整条连接仅回复 `≤ 16` 字节的自研极简 TCP 探活（如只回 `OK\n` / `PONG\r\n`），可把探测源加入显式 `src_ip` 白名单，或将 `ABUSE_EMPTY_CONN_MAX_ACKED` 设为 `0`。
 * **主动出站护盾预热（`BPF_SOCK_OPS_ACTIVE_ESTABLISHED_CB`）**：本机主动建连成功时顺手刷新对端 `outbound` 护盾。
 
 异常积分不逐点打日志，每个包仅对应一个最终判决（例如来自新源的 4 个非法 QUIC 包在 `balanced` 下前 3 个记 `QUIC_INVALID`，第 4 个升级封禁记 `ABUSE_STRIKE`；写入失败则进入 250 ms 退避记 `ABUSE_STRIKE_FAILED`）。显式 `src_ip`/`src_ip6` ALLOW 规则（无论 `allow_time`）均跳过 Stage 7 单 IP 握手限速、`PORT_SCAN`、`HALF_SYN` 与孤儿计分，并原子退清空连分，但**不绕过 Stage 1 或 Stage 5/6 前置过滤**。
