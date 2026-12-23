@@ -11,7 +11,7 @@ strict_attach = false;
 # 成功重载以文件为准，模式 0 默认保存，使用 --ephemeral 的临时规则会被替换。
 # 模式 1 未加 -s 的静态网段变更也会被替换。手动封禁另行管理。
 # 保存前可用 xdpfw --audit -c 文件路径 检查。告警或错误会返回非零状态，审计不会发布规则。
-update_time = 15;
+update_time = 0;
 # 本机公网/内网 IP（启用 ARP/NDP 与非本机 IP 过滤；启用 ENABLE_RODATA_MY_IP 时修改需重启）：
 # DHCP、PPPoE 或 SLAAC 换址后需同步修改列表。默认冻结地址，reload 不生效，需 restart。
 # 编译时关闭 ENABLE_RODATA_MY_IP 后可重载地址列表，仍需自行更新配置。
@@ -88,11 +88,12 @@ filters = (
         allow_time = 60
     }
     # 以下是白名单模式的可选规则。先替换上方无条件 ALLOW，再用逗号分隔各规则。
-    # 若末尾默认拒绝设了 block_time > 0，本机短生命周期的未连接出站 UDP 可能收到迟到回包：
-    # - 出站 TCP 和已连接 UDP 会自动授予 300s outbound IP 护盾，出站端口段迟到回包只丢不封，因此无需单独为 TCP 写同类规则；
-    # - 未连接 UDP（[unconn]）有意不授予 IP 护盾，若末尾默认拒绝带 block_time > 0，须在其前加一条临时端口 UDP 只丢不封规则（端口范围与编译配置一致）；
-    # - 更推荐直接将末尾默认拒绝设为 block_time = 0：迟到回包零误封、无需配下方临时端口规则，且扫描 >=3 个非出站端口仍会自动升级 PORT_SCAN 长封禁（30-60 分钟）。
+    # 出站临时端口（42000-43999，端口范围须与编译配置一致）的迟到回包处理：
+    # - 未连接 UDP（[unconn]）有意不授予 IP 护盾，若末尾默认拒绝带 block_time > 0，须在其前加下方 UDP 只丢不封规则，避免关口后的迟到回包误封合法对端；
+    # - 出站 TCP 虽自带 300s outbound IP 护盾，但补上对称的 TCP 规则可进一步兜住超过 300s 的极晚 TCP 残包，并将出站端口噪音与末尾 log = true 日志隔离；
+    # - 末尾默认拒绝更推荐设 block_time = 0：迟到回包零误封，且扫描 >=3 个非出站端口仍会自动升级 PORT_SCAN 长封禁（30-60 分钟）。
     # { enabled = true, log = false, action = 0, udp_enabled = true, udp_dport = "42000-43999", block_time = 0 },
+    # { enabled = true, log = false, action = 0, tcp_enabled = true, tcp_dport = "42000-43999", block_time = 0 },
     # 若 VPS 非静态 IP 而依赖 DHCP 续约（单播回包），在白名单模式下请于末尾兜底 DROP 前放行 DHCP：
     # { enabled = true, log = false, action = 1, udp_enabled = true, udp_sport = "67", udp_dport = "68" },
     # 以下 DROP 仅覆盖指定 IPv4 目的地址。双栈默认拒绝需另外覆盖 IPv6，或省略目的地址。
