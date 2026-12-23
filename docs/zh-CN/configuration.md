@@ -34,9 +34,9 @@ XDP Firewall 采用两层配置：
 
 #### 本机地址校验规则
 
-* 启动挂载前会校验每个非空 `my_ips` / `my_ip6s` 列表：至少须有 1 个手填地址绑定在目标网卡上（自动补充的 `fe80::` 不计入校验）。
+* 启动挂载前会校验每个非空 `my_ips` / `my_ip6s` 列表：至少须有 1 个手填地址绑定在目标网卡上（自动补充的 `fe80::` 不计入校验）。规则 bank、策略选择器、本机地址表、ARP/NDP 开关及静态 IPv4 拦截树均标记 `BPF_F_RDONLY_PROG`（XDP 只读）。
 * 带标签的辅助 IPv4 地址（如 `eth0:1`），`interface` 仍填 `"eth0"`，把该地址加入 `my_ips` 即可；VLAN 接口（如 `eth0.1`）视作独立网卡。
-* 若 DHCP/SLAAC 尚未分配地址导致暂时无匹配，守护进程返回退出码 `75`（`EX_TEMPFAIL`），由 systemd 自动重试。
+* 开启 `strict_attach = true` 时，缺失网卡会在地址校验前直接以退出码 `75`（`EX_TEMPFAIL`）返回；若 DHCP/SLAAC 尚未分配地址导致暂时无匹配，守护进程同样返回 `75` 由 systemd 自动重试。loader 不会自动跟踪运行期的 DHCP/SLAAC 租约变化。
 * 默认拒绝策略下，请务必在末尾 DROP 规则之前放行 PMTUD ICMP（IPv4 `type 3, code 4`；IPv6 `type 2`），否则配合 Stage 1 丢分片会产生 MTU 黑洞（握手成功但大包/大图卡死）。
 
 ### 规则对象（`filters`）
@@ -75,6 +75,7 @@ XDP Firewall 采用两层配置：
 * 即使系统实际 `ip_local_port_range` 更窄，也请把整个编译期 `OUTBOUND_PORT_MIN..OUTBOUND_PORT_MAX` 留给出站流量。
 * Stage 1 在白名单、出站检查与动态规则之前直接丢弃所有 IPv4 分片与 IPv6 Fragment 扩展头（含原子分片），不封禁源 IP。
 * 成功的动态封禁会同时吊销 IP 护盾与 UDP 准入令牌；业务端口的 `block_time > 0` DROP 可封禁带入站护盾的源，而出站临时端口上的护盾可保护迟到回包免被误封。
+* 对本机 TCP 服务，监听与关闭端口的孤儿 ACK 共享 `TCP_NO_SOCK_PASS_MAX_PPS`；有效 TCP 缓存命中要求同代次且非零 `admission_id` 的活跃入站授权，超过 `ALLOW_CACHE_MAX_*` 会强制重扫且单 IP 超限将撤销入站 TCP 护盾。
 * 写 `map_block` 失败时仍会丢弃该包（记为 `FILTER_BLOCK_FAILED` / `PORT_SCAN_FAILED` / `ABUSE_STRIKE_FAILED`），并在规则日志中标注 `[block-failed]`。
 * 省略可选字段即采用默认值；未知字段或错误类型会在校验阶段直接拒绝。
 * 同一条规则内多个条件按 **AND** 组合，多条规则自上而下**首条命中即停**；上限 `MAX_FILTERS`（默认 `1,000`）包含已禁用和不可达规则（发布时自动跳过不可达规则并保留原始日志序号）。

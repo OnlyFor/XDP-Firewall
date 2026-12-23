@@ -149,7 +149,7 @@ Stage 4（严格无状态校验 + 全局双桶限速）配合 Stage 7（单 IP �
 | `balanced`（均衡，默认） | 10 | 60 s | 1,800 s（30 分钟） |
 | `strict`（严格） | 6 | 120 s | 3,600 s（1 小时） |
 
-热切换 `abuse_profile` 保留存量积分窗口与已有封禁，新阈值立即对存量积分生效，并同步决定新的 `PORT_SCAN` 与 `JUNK` 封禁时长。
+热切换 `abuse_profile` 保留存量积分窗口与已有封禁（例如从 `strict` 切回 `relaxed` 时仍沿用旧的 120s 窗口），新阈值立即对存量积分生效，并同步决定新的 `PORT_SCAN` 与 `JUNK` 封禁时长。
 
 ### 计分与屏蔽/豁免总表
 
@@ -199,7 +199,7 @@ Stage 4（严格无状态校验 + 全局双桶限速）配合 Stage 7（单 IP �
 
 ### Map 容量与 `MEM_TIER`
 
-默认使用共享计数器。通过 `make MEM_TIER=auto|1g|2g|4g|high`（本机内存 ≤ 1.5 GiB 自动选 `1g`）控制整体 LRU 容量，并可通过 `block_max_entries` / `block6_max_entries` 单独微调封禁表容量。
+默认使用共享计数器。通过 `make MEM_TIER=auto|1g|2g|4g|high`（本机内存 ≤ 1.5 GiB 自动选 `1g`）控制整体 LRU 容量，并可通过 `block_max_entries` / `block6_max_entries` 单独微调封禁表容量；实际内核占用可在 `/proc/<loader-pid>/fdinfo` 中按唯一 Map ID 汇总 `memlock` 核查。
 
 ### XDP 挂载模式
 

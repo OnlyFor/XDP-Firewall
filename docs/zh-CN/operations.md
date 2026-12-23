@@ -66,6 +66,7 @@
 * **崩溃兜底**：unit 使用 `RuntimeDirectory=xdpfw` 与 `ExecStopPost=/usr/bin/xdpfw --cleanup-service`，仅在异常崩溃或卸载不完整时按 `stats_map_id` 精确清理。
 * **`sock_ops` 链接固定**：挂载成功后固定在 `/sys/fs/bpf/xdpfw/sockops_link_<stats_map_id>`（不受 `pin_maps` 控制）。启动后可通过 `systemctl status xdpfw` 检查是否存在 `sock_ops disabled`。
 * **日志与轮转**：unit 默认 `StandardOutput=null`、`StandardError=journal`（若想用 `journalctl` 查看事件与 `[STATS]`，请改为 `StandardOutput=journal` 并设 `log_file = "";`）。自带的 [`other/xdpfw.logrotate`](../../other/xdpfw.logrotate) 默认使用 `create 0640 root root`，由 daemon 自动检测 inode 变化并重开日志文件（仅在重定向 stdout 写日志时才需要 `copytruncate`）。
+* **启动通知与重试**：unit 使用 `Type=notify`（等待 `READY=1`），异常退出及退出码 `75`（等待地址/网卡就绪）均按 `RestartSec=5s` 重试（120 秒内最多 15 次），并设 `OOMScoreAdjust=-500` 与 `TimeoutStopSec=30s`。
 
 ### 热重载与封禁快照
 
@@ -125,7 +126,7 @@ sudo xdpfw-add -m 2 -d 198.51.100.10 -e 3600
 # 解封单个 IPv4 并重置其历史计分
 sudo xdpfw-del -m 2 -d 198.51.100.10
 
-# 添加 / 删除静态 IPv4 CIDR 拦截（需编译期开启 ENABLE_IP_RANGE_DROP）
+# 添加 / 删除静态 IPv4 CIDR 拦截（需编译期开启 ENABLE_IP_RANGE_DROP；自动掩码清零主机位且不进 GC/快照）
 sudo xdpfw-add -m 1 -d 203.0.113.0/24 -s
 sudo xdpfw-del -m 1 -d 203.0.113.0/24 -s
 

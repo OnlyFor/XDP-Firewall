@@ -25,7 +25,7 @@ Every packet reaching `xdp_prog_main` is counted under **exactly one** final ver
 ### Display Modes & Auxiliary Fields
 
 * **Cumulative mode (`stats_per_second = false`, default)**: Shows process-lifetime packet totals, total RX bytes (`pass=` / `drop=`, counting full Ethernet frames across `xdp_frags`), and `Bans (total) total=restored+applied`. Note: per-rule breakdowns `[#i:N]` show the **current policy generation** (cleared whenever rules change), whereas `FILTER_ALLOW` / `FILTER_DROP` totals are process-lifetime.
-* **Per-second mode (`stats_per_second = true`)**: Displays packet rates (`pps`), RX bitrates (`bps`/`Kbps`/`Mbps`/`Gbps`), per-interval rule deltas `[#i:N]`, and `Auto bans (delta)` reporting only `applied` / `cancelled` changes during the sampling interval.
+* **Per-second mode (`stats_per_second = true`)**: Displays packet rates (`PPS`), RX bitrates (`bps`/`Kbps`/`Mbps`/`Gbps`), per-interval rule deltas `[#i:N]`, and `Auto bans (delta)` reporting only `applied` / `cancelled` changes during the sampling interval.
 * **IPv4 / IPv6 traffic breakdown (`IP: v4(...) v6(...)`)**: Shown next to `RX:` whenever IPv4 or IPv6 packets are observed, reporting pass (`XDP_PASS`) and drop (`XDP_DROP`) packet totals (or `PPS` in per-second mode) separately per address family (excluding non-IP L2 frames like ARP).
 * **Per-rule inline breakdown (`[#i:N]`)**: Lists the top `STATS_FILTER_TOP_N` (default `8`) rules in descending hit order using their **original 1-based `xdpfw.conf` indices** (preserved even when dead rules are pruned).
 * **Ban & ringbuf telemetry**:

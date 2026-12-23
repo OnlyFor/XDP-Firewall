@@ -57,9 +57,9 @@ Header-only definitions included by both Clang BPF (`-target bpf`) and userspace
 | File | Responsibility |
 |---|---|
 | [`all.h`](../src/common/all.h) | Umbrella include (`config.h` → `config_check.h` → `int_types.h` → `constants.h` → `types.h` → `reasons.h`). |
-| [`config.h`](../src/common/config.h) | **All compile-time feature flags, port lists, and default thresholds** (bilingual EN/ZH comments). |
-| [`config_check.h`](../src/common/config_check.h) | Compile-time `_Static_assert` validation, feature dependency checks, derived macros (`ENABLE_SOCKOPS`, `IS_QUIC_UDP_PORT`, `IS_WG_UDP_PORT`, `MEM_TIER` sizing), and outbound port overlap assertions. |
-| [`constants.h`](../src/common/constants.h) | Global constants (`MAX_FILTERS`, `MAX_INTERFACES`, `MAX_IP_RANGES`, `NANO_TO_SEC`, default config path). |
+| [`config.h`](../src/common/config.h) | **All compile-time feature flags, `MEM_TIER` sizing, `MAX_FILTERS`/`MAX_INTERFACES`/`MAX_IP_RANGES`, default config path, port lists, and default thresholds** (bilingual EN/ZH comments). |
+| [`config_check.h`](../src/common/config_check.h) | Compile-time `_Static_assert` validation (`XDP_MAX_BLOCK_TIME`), feature dependency checks, derived macros (`ENABLE_SOCKOPS`, `IS_QUIC_UDP_PORT`, `IS_WG_UDP_PORT`), and outbound port overlap assertions. |
+| [`constants.h`](../src/common/constants.h) | Internal runtime constants (`MAX_PCKT_LENGTH`, `MAX_BAN_GUARDS`, `BAN_GUARD_*`, `RL_WINDOW_BUSY`, `NANO_TO_SEC`). |
 | [`int_types.h`](../src/common/int_types.h) | Fixed-width integer aliases (`u8`..`u64`, `s8`..`s64`, `u128` for IPv6). |
 | [`types.h`](../src/common/types.h) | **BPF/userspace shared ABI structs**: `filter_t`, `stats_t`, `filter_stats_t`, `filter_log_event_t`, `allow_key4_t`/`allow_key6_t`, `shield_value_t`, `abuse_state_t`, `port_scan_state_t`, `xdp_rodata_cfg_t`. |
 | [`reasons.h`](../src/common/reasons.h) | Single X-macro table (`XDP_REASON_TABLE`) defining all verdict enums, top-level categories (`ALLOW`/`PASS`/`DROP`), 7 drop layers, and display strings. |
