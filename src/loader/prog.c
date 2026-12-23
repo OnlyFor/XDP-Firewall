@@ -449,6 +449,7 @@ rollback:
 typedef struct
 {
     int stats, filter_stats, filters, policy, ranges, abuse_cfg;
+    int abuse[2];
     int block[2], guard[2];
     u32 capacity[2];
     int my_ip, arp, my_ip6, ndp;
@@ -525,14 +526,37 @@ static int prepare_policy(struct xdp_program *prog, policy_maps_t *m, const conf
     if (m->my_ip6 < 0 || m->ndp < 0) return -1;
 #endif
     m->abuse_cfg = -1;
+    m->abuse[0] = -1;
+    m->abuse[1] = -1;
 #ifdef ENABLE_ABUSE_STRIKES
     m->abuse_cfg = prepare_map(prog, "map_abuse_cfg", BPF_MAP_TYPE_ARRAY, sizeof(u32), sizeof(abuse_cfg_t), 1);
-    if (m->abuse_cfg < 0) return -1;
+    m->abuse[0] = prepare_map(prog, "map_abuse", BPF_MAP_TYPE_LRU_HASH, sizeof(u32), sizeof(abuse_state_t), ABUSE_STRIKE_RL_MAX);
+    if (m->abuse_cfg < 0 || m->abuse[0] < 0) return -1;
+#ifdef ENABLE_IPV6
+    m->abuse[1] = prepare_map(prog, "map_abuse6", BPF_MAP_TYPE_LRU_HASH, sizeof(u128), sizeof(abuse_state_t), ABUSE_STRIKE_RL_MAX);
+    if (m->abuse[1] < 0) return -1;
+#endif
 #else
     if (bpf_object__find_map_by_name(get_bpf_obj(prog), "map_abuse_cfg")) return -1;
 #endif
     return 0;
 }
+
+#ifdef ENABLE_ABUSE_STRIKES
+static void clear_abuse_map(int fd, size_t key_size)
+{
+    if (fd < 0 || key_size > sizeof(u128)) return;
+    unsigned char cur[sizeof(u128)], next[sizeof(u128)];
+    int has_key = (bpf_map_get_next_key(fd, NULL, cur) == 0);
+    for (u32 n = 0; has_key && n < (u32)ABUSE_STRIKE_RL_MAX * 2; n++)
+    {
+        int has_next = (bpf_map_get_next_key(fd, cur, next) == 0);
+        bpf_map_delete_elem(fd, cur);
+        if (!has_next) break;
+        memcpy(cur, next, key_size);
+    }
+}
+#endif
 
 // Publish the filter bank last. Reconcile previously completed maps if a
 // later operation fails, keeping the previous userspace config for retries.
@@ -612,6 +636,17 @@ static int apply_policy(policy_maps_t *m, config__t *next, config__t *old)
     {
         u32 zero = 0;
         abuse_cfg_t acfg = abuse_cfg_for_profile(next->abuse_profile);
+        if (old)
+        {
+            abuse_cfg_t old_acfg = abuse_cfg_for_profile(old->abuse_profile);
+            if (acfg.threshold < old_acfg.threshold)
+            {
+                // Flush stale strike tallies before lowering the ban threshold so
+                // peers below the old threshold are not immediately banned on reload.
+                clear_abuse_map(m->abuse[0], sizeof(u32));
+                clear_abuse_map(m->abuse[1], sizeof(u128));
+            }
+        }
         if (bpf_map_update_elem(m->abuse_cfg, &zero, &acfg, BPF_ANY)) goto failed;
         abuse_done = 1;
     }

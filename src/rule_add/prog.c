@@ -309,6 +309,7 @@ int main(int argc, char *argv[])
         if (!range.success)
         {
             fprintf(stderr, "Invalid IPv4 range: %s\n", cli.ip);
+            close(map_range_drop);
             return EXIT_FAILURE;
         }
 
@@ -316,6 +317,7 @@ int main(int argc, char *argv[])
         if (cli.save && edit_config_range(&cfg, cli.ip, 1))
         {
             fprintf(stderr, "Cannot add IPv4 range to config.\n");
+            close(map_range_drop);
             return EXIT_FAILURE;
         }
 
@@ -323,7 +325,7 @@ int main(int argc, char *argv[])
         if ((ret = add_range_drop(map_range_drop, range.ip, range.cidr)) != 0)
         {
             fprintf(stderr, "Error adding range to BPF map (%d).\n", ret);
-
+            close(map_range_drop);
             return EXIT_FAILURE;
         }
 
@@ -331,11 +333,25 @@ int main(int argc, char *argv[])
         {
             cli.save = 0;
         }
-        if (!cli.save)
+        else if (!cli.save)
         {
             fprintf(stderr, "[WARNING] Updated live ip_drop_ranges without -s/--save; "
                             "next reload or restart will restore entries from '%s'.\n", cli.cfg_file);
         }
+        if (cli.save)
+        {
+            if (save_cli_cfg(&cfg, cli.cfg_file))
+            {
+                if (delete_range_drop(map_range_drop, range.ip, range.cidr) == 0)
+                    fprintf(stderr, "Rolled back live ip_drop_ranges addition after config save failure.\n");
+                else
+                    fprintf(stderr, "[WARNING] Failed to roll back live ip_drop_ranges addition; live map differs from '%s'.\n", cli.cfg_file);
+                close(map_range_drop);
+                return EXIT_FAILURE;
+            }
+            cli.save = 0;
+        }
+        close(map_range_drop);
         printf("Added IP range '%s' to IP range drop map...\n", cli.ip);
 
     }

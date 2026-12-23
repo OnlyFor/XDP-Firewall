@@ -155,6 +155,11 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
              iph6->saddr.in6_u.u6_addr32[2] == 0 && iph6->saddr.in6_u.u6_addr32[3] == htonl(1)) ||
             (iph6->daddr.in6_u.u6_addr32[0] == 0 && iph6->daddr.in6_u.u6_addr32[1] == 0 &&
              iph6->daddr.in6_u.u6_addr32[2] == 0 && iph6->daddr.in6_u.u6_addr32[3] == htonl(1));
+        int is_v4mapped_v6 =
+            (iph6->saddr.in6_u.u6_addr32[0] == 0 && iph6->saddr.in6_u.u6_addr32[1] == 0 &&
+             iph6->saddr.in6_u.u6_addr32[2] == htonl(0x0000ffff)) ||
+            (iph6->daddr.in6_u.u6_addr32[0] == 0 && iph6->daddr.in6_u.u6_addr32[1] == 0 &&
+             iph6->daddr.in6_u.u6_addr32[2] == htonl(0x0000ffff));
 
         if (unlikely(iph6->version != 6 ||
                         iph6->hop_limit == 0 ||
@@ -162,6 +167,7 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
                         s6_msb == 0xff ||
                         dst_ip6 == 0 ||
                         is_loopback_v6 ||
+                        is_v4mapped_v6 ||
                         (__builtin_memcmp(&src_ip6, &dst_ip6, sizeof(src_ip6)) == 0)))
         {
             return drop_with_reason(stats, XDP_REASON_DROP_L3_MALFORMED);

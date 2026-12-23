@@ -66,6 +66,16 @@ if enabled ENABLE_SOCKOPS; then
     esac
 fi
 
+cfg_file="${XDPFW_CONF:-/etc/xdpfw/xdpfw.conf}"
+if [ -r "$cfg_file" ] && grep -Eq '^[[:space:]]*preserve_blocks[[:space:]]*=[[:space:]]*2([[:space:];#]|$)' "$cfg_file"; then
+    if command -v systemctl >/dev/null 2>&1; then
+        if ! systemctl is-enabled --quiet systemd-time-wait-sync.service 2>/dev/null &&
+           ! systemctl is-enabled --quiet chrony-wait.service 2>/dev/null; then
+            warn "preserve_blocks = 2 is configured in $cfg_file, but neither systemd-time-wait-sync.service nor chrony-wait.service is enabled; RTC drift across reboot can skip restoring temporary bans"
+        fi
+    fi
+fi
+
 if probe=$(bpftool feature probe kernel 2>/dev/null) && echo "$probe" | grep -q 'helpers supported for program type xdp:'; then
     helpers=$(echo "$probe" | awk '/helpers supported for program type/ {xdp = /type xdp:/} xdp {print $NF}')
     required="bpf_xdp_get_buff_len bpf_ktime_get_coarse_ns"

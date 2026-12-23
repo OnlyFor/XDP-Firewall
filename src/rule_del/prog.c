@@ -362,6 +362,7 @@ int main(int argc, char *argv[])
         if (!range.success)
         {
             fprintf(stderr, "Invalid IPv4 range: %s\n", cli.ip);
+            close(map_range_drop);
             return EXIT_FAILURE;
         }
 
@@ -369,21 +370,27 @@ int main(int argc, char *argv[])
         if (cli.save && edit_config_range(&cfg, cli.ip, 0))
         {
             fprintf(stderr, "Cannot remove IPv4 range from config.\n");
+            close(map_range_drop);
             return EXIT_FAILURE;
         }
 
         // A prior live-only delete or failed save can leave a file-only prefix.
+        int deleted_live = 0;
         if ((ret = delete_range_drop(map_range_drop, range.ip, range.cidr)) != 0)
         {
             if (errno != ENOENT || !cli.save || cfg.drop_ranges_cnt == previous_count)
             {
                 fprintf(stderr, "Error deleting range from BPF map (%d).\n", ret);
+                close(map_range_drop);
                 return EXIT_FAILURE;
             }
             printf("Range '%s' already absent from live map. Removing from config.\n", cli.ip);
         }
         else
+        {
+            deleted_live = 1;
             printf("Removed IP range '%s'...\n", cli.ip);
+        }
         if (cli.save && cfg.drop_ranges_cnt == previous_count)
         {
             cli.save = 0;
@@ -393,6 +400,23 @@ int main(int argc, char *argv[])
             fprintf(stderr, "[WARNING] Updated live ip_drop_ranges without -s/--save; "
                             "next reload or restart will restore entries from '%s'.\n", cli.cfg_file);
         }
+        if (cli.save)
+        {
+            if (save_cli_cfg(&cfg, cli.cfg_file))
+            {
+                if (deleted_live)
+                {
+                    if (add_range_drop(map_range_drop, range.ip, range.cidr) == 0)
+                        fprintf(stderr, "Rolled back live ip_drop_ranges deletion after config save failure.\n");
+                    else
+                        fprintf(stderr, "[WARNING] Failed to roll back live ip_drop_ranges deletion; live map differs from '%s'.\n", cli.cfg_file);
+                }
+                close(map_range_drop);
+                return EXIT_FAILURE;
+            }
+            cli.save = 0;
+        }
+        close(map_range_drop);
     }
     // Handle block map mode.
     else if (cli.mode == 2)
