@@ -58,7 +58,13 @@ void log_flush(void)
     {
         if (fflush(log_sink.fp) != 0)
         {
+            int saved_errno = errno;
             u64 now_ms = get_monotonic_ms();
+            if (!log_sink.fp_has_fail && log_sink.path)
+            {
+                fprintf(stderr, "[WARNING] Failed to flush log file '%s': %s (will retry every %d s).\n",
+                        log_sink.path, strerror(saved_errno), LOG_RECHECK_SEC);
+            }
             close_log_fp();
             log_sink.fp_has_fail = 1;
             log_sink.fp_last_fail_ms = now_ms;
@@ -238,12 +244,22 @@ static FILE* get_log_fp(u64 now_ms)
                 log_sink.fp_dev = st.st_dev;
                 log_sink.fp_ino = st.st_ino;
             }
+            if (log_sink.fp_has_fail)
+            {
+                fprintf(stderr, "[INFO] Reopened log file '%s'.\n", log_sink.path);
+            }
             log_sink.fp_last_check_ms = now_ms;
             log_sink.fp_has_fail = 0;
             log_sink.fp_last_fail_ms = 0;
         }
         else
         {
+            int saved_errno = errno;
+            if (!log_sink.fp_has_fail)
+            {
+                fprintf(stderr, "[WARNING] Failed to open log file '%s': %s (will retry every %d s).\n",
+                        log_sink.path, strerror(saved_errno), LOG_RECHECK_SEC);
+            }
             log_sink.fp_has_fail = 1;
             log_sink.fp_last_fail_ms = now_ms;
         }

@@ -709,7 +709,7 @@ int calc_stats_with_filters(int map_stats, int map_filter_stats, int map_policy,
     char ip_tty[192] = "";
     if (v4_pass_raw > 0 || v4_drop_raw > 0 || v6_pass_raw > 0 || v6_drop_raw > 0)
     {
-        const char *ip_unit = per_second ? "pps" : "";
+        const char *ip_unit = per_second ? "PPS" : "";
         char ip_body[128] = "";
         size_t ip_len = 0;
         if (v4_pass_raw > 0 || v4_drop_raw > 0)
