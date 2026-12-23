@@ -56,7 +56,7 @@ Header-only definitions included by both Clang BPF (`-target bpf`) and userspace
 
 | File | Responsibility |
 |---|---|
-| [`all.h`](../src/common/all.h) | Umbrella include (`config.h` → `config_check.h` → `int_types.h` → `constants.h` → `types.h` → `reasons.h`). |
+| [`all.h`](../src/common/all.h) | Umbrella include (`config.h` [which includes `config_check.h`] → `constants.h` → `int_types.h` → `reasons.h` → `types.h`). |
 | [`config.h`](../src/common/config.h) | **All compile-time feature flags, `MEM_TIER` sizing, `MAX_FILTERS`/`MAX_INTERFACES`/`MAX_IP_RANGES`, default config path, port lists, and default thresholds** (bilingual EN/ZH comments). |
 | [`config_check.h`](../src/common/config_check.h) | Compile-time `_Static_assert` validation (`XDP_MAX_BLOCK_TIME`), feature dependency checks, derived macros (`ENABLE_SOCKOPS`, `IS_QUIC_UDP_PORT`, `IS_WG_UDP_PORT`), and outbound port overlap assertions. |
 | [`constants.h`](../src/common/constants.h) | Internal runtime constants (`MAX_PCKT_LENGTH`, `MAX_BAN_GUARDS`, `BAN_GUARD_*`, `RL_WINDOW_BUSY`, `NANO_TO_SEC`). |

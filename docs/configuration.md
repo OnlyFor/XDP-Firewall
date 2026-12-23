@@ -20,7 +20,7 @@ XDP Firewall uses two configuration layers:
 | `strict_attach` | bool | `false` | Require all distinct interface indices at startup; failed attach rolls back earlier attachments. Changing requires restart. |
 | `pin_maps` | bool | `true` | Pins CLI maps under `/sys/fs/bpf/xdpfw/`. The `sock_ops` callback has its own link pin. Changing requires restart. |
 | `block_snapshot_interval` | int | `600` | Seconds between periodic snapshots (reloadable). `0` disables the timer. |
-| `preserve_blocks` | int | `0` | Persistent ban snapshots: `0` off, `1` permanent bans, `2` all active bans. Changing requires restart. |
+| `preserve_blocks` | int | `0` | Persistent ban snapshots: `0` off, `1` permanent bans, `2` all active bans (cross-reboot TTL restoration uses `CLOCK_REALTIME`; enable `systemd-time-wait-sync.service` or `chrony-wait.service` if RTC drift occurs). Changing requires restart. |
 | `block_max_entries` | int | `0` | IPv4 ban capacity (`0` uses the build's memory tier). Changing requires restart. |
 | `block6_max_entries` | int | `0` | IPv6 ban capacity (`0` uses the build's memory tier). Changing requires restart. |
 | `update_time` | int | `0` | Seconds between file checks (`0` disables polling; SIGHUP still reloads). |
@@ -179,7 +179,7 @@ At build time, `Makefile` inspects `/proc/meminfo` (`MemTotal`) and selects a BP
 ### Automatic Coupling, Adaptation & Log Behaviors
 
 * **Outbound sysctl auto-tuning (`xdpfw-port-tune`, enabled by default)**: During `make install` (with `AUTO_TUNE_SYSCTL=1` and `ENABLE_OUTBOUND_BYPASS` active), the compiled `OUTBOUND_PORT_MIN..MAX`, `OUTBOUND_TCP_TIMESTAMPS`, and `OUTBOUND_TCP_TW_REUSE` values are stamped into `/usr/bin/xdpfw-port-tune`, applied immediately, persisted atomically to `/etc/sysctl.d/99-xdpfw.conf`, and re-verified on every service start via `ExecStartPre=/usr/bin/xdpfw-port-tune` in `xdpfw.service` (also runnable standalone via `sudo make tune-sysctl`). To opt out, pass `AUTO_TUNE_SYSCTL=0` to `make install`, set `ENABLED=0` in `/etc/xdpfw/port-tune.conf`, or add `Environment="XDPFW_AUTO_TUNE_SYSCTL=0"` via `systemctl edit xdpfw`.
-* **`abuse_profile` coupling**: Reloading `abuse_profile` updates `map_abuse_cfg` live and automatically aligns `PORT_SCAN` and `JUNK` ban durations (for `JUNK`, requires `ENABLE_ABUSE_STRIKES` and `JUNK_FILTER_BLOCK_TIME > 0`; burst rate-limit bans keep their own `300s` cooldown).
+* **`abuse_profile` coupling**: Reloading `abuse_profile` updates `map_abuse_cfg` live and automatically aligns `PORT_SCAN` and `JUNK` ban durations (for `JUNK`, requires `ENABLE_ABUSE_STRIKES` and `JUNK_FILTER_BLOCK_TIME > 0`; burst rate-limit bans keep their own `300s` cooldown). When hot-reloading to a stricter threshold (e.g. `relaxed`/`balanced` → `strict`), the loader flushes `map_abuse`/`map_abuse6` before applying the lower threshold so pre-existing tallies do not trigger instant bans.
 * **`ENABLE_SOCKOPS` auto-aggregation**: `xdpfw_sockops` is compiled and attached whenever any of `ENABLE_ABUSE_HALF_SYN`, `ENABLE_ABUSE_EMPTY_CONN`, or `ENABLE_OUTBOUND_ALLOW_IP_SHIELD` is active; disabling one never silently disables the others.
 * **XDP attach fallback**: Tries `DRV/native` first and falls back automatically to `SKB/generic` (logging the native failure errno via `log_msg()`), remembering each interface's active mode for clean detach.
 * **IPv6 link-local auto-completion**: When `my_ip6s` is nonempty and has free slots, link-local `fe80::` addresses on target interfaces are automatically added (without counting toward manual-address validation).
@@ -188,4 +188,4 @@ At build time, `Makefile` inspects `/proc/meminfo` (`MemTotal`) and selects a BP
 * **Log styling, sampling & rotation**:
   * `[STATS]` expands top `STATS_FILTER_TOP_N` (default `8`) rules inline for `FILTER_ALLOW` / `FILTER_DROP` (buffer sizes scale automatically at compile time; inactive `map_filter_stats` bank is cleared on policy switch).
   * Event logs use a 64 KiB buffer flushed every `stdout_update_time` and drain up to 4,096 queued events before orderly shutdown; `block_time = 0` DROPs and ordinary ALLOWs auto-sample at most 1 event/sec/rule.
-  * The daemon checks log file `st_dev`/`st_ino` every 5 seconds (and immediately on SIGHUP) and reopens automatically, pairing cleanly with `logrotate` `create` for zero-loss rotation.
+  * The daemon checks log file `st_dev`/`st_ino` every 5 seconds (and SIGHUP resets that 5-second timer so the file is re-checked and reopened on the next log write), pairing cleanly with `logrotate` `create` for zero-loss rotation.

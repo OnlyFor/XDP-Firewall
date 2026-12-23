@@ -11,10 +11,10 @@
 | 阶段 | 检查范围与功能 | 判决 / 效果 | 显式 `src_ip` 白名单能否绕过？ |
 |---|---|---|---|
 | **Stage 0** | 以太网与 ARP（`ENABLE_ARP_FILTER`：RFC 826 校验、目标 IP 归属 `my_ips`） | 丢弃非法/非本机 ARP；放行合法 ARP | 否 |
-| **Stage 1** | L3 IPv4/IPv6 校验（`TTL/HopLimit=0`、LAND 攻击 `src==dst`、RFC 791 保留位 `0x8000`、跨族 ICMP）、bogon（`0.0.0.0/8`、`127.0.0.0/8`、`>=224.0.0.0/3`、`::1`、`ff00::/8`）、**全部 IP 分片**、目的地址校验（`my_ips`/`my_ip6s`） | 只丢不封 | 否 |
+| **Stage 1** | L3 IPv4/IPv6 校验（`TTL/HopLimit=0`、LAND 攻击 `src==dst`、RFC 791 保留位 `0x8000`、线上 `::ffff:0:0/96`、跨族 ICMP）、bogon（`0.0.0.0/8`、`127.0.0.0/8`、源地址 `>=224.0.0.0/3`、`::1`、`ff00::/8`）、**全部 IP 分片**、目的地址校验（`my_ips`/`my_ip6s`） | 只丢不封 | 否 |
 | **Stage 2** | 活跃源 IP 封禁表（`map_block`/`map_block6`）与静态 IPv4 CIDR 拦截树（`map_range_drop`） | 立即 `XDP_DROP`（纯只读热路径） | 否 |
 | **Stage 3** | L4 协议白名单（仅允许 TCP、UDP、对应协议族 ICMP） | 丢弃其他 L4 协议及 IPv6 扩展头链 | 否 |
-| **Stage 4** | ICMP/ICMPv6 边界校验、NDP（`ENABLE_NDP_FILTER`：放行合法 RA/NS/NA）、全局双桶 ICMP 限速（Echo 与 Error/PMTUD 各 200 PPS） | 放行合法 NDP；丢弃非法/超限 ICMP | 否 |
+| **Stage 4** | ICMP/ICMPv6 边界校验、RFC 合法性校验与 NDP（分别受 `ENABLE_ARP_FILTER` / `ENABLE_NDP_FILTER` 门控，放行合法 RA/NS/NA）、全局双桶 ICMP 限速（Echo 与 Error/PMTUD 各 200 PPS） | 放行合法 NDP；丢弃非法/超限 ICMP | 否 |
 | **Stage 5** | TCP 边界、IPv4 选项、组播/广播、零端口、`TCP_JUNK_PORTS`、`TCP_SYNACK_REFLECTION`、`TCP_SYN_SPOOF_SPORTS`、非法 flags、纯 SYN 的 MSS/现代选项与 TFO 负载、全局 SYN 限速 | 丢弃（垃圾端口直接封禁；畸形 SYN 记 `+3` 异常分） | 否 |
 | **Stage 6** | UDP 边界、IPv4 选项、组播/广播、零端口、`UDP_JUNK_PORTS`、`UDP_AMP_SPORTS`、`ENABLE_QUIC_PREFILTER`（UDP 443 QUIC v1/v2）、`ENABLE_WG_PREFILTER`（UDP 51820 WireGuard） | 丢弃（垃圾端口直接封禁；非法 QUIC/WG 记 `+3` 异常分） | 否 |
 | **Fast Path** | 出站旁路（`OUTBOUND_PORT_MIN..MAX`：已连接 TCP/UDP 授予 300s 出站护盾；未连接 UDP 走 Tier 1/2 限速）与五元组 `map_allow` 缓存（低于 `ALLOW_CACHE_MAX_*`） | 立即 `XDP_PASS`（跳过 Stage 7） | 不适用 |
@@ -55,7 +55,7 @@ AccECN SYN+ACK 回包（复用 TCP 头部 `AE/CWR/ECE` 三位作为 ACE 反馈�
 
 | TCP 扫描 / 滥用手法 | 常见工具 / 特征 | 防御机制 |
 |---|---|---|
-| **畸形 Flags 扫描**（NULL / FIN / Xmas / SYN+FIN / SYN+RST） | `nmap -sN/-sF/-sX` | **Stage 5 直接丢弃**（`TCP_BAD_FLAGS`） |
+| **畸形 Flags 扫描**（NULL / FIN / Xmas / SYN+FIN / SYN+RST） | `nmap -sN/-sF/-sX` | **Stage 5 直接丢弃**（`TCP_SYN_COMBO`、`TCP_NULL_SCAN`、`TCP_STEALTH_SCAN`、`TCP_BAD_FLAGS`） |
 | **原始套接字 / 畸形 SYN 扫描**（缺 MSS/现代选项、`MSS<256`、伪造源端口） | `masscan`、`zmap`、`hping3`、僵尸网络 | **Stage 5** — 记 `+3` 异常分（伪造源端口直接走垃圾端口封禁） |
 | **SYN 半连接隐蔽扫描**（只发 SYN 不完成握手） | `nmap -sS` | **Stage 5/7 + `sock_ops`** — 垃圾端口 1 包封；关闭端口进 `PORT_SCAN`；开放缓存端口记 `+2` `HALF_SYN`（3s 冷却） |
 | **全连接空扫 / 端口探活**（建连后 0 字节断开） | `nmap -sT`、存活探测 | **`sock_ops`** — `ENABLE_ABUSE_EMPTY_CONN`（`rx==0`）记 `+2`（2s 冷却）并自动升级封禁 |

@@ -118,16 +118,16 @@
 | `TCP_MALFORMED` | 截断 TCP 头、非法 `doff` 或携带 IPv4 选项（`ihl != 5`）。 |
 | `TCP_PORT0` | 源端口或目的端口为 0。 |
 | `TCP_MCAST_DST` | 组播或受限广播目的地址。 |
-| `TCP_JUNK_PORT` | 目的端口命中 `TCP_JUNK_PORTS` 或纯 SYN 源端口命中 `TCP_SYN_SPOOF_SPORTS`（触发垃圾端口封禁）。 |
+| `TCP_JUNK_PORT` | 目的端口命中 `TCP_JUNK_PORTS`（触发垃圾端口封禁）。 |
 | `TCP_SYN_COMBO` | 含 SYN 的非法标志组合（如 `SYN+FIN`、`SYN+RST`）。 |
-| `TCP_SYNACK_REFLECT` | 目的端口不在 `OUTBOUND_PORT_MIN..MAX` 的入站 `SYN+ACK`（或保留/反射 AccECN ACE `101`/`111`）。 |
-| `TCP_BAD_SYN` | 纯 SYN 零窗口、缺 MSS/畸形选项、`MSS < 256`、带 SACK 数据块或缺少现代 TCP 选项（记 `+3` 异常分）。 |
+| `TCP_SYNACK_REFLECT` | 目的端口不在 `OUTBOUND_PORT_MIN..MAX` 的入站 `SYN+ACK`。 |
+| `TCP_BAD_SYN` | 纯 SYN 零窗口或源端口命中 `TCP_SYN_SPOOF_SPORTS`（直接触发垃圾端口封禁）；或缺失/畸形选项、`MSS < 256`、带 SACK 数据块、缺少现代 TCP 选项（记 `+3` 异常分）。 |
 | `TCP_SYN_DATA` | 无合法 TFO Cookie 却携带载荷的纯 SYN（记 `+3` 异常分）。 |
 | `TCP_SYN_GLOBAL_RL` | 超过 Stage 5 全局共享纯 SYN + QUIC Initial 上限（`2,000 PPS`）。 |
 | `TCP_SYN_IP_SOFT` / `TCP_SYN_IP_RL` | 超过 Stage 7 单 IP 握手软上限（只丢）或硬上限（丢包并封 `300s`）。 |
 | `TCP_NULL_SCAN` | 全零 TCP 标志位（`0x00`）。 |
 | `TCP_STEALTH_SCAN` | 隐蔽扫描标志组合（如纯 FIN、Xmas `FIN+PSH+URG`）。 |
-| `TCP_BAD_FLAGS` / `TCP_BAD_CWR` | 其他非法 TCP 标志组合或异常 CWR/ECE 置位。 |
+| `TCP_BAD_FLAGS` / `TCP_BAD_CWR` | 其他非法 TCP 标志组合、异常 CWR/ECE 置位，或保留/反射 AccECN `SYN+ACK` ACE `101`/`111`。 |
 | `TCP_NO_SOCK` | Stage 7 无匹配宿主机 socket 的孤儿 TCP 包（非 ACK 孤儿或超出全局 100 PPS 预算的 ACK，记 `+2` 异常分）。 |
 
 ### `UDP` 层（Stage 6 & Fast Path）

@@ -118,16 +118,16 @@ All reason display names map 1:1 to `XDP_REASON_TABLE` in [`src/common/reasons.h
 | `TCP_MALFORMED` | Truncated TCP header, invalid `doff`, or IPv4 options (`ihl != 5`). |
 | `TCP_PORT0` | Zero source or destination port. |
 | `TCP_MCAST_DST` | Multicast or limited-broadcast destination. |
-| `TCP_JUNK_PORT` | Destination port matched `TCP_JUNK_PORTS` or pure SYN source port matched `TCP_SYN_SPOOF_SPORTS` (triggers junk ban). |
+| `TCP_JUNK_PORT` | Destination port matched `TCP_JUNK_PORTS` (triggers junk ban). |
 | `TCP_SYN_COMBO` | Illegal flag combination with SYN (e.g. `SYN+FIN`, `SYN+RST`). |
-| `TCP_SYNACK_REFLECT` | Inbound `SYN+ACK` outside `OUTBOUND_PORT_MIN..MAX` (or reserved/reflected AccECN ACE `101`/`111`). |
-| `TCP_BAD_SYN` | Pure SYN with zero window, missing/malformed options, `MSS < 256`, SACK data block, or missing modern TCP option (`+3` abuse). |
+| `TCP_SYNACK_REFLECT` | Inbound `SYN+ACK` outside `OUTBOUND_PORT_MIN..MAX`. |
+| `TCP_BAD_SYN` | Pure SYN with zero window or source port in `TCP_SYN_SPOOF_SPORTS` (triggers junk ban), or missing/malformed options, `MSS < 256`, SACK data block, or missing modern TCP option (`+3` abuse). |
 | `TCP_SYN_DATA` | Pure SYN carrying payload without a valid TFO cookie (`+3` abuse). |
 | `TCP_SYN_GLOBAL_RL` | Exceeded Stage 5 global pure-SYN + QUIC Initial cap (`2,000 PPS`). |
 | `TCP_SYN_IP_SOFT` / `TCP_SYN_IP_RL` | Exceeded Stage 7 per-IP handshake soft (drop-only) or hard (drop + `300s` ban) cap. |
 | `TCP_NULL_SCAN` | All TCP flags cleared (`0x00`). |
 | `TCP_STEALTH_SCAN` | Stealth scan flag patterns (e.g. FIN-only, Xmas `FIN+PSH+URG`). |
-| `TCP_BAD_FLAGS` / `TCP_BAD_CWR` | Other illegal TCP flag combinations or invalid CWR/ECE usage. |
+| `TCP_BAD_FLAGS` / `TCP_BAD_CWR` | Other illegal TCP flag combinations, invalid CWR/ECE usage, or reserved/reflected AccECN `SYN+ACK` ACE `101`/`111`. |
 | `TCP_NO_SOCK` | Stage 7 orphan TCP packet with no matching host socket (non-ACK orphan or ACK over global 100 PPS budget; `+2` abuse). |
 
 ### `UDP` Layer (Stage 6 & Fast Path)

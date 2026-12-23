@@ -11,10 +11,10 @@ Packets are evaluated in order; the first drop or fast-path allow terminates pro
 | Stage | Scope & checks | Verdict / effect | Bypassed by `src_ip` ALLOW? |
 |---|---|---|---|
 | **Stage 0** | Ethernet & ARP (`ENABLE_ARP_FILTER`: RFC 826 sanity, target IP in `my_ips`) | Drop invalid/foreign ARP; pass valid ARP | No |
-| **Stage 1** | L3 IPv4/IPv6 sanity (`TTL/HopLimit == 0`, LAND `src == dst`, RFC 791 reserved flag `0x8000`, cross-family ICMP), bogons (`0.0.0.0/8`, `127.0.0.0/8`, `>=224.0.0.0/3`, `::1`, `ff00::/8`), **all IP fragments**, local dst (`my_ips`/`my_ip6s`) | Drop only (never bans) | No |
+| **Stage 1** | L3 IPv4/IPv6 sanity (`TTL/HopLimit == 0`, LAND `src == dst`, RFC 791 reserved flag `0x8000`, wire `::ffff:0:0/96`, cross-family ICMP), bogons (`0.0.0.0/8`, `127.0.0.0/8`, src `>=224.0.0.0/3`, `::1`, `ff00::/8`), **all IP fragments**, local dst (`my_ips`/`my_ip6s`) | Drop only (never bans) | No |
 | **Stage 2** | Active source ban (`map_block`/`map_block6`) & static IPv4 CIDR trie (`map_range_drop`) | Immediate `XDP_DROP` (read-only hot path) | No |
 | **Stage 3** | L4 protocol whitelist (TCP, UDP, family ICMP only) | Drop other L4 protocols / IPv6 ext chains | No |
-| **Stage 4** | ICMP/ICMPv6 bounds, NDP (`ENABLE_NDP_FILTER`: RA/NS/NA pass), dual-bucket global ICMP RL (Echo vs Error/PMTUD, 200 PPS each) | Pass valid NDP; drop invalid/over-limit ICMP | No |
+| **Stage 4** | ICMP/ICMPv6 bounds, RFC validation & NDP (gated by `ENABLE_ARP_FILTER` / `ENABLE_NDP_FILTER`: RA/NS/NA pass), dual-bucket global ICMP RL (Echo vs Error/PMTUD, 200 PPS each) | Pass valid NDP; drop invalid/over-limit ICMP | No |
 | **Stage 5** | TCP bounds, IPv4 options, multicast/broadcast, zero port, `TCP_JUNK_PORTS`, `TCP_SYNACK_REFLECTION`, `TCP_SYN_SPOOF_SPORTS`, invalid flags, pure-SYN MSS/modern options & TFO data, global SYN RL | Drop (junk ports ban; malformed SYNs add `+3` abuse) | No |
 | **Stage 6** | UDP bounds, IPv4 options, multicast/broadcast, zero port, `UDP_JUNK_PORTS`, `UDP_AMP_SPORTS`, `ENABLE_QUIC_PREFILTER` (UDP 443 QUIC v1/v2), `ENABLE_WG_PREFILTER` (UDP 51820 WireGuard) | Drop (junk ports ban; invalid QUIC/WG adds `+3` abuse) | No |
 | **Fast Path** | Outbound bypass (`OUTBOUND_PORT_MIN..MAX`: connected TCP/UDP grants 300s outbound shield; unconnected UDP uses Tier 1/2 rate limits) & 5-tuple `map_allow` cache (below `ALLOW_CACHE_MAX_*`) | Immediate `XDP_PASS` (skips Stage 7) | N/A |
@@ -55,7 +55,7 @@ AccECN SYN+ACK replies (reusing TCP `AE/CWR/ECE` as a 3-bit ACE counter; valid S
 
 | TCP Scan / Abuse Pattern | Common Tools / Traits | Defense Mechanism |
 |---|---|---|
-| **Malformed flags** (NULL / FIN / Xmas / SYN+FIN / SYN+RST) | `nmap -sN/-sF/-sX` | **Stage 5 drop** (`TCP_BAD_FLAGS`) |
+| **Malformed flags** (NULL / FIN / Xmas / SYN+FIN / SYN+RST) | `nmap -sN/-sF/-sX` | **Stage 5 drop** (`TCP_SYN_COMBO`, `TCP_NULL_SCAN`, `TCP_STEALTH_SCAN`, `TCP_BAD_FLAGS`) |
 | **Raw-socket / malformed SYN** (missing MSS/modern opts, `MSS<256`, spoofed sport) | `masscan`, `zmap`, `hping3`, botnets | **Stage 5** — `+3` abuse score (spoofed source ports ban immediately) |
 | **Half-open SYN scan** (SYN without completing handshake) | `nmap -sS` | **Stage 5/7 + `sock_ops`** — Junk ports ban on 1st pkt; closed ports feed `PORT_SCAN`; open cached ports score `+2` `HALF_SYN` (3s cooldown) |
 | **Connect / empty-close probe** (handshake then 0-byte close) | `nmap -sT`, port liveness probes | **`sock_ops`** — `ENABLE_ABUSE_EMPTY_CONN` (`rx==0`) scores `+2` (2s cooldown) and escalates |
