@@ -134,8 +134,11 @@ sudo xdpfw-del -m 3 --prefix-stats
 ### 编译报错 `A call to built-in function '__stack_chk_fail' is not supported`
 工具链默认开启了栈保护 hardening，编译 LibBPF 和本项目时传入 `-fno-stack-protector` 即可（见上游 issue [#38](https://github.com/gamemann/XDP-Firewall/issues/38)）。
 
-### XDP 能识别 NGINX `return 444` 吗？
-XDP 只看入站包、看不到加密后的 HTTP 状态码；但开启 `ENABLE_ABUSE_EMPTY_CONN` 后，`sock_ops` 的 `BPF_TCP_CLOSE` 回调能捕获“0 字节请求或服务端已确认回复 ≤ 16 字节即断开”的连接（正好覆盖 NGINX `return 444` 和 `ssl_reject_handshake` TLS Alert），并将其纳入 `map_abuse` 自动提权封禁。若需按具体 HTTP 状态码（如 403/404）封禁，可配合 Fail2Ban 调用 `xdpfw-add -m 2`。
+### XDP 能识别 NGINX `return 444` 或 `iptables`/`ipset` `DROP` 吗？
+可以——两套互补的 `sock_ops` 联动机制会自动把持续触发拒连的源 IP 提权到 Stage 2 XDP 封禁：
+
+* **应用层拒连（NGINX `return 444` / `ssl_reject_handshake`）**：XDP 看不到加密后的 HTTP 状态码，但开启 `ENABLE_ABUSE_EMPTY_CONN` 后，`sock_ops` 的 `BPF_TCP_CLOSE` 回调会捕获“0 字节请求或服务端已确认回复 ≤ 16 字节即断开”的被动连接（`+2` 分，2s 冷却），累计达阈值自动写入 `map_block`。
+* **Netfilter `iptables`/`nftables`/`ipset` `DROP` 或 `REJECT`**：XDP 在 Netfilter `INPUT` 之前执行，发往监听端口且命中 `allow_time > 0` 规则的纯 SYN 会在 XDP 侧先记 `+2` 分（`HALF_SYN`，3s 冷却）；随后该 SYN 被 `iptables`/`ipset` 丢弃或拒绝，内核 TCP 协议栈无法完成三次握手、`BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB` 永不退分——对方重试几次后即自动提权到 XDP Stage 2 `map_block` 封禁，相当于把 Netfilter 丢包自动卸载到网卡驱动层。（前提是对应 ALLOW 规则开启了 `allow_time > 0` 且未命中显式 `src_ip` 白名单；若由 Fail2Ban 主动封禁，直接调用 `xdpfw-add -m 2` 一步到位更快。）
 
 ### 防火墙会跟踪连接状态吗？
 出站旁路与入站校验会直接查询宿主机内核 socket（`bpf_skc_lookup_tcp` / `bpf_sk_lookup_udp`），并用 BPF Map 维护带过期时间的缓存、护盾、封禁与速率窗口；但不对转发/DNAT 流量重建连接状态。

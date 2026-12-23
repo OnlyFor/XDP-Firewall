@@ -160,8 +160,11 @@ When built with `LIBXDP_STATIC=0` (`--no-static`), install LibXDP/LibBPF system 
 ### Error related to toolchain hardening (`__stack_chk_fail`)
 Pass `-fno-stack-protector` to Clang when building LibBPF and the firewall (see upstream issue [#38](https://github.com/gamemann/XDP-Firewall/issues/38)).
 
-### Can XDP distinguish an NGINX 444 from a 200 or 403?
-XDP only sees incoming packets and cannot inspect encrypted HTTP responses. However, with `ENABLE_ABUSE_EMPTY_CONN` enabled, the `sock_ops` `BPF_TCP_CLOSE` callback detects passive connections closed with zero received bytes or `<= 16` acknowledged server bytes (such as NGINX `return 444` or `ssl_reject_handshake` TLS Alerts) and scores them in `map_abuse`. For L7 status-based bans, combine access logs (e.g. Fail2Ban) with `xdpfw-add -m 2`.
+### Can XDP react to NGINX 444 or `iptables`/`ipset` `DROP`?
+Yes—two complementary `sock_ops`-backed paths automatically escalate repeated rejections into Stage 2 XDP bans:
+
+* **Application-level close (NGINX `return 444` / `ssl_reject_handshake`)**: XDP cannot inspect encrypted HTTP status codes, but with `ENABLE_ABUSE_EMPTY_CONN` enabled, the `sock_ops` `BPF_TCP_CLOSE` callback scores passive connections closed with zero received bytes or `<= 16` acknowledged server bytes (`+2` pts, 2s cooldown) and escalates repeat offenders into `map_block`.
+* **Netfilter `iptables`/`nftables`/`ipset` `DROP` or `REJECT`**: Because XDP runs before Netfilter `INPUT`, a pure SYN to a listening port matching an `allow_time > 0` rule is charged `+2` (`HALF_SYN`, 3s cooldown) in XDP. When `iptables`/`ipset` silently drops (or rejects) that SYN before the kernel TCP stack completes the handshake, `BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB` never fires to refund the points—so repeated retries automatically escalate to a Stage 2 XDP ban, offloading subsequent drops from Netfilter to the XDP driver layer. (Requires `allow_time > 0` and no explicit `src_ip` exemption; for immediate first-packet bans from Fail2Ban, call `xdpfw-add -m 2` directly.)
 
 ### Does the firewall track connections?
 Outbound bypass and inbound checks consult local kernel sockets (`bpf_skc_lookup_tcp` / `bpf_sk_lookup_udp`), and BPF maps store expiring grants, bans and rate windows. It does not reconstruct connection state for forwarded/DNAT traffic.
