@@ -527,7 +527,7 @@ The TCP/UDP outbound bypass does not cover ICMP errors.
 | enabled | bool | `true` | Whether the rule is enabled or not. |
 | log | bool | `false` | Request [rule events](#filter-logging) for eligible matches. Sampling and cache hits limit output. |
 | action | int | `1` | The value of `0` drops or blocks the packet while `1` allows/passes the packet through. |
-| block_time | int | `0` | DROP only. Seconds to request a source ban (0–2,592,000, i.e. 30 days). Zero (default, also `-1`) disables a direct ban by this rule; independent scan detection can still apply. |
+| block_time | int | `0` | DROP only. Seconds to request a source ban (0–2,592,000, i.e. 30 days). Zero (default) disables a direct ban by this rule; independent scan detection can still apply. |
 | allow_time | int | `0` | ALLOW only. Seconds to cache eligible TCP or UDP flows (0–65,535). Zero disables caching for the rule. |
 | ip_pps | int64 | `NULL` | Matches at or above this packets-per-second threshold for a source IP. |
 | ip_bps | int64 | `NULL` | Matches at or above this bytes-per-second threshold for a source IP. |

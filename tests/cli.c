@@ -228,6 +228,7 @@ int main(void)
     CHECK(0, "-c", path, "--unknown", "--tcp", "1");
     CHECK(0, "-c", path, "--tcp", "1", "typo");
     CHECK(0, "-c", path, "--tcp", "1", "--block-time", "0");
+    CHECK(0, "-c", path, "--tcp", "1", "--block-time", "-1");
     CHECK(0, "-c", path, "--tcp", "1", "--action", "0", "--allow-time", "0");
     CHECK(0, "-c", path, "--tcp", "1", "--min-ttl", "-2");
     CHECK(0, "-c", path, "--tdport", "80");

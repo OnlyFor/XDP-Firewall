@@ -43,7 +43,7 @@ stdout_update_time = 10000;
 # icmp_type / icmp_code 按数值匹配两个协议族。默认开启 ALLOW_SINGLE_IP_V4_V6 时，
 # 请用 dst_ip 或 dst_ip6 分开写规则，例如 type 3 在 IPv4 表示目的不可达，在 IPv6 表示超时。
 # 布尔字段使用 true/false，action 使用整数 0/1。端口条件需同时启用对应协议。
-# DROP 的 block_time = 0（默认，-1 亦为默认 0）表示本规则不直接封禁（通用规则仍会喂给 PORT_SCAN）。ALLOW 使用 allow_time。
+# DROP 的 block_time = 0（默认）表示本规则不直接封禁（通用规则仍会喂给 PORT_SCAN）。ALLOW 使用 allow_time（默认 0）。
 # 出站端口范围外，无显式来源和速率条件的通用 TCP/UDP 软丢弃和放行路径上的未开放端口共用扫描计数。
 # 默认 600 秒固定窗口内第 3 个不同目的端口触发封禁尝试。TCP 和 UDP 的同一端口号只算一个端口。
 # 已封禁 IP 的后续报文不会刷新到期时间。并发自动封禁保留更长或永久期限，手动封禁可覆盖。

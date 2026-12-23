@@ -270,14 +270,13 @@ static int read_filter(filter_rule_cfg_t *filter, config_setting_t *group, int i
             return -1;
         }
     }
-    int block_set = config_setting_get_member(group, "block_time") && filter->block_time != -1;
+    int block_set = config_setting_get_member(group, "block_time") != NULL;
     int allow_set = config_setting_get_member(group, "allow_time") != NULL;
     if (!valid_rule_times(filter->action, block_set, allow_set))
     {
         fprintf(stderr, "Filter #%d requires block_time for DROP or allow_time for ALLOW, if specified.\n", index);
         return -1;
     }
-    if (filter->block_time == -1) filter->block_time = 0;
     return 0;
 }
 
@@ -939,7 +938,7 @@ int validate_filter(const filter_rule_cfg_t *filter)
         filter->tcp.fin < -1 || filter->tcp.fin > 1 ||
         filter->tcp.ece < -1 || filter->tcp.ece > 1 ||
         filter->tcp.cwr < -1 || filter->tcp.cwr > 1 ||
-        filter->block_time < -1 || filter->block_time > XDP_MAX_BLOCK_TIME ||
+        filter->block_time < 0 || filter->block_time > XDP_MAX_BLOCK_TIME ||
         filter->allow_time < 0 || filter->allow_time > 65535 ||
         filter->ip_pps < -1 || filter->ip_bps < -1 ||
         filter->flow_pps < -1 || filter->flow_bps < -1 ||

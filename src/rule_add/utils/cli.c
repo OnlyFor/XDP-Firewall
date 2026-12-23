@@ -143,7 +143,7 @@ void parse_cli(cli_t* cli, int argc, char* argv[])
                 break;
 
             case 31:
-                cli->block_time = cli_number(optarg, -1, XDP_MAX_BLOCK_TIME);
+                cli->block_time = cli_number(optarg, 0, XDP_MAX_BLOCK_TIME);
 
                 break;
 
