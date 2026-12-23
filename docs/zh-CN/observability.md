@@ -135,9 +135,9 @@
 | 原因码名称 | 含义 |
 |---|---|
 | `UDP_MALFORMED` | 截断 UDP 头、非法长度或携带 IPv4 选项（`ihl != 5`）。 |
-| `UDP_MCAST_DST` | 组播或受限广播目的地址。 |
-| `UDP_PORT0` | 源端口或目的端口为 0。 |
-| `UDP_V6_ZERO_CSUM` | IPv6 UDP 校验和为 0（RFC 2460 / 8200 禁止）。 |
+| `UDP_MCAST_DST` | 组播或受限广播目的地址（触发垃圾端口封禁；放行 DHCPv4 `67->68` 广播）。 |
+| `UDP_PORT0` | 源端口或目的端口为 0（触发垃圾端口封禁）。 |
+| `UDP_V6_ZERO_CSUM` | IPv6 UDP 校验和为 0（RFC 2460 / 8200 禁止；触发垃圾端口封禁）。 |
 | `UDP_AMP_SPORT` | 源端口命中 `UDP_AMP_SPORTS` 或 `UDP_AMP_PRIV_SPORTS`（只丢不封）。 |
 | `UDP_JUNK_PORT` | 目的端口命中 `UDP_JUNK_PORTS`（触发垃圾端口封禁）。 |
 | `QUIC_INVALID` | 未通过 Stage 6 `QUIC_UDP_PORTS` QUIC v1/v2 粗筛（记 `+3` 异常分）。 |

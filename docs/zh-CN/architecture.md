@@ -111,6 +111,8 @@ Stage 4（严格无状态校验 + 全局双桶限速）配合 Stage 7（单 IP �
 | 无有效 IP 护盾 | 16–40 PPS | > 40 PPS |
 | 持有有效 IP 护盾 | 41–200 PPS | > 200 PPS（无视护盾强制封禁） |
 
+开启 `ENABLE_PERCPU_LRU` 时，全局与单 IP 握手速率计数按 CPU 独立统计；端口扫描与异常积分仍跨核共享。
+
 ## 限速规则与缓存流量
 
 ### 各类流量的限速生效范围总表
@@ -137,7 +139,7 @@ Stage 4（严格无状态校验 + 全局双桶限速）配合 Stage 7（单 IP �
 命中条件为本地目的端口落在 `OUTBOUND_PORT_MIN..MAX`（默认 `42000–43999`）且内核存在对应的未 `connect()` UDP socket。该路径**有意不授予 IP 护盾**。
 
 * **Tier 1 软限速**（默认单流 10k PPS / 100 Mbps，单 IP 12k PPS / 120 Mbps，单端口 24k PPS / 240 Mbps）：超限丢包不封禁。
-* **Tier 2 硬封禁**（默认单 IP 20k PPS / 200 Mbps）：默认开启双窗口确认（`OUTBOUND_UDP_UNCONN_BLOCK_WINDOWS = 2`，间隔至少 `OUTBOUND_UDP_UNCONN_CONFIRM_MS = 1000` ms），在连续两个 1 秒窗口都超硬限时才触发 300 秒封禁（设为 `OUTBOUND_UDP_UNCONN_BLOCK_TIME = 0` 可彻底关闭拉黑、仅保留软限速）。
+* **Tier 2 硬封禁**（默认单 IP 20k PPS / 200 Mbps）：默认开启双窗口确认（`OUTBOUND_UDP_UNCONN_BLOCK_WINDOWS = 2`，间隔至少 `OUTBOUND_UDP_UNCONN_CONFIRM_MS = 1000` ms），在连续两个 1 秒窗口都超硬限时才触发 300 秒封禁（设为 `OUTBOUND_UDP_UNCONN_BLOCK_TIME = 0` 可彻底关闭拉黑、仅保留软限速）。每核构建（`ENABLE_PERCPU_LRU`）要求两次确认落在同一 CPU；`xdpfw-del -m 2` 手动解封会跨核清理该源的未连接 UDP 计数。
 
 ## 封禁生命周期、异常积分与统计口径
 
@@ -167,6 +169,8 @@ Stage 4（严格无状态校验 + 全局双桶限速）配合 Stage 7（单 IP �
 * **空连 / 拒握断连检测（`BPF_SOCK_OPS_STATE_CB` → `BPF_TCP_CLOSE`）**：对 `bytes_received == 0` 或 `bytes_acked <= 16`（如 NGINX `return 444` 或 TLS Alert 拒握）的被动关闭每 2 秒最多记 `+2` 分；正常收发断开最多退还 `4` 分。达阈值时原子吊销 `inbound` 护盾与 `udp_id`，由下一个 XDP 包落盘封禁。
   * **为什么是 `≤ 16` 字节（以及为什么几乎无误伤）**：`bytes_acked` 统计的是服务端发出并被客户端 ACK 确认的纯 TCP 载荷字节数（不含 IP/TCP 报头和 SYN/FIN）。静默掐断（如 NGINX `return 444`）为 **0 字节**，TLS 致命告警拒握（如 `ssl_reject_handshake` / SNI 不匹配）在网络上仅 **7 字节**（`1B` 类型 `0x15` + `2B` 版本 + `2B` 长度 + `2B` 告警码）。相比之下，正常应用层协议的最短合法回包都远超 16 字节：HTTP/1.1（`HTTP/1.1 204 No Content\r\n\r\n`）至少 **27 字节**（带常见响应头通常 >100 字节），TLS `ServerHello` 单独就 **90–150+ 字节**（含证书 1–4 KB），SSH Banner 约 **25–40 字节**，SMTP/IMAP/FTP 欢迎语约 **20–50 字节**；叠加 2 秒冷却与正常断连退 4 分机制，常规业务几乎不会误伤。唯一需注意的例外是整条连接仅回复 `≤ 16` 字节的自研极简 TCP 探活（如只回 `OK\n` / `PONG\r\n`），可把探测源加入显式 `src_ip` 白名单，或将 `ABUSE_EMPTY_CONN_MAX_ACKED` 设为 `0`。
 * **主动出站护盾预热（`BPF_SOCK_OPS_ACTIVE_ESTABLISHED_CB`）**：本机主动建连成功时顺手刷新对端 `outbound` 护盾。
+
+异常积分不逐点打日志，每个包仅对应一个最终判决（例如来自新源的 4 个非法 QUIC 包在 `balanced` 下前 3 个记 `QUIC_INVALID`，第 4 个升级封禁记 `ABUSE_STRIKE`；写入失败则进入 250 ms 退避记 `ABUSE_STRIKE_FAILED`）。显式 `src_ip`/`src_ip6` ALLOW 规则（无论 `allow_time`）均跳过 Stage 7 单 IP 握手限速、`PORT_SCAN`、`HALF_SYN` 与孤儿计分，并原子退清空连分，但**不绕过 Stage 1 或 Stage 5/6 前置过滤**。规则重载不会清空积分/扫描 LRU 表，LRU 淘汰可能丢弃未达阈值的中间分；`map_ban_guard` 串行化自动封禁写入并在释放锁前同步吊销 UDP 准入与 IP 护盾。
 
 ### `block_time` / `allow_time` 交互矩阵
 
@@ -199,11 +203,11 @@ Stage 4（严格无状态校验 + 全局双桶限速）配合 Stage 7（单 IP �
 
 ### Map 容量与 `MEM_TIER`
 
-默认使用共享计数器。通过 `make MEM_TIER=auto|1g|2g|4g|high`（本机内存 ≤ 1.5 GiB 自动选 `1g`）控制整体 LRU 容量，并可通过 `block_max_entries` / `block6_max_entries` 单独微调封禁表容量；实际内核占用可在 `/proc/<loader-pid>/fdinfo` 中按唯一 Map ID 汇总 `memlock` 核查。
+默认使用共享计数器。通过 `make MEM_TIER=auto|1g|2g|4g|high`（本机内存 ≤ 1.5 GiB 自动选 `1g`）控制整体 LRU 容量，并可通过 `block_max_entries` / `block6_max_entries` 单独微调封禁表容量；实际内核占用可在 `/proc/<loader-pid>/fdinfo` 中按唯一 Map ID 汇总 `memlock` 核查。关闭 `ENABLE_ALLOW_CACHE` 时，五元组缓存表仍保留 1 槽以兼容 CLI，IP 护盾表容量不变。
 
 ### XDP 挂载模式
 
-默认按 `DRV/native` → `SKB/generic` 顺序尝试；`--skb` 强制通用模式；`--offload` 先尝试硬件卸载。自动回退到 SKB 时会通过 `log_msg()` 记录具体失败原因（errno），并记住每张网卡的实际挂载模式用于卸载。
+默认按 `DRV/native` → `SKB/generic` 顺序尝试；`--skb` 强制通用模式；`--offload` 按硬件卸载 → DRV → SKB 顺序尝试。`strict_attach = true` 要求每张目标网卡均挂载成功，但仍允许模式回退；自动回退到 SKB 时会通过 `log_msg()` 记录具体失败原因（errno），并记住每张网卡的实际挂载模式用于卸载。
 
 ### BPF 循环选型
 

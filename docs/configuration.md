@@ -26,7 +26,7 @@ XDP Firewall uses two configuration layers:
 | `update_time` | int | `0` | Seconds between file checks (`0` disables polling; SIGHUP still reloads). |
 | `no_stats` | bool | `false` | Stop periodic userspace statistics output. XDP still updates counters and event logging remains independent. |
 | `stats_per_second` | bool | `false` | Display packet rates in PPS, bitrate, and automatic ban counts as deltas since the previous sample. |
-| `stdout_update_time` | int | `10000` | Interval in milliseconds for reporting statistics and flushing buffered logs. |
+| `stdout_update_time` | int | `10000` | Interval in milliseconds (`1`–`3,600,000`) for reporting statistics and flushing buffered logs. |
 | `filters` | list of filter objects | `()` | Dynamic rules evaluated in Stage 7 (first match wins). |
 | `ip_drop_ranges` | list of strings | `()` | Static IPv4 CIDR prefixes to drop in Stage 2 (requires `ENABLE_IP_RANGE_DROP`). |
 | `my_ips` | list of strings | `()` | Local IPv4 addresses for Stage 0/1 ARP & destination filtering (frozen in `.rodata.cfg` when `ENABLE_RODATA_MY_IP` is enabled; requires restart to update). |
@@ -168,7 +168,7 @@ At build time, `Makefile` inspects `/proc/meminfo` (`MemTotal`) and selects a BP
 
 | Subsystem (`src/common/config.h`) | Default values | Why these defaults |
 |---|---|---|
-| **Allow cache soft caps** (`ALLOW_CACHE_MAX_*`) | Flow: `20,000 PPS / 100 Mbps`<br>IP: `30,000 PPS / 200 Mbps` | Keeps normal Web/SSH/proxy flows on Stage 3 fast path (leaving headroom for 1 Gbps download ACK PPS) while forcing Stage 7 rescan before a single peer saturates a typical VPS link |
+| **Allow cache soft caps** (`ALLOW_CACHE_MAX_*`) | Flow: `20,000 PPS / 100 Mbps`<br>IP: `30,000 PPS / 200 Mbps` | Keeps normal Web/SSH/proxy flows on Fast Path (leaving headroom for 1 Gbps download ACK PPS) while forcing Stage 7 rescan before a single peer saturates a typical VPS link |
 | **Unconnected outbound UDP** (`OUTBOUND_UDP_UNCONN_*`) | Tier 1: `10k/100M` flow, `12k/120M` IP, `24k/240M` port<br>Tier 2: `20k/200M` IP (2-window confirm, `300s` ban) | Unconnected UDP (`[unconn]`) cannot verify remote peer identity, so bounded Tier 1/2 caps prevent amplification floods through open ephemeral ports; 2-window confirmation prevents single-burst false bans |
 | **Shared SYN + QUIC Initial** (`TCP_SYN_*`) | Global `2,000 PPS`; Per-IP cold `15`, hard `40`, shield-revoke `200 PPS` (`300s` ban) | Protects listen queues against SYN/QUIC floods while giving shielded peers a wider burst budget; `300s` cooldown is kept separate from scanner bans |
 | **ICMP / ICMPv6** (`ICMP_*`) | Global `200 PPS` × 2 buckets (Echo vs Error/PMTUD); Per-IP `20 PPS`, `ICMP_IP_BLOCK_TIME = 0` | Separate global buckets isolate Ping/Echo floods (`ICMP_ECHO_RL`) from critical ICMP errors such as PMTUD (`ICMP_ERR_RL`: v4 `type 3/11/12`, v6 `type 1–4`); valid NDP is exempt, and drop-only per-IP cap avoids false bans |
@@ -179,7 +179,7 @@ At build time, `Makefile` inspects `/proc/meminfo` (`MemTotal`) and selects a BP
 ### Automatic Coupling, Adaptation & Log Behaviors
 
 * **Outbound sysctl auto-tuning (`xdpfw-port-tune`, enabled by default)**: During `make install` (with `AUTO_TUNE_SYSCTL=1` and `ENABLE_OUTBOUND_BYPASS` active), the compiled `OUTBOUND_PORT_MIN..MAX`, `OUTBOUND_TCP_TIMESTAMPS`, and `OUTBOUND_TCP_TW_REUSE` values are stamped into `/usr/bin/xdpfw-port-tune`, applied immediately, persisted atomically to `/etc/sysctl.d/99-xdpfw.conf`, and re-verified on every service start via `ExecStartPre=/usr/bin/xdpfw-port-tune` in `xdpfw.service` (also runnable standalone via `sudo make tune-sysctl`). To opt out, pass `AUTO_TUNE_SYSCTL=0` to `make install`, set `ENABLED=0` in `/etc/xdpfw/port-tune.conf`, or add `Environment="XDPFW_AUTO_TUNE_SYSCTL=0"` via `systemctl edit xdpfw`.
-* **`abuse_profile` coupling**: Reloading `abuse_profile` updates `map_abuse_cfg` live and automatically aligns `PORT_SCAN` and `JUNK` ban durations (burst rate-limit bans keep their own `300s` cooldown).
+* **`abuse_profile` coupling**: Reloading `abuse_profile` updates `map_abuse_cfg` live and automatically aligns `PORT_SCAN` and `JUNK` ban durations (for `JUNK`, requires `ENABLE_ABUSE_STRIKES` and `JUNK_FILTER_BLOCK_TIME > 0`; burst rate-limit bans keep their own `300s` cooldown).
 * **`ENABLE_SOCKOPS` auto-aggregation**: `xdpfw_sockops` is compiled and attached whenever any of `ENABLE_ABUSE_HALF_SYN`, `ENABLE_ABUSE_EMPTY_CONN`, or `ENABLE_OUTBOUND_ALLOW_IP_SHIELD` is active; disabling one never silently disables the others.
 * **XDP attach fallback**: Tries `DRV/native` first and falls back automatically to `SKB/generic` (logging the native failure errno via `log_msg()`), remembering each interface's active mode for clean detach.
 * **IPv6 link-local auto-completion**: When `my_ip6s` is nonempty and has free slots, link-local `fe80::` addresses on target interfaces are automatically added (without counting toward manual-address validation).

@@ -49,7 +49,7 @@
 | **UDP 443 / 51820 代理/VPN 被封**（443 非 QUIC，或 51820 跑 AmneziaWG/其他 UDP） | Stage 6 `ENABLE_QUIC_PREFILTER` / `ENABLE_WG_PREFILTER` 早于白名单执行，将不合规 UDP 按 `+3` 畸形计分（`QUIC_INVALID` / `WG_INVALID`） | 在 `src/common/config.h` 中注释 `ENABLE_QUIC_PREFILTER` / `ENABLE_WG_PREFILTER` 或修改 `QUIC_UDP_PORTS` / `WG_UDP_PORTS` 后重编 |
 | **1G 口高速出站 QUIC / 代理 UDP 下载回包锯齿卡顿或误封上游 CDN** | 未连接出站 UDP（`[unconn]`）回程流量触发默认 Tier 1（100/120 Mbps `UDP_UNCONN_SOFT`）或 Tier 2（200 Mbps `UDP_UNCONN_HARD`） | 在 `src/common/config.h` 按实际带宽调高 `OUTBOUND_UDP_UNCONN_MAX_*_BPS`，或将 `OUTBOUND_UDP_UNCONN_BLOCK_TIME` 设为 `0` |
 | **高速上传（高 BPS）或高速下载回传密集 ACK（高 PPS）掉出 `ALLOW_CACHE`** | 入站单流 > `20,000` PPS / `100 Mbps` 或单 IP > `30,000` PPS / `200 Mbps` 超过 `ALLOW_CACHE_MAX_*`（1 Gbps 客户端下载即便入站 BPS 很低，密集回传的纯 ACK 也可达 20k–40k PPS），触发踢出缓存并撤销入站护盾 | 调高 `ALLOW_CACHE_MAX_FLOW_*` / `ALLOW_CACHE_MAX_IP_*`（保持 `<=` 自定义 Stage 7 限速规则，并为下载 ACK 留足 PPS 余量） |
-| **Docker bridge / DNAT / TPROXY 转发端口不通或误封** | XDP 早于 `PREROUTING`，宿主机 `bpf_skc_lookup_tcp` 查不到容器 socket（`CLOSED_PORT` / `PORT_SCAN`） | 关闭 `ENABLE_TCP_INBOUND_SOCK_CHECK`（必要时关闭 `PORT_SCAN_STRIKES = 0`），或改用 `host` 网络 |
+| **Docker bridge / DNAT / TPROXY 转发端口不通或误封** | XDP 早于 `PREROUTING`，宿主机 `bpf_skc_lookup_tcp` 查不到容器 socket（`CLOSED_PORT` / `PORT_SCAN`），且非 host 容器/自定义源端口在 `42000-43999` 外主动出站会命中 Stage 5 `TCP_SYNACK_REFLECT`（白名单无法豁免） | 改用 `host` 网络，或同时关闭 `ENABLE_TCP_INBOUND_SOCK_CHECK` 与 `PORT_SCAN_STRIKES = 0`（并同步容器内 `ip_local_port_range` 为 `42000-43999`） |
 | **大包 UDP / 隧道传输极卡，小包正常** | Stage 1 丢弃所有 IP 分片（`L3_FRAG`），或末尾规则拦截了 PMTUD ICMP | 在末尾 DROP 前放行 PMTUD（IPv4 `type 3 code 4` / IPv6 `type 2`），并将隧道 MTU 调小（如 `1280`–`1400`） |
 | **HTTP/3 竞速或外部 TCP 存活探针触发 `[ABUSE]`** | 放弃的 TCP SYN（`HALF_SYN`）或 0 字节/短回包关闭（`EMPTY_CONN`）累计达阈值 | 将探针 IP 放入靠前的显式 `src_ip` ALLOW 规则；切到 `abuse_profile = "relaxed"`；或调低 `ABUSE_WEIGHT_HALF_SYN` / `ABUSE_WEIGHT_EMPTY_CONN` / `ABUSE_EMPTY_CONN_MAX_ACKED` |
 | **出站迟到回包触发末尾默认拒绝误封** | 末尾默认拒绝设了 `block_time > 0` 且前面缺少 `42000-43999` 非封禁兜底 | 将末尾默认拒绝改为 `block_time = 0`（扫描器仍会自动升级 `PORT_SCAN` 长封禁），并在其前加上 `42000-43999` 非封禁规则隔离日志 |
@@ -91,6 +91,7 @@
 | `-l, --list` | 无 | 打印磁盘配置（含 CLI 覆盖值）。 |
 | `-a, --audit` | 无 | 审计配置与本机地址（存在告警/错误返回非零）。 |
 | `--migrate-blocks` | 无 | 离线迁移旧版封禁快照目录并退出。 |
+| `--cleanup-service` | 无 | 供 systemd `ExecStopPost` 单独调用的崩溃清理模式（须 `argc == 2`），仅清理当前崩溃 `INVOCATION_ID` 实例。 |
 | `-h, --help` | 无 | 打印帮助信息。 |
 
 配置覆盖参数：`-v/--verbose`、`--log-file`、`-i/--interface`、`-p/--pin-maps`、`-u/--update-time`、`-n/--no-stats`、`--stats-ps`、`--stdout-ut`。
@@ -130,7 +131,7 @@ sudo xdpfw-del -m 2 -d 198.51.100.10
 sudo xdpfw-add -m 1 -d 203.0.113.0/24 -s
 sudo xdpfw-del -m 1 -d 203.0.113.0/24 -s
 
-# 手动 GC 并按 IPv4 /24 统计封禁 Top 10 密度
+# 手动 GC 并按 IPv4 /24 统计封禁 Top 10 密度（短参数 -p，最多输出 10 个 /24 网段）
 sudo xdpfw-del -m 3 --prefix-stats
 ```
 

@@ -135,9 +135,9 @@ All reason display names map 1:1 to `XDP_REASON_TABLE` in [`src/common/reasons.h
 | Reason Name | Meaning |
 |---|---|
 | `UDP_MALFORMED` | Truncated UDP header, invalid length, or IPv4 options (`ihl != 5`). |
-| `UDP_MCAST_DST` | Multicast or limited-broadcast destination. |
-| `UDP_PORT0` | Zero source or destination port. |
-| `UDP_V6_ZERO_CSUM` | IPv6 UDP packet with forbidden zero checksum (RFC 2460 / 8200). |
+| `UDP_MCAST_DST` | Multicast or limited-broadcast destination (triggers junk ban; excludes DHCPv4 `67->68` broadcast). |
+| `UDP_PORT0` | Zero source or destination port (triggers junk ban). |
+| `UDP_V6_ZERO_CSUM` | IPv6 UDP packet with forbidden zero checksum (RFC 2460 / 8200; triggers junk ban). |
 | `UDP_AMP_SPORT` | Source port matched `UDP_AMP_SPORTS` or `UDP_AMP_PRIV_SPORTS` (drop-only). |
 | `UDP_JUNK_PORT` | Destination port matched `UDP_JUNK_PORTS` (triggers junk ban). |
 | `QUIC_INVALID` | Failed Stage 6 QUIC v1/v2 screen on `QUIC_UDP_PORTS` (`+3` abuse). |

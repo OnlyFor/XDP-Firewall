@@ -114,9 +114,14 @@ filters = (
     # { enabled = true, log = false, action = 0, udp_enabled = true, udp_dport = "42000-43999", block_time = 0 },
     # { enabled = true, log = false, action = 0, tcp_enabled = true, tcp_dport = "42000-43999", block_time = 0 },
 
-    # If your VPS uses DHCP renewal (unicast reply), allow DHCP before catch-all DROP:
-    # 若 VPS 依赖 DHCP 续约（单播回包），请在末尾 DROP 前放行 DHCP：
+    # DHCPv4 replies (both unicast and limited-broadcast 255.255.255.255, UDP 67->68) pass Stage 1 & Stage 6.
+    # - If your VPS uses DHCP, allow UDP 67->68 before catch-all DROP;
+    # - If your VPS uses static IPs and does not use DHCP, uncomment the DROP rule below (or let catch-all DROP handle it):
+    # DHCPv4 回包（含单播及 255.255.255.255 广播回包，UDP 67->68）会自动通过 Stage 1 与 Stage 6 进入 Stage 7：
+    # - 若 VPS 依赖 DHCP 续约，请在末尾 DROP 前放行下方 ALLOW 规则；
+    # - 若 VPS 使用静态 IP 且不需要 DHCP，可取消注释下方 DROP 规则显式屏蔽（或直接交由末尾默认拒绝）：
     # { enabled = true, log = false, action = 1, udp_enabled = true, udp_sport = "67", udp_dport = "68" },
+    # { enabled = true, log = false, action = 0, udp_enabled = true, udp_sport = "67", udp_dport = "68", block_time = 0 },
 
     # Final catch-all DROP (specify IPv6 separately or omit dst_ip for dual-stack):
     # 末尾默认拒绝（双栈请另配 IPv6 或省略 dst_ip）：
