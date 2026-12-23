@@ -28,6 +28,20 @@ Stages 4–6 validate ICMP, TCP and UDP header bounds even when their optional p
 
 Stage 2 checks active bans before socket exceptions and cache hits. A ban applies to the source address across protocols in its family. Automatic writers share the per-address guard and only extend existing deadlines. A manual set can shorten a ban. GC rechecks the deadline under the guard. Startup imports into fresh maps before attachment. No live grants need revocation during that import.
 
+## TCP vs UDP Design Differences
+
+Because UDP is connectionless and source-spoofable, several TCP protections intentionally use different mechanisms on UDP:
+
+| Aspect | TCP (stateful, verifiable handshake) | UDP (connectionless, spoofable source) |
+|---|---|---|
+| **Stage 5/6 prefilters** | `TCP_JUNK_PORTS`, invalid flags, SYN+ACK reflection, `TCP_SYN_SPOOF_SPORTS`, pure-SYN MSS/modern options & TFO checks | `UDP_JUNK_PORTS`, `UDP_AMP_SPORTS` / `UDP_AMP_PRIV_SPORTS`, UDP 443 QUIC v1/v2 header screen |
+| **Handshake rate limits** | Pure SYNs (global 2k PPS + per-IP cold 15 / warm 40 / shield-revoke 200 PPS) | Only **QUIC Initial** (`>=1200 B`) shares the same global and per-IP handshake limits |
+| **Inbound cache & IP shield** | Established flows mint `map_allow` (5-tuple) **+ `map_allow_ip` inbound IP shield** (exempts scan/abuse scoring) | Open ports mint `map_allow` (5-tuple) + per-IP `udp_id` token only; **never grants an IP shield** |
+| **Outbound bypass** | Established/TIME_WAIT 4-tuple socket lookup grants **300 s `outbound` IP shield** | **Connected UDP**: same as TCP (300 s `outbound` shield); **Unconnected UDP (`[unconn]`)**: no remote binding, **no IP shield**, bounded by Tier 1/2 rate limits |
+| **Kernel `sock_ops` hooks** | Supported: `PASSIVE_ESTABLISHED` SYN refund, `TCP_CLOSE` empty/444 close scoring, `ACTIVE_ESTABLISHED` outbound shield warm-up | **Not applicable** (no kernel TCP state machine) |
+| **Inbound socket check** | `bpf_skc_lookup_tcp` distinguishes LISTEN / ESTABLISHED / TIME_WAIT / none (orphan ACK budget + SYN cookie check) | `bpf_sk_lookup_udp` checks whether a host listener exists (closed ports feed `PORT_SCAN`) |
+| **Cross-protocol defenses** | Shares Stage 2 `map_block`, cross-protocol `PORT_SCAN` (last 2 ports), and composite `map_abuse` with UDP | Same; any ban simultaneously revokes both TCP IP shields and UDP `udp_id` |
+
 ## TCP Handshake Policy
 
 A pure SYN has SYN set and ACK, RST and FIN clear. The default prefilter first rejects a zero window or a source port on the spoofed SYN list. These checks can request an immediate junk ban. For remaining pure SYNs it rejects missing MSS, malformed lengths, SACK data blocks, MSS values below the local floor of 256 bytes and SYN data without a recognized Fast Open cookie. With `ENABLE_TCP_SYN_MODERN_OPTS` enabled (the default), it also requires Window Scale, SACK-Permitted, timestamps or a recognized Fast Open option. These rejections add points for eligible sources instead of requesting an immediate ban. A cookie request alone does not permit SYN data. Unknown options with valid lengths are skipped. The kernel authenticates cookies.

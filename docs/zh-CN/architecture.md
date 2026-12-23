@@ -28,6 +28,20 @@
 
 Stage 2 在任何 socket 豁免和缓存查询之前检查活跃封禁。封禁按源地址跨协议生效。自动封禁写入通过单 IP 守卫串行化且只会延长已有期限；手动封禁可缩短期限或覆盖永久封禁。
 
+## TCP 与 UDP 防护设计差异
+
+由于 UDP 无连接且源地址易伪造，部分面向 TCP 的精细机制在 UDP 上采用了刻意不同的安全策略：
+
+| 维度 | TCP（有连接、可验证握手） | UDP（无连接、易伪造源 IP） |
+|---|---|---|
+| **Stage 5/6 前置过滤** | `TCP_JUNK_PORTS`、非法 flags、SYN+ACK 反射、`TCP_SYN_SPOOF_SPORTS`、纯 SYN 选项（MSS + 现代选项）与 TFO 校验 | `UDP_JUNK_PORTS`、`UDP_AMP_SPORTS` / `UDP_AMP_PRIV_SPORTS`（反射放大源端口）、UDP 443 QUIC v1/v2 首部粗筛 |
+| **握手限速** | 纯 SYN（全局 2k PPS + 单 IP 冷 15 / 热 40 / 撤盾 200 PPS） | 仅 **QUIC Initial**（`>=1200 B`）与 TCP 纯 SYN 共享同一套全局/单 IP 握手限速 |
+| **入站缓存与 IP 护盾** | 建连后签发 `map_allow`（5 元组）**+ `map_allow_ip` 入站 IP 护盾**（免受端口扫描/异常计分） | 开放端口仅签发 `map_allow`（5 元组）+ `udp_id` 失效令牌，**永不签发全局 IP 护盾** |
+| **出站旁路** | 已建立/TIME_WAIT TCP 查 4 元组 socket，直接放行并授予 **300s `outbound` IP 护盾** | **Connected UDP**：同 TCP（300s `outbound` 护盾）；**Unconnected UDP（`[unconn]`）**：无远端绑定，**不授护盾**，走独立 Tier 1/2 限速 |
+| **内核 `sock_ops` 联动** | 支持：`PASSIVE_ESTABLISHED` 半连接退分、`TCP_CLOSE` 空连/444 断连计分、`ACTIVE_ESTABLISHED` 主动出站护盾预热 | **不支持**（UDP 无内核 TCP 状态机，无法感知建连完成或零字节关闭） |
+| **入站 socket 校验** | `bpf_skc_lookup_tcp` 精确区分 LISTEN / ESTABLISHED / TIME_WAIT / 无 socket（支持孤儿 ACK 预算与 SYN Cookie） | `bpf_sk_lookup_udp` 仅判断本机是否存在监听 socket（未监听端口喂给 `PORT_SCAN`） |
+| **跨协议共享防护** | 与 UDP 共享 Stage 2 `map_block`、跨协议 `PORT_SCAN`（最近 2 端口）、综合 `map_abuse`（QUIC 畸形与 TCP 异常共窗累计） | 同左；任何封禁写入同时吊销 TCP 入站护盾与 UDP `udp_id` |
+
 ## TCP 握手策略
 
 纯 SYN 指 `SYN=1` 且 `ACK/RST/FIN=0`。默认前置过滤先拒绝零窗口和命中伪造源端口列表的纯 SYN（可直接触发垃圾端口封禁）；对其余纯 SYN，拒绝缺失 MSS、畸形选项长度、携带 SACK 数据块、MSS 小于 256 字节、以及无合法 TFO Cookie 却携带数据的包。默认开启 `ENABLE_TCP_SYN_MODERN_OPTS` 时，还要求除 MSS 外至少携带 WScale、SACK-Permitted、Timestamps 或合法 TFO 选项之一。这些拒绝记入异常积分（`+3`）而非 1 包硬封。
