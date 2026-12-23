@@ -22,7 +22,7 @@
 | `SKIP_NAT_CHECK=1` | `0` | 跳过 `iptables`/`ip6tables`/`nft` 的 `DNAT`/`REDIRECT`/`TPROXY` 冲突检查。 |
 | `NAT_CHECK_WARN=1` | `0` | 将检测到的 `DNAT`/`REDIRECT`/`TPROXY` 规则从报错阻断降级为 `[WARNING]`。 |
 | `MCPU=<arch>` | `native` | 指定用户态二进制的目标 CPU 架构（跨机编译到老 CPU VPS 时可设 `MCPU=x86-64-v2` 防 `SIGILL`）。 |
-| `AUTO_TUNE_SYSCTL=1\|0` | `1` | 控制 `make install` 及 `xdpfw.service`（`ExecStartPre=/usr/bin/xdpfw-port-tune`）是否自动配置并持久化出站临时端口与 TCP sysctl；传 `0` 可关闭。 |
+| `AUTO_TUNE_SYSCTL=1\|0` | `1` | 控制 `make install` 及 `xdpfw.service`（`ExecStartPre=/usr/bin/xdpfw-port-tune`）是否自动配置并持久化出站临时端口与 TCP sysctl；传 `0` 可关闭（从开启切回关闭不会自动删除之前生成的 `/etc/sysctl.d/99-xdpfw.conf`，如需恢复默认请手动删除）。 |
 
 **端口占用检测（`ss -tulnH`）与运行时重叠差异**：
 * 检测复用 `OUTBOUND_PORT_MIN..MAX`，刻意**排除了环回地址**（`127.0.0.0/8`、`::1`、`*%lo`）以及 **`UNCONN` 状态的 UDP socket**（避免把本机代理/QUIC 客户端已打开的临时出站 UDP 端口误报为冲突）。

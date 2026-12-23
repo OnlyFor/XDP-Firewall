@@ -22,7 +22,7 @@ Run `make check-host` on the target VPS with the same `BPF_CPU` and `OUTBOUND_PO
 | `SKIP_NAT_CHECK=1` | `0` | Skip `iptables`/`ip6tables`/`nft` checks for `DNAT`/`REDIRECT`/`TPROXY` rules. |
 | `NAT_CHECK_WARN=1` | `0` | Downgrade detected `DNAT`/`REDIRECT`/`TPROXY` rules from a build error to a warning. |
 | `MCPU=<arch>` | `native` | Target CPU arch for userspace binaries (e.g. `MCPU=x86-64-v2` when cross-compiling for older VPS CPUs). |
-| `AUTO_TUNE_SYSCTL=1\|0` | `1` | Controls whether `make install` and `xdpfw.service` (`ExecStartPre=/usr/bin/xdpfw-port-tune`) auto-configure and persist outbound port/TCP sysctls. Set `0` to opt out. |
+| `AUTO_TUNE_SYSCTL=1\|0` | `1` | Controls whether `make install` and `xdpfw.service` (`ExecStartPre=/usr/bin/xdpfw-port-tune`) auto-configure and persist outbound port/TCP sysctls. Set `0` to opt out (switching from `1` to `0` does not delete an existing `/etc/sysctl.d/99-xdpfw.conf`; remove it manually if reverting). |
 
 **Port-overlap detection (`ss -tulnH`) & runtime impact**:
 * The listener check inspects `ss -tulnH` against `OUTBOUND_PORT_MIN..MAX` and intentionally **skips loopback bindings** (`127.0.0.0/8`, `::1`, `*%lo`) and **`UNCONN` UDP sockets** (so active ephemeral outbound UDP clients do not trigger false warnings).

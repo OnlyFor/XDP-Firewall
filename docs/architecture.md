@@ -121,7 +121,7 @@ Rate-limit scope by traffic class (XDP processes ingress only; host egress is ne
 |---|---|---|
 | **Explicit `src_ip`/`src_ip6` ALLOW** (placed before rate DROPs) | **No** | First-match allow exempts the source from subsequent Stage 7 rate rules |
 | **Uncached inbound traffic** | **Yes (every packet)** | Evaluated directly against Stage 7 `flow_pps`/`flow_bps`/`ip_pps`/`ip_bps` rules |
-| **Cached inbound traffic** (`allow_time > 0`) | **Only above `ALLOW_CACHE_MAX_*`** | Hits `ALLOW_CACHE` below soft limits (default 100 Mbps flow / 200 Mbps IP); exceeding forces eviction and Stage 7 rescan |
+| **Cached inbound traffic** (`allow_time > 0`) | **Only above `ALLOW_CACHE_MAX_*`** | Hits `ALLOW_CACHE` below soft limits (default 100 Mbps flow / 200 Mbps IP); exceeding forces eviction and Stage 7 rescan (and exceeding `ALLOW_CACHE_MAX_IP_*` also revokes the non-allowlisted peer's inbound IP shield) |
 | **Outbound TCP & connected UDP replies** | **No (bypassed)** | Fast-pathed via `ALLOW_OUTBOUND` without updating inbound rate counters or scanning Stage 7 rules |
 | **Outbound unconnected UDP replies (`[unconn]`)** | **Independent `OUTBOUND_UDP_UNCONN_*` limits** | Fast-pathed via `ALLOW_OUTBOUND_UNCONN` within Tier 1 limits (100M flow / 120M IP / 240M port); excess defers to Stage 7 only to check explicit `src_ip` ALLOW exemption, otherwise drops (Tier 1) or bans (Tier 2, 200M IP) |
 

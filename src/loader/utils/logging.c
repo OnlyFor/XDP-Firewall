@@ -69,6 +69,24 @@ void log_flush(void)
             log_sink.fp_has_fail = 1;
             log_sink.fp_last_fail_ms = now_ms;
         }
+        else if (log_sink.path)
+        {
+            // Release unlinked/rotated log files during quiet periods even when no new
+            // log line is written or SIGHUP is sent.
+            u64 now_ms = get_monotonic_ms();
+            if (!log_sink.fp_last_check_ms ||
+                now_ms - log_sink.fp_last_check_ms >= (u64)LOG_RECHECK_SEC * 1000ULL)
+            {
+                log_sink.fp_last_check_ms = now_ms;
+                struct stat st_cur;
+                if (stat(log_sink.path, &st_cur) != 0 ||
+                    st_cur.st_dev != log_sink.fp_dev ||
+                    st_cur.st_ino != log_sink.fp_ino)
+                {
+                    close_log_fp();
+                }
+            }
+        }
     }
 }
 

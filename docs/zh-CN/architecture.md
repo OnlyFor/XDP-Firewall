@@ -123,7 +123,7 @@ Stage 4（严格无状态校验 + 全局双桶限速）配合 Stage 7（单 IP �
 |---|---|---|
 | **显式 `src_ip`/`src_ip6` 白名单**（排在限速 DROP 之前） | **否** | 首条命中即放行，豁免后续 Stage 7 限速规则 |
 | **入站未缓存流量** | **是（每包生效）** | 直接在 Stage 7 匹配 `flow_pps`/`flow_bps`/`ip_pps`/`ip_bps` 规则 |
-| **入站已缓存流量**（`allow_time > 0`） | **仅在超过 `ALLOW_CACHE_MAX_*` 后生效** | 低于软阈值（默认单流 100 Mbps / 单 IP 200 Mbps）时走 `ALLOW_CACHE` 跳过；超限后逐出缓存并回落 Stage 7 重扫 |
+| **入站已缓存流量**（`allow_time > 0`） | **仅在超过 `ALLOW_CACHE_MAX_*` 后生效** | 低于软阈值（默认单流 100 Mbps / 单 IP 200 Mbps）时走 `ALLOW_CACHE` 跳过；超限后逐出缓存并回落 Stage 7 重扫（且单 IP 超出 `ALLOW_CACHE_MAX_IP_*` 会同步撤销非白名单源的入站护盾） |
 | **出站 TCP 与已连接 UDP 回包** | **否（完全豁免）** | Fast Path 直接 `ALLOW_OUTBOUND` 放行，不更新入站速率表，也不进入 Stage 7 |
 | **出站未连接 UDP 回包（`[unconn]`）** | **走独立的 `OUTBOUND_UDP_UNCONN_*` 限速** | Tier 1 内（单流 100M / 单 IP 120M / 单端口 240M）直接 `ALLOW_OUTBOUND_UNCONN` 放行；超限后回落 Stage 7 仅检查是否命中显式 `src_ip` 白名单，未命中则按 Tier 1 丢包或 Tier 2（单 IP 200M）封禁 |
 

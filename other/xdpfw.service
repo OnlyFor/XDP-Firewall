@@ -2,7 +2,8 @@
 Description=XDP Firewall tool.
 # Note: preserve_blocks = 2 relies on an accurate clock across reboots; enable
 # systemd-time-wait-sync.service (or chrony-wait) if the VPS RTC drifts.
-After=network-online.target systemd-sysctl.service time-sync.target
+After=network-online.target systemd-sysctl.service time-sync.target sys-fs-bpf.mount
+Wants=sys-fs-bpf.mount
 Requires=network-online.target
 StartLimitIntervalSec=120s
 StartLimitBurst=15
