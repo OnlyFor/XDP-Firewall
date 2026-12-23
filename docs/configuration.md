@@ -23,7 +23,7 @@ XDP Firewall uses two configuration layers:
 | `preserve_blocks` | int | `0` | Persistent ban snapshots: `0` off, `1` permanent bans, `2` all active bans. Changing requires restart. |
 | `block_max_entries` | int | `0` | IPv4 ban capacity (`0` uses the build's memory tier). Changing requires restart. |
 | `block6_max_entries` | int | `0` | IPv6 ban capacity (`0` uses the build's memory tier). Changing requires restart. |
-| `update_time` | int | `0` | Seconds between file checks (`0` disables polling; SIGHUP still reloads). Shipped example sets `15`. |
+| `update_time` | int | `0` | Seconds between file checks (`0` disables polling; SIGHUP still reloads). |
 | `no_stats` | bool | `false` | Stop periodic userspace statistics output. XDP still updates counters and event logging remains independent. |
 | `stats_per_second` | bool | `false` | Display packet rates in PPS, bitrate, and automatic ban counts as deltas since the previous sample. |
 | `stdout_update_time` | int | `10000` | Interval in milliseconds for reporting statistics and flushing buffered logs. |
@@ -121,7 +121,7 @@ verbose = 2;
 log_file = "/var/log/xdpfw.log";
 interface = "ens18";
 pin_maps = true;
-update_time = 15;
+update_time = 0;
 no_stats = false;
 stats_per_second = false;
 

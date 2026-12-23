@@ -23,7 +23,7 @@ XDP Firewall 采用两层配置：
 | `preserve_blocks` | int | `0` | 持久化封禁快照：`0` 关闭，`1` 仅永久封禁，`2` 全部未过期封禁。**修改需重启**。 |
 | `block_max_entries` | int | `0` | IPv4 封禁表容量（`0` 使用编译内存档位）。**修改需重启**。 |
 | `block6_max_entries` | int | `0` | IPv6 封禁表容量（`0` 使用编译内存档位）。**修改需重启**。 |
-| `update_time` | int | `0` | 自动轮询配置文件变更的间隔（秒；`0` 关闭轮询，仍可用 SIGHUP 重载）。示例文件设为 `15`。 |
+| `update_time` | int | `0` | 自动轮询配置文件变更的间隔（秒；`0` 关闭轮询，仍可用 SIGHUP 重载）。 |
 | `no_stats` | bool | `false` | 设为 `true` 仅关闭用户态定时统计输出，XDP 计数与事件日志不受影响。 |
 | `stats_per_second` | bool | `false` | 开启后以 PPS、带宽及采样周期内增量形式输出 `[STATS]`。 |
 | `stdout_update_time` | int | `10000` | 统计输出与缓冲日志刷盘间隔（毫秒）。 |
@@ -76,7 +76,7 @@ verbose = 2;
 log_file = "/var/log/xdpfw.log";
 interface = "ens18";
 pin_maps = true;
-update_time = 15;
+update_time = 0;
 no_stats = false;
 stats_per_second = false;
 
