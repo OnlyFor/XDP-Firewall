@@ -202,9 +202,10 @@ void print_tool_info()
 }
 
 /**
- * Retrieves nanoseconds since system boot.
+ * Retrieves coarse monotonic nanoseconds (CLOCK_MONOTONIC_COARSE) to align
+ * with kernel bpf_ktime_get_coarse_ns() timestamps used in BPF maps.
  *
- * @return The current nanoseconds since the system last booted.
+ * @return Coarse monotonic nanoseconds, or 0 on clock failure.
  */
 u64 get_boot_nano_time()
 {

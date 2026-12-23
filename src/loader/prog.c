@@ -1513,6 +1513,7 @@ int main(int argc, char *argv[])
             int reload_ok = 1;
             if (stat_err || (changed && (lock = lock_policy()) < 0))
             {
+                if (manual_reload) log_sync_sink(cfg.log_file);
                 reload_failed(&cfg);
                 reload_ok = 0;
             }

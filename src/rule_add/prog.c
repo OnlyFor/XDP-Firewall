@@ -399,7 +399,10 @@ int main(int argc, char *argv[])
         peer_maps_t maps;
         if (open_peer_maps(&maps, cli.v6, 0))
         {
+            int saved_errno = errno;
             perror("Cannot install block");
+            if (saved_errno == ENOENT)
+                fprintf(stderr, "Hint: ensure xdpfw is running with pin_maps = true.\n");
             return EXIT_FAILURE;
         }
         int status = set_manual_block(&maps, ip, cli.expires);
