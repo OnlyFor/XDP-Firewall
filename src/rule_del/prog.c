@@ -313,6 +313,7 @@ int main(int argc, char *argv[])
         }
 
         int cfg_idx = cli.idx - 1;
+        config__t prev_cfg = cfg;
         // A saved list closes the gap (including disabled rules). Match
         // its indices before publication so the next reload is a no-op.
         set_filter_defaults(&cfg.filters[cfg_idx]);
@@ -330,6 +331,18 @@ int main(int argc, char *argv[])
         if (update_pinned_filters(&cfg) != 0)
         {
             return EXIT_FAILURE;
+        }
+        if (cli.save)
+        {
+            if (save_cli_cfg(&cfg, cli.cfg_file))
+            {
+                if (update_pinned_filters(&prev_cfg) == 0)
+                    fprintf(stderr, "Rolled back live filters after config save failure.\n");
+                else
+                    fprintf(stderr, "[WARNING] Failed to roll back live filters; live map differs from '%s'.\n", cli.cfg_file);
+                return EXIT_FAILURE;
+            }
+            cli.save = 0;
         }
     }
     // Handle IPv4 range drop mode.

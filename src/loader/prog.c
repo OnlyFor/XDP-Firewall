@@ -607,8 +607,8 @@ static int apply_policy(policy_maps_t *m, config__t *next, config__t *old)
     if (stage_rc) return -1;
 #endif
     int v4_done = 0, v6_done = 0;
-#ifdef ENABLE_ABUSE_STRIKES
-    int abuse_done = 0;
+#ifdef ENABLE_FILTERS
+    int filters_committed = 0;
 #endif
 #ifdef ENABLE_IP_RANGE_DROP
     range_delta_t delta = {0};
@@ -631,6 +631,11 @@ static int apply_policy(policy_maps_t *m, config__t *next, config__t *old)
 #ifdef ENABLE_IP_RANGE_DROP
     if (update_range_drops(m->ranges, next, &delta)) goto failed;
 #endif
+#ifdef ENABLE_FILTERS
+    if (update.changed && m->filter_stats >= 0 && clear_filter_stats_bank(m->filter_stats, update.generation + 1)) goto failed;
+    if (commit_filters(m->policy, &update)) goto failed;
+    filters_committed = update.changed;
+#endif
 #ifdef ENABLE_ABUSE_STRIKES
     if (m->abuse_cfg >= 0)
     {
@@ -641,19 +646,15 @@ static int apply_policy(policy_maps_t *m, config__t *next, config__t *old)
             abuse_cfg_t old_acfg = abuse_cfg_for_profile(old->abuse_profile);
             if (acfg.threshold < old_acfg.threshold)
             {
-                // Flush stale strike tallies before lowering the ban threshold so
-                // peers below the old threshold are not immediately banned on reload.
+                // Flush stale strike tallies only after filter commit succeeds and right
+                // before lowering the ban threshold so peers below the old threshold are
+                // not immediately banned on reload.
                 clear_abuse_map(m->abuse[0], sizeof(u32));
                 clear_abuse_map(m->abuse[1], sizeof(u128));
             }
         }
         if (bpf_map_update_elem(m->abuse_cfg, &zero, &acfg, BPF_ANY)) goto failed;
-        abuse_done = 1;
     }
-#endif
-#ifdef ENABLE_FILTERS
-    if (update.changed && m->filter_stats >= 0 && clear_filter_stats_bank(m->filter_stats, update.generation + 1)) goto failed;
-    if (commit_filters(m->policy, &update)) goto failed;
 #endif
 #ifdef ENABLE_IP_RANGE_DROP
     finish_range_drops(m->ranges, &delta, 0);
@@ -663,18 +664,17 @@ static int apply_policy(policy_maps_t *m, config__t *next, config__t *old)
 failed:
     {
         int err = 0;
-#ifdef ENABLE_IP_RANGE_DROP
-        err = finish_range_drops(m->ranges, &delta, 1);
-#endif
-        if (!old) return -1;
-#ifdef ENABLE_ABUSE_STRIKES
-        if (abuse_done)
+#ifdef ENABLE_FILTERS
+        if (filters_committed)
         {
             u32 zero = 0;
-            abuse_cfg_t old_acfg = abuse_cfg_for_profile(old->abuse_profile);
-            err |= bpf_map_update_elem(m->abuse_cfg, &zero, &old_acfg, BPF_ANY) != 0;
+            err |= bpf_map_update_elem(m->policy, &zero, &update.generation, BPF_ANY) != 0;
         }
 #endif
+#ifdef ENABLE_IP_RANGE_DROP
+        err |= finish_range_drops(m->ranges, &delta, 1);
+#endif
+        if (!old) return -1;
         if (v6_done) err |= sync_local_ips(m->my_ip6, m->ndp, AF_INET6, old->my_ip6s, old->my_ip6s_cnt);
         if (v4_done) err |= sync_local_ips(m->my_ip, m->arp, AF_INET, old->my_ips, old->my_ips_cnt);
         if (err) log_msg(old, 0, 1, "[ERROR] Incomplete policy rollback. Live maps may differ from the previous configuration.");
@@ -918,13 +918,46 @@ int main(int argc, char *argv[])
         int warnings = audit_config(&cfg);
         for (int i = 0; i < cfg.interfaces_cnt; i++)
         {
-            if (cfg.interfaces[i] && if_nametoindex(cfg.interfaces[i]) == 0)
+            const char *name = cfg.interfaces[i];
+            if (!name || !*name || strlen(name) >= IFNAMSIZ)
             {
-                fprintf(stderr, "[WARNING] [audit] Configured interface '%s' does not exist on this host.\n",
-                        cfg.interfaces[i]);
+                fprintf(stderr, "[WARNING] [audit] Empty or overlong interface name at position %d.\n", i + 1);
+                warnings++;
+            }
+            else if (if_nametoindex(name) == 0)
+            {
+                fprintf(stderr, "[WARNING] [audit] Configured interface '%s' does not exist on this host.\n", name);
                 warnings++;
             }
         }
+#ifdef ENABLE_OUTBOUND_BYPASS
+        {
+            u16 sys_port_min = 0, sys_port_max = 0;
+            if (read_local_port_range(LOCAL_PORT_RANGE_PROC_PATH, &sys_port_min, &sys_port_max) == 0 &&
+                (sys_port_min < OUTBOUND_PORT_MIN || sys_port_max > OUTBOUND_PORT_MAX || sys_port_min > sys_port_max))
+            {
+                fprintf(stderr, "[INFO] [audit] Host net.ipv4.ip_local_port_range (%u %u) is outside compiled %d..%d "
+                        "(run xdpfw-port-tune or 'make tune-sysctl' before starting xdpfw).\n",
+                        sys_port_min, sys_port_max, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX);
+            }
+#if OUTBOUND_TCP_TIMESTAMPS >= 0
+            int sys_ts = -1;
+            if (read_sysctl_int(TCP_TIMESTAMPS_PROC_PATH, &sys_ts) == 0 && sys_ts != OUTBOUND_TCP_TIMESTAMPS)
+            {
+                fprintf(stderr, "[INFO] [audit] Host net.ipv4.tcp_timestamps (%d) differs from compiled %d.\n",
+                        sys_ts, OUTBOUND_TCP_TIMESTAMPS);
+            }
+#endif
+#if OUTBOUND_TCP_TW_REUSE >= 0
+            int sys_tw = -1;
+            if (read_sysctl_int(TCP_TW_REUSE_PROC_PATH, &sys_tw) == 0 && sys_tw != OUTBOUND_TCP_TW_REUSE)
+            {
+                fprintf(stderr, "[INFO] [audit] Host net.ipv4.tcp_tw_reuse (%d) differs from compiled %d.\n",
+                        sys_tw, OUTBOUND_TCP_TW_REUSE);
+            }
+#endif
+        }
+#endif
         if (access(XDP_OBJ_PATH, R_OK) != 0)
         {
             fprintf(stderr, "[INFO] [audit] XDP object '%s' is not readable yet (run 'make install' before starting xdpfw).\n",

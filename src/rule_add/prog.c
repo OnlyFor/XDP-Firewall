@@ -243,6 +243,7 @@ int main(int argc, char *argv[])
             fprintf(stderr, "Invalid rule conditions or block/allow time for selected action.\n");
             return EXIT_FAILURE;
         }
+        config__t prev_cfg = cfg;
         if (cli.insert_before)
         {
             // Move ownership of the existing strings with their rules.
@@ -277,6 +278,18 @@ int main(int argc, char *argv[])
         if (update_pinned_filters(&cfg) != 0)
         {
             return EXIT_FAILURE;
+        }
+        if (cli.save)
+        {
+            if (save_cli_cfg(&cfg, cli.cfg_file))
+            {
+                if (update_pinned_filters(&prev_cfg) == 0)
+                    fprintf(stderr, "Rolled back live filters after config save failure.\n");
+                else
+                    fprintf(stderr, "[WARNING] Failed to roll back live filters; live map differs from '%s'.\n", cli.cfg_file);
+                return EXIT_FAILURE;
+            }
+            cli.save = 0;
         }
     }
     // Handle IPv4 range drop mode.

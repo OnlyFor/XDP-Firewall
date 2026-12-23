@@ -13,6 +13,10 @@ Type=notify
 IPAccounting=yes
 OOMScoreAdjust=-500
 TimeoutStopSec=30s
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelModules=yes
 
 # reduce memory
 Environment="DBUS_VERBOSE=0"

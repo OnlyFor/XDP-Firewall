@@ -1459,6 +1459,96 @@ int main(void)
         xdp_rodata_cfg = saved_rodata;
     }
 
+#ifdef ENABLE_IPV6
+    // Wire-level IPv4-mapped IPv6 addresses (::ffff:0:0/96) drop in Stage 1 as L3_MALFORMED.
+    {
+        _Alignas(8) u8 m6buf[2 + sizeof(struct ethhdr) + sizeof(struct ipv6hdr) + sizeof(struct udphdr)] = {0};
+        u8 *m6pkt = m6buf + 2;
+        struct ethhdr *me = (struct ethhdr *)m6pkt;
+        struct ipv6hdr *mip6 = (struct ipv6hdr *)(me + 1);
+        struct udphdr *mudp = (struct udphdr *)(mip6 + 1);
+        size_t m6len = sizeof(*me) + sizeof(*mip6) + sizeof(*mudp);
+        me->h_proto = htons(ETH_P_IPV6);
+        mip6->version = 6;
+        mip6->hop_limit = 64;
+        mip6->payload_len = htons(sizeof(*mudp));
+        mip6->nexthdr = IPPROTO_UDP;
+        mip6->saddr.in6_u.u6_addr32[2] = htonl(0x0000ffffu);
+        mip6->saddr.in6_u.u6_addr32[3] = htonl(0xC6336401u);
+        mip6->daddr.in6_u.u6_addr32[0] = htonl(0x20010db8u);
+        mip6->daddr.in6_u.u6_addr32[3] = htonl(1);
+        mudp->source = htons(12345);
+        mudp->dest = htons(54321);
+        mudp->len = htons(sizeof(*mudp));
+        filter = (filter_t){.set = 1, .action = 1};
+        u64 prev_mal = counters.cnt[XDP_REASON_DROP_L3_MALFORMED];
+        assert(run(m6pkt, m6len) == XDP_DROP);
+        assert(counters.cnt[XDP_REASON_DROP_L3_MALFORMED] == prev_mal + 1);
+        filter = (filter_t){0};
+    }
+#endif
+
+#if defined(ENABLE_UDP_JUNK_FILTER) && defined(ENABLE_WG_PREFILTER)
+    // WireGuard prefilter on UDP 51820: accepts valid type 1..4 lengths (including non-zero
+    // reserved bytes for WARP/Xray/mihomo) and drops malformed types or lengths as WG_INVALID.
+    {
+        _Alignas(8) u8 wbuf[2 + sizeof(struct ethhdr) + sizeof(struct iphdr) + sizeof(struct udphdr) + 160] = {0};
+        u8 *wpkt = wbuf + 2;
+        struct ethhdr *we = (struct ethhdr *)wpkt;
+        struct iphdr *wip = (struct iphdr *)(we + 1);
+        struct udphdr *wudp = (struct udphdr *)(wip + 1);
+        u8 *wpay = (u8 *)(wudp + 1);
+        we->h_proto = htons(ETH_P_IP);
+        wip->version = 4;
+        wip->ihl = 5;
+        wip->ttl = 64;
+        wip->protocol = IPPROTO_UDP;
+        wip->saddr = htonl(0xC6336421u);
+        wip->daddr = htonl(0xCB007101u);
+        wudp->source = htons(51820);
+        wudp->dest = htons(51820);
+        filter = (filter_t){.set = 1, .action = 1};
+
+        static const struct { u8 type; u8 rsv; u16 pay_len; int pass; } wg_cases[] = {
+            {1, 0x00, 148, 1}, // Handshake Initiation (standard)
+            {1, 0x5a, 148, 1}, // Handshake Initiation (non-zero reserved bytes: WARP/Xray/mihomo)
+            {2, 0x00,  92, 1}, // Handshake Response
+            {3, 0x00,  64, 1}, // Cookie Reply
+            {4, 0x00,  32, 1}, // Transport Data (keepalive)
+            {4, 0x7f,  96, 1}, // Transport Data (payload)
+            {0, 0x00, 148, 0}, // Invalid type 0
+            {5, 0x00, 148, 0}, // Invalid type 5
+            {1, 0x00, 147, 0}, // Wrong length for type 1
+            {2, 0x00,  96, 0}, // Wrong length for type 2
+            {3, 0x00,  63, 0}, // Wrong length for type 3
+            {4, 0x00,  31, 0}, // Short transport data
+        };
+        for (size_t i = 0; i < sizeof(wg_cases) / sizeof(*wg_cases); i++)
+        {
+            memset(wpay, 0, 160);
+            wpay[0] = wg_cases[i].type;
+            wpay[1] = wg_cases[i].rsv;
+            wip->tot_len = htons((u16)(sizeof(*wip) + sizeof(*wudp) + wg_cases[i].pay_len));
+            wudp->len = htons((u16)(sizeof(*wudp) + wg_cases[i].pay_len));
+            size_t wlen = sizeof(*we) + sizeof(*wip) + sizeof(*wudp) + wg_cases[i].pay_len;
+            u64 prev_wg = counters.cnt[XDP_REASON_DROP_UDP_WG_INVALID];
+            int verdict = run(wpkt, wlen);
+            if (wg_cases[i].pass)
+            {
+                assert(verdict == XDP_PASS);
+            }
+            else
+            {
+                assert(verdict == XDP_DROP);
+                assert(counters.cnt[XDP_REASON_DROP_UDP_WG_INVALID] == prev_wg + 1);
+                // Reset source IP so abuse escalation does not interfere with later subcases.
+                wip->saddr = htonl(0xC6336421u + (u32)i + 1);
+            }
+        }
+        filter = (filter_t){0};
+    }
+#endif
+
     puts("Prefilter packet regression tests passed.");
     return 0;
 }

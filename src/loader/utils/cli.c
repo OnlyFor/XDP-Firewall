@@ -123,4 +123,5 @@ void parse_cli(cli_t *cli, int argc, char *argv[])
         }
     }
     if (optind != argc) cli_invalid(argv[optind]);
+    if (cli->skb && cli->offload) cli_invalid("--skb/--offload");
 }
