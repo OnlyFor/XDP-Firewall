@@ -148,3 +148,41 @@ All compile-time switches and defaults live in [`src/common/config.h`](../src/co
 | `ENABLE_IP_RANGE_DROP` | Disabled | Enables Stage 2 static IPv4 CIDR deny trie (`ip_drop_ranges`). |
 | `ALLOW_CACHE_MAX_*` & `OUTBOUND_UDP_UNCONN_*` | 100–240 Mbps | Soft/hard bandwidth ceilings for cached flows and unconnected outbound UDP. |
 | `ABUSE_WEIGHT_HALF_SYN` / `ABUSE_WEIGHT_EMPTY_CONN` / `ABUSE_EMPTY_CONN_MAX_ACKED` | `2` / `2` / `16` | Fine-tune `sock_ops` half-SYN and empty/short-reply close scoring. |
+
+## Built-In Auto-Tuning & Default Rationale
+
+### Automatic Memory Tiers (`MEM_TIER=auto`)
+
+At build time, `Makefile` inspects `/proc/meminfo` (`MemTotal`) and selects a BPF LRU capacity tier automatically (falling back conservatively to tier `1g` with a warning if `/proc/meminfo` is unavailable, so small VPS builds never OOM):
+
+| `MEM_TIER` | Auto-selected host RAM | `MAX_RL_IP` / `MAX_RL_FLOW` / `MAX_BLOCK` | `MAX_ALLOW` |
+|---|---|---|---|
+| `1g` (`1`) | `<= 1.5 GiB` (or unknown) | `16,384` | `16,384` |
+| `2g` (`2`) | `1.5–3 GiB` | `32,768` | `32,768` |
+| `4g` (`3`) | `3–6 GiB` | `65,536` | `65,535` |
+| `high` (`4`) | `> 6 GiB` | `100,000` | `65,535` |
+
+### Built-In Default Limits & Design Rationale
+
+| Subsystem (`src/common/config.h`) | Default values | Why these defaults |
+|---|---|---|
+| **Allow cache soft caps** (`ALLOW_CACHE_MAX_*`) | Flow: `20,000 PPS / 100 Mbps`<br>IP: `30,000 PPS / 200 Mbps` | Keeps normal Web/SSH/proxy flows on Stage 3 fast path (leaving headroom for 1 Gbps download ACK PPS) while forcing Stage 7 rescan before a single peer saturates a typical VPS link |
+| **Unconnected outbound UDP** (`OUTBOUND_UDP_UNCONN_*`) | Tier 1: `10k/100M` flow, `12k/120M` IP, `24k/240M` port<br>Tier 2: `20k/200M` IP (2-window confirm, `300s` ban) | Unconnected UDP (`[unconn]`) cannot verify remote peer identity, so bounded Tier 1/2 caps prevent amplification floods through open ephemeral ports; 2-window confirmation prevents single-burst false bans |
+| **Shared SYN + QUIC Initial** (`TCP_SYN_*`) | Global `2,000 PPS`; Per-IP cold `15`, hard `40`, shield-revoke `200 PPS` (`300s` ban) | Protects listen queues against SYN/QUIC floods while giving shielded peers a wider burst budget; `300s` cooldown is kept separate from scanner bans |
+| **ICMP / ICMPv6** (`ICMP_*`) | Global `200 PPS`; Per-IP `20 PPS`, `ICMP_IP_BLOCK_TIME = 0` | Plenty for legitimate PMTUD and diagnostics while capping ICMP floods without falsely banning legitimate hosts |
+| **Orphan TCP ACK pass** (`TCP_NO_SOCK_PASS_MAX_PPS`) | `100 PPS` global | Lets the kernel emit RST for occasional stale/post-restart connections without charging abuse points; only drops and scores during orphan floods |
+| **Outbound ephemeral range** (`OUTBOUND_PORT_MIN..MAX`) | `42000–43999` (`2,000` ports), shield `300s` | Isolates host outbound replies from service ports so Stage 5 can reject spoofed SYN+ACKs elsewhere; `300s` shield protects late TCP/connected-UDP replies |
+| **Port scan & abuse presets** (`PORT_SCAN_*`, `ABUSE_PROFILE`) | `3` distinct ports / `600s`; `balanced` `10` pts / `60s` → `1,800s` ban (`relaxed` `600s`, `strict` `3,600s`) | Ignores 1–2 port noise; `1,800s`–`3,600s` outlasts typical two-stage internet scanner & botnet retry cycles while keeping `relaxed` (`600s`) quick to self-heal |
+
+### Automatic Coupling, Adaptation & Log Behaviors
+
+* **`abuse_profile` coupling**: Reloading `abuse_profile` updates `map_abuse_cfg` live and automatically aligns `PORT_SCAN` and `JUNK` ban durations (burst rate-limit bans keep their own `300s` cooldown).
+* **`ENABLE_SOCKOPS` auto-aggregation**: `xdpfw_sockops` is compiled and attached whenever any of `ENABLE_ABUSE_HALF_SYN`, `ENABLE_ABUSE_EMPTY_CONN`, or `ENABLE_OUTBOUND_ALLOW_IP_SHIELD` is active; disabling one never silently disables the others.
+* **XDP attach fallback**: Tries `DRV/native` first and falls back automatically to `SKB/generic` (logging the native failure errno via `log_msg()`), remembering each interface's active mode for clean detach.
+* **IPv6 link-local auto-completion**: When `my_ip6s` is nonempty and has free slots, link-local `fe80::` addresses on target interfaces are automatically added (without counting toward manual-address validation).
+* **Adaptive ban GC**: Automatically accelerates sweep intervals at `<80%` (`60s`), `80%` (`5s`), `90%` (`1s`), and `95%` (immediate) occupancy.
+* **Dead-rule auto-pruning**: Unreachable or shadowed rules are skipped during bank publication while preserving original rule indices in logs and `[STATS]`.
+* **Log styling, sampling & rotation**:
+  * `[STATS]` expands top `STATS_FILTER_TOP_N` (default `8`) rules inline for `FILTER_ALLOW` / `FILTER_DROP` (buffer sizes scale automatically at compile time; inactive `map_filter_stats` bank is cleared on policy switch).
+  * Event logs use a 64 KiB buffer flushed every `stdout_update_time` and drain up to 4,096 queued events before orderly shutdown; `block_time = 0` DROPs and ordinary ALLOWs auto-sample at most 1 event/sec/rule.
+  * The daemon checks log file `st_dev`/`st_ino` every 5 seconds (and immediately on SIGHUP) and reopens automatically, pairing cleanly with `logrotate` `create` for zero-loss rotation.

@@ -103,3 +103,41 @@ filters = (
 | `ENABLE_IP_RANGE_DROP` | 关闭 | 开启 Stage 2 静态 IPv4 CIDR 拦截树（`ip_drop_ranges`）。 |
 | `ALLOW_CACHE_MAX_*` 与 `OUTBOUND_UDP_UNCONN_*` | 100–240 Mbps | 入站缓存与未连接出站 UDP 的软/硬带宽上限（1G 口跑高速代理可按需调高）。 |
 | `ABUSE_WEIGHT_HALF_SYN` / `ABUSE_WEIGHT_EMPTY_CONN` / `ABUSE_EMPTY_CONN_MAX_ACKED` | `2` / `2` / `16` | 微调 `sock_ops` 半连接与空连/短回包断连计分。 |
+
+## 内置自动策略与默认值设计理念
+
+### 内存档位自动选择（`MEM_TIER=auto`）
+
+构建时 `Makefile` 会自动读取 `/proc/meminfo` 的 `MemTotal` 并选择最合适的 BPF LRU 容量档位（若读取失败，保守回退至 `1g` 档并打印告警，避免小内存 VPS 触发 OOM）：
+
+| `MEM_TIER` | 自动匹配的主机内存 | `MAX_RL_IP` / `MAX_RL_FLOW` / `MAX_BLOCK` | `MAX_ALLOW` |
+|---|---|---|---|
+| `1g`（`1`） | `<= 1.5 GiB`（或未知） | `16,384` | `16,384` |
+| `2g`（`2`） | `1.5–3 GiB` | `32,768` | `32,768` |
+| `4g`（`3`） | `3–6 GiB` | `65,536` | `65,535` |
+| `high`（`4`） | `> 6 GiB` | `100,000` | `65,535` |
+
+### 内置默认软/硬限速阈值与设计依据
+
+| 子系统（`src/common/config.h`） | 默认值 | 设计依据 |
+|---|---|---|
+| **入站缓存软上限**（`ALLOW_CACHE_MAX_*`） | 单流：`20,000 PPS / 100 Mbps`<br>单 IP：`30,000 PPS / 200 Mbps` | 让常规 Web/SSH/代理流稳定走 Stage 3 快路径（并为 1 Gbps 下载产生的密集 ACK PPS 留余量），同时在单源打满 VPS 带宽前强制回落 Stage 7 重扫 |
+| **未连接出站 UDP**（`OUTBOUND_UDP_UNCONN_*`） | Tier 1：单流 `10k/100M`、单 IP `12k/120M`、单端口 `24k/240M`<br>Tier 2：单 IP `20k/200M`（双窗口确认，封 `300s`） | 未连接 UDP（`[unconn]`）无法验证远端身份，需通过两级有界限速防反射洪水；默认双窗口确认可避免单秒突发误封 |
+| **共享 SYN + QUIC Initial**（`TCP_SYN_*`） | 全局 `2,000 PPS`；单 IP 冷 `15` / 硬 `40` / 撤盾 `200 PPS`（封 `300s`） | 保护监听队列抗 SYN/QUIC 洪水，同时给已持护盾的正常来源更大突发额度；突发限速 `300s` 冷静期独立于扫描封禁 |
+| **ICMP / ICMPv6**（`ICMP_*`） | 全局 `200 PPS`；单 IP `20 PPS`，`ICMP_IP_BLOCK_TIME = 0` | 足够支撑正常 PMTUD 与网络诊断，同时压制 ICMP 洪水且默认只丢不封防误伤 |
+| **孤儿 TCP ACK 透传**（`TCP_NO_SOCK_PASS_MAX_PPS`） | 全局 `100 PPS` | 允许内核为偶发旧连接/服务重启后的残余 ACK 回 RST 温和纠偏（且不扣异常分），仅在超预算的洪水期才丢包计分 |
+| **出站临时端口段**（`OUTBOUND_PORT_MIN..MAX`） | `42000–43999`（`2,000` 个端口），出站护盾 `300s` | 将本机主动出站回包与业务端口隔离，使 Stage 5 可拦截非出站端口的伪造 SYN+ACK；`300s` 护盾保护迟到 TCP/Connected UDP 回包 |
+| **端口扫描与异常积分预设**（`PORT_SCAN_*`、`ABUSE_PROFILE`） | `3` 个不同端口 / `600s`；`balanced` `10` 分 / `60s` 封 `1,800s`（`relaxed` `600s`，`strict` `3,600s`） | 忽略单端口与双端口交替噪音；`1,800s`–`3,600s` 可覆盖公网两阶段扫描与僵尸网络重试周期，同时保留 `relaxed`（`600s`）便于初期观察快速自愈 |
+
+### 自动联动、自适应与日志输出机制
+
+* **`abuse_profile` 自动联动**：热切换 `abuse_profile` 实时更新 `map_abuse_cfg`，并同步联动 `PORT_SCAN` 与 `JUNK` 封禁时长（突发限速类 `300s` 冷静期保持独立）。
+* **`ENABLE_SOCKOPS` 自动汇总**：只要 `ENABLE_ABUSE_HALF_SYN`、`ENABLE_ABUSE_EMPTY_CONN`、`ENABLE_OUTBOUND_ALLOW_IP_SHIELD` 任一开启即自动编译挂载 `xdpfw_sockops`，单独关闭某项不会连带停用其余功能。
+* **XDP 挂载模式自动回退**：默认先试 `DRV/native`，失败自动回退 `SKB/generic` 并通过 `log_msg()` 记录真实 errno；卸载时严格按每张网卡实际记录的模式执行。
+* **IPv6 `fe80::` 自动补全**：`my_ip6s` 非空且有空位时自动补入目标网卡的链路本地地址（不参与手填地址匹配校验）。
+* **封禁表自适应 GC**：占用率 `<80%` / `80%` / `90%` / `95%` 时自动将 GC 周期加速至 `60s` / `5s` / `1s` / 立即回收。
+* **死规则自动剪枝**：发布时自动跳过 Stage 1/5/6 不可达或被前序规则完全遮蔽的规则，日志与 `[STATS]` 保留原始规则编号。
+* **日志样式、采样节流与自动轮转重开**：
+  * `[STATS]` 按 `STATS_FILTER_TOP_N`（默认 `8`）降序内联展开 `FILTER_ALLOW[#i:N]` / `FILTER_DROP[#i:N]`（缓冲区大小编译期按比例自动派生；规则翻代自动清零非活跃 bank 统计）。
+  * 事件日志采用 64 KiB 缓冲按 `stdout_update_time` 批量刷盘，正常停服前排空最多 4,096 条残余事件；`block_time = 0` 的 DROP 与普通 ALLOW 自动按每规则每秒最多 1 条采样防刷爆。
+  * 守护进程每 5 秒（及 SIGHUP 重载时立即）自动检测日志文件 `st_dev`/`st_ino` 变化并无缝重开，配合 `logrotate` 的 `create` 实现零丢行轮转。
