@@ -19,11 +19,30 @@ XDP Firewall filters incoming Ethernet traffic on Linux hosts at the earliest po
 
 Choose optional features in [`src/common/config.h`](./src/common/config.h) before compilation; runtime settings live in `/etc/xdpfw/xdpfw.conf`.
 
-* **XDP Multi-Stage Pipeline (Stage 0–7)** — Filters ARP/NDP, bogons, IP fragments, active bans, junk/amplification ports, malformed TCP SYNs, and UDP 443 QUIC headers before rule evaluation.
+* **XDP Multi-Stage Pipeline (Stage 0–7)** — Filters ARP/NDP, bogons, LAND attacks, IP fragments, active bans, junk/amplification ports, malformed TCP SYNs, UDP 443 QUIC headers, and UDP 51820 WireGuard headers before rule evaluation.
 * **Outbound Bypass & 5-Tuple Allow Cache** — Fast-paths replies for host-initiated TCP/UDP sockets and cached inbound TCP/UDP flows without conntrack.
 * **Automatic Abuse & Port-Scan Defenses** — Combines `PORT_SCAN` (cross-protocol TCP/UDP) and hot-reloadable `abuse_profile` (`relaxed` / `balanced` / `strict`) with `sock_ops` half-SYN refund, empty/444 close scoring, and outbound shield warm-up.
 * **Dynamic Rules & Static CIDR Denies** — First-match-wins IPv4/IPv6 rules with per-IP and per-flow PPS/BPS limits, atomic dual-bank reloads, and optional Stage 2 IPv4 CIDR trie (`ENABLE_IP_RANGE_DROP`).
 * **Observability & Live CLI** — Real-time `[STATS]` with per-rule inline breakdown and RX pass/drop bytes, 256 KiB ring-buffer event logging, persistent ban snapshots (`preserve_blocks`), and pinned-map CLI tools (`xdpfw-add`, `xdpfw-del`).
+
+## Defense Coverage Matrix
+
+Quick checklist of real-world scan, probe, and flood patterns covered by the default build:
+
+| Threat / Scan Pattern | Examples | Coverage & Mechanism |
+|---|---|---|
+| **Malformed L3 / Fragments / LAND** | Bogons, `TTL=0`, `src==dst`, IP fragments, Smurf | **Covered (Stage 1)** — Dropped immediately before rules/caches |
+| **ICMP Flood / Fake PMTUD / OS Probe** | Ping flood, forged ICMP errors, `Echo code!=0` | **Covered (Stage 4 + 7)** — RFC whitelist, embedded-header check, dual-bucket global RL (Echo vs Error/PMTUD), per-IP 20 PPS |
+| **Malformed TCP Flags & Raw SYN Scans** | `nmap -sN/-sF/-sX`, `masscan`, `zmap`, `hping3` | **Covered (Stage 5)** — Invalid flags dropped; missing MSS/modern opts or tiny MSS score `+3` abuse; spoofed source ports ban |
+| **TCP Half-Open SYN Scans** | `nmap -sS` (SYN without completing handshake) | **Covered (Stage 5/7 + `sock_ops`)** — Junk ports ban on 1st pkt; closed ports hit `PORT_SCAN`; open cached ports score `+2` `HALF_SYN` |
+| **TCP Connect / Empty-Close Probes** | `nmap -sT`, 0-byte connect-and-close probes | **Covered (`sock_ops`)** — `ENABLE_ABUSE_EMPTY_CONN` (`rx==0`) scores `+2` (2s cooldown) and escalates to ban |
+| **TCP ACK / Window Scans & Orphan Floods** | `nmap -sA/-sW/-sM`, spoofed ACK/RST floods | **Covered (Stage 7)** — `bpf_skc_lookup_tcp` drops orphan traffic (100 PPS global ACK pass budget; excess/non-ACK scores `+2`) |
+| **TCP SYN+ACK Reflection & SYN Floods** | Reflected SYN+ACK, bad AccECN, SYN floods | **Covered (Stage 5 + 7)** — Drops SYN+ACK outside `42000-43999`; global 2k PPS + per-IP 15/40/200 PPS + SYN cookie awareness |
+| **UDP Amplification & Junk / Protocol Probes** | DNS/NTP/SSDP/Memcached amp, UDP 443/51820 probes | **Covered (Stage 6)** — `UDP_AMP_*`, `UDP_JUNK_PORTS`, QUIC v1/v2 (443) & WireGuard (51820) screens (`+3` abuse on invalid) |
+| **Cross-Protocol Port Scans** | Slow/mixed TCP + UDP port scanning | **Covered (Stage 7)** — `PORT_SCAN` bans on `≥ 3` distinct non-ephemeral ports in 600s (shared TCP/UDP) |
+| **Post-Connect Bandwidth / PPS Floods** | Established flow or single-IP flood | **Covered (Fast Path → Stage 7)** — Exceeding `ALLOW_CACHE_MAX_*` forces Stage 7 rescan against `flow_*`/`ip_*` caps |
+| **Bad SNI / IP-Direct HTTPS / WAF Rejections** | Cert scanners, NGINX `return 444`, TLS Alert | **Covered (`sock_ops`)** — `ENABLE_ABUSE_EMPTY_CONN` (`acked <= 16 B`) auto-escalates repeat rejects into Stage 2 `map_block` |
+| **L7 Brute-Force / Slow App Abuse** | SSH password brute-force, HTTP 404 scans, Slowloris | **L7 boundary (via integration)** — Handled by `sshd`/NGINX + `Fail2Ban`/`CrowdSec` via `return 444`, `iptables DROP` (`HALF_SYN` auto-escalation), or `xdpfw-add -m 2` |
 
 ## Quick Start
 

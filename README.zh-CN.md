@@ -19,11 +19,30 @@ XDP Firewall 在 Linux 宿主机的网络协议栈最早入口（XDP 驱动层�
 
 编译前可在 [`src/common/config.h`](./src/common/config.h) 中裁剪功能开关；运行期策略在 `/etc/xdpfw/xdpfw.conf` 中配置。
 
-* **XDP 多阶段流水线（Stage 0–7）** — 在规则匹配前完成 ARP/NDP、bogon、IP 分片、封禁表、垃圾/反射端口、畸形 TCP SYN 与 UDP 443 QUIC 首部粗筛。
+* **XDP 多阶段流水线（Stage 0–7）** — 在规则匹配前完成 ARP/NDP、bogon、LAND 攻击、IP 分片、封禁表、垃圾/反射端口、畸形 TCP SYN、UDP 443 QUIC 与 UDP 51820 WireGuard 首部粗筛。
 * **出站旁路与五元组放行缓存** — 无需 conntrack，直接通过内核 socket 查询放行本机主动出站的 TCP/UDP 回包，并缓存合法入站 TCP/UDP 流。
 * **自动异常积分与端口扫描防护** — 结合跨协议 `PORT_SCAN`（TCP/UDP 共享）、支持热重载的 `abuse_profile`（`relaxed` / `balanced` / `strict`）以及 `sock_ops` 半连接退分、空连/444 断连计分与主动出站护盾预热。
 * **动态规则与静态 CIDR 拦截** — 支持 IPv4/IPv6 首条命中即停规则、单 IP 与单流 PPS/BPS 限速、双 bank 原子热切换，以及可选 Stage 2 静态 IPv4 CIDR 拦截树（`ENABLE_IP_RANGE_DROP`）。
 * **可观测性与在线管理工具** — 实时 `[STATS]`（含单规则内联命中明细与 RX 放行/丢弃字节数）、256 KiB ringbuf 事件日志、跨重启封禁快照（`preserve_blocks`）及 pinned-map CLI（`xdpfw-add`、`xdpfw-del`）。
+
+## 防御能力盘点表
+
+默认构建下对常见公网扫描、探测与洪水手法的覆盖情况一览：
+
+| 威胁 / 扫描类型 | 常见工具 / 特征 | 覆盖情况与机制 |
+|---|---|---|
+| **L3 畸形包 / 分片 / LAND 攻击** | Bogon、`TTL=0`、`src==dst`、IP 分片、Smurf | **✅ 全覆盖（Stage 1）** — 规则与缓存前直接丢弃 |
+| **ICMP 洪水 / 假 PMTUD / OS 指纹** | Ping 洪水、伪造 ICMP 拆链、`Echo code!=0` | **✅ 全覆盖（Stage 4 + 7）** — RFC 白名单、内嵌原包防伪、全局双桶独立限速（Echo vs Error/PMTUD）、单 IP 20 PPS |
+| **畸形 TCP Flags 与原始 SYN 扫描** | `nmap -sN/-sF/-sX`、`masscan`、`zmap`、`hping3` | **✅ 全覆盖（Stage 5）** — 非法 flags 直接丢弃；缺 MSS/现代选项或极小 MSS 记 `+3` 异常分；伪造源端口直接封禁 |
+| **TCP 半连接隐蔽扫描** | `nmap -sS`（发 SYN 不完成握手） | **✅ 全覆盖（Stage 5/7 + `sock_ops`）** — 垃圾端口 1 包封；关闭端口进 `PORT_SCAN`；开放缓存端口记 `+2` `HALF_SYN` |
+| **TCP 全连接空扫 / 端口探活** | `nmap -sT`、建连后 0 字节断开 | **✅ 全覆盖（`sock_ops`）** — `ENABLE_ABUSE_EMPTY_CONN`（`rx==0`）记 `+2`（2s 冷却）并自动升级封禁 |
+| **TCP ACK / Window 扫描与孤儿洪水** | `nmap -sA/-sW/-sM`、伪造 ACK/RST 洪水 | **✅ 全覆盖（Stage 7）** — `bpf_skc_lookup_tcp` 拦截（偶发 ACK 走 100 PPS 预算，超预算及伪造 RST/FIN 记 `+2` 分） |
+| **SYN+ACK 反射与 SYN 洪水** | 反射 SYN+ACK、异常 AccECN、SYN Flood | **✅ 全覆盖（Stage 5 + 7）** — 拦截非 `42000-43999` 全部 SYN+ACK；全局 2k PPS + 单 IP 15/40/200 PPS + SYN Cookie 感知 |
+| **UDP 反射放大与协议端口探测** | DNS/NTP/SSDP/Memcached 放大、UDP 443/51820 探测 | **✅ 全覆盖（Stage 6）** — `UDP_AMP_*`、`UDP_JUNK_PORTS`、QUIC v1/v2（443）与 WireGuard（51820）粗筛（非法记 `+3` 分） |
+| **跨协议慢速/混合端口扫描** | 10 分钟内跨 TCP/UDP 扫多个端口 | **✅ 全覆盖（Stage 7）** — `PORT_SCAN`（600s 内 ≥ 3 个不同非出站端口即封，TCP/UDP 共享） |
+| **建连后带宽 / 包速率洪水** | 已建连发垃圾流打满网卡 | **✅ 全覆盖（Fast Path → Stage 7）** — 超过 `ALLOW_CACHE_MAX_*` 踢出缓存并回落 Stage 7 触发 `flow_*`/`ip_*` 限速或封禁 |
+| **非法 SNI / IP 直连 HTTPS / WAF 拒连** | 扫证书、NGINX `return 444`、TLS Alert 拒握 | **✅ 全覆盖（`sock_ops`）** — `ENABLE_ABUSE_EMPTY_CONN`（`acked <= 16 B`）自动提权至 Stage 2 `map_block` |
+| **L7 密码爆破 / 慢速应用层滥用** | SSH 爆破、HTTP 404 扫目录、Slowloris | **⚠️ L7 边界（联动闭环）** — 由 `sshd`/NGINX + `Fail2Ban`/`CrowdSec` 通过 `return 444`、`iptables DROP`（自动触发 `HALF_SYN` 提权）或 `xdpfw-add -m 2` 下沉封禁 |
 
 ## 快速开始
 
