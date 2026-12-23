@@ -12,7 +12,7 @@ The repository builds **one BPF object** (`xdp_prog.o`) and **three userspace bi
 src/common/  (Single source of truth: config, ABI types, reasons, shared L3/L4 policy predicates)
    │
    ├──► src/xdp/  (BPF data plane -> build/xdp/xdp_prog.o)
-   │       maps.h ──► helpers.h ──┬── pps_rl.h / tuple.h
+   │       maps.h ──► helpers.h ──┬── pps_rl.h / tuple.h (1s PPS RL buckets, socket lookup tuples)
    │                              ├── block.h (bans, PORT_SCAN, map_abuse, sock_ops)
    │                              ├── inbound.h (socket/SYN-cookie, allow cache, udp_id)
    │                              └── outbound.h (host outbound bypass & unconn UDP)

@@ -12,7 +12,7 @@
 src/common/  （单一事实来源：编译配置、共享 ABI 结构体、原因码、共用 L3/L4 策略谓词）
    │
    ├──► src/xdp/  （BPF 数据面 -> build/xdp/xdp_prog.o）
-   │       maps.h ──► helpers.h ──┬── pps_rl.h / tuple.h
+   │       maps.h ──► helpers.h ──┬── pps_rl.h / tuple.h（1s PPS 限速桶、socket 查询五元组）
    │                              ├── block.h（封禁、PORT_SCAN、map_abuse、sock_ops 计分）
    │                              ├── inbound.h（socket/SYN Cookie、放行缓存、udp_id）
    │                              └── outbound.h（本机出站旁路与未连接 UDP 限速）
