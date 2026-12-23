@@ -78,7 +78,7 @@ interface = "ens18";
 pin_maps = true;
 update_time = 15;
 no_stats = false;
-stats_per_second = true;
+stats_per_second = false;
 
 filters = (
     { action = 0; udp_enabled = true; udp_dport = 9000; block_time = 0; },
