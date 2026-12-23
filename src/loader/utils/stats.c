@@ -30,12 +30,16 @@ static u64 last_logged_ban[BAN_COUNTERS];
 static u64 last_logged_total[XDP_REASON_MAX] = {0};
 static u64 last_logged_pass_bytes = 0;
 static u64 last_logged_drop_bytes = 0;
+static int last_logged_has_gen = 0;
+static u32 last_logged_gen = 0;
 
 void reset_stats_log_state(void)
 {
     has_last_logged = 0;
     last_logged_per_second = -1;
     last_logged_all_zero = 0;
+    last_logged_has_gen = 0;
+    last_logged_gen = 0;
 }
 
 void reset_stats_state(void)
@@ -386,6 +390,22 @@ int calc_stats_with_filters(int map_stats, int map_filter_stats, int map_policy,
         drop_bytes_raw = drop_bytes_total;
     }
 
+    u32 cur_gen = 0;
+    int has_cur_gen = 0;
+    int policy_ok = 1;
+    if (map_policy >= 0)
+    {
+        u32 zero = 0;
+        if (bpf_map_lookup_elem(map_policy, &zero, &cur_gen) == 0)
+        {
+            has_cur_gen = 1;
+        }
+        else
+        {
+            policy_ok = 0;
+        }
+    }
+
     char allow_rules_detail[STATS_FILTER_DETAIL_BUF] = "";
     char drop_rules_detail[STATS_FILTER_DETAIL_BUF] = "";
     u64 filter_drop_raw = raw[XDP_REASON_DROP_FILTER] +
@@ -396,16 +416,7 @@ int calc_stats_with_filters(int map_stats, int map_filter_stats, int map_policy,
                              raw[XDP_REASON_ALLOW_FILTER] > 0 || filter_drop_raw > 0);
     if (need_filter_stats)
     {
-        u32 generation = 0;
-        int policy_ok = 1;
-        if (map_policy >= 0)
-        {
-            u32 zero = 0;
-            if (bpf_map_lookup_elem(map_policy, &zero, &generation) != 0)
-            {
-                policy_ok = 0;
-            }
-        }
+        u32 generation = cur_gen;
         filter_stats_t *fstats = policy_ok ? calloc((size_t)cpus, sizeof(*fstats)) : NULL;
         if (fstats)
         {
@@ -703,7 +714,9 @@ int calc_stats_with_filters(int map_stats, int map_filter_stats, int map_policy,
                     memcmp(total, last_logged_total, sizeof(total)) == 0 &&
                     memcmp(ban_total, last_logged_ban, sizeof(ban_total)) == 0 &&
                     pass_bytes_total == last_logged_pass_bytes &&
-                    drop_bytes_total == last_logged_drop_bytes);
+                    drop_bytes_total == last_logged_drop_bytes &&
+                    has_cur_gen == last_logged_has_gen &&
+                    (!has_cur_gen || cur_gen == last_logged_gen));
         }
 
         if (!skip)
@@ -712,6 +725,8 @@ int calc_stats_with_filters(int map_stats, int map_filter_stats, int map_policy,
             memcpy(last_logged_ban, ban_total, sizeof(last_logged_ban));
             last_logged_pass_bytes = pass_bytes_total;
             last_logged_drop_bytes = drop_bytes_total;
+            last_logged_has_gen = has_cur_gen;
+            last_logged_gen = cur_gen;
             last_logged_per_second = per_second;
             has_last_logged = 1;
 
