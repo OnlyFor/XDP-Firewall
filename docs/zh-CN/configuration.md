@@ -121,7 +121,7 @@ filters = (
 
 ### 内存档位自动选择（`MEM_TIER=auto`）
 
-构建时 `Makefile` 会自动读取 `/proc/meminfo` 的 `MemTotal` 并选择最合适的 BPF LRU 容量档位（若读取失败，保守回退至 `1g` 档并打印告警，避免小内存 VPS 触发 OOM）：
+构建时 `Makefile` 会自动读取 `/proc/meminfo` 的 `MemTotal` 并选择最合适的 BPF LRU 容量档位（若读取失败，保守回退至 `1g` 档，避免小内存 VPS 触发 OOM）：
 
 | `MEM_TIER` | 自动匹配的主机内存 | `MAX_RL_IP` / `MAX_RL_FLOW` / `MAX_BLOCK` | `MAX_ALLOW` |
 |---|---|---|---|

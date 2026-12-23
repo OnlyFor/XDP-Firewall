@@ -78,9 +78,9 @@ stdout_update_time = 10000;
 # - 热重载时若已有规则，须保留 filters 字段；明确清空请写 filters = ();。
 filters = (
     # [Optional] Explicit trusted source IP / management allowlist (skips Stage 7 rate limits, PORT_SCAN & empty-conn scores;
-    # applies at Stage 7 only and does NOT bypass Stage 5/6 JUNK_PORTS, QUIC, or WireGuard prefilters):
+    # applies at Stage 7 only and does NOT bypass Stage 5/6 JUNK_PORTS, TCP_SYN_MODERN_OPTS, QUIC, or WireGuard prefilters):
     # [可选] 显式信任源 IP / 管理机白名单（跳过 Stage 7 限速、PORT_SCAN 与空连计分；
-    # 仅在 Stage 7 生效，无法绕过 Stage 5/6 的 JUNK_PORTS、QUIC 或 WireGuard 前置过滤）：
+    # 仅在 Stage 7 生效，无法绕过 Stage 5/6 的 JUNK_PORTS、TCP_SYN_MODERN_OPTS、QUIC 或 WireGuard 前置过滤）：
     # { enabled = true, log = false, action = 1, src_ip = "198.51.100.10/32", allow_time = 300 },
 
     # [Optional] Inbound rate-limit DROP rules (place after trusted src_ip allowlist and before service ALLOWs;

@@ -155,7 +155,7 @@ All compile-time switches and defaults live in [`src/common/config.h`](../src/co
 
 ### Automatic Memory Tiers (`MEM_TIER=auto`)
 
-At build time, `Makefile` inspects `/proc/meminfo` (`MemTotal`) and selects a BPF LRU capacity tier automatically (falling back conservatively to tier `1g` with a warning if `/proc/meminfo` is unavailable, so small VPS builds never OOM):
+At build time, `Makefile` inspects `/proc/meminfo` (`MemTotal`) and selects a BPF LRU capacity tier automatically (falling back conservatively to tier `1g` if `/proc/meminfo` is unavailable, so small VPS builds never OOM):
 
 | `MEM_TIER` | Auto-selected host RAM | `MAX_RL_IP` / `MAX_RL_FLOW` / `MAX_BLOCK` | `MAX_ALLOW` |
 |---|---|---|---|

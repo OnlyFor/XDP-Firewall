@@ -57,7 +57,7 @@
 | 文件 | 职责说明 |
 |---|---|
 | [`all.h`](../../src/common/all.h) | 总入口头文件（按序引入 `config.h`（末尾内含 `config_check.h`）→ `constants.h` → `int_types.h` → `reasons.h` → `types.h`）。 |
-| [`config.h`](../../src/common/config.h) | **所有编译期开关、`MEM_TIER` 容量分级、`MAX_FILTERS`/`MAX_INTERFACES`/`MAX_IP_RANGES`、默认配置路径、端口清单与默认阈值的唯一定义处**（中英双语注释）。 |
+| [`config.h`](../../src/common/config.h) | **所有编译期开关、`MEM_TIER` 容量分级、`MAX_FILTERS`/`MAX_INTERFACES`/`MAX_IP_RANGES`、端口清单与默认阈值的唯一定义处**（中英双语注释；默认配置路径 `CONFIG_DEFAULT_PATH` 定义在 `src/loader/utils/config.h`）。 |
 | [`config_check.h`](../../src/common/config_check.h) | 编译期 `_Static_assert` 校验（`XDP_MAX_BLOCK_TIME`）、开关依赖检查、派生汇总宏（`ENABLE_SOCKOPS`、`IS_QUIC_UDP_PORT`、`IS_WG_UDP_PORT`）及出站端口重叠断言。 |
 | [`constants.h`](../../src/common/constants.h) | 内部运行时常量（`MAX_PCKT_LENGTH`、`MAX_BAN_GUARDS`、`BAN_GUARD_*`、`RL_WINDOW_BUSY`、`NANO_TO_SEC`）。 |
 | [`int_types.h`](../../src/common/int_types.h) | 固定宽度整数别名（`u8`..`u64`、`s8`..`s64`、IPv6 用的 `u128`）。 |
