@@ -97,7 +97,16 @@ Both link directly against `src/loader/utils/*.o` (and `blocks.c`), sharing `/ru
 | [`rule_add/prog.c`](../src/rule_add/prog.c) & [`utils/cli.{h,c}`](../src/rule_add/utils/cli.c) | `xdpfw-add`: live rule append/replace/`--insert-before` (mode 0, with `--ephemeral` and audit check), static IPv4 CIDR add (mode 1), and manual source ban with history reset (mode 2). |
 | [`rule_del/prog.c`](../src/rule_del/prog.c) & [`utils/cli.{h,c}`](../src/rule_del/utils/cli.c) | `xdpfw-del`: live rule delete (mode 0), static IPv4 CIDR delete (mode 1), manual unblock with history reset (mode 2), manual GC + `/24` prefix density stats (mode 3), and per-IP shield/flow cache eviction (mode 4). |
 
-## 5. Where Should New Code Go?
+## 5. Other Repository Directories (`tests/`, `scripts/`, `other/`, `modules/`)
+
+| Directory / Files | Responsibility |
+|---|---|
+| **[`tests/`](../tests/)** | Rootless & kernel regression test suites (see [Testing & Verification](./testing.md)):<br>• **Userspace & control-plane**: `userspace.c` (config/audit/stats/logging), `cli.c` (`xdpfw-add`/`xdpfw-del`), `local_ips.c` (rodata/map local IP checks), `service.c` (`INVOCATION_ID` & `--cleanup-service`), `blocks.c` (snapshots & migration), `maps.c` (pinned map ABI & lifecycle).<br>• **XDP packet simulation**: `packets_harness.h` (shared BPF map/helper mocks), `packets_prefilter.c` (Stages 0–6), `packets_outbound.c` (outbound bypass & unconnected UDP), `packets_abuse.c` (QUIC, WireGuard, `PORT_SCAN`, `map_abuse`, `sock_ops` refunds).<br>• **Kernel / variant runners**: `verifier.c` (`make check-verifier`), `policy.c` (`BPF_PROG_TEST_RUN`), `pruning_rules.c` & `tcp_pruning.c`, plus shell drivers `check-audit.sh`, `check-policy-maps.sh`, `check-tcp-pruning.sh`, `check-variants.sh`. |
+| **[`scripts/`](../scripts/)** | Host preflight, sysctl tuning, and legacy build wrappers:<br>• `check-host.sh` — read-only host environment checker invoked by `make check-host`.<br>• `xdpfw-port-tune.sh` — installed to `/usr/bin/xdpfw-port-tune` by `make install` (and run via `systemd` `ExecStartPre`) to configure & persist outbound port/TCP sysctls.<br>• `build.sh`, `install.sh`, `clean.sh`, `objdump.sh`, `libxdp_*.sh` — convenience wrappers around `Makefile` targets (also called by root `install.sh`). |
+| **[`other/`](../other/)** | Deployment unit files copied by `make install`:<br>• `xdpfw.service` — `systemd` unit (`Type=notify`, `RuntimeDirectory=xdpfw`, `ExecStartPre=/usr/bin/xdpfw-port-tune`, `ExecStopPost=/usr/bin/xdpfw --cleanup-service`).<br>• `xdpfw.logrotate` — logrotate rule (`create 0640 root root`, paired with the daemon's 5s inode recheck). |
+| **[`modules/`](../modules/)** | Git submodules for bundled dependencies (`xdp-tools` containing `libxdp` and `libbpf`, used when building with default `LIBXDP_STATIC=1`). |
+
+## 6. Where Should New Code Go?
 
 | Change You Want to Make | Files to Touch |
 |---|---|

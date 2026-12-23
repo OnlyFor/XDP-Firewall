@@ -97,7 +97,16 @@ src/common/  （单一事实来源：编译配置、共享 ABI 结构体、原�
 | [`rule_add/prog.c`](../../src/rule_add/prog.c) 与 [`utils/cli.{h,c}`](../../src/rule_add/utils/cli.c) | `xdpfw-add`：在线追加/替换/`--insert-before` 动态规则（模式 0，支持 `--ephemeral` 与前置审计）、添加静态 IPv4 CIDR（模式 1）、手动封禁源 IP 并清历史计分（模式 2）。 |
 | [`rule_del/prog.c`](../../src/rule_del/prog.c) 与 [`utils/cli.{h,c}`](../../src/rule_del/utils/cli.c) | `xdpfw-del`：在线删除动态规则（模式 0）、删除静态 IPv4 CIDR（模式 1）、手动解封并清历史计分（模式 2）、手动 GC 与 IPv4 `/24` 密度统计（模式 3）、驱逐指定 IP 护盾与流缓存（模式 4）。 |
 
-## 5. 新增功能 / 修改代码应该放在哪里？
+## 5. 仓库其余顶层目录（`tests/`、`scripts/`、`other/`、`modules/`）
+
+| 目录 / 文件 | 职责说明 |
+|---|---|
+| **[`tests/`](../../tests/)** | 无 root 与内核回归测试套件（详见 [测试与内核验证](./testing.md)）：<br>• **用户态与控制面**：`userspace.c`（配置/审计/统计/日志）、`cli.c`（`xdpfw-add`/`xdpfw-del`）、`local_ips.c`（rodata 与 map 双模式本机地址校验）、`service.c`（`INVOCATION_ID` 与 `--cleanup-service`）、`blocks.c`（封禁快照与迁移）、`maps.c`（pinned map ABI 与生命周期）。<br>• **XDP 报文模拟**：`packets_harness.h`（共用 BPF Map/helper 桩）、`packets_prefilter.c`（Stage 0–6）、`packets_outbound.c`（出站旁路与未连接 UDP）、`packets_abuse.c`（QUIC、WireGuard、`PORT_SCAN`、`map_abuse`、`sock_ops` 退分）。<br>• **内核与变体脚本**：`verifier.c`（`make check-verifier`）、`policy.c`（`BPF_PROG_TEST_RUN`）、`pruning_rules.c` 与 `tcp_pruning.c`，以及批量校验脚本 `check-audit.sh`、`check-policy-maps.sh`、`check-tcp-pruning.sh`、`check-variants.sh`。 |
+| **[`scripts/`](../../scripts/)** | 宿主机预检、sysctl 自动调优与构建封装脚本：<br>• `check-host.sh` — `make check-host` 调用的只读环境预检脚本。<br>• `xdpfw-port-tune.sh` — `make install` 安装为 `/usr/bin/xdpfw-port-tune`（并接入 `systemd` `ExecStartPre`），自动配置并持久化出站端口与 TCP `TIME_WAIT` 参数。<br>• `build.sh`、`install.sh`、`clean.sh`、`objdump.sh`、`libxdp_*.sh` — `Makefile` 目标的封装脚本（供根目录 `install.sh` 调用）。 |
+| **[`other/`](../../other/)** | `make install` 使用的系统部署模板：<br>• `xdpfw.service` — `systemd` 服务单元（`Type=notify`、`RuntimeDirectory=xdpfw`、`ExecStartPre=/usr/bin/xdpfw-port-tune`、`ExecStopPost=/usr/bin/xdpfw --cleanup-service`）。<br>• `xdpfw.logrotate` — 日志轮转配置（`create 0640 root root`，配合守护进程 5 秒 inode 自动重开）。 |
+| **[`modules/`](../../modules/)** | 第三方 Git 子模块依赖（`xdp-tools`，内含 `libxdp` 与 `libbpf`，在默认 `LIBXDP_STATIC=1` 静态构建时使用）。 |
+
+## 6. 新增功能 / 修改代码应该放在哪里？
 
 | 需求类型 | 对应要改动的文件 |
 |---|---|
