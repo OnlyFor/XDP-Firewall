@@ -139,7 +139,7 @@ Stage 4（严格无状态校验 + 全局双桶限速）配合 Stage 7（单 IP �
 命中条件为本地目的端口落在 `OUTBOUND_PORT_MIN..MAX`（默认 `42000–43999`）且内核存在对应的未 `connect()` UDP socket。该路径**有意不授予 IP 护盾**。
 
 * **Tier 1 软限速**（默认单流 10k PPS / 100 Mbps，单 IP 12k PPS / 120 Mbps，单端口 24k PPS / 240 Mbps）：超限丢包不封禁。
-* **Tier 2 硬封禁**（默认单 IP 20k PPS / 200 Mbps）：默认开启双窗口确认（`OUTBOUND_UDP_UNCONN_BLOCK_WINDOWS = 2`，间隔至少 `OUTBOUND_UDP_UNCONN_CONFIRM_MS = 1000` ms），在连续两个 1 秒窗口都超硬限时才触发 300 秒封禁（设为 `OUTBOUND_UDP_UNCONN_BLOCK_TIME = 0` 可彻底关闭拉黑、仅保留软限速）。每核构建（`ENABLE_PERCPU_LRU`）要求两次确认落在同一 CPU；`xdpfw-del -m 2` 手动解封会跨核清理该源的未连接 UDP 计数。
+* **Tier 2 硬封禁**（默认单 IP 20k PPS / 200 Mbps）：默认开启双窗口确认（`OUTBOUND_UDP_UNCONN_BLOCK_WINDOWS = 2`，间隔至少 `OUTBOUND_UDP_UNCONN_CONFIRM_MS = 1000` ms），在连续两个 1 秒窗口都超硬限时才触发 300 秒封禁（将 `OUTBOUND_UDP_UNCONN_BLOCK_WINDOWS` 设为 `1` 可关闭二次确认恢复即时封禁；设为 `OUTBOUND_UDP_UNCONN_BLOCK_TIME = 0` 可彻底关闭拉黑、仅保留软限速）。每核构建（`ENABLE_PERCPU_LRU`）要求两次确认落在同一 CPU；`xdpfw-del -m 2` 手动解封会跨核清理该源的未连接 UDP 计数。
 
 ## 封禁生命周期、异常积分与统计口径
 

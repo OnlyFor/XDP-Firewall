@@ -35,8 +35,9 @@ For differential packet tests, build any of `tests/packets_outbound.c`, `tests/p
 
 ### TCP Flag Pruning & Audit Scripts
 
-* `sh tests/check-tcp-pruning.sh` — tests all 6,561 combinations of unset/clear/set TCP flags against 256 wire flag values and compares verdicts before and after pruning across feature combinations.
+* `sh tests/check-tcp-pruning.sh` — builds `tests/tcp_pruning.c` and `tests/pruning_rules.c` to test all 6,561 combinations of unset/clear/set TCP flags against 256 wire flag values and compare verdicts before and after pruning across feature combinations.
 * `sh tests/check-audit.sh build/loader/xdpfw` — verifies `--audit` exit codes and conflicting CLI options against a built loader.
+* `sh tests/check-port-tune.sh` — rootless verification of `scripts/xdpfw-port-tune.sh` opt-out switches, invalid port-range guards, and idempotent sysctl file persistence.
 
 ## Compile Matrix & Kernel Verifier Checks
 

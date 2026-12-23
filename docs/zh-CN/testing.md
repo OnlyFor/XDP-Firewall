@@ -35,8 +35,9 @@ make test-packets-abuse
 
 ### TCP 标志位剪枝与审计脚本
 
-* `sh tests/check-tcp-pruning.sh` — 穷举全部 6,561 种 TCP 标志位规则组合与 256 种线缆标志位，验证剪枝前后判决一致。
+* `sh tests/check-tcp-pruning.sh` — 编译运行 `tests/tcp_pruning.c` 与 `tests/pruning_rules.c`，穷举全部 6,561 种 TCP 标志位规则组合与 256 种线缆标志位，验证剪枝前后判决一致。
 * `sh tests/check-audit.sh build/loader/xdpfw` — 验证 `--audit` 退出码与冲突参数组合。
+* `sh tests/check-port-tune.sh` — 无 root 验证 `scripts/xdpfw-port-tune.sh` 的关闭开关、非法端口区间拦截与临时 sysctl 文件幂等持久化。
 
 ## 编译矩阵与内核 Verifier 验证
 
