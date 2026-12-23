@@ -88,6 +88,7 @@ void print_help_menu()
     printf("  -v, --verbose        Override config's verbose value.\n");
     printf("      --log-file       Override config's log file value.\n");
     printf("      --migrate-blocks Move a legacy snapshot to the configured interfaces and exit.\n");
+    printf("      --cleanup-service Clean up XDP/sock_ops attachments for the current systemd invocation and exit.\n");
     printf("  -i, --interface      Override config's interface value.\n");
     printf("  -u, --update-time    Override config's update time value.\n");
     printf("  -n, --no-stats       Override config's no stats value.\n");

@@ -259,18 +259,18 @@ static __always_inline void outbound_allow_ip_touch(
 #if defined(ENABLE_FILTERS) && defined(ENABLE_FILTER_LOGGING) && defined(ENABLE_OUTBOUND_BYPASS_LOG)
 static __always_inline int outbound_log_check_exp(u64 *exp, u64 now, u64 ttl_ns, int slide)
 {
+    u64 cur = *(volatile u64 *)exp;
     u64 new_exp = now + ttl_ns;
 
-    if (*exp <= now)
+    if (cur <= now)
     {
-        *exp = new_exp;
-        return 1;
+        return __sync_val_compare_and_swap(exp, cur, new_exp) == cur;
     }
 
     // Slide the expiry window at most once per half-TTL to keep active flows read-only.
-    if (slide && *exp < now + (ttl_ns >> 1))
+    if (slide && cur < now + (ttl_ns >> 1))
     {
-        *exp = new_exp;
+        __sync_val_compare_and_swap(exp, cur, new_exp);
     }
 
     return 0;

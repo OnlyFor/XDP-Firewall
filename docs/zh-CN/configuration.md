@@ -37,7 +37,7 @@ XDP Firewall 采用两层配置：
 * 启动挂载前会校验每个非空 `my_ips` / `my_ip6s` 列表：至少须有 1 个手填地址绑定在目标网卡上（自动补充的 `fe80::` 不计入校验）。规则 bank、策略选择器、本机地址表、ARP/NDP 开关及静态 IPv4 拦截树均标记 `BPF_F_RDONLY_PROG`（XDP 只读）。
 * 带标签的辅助 IPv4 地址（如 `eth0:1`），`interface` 仍填 `"eth0"`，把该地址加入 `my_ips` 即可；VLAN 接口（如 `eth0.1`）视作独立网卡。
 * 默认 `strict_attach = false` 允许部分目标网卡挂载成功即启动（全部缺失/失败时以退出码 `75` 退出由 systemd 重试）；开启 `strict_attach = true` 时，缺失网卡会在地址校验前直接以退出码 `75`（`EX_TEMPFAIL`）返回；若某地址族在网卡上仅有链路本地地址或尚无地址（如 DHCP/SLAAC 未就绪），返回 `75` 由 systemd 自动重试，若已有非链路本地地址却无一匹配则直接报配置错误。loader 不会自动跟踪运行期的 DHCP/SLAAC 租约变化。
-* 默认拒绝策略下，请务必在末尾 DROP 规则之前放行 PMTUD ICMP（IPv4 `type 3, code 4`；IPv6 `type 2`），否则配合 Stage 1 丢分片会产生 MTU 黑洞（握手成功但大包/大图卡死）。
+* 默认拒绝策略下，请务必在末尾 DROP 规则之前放行 PMTUD ICMP（IPv4 `type 3, code 4`；IPv6 `type 2, code 0`），否则配合 Stage 1 丢分片会产生 MTU 黑洞（握手成功但大包/大图卡死）。
 
 ### 规则对象（`filters`）
 

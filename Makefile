@@ -372,6 +372,13 @@ check-xdp-env:
 			echo "[ERROR] BPF_CPU=v4 requires Linux 6.6+ (running $$krel). Rebuild with: make xdp BPF_CPU=v3" >&2; \
 			exit 1; \
 		fi; \
+		if [ "$(BPF_CPU)" = "v4" ] && [ "$$kver" -lt 6015 ]; then \
+			cmaj=$$($(CC) -dM -E - < /dev/null 2>/dev/null | awk '/#define __clang_major__ / {print $$3; exit}'); \
+			if [ -n "$$cmaj" ] && [ "$$cmaj" -ge 21 ] && ! $(XDP_CONFIG_DEFS) | grep -q '^#define DISABLE_BPF_ACQ_REL'; then \
+				echo "[ERROR] Clang $$cmaj with BPF_CPU=v4 emits native acquire/release atomics requiring Linux 6.15+ (running $$krel). Uncomment DISABLE_BPF_ACQ_REL in $(COMMON_DIR)/config.h or rebuild with BPF_CPU=v3." >&2; \
+				exit 1; \
+			fi; \
+		fi; \
 		if $(XDP_CONFIG_DEFS) | grep -q '^#define USE_BPF_FOR'; then \
 			if [ "$$kver" -lt 6004 ]; then \
 				echo "[ERROR] USE_BPF_FOR requires Linux 6.4+ (running $$krel). Comment out USE_BPF_FOR in $(COMMON_DIR)/config.h." >&2; \
