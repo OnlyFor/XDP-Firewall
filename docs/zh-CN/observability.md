@@ -26,7 +26,7 @@
 
 * **累计模式（`stats_per_second = false`，默认）**：展示进程启动以来的累计包数、RX 累计字节数（`pass=` / `drop=`，按含 `xdp_frags` 在内的完整以太网帧长统计）以及 `Bans (total) total=restored+applied`。注意：单规则明细 `[#i:N]` 展示的是**当前规则代次**的计数（每次改规则翻代清零），而外层 `FILTER_ALLOW` / `FILTER_DROP` 是进程生命周期累计值。
 * **增量/速率模式（`stats_per_second = true`）**：以每秒包速率（`pps`）、RX 带宽（`bps`/`Kbps`/`Mbps`/`Gbps`）、采样周期内的单规则增量 `[#i:N]`，以及仅统计本周期 `applied`/`cancelled` 增量的 `Auto bans (delta)` 形式输出。
-* **IPv4 / IPv6 分族汇总（`IP: v4(...) v6(...)`）**：紧跟在 `RX:` 之后（仅在存在对应协议族流量时显示），按 IPv4/IPv6 分别展示放行（`XDP_PASS`）与丢弃（`XDP_DROP`）包数或 `pps`（不含 ARP 等非 IP 二层帧）。
+* **IPv4 / IPv6 分族汇总（`IP: v4(...) v6(...)`）**：紧跟在 `RX:` 之后（仅在存在对应协议族流量时显示），按 IPv4/IPv6 分别展示放行（`XDP_PASS`）与丢弃（`XDP_DROP`）包数或 `PPS`（不含 ARP 等非 IP 二层帧）。
 * **单规则内联明细（`[#i:N]`）**：按命中数降序展示前 `STATS_FILTER_TOP_N`（默认 `8`）条规则，编号始终使用 **`xdpfw.conf` 原始 1-based 规则序号**（即使中间存在被剪枝的死规则也不会错位）。
 * **封禁与日志队列遥测**：
   * `restored`：启动时从快照恢复的 IPv4 + IPv6 封禁总数（含历史手动封禁）。
@@ -154,6 +154,6 @@
 | `FILTER_DROP` | 命中 Stage 7 动态 `action = 0` 规则丢弃（附 `[#i:N]` 分规则明细）。 |
 | `FILTER_SHIELDED` | Stage 7 `block_time > 0` 规则命中带出站护盾的源（仅丢包不封禁）。 |
 | `FILTER_BLOCK_FAILED` | Stage 7 DROP 规则尝试写入封禁失败（写锁忙或表满）。 |
-| `PORT_SCAN` / `PORT_SCAN_FAILED` | 跨协议 `PORT_SCAN` 升级封禁（或写封禁失败，进入 250 ms 退避）。 |
+| `PORT_SCAN` / `PORT_SCAN_FAILED` | 跨协议 `PORT_SCAN` 升级封禁（或写封禁失败，进入 250 ms 退避）。按单判决守恒口径，触发封禁的最后一包计入此处而非单规则 `FILTER_DROP`。 |
 | `ABUSE_STRIKE` / `ABUSE_STRIKE_FAILED` | 综合 `map_abuse` 异常积分升级封禁（或写封禁失败，进入 250 ms 退避）。 |
 | `POLICY_SWITCH` | 规则扫描中途遇到 `map_policy` 原子翻代，安全丢弃以避免混用两代规则。 |

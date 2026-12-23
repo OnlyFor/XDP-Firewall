@@ -26,7 +26,7 @@ Every packet reaching `xdp_prog_main` is counted under **exactly one** final ver
 
 * **Cumulative mode (`stats_per_second = false`, default)**: Shows process-lifetime packet totals, total RX bytes (`pass=` / `drop=`, counting full Ethernet frames across `xdp_frags`), and `Bans (total) total=restored+applied`. Note: per-rule breakdowns `[#i:N]` show the **current policy generation** (cleared whenever rules change), whereas `FILTER_ALLOW` / `FILTER_DROP` totals are process-lifetime.
 * **Per-second mode (`stats_per_second = true`)**: Displays packet rates (`pps`), RX bitrates (`bps`/`Kbps`/`Mbps`/`Gbps`), per-interval rule deltas `[#i:N]`, and `Auto bans (delta)` reporting only `applied` / `cancelled` changes during the sampling interval.
-* **IPv4 / IPv6 traffic breakdown (`IP: v4(...) v6(...)`)**: Shown next to `RX:` whenever IPv4 or IPv6 packets are observed, reporting pass (`XDP_PASS`) and drop (`XDP_DROP`) packet totals (or `pps` in per-second mode) separately per address family (excluding non-IP L2 frames like ARP).
+* **IPv4 / IPv6 traffic breakdown (`IP: v4(...) v6(...)`)**: Shown next to `RX:` whenever IPv4 or IPv6 packets are observed, reporting pass (`XDP_PASS`) and drop (`XDP_DROP`) packet totals (or `PPS` in per-second mode) separately per address family (excluding non-IP L2 frames like ARP).
 * **Per-rule inline breakdown (`[#i:N]`)**: Lists the top `STATS_FILTER_TOP_N` (default `8`) rules in descending hit order using their **original 1-based `xdpfw.conf` indices** (preserved even when dead rules are pruned).
 * **Ban & ringbuf telemetry**:
   * `restored`: IPv4 + IPv6 entries loaded from the startup snapshot (including manual bans).
@@ -154,6 +154,6 @@ All reason display names map 1:1 to `XDP_REASON_TABLE` in [`src/common/reasons.h
 | `FILTER_DROP` | Dropped by a Stage 7 dynamic `action = 0` rule (with `[#i:N]` per-rule breakdown). |
 | `FILTER_SHIELDED` | Dropped by a Stage 7 `block_time > 0` DROP rule on an outbound-shielded source (dropped without banning). |
 | `FILTER_BLOCK_FAILED` | Stage 7 DROP rule attempted a ban write that failed (guard busy / map full). |
-| `PORT_SCAN` / `PORT_SCAN_FAILED` | Escalated to ban by cross-protocol `PORT_SCAN` (or failed ban write, 250 ms retry backoff). |
+| `PORT_SCAN` / `PORT_SCAN_FAILED` | Escalated to ban by cross-protocol `PORT_SCAN` (or failed ban write, 250 ms retry backoff). Under single-verdict accounting, the triggering packet is counted here rather than in per-rule `FILTER_DROP`. |
 | `ABUSE_STRIKE` / `ABUSE_STRIKE_FAILED` | Escalated to ban by composite `map_abuse` score (or failed ban write, 250 ms retry backoff). |
 | `POLICY_SWITCH` | Packet encountered an atomic `map_policy` generation flip mid-scan and was safely dropped without mixing rule banks. |

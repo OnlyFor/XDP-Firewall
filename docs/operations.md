@@ -61,7 +61,7 @@ Use this table to diagnose and tune legitimate Web, proxy, VPN, or container tra
 
 Rebuild and install `xdpfw`, `xdpfw-add`, `xdpfw-del` and `xdp_prog.o` together, then restart the service. The loader and CLI validate pinned map ABI sizes on open.
 
-`make install` preserves existing `/etc/systemd/system/xdpfw.service` and `/etc/logrotate.d/xdpfw` and warns when they differ from [`other/xdpfw.service`](../other/xdpfw.service) or [`other/xdpfw.logrotate`](../other/xdpfw.logrotate). After updating the systemd unit, run `systemctl daemon-reload` before restarting.
+`make install` preserves existing `/etc/systemd/system/xdpfw.service` and `/etc/logrotate.d/xdpfw` and warns when they differ from [`other/xdpfw.service`](../other/xdpfw.service) or [`other/xdpfw.logrotate`](../other/xdpfw.logrotate) (pass `sudo make install FORCE_UNIT=1` to overwrite the systemd unit explicitly). After updating the systemd unit, run `systemctl daemon-reload` before restarting.
 
 * **Crash recovery**: The shipped unit uses `RuntimeDirectory=xdpfw` and `ExecStopPost=/usr/bin/xdpfw --cleanup-service`, verifying the program and its private stats map before detaching through libxdp.
 * **`sock_ops` pin**: When attached, `xdpfw_sockops` is pinned at `/sys/fs/bpf/xdpfw/sockops_link_<stats_map_id>` independently of `pin_maps`. Check `systemctl status xdpfw` for `sock_ops disabled` and `journalctl -u xdpfw -b` for startup warnings.

@@ -179,9 +179,12 @@ Stage 4（严格无状态校验 + 全局双桶限速）配合 Stage 7（单 IP �
 
 ### 统计口径说明
 
-* 累计模式下 `Bans (total) total=restored+applied` 包含启动恢复的封禁与本次运行自动新增/延长的封禁写入次数（不随过期/手动解封减少，不代表当前活跃封禁数）。
-* 增量模式（`stats_per_second = true`）下，报文按 PPS 与带宽显示，`Auto bans (delta)` 仅报告采样周期内的 `applied` / `cancelled` 增量。
-* `Logs dropped` 仅统计 256 KiB ringbuf 预留失败，不含主动采样节流。
+* `Logs dropped`：仅统计 256 KiB ringbuf 预留失败，不含主动抽样节流，随累计/增量模式切换。
+* `restored`：启动时从快照成功导入的 IPv4 与 IPv6 封禁总数（含手动封禁）。
+* `total`：等于 `restored + applied`（不含运行期手动 CLI 封禁、豁免、写入失败或取消请求；不随过期/解封减少，不代表当前活跃封禁数）。增量模式（`stats_per_second = true`）下 `Auto bans (delta)` 仅报告采样周期内的 `applied` / `cancelled` 增量。
+* `applied`：统计自动新增封禁与延长封禁期限的成功写入次数（并发请求已被现有期限覆盖时仅计丢包、不重复写封禁或事件）。
+* `cancelled`：未连接出站 UDP 在持有守卫复验时被取消的封禁请求数。
+* `busy` / `full` / `error`：分别统计单 IP 守卫竞争、Map 容量/分配不足及其他 BPF 写入错误。
 
 ## 核心数据面工程设计
 
@@ -213,3 +216,13 @@ Stage 4（严格无状态校验 + 全局双桶限速）配合 Stage 7（单 IP �
 | 5.18–6.3 或无 `/sys/kernel/btf/vmlinux` | 在 `src/common/config.h` 中注释 `USE_BPF_FOR`，保留 `USE_NEW_LOOP`（使用 `bpf_loop()`），低于 6.6 传 `BPF_CPU=v3`。 |
 
 Clang 21+ 编译 v4 可能生成原生 acquire/release 指令；若目标内核/JIT 不支持，可在 `src/common/config.h` 中开启 `DISABLE_BPF_ACQ_REL` 或改用 `BPF_CPU=v3`。
+
+### 过滤事件与 LibBPF 日志
+
+默认构建通过 256 KiB ringbuf 上报事件。每条规则的 `log` 字段仅控制自身事件；端口扫描、异常积分、垃圾端口等独立防护即使所有规则均关闭 `log` 仍会正常上报封禁事件。
+
+* 缓存命中跳过规则日志；新签发的 TCP 缓存准入可立即记录，其余 ALLOW（含 UDP 缓存填充）按每规则槽位每秒最多抽样 1 条。
+* 软丢弃（`block_time = 0`）、带护盾丢弃及不可封禁源丢弃共享每规则槽位每秒 1 条抽样（跨 IPv4/IPv6）；封禁写入失败有独立的每秒 1 条窗口；出站旁路日志独立使用 `map_outbound_log`。
+* 已被更长封禁覆盖的重复触发不会重复打事件；主动抽样不会增加 `Logs dropped`。
+* 正常停服或启动回滚时，loader 会先卸载 XDP 再排空队列中的残余事件（上限 4,096 条）；强杀（`SIGKILL`/OOM）可能丢失尚未刷盘的缓冲事件。
+* 以 `-v 5` 及以上级别启动守护进程可在加载挂载阶段输出 LibBPF 诊断日志；编译期注释 `ENABLE_FILTER_LOGGING` 可彻底关闭事件日志。

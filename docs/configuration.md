@@ -51,7 +51,7 @@ For default-deny policies, place the PMTUD examples in [`xdpfw.conf.example`](..
 | `enabled` | bool | `true` | Whether the rule is enabled. |
 | `log` | bool | `false` | Request rule events for eligible matches (cache hits skip; non-blocking DROPs and ALLOWs are sampled). |
 | `action` | int | `1` | `0` drops the packet; `1` allows/passes the packet. |
-| `block_time` | int | `0` | DROP only. Seconds to request a source ban (`0`–`2,592,000`, i.e. 30 days). `0` (default) disables a direct ban; independent `PORT_SCAN` detection can still apply. |
+| `block_time` | int | `0` | DROP only. Seconds to request a source ban (`0`–`16,777,215`, i.e. 24-bit max ≈ 194 days). `0` (default) disables a direct ban; independent `PORT_SCAN` detection can still apply. |
 | `allow_time` | int | `0` | ALLOW only. Seconds to cache eligible TCP or UDP flows (`0`–`65,535`). `0` disables caching. |
 | `ip_pps` | int64 | `NULL` | Matches at or above this packets-per-second threshold for a source IP. |
 | `ip_bps` | int64 | `NULL` | Matches at or above this bytes-per-second threshold for a source IP. |

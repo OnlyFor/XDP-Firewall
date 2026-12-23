@@ -61,7 +61,7 @@
 
 升级时请同时重新编译并安装 `xdpfw`、`xdpfw-add`、`xdpfw-del` 与 `xdp_prog.o`，再重启服务（CLI 打开 pinned map 时会严格校验 ABI 大小）。
 
-`make install` 会保留已存在的 `/etc/systemd/system/xdpfw.service` 和 `/etc/logrotate.d/xdpfw`，若与仓库 [`other/xdpfw.service`](../../other/xdpfw.service) 或 [`other/xdpfw.logrotate`](../../other/xdpfw.logrotate) 不一致会打印 `[WARNING]`。更新 unit 后请执行 `systemctl daemon-reload`。
+`make install` 会保留已存在的 `/etc/systemd/system/xdpfw.service` 和 `/etc/logrotate.d/xdpfw`，若与仓库 [`other/xdpfw.service`](../../other/xdpfw.service) 或 [`other/xdpfw.logrotate`](../../other/xdpfw.logrotate) 不一致会打印 `[WARNING]`（可传 `sudo make install FORCE_UNIT=1` 显式覆盖 unit）。更新 unit 后请执行 `systemctl daemon-reload`。
 
 * **崩溃兜底**：unit 使用 `RuntimeDirectory=xdpfw` 与 `ExecStopPost=/usr/bin/xdpfw --cleanup-service`，仅在异常崩溃或卸载不完整时按 `stats_map_id` 精确清理。
 * **`sock_ops` 链接固定**：挂载成功后固定在 `/sys/fs/bpf/xdpfw/sockops_link_<stats_map_id>`（不受 `pin_maps` 控制）。启动后可通过 `systemctl status xdpfw` 检查是否存在 `sock_ops disabled`。
@@ -132,6 +132,19 @@ sudo xdpfw-del -m 1 -d 203.0.113.0/24 -s
 # 手动 GC 并按 IPv4 /24 统计封禁 Top 10 密度
 sudo xdpfw-del -m 3 --prefix-stats
 ```
+
+#### `xdpfw-add` 规则与封禁专用参数
+
+| 参数 | 说明 |
+|---|---|
+| `-e, --expires` | 模式 2 封禁秒数（`0` 或省略为永久封禁）。 |
+| `--match-all` | 模式 0 显式创建无匹配条件的兜底规则。 |
+| `--insert-before` | 在指定 1-based 规则序号前插入（模式 0，与 `-i` 冲突）。 |
+| `--enabled`, `--action`, `--log`, `--block-time`, `--allow-time` | 规则控制字段。 |
+| `--sip`, `--dip`, `--sip6`, `--dip6`, `--min-ttl`, `--max-ttl`, `--min-len`, `--max-len`, `--tos` | IP 匹配条件。 |
+| `--ip-pps`, `--ip-bps`, `--flow-pps`, `--flow-bps` | 速率匹配条件。 |
+| `--tcp`, `--tsport`, `--tdport`, `--urg`, `--ack`, `--rst`, `--psh`, `--syn`, `--fin`, `--ece`, `--cwr` | TCP 匹配条件。 |
+| `--udp`, `--usport`, `--udport`, `--icmp`, `--code`, `--type` | UDP 与 ICMP 匹配条件。 |
 
 ## 常见问题（FAQ）
 

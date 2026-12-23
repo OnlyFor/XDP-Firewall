@@ -46,7 +46,7 @@ XDP Firewall 采用两层配置：
 | `enabled` | bool | `true` | 是否启用本条规则。 |
 | `log` | bool | `false` | 是否记录命中事件（缓存命中跳过；`block_time = 0` 的 DROP 与普通 ALLOW 每规则每秒最多抽样 1 条）。 |
 | `action` | int | `1` | `0` = DROP（丢弃），`1` = ALLOW（放行）。 |
-| `block_time` | int | `0` | 仅用于 DROP。封禁秒数（`0`–`2,592,000`，即最长 30 天）。`0`（默认）表示不直接封禁（通用规则仍会喂给 `PORT_SCAN`）。 |
+| `block_time` | int | `0` | 仅用于 DROP。封禁秒数（`0`–`16,777,215`，24 位上限约 194 天）。`0`（默认）表示不直接封禁（通用规则仍会喂给 `PORT_SCAN`）。 |
 | `allow_time` | int | `0` | 仅用于 ALLOW。TCP/UDP 五元组缓存秒数（`0`–`65,535`）。`0` 关闭缓存。 |
 | `ip_pps` | int64 | `NULL` | 源 IP 速率达到或超过此 PPS 时匹配。 |
 | `ip_bps` | int64 | `NULL` | 源 IP 速率达到或超过此 BPS 时匹配。 |
@@ -68,6 +68,16 @@ XDP Firewall 采用两层配置：
 * **TCP**：需设 `tcp_enabled = true`。支持 `tcp_sport` / `tcp_dport`（单端口或单区间如 `"20-22"`）及标志位 `tcp_syn`、`tcp_ack`、`tcp_rst`、`tcp_psh`、`tcp_urg`、`tcp_fin`、`tcp_ece`、`tcp_cwr`（`true` 必须置位、`false` 必须清零、省略则忽略）。
 * **UDP**：需设 `udp_enabled = true`。支持 `udp_sport` / `udp_dport`（单端口或单区间如 `"42000-43999"`）。
 * **ICMP**：需设 `icmp_enabled = true`。支持 `icmp_type` / `icmp_code`。注意 IPv4 与 IPv6 按数值共用字段（例如 `type 3` 在 IPv4 为目的不可达、在 IPv6 为超时），请配合 `dst_ip` / `dst_ip6` 分开编写。
+
+### 规则语义补充说明
+
+* 单协议族地址条件默认将规则限定在该协议族；双栈规则必须在两族中指定相同方向；源地址豁免要求在报文所属协议族内匹配显式源地址（IPv4 `/0` 不授予豁免）。
+* 即使系统实际 `ip_local_port_range` 更窄，也请把整个编译期 `OUTBOUND_PORT_MIN..OUTBOUND_PORT_MAX` 留给出站流量。
+* Stage 1 在白名单、出站检查与动态规则之前直接丢弃所有 IPv4 分片与 IPv6 Fragment 扩展头（含原子分片），不封禁源 IP。
+* 成功的动态封禁会同时吊销 IP 护盾与 UDP 准入令牌；业务端口的 `block_time > 0` DROP 可封禁带入站护盾的源，而出站临时端口上的护盾可保护迟到回包免被误封。
+* 写 `map_block` 失败时仍会丢弃该包（记为 `FILTER_BLOCK_FAILED` / `PORT_SCAN_FAILED` / `ABUSE_STRIKE_FAILED`），并在规则日志中标注 `[block-failed]`。
+* 省略可选字段即采用默认值；未知字段或错误类型会在校验阶段直接拒绝。
+* 同一条规则内多个条件按 **AND** 组合，多条规则自上而下**首条命中即停**；上限 `MAX_FILTERS`（默认 `1,000`）包含已禁用和不可达规则（发布时自动跳过不可达规则并保留原始日志序号）。
 
 ### 运行配置示例
 
