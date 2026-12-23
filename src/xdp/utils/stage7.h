@@ -812,14 +812,14 @@ static __always_inline int handle_filter_drop(
     if (rule->block_time > 0)
     {
 #if defined(ENABLE_OUTBOUND_ALLOW_IP_SHIELD) || defined(ENABLE_ALLOW_CACHE)
-        // Only late replies on outbound ports may use the IP shield to avoid a ban.
+        // Only late replies on outbound ports with an outbound IP shield may avoid a ban.
         if (has_l4_ports && IS_OUTBOUND_PORT(ntohs(dst_port)))
         {
 #ifdef ENABLE_ALLOW_CACHE
             if (!allow_over_rate)
 #endif
             {
-                shielded = has_allow_ip_shield(iph, iph6, src_ip6, now);
+                shielded = has_outbound_ip_shield(iph, iph6, src_ip6, now);
             }
         }
 #endif
