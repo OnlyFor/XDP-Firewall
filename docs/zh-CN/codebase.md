@@ -11,17 +11,20 @@
 ```text
 src/common/  （单一事实来源：编译配置、共享 ABI 结构体、原因码、共用 L3/L4 策略谓词）
    │
-   ├──► src/xdp/  （BPF 数据面 -> build/xdp/xdp_prog.o）
-   │       maps.h ──► helpers.h ──┬── pps_rl.h / tuple.h（1s PPS 限速桶、socket 查询五元组）
-   │                              ├── block.h（封禁、PORT_SCAN、map_abuse、sock_ops 计分）
-   │                              ├── inbound.h（socket/SYN Cookie、放行缓存、udp_id）
-   │                              └── outbound.h（本机出站旁路与未连接 UDP 限速）
-   │       stats.{h,c}（Per-CPU 判决与单规则命中计数）
-   │       logging.{h,c}（256 KiB ringbuf 事件上报与抽样）
-   │       rl.{h,c}（Stage 7 单 IP / 单流 PPS & BPS 速率更新）
-   │       rule.{h,c}（Stage 7 动态规则匹配循环）
-   │       prefilter.h（Stage 0/2/4/5/6）+ stage7.h（Stage 7 守卫）
-   │       └──► prog.c（SEC("xdp_prog") 主流水线 + SEC("sockops") 回调）
+   ├──► src/xdp/  （BPF 数据面 -> build/xdp/xdp_prog.o，自底向上分层依赖）
+   │       ├── [基础层] maps.h（全部 BPF Map 与 .rodata.cfg）
+   │       │     └──► helpers.h（本机 IP/代次/原子原语，末尾按序引入以下 5 个子模块）
+   │       │           ├── pps_rl.h / tuple.h（1s PPS 限速桶、socket 查询五元组）
+   │       │           ├── block.h（封禁、PORT_SCAN、map_abuse、sock_ops 计分）
+   │       │           ├── inbound.h（socket/SYN Cookie、放行缓存、udp_id）
+   │       │           └── outbound.h（本机出站旁路与未连接 UDP 限速）
+   │       ├── [辅助层] stats.{h,c}（Per-CPU 判决与单规则命中计数）
+   │       │           logging.{h,c}（256 KiB ringbuf 事件上报，依赖 maps.h/helpers.h）
+   │       ├── [策略层] rl.{h,c}（Stage 7 IP/Flow 速率更新，依赖 maps.h/helpers.h）
+   │       │           rule.{h,c}（Stage 7 规则匹配循环，依赖 maps.h/logging.h）
+   │       │           prefilter.h（Stage 0/2/4/5/6 前置过滤，依赖 maps.h/helpers.h/stats.h）
+   │       │           stage7.h（Stage 7 规则后守卫，依赖 maps.h/helpers.h/stats.h/rule.h）
+   │       └── [入口层] prog.c（汇总上述模块：SEC("xdp_prog") 主流水线 + SEC("sockops") 回调）
    │
    └──► src/loader/utils/  （共享用户态基础库，被全部 3 个二进制链接）
            ├──► src/loader/prog.c    （xdpfw 守护进程）
