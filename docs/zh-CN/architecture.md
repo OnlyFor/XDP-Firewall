@@ -11,7 +11,7 @@
 | 阶段 | 检查范围与功能 | 判决 / 效果 | 显式 `src_ip` 白名单能否绕过？ |
 |---|---|---|---|
 | **Stage 0** | 以太网与 ARP（`ENABLE_ARP_FILTER`：RFC 826 校验、目标 IP 归属 `my_ips`） | 丢弃非法/非本机 ARP；放行合法 ARP | 否 |
-| **Stage 1** | L3 IPv4/IPv6 校验、bogon（`0.0.0.0/8`、`127.0.0.0/8`、`>=224.0.0.0/3`、`::1`、`ff00::/8`）、**全部 IP 分片**、目的地址校验（`my_ips`/`my_ip6s`） | 只丢不封 | 否 |
+| **Stage 1** | L3 IPv4/IPv6 校验（`TTL/HopLimit=0`、LAND 攻击 `src==dst`、RFC 791 保留位 `0x8000`、跨族 ICMP）、bogon（`0.0.0.0/8`、`127.0.0.0/8`、`>=224.0.0.0/3`、`::1`、`ff00::/8`）、**全部 IP 分片**、目的地址校验（`my_ips`/`my_ip6s`） | 只丢不封 | 否 |
 | **Stage 2** | 活跃源 IP 封禁表（`map_block`/`map_block6`）与静态 IPv4 CIDR 拦截树（`map_range_drop`） | 立即 `XDP_DROP`（纯只读热路径） | 否 |
 | **Stage 3** | L4 协议白名单（仅允许 TCP、UDP、对应协议族 ICMP） | 丢弃其他 L4 协议及 IPv6 扩展头链 | 否 |
 | **Stage 4** | ICMP/ICMPv6 边界校验、NDP（`ENABLE_NDP_FILTER`：放行合法 RA/NS/NA）、全局双桶 ICMP 限速（Echo 与 Error/PMTUD 各 200 PPS） | 放行合法 NDP；丢弃非法/超限 ICMP | 否 |
