@@ -1363,6 +1363,12 @@ int audit_filters(const config__t *cfg, u8 *dead)
     struct { u16 port; u8 tcp, udp; } quic[] = { QUIC_UDP_PORTS(QUIC_PORT_ENTRY, 0) };
 #undef QUIC_PORT_ENTRY
 #endif
+#ifdef ENABLE_WG_PREFILTER
+#define WG_PORT_ENTRY(p, ...) (p),
+    static const u16 wg_ports[] = { WG_UDP_PORTS(WG_PORT_ENTRY, 0) };
+#undef WG_PORT_ENTRY
+    u16 wg_hit_port = 0;
+#endif
 
     // Publication also accepts sparse programmatic configs. Use the original
     // config index so pruning cannot renumber logs or alter rule priority.
@@ -1399,6 +1405,27 @@ int audit_filters(const config__t *cfg, u8 *dead)
             if (cached_syn) quic[j].tcp |= scored;
         }
 #endif
+#ifdef ENABLE_WG_PREFILTER
+        if (!wg_hit_port)
+        {
+            const filter_rule_cfg_t *wf = &cfg->filters[i];
+            if (!skip && wf->set && wf->enabled && wf->action == 1 && wf->udp.enabled == 1)
+            {
+                port_range_t wdst = candidate_ports(wf->udp.dport);
+                if (wdst.success)
+                {
+                    for (size_t j = 0; j < sizeof(wg_ports) / sizeof(*wg_ports); j++)
+                    {
+                        if (wg_ports[j] >= wdst.min && wg_ports[j] <= wdst.max)
+                        {
+                            wg_hit_port = wg_ports[j];
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+#endif
     }
 #if defined(ENABLE_ABUSE_HALF_SYN) && defined(ENABLE_QUIC_PREFILTER)
     for (size_t j = 0; j < sizeof(quic) / sizeof(*quic); j++)
@@ -1408,6 +1435,15 @@ int audit_filters(const config__t *cfg, u8 *dead)
                    "HTTP/3 Happy Eyeballs races can occasionally abandon TCP SYNs or close zero-byte/short TCP preconnections; "
                    "adjust ABUSE_WEIGHT_HALF_SYN, ABUSE_WEIGHT_EMPTY_CONN, or ABUSE_EMPTY_CONN_MAX_ACKED in src/common/config.h if you observe false bans.");
         break;
+    }
+#endif
+#ifdef ENABLE_WG_PREFILTER
+    if (wg_hit_port)
+    {
+        audit_info("Rules allow UDP on WG_UDP_PORTS (port %u) while ENABLE_WG_PREFILTER is active. "
+                   "Standard WireGuard (kernel, wireguard-go, WARP, Xray, sing-box, mihomo) passes; "
+                   "if running AmneziaWG or another non-WireGuard UDP service on this port, disable ENABLE_WG_PREFILTER or edit WG_UDP_PORTS in src/common/config.h.",
+                   wg_hit_port);
     }
 #endif
 

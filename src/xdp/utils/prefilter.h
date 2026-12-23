@@ -388,6 +388,181 @@ static __always_inline xdp_reason_t transport_drop_reason(struct iphdr *iph, str
 // Stage 5: TCP Pre-Filter
 // =========================================================================
 #ifdef ENABLE_TCP_JUNK_FILTER
+#define TCP_SYN_OPTS_INVALID (-1)
+#define TCP_SYN_OPTS_OK        0
+#define TCP_SYN_OPTS_TFO       1
+
+struct syn_opt_scan_ctx
+{
+    const u8 *options;
+    const void *data_end;
+    u32 opt_len;
+    u32 pos;
+    int has_mss;
+    int has_modern;
+    int has_tfo;
+    int invalid;
+};
+
+static long scan_syn_option(u32 index, void *data)
+{
+    (void)index;
+    struct syn_opt_scan_ctx *scan = data;
+    u32 pos = scan->pos;
+    u32 opt_len = scan->opt_len;
+
+    if (pos >= opt_len || pos >= 40)
+    {
+        return 1;
+    }
+    // Keep the register added to scan->options explicitly bounded for Linux 5.18-5.19 verifiers
+    // (which predate 6.0's find_equal_scalars() register-bound propagation).
+    barrier_var(pos);
+    pos &= 0x3F;
+
+    const u8 *p = scan->options + pos;
+    if ((const void *)(p + 1) > scan->data_end)
+    {
+        scan->invalid = 1;
+        return 1;
+    }
+
+    u8 kind = p[0];
+    if (kind == 0) // EOL
+    {
+        return 1;
+    }
+    if (kind == 1) // NOP
+    {
+        scan->pos = pos + 1;
+        return 0;
+    }
+
+    if (pos + 2 > opt_len || (const void *)(p + 2) > scan->data_end)
+    {
+        scan->invalid = 1;
+        return 1;
+    }
+
+    u32 len = p[1];
+    if (len < 2 || len > 40 || pos + len > opt_len)
+    {
+        scan->invalid = 1;
+        return 1;
+    }
+
+    // Validate fixed-length standard options (RFC 9293 §3.1, RFC 7323, RFC 2018)
+    // and reject SACK data blocks on a pure SYN. Ignore unknown option kinds.
+    if (kind == 2) // MSS
+    {
+        if (len != 4 || (const void *)(p + 4) > scan->data_end ||
+            (((u16)p[2] << 8) | p[3]) < 256)
+        {
+            scan->invalid = 1;
+            return 1;
+        }
+        scan->has_mss = 1;
+    }
+    else if (kind == 3) // Window Scale
+    {
+        if (len != 3)
+        {
+            scan->invalid = 1;
+            return 1;
+        }
+        scan->has_modern = 1;
+    }
+    else if (kind == 4) // SACK-Permitted
+    {
+        if (len != 2)
+        {
+            scan->invalid = 1;
+            return 1;
+        }
+        scan->has_modern = 1;
+    }
+    else if (kind == 5) // SACK data blocks are invalid on a pure SYN
+    {
+        scan->invalid = 1;
+        return 1;
+    }
+    else if (kind == 8) // Timestamps (allow any TSecr to avoid middlebox false positives)
+    {
+        if (len != 10)
+        {
+            scan->invalid = 1;
+            return 1;
+        }
+        scan->has_modern = 1;
+    }
+    else if (kind == 34) // RFC 7413: len 2 (cookie request) or even 6..18 (cookie)
+    {
+        if (len >= 6 && len <= 18 && !(len & 1))
+        {
+            scan->has_tfo = 1;
+            scan->has_modern = 1;
+        }
+        else if (len == 2)
+        {
+            scan->has_modern = 1;
+        }
+        else
+        {
+            scan->invalid = 1;
+            return 1;
+        }
+    }
+    else if (kind == 254) // Legacy experimental TFO: Kind=254, ExID=0xF989, even length 8..20
+    {
+        if (len >= 8 && len <= 20 && !(len & 1) &&
+            (const void *)(p + 4) <= scan->data_end && p[2] == 0xF9 && p[3] == 0x89)
+        {
+            scan->has_tfo = 1;
+            scan->has_modern = 1;
+        }
+    }
+
+    scan->pos = pos + len;
+    return 0;
+}
+
+// Validate pure-SYN TCP options and detect a Fast Open cookie in one pass.
+// The kernel TCP stack authenticates the cookie.
+static __noinline int tcp_inspect_syn_options(struct tcphdr *tcph, void *data_end)
+{
+    if (tcph->doff <= 5)
+    {
+        return TCP_SYN_OPTS_OK;
+    }
+
+    u32 opt_len = (u32)(tcph->doff - 5) * 4;
+    if (opt_len > 40)
+    {
+        return TCP_SYN_OPTS_INVALID;
+    }
+
+    struct syn_opt_scan_ctx scan = {
+        .options = (const u8 *)(tcph + 1),
+        .data_end = data_end,
+        .opt_len = opt_len,
+    };
+
+    // Use a helper callback to avoid expanding the packet-dependent loop in the verifier.
+    // A 40-byte TCP options area holds at most 40 single-byte NOP options.
+    bpf_loop(40, scan_syn_option, &scan, 0);
+    if (scan.invalid || !scan.has_mss)
+    {
+        return TCP_SYN_OPTS_INVALID;
+    }
+#ifdef ENABLE_TCP_SYN_MODERN_OPTS
+    if (!scan.has_modern)
+    {
+        return TCP_SYN_OPTS_INVALID;
+    }
+#endif
+    return scan.has_tfo ? TCP_SYN_OPTS_TFO : TCP_SYN_OPTS_OK;
+}
+
 static __always_inline int prefilter_tcp_junk(
     stats_t *stats,
     struct iphdr *iph,
@@ -565,6 +740,19 @@ static __always_inline int prefilter_tcp_junk(
 // Stage 6: UDP Pre-Filter
 // =========================================================================
 #ifdef ENABLE_UDP_JUNK_FILTER
+// Skip the out-of-line table lookup above the highest configured source
+// port. Clang folds these comparisons into one constant bound.
+static __always_inline int is_udp_amp_port(u16 port, u16 dest)
+{
+#define AMP_ABOVE(p, ...) (port > (p)) &&
+#define AMP_ABOVE_RANGE(lo, hi) AMP_ABOVE(hi)
+    int above = UDP_AMP_SPORTS(AMP_ABOVE, AMP_ABOVE_RANGE)
+                UDP_AMP_PRIV_SPORTS(AMP_ABOVE) 1;
+#undef AMP_ABOVE_RANGE
+#undef AMP_ABOVE
+    return !above && match_udp_amp_port(port, dest);
+}
+
 static __always_inline int prefilter_udp_junk(
     stats_t *stats,
     struct iphdr *iph,

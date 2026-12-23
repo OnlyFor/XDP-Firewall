@@ -79,7 +79,7 @@
 | [`utils/helpers.h`](../../src/xdp/utils/helpers.h) 与 [`.c`](../../src/xdp/utils/helpers.c) | 本机地址校验（`.rodata.cfg` + 溢出表）、`policy_generation()`、`allow_valid_gen()`、`revoke_udp_admission()`、acquire/release 原子封装，以及按序引入 `pps_rl.h`..`outbound.h`。 |
 | [`utils/prefilter.h`](../../src/xdp/utils/prefilter.h) | **Stage 0 / 2 / 4 / 5 / 6 前置过滤**：ARP 过滤、Stage 2 封禁表与 LPM CIDR、ICMP/ICMPv6 RFC + 内嵌原包 + NDP + 全局双桶限速、TCP 垃圾端口/flags/SYN 选项/AccECN/全局 SYN 限速、UDP 放大/垃圾端口/QUIC/WireGuard 粗筛。 |
 | [`utils/stage7.h`](../../src/xdp/utils/stage7.h) | **Stage 7 规则后守卫**：单 IP SYN/QUIC/ICMP 限速、排空 `sock_ops` 待落盘封禁、显式 `src_ip` 退清空连分、入站 TCP/UDP socket 检查、`PORT_SCAN`、`HALF_SYN`、孤儿 ACK 预算以及 `map_allow` / 护盾签发。 |
-| [`utils/block.h`](../../src/xdp/utils/block.h) | 不可封禁源守卫、`map_ban_guard` 互斥锁与 `install_auto_block()`、O(1) `revoke_banned_peer()`、TCP SYN 选项解析器（`bpf_loop`）、`PORT_SCAN` 追踪、综合 `map_abuse` 计分与 `sock_ops` 退分/空连处理。 |
+| [`utils/block.h`](../../src/xdp/utils/block.h) | 不可封禁源守卫、`map_ban_guard` 互斥锁与 `install_auto_block()`、O(1) `revoke_banned_peer()`、`PORT_SCAN` 追踪、综合 `map_abuse` 计分与 `sock_ops` 退分/空连处理。 |
 | [`utils/inbound.h`](../../src/xdp/utils/inbound.h) | `bpf_skc_lookup_tcp` + `bpf_tcp_check_syncookie()` 分类、`allow_cache_check4/6()`、`allow_cache_set4/6()`、单调 `udp_id` 绑定与 `ALLOW_GENERATION_BUSY` TCP 授权发布。 |
 | [`utils/outbound.h`](../../src/xdp/utils/outbound.h) | Fast Path 本机主动出站 TCP（含 `TIME_WAIT`）与 Connected UDP 旁路（`300s` 出站护盾），以及未连接 UDP（`[unconn]`）Tier 1 软限速与双窗口 Tier 2 硬封禁确认。 |
 | [`utils/pps_rl.h`](../../src/xdp/utils/pps_rl.h) | 通用的 1 秒 PPS LRU 与全局桶原语，供 SYN/QUIC、ICMP 与孤儿 TCP ACK 限速共用。 |

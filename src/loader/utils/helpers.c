@@ -104,6 +104,7 @@ void print_help_menu()
  */
 void hdl_signal(int code)
 {
+    (void)code;
     cont = 0;
 }
 

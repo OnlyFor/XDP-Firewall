@@ -1,9 +1,13 @@
 #pragma once
 
-#include <common/int_types.h>
-#include <common/types.h>
+#include <common/all.h>
+#include <linux/bpf.h>
 
-#include <xdp/utils/helpers.h>
+#ifdef __LIBXDP_STATIC__
+#include <bpf_helpers.h>
+#else
+#include <bpf/bpf_helpers.h>
+#endif
 
 #ifdef ENABLE_PERCPU_LRU
 #define XDP_LRU_FLAGS         __uint(map_flags, BPF_F_NO_COMMON_LRU);
