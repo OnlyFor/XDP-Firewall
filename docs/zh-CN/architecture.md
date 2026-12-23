@@ -15,8 +15,8 @@
 | **Stage 2** | 活跃源 IP 封禁表（`map_block`/`map_block6`）与静态 IPv4 CIDR 拦截树（`map_range_drop`） | 立即 `XDP_DROP`（纯只读热路径） | 否 |
 | **Stage 3** | L4 协议白名单（仅允许 TCP、UDP、对应协议族 ICMP） | 丢弃其他 L4 协议及 IPv6 扩展头链 | 否 |
 | **Stage 4** | ICMP/ICMPv6 边界校验、RFC 合法性校验与 NDP（分别受 `ENABLE_ARP_FILTER` / `ENABLE_NDP_FILTER` 门控，放行合法 RA/NS/NA）、全局双桶 ICMP 限速（Echo 与 Error/PMTUD 各 200 PPS） | 放行合法 NDP；丢弃非法/超限 ICMP | 否 |
-| **Stage 5** | TCP 边界、IPv4 选项、组播/广播、零端口、`TCP_JUNK_PORTS`、`TCP_SYNACK_REFLECTION`、`TCP_SYN_SPOOF_SPORTS`、非法 flags、纯 SYN 的 MSS/现代选项与 TFO 负载、全局 SYN 限速 | 丢弃（垃圾端口直接封禁；畸形 SYN 记 `+3` 异常分） | 否 |
-| **Stage 6** | UDP 边界、IPv4 选项、组播/广播、零端口、`UDP_JUNK_PORTS`、`UDP_AMP_SPORTS`、`ENABLE_QUIC_PREFILTER`（UDP 443 QUIC v1/v2）、`ENABLE_WG_PREFILTER`（UDP 51820 WireGuard） | 丢弃（垃圾端口直接封禁；非法 QUIC/WG 记 `+3` 异常分） | 否 |
+| **Stage 5** | TCP 边界、IPv4 选项、组播/广播、零端口、`TCP_JUNK_PORTS`、`TCP_SYNACK_REFLECTION`、`TCP_SYN_SPOOF_SPORTS`、非法 flags、纯 SYN 的 MSS/现代选项与 TFO 负载 | 丢弃（TCP 垃圾端口直接封禁；畸形 SYN 记 `+3` 异常分） | 否 |
+| **Stage 6** | UDP 边界、IPv4 选项、组播/广播、零端口、`UDP_JUNK_PORTS`、`UDP_AMP_SPORTS`、`ENABLE_QUIC_PREFILTER`（UDP 443 QUIC v1/v2）、`ENABLE_WG_PREFILTER`（UDP 51820 WireGuard） | 丢弃（UDP 垃圾默认 `UDP_JUNK_BLOCK_TIME=0` 只丢不封；非法 QUIC/WG 记 `+3` 异常分） | 否 |
 | **Fast Path** | 出站旁路（`OUTBOUND_PORT_MIN..MAX`：已连接 TCP/UDP 授予 300s 出站护盾；未连接 UDP 走 Tier 1/2 限速）与五元组 `map_allow` 缓存（低于 `ALLOW_CACHE_MAX_*`） | 立即 `XDP_PASS`（跳过 Stage 7） | 不适用 |
 | **Stage 7** | 动态规则表（`filters`，首条命中即停）→ 单 IP SYN/QUIC/ICMP 限速 → 排空 `sock_ops` 待落盘封禁 → 入站 TCP/UDP socket 检查、`PORT_SCAN`、`HALF_SYN`、孤儿 TCP → 签发 `map_allow` 与入站护盾 | `XDP_PASS` 或 `XDP_DROP`（可选封禁） | 是（跳过 Stage 7 守卫并退还空连积分） |
 
@@ -104,7 +104,7 @@ Stage 4（严格无状态校验 + 全局双桶限速）配合 Stage 7（单 IP �
 
 ## 共享握手限速（TCP SYN + QUIC Initial）
 
-纯 TCP SYN 与 QUIC Initial 共享每秒计数器。Stage 5/6 全局超过 2,000 PPS 时直接丢弃不封禁；Stage 7 放行路径按单源 IP 限速（显式 `src_ip` 白名单豁免单 IP 限速，但仍受全局上限约束）：
+纯 TCP SYN 与 QUIC Initial 共享每秒计数器，均在 Stage 7 放行路径上（显式 `src_ip` 白名单豁免与 DROP 规则之后）执行，防止发往关闭端口的洪水锁死白名单管理 SSH。全局超过 2,000 PPS 直接丢弃不封禁；其下按单源 IP 限速：
 
 | 检查时的来源状态 | 仅丢包 | 尝试封禁 300 秒 |
 |---|---|---|
@@ -157,16 +157,16 @@ Stage 4（严格无状态校验 + 全局双桶限速）配合 Stage 7（单 IP �
 
 | 计分项 | 分值 / 触发条件 | 冷却与退分 | 豁免（不计分 / 屏蔽策略） |
 |---|---|---|---|
-| **畸形协议包**（Stage 5/6：非法/无选项 SYN、无 Cookie SYN+Data、非法 QUIC/WG） | `+3` | 无冷却 / 不退分 | 不可封禁源、有效 IP 护盾（**早于 Stage 7，显式 `src_ip` 白名单不豁免**） |
+| **畸形协议包**（Stage 5/6：非法/无选项 SYN、无 Cookie SYN+Data、非法 QUIC/WG） | `+3` | 无冷却 / 不退分 | 不可封禁源、有效 **`outbound` 护盾**（**不豁免入站护盾或 Stage 7 显式 `src_ip` 白名单**） |
 | **被丢弃孤儿 TCP**（Stage 7 非出站端口，超全局 ACK 预算丢弃时） | `+2` | 无冷却 / 不退分 | 不可封禁源、有效 IP 护盾、显式 `src_ip` 白名单、预算内放行的 ACK |
-| **半连接纯 SYN**（Stage 7 监听端口 + `allow_time > 0` 且未超限） | `+2` | 3s 冷却 / `PASSIVE_ESTABLISHED_CB` 最多退 `4` | 不可封禁源、有效 IP 护盾、显式 `src_ip` 白名单、`allow_time = 0`、`sock_ops` 未启用 |
-| **空连 / 拒握断开**（`sock_ops` `BPF_TCP_CLOSE`：`rx==0` 或 `acked<=16`） | `+2` | 2s 冷却 / 正常交互断开最多退 `4`；达阈值撤 `inbound` 护盾与 `udp_id` | 不可封禁源、有效 **`outbound` 护盾**；显式 `src_ip` 白名单进 Stage 7 原子退清全部待退空连分 |
-| **端口扫描 `PORT_SCAN`**（独立 LRU：600s 内 ≥ 3 个不同非出站端口，记最近 2 端口） | `3` 次即封 | 不退分；单端口或双端口交替不涨分 | 不可封禁源、有效 IP 护盾、出站端口 `42000-43999`、显式 `src_ip` 白名单、带 `src_ip`/速率/`block_time > 0` 的 DROP |
+| **半连接纯 SYN**（Stage 7 监听端口 + `allow_time > 0` 且未超限） | `+2` | 3s 冷却 / `PASSIVE_ESTABLISHED_CB` 最多退 `2` | 不可封禁源、有效 IP 护盾、显式 `src_ip` 白名单、`allow_time = 0`、`sock_ops` 未启用 |
+| **空连 / 拒握断开**（`sock_ops` `BPF_TCP_CLOSE`：`rx==0` 或 `acked<=16`） | `+2` | 2s 冷却 / 正常交互断开最多退 `2`；达阈值撤 `inbound` 护盾与 `udp_id` | 不可封禁源、有效 **`outbound` 护盾**；显式 `src_ip` 白名单进 Stage 7 原子退清全部待退空连分 |
+| **端口扫描 `PORT_SCAN`**（独立 LRU：600s 内 ≥ 3 个不同非出站端口，记最近 2 端口） | `3` 次即封 | 不退分；单端口或双端口交替不涨分 | 不可封禁源、有效 **`outbound` 护盾**、出站端口 `42000-43999` 非 SYN、显式 `src_ip` 白名单、带 `src_ip`/速率/`block_time > 0` 的 DROP |
 
 ### `sock_ops` 回调机制
 
-* **被动握手退分（`BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB`）**：内核完成三次握手后最多退还 `4` 分（2 次待退 SYN 积分），覆盖正常弱网重传而不洗白畸形/孤儿分。将 `ABUSE_WEIGHT_HALF_SYN` 设为 `0` 仅关闭半连接计分，不影响其余 `sock_ops` 功能。
-* **空连 / 拒握断连检测（`BPF_SOCK_OPS_STATE_CB` → `BPF_TCP_CLOSE`）**：对 `bytes_received == 0` 或 `bytes_acked <= 16`（如 NGINX `return 444` 或 TLS Alert 拒握）的被动关闭每 2 秒最多记 `+2` 分；正常收发断开最多退还 `4` 分。达阈值时原子吊销 `inbound` 护盾与 `udp_id`，由下一个 XDP 包落盘封禁。
+* **被动握手退分（`BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB`）**：内核完成三次握手后最多退还 `2` 分（1 次待退 SYN 积分），避免单次握手洗白多轮半连接探测，且不洗白畸形/孤儿分。将 `ABUSE_WEIGHT_HALF_SYN` 设为 `0` 仅关闭半连接计分，不影响其余 `sock_ops` 功能。
+* **空连 / 拒握断连检测（`BPF_SOCK_OPS_STATE_CB` → `BPF_TCP_CLOSE`）**：对 `bytes_received == 0` 或 `bytes_acked <= 16`（如 NGINX `return 444` 或 TLS Alert 拒握）的被动关闭每 2 秒最多记 `+2` 分；正常收发断开最多退还 `2` 分。达阈值时原子吊销 `inbound` 护盾与 `udp_id`，由下一个 XDP 包落盘封禁。
   * **为什么是 `≤ 16` 字节（以及为什么几乎无误伤）**：`bytes_acked` 统计的是服务端发出并被客户端 ACK 确认的纯 TCP 载荷字节数（不含 IP/TCP 报头和 SYN/FIN）。静默掐断（如 NGINX `return 444`）为 **0 字节**，TLS 致命告警拒握（如 `ssl_reject_handshake` / SNI 不匹配）在网络上仅 **7 字节**（`1B` 类型 `0x15` + `2B` 版本 + `2B` 长度 + `2B` 告警码）。相比之下，正常应用层协议的最短合法回包都远超 16 字节：HTTP/1.1（`HTTP/1.1 204 No Content\r\n\r\n`）至少 **27 字节**（带常见响应头通常 >100 字节），TLS `ServerHello` 单独就 **90–150+ 字节**（含证书 1–4 KB），SSH Banner 约 **25–40 字节**，SMTP/IMAP/FTP 欢迎语约 **20–50 字节**；叠加 2 秒冷却与正常断连退 4 分机制，常规业务几乎不会误伤。唯一需注意的例外是整条连接仅回复 `≤ 16` 字节的自研极简 TCP 探活（如只回 `OK\n` / `PONG\r\n`），可把探测源加入显式 `src_ip` 白名单，或将 `ABUSE_EMPTY_CONN_MAX_ACKED` 设为 `0`。
 * **主动出站护盾预热（`BPF_SOCK_OPS_ACTIVE_ESTABLISHED_CB`）**：本机主动建连成功时顺手刷新对端 `outbound` 护盾。
 

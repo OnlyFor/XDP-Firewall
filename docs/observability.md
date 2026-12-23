@@ -123,7 +123,7 @@ All reason display names map 1:1 to `XDP_REASON_TABLE` in [`src/common/reasons.h
 | `TCP_SYNACK_REFLECT` | Inbound `SYN+ACK` outside `OUTBOUND_PORT_MIN..MAX`. |
 | `TCP_BAD_SYN` | Pure SYN with zero window or source port in `TCP_SYN_SPOOF_SPORTS` (triggers junk ban), or missing/malformed options, `MSS < 256`, SACK data block, or missing modern TCP option (`+3` abuse). |
 | `TCP_SYN_DATA` | Pure SYN carrying payload without a valid TFO cookie (`+3` abuse). |
-| `TCP_SYN_GLOBAL_RL` | Exceeded Stage 5 global pure-SYN + QUIC Initial cap (`2,000 PPS`). |
+| `TCP_SYN_GLOBAL_RL` | Exceeded Stage 7 global pure-SYN + QUIC Initial cap (`2,000 PPS`, evaluated after explicit `src_ip` ALLOW). |
 | `TCP_SYN_IP_SOFT` / `TCP_SYN_IP_RL` | Exceeded Stage 7 per-IP handshake soft (drop-only) or hard (drop + `300s` ban) cap. |
 | `TCP_NULL_SCAN` | All TCP flags cleared (`0x00`). |
 | `TCP_STEALTH_SCAN` | Stealth scan flag patterns (e.g. FIN-only, Xmas `FIN+PSH+URG`). |
@@ -135,11 +135,11 @@ All reason display names map 1:1 to `XDP_REASON_TABLE` in [`src/common/reasons.h
 | Reason Name | Meaning |
 |---|---|
 | `UDP_MALFORMED` | Truncated UDP header, invalid length, or IPv4 options (`ihl != 5`). |
-| `UDP_MCAST_DST` | Multicast or limited-broadcast destination (triggers junk ban; excludes DHCPv4 `67->68` broadcast). |
-| `UDP_PORT0` | Zero source or destination port (triggers junk ban). |
-| `UDP_V6_ZERO_CSUM` | IPv6 UDP packet with forbidden zero checksum (RFC 2460 / 8200; triggers junk ban). |
+| `UDP_MCAST_DST` | Multicast or limited-broadcast destination (drop-only by default via `UDP_JUNK_BLOCK_TIME=0`; excludes DHCPv4 `67->68` broadcast). |
+| `UDP_PORT0` | Zero source or destination port (drop-only by default via `UDP_JUNK_BLOCK_TIME=0`). |
+| `UDP_V6_ZERO_CSUM` | IPv6 UDP packet with forbidden zero checksum (RFC 2460 / 8200; drop-only by default via `UDP_JUNK_BLOCK_TIME=0`). |
 | `UDP_AMP_SPORT` | Source port matched `UDP_AMP_SPORTS` or `UDP_AMP_PRIV_SPORTS` (drop-only). |
-| `UDP_JUNK_PORT` | Destination port matched `UDP_JUNK_PORTS` (triggers junk ban). |
+| `UDP_JUNK_PORT` | Destination port matched `UDP_JUNK_PORTS` (drop-only by default via `UDP_JUNK_BLOCK_TIME=0`). |
 | `QUIC_INVALID` | Failed Stage 6 QUIC v1/v2 screen on `QUIC_UDP_PORTS` (`+3` abuse). |
 | `QUIC_GLOBAL_RL` / `QUIC_IP_SOFT` / `QUIC_IP_RL` | QUIC Initial (`>=1200 B`) exceeded shared global or per-IP handshake limits. |
 | `WG_INVALID` | Failed Stage 6 WireGuard screen on `WG_UDP_PORTS` (`+3` abuse). |

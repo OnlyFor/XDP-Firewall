@@ -123,7 +123,7 @@
 | `TCP_SYNACK_REFLECT` | 目的端口不在 `OUTBOUND_PORT_MIN..MAX` 的入站 `SYN+ACK`。 |
 | `TCP_BAD_SYN` | 纯 SYN 零窗口或源端口命中 `TCP_SYN_SPOOF_SPORTS`（直接触发垃圾端口封禁）；或缺失/畸形选项、`MSS < 256`、带 SACK 数据块、缺少现代 TCP 选项（记 `+3` 异常分）。 |
 | `TCP_SYN_DATA` | 无合法 TFO Cookie 却携带载荷的纯 SYN（记 `+3` 异常分）。 |
-| `TCP_SYN_GLOBAL_RL` | 超过 Stage 5 全局共享纯 SYN + QUIC Initial 上限（`2,000 PPS`）。 |
+| `TCP_SYN_GLOBAL_RL` | 超过 Stage 7 全局共享纯 SYN + QUIC Initial 上限（`2,000 PPS`，位于显式 `src_ip` 白名单之后）。 |
 | `TCP_SYN_IP_SOFT` / `TCP_SYN_IP_RL` | 超过 Stage 7 单 IP 握手软上限（只丢）或硬上限（丢包并封 `300s`）。 |
 | `TCP_NULL_SCAN` | 全零 TCP 标志位（`0x00`）。 |
 | `TCP_STEALTH_SCAN` | 隐蔽扫描标志组合（如纯 FIN、Xmas `FIN+PSH+URG`）。 |
@@ -135,11 +135,11 @@
 | 原因码名称 | 含义 |
 |---|---|
 | `UDP_MALFORMED` | 截断 UDP 头、非法长度或携带 IPv4 选项（`ihl != 5`）。 |
-| `UDP_MCAST_DST` | 组播或受限广播目的地址（触发垃圾端口封禁；放行 DHCPv4 `67->68` 广播）。 |
-| `UDP_PORT0` | 源端口或目的端口为 0（触发垃圾端口封禁）。 |
-| `UDP_V6_ZERO_CSUM` | IPv6 UDP 校验和为 0（RFC 2460 / 8200 禁止；触发垃圾端口封禁）。 |
+| `UDP_MCAST_DST` | 组播或受限广播目的地址（默认 `UDP_JUNK_BLOCK_TIME=0` 只丢不封；放行 DHCPv4 `67->68` 广播）。 |
+| `UDP_PORT0` | 源端口或目的端口为 0（默认 `UDP_JUNK_BLOCK_TIME=0` 只丢不封）。 |
+| `UDP_V6_ZERO_CSUM` | IPv6 UDP 校验和为 0（RFC 2460 / 8200 禁止；默认 `UDP_JUNK_BLOCK_TIME=0` 只丢不封）。 |
 | `UDP_AMP_SPORT` | 源端口命中 `UDP_AMP_SPORTS` 或 `UDP_AMP_PRIV_SPORTS`（只丢不封）。 |
-| `UDP_JUNK_PORT` | 目的端口命中 `UDP_JUNK_PORTS`（触发垃圾端口封禁）。 |
+| `UDP_JUNK_PORT` | 目的端口命中 `UDP_JUNK_PORTS`（默认 `UDP_JUNK_BLOCK_TIME=0` 只丢不封）。 |
 | `QUIC_INVALID` | 未通过 Stage 6 `QUIC_UDP_PORTS` QUIC v1/v2 粗筛（记 `+3` 异常分）。 |
 | `QUIC_GLOBAL_RL` / `QUIC_IP_SOFT` / `QUIC_IP_RL` | QUIC Initial（`>=1200 B`）触发全局或单 IP 共享握手限速。 |
 | `WG_INVALID` | 未通过 Stage 6 `WG_UDP_PORTS` WireGuard 粗筛（记 `+3` 异常分）。 |
