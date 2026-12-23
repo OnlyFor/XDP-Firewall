@@ -67,6 +67,19 @@ By default, `ENABLE_WG_PREFILTER` runs a lightweight Stage 6 screen on `WG_UDP_P
 * Intentionally leaves the 3 reserved bytes (`payload[1..3]`) unchecked so kernel WireGuard, `wireguard-go`, Cloudflare WARP (`client_id` in reserved bytes), `xray-core`, `sing-box`, and `mihomo` all pass.
 * Drops non-WireGuard probes (such as 0-byte or random UDP scans) as `WG_INVALID` and adds `+3` abuse points, enabling single-port scanner escalation even when WireGuard is not running. If running AmneziaWG / obfuscated WireGuard or another UDP service on `51820`, comment out `ENABLE_WG_PREFILTER` or adjust `WG_UDP_PORTS` in [`src/common/config.h`](../src/common/config.h).
 
+## ICMP / ICMPv6 Defense Policy
+
+Stage 4 (strict stateless validation + dual-bucket global RL) and Stage 7 (per-IP RL + dynamic rules) cover common ICMP scan and abuse patterns without starving PMTUD:
+
+| ICMP Scan / Attack Pattern | Common Tools / Traits | Coverage & Mechanism |
+|---|---|---|
+| **Non-standard type discovery** (Timestamp `13`, Address Mask `17`, Info `15`, Redirect `5`) | `nmap -PP` / `-PM` bypassing ping-only blocks | **Dropped (Stage 4)** — Strict RFC whitelist (`0/8/3/11/12` for IPv4; valid NDP `134–136`, `1–4`, `128/129` for IPv6); all other types drop as `ICMP*_INVALID` |
+| **ICMP OS fingerprinting** | `nmap -O`, `Sing` (Echo with `code != 0` or IPv4 options) | **Dropped (Stage 4)** — Rejects IPv4 options (`ihl != 5`) and enforces `code == 0` on Echo |
+| **Ping sweep (host discovery)** | `nmap -PE`, `fping` | **Configurable (Stage 7)** — Place a non-blocking `icmp_type = 8, icmp_code = 0` (`128` for IPv6) DROP before your ICMP ALLOW to stay silent while preserving PMTUD |
+| **Ping flood / Ping of Death** | High-rate Echo floods, oversized fragmented ICMP | **Covered (Stage 1 + 4 + 7)** — Stage 1 drops all fragments; Stage 4 isolates Echo in its own 200 PPS global bucket (`ICMP_ECHO_RL`) so Error/PMTUD (`ICMP_ERR_RL`) is never starved; Stage 7 caps per-IP at 20 PPS (drop-only by default) |
+| **Smurf broadcast/multicast amp** | Spoofed Echo targeting broadcast/multicast | **Dropped (Stage 1 + 4)** — Rejected by bogon/multicast/broadcast and `my_ips` checks |
+| **Forged ICMP errors / fake PMTUD** | Spoofed `type 3/11` teardown or tiny-MTU attacks | **Covered (Stage 4 + 7)** — Quoted inner IP/L4 header check (inner src IP == outer local dst IP, TCP/UDP/ICMP, nonzero ports) + 200 PPS Error bucket + 20 PPS per-IP cap |
+
 ## Shared Handshake Limits
 
 With the default build, pure TCP SYNs and QUIC Initials share the same one-second counters across destination ports. Stages 5 and 6 drop packets above 2,000 PPS globally without issuing a ban. Stage 7 applies the per-source limits below on the ALLOW or default PASS path. A matching explicit source ALLOW skips the per-source limit but still faces the global cap.

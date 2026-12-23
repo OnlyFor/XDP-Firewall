@@ -67,6 +67,19 @@ AccECN SYN+ACK 回包（复用 TCP 头部 `AE/CWR/ECE` 三位作为 ACE 反馈�
 * **刻意不校验保留 3 字节（`payload[1..3]`）**，因此 Linux 内核 WireGuard、`wireguard-go`、Cloudflare WARP（复用保留字节存 `client_id`）、`xray-core`、`sing-box`、`mihomo` 均可正常通过。
 * 非法探测（如 0 字节或随机 UDP 盲扫）直接按 `WG_INVALID` 丢弃并记 **`+3` 异常分**，即使本机未跑 WireGuard 也能提前封禁单端口扫 51820 的扫描器。若在 `51820` 上跑 AmneziaWG 混淆版或其他 UDP 服务，请在 [`src/common/config.h`](../../src/common/config.h) 中注释 `ENABLE_WG_PREFILTER` 或修改 `WG_UDP_PORTS`。
 
+## ICMP / ICMPv6 防护策略
+
+Stage 4（严格无状态校验 + 全局双桶限速）配合 Stage 7（单 IP 限速 + 动态规则）覆盖常见 ICMP 扫描与攻击手法，同时保护 PMTUD 不被饿死：
+
+| ICMP 扫描 / 攻击手法 | 常见工具 / 特征 | 防御机制 |
+|---|---|---|
+| **非标准类型存活探测**（Timestamp `13`、Address Mask `17`、Info `15`、Redirect `5`） | `nmap -PP` / `-PM` 绕过简单禁 Ping 规则 | **Stage 4 直接丢弃** — 严格 RFC 白名单（IPv4 仅放 `0/8/3/11/12`；IPv6 仅放合法 NDP `134–136`、`1–4`、`128/129`），其余一律 `ICMP*_INVALID` |
+| **ICMP OS 指纹识别** | `nmap -O`、`Sing`（Echo 带 `code != 0` 或 IPv4 选项） | **Stage 4 直接丢弃** — 拒绝 IPv4 选项（`ihl != 5`），且强制 Echo `code == 0` |
+| **Ping Sweep（批量扫存活）** | `nmap -PE`、`fping` | **Stage 7 按需隐身** — 在 ICMP 放行规则前加一条 `icmp_type = 8, icmp_code = 0`（IPv6 为 `128`）的 `block_time = 0` DROP 即可拒 Ping 且保留 PMTUD |
+| **Ping 洪水 / Ping of Death** | 高频 Echo 洪泛、超长分片 ICMP | **Stage 1 + 4 + 7 联合防护** — Stage 1 丢弃全部分片；Stage 4 全局 Echo 独立桶（200 PPS `ICMP_ECHO_RL`）绝不饿死 Error/PMTUD 桶（`ICMP_ERR_RL`）；Stage 7 单 IP 20 PPS（默认只丢不封） |
+| **Smurf 广播/组播放大** | 伪造源 IP 向广播/组播发 Echo | **Stage 1 + 4 直接丢弃** — 由 bogon、组播/广播及 `my_ips` 校验拦截 |
+| **伪造 ICMP 错误拆链 / 假 PMTUD** | 伪造 `type 3/11` 掐断连接或恶意压低 MTU | **Stage 4 + 7 深度校验** — 剥开内嵌原包校验源 IP == 本机目的 IP、协议为 TCP/UDP/ICMP 且端口非零 + Error 桶 200 PPS + 单 IP 20 PPS 限速 |
+
 ## 共享握手限速（TCP SYN + QUIC Initial）
 
 纯 TCP SYN 与 QUIC Initial 共享每秒计数器。Stage 5/6 全局超过 2,000 PPS 时直接丢弃不封禁；Stage 7 放行路径按单源 IP 限速（显式 `src_ip` 白名单豁免单 IP 限速，但仍受全局上限约束）：
