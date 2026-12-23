@@ -277,7 +277,7 @@ static int read_filter(filter_rule_cfg_t *filter, config_setting_t *group, int i
         fprintf(stderr, "Filter #%d requires block_time for DROP or allow_time for ALLOW, if specified.\n", index);
         return -1;
     }
-    if (filter->block_time == -1) filter->block_time = 1;
+    if (filter->block_time == -1) filter->block_time = 0;
     return 0;
 }
 
@@ -1442,7 +1442,7 @@ void set_filter_defaults(filter_rule_cfg_t* filter)
     filter->log = 0;
 
     filter->action = 1;
-    filter->block_time = 1;
+    filter->block_time = 0;
     filter->allow_time = 0;
 
     filter->ip_pps = -1;

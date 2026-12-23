@@ -399,7 +399,7 @@ static int compile_filter(filter_rule_cfg_t *filter_cfg, int config_idx, filter_
     filter_t filter;
     memset(&filter, 0, sizeof(filter));
     filter.action = 1;
-    filter.block_time = 1;
+    filter.block_time = 0;
     filter.allow_time = 0;
 
     filter.set = filter_cfg->set;
