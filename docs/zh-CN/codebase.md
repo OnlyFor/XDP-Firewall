@@ -26,10 +26,21 @@ src/common/  （单一事实来源：编译配置、共享 ABI 结构体、原�
    │       │           stage7.h（Stage 7 规则后守卫，依赖 maps.h/helpers.h/stats.h/rule.h）
    │       └── [入口层] prog.c（汇总上述模块：SEC("xdp_prog") 主流水线 + SEC("sockops") 回调）
    │
-   └──► src/loader/utils/  （共享用户态基础库，被全部 3 个二进制链接）
-           ├──► src/loader/prog.c    （xdpfw 守护进程）
-           ├──► src/rule_add/        （xdpfw-add 管理工具）
-           └──► src/rule_del/        （xdpfw-del 管理工具）
+   ├──► src/loader/utils/  （共享用户态基础库，被全部 3 个二进制链接）
+   │       ├──► src/loader/prog.c    （xdpfw 守护进程）
+   │       ├──► src/rule_add/        （xdpfw-add 管理工具）
+   │       └──► src/rule_del/        （xdpfw-del 管理工具）
+   │
+   └──► tests/  （无 root 桩测 + 内核真机验证，直接 #include 或链接 src/）
+           ├── [BPF 报文桩测]  packets_harness.h（#include <xdp/prog.c>）
+           │     ├── packets_prefilter.c（Stage 0–6 前置过滤）
+           │     ├── packets_outbound.c（出站旁路与未连接 UDP）
+           │     └── packets_abuse.c（QUIC、WG、PORT_SCAN、map_abuse、sock_ops）
+           ├── [用户态与 CLI]  userspace.c（链接 loader/utils/*.c）
+           │                  cli.c（#include <rule_add/prog.c>）、maps.c（#include <rule_del/prog.c>）
+           │                  local_ips.c（#include <loader/prog.c>）、service.c、blocks.c、pruning_rules.c
+           ├── [内核实测]      verifier.c（4 组循环×LRU 对象过校验器）、policy.c（BPF_PROG_TEST_RUN）
+           └── [变体脚本]      check-variants.sh、check-audit.sh、check-policy-maps.sh、check-tcp-pruning.sh
 ```
 
 > **核心工程不变量**：静态 L3/L4 策略谓词（`ip_policy.h`、`port_policy.h`、`tcp_policy.h`）与编译期断言（`config_check.h`）统一沉淀在 `src/common/`，确保 **XDP 运行时拦截与 `xdpfw --audit` / `xdpfw-add` 死规则剪枝永远同源，不会产生口径漂移**。
@@ -97,16 +108,35 @@ src/common/  （单一事实来源：编译配置、共享 ABI 结构体、原�
 | [`rule_add/prog.c`](../../src/rule_add/prog.c) 与 [`utils/cli.{h,c}`](../../src/rule_add/utils/cli.c) | `xdpfw-add`：在线追加/替换/`--insert-before` 动态规则（模式 0，支持 `--ephemeral` 与前置审计）、添加静态 IPv4 CIDR（模式 1）、手动封禁源 IP 并清历史计分（模式 2）。 |
 | [`rule_del/prog.c`](../../src/rule_del/prog.c) 与 [`utils/cli.{h,c}`](../../src/rule_del/utils/cli.c) | `xdpfw-del`：在线删除动态规则（模式 0）、删除静态 IPv4 CIDR（模式 1）、手动解封并清历史计分（模式 2）、手动 GC 与 IPv4 `/24` 密度统计（模式 3）、驱逐指定 IP 护盾与流缓存（模式 4）。 |
 
-## 5. 仓库其余顶层目录（`tests/`、`scripts/`、`other/`、`modules/`）
+## 5. `tests/` — 测试套件与 `src/` 耦合关系
+
+全部 C 测试目标均启用 ASan + UBSan（`-fsanitize=address,undefined`）；无 root 测试在用户态桩化了 BPF Map 与 helper，无需特权或真实网卡即可逐包验证全流水线（运行命令见 [测试与内核验证](./testing.md)）：
+
+| 文件 | 挂载的 `src/` 目标 | 职责说明 |
+|---|---|---|
+| [`packets_harness.h`](../../tests/packets_harness.h) | `#include <xdp/prog.c>` | 共用的用户态 BPF Map/helper/ringbuf/socket 桩框架（`run()`、`lookup()`、`mock_time_ns`、`mock_sock`、`mock_block_updates`），供全部报文测试复用。 |
+| [`packets_prefilter.c`](../../tests/packets_prefilter.c) | 经由 `packets_harness.h` | Stage 0–6 前置过滤测试：ARP/NDP、Stage 1 bogon/分片/LAND、ICMP RFC + 内嵌原包 + 双桶限速、TCP flags/MSS/现代选项/AccECN/TFO、UDP 放大/垃圾端口。 |
+| [`packets_outbound.c`](../../tests/packets_outbound.c) | 经由 `packets_harness.h` | 出站 TCP（`ESTABLISHED`/`TIME_WAIT`）与 Connected UDP 旁路、`300s` 出站护盾，以及未连接 UDP（`[unconn]`）Tier 1 软限速与双窗口 Tier 2 硬封禁确认。 |
+| [`packets_abuse.c`](../../tests/packets_abuse.c) | 经由 `packets_harness.h` | Stage 6 QUIC v1/v2 与 WireGuard 粗筛、共享 SYN/QUIC 握手限速、跨协议 `PORT_SCAN`、综合 `map_abuse` 以及 `sock_ops` 半连接/空连退分与撤盾。 |
+| [`userspace.c`](../../tests/userspace.c) | 链接 `loader/utils/{config,helpers,xdp,logging,audit,stats}.c` | 配置解析与写盘（含 `--wrap=strdup` OOM 与 `fsync` 故障注入）、4 级审计与死规则剪枝、日志轮转/缓冲及 `[STATS]` 格式化。 |
+| [`cli.c`](../../tests/cli.c) | `#include <rule_add/prog.c>` | `xdpfw-add` 回归测试（模式 0/1/2、`--insert-before`、`--ephemeral`、参数/时间校验、手动封禁守卫与历史重置）。 |
+| [`maps.c`](../../tests/maps.c) | `#include <rule_del/prog.c>` | `xdpfw-del` 与 pinned map 生命周期（模式 0–4、手动解封/GC/`/24` 密度统计/缓存驱逐、ABI 错配校验）。 |
+| [`local_ips.c`](../../tests/local_ips.c) | `#include <loader/prog.c>` + `audit/config/helpers/xdp.c` | `ENABLE_RODATA_MY_IP` 与 map 双模式下的启动/重载本机地址校验（桩化 `getifaddrs` 与 `log_msg`，测试退出码 `75` 重试与重载回滚）。 |
+| [`service.c`](../../tests/service.c) | `#include <loader/utils/service.c>` | `/run/xdpfw/$INVOCATION_ID` 实例归属记录、`pin_maps_for_cli()` 发布顺序与 `--cleanup-service` 崩溃清理。 |
+| [`blocks.c`](../../tests/blocks.c) | `#include <loader/utils/blocks.c>` | 封禁持久化快照（`preserve_blocks`）、双时钟换算、时钟回拨保护与 `--migrate-blocks` 旧版快照迁移。 |
+| [`pruning_rules.c`](../../tests/pruning_rules.c) 与 [`tcp_pruning.c`](../../tests/tcp_pruning.c) | `#include <loader/utils/xdp.c>` | 专项死规则压缩与 TCP 前置过滤剪枝校验。 |
+| [`verifier.c`](../../tests/verifier.c) 与 [`policy.c`](../../tests/policy.c) | BPF 目标文件 / `#include <loader/prog.c>` | 特权内核验证：加载 `bpf_for`/`bpf_loop` × `shared`/`percpu` 4 种 BPF 对象过内核 verifier（`make check-verifier`），并通过 `BPF_PROG_TEST_RUN` 执行真实内核策略回归。 |
+| [`check-*.sh`](../../tests/) | `Makefile` 与 `config.h` 变体 | `check-variants.sh`、`check-audit.sh`、`check-policy-maps.sh`、`check-tcp-pruning.sh` — 自动化多配置变体编译与差分测试驱动脚本。 |
+
+## 6. 仓库其余顶层目录（`scripts/`、`other/`、`modules/`）
 
 | 目录 / 文件 | 职责说明 |
 |---|---|
-| **[`tests/`](../../tests/)** | 无 root 与内核回归测试套件（详见 [测试与内核验证](./testing.md)）：<br>• **用户态与控制面**：`userspace.c`（配置/审计/统计/日志）、`cli.c`（`xdpfw-add`/`xdpfw-del`）、`local_ips.c`（rodata 与 map 双模式本机地址校验）、`service.c`（`INVOCATION_ID` 与 `--cleanup-service`）、`blocks.c`（封禁快照与迁移）、`maps.c`（pinned map ABI 与生命周期）。<br>• **XDP 报文模拟**：`packets_harness.h`（共用 BPF Map/helper 桩）、`packets_prefilter.c`（Stage 0–6）、`packets_outbound.c`（出站旁路与未连接 UDP）、`packets_abuse.c`（QUIC、WireGuard、`PORT_SCAN`、`map_abuse`、`sock_ops` 退分）。<br>• **内核与变体脚本**：`verifier.c`（`make check-verifier`）、`policy.c`（`BPF_PROG_TEST_RUN`）、`pruning_rules.c` 与 `tcp_pruning.c`，以及批量校验脚本 `check-audit.sh`、`check-policy-maps.sh`、`check-tcp-pruning.sh`、`check-variants.sh`。 |
 | **[`scripts/`](../../scripts/)** | 宿主机预检、sysctl 自动调优与构建封装脚本：<br>• `check-host.sh` — `make check-host` 调用的只读环境预检脚本。<br>• `xdpfw-port-tune.sh` — `make install` 安装为 `/usr/bin/xdpfw-port-tune`（并接入 `systemd` `ExecStartPre`），自动配置并持久化出站端口与 TCP `TIME_WAIT` 参数。<br>• `build.sh`、`install.sh`、`clean.sh`、`objdump.sh`、`libxdp_*.sh` — `Makefile` 目标的封装脚本（供根目录 `install.sh` 调用）。 |
 | **[`other/`](../../other/)** | `make install` 使用的系统部署模板：<br>• `xdpfw.service` — `systemd` 服务单元（`Type=notify`、`RuntimeDirectory=xdpfw`、`ExecStartPre=/usr/bin/xdpfw-port-tune`、`ExecStopPost=/usr/bin/xdpfw --cleanup-service`）。<br>• `xdpfw.logrotate` — 日志轮转配置（`create 0640 root root`，配合守护进程 5 秒 inode 自动重开）。 |
 | **[`modules/`](../../modules/)** | 第三方 Git 子模块依赖（`xdp-tools`，内含 `libxdp` 与 `libbpf`，在默认 `LIBXDP_STATIC=1` 静态构建时使用）。 |
 
-## 6. 新增功能 / 修改代码应该放在哪里？
+## 7. 新增功能 / 修改代码应该放在哪里？
 
 | 需求类型 | 对应要改动的文件 |
 |---|---|

@@ -26,10 +26,21 @@ src/common/  (Single source of truth: config, ABI types, reasons, shared L3/L4 p
    │       │             stage7.h (Stage 7 post-rule guards; uses maps.h/helpers.h/stats.h/rule.h)
    │       └── [Entry]   prog.c (aggregates above: SEC("xdp_prog") pipeline + SEC("sockops"))
    │
-   └──► src/loader/utils/  (Shared userspace library linked by all 3 binaries)
-           ├──► src/loader/prog.c    (xdpfw daemon)
-           ├──► src/rule_add/        (xdpfw-add CLI)
-           └──► src/rule_del/        (xdpfw-del CLI)
+   ├──► src/loader/utils/  (Shared userspace library linked by all 3 binaries)
+   │       ├──► src/loader/prog.c    (xdpfw daemon)
+   │       ├──► src/rule_add/        (xdpfw-add CLI)
+   │       └──► src/rule_del/        (xdpfw-del CLI)
+   │
+   └──► tests/  (Rootless mocks + kernel verification, directly including/linking src/)
+           ├── [BPF packet mocks]  packets_harness.h (#include <xdp/prog.c>)
+           │     ├── packets_prefilter.c (Stages 0–6 prefilters)
+           │     ├── packets_outbound.c  (outbound bypass & unconn UDP)
+           │     └── packets_abuse.c     (QUIC, WG, PORT_SCAN, map_abuse, sock_ops)
+           ├── [Userspace & CLI]   userspace.c (links loader/utils/*.c)
+           │                       cli.c (#include <rule_add/prog.c>), maps.c (#include <rule_del/prog.c>)
+           │                       local_ips.c (#include <loader/prog.c>), service.c, blocks.c, pruning_rules.c
+           ├── [Kernel / BPF run]  verifier.c (4 loop×LRU BPF objs), policy.c (BPF_PROG_TEST_RUN)
+           └── [Variant runners]   check-variants.sh, check-audit.sh, check-policy-maps.sh, check-tcp-pruning.sh
 ```
 
 > **Key design invariant**: Static L3/L4 policy predicates (`ip_policy.h`, `port_policy.h`, `tcp_policy.h`) and compile-time checks (`config_check.h`) live in `src/common/` so **XDP runtime enforcement and `xdpfw --audit` / `xdpfw-add` dead-rule pruning always share the exact same logic**.
@@ -97,16 +108,35 @@ Both link directly against `src/loader/utils/*.o` (and `blocks.c`), sharing `/ru
 | [`rule_add/prog.c`](../src/rule_add/prog.c) & [`utils/cli.{h,c}`](../src/rule_add/utils/cli.c) | `xdpfw-add`: live rule append/replace/`--insert-before` (mode 0, with `--ephemeral` and audit check), static IPv4 CIDR add (mode 1), and manual source ban with history reset (mode 2). |
 | [`rule_del/prog.c`](../src/rule_del/prog.c) & [`utils/cli.{h,c}`](../src/rule_del/utils/cli.c) | `xdpfw-del`: live rule delete (mode 0), static IPv4 CIDR delete (mode 1), manual unblock with history reset (mode 2), manual GC + `/24` prefix density stats (mode 3), and per-IP shield/flow cache eviction (mode 4). |
 
-## 5. Other Repository Directories (`tests/`, `scripts/`, `other/`, `modules/`)
+## 5. `tests/` — Test Suite & `src/` Coupling Map
+
+All C test targets compile with ASan + UBSan (`-fsanitize=address,undefined`). Rootless tests mock kernel BPF maps/helpers in userspace so packet-level regressions run anywhere without root or NICs (see [Testing & Verification](./testing.md) for commands):
+
+| File | `src/` Target Tested | Responsibility |
+|---|---|---|
+| [`packets_harness.h`](../tests/packets_harness.h) | `#include <xdp/prog.c>` | Shared in-memory BPF map/helper/ringbuf/socket mock harness (`run()`, `lookup()`, `mock_time_ns`, `mock_sock`, `mock_block_updates`) reused by all packet tests. |
+| [`packets_prefilter.c`](../tests/packets_prefilter.c) | via `packets_harness.h` | Stage 0–6 prefilter tests: ARP/NDP, Stage 1 bogons/frags/LAND, ICMP RFC + embedded headers + dual-bucket RL, TCP flags/MSS/modern opts/AccECN/TFO, UDP amp/junk. |
+| [`packets_outbound.c`](../tests/packets_outbound.c) | via `packets_harness.h` | Outbound TCP (`ESTABLISHED`/`TIME_WAIT`) & connected UDP bypass, `300s` outbound shield, and unconnected UDP (`[unconn]`) Tier 1 soft limits & 2-window Tier 2 ban confirmation. |
+| [`packets_abuse.c`](../tests/packets_abuse.c) | via `packets_harness.h` | Stage 6 QUIC v1/v2 & WireGuard prefilters, shared SYN/QUIC handshake RL, cross-protocol `PORT_SCAN`, composite `map_abuse`, and `sock_ops` SYN/empty-close refunds & shield revocations. |
+| [`userspace.c`](../tests/userspace.c) | links `loader/utils/{config,helpers,xdp,logging,audit,stats}.c` | Config parsing/saving (with `--wrap=strdup` OOM & `fsync` failure injection), 4-level audit & dead-rule pruning, log rotation/buffering, and `[STATS]` formatting. |
+| [`cli.c`](../tests/cli.c) | `#include <rule_add/prog.c>` | `xdpfw-add` CLI regression tests (modes 0/1/2, `--insert-before`, `--ephemeral`, argument/time validation, manual ban guard/history reset). |
+| [`maps.c`](../tests/maps.c) | `#include <rule_del/prog.c>` | `xdpfw-del` CLI & pinned map lifecycle (modes 0–4, manual unblock/GC/prefix stats/eviction, ABI mismatch checks). |
+| [`local_ips.c`](../tests/local_ips.c) | `#include <loader/prog.c>` + `audit/config/helpers/xdp.c` | Startup & reload local-IP checks in both `ENABLE_RODATA_MY_IP` and map-based modes (mocking `getifaddrs` and `log_msg`, exit `75` retry, reload rollback). |
+| [`service.c`](../tests/service.c) | `#include <loader/utils/service.c>` | `/run/xdpfw/$INVOCATION_ID` ownership records, `pin_maps_for_cli()` ordering, and `--cleanup-service` crash recovery. |
+| [`blocks.c`](../tests/blocks.c) | `#include <loader/utils/blocks.c>` | Persistent ban snapshots (`preserve_blocks`), dual-clock conversion, rollback protection, and `--migrate-blocks` legacy migration. |
+| [`pruning_rules.c`](../tests/pruning_rules.c) & [`tcp_pruning.c`](../tests/tcp_pruning.c) | `#include <loader/utils/xdp.c>` | Targeted dead-rule compaction and TCP prefilter pruning verification. |
+| [`verifier.c`](../tests/verifier.c) & [`policy.c`](../tests/policy.c) | BPF objs / `#include <loader/prog.c>` | Privileged kernel verification: loads all 4 `bpf_for`/`bpf_loop` × `shared`/`percpu` BPF objects through the kernel verifier (`make check-verifier`) and runs `BPF_PROG_TEST_RUN` policy tests. |
+| [`check-*.sh`](../tests/) | `Makefile` & `config.h` variants | `check-variants.sh`, `check-audit.sh`, `check-policy-maps.sh`, `check-tcp-pruning.sh` — automated multi-variant compilation and differential test drivers. |
+
+## 6. Other Repository Directories (`scripts/`, `other/`, `modules/`)
 
 | Directory / Files | Responsibility |
 |---|---|
-| **[`tests/`](../tests/)** | Rootless & kernel regression test suites (see [Testing & Verification](./testing.md)):<br>• **Userspace & control-plane**: `userspace.c` (config/audit/stats/logging), `cli.c` (`xdpfw-add`/`xdpfw-del`), `local_ips.c` (rodata/map local IP checks), `service.c` (`INVOCATION_ID` & `--cleanup-service`), `blocks.c` (snapshots & migration), `maps.c` (pinned map ABI & lifecycle).<br>• **XDP packet simulation**: `packets_harness.h` (shared BPF map/helper mocks), `packets_prefilter.c` (Stages 0–6), `packets_outbound.c` (outbound bypass & unconnected UDP), `packets_abuse.c` (QUIC, WireGuard, `PORT_SCAN`, `map_abuse`, `sock_ops` refunds).<br>• **Kernel / variant runners**: `verifier.c` (`make check-verifier`), `policy.c` (`BPF_PROG_TEST_RUN`), `pruning_rules.c` & `tcp_pruning.c`, plus shell drivers `check-audit.sh`, `check-policy-maps.sh`, `check-tcp-pruning.sh`, `check-variants.sh`. |
-| **[`scripts/`](../scripts/)** | Host preflight, sysctl tuning, and legacy build wrappers:<br>• `check-host.sh` — read-only host environment checker invoked by `make check-host`.<br>• `xdpfw-port-tune.sh` — installed to `/usr/bin/xdpfw-port-tune` by `make install` (and run via `systemd` `ExecStartPre`) to configure & persist outbound port/TCP sysctls.<br>• `build.sh`, `install.sh`, `clean.sh`, `objdump.sh`, `libxdp_*.sh` — convenience wrappers around `Makefile` targets (also called by root `install.sh`). |
+| **[`scripts/`](../scripts/)** | Host preflight, sysctl tuning, and build wrappers:<br>• `check-host.sh` — read-only host environment checker invoked by `make check-host`.<br>• `xdpfw-port-tune.sh` — installed to `/usr/bin/xdpfw-port-tune` by `make install` (and run via `systemd` `ExecStartPre`) to configure & persist outbound port/TCP sysctls.<br>• `build.sh`, `install.sh`, `clean.sh`, `objdump.sh`, `libxdp_*.sh` — convenience wrappers around `Makefile` targets (also called by root `install.sh`). |
 | **[`other/`](../other/)** | Deployment unit files copied by `make install`:<br>• `xdpfw.service` — `systemd` unit (`Type=notify`, `RuntimeDirectory=xdpfw`, `ExecStartPre=/usr/bin/xdpfw-port-tune`, `ExecStopPost=/usr/bin/xdpfw --cleanup-service`).<br>• `xdpfw.logrotate` — logrotate rule (`create 0640 root root`, paired with the daemon's 5s inode recheck). |
 | **[`modules/`](../modules/)** | Git submodules for bundled dependencies (`xdp-tools` containing `libxdp` and `libbpf`, used when building with default `LIBXDP_STATIC=1`). |
 
-## 6. Where Should New Code Go?
+## 7. Where Should New Code Go?
 
 | Change You Want to Make | Files to Touch |
 |---|---|
