@@ -21,9 +21,11 @@ check_failure 'matches both families'
 echo 'filters=({icmp_enabled=true;icmp_code=0;},{action=0;block_time=0;});' >"$work/config"
 check_failure 'no preceding unrestricted ICMP'
 echo 'filters=({icmp_enabled=true;},{action=0;block_time=0;});' >"$work/config"
+check_failure 'No interface specified'
+echo 'interface=("lo");filters=({icmp_enabled=true;},{action=0;block_time=0;});' >"$work/config"
 "$loader" -a -c "$work/config"
 # Both thresholds are lower bounds.
-echo 'filters=({tcp_enabled=true;action=0;flow_pps=5000;ip_pps=100;});' >"$work/config"
+echo 'interface=("lo");filters=({tcp_enabled=true;action=0;flow_pps=5000;ip_pps=100;});' >"$work/config"
 "$loader" -a -c "$work/config"
 # An empty interface address list cannot confirm explicit local addresses.
 echo 'interface=("xdpfw_missing");my_ips=("192.0.2.1");my_ip6s=("2001:db8::1");filters=();' >"$work/config"

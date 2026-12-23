@@ -1232,7 +1232,7 @@ done:
     return result;
 }
 
-int save_cli_cfg(config__t *cfg, const char *path)
+enum cfg_save_result save_cli_cfg(config__t *cfg, const char *path)
 {
     printf("Saving config...\n");
     enum cfg_save_result result = save_cfg(cfg, path);
@@ -1240,8 +1240,8 @@ int save_cli_cfg(config__t *cfg, const char *path)
         fprintf(stderr, "[ERROR] Live policy and '%s' updated, but directory sync failed. "
                         "Durability is uncertain. Check the file before retrying.\n", path);
     else if (result == CFG_SAVE_FAILED)
-        fprintf(stderr, "[ERROR] Live policy updated, but '%s' was not replaced.\n", path);
-    return result != CFG_SAVED;
+        fprintf(stderr, "[ERROR] Failed to replace '%s'.\n", path);
+    return result;
 }
 
 /**

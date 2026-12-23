@@ -289,12 +289,16 @@ int main(int argc, char *argv[])
         }
         if (cli.save)
         {
-            if (save_cli_cfg(&cfg, cli.cfg_file))
+            enum cfg_save_result save_rc = save_cli_cfg(&cfg, cli.cfg_file);
+            if (save_rc != CFG_SAVED)
             {
-                if (update_pinned_filters(&prev_cfg) == 0)
-                    fprintf(stderr, "Rolled back live filters after config save failure.\n");
-                else
-                    fprintf(stderr, "[WARNING] Failed to roll back live filters; live map differs from '%s'.\n", cli.cfg_file);
+                if (save_rc == CFG_SAVE_FAILED)
+                {
+                    if (update_pinned_filters(&prev_cfg) == 0)
+                        fprintf(stderr, "Rolled back live filters after config save failure.\n");
+                    else
+                        fprintf(stderr, "[WARNING] Failed to roll back live filters; live map differs from '%s'.\n", cli.cfg_file);
+                }
                 if (had_replaced) set_filter_defaults(&replaced_filter);
                 return EXIT_FAILURE;
             }
@@ -363,12 +367,16 @@ int main(int argc, char *argv[])
         }
         if (cli.save)
         {
-            if (save_cli_cfg(&cfg, cli.cfg_file))
+            enum cfg_save_result save_rc = save_cli_cfg(&cfg, cli.cfg_file);
+            if (save_rc != CFG_SAVED)
             {
-                if (delete_range_drop(map_range_drop, range.ip, range.cidr) == 0)
-                    fprintf(stderr, "Rolled back live ip_drop_ranges addition after config save failure.\n");
-                else
-                    fprintf(stderr, "[WARNING] Failed to roll back live ip_drop_ranges addition; live map differs from '%s'.\n", cli.cfg_file);
+                if (save_rc == CFG_SAVE_FAILED)
+                {
+                    if (delete_range_drop(map_range_drop, range.ip, range.cidr) == 0)
+                        fprintf(stderr, "Rolled back live ip_drop_ranges addition after config save failure.\n");
+                    else
+                        fprintf(stderr, "[WARNING] Failed to roll back live ip_drop_ranges addition; live map differs from '%s'.\n", cli.cfg_file);
+                }
                 close(map_range_drop);
                 return EXIT_FAILURE;
             }

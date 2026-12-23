@@ -205,7 +205,14 @@ static int maintain_family(int v6, u64 now, u32 generation, const void *evict, b
     const char *shield_name = PEER_PIN(allow_ip, v6);
     const char *block_name = PEER_PIN(block, v6);
     peer_maps_t m;
-    if (open_peer_maps(&m, v6, 1)) return -1;
+    if (open_peer_maps(&m, v6, 1))
+    {
+        int saved_errno = errno;
+        perror("Cannot open pinned peer maps");
+        if (saved_errno == ENOENT)
+            fprintf(stderr, "Hint: ensure xdpfw is running with pin_maps = true.\n");
+        return -1;
+    }
     int ret = -1;
     if (evict)
     {
@@ -339,12 +346,16 @@ int main(int argc, char *argv[])
         }
         if (cli.save)
         {
-            if (save_cli_cfg(&cfg, cli.cfg_file))
+            enum cfg_save_result save_rc = save_cli_cfg(&cfg, cli.cfg_file);
+            if (save_rc != CFG_SAVED)
             {
-                if (update_pinned_filters(&prev_cfg) == 0)
-                    fprintf(stderr, "Rolled back live filters after config save failure.\n");
-                else
-                    fprintf(stderr, "[WARNING] Failed to roll back live filters; live map differs from '%s'.\n", cli.cfg_file);
+                if (save_rc == CFG_SAVE_FAILED)
+                {
+                    if (update_pinned_filters(&prev_cfg) == 0)
+                        fprintf(stderr, "Rolled back live filters after config save failure.\n");
+                    else
+                        fprintf(stderr, "[WARNING] Failed to roll back live filters; live map differs from '%s'.\n", cli.cfg_file);
+                }
                 set_filter_defaults(&removed_filter);
                 return EXIT_FAILURE;
             }
@@ -422,9 +433,10 @@ int main(int argc, char *argv[])
         }
         if (cli.save)
         {
-            if (save_cli_cfg(&cfg, cli.cfg_file))
+            enum cfg_save_result save_rc = save_cli_cfg(&cfg, cli.cfg_file);
+            if (save_rc != CFG_SAVED)
             {
-                if (deleted_live)
+                if (save_rc == CFG_SAVE_FAILED && deleted_live)
                 {
                     if (add_range_drop(map_range_drop, range.ip, range.cidr) == 0)
                         fprintf(stderr, "Rolled back live ip_drop_ranges deletion after config save failure.\n");
@@ -461,7 +473,14 @@ int main(int argc, char *argv[])
         // The writer lock does not stop XDP. Keep the block in force while
         // revoking source grants. No tuple sweep is needed for unblocking.
         peer_maps_t maps;
-        if (open_peer_maps(&maps, cli.v6, 0)) return EXIT_FAILURE;
+        if (open_peer_maps(&maps, cli.v6, 0))
+        {
+            int saved_errno = errno;
+            perror("Cannot remove block");
+            if (saved_errno == ENOENT)
+                fprintf(stderr, "Hint: ensure xdpfw is running with pin_maps = true.\n");
+            return EXIT_FAILURE;
+        }
         int removed = clear_manual_block(&maps, ip);
         close_peer_maps(&maps);
         // Guard release can fail after deletion. Refresh even on partial
@@ -482,10 +501,21 @@ int main(int argc, char *argv[])
 #ifdef ENABLE_FILTERS
         u32 zero = 0;
         int policy = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_policy");
-        if (policy < 0) return EXIT_FAILURE;
+        if (policy < 0)
+        {
+            int saved_errno = errno;
+            perror("Cannot open pinned policy map");
+            if (saved_errno == ENOENT)
+                fprintf(stderr, "Hint: ensure xdpfw is running with pin_maps = true.\n");
+            return EXIT_FAILURE;
+        }
         int policy_err = bpf_map_lookup_elem(policy, &zero, &generation);
         close(policy);
-        if (policy_err) return EXIT_FAILURE;
+        if (policy_err)
+        {
+            perror("Cannot read pinned policy generation");
+            return EXIT_FAILURE;
+        }
 #endif
         u64 now = get_boot_nano_time();
         block_prefix_sample_t sample = {0};

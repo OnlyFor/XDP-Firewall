@@ -917,6 +917,11 @@ int main(int argc, char *argv[])
     {
         int warnings = audit_config(&cfg);
         int notices = 0;
+        if (cfg.interfaces_cnt == 0)
+        {
+            fprintf(stderr, "[WARNING] [audit] No interface specified in config or CLI override.\n");
+            warnings++;
+        }
         for (int i = 0; i < cfg.interfaces_cnt; i++)
         {
             const char *name = cfg.interfaces[i];

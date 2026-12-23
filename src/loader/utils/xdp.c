@@ -1005,22 +1005,24 @@ void close_peer_maps(peer_maps_t *m)
 
 int open_peer_maps(peer_maps_t *m, int v6, int with_flows)
 {
-    *m = (peer_maps_t){.v6 = v6, .udp = -1};
-    m->block = get_map_fd_pin(XDP_MAP_PIN_DIR, PEER_PIN(block, v6));
-    m->guard = get_map_fd_pin(XDP_MAP_PIN_DIR, PEER_PIN(ban_guard, v6));
-    m->shield = get_map_fd_pin(XDP_MAP_PIN_DIR, PEER_PIN(allow_ip, v6));
-    m->flows = with_flows ? get_map_fd_pin(XDP_MAP_PIN_DIR, PEER_PIN(allow, v6)) : -1;
+    *m = (peer_maps_t){.v6 = v6, .block = -1, .guard = -1, .shield = -1, .flows = -1, .udp = -1};
+    if ((m->block = get_map_fd_pin(XDP_MAP_PIN_DIR, PEER_PIN(block, v6))) < 0 ||
+        (m->guard = get_map_fd_pin(XDP_MAP_PIN_DIR, PEER_PIN(ban_guard, v6))) < 0 ||
+        (m->shield = get_map_fd_pin(XDP_MAP_PIN_DIR, PEER_PIN(allow_ip, v6))) < 0 ||
+        (with_flows && (m->flows = get_map_fd_pin(XDP_MAP_PIN_DIR, PEER_PIN(allow, v6))) < 0))
+        goto fail;
 #ifdef ENABLE_ALLOW_CACHE
-    m->udp = get_map_fd_pin(XDP_MAP_PIN_DIR, PEER_PIN(udp_id, v6));
-    if (m->udp < 0)
+    if ((m->udp = get_map_fd_pin(XDP_MAP_PIN_DIR, PEER_PIN(udp_id, v6))) < 0)
+        goto fail;
+#endif
+    return 0;
+fail:
     {
+        int saved_errno = errno;
         close_peer_maps(m);
+        errno = saved_errno;
         return -1;
     }
-#endif
-    if (m->block >= 0 && m->guard >= 0 && m->shield >= 0 && (!with_flows || m->flows >= 0)) return 0;
-    close_peer_maps(m);
-    return -1;
 }
 
 static int reap_ban_guards(int guard, block_gc_t *gc)

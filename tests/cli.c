@@ -187,16 +187,17 @@ int bpf_map_get_next_key(int fd, const void *key, void *next)
 }
 // Simulate the loader observing each saved edit. The compiled bank must
 // match byte-for-byte so reload preserves existing cache generations.
-static int save_and_reload(config__t *cfg, const char *path)
+static enum cfg_save_result save_and_reload(config__t *cfg, const char *path)
 {
-    if (fail_save) return -1;
-    int rc = save_cli_cfg(cfg, path);
-    if (rc) return rc;
+    if (fail_save == 1) return CFG_SAVE_FAILED;
+    if (fail_save == 2) return CFG_DIR_SYNC_FAILED;
+    enum cfg_save_result rc = save_cli_cfg(cfg, path);
+    if (rc != CFG_SAVED) return rc;
     config__t saved = {0};
     assert(!load_cli_cfg(&saved, path));
     assert(!update_pinned_filters(&saved));
     free_cfg(&saved);
-    return 0;
+    return CFG_SAVED;
 }
 
 #include <loader/utils/blocks.h>
@@ -217,7 +218,8 @@ static void check(int ok, int n, char **args)
         optind = 0;
         int rc = add_main(n, args);
         if (expect_block) assert(writes == ((ok || fail_udp || fail_guard_release) ? 2 : 0));
-        else if (fail_save) assert(writes == 2);
+        else if (fail_save == 1) assert(writes == 2);
+        else if (fail_save == 2) assert(writes == 1);
         else if (ok == 1) assert(writes == 1);
         else assert(!staged_count && !writes);
         _exit(rc);
@@ -291,6 +293,9 @@ int main(void)
     // Save failure while replacing a rule with heap-allocated strings must roll back
     // live filters cleanly without use-after-free on replaced rule strings.
     fail_save = 1;
+    CHECK(0, "-c", path, "-i", "1", "--tcp", "1", "--tdport", "9090", "--action", "0");
+    // Directory fsync failure after rename must NOT roll back live filters (disk already has new config).
+    fail_save = 2;
     CHECK(0, "-c", path, "-i", "1", "--tcp", "1", "--tdport", "9090", "--action", "0");
     fail_save = 0;
     CHECK(1, "-c", path, "-i", "2", "--match-all", "--action", "1", "--allow-time", "60");
