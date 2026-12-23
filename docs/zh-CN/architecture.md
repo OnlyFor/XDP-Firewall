@@ -28,6 +28,10 @@
 
 Stage 2 在任何 socket 豁免和缓存查询之前检查活跃封禁。封禁按源地址跨协议生效。自动封禁写入通过单 IP 守卫串行化且只会延长已有期限；手动封禁可缩短期限或覆盖永久封禁。
 
+**为什么这些前置默认拦截几乎不误伤正常业务：**
+* **丢弃全部分片 + 必须放行 PMTUD**：现代公网 TCP 与 QUIC 默认启用路径 MTU 发现（`DF=1`）避免中途分片，而非首片不含四层端口且常被用来绕过无状态过滤或制造重组 DoS。正因 Stage 1 丢弃全部分片，默认拒绝策略下**务必**放行 PMTUD ICMP（IPv4 `type 3, code 4` 需要分片；IPv6 `type 2` 包过大），否则会出现经典的 **MTU 黑洞**（能连上 SSH 但 `ls` 卡死、TLS 能握手但大图/大响应加载不动）。
+* **伪造/放大源端口（`TCP_SYN_SPOOF_SPORTS` 与 `UDP_AMP_PRIV_SPORTS`）**：拦截源端口 `80`/`443` 等仅针对**纯 SYN**（不含 `ACK`），正常网站回包必带 `ACK`，服务器绝不会拿 80/443 主动向你发纯 SYN；拦截 UDP 源端口 `53`/`123` 仅针对**目标为非同端口的特权端口（`dport < 1024 && dport != sport`）**，本机主动查 DNS/NTP 发往 `42000–43999` 的回包以及对称 NTP `123→123` 均完全不受影响。
+
 ## TCP、UDP 与 ICMP 防护设计差异
 
 由于三种协议在连接状态、四层端口与防伪造能力上存在本质差异，各自采用不同的防护粒度与设计策略：
@@ -43,15 +47,18 @@ Stage 2 在任何 socket 豁免和缓存查询之前检查活跃封禁。封禁�
 
 ## TCP 握手策略
 
-纯 SYN 指 `SYN=1` 且 `ACK/RST/FIN=0`。默认前置过滤先拒绝零窗口和命中伪造源端口列表的纯 SYN（可直接触发垃圾端口封禁）；对其余纯 SYN，拒绝缺失 MSS、畸形选项长度、携带 SACK 数据块、MSS 小于 256 字节、以及无合法 TFO Cookie 却携带数据的包。默认开启 `ENABLE_TCP_SYN_MODERN_OPTS` 时，还要求除 MSS 外至少携带 WScale、SACK-Permitted、Timestamps 或合法 TFO 选项之一。这些拒绝记入异常积分（`+3`）而非 1 包硬封。
+纯 SYN 指 `SYN=1` 且 `ACK/RST/FIN=0`。默认前置过滤先拒绝零窗口和命中伪造源端口列表的纯 SYN（可直接触发垃圾端口封禁）；对其余纯 SYN，拒绝缺失 MSS、畸形选项长度、携带 SACK 数据块、MSS 小于 256 字节（正常公网 MSS 通常为 1220–1460，极小值不现实且常用于分片/SACK 慢速耗尽攻击）、以及无合法 TFO Cookie 却携带数据的包。默认开启 `ENABLE_TCP_SYN_MODERN_OPTS` 时，还要求除 MSS 外至少携带 WScale、SACK-Permitted、Timestamps 或合法 TFO 选项之一——近 20 余年所有主流操作系统发出的正常 SYN 均会携带其中至少一项，而极简 raw-socket SYN 洪水发包器通常不带。这些拒绝记入异常积分（`+3`）而非 1 包硬封。
 
-AccECN SYN+ACK 回包（ACE `010`/`011`/`100`/`110`）依赖出站旁路：仅 `SYN_SENT` 授予出站护盾，`ESTABLISHED` 允许重传给内核校验但不刷新护盾；其余状态及无匹配回包在规则表之前丢弃。保留值 ACE `101` 和反射值 `111` 直接丢弃不封禁。
+AccECN SYN+ACK 回包（复用 TCP 头部 `AE/CWR/ECE` 三位作为 ACE 反馈计数器，合法 SYN+ACK 仅取 `010`/`011`/`100`/`110`）依赖出站旁路：仅 `SYN_SENT` 授予出站护盾，`ESTABLISHED` 允许重传给内核校验但不刷新护盾；其余状态及无匹配回包在规则表之前丢弃。协议保留值 ACE `101` 和全置位/反射值 `111` 直接丢弃不封禁。
 
 ## UDP 443 与 QUIC 粗筛
 
 默认开启 `ENABLE_QUIC_PREFILTER`，在 Stage 6（**早于出站旁路、缓存和规则白名单**）检查 UDP 443 首部。如果 443 端口复用给了 WireGuard / Hysteria2 / TUIC 等非标准 QUIC 协议，请在 [`src/common/config.h`](../../src/common/config.h) 中关闭 `ENABLE_QUIC_PREFILTER` 或移除 `443`。
 
-校验内容：短首部至少 18 字节负载；长首部仅接受 QUIC v1/v2，CID 长度 ≤ 20 字节，拒绝 Retry 包，允许 QUIC bit grease；Initial 包至少 1200 字节负载，与 TCP 纯 SYN 共享全局与单 IP 握手限速，且不命中、不写入入站五元组缓存。
+校验依据 RFC 9000 / RFC 9287 的协议物理下限：
+* **短首部（1-RTT）**：UDP 负载至少 **18 字节**（`1B` 标志头 + `≥1B` 包号 + `16B` AEAD 认证标签，合法加密 QUIC 包无法更短）。
+* **长首部**：仅接受 QUIC v1/v2；源/目的 CID 长度上限 **20 字节**（RFC 9000 规定）；拒绝 **Retry** 包（Retry 仅由服务端发往客户端，客户端不会向服务端发送）；允许 **QUIC bit grease**（RFC 9287 中现代浏览器为防中间盒僵化随机翻转固定位的行为，放行避免误杀）。
+* **Initial 包**：UDP 负载至少 **1,200 字节**（RFC 9000 强制客户端填充以防止 UDP 放大攻击并探测路径 MTU），与 TCP 纯 SYN 共享全局与单 IP 握手限速，且不命中、不写入入站五元组缓存。
 
 ## 共享握手限速（TCP SYN + QUIC Initial）
 
@@ -116,6 +123,7 @@ AccECN SYN+ACK 回包（ACE `010`/`011`/`100`/`110`）依赖出站旁路：仅 `
 
 * **被动握手退分（`BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB`）**：内核完成三次握手后最多退还 `4` 分（2 次待退 SYN 积分），覆盖正常弱网重传而不洗白畸形/孤儿分。将 `ABUSE_WEIGHT_HALF_SYN` 设为 `0` 仅关闭半连接计分，不影响其余 `sock_ops` 功能。
 * **空连 / 拒握断连检测（`BPF_SOCK_OPS_STATE_CB` → `BPF_TCP_CLOSE`）**：对 `bytes_received == 0` 或 `bytes_acked <= 16`（如 NGINX `return 444` 或 TLS Alert 拒握）的被动关闭每 2 秒最多记 `+2` 分；正常收发断开最多退还 `4` 分。达阈值时原子吊销 `inbound` 护盾与 `udp_id`，由下一个 XDP 包落盘封禁。
+  * **为什么是 `≤ 16` 字节（以及为什么几乎无误伤）**：`bytes_acked` 统计的是服务端发出并被客户端 ACK 确认的纯 TCP 载荷字节数（不含 IP/TCP 报头和 SYN/FIN）。静默掐断（如 NGINX `return 444`）为 **0 字节**，TLS 致命告警拒握（如 `ssl_reject_handshake` / SNI 不匹配）在网络上仅 **7 字节**（`1B` 类型 `0x15` + `2B` 版本 + `2B` 长度 + `2B` 告警码）。相比之下，正常应用层协议的最短合法回包都远超 16 字节：HTTP/1.1（`HTTP/1.1 204 No Content\r\n\r\n`）至少 **27 字节**（带常见响应头通常 >100 字节），TLS `ServerHello` 单独就 **90–150+ 字节**（含证书 1–4 KB），SSH Banner 约 **25–40 字节**，SMTP/IMAP/FTP 欢迎语约 **20–50 字节**；叠加 2 秒冷却与正常断连退 4 分机制，常规业务几乎不会误伤。唯一需注意的例外是整条连接仅回复 `≤ 16` 字节的自研极简 TCP 探活（如只回 `OK\n` / `PONG\r\n`），可把探测源加入显式 `src_ip` 白名单，或将 `ABUSE_EMPTY_CONN_MAX_ACKED` 设为 `0`。
 * **主动出站护盾预热（`BPF_SOCK_OPS_ACTIVE_ESTABLISHED_CB`）**：本机主动建连成功时顺手刷新对端 `outbound` 护盾。
 
 ### `block_time` / `allow_time` 交互矩阵

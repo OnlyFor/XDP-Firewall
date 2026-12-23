@@ -37,7 +37,7 @@ XDP Firewall 采用两层配置：
 * 启动挂载前会校验每个非空 `my_ips` / `my_ip6s` 列表：至少须有 1 个手填地址绑定在目标网卡上（自动补充的 `fe80::` 不计入校验）。
 * 带标签的辅助 IPv4 地址（如 `eth0:1`），`interface` 仍填 `"eth0"`，把该地址加入 `my_ips` 即可；VLAN 接口（如 `eth0.1`）视作独立网卡。
 * 若 DHCP/SLAAC 尚未分配地址导致暂时无匹配，守护进程返回退出码 `75`（`EX_TEMPFAIL`），由 systemd 自动重试。
-* 默认拒绝策略下，请务必在末尾 DROP 规则之前放行 PMTUD ICMP（IPv4 `type 3, code 4`；IPv6 `type 2`）。
+* 默认拒绝策略下，请务必在末尾 DROP 规则之前放行 PMTUD ICMP（IPv4 `type 3, code 4`；IPv6 `type 2`），否则配合 Stage 1 丢分片会产生 MTU 黑洞（握手成功但大包/大图卡死）。
 
 ### 规则对象（`filters`）
 
@@ -126,7 +126,7 @@ filters = (
 | **共享 SYN + QUIC Initial**（`TCP_SYN_*`） | 全局 `2,000 PPS`；单 IP 冷 `15` / 硬 `40` / 撤盾 `200 PPS`（封 `300s`） | 保护监听队列抗 SYN/QUIC 洪水，同时给已持护盾的正常来源更大突发额度；突发限速 `300s` 冷静期独立于扫描封禁 |
 | **ICMP / ICMPv6**（`ICMP_*`） | 全局 `200 PPS`；单 IP `20 PPS`，`ICMP_IP_BLOCK_TIME = 0` | 足够支撑正常 PMTUD 与网络诊断，同时压制 ICMP 洪水且默认只丢不封防误伤 |
 | **孤儿 TCP ACK 透传**（`TCP_NO_SOCK_PASS_MAX_PPS`） | 全局 `100 PPS` | 允许内核为偶发旧连接/服务重启后的残余 ACK 回 RST 温和纠偏（且不扣异常分），仅在超预算的洪水期才丢包计分 |
-| **出站临时端口段**（`OUTBOUND_PORT_MIN..MAX`） | `42000–43999`（`2,000` 个端口），出站护盾 `300s` | 将本机主动出站回包与业务端口隔离，使 Stage 5 可拦截非出站端口的伪造 SYN+ACK；`300s` 护盾保护迟到 TCP/Connected UDP 回包 |
+| **出站临时端口段**（`OUTBOUND_PORT_MIN..MAX`） | `42000–43999`（`2,000` 个端口），出站护盾 `300s` | 将本机主动出站回包与业务端口隔离，使 Stage 5 可拦截非出站端口的伪造 SYN+ACK；`300s` 护盾保护迟到 TCP/Connected UDP 回包。2,000 个端口对个人 VPS 绰绰有余：Linux 按四元组复用临时端口（访问不同目标可共用本地端口），开启 `tcp_tw_reuse=1` + `tcp_timestamps=1` 后高频短连同一目标时也能在 ~1s 内安全复用 `TIME_WAIT` 端口（而非干等 60s） |
 | **端口扫描与异常积分预设**（`PORT_SCAN_*`、`ABUSE_PROFILE`） | `3` 个不同端口 / `600s`；`balanced` `10` 分 / `60s` 封 `1,800s`（`relaxed` `600s`，`strict` `3,600s`） | 忽略单端口与双端口交替噪音；`1,800s`–`3,600s` 可覆盖公网两阶段扫描与僵尸网络重试周期，同时保留 `relaxed`（`600s`）便于初期观察快速自愈 |
 
 ### 自动联动、自适应与日志输出机制

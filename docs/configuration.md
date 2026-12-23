@@ -42,7 +42,7 @@ The loader warns about missing addresses and refuses to apply a list with no mat
 
 With `strict_attach = true`, a missing interface triggers exit 75 before address validation. With the default best-effort setting, the loader can start on a subset of interfaces and retries via exit 75 when none resolve. If an unmatched family has only link-local addresses or no addresses at all, startup exits with status 75; a family with non-link-local addresses but no match causes a configuration error. The loader does not follow DHCP/SLAAC lease changes automatically.
 
-For default-deny policies, place the PMTUD examples in [`xdpfw.conf.example`](../xdpfw.conf.example) before the final DROP and replace each destination with your local address. The TCP/UDP outbound bypass does not cover ICMP errors.
+For default-deny policies, place the PMTUD examples in [`xdpfw.conf.example`](../xdpfw.conf.example) before the final DROP and replace each destination with your local address—otherwise Stage 1's fragment drop can cause MTU blackholes where handshakes succeed but large payloads stall. The TCP/UDP outbound bypass does not cover ICMP errors.
 
 ### Filter Object
 
@@ -171,7 +171,7 @@ At build time, `Makefile` inspects `/proc/meminfo` (`MemTotal`) and selects a BP
 | **Shared SYN + QUIC Initial** (`TCP_SYN_*`) | Global `2,000 PPS`; Per-IP cold `15`, hard `40`, shield-revoke `200 PPS` (`300s` ban) | Protects listen queues against SYN/QUIC floods while giving shielded peers a wider burst budget; `300s` cooldown is kept separate from scanner bans |
 | **ICMP / ICMPv6** (`ICMP_*`) | Global `200 PPS`; Per-IP `20 PPS`, `ICMP_IP_BLOCK_TIME = 0` | Plenty for legitimate PMTUD and diagnostics while capping ICMP floods without falsely banning legitimate hosts |
 | **Orphan TCP ACK pass** (`TCP_NO_SOCK_PASS_MAX_PPS`) | `100 PPS` global | Lets the kernel emit RST for occasional stale/post-restart connections without charging abuse points; only drops and scores during orphan floods |
-| **Outbound ephemeral range** (`OUTBOUND_PORT_MIN..MAX`) | `42000–43999` (`2,000` ports), shield `300s` | Isolates host outbound replies from service ports so Stage 5 can reject spoofed SYN+ACKs elsewhere; `300s` shield protects late TCP/connected-UDP replies |
+| **Outbound ephemeral range** (`OUTBOUND_PORT_MIN..MAX`) | `42000–43999` (`2,000` ports), shield `300s` | Isolates host outbound replies from service ports so Stage 5 can reject spoofed SYN+ACKs elsewhere; `300s` shield protects late TCP/connected-UDP replies. 2,000 ports is ample on a VPS because Linux reuses ephemeral ports per 4-tuple across distinct destinations, and `tcp_tw_reuse=1` + `tcp_timestamps=1` reclaims `TIME_WAIT` sockets after ~1s instead of 60s when rapidly reconnecting to the same peer |
 | **Port scan & abuse presets** (`PORT_SCAN_*`, `ABUSE_PROFILE`) | `3` distinct ports / `600s`; `balanced` `10` pts / `60s` → `1,800s` ban (`relaxed` `600s`, `strict` `3,600s`) | Ignores 1–2 port noise; `1,800s`–`3,600s` outlasts typical two-stage internet scanner & botnet retry cycles while keeping `relaxed` (`600s`) quick to self-heal |
 
 ### Automatic Coupling, Adaptation & Log Behaviors
