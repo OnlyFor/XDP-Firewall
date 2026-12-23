@@ -1,0 +1,104 @@
+> **English** | [简体中文](./zh-CN/codebase.md)
+
+# Codebase & Module Architecture Guide
+
+This developer guide maps every directory and file under [`src/`](../src/), explains how kernel BPF modules and userspace binaries depend on each other, and provides a quick reference for deciding where new features or fixes belong.
+
+## Top-Level Architecture & Dependency Graph
+
+The repository builds **one BPF object** (`xdp_prog.o`) and **three userspace binaries** (`xdpfw`, `xdpfw-add`, `xdpfw-del`) that share a single header-only policy contract in `src/common/` and a shared userspace utility layer in `src/loader/utils/`:
+
+```text
+src/common/  (Single source of truth: config, ABI types, reasons, shared L3/L4 policy predicates)
+   │
+   ├──► src/xdp/  (BPF data plane -> build/xdp/xdp_prog.o)
+   │       maps.h ──► helpers.h ──┬── pps_rl.h / tuple.h
+   │                              ├── block.h (bans, PORT_SCAN, map_abuse, sock_ops)
+   │                              ├── inbound.h (socket/SYN-cookie, allow cache, udp_id)
+   │                              └── outbound.h (host outbound bypass & unconn UDP)
+   │       stats.{h,c} / logging.{h,c} / rl.{h,c} / rule.{h,c}
+   │       prefilter.h (Stages 0, 2, 4, 5, 6) + stage7.h (Stage 7 guards)
+   │       └──► prog.c (SEC("xdp_prog") pipeline + SEC("sockops") callbacks)
+   │
+   └──► src/loader/utils/  (Shared userspace library linked by all 3 binaries)
+           ├──► src/loader/prog.c    (xdpfw daemon)
+           ├──► src/rule_add/        (xdpfw-add CLI)
+           └──► src/rule_del/        (xdpfw-del CLI)
+```
+
+> **Key design invariant**: Static L3/L4 policy predicates (`ip_policy.h`, `port_policy.h`, `tcp_policy.h`) and compile-time checks (`config_check.h`) live in `src/common/` so **XDP runtime enforcement and `xdpfw --audit` / `xdpfw-add` dead-rule pruning always share the exact same logic**.
+
+## 1. `src/common/` — Shared Kernel/Userspace Contract
+
+Header-only definitions included by both Clang BPF (`-target bpf`) and userspace C builds via `common/all.h`:
+
+| File | Responsibility |
+|---|---|
+| [`all.h`](../src/common/all.h) | Umbrella include (`config.h` → `config_check.h` → `int_types.h` → `constants.h` → `types.h` → `reasons.h`). |
+| [`config.h`](../src/common/config.h) | **All compile-time feature flags, port lists, and default thresholds** (bilingual EN/ZH comments). |
+| [`config_check.h`](../src/common/config_check.h) | Compile-time `_Static_assert` validation, feature dependency checks, derived macros (`ENABLE_SOCKOPS`, `IS_QUIC_UDP_PORT`, `IS_WG_UDP_PORT`, `MEM_TIER` sizing), and outbound port overlap assertions. |
+| [`constants.h`](../src/common/constants.h) | Global constants (`MAX_FILTERS`, `MAX_INTERFACES`, `MAX_IP_RANGES`, `NANO_TO_SEC`, default config path). |
+| [`int_types.h`](../src/common/int_types.h) | Fixed-width integer aliases (`u8`..`u64`, `s8`..`s64`, `u128` for IPv6). |
+| [`types.h`](../src/common/types.h) | **BPF/userspace shared ABI structs**: `filter_t`, `stats_t`, `filter_stats_t`, `filter_log_event_t`, `allow_key4_t`/`allow_key6_t`, `shield_value_t`, `abuse_state_t`, `port_scan_state_t`, `xdp_rodata_cfg_t`. |
+| [`reasons.h`](../src/common/reasons.h) | Single X-macro table (`XDP_REASON_TABLE`) defining all verdict enums, top-level categories (`ALLOW`/`PASS`/`DROP`), 7 drop layers, and display strings. |
+| [`ip_policy.h`](../src/common/ip_policy.h) | Shared Stage 1 IPv4/IPv6 bogon predicates (`IPV4_STAGE1_BOGON`, etc.). |
+| [`port_policy.h`](../src/common/port_policy.h) | Shared Stage 5/6 static port lookup predicates (`is_tcp_junk_port`, `is_spoofed_syn_port`, `match_udp_amp_port`, `is_udp_junk_port`, `TCP_SYNACK_REFLECTION`). |
+| [`tcp_policy.h`](../src/common/tcp_policy.h) | Shared Stage 5 TCP flag validity predicates (NULL/FIN/Xmas/SYN-combo/CWR checks). |
+| [`rate_limits.h`](../src/common/rate_limits.h) | Shared rate-limit window math helpers. |
+
+## 2. `src/xdp/` — BPF Data Plane (`xdp_prog.o`)
+
+`src/xdp/prog.c` orchestrates the pipeline; `src/xdp/utils/*.c` are compiled into `xdp_prog.o` alongside `prog.c`, while `src/xdp/utils/*.h` hold `__always_inline` / `__noinline` helpers grouped by subsystem.
+
+| File | Responsibility |
+|---|---|
+| [`prog.c`](../src/xdp/prog.c) | Entry points: `SEC("xdp_prog") xdp_prog_main` (Stage 0 → Stage 1 → Stage 2 → Stage 3 → Stage 4/5/6 → Fast Path → Stage 7) and `SEC("sockops") xdpfw_sockops` (passive SYN refund, empty/short-reply close scoring, active outbound shield warm-up). |
+| [`utils/maps.h`](../src/xdp/utils/maps.h) | All BPF map declarations (`map_stats`, `map_block*`, `map_ban_guard*`, `map_filters`, `map_policy`, `map_filter_stats`, `map_allow*`, `map_allow_ip*`, `map_udp_id*`, `map_abuse*`, `map_port_scan*`, `map_filter_log`, rate/SYN/ICMP/unconn maps) and `.rodata.cfg`. |
+| [`utils/helpers.h`](../src/xdp/utils/helpers.h) & [`.c`](../src/xdp/utils/helpers.c) | Local IP checks (`.rodata.cfg` + overflow hash), `policy_generation()`, `allow_valid_gen()`, `revoke_udp_admission()`, acquire/release atomic wrappers, and umbrella includes for `pps_rl.h`..`outbound.h`. |
+| [`utils/prefilter.h`](../src/xdp/utils/prefilter.h) | **Stages 0, 2, 4, 5, 6**: ARP filter, Stage 2 blocklist & LPM CIDR drop, ICMP/ICMPv6 RFC + embedded-header + NDP + dual-bucket global RL, TCP junk/flags/SYN-options/AccECN/global SYN RL, UDP amp/junk/QUIC/WireGuard prefilters. |
+| [`utils/stage7.h`](../src/xdp/utils/stage7.h) | **Stage 7 post-rule guards**: per-IP SYN/QUIC/ICMP rate limits, `sock_ops` pending ban drain, explicit `src_ip` empty-close refund, inbound TCP/UDP socket checks, `PORT_SCAN`, `HALF_SYN`, orphan ACK budget, and `map_allow` / shield minting. |
+| [`utils/block.h`](../src/xdp/utils/block.h) | Non-blockable source guards, `map_ban_guard` mutex & `install_auto_block()`, O(1) `revoke_banned_peer()`, TCP SYN option parser (`bpf_loop`), `PORT_SCAN` tracking, composite `map_abuse` scoring, and `sock_ops` refund/empty-close handlers. |
+| [`utils/inbound.h`](../src/xdp/utils/inbound.h) | `bpf_skc_lookup_tcp` + `bpf_tcp_check_syncookie()` classification, `allow_cache_check4/6()`, `allow_cache_set4/6()`, monotonic `udp_id` binding, and `ALLOW_GENERATION_BUSY` TCP grant publishing. |
+| [`utils/outbound.h`](../src/xdp/utils/outbound.h) | Fast-path host outbound TCP (incl. `TIME_WAIT`) & connected UDP bypass (`300s` outbound shield), plus unconnected UDP (`[unconn]`) Tier 1 soft limits and 2-window Tier 2 hard-ban confirmation. |
+| [`utils/pps_rl.h`](../src/xdp/utils/pps_rl.h) | Reusable 1-second PPS LRU & global bucket primitives shared by SYN/QUIC, ICMP, and orphan TCP ACK rate limiters. |
+| [`utils/rl.h`](../src/xdp/utils/rl.h) & [`.c`](../src/xdp/utils/rl.c) | Stage 7 per-IP and per-flow PPS/BPS counter updates (`map_ip_stats`, `map_flow_stats`) and `ALLOW_CACHE_MAX_*` soft-cap checks. |
+| [`utils/rule.h`](../src/xdp/utils/rule.h) & [`.c`](../src/xdp/utils/rule.c) | Stage 7 dynamic rule matching engine (`bpf_for` / `bpf_loop` / bounded loop) evaluating IP/TCP/UDP/ICMP/rate fields against the active `map_filters` bank. |
+| [`utils/stats.h`](../src/xdp/utils/stats.h) & [`.c`](../src/xdp/utils/stats.c) | Per-CPU `map_stats` verdict counters (`drop_with_reason`, `pass_with_reason`) and `map_filter_stats` per-rule hit counters. |
+| [`utils/logging.h`](../src/xdp/utils/logging.h) & [`.c`](../src/xdp/utils/logging.c) | Ring-buffer (`map_filter_log`) event reservation, sampling, and submission. |
+| [`utils/tuple.h`](../src/xdp/utils/tuple.h) | Helpers constructing `struct bpf_sock_tuple` for IPv4 and IPv6 kernel socket lookups. |
+
+## 3. `src/loader/` — Main Daemon (`xdpfw`) & Shared Userspace Library
+
+| File | Responsibility |
+|---|---|
+| [`prog.c`](../src/loader/prog.c) | `xdpfw` daemon entrypoint: CLI/config load, `--audit` / `--migrate-blocks` / `--cleanup-service` modes, host sysctl & local-IP validation, XDP + `sock_ops` attach/detach, `sd_notify`, SIGHUP/polling hot reload, adaptive ban GC loop, and graceful shutdown. |
+| [`utils/config.h`](../src/loader/utils/config.h) & [`.c`](../src/loader/utils/config.c) | `libconfig` parser and atomic serializer (`mkstemp` → `fchown`/`fchmod` → `fsync` → `rename`), single `rule_fields[]` metadata table driving both `read_filter()` and `write_filter()`, defaults, and schema validation. |
+| [`utils/audit.h`](../src/loader/utils/audit.h) & [`.c`](../src/loader/utils/audit.c) | 4-level configuration auditor (`xdpfw --audit`, reload, and `xdpfw-add`): dead-rule detection & pruning (shadowing, Stage 1/5/6 unreachability), outbound UDP/TCP ephemeral guard hints, ICMP/PMTUD checks, and HTTP/3 Happy Eyeballs notice. |
+| [`utils/xdp.h`](../src/loader/utils/xdp.h) & [`.c`](../src/loader/utils/xdp.c) | LibXDP/LibBPF object loading, DRV→SKB attach fallback, `.rodata.cfg` initialization, dual-bank `map_filters` staging & atomic `map_policy` flip, `get_map_fd_pin()` ABI verification, manual ban/unblock, and peer history reset. |
+| [`utils/blocks.h`](../src/loader/utils/blocks.h) & [`.c`](../src/loader/utils/blocks.c) | Persistent ban snapshots (`preserve_blocks = 0/1/2`), `CLOCK_MONOTONIC` ↔ `CLOCK_REALTIME` conversion, clock-rollback protection, and offline legacy snapshot migration. |
+| [`utils/service.h`](../src/loader/utils/service.h) & [`.c`](../src/loader/utils/service.c) | `/run/xdpfw/$INVOCATION_ID` ownership tracking, `pin_maps_for_cli()` publish/unpin ordering (`map_policy` last-in / first-out), and `--cleanup-service` crash recovery. |
+| [`utils/logging.h`](../src/loader/utils/logging.h) & [`.c`](../src/loader/utils/logging.c) | 64 KiB buffered file/stdout logger, 5s inode rotation recheck, `doing_stats` TTY coordination, and ringbuf event formatter (`[FILTER]`, `[OUTBOUND]`, `[ABUSE]`, `[PORT_SCAN]`, `[JUNK]`, etc.). |
+| [`utils/stats.h`](../src/loader/utils/stats.h) & [`.c`](../src/loader/utils/stats.c) | Per-CPU `map_stats` & `map_filter_stats` aggregation, cumulative vs per-second `[STATS]` formatting, Top-N rule expansion, and idle-interval deduplication. |
+| [`utils/helpers.h`](../src/loader/utils/helpers.h) & [`.c`](../src/loader/utils/helpers.c) | Cross-process `/run/xdpfw.lock` (`flock`), IP/CIDR/port-range parsers, string helpers, and `cont` signal handler. |
+| [`utils/cli.h`](../src/loader/utils/cli.h) & [`.c`](../src/loader/utils/cli.c) | `xdpfw` daemon command-line argument parser. |
+
+## 4. `src/rule_add/` & `src/rule_del/` — Live Management CLIs
+
+Both link directly against `src/loader/utils/*.o` (and `blocks.c`), sharing `/run/xdpfw.lock`, `config.c`, `audit.c`, and `xdp.c`:
+
+| File | Responsibility |
+|---|---|
+| [`rule_add/prog.c`](../src/rule_add/prog.c) & [`utils/cli.{h,c}`](../src/rule_add/utils/cli.c) | `xdpfw-add`: live rule append/replace/`--insert-before` (mode 0, with `--ephemeral` and audit check), static IPv4 CIDR add (mode 1), and manual source ban with history reset (mode 2). |
+| [`rule_del/prog.c`](../src/rule_del/prog.c) & [`utils/cli.{h,c}`](../src/rule_del/utils/cli.c) | `xdpfw-del`: live rule delete (mode 0), static IPv4 CIDR delete (mode 1), manual unblock with history reset (mode 2), manual GC + `/24` prefix density stats (mode 3), and per-IP shield/flow cache eviction (mode 4). |
+
+## 5. Where Should New Code Go?
+
+| Change You Want to Make | Files to Touch |
+|---|---|
+| **Add a compile-time threshold or feature toggle** | `src/common/config.h` (definition + bilingual comment) → `src/common/config_check.h` (bounds/dependency asserts). |
+| **Add a new XDP drop/pass reason** | `src/common/reasons.h` (`XDP_REASON_TABLE` — automatically wires `[STATS]` and `logging.c` display names) → `docs/observability.md` & `docs/zh-CN/observability.md`. |
+| **Add a Stage 4/5/6 stateless protocol prefilter** | `src/common/config.h` & `config_check.h` → `src/xdp/utils/prefilter.h` (and `src/common/port_policy.h` or `tcp_policy.h` if `audit.c` must know about it) → `tests/packets_abuse.c` or `tests/packets_prefilter.c` → `Makefile` (`check-configs`). |
+| **Change ban/scan/abuse scoring or `sock_ops` logic** | `src/xdp/utils/block.h` (scoring/ban/refund logic), `src/xdp/prog.c` (`xdpfw_sockops` dispatch), `src/xdp/utils/stage7.h` (pending ban drain / exemptions) → `tests/packets_abuse.c`. |
+| **Add a new dynamic `xdpfw.conf` rule field** | `src/common/types.h` (`filter_t`) → `src/loader/utils/config.h` (`filter_rule_cfg_t`) → `src/loader/utils/config.c` (`rule_fields[]` handles both read & write automatically!) → `src/loader/utils/xdp.c` (`stage_filters`) → `src/xdp/utils/rule.c` → `src/rule_add/` (`cli.{h,c}` + `SET_OPT`/`SET_STR` in `prog.c`). |
+| **Add a new configuration audit warning/pruning check** | `src/loader/utils/audit.c` → `tests/userspace.c`. |
+| **Add a new pinned BPF map** | `src/xdp/utils/maps.h` → `src/loader/utils/service.c` (`pins[]`, **before `"map_policy"`!**) → `src/loader/utils/xdp.c` (`get_map_fd_pin()` ABI check!). |

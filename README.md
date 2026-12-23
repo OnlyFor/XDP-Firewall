@@ -14,6 +14,7 @@ XDP Firewall filters incoming Ethernet traffic on Linux hosts at the earliest po
 | **[Configuration Reference](./docs/configuration.md)** | `xdpfw.conf` settings & rule schema, IP/TCP/UDP/ICMP options, local address checks, runtime example, key build-time options (`src/common/config.h`) |
 | **[Operations, CLI & Troubleshooting](./docs/operations.md)** | `make check-host`, `xdpfw --audit`, **common false-positive & tuning table**, systemd/logrotate, reloads & ban snapshots, `xdpfw-add`/`xdpfw-del`, FAQ |
 | **[Logging, `[STATS]` & Reason Codes](./docs/observability.md)** | `[STATS]` cumulative vs per-second format, real-time event tags (`[FILTER]`, `[ABUSE]`, `[PORT_SCAN]`, `[OUTBOUND]`), complete XDP reason code dictionary |
+| **[Codebase & Module Guide](./docs/codebase.md)** | Complete `src/` directory & file map (`common`, `xdp`, `loader`, `rule_add`, `rule_del`), include/dependency graph, and where to place new code |
 | **[Testing & Verification](./docs/testing.md)** | Rootless test suites (`make test TESTS=...`), differential packet tracing, `check-configs`, kernel `check-verifier`, `BPF_PROG_TEST_RUN` policy tests |
 
 ## Features Overview
