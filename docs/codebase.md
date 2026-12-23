@@ -16,7 +16,10 @@ src/common/  (Single source of truth: config, ABI types, reasons, shared L3/L4 p
    │                              ├── block.h (bans, PORT_SCAN, map_abuse, sock_ops)
    │                              ├── inbound.h (socket/SYN-cookie, allow cache, udp_id)
    │                              └── outbound.h (host outbound bypass & unconn UDP)
-   │       stats.{h,c} / logging.{h,c} / rl.{h,c} / rule.{h,c}
+   │       stats.{h,c} (per-CPU verdict & per-rule hit counters)
+   │       logging.{h,c} (256 KiB ringbuf event submission & sampling)
+   │       rl.{h,c} (Stage 7 per-IP / per-flow PPS & BPS rate updates)
+   │       rule.{h,c} (Stage 7 dynamic filter matching loop)
    │       prefilter.h (Stages 0, 2, 4, 5, 6) + stage7.h (Stage 7 guards)
    │       └──► prog.c (SEC("xdp_prog") pipeline + SEC("sockops") callbacks)
    │

@@ -16,7 +16,10 @@ src/common/  （单一事实来源：编译配置、共享 ABI 结构体、原�
    │                              ├── block.h（封禁、PORT_SCAN、map_abuse、sock_ops 计分）
    │                              ├── inbound.h（socket/SYN Cookie、放行缓存、udp_id）
    │                              └── outbound.h（本机出站旁路与未连接 UDP 限速）
-   │       stats.{h,c} / logging.{h,c} / rl.{h,c} / rule.{h,c}
+   │       stats.{h,c}（Per-CPU 判决与单规则命中计数）
+   │       logging.{h,c}（256 KiB ringbuf 事件上报与抽样）
+   │       rl.{h,c}（Stage 7 单 IP / 单流 PPS & BPS 速率更新）
+   │       rule.{h,c}（Stage 7 动态规则匹配循环）
    │       prefilter.h（Stage 0/2/4/5/6）+ stage7.h（Stage 7 守卫）
    │       └──► prog.c（SEC("xdp_prog") 主流水线 + SEC("sockops") 回调）
    │
