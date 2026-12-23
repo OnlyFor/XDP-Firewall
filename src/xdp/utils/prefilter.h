@@ -582,7 +582,7 @@ static __always_inline int prefilter_tcp_junk(
     (void)src_ip6;
     (void)dst_ip6;
 #endif
-#if JUNK_FILTER_BLOCK_TIME == 0 && !defined(ENABLE_TCP_SYN_GLOBAL_RL) && !defined(ENABLE_ABUSE_STRIKES)
+#if JUNK_FILTER_BLOCK_TIME == 0 && !defined(ENABLE_ABUSE_STRIKES)
     (void)now;
 #endif
     // Local policy drops TCP packets carrying IPv4 Options (ihl > 5).
@@ -694,15 +694,6 @@ static __always_inline int prefilter_tcp_junk(
 #endif
             return drop_with_reason(stats, syn_bad);
         }
-
-        // Share the global cap with Stage 6 QUIC Initials. Only the Stage 7
-        // per-source limit honors explicit source ALLOW rules.
-#ifdef ENABLE_TCP_SYN_GLOBAL_RL
-        if (unlikely(syn_global_rl_check(now) > TCP_SYN_GLOBAL_MAX_PPS))
-        {
-            return drop_with_reason(stats, XDP_REASON_DROP_TCP_SYN_GLOBAL_RL);
-        }
-#endif
     }
 
     // ---- Step 3: NULL scan (SYN, ACK, FIN, RST, PSH and URG clear regardless of ECN bits) ----
@@ -778,7 +769,7 @@ static __always_inline int prefilter_udp_junk(
 #ifndef ENABLE_QUIC_PREFILTER
     (void)handshake_proto;
 #endif
-#if JUNK_FILTER_BLOCK_TIME == 0 && !(defined(ENABLE_QUIC_PREFILTER) && defined(ENABLE_TCP_SYN_GLOBAL_RL)) && !((defined(ENABLE_QUIC_PREFILTER) || defined(ENABLE_WG_PREFILTER)) && defined(ENABLE_ABUSE_STRIKES))
+#if JUNK_FILTER_BLOCK_TIME == 0 && !((defined(ENABLE_QUIC_PREFILTER) || defined(ENABLE_WG_PREFILTER)) && defined(ENABLE_ABUSE_STRIKES))
     (void)now;
 #endif
     // Local policy drops UDP packets carrying IPv4 Options (ihl > 5).
@@ -877,12 +868,6 @@ static __always_inline int prefilter_udp_junk(
                 {
                     goto quic_invalid;
                 }
-#ifdef ENABLE_TCP_SYN_GLOBAL_RL
-                if (unlikely(syn_global_rl_check(now) > TCP_SYN_GLOBAL_MAX_PPS))
-                {
-                    return drop_with_reason(stats, XDP_REASON_DROP_UDP_QUIC_GLOBAL_RL);
-                }
-#endif
                 *handshake_proto = IPPROTO_UDP;
             }
         }

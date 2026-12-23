@@ -137,7 +137,7 @@ static __always_inline int scan_drop(stats_t *stats, struct iphdr *iph, struct i
 }
 #endif
 
-#if defined(ENABLE_TCP_SYN_IP_RL) || defined(ENABLE_ICMP_IP_RL)
+#if defined(ENABLE_TCP_SYN_GLOBAL_RL) || defined(ENABLE_TCP_SYN_IP_RL) || defined(ENABLE_ICMP_IP_RL)
 static __always_inline int check_per_ip_syn_icmp_rl(
     stats_t *stats,
     struct iphdr *iph,
@@ -164,12 +164,23 @@ static __always_inline int check_per_ip_syn_icmp_rl(
     (void)syn_sport;
     (void)syn_dport;
 #endif
-#ifndef ENABLE_TCP_SYN_IP_RL
+#if !defined(ENABLE_TCP_SYN_GLOBAL_RL) && !defined(ENABLE_TCP_SYN_IP_RL)
     (void)is_pure_syn;
     (void)is_quic_initial;
 #else
     if (unlikely(is_pure_syn || is_quic_initial))
     {
+#ifdef ENABLE_TCP_SYN_GLOBAL_RL
+        // Evaluated in Stage 7 after explicit src_ip ALLOW exemption and DROP rules
+        // so floods to closed ports cannot starve whitelisted management traffic.
+        if (unlikely(syn_global_rl_check(now) > TCP_SYN_GLOBAL_MAX_PPS))
+        {
+            return drop_with_reason(stats, is_quic_initial
+                                        ? XDP_REASON_DROP_UDP_QUIC_GLOBAL_RL
+                                        : XDP_REASON_DROP_TCP_SYN_GLOBAL_RL);
+        }
+#endif
+#ifdef ENABLE_TCP_SYN_IP_RL
         u64 syn_pps = 0;
         if (iph)
         {
@@ -205,6 +216,7 @@ static __always_inline int check_per_ip_syn_icmp_rl(
         {
             return drop_with_reason(stats, soft_reason);
         }
+#endif
 #endif
     }
 #endif
@@ -273,7 +285,7 @@ static __always_inline int check_allow_guards(
     u16 shield_ttl __attribute__((unused)),
     int *guard_mode)
 {
-#ifndef ENABLE_TCP_SYN_IP_RL
+#if !defined(ENABLE_TCP_SYN_GLOBAL_RL) && !defined(ENABLE_TCP_SYN_IP_RL)
     (void)is_quic_initial;
 #endif
 #if !defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && !defined(ENABLE_PORT_SCAN_STRIKES)
@@ -288,10 +300,10 @@ static __always_inline int check_allow_guards(
 #if !defined(ENABLE_TCP_SYN_IP_RL) && !defined(ENABLE_ICMP_IP_RL)
     (void)is_non_ndp_icmp;
 #endif
-#if !defined(ENABLE_TCP_SYN_IP_RL) && !defined(ENABLE_ICMP_IP_RL) && !(defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && (TCP_NO_SOCK_PASS_MAX_PPS > 0)) && !defined(ENABLE_PORT_SCAN_STRIKES)
+#if !defined(ENABLE_TCP_SYN_GLOBAL_RL) && !defined(ENABLE_TCP_SYN_IP_RL) && !defined(ENABLE_ICMP_IP_RL) && !(defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && (TCP_NO_SOCK_PASS_MAX_PPS > 0)) && !defined(ENABLE_PORT_SCAN_STRIKES)
     (void)now;
 #endif
-#if !defined(ENABLE_TCP_SYN_IP_RL) && !defined(ENABLE_ICMP_IP_RL) && !defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && !defined(ENABLE_PORT_SCAN_STRIKES)
+#if !defined(ENABLE_TCP_SYN_GLOBAL_RL) && !defined(ENABLE_TCP_SYN_IP_RL) && !defined(ENABLE_ICMP_IP_RL) && !defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && !defined(ENABLE_PORT_SCAN_STRIKES)
     (void)stats;
     (void)iph;
     (void)iph6;
@@ -324,7 +336,7 @@ static __always_inline int check_allow_guards(
     // Explicit source allows still retire stale TCP tuples on a new SYN.
     if (exempt_per_ip_rl && !is_pure_syn) return XDP_CONTINUE;
 
-#if defined(ENABLE_TCP_SYN_IP_RL) || defined(ENABLE_ICMP_IP_RL)
+#if defined(ENABLE_TCP_SYN_GLOBAL_RL) || defined(ENABLE_TCP_SYN_IP_RL) || defined(ENABLE_ICMP_IP_RL)
     if (!exempt_per_ip_rl)
     {
         int rl_res = check_per_ip_syn_icmp_rl(stats, iph, iph6, src_ip6, dst_ip6, now, protocol,
