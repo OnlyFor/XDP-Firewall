@@ -793,8 +793,20 @@ counters and do not generate ban events.
 
 A DROP with `block_time = 0` issues no direct ban. With scan detection
 enabled, a generic TCP/UDP DROP without a source address or rate condition
-can still count toward a scan ban outside the outbound port range. The
-default scan policy bans an unshielded peer for 900 seconds after three
+can still count toward a scan ban outside the outbound port range.
+
+Summary of `block_time` / `allow_time` interactions with automatic guards:
+
+| Rule setting | Caching & shields | Automatic guards triggered / skipped |
+|---|---|---|
+| DROP, `block_time > 0` | Bans source directly for `block_time` s (ignores inbound shield on non-outbound ports) | Skips `PORT_SCAN` escalation; logs on ban application |
+| DROP, `block_time = 0` | Drop-only, no direct ban | Feeds `PORT_SCAN` outside `OUTBOUND_PORT_MIN..MAX` when no `src_ip` or rate condition is set; `log = true` is sampled at most once per second per rule |
+| ALLOW, `allow_time > 0` (TCP/UDP) | Mints `map_allow` + `map_allow_ip` inbound shield on established TCP; mints `map_allow` + `udp_id` only on open UDP (no IP shield) | Enables `HALF_SYN` scoring on listened SYNs (refunded on handshake); cached hits skip Stage 7 rules until `ALLOW_CACHE_MAX_*` is exceeded; active inbound shield exempts `PORT_SCAN` and Stage 5-7 abuse scoring (revoked on empty-close threshold); closed ports never cache and still feed `PORT_SCAN` |
+| ALLOW, `allow_time = 0` | No `map_allow` cache and no inbound shield | Skips `HALF_SYN` scoring; always evaluates Stage 7 rate rules; still drains pending `sock_ops` empty-close bans and feeds `PORT_SCAN` on closed ports |
+
+Explicit `src_ip`/`src_ip6` ALLOW rules (regardless of `allow_time`) additionally skip Stage 7 per-IP handshake rate limits, `PORT_SCAN`, `HALF_SYN`, and orphan scoring, and atomically refund pending `sock_ops` empty-close points (they do not bypass Stage 1 or Stage 5/6 prefilters).
+
+The default scan policy bans an unshielded peer for 1,800 seconds after three
 distinct destination ports in a 600-second window. The counter remembers
 only the last two ports that earned a strike. With a threshold above
 three, a previously counted port can earn another strike in that window.

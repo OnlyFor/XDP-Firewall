@@ -1184,6 +1184,25 @@ static void audit_rule_semantics(const config__t *cfg, int *warnings)
                        (long long)ALLOW_CACHE_MAX_IP_PPS, (long long)ALLOW_CACHE_MAX_IP_BPS);
         }
 #endif
+
+#ifdef ENABLE_PORT_SCAN_STRIKES
+        if (f->action == 0 && f->block_time > 0 && f->icmp.enabled != 1 &&
+            ipv4_field_is_wildcard(f->ip.src_ip) && !f->ip.src_ip6 && !rule_has_rate_cond(f))
+        {
+            u32 scan_block =
+#ifdef ENABLE_ABUSE_STRIKES
+                abuse_cfg_for_profile(cfg->abuse_profile).block_time;
+#else
+                PORT_SCAN_BLOCK_TIME;
+#endif
+            if ((u32)f->block_time < scan_block)
+            {
+                audit_info("Filter #%d DROP sets block_time=%d (< PORT_SCAN %us) and therefore skips PORT_SCAN escalation; "
+                           "for a catch-all deny rule, block_time = 0 avoids single-packet false bans while letting scanners escalate to %us.",
+                           number, f->block_time, scan_block, scan_block);
+            }
+        }
+#endif
     }
 }
 

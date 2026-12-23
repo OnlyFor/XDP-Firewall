@@ -88,12 +88,13 @@ filters = (
         allow_time = 60
     }
     # 以下是白名单模式的可选规则。先替换上方无条件 ALLOW，再用逗号分隔各规则。
-    # 若末尾默认拒绝且 block_time > 0，本机短生命周期的未连接出站 UDP 可能收到迟到回包。
-    # 因未连接 UDP 有意不授予 map_allow_ip 护盾，建议在末尾兜底 DROP 规则前加一条临时端口 UDP 只丢不封规则，
-    # 避免 socket 关闭后的滞后重传包落入末尾兜底规则误封合法对端。端口范围应与编译配置一致。
+    # 若末尾默认拒绝设了 block_time > 0，本机短生命周期的未连接出站 UDP 可能收到迟到回包：
+    # - 出站 TCP 和已连接 UDP 会自动授予 300s outbound IP 护盾，出站端口段迟到回包只丢不封，因此无需单独为 TCP 写同类规则；
+    # - 未连接 UDP（[unconn]）有意不授予 IP 护盾，若末尾默认拒绝带 block_time > 0，须在其前加一条临时端口 UDP 只丢不封规则（端口范围与编译配置一致）；
+    # - 更推荐直接将末尾默认拒绝设为 block_time = 0：迟到回包零误封、无需配下方临时端口规则，且扫描 >=3 个非出站端口仍会自动升级 PORT_SCAN 长封禁（30-60 分钟）。
     # { enabled = true, log = false, action = 0, udp_enabled = true, udp_dport = "42000-43999", block_time = 0 },
     # 若 VPS 非静态 IP 而依赖 DHCP 续约（单播回包），在白名单模式下请于末尾兜底 DROP 前放行 DHCP：
     # { enabled = true, log = false, action = 1, udp_enabled = true, udp_sport = "67", udp_dport = "68" },
     # 以下 DROP 仅覆盖指定 IPv4 目的地址。双栈默认拒绝需另外覆盖 IPv6，或省略目的地址。
-    # { enabled = true, log = true,  action = 0, dst_ip = "1.2.3.4", block_time = 120 }
+    # { enabled = true, log = true,  action = 0, dst_ip = "1.2.3.4", block_time = 0 }
 );
