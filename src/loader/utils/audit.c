@@ -540,9 +540,9 @@ static int port_range_covers_outbound(const char *range_str)
 
 static void audit_outbound_port_traps(const config__t *cfg, const audit_local_ips_t *local_ips, int *warnings)
 {
-    int checked_v4 = 0;
+    int checked_v4 = 0, checked_tcp_v4 = 0;
 #ifdef ENABLE_IPV6
-    int checked_v6 = 0;
+    int checked_v6 = 0, checked_tcp_v6 = 0;
 #endif
 
     for (int i = 0; i < cfg->filters_cnt; i++)
@@ -580,7 +580,10 @@ static void audit_outbound_port_traps(const config__t *cfg, const audit_local_ip
         int matches_udp_ephemeral =
             (f->udp.enabled == 1 && !f->udp.sport && port_range_covers_outbound(f->udp.dport)) ||
             (f->tcp.enabled != 1 && f->udp.enabled != 1 && f->icmp.enabled != 1);
-        if (!matches_udp_ephemeral)
+        int matches_tcp_ephemeral =
+            (f->tcp.enabled == 1 && !f->tcp.sport && port_range_covers_outbound(f->tcp.dport)) ||
+            (f->tcp.enabled != 1 && f->udp.enabled != 1 && f->icmp.enabled != 1);
+        if (!matches_udp_ephemeral && !matches_tcp_ephemeral)
         {
             continue;
         }
@@ -595,10 +598,10 @@ static void audit_outbound_port_traps(const config__t *cfg, const audit_local_ip
                         dst6_targets_local(f->ip.dst_ip6, local_ips);
 #endif
 
-        // Find preceding non-blocking UDP ephemeral port guard covering this catch-all DROP.
-        int guard_v4_rule = 0;
+        // Find preceding non-blocking UDP / TCP ephemeral port guards covering this catch-all DROP.
+        int guard_v4_rule = 0, tcp_guard_v4_rule = 0;
 #ifdef ENABLE_IPV6
-        int guard_v6_rule = 0;
+        int guard_v6_rule = 0, tcp_guard_v6_rule = 0;
 #endif
         for (int k = 0; k < i; k++)
         {
@@ -611,94 +614,156 @@ static void audit_outbound_port_traps(const config__t *cfg, const audit_local_ip
             {
                 continue;
             }
-            int g_matches =
+            int g_udp =
                 (g->udp.enabled == 1 && !g->udp.sport && port_range_covers_outbound(g->udp.dport)) ||
                 (g->tcp.enabled != 1 && g->udp.enabled != 1 && g->icmp.enabled != 1);
-            if (!g_matches)
+            int g_tcp =
+                (g->tcp.enabled == 1 && !g->tcp.sport && port_range_covers_outbound(g->tcp.dport)) ||
+                (g->tcp.enabled != 1 && g->udp.enabled != 1 && g->icmp.enabled != 1);
+            if (!g_udp && !g_tcp)
             {
                 continue;
             }
             int g_fam = filter_ip_version(g);
-            if (covers_v4 && !guard_v4_rule && (g_fam == 0 || g_fam == 4) &&
+            if (covers_v4 && (g_fam == 0 || g_fam == 4) &&
                 ipv4_field_is_wildcard(g->ip.src_ip) &&
                 ipv4_opt_covers(g->ip.dst_ip, f->ip.dst_ip))
             {
-                guard_v4_rule = k + 1;
+                if (g_udp && !guard_v4_rule) guard_v4_rule = k + 1;
+                if (g_tcp && !tcp_guard_v4_rule) tcp_guard_v4_rule = k + 1;
             }
 #ifdef ENABLE_IPV6
-            if (covers_v6 && !guard_v6_rule && (g_fam == 0 || g_fam == 6) &&
+            if (covers_v6 && (g_fam == 0 || g_fam == 6) &&
                 !g->ip.src_ip6 &&
                 ipv6_opt_covers(g->ip.dst_ip6, f->ip.dst_ip6))
             {
-                guard_v6_rule = k + 1;
+                if (g_udp && !guard_v6_rule) guard_v6_rule = k + 1;
+                if (g_tcp && !tcp_guard_v6_rule) tcp_guard_v6_rule = k + 1;
             }
 #endif
         }
 
+        if (matches_udp_ephemeral)
+        {
 #ifdef ENABLE_IPV6
-        if (covers_v4 && covers_v6 && !checked_v4 && !checked_v6 &&
-            guard_v4_rule == guard_v6_rule)
-        {
-            checked_v4 = 1;
-            checked_v6 = 1;
-            if (guard_v4_rule > 0)
+            if (covers_v4 && covers_v6 && !checked_v4 && !checked_v6 &&
+                guard_v4_rule == guard_v6_rule)
             {
-                audit_info("Catch-all blocking DROP Filter #%d (block_time=%d) is preceded by non-blocking "
-                           "UDP ephemeral port (%d-%d) guard Filter #%d; outbound UDP config OK.",
-                           i + 1, f->block_time, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX, guard_v4_rule);
+                checked_v4 = 1;
+                checked_v6 = 1;
+                if (guard_v4_rule > 0)
+                {
+                    audit_info("Catch-all blocking DROP Filter #%d (block_time=%d) is preceded by non-blocking "
+                               "UDP ephemeral port (%d-%d) guard Filter #%d; outbound UDP config OK.",
+                               i + 1, f->block_time, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX, guard_v4_rule);
+                }
+                else
+                {
+                    audit_warn(warnings,
+                               "Catch-all blocking DROP Filter #%d (block_time=%d) has no prior non-blocking rule for "
+                               "udp_dport='%d-%d'; lagging unconnected-UDP replies may ban legitimate peers. "
+                               "Consider adding { action = 0, udp_enabled = true, udp_dport = \"%d-%d\", block_time = 0 } before it.",
+                               i + 1, f->block_time, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX,
+                               OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX);
+                }
             }
             else
-            {
-                audit_warn(warnings,
-                           "Catch-all blocking DROP Filter #%d (block_time=%d) has no prior non-blocking rule for "
-                           "udp_dport='%d-%d'; lagging unconnected-UDP replies may ban legitimate peers. "
-                           "Consider adding { action = 0, udp_enabled = true, udp_dport = \"%d-%d\", block_time = 0 } before it.",
-                           i + 1, f->block_time, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX,
-                           OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX);
-            }
-            continue;
-        }
 #endif
-        if (covers_v4 && !checked_v4)
-        {
-            checked_v4 = 1;
-            if (guard_v4_rule > 0)
             {
-                audit_info("Catch-all blocking IPv4 DROP Filter #%d (block_time=%d) is preceded by non-blocking "
-                           "UDP ephemeral port (%d-%d) guard Filter #%d; outbound IPv4 UDP config OK.",
-                           i + 1, f->block_time, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX, guard_v4_rule);
-            }
-            else
-            {
-                audit_warn(warnings,
-                           "Catch-all blocking IPv4 DROP Filter #%d (block_time=%d) has no prior non-blocking rule for "
-                           "udp_dport='%d-%d'; lagging unconnected-UDP replies may ban legitimate peers. "
-                           "Consider adding { action = 0, udp_enabled = true, udp_dport = \"%d-%d\", block_time = 0 } before it.",
-                           i + 1, f->block_time, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX,
-                           OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX);
-            }
-        }
+                if (covers_v4 && !checked_v4)
+                {
+                    checked_v4 = 1;
+                    if (guard_v4_rule > 0)
+                    {
+                        audit_info("Catch-all blocking IPv4 DROP Filter #%d (block_time=%d) is preceded by non-blocking "
+                                   "UDP ephemeral port (%d-%d) guard Filter #%d; outbound IPv4 UDP config OK.",
+                                   i + 1, f->block_time, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX, guard_v4_rule);
+                    }
+                    else
+                    {
+                        audit_warn(warnings,
+                                   "Catch-all blocking IPv4 DROP Filter #%d (block_time=%d) has no prior non-blocking rule for "
+                                   "udp_dport='%d-%d'; lagging unconnected-UDP replies may ban legitimate peers. "
+                                   "Consider adding { action = 0, udp_enabled = true, udp_dport = \"%d-%d\", block_time = 0 } before it.",
+                                   i + 1, f->block_time, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX,
+                                   OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX);
+                    }
+                }
 #ifdef ENABLE_IPV6
-        if (covers_v6 && !checked_v6)
-        {
-            checked_v6 = 1;
-            if (guard_v6_rule > 0)
-            {
-                audit_info("Catch-all blocking IPv6 DROP Filter #%d (block_time=%d) is preceded by non-blocking "
-                           "UDP ephemeral port (%d-%d) guard Filter #%d; outbound IPv6 UDP config OK.",
-                           i + 1, f->block_time, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX, guard_v6_rule);
-            }
-            else
-            {
-                audit_warn(warnings,
-                           "Catch-all blocking IPv6 DROP Filter #%d (block_time=%d) has no prior non-blocking rule for "
-                           "udp_dport='%d-%d'; lagging unconnected-UDP replies may ban legitimate peers. "
-                           "Consider adding { action = 0, udp_enabled = true, udp_dport = \"%d-%d\", block_time = 0 } before it.",
-                           i + 1, f->block_time, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX,
-                           OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX);
+                if (covers_v6 && !checked_v6)
+                {
+                    checked_v6 = 1;
+                    if (guard_v6_rule > 0)
+                    {
+                        audit_info("Catch-all blocking IPv6 DROP Filter #%d (block_time=%d) is preceded by non-blocking "
+                                   "UDP ephemeral port (%d-%d) guard Filter #%d; outbound IPv6 UDP config OK.",
+                                   i + 1, f->block_time, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX, guard_v6_rule);
+                    }
+                    else
+                    {
+                        audit_warn(warnings,
+                                   "Catch-all blocking IPv6 DROP Filter #%d (block_time=%d) has no prior non-blocking rule for "
+                                   "udp_dport='%d-%d'; lagging unconnected-UDP replies may ban legitimate peers. "
+                                   "Consider adding { action = 0, udp_enabled = true, udp_dport = \"%d-%d\", block_time = 0 } before it.",
+                                   i + 1, f->block_time, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX,
+                                   OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX);
+                    }
+                }
+#endif
             }
         }
+
+        if (matches_tcp_ephemeral)
+        {
+#ifdef ENABLE_IPV6
+            if (covers_v4 && covers_v6 && !checked_tcp_v4 && !checked_tcp_v6 &&
+                tcp_guard_v4_rule == tcp_guard_v6_rule)
+            {
+                checked_tcp_v4 = 1;
+                checked_tcp_v6 = 1;
+                if (!tcp_guard_v4_rule)
+                {
+                    audit_info("Catch-all blocking DROP Filter #%d (block_time=%d) has no prior non-blocking rule for "
+                               "tcp_dport='%d-%d'; connected outbound TCP has a %ds outbound IP shield, but adding "
+                               "{ action = 0, tcp_enabled = true, tcp_dport = \"%d-%d\", block_time = 0 } before it "
+                               "guards very late stray packets after shield expiry and keeps catch-all logs clean.",
+                               i + 1, f->block_time, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX,
+                               OUTBOUND_BYPASS_ALLOW_IP_TIME, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX);
+                }
+            }
+            else
 #endif
+            {
+                if (covers_v4 && !checked_tcp_v4)
+                {
+                    checked_tcp_v4 = 1;
+                    if (!tcp_guard_v4_rule)
+                    {
+                        audit_info("Catch-all blocking IPv4 DROP Filter #%d (block_time=%d) has no prior non-blocking rule for "
+                                   "tcp_dport='%d-%d'; connected outbound TCP has a %ds outbound IP shield, but adding "
+                                   "{ action = 0, tcp_enabled = true, tcp_dport = \"%d-%d\", block_time = 0 } before it "
+                                   "guards very late stray packets after shield expiry and keeps catch-all logs clean.",
+                                   i + 1, f->block_time, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX,
+                                   OUTBOUND_BYPASS_ALLOW_IP_TIME, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX);
+                    }
+                }
+#ifdef ENABLE_IPV6
+                if (covers_v6 && !checked_tcp_v6)
+                {
+                    checked_tcp_v6 = 1;
+                    if (!tcp_guard_v6_rule)
+                    {
+                        audit_info("Catch-all blocking IPv6 DROP Filter #%d (block_time=%d) has no prior non-blocking rule for "
+                                   "tcp_dport='%d-%d'; connected outbound TCP has a %ds outbound IP shield, but adding "
+                                   "{ action = 0, tcp_enabled = true, tcp_dport = \"%d-%d\", block_time = 0 } before it "
+                                   "guards very late stray packets after shield expiry and keeps catch-all logs clean.",
+                                   i + 1, f->block_time, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX,
+                                   OUTBOUND_BYPASS_ALLOW_IP_TIME, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX);
+                    }
+                }
+#endif
+            }
+        }
     }
 }
 #endif
