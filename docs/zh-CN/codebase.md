@@ -22,13 +22,13 @@
   │     │           ├── pps_rl.h / tuple.h（1s PPS 限速桶、socket 查询五元组）
   │     │           ├── block.h（封禁、map_abuse、sock_ops 计分）
   │     │           ├── inbound.h（socket/SYN Cookie、放行缓存、udp_id）
-  │     │           └── outbound.h（本机出站旁路与未连接 UDP 限速）
+  │     │           └── outbound.h（本机出站 socket 查询与出站护盾辅助）
   │     ├── [辅助层] stats.{h,c}（Per-CPU 判决与单规则命中计数）
   │     │           logging.{h,c}（256 KiB ringbuf 事件上报，依赖 maps.h/helpers.h）
   │     ├── [策略层] rl.{h,c}（Stage 7 IP/Flow 速率更新，依赖 maps.h/helpers.h）
   │     │           rule.{h,c}（Stage 7 规则匹配循环，依赖 maps.h/logging.h）
   │     │           prefilter.h（Stage 0/2/4/5/6 前置过滤，依赖 maps.h/helpers.h/stats.h）
-  │     │           stage7.h（Stage 7 规则后守卫，依赖 maps.h/helpers.h/stats.h/rule.h）
+  │     │           stage7.h（未连接出站 UDP 限速与 Stage 7 规则后守卫，依赖 maps.h/helpers.h/stats.h/rule.h）
   │     └── [入口层] prog.c（汇总上述模块：SEC("xdp_prog") 主流水线 + SEC("sockops") 回调）
   │
   └── src/loader/utils/  （共享用户态基础库，依赖 src/common/，被全部 3 个二进制链接）
@@ -77,11 +77,11 @@
 | [`prog.c`](../../src/xdp/prog.c) | BPF 入口：`SEC("xdp_prog") xdp_prog_main`（串联 Stage 0 → 1 → 2 → 3 → 4/5/6 → Fast Path → Stage 7）与 `SEC("sockops") xdpfw_sockops`（被动握手退分、空连/短回包断连计分、主动出站护盾预热）。 |
 | [`utils/maps.h`](../../src/xdp/utils/maps.h) | 全部 BPF Map 定义（`map_stats`、`map_block*`、`map_ban_guard*`、`map_filters`、`map_policy`、`map_filter_stats`、`map_allow*`、`map_allow_ip*`、`map_udp_id*`、`map_abuse*`、`map_port_scan*`、`map_filter_log`、速率/SYN/ICMP/未连接 UDP 表）及 `.rodata.cfg`。 |
 | [`utils/helpers.h`](../../src/xdp/utils/helpers.h) 与 [`.c`](../../src/xdp/utils/helpers.c) | 本机地址校验（`.rodata.cfg` + 溢出表）、`policy_generation()`、`allow_valid_gen()`、`revoke_udp_admission()`、acquire/release 原子封装，以及按序引入 `pps_rl.h`..`outbound.h`。 |
-| [`utils/prefilter.h`](../../src/xdp/utils/prefilter.h) | **Stage 0 / 2 / 4 / 5 / 6 前置过滤**：ARP 过滤、Stage 2 封禁表与 LPM CIDR、ICMP/ICMPv6 RFC + 内嵌原包 + NDP + 全局双桶限速、TCP 垃圾端口/flags/SYN 选项/AccECN/全局 SYN 限速、UDP 放大/垃圾端口/QUIC/WireGuard 粗筛。 |
-| [`utils/stage7.h`](../../src/xdp/utils/stage7.h) | **Stage 7 规则后守卫**：单 IP SYN/QUIC/ICMP 限速、排空 `sock_ops` 待落盘封禁、显式 `src_ip` 退清空连分、入站 TCP/UDP socket 检查、`PORT_SCAN`、`HALF_SYN`、孤儿 ACK 预算以及 `map_allow` / 护盾签发。 |
+| [`utils/prefilter.h`](../../src/xdp/utils/prefilter.h) | **Stage 0 / 2 / 4 / 5 / 6 前置过滤**：ARP 过滤、Stage 2 封禁表与 LPM CIDR、ICMP/ICMPv6 RFC + 内嵌原包 + NDP + 全局双桶限速、TCP 垃圾端口/flags/SYN 选项/AccECN、UDP 放大/垃圾端口/QUIC/WireGuard 粗筛。 |
+| [`utils/stage7.h`](../../src/xdp/utils/stage7.h) | **未连接出站 UDP 限速与 Stage 7 规则后守卫**：未连接出站 UDP（`[unconn]`）Tier 1 软限速与双窗口 Tier 2 硬封禁确认、全局与单 IP SYN/QUIC 限速、单 IP ICMP 限速、排空 `sock_ops` 待落盘封禁、显式 `src_ip` 退清空连分、入站 TCP/UDP socket 检查、`PORT_SCAN`、`HALF_SYN` 与孤儿 ACK 预算（`map_allow`/护盾签发辅助函数定义在 `inbound.h` 并由 `prog.c` 调用）。 |
 | [`utils/block.h`](../../src/xdp/utils/block.h) | 不可封禁源守卫、`map_ban_guard` 互斥锁与 `install_auto_block()`、O(1) `revoke_banned_peer()`、综合 `map_abuse` 计分与 `sock_ops` 退分/空连处理。 |
 | [`utils/inbound.h`](../../src/xdp/utils/inbound.h) | `bpf_skc_lookup_tcp` + `bpf_tcp_check_syncookie()` 分类、`allow_cache_check4/6()`、`allow_cache_insert4/6()`、单调 `udp_id` 绑定与 `ALLOW_GENERATION_BUSY` TCP 授权发布。 |
-| [`utils/outbound.h`](../../src/xdp/utils/outbound.h) | Fast Path 本机主动出站 TCP（含 `TIME_WAIT`）与 Connected UDP 旁路（`300s` 出站护盾），以及未连接 UDP（`[unconn]`）Tier 1 软限速与双窗口 Tier 2 硬封禁确认。 |
+| [`utils/outbound.h`](../../src/xdp/utils/outbound.h) | Fast Path 本机主动出站 TCP（含 `TIME_WAIT`）与 Connected UDP socket 查询及 `300s` 出站护盾辅助。 |
 | [`utils/pps_rl.h`](../../src/xdp/utils/pps_rl.h) | 通用的 1 秒 PPS LRU 与全局桶原语，供 SYN/QUIC、ICMP 与孤儿 TCP ACK 限速共用。 |
 | [`utils/rl.h`](../../src/xdp/utils/rl.h) 与 [`.c`](../../src/xdp/utils/rl.c) | Stage 7 单 IP / 单流 PPS 与 BPS 计数更新（`map_ip_stats`、`map_flow_stats`）及 `ALLOW_CACHE_MAX_*` 软阈值判定。 |
 | [`utils/rule.h`](../../src/xdp/utils/rule.h) 与 [`.c`](../../src/xdp/utils/rule.c) | Stage 7 动态规则匹配引擎（`bpf_for` / `bpf_loop` / 有限循环），针对活跃 `map_filters` bank 逐项匹配 IP/TCP/UDP/ICMP/速率条件。 |

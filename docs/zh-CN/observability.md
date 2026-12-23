@@ -89,14 +89,14 @@
 | `L2_MALFORMED` | 截断或非法以太网帧。 |
 | `L2_PROTO` | 不支持的 EtherType（如未剥离的 802.1Q VLAN 或非 IPv4/IPv6/ARP）。 |
 | `ARP_INVALID` | 畸形或不符合 RFC 826 的 ARP 帧。 |
-| `ARP_FILTER` | ARP 目标 IP 不属于 `my_ips`。 |
+| `ARP_FILTER` | ARP 目标 IP 不属于 `my_ips`，或源 IP 伪造本机 `my_ips`（防 ARP 欺骗）。 |
 
 ### `L3` 层（Stage 1 & Stage 3）
 
 | 原因码名称 | 含义 |
 |---|---|
 | `L3_NOT_MY_IP` | 目的地址不属于 `my_ips` / `my_ip6s`。 |
-| `L3_MALFORMED` | 非法 IPv4/IPv6 报头、`TTL/HopLimit == 0`、bogon、LAND 攻击（`src == dst`）、RFC 791 `0x8000` 保留位或跨族 ICMP。 |
+| `L3_MALFORMED` | 非法 IPv4/IPv6 报头、`TTL/HopLimit == 0`、bogon、线上传输的 IPv4-mapped IPv6（`::ffff:0:0/96`）、LAND 攻击（`src == dst`）、RFC 791 `0x8000` 保留位或跨族 ICMP。 |
 | `L3_FRAG` | IPv4 分片（`MF` 或非零偏移）或 IPv6 Fragment 扩展头（含原子分片）。 |
 | `L3_PROTO` | 不支持的 L4 协议（非 TCP/UDP/同族 ICMP）或 IPv6 扩展头链。 |
 

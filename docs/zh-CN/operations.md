@@ -35,10 +35,10 @@
 
 | 级别 | `--audit` 退出码 | 守护进程启动 / 重载 | `xdpfw-add`（模式 0） | 典型触发场景 |
 |---|---|---|---|---|
-| **硬错误（直接拒绝）** | 非零 | 拒绝加载（重载失败保留旧策略） | 拒绝写入与保存 | 语法/类型/未知字段错误、负数 `block_time`/`allow_time`、双栈方向不对称、非法 IP/CIDR/端口、超 `MAX_FILTERS`、`my_ips`/`my_ip6s` 零匹配（仅链路本地/无地址时启动返回 `75` 重试）、出站 sysctl 不合规 |
+| **硬错误（直接拒绝）** | 非零 | 拒绝加载（重载失败保留旧策略） | 拒绝写入与保存 | 语法/类型/未知字段错误、负数 `block_time`/`allow_time`、双栈方向不对称、非法 IP/CIDR/端口、超 `MAX_FILTERS`、`my_ips`/`my_ip6s` 零匹配（仅链路本地/无地址时启动返回 `75` 重试） |
 | **死规则（自动剪枝跳过）** | 非零（`[WARNING]` + `[INFO]`） | 发布时自动跳过、不写入 BPF 表，其余规则保留原始编号 | **直接拒绝**（防新加规则静默失效） | 被前序规则完全覆盖（shadowed）、仅匹配 Stage 1 bogon、端口全部落在 `TCP_JUNK_PORTS`/`UDP_JUNK_PORTS`/`UDP_AMP_*` 或纯 SYN `TCP_SYN_SPOOF_SPORTS`、Stage 5 必拒的 TCP flags（如 `SYN+FIN`）、`max_ttl=0` 或纯零端口 |
 | **仅 `[WARNING]`** | 非零 | 放行加载（记录告警） | 放行（记录告警） | 端口与 `JUNK_PORTS` 部分重叠、`my_ips`/`my_ip6s` 部分地址缺失、`dst_ip` 不在本机地址中、ICMP 写 `allow_time > 0`、`ALLOW` 限速高于 `ALLOW_CACHE_MAX_*`、末尾 `block_time > 0` 缺少 `42000-43999` UDP 兜底或缺少 ICMP ALLOW |
-| **仅 `[INFO]`** | `0` | 放行加载 | 放行 | 通用 `DROP` 设 `0 < block_time < PORT_SCAN` 封禁时长（建议改为 `block_time = 0`）、末尾 `block_time > 0` 缺少可选 `42000-43999` TCP 兜底、`QUIC_UDP_PORTS` 同时放行缓存 TCP/UDP 的 HTTP/3 竞速提示、已检测到出站 UDP 兜底确认 |
+| **仅 `[INFO]`** | `0` | 放行加载（出站 sysctl 不合规会在守护进程启动时硬失败） | 放行（不检查出站 sysctl） | 通用 `DROP` 设 `0 < block_time < PORT_SCAN` 封禁时长（建议改为 `block_time = 0`）、末尾 `block_time > 0` 缺少可选 `42000-43999` TCP 兜底、`QUIC_UDP_PORTS` 同时放行缓存 TCP/UDP 的 HTTP/3 竞速提示、已检测到出站 UDP 兜底确认、宿主机出站 sysctl 尚未达标（启动时由 `xdpfw-port-tune` 自动校准） |
 
 ## 常见误伤 / 冲突场景与调参表
 

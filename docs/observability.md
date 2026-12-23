@@ -42,7 +42,7 @@ Event logs are delivered asynchronously via a 256 KiB BPF ring buffer (`map_filt
 | Log Tag | Trigger | Key Fields & Notes |
 |---|---|---|
 | `[OUTBOUND]` | First packet of a host-initiated outbound TCP / connected UDP / unconnected UDP reply (requires `ENABLE_OUTBOUND_BYPASS_LOG`) | `Allow IP Time => 300` for connected TCP/UDP; `Allow IP Time => 0 [unconn]` for unconnected UDP (expected—unconnected UDP never mints an IP shield). |
-| `[FILTER N]` | Stage 7 rule `#N` (`log = true`, 1-based config index) matched on the slow path | Shows `Passed` or `Dropped`, IP/Flow PPS & BPS, `Filter Block Time`, `Filter Allow Time`, and optional status suffix:<br>• `[shielded]`: DROP hit a shielded peer (dropped without banning)<br>• `[non-blockable]`: Private/loopback/link-local source skipped from `map_block`<br>• `[block-failed]`: `map_block` write failed (guard busy / full) |
+| `[FILTER N]` | Stage 7 rule `#N` (`log = true`, 1-based config index) matched on the slow path | Shows `Passed` or `Dropped`, IP/Flow PPS & BPS, `Filter Block Time`, `Filter Allow Time`, and optional status suffix:<br>• `[shielded]`: DROP hit an outbound-shielded peer on an outbound port (dropped without banning)<br>• `[non-blockable]`: Private/loopback/link-local source skipped from `map_block`<br>• `[block-failed]`: `map_block` write failed (guard busy / full) |
 | `[JUNK <id>:<NAME>]` | Stage 5/6 junk port or spoofed SYN source port ban | `Junk Block Time` follows `abuse_profile` when `ENABLE_ABUSE_STRIKES` is active. |
 | `[SYN_RL <id>:<NAME>]` / `[QUIC_RL <id>:<NAME>]` | Stage 7 per-IP shared handshake hard limit exceeded (`TCP_SYN_IP_MAX_PPS` or `TCP_SYN_IP_SHIELD_REVOKE_PPS`) | Tag names the triggering packet (`SYN_RL` vs `QUIC_RL`); both share the `QUIC/SYN` PPS bucket (`Block Time` default `300s`). |
 | `[ICMP_RL <id>:<NAME>]` | Stage 7 per-IP ICMP limit exceeded (only logged when `ICMP_IP_BLOCK_TIME > 0`) | Shows `ICMP PPS` and `Block Time`. |
@@ -89,14 +89,14 @@ All reason display names map 1:1 to `XDP_REASON_TABLE` in [`src/common/reasons.h
 | `L2_MALFORMED` | Truncated Ethernet frame. |
 | `L2_PROTO` | Unsupported EtherType (e.g. unstripped 802.1Q VLAN, non-IPv4/IPv6/ARP). |
 | `ARP_INVALID` | Malformed or non-RFC-826 ARP frame. |
-| `ARP_FILTER` | ARP target IP does not belong to `my_ips`. |
+| `ARP_FILTER` | ARP target IP does not belong to `my_ips`, or sender IP spoofs one of `my_ips`. |
 
 ### `L3` Layer (Stage 1 & Stage 3)
 
 | Reason Name | Meaning |
 |---|---|
 | `L3_NOT_MY_IP` | Destination IP does not belong to `my_ips` / `my_ip6s`. |
-| `L3_MALFORMED` | Invalid IPv4/IPv6 header, `TTL/HopLimit == 0`, bogon, LAND (`src == dst`), RFC 791 `0x8000` flag, or cross-family ICMP. |
+| `L3_MALFORMED` | Invalid IPv4/IPv6 header, `TTL/HopLimit == 0`, bogon, wire IPv4-mapped IPv6 (`::ffff:0:0/96`), LAND (`src == dst`), RFC 791 `0x8000` flag, or cross-family ICMP. |
 | `L3_FRAG` | IPv4 fragment (`MF` or nonzero offset) or IPv6 Fragment header (including atomic fragments). |
 | `L3_PROTO` | Unsupported L4 protocol (anything other than TCP, UDP, or family ICMP) or IPv6 extension header chain. |
 

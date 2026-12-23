@@ -22,13 +22,13 @@ The repository builds **one BPF object** (`xdp_prog.o`) and **three userspace bi
   │     │           ├── pps_rl.h / tuple.h (1s PPS RL buckets, socket lookup tuples)
   │     │           ├── block.h (bans, map_abuse, sock_ops scoring)
   │     │           ├── inbound.h (socket/SYN-cookie, allow cache, udp_id)
-  │     │           └── outbound.h (host outbound bypass & unconn UDP limits)
+  │     │           └── outbound.h (host outbound socket lookup & shield helpers)
   │     ├── [Support] stats.{h,c} (per-CPU verdict & per-rule hit counters)
   │     │             logging.{h,c} (256 KiB ringbuf events; uses maps.h/helpers.h)
   │     ├── [Policy]  rl.{h,c} (Stage 7 IP/flow rate updates; uses maps.h/helpers.h)
   │     │             rule.{h,c} (Stage 7 rule matching loop; uses maps.h/logging.h)
   │     │             prefilter.h (Stages 0/2/4/5/6; uses maps.h/helpers.h/stats.h)
-  │     │             stage7.h (Stage 7 post-rule guards; uses maps.h/helpers.h/stats.h/rule.h)
+  │     │             stage7.h (unconn UDP limits & Stage 7 post-rule guards; uses maps.h/helpers.h/stats.h/rule.h)
   │     └── [Entry]   prog.c (aggregates above: SEC("xdp_prog") pipeline + SEC("sockops"))
   │
   └── src/loader/utils/  (Shared userspace library; uses src/common/, linked by all 3 binaries)
@@ -77,11 +77,11 @@ Header-only definitions included by both Clang BPF (`-target bpf`) and userspace
 | [`prog.c`](../src/xdp/prog.c) | Entry points: `SEC("xdp_prog") xdp_prog_main` (Stage 0 → Stage 1 → Stage 2 → Stage 3 → Stage 4/5/6 → Fast Path → Stage 7) and `SEC("sockops") xdpfw_sockops` (passive SYN refund, empty/short-reply close scoring, active outbound shield warm-up). |
 | [`utils/maps.h`](../src/xdp/utils/maps.h) | All BPF map declarations (`map_stats`, `map_block*`, `map_ban_guard*`, `map_filters`, `map_policy`, `map_filter_stats`, `map_allow*`, `map_allow_ip*`, `map_udp_id*`, `map_abuse*`, `map_port_scan*`, `map_filter_log`, rate/SYN/ICMP/unconn maps) and `.rodata.cfg`. |
 | [`utils/helpers.h`](../src/xdp/utils/helpers.h) & [`.c`](../src/xdp/utils/helpers.c) | Local IP checks (`.rodata.cfg` + overflow hash), `policy_generation()`, `allow_valid_gen()`, `revoke_udp_admission()`, acquire/release atomic wrappers, and umbrella includes for `pps_rl.h`..`outbound.h`. |
-| [`utils/prefilter.h`](../src/xdp/utils/prefilter.h) | **Stages 0, 2, 4, 5, 6**: ARP filter, Stage 2 blocklist & LPM CIDR drop, ICMP/ICMPv6 RFC + embedded-header + NDP + dual-bucket global RL, TCP junk/flags/SYN-options/AccECN/global SYN RL, UDP amp/junk/QUIC/WireGuard prefilters. |
-| [`utils/stage7.h`](../src/xdp/utils/stage7.h) | **Stage 7 post-rule guards**: per-IP SYN/QUIC/ICMP rate limits, `sock_ops` pending ban drain, explicit `src_ip` empty-close refund, inbound TCP/UDP socket checks, `PORT_SCAN`, `HALF_SYN`, orphan ACK budget, and `map_allow` / shield minting. |
+| [`utils/prefilter.h`](../src/xdp/utils/prefilter.h) | **Stages 0, 2, 4, 5, 6**: ARP filter, Stage 2 blocklist & LPM CIDR drop, ICMP/ICMPv6 RFC + embedded-header + NDP + dual-bucket global RL, TCP junk/flags/SYN-options/AccECN, UDP amp/junk/QUIC/WireGuard prefilters. |
+| [`utils/stage7.h`](../src/xdp/utils/stage7.h) | **Unconnected outbound UDP limits & Stage 7 post-rule guards**: unconnected outbound UDP (`[unconn]`) Tier 1 soft limits & 2-window Tier 2 hard-ban confirmation, global & per-IP SYN/QUIC rate limits, per-IP ICMP rate limits, `sock_ops` pending ban drain, explicit `src_ip` empty-close refund, inbound TCP/UDP socket checks, `PORT_SCAN`, `HALF_SYN`, and orphan ACK budget (`map_allow` / shield minting helpers live in `inbound.h` and are invoked from `prog.c`). |
 | [`utils/block.h`](../src/xdp/utils/block.h) | Non-blockable source guards, `map_ban_guard` mutex & `install_auto_block()`, O(1) `revoke_banned_peer()`, composite `map_abuse` scoring, and `sock_ops` refund/empty-close handlers. |
 | [`utils/inbound.h`](../src/xdp/utils/inbound.h) | `bpf_skc_lookup_tcp` + `bpf_tcp_check_syncookie()` classification, `allow_cache_check4/6()`, `allow_cache_insert4/6()`, monotonic `udp_id` binding, and `ALLOW_GENERATION_BUSY` TCP grant publishing. |
-| [`utils/outbound.h`](../src/xdp/utils/outbound.h) | Fast-path host outbound TCP (incl. `TIME_WAIT`) & connected UDP bypass (`300s` outbound shield), plus unconnected UDP (`[unconn]`) Tier 1 soft limits and 2-window Tier 2 hard-ban confirmation. |
+| [`utils/outbound.h`](../src/xdp/utils/outbound.h) | Fast-path host outbound TCP (incl. `TIME_WAIT`) & connected UDP socket lookup and `300s` outbound shield helpers. |
 | [`utils/pps_rl.h`](../src/xdp/utils/pps_rl.h) | Reusable 1-second PPS LRU & global bucket primitives shared by SYN/QUIC, ICMP, and orphan TCP ACK rate limiters. |
 | [`utils/rl.h`](../src/xdp/utils/rl.h) & [`.c`](../src/xdp/utils/rl.c) | Stage 7 per-IP and per-flow PPS/BPS counter updates (`map_ip_stats`, `map_flow_stats`) and `ALLOW_CACHE_MAX_*` soft-cap checks. |
 | [`utils/rule.h`](../src/xdp/utils/rule.h) & [`.c`](../src/xdp/utils/rule.c) | Stage 7 dynamic rule matching engine (`bpf_for` / `bpf_loop` / bounded loop) evaluating IP/TCP/UDP/ICMP/rate fields against the active `map_filters` bank. |

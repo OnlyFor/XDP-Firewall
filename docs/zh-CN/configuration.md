@@ -74,7 +74,7 @@ XDP Firewall 采用两层配置：
 * 单协议族地址条件默认将规则限定在该协议族；双栈规则必须在两族中指定相同方向；源地址豁免要求在报文所属协议族内匹配显式源地址（IPv4 `/0` 不授予豁免）。
 * 即使系统实际 `ip_local_port_range` 更窄，也请把整个编译期 `OUTBOUND_PORT_MIN..OUTBOUND_PORT_MAX` 留给出站流量。
 * Stage 1 在白名单、出站检查与动态规则之前直接丢弃所有 IPv4 分片与 IPv6 Fragment 扩展头（含原子分片），不封禁源 IP。
-* 成功的动态封禁会同时吊销 IP 护盾与 UDP 准入令牌；业务端口的 `block_time > 0` DROP 可封禁带入站护盾的源，而出站临时端口上的护盾可保护迟到回包免被误封。
+* 成功的动态封禁会同时吊销 IP 护盾与 UDP 准入令牌；业务端口的 `block_time > 0` DROP 可封禁带护盾的源，而出站临时端口上仅 **`outbound` 出站护盾**可保护迟到回包免被误封（入站纯 TCP SYN 探测出站临时端口仍计入 `PORT_SCAN`，仅迟到非 SYN 回包跳过 `PORT_SCAN`）。
 * 对本机 TCP 服务，监听与关闭端口的孤儿 ACK 共享 `TCP_NO_SOCK_PASS_MAX_PPS`；有效 TCP 缓存命中要求同代次且非零 `admission_id` 的活跃入站授权，超过 `ALLOW_CACHE_MAX_*` 会强制重扫且单 IP 超限将撤销入站 TCP 护盾。
 * 写 `map_block` 失败时仍会丢弃该包（记为 `FILTER_BLOCK_FAILED` / `PORT_SCAN_FAILED` / `ABUSE_STRIKE_FAILED`），并在规则日志中标注 `[block-failed]`。
 * 省略可选字段即采用默认值；未知字段或错误类型会在校验阶段直接拒绝。
@@ -145,7 +145,7 @@ filters = (
 ### 自动联动、自适应与日志输出机制
 
 * **出站临时端口与 sysctl 自动配置（`xdpfw-port-tune`，默认开启）**：`make install` 在 `AUTO_TUNE_SYSCTL=1` 且启用 `ENABLE_OUTBOUND_BYPASS` 时，会自动从编译配置中提取 `OUTBOUND_PORT_MIN..MAX`、`OUTBOUND_TCP_TIMESTAMPS` 和 `OUTBOUND_TCP_TW_REUSE` 写入 `/usr/bin/xdpfw-port-tune`，立即生效并原子持久化到 `/etc/sysctl.d/99-xdpfw.conf`；同时 `xdpfw.service` 通过 `ExecStartPre=/usr/bin/xdpfw-port-tune` 在每次启动前兜底自检（也可随时运行 `sudo make tune-sysctl`）。如需关闭交由外部运维工具管理：可在安装时传 `make install AUTO_TUNE_SYSCTL=0`，或在 `/etc/xdpfw/port-tune.conf` 中写 `ENABLED=0`，或通过 `systemctl edit xdpfw` 添加 `Environment="XDPFW_AUTO_TUNE_SYSCTL=0"`。
-* **`abuse_profile` 自动联动**：热切换 `abuse_profile` 实时更新 `map_abuse_cfg`，并同步联动 `PORT_SCAN` 与 `JUNK` 封禁时长（`JUNK` 联动需同时开启 `ENABLE_ABUSE_STRIKES` 且 `JUNK_FILTER_BLOCK_TIME > 0`；突发限速类 `300s` 冷静期保持独立）。热切换为更严格档位（阈值下调，如 `relaxed`/`balanced` → `strict`）时，loader 会先清空 `map_abuse`/`map_abuse6` 存量积分再下发新阈值，避免已有低分来源瞬间被误封。
+* **`abuse_profile` 自动联动**：热切换 `abuse_profile` 实时更新 `map_abuse_cfg`，并同步联动 `PORT_SCAN` 与 `JUNK` 封禁时长（`JUNK` 联动需同时开启 `ENABLE_ABUSE_STRIKES` 且 TCP 满足 `JUNK_FILTER_BLOCK_TIME > 0` / UDP 满足 `UDP_JUNK_BLOCK_TIME > 0`（默认 `UDP_JUNK_BLOCK_TIME = 0`）；突发限速类 `300s` 冷静期保持独立）。热切换为更严格档位（阈值下调，如 `relaxed`/`balanced` → `strict`）时，loader 会先清空 `map_abuse`/`map_abuse6` 存量积分再下发新阈值，避免已有低分来源瞬间被误封。
 * **`ENABLE_SOCKOPS` 自动汇总**：只要 `ENABLE_ABUSE_HALF_SYN`、`ENABLE_ABUSE_EMPTY_CONN`、`ENABLE_OUTBOUND_ALLOW_IP_SHIELD` 任一开启即自动编译挂载 `xdpfw_sockops`，单独关闭某项不会连带停用其余功能。
 * **XDP 挂载模式自动回退**：默认先试 `DRV/native`，失败自动回退 `SKB/generic` 并通过 `log_msg()` 记录真实 errno；卸载时严格按每张网卡实际记录的模式执行。
 * **IPv6 `fe80::` 自动补全**：`my_ip6s` 非空且有空位时自动补入目标网卡的链路本地地址（不参与手填地址匹配校验）。
