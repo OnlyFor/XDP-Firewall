@@ -30,9 +30,14 @@ Run `make check-host` on the target VPS with the same `BPF_CPU` and `OUTBOUND_PO
 
 ### Configuration Audit (`xdpfw --audit`)
 
-Run `xdpfw --audit -c /etc/xdpfw/xdpfw.conf` on the target host. It validates the configuration and local interface addresses without attaching XDP or changing maps. Warnings and errors return nonzero.
+Run `xdpfw --audit -c /etc/xdpfw/xdpfw.conf` on the target host. It validates the configuration, local interface addresses, and outbound sysctls without attaching XDP or changing maps. Findings fall into four levels:
 
-Audit and publication both check for zero maximum TTL/Hop Limit, zero-only port ranges, Stage 1 bogon ranges (`0.0.0.0/8`, `127.0.0.0/8`, `224.0.0.0/3`), TCP flag combinations rejected by prefilters, shadowed/dead rules, ICMP `allow_time`, outbound port overlap, and short `block_time` skipping `PORT_SCAN`. Publication skips unreachable rules while preserving original configuration indices in logs.
+| Level | `--audit` exit | Daemon startup / reload | `xdpfw-add` (mode 0) | Examples |
+|---|---|---|---|---|
+| **Hard error** | Nonzero | Rejected (keeps previous live policy on reload) | Rejected | Syntax/type/unknown field errors, negative `block_time`/`allow_time`, asymmetric dual-stack rules, invalid IP/CIDR/port, `> MAX_FILTERS`, zero-match `my_ips`/`my_ip6s` (or exit `75` if link-local/empty), invalid outbound sysctls |
+| **Dead rule (auto-pruned)** | Nonzero (`[WARNING]` + `[INFO]`) | Skipped at publication; remaining rules load with original indices | Rejected before map write/save | Fully shadowed by an earlier rule, Stage 1 bogon-only source/dst, all ports in `TCP_JUNK_PORTS`/`UDP_JUNK_PORTS`/`UDP_AMP_*` or pure-SYN `TCP_SYN_SPOOF_SPORTS`, impossible TCP flags (e.g. `SYN+FIN`), `max_ttl=0` or zero-only port |
+| **`[WARNING]` only** | Nonzero | Allowed (logged as warning) | Allowed (logged) | Partial port overlap with `JUNK_PORTS`, partial missing `my_ips`/`my_ip6s`, `dst_ip` not matching local IPs, `allow_time > 0` on ICMP, `ALLOW` rate above `ALLOW_CACHE_MAX_*`, catch-all `block_time > 0` missing `42000-43999` UDP guard or missing ICMP ALLOW |
+| **`[INFO]` only** | `0` | Allowed | Allowed | Generic `DROP` with `0 < block_time < PORT_SCAN` duration (suggests `block_time = 0`), HTTP/3 Happy Eyeballs notice on `QUIC_UDP_PORTS`, confirmed outbound UDP guard OK |
 
 ## Common False-Positive & Conflict Tuning
 

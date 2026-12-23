@@ -30,7 +30,14 @@
 
 ### 配置审计（`xdpfw --audit`）
 
-在目标机器上运行 `xdpfw --audit -c /etc/xdpfw/xdpfw.conf`，在不挂载 XDP、不改写 BPF Map 的前提下校验配置语法、本机地址匹配、Stage 1 bogon、不可达 TCP flags、被覆盖死规则、ICMP `allow_time`、出站端口重叠及短 `block_time` 跳过 `PORT_SCAN` 等问题。存在告警或错误时返回非零退出码。
+在目标机器上运行 `xdpfw --audit -c /etc/xdpfw/xdpfw.conf`，在不挂载 XDP、不改写 BPF Map 的前提下校验配置、本机网卡地址与出站 sysctl。各类检查结果按 4 个级别处理：
+
+| 级别 | `--audit` 退出码 | 守护进程启动 / 重载 | `xdpfw-add`（模式 0） | 典型触发场景 |
+|---|---|---|---|---|
+| **硬错误（直接拒绝）** | 非零 | 拒绝加载（重载失败保留旧策略） | 拒绝写入与保存 | 语法/类型/未知字段错误、负数 `block_time`/`allow_time`、双栈方向不对称、非法 IP/CIDR/端口、超 `MAX_FILTERS`、`my_ips`/`my_ip6s` 零匹配（仅链路本地/无地址时启动返回 `75` 重试）、出站 sysctl 不合规 |
+| **死规则（自动剪枝跳过）** | 非零（`[WARNING]` + `[INFO]`） | 发布时自动跳过、不写入 BPF 表，其余规则保留原始编号 | **直接拒绝**（防新加规则静默失效） | 被前序规则完全覆盖（shadowed）、仅匹配 Stage 1 bogon、端口全部落在 `TCP_JUNK_PORTS`/`UDP_JUNK_PORTS`/`UDP_AMP_*` 或纯 SYN `TCP_SYN_SPOOF_SPORTS`、Stage 5 必拒的 TCP flags（如 `SYN+FIN`）、`max_ttl=0` 或纯零端口 |
+| **仅 `[WARNING]`** | 非零 | 放行加载（记录告警） | 放行（记录告警） | 端口与 `JUNK_PORTS` 部分重叠、`my_ips`/`my_ip6s` 部分地址缺失、`dst_ip` 不在本机地址中、ICMP 写 `allow_time > 0`、`ALLOW` 限速高于 `ALLOW_CACHE_MAX_*`、末尾 `block_time > 0` 缺少 `42000-43999` UDP 兜底或缺少 ICMP ALLOW |
+| **仅 `[INFO]`** | `0` | 放行加载 | 放行 | 通用 `DROP` 设 `0 < block_time < PORT_SCAN` 封禁时长（建议改为 `block_time = 0`）、`QUIC_UDP_PORTS` 同时放行缓存 TCP/UDP 的 HTTP/3 竞速提示、已检测到出站 UDP 兜底确认 |
 
 ## 常见误伤 / 冲突场景与调参表
 
