@@ -13,6 +13,7 @@ XDP Firewall 在 Linux 宿主机的网络协议栈最早入口（XDP 驱动层�
 | **[架构与过滤流水线](./docs/zh-CN/architecture.md)** | Stage 0–7 + Fast Path 总表、TCP/QUIC 前置策略、限速生效范围表、`sock_ops`、`abuse_profile` 计分与豁免总表、`block_time`/`allow_time` 交互矩阵、Map 容量与 BPF 循环选型 |
 | **[配置参考](./docs/zh-CN/configuration.md)** | `xdpfw.conf` 完整配置项与规则语法、IP/TCP/UDP/ICMP 选项、本机地址校验、配置示例、核心编译期参数索引（[`src/common/config.h`](./src/common/config.h)） |
 | **[运维、CLI 与排障调参](./docs/zh-CN/operations.md)** | `make check-host`、`xdpfw --audit`、**常见误伤/冲突场景与调参表**、systemd/logrotate、热重载与封禁快照、`xdpfw-add`/`xdpfw-del` 用法、FAQ |
+| **[日志、`[STATS]` 与原因码手册](./docs/zh-CN/observability.md)** | `[STATS]` 累计/速率模式格式、实时事件标签（`[FILTER]`、`[ABUSE]`、`[PORT_SCAN]`、`[OUTBOUND]`）、全量 XDP 原因码字典 |
 | **[测试与内核验证](./docs/zh-CN/testing.md)** | 无 root 回归测试（`make test TESTS=...`）、差分包追踪、`check-configs`、内核 `check-verifier`、`BPF_PROG_TEST_RUN` 策略测试 |
 
 ## 核心特性
