@@ -1055,19 +1055,21 @@ int main(void)
             assert(warmed && warmed->outbound_expires == mock_time_ns + (u64)OUTBOUND_BYPASS_ALLOW_IP_TIME * NANO_TO_SEC);
             mock_reset_allow_ip();
 #endif
-            // A single passive handshake refunds at most 2 * ABUSE_WEIGHT_HALF_SYN (4 of 6 points),
-            // covering SYN retransmissions without letting one handshake launder a full scan burst.
+            // A single passive handshake refunds at most ABUSE_WEIGHT_HALF_SYN (2 of 6 points),
+            // preventing a single handshake from laundering multiple half-open probes.
             skops.op = BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB;
             assert(xdpfw_sockops(&skops) == 1);
-            assert(abuse_points(st_so) == ABUSE_WEIGHT_HALF_SYN &&
-                   abuse_pending_syn(st_so) == ABUSE_WEIGHT_HALF_SYN &&
+            assert(abuse_points(st_so) == 2 * ABUSE_WEIGHT_HALF_SYN &&
+                   abuse_pending_syn(st_so) == 2 * ABUSE_WEIGHT_HALF_SYN &&
                    st_so->last_syn_ts == mock_time_ns);
-            // A second handshake via dual-stack AF_INET6 (::ffff:a.b.c.d) clears the remaining 2 points.
+            // Two more handshakes via dual-stack AF_INET6 (::ffff:a.b.c.d) clear the remaining 4 points.
             struct bpf_sock_ops skops_mapped = {0};
             skops_mapped.op = BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB;
             skops_mapped.family = 10; // AF_INET6
             skops_mapped.remote_ip6[2] = htonl(0x0000FFFFU);
             skops_mapped.remote_ip6[3] = ab_src;
+            assert(xdpfw_sockops(&skops_mapped) == 1);
+            assert(abuse_points(st_so) == ABUSE_WEIGHT_HALF_SYN);
             assert(xdpfw_sockops(&skops_mapped) == 1);
             assert(st_so->tally == 0 && st_so->last_syn_ts == mock_time_ns);
             // Cooldown preserved: SYN within 3s after refund does not score.
@@ -1174,6 +1176,9 @@ int main(void)
                    (u16)(st_emp->tally >> 32) == 2 * ABUSE_WEIGHT_EMPTY_CONN);
             sk_emp.bytes_received = 128;
             sk_emp.bytes_acked = 256;
+            assert(xdpfw_sockops(&sk_emp) == 1);
+            assert(abuse_points(st_emp) == ABUSE_WEIGHT_MALFORMED + ABUSE_WEIGHT_EMPTY_CONN &&
+                   (u16)(st_emp->tally >> 32) == ABUSE_WEIGHT_EMPTY_CONN);
             assert(xdpfw_sockops(&sk_emp) == 1);
             assert(abuse_points(st_emp) == ABUSE_WEIGHT_MALFORMED && (u16)(st_emp->tally >> 32) == 0);
             sk_emp.bytes_acked = 0;

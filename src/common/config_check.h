@@ -46,6 +46,7 @@ XDP_CHECK_RANGE(STATS_FILTER_TOP_N, 0, MAX_FILTERS);
 
 #if defined(ENABLE_UDP_JUNK_FILTER) || defined(ENABLE_TCP_JUNK_FILTER)
 XDP_CHECK_BLOCK_TIME(JUNK_FILTER_BLOCK_TIME, 0);
+XDP_CHECK_BLOCK_TIME(UDP_JUNK_BLOCK_TIME, 0);
 #define IS_HOT_TCP_PORT(dport) (HOT_TCP_PORTS(XDP_PORT_MATCH, dport) 0)
 #define IS_HOT_UDP_PORT(dport) (HOT_UDP_PORTS(XDP_PORT_MATCH, dport) 0)
 #define UDP_AMP_PRIV_MATCH(p, sport, dport) (((sport) == (p)) && ((dport) < 1024) && ((dport) != (p))) ||

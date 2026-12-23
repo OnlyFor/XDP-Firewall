@@ -160,9 +160,14 @@
 #define ICMP_GLOBAL_MAX_PPS      200       // Global ICMP cap (PPS), 0 = off / 全局 ICMP 总上限（PPS），0 = 关闭
 
 #if defined(ENABLE_UDP_JUNK_FILTER) || defined(ENABLE_TCP_JUNK_FILTER)
-// Direct ban duration for TCP/UDP junk ports (s, 0 = drop only; follows abuse_profile when ENABLE_ABUSE_STRIKES is on).
-// TCP/UDP 垃圾端口封禁秒数（0 = 只丢弃；开启 ENABLE_ABUSE_STRIKES 时实际封禁时长随 abuse_profile 联动）。
+// Direct ban duration for TCP junk ports (s, 0 = drop only; follows abuse_profile when ENABLE_ABUSE_STRIKES is on).
+// TCP 垃圾端口封禁秒数（0 = 只丢弃；开启 ENABLE_ABUSE_STRIKES 时实际封禁时长随 abuse_profile 联动）。
 #define JUNK_FILTER_BLOCK_TIME 1800
+
+// Direct ban duration for single-packet UDP junk (s, 0 = drop only by default).
+// Default 0 avoids spoofed single-packet UDP floods filling small LRU ban tables; set > 0 to ban (follows abuse_profile).
+// 单包 UDP 垃圾端口封禁秒数（默认 0 = 只丢不写封禁表，防止伪造源 IP 冲刷小内存 LRU 封禁表；设 > 0 则启用封禁并随 abuse_profile 联动）。
+#define UDP_JUNK_BLOCK_TIME 0
 
 // Hot service destination ports short-circuiting Stage 5/6 junk-port checks (must not overlap JUNK_PORTS).
 // 高频核心业务目的端口短路：跳过 Stage 5/6 垃圾目的端口列表检查，不可与下方 JUNK_PORTS 重叠。

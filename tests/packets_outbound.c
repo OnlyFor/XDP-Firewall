@@ -1140,7 +1140,7 @@ static void check_udp_mcast_log(struct ethhdr *eth, struct udphdr *udp)
     int logs = mock_log_submits;
     assert(run(eth, (u8 *)(udp + 1) - (u8 *)eth) == XDP_DROP);
     assert(counters.cnt[XDP_REASON_DROP_UDP_MCAST_DST] == drops + 1);
-#if JUNK_FILTER_BLOCK_TIME > 0 && defined(ENABLE_FILTER_LOGGING)
+#if UDP_JUNK_BLOCK_TIME > 0 && defined(ENABLE_FILTER_LOGGING)
     assert(mock_log_submits == logs + 1);
     assert(mock_log_event.filter_id == -(int)XDP_REASON_DROP_UDP_MCAST_DST);
     assert(mock_log_event.protocol == IPPROTO_UDP);

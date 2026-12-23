@@ -185,7 +185,8 @@ static __always_inline enum block_result ban_source6(const u128 *ip, u64 until, 
 
 // Prefilter ban reasons reuse xdp_reason_t from common/reasons.h (passed as negative filter_id = -(int)reason in log events).
 // Split slow paths into __noinline IPv4/IPv6 subprograms to avoid inlining ~18 times across Stage 5/6/7 and bloating stack/insns.
-#if (defined(ENABLE_UDP_JUNK_FILTER) || defined(ENABLE_TCP_JUNK_FILTER)) && (JUNK_FILTER_BLOCK_TIME > 0) || \
+#if (defined(ENABLE_TCP_JUNK_FILTER) && (JUNK_FILTER_BLOCK_TIME > 0)) || \
+    (defined(ENABLE_UDP_JUNK_FILTER) && (UDP_JUNK_BLOCK_TIME > 0)) || \
     (defined(ENABLE_TCP_SYN_IP_RL) && (TCP_SYN_IP_BLOCK_TIME > 0)) || \
     (defined(ENABLE_ICMP_IP_RL) && (ICMP_IP_BLOCK_TIME > 0)) || \
     (defined(ENABLE_OUTBOUND_UDP_UNCONN) && defined(ENABLE_OUTBOUND_UDP_UNCONN_BLOCK)) || \
@@ -411,8 +412,7 @@ static __always_inline u32 get_scanner_block_time(u32 fallback_sec)
     return fallback_sec;
 }
 
-#if defined(ENABLE_UDP_JUNK_FILTER) || defined(ENABLE_TCP_JUNK_FILTER)
-#if JUNK_FILTER_BLOCK_TIME > 0
+#if defined(ENABLE_TCP_JUNK_FILTER) && (JUNK_FILTER_BLOCK_TIME > 0)
 static __always_inline void junk_block_src(struct iphdr* iph, struct ipv6hdr* iph6, const u128* src_ip6, const u128* dst_ip6, u64 now, u8 protocol, u16 sport, u16 dport, xdp_reason_t reason)
 {
     // Only host-initiated outbound peers (not inbound TCP allow-cache peers) are exempt from junk-port bans.
@@ -420,6 +420,12 @@ static __always_inline void junk_block_src(struct iphdr* iph, struct ipv6hdr* ip
                           get_scanner_block_time(JUNK_FILTER_BLOCK_TIME), reason, BAN_OUTBOUND_SHIELD_ONLY);
 }
 #endif
+#if defined(ENABLE_UDP_JUNK_FILTER) && (UDP_JUNK_BLOCK_TIME > 0)
+static __always_inline void udp_junk_block_src(struct iphdr* iph, struct ipv6hdr* iph6, const u128* src_ip6, const u128* dst_ip6, u64 now, u8 protocol, u16 sport, u16 dport, xdp_reason_t reason)
+{
+    block_src_with_log_ex(iph, iph6, src_ip6, dst_ip6, now, protocol, sport, dport, 0,
+                          get_scanner_block_time(UDP_JUNK_BLOCK_TIME), reason, BAN_OUTBOUND_SHIELD_ONLY);
+}
 #endif
 
 #ifdef ENABLE_ABUSE_STRIKES
@@ -600,7 +606,7 @@ static __always_inline void abuse_refund_syn_impl(void *map, const void *key)
     {
         u16 pending = (u16)(old >> 16);
         if (!pending) return;
-        u16 cap = (u16)(2U * ABUSE_WEIGHT_HALF_SYN);
+        u16 cap = (u16)ABUSE_WEIGHT_HALF_SYN;
         u16 refund = pending > cap ? cap : pending;
         u16 score = (u16)old;
         u16 next_score = score > refund ? (u16)(score - refund) : 0;
@@ -649,7 +655,7 @@ static __always_inline void abuse_empty_conn_impl(void *map, void *shield_map, c
 
     if (had_data)
     {
-        abuse_refund_empty(bpf_map_lookup_elem(map, key), now, 2U * ABUSE_WEIGHT_EMPTY_CONN);
+        abuse_refund_empty(bpf_map_lookup_elem(map, key), now, ABUSE_WEIGHT_EMPTY_CONN);
         return;
     }
 

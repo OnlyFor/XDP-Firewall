@@ -759,7 +759,7 @@ static __always_inline int prefilter_udp_junk(
     (void)iph6;
     (void)src_ip6;
     (void)dst_ip6;
-#elif JUNK_FILTER_BLOCK_TIME == 0 && !((defined(ENABLE_QUIC_PREFILTER) || defined(ENABLE_WG_PREFILTER)) && defined(ENABLE_ABUSE_STRIKES))
+#elif UDP_JUNK_BLOCK_TIME == 0 && !((defined(ENABLE_QUIC_PREFILTER) || defined(ENABLE_WG_PREFILTER)) && defined(ENABLE_ABUSE_STRIKES))
     (void)src_ip6;
     (void)dst_ip6;
 #endif
@@ -769,7 +769,7 @@ static __always_inline int prefilter_udp_junk(
 #ifndef ENABLE_QUIC_PREFILTER
     (void)handshake_proto;
 #endif
-#if JUNK_FILTER_BLOCK_TIME == 0 && !((defined(ENABLE_QUIC_PREFILTER) || defined(ENABLE_WG_PREFILTER)) && defined(ENABLE_ABUSE_STRIKES))
+#if UDP_JUNK_BLOCK_TIME == 0 && !((defined(ENABLE_QUIC_PREFILTER) || defined(ENABLE_WG_PREFILTER)) && defined(ENABLE_ABUSE_STRIKES))
     (void)now;
 #endif
     // Local policy drops UDP packets carrying IPv4 Options (ihl > 5).
@@ -786,8 +786,8 @@ static __always_inline int prefilter_udp_junk(
                                         : transport_drop_reason(iph, iph6, sport, dport, IPPROTO_UDP);
     if (reason != XDP_REASON_NONE)
     {
-#if JUNK_FILTER_BLOCK_TIME > 0
-        junk_block_src(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_UDP, sport, dport, reason);
+#if UDP_JUNK_BLOCK_TIME > 0
+        udp_junk_block_src(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_UDP, sport, dport, reason);
 #endif
         return drop_with_reason(stats, reason);
     }
@@ -795,8 +795,8 @@ static __always_inline int prefilter_udp_junk(
     // ---- UDP checksum mandatory on IPv6 (RFC 8200 §8.1) ----
     if (iph6 && udph_j->check == 0)
     {
-#if JUNK_FILTER_BLOCK_TIME > 0
-        junk_block_src(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_UDP, sport, dport, XDP_REASON_DROP_UDP_V6_ZCSUM);
+#if UDP_JUNK_BLOCK_TIME > 0
+        udp_junk_block_src(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_UDP, sport, dport, XDP_REASON_DROP_UDP_V6_ZCSUM);
 #endif
         return drop_with_reason(stats, XDP_REASON_DROP_UDP_V6_ZCSUM);
     }
@@ -810,8 +810,8 @@ static __always_inline int prefilter_udp_junk(
     // ---- Junk destination ports (dport) ----
     if (unlikely(UDP_JUNK_DST(sport, dport)))
     {
-#if JUNK_FILTER_BLOCK_TIME > 0
-        junk_block_src(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_UDP, sport, dport, XDP_REASON_DROP_UDP_JUNK_PORT);
+#if UDP_JUNK_BLOCK_TIME > 0
+        udp_junk_block_src(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_UDP, sport, dport, XDP_REASON_DROP_UDP_JUNK_PORT);
 #endif
         return drop_with_reason(stats, XDP_REASON_DROP_UDP_JUNK_PORT);
     }

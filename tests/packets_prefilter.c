@@ -162,7 +162,7 @@ int main(void)
     u64 prev_udp_junk = counters.cnt[XDP_REASON_DROP_UDP_JUNK_PORT];
     assert(run(packet, udp4_len) == XDP_DROP);
     assert(counters.cnt[XDP_REASON_DROP_UDP_JUNK_PORT] == prev_udp_junk + 1);
-#if JUNK_FILTER_BLOCK_TIME > 0 && defined(ENABLE_FILTER_LOGGING)
+#if UDP_JUNK_BLOCK_TIME > 0 && defined(ENABLE_FILTER_LOGGING)
     assert(mock_log_event.filter_id == -(int)XDP_REASON_DROP_UDP_JUNK_PORT);
 #endif
     // Hot UDP service ports short-circuit junk-port checks cleanly.
