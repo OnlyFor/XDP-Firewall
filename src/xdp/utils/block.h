@@ -628,7 +628,7 @@ static __always_inline void abuse_empty_conn_impl(void *map, void *shield_map, c
 {
     u64 now = bpf_ktime_get_coarse_ns();
     shield_value_t *shield = bpf_map_lookup_elem(shield_map, key);
-    if (shield && shield->outbound_expires && now < shield->outbound_expires) return;
+    if (shield && now < *(const volatile u64 *)&shield->outbound_expires) return;
 
     if (had_data)
     {

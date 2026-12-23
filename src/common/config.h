@@ -145,8 +145,10 @@
 #define TCP_SYN_IP_RL_MAX            16384 // Per-family handshake RL LRU capacity / 每个地址族的握手限速 LRU 容量
 #define TCP_SYN_GLOBAL_MAX_PPS       2000  // Global handshake cap (PPS), 0 = off / 全局共享握手上限（PPS），0 = 关闭
 
-// Inbound TCP socket state check & cache admission in Stage 7 (disable or allowlist if using DNAT/REDIRECT/Docker bridge).
-// 入站 TCP socket 状态检查与缓存授权（XDP 早于 PREROUTING，DNAT/REDIRECT/Docker bridge 转发请配白名单或关闭此项）。
+// Inbound TCP socket state check & cache admission in Stage 7 (disable or allowlist if using DNAT/REDIRECT/Docker bridge;
+// note: non-host containers are also subject to Stage 5 OUTBOUND_PORT_MIN..MAX SYN+ACK checks and PORT_SCAN).
+// 入站 TCP socket 状态检查与缓存授权（XDP 早于 PREROUTING，DNAT/REDIRECT/Docker bridge 转发请配白名单或关闭此项；
+// 注意：非 host 网络容器的主动出站仍受 Stage 5 OUTBOUND_PORT_MIN..MAX 的 SYN+ACK 约束及 PORT_SCAN 检查）。
 #define ENABLE_TCP_INBOUND_SOCK_CHECK
 #define TCP_NO_SOCK_PASS_MAX_PPS 100       // Global orphan ACK pass budget for kernel RST (PPS), 0 = drop all / 孤儿 ACK 透传内核回 RST 全局上限，0 = 全丢
 

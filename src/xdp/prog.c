@@ -716,12 +716,6 @@ int xdpfw_sockops(struct bpf_sock_ops *skops)
     {
         return 1;
     }
-#ifdef ENABLE_ABUSE_EMPTY_CONN
-    if (is_estab)
-    {
-        bpf_sock_ops_cb_flags_set(skops, skops->bpf_sock_ops_cb_flags | BPF_SOCK_OPS_STATE_CB_FLAG);
-    }
-#endif
 
     if (skops->family == 2) // AF_INET
     {
@@ -729,6 +723,9 @@ int xdpfw_sockops(struct bpf_sock_ops *skops)
         if (is_non_blockable_src4(saddr)) return 1;
         if (is_estab)
         {
+#ifdef ENABLE_ABUSE_EMPTY_CONN
+            bpf_sock_ops_cb_flags_set(skops, skops->bpf_sock_ops_cb_flags | BPF_SOCK_OPS_STATE_CB_FLAG);
+#endif
 #ifdef ENABLE_ABUSE_HALF_SYN
             abuse_refund_syn_impl(&map_abuse, &saddr);
 #endif
@@ -751,6 +748,9 @@ int xdpfw_sockops(struct bpf_sock_ops *skops)
             if (is_non_blockable_src4(w3)) return 1;
             if (is_estab)
             {
+#ifdef ENABLE_ABUSE_EMPTY_CONN
+                bpf_sock_ops_cb_flags_set(skops, skops->bpf_sock_ops_cb_flags | BPF_SOCK_OPS_STATE_CB_FLAG);
+#endif
 #ifdef ENABLE_ABUSE_HALF_SYN
                 abuse_refund_syn_impl(&map_abuse, &w3);
 #endif
@@ -771,6 +771,9 @@ int xdpfw_sockops(struct bpf_sock_ops *skops)
             if (is_non_blockable_src6(&src_ip6)) return 1;
             if (is_estab)
             {
+#ifdef ENABLE_ABUSE_EMPTY_CONN
+                bpf_sock_ops_cb_flags_set(skops, skops->bpf_sock_ops_cb_flags | BPF_SOCK_OPS_STATE_CB_FLAG);
+#endif
 #ifdef ENABLE_ABUSE_HALF_SYN
                 abuse_refund_syn_impl(&map_abuse6, &src_ip6);
 #endif

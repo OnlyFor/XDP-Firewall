@@ -66,13 +66,28 @@ int bpf_map_lookup_elem(int fd, const void *key, void *value)
 #endif
     return 0;
 }
+static int fail_save = 0;
+
 int bpf_map_update_elem(int fd, const void *key, const void *value, u64 flags)
 {
     // Generation 3 is active. Verify the real CLI fills the inactive bank
-    // in configuration order before committing generation 4.
+    // in configuration order before committing generation 4 (or rolls back to 5 on fail_save).
     if (!expect_block)
     {
-        assert(flags == BPF_ANY && !writes);
+        assert(flags == BPF_ANY);
+        if (fail_save && writes == 1)
+        {
+            if (fd == filters_fd)
+            {
+                u32 slot = *(const u32 *)key;
+                assert(slot >= MAX_FILTERS && slot < 2 * MAX_FILTERS);
+                return 0;
+            }
+            assert(fd == policy_fd && !*(const u32 *)key && *(const u32 *)value == 5);
+            writes++;
+            return 0;
+        }
+        assert(!writes);
         if (fd == filters_fd)
         {
             assert(*(const u32 *)key == staged_count && staged_count < MAX_FILTERS);
@@ -174,6 +189,7 @@ int bpf_map_get_next_key(int fd, const void *key, void *next)
 // match byte-for-byte so reload preserves existing cache generations.
 static int save_and_reload(config__t *cfg, const char *path)
 {
+    if (fail_save) return -1;
     int rc = save_cli_cfg(cfg, path);
     if (rc) return rc;
     config__t saved = {0};
@@ -201,6 +217,7 @@ static void check(int ok, int n, char **args)
         optind = 0;
         int rc = add_main(n, args);
         if (expect_block) assert(writes == ((ok || fail_udp || fail_guard_release) ? 2 : 0));
+        else if (fail_save) assert(writes == 2);
         else if (ok == 1) assert(writes == 1);
         else assert(!staged_count && !writes);
         _exit(rc);
@@ -271,6 +288,11 @@ int main(void)
         free_cfg(&saved);
     }
     CHECK(1, "-c", path, "--tcp", "1", "--enabled", "0");
+    // Save failure while replacing a rule with heap-allocated strings must roll back
+    // live filters cleanly without use-after-free on replaced rule strings.
+    fail_save = 1;
+    CHECK(0, "-c", path, "-i", "1", "--tcp", "1", "--tdport", "9090", "--action", "0");
+    fail_save = 0;
     CHECK(1, "-c", path, "-i", "2", "--match-all", "--action", "1", "--allow-time", "60");
     CHECK(1, "-c", path, "-i", "2", "--tcp", "1", "--tdport", "80", "--action", "1");
     CHECK(1, "-c", path, "--match-all", "--action", "0");
