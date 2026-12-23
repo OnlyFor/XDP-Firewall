@@ -48,7 +48,7 @@
 // 各档主表容量见下方 MAX_RL_IP / MAX_RL_FLOW / MAX_BLOCK / MAX_ALLOW，按单张表计算。
 // 实际内存还取决于封禁表容量覆盖值、启用的功能、辅助表和 CPU 数量。
 #ifndef XDPFW_MEM_TIER
-#define XDPFW_MEM_TIER 4
+#define XDPFW_MEM_TIER 1
 #endif
 
 #if XDPFW_MEM_TIER == 1
