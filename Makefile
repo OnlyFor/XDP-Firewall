@@ -501,7 +501,7 @@ libxdp_clean:
 	$(MAKE) -C $(XDP_TOOLS_DIR) clean
 	$(MAKE) -C $(LIBBPF_SRC) clean
 
-port-tune:
+$(BUILD_DIR)/xdpfw-port-tune: scripts/xdpfw-port-tune.sh src/common/config.h
 	@mkdir -p $(BUILD_DIR)
 	@defs=$$($(XDP_CONFIG_DEFS)); \
 	has_ob=0; \
@@ -518,8 +518,9 @@ port-tune:
 	    scripts/xdpfw-port-tune.sh > $(BUILD_DIR)/xdpfw-port-tune
 	@chmod 0755 $(BUILD_DIR)/xdpfw-port-tune
 
-tune-sysctl:
-	@if [ ! -x $(BUILD_DIR)/xdpfw-port-tune ]; then $(MAKE) port-tune; fi
+port-tune: $(BUILD_DIR)/xdpfw-port-tune
+
+tune-sysctl: $(BUILD_DIR)/xdpfw-port-tune
 	@$(BUILD_DIR)/xdpfw-port-tune
 
 install:
@@ -550,7 +551,7 @@ install:
 
 	install -m 0644 $(BUILD_XDP_DIR)/$(XDP_OBJ) $(ETC_DIR)/$(XDP_OBJ)
 
-	@if [ ! -f $(BUILD_DIR)/xdpfw-port-tune ]; then $(MAKE) port-tune; fi; \
+	@$(MAKE) $(BUILD_DIR)/xdpfw-port-tune; \
 	if [ "$(AUTO_TUNE_SYSCTL)" = "0" ]; then \
 		tmp=$$(mktemp); \
 		sed -e "s|^DEFAULT_ENABLED=.*|DEFAULT_ENABLED=0|" $(BUILD_DIR)/xdpfw-port-tune > "$$tmp"; \

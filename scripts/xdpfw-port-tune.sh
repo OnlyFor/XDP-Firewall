@@ -95,7 +95,9 @@ fi
 echo "[xdpfw-port-tune] current: ip_local_port_range=${CUR_LOW}-${CUR_HIGH} tcp_timestamps=${CUR_TS} tcp_tw_reuse=${CUR_TW}"
 
 NEED_RUNTIME=0
-if [[ "$CUR_LOW" -ne "$TARGET_LOW" || "$CUR_HIGH" -ne "$TARGET_HIGH" ]]; then
+# Align with loader/check-host.sh: any valid sub-range within TARGET_LOW..TARGET_HIGH
+# is preserved rather than overwritten back to the full range on restart.
+if (( CUR_LOW < TARGET_LOW || CUR_HIGH > TARGET_HIGH || CUR_LOW > CUR_HIGH )); then
     set_sysctl net.ipv4.ip_local_port_range "${TARGET_RANGE}"
     echo "[xdpfw-port-tune] set ip_local_port_range=${TARGET_LOW}-${TARGET_HIGH}"
     NEED_RUNTIME=1

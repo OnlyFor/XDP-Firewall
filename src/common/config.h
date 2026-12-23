@@ -137,7 +137,7 @@
 #endif
 
 // Shared handshake rate limits for inbound pure TCP SYN and QUIC Initial (0 disables each limit).
-// 入站纯 SYN 与 QUIC Initial 共享建连限速（阈值设为 0 即关闭对应项；全局桶在 Stage 5/6，单 IP 限速在 Stage 7 且豁免显式白名单）：
+// 入站纯 SYN 与 QUIC Initial 共享建连限速（阈值设为 0 即关闭对应项；全局桶与单 IP 限速均在 Stage 7 显式白名单与 DROP 规则之后执行）：
 #define TCP_SYN_IP_COLD_MAX_PPS      15    // Unshielded soft cap (PPS), 0 = hard cap only / 无护盾软上限（PPS），0 = 仅用硬上限
 #define TCP_SYN_IP_MAX_PPS           40    // Non-exempt hard cap (PPS), 0 = off / 非豁免来源硬上限（PPS），0 = 关闭单 IP 限速
 #define TCP_SYN_IP_SHIELD_REVOKE_PPS 200   // Shield-override cap (PPS), 0 = off / 忽略护盾强制封禁阈值（PPS），0 = 不忽略
