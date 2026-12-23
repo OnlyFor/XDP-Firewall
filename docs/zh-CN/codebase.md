@@ -45,7 +45,7 @@
   │                  cli.c（#include <rule_add/prog.c>）、maps.c（#include <rule_del/prog.c>）
   │                  local_ips.c（#include <loader/prog.c>）、service.c、blocks.c、pruning_rules.c
   ├── [内核实测]      verifier.c（4 组循环×LRU 对象过校验器）、policy.c（BPF_PROG_TEST_RUN）
-  └── [变体脚本]      check-variants.sh、check-audit.sh、check-policy-maps.sh、check-tcp-pruning.sh
+  └── [变体脚本]      check-variants.sh、check-audit.sh、check-policy-maps.sh、check-tcp-pruning.sh、check-port-tune.sh
 ```
 
 > 图例：`├──` / `└──` 表示目录包含关系，`──►` 表示被下游依赖/消费。
@@ -131,7 +131,7 @@
 | [`blocks.c`](../../tests/blocks.c) | `#include <loader/utils/blocks.c>` | 封禁持久化快照（`preserve_blocks`）、双时钟换算、时钟回拨保护与 `--migrate-blocks` 旧版快照迁移。 |
 | [`pruning_rules.c`](../../tests/pruning_rules.c) 与 [`tcp_pruning.c`](../../tests/tcp_pruning.c) | `#include <loader/utils/xdp.c>` | 专项死规则压缩与 TCP 前置过滤剪枝校验。 |
 | [`verifier.c`](../../tests/verifier.c) 与 [`policy.c`](../../tests/policy.c) | BPF 目标文件 / `#include <loader/prog.c>` | 特权内核验证：加载 `bpf_for`/`bpf_loop` × `shared`/`percpu` 4 种 BPF 对象过内核 verifier（`make check-verifier`），并通过 `BPF_PROG_TEST_RUN` 执行真实内核策略回归。 |
-| [`check-*.sh`](../../tests/) | `Makefile` 与 `config.h` 变体 | `check-variants.sh`、`check-audit.sh`、`check-policy-maps.sh`、`check-tcp-pruning.sh` — 自动化多配置变体编译与差分测试驱动脚本。 |
+| [`check-*.sh`](../../tests/) | `Makefile`、`config.h` 与 `scripts/` | `check-variants.sh`、`check-audit.sh`、`check-policy-maps.sh`、`check-tcp-pruning.sh`、`check-port-tune.sh` — 自动化多配置变体编译、差分与端口调优测试脚本。 |
 
 ## 6. 仓库其余顶层目录（`scripts/`、`other/`、`modules/`）
 

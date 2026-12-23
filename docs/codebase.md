@@ -45,7 +45,7 @@ The repository builds **one BPF object** (`xdp_prog.o`) and **three userspace bi
   │                       cli.c (#include <rule_add/prog.c>), maps.c (#include <rule_del/prog.c>)
   │                       local_ips.c (#include <loader/prog.c>), service.c, blocks.c, pruning_rules.c
   ├── [Kernel / BPF run]  verifier.c (4 loop×LRU BPF objs), policy.c (BPF_PROG_TEST_RUN)
-  └── [Variant runners]   check-variants.sh, check-audit.sh, check-policy-maps.sh, check-tcp-pruning.sh
+  └── [Variant runners]   check-variants.sh, check-audit.sh, check-policy-maps.sh, check-tcp-pruning.sh, check-port-tune.sh
 ```
 
 > Legend: `├──` / `└──` indicates directory containment; `──►` indicates downstream dependency/consumption.
@@ -131,7 +131,7 @@ All C test targets compile with ASan + UBSan (`-fsanitize=address,undefined`). R
 | [`blocks.c`](../tests/blocks.c) | `#include <loader/utils/blocks.c>` | Persistent ban snapshots (`preserve_blocks`), dual-clock conversion, rollback protection, and `--migrate-blocks` legacy migration. |
 | [`pruning_rules.c`](../tests/pruning_rules.c) & [`tcp_pruning.c`](../tests/tcp_pruning.c) | `#include <loader/utils/xdp.c>` | Targeted dead-rule compaction and TCP prefilter pruning verification. |
 | [`verifier.c`](../tests/verifier.c) & [`policy.c`](../tests/policy.c) | BPF objs / `#include <loader/prog.c>` | Privileged kernel verification: loads all 4 `bpf_for`/`bpf_loop` × `shared`/`percpu` BPF objects through the kernel verifier (`make check-verifier`) and runs `BPF_PROG_TEST_RUN` policy tests. |
-| [`check-*.sh`](../tests/) | `Makefile` & `config.h` variants | `check-variants.sh`, `check-audit.sh`, `check-policy-maps.sh`, `check-tcp-pruning.sh` — automated multi-variant compilation and differential test drivers. |
+| [`check-*.sh`](../tests/) | `Makefile`, `config.h` & `scripts/` | `check-variants.sh`, `check-audit.sh`, `check-policy-maps.sh`, `check-tcp-pruning.sh`, `check-port-tune.sh` — automated multi-variant compilation, differential, and port-tune test drivers. |
 
 ## 6. Other Repository Directories (`scripts/`, `other/`, `modules/`)
 
