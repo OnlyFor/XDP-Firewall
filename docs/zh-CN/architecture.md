@@ -141,6 +141,15 @@ AccECN SYN+ACK 回包（复用 TCP 头部 `AE/CWR/ECE` 三位作为 ACE 反馈�
 * 增量模式（`stats_per_second = true`）下，报文按 PPS 与带宽显示，`Auto bans (delta)` 仅报告采样周期内的 `applied` / `cancelled` 增量。
 * `Logs dropped` 仅统计 256 KiB ringbuf 预留失败，不含主动采样节流。
 
+## 核心数据面工程设计
+
+* **双 Bank 无锁原子翻代与防跨代混读（`map_filters` / `map_policy`）**：`map_filters` 与 `map_filter_stats` 均采用 `2 * MAX_FILTERS` 双 bank 布局，且 `map_filters` 和 `map_policy` 标记为 `BPF_F_RDONLY_PROG`（XDP 只读）。热重载或 CLI 改规则时，用户态先写入非活跃 bank 并清零对应统计，最后单次原子递增 `map_policy`（`generation`）切流；XDP 在规则扫描**前后两次核对 `policy_generation()`**，若中途翻代则绝不混用新旧规则，也不签发脏缓存。
+* **`O(1)` 瞬时吊销全流缓存与防 ABA 令牌（`map_ban_guard` / `udp_id` / `ALLOW_GENERATION_BUSY`）**：`map_ban_guard` 故意采用非 LRU 的普通 `BPF_MAP_TYPE_HASH`，保证单 IP 封禁写锁永不被 LRU 驱逐；UDP 缓存绑定 64 位单调递增的 `udp_id` 令牌防止同一代内 ABA 复用，TCP 缓存以 `ALLOW_GENERATION_BUSY` 哨兵 + acquire/release 语义原子发布。封禁触发时只需 O(1) 清零 `map_allow_ip` 与 `map_udp_id`，该 IP 的全部已缓存 5 元组瞬间失效，无需扫描 `map_allow`。
+* **ICMP/ICMPv6 错误报文“内嵌原包”深度防伪与 OS 指纹拦截**：Stage 4 除严格 RFC Type/Code 白名单（拦截 Echo `code != 0` 的 Nmap/Sing OS 指纹探测及 Smurf 组播/广播目标）外，还会**剥开所有 ICMP 错误报文内嵌的原始 IP/L4 头**（v4 `type 3/11/12`、v6 `type 1–4`），校验内嵌源地址必须等于外层本机目的地址、内嵌协议仅限 TCP/UDP/ICMP 且四层端口非零，直接阻断伪造 ICMP 拆链与假 PMTUD 攻击。
+* **`.rodata.cfg` JIT 常量折叠与热端口快路径**：最多 4 个本机 IPv4/IPv6 与 ARP/NDP 开关冻结在 `.rodata.cfg`，在 BPF JIT 期常量折叠实现 **0 次 map lookup**（超 4 个地址才回落只读溢出表）；`HOT_TCP_PORTS`（80/443/8443）与 `HOT_UDP_PORTS`（443/8443）短路跳过 `JUNK_PORTS` 查表；`is_udp_amp_port()` 编译期折叠最大端口上界，高于上界直接跳过 out-of-line 查表。
+* **无 Conntrack 的 SYN Cookie 感知与“延后授信”**：SYN 洪水触发内核 SYN Cookie 时，XDP 看到的第三次握手 ACK 对应的内核 socket 仍是 `BPF_TCP_LISTEN`。防火墙调用 `bpf_tcp_check_syncookie()` 放行合法 Cookie ACK，但**刻意不在此时签发 `map_allow` 或入站护盾**，必须等到后续 ACK 观测到 `BPF_TCP_ESTABLISHED` 才授信，防止未建连伪造包骗盾。
+* **双栈 IPv4-mapped IPv6（`::ffff:a.b.c.d`）跨栈归并与 `xdp_frags` 真实帧长**：IPv4 客户端访问双栈 `[::]` 监听端口时，`sock_ops` 自动剥离 `::ffff:` 前缀归并到 IPv4 的 `map_abuse`/`map_allow_ip`，避免绕过联动；字节统计统一使用 `bpf_xdp_get_buff_len(ctx)` 兼容多页非线性 `xdp_frags`。
+
 ## Map 容量与 BPF 实现细节
 
 ### Map 容量与 `MEM_TIER`

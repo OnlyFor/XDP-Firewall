@@ -73,6 +73,12 @@
 * **封禁快照（`preserve_blocks`）**：`0` 关闭、`1` 仅永久、`2` 全部未过期。保存在 `/var/lib/xdpfw-state/<instance>/blocks`（0600），按规范化配置路径与排序后的网卡名列表区分实例。同一次开机重启保留精确单调时钟期限；跨重启扣除流逝墙钟时间（若 RTC 回拨则跳过临时封禁）。从旧版仅按路径分目录的快照升级时，可离线执行 `sudo xdpfw --migrate-blocks -c /etc/xdpfw/xdpfw.conf`。
 * **双 bank 原子换代**：规则表实际变更时才会清空新 bank 统计并翻代，使旧缓存与入站护盾失效，同时保留出站护盾、活跃封禁、速率计数、扫描记录与异常积分；仅改日志/统计等无关配置时保留全部缓存。
 
+### 控制面安全与崩溃自愈设计
+
+* **基于 `INVOCATION_ID` + `stats_id` 的精准实例归属**：挂载 XDP **前**即在 root 独占的 `/run/xdpfw/$INVOCATION_ID` 记录本次独有的 `stats_id`、全部 pinned map ID 与挂载网卡。即使进程被 `SIGKILL`/OOM 强杀，`ExecStopPost=/usr/bin/xdpfw --cleanup-service` 也会通过 `bpf_obj_get_info_by_fd()` 精确比对内核对象 ID，**只清理属于本次崩溃实例的 XDP 程序、pinned map 与 `sockops_link_*`**，绝不误拆同机其他 XDP 程序或新启动实例。
+* **CLI 先撤后发 `map_policy`、ABI 校验与配置原子落盘**：`pin_maps_for_cli()` 正向发布时**最后** pin `map_policy`、反向清理时**最先**撤下 `map_policy`，杜绝 CLI 读到“新 selector 配旧表”；CLI 打开所有 pinned map 时均严格校验 `type / key_size / value_size / max_entries` 防止跨版本写坏内核态；所有写入进程共享 `/run/xdpfw.lock` 全局文件锁，配置保存走同目录 `mkstemp → fchown/fchmod → fsync → rename → 目录 fsync` 原子替换（保留符号链接与权限，绝不截断在线配置）。
+* **封禁快照的双时钟换算（`CLOCK_MONOTONIC` ↔ `CLOCK_REALTIME`）**：内核态过期时间使用单调时钟（免疫 NTP 时间跳变）；落盘快照时换算为墙钟时间戳，跨重启恢复时若检测到时钟回拨会自动跳过可疑临时封禁并告警（永久封禁不受影响）。
+
 ## `xdpfw` 命令行参数
 
 | 参数 | 默认值 | 说明 |

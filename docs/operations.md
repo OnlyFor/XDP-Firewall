@@ -76,6 +76,12 @@ Rebuild and install `xdpfw`, `xdpfw-add`, `xdpfw-del` and `xdp_prog.o` together,
 * **Atomic rule bank switching**: Writers fill the inactive bank and flip `map_policy` only after all writes succeed. Changing the compiled rule table invalidates cached flows and rule-derived IP shields while keeping outbound shields, active bans, rate counters, scan history and abuse scores intact. An unchanged table preserves all caches.
 * **Serialization**: The loader and CLI writers serialize changes with `/run/xdpfw.lock`. Successful reloads replace `--ephemeral` mode 0 CLI edits with the file's rules.
 
+### Control-Plane Safety & Crash Recovery
+
+* **Instance-scoped crash recovery (`INVOCATION_ID` + `stats_id`)**: Before attaching XDP, the daemon records its unique `stats_id`, all pinned map IDs, and attached interface indices in root-only `/run/xdpfw/$INVOCATION_ID`. Even after `SIGKILL` or OOM, `ExecStopPost=/usr/bin/xdpfw --cleanup-service` verifies kernel object IDs via `bpf_obj_get_info_by_fd()` and detaches/unpins **only** the crashed invocation's XDP program, maps, and `sockops_link_*`—never disturbing other XDP programs or a newer instance.
+* **CLI publish ordering, ABI verification & atomic config saves**: `pin_maps_for_cli()` pins `map_policy` **last** on startup and unpins it **first** on teardown so external CLIs never observe a new selector paired with old maps. Every CLI map open validates `type`, `key_size`, `value_size`, and `max_entries` to block cross-version ABI mismatches. Config saves write to a sibling `mkstemp` file, copy owner/mode (`fchown`/`fchmod`), `fsync`, atomically `rename` (preserving symlinks), and `fsync` the parent directory so the live config is never truncated.
+* **Dual-clock ban snapshots**: In-kernel deadlines use `CLOCK_MONOTONIC` (immune to NTP jumps). Snapshots convert remaining lifetimes to `CLOCK_REALTIME` on write and guard against clock rollback on cross-boot restore (skipping suspect temporary bans with a warning while keeping permanent bans intact).
+
 ## `xdpfw` CLI Usage
 
 | Flag | Default | Description |
