@@ -1,0 +1,167 @@
+# Architecture & Packet Processing
+
+This document describes the XDP packet pipeline, handshake/QUIC policies, caching and rate-limit interactions, abuse scoring, and BPF internals.
+
+## Packet Processing Pipeline
+
+Packets are evaluated in order; the first drop or fast-path allow terminates processing:
+
+| Stage | Scope & checks | Verdict / effect | Bypassed by `src_ip` ALLOW? |
+|---|---|---|---|
+| **Stage 0** | Ethernet & ARP (`ENABLE_ARP_FILTER`: RFC 826 sanity, target IP in `my_ips`) | Drop invalid/foreign ARP; pass valid ARP | No |
+| **Stage 1** | L3 IPv4/IPv6 sanity, bogons (`0.0.0.0/8`, `127.0.0.0/8`, `>=224.0.0.0/3`, `::1`, `ff00::/8`), **all IP fragments**, local dst (`my_ips`/`my_ip6s`) | Drop only (never bans) | No |
+| **Stage 2** | Active source ban (`map_block`/`map_block6`) & static IPv4 CIDR trie (`map_range_drop`) | Immediate `XDP_DROP` (read-only hot path) | No |
+| **Stage 3** | L4 protocol whitelist (TCP, UDP, family ICMP only) | Drop other L4 protocols / IPv6 ext chains | No |
+| **Stage 4** | ICMP/ICMPv6 bounds, NDP (`ENABLE_NDP_FILTER`: RA/NS/NA pass), global ICMP rate limits | Pass valid NDP; drop invalid/over-limit ICMP | No |
+| **Stage 5** | TCP bounds, IPv4 options, multicast/broadcast, zero port, `TCP_JUNK_PORTS`, `TCP_SYNACK_REFLECTION`, `TCP_SYN_SPOOF_SPORTS`, invalid flags, pure-SYN MSS/modern options & TFO data, global SYN RL | Drop (junk ports ban; malformed SYNs add `+3` abuse) | No |
+| **Stage 6** | UDP bounds, IPv4 options, multicast/broadcast, zero port, `UDP_JUNK_PORTS`, `UDP_AMP_SPORTS`, `ENABLE_QUIC_PREFILTER` (UDP 443 QUIC v1/v2) | Drop (junk ports ban; invalid QUIC adds `+3` abuse) | No |
+| **Fast Path** | Outbound bypass (`OUTBOUND_PORT_MIN..MAX`: connected TCP/UDP grants 300s outbound shield; unconnected UDP uses Tier 1/2 rate limits) & 5-tuple `map_allow` cache (below `ALLOW_CACHE_MAX_*`) | Immediate `XDP_PASS` (skips Stage 7) | N/A |
+| **Stage 7** | Dynamic rules (`filters`, first match wins) → per-IP SYN/QUIC/ICMP RL → `sock_ops` pending ban drain → inbound TCP/UDP socket checks, `PORT_SCAN`, `HALF_SYN`, orphan TCP → `map_allow`/shield minting | `XDP_PASS` or `XDP_DROP` (with optional ban) | Yes (skips Stage 7 guards & refunds empty-close points) |
+
+### Deployment Limits & Header Checks
+
+The loader targets host-local services. An Ethernet VLAN tag still visible at XDP does not match the supported EtherTypes. Stage 3 accepts direct TCP, UDP and family-specific ICMP. GRE, ESP, SCTP and IPv6 extension header chains are outside this policy. A dynamic ALLOW cannot override an earlier drop. Check VLAN offload, tunnel endpoints and container port translation on the target host before enabling strict attachment.
+
+Stages 4–6 validate ICMP, TCP and UDP header bounds even when their optional policy checks are disabled. Ethernet padding cannot satisfy a short IP payload. The default TCP and UDP prefilters reject IPv4 options, then multicast destinations and IPv4 limited broadcast, then a zero source or destination port. The first rejection determines the reason. TCP also drops optionless pure SYNs and requires a recognized Fast Open cookie for data on a pure SYN. The UDP check rejects a zero source port even though it is allowed by [RFC 768](https://www.rfc-editor.org/rfc/rfc768.html). These restrictions can affect specialized clients. With NDP filtering enabled, valid Router Advertisements, Neighbor Solicitations and Neighbor Advertisements exit in Stage 4. Other accepted ICMP packets reach rules without a tuple.
+
+Stage 2 checks active bans before socket exceptions and cache hits. A ban applies to the source address across protocols in its family. Automatic writers share the per-address guard and only extend existing deadlines. A manual set can shorten a ban. GC rechecks the deadline under the guard. Startup imports into fresh maps before attachment. No live grants need revocation during that import.
+
+## TCP Handshake Policy
+
+A pure SYN has SYN set and ACK, RST and FIN clear. The default prefilter first rejects a zero window or a source port on the spoofed SYN list. These checks can request an immediate junk ban. For remaining pure SYNs it rejects missing MSS, malformed lengths, SACK data blocks, MSS values below the local floor of 256 bytes and SYN data without a recognized Fast Open cookie. With `ENABLE_TCP_SYN_MODERN_OPTS` enabled (the default), it also requires Window Scale, SACK-Permitted, timestamps or a recognized Fast Open option. These rejections add points for eligible sources instead of requesting an immediate ban. A cookie request alone does not permit SYN data. Unknown options with valid lengths are skipped. The kernel authenticates cookies.
+
+AccECN SYN+ACK replies (ACE 010, 011, 100 or 110) require outbound bypass. Only `SYN_SENT` grants outbound trust. `ESTABLISHED` accepts potential retransmissions for kernel validation without refreshing the IP shield or logging a new handshake. Other states and unmatched replies are dropped before dynamic rules, including source allowlists. The kernel completes TCP validation. The prefilter also drops reserved ACE 101 and reflected ACE 111 replies without banning the peer. Ordinary and classic ECN fallback replies keep the existing socket policy.
+
+## UDP 443 and QUIC
+
+By default, Stage 6 checks the first header on UDP destination port 443 **before outbound bypass, cache lookup and rule evaluation**. If the port also carries other UDP protocols, adjust `QUIC_UDP_PORTS` or disable `ENABLE_QUIC_PREFILTER` in [`src/common/config.h`](../src/common/config.h). Disable it when turning off `ENABLE_UDP_JUNK_FILTER` too.
+
+This is a coarse screen. Short headers only face an 18-byte payload floor. Long headers must use v1 or v2. Each connection ID is limited to 20 bytes. The prefilter rejects Retry packets. The QUIC bit can be greased. Subsequent Initials can use a short server-issued destination ID. Initials require a UDP payload of at least 1200 bytes, share the enabled global and per-source TCP SYN budgets and neither consume nor create a tuple cache entry. The application still validates the handshake.
+
+## Shared Handshake Limits
+
+With the default build, pure TCP SYNs and QUIC Initials share the same one-second counters across destination ports. Stages 5 and 6 drop packets above 2,000 PPS globally without issuing a ban. Stage 7 applies the per-source limits below on the ALLOW or default PASS path. A matching explicit source ALLOW skips the per-source limit but still faces the global cap.
+
+| Source at the time of the check | Drop only | Attempt a 300-second source ban |
+|---|---|---|
+| Without a valid IP shield | 16–40 PPS | Above 40 PPS |
+| With a valid IP shield | 41–200 PPS | Above 200 PPS, overriding the shield |
+
+For example, 10 pure SYNs and 6 Initials in one source window exceed the unshielded limit. Other policies can still drop or ban a source. With `ENABLE_PERCPU_LRU`, the global and per-source rate counters apply separately on each CPU. Scan and abuse scores remain shared.
+
+## Rate Rules and Cached Traffic
+
+Rate counters include the current packet in a one-second window. BPS counts bytes as seen by XDP, including headers. The default cache limits are 20,000 packets/s or 12,500,000 bytes/s (100 Mbps) per flow and 30,000 packets/s or 25,000,000 bytes/s (200 Mbps) per source IP. A flow counter groups the source IP, source port, destination port and protocol across local addresses. A source counter combines services and protocols. With `ENABLE_PERCPU_LRU`, each CPU applies the thresholds independently.
+
+A cache hit skips dynamic rules even at the exact soft limit. A counter **above** a nonzero soft limit forces a scan. Zero disables that cache check. A dynamic rate condition matches **at or above** its value. For example, a cached flow can skip a DROP at 10,000,000 bytes/s until it exceeds 12,500,000 bytes/s. To enforce the lower threshold, lower the corresponding cache limit below it or set `allow_time = 0` on every overlapping ALLOW. The loader and CLI warn about potential overlap by address family and protocol. Check addresses, ports and rule order yourself. Even above the cache limit, an earlier matching ALLOW wins the rescan.
+
+Put explicit source exemptions first, then rate DROPs, then ordinary service ALLOWs. Use separate rules to trigger on any threshold. Conditions in one rule must all match. Start with `block_time = 0` to observe drops before enabling bans. Even a flow rule with a positive block time can ban the entire source IP on the first matching packet. Allow for shared NAT, legitimate uploads and ACKs from clients downloading from the VPS. Verified outbound TCP and connected UDP replies bypass these counters.
+
+### Unconnected Outbound UDP
+
+The unconnected UDP bypass requires a local destination port inside the compiled outbound range (default `42000–43999`) and a matching unconnected UDP socket. The remote source port and public/private address classification do not select this path. Keep UDP listeners outside the reserved range.
+
+Unconnected outbound UDP shares flow accounting but uses its own source and local port counters. Its first tier drops packets above 10,000 PPS or 100 Mbps per flow, or 12,000 PPS or 120 Mbps per source. Dropped packets still count toward the source ban threshold of 20,000 PPS or 200 Mbps. A saturated local port bucket (24,000 PPS or 240 Mbps) drops before source accounting. Otherwise a matching explicit source ALLOW exempts the packet from both tiers and does not record a strike. These checks grant no IP shield.
+
+By default, the first hard excess only drops packets and preserves existing grants. A 300-second source ban requires another hard excess in the next one-second source window, at least 1,000 ms after the first excess in the previous window. An earlier packet in that second window can still be dropped without a ban. A quiet window or a full window of idle time after expiry breaks the sequence. Per-CPU builds require both observations on the same CPU. The ban itself applies across CPUs and protocols.
+
+In `src/common/config.h`, set `OUTBOUND_UDP_UNCONN_CONFIRM_MS` (1–1000) to adjust the minimum separation without changing the rate counters. `OUTBOUND_UDP_UNCONN_BLOCK_WINDOWS` defaults to 2. Setting it to 1 restores immediate bans and removes confirmation history. Rebuild and restart after changes. History is transient and independent of policy reloads and ban snapshots. Manual unblock also attempts to clear that source's unconnected UDP counter across CPUs. A missing counter pin produces a warning and does not prevent the unblock.
+
+## Ban Lifetime, Abuse Scoring and Statistics
+
+The default abuse counter is separate from the port scan counter. It combines TCP and UDP events per source IP across ports in a fixed 60-second window starting with the first scored packet. At 10 points it attempts a 1,800-second source ban across services.
+
+| `abuse_profile` | Threshold | Window | Ban duration |
+|---|---:|---:|---:|
+| `relaxed` | 14 | 60 s | 600 s |
+| `balanced` | 10 | 60 s | 1,800 s |
+| `strict` | 6 | 120 s | 3,600 s |
+
+Changing the profile leaves existing score windows and bans intact. The new threshold applies to existing scores. With abuse scoring enabled, the profile also sets the duration of new scan and junk bans where enabled.
+
+### Scoring & Exemption Summary
+
+| Signal | Weight / trigger | Cooldown & refund | Exempted / skipped when |
+|---|---|---|---|
+| **Malformed packet** (Stage 5/6: bad/optionless SYN, non-TFO SYN+Data, invalid QUIC) | `+3` | None / non-refundable | Non-blockable source or live IP shield (**not** bypassed by Stage 7 `src_ip` ALLOW) |
+| **Dropped orphan TCP** (Stage 7 non-ephemeral port, over global ACK budget) | `+2` | None / non-refundable | Non-blockable source, live IP shield, explicit `src_ip` ALLOW, or ACK passed under global budget |
+| **Half-open pure SYN** (Stage 7 listened port on cached ALLOW within cache limits) | `+2` | 3 s cooldown; `PASSIVE_ESTABLISHED_CB` refunds up to `4` | Non-blockable source, live IP shield, explicit `src_ip` ALLOW, `allow_time = 0`, or `sock_ops` inactive |
+| **Empty / short-reply close** (`sock_ops` `BPF_TCP_CLOSE`: `rx == 0` or `acked <= 16`) | `+2` | 2 s cooldown; real-exchange close refunds up to `4`; threshold revokes inbound shield & `udp_id` | Non-blockable source or live **outbound** IP shield; explicit `src_ip` ALLOW atomically clears pending empty-close points on Stage 7 |
+| **Port scan (`PORT_SCAN`)** (separate LRU: ≥ 3 distinct non-ephemeral ports in 600 s, last 2 remembered) | `3` strikes → ban | No refund; single-port or 2-port alternation does not advance | Non-blockable source, live IP shield, outbound ports `42000-43999`, explicit `src_ip` ALLOW, or DROP with `src_ip`/rate/`block_time > 0` |
+
+### `sock_ops` Callback Details
+
+* **Passive handshake refund (`BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB`)**: Refunds up to two pending SYN charges (4 points by default) for the source IP (IPv4-mapped IPv6 peers use the IPv4 score). Leaves malformed/orphan points, the scoring window, and the SYN cooldown unchanged. Never grants a cached flow or IP shield. Set `ABUSE_WEIGHT_HALF_SYN` to zero in `src/common/config.h` to disable just half-SYN scoring without disabling the other `sock_ops` features.
+* **Empty / short-reply close (`BPF_SOCK_OPS_STATE_CB` → `BPF_TCP_CLOSE`)**: Counts passive closes with `bytes_received == 0` or `bytes_acked <= 16` (`ABUSE_EMPTY_CONN_MAX_ACKED`) at most once every 2 seconds per source. Closes with a larger exchange refund up to two empty-close charges (4 points). Set `ABUSE_EMPTY_CONN_MAX_ACKED=0` to count only zero-receive closes, or `ABUSE_WEIGHT_EMPTY_CONN=0` to disable close scoring.
+* **Outbound shield warm-up (`BPF_SOCK_OPS_ACTIVE_ESTABLISHED_CB`)**: Refreshes the peer's outbound IP shield when the host completes an active outbound TCP handshake.
+
+Scoring does not emit a log for each point. Each counted packet has one verdict. For example, four invalid QUIC datagrams from a new, eligible source within the window produce three `QUIC_INVALID` drops under UDP and one `ABUSE_STRIKE` drop under FILTER on successful escalation. A failed ban attempt starts a 250 ms backoff (`ABUSE_STRIKE_FAILED`).
+
+### `block_time` / `allow_time` Interaction Matrix
+
+| Rule setting | Caching & shields | Automatic guards triggered / skipped |
+|---|---|---|
+| DROP, `block_time > 0` | Bans source directly for `block_time` s (ignores inbound shield on non-outbound ports) | Skips `PORT_SCAN` escalation; logs on ban application |
+| DROP, `block_time = 0` | Drop-only, no direct ban | Feeds `PORT_SCAN` outside `OUTBOUND_PORT_MIN..MAX` when no `src_ip` or rate condition is set; `log = true` is sampled at most once per second per rule |
+| ALLOW, `allow_time > 0` (TCP/UDP) | Mints `map_allow` + `map_allow_ip` inbound shield on established TCP; mints `map_allow` + `udp_id` only on open UDP (no IP shield) | Enables `HALF_SYN` scoring on listened SYNs (refunded on handshake); cached hits skip Stage 7 rules until `ALLOW_CACHE_MAX_*` is exceeded; active inbound shield exempts `PORT_SCAN` and Stage 5-7 abuse scoring (revoked on empty-close threshold); closed ports never cache and still feed `PORT_SCAN` |
+| ALLOW, `allow_time = 0` | No `map_allow` cache and no inbound shield | Skips `HALF_SYN` scoring; always evaluates Stage 7 rate rules; still drains pending `sock_ops` empty-close bans and feeds `PORT_SCAN` on closed ports |
+
+Explicit `src_ip`/`src_ip6` ALLOW rules (regardless of `allow_time`) additionally skip Stage 7 per-IP handshake rate limits, `PORT_SCAN`, `HALF_SYN`, and orphan scoring, and atomically refund pending `sock_ops` empty-close points (they do not bypass Stage 1 or Stage 5/6 prefilters).
+
+### Port Scan Policy & Ban Concurrency
+
+The default scan policy bans an unshielded peer for 1,800 seconds after three distinct destination ports in a 600-second window. The counter remembers only the last two ports that earned a strike. Repeated traffic to one port alone (or alternating between two ports) cannot reach the threshold. Eligible probes of closed host ports can also earn strikes on the allow path. TCP and UDP share the same destination port history. Scan bans use `PORT_SCAN` and `PORT_SCAN_FAILED` under FILTER with the same retry policy.
+
+The two scores live in separate LRU maps per address family. Eviction can discard a partial score. Concurrent packets can race on score updates, so thresholds are approximate under contention. A successful escalation clears its own score. Rule reloads do not reset the score maps and ban snapshots do not save them.
+
+Packets hitting an active ban drop before rule evaluation and leave the deadline unchanged. Concurrent automatic requests keep the longer deadline or an existing permanent ban. An explicit manual ban can replace either. After expiry, a new violation can start another ban before GC removes the old entry.
+
+The guard owner publishes the deadline and retires UDP admission and both IP grants before releasing the guard. Dynamic DROP rules with a positive block time, extreme handshake rates and confirmed unconnected UDP abuse can revoke grants even if the block write fails while holding the guard. A writer that cannot acquire the guard never revokes grants. A failed UDP attempt can retry while its claim still matches.
+
+### Statistics Accounting
+
+Cumulative logs include the entries restored at startup. For example, `Bans (total) total=160 restored=128 applied=32 cancelled=2` reports 128 restored entries plus 32 successful automatic ban writes since startup. The total counts both new bans and extensions; expiry and removal do not decrease it, so it does not represent the current active ban count.
+
+* `Logs dropped` counts failed event reservations in the 256 KiB ring buffer, excluding intentional sampling. It follows total or delta mode.
+* `restored` counts IPv4 and IPv6 entries successfully imported from the snapshot, including manual bans.
+* `total` is `restored + applied`. Manual edits during this run, exemptions, failed writes and cancelled requests do not increase it. In per-second mode, `Auto bans (delta)` reports only changes to `applied` and `cancelled` over the reporting interval.
+* `applied` counts new bans and extensions. A concurrent request covered by an existing deadline still counts as a packet drop and skips the ban write/event.
+* `cancelled` counts UDP claims that failed revalidation under the guard.
+* `busy`, `full` and `error` report contention, capacity/allocation failures, and other write errors.
+
+## Map Sizing & BPF Internals
+
+### Map Sizing
+
+Start with shared counters and measure on the deployment host. Per-CPU rate maps multiply value storage by the number of possible CPUs and change rate-limit semantics. Compare `memlock` in map FD information under `/proc/<loader-pid>/fdinfo`, counting each map ID once. Use `MEM_TIER` for general sizing and `block_max_entries` / `block6_max_entries` for the ban LRUs. Reducing capacity can evict active entries sooner. When `ENABLE_ALLOW_CACHE` is disabled, the two tuple maps request one entry each for CLI compatibility; IP shields retain their normal capacity.
+
+### XDP Attach Modes
+
+The default attach order is native (DRV), then generic (SKB) if native fails. `--skb` starts directly in generic mode. `--offload` tries hardware first, then native and generic modes. Hardware support depends on the driver, maps and helpers. `strict_attach` requires success on each target interface and still permits mode fallback. The loader warns on automatic SKB fallback (with the native failure errno) and remembers each interface's mode for detach.
+
+### BPF Loop Selection
+
+The [`Makefile`](../Makefile) checks the build host for Linux 5.18 or newer (`BPF_CPU=v4` requires Linux 6.6+). The instruction set and the rule loop are separate build choices.
+
+| Target kernel | Build settings for the rule scan |
+| --- | --- |
+| 6.6+ with kernel BTF | Defaults use `BPF_CPU=v4` and `USE_BPF_FOR`. |
+| 6.4–6.5 with kernel BTF | Use `BPF_CPU=v3` and keep `USE_BPF_FOR`. |
+| 5.18–6.3 or no readable `/sys/kernel/btf/vmlinux` | Disable `USE_BPF_FOR` in [`src/common/config.h`](../src/common/config.h) and keep `USE_NEW_LOOP` for `bpf_loop()`. Use `BPF_CPU=v3` below 6.6. |
+
+Clang 21+ targeting v4 can emit native acquire/release operations. For kernels or JITs without that support, define `DISABLE_BPF_ACQ_REL` in `src/common/config.h` or build for v3.
+
+When both macros are defined, `bpf_for` takes precedence. Disabling both selects a plain bounded loop. The pure SYN option parser also uses `bpf_loop()` independently of the rule scan. Check the actual build on the deployment kernel.
+
+Only packets reaching the rule scan pay its per-rule cost. Stage 2 checks source bans and optional IPv4 denies first. Verified outbound TCP and connected UDP replies bypass the scan, as do valid inbound cache hits. For other traffic the scan stops at the first match, the first unset slot or `MAX_FILTERS`. Preserve rule priority when ordering frequent matches.
+
+### Filter & LibBPF Logging
+
+The default build sends events through a 256 KiB ring buffer. A rule's `log` flag controls its own events. Independent defenses such as scan and abuse bans can still produce events with all rule logging flags off.
+
+* Cache hits skip rule logging. A newly cached TCP admission can log immediately. Other eligible ALLOW events, including UDP cache fills, are sampled at most once per second per rule slot.
+* Soft rule drops, shielded drops and drops from non-blockable sources share one sample per second per rule slot across IPv4 and IPv6. Failed ban writes have a separate one-second window per slot. The outbound log cache is reserved for outbound bypass events.
+* An existing sufficient ban suppresses duplicate ban events. Intentional sampling does not increment `Logs dropped`.
+* On orderly shutdown or startup rollback, the loader attempts to detach XDP before draining queued events (bounded at 4,096 events). A forced kill can lose queued logs.
+* There is no global log rate limit. Monitor disk usage on busy hosts. To disable event logging at build time, comment out `ENABLE_FILTER_LOGGING` in `src/common/config.h`.
+* Start the loader with `-v 5` or higher to retain LibBPF diagnostics during load and attachment.

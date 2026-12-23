@@ -1,0 +1,144 @@
+# Operations, CLI & Troubleshooting
+
+This guide covers host preflight checks, configuration auditing, systemd/logrotate operations, runtime CLI tools (`xdpfw`, `xdpfw-add`, `xdpfw-del`), common false-positive tuning, and FAQ.
+
+## Host Preflight & Configuration Audit
+
+### Host Preflight (`make check-host`)
+
+With outbound bypass enabled, the loader requires `net.ipv4.ip_local_port_range` to fit entirely within the compiled range (default `42000–43999`), plus `net.ipv4.tcp_timestamps=1` and `net.ipv4.tcp_tw_reuse=1` by default. Keep service listeners out of the entire reserved range.
+
+Run `make check-host` on the target VPS with the same `BPF_CPU` and `OUTBOUND_PORT_MIN/MAX` overrides as the build. It checks kernel version, NAT/DNAT conflicts, listening port overlaps, outbound sysctls, `/sys/fs/bpf` (`bpffs`), `/sys/fs/cgroup` (`cgroup2fs` when `ENABLE_SOCKOPS` is enabled), and `bpftool` helper support. Blocking mismatches return nonzero.
+
+### Configuration Audit (`xdpfw --audit`)
+
+Run `xdpfw --audit -c /etc/xdpfw/xdpfw.conf` on the target host. It validates the configuration and local interface addresses without attaching XDP or changing maps. Warnings and errors return nonzero.
+
+Audit and publication both check for zero maximum TTL/Hop Limit, zero-only port ranges, Stage 1 bogon ranges (`0.0.0.0/8`, `127.0.0.0/8`, `224.0.0.0/3`), TCP flag combinations rejected by prefilters, shadowed/dead rules, ICMP `allow_time`, outbound port overlap, and short `block_time` skipping `PORT_SCAN`. Publication skips unreachable rules while preserving original configuration indices in logs.
+
+## Common False-Positive & Conflict Tuning
+
+Use this table to diagnose and tune legitimate Web, proxy, VPN, or container traffic:
+
+| Scenario / Symptom | Root Cause | Recommended Fix |
+|---|---|---|
+| **UDP 443 proxy/VPN blocked** (WireGuard, Hysteria2, TUIC) | Stage 6 `ENABLE_QUIC_PREFILTER` runs before Stage 7 allowlists and scores non-QUIC UDP 443 as `+3` malformed (`QUIC_INVALID`) | Comment out `ENABLE_QUIC_PREFILTER` or remove `443` from `QUIC_UDP_PORTS` in `src/common/config.h` and rebuild |
+| **1G VPS high-speed QUIC / proxy UDP download stutters or bans CDN** | Unconnected outbound UDP (`[unconn]`) hits default Tier 1 (100/120 Mbps `UDP_UNCONN_SOFT`) or Tier 2 (200 Mbps `UDP_UNCONN_HARD`) | Raise `OUTBOUND_UDP_UNCONN_MAX_*_BPS` in `src/common/config.h` to fit link speed, or set `OUTBOUND_UDP_UNCONN_BLOCK_TIME = 0` |
+| **High-speed inbound TCP download drops out of `ALLOW_CACHE`** | Flow > 100 Mbps or IP > 200 Mbps exceeds `ALLOW_CACHE_MAX_*_BPS` (evicting cache and revoking inbound shield) | Raise `ALLOW_CACHE_MAX_FLOW_BPS` / `ALLOW_CACHE_MAX_IP_BPS` (keep `<=` any custom Stage 7 rate-DROP rules) |
+| **Docker bridge / DNAT / TPROXY forwarded ports fail or ban clients** | XDP runs before `PREROUTING`, so host `bpf_skc_lookup_tcp` finds no host socket (`CLOSED_PORT` / `PORT_SCAN`) | Disable `ENABLE_TCP_INBOUND_SOCK_CHECK` (and `PORT_SCAN_STRIKES = 0` if needed), or use host networking |
+| **Large UDP / tunnel downloads stall while small packets work** | Stage 1 drops all IP fragments (`L3_FRAG`) and PMTUD ICMP may be blocked by catch-all DROP | Allow PMTUD ICMP (`v4 type 3 code 4`, `v6 type 2`) before final DROP and lower tunnel MTU (e.g. `1280`–`1400`) |
+| **HTTP/3 Happy Eyeballs or TCP health probes trigger `[ABUSE]`** | Abandoned TCP SYNs (`HALF_SYN`) or zero-byte/short-reply closes (`EMPTY_CONN`) from CGNAT/probes | Put known probe IPs in an explicit `src_ip` ALLOW rule; switch `abuse_profile = "relaxed"`; or tune `ABUSE_WEIGHT_HALF_SYN` / `ABUSE_WEIGHT_EMPTY_CONN` / `ABUSE_EMPTY_CONN_MAX_ACKED` |
+| **Late outbound UDP/TCP replies trigger catch-all DROP bans** | Catch-all DROP uses `block_time > 0` without a non-blocking guard for `42000-43999` | Set catch-all DROP `block_time = 0` (lets scanners still escalate to `PORT_SCAN`), and/or add non-blocking `42000-43999` rules before it |
+| **IPsec (ESP/AH), GRE, SCTP, or 802.1Q VLAN dropped** | Stage 3 accepts only direct TCP, UDP and family ICMP (`L3_PROTO`) | Out of scope for host-local TCP/UDP/ICMP mode (WireGuard over UDP works normally) |
+
+## Upgrading, systemd & Log Rotation
+
+### Upgrading
+
+Rebuild and install `xdpfw`, `xdpfw-add`, `xdpfw-del` and `xdp_prog.o` together, then restart the service. The loader and CLI validate pinned map ABI sizes on open.
+
+`make install` preserves existing `/etc/systemd/system/xdpfw.service` and `/etc/logrotate.d/xdpfw` and warns when they differ from [`other/xdpfw.service`](../other/xdpfw.service) or [`other/xdpfw.logrotate`](../other/xdpfw.logrotate). After updating the systemd unit, run `systemctl daemon-reload` before restarting.
+
+* **Crash recovery**: The shipped unit uses `RuntimeDirectory=xdpfw` and `ExecStopPost=/usr/bin/xdpfw --cleanup-service`, verifying the program and its private stats map before detaching through libxdp.
+* **`sock_ops` pin**: When attached, `xdpfw_sockops` is pinned at `/sys/fs/bpf/xdpfw/sockops_link_<stats_map_id>` independently of `pin_maps`. Check `systemctl status xdpfw` for `sock_ops disabled` and `journalctl -u xdpfw -b` for startup warnings.
+* **Notification & retries**: `Type=notify` waits for `READY=1`. Abnormal termination retries after 5s (up to 15 starts per 120s); exit 75 (pending local addresses or missing required interfaces) also retries.
+* **Stdout & logrotate**: The unit sets `StandardOutput=null` and `StandardError=journal` by default; to send events and `[STATS]` to `journalctl -u xdpfw`, set `StandardOutput=journal` and `log_file = "";`. The shipped [`other/xdpfw.logrotate`](../other/xdpfw.logrotate) uses `create 0640 root root` and relies on the daemon's automatic inode-change reopen (`copytruncate` is only needed when redirecting stdout to the file).
+
+### Startup, Reloads & Ban Snapshots
+
+* **`systemctl reload xdpfw`** sends SIGHUP asynchronously. Changes to `interface`, `strict_attach`, `pin_maps`, `preserve_blocks`, `block_max_entries`, `block6_max_entries`, or frozen `my_ips`/`my_ip6s` require a restart (reflected in `systemctl status xdpfw`).
+* **Ban GC**: IPv4 and IPv6 bans use separate LRU maps. Expired bans stop matching immediately; the loader reclaims them in batches and speeds up GC at 80%/90%/95% occupancy.
+* **Persistent snapshots (`preserve_blocks`)**: `0` off, `1` permanent bans, `2` all active bans. Stored in `/var/lib/xdpfw-state/<instance>/blocks` (0600), keyed by resolved config path and sorted interface names. Same-boot restarts preserve exact monotonic deadlines; cross-boot restarts subtract elapsed wall time (skipping temporary bans if the host clock moved backwards). Legacy path-only snapshots can be migrated offline with `sudo xdpfw --migrate-blocks -c /etc/xdpfw/xdpfw.conf`.
+* **Atomic rule bank switching**: Writers fill the inactive bank and flip `map_policy` only after all writes succeed. Changing the compiled rule table invalidates cached flows and rule-derived IP shields while keeping outbound shields, active bans, rate counters, scan history and abuse scores intact. An unchanged table preserves all caches.
+* **Serialization**: The loader and CLI writers serialize changes with `/run/xdpfw.lock`. Successful reloads replace `--ephemeral` mode 0 CLI edits with the file's rules.
+
+## `xdpfw` CLI Usage
+
+| Flag | Default | Description |
+| ---- | ------- | ----------- |
+| `-c, --config` | `/etc/xdpfw/xdpfw.conf` | Path to the config file. |
+| `-o, --offload` | N/A | Attempt hardware/offload XDP mode first. |
+| `-s, --skb` | N/A | Force SKB/generic XDP mode instead of DRV/native. |
+| `-t, --time` | N/A | Run for N seconds before exiting. |
+| `-l, --list` | N/A | Print configuration from disk with CLI overrides. |
+| `-a, --audit` | N/A | Audit config and local addresses (warnings/errors return nonzero). |
+| `--migrate-blocks` | N/A | Migrate legacy block snapshot to the configured interface list and exit. |
+| `-h, --help` | N/A | Print help message. |
+
+Config override flags: `-v/--verbose`, `--log-file`, `-i/--interface`, `-p/--pin-maps`, `-u/--update-time`, `-n/--no-stats`, `--stats-ps`, `--stdout-ut`.
+
+## `xdpfw-add` & `xdpfw-del` Utilities
+
+When `pin_maps = true`, `xdpfw-add` and `xdpfw-del` manage live rules, static IPv4 ranges, single-IP bans, manual GC, and cache eviction without restarting `xdpfw`.
+
+* Manual blocking (`xdpfw-add -m 2`) installs the ban, revokes UDP admission and IP shields, and resets peer strike histories.
+* Manual unblocking (`xdpfw-del -m 2`) revokes grants and resets peer abuse, scan, and unconnected UDP confirmation histories before removing the ban.
+
+### General Arguments
+
+| Flag | Example | Description |
+| ---- | ------- | ----------- |
+| `-c, --cfg` | `-c ./local/conf` | Config file for mode 0 and saved range edits (default `/etc/xdpfw/xdpfw.conf`). |
+| `-s, --save` | `-s` | Save changes to config file (default on in mode 0; optional in mode 1). |
+| `--ephemeral` | `--ephemeral` | Update live filters in mode 0 without saving (replaced by next reload or mode 0 edit). |
+| `-m, --mode` | `-m 2` | `0` = dynamic filters, `1` = static IPv4 CIDR drops, `2` = source IP block list. `xdpfw-del` also supports `3` = manual GC sweep and `4` = evict a source's shield and cached flows. |
+| `-i, --idx` | `-i 3` | 1-based filter index (`xdpfw-add -i` replaces rule and requires `--action`; `xdpfw-del -i` deletes). |
+| `-d, --ip` | `-d 192.168.1.0/24` | IP range or source IP for modes 1, 2, or 4. |
+| `-v, --v6` | `-v` | Use IPv6 for mode 2 or `xdpfw-del` mode 4. |
+
+### `xdpfw-add` Rule & Ban Options
+
+Mode 0 appends by default (use `--insert-before N` to insert before an existing rule). Unreachable enabled rules are rejected before writing maps or saving.
+
+```bash
+# Insert a non-blocking TCP drop rule before rule #1
+sudo xdpfw-add --insert-before 1 --tcp 1 --tdport 8080 --action 0 --block-time 0
+
+# Manually ban an IPv4 address for 1 hour (omit -e or use 0 for permanent)
+sudo xdpfw-add -m 2 -d 198.51.100.10 -e 3600
+```
+
+| Flag | Description |
+|---|---|
+| `-e, --expires` | Mode 2 ban duration in seconds (`0` or omitted = permanent). |
+| `--match-all` | Explicitly create a mode 0 rule with no match conditions (catch-all). |
+| `--insert-before` | Insert before existing 1-based mode 0 index (conflicts with `-i`). |
+| `--enabled`, `--action`, `--log`, `--block-time`, `--allow-time` | Rule control fields. |
+| `--sip`, `--dip`, `--sip6`, `--dip6`, `--min-ttl`, `--max-ttl`, `--min-len`, `--max-len`, `--tos` | IP match conditions. |
+| `--ip-pps`, `--ip-bps`, `--flow-pps`, `--flow-bps` | Rate match conditions. |
+| `--tcp`, `--tsport`, `--tdport`, `--urg`, `--ack`, `--rst`, `--psh`, `--syn`, `--fin`, `--ece`, `--cwr` | TCP match conditions. |
+| `--udp`, `--usport`, `--udport`, `--icmp`, `--code`, `--type` | UDP and ICMP match conditions. |
+
+### Static IPv4 Source Denies (Mode 1)
+
+Requires `#define ENABLE_IP_RANGE_DROP` in `src/common/config.h`. Stage 2 checks `map_range_drop` before allowlists, caches, shields, and outbound bypass—never add your management IP or `0.0.0.0/0`.
+
+```bash
+sudo xdpfw-add -m 1 -d 203.0.113.0/24 -s
+sudo xdpfw-del -m 1 -d 203.0.113.0/24 -s
+```
+
+Host bits are masked (`192.0.2.42/24` → `192.0.2.0/24`). Static prefixes have no expiry and are not managed by GC or `preserve_blocks`.
+
+### Manual GC and IPv4 `/24` Prefix Statistics (`xdpfw-del -m 3`)
+
+```bash
+sudo xdpfw-del -m 3
+sudo xdpfw-del -m 3 --prefix-stats
+```
+
+Runs GC across pinned ban, shield, and flow maps. `-p` / `--prefix-stats` ranks up to ten IPv4 `/24` networks by active single-address bans and reports density (`active / 256`).
+
+## F.A.Q.
+
+### Error loading shared libraries (`libxdp.so.1`)
+When built with `LIBXDP_STATIC=0` (`--no-static`), install LibXDP/LibBPF system packages or run `make libxdp && sudo make libxdp_install && sudo ldconfig`.
+
+### Error related to toolchain hardening (`__stack_chk_fail`)
+Pass `-fno-stack-protector` to Clang when building LibBPF and the firewall (see upstream issue [#38](https://github.com/gamemann/XDP-Firewall/issues/38)).
+
+### Can XDP distinguish an NGINX 444 from a 200 or 403?
+XDP only sees incoming packets and cannot inspect encrypted HTTP responses. However, with `ENABLE_ABUSE_EMPTY_CONN` enabled, the `sock_ops` `BPF_TCP_CLOSE` callback detects passive connections closed with zero received bytes or `<= 16` acknowledged server bytes (such as NGINX `return 444` or `ssl_reject_handshake` TLS Alerts) and scores them in `map_abuse`. For L7 status-based bans, combine access logs (e.g. Fail2Ban) with `xdpfw-add -m 2`.
+
+### Does the firewall track connections?
+Outbound bypass and inbound checks consult local kernel sockets (`bpf_skc_lookup_tcp` / `bpf_sk_lookup_udp`), and BPF maps store expiring grants, bans and rate windows. It does not reconstruct connection state for forwarded/DNAT traffic.
