@@ -134,11 +134,11 @@ sudo xdpfw-del -m 3 --prefix-stats
 ### 编译报错 `A call to built-in function '__stack_chk_fail' is not supported`
 工具链默认开启了栈保护 hardening，编译 LibBPF 和本项目时传入 `-fno-stack-protector` 即可（见上游 issue [#38](https://github.com/gamemann/XDP-Firewall/issues/38)）。
 
-### XDP 能识别 NGINX `return 444` 或 `iptables`/`ipset` `DROP` 吗？
-可以——两套互补的 `sock_ops` 联动机制会自动把持续触发拒连的源 IP 提权到 Stage 2 XDP 封禁：
+### XDP 能联动下游防火墙或应用层拒连（NGINX 444、Fail2Ban、`iptables`/`ufw`/WAF 等）吗？
+可以——XDP 无需解密应用层载荷，两套互补的 `sock_ops` 机制就能把**任意**本地防火墙、反代、WAF 或 IPS 触发的持续拒连自动提权到 Stage 2 XDP 封禁：
 
-* **应用层拒连（NGINX `return 444` / `ssl_reject_handshake`）**：XDP 看不到加密后的 HTTP 状态码，但开启 `ENABLE_ABUSE_EMPTY_CONN` 后，`sock_ops` 的 `BPF_TCP_CLOSE` 回调会捕获“0 字节请求或服务端已确认回复 ≤ 16 字节即断开”的被动连接（`+2` 分，2s 冷却），累计达阈值自动写入 `map_block`。
-* **Netfilter `iptables`/`nftables`/`ipset` `DROP` 或 `REJECT`**：XDP 在 Netfilter `INPUT` 之前执行，发往监听端口且命中 `allow_time > 0` 规则的纯 SYN 会在 XDP 侧先记 `+2` 分（`HALF_SYN`，3s 冷却）；随后该 SYN 被 `iptables`/`ipset` 丢弃或拒绝，内核 TCP 协议栈无法完成三次握手、`BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB` 永不退分——对方重试几次后即自动提权到 XDP Stage 2 `map_block` 封禁，相当于把 Netfilter 丢包自动卸载到网卡驱动层。（前提是对应 ALLOW 规则开启了 `allow_time > 0` 且未命中显式 `src_ip` 白名单；若由 Fail2Ban 主动封禁，直接调用 `xdpfw-add -m 2` 一步到位更快。）
+* **应用层直接断连 / 极短回包（`ENABLE_ABUSE_EMPTY_CONN`）**：任何反代、WAF 或服务（如 NGINX `return 444` / `ssl_reject_handshake`、HAProxy/Caddy/Envoy TLS 拒握、SSH 认证前断开等）只要在被动 TCP 连接上以“0 字节请求或服务端已确认回复 ≤ 16 字节”结束连接，就会被 `sock_ops` `BPF_TCP_CLOSE` 计 `+2` 分（2s 冷却），累计达阈值自动写入 `map_block`。
+* **宿主机防火墙 / IPS 丢包或拒绝（`ENABLE_ABUSE_HALF_SYN`）**：XDP 在 Netfilter `INPUT` 之前执行，由 `iptables`/`nftables`/`ipset`/`ufw`/`firewalld` 或 Fail2Ban 下发的拦截规则只要在握手前丢弃或拒绝发往 `allow_time > 0` 监听端口的纯 SYN，就会导致 `BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB` 永不退还 XDP 侧的 `+2` 半连接分（3s 冷却）——对方重试几次后即自动提权到 Stage 2 XDP 封禁，把后续丢包直接卸载到网卡驱动层。（前提是对应 ALLOW 规则开启了 `allow_time > 0` 且未命中显式 `src_ip` 白名单；Fail2Ban/CrowdSec 亦可直接调用 `xdpfw-add -m 2` 实现首包即封。）
 
 ### 防火墙会跟踪连接状态吗？
 出站旁路与入站校验会直接查询宿主机内核 socket（`bpf_skc_lookup_tcp` / `bpf_sk_lookup_udp`），并用 BPF Map 维护带过期时间的缓存、护盾、封禁与速率窗口；但不对转发/DNAT 流量重建连接状态。
