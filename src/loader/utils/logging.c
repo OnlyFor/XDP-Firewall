@@ -661,11 +661,22 @@ int hdl_filters_rb_event(void* ctx, void* data, size_t sz)
         u32 block_time = e->rule_time;
         if (!block_time)
         {
-#if defined(ENABLE_ABUSE_STRIKES) && defined(JUNK_FILTER_BLOCK_TIME) && (JUNK_FILTER_BLOCK_TIME > 0)
-            block_time = abuse_cfg_for_profile(cfg ? cfg->abuse_profile : 0).block_time;
-#elif defined(JUNK_FILTER_BLOCK_TIME)
-            block_time = JUNK_FILTER_BLOCK_TIME;
+            if (e->protocol == IPPROTO_UDP)
+            {
+#if defined(ENABLE_ABUSE_STRIKES) && defined(UDP_JUNK_BLOCK_TIME) && (UDP_JUNK_BLOCK_TIME > 0)
+                block_time = abuse_cfg_for_profile(cfg ? cfg->abuse_profile : 0).block_time;
+#elif defined(UDP_JUNK_BLOCK_TIME)
+                block_time = UDP_JUNK_BLOCK_TIME;
 #endif
+            }
+            else
+            {
+#if defined(ENABLE_ABUSE_STRIKES) && defined(JUNK_FILTER_BLOCK_TIME) && (JUNK_FILTER_BLOCK_TIME > 0)
+                block_time = abuse_cfg_for_profile(cfg ? cfg->abuse_profile : 0).block_time;
+#elif defined(JUNK_FILTER_BLOCK_TIME)
+                block_time = JUNK_FILTER_BLOCK_TIME;
+#endif
+            }
         }
         log_event_msg(cfg, "[JUNK %u:%s] Blocked %s packet '%s:%d' => '%s:%d' (Junk Block Time => %u, length => %d)...",
                       reason, meta->name, protocol_str,

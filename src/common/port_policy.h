@@ -19,7 +19,7 @@
 #define JUNK_PORT_EXEMPT(sport, dport) IS_OUTBOUND_PORT(dport)
 #define TCP_SYNACK_REFLECTION(dport) (!IS_OUTBOUND_PORT(dport))
 #else
-#define JUNK_PORT_EXEMPT(sport, dport) ((sport) == DNS_REPLY_PORT)
+#define JUNK_PORT_EXEMPT(sport, dport) ((sport) == DNS_REPLY_PORT && (dport) >= 1024)
 #define TCP_SYNACK_REFLECTION(dport) ((dport) < 1024 && (dport) != DNS_REPLY_PORT)
 #endif
 
