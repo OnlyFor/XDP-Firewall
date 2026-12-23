@@ -610,6 +610,20 @@ ICMPv4 and ICMPv6 share numeric `icmp_type` and `icmp_code` filters. Type 3 mean
 
 #### Packet processing and deployment limits
 
+Packet pipeline overview (evaluated in order; first drop or fast-path allow terminates processing):
+
+| Stage | Scope & checks | Verdict / effect | Bypassed by `src_ip` ALLOW? |
+|---|---|---|---|
+| **Stage 0** | Ethernet & ARP (`ENABLE_ARP_FILTER`: RFC 826 sanity, target IP in `my_ips`) | Drop invalid/foreign ARP; pass valid ARP | No |
+| **Stage 1** | L3 IPv4/IPv6 sanity, bogons (`0.0.0.0/8`, `127.0.0.0/8`, `>=224.0.0.0/3`, `::1`, `ff00::/8`), **all IP fragments**, local dst (`my_ips`/`my_ip6s`) | Drop only (never bans) | No |
+| **Stage 2** | Active source ban (`map_block`/`map_block6`) & static IPv4 CIDR trie (`map_range_drop`) | Immediate `XDP_DROP` (read-only hot path) | No |
+| **Stage 3** | L4 protocol whitelist (TCP, UDP, family ICMP only) | Drop other L4 protocols / IPv6 ext chains | No |
+| **Stage 4** | ICMP/ICMPv6 bounds, NDP (`ENABLE_NDP_FILTER`: RA/NS/NA pass), global ICMP rate limits | Pass valid NDP; drop invalid/over-limit ICMP | No |
+| **Stage 5** | TCP bounds, IPv4 options, multicast/broadcast, zero port, `TCP_JUNK_PORTS`, `TCP_SYNACK_REFLECTION`, `TCP_SYN_SPOOF_SPORTS`, invalid flags, pure-SYN MSS/modern options & TFO data, global SYN RL | Drop (junk ports ban; malformed SYNs add `+3` abuse) | No |
+| **Stage 6** | UDP bounds, IPv4 options, multicast/broadcast, zero port, `UDP_JUNK_PORTS`, `UDP_AMP_SPORTS`, `ENABLE_QUIC_PREFILTER` (UDP 443 QUIC v1/v2) | Drop (junk ports ban; invalid QUIC adds `+3` abuse) | No |
+| **Fast Path** | Outbound bypass (`OUTBOUND_PORT_MIN..MAX`: connected TCP/UDP grants 300s outbound shield; unconnected UDP uses Tier 1/2 rate limits) & 5-tuple `map_allow` cache (below `ALLOW_CACHE_MAX_*`) | Immediate `XDP_PASS` (skips Stage 7) | N/A |
+| **Stage 7** | Dynamic rules (`filters`, first match wins) → per-IP SYN/QUIC/ICMP RL → `sock_ops` pending ban drain → inbound TCP/UDP socket checks, `PORT_SCAN`, `HALF_SYN`, orphan TCP → `map_allow`/shield minting | `XDP_PASS` or `XDP_DROP` (with optional ban) | Yes (skips Stage 7 guards & refunds empty-close points) |
+
 The loader targets host-local services. An Ethernet VLAN tag still visible
 at XDP does not match the supported EtherTypes. Stage 3 accepts direct
 TCP, UDP and family-specific ICMP. GRE, ESP, SCTP and IPv6 extension
@@ -722,6 +736,16 @@ At 10 points it attempts a 1,800-second source ban across services.
 Changing the profile leaves existing score windows and bans intact.
 The new threshold applies to existing scores. With abuse scoring enabled,
 the profile also sets the duration of new scan and junk bans where enabled.
+
+Scoring & exemption summary:
+
+| Signal | Weight / trigger | Cooldown & refund | Exempted / skipped when |
+|---|---|---|---|
+| **Malformed packet** (Stage 5/6: bad/optionless SYN, non-TFO SYN+Data, invalid QUIC) | `+3` | None / non-refundable | Non-blockable source or live IP shield (**not** bypassed by Stage 7 `src_ip` ALLOW) |
+| **Dropped orphan TCP** (Stage 7 non-ephemeral port, over global ACK budget) | `+2` | None / non-refundable | Non-blockable source, live IP shield, explicit `src_ip` ALLOW, or ACK passed under global budget |
+| **Half-open pure SYN** (Stage 7 listened port on cached ALLOW within cache limits) | `+2` | 3 s cooldown; `PASSIVE_ESTABLISHED_CB` refunds up to `4` | Non-blockable source, live IP shield, explicit `src_ip` ALLOW, `allow_time = 0`, or `sock_ops` inactive |
+| **Empty / short-reply close** (`sock_ops` `BPF_TCP_CLOSE`: `rx == 0` or `acked <= 16`) | `+2` | 2 s cooldown; real-exchange close refunds up to `4`; threshold revokes inbound shield & `udp_id` | Non-blockable source or live **outbound** IP shield; explicit `src_ip` ALLOW atomically clears pending empty-close points on Stage 7 |
+| **Port scan (`PORT_SCAN`)** (separate LRU: ≥ 3 distinct non-ephemeral ports in 600 s, last 2 remembered) | `3` strikes → ban | No refund; single-port or 2-port alternation does not advance | Non-blockable source, live IP shield, outbound ports `42000-43999`, explicit `src_ip` ALLOW, or DROP with `src_ip`/rate/`block_time > 0` |
 
 * Rejected SYN options, optionless SYNs, SYN data without a recognized
   cookie and invalid QUIC headers add 3 points per packet.
