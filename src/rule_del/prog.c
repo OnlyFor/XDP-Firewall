@@ -388,6 +388,11 @@ int main(int argc, char *argv[])
         {
             cli.save = 0;
         }
+        else if (!cli.save)
+        {
+            fprintf(stderr, "[WARNING] Updated live ip_drop_ranges without -s/--save; "
+                            "next reload or restart will restore entries from '%s'.\n", cli.cfg_file);
+        }
     }
     // Handle block map mode.
     else if (cli.mode == 2)

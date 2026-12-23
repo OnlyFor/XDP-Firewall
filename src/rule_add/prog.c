@@ -331,6 +331,11 @@ int main(int argc, char *argv[])
         {
             cli.save = 0;
         }
+        if (!cli.save)
+        {
+            fprintf(stderr, "[WARNING] Updated live ip_drop_ranges without -s/--save; "
+                            "next reload or restart will restore entries from '%s'.\n", cli.cfg_file);
+        }
         printf("Added IP range '%s' to IP range drop map...\n", cli.ip);
 
     }

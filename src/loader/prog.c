@@ -881,6 +881,20 @@ int main(int argc, char *argv[])
     if (cli.audit)
     {
         int warnings = audit_config(&cfg);
+        for (int i = 0; i < cfg.interfaces_cnt; i++)
+        {
+            if (cfg.interfaces[i] && if_nametoindex(cfg.interfaces[i]) == 0)
+            {
+                fprintf(stderr, "[WARNING] [audit] Configured interface '%s' does not exist on this host.\n",
+                        cfg.interfaces[i]);
+                warnings++;
+            }
+        }
+        if (access(XDP_OBJ_PATH, R_OK) != 0)
+        {
+            fprintf(stderr, "[INFO] [audit] XDP object '%s' is not readable yet (run 'make install' before starting xdpfw).\n",
+                    XDP_OBJ_PATH);
+        }
         if (warnings == 0)
         {
             printf("Audit passed: no issues found.\n");

@@ -154,7 +154,16 @@ void log_sync_sink(const char* log_path)
         }
     }
 
-    if (log_sink.stdout_same) ensure_log_append(STDOUT_FILENO);
+    if (log_sink.stdout_same)
+    {
+        ensure_log_append(STDOUT_FILENO);
+        if (!same_path)
+        {
+            fprintf(stderr, "[WARNING] stdout and log_file ('%s') point to the same file; "
+                            "logrotate 'create' cannot reopen stdout automatically (use StandardOutput=null or copytruncate).\n",
+                    log_sink.path);
+        }
+    }
     if (log_sink.stderr_same) ensure_log_append(STDERR_FILENO);
 
     if (log_sink.fp && log_sink.stdout_same && log_sink.stderr_same)
@@ -682,7 +691,7 @@ int hdl_filters_rb_event(void* ctx, void* data, size_t sz)
         shield_note = " [non-blockable]";
     }
 
-    log_event_msg(cfg, "[FILTER %d] %s %s packet '%s:%d' => '%s:%d' (IP PPS => %llu, IP BPS => %llu, Flow PPS => %llu, Flow BPS => %llu Filter Block Time => %d%s, Filter Allow Time => %d, length => %d)...", cfg_idx + 1, action, protocol_str, src_ip_str, ntohs(e->src_port), dst_ip_str, ntohs(e->dst_port), e->ip_pps, e->ip_bps, e->flow_pps, e->flow_bps, block_time, shield_note, allow_time, e->length);
+    log_event_msg(cfg, "[FILTER %d] %s %s packet '%s:%d' => '%s:%d' (IP PPS => %llu, IP BPS => %llu, Flow PPS => %llu, Flow BPS => %llu, Filter Block Time => %d%s, Filter Allow Time => %d, length => %d)...", cfg_idx + 1, action, protocol_str, src_ip_str, ntohs(e->src_port), dst_ip_str, ntohs(e->dst_port), e->ip_pps, e->ip_bps, e->flow_pps, e->flow_bps, block_time, shield_note, allow_time, e->length);
 
     return 0;
 }
