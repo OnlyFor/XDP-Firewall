@@ -521,10 +521,10 @@ tune-sysctl:
 install:
 	mkdir -p $(ETC_DIR)
 
-	@if [ ! -e $(ETC_DIR)/xdpfw.conf ]; then cp xdpfw.conf.example $(ETC_DIR)/xdpfw.conf; fi
+	@if [ ! -e $(ETC_DIR)/xdpfw.conf ]; then install -m 0644 xdpfw.conf.example $(ETC_DIR)/xdpfw.conf; fi
 
 	@if [ ! -e /etc/systemd/system/xdpfw.service ] || [ "$(FORCE_UNIT)" = "1" ]; then \
-		cp other/xdpfw.service /etc/systemd/system/xdpfw.service; \
+		install -m 0644 other/xdpfw.service /etc/systemd/system/xdpfw.service; \
 		if [ "$(FORCE_UNIT)" = "1" ]; then \
 			echo "[INFO] Overwrote /etc/systemd/system/xdpfw.service (FORCE_UNIT=1); run 'systemctl daemon-reload' before restarting." >&2; \
 		fi; \
@@ -534,7 +534,7 @@ install:
 
 	@if [ -d /etc/logrotate.d ]; then \
 		if [ ! -e /etc/logrotate.d/xdpfw ]; then \
-			cp other/xdpfw.logrotate /etc/logrotate.d/xdpfw; \
+			install -m 0644 other/xdpfw.logrotate /etc/logrotate.d/xdpfw; \
 		elif ! cmp -s other/xdpfw.logrotate /etc/logrotate.d/xdpfw; then \
 			echo "[WARNING] /etc/logrotate.d/xdpfw differs from other/xdpfw.logrotate; review and update it if needed." >&2; \
 		fi; \

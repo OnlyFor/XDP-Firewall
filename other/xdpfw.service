@@ -11,6 +11,8 @@ StartLimitBurst=15
 
 Type=notify
 IPAccounting=yes
+OOMScoreAdjust=-500
+TimeoutStopSec=30s
 
 # reduce memory
 Environment="DBUS_VERBOSE=0"
