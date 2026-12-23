@@ -9,42 +9,43 @@ This developer guide maps every directory and file under [`src/`](../src/), expl
 The repository builds **one BPF object** (`xdp_prog.o`) and **three userspace binaries** (`xdpfw`, `xdpfw-add`, `xdpfw-del`) that share a single header-only policy contract in `src/common/` and a shared userspace utility layer in `src/loader/utils/`:
 
 ```text
-src/common/  (Single source of truth via all.h; keeps XDP runtime & userspace audit/pruning identical)
-   │  ├── config.h / config_check.h (compile-time toggles, port lists, thresholds & static asserts)
-   │  ├── constants.h / int_types.h / types.h (global constants & shared BPF/userspace ABI structs)
-   │  ├── reasons.h (XDP_REASON_TABLE verdict enums, layers & display strings)
-   │  └── ip_policy.h / port_policy.h / tcp_policy.h / rate_limits.h (shared L3/L4 policy predicates)
-   │
-   ├──► src/xdp/  (BPF data plane -> build/xdp/xdp_prog.o, layered bottom-up)
-   │       ├── [Base]    maps.h (all BPF maps & .rodata.cfg)
-   │       │     └──► helpers.h (local IP/generation/atomics; includes the 5 submodules below in order)
-   │       │           ├── pps_rl.h / tuple.h (1s PPS RL buckets, socket lookup tuples)
-   │       │           ├── block.h (bans, PORT_SCAN, map_abuse, sock_ops scoring)
-   │       │           ├── inbound.h (socket/SYN-cookie, allow cache, udp_id)
-   │       │           └── outbound.h (host outbound bypass & unconn UDP limits)
-   │       ├── [Support] stats.{h,c} (per-CPU verdict & per-rule hit counters)
-   │       │             logging.{h,c} (256 KiB ringbuf events; uses maps.h/helpers.h)
-   │       ├── [Policy]  rl.{h,c} (Stage 7 IP/flow rate updates; uses maps.h/helpers.h)
-   │       │             rule.{h,c} (Stage 7 rule matching loop; uses maps.h/logging.h)
-   │       │             prefilter.h (Stages 0/2/4/5/6; uses maps.h/helpers.h/stats.h)
-   │       │             stage7.h (Stage 7 post-rule guards; uses maps.h/helpers.h/stats.h/rule.h)
-   │       └── [Entry]   prog.c (aggregates above: SEC("xdp_prog") pipeline + SEC("sockops"))
-   │
-   ├──► src/loader/utils/  (Shared userspace library linked by all 3 binaries)
-   │       ├──► src/loader/prog.c    (xdpfw daemon)
-   │       ├──► src/rule_add/        (xdpfw-add CLI)
-   │       └──► src/rule_del/        (xdpfw-del CLI)
-   │
-   └──► tests/  (Rootless mocks + kernel verification, directly including/linking src/)
-           ├── [BPF packet mocks]  packets_harness.h (#include <xdp/prog.c>)
-           │     ├── packets_prefilter.c (Stages 0–6 prefilters)
-           │     ├── packets_outbound.c  (outbound bypass & unconn UDP)
-           │     └── packets_abuse.c     (QUIC, WG, PORT_SCAN, map_abuse, sock_ops)
-           ├── [Userspace & CLI]   userspace.c (links loader/utils/*.c)
-           │                       cli.c (#include <rule_add/prog.c>), maps.c (#include <rule_del/prog.c>)
-           │                       local_ips.c (#include <loader/prog.c>), service.c, blocks.c, pruning_rules.c
-           ├── [Kernel / BPF run]  verifier.c (4 loop×LRU BPF objs), policy.c (BPF_PROG_TEST_RUN)
-           └── [Variant runners]   check-variants.sh, check-audit.sh, check-policy-maps.sh, check-tcp-pruning.sh
+[src/] Core Source
+  src/common/  (Single source of truth via all.h; keeps XDP runtime & userspace audit/pruning identical)
+    ├── config.h / config_check.h (compile-time toggles, port lists, thresholds & static asserts)
+    ├── constants.h / int_types.h / types.h (global constants & shared BPF/userspace ABI structs)
+    ├── reasons.h (XDP_REASON_TABLE verdict enums, layers & display strings)
+    └── ip_policy.h / port_policy.h / tcp_policy.h / rate_limits.h (shared L3/L4 policy predicates)
+    │
+    ├──► src/xdp/  (BPF data plane -> build/xdp/xdp_prog.o, layered bottom-up)
+    │      ├── [Base]    maps.h (all BPF maps & .rodata.cfg)
+    │      │     └──► helpers.h (local IP/generation/atomics; includes the 5 submodules below in order)
+    │      │           ├── pps_rl.h / tuple.h (1s PPS RL buckets, socket lookup tuples)
+    │      │           ├── block.h (bans, PORT_SCAN, map_abuse, sock_ops scoring)
+    │      │           ├── inbound.h (socket/SYN-cookie, allow cache, udp_id)
+    │      │           └── outbound.h (host outbound bypass & unconn UDP limits)
+    │      ├── [Support] stats.{h,c} (per-CPU verdict & per-rule hit counters)
+    │      │             logging.{h,c} (256 KiB ringbuf events; uses maps.h/helpers.h)
+    │      ├── [Policy]  rl.{h,c} (Stage 7 IP/flow rate updates; uses maps.h/helpers.h)
+    │      │             rule.{h,c} (Stage 7 rule matching loop; uses maps.h/logging.h)
+    │      │             prefilter.h (Stages 0/2/4/5/6; uses maps.h/helpers.h/stats.h)
+    │      │             stage7.h (Stage 7 post-rule guards; uses maps.h/helpers.h/stats.h/rule.h)
+    │      └── [Entry]   prog.c (aggregates above: SEC("xdp_prog") pipeline + SEC("sockops"))
+    │
+    └──► src/loader/utils/  (Shared userspace library linked by all 3 binaries)
+           ├──► src/loader/prog.c    (xdpfw daemon)
+           ├──► src/rule_add/        (xdpfw-add CLI)
+           └──► src/rule_del/        (xdpfw-del CLI)
+
+[tests/] Top-Level Test Suite (peer of src/; directly #includes or links src/ modules)
+  ├── [BPF packet mocks]  packets_harness.h (#include <xdp/prog.c>)
+  │     ├── packets_prefilter.c (Stages 0–6 prefilters)
+  │     ├── packets_outbound.c  (outbound bypass & unconn UDP)
+  │     └── packets_abuse.c     (QUIC, WG, PORT_SCAN, map_abuse, sock_ops)
+  ├── [Userspace & CLI]   userspace.c (links loader/utils/*.c)
+  │                       cli.c (#include <rule_add/prog.c>), maps.c (#include <rule_del/prog.c>)
+  │                       local_ips.c (#include <loader/prog.c>), service.c, blocks.c, pruning_rules.c
+  ├── [Kernel / BPF run]  verifier.c (4 loop×LRU BPF objs), policy.c (BPF_PROG_TEST_RUN)
+  └── [Variant runners]   check-variants.sh, check-audit.sh, check-policy-maps.sh, check-tcp-pruning.sh
 ```
 
 ## 1. `src/common/` — Shared Kernel/Userspace Contract
