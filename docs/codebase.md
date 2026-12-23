@@ -9,7 +9,11 @@ This developer guide maps every directory and file under [`src/`](../src/), expl
 The repository builds **one BPF object** (`xdp_prog.o`) and **three userspace binaries** (`xdpfw`, `xdpfw-add`, `xdpfw-del`) that share a single header-only policy contract in `src/common/` and a shared userspace utility layer in `src/loader/utils/`:
 
 ```text
-src/common/  (Single source of truth: config, ABI types, reasons, shared L3/L4 policy predicates)
+src/common/  (Single source of truth via all.h; keeps XDP runtime & userspace audit/pruning identical)
+   │  ├── config.h / config_check.h (compile-time toggles, port lists, thresholds & static asserts)
+   │  ├── constants.h / int_types.h / types.h (global constants & shared BPF/userspace ABI structs)
+   │  ├── reasons.h (XDP_REASON_TABLE verdict enums, layers & display strings)
+   │  └── ip_policy.h / port_policy.h / tcp_policy.h / rate_limits.h (shared L3/L4 policy predicates)
    │
    ├──► src/xdp/  (BPF data plane -> build/xdp/xdp_prog.o, layered bottom-up)
    │       ├── [Base]    maps.h (all BPF maps & .rodata.cfg)
@@ -42,8 +46,6 @@ src/common/  (Single source of truth: config, ABI types, reasons, shared L3/L4 p
            ├── [Kernel / BPF run]  verifier.c (4 loop×LRU BPF objs), policy.c (BPF_PROG_TEST_RUN)
            └── [Variant runners]   check-variants.sh, check-audit.sh, check-policy-maps.sh, check-tcp-pruning.sh
 ```
-
-> **Key design invariant**: Static L3/L4 policy predicates (`ip_policy.h`, `port_policy.h`, `tcp_policy.h`) and compile-time checks (`config_check.h`) live in `src/common/` so **XDP runtime enforcement and `xdpfw --audit` / `xdpfw-add` dead-rule pruning always share the exact same logic**.
 
 ## 1. `src/common/` — Shared Kernel/Userspace Contract
 

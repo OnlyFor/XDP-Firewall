@@ -9,7 +9,11 @@
 整个仓库编译产出 **1 个 BPF 目标文件**（`xdp_prog.o`）和 **3 个用户态二进制**（`xdpfw`、`xdpfw-add`、`xdpfw-del`）。它们共同依赖 `src/common/` 中的单一策略/ABI 契约，3 个用户态程序共享 `src/loader/utils/` 基础库：
 
 ```text
-src/common/  （单一事实来源：编译配置、共享 ABI 结构体、原因码、共用 L3/L4 策略谓词）
+src/common/  （单一事实来源，通过 all.h 聚合，保证 XDP 运行时与用户态审计/剪枝同源不漂移）
+   │  ├── config.h / config_check.h（编译期开关、端口表、阈值与静态依赖/范围断言）
+   │  ├── constants.h / int_types.h / types.h（全局常量与 BPF/用户态共享 ABI 结构体）
+   │  ├── reasons.h（XDP_REASON_TABLE 全量原因码枚举、分层与显示名）
+   │  └── ip_policy.h / port_policy.h / tcp_policy.h / rate_limits.h（共用 L3/L4 策略谓词）
    │
    ├──► src/xdp/  （BPF 数据面 -> build/xdp/xdp_prog.o，自底向上分层依赖）
    │       ├── [基础层] maps.h（全部 BPF Map 与 .rodata.cfg）
@@ -42,8 +46,6 @@ src/common/  （单一事实来源：编译配置、共享 ABI 结构体、原�
            ├── [内核实测]      verifier.c（4 组循环×LRU 对象过校验器）、policy.c（BPF_PROG_TEST_RUN）
            └── [变体脚本]      check-variants.sh、check-audit.sh、check-policy-maps.sh、check-tcp-pruning.sh
 ```
-
-> **核心工程不变量**：静态 L3/L4 策略谓词（`ip_policy.h`、`port_policy.h`、`tcp_policy.h`）与编译期断言（`config_check.h`）统一沉淀在 `src/common/`，确保 **XDP 运行时拦截与 `xdpfw --audit` / `xdpfw-add` 死规则剪枝永远同源，不会产生口径漂移**。
 
 ## 1. `src/common/` — 内核态与用户态共享契约
 
