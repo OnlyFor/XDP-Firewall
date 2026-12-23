@@ -790,7 +790,9 @@ static __always_inline int prefilter_udp_junk(
     u16 dport = ntohs(udph_j->dest);
     u16 sport = ntohs(udph_j->source);
 
-    xdp_reason_t reason = transport_drop_reason(iph, iph6, sport, dport, IPPROTO_UDP);
+    int is_bcast_dhcp = (iph && iph->daddr == 0xFFFFFFFFU && sport == 67 && dport == 68);
+    xdp_reason_t reason = is_bcast_dhcp ? XDP_REASON_NONE
+                                        : transport_drop_reason(iph, iph6, sport, dport, IPPROTO_UDP);
     if (reason != XDP_REASON_NONE)
     {
 #if JUNK_FILTER_BLOCK_TIME > 0

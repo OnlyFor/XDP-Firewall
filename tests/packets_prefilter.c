@@ -1412,6 +1412,53 @@ int main(void)
     }
 #endif
 
+    // Broadcast DHCPv4 server reply (UDP 67 -> 68 to 255.255.255.255) passes Stage 1 & Stage 6;
+    // other broadcast UDP still drops in Stage 1 (with ARP filter) or Stage 6 (without ARP filter).
+    {
+        xdp_rodata_cfg_t saved_rodata = xdp_rodata_cfg;
+        _Alignas(8) u8 dbuf[2 + sizeof(struct ethhdr) + sizeof(struct iphdr) + sizeof(struct udphdr) + 32] = {0};
+        u8 *dpkt = dbuf + 2;
+        struct ethhdr *de = (struct ethhdr *)dpkt;
+        struct iphdr *dip = (struct iphdr *)(de + 1);
+        struct udphdr *dudp = (struct udphdr *)(dip + 1);
+        size_t dlen = sizeof(*de) + sizeof(*dip) + sizeof(*dudp) + 32;
+        de->h_proto = htons(ETH_P_IP);
+        dip->version = 4;
+        dip->ihl = 5;
+        dip->ttl = 64;
+        dip->tot_len = htons((u16)(sizeof(*dip) + sizeof(*dudp) + 32));
+        dip->protocol = IPPROTO_UDP;
+        dip->saddr = htonl(0xC6336401u);
+        dip->daddr = 0xFFFFFFFFU;
+        dudp->source = htons(67);
+        dudp->dest = htons(68);
+        dudp->len = htons((u16)(sizeof(*dudp) + 32));
+        filter = (filter_t){.set = 1, .action = 1};
+        xdp_rodata_cfg.arp_enabled = 1;
+        xdp_rodata_cfg.my_ip_cnt = 1;
+        xdp_rodata_cfg.my_ips[0] = htonl(0xCB007101u);
+
+        int bblks = mock_block_updates;
+        assert(run(dpkt, dlen) == XDP_PASS);
+        assert(mock_block_updates == bblks);
+
+        // Non-DHCP broadcast UDP still drops as L3_NOT_MY_IP when ARP filter is enabled.
+        dudp->source = htons(12345);
+        dudp->dest = htons(54321);
+        u64 prev_not_my = counters.cnt[XDP_REASON_DROP_L3_NOT_MY_IP];
+        assert(run(dpkt, dlen) == XDP_DROP);
+        assert(counters.cnt[XDP_REASON_DROP_L3_NOT_MY_IP] == prev_not_my + 1);
+
+        // Without ARP filter, non-DHCP broadcast drops in Stage 6 as UDP_MCAST_DST.
+        xdp_rodata_cfg.arp_enabled = 0;
+        u64 prev_mcast = counters.cnt[XDP_REASON_DROP_UDP_MCAST_DST];
+        assert(run(dpkt, dlen) == XDP_DROP);
+        assert(counters.cnt[XDP_REASON_DROP_UDP_MCAST_DST] == prev_mcast + 1);
+
+        filter = (filter_t){0};
+        xdp_rodata_cfg = saved_rodata;
+    }
+
     puts("Prefilter packet regression tests passed.");
     return 0;
 }

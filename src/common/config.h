@@ -95,11 +95,13 @@
 #define XDP_MULTIPROG_PRIORITY 10
 #define XDP_MULTIPROG_ACTION XDP_PASS
 
-// Enable ARP filtering (drops ARP not targeting local my_ips). / 启用 ARP 过滤（丢弃非发给本机 my_ips 的 ARP 包）。
+// Enable ARP filtering (drops ARP not targeting local my_ips; also gates Stage 4 ICMPv4 RFC checks).
+// 启用 ARP 过滤（丢弃非发给本机 my_ips 的 ARP 包；关闭同时会跳过 Stage 4 ICMPv4 RFC 校验）。
 #define ENABLE_ARP_FILTER
 #define MAX_MY_IPS 32
 
-// Enable NDP filtering (drops NDP NS not targeting local my_ip6s). / 启用 NDP 过滤（丢弃非发给本机 my_ip6s 的 NDP NS）。
+// Enable NDP filtering (drops NDP NS not targeting local my_ip6s; also gates Stage 4 ICMPv6 RFC checks).
+// 启用 NDP 过滤（丢弃非发给本机 my_ip6s 的 NDP NS；关闭同时会跳过 Stage 4 ICMPv6 RFC 校验）。
 #define ENABLE_NDP_FILTER
 #define MAX_MY_IP6S 32
 
@@ -306,8 +308,9 @@
 #endif
 #endif
 
-// Cross-protocol port-scan strike counter (0 disables at build time).
-// 跨端口扫描计分（设为 0 关闭；覆盖 block_time == 0 通用 DROP 及未监听端口，豁免白名单、护盾与出站临时端口）。
+// Cross-protocol port-scan strike counter (0 disables at build time). Tracks last 2 distinct non-outbound
+// dst ports (exact for strikes <= 3). Docker bridge / DNAT setups forwarding >=3 ports should set this to 0 too.
+// 跨端口扫描计分（设为 0 关闭；仅记忆最近 2 个不同目的端口，适合阈值 <= 3；Docker bridge / DNAT 转发多端口时需连同入站 socket 检查一并关闭）。
 #define PORT_SCAN_STRIKES    3     // Distinct ports in window to trigger ban (>= 2, 0 = off) / 触发封禁的不同端口数
 #define PORT_SCAN_WINDOW_SEC 600   // Strike window (s) / 统计时间窗口（秒）
 #define PORT_SCAN_BLOCK_TIME 1800  // Fallback ban duration (s; follows abuse_profile when ENABLE_ABUSE_STRIKES is on) / 封禁秒数（随 abuse_profile 联动）

@@ -116,7 +116,23 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
 #ifdef ENABLE_ARP_FILTER
         if (is_arp_filter_enabled() && !is_my_ip4(iph->daddr))
         {
-            return drop_with_reason(stats, XDP_REASON_DROP_L3_NOT_MY_IP);
+            // Allow limited-broadcast DHCPv4 server replies (UDP 67 -> 68) through Stage 1
+            // so DHCP renewal works; static-IP hosts can drop UDP 67->68 in Stage 7 rules.
+            int is_bcast_dhcp = 0;
+            if (iph->daddr == 0xFFFFFFFFU && protocol == IPPROTO_UDP &&
+                iph->ihl == 5 && l4_len >= sizeof(struct udphdr))
+            {
+                struct udphdr *dh = (struct udphdr *)(iph + 1);
+                if ((void *)(dh + 1) <= data_end &&
+                    dh->source == htons(67) && dh->dest == htons(68))
+                {
+                    is_bcast_dhcp = 1;
+                }
+            }
+            if (!is_bcast_dhcp)
+            {
+                return drop_with_reason(stats, XDP_REASON_DROP_L3_NOT_MY_IP);
+            }
         }
 #endif
     }

@@ -486,7 +486,7 @@ static __always_inline int abuse_strike_update(void *map, const void *key, u32 w
                 if (!is_empty) st->retry_after = now + NANO_TO_SEC / 4;
                 return points;
             }
-            if ((u16)seen >= threshold) return -1;
+            if ((u16)seen >= threshold) return is_empty ? (u16)seen : -1;
             old = seen;
         }
         return 0;
@@ -628,7 +628,7 @@ static __always_inline void abuse_empty_conn_impl(void *map, void *shield_map, c
 {
     u64 now = bpf_ktime_get_coarse_ns();
     shield_value_t *shield = bpf_map_lookup_elem(shield_map, key);
-    if (shield && shield->outbound_expires && now <= shield->outbound_expires) return;
+    if (shield && shield->outbound_expires && now < shield->outbound_expires) return;
 
     if (had_data)
     {
