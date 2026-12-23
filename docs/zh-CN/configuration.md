@@ -154,4 +154,4 @@ filters = (
 * **日志样式、采样节流与自动轮转重开**：
   * `[STATS]` 按 `STATS_FILTER_TOP_N`（默认 `8`）降序内联展开 `FILTER_ALLOW[#i:N]` / `FILTER_DROP[#i:N]`（缓冲区大小编译期按比例自动派生；规则翻代自动清零非活跃 bank 统计）。
   * 事件日志采用 64 KiB 缓冲按 `stdout_update_time` 批量刷盘，正常停服前排空最多 4,096 条残余事件；`block_time = 0` 的 DROP 与普通 ALLOW 自动按每规则每秒最多 1 条采样防刷爆。
-  * 守护进程每 5 秒自动检测日志文件 `st_dev`/`st_ino` 变化并无缝重开（SIGHUP 会重置该 5 秒检测计时器并在下次写日志时触发 `stat()` 重开），配合 `logrotate` 的 `create` 实现零丢行轮转。
+  * 守护进程每 5 秒（写日志时及周期性 `log_flush()` 均会检查）以及收到 SIGHUP 时立即检测日志文件 `st_dev`/`st_ino` 变化并关闭/无缝重开，配合 `logrotate` 的 `create` 实现零丢行轮转且低流量时段不挂留旧句柄。

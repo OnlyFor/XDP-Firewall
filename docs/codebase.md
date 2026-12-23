@@ -20,7 +20,7 @@ The repository builds **one BPF object** (`xdp_prog.o`) and **three userspace bi
   │     ├── [Base]    maps.h (all BPF maps & .rodata.cfg)
   │     │     └──► helpers.h (local IP/generation/atomics; includes the 5 submodules below in order)
   │     │           ├── pps_rl.h / tuple.h (1s PPS RL buckets, socket lookup tuples)
-  │     │           ├── block.h (bans, PORT_SCAN, map_abuse, sock_ops scoring)
+  │     │           ├── block.h (bans, map_abuse, sock_ops scoring)
   │     │           ├── inbound.h (socket/SYN-cookie, allow cache, udp_id)
   │     │           └── outbound.h (host outbound bypass & unconn UDP limits)
   │     ├── [Support] stats.{h,c} (per-CPU verdict & per-rule hit counters)
@@ -79,8 +79,8 @@ Header-only definitions included by both Clang BPF (`-target bpf`) and userspace
 | [`utils/helpers.h`](../src/xdp/utils/helpers.h) & [`.c`](../src/xdp/utils/helpers.c) | Local IP checks (`.rodata.cfg` + overflow hash), `policy_generation()`, `allow_valid_gen()`, `revoke_udp_admission()`, acquire/release atomic wrappers, and umbrella includes for `pps_rl.h`..`outbound.h`. |
 | [`utils/prefilter.h`](../src/xdp/utils/prefilter.h) | **Stages 0, 2, 4, 5, 6**: ARP filter, Stage 2 blocklist & LPM CIDR drop, ICMP/ICMPv6 RFC + embedded-header + NDP + dual-bucket global RL, TCP junk/flags/SYN-options/AccECN/global SYN RL, UDP amp/junk/QUIC/WireGuard prefilters. |
 | [`utils/stage7.h`](../src/xdp/utils/stage7.h) | **Stage 7 post-rule guards**: per-IP SYN/QUIC/ICMP rate limits, `sock_ops` pending ban drain, explicit `src_ip` empty-close refund, inbound TCP/UDP socket checks, `PORT_SCAN`, `HALF_SYN`, orphan ACK budget, and `map_allow` / shield minting. |
-| [`utils/block.h`](../src/xdp/utils/block.h) | Non-blockable source guards, `map_ban_guard` mutex & `install_auto_block()`, O(1) `revoke_banned_peer()`, `PORT_SCAN` tracking, composite `map_abuse` scoring, and `sock_ops` refund/empty-close handlers. |
-| [`utils/inbound.h`](../src/xdp/utils/inbound.h) | `bpf_skc_lookup_tcp` + `bpf_tcp_check_syncookie()` classification, `allow_cache_check4/6()`, `allow_cache_set4/6()`, monotonic `udp_id` binding, and `ALLOW_GENERATION_BUSY` TCP grant publishing. |
+| [`utils/block.h`](../src/xdp/utils/block.h) | Non-blockable source guards, `map_ban_guard` mutex & `install_auto_block()`, O(1) `revoke_banned_peer()`, composite `map_abuse` scoring, and `sock_ops` refund/empty-close handlers. |
+| [`utils/inbound.h`](../src/xdp/utils/inbound.h) | `bpf_skc_lookup_tcp` + `bpf_tcp_check_syncookie()` classification, `allow_cache_check4/6()`, `allow_cache_insert4/6()`, monotonic `udp_id` binding, and `ALLOW_GENERATION_BUSY` TCP grant publishing. |
 | [`utils/outbound.h`](../src/xdp/utils/outbound.h) | Fast-path host outbound TCP (incl. `TIME_WAIT`) & connected UDP bypass (`300s` outbound shield), plus unconnected UDP (`[unconn]`) Tier 1 soft limits and 2-window Tier 2 hard-ban confirmation. |
 | [`utils/pps_rl.h`](../src/xdp/utils/pps_rl.h) | Reusable 1-second PPS LRU & global bucket primitives shared by SYN/QUIC, ICMP, and orphan TCP ACK rate limiters. |
 | [`utils/rl.h`](../src/xdp/utils/rl.h) & [`.c`](../src/xdp/utils/rl.c) | Stage 7 per-IP and per-flow PPS/BPS counter updates (`map_ip_stats`, `map_flow_stats`) and `ALLOW_CACHE_MAX_*` soft-cap checks. |

@@ -20,7 +20,7 @@
   │     ├── [基础层] maps.h（全部 BPF Map 与 .rodata.cfg）
   │     │     └──► helpers.h（本机 IP/代次/原子原语，末尾按序引入以下 5 个子模块）
   │     │           ├── pps_rl.h / tuple.h（1s PPS 限速桶、socket 查询五元组）
-  │     │           ├── block.h（封禁、PORT_SCAN、map_abuse、sock_ops 计分）
+  │     │           ├── block.h（封禁、map_abuse、sock_ops 计分）
   │     │           ├── inbound.h（socket/SYN Cookie、放行缓存、udp_id）
   │     │           └── outbound.h（本机出站旁路与未连接 UDP 限速）
   │     ├── [辅助层] stats.{h,c}（Per-CPU 判决与单规则命中计数）
@@ -79,8 +79,8 @@
 | [`utils/helpers.h`](../../src/xdp/utils/helpers.h) 与 [`.c`](../../src/xdp/utils/helpers.c) | 本机地址校验（`.rodata.cfg` + 溢出表）、`policy_generation()`、`allow_valid_gen()`、`revoke_udp_admission()`、acquire/release 原子封装，以及按序引入 `pps_rl.h`..`outbound.h`。 |
 | [`utils/prefilter.h`](../../src/xdp/utils/prefilter.h) | **Stage 0 / 2 / 4 / 5 / 6 前置过滤**：ARP 过滤、Stage 2 封禁表与 LPM CIDR、ICMP/ICMPv6 RFC + 内嵌原包 + NDP + 全局双桶限速、TCP 垃圾端口/flags/SYN 选项/AccECN/全局 SYN 限速、UDP 放大/垃圾端口/QUIC/WireGuard 粗筛。 |
 | [`utils/stage7.h`](../../src/xdp/utils/stage7.h) | **Stage 7 规则后守卫**：单 IP SYN/QUIC/ICMP 限速、排空 `sock_ops` 待落盘封禁、显式 `src_ip` 退清空连分、入站 TCP/UDP socket 检查、`PORT_SCAN`、`HALF_SYN`、孤儿 ACK 预算以及 `map_allow` / 护盾签发。 |
-| [`utils/block.h`](../../src/xdp/utils/block.h) | 不可封禁源守卫、`map_ban_guard` 互斥锁与 `install_auto_block()`、O(1) `revoke_banned_peer()`、`PORT_SCAN` 追踪、综合 `map_abuse` 计分与 `sock_ops` 退分/空连处理。 |
-| [`utils/inbound.h`](../../src/xdp/utils/inbound.h) | `bpf_skc_lookup_tcp` + `bpf_tcp_check_syncookie()` 分类、`allow_cache_check4/6()`、`allow_cache_set4/6()`、单调 `udp_id` 绑定与 `ALLOW_GENERATION_BUSY` TCP 授权发布。 |
+| [`utils/block.h`](../../src/xdp/utils/block.h) | 不可封禁源守卫、`map_ban_guard` 互斥锁与 `install_auto_block()`、O(1) `revoke_banned_peer()`、综合 `map_abuse` 计分与 `sock_ops` 退分/空连处理。 |
+| [`utils/inbound.h`](../../src/xdp/utils/inbound.h) | `bpf_skc_lookup_tcp` + `bpf_tcp_check_syncookie()` 分类、`allow_cache_check4/6()`、`allow_cache_insert4/6()`、单调 `udp_id` 绑定与 `ALLOW_GENERATION_BUSY` TCP 授权发布。 |
 | [`utils/outbound.h`](../../src/xdp/utils/outbound.h) | Fast Path 本机主动出站 TCP（含 `TIME_WAIT`）与 Connected UDP 旁路（`300s` 出站护盾），以及未连接 UDP（`[unconn]`）Tier 1 软限速与双窗口 Tier 2 硬封禁确认。 |
 | [`utils/pps_rl.h`](../../src/xdp/utils/pps_rl.h) | 通用的 1 秒 PPS LRU 与全局桶原语，供 SYN/QUIC、ICMP 与孤儿 TCP ACK 限速共用。 |
 | [`utils/rl.h`](../../src/xdp/utils/rl.h) 与 [`.c`](../../src/xdp/utils/rl.c) | Stage 7 单 IP / 单流 PPS 与 BPS 计数更新（`map_ip_stats`、`map_flow_stats`）及 `ALLOW_CACHE_MAX_*` 软阈值判定。 |

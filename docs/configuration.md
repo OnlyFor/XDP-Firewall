@@ -188,4 +188,4 @@ At build time, `Makefile` inspects `/proc/meminfo` (`MemTotal`) and selects a BP
 * **Log styling, sampling & rotation**:
   * `[STATS]` expands top `STATS_FILTER_TOP_N` (default `8`) rules inline for `FILTER_ALLOW` / `FILTER_DROP` (buffer sizes scale automatically at compile time; inactive `map_filter_stats` bank is cleared on policy switch).
   * Event logs use a 64 KiB buffer flushed every `stdout_update_time` and drain up to 4,096 queued events before orderly shutdown; `block_time = 0` DROPs and ordinary ALLOWs auto-sample at most 1 event/sec/rule.
-  * The daemon checks log file `st_dev`/`st_ino` every 5 seconds (and SIGHUP resets that 5-second timer so the file is re-checked and reopened on the next log write), pairing cleanly with `logrotate` `create` for zero-loss rotation.
+  * The daemon checks log file `st_dev`/`st_ino` every 5 seconds (both on writes and during periodic `log_flush()`) and immediately on SIGHUP, closing and reopening rotated files automatically for zero-loss `logrotate` `create` rotation.

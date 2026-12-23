@@ -105,7 +105,7 @@ All reason display names map 1:1 to `XDP_REASON_TABLE` in [`src/common/reasons.h
 | Reason Name | Meaning |
 |---|---|
 | `ICMP4_INVALID` / `ICMP6_INVALID` | Truncated header, IPv4 options, disallowed type/code, Echo `code != 0`, Smurf mcast/bcast, or failed embedded-header check on ICMP errors. |
-| `NDP_INVALID` | Malformed IPv6 NDP (`hop_limit != 255`, `code != 0`, invalid RA source, or `::` NA target). |
+| `NDP_INVALID` | Malformed IPv6 NDP (`hop_limit != 255`, `code != 0`, invalid RA source, or `::` NA source). |
 | `NDP_FILTER` | IPv6 Neighbor Solicitation targeting an address not in `my_ip6s`. |
 | `ICMP_ECHO_RL` | Exceeded Stage 4 global Echo/informational ICMP bucket (`ICMP_GLOBAL_MAX_PPS`, default `200 PPS`). |
 | `ICMP_ERR_RL` | Exceeded Stage 4 global Error/PMTUD ICMP bucket (`ICMP_GLOBAL_MAX_PPS`, default `200 PPS`). |
