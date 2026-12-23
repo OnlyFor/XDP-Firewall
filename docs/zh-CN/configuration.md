@@ -125,7 +125,7 @@ filters = (
 | **入站缓存软上限**（`ALLOW_CACHE_MAX_*`） | 单流：`20,000 PPS / 100 Mbps`<br>单 IP：`30,000 PPS / 200 Mbps` | 让常规 Web/SSH/代理流稳定走 Stage 3 快路径（并为 1 Gbps 下载产生的密集 ACK PPS 留余量），同时在单源打满 VPS 带宽前强制回落 Stage 7 重扫 |
 | **未连接出站 UDP**（`OUTBOUND_UDP_UNCONN_*`） | Tier 1：单流 `10k/100M`、单 IP `12k/120M`、单端口 `24k/240M`<br>Tier 2：单 IP `20k/200M`（双窗口确认，封 `300s`） | 未连接 UDP（`[unconn]`）无法验证远端身份，需通过两级有界限速防反射洪水；默认双窗口确认可避免单秒突发误封 |
 | **共享 SYN + QUIC Initial**（`TCP_SYN_*`） | 全局 `2,000 PPS`；单 IP 冷 `15` / 硬 `40` / 撤盾 `200 PPS`（封 `300s`） | 保护监听队列抗 SYN/QUIC 洪水，同时给已持护盾的正常来源更大突发额度；突发限速 `300s` 冷静期独立于扫描封禁 |
-| **ICMP / ICMPv6**（`ICMP_*`） | 全局 `200 PPS`；单 IP `20 PPS`，`ICMP_IP_BLOCK_TIME = 0` | 足够支撑正常 PMTUD 与网络诊断，同时压制 ICMP 洪水且默认只丢不封防误伤 |
+| **ICMP / ICMPv6**（`ICMP_*`） | 全局双桶各 `200 PPS`（Echo 桶 vs Error/PMTUD 桶）；单 IP `20 PPS`，`ICMP_IP_BLOCK_TIME = 0` | 全局双桶隔离 Ping/Echo 洪水（`ICMP_ECHO_RL`）与关键控制错误报文（`ICMP_ERR_RL`：v4 `type 3/11/12`、v6 `type 1–4`），避免 Ping 洪水饿死 PMTUD；合法 NDP 完全豁免，单 IP 默认只丢不封防误伤 |
 | **孤儿 TCP ACK 透传**（`TCP_NO_SOCK_PASS_MAX_PPS`） | 全局 `100 PPS` | 允许内核为偶发旧连接/服务重启后的残余 ACK 回 RST 温和纠偏（且不扣异常分），仅在超预算的洪水期才丢包计分 |
 | **出站临时端口段**（`OUTBOUND_PORT_MIN..MAX`） | `42000–43999`（`2,000` 个端口），出站护盾 `300s` | 将本机主动出站回包与业务端口隔离，使 Stage 5 可拦截非出站端口的伪造 SYN+ACK；`300s` 护盾保护迟到 TCP/Connected UDP 回包。2,000 个端口对个人 VPS 绰绰有余：Linux 按四元组复用临时端口（访问不同目标可共用本地端口），开启 `tcp_tw_reuse=1` + `tcp_timestamps=1` 后高频短连同一目标时也能在 ~1s 内安全复用 `TIME_WAIT` 端口（而非干等 60s） |
 | **端口扫描与异常积分预设**（`PORT_SCAN_*`、`ABUSE_PROFILE`） | `3` 个不同端口 / `600s`；`balanced` `10` 分 / `60s` 封 `1,800s`（`relaxed` `600s`，`strict` `3,600s`） | 忽略单端口与双端口交替噪音；`1,800s`–`3,600s` 可覆盖公网两阶段扫描与僵尸网络重试周期，同时保留 `relaxed`（`600s`）便于初期观察快速自愈 |
