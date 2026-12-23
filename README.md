@@ -1,5 +1,7 @@
 [![XDP Firewall Build Workflow](https://github.com/OnlyFor/XDP-Firewall/actions/workflows/build.yml/badge.svg)](https://github.com/OnlyFor/XDP-Firewall/actions/workflows/build.yml) [![XDP Firewall Run Workflow](https://github.com/OnlyFor/XDP-Firewall/actions/workflows/run.yml/badge.svg)](https://github.com/OnlyFor/XDP-Firewall/actions/workflows/run.yml)
 
+> **English** | [简体中文](./README.zh-CN.md)
+
 XDP Firewall filters incoming Ethernet traffic on Linux hosts at the earliest point in the network stack. It combines stateless header/protocol prefiltering with local kernel socket lookups, `BPF_PROG_TYPE_SOCK_OPS` handshake/close signals, rate counters, temporary flow grants, and automatic/manual source bans.
 
 ![Demo Run](./images/run.gif)

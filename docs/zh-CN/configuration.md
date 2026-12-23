@@ -1,0 +1,105 @@
+> [English](../configuration.md) | **简体中文**
+
+# 配置参考
+
+XDP Firewall 采用两层配置：
+
+1. **编译期配置** — 修改 [`src/common/config.h`](../../src/common/config.h) 中的宏开关与常量（修改后需重新编译并重启服务）。
+2. **运行期配置** — 使用 [`libconfig`](https://hyperrealm.github.io/libconfig/libconfig_manual.html) 语法的配置文件（默认 `/etc/xdpfw/xdpfw.conf`，可通过 `-c` / `--config` 指定）。完整带中文注释模板见 [`xdpfw.conf.example`](../../xdpfw.conf.example)。
+
+## 运行期配置
+
+### 全局主配置
+
+| 配置项 | 类型 | 默认值 | 说明 |
+| ---- | ---- | ------- | ----------- |
+| `verbose` | int | `2` | 日志详细级别。设为 `5` 及以上可在启动阶段输出 LibBPF 诊断日志。 |
+| `log_file` | string | `/var/log/xdpfw.log` | 日志文件路径。设为空字符串 `""` 时关闭文件日志。 |
+| `interface` | string \| list | `NULL` | 单个网卡名或最多 6 个网卡名的有序列表（可用 `-i` 覆盖）。**修改需重启**。 |
+| `abuse_profile` | string | 编译预设（默认 `balanced`） | **支持热重载**。可选 `"relaxed"` / `"balanced"` / `"strict"`；省略则沿用编译默认值。 |
+| `strict_attach` | bool | `false` | `true` 要求所有目标网卡均挂载成功，失败时回滚已挂载网卡。**修改需重启**。 |
+| `pin_maps` | bool | `true` | 将 CLI 所需 BPF Map 固定到 `/sys/fs/bpf/xdpfw/`（`sock_ops` 链接独立固定）。**修改需重启**。 |
+| `block_snapshot_interval` | int | `600` | 定时保存封禁快照的间隔（秒，**支持热重载**）。`0` 仅关闭定时保存。 |
+| `preserve_blocks` | int | `0` | 持久化封禁快照：`0` 关闭，`1` 仅永久封禁，`2` 全部未过期封禁。**修改需重启**。 |
+| `block_max_entries` | int | `0` | IPv4 封禁表容量（`0` 使用编译内存档位）。**修改需重启**。 |
+| `block6_max_entries` | int | `0` | IPv6 封禁表容量（`0` 使用编译内存档位）。**修改需重启**。 |
+| `update_time` | int | `0` | 自动轮询配置文件变更的间隔（秒；`0` 关闭轮询，仍可用 SIGHUP 重载）。示例文件设为 `15`。 |
+| `no_stats` | bool | `false` | 设为 `true` 仅关闭用户态定时统计输出，XDP 计数与事件日志不受影响。 |
+| `stats_per_second` | bool | `false` | 开启后以 PPS、带宽及采样周期内增量形式输出 `[STATS]`。 |
+| `stdout_update_time` | int | `10000` | 统计输出与缓冲日志刷盘间隔（毫秒）。 |
+| `filters` | list | `()` | Stage 7 动态规则列表（自上而下，首条命中即停）。 |
+| `ip_drop_ranges` | list | `()` | Stage 2 静态 IPv4 CIDR 拦截列表（需编译期开启 `ENABLE_IP_RANGE_DROP`）。 |
+| `my_ips` | list | `()` | 本机 IPv4 地址列表，用于 Stage 0/1 ARP 与非本机目的 IP 过滤（默认开启 `ENABLE_RODATA_MY_IP` 时冻结于 `.rodata.cfg`，**修改需重启**）。 |
+| `my_ip6s` | list | `()` | 本机 IPv6 地址列表，用于 Stage 1/4 NDP 与目的 IP 过滤。非空时会自动补充目标网卡上的 `fe80::` 链路本地地址（默认冻结，**修改需重启**）。 |
+
+#### 本机地址校验规则
+
+* 启动挂载前会校验每个非空 `my_ips` / `my_ip6s` 列表：至少须有 1 个手填地址绑定在目标网卡上（自动补充的 `fe80::` 不计入校验）。
+* 带标签的辅助 IPv4 地址（如 `eth0:1`），`interface` 仍填 `"eth0"`，把该地址加入 `my_ips` 即可；VLAN 接口（如 `eth0.1`）视作独立网卡。
+* 若 DHCP/SLAAC 尚未分配地址导致暂时无匹配，守护进程返回退出码 `75`（`EX_TEMPFAIL`），由 systemd 自动重试。
+* 默认拒绝策略下，请务必在末尾 DROP 规则之前放行 PMTUD ICMP（IPv4 `type 3, code 4`；IPv6 `type 2`）。
+
+### 规则对象（`filters`）
+
+| 字段 | 类型 | 默认值 | 说明 |
+| ---- | ---- | ------- | ----------- |
+| `enabled` | bool | `true` | 是否启用本条规则。 |
+| `log` | bool | `false` | 是否记录命中事件（缓存命中跳过；`block_time = 0` 的 DROP 与普通 ALLOW 每规则每秒最多抽样 1 条）。 |
+| `action` | int | `1` | `0` = DROP（丢弃），`1` = ALLOW（放行）。 |
+| `block_time` | int | `0` | 仅用于 DROP。封禁秒数（`0`–`2,592,000`，即最长 30 天）。`0`（默认）表示不直接封禁（通用规则仍会喂给 `PORT_SCAN`）。 |
+| `allow_time` | int | `0` | 仅用于 ALLOW。TCP/UDP 五元组缓存秒数（`0`–`65,535`）。`0` 关闭缓存。 |
+| `ip_pps` | int64 | `NULL` | 源 IP 速率达到或超过此 PPS 时匹配。 |
+| `ip_bps` | int64 | `NULL` | 源 IP 速率达到或超过此 BPS 时匹配。 |
+| `flow_pps` | int64 | `NULL` | 单流（源 IP、源端口、目的端口、协议）速率达到或超过此 PPS 时匹配。 |
+| `flow_bps` | int64 | `NULL` | 单流速率达到或超过此 BPS 时匹配。 |
+
+#### IP 匹配选项
+
+| 字段 | 类型 | 默认值 | 说明 |
+| ---- | ---- | ------- | ----------- |
+| `src_ip` / `dst_ip` | string | `NULL` | IPv4 源/目的地址或 CIDR（如 `"10.50.0.0/24"`）。 |
+| `src_ip6` / `dst_ip6` | string | `NULL` | IPv6 源/目的地址（单个 `/128` 地址，如 `"2001:db8::1"`）。 |
+| `min_ttl` / `max_ttl` | int | `NULL` | IPv4 TTL 或 IPv6 Hop Limit 范围。 |
+| `min_len` / `max_len` | int | `NULL` | XDP 帧长度范围（含以太网头，最大 65,535）。 |
+| `tos` | int | `NULL` | 精确匹配 8-bit IPv4 ToS 或 IPv6 Traffic Class（`0`–`255`）。 |
+
+#### TCP / UDP / ICMP 匹配选项
+
+* **TCP**：需设 `tcp_enabled = true`。支持 `tcp_sport` / `tcp_dport`（单端口或单区间如 `"20-22"`）及标志位 `tcp_syn`、`tcp_ack`、`tcp_rst`、`tcp_psh`、`tcp_urg`、`tcp_fin`、`tcp_ece`、`tcp_cwr`（`true` 必须置位、`false` 必须清零、省略则忽略）。
+* **UDP**：需设 `udp_enabled = true`。支持 `udp_sport` / `udp_dport`（单端口或单区间如 `"42000-43999"`）。
+* **ICMP**：需设 `icmp_enabled = true`。支持 `icmp_type` / `icmp_code`。注意 IPv4 与 IPv6 按数值共用字段（例如 `type 3` 在 IPv4 为目的不可达、在 IPv6 为超时），请配合 `dst_ip` / `dst_ip6` 分开编写。
+
+### 运行配置示例
+
+```ini
+verbose = 2;
+log_file = "/var/log/xdpfw.log";
+interface = "ens18";
+pin_maps = true;
+update_time = 15;
+no_stats = false;
+stats_per_second = true;
+
+filters = (
+    { action = 0; udp_enabled = true; udp_dport = 9000; block_time = 0; },
+    { action = 1; tcp_enabled = true; tcp_dport = 443; allow_time = 300; }
+);
+```
+
+## 常用编译期选项索引
+
+所有编译期开关与默认值均以 [`src/common/config.h`](../../src/common/config.h) 为唯一事实来源。以下为最常调整的核心选项：
+
+| 选项 / Make 变量 | 默认值 | 作用 |
+|---|---|---|
+| `MEM_TIER=auto\|1g\|2g\|4g\|high` | `auto` | 按主机内存自动配置 BPF LRU 容量（`<=1.5 GiB` 自动选 `1g`）；跨机编译时请显式指定。 |
+| `BPF_CPU=v4\|v3` | `v4` | BPF 指令集版本（`v4` 需 Linux 6.6+ 与 Clang 18+；旧内核请用 `v3`）。 |
+| `USE_BPF_FOR` / `USE_NEW_LOOP` | `USE_BPF_FOR` | 规则循环实现（低于 Linux 6.4 或无 BTF 时请关闭 `USE_BPF_FOR`）。 |
+| `ABUSE_PROFILE=relaxed\|balanced\|strict` | `balanced` | 配置文件未写 `abuse_profile` 时采用的默认异常积分档位。 |
+| `OUTBOUND_PORT_MIN` / `OUTBOUND_PORT_MAX` | `42000` / `43999` | 预留出站临时端口范围（必须完整覆盖 `net.ipv4.ip_local_port_range`）。 |
+| `ENABLE_QUIC_PREFILTER` / `QUIC_UDP_PORTS` | 开启（UDP `443`） | Stage 6 QUIC v1/v2 粗筛；若 UDP 443 复用给非 QUIC 协议请关闭或修改端口。 |
+| `ENABLE_TCP_INBOUND_SOCK_CHECK` | 开启 | Stage 7 入站 TCP socket 状态检查；若跑 DNAT / Docker bridge 转发请关闭。 |
+| `ENABLE_RODATA_MY_IP` | 开启 | 将 `my_ips`/`my_ip6s` 冻结在 `.rodata.cfg`（关闭后支持热重载本机地址）。 |
+| `ENABLE_IP_RANGE_DROP` | 关闭 | 开启 Stage 2 静态 IPv4 CIDR 拦截树（`ip_drop_ranges`）。 |
+| `ALLOW_CACHE_MAX_*` 与 `OUTBOUND_UDP_UNCONN_*` | 100–240 Mbps | 入站缓存与未连接出站 UDP 的软/硬带宽上限（1G 口跑高速代理可按需调高）。 |
+| `ABUSE_WEIGHT_HALF_SYN` / `ABUSE_WEIGHT_EMPTY_CONN` / `ABUSE_EMPTY_CONN_MAX_ACKED` | `2` / `2` / `16` | 微调 `sock_ops` 半连接与空连/短回包断连计分。 |

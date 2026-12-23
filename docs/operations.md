@@ -1,3 +1,5 @@
+> **English** | [简体中文](./zh-CN/operations.md)
+
 # Operations, CLI & Troubleshooting
 
 This guide covers host preflight checks, configuration auditing, systemd/logrotate operations, runtime CLI tools (`xdpfw`, `xdpfw-add`, `xdpfw-del`), common false-positive tuning, and FAQ.

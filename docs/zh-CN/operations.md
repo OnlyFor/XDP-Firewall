@@ -1,0 +1,118 @@
+> [English](../operations.md) | **简体中文**
+
+# 运维、CLI 与排障调参
+
+本文档涵盖上线前主机检查、配置审计、**常见误伤/冲突场景调参表**、systemd/logrotate 运维、热重载与快照、`xdpfw` / `xdpfw-add` / `xdpfw-del` 命令以及 FAQ。
+
+## 主机预检与配置审计
+
+### 主机预检（`make check-host`）
+
+启用出站旁路时，loader 要求 `net.ipv4.ip_local_port_range` 完全落在编译端口区间（默认 `42000–43999`）内，且默认要求 `net.ipv4.tcp_timestamps=1` 和 `net.ipv4.tcp_tw_reuse=1`。请确保所有对外监听服务避开整个预留出站区间。
+
+在目标 VPS 上用与构建相同的 `BPF_CPU` / `OUTBOUND_PORT_MIN/MAX` 参数执行 `make check-host`，它会自动检查内核版本、NAT/DNAT 冲突、监听端口重叠、出站 sysctl、`/sys/fs/bpf`（`bpffs`）、`/sys/fs/cgroup`（`cgroup2fs`）以及 `bpftool` helper 支持情况。
+
+### 配置审计（`xdpfw --audit`）
+
+在目标机器上运行 `xdpfw --audit -c /etc/xdpfw/xdpfw.conf`，在不挂载 XDP、不改写 BPF Map 的前提下校验配置语法、本机地址匹配、Stage 1 bogon、不可达 TCP flags、被覆盖死规则、ICMP `allow_time`、出站端口重叠及短 `block_time` 跳过 `PORT_SCAN` 等问题。存在告警或错误时返回非零退出码。
+
+## 常见误伤 / 冲突场景与调参表
+
+排查 Web、代理、VPN 或容器业务卡顿/断流时，可直接对照下表定位：
+
+| 现象 / 场景 | 根因 | 建议调整方式 |
+|---|---|---|
+| **UDP 443 代理/VPN 被封**（WireGuard / Hysteria2 / TUIC） | Stage 6 `ENABLE_QUIC_PREFILTER` 早于白名单执行，将非标准 QUIC UDP 443 按 `+3` 畸形计分（`QUIC_INVALID`） | 在 `src/common/config.h` 中注释 `ENABLE_QUIC_PREFILTER` 或从 `QUIC_UDP_PORTS` 移除 `443` 后重编 |
+| **1G 口高速 QUIC / 代理 UDP 下载锯齿卡顿或误封 CDN** | 未连接出站 UDP（`[unconn]`）触发默认 Tier 1（100/120 Mbps `UDP_UNCONN_SOFT`）或 Tier 2（200 Mbps `UDP_UNCONN_HARD`） | 在 `src/common/config.h` 按实际带宽调高 `OUTBOUND_UDP_UNCONN_MAX_*_BPS`，或将 `OUTBOUND_UDP_UNCONN_BLOCK_TIME` 设为 `0` |
+| **高速入站 TCP 下载掉出 `ALLOW_CACHE`** | 单流 > 100 Mbps 或单 IP > 200 Mbps 超过 `ALLOW_CACHE_MAX_*_BPS`（踢出缓存并撤销入站护盾） | 调高 `ALLOW_CACHE_MAX_FLOW_BPS` / `ALLOW_CACHE_MAX_IP_BPS`（注意保持 `<=` 你自定义的 Stage 7 限速规则阈值） |
+| **Docker bridge / DNAT / TPROXY 转发端口不通或误封** | XDP 早于 `PREROUTING`，宿主机 `bpf_skc_lookup_tcp` 查不到容器 socket（`CLOSED_PORT` / `PORT_SCAN`） | 关闭 `ENABLE_TCP_INBOUND_SOCK_CHECK`（必要时关闭 `PORT_SCAN_STRIKES = 0`），或改用 `host` 网络 |
+| **大文件/隧道 UDP 下载极卡，小包正常** | Stage 1 丢弃所有 IP 分片（`L3_FRAG`），或末尾规则拦截了 PMTUD ICMP | 在末尾 DROP 前放行 PMTUD（IPv4 `type 3 code 4` / IPv6 `type 2`），并将隧道 MTU 调小（如 `1280`–`1400`） |
+| **HTTP/3 竞速或外部 TCP 存活探针触发 `[ABUSE]`** | 放弃的 TCP SYN（`HALF_SYN`）或 0 字节/短回包关闭（`EMPTY_CONN`）累计达阈值 | 将探针 IP 放入靠前的显式 `src_ip` ALLOW 规则；切到 `abuse_profile = "relaxed"`；或调低 `ABUSE_WEIGHT_HALF_SYN` / `ABUSE_WEIGHT_EMPTY_CONN` / `ABUSE_EMPTY_CONN_MAX_ACKED` |
+| **出站迟到回包触发末尾默认拒绝误封** | 末尾默认拒绝设了 `block_time > 0` 且前面缺少 `42000-43999` 非封禁兜底 | 将末尾默认拒绝改为 `block_time = 0`（扫描器仍会自动升级 `PORT_SCAN` 长封禁），并在其前加上 `42000-43999` 非封禁规则隔离日志 |
+| **IPsec (ESP/AH)、GRE、SCTP 或 802.1Q VLAN 被丢弃** | Stage 3 仅放行直连 TCP、UDP 和同族 ICMP（`L3_PROTO`） | 超出宿主机 TCP/UDP/ICMP 防护定位（注：WireGuard 走纯 UDP，完全不受影响） |
+
+## 升级、systemd 与日志轮转
+
+### 升级注意事项
+
+升级时请同时重新编译并安装 `xdpfw`、`xdpfw-add`、`xdpfw-del` 与 `xdp_prog.o`，再重启服务（CLI 打开 pinned map 时会严格校验 ABI 大小）。
+
+`make install` 会保留已存在的 `/etc/systemd/system/xdpfw.service` 和 `/etc/logrotate.d/xdpfw`，若与仓库 [`other/xdpfw.service`](../../other/xdpfw.service) 或 [`other/xdpfw.logrotate`](../../other/xdpfw.logrotate) 不一致会打印 `[WARNING]`。更新 unit 后请执行 `systemctl daemon-reload`。
+
+* **崩溃兜底**：unit 使用 `RuntimeDirectory=xdpfw` 与 `ExecStopPost=/usr/bin/xdpfw --cleanup-service`，仅在异常崩溃或卸载不完整时按 `stats_map_id` 精确清理。
+* **`sock_ops` 链接固定**：挂载成功后固定在 `/sys/fs/bpf/xdpfw/sockops_link_<stats_map_id>`（不受 `pin_maps` 控制）。启动后可通过 `systemctl status xdpfw` 检查是否存在 `sock_ops disabled`。
+* **日志与轮转**：unit 默认 `StandardOutput=null`、`StandardError=journal`（若想用 `journalctl` 查看事件与 `[STATS]`，请改为 `StandardOutput=journal` 并设 `log_file = "";`）。自带的 [`other/xdpfw.logrotate`](../../other/xdpfw.logrotate) 默认使用 `create 0640 root root`，由 daemon 自动检测 inode 变化并重开日志文件（仅在重定向 stdout 写日志时才需要 `copytruncate`）。
+
+### 热重载与封禁快照
+
+* **`systemctl reload xdpfw`** 异步发送 SIGHUP。修改 `interface`、`strict_attach`、`pin_maps`、`preserve_blocks`、`block_max_entries`、`block6_max_entries` 或冻结的 `my_ips`/`my_ip6s` 需要重启服务（`systemctl status xdpfw` 会给出提示）。
+* **封禁快照（`preserve_blocks`）**：`0` 关闭、`1` 仅永久、`2` 全部未过期。保存在 `/var/lib/xdpfw-state/<instance>/blocks`（0600），按规范化配置路径与排序后的网卡名列表区分实例。同一次开机重启保留精确单调时钟期限；跨重启扣除流逝墙钟时间（若 RTC 回拨则跳过临时封禁）。从旧版仅按路径分目录的快照升级时，可离线执行 `sudo xdpfw --migrate-blocks -c /etc/xdpfw/xdpfw.conf`。
+* **双 bank 原子换代**：规则表实际变更时才会清空新 bank 统计并翻代，使旧缓存与入站护盾失效，同时保留出站护盾、活跃封禁、速率计数、扫描记录与异常积分；仅改日志/统计等无关配置时保留全部缓存。
+
+## `xdpfw` 命令行参数
+
+| 参数 | 默认值 | 说明 |
+| ---- | ------- | ----------- |
+| `-c, --config` | `/etc/xdpfw/xdpfw.conf` | 指定配置文件路径。 |
+| `-o, --offload` | 无 | 优先尝试硬件卸载模式。 |
+| `-s, --skb` | 无 | 强制使用 SKB/generic 模式。 |
+| `-t, --time` | 无 | 运行指定秒数后退出。 |
+| `-l, --list` | 无 | 打印磁盘配置（含 CLI 覆盖值）。 |
+| `-a, --audit` | 无 | 审计配置与本机地址（存在告警/错误返回非零）。 |
+| `--migrate-blocks` | 无 | 离线迁移旧版封禁快照目录并退出。 |
+| `-h, --help` | 无 | 打印帮助信息。 |
+
+配置覆盖参数：`-v/--verbose`、`--log-file`、`-i/--interface`、`-p/--pin-maps`、`-u/--update-time`、`-n/--no-stats`、`--stats-ps`、`--stdout-ut`。
+
+## `xdpfw-add` 与 `xdpfw-del` 管理工具
+
+开启 `pin_maps = true` 时，可在不重启防火墙的情况下在线增删规则、静态 IPv4 CIDR、单 IP 封禁、手动 GC 与驱逐缓存：
+
+* **手动封禁（`xdpfw-add -m 2`）**：写入封禁、吊销 UDP 准入与 IP 护盾，并清理该 IP 的历史异常/扫描/未连接 UDP 计分。
+* **手动解封（`xdpfw-del -m 2`）**：先吊销授权并重置历史计分，再删除封禁条目。
+
+### 通用参数
+
+| 参数 | 示例 | 说明 |
+| ---- | ------- | ----------- |
+| `-c, --cfg` | `-c ./local/conf` | 指定配置文件（默认 `/etc/xdpfw/xdpfw.conf`）。 |
+| `-s, --save` | `-s` | 将修改保存到配置文件（模式 0 默认开启；模式 1 可选）。 |
+| `--ephemeral` | `--ephemeral` | 模式 0 仅更新实时规则不落盘（下次重载或模式 0 操作会覆盖）。 |
+| `-m, --mode` | `-m 2` | `0` = 动态规则、`1` = 静态 IPv4 CIDR、`2` = 单 IP 封禁；`xdpfw-del` 额外支持 `3` = 手动 GC、`4` = 驱逐指定 IP 的护盾与缓存流。 |
+| `-i, --idx` | `-i 3` | 1-based 规则下标（`xdpfw-add -i` 整条替换且需传 `--action`；`xdpfw-del -i` 删除）。 |
+| `-d, --ip` | `-d 192.168.1.0/24` | 模式 1/2/4 的目标 IP 或 CIDR。 |
+| `-v, --v6` | `-v` | 模式 2 或 `xdpfw-del` 模式 4 使用 IPv6。 |
+
+### 常用命令示例
+
+```bash
+# 在第 1 条规则前插入一条不直接封禁的 TCP 8080 丢弃规则
+sudo xdpfw-add --insert-before 1 --tcp 1 --tdport 8080 --action 0 --block-time 0
+
+# 手动封禁单个 IPv4 1 小时（省略 -e 或传 0 为永久封禁）
+sudo xdpfw-add -m 2 -d 198.51.100.10 -e 3600
+
+# 解封单个 IPv4 并重置其历史计分
+sudo xdpfw-del -m 2 -d 198.51.100.10
+
+# 添加 / 删除静态 IPv4 CIDR 拦截（需编译期开启 ENABLE_IP_RANGE_DROP）
+sudo xdpfw-add -m 1 -d 203.0.113.0/24 -s
+sudo xdpfw-del -m 1 -d 203.0.113.0/24 -s
+
+# 手动 GC 并按 IPv4 /24 统计封禁 Top 10 密度
+sudo xdpfw-del -m 3 --prefix-stats
+```
+
+## 常见问题（FAQ）
+
+### 动态链接运行报 `libxdp.so.1: cannot open shared object file`
+使用 `LIBXDP_STATIC=0`（`--no-static`）构建时，请安装系统 `libxdp` / `libbpf` 包，或运行 `make libxdp && sudo make libxdp_install && sudo ldconfig`。
+
+### 编译报错 `A call to built-in function '__stack_chk_fail' is not supported`
+工具链默认开启了栈保护 hardening，编译 LibBPF 和本项目时传入 `-fno-stack-protector` 即可（见上游 issue [#38](https://github.com/gamemann/XDP-Firewall/issues/38)）。
+
+### XDP 能识别 NGINX `return 444` 吗？
+XDP 只看入站包、看不到加密后的 HTTP 状态码；但开启 `ENABLE_ABUSE_EMPTY_CONN` 后，`sock_ops` 的 `BPF_TCP_CLOSE` 回调能捕获“0 字节请求或服务端已确认回复 ≤ 16 字节即断开”的连接（正好覆盖 NGINX `return 444` 和 `ssl_reject_handshake` TLS Alert），并将其纳入 `map_abuse` 自动提权封禁。若需按具体 HTTP 状态码（如 403/404）封禁，可配合 Fail2Ban 调用 `xdpfw-add -m 2`。
+
+### 防火墙会跟踪连接状态吗？
+出站旁路与入站校验会直接查询宿主机内核 socket（`bpf_skc_lookup_tcp` / `bpf_sk_lookup_udp`），并用 BPF Map 维护带过期时间的缓存、护盾、封禁与速率窗口；但不对转发/DNAT 流量重建连接状态。

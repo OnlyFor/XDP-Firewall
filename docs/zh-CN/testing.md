@@ -1,0 +1,59 @@
+> [English](../testing.md) | **简体中文**
+
+# 测试与内核验证
+
+## 无 Root 回归测试
+
+初始化子模块并安装编译依赖后即可运行 `make test`。全部回归测试使用模拟 BPF Map/Helper，无需 root 权限或挂载网卡，默认开启 ASan/UBSan（若编译器不支持可覆盖 `TEST_FLAGS`）。
+
+支持通过 `TESTS=...` 或独立目标按需只跑修改涉及的测试：
+
+```bash
+# 运行全部无 root 回归测试
+make test
+
+# 按需运行指定套件
+make test TESTS="userspace packets-abuse"
+make test-local-ips
+make test-packets-outbound
+make test-packets-prefilter
+make test-packets-abuse
+```
+
+测试套件列表：
+* `userspace` — 配置解析、校验、审计规则、日志与统计格式化
+* `maps` — Map GC、手动封禁/解封、`/24` 前缀统计与并发守卫
+* `cli` — `xdpfw-add` 参数校验、模式 0/1/2 编辑与错误处理
+* `service` — systemd 服务归属记录与 `--cleanup-service` 恢复逻辑
+* `local-ips` — 网卡挂载/回滚、`my_ips`/`my_ip6s` 快照与 `sock_ops` 生命周期
+* `blocks` — 封禁快照保存/恢复、目录迁移与时钟回拨处理
+* `packets` — 拆分为 `packets-outbound`、`packets-prefilter` 与 `packets-abuse`
+
+### 差分报文追踪（`TEST_PACKET_TRACE`）
+
+对 `tests/packets_outbound.c`、`tests/packets_prefilter.c` 或 `tests/packets_abuse.c` 任一文件附加 `-DTEST_PACKET_TRACE` 编译运行，再用 `cmp` 对比不同版本的标准输出，可逐包比对长度、判决、socket 查询次数、缓存/护盾/封禁写入与全部计数器变化。
+
+### TCP 标志位剪枝与审计脚本
+
+* `sh tests/check-tcp-pruning.sh` — 穷举全部 6,561 种 TCP 标志位规则组合与 256 种线缆标志位，验证剪枝前后判决一致。
+* `sh tests/check-audit.sh build/loader/xdpfw` — 验证 `--audit` 退出码与冲突参数组合。
+
+## 编译矩阵与内核 Verifier 验证
+
+* `make check-configs` — 在多种特性裁剪组合下验证 XDP 编译（仅编译，无需 root）。
+* `make check-verifier MEM_TIER=1g` — 需要 BPF 加载权限与系统 libbpf 开发包。对共享与 Per-CPU 变体分别测试 `bpf_for` 与 `bpf_loop`（不挂载、不 pin），并输出 `verified_insns`、`xlated_slots`、`jit_bytes`、主栈帧、调用链峰值栈深（对照 512 字节 XDP 限制）以及 `sockops_insns`。测 v3 可加 `BPF_CPU=v3`。
+* `sh tests/check-variants.sh`（及 `BPF_CPU=v3 sh tests/check-variants.sh`）— 验证另外 7 组特性裁剪变体（含无日志、无动态规则）的内核 verifier 通过性。
+* `sh tests/check-policy-maps.sh` — 需要 BPF 权限；验证写锁互斥、中断回滚与 `map_sockops_active` 持久性。
+
+## 真内核 `BPF_PROG_TEST_RUN` 策略测试
+
+在真实内核 Map 上对比原始与剪枝策略、跨协议封禁及 UDP 重新准入（不挂载网卡、不 pin Map）：
+
+```bash
+mkdir -p build/tests/xdp
+make xdp MEM_TIER=1g BUILD_DIR=build/tests
+clang -O2 -DXDPFW_MEM_TIER=1 -ffunction-sections -fdata-sections -Wl,--gc-sections -Isrc \
+  tests/policy.c src/loader/utils/{config,helpers,xdp,logging,audit,blocks}.c \
+  -lxdp -lbpf -lconfig -lelf -lz -o build/tests/policy
+sudo build/tests/policy build/tests/xdp/xdp_prog.o
+```

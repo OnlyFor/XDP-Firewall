@@ -1,3 +1,5 @@
+> **English** | [简体中文](./zh-CN/testing.md)
+
 # Testing & Kernel Verification
 
 ## Rootless Regression Tests

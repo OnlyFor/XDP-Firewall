@@ -1,3 +1,5 @@
+> **English** | [简体中文](./zh-CN/configuration.md)
+
 # Configuration Reference
 
 XDP Firewall uses two configuration layers:

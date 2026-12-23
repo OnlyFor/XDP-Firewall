@@ -1,3 +1,5 @@
+> **English** | [简体中文](./zh-CN/architecture.md)
+
 # Architecture & Packet Processing
 
 This document describes the XDP packet pipeline, handshake/QUIC policies, caching and rate-limit interactions, abuse scoring, and BPF internals.

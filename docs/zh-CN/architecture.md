@@ -1,0 +1,142 @@
+> [English](../architecture.md) | **简体中文**
+
+# 架构与过滤流水线
+
+本文档说明 XDP 报文处理流水线、TCP/QUIC 前置策略、限速与缓存生效范围、异常行为积分与 `sock_ops` 机制，以及 Map 容量和 BPF 内部实现细节。
+
+## 报文过滤流水线总表
+
+所有入站报文按阶段顺序处理，首次命中丢弃或快路径放行即立即终止：
+
+| 阶段 | 检查范围与功能 | 判决 / 效果 | 显式 `src_ip` 白名单能否绕过？ |
+|---|---|---|---|
+| **Stage 0** | 以太网与 ARP（`ENABLE_ARP_FILTER`：RFC 826 校验、目标 IP 归属 `my_ips`） | 丢弃非法/非本机 ARP；放行合法 ARP | 否 |
+| **Stage 1** | L3 IPv4/IPv6 校验、bogon（`0.0.0.0/8`、`127.0.0.0/8`、`>=224.0.0.0/3`、`::1`、`ff00::/8`）、**全部 IP 分片**、目的地址校验（`my_ips`/`my_ip6s`） | 只丢不封 | 否 |
+| **Stage 2** | 活跃源 IP 封禁表（`map_block`/`map_block6`）与静态 IPv4 CIDR 拦截树（`map_range_drop`） | 立即 `XDP_DROP`（纯只读热路径） | 否 |
+| **Stage 3** | L4 协议白名单（仅允许 TCP、UDP、对应协议族 ICMP） | 丢弃其他 L4 协议及 IPv6 扩展头链 | 否 |
+| **Stage 4** | ICMP/ICMPv6 边界校验、NDP（`ENABLE_NDP_FILTER`：放行合法 RA/NS/NA）、全局 ICMP 限速 | 放行合法 NDP；丢弃非法/超限 ICMP | 否 |
+| **Stage 5** | TCP 边界、IPv4 选项、组播/广播、零端口、`TCP_JUNK_PORTS`、`TCP_SYNACK_REFLECTION`、`TCP_SYN_SPOOF_SPORTS`、非法 flags、纯 SYN 的 MSS/现代选项与 TFO 负载、全局 SYN 限速 | 丢弃（垃圾端口直接封禁；畸形 SYN 记 `+3` 异常分） | 否 |
+| **Stage 6** | UDP 边界、IPv4 选项、组播/广播、零端口、`UDP_JUNK_PORTS`、`UDP_AMP_SPORTS`、`ENABLE_QUIC_PREFILTER`（UDP 443 QUIC v1/v2 粗筛） | 丢弃（垃圾端口直接封禁；非法 QUIC 记 `+3` 异常分） | 否 |
+| **Fast Path** | 出站旁路（`OUTBOUND_PORT_MIN..MAX`：已连接 TCP/UDP 授予 300s 出站护盾；未连接 UDP 走 Tier 1/2 限速）与五元组 `map_allow` 缓存（低于 `ALLOW_CACHE_MAX_*`） | 立即 `XDP_PASS`（跳过 Stage 7） | 不适用 |
+| **Stage 7** | 动态规则表（`filters`，首条命中即停）→ 单 IP SYN/QUIC/ICMP 限速 → 排空 `sock_ops` 待落盘封禁 → 入站 TCP/UDP socket 检查、`PORT_SCAN`、`HALF_SYN`、孤儿 TCP → 签发 `map_allow` 与入站护盾 | `XDP_PASS` 或 `XDP_DROP`（可选封禁） | 是（跳过 Stage 7 守卫并退还空连积分） |
+
+### 部署限制与基础校验说明
+
+本防火墙面向**宿主机本地服务**。若网卡未剥离 802.1Q VLAN 标签，XDP 不会匹配对应 EtherType；Stage 3 仅接受直连 TCP、UDP 和同族 ICMP，不覆盖 GRE、ESP、SCTP 及 IPv6 扩展头链。动态 ALLOW 规则无法覆盖前置阶段的丢弃。
+
+即使关闭可选策略开关，Stages 4–6 仍始终执行 ICMP/TCP/UDP 报头边界校验。默认 TCP/UDP 前置过滤会拒绝 IPv4 选项、组播/受限广播目的地址及零源/目的端口（包括 [RFC 768](https://www.rfc-editor.org/rfc/rfc768.html) 允许的 UDP 零源端口）。开启 NDP 过滤时，合法的 RA/NS/NA 在 Stage 4 直接放行；其余合法 ICMP 进入规则表（不带四层端口）。
+
+Stage 2 在任何 socket 豁免和缓存查询之前检查活跃封禁。封禁按源地址跨协议生效。自动封禁写入通过单 IP 守卫串行化且只会延长已有期限；手动封禁可缩短期限或覆盖永久封禁。
+
+## TCP 握手策略
+
+纯 SYN 指 `SYN=1` 且 `ACK/RST/FIN=0`。默认前置过滤先拒绝零窗口和命中伪造源端口列表的纯 SYN（可直接触发垃圾端口封禁）；对其余纯 SYN，拒绝缺失 MSS、畸形选项长度、携带 SACK 数据块、MSS 小于 256 字节、以及无合法 TFO Cookie 却携带数据的包。默认开启 `ENABLE_TCP_SYN_MODERN_OPTS` 时，还要求除 MSS 外至少携带 WScale、SACK-Permitted、Timestamps 或合法 TFO 选项之一。这些拒绝记入异常积分（`+3`）而非 1 包硬封。
+
+AccECN SYN+ACK 回包（ACE `010`/`011`/`100`/`110`）依赖出站旁路：仅 `SYN_SENT` 授予出站护盾，`ESTABLISHED` 允许重传给内核校验但不刷新护盾；其余状态及无匹配回包在规则表之前丢弃。保留值 ACE `101` 和反射值 `111` 直接丢弃不封禁。
+
+## UDP 443 与 QUIC 粗筛
+
+默认开启 `ENABLE_QUIC_PREFILTER`，在 Stage 6（**早于出站旁路、缓存和规则白名单**）检查 UDP 443 首部。如果 443 端口复用给了 WireGuard / Hysteria2 / TUIC 等非标准 QUIC 协议，请在 [`src/common/config.h`](../../src/common/config.h) 中关闭 `ENABLE_QUIC_PREFILTER` 或移除 `443`。
+
+校验内容：短首部至少 18 字节负载；长首部仅接受 QUIC v1/v2，CID 长度 ≤ 20 字节，拒绝 Retry 包，允许 QUIC bit grease；Initial 包至少 1200 字节负载，与 TCP 纯 SYN 共享全局与单 IP 握手限速，且不命中、不写入入站五元组缓存。
+
+## 共享握手限速（TCP SYN + QUIC Initial）
+
+纯 TCP SYN 与 QUIC Initial 共享每秒计数器。Stage 5/6 全局超过 2,000 PPS 时直接丢弃不封禁；Stage 7 放行路径按单源 IP 限速（显式 `src_ip` 白名单豁免单 IP 限速，但仍受全局上限约束）：
+
+| 检查时的来源状态 | 仅丢包 | 尝试封禁 300 秒 |
+|---|---|---|
+| 无有效 IP 护盾 | 16–40 PPS | > 40 PPS |
+| 持有有效 IP 护盾 | 41–200 PPS | > 200 PPS（无视护盾强制封禁） |
+
+## 限速规则与缓存流量
+
+### 各类流量的限速生效范围总表
+
+（注：XDP 仅处理网卡入站方向，不拦截本机出方向发包。）
+
+| 流量类型 | 是否受 Stage 7 `ip_*` / `flow_*` 规则约束？ | 实际走的限速路径 |
+|---|---|---|
+| **显式 `src_ip`/`src_ip6` 白名单**（排在限速 DROP 之前） | **否** | 首条命中即放行，豁免后续 Stage 7 限速规则 |
+| **入站未缓存流量** | **是（每包生效）** | 直接在 Stage 7 匹配 `flow_pps`/`flow_bps`/`ip_pps`/`ip_bps` 规则 |
+| **入站已缓存流量**（`allow_time > 0`） | **仅在超过 `ALLOW_CACHE_MAX_*` 后生效** | 低于软阈值（默认单流 100 Mbps / 单 IP 200 Mbps）时走 `ALLOW_CACHE` 跳过；超限后逐出缓存并回落 Stage 7 重扫 |
+| **出站 TCP 与已连接 UDP 回包** | **否（完全豁免）** | Fast Path 直接 `ALLOW_OUTBOUND` 放行，不更新入站速率表，也不进入 Stage 7 |
+| **出站未连接 UDP 回包（`[unconn]`）** | **走独立的 `OUTBOUND_UDP_UNCONN_*` 限速** | Tier 1 内（单流 100M / 单 IP 120M / 单端口 240M）直接 `ALLOW_OUTBOUND_UNCONN` 放行；超限后回落 Stage 7 仅检查是否命中显式 `src_ip` 白名单，未命中则按 Tier 1 丢包或 Tier 2（单 IP 200M）封禁 |
+
+### 缓存软阈值与规则排序原则
+
+* 速率窗口为 1 秒（含当前包），BPS 计入完整 XDP 帧长（含报头）。
+* `ALLOW_CACHE_MAX_*` 采用**严格大于（`>`）**触发重扫；规则条件采用**大于等于（`>=`）**匹配。若想让某条自定义限速规则（如 50 Mbps）对缓存流生效，必须把对应的 `ALLOW_CACHE_MAX_*` 调到比它更低，或给重叠的 ALLOW 规则设 `allow_time = 0`。
+* 推荐规则顺序：**显式源 IP 白名单 → 速率 DROP 规则 → 业务端口 ALLOW 规则 → ICMP 规则 → 末尾默认拒绝（推荐 `block_time = 0`）**。
+
+### 未连接出站 UDP（`[unconn]`）双窗口确认机制
+
+命中条件为本地目的端口落在 `OUTBOUND_PORT_MIN..MAX`（默认 `42000–43999`）且内核存在对应的未 `connect()` UDP socket。该路径**有意不授予 IP 护盾**。
+
+* **Tier 1 软限速**（默认单流 10k PPS / 100 Mbps，单 IP 12k PPS / 120 Mbps，单端口 24k PPS / 240 Mbps）：超限丢包不封禁。
+* **Tier 2 硬封禁**（默认单 IP 20k PPS / 200 Mbps）：默认开启双窗口确认（`OUTBOUND_UDP_UNCONN_BLOCK_WINDOWS = 2`，间隔至少 `OUTBOUND_UDP_UNCONN_CONFIRM_MS = 1000` ms），在连续两个 1 秒窗口都超硬限时才触发 300 秒封禁（设为 `OUTBOUND_UDP_UNCONN_BLOCK_TIME = 0` 可彻底关闭拉黑、仅保留软限速）。
+
+## 封禁生命周期、异常积分与统计口径
+
+综合异常积分（`map_abuse`）独立于端口扫描表（`map_port_scan`），按源 IP 跨协议与端口累计。支持在 `xdpfw.conf` 中通过 `abuse_profile` 热切换档位：
+
+| `abuse_profile` | 积分阈值 | 时间窗口 | 封禁时长 |
+|---|---:|---:|---:|
+| `relaxed`（宽松） | 14 | 60 s | 600 s（10 分钟） |
+| `balanced`（均衡，默认） | 10 | 60 s | 1,800 s（30 分钟） |
+| `strict`（严格） | 6 | 120 s | 3,600 s（1 小时） |
+
+热切换 `abuse_profile` 保留存量积分窗口与已有封禁，新阈值立即对存量积分生效，并同步决定新的 `PORT_SCAN` 与 `JUNK` 封禁时长。
+
+### 计分与屏蔽/豁免总表
+
+| 计分项 | 分值 / 触发条件 | 冷却与退分 | 豁免（不计分 / 屏蔽策略） |
+|---|---|---|---|
+| **畸形协议包**（Stage 5/6：非法/无选项 SYN、无 Cookie SYN+Data、非法 QUIC） | `+3` | 无冷却 / 不退分 | 不可封禁源、有效 IP 护盾（**早于 Stage 7，显式 `src_ip` 白名单不豁免**） |
+| **被丢弃孤儿 TCP**（Stage 7 非出站端口，超全局 ACK 预算丢弃时） | `+2` | 无冷却 / 不退分 | 不可封禁源、有效 IP 护盾、显式 `src_ip` 白名单、预算内放行的 ACK |
+| **半连接纯 SYN**（Stage 7 监听端口 + `allow_time > 0` 且未超限） | `+2` | 3s 冷却 / `PASSIVE_ESTABLISHED_CB` 最多退 `4` | 不可封禁源、有效 IP 护盾、显式 `src_ip` 白名单、`allow_time = 0`、`sock_ops` 未启用 |
+| **空连 / 拒握断开**（`sock_ops` `BPF_TCP_CLOSE`：`rx==0` 或 `acked<=16`） | `+2` | 2s 冷却 / 正常交互断开最多退 `4`；达阈值撤 `inbound` 护盾与 `udp_id` | 不可封禁源、有效 **`outbound` 护盾**；显式 `src_ip` 白名单进 Stage 7 原子退清全部待退空连分 |
+| **端口扫描 `PORT_SCAN`**（独立 LRU：600s 内 ≥ 3 个不同非出站端口，记最近 2 端口） | `3` 次即封 | 不退分；单端口或双端口交替不涨分 | 不可封禁源、有效 IP 护盾、出站端口 `42000-43999`、显式 `src_ip` 白名单、带 `src_ip`/速率/`block_time > 0` 的 DROP |
+
+### `sock_ops` 回调机制
+
+* **被动握手退分（`BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB`）**：内核完成三次握手后最多退还 `4` 分（2 次待退 SYN 积分），覆盖正常弱网重传而不洗白畸形/孤儿分。将 `ABUSE_WEIGHT_HALF_SYN` 设为 `0` 仅关闭半连接计分，不影响其余 `sock_ops` 功能。
+* **空连 / 拒握断连检测（`BPF_SOCK_OPS_STATE_CB` → `BPF_TCP_CLOSE`）**：对 `bytes_received == 0` 或 `bytes_acked <= 16`（如 NGINX `return 444` 或 TLS Alert 拒握）的被动关闭每 2 秒最多记 `+2` 分；正常收发断开最多退还 `4` 分。达阈值时原子吊销 `inbound` 护盾与 `udp_id`，由下一个 XDP 包落盘封禁。
+* **主动出站护盾预热（`BPF_SOCK_OPS_ACTIVE_ESTABLISHED_CB`）**：本机主动建连成功时顺手刷新对端 `outbound` 护盾。
+
+### `block_time` / `allow_time` 交互矩阵
+
+| 规则与参数 | 缓存与护盾行为 | 触发 / 跳过的自动防护 |
+|---|---|---|
+| **DROP + `block_time > 0`** | 直接写 `map_block` 封 `block_time` 秒（非出站端口无视入站护盾） | **跳过 `PORT_SCAN`**；首次封禁时立即写日志 |
+| **DROP + `block_time = 0`** | 只丢包，不直接封禁 | **喂给 `PORT_SCAN`**（前提：无 `src_ip`、无速率条件、有 L4 端口、非出站端口）；`log = true` 自动每规则每秒最多抽样 1 条 |
+| **ALLOW + `allow_time > 0`**（TCP/UDP） | 已建立 TCP 签发 `map_allow` + `map_allow_ip` 入站护盾；开放 UDP 只签发 `map_allow` + `udp_id`（不签发 IP 护盾） | 启用监听端口 `HALF_SYN` 计分；缓存命中跳过 Stage 7 规则直至超过 `ALLOW_CACHE_MAX_*`；活跃入站护盾豁免 `PORT_SCAN` 与 Stage 5–7 异常计分（空连满阈值会撤盾）；未监听端口不缓存且仍计入 `PORT_SCAN` |
+| **ALLOW + `allow_time = 0`** | 不签发 `map_allow` 和入站护盾 | 跳过 `HALF_SYN` 计分；每包执行 Stage 7 限速规则；仍排空 `sock_ops` 待落盘封禁并检查未监听端口 `PORT_SCAN` |
+
+### 统计口径说明
+
+* 累计模式下 `Bans (total) total=restored+applied` 包含启动恢复的封禁与本次运行自动新增/延长的封禁写入次数（不随过期/手动解封减少，不代表当前活跃封禁数）。
+* 增量模式（`stats_per_second = true`）下，报文按 PPS 与带宽显示，`Auto bans (delta)` 仅报告采样周期内的 `applied` / `cancelled` 增量。
+* `Logs dropped` 仅统计 256 KiB ringbuf 预留失败，不含主动采样节流。
+
+## Map 容量与 BPF 实现细节
+
+### Map 容量与 `MEM_TIER`
+
+默认使用共享计数器。通过 `make MEM_TIER=auto|1g|2g|4g|high`（本机内存 ≤ 1.5 GiB 自动选 `1g`）控制整体 LRU 容量，并可通过 `block_max_entries` / `block6_max_entries` 单独微调封禁表容量。
+
+### XDP 挂载模式
+
+默认按 `DRV/native` → `SKB/generic` 顺序尝试；`--skb` 强制通用模式；`--offload` 先尝试硬件卸载。自动回退到 SKB 时会通过 `log_msg()` 记录具体失败原因（errno），并记住每张网卡的实际挂载模式用于卸载。
+
+### BPF 循环选型
+
+[`Makefile`](../../Makefile) 要求构建主机内核 ≥ 5.18（`BPF_CPU=v4` 要求 Linux 6.6+）：
+
+| 目标内核 | 规则循环构建配置 |
+| --- | --- |
+| 6.6+ 且支持内核 BTF | 默认 `BPF_CPU=v4` + `USE_BPF_FOR`。 |
+| 6.4–6.5 且支持内核 BTF | 传 `BPF_CPU=v3`，保留 `USE_BPF_FOR`。 |
+| 5.18–6.3 或无 `/sys/kernel/btf/vmlinux` | 在 `src/common/config.h` 中注释 `USE_BPF_FOR`，保留 `USE_NEW_LOOP`（使用 `bpf_loop()`），低于 6.6 传 `BPF_CPU=v3`。 |
+
+Clang 21+ 编译 v4 可能生成原生 acquire/release 指令；若目标内核/JIT 不支持，可在 `src/common/config.h` 中开启 `DISABLE_BPF_ACQ_REL` 或改用 `BPF_CPU=v3`。
