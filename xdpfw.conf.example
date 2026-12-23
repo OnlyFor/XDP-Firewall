@@ -17,6 +17,10 @@ interface = "ens18";
 # true 要求全部目标网卡挂载成功，失败时回滚本次挂载。修改需重启。
 strict_attach = false;
 
+# Pin CLI BPF maps under /sys/fs/bpf/xdpfw/ for xdpfw-add / xdpfw-del (changing requires restart).
+# 将 CLI 所需 BPF Map 固定到 /sys/fs/bpf/xdpfw/ 供 xdpfw-add / xdpfw-del 使用（修改需重启）。
+pin_maps = true;
+
 # Config poll interval in seconds (0 disables polling; SIGHUP still reloads; e.g. 15 for auto-reload).
 # Run `xdpfw --audit -c /etc/xdpfw/xdpfw.conf` before saving/reloading.
 # 自动轮询间隔（秒；0 仅关闭自动检查，仍可用 SIGHUP 重载，常用 15）。保存前建议先运行 xdpfw --audit 检查。
@@ -57,6 +61,10 @@ no_stats = false;
 stats_per_second = false;
 stdout_update_time = 10000;
 
+# Static Stage 2 IPv4 CIDR deny list (requires ENABLE_IP_RANGE_DROP; never add management IP or 0.0.0.0/0).
+# Stage 2 静态 IPv4 CIDR 拦截列表（需编译期开启 ENABLE_IP_RANGE_DROP；切勿写入管理 IP 或 0.0.0.0/0）。
+# ip_drop_ranges = ( "203.0.113.0/24" );
+
 # Filter rule notes / 规则编写要点：
 # - Stage 1 drops all IPv4/IPv6 fragments (never bans); Stages 5/6 static junk/amp/QUIC rules run before filters.
 # - Stage 1 丢弃所有 IPv4/IPv6 分片（不封禁）；Stage 5/6 静态垃圾/放大/QUIC 过滤先于下方 filters 执行。
@@ -69,8 +77,18 @@ stdout_update_time = 10000;
 # - When reloading with active rules, keep the `filters` field; use `filters = ();` to clear explicitly.
 # - 热重载时若已有规则，须保留 filters 字段；明确清空请写 filters = ();。
 filters = (
-    # Allowlist mode: allow PMTUD before catch-all DROP (one per local IPv4/IPv6) so large packets do not stall.
-    # 白名单模式下将 PMTUD 放在末尾 DROP 前（按实际本机地址分别配置），避免大包分片/MTU 黑洞。
+    # [Optional] Explicit trusted source IP / management allowlist (skips Stage 7 rate limits, PORT_SCAN & empty-conn scores):
+    # [可选] 显式信任源 IP / 管理机白名单（跳过 Stage 7 限速、PORT_SCAN 与空连计分）：
+    # { enabled = true, log = false, action = 1, src_ip = "198.51.100.10/32", allow_time = 300 },
+
+    # [Optional] Inbound rate-limit DROP rules (place after trusted src_ip allowlist and before service ALLOWs;
+    # keep flow/IP thresholds >= ALLOW_CACHE_MAX_* so cached flows spill back here when exceeding soft limits):
+    # [可选] 入站速率限速 DROP（放在信任白名单之后、业务 ALLOW 之前；阈值应 >= ALLOW_CACHE_MAX_*）：
+    # { enabled = true, log = true, action = 0, flow_bps = 25000000, block_time = 0 },
+    # { enabled = true, log = true, action = 0, ip_bps   = 50000000, block_time = 120 },
+
+    # [Optional] Allowlist mode: allow PMTUD before catch-all DROP (one per local IPv4/IPv6) so large packets do not stall:
+    # [可选] 白名单模式下将 PMTUD 放在末尾 DROP 前（按实际本机地址分别配置），避免大包分片/MTU 黑洞：
     # { enabled = true, log = false, action = 1, dst_ip = "1.2.3.4", icmp_enabled = true, icmp_type = 3, icmp_code = 4 },
     # { enabled = true, log = false, action = 1, dst_ip6 = "2001:db8::1", icmp_enabled = true, icmp_type = 2, icmp_code = 0 },
 
@@ -82,9 +100,9 @@ filters = (
         allow_time = 60
     }
 
-    # Optional allowlist-mode trailing rules (replace the catch-all ALLOW above and separate entries with commas):
-    # 白名单模式可选末尾规则（替换上方无条件 ALLOW 后用逗号分隔）：
-    #
+    # --- Optional allowlist-mode trailing rules (replace the catch-all ALLOW above and separate entries with commas) ---
+    # --- 白名单模式可选末尾规则（替换上方无条件 ALLOW 后用逗号分隔） ---
+
     # Late replies on outbound ephemeral ports (42000-43999; match compiled OUTBOUND_PORT_MIN..MAX):
     # - Unconnected UDP ([unconn]) intentionally gets no IP shield; add the UDP rule below before a block_time > 0 catch-all DROP.
     # - Connected TCP already gets a 300s outbound shield, but the symmetric TCP rule catches >300s stray packets and keeps log = true clean.
@@ -95,11 +113,11 @@ filters = (
     # - 末尾默认拒绝推荐设 block_time = 0：迟到回包零误封，扫 >=3 个非出站端口仍会自动升级 PORT_SCAN 长封禁（30-60 分钟）。
     # { enabled = true, log = false, action = 0, udp_enabled = true, udp_dport = "42000-43999", block_time = 0 },
     # { enabled = true, log = false, action = 0, tcp_enabled = true, tcp_dport = "42000-43999", block_time = 0 },
-    #
+
     # If your VPS uses DHCP renewal (unicast reply), allow DHCP before catch-all DROP:
     # 若 VPS 依赖 DHCP 续约（单播回包），请在末尾 DROP 前放行 DHCP：
     # { enabled = true, log = false, action = 1, udp_enabled = true, udp_sport = "67", udp_dport = "68" },
-    #
+
     # Final catch-all DROP (specify IPv6 separately or omit dst_ip for dual-stack):
     # 末尾默认拒绝（双栈请另配 IPv6 或省略 dst_ip）：
     # { enabled = true, log = true,  action = 0, dst_ip = "1.2.3.4", block_time = 0 }
