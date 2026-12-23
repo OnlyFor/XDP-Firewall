@@ -491,7 +491,7 @@ int hdl_filters_rb_event(void* ctx, void* data, size_t sz)
     }
 
 #ifdef OUTBOUND_BYPASS_LOG_ID
-    // 特定负数 filter_id 代表本机出站旁路首包放行事件
+    // Dedicated negative filter_id represents an outbound bypass first-packet pass event.
     if (e->filter_id == OUTBOUND_BYPASS_LOG_ID)
     {
         int is_unconn = (e->flags & FILTER_LOG_FLAG_OUTBOUND_UNCONN) != 0;

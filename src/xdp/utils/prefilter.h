@@ -15,9 +15,7 @@
 #include <xdp/utils/maps.h>
 
 #ifdef ENABLE_ARP_FILTER
-// 手动定义 ARP 相关内容，避免引入 <linux/if_arp.h> 中依赖 struct sockaddr 的 arpreq 结构体
-// （BPF 编译环境没有 <sys/socket.h>，直接 include 整个头文件会报错）。
-// linux/if_arp.h doesn't compile under -target bpf, define locally.
+// Define minimal ARP structures locally to avoid pulling <linux/if_arp.h> (arpreq depends on <sys/socket.h>, unavailable under -target bpf).
 #define ARPHRD_ETHER 1
 
 struct arphdr {

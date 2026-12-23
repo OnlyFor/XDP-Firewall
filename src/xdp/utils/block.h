@@ -377,8 +377,8 @@ static __always_inline enum block_result ban_source6(const u128 *ip, u64 until, 
 }
 #endif
 
-// 前置过滤器拉黑原因码统一复用 common/reasons.h 中的 xdp_reason_t（日志事件中以负数 filter_id = -(int)reason 传递）
-// 慢路径使用 __noinline 拆分为 IPv4/IPv6 子程序，避免在 Stage 5/6/7 展开 ~18 次导致主栈深和指令数膨胀。
+// Prefilter ban reasons reuse xdp_reason_t from common/reasons.h (passed as negative filter_id = -(int)reason in log events).
+// Split slow paths into __noinline IPv4/IPv6 subprograms to avoid inlining ~18 times across Stage 5/6/7 and bloating stack/insns.
 #if (defined(ENABLE_UDP_JUNK_FILTER) || defined(ENABLE_TCP_JUNK_FILTER)) && (JUNK_FILTER_BLOCK_TIME > 0) || \
     (defined(ENABLE_TCP_SYN_IP_RL) && (TCP_SYN_IP_BLOCK_TIME > 0)) || \
     (defined(ENABLE_ICMP_IP_RL) && (ICMP_IP_BLOCK_TIME > 0)) || \

@@ -1,101 +1,106 @@
+# XDP Firewall runtime configuration template (libconfig syntax).
+# XDP Firewall 运行期配置模板（libconfig 语法）；完整说明见 docs/configuration.md 与 docs/zh-CN/configuration.md。
+
 verbose = 2;
-# 默认 systemd 单元丢弃 stdout，log_file = "" 时不会保留普通事件和 [STATS]。
-# 若用 journalctl 查看它们，将单元改为 StandardOutput=journal，执行 systemctl daemon-reload 后重启服务。
+
+# Default systemd unit sets StandardOutput=null; with log_file = "", events and [STATS] are discarded.
+# To view them in journalctl, set StandardOutput=journal in xdpfw.service, daemon-reload, and restart.
+# 默认 systemd 单元丢弃 stdout，log_file = "" 时不会保留普通事件和 [STATS]；若改用 journalctl 请同步改为 StandardOutput=journal。
 log_file = "/var/log/xdpfw.log";
-# 替换为实际网卡名。多网卡示例为 interface = ("ens18", "ens19");
-# 启动前用 make check-host 核对系统临时端口及 TCP 设置，服务监听端口应避开整个出站范围。
+
+# Replace with actual NIC name(s), e.g. interface = ("ens18", "ens19"); (changing requires restart).
+# Run `make check-host` before startup to verify ephemeral ports and TCP sysctls.
+# 替换为实际网卡名（多网卡示例：interface = ("ens18", "ens19");，修改需重启）；启动前请先运行 make check-host。
 interface = "ens18";
+
+# true requires every configured interface to attach (rolls back on failure). Changing requires restart.
 # true 要求全部目标网卡挂载成功，失败时回滚本次挂载。修改需重启。
 strict_attach = false;
-# update_time 单位为秒。0 仅关闭自动检查，仍可用 SIGHUP 重载。以下示例每 15 秒检查一次。
-# 成功重载以文件为准，模式 0 默认保存，使用 --ephemeral 的临时规则会被替换。
-# 模式 1 未加 -s 的静态网段变更也会被替换。手动封禁另行管理。
-# 保存前可用 xdpfw --audit -c 文件路径 检查。告警或错误会返回非零状态，审计不会发布规则。
+
+# Config poll interval in seconds (0 disables polling; SIGHUP still reloads; e.g. 15 for auto-reload).
+# Run `xdpfw --audit -c /etc/xdpfw/xdpfw.conf` before saving/reloading.
+# 自动轮询间隔（秒；0 仅关闭自动检查，仍可用 SIGHUP 重载，常用 15）。保存前建议先运行 xdpfw --audit 检查。
 update_time = 0;
-# 本机公网/内网 IP（启用 ARP/NDP 与非本机 IP 过滤；启用 ENABLE_RODATA_MY_IP 时修改需重启）：
-# DHCP、PPPoE 或 SLAAC 换址后需同步修改列表。默认冻结地址，reload 不生效，需 restart。
-# 编译时关闭 ENABLE_RODATA_MY_IP 后可重载地址列表，仍需自行更新配置。
-# 启用前确认管理地址也在列表内。每个非空列表至少一个手填地址须绑定在目标接口上。
-# 要接收两个地址的流量，需同时列出主地址和带标签的辅助地址。标签如 ens18:1，interface 仍填 ens18。
-# my_ip6s 非空且有空位时自动补充目标网卡的链路本地地址。手填的 fe80 地址可参与上述校验，自动补充的不参与。
+
+# Local IPv4/IPv6 addresses for Stage 0/1/4 ARP/NDP & destination filtering.
+# Frozen in .rodata.cfg by default (ENABLE_RODATA_MY_IP), so edits require restart.
+# Include your SSH management IP and any secondary labeled IPv4 (e.g. ens18:1); my_ip6s auto-adds link-local fe80::.
+# 本机公网/内网 IP（启用 ARP/NDP 与非本机 IP 过滤；默认冻结于 .rodata.cfg，修改需重启）。
+# 请确保管理 SSH 地址及辅助标签地址（如 ens18:1）均在列表内；my_ip6s 非空时会自动补充目标网卡的 fe80:: 地址。
 # my_ips = ( "1.2.3.4" );
 # my_ip6s = ( "2001:db8::1" );
-# 0 使用编译时内存档位。修改容量需要重启。LRU 满表时可淘汰尚未到期或永久的封禁。
+
+# Ban LRU capacities (0 uses compiled MEM_TIER). Changing requires restart.
+# 封禁表容量（0 使用编译内存档位；LRU 满表时可能淘汰活跃或永久条目）。修改需重启。
 block_max_entries = 0;
 block6_max_entries = 0;
-# 保存封禁快照，支持服务和主机重启。0 关闭，1 仅永久，2 所有未过期封禁。修改需重启。
+
+# Persistent ban snapshots across restarts: 0 = off, 1 = permanent only, 2 = all active bans. Changing requires restart.
+# 跨重启保存封禁快照：0 = 关闭，1 = 仅永久封禁，2 = 全部未过期封禁。修改需重启。
 preserve_blocks = 0;
-# 封禁快照间隔（秒），支持热重载。开启 preserve_blocks 后，0 仅关闭定时保存。
+
+# Periodic snapshot interval in seconds (reloadable; 0 disables periodic timer only).
+# 定时保存封禁快照间隔（秒，支持热重载；0 仅关闭定时保存）。
 block_snapshot_interval = 600;
-# 慢路径异常积分档位（支持热重载）："relaxed"（宽松 14/60s/600s）、"balanced"（均衡 10/60s/1800s）、"strict"（严格 6/120s/3600s）。
-# 其封禁时长同时联动 PORT_SCAN 与 JUNK 扫描类封禁（突发限速类 300s 冷静期保持独立）；省略时沿用编译期 ABUSE_PROFILE 默认值。
+
+# Hot-reloadable abuse scoring preset:
+#   "relaxed" (14 pts / 60s / 600s), "balanced" (10 pts / 60s / 1800s), "strict" (6 pts / 120s / 3600s).
+# Also sets PORT_SCAN and JUNK ban durations; omit to use the compiled ABUSE_PROFILE default.
+# 慢路径异常积分档位（支持热重载）："relaxed"（14/60s/600s）、"balanced"（10/60s/1800s）、"strict"（6/120s/3600s）。
+# 其封禁时长同时联动 PORT_SCAN 与 JUNK 扫描类封禁；省略时沿用编译期 ABUSE_PROFILE 默认值。
 # abuse_profile = "balanced";
-# no_stats 只关闭用户态统计输出，XDP 继续计数。事件日志独立开关。
-# stdout_update_time 单位为毫秒。开启 stats_per_second 后报文显示 PPS，封禁及 Logs dropped 显示采样间隔内增量。
-# Logs dropped 只统计事件缓冲区预留失败。规则 log = false 不会关闭独立的扫描或异常积分封禁事件。
-# 默认累计模式下，Bans (total) 包含启动时恢复的封禁（含手动封禁）及本次自动封禁写入，不代表当前封禁 IP 数。
+
+# Statistics output settings (no_stats stops userspace [STATS] only; event logging is independent).
+# stdout_update_time is in ms. With stats_per_second = true, packets show PPS/bitrate and bans show deltas.
+# 统计输出配置（no_stats 仅关闭用户态统计输出，事件日志独立；stdout_update_time 单位毫秒；stats_per_second 开启增量/PPS 模式）。
 no_stats = false;
 stats_per_second = false;
 stdout_update_time = 10000;
 
-# Stage 1 丢弃 IPv4 分片和带 Fragment 头的 IPv6 报文（含原子分片），不拉黑来源。
-# 即使配置了显式白名单或启用出站旁路，也需要让 UDP 数据报适配路径 MTU。
-# icmp_type / icmp_code 按数值匹配两个协议族。默认开启 ALLOW_SINGLE_IP_V4_V6 时，
-# 请用 dst_ip 或 dst_ip6 分开写规则，例如 type 3 在 IPv4 表示目的不可达，在 IPv6 表示超时。
-# 布尔字段使用 true/false，action 使用整数 0/1。端口条件需同时启用对应协议。
-# DROP 的 block_time = 0（默认）表示本规则不直接封禁（通用规则仍会喂给 PORT_SCAN）。ALLOW 使用 allow_time（默认 0）。
-# 出站端口范围外，无显式来源和速率条件的通用 TCP/UDP 软丢弃和放行路径上的未开放端口共用扫描计数。
-# 默认 600 秒固定窗口内第 3 个不同目的端口触发封禁尝试。TCP 和 UDP 的同一端口号只算一个端口。
-# 已封禁 IP 的后续报文不会刷新到期时间。并发自动封禁保留更长或永久期限，手动封禁可覆盖。
-# 仅在编译后的规则表发生变化时切换代号，旧五元组及入站 TCP 护盾随之失效。
-# 规则切换不会重置出站 socket 护盾、已有封禁、限速窗口、扫描次数或异常积分。封禁快照不保存积分。
-# 发布前先校验启用的规则，再跳过可证明不可达的规则。配置文件及日志中的规则编号不因裁剪而改变。
-# TCP 标志位省略表示不限，false 要求该位为 0。默认前置过滤下，同时要求 SYN 和 FIN 置位的规则会被裁剪。
-# Stage 5/6 编译期静态端口策略先于 Stage 7 filters 执行，无法被下方 ALLOW 规则覆盖：
-#   - TCP_JUNK_PORTS / UDP_JUNK_PORTS 目的端口（如 23、445、3306、3389、5432、5060 等）命中即丢弃并按 JUNK_FILTER_BLOCK_TIME 封禁；
-#   - UDP_AMP_SPORTS / UDP_AMP_PRIV_SPORTS 反射放大源端口命中直接丢弃；
-#   - 默认仅对 UDP 目的端口 443 粗筛 QUIC 首部（非 443 端口的 QUIC/HTTP3 不受预过滤保护）。
-# 如需放行上述垃圾端口、在 UDP 443 运行非 QUIC 服务，或将其他端口加入 QUIC_UDP_PORTS，请修改 src/common/config.h 后重新编译。
-# 纯 SYN 和 QUIC Initial 不命中也不写入五元组缓存，共享全局和单 IP 握手限速。显式来源 ALLOW 只豁免其中的单 IP 检查。
-# 默认异常积分按来源 IP 跨协议、跨端口累计，独立于扫描计数。60 秒固定窗口内达到 10 分尝试封禁 900 秒。
-# 无选项或选项异常的纯 SYN、无有效格式 TFO Cookie 的 SYN 携带数据、QUIC 首部检查失败每包加 3 分。
-# 非出站端口的孤儿 TCP 包加 2 分。规则可缓存、未超缓存软限制且 sock_ops 已挂载时，发往监听端口的纯 SYN 每来源每 3 秒最多加 2 分。
-# 内核完成被动握手即按来源 IP 退还最多 4 分，无需首个数据包。同一 NAT 出口的连接共享待退积分。
-# 退款不扣减畸形或孤儿包积分，不授予缓存或 IP 护盾，也不撤销已有封禁。规则重载保留原积分窗口。
-# 回调依赖 cgroup v2 和 bpffs，即使 pin_maps = false 也会单独固定链接。挂载或固定失败时只停用半连接计分。
-# 若 HTTP/3 竞速经常中止 TCP 握手并引起误封，可在 src/common/config.h 将 ABUSE_WEIGHT_HALF_SYN 设为 0，重新编译并重启。
-# 有效 IP 护盾和不可封禁来源免计分。显式来源 ALLOW 不豁免前置过滤计分。成功封禁事件记录累计分数。
-# 默认 TCP/UDP 前置过滤均拒绝源端口或目的端口为 0 的包，范围 "0-53" 仍可匹配非零端口。
-# 热重载时若已有规则（含 CLI 临时添加的规则），必须保留 filters 字段。明确清空规则请写 filters = ();
-# 缓存软限制按 1 秒窗口计数，单流 20000 PPS / 12500000 字节，单 IP 30000 PPS / 25000000 字节。
-# 严格超过任一启用的软限制才因超速重扫规则；动态速率条件达到阈值即匹配。Per-CPU 模式按核计数。
-# 建议顺序为显式来源豁免、速率 DROP、普通服务 ALLOW。任一条件触发须分行写，同一规则内各条件需同时满足。
-# 若要在软限制以内就执行 DROP，需调低对应软限制或将重叠 ALLOW 的 allow_time 设为 0。
-# 缓存软超限本身不封禁。单流速率 DROP 命中且 block_time > 0 时也会尝试封禁整个源 IP。
-# 建议先用 block_time = 0 观察丢包。流速率按源 IP、源端口、目的端口和协议统计，跨本机地址合并。
-# 下方示例无匹配条件，会放行所有通过前置检查及入站保护的流量。使用白名单时请替换此规则。
+# Filter rule notes / 规则编写要点：
+# - Stage 1 drops all IPv4/IPv6 fragments (never bans); Stages 5/6 static junk/amp/QUIC rules run before filters.
+# - Stage 1 丢弃所有 IPv4/IPv6 分片（不封禁）；Stage 5/6 静态垃圾/放大/QUIC 过滤先于下方 filters 执行。
+# - Booleans use true/false, action uses 0 (DROP) or 1 (ALLOW). Default block_time = 0 (DROP) / allow_time = 0 (ALLOW).
+# - 布尔值用 true/false，action 用 0（DROP）或 1（ALLOW）。DROP 默认 block_time = 0（通用规则仍喂给 PORT_SCAN），ALLOW 默认 allow_time = 0。
+# - icmp_type/icmp_code match both families numerically; split IPv4/IPv6 rules with dst_ip / dst_ip6.
+# - icmp_type/icmp_code 按数值匹配双栈，请用 dst_ip / dst_ip6 分开编写（如 type 3 在 v4 为不可达、在 v6 为超时）。
+# - Recommended order: explicit src_ip ALLOW -> rate-limit DROP -> service ALLOW (allow_time = 300) -> PMTUD ICMP -> catch-all DROP (block_time = 0).
+# - 推荐顺序：显式 src_ip 白名单 -> 速率 DROP -> 业务端口 ALLOW（如 allow_time = 300）-> PMTUD ICMP -> 末尾默认拒绝（推荐 block_time = 0）。
+# - When reloading with active rules, keep the `filters` field; use `filters = ();` to clear explicitly.
+# - 热重载时若已有规则，须保留 filters 字段；明确清空请写 filters = ();。
 filters = (
-    # 白名单模式下将 PMTUD 放在兜底 DROP 前，替换为实际本机地址，每个地址各写一条。
-    # 否则大包可能卡住，带封禁的 DROP 还可能误封回报路径 MTU 的路由器。
+    # Allowlist mode: allow PMTUD before catch-all DROP (one per local IPv4/IPv6) so large packets do not stall.
+    # 白名单模式下将 PMTUD 放在末尾 DROP 前（按实际本机地址分别配置），避免大包分片/MTU 黑洞。
     # { enabled = true, log = false, action = 1, dst_ip = "1.2.3.4", icmp_enabled = true, icmp_type = 3, icmp_code = 4 },
     # { enabled = true, log = false, action = 1, dst_ip6 = "2001:db8::1", icmp_enabled = true, icmp_type = 2, icmp_code = 0 },
-    # allow_time 单位为秒，仅缓存符合条件的入站 TCP/UDP 五元组。缓存命中可跳过规则扫描。
-    # 入站 UDP 不授予 IP 护盾。ICMP 不使用五元组缓存。
-    # 使用 xdpfw-add 时可用 --insert-before 1 在此兜底规则前插入规则。直接追加会因完全被遮蔽而失败。
+
+    # Default catch-all ALLOW (replace when switching to allowlist mode; with xdpfw-add use --insert-before 1).
+    # 默认放行全部通过前置检查的流量（切换白名单模式时请替换此条；使用 xdpfw-add 时请加 --insert-before 1）。
     {
         enabled = true,
         action = 1,
         allow_time = 60
     }
-    # 以下是白名单模式的可选规则。先替换上方无条件 ALLOW，再用逗号分隔各规则。
-    # 出站临时端口（42000-43999，端口范围须与编译配置一致）的迟到回包处理：
-    # - 未连接 UDP（[unconn]）有意不授予 IP 护盾，若末尾默认拒绝带 block_time > 0，须在其前加下方 UDP 只丢不封规则，避免关口后的迟到回包误封合法对端；
-    # - 出站 TCP 虽自带 300s outbound IP 护盾，但补上对称的 TCP 规则可进一步兜住超过 300s 的极晚 TCP 残包，并将出站端口噪音与末尾 log = true 日志隔离；
-    # - 末尾默认拒绝更推荐设 block_time = 0：迟到回包零误封，且扫描 >=3 个非出站端口仍会自动升级 PORT_SCAN 长封禁（30-60 分钟）。
+
+    # Optional allowlist-mode trailing rules (replace the catch-all ALLOW above and separate entries with commas):
+    # 白名单模式可选末尾规则（替换上方无条件 ALLOW 后用逗号分隔）：
+    #
+    # Late replies on outbound ephemeral ports (42000-43999; match compiled OUTBOUND_PORT_MIN..MAX):
+    # - Unconnected UDP ([unconn]) intentionally gets no IP shield; add the UDP rule below before a block_time > 0 catch-all DROP.
+    # - Connected TCP already gets a 300s outbound shield, but the symmetric TCP rule catches >300s stray packets and keeps log = true clean.
+    # - Setting the final catch-all DROP to block_time = 0 avoids false bans while still escalating scanners (>=3 ports) to PORT_SCAN (30-60 min).
+    # 出站临时端口（42000-43999，须与编译配置一致）的迟到回包处理：
+    # - 未连接 UDP（[unconn]）无 IP 护盾，若末尾默认拒绝带 block_time > 0 须配下方 UDP 规则防误封；
+    # - 对称的 TCP 规则可兜住超 300s 护盾的极晚残包并将出站端口噪音与末尾 log = true 日志隔离；
+    # - 末尾默认拒绝推荐设 block_time = 0：迟到回包零误封，扫 >=3 个非出站端口仍会自动升级 PORT_SCAN 长封禁（30-60 分钟）。
     # { enabled = true, log = false, action = 0, udp_enabled = true, udp_dport = "42000-43999", block_time = 0 },
     # { enabled = true, log = false, action = 0, tcp_enabled = true, tcp_dport = "42000-43999", block_time = 0 },
-    # 若 VPS 非静态 IP 而依赖 DHCP 续约（单播回包），在白名单模式下请于末尾兜底 DROP 前放行 DHCP：
+    #
+    # If your VPS uses DHCP renewal (unicast reply), allow DHCP before catch-all DROP:
+    # 若 VPS 依赖 DHCP 续约（单播回包），请在末尾 DROP 前放行 DHCP：
     # { enabled = true, log = false, action = 1, udp_enabled = true, udp_sport = "67", udp_dport = "68" },
-    # 以下 DROP 仅覆盖指定 IPv4 目的地址。双栈默认拒绝需另外覆盖 IPv6，或省略目的地址。
+    #
+    # Final catch-all DROP (specify IPv6 separately or omit dst_ip for dual-stack):
+    # 末尾默认拒绝（双栈请另配 IPv6 或省略 dst_ip）：
     # { enabled = true, log = true,  action = 0, dst_ip = "1.2.3.4", block_time = 0 }
 );

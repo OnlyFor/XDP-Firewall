@@ -41,8 +41,7 @@ static __always_inline int log_filter_msg(struct iphdr* iph, struct ipv6hdr* iph
         {
             e->src_ip = iph->saddr;
             e->dst_ip = iph->daddr;
-            // ✓ 清零 8 个赋值（16 字节 IPv6）
-            // 显式清零以防止 ringbuf 内存重用导致的数据泄露
+            // Zero all 16 IPv6 bytes explicitly to avoid leaking stale ringbuf memory.
             e->src_ip6[0] = 0;
             e->src_ip6[1] = 0;
             e->src_ip6[2] = 0;
@@ -57,7 +56,7 @@ static __always_inline int log_filter_msg(struct iphdr* iph, struct ipv6hdr* iph
         {
             memcpy(&e->src_ip6, iph6->saddr.in6_u.u6_addr32, sizeof(e->src_ip6));
             memcpy(&e->dst_ip6, iph6->daddr.in6_u.u6_addr32, sizeof(e->dst_ip6));
-            // 清零 IPv4 字段
+            // Zero IPv4 address fields.
             e->src_ip = 0;
             e->dst_ip = 0;
         }
