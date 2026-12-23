@@ -151,7 +151,7 @@ The default abuse counter is separate from the port scan counter. It combines TC
 | `balanced` | 10 | 60 s | 1,800 s |
 | `strict` | 6 | 120 s | 3,600 s |
 
-Changing the profile leaves existing score windows and bans intact. The new threshold applies to existing scores. With abuse scoring enabled, the profile also sets the duration of new scan and junk bans where enabled.
+Changing the profile leaves active bans intact. When hot-reloading to a stricter threshold (e.g. `relaxed`/`balanced` → `strict`), the loader flushes `map_abuse`/`map_abuse6` before lowering the threshold so pre-existing lower-score peers are not banned immediately; keeping or relaxing the threshold retains existing score windows and tallies. With abuse scoring enabled, the profile also sets the duration of new scan and junk bans where enabled.
 
 ### Scoring & Exemption Summary
 

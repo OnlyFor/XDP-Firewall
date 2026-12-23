@@ -31,7 +31,7 @@ make test-packets-abuse
 
 ### 差分报文追踪（`TEST_PACKET_TRACE`）
 
-对 `tests/packets_outbound.c`、`tests/packets_prefilter.c` 或 `tests/packets_abuse.c` 任一文件附加 `-DTEST_PACKET_TRACE` 编译运行，再用 `cmp` 对比不同版本的标准输出，可逐包比对长度、判决、socket 查询次数、缓存/护盾/封禁写入与全部计数器变化。
+对 `tests/packets_outbound.c`、`tests/packets_prefilter.c` 或 `tests/packets_abuse.c` 任一文件使用相同的测试夹具和特性开关、附加 `-DTEST_PACKET_TRACE` 编译运行两个版本，再用 `cmp` 对比标准输出，可逐包比对长度、判决、socket 查询与释放次数、规则/缓存/护盾查询、封禁写入、日志提交与按 `stats_t` 顺序排列的全部计数器变化。
 
 ### TCP 标志位剪枝与审计脚本
 

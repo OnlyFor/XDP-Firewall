@@ -151,7 +151,7 @@ Stage 4（严格无状态校验 + 全局双桶限速）配合 Stage 7（单 IP �
 | `balanced`（均衡，默认） | 10 | 60 s | 1,800 s（30 分钟） |
 | `strict`（严格） | 6 | 120 s | 3,600 s（1 小时） |
 
-热切换 `abuse_profile` 保留存量积分窗口与已有封禁（例如从 `strict` 切回 `relaxed` 时仍沿用旧的 120s 窗口），新阈值立即对存量积分生效，并同步决定新的 `PORT_SCAN` 与 `JUNK` 封禁时长。
+热切换 `abuse_profile` 保留已有封禁。当向更严格档位切换（阈值下调，如 `relaxed`/`balanced` → `strict`）时，loader 会先清空 `map_abuse`/`map_abuse6` 再下发新阈值，避免存量低分来源瞬间被误封；保持或放宽阈值时则保留存量积分与旧窗口（例如 `strict` 切回 `relaxed` 沿用 120s 窗口）。同时新档位会同步决定后续 `PORT_SCAN` 与 `JUNK` 封禁时长。
 
 ### 计分与屏蔽/豁免总表
 
@@ -170,7 +170,7 @@ Stage 4（严格无状态校验 + 全局双桶限速）配合 Stage 7（单 IP �
   * **为什么是 `≤ 16` 字节（以及为什么几乎无误伤）**：`bytes_acked` 统计的是服务端发出并被客户端 ACK 确认的纯 TCP 载荷字节数（不含 IP/TCP 报头和 SYN/FIN）。静默掐断（如 NGINX `return 444`）为 **0 字节**，TLS 致命告警拒握（如 `ssl_reject_handshake` / SNI 不匹配）在网络上仅 **7 字节**（`1B` 类型 `0x15` + `2B` 版本 + `2B` 长度 + `2B` 告警码）。相比之下，正常应用层协议的最短合法回包都远超 16 字节：HTTP/1.1（`HTTP/1.1 204 No Content\r\n\r\n`）至少 **27 字节**（带常见响应头通常 >100 字节），TLS `ServerHello` 单独就 **90–150+ 字节**（含证书 1–4 KB），SSH Banner 约 **25–40 字节**，SMTP/IMAP/FTP 欢迎语约 **20–50 字节**；叠加 2 秒冷却与正常断连退 4 分机制，常规业务几乎不会误伤。唯一需注意的例外是整条连接仅回复 `≤ 16` 字节的自研极简 TCP 探活（如只回 `OK\n` / `PONG\r\n`），可把探测源加入显式 `src_ip` 白名单，或将 `ABUSE_EMPTY_CONN_MAX_ACKED` 设为 `0`。
 * **主动出站护盾预热（`BPF_SOCK_OPS_ACTIVE_ESTABLISHED_CB`）**：本机主动建连成功时顺手刷新对端 `outbound` 护盾。
 
-异常积分不逐点打日志，每个包仅对应一个最终判决（例如来自新源的 4 个非法 QUIC 包在 `balanced` 下前 3 个记 `QUIC_INVALID`，第 4 个升级封禁记 `ABUSE_STRIKE`；写入失败则进入 250 ms 退避记 `ABUSE_STRIKE_FAILED`）。显式 `src_ip`/`src_ip6` ALLOW 规则（无论 `allow_time`）均跳过 Stage 7 单 IP 握手限速、`PORT_SCAN`、`HALF_SYN` 与孤儿计分，并原子退清空连分，但**不绕过 Stage 1 或 Stage 5/6 前置过滤**。规则重载不会清空积分/扫描 LRU 表，LRU 淘汰可能丢弃未达阈值的中间分；`map_ban_guard` 串行化自动封禁写入并在释放锁前同步吊销 UDP 准入与 IP 护盾。
+异常积分不逐点打日志，每个包仅对应一个最终判决（例如来自新源的 4 个非法 QUIC 包在 `balanced` 下前 3 个记 `QUIC_INVALID`，第 4 个升级封禁记 `ABUSE_STRIKE`；写入失败则进入 250 ms 退避记 `ABUSE_STRIKE_FAILED`）。显式 `src_ip`/`src_ip6` ALLOW 规则（无论 `allow_time`）均跳过 Stage 7 单 IP 握手限速、`PORT_SCAN`、`HALF_SYN` 与孤儿计分，并原子退清空连分，但**不绕过 Stage 1 或 Stage 5/6 前置过滤**。
 
 ### `block_time` / `allow_time` 交互矩阵
 
@@ -180,6 +180,14 @@ Stage 4（严格无状态校验 + 全局双桶限速）配合 Stage 7（单 IP �
 | **DROP + `block_time = 0`** | 只丢包，不直接封禁 | **喂给 `PORT_SCAN`**（前提：无 `src_ip`、无速率条件、有 L4 端口、非出站端口）；`log = true` 自动每规则每秒最多抽样 1 条 |
 | **ALLOW + `allow_time > 0`**（TCP/UDP） | 已建立 TCP 签发 `map_allow` + `map_allow_ip` 入站护盾；开放 UDP 只签发 `map_allow` + `udp_id`（不签发 IP 护盾） | 启用监听端口 `HALF_SYN` 计分；缓存命中跳过 Stage 7 规则直至超过 `ALLOW_CACHE_MAX_*`；活跃入站护盾豁免 `PORT_SCAN` 与 Stage 5–7 异常计分（空连满阈值会撤盾）；未监听端口不缓存且仍计入 `PORT_SCAN` |
 | **ALLOW + `allow_time = 0`** | 不签发 `map_allow` 和入站护盾 | 跳过 `HALF_SYN` 计分；每包执行 Stage 7 限速规则；仍排空 `sock_ops` 待落盘封禁并检查未监听端口 `PORT_SCAN` |
+
+### 端口扫描策略与封禁并发控制
+
+默认端口扫描策略在 600 秒窗口内检测到无护盾源 IP 访问 3 个不同目的端口即封禁 1,800 秒（随 `abuse_profile` 联动）。计数器仅记录最近 2 个计分端口，因此重复访问单个端口或在 2 个端口间交替不会触发封禁；ALLOW 路径上探测未监听端口也会计分，且 TCP 与 UDP 共享同一目的端口历史。扫描封禁在 FILTER 层使用 `PORT_SCAN` / `PORT_SCAN_FAILED`（写入失败同样进入 250 ms 退避）。
+
+端口扫描表与综合异常积分表按协议族分属独立 LRU Map：LRU 淘汰可能丢弃未达阈值的中间分；多核并发计分可能存在轻微竞态；成功升级封禁时会清空自身积分。普通规则重载不重置积分表（仅 `abuse_profile` 阈值收紧时清空 `map_abuse`/`map_abuse6`），封禁快照也不持久化未达阈值的积分。
+
+命中活跃封禁的报文在规则表之前直接丢弃且不刷新截止时间。并发自动封禁请求只保留更长的截止时间或已有永久封禁，而手动封禁可缩短或覆盖二者；封禁过期后，在 GC 清理旧条目之前新的违规即可开启下一轮封禁。`map_ban_guard` 串行化单 IP 封禁写入并在释放守卫前同步吊销 UDP 准入令牌与入站/出站 IP 护盾；抢锁失败的写入者绝不撤盾。
 
 ### 统计口径说明
 
