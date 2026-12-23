@@ -27,9 +27,7 @@
 #include <loader/utils/stats.h>
 #include <loader/utils/helpers.h>
 
-volatile sig_atomic_t cont = 1;
 static volatile sig_atomic_t reload_req = 0;
-int doing_stats = 0;
 
 static void hdl_sighup(int sig)
 {

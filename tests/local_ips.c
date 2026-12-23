@@ -29,6 +29,7 @@ static void release(struct ifaddrs *list) { assert(list == entries); }
 #include <loader/utils/helpers.c>
 #include <loader/utils/xdp.c>
 
+int doing_stats = 0;
 void log_msg(config__t *cfg, int level, int error, const char *fmt, ...) {}
 
 #if defined(ENABLE_FILTERS) && defined(ENABLE_FILTER_LOGGING)

@@ -12,11 +12,6 @@
 #include <time.h>
 #include <rule_del/utils/cli.h>
 
-// These are required due to being extern with Loader.
-// To Do: Figure out a way to not require the below without requiring separate object files.
-volatile sig_atomic_t cont = 0;
-int doing_stats = 0;
-
 enum sweep_kind { SHIELDS, FLOWS };
 typedef union
 {

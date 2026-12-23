@@ -10,6 +10,8 @@
 #define LOG_RECHECK_SEC 5
 #endif
 
+int doing_stats = 0;
+
 struct log_sink_state
 {
     int initialized;

@@ -13,8 +13,6 @@
 #include <loader/utils/audit.h>
 #include <loader/utils/stats.h>
 
-volatile sig_atomic_t cont;
-int doing_stats;
 static const char *fail_copy;
 char *__real_strdup(const char *s);
 char *__wrap_strdup(const char *s)

@@ -6,6 +6,8 @@
 #define POLICY_LOCK_PATH "/run/xdpfw.lock"
 #endif
 
+volatile sig_atomic_t cont = 1;
+
 // All writers use one stable inode, independent of config path and atomic renames.
 static int policy_lock(int flags)
 {
