@@ -28,19 +28,18 @@ Stages 4–6 validate ICMP, TCP and UDP header bounds even when their optional p
 
 Stage 2 checks active bans before socket exceptions and cache hits. A ban applies to the source address across protocols in its family. Automatic writers share the per-address guard and only extend existing deadlines. A manual set can shorten a ban. GC rechecks the deadline under the guard. Startup imports into fresh maps before attachment. No live grants need revocation during that import.
 
-## TCP vs UDP Design Differences
+## TCP, UDP & ICMP Design Differences
 
-Because UDP is connectionless and source-spoofable, several TCP protections intentionally use different mechanisms on UDP:
+Because each Stage 3 protocol has different statefulness and spoofing characteristics, protections are tailored per protocol:
 
-| Aspect | TCP (stateful, verifiable handshake) | UDP (connectionless, spoofable source) |
-|---|---|---|
-| **Stage 5/6 prefilters** | `TCP_JUNK_PORTS`, invalid flags, SYN+ACK reflection, `TCP_SYN_SPOOF_SPORTS`, pure-SYN MSS/modern options & TFO checks | `UDP_JUNK_PORTS`, `UDP_AMP_SPORTS` / `UDP_AMP_PRIV_SPORTS`, UDP 443 QUIC v1/v2 header screen |
-| **Handshake rate limits** | Pure SYNs (global 2k PPS + per-IP cold 15 / warm 40 / shield-revoke 200 PPS) | Only **QUIC Initial** (`>=1200 B`) shares the same global and per-IP handshake limits |
-| **Inbound cache & IP shield** | Established flows mint `map_allow` (5-tuple) **+ `map_allow_ip` inbound IP shield** (exempts scan/abuse scoring) | Open ports mint `map_allow` (5-tuple) + per-IP `udp_id` token only; **never grants an IP shield** |
-| **Outbound bypass** | Established/TIME_WAIT 4-tuple socket lookup grants **300 s `outbound` IP shield** | **Connected UDP**: same as TCP (300 s `outbound` shield); **Unconnected UDP (`[unconn]`)**: no remote binding, **no IP shield**, bounded by Tier 1/2 rate limits |
-| **Kernel `sock_ops` hooks** | Supported: `PASSIVE_ESTABLISHED` SYN refund, `TCP_CLOSE` empty/444 close scoring, `ACTIVE_ESTABLISHED` outbound shield warm-up | **Not applicable** (no kernel TCP state machine) |
-| **Inbound socket check** | `bpf_skc_lookup_tcp` distinguishes LISTEN / ESTABLISHED / TIME_WAIT / none (orphan ACK budget + SYN cookie check) | `bpf_sk_lookup_udp` checks whether a host listener exists (closed ports feed `PORT_SCAN`) |
-| **Cross-protocol defenses** | Shares Stage 2 `map_block`, cross-protocol `PORT_SCAN` (last 2 ports), and composite `map_abuse` with UDP | Same; any ban simultaneously revokes both TCP IP shields and UDP `udp_id` |
+| Aspect | TCP (stateful, verifiable handshake) | UDP (connectionless, spoofable source) | ICMP / ICMPv6 (control & diagnostics, no L4 ports) |
+|---|---|---|---|
+| **Stage 4–6 prefilters** | `TCP_JUNK_PORTS`, invalid flags, SYN+ACK reflection, `TCP_SYN_SPOOF_SPORTS`, pure-SYN MSS/modern options & TFO checks | `UDP_JUNK_PORTS`, `UDP_AMP_SPORTS` / `UDP_AMP_PRIV_SPORTS`, UDP 443 QUIC v1/v2 header screen | Stage 4 bounds check, NDP (`ENABLE_NDP_FILTER`: passes valid RA/NS/NA, drops foreign NS), global non-NDP ICMP cap (`200 PPS`) |
+| **Per-IP / handshake RL** | Pure SYNs (global 2k PPS + per-IP cold 15 / warm 40 / shield-revoke 200 PPS) | Only **QUIC Initial** (`>=1200 B`) shares the same global and per-IP handshake limits | Standalone `ENABLE_ICMP_IP_RL` in Stage 7 (`20 PPS` per IP, default `ICMP_IP_BLOCK_TIME = 0` drop-only; exempts NDP & explicit `src_ip` ALLOW) |
+| **Inbound cache & IP shield** | Established flows mint `map_allow` (5-tuple) **+ `map_allow_ip` inbound IP shield** (exempts scan/abuse scoring) | Open ports mint `map_allow` (5-tuple) + per-IP `udp_id` token only; **never grants an IP shield** | **Never cached & never grants an IP shield** (no L4 ports; caching would bypass `ICMP_IP_RL` and per-`type`/`code` rules such as drop ping + allow PMTUD) |
+| **Outbound bypass** | Established/TIME_WAIT 4-tuple socket lookup grants **300 s `outbound` IP shield** | **Connected UDP**: 300 s `outbound` shield; **Unconnected UDP (`[unconn]`)**: **no IP shield**, bounded by Tier 1/2 rate limits | **Not covered** by TCP/UDP outbound bypass; allow PMTUD (`v4 type 3 code 4`, `v6 type 2`) explicitly before catch-all DROP |
+| **Kernel `sock_ops` & socket check** | `sock_ops` (SYN refund, empty/444 close, outbound warm-up) + `bpf_skc_lookup_tcp` (orphan ACK budget + SYN cookie) | No `sock_ops`; `bpf_sk_lookup_udp` checks host listener existence (closed ports feed `PORT_SCAN`) | **Not applicable** (no transport socket or port state; does not feed `PORT_SCAN`) |
+| **Cross-protocol defenses** | Shares Stage 2 `map_block`, cross-protocol `PORT_SCAN` (last 2 ports), and composite `map_abuse` with UDP | Same; any ban simultaneously revokes both TCP IP shields and UDP `udp_id` | Shares Stage 2 `map_block` (banned sources drop ICMP immediately) and Stage 7 rules (`icmp_type`/`icmp_code` are numeric across families; split v4/v6 with `dst_ip`/`dst_ip6`) |
 
 ## TCP Handshake Policy
 

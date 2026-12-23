@@ -28,19 +28,18 @@
 
 Stage 2 在任何 socket 豁免和缓存查询之前检查活跃封禁。封禁按源地址跨协议生效。自动封禁写入通过单 IP 守卫串行化且只会延长已有期限；手动封禁可缩短期限或覆盖永久封禁。
 
-## TCP 与 UDP 防护设计差异
+## TCP、UDP 与 ICMP 防护设计差异
 
-由于 UDP 无连接且源地址易伪造，部分面向 TCP 的精细机制在 UDP 上采用了刻意不同的安全策略：
+由于三种协议在连接状态、四层端口与防伪造能力上存在本质差异，各自采用不同的防护粒度与设计策略：
 
-| 维度 | TCP（有连接、可验证握手） | UDP（无连接、易伪造源 IP） |
-|---|---|---|
-| **Stage 5/6 前置过滤** | `TCP_JUNK_PORTS`、非法 flags、SYN+ACK 反射、`TCP_SYN_SPOOF_SPORTS`、纯 SYN 选项（MSS + 现代选项）与 TFO 校验 | `UDP_JUNK_PORTS`、`UDP_AMP_SPORTS` / `UDP_AMP_PRIV_SPORTS`（反射放大源端口）、UDP 443 QUIC v1/v2 首部粗筛 |
-| **握手限速** | 纯 SYN（全局 2k PPS + 单 IP 冷 15 / 热 40 / 撤盾 200 PPS） | 仅 **QUIC Initial**（`>=1200 B`）与 TCP 纯 SYN 共享同一套全局/单 IP 握手限速 |
-| **入站缓存与 IP 护盾** | 建连后签发 `map_allow`（5 元组）**+ `map_allow_ip` 入站 IP 护盾**（免受端口扫描/异常计分） | 开放端口仅签发 `map_allow`（5 元组）+ `udp_id` 失效令牌，**永不签发全局 IP 护盾** |
-| **出站旁路** | 已建立/TIME_WAIT TCP 查 4 元组 socket，直接放行并授予 **300s `outbound` IP 护盾** | **Connected UDP**：同 TCP（300s `outbound` 护盾）；**Unconnected UDP（`[unconn]`）**：无远端绑定，**不授护盾**，走独立 Tier 1/2 限速 |
-| **内核 `sock_ops` 联动** | 支持：`PASSIVE_ESTABLISHED` 半连接退分、`TCP_CLOSE` 空连/444 断连计分、`ACTIVE_ESTABLISHED` 主动出站护盾预热 | **不支持**（UDP 无内核 TCP 状态机，无法感知建连完成或零字节关闭） |
-| **入站 socket 校验** | `bpf_skc_lookup_tcp` 精确区分 LISTEN / ESTABLISHED / TIME_WAIT / 无 socket（支持孤儿 ACK 预算与 SYN Cookie） | `bpf_sk_lookup_udp` 仅判断本机是否存在监听 socket（未监听端口喂给 `PORT_SCAN`） |
-| **跨协议共享防护** | 与 UDP 共享 Stage 2 `map_block`、跨协议 `PORT_SCAN`（最近 2 端口）、综合 `map_abuse`（QUIC 畸形与 TCP 异常共窗累计） | 同左；任何封禁写入同时吊销 TCP 入站护盾与 UDP `udp_id` |
+| 维度 | TCP（有连接、可验证握手） | UDP（无连接、易伪造源 IP） | ICMP / ICMPv6（控制与诊断，无四层端口） |
+|---|---|---|---|
+| **Stage 4–6 前置过滤** | `TCP_JUNK_PORTS`、非法 flags、SYN+ACK 反射、`TCP_SYN_SPOOF_SPORTS`、纯 SYN 选项（MSS + 现代选项）与 TFO 校验 | `UDP_JUNK_PORTS`、`UDP_AMP_SPORTS` / `UDP_AMP_PRIV_SPORTS`（反射放大源端口）、UDP 443 QUIC v1/v2 首部粗筛 | Stage 4 边界校验、NDP（`ENABLE_NDP_FILTER`：放行合法 RA/NS/NA、丢弃非本机 NS）、全局非 NDP ICMP 限速（默认 `200 PPS`） |
+| **单 IP / 握手限速** | 纯 SYN（全局 2k PPS + 单 IP 冷 15 / 热 40 / 撤盾 200 PPS） | 仅 **QUIC Initial**（`>=1200 B`）与 TCP 纯 SYN 共享同一套全局/单 IP 握手限速 | Stage 7 独立 `ENABLE_ICMP_IP_RL`（单 IP 默认 `20 PPS`，`ICMP_IP_BLOCK_TIME = 0` 只丢不封，豁免 NDP 与显式 `src_ip` 白名单） |
+| **入站缓存与 IP 护盾** | 建连后签发 `map_allow`（5 元组）**+ `map_allow_ip` 入站 IP 护盾**（免受端口扫描/异常计分） | 开放端口仅签发 `map_allow`（5 元组）+ `udp_id` 失效令牌，**永不签发全局 IP 护盾** | **永不进缓存、永不签发 IP 护盾**（无四层端口，且缓存会绕过 `ICMP_IP_RL` 及按 `type/code` 区分的规则如拒 ping + 放 PMTUD） |
+| **出站旁路** | 已建立/TIME_WAIT 查 4 元组 socket，授予 **300s `outbound` IP 护盾** | **Connected UDP**：300s `outbound` 护盾；**Unconnected UDP（`[unconn]`）**：**不授护盾**，走独立 Tier 1/2 限速 | **不走** TCP/UDP 出站旁路；白名单模式下需在末尾 DROP 前显式放行 PMTUD（v4 `type 3 code 4`、v6 `type 2`） |
+| **`sock_ops` 与 socket 校验** | `sock_ops`（半连接退分、空连/444 计分、出站护盾预热）+ `bpf_skc_lookup_tcp`（孤儿 ACK 预算与 SYN Cookie） | 无 `sock_ops`；`bpf_sk_lookup_udp` 判断本机监听存在性（未监听端口喂给 `PORT_SCAN`） | **不适用**（无传输层 socket 或端口，不参与 `PORT_SCAN`） |
+| **跨协议共享防护** | 与 UDP 共享 Stage 2 `map_block`、跨协议 `PORT_SCAN`（最近 2 端口）、综合 `map_abuse` | 同左；任何封禁同时吊销 TCP 入站护盾与 UDP `udp_id` | 共享 Stage 2 `map_block`（已封源 IP 的 ICMP 直接丢弃）与 Stage 7 规则（`icmp_type`/`icmp_code` 双栈共用数值，需用 `dst_ip`/`dst_ip6` 拆分） |
 
 ## TCP 握手策略
 
