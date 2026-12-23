@@ -9,7 +9,7 @@ This developer guide maps every directory and file under [`src/`](../src/), expl
 The repository builds **one BPF object** (`xdp_prog.o`) and **three userspace binaries** (`xdpfw`, `xdpfw-add`, `xdpfw-del`) that share a single header-only policy contract in `src/common/` and a shared userspace utility layer in `src/loader/utils/`:
 
 ```text
-[src/] Core Source (├── / └── = directory containment, ──► = consumed by downstream)
+[src/] Core Source
   ├── src/common/  (Single source of truth via all.h; shared by src/xdp/ and src/loader/)
   │     ├── config.h / config_check.h (compile-time toggles, port lists, thresholds & static asserts)
   │     ├── constants.h / int_types.h / types.h (global constants & shared BPF/userspace ABI structs)
@@ -47,6 +47,8 @@ The repository builds **one BPF object** (`xdp_prog.o`) and **three userspace bi
   ├── [Kernel / BPF run]  verifier.c (4 loop×LRU BPF objs), policy.c (BPF_PROG_TEST_RUN)
   └── [Variant runners]   check-variants.sh, check-audit.sh, check-policy-maps.sh, check-tcp-pruning.sh
 ```
+
+> Legend: `├──` / `└──` indicates directory containment; `──►` indicates downstream dependency/consumption.
 
 ## 1. `src/common/` — Shared Kernel/Userspace Contract
 

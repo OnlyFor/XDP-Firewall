@@ -9,7 +9,7 @@
 整个仓库编译产出 **1 个 BPF 目标文件**（`xdp_prog.o`）和 **3 个用户态二进制**（`xdpfw`、`xdpfw-add`、`xdpfw-del`）。它们共同依赖 `src/common/` 中的单一策略/ABI 契约，3 个用户态程序共享 `src/loader/utils/` 基础库：
 
 ```text
-[src/] 核心源码（├── / └── 表示目录包含，──► 表示被下游依赖/消费）
+[src/] 核心源码
   ├── src/common/  （单一事实来源，通过 all.h 聚合，供 src/xdp/ 与 src/loader/ 共用）
   │     ├── config.h / config_check.h（编译期开关、端口表、阈值与静态依赖/范围断言）
   │     ├── constants.h / int_types.h / types.h（全局常量与 BPF/用户态共享 ABI 结构体）
@@ -47,6 +47,8 @@
   ├── [内核实测]      verifier.c（4 组循环×LRU 对象过校验器）、policy.c（BPF_PROG_TEST_RUN）
   └── [变体脚本]      check-variants.sh、check-audit.sh、check-policy-maps.sh、check-tcp-pruning.sh
 ```
+
+> 图例：`├──` / `└──` 表示目录包含关系，`──►` 表示被下游依赖/消费。
 
 ## 1. `src/common/` — 内核态与用户态共享契约
 
