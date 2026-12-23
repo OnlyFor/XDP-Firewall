@@ -51,6 +51,19 @@ Stage 2 在任何 socket 豁免和缓存查询之前检查活跃封禁。封禁�
 
 AccECN SYN+ACK 回包（复用 TCP 头部 `AE/CWR/ECE` 三位作为 ACE 反馈计数器，合法 SYN+ACK 仅取 `010`/`011`/`100`/`110`）依赖出站旁路：仅 `SYN_SENT` 授予出站护盾，`ESTABLISHED` 允许重传给内核校验但不刷新护盾；其余状态及无匹配回包在规则表之前丢弃。协议保留值 ACE `101` 和全置位/反射值 `111` 直接丢弃不封禁。
 
+#### TCP 扫描与滥用覆盖盘点
+
+| TCP 扫描 / 滥用手法 | 常见工具 / 特征 | 防御机制 |
+|---|---|---|
+| **畸形 Flags 扫描**（NULL / FIN / Xmas / SYN+FIN / SYN+RST） | `nmap -sN/-sF/-sX` | **Stage 5 直接丢弃**（`TCP_BAD_FLAGS`） |
+| **原始套接字 / 畸形 SYN 扫描**（缺 MSS/现代选项、`MSS<256`、伪造源端口） | `masscan`、`zmap`、`hping3`、僵尸网络 | **Stage 5** — 记 `+3` 异常分（伪造源端口直接走垃圾端口封禁） |
+| **SYN 半连接隐蔽扫描**（只发 SYN 不完成握手） | `nmap -sS` | **Stage 5/7 + `sock_ops`** — 垃圾端口 1 包封；关闭端口进 `PORT_SCAN`；开放缓存端口记 `+2` `HALF_SYN`（3s 冷却） |
+| **全连接空扫 / 端口探活**（建连后 0 字节断开） | `nmap -sT`、存活探测 | **`sock_ops`** — `ENABLE_ABUSE_EMPTY_CONN`（`rx==0`）记 `+2`（2s 冷却）并自动升级封禁 |
+| **ACK / Window 扫描与孤儿洪水** | `nmap -sA/-sW/-sM`、伪造 ACK/RST 洪水 | **Stage 7** — `bpf_skc_lookup_tcp`（100 PPS 全局 ACK 预算；超预算及伪造 RST/FIN 直接丢弃并记 `+2` 分） |
+| **SYN+ACK 反射与 SYN 洪水** | 反射 SYN+ACK、异常 AccECN、SYN Flood | **Stage 5 + 7** — 拦截非 `42000-43999` 全部 SYN+ACK；全局 2k + 单 IP 15/40/200 PPS + SYN Cookie 感知 |
+| **非法 SNI / WAF / `return 444` 拒连** | 扫证书、扫恶意 Host | **`sock_ops`** — `ENABLE_ABUSE_EMPTY_CONN`（`acked <= 16 B`）自动提权至 Stage 2 `map_block` |
+| **L7 密码爆破 / 慢速应用层滥用**（握手合法且正常回包 `>16 B`） | SSH 爆破、HTTP 404 扫目录、Slowloris | **L7 边界** — 由 `sshd`/NGINX + `Fail2Ban`/`CrowdSec` 通过 `return 444`、`iptables DROP`（触发 `HALF_SYN` 提权）或 `xdpfw-add -m 2` 下沉封禁 |
+
 ## UDP 443 与 QUIC 粗筛
 
 默认开启 `ENABLE_QUIC_PREFILTER`，在 Stage 6（**早于出站旁路、缓存和规则白名单**）检查 UDP 443 首部。如果 443 端口复用给了 WireGuard / Hysteria2 / TUIC 等非标准 QUIC 协议，请在 [`src/common/config.h`](../../src/common/config.h) 中关闭 `ENABLE_QUIC_PREFILTER` 或移除 `443`。
@@ -66,6 +79,15 @@ AccECN SYN+ACK 回包（复用 TCP 头部 `AE/CWR/ECE` 三位作为 ACE 反馈�
 * 放行标准消息类型与长度：Type `1` 握手发起（`148 B`）、Type `2` 握手响应（`92 B`）、Type `3` Cookie 回复（`64 B`）、Type `4` 数据/保活包（`≥ 32 B`）。
 * **刻意不校验保留 3 字节（`payload[1..3]`）**，因此 Linux 内核 WireGuard、`wireguard-go`、Cloudflare WARP（复用保留字节存 `client_id`）、`xray-core`、`sing-box`、`mihomo` 均可正常通过。
 * 非法探测（如 0 字节或随机 UDP 盲扫）直接按 `WG_INVALID` 丢弃并记 **`+3` 异常分**，即使本机未跑 WireGuard 也能提前封禁单端口扫 51820 的扫描器。若在 `51820` 上跑 AmneziaWG 混淆版或其他 UDP 服务，请在 [`src/common/config.h`](../../src/common/config.h) 中注释 `ENABLE_WG_PREFILTER` 或修改 `WG_UDP_PORTS`。
+
+#### 为什么 Stage 6 只默认对 QUIC（443）与 WireGuard（51820）做协议粗筛？
+
+| 公网高频被扫 UDP 端口 | 当前处理方式 | 为什么不做默认协议粗筛？ |
+|---|---|---|
+| **161 (SNMP)、1900 (SSDP)、5060 (SIP)、389 (CLDAP)、11211 (Memcached)、137–138、111、1434、5353、5683、623、19、69、27015** | **Stage 6 `UDP_JUNK_PORTS`**（1 包直封） | 已直接 1 包封禁，比协议解析更狠、开销更低 |
+| **443 (QUIC) 与 51820 (WireGuard)** | **Stage 6 `ENABLE_QUIC_PREFILTER` / `ENABLE_WG_PREFILTER`** | 端口与协议强绑定、无状态首部特征极强，拦截收益高且误伤极低 |
+| **53 (DNS) 与 123 (NTP)** | 源端口反射在 `UDP_AMP_PRIV_SPORTS`；目的端口交由 Stage 7 | 90%+ 扫描器发的是合法标准查询（`ANY .`、NTP `monlist`）会绕过首部校验，且个人 VPS 常在 UDP 53 挂隧道；若不开公网 DNS/NTP，直接加进自己的 `UDP_JUNK_PORTS` 或 Stage 7 DROP 更彻底（不影响本机出站查 DNS/同步 NTP，回包走 `42000-43999`） |
+| **500 / 4500 (IKE) 与 1194 (OpenVPN)** | 交由 Stage 7（`PORT_SCAN`） | IKE 扫描器发合法 ISAKMP 头（且 Stage 3 已拦 ESP）；现代 OpenVPN `tls-crypt` 全加密首部，无状态粗筛会误杀正常客户端 |
 
 ## ICMP / ICMPv6 防护策略
 

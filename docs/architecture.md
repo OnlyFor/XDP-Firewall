@@ -51,6 +51,19 @@ A pure SYN has SYN set and ACK, RST and FIN clear. The default prefilter first r
 
 AccECN SYN+ACK replies (reusing TCP `AE/CWR/ECE` as a 3-bit ACE counter; valid SYN+ACK values are `010`, `011`, `100`, or `110`) require outbound bypass. Only `SYN_SENT` grants outbound trust. `ESTABLISHED` accepts potential retransmissions for kernel validation without refreshing the IP shield or logging a new handshake. Other states and unmatched replies are dropped before dynamic rules, including source allowlists. The kernel completes TCP validation. The prefilter also drops reserved ACE `101` and reflected/all-ones ACE `111` replies without banning the peer. Ordinary and classic ECN fallback replies keep the existing socket policy.
 
+#### TCP Scan & Abuse Coverage
+
+| TCP Scan / Abuse Pattern | Common Tools / Traits | Defense Mechanism |
+|---|---|---|
+| **Malformed flags** (NULL / FIN / Xmas / SYN+FIN / SYN+RST) | `nmap -sN/-sF/-sX` | **Stage 5 drop** (`TCP_BAD_FLAGS`) |
+| **Raw-socket / malformed SYN** (missing MSS/modern opts, `MSS<256`, spoofed sport) | `masscan`, `zmap`, `hping3`, botnets | **Stage 5** — `+3` abuse score (spoofed source ports ban immediately) |
+| **Half-open SYN scan** (SYN without completing handshake) | `nmap -sS` | **Stage 5/7 + `sock_ops`** — Junk ports ban on 1st pkt; closed ports feed `PORT_SCAN`; open cached ports score `+2` `HALF_SYN` (3s cooldown) |
+| **Connect / empty-close probe** (handshake then 0-byte close) | `nmap -sT`, port liveness probes | **`sock_ops`** — `ENABLE_ABUSE_EMPTY_CONN` (`rx==0`) scores `+2` (2s cooldown) and escalates |
+| **ACK / Window scan & orphan floods** | `nmap -sA/-sW/-sM`, spoofed ACK/RST floods | **Stage 7** — `bpf_skc_lookup_tcp` (100 PPS global ACK pass budget; excess & non-ACK orphans drop + `+2` abuse) |
+| **SYN+ACK reflection & SYN floods** | Reflected SYN+ACK, bad AccECN, SYN floods | **Stage 5 + 7** — Drops SYN+ACK outside `42000-43999`; global 2k + per-IP 15/40/200 PPS + SYN cookie awareness |
+| **Bad SNI / WAF / `return 444` rejections** | Cert/Host scanners hitting NGINX/proxy | **`sock_ops`** — `ENABLE_ABUSE_EMPTY_CONN` (`acked <= 16 B`) auto-escalates into Stage 2 `map_block` |
+| **L7 brute-force / slow app abuse** (valid handshake + `>16 B` reply) | SSH password brute-force, HTTP 404 scans, Slowloris | **L7 boundary** — Handled by `sshd`/NGINX + `Fail2Ban`/`CrowdSec` via `return 444`, `iptables DROP` (`HALF_SYN`), or `xdpfw-add -m 2` |
+
 ## UDP 443 and QUIC
 
 By default, Stage 6 checks the first header on UDP destination port 443 **before outbound bypass, cache lookup and rule evaluation**. If the port also carries other UDP protocols, adjust `QUIC_UDP_PORTS` or disable `ENABLE_QUIC_PREFILTER` in [`src/common/config.h`](../src/common/config.h). Disable it when turning off `ENABLE_UDP_JUNK_FILTER` too.
@@ -66,6 +79,15 @@ By default, `ENABLE_WG_PREFILTER` runs a lightweight Stage 6 screen on `WG_UDP_P
 * Accepts standard message types and wire lengths: Type `1` Handshake Initiation (`148 B`), Type `2` Handshake Response (`92 B`), Type `3` Cookie Reply (`64 B`), and Type `4` Transport Data / Keepalive (`>= 32 B`).
 * Intentionally leaves the 3 reserved bytes (`payload[1..3]`) unchecked so kernel WireGuard, `wireguard-go`, Cloudflare WARP (`client_id` in reserved bytes), `xray-core`, `sing-box`, and `mihomo` all pass.
 * Drops non-WireGuard probes (such as 0-byte or random UDP scans) as `WG_INVALID` and adds `+3` abuse points, enabling single-port scanner escalation even when WireGuard is not running. If running AmneziaWG / obfuscated WireGuard or another UDP service on `51820`, comment out `ENABLE_WG_PREFILTER` or adjust `WG_UDP_PORTS` in [`src/common/config.h`](../src/common/config.h).
+
+#### Why Stage 6 Screens Only QUIC (443) & WireGuard (51820)
+
+| Top-Scanned Public UDP Ports | Current Handling | Why Not a Default Protocol Screen? |
+|---|---|---|
+| **161 (SNMP), 1900 (SSDP), 5060 (SIP), 389 (CLDAP), 11211 (Memcached), 137–138, 111, 1434, 5353, 5683, 623, 19, 69, 27015** | **Stage 6 `UDP_JUNK_PORTS`** (1-packet ban) | Already banned on 1st packet—stricter and cheaper than protocol parsing |
+| **443 (QUIC) & 51820 (WireGuard)** | **Stage 6 `ENABLE_QUIC_PREFILTER` / `ENABLE_WG_PREFILTER`** | Strong port-to-protocol binding and strict stateless headers; high catch rate with near-zero false positives |
+| **53 (DNS) & 123 (NTP)** | Source-port amp in `UDP_AMP_PRIV_SPORTS`; `dport` handled in Stage 7 | Scanners send valid standard queries (`ANY .`, NTP `monlist`) that pass header checks, and personal VPSes often run VPN/proxy tunnels on UDP 53; if unused, add `53`/`123` to your own `UDP_JUNK_PORTS` or Stage 7 DROP (host outbound DNS/NTP replies to `42000-43999` stay unaffected) |
+| **500 / 4500 (IKE) & 1194 (OpenVPN)** | Handled in Stage 7 (`PORT_SCAN`) | IKE scanners send valid ISAKMP headers (and Stage 3 already drops ESP); modern OpenVPN `tls-crypt` encrypts headers completely, so stateless screening would break valid clients |
 
 ## ICMP / ICMPv6 Defense Policy
 
