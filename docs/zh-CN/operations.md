@@ -23,10 +23,10 @@
 | 现象 / 场景 | 根因 | 建议调整方式 |
 |---|---|---|
 | **UDP 443 代理/VPN 被封**（WireGuard / Hysteria2 / TUIC） | Stage 6 `ENABLE_QUIC_PREFILTER` 早于白名单执行，将非标准 QUIC UDP 443 按 `+3` 畸形计分（`QUIC_INVALID`） | 在 `src/common/config.h` 中注释 `ENABLE_QUIC_PREFILTER` 或从 `QUIC_UDP_PORTS` 移除 `443` 后重编 |
-| **1G 口高速 QUIC / 代理 UDP 下载锯齿卡顿或误封 CDN** | 未连接出站 UDP（`[unconn]`）触发默认 Tier 1（100/120 Mbps `UDP_UNCONN_SOFT`）或 Tier 2（200 Mbps `UDP_UNCONN_HARD`） | 在 `src/common/config.h` 按实际带宽调高 `OUTBOUND_UDP_UNCONN_MAX_*_BPS`，或将 `OUTBOUND_UDP_UNCONN_BLOCK_TIME` 设为 `0` |
-| **高速入站 TCP 下载掉出 `ALLOW_CACHE`** | 单流 > 100 Mbps 或单 IP > 200 Mbps 超过 `ALLOW_CACHE_MAX_*_BPS`（踢出缓存并撤销入站护盾） | 调高 `ALLOW_CACHE_MAX_FLOW_BPS` / `ALLOW_CACHE_MAX_IP_BPS`（注意保持 `<=` 你自定义的 Stage 7 限速规则阈值） |
+| **1G 口高速出站 QUIC / 代理 UDP 下载回包锯齿卡顿或误封上游 CDN** | 未连接出站 UDP（`[unconn]`）回程流量触发默认 Tier 1（100/120 Mbps `UDP_UNCONN_SOFT`）或 Tier 2（200 Mbps `UDP_UNCONN_HARD`） | 在 `src/common/config.h` 按实际带宽调高 `OUTBOUND_UDP_UNCONN_MAX_*_BPS`，或将 `OUTBOUND_UDP_UNCONN_BLOCK_TIME` 设为 `0` |
+| **高速入站上传流量（客户端 → VPS）掉出 `ALLOW_CACHE`** | 入站单流 > 100 Mbps 或单 IP > 200 Mbps（如客户端大文件上传/代理上行）超过 `ALLOW_CACHE_MAX_*_BPS`，触发踢出缓存并撤销入站护盾 | 调高 `ALLOW_CACHE_MAX_FLOW_BPS` / `ALLOW_CACHE_MAX_IP_BPS`（注意保持 `<=` 你自定义的 Stage 7 限速规则阈值） |
 | **Docker bridge / DNAT / TPROXY 转发端口不通或误封** | XDP 早于 `PREROUTING`，宿主机 `bpf_skc_lookup_tcp` 查不到容器 socket（`CLOSED_PORT` / `PORT_SCAN`） | 关闭 `ENABLE_TCP_INBOUND_SOCK_CHECK`（必要时关闭 `PORT_SCAN_STRIKES = 0`），或改用 `host` 网络 |
-| **大文件/隧道 UDP 下载极卡，小包正常** | Stage 1 丢弃所有 IP 分片（`L3_FRAG`），或末尾规则拦截了 PMTUD ICMP | 在末尾 DROP 前放行 PMTUD（IPv4 `type 3 code 4` / IPv6 `type 2`），并将隧道 MTU 调小（如 `1280`–`1400`） |
+| **大包 UDP / 隧道传输极卡，小包正常** | Stage 1 丢弃所有 IP 分片（`L3_FRAG`），或末尾规则拦截了 PMTUD ICMP | 在末尾 DROP 前放行 PMTUD（IPv4 `type 3 code 4` / IPv6 `type 2`），并将隧道 MTU 调小（如 `1280`–`1400`） |
 | **HTTP/3 竞速或外部 TCP 存活探针触发 `[ABUSE]`** | 放弃的 TCP SYN（`HALF_SYN`）或 0 字节/短回包关闭（`EMPTY_CONN`）累计达阈值 | 将探针 IP 放入靠前的显式 `src_ip` ALLOW 规则；切到 `abuse_profile = "relaxed"`；或调低 `ABUSE_WEIGHT_HALF_SYN` / `ABUSE_WEIGHT_EMPTY_CONN` / `ABUSE_EMPTY_CONN_MAX_ACKED` |
 | **出站迟到回包触发末尾默认拒绝误封** | 末尾默认拒绝设了 `block_time > 0` 且前面缺少 `42000-43999` 非封禁兜底 | 将末尾默认拒绝改为 `block_time = 0`（扫描器仍会自动升级 `PORT_SCAN` 长封禁），并在其前加上 `42000-43999` 非封禁规则隔离日志 |
 | **IPsec (ESP/AH)、GRE、SCTP 或 802.1Q VLAN 被丢弃** | Stage 3 仅放行直连 TCP、UDP 和同族 ICMP（`L3_PROTO`） | 超出宿主机 TCP/UDP/ICMP 防护定位（注：WireGuard 走纯 UDP，完全不受影响） |
