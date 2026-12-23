@@ -687,9 +687,9 @@ static __always_inline int prefilter_tcp_junk(
         }
         if (unlikely(syn_bad != XDP_REASON_NONE))
         {
-#ifdef ENABLE_ABUSE_STRIKES
+#if defined(ENABLE_ABUSE_STRIKES) && (ABUSE_WEIGHT_MALFORMED > 0)
             if (abuse_drop(stats, iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP, sport, dport,
-                           ABUSE_WEIGHT_MALFORMED, 0))
+                           ABUSE_WEIGHT_MALFORMED, 0, 1))
                 return XDP_DROP;
 #endif
             return drop_with_reason(stats, syn_bad);
@@ -875,9 +875,9 @@ static __always_inline int prefilter_udp_junk(
         return XDP_CONTINUE;
 
 quic_invalid:
-#ifdef ENABLE_ABUSE_STRIKES
+#if defined(ENABLE_ABUSE_STRIKES) && (ABUSE_WEIGHT_MALFORMED > 0)
         if (abuse_drop(stats, iph, iph6, src_ip6, dst_ip6, now, IPPROTO_UDP, sport, dport,
-                       ABUSE_WEIGHT_MALFORMED, 0))
+                       ABUSE_WEIGHT_MALFORMED, 0, 1))
             return XDP_DROP;
 #endif
         return drop_with_reason(stats, XDP_REASON_DROP_UDP_QUIC_INVALID);
@@ -904,9 +904,9 @@ quic_invalid:
         if (unlikely(!wg_ok))
         {
 wg_invalid:
-#ifdef ENABLE_ABUSE_STRIKES
+#if defined(ENABLE_ABUSE_STRIKES) && (ABUSE_WEIGHT_MALFORMED > 0)
             if (abuse_drop(stats, iph, iph6, src_ip6, dst_ip6, now, IPPROTO_UDP, sport, dport,
-                           ABUSE_WEIGHT_MALFORMED, 0))
+                           ABUSE_WEIGHT_MALFORMED, 0, 1))
                 return XDP_DROP;
 #endif
             return drop_with_reason(stats, XDP_REASON_DROP_UDP_WG_INVALID);

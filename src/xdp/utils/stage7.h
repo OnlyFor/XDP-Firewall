@@ -373,7 +373,7 @@ static __always_inline int check_allow_guards(
     // any guard path (TCP, UDP/QUIC, or ICMP/ICMPv6) can continue or re-mint an inbound shield.
     if (!exempt_per_ip_rl && unlikely(abuse_pending_ban(iph, iph6, src_ip6, now)) &&
         abuse_drop(stats, iph, iph6, src_ip6, dst_ip6, now, protocol,
-                   has_l4_ports ? ntohs(src_port) : 0, has_l4_ports ? ntohs(dst_port) : 0, 0, 0))
+                   has_l4_ports ? ntohs(src_port) : 0, has_l4_ports ? ntohs(dst_port) : 0, 0, 0, 1))
     {
         return XDP_DROP;
     }
@@ -463,9 +463,9 @@ static __always_inline int check_allow_guards(
                 return XDP_CONTINUE;
             }
 #endif
-#ifdef ENABLE_ABUSE_STRIKES
+#if defined(ENABLE_ABUSE_STRIKES) && (ABUSE_WEIGHT_ORPHAN > 0)
             if (!ephemeral && abuse_drop(stats, iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP,
-                                         ntohs(src_port), ntohs(dst_port), ABUSE_WEIGHT_ORPHAN, 0))
+                                         ntohs(src_port), ntohs(dst_port), ABUSE_WEIGHT_ORPHAN, 0, 0))
             {
                 return XDP_DROP;
             }
@@ -477,7 +477,7 @@ static __always_inline int check_allow_guards(
         // and require the sock_ops passive-established refund callback to be attached.
         if (unlikely(inbound_state == INBOUND_TCP_LISTEN_SYN && shield_ttl && sockops_refund_active()) &&
             abuse_drop(stats, iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP,
-                       ntohs(src_port), ntohs(dst_port), ABUSE_WEIGHT_HALF_SYN, 1))
+                       ntohs(src_port), ntohs(dst_port), ABUSE_WEIGHT_HALF_SYN, 1, 0))
         {
             return XDP_DROP;
         }

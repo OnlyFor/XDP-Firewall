@@ -696,16 +696,14 @@ static __always_inline int abuse_pending_ban(struct iphdr *iph, struct ipv6hdr *
 // A nonzero return here owns the drop counter, including retry backoff.
 static __always_inline int abuse_drop(stats_t *stats, struct iphdr *iph, struct ipv6hdr *iph6,
                                       const u128 *src_ip6, const u128 *dst_ip6, u64 now,
-                                      u8 protocol, u16 sport_host, u16 dport_host, u16 weight, int is_syn)
+                                      u8 protocol, u16 sport_host, u16 dport_host,
+                                      u16 weight, int is_syn, int outbound_only)
 {
 #ifndef ENABLE_IPV6
     (void)iph6;
     (void)src_ip6;
     (void)dst_ip6;
 #endif
-    // Stage 5/6 malformed packets and pending sock_ops empty-close bans honor only
-    // host-initiated outbound shields so an inbound allow-cache peer cannot evade escalation.
-    int outbound_only = (!is_syn && (weight == ABUSE_WEIGHT_MALFORMED || weight == 0));
     u32 packed = (outbound_only ? ABUSE_OUTBOUND_SHIELD_ONLY : 0U) | ((u32)(is_syn ? 1U : 0U) << 16) | weight;
     u8 ban_flag = outbound_only ? BAN_OUTBOUND_SHIELD_ONLY : BAN_DEFAULT;
     int rc = 0;
