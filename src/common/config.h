@@ -366,4 +366,8 @@
 #define ABUSE_EMPTY_CONN_MAX_ACKED 16  // Server acked bytes <= this counts as reject/444 close (0 = zero-rx only) / <= 此回包字节数视为拒握/444 断开
 #endif
 
+// Disable Clang 21+ BPF v4 native acquire/release atomics for kernels/JITs that do not support them.
+// 关闭 Clang 21+ BPF v4 原生 acquire/release 原子指令（目标内核/JIT 不支持时启用，或改用 BPF_CPU=v3）。
+// #define DISABLE_BPF_ACQ_REL
+
 #include <common/config_check.h>

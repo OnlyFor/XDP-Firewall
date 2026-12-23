@@ -134,6 +134,17 @@ void log_sync_sink(const char* log_path)
         free(log_sink.path);
         log_sink.path = log_path ? strdup(log_path) : NULL;
     }
+    else if (log_sink.fp && log_sink.path)
+    {
+        // Release a rotated/unlinked log file immediately on SIGHUP even during quiet periods.
+        struct stat st_cur;
+        if (stat(log_sink.path, &st_cur) != 0 ||
+            st_cur.st_dev != log_sink.fp_dev ||
+            st_cur.st_ino != log_sink.fp_ino)
+        {
+            close_log_fp();
+        }
+    }
     log_sink.fp_last_check_ms = 0;
     log_sink.fp_has_fail = 0;
     log_sink.fp_last_fail_ms = 0;

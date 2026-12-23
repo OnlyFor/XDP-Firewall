@@ -92,6 +92,7 @@ int open_block_state(const char *config, char *const *interfaces, int interfaces
 
 int discard_blocks(int dir)
 {
+    if (dir >= 0) unlinkat(dir, "blocks.corrupt", 0);
     if (dir >= 0 && unlinkat(dir, "blocks", 0) && errno != ENOENT) return -1;
     return 0;
 }
@@ -350,7 +351,13 @@ static int read_blocks(int dir, int mode, const int maps[2], const u32 capacity[
 invalid:
     if (maps && !ferror(f))
     {
-        fprintf(stderr, "[WARNING] Ignoring invalid block snapshot.\n");
+        // Hard-link the corrupt snapshot before the next atomic save_blocks()
+        // replaces "blocks", preserving the original bytes for post-mortem inspection.
+        unlinkat(dir, "blocks.corrupt", 0);
+        if (linkat(dir, "blocks", dir, "blocks.corrupt", 0) == 0)
+            fprintf(stderr, "[WARNING] Ignoring invalid block snapshot (preserved as blocks.corrupt).\n");
+        else
+            fprintf(stderr, "[WARNING] Ignoring invalid block snapshot.\n");
         ret = 0;
     }
 out:

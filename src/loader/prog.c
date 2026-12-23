@@ -1463,10 +1463,18 @@ int main(int argc, char *argv[])
             int writer = try_lock_policy();
             if (writer >= 0)
             {
-                if (save_blocks(state_dir, cfg.preserve_blocks, maps.block))
-                    log_msg(&cfg, 0, 1, "[WARNING] Block checkpoint failed. Keeping the last complete snapshot.");
+                int save_rc = save_blocks(state_dir, cfg.preserve_blocks, maps.block);
                 close(writer);
-                last_checkpoint_ms = now_ms = get_monotonic_ms();
+                now_ms = get_monotonic_ms();
+                if (save_rc)
+                {
+                    log_msg(&cfg, 0, 1, "[WARNING] Block checkpoint failed. Keeping the last complete snapshot and retrying in 30s.");
+                    checkpoint_retry_ms = now_ms + 30000;
+                }
+                else
+                {
+                    last_checkpoint_ms = now_ms;
+                }
             }
             else checkpoint_retry_ms = now_ms + 1000;
         }

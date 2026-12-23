@@ -560,9 +560,10 @@ int parse_cfg(config__t *cfg, const char* data, config_overrides_t* overrides)
         config_destroy(&conf);
         return EXIT_FAILURE;
     }
-    if (cfg->block_max_entries < 0 || cfg->block6_max_entries < 0)
+    if (cfg->block_max_entries < 0 || cfg->block6_max_entries < 0 ||
+        cfg->block_max_entries > 1048576 || cfg->block6_max_entries > 1048576)
     {
-        fprintf(stderr, "Block map capacities must be nonnegative (0 selects the memory tier).\n");
+        fprintf(stderr, "Block map capacities must be 0..1048576 (0 selects the memory tier).\n");
         config_destroy(&conf);
         return EXIT_FAILURE;
     }
@@ -582,6 +583,9 @@ int parse_cfg(config__t *cfg, const char* data, config_overrides_t* overrides)
             config_destroy(&conf);
             return EXIT_FAILURE;
         }
+#ifndef ENABLE_ABUSE_STRIKES
+        fprintf(stderr, "[WARNING] 'abuse_profile' is set in config, but ENABLE_ABUSE_STRIKES is disabled in this build; ignoring.\n");
+#endif
     }
 
     int pin_maps;
