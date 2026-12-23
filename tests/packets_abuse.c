@@ -220,10 +220,10 @@ int main(void)
         assert(mock_block_updates == prev_blk);
         assert(counters.cnt[XDP_REASON_DROP_PORT_SCAN] == prev_ps);
 
-        // Shielded peer hitting distinct non-ephemeral ports must NOT be escalated to a port-scan ban.
+        // Outbound-shielded peer hitting distinct non-ephemeral ports must NOT be escalated to a port-scan ban.
         mock_reset_port_scan();
         u64 ps_shield_exp = mock_time_ns + 60 * NANO_TO_SEC;
-        assert(update(&map_allow_ip, &p4_ip->saddr, &(shield_value_t){.inbound = {.expires = ps_shield_exp, .generation = mock_generation, .admission_id = 42}}, BPF_ANY) == 0);
+        assert(update(&map_allow_ip, &p4_ip->saddr, &(shield_value_t){.outbound_expires = ps_shield_exp}, BPF_ANY) == 0);
         for (int k = 0; k < PORT_SCAN_STRIKES + 1; k++)
         {
             p4_udp->dest = htons((u16)(8100 + k));
@@ -232,6 +232,25 @@ int main(void)
         assert(mock_block_updates == prev_blk);
         assert(counters.cnt[XDP_REASON_DROP_PORT_SCAN] == prev_ps);
         mock_reset_allow_ip();
+
+        // Inbound-only shielded peer MUST NOT bypass PORT_SCAN (1 handshake != full-host scan immunity).
+        {
+            u32 saved_saddr = p4_ip->saddr;
+            p4_ip->saddr = htonl(0xC6336478u);
+            mock_reset_port_scan();
+            assert(update(&map_allow_ip, &p4_ip->saddr, &(shield_value_t){.inbound = {.expires = ps_shield_exp, .generation = mock_generation, .admission_id = 42}}, BPF_ANY) == 0);
+            for (int k = 0; k < PORT_SCAN_STRIKES; k++)
+            {
+                p4_udp->dest = htons((u16)(8150 + k));
+                assert(run(priv4_pkt, p4_len) == XDP_DROP);
+            }
+            assert(mock_block_updates == prev_blk + 1);
+            assert(counters.cnt[XDP_REASON_DROP_PORT_SCAN] == prev_ps + 1);
+            prev_blk = mock_block_updates;
+            prev_ps = counters.cnt[XDP_REASON_DROP_PORT_SCAN];
+            p4_ip->saddr = saved_saddr;
+            mock_reset_allow_ip();
+        }
 
         // Unshielded scanner sweeping distinct non-ephemeral ports escalates on strike PORT_SCAN_STRIKES.
         mock_reset_port_scan();
