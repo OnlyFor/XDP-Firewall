@@ -97,6 +97,7 @@ filters = (
 | `USE_BPF_FOR` / `USE_NEW_LOOP` | `USE_BPF_FOR` | 规则循环实现（低于 Linux 6.4 或无 BTF 时请关闭 `USE_BPF_FOR`）。 |
 | `ABUSE_PROFILE=relaxed\|balanced\|strict` | `balanced` | 配置文件未写 `abuse_profile` 时采用的默认异常积分档位。 |
 | `OUTBOUND_PORT_MIN` / `OUTBOUND_PORT_MAX` | `42000` / `43999` | 预留出站临时端口范围（必须完整覆盖 `net.ipv4.ip_local_port_range`）。 |
+| `AUTO_TUNE_SYSCTL=1\|0` | `1` | `make install` 及 `systemd` `ExecStartPre` 自动通过 `xdpfw-port-tune` 配置并持久化出站临时端口与 TCP `TIME_WAIT` 参数；传 `0` 可关闭。 |
 | `ENABLE_QUIC_PREFILTER` / `QUIC_UDP_PORTS` | 开启（UDP `443`） | Stage 6 QUIC v1/v2 粗筛；若 UDP 443 复用给非 QUIC 协议请关闭或修改端口。 |
 | `ENABLE_TCP_INBOUND_SOCK_CHECK` | 开启 | Stage 7 入站 TCP socket 状态检查；若跑 DNAT / Docker bridge 转发请关闭。 |
 | `ENABLE_RODATA_MY_IP` | 开启 | 将 `my_ips`/`my_ip6s` 冻结在 `.rodata.cfg`（关闭后支持热重载本机地址）。 |
@@ -131,6 +132,7 @@ filters = (
 
 ### 自动联动、自适应与日志输出机制
 
+* **出站临时端口与 sysctl 自动配置（`xdpfw-port-tune`，默认开启）**：`make install` 在 `AUTO_TUNE_SYSCTL=1` 且启用 `ENABLE_OUTBOUND_BYPASS` 时，会自动从编译配置中提取 `OUTBOUND_PORT_MIN..MAX`、`OUTBOUND_TCP_TIMESTAMPS` 和 `OUTBOUND_TCP_TW_REUSE` 写入 `/usr/bin/xdpfw-port-tune`，立即生效并原子持久化到 `/etc/sysctl.d/99-xdpfw.conf`；同时 `xdpfw.service` 通过 `ExecStartPre=/usr/bin/xdpfw-port-tune` 在每次启动前兜底自检（也可随时运行 `sudo make tune-sysctl`）。如需关闭交由外部运维工具管理：可在安装时传 `make install AUTO_TUNE_SYSCTL=0`，或在 `/etc/xdpfw/port-tune.conf` 中写 `ENABLED=0`，或通过 `systemctl edit xdpfw` 添加 `Environment="XDPFW_AUTO_TUNE_SYSCTL=0"`。
 * **`abuse_profile` 自动联动**：热切换 `abuse_profile` 实时更新 `map_abuse_cfg`，并同步联动 `PORT_SCAN` 与 `JUNK` 封禁时长（突发限速类 `300s` 冷静期保持独立）。
 * **`ENABLE_SOCKOPS` 自动汇总**：只要 `ENABLE_ABUSE_HALF_SYN`、`ENABLE_ABUSE_EMPTY_CONN`、`ENABLE_OUTBOUND_ALLOW_IP_SHIELD` 任一开启即自动编译挂载 `xdpfw_sockops`，单独关闭某项不会连带停用其余功能。
 * **XDP 挂载模式自动回退**：默认先试 `DRV/native`，失败自动回退 `SKB/generic` 并通过 `log_msg()` 记录真实 errno；卸载时严格按每张网卡实际记录的模式执行。

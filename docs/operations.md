@@ -8,7 +8,7 @@ This guide covers host preflight checks, configuration auditing, systemd/logrota
 
 ### Host Preflight (`make check-host`)
 
-With outbound bypass enabled, the loader requires `net.ipv4.ip_local_port_range` to fit entirely within the compiled range (default `42000–43999`), plus `net.ipv4.tcp_timestamps=1` and `net.ipv4.tcp_tw_reuse=1` by default. Keep service listeners out of the entire reserved range.
+With outbound bypass enabled, the loader requires `net.ipv4.ip_local_port_range` to fit entirely within the compiled range (default `42000–43999`), plus `net.ipv4.tcp_timestamps=1` and `net.ipv4.tcp_tw_reuse=1` by default. By default (`AUTO_TUNE_SYSCTL=1`), `make install` installs and runs `/usr/bin/xdpfw-port-tune` (also invoked via `ExecStartPre` in `xdpfw.service` and `sudo make tune-sysctl`) to apply these sysctls and persist `/etc/sysctl.d/99-xdpfw.conf` automatically. Keep service listeners out of the entire reserved range.
 
 Run `make check-host` on the target VPS with the same `BPF_CPU` and `OUTBOUND_PORT_MIN/MAX` overrides as the build. It checks kernel version, NAT/DNAT conflicts, listening port overlaps, outbound sysctls, `/sys/fs/bpf` (`bpffs`), `/sys/fs/cgroup` (`cgroup2fs` when `ENABLE_SOCKOPS` is enabled), and `bpftool` helper support. Blocking mismatches return nonzero.
 
@@ -22,6 +22,7 @@ Run `make check-host` on the target VPS with the same `BPF_CPU` and `OUTBOUND_PO
 | `SKIP_NAT_CHECK=1` | `0` | Skip `iptables`/`ip6tables`/`nft` checks for `DNAT`/`REDIRECT`/`TPROXY` rules. |
 | `NAT_CHECK_WARN=1` | `0` | Downgrade detected `DNAT`/`REDIRECT`/`TPROXY` rules from a build error to a warning. |
 | `MCPU=<arch>` | `native` | Target CPU arch for userspace binaries (e.g. `MCPU=x86-64-v2` when cross-compiling for older VPS CPUs). |
+| `AUTO_TUNE_SYSCTL=1\|0` | `1` | Controls whether `make install` and `xdpfw.service` (`ExecStartPre=/usr/bin/xdpfw-port-tune`) auto-configure and persist outbound port/TCP sysctls. Set `0` to opt out. |
 
 **Port-overlap detection (`ss -tulnH`) & runtime impact**:
 * The listener check inspects `ss -tulnH` against `OUTBOUND_PORT_MIN..MAX` and intentionally **skips loopback bindings** (`127.0.0.0/8`, `::1`, `*%lo`) and **`UNCONN` UDP sockets** (so active ephemeral outbound UDP clients do not trigger false warnings).

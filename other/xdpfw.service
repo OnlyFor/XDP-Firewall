@@ -34,6 +34,10 @@ Environment="MIMALLOC_TARGET_SEGMENTS_PER_THREAD=1"
 
 RuntimeDirectory=xdpfw
 RuntimeDirectoryMode=0700
+# Ensure ephemeral port range & TCP TIME_WAIT sysctls match compiled OUTBOUND_PORT_* settings.
+# To opt out: pass AUTO_TUNE_SYSCTL=0 to `make install`, set `ENABLED=0` in /etc/xdpfw/port-tune.conf,
+# or add `Environment="XDPFW_AUTO_TUNE_SYSCTL=0"` via `systemctl edit xdpfw`.
+ExecStartPre=/usr/bin/xdpfw-port-tune
 ExecStart=/usr/bin/xdpfw
 ExecReload=/bin/kill -HUP $MAINPID
 # ExecStopPost=/bin/bash -c "ip link set dev $(grep -E ^interface /etc/xdpfw/xdpfw.conf | sed -En 's/^.+=|[\"; ]//gp') xdp off"

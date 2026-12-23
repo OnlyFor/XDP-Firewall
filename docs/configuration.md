@@ -142,6 +142,7 @@ All compile-time switches and defaults live in [`src/common/config.h`](../src/co
 | `USE_BPF_FOR` / `USE_NEW_LOOP` | `USE_BPF_FOR` | Rule loop implementation (disable `USE_BPF_FOR` below Linux 6.4 or without BTF). |
 | `ABUSE_PROFILE=relaxed\|balanced\|strict` | `balanced` | Default abuse scoring preset when `abuse_profile` is omitted from `xdpfw.conf`. |
 | `OUTBOUND_PORT_MIN` / `OUTBOUND_PORT_MAX` | `42000` / `43999` | Reserved ephemeral outbound port range (must cover `net.ipv4.ip_local_port_range`). |
+| `AUTO_TUNE_SYSCTL=1\|0` | `1` | Auto-tune & persist outbound port range / TCP `TIME_WAIT` sysctls during `make install` and `systemd` `ExecStartPre` (`xdpfw-port-tune`). Set `0` to disable. |
 | `ENABLE_QUIC_PREFILTER` / `QUIC_UDP_PORTS` | Enabled (UDP `443`) | Stage 6 QUIC v1/v2 header screen. Disable or edit ports if running non-QUIC UDP on 443. |
 | `ENABLE_TCP_INBOUND_SOCK_CHECK` | Enabled | Checks host TCP sockets in Stage 7. Disable if forwarding via DNAT / Docker bridge. |
 | `ENABLE_RODATA_MY_IP` | Enabled | Freezes `my_ips`/`my_ip6s` in `.rodata.cfg` (disable to allow hot-reloading local IPs). |
@@ -176,6 +177,7 @@ At build time, `Makefile` inspects `/proc/meminfo` (`MemTotal`) and selects a BP
 
 ### Automatic Coupling, Adaptation & Log Behaviors
 
+* **Outbound sysctl auto-tuning (`xdpfw-port-tune`, enabled by default)**: During `make install` (with `AUTO_TUNE_SYSCTL=1` and `ENABLE_OUTBOUND_BYPASS` active), the compiled `OUTBOUND_PORT_MIN..MAX`, `OUTBOUND_TCP_TIMESTAMPS`, and `OUTBOUND_TCP_TW_REUSE` values are stamped into `/usr/bin/xdpfw-port-tune`, applied immediately, persisted atomically to `/etc/sysctl.d/99-xdpfw.conf`, and re-verified on every service start via `ExecStartPre=/usr/bin/xdpfw-port-tune` in `xdpfw.service` (also runnable standalone via `sudo make tune-sysctl`). To opt out, pass `AUTO_TUNE_SYSCTL=0` to `make install`, set `ENABLED=0` in `/etc/xdpfw/port-tune.conf`, or add `Environment="XDPFW_AUTO_TUNE_SYSCTL=0"` via `systemctl edit xdpfw`.
 * **`abuse_profile` coupling**: Reloading `abuse_profile` updates `map_abuse_cfg` live and automatically aligns `PORT_SCAN` and `JUNK` ban durations (burst rate-limit bans keep their own `300s` cooldown).
 * **`ENABLE_SOCKOPS` auto-aggregation**: `xdpfw_sockops` is compiled and attached whenever any of `ENABLE_ABUSE_HALF_SYN`, `ENABLE_ABUSE_EMPTY_CONN`, or `ENABLE_OUTBOUND_ALLOW_IP_SHIELD` is active; disabling one never silently disables the others.
 * **XDP attach fallback**: Tries `DRV/native` first and falls back automatically to `SKB/generic` (logging the native failure errno via `log_msg()`), remembering each interface's active mode for clean detach.

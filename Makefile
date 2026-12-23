@@ -172,6 +172,10 @@ ifdef OUTBOUND_PORT_MAX
 	OUTBOUND_PORT_FLAGS += -DOUTBOUND_PORT_MAX=$(OUTBOUND_PORT_MAX)
 endif
 
+# Automatically configure and persist host ephemeral port / TCP TIME_WAIT sysctls during `make install`
+# (and enable `/usr/bin/xdpfw-port-tune` in systemd ExecStartPre). Pass `AUTO_TUNE_SYSCTL=0` to disable.
+AUTO_TUNE_SYSCTL ?= 1
+
 # Flags.
 # BPF ISA v4 requires Linux 6.6+ and Clang/LLVM 18+; override with `make xdp BPF_CPU=v3` for older kernels (5.3+).
 BPF_CPU ?= v4
@@ -494,6 +498,23 @@ libxdp_clean:
 	$(MAKE) -C $(XDP_TOOLS_DIR) clean
 	$(MAKE) -C $(LIBBPF_SRC) clean
 
+tune-sysctl:
+	@defs=$$($(XDP_CONFIG_DEFS)); \
+	if printf '%s\n' "$$defs" | grep -Eq '^#define ENABLE_OUTBOUND_BYPASS([[:space:]]|$$)'; then \
+		low=$$(printf '%s\n' "$$defs" | awk '/^#define OUTBOUND_PORT_MIN / {print $$3; exit}'); \
+		high=$$(printf '%s\n' "$$defs" | awk '/^#define OUTBOUND_PORT_MAX / {print $$3; exit}'); \
+		ts=$$(printf '%s\n' "$$defs" | awk '/^#define OUTBOUND_TCP_TIMESTAMPS / {print $$3; exit}'); \
+		tw=$$(printf '%s\n' "$$defs" | awk '/^#define OUTBOUND_TCP_TW_REUSE / {print $$3; exit}'); \
+		XDPFW_AUTO_TUNE_SYSCTL=1 \
+		XDPFW_OUTBOUND_PORT_MIN="$${low:-42000}" \
+		XDPFW_OUTBOUND_PORT_MAX="$${high:-43999}" \
+		XDPFW_OUTBOUND_TCP_TIMESTAMPS="$${ts:-1}" \
+		XDPFW_OUTBOUND_TCP_TW_REUSE="$${tw:-1}" \
+		bash scripts/xdpfw-port-tune.sh; \
+	else \
+		echo "[xdpfw-port-tune] ENABLE_OUTBOUND_BYPASS is disabled, skipping"; \
+	fi
+
 install:
 	mkdir -p $(ETC_DIR)
 
@@ -502,7 +523,7 @@ install:
 	@if [ ! -e /etc/systemd/system/xdpfw.service ]; then \
 		cp other/xdpfw.service /etc/systemd/system/; \
 	elif ! cmp -s other/xdpfw.service /etc/systemd/system/xdpfw.service; then \
-		echo "[WARNING] /etc/systemd/system/xdpfw.service differs from other/xdpfw.service; update it and run 'systemctl daemon-reload' (needed for RuntimeDirectory=xdpfw & --cleanup-service)." >&2; \
+		echo "[WARNING] /etc/systemd/system/xdpfw.service differs from other/xdpfw.service; update it and run 'systemctl daemon-reload' (needed for RuntimeDirectory=xdpfw, xdpfw-port-tune & --cleanup-service)." >&2; \
 	fi
 
 	@if [ -d /etc/logrotate.d ]; then \
@@ -519,6 +540,30 @@ install:
 
 	install -m 0644 $(BUILD_XDP_DIR)/$(XDP_OBJ) $(ETC_DIR)/$(XDP_OBJ)
 
+	@defs=$$($(XDP_CONFIG_DEFS)); \
+	has_ob=0; \
+	if printf '%s\n' "$$defs" | grep -Eq '^#define ENABLE_OUTBOUND_BYPASS([[:space:]]|$$)'; then has_ob=1; fi; \
+	low=$$(printf '%s\n' "$$defs" | awk '/^#define OUTBOUND_PORT_MIN / {print $$3; exit}'); \
+	high=$$(printf '%s\n' "$$defs" | awk '/^#define OUTBOUND_PORT_MAX / {print $$3; exit}'); \
+	ts=$$(printf '%s\n' "$$defs" | awk '/^#define OUTBOUND_TCP_TIMESTAMPS / {print $$3; exit}'); \
+	tw=$$(printf '%s\n' "$$defs" | awk '/^#define OUTBOUND_TCP_TW_REUSE / {print $$3; exit}'); \
+	tune_en=0; \
+	if [ "$(AUTO_TUNE_SYSCTL)" != "0" ] && [ "$$has_ob" = "1" ]; then tune_en=1; fi; \
+	tmp=$$(mktemp); \
+	sed -e "s|^DEFAULT_ENABLED=.*|DEFAULT_ENABLED=$$tune_en|" \
+	    -e "s|^DEFAULT_LOW=.*|DEFAULT_LOW=$${low:-42000}|" \
+	    -e "s|^DEFAULT_HIGH=.*|DEFAULT_HIGH=$${high:-43999}|" \
+	    -e "s|^DEFAULT_TIMESTAMPS=.*|DEFAULT_TIMESTAMPS=$${ts:-1}|" \
+	    -e "s|^DEFAULT_TW_REUSE=.*|DEFAULT_TW_REUSE=$${tw:-1}|" \
+	    scripts/xdpfw-port-tune.sh > "$$tmp"; \
+	install -m 0755 "$$tmp" /usr/bin/xdpfw-port-tune; \
+	rm -f "$$tmp"; \
+	if [ "$$tune_en" = "1" ]; then \
+		/usr/bin/xdpfw-port-tune; \
+	else \
+		echo "[xdpfw-port-tune] auto-tuning disabled (AUTO_TUNE_SYSCTL=$(AUTO_TUNE_SYSCTL), ENABLE_OUTBOUND_BYPASS=$$has_ob), skipping"; \
+	fi
+
 clean:
 	find $(BUILD_DIR) -type f ! -name ".*" -exec rm -f {} +
 	find $(BUILD_LOADER_DIR) -type f ! -name ".*" -exec rm -f {} +
@@ -526,5 +571,5 @@ clean:
 	find $(BUILD_RULE_ADD_DIR) -type f ! -name ".*" -exec rm -f {} +
 	find $(BUILD_RULE_DEL_DIR) -type f ! -name ".*" -exec rm -f {} +
 
-.PHONY: all loader xdp rule_add rule_del libxdp libxdp_install libxdp_clean install clean test test-userspace test-maps test-cli test-service test-local-ips test-blocks test-packets test-packets-outbound test-packets-prefilter test-packets-abuse check-configs check-verifier check-xdp-env check-host
+.PHONY: all loader xdp rule_add rule_del libxdp libxdp_install libxdp_clean tune-sysctl install clean test test-userspace test-maps test-cli test-service test-local-ips test-blocks test-packets test-packets-outbound test-packets-prefilter test-packets-abuse check-configs check-verifier check-xdp-env check-host
 .DEFAULT: all
