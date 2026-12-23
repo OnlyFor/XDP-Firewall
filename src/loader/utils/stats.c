@@ -22,6 +22,8 @@ enum { BAN_BUSY, BAN_FULL, BAN_ERROR_COUNT, BAN_APPLIED, BAN_CANCELLED, LOG_DROP
 static u64 last_ban[BAN_COUNTERS] = {0};
 static u64 last_pass_bytes = 0;
 static u64 last_drop_bytes = 0;
+static u64 last_v4_pass = 0, last_v4_drop = 0;
+static u64 last_v6_pass = 0, last_v6_drop = 0;
 
 static int has_last_logged = 0;
 static int last_logged_per_second = -1;
@@ -30,6 +32,8 @@ static u64 last_logged_ban[BAN_COUNTERS];
 static u64 last_logged_total[XDP_REASON_MAX] = {0};
 static u64 last_logged_pass_bytes = 0;
 static u64 last_logged_drop_bytes = 0;
+static u64 last_logged_v4_pass = 0, last_logged_v4_drop = 0;
+static u64 last_logged_v6_pass = 0, last_logged_v6_drop = 0;
 static int last_logged_has_gen = 0;
 static u32 last_logged_gen = 0;
 
@@ -316,6 +320,8 @@ int calc_stats_with_filters(int map_stats, int map_filter_stats, int map_policy,
     u64 ban_total[BAN_COUNTERS] = {0};
     u64 pass_bytes_total = 0;
     u64 drop_bytes_total = 0;
+    u64 v4_pass_total = 0, v4_drop_total = 0;
+    u64 v6_pass_total = 0, v6_drop_total = 0;
     for (int i = 0; i < cpus; i++)
     {
         for (int r = XDP_REASON_NONE + 1; r < XDP_REASON_MAX; r++)
@@ -330,6 +336,12 @@ int calc_stats_with_filters(int map_stats, int map_filter_stats, int map_policy,
         ban_total[LOG_DROPPED] += stats[i].log_dropped;
         pass_bytes_total += stats[i].pass_bytes;
         drop_bytes_total += stats[i].drop_bytes;
+        v4_pass_total += stats[i].v4_pass;
+        v4_drop_total += stats[i].v4_drop;
+#ifdef ENABLE_IPV6
+        v6_pass_total += stats[i].v6_pass;
+        v6_drop_total += stats[i].v6_drop;
+#endif
     }
     free(stats);
 
@@ -341,6 +353,8 @@ int calc_stats_with_filters(int map_stats, int map_filter_stats, int map_policy,
     u64 ban_val[BAN_COUNTERS] = {0};
     u64 pass_bytes_raw = 0;
     u64 drop_bytes_raw = 0;
+    u64 v4_pass_raw = 0, v4_drop_raw = 0;
+    u64 v6_pass_raw = 0, v6_drop_raw = 0;
 
     if (per_second)
     {
@@ -365,6 +379,10 @@ int calc_stats_with_filters(int map_stats, int map_filter_stats, int map_policy,
                 }
                 pass_bytes_raw = (pass_bytes_total >= last_pass_bytes) ? (pass_bytes_total - last_pass_bytes) : 0;
                 drop_bytes_raw = (drop_bytes_total >= last_drop_bytes) ? (drop_bytes_total - last_drop_bytes) : 0;
+                v4_pass_raw = (v4_pass_total >= last_v4_pass) ? (v4_pass_total - last_v4_pass) : 0;
+                v4_drop_raw = (v4_drop_total >= last_v4_drop) ? (v4_drop_total - last_v4_drop) : 0;
+                v6_pass_raw = (v6_pass_total >= last_v6_pass) ? (v6_pass_total - last_v6_pass) : 0;
+                v6_drop_raw = (v6_drop_total >= last_v6_drop) ? (v6_drop_total - last_v6_drop) : 0;
             }
         }
         else
@@ -376,6 +394,10 @@ int calc_stats_with_filters(int map_stats, int map_filter_stats, int map_policy,
         memcpy(last_ban, ban_total, sizeof(last_ban));
         last_pass_bytes = pass_bytes_total;
         last_drop_bytes = drop_bytes_total;
+        last_v4_pass = v4_pass_total;
+        last_v4_drop = v4_drop_total;
+        last_v6_pass = v6_pass_total;
+        last_v6_drop = v6_drop_total;
         last_update_time = now;
         has_last_sample = 1;
     }
@@ -388,6 +410,10 @@ int calc_stats_with_filters(int map_stats, int map_filter_stats, int map_policy,
         memcpy(ban_val, ban_total, sizeof(ban_val));
         pass_bytes_raw = pass_bytes_total;
         drop_bytes_raw = drop_bytes_total;
+        v4_pass_raw = v4_pass_total;
+        v4_drop_raw = v4_drop_total;
+        v6_pass_raw = v6_pass_total;
+        v6_drop_raw = v6_drop_total;
     }
 
     u32 cur_gen = 0;
@@ -679,14 +705,43 @@ int calc_stats_with_filters(int map_stats, int map_filter_stats, int map_policy,
         snprintf(rx_tty, sizeof(rx_tty), "  |  \033[1;36mRX:\033[0m pass=%s drop=%s", pass_b, drop_b);
     }
 
+    char ip_plain[160] = "";
+    char ip_tty[192] = "";
+    if (v4_pass_raw > 0 || v4_drop_raw > 0 || v6_pass_raw > 0 || v6_drop_raw > 0)
+    {
+        const char *ip_unit = per_second ? "pps" : "";
+        char ip_body[128] = "";
+        size_t ip_len = 0;
+        if (v4_pass_raw > 0 || v4_drop_raw > 0)
+        {
+            char p4[32], d4[32];
+            format_stat_val(p4, sizeof(p4), v4_pass_raw,
+                            per_second ? calc_pps(v4_pass_raw, elapsed_time) : v4_pass_raw, per_second, ip_unit);
+            format_stat_val(d4, sizeof(d4), v4_drop_raw,
+                            per_second ? calc_pps(v4_drop_raw, elapsed_time) : v4_drop_raw, per_second, ip_unit);
+            buf_appendf(ip_body, sizeof(ip_body), &ip_len, " v4(pass=%s,drop=%s)", p4, d4);
+        }
+        if (v6_pass_raw > 0 || v6_drop_raw > 0)
+        {
+            char p6[32], d6[32];
+            format_stat_val(p6, sizeof(p6), v6_pass_raw,
+                            per_second ? calc_pps(v6_pass_raw, elapsed_time) : v6_pass_raw, per_second, ip_unit);
+            format_stat_val(d6, sizeof(d6), v6_drop_raw,
+                            per_second ? calc_pps(v6_drop_raw, elapsed_time) : v6_drop_raw, per_second, ip_unit);
+            buf_appendf(ip_body, sizeof(ip_body), &ip_len, " v6(pass=%s,drop=%s)", p6, d6);
+        }
+        snprintf(ip_plain, sizeof(ip_plain), "  |  IP:%s", ip_body);
+        snprintf(ip_tty, sizeof(ip_tty), "  |  \033[1;35mIP:\033[0m%s", ip_body);
+    }
+
     int is_tty = isatty(STDOUT_FILENO);
     if (is_tty)
     {
         char tty_line[STATS_LINE_BUF];
         snprintf(tty_line, sizeof(tty_line),
-                 "\033[1;32mAllowed:\033[0m %s%s  |  \033[1;31mDropped:\033[0m %s  |  \033[1;34mPassed:\033[0m %s%s%s%s%s",
+                 "\033[1;32mAllowed:\033[0m %s%s  |  \033[1;31mDropped:\033[0m %s  |  \033[1;34mPassed:\033[0m %s%s%s%s%s%s",
                  allowed_str, allow_detail, dropped_str, passed_str, pass_detail,
-                 rx_tty,
+                 rx_tty, ip_tty,
                  drops_detail[0] ? "  |  \033[1;33mDrops:\033[0m" : "", drops_detail);
         strncat(tty_line, bans, sizeof(tty_line) - strlen(tty_line) - 1);
         print_tty_line(tty_line);
@@ -701,7 +756,9 @@ int calc_stats_with_filters(int map_stats, int map_filter_stats, int map_policy,
         if (per_second)
         {
             int all_zero = (allowed_raw == 0 && dropped_raw == 0 && passed_raw == 0 &&
-                            pass_bytes_raw == 0 && drop_bytes_raw == 0 && !bans[0]);
+                            pass_bytes_raw == 0 && drop_bytes_raw == 0 &&
+                            v4_pass_raw == 0 && v4_drop_raw == 0 &&
+                            v6_pass_raw == 0 && v6_drop_raw == 0 && !bans[0]);
             skip = (has_last_logged && last_logged_per_second == 1 && all_zero && last_logged_all_zero);
             if (!skip)
             {
@@ -715,6 +772,10 @@ int calc_stats_with_filters(int map_stats, int map_filter_stats, int map_policy,
                     memcmp(ban_total, last_logged_ban, sizeof(ban_total)) == 0 &&
                     pass_bytes_total == last_logged_pass_bytes &&
                     drop_bytes_total == last_logged_drop_bytes &&
+                    v4_pass_total == last_logged_v4_pass &&
+                    v4_drop_total == last_logged_v4_drop &&
+                    v6_pass_total == last_logged_v6_pass &&
+                    v6_drop_total == last_logged_v6_drop &&
                     has_cur_gen == last_logged_has_gen &&
                     (!has_cur_gen || cur_gen == last_logged_gen));
         }
@@ -725,6 +786,10 @@ int calc_stats_with_filters(int map_stats, int map_filter_stats, int map_policy,
             memcpy(last_logged_ban, ban_total, sizeof(last_logged_ban));
             last_logged_pass_bytes = pass_bytes_total;
             last_logged_drop_bytes = drop_bytes_total;
+            last_logged_v4_pass = v4_pass_total;
+            last_logged_v4_drop = v4_drop_total;
+            last_logged_v6_pass = v6_pass_total;
+            last_logged_v6_drop = v6_drop_total;
             last_logged_has_gen = has_cur_gen;
             last_logged_gen = cur_gen;
             last_logged_per_second = per_second;
@@ -732,9 +797,9 @@ int calc_stats_with_filters(int map_stats, int map_filter_stats, int map_policy,
 
             char plain_line[STATS_LINE_BUF];
             snprintf(plain_line, sizeof(plain_line),
-                     "[STATS] Allowed: %s%s  |  Dropped: %s  |  Passed: %s%s%s%s%s",
+                     "[STATS] Allowed: %s%s  |  Dropped: %s  |  Passed: %s%s%s%s%s%s",
                      allowed_str, allow_detail, dropped_str, passed_str, pass_detail,
-                     rx_plain,
+                     rx_plain, ip_plain,
                      drops_detail[0] ? "  |  Drops:" : "", drops_detail);
 
             strncat(plain_line, bans, sizeof(plain_line) - strlen(plain_line) - 1);

@@ -9,7 +9,7 @@ This document explains `[STATS]` summary output, real-time ring-buffer event log
 Every `stdout_update_time` ms (default `10000` ms), the daemon prints a single-line summary unless `no_stats = true` or all tracked counters (and policy generation) are unchanged since the previous interval:
 
 ```text
-[26-12-23 09:01:22][STATS] Allowed: 220611(ALLOW_CACHE:41408,OUTBOUND:156136,OUTBOUND_UNCONN:20572,FILTER_ALLOW:1746[#26:737,#36:375],ARP_ALLOW:661,NDP_ALLOW:88)  |  Dropped: 531307  |  Passed: 43(TCP_ORPHAN_ACK:38,CLOSED_PORT:5)  |  RX: pass=194.4 MiB drop=30.8 MiB  |  Drops: BLOCK=47151(BLOCK_MAP:47151) L2=462630(ARP_FILTER:462630) L3=855(L3_NOT_MY_IP:841,L3_PROTO:14) ICMP=2919(...) TCP=5686(...) UDP=108(...) FILTER=11958(FILTER_DROP:11727,FILTER_SHIELDED:19,ABUSE_STRIKE:212)[#45:5778,#44:5760]  |  Bans (total) total=12423 restored=105 applied=12318 cancelled=0
+[26-12-23 09:01:22][STATS] Allowed: 220611(ALLOW_CACHE:41408,OUTBOUND:156136,OUTBOUND_UNCONN:20572,FILTER_ALLOW:1746[#26:737,#36:375],ARP_ALLOW:661,NDP_ALLOW:88)  |  Dropped: 531307  |  Passed: 43(TCP_ORPHAN_ACK:38,CLOSED_PORT:5)  |  RX: pass=194.4 MiB drop=30.8 MiB  |  IP: v4(pass=195000,drop=65000) v6(pass=24905,drop=3677)  |  Drops: BLOCK=47151(BLOCK_MAP:47151) L2=462630(ARP_FILTER:462630) L3=855(L3_NOT_MY_IP:841,L3_PROTO:14) ICMP=2919(...) TCP=5686(...) UDP=108(...) FILTER=11958(FILTER_DROP:11727,FILTER_SHIELDED:19,ABUSE_STRIKE:212)[#45:5778,#44:5760]  |  Bans (total) total=12423 restored=105 applied=12318 cancelled=0
 ```
 
 ### Top-Level Categories (`stat_cat_t`)
@@ -26,6 +26,7 @@ Every packet reaching `xdp_prog_main` is counted under **exactly one** final ver
 
 * **Cumulative mode (`stats_per_second = false`, default)**: Shows process-lifetime packet totals, total RX bytes (`pass=` / `drop=`, counting full Ethernet frames across `xdp_frags`), and `Bans (total) total=restored+applied`. Note: per-rule breakdowns `[#i:N]` show the **current policy generation** (cleared whenever rules change), whereas `FILTER_ALLOW` / `FILTER_DROP` totals are process-lifetime.
 * **Per-second mode (`stats_per_second = true`)**: Displays packet rates (`pps`), RX bitrates (`bps`/`Kbps`/`Mbps`/`Gbps`), per-interval rule deltas `[#i:N]`, and `Auto bans (delta)` reporting only `applied` / `cancelled` changes during the sampling interval.
+* **IPv4 / IPv6 traffic breakdown (`IP: v4(...) v6(...)`)**: Shown next to `RX:` whenever IPv4 or IPv6 packets are observed, reporting pass (`XDP_PASS`) and drop (`XDP_DROP`) packet totals (or `pps` in per-second mode) separately per address family (excluding non-IP L2 frames like ARP).
 * **Per-rule inline breakdown (`[#i:N]`)**: Lists the top `STATS_FILTER_TOP_N` (default `8`) rules in descending hit order using their **original 1-based `xdpfw.conf` indices** (preserved even when dead rules are pruned).
 * **Ban & ringbuf telemetry**:
   * `restored`: IPv4 + IPv6 entries loaded from the startup snapshot (including manual bans).

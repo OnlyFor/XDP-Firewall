@@ -163,6 +163,10 @@ struct stats
     u64 ban_applied, ban_cancelled;
     u64 log_dropped;
     u64 pass_bytes, drop_bytes;
+    u64 v4_pass, v4_drop;
+#ifdef ENABLE_IPV6
+    u64 v6_pass, v6_drop;
+#endif
 } typedef stats_t;
 
 struct filter_stats

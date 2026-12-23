@@ -630,13 +630,32 @@ int xdp_prog_main(struct xdp_md *ctx)
 {
     u32 key = 0;
     stats_t *stats = bpf_map_lookup_elem(&map_stats, &key);
+    void *data = (void *)(long)ctx->data;
+    void *data_end = (void *)(long)ctx->data_end;
+    u16 eth_proto = (data + sizeof(struct ethhdr) <= data_end)
+                        ? ((struct ethhdr *)data)->h_proto
+                        : 0;
     // Total Ethernet frame length across linear + paged xdp_frags (Linux 5.18+).
     u64 buff_len = bpf_xdp_get_buff_len(ctx);
     int action = xdp_prog_eval(ctx, stats, buff_len);
     if (stats)
     {
-        if (action == XDP_DROP) stats->drop_bytes += buff_len;
-        else stats->pass_bytes += buff_len;
+        if (action == XDP_DROP)
+        {
+            stats->drop_bytes += buff_len;
+            if (eth_proto == htons(ETH_P_IP)) stats->v4_drop++;
+#ifdef ENABLE_IPV6
+            else if (eth_proto == htons(ETH_P_IPV6)) stats->v6_drop++;
+#endif
+        }
+        else
+        {
+            stats->pass_bytes += buff_len;
+            if (eth_proto == htons(ETH_P_IP)) stats->v4_pass++;
+#ifdef ENABLE_IPV6
+            else if (eth_proto == htons(ETH_P_IPV6)) stats->v6_pass++;
+#endif
+        }
     }
     return action;
 }
