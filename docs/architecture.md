@@ -16,7 +16,7 @@ Packets are evaluated in order; the first drop or fast-path allow terminates pro
 | **Stage 3** | L4 protocol whitelist (TCP, UDP, family ICMP only) | Drop other L4 protocols / IPv6 ext chains | No |
 | **Stage 4** | ICMP/ICMPv6 bounds, NDP (`ENABLE_NDP_FILTER`: RA/NS/NA pass), dual-bucket global ICMP RL (Echo vs Error/PMTUD, 200 PPS each) | Pass valid NDP; drop invalid/over-limit ICMP | No |
 | **Stage 5** | TCP bounds, IPv4 options, multicast/broadcast, zero port, `TCP_JUNK_PORTS`, `TCP_SYNACK_REFLECTION`, `TCP_SYN_SPOOF_SPORTS`, invalid flags, pure-SYN MSS/modern options & TFO data, global SYN RL | Drop (junk ports ban; malformed SYNs add `+3` abuse) | No |
-| **Stage 6** | UDP bounds, IPv4 options, multicast/broadcast, zero port, `UDP_JUNK_PORTS`, `UDP_AMP_SPORTS`, `ENABLE_QUIC_PREFILTER` (UDP 443 QUIC v1/v2) | Drop (junk ports ban; invalid QUIC adds `+3` abuse) | No |
+| **Stage 6** | UDP bounds, IPv4 options, multicast/broadcast, zero port, `UDP_JUNK_PORTS`, `UDP_AMP_SPORTS`, `ENABLE_QUIC_PREFILTER` (UDP 443 QUIC v1/v2), `ENABLE_WG_PREFILTER` (UDP 51820 WireGuard) | Drop (junk ports ban; invalid QUIC/WG adds `+3` abuse) | No |
 | **Fast Path** | Outbound bypass (`OUTBOUND_PORT_MIN..MAX`: connected TCP/UDP grants 300s outbound shield; unconnected UDP uses Tier 1/2 rate limits) & 5-tuple `map_allow` cache (below `ALLOW_CACHE_MAX_*`) | Immediate `XDP_PASS` (skips Stage 7) | N/A |
 | **Stage 7** | Dynamic rules (`filters`, first match wins) → per-IP SYN/QUIC/ICMP RL → `sock_ops` pending ban drain → inbound TCP/UDP socket checks, `PORT_SCAN`, `HALF_SYN`, orphan TCP → `map_allow`/shield minting | `XDP_PASS` or `XDP_DROP` (with optional ban) | Yes (skips Stage 7 guards & refunds empty-close points) |
 
@@ -38,7 +38,7 @@ Because each Stage 3 protocol has different statefulness and spoofing characteri
 
 | Aspect | TCP (stateful, verifiable handshake) | UDP (connectionless, spoofable source) | ICMP / ICMPv6 (control & diagnostics, no L4 ports) |
 |---|---|---|---|
-| **Stage 4–6 prefilters** | `TCP_JUNK_PORTS`, invalid flags, SYN+ACK reflection, `TCP_SYN_SPOOF_SPORTS`, pure-SYN MSS/modern options & TFO checks | `UDP_JUNK_PORTS`, `UDP_AMP_SPORTS` / `UDP_AMP_PRIV_SPORTS`, UDP 443 QUIC v1/v2 header screen | Stage 4 bounds check, NDP (`ENABLE_NDP_FILTER`: passes valid RA/NS/NA, drops foreign NS), **dual-bucket global non-NDP ICMP RL** (`200 PPS` each: **Echo/info** `ICMP_ECHO_RL` vs **Error/PMTUD** `ICMP_ERR_RL` — v4 `type 3/11/12`, v6 `type 1–4` — so ping floods cannot starve PMTUD) |
+| **Stage 4–6 prefilters** | `TCP_JUNK_PORTS`, invalid flags, SYN+ACK reflection, `TCP_SYN_SPOOF_SPORTS`, pure-SYN MSS/modern options & TFO checks | `UDP_JUNK_PORTS`, `UDP_AMP_SPORTS` / `UDP_AMP_PRIV_SPORTS`, UDP 443 QUIC v1/v2 & UDP 51820 WireGuard header screens | Stage 4 bounds check, NDP (`ENABLE_NDP_FILTER`: passes valid RA/NS/NA, drops foreign NS), **dual-bucket global non-NDP ICMP RL** (`200 PPS` each: **Echo/info** `ICMP_ECHO_RL` vs **Error/PMTUD** `ICMP_ERR_RL` — v4 `type 3/11/12`, v6 `type 1–4` — so ping floods cannot starve PMTUD) |
 | **Per-IP / handshake RL** | Pure SYNs (global 2k PPS + per-IP cold 15 / warm 40 / shield-revoke 200 PPS) | Only **QUIC Initial** (`>=1200 B`) shares the same global and per-IP handshake limits | Standalone `ENABLE_ICMP_IP_RL` in Stage 7 (`20 PPS` per IP, default `ICMP_IP_BLOCK_TIME = 0` drop-only; exempts NDP & explicit `src_ip` ALLOW) |
 | **Inbound cache & IP shield** | Established flows mint `map_allow` (5-tuple) **+ `map_allow_ip` inbound IP shield** (exempts scan/abuse scoring) | Open ports mint `map_allow` (5-tuple) + per-IP `udp_id` token only; **never grants an IP shield** | **Never cached & never grants an IP shield** (no L4 ports; caching would bypass `ICMP_IP_RL` and per-`type`/`code` rules such as drop ping + allow PMTUD) |
 | **Outbound bypass** | Established/TIME_WAIT 4-tuple socket lookup grants **300 s `outbound` IP shield** | **Connected UDP**: 300 s `outbound` shield; **Unconnected UDP (`[unconn]`)**: **no IP shield**, bounded by Tier 1/2 rate limits | **Not covered** by TCP/UDP outbound bypass; allow PMTUD (`v4 type 3 code 4`, `v6 type 2`) explicitly before catch-all DROP |
@@ -59,6 +59,13 @@ This is a coarse screen based on RFC 9000 / RFC 9287 wire minimums:
 * **Short headers (1-RTT)**: Require at least **18 bytes** of UDP payload (`1 B` flags + `≥ 1 B` packet number + `16 B` AEAD authentication tag—the physical minimum for any valid encrypted QUIC packet).
 * **Long headers**: Must use QUIC v1 or v2; each Connection ID is capped at **20 bytes** (RFC 9000 limit); **Retry** packets are dropped (servers send Retry to clients, never vice versa); **QUIC bit grease** (RFC 9287 random fixed-bit flipping used by modern browsers to prevent middlebox ossification) is allowed.
 * **Initial packets**: Must carry at least **1,200 bytes** of UDP payload (RFC 9000 mandatory client padding to prevent UDP amplification and probe PMTU; subsequent Initials may use a shorter server-issued DCID). Initials share the enabled global and per-source TCP SYN budgets and neither consume nor create a tuple cache entry. The application still validates the handshake.
+
+## UDP 51820 and WireGuard
+
+By default, `ENABLE_WG_PREFILTER` runs a lightweight Stage 6 screen on `WG_UDP_PORTS` (default UDP `51820`) **before outbound bypass, cache lookup, and Stage 7 rules**:
+* Accepts standard message types and wire lengths: Type `1` Handshake Initiation (`148 B`), Type `2` Handshake Response (`92 B`), Type `3` Cookie Reply (`64 B`), and Type `4` Transport Data / Keepalive (`>= 32 B`).
+* Intentionally leaves the 3 reserved bytes (`payload[1..3]`) unchecked so kernel WireGuard, `wireguard-go`, Cloudflare WARP (`client_id` in reserved bytes), `xray-core`, `sing-box`, and `mihomo` all pass.
+* Drops non-WireGuard probes (such as 0-byte or random UDP scans) as `WG_INVALID` and adds `+3` abuse points, enabling single-port scanner escalation even when WireGuard is not running. If running AmneziaWG / obfuscated WireGuard or another UDP service on `51820`, comment out `ENABLE_WG_PREFILTER` or adjust `WG_UDP_PORTS` in [`src/common/config.h`](../src/common/config.h).
 
 ## Shared Handshake Limits
 
@@ -115,7 +122,7 @@ Changing the profile leaves existing score windows and bans intact. The new thre
 
 | Signal | Weight / trigger | Cooldown & refund | Exempted / skipped when |
 |---|---|---|---|
-| **Malformed packet** (Stage 5/6: bad/optionless SYN, non-TFO SYN+Data, invalid QUIC) | `+3` | None / non-refundable | Non-blockable source or live IP shield (**not** bypassed by Stage 7 `src_ip` ALLOW) |
+| **Malformed packet** (Stage 5/6: bad/optionless SYN, non-TFO SYN+Data, invalid QUIC/WG) | `+3` | None / non-refundable | Non-blockable source or live IP shield (**not** bypassed by Stage 7 `src_ip` ALLOW) |
 | **Dropped orphan TCP** (Stage 7 non-ephemeral port, over global ACK budget) | `+2` | None / non-refundable | Non-blockable source, live IP shield, explicit `src_ip` ALLOW, or ACK passed under global budget |
 | **Half-open pure SYN** (Stage 7 listened port on cached ALLOW within cache limits) | `+2` | 3 s cooldown; `PASSIVE_ESTABLISHED_CB` refunds up to `4` | Non-blockable source, live IP shield, explicit `src_ip` ALLOW, `allow_time = 0`, or `sock_ops` inactive |
 | **Empty / short-reply close** (`sock_ops` `BPF_TCP_CLOSE`: `rx == 0` or `acked <= 16`) | `+2` | 2 s cooldown; real-exchange close refunds up to `4`; threshold revokes inbound shield & `udp_id` | Non-blockable source or live **outbound** IP shield; explicit `src_ip` ALLOW atomically clears pending empty-close points on Stage 7 |

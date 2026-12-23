@@ -99,6 +99,7 @@ filters = (
 | `OUTBOUND_PORT_MIN` / `OUTBOUND_PORT_MAX` | `42000` / `43999` | 预留出站临时端口范围（必须完整覆盖 `net.ipv4.ip_local_port_range`）。 |
 | `AUTO_TUNE_SYSCTL=1\|0` | `1` | `make install` 及 `systemd` `ExecStartPre` 自动通过 `xdpfw-port-tune` 配置并持久化出站临时端口与 TCP `TIME_WAIT` 参数；传 `0` 可关闭。 |
 | `ENABLE_QUIC_PREFILTER` / `QUIC_UDP_PORTS` | 开启（UDP `443`） | Stage 6 QUIC v1/v2 粗筛；若 UDP 443 复用给非 QUIC 协议请关闭或修改端口。 |
+| `ENABLE_WG_PREFILTER` / `WG_UDP_PORTS` | 开启（UDP `51820`） | Stage 6 WireGuard 粗筛（兼容 WARP/Xray/mihomo）；若在 51820 跑 AmneziaWG 或其他 UDP 请关闭或修改端口。 |
 | `ENABLE_TCP_INBOUND_SOCK_CHECK` | 开启 | Stage 7 入站 TCP socket 状态检查；若跑 DNAT / Docker bridge 转发请关闭。 |
 | `ENABLE_RODATA_MY_IP` | 开启 | 将 `my_ips`/`my_ip6s` 冻结在 `.rodata.cfg`（关闭后支持热重载本机地址）。 |
 | `ENABLE_IP_RANGE_DROP` | 关闭 | 开启 Stage 2 静态 IPv4 CIDR 拦截树（`ip_drop_ranges`）。 |

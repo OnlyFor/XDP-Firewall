@@ -14,7 +14,7 @@ for policy in default no-bypass no-tcp-junk no-udp-junk; do
             -e 's/^#define (TCP_SYN_(IP|GLOBAL)_MAX_PPS) .*/#define \1 0/' \
             src/common/config.h > "$tmp/common/config.h"
     elif [ "$policy" = no-udp-junk ]; then
-        sed -E '/^#define ENABLE_(UDP_JUNK_FILTER|QUIC_PREFILTER)/d' src/common/config.h > "$tmp/common/config.h"
+        sed -E '/^#define ENABLE_(UDP_JUNK_FILTER|QUIC_PREFILTER|WG_PREFILTER)/d' src/common/config.h > "$tmp/common/config.h"
     fi
     "${CC:-clang}" -I"$tmp" -Isrc -Imodules/xdp-tools/headers -Imodules/xdp-tools/lib/libbpf/src \
         -O2 -DXDPFW_MEM_TIER=1 -D__LIBXDP_STATIC__ -ffunction-sections -fdata-sections -Wl,--gc-sections \

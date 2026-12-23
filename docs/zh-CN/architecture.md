@@ -16,7 +16,7 @@
 | **Stage 3** | L4 协议白名单（仅允许 TCP、UDP、对应协议族 ICMP） | 丢弃其他 L4 协议及 IPv6 扩展头链 | 否 |
 | **Stage 4** | ICMP/ICMPv6 边界校验、NDP（`ENABLE_NDP_FILTER`：放行合法 RA/NS/NA）、全局双桶 ICMP 限速（Echo 与 Error/PMTUD 各 200 PPS） | 放行合法 NDP；丢弃非法/超限 ICMP | 否 |
 | **Stage 5** | TCP 边界、IPv4 选项、组播/广播、零端口、`TCP_JUNK_PORTS`、`TCP_SYNACK_REFLECTION`、`TCP_SYN_SPOOF_SPORTS`、非法 flags、纯 SYN 的 MSS/现代选项与 TFO 负载、全局 SYN 限速 | 丢弃（垃圾端口直接封禁；畸形 SYN 记 `+3` 异常分） | 否 |
-| **Stage 6** | UDP 边界、IPv4 选项、组播/广播、零端口、`UDP_JUNK_PORTS`、`UDP_AMP_SPORTS`、`ENABLE_QUIC_PREFILTER`（UDP 443 QUIC v1/v2 粗筛） | 丢弃（垃圾端口直接封禁；非法 QUIC 记 `+3` 异常分） | 否 |
+| **Stage 6** | UDP 边界、IPv4 选项、组播/广播、零端口、`UDP_JUNK_PORTS`、`UDP_AMP_SPORTS`、`ENABLE_QUIC_PREFILTER`（UDP 443 QUIC v1/v2）、`ENABLE_WG_PREFILTER`（UDP 51820 WireGuard） | 丢弃（垃圾端口直接封禁；非法 QUIC/WG 记 `+3` 异常分） | 否 |
 | **Fast Path** | 出站旁路（`OUTBOUND_PORT_MIN..MAX`：已连接 TCP/UDP 授予 300s 出站护盾；未连接 UDP 走 Tier 1/2 限速）与五元组 `map_allow` 缓存（低于 `ALLOW_CACHE_MAX_*`） | 立即 `XDP_PASS`（跳过 Stage 7） | 不适用 |
 | **Stage 7** | 动态规则表（`filters`，首条命中即停）→ 单 IP SYN/QUIC/ICMP 限速 → 排空 `sock_ops` 待落盘封禁 → 入站 TCP/UDP socket 检查、`PORT_SCAN`、`HALF_SYN`、孤儿 TCP → 签发 `map_allow` 与入站护盾 | `XDP_PASS` 或 `XDP_DROP`（可选封禁） | 是（跳过 Stage 7 守卫并退还空连积分） |
 
@@ -38,7 +38,7 @@ Stage 2 在任何 socket 豁免和缓存查询之前检查活跃封禁。封禁�
 
 | 维度 | TCP（有连接、可验证握手） | UDP（无连接、易伪造源 IP） | ICMP / ICMPv6（控制与诊断，无四层端口） |
 |---|---|---|---|
-| **Stage 4–6 前置过滤** | `TCP_JUNK_PORTS`、非法 flags、SYN+ACK 反射、`TCP_SYN_SPOOF_SPORTS`、纯 SYN 选项（MSS + 现代选项）与 TFO 校验 | `UDP_JUNK_PORTS`、`UDP_AMP_SPORTS` / `UDP_AMP_PRIV_SPORTS`（反射放大源端口）、UDP 443 QUIC v1/v2 首部粗筛 | Stage 4 边界校验、NDP（`ENABLE_NDP_FILTER`：放行合法 RA/NS/NA、丢弃非本机 NS）、**全局非 NDP ICMP 双桶独立限速**（各 `200 PPS`：**Echo/普通类** `ICMP_ECHO_RL` 与 **Error/PMTUD 类** `ICMP_ERR_RL`（v4 `type 3/11/12`、v6 `type 1–4`）分离计桶，防止 Ping 洪水饿死 PMTUD） |
+| **Stage 4–6 前置过滤** | `TCP_JUNK_PORTS`、非法 flags、SYN+ACK 反射、`TCP_SYN_SPOOF_SPORTS`、纯 SYN 选项（MSS + 现代选项）与 TFO 校验 | `UDP_JUNK_PORTS`、`UDP_AMP_SPORTS` / `UDP_AMP_PRIV_SPORTS`（反射放大源端口）、UDP 443 QUIC v1/v2 与 UDP 51820 WireGuard 首部粗筛 | Stage 4 边界校验、NDP（`ENABLE_NDP_FILTER`：放行合法 RA/NS/NA、丢弃非本机 NS）、**全局非 NDP ICMP 双桶独立限速**（各 `200 PPS`：**Echo/普通类** `ICMP_ECHO_RL` 与 **Error/PMTUD 类** `ICMP_ERR_RL`（v4 `type 3/11/12`、v6 `type 1–4`）分离计桶，防止 Ping 洪水饿死 PMTUD） |
 | **单 IP / 握手限速** | 纯 SYN（全局 2k PPS + 单 IP 冷 15 / 热 40 / 撤盾 200 PPS） | 仅 **QUIC Initial**（`>=1200 B`）与 TCP 纯 SYN 共享同一套全局/单 IP 握手限速 | Stage 7 独立 `ENABLE_ICMP_IP_RL`（单 IP 默认 `20 PPS`，`ICMP_IP_BLOCK_TIME = 0` 只丢不封，豁免 NDP 与显式 `src_ip` 白名单） |
 | **入站缓存与 IP 护盾** | 建连后签发 `map_allow`（5 元组）**+ `map_allow_ip` 入站 IP 护盾**（免受端口扫描/异常计分） | 开放端口仅签发 `map_allow`（5 元组）+ `udp_id` 失效令牌，**永不签发全局 IP 护盾** | **永不进缓存、永不签发 IP 护盾**（无四层端口，且缓存会绕过 `ICMP_IP_RL` 及按 `type/code` 区分的规则如拒 ping + 放 PMTUD） |
 | **出站旁路** | 已建立/TIME_WAIT 查 4 元组 socket，授予 **300s `outbound` IP 护盾** | **Connected UDP**：300s `outbound` 护盾；**Unconnected UDP（`[unconn]`）**：**不授护盾**，走独立 Tier 1/2 限速 | **不走** TCP/UDP 出站旁路；白名单模式下需在末尾 DROP 前显式放行 PMTUD（v4 `type 3 code 4`、v6 `type 2`） |
@@ -59,6 +59,13 @@ AccECN SYN+ACK 回包（复用 TCP 头部 `AE/CWR/ECE` 三位作为 ACE 反馈�
 * **短首部（1-RTT）**：UDP 负载至少 **18 字节**（`1B` 标志头 + `≥1B` 包号 + `16B` AEAD 认证标签，合法加密 QUIC 包无法更短）。
 * **长首部**：仅接受 QUIC v1/v2；源/目的 CID 长度上限 **20 字节**（RFC 9000 规定）；拒绝 **Retry** 包（Retry 仅由服务端发往客户端，客户端不会向服务端发送）；允许 **QUIC bit grease**（RFC 9287 中现代浏览器为防中间盒僵化随机翻转固定位的行为，放行避免误杀）。
 * **Initial 包**：UDP 负载至少 **1,200 字节**（RFC 9000 强制客户端填充以防止 UDP 放大攻击并探测路径 MTU），与 TCP 纯 SYN 共享全局与单 IP 握手限速，且不命中、不写入入站五元组缓存。
+
+## UDP 51820 与 WireGuard 粗筛
+
+默认开启 `ENABLE_WG_PREFILTER`，在 Stage 6（**早于出站旁路、缓存和规则白名单**）对 `WG_UDP_PORTS`（默认 UDP `51820`）做轻量 WireGuard 首部粗筛：
+* 放行标准消息类型与长度：Type `1` 握手发起（`148 B`）、Type `2` 握手响应（`92 B`）、Type `3` Cookie 回复（`64 B`）、Type `4` 数据/保活包（`≥ 32 B`）。
+* **刻意不校验保留 3 字节（`payload[1..3]`）**，因此 Linux 内核 WireGuard、`wireguard-go`、Cloudflare WARP（复用保留字节存 `client_id`）、`xray-core`、`sing-box`、`mihomo` 均可正常通过。
+* 非法探测（如 0 字节或随机 UDP 盲扫）直接按 `WG_INVALID` 丢弃并记 **`+3` 异常分**，即使本机未跑 WireGuard 也能提前封禁单端口扫 51820 的扫描器。若在 `51820` 上跑 AmneziaWG 混淆版或其他 UDP 服务，请在 [`src/common/config.h`](../../src/common/config.h) 中注释 `ENABLE_WG_PREFILTER` 或修改 `WG_UDP_PORTS`。
 
 ## 共享握手限速（TCP SYN + QUIC Initial）
 
@@ -113,7 +120,7 @@ AccECN SYN+ACK 回包（复用 TCP 头部 `AE/CWR/ECE` 三位作为 ACE 反馈�
 
 | 计分项 | 分值 / 触发条件 | 冷却与退分 | 豁免（不计分 / 屏蔽策略） |
 |---|---|---|---|
-| **畸形协议包**（Stage 5/6：非法/无选项 SYN、无 Cookie SYN+Data、非法 QUIC） | `+3` | 无冷却 / 不退分 | 不可封禁源、有效 IP 护盾（**早于 Stage 7，显式 `src_ip` 白名单不豁免**） |
+| **畸形协议包**（Stage 5/6：非法/无选项 SYN、无 Cookie SYN+Data、非法 QUIC/WG） | `+3` | 无冷却 / 不退分 | 不可封禁源、有效 IP 护盾（**早于 Stage 7，显式 `src_ip` 白名单不豁免**） |
 | **被丢弃孤儿 TCP**（Stage 7 非出站端口，超全局 ACK 预算丢弃时） | `+2` | 无冷却 / 不退分 | 不可封禁源、有效 IP 护盾、显式 `src_ip` 白名单、预算内放行的 ACK |
 | **半连接纯 SYN**（Stage 7 监听端口 + `allow_time > 0` 且未超限） | `+2` | 3s 冷却 / `PASSIVE_ESTABLISHED_CB` 最多退 `4` | 不可封禁源、有效 IP 护盾、显式 `src_ip` 白名单、`allow_time = 0`、`sock_ops` 未启用 |
 | **空连 / 拒握断开**（`sock_ops` `BPF_TCP_CLOSE`：`rx==0` 或 `acked<=16`） | `+2` | 2s 冷却 / 正常交互断开最多退 `4`；达阈值撤 `inbound` 护盾与 `udp_id` | 不可封禁源、有效 **`outbound` 护盾**；显式 `src_ip` 白名单进 Stage 7 原子退清全部待退空连分 |

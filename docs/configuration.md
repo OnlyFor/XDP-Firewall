@@ -144,6 +144,7 @@ All compile-time switches and defaults live in [`src/common/config.h`](../src/co
 | `OUTBOUND_PORT_MIN` / `OUTBOUND_PORT_MAX` | `42000` / `43999` | Reserved ephemeral outbound port range (must cover `net.ipv4.ip_local_port_range`). |
 | `AUTO_TUNE_SYSCTL=1\|0` | `1` | Auto-tune & persist outbound port range / TCP `TIME_WAIT` sysctls during `make install` and `systemd` `ExecStartPre` (`xdpfw-port-tune`). Set `0` to disable. |
 | `ENABLE_QUIC_PREFILTER` / `QUIC_UDP_PORTS` | Enabled (UDP `443`) | Stage 6 QUIC v1/v2 header screen. Disable or edit ports if running non-QUIC UDP on 443. |
+| `ENABLE_WG_PREFILTER` / `WG_UDP_PORTS` | Enabled (UDP `51820`) | Stage 6 WireGuard header screen (WARP/Xray/mihomo compatible). Disable or edit ports if running AmneziaWG or non-WG UDP on 51820. |
 | `ENABLE_TCP_INBOUND_SOCK_CHECK` | Enabled | Checks host TCP sockets in Stage 7. Disable if forwarding via DNAT / Docker bridge. |
 | `ENABLE_RODATA_MY_IP` | Enabled | Freezes `my_ips`/`my_ip6s` in `.rodata.cfg` (disable to allow hot-reloading local IPs). |
 | `ENABLE_IP_RANGE_DROP` | Disabled | Enables Stage 2 static IPv4 CIDR deny trie (`ip_drop_ranges`). |

@@ -124,6 +124,16 @@
     F(443, __VA_ARGS__)
 #endif
 
+// Coarse WireGuard prefilter on WG_UDP_PORTS (runs before outbound bypass, cache and Stage 7 rules).
+// Checks message type (1..4) and wire length (148 / 92 / 64 / >=32 B) while leaving reserved bytes 1..3 unchecked
+// so kernel WG, wireguard-go, WARP, Xray, sing-box, and mihomo all pass. Comment out if running AmneziaWG or non-WG UDP on 51820.
+// 对指定 UDP 目的端口做 WireGuard 首部粗筛（检查类型 1..4 与长度 148/92/64/>=32B，不强检保留字节以兼容 WARP/Xray/mihomo；若在 51820 跑 AmneziaWG 或其他 UDP 服务请注释）。
+#define ENABLE_WG_PREFILTER
+#ifdef ENABLE_WG_PREFILTER
+#define WG_UDP_PORTS(F, ...) \
+    F(51820, __VA_ARGS__)
+#endif
+
 // Shared handshake rate limits for inbound pure TCP SYN and QUIC Initial (0 disables each limit).
 // 入站纯 SYN 与 QUIC Initial 共享建连限速（阈值设为 0 即关闭对应项；全局桶在 Stage 5/6，单 IP 限速在 Stage 7 且豁免显式白名单）：
 #define TCP_SYN_IP_COLD_MAX_PPS      15    // Unshielded soft cap (PPS), 0 = hard cap only / 无护盾软上限（PPS），0 = 仅用硬上限

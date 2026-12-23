@@ -46,7 +46,7 @@
 
 | 现象 / 场景 | 根因 | 建议调整方式 |
 |---|---|---|
-| **UDP 443 代理/VPN 被封**（WireGuard / Hysteria2 / TUIC） | Stage 6 `ENABLE_QUIC_PREFILTER` 早于白名单执行，将非标准 QUIC UDP 443 按 `+3` 畸形计分（`QUIC_INVALID`） | 在 `src/common/config.h` 中注释 `ENABLE_QUIC_PREFILTER` 或从 `QUIC_UDP_PORTS` 移除 `443` 后重编 |
+| **UDP 443 / 51820 代理/VPN 被封**（443 非 QUIC，或 51820 跑 AmneziaWG/其他 UDP） | Stage 6 `ENABLE_QUIC_PREFILTER` / `ENABLE_WG_PREFILTER` 早于白名单执行，将不合规 UDP 按 `+3` 畸形计分（`QUIC_INVALID` / `WG_INVALID`） | 在 `src/common/config.h` 中注释 `ENABLE_QUIC_PREFILTER` / `ENABLE_WG_PREFILTER` 或修改 `QUIC_UDP_PORTS` / `WG_UDP_PORTS` 后重编 |
 | **1G 口高速出站 QUIC / 代理 UDP 下载回包锯齿卡顿或误封上游 CDN** | 未连接出站 UDP（`[unconn]`）回程流量触发默认 Tier 1（100/120 Mbps `UDP_UNCONN_SOFT`）或 Tier 2（200 Mbps `UDP_UNCONN_HARD`） | 在 `src/common/config.h` 按实际带宽调高 `OUTBOUND_UDP_UNCONN_MAX_*_BPS`，或将 `OUTBOUND_UDP_UNCONN_BLOCK_TIME` 设为 `0` |
 | **高速上传（高 BPS）或高速下载回传密集 ACK（高 PPS）掉出 `ALLOW_CACHE`** | 入站单流 > `20,000` PPS / `100 Mbps` 或单 IP > `30,000` PPS / `200 Mbps` 超过 `ALLOW_CACHE_MAX_*`（1 Gbps 客户端下载即便入站 BPS 很低，密集回传的纯 ACK 也可达 20k–40k PPS），触发踢出缓存并撤销入站护盾 | 调高 `ALLOW_CACHE_MAX_FLOW_*` / `ALLOW_CACHE_MAX_IP_*`（保持 `<=` 自定义 Stage 7 限速规则，并为下载 ACK 留足 PPS 余量） |
 | **Docker bridge / DNAT / TPROXY 转发端口不通或误封** | XDP 早于 `PREROUTING`，宿主机 `bpf_skc_lookup_tcp` 查不到容器 socket（`CLOSED_PORT` / `PORT_SCAN`） | 关闭 `ENABLE_TCP_INBOUND_SOCK_CHECK`（必要时关闭 `PORT_SCAN_STRIKES = 0`），或改用 `host` 网络 |

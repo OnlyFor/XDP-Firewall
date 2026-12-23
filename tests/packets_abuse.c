@@ -779,6 +779,72 @@ int main(void)
         }
 #endif
 
+#ifdef ENABLE_WG_PREFILTER
+        // 13b) WireGuard prefilter on UDP 51820 (types 1..4 + lengths, reserved bytes unchecked for WARP/Xray/mihomo):
+        {
+            _Alignas(8) u8 wbuf[2 + sizeof(struct ethhdr) + sizeof(struct iphdr) + sizeof(struct udphdr) + 256] = {0};
+            u8 *wpkt = wbuf + 2;
+            struct ethhdr *weth = (struct ethhdr *)wpkt;
+            struct iphdr *wiph = (struct iphdr *)(weth + 1);
+            struct udphdr *wudp = (struct udphdr *)(wiph + 1);
+            u8 *wpay = (u8 *)(wudp + 1);
+            u32 wg_src = htonl(0xC63364A5u);
+            u32 wg_dst = htonl(0xCB007101u);
+            weth->h_proto = htons(ETH_P_IP);
+            wiph->version = 4;
+            wiph->ihl = 5;
+            wiph->ttl = 64;
+            wiph->protocol = IPPROTO_UDP;
+            wiph->saddr = wg_src;
+            wiph->daddr = wg_dst;
+            wudp->source = htons(51234);
+            wudp->dest = htons(51820);
+            filter = (filter_t){.set = 1, .action = 1, .allow_time = 60};
+            mock_has_sock = 1;
+            mock_sock.state = BPF_TCP_CLOSE;
+            mock_time_ns += 2 * NANO_TO_SEC;
+
+            #define RUN_WG(paylen) ({ \
+                wiph->tot_len = htons((u16)(sizeof(*wiph) + sizeof(*wudp) + (paylen))); \
+                wudp->len = htons((u16)(sizeof(*wudp) + (paylen))); \
+                run(wpkt, sizeof(*weth) + sizeof(*wiph) + sizeof(*wudp) + (paylen)); \
+            })
+
+            // a) Valid WireGuard packets with non-zero reserved bytes (WARP/Xray/mihomo) all pass
+            memset(wpay, 0, 200);
+            wpay[0] = 1; wpay[1] = 0x12; wpay[2] = 0x34; wpay[3] = 0x56;
+            assert(RUN_WG(148) == XDP_PASS); // Handshake Initiation (148 B)
+            wpay[0] = 2;
+            assert(RUN_WG(92) == XDP_PASS);  // Handshake Response (92 B)
+            wpay[0] = 3;
+            assert(RUN_WG(64) == XDP_PASS);  // Cookie Reply (64 B)
+            wpay[0] = 4;
+            assert(RUN_WG(32) == XDP_PASS);  // Keepalive (32 B)
+            assert(RUN_WG(85) == XDP_PASS);  // Transport Data (>=32 B, unpadded tolerated)
+
+            // b) Invalid probes from a fresh unshielded source drop with DROP_UDP_WG_INVALID and score +3 abuse
+            wg_src = htonl(0xC63364A6u);
+            wiph->saddr = wg_src;
+            u64 winv = counters.cnt[XDP_REASON_DROP_UDP_WG_INVALID];
+            int wblks = mock_block_updates;
+            memset(wpay, 0, 200);
+            assert(RUN_WG(0) == XDP_DROP);   // 0-byte UDP probe
+            wpay[0] = 1;
+            assert(RUN_WG(31) == XDP_DROP);  // < 32 B floor
+            assert(RUN_WG(147) == XDP_DROP); // wrong length for type 1
+            assert(counters.cnt[XDP_REASON_DROP_UDP_WG_INVALID] == winv + 3 && mock_block_updates == wblks);
+#ifdef ENABLE_ABUSE_STRIKES
+            // 4th invalid probe (4 * 3 = 12 >= 10 balanced threshold) escalates to DROP_ABUSE_STRIKE & bans
+            wpay[0] = 5; // invalid type byte
+            u64 ab_before = counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE];
+            assert(RUN_WG(148) == XDP_DROP);
+            assert(counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE] == ab_before + 1 && mock_block_updates == wblks + 1);
+#endif
+            #undef RUN_WG
+            mock_has_sock = 0;
+        }
+#endif
+
 #ifdef ENABLE_ABUSE_STRIKES
         // 14) Slow-path cumulative abuse strike escalation:
         //     malformed QUIC, orphan TCP, listener SYNs across 3s cooldowns,

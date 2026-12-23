@@ -21,7 +21,7 @@ variant no-logging '/^#define ENABLE_FILTER_LOGGING/d'
 variant no-filters '/^#define ENABLE_(FILTERS|ALLOW_CACHE|TCP_INBOUND_SOCK_CHECK|OUTBOUND_BYPASS)([[:space:]]|$)/d'
 variant no-cache '/^#define ENABLE_ALLOW_CACHE/d'
 variant ipv4 '/^#define ENABLE_(IPV6|NDP_FILTER)/d'
-variant no-udp-junk '/^#define ENABLE_(UDP_JUNK_FILTER|QUIC_PREFILTER)/d'
+variant no-udp-junk '/^#define ENABLE_(UDP_JUNK_FILTER|QUIC_PREFILTER|WG_PREFILTER)/d'
 variant no-tcp-junk -e '/^#define ENABLE_TCP_JUNK_FILTER/d' \
     -e 's/^#define (TCP_SYN_(IP|GLOBAL)_MAX_PPS) .*/#define \1 0/'
 variant no-icmp-policy -e '/^#define ENABLE_(ARP|NDP)_FILTER/d' \

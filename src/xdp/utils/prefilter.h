@@ -580,15 +580,17 @@ static __always_inline int prefilter_udp_junk(
     (void)iph6;
     (void)src_ip6;
     (void)dst_ip6;
-#elif JUNK_FILTER_BLOCK_TIME == 0 && !(defined(ENABLE_QUIC_PREFILTER) && defined(ENABLE_ABUSE_STRIKES))
+#elif JUNK_FILTER_BLOCK_TIME == 0 && !((defined(ENABLE_QUIC_PREFILTER) || defined(ENABLE_WG_PREFILTER)) && defined(ENABLE_ABUSE_STRIKES))
     (void)src_ip6;
     (void)dst_ip6;
 #endif
-#ifndef ENABLE_QUIC_PREFILTER
+#if !defined(ENABLE_QUIC_PREFILTER) && !defined(ENABLE_WG_PREFILTER)
     (void)data_end;
+#endif
+#ifndef ENABLE_QUIC_PREFILTER
     (void)handshake_proto;
 #endif
-#if JUNK_FILTER_BLOCK_TIME == 0 && !(defined(ENABLE_QUIC_PREFILTER) && (defined(ENABLE_TCP_SYN_GLOBAL_RL) || defined(ENABLE_ABUSE_STRIKES)))
+#if JUNK_FILTER_BLOCK_TIME == 0 && !(defined(ENABLE_QUIC_PREFILTER) && defined(ENABLE_TCP_SYN_GLOBAL_RL)) && !((defined(ENABLE_QUIC_PREFILTER) || defined(ENABLE_WG_PREFILTER)) && defined(ENABLE_ABUSE_STRIKES))
     (void)now;
 #endif
     // Local policy drops UDP packets carrying IPv4 Options (ihl > 5).
@@ -704,6 +706,36 @@ quic_invalid:
             return XDP_DROP;
 #endif
         return drop_with_reason(stats, XDP_REASON_DROP_UDP_QUIC_INVALID);
+    }
+#endif
+
+#ifdef ENABLE_WG_PREFILTER
+    if (IS_WG_UDP_PORT(dport))
+    {
+        u16 udp_payload = ntohs(udph_j->len) - (u16)sizeof(*udph_j);
+        const u8 *w = (const u8 *)(udph_j + 1);
+        // Standard WireGuard + WARP/Xray/sing-box/mihomo (reserved bytes 1..3 unchecked):
+        //   1 = Handshake Initiation (148 B), 2 = Handshake Response (92 B),
+        //   3 = Cookie Reply (64 B), 4 = Transport Data / Keepalive (>= 32 B).
+        if (unlikely(udp_payload < 32 || (const void *)(w + 1) > data_end))
+        {
+            goto wg_invalid;
+        }
+        u8 wtype = w[0];
+        int wg_ok = (wtype == 1 && udp_payload == 148) ||
+                    (wtype == 2 && udp_payload == 92) ||
+                    (wtype == 3 && udp_payload == 64) ||
+                    (wtype == 4);
+        if (unlikely(!wg_ok))
+        {
+wg_invalid:
+#ifdef ENABLE_ABUSE_STRIKES
+            if (abuse_drop(stats, iph, iph6, src_ip6, dst_ip6, now, IPPROTO_UDP, sport, dport,
+                           ABUSE_WEIGHT_MALFORMED, 0))
+                return XDP_DROP;
+#endif
+            return drop_with_reason(stats, XDP_REASON_DROP_UDP_WG_INVALID);
+        }
     }
 #endif
 
