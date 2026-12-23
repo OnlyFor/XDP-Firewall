@@ -916,6 +916,7 @@ int main(int argc, char *argv[])
     if (cli.audit)
     {
         int warnings = audit_config(&cfg);
+        int notices = 0;
         for (int i = 0; i < cfg.interfaces_cnt; i++)
         {
             const char *name = cfg.interfaces[i];
@@ -937,23 +938,28 @@ int main(int argc, char *argv[])
                 (sys_port_min < OUTBOUND_PORT_MIN || sys_port_max > OUTBOUND_PORT_MAX || sys_port_min > sys_port_max))
             {
                 fprintf(stderr, "[INFO] [audit] Host net.ipv4.ip_local_port_range (%u %u) is outside compiled %d..%d "
-                        "(run xdpfw-port-tune or 'make tune-sysctl' before starting xdpfw).\n",
+                        "(startup requires xdpfw-port-tune or 'make tune-sysctl').\n",
                         sys_port_min, sys_port_max, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX);
+                notices++;
             }
 #if OUTBOUND_TCP_TIMESTAMPS >= 0
             int sys_ts = -1;
             if (read_sysctl_int(TCP_TIMESTAMPS_PROC_PATH, &sys_ts) == 0 && sys_ts != OUTBOUND_TCP_TIMESTAMPS)
             {
-                fprintf(stderr, "[INFO] [audit] Host net.ipv4.tcp_timestamps (%d) differs from compiled %d.\n",
+                fprintf(stderr, "[INFO] [audit] Host net.ipv4.tcp_timestamps (%d) differs from compiled %d "
+                        "(startup requires xdpfw-port-tune or sysctl update).\n",
                         sys_ts, OUTBOUND_TCP_TIMESTAMPS);
+                notices++;
             }
 #endif
 #if OUTBOUND_TCP_TW_REUSE >= 0
             int sys_tw = -1;
             if (read_sysctl_int(TCP_TW_REUSE_PROC_PATH, &sys_tw) == 0 && sys_tw != OUTBOUND_TCP_TW_REUSE)
             {
-                fprintf(stderr, "[INFO] [audit] Host net.ipv4.tcp_tw_reuse (%d) differs from compiled %d.\n",
+                fprintf(stderr, "[INFO] [audit] Host net.ipv4.tcp_tw_reuse (%d) differs from compiled %d "
+                        "(startup requires xdpfw-port-tune or sysctl update).\n",
                         sys_tw, OUTBOUND_TCP_TW_REUSE);
+                notices++;
             }
 #endif
         }
@@ -962,10 +968,14 @@ int main(int argc, char *argv[])
         {
             fprintf(stderr, "[INFO] [audit] XDP object '%s' is not readable yet (run 'make install' before starting xdpfw).\n",
                     XDP_OBJ_PATH);
+            notices++;
         }
         if (warnings == 0)
         {
-            printf("Audit passed: no issues found.\n");
+            if (notices > 0)
+                printf("Audit passed with %d host prerequisite notice(s) (see [INFO] above).\n", notices);
+            else
+                printf("Audit passed: no issues found.\n");
         }
         free_cfg(&cfg);
         return warnings ? EXIT_FAILURE : EXIT_SUCCESS;
@@ -1511,6 +1521,7 @@ int main(int argc, char *argv[])
                 if (!reload_err) reload_err = prepare_local_ips(&candidate, &cfg);
                 if (reload_err || apply_policy(&maps, &candidate, &cfg))
                 {
+                    if (manual_reload) log_sync_sink(cfg.log_file);
                     reload_failed(&cfg);
                     free_cfg(&candidate);
                     reload_ok = 0;

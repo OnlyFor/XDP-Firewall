@@ -50,12 +50,18 @@ if [[ ! "$TARGET_LOW" =~ ^[0-9]+$ || ! "$TARGET_HIGH" =~ ^[0-9]+$ ]] || \
     exit 1
 fi
 
-for proc_path in /proc/sys/net/ipv4/ip_local_port_range /proc/sys/net/ipv4/tcp_timestamps /proc/sys/net/ipv4/tcp_tw_reuse; do
-    if [[ ! -r "$proc_path" ]]; then
-        echo "[xdpfw-port-tune] cannot read ${proc_path}" >&2
-        exit 1
-    fi
-done
+if [[ ! -r /proc/sys/net/ipv4/ip_local_port_range ]]; then
+    echo "[xdpfw-port-tune] cannot read /proc/sys/net/ipv4/ip_local_port_range" >&2
+    exit 1
+fi
+if [[ "$TARGET_TIMESTAMPS" != "-1" && ! -r /proc/sys/net/ipv4/tcp_timestamps ]]; then
+    echo "[xdpfw-port-tune] cannot read /proc/sys/net/ipv4/tcp_timestamps" >&2
+    exit 1
+fi
+if [[ "$TARGET_TW_REUSE" != "-1" && ! -r /proc/sys/net/ipv4/tcp_tw_reuse ]]; then
+    echo "[xdpfw-port-tune] cannot read /proc/sys/net/ipv4/tcp_tw_reuse" >&2
+    exit 1
+fi
 
 set_sysctl() {
     local key="$1"
@@ -77,8 +83,14 @@ set_sysctl() {
 TARGET_RANGE="${TARGET_LOW} ${TARGET_HIGH}"
 
 read -r CUR_LOW CUR_HIGH < /proc/sys/net/ipv4/ip_local_port_range
-read -r CUR_TS < /proc/sys/net/ipv4/tcp_timestamps
-read -r CUR_TW < /proc/sys/net/ipv4/tcp_tw_reuse
+CUR_TS="skip"
+CUR_TW="skip"
+if [[ "$TARGET_TIMESTAMPS" != "-1" ]]; then
+    read -r CUR_TS < /proc/sys/net/ipv4/tcp_timestamps
+fi
+if [[ "$TARGET_TW_REUSE" != "-1" ]]; then
+    read -r CUR_TW < /proc/sys/net/ipv4/tcp_tw_reuse
+fi
 
 echo "[xdpfw-port-tune] current: ip_local_port_range=${CUR_LOW}-${CUR_HIGH} tcp_timestamps=${CUR_TS} tcp_tw_reuse=${CUR_TW}"
 

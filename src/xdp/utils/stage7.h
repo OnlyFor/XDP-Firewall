@@ -415,9 +415,11 @@ static __always_inline int check_allow_guards(
 #endif
 #ifdef ENABLE_PORT_SCAN_STRIKES
         // With L4 ports and no TCP header, Stage 6 validated UDP.
-        if (!ephemeral && unlikely(inbound_state == INBOUND_TCP_NO_LISTENER ||
-                                   (!tcph && !has_inbound_udp_sock(ctx, iph, iph6, src_ip6, dst_ip6,
-                                                                  src_port, dst_port))))
+        // Outbound ephemeral ports exempt late non-SYN TCP/UDP replies from scan strikes,
+        // but inbound pure TCP SYNs to ephemeral ports are never valid outbound replies.
+        if ((!ephemeral || is_pure_syn) && unlikely(inbound_state == INBOUND_TCP_NO_LISTENER ||
+                                                    (!tcph && !has_inbound_udp_sock(ctx, iph, iph6, src_ip6, dst_ip6,
+                                                                                   src_port, dst_port))))
         {
             if (guard_mode)
             {

@@ -26,7 +26,7 @@
 #define DO_STATS_ON_BLOCK_MAP
 
 // Count packets dropped by IPv4 range drop map. / 将命中静态 IPv4 网段表的丢包计入统计。
-// #define DO_STATS_ON_IP_RANGE_DROP_MAP
+#define DO_STATS_ON_IP_RANGE_DROP_MAP
 
 // Restrict single-family address rules to that IP family. / 单地址族规则仅匹配对应协议族（双栈规则各自匹配）。
 #define ALLOW_SINGLE_IP_V4_V6

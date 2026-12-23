@@ -148,6 +148,13 @@ UDP_JUNK_PORTS(QUIC_ASSERT_NO_UDP_JUNK_PORT, QUIC_ASSERT_NO_UDP_JUNK_RANGE)
                    "WG_UDP_PORTS must not overlap UDP junk port range " #lo ".." #hi);
 UDP_JUNK_PORTS(WG_ASSERT_NO_UDP_JUNK_PORT, WG_ASSERT_NO_UDP_JUNK_RANGE)
 #endif
+
+#if defined(ENABLE_QUIC_PREFILTER) && defined(ENABLE_WG_PREFILTER)
+#define WG_ASSERT_NO_QUIC_PORT(p, _) \
+    _Static_assert(WG_UDP_PORTS(HOT_PORT_NEQ, p) 1, \
+                   "WG_UDP_PORTS must not overlap QUIC_UDP_PORTS port " #p);
+QUIC_UDP_PORTS(WG_ASSERT_NO_QUIC_PORT, 0)
+#endif
 #endif
 
 // --- Allow cache checks ---
