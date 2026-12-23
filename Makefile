@@ -175,6 +175,8 @@ endif
 # Automatically configure and persist host ephemeral port / TCP TIME_WAIT sysctls during `make install`
 # (and enable `/usr/bin/xdpfw-port-tune` in systemd ExecStartPre). Pass `AUTO_TUNE_SYSCTL=0` to disable.
 AUTO_TUNE_SYSCTL ?= 1
+# Set `FORCE_UNIT=1` during `make install` to overwrite an existing /etc/systemd/system/xdpfw.service.
+FORCE_UNIT ?= 0
 
 # Flags.
 # BPF ISA v4 requires Linux 6.6+ and Clang/LLVM 18+; override with `make xdp BPF_CPU=v3` for older kernels (5.3+).
@@ -521,10 +523,13 @@ install:
 
 	@if [ ! -e $(ETC_DIR)/xdpfw.conf ]; then cp xdpfw.conf.example $(ETC_DIR)/xdpfw.conf; fi
 
-	@if [ ! -e /etc/systemd/system/xdpfw.service ]; then \
-		cp other/xdpfw.service /etc/systemd/system/; \
+	@if [ ! -e /etc/systemd/system/xdpfw.service ] || [ "$(FORCE_UNIT)" = "1" ]; then \
+		cp other/xdpfw.service /etc/systemd/system/xdpfw.service; \
+		if [ "$(FORCE_UNIT)" = "1" ]; then \
+			echo "[INFO] Overwrote /etc/systemd/system/xdpfw.service (FORCE_UNIT=1); run 'systemctl daemon-reload' before restarting." >&2; \
+		fi; \
 	elif ! cmp -s other/xdpfw.service /etc/systemd/system/xdpfw.service; then \
-		echo "[WARNING] /etc/systemd/system/xdpfw.service differs from other/xdpfw.service; update it and run 'systemctl daemon-reload' (needed for RuntimeDirectory=xdpfw, xdpfw-port-tune & --cleanup-service)." >&2; \
+		echo "[WARNING] /etc/systemd/system/xdpfw.service differs from other/xdpfw.service; re-run with 'make install FORCE_UNIT=1' (or update manually) and run 'systemctl daemon-reload' (needed for RuntimeDirectory=xdpfw, xdpfw-port-tune & --cleanup-service)." >&2; \
 	fi
 
 	@if [ -d /etc/logrotate.d ]; then \

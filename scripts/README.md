@@ -1,6 +1,7 @@
 The main [`install.sh`](../install.sh) script calls the build, installation and cleanup helpers. Run `make check-host` separately before deployment.
 
 * [`check-host.sh`](./check-host.sh) reads preprocessed build settings from `make check-host` and checks the host without attaching XDP.
+* [`xdpfw-port-tune.sh`](./xdpfw-port-tune.sh) is installed to `/usr/bin/xdpfw-port-tune` by `make install` (and invoked via `systemd` `ExecStartPre`) to configure and persist outbound ephemeral port and TCP `TIME_WAIT` sysctls.
 
 * [`build.sh`](./build.sh) - Builds the XDP Firewall tool.
 * [`install.sh`](./install.sh) - Installs the XDP Firewall tool to system.

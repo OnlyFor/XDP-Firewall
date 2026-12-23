@@ -61,10 +61,16 @@ set_sysctl() {
     local key="$1"
     local val="$2"
     local proc="/proc/sys/${key//./\/}"
+    local ok=0
     if command -v sysctl >/dev/null 2>&1; then
-        sysctl -w "${key}=${val}" > /dev/null
-    else
-        printf '%s\n' "$val" > "$proc"
+        sysctl -w "${key}=${val}" > /dev/null && ok=1 || ok=0
+    elif [[ -w "$proc" ]]; then
+        printf '%s\n' "$val" > "$proc" && ok=1 || ok=0
+    fi
+    if [[ "$ok" -ne 1 ]]; then
+        echo "[xdpfw-port-tune] failed to set ${key}=${val} (check permissions or read-only /proc/sys)." >&2
+        echo "[xdpfw-port-tune] To disable auto-tuning: set ENABLED=0 in ${CONF_FILE}, or set Environment=\"XDPFW_AUTO_TUNE_SYSCTL=0\" via 'systemctl edit xdpfw'." >&2
+        exit 1
     fi
 }
 

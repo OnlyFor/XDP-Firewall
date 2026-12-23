@@ -104,7 +104,7 @@ fi
 
 echo "Building tool..."
 
-./scripts/build.sh $STATIC
+./scripts/build.sh "$STATIC"
 
 if [ "$INSTALL" -gt 0 ]; then
     echo "Installing tool..."
