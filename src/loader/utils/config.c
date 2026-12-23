@@ -957,6 +957,64 @@ int validate_filter(const filter_rule_cfg_t *filter)
     return EXIT_SUCCESS;
 }
 
+static void write_filter(config_setting_t *filter_cfg, const filter_rule_cfg_t *filter)
+{
+    for (size_t j = 0; j < sizeof(rule_fields) / sizeof(rule_fields[0]); j++)
+    {
+        const char *name = rule_fields[j].name;
+        const char *src = (const char *)filter + rule_fields[j].offset;
+        switch (rule_fields[j].kind)
+        {
+            case FIELD_BOOL:
+            {
+                int val = *(const int *)src;
+                if (val > -1)
+                {
+                    config_setting_t *s = config_setting_add(filter_cfg, name, CONFIG_TYPE_BOOL);
+                    if (s) config_setting_set_bool(s, val);
+                }
+                break;
+            }
+            case FIELD_INT:
+            {
+                int val = *(const int *)src;
+                if (rule_fields[j].offset == offsetof(filter_rule_cfg_t, block_time) && filter->action != 0)
+                    break;
+                if (rule_fields[j].offset == offsetof(filter_rule_cfg_t, allow_time) &&
+                    (filter->action == 0 || val <= 0))
+                    break;
+                if (val > -1)
+                {
+                    config_setting_t *s = config_setting_add(filter_cfg, name, CONFIG_TYPE_INT);
+                    if (s) config_setting_set_int(s, val);
+                }
+                break;
+            }
+            case FIELD_RATE:
+            {
+                s64 val = *(const s64 *)src;
+                if (val > -1)
+                {
+                    config_setting_t *s = config_setting_add(filter_cfg, name, CONFIG_TYPE_INT64);
+                    if (s) config_setting_set_int64(s, val);
+                }
+                break;
+            }
+            case FIELD_STRING:
+            case FIELD_PORT:
+            {
+                const char *val = *(const char * const *)src;
+                if (val)
+                {
+                    config_setting_t *s = config_setting_add(filter_cfg, name, CONFIG_TYPE_STRING);
+                    if (s) config_setting_set_string(s, val);
+                }
+                break;
+            }
+        }
+    }
+}
+
 /**
  * Saves config to file system.
  *
@@ -1111,251 +1169,7 @@ enum cfg_save_result save_cfg(config__t* cfg, const char* file_path)
 
             if (filter_cfg)
             {
-                // Add enabled setting.
-                if (filter->enabled > -1)
-                {
-                    config_setting_t* enabled = config_setting_add(filter_cfg, "enabled", CONFIG_TYPE_BOOL);
-                    config_setting_set_bool(enabled, filter->enabled);
-                }
-
-                // Add log setting.
-                if (filter->log > -1)
-                {
-                    config_setting_t* log = config_setting_add(filter_cfg, "log", CONFIG_TYPE_BOOL);
-                    config_setting_set_bool(log, filter->log);
-                }
-
-                // Add action setting.
-                if (filter->action > -1)
-                {
-                    config_setting_t* action = config_setting_add(filter_cfg, "action", CONFIG_TYPE_INT);
-                    config_setting_set_int(action, filter->action);
-                }
-
-                // Add block time (only for block rules, action=0).
-                if (filter->action == 0 && filter->block_time > -1)
-                {
-                    config_setting_t* block_time = config_setting_add(filter_cfg, "block_time", CONFIG_TYPE_INT);
-                    config_setting_set_int(block_time, filter->block_time);
-                }
-
-                // Add allow time (only for allow rules, action=1).
-                if (filter->action != 0 && filter->allow_time > 0)
-                {
-                    config_setting_t* allow_time = config_setting_add(filter_cfg, "allow_time", CONFIG_TYPE_INT);
-                    config_setting_set_int(allow_time, filter->allow_time);
-                }
-
-                // Add IP PPS.
-                if (filter->ip_pps > -1)
-                {
-                    config_setting_t* pps = config_setting_add(filter_cfg, "ip_pps", CONFIG_TYPE_INT64);
-                    config_setting_set_int64(pps, filter->ip_pps);
-                }
-
-                // Add IP BPS.
-                if (filter->ip_bps > -1)
-                {
-                    config_setting_t* bps = config_setting_add(filter_cfg, "ip_bps", CONFIG_TYPE_INT64);
-                    config_setting_set_int64(bps, filter->ip_bps);
-                }
-
-                // Add flow PPS.
-                if (filter->flow_pps > -1)
-                {
-                    config_setting_t* pps = config_setting_add(filter_cfg, "flow_pps", CONFIG_TYPE_INT64);
-                    config_setting_set_int64(pps, filter->flow_pps);
-                }
-
-                // Add flow BPS.
-                if (filter->flow_bps > -1)
-                {
-                    config_setting_t* bps = config_setting_add(filter_cfg, "flow_bps", CONFIG_TYPE_INT64);
-                    config_setting_set_int64(bps, filter->flow_bps);
-                }
-
-                // Add source IPv4.
-                if (filter->ip.src_ip)
-                {
-                    config_setting_t* src_ip = config_setting_add(filter_cfg, "src_ip", CONFIG_TYPE_STRING);
-                    config_setting_set_string(src_ip, filter->ip.src_ip);
-                }
-
-                // Add destination IPv4.
-                if (filter->ip.dst_ip)
-                {
-                    config_setting_t* dst_ip = config_setting_add(filter_cfg, "dst_ip", CONFIG_TYPE_STRING);
-                    config_setting_set_string(dst_ip, filter->ip.dst_ip);
-                }
-
-                // Add source IPv6.
-                if (filter->ip.src_ip6)
-                {
-                    config_setting_t* src_ip6 = config_setting_add(filter_cfg, "src_ip6", CONFIG_TYPE_STRING);
-                    config_setting_set_string(src_ip6, filter->ip.src_ip6);
-                }
-
-                // Add source IPv6.
-                if (filter->ip.dst_ip6)
-                {
-                    config_setting_t* dst_ip6 = config_setting_add(filter_cfg, "dst_ip6", CONFIG_TYPE_STRING);
-                    config_setting_set_string(dst_ip6, filter->ip.dst_ip6);
-                }
-
-                // Add minimum TTL.
-                if (filter->ip.min_ttl > -1)
-                {
-                    config_setting_t* min_ttl = config_setting_add(filter_cfg, "min_ttl", CONFIG_TYPE_INT);
-                    config_setting_set_int(min_ttl, filter->ip.min_ttl);
-                }
-
-                // Add maximum TTL.
-                if (filter->ip.max_ttl > -1)
-                {
-                    config_setting_t* max_ttl = config_setting_add(filter_cfg, "max_ttl", CONFIG_TYPE_INT);
-                    config_setting_set_int(max_ttl, filter->ip.max_ttl);
-                }
-
-                // Add minimum length.
-                if (filter->ip.min_len > -1)
-                {
-                    config_setting_t* min_len = config_setting_add(filter_cfg, "min_len", CONFIG_TYPE_INT);
-                    config_setting_set_int(min_len, filter->ip.min_len);
-                }
-
-                // Add maximum length.
-                if (filter->ip.max_len > -1)
-                {
-                    config_setting_t* max_len = config_setting_add(filter_cfg, "max_len", CONFIG_TYPE_INT);
-                    config_setting_set_int(max_len, filter->ip.max_len);
-                }
-
-                // Add ToS.
-                if (filter->ip.tos > -1)
-                {
-                    config_setting_t* tos = config_setting_add(filter_cfg, "tos", CONFIG_TYPE_INT);
-                    config_setting_set_int(tos, filter->ip.tos);
-                }
-
-
-                // Add TCP enabled.
-                if (filter->tcp.enabled > -1)
-                {
-                    config_setting_t* tcp_enabled = config_setting_add(filter_cfg, "tcp_enabled", CONFIG_TYPE_BOOL);
-                    config_setting_set_bool(tcp_enabled, filter->tcp.enabled);
-                }
-
-                // Add TCP source port.
-                if (filter->tcp.sport)
-                {
-                    config_setting_t* tcp_sport = config_setting_add(filter_cfg, "tcp_sport", CONFIG_TYPE_STRING);
-                    config_setting_set_string(tcp_sport, filter->tcp.sport);
-                }
-
-                // Add TCP destination port.
-                if (filter->tcp.dport)
-                {
-                    config_setting_t* tcp_dport = config_setting_add(filter_cfg, "tcp_dport", CONFIG_TYPE_STRING);
-                    config_setting_set_string(tcp_dport, filter->tcp.dport);
-                }
-
-                // Add TCP URG flag.
-                if (filter->tcp.urg > -1)
-                {
-                    config_setting_t* tcp_urg = config_setting_add(filter_cfg, "tcp_urg", CONFIG_TYPE_BOOL);
-                    config_setting_set_bool(tcp_urg, filter->tcp.urg);
-                }
-
-                // Add TCP ACK flag.
-                if (filter->tcp.ack > -1)
-                {
-                    config_setting_t* tcp_ack = config_setting_add(filter_cfg, "tcp_ack", CONFIG_TYPE_BOOL);
-                    config_setting_set_bool(tcp_ack, filter->tcp.ack);
-                }
-
-                // Add TCP RST flag.
-                if (filter->tcp.rst > -1)
-                {
-                    config_setting_t* tcp_rst = config_setting_add(filter_cfg, "tcp_rst", CONFIG_TYPE_BOOL);
-                    config_setting_set_bool(tcp_rst, filter->tcp.rst);
-                }
-
-                // Add TCP PSH flag.
-                if (filter->tcp.psh > -1)
-                {
-                    config_setting_t* tcp_psh = config_setting_add(filter_cfg, "tcp_psh", CONFIG_TYPE_BOOL);
-                    config_setting_set_bool(tcp_psh, filter->tcp.psh);
-                }
-
-                // Add TCP SYN flag.
-                if (filter->tcp.syn > -1)
-                {
-                    config_setting_t* tcp_syn = config_setting_add(filter_cfg, "tcp_syn", CONFIG_TYPE_BOOL);
-                    config_setting_set_bool(tcp_syn, filter->tcp.syn);
-                }
-
-                // Add TCP FIN flag.
-                if (filter->tcp.fin > -1)
-                {
-                    config_setting_t* tcp_fin = config_setting_add(filter_cfg, "tcp_fin", CONFIG_TYPE_BOOL);
-                    config_setting_set_bool(tcp_fin, filter->tcp.fin);
-                }
-
-                // Add TCP ECE flag.
-                if (filter->tcp.ece > -1)
-                {
-                    config_setting_t* tcp_ece = config_setting_add(filter_cfg, "tcp_ece", CONFIG_TYPE_BOOL);
-                    config_setting_set_bool(tcp_ece, filter->tcp.ece);
-                }
-
-                // Add TCP CWR flag.
-                if (filter->tcp.cwr > -1)
-                {
-                    config_setting_t* tcp_cwr = config_setting_add(filter_cfg, "tcp_cwr", CONFIG_TYPE_BOOL);
-                    config_setting_set_bool(tcp_cwr, filter->tcp.cwr);
-                }
-
-                // Add UDP enabled.
-                if (filter->udp.enabled > -1)
-                {
-                    config_setting_t* udp_enabled = config_setting_add(filter_cfg, "udp_enabled", CONFIG_TYPE_BOOL);
-                    config_setting_set_bool(udp_enabled, filter->udp.enabled);
-                }
-
-                // Add UDP source port.
-                if (filter->udp.sport)
-                {
-                    config_setting_t* udp_sport = config_setting_add(filter_cfg, "udp_sport", CONFIG_TYPE_STRING);
-                    config_setting_set_string(udp_sport, filter->udp.sport);
-                }
-
-                // Add UDP destination port.
-                if (filter->udp.dport)
-                {
-                    config_setting_t* udp_dport = config_setting_add(filter_cfg, "udp_dport", CONFIG_TYPE_STRING);
-                    config_setting_set_string(udp_dport, filter->udp.dport);
-                }
-
-                // Add ICMP enabled.
-                if (filter->icmp.enabled > -1)
-                {
-                    config_setting_t* icmp_enabled = config_setting_add(filter_cfg, "icmp_enabled", CONFIG_TYPE_BOOL);
-                    config_setting_set_bool(icmp_enabled, filter->icmp.enabled);
-                }
-
-                // Add ICMP code.
-                if (filter->icmp.code > -1)
-                {
-                    config_setting_t* icmp_code = config_setting_add(filter_cfg, "icmp_code", CONFIG_TYPE_INT);
-                    config_setting_set_int(icmp_code, filter->icmp.code);
-                }
-
-                // Add ICMP type.
-                if (filter->icmp.type > -1)
-                {
-                    config_setting_t* icmp_type = config_setting_add(filter_cfg, "icmp_type", CONFIG_TYPE_INT);
-                    config_setting_set_int(icmp_type, filter->icmp.type);
-                }
+                write_filter(filter_cfg, filter);
             }
         }
     }

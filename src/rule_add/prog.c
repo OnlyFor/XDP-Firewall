@@ -201,182 +201,45 @@ int main(int argc, char *argv[])
         }
 
         // Fill out new filter.
-        if (cli.enabled > -1)
-        {
-            new_filter.enabled = cli.enabled;
-        }
-
-        if (cli.action > -1)
-        {
-            new_filter.action = cli.action;
-        }
-
-        if (cli.log > -1)
-        {
-            new_filter.log = cli.log;
-        }
-
-        if (cli.block_time > -1)
-        {
-            new_filter.block_time = cli.block_time;
-        }
-
-        if (cli.allow_time > -1)
-        {
-            new_filter.allow_time = cli.allow_time;
-        }
-
-        if (cli.src_ip)
-        {
-            new_filter.ip.src_ip = cli.src_ip;
-        }
-
-        if (cli.dst_ip)
-        {
-            new_filter.ip.dst_ip = cli.dst_ip;
-        }
-
-        if (cli.src_ip6)
-        {
-            new_filter.ip.src_ip6 = cli.src_ip6;
-        }
-
-        if (cli.dst_ip6)
-        {
-            new_filter.ip.dst_ip6 = cli.dst_ip6;
-        }
-
-        // To Do: See if I can create a macro for below.
-        // As long as the naming convention lines up, it should be easily possible.
-        if (cli.ip_pps > -1)
-        {
-            new_filter.ip_pps = cli.ip_pps;
-        }
-
-        if (cli.ip_bps > -1)
-        {
-            new_filter.ip_bps = cli.ip_bps;
-        }
-
-        if (cli.flow_pps > -1)
-        {
-            new_filter.flow_pps = cli.flow_pps;
-        }
-
-        if (cli.flow_bps > -1)
-        {
-            new_filter.flow_bps = cli.flow_bps;
-        }
-
-        if (cli.min_ttl > -1)
-        {
-            new_filter.ip.min_ttl = cli.min_ttl;
-        }
-
-        if (cli.max_ttl > -1)
-        {
-            new_filter.ip.max_ttl = cli.max_ttl;
-        }
-
-        if (cli.min_len > -1)
-        {
-            new_filter.ip.min_len = cli.min_len;
-        }
-
-        if (cli.max_len > -1)
-        {
-            new_filter.ip.max_len = cli.max_len;
-        }
-
-        if (cli.tos > -1)
-        {
-            new_filter.ip.tos = cli.tos;
-        }
-
-        if (cli.tcp_enabled > -1)
-        {
-            new_filter.tcp.enabled = cli.tcp_enabled;
-        }
-
-        if (cli.tcp_sport)
-        {
-            new_filter.tcp.sport = cli.tcp_sport;
-        }
-
-        if (cli.tcp_dport)
-        {
-            new_filter.tcp.dport = cli.tcp_dport;
-        }
-
-        if (cli.tcp_urg > -1)
-        {
-            new_filter.tcp.urg = cli.tcp_urg;
-        }
-
-        if (cli.tcp_ack > -1)
-        {
-            new_filter.tcp.ack = cli.tcp_ack;
-        }
-
-        if (cli.tcp_rst > -1)
-        {
-            new_filter.tcp.rst = cli.tcp_rst;
-        }
-
-        if (cli.tcp_psh > -1)
-        {
-            new_filter.tcp.psh = cli.tcp_psh;
-        }
-
-        if (cli.tcp_syn > -1)
-        {
-            new_filter.tcp.syn = cli.tcp_syn;
-        }
-
-        if (cli.tcp_fin > -1)
-        {
-            new_filter.tcp.fin = cli.tcp_fin;
-        }
-
-        if (cli.tcp_ece > -1)
-        {
-            new_filter.tcp.ece = cli.tcp_ece;
-        }
-
-        if (cli.tcp_cwr > -1)
-        {
-            new_filter.tcp.cwr = cli.tcp_cwr;
-        }
-
-        if (cli.udp_enabled > -1)
-        {
-            new_filter.udp.enabled = cli.udp_enabled;
-        }
-
-        if (cli.udp_sport)
-        {
-            new_filter.udp.sport = cli.udp_sport;
-        }
-
-        if (cli.udp_dport)
-        {
-            new_filter.udp.dport = cli.udp_dport;
-        }
-
-        if (cli.icmp_enabled > -1)
-        {
-            new_filter.icmp.enabled = cli.icmp_enabled;
-        }
-
-        if (cli.icmp_code > -1)
-        {
-            new_filter.icmp.code = cli.icmp_code;
-        }
-
-        if (cli.icmp_type > -1)
-        {
-            new_filter.icmp.type = cli.icmp_type;
-        }
+#define SET_OPT(dst, src) do { if ((src) > -1) (dst) = (src); } while (0)
+#define SET_STR(dst, src) do { if (src) (dst) = (src); } while (0)
+        SET_OPT(new_filter.enabled, cli.enabled);
+        SET_OPT(new_filter.action, cli.action);
+        SET_OPT(new_filter.log, cli.log);
+        SET_OPT(new_filter.block_time, cli.block_time);
+        SET_OPT(new_filter.allow_time, cli.allow_time);
+        SET_STR(new_filter.ip.src_ip, cli.src_ip);
+        SET_STR(new_filter.ip.dst_ip, cli.dst_ip);
+        SET_STR(new_filter.ip.src_ip6, cli.src_ip6);
+        SET_STR(new_filter.ip.dst_ip6, cli.dst_ip6);
+        SET_OPT(new_filter.ip_pps, cli.ip_pps);
+        SET_OPT(new_filter.ip_bps, cli.ip_bps);
+        SET_OPT(new_filter.flow_pps, cli.flow_pps);
+        SET_OPT(new_filter.flow_bps, cli.flow_bps);
+        SET_OPT(new_filter.ip.min_ttl, cli.min_ttl);
+        SET_OPT(new_filter.ip.max_ttl, cli.max_ttl);
+        SET_OPT(new_filter.ip.min_len, cli.min_len);
+        SET_OPT(new_filter.ip.max_len, cli.max_len);
+        SET_OPT(new_filter.ip.tos, cli.tos);
+        SET_OPT(new_filter.tcp.enabled, cli.tcp_enabled);
+        SET_STR(new_filter.tcp.sport, cli.tcp_sport);
+        SET_STR(new_filter.tcp.dport, cli.tcp_dport);
+        SET_OPT(new_filter.tcp.urg, cli.tcp_urg);
+        SET_OPT(new_filter.tcp.ack, cli.tcp_ack);
+        SET_OPT(new_filter.tcp.rst, cli.tcp_rst);
+        SET_OPT(new_filter.tcp.psh, cli.tcp_psh);
+        SET_OPT(new_filter.tcp.syn, cli.tcp_syn);
+        SET_OPT(new_filter.tcp.fin, cli.tcp_fin);
+        SET_OPT(new_filter.tcp.ece, cli.tcp_ece);
+        SET_OPT(new_filter.tcp.cwr, cli.tcp_cwr);
+        SET_OPT(new_filter.udp.enabled, cli.udp_enabled);
+        SET_STR(new_filter.udp.sport, cli.udp_sport);
+        SET_STR(new_filter.udp.dport, cli.udp_dport);
+        SET_OPT(new_filter.icmp.enabled, cli.icmp_enabled);
+        SET_OPT(new_filter.icmp.code, cli.icmp_code);
+        SET_OPT(new_filter.icmp.type, cli.icmp_type);
+#undef SET_OPT
+#undef SET_STR
 
         // Set filter at index.
         if (!valid_rule_times(new_filter.action, cli.block_time != -1, cli.allow_time != -1) ||
