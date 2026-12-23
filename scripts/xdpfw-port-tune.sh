@@ -95,11 +95,13 @@ fi
 echo "[xdpfw-port-tune] current: ip_local_port_range=${CUR_LOW}-${CUR_HIGH} tcp_timestamps=${CUR_TS} tcp_tw_reuse=${CUR_TW}"
 
 NEED_RUNTIME=0
+PERSIST_RANGE="${CUR_LOW} ${CUR_HIGH}"
 # Align with loader/check-host.sh: any valid sub-range within TARGET_LOW..TARGET_HIGH
-# is preserved rather than overwritten back to the full range on restart.
+# is preserved (both live and in sysctl persistence) rather than overwritten on restart.
 if (( CUR_LOW < TARGET_LOW || CUR_HIGH > TARGET_HIGH || CUR_LOW > CUR_HIGH )); then
     set_sysctl net.ipv4.ip_local_port_range "${TARGET_RANGE}"
     echo "[xdpfw-port-tune] set ip_local_port_range=${TARGET_LOW}-${TARGET_HIGH}"
+    PERSIST_RANGE="${TARGET_RANGE}"
     NEED_RUNTIME=1
 fi
 
@@ -116,7 +118,7 @@ if [[ "$TARGET_TW_REUSE" != "-1" && "$CUR_TW" -ne "$TARGET_TW_REUSE" ]]; then
 fi
 
 EXPECTED_CONF="# Managed by XDP-Firewall (xdpfw-port-tune): narrowed ephemeral port range for outbound bypass
-net.ipv4.ip_local_port_range = ${TARGET_RANGE}"
+net.ipv4.ip_local_port_range = ${PERSIST_RANGE}"
 if [[ "$TARGET_TIMESTAMPS" != "-1" ]]; then
     EXPECTED_CONF="${EXPECTED_CONF}
 net.ipv4.tcp_timestamps = ${TARGET_TIMESTAMPS}"
