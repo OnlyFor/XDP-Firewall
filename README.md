@@ -35,18 +35,18 @@ Quick checklist of real-world scan, probe, and flood patterns covered by the def
 
 | Threat / Scan Pattern | Examples | Coverage & Mechanism |
 |---|---|---|
-| **Malformed L3 / Fragments / LAND** | Bogons, `TTL=0`, `src==dst`, IP fragments, Smurf | **Covered (Stage 1)** — Dropped immediately before rules/caches |
-| **ICMP Flood / Fake PMTUD / OS Probe** | Ping flood, forged ICMP errors, `Echo code!=0` | **Covered (Stage 4 + 7)** — RFC whitelist, embedded-header check, dual-bucket global RL (Echo vs Error/PMTUD), per-IP 20 PPS |
-| **Malformed TCP Flags & Raw SYN Scans** | `nmap -sN/-sF/-sX`, `masscan`, `zmap`, `hping3` | **Covered (Stage 5)** — Invalid flags dropped; missing MSS/modern opts or tiny MSS score `+3` abuse; spoofed source ports ban |
-| **TCP Half-Open SYN Scans** | `nmap -sS` (SYN without completing handshake) | **Covered (Stage 5/7 + `sock_ops`)** — Junk ports ban on 1st pkt; closed ports hit `PORT_SCAN`; open cached ports score `+2` `HALF_SYN` |
-| **TCP Connect / Empty-Close Probes** | `nmap -sT`, 0-byte connect-and-close probes | **Covered (`sock_ops`)** — `ENABLE_ABUSE_EMPTY_CONN` (`rx==0`) scores `+2` (2s cooldown) and escalates to ban |
-| **TCP ACK / Window Scans & Orphan Floods** | `nmap -sA/-sW/-sM`, spoofed ACK/RST floods | **Covered (Stage 7)** — `bpf_skc_lookup_tcp` drops orphan traffic (100 PPS global ACK pass budget; excess/non-ACK scores `+2`) |
-| **TCP SYN+ACK Reflection & SYN Floods** | Reflected SYN+ACK, bad AccECN, SYN floods | **Covered (Stage 5 + 7)** — Drops SYN+ACK outside `42000-43999`; global 2k PPS + per-IP 15/40/200 PPS + SYN cookie awareness |
-| **UDP Amplification & Junk / Protocol Probes** | DNS/NTP/SSDP/Memcached amp, UDP 443/51820 probes | **Covered (Stage 6)** — `UDP_AMP_*`, `UDP_JUNK_PORTS`, QUIC v1/v2 (443) & WireGuard (51820) screens (`+3` abuse on invalid) |
-| **Cross-Protocol Port Scans** | Slow/mixed TCP + UDP port scanning | **Covered (Stage 7)** — `PORT_SCAN` bans on `≥ 3` distinct eligible destination ports in 600s (shared TCP/UDP) |
-| **Post-Connect Bandwidth / PPS Floods** | Established flow or single-IP flood | **Covered (Fast Path → Stage 7)** — Exceeding `ALLOW_CACHE_MAX_*` forces Stage 7 rescan against `flow_*`/`ip_*` caps |
-| **Bad SNI / IP-Direct HTTPS / WAF Rejections** | Cert scanners, NGINX `return 444`, TLS Alert | **Covered (`sock_ops`)** — `ENABLE_ABUSE_EMPTY_CONN` (`acked <= 16 B`) auto-escalates repeat rejects into Stage 2 `map_block` |
-| **L7 Brute-Force / Slow App Abuse** | SSH password brute-force, HTTP 404 scans, Slowloris | **L7 boundary (via integration)** — Handled by `sshd`/NGINX + `Fail2Ban`/`CrowdSec` via `return 444`, `iptables DROP` (`HALF_SYN` auto-escalation), or `xdpfw-add -m 2` |
+| **Malformed L3 / Fragments / LAND** | Bogons, `TTL=0`, `src==dst`, IP fragments, Smurf | **✅ Covered (Stage 1)** — Dropped immediately before rules/caches |
+| **ICMP Flood / Fake PMTUD / OS Probe** | Ping flood, forged ICMP errors, `Echo code!=0` | **✅ Covered (Stage 4 + 7)** — RFC whitelist, embedded-header check, dual-bucket global RL (Echo vs Error/PMTUD), per-IP 20 PPS |
+| **Malformed TCP Flags & Raw SYN Scans** | `nmap -sN/-sF/-sX`, `masscan`, `zmap`, `hping3` | **✅ Covered (Stage 5)** — Invalid flags dropped; missing MSS/modern opts or tiny MSS score `+3` abuse; spoofed source ports ban |
+| **TCP Half-Open SYN Scans** | `nmap -sS` (SYN without completing handshake) | **✅ Covered (Stage 5/7 + `sock_ops`)** — Junk ports ban on 1st pkt; closed ports hit `PORT_SCAN`; open cached ports score `+2` `HALF_SYN` |
+| **TCP Connect / Empty-Close Probes** | `nmap -sT`, 0-byte connect-and-close probes | **✅ Covered (`sock_ops`)** — `ENABLE_ABUSE_EMPTY_CONN` (`rx==0`) scores `+2` (2s cooldown) and escalates to ban |
+| **TCP ACK / Window Scans & Orphan Floods** | `nmap -sA/-sW/-sM`, spoofed ACK/RST floods | **✅ Covered (Stage 7)** — `bpf_skc_lookup_tcp` drops orphan traffic (100 PPS global ACK pass budget; excess/non-ACK scores `+2`) |
+| **TCP SYN+ACK Reflection & SYN Floods** | Reflected SYN+ACK, bad AccECN, SYN floods | **✅ Covered (Stage 5 + 7)** — Drops SYN+ACK outside `42000-43999`; global 2k PPS + per-IP 15/40/200 PPS + SYN cookie awareness |
+| **UDP Amplification & Junk / Protocol Probes** | DNS/NTP/SSDP/Memcached amp, UDP 443/51820 probes | **✅ Covered (Stage 6)** — `UDP_AMP_*`, `UDP_JUNK_PORTS`, QUIC v1/v2 (443) & WireGuard (51820) screens (`+3` abuse on invalid) |
+| **Cross-Protocol Port Scans** | Slow/mixed TCP + UDP port scanning | **✅ Covered (Stage 7)** — `PORT_SCAN` bans on `≥ 3` distinct eligible destination ports in 600s (shared TCP/UDP) |
+| **Post-Connect Bandwidth / PPS Floods** | Established flow or single-IP flood | **✅ Covered (Fast Path → Stage 7)** — Exceeding `ALLOW_CACHE_MAX_*` forces Stage 7 rescan against `flow_*`/`ip_*` caps |
+| **Bad SNI / IP-Direct HTTPS / WAF Rejections** | Cert scanners, NGINX `return 444`, TLS Alert | **✅ Covered (`sock_ops`)** — `ENABLE_ABUSE_EMPTY_CONN` (`acked <= 16 B`) auto-escalates repeat rejects into Stage 2 `map_block` |
+| **L7 Brute-Force / Slow App Abuse** | SSH password brute-force, HTTP 404 scans, Slowloris | **⚠️ L7 boundary (via integration)** — Handled by `sshd`/NGINX + `Fail2Ban`/`CrowdSec` via `return 444`, `iptables DROP` (`HALF_SYN` auto-escalation), or `xdpfw-add -m 2` |
 
 ## Quick Start
 
@@ -67,11 +67,12 @@ make LIBXDP_STATIC=0
 sudo make install
 ```
 
-**Or using [`install.sh`](./install.sh)** (uses the same Makefile; defaults to `LIBXDP_STATIC=1` with bundled LibXDP):
+**Or using [`install.sh`](./install.sh)** (uses the same Makefile; defaults to `LIBXDP_STATIC=1`, pass `--libxdp` on a fresh submodule to build bundled LibXDP first, or `--no-static` to link system `libxdp`/`libbpf`):
 
 ```bash
-./install.sh --no-static --no-install   # build only
-./install.sh --no-static                # build and install with sudo
+./install.sh --libxdp                   # build bundled LibXDP + static build and install
+./install.sh --no-static --no-install   # dynamic build only (system libxdp/libbpf)
+./install.sh --no-static                # dynamic build and install with sudo
 ```
 
 | `install.sh` Flag | Effect |
@@ -101,7 +102,7 @@ sudo systemctl enable --now xdpfw
 sudo systemctl status xdpfw
 ```
 
-> Installation preserves existing `/etc/xdpfw/xdpfw.conf`, `/etc/systemd/system/xdpfw.service`, and `/etc/logrotate.d/xdpfw` (warning if the unit or logrotate file differs from the repository copy). See [Operations & Upgrading](./docs/operations.md#upgrading-systemd--log-rotation) before upgrading an existing host.
+> `make install` preserves existing `/etc/xdpfw/xdpfw.conf`, `/etc/systemd/system/xdpfw.service`, and `/etc/logrotate.d/xdpfw` (printing `[WARNING]` if the unit or logrotate file differs from the repository copy). See [Operations & Upgrading](./docs/operations.md#upgrading-systemd--log-rotation) before upgrading an existing host.
 
 ## Related Upstream Projects
 

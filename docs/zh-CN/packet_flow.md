@@ -2,7 +2,7 @@
 
 # 数据包全生命周期与分支决策流转图
 
-沿 [prog.c](../../src/xdp/prog.c) 跟踪一帧报文，源码基线为 `58c434c`。图中使用伪代码，[原因码](../../src/common/reasons.h) 省略 `XDP_REASON_`。从上到下读到首个最终判决为止，`XDP_CONTINUE` 只在程序内部传递。独立的 `sock_ops` 程序更新后续报文使用的状态。
+沿 [prog.c](../../src/xdp/prog.c) 跟踪一帧报文。图中使用伪代码，[原因码](../../src/common/reasons.h) 省略 `XDP_REASON_`。从上到下读到首个最终判决为止，`XDP_CONTINUE` 只在程序内部传递。独立的 `sock_ops` 程序更新后续报文使用的状态。
 
 数值按默认构建和 balanced 档说明。变体与共用函数见[配置](../../src/common/config.h)、[派生开关](../../src/common/config_check.h)、[架构](architecture.md)和[反向调用索引](hotspot_callchains.md)。
 

@@ -21,12 +21,12 @@ Run `make check-host` on the target VPS with the same `BPF_CPU` and `OUTBOUND_PO
 | `SKIP_KERNEL_CHECK=1` | `0` | Skip host kernel version, BTF, NAT, and `ss` port checks (useful when cross-compiling). |
 | `SKIP_NAT_CHECK=1` | `0` | Skip `iptables`/`ip6tables`/`nft` checks for `DNAT`/`REDIRECT`/`TPROXY` rules. |
 | `NAT_CHECK_WARN=1` | `0` | Downgrade detected `DNAT`/`REDIRECT`/`TPROXY` rules from a build error to a warning. |
-| `MCPU=<arch>` | `native` | Target CPU arch for userspace binaries (e.g. `MCPU=x86-64-v2` when cross-compiling for older VPS CPUs). |
+| `MCPU=<arch>` | Auto-detected (fallback `native`) | Target CPU arch for userspace binaries (probed from host `gcc`, falling back to `native`; e.g. `MCPU=x86-64-v2` when cross-compiling for older VPS CPUs). |
 | `AUTO_TUNE_SYSCTL=1\|0` | `1` | Controls whether `make install` and `xdpfw.service` (`ExecStartPre=/usr/bin/xdpfw-port-tune`) auto-configure and persist outbound port/TCP sysctls. Set `0` to opt out (switching from `1` to `0` does not delete an existing `/etc/sysctl.d/99-xdpfw.conf`; remove it manually if reverting). |
 
 **Port-overlap detection (`ss -tulnH`) & runtime impact**:
 * The listener check inspects `ss -tulnH` against `OUTBOUND_PORT_MIN..MAX` and intentionally **skips loopback bindings** (`127.0.0.0/8`, `::1`, `*%lo`) and **`UNCONN` UDP sockets** (so active ephemeral outbound UDP clients do not trigger false warnings).
-* **If a TCP service listens inside `OUTBOUND_PORT_MIN..MAX`**: Outbound connections risk `EADDRINUSE`; inbound packets still reach Stage 7 (since `LISTEN` is not an outbound state), but `IS_OUTBOUND_PORT(dst_port)` suppresses `map_allow` caching and `PORT_SCAN` on that port.
+* **If a TCP service listens inside `OUTBOUND_PORT_MIN..MAX`**: Outbound connections risk `EADDRINUSE`; inbound packets still reach Stage 7 (since `LISTEN` is not an outbound state), but `IS_OUTBOUND_PORT(dst_port)` suppresses `map_allow` caching and skips `PORT_SCAN` for non-SYN packets (inbound pure TCP SYNs still feed `PORT_SCAN`).
 * **If a UDP service listens inside `OUTBOUND_PORT_MIN..MAX` (higher risk)**: Unconnected UDP server sockets (`BPF_TCP_CLOSE`) match `OUTBOUND_MATCH_UDP_UNCONN` on the Fast Path and **bypass all Stage 7 rules** (subject only to `OUTBOUND_UDP_UNCONN_*` rate limits). Because `ss` skips `UNCONN` sockets, always verify manually that no UDP listener (e.g. WireGuard, proxy inbound) falls inside `OUTBOUND_PORT_MIN..MAX`.
 
 ### Configuration Audit (`xdpfw --audit`)
@@ -65,7 +65,7 @@ Rebuild and install `xdpfw`, `xdpfw-add`, `xdpfw-del` and `xdp_prog.o` together,
 
 * **Crash recovery**: The shipped unit uses `RuntimeDirectory=xdpfw` and `ExecStopPost=/usr/bin/xdpfw --cleanup-service`, verifying the program and its private stats map before detaching through libxdp.
 * **`sock_ops` pin**: When attached, `xdpfw_sockops` is pinned at `/sys/fs/bpf/xdpfw/sockops_link_<stats_map_id>` independently of `pin_maps`. Check `systemctl status xdpfw` for `sock_ops disabled` and `journalctl -u xdpfw -b` for startup warnings.
-* **Notification & retries**: `Type=notify` waits for `READY=1`. Abnormal termination retries after 5s (up to 15 starts per 120s); exit 75 (pending local addresses or missing required interfaces) also retries.
+* **Notification & retries**: `Type=notify` waits for `READY=1`. Abnormal termination retries after 5s (up to 15 starts per 120s); exit 75 (pending local addresses or missing required interfaces) also retries, with `OOMScoreAdjust=-500` and `TimeoutStopSec=30s`.
 * **Stdout & logrotate**: The unit sets `StandardOutput=null` and `StandardError=journal` by default; to send events and `[STATS]` to `journalctl -u xdpfw`, set `StandardOutput=journal` and `log_file = "";`. The shipped [`other/xdpfw.logrotate`](../other/xdpfw.logrotate) uses `create 0640 root root` and relies on the daemon's automatic inode-change reopen (`copytruncate` is only needed when redirecting stdout to the file).
 
 ### Startup, Reloads & Ban Snapshots
@@ -78,7 +78,7 @@ Rebuild and install `xdpfw`, `xdpfw-add`, `xdpfw-del` and `xdp_prog.o` together,
 
 ### Control-Plane Safety & Crash Recovery
 
-* **Instance-scoped crash recovery (`INVOCATION_ID` + `stats_id`)**: Before attaching XDP, the daemon records its unique `stats_id`, all pinned map IDs, and attached interface indices in root-only `/run/xdpfw/$INVOCATION_ID`. Even after `SIGKILL` or OOM, `ExecStopPost=/usr/bin/xdpfw --cleanup-service` verifies kernel object IDs via `bpf_obj_get_info_by_fd()` and detaches/unpins **only** the crashed invocation's XDP program, maps, and `sockops_link_*`—never disturbing other XDP programs or a newer instance.
+* **Instance-scoped crash recovery (`INVOCATION_ID` + `stats_id`)**: Before attaching XDP, the daemon records its unique `stats_id`, all pinned map IDs, and resolved target interface indices in root-only `/run/xdpfw/$INVOCATION_ID` (and refreshes the record with the actual attached indices once attachment completes). Even after `SIGKILL` or OOM, `ExecStopPost=/usr/bin/xdpfw --cleanup-service` verifies kernel object IDs via `bpf_obj_get_info_by_fd()` and detaches/unpins **only** the crashed invocation's XDP program, maps, and `sockops_link_*`—never disturbing other XDP programs or a newer instance.
 * **CLI publish ordering, ABI verification & atomic config saves**: `pin_maps_for_cli()` pins `map_policy` **last** on startup and unpins it **first** on teardown so external CLIs never observe a new selector paired with old maps. Every CLI map open validates `type`, `key_size`, `value_size`, and `max_entries` to block cross-version ABI mismatches. Config saves write to a sibling `mkstemp` file, copy owner/mode (`fchown`/`fchmod`), `fsync`, atomically `rename` (preserving symlinks), and `fsync` the parent directory so the live config is never truncated.
 * **Dual-clock ban snapshots**: In-kernel deadlines use `CLOCK_MONOTONIC` (immune to NTP jumps). Snapshots convert remaining lifetimes to `CLOCK_REALTIME` on write and guard against clock rollback on cross-boot restore (skipping suspect temporary bans with a warning while keeping permanent bans intact).
 
@@ -127,6 +127,9 @@ sudo xdpfw-add --insert-before 1 --tcp 1 --tdport 8080 --action 0 --block-time 0
 
 # Manually ban an IPv4 address for 1 hour (omit -e or use 0 for permanent)
 sudo xdpfw-add -m 2 -d 198.51.100.10 -e 3600
+
+# Unblock a single IPv4 address and reset its strike history
+sudo xdpfw-del -m 2 -d 198.51.100.10
 ```
 
 | Flag | Description |

@@ -67,11 +67,12 @@ make LIBXDP_STATIC=0
 sudo make install
 ```
 
-**或使用 [`install.sh`](./install.sh)**（底层调用同一套 Makefile；默认 `LIBXDP_STATIC=1` 链接仓库自带的 LibXDP）：
+**或使用 [`install.sh`](./install.sh)**（底层调用同一套 Makefile；默认 `LIBXDP_STATIC=1`，全新子模块需加 `--libxdp` 先构建自带 LibXDP，或加 `--no-static` 链接系统 `libxdp`/`libbpf`）：
 
 ```bash
-./install.sh --no-static --no-install   # 仅构建不安装
-./install.sh --no-static                # 构建并使用 sudo 安装
+./install.sh --libxdp                   # 构建自带 LibXDP 并静态编译安装
+./install.sh --no-static --no-install   # 仅动态链接构建（使用系统 libxdp/libbpf）
+./install.sh --no-static                # 动态链接构建并使用 sudo 安装
 ```
 
 | `install.sh` 参数 | 作用 |

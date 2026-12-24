@@ -4,7 +4,7 @@
 
 单包判决见[报文流转图](packet_flow.md)。本文从共享函数沿调用方反查到 [prog.c](../../src/xdp/prog.c)。例如 `install_auto_block ← ban_source4 ← block_src4_with_log ← abuse_ban4 ← abuse_drop` 与 `install_auto_block ← ban_source4 ← handle_filter_drop` 共用写表函数，日志约定却不同。
 
-在 `58c434c` 的 [xdp](../../src/xdp/) 和 [common](../../src/common/) 中共有 **172 个不同函数名**。直接调用、宏体调用与 `bpf_loop` 回调引用均按书写位置计一次，含互斥和未启用分支。排除注释、声明、定义、外部函数和宏展开副本。读写原语各自的两套实现按同名合并。本文把至少三处引用称为热点，运行频率需另行测量。
+在 [xdp](../../src/xdp/) 和 [common](../../src/common/) 中共有 **172 个不同函数名**。直接调用、宏体调用与 `bpf_loop` 回调引用均按书写位置计一次，含互斥和未启用分支。排除注释、声明、定义、外部函数和宏展开副本。读写原语各自的两套实现按同名合并。本文把至少三处引用称为热点，运行频率需另行测量。
 
 | 引用次数 | ≥3 | 2 | 1 | 0 |
 |---|---:|---:|---:|---:|

@@ -61,14 +61,14 @@ By default, SYN+ACK with `CWR` or `AE` requires an outbound socket. Stage 5 firs
 | **Raw-socket / malformed SYN** (missing MSS/modern opts, `MSS<256`, spoofed sport) | `masscan`, `zmap`, `hping3`, botnets | **Stage 5** — `+3` abuse score (spoofed source ports ban immediately) |
 | **Half-open SYN scan** (SYN without completing handshake) | `nmap -sS` | **Stage 5/7 + `sock_ops`** — Junk ports ban on 1st pkt; closed ports feed `PORT_SCAN`; open cached ports score `+2` `HALF_SYN` (3s cooldown) |
 | **Connect / empty-close probe** (handshake then 0-byte close) | `nmap -sT`, port liveness probes | **`sock_ops`** — `ENABLE_ABUSE_EMPTY_CONN` (`rx==0`) scores `+2` (2s cooldown) and escalates |
-| **ACK / Window scan & orphan floods** | `nmap -sA/-sW/-sM`, spoofed ACK/RST floods | **Stage 7** — `bpf_skc_lookup_tcp` (100 PPS global ACK pass budget; excess & non-ACK orphans drop + `+2` abuse) |
+| **ACK / Window scan & orphan floods** | `nmap -sA/-sW/-sM`, spoofed ACK/RST floods | **Stage 7** — `bpf_skc_lookup_tcp` (100 PPS global ACK pass budget; excess & non-ACK orphans drop, `+2` abuse on non-ephemeral ports) |
 | **SYN+ACK reflection & SYN floods** | Reflected SYN+ACK, bad AccECN, SYN floods | **Stage 5 + 7** — Drops SYN+ACK outside `42000-43999`; global 2k + per-IP 15/40/200 PPS + SYN cookie awareness |
 | **Bad SNI / WAF / `return 444` rejections** | Cert/Host scanners hitting NGINX/proxy | **`sock_ops`** — `ENABLE_ABUSE_EMPTY_CONN` (`acked <= 16 B`) auto-escalates into Stage 2 `map_block` |
 | **L7 brute-force / slow app abuse** (valid handshake + `>16 B` reply) | SSH password brute-force, HTTP 404 scans, Slowloris | **L7 boundary** — Handled by `sshd`/NGINX + `Fail2Ban`/`CrowdSec` via `return 444`, `iptables DROP` (`HALF_SYN`), or `xdpfw-add -m 2` |
 
 ## UDP 443 and QUIC
 
-By default, Stage 6 checks the first header on UDP destination port 443 **before outbound bypass, cache lookup and rule evaluation**. If the port also carries other UDP protocols, adjust `QUIC_UDP_PORTS` or disable `ENABLE_QUIC_PREFILTER` in [`src/common/config.h`](../src/common/config.h). Disable it when turning off `ENABLE_UDP_JUNK_FILTER` too.
+By default, Stage 6 checks the first header on UDP destination port 443 **before outbound bypass, cache lookup and rule evaluation**. If the port also carries other non-standard UDP protocols (such as WireGuard, Hysteria2, or TUIC), adjust `QUIC_UDP_PORTS` or disable `ENABLE_QUIC_PREFILTER` in [`src/common/config.h`](../src/common/config.h). Disable it when turning off `ENABLE_UDP_JUNK_FILTER` too.
 
 This is a coarse screen based on RFC 9000 / RFC 9287 wire minimums:
 * **Short headers (1-RTT)**: Require at least **18 bytes** of UDP payload (`1 B` flags + `≥ 1 B` packet number + `16 B` AEAD authentication tag—the physical minimum for any valid encrypted QUIC packet).
@@ -102,7 +102,7 @@ Stage 4 (strict stateless validation + dual-bucket global RL) and Stage 7 (per-I
 | **Ping sweep (host discovery)** | `nmap -PE`, `fping` | **Configurable (Stage 7)** — Place a non-blocking `icmp_type = 8, icmp_code = 0` (`128` for IPv6) DROP before your ICMP ALLOW to stay silent while preserving PMTUD |
 | **Ping flood / Ping of Death** | High-rate Echo floods, oversized fragmented ICMP | **Covered (Stage 1 + 4 + 7)** — Stage 1 drops all fragments; Stage 4 isolates Echo in its own 200 PPS global bucket (`ICMP_ECHO_RL`) so Error/PMTUD (`ICMP_ERR_RL`) is never starved; Stage 7 caps per-IP at 20 PPS (drop-only by default) |
 | **Smurf broadcast/multicast amp** | Spoofed Echo targeting broadcast/multicast | **Dropped (Stage 1 + 4)** — Rejected by bogon/multicast/broadcast and `my_ips` checks |
-| **Forged ICMP errors / fake PMTUD** | Spoofed `type 3/11` teardown or tiny-MTU attacks | **Covered (Stage 4 + 7)** — Quoted inner IP/L4 header check (inner src IP == outer local dst IP, TCP/UDP/ICMP, nonzero ports) + 200 PPS Error bucket + 20 PPS per-IP cap |
+| **Forged ICMP errors / fake PMTUD** | Spoofed `type 3/11` teardown or tiny-MTU attacks | **Covered (Stage 4 + 7)** — Quoted inner IP/L4 header check (inner src IP == outer local dst IP, TCP/UDP/ICMP plus Fragment Header `44` for ICMPv6, nonzero ports) + 200 PPS Error bucket + 20 PPS per-IP cap |
 
 ## Shared Handshake Limits
 
@@ -125,13 +125,11 @@ Rate-limit scope by traffic class (XDP processes ingress only; host egress is ne
 | **Uncached inbound traffic** | **Yes (every packet)** | Evaluated directly against Stage 7 `flow_pps`/`flow_bps`/`ip_pps`/`ip_bps` rules |
 | **Cached inbound traffic** (`allow_time > 0`) | **Only above `ALLOW_CACHE_MAX_*`** | Hits `ALLOW_CACHE` within soft limits (default 100 Mbps flow / 200 Mbps IP); exceeding forces eviction and Stage 7 rescan (and exceeding `ALLOW_CACHE_MAX_IP_*` also revokes the non-allowlisted peer's inbound IP shield) |
 | **Outbound TCP & connected UDP replies** | **No (bypassed)** | Fast-pathed via `ALLOW_OUTBOUND` without updating inbound rate counters or scanning Stage 7 rules |
-| **Outbound unconnected UDP replies (`[unconn]`)** | **Independent `OUTBOUND_UDP_UNCONN_*` limits** | Fast-pathed via `ALLOW_OUTBOUND_UNCONN` within Tier 1 limits (100M flow / 120M IP / 240M port); excess defers to Stage 7 only to check explicit `src_ip` ALLOW exemption, otherwise drops (Tier 1) or bans (Tier 2, 200M IP) |
-
-| **Outbound unconnected UDP (`[unconn]`)** | Independent `OUTBOUND_UDP_UNCONN_*` limits | Port excess drops directly. Source or flow excess checks only for explicit source ALLOW before soft drop or a Tier 2 ban attempt. |
+| **Outbound unconnected UDP replies (`[unconn]`)** | **Independent `OUTBOUND_UDP_UNCONN_*` limits** | Fast-pathed via `ALLOW_OUTBOUND_UNCONN` within Tier 1 limits (100 Mbps flow / 120 Mbps IP / 240 Mbps port); port excess drops directly, while source or flow excess defers to Stage 7 only to check explicit `src_ip` ALLOW exemption before soft drop (Tier 1) or a Tier 2 ban attempt (200 Mbps IP) |
 
 A cache hit skips dynamic rules even at the exact soft limit. A counter **above** a nonzero soft limit forces a scan. Zero disables that cache check. A dynamic rate condition matches **at or above** its value. For example, a cached flow can skip a DROP at 10,000,000 bytes/s until it exceeds 12,500,000 bytes/s. To enforce the lower threshold, lower the corresponding cache limit below it or set `allow_time = 0` on every overlapping ALLOW. The loader and CLI warn about potential overlap by address family and protocol. Check addresses, ports and rule order yourself. Even above the cache limit, an earlier matching ALLOW wins the rescan.
 
-Put explicit source exemptions first, then rate DROPs, then ordinary service ALLOWs. Use separate rules to trigger on any threshold. Conditions in one rule must all match. Start with `block_time = 0` to observe drops before enabling bans. Even a flow rule with a positive block time can ban the entire source IP on the first matching packet. Allow for shared NAT, legitimate client uploads (high ingress BPS), and dense TCP ACKs from clients downloading from the VPS (e.g. a 1 Gbps download can generate ~20,000–40,000 ingress ACK PPS despite low BPS, which is why the default cache soft caps sit at 20,000 flow PPS / 30,000 IP PPS). Verified outbound TCP and connected UDP replies bypass these counters.
+Put explicit source exemptions first, then rate DROPs, then ordinary service ALLOWs, then ICMP rules, and finally a catch-all DROP (recommended `block_time = 0`). Use separate rules to trigger on any threshold. Conditions in one rule must all match. Start with `block_time = 0` to observe drops before enabling bans. Even a flow rule with a positive block time can ban the entire source IP on the first matching packet. Allow for shared NAT, legitimate client uploads (high ingress BPS), and dense TCP ACKs from clients downloading from the VPS (e.g. a 1 Gbps download can generate ~20,000–40,000 ingress ACK PPS despite low BPS, which is why the default cache soft caps sit at 20,000 flow PPS / 30,000 IP PPS). Verified outbound TCP and connected UDP replies bypass these counters.
 
 ### Unconnected Outbound UDP
 
@@ -221,7 +219,7 @@ Cumulative logs include the entries restored at startup. For example, `Bans (tot
 
 ### Map Sizing
 
-Start with shared counters and measure on the deployment host. Per-CPU rate maps multiply value storage by the number of possible CPUs and change rate-limit semantics. Compare `memlock` in map FD information under `/proc/<loader-pid>/fdinfo`, counting each map ID once. Use `MEM_TIER` for general sizing and `block_max_entries` / `block6_max_entries` for the ban LRUs. Reducing capacity can evict active entries sooner. When `ENABLE_ALLOW_CACHE` is disabled, the two tuple maps request one entry each for CLI compatibility; IP shields retain their normal capacity.
+Start with shared counters and measure on the deployment host. Per-CPU rate maps multiply value storage by the number of possible CPUs and change rate-limit semantics. Compare `memlock` in map FD information under `/proc/<loader-pid>/fdinfo`, counting each map ID once. Use `make MEM_TIER=auto|1g|2g|4g|high` (`auto` selects `1g` on hosts with `≤ 1.5 GiB` RAM) for general sizing and `block_max_entries` / `block6_max_entries` for the ban LRUs. Reducing capacity can evict active entries sooner. When `ENABLE_ALLOW_CACHE` is disabled, the two tuple maps request one entry each for CLI compatibility; IP shields retain their normal capacity.
 
 ### XDP Attach Modes
 
@@ -248,7 +246,7 @@ Only packets reaching the rule scan pay its per-rule cost. Stage 2 checks source
 The default build sends events through a 256 KiB ring buffer. A rule's `log` flag controls its own events. Independent defenses such as scan and abuse bans can still produce events with all rule logging flags off.
 
 * Cache hits skip rule logging. A newly cached TCP admission can log immediately. Other eligible ALLOW events, including UDP cache fills, are sampled at most once per second per rule slot.
-* Soft rule drops, shielded drops and drops from non-blockable sources share one sample per second per rule slot across IPv4 and IPv6. Failed ban writes have a separate one-second window per slot. The outbound log cache is reserved for outbound bypass events.
+* Soft rule drops, shielded drops and drops from non-blockable sources share one sample per second per rule slot across IPv4 and IPv6. Failed ban writes have a separate one-second window per slot. The outbound log cache (`map_outbound_log`) is reserved for outbound bypass events.
 * An existing sufficient ban suppresses duplicate ban events. Intentional sampling does not increment `Logs dropped`.
 * On orderly shutdown or startup rollback, the loader attempts to detach XDP before draining queued events (bounded at 4,096 events). A forced kill can lose queued logs.
 * There is no global log rate limit. Monitor disk usage on busy hosts. To disable event logging at build time, comment out `ENABLE_FILTER_LOGGING` in `src/common/config.h`.

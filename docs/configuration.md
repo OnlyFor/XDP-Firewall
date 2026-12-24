@@ -21,8 +21,8 @@ XDP Firewall uses two configuration layers:
 | `pin_maps` | bool | `true` | Pins CLI maps under `/sys/fs/bpf/xdpfw/`. The `sock_ops` callback has its own link pin. Changing requires restart. |
 | `block_snapshot_interval` | int | `600` | Seconds between periodic snapshots (reloadable). `0` disables the timer. |
 | `preserve_blocks` | int | `0` | Persistent ban snapshots: `0` off, `1` permanent bans, `2` all active bans (cross-reboot TTL restoration uses `CLOCK_REALTIME`; enable `systemd-time-wait-sync.service` or `chrony-wait.service` if RTC drift occurs). Changing requires restart. |
-| `block_max_entries` | int | `0` | IPv4 ban capacity (`0` uses the build's memory tier). Changing requires restart. |
-| `block6_max_entries` | int | `0` | IPv6 ban capacity (`0` uses the build's memory tier). Changing requires restart. |
+| `block_max_entries` | int | `0` | IPv4 ban capacity (`0`–`1048576`; `0` uses the build's memory tier). Changing requires restart. |
+| `block6_max_entries` | int | `0` | IPv6 ban capacity (`0`–`1048576`; `0` uses the build's memory tier). Changing requires restart. |
 | `update_time` | int | `0` | Seconds between file checks (`0` disables polling; SIGHUP still reloads). |
 | `no_stats` | bool | `false` | Stop periodic userspace statistics output. XDP still updates counters and event logging remains independent. |
 | `stats_per_second` | bool | `false` | Display packet rates in PPS, bitrate, and automatic ban counts as deltas since the previous sample. |
@@ -42,7 +42,7 @@ The loader warns about missing addresses and refuses to apply a list with no mat
 
 With `strict_attach = true`, a missing interface triggers exit 75 before address validation. With the default best-effort setting, the loader can start on a subset of interfaces and retries via exit 75 when none resolve. If an unmatched family has only link-local addresses or no addresses at all, startup exits with status 75; a family with non-link-local addresses but no match causes a configuration error. The loader does not follow DHCP/SLAAC lease changes automatically.
 
-For default-deny policies, place the PMTUD examples in [`xdpfw.conf.example`](../xdpfw.conf.example) before the final DROP and replace each destination with your local address—otherwise Stage 1's fragment drop can cause MTU blackholes where handshakes succeed but large payloads stall. The TCP/UDP outbound bypass does not cover ICMP errors.
+For default-deny policies, place the PMTUD examples in [`xdpfw.conf.example`](../xdpfw.conf.example) (IPv4 `type 3, code 4`; IPv6 `type 2, code 0`) before the final DROP and replace each destination with your local address—otherwise Stage 1's fragment drop can cause MTU blackholes where handshakes succeed but large payloads stall. The TCP/UDP outbound bypass does not cover ICMP errors.
 
 ### Filter Object
 
@@ -148,7 +148,7 @@ All compile-time switches and defaults live in [`src/common/config.h`](../src/co
 | `ENABLE_TCP_INBOUND_SOCK_CHECK` | Enabled | Checks host TCP sockets in Stage 7. Disable if forwarding via DNAT / Docker bridge. |
 | `ENABLE_RODATA_MY_IP` | Enabled | Freezes `my_ips`/`my_ip6s` in `.rodata.cfg` (disable to allow hot-reloading local IPs). |
 | `ENABLE_IP_RANGE_DROP` | Disabled | Enables Stage 2 static IPv4 CIDR deny trie (`ip_drop_ranges`). |
-| `ALLOW_CACHE_MAX_*` & `OUTBOUND_UDP_UNCONN_*` | 100–240 Mbps | Soft/hard bandwidth ceilings for cached flows and unconnected outbound UDP. |
+| `ALLOW_CACHE_MAX_*` & `OUTBOUND_UDP_UNCONN_*` | 100–240 Mbps | Soft/hard bandwidth ceilings for cached flows and unconnected outbound UDP (raise as needed for high-speed proxies on 1 Gbps links). |
 | `ABUSE_WEIGHT_HALF_SYN` / `ABUSE_WEIGHT_EMPTY_CONN` / `ABUSE_EMPTY_CONN_MAX_ACKED` | `2` / `2` / `16` | Fine-tune `sock_ops` half-SYN and empty/short-reply close scoring. |
 
 ## Built-In Auto-Tuning & Default Rationale
@@ -180,7 +180,7 @@ At build time, `Makefile` inspects `/proc/meminfo` (`MemTotal`) and selects a BP
 
 * **Outbound sysctl auto-tuning (`xdpfw-port-tune`, enabled by default)**: During `make install` (with `AUTO_TUNE_SYSCTL=1` and `ENABLE_OUTBOUND_BYPASS` active), the compiled `OUTBOUND_PORT_MIN..MAX`, `OUTBOUND_TCP_TIMESTAMPS`, and `OUTBOUND_TCP_TW_REUSE` values are stamped into `/usr/bin/xdpfw-port-tune`, applied immediately, persisted atomically to `/etc/sysctl.d/99-xdpfw.conf`, and re-verified on every service start via `ExecStartPre=/usr/bin/xdpfw-port-tune` in `xdpfw.service` (also runnable standalone via `sudo make tune-sysctl`). To opt out, pass `AUTO_TUNE_SYSCTL=0` to `make install`, set `ENABLED=0` in `/etc/xdpfw/port-tune.conf`, or add `Environment="XDPFW_AUTO_TUNE_SYSCTL=0"` via `systemctl edit xdpfw`.
 * **`abuse_profile` coupling**: Reloading `abuse_profile` updates `map_abuse_cfg` live and automatically aligns `PORT_SCAN` and `JUNK` ban durations (for `JUNK`, requires `ENABLE_ABUSE_STRIKES` and `JUNK_FILTER_BLOCK_TIME > 0` for TCP or `UDP_JUNK_BLOCK_TIME > 0` for UDP — default `UDP_JUNK_BLOCK_TIME` is `0`; burst rate-limit bans keep their own `300s` cooldown). When hot-reloading to a stricter threshold (e.g. `relaxed`/`balanced` → `strict`), the loader flushes `map_abuse`/`map_abuse6` before applying the lower threshold so pre-existing tallies do not trigger instant bans.
-* **`ENABLE_SOCKOPS` auto-aggregation**: `xdpfw_sockops` is compiled and attached whenever any of `ENABLE_ABUSE_HALF_SYN`, `ENABLE_ABUSE_EMPTY_CONN`, or `ENABLE_OUTBOUND_ALLOW_IP_SHIELD` is active; disabling one never silently disables the others.
+* **`ENABLE_SOCKOPS` auto-aggregation**: `xdpfw_sockops` is compiled and attached whenever any of `ENABLE_ABUSE_HALF_SYN`, `ENABLE_ABUSE_EMPTY_CONN`, or `ENABLE_OUTBOUND_ALLOW_IP_SHIELD` is active; disabling one never silently disables the others. Note that both `ENABLE_ABUSE_HALF_SYN` and `ENABLE_ABUSE_EMPTY_CONN` require `ABUSE_STRIKE_THRESHOLD >= 2` (and `ENABLE_ABUSE_HALF_SYN` also requires `ENABLE_TCP_INBOUND_SOCK_CHECK` and `ENABLE_ALLOW_CACHE`), so setting `ABUSE_STRIKE_THRESHOLD < 2` disables both abuse `sock_ops` hooks regardless of their weights.
 * **XDP attach fallback**: Tries `DRV/native` first and falls back automatically to `SKB/generic` (logging the native failure errno via `log_msg()`), remembering each interface's active mode for clean detach.
 * **IPv6 link-local auto-completion**: When `my_ip6s` is nonempty and has free slots, link-local `fe80::` addresses on target interfaces are automatically added (without counting toward manual-address validation).
 * **Adaptive ban GC**: Automatically accelerates sweep intervals at `<80%` (`60s`), `80%` (`5s`), `90%` (`1s`), and `95%` (immediate) occupancy.

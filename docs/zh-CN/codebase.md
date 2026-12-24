@@ -6,7 +6,7 @@
 
 ## 顶层架构与模块依赖图
 
-整个仓库编译产出 **1 个 BPF 目标文件**（`xdp_prog.o`）和 **3 个用户态二进制**（`xdpfw`、`xdpfw-add`、`xdpfw-del`）。它们共同依赖 `src/common/` 中的单一策略/ABI 契约，3 个用户态程序共享 `src/loader/utils/` 基础库：
+整个仓库编译产出 **1 个 BPF 目标文件**（`xdp_prog.o`）、**3 个用户态二进制**（`xdpfw`、`xdpfw-add`、`xdpfw-del`）以及生成的 **`xdpfw-port-tune`** sysctl 调优脚本。BPF 目标文件与 3 个用户态二进制共同依赖 `src/common/` 中的单一策略/ABI 契约，3 个用户态程序共享 `src/loader/utils/` 基础库：
 
 ```text
 [src/] 核心源码
@@ -66,13 +66,13 @@
 | [`ip_policy.h`](../../src/common/ip_policy.h) | 共用的 Stage 1 IPv4/IPv6 bogon 判定谓词（`IPV4_STAGE1_BOGON` 等）。 |
 | [`port_policy.h`](../../src/common/port_policy.h) | 共用的 Stage 5/6 静态端口表查询谓词（`is_tcp_junk_port`、`is_spoofed_syn_port`、`match_udp_amp_port`、`is_udp_junk_port`、`TCP_SYNACK_REFLECTION`）。 |
 | [`tcp_policy.h`](../../src/common/tcp_policy.h) | 共用的 Stage 5 TCP 标志位合法性判定（NULL/FIN/Xmas/SYN 冲突/CWR）。 |
-| [`rate_limits.h`](../../src/common/rate_limits.h) | 共用的速率窗口计算辅助宏。 |
+| [`rate_limits.h`](../../src/common/rate_limits.h) | 共用的速率上限比较（`rl_exceeds`）及 `ALLOW_CACHE_MAX_*` 软阈值判定（`cache_flow_over_limit`、`cache_ip_over_limit`）。 |
 
 ## 2. `src/xdp/` — BPF 数据面（`xdp_prog.o`）
 
 修改数据面前，先用[报文流转图](packet_flow.md)定位判决，再用[函数索引与反向调用链](hotspot_callchains.md)核对共享函数的全部入口和循环上界。
 
-`src/xdp/prog.c` 负责编排全流水线；`src/xdp/utils/*.c` 与 `prog.c` 一同编译链接进 `xdp_prog.o`，`src/xdp/utils/*.h` 按子系统拆分为 `__always_inline` / `__noinline` 内联模块。
+`src/xdp/prog.c` 是编译生成 `xdp_prog.o` 的唯一 BPF 翻译单元；`src/xdp/utils/*.c` 由各自对应的头文件（`helpers.h`、`logging.h`、`rl.h`、`rule.h`、`stats.h`）直接 `#include` 进同一编译单元，`src/xdp/utils/*.h` 按子系统拆分为 `__always_inline` / `__noinline` 内联模块。
 
 | 文件 | 职责说明 |
 |---|---|
@@ -85,7 +85,7 @@
 | [`utils/inbound.h`](../../src/xdp/utils/inbound.h) | `bpf_skc_lookup_tcp` + `bpf_tcp_check_syncookie()` 分类、`allow_cache_check4/6()`、`allow_cache_insert4/6()`、单调 `udp_id` 绑定与 `ALLOW_GENERATION_BUSY` TCP 授权发布。 |
 | [`utils/outbound.h`](../../src/xdp/utils/outbound.h) | Fast Path 本机主动出站 TCP（含 `TIME_WAIT`）与 Connected UDP socket 查询及 `300s` 出站护盾辅助。 |
 | [`utils/pps_rl.h`](../../src/xdp/utils/pps_rl.h) | 通用的 1 秒 PPS LRU 与全局桶原语，供 SYN/QUIC、ICMP 与孤儿 TCP ACK 限速共用。 |
-| [`utils/rl.h`](../../src/xdp/utils/rl.h) 与 [`.c`](../../src/xdp/utils/rl.c) | Stage 7 单 IP / 单流 PPS 与 BPS 计数更新（`map_ip_stats`、`map_flow_stats`）及 `ALLOW_CACHE_MAX_*` 软阈值判定。 |
+| [`utils/rl.h`](../../src/xdp/utils/rl.h) 与 [`.c`](../../src/xdp/utils/rl.c) | Stage 7 单 IP / 单流 PPS 与 BPS 计数更新（`map_ip_stats`、`map_flow_stats`）。 |
 | [`utils/rule.h`](../../src/xdp/utils/rule.h) 与 [`.c`](../../src/xdp/utils/rule.c) | Stage 7 动态规则匹配引擎（`bpf_for` / `bpf_loop` / 有限循环），针对活跃 `map_filters` bank 逐项匹配 IP/TCP/UDP/ICMP/速率条件。 `RULE_IS_EXPLICIT_SRC_ALLOW` 统一普通路径与未连接 UDP 延迟路径的显式源放行条件。 |
 | [`utils/stats.h`](../../src/xdp/utils/stats.h) 与 [`.c`](../../src/xdp/utils/stats.c) | Per-CPU `map_stats` 判决计数（`drop_with_reason`、`pass_with_reason`）与 `map_filter_stats` 单规则命中计数。 |
 | [`utils/logging.h`](../../src/xdp/utils/logging.h) 与 [`.c`](../../src/xdp/utils/logging.c) | Ringbuf（`map_filter_log`）事件预留、抽样与提交。 |
@@ -131,7 +131,7 @@
 | [`local_ips.c`](../../tests/local_ips.c) | `#include <loader/prog.c>` + `audit/config/helpers/xdp.c` | `ENABLE_RODATA_MY_IP` 与 map 双模式下的启动/重载本机地址校验（桩化 `getifaddrs` 与 `log_msg`，测试退出码 `75` 重试与重载回滚）。 |
 | [`service.c`](../../tests/service.c) | `#include <loader/utils/service.c>` | `/run/xdpfw/$INVOCATION_ID` 实例归属记录、`pin_maps_for_cli()` 发布顺序与 `--cleanup-service` 崩溃清理。 |
 | [`blocks.c`](../../tests/blocks.c) | `#include <loader/utils/blocks.c>` | 封禁持久化快照（`preserve_blocks`）、双时钟换算、时钟回拨保护与 `--migrate-blocks` 旧版快照迁移。 |
-| [`pruning_rules.c`](../../tests/pruning_rules.c) 与 [`tcp_pruning.c`](../../tests/tcp_pruning.c) | `#include <loader/utils/xdp.c>` | 专项死规则压缩与 TCP 前置过滤剪枝校验。 |
+| [`pruning_rules.c`](../../tests/pruning_rules.c) 与 [`tcp_pruning.c`](../../tests/tcp_pruning.c) | `#include <loader/utils/xdp.c>` / `packets_harness.h` | 专项死规则压缩（`pruning_rules.c`）与 TCP 前置过滤剪枝校验（`tcp_pruning.c`，调用 `compile_tcp_case`）。 |
 | [`verifier.c`](../../tests/verifier.c) 与 [`policy.c`](../../tests/policy.c) | BPF 目标文件 / `#include <loader/prog.c>` | 特权内核验证：加载 `bpf_for`/`bpf_loop` × `shared`/`percpu` 4 种 BPF 对象过内核 verifier（`make check-verifier`），并通过 `BPF_PROG_TEST_RUN` 执行真实内核策略回归。 |
 | [`check-*.sh`](../../tests/) | `Makefile`、`config.h` 与 `scripts/` | `check-variants.sh`、`check-audit.sh`、`check-policy-maps.sh`、`check-tcp-pruning.sh`、`check-port-tune.sh` — 自动化多配置变体编译、差分与端口调优测试脚本。 |
 
@@ -139,7 +139,7 @@
 
 | 目录 / 文件 | 职责说明 |
 |---|---|
-| **[`scripts/`](../../scripts/)** | 宿主机预检、sysctl 自动调优与构建封装脚本：<br>• `check-host.sh` — `make check-host` 调用的只读环境预检脚本。<br>• `xdpfw-port-tune.sh` — `make install` 安装为 `/usr/bin/xdpfw-port-tune`（并接入 `systemd` `ExecStartPre`），自动配置并持久化出站端口与 TCP `TIME_WAIT` 参数。<br>• `build.sh`、`install.sh`、`clean.sh`、`objdump.sh`、`libxdp_*.sh` — `Makefile` 目标的封装脚本（供根目录 `install.sh` 调用）。 |
+| **[`scripts/`](../../scripts/)** | 宿主机预检、sysctl 自动调优与构建封装脚本（说明见 `README.md`）：<br>• `check-host.sh` — `make check-host` 调用的只读环境预检脚本。<br>• `xdpfw-port-tune.sh` — 经 `make port-tune` 写入 `src/common/config.h` 编译期默认值生成 `build/xdpfw-port-tune`，再由 `make install` 安装为 `/usr/bin/xdpfw-port-tune`（并接入 `systemd` `ExecStartPre`），自动配置并持久化出站端口与 TCP `TIME_WAIT` 参数。<br>• `build.sh`、`install.sh`、`clean.sh`、`objdump.sh`、`libxdp_*.sh` — `Makefile` 目标的封装脚本（供根目录 `install.sh` 调用）。 |
 | **[`other/`](../../other/)** | `make install` 使用的系统部署模板：<br>• `xdpfw.service` — `systemd` 服务单元（`Type=notify`、`RuntimeDirectory=xdpfw`、`ExecStartPre=/usr/bin/xdpfw-port-tune`、`ExecStopPost=/usr/bin/xdpfw --cleanup-service`）。<br>• `xdpfw.logrotate` — 日志轮转配置（`create 0640 root root`，配合守护进程 5 秒 inode 自动重开）。 |
 | **[`modules/`](../../modules/)** | 第三方 Git 子模块依赖（`xdp-tools`，内含 `libxdp` 与 `libbpf`，在默认 `LIBXDP_STATIC=1` 静态构建时使用）。 |
 

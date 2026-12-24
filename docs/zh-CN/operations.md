@@ -10,7 +10,7 @@
 
 启用出站旁路时，loader 要求 `net.ipv4.ip_local_port_range` 完全落在编译端口区间（默认 `42000–43999`）内，且默认要求 `net.ipv4.tcp_timestamps=1` 和 `net.ipv4.tcp_tw_reuse=1`。默认情况下（`AUTO_TUNE_SYSCTL=1`），`make install` 会安装并运行 `/usr/bin/xdpfw-port-tune`（同时接入 `xdpfw.service` 的 `ExecStartPre` 并支持 `sudo make tune-sysctl`），自动完成运行时调优与 `/etc/sysctl.d/99-xdpfw.conf` 持久化。请确保所有对外监听服务避开整个预留出站区间。
 
-在目标 VPS 上用与构建相同的 `BPF_CPU` / `OUTBOUND_PORT_MIN/MAX` 参数执行 `make check-host`，它会自动检查内核版本、NAT/DNAT 冲突、监听端口重叠、出站 sysctl、`/sys/fs/bpf`（`bpffs`）、`/sys/fs/cgroup`（`cgroup2fs`）以及 `bpftool` helper 支持情况。
+在目标 VPS 上用与构建相同的 `BPF_CPU` / `OUTBOUND_PORT_MIN/MAX` 参数执行 `make check-host`，它会自动检查内核版本、NAT/DNAT 冲突、监听端口重叠、出站 sysctl、`/sys/fs/bpf`（`bpffs`）、`/sys/fs/cgroup`（启用 `ENABLE_SOCKOPS` 时的 `cgroup2fs`）以及 `bpftool` helper 支持情况。阻断性不匹配会返回非零退出码。
 
 #### Makefile 预检控制变量与端口重叠运行行为
 
@@ -21,12 +21,12 @@
 | `SKIP_KERNEL_CHECK=1` | `0` | 跳过宿主机内核版本、BTF、NAT 及 `ss` 端口检查（跨机编译时必用）。 |
 | `SKIP_NAT_CHECK=1` | `0` | 跳过 `iptables`/`ip6tables`/`nft` 的 `DNAT`/`REDIRECT`/`TPROXY` 冲突检查。 |
 | `NAT_CHECK_WARN=1` | `0` | 将检测到的 `DNAT`/`REDIRECT`/`TPROXY` 规则从报错阻断降级为 `[WARNING]`。 |
-| `MCPU=<arch>` | `native` | 指定用户态二进制的目标 CPU 架构（跨机编译到老 CPU VPS 时可设 `MCPU=x86-64-v2` 防 `SIGILL`）。 |
+| `MCPU=<arch>` | 自动探测（回退 `native`） | 指定用户态二进制的目标 CPU 架构（优先通过 `gcc` 探测本机微架构，失败回退 `native`；跨机编译到老 CPU VPS 时可设 `MCPU=x86-64-v2` 防 `SIGILL`）。 |
 | `AUTO_TUNE_SYSCTL=1\|0` | `1` | 控制 `make install` 及 `xdpfw.service`（`ExecStartPre=/usr/bin/xdpfw-port-tune`）是否自动配置并持久化出站临时端口与 TCP sysctl；传 `0` 可关闭（从开启切回关闭不会自动删除之前生成的 `/etc/sysctl.d/99-xdpfw.conf`，如需恢复默认请手动删除）。 |
 
 **端口占用检测（`ss -tulnH`）与运行时重叠差异**：
 * 检测复用 `OUTBOUND_PORT_MIN..MAX`，刻意**排除了环回地址**（`127.0.0.0/8`、`::1`、`*%lo`）以及 **`UNCONN` 状态的 UDP socket**（避免把本机代理/QUIC 客户端已打开的临时出站 UDP 端口误报为冲突）。
-* **TCP 监听端口落入 `OUTBOUND_PORT_MIN..MAX`**：本机出站连接可能报 `EADDRINUSE`；入站包虽仍会进 Stage 7（`LISTEN` 状态不走 `ALLOW_OUTBOUND`），但 `IS_OUTBOUND_PORT(dst_port)` 会导致该端口无法签发 `map_allow` 缓存且跳过 `PORT_SCAN`。
+* **TCP 监听端口落入 `OUTBOUND_PORT_MIN..MAX`**：本机出站连接可能报 `EADDRINUSE`；入站包虽仍会进 Stage 7（`LISTEN` 状态不走 `ALLOW_OUTBOUND`），但 `IS_OUTBOUND_PORT(dst_port)` 会导致该端口无法签发 `map_allow` 缓存并对非 SYN 包跳过 `PORT_SCAN`（入站纯 TCP SYN 仍会计入 `PORT_SCAN`）。
 * **UDP 监听端口落入 `OUTBOUND_PORT_MIN..MAX`（风险更高）**：未 `connect()` 的 UDP 服务端（内核态为 `BPF_TCP_CLOSE`）会在 Fast Path 直接命中 **`OUTBOUND_MATCH_UDP_UNCONN`**，**绕过 Stage 7 全部规则表**（仅受 `OUTBOUND_UDP_UNCONN_*` 两级限速约束）。由于 `ss` 跳过了 `UNCONN` UDP，请务必人工确认 WireGuard、代理入站等所有 UDP 监听端口均避开 `OUTBOUND_PORT_MIN..MAX`。
 
 ### 配置审计（`xdpfw --audit`）
@@ -65,18 +65,20 @@
 
 * **崩溃兜底**：unit 使用 `RuntimeDirectory=xdpfw` 与 `ExecStopPost=/usr/bin/xdpfw --cleanup-service`，仅在异常崩溃或卸载不完整时按 `stats_map_id` 精确清理。
 * **`sock_ops` 链接固定**：挂载成功后固定在 `/sys/fs/bpf/xdpfw/sockops_link_<stats_map_id>`（不受 `pin_maps` 控制）。启动后可通过 `systemctl status xdpfw` 检查是否存在 `sock_ops disabled`。
-* **日志与轮转**：unit 默认 `StandardOutput=null`、`StandardError=journal`（若想用 `journalctl` 查看事件与 `[STATS]`，请改为 `StandardOutput=journal` 并设 `log_file = "";`）。自带的 [`other/xdpfw.logrotate`](../../other/xdpfw.logrotate) 默认使用 `create 0640 root root`，由 daemon 自动检测 inode 变化并重开日志文件（仅在重定向 stdout 写日志时才需要 `copytruncate`）。
 * **启动通知与重试**：unit 使用 `Type=notify`（等待 `READY=1`），异常退出及退出码 `75`（等待地址/网卡就绪）均按 `RestartSec=5s` 重试（120 秒内最多 15 次），并设 `OOMScoreAdjust=-500` 与 `TimeoutStopSec=30s`。
+* **日志与轮转**：unit 默认 `StandardOutput=null`、`StandardError=journal`（若想用 `journalctl` 查看事件与 `[STATS]`，请改为 `StandardOutput=journal` 并设 `log_file = "";`）。自带的 [`other/xdpfw.logrotate`](../../other/xdpfw.logrotate) 默认使用 `create 0640 root root`，由 daemon 自动检测 inode 变化并重开日志文件（仅在重定向 stdout 写日志时才需要 `copytruncate`）。
 
 ### 热重载与封禁快照
 
 * **`systemctl reload xdpfw`** 异步发送 SIGHUP。修改 `interface`、`strict_attach`、`pin_maps`、`preserve_blocks`、`block_max_entries`、`block6_max_entries` 或冻结的 `my_ips`/`my_ip6s` 需要重启服务（`systemctl status xdpfw` 会给出提示）。
+* **封禁 GC**：IPv4 与 IPv6 封禁使用独立 LRU Map。过期封禁立即停止匹配；loader 分批回收过期条目，并在占用率达到 80% / 90% / 95% 时自动加快 GC 节奏。
 * **封禁快照（`preserve_blocks`）**：`0` 关闭、`1` 仅永久、`2` 全部未过期。保存在 `/var/lib/xdpfw-state/<instance>/blocks`（0600），按规范化配置路径与排序后的网卡名列表区分实例。同一次开机重启保留精确单调时钟期限；跨重启扣除流逝墙钟时间（若 RTC 回拨则跳过临时封禁）。从旧版仅按路径分目录的快照升级时，可离线执行 `sudo xdpfw --migrate-blocks -c /etc/xdpfw/xdpfw.conf`。
 * **双 bank 原子换代**：规则表实际变更时才会清空新 bank 统计并翻代，使旧缓存与入站护盾失效，同时保留出站护盾、活跃封禁、速率计数、扫描记录与异常积分；仅改日志/统计等无关配置时保留全部缓存。
+* **写入串行化**：loader 与 CLI 写入进程通过 `/run/xdpfw.lock` 串行化修改；成功重载会用配置文件中的规则覆盖 `--ephemeral` 模式 0 的临时 CLI 修改。
 
 ### 控制面安全与崩溃自愈设计
 
-* **基于 `INVOCATION_ID` + `stats_id` 的精准实例归属**：挂载 XDP **前**即在 root 独占的 `/run/xdpfw/$INVOCATION_ID` 记录本次独有的 `stats_id`、全部 pinned map ID 与挂载网卡。即使进程被 `SIGKILL`/OOM 强杀，`ExecStopPost=/usr/bin/xdpfw --cleanup-service` 也会通过 `bpf_obj_get_info_by_fd()` 精确比对内核对象 ID，**只清理属于本次崩溃实例的 XDP 程序、pinned map 与 `sockops_link_*`**，绝不误拆同机其他 XDP 程序或新启动实例。
+* **基于 `INVOCATION_ID` + `stats_id` 的精准实例归属**：挂载 XDP **前**即在 root 独占的 `/run/xdpfw/$INVOCATION_ID` 记录本次独有的 `stats_id`、全部 pinned map ID 与解析后的目标网卡索引（挂载完成后再以实际挂载索引刷新）。即使进程被 `SIGKILL`/OOM 强杀，`ExecStopPost=/usr/bin/xdpfw --cleanup-service` 也会通过 `bpf_obj_get_info_by_fd()` 精确比对内核对象 ID，**只清理属于本次崩溃实例的 XDP 程序、pinned map 与 `sockops_link_*`**，绝不误拆同机其他 XDP 程序或新启动实例。
 * **CLI 先撤后发 `map_policy`、ABI 校验与配置原子落盘**：`pin_maps_for_cli()` 正向发布时**最后** pin `map_policy`、反向清理时**最先**撤下 `map_policy`，杜绝 CLI 读到“新 selector 配旧表”；CLI 打开所有 pinned map 时均严格校验 `type / key_size / value_size / max_entries` 防止跨版本写坏内核态；所有写入进程共享 `/run/xdpfw.lock` 全局文件锁，配置保存走同目录 `mkstemp → fchown/fchmod → fsync → rename → 目录 fsync` 原子替换（保留符号链接与权限，绝不截断在线配置）。
 * **封禁快照的双时钟换算（`CLOCK_MONOTONIC` ↔ `CLOCK_REALTIME`）**：内核态过期时间使用单调时钟（免疫 NTP 时间跳变）；落盘快照时换算为墙钟时间戳，跨重启恢复时若检测到时钟回拨会自动跳过可疑临时封禁并告警（永久封禁不受影响）。
 
@@ -115,7 +117,9 @@
 | `-d, --ip` | `-d 192.168.1.0/24` | 模式 1/2/4 的目标 IP 或 CIDR。 |
 | `-v, --v6` | `-v` | 模式 2 或 `xdpfw-del` 模式 4 使用 IPv6。 |
 
-### 常用命令示例
+### `xdpfw-add` 规则与封禁选项
+
+模式 0 默认追加到规则末尾（使用 `--insert-before N` 可插在已有规则之前）。写入 Map 或保存配置前会直接拒绝不可达的已启用规则。
 
 ```bash
 # 在第 1 条规则前插入一条不直接封禁的 TCP 8080 丢弃规则
@@ -126,13 +130,6 @@ sudo xdpfw-add -m 2 -d 198.51.100.10 -e 3600
 
 # 解封单个 IPv4 并重置其历史计分
 sudo xdpfw-del -m 2 -d 198.51.100.10
-
-# 添加 / 删除静态 IPv4 CIDR 拦截（需编译期开启 ENABLE_IP_RANGE_DROP；自动掩码清零主机位且不进 GC/快照）
-sudo xdpfw-add -m 1 -d 203.0.113.0/24 -s
-sudo xdpfw-del -m 1 -d 203.0.113.0/24 -s
-
-# 手动 GC 并按 IPv4 /24 统计封禁 Top 10 密度（短参数 -p，最多输出 10 个 /24 网段）
-sudo xdpfw-del -m 3 --prefix-stats
 ```
 
 #### `xdpfw-add` 规则与封禁专用参数
@@ -147,6 +144,26 @@ sudo xdpfw-del -m 3 --prefix-stats
 | `--ip-pps`, `--ip-bps`, `--flow-pps`, `--flow-bps` | 速率匹配条件。 |
 | `--tcp`, `--tsport`, `--tdport`, `--urg`, `--ack`, `--rst`, `--psh`, `--syn`, `--fin`, `--ece`, `--cwr` | TCP 匹配条件。 |
 | `--udp`, `--usport`, `--udport`, `--icmp`, `--code`, `--type` | UDP 与 ICMP 匹配条件。 |
+
+### 静态 IPv4 源网段拦截（模式 1）
+
+需在 `src/common/config.h` 中开启 `#define ENABLE_IP_RANGE_DROP`。Stage 2 会在白名单、缓存、护盾和出站豁免**之前**检查 `map_range_drop`——**切勿加入你的管理 IP 或 `0.0.0.0/0`**。
+
+```bash
+sudo xdpfw-add -m 1 -d 203.0.113.0/24 -s
+sudo xdpfw-del -m 1 -d 203.0.113.0/24 -s
+```
+
+主机位会自动掩码清零（192.0.2.42/24 → 192.0.2.0/24）。静态网段无过期时间，不受 GC 或 preserve_blocks 快照管理。
+
+### 手动 GC 与 IPv4 /24 前缀统计（xdpfw-del -m 3）
+
+```bash
+sudo xdpfw-del -m 3
+sudo xdpfw-del -m 3 --prefix-stats
+```
+
+对已固定的封禁、护盾与流缓存 Map 执行 GC。-p / --prefix-stats 按活跃单 IP 封禁数统计最多前 10 个 IPv4 /24 网段并输出密度（active / 256）。
 
 ## 常见问题（FAQ）
 

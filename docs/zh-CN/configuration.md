@@ -15,14 +15,14 @@ XDP Firewall 采用两层配置：
 | ---- | ---- | ------- | ----------- |
 | `verbose` | int | `2` | 日志详细级别。设为 `5` 及以上可在启动阶段输出 LibBPF 诊断日志。 |
 | `log_file` | string | `/var/log/xdpfw.log` | 日志文件路径。设为空字符串 `""` 时关闭文件日志。 |
-| `interface` | string \| list | `NULL` | 单个网卡名或最多 6 个网卡名的有序列表（可用 `-i` 覆盖）。**修改需重启**。 |
+| `interface` | string \| list | `NULL` | 单个网卡名或默认最多 6 个网卡名的有序列表。启动必需（除非通过 `-i` 覆盖）。**修改需重启**。 |
 | `abuse_profile` | string | 编译预设（默认 `balanced`） | **支持热重载**。可选 `"relaxed"` / `"balanced"` / `"strict"`；省略则沿用编译默认值。 |
 | `strict_attach` | bool | `false` | `true` 要求所有目标网卡均挂载成功，失败时回滚已挂载网卡。**修改需重启**。 |
 | `pin_maps` | bool | `true` | 将 CLI 所需 BPF Map 固定到 `/sys/fs/bpf/xdpfw/`（`sock_ops` 链接独立固定）。**修改需重启**。 |
 | `block_snapshot_interval` | int | `600` | 定时保存封禁快照的间隔（秒，**支持热重载**）。`0` 仅关闭定时保存。 |
 | `preserve_blocks` | int | `0` | 持久化封禁快照：`0` 关闭，`1` 仅永久封禁，`2` 全部未过期封禁（跨重启换算剩余时长依赖 `CLOCK_REALTIME`，若宿主机 RTC 易漂移建议启用 `systemd-time-wait-sync.service` 或 `chrony-wait.service`）。**修改需重启**。 |
-| `block_max_entries` | int | `0` | IPv4 封禁表容量（`0` 使用编译内存档位）。**修改需重启**。 |
-| `block6_max_entries` | int | `0` | IPv6 封禁表容量（`0` 使用编译内存档位）。**修改需重启**。 |
+| `block_max_entries` | int | `0` | IPv4 封禁表容量（`0`–`1048576`，`0` 使用编译内存档位）。**修改需重启**。 |
+| `block6_max_entries` | int | `0` | IPv6 封禁表容量（`0`–`1048576`，`0` 使用编译内存档位）。**修改需重启**。 |
 | `update_time` | int | `0` | 自动轮询配置文件变更的间隔（秒；`0` 关闭轮询，仍可用 SIGHUP 重载）。 |
 | `no_stats` | bool | `false` | 设为 `true` 仅关闭用户态定时统计输出，XDP 计数与事件日志不受影响。 |
 | `stats_per_second` | bool | `false` | 开启后以 PPS、带宽及采样周期内增量形式输出 `[STATS]`。 |
@@ -34,10 +34,11 @@ XDP Firewall 采用两层配置：
 
 #### 本机地址校验规则
 
-* 启动挂载前会校验每个非空 `my_ips` / `my_ip6s` 列表：至少须有 1 个手填地址绑定在目标网卡上（自动补充的 `fe80::` 不计入校验）。规则 bank、策略选择器、本机地址表、ARP/NDP 开关及静态 IPv4 拦截树均标记 `BPF_F_RDONLY_PROG`（XDP 只读）。
-* 带标签的辅助 IPv4 地址（如 `eth0:1`），`interface` 仍填 `"eth0"`，把该地址加入 `my_ips` 即可；VLAN 接口（如 `eth0.1`）视作独立网卡。
+* 规则 bank、策略选择器、本机地址表、ARP/NDP 开关及静态 IPv4 拦截树均标记 `BPF_F_RDONLY_PROG`（XDP 只读，用户态在支持的场景下仍可发布更新）；独立的 `.rodata.cfg` 地址快照在重启前保持固定。
+* 启动挂载前会校验每个非空 `my_ips` / `my_ip6s` 列表：带标签的辅助 IPv4 地址（如 `eth0:1`），`interface` 仍填 `"eth0"`，把该地址加入 `my_ips` 即可；VLAN 接口（如 `eth0.1`）视作独立网卡。
+* loader 会对缺失地址打印告警，并拒绝应用零匹配的地址列表：自动发现的链路本地地址不计入该校验，而显式手填且匹配的链路本地地址计入校验且不会重复自动添加。基于 Map 的热重载沿用相同校验，失败时保留旧策略。**即使已有其他地址匹配，也务必把你的 SSH 目标地址包含在内**。
 * 默认 `strict_attach = false` 允许部分目标网卡挂载成功即启动（全部缺失/失败时以退出码 `75` 退出由 systemd 重试）；开启 `strict_attach = true` 时，缺失网卡会在地址校验前直接以退出码 `75`（`EX_TEMPFAIL`）返回；若某地址族在网卡上仅有链路本地地址或尚无地址（如 DHCP/SLAAC 未就绪），返回 `75` 由 systemd 自动重试，若已有非链路本地地址却无一匹配则直接报配置错误。loader 不会自动跟踪运行期的 DHCP/SLAAC 租约变化。
-* 默认拒绝策略下，请务必在末尾 DROP 规则之前放行 PMTUD ICMP（IPv4 `type 3, code 4`；IPv6 `type 2, code 0`），否则配合 Stage 1 丢分片会产生 MTU 黑洞（握手成功但大包/大图卡死）。
+* 默认拒绝策略下，请将 [`xdpfw.conf.example`](../../xdpfw.conf.example) 中的 PMTUD 示例（IPv4 `type 3, code 4`；IPv6 `type 2, code 0`）放在末尾 DROP 规则之前并替换为你的本机地址，否则配合 Stage 1 丢分片会产生 MTU 黑洞（握手成功但大包/大图卡死）。TCP/UDP 出站豁免不覆盖 ICMP 差错包。
 
 ### 规则对象（`filters`）
 
@@ -57,17 +58,44 @@ XDP Firewall 采用两层配置：
 
 | 字段 | 类型 | 默认值 | 说明 |
 | ---- | ---- | ------- | ----------- |
-| `src_ip` / `dst_ip` | string | `NULL` | IPv4 源/目的地址或 CIDR（如 `"10.50.0.0/24"`）。 |
-| `src_ip6` / `dst_ip6` | string | `NULL` | IPv6 源/目的地址（单个 `/128` 地址，如 `"2001:db8::1"`）。 |
-| `min_ttl` / `max_ttl` | int | `NULL` | IPv4 TTL 或 IPv6 Hop Limit 范围。 |
-| `min_len` / `max_len` | int | `NULL` | XDP 帧长度范围（含以太网头，最大 65,535）。 |
-| `tos` | int | `NULL` | 精确匹配 8-bit IPv4 ToS 或 IPv6 Traffic Class（`0`–`255`）。 |
+| `src_ip` | string | `NULL` | 源 IPv4 地址或 CIDR（如 `10.50.0.3` 或 `10.50.0.0/24`）。 |
+| `dst_ip` | string | `NULL` | 目的 IPv4 地址或 CIDR。 |
+| `src_ip6` | string | `NULL` | 源 IPv6 地址（单个 `/128`，如 `fe80::18c4:dfff:fe70:d8a6`）。 |
+| `dst_ip6` | string | `NULL` | 目的 IPv6 地址（单个 `/128`）。 |
+| `min_ttl` | int | `NULL` | 最小 IPv4 TTL 或 IPv6 Hop Limit。 |
+| `max_ttl` | int | `NULL` | 最大 IPv4 TTL 或 IPv6 Hop Limit。 |
+| `min_len` | int | `NULL` | 最小 XDP 帧长度（字节，含以太网头）。 |
+| `max_len` | int | `NULL` | 最大 XDP 帧长度（字节，含以太网头，上限 65,535）。 |
+| `tos` | int | `NULL` | 精确匹配 8-bit IPv4 ToS 或 IPv6 Traffic Class，含 DSCP 与 ECN（`0`–`255`）。 |
 
-#### TCP / UDP / ICMP 匹配选项
+#### TCP 选项
 
-* **TCP**：需设 `tcp_enabled = true`。支持 `tcp_sport` / `tcp_dport`（单端口或单区间如 `"20-22"`）及标志位 `tcp_syn`、`tcp_ack`、`tcp_rst`、`tcp_psh`、`tcp_urg`、`tcp_fin`、`tcp_ece`、`tcp_cwr`（`true` 必须置位、`false` 必须清零、省略则忽略）。
-* **UDP**：需设 `udp_enabled = true`。支持 `udp_sport` / `udp_dport`（单端口或单区间如 `"42000-43999"`）。
-* **ICMP**：需设 `icmp_enabled = true`。支持 `icmp_type` / `icmp_code`。注意 IPv4 与 IPv6 按数值共用字段（例如 `type 3` 在 IPv4 为目的不可达、在 IPv6 为超时），请配合 `dst_ip` / `dst_ip6` 分开编写。
+设置 `tcp_enabled = true` 启用 TCP 匹配。各标志位接受 `true`（必须置位）或 `false`（必须清零），省略则忽略。
+
+| 字段 | 类型 | 默认值 | 说明 |
+| ---- | ---- | ------- | ----------- |
+| `tcp_enabled` | bool | `false` | 启用本条规则的 TCP 匹配。 |
+| `tcp_sport` | int \| string | `NULL` | TCP 源端口或单个闭区间（如 `"20-22"`）。 |
+| `tcp_dport` | int \| string | `NULL` | TCP 目的端口或单个闭区间（如 `"20-22"`）。 |
+| `tcp_syn`、`tcp_ack`、`tcp_rst`、`tcp_psh`、`tcp_urg`、`tcp_fin`、`tcp_ece`、`tcp_cwr` | bool | `unset` | 对应 TCP 标志位的要求值。 |
+
+#### UDP 选项
+
+| 字段 | 类型 | 默认值 | 说明 |
+| ---- | ---- | ------- | ----------- |
+| `udp_enabled` | bool | `false` | 启用本条规则的 UDP 匹配。 |
+| `udp_sport` | int \| string | `NULL` | UDP 源端口或单个闭区间（如 `"9000-9010"`）。 |
+| `udp_dport` | int \| string | `NULL` | UDP 目的端口或单个闭区间（如 `"9000-9010"`）。 |
+
+#### ICMP 选项
+
+ICMPv4 与 ICMPv6 按数值共用 `icmp_type` 与 `icmp_code`（例如 `type 3` 在 IPv4 为目的不可达、在 IPv6 为超时）。开启 `ALLOW_SINGLE_IP_V4_V6` 时，请使用 `dst_ip` / `dst_ip6` 将 IPv4 与 IPv6 规则分开编写。
+
+| 字段 | 类型 | 默认值 | 说明 |
+| ---- | ---- | ------- | ----------- |
+| `icmp_enabled` | bool | `false` | 启用本条规则的 ICMP 匹配。 |
+| `icmp_code` | int | `NULL` | 要匹配的 ICMP code。 |
+| `icmp_type` | int | `NULL` | 要匹配的 ICMP type。 |
 
 ### 规则语义补充说明
 
@@ -75,7 +103,7 @@ XDP Firewall 采用两层配置：
 * 即使系统实际 `ip_local_port_range` 更窄，也请把整个编译期 `OUTBOUND_PORT_MIN..OUTBOUND_PORT_MAX` 留给出站流量。
 * Stage 1 在白名单、出站检查与动态规则之前直接丢弃所有 IPv4 分片与 IPv6 Fragment 扩展头（含原子分片），不封禁源 IP。
 * 成功的动态封禁会同时吊销 IP 护盾与 UDP 准入令牌；业务端口的 `block_time > 0` DROP 可封禁带护盾的源，而出站临时端口上仅 **`outbound` 出站护盾**可保护迟到回包免被误封（入站纯 TCP SYN 探测出站临时端口仍计入 `PORT_SCAN`，仅迟到非 SYN 回包跳过 `PORT_SCAN`）。
-* 对本机 TCP 服务，监听与关闭端口的孤儿 ACK 共享 `TCP_NO_SOCK_PASS_MAX_PPS`；有效 TCP 缓存命中要求同代次且非零 `admission_id` 的活跃入站授权，超过 `ALLOW_CACHE_MAX_*` 会强制重扫且单 IP 超限将撤销入站 TCP 护盾。
+* 对本机 TCP 服务，监听与关闭端口的孤儿 ACK 共享 `TCP_NO_SOCK_PASS_MAX_PPS`，关闭的服务端口会先计入端口扫描检测。有效缓存命中将跳过规则扫描：TCP 要求同代次且非零 `admission_id` 的活跃入站授权，入站 UDP 仅缓存五元组且永不签发 IP 护盾；超过 `ALLOW_CACHE_MAX_*` 会强制重扫并在速率回落前阻止重新缓存，单 IP 超限还会撤销入站 TCP 护盾。
 * 写 `map_block` 失败时仍会丢弃该包（记为 `FILTER_BLOCK_FAILED` / `PORT_SCAN_FAILED` / `ABUSE_STRIKE_FAILED`），并在规则日志中标注 `[block-failed]`。
 * 省略可选字段即采用默认值；未知字段或错误类型会在校验阶段直接拒绝。
 * 同一条规则内多个条件按 **AND** 组合，多条规则自上而下**首条命中即停**；上限 `MAX_FILTERS`（默认 `1,000`）包含已禁用和不可达规则（发布时自动跳过不可达规则并保留原始日志序号）。
@@ -146,7 +174,7 @@ filters = (
 
 * **出站临时端口与 sysctl 自动配置（`xdpfw-port-tune`，默认开启）**：`make install` 在 `AUTO_TUNE_SYSCTL=1` 且启用 `ENABLE_OUTBOUND_BYPASS` 时，会自动从编译配置中提取 `OUTBOUND_PORT_MIN..MAX`、`OUTBOUND_TCP_TIMESTAMPS` 和 `OUTBOUND_TCP_TW_REUSE` 写入 `/usr/bin/xdpfw-port-tune`，立即生效并原子持久化到 `/etc/sysctl.d/99-xdpfw.conf`；同时 `xdpfw.service` 通过 `ExecStartPre=/usr/bin/xdpfw-port-tune` 在每次启动前兜底自检（也可随时运行 `sudo make tune-sysctl`）。如需关闭交由外部运维工具管理：可在安装时传 `make install AUTO_TUNE_SYSCTL=0`，或在 `/etc/xdpfw/port-tune.conf` 中写 `ENABLED=0`，或通过 `systemctl edit xdpfw` 添加 `Environment="XDPFW_AUTO_TUNE_SYSCTL=0"`。
 * **`abuse_profile` 自动联动**：热切换 `abuse_profile` 实时更新 `map_abuse_cfg`，并同步联动 `PORT_SCAN` 与 `JUNK` 封禁时长（`JUNK` 联动需同时开启 `ENABLE_ABUSE_STRIKES` 且 TCP 满足 `JUNK_FILTER_BLOCK_TIME > 0` / UDP 满足 `UDP_JUNK_BLOCK_TIME > 0`（默认 `UDP_JUNK_BLOCK_TIME = 0`）；突发限速类 `300s` 冷静期保持独立）。热切换为更严格档位（阈值下调，如 `relaxed`/`balanced` → `strict`）时，loader 会先清空 `map_abuse`/`map_abuse6` 存量积分再下发新阈值，避免已有低分来源瞬间被误封。
-* **`ENABLE_SOCKOPS` 自动汇总**：只要 `ENABLE_ABUSE_HALF_SYN`、`ENABLE_ABUSE_EMPTY_CONN`、`ENABLE_OUTBOUND_ALLOW_IP_SHIELD` 任一开启即自动编译挂载 `xdpfw_sockops`，单独关闭某项不会连带停用其余功能。
+* **`ENABLE_SOCKOPS` 自动汇总**：只要 `ENABLE_ABUSE_HALF_SYN`、`ENABLE_ABUSE_EMPTY_CONN`、`ENABLE_OUTBOUND_ALLOW_IP_SHIELD` 任一开启即自动编译挂载 `xdpfw_sockops`，单独关闭某项不会连带停用其余功能。注意 `ENABLE_ABUSE_HALF_SYN` 与 `ENABLE_ABUSE_EMPTY_CONN` 均要求 `ABUSE_STRIKE_THRESHOLD >= 2`（且 `ENABLE_ABUSE_HALF_SYN` 另需 `ENABLE_TCP_INBOUND_SOCK_CHECK` 与 `ENABLE_ALLOW_CACHE`），因此将 `ABUSE_STRIKE_THRESHOLD` 设为 `< 2` 会同时关闭这两项异常 `sock_ops` 钩子（即使权重仍非零）。
 * **XDP 挂载模式自动回退**：默认先试 `DRV/native`，失败自动回退 `SKB/generic` 并通过 `log_msg()` 记录真实 errno；卸载时严格按每张网卡实际记录的模式执行。
 * **IPv6 `fe80::` 自动补全**：`my_ip6s` 非空且有空位时自动补入目标网卡的链路本地地址（不参与手填地址匹配校验）。
 * **封禁表自适应 GC**：占用率 `<80%` / `80%` / `90%` / `95%` 时自动将 GC 周期加速至 `60s` / `5s` / `1s` / 立即回收。

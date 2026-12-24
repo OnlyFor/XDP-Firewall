@@ -32,10 +32,10 @@ Every packet reaching `xdp_prog_main` is counted under **exactly one** final ver
 * **Per-rule inline breakdown (`[#i:N]`)**: Lists the top `STATS_FILTER_TOP_N` (default `8`) rules in descending hit order using their **original 1-based `xdpfw.conf` indices** (preserved even when dead rules are pruned).
 * **Ban & ringbuf telemetry**:
   * `restored`: IPv4 + IPv6 entries loaded from the startup snapshot (including manual bans).
-  * `applied`: Successful automatic ban writes (both new bans and deadline extensions; manual CLI bans do not increment this).
+  * `applied`: Successful automatic ban writes (both new bans and deadline extensions; manual `xdpfw-add -m 2` bans do not increment this).
   * `cancelled`: Unconnected UDP ban claims invalidated under the per-IP guard.
-  * `busy` / `full` / `error` (shown when nonzero): Per-IP ban guard contention, map allocation failures, or other BPF write errors.
-  * `Logs dropped` (shown when nonzero): Failed reservations in the 256 KiB ring buffer (excludes intentional per-rule sampling).
+  * `Ban failures (total|delta)` `busy` / `full` / `error` (shown when nonzero): Per-IP ban guard contention, map allocation failures, or other BPF write errors.
+  * `Logs dropped (total|delta)` (shown when nonzero): Failed reservations in the 256 KiB ring buffer (excludes intentional per-rule sampling).
 
 ## Real-Time Event Log Tags
 

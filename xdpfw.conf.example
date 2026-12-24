@@ -34,8 +34,8 @@ update_time = 0;
 # my_ips = ( "1.2.3.4" );
 # my_ip6s = ( "2001:db8::1" );
 
-# Ban LRU capacities (0 uses compiled MEM_TIER). Changing requires restart.
-# 封禁表容量（0 使用编译内存档位；LRU 满表时可能淘汰活跃或永久条目）。修改需重启。
+# Ban LRU capacities (0..1048576; 0 uses compiled MEM_TIER; LRU may evict active or permanent entries when full). Changing requires restart.
+# 封禁表容量（0..1048576；0 使用编译内存档位；LRU 满表时可能淘汰活跃或永久条目）。修改需重启。
 block_max_entries = 0;
 block6_max_entries = 0;
 
@@ -118,8 +118,8 @@ filters = (
 
     # DHCPv4 replies (both unicast and limited-broadcast 255.255.255.255, UDP 67->68) pass Stage 1 & Stage 6.
     # DHCPv4 回包（含单播及 255.255.255.255 广播回包，UDP 67->68）会自动通过 Stage 1 与 Stage 6 进入 Stage 7：
-    # - 若 VPS 依赖 DHCP 续约，请在末尾 DROP 前放行下方 ALLOW 规则；
     # - If your VPS uses DHCP, allow UDP 67->68 before catch-all DROP;
+    # - 若 VPS 依赖 DHCP 续约，请在末尾 DROP 前放行下方 ALLOW 规则；
     # { enabled = true, log = false, action = 1, udp_enabled = true, udp_sport = "67", udp_dport = "68" },
     # - If your VPS uses static IPs and does not use DHCP, uncomment the DROP rule below (or let catch-all DROP handle it):
     # - 若 VPS 使用静态 IP 且不需要 DHCP，可取消注释下方 DROP 规则显式屏蔽（或直接交由末尾默认拒绝）：

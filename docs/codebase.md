@@ -6,7 +6,7 @@ This developer guide maps every directory and file under [`src/`](../src/), expl
 
 ## Top-Level Architecture & Dependency Graph
 
-The repository builds **one BPF object** (`xdp_prog.o`) and **three userspace binaries** (`xdpfw`, `xdpfw-add`, `xdpfw-del`) that share a single header-only policy contract in `src/common/` and a shared userspace utility layer in `src/loader/utils/`:
+The repository builds **one BPF object** (`xdp_prog.o`), **three userspace binaries** (`xdpfw`, `xdpfw-add`, `xdpfw-del`), and the generated **`xdpfw-port-tune`** sysctl helper script; the BPF object and binaries share a single header-only policy contract in `src/common/` and a shared userspace utility layer in `src/loader/utils/`:
 
 ```text
 [src/] Core Source
@@ -66,13 +66,13 @@ Header-only definitions included by both Clang BPF (`-target bpf`) and userspace
 | [`ip_policy.h`](../src/common/ip_policy.h) | Shared Stage 1 IPv4/IPv6 bogon predicates (`IPV4_STAGE1_BOGON`, etc.). |
 | [`port_policy.h`](../src/common/port_policy.h) | Shared Stage 5/6 static port lookup predicates (`is_tcp_junk_port`, `is_spoofed_syn_port`, `match_udp_amp_port`, `is_udp_junk_port`, `TCP_SYNACK_REFLECTION`). |
 | [`tcp_policy.h`](../src/common/tcp_policy.h) | Shared Stage 5 TCP flag validity predicates (NULL/FIN/Xmas/SYN-combo/CWR checks). |
-| [`rate_limits.h`](../src/common/rate_limits.h) | Shared rate-limit window math helpers. |
+| [`rate_limits.h`](../src/common/rate_limits.h) | Shared rate-limit threshold comparisons (`rl_exceeds`) and `ALLOW_CACHE_MAX_*` soft-cap checks (`cache_flow_over_limit`, `cache_ip_over_limit`). |
 
 ## 2. `src/xdp/` — BPF Data Plane (`xdp_prog.o`)
 
 Before changing a verdict, locate it in the [packet flow](packet_flow.md), then check all callers and loop bounds in the [reverse function index](hotspot_callchains.md).
 
-`src/xdp/prog.c` orchestrates the pipeline; `src/xdp/utils/*.c` are compiled into `xdp_prog.o` alongside `prog.c`, while `src/xdp/utils/*.h` hold `__always_inline` / `__noinline` helpers grouped by subsystem.
+`src/xdp/prog.c` is the sole BPF translation unit compiled into `xdp_prog.o`; `src/xdp/utils/*.c` are `#include`d directly by their matching headers (`helpers.h`, `logging.h`, `rl.h`, `rule.h`, `stats.h`), while `src/xdp/utils/*.h` hold `__always_inline` / `__noinline` helpers grouped by subsystem.
 
 | File | Responsibility |
 |---|---|
@@ -85,7 +85,7 @@ Before changing a verdict, locate it in the [packet flow](packet_flow.md), then 
 | [`utils/inbound.h`](../src/xdp/utils/inbound.h) | `bpf_skc_lookup_tcp` + `bpf_tcp_check_syncookie()` classification, `allow_cache_check4/6()`, `allow_cache_insert4/6()`, monotonic `udp_id` binding, and `ALLOW_GENERATION_BUSY` TCP grant publishing. |
 | [`utils/outbound.h`](../src/xdp/utils/outbound.h) | Fast-path host outbound TCP (incl. `TIME_WAIT`) & connected UDP socket lookup and `300s` outbound shield helpers. |
 | [`utils/pps_rl.h`](../src/xdp/utils/pps_rl.h) | Reusable 1-second PPS LRU & global bucket primitives shared by SYN/QUIC, ICMP, and orphan TCP ACK rate limiters. |
-| [`utils/rl.h`](../src/xdp/utils/rl.h) & [`.c`](../src/xdp/utils/rl.c) | Stage 7 per-IP and per-flow PPS/BPS counter updates (`map_ip_stats`, `map_flow_stats`) and `ALLOW_CACHE_MAX_*` soft-cap checks. |
+| [`utils/rl.h`](../src/xdp/utils/rl.h) & [`.c`](../src/xdp/utils/rl.c) | Stage 7 per-IP and per-flow PPS/BPS counter updates (`map_ip_stats`, `map_flow_stats`). |
 | [`utils/rule.h`](../src/xdp/utils/rule.h) & [`.c`](../src/xdp/utils/rule.c) | Stage 7 dynamic rule matching engine (`bpf_for` / `bpf_loop` / bounded loop) evaluating IP/TCP/UDP/ICMP/rate fields against the active `map_filters` bank. `RULE_IS_EXPLICIT_SRC_ALLOW` defines the source exemption shared by ordinary and deferred UDP decisions. |
 | [`utils/stats.h`](../src/xdp/utils/stats.h) & [`.c`](../src/xdp/utils/stats.c) | Per-CPU `map_stats` verdict counters (`drop_with_reason`, `pass_with_reason`) and `map_filter_stats` per-rule hit counters. |
 | [`utils/logging.h`](../src/xdp/utils/logging.h) & [`.c`](../src/xdp/utils/logging.c) | Ring-buffer (`map_filter_log`) event reservation, sampling, and submission. |
@@ -131,7 +131,7 @@ All C test targets compile with ASan + UBSan (`-fsanitize=address,undefined`). R
 | [`local_ips.c`](../tests/local_ips.c) | `#include <loader/prog.c>` + `audit/config/helpers/xdp.c` | Startup & reload local-IP checks in both `ENABLE_RODATA_MY_IP` and map-based modes (mocking `getifaddrs` and `log_msg`, exit `75` retry, reload rollback). |
 | [`service.c`](../tests/service.c) | `#include <loader/utils/service.c>` | `/run/xdpfw/$INVOCATION_ID` ownership records, `pin_maps_for_cli()` ordering, and `--cleanup-service` crash recovery. |
 | [`blocks.c`](../tests/blocks.c) | `#include <loader/utils/blocks.c>` | Persistent ban snapshots (`preserve_blocks`), dual-clock conversion, rollback protection, and `--migrate-blocks` legacy migration. |
-| [`pruning_rules.c`](../tests/pruning_rules.c) & [`tcp_pruning.c`](../tests/tcp_pruning.c) | `#include <loader/utils/xdp.c>` | Targeted dead-rule compaction and TCP prefilter pruning verification. |
+| [`pruning_rules.c`](../tests/pruning_rules.c) & [`tcp_pruning.c`](../tests/tcp_pruning.c) | `#include <loader/utils/xdp.c>` / `packets_harness.h` | Targeted dead-rule compaction (`pruning_rules.c`) and TCP prefilter pruning verification (`tcp_pruning.c`, calling `compile_tcp_case`). |
 | [`verifier.c`](../tests/verifier.c) & [`policy.c`](../tests/policy.c) | BPF objs / `#include <loader/prog.c>` | Privileged kernel verification: loads all 4 `bpf_for`/`bpf_loop` × `shared`/`percpu` BPF objects through the kernel verifier (`make check-verifier`) and runs `BPF_PROG_TEST_RUN` policy tests. |
 | [`check-*.sh`](../tests/) | `Makefile`, `config.h` & `scripts/` | `check-variants.sh`, `check-audit.sh`, `check-policy-maps.sh`, `check-tcp-pruning.sh`, `check-port-tune.sh` — automated multi-variant compilation, differential, and port-tune test drivers. |
 
@@ -139,7 +139,7 @@ All C test targets compile with ASan + UBSan (`-fsanitize=address,undefined`). R
 
 | Directory / Files | Responsibility |
 |---|---|
-| **[`scripts/`](../scripts/)** | Host preflight, sysctl tuning, and build wrappers:<br>• `check-host.sh` — read-only host environment checker invoked by `make check-host`.<br>• `xdpfw-port-tune.sh` — installed to `/usr/bin/xdpfw-port-tune` by `make install` (and run via `systemd` `ExecStartPre`) to configure & persist outbound port/TCP sysctls.<br>• `build.sh`, `install.sh`, `clean.sh`, `objdump.sh`, `libxdp_*.sh` — convenience wrappers around `Makefile` targets (also called by root `install.sh`). |
+| **[`scripts/`](../scripts/)** | Host preflight, sysctl tuning, and build wrappers (documented in `README.md`):<br>• `check-host.sh` — read-only host environment checker invoked by `make check-host`.<br>• `xdpfw-port-tune.sh` — stamped with compiled `src/common/config.h` defaults into `build/xdpfw-port-tune` by `make port-tune`, installed to `/usr/bin/xdpfw-port-tune` by `make install` (and run via `systemd` `ExecStartPre`) to configure & persist outbound port/TCP sysctls.<br>• `build.sh`, `install.sh`, `clean.sh`, `objdump.sh`, `libxdp_*.sh` — convenience wrappers around `Makefile` targets (also called by root `install.sh`). |
 | **[`other/`](../other/)** | Deployment unit files copied by `make install`:<br>• `xdpfw.service` — `systemd` unit (`Type=notify`, `RuntimeDirectory=xdpfw`, `ExecStartPre=/usr/bin/xdpfw-port-tune`, `ExecStopPost=/usr/bin/xdpfw --cleanup-service`).<br>• `xdpfw.logrotate` — logrotate rule (`create 0640 root root`, paired with the daemon's 5s inode recheck). |
 | **[`modules/`](../modules/)** | Git submodules for bundled dependencies (`xdp-tools` containing `libxdp` and `libbpf`, used when building with default `LIBXDP_STATIC=1`). |
 

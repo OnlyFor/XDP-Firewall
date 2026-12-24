@@ -2,7 +2,7 @@
 
 # Packet lifecycle and branch decisions
 
-Follow one frame through [prog.c](../src/xdp/prog.c) at `58c434c`. The trees use pseudocode and [reason names](../src/common/reasons.h) without `XDP_REASON_`. Read top to bottom until a verdict. `XDP_CONTINUE` stays inside the program. The separate `sock_ops` program updates state for later packets.
+Follow one frame through [prog.c](../src/xdp/prog.c). The trees use pseudocode and [reason names](../src/common/reasons.h) without `XDP_REASON_`. Read top to bottom until a verdict. `XDP_CONTINUE` stays inside the program. The separate `sock_ops` program updates state for later packets.
 
 Values follow the default build and balanced profile. Check [configuration](../src/common/config.h), [derived switches](../src/common/config_check.h), [architecture](architecture.md) and the [reverse call index](hotspot_callchains.md) for variants and shared helpers.
 

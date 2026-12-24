@@ -24,11 +24,11 @@
 
 ### 部署限制与基础校验说明
 
-本防火墙面向**宿主机本地服务**。若网卡未剥离 802.1Q VLAN 标签，XDP 不会匹配对应 EtherType；Stage 3 仅接受直连 TCP、UDP 和同族 ICMP，不覆盖 GRE、ESP、SCTP 及 IPv6 扩展头链。动态 ALLOW 规则无法覆盖前置阶段的丢弃。
+本防火墙面向**宿主机本地服务**。若网卡未剥离 802.1Q VLAN 标签，XDP 不会匹配对应 EtherType；Stage 3 仅接受直连 TCP、UDP 和同族 ICMP，不覆盖 GRE、ESP、SCTP 及 IPv6 扩展头链。动态 ALLOW 规则无法覆盖前置阶段的丢弃。在目标宿主机启用严格挂载（`strict_attach`）前，请先确认 VLAN offload、隧道端点与容器端口映射情况。
 
-即使关闭可选策略开关，Stages 4–6 仍始终执行 ICMP/TCP/UDP 报头边界校验。默认 TCP/UDP 前置过滤会拒绝 IPv4 选项、组播/受限广播目的地址及零源/目的端口（包括 [RFC 768](https://www.rfc-editor.org/rfc/rfc768.html) 允许的 UDP 零源端口）。开启 NDP 过滤时，合法的 RA/NS/NA 在 Stage 4 直接放行；其余合法 ICMP 进入规则表（不带四层端口）。
+即使关闭可选策略开关，Stages 4–6 仍始终执行 ICMP/TCP/UDP 报头边界校验，且以太网填充字节不能补足过短的 IP 负载。默认 TCP/UDP 前置过滤按顺序拒绝 IPv4 选项、组播/IPv4 受限广播目的地址及零源/目的端口，首个命中的拒绝条件决定统计原因。TCP 还会丢弃无选项纯 SYN，并要求携带数据的纯 SYN 具备合法 TCP Fast Open cookie；UDP 会拒绝零源端口（尽管 [RFC 768](https://www.rfc-editor.org/rfc/rfc768.html) 允许）。这些限制可能影响少数特殊客户端。开启 NDP 过滤时，合法的 RA/NS/NA 在 Stage 4 直接放行；其余合法 ICMP 进入规则表（不带四层端口）。
 
-Stage 2 在任何 socket 豁免和缓存查询之前检查活跃封禁。封禁按源地址跨协议生效。自动封禁写入通过单 IP 守卫串行化且只会延长已有期限；手动封禁可缩短期限或覆盖永久封禁。
+Stage 2 在任何 socket 豁免和缓存查询之前检查活跃封禁。封禁按源地址跨协议生效。自动封禁写入通过单 IP 守卫串行化且只会延长已有期限；手动封禁可缩短期限或覆盖永久封禁。GC 清理会在守卫保护下再次复核截止时间；启动导入快照时先写入全新的 Map 再挂载程序，导入期间无需吊销活跃授权。
 
 **为什么这些前置默认拦截几乎不误伤正常业务：**
 * **丢弃全部分片 + 必须放行 PMTUD**：现代公网 TCP 与 QUIC 默认启用路径 MTU 发现（`DF=1`）避免中途分片，而非首片不含四层端口且常被用来绕过无状态过滤或制造重组 DoS。正因 Stage 1 丢弃全部分片，默认拒绝策略下**务必**放行 PMTUD ICMP（IPv4 `type 3, code 4` 需要分片；IPv6 `type 2` 包过大），否则会出现经典的 **MTU 黑洞**（能连上 SSH 但 `ls` 卡死、TLS 能握手但大图/大响应加载不动）。
@@ -61,14 +61,14 @@ Stage 2 在任何 socket 豁免和缓存查询之前检查活跃封禁。封禁�
 | **原始套接字 / 畸形 SYN 扫描**（缺 MSS/现代选项、`MSS<256`、伪造源端口） | `masscan`、`zmap`、`hping3`、僵尸网络 | **Stage 5** — 记 `+3` 异常分（伪造源端口直接走垃圾端口封禁） |
 | **SYN 半连接隐蔽扫描**（只发 SYN 不完成握手） | `nmap -sS` | **Stage 5/7 + `sock_ops`** — 垃圾端口 1 包封；关闭端口进 `PORT_SCAN`；开放缓存端口记 `+2` `HALF_SYN`（3s 冷却） |
 | **全连接空扫 / 端口探活**（建连后 0 字节断开） | `nmap -sT`、存活探测 | **`sock_ops`** — `ENABLE_ABUSE_EMPTY_CONN`（`rx==0`）记 `+2`（2s 冷却）并自动升级封禁 |
-| **ACK / Window 扫描与孤儿洪水** | `nmap -sA/-sW/-sM`、伪造 ACK/RST 洪水 | **Stage 7** — `bpf_skc_lookup_tcp`（100 PPS 全局 ACK 预算；超预算及伪造 RST/FIN 直接丢弃并记 `+2` 分） |
+| **ACK / Window 扫描与孤儿洪水** | `nmap -sA/-sW/-sM`、伪造 ACK/RST 洪水 | **Stage 7** — `bpf_skc_lookup_tcp`（100 PPS 全局 ACK 预算；超预算及非 ACK 孤儿包直接丢弃，非临时端口记 `+2` 分） |
 | **SYN+ACK 反射与 SYN 洪水** | 反射 SYN+ACK、异常 AccECN、SYN Flood | **Stage 5 + 7** — 拦截非 `42000-43999` 全部 SYN+ACK；全局 2k + 单 IP 15/40/200 PPS + SYN Cookie 感知 |
 | **非法 SNI / WAF / `return 444` 拒连** | 扫证书、扫恶意 Host | **`sock_ops`** — `ENABLE_ABUSE_EMPTY_CONN`（`acked <= 16 B`）自动提权至 Stage 2 `map_block` |
 | **L7 密码爆破 / 慢速应用层滥用**（握手合法且正常回包 `>16 B`） | SSH 爆破、HTTP 404 扫目录、Slowloris | **L7 边界** — 由 `sshd`/NGINX + `Fail2Ban`/`CrowdSec` 通过 `return 444`、`iptables DROP`（触发 `HALF_SYN` 提权）或 `xdpfw-add -m 2` 下沉封禁 |
 
 ## UDP 443 与 QUIC 粗筛
 
-默认开启 `ENABLE_QUIC_PREFILTER`，在 Stage 6（**早于出站旁路、缓存和规则白名单**）检查 UDP 443 首部。如果 443 端口复用给了 WireGuard / Hysteria2 / TUIC 等非标准 QUIC 协议，请在 [`src/common/config.h`](../../src/common/config.h) 中关闭 `ENABLE_QUIC_PREFILTER` 或移除 `443`。
+默认开启 `ENABLE_QUIC_PREFILTER`，在 Stage 6（**早于出站旁路、缓存和规则白名单**）检查 UDP 443 首部。如果 443 端口复用给了 WireGuard / Hysteria2 / TUIC 等非标准 QUIC 协议，请在 [`src/common/config.h`](../../src/common/config.h) 中关闭 `ENABLE_QUIC_PREFILTER` 或移除 `443`；关闭 `ENABLE_UDP_JUNK_FILTER` 时也必须一并关闭 `ENABLE_QUIC_PREFILTER`。
 
 校验依据 RFC 9000 / RFC 9287 的协议物理下限：
 * **短首部（1-RTT）**：UDP 负载至少 **18 字节**（`1B` 标志头 + `≥1B` 包号 + `16B` AEAD 认证标签，合法加密 QUIC 包无法更短）。
@@ -102,7 +102,7 @@ Stage 4（严格无状态校验 + 全局双桶限速）配合 Stage 7（单 IP �
 | **Ping Sweep（批量扫存活）** | `nmap -PE`、`fping` | **Stage 7 按需隐身** — 在 ICMP 放行规则前加一条 `icmp_type = 8, icmp_code = 0`（IPv6 为 `128`）的 `block_time = 0` DROP 即可拒 Ping 且保留 PMTUD |
 | **Ping 洪水 / Ping of Death** | 高频 Echo 洪泛、超长分片 ICMP | **Stage 1 + 4 + 7 联合防护** — Stage 1 丢弃全部分片；Stage 4 全局 Echo 独立桶（200 PPS `ICMP_ECHO_RL`）绝不饿死 Error/PMTUD 桶（`ICMP_ERR_RL`）；Stage 7 单 IP 20 PPS（默认只丢不封） |
 | **Smurf 广播/组播放大** | 伪造源 IP 向广播/组播发 Echo | **Stage 1 + 4 直接丢弃** — 由 bogon、组播/广播及 `my_ips` 校验拦截 |
-| **伪造 ICMP 错误拆链 / 假 PMTUD** | 伪造 `type 3/11` 掐断连接或恶意压低 MTU | **Stage 4 + 7 深度校验** — 剥开内嵌原包校验源 IP == 本机目的 IP、协议为 TCP/UDP/ICMP 且端口非零 + Error 桶 200 PPS + 单 IP 20 PPS 限速 |
+| **伪造 ICMP 错误拆链 / 假 PMTUD** | 伪造 `type 3/11` 掐断连接或恶意压低 MTU | **Stage 4 + 7 深度校验** — 剥开内嵌原包校验源 IP == 本机目的 IP、协议为 TCP/UDP/ICMP（ICMPv6 另含分片头 `44`）且端口非零 + Error 桶 200 PPS + 单 IP 20 PPS 限速 |
 
 ## 共享握手限速（TCP SYN + QUIC Initial）
 
@@ -113,7 +113,7 @@ Stage 4（严格无状态校验 + 全局双桶限速）配合 Stage 7（单 IP �
 | 无有效 IP 护盾 | 16–40 PPS | > 40 PPS |
 | 持有有效 IP 护盾 | 41–200 PPS | > 200 PPS（无视护盾强制封禁） |
 
-开启 `ENABLE_PERCPU_LRU` 时，握手、全局/单 IP ICMP、孤儿 TCP ACK 预算、Stage 7 `map_ip_stats`/`map_flow_stats` 及未连接 UDP 单 IP/单端口限速计数均按 CPU 独立统计（全局上限等效乘以核数）；端口扫描与异常积分仍跨核共享。
+例如，单个无护盾源在同一窗口内发送 10 个纯 SYN 和 6 个 QUIC Initial 就会超过 15 PPS 上限；其他策略仍可按各自条件丢弃或封禁来源。开启 `ENABLE_PERCPU_LRU` 时，握手、全局/单 IP ICMP、孤儿 TCP ACK 预算、Stage 7 `map_ip_stats`/`map_flow_stats` 及未连接 UDP 单 IP/单端口限速计数均按 CPU 独立统计（全局上限等效乘以核数）；端口扫描与异常积分仍跨核共享。
 
 ## 限速规则与缓存流量
 
@@ -127,7 +127,7 @@ Stage 4（严格无状态校验 + 全局双桶限速）配合 Stage 7（单 IP �
 | **入站未缓存流量** | **是（每包生效）** | 直接在 Stage 7 匹配 `flow_pps`/`flow_bps`/`ip_pps`/`ip_bps` 规则 |
 | **入站已缓存流量**（`allow_time > 0`） | **仅在超过 `ALLOW_CACHE_MAX_*` 后生效** | 不超过软阈值（默认单流 100 Mbps / 单 IP 200 Mbps）时走 `ALLOW_CACHE` 跳过；超限后逐出缓存并回落 Stage 7 重扫（且单 IP 超出 `ALLOW_CACHE_MAX_IP_*` 会同步撤销非白名单源的入站护盾） |
 | **出站 TCP 与已连接 UDP 回包** | **否（完全豁免）** | Fast Path 直接 `ALLOW_OUTBOUND` 放行，不更新入站速率表，也不进入 Stage 7 |
-| **出站未连接 UDP 回包（`[unconn]`）** | 独立的 `OUTBOUND_UDP_UNCONN_*` 限速 | 端口超限直接丢。单源或单流超限时仅检查显式源 ALLOW，未豁免则软丢或尝试 Tier 2 封禁。 |
+| **出站未连接 UDP 回包（`[unconn]`）** | **独立的 `OUTBOUND_UDP_UNCONN_*` 限速** | 在 Tier 1 限额内（默认单流 100 Mbps / 单 IP 120 Mbps / 单端口 240 Mbps）走 `ALLOW_OUTBOUND_UNCONN` 快速放行；端口超限直接丢弃，单源或单流超限时仅回落 Stage 7 检查显式 `src_ip` ALLOW 豁免，未豁免则软丢（Tier 1）或尝试 Tier 2 封禁（单 IP 200 Mbps） |
 
 ### 缓存软阈值与规则排序原则
 
@@ -140,8 +140,8 @@ Stage 4（严格无状态校验 + 全局双桶限速）配合 Stage 7（单 IP �
 
 命中条件为本地目的端口落在 `OUTBOUND_PORT_MIN..MAX`（默认 `42000–43999`）且内核存在对应的未 `connect()` UDP socket。该路径**有意不授予 IP 护盾**。
 
-* **Tier 1 软限速**（默认单流 10k PPS / 100 Mbps，单 IP 12k PPS / 120 Mbps，单端口 24k PPS / 240 Mbps）：超限丢包不封禁。
-* **Tier 2 硬封禁**（默认单 IP 20k PPS / 200 Mbps）：默认开启双窗口确认（`OUTBOUND_UDP_UNCONN_BLOCK_WINDOWS = 2`，间隔至少 `OUTBOUND_UDP_UNCONN_CONFIRM_MS = 1000` ms），在连续两个 1 秒窗口都超硬限时才触发 300 秒封禁（将 `OUTBOUND_UDP_UNCONN_BLOCK_WINDOWS` 设为 `1` 可关闭二次确认恢复即时封禁；设为 `OUTBOUND_UDP_UNCONN_BLOCK_TIME = 0` 可彻底关闭拉黑、仅保留软限速）。每核构建（`ENABLE_PERCPU_LRU`）要求两次确认落在同一 CPU；`xdpfw-del -m 2` 手动解封会跨核清理该源的未连接 UDP 计数。
+* **Tier 1 软限速**（默认单流 10k PPS / 100 Mbps，单 IP 12k PPS / 120 Mbps，单端口 24k PPS / 240 Mbps）：单端口超限在单 IP 计数前直接丢弃；其余单流/单源超限仅回落检查显式 `src_ip` ALLOW 豁免，未豁免则丢包不封禁，且**被 Tier 1 丢弃的包仍计入 Tier 2 单 IP 封禁阈值**。
+* **Tier 2 硬封禁**（默认单 IP 20k PPS / 200 Mbps）：默认开启双窗口确认（`OUTBOUND_UDP_UNCONN_BLOCK_WINDOWS = 2`，间隔 `OUTBOUND_UDP_UNCONN_CONFIRM_MS` 默认 `1000` ms，合法范围 `1–1000`），仅首次超硬限时只丢包不封禁且保留现有授权，需在下一个 1 秒窗口且距上次首次超限满间隔时再次超硬限才触发 300 秒封禁；中间出现安静窗口或过期后完整空闲窗口都会打断连续确认。可在 `src/common/config.h` 中将 `OUTBOUND_UDP_UNCONN_BLOCK_WINDOWS` 设为 `1` 恢复即时封禁，或将 `OUTBOUND_UDP_UNCONN_BLOCK_TIME` 设为 `0` 彻底关闭拉黑（修改需重编译并重启）。确认历史为瞬态，独立于规则重载和封禁快照；每核构建（`ENABLE_PERCPU_LRU`）要求两次确认落在同一 CPU，但触发的封禁跨核跨协议生效；`xdpfw-del -m 2` 手动解封会跨核清理该源的未连接 UDP 计数（若计数 Map 未 pin 仅告警，不阻止解封）。
 
 ## 封禁生命周期、异常积分与统计口径
 
@@ -169,7 +169,7 @@ Stage 4（严格无状态校验 + 全局双桶限速）配合 Stage 7（单 IP �
 
 * **被动握手退分（`BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB`）**：内核完成三次握手后最多退还 `2` 分（1 次待退 SYN 积分），避免单次握手洗白多轮半连接探测，且不洗白畸形/孤儿分。将 `ABUSE_WEIGHT_HALF_SYN` 设为 `0` 仅关闭半连接计分，不影响其余 `sock_ops` 功能。
 * **空连 / 拒握断连检测（`BPF_SOCK_OPS_STATE_CB` → `BPF_TCP_CLOSE`）**：对 `bytes_received == 0` 或 `bytes_acked <= 16`（如 NGINX `return 444` 或 TLS Alert 拒握）的被动关闭每 2 秒最多记 `+2` 分；正常收发断开最多退还 `2` 分。达阈值时原子吊销 `inbound` 护盾与 `udp_id`，由下一个 XDP 包落盘封禁。
-  * **为什么是 `≤ 16` 字节（以及为什么几乎无误伤）**：`bytes_acked` 统计的是服务端发出并被客户端 ACK 确认的纯 TCP 载荷字节数（不含 IP/TCP 报头和 SYN/FIN）。静默掐断（如 NGINX `return 444`）为 **0 字节**，TLS 致命告警拒握（如 `ssl_reject_handshake` / SNI 不匹配）在网络上仅 **7 字节**（`1B` 类型 `0x15` + `2B` 版本 + `2B` 长度 + `2B` 告警码）。相比之下，正常应用层协议的最短合法回包都远超 16 字节：HTTP/1.1（`HTTP/1.1 204 No Content\r\n\r\n`）至少 **27 字节**（带常见响应头通常 >100 字节），TLS `ServerHello` 单独就 **90–150+ 字节**（含证书 1–4 KB），SSH Banner 约 **25–40 字节**，SMTP/IMAP/FTP 欢迎语约 **20–50 字节**；叠加 2 秒冷却与正常断连退 2 分机制，常规业务几乎不会误伤。唯一需注意的例外是整条连接仅回复 `≤ 16` 字节的自研极简 TCP 探活（如只回 `OK\n` / `PONG\r\n`），可把探测源加入显式 `src_ip` 白名单，或将 `ABUSE_EMPTY_CONN_MAX_ACKED` 设为 `0`。
+  * **为什么是 `≤ 16` 字节（以及为什么几乎无误伤）**：`bytes_acked` 统计的是服务端发出并被客户端 ACK 确认的纯 TCP 载荷字节数（不含 IP/TCP 报头和 SYN/FIN）。静默掐断（如 NGINX `return 444`）为 **0 字节**，TLS 致命告警拒握（如 `ssl_reject_handshake` / SNI 不匹配）在网络上仅 **7 字节**（`1B` 类型 `0x15` + `2B` 版本 + `2B` 长度 + `2B` 告警码）。相比之下，正常应用层协议的最短合法回包都远超 16 字节：HTTP/1.1（`HTTP/1.1 204 No Content\r\n\r\n`）至少 **27 字节**（带常见响应头通常 >100 字节），TLS `ServerHello` 单独就 **90–150+ 字节**（含证书 1–4 KB），SSH Banner 约 **25–40 字节**，SMTP/IMAP/FTP 欢迎语约 **20–50 字节**；叠加 2 秒冷却与正常断连退 2 分机制，常规业务几乎不会误伤。唯一需注意的例外是整条连接仅回复 `≤ 16` 字节的自研极简 TCP 探活（如只回 `OK\n` / `PONG\r\n`），可把探测源加入显式 `src_ip` 白名单、将 `ABUSE_EMPTY_CONN_MAX_ACKED` 设为 `0`（仅统计零接收断连），或将 `ABUSE_WEIGHT_EMPTY_CONN` 设为 `0`（关闭空连计分）。
 * **主动出站护盾预热（`BPF_SOCK_OPS_ACTIVE_ESTABLISHED_CB`）**：本机主动建连成功时顺手刷新对端 `outbound` 护盾。
 
 异常积分不逐点打日志，每个包仅对应一个最终判决（例如来自新源的 4 个非法 QUIC 包在 `balanced` 下前 3 个记 `QUIC_INVALID`，第 4 个升级封禁记 `ABUSE_STRIKE`；写入失败则进入 250 ms 退避记 `ABUSE_STRIKE_FAILED`）。显式 `src_ip`/`src_ip6` ALLOW 规则（无论 `allow_time`）均跳过 Stage 7 全局与单 IP 握手限速、单 IP ICMP 限速、`PORT_SCAN`、`HALF_SYN` 与孤儿计分，并原子退清空连分，但**不绕过 Stage 1 或 Stage 5/6 前置过滤**。
@@ -194,6 +194,8 @@ Stage 4（严格无状态校验 + 全局双桶限速）配合 Stage 7（单 IP �
 命中活跃封禁的报文在规则表之前直接丢弃且不刷新截止时间。并发自动封禁请求只保留更长的截止时间或已有永久封禁，而手动封禁可缩短或覆盖二者；封禁过期后，在 GC 清理旧条目之前新的违规即可开启下一轮封禁。`map_ban_guard` 串行化单 IP 封禁写入并在释放守卫前同步吊销 UDP 准入令牌与入站/出站 IP 护盾；对于带正 `block_time` 的动态 DROP、极端握手速率及已确认的未连接 UDP 滥用，即使持锁写封禁表失败仍会吊销护盾与授权（未连接 UDP 只要 claim 仍匹配即可重试），而抢锁失败的写入者绝不撤盾。
 
 ### 统计口径说明
+
+累计模式日志包含启动时从快照恢复的条目。例如 `Bans (total) total=160 restored=128 applied=32 cancelled=2` 表示启动恢复 128 条加上本次运行成功写入自动封禁 32 次。`total` 计入新增与续期，不随过期或手动解封减少，因此不代表当前活跃封禁数。
 
 * `Logs dropped`：仅统计 256 KiB ringbuf 预留失败，不含主动抽样节流，随累计/增量模式切换。
 * `restored`：启动时从快照成功导入的 IPv4 与 IPv6 封禁总数（含手动封禁）。
@@ -233,6 +235,10 @@ Stage 4（严格无状态校验 + 全局双桶限速）配合 Stage 7（单 IP �
 
 Clang 21+ 编译 v4 可能生成原生 acquire/release 指令（`Makefile` 在 Linux `< 6.15` 上默认拦截 `Clang >= 21` + `BPF_CPU=v4`）；若目标内核/JIT 不支持，可在 `src/common/config.h` 中开启 `DISABLE_BPF_ACQ_REL` 或改用 `BPF_CPU=v3`。
 
+当两个宏同时定义时，`bpf_for` 优先；两者都关闭时退回普通有界循环。纯 SYN 选项解析器也独立使用 `bpf_loop()`，不受规则扫描循环选项影响；请在实际部署内核上验证构建产物。
+
+只有进入规则扫描的报文才承担逐条扫描开销：Stage 2 会先拦截源封禁与可选 IPv4 静态拒绝，已验证的出站 TCP / 已连接 UDP 回包以及命中的入站缓存都会跳过规则扫描。其余流量在命中首条规则、首个空槽位或到达 `MAX_FILTERS` 时停止；调整高频规则顺序时需注意保持优先级语义。
+
 ### 过滤事件与 LibBPF 日志
 
 默认构建通过 256 KiB ringbuf 上报事件。每条规则的 `log` 字段仅控制自身事件；端口扫描、异常积分、垃圾端口等独立防护即使所有规则均关闭 `log` 仍会正常上报封禁事件。
@@ -241,4 +247,5 @@ Clang 21+ 编译 v4 可能生成原生 acquire/release 指令（`Makefile` 在 L
 * 软丢弃（`block_time = 0`）、带护盾丢弃及不可封禁源丢弃共享每规则槽位每秒 1 条抽样（跨 IPv4/IPv6）；封禁写入失败有独立的每秒 1 条窗口；出站旁路日志独立使用 `map_outbound_log`。
 * 已被更长封禁覆盖的重复触发不会重复打事件；主动抽样不会增加 `Logs dropped`。
 * 正常停服或启动回滚时，loader 会先卸载 XDP 再排空队列中的残余事件（上限 4,096 条）；强杀（`SIGKILL`/OOM）可能丢失尚未刷盘的缓冲事件。
-* 以 `-v 5` 及以上级别启动守护进程可在加载挂载阶段输出 LibBPF 诊断日志；编译期注释 `ENABLE_FILTER_LOGGING` 可彻底关闭事件日志。
+* 事件日志没有全局总速率上限，繁忙主机请监控磁盘占用；编译期在 `src/common/config.h` 中注释 `ENABLE_FILTER_LOGGING` 可彻底关闭事件日志。
+* 以 `-v 5` 及以上级别启动守护进程可在加载挂载阶段输出 LibBPF 诊断日志。
