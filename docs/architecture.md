@@ -157,11 +157,11 @@ Changing the profile leaves active bans intact. When hot-reloading to a stricter
 
 | Signal | Weight / trigger | Cooldown & refund | Exempted / skipped when |
 |---|---|---|---|
-| **Malformed packet** (Stage 5/6: bad/optionless SYN, non-TFO SYN+Data, invalid QUIC/WG) | `+3` | None / non-refundable | Non-blockable source or live **outbound** IP shield (**not** bypassed by inbound shield or Stage 7 `src_ip` ALLOW) |
+| **Malformed packet** (Stage 5/6: bad/optionless SYN, non-TFO SYN+Data, invalid QUIC/WG) | `+3` | None / non-refundable | Non-blockable source only (**not** bypassed by inbound/outbound IP shields or Stage 7 `src_ip` ALLOW) |
 | **Dropped orphan TCP** (Stage 7 non-ephemeral port, over global ACK budget) | `+2` | None / non-refundable | Non-blockable source, live IP shield, explicit `src_ip` ALLOW, or ACK passed under global budget |
 | **Half-open pure SYN** (Stage 7 listened port on cached ALLOW within cache limits) | `+2` | 3 s cooldown; `PASSIVE_ESTABLISHED_CB` refunds up to `2` | Non-blockable source, live IP shield, explicit `src_ip` ALLOW, `allow_time = 0`, or `sock_ops` inactive |
-| **Empty / short-reply close** (`sock_ops` `BPF_TCP_CLOSE`: `rx == 0` or `acked <= 16`) | `+2` | 2 s cooldown; real-exchange close refunds up to `2`; threshold revokes inbound shield & `udp_id` | Non-blockable source or live **outbound** IP shield; explicit `src_ip` ALLOW atomically clears pending empty-close points on Stage 7 |
-| **Port scan (`PORT_SCAN`)** (separate LRU: ≥ 3 distinct non-ephemeral ports in 600 s, last 2 remembered) | `3` strikes → ban | No refund; single-port or 2-port alternation does not advance | Non-blockable source, live **outbound** IP shield, non-SYN outbound ports `42000-43999`, explicit `src_ip` ALLOW, or DROP with `src_ip`/rate/`block_time > 0` |
+| **Empty / short-reply close** (`sock_ops` `BPF_TCP_CLOSE`: `rx == 0` or `acked <= 16`) | `+2` | 2 s cooldown; real-exchange close refunds up to `2`; threshold revokes inbound shield & `udp_id` | Non-blockable source only (**not** bypassed by IP shields); explicit `src_ip` ALLOW atomically clears pending empty-close points on Stage 7 |
+| **Port scan (`PORT_SCAN`)** (separate LRU: ≥ 3 distinct non-ephemeral ports in 600 s, last 2 remembered) | `3` strikes → ban | No refund; single-port or 2-port alternation does not advance | Non-blockable source, non-SYN outbound ports `42000-43999`, explicit `src_ip` ALLOW, or DROP with `src_ip`/rate/`block_time > 0` (**not** bypassed by IP shields) |
 
 ### `sock_ops` Callback Details
 

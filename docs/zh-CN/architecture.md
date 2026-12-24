@@ -157,11 +157,11 @@ Stage 4（严格无状态校验 + 全局双桶限速）配合 Stage 7（单 IP �
 
 | 计分项 | 分值 / 触发条件 | 冷却与退分 | 豁免（不计分 / 屏蔽策略） |
 |---|---|---|---|
-| **畸形协议包**（Stage 5/6：非法/无选项 SYN、无 Cookie SYN+Data、非法 QUIC/WG） | `+3` | 无冷却 / 不退分 | 不可封禁源、有效 **`outbound` 护盾**（**不豁免入站护盾或 Stage 7 显式 `src_ip` 白名单**） |
+| **畸形协议包**（Stage 5/6：非法/无选项 SYN、无 Cookie SYN+Data、非法 QUIC/WG） | `+3` | 无冷却 / 不退分 | 仅不可封禁源（**不豁免入站/出站 IP 护盾或 Stage 7 显式 `src_ip` 白名单**） |
 | **被丢弃孤儿 TCP**（Stage 7 非出站端口，超全局 ACK 预算丢弃时） | `+2` | 无冷却 / 不退分 | 不可封禁源、有效 IP 护盾、显式 `src_ip` 白名单、预算内放行的 ACK |
 | **半连接纯 SYN**（Stage 7 监听端口 + `allow_time > 0` 且未超限） | `+2` | 3s 冷却 / `PASSIVE_ESTABLISHED_CB` 最多退 `2` | 不可封禁源、有效 IP 护盾、显式 `src_ip` 白名单、`allow_time = 0`、`sock_ops` 未启用 |
-| **空连 / 拒握断开**（`sock_ops` `BPF_TCP_CLOSE`：`rx==0` 或 `acked<=16`） | `+2` | 2s 冷却 / 正常交互断开最多退 `2`；达阈值撤 `inbound` 护盾与 `udp_id` | 不可封禁源、有效 **`outbound` 护盾**；显式 `src_ip` 白名单进 Stage 7 原子退清全部待退空连分 |
-| **端口扫描 `PORT_SCAN`**（独立 LRU：600s 内 ≥ 3 个不同非出站端口，记最近 2 端口） | `3` 次即封 | 不退分；单端口或双端口交替不涨分 | 不可封禁源、有效 **`outbound` 护盾**、出站端口 `42000-43999` 非 SYN、显式 `src_ip` 白名单、带 `src_ip`/速率/`block_time > 0` 的 DROP |
+| **空连 / 拒握断开**（`sock_ops` `BPF_TCP_CLOSE`：`rx==0` 或 `acked<=16`） | `+2` | 2s 冷却 / 正常交互断开最多退 `2`；达阈值撤 `inbound` 护盾与 `udp_id` | 仅不可封禁源（**不豁免 IP 护盾**）；显式 `src_ip` 白名单进 Stage 7 原子退清全部待退空连分 |
+| **端口扫描 `PORT_SCAN`**（独立 LRU：600s 内 ≥ 3 个不同非出站端口，记最近 2 端口） | `3` 次即封 | 不退分；单端口或双端口交替不涨分 | 不可封禁源、出站端口 `42000-43999` 非 SYN、显式 `src_ip` 白名单、带 `src_ip`/速率/`block_time > 0` 的 DROP（**不豁免 IP 护盾**） |
 
 ### `sock_ops` 回调机制
 
