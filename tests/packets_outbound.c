@@ -778,7 +778,8 @@ static void test_outbound_bypass(void)
 #endif
 
 #if defined(ENABLE_OUTBOUND_ALLOW_IP_SHIELD) && defined(ENABLE_TCP_JUNK_FILTER)
-    // Verify IPv6 outbound bypass also populates map_allow_ip6 and shields peer from junk_block_src.
+    // Verify IPv6 outbound bypass populates map_allow_ip6, and that outbound shield does NOT
+    // exempt non-outbound JUNK_PORTS from junk_block_src.
     {
         shield_value_t *exp6 = lookup(&map_allow_ip6, &ob_ip6->saddr);
         assert(exp6 != NULL && exp6->outbound_expires > mock_time_ns);
@@ -791,15 +792,15 @@ static void test_outbound_bypass(void)
         ob_tcp6->ack = 1;
         int prev_blocks = mock_block_updates;
         assert(run(ob_pkt, tcp6_len) == XDP_DROP);
-        assert(mock_block_updates == prev_blocks);
+        assert(mock_block_updates == prev_blocks + 1);
     }
 #endif
 #endif
 
 #if defined(ENABLE_OUTBOUND_ALLOW_IP_SHIELD) && defined(ENABLE_TCP_JUNK_FILTER)
     // Verify IPv4 outbound bypass populates map_allow_ip, stays read-only within half-TTL,
-    // slides TTL past half-window, does not shorten a longer existing TTL, shields peer from
-    // junk_block_src until expiry, and restores map_allow_ip after inbound over-rate eviction.
+    // slides TTL past half-window, does not shorten a longer existing TTL, does NOT shield peer
+    // from junk_block_src on non-outbound ports, and restores map_allow_ip after inbound eviction.
     {
         mock_reset_allow_ip();
         memset(ob_pkt, 0, sizeof(ob_storage) - 2);
@@ -852,14 +853,7 @@ static void test_outbound_bypass(void)
         assert(run(ob_pkt, tcp4_len) == XDP_PASS);
         assert(exp4->outbound_expires == initial_exp);
 
-        // Junk packet from this peer is dropped, but NOT inserted into map_block while shielded.
-        ob_tcp->dest = htons(37215);
-        int prev_blocks = mock_block_updates;
-        assert(run(ob_pkt, tcp4_len) == XDP_DROP);
-        assert(mock_block_updates == prev_blocks);
-
         // Slide expiry forward past half-TTL on subsequent outbound traffic.
-        ob_tcp->dest = htons(OUTBOUND_PORT_MIN);
         mock_time_ns = initial_exp - (allow_ttl_ns / 2) + NANO_TO_SEC;
         assert(run(ob_pkt, tcp4_len) == XDP_PASS);
         assert(exp4->outbound_expires == mock_time_ns + allow_ttl_ns);
@@ -874,12 +868,12 @@ static void test_outbound_bypass(void)
         mock_generation++;
         assert(shield_valid(exp4, outbound_exp - 1) && !shield_valid(exp4, outbound_exp));
 
-        // Once expired, junk_block_src blocks the peer normally again.
-        mock_time_ns = long_exp + NANO_TO_SEC;
+        // Even while outbound shield is live, junk_block_src on a non-outbound port still bans.
         ob_tcp->dest = htons(37215);
-        prev_blocks = mock_block_updates;
+        int prev_blocks = mock_block_updates;
         assert(run(ob_pkt, tcp4_len) == XDP_DROP);
         assert(mock_block_updates == prev_blocks + 1);
+        mock_time_ns = long_exp + NANO_TO_SEC;
 
 #if defined(ENABLE_ALLOW_CACHE) && defined(ENABLE_RL_IP) && (ALLOW_CACHE_MAX_IP_BPS > 0)
         // Soft eviction removes the tuple and clears only the inbound grant.

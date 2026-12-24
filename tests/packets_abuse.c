@@ -220,22 +220,31 @@ int main(void)
         assert(mock_block_updates == prev_blk);
         assert(counters.cnt[XDP_REASON_DROP_PORT_SCAN] == prev_ps);
 
-        // Outbound-shielded peer hitting distinct non-ephemeral ports must NOT be escalated to a port-scan ban.
-        mock_reset_port_scan();
-        u64 ps_shield_exp = mock_time_ns + 60 * NANO_TO_SEC;
-        assert(update(&map_allow_ip, &p4_ip->saddr, &(shield_value_t){.outbound_expires = ps_shield_exp}, BPF_ANY) == 0);
-        for (int k = 0; k < PORT_SCAN_STRIKES + 1; k++)
+        // Outbound-shielded peer hitting distinct non-ephemeral ports MUST still escalate to PORT_SCAN
+        // (outbound shield only protects late replies on OUTBOUND_PORT_MIN..MAX, not cross-port scanning).
         {
-            p4_udp->dest = htons((u16)(8100 + k));
-            assert(run(priv4_pkt, p4_len) == XDP_DROP);
+            u32 saved_saddr = p4_ip->saddr;
+            p4_ip->saddr = htonl(0xC6336477u);
+            mock_reset_port_scan();
+            u64 ps_shield_exp = mock_time_ns + 60 * NANO_TO_SEC;
+            assert(update(&map_allow_ip, &p4_ip->saddr, &(shield_value_t){.outbound_expires = ps_shield_exp}, BPF_ANY) == 0);
+            for (int k = 0; k < PORT_SCAN_STRIKES; k++)
+            {
+                p4_udp->dest = htons((u16)(8100 + k));
+                assert(run(priv4_pkt, p4_len) == XDP_DROP);
+            }
+            assert(mock_block_updates == prev_blk + 1);
+            assert(counters.cnt[XDP_REASON_DROP_PORT_SCAN] == prev_ps + 1);
+            prev_blk = mock_block_updates;
+            prev_ps = counters.cnt[XDP_REASON_DROP_PORT_SCAN];
+            p4_ip->saddr = saved_saddr;
+            mock_reset_allow_ip();
         }
-        assert(mock_block_updates == prev_blk);
-        assert(counters.cnt[XDP_REASON_DROP_PORT_SCAN] == prev_ps);
-        mock_reset_allow_ip();
 
         // Inbound-only shielded peer MUST NOT bypass PORT_SCAN (1 handshake != full-host scan immunity).
         {
             u32 saved_saddr = p4_ip->saddr;
+            u64 ps_shield_exp = mock_time_ns + 60 * NANO_TO_SEC;
             p4_ip->saddr = htonl(0xC6336478u);
             mock_reset_port_scan();
             assert(update(&map_allow_ip, &p4_ip->saddr, &(shield_value_t){.inbound = {.expires = ps_shield_exp, .generation = mock_generation, .admission_id = 42}}, BPF_ANY) == 0);
@@ -445,26 +454,22 @@ int main(void)
         mock_ip_stats.next_update = mock_time_ns + NANO_TO_SEC;
         prev_ps = counters.cnt[XDP_REASON_DROP_PORT_SCAN];
         prev_blk = mock_block_updates;
-        for (int pass = 0; pass < 2; pass++)
-        {
-            filter.action = pass;
-            filter.block_time = 0;
-            for (int k = 0; k <= PORT_SCAN_STRIKES; k++)
-            {
-                p4_udp->dest = htons(11200 + pass * 100 + k);
-                assert(run(priv4_pkt, p4_len) == (pass ? XDP_PASS : XDP_DROP));
-                assert(!lookup(&map_port_scan, &p4_ip->saddr));
-            }
-        }
+        // Single over-rate DROP packet revokes inbound shield while preserving outbound_expires
+        // (and still records a PORT_SCAN strike without banning on strike 1).
+        filter.action = 0;
+        filter.block_time = 0;
+        p4_udp->dest = htons(11200);
+        assert(run(priv4_pkt, p4_len) == XDP_DROP);
         assert(mock_block_updates == prev_blk && counters.cnt[XDP_REASON_DROP_PORT_SCAN] == prev_ps);
         mock_use_ip_stats = 0;
         shield_value_t *kept = lookup(&map_allow_ip, &p4_ip->saddr);
         assert(kept != NULL && kept->inbound.expires == 0 && kept->outbound_expires == ob_exp);
+        assert(lookup(&map_port_scan, &p4_ip->saddr) != NULL);
         mock_reset_port_scan();
 
-        // Once the outbound grant expires, a failed ban drops the triggering
-        // packet without reporting a successful block.
-        kept->outbound_expires = mock_time_ns;
+        // A failed PORT_SCAN ban drops the triggering packet without reporting a successful block,
+        // even while outbound_expires is still active on non-outbound ports.
+        filter.action = 1;
         mock_block_failure = 1;
         u64 prev_failed = counters.cnt[XDP_REASON_DROP_PORT_SCAN_FAILED];
         for (int k = 0; k < PORT_SCAN_STRIKES; k++)
@@ -910,11 +915,13 @@ int main(void)
             assert(mock_log_event.src_port == bqu->source && mock_log_event.dst_port == bqu->dest);
 #endif
             assert(lookup(&map_abuse, &ab_src) == NULL); // cleared on successful ban
-            // A live shield exempts scoring, never the protocol rejection itself.
+            // Outbound shield does NOT exempt Stage 5/6 malformed scoring on non-outbound ports.
             assert(!bpf_map_update_elem(&map_allow_ip, &ab_src,
                    &(shield_value_t){.outbound_expires = mock_time_ns + NANO_TO_SEC}, BPF_ANY));
             assert(run(badq, badq_len) == XDP_DROP);
-            assert(!lookup(&map_abuse, &ab_src));
+            abuse_state_t *st_ob_q = lookup(&map_abuse, &ab_src);
+            assert(st_ob_q && abuse_points(st_ob_q) == ABUSE_WEIGHT_MALFORMED);
+            mock_reset_abuse();
             mock_reset_allow_ip();
 #endif
 
@@ -1183,13 +1190,15 @@ int main(void)
             assert(abuse_points(st_emp) == ABUSE_WEIGHT_MALFORMED && (u16)(st_emp->tally >> 32) == 0);
             sk_emp.bytes_acked = 0;
 
-            // Outbound-shielded peer is exempt from empty-close scoring.
+            // Outbound-shielded peer is NOT exempt from passive inbound empty-close scoring.
             mock_reset_abuse();
             mock_reset_allow_ip();
             shield_value_t ob_sh = {.outbound_expires = mock_time_ns + 60ULL * NANO_TO_SEC};
             assert(update(&map_allow_ip, &ab_src, &ob_sh, BPF_ANY) == 0);
             sk_emp.bytes_received = 0;
-            assert(xdpfw_sockops(&sk_emp) == 1 && !lookup(&map_abuse, &ab_src));
+            assert(xdpfw_sockops(&sk_emp) == 1);
+            abuse_state_t *st_ob_emp = lookup(&map_abuse, &ab_src);
+            assert(st_ob_emp && abuse_points(st_ob_emp) == ABUSE_WEIGHT_EMPTY_CONN);
 
             // Pure empty-conn scanner (even with inbound shield & cached UDP admission) hits threshold
             // -> revokes inbound shield and UDP udp_id -> next ACK bans immediately.

@@ -18,7 +18,6 @@ enum ban_flags {
     BAN_IGNORE_SHIELD = 1U << 0,
     BAN_REVOKE_ON_FAILURE = 1U << 1,
     BAN_CHECK_UDP_CLAIM = 1U << 2,
-    BAN_OUTBOUND_SHIELD_ONLY = 1U << 3,
 };
 
 // Count automatic decisions separately from packet verdicts. Only new
@@ -183,10 +182,10 @@ static __always_inline enum block_result ban_source6(const u128 *ip, u64 until, 
 }
 #endif
 
-static __always_inline int is_peer_shielded(void *map, const void *key, int outbound_only, u64 now)
+static __always_inline int is_peer_shielded(void *map, const void *key, u64 now)
 {
     shield_value_t *shield = bpf_map_lookup_elem(map, key);
-    return outbound_only ? outbound_shield_valid(shield, now) : shield_valid(shield, now);
+    return shield_valid(shield, now);
 }
 
 // Prefilter ban reasons reuse xdp_reason_t from common/reasons.h (passed as negative filter_id = -(int)reason in log events).
@@ -273,7 +272,7 @@ __noinline int block_src4_with_log(
         return BLOCK_NON_BLOCKABLE;
     }
     if (!(flags & BAN_IGNORE_SHIELD) &&
-        is_peer_shielded(&map_allow_ip, &saddr, (flags & BAN_OUTBOUND_SHIELD_ONLY) != 0, now))
+        is_peer_shielded(&map_allow_ip, &saddr, now))
     {
         return BLOCK_SHIELDED;
     }
@@ -313,7 +312,7 @@ static __noinline enum block_result block_src6_with_log(
     }
     u8 flags = ports_proto_len >> 56;
     if (!(flags & BAN_IGNORE_SHIELD) &&
-        is_peer_shielded(&map_allow_ip6, src_ip6, (flags & BAN_OUTBOUND_SHIELD_ONLY) != 0, now))
+        is_peer_shielded(&map_allow_ip6, src_ip6, now))
     {
         return BLOCK_SHIELDED;
     }
@@ -399,16 +398,16 @@ static __always_inline u32 get_scanner_block_time(u32 fallback_sec)
 #if defined(ENABLE_TCP_JUNK_FILTER) && (JUNK_FILTER_BLOCK_TIME > 0)
 static __always_inline void junk_block_src(struct iphdr* iph, struct ipv6hdr* iph6, const u128* src_ip6, const u128* dst_ip6, u64 now, u8 protocol, u16 sport, u16 dport, xdp_reason_t reason)
 {
-    // Only host-initiated outbound peers (not inbound TCP allow-cache peers) are exempt from junk-port bans.
+    // Stage 5 junk/invalid-flag/spoofed-SYN packets are never valid outbound replies.
     block_src_with_log_ex(iph, iph6, src_ip6, dst_ip6, now, protocol, sport, dport, 0,
-                          get_scanner_block_time(JUNK_FILTER_BLOCK_TIME), reason, BAN_OUTBOUND_SHIELD_ONLY);
+                          get_scanner_block_time(JUNK_FILTER_BLOCK_TIME), reason, BAN_IGNORE_SHIELD);
 }
 #endif
 #if defined(ENABLE_UDP_JUNK_FILTER) && (UDP_JUNK_BLOCK_TIME > 0)
 static __always_inline void udp_junk_block_src(struct iphdr* iph, struct ipv6hdr* iph6, const u128* src_ip6, const u128* dst_ip6, u64 now, u8 protocol, u16 sport, u16 dport, xdp_reason_t reason)
 {
     block_src_with_log_ex(iph, iph6, src_ip6, dst_ip6, now, protocol, sport, dport, 0,
-                          get_scanner_block_time(UDP_JUNK_BLOCK_TIME), reason, BAN_OUTBOUND_SHIELD_ONLY);
+                          get_scanner_block_time(UDP_JUNK_BLOCK_TIME), reason, BAN_IGNORE_SHIELD);
 }
 #endif
 
@@ -506,15 +505,15 @@ static __always_inline int abuse_strike_update(void *map, const void *key, u32 w
     return (weight >= threshold) ? (int)weight : 0;
 }
 
-#define ABUSE_OUTBOUND_SHIELD_ONLY (1U << 31)
+#define ABUSE_IGNORE_SHIELD (1U << 31)
 
 // Scorers return zero to continue, a negative value during retry backoff,
 // or the positive score to report when attempting a ban.
 static __noinline int abuse_score4(u32 saddr, u32 weight_and_syn, u64 now)
 {
     if (is_non_blockable_src4(saddr)) return 0;
-    if (is_peer_shielded(&map_allow_ip, &saddr, (weight_and_syn & ABUSE_OUTBOUND_SHIELD_ONLY) != 0, now)) return 0;
-    return abuse_strike_update(&map_abuse, &saddr, weight_and_syn & ~ABUSE_OUTBOUND_SHIELD_ONLY, now);
+    if (!(weight_and_syn & ABUSE_IGNORE_SHIELD) && is_peer_shielded(&map_allow_ip, &saddr, now)) return 0;
+    return abuse_strike_update(&map_abuse, &saddr, weight_and_syn & ~ABUSE_IGNORE_SHIELD, now);
 }
 
 static __noinline int abuse_ban4(u64 addrs, u64 now, u64 ports_proto_len, int score)
@@ -536,8 +535,8 @@ static __noinline int abuse_ban4(u64 addrs, u64 now, u64 ports_proto_len, int sc
 static __noinline int abuse_score6(const u128 *src_ip6, u32 weight_and_syn, u64 now)
 {
     if (is_non_blockable_src6(src_ip6)) return 0;
-    if (is_peer_shielded(&map_allow_ip6, src_ip6, (weight_and_syn & ABUSE_OUTBOUND_SHIELD_ONLY) != 0, now)) return 0;
-    return abuse_strike_update(&map_abuse6, src_ip6, weight_and_syn & ~ABUSE_OUTBOUND_SHIELD_ONLY, now);
+    if (!(weight_and_syn & ABUSE_IGNORE_SHIELD) && is_peer_shielded(&map_allow_ip6, src_ip6, now)) return 0;
+    return abuse_strike_update(&map_abuse6, src_ip6, weight_and_syn & ~ABUSE_IGNORE_SHIELD, now);
 }
 
 static __noinline int abuse_ban6(const u128 *src_ip6, const u128 *dst_ip6, u64 now,
@@ -626,9 +625,6 @@ static __always_inline void abuse_refund_empty(abuse_state_t *st, u64 now, u16 c
 static __always_inline void abuse_empty_conn_impl(void *map, void *shield_map, const void *key, int had_data)
 {
     u64 now = bpf_ktime_get_coarse_ns();
-    shield_value_t *shield = bpf_map_lookup_elem(shield_map, key);
-    if (shield && now < *(const volatile u64 *)&shield->outbound_expires) return;
-
     if (had_data)
     {
         abuse_refund_empty(bpf_map_lookup_elem(map, key), now, ABUSE_WEIGHT_EMPTY_CONN);
@@ -638,6 +634,7 @@ static __always_inline void abuse_empty_conn_impl(void *map, void *shield_map, c
     int score = abuse_strike_update(map, key, (2U << 16) | ABUSE_WEIGHT_EMPTY_CONN, now);
     if (score > 0)
     {
+        shield_value_t *shield = bpf_map_lookup_elem(shield_map, key);
         if (shield) __sync_lock_test_and_set(&shield->inbound.expires, 0);
 #ifdef ENABLE_ALLOW_CACHE
 #ifdef ENABLE_IPV6
@@ -673,15 +670,15 @@ static __always_inline int abuse_pending_ban(struct iphdr *iph, struct ipv6hdr *
 static __always_inline int abuse_drop(stats_t *stats, struct iphdr *iph, struct ipv6hdr *iph6,
                                       const u128 *src_ip6, const u128 *dst_ip6, u64 now,
                                       u8 protocol, u16 sport_host, u16 dport_host,
-                                      u16 weight, int is_syn, int outbound_only)
+                                      u16 weight, int is_syn, int ignore_shield)
 {
 #ifndef ENABLE_IPV6
     (void)iph6;
     (void)src_ip6;
     (void)dst_ip6;
 #endif
-    u32 packed = (outbound_only ? ABUSE_OUTBOUND_SHIELD_ONLY : 0U) | ((u32)(is_syn ? 1U : 0U) << 16) | weight;
-    u8 ban_flag = outbound_only ? BAN_OUTBOUND_SHIELD_ONLY : BAN_DEFAULT;
+    u32 packed = (ignore_shield ? ABUSE_IGNORE_SHIELD : 0U) | ((u32)(is_syn ? 1U : 0U) << 16) | weight;
+    u8 ban_flag = ignore_shield ? BAN_IGNORE_SHIELD : BAN_DEFAULT;
     int rc = 0;
     if (iph)
     {

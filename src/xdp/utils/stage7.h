@@ -104,7 +104,6 @@ static __always_inline int scan_drop(stats_t *stats, struct iphdr *iph, struct i
                                      const u128 *src_ip6, const u128 *dst_ip6, u64 now,
                                      u8 protocol, u16 src_port, u16 dst_port)
 {
-    if (has_outbound_ip_shield(iph, iph6, src_ip6, now)) return 0;
     u16 port = ntohs(dst_port);
     int triggered = 0;
     if (iph && !is_non_blockable_src4(iph->saddr))
@@ -122,7 +121,7 @@ static __always_inline int scan_drop(stats_t *stats, struct iphdr *iph, struct i
     enum block_result result = block_src_with_log_ex(iph, iph6, src_ip6, dst_ip6, now, protocol,
                                                      ntohs(src_port), port, PORT_SCAN_STRIKES,
                                                      get_scanner_block_time(PORT_SCAN_BLOCK_TIME),
-                                                     XDP_REASON_DROP_PORT_SCAN, BAN_OUTBOUND_SHIELD_ONLY);
+                                                     XDP_REASON_DROP_PORT_SCAN, BAN_IGNORE_SHIELD);
     if (result == BLOCK_SHIELDED || result == BLOCK_NON_BLOCKABLE) return 0;
     int applied = (result == BLOCK_APPLIED || result == BLOCK_ALREADY_APPLIED);
     if (applied)
