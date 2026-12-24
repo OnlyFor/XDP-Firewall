@@ -341,26 +341,34 @@ static __always_inline u64 touch_inbound_shield(void *map, const void *ip, u64 n
     return id;
 }
 
-static __noinline int allow_cache_insert4(u32 src_ip, u32 dst_ip, u64 ports_proto, u64 now, allow_value_t *entry)
+static __always_inline int insert_cached_tuple(void *flows, void *shields, void *udp_ids, void *blocks,
+                                               const void *key, const void *ip, u8 protocol,
+                                               u64 now, allow_value_t *entry)
 {
-    allow_key4_t akey;
-    init_allow_key4(&akey, src_ip, dst_ip, ports_proto);
-
-    if (akey.protocol == IPPROTO_TCP)
+    if (protocol == IPPROTO_TCP)
     {
-        entry->admission_id = touch_inbound_shield(&map_allow_ip, &akey.src_ip, now, entry);
-        if (entry->admission_id && block_active(bpf_map_lookup_elem(&map_block, &akey.src_ip), now))
+        entry->admission_id = touch_inbound_shield(shields, ip, now, entry);
+        if (entry->admission_id && block_active(bpf_map_lookup_elem(blocks, ip), now))
         {
-            bpf_map_delete_elem(&map_allow_ip, &akey.src_ip);
+            bpf_map_delete_elem(shields, ip);
             return 0;
         }
     }
     else
     {
-        entry->admission_id = bind_udp_admission(&map_udp_id, &map_block, &akey.src_ip, entry->admission_id, now);
+        entry->admission_id = bind_udp_admission(udp_ids, blocks, ip, entry->admission_id, now);
     }
     if (!entry->admission_id) return 0;
-    return bpf_map_update_elem(&map_allow, &akey, entry, BPF_ANY) == 0;
+    return bpf_map_update_elem(flows, key, entry, BPF_ANY) == 0;
+}
+
+static __noinline int allow_cache_insert4(u32 src_ip, u32 dst_ip, u64 ports_proto, u64 now, allow_value_t *entry)
+{
+    allow_key4_t akey;
+    init_allow_key4(&akey, src_ip, dst_ip, ports_proto);
+
+    return insert_cached_tuple(&map_allow, &map_allow_ip, &map_udp_id, &map_block,
+                               &akey, &akey.src_ip, akey.protocol, now, entry);
 }
 
 #ifdef ENABLE_IPV6
@@ -379,21 +387,8 @@ static __noinline int allow_cache_insert6(const u128 *src_ip6, const u128 *dst_i
     allow_key6_t akey6;
     init_allow_key6(&akey6, src_ip6, dst_ip6, ports_proto);
 
-    if (akey6.protocol == IPPROTO_TCP)
-    {
-        entry->admission_id = touch_inbound_shield(&map_allow_ip6, &akey6.src_ip6, now, entry);
-        if (entry->admission_id && block_active(bpf_map_lookup_elem(&map_block6, &akey6.src_ip6), now))
-        {
-            bpf_map_delete_elem(&map_allow_ip6, &akey6.src_ip6);
-            return 0;
-        }
-    }
-    else
-    {
-        entry->admission_id = bind_udp_admission(&map_udp_id6, &map_block6, &akey6.src_ip6, entry->admission_id, now);
-    }
-    if (!entry->admission_id) return 0;
-    return bpf_map_update_elem(&map_allow6, &akey6, entry, BPF_ANY) == 0;
+    return insert_cached_tuple(&map_allow6, &map_allow_ip6, &map_udp_id6, &map_block6,
+                               &akey6, &akey6.src_ip6, akey6.protocol, now, entry);
 }
 #endif
 #endif

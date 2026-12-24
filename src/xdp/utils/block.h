@@ -183,6 +183,12 @@ static __always_inline enum block_result ban_source6(const u128 *ip, u64 until, 
 }
 #endif
 
+static __always_inline int is_peer_shielded(void *map, const void *key, int outbound_only, u64 now)
+{
+    shield_value_t *shield = bpf_map_lookup_elem(map, key);
+    return outbound_only ? outbound_shield_valid(shield, now) : shield_valid(shield, now);
+}
+
 // Prefilter ban reasons reuse xdp_reason_t from common/reasons.h (passed as negative filter_id = -(int)reason in log events).
 // Split slow paths into __noinline IPv4/IPv6 subprograms to avoid inlining ~18 times across Stage 5/6/7 and bloating stack/insns.
 #if (defined(ENABLE_TCP_JUNK_FILTER) && (JUNK_FILTER_BLOCK_TIME > 0)) || \
@@ -218,16 +224,10 @@ __noinline int block_src4_with_log(
     {
         return BLOCK_NON_BLOCKABLE;
     }
-    if (!(flags & BAN_IGNORE_SHIELD))
+    if (!(flags & BAN_IGNORE_SHIELD) &&
+        is_peer_shielded(&map_allow_ip, &saddr, (flags & BAN_OUTBOUND_SHIELD_ONLY) != 0, now))
     {
-        shield_value_t *allow_exp = bpf_map_lookup_elem(&map_allow_ip, &saddr);
-        int shielded = (flags & BAN_OUTBOUND_SHIELD_ONLY)
-                     ? outbound_shield_valid(allow_exp, now)
-                     : shield_valid(allow_exp, now);
-        if (shielded)
-        {
-            return BLOCK_SHIELDED;
-        }
+        return BLOCK_SHIELDED;
     }
 
     u64 expire = now + (block_sec * NANO_TO_SEC);
@@ -279,6 +279,8 @@ __noinline int block_src4_with_log(
 }
 
 #ifdef ENABLE_IPV6
+_Static_assert(XDP_REASON_MAX <= 0xFF, "XDP_REASON_MAX exceeds IPv6 8-bit packed reason");
+
 static __noinline enum block_result block_src6_with_log(
     const u128 *src_ip6,
     const u128 *dst_ip6,
@@ -291,16 +293,10 @@ static __noinline enum block_result block_src6_with_log(
         return BLOCK_NON_BLOCKABLE;
     }
     u8 flags = ports_proto_len >> 56;
-    if (!(flags & BAN_IGNORE_SHIELD))
+    if (!(flags & BAN_IGNORE_SHIELD) &&
+        is_peer_shielded(&map_allow_ip6, src_ip6, (flags & BAN_OUTBOUND_SHIELD_ONLY) != 0, now))
     {
-        shield_value_t *allow_exp6 = bpf_map_lookup_elem(&map_allow_ip6, src_ip6);
-        int shielded = (flags & BAN_OUTBOUND_SHIELD_ONLY)
-                     ? outbound_shield_valid(allow_exp6, now)
-                     : shield_valid(allow_exp6, now);
-        if (shielded)
-        {
-            return BLOCK_SHIELDED;
-        }
+        return BLOCK_SHIELDED;
     }
 
     u64 block_sec = (u64)(pps_sec_reason & 0xFFFFFFULL);
@@ -521,11 +517,7 @@ static __always_inline int abuse_strike_update(void *map, const void *key, u32 w
 static __noinline int abuse_score4(u32 saddr, u32 weight_and_syn, u64 now)
 {
     if (is_non_blockable_src4(saddr)) return 0;
-    shield_value_t *allow_exp = bpf_map_lookup_elem(&map_allow_ip, &saddr);
-    int shielded = (weight_and_syn & ABUSE_OUTBOUND_SHIELD_ONLY)
-                 ? outbound_shield_valid(allow_exp, now)
-                 : shield_valid(allow_exp, now);
-    if (shielded) return 0;
+    if (is_peer_shielded(&map_allow_ip, &saddr, (weight_and_syn & ABUSE_OUTBOUND_SHIELD_ONLY) != 0, now)) return 0;
     return abuse_strike_update(&map_abuse, &saddr, weight_and_syn & ~ABUSE_OUTBOUND_SHIELD_ONLY, now);
 }
 
@@ -548,11 +540,7 @@ static __noinline int abuse_ban4(u64 addrs, u64 now, u64 ports_proto_len, int sc
 static __noinline int abuse_score6(const u128 *src_ip6, u32 weight_and_syn, u64 now)
 {
     if (is_non_blockable_src6(src_ip6)) return 0;
-    shield_value_t *allow_exp6 = bpf_map_lookup_elem(&map_allow_ip6, src_ip6);
-    int shielded = (weight_and_syn & ABUSE_OUTBOUND_SHIELD_ONLY)
-                 ? outbound_shield_valid(allow_exp6, now)
-                 : shield_valid(allow_exp6, now);
-    if (shielded) return 0;
+    if (is_peer_shielded(&map_allow_ip6, src_ip6, (weight_and_syn & ABUSE_OUTBOUND_SHIELD_ONLY) != 0, now)) return 0;
     return abuse_strike_update(&map_abuse6, src_ip6, weight_and_syn & ~ABUSE_OUTBOUND_SHIELD_ONLY, now);
 }
 
