@@ -714,6 +714,44 @@ static void audit_outbound_port_traps(const config__t *cfg, const audit_local_ip
 }
 #endif
 
+static void audit_default_pass_mode(const config__t *cfg, const audit_local_ips_t *local_ips)
+{
+    int has_selective_allow = 0;
+    int has_catchall = 0;
+
+    for (int i = 0; i < cfg->filters_cnt; i++)
+    {
+        const filter_rule_cfg_t *f = &cfg->filters[i];
+        if (!f->set || !f->enabled) continue;
+
+        int unconditional = !rule_has_rate_cond(f) && !rule_has_ip_hdr_cond(f) &&
+                            f->tcp.enabled != 1 && f->udp.enabled != 1 && f->icmp.enabled != 1;
+        int fam = filter_ip_version(f);
+        int covers_all = unconditional && fam == 0 &&
+                         ipv4_field_is_wildcard(f->ip.src_ip) &&
+                         dst4_targets_local(f->ip.dst_ip, local_ips)
+#ifdef ENABLE_IPV6
+                         && !f->ip.src_ip6 && dst6_targets_local(f->ip.dst_ip6, local_ips)
+#endif
+                         ;
+        if (covers_all)
+        {
+            has_catchall = 1;
+            break;
+        }
+        if (f->action == 1)
+        {
+            has_selective_allow = 1;
+        }
+    }
+
+    if (has_selective_allow && !has_catchall)
+    {
+        audit_info("Rules contain selective ALLOW entries without a trailing catch-all DROP; "
+                   "unmatched traffic defaults to PASS (add a trailing action = 0 rule for default-deny).");
+    }
+}
+
 static void audit_catchall_icmp(const config__t *cfg, const audit_local_ips_t *local_ips, int *warnings)
 {
     int checked_v4 = 0;
@@ -1357,6 +1395,7 @@ int audit_filters(const config__t *cfg, u8 *dead)
 
     audit_rule_semantics(cfg, &warnings);
     audit_catchall_icmp(cfg, &local_ips, &warnings);
+    audit_default_pass_mode(cfg, &local_ips);
 
 #if defined(ENABLE_ABUSE_HALF_SYN) && defined(ENABLE_QUIC_PREFILTER)
 #define QUIC_PORT_ENTRY(p, ...) { .port = (p) },

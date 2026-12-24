@@ -810,6 +810,73 @@ static void notify_active_status(int ready, int failed, int my_ips_stale, int st
     notify_service(buf);
 }
 
+#ifdef ENABLE_OUTBOUND_BYPASS
+// Check /proc/net/tcp{,6} for non-loopback LISTEN sockets inside OUTBOUND_PORT_MIN..MAX.
+static void scan_proc_tcp_listeners(const char *path, int is_v6, int *warnings)
+{
+    FILE *f = fopen(path, "r");
+    if (!f)
+        return;
+
+    char line[512];
+    if (!fgets(line, sizeof(line), f)) // skip header
+    {
+        fclose(f);
+        return;
+    }
+
+    int reported = 0;
+    while (fgets(line, sizeof(line), f))
+    {
+        char local_tok[96] = {0};
+        unsigned int state = 0;
+        if (sscanf(line, " %*u: %95s %*s %x", local_tok, &state) != 2)
+            continue;
+        if (state != 0x0AU) // TCP_LISTEN
+            continue;
+
+        unsigned int port = 0;
+        if (!is_v6)
+        {
+            unsigned int ip4 = 0;
+            if (sscanf(local_tok, "%8x:%x", &ip4, &port) != 2)
+                continue;
+            if ((ntohl(ip4) >> 24) == 127U)
+                continue;
+        }
+        else
+        {
+            unsigned int w0 = 0, w1 = 0, w2 = 0, w3 = 0;
+            if (sscanf(local_tok, "%8x%8x%8x%8x:%x", &w0, &w1, &w2, &w3, &port) != 5)
+                continue;
+            if (w0 == 0 && w1 == 0 && w2 == 0 && w3 == htonl(1U))
+                continue; // ::1
+            if (w0 == 0 && w1 == 0 && w2 == htonl(0xFFFFU) && (ntohl(w3) >> 24) == 127U)
+                continue; // ::ffff:127.0.0.0/8
+        }
+
+        if (port >= OUTBOUND_PORT_MIN && port <= OUTBOUND_PORT_MAX)
+        {
+            fprintf(stderr,
+                    "[WARNING] [audit] Host %s TCP LISTEN socket on port %u overlaps compiled "
+                    "OUTBOUND_PORT_MIN..MAX (%d..%d): inbound traffic on this port cannot use "
+                    "ALLOW_CACHE/PORT_SCAN and outbound connections may hit EADDRINUSE.\n",
+                    is_v6 ? "IPv6" : "IPv4", port, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX);
+            (*warnings)++;
+            if (++reported >= 8)
+                break;
+        }
+    }
+    fclose(f);
+}
+
+static void audit_outbound_tcp_listeners(int *warnings)
+{
+    scan_proc_tcp_listeners("/proc/net/tcp", 0, warnings);
+    scan_proc_tcp_listeners("/proc/net/tcp6", 1, warnings);
+}
+#endif
+
 int main(int argc, char *argv[])
 {
     int ret;
@@ -967,6 +1034,7 @@ int main(int argc, char *argv[])
                 notices++;
             }
 #endif
+            audit_outbound_tcp_listeners(&warnings);
         }
 #endif
         if (access(XDP_OBJ_PATH, R_OK) != 0)

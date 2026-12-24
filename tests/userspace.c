@@ -308,14 +308,32 @@ static void test_cache_rate_warning(void)
 #endif
     drop->enabled = 0;
     warn_cache_rate_conflicts(&cfg);
-    assert(!fflush(stderr) && ftell(log) == 0);
+    assert(!fflush(stderr));
+    rewind(log);
+    char line[512];
+    int saw_default_pass_info = 0;
+    while (fgets(line, sizeof(line), log))
+    {
+        assert(strstr(line, "[WARNING]") == NULL);
+        if (strstr(line, "without a trailing catch-all DROP"))
+            saw_default_pass_info = 1;
+    }
+    assert(saw_default_pass_info);
+    long before_warn = ftell(log);
     drop->enabled = 1;
     assert(audit_config(&cfg) == 1); // equality can still hit the cache
     assert(!fflush(stderr) && dup2(saved, STDERR_FILENO) >= 0);
-    rewind(log);
-    char line[512];
-    assert(fgets(line, sizeof(line), log) && strstr(line, "Filter #1 rate DROP"));
-    assert(!fgets(line, sizeof(line), log));
+    assert(fseek(log, before_warn, SEEK_SET) == 0);
+    int saw_rate_warn = 0;
+    while (fgets(line, sizeof(line), log))
+    {
+        if (strstr(line, "[WARNING]"))
+        {
+            assert(strstr(line, "Filter #1 rate DROP") != NULL);
+            saw_rate_warn++;
+        }
+    }
+    assert(saw_rate_warn == 1);
     fclose(log);
     close(saved);
 }
