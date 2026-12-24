@@ -2,7 +2,7 @@
 
 # Packet lifecycle and branch decisions
 
-Follow one frame through [prog.c](../src/xdp/prog.c) at `08887e4`. The trees use pseudocode and [reason names](../src/common/reasons.h) without `XDP_REASON_`. Read top to bottom until a verdict. `XDP_CONTINUE` stays inside the program. The separate `sock_ops` program updates state for later packets.
+Follow one frame through [prog.c](../src/xdp/prog.c) at `58c434c`. The trees use pseudocode and [reason names](../src/common/reasons.h) without `XDP_REASON_`. Read top to bottom until a verdict. `XDP_CONTINUE` stays inside the program. The separate `sock_ops` program updates state for later packets.
 
 Values follow the default build and balanced profile. Check [configuration](../src/common/config.h), [derived switches](../src/common/config_check.h), [architecture](architecture.md) and the [reverse call index](hotspot_callchains.md) for variants and shared helpers.
 
@@ -182,6 +182,8 @@ Outside the NDP branch accept types 128, 129 and 2 with code 0, type 1 with 0–
 
 Stages 5A–C after bounds checking depend on `ENABLE_TCP_JUNK_FILTER`. Junk destinations exclude SYN+ACK, hot and exempt ports. SYN conflicts with FIN/RST/URG. With bypass enabled, SYN+ACK outside the outbound range drops, as does AE+ECE on remaining SYN+ACKs. SYN without ACK rejects CWR without ECE. Only marked junk branches attempt bans, ignoring both shields.
 
+With outbound bypass disabled, the TCP and UDP junk destination exemption requires source port 53 and destination port ≥1024. The SYN+ACK reflection check then rejects destinations below 1024 except port 53.
+
 ```text
 [Stage 5A: TCP Step 0–1] if (protocol == IPPROTO_TCP)
 ├── if (l4_len<20 || tcph+1>data_end || doff<5 || doff*4>l4_len || tcph+doff*4>data_end)
@@ -204,7 +206,7 @@ Stages 5A–C after bounds checking depend on `ENABLE_TCP_JUNK_FILTER`. Junk des
 
 ## Stage 5B · SYN options and data
 
-[prog.c:289](../src/xdp/prog.c#L289) · [prefilter.h:407](../src/xdp/utils/prefilter.h#L407) · [prefilter.h:655](../src/xdp/utils/prefilter.h#L655) · [block.h:670](../src/xdp/utils/block.h#L670)
+[prog.c:289](../src/xdp/prog.c#L289) · [prefilter.h:407](../src/xdp/utils/prefilter.h#L407) · [prefilter.h:655](../src/xdp/utils/prefilter.h#L655) · [block.h:707](../src/xdp/utils/block.h#L707)
 
 Pure SYN means SYN without ACK/RST/FIN. Require options and MSS (length 4, value ≥256). Stop at EOL, skip NOP, validate lengths and reject SACK blocks. Default modern-option check accepts WS (3), SACK permitted (2), TS (10) or TFO. Kind 34 accepts length 2 (request only) or even 6–18 (cookie). Kind 254 with F989 and even 8–20 also marks a cookie. Other well-framed unknown options are skipped. Only cookie form permits data. Malformed scoring ignores both shields.
 
@@ -323,7 +325,7 @@ Look up the current network namespace and release socket references after classi
 
 ## Fast Path B · Unconnected UDP
 
-[prog.c:381](../src/xdp/prog.c#L381) · [stage7.h:522](../src/xdp/utils/stage7.h#L522) · [rl.c:126](../src/xdp/utils/rl.c#L126)
+[prog.c:381](../src/xdp/prog.c#L381) · [stage7.h:523](../src/xdp/utils/stage7.h#L523) · [rl.c:126](../src/xdp/utils/rl.c#L126)
 
 `ENABLE_OUTBOUND_UDP_UNCONN` handles UDP CLOSE. The local port bucket (24k PPS or 30 MB/s) is checked before LRU work and charged only after source and flow limits pass. Deferred decisions skip that charge and Fast Path C. If the source exceeds its limit, exported flow rates stay zero. No IP shield is issued.
 
@@ -365,9 +367,11 @@ Flow rates key on source IP, both ports and protocol. Cache keys add destination
 
 ## Stage 7.1–7.3 · Rules and deferred decisions
 
-[prog.c:488](../src/xdp/prog.c#L488) · [rule.c:12](../src/xdp/utils/rule.c#L12) · [stage7.h:646](../src/xdp/utils/stage7.h#L646) · [stage7.h:15](../src/xdp/utils/stage7.h#L15)
+[prog.c:488](../src/xdp/prog.c#L488) · [rule.c:12](../src/xdp/utils/rule.c#L12) · [stage7.h:647](../src/xdp/utils/stage7.h#L647) · [stage7.h:15](../src/xdp/utils/stage7.h#L15)
 
 Stop at the first missing, unset or matching slot. Rate minima and length/TTL bounds are inclusive. IPv4 uses CIDR, IPv6 exact addresses, traffic class and hop limit. Match TCP, else UDP, else ICMP if enabled. `matched_id` is `config_idx`. Explicit source requires IPv4 prefix >0 or an IPv6 source predicate. Deferred traffic uses only this ALLOW exception. Default confirmation requires hard excess in consecutive source windows ≥1000 ms apart. A failed write attempts claim rollback, cancellation or a non-blockable source falls back to soft drop. Stage 7.3 clears only inbound expiry.
+
+`RULE_IS_EXPLICIT_SRC_ALLOW` requires a match, a nonzero action and an explicit source condition. Deferred UDP uses it in 7.2 and returns there. The ordinary path saves the result in 7.3 for use in 7.5.
 
 ```text
 [Stage 7.1] process_rule
@@ -378,24 +382,24 @@ Stop at the first missing, unset or matching slot. Rate minima and length/TTL bo
 └── if (generation != policy_generation()) ──► XDP_DROP [DROP_POLICY_SWITCH]
 
 [Stage 7.2] if (unconn_rl_defer) ──► finish_outbound_udp_unconn_defer()
-├── if (rule.matched && rule.action!=0 && rule.has_src_ip)
+├── if (RULE_IS_EXPLICIT_SRC_ALLOW(rule))
 │     └── XDP_PASS [ALLOW_OUTBOUND_UNCONN]
 ├── if (unconn_rl_defer == UNCONN_UDP_RL_DEFER_HARD)
 │     ├── (#ifdef ENABLE_UDP_UNCONN_CONFIRM) recheck hard limit + claim_udp_ban()
 │     │     └── no claim ──► goto drop_only
 │     ├── block_src_with_log_ex(..., BAN_IGNORE_SHIELD | BAN_REVOKE_ON_FAILURE [| BAN_CHECK_UDP_CLAIM])
 │     ├── if (BLOCK_FAILED) ──► optional rollback_udp_ban() ──► XDP_DROP [DROP_UDP_UNCONN_HARD_FAILED]
-│     └── if (BLOCK_APPLIED || BLOCK_ALREADY_APPLIED) ──► XDP_DROP [DROP_UDP_UNCONN_HARD]
+│     └── if (BLOCK_RESULT_IS_APPLIED(result)) ──► XDP_DROP [DROP_UDP_UNCONN_HARD]
 └── drop_only ──► XDP_DROP [DROP_UDP_UNCONN_SOFT]
 
 [Stage 7.3] source ALLOW / revocation
-├── explicit_src_allow = rule.matched && rule.action && rule.has_src_ip
+├── explicit_src_allow = RULE_IS_EXPLICIT_SRC_ALLOW(&rule)
 └── if (allow_ip_over_rate && !explicit_src_allow) ──► revoke_inbound_allow_shield()
 ```
 
 ## Stage 7.4 · Rule DROP
 
-[prog.c:565](../src/xdp/prog.c#L565) · [stage7.h:788](../src/xdp/utils/stage7.h#L788) · [stage7.h:103](../src/xdp/utils/stage7.h#L103)
+[prog.c:565](../src/xdp/prog.c#L565) · [stage7.h:789](../src/xdp/utils/stage7.h#L789) · [stage7.h:103](../src/xdp/utils/stage7.h#L103)
 
 Skip non-blockable sources before writing. Shielded packets still drop. A scan verdict returns before rule logging and counting. Otherwise count by bank + config index. A new ban logs directly when enabled. Already applied bans suppress logs. Other outcomes use one-second sampling with a separate failure slot.
 
@@ -413,18 +417,18 @@ Skip non-blockable sources before writing. Shielded packets still drop. A scan v
 
 ## Stage 7.5A · Exemptions and limits
 
-[prog.c:576](../src/xdp/prog.c#L576) · [stage7.h:343](../src/xdp/utils/stage7.h#L343) · [stage7.h:140](../src/xdp/utils/stage7.h#L140) · [block.h:649](../src/xdp/utils/block.h#L649)
+[prog.c:576](../src/xdp/prog.c#L576) · [stage7.h:344](../src/xdp/utils/stage7.h#L344) · [stage7.h:140](../src/xdp/utils/stage7.h#L140) · [block.h:686](../src/xdp/utils/block.h#L686)
 
 Explicit source ALLOW attempts to refund pending empty points, retires a live tuple on pure SYN and skips remaining guards. Otherwise retire only after limits. Above 40 PPS, shielded or non-blockable results use the soft reason. Above 200 ignore both shields and request revocation on write failure. A failed ban still uses the hard reason. Pending drain checks any saturated live score across protocols.
 
 ```text
 [Stage 7.5A: check_allow_guards()]
-├── if (exempt_per_ip_rl)
+├── if (explicit_src_allow)
 │     ├── (#ifdef ENABLE_ABUSE_EMPTY_CONN) abuse_refund_empty(..., 65535)
 │     ├── if (is_pure_syn) ──► retire_syn_allow_cache()
 │     └── return XDP_CONTINUE
 │
-├── check_per_ip_syn_icmp_rl()
+├── check_handshake_icmp_rl()
 │     ├── if (is_pure_syn || is_quic_initial)
 │     │     ├── if (syn_global_rl_check() > 2000) ──► XDP_DROP [DROP_TCP_SYN_GLOBAL_RL / DROP_UDP_QUIC_GLOBAL_RL]
 │     │     ├── syn_pps = syn_ip_rl_check4/6()
@@ -443,7 +447,7 @@ Explicit source ALLOW attempts to refund pending empty points, retires a live tu
 
 ## Stage 7.5B · Inbound sockets
 
-[prog.c:581](../src/xdp/prog.c#L581) · [stage7.h:394](../src/xdp/utils/stage7.h#L394) · [inbound.h:20](../src/xdp/utils/inbound.h#L20)
+[prog.c:581](../src/xdp/prog.c#L581) · [stage7.h:395](../src/xdp/utils/stage7.h#L395) · [inbound.h:20](../src/xdp/utils/inbound.h#L20)
 
 Only ESTABLISHED ACK without SYN/RST/FIN returns NORMAL here. LISTEN pure SYN becomes LISTEN_SYN. A non-FIN ACK without SYN/RST can pass a SYN cookie check on IPv4 IHL 5 or IPv6. Other listener ACKs without SYN/RST compete for the orphan budget, as do equivalent packets without a socket. Missing-socket pure SYN stays eligible for closed-port PASS. Scans include ephemeral pure SYN here. Half-SYN scoring requires positive rule TTL within cache limits and active refunds.
 
@@ -466,7 +470,7 @@ Only ESTABLISHED ACK without SYN/RST/FIN returns NORMAL here. LISTEN pure SYN be
 │     ├── if (!ephemeral && abuse_drop(..., weight=+2, is_syn=0, ignore_shield=0)) ──► XDP_DROP [DROP_ABUSE_STRIKE / DROP_ABUSE_STRIKE_FAILED]
 │     └── XDP_DROP [DROP_TCP_NO_SOCK]
 │
-└── if (inbound_state == INBOUND_TCP_LISTEN_SYN && shield_ttl && sockops_refund_active())
+└── if (inbound_state == INBOUND_TCP_LISTEN_SYN && eligible_allow_ttl && sockops_refund_active())
       └── if (abuse_drop(..., weight=+2, is_syn=1, ignore_shield=0)) ──► XDP_DROP [DROP_ABUSE_STRIKE / DROP_ABUSE_STRIKE_FAILED]
 ```
 
@@ -492,7 +496,7 @@ A second generation change here suppresses insertion only. TCP binds an inbound 
 
 ## sock_ops · Asynchronous callbacks
 
-[prog.c:744](../src/xdp/prog.c#L744) · [prog.c:696](../src/xdp/prog.c#L696) · [block.h:572](../src/xdp/utils/block.h#L572) · [block.h:625](../src/xdp/utils/block.h#L625)
+[prog.c:744](../src/xdp/prog.c#L744) · [prog.c:696](../src/xdp/prog.c#L696) · [block.h:609](../src/xdp/utils/block.h#L609) · [block.h:662](../src/xdp/utils/block.h#L662)
 
 With `ENABLE_SOCKOPS` and attachment, passive establishment requests close notifications for empty scoring and refunds up to two pending SYN points when enabled. Active establishment can warm the outbound shield. Close scoring ignores both shields. Threshold revocation leaves outbound expiry intact. A later eligible Stage 7.5A visit may install the ban. A refund, expiry or earlier verdict can intervene.
 

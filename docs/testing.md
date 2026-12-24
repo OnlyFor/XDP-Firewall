@@ -46,6 +46,12 @@ For differential packet tests, build any of `tests/packets_outbound.c`, `tests/p
 * `sh tests/check-variants.sh` (and `BPF_CPU=v3 sh tests/check-variants.sh`) — verifies seven additional feature combinations with kernel verifier checks, including builds without logging or dynamic rules.
 * `sh tests/check-policy-maps.sh` — requires BPF privileges; verifies writer exclusion, interrupted staging, rollback on read-only map handles, and `map_sockops_active` persistence.
 
+### Comparing data plane refactors
+
+Keep the kernel, Clang, BPF ISA, memory tier and configuration fixed. Run `make check-verifier` on each revision with separate `BUILD_DIR` values. Compare `verified_insns` (verifier work), `xlated_slots` (loaded instruction slots), `jit_bytes` and peak stack per variant. Use `llvm-objdump -dr` to compare instructions and relocations, ignoring the file path in the output. Debug line changes can alter the ELF file.
+
+With Clang 19.1.7, WSL2 Linux 6.18.58.1 and the default v4 build, `9429618` and `58c434c` had identical metrics in all four variants. Peak stack was 464 B for `bpf_for` and 496 B for `bpf_loop`, leaving only 16 B in the latter. These measurements are environment-specific.
+
 ## Real Kernel `BPF_PROG_TEST_RUN` Policy Test
 
 To compare raw and pruned policies, cross-protocol bans, and UDP re-admission against real kernel maps without attaching to a NIC or pinning maps:

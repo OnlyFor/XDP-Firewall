@@ -46,6 +46,12 @@ make test-packets-abuse
 * `sh tests/check-variants.sh`（及 `BPF_CPU=v3 sh tests/check-variants.sh`）— 验证另外 7 组特性裁剪变体（含无日志、无动态规则）的内核 verifier 通过性。
 * `sh tests/check-policy-maps.sh` — 需要 BPF 权限；验证写锁互斥、中断回滚与 `map_sockops_active` 持久性。
 
+### 对比数据面重构前后
+
+固定内核、Clang、BPF ISA、内存档位和配置，在两个版本分别运行 `make check-verifier`，使用不同的 `BUILD_DIR` 保存产物。对比每组的 `verified_insns`（验证工作量）、`xlated_slots`（加载后指令槽）、`jit_bytes` 和栈峰值。`llvm-objdump -dr` 可对比指令及重定位，忽略输出中的文件路径。调试行号变化会改变 ELF 文件内容。
+
+在 Clang 19.1.7、WSL2 Linux 6.18.58.1、默认 v4 构建下，`9429618` 与 `58c434c` 的四组指标相同。`bpf_for` 栈峰值 464 B，`bpf_loop` 为 496 B，后者仅余 16 B。此结果只适用于本次环境。
+
 ## 真内核 `BPF_PROG_TEST_RUN` 策略测试
 
 在真实内核 Map 上对比原始与剪枝策略、跨协议封禁及 UDP 重新准入（不挂载网卡、不 pin Map）：

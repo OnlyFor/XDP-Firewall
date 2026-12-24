@@ -2,7 +2,7 @@
 
 # 数据包全生命周期与分支决策流转图
 
-沿 [prog.c](../../src/xdp/prog.c) 跟踪一帧报文，源码基线为 `08887e4`。图中使用伪代码，[原因码](../../src/common/reasons.h) 省略 `XDP_REASON_`。从上到下读到首个最终判决为止，`XDP_CONTINUE` 只在程序内部传递。独立的 `sock_ops` 程序更新后续报文使用的状态。
+沿 [prog.c](../../src/xdp/prog.c) 跟踪一帧报文，源码基线为 `58c434c`。图中使用伪代码，[原因码](../../src/common/reasons.h) 省略 `XDP_REASON_`。从上到下读到首个最终判决为止，`XDP_CONTINUE` 只在程序内部传递。独立的 `sock_ops` 程序更新后续报文使用的状态。
 
 数值按默认构建和 balanced 档说明。变体与共用函数见[配置](../../src/common/config.h)、[派生开关](../../src/common/config_check.h)、[架构](architecture.md)和[反向调用索引](hotspot_callchains.md)。
 
@@ -182,6 +182,8 @@ NDP 分支外允许 128、129、2 的 code 0，1 的 0–6，3 的 0–1 和 4 �
 
 边界检查后的 5A–C 依赖 `ENABLE_TCP_JUNK_FILTER`。垃圾目的端口检查跳过 SYN+ACK、热门和豁免端口。SYN 与 FIN/RST/URG 冲突。开启旁路时拒绝出站范围外的 SYN+ACK，其余 SYN+ACK 拒绝 AE 与 ECE 同置。无 ACK 的 SYN 禁止有 CWR 无 ECE。仅图中调用垃圾封禁函数的分支尝试封禁，忽略两类护盾。
 
+关闭出站旁路时，TCP 和 UDP 的垃圾目的端口豁免要求源端口为 53 且目的端口 ≥1024。此时 SYN+ACK 反射检查拒绝目的端口小于 1024 且不等于 53 的包。
+
 ```text
 [Stage 5A: TCP Step 0–1] if (protocol == IPPROTO_TCP)
 ├── if (l4_len<20 || tcph+1>data_end || doff<5 || doff*4>l4_len || tcph+doff*4>data_end)
@@ -204,7 +206,7 @@ NDP 分支外允许 128、129、2 的 code 0，1 的 0–6，3 的 0–1 和 4 �
 
 ## Stage 5B · SYN 选项与载荷
 
-[prog.c:289](../../src/xdp/prog.c#L289) · [prefilter.h:407](../../src/xdp/utils/prefilter.h#L407) · [prefilter.h:655](../../src/xdp/utils/prefilter.h#L655) · [block.h:670](../../src/xdp/utils/block.h#L670)
+[prog.c:289](../../src/xdp/prog.c#L289) · [prefilter.h:407](../../src/xdp/utils/prefilter.h#L407) · [prefilter.h:655](../../src/xdp/utils/prefilter.h#L655) · [block.h:707](../../src/xdp/utils/block.h#L707)
 
 纯 SYN 指置 SYN 且无 ACK/RST/FIN。须带选项和 MSS（长 4，值 ≥256）。遇 EOL 停止，跳过 NOP，检查长度并拒绝 SACK 数据块。默认还需 WS（长 3）、允许 SACK（长 2）、时间戳（长 10）或 TFO。Kind 34 允许长 2（仅请求）或偶数长 6–18（Cookie）。Kind 254 带 F989 且偶数长 8–20 也标记 Cookie。跳过其他长度合法的未知选项。仅 Cookie 形式允许载荷。畸形计分忽略两类护盾。
 
@@ -323,7 +325,7 @@ UDP 长度可小于四层长度。放大源端口检查先于垃圾目的端口�
 
 ## Fast Path B · 未连接 UDP
 
-[prog.c:381](../../src/xdp/prog.c#L381) · [stage7.h:522](../../src/xdp/utils/stage7.h#L522) · [rl.c:126](../../src/xdp/utils/rl.c#L126)
+[prog.c:381](../../src/xdp/prog.c#L381) · [stage7.h:523](../../src/xdp/utils/stage7.h#L523) · [rl.c:126](../../src/xdp/utils/rl.c#L126)
 
 `ENABLE_OUTBOUND_UDP_UNCONN` 处理 UDP CLOSE。先只读检查本地端口桶（24k PPS 或 30 MB/s），单源和单流均通过后才扣算。延迟判决跳过端口扣算与 C 路径。单源超限时导出的单流速率为零。不签发 IP 护盾。
 
@@ -365,9 +367,11 @@ UDP 长度可小于四层长度。放大源端口检查先于垃圾目的端口�
 
 ## Stage 7.1–7.3 · 规则与延迟判决
 
-[prog.c:488](../../src/xdp/prog.c#L488) · [rule.c:12](../../src/xdp/utils/rule.c#L12) · [stage7.h:646](../../src/xdp/utils/stage7.h#L646) · [stage7.h:15](../../src/xdp/utils/stage7.h#L15)
+[prog.c:488](../../src/xdp/prog.c#L488) · [rule.c:12](../../src/xdp/utils/rule.c#L12) · [stage7.h:647](../../src/xdp/utils/stage7.h#L647) · [stage7.h:15](../../src/xdp/utils/stage7.h#L15)
 
 首次缺项、未设置或命中即停止。速率下限与长度、TTL 边界均含等号。IPv4 按 CIDR，IPv6 按精确地址、流量类别和跳数限制。依序选择已启用的 TCP、UDP 或 ICMP 条件。`matched_id` 取 `config_idx`。显式源要求 IPv4 前缀长度大于零或指定 IPv6 源。延迟路径只接受这种 ALLOW 豁免。默认须在连续两个单源窗口硬超限且间隔至少 1000 毫秒。写失败尝试回滚认领，取消或不可封源归为软丢弃。7.3 仅清入站有效期。
+
+`RULE_IS_EXPLICIT_SRC_ALLOW` 同时要求命中、动作非零和显式源条件。延迟 UDP 在 7.2 使用该谓词并直接返回，普通路径在 7.3 保存结果并传给 7.5。
 
 ```text
 [Stage 7.1] process_rule
@@ -378,24 +382,24 @@ UDP 长度可小于四层长度。放大源端口检查先于垃圾目的端口�
 └── if (generation != policy_generation()) ──► XDP_DROP [DROP_POLICY_SWITCH]
 
 [Stage 7.2] if (unconn_rl_defer) ──► finish_outbound_udp_unconn_defer()
-├── if (rule.matched && rule.action!=0 && rule.has_src_ip)
+├── if (RULE_IS_EXPLICIT_SRC_ALLOW(rule))
 │     └── XDP_PASS [ALLOW_OUTBOUND_UNCONN]
 ├── if (unconn_rl_defer == UNCONN_UDP_RL_DEFER_HARD)
 │     ├── (#ifdef ENABLE_UDP_UNCONN_CONFIRM) recheck hard limit + claim_udp_ban()
 │     │     └── no claim ──► goto drop_only
 │     ├── block_src_with_log_ex(..., BAN_IGNORE_SHIELD | BAN_REVOKE_ON_FAILURE [| BAN_CHECK_UDP_CLAIM])
 │     ├── if (BLOCK_FAILED) ──► optional rollback_udp_ban() ──► XDP_DROP [DROP_UDP_UNCONN_HARD_FAILED]
-│     └── if (BLOCK_APPLIED || BLOCK_ALREADY_APPLIED) ──► XDP_DROP [DROP_UDP_UNCONN_HARD]
+│     └── if (BLOCK_RESULT_IS_APPLIED(result)) ──► XDP_DROP [DROP_UDP_UNCONN_HARD]
 └── drop_only ──► XDP_DROP [DROP_UDP_UNCONN_SOFT]
 
 [Stage 7.3] source ALLOW / revocation
-├── explicit_src_allow = rule.matched && rule.action && rule.has_src_ip
+├── explicit_src_allow = RULE_IS_EXPLICIT_SRC_ALLOW(&rule)
 └── if (allow_ip_over_rate && !explicit_src_allow) ──► revoke_inbound_allow_shield()
 ```
 
 ## Stage 7.4 · 规则丢弃
 
-[prog.c:565](../../src/xdp/prog.c#L565) · [stage7.h:788](../../src/xdp/utils/stage7.h#L788) · [stage7.h:103](../../src/xdp/utils/stage7.h#L103)
+[prog.c:565](../../src/xdp/prog.c#L565) · [stage7.h:789](../../src/xdp/utils/stage7.h#L789) · [stage7.h:103](../../src/xdp/utils/stage7.h#L103)
 
 写表前跳过不可封源。受盾保护仍丢包。扫描接管时早于规则日志和计数返回。否则按 bank 加配置索引计数。开启日志时新封直接记录，已有封禁不重复记，其余每秒抽样，失败独立占槽。
 
@@ -413,18 +417,18 @@ UDP 长度可小于四层长度。放大源端口检查先于垃圾目的端口�
 
 ## Stage 7.5A · 豁免与限速
 
-[prog.c:576](../../src/xdp/prog.c#L576) · [stage7.h:343](../../src/xdp/utils/stage7.h#L343) · [stage7.h:140](../../src/xdp/utils/stage7.h#L140) · [block.h:649](../../src/xdp/utils/block.h#L649)
+[prog.c:576](../../src/xdp/prog.c#L576) · [stage7.h:344](../../src/xdp/utils/stage7.h#L344) · [stage7.h:140](../../src/xdp/utils/stage7.h#L140) · [block.h:686](../../src/xdp/utils/block.h#L686)
 
 显式源 ALLOW 尝试退清空连分，纯 SYN 淘汰有效旧缓存后跳过其余守卫。普通路径在限速通过后才淘汰。超过 40 PPS 时受盾或不可封结果改用软原因。超过 200 时忽略双盾且请求写失败撤盾。封禁失败仍记硬原因。待封检查覆盖各协议任一仍有效的满分记录。
 
 ```text
 [Stage 7.5A: check_allow_guards()]
-├── if (exempt_per_ip_rl)
+├── if (explicit_src_allow)
 │     ├── (#ifdef ENABLE_ABUSE_EMPTY_CONN) abuse_refund_empty(..., 65535)
 │     ├── if (is_pure_syn) ──► retire_syn_allow_cache()
 │     └── return XDP_CONTINUE
 │
-├── check_per_ip_syn_icmp_rl()
+├── check_handshake_icmp_rl()
 │     ├── if (is_pure_syn || is_quic_initial)
 │     │     ├── if (syn_global_rl_check() > 2000) ──► XDP_DROP [DROP_TCP_SYN_GLOBAL_RL / DROP_UDP_QUIC_GLOBAL_RL]
 │     │     ├── syn_pps = syn_ip_rl_check4/6()
@@ -443,7 +447,7 @@ UDP 长度可小于四层长度。放大源端口检查先于垃圾目的端口�
 
 ## Stage 7.5B · 入站套接字
 
-[prog.c:581](../../src/xdp/prog.c#L581) · [stage7.h:394](../../src/xdp/utils/stage7.h#L394) · [inbound.h:20](../../src/xdp/utils/inbound.h#L20)
+[prog.c:581](../../src/xdp/prog.c#L581) · [stage7.h:395](../../src/xdp/utils/stage7.h#L395) · [inbound.h:20](../../src/xdp/utils/inbound.h#L20)
 
 此处只有 ESTABLISHED 且带 ACK、不带 SYN/RST/FIN 才提前返回 NORMAL。监听端口纯 SYN 归 LISTEN_SYN。不带 FIN/SYN/RST 的 ACK 在 IPv4 IHL 5 或 IPv6 可验证 SYN Cookie。其余无 SYN/RST 的监听端口 ACK 与无 socket 的同类包共用孤儿预算。无 socket 纯 SYN 仍可按关闭端口放行。此处扫描包含临时端口纯 SYN。半连接计分要求规则 TTL 为正、未超缓存限且退分已启用。
 
@@ -466,7 +470,7 @@ UDP 长度可小于四层长度。放大源端口检查先于垃圾目的端口�
 │     ├── if (!ephemeral && abuse_drop(..., weight=+2, is_syn=0, ignore_shield=0)) ──► XDP_DROP [DROP_ABUSE_STRIKE / DROP_ABUSE_STRIKE_FAILED]
 │     └── XDP_DROP [DROP_TCP_NO_SOCK]
 │
-└── if (inbound_state == INBOUND_TCP_LISTEN_SYN && shield_ttl && sockops_refund_active())
+└── if (inbound_state == INBOUND_TCP_LISTEN_SYN && eligible_allow_ttl && sockops_refund_active())
       └── if (abuse_drop(..., weight=+2, is_syn=1, ignore_shield=0)) ──► XDP_DROP [DROP_ABUSE_STRIKE / DROP_ABUSE_STRIKE_FAILED]
 ```
 
@@ -492,7 +496,7 @@ UDP 长度可小于四层长度。放大源端口检查先于垃圾目的端口�
 
 ## sock_ops · 异步回调
 
-[prog.c:744](../../src/xdp/prog.c#L744) · [prog.c:696](../../src/xdp/prog.c#L696) · [block.h:572](../../src/xdp/utils/block.h#L572) · [block.h:625](../../src/xdp/utils/block.h#L625)
+[prog.c:744](../../src/xdp/prog.c#L744) · [prog.c:696](../../src/xdp/prog.c#L696) · [block.h:609](../../src/xdp/utils/block.h#L609) · [block.h:662](../../src/xdp/utils/block.h#L662)
 
 启用并挂载 `ENABLE_SOCKOPS` 后，被动建连按开关订阅关闭事件并退还最多 2 分半连接分。主动建连可预热出站护盾。关闭计分忽略双盾。达阈值撤销入站授权时保留出站有效期。后续满足条件并到达 7.5A 的包才可能落表，期间可能发生退分、过期或更早判决。
 

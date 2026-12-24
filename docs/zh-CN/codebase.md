@@ -81,12 +81,12 @@
 | [`utils/helpers.h`](../../src/xdp/utils/helpers.h) 与 [`.c`](../../src/xdp/utils/helpers.c) | 本机地址校验（`.rodata.cfg` + 溢出表）、`policy_generation()`、`allow_valid_gen()`、`revoke_udp_admission()`、acquire/release 原子封装，以及按序引入 `pps_rl.h`..`outbound.h`。 |
 | [`utils/prefilter.h`](../../src/xdp/utils/prefilter.h) | **Stage 0 / 2 / 4 / 5 / 6 前置过滤**：ARP 过滤、Stage 2 封禁表与 LPM CIDR、ICMP/ICMPv6 RFC + 内嵌原包 + NDP + 全局双桶限速、TCP 垃圾端口/flags/SYN 选项/AccECN、UDP 放大/垃圾端口/QUIC/WireGuard 粗筛。 |
 | [`utils/stage7.h`](../../src/xdp/utils/stage7.h) | **未连接出站 UDP 限速与 Stage 7 规则后守卫**：未连接出站 UDP（`[unconn]`）Tier 1 软限速与双窗口 Tier 2 硬封禁确认、全局与单 IP SYN/QUIC 限速、单 IP ICMP 限速、排空 `sock_ops` 待落盘封禁、显式 `src_ip` 退清空连分、入站 TCP/UDP socket 检查、`PORT_SCAN`、`HALF_SYN` 与孤儿 ACK 预算（`map_allow`/护盾签发辅助函数定义在 `inbound.h` 并由 `prog.c` 调用）。 |
-| [`utils/block.h`](../../src/xdp/utils/block.h) | 不可封禁源守卫、`map_ban_guard` 互斥锁与 `install_auto_block()`、O(1) `revoke_banned_peer()`、综合 `map_abuse` 计分与 `sock_ops` 退分/空连处理。 |
+| [`utils/block.h`](../../src/xdp/utils/block.h) | 不可封禁源守卫、`map_ban_guard` 互斥锁与 `install_auto_block()`、O(1) `revoke_banned_peer()`、综合 `map_abuse` 计分与 `sock_ops` 退分/空连处理。 封禁事件字段由 `ban_frame_len4/6`、`PACK_BAN_PACKET` 和 `pack_ban_*` 共用编码。 |
 | [`utils/inbound.h`](../../src/xdp/utils/inbound.h) | `bpf_skc_lookup_tcp` + `bpf_tcp_check_syncookie()` 分类、`allow_cache_check4/6()`、`allow_cache_insert4/6()`、单调 `udp_id` 绑定与 `ALLOW_GENERATION_BUSY` TCP 授权发布。 |
 | [`utils/outbound.h`](../../src/xdp/utils/outbound.h) | Fast Path 本机主动出站 TCP（含 `TIME_WAIT`）与 Connected UDP socket 查询及 `300s` 出站护盾辅助。 |
 | [`utils/pps_rl.h`](../../src/xdp/utils/pps_rl.h) | 通用的 1 秒 PPS LRU 与全局桶原语，供 SYN/QUIC、ICMP 与孤儿 TCP ACK 限速共用。 |
 | [`utils/rl.h`](../../src/xdp/utils/rl.h) 与 [`.c`](../../src/xdp/utils/rl.c) | Stage 7 单 IP / 单流 PPS 与 BPS 计数更新（`map_ip_stats`、`map_flow_stats`）及 `ALLOW_CACHE_MAX_*` 软阈值判定。 |
-| [`utils/rule.h`](../../src/xdp/utils/rule.h) 与 [`.c`](../../src/xdp/utils/rule.c) | Stage 7 动态规则匹配引擎（`bpf_for` / `bpf_loop` / 有限循环），针对活跃 `map_filters` bank 逐项匹配 IP/TCP/UDP/ICMP/速率条件。 |
+| [`utils/rule.h`](../../src/xdp/utils/rule.h) 与 [`.c`](../../src/xdp/utils/rule.c) | Stage 7 动态规则匹配引擎（`bpf_for` / `bpf_loop` / 有限循环），针对活跃 `map_filters` bank 逐项匹配 IP/TCP/UDP/ICMP/速率条件。 `RULE_IS_EXPLICIT_SRC_ALLOW` 统一普通路径与未连接 UDP 延迟路径的显式源放行条件。 |
 | [`utils/stats.h`](../../src/xdp/utils/stats.h) 与 [`.c`](../../src/xdp/utils/stats.c) | Per-CPU `map_stats` 判决计数（`drop_with_reason`、`pass_with_reason`）与 `map_filter_stats` 单规则命中计数。 |
 | [`utils/logging.h`](../../src/xdp/utils/logging.h) 与 [`.c`](../../src/xdp/utils/logging.c) | Ringbuf（`map_filter_log`）事件预留、抽样与提交。 |
 | [`utils/tuple.h`](../../src/xdp/utils/tuple.h) | 构造 IPv4/IPv6 `struct bpf_sock_tuple` 供内核 socket 查询使用。 |
