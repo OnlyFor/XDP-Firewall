@@ -551,7 +551,7 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
     }
 #endif
 
-    int explicit_src_allow = rule.matched && rule.action && rule.has_src_ip;
+    int explicit_src_allow = RULE_IS_EXPLICIT_SRC_ALLOW(&rule);
 #ifdef ENABLE_ALLOW_CACHE
     // Covers cache misses, new tuples and traffic without ports (e.g. ICMP).
     // Keep explicit source ALLOW priority and revoke only the inbound shield on

@@ -1138,10 +1138,10 @@ int main(void)
             // h) Empty 0-byte TCP_CLOSE detection in sock_ops:
             //    - PASSIVE_ESTABLISHED_CB enables BPF_SOCK_OPS_STATE_CB_FLAG.
             //    - Non-CLOSE state transitions are ignored.
-            //    - 0-byte closes add refundable pending_empty points; closes with bytes_received > 0
-            //      refund up to 2 * ABUSE_WEIGHT_EMPTY_CONN without laundering malformed points.
-            //    - Reaching threshold revokes inbound shield so the next XDP SYN immediately bans.
-            //    - Outbound-shielded peers are never scored.
+            //    - Empty or short exchanges add pending_empty points even with an outbound shield.
+            //    - Real exchanges refund up to ABUSE_WEIGHT_EMPTY_CONN pending points.
+            //    - At threshold, revoke inbound trust and UDP admission. A subsequent
+            //      eligible XDP packet can install the ban.
             mock_reset_abuse();
             mock_reset_allow_ip();
             struct bpf_sock_ops sk_emp = {0};

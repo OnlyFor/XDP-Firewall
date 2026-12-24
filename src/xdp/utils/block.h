@@ -618,10 +618,10 @@ static __always_inline void abuse_refund_empty(abuse_state_t *st, u64 now, u16 c
 }
 
 // Called from BPF_SOCK_OPS_STATE_CB when a passive inbound TCP connection enters
-// BPF_TCP_CLOSE. Zero-byte closes accumulate refundable empty-connection points
-// (revoking any inbound IP shield once threshold is reached so the next XDP packet
-// installs the ban); closes that received payload refund pending empty-conn points
-// to protect shared CGNAT/browser preconnect peers without laundering malformed/orphan scores.
+// BPF_TCP_CLOSE. Empty or short exchanges score even with a live IP shield.
+// At threshold, revoke inbound trust and UDP admission. A later eligible XDP
+// packet can install the ban if the score still meets the threshold.
+// Real exchanges refund only pending empty-connection points.
 static __always_inline void abuse_empty_conn_impl(void *map, void *shield_map, const void *key, int had_data)
 {
     u64 now = bpf_ktime_get_coarse_ns();

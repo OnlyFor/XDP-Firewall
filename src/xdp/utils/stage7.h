@@ -699,7 +699,7 @@ static __always_inline int finish_outbound_udp_unconn_defer(
     (void)src_ip6;
     (void)dst_ip6;
 #endif
-    if (rule->matched && rule->action != 0 && rule->has_src_ip)
+    if (RULE_IS_EXPLICIT_SRC_ALLOW(rule))
     {
         return pass_with_reason(stats, XDP_REASON_ALLOW_OUTBOUND_UNCONN);
     }
