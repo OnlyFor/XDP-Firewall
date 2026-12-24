@@ -4,6 +4,8 @@
 
 本文档说明 `[STATS]` 周期统计输出口径、实时事件日志标签、缓冲与采样行为，以及 [`src/common/reasons.h`](../../src/common/reasons.h) 中全部 XDP 判决原因码的完整字典。
 
+从[数据包流转图](packet_flow.md)查找判决分支，再按[调用链与日志字段](hotspot_callchains.md)核对记账位置和抽样条件。
+
 ## `[STATS]` 周期统计展示格式
 
 每隔 `stdout_update_time` 毫秒（默认 `10000` ms），只要未开启 `no_stats = true` 且计数（或规则代次）发生变化，守护进程就会输出一行 `[STATS]` 汇总：
@@ -48,7 +50,7 @@
 | `[ICMP_RL <id>:<NAME>]` | Stage 7 单 IP ICMP 限速封禁（仅当 `ICMP_IP_BLOCK_TIME > 0` 时产生） | 显示 `ICMP PPS` 与 `Block Time`。 |
 | `[UDP_UNCONN_RL <id>:<NAME>]` | 未连接出站 UDP 双窗口确认超 Tier 2 硬限封禁（`OUTBOUND_UDP_UNCONN_BLOCK_IP_*`） | 显示 `IP PPS [PPS/BPS limit]` 与 `Block Time`（默认 `300s`）。 |
 | `[PORT_SCAN <id>:<NAME>]` | 跨协议端口扫描达阈值（`PORT_SCAN_STRIKES`，默认 600s 内 3 个不同端口） | 显示 `Strikes` 与 `Block Time`（随 `abuse_profile` 联动）。 |
-| `[ABUSE <id>:<NAME>]` | 综合异常积分达到 `abuse_profile` 阈值 | 显示 `Score` 与 `Block Time`。注意：由 `sock_ops` 空连满阈值延迟落盘时，日志中的协议/端口为**触发落盘的下一个包**的信息。 |
+| `[ABUSE <id>:<NAME>]` | 综合异常积分达到 `abuse_profile` 阈值 | 显示 `Score` 与 `Block Time`。注意：由 `sock_ops` 空连满阈值延迟落盘时，日志中的协议/端口为**实际触发封禁的报文**的信息。 |
 
 > 事件标签前的 `[0]` / `[1]` 表示 `verbose > 0` 时的日志详细级别前缀。
 

@@ -70,6 +70,8 @@
 
 ## 2. `src/xdp/` — BPF 数据面（`xdp_prog.o`）
 
+修改数据面前，先用[报文流转图](packet_flow.md)定位判决，再用[函数索引与反向调用链](hotspot_callchains.md)核对共享函数的全部入口和循环上界。
+
 `src/xdp/prog.c` 负责编排全流水线；`src/xdp/utils/*.c` 与 `prog.c` 一同编译链接进 `xdp_prog.o`，`src/xdp/utils/*.h` 按子系统拆分为 `__always_inline` / `__noinline` 内联模块。
 
 | 文件 | 职责说明 |

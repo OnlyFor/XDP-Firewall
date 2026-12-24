@@ -11,6 +11,8 @@ XDP Firewall 在 Linux 宿主机的网络协议栈最早入口（XDP 驱动层�
 | 文档 | 内容说明 |
 |---|---|
 | **[架构与过滤流水线](./docs/zh-CN/architecture.md)** | Stage 0–7 + Fast Path 总表、TCP/QUIC 前置策略、限速生效范围表、`sock_ops`、`abuse_profile` 计分与豁免总表、`block_time`/`allow_time` 交互矩阵、Map 容量与 BPF 循环选型 |
+| **[数据包全生命周期与分支决策流转图](./docs/zh-CN/packet_flow.md)** | 按报文顺序追踪预过滤、旁路、规则、最终原因码与 `sock_ops` 回调 |
+| **[数据面函数与反向调用链](./docs/zh-CN/hotspot_callchains.md)** | 函数索引、调用点、封禁参数、缓存代次与循环上界 |
 | **[配置参考](./docs/zh-CN/configuration.md)** | `xdpfw.conf` 完整配置项与规则语法、IP/TCP/UDP/ICMP 选项、本机地址校验、配置示例、核心编译期参数索引（[`src/common/config.h`](./src/common/config.h)） |
 | **[运维、CLI 与排障调参](./docs/zh-CN/operations.md)** | `make check-host`、`xdpfw --audit`、**常见误伤/冲突场景与调参表**、systemd/logrotate、热重载与封禁快照、`xdpfw-add`/`xdpfw-del` 用法、FAQ |
 | **[日志、`[STATS]` 与原因码手册](./docs/zh-CN/observability.md)** | `[STATS]` 累计/速率模式格式、实时事件标签（`[FILTER]`、`[ABUSE]`、`[PORT_SCAN]`、`[OUTBOUND]`）、全量 XDP 原因码字典 |
@@ -41,7 +43,7 @@ XDP Firewall 在 Linux 宿主机的网络协议栈最早入口（XDP 驱动层�
 | **TCP ACK / Window 扫描与孤儿洪水** | `nmap -sA/-sW/-sM`、伪造 ACK/RST 洪水 | **✅ 全覆盖（Stage 7）** — `bpf_skc_lookup_tcp` 拦截（偶发 ACK 走 100 PPS 预算，超预算及伪造 RST/FIN 记 `+2` 分） |
 | **SYN+ACK 反射与 SYN 洪水** | 反射 SYN+ACK、异常 AccECN、SYN Flood | **✅ 全覆盖（Stage 5 + 7）** — 拦截非 `42000-43999` 全部 SYN+ACK；全局 2k PPS + 单 IP 15/40/200 PPS + SYN Cookie 感知 |
 | **UDP 反射放大与协议端口探测** | DNS/NTP/SSDP/Memcached 放大、UDP 443/51820 探测 | **✅ 全覆盖（Stage 6）** — `UDP_AMP_*`、`UDP_JUNK_PORTS`、QUIC v1/v2（443）与 WireGuard（51820）粗筛（非法记 `+3` 分） |
-| **跨协议慢速/混合端口扫描** | 10 分钟内跨 TCP/UDP 扫多个端口 | **✅ 全覆盖（Stage 7）** — `PORT_SCAN`（600s 内 ≥ 3 个不同非出站端口即封，TCP/UDP 共享） |
+| **跨协议慢速/混合端口扫描** | 10 分钟内跨 TCP/UDP 扫多个端口 | **✅ 全覆盖（Stage 7）** — `PORT_SCAN`（600s 内 ≥ 3 个不同的可计分目的端口即封，TCP/UDP 共享） |
 | **建连后带宽 / 包速率洪水** | 已建连发垃圾流打满网卡 | **✅ 全覆盖（Fast Path → Stage 7）** — 超过 `ALLOW_CACHE_MAX_*` 踢出缓存并回落 Stage 7 触发 `flow_*`/`ip_*` 限速或封禁 |
 | **非法 SNI / IP 直连 HTTPS / WAF 拒连** | 扫证书、NGINX `return 444`、TLS Alert 拒握 | **✅ 全覆盖（`sock_ops`）** — `ENABLE_ABUSE_EMPTY_CONN`（`acked <= 16 B`）自动提权至 Stage 2 `map_block` |
 | **L7 密码爆破 / 慢速应用层滥用** | SSH 爆破、HTTP 404 扫目录、Slowloris | **⚠️ L7 边界（联动闭环）** — 由 `sshd`/NGINX + `Fail2Ban`/`CrowdSec` 通过 `return 444`、`iptables DROP`（自动触发 `HALF_SYN` 提权）或 `xdpfw-add -m 2` 下沉封禁 |

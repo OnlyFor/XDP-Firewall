@@ -11,6 +11,8 @@ XDP Firewall filters incoming Ethernet traffic on Linux hosts at the earliest po
 | Guide | Contents |
 |---|---|
 | **[Architecture & Pipeline](./docs/architecture.md)** | Stage 0–7 + Fast Path table, rate-limit scope table, TCP/QUIC/WG prefilters, `sock_ops`, `abuse_profile` scoring & exemption matrix, `block_time`/`allow_time` interactions, map sizing, BPF loops |
+| **[Packet Lifecycle & Branch Decisions](./docs/packet_flow.md)** | Trace prefilters, bypasses, rules, final verdicts and `sock_ops` callbacks |
+| **[Data Plane Functions & Reverse Call Chains](./docs/hotspot_callchains.md)** | Function index, call sites, ban flags, cache generations and loop bounds |
 | **[Configuration Reference](./docs/configuration.md)** | `xdpfw.conf` settings & rule schema, IP/TCP/UDP/ICMP options, local address checks, runtime example, key build-time options (`src/common/config.h`) |
 | **[Operations, CLI & Troubleshooting](./docs/operations.md)** | `make check-host`, `xdpfw --audit`, **common false-positive & tuning table**, systemd/logrotate, reloads & ban snapshots, `xdpfw-add`/`xdpfw-del`, FAQ |
 | **[Logging, `[STATS]` & Reason Codes](./docs/observability.md)** | `[STATS]` cumulative vs per-second format, real-time event tags (`[FILTER]`, `[ABUSE]`, `[PORT_SCAN]`, `[OUTBOUND]`), complete XDP reason code dictionary |
@@ -41,7 +43,7 @@ Quick checklist of real-world scan, probe, and flood patterns covered by the def
 | **TCP ACK / Window Scans & Orphan Floods** | `nmap -sA/-sW/-sM`, spoofed ACK/RST floods | **Covered (Stage 7)** — `bpf_skc_lookup_tcp` drops orphan traffic (100 PPS global ACK pass budget; excess/non-ACK scores `+2`) |
 | **TCP SYN+ACK Reflection & SYN Floods** | Reflected SYN+ACK, bad AccECN, SYN floods | **Covered (Stage 5 + 7)** — Drops SYN+ACK outside `42000-43999`; global 2k PPS + per-IP 15/40/200 PPS + SYN cookie awareness |
 | **UDP Amplification & Junk / Protocol Probes** | DNS/NTP/SSDP/Memcached amp, UDP 443/51820 probes | **Covered (Stage 6)** — `UDP_AMP_*`, `UDP_JUNK_PORTS`, QUIC v1/v2 (443) & WireGuard (51820) screens (`+3` abuse on invalid) |
-| **Cross-Protocol Port Scans** | Slow/mixed TCP + UDP port scanning | **Covered (Stage 7)** — `PORT_SCAN` bans on `≥ 3` distinct non-ephemeral ports in 600s (shared TCP/UDP) |
+| **Cross-Protocol Port Scans** | Slow/mixed TCP + UDP port scanning | **Covered (Stage 7)** — `PORT_SCAN` bans on `≥ 3` distinct eligible destination ports in 600s (shared TCP/UDP) |
 | **Post-Connect Bandwidth / PPS Floods** | Established flow or single-IP flood | **Covered (Fast Path → Stage 7)** — Exceeding `ALLOW_CACHE_MAX_*` forces Stage 7 rescan against `flow_*`/`ip_*` caps |
 | **Bad SNI / IP-Direct HTTPS / WAF Rejections** | Cert scanners, NGINX `return 444`, TLS Alert | **Covered (`sock_ops`)** — `ENABLE_ABUSE_EMPTY_CONN` (`acked <= 16 B`) auto-escalates repeat rejects into Stage 2 `map_block` |
 | **L7 Brute-Force / Slow App Abuse** | SSH password brute-force, HTTP 404 scans, Slowloris | **L7 boundary (via integration)** — Handled by `sshd`/NGINX + `Fail2Ban`/`CrowdSec` via `return 444`, `iptables DROP` (`HALF_SYN` auto-escalation), or `xdpfw-add -m 2` |

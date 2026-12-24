@@ -4,6 +4,8 @@
 
 This document explains `[STATS]` summary output, real-time ring-buffer event log tags, buffering/sampling behavior, and the complete dictionary of XDP verdict reason codes defined in [`src/common/reasons.h`](../src/common/reasons.h).
 
+Locate the verdict in the [packet flow](packet_flow.md), then check [callers and log fields](hotspot_callchains.md) for counter ownership and sampling.
+
 ## `[STATS]` Periodic Summary Format
 
 Every `stdout_update_time` ms (default `10000` ms), the daemon prints a single-line summary unless `no_stats = true` or all tracked counters (and policy generation) are unchanged since the previous interval:
@@ -48,7 +50,7 @@ Event logs are delivered asynchronously via a 256 KiB BPF ring buffer (`map_filt
 | `[ICMP_RL <id>:<NAME>]` | Stage 7 per-IP ICMP limit exceeded (only logged when `ICMP_IP_BLOCK_TIME > 0`) | Shows `ICMP PPS` and `Block Time`. |
 | `[UDP_UNCONN_RL <id>:<NAME>]` | Unconnected outbound UDP confirmed Tier 2 hard-limit ban (`OUTBOUND_UDP_UNCONN_BLOCK_IP_*`) | Shows `IP PPS [PPS/BPS limit]` and `Block Time` (default `300s`). |
 | `[PORT_SCAN <id>:<NAME>]` | Cross-protocol port-scan threshold reached (`PORT_SCAN_STRIKES`, default `3` distinct ports in `600s`) | Shows `Strikes` and `Block Time` (aligned with `abuse_profile`). |
-| `[ABUSE <id>:<NAME>]` | Composite abuse score reached `abuse_profile` threshold | Shows `Score` and `Block Time`. Note: when triggered by a deferred `sock_ops` empty-close threshold, the logged protocol/port belongs to the **next packet** that drained the pending ban in Stage 7. |
+| `[ABUSE <id>:<NAME>]` | Composite abuse score reached `abuse_profile` threshold | Shows `Score` and `Block Time`. Note: when triggered by a deferred `sock_ops` empty-close threshold, the logged protocol/port belongs to the **eligible packet** that drained the pending ban in Stage 7. |
 
 > Prefix `[0]` / `[1]` before event tags indicates the numeric log verbosity level when `verbose > 0`.
 

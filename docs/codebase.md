@@ -70,6 +70,8 @@ Header-only definitions included by both Clang BPF (`-target bpf`) and userspace
 
 ## 2. `src/xdp/` — BPF Data Plane (`xdp_prog.o`)
 
+Before changing a verdict, locate it in the [packet flow](packet_flow.md), then check all callers and loop bounds in the [reverse function index](hotspot_callchains.md).
+
 `src/xdp/prog.c` orchestrates the pipeline; `src/xdp/utils/*.c` are compiled into `xdp_prog.o` alongside `prog.c`, while `src/xdp/utils/*.h` hold `__always_inline` / `__noinline` helpers grouped by subsystem.
 
 | File | Responsibility |
