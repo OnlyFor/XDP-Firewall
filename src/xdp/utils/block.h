@@ -392,14 +392,6 @@ static __always_inline enum block_result block_src_with_log_ex(
 #endif
     return BLOCK_NON_BLOCKABLE;
 }
-
-static __always_inline enum block_result block_src_with_log(
-    struct iphdr *iph, struct ipv6hdr *iph6, const u128 *src_ip6, const u128 *dst_ip6,
-    u64 now, u8 protocol, u16 sport, u16 dport, u64 ip_pps, u64 block_sec, xdp_reason_t reason)
-{
-    return block_src_with_log_ex(iph, iph6, src_ip6, dst_ip6, now, protocol,
-                          sport, dport, ip_pps, block_sec, reason, BAN_DEFAULT);
-}
 #endif
 
 static __always_inline u32 get_scanner_block_time(u32 fallback_sec)

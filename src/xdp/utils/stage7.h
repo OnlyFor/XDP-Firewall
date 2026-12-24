@@ -244,8 +244,8 @@ static __always_inline int check_per_ip_syn_icmp_rl(
         if (unlikely(icmp_pps > ICMP_IP_MAX_PPS))
         {
 #if ICMP_IP_BLOCK_TIME > 0
-            block_src_with_log(iph, iph6, src_ip6, dst_ip6, now, protocol, 0, 0,
-                               icmp_pps, ICMP_IP_BLOCK_TIME, XDP_REASON_DROP_ICMP_IP_RL);
+            block_src_with_log_ex(iph, iph6, src_ip6, dst_ip6, now, protocol, 0, 0,
+                                  icmp_pps, ICMP_IP_BLOCK_TIME, XDP_REASON_DROP_ICMP_IP_RL, BAN_DEFAULT);
 #endif
             return drop_with_reason(stats, XDP_REASON_DROP_ICMP_IP_RL);
         }
@@ -259,6 +259,26 @@ static __always_inline int check_per_ip_syn_icmp_rl(
 #define ALLOW_GUARD_ORPHAN_ACK  1
 #define ALLOW_GUARD_NO_LISTENER 2
 #define ALLOW_GUARD_PASS_ONLY   3 // Normal rule logging and stats, no new cache or shield.
+
+#if defined(ENABLE_ALLOW_CACHE) && defined(ENABLE_TCP_INBOUND_SOCK_CHECK)
+static __always_inline void retire_syn_allow_cache(
+    struct iphdr *iph, struct ipv6hdr *iph6, const u128 *src_ip6, const u128 *dst_ip6,
+    u16 src_port, u16 dst_port, u64 now)
+{
+#ifndef ENABLE_IPV6
+    (void)iph6;
+    (void)src_ip6;
+    (void)dst_ip6;
+#endif
+    u64 ports_proto = pack_ports_proto(src_port, dst_port, IPPROTO_TCP);
+    if (iph)
+        allow_cache_check4(iph->saddr, iph->daddr, cache_request(ports_proto, ALLOW_CACHE_NEW_SYN), now, 0);
+#ifdef ENABLE_IPV6
+    else if (iph6)
+        allow_cache_check6(src_ip6, dst_ip6, cache_request(ports_proto, ALLOW_CACHE_NEW_SYN), now, 0);
+#endif
+}
+#endif
 
 // Stage 7 checks for ALLOW and default PASS. Explicit source ALLOW skips
 // per-IP handshake and ICMP limits, socket checks and both strike counters.
@@ -335,13 +355,7 @@ static __always_inline int check_allow_guards(
         // Explicit source allows still retire stale TCP tuples on a new SYN.
         if (unlikely(is_pure_syn))
         {
-            u64 ports_proto = pack_ports_proto(src_port, dst_port, IPPROTO_TCP);
-            if (iph)
-                allow_cache_check4(iph->saddr, iph->daddr, cache_request(ports_proto, ALLOW_CACHE_NEW_SYN), now, 0);
-#ifdef ENABLE_IPV6
-            else if (iph6)
-                allow_cache_check6(src_ip6, dst_ip6, cache_request(ports_proto, ALLOW_CACHE_NEW_SYN), now, 0);
-#endif
+            retire_syn_allow_cache(iph, iph6, src_ip6, dst_ip6, src_port, dst_port, now);
         }
 #endif
         return XDP_CONTINUE;
@@ -362,17 +376,7 @@ static __always_inline int check_allow_guards(
     // The IP shield may belong to other inbound flows or an outbound peer.
     if (unlikely(is_pure_syn))
     {
-        u64 ports_proto = pack_ports_proto(src_port, dst_port, IPPROTO_TCP);
-        if (iph)
-        {
-            allow_cache_check4(iph->saddr, iph->daddr, cache_request(ports_proto, ALLOW_CACHE_NEW_SYN), now, 0);
-        }
-#ifdef ENABLE_IPV6
-        else if (iph6)
-        {
-            allow_cache_check6(src_ip6, dst_ip6, cache_request(ports_proto, ALLOW_CACHE_NEW_SYN), now, 0);
-        }
-#endif
+        retire_syn_allow_cache(iph, iph6, src_ip6, dst_ip6, src_port, dst_port, now);
     }
 #endif
 
@@ -750,23 +754,26 @@ drop_only:
 #endif
 
 #if defined(ENABLE_FILTERS) && defined(ENABLE_FILTER_LOGGING)
+static __always_inline int sample_log_slot(u64 *slot, u64 now)
+{
+    u64 last = *(const volatile u64 *)slot;
+    return last <= now && __sync_val_compare_and_swap(slot, last, now + NANO_TO_SEC) == last;
+}
+
 // Only successful TCP cache fills bypass sampling for eligible rule logs.
 // All other ALLOW events share one sample per second per rule slot.
 static __always_inline int sample_allow_log(u32 rule, u64 now)
 {
     static u64 next_log[MAX_FILTERS];
     if (rule >= MAX_FILTERS) return 0;
-    u64 last = *(const volatile u64 *)&next_log[rule];
-    return last <= now && __sync_val_compare_and_swap(&next_log[rule], last, now + NANO_TO_SEC) == last;
+    return sample_log_slot(&next_log[rule], now);
 }
 
 static __always_inline int sample_drop_log(u32 rule, int failed, u64 now)
 {
     static u64 next_log[2][MAX_FILTERS];
     if (rule >= MAX_FILTERS) return 0;
-    u64 *slot = &next_log[failed ? 1 : 0][rule];
-    u64 last = *(const volatile u64 *)slot;
-    return last <= now && __sync_val_compare_and_swap(slot, last, now + NANO_TO_SEC) == last;
+    return sample_log_slot(&next_log[failed ? 1 : 0][rule], now);
 }
 #endif
 

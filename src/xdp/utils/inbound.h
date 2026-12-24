@@ -211,11 +211,6 @@ static __always_inline int tcp_grant_matches_gen(const allow_value_t *flow, cons
     return id && id == flow->admission_id;
 }
 
-static __always_inline int tcp_grant_matches(const allow_value_t *flow, const shield_value_t *peer, u64 now)
-{
-    return tcp_grant_matches_gen(flow, peer, now, policy_generation());
-}
-
 // Both families use identical generation and source-grant checks. Only
 // the tuple layout and the map pair differ.
 static __always_inline int check_cached_tuple(void *flows, void *shields, const void *key,
