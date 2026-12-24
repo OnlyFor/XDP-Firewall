@@ -124,7 +124,9 @@ static void test_port_pruning(void)
         }
     }
     check_ports(1, "52-54", "37215", -1, -1, 53, 37215, tcp_junk && bypass, !(tcp_junk && bypass));
-    check_ports(1, NULL, "23", -1, -1, 53, 23, tcp_junk && bypass, !tcp_junk);
+    // Without bypass, DNS replies are exempt only for destinations >= 1024.
+    // Port 23 still rejects both junk traffic and reflected SYN+ACKs.
+    check_ports(1, NULL, "23", -1, -1, 53, 23, tcp_junk, !tcp_junk);
     check_ports(1, "55000", "49664-49670", -1, -1, 55000, 49670, tcp_junk && bypass, !(tcp_junk && bypass));
     check_ports(0, "53", "443", -1, -1, 53, 443, udp_junk, !udp_junk);
     check_ports(0, "123", "443", -1, -1, 123, 443, udp_junk, !udp_junk);
