@@ -198,6 +198,54 @@ static __always_inline int is_peer_shielded(void *map, const void *key, int outb
     (defined(ENABLE_OUTBOUND_UDP_UNCONN) && defined(ENABLE_OUTBOUND_UDP_UNCONN_BLOCK)) || \
     defined(ENABLE_PORT_SCAN_STRIKES) || defined(ENABLE_ABUSE_STRIKES)
 
+#if defined(ENABLE_FILTERS) && defined(ENABLE_FILTER_LOGGING)
+static __always_inline void emit_auto_ban_log(
+    u64 now, u32 reason, u16 sport, u16 dport, u8 protocol, u16 pkt_len,
+    u64 ip_pps, u32 block_sec, u32 saddr, u32 daddr,
+    const u128 *src_ip6, const u128 *dst_ip6)
+{
+    filter_log_event_t *e = bpf_ringbuf_reserve(&map_filter_log, sizeof(*e), 0);
+    if (!e)
+    {
+        record_log_drop();
+        return;
+    }
+    e->ts = now;
+    e->filter_id = -(int)reason;
+    e->src_port = htons(sport);
+    e->dst_port = htons(dport);
+    e->ip_pps = ip_pps;
+    e->ip_bps = 0;
+    e->flow_pps = 0;
+    e->flow_bps = 0;
+    e->protocol = protocol;
+    e->flags = 0;
+    e->rule_time = block_sec;
+    if (src_ip6)
+    {
+        e->src_ip = 0;
+        e->dst_ip = 0;
+        memcpy(e->src_ip6, src_ip6, sizeof(e->src_ip6));
+        memcpy(e->dst_ip6, dst_ip6, sizeof(e->dst_ip6));
+    }
+    else
+    {
+        e->src_ip = saddr;
+        e->dst_ip = daddr;
+        e->src_ip6[0] = 0;
+        e->src_ip6[1] = 0;
+        e->src_ip6[2] = 0;
+        e->src_ip6[3] = 0;
+        e->dst_ip6[0] = 0;
+        e->dst_ip6[1] = 0;
+        e->dst_ip6[2] = 0;
+        e->dst_ip6[3] = 0;
+    }
+    e->length = (int)pkt_len;
+    bpf_ringbuf_submit(e, 0);
+}
+#endif
+
 // Without event logging LLVM can omit the unused PPS argument. Keep the
 // function local then so the verifier checks only the arguments actually used.
 #if !defined(ENABLE_FILTERS) || !defined(ENABLE_FILTER_LOGGING)
@@ -235,37 +283,8 @@ __noinline int block_src4_with_log(
     if (result != BLOCK_APPLIED) return result;
 
 #if defined(ENABLE_FILTERS) && defined(ENABLE_FILTER_LOGGING)
-    filter_log_event_t *e = bpf_ringbuf_reserve(&map_filter_log, sizeof(*e), 0);
-    if (e)
-    {
-        e->ts = now;
-        e->filter_id = -(int)reason;
-        e->src_port = htons(sport);
-        e->dst_port = htons(dport);
-        e->ip_pps = ip_pps;
-        e->ip_bps = 0;
-        e->flow_pps = 0;
-        e->flow_bps = 0;
-        e->protocol = protocol;
-        e->flags = 0;
-        e->rule_time = (u32)block_sec;
-        e->src_ip = saddr;
-        e->dst_ip = daddr;
-        e->src_ip6[0] = 0;
-        e->src_ip6[1] = 0;
-        e->src_ip6[2] = 0;
-        e->src_ip6[3] = 0;
-        e->dst_ip6[0] = 0;
-        e->dst_ip6[1] = 0;
-        e->dst_ip6[2] = 0;
-        e->dst_ip6[3] = 0;
-        e->length = (int)pkt_len;
-        bpf_ringbuf_submit(e, 0);
-    }
-    else
-    {
-        record_log_drop();
-    }
+    emit_auto_ban_log(now, reason, sport, dport, protocol, pkt_len, ip_pps,
+                      (u32)block_sec, saddr, daddr, NULL, NULL);
 #else
     (void)daddr;
     (void)sport;
@@ -312,31 +331,8 @@ static __noinline enum block_result block_src6_with_log(
     u32 reason = (u32)((pps_sec_reason >> 24) & 0xFFULL);
     u64 ip_pps = (u64)(u32)(pps_sec_reason >> 32);
 
-    filter_log_event_t *e = bpf_ringbuf_reserve(&map_filter_log, sizeof(*e), 0);
-    if (e)
-    {
-        e->ts = now;
-        e->filter_id = -(int)reason;
-        e->src_port = htons(sport);
-        e->dst_port = htons(dport);
-        e->ip_pps = ip_pps;
-        e->ip_bps = 0;
-        e->flow_pps = 0;
-        e->flow_bps = 0;
-        e->protocol = protocol;
-        e->flags = 0;
-        e->rule_time = (u32)block_sec;
-        e->src_ip = 0;
-        e->dst_ip = 0;
-        memcpy(e->src_ip6, src_ip6, sizeof(e->src_ip6));
-        memcpy(e->dst_ip6, dst_ip6, sizeof(e->dst_ip6));
-        e->length = (int)pkt_len;
-        bpf_ringbuf_submit(e, 0);
-    }
-    else
-    {
-        record_log_drop();
-    }
+    emit_auto_ban_log(now, reason, sport, dport, protocol, pkt_len, ip_pps,
+                      (u32)block_sec, 0, 0, src_ip6, dst_ip6);
 #else
     (void)dst_ip6;
     (void)ports_proto_len;

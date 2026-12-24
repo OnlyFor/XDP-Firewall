@@ -43,19 +43,15 @@ static __always_inline int classify_outbound_tcp_state(u32 state, int is_syn_ack
     return OUTBOUND_MATCH_NONE;
 }
 
-static __noinline int lookup_outbound_sk4(
+static __always_inline int lookup_outbound_sk(
     struct xdp_md *ctx,
-    u32 saddr,
-    u32 daddr,
-    u32 ports,
+    struct bpf_sock_tuple *tuple,
+    u32 tuple_len,
     u32 mode)
 {
-    struct bpf_sock_tuple tuple;
-    init_sock_tuple4(&tuple, saddr, daddr, (u16)ports, (u16)(ports >> 16));
-
     struct bpf_sock *sk = (mode == OUTBOUND_LOOKUP_UDP)
-        ? bpf_sk_lookup_udp(ctx, &tuple, sizeof(tuple.ipv4), (u64)BPF_F_CURRENT_NETNS, 0)
-        : bpf_skc_lookup_tcp(ctx, &tuple, sizeof(tuple.ipv4), (u64)BPF_F_CURRENT_NETNS, 0);
+        ? bpf_sk_lookup_udp(ctx, tuple, tuple_len, (u64)BPF_F_CURRENT_NETNS, 0)
+        : bpf_skc_lookup_tcp(ctx, tuple, tuple_len, (u64)BPF_F_CURRENT_NETNS, 0);
 
     if (!sk)
     {
@@ -86,6 +82,18 @@ static __noinline int lookup_outbound_sk4(
     return classify_outbound_tcp_state(state, mode == OUTBOUND_LOOKUP_TCP_SYN_ACK);
 }
 
+static __noinline int lookup_outbound_sk4(
+    struct xdp_md *ctx,
+    u32 saddr,
+    u32 daddr,
+    u32 ports,
+    u32 mode)
+{
+    struct bpf_sock_tuple tuple;
+    init_sock_tuple4(&tuple, saddr, daddr, (u16)ports, (u16)(ports >> 16));
+    return lookup_outbound_sk(ctx, &tuple, sizeof(tuple.ipv4), mode);
+}
+
 #ifdef ENABLE_IPV6
 static __noinline int lookup_outbound_sk6(
     struct xdp_md *ctx,
@@ -96,38 +104,7 @@ static __noinline int lookup_outbound_sk6(
 {
     struct bpf_sock_tuple tuple;
     init_sock_tuple6(&tuple, (const u32 *)saddr, (const u32 *)daddr, (u16)ports, (u16)(ports >> 16));
-
-    struct bpf_sock *sk = (mode == OUTBOUND_LOOKUP_UDP)
-        ? bpf_sk_lookup_udp(ctx, &tuple, sizeof(tuple.ipv6), (u64)BPF_F_CURRENT_NETNS, 0)
-        : bpf_skc_lookup_tcp(ctx, &tuple, sizeof(tuple.ipv6), (u64)BPF_F_CURRENT_NETNS, 0);
-
-    if (!sk)
-    {
-        return OUTBOUND_MATCH_NONE;
-    }
-
-    u32 state = sk->state;
-    bpf_sk_release(sk);
-
-    if (mode == OUTBOUND_LOOKUP_UDP)
-    {
-        // Connected UDP matches exact 4-tuple (full bypass + IP shield).
-        if (state == BPF_TCP_ESTABLISHED)
-        {
-            return OUTBOUND_MATCH_UDP;
-        }
-#ifdef ENABLE_OUTBOUND_UDP_UNCONN
-        // Unconnected local ephemeral UDP socket (BPF_TCP_CLOSE): allow only under the
-        // dedicated OUTBOUND_UDP_UNCONN_* rate guards and without granting an IP shield.
-        if (state == BPF_TCP_CLOSE)
-        {
-            return OUTBOUND_MATCH_UDP_UNCONN;
-        }
-#endif
-        return OUTBOUND_MATCH_NONE;
-    }
-
-    return classify_outbound_tcp_state(state, mode == OUTBOUND_LOOKUP_TCP_SYN_ACK);
+    return lookup_outbound_sk(ctx, &tuple, sizeof(tuple.ipv6), mode);
 }
 #endif
 
