@@ -1430,7 +1430,7 @@ static void test_rule_and_ban_helpers(void)
     ip.tot_len = htons(65535);
     assert(ban_frame_len4(&ip) == 65535);
     assert(pack_ban_addrs4(&ip) == 0x5566778811223344ULL);
-    assert(pack_ban_packet(0x1234, 0xabcd, IPPROTO_UDP, 0x5678, BAN_IGNORE_SHIELD | BAN_REVOKE_ON_FAILURE)
+    assert(PACK_BAN_PACKET(0x1234, 0xabcd, IPPROTO_UDP, 0x5678, BAN_IGNORE_SHIELD | BAN_REVOKE_ON_FAILURE)
            == 0x03567811abcd1234ULL);
     xdp_reason_t reason = XDP_REASON_DROP_ABUSE_STRIKE;
     assert(pack_ban_reason4(reason, 0x100000001ULL) == ((u64)reason << 32 | 1));

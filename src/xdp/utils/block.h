@@ -359,10 +359,9 @@ static __always_inline u16 ban_frame_len6(const struct ipv6hdr *iph6)
 #endif
 
 // Match the five-argument block_src{4,6}_with_log ABI. Ban ports are in host order.
-static __always_inline u64 pack_ban_packet(u16 sport, u16 dport, u8 protocol, u16 pkt_len, u8 flags)
-{
-    return ((u64)flags << 56) | ((u64)pkt_len << 40) | pack_ports_proto(sport, dport, protocol);
-}
+// Keep the shifts at the call site to preserve code generation without ENABLE_FILTERS.
+#define PACK_BAN_PACKET(sport, dport, protocol, pkt_len, flags) \
+    (((u64)(u8)(flags) << 56) | ((u64)(u16)(pkt_len) << 40) | pack_ports_proto(sport, dport, protocol))
 
 static __always_inline u64 pack_ban_addrs4(const struct iphdr *iph)
 {
@@ -407,7 +406,7 @@ static __always_inline enum block_result block_src_with_log_ex(
     {
         u16 pkt_len = ban_frame_len4(iph);
         u64 addrs = pack_ban_addrs4(iph);
-        u64 ports_proto_len = pack_ban_packet(sport, dport, protocol, pkt_len, flags);
+        u64 ports_proto_len = PACK_BAN_PACKET(sport, dport, protocol, pkt_len, flags);
         u64 block_sec_reason = pack_ban_reason4(reason, block_sec);
         return block_src4_with_log(addrs, now, ports_proto_len, ip_pps, block_sec_reason);
     }
@@ -415,7 +414,7 @@ static __always_inline enum block_result block_src_with_log_ex(
     else if (iph6)
     {
         u16 pkt_len = ban_frame_len6(iph6);
-        u64 ports_proto_len = pack_ban_packet(sport, dport, protocol, pkt_len, flags);
+        u64 ports_proto_len = PACK_BAN_PACKET(sport, dport, protocol, pkt_len, flags);
         u32 pps32 = ip_pps > 0xFFFFFFFFULL ? 0xFFFFFFFFU : (u32)ip_pps;
         u64 pps_sec_reason = pack_ban_reason6(reason, BAN_SEC24(block_sec), pps32);
         return block_src6_with_log(src_ip6, dst_ip6, now, ports_proto_len, pps_sec_reason);
@@ -725,7 +724,7 @@ static __always_inline int abuse_drop(stats_t *stats, struct iphdr *iph, struct 
         {
             u16 pkt_len = ban_frame_len4(iph);
             u64 addrs = pack_ban_addrs4(iph);
-            u64 ports_proto_len = pack_ban_packet(sport_host, dport_host, protocol, pkt_len, ban_flag);
+            u64 ports_proto_len = PACK_BAN_PACKET(sport_host, dport_host, protocol, pkt_len, ban_flag);
             rc = abuse_ban4(addrs, now, ports_proto_len, rc);
         }
     }
@@ -736,7 +735,7 @@ static __always_inline int abuse_drop(stats_t *stats, struct iphdr *iph, struct 
         if (rc > 0)
         {
             u16 pkt_len = ban_frame_len6(iph6);
-            u64 ports_proto_len = pack_ban_packet(sport_host, dport_host, protocol, pkt_len, ban_flag);
+            u64 ports_proto_len = PACK_BAN_PACKET(sport_host, dport_host, protocol, pkt_len, ban_flag);
             rc = abuse_ban6(src_ip6, dst_ip6, now, ports_proto_len, rc);
         }
     }
