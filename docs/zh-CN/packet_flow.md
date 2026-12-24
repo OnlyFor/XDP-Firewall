@@ -1,0 +1,515 @@
+> [English](../packet_flow.md) | **简体中文**
+
+# 数据包全生命周期与分支决策流转图
+
+沿 [prog.c](../../src/xdp/prog.c) 跟踪一帧报文，源码基线为 `08887e4`。图中使用伪代码，[原因码](../../src/common/reasons.h) 省略 `XDP_REASON_`。从上到下读到首个最终判决为止，`XDP_CONTINUE` 只在程序内部传递。独立的 `sock_ops` 程序更新后续报文使用的状态。
+
+数值按默认构建和 balanced 档说明。变体与共用函数见[配置](../../src/common/config.h)、[派生开关](../../src/common/config_check.h)、[架构](architecture.md)和[反向调用索引](hotspot_callchains.md)。
+
+```text
+xdp_prog_main → xdp_prog_eval
+  ├─ 0 Ethernet → ARP verdict
+  ├─ 1 IP → 2 block map / optional IPv4 LPM → 3 protocol
+  ├─ 4 ICMP (NDP verdict) / 5 TCP / 6 UDP
+  ├─ ENABLE_FILTERS
+  │   ├─ A outbound → verdict / B unconnected UDP → verdict or defer to 7.1
+  │   ├─ C rates → cache hit → PASS
+  │   └─ 7.1 rules → 7.2 deferred verdict → 7.3 shield → 7.4 DROP rule
+  ├─ 7.5 ALLOW / default guards
+  └─ 7.6 optional cache + log → PASS
+xdp_prog_main ← action → byte & family counters → return action
+
+xdpfw_sockops → passive refund / active shield / close scoring → return 1
+```
+
+[入口与收尾](../../src/xdp/prog.c#L650) 在 `map_stats[0]` 可用时更新统计。字节数取 `bpf_xdp_get_buff_len`，分族计数依据可见的 EtherType，规则和速率使用上限为 65535 的帧长。直接读取的头部必须在 `data_end` 内。未编译 `ENABLE_FILTERS` 时，传输层解析后直接进入已编译的守卫，无源地址豁免，缓存 TTL 为零。
+
+## Stage 0 · 以太网与 ARP
+
+[prog.c:35](../../src/xdp/prog.c#L35) · [prefilter.h:33](../../src/xdp/utils/prefilter.h#L33) · [helpers.h:36](../../src/xdp/utils/helpers.h#L36)
+
+按可见的 EtherType 判定。编译时关闭 ARP 过滤则直接放行 ARP，运行期开关只控制目标与发送方地址检查。
+
+```text
+[Stage 0]
+├── if (eth + 1 > data_end)
+│     └── XDP_DROP [DROP_L2_MALFORMED]
+│
+├── if (eth->h_proto == htons(ETH_P_ARP))
+│     └── return prefilter_arp(data, data_end, stats)
+│           ├── #ifdef ENABLE_ARP_FILTER
+│           │     ├── if (arp + 28B > data_end) ──► XDP_DROP [DROP_ARP_INVALID]
+│           │     ├── if (ar_hrd!=1 || ar_pro!=0x0800 || ar_hln!=6 || ar_pln!=4 || op∉{1,2})
+│           │     │     └── XDP_DROP [DROP_ARP_INVALID]
+│           │     └── if (is_arp_filter_enabled())
+│           │           ├── if (!is_my_ip4(ar_tip)) ──► XDP_DROP [DROP_ARP_FILTER]
+│           │           └── if (is_my_ip4(ar_sip))  ──► XDP_DROP [DROP_ARP_FILTER]
+│           └── XDP_PASS [ALLOW_ARP]
+│
+└── if (eth->h_proto != htons(ETH_P_IP) && (!ENABLE_IPV6 || eth->h_proto != htons(ETH_P_IPV6)))
+      └── XDP_DROP [DROP_L2_PROTO]
+```
+
+## Stage 1A · IPv4
+
+[prog.c:74](../../src/xdp/prog.c#L74) · [ip_policy.h:7](../../src/common/ip_policy.h#L7) · [port_policy.h:20](../../src/common/port_policy.h#L20)
+
+任一端在 0/8、127/8 或源在 224/3 均拒绝。DF 可为 0 或 1。发往 255.255.255.255 的 UDP 67→68 仅豁免本机目的检查和 Stage 6 组播广播检查。
+
+```text
+[Stage 1A: IPv4] if (eth->h_proto == htons(ETH_P_IP))
+├── if (iph + 1 > data_end) ──► XDP_DROP [DROP_L3_MALFORMED]
+├── if (version!=4 || ihl<5 || ttl==0 || tot_len<ihl_len || 14+tot_len>buff_len ||
+│       iph+ihl_len>data_end || IPV4_STAGE1_BOGON(s_msb,32,d_msb,32) ||
+│       saddr==daddr || protocol==IPPROTO_ICMPV6 || (frag_off & 0x8000))
+│     └── XDP_DROP [DROP_L3_MALFORMED]
+├── if (frag_off & 0x3FFF)
+│     └── XDP_DROP [DROP_L3_FRAG]
+└── #ifdef ENABLE_ARP_FILTER
+      if (is_arp_filter_enabled() && !is_my_ip4(iph->daddr))
+        ├── if (protocol==IPPROTO_UDP && iph->ihl==5 && l4_len>=8 && (dh+1)<=data_end &&
+        │       is_bcast_dhcp_reply(iph->daddr, ntohs(dh->source), ntohs(dh->dest)))
+        │     └──  is_bcast_dhcp = 1
+        └── if (!is_bcast_dhcp) ──► XDP_DROP [DROP_L3_NOT_MY_IP]
+```
+
+## Stage 1B · IPv6
+
+[prog.c:139](../../src/xdp/prog.c#L139) · [helpers.h:73](../../src/xdp/utils/helpers.h#L73)
+
+两端都检查回环和 IPv4 映射地址。ICMPv6 目的检查推迟到 Stage 4B。两族汇合后检查偏移上界，到达这里的报文共用一次粗粒度时钟采样。
+
+```text
+[Stage 1B: IPv6] else (#ifdef ENABLE_IPV6)
+├── if (iph6 + 1 > data_end) ──► XDP_DROP [DROP_L3_MALFORMED]
+├── if (version!=6 || hop_limit==0 || 54+plen>buff_len || s6_msb==0xff || dst_ip6==0 ||
+│       is_loopback_v6 || is_v4mapped_v6 || src_ip6==dst_ip6)
+│     └── XDP_DROP [DROP_L3_MALFORMED]
+├── if (protocol == IPPROTO_FRAGMENT /*44*/) ──► XDP_DROP [DROP_L3_FRAG]
+├── if ((src_ip6==0 && protocol!=IPPROTO_ICMPV6) || protocol==IPPROTO_ICMP || protocol==59)
+│     └── XDP_DROP [DROP_L3_MALFORMED]
+├── #ifdef ENABLE_NDP_FILTER
+│     if (protocol != IPPROTO_ICMPV6 && is_ndp_filter_enabled() && !is_my_ip6(&dst_ip6))
+│       └── XDP_DROP [DROP_L3_NOT_MY_IP]
+├── [IPv4 + IPv6] if (l4_offset > sizeof(ethhdr) + 60) ──► XDP_DROP [DROP_L3_MALFORMED]
+└── l4_hdr = data + l4_offset, now = bpf_ktime_get_coarse_ns()
+```
+
+## Stages 2–3 · 封禁与协议
+
+[prog.c:219](../../src/xdp/prog.c#L219) · [prefilter.h:85](../../src/xdp/utils/prefilter.h#L85) · [types.h:7](../../src/common/types.h#L7) · [helpers.c:11](../../src/xdp/utils/helpers.c#L11)
+
+封禁截止时刻仍有效。IPv4 前缀树默认关闭。`DO_STATS_ON_BLOCK_MAP` 与 `DO_STATS_ON_IP_RANGE_DROP_MAP` 分别控制原因计数，不改变判决。程序不遍历扩展头。
+
+```text
+[Stage 2] prefilter_block_map(stats, iph, &src_ip6, now)
+├── lookup map_block (IPv4) / map_block6 (IPv6)
+│     └── if (blocked && (*blocked == 0 || now <= *blocked))
+│           └── count DROP_BLOCK_MAP──► XDP_DROP
+├── #ifdef ENABLE_IP_RANGE_DROP
+│     └── if (iph && check_ip_range_drop(iph->saddr))
+│           └── count DROP_IP_RANGE──► XDP_DROP
+└── XDP_CONTINUE
+
+[Stage 3] L4 allowlist
+└── if (protocol != TCP && protocol != UDP && protocol != ICMP && protocol != ICMPV6)
+      └── XDP_DROP [DROP_L3_PROTO]
+```
+
+## Stage 4A · ICMPv4
+
+[prog.c:239](../../src/xdp/prog.c#L239) · [prefilter.h:154](../../src/xdp/utils/prefilter.h#L154) · [pps_rl.h:206](../../src/xdp/utils/pps_rl.h#L206)
+
+允许类型 0、8 的 code 0，3 的 0–15，11 的 0–1 和 12 的 0–2。错误报文须能直接读取 36 字节，声明长度还须容纳内嵌头和 8 字节数据。回显与错误各有一个跨族共享的 200 PPS 桶。
+
+```text
+[Stage 4A: ICMPv4] if (iph && protocol == IPPROTO_ICMP)
+├── if (l4_len < 8 || icmp + 1 > data_end) ──► XDP_DROP [DROP_ICMP4_INVALID]
+└── #ifdef ENABLE_ARP_FILTER ──► prefilter_icmp4()
+      ├── if (iph->ihl != 5 || is_mcast_or_bcast_dst(iph, NULL)) ──► XDP_DROP [DROP_ICMP4_INVALID]
+      ├── if (!valid_icmp4)
+      │     └── XDP_DROP [DROP_ICMP4_INVALID]
+      ├── if (type ∈ {3, 11, 12})  ──► check quoted packet
+      │     ├── if (l4_len<36 || out_of_bounds || inner.v!=4 || inner.ihl<5 || l4_len<8+inner_ihl*4+8 ||
+      │     │       inner.saddr!=iph->daddr || inner.proto∉{TCP,UDP,ICMP})
+      │     │     └── XDP_DROP [DROP_ICMP4_INVALID]
+      │     └── if (inner.ihl==5 && inner.proto∈{TCP,UDP} && (!inner_ports[0] || !inner_ports[1]))
+      │           └── XDP_DROP [DROP_ICMP4_INVALID]
+      ├── #ifdef ENABLE_ICMP_GLOBAL_RL
+      │     if (icmp_global_rl_check(now, is_err) > ICMP_GLOBAL_MAX_PPS /*200*/)
+      │       └── XDP_DROP [DROP_ICMP_ERR_RL / DROP_ICMP_ECHO_RL]
+      └── #ifdef ENABLE_ICMP_IP_RL ──► *is_non_ndp_icmp = 1 ──► XDP_CONTINUE
+```
+
+## Stage 4B · ICMPv6 与 NDP
+
+[prog.c:254](../../src/xdp/prog.c#L254) · [prefilter.h:241](../../src/xdp/utils/prefilter.h#L241)
+
+NDP 分支外允许 128、129、2 的 code 0，1 的 0–6，3 的 0–1 和 4 的 0–2。两族始终检查基本 ICMP 头。编译时关闭对应 ARP/NDP 过滤也会去掉深入检查和单 IP 限速标记。
+
+```text
+[Stage 4B: ICMPv6 / NDP] if (iph6 && protocol == IPPROTO_ICMPV6)
+├── if (l4_len < 8 || icmp6 + 1 > data_end) ──► XDP_DROP [DROP_ICMP6_INVALID]
+└── #ifdef ENABLE_NDP_FILTER ──► prefilter_icmp6()
+      ├── [Case A] if (type ∈ {134, 135, 136})  ──► NDP
+      │     ├── if (hop_limit != 255 || code != 0) ──► XDP_DROP [DROP_NDP_INVALID]
+      │     ├── if (type == 134 /*RA*/)
+      │     │     └── if (l4_len<16 || out_of_bounds || src∉fe80::/10) ──► XDP_DROP [DROP_NDP_INVALID]
+      │     ├── else
+      │     │     ├── if (l4_len<24 || out_of_bounds || (type==136 && src==::)) ──► XDP_DROP [DROP_NDP_INVALID]
+      │     │     └── if (type==135 && is_ndp_filter_enabled() && !is_my_ip6(&target))
+      │     │           └── XDP_DROP [DROP_NDP_FILTER]
+      │     └── XDP_PASS [ALLOW_NDP]
+      │
+      └── [Case B] else  ──► non-NDP ICMPv6
+            ├── if (!valid_icmp6 || src==:: || dst∈ff00::/8) ──► XDP_DROP [DROP_ICMP6_INVALID]
+            ├── if (is_ndp_filter_enabled() && !is_my_ip6(dst_ip6)) ──► XDP_DROP [DROP_L3_NOT_MY_IP]
+            ├── if (type <= 4)  ──► check quoted packet
+            │     ├── if (l4_len<48 || out_of_bounds || inner.v!=6 || inner.saddr!=dst_ip6 ||
+            │     │       inner.nexthdr∉{TCP,UDP,ICMPV6,44})
+            │     │     └── XDP_DROP [DROP_ICMP6_INVALID]
+            │     └── if (inner.nexthdr∈{TCP,UDP} && (l4_len<52 || out_of_bounds || !ports[0] || !ports[1]))
+            │           └── XDP_DROP [DROP_ICMP6_INVALID]
+            ├── #ifdef ENABLE_ICMP_GLOBAL_RL
+            │     if (icmp_global_rl_check(now, type<=4) > ICMP_GLOBAL_MAX_PPS /*200*/)
+            │       └── XDP_DROP [DROP_ICMP_ERR_RL / DROP_ICMP_ECHO_RL]
+            └── #ifdef ENABLE_ICMP_IP_RL ──► *is_non_ndp_icmp = 1 ──► XDP_CONTINUE
+```
+
+## Stage 5A · TCP 标志与端口
+
+[prog.c:279](../../src/xdp/prog.c#L279) · [prefilter.h:566](../../src/xdp/utils/prefilter.h#L566) · [port_policy.h:24](../../src/common/port_policy.h#L24) · [tcp_policy.h:21](../../src/common/tcp_policy.h#L21)
+
+边界检查后的 5A–C 依赖 `ENABLE_TCP_JUNK_FILTER`。垃圾目的端口检查跳过 SYN+ACK、热门和豁免端口。SYN 与 FIN/RST/URG 冲突。开启旁路时拒绝出站范围外的 SYN+ACK，其余 SYN+ACK 拒绝 AE 与 ECE 同置。无 ACK 的 SYN 禁止有 CWR 无 ECE。仅图中调用垃圾封禁函数的分支尝试封禁，忽略两类护盾。
+
+```text
+[Stage 5A: TCP Step 0–1] if (protocol == IPPROTO_TCP)
+├── if (l4_len<20 || tcph+1>data_end || doff<5 || doff*4>l4_len || tcph+doff*4>data_end)
+│     └── XDP_DROP [DROP_TCP_MALFORMED]
+└── #ifdef ENABLE_TCP_JUNK_FILTER ──► prefilter_tcp_junk()
+      ├── if (iph && iph->ihl != 5) ──► XDP_DROP [DROP_TCP_MALFORMED]
+      ├── reason = transport_drop_reason(iph, iph6, sport, dport, IPPROTO_TCP)
+      │     └── if (reason != NONE) ──► junk_block_src() ──► XDP_DROP [DROP_TCP_MCAST_DST / DROP_TCP_PORT0]
+      ├── if (TCP_JUNK_DST(sport, dport, syn&&ack))
+      │     └── junk_block_src() ──► XDP_DROP [DROP_TCP_JUNK_PORT]
+      ├── if (TCP_SYN_CONFLICT(tcph))
+      │     └── junk_block_src() ──► XDP_DROP [DROP_TCP_SYN_COMBO]
+      ├── if (syn && ack && TCP_SYNACK_REFLECTION(dport))
+      │     └── XDP_DROP [DROP_TCP_SYNACK_REF]
+      ├── if (ENABLE_OUTBOUND_BYPASS ? (syn && ack && tcp_ae && ece) : TCP_SYNACK_NEEDS_SOCKET)
+      │     └── XDP_DROP [DROP_TCP_BAD_CWR]
+      └── if (TCP_BAD_SYN_CWR(tcph))
+            └── junk_block_src() ──► XDP_DROP [DROP_TCP_BAD_CWR]
+```
+
+## Stage 5B · SYN 选项与载荷
+
+[prog.c:289](../../src/xdp/prog.c#L289) · [prefilter.h:407](../../src/xdp/utils/prefilter.h#L407) · [prefilter.h:655](../../src/xdp/utils/prefilter.h#L655) · [block.h:670](../../src/xdp/utils/block.h#L670)
+
+纯 SYN 指置 SYN 且无 ACK/RST/FIN。须带选项和 MSS（长 4，值 ≥256）。遇 EOL 停止，跳过 NOP，检查长度并拒绝 SACK 数据块。默认还需 WS（长 3）、允许 SACK（长 2）、时间戳（长 10）或 TFO。Kind 34 允许长 2（仅请求）或偶数长 6–18（Cookie）。Kind 254 带 F989 且偶数长 8–20 也标记 Cookie。跳过其他长度合法的未知选项。仅 Cookie 形式允许载荷。畸形计分忽略两类护盾。
+
+```text
+[Stage 5B: TCP Step 2] if (tcp_is_pure_syn(tcph))
+├── if (tcph->window == 0 || is_spoofed_syn_port(sport))
+│     └── junk_block_src() ──► XDP_DROP [DROP_TCP_BAD_SYN]
+├── syn_opts = tcp_inspect_syn_options(tcph, data_end)
+│     ├── if (syn_opts < 0)
+│     │     └── syn_bad = DROP_TCP_BAD_SYN
+│     └── else if (tcp_payload > 0 && syn_opts != TCP_SYN_OPTS_TFO)
+│           └── syn_bad = DROP_TCP_SYN_DATA
+└── if (syn_bad != NONE)
+      ├── #if defined(ENABLE_ABUSE_STRIKES) && (ABUSE_WEIGHT_MALFORMED > 0)
+      │     if (abuse_drop(..., weight=+3, is_syn=0, ignore_shield=1))
+      │       └── XDP_DROP [DROP_ABUSE_STRIKE / DROP_ABUSE_STRIKE_FAILED]
+      └── XDP_DROP [syn_bad]
+```
+
+## Stage 5C · TCP 末尾检查
+
+[prog.c:292](../../src/xdp/prog.c#L292) · [prefilter.h:693](../../src/xdp/utils/prefilter.h#L693) · [tcp_policy.h:29](../../src/common/tcp_policy.h#L29)
+
+NULL 指六个传统标志均为零。隐蔽扫描指无 SYN/ACK/RST 但有 FIN/PSH/URG。拒绝 RST 搭配 FIN 或 URG、FIN 搭配 URG，以及 URG 指针为零。关闭垃圾过滤仍记录端口与纯 SYN 标记。
+
+```text
+[Stage 5C: TCP Step 3–5]
+├── if (TCP_NULL_SCAN(tcph))
+│     └── junk_block_src() ──► XDP_DROP [DROP_TCP_NULL_SCAN]
+├── if (TCP_STEALTH_SCAN(tcph))
+│     └── junk_block_src() ──► XDP_DROP [DROP_TCP_STEALTH]
+├── if (TCP_TERMINAL_CONFLICT(tcph) || (tcph->urg && tcph->urg_ptr == 0))
+│     └── junk_block_src() ──► XDP_DROP [DROP_TCP_BAD_FLAGS]
+└── XDP_CONTINUE ──► prog.c set src_port / dst_port / has_l4_ports=1 / handshake_proto=(pure_SYN?TCP:0)
+```
+
+## Stage 6A · UDP 长度与端口
+
+[prog.c:302](../../src/xdp/prog.c#L302) · [prefilter.h:729](../../src/xdp/utils/prefilter.h#L729) · [port_policy.h:48](../../src/common/port_policy.h#L48)
+
+UDP 长度可小于四层长度。放大源端口检查先于垃圾目的端口豁免，后者跳过热门和豁免端口。`UDP_JUNK_BLOCK_TIME=0` 关闭垃圾封禁。关闭过滤后两族仍记录端口。
+
+```text
+[Stage 6A: UDP] else if (protocol == IPPROTO_UDP)
+├── if (l4_len<8 || udph+1>data_end || ntohs(udph->len)<8 || ntohs(udph->len)>l4_len)
+│     └── XDP_DROP [DROP_UDP_MALFORMED]
+└── #ifdef ENABLE_UDP_JUNK_FILTER ──► prefilter_udp_junk()
+      ├── if (iph && iph->ihl != 5) ──► XDP_DROP [DROP_UDP_MALFORMED]
+      ├── is_bcast_dhcp = (iph && is_bcast_dhcp_reply(iph->daddr, sport, dport))
+      ├── if (!is_bcast_dhcp && (reason = transport_drop_reason()) != NONE)
+      │     └── (UDP_JUNK_BLOCK_TIME>0 ? udp_junk_block_src() : noop) ──► XDP_DROP [DROP_UDP_MCAST_DST / DROP_UDP_PORT0]
+      ├── if (iph6 && udph->check == 0)
+      │     └── (optional udp_junk_block_src) ──► XDP_DROP [DROP_UDP_V6_ZCSUM]
+      ├── if (is_udp_amp_port(sport, dport))
+      │     └── XDP_DROP [DROP_UDP_AMP_SPORT]
+      └── if (UDP_JUNK_DST(sport, dport))
+            └── (optional udp_junk_block_src) ──► XDP_DROP [DROP_UDP_JUNK_PORT]
+```
+
+## Stage 6B · QUIC 与 WireGuard
+
+[prog.c:311](../../src/xdp/prog.c#L311) · [prefilter.h:812](../../src/xdp/utils/prefilter.h#L812)
+
+使用 UDP 载荷长度。QUIC 长头需能读取 SCID 长度字节。合法 QUIC 直接返回预过滤调用方，仅 Initial 设置 UDP 握手标记。WireGuard 检查首字节与长度，跳过字节 1–3。两条非法路径沿用 5B 的可选 +3 计分。
+
+```text
+[Stage 6B: QUIC / WireGuard]
+├── #ifdef ENABLE_QUIC_PREFILTER ──► if (IS_QUIC_UDP_PORT(dport) /*443*/)
+│     ├── if (udp_payload < 18 || q+1 > data_end) ──► goto quic_invalid
+│     ├── if (q[0] & 0x80)  ──► Long Header
+│     │     ├── require q+7 <= data_end, ver∈{v1(0x1), v2(0x6b3343cf)}, reject Retry(v1:3/v2:0),dcid<=20,scid<=20,7+dcid+scid<=udp_payload
+│     │     └── if (Initial: v1:0 / v2:1)
+│     │           ├── if (udp_payload < 1200) ──► goto quic_invalid
+│     │           └── *handshake_proto = IPPROTO_UDP
+│     │     └── valid long header → XDP_CONTINUE
+│     ├── else (Short Header 1-RTT) ──► >=18B, QUIC Bit Grease OK ──► XDP_CONTINUE
+│     └── quic_invalid:
+│           ├── if (abuse_drop(..., weight=+3, is_syn=0, ignore_shield=1)) ──► XDP_DROP [DROP_ABUSE_STRIKE / DROP_ABUSE_STRIKE_FAILED]
+│           └── XDP_DROP [DROP_UDP_QUIC_INVALID]
+│
+├── #ifdef ENABLE_WG_PREFILTER ──► if (IS_WG_UDP_PORT(dport) /*51820*/)
+│     └── if (udp_payload<32 || w+1>data_end ||
+│             !((w[0]==1&&len==148)||(w[0]==2&&len==92)||(w[0]==3&&len==64)||(w[0]==4)))
+│           ├── if (abuse_drop(..., weight=+3, is_syn=0, ignore_shield=1)) ──► XDP_DROP [DROP_ABUSE_STRIKE / DROP_ABUSE_STRIKE_FAILED]
+│           └── XDP_DROP [DROP_UDP_WG_INVALID]
+│
+└── XDP_CONTINUE ──► prog.c set src_port / dst_port / has_l4_ports=1
+```
+
+## Fast Path A · 出站套接字
+
+[prog.c:346](../../src/xdp/prog.c#L346) · [outbound.h:20](../../src/xdp/utils/outbound.h#L20) · [outbound.h:121](../../src/xdp/utils/outbound.h#L121) · [outbound.h:177](../../src/xdp/utils/outbound.h#L177)
+
+在当前网络命名空间查找，读取状态后释放 socket 引用。启用 TCP 垃圾过滤时，带 CWR 或 AE 的 SYN+ACK 必须匹配 socket。只有走此检查的 ESTABLISHED 重传提前返回，跳过护盾与日志。常规路径新建 300 秒护盾或在剩余不足一半时续期，写后复查封禁。
+
+```text
+[Fast Path A] (#ifdef ENABLE_OUTBOUND_BYPASS)
+├── outbound_match = is_local_outbound_flow()
+│     ├── TCP/UDP && IS_OUTBOUND_PORT(dport) /*42000..43999*/ ? lookup : NONE
+│     └── lookup_outbound_sk4/6() ──► lookup_outbound_sk():
+│           ├── UDP: ESTABLISHED ──► MATCH_UDP, CLOSE ──► MATCH_UDP_UNCONN, else NONE
+│           └── TCP: SYN_SENT ──► SYNACK ? TCP_NEW : MATCH_TCP, ESTABLISHED+SYNACK ──► TCP_SYN_ACK_ESTABLISHED,
+│                    ESTABLISHED/FIN_WAIT*/CLOSE_WAIT/CLOSING/LAST_ACK/TIME_WAIT ──► MATCH_TCP, else NONE
+│
+├── if (tcph && TCP_SYNACK_NEEDS_SOCKET(tcph))
+│     ├── if (outbound_match == OUTBOUND_MATCH_TCP_SYN_ACK_ESTABLISHED)
+│     │     └── XDP_PASS [ALLOW_OUTBOUND]
+│     └── if (outbound_match != OUTBOUND_MATCH_TCP_NEW)
+│           └── XDP_DROP [DROP_TCP_BAD_CWR]
+│
+└── if (outbound_match && outbound_match != OUTBOUND_MATCH_UDP_UNCONN)
+      ├── outbound_allow_ip_touch()
+      ├── if (should_log_outbound_flow()) ──► log_filter_msg(..., OUTBOUND_BYPASS_LOG_ID, 0, 0)
+      └── XDP_PASS [ALLOW_OUTBOUND]
+```
+
+## Fast Path B · 未连接 UDP
+
+[prog.c:381](../../src/xdp/prog.c#L381) · [stage7.h:522](../../src/xdp/utils/stage7.h#L522) · [rl.c:126](../../src/xdp/utils/rl.c#L126)
+
+`ENABLE_OUTBOUND_UDP_UNCONN` 处理 UDP CLOSE。先只读检查本地端口桶（24k PPS 或 30 MB/s），单源和单流均通过后才扣算。延迟判决跳过端口扣算与 C 路径。单源超限时导出的单流速率为零。不签发 IP 护盾。
+
+```text
+[Fast Path B] if (outbound_match == OUTBOUND_MATCH_UDP_UNCONN) ──► handle_outbound_udp_unconn()
+├── if (outbound_udp_port_is_saturated(port_stats, now))
+│     └── XDP_DROP [DROP_UDP_UNCONN_PORT]
+├── update per-IP LRU (update_outbound_udp_ip[6]_stats, unconn=1)
+│     ├── if (rl_exceeds > Tier 1: 12k PPS / 120 Mbps) ──► unconn_over_rate = 1
+│     └── if (udp_hard_exceeded > Tier 2: 20k PPS / 200 Mbps) ──► unconn_hard_abuse = 1, unconn_over_rate = 1
+├── if (!unconn_over_rate) ──► update shared flow LRU (update_flow[6]_stats)
+│     └── if (rl_exceeds > Tier 1: 10k PPS / 100 Mbps) ──► unconn_over_rate = 1
+├── if (unconn_over_rate)
+│     └── export rates to rule, return UNCONN_UDP_RL_DEFER_HARD(-2) / SOFT(-1) ──► skip C, go to Stage 7.1
+├── if (outbound_udp_port_commit(port_stats, pkt_len, now))
+│     └── XDP_DROP [DROP_UDP_UNCONN_PORT]
+└── (optional log, FILTER_LOG_FLAG_OUTBOUND_UNCONN) ──► XDP_PASS [ALLOW_OUTBOUND_UNCONN]
+```
+
+## Fast Path C · 速率与缓存
+
+[prog.c:400](../../src/xdp/prog.c#L400) · [rl.c:86](../../src/xdp/utils/rl.c#L86) · [inbound.h:216](../../src/xdp/utils/inbound.h#L216) · [rate_limits.h:7](../../src/common/rate_limits.h#L7)
+
+流速率键为源 IP、双端口和协议，缓存键另含目的 IP。单流超过 20k PPS 或 12.5 MB/s、单源超过 30k PPS 或 25 MB/s 即超限。共享模式随 IP 统计读取 UDP ID。此处只命中或删除当前代未过期条目。超限模式删除，UDP ID 不符只返回未命中，TCP 授权不符删除。握手跳过查询。
+
+```text
+[Fast Path C] if (!unconn_rl_defer)
+├── update map_ip[6]_stats + map_flow[6]_stats
+└── #ifdef ENABLE_ALLOW_CACHE
+      ├── if (cache_flow_over_limit(flow_pps, flow_bps)) ──► allow_over_rate = 1
+      ├── if (cache_ip_over_limit(ip_pps, ip_bps))       ──► allow_over_rate = 1; allow_ip_over_rate = 1
+      ├── (#ifdef ENABLE_PERCPU_LRU) if (UDP && !allow_over_rate) ──► lookup map_udp_id[6] for shared udp_id
+      └── if (has_l4_ports && !handshake_proto && (protocol!=UDP || udp_id || allow_over_rate))
+            ├── mode = allow_over_rate ? ALLOW_CACHE_OVER_RATE : ALLOW_CACHE_LOOKUP
+            ├── cache_hit = allow_cache_check4/6()
+            │     └── expiry + generation + (UDP ID / TCP inbound grant ID)
+            └── if (cache_hit) ──► XDP_PASS [ALLOW_CACHE]
+```
+
+## Stage 7.1–7.3 · 规则与延迟判决
+
+[prog.c:488](../../src/xdp/prog.c#L488) · [rule.c:12](../../src/xdp/utils/rule.c#L12) · [stage7.h:646](../../src/xdp/utils/stage7.h#L646) · [stage7.h:15](../../src/xdp/utils/stage7.h#L15)
+
+首次缺项、未设置或命中即停止。速率下限与长度、TTL 边界均含等号。IPv4 按 CIDR，IPv6 按精确地址、流量类别和跳数限制。依序选择已启用的 TCP、UDP 或 ICMP 条件。`matched_id` 取 `config_idx`。显式源要求 IPv4 前缀长度大于零或指定 IPv6 源。延迟路径只接受这种 ALLOW 豁免。默认须在连续两个单源窗口硬超限且间隔至少 1000 毫秒。写失败尝试回滚认领，取消或不可封源归为软丢弃。7.3 仅清入站有效期。
+
+```text
+[Stage 7.1] process_rule
+├── generation = policy_generation(); rule.bank = (generation & 1) * MAX_FILTERS
+├── for i in 0..MAX_FILTERS-1 → process_rule(i, &rule)
+│     └── check ip_pps/bps >=,flow_pps/bps >=,pkt_len,IPv4/IPv6 src/dst/version/tos/ttl,
+│                   TCP(ports + 8 flags) / UDP(ports) / ICMP(type+code)
+└── if (generation != policy_generation()) ──► XDP_DROP [DROP_POLICY_SWITCH]
+
+[Stage 7.2] if (unconn_rl_defer) ──► finish_outbound_udp_unconn_defer()
+├── if (rule.matched && rule.action!=0 && rule.has_src_ip)
+│     └── XDP_PASS [ALLOW_OUTBOUND_UNCONN]
+├── if (unconn_rl_defer == UNCONN_UDP_RL_DEFER_HARD)
+│     ├── (#ifdef ENABLE_UDP_UNCONN_CONFIRM) recheck hard limit + claim_udp_ban()
+│     │     └── no claim ──► goto drop_only
+│     ├── block_src_with_log_ex(..., BAN_IGNORE_SHIELD | BAN_REVOKE_ON_FAILURE [| BAN_CHECK_UDP_CLAIM])
+│     ├── if (BLOCK_FAILED) ──► optional rollback_udp_ban() ──► XDP_DROP [DROP_UDP_UNCONN_HARD_FAILED]
+│     └── if (BLOCK_APPLIED || BLOCK_ALREADY_APPLIED) ──► XDP_DROP [DROP_UDP_UNCONN_HARD]
+└── drop_only ──► XDP_DROP [DROP_UDP_UNCONN_SOFT]
+
+[Stage 7.3] source ALLOW / revocation
+├── explicit_src_allow = rule.matched && rule.action && rule.has_src_ip
+└── if (allow_ip_over_rate && !explicit_src_allow) ──► revoke_inbound_allow_shield()
+```
+
+## Stage 7.4 · 规则丢弃
+
+[prog.c:565](../../src/xdp/prog.c#L565) · [stage7.h:788](../../src/xdp/utils/stage7.h#L788) · [stage7.h:103](../../src/xdp/utils/stage7.h#L103)
+
+写表前跳过不可封源。受盾保护仍丢包。扫描接管时早于规则日志和计数返回。否则按 bank 加配置索引计数。开启日志时新封直接记录，已有封禁不重复记，其余每秒抽样，失败独立占槽。
+
+```text
+[Stage 7.4] if (rule.matched && !rule.action) ──► handle_filter_drop()
+├── if (rule->block_time > 0)
+│     ├── if (has_l4_ports && IS_OUTBOUND_PORT(dport) && !allow_over_rate && has_outbound_ip_shield())
+│     │     └── shielded = 1
+│     └── else ──► if blockable: ban_source4/6(..., BAN_REVOKE_ON_FAILURE)
+├── else if (!has_src_ip && !has_rl && has_l4_ports && !IS_OUTBOUND_PORT(dport))
+│     └── if (scan_drop()) ──► XDP_DROP [DROP_PORT_SCAN / DROP_PORT_SCAN_FAILED]
+├── if (rule->log > 0 && !block_already) ──► new ban || sample_drop_log() ──► log_filter_msg()
+└── count_filter_stat(..., 0) ──► XDP_DROP [DROP_FILTER_SHIELDED / DROP_FILTER_BLOCK_FAILED / DROP_FILTER]
+```
+
+## Stage 7.5A · 豁免与限速
+
+[prog.c:576](../../src/xdp/prog.c#L576) · [stage7.h:343](../../src/xdp/utils/stage7.h#L343) · [stage7.h:140](../../src/xdp/utils/stage7.h#L140) · [block.h:649](../../src/xdp/utils/block.h#L649)
+
+显式源 ALLOW 尝试退清空连分，纯 SYN 淘汰有效旧缓存后跳过其余守卫。普通路径在限速通过后才淘汰。超过 40 PPS 时受盾或不可封结果改用软原因。超过 200 时忽略双盾且请求写失败撤盾。封禁失败仍记硬原因。待封检查覆盖各协议任一仍有效的满分记录。
+
+```text
+[Stage 7.5A: check_allow_guards()]
+├── if (exempt_per_ip_rl)
+│     ├── (#ifdef ENABLE_ABUSE_EMPTY_CONN) abuse_refund_empty(..., 65535)
+│     ├── if (is_pure_syn) ──► retire_syn_allow_cache()
+│     └── return XDP_CONTINUE
+│
+├── check_per_ip_syn_icmp_rl()
+│     ├── if (is_pure_syn || is_quic_initial)
+│     │     ├── if (syn_global_rl_check() > 2000) ──► XDP_DROP [DROP_TCP_SYN_GLOBAL_RL / DROP_UDP_QUIC_GLOBAL_RL]
+│     │     ├── syn_pps = syn_ip_rl_check4/6()
+│     │     ├── if (syn_pps > 40) ──► try ban 300s
+│     │     │     ├── SHIELDED / NON_BLOCKABLE → XDP_DROP [DROP_TCP_SYN_IP_SOFT / DROP_UDP_QUIC_IP_SOFT]
+│     │     │     └── XDP_DROP [DROP_TCP_SYN_IP_RL / DROP_UDP_QUIC_IP_RL]
+│     │     └── if (syn_pps > 15 && !has_allow_ip_shield()) ──► XDP_DROP [DROP_TCP_SYN_IP_SOFT / DROP_UDP_QUIC_IP_SOFT]
+│     └── if (is_non_ndp_icmp && icmp_ip_rl_check4/6() > 20)
+│           └── (ICMP_IP_BLOCK_TIME>0 ? block_src_with_log_ex(..., BAN_DEFAULT) : noop) ──► XDP_DROP [DROP_ICMP_IP_RL]
+│
+├── if (is_pure_syn) ──► retire_syn_allow_cache()
+│
+└── if (abuse_pending_ban())
+      └── if (abuse_drop(..., weight=0, is_syn=0, ignore_shield=1)) ──► XDP_DROP [DROP_ABUSE_STRIKE / DROP_ABUSE_STRIKE_FAILED]
+```
+
+## Stage 7.5B · 入站套接字
+
+[prog.c:581](../../src/xdp/prog.c#L581) · [stage7.h:394](../../src/xdp/utils/stage7.h#L394) · [inbound.h:20](../../src/xdp/utils/inbound.h#L20)
+
+此处只有 ESTABLISHED 且带 ACK、不带 SYN/RST/FIN 才提前返回 NORMAL。监听端口纯 SYN 归 LISTEN_SYN。不带 FIN/SYN/RST 的 ACK 在 IPv4 IHL 5 或 IPv6 可验证 SYN Cookie。其余无 SYN/RST 的监听端口 ACK 与无 socket 的同类包共用孤儿预算。无 socket 纯 SYN 仍可按关闭端口放行。此处扫描包含临时端口纯 SYN。半连接计分要求规则 TTL 为正、未超缓存限且退分已启用。
+
+```text
+[Stage 7.5B: check_allow_guards()] if (has_l4_ports)
+├── if (IS_OUTBOUND_PORT(dport))
+│     └── guard_mode = NO_LISTENER, if tcph then inbound_state = INBOUND_TCP_NO_LISTENER
+├── else if (tcph)
+│     ├── inbound_state = lookup_inbound_tcp()
+│     ├── if (inbound_state == INBOUND_TCP_ESTABLISHED) ──► return XDP_CONTINUE
+│     └── else ──► guard_mode = ALLOW_GUARD_PASS_ONLY
+│
+├── if ((!ephemeral || is_pure_syn) && (inbound_state == INBOUND_TCP_NO_LISTENER || (!tcph && !has_inbound_udp_sock())))
+│     └── guard_mode = NO_LISTENER, if (scan_drop()) ──► XDP_DROP [DROP_PORT_SCAN / DROP_PORT_SCAN_FAILED]
+│
+├── if (inbound_state == INBOUND_TCP_NO_LISTENER) ──► inbound_state = classify_orphan_tcp(tcph, is_pure_syn)
+├── if (inbound_state ∈ {ORPHAN_ACK, ORPHAN_DROP})
+│     ├── if (ORPHAN_ACK && tcp_no_sock_global_rl_check() <= 100)
+│     │     └── guard_mode = ALLOW_GUARD_ORPHAN_ACK ──► return XDP_CONTINUE
+│     ├── if (!ephemeral && abuse_drop(..., weight=+2, is_syn=0, ignore_shield=0)) ──► XDP_DROP [DROP_ABUSE_STRIKE / DROP_ABUSE_STRIKE_FAILED]
+│     └── XDP_DROP [DROP_TCP_NO_SOCK]
+│
+└── if (inbound_state == INBOUND_TCP_LISTEN_SYN && shield_ttl && sockops_refund_active())
+      └── if (abuse_drop(..., weight=+2, is_syn=1, ignore_shield=0)) ──► XDP_DROP [DROP_ABUSE_STRIKE / DROP_ABUSE_STRIKE_FAILED]
+```
+
+## Stage 7.6 · 缓存、日志与放行
+
+[prog.c:590](../../src/xdp/prog.c#L590) · [inbound.h:252](../../src/xdp/utils/inbound.h#L252) · [inbound.h:344](../../src/xdp/utils/inbound.h#L344)
+
+此处再发现翻代仅跳过写缓存。TCP 绑定入站授权，UDP 绑定源 ID，两者复查封禁。写入失败不改变放行判决。显式源 ALLOW 跳过 socket 检查并保持 NORMAL。孤儿与关闭端口出口先于规则计数。TCP 成功缓存后放行日志免抽样。
+
+```text
+[Stage 7.6]
+├── if (rule.matched)
+│     ├── will_cache = (allow_time>0 && has_l4_ports && !handshake_proto && !allow_over_rate && guard_mode==NORMAL)
+│     ├── if (will_cache && generation == policy_generation())
+│     │     └── allow_cache_insert4/6() ──► insert_cached_tuple()
+│     └── if (rule.log>0 && guard_mode∈{NORMAL, PASS_ONLY} && ((cached && TCP) || sample_allow_log()))
+│           └── log_filter_msg(..., FILTER_LOG_FLAG_RULE_SNAPSHOT | FILTER_LOG_FLAG_RULE_ALLOW, cached?allow_time:0)
+├── if (guard_mode == ALLOW_GUARD_ORPHAN_ACK)  ──► XDP_PASS [PASS_TCP_ORPHAN_ACK]
+├── if (guard_mode == ALLOW_GUARD_NO_LISTENER) ──► XDP_PASS [PASS_CLOSED_PORT]
+├── if (rule.matched) ──► count_filter_stat(..., 1) ──► XDP_PASS [ALLOW_FILTER]
+└── default ──► XDP_PASS [PASS_DEFAULT_TCP / PASS_DEFAULT_UDP / PASS_DEFAULT_ICMP]
+```
+
+## sock_ops · 异步回调
+
+[prog.c:744](../../src/xdp/prog.c#L744) · [prog.c:696](../../src/xdp/prog.c#L696) · [block.h:572](../../src/xdp/utils/block.h#L572) · [block.h:625](../../src/xdp/utils/block.h#L625)
+
+启用并挂载 `ENABLE_SOCKOPS` 后，被动建连按开关订阅关闭事件并退还最多 2 分半连接分。主动建连可预热出站护盾。关闭计分忽略双盾。达阈值撤销入站授权时保留出站有效期。后续满足条件并到达 7.5A 的包才可能落表，期间可能发生退分、过期或更早判决。
+
+```text
+[sock_ops] xdpfw_sockops(skops)
+├── accept PASSIVE_ESTABLISHED_CB / ACTIVE_ESTABLISHED_CB / STATE_CB(args[1]==BPF_TCP_CLOSE), else return 1
+├── AF_INET → remote_ip4, ::ffff:a.b.c.d → IPv4, native AF_INET6 → IPv6
+├── if (is_non_blockable_src4/6(remote_ip)) ──► return 1
+└── dispatch ──► sockops_handle_peer(skops, is_v6, key, is_estab, is_active)
+      ├── if (is_estab)
+      │     ├── bpf_sock_ops_cb_flags_set(..., BPF_SOCK_OPS_STATE_CB_FLAG)
+      │     └── abuse_refund_syn_impl()
+      ├── else if (is_active)
+      │     └── touch_outbound_shield()
+      └── else
+            └── abuse_empty_conn_impl(..., sockops_had_real_exchange(skops))
+                  ├── if (bytes_received > 0 && bytes_acked > 16) ──► abuse_refund_empty(..., 2)
+                  └── else ──► abuse_strike_update(..., kind=2, +2, 2s cooldown)
+                        └── score >= threshold ──► clear inbound.expires + revoke_udp_admission()
+```
