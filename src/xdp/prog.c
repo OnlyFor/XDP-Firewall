@@ -573,15 +573,15 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
 #endif
 
     // Default PASS and uncached ALLOW cannot issue a shield even for successful connections.
-    u16 shield_ttl = 0;
+    u16 eligible_allow_ttl = 0;
 #if defined(ENABLE_ABUSE_STRIKES) && defined(ENABLE_ALLOW_CACHE) && defined(ENABLE_TCP_INBOUND_SOCK_CHECK)
-    shield_ttl = allow_over_rate ? 0 : rule.allow_time;
+    eligible_allow_ttl = allow_over_rate ? 0 : rule.allow_time;
 #endif
     int guard_mode = ALLOW_GUARD_NORMAL;
     stage_rc = check_allow_guards(ctx, stats, iph, iph6, &src_ip6, &dst_ip6, now,
                                   protocol, tcph, has_l4_ports, src_port, dst_port,
                                   handshake_proto == IPPROTO_TCP, handshake_proto == IPPROTO_UDP,
-                                  is_non_ndp_icmp, explicit_src_allow, shield_ttl, &guard_mode);
+                                  is_non_ndp_icmp, explicit_src_allow, eligible_allow_ttl, &guard_mode);
     if (unlikely(stage_rc >= 0))
     {
         return stage_rc;

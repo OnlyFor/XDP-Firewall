@@ -1409,6 +1409,45 @@ static void test_udp_admission(void)
 }
 #endif
 
+static void test_rule_and_ban_helpers(void)
+{
+    for (int bits = 0; bits < 8; bits++)
+    {
+        rule_ctx_t rule = {.matched = bits & 1, .action = bits & 2, .has_src_ip = bits & 4};
+        assert(RULE_IS_EXPLICIT_SRC_ALLOW(&rule) == (bits == 7));
+    }
+
+    assert(BLOCK_RESULT_IS_APPLIED(BLOCK_APPLIED));
+    assert(BLOCK_RESULT_IS_APPLIED(BLOCK_ALREADY_APPLIED));
+    assert(!BLOCK_RESULT_IS_APPLIED(BLOCK_FAILED));
+    assert(!BLOCK_RESULT_IS_APPLIED(BLOCK_SHIELDED));
+    assert(!BLOCK_RESULT_IS_APPLIED(BLOCK_NON_BLOCKABLE));
+    assert(!BLOCK_RESULT_IS_APPLIED(BLOCK_CANCELLED));
+
+#ifdef ENABLE_ABUSE_STRIKES
+    struct iphdr ip = {.saddr = 0x11223344, .daddr = 0x55667788, .tot_len = htons(60)};
+    assert(ban_frame_len4(&ip) == 74);
+    ip.tot_len = htons(65535);
+    assert(ban_frame_len4(&ip) == 65535);
+    assert(pack_ban_addrs4(&ip) == 0x5566778811223344ULL);
+    assert(pack_ban_packet(0x1234, 0xabcd, IPPROTO_UDP, 0x5678, BAN_IGNORE_SHIELD | BAN_REVOKE_ON_FAILURE)
+           == 0x03567811abcd1234ULL);
+    xdp_reason_t reason = XDP_REASON_DROP_ABUSE_STRIKE;
+    assert(pack_ban_reason4(reason, 0x100000001ULL) == ((u64)reason << 32 | 1));
+#ifdef ENABLE_IPV6
+    struct ipv6hdr ip6 = {.payload_len = htons(60)};
+    assert(ban_frame_len6(&ip6) == 114);
+    ip6.payload_len = htons(65535);
+    assert(ban_frame_len6(&ip6) == 65535);
+    assert(BAN_SEC24(0xfffffeU) == 0xfffffeU);
+    assert(BAN_SEC24(0x1000000U) == 0xffffffU);
+    assert(BAN_SEC24(0x100000001ULL) == 0xffffffU);
+    assert(pack_ban_reason6(reason, 0x123456, 0x89abcdef) ==
+           (0x89abcdef00123456ULL | ((u64)reason << 24)));
+#endif
+#endif
+}
+
 static void test_block_merge(void)
 {
     u32 ip = 1;
@@ -1627,6 +1666,7 @@ int main(void)
 #ifdef ENABLE_UDP_UNCONN_CONFIRM
     test_udp_confirmation();
 #endif
+    test_rule_and_ban_helpers();
     test_block_merge();
     test_fragments_and_lengths();
 #if defined(ENABLE_TCP_JUNK_FILTER) && defined(ENABLE_UDP_JUNK_FILTER)

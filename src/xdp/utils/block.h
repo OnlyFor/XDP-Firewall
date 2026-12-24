@@ -12,6 +12,10 @@ static __always_inline int block_active(const volatile u64 *value, u64 now)
 
 enum block_result { BLOCK_APPLIED, BLOCK_ALREADY_APPLIED, BLOCK_SHIELDED, BLOCK_NON_BLOCKABLE, BLOCK_FAILED, BLOCK_CANCELLED };
 
+// Pass a saved result, never a call. Keep the two comparisons at the branch site.
+// Both outcomes satisfy the request. Only BLOCK_APPLIED can emit a new event.
+#define BLOCK_RESULT_IS_APPLIED(result) ((result) == BLOCK_APPLIED || (result) == BLOCK_ALREADY_APPLIED)
+
 // Packed in the high byte of ports_proto_len for the logging helpers.
 enum ban_flags {
     BAN_DEFAULT = 0,
@@ -340,6 +344,46 @@ static __noinline enum block_result block_src6_with_log(
 }
 #endif
 
+static __always_inline u16 ban_frame_len4(const struct iphdr *iph)
+{
+    u32 len = (u32)ntohs(iph->tot_len) + 14U;
+    return len > 65535U ? 65535U : (u16)len;
+}
+
+#ifdef ENABLE_IPV6
+static __always_inline u16 ban_frame_len6(const struct ipv6hdr *iph6)
+{
+    u32 len = (u32)ntohs(iph6->payload_len) + 54U;
+    return len > 65535U ? 65535U : (u16)len;
+}
+#endif
+
+// Match the five-argument block_src{4,6}_with_log ABI. Ban ports are in host order.
+static __always_inline u64 pack_ban_packet(u16 sport, u16 dport, u8 protocol, u16 pkt_len, u8 flags)
+{
+    return ((u64)flags << 56) | ((u64)pkt_len << 40) | pack_ports_proto(sport, dport, protocol);
+}
+
+static __always_inline u64 pack_ban_addrs4(const struct iphdr *iph)
+{
+    return ((u64)iph->daddr << 32) | (u64)iph->saddr;
+}
+
+static __always_inline u64 pack_ban_reason4(xdp_reason_t reason, u64 block_sec)
+{
+    return ((u64)(u32)reason << 32) | (u32)block_sec;
+}
+
+#ifdef ENABLE_IPV6
+// Pass a stable value. Keep the native comparison width (u32 config or u64 request).
+#define BAN_SEC24(sec) ((sec) > 0xFFFFFFU ? 0xFFFFFFU : (u32)(sec))
+
+static __always_inline u64 pack_ban_reason6(xdp_reason_t reason, u32 sec24, u32 pps32)
+{
+    return ((u64)pps32 << 32) | ((u64)(u8)reason << 24) | sec24;
+}
+#endif
+
 static __always_inline enum block_result block_src_with_log_ex(
     struct iphdr *iph,
     struct ipv6hdr *iph6,
@@ -361,23 +405,19 @@ static __always_inline enum block_result block_src_with_log_ex(
 #endif
     if (iph)
     {
-        u32 full_len = (u32)ntohs(iph->tot_len) + 14U;
-        u16 pkt_len = (full_len > 65535U) ? 65535U : (u16)full_len;
-        u64 addrs = ((u64)iph->daddr << 32) | (u64)iph->saddr;
-        u64 ports_proto_len = ((u64)flags << 56) | ((u64)pkt_len << 40) | pack_ports_proto(sport, dport, protocol);
-        u64 block_sec_reason = ((u64)(u32)reason << 32) | (u64)(u32)block_sec;
+        u16 pkt_len = ban_frame_len4(iph);
+        u64 addrs = pack_ban_addrs4(iph);
+        u64 ports_proto_len = pack_ban_packet(sport, dport, protocol, pkt_len, flags);
+        u64 block_sec_reason = pack_ban_reason4(reason, block_sec);
         return block_src4_with_log(addrs, now, ports_proto_len, ip_pps, block_sec_reason);
     }
 #ifdef ENABLE_IPV6
     else if (iph6)
     {
-        _Static_assert(XDP_REASON_MAX <= 255, "XDP_REASON_MAX must fit in 8 bits for block_src6_with_log");
-        u32 full_len = (u32)ntohs(iph6->payload_len) + 54U;
-        u16 pkt_len = (full_len > 65535U) ? 65535U : (u16)full_len;
-        u64 ports_proto_len = ((u64)flags << 56) | ((u64)pkt_len << 40) | pack_ports_proto(sport, dport, protocol);
-        u32 pps32 = (ip_pps > 0xFFFFFFFFULL) ? 0xFFFFFFFFU : (u32)ip_pps;
-        u32 sec24 = (block_sec > 0xFFFFFFULL) ? 0xFFFFFFU : (u32)block_sec;
-        u64 pps_sec_reason = ((u64)pps32 << 32) | ((u64)(u8)reason << 24) | (u64)sec24;
+        u16 pkt_len = ban_frame_len6(iph6);
+        u64 ports_proto_len = pack_ban_packet(sport, dport, protocol, pkt_len, flags);
+        u32 pps32 = ip_pps > 0xFFFFFFFFULL ? 0xFFFFFFFFU : (u32)ip_pps;
+        u64 pps_sec_reason = pack_ban_reason6(reason, BAN_SEC24(block_sec), pps32);
         return block_src6_with_log(src_ip6, dst_ip6, now, ports_proto_len, pps_sec_reason);
     }
 #endif
@@ -520,10 +560,10 @@ static __noinline int abuse_ban4(u64 addrs, u64 now, u64 ports_proto_len, int sc
 {
     u32 saddr = (u32)(addrs & 0xFFFFFFFFULL);
     u32 block_time = get_abuse_cfg().block_time;
-    u64 block_sec_reason = ((u64)(u32)XDP_REASON_DROP_ABUSE_STRIKE << 32) | (u64)block_time;
+    u64 block_sec_reason = pack_ban_reason4(XDP_REASON_DROP_ABUSE_STRIKE, block_time);
     enum block_result result = block_src4_with_log(addrs, now, ports_proto_len, (u64)score, block_sec_reason);
     if (result == BLOCK_SHIELDED || result == BLOCK_NON_BLOCKABLE) return 0;
-    if (result == BLOCK_APPLIED || result == BLOCK_ALREADY_APPLIED)
+    if (BLOCK_RESULT_IS_APPLIED(result))
     {
         bpf_map_delete_elem(&map_abuse, &saddr);
         return 1;
@@ -543,12 +583,10 @@ static __noinline int abuse_ban6(const u128 *src_ip6, const u128 *dst_ip6, u64 n
                                  u64 ports_proto_len, int score)
 {
     u32 block_time = get_abuse_cfg().block_time;
-    u32 sec24 = (block_time > 0xFFFFFFU) ? 0xFFFFFFU : block_time;
-    u64 pps_sec_reason = ((u64)(u32)score << 32) | ((u64)(u8)XDP_REASON_DROP_ABUSE_STRIKE << 24) |
-                         (u64)sec24;
+    u64 pps_sec_reason = pack_ban_reason6(XDP_REASON_DROP_ABUSE_STRIKE, BAN_SEC24(block_time), (u32)score);
     enum block_result result = block_src6_with_log(src_ip6, dst_ip6, now, ports_proto_len, pps_sec_reason);
     if (result == BLOCK_SHIELDED || result == BLOCK_NON_BLOCKABLE) return 0;
-    if (result == BLOCK_APPLIED || result == BLOCK_ALREADY_APPLIED)
+    if (BLOCK_RESULT_IS_APPLIED(result))
     {
         bpf_map_delete_elem(&map_abuse6, src_ip6);
         return 1;
@@ -685,10 +723,9 @@ static __always_inline int abuse_drop(stats_t *stats, struct iphdr *iph, struct 
         rc = abuse_score4(iph->saddr, packed, now);
         if (rc > 0)
         {
-            u32 full_len = (u32)ntohs(iph->tot_len) + 14U;
-            u16 pkt_len = (full_len > 65535U) ? 65535U : (u16)full_len;
-            u64 addrs = ((u64)iph->daddr << 32) | (u64)iph->saddr;
-            u64 ports_proto_len = ((u64)ban_flag << 56) | ((u64)pkt_len << 40) | pack_ports_proto(sport_host, dport_host, protocol);
+            u16 pkt_len = ban_frame_len4(iph);
+            u64 addrs = pack_ban_addrs4(iph);
+            u64 ports_proto_len = pack_ban_packet(sport_host, dport_host, protocol, pkt_len, ban_flag);
             rc = abuse_ban4(addrs, now, ports_proto_len, rc);
         }
     }
@@ -698,9 +735,8 @@ static __always_inline int abuse_drop(stats_t *stats, struct iphdr *iph, struct 
         rc = abuse_score6(src_ip6, packed, now);
         if (rc > 0)
         {
-            u32 full_len = (u32)ntohs(iph6->payload_len) + 54U;
-            u16 pkt_len = (full_len > 65535U) ? 65535U : (u16)full_len;
-            u64 ports_proto_len = ((u64)ban_flag << 56) | ((u64)pkt_len << 40) | pack_ports_proto(sport_host, dport_host, protocol);
+            u16 pkt_len = ban_frame_len6(iph6);
+            u64 ports_proto_len = pack_ban_packet(sport_host, dport_host, protocol, pkt_len, ban_flag);
             rc = abuse_ban6(src_ip6, dst_ip6, now, ports_proto_len, rc);
         }
     }

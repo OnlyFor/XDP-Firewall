@@ -1238,7 +1238,7 @@ int main(void)
             mock_reset_abuse();
 
             // Dynamic abuse_profile = "strict" (threshold=6, window=120s, block=3600s) + allow_time == 0:
-            // 3 empty closes spaced past the 2s cooldown trigger ban on the next SYN even when shield_ttl == 0.
+            // 3 empty closes spaced past the 2s cooldown trigger ban on the next SYN even when eligible_allow_ttl == 0.
             mock_abuse_cfg = (abuse_cfg_t){.threshold = 6, .window_sec = 120, .block_time = 3600};
             mock_reset_allow_ip();
             assert(update(&map_allow_ip, &ab_src, &ib_sh, BPF_ANY) == 0);

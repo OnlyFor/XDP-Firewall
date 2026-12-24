@@ -123,7 +123,7 @@ static __always_inline int scan_drop(stats_t *stats, struct iphdr *iph, struct i
                                                      get_scanner_block_time(PORT_SCAN_BLOCK_TIME),
                                                      XDP_REASON_DROP_PORT_SCAN, BAN_IGNORE_SHIELD);
     if (result == BLOCK_SHIELDED || result == BLOCK_NON_BLOCKABLE) return 0;
-    int applied = (result == BLOCK_APPLIED || result == BLOCK_ALREADY_APPLIED);
+    int applied = BLOCK_RESULT_IS_APPLIED(result);
     if (applied)
     {
         if (iph) bpf_map_delete_elem(&map_port_scan, &iph->saddr);
@@ -137,7 +137,7 @@ static __always_inline int scan_drop(stats_t *stats, struct iphdr *iph, struct i
 #endif
 
 #if defined(ENABLE_TCP_SYN_GLOBAL_RL) || defined(ENABLE_TCP_SYN_IP_RL) || defined(ENABLE_ICMP_IP_RL)
-static __always_inline int check_per_ip_syn_icmp_rl(
+static __always_inline int check_handshake_icmp_rl(
     stats_t *stats,
     struct iphdr *iph,
     struct ipv6hdr *iph6,
@@ -280,7 +280,8 @@ static __always_inline void retire_syn_allow_cache(
 #endif
 
 // Stage 7 checks for ALLOW and default PASS. Explicit source ALLOW skips
-// per-IP handshake and ICMP limits, socket checks and both strike counters.
+// global and per-IP handshake limits, per-IP ICMP limits, pending bans,
+// socket checks and both strike counters.
 // A pure SYN still retires a stale tuple when inbound TCP checks are enabled.
 // Closed-port scan detection runs before orphan scoring and the ACK budget.
 // Listener SYN scoring requires a cacheable rule and no cache rate excess.
@@ -300,8 +301,8 @@ static __always_inline int check_allow_guards(
     int is_pure_syn,
     int is_quic_initial,
     int is_non_ndp_icmp,
-    int exempt_per_ip_rl,
-    u16 shield_ttl __attribute__((unused)),
+    int explicit_src_allow,
+    u16 eligible_allow_ttl __attribute__((unused)),
     int *guard_mode)
 {
 #if !defined(ENABLE_TCP_SYN_GLOBAL_RL) && !defined(ENABLE_TCP_SYN_IP_RL)
@@ -340,7 +341,7 @@ static __always_inline int check_allow_guards(
     (void)guard_mode;
 #endif
 
-    if (exempt_per_ip_rl)
+    if (explicit_src_allow)
     {
 #ifdef ENABLE_ABUSE_EMPTY_CONN
         // Clear any sock_ops empty-conn score for explicitly allowlisted sources so
@@ -361,8 +362,8 @@ static __always_inline int check_allow_guards(
     }
 
 #if defined(ENABLE_TCP_SYN_GLOBAL_RL) || defined(ENABLE_TCP_SYN_IP_RL) || defined(ENABLE_ICMP_IP_RL)
-    int rl_res = check_per_ip_syn_icmp_rl(stats, iph, iph6, src_ip6, dst_ip6, now, protocol,
-                                          is_pure_syn, is_quic_initial, ntohs(src_port), ntohs(dst_port), is_non_ndp_icmp);
+    int rl_res = check_handshake_icmp_rl(stats, iph, iph6, src_ip6, dst_ip6, now, protocol,
+                                         is_pure_syn, is_quic_initial, ntohs(src_port), ntohs(dst_port), is_non_ndp_icmp);
     if (unlikely(rl_res >= 0))
     {
         return rl_res;
@@ -416,7 +417,7 @@ static __always_inline int check_allow_guards(
         else if (tcph)
         {
 #ifndef ENABLE_PORT_SCAN_STRIKES
-            if (is_pure_syn && !shield_ttl)
+            if (is_pure_syn && !eligible_allow_ttl)
             {
                 if (guard_mode)
                 {
@@ -486,7 +487,7 @@ static __always_inline int check_allow_guards(
 #ifdef ENABLE_ABUSE_HALF_SYN
         // A missing shield is only a heuristic. Never score a closed port as a listener,
         // and require the sock_ops passive-established refund callback to be attached.
-        if (unlikely(inbound_state == INBOUND_TCP_LISTEN_SYN && shield_ttl && sockops_refund_active()) &&
+        if (unlikely(inbound_state == INBOUND_TCP_LISTEN_SYN && eligible_allow_ttl && sockops_refund_active()) &&
             abuse_drop(stats, iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP,
                        ntohs(src_port), ntohs(dst_port), ABUSE_WEIGHT_HALF_SYN, 1, 0))
         {
@@ -735,7 +736,7 @@ static __always_inline int finish_outbound_udp_unconn_defer(
 #endif
         }
 #endif
-        if (result == BLOCK_APPLIED || result == BLOCK_ALREADY_APPLIED)
+        if (BLOCK_RESULT_IS_APPLIED(result))
         {
             return drop_with_reason(stats, XDP_REASON_DROP_UDP_UNCONN_HARD);
         }
