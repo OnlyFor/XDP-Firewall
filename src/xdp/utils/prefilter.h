@@ -532,7 +532,7 @@ static __noinline int tcp_inspect_syn_options(struct tcphdr *tcph, void *data_en
 {
     if (tcph->doff <= 5)
     {
-        return TCP_SYN_OPTS_OK;
+        return TCP_SYN_OPTS_INVALID;
     }
 
     u32 opt_len = (u32)(tcph->doff - 5) * 4;
@@ -665,24 +665,17 @@ static __always_inline int prefilter_tcp_junk(
         // Drop optionless pure SYNs, malformed SYN options, and SYN+Data without a TFO cookie
         // without an immediate ban; repeated unshielded probes escalate via abuse strikes.
         xdp_reason_t syn_bad = XDP_REASON_NONE;
-        if (tcph_j->doff == 5)
+        int syn_opts = tcp_inspect_syn_options(tcph_j, data_end);
+        if (unlikely(syn_opts < 0))
         {
             syn_bad = XDP_REASON_DROP_TCP_BAD_SYN;
         }
         else
         {
-            int syn_opts = tcp_inspect_syn_options(tcph_j, data_end);
-            if (unlikely(syn_opts < 0))
+            u16 tcp_payload = l4_len - (u16)(tcph_j->doff * 4);
+            if (unlikely(tcp_payload > 0 && syn_opts != TCP_SYN_OPTS_TFO))
             {
-                syn_bad = XDP_REASON_DROP_TCP_BAD_SYN;
-            }
-            else
-            {
-                u16 tcp_payload = l4_len - (u16)(tcph_j->doff * 4);
-                if (unlikely(tcp_payload > 0 && syn_opts != TCP_SYN_OPTS_TFO))
-                {
-                    syn_bad = XDP_REASON_DROP_TCP_SYN_DATA;
-                }
+                syn_bad = XDP_REASON_DROP_TCP_SYN_DATA;
             }
         }
         if (unlikely(syn_bad != XDP_REASON_NONE))
@@ -781,7 +774,7 @@ static __always_inline int prefilter_udp_junk(
     u16 dport = ntohs(udph_j->dest);
     u16 sport = ntohs(udph_j->source);
 
-    int is_bcast_dhcp = (iph && iph->daddr == 0xFFFFFFFFU && sport == 67 && dport == 68);
+    int is_bcast_dhcp = (iph && is_bcast_dhcp_reply(iph->daddr, sport, dport));
     xdp_reason_t reason = is_bcast_dhcp ? XDP_REASON_NONE
                                         : transport_drop_reason(iph, iph6, sport, dport, IPPROTO_UDP);
     if (reason != XDP_REASON_NONE)

@@ -15,6 +15,12 @@
 #define JUNK_MATCH_RANGE(lo, hi) (port >= (lo) && port <= (hi)) ||
 
 #define DNS_REPLY_PORT 53
+
+// Limited-broadcast DHCPv4 server reply (UDP 67 -> 68 to 255.255.255.255).
+static inline int is_bcast_dhcp_reply(u32 daddr_be, u16 sport_host, u16 dport_host)
+{
+    return daddr_be == 0xFFFFFFFFU && sport_host == 67 && dport_host == 68;
+}
 #ifdef ENABLE_OUTBOUND_BYPASS
 #define JUNK_PORT_EXEMPT(sport, dport) IS_OUTBOUND_PORT(dport)
 #define TCP_SYNACK_REFLECTION(dport) (!IS_OUTBOUND_PORT(dport))

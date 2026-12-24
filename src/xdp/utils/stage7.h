@@ -321,30 +321,38 @@ static __always_inline int check_allow_guards(
     (void)guard_mode;
 #endif
 
-#ifdef ENABLE_ABUSE_EMPTY_CONN
-    // Clear any sock_ops empty-conn score for explicitly allowlisted sources so
-    // TCP health probes or 444 closes cannot accumulate to a ban or keep revoking shields.
     if (exempt_per_ip_rl)
     {
+#ifdef ENABLE_ABUSE_EMPTY_CONN
+        // Clear any sock_ops empty-conn score for explicitly allowlisted sources so
+        // TCP health probes or 444 closes cannot accumulate to a ban or keep revoking shields.
         if (iph) abuse_refund_empty(bpf_map_lookup_elem(&map_abuse, &iph->saddr), now, 65535U);
 #ifdef ENABLE_IPV6
         else if (iph6) abuse_refund_empty(bpf_map_lookup_elem(&map_abuse6, src_ip6), now, 65535U);
 #endif
-    }
 #endif
-
-    // Explicit source allows still retire stale TCP tuples on a new SYN.
-    if (exempt_per_ip_rl && !is_pure_syn) return XDP_CONTINUE;
+#if defined(ENABLE_ALLOW_CACHE) && defined(ENABLE_TCP_INBOUND_SOCK_CHECK)
+        // Explicit source allows still retire stale TCP tuples on a new SYN.
+        if (unlikely(is_pure_syn))
+        {
+            u64 ports_proto = pack_ports_proto(src_port, dst_port, IPPROTO_TCP);
+            if (iph)
+                allow_cache_check4(iph->saddr, iph->daddr, cache_request(ports_proto, ALLOW_CACHE_NEW_SYN), now, 0);
+#ifdef ENABLE_IPV6
+            else if (iph6)
+                allow_cache_check6(src_ip6, dst_ip6, cache_request(ports_proto, ALLOW_CACHE_NEW_SYN), now, 0);
+#endif
+        }
+#endif
+        return XDP_CONTINUE;
+    }
 
 #if defined(ENABLE_TCP_SYN_GLOBAL_RL) || defined(ENABLE_TCP_SYN_IP_RL) || defined(ENABLE_ICMP_IP_RL)
-    if (!exempt_per_ip_rl)
+    int rl_res = check_per_ip_syn_icmp_rl(stats, iph, iph6, src_ip6, dst_ip6, now, protocol,
+                                          is_pure_syn, is_quic_initial, ntohs(src_port), ntohs(dst_port), is_non_ndp_icmp);
+    if (unlikely(rl_res >= 0))
     {
-        int rl_res = check_per_ip_syn_icmp_rl(stats, iph, iph6, src_ip6, dst_ip6, now, protocol,
-                                              is_pure_syn, is_quic_initial, ntohs(src_port), ntohs(dst_port), is_non_ndp_icmp);
-        if (unlikely(rl_res >= 0))
-        {
-            return rl_res;
-        }
+        return rl_res;
     }
 #endif
 
@@ -371,7 +379,7 @@ static __always_inline int check_allow_guards(
 #ifdef ENABLE_ABUSE_EMPTY_CONN
     // Drain any pending abuse ban armed by sock_ops (e.g. empty/444 closes) before
     // any guard path (TCP, UDP/QUIC, or ICMP/ICMPv6) can continue or re-mint an inbound shield.
-    if (!exempt_per_ip_rl && unlikely(abuse_pending_ban(iph, iph6, src_ip6, now)) &&
+    if (unlikely(abuse_pending_ban(iph, iph6, src_ip6, now)) &&
         abuse_drop(stats, iph, iph6, src_ip6, dst_ip6, now, protocol,
                    has_l4_ports ? ntohs(src_port) : 0, has_l4_ports ? ntohs(dst_port) : 0, 0, 0, 1))
     {
@@ -380,7 +388,7 @@ static __always_inline int check_allow_guards(
 #endif
 
 #if defined(ENABLE_OUTBOUND_BYPASS) || defined(ENABLE_TCP_INBOUND_SOCK_CHECK) || defined(ENABLE_PORT_SCAN_STRIKES)
-    if (!exempt_per_ip_rl && has_l4_ports)
+    if (has_l4_ports)
     {
 #if defined(ENABLE_TCP_INBOUND_SOCK_CHECK) || defined(ENABLE_PORT_SCAN_STRIKES)
         int inbound_state = INBOUND_TCP_OK;
