@@ -514,6 +514,53 @@ All automatic ban triggers (`junk_block_src`, `udp_junk_block_src`, `scan_drop`,
 └── if (result == BLOCK_APPLIED) ──► emit_auto_ban_log()
 ```
 
+### Auto-Ban Writer · `install_auto_block`
+
+Both `block_src{4,6}_with_log()` and Stage 7.4 `handle_filter_drop()` converge here as the single automatic writer to `map_block` / `map_block6`, serialized by non-LRU `map_ban_guard{,6}`. Automatic writers only extend existing deadlines (never shorten or overwrite a permanent `0` ban).
+
+```text
+[Auto-Ban Writer] install_auto_block(map, guards, key, until, flags, now)
+└── for attempt in 0..BAN_GUARD_RETRIES-1:
+      ├── bpf_map_update_elem(guards, key, BAN_GUARD_XDP, BPF_NOEXIST)
+      ├── if (acquired)
+      │     ├── (#ifdef ENABLE_UDP_UNCONN_CONFIRM) if (flags & BAN_CHECK_UDP_CLAIM)
+      │     │     └── claim token mismatch/evicted ──► release guard ──► record_ban_result(BLOCK_CANCELLED)
+      │     ├── lookup existing deadline in map_block{,6}
+      │     ├── if (existing == 0 || existing >= until) ──► release guard ──► return BLOCK_ALREADY_APPLIED
+      │     ├── err = bpf_map_update_elem(map, key, &until, BPF_ANY)
+      │     ├── if (!err || (flags & BAN_REVOKE_ON_FAILURE)) ──► revoke_banned_peer() (del map_allow_ip{,6}, zero udp_id)
+      │     └── release guard ──► return record_ban_result(err ? BLOCK_FAILED : BLOCK_APPLIED, err)
+      ├── if (err != -EEXIST) ──► return record_ban_result(BLOCK_FAILED, err)
+      ├── holder = bpf_map_lookup_elem(guards, key)
+      ├── if (holder == BAN_GUARD_MANUAL || BAN_GUARD_GC) ──► break (stop retrying)
+      └── if (holder == BAN_GUARD_XDP && published deadline covers until) ──► return BLOCK_ALREADY_APPLIED
+└── retries exhausted ──► return record_ban_result(BLOCK_FAILED, -EBUSY)
+```
+
+### Abuse Scoring & Escalation · `abuse_drop`
+
+Six call sites across Stage 5 (malformed SYN / SYN+Data), Stage 6 (invalid QUIC / WG), and Stage 7.5 (pending `sock_ops` ban drain, orphan TCP, listening SYN) funnel through `abuse_drop()`. A zero return tells the caller to keep its own verdict; a nonzero return owns the drop counter (`DROP_ABUSE_STRIKE` or `DROP_ABUSE_STRIKE_FAILED`).
+
+```text
+[Abuse Funnel] abuse_drop(stats, ..., weight, is_syn, ignore_shield)
+├── rc = abuse_score4/6(src, packed_weight_flags, now)
+│     ├── (v6 global BPF ABI) if (!src_ip6) ──► return 0
+│     ├── if (is_non_blockable_src4/6(src)) ──► return 0
+│     ├── (#ifdef ENABLE_FILTERS) if (is_trusted_src4/6(src)) ──► return 0
+│     ├── if (!ignore_shield && is_peer_shielded(src, now)) ──► return 0
+│     └── abuse_strike_update() ──► 0 (below threshold/cooldown) | <0 (250 ms backoff/CAS loss) | >0 (score >= threshold)
+├── if (rc > 0) ──► rc = abuse_ban4/6(addrs, now, ports_proto_len, rc)
+│     ├── (v6 global BPF ABI) if (!src_ip6 || !dst_ip6) ──► return -1
+│     ├── result = block_src4/6_with_log(..., XDP_REASON_DROP_ABUSE_STRIKE, get_abuse_cfg().block_time)
+│     └── abuse_ban_finish(map_abuse{,6}, src, result)
+│           ├── BLOCK_SHIELDED ──► return 0
+│           ├── BLOCK_NON_BLOCKABLE ──► delete map_abuse{,6} entry ──► return 0
+│           ├── BLOCK_RESULT_IS_APPLIED ──► delete map_abuse{,6} entry ──► return 1
+│           └── else ──► return -1
+├── if (!rc) ──► return 0 (caller keeps original drop/pass reason)
+└── stats->cnt[rc > 0 ? DROP_ABUSE_STRIKE : DROP_ABUSE_STRIKE_FAILED]++ ──► return 1 (XDP_DROP)
+```
+
 ## sock_ops · Asynchronous callbacks
 
 [prog.c](../src/xdp/prog.c) · [block.h](../src/xdp/utils/block.h)

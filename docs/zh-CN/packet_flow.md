@@ -514,6 +514,53 @@ UDP 长度可小于四层长度。放大源端口检查先于垃圾目的端口�
 └── if (result == BLOCK_APPLIED) ──► emit_auto_ban_log()
 ```
 
+### 自动封禁写表核心 · `install_auto_block`
+
+`block_src{4,6}_with_log()` 与 Stage 7.4 `handle_filter_drop()` 均汇聚于此，作为 `map_block` / `map_block6` 唯一的自动写入入口，并通过非 LRU 的 `map_ban_guard{,6}` 串行化并发写入。自动写入只会延长已有期限（绝不缩短，也不会覆盖永久封禁 `0`）。
+
+```text
+[自动封禁写表] install_auto_block(map, guards, key, until, flags, now)
+└── for attempt in 0..BAN_GUARD_RETRIES-1:
+      ├── bpf_map_update_elem(guards, key, BAN_GUARD_XDP, BPF_NOEXIST)
+      ├── if (取得守卫锁)
+      │     ├── (#ifdef ENABLE_UDP_UNCONN_CONFIRM) if (flags & BAN_CHECK_UDP_CLAIM)
+      │     │     └── 认领令牌失配或已被淘汰 ──► 释放守卫 ──► record_ban_result(BLOCK_CANCELLED)
+      │     ├── 查询 map_block{,6} 已有截止时间
+      │     ├── if (已有 == 0 || 已有 >= until) ──► 释放守卫 ──► return BLOCK_ALREADY_APPLIED
+      │     ├── err = bpf_map_update_elem(map, key, &until, BPF_ANY)
+      │     ├── if (!err || (flags & BAN_REVOKE_ON_FAILURE)) ──► revoke_banned_peer() (删 map_allow_ip{,6}，清零 udp_id)
+      │     └── 释放守卫 ──► return record_ban_result(err ? BLOCK_FAILED : BLOCK_APPLIED, err)
+      ├── if (err != -EEXIST) ──► return record_ban_result(BLOCK_FAILED, err)
+      ├── holder = bpf_map_lookup_elem(guards, key)
+      ├── if (holder == BAN_GUARD_MANUAL || BAN_GUARD_GC) ──► break（停止重试）
+      └── if (holder == BAN_GUARD_XDP && 已发布期限覆盖 until) ──► return BLOCK_ALREADY_APPLIED
+└── 重试耗尽 ──► return record_ban_result(BLOCK_FAILED, -EBUSY)
+```
+
+### 异常积分与升级漏斗 · `abuse_drop`
+
+横跨 Stage 5（畸形 SYN / SYN+Data）、Stage 6（非法 QUIC / WG）与 Stage 7.5（排空 `sock_ops` 待封、孤儿 TCP、监听 SYN）的 6 处调用点均汇聚于 `abuse_drop()`。返回 0 时调用方保留原有判决；返回非零时由本路径接管丢弃原因（`DROP_ABUSE_STRIKE` 或 `DROP_ABUSE_STRIKE_FAILED`）。
+
+```text
+[异常积分漏斗] abuse_drop(stats, ..., weight, is_syn, ignore_shield)
+├── rc = abuse_score4/6(src, packed_weight_flags, now)
+│     ├── (v6 全局 BPF ABI) if (!src_ip6) ──► return 0
+│     ├── if (is_non_blockable_src4/6(src)) ──► return 0
+│     ├── (#ifdef ENABLE_FILTERS) if (is_trusted_src4/6(src)) ──► return 0
+│     ├── if (!ignore_shield && is_peer_shielded(src, now)) ──► return 0
+│     └── abuse_strike_update() ──► 0 (未达阈值/冷却中) | <0 (250 ms 退避/CAS 失败) | >0 (积分 >= 阈值)
+├── if (rc > 0) ──► rc = abuse_ban4/6(addrs, now, ports_proto_len, rc)
+│     ├── (v6 全局 BPF ABI) if (!src_ip6 || !dst_ip6) ──► return -1
+│     ├── result = block_src4/6_with_log(..., XDP_REASON_DROP_ABUSE_STRIKE, get_abuse_cfg().block_time)
+│     └── abuse_ban_finish(map_abuse{,6}, src, result)
+│           ├── BLOCK_SHIELDED ──► return 0
+│           ├── BLOCK_NON_BLOCKABLE ──► 删除 map_abuse{,6} 条目 ──► return 0
+│           ├── BLOCK_RESULT_IS_APPLIED ──► 删除 map_abuse{,6} 条目 ──► return 1
+│           └── else ──► return -1
+├── if (!rc) ──► return 0（调用方保留原丢弃/放行原因）
+└── stats->cnt[rc > 0 ? DROP_ABUSE_STRIKE : DROP_ABUSE_STRIKE_FAILED]++ ──► return 1 (XDP_DROP)
+```
+
 ## sock_ops · 异步回调
 
 [prog.c](../../src/xdp/prog.c) · [block.h](../../src/xdp/utils/block.h)
