@@ -22,7 +22,7 @@ xdp_prog_main ← action → byte & family counters → return action
 xdpfw_sockops → passive refund / active shield / close scoring → return 1
 ```
 
-[入口与收尾](../../src/xdp/prog.c)（`xdp_prog_main`）在 `map_stats[0]` 可用时更新统计。字节数取 `bpf_xdp_get_buff_len`，分族计数依据可见的 EtherType，规则和速率使用上限为 65535 的帧长。直接读取的头部必须在 `data_end` 内。未编译 `ENABLE_FILTERS` 时，传输层解析后直接进入已编译的守卫，无源地址豁免，缓存 TTL 为零。
+[入口与收尾](../../src/xdp/prog.c)（`xdp_prog_main`）在 `map_stats[0]` 可用时更新统计。字节数取 `bpf_xdp_get_buff_len`，分族计数依据可见的 EtherType，规则和速率使用上限为 65535 的帧长。直接读取的头部必须在 `data_end` 内。未编译 `ENABLE_FILTERS` 时，传输层解析后直接进入已编译的守卫，无源地址豁免或缓存 TTL。
 
 ## Stage 0 · 以太网与 ARP
 

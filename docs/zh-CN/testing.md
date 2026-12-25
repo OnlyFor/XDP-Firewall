@@ -37,11 +37,11 @@ make test-packets-abuse
 
 * `sh tests/check-tcp-pruning.sh` — 编译运行 `tests/tcp_pruning.c` 与 `tests/pruning_rules.c`，穷举全部 6,561 种 TCP 标志位规则组合与 256 种线缆标志位，在 4 组特性配置（`default`、`no-bypass`、`no-tcp-junk`、`no-udp-junk`）下验证剪枝前后判决一致。
 * `sh tests/check-audit.sh build/loader/xdpfw` — 验证 `--audit` 退出码与冲突参数组合。
-* `sh tests/check-port-tune.sh` — 无 root 验证 `scripts/xdpfw-port-tune.sh`：`XDPFW_AUTO_TUNE_SYSCTL=0` 与 `ENABLED=0` 关闭开关（断言不生成文件）、`min > max` 倒置区间与 `70000` 越界端口拦截、非法 `tcp_timestamps` / `tcp_tw_reuse` 参数值拦截，以及 `bash -n` 语法检查。
+* `sh tests/check-port-tune.sh` — 无 root 验证 `scripts/xdpfw-port-tune.sh`：`XDPFW_AUTO_TUNE_SYSCTL=0` 与 `ENABLED=0` 关闭开关（断言不生成文件）、`min > max` 倒置区间与 `70000` 越界端口拦截、非法 `tcp_timestamps` / `tcp_tw_reuse` 参数值拦截、放行 `tcp_timestamps=2`，以及 `bash -n` 语法检查。
 
 ## 编译矩阵与内核 Verifier 验证
 
-* `make check-configs`（或 `make check-configs-fast` 仅跑 7 组核心正交变体）— 在多种特性裁剪组合下验证 XDP 编译，并对全部用户态源码（`USER_SOURCES`）及 `no-half-syn` 变体下的 `tests/packets_abuse.c` 执行 `-fsyntax-only` 语法检查（无需 root）。支持 `CHECK_USER=0`（仅编 XDP BPF）、`CONFIG_FILTER="<ERE 正则>"`（按名称筛选变体）与 `CHECK_CONFIGS_JOBS=<N>`（默认 `nproc`，1G 内存 VPS 可设为 `1`）。
+* `make check-configs`（共 25 组变体；或 `make check-configs-fast` 仅跑 7 组核心正交变体）— 在多种特性裁剪组合下验证 XDP 编译，并对其中 23 组 `run_cfg` 变体的全部用户态源码（`USER_SOURCES`）及 `no-half-syn` 变体下的 `tests/packets_abuse.c` 执行 `-fsyntax-only` 语法检查（另 2 组 `run_def` 宏覆盖变体仅编译 XDP；无需 root）。支持 `CHECK_USER=0`（仅编 XDP BPF）、`CONFIG_FILTER="<ERE 正则>"`（按名称筛选变体）与 `CHECK_CONFIGS_JOBS=<N>`（默认 `nproc`，1G 内存 VPS 可设为 `1`）。
 * `make check-verifier MEM_TIER=1g` — 需要 BPF 加载权限与系统 libbpf 开发包。对共享与 Per-CPU 变体分别测试 `bpf_for` 与 `bpf_loop`（不挂载、不 pin），并输出 `verified_insns`、`xlated_slots`、`jit_bytes`、主栈帧、调用链峰值栈深（对照 512 字节 XDP 限制）以及 `sockops_insns`。测 v3 可加 `BPF_CPU=v3`。
 * `sh tests/check-variants.sh`（及 `BPF_CPU=v3 sh tests/check-variants.sh`）— 验证另外 7 组特性裁剪变体（含无日志、无动态规则）的内核 verifier 通过性。
 * `sh tests/check-policy-maps.sh` — 需要 BPF 权限；验证写锁互斥、中断暂存、只读 Map 句柄回滚与 `map_sockops_active` 持久性。

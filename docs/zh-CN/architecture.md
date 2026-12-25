@@ -165,7 +165,7 @@ Stage 4（严格无状态校验 + 全局双桶限速）配合 Stage 7（单 IP �
 | `balanced`（均衡，默认） | 10 | 60 s | 1,800 s（30 分钟） |
 | `strict`（严格） | 6 | 120 s | 3,600 s（1 小时） |
 
-热切换 `abuse_profile` 保留已有封禁。当向更严格档位切换（阈值下调，如 `relaxed`/`balanced` → `strict`）时，loader 会先清空 `map_abuse`/`map_abuse6` 再下发新阈值，避免存量低分来源瞬间被误封；保持或放宽阈值时则保留存量积分与旧窗口（例如 `strict` 切回 `relaxed` 沿用 120s 窗口）。在启用异常积分（`ENABLE_ABUSE_STRIKES`）且对应封禁开启时，新档位也会同步决定后续 `PORT_SCAN` 与 `JUNK` 封禁时长。
+热切换 `abuse_profile` 保留已有封禁。当向更严格档位切换（阈值下调，如 `relaxed`/`balanced` → `strict`）时，loader 会在规则提交成功后、下发新阈值前先清空 `map_abuse`/`map_abuse6`，避免存量低分来源瞬间被误封；保持或放宽阈值时则保留存量积分与旧窗口（例如 `strict` 切回 `relaxed` 沿用 120s 窗口）。在启用异常积分（`ENABLE_ABUSE_STRIKES`）且对应封禁开启时，新档位也会同步决定后续 `PORT_SCAN` 与 `JUNK` 封禁时长。
 
 ### 计分与屏蔽/豁免总表
 
