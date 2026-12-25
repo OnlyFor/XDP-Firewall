@@ -137,7 +137,7 @@ When adding new data-plane code, avoid adding large stack locals to `xdp_prog_ma
 
 Because of the BPF limits above, the codebase pushes all parsing, sorting, pruning, and precomputation to userspace and keeps the kernel side as a read-only policy evaluator plus minimal O(1)/bounded state machines:
 
-* **Kernel BPF (`src/xdp/`)**: Packet bounds checks, stateless L2–L4 prefilters, kernel socket lookups, lock-free reads of `BPF_F_RDONLY_PROG` policy maps (`map_filters`, `map_policy`, `map_trusted_ip*`, `map_range_drop`, `.rodata.cfg`), per-CPU stats, atomic 1-second rate windows, and slow-path auto-ban / cache / ringbuf writes.
+* **Kernel BPF (`src/xdp/`)**: Packet bounds checks, stateless L2–L4 prefilters, kernel socket lookups, lock-free reads of `BPF_F_RDONLY_PROG` policy maps (`map_filters`, `map_policy`, `map_trusted_ip*`, `map_range_drop`, `map_abuse_cfg`, `map_sockops_active`, `map_arp_enabled`, `map_ndp_enabled`, `map_my_ip*`, `.rodata.cfg`), per-CPU stats, atomic 1-second rate windows, and slow-path auto-ban / cache / ringbuf writes.
 * **Userspace loader & CLIs (`src/loader/`, `src/rule_add/`, `src/rule_del/`)**: `libconfig` parsing & atomic config saves, 4-level auditing (`audit.c`, including `/proc/net/{tcp,udp}{,6}` listener scans and sysctl checks), dead-rule pruning, offline dual-bank filter compilation & atomic generation flip, `map_trusted_ip*` / `map_range_drop` / `map_my_ip*` reconciliation, adaptive ban GC, and persistent ban snapshots.
 
 ## Complete reverse index

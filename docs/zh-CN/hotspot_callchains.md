@@ -137,7 +137,7 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 
 正因上述 BPF 限制，本项目坚持**“所有能预计算、能排序、能查文件系统的重活全放用户态，内核态只保留只读策略查询 + 极简 O(1)/有界状态机”**：
 
-* **内核态 BPF（`src/xdp/`）**：报文边界校验、无状态 L2–L4 前置过滤、内核 socket 查询、无锁读取 `BPF_F_RDONLY_PROG` 策略表（`map_filters`、`map_policy`、`map_trusted_ip*`、`map_range_drop`、`.rodata.cfg`）、Per-CPU 统计、原子 1 秒限速窗口，以及慢路径上的自动封禁/缓存/ringbuf 写入。
+* **内核态 BPF（`src/xdp/`）**：报文边界校验、无状态 L2–L4 前置过滤、内核 socket 查询、无锁读取 `BPF_F_RDONLY_PROG` 策略表（`map_filters`、`map_policy`、`map_trusted_ip*`、`map_range_drop`、`map_abuse_cfg`、`map_sockops_active`、`map_arp_enabled`、`map_ndp_enabled`、`map_my_ip*`、`.rodata.cfg`）、Per-CPU 统计、原子 1 秒限速窗口，以及慢路径上的自动封禁/缓存/ringbuf 写入。
 * **用户态 Loader 与 CLI（`src/loader/`、`src/rule_add/`、`src/rule_del/`）**：`libconfig` 解析与原子写盘、4 级配置审计（`audit.c`，含 `/proc/net/{tcp,udp}{,6}` 监听扫描与 sysctl 校验）、死规则剪枝、离线双 bank 编译与原子翻代、`map_trusted_ip*` / `map_range_drop` / `map_my_ip*` 差异同步、自适应封禁 GC 与持久化快照。
 
 ## 全量反向索引

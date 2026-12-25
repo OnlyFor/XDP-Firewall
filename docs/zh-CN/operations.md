@@ -72,7 +72,7 @@
 
 ### 热重载与封禁快照
 
-* **`systemctl reload xdpfw`** 异步发送 SIGHUP。修改 `interface`、`strict_attach`、`pin_maps`、`preserve_blocks`、`block_max_entries`、`block6_max_entries`、冻结的 `my_ips`/`my_ip6s`，或在启动时未打开状态目录（`preserve_blocks = 0`）的情况下将 `stats_rollup_interval` 从 `0` 开启，均需要重启服务（`systemctl status xdpfw` 会给出提示）。
+* **`systemctl reload xdpfw`** 异步发送 SIGHUP。修改 `interface`、`strict_attach`、`pin_maps`、`preserve_blocks`、`block_max_entries`、`block6_max_entries`、冻结的 `my_ips`/`my_ip6s`，或在启动时未打开状态目录（启动时 `preserve_blocks = 0` 且 `stats_rollup_interval = 0`）的情况下将 `stats_rollup_interval` 从 `0` 开启，均需要重启服务（`systemctl status xdpfw` 会给出提示）。
 * **封禁 GC**：IPv4 与 IPv6 封禁使用独立 LRU Map。过期封禁立即停止匹配；loader 分批回收过期条目，并在占用率达到 80% / 90% / 95% 时自动加快 GC 节奏。
 * **封禁快照（`preserve_blocks`）**：`0` 关闭、`1` 仅永久、`2` 全部未过期。保存在 `/var/lib/xdpfw-state/<instance>/blocks`（0600），按规范化配置路径与排序后的网卡名列表区分实例。同一次开机重启保留精确单调时钟期限；跨重启扣除流逝墙钟时间（若 RTC 回拨则跳过临时封禁）。从旧版仅按路径分目录的快照升级时，可离线执行 `sudo xdpfw --migrate-blocks -c /etc/xdpfw/xdpfw.conf`。
 * **双 bank 原子换代**：规则表实际变更时才会清空新 bank 统计并翻代，使旧缓存与入站护盾失效，同时保留出站护盾、活跃封禁、速率计数、扫描记录与异常积分；仅改日志/统计等无关配置时保留全部缓存。

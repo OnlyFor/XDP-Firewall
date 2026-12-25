@@ -12,7 +12,7 @@ xdp_prog_main → xdp_prog_eval
   ├─ 1 IP → 2 block map / optional IPv4 LPM → 3 protocol
   ├─ 4 ICMP (NDP verdict) / 5 TCP / 6 UDP
   ├─ ENABLE_FILTERS
-  │   ├─ A outbound → verdict / B unconnected UDP → verdict or defer to 7.1
+  │   ├─ A outbound → verdict / B unconnected UDP → verdict or defer to 7.1 → 7.2
   │   ├─ C rates → cache hit → PASS
   │   └─ 7.1 rules → 7.2 deferred verdict → 7.3 shield → 7.4 DROP rule
   ├─ 7.5 ALLOW / default guards

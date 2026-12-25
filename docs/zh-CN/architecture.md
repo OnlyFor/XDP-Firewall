@@ -95,7 +95,7 @@ Stage 2 在任何 socket 豁免和缓存查询之前检查活跃封禁。封禁�
 |---|---|---|
 | **161 (SNMP)、1900 (SSDP)、5060 (SIP)、389 (CLDAP)、11211 (Memcached)、137–138、111、1434、5353、5683、623、19、69、27015** | **Stage 6 `UDP_JUNK_PORTS`**（默认 `UDP_JUNK_BLOCK_TIME=0` 只丢不封；设为正值可 1 包直封） | 已在 Stage 6 直接无条件丢弃，比协议解析更狠、开销更低 |
 | **443 (QUIC) 与 51820 (WireGuard)** | **Stage 6 `ENABLE_QUIC_PREFILTER` / `ENABLE_WG_PREFILTER`** | 端口与协议强绑定、无状态首部特征极强，拦截收益高且误伤极低 |
-| **53 (DNS) 与 123 (NTP)** | 源端口反射在 `UDP_AMP_PRIV_SPORTS`；目的端口交由 Stage 7 | 90%+ 扫描器发的是合法标准查询（`ANY .`、NTP `monlist`）会绕过首部校验，且个人 VPS 常在 UDP 53 挂隧道；若不开公网 DNS/NTP，直接加进自己的 `UDP_JUNK_PORTS` 或 Stage 7 DROP 更彻底（不影响本机出站查 DNS/同步 NTP，回包走 `42000-43999`） |
+| **53 (DNS) 与 123 (NTP)** | 源端口反射在 `UDP_AMP_PRIV_SPORTS`；目的端口交由 Stage 7 | 扫描器常发合法标准查询（`ANY .`、NTP `monlist`）会绕过首部校验，且个人 VPS 常在 UDP 53 挂隧道；若不开公网 DNS/NTP，直接加进自己的 `UDP_JUNK_PORTS` 或 Stage 7 DROP 更彻底（不影响本机出站查 DNS/同步 NTP，回包走 `42000-43999`） |
 | **500 / 4500 (IKE) 与 1194 (OpenVPN)** | 交由 Stage 7（`PORT_SCAN`） | IKE 扫描器发合法 ISAKMP 头（且 Stage 3 已拦 ESP）；现代 OpenVPN `tls-crypt` 全加密首部，无状态粗筛会误杀正常客户端 |
 
 ## ICMP / ICMPv6 防护策略
@@ -171,16 +171,16 @@ Stage 4（严格无状态校验 + 全局双桶限速）配合 Stage 7（单 IP �
 
 | 计分项 | 分值 / 触发条件 | 冷却与退分 | 豁免（不计分 / 屏蔽策略） |
 |---|---|---|---|
-| **畸形协议包**（Stage 5/6：非法/无选项 SYN、无 Cookie SYN+Data、非法 QUIC/WG） | `+3` | 无冷却 / 不退分 | 仅不可封禁源（**不豁免入站/出站 IP 护盾或 Stage 7 显式 `src_ip` 白名单**） |
+| **畸形协议包**（Stage 5/6：非法/无选项 SYN、无 Cookie SYN+Data、非法 QUIC/WG） | `+3` | 无冷却 / 不退分 | 不可封禁源与受信源 `map_trusted_ip*`（**不豁免入站/出站 IP 护盾**；违规单包本身仍丢弃） |
 | **被丢弃孤儿 TCP**（Stage 7 非出站端口，不适用或超过全局 ACK 预算时） | `+2` | 无冷却 / 不退分 | 不可封禁源、有效 IP 护盾、显式 `src_ip` 白名单、预算内放行的 ACK |
 | **半连接纯 SYN**（Stage 7 监听端口 + `allow_time > 0` 且未超限） | `+2` | 3s 冷却 / `PASSIVE_ESTABLISHED_CB` 最多退 `2` | 不可封禁源、有效 IP 护盾、显式 `src_ip` 白名单、`allow_time = 0`、`sock_ops` 未启用 |
-| **空连 / 拒握断开**（`sock_ops` `BPF_TCP_CLOSE`：`rx==0` 或 `acked<=16`） | `+2` | 2s 冷却 / 正常交互断开最多退 `2`；达阈值撤 `inbound` 护盾与 `udp_id` | 仅不可封禁源（**不豁免 IP 护盾**）；显式 `src_ip` 白名单进 Stage 7 原子退清全部待退空连分 |
+| **空连 / 拒握断开**（`sock_ops` `BPF_TCP_CLOSE`：`rx==0` 或 `acked<=16`） | `+2` | 2s 冷却 / 正常交互断开最多退 `2`；达阈值撤 `inbound` 护盾与 `udp_id` | 不可封禁源与受信源 `map_trusted_ip*`（**不豁免 IP 护盾**）；显式 `src_ip` 白名单进 Stage 7 亦原子退清全部待退空连分 |
 | **端口扫描 `PORT_SCAN`**（独立 LRU：600s 内 ≥ 3 个不同的可计分目的端口，记最近 2 端口） | `3` 次即封 | 不退分；单端口或双端口交替不涨分 | 不可封禁源、出站端口 `42000-43999`（放行路径纯 SYN 除外）、显式 `src_ip` 白名单、带 `src_ip`/速率/`block_time > 0` 的 DROP（**不豁免 IP 护盾**） |
 
 ### `sock_ops` 回调机制
 
-* **被动握手退分（`BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB`）**：内核完成三次握手后最多退还 `2` 分（1 次待退 SYN 积分），避免单次握手洗白多轮半连接探测，且不洗白畸形/孤儿分。将 `ABUSE_WEIGHT_HALF_SYN` 设为 `0` 仅关闭半连接计分，不影响其余 `sock_ops` 功能。
-* **空连 / 拒握断连检测（`BPF_SOCK_OPS_STATE_CB` → `BPF_TCP_CLOSE`）**：对 `bytes_received == 0` 或 `bytes_acked <= 16`（如 NGINX `return 444` 或 TLS Alert 拒握）的被动关闭每 2 秒最多记 `+2` 分；正常收发断开最多退还 `2` 分。达阈值时原子吊销 `inbound` 护盾与 `udp_id`，由下一个 XDP 包落盘封禁。
+* **被动握手退分（`BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB`）**：内核完成三次握手后最多退还 `2` 分（1 次待退 SYN 积分；IPv4-mapped IPv6 对端记入 IPv4 积分表），保持畸形/孤儿分、计分窗口与 SYN 冷却不变，且永不借此授予流缓存或 IP 护盾。在 `src/common/config.h` 中将 `ABUSE_WEIGHT_HALF_SYN` 设为 `0` 仅关闭半连接计分，不影响其余 `sock_ops` 功能。
+* **空连 / 拒握断连检测（`BPF_SOCK_OPS_STATE_CB` → `BPF_TCP_CLOSE`）**：对 `bytes_received == 0` 或 `bytes_acked <= 16`（`ABUSE_EMPTY_CONN_MAX_ACKED`，如 NGINX `return 444` 或 TLS Alert 拒握）的被动关闭每 2 秒最多记 `+2` 分；正常收发断开最多退还 `2` 分。达阈值时原子吊销 `inbound` 护盾与 `udp_id`，由下一个 XDP 包落盘封禁。
   * **为什么是 `≤ 16` 字节（以及为什么几乎无误伤）**：`bytes_acked` 统计的是服务端发出并被客户端 ACK 确认的纯 TCP 载荷字节数（不含 IP/TCP 报头和 SYN/FIN）。静默掐断（如 NGINX `return 444`）为 **0 字节**，TLS 致命告警拒握（如 `ssl_reject_handshake` / SNI 不匹配）在网络上仅 **7 字节**（`1B` 类型 `0x15` + `2B` 版本 + `2B` 长度 + `2B` 告警码）。相比之下，正常应用层协议的最短合法回包都远超 16 字节：HTTP/1.1（`HTTP/1.1 204 No Content\r\n\r\n`）至少 **27 字节**（带常见响应头通常 >100 字节），TLS `ServerHello` 单独就 **90–150+ 字节**（含证书 1–4 KB），SSH Banner 约 **25–40 字节**，SMTP/IMAP/FTP 欢迎语约 **20–50 字节**；叠加 2 秒冷却与正常断连退 2 分机制，常规业务几乎不会误伤。唯一需注意的例外是整条连接仅回复 `≤ 16` 字节的自研极简 TCP 探活（如只回 `OK\n` / `PONG\r\n`），可把探测源加入显式 `src_ip` 白名单、将 `ABUSE_EMPTY_CONN_MAX_ACKED` 设为 `0`（仅统计零接收断连），或将 `ABUSE_WEIGHT_EMPTY_CONN` 设为 `0`（关闭空连计分）。
 * **主动出站护盾预热（`BPF_SOCK_OPS_ACTIVE_ESTABLISHED_CB`）**：本机主动建连成功时顺手刷新对端 `outbound` 护盾。
 
@@ -197,7 +197,7 @@ Stage 4（严格无状态校验 + 全局双桶限速）配合 Stage 7（单 IP �
 | **ALLOW + `allow_time > 0`**（TCP/UDP） | 已建立 TCP 签发 `map_allow` + `map_allow_ip` 入站护盾；开放 UDP 只签发 `map_allow` + `udp_id`（不签发 IP 护盾） | 启用监听端口 `HALF_SYN` 计分；缓存命中跳过 Stage 7 规则直至超过 `ALLOW_CACHE_MAX_*`；活跃入站护盾放宽 SYN 放行上限（15→40 PPS）并豁免 `HALF_SYN`/孤儿计分（空连满阈值会撤盾），**不豁免** `PORT_SCAN`、`JUNK_PORTS` 与 Stage 5/6 畸形包计分；未监听端口不缓存且仍计入 `PORT_SCAN` |
 | **ALLOW + `allow_time = 0`** | 不签发 `map_allow` 和入站护盾 | 跳过 `HALF_SYN` 计分；每包执行 Stage 7 限速规则；仍排空 `sock_ops` 待落盘封禁并检查未监听端口 `PORT_SCAN` |
 
-显式 `src_ip`/`src_ip6` ALLOW 规则（无速率条件，无论 `allow_time` 或是否限定端口）均跳过 Stage 7 全局与单 IP 握手限速、单 IP ICMP 限速、`PORT_SCAN`、`HALF_SYN` 与孤儿计分，并原子退清空连分；同时 loader/CLI 会将这些活跃的显式源 ALLOW 前缀（跳过死规则并尊重前序无条件源 `DROP` 覆盖）同步至只读表 `map_trusted_ip`（IPv4 LPM 树）/ `map_trusted_ip6`（IPv6 哈希），在异常/扫描计分入口、`block_src{4,6}_with_log()` 自动封禁慢路径以及通用动态 `DROP`（`block_time > 0` 且未指定 `src_ip`/`src_ip6`）中直接豁免——即使触发 Stage 5/6 前置过滤或通用限速/兜底 DROP，违规单包仍会被丢弃，但受信管理源绝不会被累计异常分或自动写入封禁表（显式指定 `src_ip`/`src_ip6` 的 DROP 规则仍按配置封禁）。
+显式 `src_ip`/`src_ip6` ALLOW 规则（无速率条件，无论 `allow_time` 或是否限定端口）均跳过 Stage 7 全局与单 IP 握手限速、单 IP ICMP 限速、`PORT_SCAN`、`HALF_SYN` 与孤儿计分，并原子退清空连分；同时 loader/CLI 会将这些活跃的显式源 ALLOW 前缀（跳过死规则并尊重前序无条件源 `DROP` 覆盖）同步至只读表 `map_trusted_ip`（IPv4 LPM 树）/ `map_trusted_ip6`（IPv6 哈希），在异常/扫描计分入口（`abuse_score4/6`、`abuse_empty_conn_impl`、`port_scan_strike4/6`）、`block_src{4,6}_with_log()` 自动封禁慢路径以及通用动态 `DROP`（`block_time > 0` 且未指定 `src_ip`/`src_ip6`）中直接豁免——即使触发 Stage 5/6 前置过滤或通用限速/兜底 DROP，违规单包仍会被丢弃，但受信管理源绝不会被累计异常分或自动写入封禁表（显式指定 `src_ip`/`src_ip6` 的 DROP 规则仍按配置封禁）。
 
 ### 端口扫描策略与封禁并发控制
 
@@ -247,7 +247,7 @@ Stage 4（严格无状态校验 + 全局双桶限速）配合 Stage 7（单 IP �
 | --- | --- |
 | 6.6+ 且支持内核 BTF | 默认 `BPF_CPU=v4` + `USE_BPF_FOR`。 |
 | 6.4–6.5 且支持内核 BTF | 传 `BPF_CPU=v3`，保留 `USE_BPF_FOR`。 |
-| 5.18–6.3 或无 `/sys/kernel/btf/vmlinux` | 在 `src/common/config.h` 中注释 `USE_BPF_FOR`，保留 `USE_NEW_LOOP`（使用 `bpf_loop()`），低于 6.6 传 `BPF_CPU=v3`。 |
+| 5.18–6.3 或无 `/sys/kernel/btf/vmlinux` | 在 [`src/common/config.h`](../../src/common/config.h) 中注释 `USE_BPF_FOR`，保留 `USE_NEW_LOOP`（使用 `bpf_loop()`），低于 6.6 传 `BPF_CPU=v3`。 |
 
 Clang 21+ 编译 v4 可能生成原生 acquire/release 指令（`Makefile` 在 Linux `< 6.15` 上默认拦截 `Clang >= 21` + `BPF_CPU=v4`）；若目标内核/JIT 不支持，可在 `src/common/config.h` 中开启 `DISABLE_BPF_ACQ_REL` 或改用 `BPF_CPU=v3`。
 

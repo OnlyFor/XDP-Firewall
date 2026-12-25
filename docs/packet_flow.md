@@ -12,7 +12,7 @@ xdp_prog_main → xdp_prog_eval
   ├─ 1 IP → 2 block map / optional IPv4 LPM → 3 protocol
   ├─ 4 ICMP (NDP verdict) / 5 TCP / 6 UDP
   ├─ ENABLE_FILTERS
-  │   ├─ A outbound → verdict / B unconnected UDP → verdict or defer to 7.1
+  │   ├─ A outbound → verdict / B unconnected UDP → verdict or defer to 7.1 → 7.2
   │   ├─ C rates → cache hit → PASS
   │   └─ 7.1 rules → 7.2 deferred verdict → 7.3 shield → 7.4 DROP rule
   ├─ 7.5 ALLOW / default guards
@@ -449,7 +449,7 @@ Explicit source ALLOW attempts to refund pending empty points, retires a live tu
 
 [prog.c](../src/xdp/prog.c) · [stage7.h](../src/xdp/utils/stage7.h) · [inbound.h](../src/xdp/utils/inbound.h)
 
-Only ESTABLISHED ACK without SYN/RST/FIN returns NORMAL here. LISTEN pure SYN becomes LISTEN_SYN. A non-FIN ACK without SYN/RST can pass a SYN cookie check on IPv4 IHL 5 or IPv6. Other listener ACKs without SYN/RST compete for the orphan budget, as do equivalent packets without a socket. Missing-socket pure SYN stays eligible for closed-port PASS. Scans include ephemeral pure SYN here. Half-SYN scoring requires positive rule TTL within cache limits and active refunds.
+Only ESTABLISHED ACK without SYN/RST/FIN returns NORMAL here. `LISTEN` pure SYN becomes LISTEN_SYN. A non-FIN ACK without SYN/RST can pass a SYN cookie check on IPv4 IHL 5 or IPv6. Other `LISTEN` ACKs without SYN/RST compete for the orphan budget, as do equivalent packets without a socket. Missing-socket pure SYN stays eligible for closed-port PASS. Scans include ephemeral pure SYN here. Half-SYN scoring requires positive rule TTL within cache limits and active refunds.
 
 ```text
 [Stage 7.5B: check_allow_guards()] if (has_l4_ports)
