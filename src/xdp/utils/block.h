@@ -325,13 +325,17 @@ __noinline int block_src4_with_log(
 #ifdef ENABLE_IPV6
 _Static_assert(XDP_REASON_MAX <= 0xFF, "XDP_REASON_MAX exceeds IPv6 8-bit packed reason");
 
-static __noinline enum block_result block_src6_with_log(
+#if !defined(ENABLE_FILTERS) || !defined(ENABLE_FILTER_LOGGING)
+static
+#endif
+__noinline int block_src6_with_log(
     const u128 *src_ip6,
     const u128 *dst_ip6,
     u64 now,
     u64 ports_proto_len,
     u64 pps_sec_reason)
 {
+    if (!src_ip6 || !dst_ip6) return BLOCK_FAILED;
     if (is_non_blockable_src6(src_ip6))
     {
         return BLOCK_NON_BLOCKABLE;
@@ -576,7 +580,7 @@ static __always_inline int abuse_strike_update(void *map, const void *key, u32 w
 
 // Scorers return zero to continue, a negative value during retry backoff,
 // or the positive score to report when attempting a ban.
-static __noinline int abuse_score4(u32 saddr, u32 weight_and_syn, u64 now)
+__noinline int abuse_score4(u32 saddr, u32 weight_and_syn, u64 now)
 {
     if (is_non_blockable_src4(saddr)) return 0;
 #ifdef ENABLE_FILTERS
@@ -602,7 +606,7 @@ static __always_inline int abuse_ban_finish(void *map, const void *key, enum blo
     return -1;
 }
 
-static __noinline int abuse_ban4(u64 addrs, u64 now, u64 ports_proto_len, int score)
+__noinline int abuse_ban4(u64 addrs, u64 now, u64 ports_proto_len, int score)
 {
     u32 saddr = (u32)(addrs & 0xFFFFFFFFULL);
     u32 block_time = get_abuse_cfg().block_time;
@@ -612,8 +616,9 @@ static __noinline int abuse_ban4(u64 addrs, u64 now, u64 ports_proto_len, int sc
 }
 
 #ifdef ENABLE_IPV6
-static __noinline int abuse_score6(const u128 *src_ip6, u32 weight_and_syn, u64 now)
+__noinline int abuse_score6(const u128 *src_ip6, u32 weight_and_syn, u64 now)
 {
+    if (!src_ip6) return 0;
     if (is_non_blockable_src6(src_ip6)) return 0;
 #ifdef ENABLE_FILTERS
     if (is_trusted_src6(src_ip6)) return 0;
@@ -622,9 +627,10 @@ static __noinline int abuse_score6(const u128 *src_ip6, u32 weight_and_syn, u64 
     return abuse_strike_update(&map_abuse6, src_ip6, weight_and_syn & ~ABUSE_IGNORE_SHIELD, now);
 }
 
-static __noinline int abuse_ban6(const u128 *src_ip6, const u128 *dst_ip6, u64 now,
-                                 u64 ports_proto_len, int score)
+__noinline int abuse_ban6(const u128 *src_ip6, const u128 *dst_ip6, u64 now,
+                          u64 ports_proto_len, int score)
 {
+    if (!src_ip6 || !dst_ip6) return -1;
     u32 block_time = get_abuse_cfg().block_time;
     u64 pps_sec_reason = pack_ban_reason6(XDP_REASON_DROP_ABUSE_STRIKE, BAN_SEC24(block_time), (u32)score);
     enum block_result result = block_src6_with_log(src_ip6, dst_ip6, now, ports_proto_len, pps_sec_reason);

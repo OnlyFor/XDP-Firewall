@@ -174,7 +174,7 @@ static __always_inline u64 syn_ip_rl_check6(const u128 *src_ip6, u64 now)
 #endif
 
 #ifdef ENABLE_TCP_SYN_GLOBAL_RL
-static __noinline u64 syn_global_rl_check(u64 now)
+__noinline u64 syn_global_rl_check(u64 now)
 {
 #ifdef ENABLE_PERCPU_LRU
     u32 zero = 0;
@@ -203,7 +203,7 @@ static __always_inline u64 icmp_ip_rl_check6(const u128 *src_ip6, u64 now)
 #endif
 
 #ifdef ENABLE_ICMP_GLOBAL_RL
-static __noinline u64 icmp_global_rl_check(u64 now, int is_err)
+__noinline u64 icmp_global_rl_check(u64 now, int is_err)
 {
     u32 idx = is_err ? 1U : 0U;
 #ifdef ENABLE_PERCPU_LRU
@@ -216,7 +216,7 @@ static __noinline u64 icmp_global_rl_check(u64 now, int is_err)
 #endif
 
 #if defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && (TCP_NO_SOCK_PASS_MAX_PPS > 0)
-static __noinline u64 tcp_no_sock_global_rl_check(u64 now)
+__noinline u64 tcp_no_sock_global_rl_check(u64 now)
 {
 #ifdef ENABLE_PERCPU_LRU
     u32 zero = 0;

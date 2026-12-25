@@ -232,7 +232,7 @@ static __always_inline int check_cached_tuple(void *flows, void *shields, const 
     return 0;
 }
 
-static __noinline int allow_cache_check4(u32 src_ip, u32 dst_ip, u64 ports_proto, u64 now, u64 udp_id)
+__noinline int allow_cache_check4(u32 src_ip, u32 dst_ip, u64 ports_proto, u64 now, u64 udp_id)
 {
     u8 mode = ports_proto >> 40;
     allow_key4_t akey;
@@ -362,8 +362,9 @@ static __always_inline int insert_cached_tuple(void *flows, void *shields, void 
     return bpf_map_update_elem(flows, key, entry, BPF_ANY) == 0;
 }
 
-static __noinline int allow_cache_insert4(u32 src_ip, u32 dst_ip, u64 ports_proto, u64 now, allow_value_t *entry)
+__noinline int allow_cache_insert4(u32 src_ip, u32 dst_ip, u64 ports_proto, u64 now, allow_value_t *entry)
 {
+    if (!entry) return 0;
     allow_key4_t akey;
     init_allow_key4(&akey, src_ip, dst_ip, ports_proto);
 
@@ -372,8 +373,9 @@ static __noinline int allow_cache_insert4(u32 src_ip, u32 dst_ip, u64 ports_prot
 }
 
 #ifdef ENABLE_IPV6
-static __noinline int allow_cache_check6(const u128 *src_ip6, const u128 *dst_ip6, u64 ports_proto, u64 now, u64 udp_id)
+__noinline int allow_cache_check6(const u128 *src_ip6, const u128 *dst_ip6, u64 ports_proto, u64 now, u64 udp_id)
 {
+    if (!src_ip6 || !dst_ip6) return 0;
     u8 mode = ports_proto >> 40;
     allow_key6_t akey6;
     init_allow_key6(&akey6, src_ip6, dst_ip6, ports_proto);
@@ -382,8 +384,9 @@ static __noinline int allow_cache_check6(const u128 *src_ip6, const u128 *dst_ip
                               akey6.protocol, mode, now, udp_id);
 }
 
-static __noinline int allow_cache_insert6(const u128 *src_ip6, const u128 *dst_ip6, u64 ports_proto, u64 now, allow_value_t *entry)
+__noinline int allow_cache_insert6(const u128 *src_ip6, const u128 *dst_ip6, u64 ports_proto, u64 now, allow_value_t *entry)
 {
+    if (!src_ip6 || !dst_ip6 || !entry) return 0;
     allow_key6_t akey6;
     init_allow_key6(&akey6, src_ip6, dst_ip6, ports_proto);
 
