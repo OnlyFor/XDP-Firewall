@@ -1457,9 +1457,10 @@ int audit_filters(const config__t *cfg, u8 *dead)
         if (!wg_hit_port)
         {
             const filter_rule_cfg_t *wf = &cfg->filters[i];
-            if (!skip && wf->set && wf->enabled && wf->action == 1 && wf->udp.enabled == 1)
+            if (!skip && wf->set && wf->enabled && wf->action == 1 &&
+                (wf->udp.enabled == 1 || (wf->tcp.enabled != 1 && wf->icmp.enabled != 1)))
             {
-                port_range_t wdst = candidate_ports(wf->udp.dport);
+                port_range_t wdst = candidate_ports(wf->udp.enabled == 1 ? wf->udp.dport : NULL);
                 if (wdst.success)
                 {
                     for (size_t j = 0; j < sizeof(wg_ports) / sizeof(*wg_ports); j++)

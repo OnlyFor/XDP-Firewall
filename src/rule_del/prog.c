@@ -349,7 +349,7 @@ int main(int argc, char *argv[])
         // Update filters.
         fprintf(stdout, "Updating filters...\n");
 
-        if (update_pinned_filters(&cfg) != 0)
+        if (update_pinned_filters_ex(&cfg, &prev_cfg) != 0)
         {
             abort_cfg_save(&staged_cfg);
             set_filter_defaults(&removed_filter);
@@ -568,8 +568,6 @@ int main(int argc, char *argv[])
         u64 now = get_boot_nano_time();
         if (!now || maintain_family(cli.v6, now, 0, ip, NULL)) return EXIT_FAILURE;
     }
-
-    if (cli.save && save_cli_cfg(&cfg, cli.cfg_file)) return EXIT_FAILURE;
 
     printf("Success! Exiting.\n");
 

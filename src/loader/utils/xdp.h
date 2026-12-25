@@ -30,6 +30,7 @@ int prepare_map(struct xdp_program *prog, const char *name, enum bpf_map_type ty
 int live_filters_required(int filters, int policy);
 int load_cli_cfg(config__t *cfg, const char *path);
 int update_pinned_filters(config__t *cfg);
+int update_pinned_filters_ex(config__t *cfg, const config__t *prev_cfg);
 int sync_local_ips(int map_fd, int enabled_fd, int family, char *const *ips, int count);
 int sync_trusted_ips(int fd4, int fd6, const config__t *cfg);
 // Hold the same policy writer lock across staging, side-map updates and commit.

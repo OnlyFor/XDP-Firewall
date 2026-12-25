@@ -1660,6 +1660,18 @@ static void test_stats_runtime_and_rollup(void)
     assert(!filter_has_rate_cond(&rate_f));
     rate_f.ip_pps = 10;
     assert(filter_has_rate_cond(&rate_f));
+
+#ifdef ENABLE_WG_PREFILTER
+    // WireGuard prefilter audit must also detect protocol-agnostic ALLOW rules.
+    cfd = open(cfg_tmp, O_WRONLY | O_TRUNC);
+    assert(cfd >= 0);
+    const char *wg_generic_cfg = "filters = ({ action = 1; });\n";
+    assert(write(cfd, wg_generic_cfg, strlen(wg_generic_cfg)) == (ssize_t)strlen(wg_generic_cfg));
+    close(cfd);
+    assert(load_cfg(&cfg, cfg_tmp, 1, NULL) == 0);
+    assert(audit_config(&cfg) >= 0);
+    free_cfg(&cfg);
+#endif
     unlink(cfg_tmp);
 
     // 3) [STATS] renders up=... and Bans (total) active=...(%.1f%).

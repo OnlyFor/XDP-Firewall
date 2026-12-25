@@ -291,7 +291,7 @@ int main(int argc, char *argv[])
         if (!cli.save) warn_unsaved_filters(cli.cfg_file);
         fprintf(stdout, "Updating filters (index %d)...\n", idx + 1);
 
-        if (update_pinned_filters(&cfg) != 0)
+        if (update_pinned_filters_ex(&cfg, &prev_cfg) != 0)
         {
             abort_cfg_save(&staged_cfg);
             if (had_replaced) set_filter_defaults(&replaced_filter);
@@ -452,8 +452,6 @@ int main(int argc, char *argv[])
         if (cli.expires) printf("Blocked %s for %lld seconds.\n", cli.ip, cli.expires);
         else printf("Blocked %s indefinitely.\n", cli.ip);
     }
-
-    if (cli.save && save_cli_cfg(&cfg, cli.cfg_file)) return EXIT_FAILURE;
 
     printf("Success! Exiting.\n");
 
