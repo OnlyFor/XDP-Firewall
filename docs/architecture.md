@@ -260,7 +260,7 @@ Only packets reaching the rule scan pay its per-rule cost. Stage 2 checks source
 The default build sends events through a 256 KiB ring buffer. A rule's `log` flag controls its own events. Independent defenses such as scan and abuse bans can still produce events with all rule logging flags off.
 
 * Cache hits skip rule logging. A newly cached TCP admission can log immediately. Other eligible ALLOW events, including UDP cache fills, are sampled at most once per second per rule slot.
-* Soft rule drops, shielded drops and drops from non-blockable sources share one sample per second per rule slot across IPv4 and IPv6. Failed ban writes have a separate one-second window per slot. The outbound log cache (`map_outbound_log`) is reserved for outbound bypass events.
+* Soft rule drops, shielded drops and drops from non-blockable or `map_trusted_ip*` trusted sources share one sample per second per rule slot across IPv4 and IPv6. Failed ban writes have a separate one-second window per slot. The outbound log cache (`map_outbound_log`) is reserved for outbound bypass events.
 * An existing sufficient ban suppresses duplicate ban events. Intentional sampling does not increment `Logs dropped`.
 * On orderly shutdown or startup rollback, the loader attempts to detach XDP before draining queued events (bounded at 4,096 events). A forced kill (`SIGKILL`/OOM) can lose queued logs.
 * There is no global log rate limit. Monitor disk usage on busy hosts. To disable event logging at build time, comment out `ENABLE_FILTER_LOGGING` in `src/common/config.h`.

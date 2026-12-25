@@ -57,7 +57,7 @@
 | 日志标签 | 触发场景 | 关键字段与说明 |
 |---|---|---|
 | `[OUTBOUND]` | 本机主动出站 TCP / Connected UDP / Unconnected UDP 的首包放行（需开启 `ENABLE_OUTBOUND_BYPASS_LOG`） | 已连接 TCP/UDP 显示 `Allow IP Time => 300`；未连接 UDP 显示 `Allow IP Time => 0 [unconn]`（正常设计，未连接 UDP 永不签发 IP 护盾）。 |
-| `[FILTER N]` | Stage 7 第 `N` 条规则（1-based 原始序号，`log = true`）慢路径命中 | 显示 `Passed` 或 `Dropped`、IP/Flow 的 PPS 与 BPS、`Filter Block Time`、`Filter Allow Time`，以及可选状态后缀：<br>• `[shielded]`：命中出站端口上带出站护盾的源（仅丢包不封禁）<br>• `[non-blockable]`：私网/环回/链路本地源跳过写 `map_block`<br>• `[block-failed]`：写 `map_block` 失败（写锁忙或表满） |
+| `[FILTER N]` | Stage 7 第 `N` 条规则（1-based 原始序号，`log = true`）慢路径命中 | 显示 `Passed` 或 `Dropped`、IP/Flow 的 PPS 与 BPS、`Filter Block Time`、`Filter Allow Time`，以及可选状态后缀：<br>• `[shielded]`：命中出站端口上带出站护盾的源（仅丢包不封禁）<br>• `[non-blockable]`：私网/环回/链路本地或 `map_trusted_ip*` 受信源跳过写 `map_block`<br>• `[block-failed]`：写 `map_block` 失败（写锁忙或表满） |
 | `[JUNK <id>:<NAME>]` | Stage 5/6 垃圾端口或伪造 SYN 源端口直接封禁 | 开启 `ENABLE_ABUSE_STRIKES` 时 `Junk Block Time` 随 `abuse_profile` 联动。 |
 | `[SYN_RL <id>:<NAME>]` / `[QUIC_RL <id>:<NAME>]` | Stage 7 单 IP 共享握手硬上限触发封禁（`TCP_SYN_IP_MAX_PPS` 或 `TCP_SYN_IP_SHIELD_REVOKE_PPS`） | 标签标明触发包类型（`SYN_RL` 或 `QUIC_RL`），两者共用握手计数桶（开启 `ENABLE_QUIC_PREFILTER` 时显示 `QUIC/SYN`，否则显示 `SYN`；默认封 `300s`）。 |
 | `[ICMP_RL <id>:<NAME>]` | Stage 7 单 IP ICMP 限速封禁（仅当 `ICMP_IP_BLOCK_TIME > 0` 时产生） | 显示 `ICMP PPS` 与 `Block Time`。 |
