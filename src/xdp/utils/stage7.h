@@ -97,9 +97,9 @@ static __noinline int port_scan_strike6(const u128 *src_ip6, u16 dport_host, u64
 }
 #endif
 
-// Closed ports and generic soft drops honor only host-initiated outbound IP shields
-// (an inbound allow-cache grant must not immunize a peer from port-scan detection).
-// The ban helper rechecks the outbound shield in case it changed after the strike.
+// Closed ports and generic soft drops intentionally ignore both inbound and outbound IP shields
+// (outbound replies are already exempt via OUTBOUND_PORT_MIN..MAX, so a peer scanning >=3
+// non-outbound ports is always banned unless non-blockable or explicitly allowlisted).
 static __always_inline int scan_drop(stats_t *stats, struct iphdr *iph, struct ipv6hdr *iph6,
                                      const u128 *src_ip6, const u128 *dst_ip6, u64 now,
                                      u8 protocol, u16 src_port, u16 dst_port)
@@ -122,7 +122,7 @@ static __always_inline int scan_drop(stats_t *stats, struct iphdr *iph, struct i
                                                      ntohs(src_port), port, PORT_SCAN_STRIKES,
                                                      get_scanner_block_time(PORT_SCAN_BLOCK_TIME),
                                                      XDP_REASON_DROP_PORT_SCAN, BAN_IGNORE_SHIELD);
-    if (result == BLOCK_SHIELDED || result == BLOCK_NON_BLOCKABLE) return 0;
+    if (result == BLOCK_NON_BLOCKABLE) return 0;
     int applied = BLOCK_RESULT_IS_APPLIED(result);
     if (applied)
     {
