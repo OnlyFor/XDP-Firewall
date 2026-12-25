@@ -501,10 +501,11 @@ A second generation change here suppresses insertion only. TCP binds an inbound 
 
 [block.h](../src/xdp/utils/block.h)
 
-All automatic ban triggers (`junk_block_src`, `udp_junk_block_src`, `scan_drop`, `abuse_ban4/6`, SYN/QUIC/ICMP RL, and unconnected UDP Tier 2) funnel through `block_src4_with_log()` / `block_src6_with_log()`. Non-blockable ranges and explicit trusted source prefixes (`map_trusted_ip` / `map_trusted_ip6`) exit early as `BLOCK_NON_BLOCKABLE` before shield checks or map writes, so Stage 5/6 still drops the offending packet without auto-banning trusted sources.
+All automatic ban triggers (`junk_block_src`, `udp_junk_block_src`, `scan_drop`, `abuse_ban4/6`, SYN/QUIC/ICMP RL, and unconnected UDP Tier 2) funnel through `block_src4_with_log()` / `block_src6_with_log()`. Non-blockable ranges and explicit trusted source prefixes (`map_trusted_ip` / `map_trusted_ip6`) exit early as `BLOCK_NON_BLOCKABLE` before shield checks or map writes, so Stage 5/6 still drops the offending packet without auto-banning trusted sources. (Global BPF subprograms that take pointer arguments—`block_src6_with_log`, `abuse_score6`, `abuse_ban6`, `port_scan_strike6`, `allow_cache_check6`, and `allow_cache_insert4/6`—also guard against null pointers at entry to satisfy the verifier's `PTR_TO_MEM_OR_NULL` contract; callers always pass non-null stack pointers.)
 
 ```text
 [Auto-Ban Slow Path] block_src4_with_log() / block_src6_with_log()
+├── (v6 global BPF ABI) if (!src_ip6 || !dst_ip6) ──► return BLOCK_FAILED
 ├── if (is_non_blockable_src4/6(src)) ──► return BLOCK_NON_BLOCKABLE
 ├── #ifdef ENABLE_FILTERS
 │     if (is_trusted_src4/6(src)) ──► return BLOCK_NON_BLOCKABLE   (map_trusted_ip LPM / map_trusted_ip6 hash)
