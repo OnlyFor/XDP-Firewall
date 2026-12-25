@@ -10,7 +10,7 @@
 
 启用出站旁路时，loader 要求 `net.ipv4.ip_local_port_range` 完全落在编译端口区间（默认 `42000–43999`）内，且默认要求 `net.ipv4.tcp_timestamps=1` 和 `net.ipv4.tcp_tw_reuse=1`。默认情况下（`AUTO_TUNE_SYSCTL=1`），`make install` 会安装并运行 `/usr/bin/xdpfw-port-tune`（同时接入 `xdpfw.service` 的 `ExecStartPre` 并支持 `sudo make tune-sysctl`），自动完成运行时调优与 `/etc/sysctl.d/99-xdpfw.conf` 持久化。请确保所有对外监听服务避开整个预留出站区间。
 
-在目标 VPS 上用与构建相同的 `BPF_CPU` / `OUTBOUND_PORT_MIN/MAX` 参数执行 `make check-host`，它会自动检查内核版本、NAT/DNAT 冲突、监听端口重叠、出站 sysctl、`/sys/fs/bpf`（`bpffs`）、`/sys/fs/cgroup`（启用 `ENABLE_SOCKOPS` 时的 `cgroup2fs`）以及 `bpftool` helper 支持情况。阻断性不匹配会返回非零退出码。
+在目标 VPS 上用与构建相同的 `BPF_CPU` / `OUTBOUND_PORT_MIN/MAX` 参数执行 `make check-host`，它会自动检查内核版本、NAT/DNAT 冲突、监听端口重叠、出站 sysctl、`/sys/fs/bpf`（`bpffs`）、`/sys/fs/cgroup`（启用 `ENABLE_SOCKOPS` 时的 `cgroup2fs`）、`preserve_blocks = 2` 时的时钟同步服务（`systemd-time-wait-sync.service` / `chrony-wait.service`）以及 `bpftool` helper 支持情况。阻断性不匹配会返回非零退出码。
 
 #### Makefile 预检控制变量与端口重叠运行行为
 
@@ -81,7 +81,7 @@
 ### 控制面安全与崩溃自愈设计
 
 * **基于 `INVOCATION_ID` + `stats_id` 的精准实例归属**：挂载 XDP **前**即在 root 独占的 `/run/xdpfw/$INVOCATION_ID` 记录本次独有的 `stats_id`、全部 pinned map ID 与解析后的目标网卡索引（挂载完成后再以实际挂载索引刷新）。即使进程被 `SIGKILL`/OOM 强杀，`ExecStopPost=/usr/bin/xdpfw --cleanup-service` 也会通过 `bpf_obj_get_info_by_fd()` 精确比对内核对象 ID，**只清理属于本次崩溃实例的 XDP 程序、pinned map 与 `sockops_link_*`**，绝不误拆同机其他 XDP 程序或新启动实例。
-* **CLI 先撤后发 `map_policy`、ABI 校验与两阶段原子落盘**：`pin_maps_for_cli()` 正向发布时**最后** pin `map_policy`、反向清理时**最先**撤下 `map_policy`，杜绝 CLI 读到“新 selector 配旧表”；CLI 打开所有 pinned map 时均严格校验 `type / key_size / value_size / max_entries` 防止跨版本写坏内核态；所有写入进程共享 `/run/xdpfw.lock` 全局文件锁，CLI `--save` 先将同目录 `mkstemp` 临时文件写完（`fchown`/`fchmod` 保留属主与权限）并 `fsync`，确认磁盘可写后再更新在线 pinned map，最后原子 `rename`（保留符号链接）并 `fsync` 目录，确保磁盘满或无权限时完全不动内核态且绝不截断在线配置。
+* **CLI 先撤后发 `map_policy`、ABI 校验与两阶段原子落盘**：`pin_maps_for_cli()` 正向发布时**最后** pin `map_policy`、反向清理时**最先**撤下 `map_policy`，杜绝 CLI 读到“新 selector 配旧表”；CLI 打开所有 pinned map 时均校验 `type / key_size / value_size`（并对 `map_filters`、`map_policy`、`map_filter_stats` 额外校验 `max_entries`）防止跨版本写坏内核态；所有写入进程共享 `/run/xdpfw.lock` 全局文件锁，CLI `--save` 先将同目录 `mkstemp` 临时文件写完（`fchown`/`fchmod` 保留属主与权限）并 `fsync`，确认磁盘可写后再更新在线 pinned map，最后原子 `rename`（保留符号链接）并 `fsync` 目录，确保磁盘满或无权限时完全不动内核态且绝不截断在线配置。
 * **封禁快照的双时钟换算（`CLOCK_MONOTONIC` ↔ `CLOCK_REALTIME`）**：内核态过期时间使用单调时钟（免疫 NTP 时间跳变）；落盘快照时在文件首行写入单个 `# xdpfw-blocks-v2 <boot_id> <mono> <wall>` 锚点头，每条记录仍保存原始 `CLOCK_MONOTONIC` 截止时间，跨重启恢复时按 `CLOCK_REALTIME` 流逝时间重算期限（若检测到时钟回拨或期限早于锚点则自动跳过可疑临时封禁并告警，永久封禁不受影响）。
 
 ## `xdpfw` 命令行参数

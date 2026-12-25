@@ -530,6 +530,7 @@ UDP 长度可小于四层长度。放大源端口检查先于垃圾目的端口�
       └── else
             └── abuse_empty_conn_impl(..., sockops_had_real_exchange(skops))
                   ├── if (bytes_received > 0 && bytes_acked > 16) ──► abuse_refund_empty(..., 2)
+                  ├── if (is_trusted_src4/6(key)) ──► return (不记空连分、不撤盾)
                   └── else ──► abuse_strike_update(..., kind=2, +2, 2s cooldown)
                         └── score >= threshold ──► clear inbound.expires + revoke_udp_admission()
 ```
