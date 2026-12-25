@@ -31,7 +31,7 @@ XDP Firewall uses two configuration layers:
 | `filters` | list of filter objects | `()` | Dynamic rules evaluated in Stage 7 (first match wins). |
 | `ip_drop_ranges` | list of strings | `()` | Static IPv4 CIDR prefixes to drop in Stage 2 (requires `ENABLE_IP_RANGE_DROP`). |
 | `my_ips` | list of strings | `()` | Local IPv4 addresses for Stage 0/1 ARP & destination filtering (frozen in `.rodata.cfg` when `ENABLE_RODATA_MY_IP` is enabled; requires restart to update). |
-| `my_ip6s` | list of strings | `()` | Local IPv6 addresses for Stage 1/4 NDP & destination filtering. Nonempty list also auto-adds link-local addresses discovered on configured interfaces (frozen when `ENABLE_RODATA_MY_IP` is enabled; requires restart to update). |
+| `my_ip6s` | list of strings | `()` | Local IPv6 addresses for Stage 1/4 NDP & destination filtering. Nonempty list also auto-adds `fe80::` link-local addresses discovered on configured interfaces (frozen in `.rodata.cfg` when `ENABLE_RODATA_MY_IP` is enabled; requires restart to update). |
 
 #### Local Address Validation
 
@@ -180,9 +180,9 @@ At build time, `Makefile` inspects `/proc/meminfo` (`MemTotal`) and selects a BP
 * **`ENABLE_SOCKOPS` auto-aggregation**: `xdpfw_sockops` is compiled and attached whenever any of `ENABLE_ABUSE_HALF_SYN`, `ENABLE_ABUSE_EMPTY_CONN`, or `ENABLE_OUTBOUND_ALLOW_IP_SHIELD` is active; disabling one never silently disables the others. Note that both `ENABLE_ABUSE_HALF_SYN` and `ENABLE_ABUSE_EMPTY_CONN` require `ABUSE_STRIKE_THRESHOLD >= 2` (and `ENABLE_ABUSE_HALF_SYN` also requires `ENABLE_TCP_INBOUND_SOCK_CHECK` and `ENABLE_ALLOW_CACHE`), so setting `ABUSE_STRIKE_THRESHOLD < 2` disables both abuse `sock_ops` hooks regardless of their weights.
 * **XDP attach fallback**: Tries `DRV/native` first and falls back automatically to `SKB/generic` (logging the native failure errno via `log_msg()`), remembering each interface's active mode for clean detach.
 * **IPv6 link-local auto-completion**: When `my_ip6s` is nonempty and has free slots, link-local `fe80::` addresses on target interfaces are automatically added (without counting toward manual-address validation).
-* **Adaptive ban GC**: Automatically accelerates sweep intervals at `<80%` (`60s`), `80%` (`5s`), `90%` (`1s`), and `95%` (immediate) occupancy.
+* **Adaptive ban GC**: Startup initial sweep delay scales by restored occupancy (`<80%`: `60s`, `80%`: `5s`, `90%`: `1s`, `95%`: immediate); at runtime, batches run every `100ms` (idle) or `50ms` (under pressure), and inter-round sleep is `60s` below `80%` or `1s` at `>=80%` (`5s` backoff on GC error, with 5% downward hysteresis at `75%`/`85%`/`90%`).
 * **Dead-rule auto-pruning**: Unreachable or shadowed rules are skipped during bank publication while preserving original rule indices in logs and `[STATS]`.
 * **Log styling, sampling & rotation**:
-  * `[STATS]` expands top `STATS_FILTER_TOP_N` (default `8`) rules inline for `FILTER_ALLOW` / `FILTER_DROP` (buffer sizes scale automatically at compile time; inactive `map_filter_stats` bank is cleared on policy switch).
+  * `[STATS]` expands top `STATS_FILTER_TOP_N` (default `8`) rules in descending hit order inline as `FILTER_ALLOW[#i:N]` / `FILTER_DROP[#i:N]` (buffer sizes scale automatically at compile time; inactive `map_filter_stats` bank is cleared on policy switch).
   * Event logs use a 64 KiB buffer flushed every `stdout_update_time` and drain up to 4,096 queued events before orderly shutdown; `block_time = 0` DROPs and ordinary ALLOWs auto-sample at most 1 event/sec/rule.
   * The daemon checks log file `st_dev`/`st_ino` every 5 seconds (both on writes and during periodic `log_flush()`) and immediately on SIGHUP, closing and reopening rotated files automatically for zero-loss `logrotate` `create` rotation.

@@ -31,7 +31,7 @@ XDP Firewall 采用两层配置：
 | `filters` | list | `()` | Stage 7 动态规则列表（自上而下，首条命中即停）。 |
 | `ip_drop_ranges` | list | `()` | Stage 2 静态 IPv4 CIDR 拦截列表（需编译期开启 `ENABLE_IP_RANGE_DROP`）。 |
 | `my_ips` | list | `()` | 本机 IPv4 地址列表，用于 Stage 0/1 ARP 与非本机目的 IP 过滤（默认开启 `ENABLE_RODATA_MY_IP` 时冻结于 `.rodata.cfg`，**修改需重启**）。 |
-| `my_ip6s` | list | `()` | 本机 IPv6 地址列表，用于 Stage 1/4 NDP 与目的 IP 过滤。非空时会自动补充目标网卡上的 `fe80::` 链路本地地址（默认冻结，**修改需重启**）。 |
+| `my_ip6s` | list | `()` | 本机 IPv6 地址列表，用于 Stage 1/4 NDP 与目的 IP 过滤。非空时会自动补充目标网卡上的 `fe80::` 链路本地地址（默认开启 `ENABLE_RODATA_MY_IP` 时冻结于 `.rodata.cfg`，**修改需重启**）。 |
 
 #### 本机地址校验规则
 
@@ -180,9 +180,9 @@ filters = (
 * **`ENABLE_SOCKOPS` 自动汇总**：只要 `ENABLE_ABUSE_HALF_SYN`、`ENABLE_ABUSE_EMPTY_CONN`、`ENABLE_OUTBOUND_ALLOW_IP_SHIELD` 任一开启即自动编译挂载 `xdpfw_sockops`，单独关闭某项不会连带停用其余功能。注意 `ENABLE_ABUSE_HALF_SYN` 与 `ENABLE_ABUSE_EMPTY_CONN` 均要求 `ABUSE_STRIKE_THRESHOLD >= 2`（且 `ENABLE_ABUSE_HALF_SYN` 另需 `ENABLE_TCP_INBOUND_SOCK_CHECK` 与 `ENABLE_ALLOW_CACHE`），因此将 `ABUSE_STRIKE_THRESHOLD` 设为 `< 2` 会同时关闭这两项异常 `sock_ops` 钩子（即使权重仍非零）。
 * **XDP 挂载模式自动回退**：默认先试 `DRV/native`，失败自动回退 `SKB/generic` 并通过 `log_msg()` 记录真实 errno；卸载时严格按每张网卡实际记录的模式执行。
 * **IPv6 `fe80::` 自动补全**：`my_ip6s` 非空且有空位时自动补入目标网卡的链路本地地址（不参与手填地址匹配校验）。
-* **封禁表自适应 GC**：占用率 `<80%` / `80%` / `90%` / `95%` 时自动将 GC 周期加速至 `60s` / `5s` / `1s` / 立即回收。
+* **封禁表自适应 GC**：启动首次扫描延迟按恢复占用率分级（`<80%` 为 `60s`、`80%` 为 `5s`、`90%` 为 `1s`、`95%` 立即扫描）；运行期单轮内分批间隔为 `100ms`（常态）或 `50ms`（高压），轮间休眠在 `<80%` 时为 `60s`、`>=80%` 时为 `1s`（GC 出错退避 `5s`，压力回落带 5% 迟滞，阈值 `75%`/`85%`/`90%`）。
 * **死规则自动剪枝**：发布时自动跳过 Stage 1/5/6 不可达或被前序规则完全遮蔽的规则，日志与 `[STATS]` 保留原始规则编号。
 * **日志样式、采样节流与自动轮转重开**：
-  * `[STATS]` 按 `STATS_FILTER_TOP_N`（默认 `8`）降序内联展开 `FILTER_ALLOW[#i:N]` / `FILTER_DROP[#i:N]`（缓冲区大小编译期按比例自动派生；规则翻代自动清零非活跃 bank 统计）。
+  * `[STATS]` 按 `STATS_FILTER_TOP_N`（默认 `8`）降序内联展开 `FILTER_ALLOW[#i:N]` / `FILTER_DROP[#i:N]`（缓冲区大小编译期按比例自动派生；规则翻代自动清零非活跃 `map_filter_stats` bank 统计）。
   * 事件日志采用 64 KiB 缓冲按 `stdout_update_time` 批量刷盘，正常停服前排空最多 4,096 条残余事件；`block_time = 0` 的 DROP 与普通 ALLOW 自动按每规则每秒最多 1 条采样防刷爆。
   * 守护进程每 5 秒（写日志时及周期性 `log_flush()` 均会检查）以及收到 SIGHUP 时立即检测日志文件 `st_dev`/`st_ino` 变化并关闭/无缝重开，配合 `logrotate` 的 `create` 实现零丢行轮转且低流量时段不挂留旧句柄。

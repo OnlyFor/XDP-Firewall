@@ -26,8 +26,8 @@ Every packet reaching `xdp_prog_main` is counted under **exactly one** final ver
 
 ### Display Modes & Auxiliary Fields
 
-* **Cumulative mode (`stats_per_second = false`, default)**: Shows process-lifetime packet totals, total RX bytes (`pass=` / `drop=`, counting full Ethernet frames across `xdp_frags`), and `Bans (total) active=N(P%) total=restored+applied`, where `active` reflects the latest GC occupancy sample (initialized from `restored` before the first GC walk) as a percentage of combined IPv4+IPv6 block-map capacity. Note: per-rule breakdowns `[#i:N]` show the **current policy generation** (cleared whenever rules change), whereas `FILTER_ALLOW` / `FILTER_DROP` totals are process-lifetime.
-* **Per-second mode (`stats_per_second = true`)**: Displays packet rates (`PPS`), RX bitrates (`bps`/`Kbps`/`Mbps`/`Gbps`), per-interval rule deltas `[#i:N]`, and `Auto bans (delta)` (shown when nonzero) reporting only `applied` / `cancelled` changes during the sampling interval. Both cumulative and per-second modes prefix the line with daemon uptime (`up=...`).
+* **Cumulative mode (`stats_per_second = false`, default)**: Shows process-lifetime packet totals, total RX bytes (`pass=` / `drop=`, counting full Ethernet frames across `xdp_frags`), and `Bans (total) active=N(P%) total=restored+applied restored=R applied=A cancelled=C` (shown when any of `restored`/`applied`/`cancelled`/`active` is nonzero; `active=N(P%)` is omitted if ban capacity is `0`), where `active` reflects the latest GC occupancy sample (initialized from `restored` before the first GC walk) as a percentage of combined IPv4+IPv6 block-map capacity. Note: per-rule breakdowns `[#i:N]` show the **current policy generation** (cleared whenever rules change), whereas `FILTER_ALLOW` / `FILTER_DROP` totals are process-lifetime.
+* **Per-second mode (`stats_per_second = true`)**: Displays packet rates (`PPS`), RX bitrates (`bps`/`Kbps`/`Mbps`/`Gbps`), per-second rule rates `[#i:N]` (`PPS`, or `<1` when nonzero), and `Auto bans (delta)` (shown when nonzero) reporting only `applied` / `cancelled` changes during the sampling interval. Both cumulative and per-second modes prefix the line with daemon uptime (`up=...`).
 * **IPv4 / IPv6 traffic breakdown (`IP: v4(...) v6(...)`)**: Shown next to `RX:` whenever IPv4 or IPv6 packets are observed, reporting pass (`XDP_PASS`) and drop (`XDP_DROP`) packet totals (or `PPS` in per-second mode) separately per address family (excluding non-IP L2 frames like ARP).
 * **Per-rule inline breakdown (`[#i:N]`)**: Lists the top `STATS_FILTER_TOP_N` (default `8`) rules in descending hit order using their **original 1-based `xdpfw.conf` indices** (preserved even when dead rules are pruned).
 * **Ban & ringbuf telemetry**:
@@ -42,7 +42,7 @@ Every packet reaching `xdp_prog_main` is counted under **exactly one** final ver
 Set `stats_rollup_interval` in `xdpfw.conf` (`0` disables, or `>= 60` seconds; e.g. `600` for 10 min or `3600` for 1 h) to append one plain-text `[ROLLUP]` delta line per interval to `/var/lib/xdpfw-state/<instance>/stats.log` (reusing the same locked `0700` state directory as block snapshots). Each line carries the same local-time `[YY-MM-DD HH:MM:SS]` prefix as the main log, followed by space-separated `key=value` fields with raw integer counters; `drops=` and `top_drop=` are omitted when empty.
 
 ```text
-[26-12-25 18:00:00][ROLLUP] dur_s=3600 pass=46621 drop=91053 rx_pass_b=45455769 rx_drop_b=5439488 bans_active=142 bans_applied=163 ban_cap_pct=0.9 drops=BLOCK_MAP:23186,ARP_FILTER:65436,L3_MCAST_BCAST:712,L3_NOT_MY_IP:1,TCP_BAD_SYN:476,PORT_SCAN:95,ABUSE_STRIKE:24,FILTER_DROP:906 top_drop=#45:422
+[26-12-25 18:00:00][ROLLUP] dur_s=3600 pass=46621 drop=90836 rx_pass_b=45455769 rx_drop_b=5439488 bans_active=142 bans_applied=163 ban_cap_pct=0.9 drops=BLOCK_MAP:23186,ARP_FILTER:65436,L3_NOT_MY_IP:1,L3_MCAST_BCAST:712,TCP_BAD_SYN:476,FILTER_DROP:906,PORT_SCAN:95,ABUSE_STRIKE:24 top_drop=#45:422
 ```
 
 * **Pure userspace, independent baseline**: Maintains its own snapshot independent of `stats_per_second` and `stdout_update_time` (zero BPF or map changes).
@@ -61,11 +61,11 @@ Event logs are delivered asynchronously via a 256 KiB BPF ring buffer (`map_filt
 | `[JUNK <id>:<NAME>]` | Stage 5/6 junk port or spoofed SYN source port ban | `Junk Block Time` follows `abuse_profile` when `ENABLE_ABUSE_STRIKES` is active. |
 | `[SYN_RL <id>:<NAME>]` / `[QUIC_RL <id>:<NAME>]` | Stage 7 per-IP shared handshake hard limit exceeded (`TCP_SYN_IP_MAX_PPS` or `TCP_SYN_IP_SHIELD_REVOKE_PPS`) | Tag names the triggering packet (`SYN_RL` vs `QUIC_RL`); both share the handshake PPS bucket (`QUIC/SYN` when `ENABLE_QUIC_PREFILTER` is enabled, otherwise `SYN`; `Block Time` default `300s`). |
 | `[ICMP_RL <id>:<NAME>]` | Stage 7 per-IP ICMP limit exceeded (only logged when `ICMP_IP_BLOCK_TIME > 0`) | Shows `ICMP PPS` and `Block Time`. |
-| `[UDP_UNCONN_RL <id>:<NAME>]` | Unconnected outbound UDP confirmed Tier 2 hard-limit ban (`OUTBOUND_UDP_UNCONN_BLOCK_IP_*`) | Shows `IP PPS [PPS/BPS limit]` and `Block Time` (default `300s`). |
+| `[UDP_UNCONN_RL <id>:<NAME>]` | Unconnected outbound UDP two-window confirmed Tier 2 hard-limit ban (`OUTBOUND_UDP_UNCONN_BLOCK_IP_*`, default `2` windows) | Shows `IP PPS [PPS/BPS limit]` and `Block Time` (default `300s`). |
 | `[PORT_SCAN <id>:<NAME>]` | Cross-protocol port-scan threshold reached (`PORT_SCAN_STRIKES`, default `3` distinct ports in `600s`) | Shows `Strikes` and `Block Time` (aligned with `abuse_profile`). |
 | `[ABUSE <id>:<NAME>]` | Composite abuse score reached `abuse_profile` threshold | Shows `Score` and `Block Time`. Note: when triggered by a deferred `sock_ops` empty-close threshold, the logged protocol/port belongs to the **eligible packet** that drained the pending ban in Stage 7. |
 
-> Prefix `[0]` / `[1]` before event tags indicates the numeric log verbosity level when `verbose > 0`.
+> Every ring-buffer event tag is unconditionally prefixed with `[0]` (regardless of `verbose`, including `verbose = 0`). Higher numeric prefixes such as `[1]` appear only on regular daemon `log_msg(..., req_lvl, ...)` lines when `verbose >= req_lvl`.
 
 ## Complete XDP Reason Code Dictionary
 

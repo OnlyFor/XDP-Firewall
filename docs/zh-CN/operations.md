@@ -66,7 +66,7 @@
 `make install` 会保留已存在的 `/etc/systemd/system/xdpfw.service` 和 `/etc/logrotate.d/xdpfw`，若与仓库 [`other/xdpfw.service`](../../other/xdpfw.service) 或 [`other/xdpfw.logrotate`](../../other/xdpfw.logrotate) 不一致会打印 `[WARNING]`（可传 `sudo make install FORCE_UNIT=1` 显式覆盖 unit）。更新 unit 后请执行 `systemctl daemon-reload`。
 
 * **崩溃兜底**：unit 使用 `RuntimeDirectory=xdpfw` 与 `ExecStopPost=/usr/bin/xdpfw --cleanup-service`，仅在异常崩溃或卸载不完整时按 `stats_map_id` 精确清理。
-* **`sock_ops` 链接固定**：挂载成功后固定在 `/sys/fs/bpf/xdpfw/sockops_link_<stats_map_id>`（不受 `pin_maps` 控制）。启动后可通过 `systemctl status xdpfw` 检查是否存在 `sock_ops disabled`。
+* **`sock_ops` 链接固定**：挂载成功后 `xdpfw_sockops` 固定在 `/sys/fs/bpf/xdpfw/sockops_link_<stats_map_id>`（不受 `pin_maps` 控制）。启动后可通过 `systemctl status xdpfw` 检查是否存在 `sock_ops disabled`，并通过 `journalctl -u xdpfw -b` 排查启动告警。
 * **启动通知与重试**：unit 使用 `Type=notify`（等待 `READY=1`），异常退出及退出码 `75`（等待地址/网卡就绪）均按 `RestartSec=5s` 重试（120 秒内最多 15 次），并设 `OOMScoreAdjust=-500` 与 `TimeoutStopSec=30s`。
 * **日志与轮转**：unit 默认 `StandardOutput=null`、`StandardError=journal`（若想用 `journalctl` 查看事件与 `[STATS]`，请改为 `StandardOutput=journal` 并设 `log_file = "";`）。自带的 [`other/xdpfw.logrotate`](../../other/xdpfw.logrotate) 仅轮转 `/var/log/xdpfw.log` 并默认使用 `create 0640 root root`，由 daemon 自动检测 inode 变化并重开日志文件（仅在重定向 stdout 写日志时才需要 `copytruncate`）。若启用了 `stats_rollup_interval`，`/var/lib/xdpfw-state/<instance>/stats.log` 每次刷盘按 `O_APPEND` 打开后立即关闭，可按需独立归档或轮转。
 
@@ -179,7 +179,7 @@ sudo xdpfw-del -m 3 --prefix-stats
 ### XDP 能联动下游防火墙或应用层拒连（NGINX 444、Fail2Ban、`iptables`/`nftables`/`ufw`/WAF 等）吗？
 可以——XDP 无需解密应用层载荷，两套互补的 `sock_ops` 机制就能把**任意**本地防火墙、反代、WAF 或 IPS 触发的持续拒连自动提权到 Stage 2 XDP 封禁：
 
-* **应用层直接断连 / 极短回包（`ENABLE_ABUSE_EMPTY_CONN`）**：任何反代、WAF 或服务只要在被动 TCP 连接上以“0 字节请求或服务端已确认回复 ≤ 16 字节”结束连接（例如 NGINX `return 444` 为 0 字节、TLS Alert 拒握仅 7 字节，而正常 HTTP/TLS/SSH/SMTP 首包回复均在 20–100+ 字节以上；详见 [架构文档](architecture.md#sock_ops-回调机制)），就会被 `sock_ops` `BPF_TCP_CLOSE` 计 `+2` 分（2s 冷却）。达阈值时撤销入站盾与 UDP 准入。后续报文到达[阶段 7.5A](packet_flow.md) 且积分仍达阈值时才尝试封禁，成功新增或延长封禁后才尝试写 `[ABUSE]` 日志。
+* **应用层直接断连 / 极短回包（`ENABLE_ABUSE_EMPTY_CONN`）**：任何反代、WAF 或服务只要在被动 TCP 连接上以“0 字节请求或服务端已确认回复 ≤ 16 字节”结束连接（例如 NGINX `return 444` 为 0 字节、TLS Alert 拒握如 `ssl_reject_handshake` 仅 7 字节，而正常 HTTP/TLS/SSH/SMTP 首包回复均在 20–100+ 字节以上；详见 [架构文档](architecture.md#sock_ops-回调机制)），就会被 `sock_ops` `BPF_TCP_CLOSE` 计 `+2` 分（2s 冷却）。达阈值时撤销入站盾与 UDP 准入。后续报文到达[阶段 7.5A](packet_flow.md) 且积分仍达阈值时才尝试封禁，成功新增或延长封禁后才尝试写 `[ABUSE]` 日志。
 * **宿主机防火墙 / IPS 丢包或拒绝（`ENABLE_ABUSE_HALF_SYN`）**：XDP 在 Netfilter `INPUT` 之前执行，由 `iptables`/`nftables`/`ipset`/`ufw`/`firewalld` 或 Fail2Ban 下发的拦截规则只要在握手前丢弃或拒绝发往 `allow_time > 0` 监听端口的纯 SYN，就会导致 `BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB` 永不退还 XDP 侧的 `+2` 半连接分（3s 冷却）——对方重试几次后即自动提权到 Stage 2 XDP 封禁，把后续丢包直接卸载到网卡驱动层。（前提是对应 ALLOW 规则开启了 `allow_time > 0` 且未命中显式 `src_ip` 白名单；Fail2Ban/CrowdSec 亦可直接调用 `xdpfw-add -m 2` 实现首包即封。）
 
 ### 防火墙会跟踪连接状态吗？

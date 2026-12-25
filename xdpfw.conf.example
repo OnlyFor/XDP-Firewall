@@ -80,6 +80,7 @@ stdout_update_time = 10000;
 # - icmp_type/icmp_code 按数值匹配双栈，请用 dst_ip / dst_ip6 分开编写（如 type 3 在 v4 为不可达、在 v6 为超时）。
 # - Recommended order: explicit src_ip ALLOW -> rate-limit DROP -> service ALLOW (allow_time = 300) -> PMTUD ICMP -> catch-all DROP (block_time = 0).
 # - 推荐顺序：显式 src_ip 白名单 -> 速率 DROP -> 业务端口 ALLOW（如 allow_time = 300）-> PMTUD ICMP -> 末尾默认拒绝（推荐 block_time = 0）。
+# - Full rule field reference (IP/TCP/UDP/ICMP/rate options & bounds): see docs/configuration.md (docs/zh-CN/configuration.md).
 # - When reloading with active rules, keep the `filters` field; use `filters = ();` to clear explicitly.
 # - 热重载时若已有规则，须保留 filters 字段；明确清空请写 filters = ();。
 filters = (

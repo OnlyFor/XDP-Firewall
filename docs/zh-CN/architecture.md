@@ -141,7 +141,7 @@ Stage 4（严格无状态校验 + 全局双桶限速）配合 Stage 7（单 IP �
 * 速率窗口为 1 秒（含当前包），BPS 计入完整 XDP 帧长（含报头）。
 * 默认缓存软上限为单流 `20,000 PPS / 100 Mbps`、单 IP `30,000 PPS / 200 Mbps`：注意客户端高速下载（VPS → 客户端）时虽然入站 BPS 很低，但 1 Gbps 下载回传的密集 TCP ACK 仍可达约 `20,000–40,000 PPS`，设置 `ALLOW_CACHE_MAX_*_PPS` 和自定义 `flow_pps`/`ip_pps` 规则时需为此留出余量。
 * `ALLOW_CACHE_MAX_*` 采用**严格大于（`>`）**触发重扫；规则条件采用**大于等于（`>=`）**匹配。若想让某条自定义限速规则（如 50 Mbps）对缓存流生效，必须把对应的 `ALLOW_CACHE_MAX_*` 调到比它更低，或给重叠的 ALLOW 规则设 `allow_time = 0`。
-* **推荐规则顺序**：**显式源 IP 白名单 → 速率 DROP 规则 → 业务端口 ALLOW 规则 → ICMP 规则 → 末尾默认拒绝（推荐 `block_time = 0`）**。同一条规则内多条件按 **AND** 组合，**OR** 请拆成多条规则；建议先设 `block_time = 0` 观察再开启自动封禁（即使单流限速 DROP，只要 `block_time > 0` 首次命中也会封禁整个源 IP）。
+* **推荐规则顺序**：**显式源 IP 白名单 → 速率 DROP 规则 → 业务端口 ALLOW 规则（`allow_time = 300`）→ ICMP 规则 → 末尾默认拒绝（推荐 `block_time = 0`）**。同一条规则内多条件按 **AND** 组合，**OR** 请拆成多条规则；建议先设 `block_time = 0` 观察再开启自动封禁（即使单流限速 DROP，只要 `block_time > 0` 首次命中也会封禁整个源 IP）。
 
 ### 未连接出站 UDP（`[unconn]`）双窗口确认机制
 
@@ -222,7 +222,7 @@ Stage 4（严格无状态校验 + 全局双桶限速）配合 Stage 7（单 IP �
 
 * **双 Bank 无锁原子翻代与防跨代混读（`map_filters` / `map_policy`）**：`map_filters` 与 `map_filter_stats` 均采用 `2 * MAX_FILTERS` 双 bank 布局，且 `map_filters` 和 `map_policy` 标记为 `BPF_F_RDONLY_PROG`（XDP 只读）。热重载或 CLI 改规则时，用户态先写入非活跃 bank 并清零对应统计，最后单次原子递增 `map_policy`（`generation`）切流；XDP 在规则扫描**前后两次核对 `policy_generation()`**，若中途翻代则绝不混用新旧规则，也不签发脏缓存。
 * **`O(1)` 瞬时吊销全流缓存与防 ABA 令牌（`map_ban_guard` / `udp_id` / `ALLOW_GENERATION_BUSY`）**：`map_ban_guard` 故意采用非 LRU 的普通 `BPF_MAP_TYPE_HASH`，保证单 IP 封禁写锁永不被 LRU 驱逐；UDP 缓存绑定 64 位单调递增的 `udp_id` 令牌防止同一代内 ABA 复用，TCP 缓存以 `ALLOW_GENERATION_BUSY` 哨兵 + acquire/release 语义原子发布。封禁触发时只需 O(1) 清零 `map_allow_ip` 与 `map_udp_id`，该 IP 的全部已缓存 5 元组瞬间失效，无需扫描 `map_allow`。
-* **ICMP/ICMPv6 错误报文“内嵌原包”深度防伪与 OS 指纹拦截**：Stage 4 除严格 RFC Type/Code 白名单（拦截 Echo `code != 0` 的 Nmap/Sing OS 指纹探测及 Smurf 组播/广播目标）外，还会**剥开所有 ICMP 错误报文内嵌的原始 IP/L4 头**（v4 `type 3/11/12`、v6 `type 1–4`），校验内嵌源地址必须等于外层本机目的地址、内嵌协议仅限 TCP/UDP/ICMP（ICMPv6 额外允许 IPv6 Fragment Header `44`）且四层端口非零，直接阻断伪造 ICMP 拆链与假 PMTUD 攻击。
+* **ICMP/ICMPv6 错误报文“内嵌原包”深度防伪与 OS 指纹拦截**：Stage 4 除严格 RFC Type/Code 白名单（拦截 Echo `code != 0` 的 Nmap/Sing OS 指纹探测及 Smurf 组播/广播目标）外，还会**剥开所有 ICMP 错误报文内嵌的原始 IP/L4 头**（v4 `type 3/11/12`、v6 `type 1–4`），校验内嵌源地址必须等于外层本机目的地址、内嵌协议仅限 TCP/UDP/ICMP（ICMPv6 额外允许 IPv6 Fragment Header `44`）且四层端口非零（IPv4 仅在无 IP 选项 `ihl == 5` 时校验内层端口），直接阻断伪造 ICMP 拆链与假 PMTUD 攻击。
 * **`.rodata.cfg` JIT 常量折叠与热端口快路径**：最多 4 个本机 IPv4/IPv6 与 ARP/NDP 开关冻结在 `.rodata.cfg`，在 BPF JIT 期常量折叠实现 **0 次 map lookup**（超 4 个地址才回落只读溢出表）；`HOT_TCP_PORTS`（80/443/8443）与 `HOT_UDP_PORTS`（443/8443）短路跳过 `JUNK_PORTS` 查表；`is_udp_amp_port()` 编译期折叠最大端口上界，高于上界直接跳过 out-of-line 查表。
 * **无 Conntrack 的 SYN Cookie 感知与“延后授信”**：SYN 洪水触发内核 SYN Cookie 时，XDP 看到的第三次握手 ACK 对应的内核 socket 仍是 `BPF_TCP_LISTEN`。防火墙调用 `bpf_tcp_check_syncookie()` 放行合法 Cookie ACK，但**刻意不在此时签发 `map_allow` 或入站护盾**，必须等到后续 ACK 观测到 `BPF_TCP_ESTABLISHED` 才授信，防止未建连伪造包骗盾。
 * **双栈 IPv4-mapped IPv6（`::ffff:a.b.c.d`）跨栈归并与 `xdp_frags` 真实帧长**：IPv4 客户端访问双栈 `[::]` 监听端口时，`sock_ops` 自动剥离 `::ffff:` 前缀归并到 IPv4 的 `map_abuse`/`map_allow_ip`，避免绕过联动；字节统计统一使用 `bpf_xdp_get_buff_len(ctx)` 兼容多页非线性 `xdp_frags`。
@@ -231,7 +231,7 @@ Stage 4（严格无状态校验 + 全局双桶限速）配合 Stage 7（单 IP �
 
 ### Map 容量与 `MEM_TIER`
 
-默认使用共享计数器。通过 `make MEM_TIER=auto|1g|2g|4g|high`（本机内存 ≤ 1.5 GiB 自动选 `1g`）控制整体 LRU 容量，并可通过 `block_max_entries` / `block6_max_entries` 单独微调封禁表容量；实际内核占用可在 `/proc/<loader-pid>/fdinfo` 中按唯一 Map ID 汇总 `memlock` 核查。关闭 `ENABLE_ALLOW_CACHE` 时，五元组缓存表仍保留 1 槽以兼容 CLI，IP 护盾表容量不变。
+默认使用共享计数器并在部署主机上实测。每核速率 Map（`ENABLE_PERCPU_LRU`）会按可能 CPU 核数倍增内存占用并改变限速语义；实际内核占用可在 `/proc/<loader-pid>/fdinfo` 中按唯一 Map ID 汇总 `memlock` 核查。通过 `make MEM_TIER=auto|1g|2g|4g|high`（本机内存 ≤ 1.5 GiB 自动选 `1g`）控制整体 LRU 容量，并可通过 `block_max_entries` / `block6_max_entries` 单独微调封禁表容量；调小容量会导致活跃条目提前被 LRU 淘汰。关闭 `ENABLE_ALLOW_CACHE` 时，五元组缓存表仍保留 1 槽以兼容 CLI，IP 护盾表容量不变。
 
 ### XDP 挂载模式
 

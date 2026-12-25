@@ -277,7 +277,7 @@ UDP 长度可小于四层长度。放大源端口检查先于垃圾目的端口�
 ├── #ifdef ENABLE_QUIC_PREFILTER ──► if (IS_QUIC_UDP_PORT(dport) /*443*/)
 │     ├── if (udp_payload < 18 || q+1 > data_end) ──► goto quic_invalid
 │     ├── if (q[0] & 0x80)  ──► Long Header
-│     │     ├── require q+7 <= data_end, ver∈{v1(0x1), v2(0x6b3343cf)}, reject Retry(v1:3/v2:0),dcid<=20,scid<=20,7+dcid+scid<=udp_payload
+│     │     ├── require q+7 <= data_end, ver∈{v1(0x1), v2(0x6b3343cf)}, reject Retry(v1:3/v2:0), dcid<=20,scid<=20,7+dcid+scid<=udp_payload
 │     │     └── if (Initial: v1:0 / v2:1)
 │     │           ├── if (udp_payload < 1200) ──► goto quic_invalid
 │     │           └── *handshake_proto = IPPROTO_UDP

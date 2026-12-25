@@ -26,8 +26,8 @@
 
 ### 两种展示模式与附加字段
 
-* **累计模式（`stats_per_second = false`，默认）**：展示进程启动以来的累计包数、RX 累计字节数（`pass=` / `drop=`，按含 `xdp_frags` 在内的完整以太网帧长统计）以及 `Bans (total) active=N(P%) total=restored+applied`，其中 `active` 为最近一次 GC 扫表得到的当前活跃封禁数（首次 GC 前以 `restored` 兜底）及其占 IPv4+IPv6 封禁表总容量的百分比。注意：单规则明细 `[#i:N]` 展示的是**当前规则代次**的计数（每次改规则翻代清零），而外层 `FILTER_ALLOW` / `FILTER_DROP` 是进程生命周期累计值。
-* **增量/速率模式（`stats_per_second = true`）**：以每秒包速率（`PPS`）、RX 带宽（`bps`/`Kbps`/`Mbps`/`Gbps`）、采样周期内的单规则增量 `[#i:N]`，以及仅统计本周期 `applied`/`cancelled` 增量的 `Auto bans (delta)`（非零时显示）形式输出。两种模式均会在行首展示守护进程运行时长（`up=...`）。
+* **累计模式（`stats_per_second = false`，默认）**：展示进程启动以来的累计包数、RX 累计字节数（`pass=` / `drop=`，按含 `xdp_frags` 在内的完整以太网帧长统计）以及 `Bans (total) active=N(P%) total=restored+applied restored=R applied=A cancelled=C`（当 `restored`/`applied`/`cancelled`/`active` 不全为 0 时显示；容量为 `0` 时省略 `active=N(P%)`），其中 `active` 为最近一次 GC 扫表得到的当前活跃封禁数（首次 GC 前以 `restored` 兜底）及其占 IPv4+IPv6 封禁表总容量的百分比。注意：单规则明细 `[#i:N]` 展示的是**当前规则代次**的计数（每次改规则翻代清零），而外层 `FILTER_ALLOW` / `FILTER_DROP` 是进程生命周期累计值。
+* **增量/速率模式（`stats_per_second = true`）**：以每秒包速率（`PPS`）、RX 带宽（`bps`/`Kbps`/`Mbps`/`Gbps`）、每秒单规则速率 `[#i:N]`（`PPS`，非零极小值显示 `<1`），以及仅统计本周期 `applied`/`cancelled` 增量的 `Auto bans (delta)`（非零时显示）形式输出。两种模式均会在行首展示守护进程运行时长（`up=...`）。
 * **IPv4 / IPv6 分族汇总（`IP: v4(...) v6(...)`）**：紧跟在 `RX:` 之后（仅在存在对应协议族流量时显示），按 IPv4/IPv6 分别展示放行（`XDP_PASS`）与丢弃（`XDP_DROP`）包数或 `PPS`（不含 ARP 等非 IP 二层帧）。
 * **单规则内联明细（`[#i:N]`）**：按命中数降序展示前 `STATS_FILTER_TOP_N`（默认 `8`）条规则，编号始终使用 **`xdpfw.conf` 原始 1-based 规则序号**（即使中间存在被剪枝的死规则也不会错位）。
 * **封禁与日志队列遥测**：
@@ -42,7 +42,7 @@
 在 `xdpfw.conf` 中设置 `stats_rollup_interval`（`0` 关闭，或 `>= 60` 秒；如 `600` 表示每 10 分钟、`3600` 表示每小时），守护进程会向 `/var/lib/xdpfw-state/<instance>/stats.log`（复用与封禁快照相同的受锁 `0700` 状态目录）每周期追加一行纯文本 `[ROLLUP]` 增量记录（行首为与主日志一致的本地时间 `[YY-MM-DD HH:MM:SS]` 前缀，其后为空格分隔的 `key=value` 原始整数计数；`drops=` 与 `top_drop=` 为空时省略）：
 
 ```text
-[26-12-25 18:00:00][ROLLUP] dur_s=3600 pass=46621 drop=91053 rx_pass_b=45455769 rx_drop_b=5439488 bans_active=142 bans_applied=163 ban_cap_pct=0.9 drops=BLOCK_MAP:23186,ARP_FILTER:65436,L3_MCAST_BCAST:712,L3_NOT_MY_IP:1,TCP_BAD_SYN:476,PORT_SCAN:95,ABUSE_STRIKE:24,FILTER_DROP:906 top_drop=#45:422
+[26-12-25 18:00:00][ROLLUP] dur_s=3600 pass=46621 drop=90836 rx_pass_b=45455769 rx_drop_b=5439488 bans_active=142 bans_applied=163 ban_cap_pct=0.9 drops=BLOCK_MAP:23186,ARP_FILTER:65436,L3_NOT_MY_IP:1,L3_MCAST_BCAST:712,TCP_BAD_SYN:476,FILTER_DROP:906,PORT_SCAN:95,ABUSE_STRIKE:24 top_drop=#45:422
 ```
 
 * **纯用户态、独立基线**：维护独立于 `stats_per_second` 与 `stdout_update_time` 的增量快照（0 BPF 改动、0 新增 Map）。
@@ -65,7 +65,7 @@
 | `[PORT_SCAN <id>:<NAME>]` | 跨协议端口扫描达阈值（`PORT_SCAN_STRIKES`，默认 600s 内 3 个不同端口） | 显示 `Strikes` 与 `Block Time`（随 `abuse_profile` 联动）。 |
 | `[ABUSE <id>:<NAME>]` | 综合异常积分达到 `abuse_profile` 阈值 | 显示 `Score` 与 `Block Time`。注意：由 `sock_ops` 空连满阈值延迟落盘时，日志中的协议/端口为**实际触发封禁的报文**的信息。 |
 
-> 事件标签前的 `[0]` / `[1]` 表示 `verbose > 0` 时的日志详细级别前缀。
+> 所有 ringbuf 事件标签前在任意 `verbose` 值（包括 `verbose = 0`）下均固定带有 `[0]` 前缀；`[1]` 等更高级别前缀仅出现在 `verbose >= req_lvl` 时的常规守护进程 `log_msg(..., req_lvl, ...)` 日志中。
 
 ## 完整 XDP 原因码字典
 

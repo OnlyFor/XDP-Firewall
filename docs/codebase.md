@@ -63,7 +63,7 @@ Header-only definitions included by both Clang BPF (`-target bpf`) and userspace
 | [`int_types.h`](../src/common/int_types.h) | Fixed-width integer aliases (`u8`..`u64`, `s8`..`s64`, `u128` for IPv6). |
 | [`types.h`](../src/common/types.h) | **BPF/userspace shared ABI structs**: `filter_t`, `stats_t`, `filter_stats_t`, `filter_log_event_t`, `allow_key4_t`/`allow_key6_t`, `shield_value_t`, `abuse_state_t`, `port_scan_state_t`, `xdp_rodata_cfg_t`. |
 | [`reasons.h`](../src/common/reasons.h) | Single X-macro table (`XDP_REASON_TABLE`) defining all verdict enums, top-level categories (`ALLOW`/`PASS`/`DROP`), 7 drop layers, and display strings. |
-| [`ip_policy.h`](../src/common/ip_policy.h) | Shared Stage 1 IPv4/IPv6 bogon predicates (`IPV4_STAGE1_BOGON`, etc.). |
+| [`ip_policy.h`](../src/common/ip_policy.h) | Shared Stage 1 IPv4 bogon predicate (`IPV4_STAGE1_BOGON`) and IPv4 CIDR mask/prefix helpers (`ipv4_mask_be`, `is_ip_in_range`). |
 | [`port_policy.h`](../src/common/port_policy.h) | Shared Stage 5/6 static port lookup predicates (`is_tcp_junk_port`, `is_spoofed_syn_port`, `match_udp_amp_port`, `is_udp_junk_port`, `TCP_SYNACK_REFLECTION`). |
 | [`tcp_policy.h`](../src/common/tcp_policy.h) | Shared Stage 5 TCP flag validity predicates (NULL/FIN/Xmas/SYN-combo/CWR checks). |
 | [`rate_limits.h`](../src/common/rate_limits.h) | Shared rate-limit threshold comparisons (`rl_exceeds`) and `ALLOW_CACHE_MAX_*` soft-cap checks (`cache_flow_over_limit`, `cache_ip_over_limit`). |
@@ -127,7 +127,7 @@ All C test targets compile with ASan + UBSan (`-fsanitize=address,undefined`). R
 | [`packets_abuse.c`](../tests/packets_abuse.c) | via `packets_harness.h` | Stage 6 QUIC v1/v2 & WireGuard prefilters, shared SYN/QUIC handshake RL, cross-protocol `PORT_SCAN`, composite `map_abuse`, and `sock_ops` SYN/empty-close refunds & shield revocations. |
 | [`userspace.c`](../tests/userspace.c) | links `loader/utils/{config,helpers,xdp,logging,audit,stats}.c` | Config parsing/saving (with `--wrap=strdup` OOM & `fsync` failure injection), 4-level audit & dead-rule pruning, log rotation/buffering, and `[STATS]` formatting. |
 | [`cli.c`](../tests/cli.c) | `#include <rule_add/prog.c>` | `xdpfw-add` CLI regression tests (modes 0/1/2, `--insert-before`, `--ephemeral`, argument/time validation, manual ban guard/history reset). |
-| [`maps.c`](../tests/maps.c) | `#include <rule_del/prog.c>` | `xdpfw-del` CLI & pinned map lifecycle (modes 0–4, manual unblock/GC/prefix stats/eviction, ABI mismatch checks). |
+| [`maps.c`](../tests/maps.c) | `#include <rule_del/prog.c>` | `xdpfw-del` CLI & pinned map lifecycle (modes 0–4, manual unblock/GC/`/24` prefix density stats/eviction, ABI mismatch checks). |
 | [`local_ips.c`](../tests/local_ips.c) | `#include <loader/prog.c>` + `audit/config/helpers/xdp.c` | Startup & reload local-IP checks in both `ENABLE_RODATA_MY_IP` and map-based modes (mocking `getifaddrs` and `log_msg`, exit `75` retry, reload rollback). |
 | [`service.c`](../tests/service.c) | `#include <loader/utils/service.c>` | `/run/xdpfw/$INVOCATION_ID` ownership records, `pin_maps_for_cli()` ordering, and `--cleanup-service` crash recovery. |
 | [`blocks.c`](../tests/blocks.c) | `#include <loader/utils/blocks.c>` | Persistent ban snapshots (`preserve_blocks`), dual-clock conversion, rollback protection, and `--migrate-blocks` legacy migration. |
@@ -139,9 +139,10 @@ All C test targets compile with ASan + UBSan (`-fsanitize=address,undefined`). R
 
 | Directory / Files | Responsibility |
 |---|---|
-| **[`scripts/`](../scripts/)** | Host preflight, sysctl tuning, and build wrappers (documented in [`scripts/README.md`](../scripts/README.md)):<br>• `check-host.sh` — read-only host environment checker invoked by `make check-host`.<br>• `xdpfw-port-tune.sh` — stamped with compiled `src/common/config.h` defaults into `build/xdpfw-port-tune` by `make port-tune`, installed to `/usr/bin/xdpfw-port-tune` by `make install` (and run via `systemd` `ExecStartPre`) to configure & persist outbound port/TCP sysctls.<br>• `build.sh`, `install.sh`, `clean.sh`, `objdump.sh`, `libxdp_build.sh`, `libxdp_install.sh`, `libxdp_clean.sh` — convenience wrappers around `Makefile` targets (also called by root `install.sh`). |
+| **[`scripts/`](../scripts/)** | Host preflight, sysctl tuning, and build wrappers (documented in [`scripts/README.md`](../scripts/README.md)):<br>• `check-host.sh` — read-only host environment checker invoked by `make check-host`.<br>• `xdpfw-port-tune.sh` — stamped with compiled `src/common/config.h` defaults into `build/xdpfw-port-tune` by `make port-tune`, installed to `/usr/bin/xdpfw-port-tune` by `make install` (and run via `systemd` `ExecStartPre`) to configure & persist outbound port and TCP `TIME_WAIT` sysctls.<br>• `build.sh`, `install.sh`, `clean.sh`, `objdump.sh`, `libxdp_build.sh`, `libxdp_install.sh`, `libxdp_clean.sh` — convenience wrappers around `Makefile` targets (also called by root `install.sh`). |
 | **[`other/`](../other/)** | Deployment unit files copied by `make install`:<br>• `xdpfw.service` — `systemd` unit (`Type=notify`, `RuntimeDirectory=xdpfw`, `ExecStartPre=/usr/bin/xdpfw-port-tune`, `ExecStopPost=/usr/bin/xdpfw --cleanup-service`).<br>• `xdpfw.logrotate` — logrotate rule (`create 0640 root root`, paired with the daemon's 5s inode recheck). |
 | **[`modules/`](../modules/)** | Git submodules for bundled dependencies (`xdp-tools` containing `libxdp` and `libbpf`, used when building with default `LIBXDP_STATIC=1`). |
+| **[`.github/`](../.github/)** | GitHub Actions CI workflows (`workflows/build.yml`, `workflows/run.yml`) and repository metadata (`FUNDING.yml`). |
 
 ## 7. Where Should New Code Go?
 

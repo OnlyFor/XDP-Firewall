@@ -63,7 +63,7 @@
 | [`int_types.h`](../../src/common/int_types.h) | 固定宽度整数别名（`u8`..`u64`、`s8`..`s64`、IPv6 用的 `u128`）。 |
 | [`types.h`](../../src/common/types.h) | **BPF 与用户态共享 ABI 结构体**：`filter_t`、`stats_t`、`filter_stats_t`、`filter_log_event_t`、`allow_key4_t`/`allow_key6_t`、`shield_value_t`、`abuse_state_t`、`port_scan_state_t`、`xdp_rodata_cfg_t`。 |
 | [`reasons.h`](../../src/common/reasons.h) | 单一 X-Macro 表（`XDP_REASON_TABLE`），统一定义全部判决枚举、顶层分类（`ALLOW`/`PASS`/`DROP`）、7 个丢包分层与显示名。 |
-| [`ip_policy.h`](../../src/common/ip_policy.h) | 共用的 Stage 1 IPv4/IPv6 bogon 判定谓词（`IPV4_STAGE1_BOGON` 等）。 |
+| [`ip_policy.h`](../../src/common/ip_policy.h) | 共用的 Stage 1 IPv4 bogon 判定谓词（`IPV4_STAGE1_BOGON`）及 IPv4 CIDR 掩码/网段匹配辅助函数（`ipv4_mask_be`、`is_ip_in_range`）。 |
 | [`port_policy.h`](../../src/common/port_policy.h) | 共用的 Stage 5/6 静态端口表查询谓词（`is_tcp_junk_port`、`is_spoofed_syn_port`、`match_udp_amp_port`、`is_udp_junk_port`、`TCP_SYNACK_REFLECTION`）。 |
 | [`tcp_policy.h`](../../src/common/tcp_policy.h) | 共用的 Stage 5 TCP 标志位合法性判定（NULL/FIN/Xmas/SYN 冲突/CWR）。 |
 | [`rate_limits.h`](../../src/common/rate_limits.h) | 共用的速率上限比较（`rl_exceeds`）及 `ALLOW_CACHE_MAX_*` 软阈值判定（`cache_flow_over_limit`、`cache_ip_over_limit`）。 |
@@ -142,6 +142,7 @@
 | **[`scripts/`](../../scripts/)** | 宿主机预检、sysctl 自动调优与构建封装脚本（说明见 [`scripts/README.md`](../../scripts/README.md)）：<br>• `check-host.sh` — `make check-host` 调用的只读环境预检脚本。<br>• `xdpfw-port-tune.sh` — 经 `make port-tune` 写入 `src/common/config.h` 编译期默认值生成 `build/xdpfw-port-tune`，再由 `make install` 安装为 `/usr/bin/xdpfw-port-tune`（并接入 `systemd` `ExecStartPre`），自动配置并持久化出站端口与 TCP `TIME_WAIT` 参数。<br>• `build.sh`、`install.sh`、`clean.sh`、`objdump.sh`、`libxdp_build.sh`、`libxdp_install.sh`、`libxdp_clean.sh` — `Makefile` 目标的封装脚本（供根目录 `install.sh` 调用）。 |
 | **[`other/`](../../other/)** | `make install` 使用的系统部署模板：<br>• `xdpfw.service` — `systemd` 服务单元（`Type=notify`、`RuntimeDirectory=xdpfw`、`ExecStartPre=/usr/bin/xdpfw-port-tune`、`ExecStopPost=/usr/bin/xdpfw --cleanup-service`）。<br>• `xdpfw.logrotate` — 日志轮转配置（`create 0640 root root`，配合守护进程 5 秒 inode 自动重开）。 |
 | **[`modules/`](../../modules/)** | 第三方 Git 子模块依赖（`xdp-tools`，内含 `libxdp` 与 `libbpf`，在默认 `LIBXDP_STATIC=1` 静态构建时使用）。 |
+| **[`.github/`](../../.github/)** | GitHub Actions CI 工作流（`workflows/build.yml`、`workflows/run.yml`）与仓库元数据（`FUNDING.yml`）。 |
 
 ## 7. 新增功能 / 修改代码应该放在哪里？
 
@@ -149,7 +150,7 @@
 |---|---|
 | **新增编译期阈值或功能开关** | `src/common/config.h`（定义 + 双语注释）→ `src/common/config_check.h`（范围与依赖断言）。 |
 | **新增一个 XDP 丢包/放行原因码** | `src/common/reasons.h`（只需改 `XDP_REASON_TABLE`，`[STATS]` 与 `logging.c` 自动同步）→ `docs/observability.md` & `docs/zh-CN/observability.md`。 |
-| **新增 Stage 4/5/6 无状态协议粗筛** | `src/common/config.h` & `config_check.h` → `src/xdp/utils/prefilter.h`（若需审计联动则同步 `src/common/port_policy.h` 或 `tcp_policy.h`）→ `tests/packets_abuse.c` 或 `tests/packets_prefilter.c` → `Makefile`（`check-configs`）。 |
+| **新增 Stage 4/5/6 无状态协议粗筛** | `src/common/config.h` & `config_check.h` → `src/xdp/utils/prefilter.h`（若需 `audit.c` 审计联动则同步 `src/common/port_policy.h` 或 `tcp_policy.h`）→ `tests/packets_abuse.c` 或 `tests/packets_prefilter.c` → `Makefile`（`check-configs`）。 |
 | **调整封禁/扫描/异常积分或 `sock_ops` 逻辑** | `src/xdp/utils/block.h`（计分/封禁/退分）、`src/xdp/prog.c`（`xdpfw_sockops` 分发）、`src/xdp/utils/stage7.h`（待落盘排空与白名单豁免）→ `tests/packets_abuse.c`。 |
 | **给 `xdpfw.conf` 动态规则新增字段** | `src/common/types.h`（`filter_t`）→ `src/loader/utils/config.h`（`filter_rule_cfg_t`）→ `src/loader/utils/config.c`（改 `rule_fields[]` 即可同时驱动读写，并同步补充 `set_filter_defaults()`、`validate_filter()`、`print_filter()`）→ `src/loader/utils/xdp.c`（`stage_filters`）→ `src/xdp/utils/rule.c` → `src/rule_add/`（`cli.{h,c}` + `prog.c` 的 `SET_OPT`/`SET_STR`）。 |
 | **新增配置审计告警或死规则剪枝逻辑** | `src/loader/utils/audit.c` → `tests/userspace.c`。 |
