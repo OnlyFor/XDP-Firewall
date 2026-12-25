@@ -1261,17 +1261,19 @@ enum cfg_save_result commit_cfg_save(cfg_save_staged_t *staged)
         result = CFG_DIR_SYNC_FAILED;
         char dir_path[PATH_MAX];
         snprintf(dir_path, sizeof(dir_path), "%s", staged->target);
+        const char *dir = ".";
         char *slash = strrchr(dir_path, '/');
         if (slash)
         {
             if (slash == dir_path) dir_path[1] = '\0';
             else *slash = '\0';
-            int dir_fd = open(dir_path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-            if (dir_fd >= 0)
-            {
-                if (!fsync(dir_fd)) result = CFG_SAVED;
-                close(dir_fd);
-            }
+            dir = dir_path;
+        }
+        int dir_fd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        if (dir_fd >= 0)
+        {
+            if (!fsync(dir_fd)) result = CFG_SAVED;
+            close(dir_fd);
         }
     }
     else

@@ -1048,6 +1048,13 @@ int main(int argc, char *argv[])
                         sys_port_min, sys_port_max, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX);
                 notices++;
             }
+            else if (sys_port_min != OUTBOUND_PORT_MIN || sys_port_max != OUTBOUND_PORT_MAX)
+            {
+                fprintf(stderr, "[INFO] [audit] Host net.ipv4.ip_local_port_range (%u-%u) is narrower than compiled %d-%d "
+                        "(keep listeners outside the full compiled range to avoid bypass and scan exemptions).\n",
+                        sys_port_min, sys_port_max, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX);
+                notices++;
+            }
 #if OUTBOUND_TCP_TIMESTAMPS >= 0
             int sys_ts = -1;
             if (read_sysctl_int(TCP_TIMESTAMPS_PROC_PATH, &sys_ts) != 0)
@@ -1089,6 +1096,12 @@ int main(int argc, char *argv[])
             if (statfs("/sys/fs/cgroup", &cg_fs) != 0 || (unsigned long)cg_fs.f_type != CGROUP2_SUPER_MAGIC)
             {
                 fprintf(stderr, "[INFO] [audit] /sys/fs/cgroup is not cgroup2fs; sock_ops features "
+                        "(HALF_SYN refund, empty-close scoring, outbound shield warm-up) will run degraded.\n");
+                notices++;
+            }
+            else if (geteuid() == 0 && libbpf_probe_bpf_prog_type(BPF_PROG_TYPE_SOCK_OPS, NULL) <= 0)
+            {
+                fprintf(stderr, "[INFO] [audit] Kernel does not support BPF_PROG_TYPE_SOCK_OPS; sock_ops features "
                         "(HALF_SYN refund, empty-close scoring, outbound shield warm-up) will run degraded.\n");
                 notices++;
             }

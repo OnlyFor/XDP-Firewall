@@ -820,10 +820,10 @@ static __always_inline int handle_filter_drop(
 #elif !defined(ENABLE_PORT_SCAN_STRIKES)
     (void)dst_ip6;
 #endif
-#ifndef ENABLE_ALLOW_CACHE
+#if !defined(ENABLE_OUTBOUND_ALLOW_IP_SHIELD) || !defined(ENABLE_ALLOW_CACHE)
     (void)allow_over_rate;
 #endif
-#if !defined(ENABLE_OUTBOUND_ALLOW_IP_SHIELD) && !defined(ENABLE_ALLOW_CACHE) && !defined(ENABLE_PORT_SCAN_STRIKES)
+#if !defined(ENABLE_OUTBOUND_ALLOW_IP_SHIELD) && !defined(ENABLE_PORT_SCAN_STRIKES)
     (void)has_l4_ports;
 #endif
 #if !defined(ENABLE_FILTER_LOGGING) && !defined(ENABLE_PORT_SCAN_STRIKES)
@@ -839,7 +839,7 @@ static __always_inline int handle_filter_drop(
     // Before dropping, update the block map.
     if (rule->block_time > 0)
     {
-#if defined(ENABLE_OUTBOUND_ALLOW_IP_SHIELD) || defined(ENABLE_ALLOW_CACHE)
+#ifdef ENABLE_OUTBOUND_ALLOW_IP_SHIELD
         // Only late replies on outbound ports with an outbound IP shield may avoid a ban.
         if (has_l4_ports && IS_OUTBOUND_PORT(ntohs(dst_port)))
         {
