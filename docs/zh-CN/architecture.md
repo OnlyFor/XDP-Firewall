@@ -49,9 +49,16 @@ Stage 2 在任何 socket 豁免和缓存查询之前检查活跃封禁。封禁�
 
 ## TCP 握手策略
 
-纯 SYN 指 `SYN=1` 且 `ACK/RST/FIN=0`。默认前置过滤先拒绝零窗口和命中伪造源端口列表的纯 SYN（可直接触发垃圾端口封禁）；对其余纯 SYN，拒绝缺失 MSS、畸形选项长度、携带 SACK 数据块、MSS 小于 256 字节（正常公网 MSS 通常为 1220–1460，极小值不现实且常用于分片/SACK 慢速耗尽攻击）、以及无合法 TFO Cookie 却携带数据的包。默认开启 `ENABLE_TCP_SYN_MODERN_OPTS` 时，还要求除 MSS 外至少携带 WScale、SACK-Permitted、Timestamps 或合法 TFO 选项之一——近 20 余年所有主流操作系统发出的正常 SYN 均会携带其中至少一项，而极简 raw-socket SYN 洪水发包器通常不带。这些拒绝记入异常积分（`+3`）而非 1 包硬封。
+纯 SYN 指 `SYN=1` 且 `ACK`/`RST`/`FIN` 均为 0。Stage 5 按以下顺序校验纯 SYN 与 AccECN / SYN+ACK 回包：
 
-默认配置下，带 `CWR` 或 `AE` 的 SYN+ACK 需要出站 socket。Stage 5 先拒绝出站范围外的 SYN+ACK 和 AE、ECE 同置的 SYN+ACK。其余需要 socket 的回包在 `SYN_SENT` 可更新出站盾，在 `ESTABLISHED` 仅放行重传，不刷新护盾或记录握手，其他状态在规则扫描前丢弃。
+| 校验项 | 触发条件 | 处置 / 计分 |
+|---|---|---|
+| **零窗口 / 伪造源端口** | 纯 SYN 且 `window == 0` 或 `sport` 命中 `TCP_SYN_SPOOF_SPORTS` | 丢弃（`TCP_BAD_SYN`）+ 立即垃圾端口封禁（受信源/不可封禁源豁免） |
+| **MSS 与选项帧校验** | 缺失 MSS、选项长度畸形、携带 SACK 数据块，或 `MSS < 256` B（正常公网 MSS 通常为 `1220–1460` B） | 丢弃（`TCP_BAD_SYN`）+ `+3` 异常分 |
+| **现代 TCP 选项要求** | 默认开启 `ENABLE_TCP_SYN_MODERN_OPTS` 且除 MSS 外缺失 WScale / SACK-Permitted / Timestamps / 合法 TFO 之一 | 丢弃（`TCP_BAD_SYN`）+ `+3` 异常分（其余格式合规的未知选项直接跳过） |
+| **纯 SYN 携带载荷** | 纯 SYN 带载荷但无合法 TFO Cookie（仅 Cookie 请求不允许带数据；Cookie 合法性由内核协议栈验证） | 丢弃（`TCP_SYN_DATA`）+ `+3` 异常分 |
+| **SYN+ACK 反射 / 非法 AE+ECE** | `SYN+ACK` 目的端口不在 `OUTBOUND_PORT_MIN..MAX`，或 `AE=1 && ECE=1` | 只丢不封（`TCP_SYNACK_REF` / `TCP_BAD_CWR`） |
+| **需 socket 校验的 AccECN `SYN+ACK`** | 出站端口段内带 `CWR` 或 `AE` 的 `SYN+ACK` | `SYN_SENT` 放行并刷新出站护盾；`ESTABLISHED` 放行重传但不刷新护盾/不记日志；其他状态在规则前丢弃 |
 
 #### TCP 扫描与滥用覆盖盘点
 
@@ -138,10 +145,15 @@ Stage 4（严格无状态校验 + 全局双桶限速）配合 Stage 7（单 IP �
 
 ### 未连接出站 UDP（`[unconn]`）双窗口确认机制
 
-命中条件为本地目的端口落在 `OUTBOUND_PORT_MIN..MAX`（默认 `42000–43999`）且内核存在对应的未 `connect()` UDP socket。该路径**有意不授予 IP 护盾**。
+命中条件为本地目的端口落在 `OUTBOUND_PORT_MIN..MAX`（默认 `42000–43999`）且内核存在对应的未 `connect()` UDP socket（`BPF_TCP_CLOSE`），**有意不授予 IP 护盾**。请将 UDP 监听服务移出该区间。
 
-* **Tier 1 软限速**（默认单流 10k PPS / 100 Mbps，单 IP 12k PPS / 120 Mbps，单端口 24k PPS / 240 Mbps）：单端口超限在单 IP 计数前直接丢弃；其余单流/单源超限仅回落检查显式 `src_ip` ALLOW 豁免，未豁免则丢包不封禁，且**被 Tier 1 丢弃的包仍计入 Tier 2 单 IP 封禁阈值**。
-* **Tier 2 硬封禁**（默认单 IP 20k PPS / 200 Mbps）：默认开启双窗口确认（`OUTBOUND_UDP_UNCONN_BLOCK_WINDOWS = 2`，间隔 `OUTBOUND_UDP_UNCONN_CONFIRM_MS` 默认 `1000` ms，合法范围 `1–1000`），仅首次超硬限时只丢包不封禁且保留现有授权，需在下一个 1 秒窗口且距上次首次超限满间隔时再次超硬限才触发 300 秒封禁；中间出现安静窗口或过期后完整空闲窗口都会打断连续确认。可在 `src/common/config.h` 中将 `OUTBOUND_UDP_UNCONN_BLOCK_WINDOWS` 设为 `1` 恢复即时封禁，或将 `OUTBOUND_UDP_UNCONN_BLOCK_TIME` 设为 `0` 彻底关闭拉黑（修改需重编译并重启）。确认历史为瞬态，独立于规则重载和封禁快照；每核构建（`ENABLE_PERCPU_LRU`）要求两次确认落在同一 CPU，但触发的封禁跨核跨协议生效；`xdpfw-del -m 2` 手动解封会跨核清理该源的未连接 UDP 计数（若计数 Map 未 pin 仅告警，不阻止解封）。
+| 防护层 | 默认阈值 | 超限行为 | 说明 |
+|---|---|---|---|
+| **单本地端口总桶** | `24,000 PPS` / `240 Mbps` | 在单源计数前直接丢弃（`UDP_UNCONN_PORT`） | 防止伪造源洪水打穿共享端口；端口饱和时连同显式源白名单一并丢弃 |
+| **Tier 1 软限速** | 单流 `10k PPS / 100 Mbps`；单 IP `12k PPS / 120 Mbps` | 延迟至 Stage 7 检查显式 `src_ip` ALLOW 豁免；未豁免则只丢不封（`UDP_UNCONN_SOFT`） | 被 Tier 1 丢弃的包仍计入 Tier 2 单 IP 封禁阈值 |
+| **Tier 2 双窗口硬封禁** | 单 IP `20,000 PPS` / `200 Mbps` | 首次超硬限只丢不封（保留授权）；下一个 1 秒窗口且间隔 ≥ `1,000 ms` 再次超硬限才封禁 `300 s`（`UDP_UNCONN_HARD`） | 安静窗口或空闲窗口打断确认；每核构建需两次确认落在同核，但触发的封禁全局跨核跨协议生效 |
+
+可在 `src/common/config.h` 中调整 `OUTBOUND_UDP_UNCONN_CONFIRM_MS`（`1–1000`），或将 `OUTBOUND_UDP_UNCONN_BLOCK_WINDOWS` 设为 `1`（即时封禁）、`OUTBOUND_UDP_UNCONN_BLOCK_TIME` 设为 `0`（只丢不封，修改需重编重启）。确认历史为瞬态，独立于重载与封禁快照；`xdpfw-del -m 2` 手动解封会跨核清理该源的未连接 UDP 计数。
 
 ## 封禁生命周期、异常积分与统计口径
 

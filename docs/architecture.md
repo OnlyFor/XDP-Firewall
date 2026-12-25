@@ -49,9 +49,16 @@ Because each Stage 3 protocol has different statefulness and spoofing characteri
 
 ## TCP Handshake Policy
 
-A pure SYN has SYN set and ACK, RST and FIN clear. The default prefilter first rejects a zero window or a source port on the spoofed SYN list. These checks can request an immediate junk ban. For remaining pure SYNs it rejects missing MSS, malformed lengths, SACK data blocks, MSS values below the local floor of 256 bytes (normal internet MSS is 1220–1460; tiny MSS values are unrealistic and used in fragmentation/SACK exhaustion attacks) and SYN data without a recognized Fast Open cookie. With `ENABLE_TCP_SYN_MODERN_OPTS` enabled (the default), it also requires Window Scale, SACK-Permitted, timestamps or a recognized Fast Open option—every mainstream OS from the last 20+ years includes at least one of these, whereas minimal raw-socket SYN flooders typically omit them. These rejections add points for eligible sources instead of requesting an immediate ban. A cookie request alone does not permit SYN data. Unknown options with valid lengths are skipped. The kernel authenticates cookies.
+A pure SYN has `SYN=1` and `ACK`/`RST`/`FIN` clear. Stage 5 validates pure SYNs and AccECN/SYN+ACK replies in order:
 
-By default, SYN+ACK with `CWR` or `AE` requires an outbound socket. Stage 5 first rejects SYN+ACK outside the outbound range or with both AE and ECE. For the remaining socket-gated replies, `SYN_SENT` permits shield updates and `ESTABLISHED` accepts possible retransmissions without refreshing the shield or logging a handshake. Other states drop before rule scanning.
+| Check | Trigger condition | Action / score |
+|---|---|---|
+| **Zero window / spoofed sport** | Pure SYN with `window == 0` or `sport` in `TCP_SYN_SPOOF_SPORTS` | Drop (`TCP_BAD_SYN`) + immediate junk ban (unless trusted/non-blockable) |
+| **MSS & option framing** | Missing MSS, malformed option length, SACK data blocks, or `MSS < 256` B (normal internet MSS is `1220–1460` B) | Drop (`TCP_BAD_SYN`) + `+3` abuse score |
+| **Modern TCP options** | `ENABLE_TCP_SYN_MODERN_OPTS` on (default) and no WScale, SACK-Permitted, Timestamps, or recognized TFO option | Drop (`TCP_BAD_SYN`) + `+3` abuse score (unknown well-framed options are skipped) |
+| **SYN with payload** | Pure SYN carrying data without a recognized TFO cookie (cookie request alone does not allow data; kernel authenticates cookies) | Drop (`TCP_SYN_DATA`) + `+3` abuse score |
+| **SYN+ACK reflection / bad AE+ECE** | `SYN+ACK` outside `OUTBOUND_PORT_MIN..MAX`, or `AE=1 && ECE=1` | Drop only (`TCP_SYNACK_REF` / `TCP_BAD_CWR`) |
+| **Socket-gated AccECN `SYN+ACK`** | `SYN+ACK` with `CWR` or `AE` inside outbound range | `SYN_SENT` passes & refreshes outbound shield; `ESTABLISHED` passes retransmits without refreshing shield/logging; other states drop before rules |
 
 #### TCP Scan & Abuse Coverage
 
@@ -127,19 +134,23 @@ Rate-limit scope by traffic class (XDP processes ingress only; host egress is ne
 | **Outbound TCP & connected UDP replies** | **No (bypassed)** | Fast-pathed via `ALLOW_OUTBOUND` without updating inbound rate counters or scanning Stage 7 rules |
 | **Outbound unconnected UDP replies (`[unconn]`)** | **Independent `OUTBOUND_UDP_UNCONN_*` limits** | Fast-pathed via `ALLOW_OUTBOUND_UNCONN` within Tier 1 limits (100 Mbps flow / 120 Mbps IP / 240 Mbps port); port excess drops directly, while source or flow excess defers to Stage 7 only to check explicit `src_ip` ALLOW exemption before soft drop (Tier 1) or a Tier 2 ban attempt (200 Mbps IP) |
 
-A cache hit skips dynamic rules even at the exact soft limit. A counter **above** a nonzero soft limit forces a scan. Zero disables that cache check. A dynamic rate condition matches **at or above** its value. For example, a cached flow can skip a DROP at 10,000,000 bytes/s until it exceeds 12,500,000 bytes/s. To enforce the lower threshold, lower the corresponding cache limit below it or set `allow_time = 0` on every overlapping ALLOW. The loader and CLI warn about potential overlap by address family and protocol. Check addresses, ports and rule order yourself. Even above the cache limit, an earlier matching ALLOW wins the rescan.
+### Cache Soft Caps & Rule Ordering
 
-Put explicit source exemptions first, then rate DROPs, then ordinary service ALLOWs, then ICMP rules, and finally a catch-all DROP (recommended `block_time = 0`). Use separate rules to trigger on any threshold. Conditions in one rule must all match. Start with `block_time = 0` to observe drops before enabling bans. Even a flow rule with a positive block time can ban the entire source IP on the first matching packet. Allow for shared NAT, legitimate client uploads (high ingress BPS), and dense TCP ACKs from clients downloading from the VPS (e.g. a 1 Gbps download can generate ~20,000–40,000 ingress ACK PPS despite low BPS, which is why the default cache soft caps sit at 20,000 flow PPS / 30,000 IP PPS). Verified outbound TCP and connected UDP replies bypass these counters.
+* **Strict `>` vs inclusive `>=`**: A cache hit skips Stage 7 rules even at the exact `ALLOW_CACHE_MAX_*` limit; exceeding (`>`) a nonzero soft cap forces eviction and rescan (`0` disables that check). Dynamic rule thresholds match at `>=`, so to enforce a lower custom rate limit on cached flows, lower the corresponding `ALLOW_CACHE_MAX_*` below it or set `allow_time = 0` on overlapping ALLOW rules.
+* **Recommended order**: Explicit `src_ip` ALLOW → rate-limit DROP → service ALLOW (`allow_time = 300`) → PMTUD ICMP → catch-all DROP (recommended `block_time = 0`). Conditions within one rule are ANDed; use separate rules for OR. Start with `block_time = 0` to observe before enabling bans (even a flow-rate DROP with `block_time > 0` bans the entire source IP on the first hit).
+* **Headroom for downloads & NAT**: High-speed VPS → client downloads (e.g. 1 Gbps) can still generate `20,000–40,000` inbound ACK PPS despite low ingress BPS—leave PPS headroom in `ALLOW_CACHE_MAX_*_PPS` and custom rules. Verified outbound TCP and connected UDP replies bypass inbound counters entirely.
 
-### Unconnected Outbound UDP
+### Unconnected Outbound UDP (`[unconn]`)
 
-The unconnected UDP bypass requires a local destination port inside the compiled outbound range (default `42000–43999`) and a matching unconnected UDP socket. The remote source port and public/private address classification do not select this path. Keep UDP listeners outside the reserved range.
+Matches local destination ports in `OUTBOUND_PORT_MIN..MAX` (default `42000–43999`) with an unconnected kernel UDP socket (`BPF_TCP_CLOSE`), and **intentionally grants no IP shield**. Keep UDP listeners outside this range.
 
-Unconnected outbound UDP shares flow accounting but uses its own source and local port counters. Its first tier drops packets above 10,000 PPS or 100 Mbps per flow, or 12,000 PPS or 120 Mbps per source. Dropped packets still count toward the source ban threshold of 20,000 PPS or 200 Mbps. A saturated local port bucket (24,000 PPS or 240 Mbps) drops before source accounting. Otherwise a matching explicit source ALLOW exempts the packet from both tiers and does not record a strike. These checks grant no IP shield.
+| Layer | Default threshold | On excess | Notes |
+|---|---|---|---|
+| **Local port bucket** | `24,000 PPS` / `240 Mbps` | Immediate `UDP_UNCONN_PORT` drop before source accounting | Protects shared port from spoofed-source floods; drops even explicit source ALLOW when saturated |
+| **Tier 1 (soft limit)** | Flow `10k PPS / 100 Mbps`; IP `12k PPS / 120 Mbps` | Defers to Stage 7 for explicit `src_ip` ALLOW check; otherwise drop-only (`UDP_UNCONN_SOFT`) | Dropped packets still count toward the Tier 2 per-IP ban threshold |
+| **Tier 2 (2-window ban)** | IP `20,000 PPS` / `200 Mbps` | 1st hard excess drops only (preserves grants); 2nd hard excess in the next 1 s window (≥ `1,000 ms` later) installs a `300 s` ban (`UDP_UNCONN_HARD`) | Any quiet or idle window resets confirmation; per-CPU builds require both windows on the same CPU, while the resulting ban applies globally |
 
-By default, the first hard excess only drops packets and preserves existing grants. A 300-second source ban requires another hard excess in the next one-second source window, at least 1,000 ms after the first excess in the previous window. An earlier packet in that second window can still be dropped without a ban. A quiet window or a full window of idle time after expiry breaks the sequence. Per-CPU builds require both observations on the same CPU. The ban itself applies across CPUs and protocols.
-
-In `src/common/config.h`, set `OUTBOUND_UDP_UNCONN_CONFIRM_MS` (1–1000) to adjust the minimum separation without changing the rate counters. `OUTBOUND_UDP_UNCONN_BLOCK_WINDOWS` defaults to 2. Setting it to 1 restores immediate bans and removes confirmation history. Rebuild and restart after changes. History is transient and independent of policy reloads and ban snapshots. Manual unblock also attempts to clear that source's unconnected UDP counter across CPUs. A missing counter pin produces a warning and does not prevent the unblock.
+Tune `OUTBOUND_UDP_UNCONN_CONFIRM_MS` (`1–1000`), set `OUTBOUND_UDP_UNCONN_BLOCK_WINDOWS = 1` for immediate bans, or set `OUTBOUND_UDP_UNCONN_BLOCK_TIME = 0` for drop-only in `src/common/config.h` (rebuild & restart). Confirmation history is transient (independent of reloads/snapshots); `xdpfw-del -m 2` clears that source's unconnected UDP counter across CPUs.
 
 ## Ban Lifetime, Abuse Scoring and Statistics
 
