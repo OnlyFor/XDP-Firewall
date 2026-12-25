@@ -37,12 +37,12 @@ Every packet reaching `xdp_prog_main` is counted under **exactly one** final ver
   * `Ban failures (total|delta)` `busy` / `full` / `error` (shown when nonzero): Per-IP ban guard contention, map allocation failures, or other BPF write errors.
   * `Logs dropped (total|delta)` (shown when nonzero): Failed reservations in the 256 KiB ring buffer (excludes intentional per-rule sampling).
 
-## Periodic Delta Rollup Ledger (`stats.jsonl`)
+## Periodic Delta Rollup Ledger (`stats.log`)
 
-Set `stats_rollup_interval` in `xdpfw.conf` (e.g. `600` for 10 min or `3600` for 1 h; `0` disables) to append one compact JSONL delta record per interval to `/var/lib/xdpfw-state/<instance>/stats.jsonl` (reusing the same locked `0700` state directory as block snapshots).
+Set `stats_rollup_interval` in `xdpfw.conf` (e.g. `600` for 10 min or `3600` for 1 h; `0` disables) to append one plain-text `[ROLLUP]` delta line per interval to `/var/lib/xdpfw-state/<instance>/stats.log` (reusing the same locked `0700` state directory as block snapshots). Each line carries the same local-time `[YY-MM-DD HH:MM:SS]` prefix as the main log, followed by space-separated `key=value` fields with raw integer counters; `drops=` and `top_drop=` are omitted when empty.
 
-```json
-{"ts":"2026-12-25T10:00:00Z","dur_s":3600,"pass":46621,"drop":91053,"rx_pass_b":45455769,"rx_drop_b":5439488,"bans":{"active":142,"applied":163,"cap_pct":0.9},"drops":{"BLOCK_MAP":23186,"ARP_FILTER":65436,"L3_MCAST_BCAST":712,"L3_NOT_MY_IP":1,"TCP_BAD_SYN":476,"PORT_SCAN":95,"ABUSE_STRIKE":24,"FILTER_DROP":906},"top_drop":{"#45":422}}
+```text
+[26-12-25 18:00:00][ROLLUP] dur_s=3600 pass=46621 drop=91053 rx_pass_b=45455769 rx_drop_b=5439488 bans_active=142 bans_applied=163 ban_cap_pct=0.9 drops=BLOCK_MAP:23186,ARP_FILTER:65436,L3_MCAST_BCAST:712,L3_NOT_MY_IP:1,TCP_BAD_SYN:476,PORT_SCAN:95,ABUSE_STRIKE:24,FILTER_DROP:906 top_drop=#45:422
 ```
 
 * **Pure userspace, independent baseline**: Maintains its own snapshot independent of `stats_per_second` and `stdout_update_time` (zero BPF or map changes).

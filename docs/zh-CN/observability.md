@@ -37,12 +37,12 @@
   * `Ban failures (total|delta)` `busy` / `full` / `error`（非零时显示）：单 IP 封禁写锁竞争、Map 容量不足或其他 BPF 写入失败次数。
   * `Logs dropped (total|delta)`（非零时显示）：256 KiB ringbuf 预留失败次数（不含主动抽样节流）。
 
-## 定时增量账本（`stats.jsonl`）
+## 定时增量账本（`stats.log`）
 
-在 `xdpfw.conf` 中设置 `stats_rollup_interval`（如 `600` 表示每 10 分钟、`3600` 表示每小时；`0` 关闭），守护进程会向 `/var/lib/xdpfw-state/<instance>/stats.jsonl`（复用与封禁快照相同的受锁 `0700` 状态目录）每周期追加一行紧凑 JSONL 增量记录：
+在 `xdpfw.conf` 中设置 `stats_rollup_interval`（如 `600` 表示每 10 分钟、`3600` 表示每小时；`0` 关闭），守护进程会向 `/var/lib/xdpfw-state/<instance>/stats.log`（复用与封禁快照相同的受锁 `0700` 状态目录）每周期追加一行纯文本 `[ROLLUP]` 增量记录（行首为与主日志一致的本地时间 `[YY-MM-DD HH:MM:SS]` 前缀，其后为空格分隔的 `key=value` 原始整数计数；`drops=` 与 `top_drop=` 为空时省略）：
 
-```json
-{"ts":"2026-12-25T10:00:00Z","dur_s":3600,"pass":46621,"drop":91053,"rx_pass_b":45455769,"rx_drop_b":5439488,"bans":{"active":142,"applied":163,"cap_pct":0.9},"drops":{"BLOCK_MAP":23186,"ARP_FILTER":65436,"L3_MCAST_BCAST":712,"L3_NOT_MY_IP":1,"TCP_BAD_SYN":476,"PORT_SCAN":95,"ABUSE_STRIKE":24,"FILTER_DROP":906},"top_drop":{"#45":422}}
+```text
+[26-12-25 18:00:00][ROLLUP] dur_s=3600 pass=46621 drop=91053 rx_pass_b=45455769 rx_drop_b=5439488 bans_active=142 bans_applied=163 ban_cap_pct=0.9 drops=BLOCK_MAP:23186,ARP_FILTER:65436,L3_MCAST_BCAST:712,L3_NOT_MY_IP:1,TCP_BAD_SYN:476,PORT_SCAN:95,ABUSE_STRIKE:24,FILTER_DROP:906 top_drop=#45:422
 ```
 
 * **纯用户态、独立基线**：维护独立于 `stats_per_second` 与 `stdout_update_time` 的增量快照（0 BPF 改动、0 新增 Map）。
