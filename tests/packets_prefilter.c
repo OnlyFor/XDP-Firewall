@@ -1442,12 +1442,19 @@ int main(void)
         assert(run(dpkt, dlen) == XDP_PASS);
         assert(mock_block_updates == bblks);
 
-        // Non-DHCP broadcast UDP still drops as L3_NOT_MY_IP when ARP filter is enabled.
+        // Non-DHCP broadcast UDP drops as L3_MCAST_BCAST when ARP filter is enabled.
         dudp->source = htons(12345);
         dudp->dest = htons(54321);
+        u64 prev_l3_mcast = counters.cnt[XDP_REASON_DROP_L3_MCAST_BCAST];
+        assert(run(dpkt, dlen) == XDP_DROP);
+        assert(counters.cnt[XDP_REASON_DROP_L3_MCAST_BCAST] == prev_l3_mcast + 1);
+
+        // Foreign unicast IPv4 drops as L3_NOT_MY_IP when ARP filter is enabled.
+        dip->daddr = htonl(0xCB007102u);
         u64 prev_not_my = counters.cnt[XDP_REASON_DROP_L3_NOT_MY_IP];
         assert(run(dpkt, dlen) == XDP_DROP);
         assert(counters.cnt[XDP_REASON_DROP_L3_NOT_MY_IP] == prev_not_my + 1);
+        dip->daddr = 0xFFFFFFFFU;
 
         // Without ARP filter, non-DHCP broadcast drops in Stage 6 as UDP_MCAST_DST.
         xdp_rodata_cfg.arp_enabled = 0;

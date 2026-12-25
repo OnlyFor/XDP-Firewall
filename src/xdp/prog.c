@@ -130,7 +130,9 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
             }
             if (!is_bcast_dhcp)
             {
-                return drop_with_reason(stats, XDP_REASON_DROP_L3_NOT_MY_IP);
+                return drop_with_reason(stats, is_mcast_or_bcast_dst(iph, NULL)
+                                            ? XDP_REASON_DROP_L3_MCAST_BCAST
+                                            : XDP_REASON_DROP_L3_NOT_MY_IP);
             }
         }
 #endif
@@ -193,7 +195,9 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
         // IPPROTO_ICMPV6 is validated in Stage 4 (NDP uses multicast outer dst_ip6).
         if (protocol != IPPROTO_ICMPV6 && is_ndp_filter_enabled() && !is_my_ip6(&dst_ip6))
         {
-            return drop_with_reason(stats, XDP_REASON_DROP_L3_NOT_MY_IP);
+            return drop_with_reason(stats, is_mcast_or_bcast_dst(NULL, iph6)
+                                        ? XDP_REASON_DROP_L3_MCAST_BCAST
+                                        : XDP_REASON_DROP_L3_NOT_MY_IP);
         }
 #endif
     }

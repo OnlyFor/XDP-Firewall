@@ -125,7 +125,7 @@ static __always_inline int prefilter_block_map(
     return XDP_CONTINUE;
 }
 
-#if defined(ENABLE_ARP_FILTER) || defined(ENABLE_TCP_JUNK_FILTER) || defined(ENABLE_UDP_JUNK_FILTER)
+#if defined(ENABLE_ARP_FILTER) || defined(ENABLE_NDP_FILTER) || defined(ENABLE_TCP_JUNK_FILTER) || defined(ENABLE_UDP_JUNK_FILTER)
 static __always_inline int is_mcast_or_bcast_dst(struct iphdr *iph, struct ipv6hdr *iph6)
 {
 #ifndef ENABLE_IPV6

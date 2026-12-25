@@ -55,6 +55,7 @@ enum stat_layer
     X(DROP_ARP_FILTER,      STAT_CAT_DROP,  STAT_LAYER_L2,     "ARP_FILTER")         \
     /* ---- Drop: L3 ---- */ \
     X(DROP_L3_NOT_MY_IP,    STAT_CAT_DROP,  STAT_LAYER_L3,     "L3_NOT_MY_IP")       \
+    X(DROP_L3_MCAST_BCAST,  STAT_CAT_DROP,  STAT_LAYER_L3,     "L3_MCAST_BCAST")     \
     X(DROP_L3_MALFORMED,    STAT_CAT_DROP,  STAT_LAYER_L3,     "L3_MALFORMED")       \
     X(DROP_L3_FRAG,         STAT_CAT_DROP,  STAT_LAYER_L3,     "L3_FRAG")            \
     X(DROP_L3_PROTO,        STAT_CAT_DROP,  STAT_LAYER_L3,     "L3_PROTO")           \
