@@ -1035,8 +1035,13 @@ int main(int argc, char *argv[])
 #ifdef ENABLE_OUTBOUND_BYPASS
         {
             u16 sys_port_min = 0, sys_port_max = 0;
-            if (read_local_port_range(LOCAL_PORT_RANGE_PROC_PATH, &sys_port_min, &sys_port_max) == 0 &&
-                (sys_port_min < OUTBOUND_PORT_MIN || sys_port_max > OUTBOUND_PORT_MAX || sys_port_min > sys_port_max))
+            if (read_local_port_range(LOCAL_PORT_RANGE_PROC_PATH, &sys_port_min, &sys_port_max) != 0)
+            {
+                fprintf(stderr, "[INFO] [audit] Could not read %s (startup requires readable outbound sysctls).\n",
+                        LOCAL_PORT_RANGE_PROC_PATH);
+                notices++;
+            }
+            else if (sys_port_min < OUTBOUND_PORT_MIN || sys_port_max > OUTBOUND_PORT_MAX || sys_port_min > sys_port_max)
             {
                 fprintf(stderr, "[INFO] [audit] Host net.ipv4.ip_local_port_range (%u %u) is outside compiled %d..%d "
                         "(startup requires xdpfw-port-tune or 'make tune-sysctl').\n",
@@ -1045,7 +1050,13 @@ int main(int argc, char *argv[])
             }
 #if OUTBOUND_TCP_TIMESTAMPS >= 0
             int sys_ts = -1;
-            if (read_sysctl_int(TCP_TIMESTAMPS_PROC_PATH, &sys_ts) == 0 && sys_ts != OUTBOUND_TCP_TIMESTAMPS)
+            if (read_sysctl_int(TCP_TIMESTAMPS_PROC_PATH, &sys_ts) != 0)
+            {
+                fprintf(stderr, "[INFO] [audit] Could not read %s (startup requires readable outbound sysctls).\n",
+                        TCP_TIMESTAMPS_PROC_PATH);
+                notices++;
+            }
+            else if (sys_ts != OUTBOUND_TCP_TIMESTAMPS)
             {
                 fprintf(stderr, "[INFO] [audit] Host net.ipv4.tcp_timestamps (%d) differs from compiled %d "
                         "(startup requires xdpfw-port-tune or sysctl update).\n",
@@ -1055,7 +1066,13 @@ int main(int argc, char *argv[])
 #endif
 #if OUTBOUND_TCP_TW_REUSE >= 0
             int sys_tw = -1;
-            if (read_sysctl_int(TCP_TW_REUSE_PROC_PATH, &sys_tw) == 0 && sys_tw != OUTBOUND_TCP_TW_REUSE)
+            if (read_sysctl_int(TCP_TW_REUSE_PROC_PATH, &sys_tw) != 0)
+            {
+                fprintf(stderr, "[INFO] [audit] Could not read %s (startup requires readable outbound sysctls).\n",
+                        TCP_TW_REUSE_PROC_PATH);
+                notices++;
+            }
+            else if (sys_tw != OUTBOUND_TCP_TW_REUSE)
             {
                 fprintf(stderr, "[INFO] [audit] Host net.ipv4.tcp_tw_reuse (%d) differs from compiled %d "
                         "(startup requires xdpfw-port-tune or sysctl update).\n",
@@ -1064,6 +1081,17 @@ int main(int argc, char *argv[])
             }
 #endif
             audit_outbound_listeners(&warnings);
+        }
+#endif
+#ifdef ENABLE_SOCKOPS
+        {
+            struct statfs cg_fs;
+            if (statfs("/sys/fs/cgroup", &cg_fs) != 0 || (unsigned long)cg_fs.f_type != CGROUP2_SUPER_MAGIC)
+            {
+                fprintf(stderr, "[INFO] [audit] /sys/fs/cgroup is not cgroup2fs; sock_ops features "
+                        "(HALF_SYN refund, empty-close scoring, outbound shield warm-up) will run degraded.\n");
+                notices++;
+            }
         }
 #endif
         if (access(XDP_OBJ_PATH, R_OK) != 0)

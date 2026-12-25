@@ -192,6 +192,22 @@ static __always_inline int is_peer_shielded(void *map, const void *key, u64 now)
     return shield_valid(shield, now);
 }
 
+#ifdef ENABLE_FILTERS
+static __always_inline int is_trusted_src4(u32 saddr)
+{
+    lpm_trie_key_t key = {.prefix_len = 32, .data = saddr};
+    const u8 *val = bpf_map_lookup_elem(&map_trusted_ip, &key);
+    return val && *val != 0;
+}
+#ifdef ENABLE_IPV6
+static __always_inline int is_trusted_src6(const u128 *src_ip6)
+{
+    const u8 *val = bpf_map_lookup_elem(&map_trusted_ip6, src_ip6);
+    return val && *val != 0;
+}
+#endif
+#endif
+
 // Prefilter ban reasons reuse xdp_reason_t from common/reasons.h (passed as negative filter_id = -(int)reason in log events).
 // Split slow paths into __noinline IPv4/IPv6 subprograms to avoid inlining ~18 times across Stage 5/6/7 and bloating stack/insns.
 #if (defined(ENABLE_TCP_JUNK_FILTER) && (JUNK_FILTER_BLOCK_TIME > 0)) || \
@@ -247,22 +263,6 @@ static __always_inline void emit_auto_ban_log(
     e->length = (int)pkt_len;
     bpf_ringbuf_submit(e, 0);
 }
-#endif
-
-#ifdef ENABLE_FILTERS
-static __always_inline int is_trusted_src4(u32 saddr)
-{
-    lpm_trie_key_t key = {.prefix_len = 32, .data = saddr};
-    const u8 *val = bpf_map_lookup_elem(&map_trusted_ip, &key);
-    return val && *val != 0;
-}
-#ifdef ENABLE_IPV6
-static __always_inline int is_trusted_src6(const u128 *src_ip6)
-{
-    const u8 *val = bpf_map_lookup_elem(&map_trusted_ip6, src_ip6);
-    return val && *val != 0;
-}
-#endif
 #endif
 
 // Without event logging LLVM can omit the unused PPS argument. Keep the

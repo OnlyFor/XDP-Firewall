@@ -541,7 +541,7 @@ $(BUILD_DIR)/xdpfw-port-tune: port-tune
 
 tune-sysctl:
 	@set -e; \
-	if [ ! -x $(BUILD_DIR)/xdpfw-port-tune ] || [ -n "$(OUTBOUND_PORT_FLAGS)" ]; then \
+	if [ ! -x $(BUILD_DIR)/xdpfw-port-tune ] || [ src/common/config.h -nt $(BUILD_DIR)/xdpfw-port-tune ] || [ -n "$(OUTBOUND_PORT_FLAGS)" ]; then \
 		$(MAKE) port-tune; \
 	fi; \
 	$(BUILD_DIR)/xdpfw-port-tune
@@ -575,7 +575,7 @@ install:
 	install -m 0644 $(BUILD_XDP_DIR)/$(XDP_OBJ) $(ETC_DIR)/$(XDP_OBJ)
 
 	@set -e; \
-	if [ ! -x $(BUILD_DIR)/xdpfw-port-tune ] || [ -n "$(OUTBOUND_PORT_FLAGS)" ]; then \
+	if [ ! -x $(BUILD_DIR)/xdpfw-port-tune ] || [ src/common/config.h -nt $(BUILD_DIR)/xdpfw-port-tune ] || [ -n "$(OUTBOUND_PORT_FLAGS)" ]; then \
 		$(MAKE) port-tune; \
 	fi; \
 	if [ "$(AUTO_TUNE_SYSCTL)" = "0" ]; then \

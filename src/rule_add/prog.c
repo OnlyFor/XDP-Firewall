@@ -74,14 +74,15 @@ int main(int argc, char *argv[])
         printf("  --insert-before N Insert before existing rule N (mode 0, 1-based, conflicts with -i).\n");
         printf("  -d, --ip          The IP range or single IP to add (for modes 1 and 2).\n");
         printf("  -v, --v6          If set, parses IP address as IPv6 when adding to block map (for mode 2).\n");
-        printf("  -e, --expires     Block duration in seconds (mode 2, omitted or 0 = indefinite).\n\n");
+        printf("  -e, --expires     Block duration in seconds (mode 2, omitted or 0 = indefinite).\n");
+        printf("  -h, --help        Prints this help message.\n\n");
 
         printf("Filter Mode Options:\n");
         printf("  --match-all       Explicitly create a rule with no match conditions.\n");
         printf("  --enabled         Enables or disables the dynamic filter.\n");
         printf("  --action          The action when a packet matches (0 = drop, 1 = allow).\n");
         printf("  --log             Enables or disables logging for this filter.\n");
-        printf("  --block-time      How long to add the source IP to the block list for if matched and the action is drop (0 = no time).\n\n");
+        printf("  --block-time      How long to add the source IP to the block list for if matched and the action is drop (0 = no time).\n");
         printf("  --allow-time      Cache eligible flows for this many seconds on ALLOW (0 = no cache).\n\n");
 
         printf("  --sip             The source IPv4 address (with CIDR support).\n");
