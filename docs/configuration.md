@@ -13,18 +13,18 @@ XDP Firewall uses two configuration layers:
 
 | Name | Type | Default | Description |
 | ---- | ---- | ------- | ----------- |
-| `verbose` | int | `2` | Logging verbosity. Use 5 or higher for LibBPF diagnostics at startup. |
+| `verbose` | int | `2` | Logging verbosity (`>= 0`). Use 5 or higher for LibBPF diagnostics at startup. |
 | `log_file` | string | `/var/log/xdpfw.log` | Log file path. Empty string (`""`) disables file logging. |
 | `interface` | string \| list of strings | `NULL` | One interface name or an ordered list of up to six names by default. Required for startup unless overridden with `-i`. Changing requires restart. |
-| `abuse_profile` | string | Build preset (`balanced` by default) | Reloadable. Choose `relaxed`, `balanced` or `strict`. Omit to use compiled settings. |
+| `abuse_profile` | string | Build preset (`balanced` by default) | Reloadable. Choose `relaxed`, `balanced` or `strict`. Omit to use compiled settings (CLI config saves omit this key unless explicitly configured). |
 | `strict_attach` | bool | `false` | Require all distinct interface indices at startup; failed attach rolls back earlier attachments. Changing requires restart. |
 | `pin_maps` | bool | `true` | Pins CLI maps under `/sys/fs/bpf/xdpfw/`. The `sock_ops` callback has its own link pin. Changing requires restart. |
-| `block_snapshot_interval` | int | `600` | Seconds between periodic snapshots (reloadable). `0` disables the timer. |
-| `stats_rollup_interval` | int | `0` | Seconds between periodic plain-text `[ROLLUP]` delta lines appended to `/var/lib/xdpfw-state/<instance>/stats.log` (`0` = off, or `>= 60`; e.g. `600` or `3600`). Reloadable when a state directory is already open; flushes before filter bank flips and on clean shutdown. |
+| `block_snapshot_interval` | int | `600` | Seconds between periodic snapshots (`>= 0`, reloadable). `0` disables the timer. |
+| `stats_rollup_interval` | int | `0` | Seconds between periodic plain-text `[ROLLUP]` delta lines appended to `/var/lib/xdpfw-state/<instance>/stats.log` (`0` = off, or `>= 60`; e.g. `600` or `3600`). Reloadable when a state directory is already open; flushes before filter bank flips and on clean shutdown (omitted on CLI config save when `0`). |
 | `preserve_blocks` | int | `0` | Persistent ban snapshots: `0` off, `1` permanent bans, `2` all active bans (cross-reboot TTL restoration uses `CLOCK_REALTIME`; enable `systemd-time-wait-sync.service` or `chrony-wait.service` if RTC drift occurs). Changing requires restart. |
 | `block_max_entries` | int | `0` | IPv4 ban capacity (`0`–`1048576`; `0` uses the build's memory tier). Changing requires restart. |
 | `block6_max_entries` | int | `0` | IPv6 ban capacity (`0`–`1048576`; `0` uses the build's memory tier). Changing requires restart. |
-| `update_time` | int | `0` | Seconds between file checks (`0` disables polling; SIGHUP still reloads). |
+| `update_time` | int | `0` | Seconds between file checks (`>= 0`; `0` disables polling; SIGHUP still reloads). |
 | `no_stats` | bool | `false` | Stop periodic userspace statistics output. XDP still updates counters and event logging remains independent. |
 | `stats_per_second` | bool | `false` | Display packet rates in PPS, bitrate, and automatic ban counts as deltas since the previous sample. |
 | `stdout_update_time` | int | `10000` | Interval in milliseconds (`1`–`3,600,000`) for reporting statistics and flushing buffered logs. |
@@ -35,15 +35,11 @@ XDP Firewall uses two configuration layers:
 
 #### Local Address Validation
 
-The rule banks, policy selector, local address maps, ARP/NDP switches and optional IPv4 deny trie use `BPF_F_RDONLY_PROG`. XDP can only read these maps; userspace can still publish updates where supported. The separate `.rodata.cfg` address snapshot stays fixed until restart.
-
-Before attaching, the loader checks each nonempty local address list against the target interfaces. For a secondary IPv4 address labeled `eth0:1`, use `interface = "eth0";` and include the address in `my_ips`. A VLAN like `eth0.1` remains a separate interface.
-
-The loader warns about missing addresses and refuses to apply a list with no matches. Automatically discovered link-local addresses do not count toward this check; an explicitly listed matching link-local address counts and is not auto-added again. Map-based reloads use the same check and keep the old policy on failure. Include your SSH destination address even when another address matches.
-
-With `strict_attach = true`, a missing interface triggers exit 75 before address validation. With the default best-effort setting, the loader can start on a subset of interfaces and retries via exit 75 when none resolve. If an unmatched family has only link-local addresses or no addresses at all, startup exits with status 75; a family with non-link-local addresses but no match causes a configuration error. The loader does not follow DHCP/SLAAC lease changes automatically.
-
-For default-deny policies, place the PMTUD examples in [`xdpfw.conf.example`](../xdpfw.conf.example) (IPv4 `type 3, code 4`; IPv6 `type 2, code 0`) before the final DROP and replace each destination with your local address—otherwise Stage 1's fragment drop can cause MTU blackholes where handshakes succeed but large payloads stall. The TCP/UDP outbound bypass does not cover ICMP errors.
+* The rule banks, policy selector, local address maps, ARP/NDP switches and optional IPv4 deny trie use `BPF_F_RDONLY_PROG`. XDP can only read these maps; userspace can still publish updates where supported. The separate `.rodata.cfg` address snapshot stays fixed until restart.
+* Before attaching, the loader checks each nonempty local address list against the target interfaces. For a secondary IPv4 address labeled `eth0:1`, use `interface = "eth0";` and include the address in `my_ips`. A VLAN like `eth0.1` remains a separate interface.
+* The loader warns about missing addresses and refuses to apply a list with no matches. Automatically discovered link-local addresses do not count toward this check; an explicitly listed matching link-local address counts and is not auto-added again. Map-based reloads use the same check and keep the old policy on failure. Include your SSH destination address even when another address matches.
+* With `strict_attach = true`, a missing interface triggers exit 75 (`EX_TEMPFAIL`) before address validation. With the default best-effort setting, the loader can start on a subset of interfaces and retries via exit 75 when none resolve. If an unmatched family has only link-local addresses or no addresses at all, startup exits with status 75; a family with non-link-local addresses but no match causes a configuration error. The loader does not follow DHCP/SLAAC lease changes automatically.
+* For default-deny policies, place the PMTUD examples in [`xdpfw.conf.example`](../xdpfw.conf.example) (IPv4 `type 3, code 4`; IPv6 `type 2, code 0`) before the final DROP and replace each destination with your local address—otherwise Stage 1's fragment drop can cause MTU blackholes where handshakes succeed but large payloads stall. The TCP/UDP outbound bypass does not cover ICMP errors.
 
 ### Filter Object
 
@@ -67,10 +63,10 @@ For default-deny policies, place the PMTUD examples in [`xdpfw.conf.example`](..
 | `dst_ip` | string | `NULL` | Destination IPv4 address or CIDR. |
 | `src_ip6` | string | `NULL` | Source IPv6 address (single `/128`, e.g. `fe80::18c4:dfff:fe70:d8a6`). |
 | `dst_ip6` | string | `NULL` | Destination IPv6 address (single `/128`). |
-| `min_ttl` | int | `NULL` | Minimum IPv4 TTL or IPv6 Hop Limit. |
-| `max_ttl` | int | `NULL` | Maximum IPv4 TTL or IPv6 Hop Limit. |
-| `min_len` | int | `NULL` | Minimum XDP frame length in bytes, including Ethernet. |
-| `max_len` | int | `NULL` | Maximum XDP frame length in bytes, including Ethernet (capped at 65,535). |
+| `min_ttl` | int | `NULL` | Minimum IPv4 TTL or IPv6 Hop Limit (`0`–`255`; requires `min_ttl <= max_ttl` when both are set). |
+| `max_ttl` | int | `NULL` | Maximum IPv4 TTL or IPv6 Hop Limit (`0`–`255`; requires `min_ttl <= max_ttl` when both are set). |
+| `min_len` | int | `NULL` | Minimum XDP frame length in bytes, including Ethernet (`0`–`65,535`; requires `min_len <= max_len` when both are set). |
+| `max_len` | int | `NULL` | Maximum XDP frame length in bytes, including Ethernet (`0`–`65,535`; requires `min_len <= max_len` when both are set). |
 | `tos` | int | `NULL` | Exact 8-bit IPv4 ToS or IPv6 Traffic Class, including DSCP and ECN (`0`–`255`). |
 
 #### TCP Options
@@ -99,8 +95,8 @@ ICMPv4 and ICMPv6 share numeric `icmp_type` and `icmp_code` filters (e.g. type `
 | Name | Type | Default | Description |
 | ---- | ---- | ------- | ----------- |
 | `icmp_enabled` | bool | `false` | Enable ICMP matching on this filter rule. |
-| `icmp_code` | int | `NULL` | ICMP code to match. |
-| `icmp_type` | int | `NULL` | ICMP type to match. |
+| `icmp_code` | int | `NULL` | ICMP code to match (`0`–`255`). |
+| `icmp_type` | int | `NULL` | ICMP type to match (`0`–`255`). |
 
 ### Rule Semantics Notes
 

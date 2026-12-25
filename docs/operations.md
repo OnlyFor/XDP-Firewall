@@ -2,7 +2,7 @@
 
 # Operations, CLI & Troubleshooting
 
-This guide covers host preflight checks, configuration auditing, systemd/logrotate operations, runtime CLI tools (`xdpfw`, `xdpfw-add`, `xdpfw-del`), common false-positive tuning, and FAQ.
+This guide covers host preflight checks, configuration auditing, **common false-positive & tuning table**, systemd/logrotate operations, reloads & ban snapshots, runtime CLI tools (`xdpfw`, `xdpfw-add`, `xdpfw-del`), and FAQ.
 
 ## Host Preflight & Configuration Audit
 
@@ -21,12 +21,12 @@ Run `make check-host` on the target VPS with the same `BPF_CPU` and `OUTBOUND_PO
 | `SKIP_KERNEL_CHECK=1` | `0` | Skip host kernel version, BTF, NAT, and `ss` port checks (useful when cross-compiling). |
 | `SKIP_NAT_CHECK=1` | `0` | Skip `iptables`/`ip6tables`/`nft` checks for `DNAT`/`REDIRECT`/`TPROXY` rules. |
 | `NAT_CHECK_WARN=1` | `0` | Downgrade detected `DNAT`/`REDIRECT`/`TPROXY` rules from a build error to a warning. |
-| `MCPU=<arch>` | Auto-detected (fallback `native`) | Target CPU arch for userspace binaries (probed from host `gcc`, falling back to `native`; e.g. `MCPU=x86-64-v2` when cross-compiling for older VPS CPUs). |
+| `MCPU=<arch>` | Auto-detected (fallback `native`) | Target CPU arch for userspace binaries (probed from host `gcc`, falling back to `native`; e.g. `MCPU=x86-64-v2` when cross-compiling for older VPS CPUs to avoid `SIGILL`). |
 | `AUTO_TUNE_SYSCTL=1\|0` | `1` | Controls whether `make install` and `xdpfw.service` (`ExecStartPre=/usr/bin/xdpfw-port-tune`) auto-configure and persist outbound port/TCP sysctls. Set `0` to opt out (switching from `1` to `0` does not delete an existing `/etc/sysctl.d/99-xdpfw.conf`; remove it manually if reverting). |
 
 **Port-overlap detection (`ss -tulnH`) & runtime impact**:
 * The listener check inspects `ss -tulnH` against `OUTBOUND_PORT_MIN..MAX` and intentionally **skips loopback bindings** (`127.0.0.0/8`, `::1`, `*%lo`) and **`UNCONN` UDP sockets** (so active ephemeral outbound UDP clients do not trigger false warnings).
-* **If a TCP service listens inside `OUTBOUND_PORT_MIN..MAX`**: Outbound connections risk `EADDRINUSE`; inbound packets still reach Stage 7 (since `LISTEN` is not an outbound state), but `IS_OUTBOUND_PORT(dst_port)` suppresses `map_allow` caching and skips `PORT_SCAN` for non-SYN packets (inbound pure TCP SYNs still feed `PORT_SCAN`).
+* **If a TCP service listens inside `OUTBOUND_PORT_MIN..MAX`**: Outbound connections risk `EADDRINUSE`; inbound packets still reach Stage 7 (since `LISTEN` is not an `ALLOW_OUTBOUND` state), but `IS_OUTBOUND_PORT(dst_port)` suppresses `map_allow` caching and skips `PORT_SCAN` for non-SYN packets (inbound pure TCP SYNs still feed `PORT_SCAN`).
 * **If a UDP service listens inside `OUTBOUND_PORT_MIN..MAX` (higher risk)**: Unconnected UDP server sockets (`BPF_TCP_CLOSE`) match `OUTBOUND_MATCH_UDP_UNCONN` on the Fast Path and **bypass all Stage 7 rules** (subject only to `OUTBOUND_UDP_UNCONN_*` rate limits). While `make check-host`'s `ss` check skips `UNCONN` sockets, `xdpfw --audit` scans `/proc/net/udp{,6}` for non-loopback `TCP_CLOSE` (`0x07`) bindings overlapping `OUTBOUND_PORT_MIN..MAX` and emits a `[WARNING]`—always move UDP listeners (e.g. WireGuard, proxy inbound) outside `OUTBOUND_PORT_MIN..MAX`.
 
 ### Configuration Audit (`xdpfw --audit`)
@@ -98,7 +98,7 @@ Rebuild and install `xdpfw`, `xdpfw-add`, `xdpfw-del` and `xdp_prog.o` together,
 | `--cleanup-service` | N/A | Standalone systemd `ExecStopPost` recovery mode (`argc == 2`); detaches/unpins only the crashed `INVOCATION_ID` instance. |
 | `-h, --help` | N/A | Print help message. |
 
-Config override flags: `-v/--verbose`, `--log-file`, `-i/--interface`, `-p/--pin-maps`, `-u/--update-time`, `-n/--no-stats`, `--stats-ps`, `--stdout-ut`.
+Config override flags: `-v/--verbose <>=0>`, `--log-file <path>`, `-i/--interface <if>`, `-p/--pin-maps <0|1>`, `-u/--update-time <>=0>`, `-n/--no-stats <0|1>`, `--stats-ps <0|1>`, `--stdout-ut <1..3600000>`. Mutually exclusive options: `--skb` vs `--offload`, `--audit` vs `--list`/`--migrate-blocks`, and `--migrate-blocks` vs `-i`/`-l`.
 
 ## `xdpfw-add` & `xdpfw-del` Utilities
 
@@ -118,10 +118,11 @@ When `pin_maps = true`, `xdpfw-add` and `xdpfw-del` manage live rules, static IP
 | `-i, --idx` | `-i 3` | 1-based filter index (`xdpfw-add -i` replaces rule and requires `--action`; `xdpfw-del -i` deletes). |
 | `-d, --ip` | `-d 192.168.1.0/24` | IP range or source IP for modes 1, 2, or 4. |
 | `-v, --v6` | `-v` | Use IPv6 for mode 2 or `xdpfw-del` mode 4. |
+| `-p, --prefix-stats` | `-p` | `xdpfw-del -m 3` only: rank top IPv4 `/24` networks by active single-IP bans (`active / 256`). |
 
 ### `xdpfw-add` Rule & Ban Options
 
-Mode 0 appends by default (use `--insert-before N` to insert before an existing rule). Unreachable enabled rules are rejected before writing maps or saving.
+Mode 0 appends by default (use `--insert-before N` to insert before an existing rule; `--insert-before` is mode 0 only and conflicts with `-i`). Mode 0 requires either at least one match condition or explicit `--match-all` (not both); replacing with `-i` requires explicit `--action`. Unreachable enabled rules are rejected before writing maps or saving.
 
 ```bash
 # Insert a non-blocking TCP drop rule before rule #1
@@ -133,6 +134,8 @@ sudo xdpfw-add -m 2 -d 198.51.100.10 -e 3600
 # Unblock a single IPv4 address and reset its strike history
 sudo xdpfw-del -m 2 -d 198.51.100.10
 ```
+
+#### `xdpfw-add` Rule & Ban Options
 
 | Flag | Description |
 |---|---|

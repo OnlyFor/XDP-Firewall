@@ -449,7 +449,7 @@ UDP 长度可小于四层长度。放大源端口检查先于垃圾目的端口�
 
 [prog.c](../../src/xdp/prog.c) · [stage7.h](../../src/xdp/utils/stage7.h) · [inbound.h](../../src/xdp/utils/inbound.h)
 
-此处只有 ESTABLISHED 且带 ACK、不带 SYN/RST/FIN 才提前返回 NORMAL。监听端口纯 SYN 归 LISTEN_SYN。不带 FIN/SYN/RST 的 ACK 在 IPv4 IHL 5 或 IPv6 可验证 SYN Cookie。其余无 SYN/RST 的监听端口 ACK 与无 socket 的同类包共用孤儿预算。无 socket 纯 SYN 仍可按关闭端口放行。此处扫描包含临时端口纯 SYN。半连接计分要求规则 TTL 为正、未超缓存限且退分已启用。
+此处只有 ESTABLISHED 且带 ACK、不带 SYN/RST/FIN 才提前返回 NORMAL。`LISTEN` 端口纯 SYN 归 LISTEN_SYN。不带 FIN/SYN/RST 的 ACK 在 IPv4 IHL 5 或 IPv6 可验证 SYN Cookie。其余无 SYN/RST 的 `LISTEN` 端口 ACK 与无 socket 的同类包共用孤儿预算。无 socket 纯 SYN 仍可按关闭端口放行。此处扫描包含临时端口纯 SYN。半连接计分要求规则 TTL 为正、未超缓存限且退分已启用。
 
 ```text
 [Stage 7.5B: check_allow_guards()] if (has_l4_ports)

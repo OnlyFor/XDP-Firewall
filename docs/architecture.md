@@ -124,21 +124,24 @@ For example, 10 pure SYNs and 6 Initials in one source window exceed the unshiel
 
 ## Rate Rules and Cached Traffic
 
-Rate-limit scope by traffic class (XDP processes ingress only; host egress is never inspected):
+### Rate-Limit Scope by Traffic Class
+
+(XDP processes ingress only; host egress is never inspected.)
 
 | Traffic class | Subject to Stage 7 `ip_*` / `flow_*` rules? | Effective rate-limiting path |
 |---|---|---|
 | **Explicit `src_ip`/`src_ip6` ALLOW** (placed before rate DROPs) | **No** | First-match allow exempts the source from subsequent Stage 7 rate rules |
 | **Uncached inbound traffic** | **Yes (every packet)** | Evaluated directly against Stage 7 `flow_pps`/`flow_bps`/`ip_pps`/`ip_bps` rules |
-| **Cached inbound traffic** (`allow_time > 0`) | **Only above `ALLOW_CACHE_MAX_*`** | Hits `ALLOW_CACHE` within soft limits (default 100 Mbps flow / 200 Mbps IP); exceeding forces eviction and Stage 7 rescan (and exceeding `ALLOW_CACHE_MAX_IP_*` also revokes the non-allowlisted peer's inbound IP shield) |
+| **Cached inbound traffic** (`allow_time > 0`) | **Only above `ALLOW_CACHE_MAX_*`** | Hits `ALLOW_CACHE` within soft limits (default `20,000 PPS / 100 Mbps` flow, `30,000 PPS / 200 Mbps` IP); exceeding forces eviction and Stage 7 rescan (and exceeding `ALLOW_CACHE_MAX_IP_*` also revokes the non-allowlisted peer's inbound IP shield) |
 | **Outbound TCP & connected UDP replies** | **No (bypassed)** | Fast-pathed via `ALLOW_OUTBOUND` without updating inbound rate counters or scanning Stage 7 rules |
 | **Outbound unconnected UDP replies (`[unconn]`)** | **Independent `OUTBOUND_UDP_UNCONN_*` limits** | Fast-pathed via `ALLOW_OUTBOUND_UNCONN` within Tier 1 limits (100 Mbps flow / 120 Mbps IP / 240 Mbps port); port excess drops directly, while source or flow excess defers to Stage 7 only to check explicit `src_ip` ALLOW exemption before soft drop (Tier 1) or a Tier 2 ban attempt (200 Mbps IP) |
 
 ### Cache Soft Caps & Rule Ordering
 
+* **1-second window & frame length**: Rate windows span 1 second (including the current packet), and BPS counts the full XDP frame length including headers (`bpf_xdp_get_buff_len(ctx)`).
 * **Strict `>` vs inclusive `>=`**: A cache hit skips Stage 7 rules even at the exact `ALLOW_CACHE_MAX_*` limit; exceeding (`>`) a nonzero soft cap forces eviction and rescan (`0` disables that check). Dynamic rule thresholds match at `>=`, so to enforce a lower custom rate limit on cached flows, lower the corresponding `ALLOW_CACHE_MAX_*` below it or set `allow_time = 0` on overlapping ALLOW rules.
 * **Recommended order**: Explicit `src_ip` ALLOW → rate-limit DROP → service ALLOW (`allow_time = 300`) → PMTUD ICMP → catch-all DROP (recommended `block_time = 0`). Conditions within one rule are ANDed; use separate rules for OR. Start with `block_time = 0` to observe before enabling bans (even a flow-rate DROP with `block_time > 0` bans the entire source IP on the first hit).
-* **Headroom for downloads & NAT**: High-speed VPS → client downloads (e.g. 1 Gbps) can still generate `20,000–40,000` inbound ACK PPS despite low ingress BPS—leave PPS headroom in `ALLOW_CACHE_MAX_*_PPS` and custom rules. Verified outbound TCP and connected UDP replies bypass inbound counters entirely.
+* **Headroom for downloads & NAT**: Default cache soft caps are `20,000 PPS / 100 Mbps` per flow and `30,000 PPS / 200 Mbps` per IP. High-speed VPS → client downloads (e.g. 1 Gbps) can still generate `20,000–40,000` inbound ACK PPS despite low ingress BPS—leave PPS headroom in `ALLOW_CACHE_MAX_*_PPS` and custom rules. Verified outbound TCP and connected UDP replies bypass inbound counters entirely.
 
 ### Unconnected Outbound UDP (`[unconn]`)
 
@@ -154,7 +157,7 @@ Tune `OUTBOUND_UDP_UNCONN_CONFIRM_MS` (`1–1000`), set `OUTBOUND_UDP_UNCONN_BLO
 
 ## Ban Lifetime, Abuse Scoring and Statistics
 
-The default abuse counter is separate from the port scan counter. It combines TCP and UDP events per source IP across ports in a fixed 60-second window starting with the first scored packet. At 10 points it attempts a 1,800-second source ban across services.
+The default abuse counter (`map_abuse`) is separate from the port scan counter (`map_port_scan`). It combines TCP and UDP events per source IP across ports in a fixed 60-second window starting with the first scored packet. At 10 points it attempts a 1,800-second source ban across services.
 
 | `abuse_profile` | Threshold | Window | Ban duration |
 |---|---:|---:|---:|
@@ -200,7 +203,7 @@ Explicit `src_ip`/`src_ip6` ALLOW rules (without rate conditions, regardless of 
 
 The default scan policy bans a blockable peer regardless of shields for 1,800 seconds after three distinct destination ports in a 600-second window. The counter remembers only the last two ports that earned a strike. Repeated traffic to one port alone (or alternating between two ports) cannot reach the threshold. Eligible probes of closed host ports can also earn strikes on the allow path. TCP and UDP share the same destination port history. Scan bans use `PORT_SCAN` and `PORT_SCAN_FAILED` under FILTER with the same retry policy.
 
-The two scores live in separate LRU maps per address family. Eviction can discard a partial score. Concurrent packets can race on score updates, so thresholds are approximate under contention. A successful escalation clears its own score. Rule reloads do not reset the score maps and ban snapshots do not save them.
+The two scores live in separate LRU maps per address family. Eviction can discard a partial score. Concurrent packets can race on score updates, so thresholds are approximate under contention. A successful escalation clears its own score. Ordinary rule reloads do not reset the score maps (only tightening `abuse_profile` flushes `map_abuse`/`map_abuse6`), and ban snapshots do not save them.
 
 Packets hitting an active ban drop before rule evaluation and leave the deadline unchanged. Concurrent automatic requests keep the longer deadline or an existing permanent ban. An explicit manual ban can replace either. After expiry, a new violation can start another ban before GC removes the old entry.
 
@@ -212,7 +215,7 @@ Cumulative logs include the entries restored at startup. For example, `Bans (tot
 
 * `Logs dropped` counts failed event reservations in the 256 KiB ring buffer, excluding intentional sampling. It follows total or delta mode.
 * `restored` counts IPv4 and IPv6 entries successfully imported from the snapshot, including manual bans.
-* `total` is `restored + applied`. Manual edits during this run, exemptions, failed writes and cancelled requests do not increase it. In per-second mode, `Auto bans (delta)` reports only changes to `applied` and `cancelled` over the reporting interval.
+* `total` is `restored + applied`. Manual edits during this run, exemptions, failed writes and cancelled requests do not increase it. In per-second mode (`stats_per_second = true`), `Auto bans (delta)` reports only changes to `applied` and `cancelled` over the reporting interval.
 * `applied` counts new bans and extensions. A concurrent request covered by an existing deadline still counts as a packet drop and skips the ban write/event.
 * `cancelled` counts UDP claims that failed revalidation under the guard.
 * `busy`, `full` and `error` report contention, capacity/allocation failures, and other write errors.
@@ -234,7 +237,7 @@ Start with shared counters and measure on the deployment host. Per-CPU rate maps
 
 ### XDP Attach Modes
 
-The default attach order is native (DRV), then generic (SKB) if native fails. `--skb` starts directly in generic mode. `--offload` tries hardware first, then native and generic modes. Hardware support depends on the driver, maps and helpers. `strict_attach` requires success on each target interface and still permits mode fallback. The loader warns on automatic SKB fallback (with the native failure errno) and remembers each interface's mode for detach.
+The default attach order is native (DRV), then generic (SKB) if native fails. `--skb` starts directly in generic mode. `--offload` tries hardware first, then native and generic modes. Hardware support depends on the driver, maps and helpers. `strict_attach = true` requires success on each target interface and still permits mode fallback. The loader warns via `log_msg()` on automatic SKB fallback (with the native failure errno) and remembers each interface's mode for detach.
 
 ### BPF Loop Selection
 
@@ -259,6 +262,6 @@ The default build sends events through a 256 KiB ring buffer. A rule's `log` fla
 * Cache hits skip rule logging. A newly cached TCP admission can log immediately. Other eligible ALLOW events, including UDP cache fills, are sampled at most once per second per rule slot.
 * Soft rule drops, shielded drops and drops from non-blockable sources share one sample per second per rule slot across IPv4 and IPv6. Failed ban writes have a separate one-second window per slot. The outbound log cache (`map_outbound_log`) is reserved for outbound bypass events.
 * An existing sufficient ban suppresses duplicate ban events. Intentional sampling does not increment `Logs dropped`.
-* On orderly shutdown or startup rollback, the loader attempts to detach XDP before draining queued events (bounded at 4,096 events). A forced kill can lose queued logs.
+* On orderly shutdown or startup rollback, the loader attempts to detach XDP before draining queued events (bounded at 4,096 events). A forced kill (`SIGKILL`/OOM) can lose queued logs.
 * There is no global log rate limit. Monitor disk usage on busy hosts. To disable event logging at build time, comment out `ENABLE_FILTER_LOGGING` in `src/common/config.h`.
 * Start the loader with `-v 5` or higher to retain LibBPF diagnostics during load and attachment.

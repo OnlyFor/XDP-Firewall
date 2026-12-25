@@ -27,7 +27,7 @@
 ### 两种展示模式与附加字段
 
 * **累计模式（`stats_per_second = false`，默认）**：展示进程启动以来的累计包数、RX 累计字节数（`pass=` / `drop=`，按含 `xdp_frags` 在内的完整以太网帧长统计）以及 `Bans (total) active=N(P%) total=restored+applied`，其中 `active` 为最近一次 GC 扫表得到的当前活跃封禁数（首次 GC 前以 `restored` 兜底）及其占 IPv4+IPv6 封禁表总容量的百分比。注意：单规则明细 `[#i:N]` 展示的是**当前规则代次**的计数（每次改规则翻代清零），而外层 `FILTER_ALLOW` / `FILTER_DROP` 是进程生命周期累计值。
-* **增量/速率模式（`stats_per_second = true`）**：以每秒包速率（`PPS`）、RX 带宽（`bps`/`Kbps`/`Mbps`/`Gbps`）、采样周期内的单规则增量 `[#i:N]`，以及仅统计本周期 `applied`/`cancelled` 增量的 `Auto bans (delta)` 形式输出。两种模式均会在行首展示守护进程运行时长（`up=...`）。
+* **增量/速率模式（`stats_per_second = true`）**：以每秒包速率（`PPS`）、RX 带宽（`bps`/`Kbps`/`Mbps`/`Gbps`）、采样周期内的单规则增量 `[#i:N]`，以及仅统计本周期 `applied`/`cancelled` 增量的 `Auto bans (delta)`（非零时显示）形式输出。两种模式均会在行首展示守护进程运行时长（`up=...`）。
 * **IPv4 / IPv6 分族汇总（`IP: v4(...) v6(...)`）**：紧跟在 `RX:` 之后（仅在存在对应协议族流量时显示），按 IPv4/IPv6 分别展示放行（`XDP_PASS`）与丢弃（`XDP_DROP`）包数或 `PPS`（不含 ARP 等非 IP 二层帧）。
 * **单规则内联明细（`[#i:N]`）**：按命中数降序展示前 `STATS_FILTER_TOP_N`（默认 `8`）条规则，编号始终使用 **`xdpfw.conf` 原始 1-based 规则序号**（即使中间存在被剪枝的死规则也不会错位）。
 * **封禁与日志队列遥测**：
@@ -59,7 +59,7 @@
 | `[OUTBOUND]` | 本机主动出站 TCP / Connected UDP / Unconnected UDP 的首包放行（需开启 `ENABLE_OUTBOUND_BYPASS_LOG`） | 已连接 TCP/UDP 显示 `Allow IP Time => 300`；未连接 UDP 显示 `Allow IP Time => 0 [unconn]`（正常设计，未连接 UDP 永不签发 IP 护盾）。 |
 | `[FILTER N]` | Stage 7 第 `N` 条规则（1-based 原始序号，`log = true`）慢路径命中 | 显示 `Passed` 或 `Dropped`、IP/Flow 的 PPS 与 BPS、`Filter Block Time`、`Filter Allow Time`，以及可选状态后缀：<br>• `[shielded]`：命中出站端口上带出站护盾的源（仅丢包不封禁）<br>• `[non-blockable]`：私网/环回/链路本地源跳过写 `map_block`<br>• `[block-failed]`：写 `map_block` 失败（写锁忙或表满） |
 | `[JUNK <id>:<NAME>]` | Stage 5/6 垃圾端口或伪造 SYN 源端口直接封禁 | 开启 `ENABLE_ABUSE_STRIKES` 时 `Junk Block Time` 随 `abuse_profile` 联动。 |
-| `[SYN_RL <id>:<NAME>]` / `[QUIC_RL <id>:<NAME>]` | Stage 7 单 IP 共享握手硬上限触发封禁（`TCP_SYN_IP_MAX_PPS` 或 `TCP_SYN_IP_SHIELD_REVOKE_PPS`） | 标签标明触发包类型（`SYN_RL` 或 `QUIC_RL`），两者共用 `QUIC/SYN` 计数桶（默认封 `300s`）。 |
+| `[SYN_RL <id>:<NAME>]` / `[QUIC_RL <id>:<NAME>]` | Stage 7 单 IP 共享握手硬上限触发封禁（`TCP_SYN_IP_MAX_PPS` 或 `TCP_SYN_IP_SHIELD_REVOKE_PPS`） | 标签标明触发包类型（`SYN_RL` 或 `QUIC_RL`），两者共用握手计数桶（开启 `ENABLE_QUIC_PREFILTER` 时显示 `QUIC/SYN`，否则显示 `SYN`；默认封 `300s`）。 |
 | `[ICMP_RL <id>:<NAME>]` | Stage 7 单 IP ICMP 限速封禁（仅当 `ICMP_IP_BLOCK_TIME > 0` 时产生） | 显示 `ICMP PPS` 与 `Block Time`。 |
 | `[UDP_UNCONN_RL <id>:<NAME>]` | 未连接出站 UDP 双窗口确认超 Tier 2 硬限封禁（`OUTBOUND_UDP_UNCONN_BLOCK_IP_*`） | 显示 `IP PPS [PPS/BPS limit]` 与 `Block Time`（默认 `300s`）。 |
 | `[PORT_SCAN <id>:<NAME>]` | 跨协议端口扫描达阈值（`PORT_SCAN_STRIKES`，默认 600s 内 3 个不同端口） | 显示 `Strikes` 与 `Block Time`（随 `abuse_profile` 联动）。 |

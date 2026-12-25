@@ -3,7 +3,7 @@ The main [`install.sh`](../install.sh) script calls the build, installation and 
 * [`check-host.sh`](./check-host.sh) reads preprocessed build settings from `make check-host` and checks the host without attaching XDP.
 * [`xdpfw-port-tune.sh`](./xdpfw-port-tune.sh) is stamped with compiled defaults from `src/common/config.h` into `build/xdpfw-port-tune` by `make port-tune`, then installed to `/usr/bin/xdpfw-port-tune` by `make install` (and invoked via `systemd` `ExecStartPre`) to configure and persist outbound ephemeral port and TCP `TIME_WAIT` sysctls.
 
-* [`build.sh`](./build.sh) - Builds the XDP Firewall tool.
+* [`build.sh`](./build.sh) - Builds the XDP Firewall tool (accepts an optional positional `STATIC` flag, default `1`; build/install/clean helpers also honor the `ROOT` environment variable).
 * [`install.sh`](./install.sh) - Installs the XDP Firewall tool to system.
 * [`clean.sh`](./clean.sh) - Cleans the XDP Firewall tool's build files.
 * [`libxdp_build.sh`](./libxdp_build.sh) - Builds the LibXDP library.

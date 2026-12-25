@@ -29,15 +29,15 @@ Available test suites:
 * `blocks` — persistent ban snapshot save/restore, migration, and clock-rollback handling
 * `packets` — split into `packets-outbound`, `packets-prefilter`, and `packets-abuse`
 
-### Differential Packet Tracing
+### Differential Packet Tracing (`TEST_PACKET_TRACE`)
 
-For differential packet tests, build any of `tests/packets_outbound.c`, `tests/packets_prefilter.c`, or `tests/packets_abuse.c` with `-DTEST_PACKET_TRACE` using the same test harness and feature settings for both revisions, then compare stdout with `cmp`. Each packet row includes length, verdict, cumulative socket lookups and releases, rule/tuple/shield lookups, block writes, log submissions, and reason/ban counters in `stats_t` order.
+For differential packet tests, build any of `tests/packets_outbound.c`, `tests/packets_prefilter.c`, or `tests/packets_abuse.c` with `-DTEST_PACKET_TRACE` using the same test harness and feature settings for both revisions, then compare stdout with `cmp`. Each packet row includes length, verdict, cumulative socket lookups and releases, rule/tuple/shield lookups, block writes, log submissions, `cnt[]` reason counters, and the 5 ban counters (`ban_busy`, `ban_full`, `ban_error`, `ban_applied`, `ban_cancelled`).
 
 ### TCP Flag Pruning & Audit Scripts
 
-* `sh tests/check-tcp-pruning.sh` — builds `tests/tcp_pruning.c` and `tests/pruning_rules.c` to test all 6,561 combinations of unset/clear/set TCP flags against 256 wire flag values and compare verdicts before and after pruning across feature combinations.
+* `sh tests/check-tcp-pruning.sh` — builds `tests/tcp_pruning.c` and `tests/pruning_rules.c` to test all 6,561 combinations of unset/clear/set TCP flags against 256 wire flag values and compare verdicts before and after pruning across 4 feature combinations (`default`, `no-bypass`, `no-tcp-junk`, `no-udp-junk`).
 * `sh tests/check-audit.sh build/loader/xdpfw` — verifies `--audit` exit codes and conflicting CLI options against a built loader.
-* `sh tests/check-port-tune.sh` — rootless verification of `scripts/xdpfw-port-tune.sh` opt-out switches, invalid port-range guards, and idempotent sysctl file persistence.
+* `sh tests/check-port-tune.sh` — rootless verification of `scripts/xdpfw-port-tune.sh`: `XDPFW_AUTO_TUNE_SYSCTL=0` and `ENABLED=0` opt-out guards (asserting no file is created), inverted (`min > max`) and out-of-range (`70000`) port rejection, and `bash -n` syntax validation.
 
 ## Compile Matrix & Kernel Verifier Checks
 

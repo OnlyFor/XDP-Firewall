@@ -13,7 +13,7 @@ XDP Firewall filters incoming Ethernet traffic on Linux hosts at the earliest po
 | **[Architecture & Pipeline](./docs/architecture.md)** | Stage 0–7 + Fast Path table, rate-limit scope table, TCP/QUIC/WG prefilters, `sock_ops`, `abuse_profile` scoring & exemption matrix, `block_time`/`allow_time` interactions, map sizing, BPF loops |
 | **[Packet Lifecycle & Branch Decisions](./docs/packet_flow.md)** | Trace prefilters, bypasses, rules, final verdicts and `sock_ops` callbacks |
 | **[Data Plane Functions & Reverse Call Chains](./docs/hotspot_callchains.md)** | Function index, call sites, ban flags, cache generations and loop bounds |
-| **[Configuration Reference](./docs/configuration.md)** | `xdpfw.conf` settings & rule schema, IP/TCP/UDP/ICMP options, local address checks, runtime example, key build-time options (`src/common/config.h`) |
+| **[Configuration Reference](./docs/configuration.md)** | `xdpfw.conf` settings & rule schema, IP/TCP/UDP/ICMP options, local address checks, runtime example, key build-time options ([`src/common/config.h`](./src/common/config.h)) |
 | **[Operations, CLI & Troubleshooting](./docs/operations.md)** | `make check-host`, `xdpfw --audit`, **common false-positive & tuning table**, systemd/logrotate, reloads & ban snapshots, `xdpfw-add`/`xdpfw-del`, FAQ |
 | **[Logging, `[STATS]` & Reason Codes](./docs/observability.md)** | `[STATS]` cumulative vs per-second format, `[ROLLUP]` delta ledger (`stats.log`), real-time event tags (`[FILTER]`, `[ABUSE]`, `[PORT_SCAN]`, `[OUTBOUND]`), complete XDP reason code dictionary |
 | **[Codebase & Module Guide](./docs/codebase.md)** | Complete `src/` directory & file map (`common`, `xdp`, `loader`, `rule_add`, `rule_del`), include/dependency graph, and where to place new code |

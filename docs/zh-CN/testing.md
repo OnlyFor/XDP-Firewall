@@ -31,20 +31,20 @@ make test-packets-abuse
 
 ### 差分报文追踪（`TEST_PACKET_TRACE`）
 
-对 `tests/packets_outbound.c`、`tests/packets_prefilter.c` 或 `tests/packets_abuse.c` 任一文件使用相同的测试夹具和特性开关、附加 `-DTEST_PACKET_TRACE` 编译运行两个版本，再用 `cmp` 对比标准输出，可逐包比对长度、判决、socket 查询与释放次数、规则/缓存/护盾查询、封禁写入、日志提交与按 `stats_t` 顺序排列的全部计数器变化。
+对 `tests/packets_outbound.c`、`tests/packets_prefilter.c` 或 `tests/packets_abuse.c` 任一文件使用相同的测试夹具和特性开关、附加 `-DTEST_PACKET_TRACE` 编译运行两个版本，再用 `cmp` 对比标准输出，可逐包比对长度、判决、socket 查询与释放次数、规则/缓存/护盾查询、封禁写入、日志提交、`cnt[]` 原因计数器与 5 个封禁计数器（`ban_busy`、`ban_full`、`ban_error`、`ban_applied`、`ban_cancelled`）。
 
 ### TCP 标志位剪枝与审计脚本
 
-* `sh tests/check-tcp-pruning.sh` — 编译运行 `tests/tcp_pruning.c` 与 `tests/pruning_rules.c`，穷举全部 6,561 种 TCP 标志位规则组合与 256 种线缆标志位，验证剪枝前后判决一致。
+* `sh tests/check-tcp-pruning.sh` — 编译运行 `tests/tcp_pruning.c` 与 `tests/pruning_rules.c`，穷举全部 6,561 种 TCP 标志位规则组合与 256 种线缆标志位，在 4 组特性配置（`default`、`no-bypass`、`no-tcp-junk`、`no-udp-junk`）下验证剪枝前后判决一致。
 * `sh tests/check-audit.sh build/loader/xdpfw` — 验证 `--audit` 退出码与冲突参数组合。
-* `sh tests/check-port-tune.sh` — 无 root 验证 `scripts/xdpfw-port-tune.sh` 的关闭开关、非法端口区间拦截与临时 sysctl 文件幂等持久化。
+* `sh tests/check-port-tune.sh` — 无 root 验证 `scripts/xdpfw-port-tune.sh`：`XDPFW_AUTO_TUNE_SYSCTL=0` 与 `ENABLED=0` 关闭开关（断言不生成文件）、`min > max` 倒置区间与 `70000` 越界端口拦截，以及 `bash -n` 语法检查。
 
 ## 编译矩阵与内核 Verifier 验证
 
 * `make check-configs` — 在多种特性裁剪组合下验证 XDP 编译（仅编译，无需 root）。
 * `make check-verifier MEM_TIER=1g` — 需要 BPF 加载权限与系统 libbpf 开发包。对共享与 Per-CPU 变体分别测试 `bpf_for` 与 `bpf_loop`（不挂载、不 pin），并输出 `verified_insns`、`xlated_slots`、`jit_bytes`、主栈帧、调用链峰值栈深（对照 512 字节 XDP 限制）以及 `sockops_insns`。测 v3 可加 `BPF_CPU=v3`。
 * `sh tests/check-variants.sh`（及 `BPF_CPU=v3 sh tests/check-variants.sh`）— 验证另外 7 组特性裁剪变体（含无日志、无动态规则）的内核 verifier 通过性。
-* `sh tests/check-policy-maps.sh` — 需要 BPF 权限；验证写锁互斥、中断回滚与 `map_sockops_active` 持久性。
+* `sh tests/check-policy-maps.sh` — 需要 BPF 权限；验证写锁互斥、中断暂存、只读 Map 句柄回滚与 `map_sockops_active` 持久性。
 
 ### 对比数据面重构前后
 

@@ -75,12 +75,12 @@ Stage 2 在任何 socket 豁免和缓存查询之前检查活跃封禁。封禁�
 
 ## UDP 443 与 QUIC 粗筛
 
-默认开启 `ENABLE_QUIC_PREFILTER`，在 Stage 6（**早于出站旁路、缓存和规则白名单**）检查 UDP 443 首部。如果 443 端口复用给了 WireGuard / Hysteria2 / TUIC 等非标准 QUIC 协议，请在 [`src/common/config.h`](../../src/common/config.h) 中关闭 `ENABLE_QUIC_PREFILTER` 或移除 `443`；关闭 `ENABLE_UDP_JUNK_FILTER` 时也必须一并关闭 `ENABLE_QUIC_PREFILTER`。
+默认开启 `ENABLE_QUIC_PREFILTER`，在 Stage 6（**早于出站旁路、缓存和规则白名单**）检查 `QUIC_UDP_PORTS`（默认 UDP 443）首部。如果 443 端口复用给了 WireGuard / Hysteria2 / TUIC 等非标准 QUIC 协议，请在 [`src/common/config.h`](../../src/common/config.h) 中关闭 `ENABLE_QUIC_PREFILTER` 或修改 `QUIC_UDP_PORTS`；关闭 `ENABLE_UDP_JUNK_FILTER` 时也必须一并关闭 `ENABLE_QUIC_PREFILTER`。
 
 校验依据 RFC 9000 / RFC 9287 的协议物理下限：
 * **短首部（1-RTT）**：UDP 负载至少 **18 字节**（`1B` 标志头 + `≥1B` 包号 + `16B` AEAD 认证标签，合法加密 QUIC 包无法更短）。
-* **长首部**：仅接受 QUIC v1/v2；源/目的 CID 长度上限 **20 字节**（RFC 9000 规定）；拒绝 **Retry** 包（Retry 仅由服务端发往客户端，客户端不会向服务端发送）；允许 **QUIC bit grease**（RFC 9287 中现代浏览器为防中间盒僵化随机翻转固定位的行为，放行避免误杀）。
-* **Initial 包**：UDP 负载至少 **1,200 字节**（RFC 9000 强制客户端填充以防止 UDP 放大攻击并探测路径 MTU），与 TCP 纯 SYN 共享全局与单 IP 握手限速，且不命中、不写入入站五元组缓存。
+* **长首部**：仅接受 QUIC v1/v2；源/目的连接 ID（SCID/DCID）长度上限 **20 字节**（RFC 9000 规定）；拒绝 **Retry** 包（Retry 仅由服务端发往客户端，客户端不会向服务端发送）；允许 **QUIC bit grease**（RFC 9287 中现代浏览器为防中间盒僵化随机翻转固定位的行为，放行避免误杀）。
+* **Initial 包**：UDP 负载至少 **1,200 字节**（RFC 9000 强制客户端填充以防止 UDP 放大攻击并探测路径 MTU；后续 Initial 允许较短的服务端签发 DCID），与 TCP 纯 SYN 共享全局与单 IP 握手限速，且不命中、不写入入站五元组缓存。
 
 ## UDP 51820 与 WireGuard 粗筛
 
@@ -141,7 +141,7 @@ Stage 4（严格无状态校验 + 全局双桶限速）配合 Stage 7（单 IP �
 * 速率窗口为 1 秒（含当前包），BPS 计入完整 XDP 帧长（含报头）。
 * 默认缓存软上限为单流 `20,000 PPS / 100 Mbps`、单 IP `30,000 PPS / 200 Mbps`：注意客户端高速下载（VPS → 客户端）时虽然入站 BPS 很低，但 1 Gbps 下载回传的密集 TCP ACK 仍可达约 `20,000–40,000 PPS`，设置 `ALLOW_CACHE_MAX_*_PPS` 和自定义 `flow_pps`/`ip_pps` 规则时需为此留出余量。
 * `ALLOW_CACHE_MAX_*` 采用**严格大于（`>`）**触发重扫；规则条件采用**大于等于（`>=`）**匹配。若想让某条自定义限速规则（如 50 Mbps）对缓存流生效，必须把对应的 `ALLOW_CACHE_MAX_*` 调到比它更低，或给重叠的 ALLOW 规则设 `allow_time = 0`。
-* 推荐规则顺序：**显式源 IP 白名单 → 速率 DROP 规则 → 业务端口 ALLOW 规则 → ICMP 规则 → 末尾默认拒绝（推荐 `block_time = 0`）**。
+* **推荐规则顺序**：**显式源 IP 白名单 → 速率 DROP 规则 → 业务端口 ALLOW 规则 → ICMP 规则 → 末尾默认拒绝（推荐 `block_time = 0`）**。同一条规则内多条件按 **AND** 组合，**OR** 请拆成多条规则；建议先设 `block_time = 0` 观察再开启自动封禁（即使单流限速 DROP，只要 `block_time > 0` 首次命中也会封禁整个源 IP）。
 
 ### 未连接出站 UDP（`[unconn]`）双窗口确认机制
 
@@ -184,7 +184,7 @@ Stage 4（严格无状态校验 + 全局双桶限速）配合 Stage 7（单 IP �
   * **为什么是 `≤ 16` 字节（以及为什么几乎无误伤）**：`bytes_acked` 统计的是服务端发出并被客户端 ACK 确认的纯 TCP 载荷字节数（不含 IP/TCP 报头和 SYN/FIN）。静默掐断（如 NGINX `return 444`）为 **0 字节**，TLS 致命告警拒握（如 `ssl_reject_handshake` / SNI 不匹配）在网络上仅 **7 字节**（`1B` 类型 `0x15` + `2B` 版本 + `2B` 长度 + `2B` 告警码）。相比之下，正常应用层协议的最短合法回包都远超 16 字节：HTTP/1.1（`HTTP/1.1 204 No Content\r\n\r\n`）至少 **27 字节**（带常见响应头通常 >100 字节），TLS `ServerHello` 单独就 **90–150+ 字节**（含证书 1–4 KB），SSH Banner 约 **25–40 字节**，SMTP/IMAP/FTP 欢迎语约 **20–50 字节**；叠加 2 秒冷却与正常断连退 2 分机制，常规业务几乎不会误伤。唯一需注意的例外是整条连接仅回复 `≤ 16` 字节的自研极简 TCP 探活（如只回 `OK\n` / `PONG\r\n`），可把探测源加入显式 `src_ip` 白名单、将 `ABUSE_EMPTY_CONN_MAX_ACKED` 设为 `0`（仅统计零接收断连），或将 `ABUSE_WEIGHT_EMPTY_CONN` 设为 `0`（关闭空连计分）。
 * **主动出站护盾预热（`BPF_SOCK_OPS_ACTIVE_ESTABLISHED_CB`）**：本机主动建连成功时顺手刷新对端 `outbound` 护盾。
 
-异常积分不逐点打日志，每个包仅对应一个最终判决（例如来自新源的 4 个非法 QUIC 包在 `balanced` 下前 3 个记 `QUIC_INVALID`，第 4 个升级封禁记 `ABUSE_STRIKE`；写入失败则进入 250 ms 退避记 `ABUSE_STRIKE_FAILED`）。显式 `src_ip`/`src_ip6` ALLOW 规则（无速率条件，无论 `allow_time`）均跳过 Stage 7 全局与单 IP 握手限速、单 IP ICMP 限速、`PORT_SCAN`、`HALF_SYN` 与孤儿计分，并原子退清空连分；同时 loader/CLI 会将这些显式源 ALLOW 前缀（尊重前序无条件源 `DROP` 覆盖）同步至只读表 `map_trusted_ip`（IPv4 LPM 树）/ `map_trusted_ip6`（IPv6 哈希），在 `block_src{4,6}_with_log()` 自动封禁慢路径中直接豁免——即使触发 Stage 5/6 前置过滤，违规单包仍会被丢弃，但受信管理源绝不会被自动写入封禁表。
+异常积分不逐点打日志，每个包仅对应一个最终判决（例如来自新源的 4 个非法 QUIC 包在 `balanced` 下前 3 个记 `QUIC_INVALID`，第 4 个升级封禁记 `ABUSE_STRIKE`；写入失败则进入 250 ms 退避记 `ABUSE_STRIKE_FAILED`）。
 
 ### `block_time` / `allow_time` 交互矩阵
 
@@ -196,6 +196,8 @@ Stage 4（严格无状态校验 + 全局双桶限速）配合 Stage 7（单 IP �
 | **DROP + `block_time = 0`** | 只丢包，不直接封禁 | **喂给 `PORT_SCAN`**（前提：无 `src_ip`、无速率条件、有 L4 端口、非出站端口）；`log = true` 自动每规则每秒最多抽样 1 条 |
 | **ALLOW + `allow_time > 0`**（TCP/UDP） | 已建立 TCP 签发 `map_allow` + `map_allow_ip` 入站护盾；开放 UDP 只签发 `map_allow` + `udp_id`（不签发 IP 护盾） | 启用监听端口 `HALF_SYN` 计分；缓存命中跳过 Stage 7 规则直至超过 `ALLOW_CACHE_MAX_*`；活跃入站护盾放宽 SYN 放行上限（15→40 PPS）并豁免 `HALF_SYN`/孤儿计分（空连满阈值会撤盾），**不豁免** `PORT_SCAN`、`JUNK_PORTS` 与 Stage 5/6 畸形包计分；未监听端口不缓存且仍计入 `PORT_SCAN` |
 | **ALLOW + `allow_time = 0`** | 不签发 `map_allow` 和入站护盾 | 跳过 `HALF_SYN` 计分；每包执行 Stage 7 限速规则；仍排空 `sock_ops` 待落盘封禁并检查未监听端口 `PORT_SCAN` |
+
+显式 `src_ip`/`src_ip6` ALLOW 规则（无速率条件，无论 `allow_time`）均跳过 Stage 7 全局与单 IP 握手限速、单 IP ICMP 限速、`PORT_SCAN`、`HALF_SYN` 与孤儿计分，并原子退清空连分；同时 loader/CLI 会将这些活跃的显式源 ALLOW 前缀（跳过死规则并尊重前序无条件源 `DROP` 覆盖）同步至只读表 `map_trusted_ip`（IPv4 LPM 树）/ `map_trusted_ip6`（IPv6 哈希），在异常/扫描计分入口与 `block_src{4,6}_with_log()` 自动封禁慢路径中直接豁免——即使触发 Stage 5/6 前置过滤，违规单包仍会被丢弃，但受信管理源绝不会被累计异常分或自动写入封禁表。
 
 ### 端口扫描策略与封禁并发控制
 

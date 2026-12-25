@@ -13,18 +13,18 @@ XDP Firewall 采用两层配置：
 
 | 配置项 | 类型 | 默认值 | 说明 |
 | ---- | ---- | ------- | ----------- |
-| `verbose` | int | `2` | 日志详细级别。设为 `5` 及以上可在启动阶段输出 LibBPF 诊断日志。 |
+| `verbose` | int | `2` | 日志详细级别（`>= 0`）。设为 `5` 及以上可在启动阶段输出 LibBPF 诊断日志。 |
 | `log_file` | string | `/var/log/xdpfw.log` | 日志文件路径。设为空字符串 `""` 时关闭文件日志。 |
 | `interface` | string \| list | `NULL` | 单个网卡名或默认最多 6 个网卡名的有序列表。启动必需（除非通过 `-i` 覆盖）。**修改需重启**。 |
-| `abuse_profile` | string | 编译预设（默认 `balanced`） | **支持热重载**。可选 `"relaxed"` / `"balanced"` / `"strict"`；省略则沿用编译默认值。 |
+| `abuse_profile` | string | 编译预设（默认 `balanced`） | **支持热重载**。可选 `"relaxed"` / `"balanced"` / `"strict"`；省略则沿用编译默认值（CLI 写回配置时仅在显式配置过时写出）。 |
 | `strict_attach` | bool | `false` | `true` 要求所有目标网卡均挂载成功，失败时回滚已挂载网卡。**修改需重启**。 |
 | `pin_maps` | bool | `true` | 将 CLI 所需 BPF Map 固定到 `/sys/fs/bpf/xdpfw/`（`sock_ops` 链接独立固定）。**修改需重启**。 |
-| `block_snapshot_interval` | int | `600` | 定时保存封禁快照的间隔（秒，**支持热重载**）。`0` 仅关闭定时保存。 |
-| `stats_rollup_interval` | int | `0` | 定时向 `/var/lib/xdpfw-state/<instance>/stats.log` 追加纯文本 `[ROLLUP]` 增量账本的间隔（秒；`0` = 关闭，或 `>= 60`，常用 `600` 或 `3600`）。状态目录已打开时支持热重载，且在规则翻代前与优雅停服时自动刷盘。 |
+| `block_snapshot_interval` | int | `600` | 定时保存封禁快照的间隔（秒，`>= 0`，**支持热重载**）。`0` 仅关闭定时保存。 |
+| `stats_rollup_interval` | int | `0` | 定时向 `/var/lib/xdpfw-state/<instance>/stats.log` 追加纯文本 `[ROLLUP]` 增量账本的间隔（秒；`0` = 关闭，或 `>= 60`，常用 `600` 或 `3600`）。状态目录已打开时支持热重载，且在规则翻代前与优雅停服时自动刷盘（为 `0` 时 CLI 写盘省略该键）。 |
 | `preserve_blocks` | int | `0` | 持久化封禁快照：`0` 关闭，`1` 仅永久封禁，`2` 全部未过期封禁（跨重启换算剩余时长依赖 `CLOCK_REALTIME`，若宿主机 RTC 易漂移建议启用 `systemd-time-wait-sync.service` 或 `chrony-wait.service`）。**修改需重启**。 |
 | `block_max_entries` | int | `0` | IPv4 封禁表容量（`0`–`1048576`，`0` 使用编译内存档位）。**修改需重启**。 |
 | `block6_max_entries` | int | `0` | IPv6 封禁表容量（`0`–`1048576`，`0` 使用编译内存档位）。**修改需重启**。 |
-| `update_time` | int | `0` | 自动轮询配置文件变更的间隔（秒；`0` 关闭轮询，仍可用 SIGHUP 重载）。 |
+| `update_time` | int | `0` | 自动轮询配置文件变更的间隔（秒，`>= 0`；`0` 关闭轮询，仍可用 SIGHUP 重载）。 |
 | `no_stats` | bool | `false` | 设为 `true` 仅关闭用户态定时统计输出，XDP 计数与事件日志不受影响。 |
 | `stats_per_second` | bool | `false` | 开启后以 PPS、带宽及采样周期内增量形式输出 `[STATS]`。 |
 | `stdout_update_time` | int | `10000` | 统计输出与缓冲日志刷盘间隔（毫秒，范围 `1`–`3,600,000`）。 |
@@ -63,10 +63,10 @@ XDP Firewall 采用两层配置：
 | `dst_ip` | string | `NULL` | 目的 IPv4 地址或 CIDR。 |
 | `src_ip6` | string | `NULL` | 源 IPv6 地址（单个 `/128`，如 `fe80::18c4:dfff:fe70:d8a6`）。 |
 | `dst_ip6` | string | `NULL` | 目的 IPv6 地址（单个 `/128`）。 |
-| `min_ttl` | int | `NULL` | 最小 IPv4 TTL 或 IPv6 Hop Limit。 |
-| `max_ttl` | int | `NULL` | 最大 IPv4 TTL 或 IPv6 Hop Limit。 |
-| `min_len` | int | `NULL` | 最小 XDP 帧长度（字节，含以太网头）。 |
-| `max_len` | int | `NULL` | 最大 XDP 帧长度（字节，含以太网头，上限 65,535）。 |
+| `min_ttl` | int | `NULL` | 最小 IPv4 TTL 或 IPv6 Hop Limit（`0`–`255`；同时设置时要求 `min_ttl <= max_ttl`）。 |
+| `max_ttl` | int | `NULL` | 最大 IPv4 TTL 或 IPv6 Hop Limit（`0`–`255`；同时设置时要求 `min_ttl <= max_ttl`）。 |
+| `min_len` | int | `NULL` | 最小 XDP 帧长度（字节，含以太网头，`0`–`65,535`；同时设置时要求 `min_len <= max_len`）。 |
+| `max_len` | int | `NULL` | 最大 XDP 帧长度（字节，含以太网头，`0`–`65,535`；同时设置时要求 `min_len <= max_len`）。 |
 | `tos` | int | `NULL` | 精确匹配 8-bit IPv4 ToS 或 IPv6 Traffic Class，含 DSCP 与 ECN（`0`–`255`）。 |
 
 #### TCP 选项
@@ -95,18 +95,20 @@ ICMPv4 与 ICMPv6 按数值共用 `icmp_type` 与 `icmp_code`（例如 `type 3` 
 | 字段 | 类型 | 默认值 | 说明 |
 | ---- | ---- | ------- | ----------- |
 | `icmp_enabled` | bool | `false` | 启用本条规则的 ICMP 匹配。 |
-| `icmp_code` | int | `NULL` | 要匹配的 ICMP code。 |
-| `icmp_type` | int | `NULL` | 要匹配的 ICMP type。 |
+| `icmp_code` | int | `NULL` | 要匹配的 ICMP code（`0`–`255`）。 |
+| `icmp_type` | int | `NULL` | 要匹配的 ICMP type（`0`–`255`）。 |
 
 ### 规则语义补充说明
 
 * 单协议族地址条件默认将规则限定在该协议族；双栈规则必须在两族中指定相同方向；源地址豁免要求在报文所属协议族内匹配显式源地址（IPv4 `/0` 不授予豁免）。
 * 即使系统实际 `ip_local_port_range` 更窄，也请把整个编译期 `OUTBOUND_PORT_MIN..OUTBOUND_PORT_MAX` 留给出站流量。
 * Stage 1 在白名单、出站检查与动态规则之前直接丢弃所有 IPv4 分片与 IPv6 Fragment 扩展头（含原子分片），不封禁源 IP。
-* 成功的动态封禁会同时吊销 IP 护盾与 UDP 准入令牌；业务端口的 `block_time > 0` DROP 可封禁带护盾的源，而出站临时端口上仅 **`outbound` 出站护盾**可保护迟到回包免被误封（入站纯 TCP SYN 探测出站临时端口仍计入 `PORT_SCAN`，仅迟到非 SYN 回包跳过 `PORT_SCAN`）。
-* 对本机 TCP 服务，监听与关闭端口的孤儿 ACK 共享 `TCP_NO_SOCK_PASS_MAX_PPS`，关闭的服务端口会先计入端口扫描检测。有效缓存命中将跳过规则扫描：TCP 要求同代次且非零 `admission_id` 的活跃入站授权，入站 UDP 仅缓存五元组且永不签发 IP 护盾；超过 `ALLOW_CACHE_MAX_*` 会强制重扫并在速率回落前阻止重新缓存，单 IP 超限还会撤销入站 TCP 护盾。
+* 对本机 TCP 服务，监听与关闭端口的孤儿 ACK 共享 `TCP_NO_SOCK_PASS_MAX_PPS`；关闭的服务端口先计入端口扫描检测，未匹配的出站临时端口对迟到非 SYN 回包跳过端口扫描（入站纯 TCP SYN 探测出站临时端口仍计入 `PORT_SCAN`）。
+* 成功的动态封禁会同时吊销 IP 护盾与 UDP 准入令牌；业务端口的 `block_time > 0` DROP 可封禁带护盾的源，而出站临时端口上仅 **`outbound` 出站护盾**可保护迟到回包免被误封。
 * 写 `map_block` 失败时仍会丢弃该包（记为 `FILTER_BLOCK_FAILED` / `PORT_SCAN_FAILED` / `ABUSE_STRIKE_FAILED`），并在规则日志中标注 `[block-failed]`。
 * 省略可选字段即采用默认值；未知字段或错误类型会在校验阶段直接拒绝。
+* 有效缓存命中将跳过规则扫描：TCP 要求同代次且非零 `admission_id` 的活跃入站授权，入站 UDP 仅缓存五元组且永不签发 IP 护盾。
+* 超过 `ALLOW_CACHE_MAX_*` 会强制重扫并在速率回落前阻止重新缓存，单 IP 超限还会撤销入站 TCP 护盾。
 * 同一条规则内多个条件按 **AND** 组合，多条规则自上而下**首条命中即停**；上限 `MAX_FILTERS`（默认 `1,000`）包含已禁用和不可达规则（发布时自动跳过不可达规则并保留原始日志序号）。
 
 ### 运行配置示例

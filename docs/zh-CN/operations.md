@@ -98,7 +98,7 @@
 | `--cleanup-service` | 无 | 供 systemd `ExecStopPost` 单独调用的崩溃清理模式（须 `argc == 2`），仅清理当前崩溃 `INVOCATION_ID` 实例。 |
 | `-h, --help` | 无 | 打印帮助信息。 |
 
-配置覆盖参数：`-v/--verbose`、`--log-file`、`-i/--interface`、`-p/--pin-maps`、`-u/--update-time`、`-n/--no-stats`、`--stats-ps`、`--stdout-ut`。
+配置覆盖参数：`-v/--verbose <>=0>`、`--log-file <path>`、`-i/--interface <if>`、`-p/--pin-maps <0|1>`、`-u/--update-time <>=0>`、`-n/--no-stats <0|1>`、`--stats-ps <0|1>`、`--stdout-ut <1..3600000>`。互斥限制：`--skb` 与 `--offload`、`--audit` 与 `--list`/`--migrate-blocks`、`--migrate-blocks` 与 `-i`/`-l` 均不可混用。
 
 ## `xdpfw-add` 与 `xdpfw-del` 管理工具
 
@@ -118,10 +118,11 @@
 | `-i, --idx` | `-i 3` | 1-based 规则下标（`xdpfw-add -i` 整条替换且需传 `--action`；`xdpfw-del -i` 删除）。 |
 | `-d, --ip` | `-d 192.168.1.0/24` | 模式 1/2/4 的目标 IP 或 CIDR。 |
 | `-v, --v6` | `-v` | 模式 2 或 `xdpfw-del` 模式 4 使用 IPv6。 |
+| `-p, --prefix-stats` | `-p` | 仅用于 `xdpfw-del -m 3`：按活跃单 IP 封禁数统计前 10 个 IPv4 `/24` 网段密度（`active / 256`）。 |
 
 ### `xdpfw-add` 规则与封禁选项
 
-模式 0 默认追加到规则末尾（使用 `--insert-before N` 可插在已有规则之前）。写入 Map 或保存配置前会直接拒绝不可达的已启用规则。
+模式 0 默认追加到规则末尾（使用 `--insert-before N` 可插在已有规则之前；`--insert-before` 仅支持模式 0 且与 `-i` 互斥）。模式 0 必须提供至少一个匹配条件或显式传 `--match-all`（两者皆无或同时传入均会报错）；用 `-i` 替换时必须显式传 `--action`。写入 Map 或保存配置前会直接拒绝不可达的已启用规则。
 
 ```bash
 # 在第 1 条规则前插入一条不直接封禁的 TCP 8080 丢弃规则
@@ -156,16 +157,16 @@ sudo xdpfw-add -m 1 -d 203.0.113.0/24 -s
 sudo xdpfw-del -m 1 -d 203.0.113.0/24 -s
 ```
 
-主机位会自动掩码清零（192.0.2.42/24 → 192.0.2.0/24）。静态网段无过期时间，不受 GC 或 preserve_blocks 快照管理。
+主机位会自动掩码清零（`192.0.2.42/24` → `192.0.2.0/24`）。静态网段无过期时间，不受 GC 或 `preserve_blocks` 快照管理。
 
-### 手动 GC 与 IPv4 /24 前缀统计（xdpfw-del -m 3）
+### 手动 GC 与 IPv4 `/24` 前缀统计（`xdpfw-del -m 3`）
 
 ```bash
 sudo xdpfw-del -m 3
 sudo xdpfw-del -m 3 --prefix-stats
 ```
 
-对已固定的封禁、护盾与流缓存 Map 执行 GC。-p / --prefix-stats 按活跃单 IP 封禁数统计最多前 10 个 IPv4 /24 网段并输出密度（active / 256）。
+对已固定的封禁、护盾与流缓存 Map 执行 GC。`-p` / `--prefix-stats` 按活跃单 IP 封禁数统计最多前 10 个 IPv4 `/24` 网段并输出密度（`active / 256`）。
 
 ## 常见问题（FAQ）
 
@@ -175,7 +176,7 @@ sudo xdpfw-del -m 3 --prefix-stats
 ### 编译报错 `A call to built-in function '__stack_chk_fail' is not supported`
 工具链默认开启了栈保护 hardening，编译 LibBPF 和本项目时传入 `-fno-stack-protector` 即可（见上游 issue [#38](https://github.com/gamemann/XDP-Firewall/issues/38)）。
 
-### XDP 能联动下游防火墙或应用层拒连（NGINX 444、Fail2Ban、`iptables`/`ufw`/WAF 等）吗？
+### XDP 能联动下游防火墙或应用层拒连（NGINX 444、Fail2Ban、`iptables`/`nftables`/`ufw`/WAF 等）吗？
 可以——XDP 无需解密应用层载荷，两套互补的 `sock_ops` 机制就能把**任意**本地防火墙、反代、WAF 或 IPS 触发的持续拒连自动提权到 Stage 2 XDP 封禁：
 
 * **应用层直接断连 / 极短回包（`ENABLE_ABUSE_EMPTY_CONN`）**：任何反代、WAF 或服务只要在被动 TCP 连接上以“0 字节请求或服务端已确认回复 ≤ 16 字节”结束连接（例如 NGINX `return 444` 为 0 字节、TLS Alert 拒握仅 7 字节，而正常 HTTP/TLS/SSH/SMTP 首包回复均在 20–100+ 字节以上；详见 [架构文档](architecture.md#sock_ops-回调机制)），就会被 `sock_ops` `BPF_TCP_CLOSE` 计 `+2` 分（2s 冷却）。达阈值时撤销入站盾与 UDP 准入。后续报文到达[阶段 7.5A](packet_flow.md) 且积分仍达阈值时才尝试封禁，成功新增或延长封禁后才尝试写 `[ABUSE]` 日志。
