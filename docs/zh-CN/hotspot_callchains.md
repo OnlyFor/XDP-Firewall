@@ -8,7 +8,7 @@
 
 | 引用次数 | ≥3 | 2 | 1 | 0 |
 |---|---:|---:|---:|---:|
-| 函数数 | 43 | 50 | 74 | 7 |
+| 函数数 | 45 | 50 | 72 | 7 |
 
 这一分布反映的是 BPF 数据面的工程分层，而不是随手拆分或死代码堆积：
 
@@ -59,7 +59,7 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 | UDP Tier 2 | I + R (+ C) | 300 | `ip_pps ? ip_pps : flow_pps` |
 | `handle_filter_drop` | R | `rule->block_time` | `rule->ip_pps` |
 
-`is_non_blockable_src4` 覆盖 10/8、100.64/10、127/8、169.254/16、172.16/12、192.168/16、首字节 ≥224 以及全零地址。IPv6 判断首字节为 0 或 ≥0xfc。编译对应 ARP/NDP 过滤后还检查本机地址。在自动封禁慢路径（`block_src{4,6}_with_log`）中，`is_trusted_src4/6` 还会额外查询只读表 `map_trusted_ip`（IPv4 LPM 树）与 `map_trusted_ip6`（IPv6 哈希，由显式 `src_ip`/`src_ip6` ALLOW 规则提取并尊重前序无条件源 DROP 覆盖），命中即返回 `BLOCK_NON_BLOCKABLE`，确保受信源绝不会被自动封禁。`is_my_ip4/6` 默认先比对只读段中最多四项，溢出再查 `map_my_ip` 或 `map_my_ip6`。目的检查另受运行期开关控制。
+`is_non_blockable_src4` 覆盖 10/8、100.64/10、127/8、169.254/16、172.16/12、192.168/16、首字节 ≥224 以及全零地址。IPv6 判断首字节为 0 或 ≥0xfc。编译对应 ARP/NDP 过滤后还检查本机地址。在异常/扫描计分入口（`abuse_score4/6`、`abuse_empty_conn_impl`、`port_scan_strike4/6`）与自动封禁慢路径（`block_src{4,6}_with_log`）中，`is_trusted_src4/6` 还会额外查询只读表 `map_trusted_ip`（IPv4 LPM 树）与 `map_trusted_ip6`（IPv6 哈希，由活跃且不带限速条件的显式 `src_ip`/`src_ip6` ALLOW 规则提取，跳过死规则并尊重前序无条件源 DROP 覆盖），确保受信源既不累计异常/扫描积分也绝不会被自动封禁。`is_my_ip4/6` 默认先比对只读段中最多四项，溢出再查 `map_my_ip` 或 `map_my_ip6`。目的检查另受运行期开关控制。
 
 扫描计数跨 TCP 和 UDP 共用目的端口，记住最近两个计分端口，默认 600 秒内三次触发。符合条件的 DROP 规则和无监听路径均可调用 `scan_drop`，只有后者包含出站端口纯 SYN。成功清扫描状态，失败或退避由扫描路径自行记丢弃原因。垃圾包不论封禁结果均保留原原因。
 
@@ -155,6 +155,8 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 | `record_ban_result` | [block.h](../../src/xdp/utils/block.h) | 4 | `install_auto_block` (×4) |
 | `is_non_blockable_src4` | [block.h](../../src/xdp/utils/block.h) | 6 | `xdpfw_sockops` (×2)<br>`block_src4_with_log`<br>`abuse_score4`<br>`scan_drop`<br>`handle_filter_drop` |
 | `is_non_blockable_src6` | [block.h](../../src/xdp/utils/block.h) | 5 | `xdpfw_sockops`<br>`block_src6_with_log`<br>`abuse_score6`<br>`scan_drop`<br>`handle_filter_drop` |
+| `is_trusted_src4` | [block.h](../../src/xdp/utils/block.h) | 4 | `block_src4_with_log`<br>`abuse_score4`<br>`abuse_empty_conn_impl`<br>`port_scan_strike4` |
+| `is_trusted_src6` | [block.h](../../src/xdp/utils/block.h) | 4 | `block_src6_with_log`<br>`abuse_score6`<br>`abuse_empty_conn_impl`<br>`port_scan_strike6` |
 | `is_peer_shielded` | [block.h](../../src/xdp/utils/block.h) | 4 | `block_src4_with_log`<br>`block_src6_with_log`<br>`abuse_score4`<br>`abuse_score6` |
 | `block_src_with_log_ex` | [block.h](../../src/xdp/utils/block.h) | 6 | `junk_block_src`<br>`udp_junk_block_src`<br>`scan_drop`<br>`check_handshake_icmp_rl` (×2)<br>`finish_outbound_udp_unconn_defer` |
 | `get_scanner_block_time` | [block.h](../../src/xdp/utils/block.h) | 3 | `junk_block_src`<br>`udp_junk_block_src`<br>`scan_drop` |
@@ -260,8 +262,6 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 | `cache_ip_over_limit` | [rate_limits.h](../../src/common/rate_limits.h) | 1 | `xdp_prog_eval` |
 | `xdp_prog_eval` | [prog.c](../../src/xdp/prog.c) | 1 | `xdp_prog_main` |
 | `revoke_banned_peer` | [block.h](../../src/xdp/utils/block.h) | 1 | `install_auto_block` |
-| `is_trusted_src4` | [block.h](../../src/xdp/utils/block.h) | 1 | `block_src4_with_log` |
-| `is_trusted_src6` | [block.h](../../src/xdp/utils/block.h) | 1 | `block_src6_with_log` |
 | `abuse_score4` | [block.h](../../src/xdp/utils/block.h) | 1 | `abuse_drop` |
 | `abuse_ban4` | [block.h](../../src/xdp/utils/block.h) | 1 | `abuse_drop` |
 | `abuse_score6` | [block.h](../../src/xdp/utils/block.h) | 1 | `abuse_drop` |

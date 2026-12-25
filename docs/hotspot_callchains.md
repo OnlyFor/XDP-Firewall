@@ -8,7 +8,7 @@ There are **174 distinct function names** under [xdp](../src/xdp/) and [common](
 
 | References | ≥3 | 2 | 1 | 0 |
 |---|---:|---:|---:|---:|
-| Functions | 43 | 50 | 74 | 7 |
+| Functions | 45 | 50 | 72 | 7 |
 
 Why the distribution looks like this:
 
@@ -59,7 +59,7 @@ The six `abuse_drop` sites pass host-order ports. Bit 31 requests `ABUSE_IGNORE_
 | UDP Tier 2 | I + R (+ C) | 300 | `ip_pps ? ip_pps : flow_pps` |
 | `handle_filter_drop` | R | `rule->block_time` | `rule->ip_pps` |
 
-`is_non_blockable_src4` covers 10/8, 100.64/10, 127/8, 169.254/16, 172.16/12, 192.168/16, first byte ≥224 and address zero. IPv6 checks first byte 0 or ≥0xfc. Each also checks local addresses when its ARP/NDP filter is compiled. On the auto-ban slow path (`block_src{4,6}_with_log`), `is_trusted_src4/6` additionally checks read-only `map_trusted_ip` (IPv4 LPM trie) and `map_trusted_ip6` (IPv6 hash), populated from explicit `src_ip`/`src_ip6` ALLOW rules (respecting earlier unconditional source DROP overrides), returning `BLOCK_NON_BLOCKABLE` so trusted sources are never auto-banned. `is_my_ip4/6` checks up to four configured addresses in read-only data by default and consults `map_my_ip` or `map_my_ip6` on overflow. The runtime filter switches control destination checks separately.
+`is_non_blockable_src4` covers 10/8, 100.64/10, 127/8, 169.254/16, 172.16/12, 192.168/16, first byte ≥224 and address zero. IPv6 checks first byte 0 or ≥0xfc. Each also checks local addresses when its ARP/NDP filter is compiled. On strike/empty-close entry (`abuse_score4/6`, `abuse_empty_conn_impl`, `port_scan_strike4/6`) and the auto-ban slow path (`block_src{4,6}_with_log`), `is_trusted_src4/6` additionally checks read-only `map_trusted_ip` (IPv4 LPM trie) and `map_trusted_ip6` (IPv6 hash), populated from live rate-free explicit `src_ip`/`src_ip6` ALLOW rules (skipping dead rules and respecting earlier unconditional source DROP overrides), so trusted sources never accumulate abuse/scan strikes or get auto-banned. `is_my_ip4/6` checks up to four configured addresses in read-only data by default and consults `map_my_ip` or `map_my_ip6` on overflow. The runtime filter switches control destination checks separately.
 
 The scan counter shares destination ports across TCP and UDP, remembers the last two credited ports and defaults to three strikes in 600 s. Both a qualifying DROP rule and a missing listener can call `scan_drop`. Only the latter includes pure SYNs to outbound ports. Success clears scan state. Failed or backed-off scans own their drop reason. Junk paths retain the original reason regardless of ban result.
 
@@ -155,6 +155,8 @@ Definition links locate each function. Uppercase callers are macros, including `
 | `record_ban_result` | [block.h](../src/xdp/utils/block.h) | 4 | `install_auto_block` (×4) |
 | `is_non_blockable_src4` | [block.h](../src/xdp/utils/block.h) | 6 | `xdpfw_sockops` (×2)<br>`block_src4_with_log`<br>`abuse_score4`<br>`scan_drop`<br>`handle_filter_drop` |
 | `is_non_blockable_src6` | [block.h](../src/xdp/utils/block.h) | 5 | `xdpfw_sockops`<br>`block_src6_with_log`<br>`abuse_score6`<br>`scan_drop`<br>`handle_filter_drop` |
+| `is_trusted_src4` | [block.h](../src/xdp/utils/block.h) | 4 | `block_src4_with_log`<br>`abuse_score4`<br>`abuse_empty_conn_impl`<br>`port_scan_strike4` |
+| `is_trusted_src6` | [block.h](../src/xdp/utils/block.h) | 4 | `block_src6_with_log`<br>`abuse_score6`<br>`abuse_empty_conn_impl`<br>`port_scan_strike6` |
 | `is_peer_shielded` | [block.h](../src/xdp/utils/block.h) | 4 | `block_src4_with_log`<br>`block_src6_with_log`<br>`abuse_score4`<br>`abuse_score6` |
 | `block_src_with_log_ex` | [block.h](../src/xdp/utils/block.h) | 6 | `junk_block_src`<br>`udp_junk_block_src`<br>`scan_drop`<br>`check_handshake_icmp_rl` (×2)<br>`finish_outbound_udp_unconn_defer` |
 | `get_scanner_block_time` | [block.h](../src/xdp/utils/block.h) | 3 | `junk_block_src`<br>`udp_junk_block_src`<br>`scan_drop` |
@@ -260,8 +262,6 @@ Definition links locate each function. Uppercase callers are macros, including `
 | `cache_ip_over_limit` | [rate_limits.h](../src/common/rate_limits.h) | 1 | `xdp_prog_eval` |
 | `xdp_prog_eval` | [prog.c](../src/xdp/prog.c) | 1 | `xdp_prog_main` |
 | `revoke_banned_peer` | [block.h](../src/xdp/utils/block.h) | 1 | `install_auto_block` |
-| `is_trusted_src4` | [block.h](../src/xdp/utils/block.h) | 1 | `block_src4_with_log` |
-| `is_trusted_src6` | [block.h](../src/xdp/utils/block.h) | 1 | `block_src6_with_log` |
 | `abuse_score4` | [block.h](../src/xdp/utils/block.h) | 1 | `abuse_drop` |
 | `abuse_ban4` | [block.h](../src/xdp/utils/block.h) | 1 | `abuse_drop` |
 | `abuse_score6` | [block.h](../src/xdp/utils/block.h) | 1 | `abuse_drop` |
