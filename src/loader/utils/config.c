@@ -258,11 +258,14 @@ static int read_filter(filter_rule_cfg_t *filter, config_setting_t *group, int i
             {
                 value = config_setting_get_string(item);
             }
-            if (!value || !(*(char **)dst = strdup(value)))
+            char *copy = value ? strdup(value) : NULL;
+            if (!copy)
             {
                 fprintf(stderr, "Cannot copy '%s' in filter #%d.\n", name, index);
                 return -1;
             }
+            free(*(char **)dst);
+            *(char **)dst = copy;
         }
         else
         {
@@ -407,6 +410,12 @@ int parse_cfg(config__t *cfg, const char* data, config_overrides_t* overrides)
     {
         setting = config_setting_get_elem(root, i);
         const char *name = config_setting_name(setting);
+        if (!name)
+        {
+            fprintf(stderr, "Unnamed top-level setting.\n");
+            config_destroy(&conf);
+            return EXIT_FAILURE;
+        }
         size_t j, count = sizeof(top_fields) / sizeof(top_fields[0]);
         for (j = 0; j < count; j++)
             if (!strcmp(name, top_fields[j].name)) break;

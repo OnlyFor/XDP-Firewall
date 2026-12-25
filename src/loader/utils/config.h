@@ -182,6 +182,10 @@ int read_cfg(FILE* file, char** buffer);
 int parse_cfg(config__t *cfg, const char* data, config_overrides_t* overrides);
 int valid_rule_times(int action, int has_block, int has_allow);
 int filter_ip_version(const filter_rule_cfg_t *filter);
+static inline int filter_has_rate_cond(const filter_rule_cfg_t *f)
+{
+    return f->ip_pps > 0 || f->ip_bps > 0 || f->flow_pps > 0 || f->flow_bps > 0;
+}
 #ifdef ENABLE_ALLOW_CACHE
 int rule_exceeds_cache_limits(const filter_rule_cfg_t *f);
 #endif

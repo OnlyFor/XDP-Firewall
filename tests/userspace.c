@@ -1651,6 +1651,15 @@ static void test_stats_runtime_and_rollup(void)
     assert(write(cfd, too_small_cfg, strlen(too_small_cfg)) == (ssize_t)strlen(too_small_cfg));
     close(cfd);
     assert(load_cfg(&cfg, cfg_tmp, 1, NULL) != 0);
+
+    // filter_has_rate_cond() uses > 0 consistently (ip_pps = 0 imposes no rate gate).
+    filter_rule_cfg_t rate_f = {0};
+    set_filter_defaults(&rate_f);
+    assert(!filter_has_rate_cond(&rate_f));
+    rate_f.ip_pps = 0;
+    assert(!filter_has_rate_cond(&rate_f));
+    rate_f.ip_pps = 10;
+    assert(filter_has_rate_cond(&rate_f));
     unlink(cfg_tmp);
 
     // 3) [STATS] renders up=... and Bans (total) active=...(%.1f%).

@@ -1554,14 +1554,9 @@ rollback:
     return -1;
 }
 
-static int filter_cfg_has_rate_cond(const filter_rule_cfg_t *f)
-{
-    return f->ip_pps > 0 || f->ip_bps > 0 || f->flow_pps > 0 || f->flow_bps > 0;
-}
-
 static int filter_cfg_is_uncond_src_drop(const filter_rule_cfg_t *f)
 {
-    return f->action == 0 && !filter_cfg_has_rate_cond(f) &&
+    return f->action == 0 && !filter_has_rate_cond(f) &&
            !f->ip.dst_ip && !f->ip.dst_ip6 &&
            f->ip.min_ttl < 0 && f->ip.max_ttl < 0 &&
            f->ip.min_len < 0 && f->ip.max_len < 0 && f->ip.tos < 0 &&
@@ -1601,7 +1596,7 @@ static int sync_trusted_ip4(int fd4, const config__t *cfg)
         if (!r.success || r.cidr == 0) continue;
         lpm_trie_key_t k = {.prefix_len = r.cidr, .data = r.ip & ipv4_mask_be(r.cidr)};
         if (trusted_v4_find(want_keys, nwant, &k) >= 0) continue;
-        if (f->action == 1 && !filter_cfg_has_rate_cond(f))
+        if (f->action == 1 && !filter_has_rate_cond(f))
         {
             want_keys[nwant] = k;
             want_vals[nwant++] = 1;
@@ -1701,7 +1696,7 @@ static int sync_trusted_ip6(int fd6, const config__t *cfg)
         u128 k = 0;
         if (inet_pton(AF_INET6, f->ip.src_ip6, &k) != 1) continue;
         if (trusted_v6_find(seen_keys, nseen, &k) >= 0) continue;
-        if (f->action == 1 && !filter_cfg_has_rate_cond(f))
+        if (f->action == 1 && !filter_has_rate_cond(f))
         {
             seen_keys[nseen] = k;
             seen_vals[nseen++] = 1;

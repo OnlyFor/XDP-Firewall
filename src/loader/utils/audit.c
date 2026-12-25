@@ -386,11 +386,6 @@ static void audit_rule_ips(const filter_rule_cfg_t *f, int number,
 #endif
 }
 
-static int rule_has_rate_cond(const filter_rule_cfg_t *f)
-{
-    return f->ip_pps >= 0 || f->ip_bps >= 0 || f->flow_pps >= 0 || f->flow_bps >= 0;
-}
-
 static int rule_has_ip_hdr_cond(const filter_rule_cfg_t *f)
 {
     return f->ip.min_ttl >= 0 || f->ip.max_ttl >= 0 ||
@@ -638,7 +633,7 @@ static void audit_outbound_port_traps(const config__t *cfg, const audit_local_ip
             }
         }
 
-        if (f->action != 0 || f->block_time <= 0 || rule_has_rate_cond(f) || rule_has_ip_hdr_cond(f))
+        if (f->action != 0 || f->block_time <= 0 || filter_has_rate_cond(f) || rule_has_ip_hdr_cond(f))
         {
             continue;
         }
@@ -667,7 +662,7 @@ static void audit_outbound_port_traps(const config__t *cfg, const audit_local_ip
         for (int k = 0; k < i; k++)
         {
             const filter_rule_cfg_t *g = &cfg->filters[k];
-            if (!g->set || !g->enabled || rule_has_rate_cond(g) || rule_has_ip_hdr_cond(g))
+            if (!g->set || !g->enabled || filter_has_rate_cond(g) || rule_has_ip_hdr_cond(g))
             {
                 continue;
             }
@@ -726,7 +721,7 @@ static int audit_default_pass_mode(const config__t *cfg, const audit_local_ips_t
         if (!f->set || !f->enabled) continue;
         enabled_rules++;
 
-        int unconditional = !rule_has_rate_cond(f) && !rule_has_ip_hdr_cond(f) &&
+        int unconditional = !filter_has_rate_cond(f) && !rule_has_ip_hdr_cond(f) &&
                             f->tcp.enabled != 1 && f->udp.enabled != 1 && f->icmp.enabled != 1;
         int fam = filter_ip_version(f);
         int covers_all = unconditional && fam == 0 &&
@@ -771,7 +766,7 @@ static void audit_catchall_icmp(const config__t *cfg, const audit_local_ips_t *l
     for (int i = 0; i < cfg->filters_cnt; i++)
     {
         const filter_rule_cfg_t *f = &cfg->filters[i];
-        if (!f->set || !f->enabled || rule_has_rate_cond(f) || rule_has_ip_hdr_cond(f))
+        if (!f->set || !f->enabled || filter_has_rate_cond(f) || rule_has_ip_hdr_cond(f))
         {
             continue;
         }
@@ -799,7 +794,7 @@ static void audit_catchall_icmp(const config__t *cfg, const audit_local_ips_t *l
         for (int k = 0; k < i; k++)
         {
             const filter_rule_cfg_t *g = &cfg->filters[k];
-            if (!g->set || !g->enabled || g->action != 1 || rule_has_rate_cond(g) || rule_has_ip_hdr_cond(g))
+            if (!g->set || !g->enabled || g->action != 1 || filter_has_rate_cond(g) || rule_has_ip_hdr_cond(g))
             {
                 continue;
             }
@@ -941,7 +936,7 @@ static u8 tcp_rule_bits(const filter_rule_filter_tcp_t *t, int state)
 // packet that rule 'b' could match.
 static int rule_shadows(const filter_rule_cfg_t *a, const filter_rule_cfg_t *b)
 {
-    if (rule_has_rate_cond(a) || rule_has_ip_hdr_cond(a))
+    if (filter_has_rate_cond(a) || rule_has_ip_hdr_cond(a))
     {
         return 0;
     }
@@ -1245,7 +1240,7 @@ static void audit_rule_semantics(const config__t *cfg, int *warnings)
 
 #ifdef ENABLE_PORT_SCAN_STRIKES
         if (f->action == 0 && f->block_time > 0 && f->icmp.enabled != 1 &&
-            ipv4_field_is_wildcard(f->ip.src_ip) && !f->ip.src_ip6 && !rule_has_rate_cond(f))
+            ipv4_field_is_wildcard(f->ip.src_ip) && !f->ip.src_ip6 && !filter_has_rate_cond(f))
         {
             u32 scan_block =
 #ifdef ENABLE_ABUSE_STRIKES
