@@ -197,7 +197,7 @@ Stage 4（严格无状态校验 + 全局双桶限速）配合 Stage 7（单 IP �
 | **ALLOW + `allow_time > 0`**（TCP/UDP） | 已建立 TCP 签发 `map_allow` + `map_allow_ip` 入站护盾；开放 UDP 只签发 `map_allow` + `udp_id`（不签发 IP 护盾） | 启用监听端口 `HALF_SYN` 计分；缓存命中跳过 Stage 7 规则直至超过 `ALLOW_CACHE_MAX_*`；活跃入站护盾放宽 SYN 放行上限（15→40 PPS）并豁免 `HALF_SYN`/孤儿计分（空连满阈值会撤盾），**不豁免** `PORT_SCAN`、`JUNK_PORTS` 与 Stage 5/6 畸形包计分；未监听端口不缓存且仍计入 `PORT_SCAN` |
 | **ALLOW + `allow_time = 0`** | 不签发 `map_allow` 和入站护盾 | 跳过 `HALF_SYN` 计分；每包执行 Stage 7 限速规则；仍排空 `sock_ops` 待落盘封禁并检查未监听端口 `PORT_SCAN` |
 
-显式 `src_ip`/`src_ip6` ALLOW 规则（无速率条件，无论 `allow_time`）均跳过 Stage 7 全局与单 IP 握手限速、单 IP ICMP 限速、`PORT_SCAN`、`HALF_SYN` 与孤儿计分，并原子退清空连分；同时 loader/CLI 会将这些活跃的显式源 ALLOW 前缀（跳过死规则并尊重前序无条件源 `DROP` 覆盖）同步至只读表 `map_trusted_ip`（IPv4 LPM 树）/ `map_trusted_ip6`（IPv6 哈希），在异常/扫描计分入口与 `block_src{4,6}_with_log()` 自动封禁慢路径中直接豁免——即使触发 Stage 5/6 前置过滤，违规单包仍会被丢弃，但受信管理源绝不会被累计异常分或自动写入封禁表。
+显式 `src_ip`/`src_ip6` ALLOW 规则（无速率条件，无论 `allow_time` 或是否限定端口）均跳过 Stage 7 全局与单 IP 握手限速、单 IP ICMP 限速、`PORT_SCAN`、`HALF_SYN` 与孤儿计分，并原子退清空连分；同时 loader/CLI 会将这些活跃的显式源 ALLOW 前缀（跳过死规则并尊重前序无条件源 `DROP` 覆盖）同步至只读表 `map_trusted_ip`（IPv4 LPM 树）/ `map_trusted_ip6`（IPv6 哈希），在异常/扫描计分入口、`block_src{4,6}_with_log()` 自动封禁慢路径以及通用动态 `DROP`（`block_time > 0` 且未指定 `src_ip`/`src_ip6`）中直接豁免——即使触发 Stage 5/6 前置过滤或通用限速/兜底 DROP，违规单包仍会被丢弃，但受信管理源绝不会被累计异常分或自动写入封禁表（显式指定 `src_ip`/`src_ip6` 的 DROP 规则仍按配置封禁）。
 
 ### 端口扫描策略与封禁并发控制
 
