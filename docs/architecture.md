@@ -75,7 +75,7 @@ A pure SYN has `SYN=1` and `ACK`/`RST`/`FIN` clear. Stage 5 validates pure SYNs 
 
 ## UDP 443 and QUIC
 
-By default (`ENABLE_QUIC_PREFILTER`), Stage 6 checks the first header on `QUIC_UDP_PORTS` (default UDP 443) **before outbound bypass, cache lookup and rule evaluation**. If the port also carries other non-standard UDP protocols (such as WireGuard, Hysteria2, or TUIC), adjust `QUIC_UDP_PORTS` or disable `ENABLE_QUIC_PREFILTER` in [`src/common/config.h`](../src/common/config.h). Disable it when turning off `ENABLE_UDP_JUNK_FILTER` too.
+By default (`ENABLE_QUIC_PREFILTER`), Stage 6 checks the first header on `QUIC_UDP_PORTS` (default UDP 443) **before outbound bypass, cache lookup and rule evaluation**. If the port also carries other non-standard UDP protocols (such as WireGuard, Hysteria2, or TUIC), adjust `QUIC_UDP_PORTS` or disable `ENABLE_QUIC_PREFILTER` in [`src/common/config.h`](../src/common/config.h). Must also be disabled when turning off `ENABLE_UDP_JUNK_FILTER`.
 
 This is a coarse screen based on RFC 9000 / RFC 9287 wire minimums:
 * **Short headers (1-RTT)**: Require at least **18 bytes** of UDP payload (`1 B` flags + `≥ 1 B` packet number + `16 B` AEAD authentication tag—the physical minimum for any valid encrypted QUIC packet).
@@ -95,7 +95,7 @@ By default, `ENABLE_WG_PREFILTER` runs a lightweight Stage 6 screen on `WG_UDP_P
 |---|---|---|
 | **161 (SNMP), 1900 (SSDP), 5060 (SIP), 389 (CLDAP), 11211 (Memcached), 137–138, 111, 1434, 5353, 5683, 623, 19, 69, 27015** | **Stage 6 `UDP_JUNK_PORTS`** (drop-only by default via `UDP_JUNK_BLOCK_TIME=0`; set `> 0` for 1-packet ban) | Already dropped unconditionally at Stage 6—stricter and cheaper than protocol parsing |
 | **443 (QUIC) & 51820 (WireGuard)** | **Stage 6 `ENABLE_QUIC_PREFILTER` / `ENABLE_WG_PREFILTER`** | Strong port-to-protocol binding and strict stateless headers; high catch rate with near-zero false positives |
-| **53 (DNS) & 123 (NTP)** | Source-port amp in `UDP_AMP_PRIV_SPORTS`; `dport` handled in Stage 7 | Scanners send valid standard queries (`ANY .`, NTP `monlist`) that pass header checks, and personal VPSes often run VPN/proxy tunnels on UDP 53; if unused, add `53`/`123` to your own `UDP_JUNK_PORTS` or Stage 7 DROP (host outbound DNS/NTP replies to `42000-43999` stay unaffected) |
+| **53 (DNS) & 123 (NTP)** | Source-port amp in `UDP_AMP_PRIV_SPORTS` (for non-same-port `dport < 1024`); `dport` handled in Stage 7 | Scanners send valid standard queries (`ANY .`, NTP `monlist`) that pass header checks, and personal VPSes often run VPN/proxy tunnels on UDP 53; if unused, add `53`/`123` to your own `UDP_JUNK_PORTS` or Stage 7 DROP (host outbound DNS/NTP replies to `42000-43999` stay unaffected) |
 | **500 / 4500 (IKE) & 1194 (OpenVPN)** | Handled in Stage 7 (`PORT_SCAN`) | IKE scanners send valid ISAKMP headers (and Stage 3 already drops ESP); modern OpenVPN `tls-crypt` encrypts headers completely, so stateless screening would break valid clients |
 
 ## ICMP / ICMPv6 Defense Policy
@@ -106,7 +106,7 @@ Stage 4 (strict stateless validation + dual-bucket global RL) and Stage 7 (per-I
 |---|---|---|
 | **Non-standard type discovery** (Timestamp `13`, Address Mask `17`, Info `15`, Redirect `5`) | `nmap -PP` / `-PM` bypassing ping-only blocks | **Dropped (Stage 4)** — Strict RFC whitelist (`0/8/3/11/12` for IPv4; valid NDP `134–136`, `1–4`, `128/129` for IPv6); all other types drop as `ICMP*_INVALID` |
 | **ICMP OS fingerprinting** | `nmap -O`, `Sing` (Echo with `code != 0` or IPv4 options) | **Dropped (Stage 4)** — Rejects IPv4 options (`ihl != 5`) and enforces `code == 0` on Echo |
-| **Ping sweep (host discovery)** | `nmap -PE`, `fping` | **Configurable (Stage 7)** — Place a non-blocking `icmp_type = 8, icmp_code = 0` (`128` for IPv6) DROP before your ICMP ALLOW to stay silent while preserving PMTUD |
+| **Ping sweep (host discovery)** | `nmap -PE`, `fping` | **Configurable (Stage 7)** — Place a non-blocking (`block_time = 0`) `icmp_type = 8, icmp_code = 0` (`128` for IPv6) DROP before your ICMP ALLOW to stay silent while preserving PMTUD |
 | **Ping flood / Ping of Death** | High-rate Echo floods, oversized fragmented ICMP | **Covered (Stage 1 + 4 + 7)** — Stage 1 drops all fragments; Stage 4 isolates Echo in its own 200 PPS global bucket (`ICMP_ECHO_RL`) so Error/PMTUD (`ICMP_ERR_RL`) is never starved; Stage 7 caps per-IP at 20 PPS (drop-only by default) |
 | **Smurf broadcast/multicast amp** | Spoofed Echo targeting broadcast/multicast | **Dropped (Stage 1 + 4)** — Rejected by bogon/multicast/broadcast and `my_ips` checks |
 | **Forged ICMP errors / fake PMTUD** | Spoofed `type 3/11` teardown or tiny-MTU attacks | **Covered (Stage 4 + 7)** — Quoted inner IP/L4 header check (inner src IP == outer local dst IP, TCP/UDP/ICMP plus Fragment Header `44` for ICMPv6, nonzero ports) + 200 PPS Error bucket + 20 PPS per-IP cap |
@@ -139,7 +139,7 @@ For example, 10 pure SYNs and 6 Initials in one source window exceed the 15 PPS 
 ### Cache Soft Caps & Rule Ordering
 
 * **1-second window & frame length**: Rate windows span 1 second (including the current packet), and BPS counts the full XDP frame length including headers (`bpf_xdp_get_buff_len(ctx)`).
-* **Headroom for downloads & NAT**: Default cache soft caps are `20,000 PPS / 100 Mbps` per flow and `30,000 PPS / 200 Mbps` per IP. High-speed VPS → client downloads (e.g. 1 Gbps) can still generate `20,000–40,000` PPS of inbound TCP ACKs despite low ingress BPS—leave PPS headroom in `ALLOW_CACHE_MAX_*_PPS` and custom `flow_pps`/`ip_pps` rules. Verified outbound TCP and connected UDP replies bypass inbound counters entirely.
+* **Headroom for downloads & NAT**: Default cache soft caps are `20,000 PPS / 100 Mbps` per flow and `30,000 PPS / 200 Mbps` per IP. High-speed VPS → client downloads (e.g. 1 Gbps) can still generate `20,000–40,000 PPS` of inbound TCP ACKs despite low ingress BPS—leave PPS headroom in `ALLOW_CACHE_MAX_*_PPS` and custom `flow_pps`/`ip_pps` rules. Verified outbound TCP and connected UDP replies bypass inbound counters entirely.
 * **Strict `>` vs inclusive `>=`**: A cache hit skips Stage 7 rules even at the exact `ALLOW_CACHE_MAX_*` limit; exceeding (`>`) a nonzero soft cap forces eviction and rescan (`0` disables that check). Dynamic rule thresholds match at `>=`, so to enforce a lower custom rate limit (e.g. 50 Mbps) on cached flows, lower the corresponding `ALLOW_CACHE_MAX_*` below it or set `allow_time = 0` on overlapping ALLOW rules.
 * **Recommended order**: Explicit `src_ip` ALLOW → rate-limit DROP → service ALLOW (`allow_time = 300`) → PMTUD ICMP → catch-all DROP (recommended `block_time = 0`). Conditions within one rule are ANDed; use separate rules for OR. Start with `block_time = 0` to observe before enabling bans (even a flow-rate DROP with `block_time > 0` bans the entire source IP on the first hit).
 
@@ -188,7 +188,7 @@ Scoring does not emit a log for each point. Each counted packet has one verdict.
 
 ### `block_time` / `allow_time` Interaction Matrix
 
-The ALLOW rows describe ordinary service rules. Explicit source ALLOW (IPv4 prefix length above zero or an IPv6 source match) returns early in Stage 7.5, skipping socket checks and retaining NORMAL. Other cache conditions still apply.
+The ALLOW rows describe ordinary service rules. Explicit source ALLOW (IPv4 prefix length above zero or an IPv6 source match, and no rate-limit condition) returns early in Stage 7.5, skipping socket checks and retaining NORMAL. Other cache conditions still apply.
 
 | Rule setting | Caching & shields | Automatic guards triggered / skipped |
 |---|---|---|

@@ -371,7 +371,7 @@ Flow rates key on source IP, both ports and protocol. Cache keys add destination
 
 [prog.c](../src/xdp/prog.c) · [rule.c](../src/xdp/utils/rule.c) · [stage7.h](../src/xdp/utils/stage7.h)
 
-Stop at the first missing, unset or matching slot. Rate minima and length/TTL bounds are inclusive. IPv4 uses CIDR, IPv6 exact addresses, traffic class and hop limit. Match TCP, else UDP, else ICMP if enabled. `matched_id` is `config_idx`. Explicit source requires IPv4 prefix >0 or an IPv6 source predicate. Deferred traffic uses only this ALLOW exception. Default confirmation requires hard excess in consecutive source windows ≥1000 ms apart. A failed write attempts claim rollback, cancellation or a non-blockable source falls back to soft drop. Stage 7.3 clears only inbound expiry.
+Stop at the first missing, unset or matching slot. Rate minima and length/TTL bounds are inclusive. IPv4 uses CIDR, IPv6 exact addresses, traffic class and hop limit. Match TCP, else UDP, else ICMP if enabled. `matched_id` is `config_idx`. Explicit source requires IPv4 prefix >0 or an IPv6 source predicate. Deferred traffic uses only this ALLOW exception. Default confirmation requires hard excess in consecutive source windows ≥1000 ms apart. A failed write or non-blockable source attempts claim rollback; cancellation or a non-blockable source falls back to soft drop. Stage 7.3 clears only inbound expiry.
 
 `RULE_IS_EXPLICIT_SRC_ALLOW` requires a match, a nonzero action, an explicit source condition, and no rate-limit condition (`!has_rl`). Deferred UDP uses it in 7.2 and returns there. The ordinary path saves the result in 7.3 for use in 7.5.
 

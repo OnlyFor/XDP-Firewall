@@ -185,7 +185,7 @@ AUTO_TUNE_SYSCTL ?= 1
 FORCE_UNIT ?= 0
 
 # Flags.
-# BPF ISA v4 requires Linux 6.6+ and Clang/LLVM 18+; override with `make xdp BPF_CPU=v3` for older kernels (5.3+).
+# BPF ISA v4 requires Linux 6.6+ and Clang/LLVM 18+; override with `make xdp BPF_CPU=v3` for older kernels (Linux 5.18+).
 BPF_CPU ?= v4
 X86_FLAGS := $(if $(filter x86,$(ARCH)),-mprefer-vector-width=256)
 FLAGS = -g0 -O3 -ffast-math $(CPU_FLAGS) -flto -falign-functions=32 -falign-loops=32 $(X86_FLAGS) -DXDPFW_MEM_TIER=$(MEM_TIER_ID) -DABUSE_PROFILE=$(ABUSE_PROFILE_ID) $(OUTBOUND_PORT_FLAGS)

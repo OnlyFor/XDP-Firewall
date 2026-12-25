@@ -41,7 +41,7 @@ XDP Firewall uses two configuration layers:
 * With `strict_attach = true`, a missing interface triggers exit `75` (`EX_TEMPFAIL`) before address validation. With the default best-effort setting (`strict_attach = false`), the loader can start on a subset of interfaces and retries via exit `75` when none resolve. If an unmatched family has only link-local addresses or no addresses at all, startup exits with status `75`; a family with non-link-local addresses but no match causes a configuration error. The loader does not follow DHCP/SLAAC lease changes automatically.
 * For default-deny policies, place the PMTUD examples in [`xdpfw.conf.example`](../xdpfw.conf.example) (IPv4 `type 3, code 4`; IPv6 `type 2, code 0`) before the final DROP and replace each destination with your local address—otherwise Stage 1's fragment drop can cause MTU blackholes where handshakes succeed but large payloads stall. The TCP/UDP outbound bypass does not cover ICMP errors.
 
-### Filter Object
+### Filter Object (`filters`)
 
 | Name | Type | Default | Description |
 | ---- | ---- | ------- | ----------- |
