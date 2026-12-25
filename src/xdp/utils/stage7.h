@@ -87,12 +87,18 @@ static __always_inline int port_scan_strike_update(void *map, const void *key, u
 
 static __noinline int port_scan_strike4(u32 src_ip, u16 dport_host, u64 now)
 {
+#ifdef ENABLE_FILTERS
+    if (is_trusted_src4(src_ip)) return 0;
+#endif
     return port_scan_strike_update(&map_port_scan, &src_ip, dport_host, now);
 }
 
 #ifdef ENABLE_IPV6
 static __noinline int port_scan_strike6(const u128 *src_ip6, u16 dport_host, u64 now)
 {
+#ifdef ENABLE_FILTERS
+    if (is_trusted_src6(src_ip6)) return 0;
+#endif
     return port_scan_strike_update(&map_port_scan6, src_ip6, dport_host, now);
 }
 #endif
@@ -122,7 +128,14 @@ static __always_inline int scan_drop(stats_t *stats, struct iphdr *iph, struct i
                                                      ntohs(src_port), port, PORT_SCAN_STRIKES,
                                                      get_scanner_block_time(PORT_SCAN_BLOCK_TIME),
                                                      XDP_REASON_DROP_PORT_SCAN, BAN_IGNORE_SHIELD);
-    if (result == BLOCK_NON_BLOCKABLE) return 0;
+    if (result == BLOCK_NON_BLOCKABLE)
+    {
+        if (iph) bpf_map_delete_elem(&map_port_scan, &iph->saddr);
+#ifdef ENABLE_IPV6
+        else if (iph6) bpf_map_delete_elem(&map_port_scan6, src_ip6);
+#endif
+        return 0;
+    }
     int applied = BLOCK_RESULT_IS_APPLIED(result);
     if (applied)
     {

@@ -45,7 +45,7 @@ struct rule_ctx
 
 #ifdef ENABLE_FILTERS
 // Preserve short-circuit branches at both call sites. Pass a stable rule pointer.
-#define RULE_IS_EXPLICIT_SRC_ALLOW(rule) ((rule)->matched && (rule)->action && (rule)->has_src_ip)
+#define RULE_IS_EXPLICIT_SRC_ALLOW(rule) ((rule)->matched && (rule)->action && (rule)->has_src_ip && !(rule)->has_rl)
 
 static __always_inline long process_rule(u32 idx, void* data);
 #endif

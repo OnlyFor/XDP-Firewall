@@ -1339,6 +1339,109 @@ int main(void)
         }
 #endif
 
+#ifdef ENABLE_ABUSE_STRIKES
+        // 15) Trusted source (map_trusted_ip) must never score in abuse_score4 / sock_ops empty_conn
+        //     or port_scan_strike4, and stale saturated entries must not trap it in a 250ms drop loop.
+        {
+            u32 tr_src = htonl(0xC63364C1u);
+            u32 tr_dst = htonl(0xCB007101u);
+            lpm_trie_key_t tk = {.prefix_len = 32, .data = tr_src};
+            mock_reset_trusted_ips();
+            mock_trusted_ip[0] = (typeof(mock_trusted_ip[0])){.used = 1, .key = tk, .val = 1};
+            mock_reset_allow_ip();
+            mock_reset_abuse();
+            mock_time_ns += 10ULL * NANO_TO_SEC;
+
+            // a) Trusted source hitting malformed QUIC drops without scoring or banning.
+#ifdef ENABLE_QUIC_PREFILTER
+            _Alignas(8) u8 tq_buf[2 + sizeof(struct ethhdr) + sizeof(struct iphdr) + sizeof(struct udphdr) + 8] = {0};
+            u8 *tq = tq_buf + 2;
+            struct ethhdr *tqe = (struct ethhdr *)tq;
+            struct iphdr *tqi = (struct iphdr *)(tqe + 1);
+            struct udphdr *tqu = (struct udphdr *)(tqi + 1);
+            tqe->h_proto = htons(ETH_P_IP);
+            tqi->version = 4; tqi->ihl = 5; tqi->ttl = 64; tqi->protocol = IPPROTO_UDP;
+            tqi->tot_len = htons(sizeof(*tqi) + sizeof(*tqu) + 8);
+            tqi->saddr = tr_src; tqi->daddr = tr_dst;
+            tqu->source = htons(54321); tqu->dest = htons(443);
+            tqu->len = htons(sizeof(*tqu) + 8);
+            size_t tq_len = sizeof(*tqe) + sizeof(*tqi) + sizeof(*tqu) + 8;
+
+            u64 ab_fail_before = counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE_FAILED];
+            int blk_before = mock_block_updates;
+            for (int k = 0; k < 6; k++) assert(run(tq, tq_len) == XDP_DROP);
+            assert(!lookup(&map_abuse, &tr_src));
+            assert(mock_block_updates == blk_before);
+            assert(counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE_FAILED] == ab_fail_before);
+#endif
+
+            // b) sock_ops empty closes from trusted source never score or revoke inbound shield.
+#ifdef ENABLE_ABUSE_EMPTY_CONN
+            assert(!bpf_map_update_elem(&map_allow_ip, &tr_src,
+                   &(shield_value_t){.inbound = {.expires = mock_time_ns + 60ULL * NANO_TO_SEC, .generation = 1}}, BPF_ANY));
+            struct bpf_sock_ops sk_tr = {
+                .op = BPF_SOCK_OPS_STATE_CB,
+                .family = 2,
+                .remote_ip4 = tr_src,
+                .args = { BPF_TCP_ESTABLISHED, BPF_TCP_CLOSE },
+                .bytes_received = 0,
+                .bytes_acked = 0,
+                .is_fullsock = 1,
+            };
+            for (int k = 0; k < 6; k++)
+            {
+                mock_time_ns += 2ULL * NANO_TO_SEC + 1000;
+                assert(xdpfw_sockops(&sk_tr) == 1);
+            }
+            assert(!lookup(&map_abuse, &tr_src));
+            shield_value_t *tr_sh = lookup(&map_allow_ip, &tr_src);
+            assert(tr_sh && tr_sh->inbound.expires > mock_time_ns);
+#endif
+
+            // c) Trusted source probing 4 closed ports never triggers PORT_SCAN or 250ms retry loop.
+#ifdef ENABLE_PORT_SCAN_STRIKES
+            _Alignas(8) u8 ts_buf[2 + sizeof(struct ethhdr) + sizeof(struct iphdr) + sizeof(struct tcphdr) + 8] = {0};
+            u8 *ts = ts_buf + 2;
+            struct ethhdr *tse = (struct ethhdr *)ts;
+            struct iphdr *tsi = (struct iphdr *)(tse + 1);
+            struct tcphdr *tst = (struct tcphdr *)(tsi + 1);
+            tse->h_proto = htons(ETH_P_IP);
+            tsi->version = 4; tsi->ihl = 5; tsi->ttl = 64; tsi->protocol = IPPROTO_TCP;
+            tsi->tot_len = htons(sizeof(*tsi) + 28);
+            tsi->saddr = tr_src; tsi->daddr = tr_dst;
+            tst->source = htons(55001); tst->doff = 7; tst->syn = 1; tst->window = htons(65535);
+            static const u8 tr_syn_opts[8] = {2, 4, 5, 180, 4, 2, 1, 1};
+            memcpy((u8 *)(tst + 1), tr_syn_opts, sizeof(tr_syn_opts));
+            size_t ts_len = sizeof(*tse) + sizeof(*tsi) + 28;
+
+            filter = (filter_t){.set = 1, .action = 0, .block_time = 0};
+            mock_has_sock = 0;
+            u64 ps_before = counters.cnt[XDP_REASON_DROP_PORT_SCAN];
+            u64 psf_before = counters.cnt[XDP_REASON_DROP_PORT_SCAN_FAILED];
+            int ps_blk_before = mock_block_updates;
+            for (u16 p = 9001; p <= 9005; p++)
+            {
+                tst->dest = htons(p);
+                assert(run(ts, ts_len) == XDP_DROP);
+            }
+            assert(counters.cnt[XDP_REASON_DROP_PORT_SCAN] == ps_before);
+            assert(counters.cnt[XDP_REASON_DROP_PORT_SCAN_FAILED] == psf_before);
+            assert(mock_block_updates == ps_blk_before);
+#endif
+
+            // d) RULE_IS_EXPLICIT_SRC_ALLOW requires !has_rl.
+            rule_ctx_t rc_check = {.matched = 1, .action = 1, .has_src_ip = 1, .has_rl = 0};
+            assert(RULE_IS_EXPLICIT_SRC_ALLOW(&rc_check));
+            rc_check.has_rl = 1;
+            assert(!RULE_IS_EXPLICIT_SRC_ALLOW(&rc_check));
+
+            mock_reset_trusted_ips();
+            mock_reset_abuse();
+            mock_reset_allow_ip();
+            mock_has_sock = 0;
+        }
+#endif
+
         filter = (filter_t){0};
     }
 

@@ -579,6 +579,9 @@ static __always_inline int abuse_strike_update(void *map, const void *key, u32 w
 static __noinline int abuse_score4(u32 saddr, u32 weight_and_syn, u64 now)
 {
     if (is_non_blockable_src4(saddr)) return 0;
+#ifdef ENABLE_FILTERS
+    if (is_trusted_src4(saddr)) return 0;
+#endif
     if (!(weight_and_syn & ABUSE_IGNORE_SHIELD) && is_peer_shielded(&map_allow_ip, &saddr, now)) return 0;
     return abuse_strike_update(&map_abuse, &saddr, weight_and_syn & ~ABUSE_IGNORE_SHIELD, now);
 }
@@ -589,7 +592,12 @@ static __noinline int abuse_ban4(u64 addrs, u64 now, u64 ports_proto_len, int sc
     u32 block_time = get_abuse_cfg().block_time;
     u64 block_sec_reason = pack_ban_reason4(XDP_REASON_DROP_ABUSE_STRIKE, block_time);
     enum block_result result = block_src4_with_log(addrs, now, ports_proto_len, (u64)score, block_sec_reason);
-    if (result == BLOCK_SHIELDED || result == BLOCK_NON_BLOCKABLE) return 0;
+    if (result == BLOCK_SHIELDED) return 0;
+    if (result == BLOCK_NON_BLOCKABLE)
+    {
+        bpf_map_delete_elem(&map_abuse, &saddr);
+        return 0;
+    }
     if (BLOCK_RESULT_IS_APPLIED(result))
     {
         bpf_map_delete_elem(&map_abuse, &saddr);
@@ -602,6 +610,9 @@ static __noinline int abuse_ban4(u64 addrs, u64 now, u64 ports_proto_len, int sc
 static __noinline int abuse_score6(const u128 *src_ip6, u32 weight_and_syn, u64 now)
 {
     if (is_non_blockable_src6(src_ip6)) return 0;
+#ifdef ENABLE_FILTERS
+    if (is_trusted_src6(src_ip6)) return 0;
+#endif
     if (!(weight_and_syn & ABUSE_IGNORE_SHIELD) && is_peer_shielded(&map_allow_ip6, src_ip6, now)) return 0;
     return abuse_strike_update(&map_abuse6, src_ip6, weight_and_syn & ~ABUSE_IGNORE_SHIELD, now);
 }
@@ -612,7 +623,12 @@ static __noinline int abuse_ban6(const u128 *src_ip6, const u128 *dst_ip6, u64 n
     u32 block_time = get_abuse_cfg().block_time;
     u64 pps_sec_reason = pack_ban_reason6(XDP_REASON_DROP_ABUSE_STRIKE, BAN_SEC24(block_time), (u32)score);
     enum block_result result = block_src6_with_log(src_ip6, dst_ip6, now, ports_proto_len, pps_sec_reason);
-    if (result == BLOCK_SHIELDED || result == BLOCK_NON_BLOCKABLE) return 0;
+    if (result == BLOCK_SHIELDED) return 0;
+    if (result == BLOCK_NON_BLOCKABLE)
+    {
+        bpf_map_delete_elem(&map_abuse6, src_ip6);
+        return 0;
+    }
     if (BLOCK_RESULT_IS_APPLIED(result))
     {
         bpf_map_delete_elem(&map_abuse6, src_ip6);
@@ -695,6 +711,16 @@ static __always_inline void abuse_empty_conn_impl(void *map, void *shield_map, c
         abuse_refund_empty(bpf_map_lookup_elem(map, key), now, ABUSE_WEIGHT_EMPTY_CONN);
         return;
     }
+#ifdef ENABLE_FILTERS
+#ifdef ENABLE_IPV6
+    if (shield_map == &map_allow_ip6)
+    {
+        if (is_trusted_src6((const u128 *)key)) return;
+    }
+    else
+#endif
+    if (is_trusted_src4(*(const u32 *)key)) return;
+#endif
 
     int score = abuse_strike_update(map, key, (2U << 16) | ABUSE_WEIGHT_EMPTY_CONN, now);
     if (score > 0)
