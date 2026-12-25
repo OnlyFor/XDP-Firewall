@@ -139,7 +139,7 @@
 
 | 目录 / 文件 | 职责说明 |
 |---|---|
-| **[`scripts/`](../../scripts/)** | 宿主机预检、sysctl 自动调优与构建封装脚本（说明见 [`scripts/README.md`](../../scripts/README.md)）：<br>• `check-host.sh` — `make check-host` 调用的只读环境预检脚本。<br>• `xdpfw-port-tune.sh` — 经 `make port-tune` 写入 `src/common/config.h` 编译期默认值生成 `build/xdpfw-port-tune`，再由 `make install` 安装为 `/usr/bin/xdpfw-port-tune`（并接入 `systemd` `ExecStartPre`），自动配置并持久化出站端口与 TCP `TIME_WAIT` 参数。<br>• `build.sh`、`install.sh`、`clean.sh`、`objdump.sh`、`libxdp_build.sh`、`libxdp_install.sh`、`libxdp_clean.sh` — `Makefile` 目标的封装脚本（供根目录 `install.sh` 调用）。 |
+| **[`scripts/`](../../scripts/)** | 宿主机预检、sysctl 自动调优与构建封装脚本（说明见 [`scripts/README.md`](../../scripts/README.md)）：<br>• `check-host.sh` — `make check-host` 调用的只读环境预检脚本。<br>• `xdpfw-port-tune.sh` — 经 `make port-tune` 写入预处理后的构建期默认值（来自 `src/common/config.h` 及命令行 `OUTBOUND_PORT_MIN`/`OUTBOUND_PORT_MAX` 覆盖）生成 `build/xdpfw-port-tune`，再由 `make install` 安装为 `/usr/bin/xdpfw-port-tune`（并接入 `systemd` `ExecStartPre`），自动配置并持久化出站端口与 TCP `TIME_WAIT` 参数。<br>• `build.sh`、`install.sh`、`clean.sh`、`objdump.sh`、`libxdp_build.sh`、`libxdp_install.sh`、`libxdp_clean.sh` — `Makefile` 目标的封装脚本（供根目录 `install.sh` 调用）。 |
 | **[`other/`](../../other/)** | `make install` 使用的系统部署模板：<br>• `xdpfw.service` — `systemd` 服务单元（`Type=notify`、`RuntimeDirectory=xdpfw`、`ExecStartPre=/usr/bin/xdpfw-port-tune`、`ExecStopPost=/usr/bin/xdpfw --cleanup-service`）。<br>• `xdpfw.logrotate` — 日志轮转配置（`create 0640 root root`，配合守护进程 5 秒 inode 自动重开）。 |
 | **[`modules/`](../../modules/)** | 第三方 Git 子模块依赖（`xdp-tools`，内含 `libxdp` 与 `libbpf`，在默认 `LIBXDP_STATIC=1` 静态构建时使用）。 |
 | **[`.github/`](../../.github/)** | GitHub Actions CI 工作流（`workflows/build.yml`、`workflows/run.yml`）与仓库元数据（`FUNDING.yml`）。 |

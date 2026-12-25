@@ -46,7 +46,7 @@ Set `stats_rollup_interval` in `xdpfw.conf` (`0` disables, or `>= 60` seconds; e
 ```
 
 * **Pure userspace, independent baseline**: Maintains its own snapshot independent of `stats_per_second` and `stdout_update_time` (zero BPF or map changes).
-* **Delta vs. occupancy fields**: `pass` (`Allowed + Passed`), `drop`, `rx_pass_b`, `rx_drop_b`, `bans_applied`, `drops`, and `top_drop` (top `STATS_FILTER_TOP_N`, default `8`, 1-based rule indices) are per-window deltas that can be summed directly across rows; **`bans_active` and `ban_cap_pct` are point-in-time occupancy snapshots** (do not sum them across rows).
+* **Delta vs. occupancy fields**: `pass` (`Allowed + Passed`), `drop`, `rx_pass_b`, `rx_drop_b`, `bans_applied`, `drops`, and `top_drop` (top `STATS_FILTER_TOP_N`, default `8`, in descending order by 1-based rule indices) are per-window deltas that can be summed directly across rows; **`bans_active` and `ban_cap_pct` are point-in-time occupancy snapshots** (do not sum them across rows).
 * **Restart- & reload-safe**: Flushes the current bank's deltas right before `SIGHUP` filter bank flips (preventing rule-counter underflow) and flushes the final partial window on clean `SIGTERM`/`SIGINT` shutdown so cross-restart totals are simply the sum of appended rows. (Note: direct `xdpfw-add`/`xdpfw-del` mode 0 edits flip the pinned bank without notifying the daemon to pre-flush, so per-rule `top_drop` deltas from the previous bank between rollup intervals are not flushed, while global `map_stats` totals remain unaffected.)
 * **Rotation & archiving**: `other/xdpfw.logrotate` only rotates `/var/log/xdpfw.log`. Because each rollup opens `stats.log` with `O_APPEND` and closes it immediately after writing, you can archive, `mv`, or externally rotate `stats.log` at any time without `copytruncate` or restarting the daemon.
 
@@ -129,6 +129,8 @@ All reason display names map 1:1 to `XDP_REASON_TABLE` in [`src/common/reasons.h
 
 ### `TCP` Layer (Stage 5 & Stage 7)
 
+*(Parenthetical `+3` / `+2` abuse scores below are the default `ABUSE_WEIGHT_*` macros in `src/common/config.h` when `ENABLE_ABUSE_STRIKES` is active.)*
+
 | Reason Name | Meaning |
 |---|---|
 | `TCP_MALFORMED` | Truncated TCP header, invalid `doff`, or IPv4 options (`ihl != 5`). |
@@ -143,7 +145,7 @@ All reason display names map 1:1 to `XDP_REASON_TABLE` in [`src/common/reasons.h
 | `TCP_SYN_IP_SOFT` / `TCP_SYN_IP_RL` | Exceeded Stage 7 per-IP handshake soft (drop-only) or hard (drop + `300s` ban) cap. |
 | `TCP_NULL_SCAN` | All TCP flags cleared (`0x00`). |
 | `TCP_STEALTH_SCAN` | Stealth scan flag patterns (e.g. FIN-only, Xmas `FIN+PSH+URG`). |
-| `TCP_BAD_FLAGS` / `TCP_BAD_CWR` | Other illegal TCP flag combinations, invalid CWR/ECE usage, or reserved/reflected AccECN `SYN+ACK` ACE `101`/`111`. |
+| `TCP_BAD_FLAGS` / `TCP_BAD_CWR` | Other illegal TCP flag combinations, invalid CWR/ECE usage, or reserved/reflected AccECN `SYN+ACK` ACE `101`/`111` (when `ENABLE_OUTBOUND_BYPASS` is disabled, all `SYN+ACK` packets with `CWR` or `AE` set are dropped here). |
 | `TCP_NO_SOCK` | Stage 7 orphan TCP packet with no matching host socket (non-ACK orphan or ACK over global 100 PPS budget; `+2` abuse). |
 
 ### `UDP` Layer (Stage 6 & Fast Path)
@@ -168,7 +170,7 @@ All reason display names map 1:1 to `XDP_REASON_TABLE` in [`src/common/reasons.h
 | Reason Name | Meaning |
 |---|---|
 | `FILTER_DROP` | Dropped by a Stage 7 dynamic `action = 0` rule (with `[#i:N]` per-rule breakdown). |
-| `FILTER_SHIELDED` | Dropped by a Stage 7 `block_time > 0` DROP rule on an outbound-shielded source (dropped without banning). |
+| `FILTER_SHIELDED` | Dropped by a Stage 7 `block_time > 0` DROP rule on an outbound ephemeral port for an outbound-shielded source (dropped without banning). |
 | `FILTER_BLOCK_FAILED` | Stage 7 DROP rule attempted a ban write that failed (guard busy / map full). |
 | `PORT_SCAN` / `PORT_SCAN_FAILED` | Escalated to ban by cross-protocol `PORT_SCAN` (or failed ban write, 250 ms retry backoff). Under single-verdict accounting, the triggering packet is counted here rather than in per-rule `FILTER_DROP`. |
 | `ABUSE_STRIKE` / `ABUSE_STRIKE_FAILED` | Escalated to ban by composite `map_abuse` score (or failed ban write, 250 ms retry backoff). |

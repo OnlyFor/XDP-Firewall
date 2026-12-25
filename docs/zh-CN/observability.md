@@ -46,7 +46,7 @@
 ```
 
 * **纯用户态、独立基线**：维护独立于 `stats_per_second` 与 `stdout_update_time` 的增量快照（0 BPF 改动、0 新增 Map）。
-* **增量字段 vs 水位快照**：`pass`（=`Allowed + Passed`）、`drop`、`rx_pass_b`、`rx_drop_b`、`bans_applied`、`drops` 以及 `top_drop`（按 `STATS_FILTER_TOP_N` 默认前 8 条降序输出 1-based 原始序号）均为窗口增量，可直接按行相加；**`bans_active` 与 `ban_cap_pct` 是当前活跃封禁水位快照，汇总时不要相加**。
+* **增量字段 vs 水位快照**：`pass`（=`Allowed + Passed`）、`drop`、`rx_pass_b`、`rx_drop_b`、`bans_applied`、`drops` 以及 `top_drop`（按 `STATS_FILTER_TOP_N` 默认前 `8` 条降序输出 1-based 原始序号）均为窗口增量，可直接按行相加；**`bans_active` 与 `ban_cap_pct` 是当前活跃封禁水位快照，汇总时不要相加**。
 * **跨重载与跨重启连续**：`SIGHUP` 规则翻代切 bank 前自动结算当前 bank 增量（防分规则计数下溢），`SIGTERM`/`SIGINT` 优雅停服时自动刷出最后未满周期的残余增量，直接按行累加即可得到跨重启/跨天汇总。（注：`xdpfw-add`/`xdpfw-del` 模式 0 直接切 pinned bank 时不通知守护进程提前刷盘，因此两个 rollup 周期之间旧 bank 尚未落盘的单规则 `top_drop` 增量会被跳过，全局 `map_stats` 包/字节总数不受影响。）
 * **轮转与归档**：`other/xdpfw.logrotate` 仅轮转 `/var/log/xdpfw.log`。由于每次刷盘均以 `O_APPEND` 打开 `stats.log` 并在写入后立即关闭，如需归档、`mv` 或单独配 `logrotate` 直接操作即可，无需 `copytruncate` 也无需重启服务。
 
@@ -129,6 +129,8 @@
 
 ### `TCP` 层（Stage 5 & Stage 7）
 
+*（下表中括号内的 `+3` / `+2` 异常分均为开启 `ENABLE_ABUSE_STRIKES` 时 `src/common/config.h` 的默认 `ABUSE_WEIGHT_*` 权重。）*
+
 | 原因码名称 | 含义 |
 |---|---|
 | `TCP_MALFORMED` | 截断 TCP 头、非法 `doff` 或携带 IPv4 选项（`ihl != 5`）。 |
@@ -143,7 +145,7 @@
 | `TCP_SYN_IP_SOFT` / `TCP_SYN_IP_RL` | 超过 Stage 7 单 IP 握手软上限（只丢）或硬上限（丢包并封 `300s`）。 |
 | `TCP_NULL_SCAN` | 全零 TCP 标志位（`0x00`）。 |
 | `TCP_STEALTH_SCAN` | 隐蔽扫描标志组合（如纯 FIN、Xmas `FIN+PSH+URG`）。 |
-| `TCP_BAD_FLAGS` / `TCP_BAD_CWR` | 其他非法 TCP 标志组合、异常 CWR/ECE 置位，或保留/反射 AccECN `SYN+ACK` ACE `101`/`111`。 |
+| `TCP_BAD_FLAGS` / `TCP_BAD_CWR` | 其他非法 TCP 标志组合、异常 CWR/ECE 置位，或保留/反射 AccECN `SYN+ACK` ACE `101`/`111`（关闭 `ENABLE_OUTBOUND_BYPASS` 时此处会丢弃所有置位 `CWR` 或 `AE` 的 `SYN+ACK`）。 |
 | `TCP_NO_SOCK` | Stage 7 无匹配宿主机 socket 的孤儿 TCP 包（非 ACK 孤儿或超出全局 100 PPS 预算的 ACK，记 `+2` 异常分）。 |
 
 ### `UDP` 层（Stage 6 & Fast Path）
@@ -168,7 +170,7 @@
 | 原因码名称 | 含义 |
 |---|---|
 | `FILTER_DROP` | 命中 Stage 7 动态 `action = 0` 规则丢弃（附 `[#i:N]` 分规则明细）。 |
-| `FILTER_SHIELDED` | Stage 7 `block_time > 0` 规则命中带出站护盾的源（仅丢包不封禁）。 |
+| `FILTER_SHIELDED` | Stage 7 `block_time > 0` 规则在出站临时端口上命中带出站护盾的源（仅丢包不封禁）。 |
 | `FILTER_BLOCK_FAILED` | Stage 7 DROP 规则尝试写入封禁失败（写锁忙或表满）。 |
 | `PORT_SCAN` / `PORT_SCAN_FAILED` | 跨协议 `PORT_SCAN` 升级封禁（或写封禁失败，进入 250 ms 退避）。按单判决守恒口径，触发封禁的最后一包计入此处而非单规则 `FILTER_DROP`。 |
 | `ABUSE_STRIKE` / `ABUSE_STRIKE_FAILED` | 综合 `map_abuse` 异常积分升级封禁（或写封禁失败，进入 250 ms 退避）。 |

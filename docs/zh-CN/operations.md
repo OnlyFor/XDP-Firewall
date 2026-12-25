@@ -55,7 +55,7 @@
 | **出站迟到回包触发末尾默认拒绝误封** | 末尾默认拒绝设了 `block_time > 0` 且前面缺少 `42000-43999` 非封禁兜底 | 将末尾默认拒绝改为 `block_time = 0`（扫描器仍会自动升级 `PORT_SCAN` 长封禁），并在其前加上 `42000-43999` 非封禁规则隔离日志 |
 | **IPsec (ESP/AH)、GRE、SCTP 或 802.1Q VLAN 被丢弃** | Stage 3 仅放行直连 TCP、UDP 和同族 ICMP（`L3_PROTO`） | 超出宿主机 TCP/UDP/ICMP 防护定位（注：WireGuard 走纯 UDP，完全不受影响） |
 | **代理出口 / 爬虫 / Webhook 主机不希望给主动出站对端授信** | 默认 `OUTBOUND_BYPASS_ALLOW_IP_TIME = 300` 会给主动出站对端授予 300s `outbound_expires` 护盾（放宽 SYN 冷启动软限并豁免 `HALF_SYN`/孤儿计分） | 在 `src/common/config.h` 中将 `OUTBOUND_BYPASS_ALLOW_IP_TIME` 设为 `0` 并重编，开启“纯出站旁路、不授予 IP 护盾”模式 |
-| **内网 / 云 VPC / CGNAT 来源只丢包不自动封禁** | `is_non_blockable_src4/6` 刻意排除 RFC1918（`10/8`、`172.16/12`、`192.168/16`）、CGNAT（`100.64/10`）、链路本地、ULA（`fc00::/7`）与本机地址，防止内网或云元数据地址被误封锁死 | 属于有意护栏；相关报文仍会被前置过滤与 Stage 7 规则正常丢弃（如需拦截特定内网源，请使用显式 `DROP` 规则或 `ip_drop_ranges`） |
+| **内网 / 云 VPC / CGNAT 来源只丢包不自动封禁** | `is_non_blockable_src4/6` 刻意排除 RFC1918（`10/8`、`172.16/12`、`192.168/16`）、CGNAT（`100.64/10`）、链路本地、ULA（`fc00::/7`）与本机地址免入 `map_block*`，防止内网或云元数据地址被误封锁死 | 属于有意护栏；相关报文仍会被前置过滤与 Stage 7 规则正常丢弃（如需拦截特定内网源，请使用显式 `DROP` 规则或 `ip_drop_ranges`） |
 
 ## 升级、systemd 与日志轮转
 
@@ -68,7 +68,7 @@
 * **崩溃兜底**：unit 使用 `RuntimeDirectory=xdpfw` 与 `ExecStopPost=/usr/bin/xdpfw --cleanup-service`，仅在异常崩溃或卸载不完整时校验程序及其私有统计 map（`stats_id`）后再经 libxdp 精确清理。
 * **`sock_ops` 链接固定**：挂载成功后 `xdpfw_sockops` 固定在 `/sys/fs/bpf/xdpfw/sockops_link_<stats_map_id>`（不受 `pin_maps` 控制）。启动后可通过 `systemctl status xdpfw` 检查是否存在 `sock_ops disabled`，并通过 `journalctl -u xdpfw -b` 排查启动告警。
 * **启动通知与重试**：unit 使用 `Type=notify`（等待 `READY=1`），异常退出及退出码 `75`（等待地址/网卡就绪）均按 `RestartSec=5s` 重试（120 秒内最多 15 次），并设 `OOMScoreAdjust=-500` 与 `TimeoutStopSec=30s`。
-* **日志与轮转**：unit 默认 `StandardOutput=null`、`StandardError=journal`（若想用 `journalctl` 查看事件与 `[STATS]`，请改为 `StandardOutput=journal` 并设 `log_file = "";`）。自带的 [`other/xdpfw.logrotate`](../../other/xdpfw.logrotate) 仅轮转 `/var/log/xdpfw.log` 并默认使用 `create 0640 root root`，由 daemon 自动检测 inode 变化并重开日志文件（仅在重定向 stdout 写日志时才需要 `copytruncate`）。若启用了 `stats_rollup_interval`，`/var/lib/xdpfw-state/<instance>/stats.log` 每次刷盘按 `O_APPEND` 打开后立即关闭，可按需独立归档或轮转。
+* **日志与轮转**：unit 默认 `StandardOutput=null`、`StandardError=journal`（若想用 `journalctl -u xdpfw` 查看事件与 `[STATS]`，请改为 `StandardOutput=journal` 并设 `log_file = "";`）。自带的 [`other/xdpfw.logrotate`](../../other/xdpfw.logrotate) 仅轮转 `/var/log/xdpfw.log` 并默认使用 `create 0640 root root`，由 daemon 自动检测 inode 变化并重开日志文件（仅在重定向 stdout 写日志时才需要 `copytruncate`）。若启用了 `stats_rollup_interval`，`/var/lib/xdpfw-state/<instance>/stats.log` 每次刷盘按 `O_APPEND` 打开后立即关闭，可按需独立归档或轮转。
 
 ### 热重载与封禁快照
 
@@ -180,7 +180,7 @@ sudo xdpfw-del -m 3 --prefix-stats
 ### XDP 能联动下游防火墙或应用层拒连（NGINX 444、Fail2Ban、`iptables`/`nftables`/`ufw`/WAF 等）吗？
 可以——XDP 无需解密应用层载荷，两套互补的 `sock_ops` 机制就能把**任意**本地防火墙、反代、WAF 或 IPS 触发的持续拒连自动提权到 Stage 2 XDP 封禁：
 
-* **应用层直接断连 / 极短回包（`ENABLE_ABUSE_EMPTY_CONN`，由 `src/common/config.h` 中 `ABUSE_WEIGHT_EMPTY_CONN > 0` 派生）**：任何反代、WAF 或服务只要在被动 TCP 连接上以“0 字节请求或服务端已确认回复 `<= 16` 字节”结束连接（例如 NGINX `return 444` 为 0 字节、TLS Alert 拒握如 `ssl_reject_handshake` 仅 7 字节，而正常 HTTP/TLS/SSH/SMTP 首包回复均在 20–100+ 字节以上；详见 [架构文档](architecture.md#sock_ops-回调机制)），就会被 `sock_ops` `BPF_TCP_CLOSE` 计 `+2` 分（2s 冷却）。达阈值时撤销入站盾与 UDP 准入。后续报文到达[阶段 7.5A](packet_flow.md) 且积分仍达阈值时才尝试封禁，成功新增或延长封禁后才尝试写 `[ABUSE]` 日志。
+* **应用层直接断连 / 极短回包（`ENABLE_ABUSE_EMPTY_CONN`，由 `src/common/config.h` 中 `ABUSE_WEIGHT_EMPTY_CONN > 0` 派生）**：任何反代、WAF 或服务只要在被动 TCP 连接上以“0 字节请求或服务端已确认回复 `<= 16` 字节”结束连接（例如 NGINX `return 444` 为 0 字节、TLS Alert 拒握如 `ssl_reject_handshake` 仅 7 字节，而正常 HTTP/TLS/SSH/SMTP 首包回复均在 `20–100+` 字节以上；详见 [架构文档](architecture.md#sock_ops-回调机制)），就会被 `sock_ops` `BPF_TCP_CLOSE` 计 `+2` 分（2s 冷却）。达阈值时撤销入站盾与 UDP 准入。后续报文到达[阶段 7.5A](packet_flow.md) 且积分仍达阈值时才尝试封禁，成功新增或延长封禁后才尝试写 `[ABUSE]` 日志。
 * **宿主机防火墙 / IPS `DROP` 或 `REJECT`（`ENABLE_ABUSE_HALF_SYN`，由 `src/common/config.h` 中 `ABUSE_WEIGHT_HALF_SYN > 0` 派生）**：XDP 在 Netfilter `INPUT` 之前执行，由 `iptables`/`nftables`/`ipset`/`ufw`/`firewalld` 或 Fail2Ban 下发的拦截规则只要在握手前丢弃或拒绝发往 `allow_time > 0` 监听端口的纯 SYN，就会导致 `BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB` 永不退还 XDP 侧的 `+2` `HALF_SYN` 半连接分（3s 冷却）——对方重试几次后即自动提权到 Stage 2 XDP 封禁，把后续丢包直接卸载到网卡驱动层。（前提是对应 ALLOW 规则开启了 `allow_time > 0` 且未命中显式 `src_ip` 白名单；Fail2Ban/CrowdSec 亦可直接调用 `xdpfw-add -m 2` 实现首包即封。）
 
 ### 防火墙会跟踪连接状态吗？

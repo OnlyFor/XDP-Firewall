@@ -23,7 +23,7 @@ pin_maps = true;
 
 # Config poll interval in seconds (0 disables polling; SIGHUP still reloads; e.g. 15 for auto-reload).
 # Run `xdpfw --audit -c /etc/xdpfw/xdpfw.conf` before saving/reloading.
-# 自动轮询间隔（秒；0 仅关闭自动检查，仍可用 SIGHUP 重载，常用 15）。保存前建议先运行 xdpfw --audit 检查。
+# 自动轮询间隔（秒；0 仅关闭自动检查，仍可用 SIGHUP 重载，常用 15）。保存前建议先运行 `xdpfw --audit -c /etc/xdpfw/xdpfw.conf` 检查。
 update_time = 0;
 
 # Local IPv4/IPv6 addresses for Stage 0/1/4 ARP/NDP & destination filtering.
@@ -74,7 +74,7 @@ stdout_update_time = 10000;
 # Filter rule notes / 规则编写要点：
 # - Stage 1 drops all IPv4/IPv6 fragments (never bans); Stages 5/6 static junk/amp/QUIC rules run before filters.
 # - Stage 1 丢弃所有 IPv4/IPv6 分片（不封禁）；Stage 5/6 静态垃圾/放大/QUIC 过滤先于下方 filters 执行。
-# - Booleans use true/false, action uses 0 (DROP) or 1 (ALLOW). Default block_time = 0 (DROP) / allow_time = 0 (ALLOW).
+# - Booleans use true/false, action uses 0 (DROP) or 1 (ALLOW). Default block_time = 0 (DROP, generic rules still feed PORT_SCAN) / allow_time = 0 (ALLOW).
 # - 布尔值用 true/false，action 用 0（DROP）或 1（ALLOW）。DROP 默认 block_time = 0（通用规则仍喂给 PORT_SCAN），ALLOW 默认 allow_time = 0。
 # - icmp_type/icmp_code match both families numerically; split IPv4/IPv6 rules with dst_ip / dst_ip6.
 # - icmp_type/icmp_code 按数值匹配双栈，请用 dst_ip / dst_ip6 分开编写（如 type 3 在 v4 为不可达、在 v6 为超时）。

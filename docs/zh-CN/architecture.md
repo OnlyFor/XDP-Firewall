@@ -192,7 +192,7 @@ Stage 4（严格无状态校验 + 全局双桶限速）配合 Stage 7（单 IP �
 
 | 规则与参数 | 缓存与护盾行为 | 触发 / 跳过的自动防护 |
 |---|---|---|
-| **DROP + `block_time > 0`** | 直接写 `map_block` 封 `block_time` 秒（无视入站护盾，仅在未超缓存限的出站端口豁免 `outbound` 护盾） | **跳过 `PORT_SCAN`**；首次封禁时立即写日志 |
+| **DROP + `block_time > 0`** | 直接写 `map_block`/`map_block6` 封 `block_time` 秒（无视入站护盾，仅在未超缓存限的出站端口豁免 `outbound` 护盾） | **跳过 `PORT_SCAN`**；首次封禁时立即写日志 |
 | **DROP + `block_time = 0`** | 只丢包，不直接封禁 | **喂给 `PORT_SCAN`**（前提：无 `src_ip`、无速率条件、有 L4 端口、非出站端口 `OUTBOUND_PORT_MIN..MAX`）；`log = true` 自动每规则每秒最多抽样 1 条 |
 | **ALLOW + `allow_time > 0`**（TCP/UDP） | 已建立 TCP 签发 `map_allow` + `map_allow_ip` 入站护盾；开放 UDP 只签发 `map_allow` + `udp_id`（不签发 IP 护盾） | 启用监听端口 `HALF_SYN` 计分；缓存命中跳过 Stage 7 规则直至超过 `ALLOW_CACHE_MAX_*`；活跃入站护盾放宽 SYN 放行上限（15→40 PPS）并豁免 `HALF_SYN`/孤儿计分（空连满阈值会撤盾），**不豁免** `PORT_SCAN`、`JUNK_PORTS` 与 Stage 5/6 畸形包计分；未监听端口不缓存且仍计入 `PORT_SCAN` |
 | **ALLOW + `allow_time = 0`** | 不签发 `map_allow` 和入站护盾 | 跳过 `HALF_SYN` 计分；每包执行 Stage 7 限速规则；仍排空 `sock_ops` 待落盘封禁并检查未监听端口 `PORT_SCAN` |
@@ -260,7 +260,7 @@ Clang 21+ 编译 v4 可能生成原生 acquire/release 指令（`Makefile` 在 L
 默认构建通过 256 KiB ringbuf 上报事件。每条规则的 `log` 字段仅控制自身事件；端口扫描、异常积分、垃圾端口等独立防护即使所有规则均关闭 `log` 仍会正常上报封禁事件。
 
 * 缓存命中跳过规则日志；新签发的 TCP 缓存准入可立即记录，其余符合条件的 ALLOW（含 UDP 缓存填充）按每规则槽位每秒最多抽样 1 条。
-* 软丢弃（`block_time = 0`）、带护盾丢弃及不可封禁源/`map_trusted_ip*` 受信源丢弃共享每规则槽位每秒 1 条抽样（跨 IPv4/IPv6）；封禁写入失败有独立的每秒 1 条窗口；出站旁路日志独立使用 `map_outbound_log`。
+* 软丢弃（`block_time = 0`）、带护盾丢弃及不可封禁源/`map_trusted_ip*` 受信源丢弃共享每规则槽位每秒 1 条抽样（跨 IPv4/IPv6）；封禁写入失败有独立的每秒 1 条窗口；出站旁路日志独立使用 `map_outbound_log`/`map_outbound_log6`。
 * 已被更长封禁覆盖的重复触发不会重复打事件；主动抽样不会增加 `Logs dropped`。
 * 正常停服或启动回滚时，loader 会先卸载 XDP 再排空队列中的残余事件（上限 4,096 条）；强杀（`SIGKILL`/OOM）可能丢失尚未刷盘的缓冲事件。
 * 事件日志没有全局总速率上限，繁忙主机请监控磁盘占用；编译期在 `src/common/config.h` 中注释 `ENABLE_FILTER_LOGGING` 可彻底关闭事件日志。

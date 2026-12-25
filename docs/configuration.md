@@ -16,7 +16,7 @@ XDP Firewall uses two configuration layers:
 | `verbose` | int | `2` | Logging verbosity (`>= 0`). Use 5 or higher for LibBPF diagnostics at startup. |
 | `log_file` | string | `/var/log/xdpfw.log` | Log file path. Empty string (`""`) disables file logging. |
 | `interface` | string \| list of strings | `NULL` | One interface name or an ordered list of up to six names by default. Required for startup unless overridden with `-i`. Changing requires restart. |
-| `abuse_profile` | string | Build preset (`balanced` by default) | Reloadable. Choose `relaxed`, `balanced` or `strict`. Omit to use compiled settings (CLI config saves omit this key unless explicitly configured). |
+| `abuse_profile` | string | Build preset (`balanced` by default) | Reloadable. Choose `"relaxed"`, `"balanced"` or `"strict"`. Omit to use compiled settings (CLI config saves omit this key unless explicitly configured). |
 | `strict_attach` | bool | `false` | Require all distinct interface indices at startup; failed attach rolls back earlier attachments. Changing requires restart. |
 | `pin_maps` | bool | `true` | Pins CLI maps under `/sys/fs/bpf/xdpfw/`. The `sock_ops` callback has its own link pin. Changing requires restart. |
 | `block_snapshot_interval` | int | `600` | Seconds between periodic snapshots (`>= 0`, reloadable). `0` disables the timer. |
@@ -36,9 +36,9 @@ XDP Firewall uses two configuration layers:
 #### Local Address Validation
 
 * The rule banks, policy selector, local address maps, ARP/NDP switches and optional IPv4 deny trie use `BPF_F_RDONLY_PROG`. XDP can only read these maps; userspace can still publish updates where supported. The separate `.rodata.cfg` address snapshot stays fixed until restart.
-* Before attaching, the loader checks each nonempty local address list against the target interfaces. For a secondary IPv4 address labeled `eth0:1`, use `interface = "eth0";` and include the address in `my_ips`. A VLAN like `eth0.1` remains a separate interface.
+* Before attaching, the loader checks each nonempty local address list (`my_ips` / `my_ip6s`) against the target interfaces. For a secondary IPv4 address labeled `eth0:1`, use `interface = "eth0";` and include the address in `my_ips`. A VLAN like `eth0.1` remains a separate interface.
 * The loader warns about missing addresses and refuses to apply a list with no matches. Automatically discovered link-local addresses do not count toward this check; an explicitly listed matching link-local address counts and is not auto-added again. Map-based reloads use the same check and keep the old policy on failure. Include your SSH destination address even when another address matches.
-* With `strict_attach = true`, a missing interface triggers exit 75 (`EX_TEMPFAIL`) before address validation. With the default best-effort setting, the loader can start on a subset of interfaces and retries via exit 75 when none resolve. If an unmatched family has only link-local addresses or no addresses at all, startup exits with status 75; a family with non-link-local addresses but no match causes a configuration error. The loader does not follow DHCP/SLAAC lease changes automatically.
+* With `strict_attach = true`, a missing interface triggers exit `75` (`EX_TEMPFAIL`) before address validation. With the default best-effort setting (`strict_attach = false`), the loader can start on a subset of interfaces and retries via exit `75` when none resolve. If an unmatched family has only link-local addresses or no addresses at all, startup exits with status `75`; a family with non-link-local addresses but no match causes a configuration error. The loader does not follow DHCP/SLAAC lease changes automatically.
 * For default-deny policies, place the PMTUD examples in [`xdpfw.conf.example`](../xdpfw.conf.example) (IPv4 `type 3, code 4`; IPv6 `type 2, code 0`) before the final DROP and replace each destination with your local address—otherwise Stage 1's fragment drop can cause MTU blackholes where handshakes succeed but large payloads stall. The TCP/UDP outbound bypass does not cover ICMP errors.
 
 ### Filter Object
@@ -101,11 +101,11 @@ ICMPv4 and ICMPv6 share numeric `icmp_type` and `icmp_code` filters (e.g. type `
 ### Rule Semantics Notes
 
 * Single-family address conditions restrict the rule to that family by default. Dual-stack rules must specify the same directions in both families. Source exemptions require a matching explicit source address in the packet's own family (IPv4 `/0` grants no exemption).
-* Reserve the whole compiled `OUTBOUND_PORT_MIN..OUTBOUND_PORT_MAX` interval for outbound traffic, even when the system's ephemeral range is narrower.
+* Reserve the whole compiled `OUTBOUND_PORT_MIN..OUTBOUND_PORT_MAX` interval for outbound traffic, even when the system's `ip_local_port_range` is narrower.
 * Stage 1 drops IPv4 fragments and IPv6 Fragment headers (including atomic fragments) before allowlists, outbound checks and dynamic rules, without banning the source.
 * For host-local TCP services, orphan ACKs on listening and closed ports share `TCP_NO_SOCK_PASS_MAX_PPS`. Closed service ports count toward scan detection first; unmatched outbound ports skip scan detection for late non-SYN replies (inbound pure TCP SYNs to outbound ephemeral ports still feed `PORT_SCAN`).
 * A successful dynamic ban revokes both IP grants and UDP admission. A service-port DROP (`block_time > 0`) can ban a shielded peer. On ephemeral ports, only an **outbound** IP shield prevents a late reply from triggering a ban.
-* A failed block-map write still drops the packet (`FILTER_BLOCK_FAILED`, `PORT_SCAN_FAILED`, `ABUSE_STRIKE_FAILED`) and marks rule logs with `[block-failed]`.
+* A failed `map_block` write still drops the packet (`FILTER_BLOCK_FAILED`, `PORT_SCAN_FAILED`, `ABUSE_STRIKE_FAILED`) and marks rule logs with `[block-failed]`.
 * Omit optional fields to use defaults. Unknown rule fields and incorrect types fail validation.
 * A valid cache hit skips the rule scan. TCP requires a live inbound grant with the same generation and nonzero `admission_id`; inbound UDP caches only the tuple and never grants an IP shield.
 * Exceeding `ALLOW_CACHE_MAX_*` forces a rescan and prevents re-caching until the rate falls; an IP excess revokes inbound TCP trust.

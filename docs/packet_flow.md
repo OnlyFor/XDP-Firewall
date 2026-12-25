@@ -355,7 +355,7 @@ Flow rates key on source IP, both ports and protocol. Cache keys add destination
 
 ```text
 [Fast Path C] if (!unconn_rl_defer)
-├── update map_ip[6]_stats + map_flow[6]_stats
+├── update map_ip_stats/map_ip6_stats + map_flow_stats/map_flow6_stats
 └── #ifdef ENABLE_ALLOW_CACHE
       ├── if (cache_flow_over_limit(flow_pps, flow_bps)) ──► allow_over_rate = 1
       ├── if (cache_ip_over_limit(ip_pps, ip_bps))       ──► allow_over_rate = 1; allow_ip_over_rate = 1

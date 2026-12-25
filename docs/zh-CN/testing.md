@@ -41,7 +41,7 @@ make test-packets-abuse
 
 ## 编译矩阵与内核 Verifier 验证
 
-* `make check-configs` — 在多种特性裁剪组合下验证 XDP 编译（仅编译，无需 root）。
+* `make check-configs` — 在多种特性裁剪组合下验证 XDP 编译，并对全部用户态源码（`USER_SOURCES`）及 `no-half-syn` 变体下的 `tests/packets_abuse.c` 执行 `-fsyntax-only` 语法检查（无需 root）。
 * `make check-verifier MEM_TIER=1g` — 需要 BPF 加载权限与系统 libbpf 开发包。对共享与 Per-CPU 变体分别测试 `bpf_for` 与 `bpf_loop`（不挂载、不 pin），并输出 `verified_insns`、`xlated_slots`、`jit_bytes`、主栈帧、调用链峰值栈深（对照 512 字节 XDP 限制）以及 `sockops_insns`。测 v3 可加 `BPF_CPU=v3`。
 * `sh tests/check-variants.sh`（及 `BPF_CPU=v3 sh tests/check-variants.sh`）— 验证另外 7 组特性裁剪变体（含无日志、无动态规则）的内核 verifier 通过性。
 * `sh tests/check-policy-maps.sh` — 需要 BPF 权限；验证写锁互斥、中断暂存、只读 Map 句柄回滚与 `map_sockops_active` 持久性。
