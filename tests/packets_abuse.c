@@ -1435,6 +1435,21 @@ int main(void)
             rc_check.has_rl = 1;
             assert(!RULE_IS_EXPLICIT_SRC_ALLOW(&rc_check));
 
+            // e) Generic dynamic DROP (block_time > 0, no src_ip) drops trusted source without banning,
+            //    while an explicit src_ip DROP still bans as configured.
+#ifdef ENABLE_PORT_SCAN_STRIKES
+            filter = (filter_t){.set = 1, .action = 0, .block_time = 60};
+            tst->dest = htons(443);
+            int fd_blk_before = mock_block_updates;
+            assert(run(ts, ts_len) == XDP_DROP);
+            assert(mock_block_updates == fd_blk_before);
+            filter.ip.do_src_ip = 1;
+            filter.ip.src_ip = tr_src;
+            filter.ip.src_cidr = 32;
+            assert(run(ts, ts_len) == XDP_DROP);
+            assert(mock_block_updates == fd_blk_before + 1);
+#endif
+
             mock_reset_trusted_ips();
             mock_reset_abuse();
             mock_reset_allow_ip();

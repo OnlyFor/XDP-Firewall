@@ -5,7 +5,8 @@ set -eu
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-script="scripts/xdpfw-port-tune.sh"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+script="$ROOT/scripts/xdpfw-port-tune.sh"
 conf="$work/port-tune.conf"
 sysctl_out="$work/99-xdpfw.conf"
 

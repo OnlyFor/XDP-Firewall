@@ -411,11 +411,28 @@ static void log_msg_raw(int req_lvl, int cur_lvl, int error, int flush_now, cons
         return;
     }
 
-    char f_msg[len + 1];
-    vsnprintf(f_msg, sizeof(f_msg), msg, args);
+    char stack_buf[1024];
+    int prefix_len = snprintf(stack_buf, sizeof(stack_buf), "[%d] ", req_lvl);
+    if (prefix_len < 0)
+    {
+        return;
+    }
 
-    char full_msg[len + 16];
-    snprintf(full_msg, sizeof(full_msg), "[%d] %s", req_lvl, f_msg);
+    size_t need = (size_t)prefix_len + (size_t)len + 1;
+    char *heap_buf = NULL;
+    char *full_msg = stack_buf;
+    size_t full_sz = sizeof(stack_buf);
+    if (need > sizeof(stack_buf))
+    {
+        heap_buf = malloc(need);
+        if (heap_buf)
+        {
+            memcpy(heap_buf, stack_buf, (size_t)prefix_len);
+            full_msg = heap_buf;
+            full_sz = need;
+        }
+    }
+    vsnprintf(full_msg + prefix_len, full_sz - (size_t)prefix_len, msg, args);
 
     // Clear the live stats line before printing on an interactive TTY.
     int pipe_is_tty = error ? log_sink.stderr_tty : log_sink.stdout_tty;
@@ -435,6 +452,7 @@ static void log_msg_raw(int req_lvl, int cur_lvl, int error, int flush_now, cons
         fprintf(pipe, "%s\n", full_msg);
         log_write_line_ex(pipe, 0, log_path, full_msg, flush_now);
     }
+    free(heap_buf);
 }
 
 /**
