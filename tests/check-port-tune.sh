@@ -52,7 +52,15 @@ if XDPFW_PORT_TUNE_CONF="$conf" XDPFW_SYSCTL_FILE="$sysctl_out" bash "$script" 2
 fi
 grep -Fq "invalid tcp_tw_reuse value" "$work/err"
 
-# 6. Syntax check.
+# 6. tcp_timestamps=2 is accepted (Linux 4.10+ without random offset) and proceeds past timestamps check.
+printf 'ENABLED=1\nTARGET_TIMESTAMPS=2\nTARGET_TW_REUSE=9\n' >"$conf"
+if XDPFW_PORT_TUNE_CONF="$conf" XDPFW_SYSCTL_FILE="$sysctl_out" bash "$script" 2>"$work/err"; then
+    echo "Expected invalid tcp_tw_reuse to fail after accepting tcp_timestamps=2" >&2
+    exit 1
+fi
+grep -Fq "invalid tcp_tw_reuse value" "$work/err"
+
+# 7. Syntax check.
 bash -n "$script"
 
 echo "Port-tune script tests passed."

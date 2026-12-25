@@ -49,8 +49,8 @@ if [[ ! "$TARGET_LOW" =~ ^[0-9]+$ || ! "$TARGET_HIGH" =~ ^[0-9]+$ ]] || \
     echo "[xdpfw-port-tune] invalid port range: ${TARGET_LOW}-${TARGET_HIGH}" >&2
     exit 1
 fi
-if [[ ! "$TARGET_TIMESTAMPS" =~ ^(-1|0|1)$ ]]; then
-    echo "[xdpfw-port-tune] invalid tcp_timestamps value: ${TARGET_TIMESTAMPS} (expected -1, 0, or 1)" >&2
+if [[ ! "$TARGET_TIMESTAMPS" =~ ^(-1|0|1|2)$ ]]; then
+    echo "[xdpfw-port-tune] invalid tcp_timestamps value: ${TARGET_TIMESTAMPS} (expected -1, 0, 1, or 2)" >&2
     exit 1
 fi
 if [[ ! "$TARGET_TW_REUSE" =~ ^(-1|0|1|2)$ ]]; then
