@@ -740,8 +740,8 @@ static __always_inline int finish_outbound_udp_unconn_defer(
                               ntohs(src_port), ntohs(dst_port), log_pps,
                               OUTBOUND_UDP_UNCONN_BLOCK_TIME, XDP_REASON_DROP_UDP_UNCONN_HARD, flags);
 #ifdef ENABLE_UDP_UNCONN_CONFIRM
-        // Retry contention or a failed write. A cancelled claim is already stale.
-        if (result == BLOCK_FAILED)
+        // Retry contention/failed writes and release claims skipped for non-blockable/trusted sources.
+        if (result == BLOCK_FAILED || result == BLOCK_NON_BLOCKABLE)
         {
             if (iph) rollback_udp_ban(&map_udp_unconn_ip_stats, &iph->saddr, now, recorded);
 #ifdef ENABLE_IPV6
