@@ -7,6 +7,7 @@ trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/common"
 for policy in default no-bypass no-tcp-junk no-udp-junk; do
     echo "Checking TCP/UDP pruning ($policy)"
+    rm -f "$tmp/common/config.h"
     if [ "$policy" = no-bypass ]; then
         sed '/^#define ENABLE_OUTBOUND_BYPASS[[:space:]]*$/d' src/common/config.h > "$tmp/common/config.h"
     elif [ "$policy" = no-tcp-junk ]; then

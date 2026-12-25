@@ -37,7 +37,22 @@ if XDPFW_PORT_TUNE_CONF="$conf" XDPFW_OUTBOUND_PORT_MAX=70000 XDPFW_SYSCTL_FILE=
 fi
 grep -Fq "invalid port range" "$work/err"
 
-# 5. Syntax check.
+# 5. Non-numeric or invalid tcp_timestamps / tcp_tw_reuse values are rejected cleanly.
+printf 'ENABLED=1\nTARGET_TIMESTAMPS=true\n' >"$conf"
+if XDPFW_PORT_TUNE_CONF="$conf" XDPFW_SYSCTL_FILE="$sysctl_out" bash "$script" 2>"$work/err"; then
+    echo "Expected invalid tcp_timestamps to fail" >&2
+    exit 1
+fi
+grep -Fq "invalid tcp_timestamps value" "$work/err"
+
+printf 'ENABLED=1\nTARGET_TW_REUSE=9\n' >"$conf"
+if XDPFW_PORT_TUNE_CONF="$conf" XDPFW_SYSCTL_FILE="$sysctl_out" bash "$script" 2>"$work/err"; then
+    echo "Expected invalid tcp_tw_reuse to fail" >&2
+    exit 1
+fi
+grep -Fq "invalid tcp_tw_reuse value" "$work/err"
+
+# 6. Syntax check.
 bash -n "$script"
 
 echo "Port-tune script tests passed."
