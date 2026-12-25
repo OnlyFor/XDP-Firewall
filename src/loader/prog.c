@@ -904,6 +904,161 @@ static void audit_outbound_listeners(int *warnings)
     scan_proc_listeners("/proc/net/udp", 0, 1, warnings);
     scan_proc_listeners("/proc/net/udp6", 1, 1, warnings);
 }
+
+static int check_outbound_sysctls(config__t *cfg, int audit_mode, int *notices)
+{
+    u16 sys_port_min = 0;
+    u16 sys_port_max = 0;
+
+    if (read_local_port_range(LOCAL_PORT_RANGE_PROC_PATH, &sys_port_min, &sys_port_max) != 0)
+    {
+        if (audit_mode)
+        {
+            fprintf(stderr, "[INFO] [audit] Could not read %s (startup requires readable outbound sysctls).\n",
+                    LOCAL_PORT_RANGE_PROC_PATH);
+            if (notices) (*notices)++;
+        }
+        else
+        {
+            log_msg(cfg, 0, 1, "[ERROR] Failed to read '%s' for ENABLE_OUTBOUND_BYPASS verification.", LOCAL_PORT_RANGE_PROC_PATH);
+            return -1;
+        }
+    }
+    else if (sys_port_min < OUTBOUND_PORT_MIN || sys_port_max > OUTBOUND_PORT_MAX || sys_port_min > sys_port_max)
+    {
+        if (audit_mode)
+        {
+            fprintf(stderr, "[INFO] [audit] Host net.ipv4.ip_local_port_range (%u %u) is outside compiled %d..%d "
+                    "(startup requires xdpfw-port-tune or 'make tune-sysctl').\n",
+                    sys_port_min, sys_port_max, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX);
+            if (notices) (*notices)++;
+        }
+        else
+        {
+            log_msg(cfg, 0, 1, "[ERROR] Sysctl net.ipv4.ip_local_port_range (%u %u) is outside compiled OUTBOUND_PORT_MIN/MAX (%d %d). Run: sysctl -w net.ipv4.ip_local_port_range=\"%d %d\"",
+                    sys_port_min, sys_port_max, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX);
+            return -1;
+        }
+    }
+    else if (sys_port_min != OUTBOUND_PORT_MIN || sys_port_max != OUTBOUND_PORT_MAX)
+    {
+        if (audit_mode)
+        {
+            fprintf(stderr, "[INFO] [audit] Host net.ipv4.ip_local_port_range (%u-%u) is narrower than compiled %d-%d "
+                    "(keep listeners outside the full compiled range to avoid bypass and scan exemptions).\n",
+                    sys_port_min, sys_port_max, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX);
+            if (notices) (*notices)++;
+        }
+        else
+        {
+            log_msg(cfg, 0, 1, "[WARNING] Local port range %u-%u is narrower than XDP's reserved range %d-%d. Keep listeners outside the full XDP range to avoid bypass and scan exemptions.",
+                    sys_port_min, sys_port_max, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX);
+        }
+    }
+
+#if OUTBOUND_TCP_TIMESTAMPS >= 0
+    int sys_ts = -1;
+    if (read_sysctl_int(TCP_TIMESTAMPS_PROC_PATH, &sys_ts) != 0)
+    {
+        if (audit_mode)
+        {
+            fprintf(stderr, "[INFO] [audit] Could not read %s (startup requires readable outbound sysctls).\n",
+                    TCP_TIMESTAMPS_PROC_PATH);
+            if (notices) (*notices)++;
+        }
+        else
+        {
+            log_msg(cfg, 0, 1, "[ERROR] Failed to read '%s' for ENABLE_OUTBOUND_BYPASS verification.", TCP_TIMESTAMPS_PROC_PATH);
+            return -1;
+        }
+    }
+    else if (sys_ts != OUTBOUND_TCP_TIMESTAMPS)
+    {
+        if (audit_mode)
+        {
+            fprintf(stderr, "[INFO] [audit] Host net.ipv4.tcp_timestamps (%d) differs from compiled %d "
+                    "(startup requires xdpfw-port-tune or sysctl update).\n",
+                    sys_ts, OUTBOUND_TCP_TIMESTAMPS);
+            if (notices) (*notices)++;
+        }
+        else
+        {
+            log_msg(cfg, 0, 1, "[ERROR] Sysctl net.ipv4.tcp_timestamps (%d) does not match compiled OUTBOUND_TCP_TIMESTAMPS (%d). Run: sysctl -w net.ipv4.tcp_timestamps=%d",
+                    sys_ts, OUTBOUND_TCP_TIMESTAMPS, OUTBOUND_TCP_TIMESTAMPS);
+            return -1;
+        }
+    }
+#endif
+
+#if OUTBOUND_TCP_TW_REUSE >= 0
+    int sys_tw = -1;
+    if (read_sysctl_int(TCP_TW_REUSE_PROC_PATH, &sys_tw) != 0)
+    {
+        if (audit_mode)
+        {
+            fprintf(stderr, "[INFO] [audit] Could not read %s (startup requires readable outbound sysctls).\n",
+                    TCP_TW_REUSE_PROC_PATH);
+            if (notices) (*notices)++;
+        }
+        else
+        {
+            log_msg(cfg, 0, 1, "[ERROR] Failed to read '%s' for ENABLE_OUTBOUND_BYPASS verification.", TCP_TW_REUSE_PROC_PATH);
+            return -1;
+        }
+    }
+    else if (sys_tw != OUTBOUND_TCP_TW_REUSE)
+    {
+        if (audit_mode)
+        {
+            fprintf(stderr, "[INFO] [audit] Host net.ipv4.tcp_tw_reuse (%d) differs from compiled %d "
+                    "(startup requires xdpfw-port-tune or sysctl update).\n",
+                    sys_tw, OUTBOUND_TCP_TW_REUSE);
+            if (notices) (*notices)++;
+        }
+        else
+        {
+            log_msg(cfg, 0, 1, "[ERROR] Sysctl net.ipv4.tcp_tw_reuse (%d) does not match compiled OUTBOUND_TCP_TW_REUSE (%d). Run: sysctl -w net.ipv4.tcp_tw_reuse=%d",
+                    sys_tw, OUTBOUND_TCP_TW_REUSE, OUTBOUND_TCP_TW_REUSE);
+            return -1;
+        }
+    }
+#endif
+
+    return 0;
+}
+#endif
+
+#ifdef ENABLE_SOCKOPS
+static int probe_sockops_support(config__t *cfg, int audit_mode, int *notices)
+{
+    struct statfs cg_fs;
+    int cg2 = (statfs("/sys/fs/cgroup", &cg_fs) == 0 && (unsigned long)cg_fs.f_type == CGROUP2_SUPER_MAGIC);
+    int probed = 1;
+    if (cg2 && (!audit_mode || geteuid() == 0))
+    {
+        probed = libbpf_probe_bpf_prog_type(BPF_PROG_TYPE_SOCK_OPS, NULL);
+    }
+    if (cg2 && probed > 0)
+    {
+        return 1;
+    }
+
+    const char *reason = !cg2 ? "/sys/fs/cgroup is not cgroup2fs"
+                              : "kernel does not support BPF_PROG_TYPE_SOCK_OPS";
+    if (audit_mode)
+    {
+        fprintf(stderr, "[INFO] [audit] %s; sock_ops features "
+                "(HALF_SYN refund, empty-close scoring, outbound shield warm-up) will run degraded.\n",
+                reason);
+        if (notices) (*notices)++;
+    }
+    else
+    {
+        log_msg(cfg, 0, 1, "[WARNING] %s; skipping sock_ops load (half-SYN, empty-conn, and outbound shield warm-up disabled).",
+                reason);
+    }
+    return 0;
+}
 #endif
 
 int main(int argc, char *argv[])
@@ -1033,79 +1188,11 @@ int main(int argc, char *argv[])
             }
         }
 #ifdef ENABLE_OUTBOUND_BYPASS
-        {
-            u16 sys_port_min = 0, sys_port_max = 0;
-            if (read_local_port_range(LOCAL_PORT_RANGE_PROC_PATH, &sys_port_min, &sys_port_max) != 0)
-            {
-                fprintf(stderr, "[INFO] [audit] Could not read %s (startup requires readable outbound sysctls).\n",
-                        LOCAL_PORT_RANGE_PROC_PATH);
-                notices++;
-            }
-            else if (sys_port_min < OUTBOUND_PORT_MIN || sys_port_max > OUTBOUND_PORT_MAX || sys_port_min > sys_port_max)
-            {
-                fprintf(stderr, "[INFO] [audit] Host net.ipv4.ip_local_port_range (%u %u) is outside compiled %d..%d "
-                        "(startup requires xdpfw-port-tune or 'make tune-sysctl').\n",
-                        sys_port_min, sys_port_max, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX);
-                notices++;
-            }
-            else if (sys_port_min != OUTBOUND_PORT_MIN || sys_port_max != OUTBOUND_PORT_MAX)
-            {
-                fprintf(stderr, "[INFO] [audit] Host net.ipv4.ip_local_port_range (%u-%u) is narrower than compiled %d-%d "
-                        "(keep listeners outside the full compiled range to avoid bypass and scan exemptions).\n",
-                        sys_port_min, sys_port_max, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX);
-                notices++;
-            }
-#if OUTBOUND_TCP_TIMESTAMPS >= 0
-            int sys_ts = -1;
-            if (read_sysctl_int(TCP_TIMESTAMPS_PROC_PATH, &sys_ts) != 0)
-            {
-                fprintf(stderr, "[INFO] [audit] Could not read %s (startup requires readable outbound sysctls).\n",
-                        TCP_TIMESTAMPS_PROC_PATH);
-                notices++;
-            }
-            else if (sys_ts != OUTBOUND_TCP_TIMESTAMPS)
-            {
-                fprintf(stderr, "[INFO] [audit] Host net.ipv4.tcp_timestamps (%d) differs from compiled %d "
-                        "(startup requires xdpfw-port-tune or sysctl update).\n",
-                        sys_ts, OUTBOUND_TCP_TIMESTAMPS);
-                notices++;
-            }
-#endif
-#if OUTBOUND_TCP_TW_REUSE >= 0
-            int sys_tw = -1;
-            if (read_sysctl_int(TCP_TW_REUSE_PROC_PATH, &sys_tw) != 0)
-            {
-                fprintf(stderr, "[INFO] [audit] Could not read %s (startup requires readable outbound sysctls).\n",
-                        TCP_TW_REUSE_PROC_PATH);
-                notices++;
-            }
-            else if (sys_tw != OUTBOUND_TCP_TW_REUSE)
-            {
-                fprintf(stderr, "[INFO] [audit] Host net.ipv4.tcp_tw_reuse (%d) differs from compiled %d "
-                        "(startup requires xdpfw-port-tune or sysctl update).\n",
-                        sys_tw, OUTBOUND_TCP_TW_REUSE);
-                notices++;
-            }
-#endif
-            audit_outbound_listeners(&warnings);
-        }
+        check_outbound_sysctls(&cfg, 1, &notices);
+        audit_outbound_listeners(&warnings);
 #endif
 #ifdef ENABLE_SOCKOPS
-        {
-            struct statfs cg_fs;
-            if (statfs("/sys/fs/cgroup", &cg_fs) != 0 || (unsigned long)cg_fs.f_type != CGROUP2_SUPER_MAGIC)
-            {
-                fprintf(stderr, "[INFO] [audit] /sys/fs/cgroup is not cgroup2fs; sock_ops features "
-                        "(HALF_SYN refund, empty-close scoring, outbound shield warm-up) will run degraded.\n");
-                notices++;
-            }
-            else if (geteuid() == 0 && libbpf_probe_bpf_prog_type(BPF_PROG_TYPE_SOCK_OPS, NULL) <= 0)
-            {
-                fprintf(stderr, "[INFO] [audit] Kernel does not support BPF_PROG_TYPE_SOCK_OPS; sock_ops features "
-                        "(HALF_SYN refund, empty-close scoring, outbound shield warm-up) will run degraded.\n");
-                notices++;
-            }
-        }
+        probe_sockops_support(&cfg, 1, &notices);
 #endif
         if (access(XDP_OBJ_PATH, R_OK) != 0)
         {
@@ -1152,72 +1239,11 @@ int main(int argc, char *argv[])
     }
 
 #ifdef ENABLE_OUTBOUND_BYPASS
+    if (check_outbound_sysctls(&cfg, 0, NULL) != 0)
     {
-        u16 sys_port_min = 0;
-        u16 sys_port_max = 0;
-
-        if (read_local_port_range(LOCAL_PORT_RANGE_PROC_PATH, &sys_port_min, &sys_port_max) != 0)
-        {
-            log_msg(&cfg, 0, 1, "[ERROR] Failed to read '%s' for ENABLE_OUTBOUND_BYPASS verification.", LOCAL_PORT_RANGE_PROC_PATH);
-            log_close();
-            free_cfg(&cfg);
-            return EXIT_FAILURE;
-        }
-
-        if (sys_port_min < OUTBOUND_PORT_MIN || sys_port_max > OUTBOUND_PORT_MAX || sys_port_min > sys_port_max)
-        {
-            log_msg(&cfg, 0, 1, "[ERROR] Sysctl net.ipv4.ip_local_port_range (%u %u) is outside compiled OUTBOUND_PORT_MIN/MAX (%d %d). Run: sysctl -w net.ipv4.ip_local_port_range=\"%d %d\"",
-                    sys_port_min, sys_port_max, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX);
-            log_close();
-            free_cfg(&cfg);
-            return EXIT_FAILURE;
-        }
-
-        if (sys_port_min != OUTBOUND_PORT_MIN || sys_port_max != OUTBOUND_PORT_MAX)
-        {
-            log_msg(&cfg, 0, 1, "[WARNING] Local port range %u-%u is narrower than XDP's reserved range %d-%d. Keep listeners outside the full XDP range to avoid bypass and scan exemptions.",
-                    sys_port_min, sys_port_max, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX);
-        }
-
-#if OUTBOUND_TCP_TIMESTAMPS >= 0
-        int sys_tcp_timestamps = -1;
-        if (read_sysctl_int(TCP_TIMESTAMPS_PROC_PATH, &sys_tcp_timestamps) != 0)
-        {
-            log_msg(&cfg, 0, 1, "[ERROR] Failed to read '%s' for ENABLE_OUTBOUND_BYPASS verification.", TCP_TIMESTAMPS_PROC_PATH);
-            log_close();
-            free_cfg(&cfg);
-            return EXIT_FAILURE;
-        }
-
-        if (sys_tcp_timestamps != OUTBOUND_TCP_TIMESTAMPS)
-        {
-            log_msg(&cfg, 0, 1, "[ERROR] Sysctl net.ipv4.tcp_timestamps (%d) does not match compiled OUTBOUND_TCP_TIMESTAMPS (%d). Run: sysctl -w net.ipv4.tcp_timestamps=%d",
-                    sys_tcp_timestamps, OUTBOUND_TCP_TIMESTAMPS, OUTBOUND_TCP_TIMESTAMPS);
-            log_close();
-            free_cfg(&cfg);
-            return EXIT_FAILURE;
-        }
-#endif
-
-#if OUTBOUND_TCP_TW_REUSE >= 0
-        int sys_tcp_tw_reuse = -1;
-        if (read_sysctl_int(TCP_TW_REUSE_PROC_PATH, &sys_tcp_tw_reuse) != 0)
-        {
-            log_msg(&cfg, 0, 1, "[ERROR] Failed to read '%s' for ENABLE_OUTBOUND_BYPASS verification.", TCP_TW_REUSE_PROC_PATH);
-            log_close();
-            free_cfg(&cfg);
-            return EXIT_FAILURE;
-        }
-
-        if (sys_tcp_tw_reuse != OUTBOUND_TCP_TW_REUSE)
-        {
-            log_msg(&cfg, 0, 1, "[ERROR] Sysctl net.ipv4.tcp_tw_reuse (%d) does not match compiled OUTBOUND_TCP_TW_REUSE (%d). Run: sysctl -w net.ipv4.tcp_tw_reuse=%d",
-                    sys_tcp_tw_reuse, OUTBOUND_TCP_TW_REUSE, OUTBOUND_TCP_TW_REUSE);
-            log_close();
-            free_cfg(&cfg);
-            return EXIT_FAILURE;
-        }
-#endif
+        log_close();
+        free_cfg(&cfg);
+        return EXIT_FAILURE;
     }
 #endif
 
@@ -1308,18 +1334,13 @@ int main(int argc, char *argv[])
         struct bpf_program *sockops_prog = bpf_object__find_program_by_name(get_bpf_obj(prog), "xdpfw_sockops");
         if (sockops_prog)
         {
-            struct statfs cg_fs;
-            int cg2 = (statfs("/sys/fs/cgroup", &cg_fs) == 0 && (unsigned long)cg_fs.f_type == CGROUP2_SUPER_MAGIC);
-            int probed = cg2 ? libbpf_probe_bpf_prog_type(BPF_PROG_TYPE_SOCK_OPS, NULL) : 0;
-            if (cg2 && probed > 0)
+            if (probe_sockops_support(&cfg, 0, NULL))
             {
                 sockops_cg2_ok = 1;
             }
             else
             {
                 bpf_program__set_autoload(sockops_prog, false);
-                log_msg(&cfg, 0, 1, "[WARNING] %s; skipping sock_ops load (half-SYN, empty-conn, and outbound shield warm-up disabled).",
-                        !cg2 ? "/sys/fs/cgroup is not cgroup2fs" : "kernel does not support BPF_PROG_TYPE_SOCK_OPS");
             }
         }
     }
