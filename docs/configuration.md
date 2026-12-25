@@ -20,6 +20,7 @@ XDP Firewall uses two configuration layers:
 | `strict_attach` | bool | `false` | Require all distinct interface indices at startup; failed attach rolls back earlier attachments. Changing requires restart. |
 | `pin_maps` | bool | `true` | Pins CLI maps under `/sys/fs/bpf/xdpfw/`. The `sock_ops` callback has its own link pin. Changing requires restart. |
 | `block_snapshot_interval` | int | `600` | Seconds between periodic snapshots (reloadable). `0` disables the timer. |
+| `stats_rollup_interval` | int | `0` | Seconds between periodic JSONL delta rollups appended to `/var/lib/xdpfw-state/<instance>/stats.jsonl` (`0` = off; e.g. `600` or `3600`). Reloadable when a state directory is already open; flushes before filter bank flips and on clean shutdown. |
 | `preserve_blocks` | int | `0` | Persistent ban snapshots: `0` off, `1` permanent bans, `2` all active bans (cross-reboot TTL restoration uses `CLOCK_REALTIME`; enable `systemd-time-wait-sync.service` or `chrony-wait.service` if RTC drift occurs). Changing requires restart. |
 | `block_max_entries` | int | `0` | IPv4 ban capacity (`0`–`1048576`; `0` uses the build's memory tier). Changing requires restart. |
 | `block6_max_entries` | int | `0` | IPv6 ban capacity (`0`–`1048576`; `0` uses the build's memory tier). Changing requires restart. |

@@ -47,6 +47,12 @@ preserve_blocks = 0;
 # 定时保存封禁快照间隔（秒，支持热重载；0 仅关闭定时保存）。
 block_snapshot_interval = 600;
 
+# Periodic delta rollup JSONL ledger in /var/lib/xdpfw-state/<instance>/stats.jsonl (seconds; 0 = off, e.g. 600 or 3600).
+# Appends one compact JSONL delta line per interval, before filter bank flips, and on clean shutdown.
+# 定时增量账本间隔（秒，写入 /var/lib/xdpfw-state/<instance>/stats.jsonl；0 = 关闭，常用 600 或 3600）。
+# 按周期追加单行增量 JSONL，并在规则翻代前与优雅停服时自动刷盘。
+stats_rollup_interval = 0;
+
 # Hot-reloadable abuse scoring preset:
 #   "relaxed" (14 pts / 60s / 600s), "balanced" (10 pts / 60s / 1800s), "strict" (6 pts / 120s / 3600s).
 # Also sets PORT_SCAN and JUNK ban durations; omit to use the compiled ABUSE_PROFILE default.

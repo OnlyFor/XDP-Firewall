@@ -20,6 +20,7 @@ XDP Firewall 采用两层配置：
 | `strict_attach` | bool | `false` | `true` 要求所有目标网卡均挂载成功，失败时回滚已挂载网卡。**修改需重启**。 |
 | `pin_maps` | bool | `true` | 将 CLI 所需 BPF Map 固定到 `/sys/fs/bpf/xdpfw/`（`sock_ops` 链接独立固定）。**修改需重启**。 |
 | `block_snapshot_interval` | int | `600` | 定时保存封禁快照的间隔（秒，**支持热重载**）。`0` 仅关闭定时保存。 |
+| `stats_rollup_interval` | int | `0` | 定时向 `/var/lib/xdpfw-state/<instance>/stats.jsonl` 追加增量 JSONL 账本的间隔（秒；`0` = 关闭，常用 `600` 或 `3600`）。状态目录已打开时支持热重载，且在规则翻代前与优雅停服时自动刷盘。 |
 | `preserve_blocks` | int | `0` | 持久化封禁快照：`0` 关闭，`1` 仅永久封禁，`2` 全部未过期封禁（跨重启换算剩余时长依赖 `CLOCK_REALTIME`，若宿主机 RTC 易漂移建议启用 `systemd-time-wait-sync.service` 或 `chrony-wait.service`）。**修改需重启**。 |
 | `block_max_entries` | int | `0` | IPv4 封禁表容量（`0`–`1048576`，`0` 使用编译内存档位）。**修改需重启**。 |
 | `block6_max_entries` | int | `0` | IPv6 封禁表容量（`0`–`1048576`，`0` 使用编译内存档位）。**修改需重启**。 |

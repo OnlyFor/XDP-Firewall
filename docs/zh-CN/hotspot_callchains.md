@@ -8,7 +8,7 @@
 
 | 引用次数 | ≥3 | 2 | 1 | 0 |
 |---|---:|---:|---:|---:|
-| 函数数 | 42 | 51 | 74 | 7 |
+| 函数数 | 43 | 50 | 74 | 7 |
 
 这一分布反映的是 BPF 数据面的工程分层，而不是随手拆分或死代码堆积：
 
@@ -180,6 +180,7 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 | `pps_rl_bump` | [pps_rl.h](../../src/xdp/utils/pps_rl.h) | 3 | `pps_rl_lru_check` (×2)<br>`pps_rl_global_check` |
 | `pps_rl_lru_check` | [pps_rl.h](../../src/xdp/utils/pps_rl.h) | 4 | `syn_ip_rl_check4`<br>`syn_ip_rl_check6`<br>`icmp_ip_rl_check4`<br>`icmp_ip_rl_check6` |
 | `pps_rl_global_check` | [pps_rl.h](../../src/xdp/utils/pps_rl.h) | 3 | `syn_global_rl_check`<br>`icmp_global_rl_check`<br>`tcp_no_sock_global_rl_check` |
+| `is_mcast_or_bcast_dst` | [prefilter.h](../../src/xdp/utils/prefilter.h) | 4 | `xdp_prog_eval` (×2)<br>`prefilter_icmp4`<br>`transport_drop_reason` |
 | `rl_cl_stats_lru_update` | [rl.c](../../src/xdp/utils/rl.c) | 4 | `update_flow_stats`<br>`update_flow6_stats`<br>`update_outbound_udp_ip_stats`<br>`update_outbound_udp_ip6_stats` |
 | `process_rule` | [rule.c](../../src/xdp/utils/rule.c) | 3 | `xdp_prog_eval` (×3) |
 | `inc_pkt_stats` | [stats.c](../../src/xdp/utils/stats.c) | 6 | `prefilter_block_map` (×2)<br>`scan_drop` (×2)<br>`pass_with_reason`<br>`drop_with_reason` |
@@ -232,7 +233,6 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 | `rl_window_bump_with_history` | [pps_rl.h](../../src/xdp/utils/pps_rl.h) | 2 | `rl_window_bump`<br>`rl_cl_stats_lru_update` |
 | `rl_window_bump` | [pps_rl.h](../../src/xdp/utils/pps_rl.h) | 2 | `pps_rl_bump`<br>`rl_cl_stats_bump` |
 | `icmp_global_rl_check` | [pps_rl.h](../../src/xdp/utils/pps_rl.h) | 2 | `prefilter_icmp4`<br>`prefilter_icmp6` |
-| `is_mcast_or_bcast_dst` | [prefilter.h](../../src/xdp/utils/prefilter.h) | 2 | `prefilter_icmp4`<br>`transport_drop_reason` |
 | `transport_drop_reason` | [prefilter.h](../../src/xdp/utils/prefilter.h) | 2 | `prefilter_tcp_junk`<br>`prefilter_udp_junk` |
 | `rl_cl_stats_bump` | [rl.c](../../src/xdp/utils/rl.c) | 2 | `update_ip_stats`<br>`outbound_udp_port_commit` |
 | `update_ip_stats` | [rl.c](../../src/xdp/utils/rl.c) | 2 | `xdp_prog_eval` (×2) |

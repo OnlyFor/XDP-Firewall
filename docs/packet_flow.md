@@ -70,7 +70,7 @@ Reject either endpoint in 0/8 or 127/8 and sources in 224/3. DF may be set or cl
         ├── if (protocol==IPPROTO_UDP && iph->ihl==5 && l4_len>=8 && (dh+1)<=data_end &&
         │       is_bcast_dhcp_reply(iph->daddr, ntohs(dh->source), ntohs(dh->dest)))
         │     └──  is_bcast_dhcp = 1
-        └── if (!is_bcast_dhcp) ──► XDP_DROP [DROP_L3_NOT_MY_IP]
+        └── if (!is_bcast_dhcp) ──► XDP_DROP [DROP_L3_MCAST_BCAST / DROP_L3_NOT_MY_IP]
 ```
 
 ## Stage 1B · IPv6
@@ -90,7 +90,7 @@ Loopback and IPv4-mapped tests cover both endpoints. ICMPv6 destination checks m
 │     └── XDP_DROP [DROP_L3_MALFORMED]
 ├── #ifdef ENABLE_NDP_FILTER
 │     if (protocol != IPPROTO_ICMPV6 && is_ndp_filter_enabled() && !is_my_ip6(&dst_ip6))
-│       └── XDP_DROP [DROP_L3_NOT_MY_IP]
+│       └── XDP_DROP [DROP_L3_MCAST_BCAST / DROP_L3_NOT_MY_IP]
 ├── [IPv4 + IPv6] if (l4_offset > sizeof(ethhdr) + 60) ──► XDP_DROP [DROP_L3_MALFORMED]
 └── l4_hdr = data + l4_offset, now = bpf_ktime_get_coarse_ns()
 ```
