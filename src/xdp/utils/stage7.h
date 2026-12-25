@@ -419,7 +419,7 @@ static __always_inline int check_allow_guards(
             {
                 *guard_mode = ALLOW_GUARD_NO_LISTENER;
             }
-#ifdef ENABLE_TCP_INBOUND_SOCK_CHECK
+#if defined(ENABLE_TCP_INBOUND_SOCK_CHECK) || defined(ENABLE_PORT_SCAN_STRIKES)
             if (tcph)
             {
                 inbound_state = INBOUND_TCP_NO_LISTENER;
