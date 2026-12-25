@@ -105,7 +105,40 @@ There are 11 source sites, nine selected by default before optimization. Rule tr
 | `block.h` · `abuse_refund_syn_impl` / `abuse_refund_empty` | 4 | `unroll` (CAS) |
 | `helpers.h` · `is_my_ip4` / `is_my_ip6` | `RODATA_MAX_MY_IPS` / `RODATA_MAX_MY_IP6S` (4) | `unroll` |
 
-Bounded CAS attempts can finish without updating under contention. `__noinline` marks a subprogram boundary, including single-site wrappers such as `lookup_inbound_tcp6` and `claim_udp_ban`. Reference count alone cannot establish stack use or verifier cost. The two `xdp_store_rel_u64` sites publish a grant generation and a shared window deadline. [helpers.h](../src/xdp/utils/helpers.h) selects native acquire/release or volatile read + barrier and atomic exchange.
+Bounded CAS attempts can finish without updating under contention. The two `xdp_store_rel_u64` sites publish a grant generation and a shared window deadline; [helpers.h](../src/xdp/utils/helpers.h) selects native acquire/release or volatile read + barrier and atomic exchange.
+
+### BPF constraints, `__noinline` / `__always_inline` layout & kernel/userspace split
+
+Understanding why the data plane is structured this way starts with four hard Linux BPF verifier constraints:
+
+1. **512-byte combined stack limit**: The deepest call chain must stay within 512 bytes, and every **non-leaf** subprogram frame is rounded up to 32 bytes (`round_up(stack, 32)`).
+2. **5-register call ABI (`r1`–`r5`)**: BPF-to-BPF `__noinline` calls accept at most five register-sized arguments; extra scalar fields must be bit-packed (`PACK_BAN_PACKET`, `pack_ban_reason4/6`) or passed via a struct pointer.
+3. **Packet bounds & bounded loops**: Every packet read requires a verifier-provable `data`/`data_end` check, and range knowledge on packet pointers does not propagate cleanly across `__noinline` boundaries; every loop must have a statically provable upper bound (`bpf_for`, `bpf_loop`, or small `#pragma unroll`).
+4. **No heap allocation or syscalls**: BPF cannot `malloc`, read `/proc`, or sort arbitrary lists; all persistent state lives in pre-declared maps (with policy maps locked read-only to BPF via `BPF_F_RDONLY_PROG`).
+
+#### When to use `__always_inline` vs `__noinline` for new functions
+
+| Category | Attribute | Representative functions | Design rule for new code |
+|---|---|---|---|
+| **Hot-path pipeline, packet parsing & tiny helpers** | `__always_inline` | `xdp_prog_eval`, `prefilter_*`, `check_allow_guards`, `process_rule`, `is_trusted_src4/6`, `block_active`, `rl_exceeds` | Use when a helper runs per packet, touches packet pointers (`data`/`data_end`), benefits from `.rodata.cfg` constant folding, or uses ≤16 B of stack |
+| **Large temporary keys / contexts** | `__noinline` | `lookup_inbound_tcp4/6`, `has_inbound_udp_sock4/6`, `lookup_outbound_sk4/6`, `allow_cache_check4/6`, `allow_cache_insert4/6`, `outbound_log_cache_check4/6`, `tcp_inspect_syn_options`, `lru_insert_ip/cl` | Use when a helper constructs large stack structs (`bpf_sock_tuple` 40 B, `allow_key6_t` 64–88 B frames) or handles cold map insertion so `xdp_prog_main` does not absorb their stack |
+| **Multi-site slow paths** | `__noinline` | `block_src4/6_with_log`, `abuse_score4/6`, `abuse_ban4/6`, `port_scan_strike4/6`, `outbound_allow_ip_touch4/6`, `claim_udp_ban`, `rollback_udp_ban` | Use when a slow path is called from multiple sites (avoiding instruction/stack duplication); keep parameters ≤5 via bit-packing or pointers |
+| **Asymmetric family & leaf lookup tables** | `__noinline` (leaf) | `is_non_blockable_src6` (16 B), `PORT_LOOKUP` (0 B), `pps_rl_lru_check` (24 B), `*_global_rl_check` (0 B) | Use for leaf helpers that share unrolled IPv6 or port/RL logic at near-zero stack cost—never assume splitting always shrinks stack (`is_non_blockable_src4` stays `__always_inline` because splitting IPv4 increases peak stack on Clang 19) |
+
+**Reference combined stack depth (`BPF_CPU=v4`, default build; exact numbers vary slightly by Clang version and feature flags):**
+
+* `xdp_prog_main (352 B) → abuse_ban6 (16→32 B) → block_src6_with_log (72→96 B) → is_non_blockable_src6 (16 B)` ≈ **496 B / 512 B** (~16 B headroom — tightest chain)
+* `xdp_prog_main (352 B) → abuse_ban4 (8→32 B) → block_src4_with_log (96 B)` ≈ **480 B / 512 B** (~32 B headroom)
+* `xdpfw_sockops` ≈ **64 B / 512 B** (~448 B headroom)
+
+When adding new data-plane code, avoid adding large stack locals to `xdp_prog_main` or nesting new `__noinline` calls under `block_src6_with_log`, and always re-verify with `sudo make check-verifier` on the target kernel.
+
+#### Kernel data plane vs userspace control plane split
+
+Because of the BPF limits above, the codebase pushes all parsing, sorting, pruning, and precomputation to userspace and keeps the kernel side as a read-only policy evaluator plus minimal O(1)/bounded state machines:
+
+* **Kernel BPF (`src/xdp/`)**: Packet bounds checks, stateless L2–L4 prefilters, kernel socket lookups, lock-free reads of `BPF_F_RDONLY_PROG` policy maps (`map_filters`, `map_policy`, `map_trusted_ip*`, `map_range_drop`, `.rodata.cfg`), per-CPU stats, atomic 1-second rate windows, and slow-path auto-ban / cache / ringbuf writes.
+* **Userspace loader & CLIs (`src/loader/`, `src/rule_add/`, `src/rule_del/`)**: `libconfig` parsing & atomic config saves, 4-level auditing (`audit.c`, including `/proc/net/{tcp,udp}{,6}` listener scans and sysctl checks), dead-rule pruning, offline dual-bank filter compilation & atomic generation flip, `map_trusted_ip*` / `map_range_drop` / `map_my_ip*` reconciliation, adaptive ban GC, and persistent ban snapshots.
 
 ## Complete reverse index
 

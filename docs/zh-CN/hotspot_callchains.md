@@ -105,7 +105,40 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 | `block.h` · `abuse_refund_syn_impl` / `abuse_refund_empty` | 4 | `unroll` (CAS) |
 | `helpers.h` · `is_my_ip4` / `is_my_ip6` | `RODATA_MAX_MY_IPS` / `RODATA_MAX_MY_IP6S` (4) | `unroll` |
 
-竞争下有限次 CAS 可能耗尽而未更新。`__noinline` 标记子程序边界，包括 `lookup_inbound_tcp6`、`claim_udp_ban` 等单点包装。仅凭引用次数无法判断栈占用或验证成本。两处 `xdp_store_rel_u64` 分别发布授权代次与共享窗口截止时间。[helpers.h](../../src/xdp/utils/helpers.h) 按编译条件选择原生 acquire/release 或 volatile 读取加屏障与原子交换。
+竞争下有限次 CAS 可能耗尽而未更新。两处 `xdp_store_rel_u64` 分别发布授权代次与共享窗口截止时间，[helpers.h](../../src/xdp/utils/helpers.h) 按编译条件选择原生 acquire/release 或 volatile 读取加屏障与原子交换。
+
+### BPF 核心约束、`__noinline` / `__always_inline` 布局与内核/用户态分工
+
+理解数据面为何如此组织，核心要看 Linux BPF 验证器的四条硬约束：
+
+1. **512 字节合并栈深上限**：整条最深调用链的栈占用总和不得超过 512 字节，且每个**非叶节点**子程序的栈帧会被向上取整到 32 字节（`round_up(stack, 32)`）。
+2. **5 寄存器传参 ABI（`r1`–`r5`）**：BPF 内部 `__noinline` 子程序最多接收 5 个寄存器宽度参数；超出时必须通过位打包（`PACK_BAN_PACKET`、`pack_ban_reason4/6`）或结构体指针传递。
+3. **包边界推导与有界循环**：每次读取报文字段都必须基于 `data`/`data_end` 做验证器可证明的边界检查，且包指针范围信息无法顺畅跨越 `__noinline` 边界；所有循环必须具备静态可证明上界（`bpf_for`、`bpf_loop` 或小规模 `#pragma unroll`）。
+4. **无堆分配、无系统调用**：BPF 侧不能 `malloc`、不能读 `/proc` 或排序任意列表；所有状态都必须落在预声明 Map 中（策略类 Map 通过 `BPF_F_RDONLY_PROG` 锁定为内核只读）。
+
+#### 新增函数时何时用 `__always_inline`、何时用 `__noinline`
+
+| 类别 | 属性 | 代表函数 | 新增函数设计准则 |
+|---|---|---|---|
+| **热路径主流程、包头解析与轻量原语** | `__always_inline` | `xdp_prog_eval`、`prefilter_*`、`check_allow_guards`、`process_rule`、`is_trusted_src4/6`、`block_active`、`rl_exceeds` | 每包必经、需要操作 `data`/`data_end` 包指针、依赖 `.rodata.cfg` 常量折叠，或自身栈占用 ≤16 B 时优先内联，避免 32 B 帧对齐与调用开销 |
+| **大临时键 / 上下文隔离** | `__noinline` | `lookup_inbound_tcp4/6`、`has_inbound_udp_sock4/6`、`lookup_outbound_sk4/6`、`allow_cache_check4/6`、`allow_cache_insert4/6`、`outbound_log_cache_check4/6`、`tcp_inspect_syn_options`、`lru_insert_ip/cl` | 函数内部需要构造较大栈结构体（如 40 B `bpf_sock_tuple`、64–88 B `allow_key6_t` 帧）或执行冷路径 LRU 插入时标 `__noinline`，避免把 `xdp_prog_main` 主栈帧撑爆 |
+| **多点复用的慢路径** | `__noinline` | `block_src4/6_with_log`、`abuse_score4/6`、`abuse_ban4/6`、`port_scan_strike4/6`、`outbound_allow_ip_touch4/6`、`claim_udp_ban`、`rollback_udp_ban` | 在多个阶段被重复调用的慢路径应抽成 `__noinline` 避免指令与栈槽多份展开；参数超过 5 个时做位打包或传指针 |
+| **非对称协议族与叶子查表** | `__noinline`（叶节点） | `is_non_blockable_src6`（16 B）、`PORT_LOOKUP`（0 B）、`pps_rl_lru_check`（24 B）、`*_global_rl_check`（0 B） | 适合零栈或极低栈的叶子查表/IPv6 比对函数；但不要盲目认为拆分一定省栈（`is_non_blockable_src4` 刻意保持 `__always_inline`，因拆分 IPv4 反而推高 Clang 19 峰值栈） |
+
+**参考合并栈深基线（默认 `BPF_CPU=v4` 构建；具体数值会随 Clang 版本与编译开关略有波动）：**
+
+* `xdp_prog_main (352 B) → abuse_ban6 (16→32 B) → block_src6_with_log (72→96 B) → is_non_blockable_src6 (16 B)` ≈ **496 B / 512 B**（余量约 16 B，当前最紧路径）
+* `xdp_prog_main (352 B) → abuse_ban4 (8→32 B) → block_src4_with_log (96 B)` ≈ **480 B / 512 B**（余量约 32 B）
+* `xdpfw_sockops` ≈ **64 B / 512 B**（余量约 448 B）
+
+后续新增或修改数据面代码时，避免在 `xdp_prog_main` 新增较大的栈局部变量，也不要在 `block_src6_with_log` 下再嵌套新的 `__noinline` 子程序；凡涉及栈布局变动，均应在目标内核运行 `sudo make check-verifier` 验证。
+
+#### 内核态数据面 vs 用户态控制面分工
+
+正因上述 BPF 限制，本项目坚持**“所有能预计算、能排序、能查文件系统的重活全放用户态，内核态只保留只读策略查询 + 极简 O(1)/有界状态机”**：
+
+* **内核态 BPF（`src/xdp/`）**：报文边界校验、无状态 L2–L4 前置过滤、内核 socket 查询、无锁读取 `BPF_F_RDONLY_PROG` 策略表（`map_filters`、`map_policy`、`map_trusted_ip*`、`map_range_drop`、`.rodata.cfg`）、Per-CPU 统计、原子 1 秒限速窗口，以及慢路径上的自动封禁/缓存/ringbuf 写入。
+* **用户态 Loader 与 CLI（`src/loader/`、`src/rule_add/`、`src/rule_del/`）**：`libconfig` 解析与原子写盘、4 级配置审计（`audit.c`，含 `/proc/net/{tcp,udp}{,6}` 监听扫描与 sysctl 校验）、死规则剪枝、离线双 bank 编译与原子翻代、`map_trusted_ip*` / `map_range_drop` / `map_my_ip*` 差异同步、自适应封禁 GC 与持久化快照。
 
 ## 全量反向索引
 
