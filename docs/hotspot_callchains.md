@@ -10,6 +10,13 @@ There are **174 distinct function names** under [xdp](../src/xdp/) and [common](
 |---|---:|---:|---:|---:|
 | Functions | 42 | 51 | 74 | 7 |
 
+Why the distribution looks like this:
+
+* **`≥3` (shared primitives & unified exits)**: Cross-stage building blocks such as verdict accounting (`drop_with_reason`, `pass_with_reason`), auto-ban/abuse entrypoints (`block_src_with_log_ex`, `abuse_drop`), and rate/generation guards (`rl_exceeds`, `policy_generation`, `block_active`). Centralizing them keeps stats accounting, concurrency guards, and logging contracts consistent across every stage.
+* **`2` (dual-stack or dual-path reuse)**: Protocol-agnostic cores shared by IPv4 and IPv6 wrappers (`install_auto_block`, `lookup_outbound_sk`, `check_cached_tuple`, `port_scan_strike_update`), plus helpers reused across a primary path and a secondary/deferred path (`scan_drop`, `should_log_outbound_flow`, `update_flow_stats`).
+* **`1` (structural & BPF-verifier boundaries, not over-fragmentation)**: Falls into three intentional groups—per-stage pipeline units (`prefilter_*`, `check_allow_guards`, `handle_filter_drop`) for readability; `__noinline` BPF subprogram boundaries (`lookup_inbound_tcp6`, `claim_udp_ban`, `abuse_score4/6`) that isolate local stack frames to stay within the 512-byte combined BPF stack limit and curb verifier state explosion; and IPv4/IPv6 family wrappers or `bpf_loop` callbacks (`scan_syn_option`).
+* **`0` (not dead code)**: Functions invoked outside data-plane C calls—specifically the 2 kernel ELF entrypoints (`xdp_prog_main`, `xdpfw_sockops`) and 5 shared `common/` helpers consumed by the userspace loader, stats formatter, or regression tests (`xdp_reason_get_meta`, `xdp_layer_name`, and 3 bitfield unpackers).
+
 ## Ban and scoring paths
 
 ```text
@@ -102,7 +109,7 @@ Bounded CAS attempts can finish without updating under contention. `__noinline` 
 
 ## Complete reverse index
 
-Definition links locate each function. Uppercase callers are macros, including `PACK_BAN_PACKET` in `block.h`. `sockops_handle_peer` receives IPv4, mapped IPv4 and native IPv6 peers. Its two references to each close helper are alternative builds. The zero-reference group comprises two kernel entries, two metadata helpers and three test accessors.
+Definition links locate each function. Uppercase callers are macros, including `PACK_BAN_PACKET` in `block.h`. `sockops_handle_peer` receives IPv4, mapped IPv4 and native IPv6 peers. Its two references to each close helper are alternative builds.
 
 ### ≥3 references
 

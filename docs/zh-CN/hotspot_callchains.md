@@ -10,6 +10,13 @@
 |---|---:|---:|---:|---:|
 | 函数数 | 42 | 51 | 74 | 7 |
 
+这一分布反映的是 BPF 数据面的工程分层，而不是随手拆分或死代码堆积：
+
+* **`≥3`（共享基础原语与统一出口）**：跨阶段复用的核心原语，例如判决记账（`drop_with_reason`、`pass_with_reason`）、自动封禁与异常计分入口（`block_src_with_log_ex`、`abuse_drop`）以及速率/代次校验（`rl_exceeds`、`policy_generation`、`block_active`）。收口到单一原语可保证各阶段的统计口径、并发守卫和日志契约完全一致。
+* **`2`（双栈对称或双路径复用）**：大量由 IPv4/IPv6 包装函数共用的协议无关核心（如 `install_auto_block`、`lookup_outbound_sk`、`check_cached_tuple`、`port_scan_strike_update`），以及“主流程 + 延迟/兜底路径”两处复用的辅助函数（如 `scan_drop`、`should_log_outbound_flow`、`update_flow_stats`）。
+* **`1`（面向可读性与 BPF 验证器约束的结构边界）**：并非过度拆分，主要对应三类设计——① 按 Stage 划分的流水线阶段函数（`prefilter_*`、`check_allow_guards`、`handle_filter_drop`），让主流程清晰可维护；② 标记 `__noinline` 的 BPF 子程序边界（如 `lookup_inbound_tcp6`、`claim_udp_ban`、`abuse_score4/6`），用于隔离局部栈帧、把整条调用链的合并栈深控制在 512 字节以内并抑制 verifier 状态爆炸；③ IPv4/IPv6 协议族包装器与 `bpf_loop` 回调（`scan_syn_option`）。
+* **`0`（均非死代码）**：数据面源码内无直接调用，而是由外部入口或用户态调用——包括 2 个内核 ELF 入口（`xdp_prog_main`、`xdpfw_sockops`），以及 5 个定义在 `common/` 中供用户态 loader、统计输出或回归测试使用的公共辅助函数（`xdp_reason_get_meta`、`xdp_layer_name` 与 3 个位域解包函数）。
+
 ## 封禁与计分路径
 
 ```text
@@ -102,7 +109,7 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 
 ## 全量反向索引
 
-函数定义可点击跳转。全大写调用方为宏，其中 `PACK_BAN_PACKET` 定义在 `block.h`。`sockops_handle_peer` 接收 IPv4、映射 IPv4 和原生 IPv6，关闭辅助函数各自的两处引用属于互斥构建。零引用组包括两个内核入口、两个元数据辅助函数和三个测试解包函数。
+函数定义可点击跳转。全大写调用方为宏，其中 `PACK_BAN_PACKET` 定义在 `block.h`。`sockops_handle_peer` 接收 IPv4、映射 IPv4 和原生 IPv6，关闭辅助函数各自的两处引用属于互斥构建。
 
 ### ≥3 处引用
 
