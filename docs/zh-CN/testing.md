@@ -37,7 +37,7 @@ make test-packets-abuse
 
 * `sh tests/check-tcp-pruning.sh` — 编译运行 `tests/tcp_pruning.c` 与 `tests/pruning_rules.c`，穷举全部 6,561 种 TCP 标志位规则组合与 256 种线缆标志位，在 4 组特性配置（`default`、`no-bypass`、`no-tcp-junk`、`no-udp-junk`）下验证剪枝前后判决一致。
 * `sh tests/check-audit.sh build/loader/xdpfw` — 验证 `--audit` 退出码与冲突参数组合。
-* `sh tests/check-port-tune.sh` — 无 root 验证 `scripts/xdpfw-port-tune.sh`：`XDPFW_AUTO_TUNE_SYSCTL=0` 与 `ENABLED=0` 关闭开关（断言不生成文件）、`min > max` 倒置区间与 `70000` 越界端口拦截，以及 `bash -n` 语法检查。
+* `sh tests/check-port-tune.sh` — 无 root 验证 `scripts/xdpfw-port-tune.sh`：`XDPFW_AUTO_TUNE_SYSCTL=0` 与 `ENABLED=0` 关闭开关（断言不生成文件）、`min > max` 倒置区间与 `70000` 越界端口拦截、非法 `tcp_timestamps` / `tcp_tw_reuse` 参数值拦截，以及 `bash -n` 语法检查。
 
 ## 编译矩阵与内核 Verifier 验证
 

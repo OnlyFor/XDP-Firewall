@@ -17,7 +17,7 @@ XDP Firewall 采用两层配置：
 | `log_file` | string | `/var/log/xdpfw.log` | 日志文件路径。设为空字符串 `""` 时关闭文件日志。 |
 | `interface` | string \| list | `NULL` | 单个网卡名或默认最多 6 个网卡名的有序列表。启动必需（除非通过 `-i` 覆盖）。**修改需重启**。 |
 | `abuse_profile` | string | 编译预设（默认 `balanced`） | **支持热重载**。可选 `"relaxed"` / `"balanced"` / `"strict"`；省略则沿用编译默认值（CLI 写回配置时仅在显式配置过时写出）。 |
-| `strict_attach` | bool | `false` | `true` 要求所有目标网卡均挂载成功，失败时回滚已挂载网卡。**修改需重启**。 |
+| `strict_attach` | bool | `false` | `true` 要求所有去重后的不同目标网卡索引均挂载成功，失败时回滚已挂载网卡。**修改需重启**。 |
 | `pin_maps` | bool | `true` | 将 CLI 所需 BPF Map 固定到 `/sys/fs/bpf/xdpfw/`（`sock_ops` 链接独立固定）。**修改需重启**。 |
 | `block_snapshot_interval` | int | `600` | 定时保存封禁快照的间隔（秒，`>= 0`，**支持热重载**）。`0` 仅关闭定时保存。 |
 | `stats_rollup_interval` | int | `0` | 定时向 `/var/lib/xdpfw-state/<instance>/stats.log`（`0600`）追加纯文本 `[ROLLUP]` 增量账本的间隔（秒；`0` = 关闭，或 `>= 60`，常用 `600` 或 `3600`）。状态目录已打开时支持热重载，且在规则翻代前与优雅停服时自动刷盘（为 `0` 时 CLI 写盘省略该键）。 |
@@ -26,7 +26,7 @@ XDP Firewall 采用两层配置：
 | `block6_max_entries` | int | `0` | IPv6 封禁表容量（`0`–`1048576`，`0` 使用编译内存档位）。**修改需重启**。 |
 | `update_time` | int | `0` | 自动轮询配置文件变更的间隔（秒，`>= 0`；`0` 关闭轮询，仍可用 SIGHUP 重载）。 |
 | `no_stats` | bool | `false` | 设为 `true` 仅关闭用户态定时统计输出，XDP 计数与事件日志不受影响。 |
-| `stats_per_second` | bool | `false` | 开启后以 PPS、带宽及采样周期内增量形式输出 `[STATS]`。 |
+| `stats_per_second` | bool | `false` | 开启后以 PPS、带宽及采样周期内自动封禁增量形式输出 `[STATS]`。 |
 | `stdout_update_time` | int | `10000` | 统计输出与缓冲日志刷盘间隔（毫秒，范围 `1`–`3,600,000`）。 |
 | `filters` | list | `()` | Stage 7 动态规则列表（自上而下，首条命中即停）。 |
 | `ip_drop_ranges` | list | `()` | Stage 2 静态 IPv4 CIDR 拦截列表（需编译期开启 `ENABLE_IP_RANGE_DROP`）。 |
@@ -134,10 +134,10 @@ filters = (
 
 | 选项 / Make 变量 | 默认值 | 作用 |
 |---|---|---|
-| `MEM_TIER=auto\|1g\|2g\|4g\|high` | `auto` | 按主机内存自动配置 BPF LRU 容量（`<=1.5 GiB` 自动选 `1g`）；跨机编译时请显式指定。 |
+| `MEM_TIER=auto\|1g\|2g\|4g\|high` | `auto` | 按主机内存自动配置 BPF LRU 容量（`<=1.5 GiB` 自动选 tier 1 / `1g`）；跨机编译时请显式指定。 |
 | `BPF_CPU=v4\|v3` | `v4` | BPF 指令集版本（`v4` 需 Linux 6.6+ 与 Clang 18+；旧内核请用 `v3`，要求 Linux 5.18+）。 |
 | `USE_BPF_FOR` / `USE_NEW_LOOP` | `USE_BPF_FOR` | 规则循环实现（低于 Linux 6.4 或无 BTF 时请关闭 `USE_BPF_FOR`）。 |
-| `ABUSE_PROFILE=relaxed\|balanced\|strict` | `balanced` | 配置文件未写 `abuse_profile` 时采用的默认异常积分档位。 |
+| `ABUSE_PROFILE=relaxed\|balanced\|strict` | `balanced` | `xdpfw.conf` 未写 `abuse_profile` 时采用的默认异常积分档位。 |
 | `OUTBOUND_PORT_MIN` / `OUTBOUND_PORT_MAX` | `42000` / `43999` | 预留出站临时端口范围（必须完整覆盖 `net.ipv4.ip_local_port_range`）。 |
 | `AUTO_TUNE_SYSCTL=1\|0` | `1` | `make install` 及 `systemd` `ExecStartPre` 自动通过 `xdpfw-port-tune` 配置并持久化出站临时端口与 TCP `TIME_WAIT` 参数；传 `0` 可关闭。 |
 | `ENABLE_QUIC_PREFILTER` / `QUIC_UDP_PORTS` | 开启（UDP `443`） | Stage 6 QUIC v1/v2 粗筛；若 UDP 443 复用给非 QUIC 协议请关闭或修改端口。 |

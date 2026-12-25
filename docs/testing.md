@@ -37,7 +37,7 @@ For differential packet tests, build any of `tests/packets_outbound.c`, `tests/p
 
 * `sh tests/check-tcp-pruning.sh` — builds `tests/tcp_pruning.c` and `tests/pruning_rules.c` to test all 6,561 combinations of unset/clear/set TCP flags against 256 wire flag values and compare verdicts before and after pruning across 4 feature combinations (`default`, `no-bypass`, `no-tcp-junk`, `no-udp-junk`).
 * `sh tests/check-audit.sh build/loader/xdpfw` — verifies `--audit` exit codes and conflicting CLI options against a built loader.
-* `sh tests/check-port-tune.sh` — rootless verification of `scripts/xdpfw-port-tune.sh`: `XDPFW_AUTO_TUNE_SYSCTL=0` and `ENABLED=0` opt-out guards (asserting no file is created), inverted (`min > max`) and out-of-range (`70000`) port rejection, and `bash -n` syntax validation.
+* `sh tests/check-port-tune.sh` — rootless verification of `scripts/xdpfw-port-tune.sh`: `XDPFW_AUTO_TUNE_SYSCTL=0` and `ENABLED=0` opt-out guards (asserting no file is created), inverted (`min > max`) and out-of-range (`70000`) port rejection, invalid `tcp_timestamps` / `tcp_tw_reuse` value rejection, and `bash -n` syntax validation.
 
 ## Compile Matrix & Kernel Verifier Checks
 

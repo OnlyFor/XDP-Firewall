@@ -134,7 +134,7 @@ All compile-time switches and defaults live in [`src/common/config.h`](../src/co
 
 | Option / Make variable | Default | Purpose |
 |---|---|---|
-| `MEM_TIER=auto\|1g\|2g\|4g\|high` | `auto` | Sizes BPF LRU maps to host RAM (`<=1.5 GiB` → tier 1). Override when cross-compiling. |
+| `MEM_TIER=auto\|1g\|2g\|4g\|high` | `auto` | Sizes BPF LRU maps to host RAM (`<=1.5 GiB` → tier 1 / `1g`). Override when cross-compiling. |
 | `BPF_CPU=v4\|v3` | `v4` | BPF ISA version (`v4` needs Linux 6.6+ & Clang 18+; use `v3` for older kernels, Linux 5.18+). |
 | `USE_BPF_FOR` / `USE_NEW_LOOP` | `USE_BPF_FOR` | Rule loop implementation (disable `USE_BPF_FOR` below Linux 6.4 or without BTF). |
 | `ABUSE_PROFILE=relaxed\|balanced\|strict` | `balanced` | Default abuse scoring preset when `abuse_profile` is omitted from `xdpfw.conf`. |
@@ -185,4 +185,4 @@ At build time, `Makefile` inspects `/proc/meminfo` (`MemTotal`) and selects a BP
 * **Log styling, sampling & rotation**:
   * `[STATS]` expands top `STATS_FILTER_TOP_N` (default `8`) rules in descending hit order inline as `FILTER_ALLOW[#i:N]` / `FILTER_DROP[#i:N]`, appending `,+N` when more than `STATS_FILTER_TOP_N` rules match (buffer sizes scale automatically at compile time; inactive `map_filter_stats` bank is cleared on policy switch).
   * Event logs use a 64 KiB buffer flushed every `stdout_update_time` and drain up to 4,096 queued events before orderly shutdown; `block_time = 0` DROPs and ordinary ALLOWs auto-sample at most 1 event/sec/rule.
-  * The daemon checks log file `st_dev`/`st_ino` every 5 seconds (both on writes and during periodic `log_flush()`) and immediately on SIGHUP, closing and reopening rotated files automatically for zero-loss `logrotate` `create` rotation.
+  * The daemon checks log file `st_dev`/`st_ino` every 5 seconds (both on writes and during periodic `log_flush()`) and immediately on SIGHUP, closing and reopening rotated files automatically for zero-loss `logrotate` `create` rotation without holding old file descriptors open during low-traffic periods.

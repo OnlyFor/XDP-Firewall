@@ -117,7 +117,7 @@
 
 ## 5. `tests/` — 测试套件与 `src/` 耦合关系
 
-全部 C 测试目标均启用 ASan + UBSan（`-fsanitize=address,undefined`）；无 root 测试在用户态桩化了 BPF Map 与 helper，无需特权或真实网卡即可逐包验证全流水线（运行命令见 [测试与内核验证](./testing.md)）：
+无 root 的 `make test` C 测试目标默认启用 ASan + UBSan（`-fsanitize=address,undefined`）；`make check-verifier` 与 `tests/check-*.sh` 仅以 `-O2` 编译。无 root 测试在用户态桩化了 BPF Map 与 helper，无需特权或真实网卡即可逐包验证全流水线（运行命令见 [测试与内核验证](./testing.md)）：
 
 | 文件 | 挂载的 `src/` 目标 | 职责说明 |
 |---|---|---|
@@ -132,7 +132,7 @@
 | [`service.c`](../../tests/service.c) | `#include <loader/utils/service.c>` | `/run/xdpfw/$INVOCATION_ID` 实例归属记录、`pin_maps_for_cli()` 发布顺序与 `--cleanup-service` 崩溃清理。 |
 | [`blocks.c`](../../tests/blocks.c) | `#include <loader/utils/blocks.c>` | 封禁持久化快照（`preserve_blocks`）、双时钟换算、时钟回拨保护与 `--migrate-blocks` 旧版快照迁移。 |
 | [`pruning_rules.c`](../../tests/pruning_rules.c) 与 [`tcp_pruning.c`](../../tests/tcp_pruning.c) | `#include <loader/utils/xdp.c>` / `packets_harness.h` | 专项死规则压缩（`pruning_rules.c`）与 TCP 前置过滤剪枝校验（`tcp_pruning.c`，调用 `compile_tcp_case`）。 |
-| [`verifier.c`](../../tests/verifier.c) 与 [`policy.c`](../../tests/policy.c) | BPF 目标文件 / `#include <loader/prog.c>` | 特权内核验证：加载 `bpf_for`/`bpf_loop` × `shared`/`percpu` 4 种 BPF 对象过内核 verifier（`make check-verifier`），并通过 `BPF_PROG_TEST_RUN` 执行真实内核策略回归。 |
+| [`verifier.c`](../../tests/verifier.c) 与 [`policy.c`](../../tests/policy.c) | BPF 目标文件 / `#include <loader/prog.c>` + `<loader/utils/service.c>` | 特权内核验证：加载 `bpf_for`/`bpf_loop` × `shared`/`percpu` 4 种 BPF 对象过内核 verifier（`make check-verifier`），并通过 `BPF_PROG_TEST_RUN` 执行真实内核策略回归。 |
 | [`check-*.sh`](../../tests/) | `Makefile`、`config.h` 与 `scripts/` | `check-variants.sh`、`check-audit.sh`、`check-policy-maps.sh`、`check-tcp-pruning.sh`、`check-port-tune.sh` — 自动化多配置变体编译、差分与端口调优测试脚本。 |
 
 ## 6. 仓库其余顶层目录（`scripts/`、`other/`、`modules/`）

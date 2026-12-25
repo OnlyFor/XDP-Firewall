@@ -117,7 +117,7 @@ Both link directly against `src/loader/utils/*.o` (and `blocks.c`), sharing `/ru
 
 ## 5. `tests/` — Test Suite & `src/` Coupling Map
 
-All C test targets compile with ASan + UBSan (`-fsanitize=address,undefined`). Rootless tests mock kernel BPF maps/helpers in userspace so packet-level regressions run anywhere without root or NICs (see [Testing & Verification](./testing.md) for commands):
+Rootless `make test` C targets compile with ASan + UBSan (`-fsanitize=address,undefined`); `make check-verifier` and `tests/check-*.sh` build with `-O2` without sanitizers. Rootless tests mock kernel BPF maps/helpers in userspace so packet-level regressions run anywhere without root or NICs (see [Testing & Verification](./testing.md) for commands):
 
 | File | `src/` Target Tested | Responsibility |
 |---|---|---|
@@ -132,7 +132,7 @@ All C test targets compile with ASan + UBSan (`-fsanitize=address,undefined`). R
 | [`service.c`](../tests/service.c) | `#include <loader/utils/service.c>` | `/run/xdpfw/$INVOCATION_ID` ownership records, `pin_maps_for_cli()` ordering, and `--cleanup-service` crash recovery. |
 | [`blocks.c`](../tests/blocks.c) | `#include <loader/utils/blocks.c>` | Persistent ban snapshots (`preserve_blocks`), dual-clock conversion, rollback protection, and `--migrate-blocks` legacy migration. |
 | [`pruning_rules.c`](../tests/pruning_rules.c) & [`tcp_pruning.c`](../tests/tcp_pruning.c) | `#include <loader/utils/xdp.c>` / `packets_harness.h` | Targeted dead-rule compaction (`pruning_rules.c`) and TCP prefilter pruning verification (`tcp_pruning.c`, calling `compile_tcp_case`). |
-| [`verifier.c`](../tests/verifier.c) & [`policy.c`](../tests/policy.c) | BPF objs / `#include <loader/prog.c>` | Privileged kernel verification: loads all 4 `bpf_for`/`bpf_loop` × `shared`/`percpu` BPF objects through the kernel verifier (`make check-verifier`) and runs `BPF_PROG_TEST_RUN` policy tests. |
+| [`verifier.c`](../tests/verifier.c) & [`policy.c`](../tests/policy.c) | BPF objs / `#include <loader/prog.c>` + `<loader/utils/service.c>` | Privileged kernel verification: loads all 4 `bpf_for`/`bpf_loop` × `shared`/`percpu` BPF objects through the kernel verifier (`make check-verifier`) and runs `BPF_PROG_TEST_RUN` policy tests. |
 | [`check-*.sh`](../tests/) | `Makefile`, `config.h` & `scripts/` | `check-variants.sh`, `check-audit.sh`, `check-policy-maps.sh`, `check-tcp-pruning.sh`, `check-port-tune.sh` — automated multi-variant compilation, differential, and port-tune test drivers. |
 
 ## 6. Other Repository Directories (`scripts/`, `other/`, `modules/`)

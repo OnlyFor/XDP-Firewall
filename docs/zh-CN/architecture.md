@@ -113,7 +113,7 @@ Stage 4（严格无状态校验 + 全局双桶限速）配合 Stage 7（单 IP �
 
 ## 共享握手限速（TCP SYN + QUIC Initial）
 
-纯 TCP SYN 与 QUIC Initial 共享每秒计数器，均在 Stage 7 放行路径上（显式 `src_ip` 白名单豁免与 DROP 规则之后）执行，防止发往关闭端口的洪水锁死白名单管理 SSH。全局超过 2,000 PPS 直接丢弃不封禁；其下按单源 IP 限速：
+默认构建下，纯 TCP SYN 与 QUIC Initial 跨目的端口共享每秒计数器，均在 Stage 7 放行路径上（显式 `src_ip` 白名单豁免与 DROP 规则之后）执行，防止发往关闭端口的洪水锁死白名单管理 SSH。全局超过 2,000 PPS 直接丢弃不封禁；其下按单源 IP 限速：
 
 | 检查时的来源状态 | 仅丢包 | 尝试封禁 300 秒 |
 |---|---|---|
@@ -173,7 +173,7 @@ Stage 4（严格无状态校验 + 全局双桶限速）配合 Stage 7（单 IP �
 |---|---|---|---|
 | **畸形协议包**（Stage 5/6：非法/无选项 SYN、无 Cookie SYN+Data、非法 QUIC/WG） | `+3` | 无冷却 / 不退分 | 不可封禁源与受信源 `map_trusted_ip*`（**不豁免入站/出站 IP 护盾**；违规单包本身仍丢弃） |
 | **被丢弃孤儿 TCP**（Stage 7 非出站端口，不适用或超过全局 ACK 预算时） | `+2` | 无冷却 / 不退分 | 不可封禁源、有效 IP 护盾、显式 `src_ip` 白名单、预算内放行的 ACK |
-| **半连接纯 SYN**（Stage 7 监听端口 + `allow_time > 0` 且未超限） | `+2` | 3s 冷却 / `PASSIVE_ESTABLISHED_CB` 最多退 `2` | 不可封禁源、有效 IP 护盾、显式 `src_ip` 白名单、`allow_time = 0`、`sock_ops` 未启用 |
+| **半连接纯 SYN**（Stage 7 监听端口 + 命中缓存 ALLOW 且未超限） | `+2` | 3s 冷却 / `PASSIVE_ESTABLISHED_CB` 最多退 `2` | 不可封禁源、有效 IP 护盾、显式 `src_ip` 白名单、`allow_time = 0`、`sock_ops` 未激活 |
 | **空连 / 拒握断开**（`sock_ops` `BPF_TCP_CLOSE`：`rx==0` 或 `acked<=16`） | `+2` | 2s 冷却 / 正常交互断开最多退 `2`；达阈值撤 `inbound` 护盾与 `udp_id` | 不可封禁源与受信源 `map_trusted_ip*`（**不豁免 IP 护盾**）；显式 `src_ip` 白名单进 Stage 7 亦原子退清全部待退空连分 |
 | **端口扫描 `PORT_SCAN`**（独立 LRU：600s 内 ≥ 3 个不同的可计分目的端口，记最近 2 端口） | `3` 次即封 | 不退分；单端口或双端口交替不涨分 | 不可封禁源、出站端口 `42000-43999`（放行路径纯 SYN 除外）、显式 `src_ip` 白名单、带 `src_ip`/速率/`block_time > 0` 的 DROP（**不豁免 IP 护盾**） |
 
@@ -184,7 +184,7 @@ Stage 4（严格无状态校验 + 全局双桶限速）配合 Stage 7（单 IP �
   * **为什么是 `≤ 16` 字节（以及为什么几乎无误伤）**：`bytes_acked` 统计的是服务端发出并被客户端 ACK 确认的纯 TCP 载荷字节数（不含 IP/TCP 报头和 SYN/FIN）。静默掐断（如 NGINX `return 444`）为 **0 字节**，TLS 致命告警拒握（如 `ssl_reject_handshake` / SNI 不匹配）在网络上仅 **7 字节**（`1B` 类型 `0x15` + `2B` 版本 + `2B` 长度 + `2B` 告警码）。相比之下，正常应用层协议的最短合法回包都远超 16 字节：HTTP/1.1（`HTTP/1.1 204 No Content\r\n\r\n`）至少 **27 字节**（带常见响应头通常 >100 字节），TLS `ServerHello` 单独就 **90–150+ 字节**（含证书 1–4 KB），SSH Banner 约 **25–40 字节**，SMTP/IMAP/FTP 欢迎语约 **20–50 字节**；叠加 2 秒冷却与正常断连退 2 分机制，常规业务几乎不会误伤。唯一需注意的例外是整条连接仅回复 `≤ 16` 字节的自研极简 TCP 探活（如只回 `OK\n` / `PONG\r\n`），可把探测源加入显式 `src_ip` 白名单、将 `ABUSE_EMPTY_CONN_MAX_ACKED` 设为 `0`（仅统计零接收断连），或将 `ABUSE_WEIGHT_EMPTY_CONN` 设为 `0`（关闭空连计分）。
 * **主动出站护盾预热（`BPF_SOCK_OPS_ACTIVE_ESTABLISHED_CB`）**：本机主动建连成功时顺手刷新对端 `outbound` 护盾。
 
-异常积分不逐点打日志，每个包仅对应一个最终判决（例如来自新源的 4 个非法 QUIC 包在 `balanced` 下前 3 个记 `QUIC_INVALID`，第 4 个升级封禁记 `ABUSE_STRIKE`；写入失败则进入 250 ms 退避记 `ABUSE_STRIKE_FAILED`）。
+异常积分不逐点打日志，每个包仅对应一个最终判决（例如在默认 `balanced` 档位下，来自可计分新源在同一窗口内的 4 个非法 QUIC 包，前 3 个在 UDP 层记 `QUIC_INVALID`，第 4 个成功升级封禁时在 FILTER 层记 `ABUSE_STRIKE`；写入失败则进入 250 ms 退避记 `ABUSE_STRIKE_FAILED`）。
 
 ### `block_time` / `allow_time` 交互矩阵
 
@@ -241,7 +241,7 @@ Stage 4（严格无状态校验 + 全局双桶限速）配合 Stage 7（单 IP �
 
 ### BPF 循环选型
 
-[`Makefile`](../../Makefile) 要求构建主机内核 ≥ 5.18（`BPF_CPU=v4` 要求 Linux 6.6+）：
+[`Makefile`](../../Makefile) 要求构建主机内核 ≥ 5.18（`BPF_CPU=v4` 要求 Linux 6.6+）；指令集与规则循环方式是相互独立的构建选项：
 
 | 目标内核 | 规则循环构建配置 |
 | --- | --- |
@@ -259,7 +259,7 @@ Clang 21+ 编译 v4 可能生成原生 acquire/release 指令（`Makefile` 在 L
 
 默认构建通过 256 KiB ringbuf 上报事件。每条规则的 `log` 字段仅控制自身事件；端口扫描、异常积分、垃圾端口等独立防护即使所有规则均关闭 `log` 仍会正常上报封禁事件。
 
-* 缓存命中跳过规则日志；新签发的 TCP 缓存准入可立即记录，其余 ALLOW（含 UDP 缓存填充）按每规则槽位每秒最多抽样 1 条。
+* 缓存命中跳过规则日志；新签发的 TCP 缓存准入可立即记录，其余符合条件的 ALLOW（含 UDP 缓存填充）按每规则槽位每秒最多抽样 1 条。
 * 软丢弃（`block_time = 0`）、带护盾丢弃及不可封禁源/`map_trusted_ip*` 受信源丢弃共享每规则槽位每秒 1 条抽样（跨 IPv4/IPv6）；封禁写入失败有独立的每秒 1 条窗口；出站旁路日志独立使用 `map_outbound_log`。
 * 已被更长封禁覆盖的重复触发不会重复打事件；主动抽样不会增加 `Logs dropped`。
 * 正常停服或启动回滚时，loader 会先卸载 XDP 再排空队列中的残余事件（上限 4,096 条）；强杀（`SIGKILL`/OOM）可能丢失尚未刷盘的缓冲事件。

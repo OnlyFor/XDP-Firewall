@@ -25,7 +25,7 @@
 | `AUTO_TUNE_SYSCTL=1\|0` | `1` | 控制 `make install` 及 `xdpfw.service`（`ExecStartPre=/usr/bin/xdpfw-port-tune`）是否自动配置并持久化出站临时端口与 TCP sysctl；传 `0` 可关闭（从开启切回关闭不会自动删除之前生成的 `/etc/sysctl.d/99-xdpfw.conf`，如需恢复默认请手动删除）。 |
 
 **端口占用检测（`ss -tulnH`）与运行时重叠差异**：
-* 检测复用 `OUTBOUND_PORT_MIN..MAX`，刻意**排除了环回地址**（`127.0.0.0/8`、`::1`、`*%lo`）以及 **`UNCONN` 状态的 UDP socket**（避免把本机代理/QUIC 客户端已打开的临时出站 UDP 端口误报为冲突）。
+* **端口占用检测（`ss -tulnH`）**：检测通过 `ss -tulnH` 比对 `OUTBOUND_PORT_MIN..MAX`，刻意**排除了环回地址**（`127.0.0.0/8`、`::1`、`*%lo`）以及 **`UNCONN` 状态的 UDP socket**（避免把本机代理/QUIC 客户端已打开的临时出站 UDP 端口误报为冲突）。
 * **TCP 监听端口落入 `OUTBOUND_PORT_MIN..MAX`**：本机出站连接可能报 `EADDRINUSE`；入站包虽仍会进 Stage 7（`LISTEN` 状态不走 `ALLOW_OUTBOUND`），但 `IS_OUTBOUND_PORT(dst_port)` 会导致该端口无法签发 `map_allow` 缓存并对非 SYN 包跳过 `PORT_SCAN`（入站纯 TCP SYN 仍会计入 `PORT_SCAN`）。
 * **UDP 监听端口落入 `OUTBOUND_PORT_MIN..MAX`（风险更高）**：未 `connect()` 的 UDP 服务端（内核态为 `BPF_TCP_CLOSE`）会在 Fast Path 直接命中 **`OUTBOUND_MATCH_UDP_UNCONN`**，**绕过 Stage 7 全部规则表**（仅受 `OUTBOUND_UDP_UNCONN_*` 两级限速约束）。`make check-host` 的 `ss` 检查跳过了 `UNCONN` UDP，但 `xdpfw --audit` 会扫描 `/proc/net/udp{,6}` 中落入 `OUTBOUND_PORT_MIN..MAX` 的非环回 `TCP_CLOSE`（`0x07`）UDP socket 并报 `[WARNING]`——请务必将 WireGuard、代理入站等 UDP 监听端口移出 `OUTBOUND_PORT_MIN..MAX`。
 
@@ -65,7 +65,7 @@
 
 `make install` 会保留已存在的 `/etc/systemd/system/xdpfw.service` 和 `/etc/logrotate.d/xdpfw`，若与仓库 [`other/xdpfw.service`](../../other/xdpfw.service) 或 [`other/xdpfw.logrotate`](../../other/xdpfw.logrotate) 不一致会打印 `[WARNING]`（可传 `sudo make install FORCE_UNIT=1` 显式覆盖 unit）。更新 unit 后请在重启服务前执行 `systemctl daemon-reload`。
 
-* **崩溃兜底**：unit 使用 `RuntimeDirectory=xdpfw` 与 `ExecStopPost=/usr/bin/xdpfw --cleanup-service`，仅在异常崩溃或卸载不完整时按 `stats_map_id` 精确清理。
+* **崩溃兜底**：unit 使用 `RuntimeDirectory=xdpfw` 与 `ExecStopPost=/usr/bin/xdpfw --cleanup-service`，仅在异常崩溃或卸载不完整时校验程序及其私有统计 map（`stats_id`）后再经 libxdp 精确清理。
 * **`sock_ops` 链接固定**：挂载成功后 `xdpfw_sockops` 固定在 `/sys/fs/bpf/xdpfw/sockops_link_<stats_map_id>`（不受 `pin_maps` 控制）。启动后可通过 `systemctl status xdpfw` 检查是否存在 `sock_ops disabled`，并通过 `journalctl -u xdpfw -b` 排查启动告警。
 * **启动通知与重试**：unit 使用 `Type=notify`（等待 `READY=1`），异常退出及退出码 `75`（等待地址/网卡就绪）均按 `RestartSec=5s` 重试（120 秒内最多 15 次），并设 `OOMScoreAdjust=-500` 与 `TimeoutStopSec=30s`。
 * **日志与轮转**：unit 默认 `StandardOutput=null`、`StandardError=journal`（若想用 `journalctl` 查看事件与 `[STATS]`，请改为 `StandardOutput=journal` 并设 `log_file = "";`）。自带的 [`other/xdpfw.logrotate`](../../other/xdpfw.logrotate) 仅轮转 `/var/log/xdpfw.log` 并默认使用 `create 0640 root root`，由 daemon 自动检测 inode 变化并重开日志文件（仅在重定向 stdout 写日志时才需要 `copytruncate`）。若启用了 `stats_rollup_interval`，`/var/lib/xdpfw-state/<instance>/stats.log` 每次刷盘按 `O_APPEND` 打开后立即关闭，可按需独立归档或轮转。
@@ -75,7 +75,7 @@
 * **`systemctl reload xdpfw`** 异步发送 SIGHUP。修改 `interface`、`strict_attach`、`pin_maps`、`preserve_blocks`、`block_max_entries`、`block6_max_entries`、冻结的 `my_ips`/`my_ip6s`，或在启动时未打开状态目录（启动时 `preserve_blocks = 0` 且 `stats_rollup_interval = 0`）的情况下将 `stats_rollup_interval` 从 `0` 开启，均需要重启服务（`systemctl status xdpfw` 会给出提示）。
 * **封禁 GC**：IPv4 与 IPv6 封禁使用独立 LRU Map。过期封禁立即停止匹配；loader 分批回收过期条目，并在占用率达到 80% / 90% / 95% 时自动加快 GC 节奏。
 * **封禁快照（`preserve_blocks`）**：`0` 关闭、`1` 仅永久、`2` 全部未过期。保存在 `/var/lib/xdpfw-state/<instance>/blocks`（0600），按规范化配置路径与排序后的网卡名列表区分实例。同一次开机重启保留精确单调时钟期限；跨重启扣除流逝墙钟时间（若 RTC 回拨则跳过临时封禁）。从旧版仅按路径分目录的快照升级时，可离线执行 `sudo xdpfw --migrate-blocks -c /etc/xdpfw/xdpfw.conf`。
-* **双 bank 原子换代**：规则表实际变更时才会清空新 bank 统计并翻代，使旧缓存与入站护盾失效，同时保留出站护盾、活跃封禁、速率计数、扫描记录与异常积分；仅改日志/统计等无关配置时保留全部缓存。
+* **双 bank 原子换代**：写入方先填充非活跃 bank，规则表实际变更时清空新 bank 的 `map_filter_stats` 统计，待全部写入成功后再原子切换 `map_policy` 翻代，使旧缓存与入站护盾失效，同时保留出站护盾、活跃封禁、速率计数、扫描记录与异常积分；仅改日志/统计等无关配置时保留全部缓存。
 * **写入串行化**：loader 与 CLI 写入进程通过 `/run/xdpfw.lock` 串行化修改；成功重载会用配置文件中的规则覆盖 `--ephemeral` 模式 0 的临时 CLI 修改。
 
 ### 控制面安全与崩溃自愈设计
@@ -102,7 +102,7 @@
 
 ## `xdpfw-add` 与 `xdpfw-del` 管理工具
 
-开启 `pin_maps = true` 时，可在不重启防火墙的情况下在线增删规则、静态 IPv4 CIDR、单 IP 封禁、手动 GC 与驱逐缓存：
+开启 `pin_maps = true` 时，`xdpfw-add` 与 `xdpfw-del` 可在不重启 `xdpfw` 的情况下在线增删规则、静态 IPv4 CIDR、单 IP 封禁、手动 GC 与驱逐缓存：
 
 * **手动封禁（`xdpfw-add -m 2`）**：写入封禁、吊销 UDP 准入与 IP 护盾，并清理该 IP 的历史异常/扫描/未连接 UDP 计分。
 * **手动解封（`xdpfw-del -m 2`）**：先吊销授权并重置历史计分，再删除封禁条目。
@@ -111,7 +111,7 @@
 
 | 参数 | 示例 | 说明 |
 | ---- | ------- | ----------- |
-| `-c, --cfg` | `-c ./local/conf` | 指定配置文件（默认 `/etc/xdpfw/xdpfw.conf`）。 |
+| `-c, --cfg` | `-c ./local/conf` | 指定配置文件（适用于模式 0 与带 `-s` 的网段保存；默认 `/etc/xdpfw/xdpfw.conf`）。 |
 | `-s, --save` | `-s` | 将修改保存到配置文件（模式 0 默认开启；模式 1 可选）。 |
 | `--ephemeral` | `--ephemeral` | 模式 0 仅更新实时规则不落盘（下次重载或模式 0 操作会覆盖）。 |
 | `-m, --mode` | `-m 2` | `0` = 动态规则、`1` = 静态 IPv4 CIDR、`2` = 单 IP 封禁；`xdpfw-del` 额外支持 `3` = 手动 GC、`4` = 驱逐指定 IP 的护盾与缓存流。 |

@@ -65,9 +65,9 @@ Rebuild and install `xdpfw`, `xdpfw-add`, `xdpfw-del` and `xdp_prog.o` together,
 
 `make install` preserves existing `/etc/systemd/system/xdpfw.service` and `/etc/logrotate.d/xdpfw` and warns when they differ from [`other/xdpfw.service`](../other/xdpfw.service) or [`other/xdpfw.logrotate`](../other/xdpfw.logrotate) (pass `sudo make install FORCE_UNIT=1` to overwrite the systemd unit explicitly). After updating the systemd unit, run `systemctl daemon-reload` before restarting.
 
-* **Crash recovery**: The shipped unit uses `RuntimeDirectory=xdpfw` and `ExecStopPost=/usr/bin/xdpfw --cleanup-service`, verifying the program and its private stats map before detaching through libxdp.
+* **Crash recovery**: The shipped unit uses `RuntimeDirectory=xdpfw` and `ExecStopPost=/usr/bin/xdpfw --cleanup-service`, cleaning up only on abnormal crash or incomplete detach by verifying the program and its private stats map (`stats_id`) before detaching through libxdp.
 * **`sock_ops` pin**: When attached, `xdpfw_sockops` is pinned at `/sys/fs/bpf/xdpfw/sockops_link_<stats_map_id>` independently of `pin_maps`. Check `systemctl status xdpfw` for `sock_ops disabled` and `journalctl -u xdpfw -b` for startup warnings.
-* **Notification & retries**: `Type=notify` waits for `READY=1`. Abnormal termination retries after 5s (`RestartSec=5s`, up to 15 starts per 120s); exit 75 (pending local addresses or missing required interfaces) also retries, with `OOMScoreAdjust=-500` and `TimeoutStopSec=30s`.
+* **Notification & retries**: `Type=notify` waits for `READY=1`. Both abnormal termination and exit `75` (pending local addresses or missing required interfaces) retry after 5s (`RestartSec=5s`, up to 15 starts per 120s), with `OOMScoreAdjust=-500` and `TimeoutStopSec=30s`.
 * **Stdout & logrotate**: The unit sets `StandardOutput=null` and `StandardError=journal` by default; to send events and `[STATS]` to `journalctl -u xdpfw`, set `StandardOutput=journal` and `log_file = "";`. The shipped [`other/xdpfw.logrotate`](../other/xdpfw.logrotate) rotates only `/var/log/xdpfw.log` using `create 0640 root root` and relies on the daemon's automatic inode-change reopen (`copytruncate` is only needed when redirecting stdout to the file). If `stats_rollup_interval` is enabled, `/var/lib/xdpfw-state/<instance>/stats.log` is opened with `O_APPEND` and closed on every flush, so it can be archived or rotated independently.
 
 ### Startup, Reloads & Ban Snapshots
@@ -75,7 +75,7 @@ Rebuild and install `xdpfw`, `xdpfw-add`, `xdpfw-del` and `xdp_prog.o` together,
 * **`systemctl reload xdpfw`** sends SIGHUP asynchronously. Changes to `interface`, `strict_attach`, `pin_maps`, `preserve_blocks`, `block_max_entries`, `block6_max_entries`, frozen `my_ips`/`my_ip6s`, or enabling `stats_rollup_interval` from `0` when the state directory was not opened at startup (`preserve_blocks = 0` and `stats_rollup_interval = 0` at startup) require a restart (reflected in `systemctl status xdpfw`).
 * **Ban GC**: IPv4 and IPv6 bans use separate LRU maps. Expired bans stop matching immediately; the loader reclaims them in batches and speeds up GC at 80%/90%/95% occupancy.
 * **Persistent snapshots (`preserve_blocks`)**: `0` off, `1` permanent bans, `2` all active bans. Stored in `/var/lib/xdpfw-state/<instance>/blocks` (0600), keyed by resolved config path and sorted interface names. Same-boot restarts preserve exact monotonic deadlines; cross-boot restarts subtract elapsed wall time (skipping temporary bans if the host clock moved backwards). Legacy path-only snapshots can be migrated offline with `sudo xdpfw --migrate-blocks -c /etc/xdpfw/xdpfw.conf`.
-* **Atomic rule bank switching**: Writers fill the inactive bank and flip `map_policy` only after all writes succeed. Changing the compiled rule table invalidates cached flows and rule-derived IP shields while keeping outbound shields, active bans, rate counters, scan history and abuse scores intact. An unchanged table preserves all caches.
+* **Atomic rule bank switching**: Writers fill the inactive bank, clear its `map_filter_stats` bank when the compiled rule table changes, and atomically flip `map_policy` only after all writes succeed. Changing the compiled rule table invalidates cached flows and rule-derived IP shields while keeping outbound shields, active bans, rate counters, scan history and abuse scores intact. An unchanged table preserves all caches.
 * **Serialization**: The loader and CLI writers serialize changes with `/run/xdpfw.lock`. Successful reloads replace `--ephemeral` mode 0 CLI edits with the file's rules.
 
 ### Control-Plane Safety & Crash Recovery
@@ -126,7 +126,7 @@ When `pin_maps = true`, `xdpfw-add` and `xdpfw-del` manage live rules, static IP
 Mode 0 appends by default (use `--insert-before N` to insert before an existing rule; `--insert-before` is mode 0 only and conflicts with `-i`). Mode 0 requires either at least one match condition or explicit `--match-all` (not both); replacing with `-i` requires explicit `--action`. Unreachable enabled rules are rejected before writing maps or saving.
 
 ```bash
-# Insert a non-blocking TCP drop rule before rule #1
+# Insert a non-blocking TCP 8080 drop rule before rule #1
 sudo xdpfw-add --insert-before 1 --tcp 1 --tdport 8080 --action 0 --block-time 0
 
 # Manually ban an IPv4 address for 1 hour (omit -e or use 0 for permanent)
