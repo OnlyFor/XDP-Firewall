@@ -865,6 +865,31 @@ int update_pinned_filters(config__t *cfg)
     int policy = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_policy");
     filter_update_t update;
     int ret = (filters < 0 || policy < 0) ? -1 : stage_filters(filters, policy, cfg, 1, &update);
+    if (!ret)
+    {
+        errno = 0;
+        int t4 = get_map_fd_pin(XDP_MAP_PIN_DIR, PEER_PIN(trusted_ip, 0));
+        int t4_err = (t4 < 0 && errno && errno != ENOENT) ? errno : 0;
+        int t6 = -1, t6_err = 0;
+#ifdef ENABLE_IPV6
+        errno = 0;
+        t6 = get_map_fd_pin(XDP_MAP_PIN_DIR, PEER_PIN(trusted_ip, 1));
+        t6_err = (t6 < 0 && errno && errno != ENOENT) ? errno : 0;
+#endif
+        if (t4_err || t6_err)
+        {
+            fprintf(stderr, "Failed to open pinned trusted source map: %s.\n",
+                    strerror(t4_err ? t4_err : t6_err));
+            ret = -1;
+        }
+        else if ((t4 >= 0 || t6 >= 0) && sync_trusted_ips(t4, t6, cfg) != 0)
+        {
+            fprintf(stderr, "Failed to sync pinned trusted source maps.\n");
+            ret = -1;
+        }
+        if (t4 >= 0) close(t4);
+        if (t6 >= 0) close(t6);
+    }
     if (!ret && update.changed)
     {
         errno = 0;
@@ -885,18 +910,6 @@ int update_pinned_filters(config__t *cfg)
         }
     }
     if (!ret) ret = commit_filters(policy, &update);
-    if (!ret)
-    {
-        int t4 = get_map_fd_pin(XDP_MAP_PIN_DIR, PEER_PIN(trusted_ip, 0));
-        int t6 = -1;
-#ifdef ENABLE_IPV6
-        t6 = get_map_fd_pin(XDP_MAP_PIN_DIR, PEER_PIN(trusted_ip, 1));
-#endif
-        if ((t4 >= 0 || t6 >= 0) && sync_trusted_ips(t4, t6, cfg) != 0)
-            fprintf(stderr, "Warning: failed to sync pinned trusted source maps.\n");
-        if (t4 >= 0) close(t4);
-        if (t6 >= 0) close(t6);
-    }
     if (ret) fprintf(stderr, "Failed to publish the new filter table.\n");
     else if (!update.changed) printf("Live filters unchanged (generation %u).\n", update.generation);
     if (filters >= 0) close(filters);
@@ -1603,6 +1616,7 @@ static int sync_trusted_ip4(int fd4, const config__t *cfg)
     int ret = 0, nstale = 0;
     lpm_trie_key_t prev = {0}, key = {0};
     int seen = 0;
+    errno = 0;
     while (bpf_map_get_next_key(fd4, seen ? &prev : NULL, &key) == 0)
     {
         seen++;
@@ -1611,7 +1625,12 @@ static int sync_trusted_ip4(int fd4, const config__t *cfg)
             stale[nstale++] = key;
         if (seen >= MAX_FILTERS * 2) break;
     }
-    if (errno != ENOENT && seen < MAX_FILTERS * 2)
+    if (seen >= MAX_FILTERS * 2)
+    {
+        fprintf(stderr, "Warning: map_trusted_ip scan reached limit (%d); stale entries may remain.\n",
+                MAX_FILTERS * 2);
+    }
+    else if (errno != ENOENT)
     {
         ret = -errno;
         goto out;
@@ -1697,6 +1716,7 @@ static int sync_trusted_ip6(int fd6, const config__t *cfg)
     int ret = 0, nstale = 0;
     u128 prev = 0, key = 0;
     int scanned = 0;
+    errno = 0;
     while (bpf_map_get_next_key(fd6, scanned ? &prev : NULL, &key) == 0)
     {
         scanned++;
@@ -1706,7 +1726,12 @@ static int sync_trusted_ip6(int fd6, const config__t *cfg)
             stale[nstale++] = key;
         if (scanned >= MAX_FILTERS * 2) break;
     }
-    if (errno != ENOENT && scanned < MAX_FILTERS * 2)
+    if (scanned >= MAX_FILTERS * 2)
+    {
+        fprintf(stderr, "Warning: map_trusted_ip6 scan reached limit (%d); stale entries may remain.\n",
+                MAX_FILTERS * 2);
+    }
+    else if (errno != ENOENT)
     {
         ret = -errno;
         goto out;
