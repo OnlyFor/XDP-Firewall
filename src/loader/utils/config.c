@@ -556,9 +556,10 @@ int parse_cfg(config__t *cfg, const char* data, config_overrides_t* overrides)
         return EXIT_FAILURE;
     }
     config_lookup_int(&conf, "stats_rollup_interval", &cfg->stats_rollup_interval);
-    if (cfg->stats_rollup_interval < 0)
+    if (cfg->stats_rollup_interval < 0 ||
+        (cfg->stats_rollup_interval > 0 && cfg->stats_rollup_interval < 60))
     {
-        fprintf(stderr, "stats_rollup_interval must be nonnegative (seconds).\n");
+        fprintf(stderr, "stats_rollup_interval must be 0 (disabled) or >= 60 (seconds).\n");
         config_destroy(&conf);
         return EXIT_FAILURE;
     }

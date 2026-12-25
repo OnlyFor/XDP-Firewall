@@ -1626,22 +1626,29 @@ static void test_stats_runtime_and_rollup(void)
     bad_action.action = -1;
     assert(validate_filter(&bad_action) != 0);
 
-    // 2) stats_rollup_interval parses valid values and rejects negative ones.
+    // 2) stats_rollup_interval accepts 0 or >= 60 and rejects negative or 1..59 values.
     char cfg_tmp[] = P_tmpdir "/xdpfw-rollupcfg-XXXXXX";
     int cfd = mkstemp(cfg_tmp);
     assert(cfd >= 0);
-    const char *good_cfg = "stats_rollup_interval = 600;\nfilters = ({ action = 1; });\n";
+    const char *good_cfg = "stats_rollup_interval = 60;\nfilters = ({ action = 1; });\n";
     assert(write(cfd, good_cfg, strlen(good_cfg)) == (ssize_t)strlen(good_cfg));
     close(cfd);
     config__t cfg = {0};
     assert(load_cfg(&cfg, cfg_tmp, 1, NULL) == 0);
-    assert(cfg.stats_rollup_interval == 600);
+    assert(cfg.stats_rollup_interval == 60);
     free_cfg(&cfg);
 
     cfd = open(cfg_tmp, O_WRONLY | O_TRUNC);
     assert(cfd >= 0);
     const char *bad_cfg = "stats_rollup_interval = -10;\nfilters = ({ action = 1; });\n";
     assert(write(cfd, bad_cfg, strlen(bad_cfg)) == (ssize_t)strlen(bad_cfg));
+    close(cfd);
+    assert(load_cfg(&cfg, cfg_tmp, 1, NULL) != 0);
+
+    cfd = open(cfg_tmp, O_WRONLY | O_TRUNC);
+    assert(cfd >= 0);
+    const char *too_small_cfg = "stats_rollup_interval = 30;\nfilters = ({ action = 1; });\n";
+    assert(write(cfd, too_small_cfg, strlen(too_small_cfg)) == (ssize_t)strlen(too_small_cfg));
     close(cfd);
     assert(load_cfg(&cfg, cfg_tmp, 1, NULL) != 0);
     unlink(cfg_tmp);
