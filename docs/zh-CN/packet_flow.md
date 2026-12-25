@@ -390,7 +390,8 @@ UDP 长度可小于四层长度。放大源端口检查先于垃圾目的端口�
 │     ├── (#ifdef ENABLE_UDP_UNCONN_CONFIRM) recheck hard limit + claim_udp_ban()
 │     │     └── no claim ──► goto drop_only
 │     ├── block_src_with_log_ex(..., BAN_IGNORE_SHIELD | BAN_REVOKE_ON_FAILURE [| BAN_CHECK_UDP_CLAIM])
-│     ├── if (BLOCK_FAILED) ──► optional rollback_udp_ban() ──► XDP_DROP [DROP_UDP_UNCONN_HARD_FAILED]
+│     ├── if (BLOCK_FAILED || BLOCK_NON_BLOCKABLE) ──► optional rollback_udp_ban()
+│     ├── if (BLOCK_FAILED) ──► XDP_DROP [DROP_UDP_UNCONN_HARD_FAILED]
 │     └── if (BLOCK_RESULT_IS_APPLIED(result)) ──► XDP_DROP [DROP_UDP_UNCONN_HARD]
 └── drop_only ──► XDP_DROP [DROP_UDP_UNCONN_SOFT]
 
