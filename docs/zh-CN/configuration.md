@@ -20,7 +20,7 @@ XDP Firewall 采用两层配置：
 | `strict_attach` | bool | `false` | `true` 要求所有目标网卡均挂载成功，失败时回滚已挂载网卡。**修改需重启**。 |
 | `pin_maps` | bool | `true` | 将 CLI 所需 BPF Map 固定到 `/sys/fs/bpf/xdpfw/`（`sock_ops` 链接独立固定）。**修改需重启**。 |
 | `block_snapshot_interval` | int | `600` | 定时保存封禁快照的间隔（秒，`>= 0`，**支持热重载**）。`0` 仅关闭定时保存。 |
-| `stats_rollup_interval` | int | `0` | 定时向 `/var/lib/xdpfw-state/<instance>/stats.log` 追加纯文本 `[ROLLUP]` 增量账本的间隔（秒；`0` = 关闭，或 `>= 60`，常用 `600` 或 `3600`）。状态目录已打开时支持热重载，且在规则翻代前与优雅停服时自动刷盘（为 `0` 时 CLI 写盘省略该键）。 |
+| `stats_rollup_interval` | int | `0` | 定时向 `/var/lib/xdpfw-state/<instance>/stats.log`（`0600`）追加纯文本 `[ROLLUP]` 增量账本的间隔（秒；`0` = 关闭，或 `>= 60`，常用 `600` 或 `3600`）。状态目录已打开时支持热重载，且在规则翻代前与优雅停服时自动刷盘（为 `0` 时 CLI 写盘省略该键）。 |
 | `preserve_blocks` | int | `0` | 持久化封禁快照：`0` 关闭，`1` 仅永久封禁，`2` 全部未过期封禁（跨重启换算剩余时长依赖 `CLOCK_REALTIME`，若宿主机 RTC 易漂移建议启用 `systemd-time-wait-sync.service` 或 `chrony-wait.service`）。**修改需重启**。 |
 | `block_max_entries` | int | `0` | IPv4 封禁表容量（`0`–`1048576`，`0` 使用编译内存档位）。**修改需重启**。 |
 | `block6_max_entries` | int | `0` | IPv6 封禁表容量（`0`–`1048576`，`0` 使用编译内存档位）。**修改需重启**。 |
@@ -135,7 +135,7 @@ filters = (
 | 选项 / Make 变量 | 默认值 | 作用 |
 |---|---|---|
 | `MEM_TIER=auto\|1g\|2g\|4g\|high` | `auto` | 按主机内存自动配置 BPF LRU 容量（`<=1.5 GiB` 自动选 `1g`）；跨机编译时请显式指定。 |
-| `BPF_CPU=v4\|v3` | `v4` | BPF 指令集版本（`v4` 需 Linux 6.6+ 与 Clang 18+；旧内核请用 `v3`）。 |
+| `BPF_CPU=v4\|v3` | `v4` | BPF 指令集版本（`v4` 需 Linux 6.6+ 与 Clang 18+；旧内核请用 `v3`，要求 Linux 5.18+）。 |
 | `USE_BPF_FOR` / `USE_NEW_LOOP` | `USE_BPF_FOR` | 规则循环实现（低于 Linux 6.4 或无 BTF 时请关闭 `USE_BPF_FOR`）。 |
 | `ABUSE_PROFILE=relaxed\|balanced\|strict` | `balanced` | 配置文件未写 `abuse_profile` 时采用的默认异常积分档位。 |
 | `OUTBOUND_PORT_MIN` / `OUTBOUND_PORT_MAX` | `42000` / `43999` | 预留出站临时端口范围（必须完整覆盖 `net.ipv4.ip_local_port_range`）。 |
@@ -183,6 +183,6 @@ filters = (
 * **封禁表自适应 GC**：启动首次扫描延迟按恢复占用率分级（`<80%` 为 `60s`、`80%` 为 `5s`、`90%` 为 `1s`、`95%` 立即扫描）；运行期单轮内分批间隔为 `100ms`（常态）或 `50ms`（高压），轮间休眠在 `<80%` 时为 `60s`、`>=80%` 时为 `1s`（高压时 GC 出错退避 `5s`，空闲时仍为 `60s`，压力回落带 5% 迟滞，阈值 `75%`/`85%`/`90%`）。
 * **死规则自动剪枝**：发布时自动跳过 Stage 1/5/6 不可达或被前序规则完全遮蔽的规则，日志与 `[STATS]` 保留原始规则编号。
 * **日志样式、采样节流与自动轮转重开**：
-  * `[STATS]` 按 `STATS_FILTER_TOP_N`（默认 `8`）降序内联展开 `FILTER_ALLOW[#i:N]` / `FILTER_DROP[#i:N]`（缓冲区大小编译期按比例自动派生；规则翻代自动清零非活跃 `map_filter_stats` bank 统计）。
+  * `[STATS]` 按 `STATS_FILTER_TOP_N`（默认 `8`）降序内联展开 `FILTER_ALLOW[#i:N]` / `FILTER_DROP[#i:N]`，超出 `STATS_FILTER_TOP_N` 时末尾追加 `,+N` 表示省略条数（缓冲区大小编译期按比例自动派生；规则翻代自动清零非活跃 `map_filter_stats` bank 统计）。
   * 事件日志采用 64 KiB 缓冲按 `stdout_update_time` 批量刷盘，正常停服前排空最多 4,096 条残余事件；`block_time = 0` 的 DROP 与普通 ALLOW 自动按每规则每秒最多 1 条采样防刷爆。
   * 守护进程每 5 秒（写日志时及周期性 `log_flush()` 均会检查）以及收到 SIGHUP 时立即检测日志文件 `st_dev`/`st_ino` 变化并关闭/无缝重开，配合 `logrotate` 的 `create` 实现零丢行轮转且低流量时段不挂留旧句柄。

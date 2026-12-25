@@ -193,7 +193,7 @@ Stage 4（严格无状态校验 + 全局双桶限速）配合 Stage 7（单 IP �
 | 规则与参数 | 缓存与护盾行为 | 触发 / 跳过的自动防护 |
 |---|---|---|
 | **DROP + `block_time > 0`** | 直接写 `map_block` 封 `block_time` 秒（无视入站护盾，仅在未超缓存限的出站端口豁免 `outbound` 护盾） | **跳过 `PORT_SCAN`**；首次封禁时立即写日志 |
-| **DROP + `block_time = 0`** | 只丢包，不直接封禁 | **喂给 `PORT_SCAN`**（前提：无 `src_ip`、无速率条件、有 L4 端口、非出站端口）；`log = true` 自动每规则每秒最多抽样 1 条 |
+| **DROP + `block_time = 0`** | 只丢包，不直接封禁 | **喂给 `PORT_SCAN`**（前提：无 `src_ip`、无速率条件、有 L4 端口、非出站端口 `OUTBOUND_PORT_MIN..MAX`）；`log = true` 自动每规则每秒最多抽样 1 条 |
 | **ALLOW + `allow_time > 0`**（TCP/UDP） | 已建立 TCP 签发 `map_allow` + `map_allow_ip` 入站护盾；开放 UDP 只签发 `map_allow` + `udp_id`（不签发 IP 护盾） | 启用监听端口 `HALF_SYN` 计分；缓存命中跳过 Stage 7 规则直至超过 `ALLOW_CACHE_MAX_*`；活跃入站护盾放宽 SYN 放行上限（15→40 PPS）并豁免 `HALF_SYN`/孤儿计分（空连满阈值会撤盾），**不豁免** `PORT_SCAN`、`JUNK_PORTS` 与 Stage 5/6 畸形包计分；未监听端口不缓存且仍计入 `PORT_SCAN` |
 | **ALLOW + `allow_time = 0`** | 不签发 `map_allow` 和入站护盾 | 跳过 `HALF_SYN` 计分；每包执行 Stage 7 限速规则；仍排空 `sock_ops` 待落盘封禁并检查未监听端口 `PORT_SCAN` |
 

@@ -88,10 +88,12 @@ Loopback and IPv4-mapped tests cover both endpoints. ICMPv6 destination checks m
 ├── if (protocol == IPPROTO_FRAGMENT /*44*/) ──► XDP_DROP [DROP_L3_FRAG]
 ├── if ((src_ip6==0 && protocol!=IPPROTO_ICMPV6) || protocol==IPPROTO_ICMP || protocol==59)
 │     └── XDP_DROP [DROP_L3_MALFORMED]
-├── #ifdef ENABLE_NDP_FILTER
-│     if (protocol != IPPROTO_ICMPV6 && is_ndp_filter_enabled() && !is_my_ip6(&dst_ip6))
-│       └── XDP_DROP [DROP_L3_MCAST_BCAST / DROP_L3_NOT_MY_IP]
-├── [IPv4 + IPv6] if (l4_offset > sizeof(ethhdr) + 60) ──► XDP_DROP [DROP_L3_MALFORMED]
+└── #ifdef ENABLE_NDP_FILTER
+      if (protocol != IPPROTO_ICMPV6 && is_ndp_filter_enabled() && !is_my_ip6(&dst_ip6))
+        └── XDP_DROP [DROP_L3_MCAST_BCAST / DROP_L3_NOT_MY_IP]
+
+[Stage 1 join: IPv4 + IPv6]
+├── if (l4_offset > sizeof(ethhdr) + 60) ──► XDP_DROP [DROP_L3_MALFORMED]
 └── l4_hdr = data + l4_offset, now = bpf_ktime_get_coarse_ns()
 ```
 
@@ -327,7 +329,7 @@ Look up the current network namespace and release socket references after classi
 
 [prog.c](../src/xdp/prog.c) · [stage7.h](../src/xdp/utils/stage7.h) · [rl.c](../src/xdp/utils/rl.c)
 
-`ENABLE_OUTBOUND_UDP_UNCONN` handles UDP CLOSE. The local port bucket (24k PPS or 30 MB/s) is checked before LRU work and charged only after source and flow limits pass. Deferred decisions skip that charge and Fast Path C. If the source exceeds its limit, exported flow rates stay zero. No IP shield is issued.
+`ENABLE_OUTBOUND_UDP_UNCONN` handles UDP CLOSE. The local port bucket (24k PPS or 30 MB/s (~240 Mbps)) is checked before LRU work and charged only after source and flow limits pass. Deferred decisions skip that charge and Fast Path C. If the source exceeds its limit, exported flow rates stay zero. No IP shield is issued.
 
 ```text
 [Fast Path B] if (outbound_match == OUTBOUND_MATCH_UDP_UNCONN) ──► handle_outbound_udp_unconn()
@@ -374,7 +376,7 @@ Stop at the first missing, unset or matching slot. Rate minima and length/TTL bo
 `RULE_IS_EXPLICIT_SRC_ALLOW` requires a match, a nonzero action, an explicit source condition, and no rate-limit condition (`!has_rl`). Deferred UDP uses it in 7.2 and returns there. The ordinary path saves the result in 7.3 for use in 7.5.
 
 ```text
-[Stage 7.1] process_rule
+[Stage 7.1] rule loop in xdp_prog_eval ──► process_rule()
 ├── generation = policy_generation(); rule.bank = (generation & 1) * MAX_FILTERS
 ├── for i in 0..MAX_FILTERS-1 → process_rule(i, &rule)
 │     └── check ip_pps/bps >=,flow_pps/bps >=,pkt_len,IPv4/IPv6 src/dst/version/tos/ttl,
@@ -401,14 +403,14 @@ Stop at the first missing, unset or matching slot. Rate minima and length/TTL bo
 
 [prog.c](../src/xdp/prog.c) · [stage7.h](../src/xdp/utils/stage7.h)
 
-Skip non-blockable sources before writing. Shielded packets still drop. A scan verdict returns before rule logging and counting. Otherwise count by bank + config index. A new ban logs directly when enabled. Already applied bans suppress logs. Other outcomes use one-second sampling with a separate failure slot.
+Skip non-blockable sources and trusted sources (unless the rule has an explicit source predicate) before writing. Shielded packets still drop. A scan verdict returns before rule logging and counting. Otherwise count by bank + config index. A new ban logs directly when enabled. Already applied bans suppress logs. Other outcomes use one-second sampling with a separate failure slot.
 
 ```text
 [Stage 7.4] if (rule.matched && !rule.action) ──► handle_filter_drop()
 ├── if (rule->block_time > 0)
 │     ├── if (has_l4_ports && IS_OUTBOUND_PORT(dport) && !allow_over_rate && has_outbound_ip_shield())
 │     │     └── shielded = 1
-│     └── else ──► if blockable: ban_source4/6(..., BAN_REVOKE_ON_FAILURE)
+│     └── else ──► if blockable && (has_src_ip || !trusted): ban_source4/6(..., BAN_REVOKE_ON_FAILURE)
 ├── else if (!has_src_ip && !has_rl && has_l4_ports && !IS_OUTBOUND_PORT(dport))
 │     └── if (scan_drop()) ──► XDP_DROP [DROP_PORT_SCAN / DROP_PORT_SCAN_FAILED]
 ├── if (rule->log > 0 && !block_already) ──► new ban || sample_drop_log() ──► log_filter_msg()

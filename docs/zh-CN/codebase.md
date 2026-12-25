@@ -77,7 +77,7 @@
 | 文件 | 职责说明 |
 |---|---|
 | [`prog.c`](../../src/xdp/prog.c) | BPF 入口：`SEC("xdp_prog") xdp_prog_main`（串联 Stage 0 → 1 → 2 → 3 → 4/5/6 → Fast Path → Stage 7）与 `SEC("sockops") xdpfw_sockops`（被动握手退分、空连/短回包断连计分、主动出站护盾预热）。 |
-| [`utils/maps.h`](../../src/xdp/utils/maps.h) | 全部 BPF Map 定义（`map_stats`、`map_block*`、`map_ban_guard*`、`map_filters`、`map_policy`、`map_filter_stats`、`map_trusted_ip*`、`map_range_drop`、`map_my_ip*`、`map_arp_enabled`/`map_ndp_enabled`、`map_sockops_active`、`map_allow*`、`map_allow_ip*`、`map_udp_id*`、`map_abuse*`、`map_port_scan*`、`map_filter_log`、`map_outbound_log*`、`map_outbound_udp_port_stats`、`map_tcp_no_sock_global_rl` 以及速率/SYN/ICMP/未连接 UDP 表）及 `.rodata.cfg`。 |
+| [`utils/maps.h`](../../src/xdp/utils/maps.h) | 全部 BPF Map 定义（`map_stats`、`map_block*`、`map_ban_guard*`、`map_filters`、`map_policy`、`map_filter_stats`、`map_trusted_ip*`、`map_range_drop`、`map_my_ip*`、`map_arp_enabled`/`map_ndp_enabled`、`map_sockops_active`、`map_abuse_cfg`、`map_allow*`、`map_allow_ip*`、`map_udp_id*`（共享构建下为 `map_ip*_stats` 别名）、`map_abuse*`、`map_port_scan*`、`map_filter_log`、`map_outbound_log*` 以及速率/SYN/ICMP/未连接 UDP 表；`map_outbound_udp_port_stats` 与 `map_*_global_rl` 仅在 `ENABLE_PERCPU_LRU` 下为 BPF Map，默认共享构建下为静态 BSS 全局变量）及 `.rodata.cfg`。 |
 | [`utils/helpers.h`](../../src/xdp/utils/helpers.h) 与 [`.c`](../../src/xdp/utils/helpers.c) | 本机地址校验（`.rodata.cfg` + 溢出表）、`policy_generation()`、`allow_valid_gen()`、`revoke_udp_admission()`、acquire/release 原子封装，以及按序引入 `pps_rl.h`..`outbound.h`。 |
 | [`utils/prefilter.h`](../../src/xdp/utils/prefilter.h) | **Stage 0 / 2 / 4 / 5 / 6 前置过滤**：ARP 过滤、Stage 2 封禁表与 LPM CIDR、ICMP/ICMPv6 RFC + 内嵌原包 + NDP + 全局双桶限速、TCP 垃圾端口/flags/SYN 选项/AccECN、UDP 放大/垃圾端口/QUIC/WireGuard 粗筛。 |
 | [`utils/stage7.h`](../../src/xdp/utils/stage7.h) | **未连接出站 UDP 限速与 Stage 7 规则后守卫**：未连接出站 UDP（`[unconn]`）Tier 1 软限速与双窗口 Tier 2 硬封禁确认、全局与单 IP SYN/QUIC 限速、单 IP ICMP 限速、排空 `sock_ops` 待落盘封禁、显式 `src_ip` 退清空连分、入站 TCP/UDP socket 检查、`PORT_SCAN`、`HALF_SYN` 与孤儿 ACK 预算（`map_allow`/护盾签发辅助函数定义在 `inbound.h` 并由 `prog.c` 调用）。 |
@@ -113,7 +113,7 @@
 | 文件 | 职责说明 |
 |---|---|
 | [`rule_add/prog.c`](../../src/rule_add/prog.c) 与 [`utils/cli.{h,c}`](../../src/rule_add/utils/cli.c) | `xdpfw-add`：在线追加/替换/`--insert-before` 动态规则（模式 0，支持 `--ephemeral` 与前置审计）、添加静态 IPv4 CIDR（模式 1）、手动封禁源 IP 并清历史计分（模式 2）。 |
-| [`rule_del/prog.c`](../../src/rule_del/prog.c) 与 [`utils/cli.{h,c}`](../../src/rule_del/utils/cli.c) | `xdpfw-del`：在线删除动态规则（模式 0）、删除静态 IPv4 CIDR（模式 1）、手动解封并清历史计分（模式 2）、手动 GC 与 IPv4 `/24` 密度统计（模式 3）、驱逐指定 IP 护盾与流缓存（模式 4）。 |
+| [`rule_del/prog.c`](../../src/rule_del/prog.c) 与 [`utils/cli.{h,c}`](../../src/rule_del/utils/cli.c) | `xdpfw-del`：在线删除动态规则（模式 0，支持 `--ephemeral`）、删除静态 IPv4 CIDR（模式 1）、手动解封并清历史计分（模式 2）、手动 GC 与 IPv4 `/24` 密度统计（模式 3）、驱逐指定 IP 护盾与流缓存（模式 4）。 |
 
 ## 5. `tests/` — 测试套件与 `src/` 耦合关系
 

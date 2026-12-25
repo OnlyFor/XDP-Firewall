@@ -120,7 +120,7 @@ With the default build, pure TCP SYNs and QUIC Initials share the same one-secon
 | Without a valid IP shield | 16–40 PPS | Above 40 PPS |
 | With a valid IP shield | 41–200 PPS | Above 200 PPS, overriding the shield |
 
-For example, 10 pure SYNs and 6 Initials in one source window exceed the unshielded limit. Other policies can still drop or ban a source. With `ENABLE_PERCPU_LRU`, per-CPU rate accounting applies across the handshake, ICMP (global/per-IP), orphan TCP ACK budget, Stage 7 `map_ip_stats`/`map_flow_stats`, and unconnected UDP IP/port counters (scaling effective global caps by CPU count); scan and abuse scores remain shared.
+For example, 10 pure SYNs and 6 Initials in one source window exceed the 15 PPS unshielded limit. Other policies can still drop or ban a source. With `ENABLE_PERCPU_LRU`, per-CPU rate accounting applies across the handshake, ICMP (global/per-IP), orphan TCP ACK budget, Stage 7 `map_ip_stats`/`map_flow_stats`, and unconnected UDP IP/port counters (scaling effective global caps by CPU count); scan and abuse scores remain shared.
 
 ## Rate Rules and Cached Traffic
 
@@ -184,7 +184,7 @@ Changing `abuse_profile` leaves active bans intact. When hot-reloading to a stri
   * **Why `<= 16` bytes (and why false positives are near zero)**: `bytes_acked` counts acknowledged TCP *payload* bytes sent by the server (excluding IP/TCP headers and SYN/FIN). Silent drops (e.g. NGINX `return 444`) acknowledge **0 bytes**, and a TLS fatal Alert rejection (e.g. `ssl_reject_handshake` / SNI mismatch) is only **7 bytes** on the wire (`1 B` type `0x15` + `2 B` version + `2 B` length + `2 B` alert). By contrast, even the shortest valid reply in normal protocols is far larger: HTTP/1.1 (`HTTP/1.1 204 No Content\r\n\r\n`) is `≥ 27` bytes (typically `100+` B with headers), a TLS `ServerHello` is `90–150+` B (`1–4` KB with cert), an SSH banner is `25–40` B, and SMTP/IMAP/FTP greetings are `20–50` B. Combined with the 2 s per-IP cooldown and 2-point refund on real closes, normal traffic is virtually unaffected. The only edge case is a custom bare-TCP health check or tiny protocol whose entire reply is `≤ 16` bytes (e.g. `OK\n` or `PONG\r\n`)—allowlist that source with `src_ip`, set `ABUSE_EMPTY_CONN_MAX_ACKED=0` to count zero-receive closes only, or set `ABUSE_WEIGHT_EMPTY_CONN=0` to disable close scoring.
 * **Outbound shield warm-up (`BPF_SOCK_OPS_ACTIVE_ESTABLISHED_CB`)**: Refreshes the peer's outbound IP shield when the host completes an active outbound TCP handshake.
 
-Scoring does not emit a log for each point. Each counted packet has one verdict. For example, four invalid QUIC datagrams from a new, eligible source within the window produce three `QUIC_INVALID` drops under UDP and one `ABUSE_STRIKE` drop under FILTER on successful escalation. A failed ban attempt starts a 250 ms backoff (`ABUSE_STRIKE_FAILED`).
+Scoring does not emit a log for each point. Each counted packet has one verdict. For example, under the default `balanced` profile, four invalid QUIC datagrams from a new, eligible source within the window produce three `QUIC_INVALID` drops under UDP and one `ABUSE_STRIKE` drop under FILTER on successful escalation. A failed ban attempt starts a 250 ms backoff (`ABUSE_STRIKE_FAILED`).
 
 ### `block_time` / `allow_time` Interaction Matrix
 
@@ -193,7 +193,7 @@ The ALLOW rows describe ordinary service rules. Explicit source ALLOW (IPv4 pref
 | Rule setting | Caching & shields | Automatic guards triggered / skipped |
 |---|---|---|
 | DROP, `block_time > 0` | Bans source directly for `block_time` s (ignores inbound shield; honors the outbound shield only on outbound ports within cache limits) | Skips `PORT_SCAN` escalation; logs on ban application |
-| DROP, `block_time = 0` | Drop-only, no direct ban | Feeds `PORT_SCAN` outside `OUTBOUND_PORT_MIN..MAX` when no `src_ip` or rate condition is set; `log = true` is sampled at most once per second per rule |
+| DROP, `block_time = 0` | Drop-only, no direct ban | Feeds `PORT_SCAN` with L4 ports outside `OUTBOUND_PORT_MIN..MAX` when no `src_ip` or rate condition is set; `log = true` is sampled at most once per second per rule |
 | ALLOW, `allow_time > 0` (TCP/UDP) | Mints `map_allow` + `map_allow_ip` inbound shield on established TCP; mints `map_allow` + `udp_id` only on open UDP (no IP shield) | Enables `HALF_SYN` scoring on listened SYNs (refunded on handshake); cached hits skip Stage 7 rules until `ALLOW_CACHE_MAX_*` is exceeded; active inbound shield raises the SYN pass limit (15→40 PPS) and exempts `HALF_SYN`/orphan scoring (revoked on empty-close threshold), but does **not** exempt `PORT_SCAN`, `JUNK_PORTS`, or Stage 5/6 malformed abuse; closed ports never cache and still feed `PORT_SCAN` |
 | ALLOW, `allow_time = 0` | No `map_allow` cache and no inbound shield | Skips `HALF_SYN` scoring; always evaluates Stage 7 rate rules; still drains pending `sock_ops` empty-close bans and feeds `PORT_SCAN` on closed ports |
 

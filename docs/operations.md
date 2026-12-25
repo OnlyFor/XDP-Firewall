@@ -171,10 +171,10 @@ Runs GC across pinned ban, shield, and flow maps. `-p` / `--prefix-stats` ranks 
 
 ## F.A.Q.
 
-### Error loading shared libraries (`libxdp.so.1`)
+### Error loading shared libraries (`libxdp.so.1: cannot open shared object file`)
 When built with `LIBXDP_STATIC=0` (`--no-static`), install LibXDP/LibBPF system packages or run `make libxdp && sudo make libxdp_install && sudo ldconfig`.
 
-### Error related to toolchain hardening (`__stack_chk_fail`)
+### Error related to toolchain hardening (`A call to built-in function '__stack_chk_fail' is not supported`)
 Pass `-fno-stack-protector` to Clang when building LibBPF and the firewall (see upstream issue [#38](https://github.com/gamemann/XDP-Firewall/issues/38)).
 
 ### Can XDP react to downstream firewalls or app rejections (NGINX 444, Fail2Ban, `iptables`/`nftables`/`ufw`, WAFs)?

@@ -88,10 +88,12 @@ xdpfw_sockops → passive refund / active shield / close scoring → return 1
 ├── if (protocol == IPPROTO_FRAGMENT /*44*/) ──► XDP_DROP [DROP_L3_FRAG]
 ├── if ((src_ip6==0 && protocol!=IPPROTO_ICMPV6) || protocol==IPPROTO_ICMP || protocol==59)
 │     └── XDP_DROP [DROP_L3_MALFORMED]
-├── #ifdef ENABLE_NDP_FILTER
-│     if (protocol != IPPROTO_ICMPV6 && is_ndp_filter_enabled() && !is_my_ip6(&dst_ip6))
-│       └── XDP_DROP [DROP_L3_MCAST_BCAST / DROP_L3_NOT_MY_IP]
-├── [IPv4 + IPv6] if (l4_offset > sizeof(ethhdr) + 60) ──► XDP_DROP [DROP_L3_MALFORMED]
+└── #ifdef ENABLE_NDP_FILTER
+      if (protocol != IPPROTO_ICMPV6 && is_ndp_filter_enabled() && !is_my_ip6(&dst_ip6))
+        └── XDP_DROP [DROP_L3_MCAST_BCAST / DROP_L3_NOT_MY_IP]
+
+[Stage 1 join: IPv4 + IPv6]
+├── if (l4_offset > sizeof(ethhdr) + 60) ──► XDP_DROP [DROP_L3_MALFORMED]
 └── l4_hdr = data + l4_offset, now = bpf_ktime_get_coarse_ns()
 ```
 
@@ -327,7 +329,7 @@ UDP 长度可小于四层长度。放大源端口检查先于垃圾目的端口�
 
 [prog.c](../../src/xdp/prog.c) · [stage7.h](../../src/xdp/utils/stage7.h) · [rl.c](../../src/xdp/utils/rl.c)
 
-`ENABLE_OUTBOUND_UDP_UNCONN` 处理 UDP CLOSE。先只读检查本地端口桶（24k PPS 或 30 MB/s），单源和单流均通过后才扣算。延迟判决跳过端口扣算与 C 路径。单源超限时导出的单流速率为零。不签发 IP 护盾。
+`ENABLE_OUTBOUND_UDP_UNCONN` 处理 UDP CLOSE。先只读检查本地端口桶（24k PPS 或 30 MB/s，约 240 Mbps），单源和单流均通过后才扣算。延迟判决跳过端口扣算与 C 路径。单源超限时导出的单流速率为零。不签发 IP 护盾。
 
 ```text
 [Fast Path B] if (outbound_match == OUTBOUND_MATCH_UDP_UNCONN) ──► handle_outbound_udp_unconn()
@@ -374,7 +376,7 @@ UDP 长度可小于四层长度。放大源端口检查先于垃圾目的端口�
 `RULE_IS_EXPLICIT_SRC_ALLOW` 同时要求命中、动作非零、显式源条件且不带速率条件（`!has_rl`）。延迟 UDP 在 7.2 使用该谓词并直接返回，普通路径在 7.3 保存结果并传给 7.5。
 
 ```text
-[Stage 7.1] process_rule
+[Stage 7.1] rule loop in xdp_prog_eval ──► process_rule()
 ├── generation = policy_generation(); rule.bank = (generation & 1) * MAX_FILTERS
 ├── for i in 0..MAX_FILTERS-1 → process_rule(i, &rule)
 │     └── check ip_pps/bps >=,flow_pps/bps >=,pkt_len,IPv4/IPv6 src/dst/version/tos/ttl,
@@ -401,14 +403,14 @@ UDP 长度可小于四层长度。放大源端口检查先于垃圾目的端口�
 
 [prog.c](../../src/xdp/prog.c) · [stage7.h](../../src/xdp/utils/stage7.h)
 
-写表前跳过不可封源。受盾保护仍丢包。扫描接管时早于规则日志和计数返回。否则按 bank 加配置索引计数。开启日志时新封直接记录，已有封禁不重复记，其余每秒抽样，失败独立占槽。
+写表前跳过不可封源，以及受信源（除非规则含显式源条件）。受盾保护仍丢包。扫描接管时早于规则日志和计数返回。否则按 bank 加配置索引计数。开启日志时新封直接记录，已有封禁不重复记，其余每秒抽样，失败独立占槽。
 
 ```text
 [Stage 7.4] if (rule.matched && !rule.action) ──► handle_filter_drop()
 ├── if (rule->block_time > 0)
 │     ├── if (has_l4_ports && IS_OUTBOUND_PORT(dport) && !allow_over_rate && has_outbound_ip_shield())
 │     │     └── shielded = 1
-│     └── else ──► if blockable: ban_source4/6(..., BAN_REVOKE_ON_FAILURE)
+│     └── else ──► if blockable && (has_src_ip || !trusted): ban_source4/6(..., BAN_REVOKE_ON_FAILURE)
 ├── else if (!has_src_ip && !has_rl && has_l4_ports && !IS_OUTBOUND_PORT(dport))
 │     └── if (scan_drop()) ──► XDP_DROP [DROP_PORT_SCAN / DROP_PORT_SCAN_FAILED]
 ├── if (rule->log > 0 && !block_already) ──► new ban || sample_drop_log() ──► log_filter_msg()
