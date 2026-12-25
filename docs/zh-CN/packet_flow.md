@@ -22,11 +22,11 @@ xdp_prog_main ← action → byte & family counters → return action
 xdpfw_sockops → passive refund / active shield / close scoring → return 1
 ```
 
-[入口与收尾](../../src/xdp/prog.c#L650) 在 `map_stats[0]` 可用时更新统计。字节数取 `bpf_xdp_get_buff_len`，分族计数依据可见的 EtherType，规则和速率使用上限为 65535 的帧长。直接读取的头部必须在 `data_end` 内。未编译 `ENABLE_FILTERS` 时，传输层解析后直接进入已编译的守卫，无源地址豁免，缓存 TTL 为零。
+[入口与收尾](../../src/xdp/prog.c)（`xdp_prog_main`）在 `map_stats[0]` 可用时更新统计。字节数取 `bpf_xdp_get_buff_len`，分族计数依据可见的 EtherType，规则和速率使用上限为 65535 的帧长。直接读取的头部必须在 `data_end` 内。未编译 `ENABLE_FILTERS` 时，传输层解析后直接进入已编译的守卫，无源地址豁免，缓存 TTL 为零。
 
 ## Stage 0 · 以太网与 ARP
 
-[prog.c:35](../../src/xdp/prog.c#L35) · [prefilter.h:33](../../src/xdp/utils/prefilter.h#L33) · [helpers.h:36](../../src/xdp/utils/helpers.h#L36)
+[prog.c](../../src/xdp/prog.c) · [prefilter.h](../../src/xdp/utils/prefilter.h) · [helpers.h](../../src/xdp/utils/helpers.h)
 
 按可见的 EtherType 判定。编译时关闭 ARP 过滤则直接放行 ARP，运行期开关只控制目标与发送方地址检查。
 
@@ -52,7 +52,7 @@ xdpfw_sockops → passive refund / active shield / close scoring → return 1
 
 ## Stage 1A · IPv4
 
-[prog.c:74](../../src/xdp/prog.c#L74) · [ip_policy.h:7](../../src/common/ip_policy.h#L7) · [port_policy.h:20](../../src/common/port_policy.h#L20)
+[prog.c](../../src/xdp/prog.c) · [ip_policy.h](../../src/common/ip_policy.h) · [port_policy.h](../../src/common/port_policy.h)
 
 任一端在 0/8、127/8 或源在 224/3 均拒绝。DF 可为 0 或 1。发往 255.255.255.255 的 UDP 67→68 仅豁免本机目的检查和 Stage 6 组播广播检查。
 
@@ -75,7 +75,7 @@ xdpfw_sockops → passive refund / active shield / close scoring → return 1
 
 ## Stage 1B · IPv6
 
-[prog.c:139](../../src/xdp/prog.c#L139) · [helpers.h:73](../../src/xdp/utils/helpers.h#L73)
+[prog.c](../../src/xdp/prog.c) · [helpers.h](../../src/xdp/utils/helpers.h)
 
 两端都检查回环和 IPv4 映射地址。ICMPv6 目的检查推迟到 Stage 4B。两族汇合后检查偏移上界，到达这里的报文共用一次粗粒度时钟采样。
 
@@ -97,7 +97,7 @@ xdpfw_sockops → passive refund / active shield / close scoring → return 1
 
 ## Stages 2–3 · 封禁与协议
 
-[prog.c:219](../../src/xdp/prog.c#L219) · [prefilter.h:85](../../src/xdp/utils/prefilter.h#L85) · [types.h:7](../../src/common/types.h#L7) · [helpers.c:11](../../src/xdp/utils/helpers.c#L11)
+[prog.c](../../src/xdp/prog.c) · [prefilter.h](../../src/xdp/utils/prefilter.h) · [types.h](../../src/common/types.h) · [helpers.c](../../src/xdp/utils/helpers.c)
 
 封禁截止时刻仍有效。IPv4 前缀树默认关闭。`DO_STATS_ON_BLOCK_MAP` 与 `DO_STATS_ON_IP_RANGE_DROP_MAP` 分别控制原因计数，不改变判决。程序不遍历扩展头。
 
@@ -118,7 +118,7 @@ xdpfw_sockops → passive refund / active shield / close scoring → return 1
 
 ## Stage 4A · ICMPv4
 
-[prog.c:239](../../src/xdp/prog.c#L239) · [prefilter.h:154](../../src/xdp/utils/prefilter.h#L154) · [pps_rl.h:206](../../src/xdp/utils/pps_rl.h#L206)
+[prog.c](../../src/xdp/prog.c) · [prefilter.h](../../src/xdp/utils/prefilter.h) · [pps_rl.h](../../src/xdp/utils/pps_rl.h)
 
 允许类型 0、8 的 code 0，3 的 0–15，11 的 0–1 和 12 的 0–2。错误报文须能直接读取 36 字节，声明长度还须容纳内嵌头和 8 字节数据。回显与错误各有一个跨族共享的 200 PPS 桶。
 
@@ -143,7 +143,7 @@ xdpfw_sockops → passive refund / active shield / close scoring → return 1
 
 ## Stage 4B · ICMPv6 与 NDP
 
-[prog.c:254](../../src/xdp/prog.c#L254) · [prefilter.h:241](../../src/xdp/utils/prefilter.h#L241)
+[prog.c](../../src/xdp/prog.c) · [prefilter.h](../../src/xdp/utils/prefilter.h)
 
 NDP 分支外允许 128、129、2 的 code 0，1 的 0–6，3 的 0–1 和 4 的 0–2。两族始终检查基本 ICMP 头。编译时关闭对应 ARP/NDP 过滤也会去掉深入检查和单 IP 限速标记。
 
@@ -178,7 +178,7 @@ NDP 分支外允许 128、129、2 的 code 0，1 的 0–6，3 的 0–1 和 4 �
 
 ## Stage 5A · TCP 标志与端口
 
-[prog.c:279](../../src/xdp/prog.c#L279) · [prefilter.h:566](../../src/xdp/utils/prefilter.h#L566) · [port_policy.h:24](../../src/common/port_policy.h#L24) · [tcp_policy.h:21](../../src/common/tcp_policy.h#L21)
+[prog.c](../../src/xdp/prog.c) · [prefilter.h](../../src/xdp/utils/prefilter.h) · [port_policy.h](../../src/common/port_policy.h) · [tcp_policy.h](../../src/common/tcp_policy.h)
 
 边界检查后的 5A–C 依赖 `ENABLE_TCP_JUNK_FILTER`。垃圾目的端口检查跳过 SYN+ACK、热门和豁免端口。SYN 与 FIN/RST/URG 冲突。开启旁路时拒绝出站范围外的 SYN+ACK，其余 SYN+ACK 拒绝 AE 与 ECE 同置。无 ACK 的 SYN 禁止有 CWR 无 ECE。仅图中调用垃圾封禁函数的分支尝试封禁，忽略两类护盾。
 
@@ -206,7 +206,7 @@ NDP 分支外允许 128、129、2 的 code 0，1 的 0–6，3 的 0–1 和 4 �
 
 ## Stage 5B · SYN 选项与载荷
 
-[prog.c:289](../../src/xdp/prog.c#L289) · [prefilter.h:407](../../src/xdp/utils/prefilter.h#L407) · [prefilter.h:655](../../src/xdp/utils/prefilter.h#L655) · [block.h:735](../../src/xdp/utils/block.h#L735)
+[prog.c](../../src/xdp/prog.c) · [prefilter.h](../../src/xdp/utils/prefilter.h) · [block.h](../../src/xdp/utils/block.h)
 
 纯 SYN 指置 SYN 且无 ACK/RST/FIN。须带选项和 MSS（长 4，值 ≥256）。遇 EOL 停止，跳过 NOP，检查长度并拒绝 SACK 数据块。默认还需 WS（长 3）、允许 SACK（长 2）、时间戳（长 10）或 TFO。Kind 34 允许长 2（仅请求）或偶数长 6–18（Cookie）。Kind 254 带 F989 且偶数长 8–20 也标记 Cookie。跳过其他长度合法的未知选项。仅 Cookie 形式允许载荷。畸形计分忽略两类护盾。
 
@@ -228,7 +228,7 @@ NDP 分支外允许 128、129、2 的 code 0，1 的 0–6，3 的 0–1 和 4 �
 
 ## Stage 5C · TCP 末尾检查
 
-[prog.c:292](../../src/xdp/prog.c#L292) · [prefilter.h:693](../../src/xdp/utils/prefilter.h#L693) · [tcp_policy.h:29](../../src/common/tcp_policy.h#L29)
+[prog.c](../../src/xdp/prog.c) · [prefilter.h](../../src/xdp/utils/prefilter.h) · [tcp_policy.h](../../src/common/tcp_policy.h)
 
 NULL 指六个传统标志均为零。隐蔽扫描指无 SYN/ACK/RST 但有 FIN/PSH/URG。拒绝 RST 搭配 FIN 或 URG、FIN 搭配 URG，以及 URG 指针为零。关闭垃圾过滤仍记录端口与纯 SYN 标记。
 
@@ -245,7 +245,7 @@ NULL 指六个传统标志均为零。隐蔽扫描指无 SYN/ACK/RST 但有 FIN/
 
 ## Stage 6A · UDP 长度与端口
 
-[prog.c:302](../../src/xdp/prog.c#L302) · [prefilter.h:729](../../src/xdp/utils/prefilter.h#L729) · [port_policy.h:48](../../src/common/port_policy.h#L48)
+[prog.c](../../src/xdp/prog.c) · [prefilter.h](../../src/xdp/utils/prefilter.h) · [port_policy.h](../../src/common/port_policy.h)
 
 UDP 长度可小于四层长度。放大源端口检查先于垃圾目的端口豁免，后者跳过热门和豁免端口。`UDP_JUNK_BLOCK_TIME=0` 关闭垃圾封禁。关闭过滤后两族仍记录端口。
 
@@ -268,7 +268,7 @@ UDP 长度可小于四层长度。放大源端口检查先于垃圾目的端口�
 
 ## Stage 6B · QUIC 与 WireGuard
 
-[prog.c:311](../../src/xdp/prog.c#L311) · [prefilter.h:812](../../src/xdp/utils/prefilter.h#L812)
+[prog.c](../../src/xdp/prog.c) · [prefilter.h](../../src/xdp/utils/prefilter.h)
 
 使用 UDP 载荷长度。QUIC 长头需能读取 SCID 长度字节。合法 QUIC 直接返回预过滤调用方，仅 Initial 设置 UDP 握手标记。WireGuard 检查首字节与长度，跳过字节 1–3。两条非法路径沿用 5B 的可选 +3 计分。
 
@@ -298,7 +298,7 @@ UDP 长度可小于四层长度。放大源端口检查先于垃圾目的端口�
 
 ## Fast Path A · 出站套接字
 
-[prog.c:346](../../src/xdp/prog.c#L346) · [outbound.h:20](../../src/xdp/utils/outbound.h#L20) · [outbound.h:121](../../src/xdp/utils/outbound.h#L121) · [outbound.h:177](../../src/xdp/utils/outbound.h#L177)
+[prog.c](../../src/xdp/prog.c) · [outbound.h](../../src/xdp/utils/outbound.h)
 
 在当前网络命名空间查找，读取状态后释放 socket 引用。启用 TCP 垃圾过滤时，带 CWR 或 AE 的 SYN+ACK 必须匹配 socket。只有走此检查的 ESTABLISHED 重传提前返回，跳过护盾与日志。常规路径新建 300 秒护盾或在剩余不足一半时续期，写后复查封禁。
 
@@ -325,7 +325,7 @@ UDP 长度可小于四层长度。放大源端口检查先于垃圾目的端口�
 
 ## Fast Path B · 未连接 UDP
 
-[prog.c:381](../../src/xdp/prog.c#L381) · [stage7.h:523](../../src/xdp/utils/stage7.h#L523) · [rl.c:126](../../src/xdp/utils/rl.c#L126)
+[prog.c](../../src/xdp/prog.c) · [stage7.h](../../src/xdp/utils/stage7.h) · [rl.c](../../src/xdp/utils/rl.c)
 
 `ENABLE_OUTBOUND_UDP_UNCONN` 处理 UDP CLOSE。先只读检查本地端口桶（24k PPS 或 30 MB/s），单源和单流均通过后才扣算。延迟判决跳过端口扣算与 C 路径。单源超限时导出的单流速率为零。不签发 IP 护盾。
 
@@ -347,7 +347,7 @@ UDP 长度可小于四层长度。放大源端口检查先于垃圾目的端口�
 
 ## Fast Path C · 速率与缓存
 
-[prog.c:400](../../src/xdp/prog.c#L400) · [rl.c:86](../../src/xdp/utils/rl.c#L86) · [inbound.h:216](../../src/xdp/utils/inbound.h#L216) · [rate_limits.h:7](../../src/common/rate_limits.h#L7)
+[prog.c](../../src/xdp/prog.c) · [rl.c](../../src/xdp/utils/rl.c) · [inbound.h](../../src/xdp/utils/inbound.h) · [rate_limits.h](../../src/common/rate_limits.h)
 
 流速率键为源 IP、双端口和协议，缓存键另含目的 IP。单流超过 20k PPS 或 12.5 MB/s、单源超过 30k PPS 或 25 MB/s 即超限。共享模式随 IP 统计读取 UDP ID。此处只命中或删除当前代未过期条目。超限模式删除，UDP ID 不符只返回未命中，TCP 授权不符删除。握手跳过查询。
 
@@ -367,7 +367,7 @@ UDP 长度可小于四层长度。放大源端口检查先于垃圾目的端口�
 
 ## Stage 7.1–7.3 · 规则与延迟判决
 
-[prog.c:488](../../src/xdp/prog.c#L488) · [rule.c:12](../../src/xdp/utils/rule.c#L12) · [stage7.h:647](../../src/xdp/utils/stage7.h#L647) · [stage7.h:15](../../src/xdp/utils/stage7.h#L15)
+[prog.c](../../src/xdp/prog.c) · [rule.c](../../src/xdp/utils/rule.c) · [stage7.h](../../src/xdp/utils/stage7.h)
 
 首次缺项、未设置或命中即停止。速率下限与长度、TTL 边界均含等号。IPv4 按 CIDR，IPv6 按精确地址、流量类别和跳数限制。依序选择已启用的 TCP、UDP 或 ICMP 条件。`matched_id` 取 `config_idx`。显式源要求 IPv4 前缀长度大于零或指定 IPv6 源。延迟路径只接受这种 ALLOW 豁免。默认须在连续两个单源窗口硬超限且间隔至少 1000 毫秒。写失败尝试回滚认领，取消或不可封源归为软丢弃。7.3 仅清入站有效期。
 
@@ -399,7 +399,7 @@ UDP 长度可小于四层长度。放大源端口检查先于垃圾目的端口�
 
 ## Stage 7.4 · 规则丢弃
 
-[prog.c:565](../../src/xdp/prog.c#L565) · [stage7.h:789](../../src/xdp/utils/stage7.h#L789) · [stage7.h:103](../../src/xdp/utils/stage7.h#L103)
+[prog.c](../../src/xdp/prog.c) · [stage7.h](../../src/xdp/utils/stage7.h)
 
 写表前跳过不可封源。受盾保护仍丢包。扫描接管时早于规则日志和计数返回。否则按 bank 加配置索引计数。开启日志时新封直接记录，已有封禁不重复记，其余每秒抽样，失败独立占槽。
 
@@ -417,7 +417,7 @@ UDP 长度可小于四层长度。放大源端口检查先于垃圾目的端口�
 
 ## Stage 7.5A · 豁免与限速
 
-[prog.c:576](../../src/xdp/prog.c#L576) · [stage7.h:344](../../src/xdp/utils/stage7.h#L344) · [stage7.h:140](../../src/xdp/utils/stage7.h#L140) · [block.h:714](../../src/xdp/utils/block.h#L714)
+[prog.c](../../src/xdp/prog.c) · [stage7.h](../../src/xdp/utils/stage7.h) · [block.h](../../src/xdp/utils/block.h)
 
 显式源 ALLOW 尝试退清空连分，纯 SYN 淘汰有效旧缓存后跳过其余守卫。普通路径在限速通过后才淘汰。超过 40 PPS 时受盾或不可封结果改用软原因。超过 200 时忽略双盾且请求写失败撤盾。封禁失败仍记硬原因。待封检查覆盖各协议任一仍有效的满分记录。
 
@@ -447,7 +447,7 @@ UDP 长度可小于四层长度。放大源端口检查先于垃圾目的端口�
 
 ## Stage 7.5B · 入站套接字
 
-[prog.c:581](../../src/xdp/prog.c#L581) · [stage7.h:395](../../src/xdp/utils/stage7.h#L395) · [inbound.h:20](../../src/xdp/utils/inbound.h#L20)
+[prog.c](../../src/xdp/prog.c) · [stage7.h](../../src/xdp/utils/stage7.h) · [inbound.h](../../src/xdp/utils/inbound.h)
 
 此处只有 ESTABLISHED 且带 ACK、不带 SYN/RST/FIN 才提前返回 NORMAL。监听端口纯 SYN 归 LISTEN_SYN。不带 FIN/SYN/RST 的 ACK 在 IPv4 IHL 5 或 IPv6 可验证 SYN Cookie。其余无 SYN/RST 的监听端口 ACK 与无 socket 的同类包共用孤儿预算。无 socket 纯 SYN 仍可按关闭端口放行。此处扫描包含临时端口纯 SYN。半连接计分要求规则 TTL 为正、未超缓存限且退分已启用。
 
@@ -476,7 +476,7 @@ UDP 长度可小于四层长度。放大源端口检查先于垃圾目的端口�
 
 ## Stage 7.6 · 缓存、日志与放行
 
-[prog.c:590](../../src/xdp/prog.c#L590) · [inbound.h:252](../../src/xdp/utils/inbound.h#L252) · [inbound.h:344](../../src/xdp/utils/inbound.h#L344)
+[prog.c](../../src/xdp/prog.c) · [inbound.h](../../src/xdp/utils/inbound.h)
 
 此处再发现翻代仅跳过写缓存。TCP 绑定入站授权，UDP 绑定源 ID，两者复查封禁。写入失败不改变放行判决。显式源 ALLOW 跳过 socket 检查并保持 NORMAL。孤儿与关闭端口出口先于规则计数。TCP 成功缓存后放行日志免抽样。
 
@@ -496,7 +496,7 @@ UDP 长度可小于四层长度。放大源端口检查先于垃圾目的端口�
 
 ## 自动封禁慢路径 · `block_src{4,6}_with_log`
 
-[block.h:253](../../src/xdp/utils/block.h#L253) · [block.h:260](../../src/xdp/utils/block.h#L260) · [block.h:273](../../src/xdp/utils/block.h#L273) · [block.h:328](../../src/xdp/utils/block.h#L328) · [block.h:69](../../src/xdp/utils/block.h#L69)
+[block.h](../../src/xdp/utils/block.h)
 
 全部自动封禁入口（`junk_block_src`、`udp_junk_block_src`、`scan_drop`、`abuse_ban4/6`、SYN/QUIC/ICMP 限速及未连接 UDP Tier 2）均汇总到 `block_src4_with_log()` / `block_src6_with_log()`。不可封禁源段与显式受信源前缀（`map_trusted_ip` / `map_trusted_ip6`）在护盾检查和写封禁表之前即返回 `BLOCK_NON_BLOCKABLE`，因此 Stage 5/6 仍会丢弃违规单包，但不会自动封禁受信管理源。
 
@@ -512,7 +512,7 @@ UDP 长度可小于四层长度。放大源端口检查先于垃圾目的端口�
 
 ## sock_ops · 异步回调
 
-[prog.c:744](../../src/xdp/prog.c#L744) · [prog.c:696](../../src/xdp/prog.c#L696) · [block.h:637](../../src/xdp/utils/block.h#L637) · [block.h:690](../../src/xdp/utils/block.h#L690)
+[prog.c](../../src/xdp/prog.c) · [block.h](../../src/xdp/utils/block.h)
 
 启用并挂载 `ENABLE_SOCKOPS` 后，被动建连按开关订阅关闭事件并退还最多 2 分半连接分。主动建连可预热出站护盾。关闭计分忽略双盾。达阈值撤销入站授权时保留出站有效期。后续满足条件并到达 7.5A 的包才可能落表，期间可能发生退分、过期或更早判决。
 

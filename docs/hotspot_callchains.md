@@ -30,10 +30,10 @@ The six `abuse_drop` sites pass host-order ports. Bit 31 requests `ABUSE_IGNORE_
 
 | Site | Weight | `is_syn` | `ignore_shield` | When the helper returns 0 |
 |---|---:|---:|---:|---|
-| `prefilter.h` 684 / 872 / 901 | 3 | 0 | 1 | Keep original SYN option/data, QUIC or WG drop |
-| `stage7.h` 387 | 0 | 0 | 1 | Continue guards after checking a pending ban |
-| `stage7.h` 479 | 2 | 0 | 0 | Drop non-ephemeral orphan as `DROP_TCP_NO_SOCK` |
-| `stage7.h` 491 | 2 | 1 | 0 | Continue with a listening SYN, no cache |
+| `prefilter.h` · `prefilter_tcp_junk` / `prefilter_udp_junk` | 3 | 0 | 1 | Keep original SYN option/data, QUIC or WG drop |
+| `stage7.h` · `check_allow_guards` (pending ban) | 0 | 0 | 1 | Continue guards after checking a pending ban |
+| `stage7.h` · `check_allow_guards` (orphan TCP) | 2 | 0 | 0 | Drop non-ephemeral orphan as `DROP_TCP_NO_SOCK` |
+| `stage7.h` · `check_allow_guards` (listening SYN) | 2 | 1 | 0 | Continue with a listening SYN, no cache |
 
 `abuse_strike_update` packs total, pending SYN and pending empty points into bits 0–15, 16–31 and 32–47. Kind 0 has no cooldown. Kind 1 uses 3 s. Kind 2 enters directly from `abuse_empty_conn_impl` with +2 and 2 s, ignoring shields. The balanced defaults are 10 points in 60 s and a 1800 s ban. `get_abuse_cfg` reads the runtime profile with compile-time fallback. Saturated empty closes can revoke inbound expiry and UDP ID again. XDP retries use a 250 ms backoff. Applied or already applied bans remove the score. Backoff or failure counts `DROP_ABUSE_STRIKE_FAILED`. Refunds reduce only the corresponding pending field and total, capped at 2 by default or 65535 for explicit source ALLOW empty refunds.
 
@@ -91,209 +91,209 @@ There are 11 source sites, nine selected by default before optimization. Rule tr
 
 | Source | Bound | Strategy |
 |---|---|---|
-| `prog.c:513/521/529` | `MAX_FILTERS` (1000) | `USE_BPF_FOR` → `bpf_for`, else `USE_NEW_LOOP` → `bpf_loop`, else `for` + `unroll 30` |
-| `prefilter.h:552` | 40 | `bpf_loop` → `scan_syn_option` |
-| `block.h:77` | `BAN_GUARD_RETRIES` (8) | `unroll(disable)` |
-| `block.h:538`, `stage7.h:51` | 2 | `unroll` (CAS) |
-| `block.h:645/670` | 4 | `unroll` (CAS) |
-| `helpers.h:58/97` | `RODATA_MAX_MY_IPS` / `RODATA_MAX_MY_IP6S` (4) | `unroll` |
+| `prog.c` · `xdp_prog_eval` | `MAX_FILTERS` (1000) | `USE_BPF_FOR` → `bpf_for`, else `USE_NEW_LOOP` → `bpf_loop`, else `for` + `unroll 30` |
+| `prefilter.h` · `tcp_inspect_syn_options` | 40 | `bpf_loop` → `scan_syn_option` |
+| `block.h` · `install_auto_block` | `BAN_GUARD_RETRIES` (8) | `unroll(disable)` |
+| `block.h` · `abuse_strike_update`, `stage7.h` · `port_scan_strike_update` | 2 | `unroll` (CAS) |
+| `block.h` · `abuse_refund_syn_impl` / `abuse_refund_empty` | 4 | `unroll` (CAS) |
+| `helpers.h` · `is_my_ip4` / `is_my_ip6` | `RODATA_MAX_MY_IPS` / `RODATA_MAX_MY_IP6S` (4) | `unroll` |
 
-Bounded CAS attempts can finish without updating under contention. `__noinline` marks a subprogram boundary, including single-site wrappers such as `lookup_inbound_tcp6` and `claim_udp_ban`. Reference count alone cannot establish stack use or verifier cost. The two `xdp_store_rel_u64` sites publish a grant generation and a shared window deadline. [helpers.h](../src/xdp/utils/helpers.h#L164) selects native acquire/release or volatile read + barrier and atomic exchange.
+Bounded CAS attempts can finish without updating under contention. `__noinline` marks a subprogram boundary, including single-site wrappers such as `lookup_inbound_tcp6` and `claim_udp_ban`. Reference count alone cannot establish stack use or verifier cost. The two `xdp_store_rel_u64` sites publish a grant generation and a shared window deadline. [helpers.h](../src/xdp/utils/helpers.h) selects native acquire/release or volatile read + barrier and atomic exchange.
 
 ## Complete reverse index
 
-Definition links locate each function. Numbers after a caller are lines in **that caller’s file**. Uppercase callers are macros, including `PACK_BAN_PACKET` in `block.h`. `sockops_handle_peer` receives IPv4, mapped IPv4 and native IPv6 peers. Its two references to each close helper are alternative builds. The zero-reference group comprises two kernel entries, two metadata helpers and three test accessors.
+Definition links locate each function. Uppercase callers are macros, including `PACK_BAN_PACKET` in `block.h`. `sockops_handle_peer` receives IPv4, mapped IPv4 and native IPv6 peers. Its two references to each close helper are alternative builds. The zero-reference group comprises two kernel entries, two metadata helpers and three test accessors.
 
 ### ≥3 references
 
-| Function | Definition | Sites | Callers and lines |
+| Function | Definition | Sites | Callers |
 |---|---|---:|---|
-| `rl_exceeds` | [rate_limits.h:7](../src/common/rate_limits.h#L7) | 7 | `cache_flow_over_limit` 15<br>`cache_ip_over_limit` 20<br>`outbound_udp_port_is_saturated` 145<br>`outbound_udp_port_commit` 159<br>`udp_hard_exceeded` 511<br>`handle_outbound_udp_unconn` 571, 599 |
-| `tcp_is_pure_syn` | [tcp_policy.h:8](../src/common/tcp_policy.h#L8) | 3 | `xdp_prog_eval` 295<br>`classify_inbound_tcp` 43<br>`prefilter_tcp_junk` 655 |
-| `sockops_handle_peer` | [prog.c:696](../src/xdp/prog.c#L696) | 3 | `xdpfw_sockops` 770, 781, 790 |
-| `block_active` | [block.h:7](../src/xdp/utils/block.h#L7) | 4 | `bind_udp_admission` 277<br>`insert_cached_tuple` 351<br>`touch_outbound_shield` 196<br>`prefilter_block_map` 107 |
-| `record_ban_result` | [block.h:29](../src/xdp/utils/block.h#L29) | 4 | `install_auto_block` 95, 110, 112, 124 |
-| `is_non_blockable_src4` | [block.h:132](../src/xdp/utils/block.h#L132) | 6 | `xdpfw_sockops` 769, 780<br>`block_src4_with_log` 290<br>`abuse_score4` 581<br>`scan_drop` 109<br>`handle_filter_drop` 845 |
-| `is_non_blockable_src6` | [block.h:159](../src/xdp/utils/block.h#L159) | 5 | `xdpfw_sockops` 789<br>`block_src6_with_log` 335<br>`abuse_score6` 604<br>`scan_drop` 112<br>`handle_filter_drop` 848 |
-| `is_peer_shielded` | [block.h:189](../src/xdp/utils/block.h#L189) | 4 | `block_src4_with_log` 301<br>`block_src6_with_log` 347<br>`abuse_score4` 582<br>`abuse_score6` 605 |
-| `block_src_with_log_ex` | [block.h:414](../src/xdp/utils/block.h#L414) | 6 | `junk_block_src` 469<br>`udp_junk_block_src` 476<br>`scan_drop` 121<br>`check_handshake_icmp_rl` 202, 246<br>`finish_outbound_udp_unconn_defer` 726 |
-| `get_scanner_block_time` | [block.h:455](../src/xdp/utils/block.h#L455) | 3 | `junk_block_src` 470<br>`udp_junk_block_src` 477<br>`scan_drop` 123 |
-| `junk_block_src` | [block.h:466](../src/xdp/utils/block.h#L466) | 8 | `prefilter_tcp_junk` 601, 611, 620, 649, 660, 696, 705, 714 |
-| `udp_junk_block_src` | [block.h:474](../src/xdp/utils/block.h#L474) | 3 | `prefilter_udp_junk` 783, 792, 807 |
-| `get_abuse_cfg` | [block.h:483](../src/xdp/utils/block.h#L483) | 4 | `abuse_strike_update` 501<br>`abuse_ban4` 589<br>`abuse_ban6` 612<br>`abuse_pending_ban` 727 |
-| `abuse_strike_update` | [block.h:499](../src/xdp/utils/block.h#L499) | 3 | `abuse_score4` 583<br>`abuse_score6` 606<br>`abuse_empty_conn_impl` 699 |
-| `abuse_refund_empty` | [block.h:665](../src/xdp/utils/block.h#L665) | 3 | `abuse_empty_conn_impl` 695<br>`check_allow_guards` 349, 351 |
-| `abuse_drop` | [block.h:735](../src/xdp/utils/block.h#L735) | 6 | `prefilter_tcp_junk` 684<br>`prefilter_udp_junk` 872, 901<br>`check_allow_guards` 387, 479, 491 |
-| `is_my_ip4` | [helpers.h:54](../src/xdp/utils/helpers.h#L54) | 4 | `xdp_prog_eval` 117<br>`is_non_blockable_src4` 148<br>`prefilter_arp` 62, 70 |
-| `is_ndp_filter_enabled` | [helpers.h:73](../src/xdp/utils/helpers.h#L73) | 3 | `xdp_prog_eval` 194<br>`prefilter_icmp6` 295, 322 |
-| `is_my_ip6` | [helpers.h:91](../src/xdp/utils/helpers.h#L91) | 4 | `xdp_prog_eval` 194<br>`is_non_blockable_src6` 167<br>`prefilter_icmp6` 299, 322 |
-| `policy_generation` | [helpers.h:151](../src/xdp/utils/helpers.h#L151) | 6 | `xdp_prog_eval` 488, 538, 597<br>`allow_valid` 195<br>`check_cached_tuple` 221<br>`touch_inbound_shield` 322 |
-| `allow_valid_gen` | [helpers.h:186](../src/xdp/utils/helpers.h#L186) | 3 | `allow_valid` 195<br>`tcp_grant_matches_gen` 209<br>`check_cached_tuple` 222 |
-| `outbound_shield_valid` | [helpers.h:198](../src/xdp/utils/helpers.h#L198) | 3 | `shield_valid` 206<br>`has_outbound_ip_shield` 224, 230 |
-| `shield_valid` | [helpers.h:203](../src/xdp/utils/helpers.h#L203) | 3 | `is_peer_shielded` 192<br>`has_allow_ip_shield` 249, 255 |
-| `revoke_udp_admission` | [helpers.h:264](../src/xdp/utils/helpers.h#L264) | 4 | `revoke_banned_peer` 52, 61<br>`abuse_empty_conn_impl` 678, 681 |
-| `cache_request` | [inbound.h:201](../src/xdp/utils/inbound.h#L201) | 4 | `xdp_prog_eval` 463, 468<br>`retire_syn_allow_cache` 274, 277 |
-| `log_filter_msg` | [logging.c:28](../src/xdp/utils/logging.c#L28) | 4 | `xdp_prog_eval` 373, 620<br>`handle_outbound_udp_unconn` 633<br>`handle_filter_drop` 882 |
-| `touch_outbound_shield` | [outbound.h:177](../src/xdp/utils/outbound.h#L177) | 4 | `sockops_handle_peer` 721, 725<br>`outbound_allow_ip_touch4` 202<br>`outbound_allow_ip_touch6` 208 |
-| `rl_window_elapsed` | [pps_rl.h:5](../src/xdp/utils/pps_rl.h#L5) | 3 | `rl_window_bump_with_history` 66<br>`pps_rl_global_check` 150<br>`outbound_udp_port_is_saturated` 138 |
-| `udp_claim_token` | [pps_rl.h:21](../src/xdp/utils/pps_rl.h#L21) | 3 | `install_auto_block` 92<br>`claim_udp_ban` 660<br>`rollback_udp_ban` 670 |
-| `pps_rl_bump` | [pps_rl.h:110](../src/xdp/utils/pps_rl.h#L110) | 3 | `pps_rl_lru_check` 124, 134<br>`pps_rl_global_check` 158 |
-| `pps_rl_lru_check` | [pps_rl.h:119](../src/xdp/utils/pps_rl.h#L119) | 4 | `syn_ip_rl_check4` 165<br>`syn_ip_rl_check6` 171<br>`icmp_ip_rl_check4` 193<br>`icmp_ip_rl_check6` 200 |
-| `pps_rl_global_check` | [pps_rl.h:143](../src/xdp/utils/pps_rl.h#L143) | 3 | `syn_global_rl_check` 185<br>`icmp_global_rl_check` 214<br>`tcp_no_sock_global_rl_check` 227 |
-| `rl_cl_stats_lru_update` | [rl.c:47](../src/xdp/utils/rl.c#L47) | 4 | `update_flow_stats` 94<br>`update_flow6_stats` 106<br>`update_outbound_udp_ip_stats` 114<br>`update_outbound_udp_ip6_stats` 120 |
-| `process_rule` | [rule.c:12](../src/xdp/utils/rule.c#L12) | 3 | `xdp_prog_eval` 515, 521, 531 |
-| `inc_pkt_stats` | [stats.c:3](../src/xdp/utils/stats.c#L3) | 6 | `prefilter_block_map` 110, 119<br>`scan_drop` 118, 134<br>`pass_with_reason` 15<br>`drop_with_reason` 23 |
-| `pass_with_reason` | [stats.h:13](../src/xdp/utils/stats.h#L13) | 13 | `xdp_prog_eval` 356, 377, 474, 632, 634, 639, 643, 645, 646<br>`prefilter_arp` 79<br>`prefilter_icmp6` 306<br>`handle_outbound_udp_unconn` 641<br>`finish_outbound_udp_unconn_defer` 705 |
-| `drop_with_reason` | [stats.h:21](../src/xdp/utils/stats.h#L21) | 67 | `xdp_prog_eval` 38, 53, 79, 103, 113, 133, 144, 172, 182, 189, 196, 205, 231, 244, 259, 286, 308, 360, 541<br>`prefilter_arp` 41, 52, 64, 72<br>`prefilter_icmp4` 174, 193, 212, 221, 230<br>`prefilter_icmp6` 270, 280, 288, 301, 319, 324, 343, 352, 363<br>`prefilter_tcp_junk` 591, 603, 613, 622, 633, 644, 651, 662, 688, 698, 707, 716<br>`prefilter_udp_junk` 771, 785, 794, 800, 809, 876, 905<br>`check_handshake_icmp_rl` 177, 210, 216, 249<br>`check_allow_guards` 485<br>`handle_outbound_udp_unconn` 550, 625<br>`finish_outbound_udp_unconn_defer` 741, 745, 752<br>`handle_filter_drop` 893 |
-| `pack_ports_proto` | [tuple.h:12](../src/xdp/utils/tuple.h#L12) | 6 | `xdp_prog_eval` 457, 601<br>`outbound_log_cache_check` 316<br>`should_log_outbound_flow` 364<br>`retire_syn_allow_cache` 272<br>`PACK_BAN_PACKET` 364 |
-| `init_allow_key4` | [tuple.h:17](../src/xdp/utils/tuple.h#L17) | 3 | `allow_cache_check4` 239<br>`allow_cache_insert4` 368<br>`outbound_log_cache_check4` 267 |
-| `init_allow_key6` | [tuple.h:28](../src/xdp/utils/tuple.h#L28) | 3 | `allow_cache_check6` 379<br>`allow_cache_insert6` 388<br>`outbound_log_cache_check6` 289 |
-| `init_sock_tuple4` | [tuple.h:41](../src/xdp/utils/tuple.h#L41) | 3 | `lookup_inbound_tcp4` 63<br>`has_inbound_udp_sock4` 126<br>`lookup_outbound_sk4` 93 |
-| `init_sock_tuple6` | [tuple.h:51](../src/xdp/utils/tuple.h#L51) | 3 | `lookup_inbound_tcp6` 83<br>`has_inbound_udp_sock6` 142<br>`lookup_outbound_sk6` 106 |
+| `rl_exceeds` | [rate_limits.h](../src/common/rate_limits.h) | 7 | `cache_flow_over_limit`<br>`cache_ip_over_limit`<br>`outbound_udp_port_is_saturated`<br>`outbound_udp_port_commit`<br>`udp_hard_exceeded`<br>`handle_outbound_udp_unconn` (×2) |
+| `tcp_is_pure_syn` | [tcp_policy.h](../src/common/tcp_policy.h) | 3 | `xdp_prog_eval`<br>`classify_inbound_tcp`<br>`prefilter_tcp_junk` |
+| `sockops_handle_peer` | [prog.c](../src/xdp/prog.c) | 3 | `xdpfw_sockops` (×3) |
+| `block_active` | [block.h](../src/xdp/utils/block.h) | 4 | `bind_udp_admission`<br>`insert_cached_tuple`<br>`touch_outbound_shield`<br>`prefilter_block_map` |
+| `record_ban_result` | [block.h](../src/xdp/utils/block.h) | 4 | `install_auto_block` (×4) |
+| `is_non_blockable_src4` | [block.h](../src/xdp/utils/block.h) | 6 | `xdpfw_sockops` (×2)<br>`block_src4_with_log`<br>`abuse_score4`<br>`scan_drop`<br>`handle_filter_drop` |
+| `is_non_blockable_src6` | [block.h](../src/xdp/utils/block.h) | 5 | `xdpfw_sockops`<br>`block_src6_with_log`<br>`abuse_score6`<br>`scan_drop`<br>`handle_filter_drop` |
+| `is_peer_shielded` | [block.h](../src/xdp/utils/block.h) | 4 | `block_src4_with_log`<br>`block_src6_with_log`<br>`abuse_score4`<br>`abuse_score6` |
+| `block_src_with_log_ex` | [block.h](../src/xdp/utils/block.h) | 6 | `junk_block_src`<br>`udp_junk_block_src`<br>`scan_drop`<br>`check_handshake_icmp_rl` (×2)<br>`finish_outbound_udp_unconn_defer` |
+| `get_scanner_block_time` | [block.h](../src/xdp/utils/block.h) | 3 | `junk_block_src`<br>`udp_junk_block_src`<br>`scan_drop` |
+| `junk_block_src` | [block.h](../src/xdp/utils/block.h) | 8 | `prefilter_tcp_junk` (×8) |
+| `udp_junk_block_src` | [block.h](../src/xdp/utils/block.h) | 3 | `prefilter_udp_junk` (×3) |
+| `get_abuse_cfg` | [block.h](../src/xdp/utils/block.h) | 4 | `abuse_strike_update`<br>`abuse_ban4`<br>`abuse_ban6`<br>`abuse_pending_ban` |
+| `abuse_strike_update` | [block.h](../src/xdp/utils/block.h) | 3 | `abuse_score4`<br>`abuse_score6`<br>`abuse_empty_conn_impl` |
+| `abuse_refund_empty` | [block.h](../src/xdp/utils/block.h) | 3 | `abuse_empty_conn_impl`<br>`check_allow_guards` (×2) |
+| `abuse_drop` | [block.h](../src/xdp/utils/block.h) | 6 | `prefilter_tcp_junk`<br>`prefilter_udp_junk` (×2)<br>`check_allow_guards` (×3) |
+| `is_my_ip4` | [helpers.h](../src/xdp/utils/helpers.h) | 4 | `xdp_prog_eval`<br>`is_non_blockable_src4`<br>`prefilter_arp` (×2) |
+| `is_ndp_filter_enabled` | [helpers.h](../src/xdp/utils/helpers.h) | 3 | `xdp_prog_eval`<br>`prefilter_icmp6` (×2) |
+| `is_my_ip6` | [helpers.h](../src/xdp/utils/helpers.h) | 4 | `xdp_prog_eval`<br>`is_non_blockable_src6`<br>`prefilter_icmp6` (×2) |
+| `policy_generation` | [helpers.h](../src/xdp/utils/helpers.h) | 6 | `xdp_prog_eval` (×3)<br>`allow_valid`<br>`check_cached_tuple`<br>`touch_inbound_shield` |
+| `allow_valid_gen` | [helpers.h](../src/xdp/utils/helpers.h) | 3 | `allow_valid`<br>`tcp_grant_matches_gen`<br>`check_cached_tuple` |
+| `outbound_shield_valid` | [helpers.h](../src/xdp/utils/helpers.h) | 3 | `shield_valid`<br>`has_outbound_ip_shield` (×2) |
+| `shield_valid` | [helpers.h](../src/xdp/utils/helpers.h) | 3 | `is_peer_shielded`<br>`has_allow_ip_shield` (×2) |
+| `revoke_udp_admission` | [helpers.h](../src/xdp/utils/helpers.h) | 4 | `revoke_banned_peer` (×2)<br>`abuse_empty_conn_impl` (×2) |
+| `cache_request` | [inbound.h](../src/xdp/utils/inbound.h) | 4 | `xdp_prog_eval` (×2)<br>`retire_syn_allow_cache` (×2) |
+| `log_filter_msg` | [logging.c](../src/xdp/utils/logging.c) | 4 | `xdp_prog_eval` (×2)<br>`handle_outbound_udp_unconn`<br>`handle_filter_drop` |
+| `touch_outbound_shield` | [outbound.h](../src/xdp/utils/outbound.h) | 4 | `sockops_handle_peer` (×2)<br>`outbound_allow_ip_touch4`<br>`outbound_allow_ip_touch6` |
+| `rl_window_elapsed` | [pps_rl.h](../src/xdp/utils/pps_rl.h) | 3 | `rl_window_bump_with_history`<br>`pps_rl_global_check`<br>`outbound_udp_port_is_saturated` |
+| `udp_claim_token` | [pps_rl.h](../src/xdp/utils/pps_rl.h) | 3 | `install_auto_block`<br>`claim_udp_ban`<br>`rollback_udp_ban` |
+| `pps_rl_bump` | [pps_rl.h](../src/xdp/utils/pps_rl.h) | 3 | `pps_rl_lru_check` (×2)<br>`pps_rl_global_check` |
+| `pps_rl_lru_check` | [pps_rl.h](../src/xdp/utils/pps_rl.h) | 4 | `syn_ip_rl_check4`<br>`syn_ip_rl_check6`<br>`icmp_ip_rl_check4`<br>`icmp_ip_rl_check6` |
+| `pps_rl_global_check` | [pps_rl.h](../src/xdp/utils/pps_rl.h) | 3 | `syn_global_rl_check`<br>`icmp_global_rl_check`<br>`tcp_no_sock_global_rl_check` |
+| `rl_cl_stats_lru_update` | [rl.c](../src/xdp/utils/rl.c) | 4 | `update_flow_stats`<br>`update_flow6_stats`<br>`update_outbound_udp_ip_stats`<br>`update_outbound_udp_ip6_stats` |
+| `process_rule` | [rule.c](../src/xdp/utils/rule.c) | 3 | `xdp_prog_eval` (×3) |
+| `inc_pkt_stats` | [stats.c](../src/xdp/utils/stats.c) | 6 | `prefilter_block_map` (×2)<br>`scan_drop` (×2)<br>`pass_with_reason`<br>`drop_with_reason` |
+| `pass_with_reason` | [stats.h](../src/xdp/utils/stats.h) | 13 | `xdp_prog_eval` (×9)<br>`prefilter_arp`<br>`prefilter_icmp6`<br>`handle_outbound_udp_unconn`<br>`finish_outbound_udp_unconn_defer` |
+| `drop_with_reason` | [stats.h](../src/xdp/utils/stats.h) | 67 | `xdp_prog_eval` (×19)<br>`prefilter_arp` (×4)<br>`prefilter_icmp4` (×5)<br>`prefilter_icmp6` (×9)<br>`prefilter_tcp_junk` (×12)<br>`prefilter_udp_junk` (×7)<br>`check_handshake_icmp_rl` (×4)<br>`check_allow_guards`<br>`handle_outbound_udp_unconn` (×2)<br>`finish_outbound_udp_unconn_defer` (×3)<br>`handle_filter_drop` |
+| `pack_ports_proto` | [tuple.h](../src/xdp/utils/tuple.h) | 6 | `xdp_prog_eval` (×2)<br>`outbound_log_cache_check`<br>`should_log_outbound_flow`<br>`retire_syn_allow_cache`<br>`PACK_BAN_PACKET` |
+| `init_allow_key4` | [tuple.h](../src/xdp/utils/tuple.h) | 3 | `allow_cache_check4`<br>`allow_cache_insert4`<br>`outbound_log_cache_check4` |
+| `init_allow_key6` | [tuple.h](../src/xdp/utils/tuple.h) | 3 | `allow_cache_check6`<br>`allow_cache_insert6`<br>`outbound_log_cache_check6` |
+| `init_sock_tuple4` | [tuple.h](../src/xdp/utils/tuple.h) | 3 | `lookup_inbound_tcp4`<br>`has_inbound_udp_sock4`<br>`lookup_outbound_sk4` |
+| `init_sock_tuple6` | [tuple.h](../src/xdp/utils/tuple.h) | 3 | `lookup_inbound_tcp6`<br>`has_inbound_udp_sock6`<br>`lookup_outbound_sk6` |
 
 ### 2 references
 
-| Function | Definition | Sites | Callers and lines |
+| Function | Definition | Sites | Callers |
 |---|---|---:|---|
-| `is_ip_in_range` | [ip_policy.h:24](../src/common/ip_policy.h#L24) | 2 | `process_rule` 68, 77 |
-| `is_bcast_dhcp_reply` | [port_policy.h:20](../src/common/port_policy.h#L20) | 2 | `xdp_prog_eval` 126<br>`prefilter_udp_junk` 777 |
-| `tcp_ae` | [tcp_policy.h:14](../src/common/tcp_policy.h#L14) | 2 | `prefilter_tcp_junk` 639<br>`TCP_SYNACK_NEEDS_SOCKET` 25 |
-| `ban_in_force` | [types.h:7](../src/common/types.h#L7) | 2 | `block_active` 10<br>`install_auto_block` 120 |
-| `port_scan_pack` | [types.h:235](../src/common/types.h#L235) | 2 | `port_scan_strike_update` 61, 80 |
-| `sockops_had_real_exchange` | [prog.c:686](../src/xdp/prog.c#L686) | 2 | `sockops_handle_peer` 735, 737 |
-| `install_auto_block` | [block.h:69](../src/xdp/utils/block.h#L69) | 2 | `ban_source4` 179<br>`ban_source6` 185 |
-| `ban_source4` | [block.h:177](../src/xdp/utils/block.h#L177) | 2 | `block_src4_with_log` 307<br>`handle_filter_drop` 846 |
-| `ban_source6` | [block.h:183](../src/xdp/utils/block.h#L183) | 2 | `block_src6_with_log` 354<br>`handle_filter_drop` 849 |
-| `emit_auto_ban_log` | [block.h:205](../src/xdp/utils/block.h#L205) | 2 | `block_src4_with_log` 311<br>`block_src6_with_log` 365 |
-| `block_src4_with_log` | [block.h:273](../src/xdp/utils/block.h#L273) | 2 | `block_src_with_log_ex` 439<br>`abuse_ban4` 591 |
-| `block_src6_with_log` | [block.h:328](../src/xdp/utils/block.h#L328) | 2 | `block_src_with_log_ex` 448<br>`abuse_ban6` 614 |
-| `ban_frame_len4` | [block.h:375](../src/xdp/utils/block.h#L375) | 2 | `block_src_with_log_ex` 435<br>`abuse_drop` 753 |
-| `ban_frame_len6` | [block.h:382](../src/xdp/utils/block.h#L382) | 2 | `block_src_with_log_ex` 444<br>`abuse_drop` 765 |
-| `pack_ban_addrs4` | [block.h:394](../src/xdp/utils/block.h#L394) | 2 | `block_src_with_log_ex` 436<br>`abuse_drop` 754 |
-| `pack_ban_reason4` | [block.h:399](../src/xdp/utils/block.h#L399) | 2 | `block_src_with_log_ex` 438<br>`abuse_ban4` 590 |
-| `pack_ban_reason6` | [block.h:408](../src/xdp/utils/block.h#L408) | 2 | `block_src_with_log_ex` 447<br>`abuse_ban6` 613 |
-| `abuse_refund_syn_impl` | [block.h:637](../src/xdp/utils/block.h#L637) | 2 | `sockops_handle_peer` 711, 713 |
-| `abuse_empty_conn_impl` | [block.h:690](../src/xdp/utils/block.h#L690) | 2 | `sockops_handle_peer` 733, 737 |
-| `record_log_drop` | [helpers.h:27](../src/xdp/utils/helpers.h#L27) | 2 | `emit_auto_ban_log` 213<br>`log_filter_msg` 84 |
-| `is_arp_filter_enabled` | [helpers.h:36](../src/xdp/utils/helpers.h#L36) | 2 | `xdp_prog_eval` 117<br>`prefilter_arp` 56 |
-| `xdp_store_rel_u64` | [helpers.h:169](../src/xdp/utils/helpers.h#L169), [helpers.h:180](../src/xdp/utils/helpers.h#L180) | 2 | `touch_inbound_shield` 340<br>`rl_window_bump_with_history` 79 |
-| `classify_orphan_tcp` | [inbound.h:20](../src/xdp/utils/inbound.h#L20) | 2 | `classify_inbound_tcp` 43<br>`check_allow_guards` 463 |
-| `classify_inbound_tcp` | [inbound.h:31](../src/xdp/utils/inbound.h#L31) | 2 | `lookup_inbound_tcp4` 73<br>`lookup_inbound_tcp6` 93 |
-| `check_cached_tuple` | [inbound.h:216](../src/xdp/utils/inbound.h#L216) | 2 | `allow_cache_check4` 241<br>`allow_cache_check6` 381 |
-| `allow_cache_check4` | [inbound.h:235](../src/xdp/utils/inbound.h#L235) | 2 | `xdp_prog_eval` 463<br>`retire_syn_allow_cache` 274 |
-| `insert_cached_tuple` | [inbound.h:344](../src/xdp/utils/inbound.h#L344) | 2 | `allow_cache_insert4` 370<br>`allow_cache_insert6` 390 |
-| `allow_cache_check6` | [inbound.h:375](../src/xdp/utils/inbound.h#L375) | 2 | `xdp_prog_eval` 468<br>`retire_syn_allow_cache` 277 |
-| `lookup_outbound_sk` | [outbound.h:46](../src/xdp/utils/outbound.h#L46) | 2 | `lookup_outbound_sk4` 94<br>`lookup_outbound_sk6` 107 |
-| `outbound_log_check_exp` | [outbound.h:237](../src/xdp/utils/outbound.h#L237) | 2 | `outbound_log_cache_check4` 274<br>`outbound_log_cache_check6` 296 |
-| `outbound_log_cache_check4` | [outbound.h:256](../src/xdp/utils/outbound.h#L256) | 2 | `outbound_log_cache_check` 320<br>`should_log_outbound_flow` 368 |
-| `outbound_log_cache_check6` | [outbound.h:278](../src/xdp/utils/outbound.h#L278) | 2 | `outbound_log_cache_check` 325<br>`should_log_outbound_flow` 374 |
-| `should_log_outbound_flow` | [outbound.h:343](../src/xdp/utils/outbound.h#L343) | 2 | `xdp_prog_eval` 370<br>`handle_outbound_udp_unconn` 630 |
-| `roll_udp_history` | [pps_rl.h:28](../src/xdp/utils/pps_rl.h#L28) | 2 | `rl_window_bump_with_history` 56, 78 |
-| `rl_window_bump_with_history` | [pps_rl.h:50](../src/xdp/utils/pps_rl.h#L50) | 2 | `rl_window_bump` 104<br>`rl_cl_stats_lru_update` 57 |
-| `rl_window_bump` | [pps_rl.h:101](../src/xdp/utils/pps_rl.h#L101) | 2 | `pps_rl_bump` 112<br>`rl_cl_stats_bump` 15 |
-| `icmp_global_rl_check` | [pps_rl.h:206](../src/xdp/utils/pps_rl.h#L206) | 2 | `prefilter_icmp4` 228<br>`prefilter_icmp6` 361 |
-| `is_mcast_or_bcast_dst` | [prefilter.h:129](../src/xdp/utils/prefilter.h#L129) | 2 | `prefilter_icmp4` 172<br>`transport_drop_reason` 379 |
-| `transport_drop_reason` | [prefilter.h:376](../src/xdp/utils/prefilter.h#L376) | 2 | `prefilter_tcp_junk` 597<br>`prefilter_udp_junk` 779 |
-| `rl_cl_stats_bump` | [rl.c:13](../src/xdp/utils/rl.c#L13) | 2 | `update_ip_stats` 75<br>`outbound_udp_port_commit` 157 |
-| `update_ip_stats` | [rl.c:64](../src/xdp/utils/rl.c#L64) | 2 | `xdp_prog_eval` 407, 417 |
-| `update_flow_stats` | [rl.c:86](../src/xdp/utils/rl.c#L86) | 2 | `xdp_prog_eval` 410<br>`handle_outbound_udp_unconn` 591 |
-| `update_flow6_stats` | [rl.c:98](../src/xdp/utils/rl.c#L98) | 2 | `xdp_prog_eval` 420<br>`handle_outbound_udp_unconn` 596 |
-| `port_scan_strike_update` | [stage7.h:35](../src/xdp/utils/stage7.h#L35) | 2 | `port_scan_strike4` 90<br>`port_scan_strike6` 96 |
-| `scan_drop` | [stage7.h:103](../src/xdp/utils/stage7.h#L103) | 2 | `check_allow_guards` 454<br>`handle_filter_drop` 862 |
-| `retire_syn_allow_cache` | [stage7.h:263](../src/xdp/utils/stage7.h#L263) | 2 | `check_allow_guards` 358, 379 |
-| `udp_hard_exceeded` | [stage7.h:509](../src/xdp/utils/stage7.h#L509) | 2 | `handle_outbound_udp_unconn` 577<br>`finish_outbound_udp_unconn_defer` 718 |
-| `rollback_udp_ban` | [stage7.h:667](../src/xdp/utils/stage7.h#L667) | 2 | `finish_outbound_udp_unconn_defer` 733, 735 |
-| `sample_log_slot` | [stage7.h:757](../src/xdp/utils/stage7.h#L757) | 2 | `sample_allow_log` 769<br>`sample_drop_log` 776 |
-| `count_filter_stat` | [stage7.h:781](../src/xdp/utils/stage7.h#L781) | 2 | `xdp_prog_eval` 638<br>`handle_filter_drop` 892 |
-| `pack_ports` | [tuple.h:6](../src/xdp/utils/tuple.h#L6) | 2 | `has_inbound_udp_sock` 164<br>`is_local_outbound_flow` 160 |
+| `is_ip_in_range` | [ip_policy.h](../src/common/ip_policy.h) | 2 | `process_rule` (×2) |
+| `is_bcast_dhcp_reply` | [port_policy.h](../src/common/port_policy.h) | 2 | `xdp_prog_eval`<br>`prefilter_udp_junk` |
+| `tcp_ae` | [tcp_policy.h](../src/common/tcp_policy.h) | 2 | `prefilter_tcp_junk`<br>`TCP_SYNACK_NEEDS_SOCKET` |
+| `ban_in_force` | [types.h](../src/common/types.h) | 2 | `block_active`<br>`install_auto_block` |
+| `port_scan_pack` | [types.h](../src/common/types.h) | 2 | `port_scan_strike_update` (×2) |
+| `sockops_had_real_exchange` | [prog.c](../src/xdp/prog.c) | 2 | `sockops_handle_peer` (×2) |
+| `install_auto_block` | [block.h](../src/xdp/utils/block.h) | 2 | `ban_source4`<br>`ban_source6` |
+| `ban_source4` | [block.h](../src/xdp/utils/block.h) | 2 | `block_src4_with_log`<br>`handle_filter_drop` |
+| `ban_source6` | [block.h](../src/xdp/utils/block.h) | 2 | `block_src6_with_log`<br>`handle_filter_drop` |
+| `emit_auto_ban_log` | [block.h](../src/xdp/utils/block.h) | 2 | `block_src4_with_log`<br>`block_src6_with_log` |
+| `block_src4_with_log` | [block.h](../src/xdp/utils/block.h) | 2 | `block_src_with_log_ex`<br>`abuse_ban4` |
+| `block_src6_with_log` | [block.h](../src/xdp/utils/block.h) | 2 | `block_src_with_log_ex`<br>`abuse_ban6` |
+| `ban_frame_len4` | [block.h](../src/xdp/utils/block.h) | 2 | `block_src_with_log_ex`<br>`abuse_drop` |
+| `ban_frame_len6` | [block.h](../src/xdp/utils/block.h) | 2 | `block_src_with_log_ex`<br>`abuse_drop` |
+| `pack_ban_addrs4` | [block.h](../src/xdp/utils/block.h) | 2 | `block_src_with_log_ex`<br>`abuse_drop` |
+| `pack_ban_reason4` | [block.h](../src/xdp/utils/block.h) | 2 | `block_src_with_log_ex`<br>`abuse_ban4` |
+| `pack_ban_reason6` | [block.h](../src/xdp/utils/block.h) | 2 | `block_src_with_log_ex`<br>`abuse_ban6` |
+| `abuse_refund_syn_impl` | [block.h](../src/xdp/utils/block.h) | 2 | `sockops_handle_peer` (×2) |
+| `abuse_empty_conn_impl` | [block.h](../src/xdp/utils/block.h) | 2 | `sockops_handle_peer` (×2) |
+| `record_log_drop` | [helpers.h](../src/xdp/utils/helpers.h) | 2 | `emit_auto_ban_log`<br>`log_filter_msg` |
+| `is_arp_filter_enabled` | [helpers.h](../src/xdp/utils/helpers.h) | 2 | `xdp_prog_eval`<br>`prefilter_arp` |
+| `xdp_store_rel_u64` | [helpers.h](../src/xdp/utils/helpers.h) | 2 | `touch_inbound_shield`<br>`rl_window_bump_with_history` |
+| `classify_orphan_tcp` | [inbound.h](../src/xdp/utils/inbound.h) | 2 | `classify_inbound_tcp`<br>`check_allow_guards` |
+| `classify_inbound_tcp` | [inbound.h](../src/xdp/utils/inbound.h) | 2 | `lookup_inbound_tcp4`<br>`lookup_inbound_tcp6` |
+| `check_cached_tuple` | [inbound.h](../src/xdp/utils/inbound.h) | 2 | `allow_cache_check4`<br>`allow_cache_check6` |
+| `allow_cache_check4` | [inbound.h](../src/xdp/utils/inbound.h) | 2 | `xdp_prog_eval`<br>`retire_syn_allow_cache` |
+| `insert_cached_tuple` | [inbound.h](../src/xdp/utils/inbound.h) | 2 | `allow_cache_insert4`<br>`allow_cache_insert6` |
+| `allow_cache_check6` | [inbound.h](../src/xdp/utils/inbound.h) | 2 | `xdp_prog_eval`<br>`retire_syn_allow_cache` |
+| `lookup_outbound_sk` | [outbound.h](../src/xdp/utils/outbound.h) | 2 | `lookup_outbound_sk4`<br>`lookup_outbound_sk6` |
+| `outbound_log_check_exp` | [outbound.h](../src/xdp/utils/outbound.h) | 2 | `outbound_log_cache_check4`<br>`outbound_log_cache_check6` |
+| `outbound_log_cache_check4` | [outbound.h](../src/xdp/utils/outbound.h) | 2 | `outbound_log_cache_check`<br>`should_log_outbound_flow` |
+| `outbound_log_cache_check6` | [outbound.h](../src/xdp/utils/outbound.h) | 2 | `outbound_log_cache_check`<br>`should_log_outbound_flow` |
+| `should_log_outbound_flow` | [outbound.h](../src/xdp/utils/outbound.h) | 2 | `xdp_prog_eval`<br>`handle_outbound_udp_unconn` |
+| `roll_udp_history` | [pps_rl.h](../src/xdp/utils/pps_rl.h) | 2 | `rl_window_bump_with_history` (×2) |
+| `rl_window_bump_with_history` | [pps_rl.h](../src/xdp/utils/pps_rl.h) | 2 | `rl_window_bump`<br>`rl_cl_stats_lru_update` |
+| `rl_window_bump` | [pps_rl.h](../src/xdp/utils/pps_rl.h) | 2 | `pps_rl_bump`<br>`rl_cl_stats_bump` |
+| `icmp_global_rl_check` | [pps_rl.h](../src/xdp/utils/pps_rl.h) | 2 | `prefilter_icmp4`<br>`prefilter_icmp6` |
+| `is_mcast_or_bcast_dst` | [prefilter.h](../src/xdp/utils/prefilter.h) | 2 | `prefilter_icmp4`<br>`transport_drop_reason` |
+| `transport_drop_reason` | [prefilter.h](../src/xdp/utils/prefilter.h) | 2 | `prefilter_tcp_junk`<br>`prefilter_udp_junk` |
+| `rl_cl_stats_bump` | [rl.c](../src/xdp/utils/rl.c) | 2 | `update_ip_stats`<br>`outbound_udp_port_commit` |
+| `update_ip_stats` | [rl.c](../src/xdp/utils/rl.c) | 2 | `xdp_prog_eval` (×2) |
+| `update_flow_stats` | [rl.c](../src/xdp/utils/rl.c) | 2 | `xdp_prog_eval`<br>`handle_outbound_udp_unconn` |
+| `update_flow6_stats` | [rl.c](../src/xdp/utils/rl.c) | 2 | `xdp_prog_eval`<br>`handle_outbound_udp_unconn` |
+| `port_scan_strike_update` | [stage7.h](../src/xdp/utils/stage7.h) | 2 | `port_scan_strike4`<br>`port_scan_strike6` |
+| `scan_drop` | [stage7.h](../src/xdp/utils/stage7.h) | 2 | `check_allow_guards`<br>`handle_filter_drop` |
+| `retire_syn_allow_cache` | [stage7.h](../src/xdp/utils/stage7.h) | 2 | `check_allow_guards` (×2) |
+| `udp_hard_exceeded` | [stage7.h](../src/xdp/utils/stage7.h) | 2 | `handle_outbound_udp_unconn`<br>`finish_outbound_udp_unconn_defer` |
+| `rollback_udp_ban` | [stage7.h](../src/xdp/utils/stage7.h) | 2 | `finish_outbound_udp_unconn_defer` (×2) |
+| `sample_log_slot` | [stage7.h](../src/xdp/utils/stage7.h) | 2 | `sample_allow_log`<br>`sample_drop_log` |
+| `count_filter_stat` | [stage7.h](../src/xdp/utils/stage7.h) | 2 | `xdp_prog_eval`<br>`handle_filter_drop` |
+| `pack_ports` | [tuple.h](../src/xdp/utils/tuple.h) | 2 | `has_inbound_udp_sock`<br>`is_local_outbound_flow` |
 
 ### 1 references
 
-| Function | Definition | Sites | Callers and lines |
+| Function | Definition | Sites | Callers |
 |---|---|---:|---|
-| `ipv4_mask_be` | [ip_policy.h:12](../src/common/ip_policy.h#L12) | 1 | `is_ip_in_range` 28 |
-| `is_spoofed_syn_port` | [port_policy.h:33](../src/common/port_policy.h#L33) | 1 | `prefilter_tcp_junk` 657 |
-| `is_tcp_junk_port` | [port_policy.h:38](../src/common/port_policy.h#L38) | 1 | `TCP_JUNK_DST` 44 |
-| `match_udp_amp_port` | [port_policy.h:48](../src/common/port_policy.h#L48) | 1 | `is_udp_amp_port` 737 |
-| `is_udp_junk_port` | [port_policy.h:53](../src/common/port_policy.h#L53) | 1 | `UDP_JUNK_DST` 59 |
-| `cache_flow_over_limit` | [rate_limits.h:13](../src/common/rate_limits.h#L13) | 1 | `xdp_prog_eval` 428 |
-| `cache_ip_over_limit` | [rate_limits.h:18](../src/common/rate_limits.h#L18) | 1 | `xdp_prog_eval` 434 |
-| `xdp_prog_eval` | [prog.c:27](../src/xdp/prog.c#L27) | 1 | `xdp_prog_main` 661 |
-| `revoke_banned_peer` | [block.h:46](../src/xdp/utils/block.h#L46) | 1 | `install_auto_block` 108 |
-| `is_trusted_src4` | [block.h:253](../src/xdp/utils/block.h#L253) | 1 | `block_src4_with_log` 295 |
-| `is_trusted_src6` | [block.h:260](../src/xdp/utils/block.h#L260) | 1 | `block_src6_with_log` 340 |
-| `abuse_score4` | [block.h:579](../src/xdp/utils/block.h#L579) | 1 | `abuse_drop` 750 |
-| `abuse_ban4` | [block.h:586](../src/xdp/utils/block.h#L586) | 1 | `abuse_drop` 756 |
-| `abuse_score6` | [block.h:602](../src/xdp/utils/block.h#L602) | 1 | `abuse_drop` 762 |
-| `abuse_ban6` | [block.h:609](../src/xdp/utils/block.h#L609) | 1 | `abuse_drop` 767 |
-| `sockops_refund_active` | [block.h:626](../src/xdp/utils/block.h#L626) | 1 | `check_allow_guards` 490 |
-| `abuse_pending_ban` | [block.h:714](../src/xdp/utils/block.h#L714) | 1 | `check_allow_guards` 386 |
-| `check_ip_range_drop` | [helpers.c:11](../src/xdp/utils/helpers.c#L11) | 1 | `prefilter_block_map` 116 |
-| `xdp_load_acq_u64` | [helpers.h:165](../src/xdp/utils/helpers.h#L165), [helpers.h:174](../src/xdp/utils/helpers.h#L174) | 1 | `allow_valid_gen` 188 |
-| `allow_valid` | [helpers.h:193](../src/xdp/utils/helpers.h#L193) | 1 | `shield_valid` 207 |
-| `has_outbound_ip_shield` | [helpers.h:211](../src/xdp/utils/helpers.h#L211) | 1 | `handle_filter_drop` 837 |
-| `has_allow_ip_shield` | [helpers.h:236](../src/xdp/utils/helpers.h#L236) | 1 | `check_handshake_icmp_rl` 214 |
-| `lookup_inbound_tcp4` | [inbound.h:60](../src/xdp/utils/inbound.h#L60) | 1 | `lookup_inbound_tcp` 111 |
-| `lookup_inbound_tcp6` | [inbound.h:80](../src/xdp/utils/inbound.h#L80) | 1 | `lookup_inbound_tcp` 116 |
-| `lookup_inbound_tcp` | [inbound.h:100](../src/xdp/utils/inbound.h#L100) | 1 | `check_allow_guards` 429 |
-| `has_inbound_udp_sock4` | [inbound.h:123](../src/xdp/utils/inbound.h#L123) | 1 | `has_inbound_udp_sock` 172 |
-| `has_inbound_udp_sock6` | [inbound.h:139](../src/xdp/utils/inbound.h#L139) | 1 | `has_inbound_udp_sock` 177 |
-| `has_inbound_udp_sock` | [inbound.h:155](../src/xdp/utils/inbound.h#L155) | 1 | `check_allow_guards` 447 |
-| `tcp_grant_matches_gen` | [inbound.h:206](../src/xdp/utils/inbound.h#L206) | 1 | `check_cached_tuple` 229 |
-| `bind_udp_admission` | [inbound.h:252](../src/xdp/utils/inbound.h#L252) | 1 | `insert_cached_tuple` 359 |
-| `touch_inbound_shield` | [inbound.h:291](../src/xdp/utils/inbound.h#L291) | 1 | `insert_cached_tuple` 350 |
-| `allow_cache_insert4` | [inbound.h:365](../src/xdp/utils/inbound.h#L365) | 1 | `xdp_prog_eval` 605 |
-| `allow_cache_insert6` | [inbound.h:385](../src/xdp/utils/inbound.h#L385) | 1 | `xdp_prog_eval` 610 |
-| `classify_outbound_tcp_state` | [outbound.h:20](../src/xdp/utils/outbound.h#L20) | 1 | `lookup_outbound_sk` 82 |
-| `lookup_outbound_sk4` | [outbound.h:85](../src/xdp/utils/outbound.h#L85) | 1 | `is_local_outbound_flow` 164 |
-| `lookup_outbound_sk6` | [outbound.h:98](../src/xdp/utils/outbound.h#L98) | 1 | `is_local_outbound_flow` 169 |
-| `is_local_outbound_flow` | [outbound.h:121](../src/xdp/utils/outbound.h#L121) | 1 | `xdp_prog_eval` 347 |
-| `outbound_allow_ip_touch4` | [outbound.h:200](../src/xdp/utils/outbound.h#L200) | 1 | `outbound_allow_ip_touch` 225 |
-| `outbound_allow_ip_touch6` | [outbound.h:206](../src/xdp/utils/outbound.h#L206) | 1 | `outbound_allow_ip_touch` 230 |
-| `outbound_allow_ip_touch` | [outbound.h:212](../src/xdp/utils/outbound.h#L212) | 1 | `xdp_prog_eval` 367 |
-| `outbound_log_cache_check` | [outbound.h:300](../src/xdp/utils/outbound.h#L300) | 1 | `should_log_outbound_flow` 358 |
-| `syn_ip_rl_check4` | [pps_rl.h:163](../src/xdp/utils/pps_rl.h#L163) | 1 | `check_handshake_icmp_rl` 186 |
-| `syn_ip_rl_check6` | [pps_rl.h:169](../src/xdp/utils/pps_rl.h#L169) | 1 | `check_handshake_icmp_rl` 191 |
-| `syn_global_rl_check` | [pps_rl.h:177](../src/xdp/utils/pps_rl.h#L177) | 1 | `check_handshake_icmp_rl` 175 |
-| `icmp_ip_rl_check4` | [pps_rl.h:191](../src/xdp/utils/pps_rl.h#L191) | 1 | `check_handshake_icmp_rl` 234 |
-| `icmp_ip_rl_check6` | [pps_rl.h:198](../src/xdp/utils/pps_rl.h#L198) | 1 | `check_handshake_icmp_rl` 240 |
-| `tcp_no_sock_global_rl_check` | [pps_rl.h:219](../src/xdp/utils/pps_rl.h#L219) | 1 | `check_allow_guards` 469 |
-| `prefilter_arp` | [prefilter.h:33](../src/xdp/utils/prefilter.h#L33) | 1 | `xdp_prog_eval` 43 |
-| `prefilter_block_map` | [prefilter.h:85](../src/xdp/utils/prefilter.h#L85) | 1 | `xdp_prog_eval` 219 |
-| `prefilter_icmp4` | [prefilter.h:154](../src/xdp/utils/prefilter.h#L154) | 1 | `xdp_prog_eval` 247 |
-| `prefilter_icmp6` | [prefilter.h:241](../src/xdp/utils/prefilter.h#L241) | 1 | `xdp_prog_eval` 262 |
-| `scan_syn_option` | [prefilter.h:407](../src/xdp/utils/prefilter.h#L407) | 1 | `tcp_inspect_syn_options` 552 |
-| `tcp_inspect_syn_options` | [prefilter.h:531](../src/xdp/utils/prefilter.h#L531) | 1 | `prefilter_tcp_junk` 668 |
-| `prefilter_tcp_junk` | [prefilter.h:566](../src/xdp/utils/prefilter.h#L566) | 1 | `xdp_prog_eval` 289 |
-| `is_udp_amp_port` | [prefilter.h:729](../src/xdp/utils/prefilter.h#L729) | 1 | `prefilter_udp_junk` 798 |
-| `prefilter_udp_junk` | [prefilter.h:740](../src/xdp/utils/prefilter.h#L740) | 1 | `xdp_prog_eval` 311 |
-| `lru_insert_cl` | [rl.c:19](../src/xdp/utils/rl.c#L19) | 1 | `rl_cl_stats_lru_update` 54 |
-| `lru_insert_ip` | [rl.c:33](../src/xdp/utils/rl.c#L33) | 1 | `update_ip_stats` 72 |
-| `update_outbound_udp_ip_stats` | [rl.c:112](../src/xdp/utils/rl.c#L112) | 1 | `handle_outbound_udp_unconn` 563 |
-| `update_outbound_udp_ip6_stats` | [rl.c:118](../src/xdp/utils/rl.c#L118) | 1 | `handle_outbound_udp_unconn` 568 |
-| `outbound_udp_port_stats_get` | [rl.c:126](../src/xdp/utils/rl.c#L126) | 1 | `handle_outbound_udp_unconn` 547 |
-| `outbound_udp_port_is_saturated` | [rl.c:136](../src/xdp/utils/rl.c#L136) | 1 | `handle_outbound_udp_unconn` 548 |
-| `outbound_udp_port_commit` | [rl.c:148](../src/xdp/utils/rl.c#L148) | 1 | `handle_outbound_udp_unconn` 623 |
-| `revoke_inbound_allow_shield` | [stage7.h:15](../src/xdp/utils/stage7.h#L15) | 1 | `xdp_prog_eval` 561 |
-| `port_scan_strike4` | [stage7.h:88](../src/xdp/utils/stage7.h#L88) | 1 | `scan_drop` 110 |
-| `port_scan_strike6` | [stage7.h:94](../src/xdp/utils/stage7.h#L94) | 1 | `scan_drop` 113 |
-| `check_handshake_icmp_rl` | [stage7.h:140](../src/xdp/utils/stage7.h#L140) | 1 | `check_allow_guards` 365 |
-| `check_allow_guards` | [stage7.h:288](../src/xdp/utils/stage7.h#L288) | 1 | `xdp_prog_eval` 581 |
-| `handle_outbound_udp_unconn` | [stage7.h:523](../src/xdp/utils/stage7.h#L523) | 1 | `xdp_prog_eval` 383 |
-| `claim_udp_ban` | [stage7.h:647](../src/xdp/utils/stage7.h#L647) | 1 | `finish_outbound_udp_unconn_defer` 719 |
-| `finish_outbound_udp_unconn_defer` | [stage7.h:675](../src/xdp/utils/stage7.h#L675) | 1 | `xdp_prog_eval` 547 |
-| `sample_allow_log` | [stage7.h:765](../src/xdp/utils/stage7.h#L765) | 1 | `xdp_prog_eval` 618 |
-| `sample_drop_log` | [stage7.h:772](../src/xdp/utils/stage7.h#L772) | 1 | `handle_filter_drop` 875 |
-| `handle_filter_drop` | [stage7.h:789](../src/xdp/utils/stage7.h#L789) | 1 | `xdp_prog_eval` 567 |
+| `ipv4_mask_be` | [ip_policy.h](../src/common/ip_policy.h) | 1 | `is_ip_in_range` |
+| `is_spoofed_syn_port` | [port_policy.h](../src/common/port_policy.h) | 1 | `prefilter_tcp_junk` |
+| `is_tcp_junk_port` | [port_policy.h](../src/common/port_policy.h) | 1 | `TCP_JUNK_DST` |
+| `match_udp_amp_port` | [port_policy.h](../src/common/port_policy.h) | 1 | `is_udp_amp_port` |
+| `is_udp_junk_port` | [port_policy.h](../src/common/port_policy.h) | 1 | `UDP_JUNK_DST` |
+| `cache_flow_over_limit` | [rate_limits.h](../src/common/rate_limits.h) | 1 | `xdp_prog_eval` |
+| `cache_ip_over_limit` | [rate_limits.h](../src/common/rate_limits.h) | 1 | `xdp_prog_eval` |
+| `xdp_prog_eval` | [prog.c](../src/xdp/prog.c) | 1 | `xdp_prog_main` |
+| `revoke_banned_peer` | [block.h](../src/xdp/utils/block.h) | 1 | `install_auto_block` |
+| `is_trusted_src4` | [block.h](../src/xdp/utils/block.h) | 1 | `block_src4_with_log` |
+| `is_trusted_src6` | [block.h](../src/xdp/utils/block.h) | 1 | `block_src6_with_log` |
+| `abuse_score4` | [block.h](../src/xdp/utils/block.h) | 1 | `abuse_drop` |
+| `abuse_ban4` | [block.h](../src/xdp/utils/block.h) | 1 | `abuse_drop` |
+| `abuse_score6` | [block.h](../src/xdp/utils/block.h) | 1 | `abuse_drop` |
+| `abuse_ban6` | [block.h](../src/xdp/utils/block.h) | 1 | `abuse_drop` |
+| `sockops_refund_active` | [block.h](../src/xdp/utils/block.h) | 1 | `check_allow_guards` |
+| `abuse_pending_ban` | [block.h](../src/xdp/utils/block.h) | 1 | `check_allow_guards` |
+| `check_ip_range_drop` | [helpers.c](../src/xdp/utils/helpers.c) | 1 | `prefilter_block_map` |
+| `xdp_load_acq_u64` | [helpers.h](../src/xdp/utils/helpers.h) | 1 | `allow_valid_gen` |
+| `allow_valid` | [helpers.h](../src/xdp/utils/helpers.h) | 1 | `shield_valid` |
+| `has_outbound_ip_shield` | [helpers.h](../src/xdp/utils/helpers.h) | 1 | `handle_filter_drop` |
+| `has_allow_ip_shield` | [helpers.h](../src/xdp/utils/helpers.h) | 1 | `check_handshake_icmp_rl` |
+| `lookup_inbound_tcp4` | [inbound.h](../src/xdp/utils/inbound.h) | 1 | `lookup_inbound_tcp` |
+| `lookup_inbound_tcp6` | [inbound.h](../src/xdp/utils/inbound.h) | 1 | `lookup_inbound_tcp` |
+| `lookup_inbound_tcp` | [inbound.h](../src/xdp/utils/inbound.h) | 1 | `check_allow_guards` |
+| `has_inbound_udp_sock4` | [inbound.h](../src/xdp/utils/inbound.h) | 1 | `has_inbound_udp_sock` |
+| `has_inbound_udp_sock6` | [inbound.h](../src/xdp/utils/inbound.h) | 1 | `has_inbound_udp_sock` |
+| `has_inbound_udp_sock` | [inbound.h](../src/xdp/utils/inbound.h) | 1 | `check_allow_guards` |
+| `tcp_grant_matches_gen` | [inbound.h](../src/xdp/utils/inbound.h) | 1 | `check_cached_tuple` |
+| `bind_udp_admission` | [inbound.h](../src/xdp/utils/inbound.h) | 1 | `insert_cached_tuple` |
+| `touch_inbound_shield` | [inbound.h](../src/xdp/utils/inbound.h) | 1 | `insert_cached_tuple` |
+| `allow_cache_insert4` | [inbound.h](../src/xdp/utils/inbound.h) | 1 | `xdp_prog_eval` |
+| `allow_cache_insert6` | [inbound.h](../src/xdp/utils/inbound.h) | 1 | `xdp_prog_eval` |
+| `classify_outbound_tcp_state` | [outbound.h](../src/xdp/utils/outbound.h) | 1 | `lookup_outbound_sk` |
+| `lookup_outbound_sk4` | [outbound.h](../src/xdp/utils/outbound.h) | 1 | `is_local_outbound_flow` |
+| `lookup_outbound_sk6` | [outbound.h](../src/xdp/utils/outbound.h) | 1 | `is_local_outbound_flow` |
+| `is_local_outbound_flow` | [outbound.h](../src/xdp/utils/outbound.h) | 1 | `xdp_prog_eval` |
+| `outbound_allow_ip_touch4` | [outbound.h](../src/xdp/utils/outbound.h) | 1 | `outbound_allow_ip_touch` |
+| `outbound_allow_ip_touch6` | [outbound.h](../src/xdp/utils/outbound.h) | 1 | `outbound_allow_ip_touch` |
+| `outbound_allow_ip_touch` | [outbound.h](../src/xdp/utils/outbound.h) | 1 | `xdp_prog_eval` |
+| `outbound_log_cache_check` | [outbound.h](../src/xdp/utils/outbound.h) | 1 | `should_log_outbound_flow` |
+| `syn_ip_rl_check4` | [pps_rl.h](../src/xdp/utils/pps_rl.h) | 1 | `check_handshake_icmp_rl` |
+| `syn_ip_rl_check6` | [pps_rl.h](../src/xdp/utils/pps_rl.h) | 1 | `check_handshake_icmp_rl` |
+| `syn_global_rl_check` | [pps_rl.h](../src/xdp/utils/pps_rl.h) | 1 | `check_handshake_icmp_rl` |
+| `icmp_ip_rl_check4` | [pps_rl.h](../src/xdp/utils/pps_rl.h) | 1 | `check_handshake_icmp_rl` |
+| `icmp_ip_rl_check6` | [pps_rl.h](../src/xdp/utils/pps_rl.h) | 1 | `check_handshake_icmp_rl` |
+| `tcp_no_sock_global_rl_check` | [pps_rl.h](../src/xdp/utils/pps_rl.h) | 1 | `check_allow_guards` |
+| `prefilter_arp` | [prefilter.h](../src/xdp/utils/prefilter.h) | 1 | `xdp_prog_eval` |
+| `prefilter_block_map` | [prefilter.h](../src/xdp/utils/prefilter.h) | 1 | `xdp_prog_eval` |
+| `prefilter_icmp4` | [prefilter.h](../src/xdp/utils/prefilter.h) | 1 | `xdp_prog_eval` |
+| `prefilter_icmp6` | [prefilter.h](../src/xdp/utils/prefilter.h) | 1 | `xdp_prog_eval` |
+| `scan_syn_option` | [prefilter.h](../src/xdp/utils/prefilter.h) | 1 | `tcp_inspect_syn_options` |
+| `tcp_inspect_syn_options` | [prefilter.h](../src/xdp/utils/prefilter.h) | 1 | `prefilter_tcp_junk` |
+| `prefilter_tcp_junk` | [prefilter.h](../src/xdp/utils/prefilter.h) | 1 | `xdp_prog_eval` |
+| `is_udp_amp_port` | [prefilter.h](../src/xdp/utils/prefilter.h) | 1 | `prefilter_udp_junk` |
+| `prefilter_udp_junk` | [prefilter.h](../src/xdp/utils/prefilter.h) | 1 | `xdp_prog_eval` |
+| `lru_insert_cl` | [rl.c](../src/xdp/utils/rl.c) | 1 | `rl_cl_stats_lru_update` |
+| `lru_insert_ip` | [rl.c](../src/xdp/utils/rl.c) | 1 | `update_ip_stats` |
+| `update_outbound_udp_ip_stats` | [rl.c](../src/xdp/utils/rl.c) | 1 | `handle_outbound_udp_unconn` |
+| `update_outbound_udp_ip6_stats` | [rl.c](../src/xdp/utils/rl.c) | 1 | `handle_outbound_udp_unconn` |
+| `outbound_udp_port_stats_get` | [rl.c](../src/xdp/utils/rl.c) | 1 | `handle_outbound_udp_unconn` |
+| `outbound_udp_port_is_saturated` | [rl.c](../src/xdp/utils/rl.c) | 1 | `handle_outbound_udp_unconn` |
+| `outbound_udp_port_commit` | [rl.c](../src/xdp/utils/rl.c) | 1 | `handle_outbound_udp_unconn` |
+| `revoke_inbound_allow_shield` | [stage7.h](../src/xdp/utils/stage7.h) | 1 | `xdp_prog_eval` |
+| `port_scan_strike4` | [stage7.h](../src/xdp/utils/stage7.h) | 1 | `scan_drop` |
+| `port_scan_strike6` | [stage7.h](../src/xdp/utils/stage7.h) | 1 | `scan_drop` |
+| `check_handshake_icmp_rl` | [stage7.h](../src/xdp/utils/stage7.h) | 1 | `check_allow_guards` |
+| `check_allow_guards` | [stage7.h](../src/xdp/utils/stage7.h) | 1 | `xdp_prog_eval` |
+| `handle_outbound_udp_unconn` | [stage7.h](../src/xdp/utils/stage7.h) | 1 | `xdp_prog_eval` |
+| `claim_udp_ban` | [stage7.h](../src/xdp/utils/stage7.h) | 1 | `finish_outbound_udp_unconn_defer` |
+| `finish_outbound_udp_unconn_defer` | [stage7.h](../src/xdp/utils/stage7.h) | 1 | `xdp_prog_eval` |
+| `sample_allow_log` | [stage7.h](../src/xdp/utils/stage7.h) | 1 | `xdp_prog_eval` |
+| `sample_drop_log` | [stage7.h](../src/xdp/utils/stage7.h) | 1 | `handle_filter_drop` |
+| `handle_filter_drop` | [stage7.h](../src/xdp/utils/stage7.h) | 1 | `xdp_prog_eval` |
 
 ### 0 references
 
-| Function | Definition | Sites | Callers and lines |
+| Function | Definition | Sites | Callers |
 |---|---|---:|---|
-| `xdp_reason_get_meta` | [reasons.h:136](../src/common/reasons.h#L136) | 0 | — |
-| `xdp_layer_name` | [reasons.h:152](../src/common/reasons.h#L152) | 0 | — |
-| `port_scan_strikes` | [types.h:240](../src/common/types.h#L240) | 0 | — |
-| `abuse_points` | [types.h:256](../src/common/types.h#L256) | 0 | — |
-| `abuse_pending_syn` | [types.h:261](../src/common/types.h#L261) | 0 | — |
-| `xdp_prog_main` | [prog.c:650](../src/xdp/prog.c#L650) | 0 | — |
-| `xdpfw_sockops` | [prog.c:744](../src/xdp/prog.c#L744) | 0 | — |
+| `xdp_reason_get_meta` | [reasons.h](../src/common/reasons.h) | 0 | — |
+| `xdp_layer_name` | [reasons.h](../src/common/reasons.h) | 0 | — |
+| `port_scan_strikes` | [types.h](../src/common/types.h) | 0 | — |
+| `abuse_points` | [types.h](../src/common/types.h) | 0 | — |
+| `abuse_pending_syn` | [types.h](../src/common/types.h) | 0 | — |
+| `xdp_prog_main` | [prog.c](../src/xdp/prog.c) | 0 | — |
+| `xdpfw_sockops` | [prog.c](../src/xdp/prog.c) | 0 | — |

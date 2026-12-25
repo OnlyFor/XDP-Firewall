@@ -22,11 +22,11 @@ xdp_prog_main ← action → byte & family counters → return action
 xdpfw_sockops → passive refund / active shield / close scoring → return 1
 ```
 
-[Entry and exit](../src/xdp/prog.c#L650) use `map_stats[0]` when available. Bytes use `bpf_xdp_get_buff_len`, family totals use the visible EtherType, and rule/rate length saturates at 65535. Direct header reads must fit within `data_end`. Without `ENABLE_FILTERS`, evaluation continues from transport parsing to the compiled guards with no source exemption or cache TTL.
+[Entry and exit](../src/xdp/prog.c) (`xdp_prog_main`) use `map_stats[0]` when available. Bytes use `bpf_xdp_get_buff_len`, family totals use the visible EtherType, and rule/rate length saturates at 65535. Direct header reads must fit within `data_end`. Without `ENABLE_FILTERS`, evaluation continues from transport parsing to the compiled guards with no source exemption or cache TTL.
 
 ## Stage 0 · Ethernet and ARP
 
-[prog.c:35](../src/xdp/prog.c#L35) · [prefilter.h:33](../src/xdp/utils/prefilter.h#L33) · [helpers.h:36](../src/xdp/utils/helpers.h#L36)
+[prog.c](../src/xdp/prog.c) · [prefilter.h](../src/xdp/utils/prefilter.h) · [helpers.h](../src/xdp/utils/helpers.h)
 
 Only visible EtherTypes count. With ARP filtering compiled out, ARP passes. The runtime switch controls only the target and sender checks.
 
@@ -52,7 +52,7 @@ Only visible EtherTypes count. With ARP filtering compiled out, ARP passes. The 
 
 ## Stage 1A · IPv4
 
-[prog.c:74](../src/xdp/prog.c#L74) · [ip_policy.h:7](../src/common/ip_policy.h#L7) · [port_policy.h:20](../src/common/port_policy.h#L20)
+[prog.c](../src/xdp/prog.c) · [ip_policy.h](../src/common/ip_policy.h) · [port_policy.h](../src/common/port_policy.h)
 
 Reject either endpoint in 0/8 or 127/8 and sources in 224/3. DF may be set or clear. UDP 67→68 to 255.255.255.255 skips the local destination check and Stage 6 multicast/broadcast check only.
 
@@ -75,7 +75,7 @@ Reject either endpoint in 0/8 or 127/8 and sources in 224/3. DF may be set or cl
 
 ## Stage 1B · IPv6
 
-[prog.c:139](../src/xdp/prog.c#L139) · [helpers.h:73](../src/xdp/utils/helpers.h#L73)
+[prog.c](../src/xdp/prog.c) · [helpers.h](../src/xdp/utils/helpers.h)
 
 Loopback and IPv4-mapped tests cover both endpoints. ICMPv6 destination checks move to Stage 4B. Both families share the offset bound and one coarse clock sample per path reaching this point.
 
@@ -97,7 +97,7 @@ Loopback and IPv4-mapped tests cover both endpoints. ICMPv6 destination checks m
 
 ## Stages 2–3 · Bans and protocols
 
-[prog.c:219](../src/xdp/prog.c#L219) · [prefilter.h:85](../src/xdp/utils/prefilter.h#L85) · [types.h:7](../src/common/types.h#L7) · [helpers.c:11](../src/xdp/utils/helpers.c#L11)
+[prog.c](../src/xdp/prog.c) · [prefilter.h](../src/xdp/utils/prefilter.h) · [types.h](../src/common/types.h) · [helpers.c](../src/xdp/utils/helpers.c)
 
 Ban deadlines are inclusive. The optional IPv4 trie is off by default. `DO_STATS_ON_BLOCK_MAP` and `DO_STATS_ON_IP_RANGE_DROP_MAP` control reason counters independently of the verdict. No extension headers are traversed.
 
@@ -118,7 +118,7 @@ Ban deadlines are inclusive. The optional IPv4 trie is off by default. `DO_STATS
 
 ## Stage 4A · ICMPv4
 
-[prog.c:239](../src/xdp/prog.c#L239) · [prefilter.h:154](../src/xdp/utils/prefilter.h#L154) · [pps_rl.h:206](../src/xdp/utils/pps_rl.h#L206)
+[prog.c](../src/xdp/prog.c) · [prefilter.h](../src/xdp/utils/prefilter.h) · [pps_rl.h](../src/xdp/utils/pps_rl.h)
 
 Accepted type/code pairs are 0,8/0, 3/0–15, 11/0–1 and 12/0–2. Errors need 36 readable bytes and declared space for the quoted header plus eight bytes. Echo and errors each have a 200 PPS bucket shared across families.
 
@@ -143,7 +143,7 @@ Accepted type/code pairs are 0,8/0, 3/0–15, 11/0–1 and 12/0–2. Errors need
 
 ## Stage 4B · ICMPv6 / NDP
 
-[prog.c:254](../src/xdp/prog.c#L254) · [prefilter.h:241](../src/xdp/utils/prefilter.h#L241)
+[prog.c](../src/xdp/prog.c) · [prefilter.h](../src/xdp/utils/prefilter.h)
 
 Outside the NDP branch accept types 128, 129 and 2 with code 0, type 1 with 0–6, 3 with 0–1 and 4 with 0–2. Both families always check the base ICMP header. Compiling out the corresponding ARP/NDP filter also removes deeper ICMP checks and the per-IP marker.
 
@@ -178,7 +178,7 @@ Outside the NDP branch accept types 128, 129 and 2 with code 0, type 1 with 0–
 
 ## Stage 5A · TCP flags and ports
 
-[prog.c:279](../src/xdp/prog.c#L279) · [prefilter.h:566](../src/xdp/utils/prefilter.h#L566) · [port_policy.h:24](../src/common/port_policy.h#L24) · [tcp_policy.h:21](../src/common/tcp_policy.h#L21)
+[prog.c](../src/xdp/prog.c) · [prefilter.h](../src/xdp/utils/prefilter.h) · [port_policy.h](../src/common/port_policy.h) · [tcp_policy.h](../src/common/tcp_policy.h)
 
 Stages 5A–C after bounds checking depend on `ENABLE_TCP_JUNK_FILTER`. Junk destinations exclude SYN+ACK, hot and exempt ports. SYN conflicts with FIN/RST/URG. With bypass enabled, SYN+ACK outside the outbound range drops, as does AE+ECE on remaining SYN+ACKs. SYN without ACK rejects CWR without ECE. Only marked junk branches attempt bans, ignoring both shields.
 
@@ -206,7 +206,7 @@ With outbound bypass disabled, the TCP and UDP junk destination exemption requir
 
 ## Stage 5B · SYN options and data
 
-[prog.c:289](../src/xdp/prog.c#L289) · [prefilter.h:407](../src/xdp/utils/prefilter.h#L407) · [prefilter.h:655](../src/xdp/utils/prefilter.h#L655) · [block.h:735](../src/xdp/utils/block.h#L735)
+[prog.c](../src/xdp/prog.c) · [prefilter.h](../src/xdp/utils/prefilter.h) · [block.h](../src/xdp/utils/block.h)
 
 Pure SYN means SYN without ACK/RST/FIN. Require options and MSS (length 4, value ≥256). Stop at EOL, skip NOP, validate lengths and reject SACK blocks. Default modern-option check accepts WS (3), SACK permitted (2), TS (10) or TFO. Kind 34 accepts length 2 (request only) or even 6–18 (cookie). Kind 254 with F989 and even 8–20 also marks a cookie. Other well-framed unknown options are skipped. Only cookie form permits data. Malformed scoring ignores both shields.
 
@@ -228,7 +228,7 @@ Pure SYN means SYN without ACK/RST/FIN. Require options and MSS (length 4, value
 
 ## Stage 5C · Final TCP checks
 
-[prog.c:292](../src/xdp/prog.c#L292) · [prefilter.h:693](../src/xdp/utils/prefilter.h#L693) · [tcp_policy.h:29](../src/common/tcp_policy.h#L29)
+[prog.c](../src/xdp/prog.c) · [prefilter.h](../src/xdp/utils/prefilter.h) · [tcp_policy.h](../src/common/tcp_policy.h)
 
 NULL clears all six classic flags. Stealth sets FIN/PSH/URG without SYN/ACK/RST. Reject RST with FIN or URG, FIN with URG, and URG with a zero pointer. Port capture and SYN marking also run when junk filtering is off.
 
@@ -245,7 +245,7 @@ NULL clears all six classic flags. Stealth sets FIN/PSH/URG without SYN/ACK/RST.
 
 ## Stage 6A · UDP length and ports
 
-[prog.c:302](../src/xdp/prog.c#L302) · [prefilter.h:729](../src/xdp/utils/prefilter.h#L729) · [port_policy.h:48](../src/common/port_policy.h#L48)
+[prog.c](../src/xdp/prog.c) · [prefilter.h](../src/xdp/utils/prefilter.h) · [port_policy.h](../src/common/port_policy.h)
 
 UDP length may be smaller than L4 length. Amplification checks precede junk destination exemptions. The latter skip hot and exempt ports. `UDP_JUNK_BLOCK_TIME=0` disables junk bans. Both families still record ports if filtering is disabled.
 
@@ -268,7 +268,7 @@ UDP length may be smaller than L4 length. Amplification checks precede junk dest
 
 ## Stage 6B · QUIC / WireGuard
 
-[prog.c:311](../src/xdp/prog.c#L311) · [prefilter.h:812](../src/xdp/utils/prefilter.h#L812)
+[prog.c](../src/xdp/prog.c) · [prefilter.h](../src/xdp/utils/prefilter.h)
 
 Use UDP payload length. QUIC long headers require a readable SCID length byte. Valid QUIC returns immediately from the prefilter. Only Initial sets the UDP handshake marker. WireGuard checks the first byte and length, leaving bytes 1–3 unchecked. Both invalid paths use the same optional +3 scoring as Stage 5B.
 
@@ -298,7 +298,7 @@ Use UDP payload length. QUIC long headers require a readable SCID length byte. V
 
 ## Fast Path A · Outbound sockets
 
-[prog.c:346](../src/xdp/prog.c#L346) · [outbound.h:20](../src/xdp/utils/outbound.h#L20) · [outbound.h:121](../src/xdp/utils/outbound.h#L121) · [outbound.h:177](../src/xdp/utils/outbound.h#L177)
+[prog.c](../src/xdp/prog.c) · [outbound.h](../src/xdp/utils/outbound.h)
 
 Look up the current network namespace and release socket references after classification data is read. With TCP junk filtering, SYN+ACK carrying CWR or AE requires a socket. Only this gated ESTABLISHED retransmit returns before shield and log handling. Normal touches create a 300 s grant or renew below half life, then check for a concurrent ban after a write.
 
@@ -325,7 +325,7 @@ Look up the current network namespace and release socket references after classi
 
 ## Fast Path B · Unconnected UDP
 
-[prog.c:381](../src/xdp/prog.c#L381) · [stage7.h:523](../src/xdp/utils/stage7.h#L523) · [rl.c:126](../src/xdp/utils/rl.c#L126)
+[prog.c](../src/xdp/prog.c) · [stage7.h](../src/xdp/utils/stage7.h) · [rl.c](../src/xdp/utils/rl.c)
 
 `ENABLE_OUTBOUND_UDP_UNCONN` handles UDP CLOSE. The local port bucket (24k PPS or 30 MB/s) is checked before LRU work and charged only after source and flow limits pass. Deferred decisions skip that charge and Fast Path C. If the source exceeds its limit, exported flow rates stay zero. No IP shield is issued.
 
@@ -347,7 +347,7 @@ Look up the current network namespace and release socket references after classi
 
 ## Fast Path C · Rates and cache
 
-[prog.c:400](../src/xdp/prog.c#L400) · [rl.c:86](../src/xdp/utils/rl.c#L86) · [inbound.h:216](../src/xdp/utils/inbound.h#L216) · [rate_limits.h:7](../src/common/rate_limits.h#L7)
+[prog.c](../src/xdp/prog.c) · [rl.c](../src/xdp/utils/rl.c) · [inbound.h](../src/xdp/utils/inbound.h) · [rate_limits.h](../src/common/rate_limits.h)
 
 Flow rates key on source IP, both ports and protocol. Cache keys add destination IP. Strict limits are 20k PPS or 12.5 MB/s per flow and 30k PPS or 25 MB/s per source. Shared builds read UDP ID with IP stats. Only live current-generation entries can hit or be deleted here. Over-limit mode deletes, UDP mismatch misses, TCP grant mismatch deletes. Handshakes skip this lookup.
 
@@ -367,7 +367,7 @@ Flow rates key on source IP, both ports and protocol. Cache keys add destination
 
 ## Stage 7.1–7.3 · Rules and deferred decisions
 
-[prog.c:488](../src/xdp/prog.c#L488) · [rule.c:12](../src/xdp/utils/rule.c#L12) · [stage7.h:647](../src/xdp/utils/stage7.h#L647) · [stage7.h:15](../src/xdp/utils/stage7.h#L15)
+[prog.c](../src/xdp/prog.c) · [rule.c](../src/xdp/utils/rule.c) · [stage7.h](../src/xdp/utils/stage7.h)
 
 Stop at the first missing, unset or matching slot. Rate minima and length/TTL bounds are inclusive. IPv4 uses CIDR, IPv6 exact addresses, traffic class and hop limit. Match TCP, else UDP, else ICMP if enabled. `matched_id` is `config_idx`. Explicit source requires IPv4 prefix >0 or an IPv6 source predicate. Deferred traffic uses only this ALLOW exception. Default confirmation requires hard excess in consecutive source windows ≥1000 ms apart. A failed write attempts claim rollback, cancellation or a non-blockable source falls back to soft drop. Stage 7.3 clears only inbound expiry.
 
@@ -399,7 +399,7 @@ Stop at the first missing, unset or matching slot. Rate minima and length/TTL bo
 
 ## Stage 7.4 · Rule DROP
 
-[prog.c:565](../src/xdp/prog.c#L565) · [stage7.h:789](../src/xdp/utils/stage7.h#L789) · [stage7.h:103](../src/xdp/utils/stage7.h#L103)
+[prog.c](../src/xdp/prog.c) · [stage7.h](../src/xdp/utils/stage7.h)
 
 Skip non-blockable sources before writing. Shielded packets still drop. A scan verdict returns before rule logging and counting. Otherwise count by bank + config index. A new ban logs directly when enabled. Already applied bans suppress logs. Other outcomes use one-second sampling with a separate failure slot.
 
@@ -417,7 +417,7 @@ Skip non-blockable sources before writing. Shielded packets still drop. A scan v
 
 ## Stage 7.5A · Exemptions and limits
 
-[prog.c:576](../src/xdp/prog.c#L576) · [stage7.h:344](../src/xdp/utils/stage7.h#L344) · [stage7.h:140](../src/xdp/utils/stage7.h#L140) · [block.h:714](../src/xdp/utils/block.h#L714)
+[prog.c](../src/xdp/prog.c) · [stage7.h](../src/xdp/utils/stage7.h) · [block.h](../src/xdp/utils/block.h)
 
 Explicit source ALLOW attempts to refund pending empty points, retires a live tuple on pure SYN and skips remaining guards. Otherwise retire only after limits. Above 40 PPS, shielded or non-blockable results use the soft reason. Above 200 ignore both shields and request revocation on write failure. A failed ban still uses the hard reason. Pending drain checks any saturated live score across protocols.
 
@@ -447,7 +447,7 @@ Explicit source ALLOW attempts to refund pending empty points, retires a live tu
 
 ## Stage 7.5B · Inbound sockets
 
-[prog.c:581](../src/xdp/prog.c#L581) · [stage7.h:395](../src/xdp/utils/stage7.h#L395) · [inbound.h:20](../src/xdp/utils/inbound.h#L20)
+[prog.c](../src/xdp/prog.c) · [stage7.h](../src/xdp/utils/stage7.h) · [inbound.h](../src/xdp/utils/inbound.h)
 
 Only ESTABLISHED ACK without SYN/RST/FIN returns NORMAL here. LISTEN pure SYN becomes LISTEN_SYN. A non-FIN ACK without SYN/RST can pass a SYN cookie check on IPv4 IHL 5 or IPv6. Other listener ACKs without SYN/RST compete for the orphan budget, as do equivalent packets without a socket. Missing-socket pure SYN stays eligible for closed-port PASS. Scans include ephemeral pure SYN here. Half-SYN scoring requires positive rule TTL within cache limits and active refunds.
 
@@ -476,7 +476,7 @@ Only ESTABLISHED ACK without SYN/RST/FIN returns NORMAL here. LISTEN pure SYN be
 
 ## Stage 7.6 · Cache, logs and PASS
 
-[prog.c:590](../src/xdp/prog.c#L590) · [inbound.h:252](../src/xdp/utils/inbound.h#L252) · [inbound.h:344](../src/xdp/utils/inbound.h#L344)
+[prog.c](../src/xdp/prog.c) · [inbound.h](../src/xdp/utils/inbound.h)
 
 A second generation change here suppresses insertion only. TCP binds an inbound grant, UDP a source ID. Both recheck bans. Insertion failure leaves the PASS decision intact. Explicit source ALLOW retains NORMAL without socket checks. Orphan and closed-port exits precede rule counts. Successful TCP caching skips ALLOW log sampling.
 
@@ -496,7 +496,7 @@ A second generation change here suppresses insertion only. TCP binds an inbound 
 
 ## Auto-Ban Slow Path · `block_src{4,6}_with_log`
 
-[block.h:253](../src/xdp/utils/block.h#L253) · [block.h:260](../src/xdp/utils/block.h#L260) · [block.h:273](../src/xdp/utils/block.h#L273) · [block.h:328](../src/xdp/utils/block.h#L328) · [block.h:69](../src/xdp/utils/block.h#L69)
+[block.h](../src/xdp/utils/block.h)
 
 All automatic ban triggers (`junk_block_src`, `udp_junk_block_src`, `scan_drop`, `abuse_ban4/6`, SYN/QUIC/ICMP RL, and unconnected UDP Tier 2) funnel through `block_src4_with_log()` / `block_src6_with_log()`. Non-blockable ranges and explicit trusted source prefixes (`map_trusted_ip` / `map_trusted_ip6`) exit early as `BLOCK_NON_BLOCKABLE` before shield checks or map writes, so Stage 5/6 still drops the offending packet without auto-banning trusted sources.
 
@@ -512,7 +512,7 @@ All automatic ban triggers (`junk_block_src`, `udp_junk_block_src`, `scan_drop`,
 
 ## sock_ops · Asynchronous callbacks
 
-[prog.c:744](../src/xdp/prog.c#L744) · [prog.c:696](../src/xdp/prog.c#L696) · [block.h:637](../src/xdp/utils/block.h#L637) · [block.h:690](../src/xdp/utils/block.h#L690)
+[prog.c](../src/xdp/prog.c) · [block.h](../src/xdp/utils/block.h)
 
 With `ENABLE_SOCKOPS` and attachment, passive establishment requests close notifications for empty scoring and refunds up to two pending SYN points when enabled. Active establishment can warm the outbound shield. Close scoring ignores both shields. Threshold revocation leaves outbound expiry intact. A later eligible Stage 7.5A visit may install the ban. A refund, expiry or earlier verdict can intervene.
 
