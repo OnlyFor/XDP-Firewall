@@ -398,6 +398,7 @@ int parse_cfg(config__t *cfg, const char* data, config_overrides_t* overrides)
         {"block_max_entries", CONFIG_TYPE_INT}, {"block6_max_entries", CONFIG_TYPE_INT},
         {"preserve_blocks", CONFIG_TYPE_INT},
         {"block_snapshot_interval", CONFIG_TYPE_INT},
+        {"stats_rollup_interval", CONFIG_TYPE_INT},
         {"abuse_profile", CONFIG_TYPE_STRING},
         // These aggregate settings have their own type and length checks below.
         {"interface", 0}, {"filters", 0}, {"my_ips", 0}, {"my_ip6s", 0}, {"ip_drop_ranges", 0},
@@ -551,6 +552,13 @@ int parse_cfg(config__t *cfg, const char* data, config_overrides_t* overrides)
     if (cfg->block_snapshot_interval < 0)
     {
         fprintf(stderr, "block_snapshot_interval must be nonnegative (seconds).\n");
+        config_destroy(&conf);
+        return EXIT_FAILURE;
+    }
+    config_lookup_int(&conf, "stats_rollup_interval", &cfg->stats_rollup_interval);
+    if (cfg->stats_rollup_interval < 0)
+    {
+        fprintf(stderr, "stats_rollup_interval must be nonnegative (seconds).\n");
         config_destroy(&conf);
         return EXIT_FAILURE;
     }
@@ -928,7 +936,7 @@ int validate_filter(const filter_rule_cfg_t *filter)
         (filter->tcp.dport && !parse_port_range(filter->tcp.dport).success) ||
         (filter->udp.sport && !parse_port_range(filter->udp.sport).success) ||
         (filter->udp.dport && !parse_port_range(filter->udp.dport).success) ||
-        filter->action < -1 || filter->action > 1 ||
+        filter->action < 0 || filter->action > 1 ||
         filter->enabled < -1 || filter->enabled > 1 ||
         filter->log < -1 || filter->log > 1 ||
         filter->tcp.enabled < -1 || filter->tcp.enabled > 1 ||
@@ -1091,6 +1099,11 @@ enum cfg_save_result save_cfg(config__t* cfg, const char* file_path)
     config_setting_set_int(setting, cfg->preserve_blocks);
     setting = config_setting_add(root, "block_snapshot_interval", CONFIG_TYPE_INT);
     config_setting_set_int(setting, cfg->block_snapshot_interval);
+    if (cfg->stats_rollup_interval > 0)
+    {
+        setting = config_setting_add(root, "stats_rollup_interval", CONFIG_TYPE_INT);
+        config_setting_set_int(setting, cfg->stats_rollup_interval);
+    }
     if (abuse_profile_name(cfg->abuse_profile))
     {
         setting = config_setting_add(root, "abuse_profile", CONFIG_TYPE_STRING);
@@ -1392,6 +1405,7 @@ void set_cfg_defaults(config__t* cfg)
     cfg->block_max_entries = cfg->block6_max_entries = 0;
     cfg->preserve_blocks = 0;
     cfg->block_snapshot_interval = 600;
+    cfg->stats_rollup_interval = 0;
     cfg->abuse_profile = 0;
     cfg->no_stats = 0;
     cfg->stats_per_second = 0;
@@ -1649,6 +1663,7 @@ void print_cfg(config__t* cfg)
            cfg->block_max_entries ?: MAX_BLOCK, cfg->block6_max_entries ?: MAX_BLOCK);
     printf("\tPreserve Blocks => %d\n", cfg->preserve_blocks);
     printf("\tBlock Snapshot Interval (s) => %d\n", cfg->block_snapshot_interval);
+    printf("\tStats Rollup Interval (s) => %d\n", cfg->stats_rollup_interval);
     {
         const char *ap_name = abuse_profile_name(cfg->abuse_profile);
         const char *def_name = abuse_profile_name(ABUSE_PROFILE);

@@ -272,6 +272,7 @@ int main(int argc, char *argv[])
         printf("  -i, --idx         The filters index to remove when using filters mode (0) (index starts from 1; retrieve index using xdpfw -l).\n");
         printf("  -d, --ip          IPv4 range (mode 1) or source IP (modes 2 and 4).\n");
         printf("  -v, --v6          Parse the source IP as IPv6 (modes 2 and 4).\n");
+        printf("  -h, --help        Display this help message.\n");
 
         return EXIT_SUCCESS;
     }

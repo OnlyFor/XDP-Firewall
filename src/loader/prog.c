@@ -1297,7 +1297,8 @@ int main(int argc, char *argv[])
     int state_dir;
     u32 restored[2];
     u64 instance = 0;
-    if (open_block_state(cli.cfg_file, cfg.interfaces, cfg.interfaces_cnt, cfg.preserve_blocks, &state_dir, &instance) ||
+    if (open_block_state(cli.cfg_file, cfg.interfaces, cfg.interfaces_cnt,
+                         cfg.preserve_blocks || cfg.stats_rollup_interval > 0, &state_dir, &instance) ||
         restore_blocks(state_dir, cfg.preserve_blocks, maps.block, maps.capacity, restored))
     {
         log_msg(&cfg, 0, 1, "[ERROR] Cannot open or restore block state. No interface was attached.");
@@ -1511,7 +1512,12 @@ int main(int argc, char *argv[])
     // Reclaim expired bans even without CLI pins or an external GC timer.
     // Bound work per tick and yield to CLI writers. Rest between full walks.
     block_gc_t gc[2] = {0};
+    u64 last_active[2] = {restored[0], restored[1]};
+    u64 ban_cap_total = (u64)maps.capacity[0] + (maps.block[1] >= 0 ? (u64)maps.capacity[1] : 0ULL);
     u64 last_checkpoint_ms = start_ms, checkpoint_retry_ms = 0;
+    u64 last_rollup_ms = start_ms, rollup_retry_ms = 0;
+    if (state_dir >= 0 && cfg.stats_rollup_interval > 0)
+        stats_rollup_init(map_stats, maps.filter_stats, maps.policy, cpus);
     int pressure[2] = {0};
     u64 collect_at[2] = {0};
     for (int family = 0; family < 2; family++)
@@ -1538,6 +1544,7 @@ int main(int argc, char *argv[])
                 else
                 {
                     block_gc_t *sample = &gc[family];
+                    last_active[family] = sample->active + sample->skipped;
                     // Batch walks are approximate under churn. Accelerate GC,
                     // but never refuse new bans based on a stale occupancy.
                     int level = block_gc_pressure(sample->active + sample->skipped,
@@ -1579,6 +1586,21 @@ int main(int argc, char *argv[])
                 }
             }
             else checkpoint_retry_ms = now_ms + 1000;
+        }
+
+        if (state_dir >= 0 && cfg.stats_rollup_interval > 0 && now_ms >= rollup_retry_ms &&
+            now_ms - last_rollup_ms >= (u64)cfg.stats_rollup_interval * 1000ULL)
+        {
+            if (stats_rollup_flush(state_dir, map_stats, maps.filter_stats, maps.policy, cpus,
+                                   last_active[0] + last_active[1], ban_cap_total, 0) != 0)
+            {
+                log_msg(&cfg, 0, 1, "[WARNING] Failed to append stats rollup to stats.jsonl; retrying in 30s.");
+                rollup_retry_ms = now_ms + 30000;
+            }
+            else
+            {
+                last_rollup_ms = now_ms;
+            }
         }
 
         // Check if we should end the program.
@@ -1630,6 +1652,13 @@ int main(int argc, char *argv[])
                                  load_cfg(&candidate, cli.cfg_file, 1, &cfg_overrides) ||
                                  stat(cli.cfg_file, &after) || !same_config(&conf_stat, &after);
                 if (!reload_err) reload_err = prepare_local_ips(&candidate, &cfg);
+                if (!reload_err && state_dir >= 0 && cfg.stats_rollup_interval > 0)
+                {
+                    // Flush current bank's per-rule drop deltas before apply_policy flips the filter bank.
+                    if (stats_rollup_flush(state_dir, map_stats, maps.filter_stats, maps.policy, cpus,
+                                           last_active[0] + last_active[1], ban_cap_total, 1) == 0)
+                        last_rollup_ms = get_monotonic_ms();
+                }
                 if (reload_err || apply_policy(&maps, &candidate, &cfg))
                 {
                     if (manual_reload) log_sync_sink(cfg.log_file);
@@ -1660,6 +1689,17 @@ int main(int argc, char *argv[])
                         reset_stats_state();
                     }
                     startup_stale = preserve_startup_settings(&cfg, &candidate);
+                    if (state_dir < 0 && candidate.stats_rollup_interval > 0)
+                    {
+                        log_msg(&cfg, 0, 1, "[WARNING] Enabling stats_rollup_interval without an open state directory requires a restart.");
+                        candidate.stats_rollup_interval = 0;
+                        startup_stale = 1;
+                    }
+                    else if (state_dir >= 0 && cfg.stats_rollup_interval == 0 && candidate.stats_rollup_interval > 0)
+                    {
+                        stats_rollup_init(map_stats, maps.filter_stats, maps.policy, cpus);
+                        last_rollup_ms = get_monotonic_ms();
+                    }
                     free_cfg(&cfg);
                     cfg = candidate;
                     log_sync_sink(cfg.log_file);
@@ -1704,6 +1744,14 @@ int main(int argc, char *argv[])
         {
             if (!cfg.no_stats)
             {
+                stats_runtime_t rt = {
+                    .uptime_sec = (now_ms >= start_ms) ? ((now_ms - start_ms) / 1000ULL) : 0,
+                    .has_uptime = 1,
+                    .active_bans = last_active[0] + last_active[1],
+                    .ban_capacity = ban_cap_total,
+                    .has_active_bans = 1,
+                };
+                stats_set_runtime(&rt);
                 if (calc_stats_with_filters(map_stats, maps.filter_stats, maps.policy, cpus, cfg.stats_per_second, cfg.log_file, restored_total))
                 {
                     log_msg(&cfg, 1, 0, "[WARNING] Failed to calculate packet stats. Stats map FD => %d...", map_stats);
@@ -1762,6 +1810,13 @@ int main(int argc, char *argv[])
         fprintf(stdout, "\n");
     }
     doing_stats = 0;
+
+    if (state_dir >= 0 && cfg.stats_rollup_interval > 0)
+    {
+        if (stats_rollup_flush(state_dir, map_stats, maps.filter_stats, maps.policy, cpus,
+                               last_active[0] + last_active[1], ban_cap_total, 1) != 0)
+            log_msg(&cfg, 0, 1, "[WARNING] Failed to flush final stats rollup on shutdown.");
+    }
 
     notify_service("STOPPING=1");
     log_msg(&cfg, 2, 0, "Cleaning up...");

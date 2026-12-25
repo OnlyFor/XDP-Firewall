@@ -98,6 +98,7 @@ struct config
     int block_max_entries, block6_max_entries;
     int preserve_blocks;
     int block_snapshot_interval;
+    int stats_rollup_interval;
     int abuse_profile; // 0 = compile-time default, 1 = relaxed, 2 = balanced, 3 = strict
     unsigned int no_stats : 1;
     unsigned int stats_per_second : 1;

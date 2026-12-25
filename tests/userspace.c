@@ -410,6 +410,8 @@ static void test_config(void)
     assert(cfg.filters_cnt == 1 && cfg.filters[0].tcp.syn == 0);
     assert(cfg.interfaces_cnt == 2);
     write_config(path, "log_file=\"\"; filters=({action=-1;src_ip6=\"::\";});");
+    assert(load_cfg(&cfg, path, 1, NULL) != 0);
+    write_config(path, "log_file=\"\"; filters=({src_ip6=\"::\";});");
     assert(load_cfg(&cfg, path, 1, NULL) == 0);
     assert(update_filters(1, 4, &cfg) == 0);
     assert(rules[0].action == 1 && rules[0].block_time == 0);
@@ -1615,6 +1617,91 @@ static void test_daemon_audit_logger(void)
     free_cfg(&cfg);
 }
 
+static void test_stats_runtime_and_rollup(void)
+{
+    // 1) action = -1 must be rejected by filter validation.
+    filter_rule_cfg_t bad_action = {0};
+    set_filter_defaults(&bad_action);
+    bad_action.set = 1;
+    bad_action.action = -1;
+    assert(validate_filter(&bad_action) != 0);
+
+    // 2) stats_rollup_interval parses valid values and rejects negative ones.
+    char cfg_tmp[] = P_tmpdir "/xdpfw-rollupcfg-XXXXXX";
+    int cfd = mkstemp(cfg_tmp);
+    assert(cfd >= 0);
+    const char *good_cfg = "stats_rollup_interval = 600;\nfilters = ({ action = 1; });\n";
+    assert(write(cfd, good_cfg, strlen(good_cfg)) == (ssize_t)strlen(good_cfg));
+    close(cfd);
+    config__t cfg = {0};
+    assert(load_cfg(&cfg, cfg_tmp, 1, NULL) == 0);
+    assert(cfg.stats_rollup_interval == 600);
+    free_cfg(&cfg);
+
+    cfd = open(cfg_tmp, O_WRONLY | O_TRUNC);
+    assert(cfd >= 0);
+    const char *bad_cfg = "stats_rollup_interval = -10;\nfilters = ({ action = 1; });\n";
+    assert(write(cfd, bad_cfg, strlen(bad_cfg)) == (ssize_t)strlen(bad_cfg));
+    close(cfd);
+    assert(load_cfg(&cfg, cfg_tmp, 1, NULL) != 0);
+    unlink(cfg_tmp);
+
+    // 3) [STATS] renders up=... and Bans (total) active=...(%.1f%).
+    char log_tmp[] = P_tmpdir "/xdpfw-statsrt-XXXXXX";
+    int lfd = mkstemp(log_tmp);
+    assert(lfd >= 0);
+    close(lfd);
+    reset_stats_state();
+    stats_runtime_t rt = {
+        .uptime_sec = 8ULL * 3600ULL,
+        .has_uptime = 1,
+        .active_bans = 142,
+        .ban_capacity = 16384,
+        .has_active_bans = 1,
+    };
+    stats_set_runtime(&rt);
+    assert(calc_stats(3, possible_cpus, 0, log_tmp, 28) == 0);
+    log_close();
+
+    lfd = open(log_tmp, O_RDONLY);
+    assert(lfd >= 0);
+    char buf[4096] = {0};
+    assert(pread(lfd, buf, sizeof(buf) - 1, 0) > 0);
+    assert(strstr(buf, "[STATS] up=8h00m  |  Allowed:") != NULL);
+    assert(strstr(buf, "Bans (total) active=142(0.9%) total=28 restored=28 applied=0 cancelled=0") != NULL);
+    close(lfd);
+    unlink(log_tmp);
+    reset_stats_state();
+
+    // 4) Periodic JSONL delta rollup writes valid delta JSONL to state_dir/stats.jsonl.
+    char dir_tmp[] = P_tmpdir "/xdpfw-rollupdir-XXXXXX";
+    assert(mkdtemp(dir_tmp) != NULL);
+    int dfd = open(dir_tmp, O_RDONLY | O_DIRECTORY);
+    assert(dfd >= 0);
+    stats_rollup_reset();
+    assert(stats_rollup_init(3, 5, 4, possible_cpus) == 0);
+    mock_extra_drop += 5;
+    mock_filter_drop += 3;
+    mock_filter_stats[7].drop += 3;
+    assert(stats_rollup_flush(dfd, 3, 5, 4, possible_cpus, 142, 16384, 1) == 0);
+
+    int jfd = openat(dfd, "stats.jsonl", O_RDONLY);
+    assert(jfd >= 0);
+    memset(buf, 0, sizeof(buf));
+    ssize_t jn = read(jfd, buf, sizeof(buf) - 1);
+    assert(jn > 0 && buf[jn - 1] == '\n');
+    assert(strstr(buf, "\"ts\":\"") != NULL);
+    assert(strstr(buf, "\"dur_s\":") != NULL);
+    assert(strstr(buf, "\"bans\":{\"active\":142,\"applied\":0,\"cap_pct\":0.9}") != NULL);
+    assert(strstr(buf, "\"TCP_JUNK_PORT\":5") != NULL);
+    assert(strstr(buf, "\"top_drop\":{\"#8\":3}") != NULL);
+    close(jfd);
+    unlinkat(dfd, "stats.jsonl", 0);
+    close(dfd);
+    rmdir(dir_tmp);
+    stats_rollup_reset();
+}
+
 int main(void)
 {
     test_parsers();
@@ -1634,6 +1721,7 @@ int main(void)
     test_quic_race_audit();
 #endif
     test_daemon_audit_logger();
+    test_stats_runtime_and_rollup();
     puts("\nUserspace regression tests passed.");
     return 0;
 }
