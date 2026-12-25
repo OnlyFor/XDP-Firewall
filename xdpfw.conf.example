@@ -1,11 +1,11 @@
-# XDP Firewall runtime configuration template (libconfig syntax).
+# XDP Firewall runtime configuration template (libconfig syntax); see docs/configuration.md and docs/zh-CN/configuration.md for full reference.
 # XDP Firewall 运行期配置模板（libconfig 语法）；完整说明见 docs/configuration.md 与 docs/zh-CN/configuration.md。
 
 verbose = 2;
 
 # Default systemd unit sets StandardOutput=null; with log_file = "", events and [STATS] are discarded.
 # To view them in journalctl, set StandardOutput=journal in xdpfw.service, daemon-reload, and restart.
-# 默认 systemd 单元丢弃 stdout，log_file = "" 时不会保留普通事件和 [STATS]；若改用 journalctl 请同步改为 StandardOutput=journal。
+# 默认 systemd 单元丢弃 stdout，log_file = "" 时不会保留普通事件和 [STATS]；若改用 journalctl 请同步改为 StandardOutput=journal，执行 daemon-reload 并重启服务。
 log_file = "/var/log/xdpfw.log";
 
 # Replace with actual NIC name(s), e.g. interface = ("ens18", "ens19"); (changing requires restart).
@@ -86,7 +86,7 @@ stdout_update_time = 10000;
 filters = (
     # [Optional] Explicit trusted source IP / management allowlist (skips Stage 7 rate limits, PORT_SCAN & empty-conn scores,
     # and exempts matching sources from automatic bans via map_trusted_ip*; does NOT bypass Stage 5/6 packet drops for
-    # JUNK_PORTS, TCP_SYN_MODERN_OPTS, QUIC, or WireGuard prefilters):
+    # JUNK_PORTS, TCP_SYN_MODERN_OPTS, QUIC, or WireGuard prefilters, though they will never trigger automatic bans):
     # [可选] 显式信任源 IP / 管理机白名单（跳过 Stage 7 限速、PORT_SCAN 与空连计分，并通过 map_trusted_ip* 豁免所有自动封禁；
     # 不会绕过 Stage 5/6 对 JUNK_PORTS、TCP_SYN_MODERN_OPTS、QUIC 或 WireGuard 畸形包的丢弃，但绝不会因此触发自动封禁）：
     # { enabled = true, log = false, action = 1, src_ip = "198.51.100.10/32", allow_time = 300 },

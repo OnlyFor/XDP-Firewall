@@ -95,7 +95,7 @@ Stage 2 在任何 socket 豁免和缓存查询之前检查活跃封禁。封禁�
 |---|---|---|
 | **161 (SNMP)、1900 (SSDP)、5060 (SIP)、389 (CLDAP)、11211 (Memcached)、137–138、111、1434、5353、5683、623、19、69、27015** | **Stage 6 `UDP_JUNK_PORTS`**（默认 `UDP_JUNK_BLOCK_TIME=0` 只丢不封；设为 `> 0` 可 1 包直封） | 已在 Stage 6 直接无条件丢弃，比协议解析更狠、开销更低 |
 | **443 (QUIC) 与 51820 (WireGuard)** | **Stage 6 `ENABLE_QUIC_PREFILTER` / `ENABLE_WG_PREFILTER`** | 端口与协议强绑定、无状态首部特征极强，拦截收益高且误伤极低 |
-| **53 (DNS) 与 123 (NTP)** | 源端口反射在 `UDP_AMP_PRIV_SPORTS`（针对 `< 1024` 非同目的端口）；目的端口交由 Stage 7 | 扫描器常发合法标准查询（`ANY .`、NTP `monlist`）会绕过首部校验，且个人 VPS 常在 UDP 53 挂隧道；若不开公网 DNS/NTP，直接加进自己的 `UDP_JUNK_PORTS` 或 Stage 7 DROP 更彻底（不影响本机出站查 DNS/同步 NTP，回包走 `42000-43999`） |
+| **53 (DNS) 与 123 (NTP)** | 源端口反射在 `UDP_AMP_PRIV_SPORTS`（针对非同端口的 `dport < 1024`）；目的端口交由 Stage 7 | 扫描器常发合法标准查询（`ANY .`、NTP `monlist`）会绕过首部校验，且个人 VPS 常在 UDP 53 挂隧道；若不开公网 DNS/NTP，可将 `53`/`123` 直接加进自己的 `UDP_JUNK_PORTS` 或 Stage 7 DROP 更彻底（不影响本机出站查 DNS/同步 NTP，回包走 `42000-43999`） |
 | **500 / 4500 (IKE) 与 1194 (OpenVPN)** | 交由 Stage 7（`PORT_SCAN`） | IKE 扫描器发合法 ISAKMP 头（且 Stage 3 已拦 ESP）；现代 OpenVPN `tls-crypt` 全加密首部，无状态粗筛会误杀正常客户端 |
 
 ## ICMP / ICMPv6 防护策略
@@ -141,7 +141,7 @@ Stage 4（严格无状态校验 + 全局双桶限速）配合 Stage 7（单 IP �
 * **1 秒窗口与帧长**：速率窗口为 1 秒（含当前包），BPS 计入完整 XDP 帧长（含报头，`bpf_xdp_get_buff_len(ctx)`）。
 * **高速下载与 NAT 余量**：默认缓存软上限为单流 `20,000 PPS / 100 Mbps`、单 IP `30,000 PPS / 200 Mbps`。注意客户端高速下载（VPS → 客户端）时虽然入站 BPS 很低，但 1 Gbps 下载回传的密集 TCP ACK 仍可达约 `20,000–40,000 PPS`，设置 `ALLOW_CACHE_MAX_*_PPS` 和自定义 `flow_pps`/`ip_pps` 规则时需为此留出余量；已验证的出站 TCP 与已连接 UDP 回包完全绕过入站计数。
 * **严格大于（`>`）与包含大于等于（`>=`）**：刚好等于 `ALLOW_CACHE_MAX_*` 时缓存命中仍跳过 Stage 7 规则，仅严格超过（`>`）非零软上限时才逐出缓存并触发重扫（设为 `0` 关闭该维度检查）；规则条件采用大于等于（`>=`）匹配。若想让某条自定义限速规则（如 50 Mbps）对缓存流生效，必须把对应的 `ALLOW_CACHE_MAX_*` 调到比它更低，或给重叠的 ALLOW 规则设 `allow_time = 0`。
-* **推荐规则顺序**：**显式源 IP 白名单 → 速率 DROP 规则 → 业务端口 ALLOW 规则（`allow_time = 300`）→ ICMP 规则 → 末尾默认拒绝（推荐 `block_time = 0`）**。同一条规则内多条件按 **AND** 组合，**OR** 请拆成多条规则；建议先设 `block_time = 0` 观察再开启自动封禁（即使单流限速 DROP，只要 `block_time > 0` 首次命中也会封禁整个源 IP）。
+* **推荐规则顺序**：**显式 `src_ip` 白名单 → 速率 DROP 规则 → 业务端口 ALLOW 规则（`allow_time = 300`）→ PMTUD ICMP 规则 → 末尾默认拒绝（推荐 `block_time = 0`）**。同一条规则内多条件按 **AND** 组合，**OR** 请拆成多条规则；建议先设 `block_time = 0` 观察再开启自动封禁（即使单流限速 DROP，只要 `block_time > 0` 首次命中也会封禁整个源 IP）。
 
 ### 未连接出站 UDP（`[unconn]`）双窗口确认机制
 
@@ -233,7 +233,7 @@ Stage 4（严格无状态校验 + 全局双桶限速）配合 Stage 7（单 IP �
 
 ### Map 容量与 `MEM_TIER`
 
-默认使用共享计数器并在部署主机上实测。每核速率 Map（`ENABLE_PERCPU_LRU`）会按可能 CPU 核数倍增内存占用并改变限速语义；实际内核占用可在 `/proc/<loader-pid>/fdinfo` 中按唯一 Map ID 汇总 `memlock` 核查。通过 `make MEM_TIER=auto|1g|2g|4g|high`（本机内存 ≤ 1.5 GiB 自动选 `1g`）控制整体 LRU 容量，并可通过 `block_max_entries` / `block6_max_entries` 单独微调封禁表容量；调小容量会导致活跃条目提前被 LRU 淘汰。关闭 `ENABLE_ALLOW_CACHE` 时，五元组缓存表仍保留 1 槽以兼容 CLI，IP 护盾表容量不变。
+默认使用共享计数器并在部署主机上实测。每核速率 Map（`ENABLE_PERCPU_LRU`）会按可能 CPU 核数倍增内存占用并改变限速语义；实际内核占用可在 `/proc/<loader-pid>/fdinfo` 中按唯一 Map ID 汇总 `memlock` 核查。通过 `make MEM_TIER=auto|1g|2g|4g|high`（本机内存 ≤ 1.5 GiB 自动选 `1g`）控制整体 LRU 容量，并可通过 `block_max_entries` / `block6_max_entries` 单独微调封禁表容量；调小容量会导致活跃条目提前被 LRU 淘汰。关闭 `ENABLE_ALLOW_CACHE` 时，五元组缓存表仍保留 1 槽以兼容 CLI，IP 护盾表容量不变。（本文仅介绍核心架构 Map，完整 Map 清单见 [`src/xdp/utils/maps.h`](../../src/xdp/utils/maps.h) 与 [`docs/zh-CN/codebase.md`](./codebase.md)。）
 
 ### XDP 挂载模式
 
