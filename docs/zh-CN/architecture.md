@@ -57,7 +57,7 @@ Stage 2 在任何 socket 豁免和缓存查询之前检查活跃封禁。封禁�
 | **MSS 与选项帧校验** | 缺失 MSS、选项长度畸形、携带 SACK 数据块，或 `MSS < 256` B（正常公网 MSS 通常为 `1220–1460` B） | 丢弃（`TCP_BAD_SYN`）+ `+3` 异常分 |
 | **现代 TCP 选项要求** | 默认开启 `ENABLE_TCP_SYN_MODERN_OPTS` 且除 MSS 外缺失 WScale / SACK-Permitted / Timestamps / 合法 TFO 之一 | 丢弃（`TCP_BAD_SYN`）+ `+3` 异常分（其余格式合规的未知选项直接跳过） |
 | **纯 SYN 携带载荷** | 纯 SYN 带载荷但无合法 TFO Cookie（仅 Cookie 请求不允许带数据；Cookie 合法性由内核协议栈验证） | 丢弃（`TCP_SYN_DATA`）+ `+3` 异常分 |
-| **SYN+ACK 反射 / 非法 AE+ECE** | `SYN+ACK` 目的端口不在 `OUTBOUND_PORT_MIN..MAX`，或 `AE=1 && ECE=1` | 只丢不封（`TCP_SYNACK_REF` / `TCP_BAD_CWR`） |
+| **SYN+ACK 反射 / 非法 AE+ECE** | `SYN+ACK` 目的端口不在 `OUTBOUND_PORT_MIN..MAX`，或 `AE=1 && ECE=1` | 只丢不封（`TCP_SYNACK_REFLECT` / `TCP_BAD_CWR`） |
 | **需 socket 校验的 AccECN `SYN+ACK`** | 出站端口段内带 `CWR` 或 `AE` 的 `SYN+ACK` | `SYN_SENT` 放行并刷新出站护盾；`ESTABLISHED` 放行重传但不刷新护盾/不记日志；其他状态在规则前丢弃 |
 
 #### TCP 扫描与滥用覆盖盘点
@@ -93,7 +93,7 @@ Stage 2 在任何 socket 豁免和缓存查询之前检查活跃封禁。封禁�
 
 | 公网高频被扫 UDP 端口 | 当前处理方式 | 为什么不做默认协议粗筛？ |
 |---|---|---|
-| **161 (SNMP)、1900 (SSDP)、5060 (SIP)、389 (CLDAP)、11211 (Memcached)、137–138、111、1434、5353、5683、623、19、69、27015** | **Stage 6 `UDP_JUNK_PORTS`**（默认 `UDP_JUNK_BLOCK_TIME=0` 只丢不封；设为正值可 1 包直封） | 已在 Stage 6 直接无条件丢弃，比协议解析更狠、开销更低 |
+| **161 (SNMP)、1900 (SSDP)、5060 (SIP)、389 (CLDAP)、11211 (Memcached)、137–138、111、1434、5353、5683、623、19、69、27015** | **Stage 6 `UDP_JUNK_PORTS`**（默认 `UDP_JUNK_BLOCK_TIME=0` 只丢不封；设为 `> 0` 可 1 包直封） | 已在 Stage 6 直接无条件丢弃，比协议解析更狠、开销更低 |
 | **443 (QUIC) 与 51820 (WireGuard)** | **Stage 6 `ENABLE_QUIC_PREFILTER` / `ENABLE_WG_PREFILTER`** | 端口与协议强绑定、无状态首部特征极强，拦截收益高且误伤极低 |
 | **53 (DNS) 与 123 (NTP)** | 源端口反射在 `UDP_AMP_PRIV_SPORTS`；目的端口交由 Stage 7 | 扫描器常发合法标准查询（`ANY .`、NTP `monlist`）会绕过首部校验，且个人 VPS 常在 UDP 53 挂隧道；若不开公网 DNS/NTP，直接加进自己的 `UDP_JUNK_PORTS` 或 Stage 7 DROP 更彻底（不影响本机出站查 DNS/同步 NTP，回包走 `42000-43999`） |
 | **500 / 4500 (IKE) 与 1194 (OpenVPN)** | 交由 Stage 7（`PORT_SCAN`） | IKE 扫描器发合法 ISAKMP 头（且 Stage 3 已拦 ESP）；现代 OpenVPN `tls-crypt` 全加密首部，无状态粗筛会误杀正常客户端 |
@@ -223,7 +223,7 @@ Stage 4（严格无状态校验 + 全局双桶限速）配合 Stage 7（单 IP �
 ## 核心数据面工程设计
 
 * **双 Bank 无锁原子翻代与防跨代混读（`map_filters` / `map_policy`）**：`map_filters` 与 `map_filter_stats` 均采用 `2 * MAX_FILTERS` 双 bank 布局，且 `map_filters` 和 `map_policy` 标记为 `BPF_F_RDONLY_PROG`（XDP 只读）。热重载或 CLI 改规则时，用户态先写入非活跃 bank 并清零对应统计，最后单次原子递增 `map_policy`（`generation`）切流；XDP 在规则扫描**前后两次核对 `policy_generation()`**，若中途翻代则绝不混用新旧规则，也不签发脏缓存。
-* **`O(1)` 瞬时吊销全流缓存与防 ABA 令牌（`map_ban_guard` / `udp_id` / `ALLOW_GENERATION_BUSY`）**：`map_ban_guard` 故意采用非 LRU 的普通 `BPF_MAP_TYPE_HASH`，保证单 IP 封禁写锁永不被 LRU 驱逐；UDP 缓存绑定 64 位单调递增的 `udp_id` 令牌防止同一代内 ABA 复用，TCP 缓存以 `ALLOW_GENERATION_BUSY` 哨兵 + acquire/release 语义原子发布。封禁触发时只需 O(1) 清零 `map_allow_ip` 与 `map_udp_id`，该 IP 的全部已缓存 5 元组瞬间失效，无需扫描 `map_allow`。
+* **`O(1)` 瞬时吊销全流缓存与防 ABA 令牌（`map_ban_guard` / `udp_id` / `ALLOW_GENERATION_BUSY`）**：`map_ban_guard` 故意采用非 LRU 的普通 `BPF_MAP_TYPE_HASH`，保证单 IP 封禁写锁永不被 LRU 驱逐；UDP 缓存绑定 64 位单调递增的 `udp_id` 令牌防止同一代内 ABA 复用，TCP 缓存以 `ALLOW_GENERATION_BUSY` 哨兵 + acquire/release 语义原子发布。封禁触发时，`revoke_banned_peer()` 只需 O(1) 删除 `map_allow_ip`/`map_allow_ip6` 对应表项并将该来源记录中的 `udp_id` 字段置零（默认共享计数构建位于 `map_ip_stats`/`map_ip6_stats` 内，开启 `ENABLE_PERCPU_LRU` 时位于独立 `map_udp_id`/`map_udp_id6` 中），该 IP 的全部已缓存 5 元组瞬间失效，无需扫描 `map_allow`。
 * **ICMP/ICMPv6 错误报文“内嵌原包”深度防伪与 OS 指纹拦截**：Stage 4 除严格 RFC Type/Code 白名单（拦截 Echo `code != 0` 的 Nmap/Sing OS 指纹探测及 Smurf 组播/广播目标）外，还会**剥开所有 ICMP 错误报文内嵌的原始 IP/L4 头**（v4 `type 3/11/12`、v6 `type 1–4`），校验内嵌源地址必须等于外层本机目的地址、内嵌协议仅限 TCP/UDP/ICMP（ICMPv6 额外允许 IPv6 Fragment Header `44`）且四层端口非零（IPv4 仅在无 IP 选项 `ihl == 5` 时校验内层端口），直接阻断伪造 ICMP 拆链与假 PMTUD 攻击。
 * **`.rodata.cfg` JIT 常量折叠与热端口快路径**：最多 4 个本机 IPv4/IPv6 与 ARP/NDP 开关冻结在 `.rodata.cfg`，在 BPF JIT 期常量折叠实现 **0 次 map lookup**（超 4 个地址才回落只读溢出表）；`HOT_TCP_PORTS`（80/443/8443）与 `HOT_UDP_PORTS`（443/8443）短路跳过 `JUNK_PORTS` 查表；`is_udp_amp_port()` 编译期折叠最大端口上界，高于上界直接跳过 out-of-line 查表。
 * **无 Conntrack 的 SYN Cookie 感知与“延后授信”**：SYN 洪水触发内核 SYN Cookie 时，XDP 看到的第三次握手 ACK 对应的内核 socket 仍是 `BPF_TCP_LISTEN`。防火墙调用 `bpf_tcp_check_syncookie()` 放行合法 Cookie ACK，但**刻意不在此时签发 `map_allow` 或入站护盾**，必须等到后续 ACK 观测到 `BPF_TCP_ESTABLISHED` 才授信，防止未建连伪造包骗盾。

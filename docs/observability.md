@@ -8,7 +8,7 @@ Locate the verdict in the [packet flow](packet_flow.md), then check [callers and
 
 ## `[STATS]` Periodic Summary Format
 
-Every `stdout_update_time` ms (default `10000` ms), the daemon prints a single-line summary unless `no_stats = true`. Interactive TTYs always redraw; non-TTY stdout and `log_file` skip unchanged lines in cumulative mode (`stats_per_second = false`, tracking counters, policy generation, and active bans), while per-second mode (`stats_per_second = true`) skips only the initial baseline sample and consecutive all-zero idle intervals:
+Every `stdout_update_time` ms (default `10000` ms), the daemon prints a single-line `[STATS]` summary unless `no_stats = true`. Interactive TTYs always redraw; non-TTY stdout and `log_file` skip unchanged lines in cumulative mode (`stats_per_second = false`, tracking counters, policy generation, and active bans), while per-second mode (`stats_per_second = true`) skips only the initial baseline sample and consecutive all-zero idle intervals:
 
 ```text
 [26-12-23 09:01:22][STATS] up=8h00m  |  Allowed: 220611(ALLOW_CACHE:41408,OUTBOUND:156136,OUTBOUND_UNCONN:20572,FILTER_ALLOW:1746[#26:737,#36:375],ARP_ALLOW:661,NDP_ALLOW:88)  |  Dropped: 531307  |  Passed: 43(TCP_ORPHAN_ACK:38,CLOSED_PORT:5)  |  RX: pass=194.4 MiB drop=30.8 MiB  |  IP: v4(pass=195000,drop=65000) v6(pass=24905,drop=3677)  |  Drops: BLOCK=47151(BLOCK_MAP:47151) L2=462630(ARP_FILTER:462630) L3=855(L3_NOT_MY_IP:12,L3_MCAST_BCAST:829,L3_PROTO:14) ICMP=2919(...) TCP=5686(...) UDP=108(...) FILTER=11958(FILTER_DROP:11727,FILTER_SHIELDED:19,ABUSE_STRIKE:212)[#45:5778,#44:5760]  |  Bans (total) active=142(0.9%) total=12423 restored=105 applied=12318 cancelled=0
@@ -48,7 +48,7 @@ Set `stats_rollup_interval` in `xdpfw.conf` (`0` disables, or `>= 60` seconds; e
 * **Pure userspace, independent baseline**: Maintains its own snapshot independent of `stats_per_second` and `stdout_update_time` (zero BPF or map changes).
 * **Delta vs. occupancy fields**: `pass` (`Allowed + Passed`), `drop`, `rx_pass_b`, `rx_drop_b`, `bans_applied`, `drops`, and `top_drop` (top `STATS_FILTER_TOP_N`, default `8`, in descending order by 1-based rule indices) are per-window deltas that can be summed directly across rows; **`bans_active` and `ban_cap_pct` are point-in-time occupancy snapshots** (do not sum them across rows).
 * **Restart- & reload-safe**: Flushes the current bank's deltas right before `SIGHUP` filter bank flips (preventing rule-counter underflow) and flushes the final partial window on clean `SIGTERM`/`SIGINT` shutdown so cross-restart totals are simply the sum of appended rows. (Note: direct `xdpfw-add`/`xdpfw-del` mode 0 edits flip the pinned bank without notifying the daemon to pre-flush, so per-rule `top_drop` deltas from the previous bank between rollup intervals are not flushed, while global `map_stats` totals remain unaffected.)
-* **Rotation & archiving**: `other/xdpfw.logrotate` only rotates `/var/log/xdpfw.log`. Because each rollup opens `stats.log` with `O_APPEND` and closes it immediately after writing, you can archive, `mv`, or externally rotate `stats.log` at any time without `copytruncate` or restarting the daemon.
+* **Rotation & archiving**: `other/xdpfw.logrotate` only rotates `/var/log/xdpfw.log`. Because each rollup opens `stats.log` with `O_APPEND` and closes it immediately after writing, you can archive, `mv`, or externally rotate `stats.log` (e.g. with `logrotate`) at any time without `copytruncate` or restarting the daemon.
 
 ## Real-Time Event Log Tags
 

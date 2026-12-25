@@ -57,7 +57,7 @@ A pure SYN has `SYN=1` and `ACK`/`RST`/`FIN` clear. Stage 5 validates pure SYNs 
 | **MSS & option framing** | Missing MSS, malformed option length, SACK data blocks, or `MSS < 256` B (normal internet MSS is `1220–1460` B) | Drop (`TCP_BAD_SYN`) + `+3` abuse score |
 | **Modern TCP options** | `ENABLE_TCP_SYN_MODERN_OPTS` on (default) and no WScale, SACK-Permitted, Timestamps, or recognized TFO option | Drop (`TCP_BAD_SYN`) + `+3` abuse score (unknown well-framed options are skipped) |
 | **SYN with payload** | Pure SYN carrying data without a recognized TFO cookie (cookie request alone does not allow data; kernel authenticates cookies) | Drop (`TCP_SYN_DATA`) + `+3` abuse score |
-| **SYN+ACK reflection / bad AE+ECE** | `SYN+ACK` outside `OUTBOUND_PORT_MIN..MAX`, or `AE=1 && ECE=1` | Drop only (`TCP_SYNACK_REF` / `TCP_BAD_CWR`) |
+| **SYN+ACK reflection / bad AE+ECE** | `SYN+ACK` outside `OUTBOUND_PORT_MIN..MAX`, or `AE=1 && ECE=1` | Drop only (`TCP_SYNACK_REFLECT` / `TCP_BAD_CWR`) |
 | **Socket-gated AccECN `SYN+ACK`** | `SYN+ACK` with `CWR` or `AE` inside outbound range | `SYN_SENT` passes & refreshes outbound shield; `ESTABLISHED` passes retransmits without refreshing shield/logging; other states drop before rules |
 
 #### TCP Scan & Abuse Coverage
@@ -161,9 +161,9 @@ The default abuse counter (`map_abuse`) is separate from the port scan counter (
 
 | `abuse_profile` | Threshold | Window | Ban duration |
 |---|---:|---:|---:|
-| `relaxed` | 14 | 60 s | 600 s |
-| `balanced` (default) | 10 | 60 s | 1,800 s |
-| `strict` | 6 | 120 s | 3,600 s |
+| `relaxed` | 14 | 60 s | 600 s (10 min) |
+| `balanced` (default) | 10 | 60 s | 1,800 s (30 min) |
+| `strict` | 6 | 120 s | 3,600 s (1 h) |
 
 Changing `abuse_profile` leaves active bans intact. When hot-reloading to a stricter threshold (e.g. `relaxed`/`balanced` → `strict`), the loader flushes `map_abuse`/`map_abuse6` before lowering the threshold so pre-existing lower-score peers are not banned immediately; keeping or relaxing the threshold retains existing score windows and tallies (for example, `strict` → `relaxed` keeps the prior 120 s window for existing entries). With `ENABLE_ABUSE_STRIKES` enabled, `abuse_profile` also sets the duration of new `PORT_SCAN` and `JUNK` bans where enabled.
 
@@ -223,7 +223,7 @@ Cumulative logs include the entries restored at startup. For example, `Bans (tot
 ## Key Data-Plane Engineering Highlights
 
 * **Lock-free double-buffered rule banks (`map_filters` / `map_policy`)**: Both `map_filters` and `map_filter_stats` allocate `2 * MAX_FILTERS` slots, with `map_filters` and `map_policy` marked `BPF_F_RDONLY_PROG` (read-only to XDP). On reloads or CLI rule edits, userspace populates the inactive bank, clears its stats bank, and flips `map_policy` (`generation`) in one atomic write. XDP reads `policy_generation()` both *before* and *after* the rule scan—if a flip happened mid-packet, it never acts on mixed-generation rules or mints stale cache entries.
-* **O(1) instant cache revocation & ABA-free tokens (`map_ban_guard`, `udp_id`, `ALLOW_GENERATION_BUSY`)**: `map_ban_guard` is a non-LRU `BPF_MAP_TYPE_HASH` so per-IP ban serialization locks can never be evicted mid-update. UDP flows bind to a monotonically increasing 64-bit per-source `udp_id` token (preventing same-generation ABA reuse), while TCP grants use an `ALLOW_GENERATION_BUSY` sentinel with acquire/release ordering. On any ban, clearing `map_allow_ip` and `map_udp_id` invalidates every cached 5-tuple for that peer in O(1) without scanning `map_allow`.
+* **O(1) instant cache revocation & ABA-free tokens (`map_ban_guard`, `udp_id`, `ALLOW_GENERATION_BUSY`)**: `map_ban_guard` is a non-LRU `BPF_MAP_TYPE_HASH` so per-IP ban serialization locks can never be evicted mid-update. UDP flows bind to a monotonically increasing 64-bit per-source `udp_id` token (preventing same-generation ABA reuse), while TCP grants use an `ALLOW_GENERATION_BUSY` sentinel with acquire/release ordering. On any ban, `revoke_banned_peer()` deletes the `map_allow_ip`/`map_allow_ip6` entry and zeroes the peer's `udp_id` field (stored inside `map_ip_stats`/`map_ip6_stats` on default shared builds, or in standalone `map_udp_id`/`map_udp_id6` under `ENABLE_PERCPU_LRU`), invalidating every cached 5-tuple for that peer in O(1) without scanning `map_allow`.
 * **ICMP/ICMPv6 embedded-header validation & OS-fingerprint filtering**: Beyond strict RFC type/code whitelisting (dropping non-zero Echo codes used by Nmap/Sing OS probes and Smurf multicast/broadcast targets), Stage 4 parses the *quoted inner IP/L4 header* inside every ICMP error (IPv4 `type 3/11/12`, IPv6 `type 1–4`), verifying that the inner source IP matches the outer local destination IP, the inner protocol is TCP/UDP/ICMP (plus IPv6 Fragment Header `44` for ICMPv6), and inner L4 ports are nonzero (for IPv4, inner L4 ports are checked only when `ihl == 5` without IP options)—blocking spoofed ICMP teardown and fake PMTUD attacks.
 * **`.rodata.cfg` JIT constant folding & hot-port fast paths**: Up to 4 local IPv4/IPv6 addresses and ARP/NDP switches are frozen in `.rodata.cfg` for zero-lookup JIT constant folding (falling back to a read-only overflow hash only beyond 4 addresses). `HOT_TCP_PORTS` (`80`/`443`/`8443`) and `HOT_UDP_PORTS` (`443`/`8443`) short-circuit past `JUNK_PORTS` lookups, and `is_udp_amp_port()` folds a compile-time upper port bound so higher ports skip the out-of-line lookup entirely.
 * **Conntrack-free SYN cookie awareness with deferred trust**: During SYN floods with kernel SYN cookies active, the handshake's third ACK still matches a `BPF_TCP_LISTEN` socket at XDP. `bpf_tcp_check_syncookie()` permits valid cookie ACKs through to the stack, but *intentionally withholds* `map_allow` and IP shields until a subsequent ACK observes `BPF_TCP_ESTABLISHED`—preventing unestablished spoofed packets from minting trust.

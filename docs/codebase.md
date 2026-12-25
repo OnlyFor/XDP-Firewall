@@ -113,7 +113,7 @@ Both link directly against `src/loader/utils/*.o` (and `blocks.c`), sharing `/ru
 | File | Responsibility |
 |---|---|
 | [`rule_add/prog.c`](../src/rule_add/prog.c) & [`utils/cli.{h,c}`](../src/rule_add/utils/cli.c) | `xdpfw-add`: live rule append/replace/`--insert-before` (mode 0, with `--ephemeral` and audit check), static IPv4 CIDR add (mode 1), and manual source ban with history reset (mode 2). |
-| [`rule_del/prog.c`](../src/rule_del/prog.c) & [`utils/cli.{h,c}`](../src/rule_del/utils/cli.c) | `xdpfw-del`: live rule delete (mode 0, with `--ephemeral`), static IPv4 CIDR delete (mode 1), manual unblock with history reset (mode 2), manual GC + `/24` prefix density stats (mode 3), and per-IP shield/flow cache eviction (mode 4). |
+| [`rule_del/prog.c`](../src/rule_del/prog.c) & [`utils/cli.{h,c}`](../src/rule_del/utils/cli.c) | `xdpfw-del`: live rule delete (mode 0, with `--ephemeral`), static IPv4 CIDR delete (mode 1), manual unblock with history reset (mode 2), manual GC + IPv4 `/24` prefix density stats (mode 3), and per-IP shield/flow cache eviction (mode 4). |
 
 ## 5. `tests/` — Test Suite & `src/` Coupling Map
 

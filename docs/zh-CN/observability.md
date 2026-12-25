@@ -48,7 +48,7 @@
 * **纯用户态、独立基线**：维护独立于 `stats_per_second` 与 `stdout_update_time` 的增量快照（0 BPF 改动、0 新增 Map）。
 * **增量字段 vs 水位快照**：`pass`（=`Allowed + Passed`）、`drop`、`rx_pass_b`、`rx_drop_b`、`bans_applied`、`drops` 以及 `top_drop`（按 `STATS_FILTER_TOP_N` 默认前 `8` 条降序输出 1-based 原始序号）均为窗口增量，可直接按行相加；**`bans_active` 与 `ban_cap_pct` 是当前活跃封禁水位快照，汇总时不要相加**。
 * **跨重载与跨重启连续**：`SIGHUP` 规则翻代切 bank 前自动结算当前 bank 增量（防分规则计数下溢），`SIGTERM`/`SIGINT` 优雅停服时自动刷出最后未满周期的残余增量，直接按行累加即可得到跨重启/跨天汇总。（注：`xdpfw-add`/`xdpfw-del` 模式 0 直接切 pinned bank 时不通知守护进程提前刷盘，因此两个 rollup 周期之间旧 bank 尚未落盘的单规则 `top_drop` 增量会被跳过，全局 `map_stats` 包/字节总数不受影响。）
-* **轮转与归档**：`other/xdpfw.logrotate` 仅轮转 `/var/log/xdpfw.log`。由于每次刷盘均以 `O_APPEND` 打开 `stats.log` 并在写入后立即关闭，如需归档、`mv` 或单独配 `logrotate` 直接操作即可，无需 `copytruncate` 也无需重启服务。
+* **轮转与归档**：`other/xdpfw.logrotate` 仅轮转 `/var/log/xdpfw.log`。由于每次刷盘均以 `O_APPEND` 打开 `stats.log` 并在写入后立即关闭，如需归档、`mv` 或外部轮转（如单独配置 `logrotate`）直接操作即可，无需 `copytruncate` 也无需重启服务。
 
 ## 实时事件日志标签
 
