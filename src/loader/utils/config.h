@@ -4,6 +4,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <limits.h>
 #include <libconfig.h>
 #include <string.h>
 
@@ -161,8 +162,19 @@ void print_filter(filter_rule_cfg_t* filter, int idx);
 
 int load_cfg(config__t *cfg, const char* cfg_file, int load_defaults, config_overrides_t* overrides);
 enum cfg_save_result { CFG_SAVED, CFG_SAVE_FAILED, CFG_DIR_SYNC_FAILED };
+typedef struct
+{
+    char target[PATH_MAX];
+    char temp[PATH_MAX];
+    int active;
+} cfg_save_staged_t;
+enum cfg_save_result prepare_cfg_save(config__t *cfg, const char *file_path, cfg_save_staged_t *staged);
+enum cfg_save_result commit_cfg_save(cfg_save_staged_t *staged);
+void abort_cfg_save(cfg_save_staged_t *staged);
 enum cfg_save_result save_cfg(config__t* cfg, const char* file_path);
 enum cfg_save_result save_cli_cfg(config__t *cfg, const char *path);
+enum cfg_save_result prepare_cli_cfg(config__t *cfg, const char *path, cfg_save_staged_t *staged);
+enum cfg_save_result commit_cli_cfg(const char *path, cfg_save_staged_t *staged);
 
 int open_cfg(FILE** file, const char *file_name);
 int close_cfg(FILE* file);

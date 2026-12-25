@@ -278,18 +278,28 @@ int main(int argc, char *argv[])
             return EXIT_FAILURE;
         }
 
+        // Stage config on disk before touching live pinned maps so disk-full
+        // or permission errors abort cleanly without mutating kernel state.
+        cfg_save_staged_t staged_cfg = {0};
+        if (cli.save && prepare_cli_cfg(&cfg, cli.cfg_file, &staged_cfg) != CFG_SAVED)
+        {
+            if (had_replaced) set_filter_defaults(&replaced_filter);
+            return EXIT_FAILURE;
+        }
+
         // Update filters.
         if (!cli.save) warn_unsaved_filters(cli.cfg_file);
         fprintf(stdout, "Updating filters (index %d)...\n", idx + 1);
 
         if (update_pinned_filters(&cfg) != 0)
         {
+            abort_cfg_save(&staged_cfg);
             if (had_replaced) set_filter_defaults(&replaced_filter);
             return EXIT_FAILURE;
         }
         if (cli.save)
         {
-            enum cfg_save_result save_rc = save_cli_cfg(&cfg, cli.cfg_file);
+            enum cfg_save_result save_rc = commit_cli_cfg(cli.cfg_file, &staged_cfg);
             if (save_rc != CFG_SAVED)
             {
                 if (save_rc == CFG_SAVE_FAILED)
@@ -347,27 +357,36 @@ int main(int argc, char *argv[])
             close(map_range_drop);
             return EXIT_FAILURE;
         }
+        int had_save = cli.save;
+        if (cli.save && cfg.drop_ranges_cnt == previous_count)
+        {
+            cli.save = 0;
+        }
+
+        cfg_save_staged_t staged_cfg = {0};
+        if (cli.save && prepare_cli_cfg(&cfg, cli.cfg_file, &staged_cfg) != CFG_SAVED)
+        {
+            close(map_range_drop);
+            return EXIT_FAILURE;
+        }
 
         // Attempt to add range.
         if ((ret = add_range_drop(map_range_drop, range.ip, range.cidr)) != 0)
         {
+            abort_cfg_save(&staged_cfg);
             fprintf(stderr, "Error adding range to BPF map (%d).\n", ret);
             close(map_range_drop);
             return EXIT_FAILURE;
         }
 
-        if (cli.save && cfg.drop_ranges_cnt == previous_count)
-        {
-            cli.save = 0;
-        }
-        else if (!cli.save)
+        if (!had_save)
         {
             fprintf(stderr, "[WARNING] Updated live ip_drop_ranges without -s/--save; "
                             "next reload or restart will restore entries from '%s'.\n", cli.cfg_file);
         }
         if (cli.save)
         {
-            enum cfg_save_result save_rc = save_cli_cfg(&cfg, cli.cfg_file);
+            enum cfg_save_result save_rc = commit_cli_cfg(cli.cfg_file, &staged_cfg);
             if (save_rc != CFG_SAVED)
             {
                 if (save_rc == CFG_SAVE_FAILED)

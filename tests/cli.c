@@ -188,11 +188,25 @@ int bpf_map_get_next_key(int fd, const void *key, void *next)
 }
 // Simulate the loader observing each saved edit. The compiled bank must
 // match byte-for-byte so reload preserves existing cache generations.
-static enum cfg_save_result save_and_reload(config__t *cfg, const char *path)
+static enum cfg_save_result prepare_and_check(config__t *cfg, const char *path, cfg_save_staged_t *staged)
 {
-    if (fail_save == 1) return CFG_SAVE_FAILED;
-    if (fail_save == 2) return CFG_DIR_SYNC_FAILED;
-    enum cfg_save_result rc = save_cli_cfg(cfg, path);
+    if (fail_save == 3) return CFG_SAVE_FAILED;
+    return prepare_cli_cfg(cfg, path, staged);
+}
+
+static enum cfg_save_result commit_and_reload(const char *path, cfg_save_staged_t *staged)
+{
+    if (fail_save == 1)
+    {
+        abort_cfg_save(staged);
+        return CFG_SAVE_FAILED;
+    }
+    if (fail_save == 2)
+    {
+        abort_cfg_save(staged);
+        return CFG_DIR_SYNC_FAILED;
+    }
+    enum cfg_save_result rc = commit_cli_cfg(path, staged);
     if (rc != CFG_SAVED) return rc;
     config__t saved = {0};
     assert(!load_cli_cfg(&saved, path));
@@ -202,7 +216,8 @@ static enum cfg_save_result save_and_reload(config__t *cfg, const char *path)
 }
 
 #include <loader/utils/blocks.h>
-#define save_cli_cfg save_and_reload
+#define prepare_cli_cfg prepare_and_check
+#define commit_cli_cfg commit_and_reload
 #define checkpoint_pins(stats) 0
 #define lock_policy() 0
 #define main add_main
@@ -291,7 +306,10 @@ int main(void)
         free_cfg(&saved);
     }
     CHECK(1, "-c", path, "--tcp", "1", "--enabled", "0");
-    // Save failure while replacing a rule with heap-allocated strings must roll back
+    // Stage failure (e.g. disk full / read-only dir) must abort before touching live filters.
+    fail_save = 3;
+    CHECK(0, "-c", path, "-i", "1", "--tcp", "1", "--tdport", "9090", "--action", "0");
+    // Commit failure while replacing a rule with heap-allocated strings must roll back
     // live filters cleanly without use-after-free on replaced rule strings.
     fail_save = 1;
     CHECK(0, "-c", path, "-i", "1", "--tcp", "1", "--tdport", "9090", "--action", "0");

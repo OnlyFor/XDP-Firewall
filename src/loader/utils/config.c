@@ -1036,8 +1036,9 @@ static void write_filter(config_setting_t *filter_cfg, const filter_rule_cfg_t *
  *
  * @return CFG_DIR_SYNC_FAILED means rename succeeded but durability is uncertain.
  */
-enum cfg_save_result save_cfg(config__t* cfg, const char* file_path)
+enum cfg_save_result prepare_cfg_save(config__t* cfg, const char* file_path, cfg_save_staged_t* staged)
 {
+    memset(staged, 0, sizeof(*staged));
     config_t conf;
     config_setting_t *root, *setting;
 
@@ -1204,14 +1205,13 @@ enum cfg_save_result save_cfg(config__t* cfg, const char* file_path)
         if (!elem || !config_setting_set_string(elem, range)) goto done;
     }
 
-    // Never truncate a live config. Publish a complete sibling file under
+    // Never truncate a live config. Stage a complete sibling file under
     // the writer lock, preserving symlinks and the target's owner and mode.
-    char target[PATH_MAX], temp[PATH_MAX];
     struct stat st;
-    if (!realpath(file_path, target) || stat(target, &st) || !S_ISREG(st.st_mode) ||
-        snprintf(temp, sizeof(temp), "%s.XXXXXX", target) >= (int)sizeof(temp))
+    if (!realpath(file_path, staged->target) || stat(staged->target, &st) || !S_ISREG(st.st_mode) ||
+        snprintf(staged->temp, sizeof(staged->temp), "%s.XXXXXX", staged->target) >= (int)sizeof(staged->temp))
         goto done;
-    int fd = mkstemp(temp);
+    int fd = mkstemp(staged->temp);
     if (fd < 0) goto done;
     FILE *file = fdopen(fd, "w");
     if (file)
@@ -1220,42 +1220,90 @@ enum cfg_save_result save_cfg(config__t* cfg, const char* file_path)
         int failed = ferror(file) || fflush(file) || fchown(fd, st.st_uid, st.st_gid) ||
                      fchmod(fd, st.st_mode & 0777) || fsync(fd);
         if (fclose(file)) failed = 1;
-        if (!failed && !rename(temp, target))
+        if (!failed)
         {
-            // The new file is visible. Never unlink the old temporary name
-            // or suggest replaying the edit if syncing the directory fails.
-            result = CFG_DIR_SYNC_FAILED;
-            char *slash = strrchr(target, '/');
-            if (slash)
-            {
-                if (slash == target) target[1] = '\0';
-                else *slash = '\0';
-                int dir_fd = open(target, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-                if (dir_fd >= 0)
-                {
-                    if (!fsync(dir_fd)) result = CFG_SAVED;
-                    close(dir_fd);
-                }
-            }
+            staged->active = 1;
+            result = CFG_SAVED;
         }
     }
     else close(fd);
-    if (result == CFG_SAVE_FAILED) unlink(temp);
+    if (result == CFG_SAVE_FAILED) unlink(staged->temp);
 done:
     config_destroy(&conf);
     return result;
 }
 
-enum cfg_save_result save_cli_cfg(config__t *cfg, const char *path)
+void abort_cfg_save(cfg_save_staged_t *staged)
+{
+    if (!staged || !staged->active) return;
+    unlink(staged->temp);
+    staged->active = 0;
+}
+
+enum cfg_save_result commit_cfg_save(cfg_save_staged_t *staged)
+{
+    if (!staged || !staged->active) return CFG_SAVE_FAILED;
+    enum cfg_save_result result = CFG_SAVE_FAILED;
+    if (!rename(staged->temp, staged->target))
+    {
+        // The new file is visible. Never unlink the old temporary name
+        // or suggest replaying the edit if syncing the directory fails.
+        staged->active = 0;
+        result = CFG_DIR_SYNC_FAILED;
+        char dir_path[PATH_MAX];
+        snprintf(dir_path, sizeof(dir_path), "%s", staged->target);
+        char *slash = strrchr(dir_path, '/');
+        if (slash)
+        {
+            if (slash == dir_path) dir_path[1] = '\0';
+            else *slash = '\0';
+            int dir_fd = open(dir_path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+            if (dir_fd >= 0)
+            {
+                if (!fsync(dir_fd)) result = CFG_SAVED;
+                close(dir_fd);
+            }
+        }
+    }
+    else
+    {
+        abort_cfg_save(staged);
+    }
+    return result;
+}
+
+enum cfg_save_result save_cfg(config__t* cfg, const char* file_path)
+{
+    cfg_save_staged_t staged;
+    if (prepare_cfg_save(cfg, file_path, &staged) != CFG_SAVED) return CFG_SAVE_FAILED;
+    return commit_cfg_save(&staged);
+}
+
+enum cfg_save_result prepare_cli_cfg(config__t *cfg, const char *path, cfg_save_staged_t *staged)
+{
+    enum cfg_save_result result = prepare_cfg_save(cfg, path, staged);
+    if (result != CFG_SAVED)
+        fprintf(stderr, "[ERROR] Failed to stage '%s'.\n", path);
+    return result;
+}
+
+enum cfg_save_result commit_cli_cfg(const char *path, cfg_save_staged_t *staged)
 {
     printf("Saving config...\n");
-    enum cfg_save_result result = save_cfg(cfg, path);
+    enum cfg_save_result result = commit_cfg_save(staged);
     if (result == CFG_DIR_SYNC_FAILED)
         fprintf(stderr, "[ERROR] Live policy and '%s' updated, but directory sync failed. "
                         "Durability is uncertain. Check the file before retrying.\n", path);
     else if (result == CFG_SAVE_FAILED)
         fprintf(stderr, "[ERROR] Failed to replace '%s'.\n", path);
     return result;
+}
+
+enum cfg_save_result save_cli_cfg(config__t *cfg, const char *path)
+{
+    cfg_save_staged_t staged;
+    if (prepare_cli_cfg(cfg, path, &staged) != CFG_SAVED) return CFG_SAVE_FAILED;
+    return commit_cli_cfg(path, &staged);
 }
 
 /**
