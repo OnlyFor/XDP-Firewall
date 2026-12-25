@@ -109,21 +109,22 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 
 ### BPF 核心约束、`__noinline` / `__always_inline` 布局与内核/用户态分工
 
-理解数据面为何如此组织，核心要看 Linux BPF 验证器的四条硬约束：
+理解数据面为何如此组织，核心要看 Linux BPF 验证器的五条硬约束：
 
 1. **512 字节合并栈深上限**：整条最深调用链的栈占用总和不得超过 512 字节，且每个**非叶节点**子程序的栈帧会被向上取整到 32 字节（`round_up(stack, 32)`）。
-2. **5 寄存器传参 ABI（`r1`–`r5`）**：BPF 内部 `__noinline` 子程序最多接收 5 个寄存器宽度参数；超出时必须通过位打包（`PACK_BAN_PACKET`、`pack_ban_reason4/6`）或结构体指针传递。
-3. **包边界推导与有界循环**：每次读取报文字段都必须基于 `data`/`data_end` 做验证器可证明的边界检查，且包指针范围信息无法顺畅跨越 `__noinline` 边界；所有循环必须具备静态可证明上界（`bpf_for`、`bpf_loop` 或小规模 `#pragma unroll`）。
-4. **无堆分配、无系统调用**：BPF 侧不能 `malloc`、不能读 `/proc` 或排序任意列表；所有状态都必须落在预声明 Map 中（策略类 Map 通过 `BPF_F_RDONLY_PROG` 锁定为内核只读）。
+2. **100 万验证指令复杂度上限与全局 vs `static __noinline`**：`static __noinline` 虽省栈与代码体积，但验证器仍会随调用方的每个分支状态反复展开验证。将仅接收标量或定长指针（`const u128 *`、`allow_value_t *`）的 `__noinline` 函数提升为**全局 BPF 子程序**（去掉 `static`，并对指针参数补空指针守卫以满足 `PTR_TO_MEM_OR_NULL`），可让验证器对每个子程序**只独立验证 1 次**，在 0 运行时开销下将 `verified_insns` 压低约 27%–42%（关闭 `ENABLE_FILTER_LOGGING` 时可能裁剪日志参数的 `block_src4/6_with_log` 在该构建下自动退回 `static`）。
+3. **5 寄存器传参 ABI（`r1`–`r5`）**：BPF 内部 `__noinline` 子程序最多接收 5 个寄存器宽度参数；超出时必须通过位打包（`PACK_BAN_PACKET`、`pack_ban_reason4/6`）或结构体指针传递。
+4. **包边界推导与有界循环**：每次读取报文字段都必须基于 `data`/`data_end` 做验证器可证明的边界检查，且包指针范围信息无法顺畅跨越 `__noinline` 边界；所有循环必须具备静态可证明上界（`bpf_for`、`bpf_loop` 或小规模 `#pragma unroll`）。
+5. **无堆分配、无系统调用**：BPF 侧不能 `malloc`、不能读 `/proc` 或排序任意列表；所有状态都必须落在预声明 Map 中（策略类 Map 通过 `BPF_F_RDONLY_PROG` 锁定为内核只读）。
 
 #### 新增函数时何时用 `__always_inline`、何时用 `__noinline`
 
 | 类别 | 属性 | 代表函数 | 新增函数设计准则 |
 |---|---|---|---|
 | **热路径主流程、包头解析与轻量原语** | `__always_inline` | `xdp_prog_eval`、`prefilter_*`、`check_allow_guards`、`process_rule`、`is_trusted_src4/6`、`block_active`、`rl_exceeds` | 每包必经、需要操作 `data`/`data_end` 包指针、依赖 `.rodata.cfg` 常量折叠，或自身栈占用 ≤16 B 时优先内联，避免 32 B 帧对齐与调用开销 |
-| **大临时键 / 上下文隔离** | `__noinline` | `lookup_inbound_tcp4/6`、`has_inbound_udp_sock4/6`、`lookup_outbound_sk4/6`、`allow_cache_check4/6`、`allow_cache_insert4/6`、`outbound_log_cache_check4/6`、`tcp_inspect_syn_options`、`lru_insert_ip/cl` | 函数内部需要构造较大栈结构体（如 40 B `bpf_sock_tuple`、64–88 B `allow_key6_t` 帧）或执行冷路径 LRU 插入时标 `__noinline`，避免把 `xdp_prog_main` 主栈帧撑爆 |
-| **多点复用的慢路径** | `__noinline` | `block_src4/6_with_log`、`abuse_score4/6`、`abuse_ban4/6`、`port_scan_strike4/6`、`outbound_allow_ip_touch4/6`、`claim_udp_ban`、`rollback_udp_ban` | 在多个阶段被重复调用的慢路径应抽成 `__noinline` 避免指令与栈槽多份展开；参数超过 5 个时做位打包或传指针 |
-| **非对称协议族与叶子查表** | `__noinline`（叶节点） | `is_non_blockable_src6`（16 B）、`PORT_LOOKUP`（0 B）、`pps_rl_lru_check`（24 B）、`*_global_rl_check`（0 B） | 适合零栈或极低栈的叶子查表/IPv6 比对函数；但不要盲目认为拆分一定省栈（`is_non_blockable_src4` 刻意保持 `__always_inline`，因拆分 IPv4 反而推高 Clang 19 峰值栈） |
+| **大临时键 / 上下文隔离** | `__noinline`（标量/定长指针优先全局） | `allow_cache_check4/6`、`allow_cache_insert4/6`（全局）；`lookup_inbound_tcp4/6`、`has_inbound_udp_sock4/6`、`lookup_outbound_sk4/6`、`outbound_log_cache_check4/6`、`tcp_inspect_syn_options`、`lru_insert_ip/cl`（`static`） | 函数内部需要构造较大栈结构体（如 40 B `bpf_sock_tuple`、64–88 B `allow_key6_t` 帧）或执行冷路径 LRU 插入时标 `__noinline`，避免把 `xdp_prog_main` 主栈帧撑爆；参数仅为标量/定长指针时去掉 `static`（加空指针守卫）让验证器仅验一次 |
+| **多点复用的慢路径** | 全局 `__noinline` / `static __noinline` | `block_src4/6_with_log`、`abuse_score4/6`、`abuse_ban4/6`、`port_scan_strike4/6`（全局）；`outbound_allow_ip_touch4/6`、`claim_udp_ban`、`rollback_udp_ban`（`static`） | 在多个阶段被重复调用的慢路径应抽成 `__noinline` 避免指令与栈槽多份展开；参数超过 5 个时做位打包或传指针，纯标量/定长指针签名优先全局 `__noinline` 控制验证复杂度 |
+| **非对称协议族与叶子查表** | `__noinline`（叶节点） | `*_global_rl_check`（0 B，全局）；`is_non_blockable_src6`（16 B）、`PORT_LOOKUP`（0 B）、`pps_rl_lru_check`（24 B）（`static`） | 适合零栈或极低栈的叶子查表/IPv6 比对函数；但不要盲目认为拆分一定省栈（`is_non_blockable_src4` 刻意保持 `__always_inline`，因拆分 IPv4 反而推高 Clang 19 峰值栈） |
 
 **参考合并栈深基线（默认 `BPF_CPU=v4` 构建；具体数值会随 Clang 版本与编译开关略有波动）：**
 
