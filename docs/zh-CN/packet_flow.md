@@ -206,7 +206,7 @@ NDP 分支外允许 128、129、2 的 code 0，1 的 0–6，3 的 0–1 和 4 �
 
 ## Stage 5B · SYN 选项与载荷
 
-[prog.c:289](../../src/xdp/prog.c#L289) · [prefilter.h:407](../../src/xdp/utils/prefilter.h#L407) · [prefilter.h:655](../../src/xdp/utils/prefilter.h#L655) · [block.h:707](../../src/xdp/utils/block.h#L707)
+[prog.c:289](../../src/xdp/prog.c#L289) · [prefilter.h:407](../../src/xdp/utils/prefilter.h#L407) · [prefilter.h:655](../../src/xdp/utils/prefilter.h#L655) · [block.h:735](../../src/xdp/utils/block.h#L735)
 
 纯 SYN 指置 SYN 且无 ACK/RST/FIN。须带选项和 MSS（长 4，值 ≥256）。遇 EOL 停止，跳过 NOP，检查长度并拒绝 SACK 数据块。默认还需 WS（长 3）、允许 SACK（长 2）、时间戳（长 10）或 TFO。Kind 34 允许长 2（仅请求）或偶数长 6–18（Cookie）。Kind 254 带 F989 且偶数长 8–20 也标记 Cookie。跳过其他长度合法的未知选项。仅 Cookie 形式允许载荷。畸形计分忽略两类护盾。
 
@@ -417,7 +417,7 @@ UDP 长度可小于四层长度。放大源端口检查先于垃圾目的端口�
 
 ## Stage 7.5A · 豁免与限速
 
-[prog.c:576](../../src/xdp/prog.c#L576) · [stage7.h:344](../../src/xdp/utils/stage7.h#L344) · [stage7.h:140](../../src/xdp/utils/stage7.h#L140) · [block.h:686](../../src/xdp/utils/block.h#L686)
+[prog.c:576](../../src/xdp/prog.c#L576) · [stage7.h:344](../../src/xdp/utils/stage7.h#L344) · [stage7.h:140](../../src/xdp/utils/stage7.h#L140) · [block.h:714](../../src/xdp/utils/block.h#L714)
 
 显式源 ALLOW 尝试退清空连分，纯 SYN 淘汰有效旧缓存后跳过其余守卫。普通路径在限速通过后才淘汰。超过 40 PPS 时受盾或不可封结果改用软原因。超过 200 时忽略双盾且请求写失败撤盾。封禁失败仍记硬原因。待封检查覆盖各协议任一仍有效的满分记录。
 
@@ -494,9 +494,25 @@ UDP 长度可小于四层长度。放大源端口检查先于垃圾目的端口�
 └── default ──► XDP_PASS [PASS_DEFAULT_TCP / PASS_DEFAULT_UDP / PASS_DEFAULT_ICMP]
 ```
 
+## 自动封禁慢路径 · `block_src{4,6}_with_log`
+
+[block.h:253](../../src/xdp/utils/block.h#L253) · [block.h:260](../../src/xdp/utils/block.h#L260) · [block.h:273](../../src/xdp/utils/block.h#L273) · [block.h:328](../../src/xdp/utils/block.h#L328) · [block.h:69](../../src/xdp/utils/block.h#L69)
+
+全部自动封禁入口（`junk_block_src`、`udp_junk_block_src`、`scan_drop`、`abuse_ban4/6`、SYN/QUIC/ICMP 限速及未连接 UDP Tier 2）均汇总到 `block_src4_with_log()` / `block_src6_with_log()`。不可封禁源段与显式受信源前缀（`map_trusted_ip` / `map_trusted_ip6`）在护盾检查和写封禁表之前即返回 `BLOCK_NON_BLOCKABLE`，因此 Stage 5/6 仍会丢弃违规单包，但不会自动封禁受信管理源。
+
+```text
+[自动封禁慢路径] block_src4_with_log() / block_src6_with_log()
+├── if (is_non_blockable_src4/6(src)) ──► return BLOCK_NON_BLOCKABLE
+├── #ifdef ENABLE_FILTERS
+│     if (is_trusted_src4/6(src)) ──► return BLOCK_NON_BLOCKABLE   (map_trusted_ip LPM / map_trusted_ip6 哈希)
+├── if (!(flags & BAN_IGNORE_SHIELD) && is_peer_shielded(src, now)) ──► return BLOCK_SHIELDED
+├── result = ban_source4/6(src, now + block_sec, flags, now) ──► install_auto_block()
+└── if (result == BLOCK_APPLIED) ──► emit_auto_ban_log()
+```
+
 ## sock_ops · 异步回调
 
-[prog.c:744](../../src/xdp/prog.c#L744) · [prog.c:696](../../src/xdp/prog.c#L696) · [block.h:609](../../src/xdp/utils/block.h#L609) · [block.h:662](../../src/xdp/utils/block.h#L662)
+[prog.c:744](../../src/xdp/prog.c#L744) · [prog.c:696](../../src/xdp/prog.c#L696) · [block.h:637](../../src/xdp/utils/block.h#L637) · [block.h:690](../../src/xdp/utils/block.h#L690)
 
 启用并挂载 `ENABLE_SOCKOPS` 后，被动建连按开关订阅关闭事件并退还最多 2 分半连接分。主动建连可预热出站护盾。关闭计分忽略双盾。达阈值撤销入站授权时保留出站有效期。后续满足条件并到达 7.5A 的包才可能落表，期间可能发生退分、过期或更早判决。
 

@@ -206,7 +206,7 @@ With outbound bypass disabled, the TCP and UDP junk destination exemption requir
 
 ## Stage 5B · SYN options and data
 
-[prog.c:289](../src/xdp/prog.c#L289) · [prefilter.h:407](../src/xdp/utils/prefilter.h#L407) · [prefilter.h:655](../src/xdp/utils/prefilter.h#L655) · [block.h:707](../src/xdp/utils/block.h#L707)
+[prog.c:289](../src/xdp/prog.c#L289) · [prefilter.h:407](../src/xdp/utils/prefilter.h#L407) · [prefilter.h:655](../src/xdp/utils/prefilter.h#L655) · [block.h:735](../src/xdp/utils/block.h#L735)
 
 Pure SYN means SYN without ACK/RST/FIN. Require options and MSS (length 4, value ≥256). Stop at EOL, skip NOP, validate lengths and reject SACK blocks. Default modern-option check accepts WS (3), SACK permitted (2), TS (10) or TFO. Kind 34 accepts length 2 (request only) or even 6–18 (cookie). Kind 254 with F989 and even 8–20 also marks a cookie. Other well-framed unknown options are skipped. Only cookie form permits data. Malformed scoring ignores both shields.
 
@@ -417,7 +417,7 @@ Skip non-blockable sources before writing. Shielded packets still drop. A scan v
 
 ## Stage 7.5A · Exemptions and limits
 
-[prog.c:576](../src/xdp/prog.c#L576) · [stage7.h:344](../src/xdp/utils/stage7.h#L344) · [stage7.h:140](../src/xdp/utils/stage7.h#L140) · [block.h:686](../src/xdp/utils/block.h#L686)
+[prog.c:576](../src/xdp/prog.c#L576) · [stage7.h:344](../src/xdp/utils/stage7.h#L344) · [stage7.h:140](../src/xdp/utils/stage7.h#L140) · [block.h:714](../src/xdp/utils/block.h#L714)
 
 Explicit source ALLOW attempts to refund pending empty points, retires a live tuple on pure SYN and skips remaining guards. Otherwise retire only after limits. Above 40 PPS, shielded or non-blockable results use the soft reason. Above 200 ignore both shields and request revocation on write failure. A failed ban still uses the hard reason. Pending drain checks any saturated live score across protocols.
 
@@ -494,9 +494,25 @@ A second generation change here suppresses insertion only. TCP binds an inbound 
 └── default ──► XDP_PASS [PASS_DEFAULT_TCP / PASS_DEFAULT_UDP / PASS_DEFAULT_ICMP]
 ```
 
+## Auto-Ban Slow Path · `block_src{4,6}_with_log`
+
+[block.h:253](../src/xdp/utils/block.h#L253) · [block.h:260](../src/xdp/utils/block.h#L260) · [block.h:273](../src/xdp/utils/block.h#L273) · [block.h:328](../src/xdp/utils/block.h#L328) · [block.h:69](../src/xdp/utils/block.h#L69)
+
+All automatic ban triggers (`junk_block_src`, `udp_junk_block_src`, `scan_drop`, `abuse_ban4/6`, SYN/QUIC/ICMP RL, and unconnected UDP Tier 2) funnel through `block_src4_with_log()` / `block_src6_with_log()`. Non-blockable ranges and explicit trusted source prefixes (`map_trusted_ip` / `map_trusted_ip6`) exit early as `BLOCK_NON_BLOCKABLE` before shield checks or map writes, so Stage 5/6 still drops the offending packet without auto-banning trusted sources.
+
+```text
+[Auto-Ban Slow Path] block_src4_with_log() / block_src6_with_log()
+├── if (is_non_blockable_src4/6(src)) ──► return BLOCK_NON_BLOCKABLE
+├── #ifdef ENABLE_FILTERS
+│     if (is_trusted_src4/6(src)) ──► return BLOCK_NON_BLOCKABLE   (map_trusted_ip LPM / map_trusted_ip6 hash)
+├── if (!(flags & BAN_IGNORE_SHIELD) && is_peer_shielded(src, now)) ──► return BLOCK_SHIELDED
+├── result = ban_source4/6(src, now + block_sec, flags, now) ──► install_auto_block()
+└── if (result == BLOCK_APPLIED) ──► emit_auto_ban_log()
+```
+
 ## sock_ops · Asynchronous callbacks
 
-[prog.c:744](../src/xdp/prog.c#L744) · [prog.c:696](../src/xdp/prog.c#L696) · [block.h:609](../src/xdp/utils/block.h#L609) · [block.h:662](../src/xdp/utils/block.h#L662)
+[prog.c:744](../src/xdp/prog.c#L744) · [prog.c:696](../src/xdp/prog.c#L696) · [block.h:637](../src/xdp/utils/block.h#L637) · [block.h:690](../src/xdp/utils/block.h#L690)
 
 With `ENABLE_SOCKOPS` and attachment, passive establishment requests close notifications for empty scoring and refunds up to two pending SYN points when enabled. Active establishment can warm the outbound shield. Close scoring ignores both shields. Threshold revocation leaves outbound expiry intact. A later eligible Stage 7.5A visit may install the ban. A refund, expiry or earlier verdict can intervene.
 

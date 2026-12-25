@@ -27,7 +27,7 @@
 **端口占用检测（`ss -tulnH`）与运行时重叠差异**：
 * 检测复用 `OUTBOUND_PORT_MIN..MAX`，刻意**排除了环回地址**（`127.0.0.0/8`、`::1`、`*%lo`）以及 **`UNCONN` 状态的 UDP socket**（避免把本机代理/QUIC 客户端已打开的临时出站 UDP 端口误报为冲突）。
 * **TCP 监听端口落入 `OUTBOUND_PORT_MIN..MAX`**：本机出站连接可能报 `EADDRINUSE`；入站包虽仍会进 Stage 7（`LISTEN` 状态不走 `ALLOW_OUTBOUND`），但 `IS_OUTBOUND_PORT(dst_port)` 会导致该端口无法签发 `map_allow` 缓存并对非 SYN 包跳过 `PORT_SCAN`（入站纯 TCP SYN 仍会计入 `PORT_SCAN`）。
-* **UDP 监听端口落入 `OUTBOUND_PORT_MIN..MAX`（风险更高）**：未 `connect()` 的 UDP 服务端（内核态为 `BPF_TCP_CLOSE`）会在 Fast Path 直接命中 **`OUTBOUND_MATCH_UDP_UNCONN`**，**绕过 Stage 7 全部规则表**（仅受 `OUTBOUND_UDP_UNCONN_*` 两级限速约束）。由于 `ss` 跳过了 `UNCONN` UDP，请务必人工确认 WireGuard、代理入站等所有 UDP 监听端口均避开 `OUTBOUND_PORT_MIN..MAX`。
+* **UDP 监听端口落入 `OUTBOUND_PORT_MIN..MAX`（风险更高）**：未 `connect()` 的 UDP 服务端（内核态为 `BPF_TCP_CLOSE`）会在 Fast Path 直接命中 **`OUTBOUND_MATCH_UDP_UNCONN`**，**绕过 Stage 7 全部规则表**（仅受 `OUTBOUND_UDP_UNCONN_*` 两级限速约束）。`make check-host` 的 `ss` 检查跳过了 `UNCONN` UDP，但 `xdpfw --audit` 会扫描 `/proc/net/udp{,6}` 中落入 `OUTBOUND_PORT_MIN..MAX` 的非环回 `TCP_CLOSE`（`0x07`）UDP socket 并报 `[WARNING]`——请务必将 WireGuard、代理入站等 UDP 监听端口移出 `OUTBOUND_PORT_MIN..MAX`。
 
 ### 配置审计（`xdpfw --audit`）
 
@@ -37,8 +37,8 @@
 |---|---|---|---|---|
 | **硬错误（直接拒绝）** | 非零 | 拒绝加载（重载失败保留旧策略） | 拒绝写入与保存 | 语法/类型/未知字段错误、负数 `block_time`/`allow_time`、双栈方向不对称、非法 IP/CIDR/端口、超 `MAX_FILTERS`、`my_ips`/`my_ip6s` 零匹配（仅链路本地/无地址时启动返回 `75` 重试） |
 | **死规则（自动剪枝跳过）** | 非零（`[WARNING]` + `[INFO]`） | 发布时自动跳过、不写入 BPF 表，其余规则保留原始编号 | **直接拒绝**（防新加规则静默失效） | 被前序规则完全覆盖（shadowed）、仅匹配 Stage 1 bogon、端口全部落在 `TCP_JUNK_PORTS`/`UDP_JUNK_PORTS`/`UDP_AMP_*` 或纯 SYN `TCP_SYN_SPOOF_SPORTS`、Stage 5 必拒的 TCP flags（如 `SYN+FIN`）、`max_ttl=0` 或纯零端口 |
-| **仅 `[WARNING]`** | 非零 | 放行加载（记录告警） | 放行（记录告警） | 端口与 `JUNK_PORTS` 部分重叠、`my_ips`/`my_ip6s` 部分地址缺失、`dst_ip` 不在本机地址中、ICMP 写 `allow_time > 0`、`ALLOW` 限速高于 `ALLOW_CACHE_MAX_*`、末尾 `block_time > 0` 缺少 `42000-43999` UDP 兜底或缺少 ICMP ALLOW、宿主机 TCP `LISTEN` 端口落入 `OUTBOUND_PORT_MIN..MAX` |
-| **仅 `[INFO]`** | `0` | 放行加载（出站 sysctl 不合规会在守护进程启动时硬失败） | 放行（不检查出站 sysctl） | 通用 `DROP` 设 `0 < block_time < PORT_SCAN` 封禁时长（建议改为 `block_time = 0`）、末尾 `block_time > 0` 缺少可选 `42000-43999` TCP 兜底、仅有选择性 `ALLOW` 而无末尾全量 `DROP`（默认放行提示）、`QUIC_UDP_PORTS` 同时放行缓存 TCP/UDP 的 HTTP/3 竞速提示、已检测到出站 UDP 兜底确认、宿主机出站 sysctl 尚未达标（启动时由 `xdpfw-port-tune` 自动校准） |
+| **仅 `[WARNING]`** | 非零 | 放行加载（记录告警） | 放行（记录告警） | Stage 7 `filters` 为空或全部禁用（默认放行）、端口与 `JUNK_PORTS` 部分重叠、`my_ips`/`my_ip6s` 部分地址缺失、`dst_ip` 不在本机地址中、ICMP 写 `allow_time > 0`、`ALLOW` 限速高于 `ALLOW_CACHE_MAX_*`、末尾 `block_time > 0` 缺少 `42000-43999` UDP 兜底或缺少 ICMP ALLOW、宿主机 TCP `LISTEN` 或未连接 UDP 端口落入 `OUTBOUND_PORT_MIN..MAX` |
+| **仅 `[INFO]`** | `0` | 放行加载（出站 sysctl 不合规会在守护进程启动时硬失败） | 放行（不检查出站 sysctl） | 通用 `DROP` 设 `0 < block_time < PORT_SCAN` 封禁时长（建议改为 `block_time = 0`）、末尾 `block_time > 0` 缺少可选 `42000-43999` TCP 兜底、仅有选择性 `ALLOW` 而无末尾全量 `DROP`（默认放行提示）、全部启用规则均被剪枝为死规则的默认放行汇总提示（与每条死规则的 `[WARNING]` 配对）、`QUIC_UDP_PORTS` 同时放行缓存 TCP/UDP 的 HTTP/3 竞速提示、已检测到出站 UDP 兜底确认、宿主机出站 sysctl 尚未达标（启动时由 `xdpfw-port-tune` 自动校准） |
 
 ## 常见误伤 / 冲突场景与调参表
 
@@ -54,6 +54,8 @@
 | **HTTP/3 竞速或外部 TCP 存活探针触发 `[ABUSE]`** | 放弃的 TCP SYN（`HALF_SYN`）或 0 字节/短回包关闭（`EMPTY_CONN`）累计达阈值 | 将探针 IP 放入靠前的显式 `src_ip` ALLOW 规则；切到 `abuse_profile = "relaxed"`；或调低 `ABUSE_WEIGHT_HALF_SYN` / `ABUSE_WEIGHT_EMPTY_CONN` / `ABUSE_EMPTY_CONN_MAX_ACKED` |
 | **出站迟到回包触发末尾默认拒绝误封** | 末尾默认拒绝设了 `block_time > 0` 且前面缺少 `42000-43999` 非封禁兜底 | 将末尾默认拒绝改为 `block_time = 0`（扫描器仍会自动升级 `PORT_SCAN` 长封禁），并在其前加上 `42000-43999` 非封禁规则隔离日志 |
 | **IPsec (ESP/AH)、GRE、SCTP 或 802.1Q VLAN 被丢弃** | Stage 3 仅放行直连 TCP、UDP 和同族 ICMP（`L3_PROTO`） | 超出宿主机 TCP/UDP/ICMP 防护定位（注：WireGuard 走纯 UDP，完全不受影响） |
+| **代理出口 / 爬虫 / Webhook 主机不希望给主动出站对端授信** | 默认 `OUTBOUND_BYPASS_ALLOW_IP_TIME = 300` 会给主动出站对端授予 300s `outbound_expires` 护盾（放宽 SYN 冷启动软限并豁免 `HALF_SYN`/孤儿计分） | 在 `src/common/config.h` 中将 `OUTBOUND_BYPASS_ALLOW_IP_TIME` 设为 `0` 并重编，开启“纯出站旁路、不授予 IP 护盾”模式 |
+| **内网 / 云 VPC / CGNAT 来源只丢包不自动封禁** | `is_non_blockable_src4/6` 刻意排除 RFC1918（`10/8`、`172.16/12`、`192.168/16`）、CGNAT（`100.64/10`）、链路本地、ULA（`fc00::/7`）与本机地址，防止内网或云元数据地址被误封锁死 | 属于有意护栏；相关报文仍会被前置过滤与 Stage 7 规则正常丢弃（如需拦截特定内网源，请使用显式 `DROP` 规则或 `ip_drop_ranges`） |
 
 ## 升级、systemd 与日志轮转
 

@@ -167,7 +167,7 @@ filters = (
 | **共享 SYN + QUIC Initial**（`TCP_SYN_*`） | 全局 `2,000 PPS`；单 IP 冷 `15` / 硬 `40` / 撤盾 `200 PPS`（封 `300s`） | 保护监听队列抗 SYN/QUIC 洪水，同时给已持护盾的正常来源更大突发额度；突发限速 `300s` 冷静期独立于扫描封禁 |
 | **ICMP / ICMPv6**（`ICMP_*`） | 全局双桶各 `200 PPS`（Echo 桶 vs Error/PMTUD 桶）；单 IP `20 PPS`，`ICMP_IP_BLOCK_TIME = 0` | 全局双桶隔离 Ping/Echo 洪水（`ICMP_ECHO_RL`）与关键控制错误报文（`ICMP_ERR_RL`：v4 `type 3/11/12`、v6 `type 1–4`），避免 Ping 洪水饿死 PMTUD；合法 NDP 完全豁免，单 IP 默认只丢不封防误伤 |
 | **孤儿 TCP ACK 透传**（`TCP_NO_SOCK_PASS_MAX_PPS`） | 全局 `100 PPS` | 允许内核为偶发旧连接/服务重启后的残余 ACK 回 RST 温和纠偏（且不扣异常分），仅在超预算的洪水期才丢包计分 |
-| **出站临时端口段**（`OUTBOUND_PORT_MIN..MAX`） | `42000–43999`（`2,000` 个端口），出站护盾 `300s` | 将本机主动出站回包与业务端口隔离，使 Stage 5 可拦截非出站端口的伪造 SYN+ACK；`300s` 护盾保护迟到 TCP/Connected UDP 回包。2,000 个端口对个人 VPS 绰绰有余：Linux 按四元组复用临时端口（访问不同目标可共用本地端口），开启 `tcp_tw_reuse=1` + `tcp_timestamps=1` 后高频短连同一目标时也能在 ~1s 内安全复用 `TIME_WAIT` 端口（而非干等 60s） |
+| **出站临时端口段**（`OUTBOUND_PORT_MIN..MAX`） | `42000–43999`（`2,000` 个端口），出站护盾 `300s` | 将本机主动出站回包与业务端口隔离，使 Stage 5 可拦截非出站端口的伪造 SYN+ACK；`300s` 护盾保护迟到 TCP/Connected UDP 回包（代理出口或爬虫机可将 `OUTBOUND_BYPASS_ALLOW_IP_TIME` 设为 `0`，开启“纯出站旁路、不授予 IP 护盾”模式）。2,000 个端口对个人 VPS 绰绰有余：Linux 按四元组复用临时端口（访问不同目标可共用本地端口），开启 `tcp_tw_reuse=1` + `tcp_timestamps=1` 后高频短连同一目标时也能在 ~1s 内安全复用 `TIME_WAIT` 端口（而非干等 60s） |
 | **端口扫描与异常积分预设**（`PORT_SCAN_*`、`ABUSE_PROFILE`） | `3` 个不同端口 / `600s`；`balanced` `10` 分 / `60s` 封 `1,800s`（`relaxed` `600s`，`strict` `3,600s`） | 忽略单端口与双端口交替噪音；`1,800s`–`3,600s` 可覆盖公网两阶段扫描与僵尸网络重试周期，同时保留 `relaxed`（`600s`）便于初期观察快速自愈 |
 
 ### 自动联动、自适应与日志输出机制

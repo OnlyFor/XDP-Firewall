@@ -77,11 +77,11 @@
 | 文件 | 职责说明 |
 |---|---|
 | [`prog.c`](../../src/xdp/prog.c) | BPF 入口：`SEC("xdp_prog") xdp_prog_main`（串联 Stage 0 → 1 → 2 → 3 → 4/5/6 → Fast Path → Stage 7）与 `SEC("sockops") xdpfw_sockops`（被动握手退分、空连/短回包断连计分、主动出站护盾预热）。 |
-| [`utils/maps.h`](../../src/xdp/utils/maps.h) | 全部 BPF Map 定义（`map_stats`、`map_block*`、`map_ban_guard*`、`map_filters`、`map_policy`、`map_filter_stats`、`map_allow*`、`map_allow_ip*`、`map_udp_id*`、`map_abuse*`、`map_port_scan*`、`map_filter_log`、速率/SYN/ICMP/未连接 UDP 表）及 `.rodata.cfg`。 |
+| [`utils/maps.h`](../../src/xdp/utils/maps.h) | 全部 BPF Map 定义（`map_stats`、`map_block*`、`map_ban_guard*`、`map_filters`、`map_policy`、`map_filter_stats`、`map_trusted_ip*`、`map_allow*`、`map_allow_ip*`、`map_udp_id*`、`map_abuse*`、`map_port_scan*`、`map_filter_log`、速率/SYN/ICMP/未连接 UDP 表）及 `.rodata.cfg`。 |
 | [`utils/helpers.h`](../../src/xdp/utils/helpers.h) 与 [`.c`](../../src/xdp/utils/helpers.c) | 本机地址校验（`.rodata.cfg` + 溢出表）、`policy_generation()`、`allow_valid_gen()`、`revoke_udp_admission()`、acquire/release 原子封装，以及按序引入 `pps_rl.h`..`outbound.h`。 |
 | [`utils/prefilter.h`](../../src/xdp/utils/prefilter.h) | **Stage 0 / 2 / 4 / 5 / 6 前置过滤**：ARP 过滤、Stage 2 封禁表与 LPM CIDR、ICMP/ICMPv6 RFC + 内嵌原包 + NDP + 全局双桶限速、TCP 垃圾端口/flags/SYN 选项/AccECN、UDP 放大/垃圾端口/QUIC/WireGuard 粗筛。 |
 | [`utils/stage7.h`](../../src/xdp/utils/stage7.h) | **未连接出站 UDP 限速与 Stage 7 规则后守卫**：未连接出站 UDP（`[unconn]`）Tier 1 软限速与双窗口 Tier 2 硬封禁确认、全局与单 IP SYN/QUIC 限速、单 IP ICMP 限速、排空 `sock_ops` 待落盘封禁、显式 `src_ip` 退清空连分、入站 TCP/UDP socket 检查、`PORT_SCAN`、`HALF_SYN` 与孤儿 ACK 预算（`map_allow`/护盾签发辅助函数定义在 `inbound.h` 并由 `prog.c` 调用）。 |
-| [`utils/block.h`](../../src/xdp/utils/block.h) | 不可封禁源守卫、`map_ban_guard` 互斥锁与 `install_auto_block()`、O(1) `revoke_banned_peer()`、综合 `map_abuse` 计分与 `sock_ops` 退分/空连处理。 封禁事件字段由 `ban_frame_len4/6`、`PACK_BAN_PACKET` 和 `pack_ban_*` 共用编码。 |
+| [`utils/block.h`](../../src/xdp/utils/block.h) | 不可封禁源守卫、`is_trusted_src4/6()`（`map_trusted_ip*` 自动封禁豁免）、`map_ban_guard` 互斥锁与 `install_auto_block()`、O(1) `revoke_banned_peer()`、综合 `map_abuse` 计分与 `sock_ops` 退分/空连处理。 封禁事件字段由 `ban_frame_len4/6`、`PACK_BAN_PACKET` 和 `pack_ban_*` 共用编码。 |
 | [`utils/inbound.h`](../../src/xdp/utils/inbound.h) | `bpf_skc_lookup_tcp` + `bpf_tcp_check_syncookie()` 分类、`allow_cache_check4/6()`、`allow_cache_insert4/6()`、单调 `udp_id` 绑定与 `ALLOW_GENERATION_BUSY` TCP 授权发布。 |
 | [`utils/outbound.h`](../../src/xdp/utils/outbound.h) | Fast Path 本机主动出站 TCP（含 `TIME_WAIT`）与 Connected UDP socket 查询及 `300s` 出站护盾辅助。 |
 | [`utils/pps_rl.h`](../../src/xdp/utils/pps_rl.h) | 通用的 1 秒 PPS LRU 与全局桶原语，供 SYN/QUIC、ICMP 与孤儿 TCP ACK 限速共用。 |
@@ -95,10 +95,10 @@
 
 | 文件 | 职责说明 |
 |---|---|
-| [`prog.c`](../../src/loader/prog.c) | `xdpfw` 守护进程主入口：CLI/配置加载、`--audit` / `--migrate-blocks` / `--cleanup-service` 模式、宿主机 sysctl 与本机地址校验、XDP 与 `sock_ops` 挂卸载、`sd_notify`、SIGHUP/轮询热重载、自适应封禁 GC 循环与优雅退出。 |
+| [`prog.c`](../../src/loader/prog.c) | `xdpfw` 守护进程主入口：CLI/配置加载、`--audit`（含 `/proc/net/{tcp,udp}{,6}` 出站端口段监听扫描）/ `--migrate-blocks` / `--cleanup-service` 模式、宿主机 sysctl 与本机地址校验、XDP 与 `sock_ops` 挂卸载、`sd_notify`、SIGHUP/轮询热重载、自适应封禁 GC 循环与优雅退出。 |
 | [`utils/config.h`](../../src/loader/utils/config.h) 与 [`.c`](../../src/loader/utils/config.c) | `libconfig` 解析与原子写盘（`mkstemp` → `fchown`/`fchmod` → `fsync` → `rename`）、单一 `rule_fields[]` 元数据表同时驱动 `read_filter()` 与 `write_filter()`、默认值填充与合法性校验。 |
-| [`utils/audit.h`](../../src/loader/utils/audit.h) 与 [`.c`](../../src/loader/utils/audit.c) | 4 级配置审计器（服务于 `xdpfw --audit`、热重载与 `xdpfw-add`）：死规则检测与剪枝（遮蔽、Stage 1/5/6 不可达）、出站 UDP/TCP 临时端口兜底提示、ICMP/PMTUD 检查与 HTTP/3 竞速提示。 |
-| [`utils/xdp.h`](../../src/loader/utils/xdp.h) 与 [`.c`](../../src/loader/utils/xdp.c) | LibXDP/LibBPF 加载、DRV→SKB 回退挂载、`.rodata.cfg` 填充、双 bank `map_filters` 准备与 `map_policy` 原子翻代、`get_map_fd_pin()` ABI 校验、手动封禁/解封与历史计分清理。 |
+| [`utils/audit.h`](../../src/loader/utils/audit.h) 与 [`.c`](../../src/loader/utils/audit.c) | 4 级配置审计器（服务于 `xdpfw --audit`、热重载与 `xdpfw-add`）：死规则检测与剪枝（遮蔽、Stage 1/5/6 不可达）、空规则/全禁用告警、出站 UDP/TCP 临时端口兜底提示、ICMP/PMTUD 检查与 HTTP/3 竞速提示。 |
+| [`utils/xdp.h`](../../src/loader/utils/xdp.h) 与 [`.c`](../../src/loader/utils/xdp.c) | LibXDP/LibBPF 加载、DRV→SKB 回退挂载、`.rodata.cfg` 填充、双 bank `map_filters` 准备与 `map_policy` 原子翻代、`sync_trusted_ips()`（`map_trusted_ip*` 同步）、`get_map_fd_pin()` ABI 校验、手动封禁/解封与历史计分清理。 |
 | [`utils/blocks.h`](../../src/loader/utils/blocks.h) 与 [`.c`](../../src/loader/utils/blocks.c) | 封禁持久化快照（`preserve_blocks = 0/1/2`）、`CLOCK_MONOTONIC` ↔ `CLOCK_REALTIME` 双时钟换算、时钟回拨保护与离线旧版快照迁移。 |
 | [`utils/service.h`](../../src/loader/utils/service.h) 与 [`.c`](../../src/loader/utils/service.c) | `/run/xdpfw/$INVOCATION_ID` 实例归属追踪、`pin_maps_for_cli()` 发布/撤下顺序（`map_policy` 最后 pin、最先 unpin）与 `--cleanup-service` 崩溃自愈。 |
 | [`utils/logging.h`](../../src/loader/utils/logging.h) 与 [`.c`](../../src/loader/utils/logging.c) | 64 KiB 缓冲文件/stdout 日志输出、5 秒 inode 轮转自动重开、`doing_stats` 终端协调与 ringbuf 事件格式化（`[FILTER]`、`[OUTBOUND]`、`[ABUSE]`、`[PORT_SCAN]`、`[JUNK]` 等）。 |
@@ -122,7 +122,7 @@
 | 文件 | 挂载的 `src/` 目标 | 职责说明 |
 |---|---|---|
 | [`packets_harness.h`](../../tests/packets_harness.h) | `#include <xdp/prog.c>` | 共用的用户态 BPF Map/helper/ringbuf/socket 桩框架（`run()`、`lookup()`、`mock_time_ns`、`mock_sock`、`mock_block_updates`），供全部报文测试复用。 |
-| [`packets_prefilter.c`](../../tests/packets_prefilter.c) | 经由 `packets_harness.h` | Stage 0–6 前置过滤测试：ARP/NDP、Stage 1 bogon/分片/LAND、ICMP RFC + 内嵌原包 + 双桶限速、TCP flags/MSS/现代选项/AccECN/TFO、UDP 放大/垃圾端口。 |
+| [`packets_prefilter.c`](../../tests/packets_prefilter.c) | 经由 `packets_harness.h` | Stage 0–6 前置过滤测试：ARP/NDP、Stage 1 bogon/分片/LAND、ICMP RFC + 内嵌原包 + 双桶限速、TCP flags/MSS/现代选项/AccECN/TFO、UDP 放大/垃圾端口，以及 `map_trusted_ip*` 自动封禁豁免。 |
 | [`packets_outbound.c`](../../tests/packets_outbound.c) | 经由 `packets_harness.h` | 出站 TCP（`ESTABLISHED`/`TIME_WAIT`）与 Connected UDP 旁路、`300s` 出站护盾，以及未连接 UDP（`[unconn]`）Tier 1 软限速与双窗口 Tier 2 硬封禁确认。 |
 | [`packets_abuse.c`](../../tests/packets_abuse.c) | 经由 `packets_harness.h` | Stage 6 QUIC v1/v2 与 WireGuard 粗筛、共享 SYN/QUIC 握手限速、跨协议 `PORT_SCAN`、综合 `map_abuse` 以及 `sock_ops` 半连接/空连退分与撤盾。 |
 | [`userspace.c`](../../tests/userspace.c) | 链接 `loader/utils/{config,helpers,xdp,logging,audit,stats}.c` | 配置解析与写盘（含 `--wrap=strdup` OOM 与 `fsync` 故障注入）、4 级审计与死规则剪枝、日志轮转/缓冲及 `[STATS]` 格式化。 |
