@@ -481,7 +481,15 @@ check-xdp-env:
 				done; \
 				if command -v nft >/dev/null 2>&1; then \
 					found=1; \
-					read_rules nft list ruleset | grep -iE '\b(dnat|redirect|tproxy)\b' | sed 's/^/  [nft] /'; \
+					read_rules nft list ruleset | awk ' \
+						/^[[:space:]]*chain[[:space:]]/ { out=0; next } \
+						/^[[:space:]]*\}/ { out=0; next } \
+						/^[[:space:]]*type[[:space:]].*hook[[:space:]]+output([[:space:];]|$$)/ { out=1; next } \
+						/^[[:space:]]*(table|type)[[:space:]]/ { next } \
+						!out { \
+							s=$$0; sub(/#.*/, "", s); gsub(/comment[[:space:]]+"[^"]*"/, "", s); \
+							if (tolower(s) ~ /(^|[^[:alnum:]_])(dnat|redirect|tproxy)([^[:alnum:]_]|$$)/) print "  [nft] " $$0; \
+						}' ; \
 				fi; \
 				[ "$$found" = 1 ] || echo "[WARNING] Cannot check NAT rules without iptables, ip6tables or nft" >&2; \
 			} ); \

@@ -315,9 +315,9 @@
 #endif
 #endif
 
-// Cross-protocol port-scan strike counter (0 disables at build time). Tracks last 2 distinct non-outbound
-// dst ports (exact for strikes <= 3). Docker bridge / DNAT setups forwarding >=3 ports should set this to 0 too.
-// 跨端口扫描计分（设为 0 关闭；仅记忆最近 2 个不同目的端口，适合阈值 <= 3；Docker bridge / DNAT 转发多端口时需连同入站 socket 检查一并关闭）。
+// Cross-protocol port-scan strike counter (0 disables at build time). Tracks last 2 distinct eligible
+// dst ports (non-outbound, plus pure TCP SYNs to outbound ports; exact for strikes <= 3). Docker bridge / DNAT setups forwarding >=3 ports should set this to 0 too.
+// 跨端口扫描计分（设为 0 关闭；仅记忆最近 2 个不同可计分目的端口，含非出站端口及命中出站端口的纯 TCP SYN，适合阈值 <= 3；Docker bridge / DNAT 转发多端口时需连同入站 socket 检查一并关闭）。
 #define PORT_SCAN_STRIKES    3     // Distinct ports in window to trigger ban (>= 2, 0 = off) / 触发封禁的不同端口数
 #define PORT_SCAN_WINDOW_SEC 600   // Strike window (s) / 统计时间窗口（秒）
 #define PORT_SCAN_BLOCK_TIME 1800  // Fallback ban duration (s; follows abuse_profile when ENABLE_ABUSE_STRIKES is on) / 封禁秒数（随 abuse_profile 联动）

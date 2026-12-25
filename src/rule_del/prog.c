@@ -362,7 +362,7 @@ int main(int argc, char *argv[])
             {
                 if (save_rc == CFG_SAVE_FAILED)
                 {
-                    if (update_pinned_filters(&prev_cfg) == 0)
+                    if (update_pinned_filters_ex(&prev_cfg, &cfg) == 0)
                         fprintf(stderr, "Rolled back live filters after config save failure.\n");
                     else
                         fprintf(stderr, "[WARNING] Failed to roll back live filters; live map differs from '%s'.\n", cli.cfg_file);

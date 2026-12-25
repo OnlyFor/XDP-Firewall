@@ -272,7 +272,17 @@ static FILE* get_log_fp(u64 now_ms)
             return NULL;
         }
 
-        log_sink.fp = fopen(log_sink.path, "a");
+        int fd = open(log_sink.path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0640);
+        if (fd >= 0)
+        {
+            log_sink.fp = fdopen(fd, "a");
+            if (!log_sink.fp)
+            {
+                int saved_errno = errno;
+                close(fd);
+                errno = saved_errno;
+            }
+        }
         if (log_sink.fp)
         {
             setvbuf(log_sink.fp, NULL, _IOFBF, 65536);

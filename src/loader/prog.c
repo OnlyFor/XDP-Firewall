@@ -1753,7 +1753,7 @@ int main(int argc, char *argv[])
                     startup_stale = preserve_startup_settings(&cfg, &candidate);
                     if (state_dir < 0 && candidate.stats_rollup_interval > 0)
                     {
-                        log_msg(&cfg, 0, 1, "[WARNING] Enabling stats_rollup_interval without an open state directory requires a restart.");
+                        log_msg(&candidate, 0, 1, "[WARNING] Enabling stats_rollup_interval without an open state directory requires a restart.");
                         candidate.stats_rollup_interval = 0;
                         startup_stale = 1;
                     }
