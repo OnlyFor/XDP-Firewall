@@ -8,7 +8,7 @@ Locate the verdict in the [packet flow](packet_flow.md), then check [callers and
 
 ## `[STATS]` Periodic Summary Format
 
-Every `stdout_update_time` ms (default `10000` ms), the daemon prints a single-line summary unless `no_stats = true` or all tracked counters (and policy generation) are unchanged since the previous interval:
+Every `stdout_update_time` ms (default `10000` ms), the daemon prints a single-line summary unless `no_stats = true` or all tracked counters (including policy generation and active ban count) are unchanged since the previous interval:
 
 ```text
 [26-12-23 09:01:22][STATS] up=8h00m  |  Allowed: 220611(ALLOW_CACHE:41408,OUTBOUND:156136,OUTBOUND_UNCONN:20572,FILTER_ALLOW:1746[#26:737,#36:375],ARP_ALLOW:661,NDP_ALLOW:88)  |  Dropped: 531307  |  Passed: 43(TCP_ORPHAN_ACK:38,CLOSED_PORT:5)  |  RX: pass=194.4 MiB drop=30.8 MiB  |  IP: v4(pass=195000,drop=65000) v6(pass=24905,drop=3677)  |  Drops: BLOCK=47151(BLOCK_MAP:47151) L2=462630(ARP_FILTER:462630) L3=855(L3_NOT_MY_IP:12,L3_MCAST_BCAST:829,L3_PROTO:14) ICMP=2919(...) TCP=5686(...) UDP=108(...) FILTER=11958(FILTER_DROP:11727,FILTER_SHIELDED:19,ABUSE_STRIKE:212)[#45:5778,#44:5760]  |  Bans (total) active=142(0.9%) total=12423 restored=105 applied=12318 cancelled=0
@@ -26,8 +26,8 @@ Every packet reaching `xdp_prog_main` is counted under **exactly one** final ver
 
 ### Display Modes & Auxiliary Fields
 
-* **Cumulative mode (`stats_per_second = false`, default)**: Shows daemon uptime (`up=...`), process-lifetime packet totals, total RX bytes (`pass=` / `drop=`, counting full Ethernet frames across `xdp_frags`), and `Bans (total) active=N(P%) total=restored+applied`, where `active` reflects the latest GC occupancy sample (initialized from `restored` before the first GC walk) as a percentage of combined IPv4+IPv6 block-map capacity. Note: per-rule breakdowns `[#i:N]` show the **current policy generation** (cleared whenever rules change), whereas `FILTER_ALLOW` / `FILTER_DROP` totals are process-lifetime.
-* **Per-second mode (`stats_per_second = true`)**: Displays packet rates (`PPS`), RX bitrates (`bps`/`Kbps`/`Mbps`/`Gbps`), per-interval rule deltas `[#i:N]`, and `Auto bans (delta)` reporting only `applied` / `cancelled` changes during the sampling interval.
+* **Cumulative mode (`stats_per_second = false`, default)**: Shows process-lifetime packet totals, total RX bytes (`pass=` / `drop=`, counting full Ethernet frames across `xdp_frags`), and `Bans (total) active=N(P%) total=restored+applied`, where `active` reflects the latest GC occupancy sample (initialized from `restored` before the first GC walk) as a percentage of combined IPv4+IPv6 block-map capacity. Note: per-rule breakdowns `[#i:N]` show the **current policy generation** (cleared whenever rules change), whereas `FILTER_ALLOW` / `FILTER_DROP` totals are process-lifetime.
+* **Per-second mode (`stats_per_second = true`)**: Displays packet rates (`PPS`), RX bitrates (`bps`/`Kbps`/`Mbps`/`Gbps`), per-interval rule deltas `[#i:N]`, and `Auto bans (delta)` reporting only `applied` / `cancelled` changes during the sampling interval. Both cumulative and per-second modes prefix the line with daemon uptime (`up=...`).
 * **IPv4 / IPv6 traffic breakdown (`IP: v4(...) v6(...)`)**: Shown next to `RX:` whenever IPv4 or IPv6 packets are observed, reporting pass (`XDP_PASS`) and drop (`XDP_DROP`) packet totals (or `PPS` in per-second mode) separately per address family (excluding non-IP L2 frames like ARP).
 * **Per-rule inline breakdown (`[#i:N]`)**: Lists the top `STATS_FILTER_TOP_N` (default `8`) rules in descending hit order using their **original 1-based `xdpfw.conf` indices** (preserved even when dead rules are pruned).
 * **Ban & ringbuf telemetry**:
@@ -39,14 +39,16 @@ Every packet reaching `xdp_prog_main` is counted under **exactly one** final ver
 
 ## Periodic Delta Rollup Ledger (`stats.log`)
 
-Set `stats_rollup_interval` in `xdpfw.conf` (e.g. `600` for 10 min or `3600` for 1 h; `0` disables) to append one plain-text `[ROLLUP]` delta line per interval to `/var/lib/xdpfw-state/<instance>/stats.log` (reusing the same locked `0700` state directory as block snapshots). Each line carries the same local-time `[YY-MM-DD HH:MM:SS]` prefix as the main log, followed by space-separated `key=value` fields with raw integer counters; `drops=` and `top_drop=` are omitted when empty.
+Set `stats_rollup_interval` in `xdpfw.conf` (`0` disables, or `>= 60` seconds; e.g. `600` for 10 min or `3600` for 1 h) to append one plain-text `[ROLLUP]` delta line per interval to `/var/lib/xdpfw-state/<instance>/stats.log` (reusing the same locked `0700` state directory as block snapshots). Each line carries the same local-time `[YY-MM-DD HH:MM:SS]` prefix as the main log, followed by space-separated `key=value` fields with raw integer counters; `drops=` and `top_drop=` are omitted when empty.
 
 ```text
 [26-12-25 18:00:00][ROLLUP] dur_s=3600 pass=46621 drop=91053 rx_pass_b=45455769 rx_drop_b=5439488 bans_active=142 bans_applied=163 ban_cap_pct=0.9 drops=BLOCK_MAP:23186,ARP_FILTER:65436,L3_MCAST_BCAST:712,L3_NOT_MY_IP:1,TCP_BAD_SYN:476,PORT_SCAN:95,ABUSE_STRIKE:24,FILTER_DROP:906 top_drop=#45:422
 ```
 
 * **Pure userspace, independent baseline**: Maintains its own snapshot independent of `stats_per_second` and `stdout_update_time` (zero BPF or map changes).
+* **Delta vs. occupancy fields**: `pass` (`Allowed + Passed`), `drop`, `rx_pass_b`, `rx_drop_b`, `bans_applied`, `drops`, and `top_drop` (top `STATS_FILTER_TOP_N`, default `8`, 1-based rule indices) are per-window deltas that can be summed directly across rows; **`bans_active` and `ban_cap_pct` are point-in-time occupancy snapshots** (do not sum them across rows).
 * **Restart- & reload-safe**: Flushes the current bank's deltas right before `SIGHUP` filter bank flips (preventing rule-counter underflow) and flushes the final partial window on clean `SIGTERM`/`SIGINT` shutdown so cross-restart totals are simply the sum of appended rows.
+* **Rotation & archiving**: `other/xdpfw.logrotate` only rotates `/var/log/xdpfw.log`. Because each rollup opens `stats.log` with `O_APPEND` and closes it immediately after writing, you can archive, `mv`, or externally rotate `stats.log` at any time without `copytruncate` or restarting the daemon.
 
 ## Real-Time Event Log Tags
 

@@ -68,11 +68,11 @@
 * **崩溃兜底**：unit 使用 `RuntimeDirectory=xdpfw` 与 `ExecStopPost=/usr/bin/xdpfw --cleanup-service`，仅在异常崩溃或卸载不完整时按 `stats_map_id` 精确清理。
 * **`sock_ops` 链接固定**：挂载成功后固定在 `/sys/fs/bpf/xdpfw/sockops_link_<stats_map_id>`（不受 `pin_maps` 控制）。启动后可通过 `systemctl status xdpfw` 检查是否存在 `sock_ops disabled`。
 * **启动通知与重试**：unit 使用 `Type=notify`（等待 `READY=1`），异常退出及退出码 `75`（等待地址/网卡就绪）均按 `RestartSec=5s` 重试（120 秒内最多 15 次），并设 `OOMScoreAdjust=-500` 与 `TimeoutStopSec=30s`。
-* **日志与轮转**：unit 默认 `StandardOutput=null`、`StandardError=journal`（若想用 `journalctl` 查看事件与 `[STATS]`，请改为 `StandardOutput=journal` 并设 `log_file = "";`）。自带的 [`other/xdpfw.logrotate`](../../other/xdpfw.logrotate) 默认使用 `create 0640 root root`，由 daemon 自动检测 inode 变化并重开日志文件（仅在重定向 stdout 写日志时才需要 `copytruncate`）。
+* **日志与轮转**：unit 默认 `StandardOutput=null`、`StandardError=journal`（若想用 `journalctl` 查看事件与 `[STATS]`，请改为 `StandardOutput=journal` 并设 `log_file = "";`）。自带的 [`other/xdpfw.logrotate`](../../other/xdpfw.logrotate) 仅轮转 `/var/log/xdpfw.log` 并默认使用 `create 0640 root root`，由 daemon 自动检测 inode 变化并重开日志文件（仅在重定向 stdout 写日志时才需要 `copytruncate`）。若启用了 `stats_rollup_interval`，`/var/lib/xdpfw-state/<instance>/stats.log` 每次刷盘按 `O_APPEND` 打开后立即关闭，可按需独立归档或轮转。
 
 ### 热重载与封禁快照
 
-* **`systemctl reload xdpfw`** 异步发送 SIGHUP。修改 `interface`、`strict_attach`、`pin_maps`、`preserve_blocks`、`block_max_entries`、`block6_max_entries` 或冻结的 `my_ips`/`my_ip6s` 需要重启服务（`systemctl status xdpfw` 会给出提示）。
+* **`systemctl reload xdpfw`** 异步发送 SIGHUP。修改 `interface`、`strict_attach`、`pin_maps`、`preserve_blocks`、`block_max_entries`、`block6_max_entries`、冻结的 `my_ips`/`my_ip6s`，或在启动时未打开状态目录（`preserve_blocks = 0`）的情况下将 `stats_rollup_interval` 从 `0` 开启，均需要重启服务（`systemctl status xdpfw` 会给出提示）。
 * **封禁 GC**：IPv4 与 IPv6 封禁使用独立 LRU Map。过期封禁立即停止匹配；loader 分批回收过期条目，并在占用率达到 80% / 90% / 95% 时自动加快 GC 节奏。
 * **封禁快照（`preserve_blocks`）**：`0` 关闭、`1` 仅永久、`2` 全部未过期。保存在 `/var/lib/xdpfw-state/<instance>/blocks`（0600），按规范化配置路径与排序后的网卡名列表区分实例。同一次开机重启保留精确单调时钟期限；跨重启扣除流逝墙钟时间（若 RTC 回拨则跳过临时封禁）。从旧版仅按路径分目录的快照升级时，可离线执行 `sudo xdpfw --migrate-blocks -c /etc/xdpfw/xdpfw.conf`。
 * **双 bank 原子换代**：规则表实际变更时才会清空新 bank 统计并翻代，使旧缓存与入站护盾失效，同时保留出站护盾、活跃封禁、速率计数、扫描记录与异常积分；仅改日志/统计等无关配置时保留全部缓存。

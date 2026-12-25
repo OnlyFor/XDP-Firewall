@@ -8,7 +8,7 @@
 
 ## `[STATS]` 周期统计展示格式
 
-每隔 `stdout_update_time` 毫秒（默认 `10000` ms），只要未开启 `no_stats = true` 且计数（或规则代次）发生变化，守护进程就会输出一行 `[STATS]` 汇总：
+每隔 `stdout_update_time` 毫秒（默认 `10000` ms），只要未开启 `no_stats = true` 且计数（含规则代次与活跃封禁数）发生变化，守护进程就会输出一行 `[STATS]` 汇总：
 
 ```text
 [26-12-23 09:01:22][STATS] up=8h00m  |  Allowed: 220611(ALLOW_CACHE:41408,OUTBOUND:156136,OUTBOUND_UNCONN:20572,FILTER_ALLOW:1746[#26:737,#36:375],ARP_ALLOW:661,NDP_ALLOW:88)  |  Dropped: 531307  |  Passed: 43(TCP_ORPHAN_ACK:38,CLOSED_PORT:5)  |  RX: pass=194.4 MiB drop=30.8 MiB  |  IP: v4(pass=195000,drop=65000) v6(pass=24905,drop=3677)  |  Drops: BLOCK=47151(BLOCK_MAP:47151) L2=462630(ARP_FILTER:462630) L3=855(L3_NOT_MY_IP:12,L3_MCAST_BCAST:829,L3_PROTO:14) ICMP=2919(...) TCP=5686(...) UDP=108(...) FILTER=11958(FILTER_DROP:11727,FILTER_SHIELDED:19,ABUSE_STRIKE:212)[#45:5778,#44:5760]  |  Bans (total) active=142(0.9%) total=12423 restored=105 applied=12318 cancelled=0
@@ -26,8 +26,8 @@
 
 ### 两种展示模式与附加字段
 
-* **累计模式（`stats_per_second = false`，默认）**：展示守护进程运行时长（`up=...`）、进程启动以来的累计包数、RX 累计字节数（`pass=` / `drop=`，按含 `xdp_frags` 在内的完整以太网帧长统计）以及 `Bans (total) active=N(P%) total=restored+applied`，其中 `active` 为最近一次 GC 扫表得到的当前活跃封禁数（首次 GC 前以 `restored` 兜底）及其占 IPv4+IPv6 封禁表总容量的百分比。注意：单规则明细 `[#i:N]` 展示的是**当前规则代次**的计数（每次改规则翻代清零），而外层 `FILTER_ALLOW` / `FILTER_DROP` 是进程生命周期累计值。
-* **增量/速率模式（`stats_per_second = true`）**：以每秒包速率（`PPS`）、RX 带宽（`bps`/`Kbps`/`Mbps`/`Gbps`）、采样周期内的单规则增量 `[#i:N]`，以及仅统计本周期 `applied`/`cancelled` 增量的 `Auto bans (delta)` 形式输出。
+* **累计模式（`stats_per_second = false`，默认）**：展示进程启动以来的累计包数、RX 累计字节数（`pass=` / `drop=`，按含 `xdp_frags` 在内的完整以太网帧长统计）以及 `Bans (total) active=N(P%) total=restored+applied`，其中 `active` 为最近一次 GC 扫表得到的当前活跃封禁数（首次 GC 前以 `restored` 兜底）及其占 IPv4+IPv6 封禁表总容量的百分比。注意：单规则明细 `[#i:N]` 展示的是**当前规则代次**的计数（每次改规则翻代清零），而外层 `FILTER_ALLOW` / `FILTER_DROP` 是进程生命周期累计值。
+* **增量/速率模式（`stats_per_second = true`）**：以每秒包速率（`PPS`）、RX 带宽（`bps`/`Kbps`/`Mbps`/`Gbps`）、采样周期内的单规则增量 `[#i:N]`，以及仅统计本周期 `applied`/`cancelled` 增量的 `Auto bans (delta)` 形式输出。两种模式均会在行首展示守护进程运行时长（`up=...`）。
 * **IPv4 / IPv6 分族汇总（`IP: v4(...) v6(...)`）**：紧跟在 `RX:` 之后（仅在存在对应协议族流量时显示），按 IPv4/IPv6 分别展示放行（`XDP_PASS`）与丢弃（`XDP_DROP`）包数或 `PPS`（不含 ARP 等非 IP 二层帧）。
 * **单规则内联明细（`[#i:N]`）**：按命中数降序展示前 `STATS_FILTER_TOP_N`（默认 `8`）条规则，编号始终使用 **`xdpfw.conf` 原始 1-based 规则序号**（即使中间存在被剪枝的死规则也不会错位）。
 * **封禁与日志队列遥测**：
@@ -39,14 +39,16 @@
 
 ## 定时增量账本（`stats.log`）
 
-在 `xdpfw.conf` 中设置 `stats_rollup_interval`（如 `600` 表示每 10 分钟、`3600` 表示每小时；`0` 关闭），守护进程会向 `/var/lib/xdpfw-state/<instance>/stats.log`（复用与封禁快照相同的受锁 `0700` 状态目录）每周期追加一行纯文本 `[ROLLUP]` 增量记录（行首为与主日志一致的本地时间 `[YY-MM-DD HH:MM:SS]` 前缀，其后为空格分隔的 `key=value` 原始整数计数；`drops=` 与 `top_drop=` 为空时省略）：
+在 `xdpfw.conf` 中设置 `stats_rollup_interval`（`0` 关闭，或 `>= 60` 秒；如 `600` 表示每 10 分钟、`3600` 表示每小时），守护进程会向 `/var/lib/xdpfw-state/<instance>/stats.log`（复用与封禁快照相同的受锁 `0700` 状态目录）每周期追加一行纯文本 `[ROLLUP]` 增量记录（行首为与主日志一致的本地时间 `[YY-MM-DD HH:MM:SS]` 前缀，其后为空格分隔的 `key=value` 原始整数计数；`drops=` 与 `top_drop=` 为空时省略）：
 
 ```text
 [26-12-25 18:00:00][ROLLUP] dur_s=3600 pass=46621 drop=91053 rx_pass_b=45455769 rx_drop_b=5439488 bans_active=142 bans_applied=163 ban_cap_pct=0.9 drops=BLOCK_MAP:23186,ARP_FILTER:65436,L3_MCAST_BCAST:712,L3_NOT_MY_IP:1,TCP_BAD_SYN:476,PORT_SCAN:95,ABUSE_STRIKE:24,FILTER_DROP:906 top_drop=#45:422
 ```
 
 * **纯用户态、独立基线**：维护独立于 `stats_per_second` 与 `stdout_update_time` 的增量快照（0 BPF 改动、0 新增 Map）。
+* **增量字段 vs 水位快照**：`pass`（=`Allowed + Passed`）、`drop`、`rx_pass_b`、`rx_drop_b`、`bans_applied`、`drops` 以及 `top_drop`（按 `STATS_FILTER_TOP_N` 默认前 8 条降序输出 1-based 原始序号）均为窗口增量，可直接按行相加；**`bans_active` 与 `ban_cap_pct` 是当前活跃封禁水位快照，汇总时不要相加**。
 * **跨重载与跨重启连续**：`SIGHUP` 规则翻代切 bank 前自动结算当前 bank 增量（防分规则计数下溢），`SIGTERM`/`SIGINT` 优雅停服时自动刷出最后未满周期的残余增量，直接按行累加即可得到跨重启/跨天汇总。
+* **轮转与归档**：`other/xdpfw.logrotate` 仅轮转 `/var/log/xdpfw.log`。由于每次刷盘均以 `O_APPEND` 打开 `stats.log` 并在写入后立即关闭，如需归档、`mv` 或单独配 `logrotate` 直接操作即可，无需 `copytruncate` 也无需重启服务。
 
 ## 实时事件日志标签
 

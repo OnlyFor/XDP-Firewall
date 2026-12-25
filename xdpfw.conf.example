@@ -47,9 +47,9 @@ preserve_blocks = 0;
 # 定时保存封禁快照间隔（秒，支持热重载；0 仅关闭定时保存）。
 block_snapshot_interval = 600;
 
-# Periodic plain-text [ROLLUP] delta ledger in /var/lib/xdpfw-state/<instance>/stats.log (seconds; 0 = off, e.g. 600 or 3600).
+# Periodic plain-text [ROLLUP] delta ledger in /var/lib/xdpfw-state/<instance>/stats.log (seconds; 0 = off, or >= 60, e.g. 600 or 3600).
 # Appends one timestamped key=value delta line per interval, before filter bank flips, and on clean shutdown.
-# 定时增量账本间隔（秒，写入 /var/lib/xdpfw-state/<instance>/stats.log；0 = 关闭，常用 600 或 3600）。
+# 定时增量账本间隔（秒，写入 /var/lib/xdpfw-state/<instance>/stats.log；0 = 关闭，或 >= 60，常用 600 或 3600）。
 # 按周期追加单行纯文本 [ROLLUP] 增量记录，并在规则翻代前与优雅停服时自动刷盘。
 stats_rollup_interval = 0;
 
