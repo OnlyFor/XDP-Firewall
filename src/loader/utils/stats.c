@@ -12,34 +12,39 @@
 #define STATS_DROPS_DETAIL_BUF  (2048U + STATS_FILTER_DETAIL_BUF)
 #define STATS_LINE_BUF          (3072U + 2U * STATS_FILTER_DETAIL_BUF)
 
+enum { BAN_BUSY, BAN_FULL, BAN_ERROR_COUNT, BAN_APPLIED, BAN_CANCELLED, LOG_DROPPED, BAN_COUNTERS };
+
+typedef struct
+{
+    u64 cnt[XDP_REASON_MAX];
+    u64 ban[BAN_COUNTERS];
+    u64 pass_bytes;
+    u64 drop_bytes;
+    u64 v4_pass, v4_drop;
+    u64 v6_pass, v6_drop;
+    int has_gen;
+    u32 gen;
+    int has_filter;
+    u32 filter_gen;
+    u64 filter_allow[MAX_FILTERS];
+    u64 filter_drop[MAX_FILTERS];
+} stats_snapshot_t;
+
 static struct timespec last_update_time = {0};
 static int has_last_sample = 0;
-static u64 last_cnt[XDP_REASON_MAX] = {0};
-static int has_last_filter_sample = 0;
-static u32 last_filter_gen = 0;
-static u64 last_filter_allow[MAX_FILTERS] = {0};
-static u64 last_filter_drop[MAX_FILTERS] = {0};
-enum { BAN_BUSY, BAN_FULL, BAN_ERROR_COUNT, BAN_APPLIED, BAN_CANCELLED, LOG_DROPPED, BAN_COUNTERS };
-static u64 last_ban[BAN_COUNTERS] = {0};
-static u64 last_pass_bytes = 0;
-static u64 last_drop_bytes = 0;
-static u64 last_v4_pass = 0, last_v4_drop = 0;
-static u64 last_v6_pass = 0, last_v6_drop = 0;
+static stats_snapshot_t last_sample = {0};
 
 static int has_last_logged = 0;
 static int last_logged_per_second = -1;
 static int last_logged_all_zero = 0;
-static u64 last_logged_ban[BAN_COUNTERS];
-static u64 last_logged_total[XDP_REASON_MAX] = {0};
-static u64 last_logged_pass_bytes = 0;
-static u64 last_logged_drop_bytes = 0;
-static u64 last_logged_v4_pass = 0, last_logged_v4_drop = 0;
-static u64 last_logged_v6_pass = 0, last_logged_v6_drop = 0;
-static int last_logged_has_gen = 0;
-static u32 last_logged_gen = 0;
+static stats_snapshot_t last_logged = {0};
 static int last_logged_has_active = 0;
 static u64 last_logged_active_bans = 0;
 static stats_runtime_t stats_runtime = {0};
+
+static int rollup_initialized = 0;
+static u64 rollup_base_ms = 0;
+static stats_snapshot_t rollup_base = {0};
 
 void stats_set_runtime(const stats_runtime_t *rt)
 {
@@ -52,8 +57,7 @@ void reset_stats_log_state(void)
     has_last_logged = 0;
     last_logged_per_second = -1;
     last_logged_all_zero = 0;
-    last_logged_has_gen = 0;
-    last_logged_gen = 0;
+    memset(&last_logged, 0, sizeof(last_logged));
     last_logged_has_active = 0;
     last_logged_active_bans = 0;
 }
@@ -61,9 +65,152 @@ void reset_stats_log_state(void)
 void reset_stats_state(void)
 {
     has_last_sample = 0;
-    has_last_filter_sample = 0;
+    memset(&last_sample, 0, sizeof(last_sample));
     stats_runtime = (stats_runtime_t){0};
     reset_stats_log_state();
+}
+
+void stats_rollup_reset(void)
+{
+    rollup_initialized = 0;
+    rollup_base_ms = 0;
+    memset(&rollup_base, 0, sizeof(rollup_base));
+}
+
+static inline u64 counter_delta(u64 cur, u64 prev)
+{
+    return cur >= prev ? cur - prev : 0;
+}
+
+// Counter reset (e.g. map recreated) restarts from zero, so the current value is the delta.
+static inline u64 counter_delta_reset(u64 cur, u64 prev)
+{
+    return cur >= prev ? cur - prev : cur;
+}
+
+// Copies aggregate counters and policy generation; per-rule filter fields are left untouched.
+static void snapshot_copy_counters(stats_snapshot_t *dst, const stats_snapshot_t *src)
+{
+    memcpy(dst->cnt, src->cnt, sizeof(dst->cnt));
+    memcpy(dst->ban, src->ban, sizeof(dst->ban));
+    dst->pass_bytes = src->pass_bytes;
+    dst->drop_bytes = src->drop_bytes;
+    dst->v4_pass = src->v4_pass;
+    dst->v4_drop = src->v4_drop;
+    dst->v6_pass = src->v6_pass;
+    dst->v6_drop = src->v6_drop;
+    dst->has_gen = src->has_gen;
+    dst->gen = src->gen;
+}
+
+static int snapshot_counters_equal(const stats_snapshot_t *a, const stats_snapshot_t *b)
+{
+    return memcmp(a->cnt, b->cnt, sizeof(a->cnt)) == 0 &&
+           memcmp(a->ban, b->ban, sizeof(a->ban)) == 0 &&
+           a->pass_bytes == b->pass_bytes && a->drop_bytes == b->drop_bytes &&
+           a->v4_pass == b->v4_pass && a->v4_drop == b->v4_drop &&
+           a->v6_pass == b->v6_pass && a->v6_drop == b->v6_drop &&
+           a->has_gen == b->has_gen && (!a->has_gen || a->gen == b->gen);
+}
+
+/**
+ * Reads aggregate per-CPU counters and (optionally) the active policy generation.
+ * Filter fields are cleared; use read_filter_snapshot() to fill them on demand.
+ *
+ * @return 0 on success, -1 if the stats map could not be read.
+ */
+static int read_stats_snapshot(int map_stats, int map_policy, int cpus, stats_snapshot_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    if (cpus < 1 || map_stats < 0) return -1;
+
+    stats_t *stats = calloc((size_t)cpus, sizeof(*stats));
+    if (!stats) return -1;
+
+    u32 key = 0;
+    if (bpf_map_lookup_elem(map_stats, &key, stats) != 0)
+    {
+        free(stats);
+        return -1;
+    }
+
+    for (int i = 0; i < cpus; i++)
+    {
+        for (int r = XDP_REASON_NONE + 1; r < XDP_REASON_MAX; r++)
+            out->cnt[r] += stats[i].cnt[r];
+        out->ban[BAN_BUSY] += stats[i].ban_busy;
+        out->ban[BAN_FULL] += stats[i].ban_full;
+        out->ban[BAN_ERROR_COUNT] += stats[i].ban_error;
+        out->ban[BAN_APPLIED] += stats[i].ban_applied;
+        out->ban[BAN_CANCELLED] += stats[i].ban_cancelled;
+        out->ban[LOG_DROPPED] += stats[i].log_dropped;
+        out->pass_bytes += stats[i].pass_bytes;
+        out->drop_bytes += stats[i].drop_bytes;
+        out->v4_pass += stats[i].v4_pass;
+        out->v4_drop += stats[i].v4_drop;
+#ifdef ENABLE_IPV6
+        out->v6_pass += stats[i].v6_pass;
+        out->v6_drop += stats[i].v6_drop;
+#endif
+    }
+    free(stats);
+
+    if (map_policy >= 0 && bpf_map_lookup_elem(map_policy, &key, &out->gen) == 0)
+        out->has_gen = 1;
+    else
+        out->gen = 0;
+
+    return 0;
+}
+
+/**
+ * Reads per-rule allow/drop counters from the bank selected by snap->gen and
+ * verifies the generation did not flip mid-read.
+ *
+ * @return 0 on success (snap->has_filter = 1), -1 otherwise (snap->has_filter = 0).
+ */
+static int read_filter_snapshot(int map_filter_stats, int map_policy, int cpus, stats_snapshot_t *snap)
+{
+    snap->has_filter = 0;
+    snap->filter_gen = 0;
+    memset(snap->filter_allow, 0, sizeof(snap->filter_allow));
+    memset(snap->filter_drop, 0, sizeof(snap->filter_drop));
+
+    if (map_filter_stats < 0 || cpus < 1) return -1;
+    // A configured but unreadable policy map means the active bank is unknown.
+    if (map_policy >= 0 && !snap->has_gen) return -1;
+
+    filter_stats_t *fstats = calloc((size_t)cpus, sizeof(*fstats));
+    if (!fstats) return -1;
+
+    u32 generation = snap->gen;
+    u32 bank = (generation & 1U) * MAX_FILTERS;
+    for (u32 i = 0; i < MAX_FILTERS; i++)
+    {
+        u32 slot = bank + i;
+        if (bpf_map_lookup_elem(map_filter_stats, &slot, fstats) != 0)
+        {
+            free(fstats);
+            return -1;
+        }
+        for (int c = 0; c < cpus; c++)
+        {
+            snap->filter_allow[i] += fstats[c].allow;
+            snap->filter_drop[i] += fstats[c].drop;
+        }
+    }
+    free(fstats);
+
+    if (map_policy >= 0)
+    {
+        u32 zero = 0, gen_after = 0;
+        if (bpf_map_lookup_elem(map_policy, &zero, &gen_after) != 0 || gen_after != generation)
+            return -1;
+    }
+
+    snap->has_filter = 1;
+    snap->filter_gen = generation;
+    return 0;
 }
 
 static void format_uptime(char *buf, size_t sz, u64 sec)
@@ -323,52 +470,11 @@ static void format_filter_breakdown(char *buf, size_t sz, const u64 *raw_rules, 
  */
 int calc_stats_with_filters(int map_stats, int map_filter_stats, int map_policy, int cpus, int per_second, const char *log_file, u64 restored)
 {
-    u32 key = 0;
-
-    if (cpus < 1)
+    stats_snapshot_t cur;
+    if (read_stats_snapshot(map_stats, map_policy, cpus, &cur) != 0)
     {
         return EXIT_FAILURE;
     }
-    stats_t *stats = calloc((size_t)cpus, sizeof(*stats));
-    if (!stats)
-    {
-        return EXIT_FAILURE;
-    }
-
-    if (bpf_map_lookup_elem(map_stats, &key, stats) != 0)
-    {
-        free(stats);
-        return EXIT_FAILURE;
-    }
-
-    u64 total[XDP_REASON_MAX] = {0};
-    u64 ban_total[BAN_COUNTERS] = {0};
-    u64 pass_bytes_total = 0;
-    u64 drop_bytes_total = 0;
-    u64 v4_pass_total = 0, v4_drop_total = 0;
-    u64 v6_pass_total = 0, v6_drop_total = 0;
-    for (int i = 0; i < cpus; i++)
-    {
-        for (int r = XDP_REASON_NONE + 1; r < XDP_REASON_MAX; r++)
-        {
-            total[r] += stats[i].cnt[r];
-        }
-        ban_total[BAN_BUSY] += stats[i].ban_busy;
-        ban_total[BAN_FULL] += stats[i].ban_full;
-        ban_total[BAN_ERROR_COUNT] += stats[i].ban_error;
-        ban_total[BAN_APPLIED] += stats[i].ban_applied;
-        ban_total[BAN_CANCELLED] += stats[i].ban_cancelled;
-        ban_total[LOG_DROPPED] += stats[i].log_dropped;
-        pass_bytes_total += stats[i].pass_bytes;
-        drop_bytes_total += stats[i].drop_bytes;
-        v4_pass_total += stats[i].v4_pass;
-        v4_drop_total += stats[i].v4_drop;
-#ifdef ENABLE_IPV6
-        v6_pass_total += stats[i].v6_pass;
-        v6_drop_total += stats[i].v6_drop;
-#endif
-    }
-    free(stats);
 
     u64 raw[XDP_REASON_MAX] = {0};
     u64 val[XDP_REASON_MAX] = {0};
@@ -395,19 +501,19 @@ int calc_stats_with_filters(int map_stats, int map_filter_stats, int map_policy,
             {
                 for (int r = XDP_REASON_NONE + 1; r < XDP_REASON_MAX; r++)
                 {
-                    raw[r] = (total[r] >= last_cnt[r]) ? (total[r] - last_cnt[r]) : 0;
+                    raw[r] = counter_delta(cur.cnt[r], last_sample.cnt[r]);
                     val[r] = calc_pps(raw[r], elapsed_time);
                 }
                 for (int b = 0; b < BAN_COUNTERS; b++)
                 {
-                    ban_val[b] = (ban_total[b] >= last_ban[b]) ? (ban_total[b] - last_ban[b]) : 0;
+                    ban_val[b] = counter_delta(cur.ban[b], last_sample.ban[b]);
                 }
-                pass_bytes_raw = (pass_bytes_total >= last_pass_bytes) ? (pass_bytes_total - last_pass_bytes) : 0;
-                drop_bytes_raw = (drop_bytes_total >= last_drop_bytes) ? (drop_bytes_total - last_drop_bytes) : 0;
-                v4_pass_raw = (v4_pass_total >= last_v4_pass) ? (v4_pass_total - last_v4_pass) : 0;
-                v4_drop_raw = (v4_drop_total >= last_v4_drop) ? (v4_drop_total - last_v4_drop) : 0;
-                v6_pass_raw = (v6_pass_total >= last_v6_pass) ? (v6_pass_total - last_v6_pass) : 0;
-                v6_drop_raw = (v6_drop_total >= last_v6_drop) ? (v6_drop_total - last_v6_drop) : 0;
+                pass_bytes_raw = counter_delta(cur.pass_bytes, last_sample.pass_bytes);
+                drop_bytes_raw = counter_delta(cur.drop_bytes, last_sample.drop_bytes);
+                v4_pass_raw = counter_delta(cur.v4_pass, last_sample.v4_pass);
+                v4_drop_raw = counter_delta(cur.v4_drop, last_sample.v4_drop);
+                v6_pass_raw = counter_delta(cur.v6_pass, last_sample.v6_pass);
+                v6_drop_raw = counter_delta(cur.v6_drop, last_sample.v6_drop);
             }
         }
         else
@@ -415,46 +521,24 @@ int calc_stats_with_filters(int map_stats, int map_filter_stats, int map_policy,
             is_baseline = 1;
         }
 
-        memcpy(last_cnt, total, sizeof(last_cnt));
-        memcpy(last_ban, ban_total, sizeof(last_ban));
-        last_pass_bytes = pass_bytes_total;
-        last_drop_bytes = drop_bytes_total;
-        last_v4_pass = v4_pass_total;
-        last_v4_drop = v4_drop_total;
-        last_v6_pass = v6_pass_total;
-        last_v6_drop = v6_drop_total;
+        // Filter fields of last_sample are refreshed separately, only when per-rule stats are read.
+        snapshot_copy_counters(&last_sample, &cur);
         last_update_time = now;
         has_last_sample = 1;
     }
     else
     {
         has_last_sample = 0;
-        has_last_filter_sample = 0;
-        memcpy(raw, total, sizeof(raw));
-        memcpy(val, total, sizeof(val));
-        memcpy(ban_val, ban_total, sizeof(ban_val));
-        pass_bytes_raw = pass_bytes_total;
-        drop_bytes_raw = drop_bytes_total;
-        v4_pass_raw = v4_pass_total;
-        v4_drop_raw = v4_drop_total;
-        v6_pass_raw = v6_pass_total;
-        v6_drop_raw = v6_drop_total;
-    }
-
-    u32 cur_gen = 0;
-    int has_cur_gen = 0;
-    int policy_ok = 1;
-    if (map_policy >= 0)
-    {
-        u32 zero = 0;
-        if (bpf_map_lookup_elem(map_policy, &zero, &cur_gen) == 0)
-        {
-            has_cur_gen = 1;
-        }
-        else
-        {
-            policy_ok = 0;
-        }
+        last_sample.has_filter = 0;
+        memcpy(raw, cur.cnt, sizeof(raw));
+        memcpy(val, cur.cnt, sizeof(val));
+        memcpy(ban_val, cur.ban, sizeof(ban_val));
+        pass_bytes_raw = cur.pass_bytes;
+        drop_bytes_raw = cur.drop_bytes;
+        v4_pass_raw = cur.v4_pass;
+        v4_drop_raw = cur.v4_drop;
+        v6_pass_raw = cur.v6_pass;
+        v6_drop_raw = cur.v6_drop;
     }
 
     char allow_rules_detail[STATS_FILTER_DETAIL_BUF] = "";
@@ -463,86 +547,49 @@ int calc_stats_with_filters(int map_stats, int map_filter_stats, int map_policy,
                           raw[XDP_REASON_DROP_FILTER_SHIELDED] +
                           raw[XDP_REASON_DROP_FILTER_BLOCK_FAILED];
     int need_filter_stats = (STATS_FILTER_TOP_N > 0) && (map_filter_stats >= 0) &&
-                            (is_baseline || (per_second && !has_last_filter_sample) ||
+                            (is_baseline || (per_second && !last_sample.has_filter) ||
                              raw[XDP_REASON_ALLOW_FILTER] > 0 || filter_drop_raw > 0);
-    if (need_filter_stats)
+    if (need_filter_stats && read_filter_snapshot(map_filter_stats, map_policy, cpus, &cur) == 0)
     {
-        u32 generation = cur_gen;
-        filter_stats_t *fstats = policy_ok ? calloc((size_t)cpus, sizeof(*fstats)) : NULL;
-        if (fstats)
+        u64 raw_allow[MAX_FILTERS] = {0};
+        u64 val_allow[MAX_FILTERS] = {0};
+        u64 raw_drop[MAX_FILTERS] = {0};
+        u64 val_drop[MAX_FILTERS] = {0};
+        if (per_second)
         {
-            u64 cur_allow[MAX_FILTERS] = {0};
-            u64 cur_drop[MAX_FILTERS] = {0};
-            u32 bank = (generation & 1) * MAX_FILTERS;
-            int filter_ok = 1;
-            for (u32 i = 0; i < MAX_FILTERS; i++)
+            if (last_sample.has_filter && elapsed_time > 0.0)
             {
-                u32 slot = bank + i;
-                if (bpf_map_lookup_elem(map_filter_stats, &slot, fstats) != 0)
+                int same_gen = (cur.filter_gen == last_sample.filter_gen);
+                for (u32 i = 0; i < MAX_FILTERS; i++)
                 {
-                    filter_ok = 0;
-                    break;
-                }
-                for (int c = 0; c < cpus; c++)
-                {
-                    cur_allow[i] += fstats[c].allow;
-                    cur_drop[i] += fstats[c].drop;
+                    u64 prev_a = same_gen ? last_sample.filter_allow[i] : 0;
+                    u64 prev_d = same_gen ? last_sample.filter_drop[i] : 0;
+                    raw_allow[i] = counter_delta(cur.filter_allow[i], prev_a);
+                    val_allow[i] = calc_pps(raw_allow[i], elapsed_time);
+                    raw_drop[i] = counter_delta(cur.filter_drop[i], prev_d);
+                    val_drop[i] = calc_pps(raw_drop[i], elapsed_time);
                 }
             }
-            free(fstats);
+            memcpy(last_sample.filter_allow, cur.filter_allow, sizeof(last_sample.filter_allow));
+            memcpy(last_sample.filter_drop, cur.filter_drop, sizeof(last_sample.filter_drop));
+            last_sample.filter_gen = cur.filter_gen;
+            last_sample.has_filter = 1;
+        }
+        else
+        {
+            memcpy(raw_allow, cur.filter_allow, sizeof(raw_allow));
+            memcpy(val_allow, cur.filter_allow, sizeof(val_allow));
+            memcpy(raw_drop, cur.filter_drop, sizeof(raw_drop));
+            memcpy(val_drop, cur.filter_drop, sizeof(val_drop));
+        }
 
-            if (filter_ok && map_policy >= 0)
-            {
-                u32 zero = 0, gen_after = 0;
-                if (bpf_map_lookup_elem(map_policy, &zero, &gen_after) != 0 || gen_after != generation)
-                {
-                    filter_ok = 0;
-                }
-            }
-
-            if (filter_ok)
-            {
-                u64 raw_allow[MAX_FILTERS] = {0};
-                u64 val_allow[MAX_FILTERS] = {0};
-                u64 raw_drop[MAX_FILTERS] = {0};
-                u64 val_drop[MAX_FILTERS] = {0};
-                if (per_second)
-                {
-                    if (has_last_filter_sample && elapsed_time > 0.0)
-                    {
-                        int same_gen = (generation == last_filter_gen);
-                        for (u32 i = 0; i < MAX_FILTERS; i++)
-                        {
-                            u64 prev_a = same_gen ? last_filter_allow[i] : 0;
-                            u64 prev_d = same_gen ? last_filter_drop[i] : 0;
-                            raw_allow[i] = (cur_allow[i] >= prev_a) ? (cur_allow[i] - prev_a) : 0;
-                            val_allow[i] = calc_pps(raw_allow[i], elapsed_time);
-                            raw_drop[i] = (cur_drop[i] >= prev_d) ? (cur_drop[i] - prev_d) : 0;
-                            val_drop[i] = calc_pps(raw_drop[i], elapsed_time);
-                        }
-                    }
-                    memcpy(last_filter_allow, cur_allow, sizeof(last_filter_allow));
-                    memcpy(last_filter_drop, cur_drop, sizeof(last_filter_drop));
-                    last_filter_gen = generation;
-                    has_last_filter_sample = 1;
-                }
-                else
-                {
-                    memcpy(raw_allow, cur_allow, sizeof(raw_allow));
-                    memcpy(val_allow, cur_allow, sizeof(val_allow));
-                    memcpy(raw_drop, cur_drop, sizeof(raw_drop));
-                    memcpy(val_drop, cur_drop, sizeof(val_drop));
-                }
-
-                if (raw[XDP_REASON_ALLOW_FILTER] > 0)
-                {
-                    format_filter_breakdown(allow_rules_detail, sizeof(allow_rules_detail), raw_allow, val_allow, per_second);
-                }
-                if (filter_drop_raw > 0)
-                {
-                    format_filter_breakdown(drop_rules_detail, sizeof(drop_rules_detail), raw_drop, val_drop, per_second);
-                }
-            }
+        if (raw[XDP_REASON_ALLOW_FILTER] > 0)
+        {
+            format_filter_breakdown(allow_rules_detail, sizeof(allow_rules_detail), raw_allow, val_allow, per_second);
+        }
+        if (filter_drop_raw > 0)
+        {
+            format_filter_breakdown(drop_rules_detail, sizeof(drop_rules_detail), raw_drop, val_drop, per_second);
         }
     }
     u64 allowed_raw = 0;
@@ -813,32 +860,14 @@ int calc_stats_with_filters(int map_stats, int map_filter_stats, int map_policy,
         else
         {
             skip = (has_last_logged && last_logged_per_second == 0 &&
-                    memcmp(total, last_logged_total, sizeof(total)) == 0 &&
-                    memcmp(ban_total, last_logged_ban, sizeof(ban_total)) == 0 &&
-                    pass_bytes_total == last_logged_pass_bytes &&
-                    drop_bytes_total == last_logged_drop_bytes &&
-                    v4_pass_total == last_logged_v4_pass &&
-                    v4_drop_total == last_logged_v4_drop &&
-                    v6_pass_total == last_logged_v6_pass &&
-                    v6_drop_total == last_logged_v6_drop &&
-                    has_cur_gen == last_logged_has_gen &&
-                    (!has_cur_gen || cur_gen == last_logged_gen) &&
+                    snapshot_counters_equal(&cur, &last_logged) &&
                     stats_runtime.has_active_bans == last_logged_has_active &&
                     (!stats_runtime.has_active_bans || stats_runtime.active_bans == last_logged_active_bans));
         }
 
         if (!skip)
         {
-            memcpy(last_logged_total, total, sizeof(last_logged_total));
-            memcpy(last_logged_ban, ban_total, sizeof(last_logged_ban));
-            last_logged_pass_bytes = pass_bytes_total;
-            last_logged_drop_bytes = drop_bytes_total;
-            last_logged_v4_pass = v4_pass_total;
-            last_logged_v4_drop = v4_drop_total;
-            last_logged_v6_pass = v6_pass_total;
-            last_logged_v6_drop = v6_drop_total;
-            last_logged_has_gen = has_cur_gen;
-            last_logged_gen = cur_gen;
+            snapshot_copy_counters(&last_logged, &cur);
             last_logged_has_active = stats_runtime.has_active_bans;
             last_logged_active_bans = stats_runtime.active_bans;
             last_logged_per_second = per_second;
@@ -865,90 +894,17 @@ int calc_stats(int map_stats, int cpus, int per_second, const char *log_file, u6
 }
 
 // =========================================================================
-// Periodic delta rollup JSONL ledger (pure userspace, independent baseline)
+// Periodic delta rollup ledger (pure userspace, independent baseline)
 // =========================================================================
-static int rollup_initialized = 0;
-static u64 rollup_base_ms = 0;
-static u64 rollup_cnt[XDP_REASON_MAX] = {0};
-static u64 rollup_ban_applied = 0;
-static u64 rollup_pass_bytes = 0;
-static u64 rollup_drop_bytes = 0;
-static int rollup_has_gen = 0;
-static u32 rollup_gen = 0;
-static u64 rollup_filter_drop[MAX_FILTERS] = {0};
-
-void stats_rollup_reset(void)
+static int read_rollup_snapshot(int map_stats, int map_filter_stats, int map_policy, int cpus, stats_snapshot_t *out)
 {
-    rollup_initialized = 0;
-    rollup_base_ms = 0;
-    memset(rollup_cnt, 0, sizeof(rollup_cnt));
-    rollup_ban_applied = 0;
-    rollup_pass_bytes = 0;
-    rollup_drop_bytes = 0;
-    rollup_has_gen = 0;
-    rollup_gen = 0;
-    memset(rollup_filter_drop, 0, sizeof(rollup_filter_drop));
-}
-
-static int read_rollup_snapshot(int map_stats, int map_filter_stats, int map_policy, int cpus,
-                                u64 cnt_out[XDP_REASON_MAX], u64 *ban_applied_out,
-                                u64 *pass_bytes_out, u64 *drop_bytes_out,
-                                int *has_gen_out, u32 *gen_out, u64 filter_drop_out[MAX_FILTERS])
-{
-    if (cpus < 1 || map_stats < 0) return -1;
-    stats_t *stats = calloc((size_t)cpus, sizeof(*stats));
-    if (!stats) return -1;
-    u32 key = 0;
-    if (bpf_map_lookup_elem(map_stats, &key, stats) != 0)
-    {
-        free(stats);
-        return -1;
-    }
-    memset(cnt_out, 0, sizeof(u64) * XDP_REASON_MAX);
-    u64 applied = 0, pb = 0, db = 0;
-    for (int i = 0; i < cpus; i++)
-    {
-        for (int r = XDP_REASON_NONE + 1; r < XDP_REASON_MAX; r++)
-            cnt_out[r] += stats[i].cnt[r];
-        applied += stats[i].ban_applied;
-        pb += stats[i].pass_bytes;
-        db += stats[i].drop_bytes;
-    }
-    free(stats);
-    *ban_applied_out = applied;
-    *pass_bytes_out = pb;
-    *drop_bytes_out = db;
-
-    *has_gen_out = 0;
-    *gen_out = 0;
-    memset(filter_drop_out, 0, sizeof(u64) * MAX_FILTERS);
+    if (read_stats_snapshot(map_stats, map_policy, cpus, out) != 0) return -1;
 #if defined(ENABLE_FILTERS) && (STATS_FILTER_TOP_N > 0)
-    if (map_filter_stats >= 0 && map_policy >= 0)
-    {
-        u32 cur_gen = 0;
-        if (bpf_map_lookup_elem(map_policy, &key, &cur_gen) == 0)
-        {
-            filter_stats_t *fs = calloc((size_t)cpus, sizeof(*fs));
-            if (fs)
-            {
-                u32 base = (cur_gen & 1U) * MAX_FILTERS;
-                for (u32 idx = 0; idx < MAX_FILTERS; idx++)
-                {
-                    u32 slot = base + idx;
-                    if (bpf_map_lookup_elem(map_filter_stats, &slot, fs) != 0) continue;
-                    u64 d = 0;
-                    for (int c = 0; c < cpus; c++) d += fs[c].drop;
-                    filter_drop_out[idx] = d;
-                }
-                free(fs);
-                *has_gen_out = 1;
-                *gen_out = cur_gen;
-            }
-        }
-    }
+    // Best effort: a failed or torn per-rule read only omits top_drop for this window.
+    if (map_policy >= 0 && out->has_gen)
+        (void)read_filter_snapshot(map_filter_stats, map_policy, cpus, out);
 #else
     (void)map_filter_stats;
-    (void)map_policy;
 #endif
     return 0;
 }
@@ -956,9 +912,7 @@ static int read_rollup_snapshot(int map_stats, int map_filter_stats, int map_pol
 int stats_rollup_init(int map_stats, int map_filter_stats, int map_policy, int cpus)
 {
     stats_rollup_reset();
-    if (read_rollup_snapshot(map_stats, map_filter_stats, map_policy, cpus,
-                             rollup_cnt, &rollup_ban_applied, &rollup_pass_bytes, &rollup_drop_bytes,
-                             &rollup_has_gen, &rollup_gen, rollup_filter_drop) != 0)
+    if (read_rollup_snapshot(map_stats, map_filter_stats, map_policy, cpus, &rollup_base) != 0)
         return -1;
     rollup_base_ms = get_monotonic_ms();
     rollup_initialized = 1;
@@ -972,14 +926,8 @@ int stats_rollup_flush(int state_dir, int map_stats, int map_filter_stats, int m
     if (!rollup_initialized)
         return stats_rollup_init(map_stats, map_filter_stats, map_policy, cpus);
 
-    u64 cur_cnt[XDP_REASON_MAX];
-    u64 cur_applied = 0, cur_pb = 0, cur_db = 0;
-    int cur_has_gen = 0;
-    u32 cur_gen = 0;
-    u64 cur_fdrop[MAX_FILTERS];
-    if (read_rollup_snapshot(map_stats, map_filter_stats, map_policy, cpus,
-                             cur_cnt, &cur_applied, &cur_pb, &cur_db,
-                             &cur_has_gen, &cur_gen, cur_fdrop) != 0)
+    stats_snapshot_t cur;
+    if (read_rollup_snapshot(map_stats, map_filter_stats, map_policy, cpus, &cur) != 0)
         return -1;
 
     u64 now_ms = get_monotonic_ms();
@@ -989,32 +937,30 @@ int stats_rollup_flush(int state_dir, int map_stats, int map_filter_stats, int m
     u64 d_pass = 0, d_drop = 0;
     for (int r = XDP_REASON_NONE + 1; r < XDP_REASON_MAX; r++)
     {
-        d_cnt[r] = cur_cnt[r] >= rollup_cnt[r] ? (cur_cnt[r] - rollup_cnt[r]) : cur_cnt[r];
+        d_cnt[r] = counter_delta_reset(cur.cnt[r], rollup_base.cnt[r]);
         const xdp_reason_meta_t *meta = xdp_reason_get_meta(r);
         if (meta->cat == STAT_CAT_DROP) d_drop += d_cnt[r];
         else if (meta->cat == STAT_CAT_ALLOW || meta->cat == STAT_CAT_PASS) d_pass += d_cnt[r];
     }
-    u64 d_applied = cur_applied >= rollup_ban_applied ? (cur_applied - rollup_ban_applied) : cur_applied;
-    u64 d_pb = cur_pb >= rollup_pass_bytes ? (cur_pb - rollup_pass_bytes) : cur_pb;
-    u64 d_db = cur_db >= rollup_drop_bytes ? (cur_db - rollup_drop_bytes) : cur_db;
+    u64 d_applied = counter_delta_reset(cur.ban[BAN_APPLIED], rollup_base.ban[BAN_APPLIED]);
+    u64 d_pb = counter_delta_reset(cur.pass_bytes, rollup_base.pass_bytes);
+    u64 d_db = counter_delta_reset(cur.drop_bytes, rollup_base.drop_bytes);
 
     if (dur_s == 0 && (!force || (d_pass == 0 && d_drop == 0 && d_applied == 0)))
         return 0;
 
-    time_t wall = time(NULL);
-    struct tm utc;
-    char ts_buf[32] = "1970-01-01T00:00:00Z";
-    if (gmtime_r(&wall, &utc))
-        strftime(ts_buf, sizeof(ts_buf), "%Y-%m-%dT%H:%M:%SZ", &utc);
+    // Same "[YY-MM-DD HH:MM:SS]" local-time prefix as the main log so stats.log lines grep/merge alike.
+    char ts[24];
+    log_format_timestamp(time(NULL), ts, sizeof(ts));
 
     double cap_pct = ban_capacity > 0 ? ((double)active_bans * 100.0 / (double)ban_capacity) : 0.0;
 
-    char line[3072];
+    char line[STATS_LINE_BUF];
     size_t len = 0;
     buf_appendf(line, sizeof(line), &len,
-                "{\"ts\":\"%s\",\"dur_s\":%llu,\"pass\":%llu,\"drop\":%llu,\"rx_pass_b\":%llu,\"rx_drop_b\":%llu,"
-                "\"bans\":{\"active\":%llu,\"applied\":%llu,\"cap_pct\":%.1f},\"drops\":{",
-                ts_buf, (unsigned long long)dur_s, (unsigned long long)d_pass, (unsigned long long)d_drop,
+                "%s[ROLLUP] dur_s=%llu pass=%llu drop=%llu rx_pass_b=%llu rx_drop_b=%llu "
+                "bans_active=%llu bans_applied=%llu ban_cap_pct=%.1f",
+                ts, (unsigned long long)dur_s, (unsigned long long)d_pass, (unsigned long long)d_drop,
                 (unsigned long long)d_pb, (unsigned long long)d_db,
                 (unsigned long long)active_bans, (unsigned long long)d_applied, cap_pct);
 
@@ -1024,23 +970,22 @@ int stats_rollup_flush(int state_dir, int map_stats, int map_filter_stats, int m
         if (d_cnt[r] == 0) continue;
         const xdp_reason_meta_t *meta = xdp_reason_get_meta(r);
         if (meta->cat != STAT_CAT_DROP) continue;
-        buf_appendf(line, sizeof(line), &len, "%s\"%s\":%llu",
-                    first ? "" : ",", meta->name, (unsigned long long)d_cnt[r]);
+        buf_appendf(line, sizeof(line), &len, "%s%s:%llu",
+                    first ? " drops=" : ",", meta->name, (unsigned long long)d_cnt[r]);
         first = 0;
     }
-    buf_appendf(line, sizeof(line), &len, "}");
 
 #if defined(ENABLE_FILTERS) && (STATS_FILTER_TOP_N > 0)
-    if (cur_has_gen)
+    if (cur.has_filter)
     {
-        int same_gen = (rollup_has_gen && cur_gen == rollup_gen);
+        int same_gen = (rollup_base.has_filter && cur.filter_gen == rollup_base.filter_gen);
         typedef struct { u32 id; u64 cnt; } top_rule_t;
         top_rule_t top[STATS_FILTER_TOP_N];
         int ntop = 0;
         for (u32 idx = 0; idx < MAX_FILTERS; idx++)
         {
-            u64 base_v = same_gen ? rollup_filter_drop[idx] : 0;
-            u64 dv = cur_fdrop[idx] >= base_v ? (cur_fdrop[idx] - base_v) : cur_fdrop[idx];
+            u64 base_v = same_gen ? rollup_base.filter_drop[idx] : 0;
+            u64 dv = counter_delta_reset(cur.filter_drop[idx], base_v);
             if (dv == 0) continue;
             if (ntop == STATS_FILTER_TOP_N && dv <= top[STATS_FILTER_TOP_N - 1].cnt)
                 continue;
@@ -1054,31 +999,30 @@ int stats_rollup_flush(int state_dir, int map_stats, int map_filter_stats, int m
                 pos--;
             }
         }
-        if (ntop > 0)
-        {
-            buf_appendf(line, sizeof(line), &len, ",\"top_drop\":{");
-            for (int i = 0; i < ntop; i++)
-                buf_appendf(line, sizeof(line), &len, "%s\"#%u\":%llu",
-                            i ? "," : "", top[i].id, (unsigned long long)top[i].cnt);
-            buf_appendf(line, sizeof(line), &len, "}");
-        }
+        for (int i = 0; i < ntop; i++)
+            buf_appendf(line, sizeof(line), &len, "%s#%u:%llu",
+                        i ? "," : " top_drop=", top[i].id, (unsigned long long)top[i].cnt);
     }
 #endif
-    buf_appendf(line, sizeof(line), &len, "}\n");
+    // Always terminate the record, even if the body was truncated.
+    if (len + 1 >= sizeof(line)) len = sizeof(line) - 2;
+    line[len++] = '\n';
+    line[len] = '\0';
 
-    int fd = openat(state_dir, "stats.jsonl", O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0600);
+    int fd = openat(state_dir, "stats.log", O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (fd < 0) return -1;
     ssize_t wr = write(fd, line, len);
     int close_rc = close(fd);
     if (wr != (ssize_t)len || close_rc != 0) return -1;
 
     rollup_base_ms = now_ms;
-    memcpy(rollup_cnt, cur_cnt, sizeof(rollup_cnt));
-    rollup_ban_applied = cur_applied;
-    rollup_pass_bytes = cur_pb;
-    rollup_drop_bytes = cur_db;
-    rollup_has_gen = cur_has_gen;
-    rollup_gen = cur_gen;
-    memcpy(rollup_filter_drop, cur_fdrop, sizeof(rollup_filter_drop));
+    snapshot_copy_counters(&rollup_base, &cur);
+    if (cur.has_filter)
+    {
+        rollup_base.has_filter = 1;
+        rollup_base.filter_gen = cur.filter_gen;
+        memcpy(rollup_base.filter_allow, cur.filter_allow, sizeof(rollup_base.filter_allow));
+        memcpy(rollup_base.filter_drop, cur.filter_drop, sizeof(rollup_base.filter_drop));
+    }
     return 0;
 }

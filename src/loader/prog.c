@@ -1594,7 +1594,7 @@ int main(int argc, char *argv[])
             if (stats_rollup_flush(state_dir, map_stats, maps.filter_stats, maps.policy, cpus,
                                    last_active[0] + last_active[1], ban_cap_total, 0) != 0)
             {
-                log_msg(&cfg, 0, 1, "[WARNING] Failed to append stats rollup to stats.jsonl; retrying in 30s.");
+                log_msg(&cfg, 0, 1, "[WARNING] Failed to append stats rollup to stats.log; retrying in 30s.");
                 rollup_retry_ms = now_ms + 30000;
             }
             else

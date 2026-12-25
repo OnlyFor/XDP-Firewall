@@ -306,7 +306,7 @@ static FILE* get_log_fp(u64 now_ms)
     return log_sink.fp;
 }
 
-static void format_timestamp(time_t now, char* buf, size_t sz)
+void log_format_timestamp(time_t now, char* buf, size_t sz)
 {
     struct tm tm_val;
 
@@ -335,7 +335,7 @@ static void log_write_line_ex(FILE* pipe, int write_pipe, const char* log_path, 
 
     time_t now = time(NULL);
     char ts[24];
-    format_timestamp(now, ts, sizeof(ts));
+    log_format_timestamp(now, ts, sizeof(ts));
 
     if (need_pipe)
     {

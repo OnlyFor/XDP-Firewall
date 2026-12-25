@@ -1673,7 +1673,7 @@ static void test_stats_runtime_and_rollup(void)
     unlink(log_tmp);
     reset_stats_state();
 
-    // 4) Periodic JSONL delta rollup writes valid delta JSONL to state_dir/stats.jsonl.
+    // 4) Periodic delta rollup appends one timestamped [ROLLUP] line to state_dir/stats.log.
     char dir_tmp[] = P_tmpdir "/xdpfw-rollupdir-XXXXXX";
     assert(mkdtemp(dir_tmp) != NULL);
     int dfd = open(dir_tmp, O_RDONLY | O_DIRECTORY);
@@ -1685,18 +1685,18 @@ static void test_stats_runtime_and_rollup(void)
     mock_filter_stats[7].drop += 3;
     assert(stats_rollup_flush(dfd, 3, 5, 4, possible_cpus, 142, 16384, 1) == 0);
 
-    int jfd = openat(dfd, "stats.jsonl", O_RDONLY);
+    int jfd = openat(dfd, "stats.log", O_RDONLY);
     assert(jfd >= 0);
     memset(buf, 0, sizeof(buf));
     ssize_t jn = read(jfd, buf, sizeof(buf) - 1);
     assert(jn > 0 && buf[jn - 1] == '\n');
-    assert(strstr(buf, "\"ts\":\"") != NULL);
-    assert(strstr(buf, "\"dur_s\":") != NULL);
-    assert(strstr(buf, "\"bans\":{\"active\":142,\"applied\":0,\"cap_pct\":0.9}") != NULL);
-    assert(strstr(buf, "\"TCP_JUNK_PORT\":5") != NULL);
-    assert(strstr(buf, "\"top_drop\":{\"#8\":3}") != NULL);
+    assert(memchr(buf, '\n', (size_t)jn) == buf + jn - 1);
+    assert(buf[0] == '[' && strstr(buf, "][ROLLUP] dur_s=") != NULL);
+    assert(strstr(buf, " bans_active=142 bans_applied=0 ban_cap_pct=0.9") != NULL);
+    assert(strstr(buf, "TCP_JUNK_PORT:5") != NULL);
+    assert(strstr(buf, " top_drop=#8:3\n") != NULL);
     close(jfd);
-    unlinkat(dfd, "stats.jsonl", 0);
+    unlinkat(dfd, "stats.log", 0);
     close(dfd);
     rmdir(dir_tmp);
     stats_rollup_reset();
