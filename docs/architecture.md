@@ -157,12 +157,12 @@ Tune `OUTBOUND_UDP_UNCONN_CONFIRM_MS` (`1–1000`), set `OUTBOUND_UDP_UNCONN_BLO
 
 ## Ban Lifetime, Abuse Scoring and Statistics
 
-The default abuse counter (`map_abuse`) is separate from the port scan counter (`map_port_scan`). It combines TCP and UDP events per source IP across ports in a fixed 60-second window starting with the first scored packet. At 10 points it attempts a 1,800-second source ban across services.
+The default abuse counter (`map_abuse`) is separate from the port scan counter (`map_port_scan`). It combines TCP and UDP events per source IP across ports in a fixed 60-second window starting with the first scored packet, attempting a 1,800-second source ban across services at 10 points, and supports hot-reloading via `abuse_profile` in `xdpfw.conf`:
 
 | `abuse_profile` | Threshold | Window | Ban duration |
 |---|---:|---:|---:|
 | `relaxed` | 14 | 60 s | 600 s |
-| `balanced` | 10 | 60 s | 1,800 s |
+| `balanced` (default) | 10 | 60 s | 1,800 s |
 | `strict` | 6 | 120 s | 3,600 s |
 
 Changing the profile leaves active bans intact. When hot-reloading to a stricter threshold (e.g. `relaxed`/`balanced` → `strict`), the loader flushes `map_abuse`/`map_abuse6` before lowering the threshold so pre-existing lower-score peers are not banned immediately; keeping or relaxing the threshold retains existing score windows and tallies (for example, `strict` → `relaxed` keeps the prior 120 s window for existing entries). With abuse scoring enabled, the profile also sets the duration of new scan and junk bans where enabled.
@@ -207,7 +207,7 @@ The two scores live in separate LRU maps per address family. Eviction can discar
 
 Packets hitting an active ban drop before rule evaluation and leave the deadline unchanged. Concurrent automatic requests keep the longer deadline or an existing permanent ban. An explicit manual ban can replace either. After expiry, a new violation can start another ban before GC removes the old entry.
 
-The guard owner publishes the deadline and retires UDP admission and both IP grants before releasing the guard. Dynamic DROP rules with a positive block time, extreme handshake rates and confirmed unconnected UDP abuse can revoke grants even if the block write fails while holding the guard. A writer that cannot acquire the guard never revokes grants. A failed UDP attempt can retry while its claim still matches.
+The `map_ban_guard` owner publishes the deadline and retires UDP admission and both IP grants before releasing the guard. Dynamic DROP rules with a positive block time, extreme handshake rates and confirmed unconnected UDP abuse can revoke grants even if the block write fails while holding the guard. A writer that cannot acquire the guard never revokes grants. A failed UDP attempt can retry while its claim still matches.
 
 ### Statistics Accounting
 
@@ -231,7 +231,7 @@ Cumulative logs include the entries restored at startup. For example, `Bans (tot
 
 ## Map Sizing & BPF Internals
 
-### Map Sizing
+### Map Sizing & `MEM_TIER`
 
 Start with shared counters and measure on the deployment host. Per-CPU rate maps multiply value storage by the number of possible CPUs and change rate-limit semantics. Compare `memlock` in map FD information under `/proc/<loader-pid>/fdinfo`, counting each map ID once. Use `make MEM_TIER=auto|1g|2g|4g|high` (`auto` selects `1g` on hosts with `≤ 1.5 GiB` RAM) for general sizing and `block_max_entries` / `block6_max_entries` for the ban LRUs. Reducing capacity can evict active entries sooner. When `ENABLE_ALLOW_CACHE` is disabled, the two tuple maps request one entry each for CLI compatibility; IP shields retain their normal capacity.
 

@@ -8,7 +8,7 @@ Locate the verdict in the [packet flow](packet_flow.md), then check [callers and
 
 ## `[STATS]` Periodic Summary Format
 
-Every `stdout_update_time` ms (default `10000` ms), the daemon prints a single-line summary unless `no_stats = true` or all tracked counters (including policy generation and active ban count) are unchanged since the previous interval:
+Every `stdout_update_time` ms (default `10000` ms), the daemon prints a single-line summary unless `no_stats = true`. Interactive TTYs always redraw; non-TTY stdout and `log_file` skip unchanged lines in cumulative mode (`stats_per_second = false`, tracking counters, policy generation, and active bans), while per-second mode (`stats_per_second = true`) skips only the initial baseline sample and consecutive all-zero idle intervals:
 
 ```text
 [26-12-23 09:01:22][STATS] up=8h00m  |  Allowed: 220611(ALLOW_CACHE:41408,OUTBOUND:156136,OUTBOUND_UNCONN:20572,FILTER_ALLOW:1746[#26:737,#36:375],ARP_ALLOW:661,NDP_ALLOW:88)  |  Dropped: 531307  |  Passed: 43(TCP_ORPHAN_ACK:38,CLOSED_PORT:5)  |  RX: pass=194.4 MiB drop=30.8 MiB  |  IP: v4(pass=195000,drop=65000) v6(pass=24905,drop=3677)  |  Drops: BLOCK=47151(BLOCK_MAP:47151) L2=462630(ARP_FILTER:462630) L3=855(L3_NOT_MY_IP:12,L3_MCAST_BCAST:829,L3_PROTO:14) ICMP=2919(...) TCP=5686(...) UDP=108(...) FILTER=11958(FILTER_DROP:11727,FILTER_SHIELDED:19,ABUSE_STRIKE:212)[#45:5778,#44:5760]  |  Bans (total) active=142(0.9%) total=12423 restored=105 applied=12318 cancelled=0
@@ -135,7 +135,7 @@ All reason display names map 1:1 to `XDP_REASON_TABLE` in [`src/common/reasons.h
 | `TCP_PORT0` | Zero source or destination port. |
 | `TCP_MCAST_DST` | Multicast or limited-broadcast destination. |
 | `TCP_JUNK_PORT` | Destination port matched `TCP_JUNK_PORTS` (triggers junk ban). |
-| `TCP_SYN_COMBO` | Illegal flag combination with SYN (e.g. `SYN+FIN`, `SYN+RST`). |
+| `TCP_SYN_COMBO` | Illegal flag combination with SYN (e.g. `SYN+FIN`, `SYN+RST`, `SYN+URG`). |
 | `TCP_SYNACK_REFLECT` | Inbound `SYN+ACK` outside `OUTBOUND_PORT_MIN..MAX`. |
 | `TCP_BAD_SYN` | Pure SYN with zero window or source port in `TCP_SYN_SPOOF_SPORTS` (triggers junk ban), or missing/malformed options, `MSS < 256`, SACK data block, or missing modern TCP option (`+3` abuse). |
 | `TCP_SYN_DATA` | Pure SYN carrying payload without a valid TFO cookie (`+3` abuse). |

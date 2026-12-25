@@ -43,7 +43,7 @@ XDP Firewall 在 Linux 宿主机的网络协议栈最早入口（XDP 驱动层�
 | **TCP ACK / Window 扫描与孤儿洪水** | `nmap -sA/-sW/-sM`、伪造 ACK/RST 洪水 | **✅ 全覆盖（Stage 7）** — `bpf_skc_lookup_tcp` 拦截（偶发 ACK 走 100 PPS 预算，超预算及非 ACK 流量（含伪造 RST/FIN）记 `+2` 分） |
 | **SYN+ACK 反射与 SYN 洪水** | 反射 SYN+ACK、异常 AccECN、SYN Flood | **✅ 全覆盖（Stage 5 + 7）** — 拦截非 `42000-43999` 全部 SYN+ACK；全局 2k PPS + 单 IP 15/40/200 PPS + SYN Cookie 感知 |
 | **UDP 反射放大与协议端口探测** | DNS/NTP/SSDP/Memcached 放大、UDP 443/51820 探测 | **✅ 全覆盖（Stage 6）** — `UDP_AMP_*`、`UDP_JUNK_PORTS`、QUIC v1/v2（443）与 WireGuard（51820）粗筛（非法记 `+3` 分） |
-| **跨协议慢速/混合端口扫描** | 10 分钟内跨 TCP/UDP 扫多个端口 | **✅ 全覆盖（Stage 7）** — `PORT_SCAN`（600s 内 ≥ 3 个不同的可计分目的端口即封，TCP/UDP 共享） |
+| **跨协议慢速/混合端口扫描** | 10 分钟内跨 TCP/UDP 扫多个端口 | **✅ 全覆盖（Stage 7）** — `PORT_SCAN`（600s 内 `≥ 3` 个不同的可计分目的端口即封，TCP/UDP 共享） |
 | **建连后带宽 / 包速率洪水** | 已建连发垃圾流打满网卡 | **✅ 全覆盖（Fast Path → Stage 7）** — 超过 `ALLOW_CACHE_MAX_*` 踢出缓存并回落 Stage 7 触发 `flow_*`/`ip_*` 限速或封禁 |
 | **非法 SNI / IP 直连 HTTPS / WAF 拒连** | 扫证书、NGINX `return 444`、TLS Alert 拒握 | **✅ 全覆盖（`sock_ops`）** — `ENABLE_ABUSE_EMPTY_CONN`（`acked <= 16 B`）自动提权至 Stage 2 `map_block` |
 | **L7 密码爆破 / 慢速应用层滥用** | SSH 爆破、HTTP 404 扫目录、Slowloris | **⚠️ L7 边界（联动闭环）** — 由 `sshd`/NGINX + `Fail2Ban`/`CrowdSec` 通过 `return 444`、`iptables DROP`（自动触发 `HALF_SYN` 提权）或 `xdpfw-add -m 2` 下沉封禁 |

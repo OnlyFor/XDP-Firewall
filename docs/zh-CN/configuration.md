@@ -180,7 +180,7 @@ filters = (
 * **`ENABLE_SOCKOPS` 自动汇总**：只要 `ENABLE_ABUSE_HALF_SYN`、`ENABLE_ABUSE_EMPTY_CONN`、`ENABLE_OUTBOUND_ALLOW_IP_SHIELD` 任一开启即自动编译挂载 `xdpfw_sockops`，单独关闭某项不会连带停用其余功能。注意 `ENABLE_ABUSE_HALF_SYN` 与 `ENABLE_ABUSE_EMPTY_CONN` 均要求 `ABUSE_STRIKE_THRESHOLD >= 2`（且 `ENABLE_ABUSE_HALF_SYN` 另需 `ENABLE_TCP_INBOUND_SOCK_CHECK` 与 `ENABLE_ALLOW_CACHE`），因此将 `ABUSE_STRIKE_THRESHOLD` 设为 `< 2` 会同时关闭这两项异常 `sock_ops` 钩子（即使权重仍非零）。
 * **XDP 挂载模式自动回退**：默认先试 `DRV/native`，失败自动回退 `SKB/generic` 并通过 `log_msg()` 记录真实 errno；卸载时严格按每张网卡实际记录的模式执行。
 * **IPv6 `fe80::` 自动补全**：`my_ip6s` 非空且有空位时自动补入目标网卡的链路本地地址（不参与手填地址匹配校验）。
-* **封禁表自适应 GC**：启动首次扫描延迟按恢复占用率分级（`<80%` 为 `60s`、`80%` 为 `5s`、`90%` 为 `1s`、`95%` 立即扫描）；运行期单轮内分批间隔为 `100ms`（常态）或 `50ms`（高压），轮间休眠在 `<80%` 时为 `60s`、`>=80%` 时为 `1s`（GC 出错退避 `5s`，压力回落带 5% 迟滞，阈值 `75%`/`85%`/`90%`）。
+* **封禁表自适应 GC**：启动首次扫描延迟按恢复占用率分级（`<80%` 为 `60s`、`80%` 为 `5s`、`90%` 为 `1s`、`95%` 立即扫描）；运行期单轮内分批间隔为 `100ms`（常态）或 `50ms`（高压），轮间休眠在 `<80%` 时为 `60s`、`>=80%` 时为 `1s`（高压时 GC 出错退避 `5s`，空闲时仍为 `60s`，压力回落带 5% 迟滞，阈值 `75%`/`85%`/`90%`）。
 * **死规则自动剪枝**：发布时自动跳过 Stage 1/5/6 不可达或被前序规则完全遮蔽的规则，日志与 `[STATS]` 保留原始规则编号。
 * **日志样式、采样节流与自动轮转重开**：
   * `[STATS]` 按 `STATS_FILTER_TOP_N`（默认 `8`）降序内联展开 `FILTER_ALLOW[#i:N]` / `FILTER_DROP[#i:N]`（缓冲区大小编译期按比例自动派生；规则翻代自动清零非活跃 `map_filter_stats` bank 统计）。

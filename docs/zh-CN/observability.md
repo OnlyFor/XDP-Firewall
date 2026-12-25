@@ -8,7 +8,7 @@
 
 ## `[STATS]` 周期统计展示格式
 
-每隔 `stdout_update_time` 毫秒（默认 `10000` ms），只要未开启 `no_stats = true` 且计数（含规则代次与活跃封禁数）发生变化，守护进程就会输出一行 `[STATS]` 汇总：
+每隔 `stdout_update_time` 毫秒（默认 `10000` ms），只要未开启 `no_stats = true`，守护进程就会输出一行 `[STATS]` 汇总。交互式 TTY 始终刷新；非 TTY 标准输出与 `log_file` 在累计模式（`stats_per_second = false`）下若全部跟踪计数、规则代次与活跃封禁数均无变化则跳过，在速率模式（`stats_per_second = true`）下仅跳过首次基线采样与连续全零的空闲周期：
 
 ```text
 [26-12-23 09:01:22][STATS] up=8h00m  |  Allowed: 220611(ALLOW_CACHE:41408,OUTBOUND:156136,OUTBOUND_UNCONN:20572,FILTER_ALLOW:1746[#26:737,#36:375],ARP_ALLOW:661,NDP_ALLOW:88)  |  Dropped: 531307  |  Passed: 43(TCP_ORPHAN_ACK:38,CLOSED_PORT:5)  |  RX: pass=194.4 MiB drop=30.8 MiB  |  IP: v4(pass=195000,drop=65000) v6(pass=24905,drop=3677)  |  Drops: BLOCK=47151(BLOCK_MAP:47151) L2=462630(ARP_FILTER:462630) L3=855(L3_NOT_MY_IP:12,L3_MCAST_BCAST:829,L3_PROTO:14) ICMP=2919(...) TCP=5686(...) UDP=108(...) FILTER=11958(FILTER_DROP:11727,FILTER_SHIELDED:19,ABUSE_STRIKE:212)[#45:5778,#44:5760]  |  Bans (total) active=142(0.9%) total=12423 restored=105 applied=12318 cancelled=0
@@ -63,7 +63,7 @@
 | `[ICMP_RL <id>:<NAME>]` | Stage 7 单 IP ICMP 限速封禁（仅当 `ICMP_IP_BLOCK_TIME > 0` 时产生） | 显示 `ICMP PPS` 与 `Block Time`。 |
 | `[UDP_UNCONN_RL <id>:<NAME>]` | 未连接出站 UDP 双窗口确认超 Tier 2 硬限封禁（`OUTBOUND_UDP_UNCONN_BLOCK_IP_*`） | 显示 `IP PPS [PPS/BPS limit]` 与 `Block Time`（默认 `300s`）。 |
 | `[PORT_SCAN <id>:<NAME>]` | 跨协议端口扫描达阈值（`PORT_SCAN_STRIKES`，默认 600s 内 3 个不同端口） | 显示 `Strikes` 与 `Block Time`（随 `abuse_profile` 联动）。 |
-| `[ABUSE <id>:<NAME>]` | 综合异常积分达到 `abuse_profile` 阈值 | 显示 `Score` 与 `Block Time`。注意：由 `sock_ops` 空连满阈值延迟落盘时，日志中的协议/端口为**实际触发封禁的报文**的信息。 |
+| `[ABUSE <id>:<NAME>]` | 综合异常积分达到 `abuse_profile` 阈值 | 显示 `Score` 与 `Block Time`。注意：由 `sock_ops` 空连满阈值延迟落盘时，日志中的协议/端口为在 Stage 7 实际触发待落盘封禁的**符合条件报文**的信息。 |
 
 > 所有 ringbuf 事件标签前在任意 `verbose` 值（包括 `verbose = 0`）下均固定带有 `[0]` 前缀；`[1]` 等更高级别前缀仅出现在 `verbose >= req_lvl` 时的常规守护进程 `log_msg(..., req_lvl, ...)` 日志中。
 
@@ -135,7 +135,7 @@
 | `TCP_PORT0` | 源端口或目的端口为 0。 |
 | `TCP_MCAST_DST` | 组播或受限广播目的地址。 |
 | `TCP_JUNK_PORT` | 目的端口命中 `TCP_JUNK_PORTS`（触发垃圾端口封禁）。 |
-| `TCP_SYN_COMBO` | 含 SYN 的非法标志组合（如 `SYN+FIN`、`SYN+RST`）。 |
+| `TCP_SYN_COMBO` | 含 SYN 的非法标志组合（如 `SYN+FIN`、`SYN+RST`、`SYN+URG`）。 |
 | `TCP_SYNACK_REFLECT` | 目的端口不在 `OUTBOUND_PORT_MIN..MAX` 的入站 `SYN+ACK`。 |
 | `TCP_BAD_SYN` | 纯 SYN 零窗口或源端口命中 `TCP_SYN_SPOOF_SPORTS`（直接触发垃圾端口封禁）；或缺失/畸形选项、`MSS < 256`、带 SACK 数据块、缺少现代 TCP 选项（记 `+3` 异常分）。 |
 | `TCP_SYN_DATA` | 无合法 TFO Cookie 却携带载荷的纯 SYN（记 `+3` 异常分）。 |

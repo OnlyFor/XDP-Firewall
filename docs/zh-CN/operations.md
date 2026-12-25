@@ -38,7 +38,7 @@
 | **硬错误（直接拒绝）** | 非零 | 拒绝加载（重载失败保留旧策略） | 拒绝写入与保存 | 语法/类型/未知字段错误、负数 `block_time`/`allow_time`、双栈方向不对称、非法 IP/CIDR/端口、超 `MAX_FILTERS`（守护进程启动/重载遇到 `my_ips`/`my_ip6s` 零匹配同样硬失败，仅链路本地/无地址时启动返回 `75` 重试；`--audit` 逐条报 `[WARNING]` 并返回非零） |
 | **死规则（自动剪枝跳过）** | 非零（`[WARNING]` + `[INFO]`） | 发布时自动跳过、不写入 BPF 表，其余规则保留原始编号 | **直接拒绝**（防新加规则静默失效） | 被前序规则完全覆盖（shadowed）、仅匹配 Stage 1 bogon、端口全部落在 `TCP_JUNK_PORTS`/`UDP_JUNK_PORTS`/`UDP_AMP_*` 或纯 SYN `TCP_SYN_SPOOF_SPORTS`、Stage 5 必拒的 TCP flags（如 `SYN+FIN`）、`max_ttl=0` 或纯零端口 |
 | **仅 `[WARNING]`** | 非零 | 放行加载（记录告警） | 放行（记录告警） | Stage 7 `filters` 为空或全部禁用（默认放行）、端口与 `JUNK_PORTS` 部分重叠、`my_ips`/`my_ip6s` 部分地址缺失、`dst_ip` 不在本机地址中、ICMP 写 `allow_time > 0`、`ALLOW` 限速高于 `ALLOW_CACHE_MAX_*`、末尾 `block_time > 0` 缺少 `42000-43999` UDP 兜底或缺少 ICMP ALLOW、宿主机 TCP `LISTEN` 或未连接 UDP 端口落入 `OUTBOUND_PORT_MIN..MAX` |
-| **仅 `[INFO]`** | `0` | 放行加载（出站 sysctl 不合规会在守护进程启动时硬失败） | 放行（不检查出站 sysctl） | 通用 `DROP` 设 `0 < block_time < PORT_SCAN` 封禁时长（建议改为 `block_time = 0`）、末尾 `block_time > 0` 缺少可选 `42000-43999` TCP 兜底、仅有选择性 `ALLOW` 而无末尾全量 `DROP`（默认放行提示）、全部启用规则均被剪枝为死规则的默认放行汇总提示（与每条死规则的 `[WARNING]` 配对）、`QUIC_UDP_PORTS` 同时放行缓存 TCP/UDP 的 HTTP/3 竞速提示、已检测到出站 UDP 兜底确认、宿主机出站 sysctl 尚未达标（启动时由 `xdpfw-port-tune` 自动校准） |
+| **仅 `[INFO]`** | `0` | 放行加载（出站 sysctl 不合规会在守护进程启动时硬失败） | 放行（不检查出站 sysctl） | 通用 `DROP` 设 `0 < block_time < PORT_SCAN` 封禁时长（建议改为 `block_time = 0`）、末尾 `block_time > 0` 缺少可选 `42000-43999` TCP 兜底、仅有选择性 `ALLOW` 而无末尾全量 `DROP`（默认放行提示）、全部启用规则均被剪枝为死规则的默认放行汇总提示（与每条死规则的 `[WARNING]` 配对）、`QUIC_UDP_PORTS` 同时放行缓存 TCP/UDP 的 HTTP/3 竞速提示、`WG_UDP_PORTS` 在启用 `ENABLE_WG_PREFILTER` 时的 UDP ALLOW 提示、兜底 DROP 前存在全类型/全 code ICMPv4/ICMPv6 ALLOW 提示、已检测到出站 UDP 兜底确认、宿主机出站 sysctl 不可读或尚未达标（启动时由 `xdpfw-port-tune` 自动校准）、`ENABLE_SOCKOPS` 下 `/sys/fs/cgroup` 非 `cgroup2fs` 降级提示、`xdp_prog.o` 尚未可读提示（需先 `make install`） |
 
 ## 常见误伤 / 冲突场景与调参表
 
@@ -63,7 +63,7 @@
 
 升级时请同时重新编译并安装 `xdpfw`、`xdpfw-add`、`xdpfw-del` 与 `xdp_prog.o`，再重启服务（CLI 打开 pinned map 时会严格校验 ABI 大小）。
 
-`make install` 会保留已存在的 `/etc/systemd/system/xdpfw.service` 和 `/etc/logrotate.d/xdpfw`，若与仓库 [`other/xdpfw.service`](../../other/xdpfw.service) 或 [`other/xdpfw.logrotate`](../../other/xdpfw.logrotate) 不一致会打印 `[WARNING]`（可传 `sudo make install FORCE_UNIT=1` 显式覆盖 unit）。更新 unit 后请执行 `systemctl daemon-reload`。
+`make install` 会保留已存在的 `/etc/systemd/system/xdpfw.service` 和 `/etc/logrotate.d/xdpfw`，若与仓库 [`other/xdpfw.service`](../../other/xdpfw.service) 或 [`other/xdpfw.logrotate`](../../other/xdpfw.logrotate) 不一致会打印 `[WARNING]`（可传 `sudo make install FORCE_UNIT=1` 显式覆盖 unit）。更新 unit 后请在重启服务前执行 `systemctl daemon-reload`。
 
 * **崩溃兜底**：unit 使用 `RuntimeDirectory=xdpfw` 与 `ExecStopPost=/usr/bin/xdpfw --cleanup-service`，仅在异常崩溃或卸载不完整时按 `stats_map_id` 精确清理。
 * **`sock_ops` 链接固定**：挂载成功后 `xdpfw_sockops` 固定在 `/sys/fs/bpf/xdpfw/sockops_link_<stats_map_id>`（不受 `pin_maps` 控制）。启动后可通过 `systemctl status xdpfw` 检查是否存在 `sock_ops disabled`，并通过 `journalctl -u xdpfw -b` 排查启动告警。
@@ -81,8 +81,8 @@
 ### 控制面安全与崩溃自愈设计
 
 * **基于 `INVOCATION_ID` + `stats_id` 的精准实例归属**：挂载 XDP **前**即在 root 独占的 `/run/xdpfw/$INVOCATION_ID` 记录本次独有的 `stats_id`、全部 pinned map ID 与解析后的目标网卡索引（挂载完成后再以实际挂载索引刷新）。即使进程被 `SIGKILL`/OOM 强杀，`ExecStopPost=/usr/bin/xdpfw --cleanup-service` 也会通过 `bpf_obj_get_info_by_fd()` 精确比对内核对象 ID，**只清理属于本次崩溃实例的 XDP 程序、pinned map 与 `sockops_link_*`**，绝不误拆同机其他 XDP 程序或新启动实例。
-* **CLI 先撤后发 `map_policy`、ABI 校验与两阶段原子落盘**：`pin_maps_for_cli()` 正向发布时**最后** pin `map_policy`、反向清理时**最先**撤下 `map_policy`，杜绝 CLI 读到“新 selector 配旧表”；CLI 打开所有 pinned map 时均严格校验 `type / key_size / value_size / max_entries` 防止跨版本写坏内核态；所有写入进程共享 `/run/xdpfw.lock` 全局文件锁，CLI `--save` 先将同目录 `mkstemp` 临时文件写完（保留属主/权限）并 `fsync`，确认磁盘可写后再更新在线 pinned map，最后原子 `rename`（保留符号链接）并 `fsync` 目录，确保磁盘满或无权限时完全不动内核态且绝不截断在线配置。
-* **封禁快照的双时钟换算（`CLOCK_MONOTONIC` ↔ `CLOCK_REALTIME`）**：内核态过期时间使用单调时钟（免疫 NTP 时间跳变）；落盘快照时换算为墙钟时间戳，跨重启恢复时若检测到时钟回拨会自动跳过可疑临时封禁并告警（永久封禁不受影响）。
+* **CLI 先撤后发 `map_policy`、ABI 校验与两阶段原子落盘**：`pin_maps_for_cli()` 正向发布时**最后** pin `map_policy`、反向清理时**最先**撤下 `map_policy`，杜绝 CLI 读到“新 selector 配旧表”；CLI 打开所有 pinned map 时均严格校验 `type / key_size / value_size / max_entries` 防止跨版本写坏内核态；所有写入进程共享 `/run/xdpfw.lock` 全局文件锁，CLI `--save` 先将同目录 `mkstemp` 临时文件写完（`fchown`/`fchmod` 保留属主与权限）并 `fsync`，确认磁盘可写后再更新在线 pinned map，最后原子 `rename`（保留符号链接）并 `fsync` 目录，确保磁盘满或无权限时完全不动内核态且绝不截断在线配置。
+* **封禁快照的双时钟换算（`CLOCK_MONOTONIC` ↔ `CLOCK_REALTIME`）**：内核态过期时间使用单调时钟（免疫 NTP 时间跳变）；落盘快照时在文件首行写入单个 `# xdpfw-blocks-v2 <boot_id> <mono> <wall>` 锚点头，每条记录仍保存原始 `CLOCK_MONOTONIC` 截止时间，跨重启恢复时按 `CLOCK_REALTIME` 流逝时间重算期限（若检测到时钟回拨或期限早于锚点则自动跳过可疑临时封禁并告警，永久封禁不受影响）。
 
 ## `xdpfw` 命令行参数
 
@@ -119,6 +119,7 @@
 | `-d, --ip` | `-d 192.168.1.0/24` | 模式 1/2/4 的目标 IP 或 CIDR。 |
 | `-v, --v6` | `-v` | 模式 2 或 `xdpfw-del` 模式 4 使用 IPv6。 |
 | `-p, --prefix-stats` | `-p` | 仅用于 `xdpfw-del -m 3`：按活跃单 IP 封禁数统计前 10 个 IPv4 `/24` 网段密度（`active / 256`）。 |
+| `-h, --help` | `-h` | 打印帮助信息。 |
 
 ### `xdpfw-add` 规则与封禁选项
 
@@ -179,8 +180,8 @@ sudo xdpfw-del -m 3 --prefix-stats
 ### XDP 能联动下游防火墙或应用层拒连（NGINX 444、Fail2Ban、`iptables`/`nftables`/`ufw`/WAF 等）吗？
 可以——XDP 无需解密应用层载荷，两套互补的 `sock_ops` 机制就能把**任意**本地防火墙、反代、WAF 或 IPS 触发的持续拒连自动提权到 Stage 2 XDP 封禁：
 
-* **应用层直接断连 / 极短回包（`ENABLE_ABUSE_EMPTY_CONN`）**：任何反代、WAF 或服务只要在被动 TCP 连接上以“0 字节请求或服务端已确认回复 ≤ 16 字节”结束连接（例如 NGINX `return 444` 为 0 字节、TLS Alert 拒握如 `ssl_reject_handshake` 仅 7 字节，而正常 HTTP/TLS/SSH/SMTP 首包回复均在 20–100+ 字节以上；详见 [架构文档](architecture.md#sock_ops-回调机制)），就会被 `sock_ops` `BPF_TCP_CLOSE` 计 `+2` 分（2s 冷却）。达阈值时撤销入站盾与 UDP 准入。后续报文到达[阶段 7.5A](packet_flow.md) 且积分仍达阈值时才尝试封禁，成功新增或延长封禁后才尝试写 `[ABUSE]` 日志。
-* **宿主机防火墙 / IPS 丢包或拒绝（`ENABLE_ABUSE_HALF_SYN`）**：XDP 在 Netfilter `INPUT` 之前执行，由 `iptables`/`nftables`/`ipset`/`ufw`/`firewalld` 或 Fail2Ban 下发的拦截规则只要在握手前丢弃或拒绝发往 `allow_time > 0` 监听端口的纯 SYN，就会导致 `BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB` 永不退还 XDP 侧的 `+2` 半连接分（3s 冷却）——对方重试几次后即自动提权到 Stage 2 XDP 封禁，把后续丢包直接卸载到网卡驱动层。（前提是对应 ALLOW 规则开启了 `allow_time > 0` 且未命中显式 `src_ip` 白名单；Fail2Ban/CrowdSec 亦可直接调用 `xdpfw-add -m 2` 实现首包即封。）
+* **应用层直接断连 / 极短回包（`ENABLE_ABUSE_EMPTY_CONN`，由 `src/common/config.h` 中 `ABUSE_WEIGHT_EMPTY_CONN > 0` 派生）**：任何反代、WAF 或服务只要在被动 TCP 连接上以“0 字节请求或服务端已确认回复 `<= 16` 字节”结束连接（例如 NGINX `return 444` 为 0 字节、TLS Alert 拒握如 `ssl_reject_handshake` 仅 7 字节，而正常 HTTP/TLS/SSH/SMTP 首包回复均在 20–100+ 字节以上；详见 [架构文档](architecture.md#sock_ops-回调机制)），就会被 `sock_ops` `BPF_TCP_CLOSE` 计 `+2` 分（2s 冷却）。达阈值时撤销入站盾与 UDP 准入。后续报文到达[阶段 7.5A](packet_flow.md) 且积分仍达阈值时才尝试封禁，成功新增或延长封禁后才尝试写 `[ABUSE]` 日志。
+* **宿主机防火墙 / IPS `DROP` 或 `REJECT`（`ENABLE_ABUSE_HALF_SYN`，由 `src/common/config.h` 中 `ABUSE_WEIGHT_HALF_SYN > 0` 派生）**：XDP 在 Netfilter `INPUT` 之前执行，由 `iptables`/`nftables`/`ipset`/`ufw`/`firewalld` 或 Fail2Ban 下发的拦截规则只要在握手前丢弃或拒绝发往 `allow_time > 0` 监听端口的纯 SYN，就会导致 `BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB` 永不退还 XDP 侧的 `+2` `HALF_SYN` 半连接分（3s 冷却）——对方重试几次后即自动提权到 Stage 2 XDP 封禁，把后续丢包直接卸载到网卡驱动层。（前提是对应 ALLOW 规则开启了 `allow_time > 0` 且未命中显式 `src_ip` 白名单；Fail2Ban/CrowdSec 亦可直接调用 `xdpfw-add -m 2` 实现首包即封。）
 
 ### 防火墙会跟踪连接状态吗？
 出站旁路与入站校验会直接查询宿主机内核 socket（`bpf_skc_lookup_tcp` / `bpf_sk_lookup_udp`），并用 BPF Map 维护带过期时间的缓存、护盾、封禁与速率窗口；但不对转发/DNAT 流量重建连接状态。

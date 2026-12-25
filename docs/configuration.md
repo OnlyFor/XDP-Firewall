@@ -46,7 +46,7 @@ XDP Firewall uses two configuration layers:
 | Name | Type | Default | Description |
 | ---- | ---- | ------- | ----------- |
 | `enabled` | bool | `true` | Whether the rule is enabled. |
-| `log` | bool | `false` | Request rule events for eligible matches (cache hits skip; non-blocking DROPs and ALLOWs are sampled). |
+| `log` | bool | `false` | Request rule events for eligible matches (cache hits skip; `block_time = 0` DROPs and ordinary ALLOWs sample at most 1 event/sec/rule). |
 | `action` | int | `1` | `0` drops the packet; `1` allows/passes the packet. |
 | `block_time` | int | `0` | DROP only. Seconds to request a source ban (`0`–`16,777,215`, i.e. 24-bit max ≈ 194 days). `0` (default) disables a direct ban; independent `PORT_SCAN` detection can still apply. |
 | `allow_time` | int | `0` | ALLOW only. Seconds to cache eligible TCP or UDP flows (`0`–`65,535`). `0` disables caching. |
@@ -180,8 +180,8 @@ At build time, `Makefile` inspects `/proc/meminfo` (`MemTotal`) and selects a BP
 * **`ENABLE_SOCKOPS` auto-aggregation**: `xdpfw_sockops` is compiled and attached whenever any of `ENABLE_ABUSE_HALF_SYN`, `ENABLE_ABUSE_EMPTY_CONN`, or `ENABLE_OUTBOUND_ALLOW_IP_SHIELD` is active; disabling one never silently disables the others. Note that both `ENABLE_ABUSE_HALF_SYN` and `ENABLE_ABUSE_EMPTY_CONN` require `ABUSE_STRIKE_THRESHOLD >= 2` (and `ENABLE_ABUSE_HALF_SYN` also requires `ENABLE_TCP_INBOUND_SOCK_CHECK` and `ENABLE_ALLOW_CACHE`), so setting `ABUSE_STRIKE_THRESHOLD < 2` disables both abuse `sock_ops` hooks regardless of their weights.
 * **XDP attach fallback**: Tries `DRV/native` first and falls back automatically to `SKB/generic` (logging the native failure errno via `log_msg()`), remembering each interface's active mode for clean detach.
 * **IPv6 link-local auto-completion**: When `my_ip6s` is nonempty and has free slots, link-local `fe80::` addresses on target interfaces are automatically added (without counting toward manual-address validation).
-* **Adaptive ban GC**: Startup initial sweep delay scales by restored occupancy (`<80%`: `60s`, `80%`: `5s`, `90%`: `1s`, `95%`: immediate); at runtime, batches run every `100ms` (idle) or `50ms` (under pressure), and inter-round sleep is `60s` below `80%` or `1s` at `>=80%` (`5s` backoff on GC error, with 5% downward hysteresis at `75%`/`85%`/`90%`).
-* **Dead-rule auto-pruning**: Unreachable or shadowed rules are skipped during bank publication while preserving original rule indices in logs and `[STATS]`.
+* **Adaptive ban GC**: Startup initial sweep delay scales by restored occupancy (`<80%`: `60s`, `80%`: `5s`, `90%`: `1s`, `95%`: immediate); at runtime, batches run every `100ms` (idle) or `50ms` (under pressure), and inter-round sleep is `60s` below `80%` or `1s` at `>=80%` (`5s` backoff on GC error under pressure, `60s` when idle, with 5% downward hysteresis at `75%`/`85%`/`90%`).
+* **Dead-rule auto-pruning**: Unreachable (Stage 1/5/6) or shadowed rules are skipped during bank publication while preserving original rule indices in logs and `[STATS]`.
 * **Log styling, sampling & rotation**:
   * `[STATS]` expands top `STATS_FILTER_TOP_N` (default `8`) rules in descending hit order inline as `FILTER_ALLOW[#i:N]` / `FILTER_DROP[#i:N]` (buffer sizes scale automatically at compile time; inactive `map_filter_stats` bank is cleared on policy switch).
   * Event logs use a 64 KiB buffer flushed every `stdout_update_time` and drain up to 4,096 queued events before orderly shutdown; `block_time = 0` DROPs and ordinary ALLOWs auto-sample at most 1 event/sec/rule.

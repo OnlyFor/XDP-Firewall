@@ -197,9 +197,9 @@ struct
     __type(value, filter_stats_t);
 } map_filter_stats SEC(".maps");
 
-// Explicit src_ip / src_ip6 ALLOW prefixes extracted from filters; read-only in BPF.
-// Checked only in the auto-ban slow path (block_src{4,6}_with_log) so trusted
-// management/allowlisted sources cannot be auto-banned by Stage 5/6 prefilters.
+// Explicit rate-free src_ip / src_ip6 ALLOW prefixes extracted from live filters; read-only in BPF.
+// Checked on abuse/scan strike entry, in the auto-ban slow path (block_src{4,6}_with_log),
+// and on generic dynamic DROPs (!rule->has_src_ip) so trusted management sources are never auto-banned.
 struct
 {
     __uint(type, BPF_MAP_TYPE_LPM_TRIE);
