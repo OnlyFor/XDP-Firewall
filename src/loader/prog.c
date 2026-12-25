@@ -450,6 +450,7 @@ typedef struct
 {
     int stats, filter_stats, filters, policy, ranges, abuse_cfg;
     int abuse[2];
+    int trusted[2];
     int block[2], guard[2];
     u32 capacity[2];
     int my_ip, arp, my_ip6, ndp;
@@ -502,14 +503,22 @@ static int prepare_policy(struct xdp_program *prog, policy_maps_t *m, const conf
     m->stats = prepare_map(prog, "map_stats", BPF_MAP_TYPE_PERCPU_ARRAY, sizeof(u32), sizeof(stats_t), 1);
     if (m->stats < 0) return -1;
     m->filter_stats = -1;
+    m->trusted[0] = -1;
+    m->trusted[1] = -1;
 #ifdef ENABLE_FILTERS
     m->filters = prepare_map(prog, "map_filters", BPF_MAP_TYPE_ARRAY, sizeof(u32), sizeof(filter_t), 2 * MAX_FILTERS);
     m->policy = prepare_map(prog, "map_policy", BPF_MAP_TYPE_ARRAY, sizeof(u32), sizeof(u32), 1);
     m->filter_stats = prepare_map(prog, "map_filter_stats", BPF_MAP_TYPE_PERCPU_ARRAY, sizeof(u32), sizeof(filter_stats_t), 2 * MAX_FILTERS);
-    if (m->filters < 0 || m->policy < 0 || m->filter_stats < 0) return -1;
+    m->trusted[0] = prepare_map(prog, PEER_PIN(trusted_ip, 0), BPF_MAP_TYPE_LPM_TRIE, sizeof(lpm_trie_key_t), sizeof(u8), MAX_FILTERS);
+    if (m->filters < 0 || m->policy < 0 || m->filter_stats < 0 || m->trusted[0] < 0) return -1;
+#ifdef ENABLE_IPV6
+    m->trusted[1] = prepare_map(prog, PEER_PIN(trusted_ip, 1), BPF_MAP_TYPE_HASH, sizeof(u128), sizeof(u8), MAX_FILTERS);
+    if (m->trusted[1] < 0) return -1;
+#endif
 #else
     if (bpf_object__find_map_by_name(get_bpf_obj(prog), "map_filters")) return -1;
     if (bpf_object__find_map_by_name(get_bpf_obj(prog), "map_filter_stats")) return -1;
+    if (bpf_object__find_map_by_name(get_bpf_obj(prog), PEER_PIN(trusted_ip, 0))) return -1;
 #endif
 #ifdef ENABLE_IP_RANGE_DROP
     m->ranges = prepare_map(prog, "map_range_drop", BPF_MAP_TYPE_LPM_TRIE, sizeof(lpm_trie_key_t), sizeof(u64), MAX_IP_RANGES);
@@ -609,6 +618,7 @@ static int apply_policy(policy_maps_t *m, config__t *next, config__t *old)
     int v4_done = 0, v6_done = 0;
 #ifdef ENABLE_FILTERS
     int filters_committed = 0;
+    int trusted_done = 0;
 #endif
 #ifdef ENABLE_IP_RANGE_DROP
     range_delta_t delta = {0};
@@ -632,6 +642,8 @@ static int apply_policy(policy_maps_t *m, config__t *next, config__t *old)
     if (update_range_drops(m->ranges, next, &delta)) goto failed;
 #endif
 #ifdef ENABLE_FILTERS
+    if (sync_trusted_ips(m->trusted[0], m->trusted[1], next)) goto failed;
+    trusted_done = 1;
     if (update.changed && m->filter_stats >= 0 && clear_filter_stats_bank(m->filter_stats, update.generation + 1)) goto failed;
     if (commit_filters(m->policy, &update)) goto failed;
     filters_committed = update.changed;
@@ -675,6 +687,9 @@ failed:
         err |= finish_range_drops(m->ranges, &delta, 1);
 #endif
         if (!old) return -1;
+#ifdef ENABLE_FILTERS
+        if (trusted_done) err |= sync_trusted_ips(m->trusted[0], m->trusted[1], old) != 0;
+#endif
         if (v6_done) err |= sync_local_ips(m->my_ip6, m->ndp, AF_INET6, old->my_ip6s, old->my_ip6s_cnt);
         if (v4_done) err |= sync_local_ips(m->my_ip, m->arp, AF_INET, old->my_ips, old->my_ips_cnt);
         if (err) log_msg(old, 0, 1, "[ERROR] Incomplete policy rollback. Live maps may differ from the previous configuration.");
@@ -811,8 +826,8 @@ static void notify_active_status(int ready, int failed, int my_ips_stale, int st
 }
 
 #ifdef ENABLE_OUTBOUND_BYPASS
-// Check /proc/net/tcp{,6} for non-loopback LISTEN sockets inside OUTBOUND_PORT_MIN..MAX.
-static void scan_proc_tcp_listeners(const char *path, int is_v6, int *warnings)
+// Check /proc/net/{tcp,udp}{,6} for non-loopback listening/bound sockets inside OUTBOUND_PORT_MIN..MAX.
+static void scan_proc_listeners(const char *path, int is_v6, int is_udp, int *warnings)
 {
     FILE *f = fopen(path, "r");
     if (!f)
@@ -825,6 +840,7 @@ static void scan_proc_tcp_listeners(const char *path, int is_v6, int *warnings)
         return;
     }
 
+    const unsigned int target_state = is_udp ? 0x07U : 0x0AU; // UDP: TCP_CLOSE (unconnected), TCP: TCP_LISTEN
     int reported = 0;
     while (fgets(line, sizeof(line), f))
     {
@@ -832,7 +848,7 @@ static void scan_proc_tcp_listeners(const char *path, int is_v6, int *warnings)
         unsigned int state = 0;
         if (sscanf(line, " %*u: %95s %*s %x", local_tok, &state) != 2)
             continue;
-        if (state != 0x0AU) // TCP_LISTEN
+        if (state != target_state)
             continue;
 
         unsigned int port = 0;
@@ -857,11 +873,22 @@ static void scan_proc_tcp_listeners(const char *path, int is_v6, int *warnings)
 
         if (port >= OUTBOUND_PORT_MIN && port <= OUTBOUND_PORT_MAX)
         {
-            fprintf(stderr,
-                    "[WARNING] [audit] Host %s TCP LISTEN socket on port %u overlaps compiled "
-                    "OUTBOUND_PORT_MIN..MAX (%d..%d): inbound traffic on this port cannot use "
-                    "ALLOW_CACHE/PORT_SCAN and outbound connections may hit EADDRINUSE.\n",
-                    is_v6 ? "IPv6" : "IPv4", port, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX);
+            if (is_udp)
+            {
+                fprintf(stderr,
+                        "[WARNING] [audit] Host %s unconnected UDP socket on port %u overlaps compiled "
+                        "OUTBOUND_PORT_MIN..MAX (%d..%d): inbound UDP on this port will bypass Stage 7 "
+                        "rules via ALLOW_OUTBOUND_UNCONN (move UDP services outside this range).\n",
+                        is_v6 ? "IPv6" : "IPv4", port, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX);
+            }
+            else
+            {
+                fprintf(stderr,
+                        "[WARNING] [audit] Host %s TCP LISTEN socket on port %u overlaps compiled "
+                        "OUTBOUND_PORT_MIN..MAX (%d..%d): inbound traffic on this port cannot use "
+                        "ALLOW_CACHE/PORT_SCAN and outbound connections may hit EADDRINUSE.\n",
+                        is_v6 ? "IPv6" : "IPv4", port, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX);
+            }
             (*warnings)++;
             if (++reported >= 8)
                 break;
@@ -870,10 +897,12 @@ static void scan_proc_tcp_listeners(const char *path, int is_v6, int *warnings)
     fclose(f);
 }
 
-static void audit_outbound_tcp_listeners(int *warnings)
+static void audit_outbound_listeners(int *warnings)
 {
-    scan_proc_tcp_listeners("/proc/net/tcp", 0, warnings);
-    scan_proc_tcp_listeners("/proc/net/tcp6", 1, warnings);
+    scan_proc_listeners("/proc/net/tcp", 0, 0, warnings);
+    scan_proc_listeners("/proc/net/tcp6", 1, 0, warnings);
+    scan_proc_listeners("/proc/net/udp", 0, 1, warnings);
+    scan_proc_listeners("/proc/net/udp6", 1, 1, warnings);
 }
 #endif
 
@@ -1034,7 +1063,7 @@ int main(int argc, char *argv[])
                 notices++;
             }
 #endif
-            audit_outbound_tcp_listeners(&warnings);
+            audit_outbound_listeners(&warnings);
         }
 #endif
         if (access(XDP_OBJ_PATH, R_OK) != 0)

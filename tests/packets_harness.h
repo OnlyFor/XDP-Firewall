@@ -340,6 +340,20 @@ static udp_admission_t *udp_source(const void *map, const void *key, int create)
 #ifdef ENABLE_IP_RANGE_DROP
 static u64 *mock_range;
 #endif
+#ifdef ENABLE_FILTERS
+#define MOCK_TRUSTED_CAP 8
+static struct { int used; lpm_trie_key_t key; u8 val; } mock_trusted_ip[MOCK_TRUSTED_CAP];
+#ifdef ENABLE_IPV6
+static struct { int used; u128 key; u8 val; } mock_trusted_ip6[MOCK_TRUSTED_CAP];
+#endif
+static void mock_reset_trusted_ips(void)
+{
+    memset(mock_trusted_ip, 0, sizeof(mock_trusted_ip));
+#ifdef ENABLE_IPV6
+    memset(mock_trusted_ip6, 0, sizeof(mock_trusted_ip6));
+#endif
+}
+#endif
 
 static void *lookup(const void *map, const void *key)
 {
@@ -348,6 +362,35 @@ static void *lookup(const void *map, const void *key)
 #endif
     if (map == &map_stats) return &counters;
 #ifdef ENABLE_FILTERS
+    if (map == &map_trusted_ip)
+    {
+        const lpm_trie_key_t *q = (const lpm_trie_key_t *)key;
+        int best = -1;
+        for (int i = 0; i < MOCK_TRUSTED_CAP; i++)
+        {
+            if (!mock_trusted_ip[i].used) continue;
+            u32 plen = mock_trusted_ip[i].key.prefix_len;
+            if (plen > q->prefix_len) continue;
+            u32 mask = plen == 0 ? 0U : htonl(0xFFFFFFFFU << (32 - plen));
+            if ((q->data & mask) == (mock_trusted_ip[i].key.data & mask))
+            {
+                if (best < 0 || plen > mock_trusted_ip[best].key.prefix_len)
+                    best = i;
+            }
+        }
+        return best >= 0 ? &mock_trusted_ip[best].val : NULL;
+    }
+#ifdef ENABLE_IPV6
+    if (map == &map_trusted_ip6)
+    {
+        for (int i = 0; i < MOCK_TRUSTED_CAP; i++)
+        {
+            if (mock_trusted_ip6[i].used && memcmp(&mock_trusted_ip6[i].key, key, sizeof(u128)) == 0)
+                return &mock_trusted_ip6[i].val;
+        }
+        return NULL;
+    }
+#endif
     if (map == &map_filter_stats)
     {
         u32 idx = *(const u32 *)key;

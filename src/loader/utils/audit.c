@@ -714,8 +714,9 @@ static void audit_outbound_port_traps(const config__t *cfg, const audit_local_ip
 }
 #endif
 
-static void audit_default_pass_mode(const config__t *cfg, const audit_local_ips_t *local_ips)
+static int audit_default_pass_mode(const config__t *cfg, const audit_local_ips_t *local_ips, int *warnings)
 {
+    int enabled_rules = 0;
     int has_selective_allow = 0;
     int has_catchall = 0;
 
@@ -723,6 +724,7 @@ static void audit_default_pass_mode(const config__t *cfg, const audit_local_ips_
     {
         const filter_rule_cfg_t *f = &cfg->filters[i];
         if (!f->set || !f->enabled) continue;
+        enabled_rules++;
 
         int unconditional = !rule_has_rate_cond(f) && !rule_has_ip_hdr_cond(f) &&
                             f->tcp.enabled != 1 && f->udp.enabled != 1 && f->icmp.enabled != 1;
@@ -745,11 +747,18 @@ static void audit_default_pass_mode(const config__t *cfg, const audit_local_ips_
         }
     }
 
-    if (has_selective_allow && !has_catchall)
+    if (enabled_rules == 0)
+    {
+        audit_warn(warnings,
+                   "No enabled Stage 7 filter rules configured; all traffic passing prefilters "
+                   "will default to PASS (add a trailing action = 0 rule for default-deny).");
+    }
+    else if (has_selective_allow && !has_catchall)
     {
         audit_info("Rules contain selective ALLOW entries without a trailing catch-all DROP; "
                    "unmatched traffic defaults to PASS (add a trailing action = 0 rule for default-deny).");
     }
+    return enabled_rules;
 }
 
 static void audit_catchall_icmp(const config__t *cfg, const audit_local_ips_t *local_ips, int *warnings)
@@ -1395,7 +1404,7 @@ int audit_filters(const config__t *cfg, u8 *dead)
 
     audit_rule_semantics(cfg, &warnings);
     audit_catchall_icmp(cfg, &local_ips, &warnings);
-    audit_default_pass_mode(cfg, &local_ips);
+    int enabled_rules = audit_default_pass_mode(cfg, &local_ips, &warnings);
 
 #if defined(ENABLE_ABUSE_HALF_SYN) && defined(ENABLE_QUIC_PREFILTER)
 #define QUIC_PORT_ENTRY(p, ...) { .port = (p) },
@@ -1412,6 +1421,7 @@ int audit_filters(const config__t *cfg, u8 *dead)
     // Publication also accepts sparse programmatic configs. Use the original
     // config index so pruning cannot renumber logs or alter rule priority.
     int limit = dead ? MAX_FILTERS : cfg->filters_cnt;
+    int live_rules = 0;
     for (int i = 0; i < limit; i++)
     {
         const char *dead_reason = NULL;
@@ -1421,6 +1431,10 @@ int audit_filters(const config__t *cfg, u8 *dead)
         {
             audit_info("Filter #%d is dead and will be skipped at load time (%s).",
                        i + 1, dead_reason ? dead_reason : "unreachable");
+        }
+        else if (cfg->filters[i].set && cfg->filters[i].enabled)
+        {
+            live_rules++;
         }
 #if defined(ENABLE_ABUSE_HALF_SYN) && defined(ENABLE_QUIC_PREFILTER)
         // Only published rules on the same port and address family can overlap.
@@ -1465,6 +1479,11 @@ int audit_filters(const config__t *cfg, u8 *dead)
             }
         }
 #endif
+    }
+    if (enabled_rules > 0 && live_rules == 0)
+    {
+        audit_info("All enabled Stage 7 filter rules are dead and will be skipped at load time; "
+                   "all traffic passing prefilters will default to PASS.");
     }
 #if defined(ENABLE_ABUSE_HALF_SYN) && defined(ENABLE_QUIC_PREFILTER)
     for (size_t j = 0; j < sizeof(quic) / sizeof(*quic); j++)

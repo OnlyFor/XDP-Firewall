@@ -1549,6 +1549,90 @@ int main(void)
     }
 #endif
 
+#if defined(ENABLE_FILTERS) && defined(ENABLE_TCP_JUNK_FILTER) && (JUNK_FILTER_BLOCK_TIME > 0)
+    // Explicit trusted sources (map_trusted_ip / map_trusted_ip6) must still have Stage 5
+    // junk packets dropped, but must never be auto-banned in map_block / map_block6.
+    // A more-specific /32 DROP override (val = 0) inside a trusted /24 CIDR must still be banned.
+    {
+        mock_reset_trusted_ips();
+        // Trust 198.51.100.0/24 (val = 1), but explicitly drop 198.51.100.5/32 (val = 0).
+        mock_trusted_ip[0] = (typeof(mock_trusted_ip[0])){
+            .used = 1, .key = {.prefix_len = 24, .data = htonl(0xC6336400u)}, .val = 1};
+        mock_trusted_ip[1] = (typeof(mock_trusted_ip[1])){
+            .used = 1, .key = {.prefix_len = 32, .data = htonl(0xC6336405u)}, .val = 0};
+
+        _Alignas(4) u8 jp_buf[2 + sizeof(struct ethhdr) + sizeof(struct iphdr) + sizeof(struct tcphdr)] = {0};
+        u8 *jp = jp_buf + 2;
+        size_t jp_len = sizeof(struct ethhdr) + sizeof(struct iphdr) + sizeof(struct tcphdr);
+        struct ethhdr *je = (void *)jp;
+        struct iphdr *jip = (void *)(je + 1);
+        struct tcphdr *jt = (void *)(jip + 1);
+        je->h_proto = htons(ETH_P_IP);
+        jip->version = 4;
+        jip->ihl = 5;
+        jip->ttl = 64;
+        jip->protocol = IPPROTO_TCP;
+        jip->daddr = htonl(0xCB007101u);
+        jip->tot_len = htons(sizeof(*jip) + sizeof(*jt));
+        jt->source = htons(54321);
+        jt->dest = htons(23); // TCP_JUNK_PORTS
+        jt->doff = 5;
+        jt->syn = 1;
+        jt->window = htons(65535);
+
+        // Trusted .10: dropped as TCP_JUNK_PORT, never banned.
+        jip->saddr = htonl(0xC633640Au);
+        int prev_bans = mock_block_updates;
+        u64 prev_junk = counters.cnt[XDP_REASON_DROP_TCP_JUNK_PORT];
+        assert(run(jp, jp_len) == XDP_DROP);
+        assert(counters.cnt[XDP_REASON_DROP_TCP_JUNK_PORT] == prev_junk + 1);
+        assert(mock_block_updates == prev_bans);
+
+        // Overridden .5 (/32 val=0 inside /24 val=1): dropped AND banned.
+        jip->saddr = htonl(0xC6336405u);
+        assert(run(jp, jp_len) == XDP_DROP);
+        assert(counters.cnt[XDP_REASON_DROP_TCP_JUNK_PORT] == prev_junk + 2);
+        assert(mock_block_updates == prev_bans + 1);
+
+#ifdef ENABLE_IPV6
+        u128 trusted6 = 0;
+        u8 t6_bytes[16] = {0x20,0x01,0x0d,0xb8,0,0,0,0,0,0,0,0,0,0,0,0x10};
+        memcpy(&trusted6, t6_bytes, sizeof(trusted6));
+        mock_trusted_ip6[0] = (typeof(mock_trusted_ip6[0])){.used = 1, .key = trusted6, .val = 1};
+
+        _Alignas(4) u8 jp6_buf[2 + sizeof(struct ethhdr) + sizeof(struct ipv6hdr) + sizeof(struct tcphdr)] = {0};
+        u8 *jp6 = jp6_buf + 2;
+        size_t jp6_len = sizeof(struct ethhdr) + sizeof(struct ipv6hdr) + sizeof(struct tcphdr);
+        struct ethhdr *je6 = (void *)jp6;
+        struct ipv6hdr *jip6 = (void *)(je6 + 1);
+        struct tcphdr *jt6 = (void *)(jip6 + 1);
+        je6->h_proto = htons(ETH_P_IPV6);
+        jip6->version = 6;
+        jip6->hop_limit = 64;
+        jip6->nexthdr = IPPROTO_TCP;
+        jip6->payload_len = htons(sizeof(*jt6));
+        memcpy(&jip6->saddr, t6_bytes, 16);
+        jip6->daddr.in6_u.u6_addr8[0] = 0x20;
+        jip6->daddr.in6_u.u6_addr8[1] = 0x01;
+        jip6->daddr.in6_u.u6_addr8[2] = 0x0d;
+        jip6->daddr.in6_u.u6_addr8[3] = 0xb8;
+        jip6->daddr.in6_u.u6_addr8[15] = 0x01;
+        jt6->source = htons(54321);
+        jt6->dest = htons(23);
+        jt6->doff = 5;
+        jt6->syn = 1;
+        jt6->window = htons(65535);
+
+        prev_bans = mock_block_updates;
+        prev_junk = counters.cnt[XDP_REASON_DROP_TCP_JUNK_PORT];
+        assert(run(jp6, jp6_len) == XDP_DROP);
+        assert(counters.cnt[XDP_REASON_DROP_TCP_JUNK_PORT] == prev_junk + 1);
+        assert(mock_block_updates == prev_bans);
+#endif
+        mock_reset_trusted_ips();
+    }
+#endif
+
     puts("Prefilter packet regression tests passed.");
     return 0;
 }

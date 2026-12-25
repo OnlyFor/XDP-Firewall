@@ -20,7 +20,8 @@ int bpf_obj_get(const char *path)
     const char *name = strrchr(path, '/') + 1;
     if (expect_block) return pin(NULL, name);
     if (!strcmp(name, "map_policy")) return policy_fd = dup(STDIN_FILENO);
-    if (!strcmp(name, "map_filter_stats")) { errno = ENOENT; return -1; }
+    if (!strcmp(name, "map_filter_stats") ||
+        !strcmp(name, "map_trusted_ip") || !strcmp(name, "map_trusted_ip6")) { errno = ENOENT; return -1; }
     assert(!strcmp(name, "map_filters"));
     return filters_fd = dup(STDIN_FILENO);
 }

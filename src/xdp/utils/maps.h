@@ -197,6 +197,29 @@ struct
     __type(value, filter_stats_t);
 } map_filter_stats SEC(".maps");
 
+// Explicit src_ip / src_ip6 ALLOW prefixes extracted from filters; read-only in BPF.
+// Checked only in the auto-ban slow path (block_src{4,6}_with_log) so trusted
+// management/allowlisted sources cannot be auto-banned by Stage 5/6 prefilters.
+struct
+{
+    __uint(type, BPF_MAP_TYPE_LPM_TRIE);
+    __uint(map_flags, BPF_F_NO_PREALLOC | BPF_F_RDONLY_PROG);
+    __uint(max_entries, MAX_FILTERS);
+    __type(key, lpm_trie_key_t);
+    __type(value, u8);
+} map_trusted_ip SEC(".maps");
+
+#ifdef ENABLE_IPV6
+struct
+{
+    __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(map_flags, BPF_F_NO_PREALLOC | BPF_F_RDONLY_PROG);
+    __uint(max_entries, MAX_FILTERS);
+    __type(key, u128);
+    __type(value, u8);
+} map_trusted_ip6 SEC(".maps");
+#endif
+
 #ifdef ENABLE_FILTER_LOGGING
 struct
 {

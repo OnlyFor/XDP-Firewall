@@ -183,6 +183,10 @@ static void check_ipv4_labels(void)
 {
     static config__t cfg = {.interfaces = {"eth0"}, .interfaces_cnt = 1,
                             .my_ips = {"1.2.3.45", "1.2.3.174"}, .my_ips_cnt = 2};
+    set_filter_defaults(&cfg.filters[0]);
+    cfg.filters[0].set = 1;
+    cfg.filters[0].action = 1;
+    cfg.filters_cnt = 1;
     struct sockaddr_in primary = {.sin_family = AF_INET}, secondary = {.sin_family = AF_INET};
     assert(inet_pton(AF_INET, cfg.my_ips[0], &secondary.sin_addr) == 1);
     assert(inet_pton(AF_INET, cfg.my_ips[1], &primary.sin_addr) == 1);
@@ -357,7 +361,7 @@ static void check_dual_stack_addresses(int manual_link_local)
     int warnings = 0;
     collect_local_ips(&cfg, &ips, &warnings);
     assert(!warnings && ips.v4_cnt == 2 && ips.v6_cnt == 3);
-    assert(!audit_config(&cfg));
+    assert(audit_config(&cfg) == 1); // empty filters warning only
     assert(!prepare_local_ips(&cfg, NULL));
     assert(cfg.my_ips_cnt == 2 && cfg.my_ip6s_cnt == 3);
     assert(!strcmp(cfg.my_ip6s[2], link_local));
@@ -376,7 +380,8 @@ static void check_dual_stack_addresses(int manual_link_local)
 #endif
 
     policy_maps_t maps = {.my_ip = IP4, .my_ip6 = IP6, .arp = ARP_FLAG, .ndp = NDP_FLAG,
-                          .filters = FILTERS, .policy = GENERATION, .filter_stats = -1, .abuse_cfg = -1};
+                          .filters = FILTERS, .policy = GENERATION, .filter_stats = -1, .abuse_cfg = -1,
+                          .trusted = {-1, -1}};
     memset(addresses, 0, sizeof(addresses));
     assert(!apply_policy(&maps, &cfg, NULL));
     check_address_maps(v4, v6);

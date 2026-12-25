@@ -27,6 +27,11 @@ echo 'interface=("lo");filters=({icmp_enabled=true;},{action=0;block_time=0;});'
 # Both thresholds are lower bounds.
 echo 'interface=("lo");filters=({tcp_enabled=true;action=0;flow_pps=5000;ip_pps=100;});' >"$work/config"
 "$loader" -a -c "$work/config"
+# An empty or all-disabled filter list must warn loudly in audit mode.
+echo 'interface=("lo");filters=();' >"$work/config"
+check_failure 'No enabled Stage 7 filter rules configured'
+echo 'interface=("lo");filters=({enabled=false;action=1;});' >"$work/config"
+check_failure 'No enabled Stage 7 filter rules configured'
 # An empty interface address list cannot confirm explicit local addresses.
 echo 'interface=("xdpfw_missing");my_ips=("192.0.2.1");my_ip6s=("2001:db8::1");filters=();' >"$work/config"
 check_failure "my_ips entry '192.0.2.1' is absent"
