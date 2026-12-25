@@ -288,47 +288,106 @@ check-verifier:
 	$(BUILD_DIR)/tests/verifier "$$@"
 
 # Build BPF with strict warnings and syntax-check all userspace consumers of the same config.
+# Tune for low-core / low-RAM hosts:
+#   make check-configs-fast                              (7 orthogonal core variants)
+#   make check-configs CHECK_USER=0                      (XDP BPF compile only, ~8x faster)
+#   make check-configs CONFIG_FILTER="pure-filter|quic"  (ERE filter by variant name)
+#   make check-configs CHECK_CONFIGS_JOBS=1              (limit concurrency on 1 GiB VPS)
 USER_SOURCES = $(LOADER_DIR)/*.c $(LOADER_UTILS_DIR)/*.c $(RULE_ADD_DIR)/*.c $(RULE_ADD_UTILS_DIR)/*.c $(RULE_DEL_DIR)/*.c $(RULE_DEL_UTILS_DIR)/*.c
+CHECK_USER ?= 1
+CHECK_CONFIGS_TIER ?= full
+CHECK_CONFIGS_JOBS ?= $(shell nproc 2>/dev/null || echo 1)
+CONFIG_FILTER ?=
+
+check-configs-fast:
+	$(MAKE) check-configs CHECK_CONFIGS_TIER=fast
+
 check-configs:
 	@set -e; \
 	tmp=$$(mktemp -d); \
 	trap 'rm -rf "$$tmp"' EXIT; \
-	mkdir -p "$$tmp/common"; \
-	run_cfg() { \
-		name="$$1"; mcpu="$$2"; shift 2; \
-		sed "$$@" $(COMMON_DIR)/config.h > "$$tmp/common/config.h"; \
-		$(CC) -I "$$tmp" $(INCS) -g -O2 -Wall -Wextra -Werror -mcpu="$$mcpu" -target bpf -c -o /dev/null $(XDP_DIR)/$(XDP_SRC); \
-		$(CC) -I "$$tmp" $(INCS) $(if $(filter 1,$(LIBXDP_STATIC)),-D__LIBXDP_STATIC__) -fsyntax-only $(USER_SOURCES); \
-		echo "[OK] check-configs: $$name"; \
+	jobs="$(CHECK_CONFIGS_JOBS)"; \
+	case "$$jobs" in ''|*[!0-9]*) jobs=1 ;; esac; \
+	if [ "$$jobs" -lt 1 ]; then jobs=1; fi; \
+	pids=""; active=0; idx=0; matched=0; fail=0; \
+	wait_batch() { \
+		for p in $$pids; do wait "$$p" || fail=1; done; \
+		pids=""; active=0; \
 	}; \
-	run_cfg "default (v4)" v4 -e ''; \
-	run_cfg "IPv4 range drops (v4)" v4 -e 's|^//#define ENABLE_IP_RANGE_DROP|#define ENABLE_IP_RANGE_DROP|'; \
-	run_cfg "map-based local IPs (v4)" v4 -e 's|^#define ENABLE_RODATA_MY_IP|// #define ENABLE_RODATA_MY_IP|'; \
-	run_cfg "percpu-lru (v3)" v3 -e 's|^// #define ENABLE_PERCPU_LRU|#define ENABLE_PERCPU_LRU|'; \
-	run_cfg "no-bpf-for + strict-no-sock (v3)" v3 -e 's|^#define USE_BPF_FOR|// #define USE_BPF_FOR|' -e 's|^#define TCP_NO_SOCK_PASS_MAX_PPS .*|#define TCP_NO_SOCK_PASS_MAX_PPS 0|'; \
-	run_cfg "ipv4-only + bpf_loop (v4)" v4 -e 's|^#define ENABLE_IPV6|// #define ENABLE_IPV6|' -e 's|^#define ENABLE_NDP_FILTER|// #define ENABLE_NDP_FILTER|' -e 's|^#define USE_BPF_FOR|// #define USE_BPF_FOR|'; \
-	run_cfg "ipv4-only + no-logging (v4)" v4 -e 's|^#define ENABLE_IPV6|// #define ENABLE_IPV6|' -e 's|^#define ENABLE_NDP_FILTER|// #define ENABLE_NDP_FILTER|' -e 's|^#define ENABLE_FILTER_LOGGING|// #define ENABLE_FILTER_LOGGING|'; \
-	run_cfg "no-outbound-bypass (v4)" v4 -e 's|^#define ENABLE_OUTBOUND_BYPASS|// #define ENABLE_OUTBOUND_BYPASS|'; \
-	run_cfg "no-tcp-junk + no-syn-rl (v4)" v4 -e 's|^#define ENABLE_TCP_JUNK_FILTER|// #define ENABLE_TCP_JUNK_FILTER|' -e 's|^#define TCP_SYN_IP_MAX_PPS .*|#define TCP_SYN_IP_MAX_PPS 0|' -e 's|^#define TCP_SYN_GLOBAL_MAX_PPS .*|#define TCP_SYN_GLOBAL_MAX_PPS 0|'; \
-	run_cfg "junk-block-0 (v4)" v4 -e 's|^#define JUNK_FILTER_BLOCK_TIME .*|#define JUNK_FILTER_BLOCK_TIME 0|'; \
-	run_cfg "no-udp-junk (v4)" v4 -e 's|^#define ENABLE_UDP_JUNK_FILTER|// #define ENABLE_UDP_JUNK_FILTER|' -e 's|^#define ENABLE_QUIC_PREFILTER|// #define ENABLE_QUIC_PREFILTER|' -e 's|^#define ENABLE_WG_PREFILTER|// #define ENABLE_WG_PREFILTER|'; \
-	run_cfg "no-quic (v4)" v4 -e 's|^#define ENABLE_QUIC_PREFILTER|// #define ENABLE_QUIC_PREFILTER|'; \
-	run_cfg "no-wg (v4)" v4 -e 's|^#define ENABLE_WG_PREFILTER|// #define ENABLE_WG_PREFILTER|'; \
-	run_cfg "no-port-scan + unified-syn (v4)" v4 -e 's|^#define PORT_SCAN_STRIKES .*|#define PORT_SCAN_STRIKES 0|' -e 's|^#define TCP_SYN_IP_COLD_MAX_PPS .*|#define TCP_SYN_IP_COLD_MAX_PPS 0|'; \
-	run_cfg "no-half-syn (v4)" v4 -e 's|^#define ABUSE_WEIGHT_HALF_SYN .*|#define ABUSE_WEIGHT_HALF_SYN 0|'; \
-	$(CC) -I "$$tmp" $(TEST_INCS) -fsyntax-only tests/packets_abuse.c; \
-	run_cfg "no-abuse-strikes (v4)" v4 -e 's|^#define ABUSE_STRIKE_THRESHOLD .*|#define ABUSE_STRIKE_THRESHOLD 0|'; \
-	run_cfg "syn-block-0 (v4)" v4 -e 's|^#define TCP_SYN_IP_BLOCK_TIME .*|#define TCP_SYN_IP_BLOCK_TIME 0|'; \
-	run_cfg "no-inbound-sock (v4)" v4 -e 's|^#define ENABLE_TCP_INBOUND_SOCK_CHECK|// #define ENABLE_TCP_INBOUND_SOCK_CHECK|'; \
-	run_cfg "no-outbound-shield (v4)" v4 -e 's|^#define OUTBOUND_BYPASS_ALLOW_IP_TIME .*|#define OUTBOUND_BYPASS_ALLOW_IP_TIME 0|'; \
-	run_cfg "pure-filter (v4)" v4 -e 's|^#define JUNK_FILTER_BLOCK_TIME .*|#define JUNK_FILTER_BLOCK_TIME 0|' -e 's|^#define UDP_JUNK_BLOCK_TIME .*|#define UDP_JUNK_BLOCK_TIME 0|' -e 's|^#define PORT_SCAN_STRIKES .*|#define PORT_SCAN_STRIKES 0|' -e 's|^#define ABUSE_STRIKE_THRESHOLD .*|#define ABUSE_STRIKE_THRESHOLD 0|' -e 's|^#define TCP_SYN_IP_BLOCK_TIME .*|#define TCP_SYN_IP_BLOCK_TIME 0|' -e 's|^#define ICMP_IP_BLOCK_TIME .*|#define ICMP_IP_BLOCK_TIME 0|' -e 's|^#define OUTBOUND_UDP_UNCONN_BLOCK_TIME .*|#define OUTBOUND_UDP_UNCONN_BLOCK_TIME 0|'; \
-	run_cfg "no-allow-cache (v4)" v4 -e 's|^#define ENABLE_ALLOW_CACHE|// #define ENABLE_ALLOW_CACHE|'; \
-	run_cfg "no-filters (v4)" v4 -e 's|^#define ENABLE_FILTERS|// #define ENABLE_FILTERS|' -e 's|^#define ENABLE_ALLOW_CACHE|// #define ENABLE_ALLOW_CACHE|' -e 's|^#define ENABLE_OUTBOUND_BYPASS|// #define ENABLE_OUTBOUND_BYPASS|' -e 's|^#define ENABLE_TCP_INBOUND_SOCK_CHECK|// #define ENABLE_TCP_INBOUND_SOCK_CHECK|'; \
-	run_cfg "no-filters + unified-syn (v4)" v4 -e 's|^#define ENABLE_FILTERS|// #define ENABLE_FILTERS|' -e 's|^#define ENABLE_ALLOW_CACHE|// #define ENABLE_ALLOW_CACHE|' -e 's|^#define ENABLE_OUTBOUND_BYPASS|// #define ENABLE_OUTBOUND_BYPASS|' -e 's|^#define ENABLE_TCP_INBOUND_SOCK_CHECK|// #define ENABLE_TCP_INBOUND_SOCK_CHECK|' -e 's|^#define TCP_SYN_IP_COLD_MAX_PPS .*|#define TCP_SYN_IP_COLD_MAX_PPS 0|'; \
-	$(CC) -DXDPFW_MEM_TIER=1 $(INCS) -g -O2 -Wall -Wextra -Werror -mcpu=v4 -target bpf -c -o /dev/null $(XDP_DIR)/$(XDP_SRC); \
-	echo "[OK] check-configs: mem-tier-1g (v4)"; \
-	$(CC) -DOUTBOUND_PORT_MIN=38000 -DOUTBOUND_PORT_MAX=42999 $(INCS) -g -O2 -Wall -Wextra -Werror -mcpu=v4 -target bpf -c -o /dev/null $(XDP_DIR)/$(XDP_SRC); \
-	echo "[OK] check-configs: custom-outbound-range-5000 (v4)"
+	should_run() { \
+		tier="$$1"; name="$$2"; \
+		if [ "$(CHECK_CONFIGS_TIER)" = "fast" ] && [ "$$tier" != "fast" ]; then return 1; fi; \
+		if [ -n "$(CONFIG_FILTER)" ] && ! printf '%s\n' "$$name" | grep -Eq "$(CONFIG_FILTER)"; then return 1; fi; \
+		return 0; \
+	}; \
+	run_cfg() { \
+		tier="$$1"; name="$$2"; mcpu="$$3"; extra="$$4"; shift 4; \
+		should_run "$$tier" "$$name" || return 0; \
+		matched=$$((matched + 1)); idx=$$((idx + 1)); \
+		dir="$$tmp/job_$$idx"; \
+		do_job() { \
+			mkdir -p "$$dir/common"; \
+			sed "$$@" $(COMMON_DIR)/config.h > "$$dir/common/config.h"; \
+			$(CC) -I "$$dir" $(INCS) -g -O2 -Wall -Wextra -Werror -mcpu="$$mcpu" -target bpf -c -o /dev/null $(XDP_DIR)/$(XDP_SRC); \
+			if [ "$(CHECK_USER)" != "0" ]; then \
+				$(CC) -I "$$dir" $(INCS) $(if $(filter 1,$(LIBXDP_STATIC)),-D__LIBXDP_STATIC__) -fsyntax-only $(USER_SOURCES); \
+				if [ "$$extra" = "abuse" ]; then \
+					$(CC) -I "$$dir" $(TEST_INCS) -fsyntax-only tests/packets_abuse.c; \
+				fi; \
+			fi; \
+			echo "[OK] check-configs: $$name"; \
+		}; \
+		if [ "$$jobs" -le 1 ]; then \
+			do_job "$$@" || fail=1; \
+		else \
+			( do_job "$$@" ) & \
+			pids="$$pids $$!"; active=$$((active + 1)); \
+			if [ "$$active" -ge "$$jobs" ]; then wait_batch; fi; \
+		fi; \
+	}; \
+	run_def() { \
+		tier="$$1"; name="$$2"; mcpu="$$3"; shift 3; \
+		should_run "$$tier" "$$name" || return 0; \
+		matched=$$((matched + 1)); \
+		if [ "$$jobs" -le 1 ]; then \
+			$(CC) "$$@" $(INCS) -g -O2 -Wall -Wextra -Werror -mcpu="$$mcpu" -target bpf -c -o /dev/null $(XDP_DIR)/$(XDP_SRC) && echo "[OK] check-configs: $$name" || fail=1; \
+		else \
+			( $(CC) "$$@" $(INCS) -g -O2 -Wall -Wextra -Werror -mcpu="$$mcpu" -target bpf -c -o /dev/null $(XDP_DIR)/$(XDP_SRC) && echo "[OK] check-configs: $$name" ) & \
+			pids="$$pids $$!"; active=$$((active + 1)); \
+			if [ "$$active" -ge "$$jobs" ]; then wait_batch; fi; \
+		fi; \
+	}; \
+	run_cfg fast "default (v4)" v4 none -e ''; \
+	run_cfg full "IPv4 range drops (v4)" v4 none -e 's|^//#define ENABLE_IP_RANGE_DROP|#define ENABLE_IP_RANGE_DROP|'; \
+	run_cfg full "map-based local IPs (v4)" v4 none -e 's|^#define ENABLE_RODATA_MY_IP|// #define ENABLE_RODATA_MY_IP|'; \
+	run_cfg fast "percpu-lru (v3)" v3 none -e 's|^// #define ENABLE_PERCPU_LRU|#define ENABLE_PERCPU_LRU|'; \
+	run_cfg full "no-bpf-for + strict-no-sock (v3)" v3 none -e 's|^#define USE_BPF_FOR|// #define USE_BPF_FOR|' -e 's|^#define TCP_NO_SOCK_PASS_MAX_PPS .*|#define TCP_NO_SOCK_PASS_MAX_PPS 0|'; \
+	run_cfg full "ipv4-only + bpf_loop (v4)" v4 none -e 's|^#define ENABLE_IPV6|// #define ENABLE_IPV6|' -e 's|^#define ENABLE_NDP_FILTER|// #define ENABLE_NDP_FILTER|' -e 's|^#define USE_BPF_FOR|// #define USE_BPF_FOR|'; \
+	run_cfg fast "ipv4-only + no-logging (v4)" v4 none -e 's|^#define ENABLE_IPV6|// #define ENABLE_IPV6|' -e 's|^#define ENABLE_NDP_FILTER|// #define ENABLE_NDP_FILTER|' -e 's|^#define ENABLE_FILTER_LOGGING|// #define ENABLE_FILTER_LOGGING|'; \
+	run_cfg fast "no-outbound-bypass (v4)" v4 none -e 's|^#define ENABLE_OUTBOUND_BYPASS|// #define ENABLE_OUTBOUND_BYPASS|'; \
+	run_cfg full "no-tcp-junk + no-syn-rl (v4)" v4 none -e 's|^#define ENABLE_TCP_JUNK_FILTER|// #define ENABLE_TCP_JUNK_FILTER|' -e 's|^#define TCP_SYN_IP_MAX_PPS .*|#define TCP_SYN_IP_MAX_PPS 0|' -e 's|^#define TCP_SYN_GLOBAL_MAX_PPS .*|#define TCP_SYN_GLOBAL_MAX_PPS 0|'; \
+	run_cfg full "junk-block-0 (v4)" v4 none -e 's|^#define JUNK_FILTER_BLOCK_TIME .*|#define JUNK_FILTER_BLOCK_TIME 0|'; \
+	run_cfg full "no-udp-junk (v4)" v4 none -e 's|^#define ENABLE_UDP_JUNK_FILTER|// #define ENABLE_UDP_JUNK_FILTER|' -e 's|^#define ENABLE_QUIC_PREFILTER|// #define ENABLE_QUIC_PREFILTER|' -e 's|^#define ENABLE_WG_PREFILTER|// #define ENABLE_WG_PREFILTER|'; \
+	run_cfg full "no-quic (v4)" v4 none -e 's|^#define ENABLE_QUIC_PREFILTER|// #define ENABLE_QUIC_PREFILTER|'; \
+	run_cfg full "no-wg (v4)" v4 none -e 's|^#define ENABLE_WG_PREFILTER|// #define ENABLE_WG_PREFILTER|'; \
+	run_cfg full "no-port-scan + unified-syn (v4)" v4 none -e 's|^#define PORT_SCAN_STRIKES .*|#define PORT_SCAN_STRIKES 0|' -e 's|^#define TCP_SYN_IP_COLD_MAX_PPS .*|#define TCP_SYN_IP_COLD_MAX_PPS 0|'; \
+	run_cfg full "no-half-syn (v4)" v4 abuse -e 's|^#define ABUSE_WEIGHT_HALF_SYN .*|#define ABUSE_WEIGHT_HALF_SYN 0|'; \
+	run_cfg full "no-abuse-strikes (v4)" v4 none -e 's|^#define ABUSE_STRIKE_THRESHOLD .*|#define ABUSE_STRIKE_THRESHOLD 0|'; \
+	run_cfg full "syn-block-0 (v4)" v4 none -e 's|^#define TCP_SYN_IP_BLOCK_TIME .*|#define TCP_SYN_IP_BLOCK_TIME 0|'; \
+	run_cfg fast "no-inbound-sock (v4)" v4 none -e 's|^#define ENABLE_TCP_INBOUND_SOCK_CHECK|// #define ENABLE_TCP_INBOUND_SOCK_CHECK|'; \
+	run_cfg full "no-outbound-shield (v4)" v4 none -e 's|^#define OUTBOUND_BYPASS_ALLOW_IP_TIME .*|#define OUTBOUND_BYPASS_ALLOW_IP_TIME 0|'; \
+	run_cfg fast "pure-filter (v4)" v4 none -e 's|^#define JUNK_FILTER_BLOCK_TIME .*|#define JUNK_FILTER_BLOCK_TIME 0|' -e 's|^#define UDP_JUNK_BLOCK_TIME .*|#define UDP_JUNK_BLOCK_TIME 0|' -e 's|^#define PORT_SCAN_STRIKES .*|#define PORT_SCAN_STRIKES 0|' -e 's|^#define ABUSE_STRIKE_THRESHOLD .*|#define ABUSE_STRIKE_THRESHOLD 0|' -e 's|^#define TCP_SYN_IP_BLOCK_TIME .*|#define TCP_SYN_IP_BLOCK_TIME 0|' -e 's|^#define ICMP_IP_BLOCK_TIME .*|#define ICMP_IP_BLOCK_TIME 0|' -e 's|^#define OUTBOUND_UDP_UNCONN_BLOCK_TIME .*|#define OUTBOUND_UDP_UNCONN_BLOCK_TIME 0|'; \
+	run_cfg full "no-allow-cache (v4)" v4 none -e 's|^#define ENABLE_ALLOW_CACHE|// #define ENABLE_ALLOW_CACHE|'; \
+	run_cfg fast "no-filters (v4)" v4 none -e 's|^#define ENABLE_FILTERS|// #define ENABLE_FILTERS|' -e 's|^#define ENABLE_ALLOW_CACHE|// #define ENABLE_ALLOW_CACHE|' -e 's|^#define ENABLE_OUTBOUND_BYPASS|// #define ENABLE_OUTBOUND_BYPASS|' -e 's|^#define ENABLE_TCP_INBOUND_SOCK_CHECK|// #define ENABLE_TCP_INBOUND_SOCK_CHECK|'; \
+	run_cfg full "no-filters + unified-syn (v4)" v4 none -e 's|^#define ENABLE_FILTERS|// #define ENABLE_FILTERS|' -e 's|^#define ENABLE_ALLOW_CACHE|// #define ENABLE_ALLOW_CACHE|' -e 's|^#define ENABLE_OUTBOUND_BYPASS|// #define ENABLE_OUTBOUND_BYPASS|' -e 's|^#define ENABLE_TCP_INBOUND_SOCK_CHECK|// #define ENABLE_TCP_INBOUND_SOCK_CHECK|' -e 's|^#define TCP_SYN_IP_COLD_MAX_PPS .*|#define TCP_SYN_IP_COLD_MAX_PPS 0|'; \
+	run_def full "mem-tier-1g (v4)" v4 -DXDPFW_MEM_TIER=1; \
+	run_def full "custom-outbound-range-5000 (v4)" v4 -DOUTBOUND_PORT_MIN=38000 -DOUTBOUND_PORT_MAX=42999; \
+	wait_batch; \
+	if [ "$$matched" -eq 0 ]; then \
+		echo "[ERROR] check-configs: no variants matched CONFIG_FILTER='$(CONFIG_FILTER)'" >&2; \
+		exit 1; \
+	fi; \
+	exit "$$fail"
 
 # Loader program.
 loader: loader_utils
@@ -603,5 +662,5 @@ clean:
 	find $(BUILD_RULE_ADD_DIR) -type f ! -name ".*" -exec rm -f {} +
 	find $(BUILD_RULE_DEL_DIR) -type f ! -name ".*" -exec rm -f {} +
 
-.PHONY: all loader xdp rule_add rule_del port-tune libxdp libxdp_install libxdp_clean tune-sysctl install clean test test-userspace test-maps test-cli test-service test-local-ips test-blocks test-packets test-packets-outbound test-packets-prefilter test-packets-abuse check-configs check-verifier check-xdp-env check-host
+.PHONY: all loader xdp rule_add rule_del port-tune libxdp libxdp_install libxdp_clean tune-sysctl install clean test test-userspace test-maps test-cli test-service test-local-ips test-blocks test-packets test-packets-outbound test-packets-prefilter test-packets-abuse check-configs check-configs-fast check-verifier check-xdp-env check-host
 .DEFAULT: all
