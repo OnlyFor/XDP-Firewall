@@ -152,7 +152,7 @@ sudo xdpfw-del -m 2 -d 198.51.100.10
 
 ### 静态 IPv4 源网段拦截（模式 1）
 
-需在 `src/common/config.h` 中开启 `#define ENABLE_IP_RANGE_DROP`。Stage 2 会在白名单、缓存、护盾和出站豁免**之前**检查 `map_range_drop` / `map_range_drop6`——**切勿加入你的管理 IP 或 `0.0.0.0/0`、`::/0`**。
+默认通过 `src/common/config.h` 中的 `#define ENABLE_IP_RANGE_DROP` 开启。Stage 2 会在白名单、缓存、护盾和出站豁免**之前**检查 `map_range_drop` / `map_range_drop6`——**切勿加入你的管理 IP 或 `0.0.0.0/0`、`::/0`**。
 
 ```bash
 sudo xdpfw-add -m 1 -d 203.0.113.0/24 -s

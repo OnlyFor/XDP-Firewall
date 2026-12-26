@@ -29,7 +29,7 @@ XDP Firewall uses two configuration layers:
 | `stats_per_second` | bool | `false` | Display packet rates in PPS, bitrate, and automatic ban counts as deltas since the previous sample. |
 | `stdout_update_time` | int | `10000` | Interval in milliseconds (`1`–`3,600,000`) for reporting statistics and flushing buffered logs. |
 | `filters` | list of filter objects | `()` | Dynamic rules evaluated in Stage 7 (first match wins). |
-| `ip_drop_ranges` | list of strings | `()` | Static IPv4/IPv6 CIDR prefixes to drop in Stage 2 (requires `ENABLE_IP_RANGE_DROP`). |
+| `ip_drop_ranges` | list of strings | `()` | Static IPv4/IPv6 CIDR prefixes to drop in Stage 2 (`ENABLE_IP_RANGE_DROP`, enabled by default). |
 | `my_ips` | list of strings | `()` | Local IPv4 addresses for Stage 0/1 ARP & destination filtering (frozen in `.rodata.cfg` when `ENABLE_RODATA_MY_IP` is enabled; requires restart to update). |
 | `my_ip6s` | list of strings | `()` | Local IPv6 addresses for Stage 1/4 NDP & destination filtering. Nonempty list also auto-adds `fe80::` link-local addresses discovered on configured interfaces (frozen in `.rodata.cfg` when `ENABLE_RODATA_MY_IP` is enabled; requires restart to update). |
 
@@ -146,7 +146,7 @@ Feature switches and thresholds are in [config.h](../src/common/config.h). Build
 | `ENABLE_WG_PREFILTER` / `WG_UDP_PORTS` | Enabled (UDP `51820`) | Stage 6 checks message type and length, ignoring reserved bytes. Adjust ports or disable for other formats. |
 | `ENABLE_TCP_INBOUND_SOCK_CHECK` | Enabled | Controls TCP orphan and half-open handling. Scan tracking can still query TCP sockets independently. `ENABLE_PORT_SCAN_STRIKES` requires `ENABLE_FILTERS`, `ENABLE_OUTBOUND_BYPASS` and `PORT_SCAN_STRIKES` of 2–255. Setting 0 removes scan tracking and the inbound UDP listener check but leaves the TCP guard selectable. |
 | `ENABLE_RODATA_MY_IP` | Enabled | Freezes `my_ips`/`my_ip6s` in `.rodata.cfg` (disable to allow hot-reloading local IPs). |
-| `ENABLE_IP_RANGE_DROP` | Disabled | Enables Stage 2 static IPv4/IPv6 CIDR deny tries (`ip_drop_ranges`). |
+| `ENABLE_IP_RANGE_DROP` | Enabled | Enables Stage 2 static IPv4/IPv6 CIDR deny tries (`ip_drop_ranges`; empty tries use minimal memory/CPU). |
 | `ALLOW_CACHE_MAX_*` & `OUTBOUND_UDP_UNCONN_*` | 100–240 Mbps | Soft/hard bandwidth ceilings for cached flows and unconnected outbound UDP (raise as needed for high-speed proxies on 1 Gbps links). |
 | `ABUSE_WEIGHT_HALF_SYN` / `ABUSE_WEIGHT_EMPTY_CONN` / `ABUSE_EMPTY_CONN_MAX_ACKED` | `2` / `2` / `16` | Fine-tune `sock_ops` half-SYN and empty/short-reply close scoring. |
 | `ENABLE_PERCPU_LRU` | Disabled | Rate counters are per CPU. Aggregate rates may exceed a single threshold and value storage scales with possible CPUs. Grants, bans, scans, abuse scores and outbound log deduplication remain shared. |

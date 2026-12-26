@@ -5,11 +5,11 @@
 // ENABLE_ALLOW_CACHE、ENABLE_OUTBOUND_BYPASS 与 ENABLE_TCP_INBOUND_SOCK_CHECK 依赖此项。
 #define ENABLE_FILTERS
 
-// Enables Stage 2 IPv4 CIDR range drop map (disable if unused for best performance).
-// 启用 Stage 2 静态 IPv4 CIDR 拦截表（不用时关闭可减少一次查表开销）。
-//#define ENABLE_IP_RANGE_DROP
+// Enables Stage 2 static IPv4/IPv6 CIDR range drop maps (empty tries add minimal lookup overhead).
+// 启用 Stage 2 静态 IPv4/IPv6 CIDR 拦截表（空表查表开销极低，按实际条数动态分配内存）。
+#define ENABLE_IP_RANGE_DROP
 
-// Maximum IPv4 prefixes in the IP range drop map. / IPv4 网段拦截表最大条目数。
+// Maximum prefixes per family in the IP range drop maps. / 每个协议族的网段拦截表最大条目数。
 #define MAX_IP_RANGES 4096
 
 // Maximum dynamic filters (decrease if BPF program size/verifier limits are hit).

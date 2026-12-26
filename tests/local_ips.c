@@ -255,7 +255,11 @@ int bpf_map_lookup_elem(int fd, const void *key, void *value)
 
 int bpf_map_get_next_key(int fd, const void *key, void *next)
 {
-    assert(fd == IP4 || fd == IP6);
+    if (fd != IP4 && fd != IP6)
+    {
+        errno = ENOENT;
+        return -ENOENT;
+    }
     struct address_map *map = &addresses[fd - IP4];
     int i = key ? find_key(fd, key) + 1 : 0;
     if (i == map->count)

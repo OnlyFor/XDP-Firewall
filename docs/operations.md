@@ -152,7 +152,7 @@ sudo xdpfw-del -m 2 -d 198.51.100.10
 
 ### Static IPv4 Source Denies (Mode 1)
 
-Requires `#define ENABLE_IP_RANGE_DROP` in `src/common/config.h`. Stage 2 checks `map_range_drop` / `map_range_drop6` before allowlists, caches, shields, and outbound bypass—never add your management IP or `0.0.0.0/0` / `::/0`.
+Enabled by default via `#define ENABLE_IP_RANGE_DROP` in `src/common/config.h`. Stage 2 checks `map_range_drop` / `map_range_drop6` before allowlists, caches, shields, and outbound bypass—never add your management IP or `0.0.0.0/0` / `::/0`.
 
 ```bash
 sudo xdpfw-add -m 1 -d 203.0.113.0/24 -s
