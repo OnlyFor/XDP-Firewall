@@ -59,9 +59,9 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 | UDP Tier 2 | I + R (+ C) | 300 | `ip_pps ? ip_pps : flow_pps` |
 | `handle_filter_drop` | R | `rule->block_time` | `rule->ip_pps` |
 
-`is_non_blockable_src4` 覆盖 10/8、100.64/10、127/8、169.254/16、172.16/12、192.168/16、首字节 ≥224 以及全零地址。IPv6 判断首字节为 0 或 ≥0xfc。编译对应 ARP/NDP 过滤后还检查本机地址。在异常/扫描计分入口（`abuse_score4/6`、`abuse_empty_conn_impl`、`port_scan_strike4/6`）、自动封禁慢路径（`block_src{4,6}_with_log`）以及通用动态 DROP（`handle_filter_drop`，`!rule->has_src_ip` 无显式源条件时）中，`is_trusted_src4/6` 还会额外查询只读表 `map_trusted_ip`（IPv4 LPM 树）与 `map_trusted_ip6`（IPv6 哈希，由活跃且不带限速条件的显式 `src_ip`/`src_ip6` ALLOW 规则提取，跳过死规则并尊重前序无条件源 DROP 覆盖），确保受信源既不累计异常/扫描积分也绝不会被自动封禁。`is_my_ip4/6` 默认先比对只读段中最多四项，溢出再查 `map_my_ip` 或 `map_my_ip6`。目的检查另受运行期开关控制。
+`is_non_blockable_src4` 覆盖 10/8、100.64/10、127/8、169.254/16、172.16/12、192.168/16、首字节 ≥224 以及全零地址。IPv6 判断首字节为 0 或 ≥0xfc。编译对应 ARP/NDP 过滤后还检查本机地址。在异常/扫描计分入口（`abuse_score4/6`、`abuse_empty_conn_impl`、`port_scan_strike4/6`）、自动封禁慢路径（`block_src{4,6}_with_log`）以及通用动态 DROP（`handle_filter_drop`，`!rule->has_src_ip` 无显式源条件时）中，`is_trusted_src4/6` 还会额外查询只读表 `map_trusted_ip`（IPv4 LPM 树）与 `map_trusted_ip6`（IPv6 哈希，由活跃且不带限速条件的显式 `src_ip`/`src_ip6` ALLOW 规则提取，跳过死规则并尊重前序无条件源 DROP 覆盖），抑制新增计分和通用封禁，保留显式源 DROP 判决。`is_my_ip4/6` 默认先比对只读段中最多四项，溢出再查 `map_my_ip` 或 `map_my_ip6`。目的检查另受运行期开关控制。
 
-扫描计数跨 TCP 和 UDP 共用目的端口，记住最近两个计分端口，默认 600 秒内三次触发。符合条件的 DROP 规则和无监听路径均可调用 `scan_drop`，只有后者包含出站端口纯 SYN。成功清扫描状态，失败或退避由扫描路径自行记丢弃原因。垃圾包不论封禁结果均保留原原因。
+扫描计数跨 TCP 和 UDP 共用目的端口，记住最近两个计分端口，默认 600 秒内三次触发。符合条件的 DROP 规则和无监听路径均可调用 `scan_drop`，只有后者包含出站端口纯 SYN。成功清扫描状态，失败或退避由扫描路径自行记丢弃原因。垃圾包不论封禁结果均保留原原因。达到阈值后，即使是已记住的端口也可在退避结束后重试。
 
 `install_auto_block` 争取单源守卫。手动或 GC 持有时停止重试，XDP 持有时可识别已发布的足期封禁。取得守卫后，失效的 UDP 认领取消操作，永久或足期封禁保持原样。新增或延长成功撤销双盾及 UDP 准入。`record_ban_result` 统计成功、取消、繁忙、容量或其他错误。已有足期封禁跳过该计数和自动事件。
 
@@ -81,7 +81,7 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 
 ## 速率窗口与统计
 
-`rl_exceeds` 对启用的任一维度用严格大于判断。BPS 字段按一秒窗口统计字节。流更新传 `unconn=0`，未连接 UDP 专用源更新传 1。`hard_history` 的最高**两位**存代次，低位在认领前记录上窗年龄与本窗首次超限，认领后改存标记与 61 位时间戳。认领、守卫内复核与回滚共用 `udp_claim_token`。`rl_window_elapsed` 使用有符号比较，窗口忙时跳过饱和短路。`pps_rl_bump` 复用窗口但不统计字节。全局桶覆盖握手（2000）、ICMP 回显与错误（各 200）、孤儿 ACK（100）。单源 LRU 按地址族以及握手和 ICMP 分开。
+`rl_exceeds` 对启用的任一维度用严格大于判断。BPS 字段按一秒窗口统计字节。流更新传 `unconn=0`，未连接 UDP 专用源更新传 1。`hard_history` 的最高**两位**存代次，低位在认领前记录上窗年龄与本窗首次超限，认领后改存标记与 61 位时间戳。认领、守卫内复核与回滚共用 `udp_claim_token`。`rl_window_elapsed` 使用有符号比较，窗口忙时跳过饱和短路。`pps_rl_bump` 复用窗口但不统计字节。全局桶覆盖握手（2000）、ICMP 回显与错误（各 200）、孤儿 ACK（100）。单源 LRU 按地址族以及握手和 ICMP 分开。限速窗口超过截止时间才滚动。共享窗口切换忙时仍计入当前包，但判决按 1 包及其长度计算。全局桶超限后可跳过递增。扫描与异常计分窗口包含截止时刻。封禁包含截止时刻（零表示永久），元组和护盾则要求到期时间晚于当前时间。
 
 | `log_filter_msg` | `filter_id` | 标志与时间 | 抽样 |
 |---|---|---|---|
@@ -112,7 +112,7 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 理解数据面为何如此组织，核心要看 Linux BPF 验证器的五条硬约束：
 
 1. **512 字节合并栈深上限**：整条最深调用链的栈占用总和不得超过 512 字节，且每个**非叶节点**子程序的栈帧会被向上取整到 32 字节（`round_up(stack, 32)`）。
-2. **100 万验证指令复杂度上限与全局 vs `static __noinline`**：`static __noinline` 虽省栈与代码体积，但验证器仍会随调用方的每个分支状态反复展开验证。将仅接收标量或定长指针（`const u128 *`、`allow_value_t *`）的 `__noinline` 函数提升为**全局 BPF 子程序**（去掉 `static`，并对指针参数补空指针守卫以满足 `PTR_TO_MEM_OR_NULL`）是 Linux 内核 BPF 官方推荐的标准做法——仅依赖对象自身 BTF（`-g`，不依赖宿主机 `/sys/kernel/btf/vmlinux`），让验证器对每个子程序**只独立验证 1 次**，在 0 运行时开销下将 `verified_insns` 压低约 27%–42%。接收 `void *` 或包指针（`PTR_TO_PACKET`，如 `pps_rl_lru_check`、`lookup_inbound_tcp4/6`、`tcp_inspect_syn_options`）的函数必须保持 `static`；关闭 `ENABLE_FILTER_LOGGING` 时可能裁剪日志参数的 `block_src4/6_with_log` 在该构建下自动退回 `static`。
+2. **验证工作量** — 参数为标量或定长指针的全局 `__noinline` 子程序可独立验证。本项目在入口检查可空指针，并将 `tcp_inspect_syn_options` 等依赖报文的辅助函数保持为静态。请按构建变体测量 `verified_insns`，仅凭源码无法确定固定的改善比例。
 3. **5 寄存器传参 ABI（`r1`–`r5`）**：BPF 内部 `__noinline` 子程序最多接收 5 个寄存器宽度参数；超出时必须通过位打包（`PACK_BAN_PACKET`、`pack_ban_reason4/6`）或结构体指针传递。
 4. **包边界推导与有界循环**：每次读取报文字段都必须基于 `data`/`data_end` 做验证器可证明的边界检查，且包指针范围信息无法顺畅跨越 `__noinline` 边界；所有循环必须具备静态可证明上界（`bpf_for`、`bpf_loop` 或小规模 `#pragma unroll`）。
 5. **无堆分配、无系统调用**：BPF 侧不能 `malloc`、不能读 `/proc` 或排序任意列表；所有状态都必须落在预声明 Map 中（策略类 Map 通过 `BPF_F_RDONLY_PROG` 锁定为内核只读）。
@@ -126,7 +126,7 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 | **多点复用的慢路径** | 全局 `__noinline` / `static __noinline` | `block_src4/6_with_log`、`abuse_score4/6`、`abuse_ban4/6`、`port_scan_strike4/6`（全局）；`outbound_allow_ip_touch4/6`、`claim_udp_ban`、`rollback_udp_ban`（`static`） | 在多个阶段被重复调用的慢路径应抽成 `__noinline` 避免指令与栈槽多份展开；参数超过 5 个时做位打包或传指针，纯标量/定长指针签名优先全局 `__noinline` 控制验证复杂度 |
 | **非对称协议族与叶子查表** | `__noinline`（叶节点） | `*_global_rl_check`（0 B，全局）；`is_non_blockable_src6`（16 B）、`PORT_LOOKUP`（0 B）、`pps_rl_lru_check`（24 B）（`static`） | 适合零栈或极低栈的叶子查表/IPv6 比对函数；但不要盲目认为拆分一定省栈（`is_non_blockable_src4` 刻意保持 `__always_inline`，因拆分 IPv4 反而推高 Clang 19 峰值栈） |
 
-**参考合并栈深基线（默认 `BPF_CPU=v4` 构建；具体数值会随 Clang 版本与编译开关略有波动）：**
+**`BPF_CPU=v4` 栈深计算示例** — 栈帧大小取决于编译器和构建选项。下列示例与[测试指南](testing.md)中的历史测量相互独立。
 
 * `xdp_prog_main (352 B) → abuse_ban6 (16→32 B) → block_src6_with_log (72→96 B) → is_non_blockable_src6 (16 B)` ≈ **496 B / 512 B**（余量约 16 B，当前最紧路径）
 * `xdp_prog_main (352 B) → abuse_ban4 (8→32 B) → block_src4_with_log (96 B)` ≈ **480 B / 512 B**（余量约 32 B）
@@ -136,7 +136,7 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 
 #### 内核态数据面 vs 用户态控制面分工
 
-正因上述 BPF 限制，本项目坚持**“所有能预计算、能排序、能查文件系统的重活全放用户态，内核态只保留只读策略查询 + 极简 O(1)/有界状态机”**：
+用户态解析配置并准备策略表。BPF 解析报文、读取策略并更新运行状态。
 
 * **内核态 BPF（`src/xdp/`）**：报文边界校验、无状态 L2–L4 前置过滤、内核 socket 查询、无锁读取 `BPF_F_RDONLY_PROG` 策略表（`map_filters`、`map_policy`、`map_trusted_ip*`、`map_range_drop`、`map_abuse_cfg`、`map_sockops_active`、`map_arp_enabled`、`map_ndp_enabled`、`map_my_ip*`、`.rodata.cfg`）、Per-CPU 统计、原子 1 秒限速窗口，以及慢路径上的自动封禁/缓存/ringbuf 写入。
 * **用户态 Loader 与 CLI（`src/loader/`、`src/rule_add/`、`src/rule_del/`）**：`libconfig` 解析与原子写盘、4 级配置审计（`audit.c`）、`/proc/net/{tcp,udp}{,6}` 监听扫描与 sysctl 校验（`prog.c`、`helpers.c`）、死规则剪枝、离线双 bank 编译与原子翻代、`map_trusted_ip*` / `map_range_drop` / `map_my_ip*` 差异同步、自适应封禁 GC 与持久化快照。

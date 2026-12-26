@@ -8,19 +8,19 @@ Follow individual decisions in the [packet flow](packet_flow.md). Compare ban, c
 
 ## Packet Processing Pipeline
 
-Packets are evaluated in order; the first drop or fast-path allow terminates processing:
+The first final verdict ends processing. After Stage 3, exactly one of Stages 4, 5 and 6 handles the selected protocol. `XDP_CONTINUE` is internal.
 
 | Stage | Scope & checks | Verdict / effect | Bypassed by `src_ip` ALLOW? |
 |---|---|---|---|
-| **Stage 0** | Ethernet & ARP (`ENABLE_ARP_FILTER`: RFC 826 sanity, target IP in `my_ips`) | Drop invalid/foreign ARP; pass valid ARP | No |
-| **Stage 1** | L3 IPv4/IPv6 sanity (`TTL/HopLimit == 0`, LAND `src == dst`, RFC 791 reserved flag `0x8000`, wire `::ffff:0:0/96`, cross-family ICMP), bogons (`0.0.0.0/8`, `127.0.0.0/8`, src `>=224.0.0.0/3`, `::1`, `ff00::/8`), **all IP fragments**, local dst (`my_ips`/`my_ip6s`) | Drop only (never bans) | No |
+| **Stage 0** | Ethernet and ARP. With `ENABLE_ARP_FILTER`, validate ARP syntax. With runtime filtering and nonempty `my_ips`, require a local target and nonlocal sender IP. | ARP returns here, passing unchecked if compiled out | No |
+| **Stage 1** | IP header, TTL/hop limit, LAND, bogons, reserved IPv4 flag, mapped IPv6, cross-family ICMP, conditional local destination checks (ICMPv6 deferred). IPv4 MF or nonzero offset, immediate IPv6 Next Header 44 (even atomic) or 59 | Drop only, 44 counts as fragment and 59 as malformed | No |
 | **Stage 2** | Active source ban (`map_block`/`map_block6`) & optional static IPv4 CIDR trie (`map_range_drop`) | Immediate `XDP_DROP` (read-only hot path) | No |
 | **Stage 3** | L4 protocol whitelist (TCP, UDP, family ICMP only) | Drop other L4 protocols / IPv6 ext chains | No |
-| **Stage 4** | ICMP/ICMPv6 bounds, RFC validation & NDP (gated by `ENABLE_ARP_FILTER` / `ENABLE_NDP_FILTER`: validates RFC syntax and drops foreign NS `135`; passes valid RA/NS/NA without cryptographic RA/NA anti-spoofing), dual-bucket global ICMP RL (Echo vs Error/PMTUD, 200 PPS each) | Pass valid NDP; drop invalid/over-limit ICMP | No |
-| **Stage 5** | TCP bounds, IPv4 options, multicast/broadcast, zero port, `TCP_JUNK_PORTS`, `TCP_SYNACK_REFLECTION`, `TCP_SYN_SPOOF_SPORTS`, invalid flags, pure-SYN MSS/modern options & TFO data | Drop (TCP junk ports ban; invalid SYN options or non-TFO data can add `+3` abuse) | Drop: No; Auto-ban: Yes (`map_trusted_ip*`) |
-| **Stage 6** | UDP bounds, IPv4 options, multicast/broadcast, zero port, `UDP_JUNK_PORTS`, `UDP_AMP_SPORTS`, `ENABLE_QUIC_PREFILTER` (UDP 443 QUIC v1/v2), `ENABLE_WG_PREFILTER` (UDP 51820 WireGuard) | Drop (UDP junk drop-only by default via `UDP_JUNK_BLOCK_TIME=0`; invalid QUIC/WG adds `+3` abuse) | Drop: No; Auto-ban: Yes (`map_trusted_ip*`) |
+| **Stage 4** | ICMP validation, optional `ENABLE_NDP_FILTER` (NS target checked against a nonempty local list when enabled), global Echo/info and error buckets (200 PPS each) | Valid RA/NS/NA on the NDP path pass before limits and rules, after Stage 2 | No |
+| **Stage 5** | TCP bounds, IPv4 options, multicast/broadcast, zero port, `TCP_JUNK_PORTS`, `TCP_SYNACK_REFLECTION`, `TCP_SYN_SPOOF_SPORTS`, invalid flags, pure-SYN MSS/modern options & TFO data | Drop (TCP junk ports request a ban; invalid SYN options or non-TFO data can add `+3` abuse) | Drop: No; Auto-ban: Yes (`map_trusted_ip*`) |
+| **Stage 6** | UDP bounds, IPv4 options, multicast/broadcast, zero port, `UDP_JUNK_PORTS`, `UDP_AMP_SPORTS`, `ENABLE_QUIC_PREFILTER` (UDP 443 QUIC v1/v2), `ENABLE_WG_PREFILTER` (UDP 51820 WireGuard) | Drop (UDP junk drop-only by default via `UDP_JUNK_BLOCK_TIME=0`; invalid QUIC/WG can add `+3` abuse) | Drop: No; Auto-ban: Yes (`map_trusted_ip*`) |
 | **Fast Path** | Outbound sockets, unconnected UDP limits and valid 5-tuple cache entries within limits | Pass on hit, drop on port excess, defer unconnected UDP source or flow excess to Stage 7.2 | Only deferred decisions check explicit source ALLOW |
-| **Stage 7** | Dynamic rules (`filters`, first match wins) → global & per-IP SYN/QUIC RL, per-IP ICMP RL → `sock_ops` pending ban drain → inbound TCP/UDP socket checks, `PORT_SCAN`, `HALF_SYN`, orphan TCP → `map_allow`/shield minting | `XDP_PASS` or `XDP_DROP` (with optional ban) | Yes (skips Stage 7 guards & refunds empty-close points) |
+| **Stage 7** | First match → generation check → deferred verdict or inbound shield review → matched DROP exit → limits → pure SYN retirement → pending ban → sockets/scan → orphan or `HALF_SYN` → cache/log | `XDP_PASS` or `XDP_DROP` | Matching rate-free source ALLOW skips ordinary guards, see below |
 
 ### Deployment Limits & Header Checks
 
@@ -30,17 +30,17 @@ Stages 4–6 validate ICMP, TCP and UDP header bounds even when their optional p
 
 Stage 2 checks active bans before socket exceptions and cache hits. A ban applies to the source address across protocols in its family. Automatic writers share the per-address guard and only extend existing deadlines. A manual set can shorten a ban. GC rechecks the deadline under the guard. Startup imports into fresh maps before attachment. No live grants need revocation during that import.
 
-**Why these prefilter defaults rarely cause false positives:**
+**Compatibility considerations**
 * **Dropping all IP fragments + allowing PMTUD**: Modern internet TCP and QUIC rely on Path MTU Discovery (`DF=1`) and avoid mid-path IP fragmentation; meanwhile non-initial fragments lack L4 port headers and are a classic filter-bypass/reassembly-DoS vector. Because fragments are dropped in Stage 1, default-deny rulesets **must** allow PMTUD ICMP (IPv4 `type 3, code 4` Fragmentation Needed; IPv6 `type 2` Packet Too Big)—otherwise you hit an **MTU blackhole** where SSH connects or TLS handshakes succeed, yet large outputs (`ls`, images) stall.
-* **Spoofed/amplification source ports (`TCP_SYN_SPOOF_SPORTS` & `UDP_AMP_PRIV_SPORTS`)**: Blocking TCP source ports like `80`/`443` only applies to **pure SYNs** (no `ACK`), whereas legitimate web replies always carry `ACK` and servers never initiate pure SYNs from port 80/443. Blocking UDP source ports `53`/`123` only applies when targeting a non-matching privileged port (`dport < 1024 && dport != sport`), so host-initiated DNS/NTP replies to `42000–43999` and symmetric NTP `123→123` pass untouched.
+* **Source ports** — `TCP_SYN_SPOOF_SPORTS` checks pure SYNs, including legitimate clients bound to `80` or `443`. For UDP sources `53` and `123`, `UDP_AMP_PRIV_SPORTS` applies when `dport < 1024 && dport != sport`. Replies to `42000–43999` and symmetric NTP `123→123` skip this check.
 
 ## TCP, UDP & ICMP Design Differences
 
-Because each Stage 3 protocol has different statefulness and spoofing characteristics, protections are tailored per protocol:
+Because each Stage 3 protocol has different statefulness and spoofing characteristics, protections are tailored per protocol: The table assumes default guards, eligible service ALLOW rules with positive cache time and successful state writes.
 
 | Aspect | TCP (stateful, verifiable handshake) | UDP (connectionless, spoofable source) | ICMP / ICMPv6 (control & diagnostics, no L4 ports) |
 |---|---|---|---|
-| **Stage 4–6 prefilters** | `TCP_JUNK_PORTS`, invalid flags, SYN+ACK reflection, `TCP_SYN_SPOOF_SPORTS`, pure-SYN MSS/modern options & TFO checks | `UDP_JUNK_PORTS`, `UDP_AMP_SPORTS` / `UDP_AMP_PRIV_SPORTS`, UDP 443 QUIC v1/v2 & UDP 51820 WireGuard header screens | Stage 4 bounds check, NDP (`ENABLE_NDP_FILTER`: passes valid RA/NS/NA, drops foreign NS), **dual-bucket global non-NDP ICMP RL** (`200 PPS` each: **Echo/info** `ICMP_ECHO_RL` vs **Error/PMTUD** `ICMP_ERR_RL` — v4 `type 3/11/12`, v6 `type 1–4` — so ping floods cannot starve PMTUD) |
+| **Stage 4–6 prefilters** | `TCP_JUNK_PORTS`, invalid flags, SYN+ACK reflection, `TCP_SYN_SPOOF_SPORTS`, pure-SYN MSS/modern options & TFO checks | `UDP_JUNK_PORTS`, `UDP_AMP_SPORTS` / `UDP_AMP_PRIV_SPORTS`, UDP 443 QUIC v1/v2 & UDP 51820 WireGuard header screens | Stage 4 bounds check, NDP (`ENABLE_NDP_FILTER`: passes valid RA/NS/NA, drops foreign NS), **dual-bucket global non-NDP ICMP RL** (`200 PPS` each: **Echo/info** `ICMP_ECHO_RL` vs **Error/PMTUD** `ICMP_ERR_RL` — v4 `type 3/11/12`, v6 `type 1–4`) |
 | **Per-IP / handshake RL** | Pure SYNs (global 2k PPS + per-IP cold 15 / warm 40 / shield-revoke 200 PPS) | Only **QUIC Initial** (`>=1200 B`) shares the same global and per-IP handshake limits | Standalone `ENABLE_ICMP_IP_RL` in Stage 7 (`20 PPS` per IP, default `ICMP_IP_BLOCK_TIME = 0` drop-only; exempts NDP & explicit `src_ip` ALLOW) |
 | **Inbound cache & IP shield** | Established flows mint `map_allow` (5-tuple) **+ `map_allow_ip` inbound IP shield** (raises the SYN pass limit 15→40 PPS & exempts `HALF_SYN`/orphan scoring; does not exempt `PORT_SCAN`/`JUNK_PORTS`/malformed/empty-close) | Open ports mint `map_allow` (5-tuple) + per-IP `udp_id` token only; **never grants an IP shield** | **Never cached & never grants an IP shield** (no L4 ports; caching would bypass `ICMP_IP_RL` and per-`type`/`code` rules such as drop ping + allow PMTUD) |
 | **Outbound bypass** | Established/TIME_WAIT 4-tuple socket lookup grants **300 s `outbound` IP shield** | **Connected UDP**: 300 s `outbound` shield; **Unconnected UDP (`[unconn]`)**: **no IP shield**, bounded by Tier 1/2 rate limits | **Not covered** by TCP/UDP outbound bypass; in allowlist mode, allow PMTUD (`v4 type 3 code 4`, `v6 type 2`) explicitly before catch-all DROP |
@@ -49,7 +49,7 @@ Because each Stage 3 protocol has different statefulness and spoofing characteri
 
 ## TCP Handshake Policy
 
-A pure SYN has `SYN=1` and `ACK`/`RST`/`FIN` clear. Stage 5 validates pure SYNs and AccECN/SYN+ACK replies in order:
+A pure SYN has `SYN=1` and `ACK`/`RST`/`FIN` clear. Stage 5 and the fast path apply the following checks to pure SYNs and AccECN/SYN+ACK replies.
 
 | Check | Trigger condition | Action / score |
 |---|---|---|
@@ -66,11 +66,11 @@ A pure SYN has `SYN=1` and `ACK`/`RST`/`FIN` clear. Stage 5 validates pure SYNs 
 |---|---|---|
 | **Malformed flags** (NULL / FIN / Xmas / SYN+FIN / SYN+RST) | `nmap -sN/-sF/-sX` | **Stage 5 drop** (`TCP_SYN_COMBO`, `TCP_NULL_SCAN`, `TCP_STEALTH_SCAN`, `TCP_BAD_FLAGS`) |
 | **Raw-socket / malformed SYN** (missing MSS/modern opts, `MSS<256`, spoofed sport) | `masscan`, `zmap`, `hping3`, botnets | **Stage 5** — `+3` abuse score (spoofed source ports ban immediately) |
-| **Half-open SYN scan** (SYN without completing handshake) | `nmap -sS` | **Stage 5/7 + `sock_ops`** — Junk ports ban on 1st pkt; closed ports feed `PORT_SCAN`; open cached ports score `+2` `HALF_SYN` (3s cooldown) |
-| **Connect / empty-close probe** (handshake then 0-byte close) | `nmap -sT`, port liveness probes | **`sock_ops`** — `ENABLE_ABUSE_EMPTY_CONN` (`rx==0`) scores `+2` (2s cooldown) and escalates |
+| **Half-open SYN scan** (SYN without completing handshake) | `nmap -sS` | Stage 5/7 can request junk bans or record closed ports. With active `sock_ops`, eligible listener SYNs under cache caps with positive `allow_time` can score +2 once per 3 s. The SYN itself is never cached. |
+| **Connect / empty-close probe** (handshake then 0-byte close) | `nmap -sT`, port liveness probes | **`sock_ops`** — `ENABLE_ABUSE_EMPTY_CONN` can add `+2` for `rx==0` every 2s. See the deferred ban below. |
 | **ACK / Window scan & orphan floods** | `nmap -sA/-sW/-sM`, spoofed ACK/RST floods | **Stage 7** — `bpf_skc_lookup_tcp` (100 PPS global ACK pass budget; excess & non-ACK orphans drop, `+2` abuse on non-ephemeral ports) |
 | **SYN+ACK reflection & SYN floods** | Reflected SYN+ACK, bad AccECN, SYN floods | **Stage 5 + 7** — Drops SYN+ACK outside `42000-43999`; global 2k + per-IP 15/40/200 PPS + SYN cookie awareness |
-| **Bad SNI / WAF / `return 444` rejections** | Cert/Host scanners hitting NGINX/proxy | **`sock_ops`** — `ENABLE_ABUSE_EMPTY_CONN` (`acked <= 16 B`) auto-escalates into Stage 2 `map_block` |
+| **Bad SNI / WAF / `return 444` rejections** | Cert/Host scanners hitting NGINX/proxy | **`sock_ops`** — `acked <= 16 B` can add points. A later eligible packet may trigger a ban. |
 | **L7 brute-force / slow app abuse** (valid handshake + `>16 B` reply) | SSH password brute-force, HTTP 404 scans, Slowloris | **L7 boundary** — Handled by `sshd`/NGINX + `Fail2Ban`/`CrowdSec` via `return 444`, `iptables DROP` (`HALF_SYN`), or `xdpfw-add -m 2` |
 
 ## UDP 443 and QUIC
@@ -78,7 +78,7 @@ A pure SYN has `SYN=1` and `ACK`/`RST`/`FIN` clear. Stage 5 validates pure SYNs 
 By default (`ENABLE_QUIC_PREFILTER`), Stage 6 checks the first header on `QUIC_UDP_PORTS` (default UDP 443) **before outbound bypass, cache lookup and rule evaluation**. If the port also carries other non-standard UDP protocols (such as WireGuard, Hysteria2, or TUIC), adjust `QUIC_UDP_PORTS` or disable `ENABLE_QUIC_PREFILTER` in [`src/common/config.h`](../src/common/config.h). Must also be disabled when turning off `ENABLE_UDP_JUNK_FILTER`.
 
 This is a coarse screen based on RFC 9000 / RFC 9287 wire minimums:
-* **Short headers (1-RTT)**: Require at least **18 bytes** of UDP payload (`1 B` flags + `≥ 1 B` packet number + `16 B` AEAD authentication tag—the physical minimum for any valid encrypted QUIC packet).
+* **Short headers** require a readable first byte and a reported UDP payload of at least 18 bytes. This screen does not authenticate the packet.
 * **Long headers**: Must use QUIC v1 or v2; each Connection ID is capped at **20 bytes** (RFC 9000 limit); **Retry** packets are dropped (servers send Retry to clients, never vice versa); **QUIC bit grease** (RFC 9287 random fixed-bit flipping used by modern browsers to prevent middlebox ossification) is allowed.
 * **Initial packets**: Must carry at least **1,200 bytes** of UDP payload (RFC 9000 mandatory client padding to prevent UDP amplification and probe PMTU; subsequent Initials may use a shorter server-issued DCID). Initials share the enabled global and per-source TCP SYN budgets and neither consume nor create a tuple cache entry. The application still validates the handshake.
 
@@ -86,34 +86,34 @@ This is a coarse screen based on RFC 9000 / RFC 9287 wire minimums:
 
 By default, `ENABLE_WG_PREFILTER` runs a lightweight Stage 6 screen on `WG_UDP_PORTS` (default UDP `51820`) **before outbound bypass, cache lookup, and Stage 7 rules**:
 * Accepts standard message types and wire lengths: Type `1` Handshake Initiation (`148 B`), Type `2` Handshake Response (`92 B`), Type `3` Cookie Reply (`64 B`), and Type `4` Transport Data / Keepalive (`>= 32 B`).
-* Intentionally leaves the 3 reserved bytes (`payload[1..3]`) unchecked so kernel WireGuard, `wireguard-go`, Cloudflare WARP (`client_id` in reserved bytes), `xray-core`, `sing-box`, and `mihomo` all pass.
-* Drops non-WireGuard probes (such as 0-byte or random UDP scans) as `WG_INVALID` and adds `+3` abuse points, enabling single-port scanner escalation even when WireGuard is not running. If running AmneziaWG / obfuscated WireGuard or another UDP service on `51820`, comment out `ENABLE_WG_PREFILTER` or adjust `WG_UDP_PORTS` in [`src/common/config.h`](../src/common/config.h).
+* The screen checks the first byte and length, leaving `payload[1..3]` unchecked. Passing does not establish protocol validity.
+* Failure drops as `WG_INVALID` and can add +3 abuse points. Escalation can replace the reason with `ABUSE_STRIKE` or `ABUSE_STRIKE_FAILED`. For other formats on 51820, adjust `WG_UDP_PORTS` or disable `ENABLE_WG_PREFILTER`.
 
 #### Why Stage 6 Screens Only QUIC (443) & WireGuard (51820)
 
 | Top-Scanned Public UDP Ports | Current Handling | Why Not a Default Protocol Screen? |
 |---|---|---|
 | **161 (SNMP), 1900 (SSDP), 5060 (SIP), 389 (CLDAP), 11211 (Memcached), 137–138, 111, 1434, 5353, 5683, 623, 19, 69, 27015** | **Stage 6 `UDP_JUNK_PORTS`** (drop-only by default via `UDP_JUNK_BLOCK_TIME=0`; set `> 0` for 1-packet ban) | Already dropped unconditionally at Stage 6—stricter and cheaper than protocol parsing |
-| **443 (QUIC) & 51820 (WireGuard)** | **Stage 6 `ENABLE_QUIC_PREFILTER` / `ENABLE_WG_PREFILTER`** | Strong port-to-protocol binding and strict stateless headers; high catch rate with near-zero false positives |
+| **443 (QUIC) & 51820 (WireGuard)** | **Stage 6 `ENABLE_QUIC_PREFILTER` / `ENABLE_WG_PREFILTER`** | The checks validate selected fields and lengths. Other protocols on these ports may be dropped. |
 | **53 (DNS) & 123 (NTP)** | Source-port amp in `UDP_AMP_PRIV_SPORTS` (for non-same-port `dport < 1024`); `dport` handled in Stage 7 | Scanners send valid standard queries (`ANY .`, NTP `monlist`) that pass header checks, and personal VPSes often run VPN/proxy tunnels on UDP 53; if unused, add `53`/`123` to your own `UDP_JUNK_PORTS` or Stage 7 DROP (host outbound DNS/NTP replies to `42000-43999` stay unaffected) |
 | **500 / 4500 (IKE) & 1194 (OpenVPN)** | Handled in Stage 7 (`PORT_SCAN`) | IKE scanners send valid ISAKMP headers (and Stage 3 already drops ESP); modern OpenVPN `tls-crypt` encrypts headers completely, so stateless screening would break valid clients |
 
 ## ICMP / ICMPv6 Defense Policy
 
-Stage 4 (strict stateless validation + dual-bucket global RL) and Stage 7 (per-IP RL + dynamic rules) cover common ICMP scan and abuse patterns without starving PMTUD:
+Stage 4 separates the global Echo and Error/PMTUD budgets. Stage 7 applies dynamic rules and a shared per-source ICMP limit.
 
 | ICMP Scan / Attack Pattern | Common Tools / Traits | Coverage & Mechanism |
 |---|---|---|
 | **Non-standard type discovery** (Timestamp `13`, Address Mask `17`, Info `15`, Redirect `5`) | `nmap -PP` / `-PM` bypassing ping-only blocks | **Dropped (Stage 4)** — Strict RFC whitelist (`0/8/3/11/12` for IPv4; valid NDP `134–136`, `1–4`, `128/129` for IPv6); all other types drop as `ICMP*_INVALID` |
 | **ICMP OS fingerprinting** | `nmap -O`, `Sing` (Echo with `code != 0` or IPv4 options) | **Dropped (Stage 4)** — Rejects IPv4 options (`ihl != 5`) and enforces `code == 0` on Echo |
 | **Ping sweep (host discovery)** | `nmap -PE`, `fping` | **Configurable (Stage 7)** — Place a non-blocking (`block_time = 0`) `icmp_type = 8, icmp_code = 0` (`128` for IPv6) DROP before your ICMP ALLOW to stay silent while preserving PMTUD |
-| **Ping flood / Ping of Death** | High-rate Echo floods, oversized fragmented ICMP | **Covered (Stage 1 + 4 + 7)** — Stage 1 drops all fragments; Stage 4 isolates Echo in its own 200 PPS global bucket (`ICMP_ECHO_RL`) so Error/PMTUD (`ICMP_ERR_RL`) is never starved; Stage 7 caps per-IP at 20 PPS (drop-only by default) |
+| **Ping flood / Ping of Death** | High-rate Echo floods, oversized fragmented ICMP | **Stage 1 + 4 + 7** — Fragment checks, separate 200 PPS global buckets for `ICMP_ECHO_RL` and `ICMP_ERR_RL`, shared 20 PPS per source (drop only by default). |
 | **Smurf broadcast/multicast amp** | Spoofed Echo targeting broadcast/multicast | **Dropped (Stage 1 + 4)** — Rejected by bogon/multicast/broadcast and `my_ips` checks |
-| **Forged ICMP errors / fake PMTUD** | Spoofed `type 3/11` teardown or tiny-MTU attacks | **Covered (Stage 4 + 7)** — Quoted inner IP/L4 header check (inner src IP == outer local dst IP, TCP/UDP/ICMP plus Fragment Header `44` for ICMPv6, nonzero ports) + 200 PPS Error bucket + 20 PPS per-IP cap |
+| **Forged ICMP errors / fake PMTUD** | Spoofed `type 3/11` teardown or tiny-MTU attacks | Stage 4 checks quoted source and protocol, including IPv6 Fragment Header 44. Nonzero port checks apply to TCP/UDP with IPv4 `ihl == 5` or direct IPv6 TCP/UDP. Error bucket 200 PPS, Stage 7 source limit 20 PPS. |
 
 ## Shared Handshake Limits
 
-With the default build, pure TCP SYNs and QUIC Initials share the same one-second counters across destination ports in Stage 7 on the ALLOW or default PASS path (after explicit `src_ip` ALLOW exemptions and DROP rules, so floods to closed ports cannot lock out whitelisted SSH). Packets above 2,000 PPS globally drop without issuing a ban; below that, Stage 7 applies the per-source limits below.
+By default, pure SYNs and QUIC Initials reaching Stage 7 handshake limits share one-second counters across ports. Above 2,000 PPS globally they drop without a ban. At or below 2,000 PPS the source limits still apply.
 
 | Source at the time of the check | Drop only | Attempt a 300-second source ban |
 |---|---|---|
@@ -130,18 +130,18 @@ For example, 10 pure SYNs and 6 Initials in one source window exceed the 15 PPS 
 
 | Traffic class | Subject to Stage 7 `ip_*` / `flow_*` rules? | Effective rate-limiting path |
 |---|---|---|
-| **Explicit `src_ip`/`src_ip6` ALLOW** (placed before rate DROPs) | **No** | First-match allow exempts the source from subsequent Stage 7 rate rules |
-| **Uncached inbound traffic** | **Yes (every packet)** | Evaluated directly against Stage 7 `flow_pps`/`flow_bps`/`ip_pps`/`ip_bps` rules |
-| **Cached inbound traffic** (`allow_time > 0`) | **Only above `ALLOW_CACHE_MAX_*`** | Hits `ALLOW_CACHE` within soft limits (default `20,000 PPS / 100 Mbps` flow, `30,000 PPS / 200 Mbps` IP); exceeding forces eviction and Stage 7 rescan (and exceeding `ALLOW_CACHE_MAX_IP_*` also revokes the non-allowlisted peer's inbound IP shield) |
+| **Explicit `src_ip`/`src_ip6` ALLOW** (placed before rate DROPs) | **No** | A first matching rate-free source ALLOW ends the scan. Ordinary counters have already been updated. |
+| **Uncached inbound** | If it reaches the ordinary scan | Flow keys use source address, both ports and protocol, excluding destination address. |
+| **Cached inbound** | Valid hits skip rules | No sliding expiry. Expiry or generation mismatch misses without immediate deletion. Invalid grants or IDs, skipped lookups and excesses also lead to rescans. Excess evicts a checked tuple. |
 | **Outbound TCP & connected UDP replies** | **No (bypassed)** | Fast-pathed via `ALLOW_OUTBOUND` without updating inbound rate counters or scanning Stage 7 rules |
-| **Outbound unconnected UDP replies (`[unconn]`)** | **Independent `OUTBOUND_UDP_UNCONN_*` limits** | Fast-pathed via `ALLOW_OUTBOUND_UNCONN` within Tier 1 limits (100 Mbps flow / 120 Mbps IP / 240 Mbps port); port excess drops directly, while source or flow excess defers to Stage 7 only to check explicit `src_ip` ALLOW exemption before soft drop (Tier 1) or a Tier 2 ban attempt (200 Mbps IP) |
+| **Unconnected UDP replies** | Dedicated source and port counters, shared flow LRU | Port excess drops directly. Source or flow excess defers to Stage 7.2 for the explicit source exception. |
 
 ### Cache Soft Caps & Rule Ordering
 
-* **1-second window & frame length**: Rate windows span 1 second (including the current packet), and BPS counts the full XDP frame length including headers (`bpf_xdp_get_buff_len(ctx)`).
+* **Rate window** — Each 1-second window includes the current packet. BPS counts bytes including headers, capped at 65,535 per frame. RX totals use the full `bpf_xdp_get_buff_len(ctx)`.
 * **Headroom for downloads & NAT**: Default cache soft caps are `20,000 PPS / 100 Mbps` per flow and `30,000 PPS / 200 Mbps` per IP. High-speed VPS → client downloads (e.g. 1 Gbps) can still generate `20,000–40,000 PPS` of inbound TCP ACKs despite low ingress BPS—leave PPS headroom in `ALLOW_CACHE_MAX_*_PPS` and custom `flow_pps`/`ip_pps` rules. Verified outbound TCP and connected UDP replies bypass inbound counters entirely.
 * **Strict `>` vs inclusive `>=`**: A cache hit skips Stage 7 rules even at the exact `ALLOW_CACHE_MAX_*` limit; exceeding (`>`) a nonzero soft cap forces eviction and rescan (`0` disables that check). Dynamic rule thresholds match at `>=`, so to enforce a lower custom rate limit (e.g. 50 Mbps) on cached flows, lower the corresponding `ALLOW_CACHE_MAX_*` below it or set `allow_time = 0` on overlapping ALLOW rules.
-* **Recommended order**: Explicit `src_ip` ALLOW → rate-limit DROP → service ALLOW (`allow_time = 300`) → PMTUD ICMP → catch-all DROP (recommended `block_time = 0`). Conditions within one rule are ANDed; use separate rules for OR. Start with `block_time = 0` to observe before enabling bans (even a flow-rate DROP with `block_time > 0` bans the entire source IP on the first hit).
+* **Suggested order** — Rate-free source ALLOW → rate DROP → service ALLOW → PMTUD ICMP → catch-all DROP. Start with `block_time = 0`. A positive value requests a source-wide ban even for a flow match.
 
 ### Unconnected Outbound UDP (`[unconn]`)
 
@@ -149,11 +149,11 @@ Matches local destination ports in `OUTBOUND_PORT_MIN..MAX` (default `42000–43
 
 | Layer | Default threshold | On excess | Notes |
 |---|---|---|---|
-| **Local port bucket** | `24,000 PPS` / `240 Mbps` | Immediate `UDP_UNCONN_PORT` drop before source accounting | Protects shared port from spoofed-source floods; drops even explicit source ALLOW when saturated |
+| **Local port** | 24,000 PPS / 240 Mbps | `UDP_UNCONN_PORT` even for explicit source ALLOW | Shared across addresses and families. An already over-limit bucket can drop before source/flow updates. A packet crossing the limit at the second check has already updated both. |
 | **Tier 1 (soft limit)** | Flow `10k PPS / 100 Mbps`; IP `12k PPS / 120 Mbps` | Defers to Stage 7 for explicit `src_ip` ALLOW check; otherwise drop-only (`UDP_UNCONN_SOFT`) | Dropped packets still count toward the Tier 2 per-IP ban threshold |
-| **Tier 2 (2-window ban)** | IP `20,000 PPS` / `200 Mbps` | 1st hard excess drops only (preserves grants); 2nd hard excess in the next 1 s window (≥ `1,000 ms` later) installs a `300 s` ban (`UDP_UNCONN_HARD`) | Any quiet or idle window resets confirmation; per-CPU builds require both windows on the same CPU, while the resulting ban applies globally |
+| **Tier 2** | IP 20,000 PPS / 200 Mbps | Without exemption, first hard excess soft-drops. Confirmed excess in the next window ≥1,000 ms later requests a 300 s ban. | A window without recorded excess or a gap ≥1 s past the previous deadline resets history. Per-CPU confirmation requires the same CPU. Bans apply globally. |
 
-Tune `OUTBOUND_UDP_UNCONN_CONFIRM_MS` (`1–1000`), set `OUTBOUND_UDP_UNCONN_BLOCK_WINDOWS = 1` for immediate bans, or set `OUTBOUND_UDP_UNCONN_BLOCK_TIME = 0` for drop-only in `src/common/config.h` (rebuild & restart). Confirmation history is transient (independent of reloads/snapshots); `xdpfw-del -m 2` clears that source's unconnected UDP counter across CPUs.
+Tune `OUTBOUND_UDP_UNCONN_CONFIRM_MS` (`1–1000`), set `OUTBOUND_UDP_UNCONN_BLOCK_WINDOWS = 1` for immediate ban attempts, or set `OUTBOUND_UDP_UNCONN_BLOCK_TIME = 0` for drop-only in `src/common/config.h` (rebuild & restart). Confirmation history is transient (independent of reloads/snapshots); `xdpfw-del -m 2` clears that source's unconnected UDP counter across CPUs. Zero block time disables Tier 2 while Tier 1 remains active.
 
 ## Ban Lifetime, Abuse Scoring and Statistics
 
@@ -172,16 +172,16 @@ Changing `abuse_profile` leaves active bans intact. When hot-reloading to a stri
 | Signal | Weight / trigger | Cooldown & refund | Exempted / skipped when |
 |---|---|---|---|
 | **Malformed packet** (Stage 5/6: bad/optionless SYN, non-TFO SYN+Data, invalid QUIC/WG) | `+3` | None / non-refundable | Non-blockable source and trusted source `map_trusted_ip*` (**not** bypassed by inbound/outbound IP shields; the offending packet itself is still dropped) |
-| **Dropped orphan TCP** (Stage 7 non-ephemeral port, ineligible for or over the global ACK budget) | `+2` | None / non-refundable | Non-blockable source, live IP shield, explicit `src_ip` ALLOW, or ACK passed under global budget |
-| **Half-open pure SYN** (Stage 7 listened port on cached ALLOW within cache limits) | `+2` | 3 s cooldown; `PASSIVE_ESTABLISHED_CB` refunds up to `2` | Non-blockable source, live IP shield, explicit `src_ip` ALLOW, `allow_time = 0`, or `sock_ops` inactive |
-| **Empty / short-reply close** (`sock_ops` `BPF_TCP_CLOSE`: `rx == 0` or `acked <= 16`) | `+2` | 2 s cooldown; real-exchange close refunds up to `2`; threshold revokes inbound shield & `udp_id` | Non-blockable source and trusted source `map_trusted_ip*` (**not** bypassed by IP shields); explicit `src_ip` ALLOW also atomically clears any pending empty-close points on Stage 7 |
-| **Port scan (`PORT_SCAN`)** (separate LRU: ≥ 3 distinct eligible destination ports in 600 s, last 2 remembered) | `3` strikes → ban | No refund; single-port or 2-port alternation does not advance | Non-blockable source, outbound ports `42000-43999` except pure SYNs on the allow path, explicit `src_ip` ALLOW, or DROP with `src_ip`/rate/`block_time > 0` (**not** bypassed by IP shields) |
+| **Dropped orphan TCP** (Stage 7 non-ephemeral port, ineligible for or over the global ACK budget) | `+2` | None / non-refundable | Non-blockable or trusted source, live IP shield, explicit `src_ip` ALLOW, or ACK passed under global budget |
+| **Half-open pure SYN** (Stage 7 listened port on positive-TTL ALLOW within cache limits) | `+2` | 3 s cooldown; `PASSIVE_ESTABLISHED_CB` refunds up to `2` | Non-blockable or trusted source, live IP shield, explicit `src_ip` ALLOW, `allow_time = 0`, or `sock_ops` inactive |
+| **Empty / short-reply close** (`sock_ops` `BPF_TCP_CLOSE`: `rx == 0` or `acked <= 16`) | `+2` | 2 s cooldown; real-exchange close refunds up to `2`; threshold revokes inbound shield & `udp_id` | Non-blockable or trusted sources (`map_trusted_ip*`). Shields do not exempt. Explicit source ALLOW at Stage 7.5 attempts to refund accumulated empty-close points. |
+| **Port scan (`PORT_SCAN`)** (separate LRU: ≥ 3 distinct eligible destination ports in 600 s, last 2 remembered) | `3` strikes → ban attempt | No refund; single-port or 2-port alternation does not advance | Non-blockable or trusted source, outbound ports `42000-43999` except pure SYNs on the allow path, explicit `src_ip` ALLOW, or DROP with `src_ip`/rate/`block_time > 0` (**not** bypassed by IP shields) |
 
 ### `sock_ops` Callback Details
 
 * **Passive handshake refund (`BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB`)**: Refunds up to one pending SYN charge (2 points by default) for the source IP (IPv4-mapped IPv6 peers use the IPv4 score). Leaves malformed/orphan points, the scoring window, and the SYN cooldown unchanged. Never grants a cached flow or IP shield. Set `ABUSE_WEIGHT_HALF_SYN` to zero in `src/common/config.h` to disable just half-SYN scoring without disabling the other `sock_ops` features.
-* **Empty / short-reply close (`BPF_SOCK_OPS_STATE_CB` → `BPF_TCP_CLOSE`)**: Counts passive closes with `bytes_received == 0` or `bytes_acked <= 16` (`ABUSE_EMPTY_CONN_MAX_ACKED`, e.g. NGINX `return 444` or TLS Alert rejection) at most once every 2 seconds per source. Closes with a larger exchange refund up to one empty-close charge (2 points). At threshold, it atomically revokes the peer's `inbound` shield and `udp_id` so the next eligible XDP packet can install the ban.
-  * **Why `<= 16` bytes (and why false positives are near zero)**: `bytes_acked` counts acknowledged TCP *payload* bytes sent by the server (excluding IP/TCP headers and SYN/FIN). Silent drops (e.g. NGINX `return 444`) acknowledge **0 bytes**, and a TLS fatal Alert rejection (e.g. `ssl_reject_handshake` / SNI mismatch) is only **7 bytes** on the wire (`1 B` type `0x15` + `2 B` version + `2 B` length + `2 B` alert). By contrast, even the shortest valid reply in normal protocols is far larger: HTTP/1.1 (`HTTP/1.1 204 No Content\r\n\r\n`) is `≥ 27` bytes (typically `100+` B with headers), a TLS `ServerHello` is `90–150+` B (`1–4` KB with cert), an SSH banner is `25–40` B, and SMTP/IMAP/FTP greetings are `20–50` B. Combined with the 2 s per-IP cooldown and 2-point refund on real closes, normal traffic is virtually unaffected. The only edge case is a custom bare-TCP health check or tiny protocol whose entire reply is `≤ 16` bytes (e.g. `OK\n` or `PONG\r\n`)—allowlist that source with `src_ip`, set `ABUSE_EMPTY_CONN_MAX_ACKED=0` to count zero-receive closes only, or set `ABUSE_WEIGHT_EMPTY_CONN=0` to disable close scoring.
+* **Passive close (`BPF_SOCK_OPS_STATE_CB` → `BPF_TCP_CLOSE`)** — By default `bytes_received == 0` or `bytes_acked <= 16` adds `+2` at most once per source every 2s. A real exchange refunds up to 2 pending close points. At threshold the callback revokes inbound trust and `udp_id`. A later eligible packet reaching Stage 7.5A may install the ban if the score still qualifies.
+  * Short replies and health checks can also qualify. The callback cannot identify a specific application rejection. Set `ABUSE_EMPTY_CONN_MAX_ACKED=0` to count only zero-receive closes or `ABUSE_WEIGHT_EMPTY_CONN=0` to disable close scoring.
 * **Outbound shield warm-up (`BPF_SOCK_OPS_ACTIVE_ESTABLISHED_CB`)**: Refreshes the peer's outbound IP shield when the host completes an active outbound TCP handshake.
 
 Scoring does not emit a log for each point. Each counted packet has one verdict. For example, under the default `balanced` profile, four invalid QUIC datagrams from a new, eligible source within the window produce three `QUIC_INVALID` drops under UDP and one `ABUSE_STRIKE` drop under FILTER on successful escalation. A failed ban attempt starts a 250 ms backoff (`ABUSE_STRIKE_FAILED`).
@@ -192,22 +192,26 @@ The ALLOW rows describe ordinary service rules. Explicit source ALLOW (IPv4 pref
 
 | Rule setting | Caching & shields | Automatic guards triggered / skipped |
 |---|---|---|
-| DROP, `block_time > 0` | Bans source directly in `map_block`/`map_block6` for `block_time` s (ignores inbound shield; honors the outbound shield only on outbound ports within cache limits) | Skips `PORT_SCAN` escalation; logs on ban application |
+| DROP, `block_time > 0` | Requests a source ban unless non-blockable or trusted without a source-specific DROP. Inbound shields do not protect. Outbound shields apply only on outbound ports within cache caps. | Skips `PORT_SCAN`. With `log = true`, new or extended bans request immediate logging. |
 | DROP, `block_time = 0` | Drop-only, no direct ban | Feeds `PORT_SCAN` with L4 ports outside `OUTBOUND_PORT_MIN..MAX` when no `src_ip` or rate condition is set; `log = true` is sampled at most once per second per rule |
-| ALLOW, `allow_time > 0` (TCP/UDP) | Mints `map_allow` + `map_allow_ip` inbound shield on established TCP; mints `map_allow` + `udp_id` only on open UDP (no IP shield) | Enables `HALF_SYN` scoring on listened SYNs (refunded on handshake); cached hits skip Stage 7 rules until `ALLOW_CACHE_MAX_*` is exceeded; active inbound shield raises the SYN pass limit (15→40 PPS) and exempts `HALF_SYN`/orphan scoring (revoked on empty-close threshold), but does **not** exempt `PORT_SCAN`, `JUNK_PORTS`, or Stage 5/6 malformed abuse; closed ports never cache and still feed `PORT_SCAN` |
-| ALLOW, `allow_time = 0` | No `map_allow` cache and no inbound shield | Skips `HALF_SYN` scoring; always evaluates Stage 7 rate rules; still drains pending `sock_ops` empty-close bans and feeds `PORT_SCAN` on closed ports |
+| ALLOW, `allow_time > 0` (TCP/UDP) | Within caps, eligible TCP ACKs without SYN/RST/FIN can mint `map_allow` and an inbound shield. UDP can mint `map_allow` and `udp_id` only. | Ordinary socket guards require established TCP for caching and check UDP listeners when scan tracking is enabled. Valid hits skip rules. |
+| ALLOW, `allow_time = 0` | No `map_allow` cache and no inbound shield | Skips `HALF_SYN`. Ordinary guards still apply unless explicitly exempt. |
 
-Explicit `src_ip`/`src_ip6` ALLOW rules (without rate conditions, regardless of `allow_time` or port scope) additionally skip Stage 7 global & per-IP handshake rate limits, per-IP ICMP rate limits, `PORT_SCAN`, `HALF_SYN`, and orphan scoring, and atomically refund pending `sock_ops` empty-close points. The loader/CLI also extracts these live explicit `src_ip`/`src_ip6` ALLOW prefixes (skipping dead rules and respecting earlier unconditional source `DROP` overrides) into read-only `map_trusted_ip` (IPv4 LPM trie) / `map_trusted_ip6` (IPv6 hash), checked on abuse/scan strike entry (`abuse_score4/6`, `abuse_empty_conn_impl`, `port_scan_strike4/6`), in the `block_src{4,6}_with_log()` auto-ban slow path, and on generic dynamic `DROP` rules (`block_time > 0` without `src_ip`/`src_ip6`)—so trusted management sources never accumulate abuse/scan strikes or get auto-banned by Stage 5/6 prefilters or generic rate/catch-all DROPs (the offending packet itself is still dropped, and explicit source `DROP` rules still ban as configured).
+### Source trust and packet exemptions
+
+* **Per packet** — `RULE_IS_EXPLICIT_SRC_ALLOW` requires the first match to be a `src_ip` or `src_ip6` ALLOW without rate conditions. Even zero is a rate condition. At Stage 7.2 this just passes deferred UDP. At Stage 7.5 it attempts an empty-close refund and retires stale pure-SYN tuples when enabled, then skips handshake and ICMP source limits, pending bans, socket checks, scan, orphan and half-open handling. Eligible caching can still follow in NORMAL mode.
+* **Per address** — The loader and CLI derive `map_trusted_ip` and `map_trusted_ip6` from enabled, non-pruned rules. A rate-free source ALLOW can confer trust across ports even with destination restrictions or `allow_time = 0`. Trust suppresses new abuse and scan strikes, automatic `block_src{4,6}_with_log` bans and generic DROP bans. It does not grant PASS, cancel existing bans, waive rate checks or override source-specific DROP.
+* **Resolution** — IPv4 normalizes /1–/32 and skips /0. The first recorded value per prefix wins. ALLOW records 1, unconditional source-only DROP records 0, and an earlier recorded covering DROP prevents a later ALLOW entry. Lookup uses longest prefix. IPv6 uses the first qualifying decision per exact address. Source-only DROP excludes destination, protocol, rate, length, TTL and TOS constraints.
 
 ### Port Scan Policy & Ban Concurrency
 
-The default scan policy bans a blockable peer regardless of shields for 1,800 seconds (aligned with `abuse_profile`) after three distinct destination ports in a 600-second window. The counter remembers only the last two ports that earned a strike. Repeated traffic to one port alone (or alternating between two ports) cannot reach the threshold. Eligible probes of closed host ports can also earn strikes on the allow path. TCP and UDP share the same destination port history. Scan bans use `PORT_SCAN` and `PORT_SCAN_FAILED` under FILTER with the same 250 ms retry backoff.
+The default scan policy attempts to ban an eligible, untrusted peer regardless of shields for 1,800 seconds (aligned with `abuse_profile`) after three distinct destination ports in a 600-second window. The counter remembers only the last two ports that earned a strike. Repeated traffic to one port alone (or alternating between two ports) cannot reach the threshold. Eligible probes of closed host ports can also earn strikes on the allow path. TCP and UDP share the same destination port history. Scan bans use `PORT_SCAN` and `PORT_SCAN_FAILED` under FILTER with the same 250 ms retry backoff. Only two ports are remembered even at higher thresholds. Once saturated, an eligible repeat can retry after backoff.
 
 The two scores live in separate LRU maps per address family. Eviction can discard a partial score. Concurrent packets can race on score updates, so thresholds are approximate under contention. A successful escalation clears its own score. Ordinary rule reloads do not reset the score maps (only tightening `abuse_profile` flushes `map_abuse`/`map_abuse6`), and ban snapshots do not save them.
 
 Packets hitting an active ban drop before rule evaluation and leave the deadline unchanged. Concurrent automatic requests keep the longer deadline or an existing permanent ban. An explicit manual ban can replace either. After expiry, a new violation can start another ban before GC removes the old entry.
 
-The `map_ban_guard` owner publishes the deadline and retires UDP admission and both IP grants before releasing the guard. Dynamic DROP rules with a positive block time, extreme handshake rates and confirmed unconnected UDP abuse can revoke grants even if the block write fails while holding the guard. A writer that cannot acquire the guard never revokes grants. A failed UDP attempt can retry while its claim still matches.
+The `map_ban_guard` owner publishes the deadline and retires UDP admission and both IP grants before releasing the guard. Dynamic DROP rules with positive `block_time`, extreme handshake rates and confirmed unconnected UDP abuse can revoke grants even if the block write fails while holding the guard. A writer that cannot acquire the guard never revokes grants. A failed UDP attempt can retry while its claim still matches.
 
 ### Statistics Accounting
 
@@ -222,11 +226,11 @@ Cumulative logs include the entries restored at startup. For example, `Bans (tot
 
 ## Key Data-Plane Engineering Highlights
 
-* **Lock-free double-buffered rule banks (`map_filters` / `map_policy`)**: Both `map_filters` and `map_filter_stats` allocate `2 * MAX_FILTERS` slots, with `map_filters` and `map_policy` marked `BPF_F_RDONLY_PROG` (read-only to XDP). On reloads or CLI rule edits, userspace populates the inactive bank, clears its stats bank, and flips `map_policy` (`generation`) in one atomic write. XDP reads `policy_generation()` both *before* and *after* the rule scan—if a flip happened mid-packet, it never acts on mixed-generation rules or mints stale cache entries.
-* **O(1) instant cache revocation & ABA-free tokens (`map_ban_guard`, `udp_id`, `ALLOW_GENERATION_BUSY`)**: `map_ban_guard` is a non-LRU `BPF_MAP_TYPE_HASH` so per-IP ban serialization locks can never be evicted mid-update. UDP flows bind to a monotonically increasing 64-bit per-source `udp_id` token (preventing same-generation ABA reuse), while TCP grants use an `ALLOW_GENERATION_BUSY` sentinel with acquire/release ordering. On any ban, `revoke_banned_peer()` deletes the `map_allow_ip`/`map_allow_ip6` entry and zeroes the peer's `udp_id` field (stored inside `map_ip_stats`/`map_ip6_stats` on default shared builds, or in standalone `map_udp_id`/`map_udp_id6` under `ENABLE_PERCPU_LRU`), invalidating every cached 5-tuple for that peer in O(1) without scanning `map_allow`.
-* **ICMP/ICMPv6 embedded-header validation & OS-fingerprint filtering**: Beyond strict RFC type/code whitelisting (dropping non-zero Echo codes `code != 0` used by Nmap/Sing OS probes and Smurf multicast/broadcast targets), Stage 4 parses the *quoted inner IP/L4 header* inside every ICMP error (IPv4 `type 3/11/12`, IPv6 `type 1–4`), verifying that the inner source IP matches the outer local destination IP, the inner protocol is TCP/UDP/ICMP (plus IPv6 Fragment Header `44` for ICMPv6), and inner L4 ports are nonzero (for IPv4, inner L4 ports are checked only when `ihl == 5` without IP options)—blocking spoofed ICMP teardown and fake PMTUD attacks.
+* **Double buffering** — Userspace populates the inactive `map_filters` bank, clears its `map_filter_stats` and flips `map_policy`. Each bank has `MAX_FILTERS` slots. A `policy_generation()` mismatch across the scan drops as `POLICY_SWITCH` before deferred or ordinary actions. A mismatch at the final cache check only suppresses insertion.
+* **O(1) instant cache revocation & ABA-free tokens (`map_ban_guard`, `udp_id`, `ALLOW_GENERATION_BUSY`)**: `map_ban_guard` is a non-LRU `BPF_MAP_TYPE_HASH` so per-IP ban serialization locks can never be evicted mid-update. UDP flows bind to a monotonically increasing 64-bit per-source `udp_id` token (preventing same-generation ABA reuse), while TCP grants use an `ALLOW_GENERATION_BUSY` sentinel with acquire/release ordering. On a new or extended automatic ban, `revoke_banned_peer()` deletes the `map_allow_ip`/`map_allow_ip6` entry and zeroes the peer's `udp_id` field (stored inside `map_ip_stats`/`map_ip6_stats` on default shared builds, or in standalone `map_udp_id`/`map_udp_id6` under `ENABLE_PERCPU_LRU`), invalidating every cached 5-tuple for that peer in O(1) without scanning `map_allow`.
+* **Quoted headers** — Stage 4 checks the inner source address and protocol in ICMP errors (IPv4 `type 3/11/12`, IPv6 `type 1–4`). It checks nonzero TCP/UDP ports for IPv4 with `ihl == 5` and direct IPv6 TCP/UDP. IPv6 Fragment Header `44` is also accepted in the quote. These are consistency checks and cannot authenticate the error.
 * **`.rodata.cfg` JIT constant folding & hot-port fast paths**: Up to 4 local IPv4/IPv6 addresses and ARP/NDP switches are frozen in `.rodata.cfg` for zero-lookup JIT constant folding (falling back to a read-only overflow hash only beyond 4 addresses). `HOT_TCP_PORTS` (`80`/`443`/`8443`) and `HOT_UDP_PORTS` (`443`/`8443`) short-circuit past `JUNK_PORTS` lookups, and `is_udp_amp_port()` folds a compile-time upper port bound so higher ports skip the out-of-line lookup entirely.
-* **Conntrack-free SYN cookie awareness with deferred trust**: During SYN floods with kernel SYN cookies active, the handshake's third ACK still matches a `BPF_TCP_LISTEN` socket at XDP. `bpf_tcp_check_syncookie()` permits valid cookie ACKs through to the stack, but *intentionally withholds* `map_allow` and IP shields until a subsequent ACK observes `BPF_TCP_ESTABLISHED`—preventing unestablished spoofed packets from minting trust.
+* **Conntrack-free SYN cookie awareness with deferred trust**: During SYN floods with kernel SYN cookies active, the handshake's third ACK still matches a `BPF_TCP_LISTEN` socket at XDP. `bpf_tcp_check_syncookie()` permits valid cookie ACKs through to the stack, but *intentionally withholds* `map_allow` and IP shields until a subsequent ACK observes `BPF_TCP_ESTABLISHED`—preventing unestablished spoofed packets from minting trust. This check belongs to the ordinary inbound socket guard.
 * **Dual-stack IPv4-mapped IPv6 (`::ffff:a.b.c.d`) attribution & `xdp_frags` length**: When an IPv4 client hits a dual-stack `[::]` listener, `sock_ops` strips `::ffff:` and routes scoring/shields to the IPv4 maps (`map_abuse`/`map_allow_ip`) so IPv4 offenders cannot evade `sock_ops` escalation. Frame byte counters use `bpf_xdp_get_buff_len(ctx)` across linear and paged `xdp_frags` buffers.
 
 ## Map Sizing & BPF Internals
