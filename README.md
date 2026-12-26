@@ -31,22 +31,22 @@ Choose optional features in [`src/common/config.h`](./src/common/config.h) befor
 
 ## Defense Coverage Matrix
 
-Quick checklist of real-world scan, probe, and flood patterns covered by the default build:
+The table summarizes default checks. Scoring and bans depend on eligibility, exemptions and successful map writes. See the [architecture guide](./docs/architecture.md) for the exact conditions.
 
 | Threat / Scan Pattern | Examples | Coverage & Mechanism |
 |---|---|---|
-| **Malformed L3 / Fragments / LAND** | Bogons, `TTL=0`, `src==dst`, IP fragments, Smurf | **✅ Covered (Stage 1)** — Dropped immediately before rules/caches |
-| **ICMP Flood / Fake PMTUD / OS Probe** | Ping flood, forged ICMP errors, `Echo code!=0` | **✅ Covered (Stage 4 + 7)** — RFC whitelist, embedded-header check, dual-bucket global RL (Echo vs Error/PMTUD), per-IP 20 PPS |
-| **Malformed TCP Flags & Raw SYN Scans** | `nmap -sN/-sF/-sX`, `masscan`, `zmap`, `hping3` | **✅ Covered (Stage 5)** — Invalid flags dropped; missing MSS/modern opts or tiny MSS score `+3` abuse; spoofed source ports ban |
-| **TCP Half-Open SYN Scans** | `nmap -sS` (SYN without completing handshake) | **✅ Covered (Stage 5/7 + `sock_ops`)** — Junk ports ban on 1st pkt; closed ports hit `PORT_SCAN`; open cached ports score `+2` `HALF_SYN` |
-| **TCP Connect / Empty-Close Probes** | `nmap -sT`, 0-byte connect-and-close probes | **✅ Covered (`sock_ops`)** — `ENABLE_ABUSE_EMPTY_CONN` (`rx==0`) scores `+2` (2s cooldown) and escalates to ban |
-| **TCP ACK / Window Scans & Orphan Floods** | `nmap -sA/-sW/-sM`, spoofed ACK/RST floods | **✅ Covered (Stage 7)** — `bpf_skc_lookup_tcp` drops orphan traffic (100 PPS global ACK pass budget; excess/non-ACK (incl. spoofed RST/FIN) scores `+2`) |
-| **TCP SYN+ACK Reflection & SYN Floods** | Reflected SYN+ACK, bad AccECN, SYN floods | **✅ Covered (Stage 5 + 7)** — Drops SYN+ACK outside `42000-43999`; global 2k PPS + per-IP 15/40/200 PPS + SYN cookie awareness |
-| **UDP Amplification & Junk / Protocol Probes** | DNS/NTP/SSDP/Memcached amp, UDP 443/51820 probes | **✅ Covered (Stage 6)** — `UDP_AMP_*`, `UDP_JUNK_PORTS`, QUIC v1/v2 (443) & WireGuard (51820) screens (`+3` abuse on invalid) |
-| **Cross-Protocol Port Scans** | Slow/mixed TCP + UDP port scanning | **✅ Covered (Stage 7)** — `PORT_SCAN` bans on `≥ 3` distinct eligible destination ports in 600s (shared TCP/UDP) |
-| **Post-Connect Bandwidth / PPS Floods** | Established flow or single-IP flood | **✅ Covered (Fast Path → Stage 7)** — Exceeding `ALLOW_CACHE_MAX_*` forces Stage 7 rescan against `flow_*`/`ip_*` caps |
-| **Bad SNI / IP-Direct HTTPS / WAF Rejections** | Cert scanners, NGINX `return 444`, TLS Alert | **✅ Covered (`sock_ops`)** — `ENABLE_ABUSE_EMPTY_CONN` (`acked <= 16 B`) auto-escalates repeat rejects into Stage 2 `map_block` |
-| **L7 Brute-Force / Slow App Abuse** | SSH password brute-force, HTTP 404 scans, Slowloris | **⚠️ L7 boundary (via integration)** — Handled by `sshd`/NGINX + `Fail2Ban`/`CrowdSec` via `return 444`, `iptables DROP` (`HALF_SYN` auto-escalation), or `xdpfw-add -m 2` |
+| **Malformed L3 / Fragments / LAND** | Bogons, `TTL=0`, `src==dst`, IP fragments, Smurf | Stage 1 drops malformed IP, IPv4 fragments and IPv6 base Next Header 44. Stage 4 also checks ICMP destinations. |
+| **ICMP Flood / Fake PMTUD / OS Probe** | Ping flood, forged ICMP errors, `Echo code!=0` | **Stage 4 + 7** check type, code and quoted headers. Echo and errors have separate global buckets but share a per-source 20 PPS limit. These checks cannot authenticate the sender. |
+| **Malformed TCP Flags & Raw SYN Scans** | `nmap -sN/-sF/-sX`, `masscan`, `zmap`, `hping3` | Stage 5 drops invalid flags. Invalid pure SYN options can score +3. Listed spoofed source ports on pure SYN can trigger a ban request. |
+| **TCP Half-Open SYN Scans** | `nmap -sS` (SYN without completing handshake) | Junk ports can trigger ban requests and closed ports can feed `PORT_SCAN`. With active `sock_ops`, eligible listener SYNs can score +2 `HALF_SYN` without caching the SYN. |
+| **TCP Connect / Empty-Close Probes** | `nmap -sT`, 0-byte connect-and-close probes | **`sock_ops`** can add `+2` for `rx==0` with a 2s cooldown. A later eligible packet can trigger the ban. |
+| **TCP ACK / Window Scans & Orphan Floods** | `nmap -sA/-sW/-sM`, spoofed ACK/RST floods | **Stage 7** shares a 100 PPS budget for eligible orphan ACKs. Dropped orphans outside the outbound range can score `+2`. |
+| **TCP SYN+ACK Reflection & SYN Floods** | Reflected SYN+ACK, bad AccECN, SYN floods | **Checks (Stage 5 + 7)** — Drops SYN+ACK outside `42000-43999`; global 2k PPS + per-IP 15/40/200 PPS + SYN cookie awareness |
+| **UDP Amplification & Junk / Protocol Probes** | DNS/NTP/SSDP/Memcached amp, UDP 443/51820 probes | **Checks (Stage 6)** — `UDP_AMP_*`, `UDP_JUNK_PORTS`, QUIC v1/v2 (443) & WireGuard (51820) screens (`+3` abuse on invalid) |
+| **Cross-Protocol Port Scans** | Slow/mixed TCP + UDP port scanning | By default `PORT_SCAN` requests a ban at three eligible strikes in 600 s. TCP and UDP share the last two credited destination ports. |
+| **Post-Connect Bandwidth / PPS Floods** | Established flow or single-IP flood | **Fast Path → Stage 7** exceeding `ALLOW_CACHE_MAX_*` forces a rescan. A drop requires a matching rule or another guard. |
+| **Bad SNI / IP-Direct HTTPS / WAF Rejections** | Cert scanners, NGINX `return 444`, TLS Alert | **`sock_ops`** uses `acked <= 16 B` as a scoring signal. It cannot identify SNI or WAF decisions. |
+| **L7 Brute-Force / Slow App Abuse** | SSH password brute-force, HTTP 404 scans, Slowloris | Use application logs and external tools such as `Fail2Ban` or `CrowdSec` for detection. They can invoke `xdpfw-add -m 2` to ban a source. |
 
 ## Quick Start
 
@@ -59,7 +59,9 @@ git clone --recursive https://github.com/OnlyFor/XDP-Firewall.git
 cd XDP-Firewall
 ```
 
-**With system libraries** (default `BPF_CPU=v4` targets Linux 6.6+ and Clang 18+; see [BPF loop selection](./docs/architecture.md#bpf-loop-selection) for older kernels):
+**System libraries** — The default `BPF_CPU=v4` targets Linux 6.6+ with kernel BTF and Clang 18+. With Clang 21+ on Linux < 6.15, see [BPF loop selection](./docs/architecture.md#bpf-loop-selection).
+
+> By default installation immediately changes outbound port and TCP sysctls and persists them in `/etc/sysctl.d/99-xdpfw.conf`. Use `sudo make install AUTO_TUNE_SYSCTL=0` to manage them yourself. The [example](./xdpfw.conf.example) uses `ens18` and a catch-all ALLOW with `allow_time = 60`. Review both before starting.
 
 ```bash
 sudo apt install -y build-essential clang llvm libconfig-dev libelf-dev zlib1g-dev libbpf-dev libxdp-dev

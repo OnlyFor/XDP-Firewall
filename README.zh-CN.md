@@ -31,22 +31,22 @@ XDP Firewall 在 Linux 宿主机的网络协议栈最早入口（XDP 驱动层�
 
 ## 防御能力盘点表
 
-默认构建下对常见公网扫描、探测与洪水手法的覆盖情况一览：
+下表概述默认检查。计分与封禁取决于报文是否符合条件、豁免规则及写表结果。具体条件见[架构说明](./docs/zh-CN/architecture.md)。
 
 | 威胁 / 扫描类型 | 常见工具 / 特征 | 覆盖情况与机制 |
 |---|---|---|
-| **L3 畸形包 / 分片 / LAND 攻击** | Bogon、`TTL=0`、`src==dst`、IP 分片、Smurf | **✅ 全覆盖（Stage 1）** — 规则与缓存前直接丢弃 |
-| **ICMP 洪水 / 假 PMTUD / OS 指纹** | Ping 洪水、伪造 ICMP 拆链、`Echo code!=0` | **✅ 全覆盖（Stage 4 + 7）** — RFC 白名单、内嵌原包防伪、全局双桶独立限速（Echo vs Error/PMTUD）、单 IP 20 PPS |
-| **畸形 TCP Flags 与原始 SYN 扫描** | `nmap -sN/-sF/-sX`、`masscan`、`zmap`、`hping3` | **✅ 全覆盖（Stage 5）** — 非法 flags 直接丢弃；缺 MSS/现代选项或极小 MSS 记 `+3` 异常分；伪造源端口直接封禁 |
-| **TCP 半连接隐蔽扫描** | `nmap -sS`（发 SYN 不完成握手） | **✅ 全覆盖（Stage 5/7 + `sock_ops`）** — 垃圾端口 1 包封；关闭端口进 `PORT_SCAN`；开放缓存端口记 `+2` `HALF_SYN` |
-| **TCP 全连接空扫 / 端口探活** | `nmap -sT`、建连后 0 字节断开 | **✅ 全覆盖（`sock_ops`）** — `ENABLE_ABUSE_EMPTY_CONN`（`rx==0`）记 `+2`（2s 冷却）并自动升级封禁 |
-| **TCP ACK / Window 扫描与孤儿洪水** | `nmap -sA/-sW/-sM`、伪造 ACK/RST 洪水 | **✅ 全覆盖（Stage 7）** — `bpf_skc_lookup_tcp` 拦截（偶发 ACK 走 100 PPS 预算，超预算及非 ACK 流量（含伪造 RST/FIN）记 `+2` 分） |
-| **SYN+ACK 反射与 SYN 洪水** | 反射 SYN+ACK、异常 AccECN、SYN Flood | **✅ 全覆盖（Stage 5 + 7）** — 拦截非 `42000-43999` 全部 SYN+ACK；全局 2k PPS + 单 IP 15/40/200 PPS + SYN Cookie 感知 |
-| **UDP 反射放大与协议端口探测** | DNS/NTP/SSDP/Memcached 放大、UDP 443/51820 探测 | **✅ 全覆盖（Stage 6）** — `UDP_AMP_*`、`UDP_JUNK_PORTS`、QUIC v1/v2（443）与 WireGuard（51820）粗筛（非法记 `+3` 分） |
-| **跨协议慢速/混合端口扫描** | 跨 TCP/UDP 慢速/混合扫多个端口 | **✅ 全覆盖（Stage 7）** — `PORT_SCAN`（600s 内 `≥ 3` 个不同的可计分目的端口即封，TCP/UDP 共享） |
-| **建连后带宽 / 包速率洪水** | 已建连发垃圾流打满网卡 | **✅ 全覆盖（Fast Path → Stage 7）** — 超过 `ALLOW_CACHE_MAX_*` 踢出缓存并回落 Stage 7 触发 `flow_*`/`ip_*` 限速或封禁 |
-| **非法 SNI / IP 直连 HTTPS / WAF 拒连** | 扫证书、NGINX `return 444`、TLS Alert 拒握 | **✅ 全覆盖（`sock_ops`）** — `ENABLE_ABUSE_EMPTY_CONN`（`acked <= 16 B`）自动提权至 Stage 2 `map_block` |
-| **L7 密码爆破 / 慢速应用层滥用** | SSH 爆破、HTTP 404 扫目录、Slowloris | **⚠️ L7 边界（联动闭环）** — 由 `sshd`/NGINX + `Fail2Ban`/`CrowdSec` 通过 `return 444`、`iptables DROP`（自动触发 `HALF_SYN` 提权）或 `xdpfw-add -m 2` 下沉封禁 |
+| **L3 畸形包 / 分片 / LAND 攻击** | Bogon、`TTL=0`、`src==dst`、IP 分片、Smurf | Stage 1 丢弃畸形 IP、IPv4 分片和 IPv6 基本头 Next Header 为 44 的包。Stage 4 还检查 ICMP 目标。 |
+| **ICMP 洪水 / 假 PMTUD / OS 指纹** | Ping 洪水、伪造 ICMP 拆链、`Echo code!=0` | **Stage 4 + 7** 检查类型、代码和引用的报头。回显与错误各有全局桶，但共用单源 20 PPS 限额。这些检查无法验证发送者身份。 |
+| **畸形 TCP Flags 与原始 SYN 扫描** | `nmap -sN/-sF/-sX`、`masscan`、`zmap`、`hping3` | Stage 5 丢弃非法标志。纯 SYN 选项异常可加 3 分。纯 SYN 命中伪造源端口列表可请求封禁。 |
+| **TCP 半连接隐蔽扫描** | `nmap -sS`（发 SYN 不完成握手） | 垃圾端口可请求封禁，关闭端口可计入 `PORT_SCAN`。`sock_ops` 活跃时，符合条件的监听端口 SYN 可计 `HALF_SYN` 加 2 分，SYN 本身不缓存。 |
+| **TCP 全连接空扫 / 端口探活** | `nmap -sT`、建连后 0 字节断开 | **`sock_ops`** 对 `rx==0` 可记 `+2` 分，冷却 2s。后续符合条件的报文才可能触发封禁。 |
+| **TCP ACK / Window 扫描与孤儿洪水** | `nmap -sA/-sW/-sM`、伪造 ACK/RST 洪水 | **Stage 7** 对符合条件的孤儿 ACK 共享 100 PPS 预算。出站端口段外被丢弃的孤儿包可记 `+2` 分。 |
+| **SYN+ACK 反射与 SYN 洪水** | 反射 SYN+ACK、异常 AccECN、SYN Flood | **检查（Stage 5 + 7）** — 拦截非 `42000-43999` 全部 SYN+ACK；全局 2k PPS + 单 IP 15/40/200 PPS + SYN Cookie 感知 |
+| **UDP 反射放大与协议端口探测** | DNS/NTP/SSDP/Memcached 放大、UDP 443/51820 探测 | **检查（Stage 6）** — `UDP_AMP_*`、`UDP_JUNK_PORTS`、QUIC v1/v2（443）与 WireGuard（51820）粗筛（非法记 `+3` 分） |
+| **跨协议慢速/混合端口扫描** | 跨 TCP/UDP 慢速/混合扫多个端口 | 默认 `PORT_SCAN` 在 600 秒内累计三次有效计分时请求封禁。TCP 和 UDP 共用最近两个已计分的目标端口记录。 |
+| **建连后带宽 / 包速率洪水** | 已建连发垃圾流打满网卡 | **Fast Path → Stage 7** 超过 `ALLOW_CACHE_MAX_*` 会重扫规则。只有命中丢弃规则或其他拦截条件才丢包。 |
+| **非法 SNI / IP 直连 HTTPS / WAF 拒连** | 扫证书、NGINX `return 444`、TLS Alert 拒握 | **`sock_ops`** 将 `acked <= 16 B` 作为计分信号，无法识别 SNI 或 WAF 的具体判决。 |
+| **L7 密码爆破 / 慢速应用层滥用** | SSH 爆破、HTTP 404 扫目录、Slowloris | 使用应用日志及 `Fail2Ban` 或 `CrowdSec` 等外部工具识别此类行为，可调用 `xdpfw-add -m 2` 封禁来源。 |
 
 ## 快速开始
 
@@ -59,7 +59,9 @@ git clone --recursive https://github.com/OnlyFor/XDP-Firewall.git
 cd XDP-Firewall
 ```
 
-**使用系统动态库构建**（默认 `BPF_CPU=v4` 适用于 Linux 6.6+ 与 Clang 18+；更老内核请参考 [BPF 循环选型](./docs/zh-CN/architecture.md#bpf-循环选型)）：
+**系统动态库** — 默认 `BPF_CPU=v4` 面向启用内核 BTF 的 Linux 6.6+ 和 Clang 18+。在 Linux < 6.15 上使用 Clang 21+ 时，请参阅 [BPF 循环选型](./docs/zh-CN/architecture.md#bpf-循环选型)。
+
+> 默认安装会立即修改出站端口和 TCP 的 sysctl 参数，并持久化到 `/etc/sysctl.d/99-xdpfw.conf`。如需自行管理，请使用 `sudo make install AUTO_TUNE_SYSCTL=0`。[示例配置](./xdpfw.conf.example) 使用 `ens18` 和一条 `allow_time = 60` 的兜底 ALLOW 规则，启动前请核对这两项。
 
 ```bash
 sudo apt install -y build-essential clang llvm libconfig-dev libelf-dev zlib1g-dev libbpf-dev libxdp-dev
@@ -109,7 +111,7 @@ sudo systemctl status xdpfw
 * **[XDP Proxy](https://github.com/gamemann/XDP-Proxy)** — 基于源端口映射的无状态 XDP NAT 代理。
 * **[XDP Stats](https://github.com/gamemann/xdpstats-rs)** — 使用 XDP / AF_XDP 统计报文与字节的工具。
 * **[Packet Batch (AF_XDP)](https://github.com/Packet-Batch/pktbatch-rs)** — 基于 AF_XDP 的高速发包与压测工具。
-* **[Kilimanjaro](https://github.com/gamemann/Kilimanjaro)** — 支持 IPIP 隧道的 XDP 报文处理项目。
+* **[Kilimanjaro](https://github.com/gamemann/Kilimanjaro)** — 支持 IPIP 隧道的 XDP/AF_XDP 报文处理项目。
 
 ## 致谢
 
