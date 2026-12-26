@@ -69,7 +69,19 @@ The scan counter shares destination ports across TCP and UDP, remembers the last
 
 `block_src_with_log_ex` and `abuse_drop` share `ban_frame_len4/6` and `PACK_BAN_PACKET`, plus `pack_ban_addrs4` for IPv4. The general path and `abuse_ban4/6` use `pack_ban_reason4/6` for the reason and duration. IPv6 callers clamp seconds with `BAN_SEC24` first. Scan, abuse and unconnected UDP use `BLOCK_RESULT_IS_APPLIED` for new, extended or already sufficient bans. Only new or extended bans trigger automatic logging.
 
-`pack_ports_proto` places source port, destination port and protocol at bits 0, 16 and 32. Socket and cache keys use network-order ports. Ban paths pack host-order ports, length at bit 40 and flags at bit 56. IPv6 packs seconds, reason and PPS into 24/8/32 bits, saturating seconds and PPS. `init_sock_tuple4/6` fills the selected family. `init_allow_key4/6` zeroes the full key before populating it.
+`pack_ports_proto` itself packs only the low 40 bits: source port at bit 0, destination port at bit 16, and protocol at bit 32. Socket and cache keys use network-order ports. Ban paths pack host-order ports, length at bit 40 and flags at bit 56. IPv6 packs seconds, reason and PPS into 24/8/32 bits, saturating seconds and PPS. `init_sock_tuple4/6` fills the selected family. `init_allow_key4/6` zeroes the full key before populating it.
+
+At Stage 7 entry, `xdp_prog_eval` reuses those low 40 bits in a local `u64 l4_meta` scalar so ports and L4 flags stay in one register/slot across helper calls instead of spilling individually. `l4_meta` is never written to maps and does not alter tuple keys, log structs, or userspace ABI:
+
+| Bits | Field | Meaning |
+|---|---|---|
+| 0–15 | `src_port` | Network-order source port |
+| 16–31 | `dst_port` | Network-order destination port |
+| 32–39 | `protocol` | L4 protocol |
+| 40–47 | `handshake_proto` | Pure SYN, QUIC Initial, or `0` |
+| 48 | `has_l4_ports` | Whether valid L4 ports were parsed |
+| 49 | `is_non_ndp_icmp` | Whether the packet is non-NDP ICMP |
+| 50–63 | — | Unused |
 
 | `cache_request` mode (bit 40) | Caller | Live current-generation tuple |
 |---|---|---|
@@ -107,11 +119,22 @@ There are 11 source sites, nine selected by default before optimization. Rule tr
 
 Bounded CAS attempts can finish without updating under contention. The two `xdp_store_rel_u64` sites publish a grant generation and a shared window deadline; [helpers.h](../src/xdp/utils/helpers.h) selects native acquire/release or volatile read + barrier and atomic exchange.
 
+#### Compiler barriers (`barrier_var`) and live-range control
+
+Stage 7 places four `barrier_var()` compiler barriers outside the rule loop to guide register allocation and limit verifier state splitting. `barrier_var()` is purely a compiler-level constraint—it provides no CPU memory ordering, mutual exclusion, or atomicity, and adds no per-rule work (`bpf_loop` keeps its existing callback context and packet-pointer reloads):
+
+| Site | Variable | Purpose |
+|---|---|---|
+| Stage 7 entry | `l4_meta` | Keeps packed L4 metadata intact across helper calls instead of letting LLVM re-split and spill each field |
+| Before `bpf_for` (`USE_BPF_FOR` only) | `rule.bank` | Materializes the active bank offset before entering the iterator, simplifying loop-entry verifier states |
+| After matched DROP early return | `l4_meta` | Re-extracts L4 metadata for `check_allow_guards()` after the rule loop |
+| Inside ALLOW log branch | `l4_meta` | Defers unpacking `src_port`, `dst_port`, and `protocol` until an ALLOW event is actually emitted |
+
 ### BPF constraints, `__noinline` / `__always_inline` layout & kernel/userspace split
 
 Understanding why the data plane is structured this way starts with five hard Linux BPF verifier constraints:
 
-1. **512-byte combined stack limit**: The deepest call chain must stay within 512 bytes, and every **non-leaf** subprogram frame is rounded up to 32 bytes (`round_up(stack, 32)`).
+1. **512-byte combined stack limit**: The deepest call chain must stay within the kernel's 512-byte stack limit. Raw per-function frame sizes alone do not determine peak stack—inlining, register spills, call nesting, and kernel stack accounting all affect the total, so the target kernel verifier's reported peak stack is always authoritative.
 2. **Verifier complexity & global `__noinline` subprograms**: Global `__noinline` subprograms whose parameters are scalars or fixed-size pointers can be verified independently instead of re-explored across every caller branch state; this project guards nullable pointers at entry while keeping packet-dependent helpers such as `tcp_inspect_syn_options` `static`. Actual savings vary by kernel and compiler, so measure `verified_insns` per build variant.
 3. **5-register call ABI (`r1`–`r5`)**: BPF-to-BPF `__noinline` calls accept at most five register-sized arguments; extra scalar fields must be bit-packed (`PACK_BAN_PACKET`, `pack_ban_reason4/6`) or passed via a struct pointer.
 4. **Packet bounds & bounded loops**: Every packet read requires a verifier-provable `data`/`data_end` check, and range knowledge on packet pointers does not propagate cleanly across `__noinline` boundaries; every loop must have a statically provable upper bound (`bpf_for`, `bpf_loop`, or small `#pragma unroll`).
@@ -147,11 +170,21 @@ See the [testing guide](testing.md) to compare verifier work, loaded instruction
 | **Multi-site slow paths** | global `__noinline` / `static __noinline` | `block_src4/6_with_log`, `abuse_score4/6`, `abuse_ban4/6`, `port_scan_strike4/6` (global); `outbound_allow_ip_touch4/6`, `claim_udp_ban`, `rollback_udp_ban` (`static`) | Use when a slow path is called from multiple sites (avoiding instruction/stack duplication); keep parameters ≤5 via bit-packing or pointers, and prefer global `__noinline` for scalar/fixed-pointer signatures to cap verifier instruction growth |
 | **Asymmetric family & leaf lookup tables** | `__noinline` (leaf) | `*_global_rl_check` (0 B), `is_non_blockable_src6` (16 B), `check_ip6_range_drop` / `is_trusted_src6` (24 B) (global); `PORT_LOOKUP` (0 B), `pps_rl_lru_check` (24 B) (`static`) | Use for leaf helpers that share unrolled IPv6 or port/RL logic at near-zero stack cost—never assume splitting always shrinks stack (`is_non_blockable_src4` stays `__always_inline` because splitting IPv4 increases peak stack on Clang 19) |
 
-**Stack calculation example for `BPF_CPU=v4`** — Frame sizes depend on the compiler and build options. Use the [testing guide](testing.md) to measure your own object.
+**Measured stack example (`BPF_CPU=v4`, Linux 6.18, Clang 19, `MEM_TIER=1g`)** — Exact frame sizes depend on the compiler, kernel, and build options; use the [testing guide](testing.md) to measure your own deployment object.
 
-* `xdp_prog_main (352 B) → abuse_ban6 (16→32 B) → block_src6_with_log (72→96 B) → is_non_blockable_src6 (16 B)` ≈ **496 B / 512 B** (~16 B headroom — tightest chain)
-* `xdp_prog_main (352 B) → abuse_ban4 (8→32 B) → block_src4_with_log (96 B)` ≈ **480 B / 512 B** (~32 B headroom)
+For `bpf_for` + Shared, the deepest raw frames are:
+* `xdp_prog_main (328 B) → abuse_ban6 (16 B) → block_src6_with_log (80 B) → is_non_blockable_src6 (16 B)` — verifier reports `main_frame=328 B`, `stack=448 / 512 B` (64 B headroom)
+* `xdp_prog_main (328 B) → abuse_ban4 (8 B) → block_src4_with_log (96 B)`
 * `xdpfw_sockops` ≈ **64 B / 512 B** (~448 B headroom)
+
+| Loop & counter mode | Reported peak stack (`v3` & `v4`) |
+|---|---|
+| `bpf_for` / Shared | 448 B |
+| `bpf_for` / Per-CPU | 448 B |
+| `bpf_loop` / Shared | 464 B |
+| `bpf_loop` / Per-CPU | 480 B |
+
+*(Peak stack matches between `v3` and `v4` in this environment, though `main_frame` can differ on some combinations.)*
 
 When adding new data-plane code, avoid adding large stack locals to `xdp_prog_main` or nesting new `__noinline` calls under `block_src6_with_log`, and always re-verify with `sudo make check-verifier` on the target kernel.
 
@@ -209,7 +242,7 @@ Definition links locate each function. Uppercase callers are macros, including `
 | `inc_pkt_stats` | [stats.c](../src/xdp/utils/stats.c) | 6 | `prefilter_block_map` (×2)<br>`scan_drop` (×2)<br>`pass_with_reason`<br>`drop_with_reason` |
 | `pass_with_reason` | [stats.h](../src/xdp/utils/stats.h) | 13 | `xdp_prog_eval` (×9)<br>`prefilter_arp`<br>`prefilter_icmp6`<br>`handle_outbound_udp_unconn`<br>`finish_outbound_udp_unconn_defer` |
 | `drop_with_reason` | [stats.h](../src/xdp/utils/stats.h) | 67 | `xdp_prog_eval` (×19)<br>`prefilter_arp` (×4)<br>`prefilter_icmp4` (×5)<br>`prefilter_icmp6` (×9)<br>`prefilter_tcp_junk` (×12)<br>`prefilter_udp_junk` (×7)<br>`check_handshake_icmp_rl` (×4)<br>`check_allow_guards`<br>`handle_outbound_udp_unconn` (×2)<br>`finish_outbound_udp_unconn_defer` (×3)<br>`handle_filter_drop` |
-| `pack_ports_proto` | [tuple.h](../src/xdp/utils/tuple.h) | 6 | `xdp_prog_eval` (×2)<br>`outbound_log_cache_check`<br>`should_log_outbound_flow`<br>`retire_syn_allow_cache`<br>`PACK_BAN_PACKET` |
+| `pack_ports_proto` | [tuple.h](../src/xdp/utils/tuple.h) | 7 | `xdp_prog_eval` (×3)<br>`outbound_log_cache_check`<br>`should_log_outbound_flow`<br>`retire_syn_allow_cache`<br>`PACK_BAN_PACKET` |
 | `init_allow_key4` | [tuple.h](../src/xdp/utils/tuple.h) | 3 | `allow_cache_check4`<br>`allow_cache_insert4`<br>`outbound_log_cache_check4` |
 | `init_allow_key6` | [tuple.h](../src/xdp/utils/tuple.h) | 3 | `allow_cache_check6`<br>`allow_cache_insert6`<br>`outbound_log_cache_check6` |
 | `init_sock_tuple4` | [tuple.h](../src/xdp/utils/tuple.h) | 3 | `lookup_inbound_tcp4`<br>`has_inbound_udp_sock4`<br>`lookup_outbound_sk4` |

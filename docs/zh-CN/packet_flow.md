@@ -296,6 +296,7 @@ UDP 长度可小于四层长度。放大源端口检查先于垃圾目的端口�
 │           └── XDP_DROP [DROP_UDP_WG_INVALID]
 │
 └── XDP_CONTINUE ──► prog.c set src_port / dst_port / has_l4_ports=1
+                   ──► 打包 l4_meta ──► barrier_var(l4_meta) ──► 提取端口/协议/握手类型/has_l4_ports
 ```
 
 ## Fast Path A · 出站套接字
@@ -373,11 +374,14 @@ UDP 长度可小于四层长度。放大源端口检查先于垃圾目的端口�
 
 首次缺项、未设置或命中即停止。速率下限与长度、TTL 边界均含等号。IPv4 与 IPv6 均按 CIDR 匹配，IPv6 另支持流量类别和跳数限制。依序选择已启用的 TCP、UDP 或 ICMP 条件。`matched_id` 取 `config_idx`。显式源要求 IPv4 或 IPv6 前缀长度大于零。延迟路径只接受这种 ALLOW 豁免。默认须在连续两个单源窗口硬超限且间隔至少 1000 毫秒。写失败或不可封源均尝试回滚认领；取消或不可封源归为软丢弃。7.3 仅清入站有效期。
 
-`RULE_IS_EXPLICIT_SRC_ALLOW` 同时要求命中、动作非零、显式源条件且不带速率条件（`!has_rl`）。延迟 UDP 在 7.2 使用该谓词并直接返回，普通路径在 7.3 保存结果并传给 7.5。即使先命中的规则无法授予此豁免，也会终止扫描。Stage 7.2 直接返回，跳过普通规则日志、单规则计数、缓存写入及 Stage 7.5 守卫。
+`RULE_IS_EXPLICIT_SRC_ALLOW` 按短路顺序求值 `matched && has_src_ip && !has_rl && action`（已命中、当前地址族显式源前缀 >0、无速率条件、动作为 ALLOW）。延迟 UDP 在 7.2 使用该谓词并直接返回，普通路径在 7.3 保存结果并传给 7.5。即使先命中的规则无法授予此豁免，也会终止扫描。Stage 7.2 直接返回，跳过普通规则日志、单规则计数、缓存写入及 Stage 7.5 守卫。
+
+`rule_ctx_t` 将回调匹配结果集中排在速率输入与报文指针之前；`bank` 仅取 `0` 或 `MAX_FILTERS`（`MAX_FILTERS <= 65535` 时用 `u16`，否则 `u32`），`matched_id` 与最终槽位运算保持 32 位。`USE_BPF_FOR` 在进入迭代器前调用 `barrier_var(rule.bank)`（`bpf_loop` 与普通有限循环不执行该屏障）。
 
 ```text
 [Stage 7.1] rule loop in xdp_prog_eval ──► process_rule()
 ├── generation = policy_generation(); rule.bank = (generation & 1) * MAX_FILTERS
+├── (#ifdef USE_BPF_FOR) barrier_var(rule.bank)
 ├── for i in 0..MAX_FILTERS-1 → process_rule(i, &rule)
 │     └── check ip_pps/bps >=,flow_pps/bps >=,pkt_len,IPv4/IPv6 src/dst/version/tos/ttl,
 │                   TCP(ports + 8 flags) / UDP(ports) / ICMP(type+code)
@@ -416,6 +420,9 @@ UDP 长度可小于四层长度。放大源端口检查先于垃圾目的端口�
 │     └── if (scan_drop()) ──► XDP_DROP [DROP_PORT_SCAN / DROP_PORT_SCAN_FAILED]
 ├── if (rule->log > 0 && !block_already) ──► new ban || sample_drop_log() ──► log_filter_msg()
 └── count_filter_stat(..., 0) ──► XDP_DROP [DROP_FILTER_SHIELDED / DROP_FILTER_BLOCK_FAILED / DROP_FILTER]
+
+[非 DROP 续行路径] (#ifdef ENABLE_FILTERS)
+└── barrier_var(l4_meta) ──► 重新提取端口 / 协议 / handshake_proto / has_l4_ports / is_non_ndp_icmp ──► Stage 7.5
 ```
 
 ## Stage 7.5A · 豁免与限速
@@ -490,7 +497,7 @@ UDP 长度可小于四层长度。放大源端口检查先于垃圾目的端口�
 │     ├── if (will_cache && generation == policy_generation())
 │     │     └── allow_cache_insert4/6() ──► insert_cached_tuple()
 │     └── if (rule.log>0 && guard_mode∈{NORMAL, PASS_ONLY} && ((cached && TCP) || sample_allow_log()))
-│           └── log_filter_msg(..., FILTER_LOG_FLAG_RULE_SNAPSHOT | FILTER_LOG_FLAG_RULE_ALLOW, cached?allow_time:0)
+│           └── barrier_var(l4_meta) ──► 解包 src_port/dst_port/protocol ──► log_filter_msg(..., FILTER_LOG_FLAG_RULE_SNAPSHOT | FILTER_LOG_FLAG_RULE_ALLOW, cached?allow_time:0)
 ├── if (guard_mode == ALLOW_GUARD_ORPHAN_ACK)  ──► XDP_PASS [PASS_TCP_ORPHAN_ACK]
 ├── if (guard_mode == ALLOW_GUARD_NO_LISTENER) ──► XDP_PASS [PASS_CLOSED_PORT]
 ├── if (rule.matched) ──► count_filter_stat(..., 1) ──► XDP_PASS [ALLOW_FILTER]
@@ -565,7 +572,7 @@ UDP 长度可小于四层长度。放大源端口检查先于垃圾目的端口�
 
 [prog.c](../../src/xdp/prog.c) · [block.h](../../src/xdp/utils/block.h)
 
-启用并挂载 `ENABLE_SOCKOPS` 后，被动建连按开关订阅关闭事件并退还最多 2 分半连接分。主动建连可预热出站护盾。关闭计分忽略双盾。达阈值撤销入站授权时保留出站有效期。后续满足条件并到达 7.5A 的包才可能落表，期间可能发生退分、过期或更早判决。
+启用并挂载 `ENABLE_SOCKOPS` 后，被动建连按开关订阅关闭事件并退还最多 2 分半连接分。主动建连可预热出站护盾。关闭计分忽略双盾。达阈值撤销入站授权时保留出站有效期。后续满足条件并到达 7.5A 的包才可能落表，期间可能发生退分、过期或更早判决。`remote_ip4` 与 `remote_ip6[3]` 通过固定偏移的 `volatile` 读取，避免编译器合并两处上下文字段访问；关闭 `ENABLE_IPV6` 时 `::ffff:a.b.c.d` → IPv4 归一化路径仍保持启用（原生 IPv6 路径继续受 `ENABLE_IPV6` 控制）。
 
 ```text
 [sock_ops] xdpfw_sockops(skops)

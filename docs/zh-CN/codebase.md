@@ -86,7 +86,7 @@ BPF 对象（`xdp_prog.o`）和三个程序（`xdpfw`、`xdpfw-add`、`xdpfw-del
 | [`utils/outbound.h`](../../src/xdp/utils/outbound.h) | Fast Path 本机主动出站 TCP（含 `TIME_WAIT`）与 Connected UDP socket 查询及 `300s` 出站护盾辅助。 |
 | [`utils/pps_rl.h`](../../src/xdp/utils/pps_rl.h) | 通用的 1 秒 PPS LRU 与全局桶原语，供 SYN/QUIC、ICMP 与孤儿 TCP ACK 限速共用。 |
 | [`utils/rl.h`](../../src/xdp/utils/rl.h) 与 [`.c`](../../src/xdp/utils/rl.c) | Fast Path B/C 单 IP / 单流 PPS 与 BPS 计数更新（`map_ip_stats`、`map_flow_stats`）。 |
-| [`utils/rule.h`](../../src/xdp/utils/rule.h) 与 [`.c`](../../src/xdp/utils/rule.c) | Stage 7 动态规则匹配引擎（`bpf_for` / `bpf_loop` / 有限循环），针对活跃 `map_filters` bank 逐项匹配 IP/TCP/UDP/ICMP/速率条件。 `RULE_IS_EXPLICIT_SRC_ALLOW` 统一普通路径与未连接 UDP 延迟路径的显式源放行条件。 |
+| [`utils/rule.h`](../../src/xdp/utils/rule.h) 与 [`.c`](../../src/xdp/utils/rule.c) | Stage 7 动态规则匹配引擎（`bpf_for` / `bpf_loop` / 有限循环），针对活跃 `map_filters` bank 逐项匹配 IP/TCP/UDP/ICMP/速率条件。`rule_ctx_t` 将匹配结果排在速率输入与报文指针之前并按 `MAX_FILTERS` 选择 `u16`/`u32` bank 偏移；`RULE_IS_EXPLICIT_SRC_ALLOW` 在普通与延迟 UDP 路径间共用短路显式源放行判定。 |
 | [`utils/stats.h`](../../src/xdp/utils/stats.h) 与 [`.c`](../../src/xdp/utils/stats.c) | 每 CPU 的 `map_stats` 原因计数（`drop_with_reason`、`pass_with_reason`）。`stage7.h` 中的 `count_filter_stat` 更新 `map_filter_stats`。`prog.c` 中的 `xdp_prog_main` 负责字节和 IP 分族计数。 |
 | [`utils/logging.h`](../../src/xdp/utils/logging.h) 与 [`.c`](../../src/xdp/utils/logging.c) | Ringbuf（`map_filter_log`）事件预留、抽样与提交。 |
 | [`utils/tuple.h`](../../src/xdp/utils/tuple.h) | 构造 IPv4/IPv6 `struct bpf_sock_tuple` 供内核 socket 查询使用。 |
@@ -132,7 +132,7 @@ BPF 对象（`xdp_prog.o`）和三个程序（`xdpfw`、`xdpfw-add`、`xdpfw-del
 | [`service.c`](../../tests/service.c) | `#include <loader/utils/service.c>` | `/run/xdpfw/$INVOCATION_ID` 实例归属记录、`pin_maps_for_cli()` 发布顺序与 `--cleanup-service` 崩溃清理。 |
 | [`blocks.c`](../../tests/blocks.c) | `#include <loader/utils/blocks.c>` | 封禁持久化快照（`preserve_blocks`）、双时钟换算、时钟回拨保护与 `--migrate-blocks` 旧版快照迁移。 |
 | [`pruning_rules.c`](../../tests/pruning_rules.c) 与 [`tcp_pruning.c`](../../tests/tcp_pruning.c) | `#include <loader/utils/xdp.c>` / `packets_harness.h` | 专项死规则压缩（`pruning_rules.c`）与 TCP 前置过滤剪枝校验（`tcp_pruning.c`，调用 `compile_tcp_case`）。 |
-| [`verifier.c`](../../tests/verifier.c) 与 [`policy.c`](../../tests/policy.c) | BPF 目标文件 / `#include <loader/prog.c>` + `<loader/utils/service.c>` | 特权内核验证：加载 `bpf_for`/`bpf_loop` × `shared`/`percpu` 4 种 BPF 对象过内核 verifier（`make check-verifier`），并通过 `BPF_PROG_TEST_RUN` 执行真实内核策略回归。 |
+| [`verifier.c`](../../tests/verifier.c) 与 [`policy.c`](../../tests/policy.c) | BPF 目标文件 / `#include <loader/prog.c>` + `<loader/utils/service.c>` | 特权内核验证：加载 `bpf_for`/`bpf_loop` × `shared`/`percpu` 4 种 BPF 对象过内核 verifier（`make check-verifier`），并通过 `BPF_PROG_TEST_RUN` 执行真实内核策略回归（含 ALLOW/DROP 日志快照、网络序端口、原始规则索引、缓存/封禁时长、缓存/封禁命中不重复记日志及剪枝前后日志一致性）。 |
 | [`check-*.sh`](../../tests/) | `Makefile`、`config.h` 与 `scripts/` | `check-variants.sh`、`check-audit.sh`、`check-policy-maps.sh`、`check-tcp-pruning.sh`、`check-port-tune.sh` — 自动化多配置变体编译、差分与端口调优测试脚本。 |
 
 ## 6. 仓库其余顶层目录（`scripts/`、`other/`、`modules/`）

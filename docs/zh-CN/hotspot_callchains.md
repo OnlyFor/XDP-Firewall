@@ -69,7 +69,19 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 
 `block_src_with_log_ex` 和 `abuse_drop` 共用 `ban_frame_len4/6` 和 `PACK_BAN_PACKET`，IPv4 还共用 `pack_ban_addrs4`。普通路径与 `abuse_ban4/6` 分别通过 `pack_ban_reason4/6` 编码原因和时长。IPv6 调用前用 `BAN_SEC24` 限制秒数。`BLOCK_RESULT_IS_APPLIED` 只判断封禁是否已满足，覆盖新增、延长和已有足期封禁。扫描、异常积分和未连接 UDP 共用此判断，只有新增或延长才触发自动封禁日志。
 
-`pack_ports_proto` 在位 0、16、32 起分别放源端口、目的端口和协议。socket 与缓存键使用网络序端口。封禁路径使用主机序端口，位 40 起存长度，位 56 起存标志。IPv6 将秒数、原因和 PPS 压入 24/8/32 位，秒数和 PPS 饱和截断。`init_sock_tuple4/6` 填充所选地址族，`init_allow_key4/6` 先清空整个键再填充。
+`pack_ports_proto` 本身仅打包低 40 位：位 0 放源端口、位 16 放目的端口、位 32 放协议。socket 与缓存键使用网络序端口。封禁路径使用主机序端口，位 40 起存长度，位 56 起存标志。IPv6 将秒数、原因和 PPS 压入 24/8/32 位，秒数和 PPS 饱和截断。`init_sock_tuple4/6` 填充所选地址族，`init_allow_key4/6` 先清空整个键再填充。
+
+进入 Stage 7 时，`xdp_prog_eval` 将低 40 位与其余 L4 标志打包进局部 `u64 l4_meta`，让它们在跨辅助函数调用时保持在单个寄存器/栈槽中，避免逐字段溢出。`l4_meta` 仅在 Stage 7 局部使用，不写入 Map，也不改变元组 Key、日志结构体或用户态 ABI：
+
+| 位范围 | 字段 | 含义 |
+|---|---|---|
+| 0–15 | `src_port` | 网络字节序源端口 |
+| 16–31 | `dst_port` | 网络字节序目的端口 |
+| 32–39 | `protocol` | L4 协议 |
+| 40–47 | `handshake_proto` | 纯 SYN、QUIC Initial 或 `0` |
+| 48 | `has_l4_ports` | 是否解析出有效 L4 端口 |
+| 49 | `is_non_ndp_icmp` | 是否为非 NDP ICMP |
+| 50–63 | — | 当前未使用 |
 
 | `cache_request` 模式（位 40 起） | 调用方 | 当前代有效元组 |
 |---|---|---|
@@ -107,11 +119,22 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 
 竞争下有限次 CAS 可能耗尽而未更新。两处 `xdp_store_rel_u64` 分别发布授权代次与共享窗口截止时间，[helpers.h](../../src/xdp/utils/helpers.h) 按编译条件选择原生 acquire/release 或 volatile 读取加屏障与原子交换。
 
+#### 编译器屏障（`barrier_var`）与生命周期控制
+
+Stage 7 在规则循环外部放置了四处 `barrier_var()` 编译器屏障，用于约束寄存器分配并收敛验证器状态。`barrier_var()` 纯属编译器层面约束——不提供 CPU 内存序、互斥或原子性保证，也不增加逐规则循环开销（`bpf_loop` 仍沿用原有的回调上下文及报文指针重载逻辑）：
+
+| 位置 | 对象 | 目的 |
+|---|---|---|
+| Stage 7 入口 | `l4_meta` | 限制入口 L4 元数据被 LLVM 重新拆散并逐字段溢出到栈上 |
+| `bpf_for` 循环之前（仅 `USE_BPF_FOR`） | `rule.bank` | 在进入迭代器前固定规则 bank 偏移，改善循环入口的验证器状态 |
+| 动态规则 DROP 提前返回之后 | `l4_meta` | 跨规则循环后重新提取 `check_allow_guards()` 所需的 L4 元数据 |
+| ALLOW 日志执行分支内 | `l4_meta` | 仅在实际触发 ALLOW 日志时延迟提取 `src_port`、`dst_port` 与 `protocol` |
+
 ### BPF 核心约束、`__noinline` / `__always_inline` 布局与内核/用户态分工
 
 理解数据面为何如此组织，核心要看 Linux BPF 验证器的五条硬约束：
 
-1. **512 字节合并栈深上限**：整条最深调用链的栈占用总和不得超过 512 字节，且每个**非叶节点**子程序的栈帧会被向上取整到 32 字节（`round_up(stack, 32)`）。
+1. **512 字节合并栈深上限**：整条最深调用链必须满足内核的 512 字节栈限制。单个函数的原始栈帧并不能直接决定程序最大栈——内联、寄存器溢出、调用嵌套及内核栈计算方式都会影响结果，因此最终均以目标内核 verifier 报告的峰值栈深为准。
 2. **验证复杂度与全局 `__noinline` 子程序**：参数仅为标量或定长指针的全局 `__noinline` 子程序可由验证器独立校验，避免随调用方分支状态重复展开；本项目在入口对可空指针做显式判空，同时将 `tcp_inspect_syn_options` 等依赖报文边界的辅助函数保持为 `static`。实际改善幅度因内核与编译器而异，请按目标变体实测 `verified_insns`。
 3. **5 寄存器传参 ABI（`r1`–`r5`）**：BPF 内部 `__noinline` 子程序最多接收 5 个寄存器宽度参数；超出时必须通过位打包（`PACK_BAN_PACKET`、`pack_ban_reason4/6`）或结构体指针传递。
 4. **包边界推导与有界循环**：每次读取报文字段都必须基于 `data`/`data_end` 做验证器可证明的边界检查，且包指针范围信息无法顺畅跨越 `__noinline` 边界；所有循环必须具备静态可证明上界（`bpf_for`、`bpf_loop` 或小规模 `#pragma unroll`）。
@@ -147,11 +170,21 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 | **多点复用的慢路径** | 全局 `__noinline` / `static __noinline` | `block_src4/6_with_log`、`abuse_score4/6`、`abuse_ban4/6`、`port_scan_strike4/6`（全局）；`outbound_allow_ip_touch4/6`、`claim_udp_ban`、`rollback_udp_ban`（`static`） | 在多个阶段被重复调用的慢路径应抽成 `__noinline` 避免指令与栈槽多份展开；参数超过 5 个时做位打包或传指针，纯标量/定长指针签名优先全局 `__noinline` 控制验证复杂度 |
 | **非对称协议族与叶子查表** | `__noinline`（叶节点） | `*_global_rl_check`（0 B）、`is_non_blockable_src6`（16 B）、`check_ip6_range_drop` / `is_trusted_src6`（24 B）（全局）；`PORT_LOOKUP`（0 B）、`pps_rl_lru_check`（24 B）（`static`） | 适合零栈或极低栈的叶子查表/IPv6 比对函数；但不要盲目认为拆分一定省栈（`is_non_blockable_src4` 刻意保持 `__always_inline`，因拆分 IPv4 反而推高 Clang 19 峰值栈） |
 
-**`BPF_CPU=v4` 栈深计算示例** — 栈帧大小取决于编译器和构建选项。请按[测试指南](testing.md)实测部署对象。
+**实测栈深示例（`BPF_CPU=v4`、Linux 6.18、Clang 19、`MEM_TIER=1g`）** — 具体栈帧取决于编译器、内核和构建选项，请按[测试指南](testing.md)实测部署对象。
 
-* `xdp_prog_main (352 B) → abuse_ban6 (16→32 B) → block_src6_with_log (72→96 B) → is_non_blockable_src6 (16 B)` ≈ **496 B / 512 B**（余量约 16 B，当前最紧路径）
-* `xdp_prog_main (352 B) → abuse_ban4 (8→32 B) → block_src4_with_log (96 B)` ≈ **480 B / 512 B**（余量约 32 B）
+在 `bpf_for` + 共享计数模式下，最深调用链的原始栈帧为：
+* `xdp_prog_main (328 B) → abuse_ban6 (16 B) → block_src6_with_log (80 B) → is_non_blockable_src6 (16 B)` — 内核报告 `main_frame=328 B`、`stack=448 / 512 B`（余量 64 B）
+* `xdp_prog_main (328 B) → abuse_ban4 (8 B) → block_src4_with_log (96 B)`
 * `xdpfw_sockops` ≈ **64 B / 512 B**（余量约 448 B）
+
+| 循环与计数模式 | 内核报告最大栈（`v3` 与 `v4`） |
+|---|---|
+| `bpf_for` / Shared | 448 B |
+| `bpf_for` / Per-CPU | 448 B |
+| `bpf_loop` / Shared | 464 B |
+| `bpf_loop` / Per-CPU | 480 B |
+
+*（该环境下 `v3` 与 `v4` 最大栈结果一致，但部分组合的 `main_frame` 存在差异。）*
 
 后续新增或修改数据面代码时，避免在 `xdp_prog_main` 新增较大的栈局部变量，也不要在 `block_src6_with_log` 下再嵌套新的 `__noinline` 子程序；凡涉及栈布局变动，均应在目标内核运行 `sudo make check-verifier` 验证。
 
@@ -209,7 +242,7 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 | `inc_pkt_stats` | [stats.c](../../src/xdp/utils/stats.c) | 6 | `prefilter_block_map` (×2)<br>`scan_drop` (×2)<br>`pass_with_reason`<br>`drop_with_reason` |
 | `pass_with_reason` | [stats.h](../../src/xdp/utils/stats.h) | 13 | `xdp_prog_eval` (×9)<br>`prefilter_arp`<br>`prefilter_icmp6`<br>`handle_outbound_udp_unconn`<br>`finish_outbound_udp_unconn_defer` |
 | `drop_with_reason` | [stats.h](../../src/xdp/utils/stats.h) | 67 | `xdp_prog_eval` (×19)<br>`prefilter_arp` (×4)<br>`prefilter_icmp4` (×5)<br>`prefilter_icmp6` (×9)<br>`prefilter_tcp_junk` (×12)<br>`prefilter_udp_junk` (×7)<br>`check_handshake_icmp_rl` (×4)<br>`check_allow_guards`<br>`handle_outbound_udp_unconn` (×2)<br>`finish_outbound_udp_unconn_defer` (×3)<br>`handle_filter_drop` |
-| `pack_ports_proto` | [tuple.h](../../src/xdp/utils/tuple.h) | 6 | `xdp_prog_eval` (×2)<br>`outbound_log_cache_check`<br>`should_log_outbound_flow`<br>`retire_syn_allow_cache`<br>`PACK_BAN_PACKET` |
+| `pack_ports_proto` | [tuple.h](../../src/xdp/utils/tuple.h) | 7 | `xdp_prog_eval` (×3)<br>`outbound_log_cache_check`<br>`should_log_outbound_flow`<br>`retire_syn_allow_cache`<br>`PACK_BAN_PACKET` |
 | `init_allow_key4` | [tuple.h](../../src/xdp/utils/tuple.h) | 3 | `allow_cache_check4`<br>`allow_cache_insert4`<br>`outbound_log_cache_check4` |
 | `init_allow_key6` | [tuple.h](../../src/xdp/utils/tuple.h) | 3 | `allow_cache_check6`<br>`allow_cache_insert6`<br>`outbound_log_cache_check6` |
 | `init_sock_tuple4` | [tuple.h](../../src/xdp/utils/tuple.h) | 3 | `lookup_inbound_tcp4`<br>`has_inbound_udp_sock4`<br>`lookup_outbound_sk4` |

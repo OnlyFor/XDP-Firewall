@@ -296,6 +296,7 @@ Use UDP payload length. QUIC long headers require a readable SCID length byte. V
 │           └── XDP_DROP [DROP_UDP_WG_INVALID]
 │
 └── XDP_CONTINUE ──► prog.c set src_port / dst_port / has_l4_ports=1
+                   ──► pack l4_meta ──► barrier_var(l4_meta) ──► unpack ports/proto/handshake/has_l4_ports
 ```
 
 ## Fast Path A · Outbound sockets
@@ -373,11 +374,14 @@ Flow rates key on source IP, both ports and protocol. Cache keys add destination
 
 Stop at the first missing, unset or matching slot. Rate minima and length/TTL bounds are inclusive. Both IPv4 and IPv6 match by CIDR; IPv6 also matches traffic class and hop limit. Match TCP, else UDP, else ICMP if enabled. `matched_id` is `config_idx`. Explicit source requires an IPv4 or IPv6 prefix length >0. Deferred traffic uses only this ALLOW exception. Default confirmation requires hard excess in consecutive source windows ≥1000 ms apart. A failed write or non-blockable source attempts claim rollback; cancellation or a non-blockable source falls back to soft drop. Stage 7.3 clears only inbound expiry.
 
-`RULE_IS_EXPLICIT_SRC_ALLOW` requires a match, a nonzero action, an explicit source condition, and no rate-limit condition (`!has_rl`). Deferred UDP uses it in 7.2 and returns there. The ordinary path saves the result in 7.3 for use in 7.5. A preceding matching rule ends the scan even if it cannot grant this exception. Stage 7.2 returns without normal rule logging, per-rule counters, cache insertion or the Stage 7.5 guards.
+`RULE_IS_EXPLICIT_SRC_ALLOW` evaluates in short-circuit order `matched && has_src_ip && !has_rl && action` (a match, an explicit source prefix >0 in this family, no rate-limit condition, and ALLOW). Deferred UDP uses it in 7.2 and returns there. The ordinary path saves the result in 7.3 for use in 7.5. A preceding matching rule ends the scan even if it cannot grant this exception. Stage 7.2 returns without normal rule logging, per-rule counters, cache insertion or the Stage 7.5 guards.
+
+Inside `rule_ctx_t`, callback result fields are grouped ahead of rates and packet pointers; `bank` is `0` or `MAX_FILTERS` (`u16` when `MAX_FILTERS <= 65535`, else `u32`), while `matched_id` and slot arithmetic stay 32-bit. Under `USE_BPF_FOR`, `xdp_prog_eval` calls `barrier_var(rule.bank)` before entering the iterator (`bpf_loop` and plain bounded loops do not).
 
 ```text
 [Stage 7.1] rule loop in xdp_prog_eval ──► process_rule()
 ├── generation = policy_generation(); rule.bank = (generation & 1) * MAX_FILTERS
+├── (#ifdef USE_BPF_FOR) barrier_var(rule.bank)
 ├── for i in 0..MAX_FILTERS-1 → process_rule(i, &rule)
 │     └── check ip_pps/bps >=,flow_pps/bps >=,pkt_len,IPv4/IPv6 src/dst/version/tos/ttl,
 │                   TCP(ports + 8 flags) / UDP(ports) / ICMP(type+code)
@@ -416,6 +420,9 @@ A positive `block_time` requests a ban. Non-blockable sources always skip the wr
 │     └── if (scan_drop()) ──► XDP_DROP [DROP_PORT_SCAN / DROP_PORT_SCAN_FAILED]
 ├── if (rule->log > 0 && !block_already) ──► new ban || sample_drop_log() ──► log_filter_msg()
 └── count_filter_stat(..., 0) ──► XDP_DROP [DROP_FILTER_SHIELDED / DROP_FILTER_BLOCK_FAILED / DROP_FILTER]
+
+[Non-DROP continuation] (#ifdef ENABLE_FILTERS)
+└── barrier_var(l4_meta) ──► re-extract ports / protocol / handshake_proto / has_l4_ports / is_non_ndp_icmp ──► Stage 7.5
 ```
 
 ## Stage 7.5A · Exemptions and limits
@@ -490,7 +497,7 @@ A generation mismatch at insertion suppresses insertion only. TCP binds an inbou
 │     ├── if (will_cache && generation == policy_generation())
 │     │     └── allow_cache_insert4/6() ──► insert_cached_tuple()
 │     └── if (rule.log>0 && guard_mode∈{NORMAL, PASS_ONLY} && ((cached && TCP) || sample_allow_log()))
-│           └── log_filter_msg(..., FILTER_LOG_FLAG_RULE_SNAPSHOT | FILTER_LOG_FLAG_RULE_ALLOW, cached?allow_time:0)
+│           └── barrier_var(l4_meta) ──► unpack src_port/dst_port/protocol ──► log_filter_msg(..., FILTER_LOG_FLAG_RULE_SNAPSHOT | FILTER_LOG_FLAG_RULE_ALLOW, cached?allow_time:0)
 ├── if (guard_mode == ALLOW_GUARD_ORPHAN_ACK)  ──► XDP_PASS [PASS_TCP_ORPHAN_ACK]
 ├── if (guard_mode == ALLOW_GUARD_NO_LISTENER) ──► XDP_PASS [PASS_CLOSED_PORT]
 ├── if (rule.matched) ──► count_filter_stat(..., 1) ──► XDP_PASS [ALLOW_FILTER]
@@ -565,7 +572,7 @@ Six call sites across Stage 5 (malformed SYN / SYN+Data), Stage 6 (invalid QUIC 
 
 [prog.c](../src/xdp/prog.c) · [block.h](../src/xdp/utils/block.h)
 
-With `ENABLE_SOCKOPS` and attachment, passive establishment requests close notifications for empty scoring and refunds up to two pending SYN points when enabled. Active establishment can warm the outbound shield. Close scoring ignores both shields. Threshold revocation leaves outbound expiry intact. A later eligible Stage 7.5A visit may install the ban. A refund, expiry or earlier verdict can intervene.
+With `ENABLE_SOCKOPS` and attachment, passive establishment requests close notifications for empty scoring and refunds up to two pending SYN points when enabled. Active establishment can warm the outbound shield. Close scoring ignores both shields. Threshold revocation leaves outbound expiry intact. A later eligible Stage 7.5A visit may install the ban. A refund, expiry or earlier verdict can intervene. `remote_ip4` and `remote_ip6[3]` are read via fixed-offset `volatile` loads so the compiler does not merge the two context accesses; the `::ffff:a.b.c.d` → IPv4 normalization path remains active even when `ENABLE_IPV6` is disabled (native IPv6 handling remains gated by `ENABLE_IPV6`).
 
 ```text
 [sock_ops] xdpfw_sockops(skops)
