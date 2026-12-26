@@ -445,6 +445,19 @@ static void test_ranges(void)
     assert(key_index(&parent) == -1 && key_index(&child) >= 0);
     cfg.drop_ranges[0] = cfg.drop_ranges[2] = NULL;
     assert(!sync_ranges(&cfg) && !count);
+
+    // A retry must not report success after failing to remove stale trust.
+    set_cfg_defaults(&cfg);
+    cfg.filters_cnt = 1;
+    cfg.filters[0].set = cfg.filters[0].enabled = cfg.filters[0].action = 1;
+    cfg.filters[0].ip.src_ip = strdup("192.0.2.1");
+    assert(!sync_trusted_ips(RANGES, -1, &cfg) && count == 1);
+    free(cfg.filters[0].ip.src_ip);
+    cfg.filters[0].ip.src_ip = strdup("198.51.100.1");
+    fail_at = fail_undo = 1;
+    assert(sync_trusted_ips(RANGES, -1, &cfg) == -EPERM && count == 1);
+    free_cfg(&cfg);
+    count = 0;
 }
 
 #ifdef ENABLE_IPV6

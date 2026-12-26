@@ -107,6 +107,7 @@ typedef union
 } lpm_key_any_t;
 
 int parse_drop_range_key(const char *text, int *is_v6, lpm_key_any_t *out);
+int has_exact_range_drop(int fd, const lpm_key_any_t *key, int v6);
 int edit_range_drop_key(int fd, const lpm_key_any_t *key, int add);
 
 int delete_range_drop(int map_range_drop, u32 net, u8 cidr);

@@ -1555,6 +1555,25 @@ int parse_drop_range_key(const char *text, int *is_v6, lpm_key_any_t *out)
     return 0;
 }
 
+// LPM lookup can return an ancestor. Only an exact key predates this CLI add.
+int has_exact_range_drop(int fd, const lpm_key_any_t *key, int v6)
+{
+    u8 value;
+    if (bpf_map_lookup_elem(fd, key, &value))
+        return errno == ENOENT ? 0 : -errno;
+
+    size_t size = v6 ? sizeof(key->v6) : sizeof(key->v4);
+    lpm_key_any_t prev, cur;
+    for (int i = 0; i <= MAX_IP_RANGES; i++)
+    {
+        if (bpf_map_get_next_key(fd, i ? &prev : NULL, &cur))
+            return errno == ENOENT ? 0 : -errno;
+        if (!memcmp(&cur, key, size)) return 1;
+        prev = cur;
+    }
+    return -EAGAIN;
+}
+
 int edit_range_drop_key(int fd, const lpm_key_any_t *key, int add)
 {
     if (!key) return -1;
@@ -1832,7 +1851,13 @@ static int sync_trusted_family(int fd, int v6, const config__t *cfg)
         if (bpf_map_update_elem(fd, &want_keys[i], &want_vals[i], BPF_ANY) != 0)
         {
             for (int j = 0; j < nstale; j++)
-                bpf_map_delete_elem(fd, &stale[j]);
+            {
+                if (bpf_map_delete_elem(fd, &stale[j]) != 0 && errno != ENOENT)
+                {
+                    ret = -errno;
+                    goto out;
+                }
+            }
             nstale = 0;
             if (bpf_map_update_elem(fd, &want_keys[i], &want_vals[i], BPF_ANY) != 0)
             {

@@ -372,11 +372,12 @@ int main(int argc, char *argv[])
             return EXIT_FAILURE;
         }
 
-        // Attempt to add range.
-        if ((ret = edit_range_drop_key(map_range_drop, &range_key, 1)) != 0)
+        // Saving an existing live-only prefix must leave it intact on failure.
+        int existed = cli.save ? has_exact_range_drop(map_range_drop, &range_key, is_v6) : 0;
+        if (existed < 0 || (!existed && (ret = edit_range_drop_key(map_range_drop, &range_key, 1)) != 0))
         {
             abort_cfg_save(&staged_cfg);
-            fprintf(stderr, "Error adding range to BPF map (%d).\n", ret);
+            fprintf(stderr, "Error checking or adding range to BPF map (%d).\n", existed < 0 ? existed : ret);
             close(map_range_drop);
             return EXIT_FAILURE;
         }
@@ -391,7 +392,7 @@ int main(int argc, char *argv[])
             enum cfg_save_result save_rc = commit_cli_cfg(cli.cfg_file, &staged_cfg);
             if (save_rc != CFG_SAVED)
             {
-                if (save_rc == CFG_SAVE_FAILED)
+                if (save_rc == CFG_SAVE_FAILED && !existed)
                 {
                     if (edit_range_drop_key(map_range_drop, &range_key, 0) == 0)
                         fprintf(stderr, "Rolled back live ip_drop_ranges addition after config save failure.\n");
