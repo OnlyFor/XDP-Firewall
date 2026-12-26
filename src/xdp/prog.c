@@ -533,6 +533,8 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
     rule.icmp = icmp_header;
 
 #ifdef USE_BPF_FOR
+    // Keep the bank offset in a register before entering the iterator.
+    barrier_var(rule.bank);
     int i;
     bpf_for(i, 0, MAX_FILTERS)
     {
