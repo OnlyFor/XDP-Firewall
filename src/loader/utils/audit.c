@@ -456,46 +456,83 @@ static void audit_drop_range_conflicts(const config__t *cfg, int *warnings)
     for (int i = 0; i < cfg->filters_cnt; i++)
     {
         const filter_rule_cfg_t *f = &cfg->filters[i];
-        if (!f->set || !f->enabled || f->action != 1 || !f->ip.src_ip)
+        if (!f->set || !f->enabled || f->action != 1)
         {
             continue;
         }
 
-        ip_range_t src = parse_ip_range(f->ip.src_ip);
-        if (!src.success || src.cidr == 0)
+        if (f->ip.src_ip)
         {
-            continue;
+            ip_range_t src = parse_ip_range(f->ip.src_ip);
+            if (src.success && src.cidr > 0)
+            {
+                for (int r = 0; r < cfg->drop_ranges_cnt; r++)
+                {
+                    if (!cfg->drop_ranges[r] || strchr(cfg->drop_ranges[r], ':'))
+                    {
+                        continue;
+                    }
+
+                    ip_range_t dr = parse_ip_range(cfg->drop_ranges[r]);
+                    if (!dr.success)
+                    {
+                        continue;
+                    }
+
+                    if (cidr4_contains(dr.ip, dr.cidr, src.ip, src.cidr))
+                    {
+                        audit_warn(warnings,
+                                   "Filter #%d ALLOW src_ip='%s' is completely shadowed by Stage 2 ip_drop_ranges '%s'.",
+                                   i + 1, f->ip.src_ip, cfg->drop_ranges[r]);
+                        break;
+                    }
+                    else if (cidr4_overlaps(dr.ip, dr.cidr, src.ip, src.cidr))
+                    {
+                        audit_warn(warnings,
+                                   "Filter #%d ALLOW src_ip='%s' partially overlaps Stage 2 ip_drop_ranges '%s' "
+                                   "(overlapping addresses are dropped before Stage 7).",
+                                   i + 1, f->ip.src_ip, cfg->drop_ranges[r]);
+                        break;
+                    }
+                }
+            }
         }
 
-        for (int r = 0; r < cfg->drop_ranges_cnt; r++)
+#ifdef ENABLE_IPV6
+        if (f->ip.src_ip6)
         {
-            if (!cfg->drop_ranges[r])
+            struct in6_addr src6;
+            if (inet_pton(AF_INET6, f->ip.src_ip6, &src6) == 1)
             {
-                continue;
-            }
+                for (int r = 0; r < cfg->drop_ranges_cnt; r++)
+                {
+                    if (!cfg->drop_ranges[r] || !strchr(cfg->drop_ranges[r], ':'))
+                    {
+                        continue;
+                    }
 
-            ip_range_t dr = parse_ip_range(cfg->drop_ranges[r]);
-            if (!dr.success)
-            {
-                continue;
-            }
+                    ip6_range_t dr6 = parse_ip6_range(cfg->drop_ranges[r]);
+                    if (!dr6.success)
+                    {
+                        continue;
+                    }
 
-            if (cidr4_contains(dr.ip, dr.cidr, src.ip, src.cidr))
-            {
-                audit_warn(warnings,
-                           "Filter #%d ALLOW src_ip='%s' is completely shadowed by Stage 2 ip_drop_ranges '%s'.",
-                           i + 1, f->ip.src_ip, cfg->drop_ranges[r]);
-                break;
-            }
-            else if (cidr4_overlaps(dr.ip, dr.cidr, src.ip, src.cidr))
-            {
-                audit_warn(warnings,
-                           "Filter #%d ALLOW src_ip='%s' partially overlaps Stage 2 ip_drop_ranges '%s' "
-                           "(overlapping addresses are dropped before Stage 7).",
-                           i + 1, f->ip.src_ip, cfg->drop_ranges[r]);
-                break;
+                    u8 src_masked[16], dr_masked[16];
+                    memcpy(src_masked, src6.s6_addr, sizeof(src_masked));
+                    memcpy(dr_masked, dr6.ip, sizeof(dr_masked));
+                    ipv6_mask_prefix(src_masked, dr6.cidr);
+                    ipv6_mask_prefix(dr_masked, dr6.cidr);
+                    if (memcmp(src_masked, dr_masked, sizeof(src_masked)) == 0)
+                    {
+                        audit_warn(warnings,
+                                   "Filter #%d ALLOW src_ip6='%s' is completely shadowed by Stage 2 ip_drop_ranges '%s'.",
+                                   i + 1, f->ip.src_ip6, cfg->drop_ranges[r]);
+                        break;
+                    }
+                }
             }
         }
+#endif
     }
 }
 #endif

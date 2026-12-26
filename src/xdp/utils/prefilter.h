@@ -113,7 +113,18 @@ static __always_inline int prefilter_block_map(
     }
 
 #ifdef ENABLE_IP_RANGE_DROP
-    if (iph && check_ip_range_drop(iph->saddr))
+    int range_hit = 0;
+    if (iph)
+    {
+        range_hit = check_ip_range_drop(iph->saddr);
+    }
+#ifdef ENABLE_IPV6
+    else
+    {
+        range_hit = check_ip6_range_drop(src_ip6);
+    }
+#endif
+    if (range_hit)
     {
 #ifdef DO_STATS_ON_IP_RANGE_DROP_MAP
         inc_pkt_stats(stats, XDP_REASON_DROP_IP_RANGE);

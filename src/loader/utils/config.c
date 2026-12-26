@@ -890,7 +890,7 @@ int parse_cfg(config__t *cfg, const char* data, config_overrides_t* overrides)
     }
     for (int i = 0; i < MAX_IP_RANGES; i++)
     {
-        if (cfg->drop_ranges[i] && !parse_ip_range(cfg->drop_ranges[i]).success)
+        if (cfg->drop_ranges[i] && !is_valid_drop_range(cfg->drop_ranges[i]))
         {
             fprintf(stderr, "Invalid IP drop range: %s\n", cfg->drop_ranges[i]);
             return EXIT_FAILURE;
@@ -1856,15 +1856,57 @@ int get_next_filter_idx(config__t* cfg)
 // prefixes so host bits and equivalent spellings do not create duplicates.
 int edit_config_range(config__t *cfg, const char *text, int add)
 {
-    ip_range_t range = parse_ip_range(text);
-    if (!range.success) return -1;
-    u32 mask = ipv4_mask_be(range.cidr);
+    if (!text) return -1;
+    int is_v6 = (strchr(text, ':') != NULL);
+    ip_range_t range4 = {0};
+    u32 mask4 = 0;
+#ifdef ENABLE_IPV6
+    ip6_range_t range6 = {0};
+    if (is_v6)
+    {
+        range6 = parse_ip6_range(text);
+        if (!range6.success) return -1;
+        ipv6_mask_prefix(range6.ip, range6.cidr);
+    }
+    else
+#else
+    if (is_v6) return -1;
+#endif
+    {
+        range4 = parse_ip_range(text);
+        if (!range4.success) return -1;
+        mask4 = ipv4_mask_be(range4.cidr);
+    }
+
     int kept = 0;
     for (int i = 0; i < cfg->drop_ranges_cnt; i++)
     {
         char *entry = cfg->drop_ranges[i];
-        ip_range_t cur = parse_ip_range(entry);
-        if (cur.success && cur.cidr == range.cidr && (cur.ip & mask) == (range.ip & mask))
+        int matched = 0;
+        if (entry && ((strchr(entry, ':') != NULL) == is_v6))
+        {
+#ifdef ENABLE_IPV6
+            if (is_v6)
+            {
+                ip6_range_t cur6 = parse_ip6_range(entry);
+                if (cur6.success && cur6.cidr == range6.cidr)
+                {
+                    ipv6_mask_prefix(cur6.ip, cur6.cidr);
+                    if (memcmp(cur6.ip, range6.ip, sizeof(cur6.ip)) == 0) matched = 1;
+                }
+            }
+            else
+#endif
+            {
+                ip_range_t cur4 = parse_ip_range(entry);
+                if (cur4.success && cur4.cidr == range4.cidr &&
+                    (cur4.ip & mask4) == (range4.ip & mask4))
+                {
+                    matched = 1;
+                }
+            }
+        }
+        if (matched)
         {
             if (add) return 0;
             free(entry);

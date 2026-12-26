@@ -323,6 +323,12 @@ struct lpm_trie_key
     u32 data;
 } typedef lpm_trie_key_t;
 
+struct lpm_trie_key6
+{
+    u32 prefix_len;
+    u8 data[16];
+} typedef lpm_trie_key6_t;
+
 // Outside the u32 selector range. Only visible while replacing an invalid grant.
 #define ALLOW_GENERATION_BUSY (~0ULL)
 

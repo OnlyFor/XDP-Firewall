@@ -338,7 +338,10 @@ static udp_admission_t *udp_source(const void *map, const void *key, int create)
 #endif
 
 #ifdef ENABLE_IP_RANGE_DROP
-static u64 *mock_range;
+static u8 *mock_range;
+#ifdef ENABLE_IPV6
+static u8 *mock_range6;
+#endif
 #endif
 #ifdef ENABLE_FILTERS
 #define MOCK_TRUSTED_CAP 8
@@ -359,6 +362,9 @@ static void *lookup(const void *map, const void *key)
 {
 #ifdef ENABLE_IP_RANGE_DROP
     if (map == &map_range_drop) return mock_range;
+#ifdef ENABLE_IPV6
+    if (map == &map_range_drop6) return mock_range6;
+#endif
 #endif
     if (map == &map_stats) return &counters;
 #ifdef ENABLE_FILTERS

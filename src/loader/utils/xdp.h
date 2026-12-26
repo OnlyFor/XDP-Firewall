@@ -96,11 +96,21 @@ int evict_allow_flows(int fd, int v6, const void *ip, u64 *removed);
 
 int delete_range_drop(int map_range_drop, u32 net, u8 cidr);
 int add_range_drop(int map_range_drop, u32 net, u8 cidr);
+int delete_range6_drop(int map_range_drop6, const u8 net[16], u8 cidr);
+int add_range6_drop(int map_range_drop6, const u8 net[16], u8 cidr);
 typedef struct
 {
     lpm_trie_key_t *added, *removed;
     int nadded, nremoved;
 } range_delta_t;
 
+typedef struct
+{
+    lpm_trie_key6_t *added, *removed;
+    int nadded, nremoved;
+} range6_delta_t;
+
 int update_range_drops(int fd, config__t *cfg, range_delta_t *delta);
 int finish_range_drops(int fd, range_delta_t *delta, int rollback);
+int update_range6_drops(int fd, config__t *cfg, range6_delta_t *delta);
+int finish_range6_drops(int fd, range6_delta_t *delta, int rollback);

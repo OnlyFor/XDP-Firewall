@@ -4,18 +4,18 @@
 
 Use [packet flow](packet_flow.md) to follow one verdict. Here, start at a shared callee and trace each caller back to [prog.c](../src/xdp/prog.c). For example, `install_auto_block ← ban_source4 ← block_src4_with_log ← abuse_ban4 ← abuse_drop` and `install_auto_block ← ban_source4 ← handle_filter_drop` share a writer but have different logging contracts.
 
-There are **174 distinct function names** under [xdp](../src/xdp/) and [common](../src/common/). Count each direct call, macro-body call and `bpf_loop` callback reference once at its spelling, including mutually exclusive and disabled branches. Exclude comments, declarations, definitions, external helpers and macro expansion copies. Merge the two implementations of each acquire/release wrapper. “Hot” means at least three source references. Runtime frequency requires measurement.
+There are **176 distinct function names** under [xdp](../src/xdp/) and [common](../src/common/). Count each direct call, macro-body call and `bpf_loop` callback reference once at its spelling, including mutually exclusive and disabled branches. Exclude comments, declarations, definitions, external helpers and macro expansion copies. Merge the two implementations of each acquire/release wrapper. “Hot” means at least three source references. Runtime frequency requires measurement.
 
 | References | ≥3 | 2 | 1 | 0 |
 |---|---:|---:|---:|---:|
-| Functions | 44 | 53 | 70 | 7 |
+| Functions | 44 | 53 | 71 | 8 |
 
 Why the distribution looks like this:
 
 * **`≥3` (shared primitives & unified exits)**: Cross-stage building blocks such as verdict accounting (`drop_with_reason`, `pass_with_reason`), auto-ban/abuse entrypoints (`block_src_with_log_ex`, `abuse_drop`), and rate/generation guards (`rl_exceeds`, `policy_generation`, `block_active`). Centralizing them keeps stats accounting, concurrency guards, and logging contracts consistent across every stage.
 * **`2` (dual-stack or dual-path reuse)**: Protocol-agnostic cores shared by IPv4 and IPv6 wrappers (`install_auto_block`, `lookup_outbound_sk`, `check_cached_tuple`, `port_scan_strike_update`), plus helpers reused across a primary path and a secondary/deferred path (`scan_drop`, `should_log_outbound_flow`, `update_flow_stats`).
 * **`1` (structural & BPF-verifier boundaries, not over-fragmentation)**: Falls into three intentional groups—per-stage pipeline units (`prefilter_*`, `check_allow_guards`, `handle_filter_drop`) for readability; `__noinline` BPF subprogram boundaries (`lookup_inbound_tcp6`, `claim_udp_ban`, `abuse_score4/6`) that isolate local stack frames to stay within the 512-byte combined BPF stack limit and curb verifier state explosion; and IPv4/IPv6 family wrappers or `bpf_loop` callbacks (`scan_syn_option`).
-* **`0` (not dead code)**: Functions invoked outside data-plane C calls—specifically the 2 kernel ELF entrypoints (`xdp_prog_main`, `xdpfw_sockops`) and 5 shared `common/` helpers consumed by the userspace loader, stats formatter, or regression tests (`xdp_reason_get_meta`, `xdp_layer_name`, and 3 bitfield unpackers).
+* **`0` (not dead code)**: Functions invoked outside data-plane C calls—specifically the 2 kernel ELF entrypoints (`xdp_prog_main`, `xdpfw_sockops`) and 6 shared `common/` helpers consumed by the userspace loader, stats formatter, or regression tests (`xdp_reason_get_meta`, `xdp_layer_name`, `ipv6_mask_prefix`, and 3 bitfield unpackers).
 
 ## Ban and scoring paths
 
@@ -117,7 +117,7 @@ Understanding why the data plane is structured this way starts with five hard Li
 4. **Packet bounds & bounded loops**: Every packet read requires a verifier-provable `data`/`data_end` check, and range knowledge on packet pointers does not propagate cleanly across `__noinline` boundaries; every loop must have a statically provable upper bound (`bpf_for`, `bpf_loop`, or small `#pragma unroll`).
 5. **No heap allocation or syscalls**: BPF cannot `malloc`, read `/proc`, or sort arbitrary lists; all persistent state lives in pre-declared maps (with policy maps locked read-only to BPF via `BPF_F_RDONLY_PROG`).
 
-#### Eight null guards in global BPF subprograms
+#### Nine null guards in global BPF subprograms
 
 Global `__noinline` helpers with suitable signatures can be checked independently using the BPF object’s BTF (`-g`), reducing repeated analysis across caller states. The function prototypes come from object BTF, separate from the host’s `/sys/kernel/btf/vmlinux`. This project keeps `tcp_inspect_syn_options` and `pps_rl_lru_check` static because they depend on packet bounds or generic `void *` arguments. Disabling either `ENABLE_FILTERS` or `ENABLE_FILTER_LOGGING` makes both `block_src4_with_log` and `block_src6_with_log` static to accommodate compiler elimination of unused arguments.
 
@@ -125,6 +125,7 @@ Current call sites always pass non-null stack addresses, but during independent 
 
 | Subprogram | Any null argument | Return | Caller behavior |
 |---|---|---|---|
+| [`check_ip6_range_drop`](../src/xdp/utils/helpers.c) | `src_ip6` | `0` | Optional (`ENABLE_IP_RANGE_DROP` + `ENABLE_IPV6`): skips IPv6 static CIDR lookup; packet continues past Stage 2. |
 | [`is_non_blockable_src6`](../src/xdp/utils/block.h) | `src_ip6` | `1` | Fail-safe non-blockable classification; callers skip banning, scoring, or `sock_ops` peer handling. |
 | [`block_src6_with_log`](../src/xdp/utils/block.h) | `src_ip6`, `dst_ip6` | `BLOCK_FAILED` | No write, success event or `record_ban_result()` call. Existing callers still drop the packet. The caller selects the reason. |
 | [`abuse_score6`](../src/xdp/utils/block.h) | `src_ip6` | `0` | No score update or escalation. The caller keeps its own decision. |
@@ -157,8 +158,8 @@ When adding new data-plane code, avoid adding large stack locals to `xdp_prog_ma
 
 Userspace parses configuration and prepares policy tables. BPF parses packets, reads policy and updates runtime state.
 
-* **Kernel BPF (`src/xdp/`)**: Packet bounds checks, stateless L2–L4 prefilters, kernel socket lookups, lock-free reads of `BPF_F_RDONLY_PROG` policy maps (`map_filters`, `map_policy`, `map_trusted_ip*`, `map_range_drop`, `map_abuse_cfg`, `map_sockops_active`, `map_arp_enabled`, `map_ndp_enabled`, `map_my_ip*`, `.rodata.cfg`), per-CPU stats, atomic 1-second rate windows, and slow-path auto-ban / cache / ringbuf writes.
-* **Userspace loader & CLIs (`src/loader/`, `src/rule_add/`, `src/rule_del/`)**: `libconfig` parsing & atomic config saves, 4-level auditing (`audit.c`), `/proc/net/{tcp,udp}{,6}` listener scans & sysctl checks (`prog.c`, `helpers.c`), dead-rule pruning, offline dual-bank filter compilation & atomic generation flip, `map_trusted_ip*` / `map_range_drop` / `map_my_ip*` reconciliation, adaptive ban GC, and persistent ban snapshots.
+* **Kernel BPF (`src/xdp/`)**: Packet bounds checks, stateless L2–L4 prefilters, kernel socket lookups, lock-free reads of `BPF_F_RDONLY_PROG` policy maps (`map_filters`, `map_policy`, `map_trusted_ip*`, `map_range_drop*`, `map_abuse_cfg`, `map_sockops_active`, `map_arp_enabled`, `map_ndp_enabled`, `map_my_ip*`, `.rodata.cfg`), per-CPU stats, atomic 1-second rate windows, and slow-path auto-ban / cache / ringbuf writes.
+* **Userspace loader & CLIs (`src/loader/`, `src/rule_add/`, `src/rule_del/`)**: `libconfig` parsing & atomic config saves, 4-level auditing (`audit.c`), `/proc/net/{tcp,udp}{,6}` listener scans & sysctl checks (`prog.c`, `helpers.c`), dead-rule pruning, offline dual-bank filter compilation & atomic generation flip, `map_trusted_ip*` / `map_range_drop*` / `map_my_ip*` reconciliation, adaptive ban GC, and persistent ban snapshots.
 
 ## Complete reverse index
 
@@ -291,6 +292,7 @@ Definition links locate each function. Uppercase callers are macros, including `
 | `sockops_refund_active` | [block.h](../src/xdp/utils/block.h) | 1 | `check_allow_guards` |
 | `abuse_pending_ban` | [block.h](../src/xdp/utils/block.h) | 1 | `check_allow_guards` |
 | `check_ip_range_drop` | [helpers.c](../src/xdp/utils/helpers.c) | 1 | `prefilter_block_map` |
+| `check_ip6_range_drop` | [helpers.c](../src/xdp/utils/helpers.c) | 1 | `prefilter_block_map` |
 | `xdp_load_acq_u64` | [helpers.h](../src/xdp/utils/helpers.h) | 1 | `allow_valid_gen` |
 | `allow_valid` | [helpers.h](../src/xdp/utils/helpers.h) | 1 | `shield_valid` |
 | `has_outbound_ip_shield` | [helpers.h](../src/xdp/utils/helpers.h) | 1 | `handle_filter_drop` |
@@ -350,6 +352,7 @@ Definition links locate each function. Uppercase callers are macros, including `
 
 | Function | Definition | Sites | Callers |
 |---|---|---:|---|
+| `ipv6_mask_prefix` | [ip_policy.h](../src/common/ip_policy.h) | 0 | — |
 | `xdp_reason_get_meta` | [reasons.h](../src/common/reasons.h) | 0 | — |
 | `xdp_layer_name` | [reasons.h](../src/common/reasons.h) | 0 | — |
 | `port_scan_strikes` | [types.h](../src/common/types.h) | 0 | — |

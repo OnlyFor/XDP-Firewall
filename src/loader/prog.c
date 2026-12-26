@@ -448,7 +448,7 @@ rollback:
 
 typedef struct
 {
-    int stats, filter_stats, filters, policy, ranges, abuse_cfg;
+    int stats, filter_stats, filters, policy, ranges, ranges6, abuse_cfg;
     int abuse[2];
     int trusted[2];
     int block[2], guard[2];
@@ -520,9 +520,15 @@ static int prepare_policy(struct xdp_program *prog, policy_maps_t *m, const conf
     if (bpf_object__find_map_by_name(get_bpf_obj(prog), "map_filter_stats")) return -1;
     if (bpf_object__find_map_by_name(get_bpf_obj(prog), PEER_PIN(trusted_ip, 0))) return -1;
 #endif
+    m->ranges = -1;
+    m->ranges6 = -1;
 #ifdef ENABLE_IP_RANGE_DROP
-    m->ranges = prepare_map(prog, "map_range_drop", BPF_MAP_TYPE_LPM_TRIE, sizeof(lpm_trie_key_t), sizeof(u64), MAX_IP_RANGES);
+    m->ranges = prepare_map(prog, PEER_PIN(range_drop, 0), BPF_MAP_TYPE_LPM_TRIE, sizeof(lpm_trie_key_t), sizeof(u8), MAX_IP_RANGES);
     if (m->ranges < 0) return -1;
+#ifdef ENABLE_IPV6
+    m->ranges6 = prepare_map(prog, PEER_PIN(range_drop, 1), BPF_MAP_TYPE_LPM_TRIE, sizeof(lpm_trie_key6_t), sizeof(u8), MAX_IP_RANGES);
+    if (m->ranges6 < 0) return -1;
+#endif
 #endif
 #ifdef ENABLE_ARP_FILTER
     m->my_ip = prepare_map(prog, "map_my_ip", BPF_MAP_TYPE_HASH, sizeof(u32), sizeof(u8), MAX_MY_IPS);
@@ -623,6 +629,9 @@ static enum reload_result apply_policy(policy_maps_t *m, config__t *next, config
 #endif
 #ifdef ENABLE_IP_RANGE_DROP
     range_delta_t delta = {0};
+#ifdef ENABLE_IPV6
+    range6_delta_t delta6 = {0};
+#endif
 #endif
     int sync_rc = 0;
     int sync_ips = should_sync_local_ips(old);
@@ -645,6 +654,10 @@ static enum reload_result apply_policy(policy_maps_t *m, config__t *next, config
 #ifdef ENABLE_IP_RANGE_DROP
     sync_rc = update_range_drops(m->ranges, next, &delta);
     if (sync_rc) goto failed;
+#ifdef ENABLE_IPV6
+    sync_rc = update_range6_drops(m->ranges6, next, &delta6);
+    if (sync_rc) goto failed;
+#endif
 #endif
 #ifdef ENABLE_FILTERS
     trusted_done = 1;
@@ -675,6 +688,9 @@ static enum reload_result apply_policy(policy_maps_t *m, config__t *next, config
 #endif
 #ifdef ENABLE_IP_RANGE_DROP
     finish_range_drops(m->ranges, &delta, 0);
+#ifdef ENABLE_IPV6
+    finish_range6_drops(m->ranges6, &delta6, 0);
+#endif
 #endif
     return RELOAD_OK;
 
@@ -689,6 +705,9 @@ failed:
         }
 #endif
 #ifdef ENABLE_IP_RANGE_DROP
+#ifdef ENABLE_IPV6
+        err |= finish_range6_drops(m->ranges6, &delta6, 1);
+#endif
         err |= finish_range_drops(m->ranges, &delta, 1);
 #endif
         if (!old) return RELOAD_REJECTED;

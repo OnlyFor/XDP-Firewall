@@ -1003,10 +1003,15 @@ int get_map_fd_pin(const char* pin_dir, const char* map_name)
         if ((info.type != BPF_MAP_TYPE_LRU_HASH && info.type != BPF_MAP_TYPE_LRU_PERCPU_HASH) ||
             info.key_size != key || info.value_size != sizeof(udp_unconn_stats_t)) goto invalid;
     }
-    else if (!strcmp(map_name, "map_range_drop"))
+    else if (!strcmp(map_name, PEER_PIN(range_drop, 0)))
     {
         if (info.type != BPF_MAP_TYPE_LPM_TRIE || info.key_size != sizeof(lpm_trie_key_t) ||
-            info.value_size != sizeof(u64)) goto invalid;
+            info.value_size != sizeof(u8)) goto invalid;
+    }
+    else if (!strcmp(map_name, PEER_PIN(range_drop, 1)))
+    {
+        if (info.type != BPF_MAP_TYPE_LPM_TRIE || info.key_size != sizeof(lpm_trie_key6_t) ||
+            info.value_size != sizeof(u8)) goto invalid;
     }
     else if (!strcmp(map_name, PEER_PIN(trusted_ip, 0)))
     {
@@ -1475,9 +1480,36 @@ int add_range_drop(int map_range_drop, u32 net, u8 cidr)
     key.prefix_len = cidr;
     key.data = start;
 
-    u64 val = ( (u64)bit_mask << 32 ) | start;
+    u8 val = 1;
 
     return bpf_map_update_elem(map_range_drop, &key, &val, BPF_ANY);
+}
+
+int delete_range6_drop(int map_range_drop6, const u8 net[16], u8 cidr)
+{
+    if (!net || cidr > 128)
+    {
+        return -1;
+    }
+    lpm_trie_key6_t key = {.prefix_len = cidr};
+    memcpy(key.data, net, sizeof(key.data));
+    ipv6_mask_prefix(key.data, cidr);
+
+    return bpf_map_delete_elem(map_range_drop6, &key);
+}
+
+int add_range6_drop(int map_range_drop6, const u8 net[16], u8 cidr)
+{
+    if (!net || cidr > 128)
+    {
+        return -1;
+    }
+    lpm_trie_key6_t key = {.prefix_len = cidr};
+    memcpy(key.data, net, sizeof(key.data));
+    ipv6_mask_prefix(key.data, cidr);
+
+    u8 val = 1;
+    return bpf_map_update_elem(map_range_drop6, &key, &val, BPF_ANY);
 }
 
 // Compare exact canonical keys. LPM lookup alone could match a parent prefix.
@@ -1518,13 +1550,14 @@ int update_range_drops(int fd, config__t *cfg, range_delta_t *delta)
     if (!old || !want) goto rollback;
     for (int i = 0; i < MAX_IP_RANGES; i++)
     {
-        if (!cfg->drop_ranges[i]) continue;
+        if (!cfg->drop_ranges[i] || strchr(cfg->drop_ranges[i], ':')) continue;
         ip_range_t r = parse_ip_range(cfg->drop_ranges[i]);
         if (!r.success) goto rollback;
         u32 mask = ipv4_mask_be(r.cidr);
         want[nwant++] = (lpm_trie_key_t){.prefix_len = r.cidr, .data = r.ip & mask};
     }
     lpm_trie_key_t key;
+    errno = 0;
     while (bpf_map_get_next_key(fd, nold ? &old[nold - 1] : NULL, &key) == 0)
     {
         if (nold >= MAX_IP_RANGES) goto rollback;
@@ -1566,6 +1599,95 @@ int update_range_drops(int fd, config__t *cfg, range_delta_t *delta)
 
 rollback:
     if (finish_range_drops(fd, delta, 1))
+        return -EUCLEAN;
+    return -1;
+}
+
+static int range6_cmp(const void *a, const void *b)
+{
+    return memcmp(a, b, sizeof(lpm_trie_key6_t));
+}
+
+int finish_range6_drops(int fd, range6_delta_t *delta, int rollback)
+{
+    int ret = 0;
+    if (rollback)
+    {
+        while (delta->nadded)
+            if (undo_insert(fd, &delta->added[--delta->nadded])) ret = -EIO;
+        while (delta->nremoved)
+        {
+            lpm_trie_key6_t key = delta->removed[--delta->nremoved];
+            int err = add_range6_drop(fd, key.data, (u8)key.prefix_len);
+            if (err && transient_map_error()) err = add_range6_drop(fd, key.data, (u8)key.prefix_len);
+            if (err) ret = -EIO;
+        }
+    }
+    free(delta->added);
+    free(delta->removed);
+    *delta = (range6_delta_t){0};
+    return ret;
+}
+
+int update_range6_drops(int fd, config__t *cfg, range6_delta_t *delta)
+{
+    lpm_trie_key6_t *old = calloc(MAX_IP_RANGES, sizeof(*old));
+    lpm_trie_key6_t *want = calloc(MAX_IP_RANGES, sizeof(*want));
+    int nold = 0, nwant = 0;
+    *delta = (range6_delta_t){.added = want, .removed = old};
+    if (!old || !want) goto rollback;
+    for (int i = 0; i < MAX_IP_RANGES; i++)
+    {
+        if (!cfg->drop_ranges[i] || !strchr(cfg->drop_ranges[i], ':')) continue;
+        ip6_range_t r = parse_ip6_range(cfg->drop_ranges[i]);
+        if (!r.success) goto rollback;
+        lpm_trie_key6_t k = {.prefix_len = r.cidr};
+        memcpy(k.data, r.ip, sizeof(k.data));
+        ipv6_mask_prefix(k.data, r.cidr);
+        want[nwant++] = k;
+    }
+    lpm_trie_key6_t key;
+    errno = 0;
+    while (bpf_map_get_next_key(fd, nold ? &old[nold - 1] : NULL, &key) == 0)
+    {
+        if (nold >= MAX_IP_RANGES) goto rollback;
+        old[nold++] = key;
+    }
+    if (errno != ENOENT) goto rollback;
+    qsort(old, nold, sizeof(key), range6_cmp);
+    qsort(want, nwant, sizeof(key), range6_cmp);
+    int i = 0, j = 0, remove = 0, add = 0;
+    while (i < nold || j < nwant)
+    {
+        int cmp = i == nold ? 1 : j == nwant ? -1 : range6_cmp(&old[i], &want[j]);
+        if (cmp < 0) old[remove++] = old[i];
+        if (cmp > 0) want[add++] = want[j];
+        if (cmp <= 0) i++;
+        if (cmp >= 0)
+        {
+            key = want[j++];
+            while (j < nwant && !range6_cmp(&want[j], &key)) j++;
+        }
+    }
+    while (delta->nadded < add || delta->nremoved < remove)
+    {
+        if (delta->nadded < add && nold + delta->nadded - delta->nremoved < MAX_IP_RANGES)
+        {
+            key = want[delta->nadded];
+            if (add_range6_drop(fd, key.data, (u8)key.prefix_len)) goto rollback;
+            delta->nadded++;
+        }
+        else
+        {
+            if (bpf_map_delete_elem(fd, &old[delta->nremoved])) goto rollback;
+            delta->nremoved++;
+        }
+    }
+    if (!delta->nadded && !delta->nremoved) finish_range6_drops(fd, delta, 0);
+    return 0;
+
+rollback:
+    if (finish_range6_drops(fd, delta, 1))
         return -EUCLEAN;
     return -1;
 }

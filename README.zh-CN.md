@@ -26,7 +26,7 @@ XDP Firewall 在 Linux 宿主机的网络协议栈最早入口（XDP 驱动层�
 * **XDP 多阶段流水线（Stage 0–7）** — 在规则匹配前完成 ARP/NDP、bogon、LAND 攻击、IP 分片、封禁表、垃圾/反射端口、畸形 TCP SYN、UDP 443 QUIC 与 UDP 51820 WireGuard 首部粗筛。
 * **出站旁路与五元组放行缓存** — 无需 conntrack，直接通过内核 socket 查询放行本机主动出站的 TCP/UDP 回包，并缓存合法入站 TCP/UDP 流。
 * **自动异常积分与端口扫描防护** — 结合跨协议 `PORT_SCAN`（TCP/UDP 共享）、支持热重载的 `abuse_profile`（`relaxed` / `balanced` / `strict`）以及 `sock_ops` 半连接退分、空连或短回复断连计分与主动出站护盾预热。
-* **动态规则与静态 CIDR 拦截** — 支持 IPv4/IPv6 首条命中即停规则、单 IP 与单流 PPS/BPS 限速、规则表双缓冲原子切换，以及可选 Stage 2 静态 IPv4 CIDR 拦截树（`ENABLE_IP_RANGE_DROP`）。
+* **动态规则与静态 CIDR 拦截** — 支持 IPv4/IPv6 首条命中即停规则、单 IP 与单流 PPS/BPS 限速、规则表双缓冲原子切换，以及可选 Stage 2 静态 IPv4/IPv6 CIDR 拦截树（`ENABLE_IP_RANGE_DROP`）。
 * **可观测性与在线管理工具** — 实时 `[STATS]`（含单规则内联命中明细与 RX 放行/丢弃字节数）、256 KiB ringbuf 事件日志、跨重启封禁快照（`preserve_blocks`）及 pinned-map CLI（`xdpfw-add`、`xdpfw-del`）。
 
 ## 防御能力盘点表

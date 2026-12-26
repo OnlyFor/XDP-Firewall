@@ -769,6 +769,24 @@ static void test_maps(void)
     assert(add_range_drop(2, 0, 0) == 0 && range_key.data == 0);
     assert(delete_range_drop(2, 0, 0) == 0 && range_key.prefix_len == 0);
     assert(add_range_drop(2, 0, 33) != 0);
+#ifdef ENABLE_IPV6
+    {
+        ip6_range_t r6 = parse_ip6_range("2001:db8:1::abcd/48");
+        assert(r6.success && r6.cidr == 48);
+        assert(!parse_ip6_range("2001:db8::/129").success);
+        assert(!parse_ip6_range("not-an-ip").success);
+        assert(is_valid_drop_range("2001:db8::/32") && is_valid_drop_range("192.0.2.0/24"));
+        assert(add_range6_drop(2, r6.ip, 129) != 0);
+        assert(delete_range6_drop(2, r6.ip, 129) != 0);
+        config__t rcfg = {0};
+        assert(edit_config_range(&rcfg, "2001:db8:1::abcd/48", 1) == 0 && rcfg.drop_ranges_cnt == 1);
+        assert(edit_config_range(&rcfg, "2001:db8:1::/48", 1) == 0 && rcfg.drop_ranges_cnt == 1);
+        assert(edit_config_range(&rcfg, "192.0.2.0/24", 1) == 0 && rcfg.drop_ranges_cnt == 2);
+        assert(edit_config_range(&rcfg, "2001:db8:1::1234/48", 0) == 0 && rcfg.drop_ranges_cnt == 1);
+        assert(!strcmp(rcfg.drop_ranges[0], "192.0.2.0/24"));
+        free_cfg(&rcfg);
+    }
+#endif
     assert(calc_stats(3, possible_cpus, 0, NULL, 0) == 0);
     assert(calc_stats(3, possible_cpus, 1, NULL, 0) == 0);
     assert(calc_stats(3, possible_cpus, 1, NULL, 0) == 0);

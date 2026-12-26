@@ -158,6 +158,62 @@ ip_range_t parse_ip_range(const char *ip)
     return ret;
 }
 
+ip6_range_t parse_ip6_range(const char *ip)
+{
+    ip6_range_t ret = {0};
+    ret.cidr = 128;
+
+    char ip_copy[INET6_ADDRSTRLEN + 5];
+    if (!ip || strlen(ip) >= sizeof(ip_copy))
+    {
+        return ret;
+    }
+    strcpy(ip_copy, ip);
+
+    char *prefix = strchr(ip_copy, '/');
+    if (prefix)
+    {
+        *prefix++ = '\0';
+        if (!isdigit((unsigned char)*prefix))
+        {
+            return ret;
+        }
+        char *end;
+        errno = 0;
+        unsigned long cidr = strtoul(prefix, &end, 10);
+
+        if (errno || end == prefix || *end != '\0' || cidr > 128)
+        {
+            return ret;
+        }
+        ret.cidr = (u8)cidr;
+    }
+
+    struct in6_addr addr;
+    if (inet_pton(AF_INET6, ip_copy, &addr) != 1)
+    {
+        return ret;
+    }
+
+    memcpy(ret.ip, addr.s6_addr, sizeof(ret.ip));
+    ret.success = 1;
+    return ret;
+}
+
+int is_valid_drop_range(const char *ip)
+{
+    if (!ip) return 0;
+    if (strchr(ip, ':'))
+    {
+#ifdef ENABLE_IPV6
+        return parse_ip6_range(ip).success != 0;
+#else
+        return 0;
+#endif
+    }
+    return parse_ip_range(ip).success != 0;
+}
+
 /**
  * Retrieves protocol name by ID.
  *

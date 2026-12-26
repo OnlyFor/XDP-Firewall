@@ -26,7 +26,7 @@ Choose optional features in [`src/common/config.h`](./src/common/config.h) befor
 * **XDP Multi-Stage Pipeline (Stage 0–7)** — Filters ARP/NDP, bogons, LAND attacks, IP fragments, active bans, junk/amplification ports, malformed TCP SYNs, UDP 443 QUIC headers, and UDP 51820 WireGuard headers before rule evaluation.
 * **Outbound Bypass & 5-Tuple Allow Cache** — Fast-paths replies for host-initiated TCP/UDP sockets and cached inbound TCP/UDP flows without conntrack.
 * **Automatic Abuse & Port-Scan Defenses** — Combines `PORT_SCAN` (cross-protocol TCP/UDP) and hot-reloadable `abuse_profile` (`relaxed` / `balanced` / `strict`) with `sock_ops` half-SYN refund, empty or short-reply close scoring, and outbound shield warm-up.
-* **Dynamic Rules & Static CIDR Denies** — First-match-wins IPv4/IPv6 rules with per-IP and per-flow PPS/BPS limits, atomic rule bank switching, and optional Stage 2 IPv4 CIDR trie (`ENABLE_IP_RANGE_DROP`).
+* **Dynamic Rules & Static CIDR Denies** — First-match-wins IPv4/IPv6 rules with per-IP and per-flow PPS/BPS limits, atomic rule bank switching, and optional Stage 2 IPv4/IPv6 CIDR tries (`ENABLE_IP_RANGE_DROP`).
 * **Observability & Live CLI** — Real-time `[STATS]` with per-rule inline breakdown and RX pass/drop bytes, 256 KiB ring-buffer event logging, persistent ban snapshots (`preserve_blocks`), and pinned-map CLI tools (`xdpfw-add`, `xdpfw-del`).
 
 ## Defense Coverage Matrix

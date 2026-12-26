@@ -95,7 +95,7 @@ All reason display names map 1:1 to `XDP_REASON_TABLE` in [`src/common/reasons.h
 | Reason Name | Meaning |
 |---|---|
 | `BLOCK_MAP` | Source IP matched an active entry in `map_block` / `map_block6`. |
-| `IP_RANGE` | Source IPv4 matched a static CIDR prefix in `map_range_drop` (`ENABLE_IP_RANGE_DROP`). |
+| `IP_RANGE` | Source IPv4/IPv6 matched a static CIDR prefix in `map_range_drop`/`map_range_drop6` (`ENABLE_IP_RANGE_DROP`). |
 
 ### `L2` Layer (Stage 0)
 

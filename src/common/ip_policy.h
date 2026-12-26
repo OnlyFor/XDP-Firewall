@@ -27,3 +27,13 @@ static __always_inline int is_ip_in_range(u32 ip, u32 net, u8 cidr)
     if (cidr > 32) return 0;
     return !((ip ^ net) & ipv4_mask_be(cidr));
 }
+
+// Clear host bits beyond cidr (0..128) in a 16-byte network-order IPv6 address.
+static __always_inline void ipv6_mask_prefix(u8 data[16], u8 cidr)
+{
+    if (cidr >= 128) return;
+    u8 full = cidr >> 3;
+    u8 rem = cidr & 7;
+    if (rem) data[full++] &= (u8)(0xFFU << (8 - rem));
+    for (u8 i = full; i < 16; i++) data[i] = 0;
+}

@@ -139,6 +139,9 @@ static __always_inline int is_my_ip6(const u128 *ip6_ptr)
 
 #ifdef ENABLE_IP_RANGE_DROP
 static __always_inline int check_ip_range_drop(u32 ip);
+#ifdef ENABLE_IPV6
+__noinline int check_ip6_range_drop(const u128 *src_ip6);
+#endif
 #endif
 
 // The source file is included directly below instead of compiled and linked as an object because when linking, there is no guarantee the compiler will inline the function (which is crucial for performance).

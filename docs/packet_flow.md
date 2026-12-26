@@ -109,7 +109,7 @@ Ban deadlines are inclusive. The optional IPv4 trie is off by default. `DO_STATS
 │     └── if (blocked && (*blocked == 0 || now <= *blocked))
 │           └── count DROP_BLOCK_MAP──► XDP_DROP
 ├── #ifdef ENABLE_IP_RANGE_DROP
-│     └── if (iph && check_ip_range_drop(iph->saddr))
+│     └── if (iph ? check_ip_range_drop(iph->saddr) : check_ip6_range_drop(src_ip6))
 │           └── count DROP_IP_RANGE──► XDP_DROP
 └── XDP_CONTINUE
 

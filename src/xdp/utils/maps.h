@@ -60,8 +60,19 @@ struct
     __uint(max_entries, MAX_IP_RANGES);
     __uint(map_flags, BPF_F_NO_PREALLOC | BPF_F_RDONLY_PROG);
     __type(key, lpm_trie_key_t);
-    __type(value, u64);
+    __type(value, u8);
 } map_range_drop SEC(".maps");
+
+#ifdef ENABLE_IPV6
+struct
+{
+    __uint(type, BPF_MAP_TYPE_LPM_TRIE);
+    __uint(max_entries, MAX_IP_RANGES);
+    __uint(map_flags, BPF_F_NO_PREALLOC | BPF_F_RDONLY_PROG);
+    __type(key, lpm_trie_key6_t);
+    __type(value, u8);
+} map_range_drop6 SEC(".maps");
+#endif
 #endif
 
 #ifdef ENABLE_FILTERS

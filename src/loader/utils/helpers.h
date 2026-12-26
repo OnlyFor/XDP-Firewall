@@ -24,6 +24,13 @@ struct ip_range
     unsigned int success;
 } typedef ip_range_t;
 
+struct ip6_range
+{
+    u8 ip[16];
+    u8 cidr;
+    unsigned int success;
+} typedef ip6_range_t;
+
 struct port_range
 {
     unsigned int success;
@@ -40,6 +47,8 @@ extern volatile sig_atomic_t cont;
 void print_help_menu();
 void hdl_signal(int code);
 ip_range_t parse_ip_range(const char* ip);
+ip6_range_t parse_ip6_range(const char* ip);
+int is_valid_drop_range(const char* ip);
 const char* get_protocol_str_by_id(int id);
 void print_tool_info();
 u64 get_boot_nano_time();

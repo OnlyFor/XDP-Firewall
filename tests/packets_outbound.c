@@ -116,8 +116,7 @@ static void test_outbound_bypass(void)
 #ifdef ENABLE_IP_RANGE_DROP
     // A live prefix deny takes precedence over even an established outbound socket.
     {
-        u32 mask = htonl(0xffffff00u);
-        u64 range = ((u64)mask << 32) | (ob_ip->saddr & mask);
+        u8 range = 1;
         mock_range = &range;
         mock_has_sock = 1;
         mock_sock.state = BPF_TCP_ESTABLISHED;
@@ -1340,7 +1339,7 @@ static void test_udp_admission(void)
     int lookups = udp_lookups;
 #ifdef ENABLE_IP_RANGE_DROP
     // A temporary /0 blocks a cached explicit allow without invalidating it.
-    u64 all_sources = 0;
+    u8 all_sources = 1;
     mock_range = &all_sources;
     assert(run(eth, 64) == XDP_DROP && udp_lookups == lookups && mock_allow[0].used);
     mock_range = NULL;

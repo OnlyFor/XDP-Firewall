@@ -14,7 +14,7 @@ The first final verdict ends processing. After Stage 3, exactly one of Stages 4,
 |---|---|---|---|
 | **Stage 0** | Ethernet and ARP. With `ENABLE_ARP_FILTER`, validate ARP syntax. With runtime filtering and nonempty `my_ips`, require a local target and nonlocal sender IP. | ARP returns here, passing unchecked if compiled out | No |
 | **Stage 1** | IP header, TTL/hop limit, LAND, bogons, reserved IPv4 flag, mapped IPv6, cross-family ICMP, conditional local destination checks (ICMPv6 deferred). IPv4 MF or nonzero offset, immediate IPv6 Next Header 44 (even atomic) or 59 | Drop only, 44 counts as fragment and 59 as malformed | No |
-| **Stage 2** | Active source ban (`map_block`/`map_block6`) & optional static IPv4 CIDR trie (`map_range_drop`) | Immediate `XDP_DROP` (read-only hot path) | No |
+| **Stage 2** | Active source ban (`map_block`/`map_block6`) & optional static IPv4/IPv6 CIDR tries (`map_range_drop`/`map_range_drop6`) | Immediate `XDP_DROP` (read-only hot path) | No |
 | **Stage 3** | L4 protocol whitelist (TCP, UDP, family ICMP only) | Drop other L4 protocols / IPv6 ext chains | No |
 | **Stage 4** | ICMP validation, optional `ENABLE_NDP_FILTER` (NS target checked against a nonempty local list when enabled), global Echo/info and error buckets (200 PPS each) | Valid RA/NS/NA on the NDP path pass before limits and rules, after Stage 2 | No |
 | **Stage 5** | TCP bounds, IPv4 options, multicast/broadcast, zero port, `TCP_JUNK_PORTS`, `TCP_SYNACK_REFLECTION`, `TCP_SYN_SPOOF_SPORTS`, invalid flags, pure-SYN MSS/modern options & TFO data | Drop (TCP junk ports request a ban; invalid SYN options or non-TFO data can add `+3` abuse) | Drop: No; Auto-ban: Yes (`map_trusted_ip*`) |

@@ -16,7 +16,7 @@
 
 static const char *const pins[] = {
     "map_stats", PEER_PINS(ban_guard), PEER_PINS(block), PEER_PINS(allow),
-    PEER_PINS(allow_ip), "map_range_drop", "map_filter_log",
+    PEER_PINS(allow_ip), PEER_PINS(range_drop), "map_filter_log",
     PEER_PINS(udp_id), PEER_PINS(udp_unconn_ip_stats), PEER_PINS(abuse),
     PEER_PINS(port_scan), PEER_PINS(trusted_ip), "map_filters", "map_filter_stats", "map_policy"
 };

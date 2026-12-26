@@ -13,7 +13,7 @@
 enum { LOCAL = 1, ENABLED, FLOW4, FLOW6, SHIELD, BLOCK, POLICY, SHIELD6, BLOCK6, RANGES, UDP4, UDP6, GUARD, GUARD6, UNCONN4, UNCONN6, ABUSE4, ABUSE6, SCAN4, SCAN6 };
 static u32 owner;
 static int guard_error;
-static unsigned char keys[MAX_MY_IPS + MAX_MY_IP6S][16];
+static unsigned char keys[MAX_MY_IPS + MAX_MY_IP6S][sizeof(lpm_trie_key6_t)];
 static int width, capacity, count, fail_at;
 static int fail_errno = EPERM, fail_undo;
 
@@ -89,7 +89,7 @@ int bpf_obj_get_info_by_fd(int fd, void *data, __u32 *len)
     {
         info->type = BPF_MAP_TYPE_LPM_TRIE;
         info->key_size = sizeof(lpm_trie_key_t);
-        info->value_size = sizeof(u64);
+        info->value_size = sizeof(u8);
         info->max_entries = MAX_IP_RANGES;
         return 0;
     }
@@ -447,6 +447,39 @@ static void test_ranges(void)
     assert(!sync_ranges(&cfg) && !count);
 }
 
+#ifdef ENABLE_IPV6
+static void test_ranges6(void)
+{
+    width = sizeof(lpm_trie_key6_t);
+    capacity = 8;
+    count = 0;
+    config__t cfg = {0};
+    // Mixed IPv4 + IPv6 entries: update_range6_drops ignores IPv4 and normalizes IPv6 host bits.
+    cfg.drop_ranges[0] = "192.0.2.0/24";
+    cfg.drop_ranges[1] = "2001:db8:1::abcd/48";
+    cfg.drop_ranges[2] = "2001:db8:1::/48";
+    cfg.drop_ranges[3] = "2001:db8:2::1/128";
+    range6_delta_t delta = {0};
+    assert(!update_range6_drops(RANGES, &cfg, &delta) && count == 2);
+    assert(!finish_range6_drops(RANGES, &delta, 0));
+
+    lpm_trie_key6_t p48 = {.prefix_len = 48};
+    assert(inet_pton(AF_INET6, "2001:db8:1::", p48.data) == 1);
+    lpm_trie_key6_t h128 = {.prefix_len = 128};
+    assert(inet_pton(AF_INET6, "2001:db8:2::1", h128.data) == 1);
+    assert(key_index(&p48) >= 0 && key_index(&h128) >= 0);
+
+    cfg.drop_ranges[1] = "2001:db8:3::/48";
+    cfg.drop_ranges[2] = NULL;
+    assert(!update_range6_drops(RANGES, &cfg, &delta) && count == 2);
+    assert(!finish_range6_drops(RANGES, &delta, 1) && count == 2 && key_index(&p48) >= 0);
+
+    cfg.drop_ranges[1] = cfg.drop_ranges[3] = NULL;
+    assert(!update_range6_drops(RANGES, &cfg, &delta) && !count);
+    assert(!finish_range6_drops(RANGES, &delta, 0));
+}
+#endif
+
 #ifdef ENABLE_IP_RANGE_DROP
 static int delete_saved_range(char *path, int inject_error)
 {
@@ -626,6 +659,9 @@ int main(void)
     assert(sweep(FLOW4, "map_allow", FLOWS, 0, BLOCK, SHIELD, UDP4, 1, 0) && !deleted);
     block_error = 0;
     test_ranges();
+#ifdef ENABLE_IPV6
+    test_ranges6();
+#endif
 #ifdef ENABLE_IP_RANGE_DROP
     test_range_retry();
 #endif

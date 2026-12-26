@@ -67,9 +67,9 @@ no_stats = false;
 stats_per_second = false;
 stdout_update_time = 10000;
 
-# Static Stage 2 IPv4 CIDR deny list (requires ENABLE_IP_RANGE_DROP; never add management IP or 0.0.0.0/0).
-# Stage 2 静态 IPv4 CIDR 拦截列表（需编译期开启 ENABLE_IP_RANGE_DROP；切勿写入管理 IP 或 0.0.0.0/0）。
-# ip_drop_ranges = ( "203.0.113.0/24" );
+# Static Stage 2 IPv4/IPv6 CIDR deny list (requires ENABLE_IP_RANGE_DROP; never add management IP or 0.0.0.0/0 / ::/0).
+# Stage 2 静态 IPv4/IPv6 CIDR 拦截列表（需编译期开启 ENABLE_IP_RANGE_DROP；切勿写入管理 IP 或 0.0.0.0/0、::/0）。
+# ip_drop_ranges = ( "203.0.113.0/24", "2001:db8::/32" );
 
 # Filter rule notes / 规则编写要点：
 # - Stage 1 drops all IPv4/IPv6 fragments (never bans); Stages 5/6 static junk/amp/QUIC rules run before filters.

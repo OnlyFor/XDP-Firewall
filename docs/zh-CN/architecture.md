@@ -14,7 +14,7 @@
 |---|---|---|---|
 | **Stage 0** | 以太网与 ARP。编译 `ENABLE_ARP_FILTER` 时校验 ARP 格式。运行时过滤开启且 `my_ips` 非空时，要求目标 IP 属于本机、发送方 IP 不属于本机。 | ARP 在此返回，未编译过滤时直接放行 | 否 |
 | **Stage 1** | IP 头、TTL/跳数、LAND、非法地址、IPv4 保留位、映射 IPv6、跨族 ICMP、按条件检查本机目标（ICMPv6 延后）。IPv4 置 MF 或偏移非零，IPv6 基本头的 Next Header 为 44（含原子分片）或 59 | 仅丢包，44 计分片，59 计格式错误 | 否 |
-| **Stage 2** | 活跃源 IP 封禁表（`map_block`/`map_block6`）与可选静态 IPv4 CIDR 拦截树（`map_range_drop`） | 立即 `XDP_DROP`（纯只读热路径） | 否 |
+| **Stage 2** | 活跃源 IP 封禁表（`map_block`/`map_block6`）与可选静态 IPv4/IPv6 CIDR 拦截树（`map_range_drop`/`map_range_drop6`） | 立即 `XDP_DROP`（纯只读热路径） | 否 |
 | **Stage 3** | L4 协议白名单（仅允许 TCP、UDP、对应协议族 ICMP） | 丢弃其他 L4 协议及 IPv6 扩展头链 | 否 |
 | **Stage 4** | ICMP 校验、可选 `ENABLE_NDP_FILTER`（启用本机过滤且列表非空时检查 NS 目标）、全局回显/信息与错误两桶（各 200 PPS） | NDP 分支中合法 RA/NS/NA 在 Stage 2 之后、限速和规则之前放行 | 否 |
 | **Stage 5** | TCP 边界、IPv4 选项、组播/广播、零端口、`TCP_JUNK_PORTS`、`TCP_SYNACK_REFLECTION`、`TCP_SYN_SPOOF_SPORTS`、非法 flags、纯 SYN 的 MSS/现代选项与 TFO 负载 | 丢弃（TCP 垃圾端口请求封禁；SYN 选项非法或无 TFO 携带数据可记 `+3` 异常分） | 丢包：否；自动封禁：是（`map_trusted_ip*`） |
