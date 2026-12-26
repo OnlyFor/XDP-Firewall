@@ -789,7 +789,8 @@ int xdpfw_sockops(struct bpf_sock_ops *skops)
 
     if (skops->family == 2) // AF_INET
     {
-        saddr = skops->remote_ip4;
+        // Keep both IPv4 loads at fixed ctx offsets, even in IPv4-only builds.
+        saddr = *(const volatile u32 *)&skops->remote_ip4;
         has_v4 = 1;
     }
     else if (skops->family == 10) // AF_INET6 (including dual-stack ::ffff:a.b.c.d)
@@ -797,7 +798,7 @@ int xdpfw_sockops(struct bpf_sock_ops *skops)
         u32 w0 = skops->remote_ip6[0];
         u32 w1 = skops->remote_ip6[1];
         u32 w2 = skops->remote_ip6[2];
-        u32 w3 = skops->remote_ip6[3];
+        u32 w3 = *(const volatile u32 *)&skops->remote_ip6[3];
         if (w0 == 0 && w1 == 0 && w2 == htonl(0x0000FFFFU))
         {
             saddr = w3;
