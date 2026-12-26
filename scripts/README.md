@@ -1,12 +1,15 @@
+> **English** | [简体中文](./README.zh-CN.md)
+
 The main [`install.sh`](../install.sh) script calls the build, installation, cleanup, and objdump helpers. Run `make check-host` separately before deployment.
 
 * [`check-host.sh`](./check-host.sh) reads preprocessed build settings from `make check-host` and checks the host without attaching XDP.
 * [`xdpfw-port-tune.sh`](./xdpfw-port-tune.sh) is stamped with preprocessed build-time defaults (from `src/common/config.h` and any `OUTBOUND_PORT_MIN`/`OUTBOUND_PORT_MAX` overrides) into `build/xdpfw-port-tune` by `make port-tune`, then installed to `/usr/bin/xdpfw-port-tune` by `make install` (and invoked via `systemd` `ExecStartPre`) to configure and persist outbound ephemeral port and TCP `TIME_WAIT` sysctls. Supports `/etc/xdpfw/port-tune.conf` (override path via `XDPFW_PORT_TUNE_CONF`) and higher-priority env overrides `XDPFW_AUTO_TUNE_SYSCTL`, `XDPFW_OUTBOUND_PORT_MIN`, `XDPFW_OUTBOUND_PORT_MAX`, `XDPFW_OUTBOUND_TCP_TIMESTAMPS`, `XDPFW_OUTBOUND_TCP_TW_REUSE`, and `XDPFW_SYSCTL_FILE` (or pass `make install AUTO_TUNE_SYSCTL=0` to disable by default).
+* Installation runs the tuning helper immediately by default. `sudo make tune-sysctl` runs the build-directory copy independently of the install-time opt-out. The configuration file is sourced as Bash code, so use only a trusted file.
 
 * [`build.sh`](./build.sh) - Builds the XDP Firewall tool (accepts an optional positional `STATIC` flag, default `1`; all 7 build/install/clean/libxdp/objdump wrappers honor the `ROOT` environment variable).
 * [`install.sh`](./install.sh) - Installs the XDP Firewall tool to system.
 * [`clean.sh`](./clean.sh) - Cleans the XDP Firewall tool's build files.
 * [`libxdp_build.sh`](./libxdp_build.sh) - Builds the LibXDP library.
 * [`libxdp_install.sh`](./libxdp_install.sh) - Installs the bundled LibBPF and LibXDP libraries.
-* [`libxdp_clean.sh`](./libxdp_clean.sh) - Cleans the LibXDP library's build files.
+* [`libxdp_clean.sh`](./libxdp_clean.sh) - Cleans the XDP Tools and LibBPF build files.
 * [`objdump.sh`](./objdump.sh) - Dumps the XDP/BPF object file using `llvm-objdump` as assembly in `objdump.asm`.

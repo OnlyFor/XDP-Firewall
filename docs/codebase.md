@@ -6,7 +6,7 @@ This developer guide maps every directory and file under [`src/`](../src/), expl
 
 ## Top-Level Architecture & Dependency Graph
 
-The repository builds **one BPF object** (`xdp_prog.o`), **three userspace binaries** (`xdpfw`, `xdpfw-add`, `xdpfw-del`), and the generated **`xdpfw-port-tune`** sysctl helper script; the BPF object and binaries share a single header-only policy contract in `src/common/` and a shared userspace utility layer in `src/loader/utils/`:
+The BPF object (`xdp_prog.o`) and three binaries (`xdpfw`, `xdpfw-add`, `xdpfw-del`) share headers in `src/common/`. Only the binaries use `src/loader/utils/`. The build also generates `xdpfw-port-tune`.
 
 ```text
 [src/] Core Source
@@ -23,9 +23,9 @@ The repository builds **one BPF object** (`xdp_prog.o`), **three userspace binar
   │     │           ├── block.h (bans, map_abuse, sock_ops scoring)
   │     │           ├── inbound.h (socket/SYN-cookie, allow cache, udp_id)
   │     │           └── outbound.h (host outbound socket lookup & shield helpers)
-  │     ├── [Support] stats.{h,c} (per-CPU verdict & per-rule hit counters)
+  │     ├── [Support] stats.{h,c} (per-CPU verdict counters)
   │     │             logging.{h,c} (256 KiB ringbuf events; uses maps.h/helpers.h)
-  │     ├── [Policy]  rl.{h,c} (Stage 7 IP/flow rate updates; uses maps.h/helpers.h)
+  │     ├── [Policy]  rl.{h,c} (Fast Path B/C rate updates; uses maps.h/helpers.h)
   │     │             rule.{h,c} (Stage 7 rule matching loop; uses maps.h/logging.h)
   │     │             prefilter.h (Stages 0/2/4/5/6; uses maps.h/helpers.h/stats.h)
   │     │             stage7.h (unconn UDP limits & Stage 7 post-rule guards; uses maps.h/helpers.h/stats.h/rule.h)
@@ -43,7 +43,7 @@ The repository builds **one BPF object** (`xdp_prog.o`), **three userspace binar
   │     └──► packets_abuse.c     (QUIC, WG, PORT_SCAN, map_abuse, sock_ops)
   ├── [Userspace & CLI]   userspace.c (links loader/utils/*.c)
   │                       cli.c (#include <rule_add/prog.c>), maps.c (#include <rule_del/prog.c>)
-  │                       local_ips.c (#include <loader/prog.c>), service.c, blocks.c, pruning_rules.c
+  │                       local_ips.c (#include <loader/prog.c>), service.c, blocks.c, pruning_rules.c, tcp_pruning.c
   ├── [Kernel / BPF run]  verifier.c (4 loop×LRU BPF objs), policy.c (BPF_PROG_TEST_RUN)
   └── [Variant runners]   check-variants.sh, check-audit.sh, check-policy-maps.sh, check-tcp-pruning.sh, check-port-tune.sh
 ```
@@ -85,9 +85,9 @@ Before changing a verdict, locate it in the [packet flow](packet_flow.md), then 
 | [`utils/inbound.h`](../src/xdp/utils/inbound.h) | `bpf_skc_lookup_tcp` + `bpf_tcp_check_syncookie()` classification, `allow_cache_check4/6()`, `allow_cache_insert4/6()`, monotonic `udp_id` binding, and `ALLOW_GENERATION_BUSY` TCP grant publishing. |
 | [`utils/outbound.h`](../src/xdp/utils/outbound.h) | Fast-path host outbound TCP (incl. `TIME_WAIT`) & connected UDP socket lookup and `300s` outbound shield helpers. |
 | [`utils/pps_rl.h`](../src/xdp/utils/pps_rl.h) | Reusable 1-second PPS LRU & global bucket primitives shared by SYN/QUIC, ICMP, and orphan TCP ACK rate limiters. |
-| [`utils/rl.h`](../src/xdp/utils/rl.h) & [`.c`](../src/xdp/utils/rl.c) | Stage 7 per-IP and per-flow PPS/BPS counter updates (`map_ip_stats`, `map_flow_stats`). |
+| [`utils/rl.h`](../src/xdp/utils/rl.h) & [`.c`](../src/xdp/utils/rl.c) | Fast Path B/C per-IP and per-flow PPS/BPS counter updates (`map_ip_stats`, `map_flow_stats`). |
 | [`utils/rule.h`](../src/xdp/utils/rule.h) & [`.c`](../src/xdp/utils/rule.c) | Stage 7 dynamic rule matching engine (`bpf_for` / `bpf_loop` / bounded loop) evaluating IP/TCP/UDP/ICMP/rate fields against the active `map_filters` bank. `RULE_IS_EXPLICIT_SRC_ALLOW` defines the source exemption shared by ordinary and deferred UDP decisions. |
-| [`utils/stats.h`](../src/xdp/utils/stats.h) & [`.c`](../src/xdp/utils/stats.c) | Per-CPU `map_stats` verdict counters (`drop_with_reason`, `pass_with_reason`) and `map_filter_stats` per-rule hit counters. |
+| [`utils/stats.h`](../src/xdp/utils/stats.h) & [`.c`](../src/xdp/utils/stats.c) | Per-CPU `map_stats` reason counters (`drop_with_reason`, `pass_with_reason`). `count_filter_stat` in `stage7.h` updates `map_filter_stats`. `xdp_prog_main` in `prog.c` counts bytes and IP families. |
 | [`utils/logging.h`](../src/xdp/utils/logging.h) & [`.c`](../src/xdp/utils/logging.c) | Ring-buffer (`map_filter_log`) event reservation, sampling, and submission. |
 | [`utils/tuple.h`](../src/xdp/utils/tuple.h) | Helpers constructing `struct bpf_sock_tuple` for IPv4 and IPv6 kernel socket lookups. |
 
@@ -102,7 +102,7 @@ Before changing a verdict, locate it in the [packet flow](packet_flow.md), then 
 | [`utils/blocks.h`](../src/loader/utils/blocks.h) & [`.c`](../src/loader/utils/blocks.c) | Persistent ban snapshots (`preserve_blocks = 0/1/2`), `CLOCK_MONOTONIC_COARSE` ↔ `CLOCK_REALTIME` conversion, clock-rollback protection, and offline legacy snapshot migration. |
 | [`utils/service.h`](../src/loader/utils/service.h) & [`.c`](../src/loader/utils/service.c) | `/run/xdpfw/$INVOCATION_ID` ownership tracking, `pin_maps_for_cli()` publish/unpin ordering (`map_policy` last-in / first-out), and `--cleanup-service` crash recovery. |
 | [`utils/logging.h`](../src/loader/utils/logging.h) & [`.c`](../src/loader/utils/logging.c) | 64 KiB buffered file/stdout logger, 5s inode rotation recheck, `doing_stats` TTY coordination, and ringbuf event formatter (`[FILTER]`, `[OUTBOUND]`, `[ABUSE]`, `[PORT_SCAN]`, `[JUNK]`, etc.). |
-| [`utils/stats.h`](../src/loader/utils/stats.h) & [`.c`](../src/loader/utils/stats.c) | Per-CPU `map_stats` & `map_filter_stats` aggregation, cumulative vs per-second `[STATS]` formatting, Top-N rule expansion, and idle-interval deduplication. |
+| [`utils/stats.h`](../src/loader/utils/stats.h) & [`.c`](../src/loader/utils/stats.c) | Aggregates `map_stats` and `map_filter_stats`, formats `[STATS]`, suppresses idle output and writes `[ROLLUP]` deltas to `stats.log` using a separate baseline. |
 | [`utils/helpers.h`](../src/loader/utils/helpers.h) & [`.c`](../src/loader/utils/helpers.c) | Cross-process `/run/xdpfw.lock` (`flock`), IP/CIDR/port-range parsers, string helpers, and `cont` signal handler. |
 | [`utils/cli.h`](../src/loader/utils/cli.h) & [`.c`](../src/loader/utils/cli.c) | `xdpfw` daemon command-line argument parser. |
 
@@ -117,7 +117,7 @@ Both link directly against `src/loader/utils/*.o` (and `blocks.c`), sharing `/ru
 
 ## 5. `tests/` — Test Suite & `src/` Coupling Map
 
-Rootless `make test` C targets compile with ASan + UBSan (`-fsanitize=address,undefined`); `make check-verifier` and `tests/check-*.sh` build with `-O2` without sanitizers. Rootless tests mock kernel BPF maps/helpers in userspace so packet-level regressions run anywhere without root or NICs (see [Testing & Verification](./testing.md) for commands):
+The `make test` targets use ASan and UBSan by default. Packet tests mock BPF helpers in userspace. The shell scripts have separate prerequisites and build steps. See [testing](testing.md).
 
 | File | `src/` Target Tested | Responsibility |
 |---|---|---|

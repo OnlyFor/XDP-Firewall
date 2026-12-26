@@ -4,7 +4,7 @@
 
 ## Rootless Regression Tests
 
-Run `make test` after initializing submodules and installing build dependencies. The tests use mocked BPF maps/helpers and require no root privileges or network attachment. AddressSanitizer and UndefinedBehaviorSanitizer are enabled by default (override `TEST_FLAGS` if unsupported).
+Run `make test` after initializing submodules and installing build dependencies. The tests use mocked BPF maps/helpers and require no root privileges or network attachment. AddressSanitizer and UndefinedBehaviorSanitizer are enabled by default (override `TEST_FLAGS` if unsupported). The service suite binds a temporary Unix socket. A sandbox that blocks local `bind()` or tracing by LeakSanitizer can prevent the suite from completing.
 
 You can run individual suites via `TESTS=...` or direct targets:
 

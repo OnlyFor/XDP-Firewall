@@ -1,0 +1,15 @@
+> [English](./README.md) | **简体中文**
+
+根目录的 [`install.sh`](../install.sh) 调用构建、安装、清理和反汇编辅助脚本。部署前请单独运行 `make check-host`。
+
+* [`check-host.sh`](./check-host.sh) 读取 `make check-host` 传入的预处理构建设置，检查宿主机，不挂载 XDP。
+* [`xdpfw-port-tune.sh`](./xdpfw-port-tune.sh) 由 `make port-tune` 写入预处理后的默认值（来自 `src/common/config.h` 和 `OUTBOUND_PORT_MIN`/`OUTBOUND_PORT_MAX` 覆盖值），生成 `build/xdpfw-port-tune`。`make install` 将其安装至 `/usr/bin/xdpfw-port-tune`，随附的 `systemd` 服务也通过 `ExecStartPre` 调用此脚本，用于配置和持久化出站临时端口及 TCP `TIME_WAIT` 相关的 sysctl 参数。脚本支持 `/etc/xdpfw/port-tune.conf`（可用 `XDPFW_PORT_TUNE_CONF` 覆盖路径）和优先级更高的环境变量 `XDPFW_AUTO_TUNE_SYSCTL`、`XDPFW_OUTBOUND_PORT_MIN`、`XDPFW_OUTBOUND_PORT_MAX`、`XDPFW_OUTBOUND_TCP_TIMESTAMPS`、`XDPFW_OUTBOUND_TCP_TW_REUSE`、`XDPFW_SYSCTL_FILE`。运行 `make install AUTO_TUNE_SYSCTL=0` 可将安装版本默认设为关闭。
+* 默认安装时立即运行调优脚本。`sudo make tune-sysctl` 调用构建目录中的副本，独立于安装时的禁用设置。配置文件作为 Bash 脚本加载，请仅使用可信文件。
+
+* [`build.sh`](./build.sh) 构建 XDP Firewall，可传位置参数 `STATIC`，默认为 `1`。以下含本项在内的 7 个封装脚本都支持用环境变量 `ROOT` 指定工作目录。
+* [`install.sh`](./install.sh) 将 XDP Firewall 安装到系统。
+* [`clean.sh`](./clean.sh) 清理 XDP Firewall 的构建产物。
+* [`libxdp_build.sh`](./libxdp_build.sh) 构建 LibXDP。
+* [`libxdp_install.sh`](./libxdp_install.sh) 安装随仓库提供的 LibBPF 和 LibXDP。
+* [`libxdp_clean.sh`](./libxdp_clean.sh) 清理 XDP Tools 和 LibBPF 的构建产物。
+* [`objdump.sh`](./objdump.sh) 用 `llvm-objdump` 反汇编 XDP/BPF 对象文件，结果写入 `objdump.asm`。
