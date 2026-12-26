@@ -201,10 +201,18 @@ static __always_inline int is_trusted_src4(u32 saddr)
     return val && *val != 0;
 }
 #ifdef ENABLE_IPV6
-static __always_inline int is_trusted_src6(const u128 *src_ip6)
+static __always_inline int is_trusted_src6_inline(const u128 *src_ip6)
 {
-    const u8 *val = bpf_map_lookup_elem(&map_trusted_ip6, src_ip6);
+    lpm_trie_key6_t key = {.prefix_len = 128};
+    __builtin_memcpy(key.data, src_ip6, sizeof(key.data));
+    const u8 *val = bpf_map_lookup_elem(&map_trusted_ip6, &key);
     return val && *val != 0;
+}
+
+__noinline int is_trusted_src6(const u128 *src_ip6)
+{
+    if (!src_ip6) return 0;
+    return is_trusted_src6_inline(src_ip6);
 }
 #endif
 #endif
@@ -342,7 +350,7 @@ __noinline int block_src6_with_log(
         return BLOCK_NON_BLOCKABLE;
     }
 #ifdef ENABLE_FILTERS
-    if (is_trusted_src6(src_ip6))
+    if (is_trusted_src6_inline(src_ip6))
     {
         return BLOCK_NON_BLOCKABLE;
     }

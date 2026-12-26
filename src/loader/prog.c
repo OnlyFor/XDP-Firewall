@@ -512,7 +512,7 @@ static int prepare_policy(struct xdp_program *prog, policy_maps_t *m, const conf
     m->trusted[0] = prepare_map(prog, PEER_PIN(trusted_ip, 0), BPF_MAP_TYPE_LPM_TRIE, sizeof(lpm_trie_key_t), sizeof(u8), MAX_FILTERS);
     if (m->filters < 0 || m->policy < 0 || m->filter_stats < 0 || m->trusted[0] < 0) return -1;
 #ifdef ENABLE_IPV6
-    m->trusted[1] = prepare_map(prog, PEER_PIN(trusted_ip, 1), BPF_MAP_TYPE_HASH, sizeof(u128), sizeof(u8), MAX_FILTERS);
+    m->trusted[1] = prepare_map(prog, PEER_PIN(trusted_ip, 1), BPF_MAP_TYPE_LPM_TRIE, sizeof(lpm_trie_key6_t), sizeof(u8), MAX_FILTERS);
     if (m->trusted[1] < 0) return -1;
 #endif
 #else

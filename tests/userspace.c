@@ -785,6 +785,22 @@ static void test_maps(void)
         assert(edit_config_range(&rcfg, "2001:db8:1::1234/48", 0) == 0 && rcfg.drop_ranges_cnt == 1);
         assert(!strcmp(rcfg.drop_ranges[0], "192.0.2.0/24"));
         free_cfg(&rcfg);
+        // Stage 7 IPv6 CIDR validation and shadowing audit.
+        config__t c6 = {0};
+        set_filter_defaults(&c6.filters[0]);
+        c6.filters[0].set = 1;
+        c6.filters[0].enabled = 1;
+        c6.filters[0].action = 1;
+        c6.filters[0].ip.src_ip6 = strdup("2001:db8:1::/48");
+        set_filter_defaults(&c6.filters[1]);
+        c6.filters[1].set = 1;
+        c6.filters[1].enabled = 1;
+        c6.filters[1].action = 1;
+        c6.filters[1].ip.src_ip6 = strdup("2001:db8:1::1/128");
+        c6.filters_cnt = 2;
+        assert(validate_filter(&c6.filters[0]) == 0 && validate_filter(&c6.filters[1]) == 0);
+        assert(audit_rule_is_dead(&c6, 1, NULL) == 1);
+        free_cfg(&c6);
     }
 #endif
     assert(calc_stats(3, possible_cpus, 0, NULL, 0) == 0);

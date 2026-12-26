@@ -4,18 +4,18 @@
 
 单包判决见[报文流转图](packet_flow.md)。本文从共享函数沿调用方反查到 [prog.c](../../src/xdp/prog.c)。例如 `install_auto_block ← ban_source4 ← block_src4_with_log ← abuse_ban4 ← abuse_drop` 与 `install_auto_block ← ban_source4 ← handle_filter_drop` 共用写表函数，日志约定却不同。
 
-在 [xdp](../../src/xdp/) 和 [common](../../src/common/) 中共有 **176 个不同函数名**。直接调用、宏体调用与 `bpf_loop` 回调引用均按书写位置计一次，含互斥和未启用分支。排除注释、声明、定义、外部函数和宏展开副本。读写原语各自的两套实现按同名合并。本文把至少三处引用称为热点，运行频率需另行测量。
+在 [xdp](../../src/xdp/) 和 [common](../../src/common/) 中共有 **180 个不同函数名**。直接调用、宏体调用与 `bpf_loop` 回调引用均按书写位置计一次，含互斥和未启用分支。排除注释、声明、定义、外部函数和宏展开副本。读写原语各自的两套实现按同名合并。本文把至少三处引用称为热点，运行频率需另行测量。
 
 | 引用次数 | ≥3 | 2 | 1 | 0 |
 |---|---:|---:|---:|---:|
-| 函数数 | 44 | 53 | 71 | 8 |
+| 函数数 | 44 | 56 | 71 | 9 |
 
 这一分布反映的是 BPF 数据面的工程分层，而不是随手拆分或死代码堆积：
 
 * **`≥3`（共享基础原语与统一出口）**：跨阶段复用的核心原语，例如判决记账（`drop_with_reason`、`pass_with_reason`）、自动封禁与异常计分入口（`block_src_with_log_ex`、`abuse_drop`）以及速率/代次校验（`rl_exceeds`、`policy_generation`、`block_active`）。收口到单一原语可保证各阶段的统计口径、并发守卫和日志契约完全一致。
 * **`2`（双栈对称或双路径复用）**：大量由 IPv4/IPv6 包装函数共用的协议无关核心（如 `install_auto_block`、`lookup_outbound_sk`、`check_cached_tuple`、`port_scan_strike_update`），以及“主流程 + 延迟/兜底路径”两处复用的辅助函数（如 `scan_drop`、`should_log_outbound_flow`、`update_flow_stats`）。
 * **`1`（面向可读性与 BPF 验证器约束的结构边界）**：并非过度拆分，主要对应三类设计——① 按 Stage 划分的流水线阶段函数（`prefilter_*`、`check_allow_guards`、`handle_filter_drop`），让主流程清晰可维护；② 标记 `__noinline` 的 BPF 子程序边界（如 `lookup_inbound_tcp6`、`claim_udp_ban`、`abuse_score4/6`），用于隔离局部栈帧、把整条调用链的合并栈深控制在 512 字节以内并抑制 verifier 状态爆炸；③ IPv4/IPv6 协议族包装器与 `bpf_loop` 回调（`scan_syn_option`）。
-* **`0`（均非死代码）**：数据面源码内无直接调用，而是由外部入口或用户态调用——包括 2 个内核 ELF 入口（`xdp_prog_main`、`xdpfw_sockops`），以及 6 个定义在 `common/` 中供用户态 loader、统计输出或回归测试使用的公共辅助函数（`xdp_reason_get_meta`、`xdp_layer_name`、`ipv6_mask_prefix` 与 3 个位域解包函数）。
+* **`0`（均非死代码）**：数据面源码内无直接调用，而是由外部入口或用户态调用——包括 2 个内核 ELF 入口（`xdp_prog_main`、`xdpfw_sockops`），以及 7 个定义在 `common/` 中供用户态 loader、统计输出或回归测试使用的公共辅助函数（`xdp_reason_get_meta`、`xdp_layer_name`、`ipv6_mask_prefix`、`ipv6_fill_mask` 与 3 个位域解包函数）。
 
 ## 封禁与计分路径
 
@@ -59,7 +59,7 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 | UDP Tier 2 | I + R (+ C) | 300 | `ip_pps ? ip_pps : flow_pps` |
 | `handle_filter_drop` | R | `rule->block_time` | `rule->ip_pps` |
 
-`is_non_blockable_src4` 覆盖 10/8、100.64/10、127/8、169.254/16、172.16/12、192.168/16、首字节 ≥224 以及全零地址。IPv6 判断首字节为 0 或 ≥0xfc。编译对应 ARP/NDP 过滤后还检查本机地址。在 Stage 4 全局 ICMP 限速超限（`prefilter_icmp4/6`）、异常/扫描计分入口（`abuse_score4/6`、`abuse_empty_conn_impl`、`port_scan_strike4/6`）、自动封禁慢路径（`block_src{4,6}_with_log`）以及通用动态 DROP（`handle_filter_drop`，`!rule->has_src_ip` 无显式源条件时）中，`is_trusted_src4/6` 还会额外查询只读表 `map_trusted_ip`（IPv4 LPM 树）与 `map_trusted_ip6`（IPv6 哈希，由活跃且没有正值速率阈值的显式 `src_ip`/`src_ip6` ALLOW 规则提取，跳过死规则并尊重前序无条件源 DROP 覆盖），抑制 ICMP 洪水误丢、新增计分和通用封禁，保留显式源 DROP 判决。`is_my_ip4/6` 默认先比对只读段中最多四项，溢出再查 `map_my_ip` 或 `map_my_ip6`。目的检查另受运行期开关控制。
+`is_non_blockable_src4` 覆盖 10/8、100.64/10、127/8、169.254/16、172.16/12、192.168/16、首字节 ≥224 以及全零地址。IPv6 判断首字节为 0 或 ≥0xfc。编译对应 ARP/NDP 过滤后还检查本机地址。在 Stage 4 全局 ICMP 限速超限（`prefilter_icmp4/6`）、异常/扫描计分入口（`abuse_score4/6`、`abuse_empty_conn_impl`、`port_scan_strike4/6`）、自动封禁慢路径（`block_src{4,6}_with_log`）以及通用动态 DROP（`handle_filter_drop`，`!rule->has_src_ip` 无显式源条件时）中，`is_trusted_src4/6` 还会额外查询只读表 `map_trusted_ip`（IPv4 LPM 树）与 `map_trusted_ip6`（IPv6 LPM 树，由活跃且没有正值速率阈值的显式 `src_ip`/`src_ip6` ALLOW 规则提取，跳过死规则并尊重前序无条件源 DROP 覆盖），抑制 ICMP 洪水误丢、新增计分和通用封禁，保留显式源 DROP 判决。`is_my_ip4/6` 默认先比对只读段中最多四项，溢出再查 `map_my_ip` 或 `map_my_ip6`。目的检查另受运行期开关控制。
 
 扫描计数跨 TCP 和 UDP 共用目的端口，记住最近两个计分端口，默认 600 秒内三次触发。符合条件的 DROP 规则和无监听路径均可调用 `scan_drop`，只有后者包含出站端口纯 SYN。成功清扫描状态，失败或退避由扫描路径自行记丢弃原因。垃圾包不论封禁结果均保留原原因。达到阈值后，即使是已记住的端口也可在退避结束后重试。
 
@@ -117,7 +117,7 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 4. **包边界推导与有界循环**：每次读取报文字段都必须基于 `data`/`data_end` 做验证器可证明的边界检查，且包指针范围信息无法顺畅跨越 `__noinline` 边界；所有循环必须具备静态可证明上界（`bpf_for`、`bpf_loop` 或小规模 `#pragma unroll`）。
 5. **无堆分配、无系统调用**：BPF 侧不能 `malloc`、不能读 `/proc` 或排序任意列表；所有状态都必须落在预声明 Map 中（策略类 Map 通过 `BPF_F_RDONLY_PROG` 锁定为内核只读）。
 
-#### 全局 BPF 子程序的九处空指针守卫
+#### 全局 BPF 子程序的十处空指针守卫
 
 本项目将适合独立验证的 `__noinline` 辅助函数声明为全局子程序。验证器可依据 BPF 对象自身的 BTF（`-g`）独立检查函数，减少随调用方状态重复分析的工作。这里的函数原型来自对象 BTF，与主机的 `/sys/kernel/btf/vmlinux` 有别。依赖报文边界或通用 `void *` 参数的 `tcp_inspect_syn_options` 和 `pps_rl_lru_check` 在本项目中仍为静态函数。关闭 `ENABLE_FILTERS` 或 `ENABLE_FILTER_LOGGING` 时，`block_src4_with_log` 和 `block_src6_with_log` 都回退为静态函数，以适应编译器消除未用参数。
 
@@ -127,6 +127,7 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 |---|---|---|---|
 | [`check_ip6_range_drop`](../../src/xdp/utils/helpers.c) | `src_ip6` | `0` | 可选（`ENABLE_IP_RANGE_DROP` + `ENABLE_IPV6`）：跳过 IPv6 静态 CIDR 查询，报文继续通过 Stage 2。 |
 | [`is_non_blockable_src6`](../../src/xdp/utils/block.h) | `src_ip6` | `1` | 按不可封禁源安全兜底，调用方跳过封禁、计分或 `sock_ops` 对端处理。 |
+| [`is_trusted_src6`](../../src/xdp/utils/block.h) | `src_ip6` | `0` | 按非受信源处理，调用方继续常规 ICMP 限速、计分或通用 DROP 处理（`block_src6_with_log` 内部复用 `is_trusted_src6_inline` 避免叠帧）。 |
 | [`block_src6_with_log`](../../src/xdp/utils/block.h) | `src_ip6`、`dst_ip6` | `BLOCK_FAILED` | 不写表、不发成功事件，也不调用 `record_ban_result()`。现有调用路径仍丢包，原因由调用方决定。 |
 | [`abuse_score6`](../../src/xdp/utils/block.h) | `src_ip6` | `0` | 不更新分数、不升级封禁，原路径继续判决。 |
 | [`abuse_ban6`](../../src/xdp/utils/block.h) | `src_ip6`、`dst_ip6` | `-1` | 跳过 `abuse_ban_finish()`，保留此前计分。`abuse_drop()` 在统计可用时记录 `ABUSE_STRIKE_FAILED` 并返回 1，外层调用方返回 `XDP_DROP`。 |
@@ -176,7 +177,7 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 | `is_non_blockable_src4` | [block.h](../../src/xdp/utils/block.h) | 5 | `xdpfw_sockops`<br>`block_src4_with_log`<br>`abuse_score4`<br>`scan_drop`<br>`handle_filter_drop` |
 | `is_non_blockable_src6` | [block.h](../../src/xdp/utils/block.h) | 5 | `xdpfw_sockops`<br>`block_src6_with_log`<br>`abuse_score6`<br>`scan_drop`<br>`handle_filter_drop` |
 | `is_trusted_src4` | [block.h](../../src/xdp/utils/block.h) | 6 | `prefilter_icmp4`<br>`block_src4_with_log`<br>`abuse_score4`<br>`abuse_empty_conn_impl`<br>`port_scan_strike4`<br>`handle_filter_drop` |
-| `is_trusted_src6` | [block.h](../../src/xdp/utils/block.h) | 6 | `prefilter_icmp6`<br>`block_src6_with_log`<br>`abuse_score6`<br>`abuse_empty_conn_impl`<br>`port_scan_strike6`<br>`handle_filter_drop` |
+| `is_trusted_src6` | [block.h](../../src/xdp/utils/block.h) | 5 | `prefilter_icmp6`<br>`abuse_score6`<br>`abuse_empty_conn_impl`<br>`port_scan_strike6`<br>`handle_filter_drop` |
 | `is_peer_shielded` | [block.h](../../src/xdp/utils/block.h) | 4 | `block_src4_with_log`<br>`block_src6_with_log`<br>`abuse_score4`<br>`abuse_score6` |
 | `block_src_with_log_ex` | [block.h](../../src/xdp/utils/block.h) | 6 | `junk_block_src`<br>`udp_junk_block_src`<br>`scan_drop`<br>`check_handshake_icmp_rl` (×2)<br>`finish_outbound_udp_unconn_defer` |
 | `get_scanner_block_time` | [block.h](../../src/xdp/utils/block.h) | 3 | `junk_block_src`<br>`udp_junk_block_src`<br>`scan_drop` |
@@ -219,6 +220,8 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 | 函数 | 定义 | 处数 | 调用方 |
 |---|---|---:|---|
 | `is_ip_in_range` | [ip_policy.h](../../src/common/ip_policy.h) | 2 | `process_rule` (×2) |
+| `ipv6_mask64_be` | [ip_policy.h](../../src/common/ip_policy.h) | 2 | `ipv6_fill_mask` (×2) |
+| `match_ip6_masked` | [ip_policy.h](../../src/common/ip_policy.h) | 2 | `process_rule` (×2) |
 | `is_bcast_dhcp_reply` | [port_policy.h](../../src/common/port_policy.h) | 2 | `xdp_prog_eval`<br>`prefilter_udp_junk` |
 | `tcp_ae` | [tcp_policy.h](../../src/common/tcp_policy.h) | 2 | `prefilter_tcp_junk`<br>`TCP_SYNACK_NEEDS_SOCKET` |
 | `ban_in_force` | [types.h](../../src/common/types.h) | 2 | `block_active`<br>`install_auto_block` |
@@ -226,6 +229,7 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 | `sockops_handle_peer` | [prog.c](../../src/xdp/prog.c) | 2 | `xdpfw_sockops` (×2) |
 | `sockops_had_real_exchange` | [prog.c](../../src/xdp/prog.c) | 2 | `sockops_handle_peer` (×2) |
 | `install_auto_block` | [block.h](../../src/xdp/utils/block.h) | 2 | `ban_source4`<br>`ban_source6` |
+| `is_trusted_src6_inline` | [block.h](../../src/xdp/utils/block.h) | 2 | `is_trusted_src6`<br>`block_src6_with_log` |
 | `ban_source4` | [block.h](../../src/xdp/utils/block.h) | 2 | `block_src4_with_log`<br>`handle_filter_drop` |
 | `ban_source6` | [block.h](../../src/xdp/utils/block.h) | 2 | `block_src6_with_log`<br>`handle_filter_drop` |
 | `emit_auto_ban_log` | [block.h](../../src/xdp/utils/block.h) | 2 | `block_src4_with_log`<br>`block_src6_with_log` |
@@ -353,6 +357,7 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 | 函数 | 定义 | 处数 | 调用方 |
 |---|---|---:|---|
 | `ipv6_mask_prefix` | [ip_policy.h](../../src/common/ip_policy.h) | 0 | — |
+| `ipv6_fill_mask` | [ip_policy.h](../../src/common/ip_policy.h) | 0 | — |
 | `xdp_reason_get_meta` | [reasons.h](../../src/common/reasons.h) | 0 | — |
 | `xdp_layer_name` | [reasons.h](../../src/common/reasons.h) | 0 | — |
 | `port_scan_strikes` | [types.h](../../src/common/types.h) | 0 | — |

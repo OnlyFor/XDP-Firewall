@@ -64,14 +64,28 @@ int main(void)
     filter.ip_version = 6;
     filter.ip.do_dst_ip6 = 1;
     memcpy(filter.ip.dst_ip6, &ip6->daddr, 16);
+    ipv6_fill_mask(filter.ip.dst_ip6_mask, 128);
+    filter.ip.dst_ip6_cidr = 128;
     assert(process_rule(0, &v6_ctx) && !process_rule(0, &v4_ctx));
     filter.ip_version = 0;
     filter.ip.do_dst_ip = filter.ip.do_src_ip = filter.ip.do_src_ip6 = 1;
     filter.ip.src_cidr = 32;
     filter.ip.src_ip = v4.saddr;
     memcpy(filter.ip.src_ip6, &ip6->saddr, 16);
+    ipv6_fill_mask(filter.ip.src_ip6_mask, 128);
+    filter.ip.src_ip6_cidr = 128;
     assert(process_rule(0, &v4_ctx) && v4_ctx.has_src_ip);
     assert(process_rule(0, &v6_ctx) && v6_ctx.has_src_ip);
+    // /64 CIDR matches differing host suffix while ::/0 clears has_src_ip.
+    ipv6_fill_mask(filter.ip.src_ip6_mask, 64);
+    filter.ip.src_ip6_cidr = 64;
+    filter.ip.src_ip6[3] ^= 0xff;
+    assert(process_rule(0, &v6_ctx) && v6_ctx.has_src_ip);
+    ipv6_fill_mask(filter.ip.src_ip6_mask, 0);
+    filter.ip.src_ip6_cidr = 0;
+    assert(process_rule(0, &v6_ctx) && !v6_ctx.has_src_ip);
+    ipv6_fill_mask(filter.ip.src_ip6_mask, 128);
+    filter.ip.src_ip6_cidr = 128;
     filter.ip.src_ip ^= 1;
     filter.ip.src_ip6[0] ^= 1;
     assert(!process_rule(0, &v4_ctx) && !process_rule(0, &v6_ctx));
@@ -95,6 +109,8 @@ int main(void)
     filter.icmp.enabled = 0;
     filter.ip.do_src_ip6 = 1;
     memcpy(filter.ip.src_ip6, &ip6->saddr, 16);
+    ipv6_fill_mask(filter.ip.src_ip6_mask, 128);
+    filter.ip.src_ip6_cidr = 128;
     assert(run(packet, packet_len) == XDP_DROP);
     ip6->saddr.s6_addr[15] = 2;
     assert(run(packet, packet_len) == XDP_PASS);
@@ -1298,6 +1314,8 @@ int main(void)
         assert(!mock_allow6[0].used && !mock_allow_ip6[0].used);
         filter.ip.do_src_ip6 = 1;
         memcpy(filter.ip.src_ip6, &ack6_ip->saddr, sizeof(filter.ip.src_ip6));
+        ipv6_fill_mask(filter.ip.src_ip6_mask, 128);
+        filter.ip.src_ip6_cidr = 128;
         prev_lookups = mock_lookup_calls;
         assert(run(ack6_pkt, ack6_len) == XDP_PASS && mock_lookup_calls == prev_lookups);
 #ifdef ENABLE_ALLOW_CACHE
@@ -1612,10 +1630,11 @@ int main(void)
         assert(mock_block_updates == prev_bans + 1);
 
 #ifdef ENABLE_IPV6
-        u128 trusted6 = 0;
         u8 t6_bytes[16] = {0x20,0x01,0x0d,0xb8,0,0,0,0,0,0,0,0,0,0,0,0x10};
-        memcpy(&trusted6, t6_bytes, sizeof(trusted6));
-        mock_trusted_ip6[0] = (typeof(mock_trusted_ip6[0])){.used = 1, .key = trusted6, .val = 1};
+        lpm_trie_key6_t tk6 = {.prefix_len = 64};
+        memcpy(tk6.data, t6_bytes, sizeof(tk6.data));
+        ipv6_mask_prefix(tk6.data, 64);
+        mock_trusted_ip6[0] = (typeof(mock_trusted_ip6[0])){.used = 1, .key = tk6, .val = 1};
 
         _Alignas(4) u8 jp6_buf[2 + sizeof(struct ethhdr) + sizeof(struct ipv6hdr) + sizeof(struct tcphdr)] = {0};
         u8 *jp6 = jp6_buf + 2;

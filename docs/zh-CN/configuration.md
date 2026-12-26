@@ -61,8 +61,8 @@ XDP Firewall 采用两层配置：
 | ---- | ---- | ------- | ----------- |
 | `src_ip` | string | `NULL` | 源 IPv4 地址或 CIDR（如 `10.50.0.3` 或 `10.50.0.0/24`）。 |
 | `dst_ip` | string | `NULL` | 目的 IPv4 地址或 CIDR。 |
-| `src_ip6` | string | `NULL` | 精确匹配 IPv6 地址，例如 `2001:db8::1`。不可附加 `/128` 后缀。 |
-| `dst_ip6` | string | `NULL` | 精确匹配 IPv6 地址，不可附加前缀长度。 |
+| `src_ip6` | string | `NULL` | IPv6 源地址或 CIDR，例如 `2001:db8::1` 或 `2001:db8:1::/48`（省略掩码默认 `/128`）。 |
+| `dst_ip6` | string | `NULL` | IPv6 目的地址或 CIDR（省略掩码默认 `/128`）。 |
 | `min_ttl` | int | `NULL` | 最小 IPv4 TTL 或 IPv6 Hop Limit（`0`–`255`；同时设置时要求 `min_ttl <= max_ttl`）。 |
 | `max_ttl` | int | `NULL` | 最大 IPv4 TTL 或 IPv6 Hop Limit（`0`–`255`；同时设置时要求 `min_ttl <= max_ttl`）。 |
 | `min_len` | int | `NULL` | 最小 XDP 帧长度（字节，含以太网头，`0`–`65,535`；同时设置时要求 `min_len <= max_len`）。 |

@@ -61,8 +61,8 @@ XDP Firewall uses two configuration layers:
 | ---- | ---- | ------- | ----------- |
 | `src_ip` | string | `NULL` | Source IPv4 address or CIDR (e.g. `10.50.0.3` or `10.50.0.0/24`). |
 | `dst_ip` | string | `NULL` | Destination IPv4 address or CIDR. |
-| `src_ip6` | string | `NULL` | Exact IPv6 address, e.g. `2001:db8::1`. Omit the `/128` suffix. |
-| `dst_ip6` | string | `NULL` | Exact IPv6 address without a prefix length. |
+| `src_ip6` | string | `NULL` | IPv6 source address or CIDR, e.g. `2001:db8::1` or `2001:db8:1::/48` (omitting `/prefix` defaults to `/128`). |
+| `dst_ip6` | string | `NULL` | IPv6 destination address or CIDR (omitting `/prefix` defaults to `/128`). |
 | `min_ttl` | int | `NULL` | Minimum IPv4 TTL or IPv6 Hop Limit (`0`–`255`; requires `min_ttl <= max_ttl` when both are set). |
 | `max_ttl` | int | `NULL` | Maximum IPv4 TTL or IPv6 Hop Limit (`0`–`255`; requires `min_ttl <= max_ttl` when both are set). |
 | `min_len` | int | `NULL` | Minimum XDP frame length in bytes, including Ethernet (`0`–`65,535`; requires `min_len <= max_len` when both are set). |

@@ -109,13 +109,15 @@ static __always_inline long process_rule(u32 idx, void* data)
     else if (ctx->iph6)
     {
         // Source address.
-        if (filter->ip.do_src_ip6 && (ctx->iph6->saddr.in6_u.u6_addr32[0] != filter->ip.src_ip6[0] || ctx->iph6->saddr.in6_u.u6_addr32[1] != filter->ip.src_ip6[1] || ctx->iph6->saddr.in6_u.u6_addr32[2] != filter->ip.src_ip6[2] || ctx->iph6->saddr.in6_u.u6_addr32[3] != filter->ip.src_ip6[3]))
+        if (filter->ip.do_src_ip6 &&
+            !match_ip6_masked(ctx->iph6->saddr.in6_u.u6_addr32, filter->ip.src_ip6, filter->ip.src_ip6_mask))
         {
             return 0;
         }
 
         // Destination address.
-        if (filter->ip.do_dst_ip6 && (ctx->iph6->daddr.in6_u.u6_addr32[0] != filter->ip.dst_ip6[0] || ctx->iph6->daddr.in6_u.u6_addr32[1] != filter->ip.dst_ip6[1] || ctx->iph6->daddr.in6_u.u6_addr32[2] != filter->ip.dst_ip6[2] || ctx->iph6->daddr.in6_u.u6_addr32[3] != filter->ip.dst_ip6[3]))
+        if (filter->ip.do_dst_ip6 &&
+            !match_ip6_masked(ctx->iph6->daddr.in6_u.u6_addr32, filter->ip.dst_ip6, filter->ip.dst_ip6_mask))
         {
             return 0;
         }
@@ -275,7 +277,7 @@ static __always_inline long process_rule(u32 idx, void* data)
     ctx->action = filter->action;
     ctx->has_src_ip = (ctx->iph && filter->ip.do_src_ip && filter->ip.src_cidr > 0)
 #ifdef ENABLE_IPV6
-                      || (ctx->iph6 && filter->ip.do_src_ip6)
+                      || (ctx->iph6 && filter->ip.do_src_ip6 && filter->ip.src_ip6_cidr > 0)
 #endif
                       ;
     ctx->has_rl = 0

@@ -371,7 +371,7 @@ Flow rates key on source IP, both ports and protocol. Cache keys add destination
 
 [prog.c](../src/xdp/prog.c) · [rule.c](../src/xdp/utils/rule.c) · [stage7.h](../src/xdp/utils/stage7.h)
 
-Stop at the first missing, unset or matching slot. Rate minima and length/TTL bounds are inclusive. IPv4 uses CIDR, IPv6 exact addresses, traffic class and hop limit. Match TCP, else UDP, else ICMP if enabled. `matched_id` is `config_idx`. Explicit source requires IPv4 prefix >0 or an IPv6 source predicate. Deferred traffic uses only this ALLOW exception. Default confirmation requires hard excess in consecutive source windows ≥1000 ms apart. A failed write or non-blockable source attempts claim rollback; cancellation or a non-blockable source falls back to soft drop. Stage 7.3 clears only inbound expiry.
+Stop at the first missing, unset or matching slot. Rate minima and length/TTL bounds are inclusive. Both IPv4 and IPv6 match by CIDR; IPv6 also matches traffic class and hop limit. Match TCP, else UDP, else ICMP if enabled. `matched_id` is `config_idx`. Explicit source requires an IPv4 or IPv6 prefix length >0. Deferred traffic uses only this ALLOW exception. Default confirmation requires hard excess in consecutive source windows ≥1000 ms apart. A failed write or non-blockable source attempts claim rollback; cancellation or a non-blockable source falls back to soft drop. Stage 7.3 clears only inbound expiry.
 
 `RULE_IS_EXPLICIT_SRC_ALLOW` requires a match, a nonzero action, an explicit source condition, and no rate-limit condition (`!has_rl`). Deferred UDP uses it in 7.2 and returns there. The ordinary path saves the result in 7.3 for use in 7.5. A preceding matching rule ends the scan even if it cannot grant this exception. Stage 7.2 returns without normal rule logging, per-rule counters, cache insertion or the Stage 7.5 guards.
 
@@ -501,14 +501,14 @@ A generation mismatch at insertion suppresses insertion only. TCP binds an inbou
 
 [block.h](../src/xdp/utils/block.h)
 
-The following automatic ban triggers (`junk_block_src`, `udp_junk_block_src`, `scan_drop`, `abuse_ban4/6`, SYN/QUIC/ICMP RL, and unconnected UDP Tier 2) funnel through `block_src4_with_log()` / `block_src6_with_log()`. Non-blockable ranges and explicit trusted source prefixes (`map_trusted_ip` / `map_trusted_ip6`) exit early as `BLOCK_NON_BLOCKABLE` before shield checks or map writes, so Stage 5/6 still drops the offending packet without auto-banning trusted sources. The IPv6 guard checks the first byte for `0x00` or `>= 0xfc`. With `ENABLE_NDP_FILTER` it also checks configured local IPv6 addresses. Dynamic DROP rules use their own ban path. See [the seven entry guards](hotspot_callchains.md#seven-null-guards-in-global-bpf-subprograms) for return values and caller behavior.
+The following automatic ban triggers (`junk_block_src`, `udp_junk_block_src`, `scan_drop`, `abuse_ban4/6`, SYN/QUIC/ICMP RL, and unconnected UDP Tier 2) funnel through `block_src4_with_log()` / `block_src6_with_log()`. Non-blockable ranges and explicit trusted source prefixes (`map_trusted_ip` / `map_trusted_ip6`) exit early as `BLOCK_NON_BLOCKABLE` before shield checks or map writes, so Stage 5/6 still drops the offending packet without auto-banning trusted sources. The IPv6 guard checks the first byte for `0x00` or `>= 0xfc`. With `ENABLE_NDP_FILTER` it also checks configured local IPv6 addresses. Dynamic DROP rules use their own ban path. See [the ten entry guards](hotspot_callchains.md#ten-null-guards-in-global-bpf-subprograms) for return values and caller behavior.
 
 ```text
 [Auto-Ban Slow Path] block_src4_with_log() / block_src6_with_log()
 ├── (v6 global BPF ABI) if (!src_ip6 || !dst_ip6) ──► return BLOCK_FAILED
 ├── if (is_non_blockable_src4/6(src)) ──► return BLOCK_NON_BLOCKABLE
 ├── #ifdef ENABLE_FILTERS
-│     if (is_trusted_src4/6(src)) ──► return BLOCK_NON_BLOCKABLE   (map_trusted_ip LPM / map_trusted_ip6 hash)
+│     if (is_trusted_src4/6(src)) ──► return BLOCK_NON_BLOCKABLE   (map_trusted_ip / map_trusted_ip6 LPM)
 ├── if (!(flags & BAN_IGNORE_SHIELD) && is_peer_shielded(src, now)) ──► return BLOCK_SHIELDED
 ├── result = ban_source4/6(src, now + block_sec, flags, now) ──► install_auto_block()
 └── if (result == BLOCK_APPLIED) ──► emit_auto_ban_log()

@@ -371,7 +371,7 @@ UDP 长度可小于四层长度。放大源端口检查先于垃圾目的端口�
 
 [prog.c](../../src/xdp/prog.c) · [rule.c](../../src/xdp/utils/rule.c) · [stage7.h](../../src/xdp/utils/stage7.h)
 
-首次缺项、未设置或命中即停止。速率下限与长度、TTL 边界均含等号。IPv4 按 CIDR，IPv6 按精确地址、流量类别和跳数限制。依序选择已启用的 TCP、UDP 或 ICMP 条件。`matched_id` 取 `config_idx`。显式源要求 IPv4 前缀长度大于零或指定 IPv6 源。延迟路径只接受这种 ALLOW 豁免。默认须在连续两个单源窗口硬超限且间隔至少 1000 毫秒。写失败或不可封源均尝试回滚认领；取消或不可封源归为软丢弃。7.3 仅清入站有效期。
+首次缺项、未设置或命中即停止。速率下限与长度、TTL 边界均含等号。IPv4 与 IPv6 均按 CIDR 匹配，IPv6 另支持流量类别和跳数限制。依序选择已启用的 TCP、UDP 或 ICMP 条件。`matched_id` 取 `config_idx`。显式源要求 IPv4 或 IPv6 前缀长度大于零。延迟路径只接受这种 ALLOW 豁免。默认须在连续两个单源窗口硬超限且间隔至少 1000 毫秒。写失败或不可封源均尝试回滚认领；取消或不可封源归为软丢弃。7.3 仅清入站有效期。
 
 `RULE_IS_EXPLICIT_SRC_ALLOW` 同时要求命中、动作非零、显式源条件且不带速率条件（`!has_rl`）。延迟 UDP 在 7.2 使用该谓词并直接返回，普通路径在 7.3 保存结果并传给 7.5。即使先命中的规则无法授予此豁免，也会终止扫描。Stage 7.2 直接返回，跳过普通规则日志、单规则计数、缓存写入及 Stage 7.5 守卫。
 
@@ -501,14 +501,14 @@ UDP 长度可小于四层长度。放大源端口检查先于垃圾目的端口�
 
 [block.h](../../src/xdp/utils/block.h)
 
-下列自动封禁入口（`junk_block_src`、`udp_junk_block_src`、`scan_drop`、`abuse_ban4/6`、SYN/QUIC/ICMP 限速及未连接 UDP Tier 2）均汇总到 `block_src4_with_log()` / `block_src6_with_log()`。不可封禁源段与显式受信源前缀（`map_trusted_ip` / `map_trusted_ip6`）在护盾检查和写封禁表之前即返回 `BLOCK_NON_BLOCKABLE`，因此 Stage 5/6 仍会丢弃违规单包，但不会自动封禁受信管理源。IPv6 保护条件检查首字节是否为 `0x00` 或 `>= 0xfc`。开启 `ENABLE_NDP_FILTER` 时还检查已配置的本机 IPv6 地址。动态 DROP 规则另走独立的封禁路径。七处入口守卫的返回值与调用方行为见[调用链说明](hotspot_callchains.md#全局-bpf-子程序的七处空指针守卫)。
+下列自动封禁入口（`junk_block_src`、`udp_junk_block_src`、`scan_drop`、`abuse_ban4/6`、SYN/QUIC/ICMP 限速及未连接 UDP Tier 2）均汇总到 `block_src4_with_log()` / `block_src6_with_log()`。不可封禁源段与显式受信源前缀（`map_trusted_ip` / `map_trusted_ip6`）在护盾检查和写封禁表之前即返回 `BLOCK_NON_BLOCKABLE`，因此 Stage 5/6 仍会丢弃违规单包，但不会自动封禁受信管理源。IPv6 保护条件检查首字节是否为 `0x00` 或 `>= 0xfc`。开启 `ENABLE_NDP_FILTER` 时还检查已配置的本机 IPv6 地址。动态 DROP 规则另走独立的封禁路径。十处入口守卫的返回值与调用方行为见[调用链说明](hotspot_callchains.md#全局-bpf-子程序的十处空指针守卫)。
 
 ```text
 [自动封禁慢路径] block_src4_with_log() / block_src6_with_log()
 ├── (v6 全局 BPF ABI) if (!src_ip6 || !dst_ip6) ──► return BLOCK_FAILED
 ├── if (is_non_blockable_src4/6(src)) ──► return BLOCK_NON_BLOCKABLE
 ├── #ifdef ENABLE_FILTERS
-│     if (is_trusted_src4/6(src)) ──► return BLOCK_NON_BLOCKABLE   (map_trusted_ip LPM / map_trusted_ip6 哈希)
+│     if (is_trusted_src4/6(src)) ──► return BLOCK_NON_BLOCKABLE   (map_trusted_ip / map_trusted_ip6 LPM)
 ├── if (!(flags & BAN_IGNORE_SHIELD) && is_peer_shielded(src, now)) ──► return BLOCK_SHIELDED
 ├── result = ban_source4/6(src, now + block_sec, flags, now) ──► install_auto_block()
 └── if (result == BLOCK_APPLIED) ──► emit_auto_ban_log()

@@ -347,7 +347,7 @@ static u8 *mock_range6;
 #define MOCK_TRUSTED_CAP 8
 static struct { int used; lpm_trie_key_t key; u8 val; } mock_trusted_ip[MOCK_TRUSTED_CAP];
 #ifdef ENABLE_IPV6
-static struct { int used; u128 key; u8 val; } mock_trusted_ip6[MOCK_TRUSTED_CAP];
+static struct { int used; lpm_trie_key6_t key; u8 val; } mock_trusted_ip6[MOCK_TRUSTED_CAP];
 #endif
 static void mock_reset_trusted_ips(void)
 {
@@ -389,12 +389,25 @@ static void *lookup(const void *map, const void *key)
 #ifdef ENABLE_IPV6
     if (map == &map_trusted_ip6)
     {
+        const lpm_trie_key6_t *q = (const lpm_trie_key6_t *)key;
+        int best = -1;
         for (int i = 0; i < MOCK_TRUSTED_CAP; i++)
         {
-            if (mock_trusted_ip6[i].used && memcmp(&mock_trusted_ip6[i].key, key, sizeof(u128)) == 0)
-                return &mock_trusted_ip6[i].val;
+            if (!mock_trusted_ip6[i].used) continue;
+            u32 plen = mock_trusted_ip6[i].key.prefix_len;
+            if (plen > q->prefix_len) continue;
+            u8 qm[16], km[16];
+            memcpy(qm, q->data, sizeof(qm));
+            memcpy(km, mock_trusted_ip6[i].key.data, sizeof(km));
+            ipv6_mask_prefix(qm, (u8)plen);
+            ipv6_mask_prefix(km, (u8)plen);
+            if (memcmp(qm, km, sizeof(qm)) == 0)
+            {
+                if (best < 0 || plen > mock_trusted_ip6[best].key.prefix_len)
+                    best = i;
+            }
         }
-        return NULL;
+        return best >= 0 ? &mock_trusted_ip6[best].val : NULL;
     }
 #endif
     if (map == &map_filter_stats)

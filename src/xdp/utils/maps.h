@@ -223,10 +223,10 @@ struct
 #ifdef ENABLE_IPV6
 struct
 {
-    __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(type, BPF_MAP_TYPE_LPM_TRIE);
     __uint(map_flags, BPF_F_NO_PREALLOC | BPF_F_RDONLY_PROG);
     __uint(max_entries, MAX_FILTERS);
-    __type(key, u128);
+    __type(key, lpm_trie_key6_t);
     __type(value, u8);
 } map_trusted_ip6 SEC(".maps");
 #endif

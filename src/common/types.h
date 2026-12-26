@@ -23,7 +23,11 @@ struct filter_ip
     unsigned int do_src_ip6 : 1;
     unsigned int do_dst_ip6 : 1;
     u32 src_ip6[4];
+    u32 src_ip6_mask[4];
+    u8 src_ip6_cidr;
     u32 dst_ip6[4];
+    u32 dst_ip6_mask[4];
+    u8 dst_ip6_cidr;
 #endif
 
     unsigned int do_min_ttl : 1;

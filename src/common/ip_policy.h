@@ -37,3 +37,32 @@ static __always_inline void ipv6_mask_prefix(u8 data[16], u8 cidr)
     if (rem) data[full++] &= (u8)(0xFFU << (8 - rem));
     for (u8 i = full; i < 16; i++) data[i] = 0;
 }
+
+static __always_inline u64 ipv6_mask64_be(u8 bits)
+{
+    if (!bits) return 0;
+    u64 mask = bits >= 64 ? ~0ULL : (~0ULL << (64 - bits));
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    return __builtin_bswap64(mask);
+#else
+    return mask;
+#endif
+}
+
+// Fill a 16-byte network-order IPv6 bitmask for cidr (0..128).
+static __always_inline void ipv6_fill_mask(u32 mask[4], u8 cidr)
+{
+    u64 hi = ipv6_mask64_be(cidr);
+    u64 lo = cidr > 64 ? ipv6_mask64_be((u8)(cidr - 64)) : 0;
+    __builtin_memcpy(mask, &hi, sizeof(hi));
+    __builtin_memcpy(mask + 2, &lo, sizeof(lo));
+}
+
+// Masked 128-bit IPv6 prefix match (precomputed network-order mask; 32-bit word checks keep bpf_for stack tight).
+static __always_inline int match_ip6_masked(const u32 ip[4], const u32 net[4], const u32 mask[4])
+{
+    return !(((ip[0] ^ net[0]) & mask[0]) |
+             ((ip[1] ^ net[1]) & mask[1]) |
+             ((ip[2] ^ net[2]) & mask[2]) |
+             ((ip[3] ^ net[3]) & mask[3]));
+}

@@ -496,27 +496,30 @@ static int compile_filter(filter_rule_cfg_t *filter_cfg, int config_idx, filter_
 #ifdef ENABLE_IPV6
     if (filter_cfg->ip.src_ip6)
     {
-        struct in6_addr in;
-
-
-        if (inet_pton(AF_INET6, filter_cfg->ip.src_ip6, &in) != 1)
+        ip6_range_t r6 = parse_ip6_range(filter_cfg->ip.src_ip6);
+        if (!r6.success)
         {
             return -1;
         }
+        ipv6_mask_prefix(r6.ip, r6.cidr);
         filter.ip.do_src_ip6 = 1;
-        memcpy(filter.ip.src_ip6, &in, sizeof(filter.ip.src_ip6));
+        memcpy(filter.ip.src_ip6, r6.ip, sizeof(filter.ip.src_ip6));
+        ipv6_fill_mask(filter.ip.src_ip6_mask, r6.cidr);
+        filter.ip.src_ip6_cidr = r6.cidr;
     }
 
     if (filter_cfg->ip.dst_ip6)
     {
-        struct in6_addr in;
-
-        if (inet_pton(AF_INET6, filter_cfg->ip.dst_ip6, &in) != 1)
+        ip6_range_t r6 = parse_ip6_range(filter_cfg->ip.dst_ip6);
+        if (!r6.success)
         {
             return -1;
         }
+        ipv6_mask_prefix(r6.ip, r6.cidr);
         filter.ip.do_dst_ip6 = 1;
-        memcpy(filter.ip.dst_ip6, &in, sizeof(filter.ip.dst_ip6));
+        memcpy(filter.ip.dst_ip6, r6.ip, sizeof(filter.ip.dst_ip6));
+        ipv6_fill_mask(filter.ip.dst_ip6_mask, r6.cidr);
+        filter.ip.dst_ip6_cidr = r6.cidr;
     }
 #endif
 
@@ -1020,7 +1023,7 @@ int get_map_fd_pin(const char* pin_dir, const char* map_name)
     }
     else if (!strcmp(map_name, PEER_PIN(trusted_ip, 1)))
     {
-        if (info.type != BPF_MAP_TYPE_HASH || info.key_size != sizeof(u128) ||
+        if (info.type != BPF_MAP_TYPE_LPM_TRIE || info.key_size != sizeof(lpm_trie_key6_t) ||
             info.value_size != sizeof(u8)) goto invalid;
     }
     else if (IS_PEER_PIN(map_name, block) || IS_PEER_PIN(map_name, ban_guard))
@@ -1831,65 +1834,87 @@ out:
 }
 
 #ifdef ENABLE_IPV6
-static int trusted_v6_find(const u128 *keys, int count, const u128 *k)
+static int trusted_v6_find(const lpm_trie_key6_t *keys, int count, const lpm_trie_key6_t *k)
 {
     for (int i = 0; i < count; i++)
     {
-        if (memcmp(&keys[i], k, sizeof(*k)) == 0)
+        if (keys[i].prefix_len == k->prefix_len &&
+            memcmp(keys[i].data, k->data, sizeof(k->data)) == 0)
             return i;
     }
     return -1;
 }
 
+static int trusted_v6_covered_by_drop(const lpm_trie_key6_t *keys, const u8 *vals, int count,
+                                      const lpm_trie_key6_t *k)
+{
+    for (int i = 0; i < count; i++)
+    {
+        if (vals[i] != 0) continue;
+        if (keys[i].prefix_len <= k->prefix_len)
+        {
+            u8 masked[16];
+            memcpy(masked, k->data, sizeof(masked));
+            ipv6_mask_prefix(masked, (u8)keys[i].prefix_len);
+            if (memcmp(masked, keys[i].data, sizeof(masked)) == 0)
+                return 1;
+        }
+    }
+    return 0;
+}
+
 static int sync_trusted_ip6(int fd6, const config__t *cfg)
 {
     if (fd6 < 0) return 0;
-    u128 *seen_keys = calloc(MAX_FILTERS, sizeof(*seen_keys));
-    u8 *seen_vals = calloc(MAX_FILTERS, sizeof(*seen_vals));
-    u128 *stale = calloc(MAX_FILTERS, sizeof(*stale));
-    if (!seen_keys || !seen_vals || !stale)
+    lpm_trie_key6_t *want_keys = calloc(MAX_FILTERS, sizeof(*want_keys));
+    u8 *want_vals = calloc(MAX_FILTERS, sizeof(*want_vals));
+    lpm_trie_key6_t *stale = calloc(MAX_FILTERS, sizeof(*stale));
+    if (!want_keys || !want_vals || !stale)
     {
-        free(seen_keys);
-        free(seen_vals);
+        free(want_keys);
+        free(want_vals);
         free(stale);
         return -ENOMEM;
     }
 
-    int nseen = 0;
+    int nwant = 0;
     for (int i = 0; i < MAX_FILTERS; i++)
     {
         const filter_rule_cfg_t *f = &cfg->filters[i];
         if (!f->set || !f->enabled || !f->ip.src_ip6) continue;
         if (audit_rule_is_dead(cfg, i, NULL)) continue;
-        u128 k = 0;
-        if (inet_pton(AF_INET6, f->ip.src_ip6, &k) != 1) continue;
-        if (trusted_v6_find(seen_keys, nseen, &k) >= 0) continue;
+        ip6_range_t r = parse_ip6_range(f->ip.src_ip6);
+        if (!r.success || r.cidr == 0) continue;
+        lpm_trie_key6_t k = {.prefix_len = r.cidr};
+        memcpy(k.data, r.ip, sizeof(k.data));
+        ipv6_mask_prefix(k.data, r.cidr);
+        if (trusted_v6_find(want_keys, nwant, &k) >= 0) continue;
         if (f->action == 1 && !filter_has_rate_cond(f))
         {
-            seen_keys[nseen] = k;
-            seen_vals[nseen++] = 1;
+            if (trusted_v6_covered_by_drop(want_keys, want_vals, nwant, &k)) continue;
+            want_keys[nwant] = k;
+            want_vals[nwant++] = 1;
         }
         else if (filter_cfg_is_uncond_src_drop(f))
         {
-            seen_keys[nseen] = k;
-            seen_vals[nseen++] = 0;
+            want_keys[nwant] = k;
+            want_vals[nwant++] = 0;
         }
     }
 
     int ret = 0, nstale = 0;
-    u128 prev = 0, key = 0;
-    int scanned = 0;
+    lpm_trie_key6_t prev = {0}, key = {0};
+    int seen = 0;
     errno = 0;
-    while (bpf_map_get_next_key(fd6, scanned ? &prev : NULL, &key) == 0)
+    while (bpf_map_get_next_key(fd6, seen ? &prev : NULL, &key) == 0)
     {
-        scanned++;
+        seen++;
         prev = key;
-        int idx = trusted_v6_find(seen_keys, nseen, &key);
-        if ((idx < 0 || seen_vals[idx] == 0) && nstale < MAX_FILTERS)
+        if (trusted_v6_find(want_keys, nwant, &key) < 0 && nstale < MAX_FILTERS)
             stale[nstale++] = key;
-        if (scanned >= MAX_FILTERS * 2) break;
+        if (seen >= MAX_FILTERS * 2) break;
     }
-    if (scanned >= MAX_FILTERS * 2)
+    if (seen >= MAX_FILTERS * 2)
     {
         fprintf(stderr, "Warning: map_trusted_ip6 scan reached limit (%d); stale entries may remain.\n",
                 MAX_FILTERS * 2);
@@ -1900,16 +1925,14 @@ static int sync_trusted_ip6(int fd6, const config__t *cfg)
         goto out;
     }
 
-    u8 one = 1;
-    for (int i = 0; i < nseen; i++)
+    for (int i = 0; i < nwant; i++)
     {
-        if (!seen_vals[i]) continue;
-        if (bpf_map_update_elem(fd6, &seen_keys[i], &one, BPF_ANY) != 0)
+        if (bpf_map_update_elem(fd6, &want_keys[i], &want_vals[i], BPF_ANY) != 0)
         {
             for (int j = 0; j < nstale; j++)
                 bpf_map_delete_elem(fd6, &stale[j]);
             nstale = 0;
-            if (bpf_map_update_elem(fd6, &seen_keys[i], &one, BPF_ANY) != 0)
+            if (bpf_map_update_elem(fd6, &want_keys[i], &want_vals[i], BPF_ANY) != 0)
             {
                 ret = -errno;
                 goto out;
@@ -1926,8 +1949,8 @@ static int sync_trusted_ip6(int fd6, const config__t *cfg)
     }
 
 out:
-    free(seen_keys);
-    free(seen_vals);
+    free(want_keys);
+    free(want_vals);
     free(stale);
     return ret;
 }

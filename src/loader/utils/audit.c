@@ -235,6 +235,46 @@ static int ipv4_range_is_stage1_bogon(ip_range_t range, int is_src)
                   : IPV4_STAGE1_BOGON(0, 0, first, range.cidr);
 }
 
+#ifdef ENABLE_IPV6
+static int cidr6_contains(const u8 a[16], u8 a_cidr, const u8 b[16], u8 b_cidr)
+{
+    if (a_cidr > b_cidr) return 0;
+    u8 am[16], bm[16];
+    memcpy(am, a, sizeof(am));
+    memcpy(bm, b, sizeof(bm));
+    ipv6_mask_prefix(am, a_cidr);
+    ipv6_mask_prefix(bm, a_cidr);
+    return memcmp(am, bm, sizeof(am)) == 0;
+}
+
+static int cidr6_overlaps(const u8 a[16], u8 a_cidr, const u8 b[16], u8 b_cidr)
+{
+    u8 min_cidr = a_cidr < b_cidr ? a_cidr : b_cidr;
+    return cidr6_contains(a, min_cidr, b, min_cidr);
+}
+
+static int ipv6_range_is_stage1_bogon(ip6_range_t r, int is_src)
+{
+    if (!r.success || r.cidr == 0) return 0;
+    if (is_src && r.cidr >= 8 && r.ip[0] == 0xff) return 1;
+    if (r.cidr == 128)
+    {
+        struct in6_addr addr;
+        memcpy(&addr, r.ip, sizeof(addr));
+        if (IN6_IS_ADDR_LOOPBACK(&addr)) return 1;
+        if (!is_src && IN6_IS_ADDR_UNSPECIFIED(&addr)) return 1;
+    }
+    return 0;
+}
+
+static int ipv6_field_is_wildcard(const char *ip_str)
+{
+    if (!ip_str) return 1;
+    ip6_range_t r = parse_ip6_range(ip_str);
+    return r.success && r.cidr == 0;
+}
+#endif
+
 static void audit_rule_ips(const filter_rule_cfg_t *f, int number,
                            const audit_local_ips_t *local_ips,
                            int *skipped_dst4, int *skipped_dst6, int *warnings)
@@ -329,15 +369,13 @@ static void audit_rule_ips(const filter_rule_cfg_t *f, int number,
     }
 
 #ifdef ENABLE_IPV6
-    struct in6_addr src6 = {0};
-    struct in6_addr dst6 = {0};
-    int has_src6 = 0;
-    int has_dst6 = 0;
+    ip6_range_t src6 = {0};
+    ip6_range_t dst6 = {0};
 
-    if (f->ip.src_ip6 && inet_pton(AF_INET6, f->ip.src_ip6, &src6) == 1)
+    if (f->ip.src_ip6)
     {
-        has_src6 = 1;
-        if (IN6_IS_ADDR_LOOPBACK(&src6) || IN6_IS_ADDR_MULTICAST(&src6))
+        src6 = parse_ip6_range(f->ip.src_ip6);
+        if (ipv6_range_is_stage1_bogon(src6, 1))
         {
             audit_warn(warnings,
                        "Filter #%d src_ip6='%s' is dropped in Stage 1 (loopback ::1 or multicast ff00::/8) and will never match.",
@@ -345,40 +383,52 @@ static void audit_rule_ips(const filter_rule_cfg_t *f, int number,
         }
     }
 
-    if (f->ip.dst_ip6 && inet_pton(AF_INET6, f->ip.dst_ip6, &dst6) == 1)
+    if (f->ip.dst_ip6)
     {
-        has_dst6 = 1;
-        if (IN6_IS_ADDR_UNSPECIFIED(&dst6) || IN6_IS_ADDR_LOOPBACK(&dst6))
+        dst6 = parse_ip6_range(f->ip.dst_ip6);
+        if (ipv6_range_is_stage1_bogon(dst6, 0))
         {
             audit_warn(warnings,
                        "Filter #%d dst_ip6='%s' is dropped in Stage 1 (unspecified :: or loopback ::1) and will never match.",
                        number, f->ip.dst_ip6);
         }
-        else if (local_ips->v6_cnt == 0)
+        else if (dst6.success && dst6.cidr > 0)
         {
-            if (skipped_dst6)
+            if (local_ips->v6_cnt == 0)
             {
-                *skipped_dst6 = 1;
+                if (skipped_dst6)
+                {
+                    *skipped_dst6 = 1;
+                }
             }
-        }
-        else
-        {
-            int matched = list_has_v6(local_ips->v6, local_ips->v6_cnt, &dst6);
-
-            if (!matched && (local_ips->v6_from_cfg || !IN6_IS_ADDR_MULTICAST(&dst6)))
+            else
             {
-                audit_warn(warnings,
-                           "Filter #%d dst_ip6='%s' does not match any known local IPv6 address "
-                           "(source: %s); inbound XDP traffic will likely never hit this rule.",
-                           number, f->ip.dst_ip6, local_ips->v6_from_cfg ? "my_ip6s" : "interface");
+                int matched = 0;
+                for (int i = 0; i < local_ips->v6_cnt; i++)
+                {
+                    if (cidr6_contains(dst6.ip, dst6.cidr, local_ips->v6[i].s6_addr, 128))
+                    {
+                        matched = 1;
+                        break;
+                    }
+                }
+                int is_mcast = dst6.cidr >= 8 && dst6.ip[0] == 0xff;
+                if (!matched && (local_ips->v6_from_cfg || !is_mcast))
+                {
+                    audit_warn(warnings,
+                               "Filter #%d dst_ip6='%s' does not match any known local IPv6 address "
+                               "(source: %s); inbound XDP traffic will likely never hit this rule.",
+                               number, f->ip.dst_ip6, local_ips->v6_from_cfg ? "my_ip6s" : "interface");
+                }
             }
         }
     }
 
-    if (has_src6 && has_dst6 && IN6_ARE_ADDR_EQUAL(&src6, &dst6))
+    if (src6.success && dst6.success && src6.cidr == 128 && dst6.cidr == 128 &&
+        memcmp(src6.ip, dst6.ip, sizeof(src6.ip)) == 0)
     {
         audit_warn(warnings,
-                   "Filter #%d has identical src_ip6 and dst_ip6 ('%s'); Stage 1 drops LAND packets (saddr == daddr).",
+                   "Filter #%d has identical /128 src_ip6 and dst_ip6 ('%s'); Stage 1 drops LAND packets (saddr == daddr).",
                    number, f->ip.src_ip6);
     }
 #else
@@ -430,18 +480,26 @@ static int dst4_targets_local(const char *dst_str, const audit_local_ips_t *loca
 #ifdef ENABLE_IPV6
 static int dst6_targets_local(const char *dst_str, const audit_local_ips_t *local_ips)
 {
-    if (!dst_str)
+    if (ipv6_field_is_wildcard(dst_str))
     {
         return 1;
     }
 
-    struct in6_addr addr6;
-    if (inet_pton(AF_INET6, dst_str, &addr6) != 1 || !local_ips || local_ips->v6_cnt <= 0)
+    ip6_range_t r6 = parse_ip6_range(dst_str);
+    if (!r6.success || !local_ips || local_ips->v6_cnt <= 0)
     {
         return 0;
     }
 
-    return list_has_v6(local_ips->v6, local_ips->v6_cnt, &addr6);
+    for (int i = 0; i < local_ips->v6_cnt; i++)
+    {
+        if (cidr6_contains(r6.ip, r6.cidr, local_ips->v6[i].s6_addr, 128))
+        {
+            return 1;
+        }
+    }
+
+    return 0;
 }
 #endif
 
@@ -501,8 +559,8 @@ static void audit_drop_range_conflicts(const config__t *cfg, int *warnings)
 #ifdef ENABLE_IPV6
         if (f->ip.src_ip6)
         {
-            struct in6_addr src6;
-            if (inet_pton(AF_INET6, f->ip.src_ip6, &src6) == 1)
+            ip6_range_t src6 = parse_ip6_range(f->ip.src_ip6);
+            if (src6.success && src6.cidr > 0)
             {
                 for (int r = 0; r < cfg->drop_ranges_cnt; r++)
                 {
@@ -517,15 +575,18 @@ static void audit_drop_range_conflicts(const config__t *cfg, int *warnings)
                         continue;
                     }
 
-                    u8 src_masked[16], dr_masked[16];
-                    memcpy(src_masked, src6.s6_addr, sizeof(src_masked));
-                    memcpy(dr_masked, dr6.ip, sizeof(dr_masked));
-                    ipv6_mask_prefix(src_masked, dr6.cidr);
-                    ipv6_mask_prefix(dr_masked, dr6.cidr);
-                    if (memcmp(src_masked, dr_masked, sizeof(src_masked)) == 0)
+                    if (cidr6_contains(dr6.ip, dr6.cidr, src6.ip, src6.cidr))
                     {
                         audit_warn(warnings,
                                    "Filter #%d ALLOW src_ip6='%s' is completely shadowed by Stage 2 ip_drop_ranges '%s'.",
+                                   i + 1, f->ip.src_ip6, cfg->drop_ranges[r]);
+                        break;
+                    }
+                    else if (cidr6_overlaps(dr6.ip, dr6.cidr, src6.ip, src6.cidr))
+                    {
+                        audit_warn(warnings,
+                                   "Filter #%d ALLOW src_ip6='%s' partially overlaps Stage 2 ip_drop_ranges '%s' "
+                                   "(overlapping addresses are dropped before Stage 7).",
                                    i + 1, f->ip.src_ip6, cfg->drop_ranges[r]);
                         break;
                     }
@@ -941,20 +1002,24 @@ static int ipv4_opt_covers(const char *a_str, const char *b_str)
 #ifdef ENABLE_IPV6
 static int ipv6_opt_covers(const char *a_str, const char *b_str)
 {
-    if (!a_str)
+    if (ipv6_field_is_wildcard(a_str))
     {
         return 1;
     }
 
-    if (!b_str)
+    ip6_range_t a = parse_ip6_range(a_str);
+    if (!a.success)
     {
         return 0;
     }
 
-    struct in6_addr a6, b6;
-    return inet_pton(AF_INET6, a_str, &a6) == 1 &&
-           inet_pton(AF_INET6, b_str, &b6) == 1 &&
-           IN6_ARE_ADDR_EQUAL(&a6, &b6);
+    if (ipv6_field_is_wildcard(b_str))
+    {
+        return 0;
+    }
+
+    ip6_range_t b = parse_ip6_range(b_str);
+    return b.success && cidr6_contains(a.ip, a.cidr, b.ip, b.cidr);
 }
 #endif
 
@@ -1320,13 +1385,14 @@ static int rule_is_dead(const config__t *cfg, int idx, const char **reason, int 
                 ipv4_range_is_stage1_bogon(dst4, 0) ||
                 (src4.success && dst4.success && src4.cidr == 32 && dst4.cidr == 32 && src4.ip == dst4.ip);
 #ifdef ENABLE_IPV6
-    struct in6_addr src6, dst6;
-    int has_src6 = f->ip.src_ip6 && inet_pton(AF_INET6, f->ip.src_ip6, &src6) == 1;
-    int has_dst6 = f->ip.dst_ip6 && inet_pton(AF_INET6, f->ip.dst_ip6, &dst6) == 1;
+    ip6_range_t src6 = {0}, dst6 = {0};
+    if (f->ip.src_ip6) src6 = parse_ip6_range(f->ip.src_ip6);
+    if (f->ip.dst_ip6) dst6 = parse_ip6_range(f->ip.dst_ip6);
     int dead6 = family == 4 ||
-                (has_src6 && (IN6_IS_ADDR_LOOPBACK(&src6) || IN6_IS_ADDR_MULTICAST(&src6))) ||
-                (has_dst6 && (IN6_IS_ADDR_UNSPECIFIED(&dst6) || IN6_IS_ADDR_LOOPBACK(&dst6))) ||
-                (has_src6 && has_dst6 && IN6_ARE_ADDR_EQUAL(&src6, &dst6));
+                ipv6_range_is_stage1_bogon(src6, 1) ||
+                ipv6_range_is_stage1_bogon(dst6, 0) ||
+                (src6.success && dst6.success && src6.cidr == 128 && dst6.cidr == 128 &&
+                 memcmp(src6.ip, dst6.ip, sizeof(src6.ip)) == 0);
 #else
     int dead6 = 1;
 #endif
@@ -1473,11 +1539,16 @@ int audit_filters(const config__t *cfg, u8 *dead)
             {
                 ip_range_t r = parse_ip_range(f->ip.src_ip);
                 const char *v4 = r.success && r.cidr ? f->ip.src_ip : NULL;
-                if (v4 || f->ip.src_ip6)
+                const char *v6 = NULL;
+#ifdef ENABLE_IPV6
+                ip6_range_t r6 = parse_ip6_range(f->ip.src_ip6);
+                v6 = r6.success && r6.cidr ? f->ip.src_ip6 : NULL;
+#endif
+                if (v4 || v6)
                 {
                     int zero = !f->ip_pps || !f->ip_bps || !f->flow_pps || !f->flow_bps;
                     audit_info("Filter #%d source trust candidate %s%s%s: trust can span all ports and destinations. %s",
-                               i + 1, v4 ?: "", v4 && f->ip.src_ip6 ? ", " : "", f->ip.src_ip6 ?: "",
+                               i + 1, v4 ?: "", v4 && v6 ? ", " : "", v6 ?: "",
                                zero ? "Zero rate fields prevent the Stage 7 packet exemption but do not exclude source trust."
                                     : "The Stage 7 packet exemption requires a first match.");
                 }
@@ -1496,7 +1567,7 @@ int audit_filters(const config__t *cfg, u8 *dead)
         u8 scored = f->ip.src_ip && parse_ip_range(f->ip.src_ip).cidr > 0 ? 0 : families;
 #ifdef ENABLE_IPV6
         if (family != 4) families |= 2;
-        if (!f->ip.src_ip6) scored |= families & 2;
+        if (!f->ip.src_ip6 || parse_ip6_range(f->ip.src_ip6).cidr == 0) scored |= families & 2;
 #endif
         for (size_t j = 0; j < sizeof(quic) / sizeof(*quic); j++)
         {

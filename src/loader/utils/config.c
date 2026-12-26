@@ -937,11 +937,10 @@ int validate_filter(const filter_rule_cfg_t *filter)
     {
         return EXIT_FAILURE;
     }
-    struct in6_addr addr;
     if ((filter->ip.src_ip && !parse_ip_range(filter->ip.src_ip).success) ||
         (filter->ip.dst_ip && !parse_ip_range(filter->ip.dst_ip).success) ||
-        (filter->ip.src_ip6 && inet_pton(AF_INET6, filter->ip.src_ip6, &addr) != 1) ||
-        (filter->ip.dst_ip6 && inet_pton(AF_INET6, filter->ip.dst_ip6, &addr) != 1) ||
+        (filter->ip.src_ip6 && !parse_ip6_range(filter->ip.src_ip6).success) ||
+        (filter->ip.dst_ip6 && !parse_ip6_range(filter->ip.dst_ip6).success) ||
         (filter->tcp.sport && !parse_port_range(filter->tcp.sport).success) ||
         (filter->tcp.dport && !parse_port_range(filter->tcp.dport).success) ||
         (filter->udp.sport && !parse_port_range(filter->udp.sport).success) ||
