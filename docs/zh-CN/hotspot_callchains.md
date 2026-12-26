@@ -112,7 +112,7 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 理解数据面为何如此组织，核心要看 Linux BPF 验证器的五条硬约束：
 
 1. **512 字节合并栈深上限**：整条最深调用链的栈占用总和不得超过 512 字节，且每个**非叶节点**子程序的栈帧会被向上取整到 32 字节（`round_up(stack, 32)`）。
-2. **验证工作量** — 参数为标量或定长指针的全局 `__noinline` 子程序可独立验证。本项目在入口检查可空指针，并将 `tcp_inspect_syn_options` 等依赖报文的辅助函数保持为静态。请按构建变体测量 `verified_insns`，仅凭源码无法确定固定的改善比例。
+2. **验证复杂度与全局 `__noinline` 子程序**：参数仅为标量或定长指针的全局 `__noinline` 子程序可由验证器独立校验，避免随调用方分支状态重复展开；本项目在入口对可空指针做显式判空，同时将 `tcp_inspect_syn_options` 等依赖报文边界的辅助函数保持为 `static`。实际改善幅度因内核与编译器而异，请按目标变体实测 `verified_insns`。
 3. **5 寄存器传参 ABI（`r1`–`r5`）**：BPF 内部 `__noinline` 子程序最多接收 5 个寄存器宽度参数；超出时必须通过位打包（`PACK_BAN_PACKET`、`pack_ban_reason4/6`）或结构体指针传递。
 4. **包边界推导与有界循环**：每次读取报文字段都必须基于 `data`/`data_end` 做验证器可证明的边界检查，且包指针范围信息无法顺畅跨越 `__noinline` 边界；所有循环必须具备静态可证明上界（`bpf_for`、`bpf_loop` 或小规模 `#pragma unroll`）。
 5. **无堆分配、无系统调用**：BPF 侧不能 `malloc`、不能读 `/proc` 或排序任意列表；所有状态都必须落在预声明 Map 中（策略类 Map 通过 `BPF_F_RDONLY_PROG` 锁定为内核只读）。
@@ -121,7 +121,7 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 
 本项目将适合独立验证的 `__noinline` 辅助函数声明为全局子程序。验证器可依据 BPF 对象自身的 BTF（`-g`）独立检查函数，减少随调用方状态重复分析的工作。这里的函数原型来自对象 BTF，与主机的 `/sys/kernel/btf/vmlinux` 有别。依赖报文边界或通用 `void *` 参数的 `tcp_inspect_syn_options` 和 `pps_rl_lru_check` 在本项目中仍为静态函数。关闭 `ENABLE_FILTERS` 或 `ENABLE_FILTER_LOGGING` 时，`block_src4_with_log` 和 `block_src6_with_log` 都回退为静态函数，以适应编译器消除未用参数。
 
-现有调用点传入非空地址。独立验证时，这些定长指针可能被视为 `PTR_TO_MEM_OR_NULL`。下表只描述入口提前返回的效果。它不会回滚调用前的状态，返回值也不是报文判决码。
+现有调用点均传入非空栈地址，但在独立验证时，验证器会将这些定长指针参数视为 `PTR_TO_MEM_OR_NULL`。下表仅说明入口提前返回的行为（不会回滚调用前已做的状态更新，返回值也是内部信号而非最终报文判决码）：
 
 | 子程序 | 任一参数为空 | 返回值 | 调用方行为 |
 |---|---|---|---|

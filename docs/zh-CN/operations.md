@@ -179,10 +179,10 @@ sudo xdpfw-del -m 3 --prefix-stats
 工具链默认开启了栈保护 hardening，编译 LibBPF 和本项目时传入 `-fno-stack-protector` 即可（见上游 issue [#38](https://github.com/gamemann/XDP-Firewall/issues/38)）。
 
 ### XDP 能联动下游防火墙或应用层拒连（NGINX 444、Fail2Ban、`iptables`/`nftables`/`ufw`/WAF 等）吗？
-XDP 无法读取应用判决。挂载 `sock_ops` 且开启计分后，以下两种 TCP 信号可能促成后续封禁。
+XDP 本身无法直接读取应用层判决，但只要挂载了 `sock_ops` 并开启计分，下面两种 TCP 行为信号就能把下游持续拒连自动升级为后续封禁：
 
-* **被动连接关闭** — `ENABLE_ABUSE_EMPTY_CONN` 默认对 `bytes_received == 0` 或 `bytes_acked <= 16` 计分（`+2`，冷却 2s）。正常探活也可能命中。后续符合条件的包才可能触发封禁。详见[回调机制](architecture.md#sock_ops-回调机制)。应用静默关闭可能产生此信号。仅新增或延长封禁时才请求记录 `[ABUSE]` 事件。
-* **握手未完成** — 开启 `ENABLE_ABUSE_HALF_SYN` 且退分回调有效时，发往监听端口并命中 `allow_time > 0` 的合格纯 SYN 可记 `+2` 分（冷却 3s）。下游 DROP 可能使握手无法完成退分。豁免和阈值仍然生效。外部工具可调用 `xdpfw-add -m 2` 请求手动封禁。
+* **被动连接空关 / 极短回复（`ENABLE_ABUSE_EMPTY_CONN`）**：默认对 `bytes_received == 0` 或 `bytes_acked <= 16` 的被动关闭计 `+2` 分（冷却 2s），例如应用静默掐断（NGINX `return 444`）或 TLS Alert 拒握都会产生这一信号（正常极简探活也可能命中，详见[回调机制](architecture.md#sock_ops-回调机制)）。达阈值后由后续符合条件的报文触发封禁，且仅在新增或延长封禁时请求记录 `[ABUSE]` 事件。
+* **握手未完成（`ENABLE_ABUSE_HALF_SYN`）**：开启该功能且退分回调生效时，发往监听端口并命中 `allow_time > 0` 的合格纯 SYN 会先记 `+2` 分（冷却 3s）；若下游防火墙（如 `iptables`/`nftables`/Fail2Ban）将握手拦截导致无法完成退分，达到阈值即可触发封禁（现有豁免与阈值规则依然生效）。此外，外部工具也可随时调用 `xdpfw-add -m 2` 直接下发手动封禁。
 
 ### 防火墙会跟踪连接状态吗？
 出站旁路与入站校验会直接查询宿主机内核 socket（`bpf_skc_lookup_tcp` / `bpf_sk_lookup_udp`），并用 BPF Map 维护带过期时间的缓存、护盾、封禁与速率窗口；但不对转发/DNAT 流量重建连接状态。

@@ -168,19 +168,19 @@ filters = (
 
 | 子系统（`src/common/config.h`） | 默认值 | 设计依据 |
 |---|---|---|
-| **入站缓存软上限**（`ALLOW_CACHE_MAX_*`） | 单流：`20,000 PPS / 100 Mbps`<br>单 IP：`30,000 PPS / 200 Mbps` | 超限会触发规则重扫。要执行限速丢包，需配置相应 DROP 规则。高速下载还应检查 ACK 包速率。 |
-| **未连接出站 UDP**（`OUTBOUND_UDP_UNCONN_*`） | Tier 1：单流 `10k/100M`、单 IP `12k/120M`、单端口 `24k/240M`<br>Tier 2：单 IP `20k/200M`（双窗口确认，封 `300s`） | 限制未连接回包。确认要求连续窗口内出现符合条件的超限，且满足配置的时间间隔。仅跨越窗口边界不足以确认。 |
+| **入站缓存软上限**（`ALLOW_CACHE_MAX_*`） | 单流：`20,000 PPS / 100 Mbps`<br>单 IP：`30,000 PPS / 200 Mbps` | 超限会踢出缓存并触发 Stage 7 规则重扫；如需真正限速丢包请配合相应的 DROP 规则，高速下载场景还需留意回传 ACK 的包速率 |
+| **未连接出站 UDP**（`OUTBOUND_UDP_UNCONN_*`） | Tier 1：单流 `10k/100M`、单 IP `12k/120M`、单端口 `24k/240M`<br>Tier 2：单 IP `20k/200M`（双窗口确认，封 `300s`） | 用于约束未连接 UDP 回包；封禁确认要求在满足时间间隔的连续窗口内均出现符合条件的超限，仅跨窗口边界的单次突发不会误触发 |
 | **共享 SYN + QUIC Initial**（`TCP_SYN_*`） | 全局 `2,000 PPS`；单 IP 冷 `15` / 硬 `40` / 撤盾 `200 PPS`（封 `300s`） | 保护监听队列抗 SYN/QUIC 洪水，同时给已持护盾的正常来源更大突发额度；突发限速 `300s` 冷静期独立于扫描封禁 |
 | **ICMP / ICMPv6**（`ICMP_*`） | 全局双桶各 `200 PPS`（Echo 桶 vs Error/PMTUD 桶）；单 IP `20 PPS`，`ICMP_IP_BLOCK_TIME = 0` | 全局双桶隔离 Ping/Echo 洪水（`ICMP_ECHO_RL`）与关键控制错误报文（`ICMP_ERR_RL`：v4 `type 3/11/12`、v6 `type 1–4`），避免 Ping 洪水饿死 PMTUD；合法 NDP 完全豁免，单 IP 默认只丢不封防误伤 |
-| **孤儿 TCP ACK 透传**（`TCP_NO_SOCK_PASS_MAX_PPS`） | 全局 `100 PPS` | 符合条件的孤儿 ACK 共用预算，便于内核响应旧连接。不符合条件或超预算的孤儿包会被丢弃，计分还取决于端口与源豁免。 |
-| **出站临时端口段**（`OUTBOUND_PORT_MIN..MAX`） | `42000–43999`（`2,000` 个端口），出站护盾 `300s` | 整个区间应留给出站 socket。设 `OUTBOUND_BYPASS_ALLOW_IP_TIME = 0` 可禁用出站护盾。请按实际负载验证端口容量。辅助脚本默认设置 `tcp_tw_reuse=1` 和 `tcp_timestamps=1`，无法保证固定的复用时间。 |
-| **端口扫描与异常积分预设**（`PORT_SCAN_*`、`ABUSE_PROFILE`） | `3` 个不同端口 / `600s`；`balanced` `10` 分 / `60s` 封 `1,800s`（`relaxed` `600s`，`strict` `3,600s`） | 扫描历史与异常积分分开维护。切换到更严格的档位前应检查共享地址流量与健康检查。 |
+| **孤儿 TCP ACK 透传**（`TCP_NO_SOCK_PASS_MAX_PPS`） | 全局 `100 PPS` | 符合条件的孤儿 ACK 共享全局预算，便于内核温和响应旧连接；不符合条件或超预算的孤儿包会被丢弃，是否计分则取决于端口与源豁免 |
+| **出站临时端口段**（`OUTBOUND_PORT_MIN..MAX`） | `42000–43999`（`2,000` 个端口），出站护盾 `300s` | 整个区间均应留给出站 socket（设 `OUTBOUND_BYPASS_ALLOW_IP_TIME = 0` 可关闭出站护盾）；请结合实际负载评估端口容量，辅助脚本默认开启 `tcp_tw_reuse=1` 与 `tcp_timestamps=1`，但不保证固定的复用耗时 |
+| **端口扫描与异常积分预设**（`PORT_SCAN_*`、`ABUSE_PROFILE`） | `3` 个不同端口 / `600s`；`balanced` `10` 分 / `60s` 封 `1,800s`（`relaxed` `600s`，`strict` `3,600s`） | 扫描历史与异常积分彼此独立维护；切向更严格档位前，建议先评估共享出口流量与存活探针是否会触发误伤 |
 
 ### 自动联动、自适应与日志输出机制
 
 * **出站临时端口与 sysctl 自动配置（`xdpfw-port-tune`，默认开启）**：`make install` 在 `AUTO_TUNE_SYSCTL=1` 且启用 `ENABLE_OUTBOUND_BYPASS` 时，会自动从编译配置中提取 `OUTBOUND_PORT_MIN..MAX`、`OUTBOUND_TCP_TIMESTAMPS` 和 `OUTBOUND_TCP_TW_REUSE` 写入 `/usr/bin/xdpfw-port-tune`，立即生效并原子持久化到 `/etc/sysctl.d/99-xdpfw.conf`；同时 `xdpfw.service` 通过 `ExecStartPre=/usr/bin/xdpfw-port-tune` 在每次启动前兜底自检（也可随时运行 `sudo make tune-sysctl`）。如需关闭交由外部运维工具管理：可在安装时传 `make install AUTO_TUNE_SYSCTL=0`，或在 `/etc/xdpfw/port-tune.conf` 中写 `ENABLED=0`，或通过 `systemctl edit xdpfw` 添加 `Environment="XDPFW_AUTO_TUNE_SYSCTL=0"`。
 * **`abuse_profile` 自动联动**：热切换 `abuse_profile` 实时更新 `map_abuse_cfg`，并同步联动 `PORT_SCAN` 与 `JUNK` 封禁时长（`JUNK` 联动需同时开启 `ENABLE_ABUSE_STRIKES` 且 TCP 满足 `JUNK_FILTER_BLOCK_TIME > 0` / UDP 满足 `UDP_JUNK_BLOCK_TIME > 0`（默认 `UDP_JUNK_BLOCK_TIME = 0`）；突发限速类 `300s` 冷静期保持独立）。热切换为更严格档位（阈值下调，如 `relaxed`/`balanced` → `strict`）时，loader 会先清空 `map_abuse`/`map_abuse6` 存量积分再下发新阈值，避免已有低分来源瞬间被误封。
-* **`ENABLE_SOCKOPS`** 在 `ENABLE_ABUSE_HALF_SYN`、`ENABLE_ABUSE_EMPTY_CONN` 或 `ENABLE_OUTBOUND_ALLOW_IP_SHIELD` 任一开启时编译并尝试挂载 `xdpfw_sockops`。挂载失败请查启动日志。两项计分功能都要求相应权重大于零且 `ABUSE_STRIKE_THRESHOLD >= 2`。半连接计分还要求 `ENABLE_TCP_INBOUND_SOCK_CHECK` 和 `ENABLE_ALLOW_CACHE`。阈值 `0` 关闭计分，`1` 无法通过编译。
+* **`ENABLE_SOCKOPS` 自动汇总**：只要 `ENABLE_ABUSE_HALF_SYN`、`ENABLE_ABUSE_EMPTY_CONN` 或 `ENABLE_OUTBOUND_ALLOW_IP_SHIELD` 任一开启，即会自动编译并尝试挂载 `xdpfw_sockops`（挂载失败请查看启动日志）。两项异常计分均要求对应权重大于 0 且 `ABUSE_STRIKE_THRESHOLD >= 2`（半连接计分另需 `ENABLE_TCP_INBOUND_SOCK_CHECK` 与 `ENABLE_ALLOW_CACHE`）；阈值设为 `0` 会关闭计分，设为 `1` 则无法通过编译。
 * **XDP 挂载模式自动回退**：默认先试 `DRV/native`，失败自动回退 `SKB/generic` 并通过 `log_msg()` 记录真实 errno；卸载时严格按每张网卡实际记录的模式执行。
 * **IPv6 `fe80::` 自动补全**：`my_ip6s` 非空且有空位时自动补入目标网卡的链路本地地址（不参与手填地址匹配校验）。
 * **封禁表自适应 GC**：启动首次扫描延迟按恢复占用率分级（`<80%` 为 `60s`、`80%` 为 `5s`、`90%` 为 `1s`、`95%` 立即扫描）；运行期单轮内分批间隔为 `100ms`（常态）或 `50ms`（高压），轮间休眠在 `<80%` 时为 `60s`、`>=80%` 时为 `1s`（高压时 GC 出错退避 `5s`，空闲时仍为 `60s`，压力回落带 5% 迟滞，阈值 `75%`/`85%`/`90%`）。

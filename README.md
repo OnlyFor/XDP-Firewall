@@ -31,22 +31,22 @@ Choose optional features in [`src/common/config.h`](./src/common/config.h) befor
 
 ## Defense Coverage Matrix
 
-The table summarizes default checks. Scoring and bans depend on eligibility, exemptions and successful map writes. See the [architecture guide](./docs/architecture.md) for the exact conditions.
+The table below summarizes the default checks; actual scoring and bans depend on packet eligibility, exemptions, and map write outcomes (see the [architecture guide](./docs/architecture.md) for exact conditions).
 
 | Threat / Scan Pattern | Examples | Coverage & Mechanism |
 |---|---|---|
-| **Malformed L3 / Fragments / LAND** | Bogons, `TTL=0`, `src==dst`, IP fragments, Smurf | Stage 1 drops malformed IP, IPv4 fragments and IPv6 base Next Header 44. Stage 4 also checks ICMP destinations. |
-| **ICMP Flood / Fake PMTUD / OS Probe** | Ping flood, forged ICMP errors, `Echo code!=0` | **Stage 4 + 7** check type, code and quoted headers. Echo and errors have separate global buckets but share a per-source 20 PPS limit. These checks cannot authenticate the sender. |
-| **Malformed TCP Flags & Raw SYN Scans** | `nmap -sN/-sF/-sX`, `masscan`, `zmap`, `hping3` | Stage 5 drops invalid flags. Invalid pure SYN options can score +3. Listed spoofed source ports on pure SYN can trigger a ban request. |
-| **TCP Half-Open SYN Scans** | `nmap -sS` (SYN without completing handshake) | Junk ports can trigger ban requests and closed ports can feed `PORT_SCAN`. With active `sock_ops`, eligible listener SYNs can score +2 `HALF_SYN` without caching the SYN. |
-| **TCP Connect / Empty-Close Probes** | `nmap -sT`, 0-byte connect-and-close probes | **`sock_ops`** can add `+2` for `rx==0` with a 2s cooldown. A later eligible packet can trigger the ban. |
-| **TCP ACK / Window Scans & Orphan Floods** | `nmap -sA/-sW/-sM`, spoofed ACK/RST floods | **Stage 7** shares a 100 PPS budget for eligible orphan ACKs. Dropped orphans outside the outbound range can score `+2`. |
-| **TCP SYN+ACK Reflection & SYN Floods** | Reflected SYN+ACK, bad AccECN, SYN floods | **Checks (Stage 5 + 7)** — Drops SYN+ACK outside `42000-43999`; global 2k PPS + per-IP 15/40/200 PPS + SYN cookie awareness |
-| **UDP Amplification & Junk / Protocol Probes** | DNS/NTP/SSDP/Memcached amp, UDP 443/51820 probes | **Checks (Stage 6)** — `UDP_AMP_*`, `UDP_JUNK_PORTS`, QUIC v1/v2 (443) & WireGuard (51820) screens (`+3` abuse on invalid) |
-| **Cross-Protocol Port Scans** | Slow/mixed TCP + UDP port scanning | By default `PORT_SCAN` requests a ban at three eligible strikes in 600 s. TCP and UDP share the last two credited destination ports. |
-| **Post-Connect Bandwidth / PPS Floods** | Established flow or single-IP flood | **Fast Path → Stage 7** exceeding `ALLOW_CACHE_MAX_*` forces a rescan. A drop requires a matching rule or another guard. |
-| **Bad SNI / IP-Direct HTTPS / WAF Rejections** | Cert scanners, NGINX `return 444`, TLS Alert | **`sock_ops`** uses `acked <= 16 B` as a scoring signal. It cannot identify SNI or WAF decisions. |
-| **L7 Brute-Force / Slow App Abuse** | SSH password brute-force, HTTP 404 scans, Slowloris | Use application logs and external tools such as `Fail2Ban` or `CrowdSec` for detection. They can invoke `xdpfw-add -m 2` to ban a source. |
+| **Malformed L3 / Fragments / LAND** | Bogons, `TTL=0`, `src==dst`, IP fragments, Smurf | **Stage 1 + 4** — Drops malformed IP, IPv4 fragments, and IPv6 base Next Header 44 before rules; Stage 4 also checks ICMP destinations |
+| **ICMP Flood / Fake PMTUD / OS Probe** | Ping flood, forged ICMP errors, `Echo code!=0` | **Stage 4 + 7** — Checks type, code, and quoted headers; separate Echo/Error global buckets with a shared 20 PPS per-source cap (cannot authenticate sender identity) |
+| **Malformed TCP Flags & Raw SYN Scans** | `nmap -sN/-sF/-sX`, `masscan`, `zmap`, `hping3` | **Stage 5** — Drops illegal flag combos; malformed pure SYN options can score `+3`, and listed spoofed source ports on pure SYN can request a ban |
+| **TCP Half-Open SYN Scans** | `nmap -sS` (SYN without completing handshake) | **Stage 5/7 + `sock_ops`** — Junk ports can request bans and closed ports feed `PORT_SCAN`; with active `sock_ops`, eligible listener SYNs can score `+2` `HALF_SYN` without caching the SYN |
+| **TCP Connect / Empty-Close Probes** | `nmap -sT`, 0-byte connect-and-close probes | **`sock_ops`** — Passive closes with `rx==0` can score `+2` (2s cooldown), escalating on a later eligible packet |
+| **TCP ACK / Window Scans & Orphan Floods** | `nmap -sA/-sW/-sM`, spoofed ACK/RST floods | **Stage 7** — Eligible orphan ACKs share a 100 PPS global budget; dropped orphans outside the outbound range can score `+2` |
+| **TCP SYN+ACK Reflection & SYN Floods** | Reflected SYN+ACK, bad AccECN, SYN floods | **Stage 5 + 7** — Drops SYN+ACK outside `42000-43999`; global 2k PPS + per-IP 15/40/200 PPS + SYN cookie awareness |
+| **UDP Amplification & Junk / Protocol Probes** | DNS/NTP/SSDP/Memcached amp, UDP 443/51820 probes | **Stage 6** — `UDP_AMP_*`, `UDP_JUNK_PORTS`, QUIC v1/v2 (443) & WireGuard (51820) screens (`+3` abuse on invalid) |
+| **Cross-Protocol Port Scans** | Slow/mixed TCP + UDP port scanning | **Stage 7** — Default `PORT_SCAN` requests a ban at three eligible strikes in 600 s; TCP and UDP share the last two credited destination ports |
+| **Post-Connect Bandwidth / PPS Floods** | Established flow or single-IP flood | **Fast Path → Stage 7** — Exceeding `ALLOW_CACHE_MAX_*` evicts cache and forces a rule rescan, dropping when a rule or guard matches |
+| **Bad SNI / IP-Direct HTTPS / WAF Rejections** | Cert scanners, NGINX `return 444`, TLS Alert | **`sock_ops`** — Uses `acked <= 16 B` as a scoring signal (cannot identify SNI or WAF verdicts directly) |
+| **L7 Brute-Force / Slow App Abuse** | SSH password brute-force, HTTP 404 scans, Slowloris | **L7 boundary** — Detect via application logs and external tools such as `Fail2Ban` or `CrowdSec`, which can invoke `xdpfw-add -m 2` to ban a source |
 
 ## Quick Start
 

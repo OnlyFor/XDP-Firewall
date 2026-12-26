@@ -179,10 +179,10 @@ When built with `LIBXDP_STATIC=0` (`--no-static`), install LibXDP/LibBPF system 
 Pass `-fno-stack-protector` to Clang when building LibBPF and the firewall (see upstream issue [#38](https://github.com/gamemann/XDP-Firewall/issues/38)).
 
 ### Can XDP react to downstream firewalls or app rejections (NGINX 444, Fail2Ban, `iptables`/`nftables`/`ufw`, WAFs)?
-XDP cannot read application verdicts. Two TCP signals can contribute to a later ban when `sock_ops` is attached and scoring is enabled.
+XDP cannot read application verdicts directly, but when `sock_ops` is attached and scoring is enabled, two TCP lifecycle signals can escalate repeated downstream rejections into a later ban:
 
-* **Passive close** — `ENABLE_ABUSE_EMPTY_CONN` scores `bytes_received == 0` or `bytes_acked <= 16` by default (`+2`, 2s cooldown). This can include benign probes. A later eligible packet may trigger a ban. See [callback details](architecture.md#sock_ops-callback-details). A silent application close can produce this signal. Only a new or extended ban requests an `[ABUSE]` event.
-* **Incomplete handshake** — With `ENABLE_ABUSE_HALF_SYN` and active refunds, an eligible pure SYN to a listener matching `allow_time > 0` can add `+2` (3s cooldown). A downstream DROP can prevent the handshake refund. Exemptions and thresholds still apply. External tools can request a manual ban with `xdpfw-add -m 2`.
+* **Passive empty / short-reply close (`ENABLE_ABUSE_EMPTY_CONN`)**: Scores passive closes with `bytes_received == 0` or `bytes_acked <= 16` by default (`+2`, 2s cooldown)—the signal produced by silent app closes (e.g. NGINX `return 444`) or TLS Alert rejections, though benign tiny probes can also match (see [callback details](architecture.md#sock_ops-callback-details)). Once at threshold, a later eligible packet triggers the ban, and only a new or extended ban requests an `[ABUSE]` event.
+* **Incomplete handshake (`ENABLE_ABUSE_HALF_SYN`)**: With refund callbacks active, an eligible pure SYN to a listener matching `allow_time > 0` adds `+2` (3s cooldown); if a downstream firewall DROP prevents the handshake from completing and refunding, repeated retries escalate to a ban (standard exemptions and thresholds still apply). External tools can also request immediate manual bans via `xdpfw-add -m 2`.
 
 ### Does the firewall track connections?
 Outbound bypass and inbound checks consult local kernel sockets (`bpf_skc_lookup_tcp` / `bpf_sk_lookup_udp`), and BPF maps store expiring grants, bans and rate windows. It does not reconstruct connection state for forwarded/DNAT traffic.

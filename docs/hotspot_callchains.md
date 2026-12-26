@@ -112,7 +112,7 @@ Bounded CAS attempts can finish without updating under contention. The two `xdp_
 Understanding why the data plane is structured this way starts with five hard Linux BPF verifier constraints:
 
 1. **512-byte combined stack limit**: The deepest call chain must stay within 512 bytes, and every **non-leaf** subprogram frame is rounded up to 32 bytes (`round_up(stack, 32)`).
-2. **Verifier work** — Global `__noinline` subprograms with scalar or fixed-size pointer parameters can be verified independently. This project checks nullable pointer arguments at entry and keeps packet-dependent helpers such as `tcp_inspect_syn_options` static. Measure `verified_insns` for each variant. The source alone establishes no fixed percentage improvement.
+2. **Verifier complexity & global `__noinline` subprograms**: Global `__noinline` subprograms whose parameters are scalars or fixed-size pointers can be verified independently instead of re-explored across every caller branch state; this project guards nullable pointers at entry while keeping packet-dependent helpers such as `tcp_inspect_syn_options` `static`. Actual savings vary by kernel and compiler, so measure `verified_insns` per build variant.
 3. **5-register call ABI (`r1`–`r5`)**: BPF-to-BPF `__noinline` calls accept at most five register-sized arguments; extra scalar fields must be bit-packed (`PACK_BAN_PACKET`, `pack_ban_reason4/6`) or passed via a struct pointer.
 4. **Packet bounds & bounded loops**: Every packet read requires a verifier-provable `data`/`data_end` check, and range knowledge on packet pointers does not propagate cleanly across `__noinline` boundaries; every loop must have a statically provable upper bound (`bpf_for`, `bpf_loop`, or small `#pragma unroll`).
 5. **No heap allocation or syscalls**: BPF cannot `malloc`, read `/proc`, or sort arbitrary lists; all persistent state lives in pre-declared maps (with policy maps locked read-only to BPF via `BPF_F_RDONLY_PROG`).
@@ -121,7 +121,7 @@ Understanding why the data plane is structured this way starts with five hard Li
 
 Global `__noinline` helpers with suitable signatures can be checked independently using the BPF object’s BTF (`-g`), reducing repeated analysis across caller states. The function prototypes come from object BTF, separate from the host’s `/sys/kernel/btf/vmlinux`. This project keeps `tcp_inspect_syn_options` and `pps_rl_lru_check` static because they depend on packet bounds or generic `void *` arguments. Disabling either `ENABLE_FILTERS` or `ENABLE_FILTER_LOGGING` makes both `block_src4_with_log` and `block_src6_with_log` static to accommodate compiler elimination of unused arguments.
 
-Current call sites supply non-null addresses. During independent verification these fixed-size pointers may be treated as `PTR_TO_MEM_OR_NULL`. The table covers only the early exits. They do not undo earlier state changes, and their return values are internal signals, not packet verdicts.
+Current call sites always pass non-null stack addresses, but during independent verification the verifier treats these fixed-size pointers as `PTR_TO_MEM_OR_NULL`. The table below describes only the entry early-return behavior (it does not roll back earlier state changes, and the return values are internal signals rather than packet verdicts):
 
 | Subprogram | Any null argument | Return | Caller behavior |
 |---|---|---|---|

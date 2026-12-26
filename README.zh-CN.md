@@ -31,22 +31,22 @@ XDP Firewall 在 Linux 宿主机的网络协议栈最早入口（XDP 驱动层�
 
 ## 防御能力盘点表
 
-下表概述默认检查。计分与封禁取决于报文是否符合条件、豁免规则及写表结果。具体条件见[架构说明](./docs/zh-CN/architecture.md)。
+下表概述默认构建下的各项检查；是否计分与封禁还取决于报文资格、白名单/豁免规则及写表结果（详见[架构说明](./docs/zh-CN/architecture.md)）。
 
 | 威胁 / 扫描类型 | 常见工具 / 特征 | 覆盖情况与机制 |
 |---|---|---|
-| **L3 畸形包 / 分片 / LAND 攻击** | Bogon、`TTL=0`、`src==dst`、IP 分片、Smurf | Stage 1 丢弃畸形 IP、IPv4 分片和 IPv6 基本头 Next Header 为 44 的包。Stage 4 还检查 ICMP 目标。 |
-| **ICMP 洪水 / 假 PMTUD / OS 指纹** | Ping 洪水、伪造 ICMP 拆链、`Echo code!=0` | **Stage 4 + 7** 检查类型、代码和引用的报头。回显与错误各有全局桶，但共用单源 20 PPS 限额。这些检查无法验证发送者身份。 |
-| **畸形 TCP Flags 与原始 SYN 扫描** | `nmap -sN/-sF/-sX`、`masscan`、`zmap`、`hping3` | Stage 5 丢弃非法标志。纯 SYN 选项异常可加 3 分。纯 SYN 命中伪造源端口列表可请求封禁。 |
-| **TCP 半连接隐蔽扫描** | `nmap -sS`（发 SYN 不完成握手） | 垃圾端口可请求封禁，关闭端口可计入 `PORT_SCAN`。`sock_ops` 活跃时，符合条件的监听端口 SYN 可计 `HALF_SYN` 加 2 分，SYN 本身不缓存。 |
-| **TCP 全连接空扫 / 端口探活** | `nmap -sT`、建连后 0 字节断开 | **`sock_ops`** 对 `rx==0` 可记 `+2` 分，冷却 2s。后续符合条件的报文才可能触发封禁。 |
-| **TCP ACK / Window 扫描与孤儿洪水** | `nmap -sA/-sW/-sM`、伪造 ACK/RST 洪水 | **Stage 7** 对符合条件的孤儿 ACK 共享 100 PPS 预算。出站端口段外被丢弃的孤儿包可记 `+2` 分。 |
-| **SYN+ACK 反射与 SYN 洪水** | 反射 SYN+ACK、异常 AccECN、SYN Flood | **检查（Stage 5 + 7）** — 拦截非 `42000-43999` 全部 SYN+ACK；全局 2k PPS + 单 IP 15/40/200 PPS + SYN Cookie 感知 |
-| **UDP 反射放大与协议端口探测** | DNS/NTP/SSDP/Memcached 放大、UDP 443/51820 探测 | **检查（Stage 6）** — `UDP_AMP_*`、`UDP_JUNK_PORTS`、QUIC v1/v2（443）与 WireGuard（51820）粗筛（非法记 `+3` 分） |
-| **跨协议慢速/混合端口扫描** | 跨 TCP/UDP 慢速/混合扫多个端口 | 默认 `PORT_SCAN` 在 600 秒内累计三次有效计分时请求封禁。TCP 和 UDP 共用最近两个已计分的目标端口记录。 |
-| **建连后带宽 / 包速率洪水** | 已建连发垃圾流打满网卡 | **Fast Path → Stage 7** 超过 `ALLOW_CACHE_MAX_*` 会重扫规则。只有命中丢弃规则或其他拦截条件才丢包。 |
-| **非法 SNI / IP 直连 HTTPS / WAF 拒连** | 扫证书、NGINX `return 444`、TLS Alert 拒握 | **`sock_ops`** 将 `acked <= 16 B` 作为计分信号，无法识别 SNI 或 WAF 的具体判决。 |
-| **L7 密码爆破 / 慢速应用层滥用** | SSH 爆破、HTTP 404 扫目录、Slowloris | 使用应用日志及 `Fail2Ban` 或 `CrowdSec` 等外部工具识别此类行为，可调用 `xdpfw-add -m 2` 封禁来源。 |
+| **L3 畸形包 / 分片 / LAND 攻击** | Bogon、`TTL=0`、`src==dst`、IP 分片、Smurf | **Stage 1 + 4** — 规则前直接丢弃畸形 IP、IPv4 分片与 Next Header 为 44 的 IPv6 包，Stage 4 另行校验 ICMP 目标地址 |
+| **ICMP 洪水 / 假 PMTUD / OS 指纹** | Ping 洪水、伪造 ICMP 拆链、`Echo code!=0` | **Stage 4 + 7** — 校验类型、代码与内嵌引用报头，Echo 与 Error 独立全局限速并共享单源 20 PPS 限额（无法验证发送者身份） |
+| **畸形 TCP Flags 与原始 SYN 扫描** | `nmap -sN/-sF/-sX`、`masscan`、`zmap`、`hping3` | **Stage 5** — 直接丢弃非法标志组合；纯 SYN 选项异常可记 `+3` 分，命中伪造源端口列表可直接请求封禁 |
+| **TCP 半连接隐蔽扫描** | `nmap -sS`（发 SYN 不完成握手） | **Stage 5/7 + `sock_ops`** — 垃圾端口可直接请求封禁，关闭端口可计入 `PORT_SCAN`；`sock_ops` 活跃时合格监听端口 SYN 可记 `+2` `HALF_SYN`（SYN 本身不缓存） |
+| **TCP 全连接空扫 / 端口探活** | `nmap -sT`、建连后 0 字节断开 | **`sock_ops`** — 对 `rx==0` 的被动关闭可记 `+2` 分（冷却 2s），达阈值后由后续符合条件的报文触发封禁 |
+| **TCP ACK / Window 扫描与孤儿洪水** | `nmap -sA/-sW/-sM`、伪造 ACK/RST 洪水 | **Stage 7** — 符合条件的孤儿 ACK 共享全局 100 PPS 预算，出站端口段外被丢弃的孤儿包可记 `+2` 分 |
+| **SYN+ACK 反射与 SYN 洪水** | 反射 SYN+ACK、异常 AccECN、SYN Flood | **Stage 5 + 7** — 拦截非 `42000-43999` 全部 SYN+ACK；全局 2k PPS + 单 IP 15/40/200 PPS + SYN Cookie 感知 |
+| **UDP 反射放大与协议端口探测** | DNS/NTP/SSDP/Memcached 放大、UDP 443/51820 探测 | **Stage 6** — `UDP_AMP_*`、`UDP_JUNK_PORTS`、QUIC v1/v2（443）与 WireGuard（51820）粗筛（非法记 `+3` 分） |
+| **跨协议慢速/混合端口扫描** | 跨 TCP/UDP 慢速/混合扫多个端口 | **Stage 7** — 默认 `PORT_SCAN` 在 600 秒内累计三次有效计分时请求封禁，TCP 与 UDP 共用最近两个已计分目的端口记录 |
+| **建连后带宽 / 包速率洪水** | 已建连发垃圾流打满网卡 | **Fast Path → Stage 7** — 超过 `ALLOW_CACHE_MAX_*` 会踢出缓存并重扫规则，命中丢弃规则或其他守卫时拦截 |
+| **非法 SNI / IP 直连 HTTPS / WAF 拒连** | 扫证书、NGINX `return 444`、TLS Alert 拒握 | **`sock_ops`** — 将 `acked <= 16 B` 作为计分信号（本身无法识别 SNI 或 WAF 的具体应用判决） |
+| **L7 密码爆破 / 慢速应用层滥用** | SSH 爆破、HTTP 404 扫目录、Slowloris | **L7 边界** — 需结合应用日志与 `Fail2Ban`/`CrowdSec` 等外部工具识别，可调用 `xdpfw-add -m 2` 下沉封禁 |
 
 ## 快速开始
 

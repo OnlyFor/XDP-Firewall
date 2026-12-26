@@ -226,9 +226,9 @@ Stage 4 将回显与错误/PMTUD 的全局预算分开。Stage 7 执行动态规
 
 ## 核心数据面工程设计
 
-* **双缓冲** — 用户态填充 `map_filters` 非活跃区，清空对应 `map_filter_stats` 后切换 `map_policy`。每区 `MAX_FILTERS` 项。扫描前后 `policy_generation()` 不符时，在延迟或普通判决之前按 `POLICY_SWITCH` 丢弃。仅在最终缓存检查时发现不符则跳过插入。`map_filters` 与逐 CPU 的 `map_filter_stats` 各有 `2 * MAX_FILTERS` 个槽位。`BPF_F_RDONLY_PROG` 禁止 BPF 写入 `map_filters` 和 `map_policy` 中的单个选择器。计数器由数据面更新。
+* **双缓冲规则表（`map_filters` / `map_policy`）**：`map_filters` 与逐 CPU 的 `map_filter_stats` 各分配 `2 * MAX_FILTERS` 个槽位（每区 `MAX_FILTERS` 项），其中 `map_filters` 与 `map_policy` 标记为 `BPF_F_RDONLY_PROG` 禁止 BPF 写入，计数器则由数据面更新。热重载或 CLI 改规则时，用户态先填好非活跃区并清空对应统计，最后原子切换 `map_policy`；若扫描前后 `policy_generation()` 不一致，包会在延迟或普通判决前直接按 `POLICY_SWITCH` 丢弃，而仅在最终写缓存前发现翻代则只跳过缓存插入。
 * **`O(1)` 瞬时吊销全流缓存与防 ABA 令牌（`map_ban_guard` / `udp_id` / `ALLOW_GENERATION_BUSY`）**：`map_ban_guard` 故意采用非 LRU 的普通 `BPF_MAP_TYPE_HASH`，保证单 IP 封禁写锁永不被 LRU 驱逐；UDP 缓存绑定 64 位单调递增的 `udp_id` 令牌防止同一代内 ABA 复用，TCP 缓存以 `ALLOW_GENERATION_BUSY` 哨兵 + acquire/release 语义原子发布。自动封禁新增或延长时，`revoke_banned_peer()` 只需 O(1) 删除 `map_allow_ip`/`map_allow_ip6` 对应表项并将该来源记录中的 `udp_id` 字段置零（默认共享计数构建位于 `map_ip_stats`/`map_ip6_stats` 内，开启 `ENABLE_PERCPU_LRU` 时位于独立 `map_udp_id`/`map_udp_id6` 中），该 IP 的全部已缓存 5 元组瞬间失效，无需扫描 `map_allow`。
-* **引用报头** — Stage 4 检查 ICMP 错误（IPv4 `type 3/11/12`、IPv6 `type 1–4`）内层源地址与协议。对 `ihl == 5` 的 IPv4 和直接携带 TCP/UDP 的 IPv6，检查 TCP/UDP 端口非零。引用中也允许 IPv6 分片头 `44`。这些一致性检查无法验证错误消息的真实性。
+* **ICMP 错误内嵌原包校验**：Stage 4 会剥开 ICMP 错误报文（IPv4 `type 3/11/12`、IPv6 `type 1–4`）中引用的内层 IP/L4 头，校验内层源地址与协议（IPv6 引用中也允许分片头 `44`），并对无 IP 选项（`ihl == 5`）的 IPv4 及直接携带 TCP/UDP 的 IPv6 要求四层端口非零。需要注意的是，这些属于无状态一致性检查，本身无法验证错误报文的密码学真实性。
 * **`.rodata.cfg` JIT 常量折叠与热端口快路径**：最多 4 个本机 IPv4/IPv6 与 ARP/NDP 开关冻结在 `.rodata.cfg`，在 BPF JIT 期常量折叠实现 **0 次 map lookup**（超 4 个地址才回落只读溢出表）；`HOT_TCP_PORTS`（80/443/8443）与 `HOT_UDP_PORTS`（443/8443）短路跳过 `JUNK_PORTS` 查表；`is_udp_amp_port()` 编译期折叠最大端口上界，高于上界直接跳过 out-of-line 查表。
 * **无 Conntrack 的 SYN Cookie 感知与“延后授信”**：SYN 洪水触发内核 SYN Cookie 时，XDP 看到的第三次握手 ACK 对应的内核 socket 仍是 `BPF_TCP_LISTEN`。防火墙调用 `bpf_tcp_check_syncookie()` 放行合法 Cookie ACK，但**刻意不在此时签发 `map_allow` 或入站护盾**，必须等到后续 ACK 观测到 `BPF_TCP_ESTABLISHED` 才授信，防止未建连伪造包骗盾。此检查属于普通入站 socket 守卫。
 * **双栈 IPv4-mapped IPv6（`::ffff:a.b.c.d`）跨栈归并与 `xdp_frags` 真实帧长**：IPv4 客户端访问双栈 `[::]` 监听端口时，`sock_ops` 自动剥离 `::ffff:` 前缀归并到 IPv4 的 `map_abuse`/`map_allow_ip`，避免绕过联动；字节统计统一使用 `bpf_xdp_get_buff_len(ctx)` 兼容多页非线性 `xdp_frags`。
@@ -245,7 +245,7 @@ Stage 4 将回显与错误/PMTUD 的全局预算分开。Stage 7 执行动态规
 
 ### BPF 循环选型
 
-[`Makefile`](../../Makefile) 要求构建主机内核 ≥ 5.18（`BPF_CPU=v4` 要求 Linux 6.6+）；指令集与规则循环方式是相互独立的构建选项。v4 构建面向 Clang 18 及以上版本。对象 BTF 描述全局辅助函数签名。下表的内核 BTF 要求针对 `bpf_for` 循环支持。
+[`Makefile`](../../Makefile) 要求构建主机内核 ≥ 5.18（`BPF_CPU=v4` 需 Linux 6.6+ 与 Clang 18+），指令集版本与规则循环方式可独立选择；对象自带的 BTF 用于描述全局辅助函数签名，而下表中的“内核 BTF”要求仅针对 `bpf_for` 规则循环：
 
 | 目标内核 | 规则循环构建配置 |
 | --- | --- |
