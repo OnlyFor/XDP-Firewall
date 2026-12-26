@@ -380,6 +380,8 @@ static stats_t exercise(const char *path, int prune)
     rule[2].set = rule[2].tcp.enabled = rule[2].tcp.ack = 1;
     rule[2].action = 0;
     rule[2].block_time = 60;
+    // The UDP ALLOW grants cross-port trust. Only a source-specific DROP may ban it.
+    rule[2].ip.src_ip = strdup("192.0.2.12");
     rule[3].set = rule[3].action = rule[3].tcp.enabled = 1;
 #ifdef ENABLE_FILTER_LOGGING
     rule[2].log = 1;
@@ -468,7 +470,13 @@ static void check_side_maps(policy_maps_t *m, int published)
     assert(bpf_map_lookup_elem(m->my_ip, &addr, &value) == (published ? 0 : -ENOENT));
     assert(bpf_map_lookup_elem(m->my_ip6, &addr6, &value) == (published ? 0 : -ENOENT));
     lpm_trie_key_t key = {.prefix_len = 32, .data = inet_addr("203.0.113.4")};
-    u64 range;
+    lpm_key_any_t key6;
+    int v6;
+    assert(!parse_drop_range_key("2001:db8::/64", &v6, &key6));
+    assert(has_exact_range_drop(m->ranges6, &key6, v6) == !published);
+    assert(!parse_drop_range_key("2001:db8:1::/64", &v6, &key6));
+    assert(has_exact_range_drop(m->ranges6, &key6, v6) == published);
+    u8 range;
     assert(bpf_map_lookup_elem(m->ranges, &key, &range) == (published ? 0 : -ENOENT));
     key.data = inet_addr("192.0.2.4");
     assert(bpf_map_lookup_elem(m->ranges, &key, &range) == (published ? -ENOENT : 0));
@@ -493,6 +501,18 @@ static void check_rollback(const char *path)
 #endif
     // Unsaved CLI prefix, deliberately absent from the old file.
     assert(!add_range_drop(m.ranges, inet_addr("192.0.2.0"), 24));
+    lpm_key_any_t key;
+    int v6;
+    assert(!parse_drop_range_key("192.0.2.5/24", &v6, &key));
+    assert(has_exact_range_drop(m.ranges, &key, v6) == 1);
+    assert(!parse_drop_range_key("192.0.2.5/32", &v6, &key));
+    assert(!has_exact_range_drop(m.ranges, &key, v6));
+    assert(!parse_drop_range_key("2001:db8::5/64", &v6, &key));
+    assert(!edit_range_drop_key(m.ranges6, &key, 1));
+    assert(has_exact_range_drop(m.ranges6, &key, v6) == 1);
+    assert(!parse_drop_range_key("2001:db8::5/128", &v6, &key));
+    assert(!has_exact_range_drop(m.ranges6, &key, v6));
+    next.drop_ranges[next.drop_ranges_cnt++] = strdup("2001:db8:1::/64");
     next.drop_ranges[next.drop_ranges_cnt++] = strdup("203.0.113.0/24");
     next.my_ips[next.my_ips_cnt++] = strdup("198.51.100.5");
     next.my_ip6s[next.my_ip6s_cnt++] = strdup("2001:db8::5");
@@ -530,7 +550,7 @@ static void check_rollback(const char *path)
     assert(lock >= 0);
     check_side_maps(&m, 0);
 #endif
-    int *targets[] = {&m.filters, &m.my_ip6, &m.ranges, &m.policy};
+    int *targets[] = {&m.filters, &m.my_ip6, &m.ranges, &m.ranges6, &m.policy};
     for (size_t i = 0; i < sizeof(targets) / sizeof(targets[0]); i++)
     {
         // A read-only FD permits snapshots but forces the actual write to fail.
