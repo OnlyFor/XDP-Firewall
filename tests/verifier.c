@@ -4,27 +4,27 @@
 #include <stdio.h>
 #include <string.h>
 
-enum { VERIFIER_STATS = 4, XDP_STACK_LIMIT = 512 };
+enum { VERIFIER_STATS = 4, BPF_STACK_LIMIT = 512 };
 
 // The '+' list contains individual frames, including siblings. Only the
 // kernel's 'max' accounts for call paths and per-frame alignment.
-static void print_stack(const char *log)
+static void print_stack(const char *log, const char *prefix)
 {
     const char *line = strstr(log, "stack depth ");
     unsigned int main_depth, peak;
     if (!line || sscanf(line, "stack depth %u", &main_depth) != 1)
     {
-        printf(" stack=unavailable");
+        printf(" %sstack=unavailable", prefix);
         return;
     }
-    printf(" main_frame=%uB", main_depth);
+    printf(" %smain_frame=%uB", prefix, main_depth);
     const char *end = strchr(line, '\n');
     const char *max = strstr(line, " max ");
     if (max && (!end || max < end) && sscanf(max, " max %u", &peak) == 1 &&
-        peak >= main_depth && peak <= XDP_STACK_LIMIT)
-        printf(" stack=%u/%uB (%uB left)", peak, XDP_STACK_LIMIT, XDP_STACK_LIMIT - peak);
+        peak >= main_depth && peak <= BPF_STACK_LIMIT)
+        printf(" %sstack=%u/%uB (%uB left)", prefix, peak, BPF_STACK_LIMIT, BPF_STACK_LIMIT - peak);
     else
-        printf(" stack_peak=unavailable");
+        printf(" %sstack_peak=unavailable", prefix);
 }
 
 static int verify(const char *path)
@@ -61,13 +61,14 @@ static int verify(const char *path)
             printf(" xlated_slots=%u", (unsigned)(info.xlated_prog_len / sizeof(struct bpf_insn)));
         if (info.jited_prog_len)
             printf(" jit_bytes=%u", info.jited_prog_len);
-        print_stack(log);
+        print_stack(log, "");
         if (sockops)
         {
             struct bpf_prog_info so_info = {0};
             __u32 so_size = sizeof(so_info);
             if (!bpf_obj_get_info_by_fd(bpf_program__fd(sockops), &so_info, &so_size))
                 printf(" sockops_insns=%u", so_info.verified_insns);
+            print_stack(sockops_log, "sockops_");
         }
         putchar('\n');
     }
