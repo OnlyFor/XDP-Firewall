@@ -348,6 +348,19 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
     // fill the callback's slots directly, without four extra spills at the join.
     rule_ctx_t rule;
 #endif
+
+    // Keep one scalar live across Stage 7 helper calls. Without the compiler
+    // barrier LLVM can undo the packing and spill each field separately.
+    u64 l4_meta = pack_ports_proto(src_port, dst_port, protocol) |
+                  ((u64)handshake_proto << 40) | ((u64)has_l4_ports << 48) |
+                  ((u64)is_non_ndp_icmp << 49);
+    barrier_var(l4_meta);
+    src_port = (u16)l4_meta;
+    dst_port = (u16)(l4_meta >> 16);
+    protocol = (u8)(l4_meta >> 32);
+    handshake_proto = (u8)(l4_meta >> 40);
+    has_l4_ports = (l4_meta >> 48) & 1;
+
     // Update client stats (PPS/BPS) for external inbound traffic only.
     u64 ip_pps = 0;
     u64 ip_bps = 0;
@@ -579,6 +592,15 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
                                   src_port, dst_port, protocol, now,
                                   has_l4_ports, allow_over_rate, &rule);
     }
+
+    // Reuse the same packed value across the rule loop.
+    barrier_var(l4_meta);
+    src_port = (u16)l4_meta;
+    dst_port = (u16)(l4_meta >> 16);
+    protocol = (u8)(l4_meta >> 32);
+    handshake_proto = (u8)(l4_meta >> 40);
+    has_l4_ports = (l4_meta >> 48) & 1;
+    is_non_ndp_icmp = (l4_meta >> 49) & 1;
 #else
     int explicit_src_allow = 0;
 #endif
@@ -628,7 +650,9 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
             (guard_mode == ALLOW_GUARD_NORMAL || guard_mode == ALLOW_GUARD_PASS_ONLY) &&
             ((cached && protocol == IPPROTO_TCP) || sample_allow_log(rule.matched_id, now)))
         {
-            log_filter_msg(iph, iph6, src_port, dst_port, protocol, now,
+            // Unpack the tuple only when this ALLOW will be logged.
+            barrier_var(l4_meta);
+            log_filter_msg(iph, iph6, (u16)l4_meta, (u16)(l4_meta >> 16), (u8)(l4_meta >> 32), now,
                             rule.ip_pps, rule.ip_bps, rule.flow_pps, rule.flow_bps, rule.pkt_len,
                             (int)rule.matched_id, FILTER_LOG_FLAG_RULE_SNAPSHOT | FILTER_LOG_FLAG_RULE_ALLOW,
                             cached ? rule.allow_time : 0);

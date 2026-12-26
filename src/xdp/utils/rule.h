@@ -15,25 +15,30 @@
 
 struct rule_ctx
 {
+    // Keep the callback result fields together, ahead of rates and packet pointers.
+    u32 matched_id;
+    u16 allow_time;
+    u16 pkt_len;
+    u32 block_time;
+    // The bank offset is either zero or MAX_FILTERS. Keep slot arithmetic 32-bit.
+#if MAX_FILTERS <= 65535
+    u16 bank;
+#else
     u32 bank;
+#endif
     u8 matched;
     u8 action;
     u8 has_src_ip;
     u8 has_rl;
-    u16 allow_time;
-    u16 pkt_len;
-    u32 block_time;
+#ifdef ENABLE_FILTER_LOGGING
+    u8 log;
+#endif
 
     u64 ip_pps;
     u64 ip_bps;
 
     u64 flow_pps;
     u64 flow_bps;
-
-    u32 matched_id;
-#ifdef ENABLE_FILTER_LOGGING
-    u8 log;
-#endif
 
     struct iphdr* iph;
     struct ipv6hdr* iph6;
