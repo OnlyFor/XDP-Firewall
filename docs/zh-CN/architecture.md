@@ -237,7 +237,7 @@ Stage 4 将回显与错误/PMTUD 的全局预算分开。Stage 7 执行动态规
 
 ### Map 容量与 `MEM_TIER`
 
-默认使用共享计数器并在部署主机上实测。每核速率 Map（`ENABLE_PERCPU_LRU`）会按可能 CPU 核数倍增内存占用并改变限速语义；实际内核占用可在 `/proc/<loader-pid>/fdinfo` 中按唯一 Map ID 汇总 `memlock` 核查。通过 `make MEM_TIER=auto|1g|2g|4g|high`（本机内存 ≤ 1.5 GiB 自动选 `1g`）控制整体 LRU 容量，并可通过 `block_max_entries` / `block6_max_entries` 单独微调封禁表容量；调小容量会导致活跃条目提前被 LRU 淘汰。关闭 `ENABLE_ALLOW_CACHE` 时，五元组缓存表仍保留 1 槽以兼容 CLI，IP 护盾表容量不变。（本文仅介绍核心架构 Map，完整 Map 清单见 [`src/xdp/utils/maps.h`](../../src/xdp/utils/maps.h) 与 [`docs/zh-CN/codebase.md`](./codebase.md)。）
+默认使用共享计数器并在部署主机上实测。每核速率 Map（`ENABLE_PERCPU_LRU`）会按可能 CPU 核数倍增内存占用并改变限速语义；实际内核占用可在 `/proc/<loader-pid>/fdinfo` 中按唯一 Map ID 汇总 `memlock` 核查。通过 `make MEM_TIER=auto|1g|2g|4g|high`（`auto` 在本机内存 `≤ 1.5 GiB` 时选 `1g`）控制整体 LRU 容量，并可通过 `block_max_entries` / `block6_max_entries` 单独微调封禁表容量；调小容量会导致活跃条目提前被 LRU 淘汰。关闭 `ENABLE_ALLOW_CACHE` 时，五元组缓存表仍保留 1 槽以兼容 CLI，IP 护盾表容量不变。（本文仅介绍核心架构 Map，完整 Map 清单见 [`src/xdp/utils/maps.h`](../../src/xdp/utils/maps.h) 与 [`docs/zh-CN/codebase.md`](./codebase.md)。）
 
 ### XDP 挂载模式
 
@@ -257,7 +257,7 @@ Clang 21+ 编译 v4 可能生成原生 acquire/release 指令（`Makefile` 在 L
 
 当两个宏同时定义时，`bpf_for` 优先；两者都关闭时退回普通有界循环。纯 SYN 选项解析器也独立使用 `bpf_loop()`，不受规则扫描循环选项影响；请在实际部署内核上验证构建产物。
 
-只有进入规则扫描的报文才承担逐条扫描开销：Stage 2 会先拦截源封禁与可选 IPv4 静态拒绝，已验证的出站 TCP / 已连接 UDP 回包以及命中的入站缓存都会跳过规则扫描。其余流量在命中首条规则、首个空槽位或到达 `MAX_FILTERS` 时停止；调整高频规则顺序时需注意保持优先级语义。
+只有进入规则扫描的报文才承担逐条扫描开销：Stage 2 会先拦截源封禁与可选 IPv4/IPv6 静态拒绝，已验证的出站 TCP / 已连接 UDP 回包以及命中的入站缓存都会跳过规则扫描。其余流量在命中首条规则、首个空槽位或到达 `MAX_FILTERS` 时停止；调整高频规则顺序时需注意保持优先级语义。
 
 ### 过滤事件与 LibBPF 日志
 

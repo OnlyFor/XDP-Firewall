@@ -49,7 +49,7 @@ XDP Firewall uses two configuration layers:
 | `log` | bool | `false` | Request rule events for eligible matches (cache hits skip; `block_time = 0` DROPs and ordinary ALLOWs sample at most 1 event/sec/rule). |
 | `action` | int | `1` | `0` drops the packet; `1` allows/passes the packet. |
 | `block_time` | int | `0` | DROP only. Seconds to request a source ban (`0`–`16,777,215`, i.e. 24-bit max ≈ 194 days). `0` (default) disables a direct ban; independent `PORT_SCAN` detection can still apply. |
-| `allow_time` | int | `0` | ALLOW only. Seconds to cache eligible TCP or UDP flows (`0`–`65,535`). `0` disables caching. |
+| `allow_time` | int | `0` | ALLOW only. Seconds to cache eligible TCP or UDP flows (`0`–`65,535`). `0` disables caching (omitted on CLI config save when `0`). |
 | `ip_pps` | int \| int64 | `NULL` | Matches at or above this packets-per-second threshold for a source IP. |
 | `ip_bps` | int \| int64 | `NULL` | Matches at or above this bytes-per-second threshold for a source IP. |
 | `flow_pps` | int \| int64 | `NULL` | Matches at or above this packets-per-second threshold for a flow (src IP, src port, dst port, protocol). |

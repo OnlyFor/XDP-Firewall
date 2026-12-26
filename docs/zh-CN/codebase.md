@@ -60,7 +60,7 @@ BPF 对象（`xdp_prog.o`）和三个程序（`xdpfw`、`xdpfw-add`、`xdpfw-del
 | [`config.h`](../../src/common/config.h) | **所有编译期开关、`MEM_TIER` 容量分级、`MAX_FILTERS`/`MAX_INTERFACES`/`MAX_IP_RANGES`、端口清单与默认阈值的唯一定义处**（中英双语注释；默认配置路径 `CONFIG_DEFAULT_PATH` 定义在 `src/loader/utils/config.h`）。 |
 | [`config_check.h`](../../src/common/config_check.h) | 编译期 `_Static_assert` 校验（`XDP_MAX_BLOCK_TIME`）、开关依赖检查、派生汇总宏（`ENABLE_SOCKOPS`、`IS_QUIC_UDP_PORT`、`IS_WG_UDP_PORT`）及出站端口重叠断言。 |
 | [`constants.h`](../../src/common/constants.h) | 内部运行时常量（`MAX_PCKT_LENGTH`、`MAX_BAN_GUARDS`、`BAN_GUARD_*`、`RL_WINDOW_BUSY`、`NANO_TO_SEC`）。 |
-| [`int_types.h`](../../src/common/int_types.h) | 固定宽度整数别名（`u8`..`u64`、`s8`..`s64`、IPv6 用的 `u128`）。 |
+| [`int_types.h`](../../src/common/int_types.h) | 固定宽度整数别名（`u8`..`u64`、`s16`..`s64`、`be16`/`be32`/`be64`、IPv6 用的 `u128`）。 |
 | [`types.h`](../../src/common/types.h) | **BPF 与用户态共享 ABI 结构体**：`filter_t`、`stats_t`、`filter_stats_t`、`filter_log_event_t`、`allow_key4_t`/`allow_key6_t`、`shield_value_t`、`abuse_state_t`、`port_scan_state_t`、`xdp_rodata_cfg_t`。 |
 | [`reasons.h`](../../src/common/reasons.h) | 单一 X-Macro 表（`XDP_REASON_TABLE`），统一定义全部判决枚举、顶层分类（`ALLOW`/`PASS`/`DROP`）、7 个丢包分层与显示名。 |
 | [`ip_policy.h`](../../src/common/ip_policy.h) | 共用的 Stage 1 IPv4 bogon 判定谓词（`IPV4_STAGE1_BOGON`）及 IPv4 CIDR 掩码/网段匹配辅助函数（`ipv4_mask_be`、`is_ip_in_range`）。 |

@@ -60,7 +60,7 @@ Header-only definitions included by both Clang BPF (`-target bpf`) and userspace
 | [`config.h`](../src/common/config.h) | **All compile-time feature flags, `MEM_TIER` sizing, `MAX_FILTERS`/`MAX_INTERFACES`/`MAX_IP_RANGES`, port lists, and default thresholds** (bilingual EN/ZH comments; runtime `CONFIG_DEFAULT_PATH` lives in `src/loader/utils/config.h`). |
 | [`config_check.h`](../src/common/config_check.h) | Compile-time `_Static_assert` validation (`XDP_MAX_BLOCK_TIME`), feature dependency checks, derived macros (`ENABLE_SOCKOPS`, `IS_QUIC_UDP_PORT`, `IS_WG_UDP_PORT`), and outbound port overlap assertions. |
 | [`constants.h`](../src/common/constants.h) | Internal runtime constants (`MAX_PCKT_LENGTH`, `MAX_BAN_GUARDS`, `BAN_GUARD_*`, `RL_WINDOW_BUSY`, `NANO_TO_SEC`). |
-| [`int_types.h`](../src/common/int_types.h) | Fixed-width integer aliases (`u8`..`u64`, `s8`..`s64`, `u128` for IPv6). |
+| [`int_types.h`](../src/common/int_types.h) | Fixed-width integer aliases (`u8`..`u64`, `s16`..`s64`, `be16`/`be32`/`be64`, `u128` for IPv6). |
 | [`types.h`](../src/common/types.h) | **BPF/userspace shared ABI structs**: `filter_t`, `stats_t`, `filter_stats_t`, `filter_log_event_t`, `allow_key4_t`/`allow_key6_t`, `shield_value_t`, `abuse_state_t`, `port_scan_state_t`, `xdp_rodata_cfg_t`. |
 | [`reasons.h`](../src/common/reasons.h) | Single X-macro table (`XDP_REASON_TABLE`) defining all verdict enums, top-level categories (`ALLOW`/`PASS`/`DROP`), 7 drop layers, and display strings. |
 | [`ip_policy.h`](../src/common/ip_policy.h) | Shared Stage 1 IPv4 bogon predicate (`IPV4_STAGE1_BOGON`) and IPv4 CIDR mask/prefix helpers (`ipv4_mask_be`, `is_ip_in_range`). |

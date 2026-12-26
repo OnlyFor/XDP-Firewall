@@ -22,7 +22,7 @@ make test-packets-abuse
 
 Available test suites:
 * `userspace` — config parsing, validation, audit rules, logging, and stats formatting
-* `maps` — map GC, manual block/unblock, `/24` prefix stats, and concurrency guards
+* `maps` — map GC, manual block/unblock, IPv4 `/24` and IPv6 `/64` prefix stats, and concurrency guards
 * `cli` — `xdpfw-add` argument validation, mode 0/1/2 edits, and error handling
 * `service` — systemd service ownership records and `--cleanup-service` recovery
 * `local-ips` — interface attachment, rollback, `my_ips`/`my_ip6s` snapshots, and `sock_ops` lifecycle

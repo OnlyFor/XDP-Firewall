@@ -92,7 +92,7 @@
 | `-c, --config` | `/etc/xdpfw/xdpfw.conf` | 指定配置文件路径。 |
 | `-o, --offload` | 无 | 优先尝试硬件卸载模式。 |
 | `-s, --skb` | 无 | 强制使用 SKB/generic 模式。 |
-| `-t, --time` | 无 | 运行指定秒数后退出。 |
+| `-t, --time` | 无 | 运行指定秒数后退出（`0` 或未设置 = 永久运行）。 |
 | `-l, --list` | 无 | 打印磁盘配置（含 CLI 覆盖值）。 |
 | `-a, --audit` | 无 | 审计配置与本机地址（存在告警/错误返回非零）。 |
 | `--migrate-blocks` | 无 | 离线迁移旧版封禁快照目录并退出。 |
@@ -103,7 +103,7 @@
 
 ## `xdpfw-add` 与 `xdpfw-del` 管理工具
 
-开启 `pin_maps = true` 时，`xdpfw-add` 与 `xdpfw-del` 可在不重启 `xdpfw` 的情况下在线增删规则、静态 IPv4 CIDR、单 IP 封禁、手动 GC 与驱逐缓存：
+开启 `pin_maps = true` 时，`xdpfw-add` 与 `xdpfw-del` 可在不重启 `xdpfw` 的情况下在线增删规则、静态 IPv4/IPv6 CIDR、单 IP 封禁、手动 GC 与驱逐缓存：
 
 * **手动封禁（`xdpfw-add -m 2`）**：写入封禁、吊销 UDP 准入与 IP 护盾，并清理该 IP 的历史异常/扫描/未连接 UDP 计分。
 * **手动解封（`xdpfw-del -m 2`）**：先吊销授权并重置历史计分，再删除封禁条目。
@@ -119,7 +119,7 @@
 | `-i, --idx` | `-i 3` | 1-based 规则下标（`xdpfw-add -i` 整条替换且需传 `--action`；`xdpfw-del -i` 删除）。 |
 | `-d, --ip` | `-d 192.168.1.0/24` | 模式 1 使用 IPv4/IPv6 CIDR 前缀（自动识别协议族）。模式 2 和 4 使用单个地址。 |
 | `-v, --v6` | `-v` | 模式 2 或 `xdpfw-del` 模式 4 使用 IPv6。 |
-| `-p, --prefix-stats` | `-p` | 仅用于 `xdpfw-del -m 3`：按活跃单 IP 封禁数统计前 10 个 IPv4 `/24`（`active / 256` 密度）与 IPv6 `/64`（活跃封禁占比）网段。 |
+| `-p, --prefix-stats` | `-p` | 仅用于 `xdpfw-del -m 3`：按活跃单 IP 封禁数统计前 10 个 IPv4 `/24`（`active / 256` 密度）与 IPv6 `/64`（采样活跃封禁占比 `Share`）网段。 |
 | `-h, --help` | `-h` | 打印帮助信息。 |
 
 ### `xdpfw-add` 规则与封禁选项
@@ -169,7 +169,7 @@ sudo xdpfw-del -m 3
 sudo xdpfw-del -m 3 --prefix-stats
 ```
 
-对已固定的封禁、护盾与流缓存 Map 执行 GC。`-p` / `--prefix-stats` 按活跃单 IP 封禁数分别统计最多前 10 个 IPv4 `/24` 网段（输出密度 `active / 256`）与前 10 个 IPv6 `/64` 前缀（输出占当前活跃 IPv6 封禁比例）。
+对已固定的封禁、护盾与流缓存 Map 执行 GC。`-p` / `--prefix-stats` 按活跃单 IP 封禁数统计最多前 10 个 IPv4 `/24` 网段（输出密度 `active / 256`），并在启用 `ENABLE_IPV6` 时统计最多前 10 个 IPv6 `/64` 前缀（输出占采样活跃 IPv6 封禁的比例 `Share`）。
 
 ## 常见问题（FAQ）
 

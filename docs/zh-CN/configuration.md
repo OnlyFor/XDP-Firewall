@@ -49,7 +49,7 @@ XDP Firewall 采用两层配置：
 | `log` | bool | `false` | 是否记录命中事件（缓存命中跳过；`block_time = 0` 的 DROP 与普通 ALLOW 每规则每秒最多抽样 1 条）。 |
 | `action` | int | `1` | `0` = DROP（丢弃），`1` = ALLOW（放行）。 |
 | `block_time` | int | `0` | 仅用于 DROP。封禁秒数（`0`–`16,777,215`，24 位上限约 194 天）。`0`（默认）表示不直接封禁（通用规则仍会喂给 `PORT_SCAN`）。 |
-| `allow_time` | int | `0` | 仅用于 ALLOW。TCP/UDP 五元组缓存秒数（`0`–`65,535`）。`0` 关闭缓存。 |
+| `allow_time` | int | `0` | 仅用于 ALLOW。TCP/UDP 五元组缓存秒数（`0`–`65,535`）。`0` 关闭缓存（为 `0` 时 CLI 写盘省略该键）。 |
 | `ip_pps` | int \| int64 | `NULL` | 源 IP 速率达到或超过此 PPS 时匹配。 |
 | `ip_bps` | int \| int64 | `NULL` | 源 IP 速率达到或超过此 BPS 时匹配。 |
 | `flow_pps` | int \| int64 | `NULL` | 单流（源 IP、源端口、目的端口、协议）速率达到或超过此 PPS 时匹配。 |

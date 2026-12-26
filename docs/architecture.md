@@ -257,7 +257,7 @@ Clang 21+ targeting v4 can emit native acquire/release operations (`Makefile` bl
 
 When both macros are defined, `bpf_for` takes precedence. Disabling both selects a plain bounded loop. The pure SYN option parser also uses `bpf_loop()` independently of the rule scan. Check the actual build on the deployment kernel.
 
-Only packets reaching the rule scan pay its per-rule cost. Stage 2 checks source bans and optional IPv4 denies first. Verified outbound TCP and connected UDP replies bypass the scan, as do valid inbound cache hits. For other traffic the scan stops at the first match, the first unset slot or `MAX_FILTERS`. Preserve rule priority when ordering frequent matches.
+Only packets reaching the rule scan pay its per-rule cost. Stage 2 checks source bans and optional IPv4/IPv6 denies first. Verified outbound TCP and connected UDP replies bypass the scan, as do valid inbound cache hits. For other traffic the scan stops at the first match, the first unset slot or `MAX_FILTERS`. Preserve rule priority when ordering frequent matches.
 
 ### Filter & LibBPF Logging
 

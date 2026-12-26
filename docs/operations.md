@@ -92,7 +92,7 @@ Rebuild and install `xdpfw`, `xdpfw-add`, `xdpfw-del` and `xdp_prog.o` together,
 | `-c, --config` | `/etc/xdpfw/xdpfw.conf` | Path to the config file. |
 | `-o, --offload` | N/A | Attempt hardware/offload XDP mode first. |
 | `-s, --skb` | N/A | Force SKB/generic XDP mode instead of DRV/native. |
-| `-t, --time` | N/A | Run for N seconds before exiting. |
+| `-t, --time` | N/A | Run for N seconds before exiting (`0` or unset = infinite). |
 | `-l, --list` | N/A | Print configuration from disk with CLI overrides. |
 | `-a, --audit` | N/A | Audit config and local addresses (warnings/errors return nonzero). |
 | `--migrate-blocks` | N/A | Migrate legacy block snapshot to the configured interface list and exit. |
@@ -103,7 +103,7 @@ Config override flags: `-v/--verbose <N ≥ 0>`, `--log-file <path>`, `-i/--inte
 
 ## `xdpfw-add` & `xdpfw-del` Utilities
 
-When `pin_maps = true`, `xdpfw-add` and `xdpfw-del` manage live rules, static IPv4 ranges, single-IP bans, manual GC, and cache eviction without restarting `xdpfw`.
+When `pin_maps = true`, `xdpfw-add` and `xdpfw-del` manage live rules, static IPv4/IPv6 CIDR ranges, single-IP bans, manual GC, and cache eviction without restarting `xdpfw`.
 
 * Manual blocking (`xdpfw-add -m 2`) installs the ban, revokes UDP admission and IP shields, and resets peer strike histories.
 * Manual unblocking (`xdpfw-del -m 2`) revokes grants and resets peer abuse, scan, and unconnected UDP confirmation histories before removing the ban.
@@ -119,7 +119,7 @@ When `pin_maps = true`, `xdpfw-add` and `xdpfw-del` manage live rules, static IP
 | `-i, --idx` | `-i 3` | 1-based filter index (`xdpfw-add -i` replaces rule and requires `--action`; `xdpfw-del -i` deletes). |
 | `-d, --ip` | `-d 192.168.1.0/24` | IPv4/IPv6 CIDR prefix for mode 1 (auto-detected). Use a single address for modes 2 and 4. |
 | `-v, --v6` | `-v` | Use IPv6 for mode 2 or `xdpfw-del` mode 4. |
-| `-p, --prefix-stats` | `-p` | `xdpfw-del -m 3` only: rank top 10 IPv4 `/24` (`active / 256` density) and IPv6 `/64` (`share` of active bans) prefixes by active single-IP bans. |
+| `-p, --prefix-stats` | `-p` | `xdpfw-del -m 3` only: rank top 10 IPv4 `/24` (`active / 256` density) and IPv6 `/64` (`Share` of sampled active bans) prefixes by active single-IP bans. |
 | `-h, --help` | `-h` | Print help message. |
 
 ### `xdpfw-add` Rule & Ban Options
@@ -169,7 +169,7 @@ sudo xdpfw-del -m 3
 sudo xdpfw-del -m 3 --prefix-stats
 ```
 
-Runs GC across pinned ban, shield, and flow maps. `-p` / `--prefix-stats` ranks up to ten IPv4 `/24` networks (with density `active / 256`) and up to ten IPv6 `/64` prefixes (with share of active IPv6 bans) by active single-address bans.
+Runs GC across pinned ban, shield, and flow maps. `-p` / `--prefix-stats` ranks up to ten IPv4 `/24` networks (density `active / 256`) and, when `ENABLE_IPV6` is enabled, up to ten IPv6 `/64` prefixes (`Share` of sampled active IPv6 bans) by active single-address bans.
 
 ## F.A.Q.
 
@@ -183,7 +183,7 @@ Pass `-fno-stack-protector` to Clang when building LibBPF and the firewall (see 
 XDP cannot read application verdicts directly, but when `sock_ops` is attached and scoring is enabled, two TCP lifecycle signals can escalate repeated downstream rejections into a later ban:
 
 * **Passive empty / short-reply close (`ENABLE_ABUSE_EMPTY_CONN`)**: Scores passive closes with `bytes_received == 0` or `bytes_acked <= 16` by default (`+2`, 2s cooldown)—the signal produced by silent app closes (e.g. NGINX `return 444`) or TLS Alert rejections, though benign tiny probes can also match (see [callback details](architecture.md#sock_ops-callback-details)). Once at threshold, a later eligible packet triggers the ban, and only a new or extended ban requests an `[ABUSE]` event.
-* **Incomplete handshake (`ENABLE_ABUSE_HALF_SYN`)**: With refund callbacks active, an eligible pure SYN to a listener matching `allow_time > 0` adds `+2` (3s cooldown); if a downstream firewall DROP prevents the handshake from completing and refunding, repeated retries escalate to a ban (standard exemptions and thresholds still apply). External tools can also request immediate manual bans via `xdpfw-add -m 2`.
+* **Incomplete handshake (`ENABLE_ABUSE_HALF_SYN`)**: With refund callbacks active, an eligible pure SYN to a listener matching `allow_time > 0` adds `+2` (3s cooldown); if a downstream firewall (e.g., `iptables`/`nftables`/Fail2Ban) DROP prevents the handshake from completing and refunding, repeated retries escalate to a ban (standard exemptions and thresholds still apply). External tools can also request immediate manual bans via `xdpfw-add -m 2`.
 
 ### Does the firewall track connections?
 Outbound bypass and inbound checks consult local kernel sockets (`bpf_skc_lookup_tcp` / `bpf_sk_lookup_udp`), and BPF maps store expiring grants, bans and rate windows. It does not reconstruct connection state for forwarded/DNAT traffic.

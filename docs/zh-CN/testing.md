@@ -22,7 +22,7 @@ make test-packets-abuse
 
 测试套件列表：
 * `userspace` — 配置解析、校验、审计规则、日志与统计格式化
-* `maps` — Map GC、手动封禁/解封、`/24` 前缀统计与并发守卫
+* `maps` — Map GC、手动封禁/解封、IPv4 `/24` 与 IPv6 `/64` 前缀统计与并发守卫
 * `cli` — `xdpfw-add` 参数校验、模式 0/1/2 编辑与错误处理
 * `service` — systemd 服务归属记录与 `--cleanup-service` 恢复逻辑
 * `local-ips` — 网卡挂载/回滚、`my_ips`/`my_ip6s` 快照与 `sock_ops` 生命周期

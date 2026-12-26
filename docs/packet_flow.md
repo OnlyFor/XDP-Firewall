@@ -210,7 +210,7 @@ With outbound bypass enabled, the inclusive outbound destination range skips onl
 
 [prog.c](../src/xdp/prog.c) · [prefilter.h](../src/xdp/utils/prefilter.h) · [block.h](../src/xdp/utils/block.h)
 
-Pure SYN means SYN without ACK/RST/FIN. Require options and MSS (length 4, value ≥256). Stop at EOL, skip NOP, validate lengths and reject SACK blocks. Default modern-option check accepts WS (3), SACK permitted (2), TS (10) or TFO. Kind 34 accepts length 2 (request only) or even 6–18 (cookie). Kind 254 with F989 and even 8–20 also marks a cookie. Other well-framed unknown options are skipped. Only cookie form permits data. Malformed scoring ignores both shields.
+Pure SYN means SYN without ACK/RST/FIN. Require options and MSS (length 4, value ≥256). Stop at EOL, skip NOP, validate lengths and reject SACK blocks. Default modern-option check accepts WS (kind 3, length 3), SACK permitted (kind 4, length 2), TS (kind 8, length 10) or TFO. Kind 34 accepts length 2 (request only) or even 6–18 (cookie). Kind 254 with F989 and even 8–20 also marks a cookie. Other well-framed unknown options are skipped. Only cookie form permits data. Malformed scoring ignores both shields.
 
 ```text
 [Stage 5B: TCP Step 2] if (tcp_is_pure_syn(tcph))

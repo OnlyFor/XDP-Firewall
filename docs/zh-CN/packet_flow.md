@@ -210,7 +210,7 @@ NDP 分支外允许 128、129、2 的 code 0，1 的 0–6，3 的 0–1 和 4 �
 
 [prog.c](../../src/xdp/prog.c) · [prefilter.h](../../src/xdp/utils/prefilter.h) · [block.h](../../src/xdp/utils/block.h)
 
-纯 SYN 指置 SYN 且无 ACK/RST/FIN。须带选项和 MSS（长 4，值 ≥256）。遇 EOL 停止，跳过 NOP，检查长度并拒绝 SACK 数据块。默认还需 WS（长 3）、允许 SACK（长 2）、时间戳（长 10）或 TFO。Kind 34 允许长 2（仅请求）或偶数长 6–18（Cookie）。Kind 254 带 F989 且偶数长 8–20 也标记 Cookie。跳过其他长度合法的未知选项。仅 Cookie 形式允许载荷。畸形计分忽略两类护盾。
+纯 SYN 指置 SYN 且无 ACK/RST/FIN。须带选项和 MSS（长 4，值 ≥256）。遇 EOL 停止，跳过 NOP，检查长度并拒绝 SACK 数据块。默认还需 WS（kind 3，长 3）、允许 SACK（kind 4，长 2）、时间戳（kind 8，长 10）或 TFO。Kind 34 允许长 2（仅请求）或偶数长 6–18（Cookie）。Kind 254 带 F989 且偶数长 8–20 也标记 Cookie。跳过其他长度合法的未知选项。仅 Cookie 形式允许载荷。畸形计分忽略两类护盾。
 
 ```text
 [Stage 5B: TCP Step 2] if (tcp_is_pure_syn(tcph))
