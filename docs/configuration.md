@@ -149,6 +149,7 @@ Feature switches and thresholds are in [config.h](../src/common/config.h). Build
 | `ENABLE_IP_RANGE_DROP` | Disabled | Enables Stage 2 static IPv4 CIDR deny trie (`ip_drop_ranges`). |
 | `ALLOW_CACHE_MAX_*` & `OUTBOUND_UDP_UNCONN_*` | 100–240 Mbps | Soft/hard bandwidth ceilings for cached flows and unconnected outbound UDP (raise as needed for high-speed proxies on 1 Gbps links). |
 | `ABUSE_WEIGHT_HALF_SYN` / `ABUSE_WEIGHT_EMPTY_CONN` / `ABUSE_EMPTY_CONN_MAX_ACKED` | `2` / `2` / `16` | Fine-tune `sock_ops` half-SYN and empty/short-reply close scoring. |
+| `ENABLE_PERCPU_LRU` | Disabled | Rate counters are per CPU. Aggregate rates may exceed a single threshold and value storage scales with possible CPUs. Grants, bans, scans, abuse scores and outbound log deduplication remain shared. |
 
 ## Built-In Auto-Tuning & Default Rationale
 
@@ -167,13 +168,13 @@ The `Makefile` reads `MemTotal` from `/proc/meminfo` on the build host and falls
 
 | Subsystem (`src/common/config.h`) | Default values | Why these defaults |
 |---|---|---|
-| **Allow cache soft caps** (`ALLOW_CACHE_MAX_*`) | Flow: `20,000 PPS / 100 Mbps`<br>IP: `30,000 PPS / 200 Mbps` | Keeps normal Web/SSH/proxy flows on Fast Path (leaving headroom for 1 Gbps download ACK PPS) while forcing Stage 7 rescan before a single peer saturates a typical VPS link |
-| **Unconnected outbound UDP** (`OUTBOUND_UDP_UNCONN_*`) | Tier 1: `10k/100M` flow, `12k/120M` IP, `24k/240M` port<br>Tier 2: `20k/200M` IP (2-window confirm, `300s` ban) | Unconnected UDP (`[unconn]`) cannot verify remote peer identity, so bounded Tier 1/2 caps prevent amplification floods through open ephemeral ports; 2-window confirmation prevents single-burst false bans |
+| **Allow cache soft caps** (`ALLOW_CACHE_MAX_*`) | Flow: `20,000 PPS / 100 Mbps`<br>IP: `30,000 PPS / 200 Mbps` | Excess forces a rule rescan. To enforce a rate, configure matching DROP rules. Check ACK rates on high-throughput downloads. |
+| **Unconnected outbound UDP** (`OUTBOUND_UDP_UNCONN_*`) | Tier 1: `10k/100M` flow, `12k/120M` IP, `24k/240M` port<br>Tier 2: `20k/200M` IP (2-window confirm, `300s` ban) | Limits bound unconnected replies. Confirmation requires qualifying excess in consecutive windows with the configured time separation. A burst spanning a boundary alone does not establish confirmation. |
 | **Shared SYN + QUIC Initial** (`TCP_SYN_*`) | Global `2,000 PPS`; Per-IP cold `15`, hard `40`, shield-revoke `200 PPS` (`300s` ban) | Protects listen queues against SYN/QUIC floods while giving shielded peers a wider burst budget; `300s` cooldown is kept separate from scanner bans |
 | **ICMP / ICMPv6** (`ICMP_*`) | Global `200 PPS` × 2 buckets (Echo vs Error/PMTUD); Per-IP `20 PPS`, `ICMP_IP_BLOCK_TIME = 0` | Separate global buckets isolate Ping/Echo floods (`ICMP_ECHO_RL`) from critical ICMP errors such as PMTUD (`ICMP_ERR_RL`: v4 `type 3/11/12`, v6 `type 1–4`); valid NDP is exempt, and drop-only per-IP cap avoids false bans |
-| **Orphan TCP ACK pass** (`TCP_NO_SOCK_PASS_MAX_PPS`) | `100 PPS` global | Lets the kernel emit RST for occasional stale/post-restart connections without charging abuse points; only drops and scores during orphan floods |
+| **Orphan TCP ACK pass** (`TCP_NO_SOCK_PASS_MAX_PPS`) | `100 PPS` global | Eligible orphan ACKs share a budget so the kernel can respond to stale connections. Ineligible or over-budget orphans drop. Scoring also depends on the port and source exemptions. |
 | **Outbound ephemeral range** (`OUTBOUND_PORT_MIN..MAX`) | `42000–43999` (`2,000` ports), shield `300s` | Reserve the full range for outbound sockets. Set `OUTBOUND_BYPASS_ALLOW_IP_TIME = 0` to disable outbound shields. Check port capacity under load. The helper sets `tcp_tw_reuse=1` and `tcp_timestamps=1` by default but provides no fixed reuse deadline. |
-| **Port scan & abuse presets** (`PORT_SCAN_*`, `ABUSE_PROFILE`) | `3` distinct ports / `600s`; `balanced` `10` pts / `60s` → `1,800s` ban (`relaxed` `600s`, `strict` `3,600s`) | Ignores 1–2 port noise; `1,800s`–`3,600s` outlasts typical two-stage internet scanner & botnet retry cycles while keeping `relaxed` (`600s`) quick to self-heal |
+| **Port scan & abuse presets** (`PORT_SCAN_*`, `ABUSE_PROFILE`) | `3` distinct ports / `600s`; `balanced` `10` pts / `60s` → `1,800s` ban (`relaxed` `600s`, `strict` `3,600s`) | Scan history and abuse scores are separate. Check shared-address traffic and health checks before choosing a stricter profile. |
 
 ### Automatic Coupling, Adaptation & Log Behaviors
 

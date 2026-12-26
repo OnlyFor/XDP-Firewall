@@ -36,16 +36,16 @@ Stage 2 在任何 socket 豁免和缓存查询之前检查活跃封禁。封禁�
 
 ## TCP、UDP 与 ICMP 防护设计差异
 
-由于三种协议在连接状态、四层端口与防伪造能力上存在本质差异，各自采用不同的防护粒度与设计策略：下表假定使用默认守卫、符合缓存条件且缓存时长为正的服务 ALLOW 规则，并且状态写入成功。
+下表按协议对比防护行为，假定使用默认守卫、符合缓存条件且缓存时长为正的服务 ALLOW 规则，并且状态写入成功。
 
 | 维度 | TCP（有连接、可验证握手） | UDP（无连接、易伪造源 IP） | ICMP / ICMPv6（控制与诊断，无四层端口） |
 |---|---|---|---|
-| **Stage 4–6 前置过滤** | `TCP_JUNK_PORTS`、非法 flags、SYN+ACK 反射、`TCP_SYN_SPOOF_SPORTS`、纯 SYN 选项（MSS + 现代选项）与 TFO 校验 | `UDP_JUNK_PORTS`、`UDP_AMP_SPORTS` / `UDP_AMP_PRIV_SPORTS`（反射放大源端口）、UDP 443 QUIC v1/v2 与 UDP 51820 WireGuard 首部粗筛 | Stage 4 边界校验、NDP（`ENABLE_NDP_FILTER`：放行合法 RA/NS/NA、丢弃非本机 NS）、**全局非 NDP ICMP 双桶独立限速**（各 `200 PPS`：**Echo/普通类** `ICMP_ECHO_RL` 与 **Error/PMTUD 类** `ICMP_ERR_RL`（v4 `type 3/11/12`、v6 `type 1–4`）分离计桶） |
+| **Stage 4–6 前置过滤** | `TCP_JUNK_PORTS`、非法 flags、SYN+ACK 反射、`TCP_SYN_SPOOF_SPORTS`、纯 SYN 选项（MSS + 现代选项）与 TFO 校验 | `UDP_JUNK_PORTS`、`UDP_AMP_SPORTS` / `UDP_AMP_PRIV_SPORTS`（反射放大源端口）、UDP 443 QUIC v1/v2 与 UDP 51820 WireGuard 首部粗筛 | Stage 4 边界校验、NDP（`ENABLE_NDP_FILTER`：放行合法 RA/NS/NA、启用本机过滤时检查 NS 目标）、**全局非 NDP ICMP 双桶独立限速**（各 `200 PPS`：**Echo/普通类** `ICMP_ECHO_RL` 与 **Error/PMTUD 类** `ICMP_ERR_RL`（v4 `type 3/11/12`、v6 `type 1–4`）分离计桶） |
 | **单 IP / 握手限速** | 纯 SYN（全局 2k PPS + 单 IP 冷 15 / 热 40 / 撤盾 200 PPS） | 仅 **QUIC Initial**（`>=1200 B`）与 TCP 纯 SYN 共享同一套全局/单 IP 握手限速 | Stage 7 独立 `ENABLE_ICMP_IP_RL`（单 IP 默认 `20 PPS`，`ICMP_IP_BLOCK_TIME = 0` 只丢不封，豁免 NDP 与显式 `src_ip` 白名单） |
-| **入站缓存与 IP 护盾** | 建连后签发 `map_allow`（5 元组）**+ `map_allow_ip` 入站 IP 护盾**（放宽 SYN 放行上限 15→40 PPS 并豁免 `HALF_SYN`/孤儿计分；不豁免 `PORT_SCAN`/`JUNK_PORTS`/畸形包/空连） | 开放端口仅签发 `map_allow`（5 元组）+ `udp_id` 失效令牌，**永不签发全局 IP 护盾** | **永不进缓存、永不签发 IP 护盾**（无四层端口，且缓存会绕过 `ICMP_IP_RL` 及按 `type/code` 区分的规则如拒 ping + 放 PMTUD） |
-| **出站旁路** | 已建立/TIME_WAIT 查 4 元组 socket，授予 **300s `outbound` IP 护盾** | **Connected UDP**：300s `outbound` 护盾；**Unconnected UDP（`[unconn]`）**：**不授护盾**，走独立 Tier 1/2 限速 | **不走** TCP/UDP 出站旁路；白名单模式下需在末尾 DROP 前显式放行 PMTUD（v4 `type 3 code 4`、v6 `type 2`） |
-| **`sock_ops` 与 socket 校验** | `sock_ops`（半连接退分、空连/444 计分、出站护盾预热）+ `bpf_skc_lookup_tcp`（孤儿 ACK 预算与 SYN Cookie） | 无 `sock_ops`；`bpf_sk_lookup_udp` 判断本机监听存在性（未监听端口喂给 `PORT_SCAN`） | **不适用**（无传输层 socket 或端口，不参与 `PORT_SCAN`） |
-| **跨协议共享防护** | 与 UDP 共享 Stage 2 `map_block`、跨协议 `PORT_SCAN`（最近 2 端口）、综合 `map_abuse` | 同左；任何封禁同时吊销 TCP 入站护盾与 UDP `udp_id` | 共享 Stage 2 `map_block`（已封源 IP 的 ICMP 直接丢弃）与 Stage 7 规则（`icmp_type`/`icmp_code` 双栈共用数值，需用 `dst_ip`/`dst_ip6` 拆分） |
+| **入站缓存与 IP 护盾** | 已建立连接上符合条件的 ACK 签发 `map_allow`（5 元组）**+ `map_allow_ip` 入站 IP 护盾**（放宽 SYN 放行上限 15→40 PPS 并豁免 `HALF_SYN`/孤儿计分；不豁免 `PORT_SCAN`/`JUNK_PORTS`/畸形包/空连） | 开放端口仅签发 `map_allow`（5 元组）+ `udp_id` 失效令牌，**永不签发全局 IP 护盾** | **永不进缓存、永不签发 IP 护盾**（无四层端口，且缓存会绕过 `ICMP_IP_RL` 及按 `type/code` 区分的规则如拒 ping + 放 PMTUD） |
+| **出站旁路** | 符合条件的 TCP socket 命中可刷新 300 秒 `outbound` 护盾。SYN+ACK 重传的特殊返回分支跳过刷新。 | 已连接 UDP 可刷新护盾。未连接 UDP（`[unconn]`）受 Tier 1/2 限制，不签发护盾。 | 不走 TCP/UDP 旁路。白名单模式下需在末尾 DROP 前放行 PMTUD（IPv4 type 3 code 4、IPv6 type 2）。 |
+| **`sock_ops` 与 socket 校验** | `sock_ops`（半连接退分、空连或短回复断连计分、出站护盾预热）+ `bpf_skc_lookup_tcp`（孤儿 ACK 预算与 SYN Cookie） | 无 `sock_ops`；`bpf_sk_lookup_udp` 判断本机监听存在性（未监听端口喂给 `PORT_SCAN`） | **不适用**（无传输层 socket 或端口，不参与 `PORT_SCAN`） |
+| **共享状态** | 同一地址族内 TCP 与 UDP 共享源封禁、`PORT_SCAN` 历史与 `map_abuse` 积分。 | 新增或延长自动封禁时撤销 TCP 双向护盾和 UDP `udp_id`。 | Stage 2 源封禁也覆盖 ICMP。`icmp_type` 和 `icmp_code` 使用数值，需要区分地址族时用 `dst_ip` 或 `dst_ip6`。 |
 
 ## TCP 握手策略
 
@@ -181,7 +181,7 @@ Stage 4 将回显与错误/PMTUD 的全局预算分开。Stage 7 执行动态规
 
 * **被动握手退分（`BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB`）**：内核完成三次握手后最多退还 `2` 分（1 次待退 SYN 积分；IPv4-mapped IPv6 对端记入 IPv4 积分表），保持畸形/孤儿分、计分窗口与 SYN 冷却不变，且永不借此授予流缓存或 IP 护盾。在 `src/common/config.h` 中将 `ABUSE_WEIGHT_HALF_SYN` 设为 `0` 仅关闭半连接计分，不影响其余 `sock_ops` 功能。
 * **被动连接关闭（`BPF_SOCK_OPS_STATE_CB` → `BPF_TCP_CLOSE`）** — 默认对 `bytes_received == 0` 或 `bytes_acked <= 16` 的连接按源每 2s 最多记 `+2` 分。有实际收发时最多退还 2 分待退断连积分。达到阈值时，回调吊销入站信任和 `udp_id`。后续符合条件的报文到达 Stage 7.5A 且积分仍达标时才可能写入封禁表。
-  * 短回复和健康检查也可能满足条件。回调无法识别具体应用层拒绝原因。设 `ABUSE_EMPTY_CONN_MAX_ACKED=0` 仅统计零接收断连，或设 `ABUSE_WEIGHT_EMPTY_CONN=0` 关闭断连计分。
+  * 短回复和健康检查也可能满足条件。回调无法识别具体应用层拒绝原因。设 `ABUSE_EMPTY_CONN_MAX_ACKED=0` 仅统计零接收断连，或设 `ABUSE_WEIGHT_EMPTY_CONN=0` 关闭断连计分。`bytes_received` 表示本机 socket 收到的数据量，`bytes_acked` 表示本机发出且已被对端确认的数据量。即使客户端发来请求，连接仍可能满足短回复条件。调参前应核对正常响应大小和探测行为。
 * **主动出站护盾预热（`BPF_SOCK_OPS_ACTIVE_ESTABLISHED_CB`）**：本机主动建连成功时顺手刷新对端 `outbound` 护盾。
 
 异常积分不逐点打日志，每个包仅对应一个最终判决（例如在默认 `balanced` 档位下，来自可计分新源在同一窗口内的 4 个非法 QUIC 包，前 3 个在 UDP 层记 `QUIC_INVALID`，第 4 个成功升级封禁时在 FILTER 层记 `ABUSE_STRIKE`；写入失败则进入 250 ms 退避记 `ABUSE_STRIKE_FAILED`）。
@@ -226,7 +226,7 @@ Stage 4 将回显与错误/PMTUD 的全局预算分开。Stage 7 执行动态规
 
 ## 核心数据面工程设计
 
-* **双缓冲** — 用户态填充 `map_filters` 非活跃区，清空对应 `map_filter_stats` 后切换 `map_policy`。每区 `MAX_FILTERS` 项。扫描前后 `policy_generation()` 不符时，在延迟或普通判决之前按 `POLICY_SWITCH` 丢弃。仅在最终缓存检查时发现不符则跳过插入。
+* **双缓冲** — 用户态填充 `map_filters` 非活跃区，清空对应 `map_filter_stats` 后切换 `map_policy`。每区 `MAX_FILTERS` 项。扫描前后 `policy_generation()` 不符时，在延迟或普通判决之前按 `POLICY_SWITCH` 丢弃。仅在最终缓存检查时发现不符则跳过插入。`map_filters` 与逐 CPU 的 `map_filter_stats` 各有 `2 * MAX_FILTERS` 个槽位。`BPF_F_RDONLY_PROG` 禁止 BPF 写入 `map_filters` 和 `map_policy` 中的单个选择器。计数器由数据面更新。
 * **`O(1)` 瞬时吊销全流缓存与防 ABA 令牌（`map_ban_guard` / `udp_id` / `ALLOW_GENERATION_BUSY`）**：`map_ban_guard` 故意采用非 LRU 的普通 `BPF_MAP_TYPE_HASH`，保证单 IP 封禁写锁永不被 LRU 驱逐；UDP 缓存绑定 64 位单调递增的 `udp_id` 令牌防止同一代内 ABA 复用，TCP 缓存以 `ALLOW_GENERATION_BUSY` 哨兵 + acquire/release 语义原子发布。自动封禁新增或延长时，`revoke_banned_peer()` 只需 O(1) 删除 `map_allow_ip`/`map_allow_ip6` 对应表项并将该来源记录中的 `udp_id` 字段置零（默认共享计数构建位于 `map_ip_stats`/`map_ip6_stats` 内，开启 `ENABLE_PERCPU_LRU` 时位于独立 `map_udp_id`/`map_udp_id6` 中），该 IP 的全部已缓存 5 元组瞬间失效，无需扫描 `map_allow`。
 * **引用报头** — Stage 4 检查 ICMP 错误（IPv4 `type 3/11/12`、IPv6 `type 1–4`）内层源地址与协议。对 `ihl == 5` 的 IPv4 和直接携带 TCP/UDP 的 IPv6，检查 TCP/UDP 端口非零。引用中也允许 IPv6 分片头 `44`。这些一致性检查无法验证错误消息的真实性。
 * **`.rodata.cfg` JIT 常量折叠与热端口快路径**：最多 4 个本机 IPv4/IPv6 与 ARP/NDP 开关冻结在 `.rodata.cfg`，在 BPF JIT 期常量折叠实现 **0 次 map lookup**（超 4 个地址才回落只读溢出表）；`HOT_TCP_PORTS`（80/443/8443）与 `HOT_UDP_PORTS`（443/8443）短路跳过 `JUNK_PORTS` 查表；`is_udp_amp_port()` 编译期折叠最大端口上界，高于上界直接跳过 out-of-line 查表。
@@ -245,7 +245,7 @@ Stage 4 将回显与错误/PMTUD 的全局预算分开。Stage 7 执行动态规
 
 ### BPF 循环选型
 
-[`Makefile`](../../Makefile) 要求构建主机内核 ≥ 5.18（`BPF_CPU=v4` 要求 Linux 6.6+）；指令集与规则循环方式是相互独立的构建选项：
+[`Makefile`](../../Makefile) 要求构建主机内核 ≥ 5.18（`BPF_CPU=v4` 要求 Linux 6.6+）；指令集与规则循环方式是相互独立的构建选项。v4 构建面向 Clang 18 及以上版本。对象 BTF 描述全局辅助函数签名。下表的内核 BTF 要求针对 `bpf_for` 循环支持。
 
 | 目标内核 | 规则循环构建配置 |
 | --- | --- |

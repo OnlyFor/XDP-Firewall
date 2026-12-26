@@ -46,7 +46,7 @@
 ```
 
 * **纯用户态、独立基线**：维护独立于 `stats_per_second` 与 `stdout_update_time` 的增量快照（0 BPF 改动、0 新增 Map）。
-* **窗口汇总** — 完整记录中的 `pass`（`Allowed + Passed`）、`drop`、`rx_pass_b`、`rx_drop_b`、`bans_applied` 及 `drops` 各原因可跨行累加。`bans_active` 与 `ban_cap_pct` 是占用快照。`top_drop` 按丢弃增量降序列出最多 `STATS_FILTER_TOP_N`（默认 `8`）条规则，同值按从 1 开始的编号升序排列。未列出不代表零次。
+* **窗口汇总** — 完整记录中的 `pass`（`Allowed + Passed`）、`drop`、`rx_pass_b`、`rx_drop_b`、`bans_applied` 及 `drops` 各原因可跨行累加。`bans_active` 与 `ban_cap_pct` 是占用快照。`top_drop` 按丢弃增量降序列出最多 `STATS_FILTER_TOP_N`（默认 `8`）条规则，同值按从 1 开始的编号升序排列。未列出不代表零次。规则编号对应配置位置。跨策略比较 `top_drop` 时，先按内容确认是同一条规则再汇总。汇总记录不含 `Logs dropped`，需另查实时统计判断环形缓冲区预留失败情况。
 * **写入时机** — 启用后，守护进程在应用已通过校验的重载之前和正常退出时尝试写入，即使规则不变也如此。周期写入失败后等待 30s 重试。模式 0 的 CLI 直接编辑不会请求提前写入。切换规则表可能丢失旧表尚未记录的单规则增量，全局 `map_stats` 计数持续累积。规则快照读取失败时可能省略 `top_drop`。
 * **轮转与归档**：`other/xdpfw.logrotate` 仅轮转 `/var/log/xdpfw.log`。由于每次刷盘均以 `O_APPEND` 打开 `stats.log` 并在写入后立即关闭，如需归档、`mv` 或外部轮转（如单独配置 `logrotate`）直接操作即可，无需 `copytruncate` 也无需重启服务。
 

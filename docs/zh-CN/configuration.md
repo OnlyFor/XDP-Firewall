@@ -149,6 +149,7 @@ filters = (
 | `ENABLE_IP_RANGE_DROP` | 关闭 | 开启 Stage 2 静态 IPv4 CIDR 拦截树（`ip_drop_ranges`）。 |
 | `ALLOW_CACHE_MAX_*` 与 `OUTBOUND_UDP_UNCONN_*` | 100–240 Mbps | 入站缓存与未连接出站 UDP 的软/硬带宽上限（1G 口跑高速代理可按需调高）。 |
 | `ABUSE_WEIGHT_HALF_SYN` / `ABUSE_WEIGHT_EMPTY_CONN` / `ABUSE_EMPTY_CONN_MAX_ACKED` | `2` / `2` / `16` | 微调 `sock_ops` 半连接与空连/短回包断连计分。 |
+| `ENABLE_PERCPU_LRU` | 关闭 | 按 CPU 独立计速，跨核合计可高于单个阈值，值存储随可能 CPU 数增加。授权、封禁、扫描、异常积分与出站日志去重仍共享。 |
 
 ## 内置自动策略与默认值设计理念
 
@@ -167,13 +168,13 @@ filters = (
 
 | 子系统（`src/common/config.h`） | 默认值 | 设计依据 |
 |---|---|---|
-| **入站缓存软上限**（`ALLOW_CACHE_MAX_*`） | 单流：`20,000 PPS / 100 Mbps`<br>单 IP：`30,000 PPS / 200 Mbps` | 让常规 Web/SSH/代理流稳定走 Fast Path 快路径（并为 1 Gbps 下载产生的密集 ACK PPS 留余量），同时在单源打满 VPS 带宽前强制回落 Stage 7 重扫 |
-| **未连接出站 UDP**（`OUTBOUND_UDP_UNCONN_*`） | Tier 1：单流 `10k/100M`、单 IP `12k/120M`、单端口 `24k/240M`<br>Tier 2：单 IP `20k/200M`（双窗口确认，封 `300s`） | 未连接 UDP（`[unconn]`）无法验证远端身份，需通过两级有界限速防反射洪水；默认双窗口确认可避免单秒突发误封 |
+| **入站缓存软上限**（`ALLOW_CACHE_MAX_*`） | 单流：`20,000 PPS / 100 Mbps`<br>单 IP：`30,000 PPS / 200 Mbps` | 超限会触发规则重扫。要执行限速丢包，需配置相应 DROP 规则。高速下载还应检查 ACK 包速率。 |
+| **未连接出站 UDP**（`OUTBOUND_UDP_UNCONN_*`） | Tier 1：单流 `10k/100M`、单 IP `12k/120M`、单端口 `24k/240M`<br>Tier 2：单 IP `20k/200M`（双窗口确认，封 `300s`） | 限制未连接回包。确认要求连续窗口内出现符合条件的超限，且满足配置的时间间隔。仅跨越窗口边界不足以确认。 |
 | **共享 SYN + QUIC Initial**（`TCP_SYN_*`） | 全局 `2,000 PPS`；单 IP 冷 `15` / 硬 `40` / 撤盾 `200 PPS`（封 `300s`） | 保护监听队列抗 SYN/QUIC 洪水，同时给已持护盾的正常来源更大突发额度；突发限速 `300s` 冷静期独立于扫描封禁 |
 | **ICMP / ICMPv6**（`ICMP_*`） | 全局双桶各 `200 PPS`（Echo 桶 vs Error/PMTUD 桶）；单 IP `20 PPS`，`ICMP_IP_BLOCK_TIME = 0` | 全局双桶隔离 Ping/Echo 洪水（`ICMP_ECHO_RL`）与关键控制错误报文（`ICMP_ERR_RL`：v4 `type 3/11/12`、v6 `type 1–4`），避免 Ping 洪水饿死 PMTUD；合法 NDP 完全豁免，单 IP 默认只丢不封防误伤 |
-| **孤儿 TCP ACK 透传**（`TCP_NO_SOCK_PASS_MAX_PPS`） | 全局 `100 PPS` | 允许内核为偶发旧连接/服务重启后的残余 ACK 回 RST 温和纠偏（且不扣异常分），仅在超预算的洪水期才丢包计分 |
+| **孤儿 TCP ACK 透传**（`TCP_NO_SOCK_PASS_MAX_PPS`） | 全局 `100 PPS` | 符合条件的孤儿 ACK 共用预算，便于内核响应旧连接。不符合条件或超预算的孤儿包会被丢弃，计分还取决于端口与源豁免。 |
 | **出站临时端口段**（`OUTBOUND_PORT_MIN..MAX`） | `42000–43999`（`2,000` 个端口），出站护盾 `300s` | 整个区间应留给出站 socket。设 `OUTBOUND_BYPASS_ALLOW_IP_TIME = 0` 可禁用出站护盾。请按实际负载验证端口容量。辅助脚本默认设置 `tcp_tw_reuse=1` 和 `tcp_timestamps=1`，无法保证固定的复用时间。 |
-| **端口扫描与异常积分预设**（`PORT_SCAN_*`、`ABUSE_PROFILE`） | `3` 个不同端口 / `600s`；`balanced` `10` 分 / `60s` 封 `1,800s`（`relaxed` `600s`，`strict` `3,600s`） | 忽略单端口与双端口交替噪音；`1,800s`–`3,600s` 可覆盖公网两阶段扫描与僵尸网络重试周期，同时保留 `relaxed`（`600s`）便于初期观察快速自愈 |
+| **端口扫描与异常积分预设**（`PORT_SCAN_*`、`ABUSE_PROFILE`） | `3` 个不同端口 / `600s`；`balanced` `10` 分 / `60s` 封 `1,800s`（`relaxed` `600s`，`strict` `3,600s`） | 扫描历史与异常积分分开维护。切换到更严格的档位前应检查共享地址流量与健康检查。 |
 
 ### 自动联动、自适应与日志输出机制
 
