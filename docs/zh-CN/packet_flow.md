@@ -138,7 +138,7 @@ ICMPv4 允许类型 0 和 8 的代码 0、类型 3 的代码 0–15、类型 11 
       │     └── if (inner.ihl==5 && inner.proto∈{TCP,UDP} && (!inner_ports[0] || !inner_ports[1]))
       │           └── XDP_DROP [DROP_ICMP4_INVALID]
       ├── #ifdef ENABLE_ICMP_GLOBAL_RL
-      │     if (icmp_global_rl_check(now, is_err) > ICMP_GLOBAL_MAX_PPS /*200*/ && !is_trusted_src4(saddr))
+      │     if (icmp_global_rl_check(now, is_err) > ICMP_GLOBAL_MAX_PPS /*200*/ && (#ifdef ENABLE_FILTERS: !is_trusted_src4(saddr)))
       │       └── XDP_DROP [DROP_ICMP_ERR_RL / DROP_ICMP_ECHO_RL]
       └── #ifdef ENABLE_ICMP_IP_RL ──► *is_non_ndp_icmp = 1 ──► XDP_CONTINUE
 ```
@@ -173,7 +173,7 @@ NDP 分支外允许 128、129、2 的 code 0，1 的 0–6，3 的 0–1 和 4 �
             │     └── if (inner.nexthdr∈{TCP,UDP} && (l4_len<52 || out_of_bounds || !ports[0] || !ports[1]))
             │           └── XDP_DROP [DROP_ICMP6_INVALID]
             ├── #ifdef ENABLE_ICMP_GLOBAL_RL
-            │     if (icmp_global_rl_check(now, type<=4) > ICMP_GLOBAL_MAX_PPS /*200*/ && !is_trusted_src6(src_ip6))
+            │     if (icmp_global_rl_check(now, type<=4) > ICMP_GLOBAL_MAX_PPS /*200*/ && (#ifdef ENABLE_FILTERS: !is_trusted_src6(src_ip6)))
             │       └── XDP_DROP [DROP_ICMP_ERR_RL / DROP_ICMP_ECHO_RL]
             └── #ifdef ENABLE_ICMP_IP_RL ──► *is_non_ndp_icmp = 1 ──► XDP_CONTINUE
 ```
@@ -296,16 +296,19 @@ UDP 长度可小于四层长度。放大源端口检查先于垃圾目的端口�
 │           └── XDP_DROP [DROP_UDP_WG_INVALID]
 │
 └── XDP_CONTINUE ──► prog.c set src_port / dst_port / has_l4_ports=1
-                   ──► 打包 l4_meta ──► barrier_var(l4_meta) ──► 提取端口/协议/握手类型/has_l4_ports
 ```
 
 ## Fast Path A · 出站套接字
 
 [prog.c](../../src/xdp/prog.c) · [outbound.h](../../src/xdp/utils/outbound.h)
 
-在当前网络命名空间查找，读取状态后释放 socket 引用。启用 TCP 垃圾过滤时，带 CWR 或 AE 的 SYN+ACK 必须匹配 socket。只有走此检查的 ESTABLISHED 重传提前返回，跳过护盾与日志。常规路径新建 300 秒护盾或在剩余不足一半时续期，写后复查封禁。
+Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS` 时，入口先打包 `l4_meta`（ICMP/ICMPv6 端口为零且 `has_l4_ports=0`；关闭 `ENABLE_FILTERS` 时不编译此步骤）并解包供本阶段使用的标量，再进入 Fast Path A。在当前网络命名空间查找，读取状态后释放 socket 引用。启用 TCP 垃圾过滤时，带 CWR 或 AE 的 SYN+ACK 必须匹配 socket。只有走此检查的 ESTABLISHED 重传提前返回，跳过护盾与日志。常规路径新建 300 秒护盾或在剩余不足一半时续期，写后复查封禁。
 
 ```text
+[Stage 7 公共入口] (#ifdef ENABLE_FILTERS: TCP / UDP / ICMP / ICMPv6 汇合)
+└── (#if ENABLE_ALLOW_CACHE || ENABLE_OUTBOUND_BYPASS: barrier_var(tcph/udph))
+    ──► 打包 l4_meta ──► barrier_var(l4_meta) ──► 提取端口 / 协议 / handshake_proto / has_l4_ports
+
 [Fast Path A] (#ifdef ENABLE_OUTBOUND_BYPASS)
 ├── outbound_match = is_local_outbound_flow()
 │     ├── TCP/UDP && IS_OUTBOUND_PORT(dport) /*42000..43999*/ ? lookup : NONE
@@ -435,7 +438,7 @@ UDP 长度可小于四层长度。放大源端口检查先于垃圾目的端口�
 [Stage 7.5A: check_allow_guards()]
 ├── if (explicit_src_allow)
 │     ├── (#ifdef ENABLE_ABUSE_EMPTY_CONN) abuse_refund_empty(..., 65535)
-│     ├── if (is_pure_syn) ──► retire_syn_allow_cache()
+│     ├── (#if ENABLE_ALLOW_CACHE && ENABLE_TCP_INBOUND_SOCK_CHECK) if (is_pure_syn) ──► retire_syn_allow_cache()
 │     └── return XDP_CONTINUE
 │
 ├── check_handshake_icmp_rl()
@@ -449,7 +452,7 @@ UDP 长度可小于四层长度。放大源端口检查先于垃圾目的端口�
 │     └── if (is_non_ndp_icmp && icmp_ip_rl_check4/6() > 20)
 │           └── (ICMP_IP_BLOCK_TIME>0 ? block_src_with_log_ex(..., BAN_DEFAULT) : noop) ──► XDP_DROP [DROP_ICMP_IP_RL]
 │
-├── if (is_pure_syn) ──► retire_syn_allow_cache()
+├── (#if ENABLE_ALLOW_CACHE && ENABLE_TCP_INBOUND_SOCK_CHECK) if (is_pure_syn) ──► retire_syn_allow_cache()
 │
 └── if (ENABLE_ABUSE_EMPTY_CONN && abuse_pending_ban())
       └── if (abuse_drop(..., weight=0, is_syn=0, ignore_shield=1)) ──► XDP_DROP [DROP_ABUSE_STRIKE / DROP_ABUSE_STRIKE_FAILED]
@@ -493,10 +496,10 @@ UDP 长度可小于四层长度。放大源端口检查先于垃圾目的端口�
 ```text
 [Stage 7.6]
 ├── if (rule.matched)
-│     ├── will_cache = (allow_time>0 && has_l4_ports && !handshake_proto && !allow_over_rate && guard_mode==NORMAL)
-│     ├── if (will_cache && generation == policy_generation())
-│     │     └── allow_cache_insert4/6() ──► insert_cached_tuple()
-│     └── if (rule.log>0 && guard_mode∈{NORMAL, PASS_ONLY} && ((cached && TCP) || sample_allow_log()))
+│     ├── (#ifdef ENABLE_ALLOW_CACHE) will_cache = (allow_time>0 && has_l4_ports && !handshake_proto && !allow_over_rate && guard_mode==NORMAL)
+│     │     └── if (will_cache && generation == policy_generation())
+│     │           └── allow_cache_insert4/6() ──► insert_cached_tuple()
+│     └── (#ifdef ENABLE_FILTER_LOGGING) if (rule.log>0 && guard_mode∈{NORMAL, PASS_ONLY} && ((cached && TCP) || sample_allow_log()))
 │           └── barrier_var(l4_meta) ──► 解包 src_port/dst_port/protocol ──► log_filter_msg(..., FILTER_LOG_FLAG_RULE_SNAPSHOT | FILTER_LOG_FLAG_RULE_ALLOW, cached?allow_time:0)
 ├── if (guard_mode == ALLOW_GUARD_ORPHAN_ACK)  ──► XDP_PASS [PASS_TCP_ORPHAN_ACK]
 ├── if (guard_mode == ALLOW_GUARD_NO_LISTENER) ──► XDP_PASS [PASS_CLOSED_PORT]
@@ -576,19 +579,19 @@ UDP 长度可小于四层长度。放大源端口检查先于垃圾目的端口�
 
 ```text
 [sock_ops] xdpfw_sockops(skops)
-├── accept PASSIVE_ESTABLISHED_CB / ACTIVE_ESTABLISHED_CB / STATE_CB(args[1]==BPF_TCP_CLOSE), else return 1
-├── AF_INET / ::ffff:a.b.c.d → 合并 IPv4 路径，原生 AF_INET6 → IPv6 路径
+├── accept PASSIVE_ESTABLISHED_CB (HALF_SYN || EMPTY_CONN) / ACTIVE_ESTABLISHED_CB (OUTBOUND_ALLOW_IP_SHIELD) / STATE_CB(CLOSE, EMPTY_CONN), else return 1
+├── AF_INET / ::ffff:a.b.c.d → 合并 IPv4 路径，原生 AF_INET6 (#ifdef ENABLE_IPV6) → IPv6 路径
 ├── if (is_non_blockable_src4/6(remote_ip)) ──► return 1
 └── dispatch ──► sockops_handle_peer(skops, is_v6, key, event)
       ├── if (SOCKOPS_EVENT_PASSIVE_ESTAB)
-      │     ├── bpf_sock_ops_cb_flags_set(..., BPF_SOCK_OPS_STATE_CB_FLAG)
-      │     └── abuse_refund_syn_impl()
-      ├── else if (SOCKOPS_EVENT_ACTIVE_ESTAB)
+      │     ├── (#ifdef ENABLE_ABUSE_EMPTY_CONN) bpf_sock_ops_cb_flags_set(..., BPF_SOCK_OPS_STATE_CB_FLAG)
+      │     └── (#ifdef ENABLE_ABUSE_HALF_SYN) abuse_refund_syn_impl()
+      ├── else if (SOCKOPS_EVENT_ACTIVE_ESTAB) (#ifdef ENABLE_OUTBOUND_ALLOW_IP_SHIELD)
       │     └── touch_outbound_shield()
-      └── else if (SOCKOPS_EVENT_CLOSE)
+      └── else if (SOCKOPS_EVENT_CLOSE) (#ifdef ENABLE_ABUSE_EMPTY_CONN)
             └── abuse_empty_conn_impl(..., sockops_had_real_exchange(skops))
-                  ├── if (bytes_received > 0 && bytes_acked > 16) ──► abuse_refund_empty(..., 2) → return
-                  ├── if (is_trusted_src4/6(key)) ──► return (不记空连分、不撤盾)
+                  ├── if (bytes_received > 0 && (ABUSE_EMPTY_CONN_MAX_ACKED == 0 || bytes_acked > ABUSE_EMPTY_CONN_MAX_ACKED /*16*/)) ──► abuse_refund_empty(..., 2) → return
+                  ├── (#ifdef ENABLE_FILTERS) if (is_trusted_src4/6(key)) ──► return (不记空连分、不撤盾)
                   └── else ──► abuse_strike_update(..., kind=2, +2, 2s cooldown)
-                        └── score >= threshold ──► clear inbound.expires + revoke_udp_admission()
+                        └── score >= threshold ──► clear inbound.expires + (#ifdef ENABLE_ALLOW_CACHE: revoke_udp_admission())
 ```

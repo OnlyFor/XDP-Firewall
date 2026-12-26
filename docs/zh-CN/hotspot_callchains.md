@@ -71,16 +71,16 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 
 `pack_ports_proto` 本身仅打包低 40 位：位 0 放源端口、位 16 放目的端口、位 32 放协议。socket 与缓存键使用网络序端口。封禁路径使用主机序端口，位 40 起存长度，位 56 起存标志。IPv6 将秒数、原因和 PPS 压入 24/8/32 位，秒数和 PPS 饱和截断。`init_sock_tuple4/6` 填充所选地址族，`init_allow_key4/6` 先清空整个键再填充。
 
-进入 Stage 7 时，`xdp_prog_eval` 将低 40 位与其余 L4 标志打包进局部 `u64 l4_meta`，让它们在跨辅助函数调用时保持在单个寄存器/栈槽中，避免逐字段溢出。`l4_meta` 仅在 Stage 7 局部使用，不写入 Map，也不改变元组 Key、日志结构体或用户态 ABI：
+进入 Stage 7 时，`xdp_prog_eval` 将低 40 位与其余 L4 标志打包进局部 `u64 l4_meta`，引导编译器尽量以单个标量维持其生命周期，避免跨辅助函数调用时逐字段溢出。`l4_meta` 仅在 Stage 7 局部使用，不写入 Map，也不改变元组 Key、日志结构体或用户态 ABI：
 
 | 位范围 | 字段 | 含义 |
 |---|---|---|
 | 0–15 | `src_port` | 网络字节序源端口 |
 | 16–31 | `dst_port` | 网络字节序目的端口 |
 | 32–39 | `protocol` | L4 协议 |
-| 40–47 | `handshake_proto` | 纯 SYN、QUIC Initial 或 `0` |
+| 40–47 | `handshake_proto` | 纯 SYN（不依赖 `ENABLE_TCP_JUNK_FILTER`）、QUIC Initial（依赖 `ENABLE_UDP_JUNK_FILTER` + `ENABLE_QUIC_PREFILTER`）或 `0` |
 | 48 | `has_l4_ports` | 是否解析出有效 L4 端口 |
-| 49 | `is_non_ndp_icmp` | 是否为非 NDP ICMP |
+| 49 | `is_non_ndp_icmp` | 需要进行单 IP 限速的非 NDP ICMP 标记（仅在 `ENABLE_ICMP_IP_RL` 下置位） |
 | 50–63 | — | 当前未使用 |
 
 | `cache_request` 模式（位 40 起） | 调用方 | 当前代有效元组 |
@@ -121,14 +121,14 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 
 #### 编译器屏障（`barrier_var`）与生命周期控制
 
-Stage 7 在规则循环外部放置了四处 `barrier_var()` 编译器屏障，用于约束寄存器分配并收敛验证器状态。`barrier_var()` 纯属编译器层面约束——不提供 CPU 内存序、互斥或原子性保证，也不增加逐规则循环开销（`bpf_loop` 仍沿用原有的回调上下文及报文指针重载逻辑）：
+在 `ENABLE_FILTERS` 内，Stage 7 在规则循环外部为 `l4_meta` 与 `rule.bank` 放置了四处 `barrier_var()` 编译器屏障（另加上入口处受 `ENABLE_ALLOW_CACHE || ENABLE_OUTBOUND_BYPASS` 控制的 `tcph`/`udph` 两处指针屏障，默认 `USE_BPF_FOR` 共 6 处、`bpf_loop` 共 5 处源码位置）。`barrier_var()` 纯属编译器层面约束——不提供 CPU 内存序、互斥或原子性保证，也不增加逐规则循环开销（`bpf_loop` 仍沿用原有的回调上下文及报文指针重载逻辑）：
 
 | 位置 | 对象 | 目的 |
 |---|---|---|
-| Stage 7 入口 | `l4_meta` | 限制入口 L4 元数据被 LLVM 重新拆散并逐字段溢出到栈上 |
+| Stage 7 入口（`ENABLE_FILTERS`） | `l4_meta` | 限制入口 L4 元数据被 LLVM 重新拆散并逐字段溢出到栈上 |
 | `bpf_for` 循环之前（仅 `USE_BPF_FOR`） | `rule.bank` | 在进入迭代器前固定规则 bank 偏移，改善循环入口的验证器状态 |
-| 动态规则 DROP 提前返回之后 | `l4_meta` | 跨规则循环后重新提取 `check_allow_guards()` 所需的 L4 元数据 |
-| ALLOW 日志执行分支内 | `l4_meta` | 仅在实际触发 ALLOW 日志时延迟提取 `src_port`、`dst_port` 与 `protocol` |
+| 动态规则 DROP 提前返回之后（`ENABLE_FILTERS`） | `l4_meta` | 跨规则循环后重新提取 `check_allow_guards()` 所需的 L4 元数据 |
+| ALLOW 日志执行分支内（`ENABLE_FILTER_LOGGING`） | `l4_meta` | 仅在满足 ALLOW 日志记录条件后重新提取 `src_port`、`dst_port` 与 `protocol`，缩短 `log_filter_msg()` 参数活跃区间 |
 
 ### BPF 核心约束、`__noinline` / `__always_inline` 布局与内核/用户态分工
 
@@ -175,7 +175,7 @@ Stage 7 在规则循环外部放置了四处 `barrier_var()` 编译器屏障，�
 在 `bpf_for` + 共享计数模式下，最深调用链的原始栈帧为：
 * `xdp_prog_main (328 B) → abuse_ban6 (16 B) → block_src6_with_log (80 B) → is_non_blockable_src6 (16 B)` — 内核报告 `main_frame=328 B`、`stack=448 / 512 B`（余量 64 B）
 * `xdp_prog_main (328 B) → abuse_ban4 (8 B) → block_src4_with_log (96 B)`
-* `xdpfw_sockops` ≈ **64 B / 512 B**（余量约 448 B）
+* `xdpfw_sockops`：主帧 `64 B`，最大调用链栈深 **96 / 512 B**（余量 416 B）
 
 | 循环与计数模式 | 内核报告最大栈（`v3` 与 `v4`） |
 |---|---|

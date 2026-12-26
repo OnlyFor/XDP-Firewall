@@ -71,16 +71,16 @@ The scan counter shares destination ports across TCP and UDP, remembers the last
 
 `pack_ports_proto` itself packs only the low 40 bits: source port at bit 0, destination port at bit 16, and protocol at bit 32. Socket and cache keys use network-order ports. Ban paths pack host-order ports, length at bit 40 and flags at bit 56. IPv6 packs seconds, reason and PPS into 24/8/32 bits, saturating seconds and PPS. `init_sock_tuple4/6` fills the selected family. `init_allow_key4/6` zeroes the full key before populating it.
 
-At Stage 7 entry, `xdp_prog_eval` reuses those low 40 bits in a local `u64 l4_meta` scalar so ports and L4 flags stay in one register/slot across helper calls instead of spilling individually. `l4_meta` is never written to maps and does not alter tuple keys, log structs, or userspace ABI:
+At Stage 7 entry, `xdp_prog_eval` reuses those low 40 bits in a local `u64 l4_meta` scalar to guide the compiler to keep ports and L4 flags alive as a single scalar across helper calls instead of spilling individually. `l4_meta` is never written to maps and does not alter tuple keys, log structs, or userspace ABI:
 
 | Bits | Field | Meaning |
 |---|---|---|
 | 0–15 | `src_port` | Network-order source port |
 | 16–31 | `dst_port` | Network-order destination port |
 | 32–39 | `protocol` | L4 protocol |
-| 40–47 | `handshake_proto` | Pure SYN, QUIC Initial, or `0` |
+| 40–47 | `handshake_proto` | Pure SYN (independent of `ENABLE_TCP_JUNK_FILTER`), QUIC Initial (requires `ENABLE_UDP_JUNK_FILTER` + `ENABLE_QUIC_PREFILTER`), or `0` |
 | 48 | `has_l4_ports` | Whether valid L4 ports were parsed |
-| 49 | `is_non_ndp_icmp` | Whether the packet is non-NDP ICMP |
+| 49 | `is_non_ndp_icmp` | Non-NDP ICMP marker requiring per-IP rate limiting (only set under `ENABLE_ICMP_IP_RL`) |
 | 50–63 | — | Unused |
 
 | `cache_request` mode (bit 40) | Caller | Live current-generation tuple |
@@ -121,14 +121,14 @@ Bounded CAS attempts can finish without updating under contention. The two `xdp_
 
 #### Compiler barriers (`barrier_var`) and live-range control
 
-Stage 7 places four `barrier_var()` compiler barriers outside the rule loop to guide register allocation and limit verifier state splitting. `barrier_var()` is purely a compiler-level constraint—it provides no CPU memory ordering, mutual exclusion, or atomicity, and adds no per-rule work (`bpf_loop` keeps its existing callback context and packet-pointer reloads):
+Within `ENABLE_FILTERS`, Stage 7 places four `barrier_var()` compiler barriers outside the rule loop specifically for `l4_meta` and `rule.bank` (in addition to two entry pointer barriers on `tcph` and `udph` under `ENABLE_ALLOW_CACHE || ENABLE_OUTBOUND_BYPASS`, for 6 source sites total under default `USE_BPF_FOR` or 5 under `bpf_loop`). `barrier_var()` is purely a compiler-level constraint—it provides no CPU memory ordering, mutual exclusion, or atomicity, and adds no per-rule work (`bpf_loop` keeps its existing callback context and packet-pointer reloads):
 
 | Site | Variable | Purpose |
 |---|---|---|
-| Stage 7 entry | `l4_meta` | Keeps packed L4 metadata intact across helper calls instead of letting LLVM re-split and spill each field |
+| Stage 7 entry (`ENABLE_FILTERS`) | `l4_meta` | Keeps packed L4 metadata intact across helper calls instead of letting LLVM re-split and spill each field |
 | Before `bpf_for` (`USE_BPF_FOR` only) | `rule.bank` | Materializes the active bank offset before entering the iterator, simplifying loop-entry verifier states |
-| After matched DROP early return | `l4_meta` | Re-extracts L4 metadata for `check_allow_guards()` after the rule loop |
-| Inside ALLOW log branch | `l4_meta` | Defers unpacking `src_port`, `dst_port`, and `protocol` until an ALLOW event is actually emitted |
+| After matched DROP early return (`ENABLE_FILTERS`) | `l4_meta` | Re-extracts L4 metadata for `check_allow_guards()` after the rule loop |
+| Inside ALLOW log branch (`ENABLE_FILTER_LOGGING`) | `l4_meta` | Re-extracts `src_port`, `dst_port`, and `protocol` only after ALLOW log eligibility passes, shortening live ranges for `log_filter_msg()` |
 
 ### BPF constraints, `__noinline` / `__always_inline` layout & kernel/userspace split
 
@@ -175,7 +175,7 @@ See the [testing guide](testing.md) to compare verifier work, loaded instruction
 For `bpf_for` + Shared, the deepest raw frames are:
 * `xdp_prog_main (328 B) → abuse_ban6 (16 B) → block_src6_with_log (80 B) → is_non_blockable_src6 (16 B)` — verifier reports `main_frame=328 B`, `stack=448 / 512 B` (64 B headroom)
 * `xdp_prog_main (328 B) → abuse_ban4 (8 B) → block_src4_with_log (96 B)`
-* `xdpfw_sockops` ≈ **64 B / 512 B** (~448 B headroom)
+* `xdpfw_sockops`: main frame `64 B`, peak call-chain stack **96 / 512 B** (416 B headroom)
 
 | Loop & counter mode | Reported peak stack (`v3` & `v4`) |
 |---|---|

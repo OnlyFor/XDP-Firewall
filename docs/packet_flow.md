@@ -138,7 +138,7 @@ ICMPv4 accepts types 0 and 8 with code 0, type 3 with codes 0–15, type 11 with
       │     └── if (inner.ihl==5 && inner.proto∈{TCP,UDP} && (!inner_ports[0] || !inner_ports[1]))
       │           └── XDP_DROP [DROP_ICMP4_INVALID]
       ├── #ifdef ENABLE_ICMP_GLOBAL_RL
-      │     if (icmp_global_rl_check(now, is_err) > ICMP_GLOBAL_MAX_PPS /*200*/ && !is_trusted_src4(saddr))
+      │     if (icmp_global_rl_check(now, is_err) > ICMP_GLOBAL_MAX_PPS /*200*/ && (#ifdef ENABLE_FILTERS: !is_trusted_src4(saddr)))
       │       └── XDP_DROP [DROP_ICMP_ERR_RL / DROP_ICMP_ECHO_RL]
       └── #ifdef ENABLE_ICMP_IP_RL ──► *is_non_ndp_icmp = 1 ──► XDP_CONTINUE
 ```
@@ -173,7 +173,7 @@ Outside the NDP branch accept types 128, 129 and 2 with code 0, type 1 with 0–
             │     └── if (inner.nexthdr∈{TCP,UDP} && (l4_len<52 || out_of_bounds || !ports[0] || !ports[1]))
             │           └── XDP_DROP [DROP_ICMP6_INVALID]
             ├── #ifdef ENABLE_ICMP_GLOBAL_RL
-            │     if (icmp_global_rl_check(now, type<=4) > ICMP_GLOBAL_MAX_PPS /*200*/ && !is_trusted_src6(src_ip6))
+            │     if (icmp_global_rl_check(now, type<=4) > ICMP_GLOBAL_MAX_PPS /*200*/ && (#ifdef ENABLE_FILTERS: !is_trusted_src6(src_ip6)))
             │       └── XDP_DROP [DROP_ICMP_ERR_RL / DROP_ICMP_ECHO_RL]
             └── #ifdef ENABLE_ICMP_IP_RL ──► *is_non_ndp_icmp = 1 ──► XDP_CONTINUE
 ```
@@ -296,16 +296,19 @@ Use UDP payload length. QUIC long headers require a readable SCID length byte. V
 │           └── XDP_DROP [DROP_UDP_WG_INVALID]
 │
 └── XDP_CONTINUE ──► prog.c set src_port / dst_port / has_l4_ports=1
-                   ──► pack l4_meta ──► barrier_var(l4_meta) ──► unpack ports/proto/handshake/has_l4_ports
 ```
 
 ## Fast Path A · Outbound sockets
 
 [prog.c](../src/xdp/prog.c) · [outbound.h](../src/xdp/utils/outbound.h)
 
-Look up the current network namespace and release socket references after classification data is read. With TCP junk filtering, SYN+ACK carrying CWR or AE requires a socket. Only this gated ESTABLISHED retransmit returns before shield and log handling. Normal touches create a 300 s grant or renew below half life, then check for a concurrent ban after a write.
+After Stages 4–6 converge (TCP, UDP, ICMP, and ICMPv6), `ENABLE_FILTERS` packs `l4_meta` (ICMP/ICMPv6 carry zero ports and `has_l4_ports=0`; omitted when `ENABLE_FILTERS` is disabled) and unpacks the Stage 7 working scalars before Fast Path A. Look up the current network namespace and release socket references after classification data is read. With TCP junk filtering, SYN+ACK carrying CWR or AE requires a socket. Only this gated ESTABLISHED retransmit returns before shield and log handling. Normal touches create a 300 s grant or renew below half life, then check for a concurrent ban after a write.
 
 ```text
+[Stage 7 common entry] (#ifdef ENABLE_FILTERS: TCP / UDP / ICMP / ICMPv6 converge)
+└── (#if ENABLE_ALLOW_CACHE || ENABLE_OUTBOUND_BYPASS: barrier_var(tcph/udph))
+    ──► pack l4_meta ──► barrier_var(l4_meta) ──► unpack ports / proto / handshake_proto / has_l4_ports
+
 [Fast Path A] (#ifdef ENABLE_OUTBOUND_BYPASS)
 ├── outbound_match = is_local_outbound_flow()
 │     ├── TCP/UDP && IS_OUTBOUND_PORT(dport) /*42000..43999*/ ? lookup : NONE
@@ -435,7 +438,7 @@ Explicit source ALLOW attempts to refund pending empty points, retires a live tu
 [Stage 7.5A: check_allow_guards()]
 ├── if (explicit_src_allow)
 │     ├── (#ifdef ENABLE_ABUSE_EMPTY_CONN) abuse_refund_empty(..., 65535)
-│     ├── if (is_pure_syn) ──► retire_syn_allow_cache()
+│     ├── (#if ENABLE_ALLOW_CACHE && ENABLE_TCP_INBOUND_SOCK_CHECK) if (is_pure_syn) ──► retire_syn_allow_cache()
 │     └── return XDP_CONTINUE
 │
 ├── check_handshake_icmp_rl()
@@ -449,7 +452,7 @@ Explicit source ALLOW attempts to refund pending empty points, retires a live tu
 │     └── if (is_non_ndp_icmp && icmp_ip_rl_check4/6() > 20)
 │           └── (ICMP_IP_BLOCK_TIME>0 ? block_src_with_log_ex(..., BAN_DEFAULT) : noop) ──► XDP_DROP [DROP_ICMP_IP_RL]
 │
-├── if (is_pure_syn) ──► retire_syn_allow_cache()
+├── (#if ENABLE_ALLOW_CACHE && ENABLE_TCP_INBOUND_SOCK_CHECK) if (is_pure_syn) ──► retire_syn_allow_cache()
 │
 └── if (ENABLE_ABUSE_EMPTY_CONN && abuse_pending_ban())
       └── if (abuse_drop(..., weight=0, is_syn=0, ignore_shield=1)) ──► XDP_DROP [DROP_ABUSE_STRIKE / DROP_ABUSE_STRIKE_FAILED]
@@ -493,10 +496,10 @@ A generation mismatch at insertion suppresses insertion only. TCP binds an inbou
 ```text
 [Stage 7.6]
 ├── if (rule.matched)
-│     ├── will_cache = (allow_time>0 && has_l4_ports && !handshake_proto && !allow_over_rate && guard_mode==NORMAL)
-│     ├── if (will_cache && generation == policy_generation())
-│     │     └── allow_cache_insert4/6() ──► insert_cached_tuple()
-│     └── if (rule.log>0 && guard_mode∈{NORMAL, PASS_ONLY} && ((cached && TCP) || sample_allow_log()))
+│     ├── (#ifdef ENABLE_ALLOW_CACHE) will_cache = (allow_time>0 && has_l4_ports && !handshake_proto && !allow_over_rate && guard_mode==NORMAL)
+│     │     └── if (will_cache && generation == policy_generation())
+│     │           └── allow_cache_insert4/6() ──► insert_cached_tuple()
+│     └── (#ifdef ENABLE_FILTER_LOGGING) if (rule.log>0 && guard_mode∈{NORMAL, PASS_ONLY} && ((cached && TCP) || sample_allow_log()))
 │           └── barrier_var(l4_meta) ──► unpack src_port/dst_port/protocol ──► log_filter_msg(..., FILTER_LOG_FLAG_RULE_SNAPSHOT | FILTER_LOG_FLAG_RULE_ALLOW, cached?allow_time:0)
 ├── if (guard_mode == ALLOW_GUARD_ORPHAN_ACK)  ──► XDP_PASS [PASS_TCP_ORPHAN_ACK]
 ├── if (guard_mode == ALLOW_GUARD_NO_LISTENER) ──► XDP_PASS [PASS_CLOSED_PORT]
@@ -576,19 +579,19 @@ With `ENABLE_SOCKOPS` and attachment, passive establishment requests close notif
 
 ```text
 [sock_ops] xdpfw_sockops(skops)
-├── accept PASSIVE_ESTABLISHED_CB / ACTIVE_ESTABLISHED_CB / STATE_CB(args[1]==BPF_TCP_CLOSE), else return 1
-├── AF_INET / ::ffff:a.b.c.d → shared IPv4 path, native AF_INET6 → IPv6 path
+├── accept PASSIVE_ESTABLISHED_CB (HALF_SYN || EMPTY_CONN) / ACTIVE_ESTABLISHED_CB (OUTBOUND_ALLOW_IP_SHIELD) / STATE_CB(CLOSE, EMPTY_CONN), else return 1
+├── AF_INET / ::ffff:a.b.c.d → shared IPv4 path, native AF_INET6 (#ifdef ENABLE_IPV6) → IPv6 path
 ├── if (is_non_blockable_src4/6(remote_ip)) ──► return 1
 └── dispatch ──► sockops_handle_peer(skops, is_v6, key, event)
       ├── if (SOCKOPS_EVENT_PASSIVE_ESTAB)
-      │     ├── bpf_sock_ops_cb_flags_set(..., BPF_SOCK_OPS_STATE_CB_FLAG)
-      │     └── abuse_refund_syn_impl()
-      ├── else if (SOCKOPS_EVENT_ACTIVE_ESTAB)
+      │     ├── (#ifdef ENABLE_ABUSE_EMPTY_CONN) bpf_sock_ops_cb_flags_set(..., BPF_SOCK_OPS_STATE_CB_FLAG)
+      │     └── (#ifdef ENABLE_ABUSE_HALF_SYN) abuse_refund_syn_impl()
+      ├── else if (SOCKOPS_EVENT_ACTIVE_ESTAB) (#ifdef ENABLE_OUTBOUND_ALLOW_IP_SHIELD)
       │     └── touch_outbound_shield()
-      └── else if (SOCKOPS_EVENT_CLOSE)
+      └── else if (SOCKOPS_EVENT_CLOSE) (#ifdef ENABLE_ABUSE_EMPTY_CONN)
             └── abuse_empty_conn_impl(..., sockops_had_real_exchange(skops))
-                  ├── if (bytes_received > 0 && bytes_acked > 16) ──► abuse_refund_empty(..., 2) → return
-                  ├── if (is_trusted_src4/6(key)) ──► return (no empty-close strike or revocation)
+                  ├── if (bytes_received > 0 && (ABUSE_EMPTY_CONN_MAX_ACKED == 0 || bytes_acked > ABUSE_EMPTY_CONN_MAX_ACKED /*16*/)) ──► abuse_refund_empty(..., 2) → return
+                  ├── (#ifdef ENABLE_FILTERS) if (is_trusted_src4/6(key)) ──► return (no empty-close strike or revocation)
                   └── else ──► abuse_strike_update(..., kind=2, +2, 2s cooldown)
-                        └── score >= threshold ──► clear inbound.expires + revoke_udp_admission()
+                        └── score >= threshold ──► clear inbound.expires + (#ifdef ENABLE_ALLOW_CACHE: revoke_udp_admission())
 ```
