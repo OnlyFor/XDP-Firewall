@@ -1707,7 +1707,14 @@ static void test_stats_runtime_and_rollup(void)
     int dfd = open(dir_tmp, O_RDONLY | O_DIRECTORY);
     assert(dfd >= 0);
     stats_rollup_reset();
+    generation = 0;
+    mock_busy = 8;
     assert(stats_rollup_init(3, 5, 4, possible_cpus) == 0);
+    mock_busy += 1;
+    mock_full += 2;
+    mock_error += 3;
+    mock_cancelled += 4;
+    mock_log_dropped += 5;
     mock_extra_drop += 5;
     mock_filter_drop += 3;
     mock_filter_stats[7].drop += 3;
@@ -1723,6 +1730,22 @@ static void test_stats_runtime_and_rollup(void)
     assert(strstr(buf, " bans_active=142 bans_applied=0 ban_cap_pct=0.9") != NULL);
     assert(strstr(buf, "TCP_JUNK_PORT:5") != NULL);
     assert(strstr(buf, " top_drop=#8:3\n") != NULL);
+    assert(strstr(buf, " policy_generation=0 ban_busy=1 ban_full=2 ban_error=3 ban_cancelled=4 logs_dropped=5 "));
+    // A new bank starts at zero, even for the same rule index.
+    generation++;
+    mock_filter_stats[MAX_FILTERS + 7].drop = 9;
+    mock_log_dropped++;
+    assert(!stats_rollup_flush(dfd, 3, 5, 4, possible_cpus, 0, 0, 1));
+    memset(buf, 0, sizeof(buf));
+    assert(read(jfd, buf, sizeof(buf) - 1) > 0);
+    assert(strstr(buf, " policy_generation=1 ban_busy=0 ban_full=0 ban_error=0 ban_cancelled=0 logs_dropped=1"));
+    assert(strstr(buf, " top_drop=#8:9\n"));
+    mock_cancelled++;
+    assert(!stats_rollup_flush(dfd, 3, -1, -1, possible_cpus, 0, 0, 1));
+    memset(buf, 0, sizeof(buf));
+    assert(read(jfd, buf, sizeof(buf) - 1) > 0);
+    assert(!strstr(buf, "policy_generation=") && !strstr(buf, "top_drop="));
+    assert(strstr(buf, " ban_cancelled=1 logs_dropped=0"));
     close(jfd);
     unlinkat(dfd, "stats.log", 0);
     close(dfd);

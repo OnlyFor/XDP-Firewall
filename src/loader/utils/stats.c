@@ -942,11 +942,17 @@ int stats_rollup_flush(int state_dir, int map_stats, int map_filter_stats, int m
         if (meta->cat == STAT_CAT_DROP) d_drop += d_cnt[r];
         else if (meta->cat == STAT_CAT_ALLOW || meta->cat == STAT_CAT_PASS) d_pass += d_cnt[r];
     }
-    u64 d_applied = counter_delta_reset(cur.ban[BAN_APPLIED], rollup_base.ban[BAN_APPLIED]);
+    u64 delta[BAN_COUNTERS];
+    int has_events = 0;
+    for (int i = 0; i < BAN_COUNTERS; i++)
+    {
+        delta[i] = counter_delta_reset(cur.ban[i], rollup_base.ban[i]);
+        has_events |= delta[i] != 0;
+    }
     u64 d_pb = counter_delta_reset(cur.pass_bytes, rollup_base.pass_bytes);
     u64 d_db = counter_delta_reset(cur.drop_bytes, rollup_base.drop_bytes);
 
-    if (dur_s == 0 && (!force || (d_pass == 0 && d_drop == 0 && d_applied == 0)))
+    if (dur_s == 0 && (!force || (d_pass == 0 && d_drop == 0 && !has_events)))
         return 0;
 
     // Same "[YY-MM-DD HH:MM:SS]" local-time prefix as the main log so stats.log lines grep/merge alike.
@@ -962,7 +968,14 @@ int stats_rollup_flush(int state_dir, int map_stats, int map_filter_stats, int m
                 "bans_active=%llu bans_applied=%llu ban_cap_pct=%.1f",
                 ts, (unsigned long long)dur_s, (unsigned long long)d_pass, (unsigned long long)d_drop,
                 (unsigned long long)d_pb, (unsigned long long)d_db,
-                (unsigned long long)active_bans, (unsigned long long)d_applied, cap_pct);
+                (unsigned long long)active_bans, (unsigned long long)delta[BAN_APPLIED], cap_pct);
+    if (cur.has_gen)
+        buf_appendf(line, sizeof(line), &len, " policy_generation=%u", cur.gen);
+    buf_appendf(line, sizeof(line), &len,
+                " ban_busy=%llu ban_full=%llu ban_error=%llu ban_cancelled=%llu logs_dropped=%llu",
+                (unsigned long long)delta[BAN_BUSY], (unsigned long long)delta[BAN_FULL],
+                (unsigned long long)delta[BAN_ERROR_COUNT], (unsigned long long)delta[BAN_CANCELLED],
+                (unsigned long long)delta[LOG_DROPPED]);
 
     int first = 1;
     for (int r = XDP_REASON_NONE + 1; r < XDP_REASON_MAX; r++)
