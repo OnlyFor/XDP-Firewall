@@ -119,7 +119,7 @@ When `pin_maps = true`, `xdpfw-add` and `xdpfw-del` manage live rules, static IP
 | `-i, --idx` | `-i 3` | 1-based filter index (`xdpfw-add -i` replaces rule and requires `--action`; `xdpfw-del -i` deletes). |
 | `-d, --ip` | `-d 192.168.1.0/24` | IPv4/IPv6 CIDR prefix for mode 1 (auto-detected). Use a single address for modes 2 and 4. |
 | `-v, --v6` | `-v` | Use IPv6 for mode 2 or `xdpfw-del` mode 4. |
-| `-p, --prefix-stats` | `-p` | `xdpfw-del -m 3` only: rank top 10 IPv4 `/24` networks by active single-IP bans (`active / 256`). |
+| `-p, --prefix-stats` | `-p` | `xdpfw-del -m 3` only: rank top 10 IPv4 `/24` (`active / 256` density) and IPv6 `/64` (`share` of active bans) prefixes by active single-IP bans. |
 | `-h, --help` | `-h` | Print help message. |
 
 ### `xdpfw-add` Rule & Ban Options
@@ -162,7 +162,7 @@ sudo xdpfw-del -m 1 -d 203.0.113.0/24 -s
 
 Host bits are masked (`192.0.2.42/24` → `192.0.2.0/24`, `2001:db8::1/32` → `2001:db8::/32`). Static prefixes have no expiry and are not managed by GC or `preserve_blocks`.
 
-### Manual GC and IPv4 `/24` Prefix Statistics (`xdpfw-del -m 3`)
+### Manual GC and Prefix Statistics (`xdpfw-del -m 3`)
 
 ```bash
 sudo xdpfw-del -m 3

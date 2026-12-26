@@ -93,7 +93,7 @@ int bpf_obj_get_info_by_fd(int fd, void *data, __u32 *len)
         info->max_entries = MAX_IP_RANGES;
         return 0;
     }
-    info->max_entries = fd == BLOCK && sample_capacity ? sample_capacity : 1;
+    info->max_entries = (fd == BLOCK || fd == BLOCK6) && sample_capacity ? sample_capacity : 1;
     info->type = fd == POLICY ? BPF_MAP_TYPE_ARRAY : BPF_MAP_TYPE_LRU_HASH;
     info->value_size = fd == SHIELD || fd == SHIELD6 ? sizeof(shield_value_t) : fd == POLICY ? sizeof(u32) : (fd == BLOCK || fd == BLOCK6 ? sizeof(u64) : sizeof(allow_value_t));
     if (fd == BLOCK || fd == BLOCK6 || fd == GUARD || fd == GUARD6)
@@ -583,6 +583,19 @@ static void test_prefix_stats(void)
     assert(top[0].network == 0xc0000200 && top[0].active == 2 && top[0].permanent == 1);
     assert(top[1].network == 0xc6336400 && top[1].active == 1 && top[1].permanent == 1);
     free(sample.entries);
+
+#ifdef ENABLE_IPV6
+    // IPv6 /64 prefix ranking and share reporting.
+    gc = (block_gc_t){0};
+    sample = (block_prefix_sample_t){0};
+    sample_capacity = 4;
+    assert(!collect_blocks(BLOCK6, GUARD6, 1, 42, &gc, &sample));
+    assert(gc.active == 4 && gc.permanent == 2 && sample.count == 4 && sample.entries6);
+    prefix6_row_t top6[PREFIX_TOP];
+    assert(rank_prefixes6(&sample, top6) == 2);
+    assert(top6[0].active == 2 && top6[1].active == 2 && top6[0].permanent + top6[1].permanent == 2);
+    free(sample.entries6);
+#endif
 
     // More active entries than slots during churn: still reclaim stale bans.
     gc = (block_gc_t){0};

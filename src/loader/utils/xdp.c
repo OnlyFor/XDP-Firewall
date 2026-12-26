@@ -1261,8 +1261,9 @@ int read_block_batch(int block, u32 cursor, block_batch_t *batch)
     return 1;
 }
 
-// Specialize the incremental path with a constant NULL so it never samples.
-static __always_inline int collect_batch(int block, int guard, int v6, u64 now, block_gc_t *gc, u32 *prefixes)
+// Specialize the incremental path with constant NULLs so it never samples.
+static __always_inline int collect_batch(int block, int guard, int v6, u64 now, block_gc_t *gc,
+                                         u32 *prefixes4, block_prefix6_entry_t *prefixes6)
 {
     // Reap first: even a guard table exhausted by interrupted operators
     // must be recoverable before trying to lock an expired block.
@@ -1275,8 +1276,16 @@ static __always_inline int collect_batch(int block, int guard, int v6, u64 now, 
         u64 until = batch.deadlines[i];
         if (ban_in_force(until, now))
         {
-            if (prefixes && gc->active < gc->capacity)
-                prefixes[gc->active] = (ntohl(batch.keys.v4[i]) & 0xffffff00u) | !until;
+            if (gc->active < gc->capacity)
+            {
+                if (!v6 && prefixes4)
+                    prefixes4[gc->active] = (ntohl(batch.keys.v4[i]) & 0xffffff00u) | !until;
+                else if (v6 && prefixes6)
+                {
+                    memcpy(prefixes6[gc->active].prefix, &batch.keys.v6[i], sizeof(prefixes6[gc->active].prefix));
+                    prefixes6[gc->active].permanent = !until;
+                }
+            }
             gc->active++;
             if (!until) gc->permanent++;
             continue;
@@ -1293,7 +1302,7 @@ static __always_inline int collect_batch(int block, int guard, int v6, u64 now, 
 
 int collect_block_batch(int block, int guard, int v6, u64 now, block_gc_t *gc)
 {
-    return collect_batch(block, guard, v6, now, gc, NULL);
+    return collect_batch(block, guard, v6, now, gc, NULL, NULL);
 }
 
 // A manual sweep must terminate even while new entries are inserted.
@@ -1306,20 +1315,25 @@ int collect_blocks(int block, int guard, int v6, u64 now, block_gc_t *gc, block_
     gc->capacity = info.max_entries;
     if (sample) *sample = (block_prefix_sample_t){0};
     // Allocation failure or a moving LRU must never abort the cleanup itself.
-    u32 *prefixes = sample && !v6 ? calloc(gc->capacity, sizeof(*prefixes)) : NULL;
+    u32 *prefixes4 = sample && !v6 ? calloc(gc->capacity, sizeof(*prefixes4)) : NULL;
+    block_prefix6_entry_t *prefixes6 = sample && v6 ? calloc(gc->capacity, sizeof(*prefixes6)) : NULL;
     for (u64 i = 0; i <= info.max_entries; i++)
     {
-        int more = collect_batch(block, guard, v6, now, gc, prefixes);
+        int more = collect_batch(block, guard, v6, now, gc, prefixes4, prefixes6);
         if (more < 0) break;
         if (more) continue;
         // Under churn a sweep can see more keys than fit simultaneously.
         // Never present a truncated first slice as the top prefixes.
-        if (prefixes && gc->active <= gc->capacity)
-            *sample = (block_prefix_sample_t){prefixes, (u32)gc->active};
-        else free(prefixes);
+        if (prefixes4 && gc->active <= gc->capacity)
+            *sample = (block_prefix_sample_t){.entries = prefixes4, .count = (u32)gc->active};
+        else free(prefixes4);
+        if (prefixes6 && gc->active <= gc->capacity)
+            *sample = (block_prefix_sample_t){.entries6 = prefixes6, .count = (u32)gc->active};
+        else free(prefixes6);
         return 0;
     }
-    free(prefixes);
+    free(prefixes4);
+    free(prefixes6);
     return -1;
 }
 

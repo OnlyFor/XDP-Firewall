@@ -119,7 +119,7 @@
 | `-i, --idx` | `-i 3` | 1-based 规则下标（`xdpfw-add -i` 整条替换且需传 `--action`；`xdpfw-del -i` 删除）。 |
 | `-d, --ip` | `-d 192.168.1.0/24` | 模式 1 使用 IPv4/IPv6 CIDR 前缀（自动识别协议族）。模式 2 和 4 使用单个地址。 |
 | `-v, --v6` | `-v` | 模式 2 或 `xdpfw-del` 模式 4 使用 IPv6。 |
-| `-p, --prefix-stats` | `-p` | 仅用于 `xdpfw-del -m 3`：按活跃单 IP 封禁数统计前 10 个 IPv4 `/24` 网段密度（`active / 256`）。 |
+| `-p, --prefix-stats` | `-p` | 仅用于 `xdpfw-del -m 3`：按活跃单 IP 封禁数统计前 10 个 IPv4 `/24`（`active / 256` 密度）与 IPv6 `/64`（活跃封禁占比）网段。 |
 | `-h, --help` | `-h` | 打印帮助信息。 |
 
 ### `xdpfw-add` 规则与封禁选项
@@ -162,7 +162,7 @@ sudo xdpfw-del -m 1 -d 203.0.113.0/24 -s
 
 主机位会自动掩码清零（`192.0.2.42/24` → `192.0.2.0/24`、`2001:db8::1/32` → `2001:db8::/32`）。静态网段无过期时间，不受 GC 或 `preserve_blocks` 快照管理。
 
-### 手动 GC 与 IPv4 `/24` 前缀统计（`xdpfw-del -m 3`）
+### 手动 GC 与前缀统计（`xdpfw-del -m 3`）
 
 ```bash
 sudo xdpfw-del -m 3

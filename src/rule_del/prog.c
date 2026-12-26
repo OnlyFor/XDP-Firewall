@@ -199,6 +199,68 @@ static void print_prefix_stats(block_prefix_sample_t *sample)
     }
 }
 
+#ifdef ENABLE_IPV6
+typedef struct { u8 prefix[8]; u32 active, permanent; } prefix6_row_t;
+
+static int compare_prefix6(const void *a, const void *b)
+{
+    const block_prefix6_entry_t *x = a, *y = b;
+    return memcmp(x->prefix, y->prefix, sizeof(x->prefix));
+}
+
+static unsigned rank_prefixes6(block_prefix_sample_t *sample, prefix6_row_t top[PREFIX_TOP])
+{
+    qsort(sample->entries6, sample->count, sizeof(block_prefix6_entry_t), compare_prefix6);
+    unsigned count = 0;
+    for (u32 i = 0; i < sample->count;)
+    {
+        prefix6_row_t row = {.active = 0, .permanent = 0};
+        memcpy(row.prefix, sample->entries6[i].prefix, sizeof(row.prefix));
+        do
+        {
+            row.active++;
+            row.permanent += sample->entries6[i++].permanent ? 1 : 0;
+        } while (i < sample->count && !memcmp(sample->entries6[i].prefix, row.prefix, sizeof(row.prefix)));
+
+        unsigned pos = 0;
+        while (pos < count && top[pos].active >= row.active) pos++;
+        if (pos == PREFIX_TOP) continue;
+        if (count < PREFIX_TOP) count++;
+        for (unsigned j = count - 1; j > pos; j--) top[j] = top[j - 1];
+        top[pos] = row;
+    }
+    return count;
+}
+
+static void print_prefix6_stats(block_prefix_sample_t *sample)
+{
+    prefix6_row_t top[PREFIX_TOP];
+    unsigned count = rank_prefixes6(sample, top);
+    if (!count)
+    {
+        puts("  No active IPv6 bans sampled during GC.");
+        return;
+    }
+    u32 covered = 0;
+    for (unsigned i = 0; i < count; i++) covered += top[i].active;
+    printf("  Top %u IPv6 /64 prefixes cover %u/%u active bans sampled during GC (%.2f%%)\n",
+           count, covered, sample->count, covered * 100.0 / sample->count);
+    printf("  %-26s %7s %10s %10s %9s\n", "Prefix", "Active", "Temporary", "Permanent", "Share");
+    for (unsigned i = 0; i < count; i++)
+    {
+        prefix6_row_t row = top[i];
+        u8 addr[16] = {0};
+        memcpy(addr, row.prefix, sizeof(row.prefix));
+        char ip_buf[INET6_ADDRSTRLEN];
+        char prefix[INET6_ADDRSTRLEN + 4];
+        if (!inet_ntop(AF_INET6, addr, ip_buf, sizeof(ip_buf))) strcpy(ip_buf, "::");
+        snprintf(prefix, sizeof(prefix), "%s/64", ip_buf);
+        printf("  %-26s %7u %10u %10u %8.2f%%\n", prefix, row.active,
+               row.active - row.permanent, row.permanent, row.active * 100.0 / sample->count);
+    }
+}
+#endif
+
 static int maintain_family(int v6, u64 now, u32 generation, const void *evict, block_prefix_sample_t *sample)
 {
     const char *flow_name = PEER_PIN(allow, v6);
@@ -268,9 +330,9 @@ int main(int argc, char *argv[])
         printf("  -s, --save        Saves the new config to disk (default in mode 0; optional in mode 1).\n");
         printf("  --ephemeral       Update live filters without saving to disk (mode 0 only; conflicts with -s).\n");
         printf("  -m, --mode        The mode to use (0 = filters, 1 = IP range drop, 2 = IP block map, 3 = GC & stats all maps, 4 = IP allow map).\n");
-        printf("  -p, --prefix-stats  Show top 10 IPv4 /24 prefixes by active bans during GC (mode 3 only).\n");
+        printf("  -p, --prefix-stats  Show top 10 IPv4 /24 and IPv6 /64 prefixes by active bans during GC (mode 3 only).\n");
         printf("  -i, --idx         The filters index to remove when using filters mode (0) (index starts from 1; retrieve index using xdpfw -l).\n");
-        printf("  -d, --ip          IPv4 range (mode 1) or source IP (modes 2 and 4).\n");
+        printf("  -d, --ip          IPv4/IPv6 CIDR range (mode 1) or source IP (modes 2 and 4).\n");
         printf("  -v, --v6          Parse the source IP as IPv6 (modes 2 and 4).\n");
         printf("  -h, --help        Display this help message.\n");
 
@@ -572,9 +634,12 @@ int main(int argc, char *argv[])
 #endif
         u64 now = get_boot_nano_time();
         block_prefix_sample_t sample = {0};
+#ifdef ENABLE_IPV6
+        block_prefix_sample_t sample6 = {0};
+#endif
         ret = !now || maintain_family(0, now, generation, NULL, cli.prefix_stats ? &sample : NULL);
 #ifdef ENABLE_IPV6
-        if (!ret) ret = maintain_family(1, now, generation, NULL, NULL);
+        if (!ret) ret = maintain_family(1, now, generation, NULL, cli.prefix_stats ? &sample6 : NULL);
 #endif
         // The report owns a private copy. Never hold up policy writers while sorting it.
         close(policy_lock);
@@ -583,11 +648,22 @@ int main(int argc, char *argv[])
             if (sample.entries) print_prefix_stats(&sample);
             else
             {
-                fprintf(stderr, "GC completed, but prefix statistics unavailable (allocation failed or sweep exceeded capacity).\n");
+                fprintf(stderr, "GC completed, but IPv4 prefix statistics unavailable (allocation failed or sweep exceeded capacity).\n");
                 ret = -1;
             }
+#ifdef ENABLE_IPV6
+            if (sample6.entries6) print_prefix6_stats(&sample6);
+            else
+            {
+                fprintf(stderr, "GC completed, but IPv6 prefix statistics unavailable (allocation failed or sweep exceeded capacity).\n");
+                ret = -1;
+            }
+#endif
         }
         free(sample.entries);
+#ifdef ENABLE_IPV6
+        free(sample6.entries6);
+#endif
         if (ret) return EXIT_FAILURE;
     }
     else if (cli.mode == 4)

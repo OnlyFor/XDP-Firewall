@@ -83,10 +83,16 @@ int retire_peer(const peer_maps_t *maps, const void *ip, int revoke_udp, int bes
 int clear_manual_block(const peer_maps_t *maps, const void *ip);
 int collect_block_batch(int block, int guard, int v6, u64 now, block_gc_t *gc);
 
-// Optional manual IPv4 report. Each host-order /24 uses bit 0 for permanence.
-// Caller frees entries on success. NULL entries on success means unavailable.
+// Optional manual IPv4 (/24) or IPv6 (/64) report. Each IPv4 entry uses bit 0 for permanence.
+// Caller frees entries / entries6 on success. NULL on success means unavailable.
+typedef struct {
+    u8 prefix[8];
+    u8 permanent;
+} block_prefix6_entry_t;
+
 typedef struct {
     u32 *entries;
+    block_prefix6_entry_t *entries6;
     u32 count;
 } block_prefix_sample_t;
 

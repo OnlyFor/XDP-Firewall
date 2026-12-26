@@ -113,7 +113,7 @@ BPF 对象（`xdp_prog.o`）和三个程序（`xdpfw`、`xdpfw-add`、`xdpfw-del
 | 文件 | 职责说明 |
 |---|---|
 | [`rule_add/prog.c`](../../src/rule_add/prog.c) 与 [`utils/cli.{h,c}`](../../src/rule_add/utils/cli.c) | `xdpfw-add`：在线追加/替换/`--insert-before` 动态规则（模式 0，支持 `--ephemeral` 与前置审计）、添加静态 IPv4/IPv6 CIDR（模式 1）、手动封禁源 IP 并清历史计分（模式 2）。 |
-| [`rule_del/prog.c`](../../src/rule_del/prog.c) 与 [`utils/cli.{h,c}`](../../src/rule_del/utils/cli.c) | `xdpfw-del`：在线删除动态规则（模式 0，支持 `--ephemeral`）、删除静态 IPv4/IPv6 CIDR（模式 1）、手动解封并清历史计分（模式 2）、手动 GC 与 IPv4 `/24` 密度统计（模式 3）、驱逐指定 IP 护盾与流缓存（模式 4）。 |
+| [`rule_del/prog.c`](../../src/rule_del/prog.c) 与 [`utils/cli.{h,c}`](../../src/rule_del/utils/cli.c) | `xdpfw-del`：在线删除动态规则（模式 0，支持 `--ephemeral`）、删除静态 IPv4/IPv6 CIDR（模式 1）、手动解封并清历史计分（模式 2）、手动 GC 与 IPv4 `/24`、IPv6 `/64` 前缀统计（模式 3）、驱逐指定 IP 护盾与流缓存（模式 4）。 |
 
 ## 5. `tests/` — 测试套件与 `src/` 耦合关系
 
