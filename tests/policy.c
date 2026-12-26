@@ -122,12 +122,27 @@ static void check_rate_maps(struct xdp_program *prog, int fd, int v6)
 #endif
 
 #ifdef ENABLE_FILTER_LOGGING
-static int check_ban_log(void *ctx, void *data, size_t size)
+static int check_rule_log(void *ctx, void *data, size_t size)
 {
     const filter_log_event_t *e = data;
-    assert(size == sizeof(*e) && e->filter_id == 3 && e->protocol == IPPROTO_TCP);
-    assert(e->flags == FILTER_LOG_FLAG_RULE_SNAPSHOT && e->rule_time == 60);
-    (*(int *)ctx)++;
+    int *logs = ctx;
+    assert(size == sizeof(*e) && e->src_port == htons(53000));
+    if (*logs == 0)
+    {
+        assert(e->filter_id == 1 && e->protocol == IPPROTO_UDP && e->dst_port == htons(8443));
+        assert(e->flags == (FILTER_LOG_FLAG_RULE_SNAPSHOT | FILTER_LOG_FLAG_RULE_ALLOW));
+#ifdef ENABLE_ALLOW_CACHE
+        assert(e->rule_time == 60);
+#else
+        assert(e->rule_time == 0);
+#endif
+    }
+    else
+    {
+        assert(e->filter_id == 3 && e->protocol == IPPROTO_TCP && e->dst_port == htons(443));
+        assert(e->flags == FILTER_LOG_FLAG_RULE_SNAPSHOT && e->rule_time == 60);
+    }
+    (*logs)++;
     return 0;
 }
 #endif
@@ -384,9 +399,9 @@ static stats_t exercise(const char *path, int prune)
     rule[2].ip.src_ip = strdup("192.0.2.12");
     rule[3].set = rule[3].action = rule[3].tcp.enabled = 1;
 #ifdef ENABLE_FILTER_LOGGING
-    rule[2].log = 1;
+    rule->log = rule[2].log = 1;
     int logs = 0;
-    struct ring_buffer *events = ring_buffer__new(get_map_fd(prog, "map_filter_log"), check_ban_log, &logs, NULL);
+    struct ring_buffer *events = ring_buffer__new(get_map_fd(prog, "map_filter_log"), check_rule_log, &logs, NULL);
     assert(events);
 #endif
     if (prune) assert(!apply_policy(&maps, &cfg, &cfg));
@@ -430,16 +445,17 @@ static stats_t exercise(const char *path, int prune)
     ip->tot_len = htons(sizeof(*ip) + sizeof(udp));
     memcpy(ip + 1, &udp, sizeof(udp));
     assert(!bpf_prog_test_run_opts(fd, &run) && run.retval == XDP_DROP);
+#ifdef ENABLE_FILTER_LOGGING
+    // The cache hit and block-map hit must not duplicate the two rule snapshots.
+    assert(ring_buffer__consume(events) == 2 && logs == 2);
+    ring_buffer__free(events);
+#endif
     // Remove only the test object's entry, without opening live CLI pins.
     assert(!bpf_map_delete_elem(maps.block[0], &ip->saddr));
     assert(!bpf_prog_test_run_opts(fd, &run) && run.retval == XDP_PASS);
 #ifdef ENABLE_ALLOW_CACHE
     assert(!bpf_map_lookup_elem(admissions, &ip->saddr, &source));
     assert(source.udp_id && source.udp_id != original);
-#endif
-#ifdef ENABLE_FILTER_LOGGING
-    assert(ring_buffer__consume(events) == 1 && logs == 1);
-    ring_buffer__free(events);
 #endif
     stats_t result = totals(maps.stats);
 #ifdef ENABLE_ALLOW_CACHE
