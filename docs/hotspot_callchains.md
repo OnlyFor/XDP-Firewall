@@ -119,7 +119,7 @@ Understanding why the data plane is structured this way starts with five hard Li
 
 #### Seven null guards in global BPF subprograms
 
-Commit `7bd78e3` made more `__noinline` helpers global so the verifier can check them independently using the BPF object’s BTF (`-g`), reducing repeated analysis across caller states. The function prototypes come from object BTF, separate from the host’s `/sys/kernel/btf/vmlinux`. This project keeps `tcp_inspect_syn_options` and `pps_rl_lru_check` static because they depend on packet bounds or generic `void *` arguments. Disabling either `ENABLE_FILTERS` or `ENABLE_FILTER_LOGGING` makes both `block_src4_with_log` and `block_src6_with_log` static to accommodate compiler elimination of unused arguments.
+Global `__noinline` helpers with suitable signatures can be checked independently using the BPF object’s BTF (`-g`), reducing repeated analysis across caller states. The function prototypes come from object BTF, separate from the host’s `/sys/kernel/btf/vmlinux`. This project keeps `tcp_inspect_syn_options` and `pps_rl_lru_check` static because they depend on packet bounds or generic `void *` arguments. Disabling either `ENABLE_FILTERS` or `ENABLE_FILTER_LOGGING` makes both `block_src4_with_log` and `block_src6_with_log` static to accommodate compiler elimination of unused arguments.
 
 Current call sites supply non-null addresses. During independent verification these fixed-size pointers may be treated as `PTR_TO_MEM_OR_NULL`. The table covers only the early exits. They do not undo earlier state changes, and their return values are internal signals, not packet verdicts.
 
@@ -144,7 +144,7 @@ See the [testing guide](testing.md) to compare verifier work, loaded instruction
 | **Multi-site slow paths** | global `__noinline` / `static __noinline` | `block_src4/6_with_log`, `abuse_score4/6`, `abuse_ban4/6`, `port_scan_strike4/6` (global); `outbound_allow_ip_touch4/6`, `claim_udp_ban`, `rollback_udp_ban` (`static`) | Use when a slow path is called from multiple sites (avoiding instruction/stack duplication); keep parameters ≤5 via bit-packing or pointers, and prefer global `__noinline` for scalar/fixed-pointer signatures to cap verifier instruction growth |
 | **Asymmetric family & leaf lookup tables** | `__noinline` (leaf) | `*_global_rl_check` (0 B, global); `is_non_blockable_src6` (16 B), `PORT_LOOKUP` (0 B), `pps_rl_lru_check` (24 B) (`static`) | Use for leaf helpers that share unrolled IPv6 or port/RL logic at near-zero stack cost—never assume splitting always shrinks stack (`is_non_blockable_src4` stays `__always_inline` because splitting IPv4 increases peak stack on Clang 19) |
 
-**Illustrative stack calculations for `BPF_CPU=v4`** — Frame sizes depend on compiler and build options. These examples are independent of the historical measurements in [testing](testing.md).
+**Stack calculation example for `BPF_CPU=v4`** — Frame sizes depend on the compiler and build options. Use the [testing guide](testing.md) to measure your own object.
 
 * `xdp_prog_main (352 B) → abuse_ban6 (16→32 B) → block_src6_with_log (72→96 B) → is_non_blockable_src6 (16 B)` ≈ **496 B / 512 B** (~16 B headroom — tightest chain)
 * `xdp_prog_main (352 B) → abuse_ban4 (8→32 B) → block_src4_with_log (96 B)` ≈ **480 B / 512 B** (~32 B headroom)

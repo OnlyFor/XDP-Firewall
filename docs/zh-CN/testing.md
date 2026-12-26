@@ -50,9 +50,9 @@ make test-packets-abuse
 
 固定内核、Clang、BPF ISA、内存档位和配置，在两个版本分别运行 `make check-verifier`，使用不同的 `BUILD_DIR` 保存产物。对比每组的 `verified_insns`（验证工作量）、`xlated_slots`（加载后指令槽）、`jit_bytes` 和栈峰值。`llvm-objdump -dr` 可对比指令及重定位，忽略输出中的文件路径。调试行号变化会改变 ELF 文件内容。
 
-评估全局子程序改动时，对比 `8d00c2d` 和 `7bd78e3`。[验证工具](../../tests/verifier.c)以 100 万为 `verified_insns` 的工作量参考上限。该数值的降幅不能直接换算为运行时 CPU、Map 内存或栈占用的降幅。下段历史数据来自另一组提交。
+[验证工具](../../tests/verifier.c)以 100 万条验证指令为参考预算报告余量。全局子程序可减少验证器的重复分析。仅凭 `verified_insns` 降低，无法判断报文吞吐量、Map 内存或峰值栈深的变化。
 
-在 Clang 19.1.7、WSL2 Linux 6.18.58.1、默认 v4 构建下，`9429618` 与 `58c434c` 的四组指标相同。`bpf_for` 栈峰值 464 B，`bpf_loop` 为 496 B，后者仅余 16 B。此结果只适用于本次环境。
+每种循环与计数模式组合单列一行，随结果记录内核、编译器、指令集、功能开关与内存档位。即使主栈帧变小，也要用最深调用链对照 512 B 上限。栈深不可用时记为未知。构建 `xdpfw_sockops` 时单独检查 `sockops_insns`。
 
 ## 真内核 `BPF_PROG_TEST_RUN` 策略测试
 

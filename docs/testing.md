@@ -50,9 +50,9 @@ For differential packet tests, build any of `tests/packets_outbound.c`, `tests/p
 
 Keep the kernel, Clang, BPF ISA, memory tier and configuration fixed. Run `make check-verifier` on each revision with separate `BUILD_DIR` values. Compare `verified_insns` (verifier work), `xlated_slots` (loaded instruction slots), `jit_bytes` and peak stack per variant. Use `llvm-objdump -dr` to compare instructions and relocations, ignoring the file path in the output. Debug line changes can alter the ELF file.
 
-For the global subprogram change, compare `8d00c2d` with `7bd78e3`. The [verifier tool](../tests/verifier.c) uses one million as the reference budget for `verified_insns`. A reduction in this count does not establish a proportional reduction in runtime CPU, map memory or stack usage. The historical figures below cover a different pair of commits.
+The [verifier tool](../tests/verifier.c) reports headroom against a reference budget of one million verified instructions. Global subprograms can reduce repeated verifier work. A lower `verified_insns` count alone tells you nothing about packet throughput, map memory or peak stack.
 
-With Clang 19.1.7, WSL2 Linux 6.18.58.1 and the default v4 build, `9429618` and `58c434c` had identical metrics in all four variants. Peak stack was 464 B for `bpf_for` and 496 B for `bpf_loop`, leaving only 16 B in the latter. These measurements are environment-specific.
+Keep a row for each loop and counter combination. Record the kernel, compiler, ISA, feature switches and memory tier alongside the results. Compare the deepest chain against 512 B even when the main frame shrinks. Treat unavailable stack output as unknown. Check `sockops_insns` separately when `xdpfw_sockops` is built.
 
 ## Real Kernel `BPF_PROG_TEST_RUN` Policy Test
 

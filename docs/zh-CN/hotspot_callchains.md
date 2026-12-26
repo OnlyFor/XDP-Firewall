@@ -119,7 +119,7 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 
 #### 全局 BPF 子程序的七处空指针守卫
 
-提交 `7bd78e3` 将更多 `__noinline` 辅助函数改为全局子程序，让验证器可依据 BPF 对象自身的 BTF（`-g`）独立检查函数，减少随调用方状态重复分析的工作。这里的函数原型来自对象 BTF，与主机的 `/sys/kernel/btf/vmlinux` 有别。依赖报文边界或通用 `void *` 参数的 `tcp_inspect_syn_options` 和 `pps_rl_lru_check` 在本项目中仍为静态函数。关闭 `ENABLE_FILTERS` 或 `ENABLE_FILTER_LOGGING` 时，`block_src4_with_log` 和 `block_src6_with_log` 都回退为静态函数，以适应编译器消除未用参数。
+本项目将适合独立验证的 `__noinline` 辅助函数声明为全局子程序。验证器可依据 BPF 对象自身的 BTF（`-g`）独立检查函数，减少随调用方状态重复分析的工作。这里的函数原型来自对象 BTF，与主机的 `/sys/kernel/btf/vmlinux` 有别。依赖报文边界或通用 `void *` 参数的 `tcp_inspect_syn_options` 和 `pps_rl_lru_check` 在本项目中仍为静态函数。关闭 `ENABLE_FILTERS` 或 `ENABLE_FILTER_LOGGING` 时，`block_src4_with_log` 和 `block_src6_with_log` 都回退为静态函数，以适应编译器消除未用参数。
 
 现有调用点传入非空地址。独立验证时，这些定长指针可能被视为 `PTR_TO_MEM_OR_NULL`。下表只描述入口提前返回的效果。它不会回滚调用前的状态，返回值也不是报文判决码。
 
@@ -144,7 +144,7 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 | **多点复用的慢路径** | 全局 `__noinline` / `static __noinline` | `block_src4/6_with_log`、`abuse_score4/6`、`abuse_ban4/6`、`port_scan_strike4/6`（全局）；`outbound_allow_ip_touch4/6`、`claim_udp_ban`、`rollback_udp_ban`（`static`） | 在多个阶段被重复调用的慢路径应抽成 `__noinline` 避免指令与栈槽多份展开；参数超过 5 个时做位打包或传指针，纯标量/定长指针签名优先全局 `__noinline` 控制验证复杂度 |
 | **非对称协议族与叶子查表** | `__noinline`（叶节点） | `*_global_rl_check`（0 B，全局）；`is_non_blockable_src6`（16 B）、`PORT_LOOKUP`（0 B）、`pps_rl_lru_check`（24 B）（`static`） | 适合零栈或极低栈的叶子查表/IPv6 比对函数；但不要盲目认为拆分一定省栈（`is_non_blockable_src4` 刻意保持 `__always_inline`，因拆分 IPv4 反而推高 Clang 19 峰值栈） |
 
-**`BPF_CPU=v4` 栈深计算示例** — 栈帧大小取决于编译器和构建选项。下列示例与[测试指南](testing.md)中的历史测量相互独立。
+**`BPF_CPU=v4` 栈深计算示例** — 栈帧大小取决于编译器和构建选项。请按[测试指南](testing.md)实测部署对象。
 
 * `xdp_prog_main (352 B) → abuse_ban6 (16→32 B) → block_src6_with_log (72→96 B) → is_non_blockable_src6 (16 B)` ≈ **496 B / 512 B**（余量约 16 B，当前最紧路径）
 * `xdp_prog_main (352 B) → abuse_ban4 (8→32 B) → block_src4_with_log (96 B)` ≈ **480 B / 512 B**（余量约 32 B）
