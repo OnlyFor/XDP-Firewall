@@ -10,15 +10,3 @@
     create 0640 root root
     # copytruncate
 }
-
-/var/lib/xdpfw-state/*/stats.log {
-    daily
-    maxsize 20M
-    rotate 7
-    missingok
-    notifempty
-    compress
-    delaycompress
-    # Opened with O_APPEND and closed per rollup flush; daemon recreates it (0600) on next write.
-    nocreate
-}

@@ -48,7 +48,7 @@
 * **纯用户态、独立基线**：维护独立于 `stats_per_second` 与 `stdout_update_time` 的增量快照（0 BPF 改动、0 新增 Map）。
 * **窗口汇总与字段口径**：完整记录中的 `pass`（`Allowed + Passed`）、`drop`、`rx_pass_b`、`rx_drop_b`、`bans_applied`、`drops` 各原因以及操作异常增量（`ban_busy`、`ban_full`、`ban_error`、`ban_cancelled`、`logs_dropped`）均为窗口增量，可直接跨行相加；`bans_active` 与 `ban_cap_pct` 则是当前水位快照，汇总时不要相加。`top_drop` 在取得一致规则快照时，按丢弃增量降序列出前 `STATS_FILTER_TOP_N`（默认 `8`）条规则（同值按 1-based 编号升序；未列出不代表零次），由于编号对应配置位置，跨策略汇总前请按规则内容核对。`policy_generation` 为窗口末采样的规则代次（不可用时省略，重启后可从 0 重计），而全局总量可能跨越规则变更。解析时建议按键名读取，并兼容旧记录缺失新增字段。
 * **写入与重试时机**：启用后，守护进程会在应用通过校验的重载前（即使规则未变）与优雅退出时尝试刷盘；周期写入失败后间隔 30s 重试，规则快照读取失败时可能省略 `top_drop`。模式 0 的 CLI 直接编辑不会通知守护进程提前刷盘，切换规则表时可能丢失旧表尚未落盘的单规则增量，但全局 `map_stats` 计数不受影响。
-* **轮转与归档**：`other/xdpfw.logrotate` 同时覆盖 `/var/log/xdpfw.log` 与 `/var/lib/xdpfw-state/*/stats.log`（对 `stats.log` 使用 `nocreate`）。由于每次刷盘均以 `O_APPEND` 打开 `stats.log` 并在写入后立即关闭，也可以随时手动归档或 `mv`，无需 `copytruncate` 或重启服务，守护进程会在下次刷盘时以 `0600` 权限重建。
+* **轮转与归档**：`other/xdpfw.logrotate` 刻意仅轮转 `/var/log/xdpfw.log`，保留 `stats.log` 作为连续的单一历史文件以便直接汇总分析（按 `600s` 周期算，一整年也仅约 16 MiB）。由于每次刷盘均以 `O_APPEND` 打开 `stats.log` 并在写入后立即关闭，需要时随时可以手动归档或 `mv`，无需 `copytruncate` 也无需重启服务。
 
 ## 实时事件日志标签
 
