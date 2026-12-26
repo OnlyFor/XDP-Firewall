@@ -36,3 +36,21 @@ check_failure 'No enabled Stage 7 filter rules configured'
 echo 'interface=("xdpfw_missing");my_ips=("192.0.2.1");my_ip6s=("2001:db8::1");filters=();' >"$work/config"
 check_failure "my_ips entry '192.0.2.1' is absent"
 grep -Fq "my_ip6s entry '2001:db8::1' is absent" "$work/log"
+
+# Informational build and trust diagnostics must preserve the audit exit code.
+cat >"$work/config" <<'EOF'
+interface=("lo");
+filters=(
+    {action=1;src_ip="192.0.2.7";tcp_enabled=true;tcp_dport="443";},
+    {action=1;src_ip6="2001:db8::1";ip_pps=0;},
+    {action=1;src_ip="192.0.2.8";ip_pps=1;},
+    {action=1;src_ip="0.0.0.0/0";},
+    {action=1;}
+);
+EOF
+"$loader" -a -c "$work/config" >"$work/log" 2>&1
+grep -Fq "Loader build: rules=" "$work/log"
+grep -Fq "Filter #1 source trust candidate 192.0.2.7" "$work/log"
+grep -Fq "Filter #2 source trust candidate 2001:db8::1" "$work/log"
+grep -Fq "Zero rate fields prevent" "$work/log"
+test "$(grep -c 'source trust candidate' "$work/log")" -eq 2

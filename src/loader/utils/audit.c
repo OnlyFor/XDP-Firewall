@@ -1430,6 +1430,21 @@ int audit_filters(const config__t *cfg, u8 *dead)
         else if (cfg->filters[i].set && cfg->filters[i].enabled)
         {
             live_rules++;
+            // Report candidates only. Prefix precedence is resolved at publication.
+            const filter_rule_cfg_t *f = &cfg->filters[i];
+            if (!dead && f->action == 1 && !filter_has_rate_cond(f) && (f->ip.src_ip || f->ip.src_ip6))
+            {
+                ip_range_t r = parse_ip_range(f->ip.src_ip);
+                const char *v4 = r.success && r.cidr ? f->ip.src_ip : NULL;
+                if (v4 || f->ip.src_ip6)
+                {
+                    int zero = !f->ip_pps || !f->ip_bps || !f->flow_pps || !f->flow_bps;
+                    audit_info("Filter #%d source trust candidate %s%s%s: trust can span all ports and destinations. %s",
+                               i + 1, v4 ?: "", v4 && f->ip.src_ip6 ? ", " : "", f->ip.src_ip6 ?: "",
+                               zero ? "Zero rate fields prevent the Stage 7 packet exemption but do not exclude source trust."
+                                    : "The Stage 7 packet exemption requires a first match.");
+                }
+            }
         }
 #if defined(ENABLE_ABUSE_HALF_SYN) && defined(ENABLE_QUIC_PREFILTER)
         // Only published rules on the same port and address family can overlap.

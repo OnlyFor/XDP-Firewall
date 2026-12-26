@@ -394,6 +394,10 @@ static void test_addresses(int family)
     assert(sync_local_ips(LOCAL, ENABLED, family, NULL, 0) == 0 && !enabled && count == 0);
     fail_at = 2;
     assert(sync_local_ips(LOCAL, ENABLED, family, ips, 1) == -EPERM && !enabled && count == 0);
+    fail_at = 2;
+    fail_undo = 1;
+    assert(sync_local_ips(LOCAL, ENABLED, family, ips, 1) == -EUCLEAN);
+    assert(sync_local_ips(LOCAL, ENABLED, family, NULL, 0) == 0 && !enabled && !count);
 }
 
 static int sync_ranges(config__t *cfg)
@@ -434,6 +438,9 @@ static void test_ranges(void)
         assert(count == 3 && key_index(&parent) >= 0 && key_index(&child) >= 0);
     }
     fail_errno = EPERM;
+    fail_at = 3;
+    fail_undo = 1;
+    assert(update_range_drops(RANGES, &cfg, &delta) == -EUCLEAN);
     assert(!sync_ranges(&cfg) && count == 2);
     assert(key_index(&parent) == -1 && key_index(&child) >= 0);
     cfg.drop_ranges[0] = cfg.drop_ranges[2] = NULL;

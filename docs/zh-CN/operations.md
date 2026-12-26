@@ -31,7 +31,7 @@
 
 ### 配置审计（`xdpfw --audit`）
 
-在目标机器上运行 `xdpfw --audit -c /etc/xdpfw/xdpfw.conf`，在不挂载 XDP、不改写 BPF Map 的前提下校验配置、本机网卡地址与出站 sysctl。各类检查结果按 4 个级别处理：
+在目标主机运行 `xdpfw --audit -c /etc/xdpfw/xdpfw.conf`，检查配置、接口地址及出站 sysctl，不挂载 XDP 或修改 Map。`Loader build` 行显示加载器的规则循环、计速模式、IPv6、缓存、出站旁路、内存档位及可能 CPU 数。`rates=per-cpu` 时各 CPU 独立计速，逐 CPU 值的存储量随 `possible_cpus` 增长。`source trust candidate` 按规则序号和配置源地址提示可能跨端口生效的信任，最终仍受前缀优先级影响。零值速率字段会另作说明。这些 `[INFO]` 消息不改变审计退出码。
 
 | 级别 | `--audit` 退出码 | 守护进程启动 / 重载 | `xdpfw-add`（模式 0） | 典型触发场景 |
 |---|---|---|---|---|
@@ -66,7 +66,7 @@
 `make install` 会保留已存在的 `/etc/systemd/system/xdpfw.service` 和 `/etc/logrotate.d/xdpfw`，若与仓库 [`other/xdpfw.service`](../../other/xdpfw.service) 或 [`other/xdpfw.logrotate`](../../other/xdpfw.logrotate) 不一致会打印 `[WARNING]`（可传 `sudo make install FORCE_UNIT=1` 显式覆盖 unit）。更新 unit 后请在重启服务前执行 `systemctl daemon-reload`。
 
 * **崩溃兜底**：unit 使用 `RuntimeDirectory=xdpfw` 与 `ExecStopPost=/usr/bin/xdpfw --cleanup-service`，仅在异常崩溃或卸载不完整时校验程序及其私有统计 map（`stats_id`）后再经 libxdp 精确清理。
-* **`sock_ops` 链接固定**：挂载成功后 `xdpfw_sockops` 固定在 `/sys/fs/bpf/xdpfw/sockops_link_<stats_map_id>`（不受 `pin_maps` 控制）。启动后可通过 `systemctl status xdpfw` 检查是否存在 `sock_ops disabled`，并通过 `journalctl -u xdpfw -b` 排查启动告警。链接不可用时，握手退分、断连计分与主动 TCP 护盾预热均不可用。XDP 半开计分要求退分功能活跃。符合条件的出站回包仍可在 XDP 刷新护盾。
+* **`sock_ops` 链接固定**：挂载成功后 `xdpfw_sockops` 固定在 `/sys/fs/bpf/xdpfw/sockops_link_<stats_map_id>`（不受 `pin_maps` 控制）。启动后可通过 `systemctl status xdpfw` 检查是否存在 `sock_ops disabled`，并通过 `journalctl -u xdpfw -b` 排查启动告警。链接不可用时，握手退分、断连计分与主动 TCP 护盾预热均不可用。XDP 半开计分要求退分功能活跃。符合条件的出站回包仍可在 XDP 刷新护盾。详细级别至少为 1 时，启动日志会显示 `Loader build` 和 `sock_ops` 状态（`active`、`unavailable` 或 `not-built`）。实际 XDP 模式请查各接口日志。加载器的构建参数无法单独证明已安装 BPF 对象与其一致。
 * **启动通知与重试**：unit 使用 `Type=notify`（等待 `READY=1`），异常退出及退出码 `75`（等待地址/网卡就绪）均按 `RestartSec=5s` 重试（120 秒内最多 15 次），并设 `OOMScoreAdjust=-500` 与 `TimeoutStopSec=30s`。请在启动日志中逐一核对目标网卡和实际挂载模式。`strict_attach` 要求全部目标网卡挂载成功，仍允许从原生模式回退到通用模式。
 * **日志与轮转**：unit 默认 `StandardOutput=null`、`StandardError=journal`（若想用 `journalctl -u xdpfw` 查看事件与 `[STATS]`，请改为 `StandardOutput=journal` 并设 `log_file = "";`）。自带的 [`other/xdpfw.logrotate`](../../other/xdpfw.logrotate) 仅轮转 `/var/log/xdpfw.log` 并默认使用 `create 0640 root root`，由 daemon 自动检测 inode 变化并重开日志文件（仅在重定向 stdout 写日志时才需要 `copytruncate`）。若启用了 `stats_rollup_interval`，`/var/lib/xdpfw-state/<instance>/stats.log` 每次刷盘按 `O_APPEND` 打开后立即关闭，可按需独立归档或轮转。
 
@@ -76,7 +76,7 @@
 * **封禁 GC**：IPv4 与 IPv6 封禁使用独立 LRU Map。过期封禁立即停止匹配；loader 分批回收过期条目，并在占用率达到 80% / 90% / 95% 时自动加快 GC 节奏。
 * **封禁快照（`preserve_blocks`）**：`0` 关闭、`1` 仅永久、`2` 全部未过期。保存在 `/var/lib/xdpfw-state/<instance>/blocks`（0600），按规范化配置路径与排序后的网卡名列表区分实例。同一次开机重启保留精确单调时钟期限；跨重启扣除流逝墙钟时间（若 RTC 回拨则跳过临时封禁）。从旧版仅按路径分目录的快照升级时，可离线执行 `sudo xdpfw --migrate-blocks -c /etc/xdpfw/xdpfw.conf`。
 * **规则发布** — 加载器暂存非活跃规则区，按需同步本机地址、IPv4 网段与受信源。编译后的规则表有变化时，先清空新区的 `map_filter_stats`，再原子切换 `map_policy`。旧元组与入站护盾随后无法通过代号检查。规则表未变时沿用原代号。切换保留出站护盾、活跃封禁、速率计数和扫描历史。调低异常阈值时，在规则发布后、应用新阈值前清空异常积分。
-* **重载失败** — 校验错误会阻止发布。应用变更失败时加载器尝试回滚。辅助表分别更新，切回旧规则区也无法恢复已清空的积分。即使 systemd 提示保留了旧策略，也应检查配置的日志中是否出现 `Incomplete policy rollback`。若出现，请核对配置并确认重新加载成功后再以运行状态为准。
+* **重载失败** — 日志和 systemd 区分发布前拒绝（`previous policy retained`）、策略表回滚成功（`policy maps rolled back`）及恢复不完整（`Incomplete policy rollback`）。最后一种告警会跨失败重试保留，直到重载成功。请核对运行中的 Map 和配置，包括未保存的 CLI 修改。回滚策略表无法恢复已清空的积分或计数。
 * **写入串行化**：loader 与 CLI 写入进程通过 `/run/xdpfw.lock` 串行化修改；成功重载会用配置文件中的规则覆盖 `--ephemeral` 模式 0 的临时 CLI 修改。
 
 ### 控制面安全与崩溃自愈设计

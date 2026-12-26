@@ -135,19 +135,19 @@ rollback:
         {
             if (undo_insert(map_fd, &missing[--added]) != 0)
             {
-                error = -EIO;
+                error = -EUCLEAN;
             }
         }
         while (removed > 0)
         {
             if (undo_update(map_fd, &stale[--removed], &present) != 0)
             {
-                error = -EIO;
+                error = -EUCLEAN;
             }
         }
         if (!enabled && old_enabled && undo_update(enabled_fd, &zero, &old_enabled) != 0)
         {
-            error = -EIO;
+            error = -EUCLEAN;
         }
         return error;
     }
@@ -1566,7 +1566,7 @@ int update_range_drops(int fd, config__t *cfg, range_delta_t *delta)
 
 rollback:
     if (finish_range_drops(fd, delta, 1))
-        fprintf(stderr, "Incomplete IPv4 range rollback.\n");
+        return -EUCLEAN;
     return -1;
 }
 

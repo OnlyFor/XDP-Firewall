@@ -567,9 +567,10 @@ static void clear_abuse_map(int fd, size_t key_size)
 }
 #endif
 
-// Publish the filter bank last. Reconcile previously completed maps if a
-// later operation fails, keeping the previous userspace config for retries.
-static int apply_policy(policy_maps_t *m, config__t *next, config__t *old)
+enum reload_result { RELOAD_OK, RELOAD_REJECTED, RELOAD_ROLLED_BACK, RELOAD_INCOMPLETE };
+
+// Rollback covers policy maps, not counters or cleared abuse scores.
+static enum reload_result apply_policy(policy_maps_t *m, config__t *next, config__t *old)
 {
 #ifdef ENABLE_FILTERS
     // Validation, auditing and all inactive bank writes must finish before
@@ -613,7 +614,7 @@ static int apply_policy(policy_maps_t *m, config__t *next, config__t *old)
     {
         stage_rc = stage_filters(m->filters, m->policy, next, 1, &update);
     }
-    if (stage_rc) return -1;
+    if (stage_rc) return RELOAD_REJECTED;
 #endif
     int v4_done = 0, v6_done = 0;
 #ifdef ENABLE_FILTERS
@@ -623,23 +624,27 @@ static int apply_policy(policy_maps_t *m, config__t *next, config__t *old)
 #ifdef ENABLE_IP_RANGE_DROP
     range_delta_t delta = {0};
 #endif
+    int sync_rc = 0;
     int sync_ips = should_sync_local_ips(old);
 #ifdef ENABLE_ARP_FILTER
     if (sync_ips)
     {
-        if (sync_local_ips(m->my_ip, m->arp, AF_INET, next->my_ips, next->my_ips_cnt)) goto failed;
+        sync_rc = sync_local_ips(m->my_ip, m->arp, AF_INET, next->my_ips, next->my_ips_cnt);
+        if (sync_rc) goto failed;
         v4_done = 1;
     }
 #endif
 #ifdef ENABLE_NDP_FILTER
     if (sync_ips)
     {
-        if (sync_local_ips(m->my_ip6, m->ndp, AF_INET6, next->my_ip6s, next->my_ip6s_cnt)) goto failed;
+        sync_rc = sync_local_ips(m->my_ip6, m->ndp, AF_INET6, next->my_ip6s, next->my_ip6s_cnt);
+        if (sync_rc) goto failed;
         v6_done = 1;
     }
 #endif
 #ifdef ENABLE_IP_RANGE_DROP
-    if (update_range_drops(m->ranges, next, &delta)) goto failed;
+    sync_rc = update_range_drops(m->ranges, next, &delta);
+    if (sync_rc) goto failed;
 #endif
 #ifdef ENABLE_FILTERS
     trusted_done = 1;
@@ -671,11 +676,11 @@ static int apply_policy(policy_maps_t *m, config__t *next, config__t *old)
 #ifdef ENABLE_IP_RANGE_DROP
     finish_range_drops(m->ranges, &delta, 0);
 #endif
-    return 0;
+    return RELOAD_OK;
 
 failed:
     {
-        int err = 0;
+        int err = sync_rc == -EUCLEAN;
 #ifdef ENABLE_FILTERS
         if (filters_committed)
         {
@@ -686,15 +691,14 @@ failed:
 #ifdef ENABLE_IP_RANGE_DROP
         err |= finish_range_drops(m->ranges, &delta, 1);
 #endif
-        if (!old) return -1;
+        if (!old) return RELOAD_REJECTED;
 #ifdef ENABLE_FILTERS
         if (trusted_done) err |= sync_trusted_ips(m->trusted[0], m->trusted[1], old) != 0;
 #endif
         if (v6_done) err |= sync_local_ips(m->my_ip6, m->ndp, AF_INET6, old->my_ip6s, old->my_ip6s_cnt);
         if (v4_done) err |= sync_local_ips(m->my_ip, m->arp, AF_INET, old->my_ips, old->my_ips_cnt);
-        if (err) log_msg(old, 0, 1, "[ERROR] Incomplete policy rollback. Live maps may differ from the previous configuration.");
+        return err ? RELOAD_INCOMPLETE : RELOAD_ROLLED_BACK;
     }
-    return -1;
 }
 
 static int same_config(const struct stat *a, const struct stat *b)
@@ -704,9 +708,20 @@ static int same_config(const struct stat *a, const struct stat *b)
            a->st_ctim.tv_sec == b->st_ctim.tv_sec && a->st_ctim.tv_nsec == b->st_ctim.tv_nsec;
 }
 
-static void reload_failed(config__t *cfg)
+static const char *reload_status(enum reload_result result)
 {
-    log_msg(cfg, 0, 1, "[ERROR] Config reload failed. Previous filter generation retained. %s",
+    switch (result)
+    {
+        case RELOAD_OK: return "Active";
+        case RELOAD_REJECTED: return "Config reload failed; previous policy retained";
+        case RELOAD_ROLLED_BACK: return "Config reload failed; policy maps rolled back";
+        default: return "Config reload failed; Incomplete policy rollback. Check live maps";
+    }
+}
+
+static void reload_failed(config__t *cfg, enum reload_result result)
+{
+    log_msg(cfg, 0, 1, "[ERROR] %s. %s", reload_status(result),
             cfg->update_time ? "Will retry changed files at the next check." :
                                "Automatic reload is disabled. Send SIGHUP to retry.");
 }
@@ -809,14 +824,47 @@ static void close_filter_log(struct ring_buffer *rb)
 }
 #endif
 
-static void notify_active_status(int ready, int failed, int my_ips_stale, int startup_stale, int sockops_degraded)
+// Loader build settings are distinct from the runtime cgroup attachment.
+static const char build_features[] =
+#ifndef ENABLE_FILTERS
+    "rules=off"
+#elif defined(USE_BPF_FOR)
+    "rules=bpf_for"
+#elif defined(USE_NEW_LOOP)
+    "rules=bpf_loop"
+#else
+    "rules=bounded"
+#endif
+#ifdef ENABLE_PERCPU_LRU
+    " rates=per-cpu"
+#else
+    " rates=shared"
+#endif
+#ifdef ENABLE_IPV6
+    " ipv6=on"
+#else
+    " ipv6=off"
+#endif
+#ifdef ENABLE_ALLOW_CACHE
+    " cache=on"
+#else
+    " cache=off"
+#endif
+#ifdef ENABLE_OUTBOUND_BYPASS
+    " outbound=on"
+#else
+    " outbound=off"
+#endif
+    ;
+
+static void notify_active_status(int ready, enum reload_result result, int my_ips_stale, int startup_stale, int sockops_degraded)
 {
     char buf[192];
     const char *restart = (my_ips_stale && startup_stale) ? "restart required for my_ips/my_ip6s and startup settings"
                         : my_ips_stale ? "restart required for my_ips/my_ip6s"
                         : startup_stale ? "restart required for startup settings"
                         : NULL;
-    const char *status = failed ? "Config reload failed; previous policy retained" : "Active";
+    const char *status = reload_status(result);
     int detail = sockops_degraded || restart;
     snprintf(buf, sizeof(buf), "STATUS=%s%s%s%s%s%s%s", status,
              detail ? " (" : "", sockops_degraded ? "sock_ops disabled" : "",
@@ -1166,6 +1214,8 @@ int main(int argc, char *argv[])
 
     if (cli.audit)
     {
+        fprintf(stderr, "[INFO] [audit] Loader build: %s mem_tier=%d possible_cpus=%d\n",
+                build_features, XDPFW_MEM_TIER, libbpf_num_possible_cpus());
         int warnings = audit_config(&cfg);
         int notices = 0;
         if (cfg.interfaces_cnt == 0)
@@ -1541,15 +1591,18 @@ int main(int argc, char *argv[])
     close(lock);
 #ifdef ENABLE_SOCKOPS
     const int sockops_degraded = (sockops_link == NULL);
+    const char *sockops_status = sockops_degraded ? "unavailable" : "active";
 #else
     const int sockops_degraded = 0;
+    const char *sockops_status = "not-built";
 #endif
-    if (cont) notify_active_status(1, 0, 0, 0, sockops_degraded);
+    if (cont) notify_active_status(1, RELOAD_OK, 0, 0, sockops_degraded);
 
     // Receive CPU count for stats map parsing.
     int cpus = libbpf_num_possible_cpus();
 
-    log_msg(&cfg, 4, 0, "Retrieved %d CPUs on host.", cpus);
+    log_msg(&cfg, 1, 0, "Loader build: %s mem_tier=%d possible_cpus=%d | Startup: sock_ops=%s",
+            build_features, XDPFW_MEM_TIER, cpus, sockops_status);
 
     u64 start_ms = get_monotonic_ms();
     int has_end_time = (cli.time > 0);
@@ -1559,7 +1612,7 @@ int main(int argc, char *argv[])
     u64 last_update_check_ms = start_ms;
     int my_ips_stale = 0;
     int startup_stale = 0;
-    int last_reload_failed = 0;
+    enum reload_result last_reload = RELOAD_OK;
     struct stat conf_stat;
 
     // Check if we're doing stats.
@@ -1696,12 +1749,11 @@ int main(int argc, char *argv[])
             // Re-stat after taking the lock so a waiting CLI writer cannot be overwritten.
             int stat_err = stat(cli.cfg_file, &conf_stat);
             int changed = manual_reload || (!stat_err && !same_config(&conf_stat, &last_config));
-            int reload_ok = 1;
+            enum reload_result result = RELOAD_OK;
             if (stat_err || (changed && (lock = lock_policy()) < 0))
             {
                 if (manual_reload) log_sync_sink(cfg.log_file);
-                reload_failed(&cfg);
-                reload_ok = 0;
+                result = RELOAD_REJECTED;
             }
             else if (changed)
             {
@@ -1721,12 +1773,11 @@ int main(int argc, char *argv[])
                                            last_active[0] + last_active[1], ban_cap_total, 1) == 0)
                         last_rollup_ms = get_monotonic_ms();
                 }
-                if (reload_err || apply_policy(&maps, &candidate, &cfg))
+                result = reload_err ? RELOAD_REJECTED : apply_policy(&maps, &candidate, &cfg);
+                if (result != RELOAD_OK)
                 {
                     if (manual_reload) log_sync_sink(cfg.log_file);
-                    reload_failed(&cfg);
                     free_cfg(&candidate);
-                    reload_ok = 0;
                 }
                 else
                 {
@@ -1780,11 +1831,18 @@ int main(int argc, char *argv[])
                 close(lock);
             }
 
-            // Complete every SIGHUP handshake. Report an automatic failure once
-            // and retain the live warnings until the next successful reload.
-            if (manual_reload || (changed && reload_ok) || (!reload_ok && !last_reload_failed))
-                notify_active_status(manual_reload, !reload_ok, my_ips_stale, startup_stale, sockops_degraded);
-            if (changed || !reload_ok) last_reload_failed = !reload_ok;
+            // A subsequent validation failure cannot repair a partial rollback.
+            if (changed || result != RELOAD_OK)
+            {
+                if (result != RELOAD_OK)
+                {
+                    if (last_reload == RELOAD_INCOMPLETE) result = RELOAD_INCOMPLETE;
+                    reload_failed(&cfg, result);
+                }
+                if (manual_reload || result == RELOAD_OK || result != last_reload)
+                    notify_active_status(manual_reload, result, my_ips_stale, startup_stale, sockops_degraded);
+                last_reload = result;
+            }
 
             // Update last updated variable.
             last_update_check_ms = get_monotonic_ms();

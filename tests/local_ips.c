@@ -114,11 +114,16 @@ static void check_attach(void)
     assert(preserve_startup_settings(&live, &cfg) == 1);
     assert(cfg.strict_attach);
     assert(preserve_startup_settings(&live, &cfg) == 0);
-    notify_active_status(1, 1, 1, 1, 1);
+    notify_active_status(1, RELOAD_REJECTED, 1, 1, 1);
     assert(!strcmp(notification, "STATUS=Config reload failed; previous policy retained "
                                  "(sock_ops disabled; restart required for my_ips/my_ip6s and startup settings)\nREADY=1"));
-    notify_active_status(0, 1, 0, 0, 1);
+    notify_active_status(0, RELOAD_REJECTED, 0, 0, 1);
     assert(!strcmp(notification, "STATUS=Config reload failed; previous policy retained (sock_ops disabled)"));
+    notify_active_status(0, RELOAD_ROLLED_BACK, 0, 0, 0);
+    assert(!strcmp(notification, "STATUS=Config reload failed; policy maps rolled back"));
+    notify_active_status(1, RELOAD_INCOMPLETE, 1, 1, 1);
+    assert(strstr(notification, "Incomplete policy rollback") && !strstr(notification, "retained"));
+    assert(strstr(notification, "startup settings)\nREADY=1"));
     notify_active_status(0, 0, 0, 1, 0);
     assert(!strcmp(notification, "STATUS=Active (restart required for startup settings)"));
     notify_active_status(1, 0, 0, 0, 0);
@@ -289,6 +294,7 @@ static void check_sockops_shutdown(void)
 }
 #endif
 
+static int fail_restore;
 int libbpf_num_possible_cpus(void) { return 2; }
 int bpf_map_update_elem(int fd, const void *key, const void *value, __u64 flags)
 {
@@ -300,6 +306,11 @@ int bpf_map_update_elem(int fd, const void *key, const void *value, __u64 flags)
         return fail_disable ? -1 : 0;
     }
 #endif
+    if (fd == 78 || (fd == IP4 && fail_restore))
+    {
+        errno = EPERM;
+        return -1;
+    }
     if (fd == ARP_FLAG || fd == NDP_FLAG)
     {
         assert(flags == BPF_ANY && !*(const u32 *)key);
@@ -409,6 +420,17 @@ static void check_dual_stack_addresses(int manual_link_local)
     next.my_ip6s[1] = cfg.my_ip6s[2];
     next.my_ip6s_cnt = 2;
     assert(!prepare_local_ips(&next, &cfg));
+#if !defined(ENABLE_RODATA_MY_IP) && defined(ENABLE_ABUSE_STRIKES)
+    // Fail the profile write after both address sets changed, then fail IPv4 restoration.
+    maps.abuse_cfg = 78;
+    assert(apply_policy(&maps, &next, &cfg) == RELOAD_ROLLED_BACK);
+    check_address_maps(v4, v6);
+    fail_restore = 1;
+    assert(apply_policy(&maps, &next, &cfg) == RELOAD_INCOMPLETE);
+    assert(addresses[0].count == 1 && addresses[1].count == 3);
+    fail_restore = 0;
+    maps.abuse_cfg = -1;
+#endif
     assert(!apply_policy(&maps, &next, &cfg));
 #ifdef ENABLE_RODATA_MY_IP
     build_rodata_cfg(&next, &rodata, &changed, 1);
