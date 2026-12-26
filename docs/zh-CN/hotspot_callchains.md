@@ -117,6 +117,24 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 4. **包边界推导与有界循环**：每次读取报文字段都必须基于 `data`/`data_end` 做验证器可证明的边界检查，且包指针范围信息无法顺畅跨越 `__noinline` 边界；所有循环必须具备静态可证明上界（`bpf_for`、`bpf_loop` 或小规模 `#pragma unroll`）。
 5. **无堆分配、无系统调用**：BPF 侧不能 `malloc`、不能读 `/proc` 或排序任意列表；所有状态都必须落在预声明 Map 中（策略类 Map 通过 `BPF_F_RDONLY_PROG` 锁定为内核只读）。
 
+#### 全局 BPF 子程序的七处空指针守卫
+
+提交 `7bd78e3` 将更多 `__noinline` 辅助函数改为全局子程序，让验证器可依据 BPF 对象自身的 BTF（`-g`）独立检查函数，减少随调用方状态重复分析的工作。这里的函数原型来自对象 BTF，与主机的 `/sys/kernel/btf/vmlinux` 有别。依赖报文边界或通用 `void *` 参数的 `tcp_inspect_syn_options` 和 `pps_rl_lru_check` 在本项目中仍为静态函数。关闭 `ENABLE_FILTERS` 或 `ENABLE_FILTER_LOGGING` 时，`block_src4_with_log` 和 `block_src6_with_log` 都回退为静态函数，以适应编译器消除未用参数。
+
+现有调用点传入非空地址。独立验证时，这些定长指针可能被视为 `PTR_TO_MEM_OR_NULL`。下表只描述入口提前返回的效果。它不会回滚调用前的状态，返回值也不是报文判决码。
+
+| 子程序 | 任一参数为空 | 返回值 | 调用方行为 |
+|---|---|---|---|
+| [`block_src6_with_log`](../../src/xdp/utils/block.h) | `src_ip6`、`dst_ip6` | `BLOCK_FAILED` | 不写表、不发成功事件，也不调用 `record_ban_result()`。现有调用路径仍丢包，原因由调用方决定。 |
+| [`abuse_score6`](../../src/xdp/utils/block.h) | `src_ip6` | `0` | 不更新分数、不升级封禁，原路径继续判决。 |
+| [`abuse_ban6`](../../src/xdp/utils/block.h) | `src_ip6`、`dst_ip6` | `-1` | 跳过 `abuse_ban_finish()`，保留此前计分。`abuse_drop()` 在统计可用时记录 `ABUSE_STRIKE_FAILED` 并返回 1，外层调用方返回 `XDP_DROP`。 |
+| [`port_scan_strike6`](../../src/xdp/utils/stage7.h) | `src_ip6` | `0` | 不计扫描分、不触发扫描封禁。`scan_drop()` 返回 0。已命中的 DROP 仍丢包，守卫路径继续处理。 |
+| [`allow_cache_check6`](../../src/xdp/utils/inbound.h) | `src_ip6`、`dst_ip6` | `0` | 快速路径 C 未命中且未淘汰元组，继续扫描规则。`ALLOW_CACHE_NEW_SYN` 模式下 `retire_syn_allow_cache()` 忽略返回值，旧元组保持不变。 |
+| [`allow_cache_insert4`](../../src/xdp/utils/inbound.h) | `entry` | `0` | 在准备授权或 ID 前跳过 `insert_cached_tuple()`。维持 PASS，若发出 ALLOW 日志则缓存时长为零。 |
+| [`allow_cache_insert6`](../../src/xdp/utils/inbound.h) | `src_ip6`、`dst_ip6`、`entry` | `0` | 所列任一参数为空时与 IPv4 相同。不写元组，不更新授权。 |
+
+对比优化前后的验证工作量、加载后指令数、JIT 大小与峰值栈深，见[测试指南](testing.md)。
+
 #### 新增函数时何时用 `__always_inline`、何时用 `__noinline`
 
 | 类别 | 属性 | 代表函数 | 新增函数设计准则 |

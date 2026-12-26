@@ -501,7 +501,7 @@ UDP 长度可小于四层长度。放大源端口检查先于垃圾目的端口�
 
 [block.h](../../src/xdp/utils/block.h)
 
-下列自动封禁入口（`junk_block_src`、`udp_junk_block_src`、`scan_drop`、`abuse_ban4/6`、SYN/QUIC/ICMP 限速及未连接 UDP Tier 2）均汇总到 `block_src4_with_log()` / `block_src6_with_log()`。不可封禁源段与显式受信源前缀（`map_trusted_ip` / `map_trusted_ip6`）在护盾检查和写封禁表之前即返回 `BLOCK_NON_BLOCKABLE`，因此 Stage 5/6 仍会丢弃违规单包，但不会自动封禁受信管理源。（接收指针参数的全局 BPF 子程序——`block_src6_with_log`、`abuse_score6`、`abuse_ban6`、`port_scan_strike6`、`allow_cache_check6` 与 `allow_cache_insert4/6`——在入口处还带有空指针快速返回守卫以满足验证器 `PTR_TO_MEM_OR_NULL` 契约；实际调用方均传入非空栈指针。）IPv6 保护条件检查首字节是否为 `0x00` 或 `>= 0xfc`。开启 `ENABLE_NDP_FILTER` 时还检查已配置的本机 IPv6 地址。动态 DROP 规则另走独立的封禁路径。
+下列自动封禁入口（`junk_block_src`、`udp_junk_block_src`、`scan_drop`、`abuse_ban4/6`、SYN/QUIC/ICMP 限速及未连接 UDP Tier 2）均汇总到 `block_src4_with_log()` / `block_src6_with_log()`。不可封禁源段与显式受信源前缀（`map_trusted_ip` / `map_trusted_ip6`）在护盾检查和写封禁表之前即返回 `BLOCK_NON_BLOCKABLE`，因此 Stage 5/6 仍会丢弃违规单包，但不会自动封禁受信管理源。IPv6 保护条件检查首字节是否为 `0x00` 或 `>= 0xfc`。开启 `ENABLE_NDP_FILTER` 时还检查已配置的本机 IPv6 地址。动态 DROP 规则另走独立的封禁路径。七处入口守卫的返回值与调用方行为见[调用链说明](hotspot_callchains.md#全局-bpf-子程序的七处空指针守卫)。
 
 ```text
 [自动封禁慢路径] block_src4_with_log() / block_src6_with_log()

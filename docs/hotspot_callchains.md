@@ -117,6 +117,24 @@ Understanding why the data plane is structured this way starts with five hard Li
 4. **Packet bounds & bounded loops**: Every packet read requires a verifier-provable `data`/`data_end` check, and range knowledge on packet pointers does not propagate cleanly across `__noinline` boundaries; every loop must have a statically provable upper bound (`bpf_for`, `bpf_loop`, or small `#pragma unroll`).
 5. **No heap allocation or syscalls**: BPF cannot `malloc`, read `/proc`, or sort arbitrary lists; all persistent state lives in pre-declared maps (with policy maps locked read-only to BPF via `BPF_F_RDONLY_PROG`).
 
+#### Seven null guards in global BPF subprograms
+
+Commit `7bd78e3` made more `__noinline` helpers global so the verifier can check them independently using the BPF object’s BTF (`-g`), reducing repeated analysis across caller states. The function prototypes come from object BTF, separate from the host’s `/sys/kernel/btf/vmlinux`. This project keeps `tcp_inspect_syn_options` and `pps_rl_lru_check` static because they depend on packet bounds or generic `void *` arguments. Disabling either `ENABLE_FILTERS` or `ENABLE_FILTER_LOGGING` makes both `block_src4_with_log` and `block_src6_with_log` static to accommodate compiler elimination of unused arguments.
+
+Current call sites supply non-null addresses. During independent verification these fixed-size pointers may be treated as `PTR_TO_MEM_OR_NULL`. The table covers only the early exits. They do not undo earlier state changes, and their return values are internal signals, not packet verdicts.
+
+| Subprogram | Any null argument | Return | Caller behavior |
+|---|---|---|---|
+| [`block_src6_with_log`](../src/xdp/utils/block.h) | `src_ip6`, `dst_ip6` | `BLOCK_FAILED` | No write, success event or `record_ban_result()` call. Existing callers still drop the packet. The caller selects the reason. |
+| [`abuse_score6`](../src/xdp/utils/block.h) | `src_ip6` | `0` | No score update or escalation. The caller keeps its own decision. |
+| [`abuse_ban6`](../src/xdp/utils/block.h) | `src_ip6`, `dst_ip6` | `-1` | Skips `abuse_ban_finish()`. Earlier scoring remains. `abuse_drop()` counts `ABUSE_STRIKE_FAILED` if stats exist and returns 1. The outer caller returns `XDP_DROP`. |
+| [`port_scan_strike6`](../src/xdp/utils/stage7.h) | `src_ip6` | `0` | No strike or scan ban. `scan_drop()` returns 0. A matched DROP still drops, while the guard path continues. |
+| [`allow_cache_check6`](../src/xdp/utils/inbound.h) | `src_ip6`, `dst_ip6` | `0` | Fast Path C proceeds to rule scanning without a hit or eviction. In `ALLOW_CACHE_NEW_SYN` mode, `retire_syn_allow_cache()` ignores the return and the old tuple remains untouched. |
+| [`allow_cache_insert4`](../src/xdp/utils/inbound.h) | `entry` | `0` | Skips `insert_cached_tuple()` before grant or ID preparation. PASS stands. Any emitted ALLOW log reports zero cache time. |
+| [`allow_cache_insert6`](../src/xdp/utils/inbound.h) | `src_ip6`, `dst_ip6`, `entry` | `0` | Same as IPv4 for any missing argument listed here. No tuple write or grant update. |
+
+See the [testing guide](testing.md) to compare verifier work, loaded instructions, JIT size and peak stack before and after the change.
+
 #### When to use `__always_inline` vs `__noinline` for new functions
 
 | Category | Attribute | Representative functions | Design rule for new code |
