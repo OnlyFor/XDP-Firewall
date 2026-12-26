@@ -123,8 +123,8 @@ All reason display names map 1:1 to `XDP_REASON_TABLE` in [`src/common/reasons.h
 | `ICMP4_INVALID` / `ICMP6_INVALID` | Truncated header, IPv4 options, disallowed type/code, Echo `code != 0`, Smurf mcast/bcast, or failed embedded-header check on ICMP errors. |
 | `NDP_INVALID` | Malformed IPv6 NDP (`hop_limit != 255`, `code != 0`, invalid RA source, or `::` NA source). |
 | `NDP_FILTER` | IPv6 Neighbor Solicitation targeting an address not in `my_ip6s`. |
-| `ICMP_ECHO_RL` | Exceeded Stage 4 global Echo/informational ICMP bucket (`ICMP_GLOBAL_MAX_PPS`, default `200 PPS`). |
-| `ICMP_ERR_RL` | Exceeded Stage 4 global Error/PMTUD ICMP bucket (`ICMP_GLOBAL_MAX_PPS`, default `200 PPS`). |
+| `ICMP_ECHO_RL` | Dropped after exceeding Stage 4 global Echo/informational ICMP bucket (`ICMP_GLOBAL_MAX_PPS`, default `200 PPS`; `map_trusted_ip*` trusted sources still count toward the bucket but are exempt from dropping on overflow). |
+| `ICMP_ERR_RL` | Dropped after exceeding Stage 4 global Error/PMTUD ICMP bucket (`ICMP_GLOBAL_MAX_PPS`, default `200 PPS`; `map_trusted_ip*` trusted sources still count toward the bucket but are exempt from dropping on overflow). |
 | `ICMP_IP_RL` | Exceeded Stage 7 per-IP ICMP limit (`ICMP_IP_MAX_PPS`, default `20 PPS`). |
 
 ### `TCP` Layer (Stage 5 & Stage 7)

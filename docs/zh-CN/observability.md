@@ -123,8 +123,8 @@
 | `ICMP4_INVALID` / `ICMP6_INVALID` | 截断报头、IPv4 选项、非白名单 type/code、Echo `code != 0`、Smurf 广播/组播，或错误报文内嵌原包校验失败。 |
 | `NDP_INVALID` | 畸形 IPv6 NDP（`hop_limit != 255`、`code != 0`、非法 RA 源地址或 `::` NA 源地址）。 |
 | `NDP_FILTER` | IPv6 邻居请求（NS）目标地址不属于 `my_ip6s`。 |
-| `ICMP_ECHO_RL` | 超过 Stage 4 全局 Echo/普通信息 ICMP 桶（`ICMP_GLOBAL_MAX_PPS`，默认 `200 PPS`）。 |
-| `ICMP_ERR_RL` | 超过 Stage 4 全局 Error/PMTUD ICMP 桶（`ICMP_GLOBAL_MAX_PPS`，默认 `200 PPS`）。 |
+| `ICMP_ECHO_RL` | 超过 Stage 4 全局 Echo/普通信息 ICMP 桶被丢弃（`ICMP_GLOBAL_MAX_PPS`，默认 `200 PPS`；`map_trusted_ip*` 受信源仍计入全局桶但超限时豁免丢弃，故仅统计实际丢弃的报文）。 |
+| `ICMP_ERR_RL` | 超过 Stage 4 全局 Error/PMTUD ICMP 桶被丢弃（`ICMP_GLOBAL_MAX_PPS`，默认 `200 PPS`；`map_trusted_ip*` 受信源仍计入全局桶但超限时豁免丢弃，故仅统计实际丢弃的报文）。 |
 | `ICMP_IP_RL` | 超过 Stage 7 单 IP ICMP 限速（`ICMP_IP_MAX_PPS`，默认 `20 PPS`）。 |
 
 ### `TCP` 层（Stage 5 & Stage 7）

@@ -63,7 +63,7 @@ BPF 对象（`xdp_prog.o`）和三个程序（`xdpfw`、`xdpfw-add`、`xdpfw-del
 | [`int_types.h`](../../src/common/int_types.h) | 固定宽度整数别名（`u8`..`u64`、`s16`..`s64`、`be16`/`be32`/`be64`、IPv6 用的 `u128`）。 |
 | [`types.h`](../../src/common/types.h) | **BPF 与用户态共享 ABI 结构体**：`filter_t`、`stats_t`、`filter_stats_t`、`filter_log_event_t`、`allow_key4_t`/`allow_key6_t`、`shield_value_t`、`abuse_state_t`、`port_scan_state_t`、`xdp_rodata_cfg_t`。 |
 | [`reasons.h`](../../src/common/reasons.h) | 单一 X-Macro 表（`XDP_REASON_TABLE`），统一定义全部判决枚举、顶层分类（`ALLOW`/`PASS`/`DROP`）、7 个丢包分层与显示名。 |
-| [`ip_policy.h`](../../src/common/ip_policy.h) | 共用的 Stage 1 IPv4 bogon 判定谓词（`IPV4_STAGE1_BOGON`）及 IPv4 CIDR 掩码/网段匹配辅助函数（`ipv4_mask_be`、`is_ip_in_range`）。 |
+| [`ip_policy.h`](../../src/common/ip_policy.h) | 共用的 Stage 1 IPv4 bogon 判定谓词（`IPV4_STAGE1_BOGON`）、IPv4 CIDR 辅助函数（`ipv4_mask_be`、`is_ip_in_range`）及 IPv6 前缀/掩码匹配函数（`ipv6_mask_prefix`、`ipv6_mask64_be`、`ipv6_fill_mask`、`match_ip6_masked`）。 |
 | [`port_policy.h`](../../src/common/port_policy.h) | 共用的 Stage 5/6 静态端口表查询谓词（`is_tcp_junk_port`、`is_spoofed_syn_port`、`match_udp_amp_port`、`is_udp_junk_port`、`TCP_SYNACK_REFLECTION`）。 |
 | [`tcp_policy.h`](../../src/common/tcp_policy.h) | 共用的 Stage 5 TCP 标志位合法性判定（NULL/FIN/Xmas/SYN 冲突/CWR）。 |
 | [`rate_limits.h`](../../src/common/rate_limits.h) | 共用的速率上限比较（`rl_exceeds`）及 `ALLOW_CACHE_MAX_*` 软阈值判定（`cache_flow_over_limit`、`cache_ip_over_limit`）。 |

@@ -63,7 +63,7 @@ Header-only definitions included by both Clang BPF (`-target bpf`) and userspace
 | [`int_types.h`](../src/common/int_types.h) | Fixed-width integer aliases (`u8`..`u64`, `s16`..`s64`, `be16`/`be32`/`be64`, `u128` for IPv6). |
 | [`types.h`](../src/common/types.h) | **BPF/userspace shared ABI structs**: `filter_t`, `stats_t`, `filter_stats_t`, `filter_log_event_t`, `allow_key4_t`/`allow_key6_t`, `shield_value_t`, `abuse_state_t`, `port_scan_state_t`, `xdp_rodata_cfg_t`. |
 | [`reasons.h`](../src/common/reasons.h) | Single X-macro table (`XDP_REASON_TABLE`) defining all verdict enums, top-level categories (`ALLOW`/`PASS`/`DROP`), 7 drop layers, and display strings. |
-| [`ip_policy.h`](../src/common/ip_policy.h) | Shared Stage 1 IPv4 bogon predicate (`IPV4_STAGE1_BOGON`) and IPv4 CIDR mask/prefix helpers (`ipv4_mask_be`, `is_ip_in_range`). |
+| [`ip_policy.h`](../src/common/ip_policy.h) | Shared Stage 1 IPv4 bogon predicate (`IPV4_STAGE1_BOGON`), IPv4 CIDR helpers (`ipv4_mask_be`, `is_ip_in_range`), and IPv6 prefix/mask helpers (`ipv6_mask_prefix`, `ipv6_mask64_be`, `ipv6_fill_mask`, `match_ip6_masked`). |
 | [`port_policy.h`](../src/common/port_policy.h) | Shared Stage 5/6 static port lookup predicates (`is_tcp_junk_port`, `is_spoofed_syn_port`, `match_udp_amp_port`, `is_udp_junk_port`, `TCP_SYNACK_REFLECTION`). |
 | [`tcp_policy.h`](../src/common/tcp_policy.h) | Shared Stage 5 TCP flag validity predicates (NULL/FIN/Xmas/SYN-combo/CWR checks). |
 | [`rate_limits.h`](../src/common/rate_limits.h) | Shared rate-limit threshold comparisons (`rl_exceeds`) and `ALLOW_CACHE_MAX_*` soft-cap checks (`cache_flow_over_limit`, `cache_ip_over_limit`). |

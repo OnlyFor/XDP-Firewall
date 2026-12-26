@@ -9,7 +9,7 @@ Values follow the default build and balanced profile. Check [configuration](../s
 ```text
 xdp_prog_main → xdp_prog_eval
   ├─ 0 Ethernet → ARP verdict
-  ├─ 1 IP → 2 block map / optional IPv4 LPM → 3 protocol
+  ├─ 1 IP → 2 block map / IPv4 & IPv6 LPM → 3 protocol
   ├─ 4 ICMP (NDP verdict) / 5 TCP / 6 UDP
   ├─ ENABLE_FILTERS
   │   ├─ A outbound → verdict / B unconnected UDP → verdict or defer directly to 7.1

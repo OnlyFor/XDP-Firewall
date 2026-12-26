@@ -75,7 +75,7 @@
 * **`systemctl reload xdpfw`** 异步发送 SIGHUP。修改 `interface`、`strict_attach`、`pin_maps`、`preserve_blocks`、`block_max_entries`、`block6_max_entries`、冻结的 `my_ips`/`my_ip6s`，或在启动时未打开状态目录（启动时 `preserve_blocks = 0` 且 `stats_rollup_interval = 0`）的情况下将 `stats_rollup_interval` 从 `0` 开启，均需要重启服务（`systemctl status xdpfw` 会给出提示）。
 * **封禁 GC**：IPv4 与 IPv6 封禁使用独立 LRU Map。过期封禁立即停止匹配；loader 分批回收过期条目，并在占用率达到 80% / 90% / 95% 时自动加快 GC 节奏。
 * **封禁快照（`preserve_blocks`）**：`0` 关闭、`1` 仅永久、`2` 全部未过期。保存在 `/var/lib/xdpfw-state/<instance>/blocks`（0600），按规范化配置路径与排序后的网卡名列表区分实例。同一次开机重启保留精确单调时钟期限；跨重启扣除流逝墙钟时间（若 RTC 回拨则跳过临时封禁）。从旧版仅按路径分目录的快照升级时，可离线执行 `sudo xdpfw --migrate-blocks -c /etc/xdpfw/xdpfw.conf`。
-* **规则发布**：加载器先暂存非活跃规则区，并按需同步本机地址、IPv4 网段与受信源；若编译后的规则表发生变化，则清空新区的 `map_filter_stats` 并原子切换 `map_policy`（使旧五元组缓存与入站护盾失效，同时保留出站护盾、活跃封禁、速率计数与扫描历史），规则表未变时沿用原代次。调低异常阈值时，会在规则发布后、应用新阈值前清空异常积分。
+* **规则发布**：加载器先暂存非活跃规则区，并按需同步本机地址、IPv4/IPv6 网段与受信源；若编译后的规则表发生变化，则清空新区的 `map_filter_stats` 并原子切换 `map_policy`（使旧五元组缓存与入站护盾失效，同时保留出站护盾、活跃封禁、速率计数与扫描历史），规则表未变时沿用原代次。调低异常阈值时，会在规则发布后、应用新阈值前清空异常积分。
 * **重载失败**：日志与 systemd 会明确区分发布前拒绝（`previous policy retained`）、策略表回滚成功（`policy maps rolled back`）及恢复不完整（`Incomplete policy rollback`）。其中“恢复不完整”告警会跨后续失败重试持续保留，直到某次重载成功为止；遇到该状态请核对运行中的 Map 与配置（含未保存的 CLI 修改），同时注意回滚策略表无法恢复已清空的异常积分或计数。
 * **写入串行化**：loader 与 CLI 写入进程通过 `/run/xdpfw.lock` 串行化修改；成功重载会用配置文件中的规则覆盖 `--ephemeral` 模式 0 的临时 CLI 修改。
 
