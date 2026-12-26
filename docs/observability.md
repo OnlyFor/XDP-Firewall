@@ -11,25 +11,25 @@ Locate the verdict in the [packet flow](packet_flow.md), then check [callers and
 Every `stdout_update_time` ms (default `10000` ms), the daemon prints a single-line `[STATS]` summary unless `no_stats = true`. Interactive TTYs always redraw; non-TTY stdout and `log_file` skip unchanged lines in cumulative mode (`stats_per_second = false`, tracking counters, policy generation, and active bans), while per-second mode (`stats_per_second = true`) skips only the initial baseline sample and consecutive all-zero idle intervals:
 
 ```text
-[26-12-23 09:01:22][STATS] up=8h00m  |  Allowed: 220611(ALLOW_CACHE:41408,OUTBOUND:156136,OUTBOUND_UNCONN:20572,FILTER_ALLOW:1746[#26:737,#36:375],ARP_ALLOW:661,NDP_ALLOW:88)  |  Dropped: 531307  |  Passed: 43(TCP_ORPHAN_ACK:38,CLOSED_PORT:5)  |  RX: pass=194.4 MiB drop=30.8 MiB  |  IP: v4(pass=195000,drop=65000) v6(pass=24905,drop=3677)  |  Drops: BLOCK=47151(BLOCK_MAP:47151) L2=462630(ARP_FILTER:462630) L3=855(L3_NOT_MY_IP:12,L3_MCAST_BCAST:829,L3_PROTO:14) ICMP=2919(...) TCP=5686(...) UDP=108(...) FILTER=11958(FILTER_DROP:11727,FILTER_SHIELDED:19,ABUSE_STRIKE:212)[#45:5778,#44:5760]  |  Bans (total) active=142(0.9%) total=12423 restored=105 applied=12318 cancelled=0
+[26-12-23 09:01:22][STATS] up=8h00m  |  Allowed: 220611(ALLOW_CACHE:41408,OUTBOUND:156136,OUTBOUND_UNCONN:20572,FILTER_ALLOW:1746[#26:737,#36:375,#37:350,#38:284],ARP_ALLOW:661,NDP_ALLOW:88)  |  Dropped: 531307  |  Passed: 43(TCP_ORPHAN_ACK:38,CLOSED_PORT:5)  |  RX: pass=194.4 MiB drop=30.8 MiB  |  IP: v4(pass=195000,drop=65000) v6(pass=24993,drop=3677)  |  Drops: BLOCK=47151(BLOCK_MAP:47151) L2=462630(ARP_FILTER:462630) L3=855(L3_NOT_MY_IP:12,L3_MCAST_BCAST:829,L3_PROTO:14) ICMP=2919(...) TCP=5686(...) UDP=108(...) FILTER=11958(FILTER_DROP:11727,FILTER_SHIELDED:19,ABUSE_STRIKE:212)[#45:5778,#44:5760,#43:208]  |  Bans (total) active=142(0.9%) total=12423 restored=105 applied=12318 cancelled=0
 ```
 
 ### Top-Level Categories (`stat_cat_t`)
 
-Every packet reaching `xdp_prog_main` is counted under **exactly one** final verdict reason, grouped into three top-level categories:
+Each counted packet has one final reason. Stage 2 can omit reason counts via `DO_STATS_ON_BLOCK_MAP` or `DO_STATS_ON_IP_RANGE_DROP_MAP`. With `map_stats` available, RX bytes and EtherType totals still update independently.
 
 | Category | Meaning |
 |---|---|
 | **`Allowed`** | Explicitly permitted traffic: 5-tuple allow cache (`ALLOW_CACHE`), outbound bypass (`OUTBOUND`, `OUTBOUND_UNCONN`), Stage 7 ALLOW rules (`FILTER_ALLOW`), and valid ARP/NDP (`ARP_ALLOW`, `NDP_ALLOW`). |
 | **`Dropped`** | Packets dropped with `XDP_DROP`, further broken down under `Drops:` by 7 pipeline layers (`BLOCK`, `L2`, `L3`, `ICMP`, `TCP`, `UDP`, `FILTER`). |
-| **`Passed`** | Packets passed to the kernel stack without an explicit ALLOW rule or cache grant: orphan TCP ACKs within the 100 PPS global budget (`TCP_ORPHAN_ACK`), closed-port probes when not dropped by rules (`CLOSED_PORT`), and unmatched default passes (`DEFAULT_TCP`, `DEFAULT_UDP`, `DEFAULT_ICMP`). |
+| **`Passed`** | `TCP_ORPHAN_ACK` within the global 100 PPS budget and `CLOSED_PORT` can occur even after a matching ALLOW. Unmatched default passes also count here (`DEFAULT_TCP`, `DEFAULT_UDP`, `DEFAULT_ICMP`). |
 
 ### Display Modes & Auxiliary Fields
 
 * **Cumulative mode (`stats_per_second = false`, default)**: Shows process-lifetime packet totals, total RX bytes (`pass=` / `drop=`, counting full Ethernet frames across `xdp_frags`), and `Bans (total) active=N(P%) total=restored+applied restored=R applied=A cancelled=C` (shown when any of `restored`/`applied`/`cancelled`/`active` is nonzero; `active=N(P%)` is omitted if ban capacity is `0`), where `active` reflects the latest GC occupancy sample (initialized from `restored` before the first GC walk) as a percentage of combined IPv4+IPv6 block-map capacity. Note: per-rule breakdowns `[#i:N]` show the **current policy generation** (cleared whenever rules change), whereas `FILTER_ALLOW` / `FILTER_DROP` totals are process-lifetime.
 * **Per-second mode (`stats_per_second = true`)**: Displays packet rates (`PPS`), RX bitrates (`bps`/`Kbps`/`Mbps`/`Gbps`), per-second rule rates `[#i:N]` (`PPS`, or `<1` when nonzero), and `Auto bans (delta)` (shown when nonzero) reporting only `applied` / `cancelled` changes during the sampling interval. Both cumulative and per-second modes prefix the line with daemon uptime (`up=...`).
 * **IPv4 / IPv6 traffic breakdown (`IP: v4(...) v6(...)`)**: Shown next to `RX:` whenever IPv4 or IPv6 packets are observed, reporting pass (`XDP_PASS`) and drop (`XDP_DROP`) packet totals (or `PPS` in per-second mode) separately per address family (excluding non-IP L2 frames like ARP).
-* **Per-rule inline breakdown (`[#i:N]`)**: Lists the top `STATS_FILTER_TOP_N` (default `8`) rules in descending hit order using their **original 1-based `xdpfw.conf` indices** (preserved even when dead rules are pruned), appending `,+N` when additional rules match.
+* **Per-rule inline breakdown (`[#i:N]`)**: Lists the top `STATS_FILTER_TOP_N` (default `8`) rules in descending hit order using their **original 1-based `xdpfw.conf` indices** (preserved even when dead rules are pruned), appending `,+N` when additional rules match. Per-rule drops include `FILTER_DROP`, `FILTER_SHIELDED` and `FILTER_BLOCK_FAILED`. A scan verdict returns before rule accounting. When shielded or failed drops occur, the list follows the entire `FILTER` group.
 * **Ban & ringbuf telemetry**:
   * `restored`: IPv4 + IPv6 entries loaded from the startup snapshot (including manual bans).
   * `applied`: Successful automatic ban writes (both new bans and deadline extensions; manual `xdpfw-add -m 2` bans do not increment this).
@@ -46,17 +46,17 @@ Set `stats_rollup_interval` in `xdpfw.conf` (`0` disables, or `>= 60` seconds; e
 ```
 
 * **Pure userspace, independent baseline**: Maintains its own snapshot independent of `stats_per_second` and `stdout_update_time` (zero BPF or map changes).
-* **Delta vs. occupancy fields**: `pass` (`Allowed + Passed`), `drop`, `rx_pass_b`, `rx_drop_b`, `bans_applied`, `drops`, and `top_drop` (top `STATS_FILTER_TOP_N`, default `8`, in descending order by 1-based rule indices) are per-window deltas that can be summed directly across rows; **`bans_active` and `ban_cap_pct` are point-in-time occupancy snapshots** (do not sum them across rows).
-* **Restart- & reload-safe**: Flushes the current bank's deltas right before daemon-triggered (`SIGHUP` or `update_time`) filter bank flips (preventing rule-counter underflow) and flushes the final partial window on clean `SIGTERM`/`SIGINT` shutdown so cross-restart totals are simply the sum of appended rows. (Note: direct `xdpfw-add`/`xdpfw-del` mode 0 edits flip the pinned bank without notifying the daemon to pre-flush, so per-rule `top_drop` deltas from the previous bank between rollup intervals are not flushed, while global `map_stats` totals remain unaffected.)
+* **Window totals** — Sum `pass` (`Allowed + Passed`), `drop`, `rx_pass_b`, `rx_drop_b`, `bans_applied` and individual `drops` reasons across complete records. `bans_active` and `ban_cap_pct` are occupancy samples. `top_drop` lists up to `STATS_FILTER_TOP_N` (default `8`) rules by descending drop delta, ties by ascending 1-based index. Missing entries do not imply zero.
+* **Flush boundaries** — While enabled, the daemon attempts a flush before applying a validated reload, even if the rules stay unchanged, and on clean shutdown. A failed periodic write schedules a retry after 30s. Direct mode 0 CLI edits do not request a flush. A bank change can lose old per-rule deltas while global `map_stats` counters continue. A failed rule snapshot can omit `top_drop`.
 * **Rotation & archiving**: `other/xdpfw.logrotate` only rotates `/var/log/xdpfw.log`. Because each rollup opens `stats.log` with `O_APPEND` and closes it immediately after writing, you can archive, `mv`, or externally rotate `stats.log` (e.g. with `logrotate`) at any time without `copytruncate` or restarting the daemon.
 
 ## Real-Time Event Log Tags
 
-Event logs are delivered asynchronously via a 256 KiB BPF ring buffer (`map_filter_log`), buffered in userspace (64 KiB, flushed every `stdout_update_time` ms; up to 4,096 queued events drained before clean shutdown). Non-blocking DROPs (`block_time = 0`) and ordinary ALLOWs with `log = true` are automatically sampled at most once per second per rule.
+Event logs are delivered asynchronously via a 256 KiB BPF ring buffer (`map_filter_log`), buffered in userspace (64 KiB, flushed every `stdout_update_time` ms; up to 4,096 queued events drained before clean shutdown). Non-blocking DROPs (`block_time = 0`) and ordinary ALLOWs with `log = true` are automatically sampled at most once per second per rule. Successful TCP cache fills bypass ALLOW sampling. Automatic ban tags below require a new ban or an extension.
 
 | Log Tag | Trigger | Key Fields & Notes |
 |---|---|---|
-| `[OUTBOUND]` | First packet of a host-initiated outbound TCP / connected UDP / unconnected UDP reply (requires `ENABLE_OUTBOUND_BYPASS_LOG`) | `Allow IP Time => 300` for connected TCP/UDP; `Allow IP Time => 0 [unconn]` for unconnected UDP (expected—unconnected UDP never mints an IP shield). |
+| `[OUTBOUND]` | `ENABLE_OUTBOUND_BYPASS_LOG` logs eligible SYN+ACK in `SYN_SENT` (1s per tuple), connected UDP (60s sliding idle) and unconnected UDP (1s per local endpoint). | Default `Allow IP Time => 300` for TCP and connected UDP, `Allow IP Time => 0 [unconn]` for unconnected UDP. |
 | `[FILTER N]` | Stage 7 rule `#N` (`log = true`, 1-based config index) matched on the slow path | Shows `Passed` or `Dropped`, IP/Flow PPS & BPS, `Filter Block Time`, `Filter Allow Time`, and optional status suffix:<br>• `[shielded]`: DROP hit an outbound-shielded peer on an outbound port (dropped without banning)<br>• `[non-blockable]`: Private/loopback/link-local or `map_trusted_ip*` trusted source skipped from `map_block`<br>• `[block-failed]`: `map_block` write failed (guard busy / full) |
 | `[JUNK <id>:<NAME>]` | Stage 5/6 junk port or spoofed SYN source port ban | `Junk Block Time` follows `abuse_profile` when `ENABLE_ABUSE_STRIKES` is active. |
 | `[SYN_RL <id>:<NAME>]` / `[QUIC_RL <id>:<NAME>]` | Stage 7 per-IP shared handshake hard limit exceeded (`TCP_SYN_IP_MAX_PPS` or `TCP_SYN_IP_SHIELD_REVOKE_PPS`) | Tag names the triggering packet (`SYN_RL` vs `QUIC_RL`); both share the handshake PPS bucket (`QUIC/SYN` when `ENABLE_QUIC_PREFILTER` is enabled, otherwise `SYN`; `Block Time` default `300s`). |
@@ -76,10 +76,10 @@ All reason display names map 1:1 to `XDP_REASON_TABLE` in [`src/common/reasons.h
 | Reason Name | Meaning |
 |---|---|
 | `ALLOW_CACHE` | Fast-path hit on 5-tuple `map_allow` cache (within `ALLOW_CACHE_MAX_*` soft caps). |
-| `OUTBOUND` | Fast-path reply for host-initiated connected TCP (incl. `TIME_WAIT`) or connected UDP. |
-| `OUTBOUND_UNCONN` | Fast-path reply for host-initiated unconnected UDP within Tier 1 limits. |
+| `OUTBOUND` | Outbound TCP socket match (including `SYN_SENT` and `TIME_WAIT`) or connected UDP reply. |
+| `OUTBOUND_UNCONN` | Unconnected UDP reply within limits or passed by the deferred explicit source ALLOW check in Stage 7.2. |
 | `FILTER_ALLOW` | Allowed by a Stage 7 dynamic `action = 1` rule (with `[#i:N]` per-rule breakdown). |
-| `ARP_ALLOW` | Valid ARP packet passed in Stage 0 (`ENABLE_ARP_FILTER`). |
+| `ARP_ALLOW` | Stage 0 ARP pass. `ENABLE_ARP_FILTER` enables format checks. Address checks also require nonempty `my_ips`. |
 | `NDP_ALLOW` | Valid IPv6 NDP (`RA 134` / `NS 135` / `NA 136`, `hop_limit == 255`) passed in Stage 4. |
 
 ### `PASS` Layer (`STAT_CAT_PASS`)
@@ -87,7 +87,7 @@ All reason display names map 1:1 to `XDP_REASON_TABLE` in [`src/common/reasons.h
 | Reason Name | Meaning |
 |---|---|
 | `TCP_ORPHAN_ACK` | Unmatched inbound TCP ACK passed to the kernel under the global 100 PPS RST budget (`TCP_NO_SOCK_PASS_MAX_PPS`). |
-| `CLOSED_PORT` | Inbound packet targeting a closed host port that was not dropped by rules (still eligible for `PORT_SCAN`). |
+| `CLOSED_PORT` | Passed with no listener or an unmatched outbound port. Only eligible probes feed `PORT_SCAN`. |
 | `DEFAULT_TCP` / `DEFAULT_UDP` / `DEFAULT_ICMP` | Unmatched packet reaching the end of Stage 7 with no catch-all DROP rule. |
 
 ### `BLOCK` Layer (Stage 2)
@@ -110,10 +110,10 @@ All reason display names map 1:1 to `XDP_REASON_TABLE` in [`src/common/reasons.h
 
 | Reason Name | Meaning |
 |---|---|
-| `L3_NOT_MY_IP` | Unicast destination IP does not belong to `my_ips` / `my_ip6s`. |
-| `L3_MCAST_BCAST` | Multicast or broadcast destination IP rejected in Stage 1 (excludes DHCPv4 `67→68` broadcast replies and IPv6 NDP `ICMPV6`). |
-| `L3_MALFORMED` | Invalid IPv4/IPv6 header, `TTL/HopLimit == 0`, bogon, wire IPv4-mapped IPv6 (`::ffff:0:0/96`), LAND (`src == dst`), RFC 791 `0x8000` flag, or cross-family ICMP. |
-| `L3_FRAG` | IPv4 fragment (`MF` or nonzero offset) or IPv6 Fragment header (including atomic fragments). |
+| `L3_NOT_MY_IP` | Destination fails an active local address check, including non-NDP ICMPv6 in Stage 4. |
+| `L3_MCAST_BCAST` | Stage 1 local filtering rejects multicast/broadcast. DHCPv4 broadcast 67→68 is excepted. ICMPv6 destination checks are deferred. |
+| `L3_MALFORMED` | Invalid IP header or address, zero TTL/hop limit, mapped IPv6, LAND, IPv4 reserved flag, cross-family ICMP or immediate IPv6 Next Header 59. |
+| `L3_FRAG` | IPv4 MF or nonzero offset, or IPv6 base Next Header 44 (including atomic fragments). |
 | `L3_PROTO` | Unsupported L4 protocol (anything other than TCP, UDP, or family ICMP) or IPv6 extension header chain. |
 
 ### `ICMP` Layer (Stage 4 & Stage 7)
@@ -136,17 +136,17 @@ All reason display names map 1:1 to `XDP_REASON_TABLE` in [`src/common/reasons.h
 | `TCP_MALFORMED` | Truncated TCP header, invalid `doff`, or IPv4 options (`ihl != 5`). |
 | `TCP_PORT0` | Zero source or destination port. |
 | `TCP_MCAST_DST` | Multicast or limited-broadcast destination. |
-| `TCP_JUNK_PORT` | Destination port matched `TCP_JUNK_PORTS` (triggers junk ban). |
+| `TCP_JUNK_PORT` | `TCP_JUNK_PORTS` match after exceptions. Requests a junk ban. |
 | `TCP_SYN_COMBO` | Illegal flag combination with SYN (e.g. `SYN+FIN`, `SYN+RST`, `SYN+URG`). |
-| `TCP_SYNACK_REFLECT` | Inbound `SYN+ACK` outside `OUTBOUND_PORT_MIN..MAX`. |
-| `TCP_BAD_SYN` | Pure SYN with zero window or source port in `TCP_SYN_SPOOF_SPORTS` (triggers junk ban), or missing/malformed options, `MSS < 256`, SACK data block, or missing modern TCP option (`+3` abuse). |
+| `TCP_SYNACK_REFLECT` | With bypass, SYN+ACK outside `OUTBOUND_PORT_MIN..MAX`. Without bypass, destination below 1024 except `DNS_REPLY_PORT`. Earlier junk checks take priority. |
+| `TCP_BAD_SYN` | Pure SYN with zero window or source port in `TCP_SYN_SPOOF_SPORTS` (requests a junk ban), or missing/malformed options, `MSS < 256`, SACK data block, or missing modern TCP option (`+3` abuse). |
 | `TCP_SYN_DATA` | Pure SYN carrying payload without a valid TFO cookie (`+3` abuse). |
 | `TCP_SYN_GLOBAL_RL` | Exceeded Stage 7 global pure-SYN + QUIC Initial cap (`2,000 PPS`, evaluated after explicit `src_ip` ALLOW). |
-| `TCP_SYN_IP_SOFT` / `TCP_SYN_IP_RL` | Exceeded Stage 7 per-IP handshake soft (drop-only) or hard (drop + `300s` ban) cap. |
-| `TCP_NULL_SCAN` | All TCP flags cleared (`0x00`). |
+| `TCP_SYN_IP_SOFT` / `TCP_SYN_IP_RL` | Per-source handshake excess. Soft drops only. Hard attempts a `300s` ban and retains the hard reason on write failure. |
+| `TCP_NULL_SCAN` | SYN, ACK, FIN, RST, PSH and URG are all clear regardless of ECN bits. |
 | `TCP_STEALTH_SCAN` | Stealth scan flag patterns (e.g. FIN-only, Xmas `FIN+PSH+URG`). |
-| `TCP_BAD_FLAGS` / `TCP_BAD_CWR` | Other illegal TCP flag combinations, invalid CWR/ECE usage, or reserved/reflected AccECN `SYN+ACK` ACE `101`/`111` (when `ENABLE_OUTBOUND_BYPASS` is disabled, all `SYN+ACK` packets with `CWR` or `AE` set are dropped here). |
-| `TCP_NO_SOCK` | Stage 7 orphan TCP packet with no matching host socket (non-ACK orphan or ACK over global 100 PPS budget; `+2` abuse). |
+| `TCP_BAD_FLAGS` / `TCP_BAD_CWR` | Illegal flags or SYN CWR without ACK/ECE. With bypass, SYN+ACK with AE and ECE fails early. Remaining SYN+ACK with CWR or AE requires an outbound socket match. Without bypass, CWR or AE on SYN+ACK fails directly if reached. |
+| `TCP_NO_SOCK` | Orphan TCP ineligible for or above the ACK budget. Only eligible drops outside the outbound range can score `+2`. |
 
 ### `UDP` Layer (Stage 6 & Fast Path)
 
@@ -162,7 +162,7 @@ All reason display names map 1:1 to `XDP_REASON_TABLE` in [`src/common/reasons.h
 | `QUIC_GLOBAL_RL` / `QUIC_IP_SOFT` / `QUIC_IP_RL` | QUIC Initial (`>=1200 B`) exceeded shared global or per-IP handshake limits. |
 | `WG_INVALID` | Failed Stage 6 WireGuard screen on `WG_UDP_PORTS` (`+3` abuse). |
 | `UDP_UNCONN_PORT` | Unconnected outbound UDP local port bucket saturated (`24k PPS / 240 Mbps`, drop-only). |
-| `UDP_UNCONN_SOFT` | Unconnected outbound UDP exceeded Tier 1 flow/IP soft cap (drop-only). |
+| `UDP_UNCONN_SOFT` | Unconnected UDP flow/source excess, including hard excess without confirmation or with a skipped ban for a trusted or non-blockable source. |
 | `UDP_UNCONN_HARD` / `UDP_UNCONN_HARD_FAILED` | Unconnected outbound UDP confirmed Tier 2 hard-limit ban (or failed ban write). |
 
 ### `FILTER` Layer (Stage 7)
