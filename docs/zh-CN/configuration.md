@@ -35,7 +35,7 @@ XDP Firewall 采用两层配置：
 
 #### 本机地址校验规则
 
-* 规则 bank、策略选择器、本机地址表、ARP/NDP 开关及静态 IPv4 拦截树均标记 `BPF_F_RDONLY_PROG`（XDP 只读，用户态在支持的场景下仍可发布更新）；独立的 `.rodata.cfg` 地址快照在重启前保持固定。
+* 规则 bank、策略选择器、受信源表、异常档位配置表、`sock_ops` 活跃标志、本机地址表、ARP/NDP 开关及静态 IPv4/IPv6 拦截树均标记 `BPF_F_RDONLY_PROG`（XDP 只读，用户态在支持的场景下仍可发布更新）；独立的 `.rodata.cfg` 地址快照在重启前保持固定。
 * 启动挂载前会校验每个非空 `my_ips` / `my_ip6s` 列表：带标签的辅助 IPv4 地址（如 `eth0:1`），`interface` 仍填 `"eth0"`，把该地址加入 `my_ips` 即可；VLAN 接口（如 `eth0.1`）视作独立网卡。空列表仅关闭地址归属检查。编译时关闭 `ENABLE_ARP_FILTER` 或 `ENABLE_NDP_FILTER` 还会移除相应地址族的深层 ICMP 校验与单源限速标记。
 * loader 会对缺失地址打印告警，并拒绝应用零匹配的地址列表：自动发现的链路本地地址不计入该校验，而显式手填且匹配的链路本地地址计入校验且不会重复自动添加。基于 Map 的热重载沿用相同校验，失败时保留旧策略。**即使已有其他地址匹配，也务必把你的 SSH 目标地址包含在内**。
 * 默认 `strict_attach = false` 允许部分目标网卡挂载成功即启动（全部缺失/失败时以退出码 `75` 退出由 systemd 重试）；开启 `strict_attach = true` 时，缺失网卡会在地址校验前直接以退出码 `75`（`EX_TEMPFAIL`）返回；若某地址族在网卡上仅有链路本地地址或尚无地址（如 DHCP/SLAAC 未就绪），返回 `75` 由 systemd 自动重试，若已有非链路本地地址却无一匹配则直接报配置错误。loader 不会自动跟踪运行期的 DHCP/SLAAC 租约变化。
@@ -148,7 +148,7 @@ filters = (
 | `AUTO_TUNE_SYSCTL=1\|0` | `1` | `make install` 及 `systemd` `ExecStartPre` 自动通过 `xdpfw-port-tune` 配置并持久化出站临时端口与 TCP `TIME_WAIT` 参数；传 `0` 可关闭。 |
 | `ENABLE_QUIC_PREFILTER` / `QUIC_UDP_PORTS` | 开启（UDP `443`） | Stage 6 QUIC v1/v2 粗筛；若 UDP 443 复用给非 QUIC 协议请关闭或修改端口。 |
 | `ENABLE_WG_PREFILTER` / `WG_UDP_PORTS` | 开启（UDP `51820`） | Stage 6 检查消息类型和长度，忽略保留字节。其他格式请调整端口或关闭检查。 |
-| `ENABLE_TCP_INBOUND_SOCK_CHECK` | 开启 | 控制 TCP 孤儿与半开处理。扫描跟踪仍可独立查询 TCP socket。`ENABLE_PORT_SCAN_STRIKES` 要求开启 `ENABLE_FILTERS`、`ENABLE_OUTBOUND_BYPASS` 且 `PORT_SCAN_STRIKES` 为 2–255。设为 0 移除扫描跟踪与入站 UDP 监听检查，TCP 守卫仍可单独开启。 |
+| `ENABLE_TCP_INBOUND_SOCK_CHECK` | 开启 | 控制 TCP 孤儿与半开处理（`#define`/注释开关）。扫描跟踪仍可独立查询 TCP socket。`ENABLE_PORT_SCAN_STRIKES` 要求开启 `ENABLE_FILTERS`、`ENABLE_OUTBOUND_BYPASS` 且 `PORT_SCAN_STRIKES` 为 2–255；将 `PORT_SCAN_STRIKES` 设为 0 可移除扫描跟踪与入站 UDP 监听检查，本 TCP 守卫仍可单独开启。 |
 | `ENABLE_RODATA_MY_IP` | 开启 | 将 `my_ips`/`my_ip6s` 冻结在 `.rodata.cfg`（关闭后支持热重载本机地址）。 |
 | `ENABLE_IP_RANGE_DROP` | 开启 | 开启 Stage 2 静态 IPv4/IPv6 CIDR 拦截树（`ip_drop_ranges`；空表内存与查表开销极低）。 |
 | `ALLOW_CACHE_MAX_*` 与 `OUTBOUND_UDP_UNCONN_*` | 100–240 Mbps | 入站缓存与未连接出站 UDP 的软/硬带宽上限（1G 口跑高速代理可按需调高）。 |

@@ -169,7 +169,7 @@ sudo xdpfw-del -m 3
 sudo xdpfw-del -m 3 --prefix-stats
 ```
 
-Runs GC across pinned ban, shield, and flow maps. `-p` / `--prefix-stats` ranks up to ten IPv4 `/24` networks by active single-address bans and reports density (`active / 256`).
+Runs GC across pinned ban, shield, and flow maps. `-p` / `--prefix-stats` ranks up to ten IPv4 `/24` networks (with density `active / 256`) and up to ten IPv6 `/64` prefixes (with share of active IPv6 bans) by active single-address bans.
 
 ## F.A.Q.
 

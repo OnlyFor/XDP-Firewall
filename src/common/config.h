@@ -25,7 +25,7 @@
 // Count packets dropped by an existing ban under DROP_BLOCK_MAP. / 将命中封禁表的丢包计入 DROP_BLOCK_MAP。
 #define DO_STATS_ON_BLOCK_MAP
 
-// Count packets dropped by IPv4 range drop map. / 将命中静态 IPv4 网段表的丢包计入统计。
+// Count packets dropped by IPv4/IPv6 range drop maps. / 将命中静态 IPv4/IPv6 网段表的丢包计入统计。
 #define DO_STATS_ON_IP_RANGE_DROP_MAP
 
 // Restrict single-family address rules to that IP family. / 单地址族规则仅匹配对应协议族（双栈规则各自匹配）。

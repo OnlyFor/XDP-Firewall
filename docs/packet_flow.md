@@ -101,7 +101,7 @@ Loopback and IPv4-mapped tests cover both endpoints. ICMPv6 destination checks m
 
 [prog.c](../src/xdp/prog.c) · [prefilter.h](../src/xdp/utils/prefilter.h) · [types.h](../src/common/types.h) · [helpers.c](../src/xdp/utils/helpers.c)
 
-Ban deadlines are inclusive. The optional IPv4 trie is off by default. `DO_STATS_ON_BLOCK_MAP` and `DO_STATS_ON_IP_RANGE_DROP_MAP` control reason counters independently of the verdict. No extension headers are traversed. Stage 2 sees IP traffic including NDP, after Stage 1 validation. ARP already returned. An active ban takes precedence over a matching IPv4 prefix.
+Ban deadlines are inclusive. The static IPv4/IPv6 prefix tries are enabled by default. `DO_STATS_ON_BLOCK_MAP` and `DO_STATS_ON_IP_RANGE_DROP_MAP` control reason counters independently of the verdict. No extension headers are traversed. Stage 2 sees IP traffic including NDP, after Stage 1 validation. ARP already returned. An active ban takes precedence over a matching IPv4/IPv6 prefix.
 
 ```text
 [Stage 2] prefilter_block_map(stats, iph, &src_ip6, now)

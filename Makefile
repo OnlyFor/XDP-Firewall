@@ -629,6 +629,8 @@ install: $(BUILD_DIR)/xdpfw-port-tune
 		install -m 0644 other/xdpfw.service /etc/systemd/system/xdpfw.service; \
 		if [ "$(FORCE_UNIT)" = "1" ]; then \
 			echo "[INFO] Overwrote /etc/systemd/system/xdpfw.service (FORCE_UNIT=1); run 'systemctl daemon-reload' before restarting." >&2; \
+		else \
+			echo "[INFO] Installed /etc/systemd/system/xdpfw.service; run 'systemctl daemon-reload' before enabling/starting." >&2; \
 		fi; \
 	elif ! cmp -s other/xdpfw.service /etc/systemd/system/xdpfw.service; then \
 		echo "[WARNING] /etc/systemd/system/xdpfw.service differs from other/xdpfw.service; re-run with 'make install FORCE_UNIT=1' (or update manually) and run 'systemctl daemon-reload' (needed for RuntimeDirectory=xdpfw, xdpfw-port-tune & --cleanup-service)." >&2; \

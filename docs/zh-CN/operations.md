@@ -169,7 +169,7 @@ sudo xdpfw-del -m 3
 sudo xdpfw-del -m 3 --prefix-stats
 ```
 
-对已固定的封禁、护盾与流缓存 Map 执行 GC。`-p` / `--prefix-stats` 按活跃单 IP 封禁数统计最多前 10 个 IPv4 `/24` 网段并输出密度（`active / 256`）。
+对已固定的封禁、护盾与流缓存 Map 执行 GC。`-p` / `--prefix-stats` 按活跃单 IP 封禁数分别统计最多前 10 个 IPv4 `/24` 网段（输出密度 `active / 256`）与前 10 个 IPv6 `/64` 前缀（输出占当前活跃 IPv6 封禁比例）。
 
 ## 常见问题（FAQ）
 

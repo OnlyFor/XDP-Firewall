@@ -101,7 +101,7 @@ xdpfw_sockops → passive refund / active shield / close scoring → return 1
 
 [prog.c](../../src/xdp/prog.c) · [prefilter.h](../../src/xdp/utils/prefilter.h) · [types.h](../../src/common/types.h) · [helpers.c](../../src/xdp/utils/helpers.c)
 
-封禁截止时刻仍有效。IPv4 前缀树默认关闭。`DO_STATS_ON_BLOCK_MAP` 与 `DO_STATS_ON_IP_RANGE_DROP_MAP` 分别控制原因计数，不改变判决。程序不遍历扩展头。Stage 2 处理通过 Stage 1 的 IP 报文，包括 NDP。ARP 已提前返回。活跃封禁优先于同样命中的 IPv4 前缀。
+封禁截止时刻仍有效。静态 IPv4/IPv6 前缀树默认开启。`DO_STATS_ON_BLOCK_MAP` 与 `DO_STATS_ON_IP_RANGE_DROP_MAP` 分别控制原因计数，不改变判决。程序不遍历扩展头。Stage 2 处理通过 Stage 1 的 IP 报文，包括 NDP。ARP 已提前返回。活跃封禁优先于同样命中的 IPv4/IPv6 前缀。
 
 ```text
 [Stage 2] prefilter_block_map(stats, iph, &src_ip6, now)
