@@ -10,8 +10,7 @@
  */
 static __always_inline int check_ip_range_drop(u32 ip)
 {
-    lpm_trie_key_t key = {.prefix_len = 32, .data = ip};
-    return bpf_map_lookup_elem(&map_range_drop, &key) != NULL;
+    return lpm4_lookup_u8(&map_range_drop, ip) != NULL;
 }
 
 #ifdef ENABLE_IPV6
@@ -22,9 +21,7 @@ static __always_inline int check_ip_range_drop(u32 ip)
 __noinline int check_ip6_range_drop(const u128 *src_ip6)
 {
     if (!src_ip6) return 0;
-    lpm_trie_key6_t key = {.prefix_len = 128};
-    __builtin_memcpy(key.data, src_ip6, sizeof(key.data));
-    return bpf_map_lookup_elem(&map_range_drop6, &key) != NULL;
+    return lpm6_lookup_u8(&map_range_drop6, src_ip6) != NULL;
 }
 #endif
 #endif

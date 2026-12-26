@@ -4,11 +4,11 @@
 
 单包判决见[报文流转图](packet_flow.md)。本文从共享函数沿调用方反查到 [prog.c](../../src/xdp/prog.c)。例如 `install_auto_block ← ban_source4 ← block_src4_with_log ← abuse_ban4 ← abuse_drop` 与 `install_auto_block ← ban_source4 ← handle_filter_drop` 共用写表函数，日志约定却不同。
 
-在 [xdp](../../src/xdp/) 和 [common](../../src/common/) 中共有 **180 个不同函数名**。直接调用、宏体调用与 `bpf_loop` 回调引用均按书写位置计一次，含互斥和未启用分支。排除注释、声明、定义、外部函数和宏展开副本。读写原语各自的两套实现按同名合并。本文把至少三处引用称为热点，运行频率需另行测量。
+在 [xdp](../../src/xdp/) 和 [common](../../src/common/) 中共有 **182 个不同函数名**。直接调用、宏体调用与 `bpf_loop` 回调引用均按书写位置计一次，含互斥和未启用分支。排除注释、声明、定义、外部函数和宏展开副本。读写原语各自的两套实现按同名合并。本文把至少三处引用称为热点，运行频率需另行测量。
 
 | 引用次数 | ≥3 | 2 | 1 | 0 |
 |---|---:|---:|---:|---:|
-| 函数数 | 44 | 56 | 71 | 9 |
+| 函数数 | 44 | 58 | 71 | 9 |
 
 这一分布反映的是 BPF 数据面的工程分层，而不是随手拆分或死代码堆积：
 
@@ -244,6 +244,8 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 | `abuse_refund_syn_impl` | [block.h](../../src/xdp/utils/block.h) | 2 | `sockops_handle_peer` (×2) |
 | `abuse_empty_conn_impl` | [block.h](../../src/xdp/utils/block.h) | 2 | `sockops_handle_peer` (×2) |
 | `record_log_drop` | [helpers.h](../../src/xdp/utils/helpers.h) | 2 | `emit_auto_ban_log`<br>`log_filter_msg` |
+| `lpm4_lookup_u8` | [helpers.h](../../src/xdp/utils/helpers.h) | 2 | `check_ip_range_drop`<br>`is_trusted_src4` |
+| `lpm6_lookup_u8` | [helpers.h](../../src/xdp/utils/helpers.h) | 2 | `check_ip6_range_drop`<br>`is_trusted_src6_inline` |
 | `is_arp_filter_enabled` | [helpers.h](../../src/xdp/utils/helpers.h) | 2 | `xdp_prog_eval`<br>`prefilter_arp` |
 | `xdp_store_rel_u64` | [helpers.h](../../src/xdp/utils/helpers.h) | 2 | `touch_inbound_shield`<br>`rl_window_bump_with_history` |
 | `classify_orphan_tcp` | [inbound.h](../../src/xdp/utils/inbound.h) | 2 | `classify_inbound_tcp`<br>`check_allow_guards` |

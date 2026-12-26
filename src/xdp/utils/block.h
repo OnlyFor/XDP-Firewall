@@ -196,16 +196,13 @@ static __always_inline int is_peer_shielded(void *map, const void *key, u64 now)
 #ifdef ENABLE_FILTERS
 static __always_inline int is_trusted_src4(u32 saddr)
 {
-    lpm_trie_key_t key = {.prefix_len = 32, .data = saddr};
-    const u8 *val = bpf_map_lookup_elem(&map_trusted_ip, &key);
+    const u8 *val = lpm4_lookup_u8(&map_trusted_ip, saddr);
     return val && *val != 0;
 }
 #ifdef ENABLE_IPV6
 static __always_inline int is_trusted_src6_inline(const u128 *src_ip6)
 {
-    lpm_trie_key6_t key = {.prefix_len = 128};
-    __builtin_memcpy(key.data, src_ip6, sizeof(key.data));
-    const u8 *val = bpf_map_lookup_elem(&map_trusted_ip6, &key);
+    const u8 *val = lpm6_lookup_u8(&map_trusted_ip6, src_ip6);
     return val && *val != 0;
 }
 

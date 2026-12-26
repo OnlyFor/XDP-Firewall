@@ -100,7 +100,7 @@ ICMPv4 and ICMPv6 share numeric `icmp_type` and `icmp_code` filters (e.g. type `
 
 ### Rule Semantics Notes
 
-* A source exemption requires a matching ALLOW with no rate conditions and an explicit source in the packet family (IPv4 prefix length > 0 or an exact IPv6 address). Single-family rules default to that family. Dual-stack rules require the same address directions in both families.
+* A source exemption requires a matching ALLOW with no rate conditions and an explicit source in the packet family (IPv4 or IPv6 prefix length > 0). Single-family rules default to that family. Dual-stack rules require the same address directions in both families.
 * Reserve the whole compiled `OUTBOUND_PORT_MIN..OUTBOUND_PORT_MAX` interval for outbound traffic, even when the system's `ip_local_port_range` is narrower.
 * Stage 1 drops IPv4 fragments and IPv6 Fragment headers (including atomic fragments) before allowlists, outbound checks and dynamic rules, without banning the source.
 * For host-local TCP services, orphan ACKs on listening and closed ports share `TCP_NO_SOCK_PASS_MAX_PPS`. Closed service ports count toward scan detection first; unmatched outbound ports skip scan detection for late non-SYN replies (inbound pure TCP SYNs to outbound ephemeral ports still feed `PORT_SCAN`).
@@ -113,7 +113,7 @@ ICMPv4 and ICMPv6 share numeric `icmp_type` and `icmp_code` filters (e.g. type `
 
 ### Runtime Example
 
-This example drops UDP to port 9000 and allows eligible TCP flows to port 443 to be cached for 300 seconds. Unmatched packets still face built-in checks and default to PASS.
+This example blocks static IPv4/IPv6 CIDR ranges in Stage 2, trusts an IPv4 host and an IPv6 `/64` management subnet, drops UDP to port 9000, and allows eligible TCP flows to port 443 to be cached for 300 seconds. Unmatched packets still face built-in checks and default to PASS.
 
 ```ini
 verbose = 2;
@@ -124,7 +124,11 @@ update_time = 0;
 no_stats = false;
 stats_per_second = false;
 
+ip_drop_ranges = ( "203.0.113.0/24", "2001:db8:bad::/48" );
+
 filters = (
+    { action = 1; src_ip = "198.51.100.10/32"; allow_time = 300; },
+    { action = 1; src_ip6 = "2001:db8:1::/64"; allow_time = 300; },
     { action = 0; udp_enabled = true; udp_dport = 9000; block_time = 0; },
     { action = 1; tcp_enabled = true; tcp_dport = 443; allow_time = 300; }
 );

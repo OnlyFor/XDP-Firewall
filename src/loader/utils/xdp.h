@@ -100,6 +100,15 @@ int collect_blocks(int block, int guard, int v6, u64 now, block_gc_t *gc, block_
 int revoke_blocked_udp(int fd, const void *ip);
 int evict_allow_flows(int fd, int v6, const void *ip, u64 *removed);
 
+typedef union
+{
+    lpm_trie_key_t v4;
+    lpm_trie_key6_t v6;
+} lpm_key_any_t;
+
+int parse_drop_range_key(const char *text, int *is_v6, lpm_key_any_t *out);
+int edit_range_drop_key(int fd, const lpm_key_any_t *key, int add);
+
 int delete_range_drop(int map_range_drop, u32 net, u8 cidr);
 int add_range_drop(int map_range_drop, u32 net, u8 cidr);
 int delete_range6_drop(int map_range_drop6, const u8 net[16], u8 cidr);

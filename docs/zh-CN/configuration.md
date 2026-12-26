@@ -100,7 +100,7 @@ ICMPv4 与 ICMPv6 按数值共用 `icmp_type` 与 `icmp_code`（例如 `type 3` 
 
 ### 规则语义补充说明
 
-* 源地址豁免要求命中不含速率条件的 ALLOW，且显式匹配报文所属地址族的源地址（IPv4 前缀长度 > 0 或精确 IPv6 地址）。单栈规则默认仅匹配对应地址族。双栈规则的源、目的地址条件须在两族对称设置。
+* 源地址豁免要求命中不含速率条件的 ALLOW，且显式匹配报文所属地址族的源地址（IPv4 或 IPv6 前缀长度 > 0）。单栈规则默认仅匹配对应地址族。双栈规则的源、目的地址条件须在两族对称设置。
 * 即使系统实际 `ip_local_port_range` 更窄，也请把整个编译期 `OUTBOUND_PORT_MIN..OUTBOUND_PORT_MAX` 留给出站流量。
 * Stage 1 在白名单、出站检查与动态规则之前直接丢弃所有 IPv4 分片与 IPv6 Fragment 扩展头（含原子分片），不封禁源 IP。
 * 对本机 TCP 服务，监听与关闭端口的孤儿 ACK 共享 `TCP_NO_SOCK_PASS_MAX_PPS`；关闭的服务端口先计入端口扫描检测，未匹配的出站临时端口对迟到非 SYN 回包跳过端口扫描（入站纯 TCP SYN 探测出站临时端口仍计入 `PORT_SCAN`）。
@@ -113,7 +113,7 @@ ICMPv4 与 ICMPv6 按数值共用 `icmp_type` 与 `icmp_code`（例如 `type 3` 
 
 ### 运行配置示例
 
-下例丢弃发往 UDP 9000 的报文，并允许符合条件的 TCP 443 流缓存 300 秒。未匹配的报文仍经过内置检查，默认放行。
+下例在 Stage 2 静态拦截 IPv4/IPv6 CIDR 网段，在 Stage 7 放行单个管理 IPv4 与管理 IPv6 `/64` 网段、丢弃发往 UDP 9000 的报文，并允许符合条件的 TCP 443 流缓存 300 秒。未匹配的报文仍经过内置检查，默认放行。
 
 ```ini
 verbose = 2;
@@ -124,7 +124,11 @@ update_time = 0;
 no_stats = false;
 stats_per_second = false;
 
+ip_drop_ranges = ( "203.0.113.0/24", "2001:db8:bad::/48" );
+
 filters = (
+    { action = 1; src_ip = "198.51.100.10/32"; allow_time = 300; },
+    { action = 1; src_ip6 = "2001:db8:1::/64"; allow_time = 300; },
     { action = 0; udp_enabled = true; udp_dport = 9000; block_time = 0; },
     { action = 1; tcp_enabled = true; tcp_dport = 443; allow_time = 300; }
 );

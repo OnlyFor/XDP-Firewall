@@ -137,6 +137,21 @@ static __always_inline int is_my_ip6(const u128 *ip6_ptr)
 #define memcpy(dest, src, n) __builtin_memcpy((dest), (src), (n))
 #endif
 
+static __always_inline const u8 *lpm4_lookup_u8(void *map, u32 ip)
+{
+    lpm_trie_key_t key = {.prefix_len = 32, .data = ip};
+    return bpf_map_lookup_elem(map, &key);
+}
+
+#ifdef ENABLE_IPV6
+static __always_inline const u8 *lpm6_lookup_u8(void *map, const u128 *ip6)
+{
+    lpm_trie_key6_t key = {.prefix_len = 128};
+    __builtin_memcpy(key.data, ip6, sizeof(key.data));
+    return bpf_map_lookup_elem(map, &key);
+}
+#endif
+
 #ifdef ENABLE_IP_RANGE_DROP
 static __always_inline int check_ip_range_drop(u32 ip);
 #ifdef ENABLE_IPV6

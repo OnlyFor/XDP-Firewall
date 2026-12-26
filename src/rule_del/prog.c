@@ -449,34 +449,14 @@ int main(int argc, char *argv[])
             return EXIT_FAILURE;
         }
 
-        int is_v6 = (strchr(cli.ip, ':') != NULL);
-        ip_range_t range4 = {0};
-#ifdef ENABLE_IPV6
-        ip6_range_t range6 = {0};
-        if (is_v6)
+        int is_v6 = 0;
+        lpm_key_any_t range_key;
+        int parse_rc = parse_drop_range_key(cli.ip, &is_v6, &range_key);
+        if (parse_rc != 0)
         {
-            range6 = parse_ip6_range(cli.ip);
-            if (!range6.success)
-            {
-                fprintf(stderr, "Invalid IPv6 range: %s\n", cli.ip);
-                return EXIT_FAILURE;
-            }
-        }
-        else
-#else
-        if (is_v6)
-        {
-            fprintf(stderr, "IPv6 range drops require ENABLE_IPV6.\n");
+            fprintf(stderr, parse_rc == -EAFNOSUPPORT ? "IPv6 range drops require ENABLE_IPV6.\n"
+                                                      : "Invalid IP range: %s\n", cli.ip);
             return EXIT_FAILURE;
-        }
-#endif
-        {
-            range4 = parse_ip_range(cli.ip);
-            if (!range4.success)
-            {
-                fprintf(stderr, "Invalid IPv4 range: %s\n", cli.ip);
-                return EXIT_FAILURE;
-            }
         }
 
         const char *map_name = PEER_PIN(range_drop, is_v6);
@@ -513,13 +493,7 @@ int main(int argc, char *argv[])
 
         // A prior live-only delete or failed save can leave a file-only prefix.
         int deleted_live = 0;
-#ifdef ENABLE_IPV6
-        ret = is_v6 ? delete_range6_drop(map_range_drop, range6.ip, range6.cidr)
-                    : delete_range_drop(map_range_drop, range4.ip, range4.cidr);
-#else
-        ret = delete_range_drop(map_range_drop, range4.ip, range4.cidr);
-#endif
-        if (ret != 0)
+        if ((ret = edit_range_drop_key(map_range_drop, &range_key, 0)) != 0)
         {
             if (errno != ENOENT || !cli.save)
             {
@@ -547,13 +521,7 @@ int main(int argc, char *argv[])
             {
                 if (save_rc == CFG_SAVE_FAILED && deleted_live)
                 {
-#ifdef ENABLE_IPV6
-                    int rb = is_v6 ? add_range6_drop(map_range_drop, range6.ip, range6.cidr)
-                                   : add_range_drop(map_range_drop, range4.ip, range4.cidr);
-#else
-                    int rb = add_range_drop(map_range_drop, range4.ip, range4.cidr);
-#endif
-                    if (rb == 0)
+                    if (edit_range_drop_key(map_range_drop, &range_key, 1) == 0)
                         fprintf(stderr, "Rolled back live ip_drop_ranges deletion after config save failure.\n");
                     else
                         fprintf(stderr, "[WARNING] Failed to roll back live ip_drop_ranges deletion; live map differs from '%s'.\n", cli.cfg_file);

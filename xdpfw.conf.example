@@ -69,7 +69,8 @@ stdout_update_time = 10000;
 
 # Static Stage 2 IPv4/IPv6 CIDR deny list (enabled by default via ENABLE_IP_RANGE_DROP; never add management IP or 0.0.0.0/0 / ::/0).
 # Stage 2 静态 IPv4/IPv6 CIDR 拦截列表（默认通过 ENABLE_IP_RANGE_DROP 开启；切勿写入管理 IP 或 0.0.0.0/0、::/0）。
-# ip_drop_ranges = ( "203.0.113.0/24", "2001:db8::/32" );
+# Example / 示例: ip_drop_ranges = ( "203.0.113.0/24", "2001:db8:bad::/48" );
+ip_drop_ranges = ();
 
 # Filter rule notes / 规则编写要点：
 # - Stage 1 drops all IPv4/IPv6 fragments (never bans); Stages 5/6 static junk/amp/QUIC rules run before filters.
@@ -90,6 +91,7 @@ filters = (
     # [可选] 显式信任源 IP / 管理机白名单（跳过 Stage 7 限速、PORT_SCAN 与空连计分，并通过 map_trusted_ip* 豁免所有自动封禁；
     # 不会绕过 Stage 5/6 对 JUNK_PORTS、TCP_SYN_MODERN_OPTS、QUIC 或 WireGuard 畸形包的丢弃，但绝不会因此触发自动封禁）：
     # { enabled = true, log = false, action = 1, src_ip = "198.51.100.10/32", allow_time = 300 },
+    # { enabled = true, log = false, action = 1, src_ip6 = "2001:db8:1::/64", allow_time = 300 },
 
     # [Optional] Inbound rate-limit DROP rules (place after trusted src_ip allowlist and before service ALLOWs;
     # keep flow/IP thresholds >= ALLOW_CACHE_MAX_* so cached flows spill back here when exceeding soft limits):
