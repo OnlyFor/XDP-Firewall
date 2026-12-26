@@ -115,9 +115,9 @@
 | `-c, --cfg` | `-c ./local/conf` | 指定配置文件（适用于模式 0 与带 `-s` 的网段保存；默认 `/etc/xdpfw/xdpfw.conf`）。 |
 | `-s, --save` | `-s` | 将修改保存到配置文件（模式 0 默认开启；模式 1 可选）。 |
 | `--ephemeral` | `--ephemeral` | 模式 0 仅更新实时规则不落盘（下次重载或模式 0 操作会覆盖）。 |
-| `-m, --mode` | `-m 2` | `0` = 动态规则、`1` = 静态 IPv4 CIDR、`2` = 单 IP 封禁；`xdpfw-del` 额外支持 `3` = 手动 GC、`4` = 驱逐指定 IP 的护盾与缓存流。 |
+| `-m, --mode` | `-m 2` | `0` = 动态规则、`1` = 静态 IPv4/IPv6 CIDR、`2` = 单 IP 封禁；`xdpfw-del` 额外支持 `3` = 手动 GC、`4` = 驱逐指定 IP 的护盾与缓存流。 |
 | `-i, --idx` | `-i 3` | 1-based 规则下标（`xdpfw-add -i` 整条替换且需传 `--action`；`xdpfw-del -i` 删除）。 |
-| `-d, --ip` | `-d 192.168.1.0/24` | 模式 1 使用 IPv4 前缀。模式 2 和 4 使用单个地址。 |
+| `-d, --ip` | `-d 192.168.1.0/24` | 模式 1 使用 IPv4/IPv6 CIDR 前缀（自动识别协议族）。模式 2 和 4 使用单个地址。 |
 | `-v, --v6` | `-v` | 模式 2 或 `xdpfw-del` 模式 4 使用 IPv6。 |
 | `-p, --prefix-stats` | `-p` | 仅用于 `xdpfw-del -m 3`：按活跃单 IP 封禁数统计前 10 个 IPv4 `/24` 网段密度（`active / 256`）。 |
 | `-h, --help` | `-h` | 打印帮助信息。 |
@@ -150,16 +150,17 @@ sudo xdpfw-del -m 2 -d 198.51.100.10
 | `--tcp`, `--tsport`, `--tdport`, `--urg`, `--ack`, `--rst`, `--psh`, `--syn`, `--fin`, `--ece`, `--cwr` | TCP 匹配条件。 |
 | `--udp`, `--usport`, `--udport`, `--icmp`, `--code`, `--type` | UDP 与 ICMP 匹配条件。 |
 
-### 静态 IPv4 源网段拦截（模式 1）
+### 静态 IPv4/IPv6 源网段拦截（模式 1）
 
 默认通过 `src/common/config.h` 中的 `#define ENABLE_IP_RANGE_DROP` 开启。Stage 2 会在白名单、缓存、护盾和出站豁免**之前**检查 `map_range_drop` / `map_range_drop6`——**切勿加入你的管理 IP 或 `0.0.0.0/0`、`::/0`**。
 
 ```bash
 sudo xdpfw-add -m 1 -d 203.0.113.0/24 -s
+sudo xdpfw-add -m 1 -d 2001:db8::/32 -s
 sudo xdpfw-del -m 1 -d 203.0.113.0/24 -s
 ```
 
-主机位会自动掩码清零（`192.0.2.42/24` → `192.0.2.0/24`）。静态网段无过期时间，不受 GC 或 `preserve_blocks` 快照管理。
+主机位会自动掩码清零（`192.0.2.42/24` → `192.0.2.0/24`、`2001:db8::1/32` → `2001:db8::/32`）。静态网段无过期时间，不受 GC 或 `preserve_blocks` 快照管理。
 
 ### 手动 GC 与 IPv4 `/24` 前缀统计（`xdpfw-del -m 3`）
 

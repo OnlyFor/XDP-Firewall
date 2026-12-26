@@ -69,7 +69,7 @@ int main(int argc, char *argv[])
         printf("  -c, --cfg         The path to the config file (default /etc/xdpfw/xdpfw.conf).\n");
         printf("  -s, --save        Saves the new config to disk (default in mode 0; optional in mode 1).\n");
         printf("  --ephemeral       Update live filters without saving to disk (mode 0 only; conflicts with -s).\n");
-        printf("  -m, --mode        The mode to use (0 = filters, 1 = IPv4 range drop, 2 = IP block map).\n");
+        printf("  -m, --mode        The mode to use (0 = filters, 1 = IP range drop, 2 = IP block map).\n");
         printf("  -i, --idx         Replace the entire rule at this 1-based index (mode 0, see xdpfw -l). Requires --action. Omitted fields use defaults.\n");
         printf("  --insert-before N Insert before existing rule N (mode 0, 1-based, conflicts with -i).\n");
         printf("  -d, --ip          The IP range or single IP to add (for modes 1 and 2).\n");
@@ -317,10 +317,10 @@ int main(int argc, char *argv[])
         }
         if (had_replaced) set_filter_defaults(&replaced_filter);
     }
-    // Handle IPv4 range drop mode.
+    // Handle IP range drop mode.
     else if (cli.mode == 1)
     {
-        printf("Using IPv4 range drop mode (1)...\n");
+        printf("Using IP range drop mode (1)...\n");
 
         // Make sure IP range is specified.
         if (!cli.ip)

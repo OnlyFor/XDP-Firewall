@@ -267,7 +267,7 @@ int main(int argc, char *argv[])
         printf("  -c, --cfg         The path to the config file (default /etc/xdpfw/xdpfw.conf).\n");
         printf("  -s, --save        Saves the new config to disk (default in mode 0; optional in mode 1).\n");
         printf("  --ephemeral       Update live filters without saving to disk (mode 0 only; conflicts with -s).\n");
-        printf("  -m, --mode        The mode to use (0 = filters, 1 = IPv4 range drop, 2 = IP block map, 3 = GC & stats all maps, 4 = IP allow map).\n");
+        printf("  -m, --mode        The mode to use (0 = filters, 1 = IP range drop, 2 = IP block map, 3 = GC & stats all maps, 4 = IP allow map).\n");
         printf("  -p, --prefix-stats  Show top 10 IPv4 /24 prefixes by active bans during GC (mode 3 only).\n");
         printf("  -i, --idx         The filters index to remove when using filters mode (0) (index starts from 1; retrieve index using xdpfw -l).\n");
         printf("  -d, --ip          IPv4 range (mode 1) or source IP (modes 2 and 4).\n");
@@ -374,10 +374,10 @@ int main(int argc, char *argv[])
         }
         set_filter_defaults(&removed_filter);
     }
-    // Handle IPv4 range drop mode.
+    // Handle IP range drop mode.
     else if (cli.mode == 1)
     {
-        printf("Using IPv4 range drop mode (1)...\n");
+        printf("Using IP range drop mode (1)...\n");
 
         // Make sure IP range is specified.
         if (!cli.ip)

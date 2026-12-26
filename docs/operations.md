@@ -115,9 +115,9 @@ When `pin_maps = true`, `xdpfw-add` and `xdpfw-del` manage live rules, static IP
 | `-c, --cfg` | `-c ./local/conf` | Config file for mode 0 and saved (`-s`) range edits (default `/etc/xdpfw/xdpfw.conf`). |
 | `-s, --save` | `-s` | Save changes to config file (default on in mode 0; optional in mode 1). |
 | `--ephemeral` | `--ephemeral` | Update live filters in mode 0 without saving (replaced by next reload or mode 0 edit). |
-| `-m, --mode` | `-m 2` | `0` = dynamic filters, `1` = static IPv4 CIDR drops, `2` = source IP block list. `xdpfw-del` also supports `3` = manual GC sweep and `4` = evict a source's shield and cached flows. |
+| `-m, --mode` | `-m 2` | `0` = dynamic filters, `1` = static IPv4/IPv6 CIDR drops, `2` = source IP block list. `xdpfw-del` also supports `3` = manual GC sweep and `4` = evict a source's shield and cached flows. |
 | `-i, --idx` | `-i 3` | 1-based filter index (`xdpfw-add -i` replaces rule and requires `--action`; `xdpfw-del -i` deletes). |
-| `-d, --ip` | `-d 192.168.1.0/24` | IPv4 prefix for mode 1. Use a single address for modes 2 and 4. |
+| `-d, --ip` | `-d 192.168.1.0/24` | IPv4/IPv6 CIDR prefix for mode 1 (auto-detected). Use a single address for modes 2 and 4. |
 | `-v, --v6` | `-v` | Use IPv6 for mode 2 or `xdpfw-del` mode 4. |
 | `-p, --prefix-stats` | `-p` | `xdpfw-del -m 3` only: rank top 10 IPv4 `/24` networks by active single-IP bans (`active / 256`). |
 | `-h, --help` | `-h` | Print help message. |
@@ -150,16 +150,17 @@ sudo xdpfw-del -m 2 -d 198.51.100.10
 | `--tcp`, `--tsport`, `--tdport`, `--urg`, `--ack`, `--rst`, `--psh`, `--syn`, `--fin`, `--ece`, `--cwr` | TCP match conditions. |
 | `--udp`, `--usport`, `--udport`, `--icmp`, `--code`, `--type` | UDP and ICMP match conditions. |
 
-### Static IPv4 Source Denies (Mode 1)
+### Static IPv4/IPv6 Source Denies (Mode 1)
 
 Enabled by default via `#define ENABLE_IP_RANGE_DROP` in `src/common/config.h`. Stage 2 checks `map_range_drop` / `map_range_drop6` before allowlists, caches, shields, and outbound bypass—never add your management IP or `0.0.0.0/0` / `::/0`.
 
 ```bash
 sudo xdpfw-add -m 1 -d 203.0.113.0/24 -s
+sudo xdpfw-add -m 1 -d 2001:db8::/32 -s
 sudo xdpfw-del -m 1 -d 203.0.113.0/24 -s
 ```
 
-Host bits are masked (`192.0.2.42/24` → `192.0.2.0/24`). Static prefixes have no expiry and are not managed by GC or `preserve_blocks`.
+Host bits are masked (`192.0.2.42/24` → `192.0.2.0/24`, `2001:db8::1/32` → `2001:db8::/32`). Static prefixes have no expiry and are not managed by GC or `preserve_blocks`.
 
 ### Manual GC and IPv4 `/24` Prefix Statistics (`xdpfw-del -m 3`)
 
