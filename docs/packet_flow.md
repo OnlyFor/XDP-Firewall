@@ -138,7 +138,7 @@ ICMPv4 accepts types 0 and 8 with code 0, type 3 with codes 0–15, type 11 with
       │     └── if (inner.ihl==5 && inner.proto∈{TCP,UDP} && (!inner_ports[0] || !inner_ports[1]))
       │           └── XDP_DROP [DROP_ICMP4_INVALID]
       ├── #ifdef ENABLE_ICMP_GLOBAL_RL
-      │     if (icmp_global_rl_check(now, is_err) > ICMP_GLOBAL_MAX_PPS /*200*/)
+      │     if (icmp_global_rl_check(now, is_err) > ICMP_GLOBAL_MAX_PPS /*200*/ && !is_trusted_src4(saddr))
       │       └── XDP_DROP [DROP_ICMP_ERR_RL / DROP_ICMP_ECHO_RL]
       └── #ifdef ENABLE_ICMP_IP_RL ──► *is_non_ndp_icmp = 1 ──► XDP_CONTINUE
 ```
@@ -173,7 +173,7 @@ Outside the NDP branch accept types 128, 129 and 2 with code 0, type 1 with 0–
             │     └── if (inner.nexthdr∈{TCP,UDP} && (l4_len<52 || out_of_bounds || !ports[0] || !ports[1]))
             │           └── XDP_DROP [DROP_ICMP6_INVALID]
             ├── #ifdef ENABLE_ICMP_GLOBAL_RL
-            │     if (icmp_global_rl_check(now, type<=4) > ICMP_GLOBAL_MAX_PPS /*200*/)
+            │     if (icmp_global_rl_check(now, type<=4) > ICMP_GLOBAL_MAX_PPS /*200*/ && !is_trusted_src6(src_ip6))
             │       └── XDP_DROP [DROP_ICMP_ERR_RL / DROP_ICMP_ECHO_RL]
             └── #ifdef ENABLE_ICMP_IP_RL ──► *is_non_ndp_icmp = 1 ──► XDP_CONTINUE
 ```

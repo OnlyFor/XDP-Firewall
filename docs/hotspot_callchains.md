@@ -4,11 +4,11 @@
 
 Use [packet flow](packet_flow.md) to follow one verdict. Here, start at a shared callee and trace each caller back to [prog.c](../src/xdp/prog.c). For example, `install_auto_block ← ban_source4 ← block_src4_with_log ← abuse_ban4 ← abuse_drop` and `install_auto_block ← ban_source4 ← handle_filter_drop` share a writer but have different logging contracts.
 
-There are **175 distinct function names** under [xdp](../src/xdp/) and [common](../src/common/). Count each direct call, macro-body call and `bpf_loop` callback reference once at its spelling, including mutually exclusive and disabled branches. Exclude comments, declarations, definitions, external helpers and macro expansion copies. Merge the two implementations of each acquire/release wrapper. “Hot” means at least three source references. Runtime frequency requires measurement.
+There are **174 distinct function names** under [xdp](../src/xdp/) and [common](../src/common/). Count each direct call, macro-body call and `bpf_loop` callback reference once at its spelling, including mutually exclusive and disabled branches. Exclude comments, declarations, definitions, external helpers and macro expansion copies. Merge the two implementations of each acquire/release wrapper. “Hot” means at least three source references. Runtime frequency requires measurement.
 
 | References | ≥3 | 2 | 1 | 0 |
 |---|---:|---:|---:|---:|
-| Functions | 44 | 52 | 72 | 7 |
+| Functions | 44 | 53 | 70 | 7 |
 
 Why the distribution looks like this:
 
@@ -59,7 +59,7 @@ The six `abuse_drop` sites pass host-order ports. Bit 31 requests `ABUSE_IGNORE_
 | UDP Tier 2 | I + R (+ C) | 300 | `ip_pps ? ip_pps : flow_pps` |
 | `handle_filter_drop` | R | `rule->block_time` | `rule->ip_pps` |
 
-`is_non_blockable_src4` covers 10/8, 100.64/10, 127/8, 169.254/16, 172.16/12, 192.168/16, first byte ≥224 and address zero. IPv6 checks first byte 0 or ≥0xfc. Each also checks local addresses when its ARP/NDP filter is compiled. On strike/empty-close entry (`abuse_score4/6`, `abuse_empty_conn_impl`, `port_scan_strike4/6`), the auto-ban slow path (`block_src{4,6}_with_log`), and generic dynamic DROPs (`handle_filter_drop` when `!rule->has_src_ip`), `is_trusted_src4/6` additionally checks read-only `map_trusted_ip` (IPv4 LPM trie) and `map_trusted_ip6` (IPv6 hash), populated from active explicit `src_ip`/`src_ip6` ALLOW rules without positive rate thresholds (skipping dead rules and respecting earlier unconditional source DROP overrides), suppressing new strikes and generic bans while preserving explicit source DROP decisions. `is_my_ip4/6` checks up to four configured addresses in read-only data by default and consults `map_my_ip` or `map_my_ip6` on overflow. The runtime filter switches control destination checks separately.
+`is_non_blockable_src4` covers 10/8, 100.64/10, 127/8, 169.254/16, 172.16/12, 192.168/16, first byte ≥224 and address zero. IPv6 checks first byte 0 or ≥0xfc. Each also checks local addresses when its ARP/NDP filter is compiled. On Stage 4 global ICMP rate-limit overflow (`prefilter_icmp4/6`), strike/empty-close entry (`abuse_score4/6`, `abuse_empty_conn_impl`, `port_scan_strike4/6`), the auto-ban slow path (`block_src{4,6}_with_log`), and generic dynamic DROPs (`handle_filter_drop` when `!rule->has_src_ip`), `is_trusted_src4/6` additionally checks read-only `map_trusted_ip` (IPv4 LPM trie) and `map_trusted_ip6` (IPv6 hash), populated from active explicit `src_ip`/`src_ip6` ALLOW rules without positive rate thresholds (skipping dead rules and respecting earlier unconditional source DROP overrides), suppressing ICMP flood drops, new strikes and generic bans while preserving explicit source DROP decisions. `is_my_ip4/6` checks up to four configured addresses in read-only data by default and consults `map_my_ip` or `map_my_ip6` on overflow. The runtime filter switches control destination checks separately.
 
 The scan counter shares destination ports across TCP and UDP, remembers the last two credited ports and defaults to three strikes in 600 s. Both a qualifying DROP rule and a missing listener can call `scan_drop`. Only the latter includes pure SYNs to outbound ports. Success clears scan state. Failed or backed-off scans own their drop reason. Junk paths retain the original reason regardless of ban result. At saturation even a remembered port can retry after backoff.
 
@@ -117,7 +117,7 @@ Understanding why the data plane is structured this way starts with five hard Li
 4. **Packet bounds & bounded loops**: Every packet read requires a verifier-provable `data`/`data_end` check, and range knowledge on packet pointers does not propagate cleanly across `__noinline` boundaries; every loop must have a statically provable upper bound (`bpf_for`, `bpf_loop`, or small `#pragma unroll`).
 5. **No heap allocation or syscalls**: BPF cannot `malloc`, read `/proc`, or sort arbitrary lists; all persistent state lives in pre-declared maps (with policy maps locked read-only to BPF via `BPF_F_RDONLY_PROG`).
 
-#### Seven null guards in global BPF subprograms
+#### Eight null guards in global BPF subprograms
 
 Global `__noinline` helpers with suitable signatures can be checked independently using the BPF object’s BTF (`-g`), reducing repeated analysis across caller states. The function prototypes come from object BTF, separate from the host’s `/sys/kernel/btf/vmlinux`. This project keeps `tcp_inspect_syn_options` and `pps_rl_lru_check` static because they depend on packet bounds or generic `void *` arguments. Disabling either `ENABLE_FILTERS` or `ENABLE_FILTER_LOGGING` makes both `block_src4_with_log` and `block_src6_with_log` static to accommodate compiler elimination of unused arguments.
 
@@ -125,6 +125,7 @@ Current call sites always pass non-null stack addresses, but during independent 
 
 | Subprogram | Any null argument | Return | Caller behavior |
 |---|---|---|---|
+| [`is_non_blockable_src6`](../src/xdp/utils/block.h) | `src_ip6` | `1` | Fail-safe non-blockable classification; callers skip banning, scoring, or `sock_ops` peer handling. |
 | [`block_src6_with_log`](../src/xdp/utils/block.h) | `src_ip6`, `dst_ip6` | `BLOCK_FAILED` | No write, success event or `record_ban_result()` call. Existing callers still drop the packet. The caller selects the reason. |
 | [`abuse_score6`](../src/xdp/utils/block.h) | `src_ip6` | `0` | No score update or escalation. The caller keeps its own decision. |
 | [`abuse_ban6`](../src/xdp/utils/block.h) | `src_ip6`, `dst_ip6` | `-1` | Skips `abuse_ban_finish()`. Earlier scoring remains. `abuse_drop()` counts `ABUSE_STRIKE_FAILED` if stats exist and returns 1. The outer caller returns `XDP_DROP`. |
@@ -140,9 +141,9 @@ See the [testing guide](testing.md) to compare verifier work, loaded instruction
 | Category | Attribute | Representative functions | Design rule for new code |
 |---|---|---|---|
 | **Hot-path pipeline, packet parsing & tiny helpers** | `__always_inline` | `xdp_prog_eval`, `prefilter_*`, `check_allow_guards`, `process_rule`, `is_trusted_src4/6`, `block_active`, `rl_exceeds` | Use when a helper runs per packet, touches packet pointers (`data`/`data_end`), benefits from `.rodata.cfg` constant folding, or uses ≤16 B of stack, avoiding 32 B frame alignment and call overhead |
-| **Large temporary keys / contexts** | `__noinline` (global where scalar/fixed-ptr) | `allow_cache_check4/6`, `allow_cache_insert4/6` (global); `lookup_inbound_tcp4/6`, `has_inbound_udp_sock4/6`, `lookup_outbound_sk4/6`, `outbound_log_cache_check4/6`, `tcp_inspect_syn_options`, `lru_insert_ip/cl` (`static`) | Use when a helper constructs large stack structs (`bpf_sock_tuple` 40 B, `allow_key6_t` 64–88 B frames) or handles cold map insertion so `xdp_prog_main` does not absorb their stack; omit `static` when arguments are scalars/fixed-size pointers (with null guards) so the verifier checks it once |
+| **Large temporary keys / contexts** | `__noinline` (global where scalar/fixed-ptr) | `allow_cache_check4/6`, `allow_cache_insert4/6` (global); `lookup_inbound_tcp4/6`, `has_inbound_udp_sock4/6`, `lookup_outbound_sk4/6`, `outbound_log_cache_check4/6`, `tcp_inspect_syn_options`, `lru_insert_rate_entry` (`static`) | Use when a helper constructs large stack structs (`bpf_sock_tuple` 40 B, `allow_key6_t` 64–88 B frames) or handles cold map insertion so `xdp_prog_main` does not absorb their stack; omit `static` when arguments are scalars/fixed-size pointers (with null guards) so the verifier checks it once |
 | **Multi-site slow paths** | global `__noinline` / `static __noinline` | `block_src4/6_with_log`, `abuse_score4/6`, `abuse_ban4/6`, `port_scan_strike4/6` (global); `outbound_allow_ip_touch4/6`, `claim_udp_ban`, `rollback_udp_ban` (`static`) | Use when a slow path is called from multiple sites (avoiding instruction/stack duplication); keep parameters ≤5 via bit-packing or pointers, and prefer global `__noinline` for scalar/fixed-pointer signatures to cap verifier instruction growth |
-| **Asymmetric family & leaf lookup tables** | `__noinline` (leaf) | `*_global_rl_check` (0 B, global); `is_non_blockable_src6` (16 B), `PORT_LOOKUP` (0 B), `pps_rl_lru_check` (24 B) (`static`) | Use for leaf helpers that share unrolled IPv6 or port/RL logic at near-zero stack cost—never assume splitting always shrinks stack (`is_non_blockable_src4` stays `__always_inline` because splitting IPv4 increases peak stack on Clang 19) |
+| **Asymmetric family & leaf lookup tables** | `__noinline` (leaf) | `*_global_rl_check` (0 B), `is_non_blockable_src6` (16 B) (global); `PORT_LOOKUP` (0 B), `pps_rl_lru_check` (24 B) (`static`) | Use for leaf helpers that share unrolled IPv6 or port/RL logic at near-zero stack cost—never assume splitting always shrinks stack (`is_non_blockable_src4` stays `__always_inline` because splitting IPv4 increases peak stack on Clang 19) |
 
 **Stack calculation example for `BPF_CPU=v4`** — Frame sizes depend on the compiler and build options. Use the [testing guide](testing.md) to measure your own object.
 
@@ -173,8 +174,8 @@ Definition links locate each function. Uppercase callers are macros, including `
 | `record_ban_result` | [block.h](../src/xdp/utils/block.h) | 4 | `install_auto_block` (×4) |
 | `is_non_blockable_src4` | [block.h](../src/xdp/utils/block.h) | 5 | `xdpfw_sockops`<br>`block_src4_with_log`<br>`abuse_score4`<br>`scan_drop`<br>`handle_filter_drop` |
 | `is_non_blockable_src6` | [block.h](../src/xdp/utils/block.h) | 5 | `xdpfw_sockops`<br>`block_src6_with_log`<br>`abuse_score6`<br>`scan_drop`<br>`handle_filter_drop` |
-| `is_trusted_src4` | [block.h](../src/xdp/utils/block.h) | 5 | `block_src4_with_log`<br>`abuse_score4`<br>`abuse_empty_conn_impl`<br>`port_scan_strike4`<br>`handle_filter_drop` |
-| `is_trusted_src6` | [block.h](../src/xdp/utils/block.h) | 5 | `block_src6_with_log`<br>`abuse_score6`<br>`abuse_empty_conn_impl`<br>`port_scan_strike6`<br>`handle_filter_drop` |
+| `is_trusted_src4` | [block.h](../src/xdp/utils/block.h) | 6 | `prefilter_icmp4`<br>`block_src4_with_log`<br>`abuse_score4`<br>`abuse_empty_conn_impl`<br>`port_scan_strike4`<br>`handle_filter_drop` |
+| `is_trusted_src6` | [block.h](../src/xdp/utils/block.h) | 6 | `prefilter_icmp6`<br>`block_src6_with_log`<br>`abuse_score6`<br>`abuse_empty_conn_impl`<br>`port_scan_strike6`<br>`handle_filter_drop` |
 | `is_peer_shielded` | [block.h](../src/xdp/utils/block.h) | 4 | `block_src4_with_log`<br>`block_src6_with_log`<br>`abuse_score4`<br>`abuse_score6` |
 | `block_src_with_log_ex` | [block.h](../src/xdp/utils/block.h) | 6 | `junk_block_src`<br>`udp_junk_block_src`<br>`scan_drop`<br>`check_handshake_icmp_rl` (×2)<br>`finish_outbound_udp_unconn_defer` |
 | `get_scanner_block_time` | [block.h](../src/xdp/utils/block.h) | 3 | `junk_block_src`<br>`udp_junk_block_src`<br>`scan_drop` |
@@ -257,6 +258,7 @@ Definition links locate each function. Uppercase callers are macros, including `
 | `icmp_global_rl_check` | [pps_rl.h](../src/xdp/utils/pps_rl.h) | 2 | `prefilter_icmp4`<br>`prefilter_icmp6` |
 | `transport_drop_reason` | [prefilter.h](../src/xdp/utils/prefilter.h) | 2 | `prefilter_tcp_junk`<br>`prefilter_udp_junk` |
 | `rl_cl_stats_bump` | [rl.c](../src/xdp/utils/rl.c) | 2 | `update_ip_stats`<br>`outbound_udp_port_commit` |
+| `lru_insert_rate_entry` | [rl.c](../src/xdp/utils/rl.c) | 2 | `rl_cl_stats_lru_update`<br>`update_ip_stats` |
 | `update_ip_stats` | [rl.c](../src/xdp/utils/rl.c) | 2 | `xdp_prog_eval` (×2) |
 | `update_flow_stats` | [rl.c](../src/xdp/utils/rl.c) | 2 | `xdp_prog_eval`<br>`handle_outbound_udp_unconn` |
 | `update_flow6_stats` | [rl.c](../src/xdp/utils/rl.c) | 2 | `xdp_prog_eval`<br>`handle_outbound_udp_unconn` |
@@ -327,8 +329,6 @@ Definition links locate each function. Uppercase callers are macros, including `
 | `prefilter_tcp_junk` | [prefilter.h](../src/xdp/utils/prefilter.h) | 1 | `xdp_prog_eval` |
 | `is_udp_amp_port` | [prefilter.h](../src/xdp/utils/prefilter.h) | 1 | `prefilter_udp_junk` |
 | `prefilter_udp_junk` | [prefilter.h](../src/xdp/utils/prefilter.h) | 1 | `xdp_prog_eval` |
-| `lru_insert_cl` | [rl.c](../src/xdp/utils/rl.c) | 1 | `rl_cl_stats_lru_update` |
-| `lru_insert_ip` | [rl.c](../src/xdp/utils/rl.c) | 1 | `update_ip_stats` |
 | `update_outbound_udp_ip_stats` | [rl.c](../src/xdp/utils/rl.c) | 1 | `handle_outbound_udp_unconn` |
 | `update_outbound_udp_ip6_stats` | [rl.c](../src/xdp/utils/rl.c) | 1 | `handle_outbound_udp_unconn` |
 | `outbound_udp_port_stats_get` | [rl.c](../src/xdp/utils/rl.c) | 1 | `handle_outbound_udp_unconn` |

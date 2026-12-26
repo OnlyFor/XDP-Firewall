@@ -4,11 +4,11 @@
 
 单包判决见[报文流转图](packet_flow.md)。本文从共享函数沿调用方反查到 [prog.c](../../src/xdp/prog.c)。例如 `install_auto_block ← ban_source4 ← block_src4_with_log ← abuse_ban4 ← abuse_drop` 与 `install_auto_block ← ban_source4 ← handle_filter_drop` 共用写表函数，日志约定却不同。
 
-在 [xdp](../../src/xdp/) 和 [common](../../src/common/) 中共有 **175 个不同函数名**。直接调用、宏体调用与 `bpf_loop` 回调引用均按书写位置计一次，含互斥和未启用分支。排除注释、声明、定义、外部函数和宏展开副本。读写原语各自的两套实现按同名合并。本文把至少三处引用称为热点，运行频率需另行测量。
+在 [xdp](../../src/xdp/) 和 [common](../../src/common/) 中共有 **174 个不同函数名**。直接调用、宏体调用与 `bpf_loop` 回调引用均按书写位置计一次，含互斥和未启用分支。排除注释、声明、定义、外部函数和宏展开副本。读写原语各自的两套实现按同名合并。本文把至少三处引用称为热点，运行频率需另行测量。
 
 | 引用次数 | ≥3 | 2 | 1 | 0 |
 |---|---:|---:|---:|---:|
-| 函数数 | 44 | 52 | 72 | 7 |
+| 函数数 | 44 | 53 | 70 | 7 |
 
 这一分布反映的是 BPF 数据面的工程分层，而不是随手拆分或死代码堆积：
 
@@ -59,7 +59,7 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 | UDP Tier 2 | I + R (+ C) | 300 | `ip_pps ? ip_pps : flow_pps` |
 | `handle_filter_drop` | R | `rule->block_time` | `rule->ip_pps` |
 
-`is_non_blockable_src4` 覆盖 10/8、100.64/10、127/8、169.254/16、172.16/12、192.168/16、首字节 ≥224 以及全零地址。IPv6 判断首字节为 0 或 ≥0xfc。编译对应 ARP/NDP 过滤后还检查本机地址。在异常/扫描计分入口（`abuse_score4/6`、`abuse_empty_conn_impl`、`port_scan_strike4/6`）、自动封禁慢路径（`block_src{4,6}_with_log`）以及通用动态 DROP（`handle_filter_drop`，`!rule->has_src_ip` 无显式源条件时）中，`is_trusted_src4/6` 还会额外查询只读表 `map_trusted_ip`（IPv4 LPM 树）与 `map_trusted_ip6`（IPv6 哈希，由活跃且没有正值速率阈值的显式 `src_ip`/`src_ip6` ALLOW 规则提取，跳过死规则并尊重前序无条件源 DROP 覆盖），抑制新增计分和通用封禁，保留显式源 DROP 判决。`is_my_ip4/6` 默认先比对只读段中最多四项，溢出再查 `map_my_ip` 或 `map_my_ip6`。目的检查另受运行期开关控制。
+`is_non_blockable_src4` 覆盖 10/8、100.64/10、127/8、169.254/16、172.16/12、192.168/16、首字节 ≥224 以及全零地址。IPv6 判断首字节为 0 或 ≥0xfc。编译对应 ARP/NDP 过滤后还检查本机地址。在 Stage 4 全局 ICMP 限速超限（`prefilter_icmp4/6`）、异常/扫描计分入口（`abuse_score4/6`、`abuse_empty_conn_impl`、`port_scan_strike4/6`）、自动封禁慢路径（`block_src{4,6}_with_log`）以及通用动态 DROP（`handle_filter_drop`，`!rule->has_src_ip` 无显式源条件时）中，`is_trusted_src4/6` 还会额外查询只读表 `map_trusted_ip`（IPv4 LPM 树）与 `map_trusted_ip6`（IPv6 哈希，由活跃且没有正值速率阈值的显式 `src_ip`/`src_ip6` ALLOW 规则提取，跳过死规则并尊重前序无条件源 DROP 覆盖），抑制 ICMP 洪水误丢、新增计分和通用封禁，保留显式源 DROP 判决。`is_my_ip4/6` 默认先比对只读段中最多四项，溢出再查 `map_my_ip` 或 `map_my_ip6`。目的检查另受运行期开关控制。
 
 扫描计数跨 TCP 和 UDP 共用目的端口，记住最近两个计分端口，默认 600 秒内三次触发。符合条件的 DROP 规则和无监听路径均可调用 `scan_drop`，只有后者包含出站端口纯 SYN。成功清扫描状态，失败或退避由扫描路径自行记丢弃原因。垃圾包不论封禁结果均保留原原因。达到阈值后，即使是已记住的端口也可在退避结束后重试。
 
@@ -117,7 +117,7 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 4. **包边界推导与有界循环**：每次读取报文字段都必须基于 `data`/`data_end` 做验证器可证明的边界检查，且包指针范围信息无法顺畅跨越 `__noinline` 边界；所有循环必须具备静态可证明上界（`bpf_for`、`bpf_loop` 或小规模 `#pragma unroll`）。
 5. **无堆分配、无系统调用**：BPF 侧不能 `malloc`、不能读 `/proc` 或排序任意列表；所有状态都必须落在预声明 Map 中（策略类 Map 通过 `BPF_F_RDONLY_PROG` 锁定为内核只读）。
 
-#### 全局 BPF 子程序的七处空指针守卫
+#### 全局 BPF 子程序的八处空指针守卫
 
 本项目将适合独立验证的 `__noinline` 辅助函数声明为全局子程序。验证器可依据 BPF 对象自身的 BTF（`-g`）独立检查函数，减少随调用方状态重复分析的工作。这里的函数原型来自对象 BTF，与主机的 `/sys/kernel/btf/vmlinux` 有别。依赖报文边界或通用 `void *` 参数的 `tcp_inspect_syn_options` 和 `pps_rl_lru_check` 在本项目中仍为静态函数。关闭 `ENABLE_FILTERS` 或 `ENABLE_FILTER_LOGGING` 时，`block_src4_with_log` 和 `block_src6_with_log` 都回退为静态函数，以适应编译器消除未用参数。
 
@@ -125,6 +125,7 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 
 | 子程序 | 任一参数为空 | 返回值 | 调用方行为 |
 |---|---|---|---|
+| [`is_non_blockable_src6`](../../src/xdp/utils/block.h) | `src_ip6` | `1` | 按不可封禁源安全兜底，调用方跳过封禁、计分或 `sock_ops` 对端处理。 |
 | [`block_src6_with_log`](../../src/xdp/utils/block.h) | `src_ip6`、`dst_ip6` | `BLOCK_FAILED` | 不写表、不发成功事件，也不调用 `record_ban_result()`。现有调用路径仍丢包，原因由调用方决定。 |
 | [`abuse_score6`](../../src/xdp/utils/block.h) | `src_ip6` | `0` | 不更新分数、不升级封禁，原路径继续判决。 |
 | [`abuse_ban6`](../../src/xdp/utils/block.h) | `src_ip6`、`dst_ip6` | `-1` | 跳过 `abuse_ban_finish()`，保留此前计分。`abuse_drop()` 在统计可用时记录 `ABUSE_STRIKE_FAILED` 并返回 1，外层调用方返回 `XDP_DROP`。 |
@@ -140,9 +141,9 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 | 类别 | 属性 | 代表函数 | 新增函数设计准则 |
 |---|---|---|---|
 | **热路径主流程、包头解析与轻量原语** | `__always_inline` | `xdp_prog_eval`、`prefilter_*`、`check_allow_guards`、`process_rule`、`is_trusted_src4/6`、`block_active`、`rl_exceeds` | 每包必经、需要操作 `data`/`data_end` 包指针、依赖 `.rodata.cfg` 常量折叠，或自身栈占用 ≤16 B 时优先内联，避免 32 B 帧对齐与调用开销 |
-| **大临时键 / 上下文隔离** | `__noinline`（标量/定长指针优先全局） | `allow_cache_check4/6`、`allow_cache_insert4/6`（全局）；`lookup_inbound_tcp4/6`、`has_inbound_udp_sock4/6`、`lookup_outbound_sk4/6`、`outbound_log_cache_check4/6`、`tcp_inspect_syn_options`、`lru_insert_ip/cl`（`static`） | 函数内部需要构造较大栈结构体（如 40 B `bpf_sock_tuple`、64–88 B `allow_key6_t` 帧）或执行冷路径 LRU 插入时标 `__noinline`，避免把 `xdp_prog_main` 主栈帧撑爆；参数仅为标量/定长指针时去掉 `static`（加空指针守卫）让验证器仅验一次 |
+| **大临时键 / 上下文隔离** | `__noinline`（标量/定长指针优先全局） | `allow_cache_check4/6`、`allow_cache_insert4/6`（全局）；`lookup_inbound_tcp4/6`、`has_inbound_udp_sock4/6`、`lookup_outbound_sk4/6`、`outbound_log_cache_check4/6`、`tcp_inspect_syn_options`、`lru_insert_rate_entry`（`static`） | 函数内部需要构造较大栈结构体（如 40 B `bpf_sock_tuple`、64–88 B `allow_key6_t` 帧）或执行冷路径 LRU 插入时标 `__noinline`，避免把 `xdp_prog_main` 主栈帧撑爆；参数仅为标量/定长指针时去掉 `static`（加空指针守卫）让验证器仅验一次 |
 | **多点复用的慢路径** | 全局 `__noinline` / `static __noinline` | `block_src4/6_with_log`、`abuse_score4/6`、`abuse_ban4/6`、`port_scan_strike4/6`（全局）；`outbound_allow_ip_touch4/6`、`claim_udp_ban`、`rollback_udp_ban`（`static`） | 在多个阶段被重复调用的慢路径应抽成 `__noinline` 避免指令与栈槽多份展开；参数超过 5 个时做位打包或传指针，纯标量/定长指针签名优先全局 `__noinline` 控制验证复杂度 |
-| **非对称协议族与叶子查表** | `__noinline`（叶节点） | `*_global_rl_check`（0 B，全局）；`is_non_blockable_src6`（16 B）、`PORT_LOOKUP`（0 B）、`pps_rl_lru_check`（24 B）（`static`） | 适合零栈或极低栈的叶子查表/IPv6 比对函数；但不要盲目认为拆分一定省栈（`is_non_blockable_src4` 刻意保持 `__always_inline`，因拆分 IPv4 反而推高 Clang 19 峰值栈） |
+| **非对称协议族与叶子查表** | `__noinline`（叶节点） | `*_global_rl_check`（0 B）、`is_non_blockable_src6`（16 B）（全局）；`PORT_LOOKUP`（0 B）、`pps_rl_lru_check`（24 B）（`static`） | 适合零栈或极低栈的叶子查表/IPv6 比对函数；但不要盲目认为拆分一定省栈（`is_non_blockable_src4` 刻意保持 `__always_inline`，因拆分 IPv4 反而推高 Clang 19 峰值栈） |
 
 **`BPF_CPU=v4` 栈深计算示例** — 栈帧大小取决于编译器和构建选项。请按[测试指南](testing.md)实测部署对象。
 
@@ -173,8 +174,8 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 | `record_ban_result` | [block.h](../../src/xdp/utils/block.h) | 4 | `install_auto_block` (×4) |
 | `is_non_blockable_src4` | [block.h](../../src/xdp/utils/block.h) | 5 | `xdpfw_sockops`<br>`block_src4_with_log`<br>`abuse_score4`<br>`scan_drop`<br>`handle_filter_drop` |
 | `is_non_blockable_src6` | [block.h](../../src/xdp/utils/block.h) | 5 | `xdpfw_sockops`<br>`block_src6_with_log`<br>`abuse_score6`<br>`scan_drop`<br>`handle_filter_drop` |
-| `is_trusted_src4` | [block.h](../../src/xdp/utils/block.h) | 5 | `block_src4_with_log`<br>`abuse_score4`<br>`abuse_empty_conn_impl`<br>`port_scan_strike4`<br>`handle_filter_drop` |
-| `is_trusted_src6` | [block.h](../../src/xdp/utils/block.h) | 5 | `block_src6_with_log`<br>`abuse_score6`<br>`abuse_empty_conn_impl`<br>`port_scan_strike6`<br>`handle_filter_drop` |
+| `is_trusted_src4` | [block.h](../../src/xdp/utils/block.h) | 6 | `prefilter_icmp4`<br>`block_src4_with_log`<br>`abuse_score4`<br>`abuse_empty_conn_impl`<br>`port_scan_strike4`<br>`handle_filter_drop` |
+| `is_trusted_src6` | [block.h](../../src/xdp/utils/block.h) | 6 | `prefilter_icmp6`<br>`block_src6_with_log`<br>`abuse_score6`<br>`abuse_empty_conn_impl`<br>`port_scan_strike6`<br>`handle_filter_drop` |
 | `is_peer_shielded` | [block.h](../../src/xdp/utils/block.h) | 4 | `block_src4_with_log`<br>`block_src6_with_log`<br>`abuse_score4`<br>`abuse_score6` |
 | `block_src_with_log_ex` | [block.h](../../src/xdp/utils/block.h) | 6 | `junk_block_src`<br>`udp_junk_block_src`<br>`scan_drop`<br>`check_handshake_icmp_rl` (×2)<br>`finish_outbound_udp_unconn_defer` |
 | `get_scanner_block_time` | [block.h](../../src/xdp/utils/block.h) | 3 | `junk_block_src`<br>`udp_junk_block_src`<br>`scan_drop` |
@@ -257,6 +258,7 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 | `icmp_global_rl_check` | [pps_rl.h](../../src/xdp/utils/pps_rl.h) | 2 | `prefilter_icmp4`<br>`prefilter_icmp6` |
 | `transport_drop_reason` | [prefilter.h](../../src/xdp/utils/prefilter.h) | 2 | `prefilter_tcp_junk`<br>`prefilter_udp_junk` |
 | `rl_cl_stats_bump` | [rl.c](../../src/xdp/utils/rl.c) | 2 | `update_ip_stats`<br>`outbound_udp_port_commit` |
+| `lru_insert_rate_entry` | [rl.c](../../src/xdp/utils/rl.c) | 2 | `rl_cl_stats_lru_update`<br>`update_ip_stats` |
 | `update_ip_stats` | [rl.c](../../src/xdp/utils/rl.c) | 2 | `xdp_prog_eval` (×2) |
 | `update_flow_stats` | [rl.c](../../src/xdp/utils/rl.c) | 2 | `xdp_prog_eval`<br>`handle_outbound_udp_unconn` |
 | `update_flow6_stats` | [rl.c](../../src/xdp/utils/rl.c) | 2 | `xdp_prog_eval`<br>`handle_outbound_udp_unconn` |
@@ -327,8 +329,6 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 | `prefilter_tcp_junk` | [prefilter.h](../../src/xdp/utils/prefilter.h) | 1 | `xdp_prog_eval` |
 | `is_udp_amp_port` | [prefilter.h](../../src/xdp/utils/prefilter.h) | 1 | `prefilter_udp_junk` |
 | `prefilter_udp_junk` | [prefilter.h](../../src/xdp/utils/prefilter.h) | 1 | `xdp_prog_eval` |
-| `lru_insert_cl` | [rl.c](../../src/xdp/utils/rl.c) | 1 | `rl_cl_stats_lru_update` |
-| `lru_insert_ip` | [rl.c](../../src/xdp/utils/rl.c) | 1 | `update_ip_stats` |
 | `update_outbound_udp_ip_stats` | [rl.c](../../src/xdp/utils/rl.c) | 1 | `handle_outbound_udp_unconn` |
 | `update_outbound_udp_ip6_stats` | [rl.c](../../src/xdp/utils/rl.c) | 1 | `handle_outbound_udp_unconn` |
 | `outbound_udp_port_stats_get` | [rl.c](../../src/xdp/utils/rl.c) | 1 | `handle_outbound_udp_unconn` |

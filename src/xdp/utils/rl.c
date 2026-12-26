@@ -16,24 +16,19 @@ static __always_inline void rl_cl_stats_bump(cl_stats_t *stats, u16 pkt_len, u64
 }
 
 #if defined(ENABLE_RL_IP) || defined(ENABLE_RL_FLOW) || defined(ENABLE_OUTBOUND_UDP_UNCONN_IP_RL)
-static __noinline void *lru_insert_cl(void *map, const void *key, u16 pkt_len, u64 now)
+static __noinline void *lru_insert_rate_entry(void *map, const void *key, u16 pkt_len, u64 now)
 {
-    // Flow maps copy just the leading rate. Source maps also need zeroed history.
-    udp_unconn_stats_t init = {.rate = {.pps = 1, .bps = pkt_len, .next_update = now + NANO_TO_SEC}};
-#ifdef ENABLE_PERCPU_LRU
-    bpf_map_update_elem(map, key, &init, BPF_ANY);
-    return NULL;
-#else
-    if (!bpf_map_update_elem(map, key, &init, BPF_NOEXIST)) return NULL;
-    return bpf_map_lookup_elem(map, key);
-#endif
-}
-
+    // Leading cl_stats_t is shared by cl_stats_t, udp_unconn_stats_t and ip_stats_t;
+    // the union ensures the stack buffer covers the largest map value size with zeroed tail.
+    union
+    {
+        cl_stats_t cl;
+        udp_unconn_stats_t unconn;
 #ifdef ENABLE_RL_IP
-static __noinline void *lru_insert_ip(void *map, const void *key, u16 pkt_len, u64 now)
-{
-    ip_stats_t init = {0};
-    *(cl_stats_t *)&init = (cl_stats_t){.pps = 1, .bps = pkt_len, .next_update = now + NANO_TO_SEC};
+        ip_stats_t ip;
+#endif
+    } init = {0};
+    init.cl = (cl_stats_t){.pps = 1, .bps = pkt_len, .next_update = now + NANO_TO_SEC};
 #ifdef ENABLE_PERCPU_LRU
     bpf_map_update_elem(map, key, &init, BPF_ANY);
     return NULL;
@@ -42,7 +37,6 @@ static __noinline void *lru_insert_ip(void *map, const void *key, u16 pkt_len, u
     return bpf_map_lookup_elem(map, key);
 #endif
 }
-#endif
 
 static __always_inline void rl_cl_stats_lru_update(void *map, const void *key, u16 pkt_len, u64 now, u64 *pps, u64 *bps, int unconn)
 {
@@ -51,7 +45,7 @@ static __always_inline void rl_cl_stats_lru_update(void *map, const void *key, u
     {
         *pps = 1;
         *bps = pkt_len;
-        stats = lru_insert_cl(map, key, pkt_len, now);
+        stats = lru_insert_rate_entry(map, key, pkt_len, now);
         if (!stats) return;
     }
     *pps = rl_window_bump_with_history(&stats->next_update, &stats->pps, &stats->bps,
@@ -68,7 +62,7 @@ static __always_inline u64 update_ip_stats(void *map, const void *key, u16 len, 
     {
         *pps = 1;
         *bps = len;
-        ip = lru_insert_ip(map, key, len, now);
+        ip = lru_insert_rate_entry(map, key, len, now);
         if (!ip) return 0;
     }
     rl_cl_stats_bump((cl_stats_t *)ip, len, now, pps, bps);

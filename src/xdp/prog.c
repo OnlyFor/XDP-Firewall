@@ -151,25 +151,32 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
 
         u16 plen   = ntohs(iph6->payload_len);
         u8  s6_msb = iph6->saddr.in6_u.u6_addr8[0];
-        int is_loopback_v6 =
-            (iph6->saddr.in6_u.u6_addr32[0] == 0 && iph6->saddr.in6_u.u6_addr32[1] == 0 &&
-             iph6->saddr.in6_u.u6_addr32[2] == 0 && iph6->saddr.in6_u.u6_addr32[3] == htonl(1)) ||
-            (iph6->daddr.in6_u.u6_addr32[0] == 0 && iph6->daddr.in6_u.u6_addr32[1] == 0 &&
-             iph6->daddr.in6_u.u6_addr32[2] == 0 && iph6->daddr.in6_u.u6_addr32[3] == htonl(1));
-        int is_v4mapped_v6 =
-            (iph6->saddr.in6_u.u6_addr32[0] == 0 && iph6->saddr.in6_u.u6_addr32[1] == 0 &&
-             iph6->saddr.in6_u.u6_addr32[2] == htonl(0x0000ffff)) ||
-            (iph6->daddr.in6_u.u6_addr32[0] == 0 && iph6->daddr.in6_u.u6_addr32[1] == 0 &&
-             iph6->daddr.in6_u.u6_addr32[2] == htonl(0x0000ffff));
+        u64 s6_hi, d6_hi;
+        __builtin_memcpy(&s6_hi, iph6->saddr.in6_u.u6_addr32, sizeof(s6_hi));
+        __builtin_memcpy(&d6_hi, iph6->daddr.in6_u.u6_addr32, sizeof(d6_hi));
+        int is_special_v6 = 0;
+        if (unlikely(s6_hi == 0))
+        {
+            u32 s2 = iph6->saddr.in6_u.u6_addr32[2];
+            u32 s3 = iph6->saddr.in6_u.u6_addr32[3];
+            if ((s2 == 0 && s3 == htonl(1)) || s2 == htonl(0x0000ffff))
+                is_special_v6 = 1;
+        }
+        if (unlikely(d6_hi == 0))
+        {
+            u32 d2 = iph6->daddr.in6_u.u6_addr32[2];
+            u32 d3 = iph6->daddr.in6_u.u6_addr32[3];
+            if ((d2 == 0 && d3 == htonl(1)) || d2 == htonl(0x0000ffff))
+                is_special_v6 = 1;
+        }
 
         if (unlikely(iph6->version != 6 ||
                         iph6->hop_limit == 0 ||
                         (u64)sizeof(struct ethhdr) + sizeof(struct ipv6hdr) + plen > buff_len ||
                         s6_msb == 0xff ||
                         dst_ip6 == 0 ||
-                        is_loopback_v6 ||
-                        is_v4mapped_v6 ||
-                        (__builtin_memcmp(&src_ip6, &dst_ip6, sizeof(src_ip6)) == 0)))
+                        is_special_v6 ||
+                        src_ip6 == dst_ip6))
         {
             return drop_with_reason(stats, XDP_REASON_DROP_L3_MALFORMED);
         }

@@ -588,6 +588,16 @@ int main(void)
         assert(sat_ic_pps == ICMP_GLOBAL_MAX_PPS + 1);
         assert(run(ic_pkt, ic_len) == XDP_DROP);
         assert(mock_icmp_global_rl[0].pps == sat_ic_pps);
+#ifdef ENABLE_FILTERS
+        // Trusted source (map_trusted_ip) bypasses Stage 4 global ICMP rate-limit drops during floods.
+        {
+            mock_reset_trusted_ips();
+            mock_trusted_ip[0] = (typeof(mock_trusted_ip[0])){
+                .used = 1, .key = {.prefix_len = 32, .data = ic_ip->saddr}, .val = 1};
+            assert(run(ic_pkt, ic_len) == XDP_PASS);
+            mock_reset_trusted_ips();
+        }
+#endif
 
         // Saturated ICMP Echo bucket [0] MUST NOT starve IPv4 PMTUD (Type 3 Code 4, bucket [1])!
         {

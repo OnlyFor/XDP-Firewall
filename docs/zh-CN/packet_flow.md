@@ -138,7 +138,7 @@ ICMPv4 允许类型 0 和 8 的代码 0、类型 3 的代码 0–15、类型 11 
       │     └── if (inner.ihl==5 && inner.proto∈{TCP,UDP} && (!inner_ports[0] || !inner_ports[1]))
       │           └── XDP_DROP [DROP_ICMP4_INVALID]
       ├── #ifdef ENABLE_ICMP_GLOBAL_RL
-      │     if (icmp_global_rl_check(now, is_err) > ICMP_GLOBAL_MAX_PPS /*200*/)
+      │     if (icmp_global_rl_check(now, is_err) > ICMP_GLOBAL_MAX_PPS /*200*/ && !is_trusted_src4(saddr))
       │       └── XDP_DROP [DROP_ICMP_ERR_RL / DROP_ICMP_ECHO_RL]
       └── #ifdef ENABLE_ICMP_IP_RL ──► *is_non_ndp_icmp = 1 ──► XDP_CONTINUE
 ```
@@ -173,7 +173,7 @@ NDP 分支外允许 128、129、2 的 code 0，1 的 0–6，3 的 0–1 和 4 �
             │     └── if (inner.nexthdr∈{TCP,UDP} && (l4_len<52 || out_of_bounds || !ports[0] || !ports[1]))
             │           └── XDP_DROP [DROP_ICMP6_INVALID]
             ├── #ifdef ENABLE_ICMP_GLOBAL_RL
-            │     if (icmp_global_rl_check(now, type<=4) > ICMP_GLOBAL_MAX_PPS /*200*/)
+            │     if (icmp_global_rl_check(now, type<=4) > ICMP_GLOBAL_MAX_PPS /*200*/ && !is_trusted_src6(src_ip6))
             │       └── XDP_DROP [DROP_ICMP_ERR_RL / DROP_ICMP_ECHO_RL]
             └── #ifdef ENABLE_ICMP_IP_RL ──► *is_non_ndp_icmp = 1 ──► XDP_CONTINUE
 ```
