@@ -443,8 +443,8 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
 #endif
 
 #ifdef ENABLE_PERCPU_LRU
-    // Rate counters are CPU-local. Only inbound UDP needs the shared token.
-    if (protocol == IPPROTO_UDP && !allow_over_rate)
+    // Rate counters are CPU-local. Only non-handshake inbound UDP needs the shared token.
+    if (protocol == IPPROTO_UDP && !handshake_proto && !allow_over_rate)
     {
         udp_admission_t *source = NULL;
         if (iph) source = bpf_map_lookup_elem(&map_udp_id, &iph->saddr);
@@ -697,15 +697,21 @@ static __always_inline int sockops_had_real_exchange(const struct bpf_sock_ops *
 }
 #endif
 
+enum sockops_event
+{
+    SOCKOPS_EVENT_NONE = 0,
+    SOCKOPS_EVENT_PASSIVE_ESTAB = 1,
+    SOCKOPS_EVENT_ACTIVE_ESTAB = 2,
+    SOCKOPS_EVENT_CLOSE = 3,
+};
+
 static __always_inline void sockops_handle_peer(struct bpf_sock_ops *skops, int is_v6, const void *key,
-                                                int is_estab, int is_active)
+                                                enum sockops_event event)
 {
     (void)skops;
     (void)is_v6;
     (void)key;
-    (void)is_estab;
-    (void)is_active;
-    if (is_estab)
+    if (event == SOCKOPS_EVENT_PASSIVE_ESTAB)
     {
 #ifdef ENABLE_ABUSE_EMPTY_CONN
         bpf_sock_ops_cb_flags_set(skops, skops->bpf_sock_ops_cb_flags | BPF_SOCK_OPS_STATE_CB_FLAG);
@@ -719,7 +725,7 @@ static __always_inline void sockops_handle_peer(struct bpf_sock_ops *skops, int 
 #endif
     }
 #ifdef ENABLE_OUTBOUND_ALLOW_IP_SHIELD
-    else if (is_active)
+    else if (event == SOCKOPS_EVENT_ACTIVE_ESTAB)
     {
 #ifdef ENABLE_IPV6
         touch_outbound_shield(is_v6 ? (void *)&map_allow_ip6 : (void *)&map_allow_ip,
@@ -731,7 +737,7 @@ static __always_inline void sockops_handle_peer(struct bpf_sock_ops *skops, int 
     }
 #endif
 #ifdef ENABLE_ABUSE_EMPTY_CONN
-    else
+    else if (event == SOCKOPS_EVENT_CLOSE)
     {
 #ifdef ENABLE_IPV6
         abuse_empty_conn_impl(is_v6 ? (void *)&map_abuse6 : (void *)&map_abuse,
@@ -747,31 +753,37 @@ static __always_inline void sockops_handle_peer(struct bpf_sock_ops *skops, int 
 SEC("sockops")
 int xdpfw_sockops(struct bpf_sock_ops *skops)
 {
+    enum sockops_event event = SOCKOPS_EVENT_NONE;
 #if defined(ENABLE_ABUSE_HALF_SYN) || defined(ENABLE_ABUSE_EMPTY_CONN)
-    int is_estab = (skops->op == BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB);
-#else
-    int is_estab = 0;
+    if (skops->op == BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB)
+    {
+        event = SOCKOPS_EVENT_PASSIVE_ESTAB;
+    }
 #endif
 #ifdef ENABLE_OUTBOUND_ALLOW_IP_SHIELD
-    int is_active = (skops->op == BPF_SOCK_OPS_ACTIVE_ESTABLISHED_CB);
-#else
-    int is_active = 0;
+    if (skops->op == BPF_SOCK_OPS_ACTIVE_ESTABLISHED_CB)
+    {
+        event = SOCKOPS_EVENT_ACTIVE_ESTAB;
+    }
 #endif
 #ifdef ENABLE_ABUSE_EMPTY_CONN
-    int is_close = (skops->op == BPF_SOCK_OPS_STATE_CB && skops->args[1] == BPF_TCP_CLOSE);
-#else
-    int is_close = 0;
+    if (skops->op == BPF_SOCK_OPS_STATE_CB && skops->args[1] == BPF_TCP_CLOSE)
+    {
+        event = SOCKOPS_EVENT_CLOSE;
+    }
 #endif
-    if (!is_estab && !is_active && !is_close)
+    if (event == SOCKOPS_EVENT_NONE)
     {
         return 1;
     }
 
+    u32 saddr = 0;
+    int has_v4 = 0;
+
     if (skops->family == 2) // AF_INET
     {
-        u32 saddr = skops->remote_ip4;
-        if (is_non_blockable_src4(saddr)) return 1;
-        sockops_handle_peer(skops, 0, &saddr, is_estab, is_active);
+        saddr = skops->remote_ip4;
+        has_v4 = 1;
     }
     else if (skops->family == 10) // AF_INET6 (including dual-stack ::ffff:a.b.c.d)
     {
@@ -781,8 +793,8 @@ int xdpfw_sockops(struct bpf_sock_ops *skops)
         u32 w3 = skops->remote_ip6[3];
         if (w0 == 0 && w1 == 0 && w2 == htonl(0x0000FFFFU))
         {
-            if (is_non_blockable_src4(w3)) return 1;
-            sockops_handle_peer(skops, 0, &w3, is_estab, is_active);
+            saddr = w3;
+            has_v4 = 1;
         }
 #ifdef ENABLE_IPV6
         else
@@ -791,9 +803,16 @@ int xdpfw_sockops(struct bpf_sock_ops *skops)
             u128 src_ip6;
             __builtin_memcpy(&src_ip6, words, sizeof(src_ip6));
             if (is_non_blockable_src6(&src_ip6)) return 1;
-            sockops_handle_peer(skops, 1, &src_ip6, is_estab, is_active);
+            sockops_handle_peer(skops, 1, &src_ip6, event);
+            return 1;
         }
 #endif
+    }
+
+    if (has_v4)
+    {
+        if (is_non_blockable_src4(saddr)) return 1;
+        sockops_handle_peer(skops, 0, &saddr, event);
     }
     return 1;
 }

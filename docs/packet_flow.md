@@ -359,7 +359,7 @@ Flow rates key on source IP, both ports and protocol. Cache keys add destination
 └── #ifdef ENABLE_ALLOW_CACHE
       ├── if (cache_flow_over_limit(flow_pps, flow_bps)) ──► allow_over_rate = 1
       ├── if (cache_ip_over_limit(ip_pps, ip_bps))       ──► allow_over_rate = 1; allow_ip_over_rate = 1
-      ├── (#ifdef ENABLE_PERCPU_LRU) if (UDP && !allow_over_rate) ──► lookup map_udp_id[6] for shared udp_id
+      ├── (#ifdef ENABLE_PERCPU_LRU) if (UDP && !handshake_proto && !allow_over_rate) ──► lookup map_udp_id[6] for shared udp_id
       └── if (has_l4_ports && !handshake_proto && (protocol!=UDP || udp_id || allow_over_rate))
             ├── mode = allow_over_rate ? ALLOW_CACHE_OVER_RATE : ALLOW_CACHE_LOOKUP
             ├── cache_hit = allow_cache_check4/6()
@@ -570,15 +570,15 @@ With `ENABLE_SOCKOPS` and attachment, passive establishment requests close notif
 ```text
 [sock_ops] xdpfw_sockops(skops)
 ├── accept PASSIVE_ESTABLISHED_CB / ACTIVE_ESTABLISHED_CB / STATE_CB(args[1]==BPF_TCP_CLOSE), else return 1
-├── AF_INET → remote_ip4, ::ffff:a.b.c.d → IPv4, native AF_INET6 → IPv6
+├── AF_INET / ::ffff:a.b.c.d → shared IPv4 path, native AF_INET6 → IPv6 path
 ├── if (is_non_blockable_src4/6(remote_ip)) ──► return 1
-└── dispatch ──► sockops_handle_peer(skops, is_v6, key, is_estab, is_active)
-      ├── if (is_estab)
+└── dispatch ──► sockops_handle_peer(skops, is_v6, key, event)
+      ├── if (SOCKOPS_EVENT_PASSIVE_ESTAB)
       │     ├── bpf_sock_ops_cb_flags_set(..., BPF_SOCK_OPS_STATE_CB_FLAG)
       │     └── abuse_refund_syn_impl()
-      ├── else if (is_active)
+      ├── else if (SOCKOPS_EVENT_ACTIVE_ESTAB)
       │     └── touch_outbound_shield()
-      └── else
+      └── else if (SOCKOPS_EVENT_CLOSE)
             └── abuse_empty_conn_impl(..., sockops_had_real_exchange(skops))
                   ├── if (bytes_received > 0 && bytes_acked > 16) ──► abuse_refund_empty(..., 2) → return
                   ├── if (is_trusted_src4/6(key)) ──► return (no empty-close strike or revocation)

@@ -8,7 +8,7 @@
 
 | 引用次数 | ≥3 | 2 | 1 | 0 |
 |---|---:|---:|---:|---:|
-| 函数数 | 45 | 51 | 72 | 7 |
+| 函数数 | 44 | 52 | 72 | 7 |
 
 这一分布反映的是 BPF 数据面的工程分层，而不是随手拆分或死代码堆积：
 
@@ -161,7 +161,7 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 
 ## 全量反向索引
 
-函数定义可点击跳转。全大写调用方为宏，其中 `PACK_BAN_PACKET` 定义在 `block.h`。`sockops_handle_peer` 接收 IPv4、映射 IPv4 和原生 IPv6，关闭辅助函数各自的两处引用属于互斥构建。
+函数定义可点击跳转。全大写调用方为宏，其中 `PACK_BAN_PACKET` 定义在 `block.h`。`sockops_handle_peer` 分别处理合并后的 IPv4/映射 IPv4 与原生 IPv6 对端（共两处调用），关闭辅助函数各自的两处引用属于互斥构建。
 
 ### ≥3 处引用
 
@@ -169,10 +169,9 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 |---|---|---:|---|
 | `rl_exceeds` | [rate_limits.h](../../src/common/rate_limits.h) | 7 | `cache_flow_over_limit`<br>`cache_ip_over_limit`<br>`outbound_udp_port_is_saturated`<br>`outbound_udp_port_commit`<br>`udp_hard_exceeded`<br>`handle_outbound_udp_unconn` (×2) |
 | `tcp_is_pure_syn` | [tcp_policy.h](../../src/common/tcp_policy.h) | 3 | `xdp_prog_eval`<br>`classify_inbound_tcp`<br>`prefilter_tcp_junk` |
-| `sockops_handle_peer` | [prog.c](../../src/xdp/prog.c) | 3 | `xdpfw_sockops` (×3) |
 | `block_active` | [block.h](../../src/xdp/utils/block.h) | 4 | `bind_udp_admission`<br>`insert_cached_tuple`<br>`touch_outbound_shield`<br>`prefilter_block_map` |
 | `record_ban_result` | [block.h](../../src/xdp/utils/block.h) | 4 | `install_auto_block` (×4) |
-| `is_non_blockable_src4` | [block.h](../../src/xdp/utils/block.h) | 6 | `xdpfw_sockops` (×2)<br>`block_src4_with_log`<br>`abuse_score4`<br>`scan_drop`<br>`handle_filter_drop` |
+| `is_non_blockable_src4` | [block.h](../../src/xdp/utils/block.h) | 5 | `xdpfw_sockops`<br>`block_src4_with_log`<br>`abuse_score4`<br>`scan_drop`<br>`handle_filter_drop` |
 | `is_non_blockable_src6` | [block.h](../../src/xdp/utils/block.h) | 5 | `xdpfw_sockops`<br>`block_src6_with_log`<br>`abuse_score6`<br>`scan_drop`<br>`handle_filter_drop` |
 | `is_trusted_src4` | [block.h](../../src/xdp/utils/block.h) | 5 | `block_src4_with_log`<br>`abuse_score4`<br>`abuse_empty_conn_impl`<br>`port_scan_strike4`<br>`handle_filter_drop` |
 | `is_trusted_src6` | [block.h](../../src/xdp/utils/block.h) | 5 | `block_src6_with_log`<br>`abuse_score6`<br>`abuse_empty_conn_impl`<br>`port_scan_strike6`<br>`handle_filter_drop` |
@@ -222,6 +221,7 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 | `tcp_ae` | [tcp_policy.h](../../src/common/tcp_policy.h) | 2 | `prefilter_tcp_junk`<br>`TCP_SYNACK_NEEDS_SOCKET` |
 | `ban_in_force` | [types.h](../../src/common/types.h) | 2 | `block_active`<br>`install_auto_block` |
 | `port_scan_pack` | [types.h](../../src/common/types.h) | 2 | `port_scan_strike_update` (×2) |
+| `sockops_handle_peer` | [prog.c](../../src/xdp/prog.c) | 2 | `xdpfw_sockops` (×2) |
 | `sockops_had_real_exchange` | [prog.c](../../src/xdp/prog.c) | 2 | `sockops_handle_peer` (×2) |
 | `install_auto_block` | [block.h](../../src/xdp/utils/block.h) | 2 | `ban_source4`<br>`ban_source6` |
 | `ban_source4` | [block.h](../../src/xdp/utils/block.h) | 2 | `block_src4_with_log`<br>`handle_filter_drop` |

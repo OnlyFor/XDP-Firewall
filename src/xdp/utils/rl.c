@@ -44,7 +44,7 @@ static __noinline void *lru_insert_ip(void *map, const void *key, u16 pkt_len, u
 }
 #endif
 
-static __always_inline int rl_cl_stats_lru_update(void *map, const void *key, u16 pkt_len, u64 now, u64 *pps, u64 *bps, int unconn)
+static __always_inline void rl_cl_stats_lru_update(void *map, const void *key, u16 pkt_len, u64 now, u64 *pps, u64 *bps, int unconn)
 {
     cl_stats_t *stats = bpf_map_lookup_elem(map, key);
     if (!stats)
@@ -52,11 +52,10 @@ static __always_inline int rl_cl_stats_lru_update(void *map, const void *key, u1
         *pps = 1;
         *bps = pkt_len;
         stats = lru_insert_cl(map, key, pkt_len, now);
-        if (!stats) return 0;
+        if (!stats) return;
     }
     *pps = rl_window_bump_with_history(&stats->next_update, &stats->pps, &stats->bps,
                                        now, pkt_len, bps, unconn ? (udp_unconn_stats_t *)stats : NULL);
-    return 0;
 }
 #endif
 
@@ -83,7 +82,7 @@ static __always_inline u64 update_ip_stats(void *map, const void *key, u16 len, 
 #endif
 
 #ifdef ENABLE_RL_FLOW
-static __always_inline int update_flow_stats(u64 *pps, u64 *bps, u32 ip, u16 src_port, u16 dst_port, u8 protocol, u16 pkt_len, u64 now)
+static __always_inline void update_flow_stats(u64 *pps, u64 *bps, u32 ip, u16 src_port, u16 dst_port, u8 protocol, u16 pkt_len, u64 now)
 {
     flow_t key = {0};
     key.ip = ip;
@@ -91,11 +90,11 @@ static __always_inline int update_flow_stats(u64 *pps, u64 *bps, u32 ip, u16 src
     key.dst_port = dst_port;
     key.protocol = protocol;
 
-    return rl_cl_stats_lru_update(&map_flow_stats, &key, pkt_len, now, pps, bps, 0);
+    rl_cl_stats_lru_update(&map_flow_stats, &key, pkt_len, now, pps, bps, 0);
 }
 
 #ifdef ENABLE_IPV6
-static __always_inline int update_flow6_stats(u64 *pps, u64 *bps, const u128 *ip, u16 src_port, u16 dst_port, u8 protocol, u16 pkt_len, u64 now)
+static __always_inline void update_flow6_stats(u64 *pps, u64 *bps, const u128 *ip, u16 src_port, u16 dst_port, u8 protocol, u16 pkt_len, u64 now)
 {
     flow6_t key = {0};
     key.ip = *ip;
@@ -103,21 +102,21 @@ static __always_inline int update_flow6_stats(u64 *pps, u64 *bps, const u128 *ip
     key.dst_port = dst_port;
     key.protocol = protocol;
 
-    return rl_cl_stats_lru_update(&map_flow6_stats, &key, pkt_len, now, pps, bps, 0);
+    rl_cl_stats_lru_update(&map_flow6_stats, &key, pkt_len, now, pps, bps, 0);
 }
 #endif
 #endif
 
 #ifdef ENABLE_OUTBOUND_UDP_UNCONN_IP_RL
-static __always_inline int update_outbound_udp_ip_stats(u64 *pps, u64 *bps, u32 ip, u16 pkt_len, u64 now)
+static __always_inline void update_outbound_udp_ip_stats(u64 *pps, u64 *bps, u32 ip, u16 pkt_len, u64 now)
 {
-    return rl_cl_stats_lru_update(&map_udp_unconn_ip_stats, &ip, pkt_len, now, pps, bps, 1);
+    rl_cl_stats_lru_update(&map_udp_unconn_ip_stats, &ip, pkt_len, now, pps, bps, 1);
 }
 
 #ifdef ENABLE_IPV6
-static __always_inline int update_outbound_udp_ip6_stats(u64 *pps, u64 *bps, const u128 *ip, u16 pkt_len, u64 now)
+static __always_inline void update_outbound_udp_ip6_stats(u64 *pps, u64 *bps, const u128 *ip, u16 pkt_len, u64 now)
 {
-    return rl_cl_stats_lru_update(&map_udp_unconn_ip6_stats, ip, pkt_len, now, pps, bps, 1);
+    rl_cl_stats_lru_update(&map_udp_unconn_ip6_stats, ip, pkt_len, now, pps, bps, 1);
 }
 #endif
 #endif
