@@ -750,7 +750,7 @@ static void audit_outbound_port_traps(const config__t *cfg, const audit_local_ip
         int covers_v6 = 0;
 #ifdef ENABLE_IPV6
         covers_v6 = (fam == 0 || fam == 6) &&
-                    !f->ip.src_ip6 &&
+                    ipv6_field_is_wildcard(f->ip.src_ip6) &&
                     dst6_targets_local(f->ip.dst_ip6, local_ips);
 #endif
 
@@ -784,7 +784,7 @@ static void audit_outbound_port_traps(const config__t *cfg, const audit_local_ip
             }
 #ifdef ENABLE_IPV6
             if (covers_v6 && (g_fam == 0 || g_fam == 6) &&
-                !g->ip.src_ip6 &&
+                ipv6_field_is_wildcard(g->ip.src_ip6) &&
                 ipv6_opt_covers(g->ip.dst_ip6, f->ip.dst_ip6))
             {
                 if (g_udp && !guard_v6) guard_v6 = k + 1;
@@ -826,7 +826,7 @@ static int audit_default_pass_mode(const config__t *cfg, const audit_local_ips_t
                          ipv4_field_is_wildcard(f->ip.src_ip) &&
                          dst4_targets_local(f->ip.dst_ip, local_ips)
 #ifdef ENABLE_IPV6
-                         && !f->ip.src_ip6 && dst6_targets_local(f->ip.dst_ip6, local_ips)
+                         && ipv6_field_is_wildcard(f->ip.src_ip6) && dst6_targets_local(f->ip.dst_ip6, local_ips)
 #endif
                          ;
         if (covers_all)
@@ -881,7 +881,7 @@ static void audit_catchall_icmp(const config__t *cfg, const audit_local_ips_t *l
                         dst4_targets_local(f->ip.dst_ip, local_ips);
 #ifdef ENABLE_IPV6
         int covers_v6 = (fam == 0 || fam == 6) &&
-                        !f->ip.src_ip6 &&
+                        ipv6_field_is_wildcard(f->ip.src_ip6) &&
                         dst6_targets_local(f->ip.dst_ip6, local_ips);
 #endif
 
@@ -910,7 +910,7 @@ static void audit_catchall_icmp(const config__t *cfg, const audit_local_ips_t *l
             }
 #ifdef ENABLE_IPV6
             if (covers_v6 && !allow_icmp6_rule && (g_fam == 0 || g_fam == 6) &&
-                !g->ip.src_ip6 &&
+                ipv6_field_is_wildcard(g->ip.src_ip6) &&
                 ipv6_opt_covers(g->ip.dst_ip6, f->ip.dst_ip6))
             {
                 allow_icmp6_rule = k + 1;
@@ -1342,7 +1342,13 @@ static void audit_rule_semantics(const config__t *cfg, int *warnings)
 
 #ifdef ENABLE_PORT_SCAN_STRIKES
         if (f->action == 0 && f->block_time > 0 && f->icmp.enabled != 1 &&
-            ipv4_field_is_wildcard(f->ip.src_ip) && !f->ip.src_ip6 && !filter_has_rate_cond(f))
+            ipv4_field_is_wildcard(f->ip.src_ip) &&
+#ifdef ENABLE_IPV6
+            ipv6_field_is_wildcard(f->ip.src_ip6) &&
+#else
+            !f->ip.src_ip6 &&
+#endif
+            !filter_has_rate_cond(f))
         {
             u32 scan_block =
 #ifdef ENABLE_ABUSE_STRIKES

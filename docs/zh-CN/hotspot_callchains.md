@@ -142,10 +142,10 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 
 | 类别 | 属性 | 代表函数 | 新增函数设计准则 |
 |---|---|---|---|
-| **热路径主流程、包头解析与轻量原语** | `__always_inline` | `xdp_prog_eval`、`prefilter_*`、`check_allow_guards`、`process_rule`、`is_trusted_src4/6`、`block_active`、`rl_exceeds` | 每包必经、需要操作 `data`/`data_end` 包指针、依赖 `.rodata.cfg` 常量折叠，或自身栈占用 ≤16 B 时优先内联，避免 32 B 帧对齐与调用开销 |
+| **热路径主流程、包头解析与轻量原语** | `__always_inline` | `xdp_prog_eval`、`prefilter_*`、`check_allow_guards`、`process_rule`、`is_trusted_src4`、`is_trusted_src6_inline`、`block_active`、`rl_exceeds` | 每包必经、需要操作 `data`/`data_end` 包指针、依赖 `.rodata.cfg` 常量折叠，或自身栈占用 ≤16 B 时优先内联，避免 32 B 帧对齐与调用开销 |
 | **大临时键 / 上下文隔离** | `__noinline`（标量/定长指针优先全局） | `allow_cache_check4/6`、`allow_cache_insert4/6`（全局）；`lookup_inbound_tcp4/6`、`has_inbound_udp_sock4/6`、`lookup_outbound_sk4/6`、`outbound_log_cache_check4/6`、`tcp_inspect_syn_options`、`lru_insert_rate_entry`（`static`） | 函数内部需要构造较大栈结构体（如 40 B `bpf_sock_tuple`、64–88 B `allow_key6_t` 帧）或执行冷路径 LRU 插入时标 `__noinline`，避免把 `xdp_prog_main` 主栈帧撑爆；参数仅为标量/定长指针时去掉 `static`（加空指针守卫）让验证器仅验一次 |
 | **多点复用的慢路径** | 全局 `__noinline` / `static __noinline` | `block_src4/6_with_log`、`abuse_score4/6`、`abuse_ban4/6`、`port_scan_strike4/6`（全局）；`outbound_allow_ip_touch4/6`、`claim_udp_ban`、`rollback_udp_ban`（`static`） | 在多个阶段被重复调用的慢路径应抽成 `__noinline` 避免指令与栈槽多份展开；参数超过 5 个时做位打包或传指针，纯标量/定长指针签名优先全局 `__noinline` 控制验证复杂度 |
-| **非对称协议族与叶子查表** | `__noinline`（叶节点） | `*_global_rl_check`（0 B）、`is_non_blockable_src6`（16 B）（全局）；`PORT_LOOKUP`（0 B）、`pps_rl_lru_check`（24 B）（`static`） | 适合零栈或极低栈的叶子查表/IPv6 比对函数；但不要盲目认为拆分一定省栈（`is_non_blockable_src4` 刻意保持 `__always_inline`，因拆分 IPv4 反而推高 Clang 19 峰值栈） |
+| **非对称协议族与叶子查表** | `__noinline`（叶节点） | `*_global_rl_check`（0 B）、`is_non_blockable_src6`（16 B）、`check_ip6_range_drop` / `is_trusted_src6`（24 B）（全局）；`PORT_LOOKUP`（0 B）、`pps_rl_lru_check`（24 B）（`static`） | 适合零栈或极低栈的叶子查表/IPv6 比对函数；但不要盲目认为拆分一定省栈（`is_non_blockable_src4` 刻意保持 `__always_inline`，因拆分 IPv4 反而推高 Clang 19 峰值栈） |
 
 **`BPF_CPU=v4` 栈深计算示例** — 栈帧大小取决于编译器和构建选项。请按[测试指南](testing.md)实测部署对象。
 
