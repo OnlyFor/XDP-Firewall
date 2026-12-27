@@ -6,11 +6,8 @@
 #define ENABLE_FILTERS
 
 // Enables Stage 2 static IPv4/IPv6 CIDR range drop maps (empty tries add minimal lookup overhead).
-// 启用 Stage 2 静态 IPv4/IPv6 CIDR 拦截表（空表查表开销极低，按实际条数动态分配内存）。
+// 启用 Stage 2 静态 IPv4/IPv6 CIDR 拦截表（空表查表开销极低，按实际条数动态分配内存；容量随 MEM_TIER 分级见下方）。
 #define ENABLE_IP_RANGE_DROP
-
-// Maximum prefixes per family in the IP range drop maps. / 每个协议族的网段拦截表最大条目数。
-#define MAX_IP_RANGES 4096
 
 // Maximum dynamic filters (decrease if BPF program size/verifier limits are hit).
 // 最大动态规则条数（若遇 BPF 程序过大或 verifier 受限可调小）。
@@ -53,25 +50,45 @@
 #endif
 
 #if XDPFW_MEM_TIER == 1
-#define MAX_RL_IP   16384
-#define MAX_RL_FLOW 16384
-#define MAX_BLOCK   16384
-#define MAX_ALLOW   16384
+#define MAX_RL_IP     16384
+#define MAX_RL_FLOW   16384
+#define MAX_ALLOW     16384
+#ifndef MAX_BLOCK
+#define MAX_BLOCK     32768
+#endif
+#ifndef MAX_IP_RANGES
+#define MAX_IP_RANGES 8192
+#endif
 #elif XDPFW_MEM_TIER == 2
-#define MAX_RL_IP   32768
-#define MAX_RL_FLOW 32768
-#define MAX_BLOCK   32768
-#define MAX_ALLOW   32768
+#define MAX_RL_IP     32768
+#define MAX_RL_FLOW   32768
+#define MAX_ALLOW     32768
+#ifndef MAX_BLOCK
+#define MAX_BLOCK     65536
+#endif
+#ifndef MAX_IP_RANGES
+#define MAX_IP_RANGES 16384
+#endif
 #elif XDPFW_MEM_TIER == 3
-#define MAX_RL_IP   65536
-#define MAX_RL_FLOW 65536
-#define MAX_BLOCK   65536
-#define MAX_ALLOW   65535
+#define MAX_RL_IP     65536
+#define MAX_RL_FLOW   65536
+#define MAX_ALLOW     65535
+#ifndef MAX_BLOCK
+#define MAX_BLOCK     131072
+#endif
+#ifndef MAX_IP_RANGES
+#define MAX_IP_RANGES 32768
+#endif
 #else
-#define MAX_RL_IP   100000
-#define MAX_RL_FLOW 100000
-#define MAX_BLOCK   100000
-#define MAX_ALLOW   65535
+#define MAX_RL_IP     100000
+#define MAX_RL_FLOW   100000
+#define MAX_ALLOW     65535
+#ifndef MAX_BLOCK
+#define MAX_BLOCK     262144
+#endif
+#ifndef MAX_IP_RANGES
+#define MAX_IP_RANGES 65536
+#endif
 #endif
 
 // Use per-CPU rate-limit maps (default is shared). Cross-CPU traffic can sum above thresholds and memory scales with possible_cpus.

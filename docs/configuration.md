@@ -162,12 +162,12 @@ Feature switches and thresholds are in [config.h](../src/common/config.h). Build
 
 The `Makefile` reads `MemTotal` from `/proc/meminfo` on the build host and falls back to `1g` when unavailable. Actual memory use also depends on enabled maps, capacity overrides and CPU count.
 
-| `MEM_TIER` | Auto-selected host RAM | `MAX_RL_IP` / `MAX_RL_FLOW` / `MAX_BLOCK` | `MAX_ALLOW` |
-|---|---|---|---|
-| `1g` (`1`) | `<= 1.5 GiB` (or unknown) | `16,384` | `16,384` |
-| `2g` (`2`) | `> 1.5 GiB, <= 3 GiB` | `32,768` | `32,768` |
-| `4g` (`3`) | `> 3 GiB, <= 6 GiB` | `65,536` | `65,535` |
-| `high` (`4`) | `> 6 GiB` | `100,000` | `65,535` |
+| `MEM_TIER` | Auto-selected host RAM | `MAX_RL_IP` / `MAX_RL_FLOW` | `MAX_ALLOW` | `MAX_BLOCK` | `MAX_IP_RANGES` |
+|---|---|---|---|---|---|
+| `1g` (`1`) | `<= 1.5 GiB` (or unknown) | `16,384` | `16,384` | `32,768` | `8,192` |
+| `2g` (`2`) | `> 1.5 GiB, <= 3 GiB` | `32,768` | `32,768` | `65,536` | `16,384` |
+| `4g` (`3`) | `> 3 GiB, <= 6 GiB` | `65,536` | `65,535` | `131,072` | `32,768` |
+| `high` (`4`) | `> 6 GiB` | `100,000` | `65,535` | `262,144` | `65,536` |
 
 ### Built-In Default Limits & Design Rationale
 
