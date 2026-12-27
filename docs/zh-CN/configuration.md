@@ -30,6 +30,7 @@ XDP Firewall 采用两层配置：
 | `stdout_update_time` | int | `10000` | 统计输出与缓冲日志刷盘间隔（毫秒，范围 `1`–`3,600,000`）。 |
 | `filters` | list | `()` | Stage 7 动态规则列表（自上而下，首条命中即停）。 |
 | `ip_drop_ranges` | list | `()` | Stage 2 静态 IPv4/IPv6 CIDR 拦截列表（`ENABLE_IP_RANGE_DROP`，默认开启）。 |
+| `ip_drop_ranges_file` | string | `""` | 可选外部 CIDR 文本文件路径（每行一条 IPv4/IPv6 CIDR，忽略 `#` 注释与空行），在启动与 `SIGHUP` 热重载时与 `ip_drop_ranges` 合并加载（总计不超过 `MAX_IP_RANGES`；CLI `-m 1 -s` 仅修改内联 `ip_drop_ranges` 并保留此路径，不会把外部条目写回 `xdpfw.conf`）。 |
 | `my_ips` | list | `()` | 本机 IPv4 地址列表，用于 Stage 0/1 ARP 与非本机目的 IP 过滤（默认开启 `ENABLE_RODATA_MY_IP` 时冻结于 `.rodata.cfg`，**修改需重启**）。 |
 | `my_ip6s` | list | `()` | 本机 IPv6 地址列表，用于 Stage 1/4 NDP 与目的 IP 过滤。非空时会自动补充目标网卡上的 `fe80::` 链路本地地址（默认开启 `ENABLE_RODATA_MY_IP` 时冻结于 `.rodata.cfg`，**修改需重启**）。 |
 

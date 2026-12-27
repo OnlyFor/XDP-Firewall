@@ -1838,6 +1838,89 @@ static void test_drop_range_audit(void)
     cfg.drop_ranges_cnt = 2;
     assert(audit_config(&cfg) >= 2);
 }
+
+static void test_drop_ranges_file(void)
+{
+    char list_path[] = P_tmpdir "/xdpfw-ranges-XXXXXX";
+    int lfd = mkstemp(list_path);
+    assert(lfd >= 0);
+    const char list_text[] =
+        "# External blocklist\n"
+        "  198.51.100.0/24  # inline comment\n"
+        "\n"
+#ifdef ENABLE_IPV6
+        "2001:db8:bad::/48\n"
+#endif
+        ;
+    assert(write(lfd, list_text, sizeof(list_text) - 1) == (ssize_t)(sizeof(list_text) - 1));
+    close(lfd);
+
+    char cfg_path[] = P_tmpdir "/xdpfw-rfile-cfg-XXXXXX";
+    int cfd = mkstemp(cfg_path);
+    assert(cfd >= 0);
+    char cfg_text[512];
+    int n = snprintf(cfg_text, sizeof(cfg_text),
+                     "log_file = \"\";\n"
+                     "ip_drop_ranges = ( \"203.0.113.0/24\" );\n"
+                     "ip_drop_ranges_file = \"%s\";\n"
+                     "filters = ();\n", list_path);
+    assert(n > 0 && write(cfd, cfg_text, (size_t)n) == n);
+    close(cfd);
+
+    static config__t cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    set_cfg_defaults(&cfg);
+    assert(load_cfg(&cfg, cfg_path, 0, NULL) == 0);
+    assert(cfg.drop_ranges_file && !strcmp(cfg.drop_ranges_file, list_path));
+    assert(cfg.drop_ranges_inline_cnt == 1);
+#ifdef ENABLE_IPV6
+    assert(cfg.drop_ranges_cnt == 3);
+#else
+    assert(cfg.drop_ranges_cnt == 2);
+#endif
+
+    // CLI range add + save must update only inline ip_drop_ranges and keep ip_drop_ranges_file.
+    assert(edit_config_range(&cfg, "192.0.2.0/24", 1) == 0);
+    assert(cfg.drop_ranges_inline_cnt == 2);
+    assert(save_cli_cfg(&cfg, cfg_path) == CFG_SAVED);
+    free_cfg(&cfg);
+
+    // Re-parse saved config: inline count is 2, external entries were NOT duplicated into xdpfw.conf.
+    set_cfg_defaults(&cfg);
+    assert(load_cfg(&cfg, cfg_path, 0, NULL) == 0);
+    assert(cfg.drop_ranges_inline_cnt == 2);
+#ifdef ENABLE_IPV6
+    assert(cfg.drop_ranges_cnt == 4);
+#else
+    assert(cfg.drop_ranges_cnt == 3);
+#endif
+    // Removing an inline entry preserves external file entries.
+    assert(edit_config_range(&cfg, "203.0.113.0/24", 0) == 0);
+    assert(cfg.drop_ranges_inline_cnt == 1);
+#ifdef ENABLE_IPV6
+    assert(cfg.drop_ranges_cnt == 3);
+#else
+    assert(cfg.drop_ranges_cnt == 2);
+#endif
+    free_cfg(&cfg);
+
+    // Invalid CIDR line in external file fails parsing.
+    FILE *bad = fopen(list_path, "w");
+    assert(bad != NULL);
+    fputs("not-a-cidr\n", bad);
+    fclose(bad);
+    set_cfg_defaults(&cfg);
+    assert(load_cfg(&cfg, cfg_path, 0, NULL) != 0);
+    free_cfg(&cfg);
+
+    // Missing external file fails parsing.
+    unlink(list_path);
+    set_cfg_defaults(&cfg);
+    assert(load_cfg(&cfg, cfg_path, 0, NULL) != 0);
+    free_cfg(&cfg);
+
+    unlink(cfg_path);
+}
 #endif
 
 int main(void)
@@ -1861,6 +1944,7 @@ int main(void)
     test_daemon_audit_logger();
 #ifdef ENABLE_IP_RANGE_DROP
     test_drop_range_audit();
+    test_drop_ranges_file();
 #endif
     test_stats_runtime_and_rollup();
     puts("\nUserspace regression tests passed.");

@@ -403,6 +403,7 @@ int parse_cfg(config__t *cfg, const char* data, config_overrides_t* overrides)
         {"block_snapshot_interval", CONFIG_TYPE_INT},
         {"stats_rollup_interval", CONFIG_TYPE_INT},
         {"abuse_profile", CONFIG_TYPE_STRING},
+        {"ip_drop_ranges_file", CONFIG_TYPE_STRING},
         // These aggregate settings have their own type and length checks below.
         {"interface", 0}, {"filters", 0}, {"my_ips", 0}, {"my_ip6s", 0}, {"ip_drop_ranges", 0},
     };
@@ -817,6 +818,7 @@ int parse_cfg(config__t *cfg, const char* data, config_overrides_t* overrides)
     if (setting && config_setting_is_list(setting))
     {
         cfg->drop_ranges_cnt = 0;
+        cfg->drop_ranges_inline_cnt = 0;
         for (int i = 0; i < MAX_IP_RANGES; i++)
         {
             free(cfg->drop_ranges[i]);
@@ -837,6 +839,18 @@ int parse_cfg(config__t *cfg, const char* data, config_overrides_t* overrides)
 
             cfg->drop_ranges_cnt++;
         }
+        cfg->drop_ranges_inline_cnt = cfg->drop_ranges_cnt;
+    }
+
+    const char* ranges_file = NULL;
+    if (config_lookup_string(&conf, "ip_drop_ranges_file", &ranges_file) == CONFIG_TRUE)
+    {
+        free(cfg->drop_ranges_file);
+        cfg->drop_ranges_file = NULL;
+        if (ranges_file && *ranges_file)
+        {
+            if (!(cfg->drop_ranges_file = strdup(ranges_file))) goto no_memory;
+        }
     }
 
     config_destroy(&conf);
@@ -852,12 +866,72 @@ int parse_cfg(config__t *cfg, const char* data, config_overrides_t* overrides)
         return EXIT_FAILURE;
     }
 #ifndef ENABLE_IP_RANGE_DROP
-    if (cfg->drop_ranges_cnt > 0)
+    if (cfg->drop_ranges_cnt > 0 || (cfg->drop_ranges_file && *cfg->drop_ranges_file))
     {
-        fprintf(stderr, "ip_drop_ranges requires ENABLE_IP_RANGE_DROP.\n");
+        fprintf(stderr, "ip_drop_ranges / ip_drop_ranges_file requires ENABLE_IP_RANGE_DROP.\n");
         return EXIT_FAILURE;
     }
 #endif
+    if (cfg->drop_ranges_file && *cfg->drop_ranges_file)
+    {
+        FILE *rf = fopen(cfg->drop_ranges_file, "r");
+        if (!rf)
+        {
+            fprintf(stderr, "Failed to open ip_drop_ranges_file '%s': %s\n",
+                    cfg->drop_ranges_file, strerror(errno));
+            return EXIT_FAILURE;
+        }
+        char line[256];
+        int lineno = 0;
+        while (fgets(line, sizeof(line), rf))
+        {
+            lineno++;
+            size_t len = strlen(line);
+            if (len == sizeof(line) - 1 && line[len - 1] != '\n')
+            {
+                fprintf(stderr, "Line %d too long in ip_drop_ranges_file '%s'.\n",
+                        lineno, cfg->drop_ranges_file);
+                fclose(rf);
+                return EXIT_FAILURE;
+            }
+            char *hash = strchr(line, '#');
+            if (hash) *hash = '\0';
+            char *p = line;
+            while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+            char *end = p + strlen(p);
+            while (end > p && (end[-1] == ' ' || end[-1] == '\t' || end[-1] == '\r' || end[-1] == '\n'))
+                *--end = '\0';
+            if (!*p) continue;
+            if (!is_valid_drop_range(p))
+            {
+                fprintf(stderr, "Invalid IP drop range '%s' at %s:%d\n",
+                        p, cfg->drop_ranges_file, lineno);
+                fclose(rf);
+                return EXIT_FAILURE;
+            }
+            if (cfg->drop_ranges_cnt >= MAX_IP_RANGES)
+            {
+                fprintf(stderr, "Combined ip_drop_ranges exceeds MAX_IP_RANGES (%d) at %s:%d\n",
+                        MAX_IP_RANGES, cfg->drop_ranges_file, lineno);
+                fclose(rf);
+                return EXIT_FAILURE;
+            }
+            if (!(cfg->drop_ranges[cfg->drop_ranges_cnt] = strdup(p)))
+            {
+                fclose(rf);
+                fprintf(stderr, "Out of memory reading configuration.\n");
+                return EXIT_FAILURE;
+            }
+            cfg->drop_ranges_cnt++;
+        }
+        int rerr = ferror(rf);
+        fclose(rf);
+        if (rerr)
+        {
+            fprintf(stderr, "Error reading ip_drop_ranges_file '%s'.\n", cfg->drop_ranges_file);
+            return EXIT_FAILURE;
+        }
+    }
 #ifndef ENABLE_ARP_FILTER
     if (cfg->my_ips_cnt > 0)
     {
@@ -1201,11 +1275,19 @@ enum cfg_save_result prepare_cfg_save(config__t* cfg, const char* file_path, cfg
         }
     }
 
-    // Never publish a partial deny list.
+    // Never publish a partial deny list. Save only inline ip_drop_ranges so
+    // external ip_drop_ranges_file entries do not get duplicated into xdpfw.conf.
     enum cfg_save_result result = CFG_SAVE_FAILED;
+    if (cfg->drop_ranges_file && *cfg->drop_ranges_file)
+    {
+        setting = config_setting_add(root, "ip_drop_ranges_file", CONFIG_TYPE_STRING);
+        if (!setting || !config_setting_set_string(setting, cfg->drop_ranges_file)) goto done;
+    }
     config_setting_t* ip_drop_ranges = config_setting_add(root, "ip_drop_ranges", CONFIG_TYPE_LIST);
     if (!ip_drop_ranges) goto done;
-    for (int i = 0; i < MAX_IP_RANGES; i++)
+    int save_range_limit = (cfg->drop_ranges_file && *cfg->drop_ranges_file)
+                               ? cfg->drop_ranges_inline_cnt : MAX_IP_RANGES;
+    for (int i = 0; i < save_range_limit && i < MAX_IP_RANGES; i++)
     {
         const char* range = cfg->drop_ranges[i];
         if (!range) continue;
@@ -1526,6 +1608,9 @@ void set_cfg_defaults(config__t* cfg)
         set_filter_defaults(filter);
     }
 
+    free(cfg->drop_ranges_file);
+    cfg->drop_ranges_file = NULL;
+    cfg->drop_ranges_inline_cnt = 0;
     cfg->drop_ranges_cnt = 0;
 
     for (int i = 0; i < MAX_IP_RANGES; i++)
@@ -1546,6 +1631,7 @@ void set_cfg_defaults(config__t* cfg)
 void free_cfg(config__t *cfg)
 {
     free(cfg->log_file);
+    free(cfg->drop_ranges_file);
     for (int i = 0; i < MAX_INTERFACES; i++)
     {
         free(cfg->interfaces[i]);
@@ -1805,6 +1891,11 @@ void print_cfg(config__t* cfg)
         printf("\t- None\n\n");
     }
 
+    if (cfg->drop_ranges_file && *cfg->drop_ranges_file)
+    {
+        printf("IP Drop Ranges File => %s\n", cfg->drop_ranges_file);
+    }
+
     printf("IP Drop Ranges\n");
 
     if (cfg->drop_ranges_cnt > 0)
@@ -1877,8 +1968,11 @@ int edit_config_range(config__t *cfg, const char *text, int add)
         mask4 = ipv4_mask_be(range4.cidr);
     }
 
+    int has_file = (cfg->drop_ranges_file && *cfg->drop_ranges_file);
+    int inline_cnt = has_file ? cfg->drop_ranges_inline_cnt : cfg->drop_ranges_cnt;
+    int ext_cnt = cfg->drop_ranges_cnt - inline_cnt;
     int kept = 0;
-    for (int i = 0; i < cfg->drop_ranges_cnt; i++)
+    for (int i = 0; i < inline_cnt; i++)
     {
         char *entry = cfg->drop_ranges[i];
         int matched = 0;
@@ -1915,11 +2009,23 @@ int edit_config_range(config__t *cfg, const char *text, int add)
     }
     if (add)
     {
-        if (kept >= MAX_IP_RANGES || !(cfg->drop_ranges[kept] = strdup(text))) return -1;
-        kept++;
+        if (kept + ext_cnt >= MAX_IP_RANGES) return -1;
+        char *dup = strdup(text);
+        if (!dup) return -1;
+        if (ext_cnt > 0)
+            memmove(&cfg->drop_ranges[kept + 1], &cfg->drop_ranges[inline_cnt],
+                    (size_t)ext_cnt * sizeof(cfg->drop_ranges[0]));
+        cfg->drop_ranges[kept++] = dup;
     }
-    for (int i = kept; i < cfg->drop_ranges_cnt; i++) cfg->drop_ranges[i] = NULL;
-    cfg->drop_ranges_cnt = kept;
+    else if (ext_cnt > 0 && kept != inline_cnt)
+    {
+        memmove(&cfg->drop_ranges[kept], &cfg->drop_ranges[inline_cnt],
+                (size_t)ext_cnt * sizeof(cfg->drop_ranges[0]));
+    }
+    int total = kept + ext_cnt;
+    for (int i = total; i < cfg->drop_ranges_cnt; i++) cfg->drop_ranges[i] = NULL;
+    cfg->drop_ranges_inline_cnt = kept;
+    cfg->drop_ranges_cnt = total;
     return 0;
 }
 

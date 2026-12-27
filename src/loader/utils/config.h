@@ -118,6 +118,8 @@ struct config
     int filters_cnt;
     filter_rule_cfg_t filters[MAX_FILTERS];
 
+    char* drop_ranges_file;
+    int drop_ranges_inline_cnt;
     int drop_ranges_cnt;
     char* drop_ranges[MAX_IP_RANGES];
 } typedef config__t; // config_t is taken by libconfig -.-
