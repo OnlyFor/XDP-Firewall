@@ -171,7 +171,7 @@ sudo xdpfw-del -m 1 -d 203.0.113.0/24 -s
 sudo xdpfw-del -m 1 -d 2001:db8::/32 -s
 ```
 
-Host bits are masked (`192.0.2.42/24` → `192.0.2.0/24`, `2001:db8::1/32` → `2001:db8::/32`). Static prefixes have no expiry and are not managed by GC or `preserve_blocks`. Both maps use `BPF_MAP_TYPE_LPM_TRIE` with `BPF_F_NO_PREALLOC` (capacity scales with `MEM_TIER` from `16,384` to `131,072` per family; for hundreds of thousands of entries such as full-country GeoIP feeds, prefer `nftables` sets or `ipset` instead of inflating `MAX_IP_RANGES`).
+Host bits are masked (`192.0.2.42/24` → `192.0.2.0/24`, `2001:db8::1/32` → `2001:db8::/32`). Static prefixes have no expiry and are not managed by GC or `preserve_blocks`. Both maps use `BPF_MAP_TYPE_LPM_TRIE` with `BPF_F_NO_PREALLOC` (each family map holds up to `MAX_IP_RANGES` entries, scaling with `MEM_TIER` from `16,384` to `131,072`; note that config loading shares a single `MAX_IP_RANGES` parse cap across combined inline `ip_drop_ranges` + `ip_drop_ranges_file` IPv4/IPv6 entries before map-sync deduplication; for hundreds of thousands of entries such as full-country GeoIP feeds, prefer `nftables` sets or `ipset` instead of inflating `MAX_IP_RANGES`).
 
 ### Manual GC (`-m 3`), Cache Eviction (`-m 4`) & Read-Only Inspection (`-m 5`)
 

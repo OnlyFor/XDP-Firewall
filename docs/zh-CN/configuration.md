@@ -30,7 +30,7 @@ XDP Firewall 采用两层配置：
 | `stdout_update_time` | int | `10000` | 统计输出与缓冲日志刷盘间隔（毫秒，范围 `1`–`3,600,000`）。 |
 | `filters` | list | `()` | Stage 7 动态规则列表（自上而下，首条命中即停）。 |
 | `ip_drop_ranges` | list | `()` | Stage 2 静态 IPv4/IPv6 CIDR 拦截列表（`ENABLE_IP_RANGE_DROP`，默认开启）。 |
-| `ip_drop_ranges_file` | string | `""` | 可选外部 CIDR 文本文件路径（每行一条 IPv4/IPv6 CIDR，忽略 `#` 注释与空行），在启动、`SIGHUP` 与 `update_time` 轮询热重载时与 `ip_drop_ranges` 合并加载（总计不超过 `MAX_IP_RANGES`；CLI `-m 1 -s` 仅修改内联 `ip_drop_ranges` 并保留此路径，不会把外部条目写回 `xdpfw.conf`）。 |
+| `ip_drop_ranges_file` | string | `""` | 可选外部 CIDR 文本文件路径（每行一条 IPv4/IPv6 CIDR，忽略 `#` 注释与空行），在启动、`SIGHUP` 与 `update_time` 轮询热重载时与内联 `ip_drop_ranges` 合并加载。内联与外部文件、IPv4 与 IPv6 共用单个 `MAX_IP_RANGES` 解析上限（重复条目在解析阶段同样计入额度，随后在 Map 同步阶段去重）。文件缺失、读取失败、非法/含 NUL/超长行或读取期间发生变更均会拒绝本次加载（热重载失败保留上一份生效策略）。CLI `-m 1 -s` 仅编辑内联 `ip_drop_ranges`、保留此路径且不修改外部文件（用 `xdpfw-del -m 1 -s` 删除外部条目仅改实时 Map，下次重载会恢复，需手动修改外部文件）。 |
 | `my_ips` | list | `()` | 本机 IPv4 地址列表，用于 Stage 0/1 ARP 与非本机目的 IP 过滤（默认开启 `ENABLE_RODATA_MY_IP` 时冻结于 `.rodata.cfg`，**修改需重启**）。 |
 | `my_ip6s` | list | `()` | 本机 IPv6 地址列表，用于 Stage 1/4 NDP 与目的 IP 过滤。非空时会自动补充目标网卡上的 `fe80::` 链路本地地址（默认开启 `ENABLE_RODATA_MY_IP` 时冻结于 `.rodata.cfg`，**修改需重启**）。 |
 
@@ -154,13 +154,13 @@ filters = (
 | `ENABLE_IP_RANGE_DROP` | 开启 | 开启 Stage 2 静态 IPv4/IPv6 CIDR 拦截树（`ip_drop_ranges`；空表内存与查表开销极低）。 |
 | `ALLOW_CACHE_MAX_*` 与 `OUTBOUND_UDP_UNCONN_*` | 100–240 Mbps | 入站缓存与未连接出站 UDP 的软/硬带宽上限（1G 口跑高速代理可按需调高）。 |
 | `ABUSE_WEIGHT_HALF_SYN` / `ABUSE_WEIGHT_EMPTY_CONN` / `ABUSE_EMPTY_CONN_MAX_ACKED` | `2` / `2` / `16` | 微调 `sock_ops` 半连接与空连/短回包断连计分。 |
-| `ENABLE_PERCPU_LRU` | 关闭 | 按 CPU 独立计速（`BPF_F_NO_COMMON_LRU`），跨核合计可高于单个阈值，值存储随可能 CPU 数增加；单 RX 队列虚拟网卡（如 `ethtool -l` 显示单队列）切勿开启，否则不仅为闲置核白白预分配内存，还会将活跃核可用 LRU 容量按核数缩水。授权、封禁、扫描、异常积分与出站日志去重仍共享。 |
+| `ENABLE_PERCPU_LRU` | 关闭 | 按 CPU 独立计速（`BPF_F_NO_COMMON_LRU`），跨核合计可高于单个阈值，值存储随可能 CPU 数增加；单 RX 队列虚拟网卡（如 `ethtool -l` 显示单队列）通常不建议开启，否则不仅为闲置核白白预分配内存，还会将活跃核可用 LRU 容量按核数缩水。授权、封禁、扫描、异常积分与出站日志去重仍共享。 |
 
 ## 内置自动策略与默认值设计理念
 
 ### 内存档位自动选择（`MEM_TIER=auto`）
 
-`Makefile` 读取构建机 `/proc/meminfo` 的 `MemTotal`，无法读取时回退到 `1g`。各档容量以默认共享双栈 BPF Map 占用稳定落在主机 RAM 的 ~3%–3.7% 为预设依据（按 `LPM_TRIE` 为空估算：`map_range_drop*` 使用 `BPF_F_NO_PREALLOC`，空表近 0 KB，双栈填满至 `MAX_IP_RANGES` 时约额外增加 4–35 MiB）；实际占用还取决于启用的特性、容量覆盖值、`ENABLE_PERCPU_LRU` 及 CPU 核数。
+`Makefile` 读取构建机 `/proc/meminfo` 的 `MemTotal`，无法读取时回退到 `1g`。各档容量参考常见小内存 VPS 规格设定（在 1–4 GiB 主机且 `LPM_TRIE` 为空时，默认共享双栈 BPF Map 约占主机 RAM 的 3%–3.7%，实际占比随档位与主机内存变化；`map_range_drop*` 使用 `BPF_F_NO_PREALLOC`，空表近 0 KB，双栈填满至 `MAX_IP_RANGES` 时约额外增加 4–35 MiB）；实际占用还取决于启用的特性、容量覆盖值、`ENABLE_PERCPU_LRU` 及 CPU 核数。
 
 | `MEM_TIER` | 自动匹配的主机内存 | `MAX_RL_IP` / `MAX_RL_FLOW` | `MAX_ALLOW` | `MAX_BLOCK` | `MAX_IP_RANGES` | 预估 BPF Map 内存（共享默认） |
 |---|---|---|---|---|---|---|

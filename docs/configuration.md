@@ -30,7 +30,7 @@ XDP Firewall uses two configuration layers:
 | `stdout_update_time` | int | `10000` | Interval in milliseconds (`1`–`3,600,000`) for reporting statistics and flushing buffered logs. |
 | `filters` | list of filter objects | `()` | Dynamic rules evaluated in Stage 7 (first match wins). |
 | `ip_drop_ranges` | list of strings | `()` | Static IPv4/IPv6 CIDR prefixes to drop in Stage 2 (`ENABLE_IP_RANGE_DROP`, enabled by default). |
-| `ip_drop_ranges_file` | string | `""` | Optional external file with one IPv4/IPv6 CIDR per line (`#` comments and blank lines ignored), merged with `ip_drop_ranges` up to `MAX_IP_RANGES` on startup, `SIGHUP`, and `update_time` reloads (CLI `-m 1 -s` edits only inline `ip_drop_ranges` and preserves this path without duplicating external entries into `xdpfw.conf`). |
+| `ip_drop_ranges_file` | string | `""` | Optional external file with one IPv4/IPv6 CIDR per line (`#` comments and blank lines ignored), merged with inline `ip_drop_ranges` on startup, `SIGHUP`, and `update_time` reloads. Combined inline + external IPv4/IPv6 entries share one `MAX_IP_RANGES` parse cap (duplicates count toward the parse cap before map-sync deduplication). Missing/unreadable files, invalid/NUL/oversized lines, or concurrent changes during read reject the load (keeping the previous live policy on reload). CLI `-m 1 -s` edits only inline `ip_drop_ranges`, preserves this path, and never modifies the external file (so deleting an external entry with `xdpfw-del -m 1 -s` updates only the live map and it will return on the next reload unless removed from the external file). |
 | `my_ips` | list of strings | `()` | Local IPv4 addresses for Stage 0/1 ARP & destination filtering (frozen in `.rodata.cfg` when `ENABLE_RODATA_MY_IP` is enabled; requires restart to update). |
 | `my_ip6s` | list of strings | `()` | Local IPv6 addresses for Stage 1/4 NDP & destination filtering. Nonempty list also auto-adds `fe80::` link-local addresses discovered on configured interfaces (frozen in `.rodata.cfg` when `ENABLE_RODATA_MY_IP` is enabled; requires restart to update). |
 
@@ -160,7 +160,7 @@ Feature switches and thresholds are in [config.h](../src/common/config.h). Build
 
 ### Automatic Memory Tiers (`MEM_TIER=auto`)
 
-The `Makefile` reads `MemTotal` from `/proc/meminfo` on the build host and falls back to `1g` when unavailable. Each tier is sized to keep default shared dual-stack BPF map memory around ~3%–3.7% of host RAM with empty `LPM_TRIE`s (`map_range_drop*` uses `BPF_F_NO_PREALLOC`, adding ~0 KB when empty and up to ~4–35 MiB if filled to `MAX_IP_RANGES` in both families); actual memory also depends on enabled features, capacity overrides, `ENABLE_PERCPU_LRU`, and CPU count.
+The `Makefile` reads `MemTotal` from `/proc/meminfo` on the build host and falls back to `1g` when unavailable. Default tiers are sized as a lightweight baseline for typical small-RAM VPS hosts (roughly ~3%–3.7% of RAM on 1–4 GiB hosts with default shared dual-stack maps and empty `LPM_TRIE`s; actual share varies by host RAM and tier, and `map_range_drop*` uses `BPF_F_NO_PREALLOC`, adding ~0 KB when empty and up to ~4–35 MiB if filled to `MAX_IP_RANGES` in both families); actual memory also depends on enabled features, capacity overrides, `ENABLE_PERCPU_LRU`, and CPU count.
 
 | `MEM_TIER` | Auto-selected host RAM | `MAX_RL_IP` / `MAX_RL_FLOW` | `MAX_ALLOW` | `MAX_BLOCK` | `MAX_IP_RANGES` | Est. BPF maps (shared) |
 |---|---|---|---|---|---|---|
