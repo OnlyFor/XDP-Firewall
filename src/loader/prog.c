@@ -7,6 +7,9 @@
 #include <unistd.h>
 #include <time.h>
 #include <errno.h>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 
 #include <signal.h>
 
@@ -28,6 +31,13 @@
 #include <loader/utils/helpers.h>
 
 static volatile sig_atomic_t reload_req = 0;
+
+static inline void trim_userspace_heap(void)
+{
+#ifdef __GLIBC__
+    malloc_trim(0);
+#endif
+}
 
 static void hdl_sighup(int sig)
 {
@@ -1629,6 +1639,7 @@ int main(int argc, char *argv[])
     const char *sockops_status = "not-built";
 #endif
     if (cont) notify_active_status(1, RELOAD_OK, 0, 0, sockops_degraded);
+    trim_userspace_heap();
 
     // Receive CPU count for stats map parsing.
     int cpus = libbpf_num_possible_cpus();
@@ -1873,6 +1884,7 @@ int main(int argc, char *argv[])
 #endif
                 }
                 close(lock);
+                trim_userspace_heap();
             }
 
             // A subsequent validation failure cannot repair a partial rollback.
