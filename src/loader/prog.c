@@ -1987,13 +1987,6 @@ int main(int argc, char *argv[])
     }
     doing_stats = 0;
 
-    if (state_dir >= 0 && cfg.stats_rollup_interval > 0)
-    {
-        if (stats_rollup_flush(state_dir, map_stats, maps.filter_stats, maps.policy, cpus,
-                               last_active[0] + last_active[1], ban_cap_total, 1) != 0)
-            log_msg(&cfg, 0, 1, "[WARNING] Failed to flush final stats rollup on shutdown.");
-    }
-
     notify_service("STOPPING=1");
     log_msg(&cfg, 2, 0, "Cleaning up...");
 
@@ -2016,6 +2009,12 @@ int main(int argc, char *argv[])
                       (lock < 0 || !detached || save_blocks(state_dir, cfg.preserve_blocks, maps.block));
     if (save_failed)
         log_msg(&cfg, 0, 1, "[ERROR] Cannot save a consistent block snapshot. The previous snapshot may be stale.");
+    if (state_dir >= 0 && cfg.stats_rollup_interval > 0)
+    {
+        if (stats_rollup_flush(state_dir, map_stats, maps.filter_stats, maps.policy, cpus,
+                               last_active[0] + last_active[1], ban_cap_total, 1) != 0)
+            log_msg(&cfg, 0, 1, "[WARNING] Failed to flush final stats rollup on shutdown.");
+    }
     int cleanup_failed = !detached || sockops_failed || save_failed || (pinned && lock < 0);
     // Keep pins for a partial detach even when snapshotting is disabled.
     if (pinned && lock >= 0 && !((!detached || save_failed) && service_cleanup_pending()))

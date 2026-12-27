@@ -654,6 +654,17 @@ int main(int argc, char *argv[])
             fprintf(stderr, "[WARNING] Updated live ip_drop_ranges without -s/--save; "
                             "next reload or restart will restore entries from '%s'.\n", cli.cfg_file);
         }
+        else if (!cli.save)
+        {
+            if (cfg.drop_ranges_file && *cfg.drop_ranges_file)
+                fprintf(stderr, "[WARNING] Range '%s' is not in inline ip_drop_ranges of '%s' "
+                                "(it may come from ip_drop_ranges_file '%s'); only the live map was updated, "
+                                "and next reload or restart will restore it unless removed from the external file.\n",
+                        cli.ip, cli.cfg_file, cfg.drop_ranges_file);
+            else
+                fprintf(stderr, "[WARNING] Range '%s' was not present in '%s'; only the live map was updated.\n",
+                        cli.ip, cli.cfg_file);
+        }
         if (cli.save)
         {
             enum cfg_save_result save_rc = commit_cli_cfg(cli.cfg_file, &staged_cfg);

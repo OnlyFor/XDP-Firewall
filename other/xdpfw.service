@@ -54,7 +54,7 @@ Restart=on-abnormal
 # DHCP/SLAAC or late interfaces may lag network-online. Retry EX_TEMPFAIL within the start limit.
 RestartForceExitStatus=75
 RestartSec=5s
-# limitNice=-20
+# LimitNICE=-20
 # With log_file = "", set StandardOutput=journal to retain events and [STATS].
 # The default discards stdout. Only stderr goes to the journal.
 StandardOutput=null
