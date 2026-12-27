@@ -143,9 +143,12 @@
 #define TCP_SYN_IP_SHIELD_REVOKE_PPS 200   // Shield-override cap (PPS), 0 = off / 忽略护盾强制封禁阈值（PPS），0 = 不忽略
 #define TCP_SYN_IP_BLOCK_TIME        300   // Per-IP ban duration (s), 0 = drop only / 单 IP 超限封禁秒数，0 = 只丢不封
 #define TCP_SYN_IP_RL_MAX            16384 // Per-family handshake RL LRU capacity / 每个地址族的握手限速 LRU 容量
-#define TCP_SYN_GLOBAL_MAX_PPS       2000  // Global pure SYN cap, 0 = off / 纯 SYN 全局上限，0 = 关闭
-// Independent QUIC counter, defaults to the TCP cap. / QUIC 独立计数，默认沿用 TCP 阈值。
-// #define QUIC_INITIAL_GLOBAL_MAX_PPS 2000  // 0 = off / 0 = 关闭
+#define TCP_SYN_GLOBAL_MAX_PPS       1500  // Global pure SYN cap (PPS), 0 = off / 纯 SYN 全局上限（PPS），0 = 关闭
+// Independent QUIC Initial global cap (0 = off; omitted defaults to TCP_SYN_GLOBAL_MAX_PPS).
+// QUIC Initial 独立全局上限（0 = 关闭；省略时默认沿用 TCP_SYN_GLOBAL_MAX_PPS）。
+#ifndef QUIC_INITIAL_GLOBAL_MAX_PPS
+#define QUIC_INITIAL_GLOBAL_MAX_PPS  500
+#endif
 
 // Inbound TCP socket state check & cache admission in Stage 7 (disable or allowlist if using DNAT/REDIRECT/Docker bridge;
 // note: non-host containers are also subject to Stage 5 OUTBOUND_PORT_MIN..MAX SYN+ACK checks and PORT_SCAN).
