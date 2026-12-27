@@ -528,8 +528,8 @@ static void check_rollback(const char *path)
     assert(has_exact_range_drop(m.ranges6, &key, v6) == 1);
     assert(!parse_drop_range_key("2001:db8::5/128", &v6, &key));
     assert(!has_exact_range_drop(m.ranges6, &key, v6));
-    next.drop_ranges[next.drop_ranges_cnt++] = strdup("2001:db8:1::/64");
-    next.drop_ranges[next.drop_ranges_cnt++] = strdup("203.0.113.0/24");
+    assert(!edit_config_range(&next, "2001:db8:1::/64", 1));
+    assert(!edit_config_range(&next, "203.0.113.0/24", 1));
     next.my_ips[next.my_ips_cnt++] = strdup("198.51.100.5");
     next.my_ip6s[next.my_ip6s_cnt++] = strdup("2001:db8::5");
     next.filters_cnt = 1;

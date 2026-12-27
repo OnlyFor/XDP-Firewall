@@ -121,7 +121,8 @@ struct config
     char* drop_ranges_file;
     int drop_ranges_inline_cnt;
     int drop_ranges_cnt;
-    char* drop_ranges[MAX_IP_RANGES];
+    int drop_ranges_cap;
+    char** drop_ranges;
 } typedef config__t; // config_t is taken by libconfig -.-
 
 struct config_overrides

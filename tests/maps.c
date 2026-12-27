@@ -424,10 +424,14 @@ static void test_ranges(void)
     width = sizeof(lpm_trie_key_t);
     capacity = 8;
     config__t cfg = {0};
-    cfg.drop_ranges[0] = "192.0.2.42/24";
-    cfg.drop_ranges[1] = "192.0.2.0/24";
-    cfg.drop_ranges[2] = "192.0.2.42/32";
-    cfg.drop_ranges[3] = "0.0.0.0/0";
+    char *ranges[4] = {
+        "192.0.2.42/24",
+        "192.0.2.0/24",
+        "192.0.2.42/32",
+        "0.0.0.0/0",
+    };
+    cfg.drop_ranges = ranges;
+    cfg.drop_ranges_cnt = 4;
     assert(!sync_ranges(&cfg) && count == 3);
     lpm_trie_key_t parent = {.prefix_len=24, .data=inet_addr("192.0.2.0")};
     lpm_trie_key_t child = {.prefix_len=32, .data=inet_addr("192.0.2.42")};
@@ -457,6 +461,8 @@ static void test_ranges(void)
     assert(key_index(&parent) == -1 && key_index(&child) >= 0);
     cfg.drop_ranges[0] = cfg.drop_ranges[2] = NULL;
     assert(!sync_ranges(&cfg) && !count);
+    cfg.drop_ranges = NULL;
+    cfg.drop_ranges_cnt = 0;
 
     // A retry must not report success after failing to remove stale trust.
     set_cfg_defaults(&cfg);
@@ -480,10 +486,14 @@ static void test_ranges6(void)
     count = 0;
     config__t cfg = {0};
     // Mixed IPv4 + IPv6 entries: update_range6_drops ignores IPv4 and normalizes IPv6 host bits.
-    cfg.drop_ranges[0] = "192.0.2.0/24";
-    cfg.drop_ranges[1] = "2001:db8:1::abcd/48";
-    cfg.drop_ranges[2] = "2001:db8:1::/48";
-    cfg.drop_ranges[3] = "2001:db8:2::1/128";
+    char *ranges[4] = {
+        "192.0.2.0/24",
+        "2001:db8:1::abcd/48",
+        "2001:db8:1::/48",
+        "2001:db8:2::1/128",
+    };
+    cfg.drop_ranges = ranges;
+    cfg.drop_ranges_cnt = 4;
     range6_delta_t delta = {0};
     assert(!update_range6_drops(RANGES, &cfg, &delta) && count == 2);
     assert(!finish_range6_drops(RANGES, &delta, 0));

@@ -1833,8 +1833,8 @@ static void test_drop_range_audit(void)
 #endif
 
     // Full audit_config() also catches /0 and my_ips/my_ip6s coverage in ip_drop_ranges.
-    cfg.drop_ranges[0] = "0.0.0.0/0";
-    cfg.drop_ranges[1] = "198.51.100.0/24";
+    char *ranges[2] = {"0.0.0.0/0", "198.51.100.0/24"};
+    cfg.drop_ranges = ranges;
     cfg.drop_ranges_cnt = 2;
     assert(audit_config(&cfg) >= 2);
 }

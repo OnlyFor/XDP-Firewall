@@ -1681,7 +1681,7 @@ static int update_lpm_ranges(int fd, int v6, config__t *cfg,
     *nremoved = 0;
     if (!old || !want) goto rollback;
 
-    for (int i = 0; i < MAX_IP_RANGES; i++)
+    for (int i = 0; cfg->drop_ranges && i < cfg->drop_ranges_cnt; i++)
     {
         if (!cfg->drop_ranges[i]) continue;
         int entry_v6 = (strchr(cfg->drop_ranges[i], ':') != NULL);

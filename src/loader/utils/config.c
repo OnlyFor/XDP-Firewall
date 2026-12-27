@@ -17,6 +17,45 @@
  *
  * @return 0 on success or 1 on error.
  */
+static int ensure_drop_ranges_cap(config__t *cfg, int needed)
+{
+    if (needed <= cfg->drop_ranges_cap) return 0;
+    if (needed > MAX_IP_RANGES) return -1;
+    int cap = cfg->drop_ranges_cap ? cfg->drop_ranges_cap : 64;
+    while (cap < needed)
+    {
+        if (cap >= MAX_IP_RANGES / 2)
+        {
+            cap = MAX_IP_RANGES;
+            break;
+        }
+        cap *= 2;
+    }
+    char **grown = realloc(cfg->drop_ranges, (size_t)cap * sizeof(cfg->drop_ranges[0]));
+    if (!grown) return -1;
+    memset(grown + cfg->drop_ranges_cap, 0,
+           (size_t)(cap - cfg->drop_ranges_cap) * sizeof(cfg->drop_ranges[0]));
+    cfg->drop_ranges = grown;
+    cfg->drop_ranges_cap = cap;
+    return 0;
+}
+
+static void clear_drop_ranges(config__t *cfg)
+{
+    if (cfg->drop_ranges)
+    {
+        for (int i = 0; i < cfg->drop_ranges_cnt; i++)
+        {
+            free(cfg->drop_ranges[i]);
+        }
+        free(cfg->drop_ranges);
+        cfg->drop_ranges = NULL;
+    }
+    cfg->drop_ranges_cap = 0;
+    cfg->drop_ranges_inline_cnt = 0;
+    cfg->drop_ranges_cnt = 0;
+}
+
 int load_cfg(config__t *cfg, const char* cfg_file, int load_defaults, config_overrides_t* overrides)
 {
     int ret;
@@ -817,14 +856,10 @@ int parse_cfg(config__t *cfg, const char* data, config_overrides_t* overrides)
 
     if (setting && config_setting_is_list(setting))
     {
-        cfg->drop_ranges_cnt = 0;
-        cfg->drop_ranges_inline_cnt = 0;
-        for (int i = 0; i < MAX_IP_RANGES; i++)
-        {
-            free(cfg->drop_ranges[i]);
-            cfg->drop_ranges[i] = NULL;
-        }
-        for (int i = 0; i < config_setting_length(setting) && i < MAX_IP_RANGES; i++)
+        clear_drop_ranges(cfg);
+        int range_len = config_setting_length(setting);
+        if (range_len > 0 && ensure_drop_ranges_cap(cfg, range_len) != 0) goto no_memory;
+        for (int i = 0; i < range_len && i < MAX_IP_RANGES; i++)
         {
             const char* new_range = config_setting_get_string_elem(setting, i);
 
@@ -916,7 +951,8 @@ int parse_cfg(config__t *cfg, const char* data, config_overrides_t* overrides)
                 fclose(rf);
                 return EXIT_FAILURE;
             }
-            if (!(cfg->drop_ranges[cfg->drop_ranges_cnt] = strdup(p)))
+            if (ensure_drop_ranges_cap(cfg, cfg->drop_ranges_cnt + 1) != 0 ||
+                !(cfg->drop_ranges[cfg->drop_ranges_cnt] = strdup(p)))
             {
                 fclose(rf);
                 fprintf(stderr, "Out of memory reading configuration.\n");
@@ -962,7 +998,7 @@ int parse_cfg(config__t *cfg, const char* data, config_overrides_t* overrides)
             return EXIT_FAILURE;
         }
     }
-    for (int i = 0; i < MAX_IP_RANGES; i++)
+    for (int i = 0; i < cfg->drop_ranges_cnt; i++)
     {
         if (cfg->drop_ranges[i] && !is_valid_drop_range(cfg->drop_ranges[i]))
         {
@@ -1286,8 +1322,8 @@ enum cfg_save_result prepare_cfg_save(config__t* cfg, const char* file_path, cfg
     config_setting_t* ip_drop_ranges = config_setting_add(root, "ip_drop_ranges", CONFIG_TYPE_LIST);
     if (!ip_drop_ranges) goto done;
     int save_range_limit = (cfg->drop_ranges_file && *cfg->drop_ranges_file)
-                               ? cfg->drop_ranges_inline_cnt : MAX_IP_RANGES;
-    for (int i = 0; i < save_range_limit && i < MAX_IP_RANGES; i++)
+                               ? cfg->drop_ranges_inline_cnt : cfg->drop_ranges_cnt;
+    for (int i = 0; cfg->drop_ranges && i < save_range_limit && i < cfg->drop_ranges_cnt; i++)
     {
         const char* range = cfg->drop_ranges[i];
         if (!range) continue;
@@ -1610,22 +1646,7 @@ void set_cfg_defaults(config__t* cfg)
 
     free(cfg->drop_ranges_file);
     cfg->drop_ranges_file = NULL;
-    cfg->drop_ranges_inline_cnt = 0;
-    cfg->drop_ranges_cnt = 0;
-
-    for (int i = 0; i < MAX_IP_RANGES; i++)
-    {
-        char* drop_range = cfg->drop_ranges[i];
-
-        if (!drop_range)
-        {
-            continue;
-        }
-
-        free(drop_range);
-
-        cfg->drop_ranges[i] = NULL;
-    }
+    clear_drop_ranges(cfg);
 }
 
 void free_cfg(config__t *cfg)
@@ -1648,10 +1669,7 @@ void free_cfg(config__t *cfg)
     {
         set_filter_defaults(&cfg->filters[i]);
     }
-    for (int i = 0; i < MAX_IP_RANGES; i++)
-    {
-        free(cfg->drop_ranges[i]);
-    }
+    clear_drop_ranges(cfg);
     memset(cfg, 0, sizeof(*cfg));
 }
 
@@ -2010,6 +2028,7 @@ int edit_config_range(config__t *cfg, const char *text, int add)
     if (add)
     {
         if (kept + ext_cnt >= MAX_IP_RANGES) return -1;
+        if (ensure_drop_ranges_cap(cfg, kept + ext_cnt + 1) != 0) return -1;
         char *dup = strdup(text);
         if (!dup) return -1;
         if (ext_cnt > 0)

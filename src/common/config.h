@@ -54,40 +54,40 @@
 #define MAX_RL_FLOW   16384
 #define MAX_ALLOW     16384
 #ifndef MAX_BLOCK
-#define MAX_BLOCK     32768
+#define MAX_BLOCK     65536
 #endif
 #ifndef MAX_IP_RANGES
-#define MAX_IP_RANGES 8192
+#define MAX_IP_RANGES 16384
 #endif
 #elif XDPFW_MEM_TIER == 2
 #define MAX_RL_IP     32768
 #define MAX_RL_FLOW   32768
 #define MAX_ALLOW     32768
 #ifndef MAX_BLOCK
-#define MAX_BLOCK     65536
+#define MAX_BLOCK     131072
 #endif
 #ifndef MAX_IP_RANGES
-#define MAX_IP_RANGES 16384
+#define MAX_IP_RANGES 32768
 #endif
 #elif XDPFW_MEM_TIER == 3
 #define MAX_RL_IP     65536
 #define MAX_RL_FLOW   65536
 #define MAX_ALLOW     65535
 #ifndef MAX_BLOCK
-#define MAX_BLOCK     131072
+#define MAX_BLOCK     262144
 #endif
 #ifndef MAX_IP_RANGES
-#define MAX_IP_RANGES 32768
+#define MAX_IP_RANGES 65536
 #endif
 #else
 #define MAX_RL_IP     100000
 #define MAX_RL_FLOW   100000
 #define MAX_ALLOW     65535
 #ifndef MAX_BLOCK
-#define MAX_BLOCK     262144
+#define MAX_BLOCK     524288
 #endif
 #ifndef MAX_IP_RANGES
-#define MAX_IP_RANGES 65536
+#define MAX_IP_RANGES 131072
 #endif
 #endif
 
