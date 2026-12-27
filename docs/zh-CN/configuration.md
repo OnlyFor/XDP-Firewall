@@ -160,7 +160,7 @@ filters = (
 
 ### 内存档位自动选择（`MEM_TIER=auto`）
 
-`Makefile` 读取构建机 `/proc/meminfo` 的 `MemTotal`，无法读取时回退到 `1g`。下表预估的内核 BPF Map 内存按默认共享双栈配置且 `LPM_TRIE` 为空计算（`map_range_drop*` 使用 `BPF_F_NO_PREALLOC`，空表近 0 KB，双栈填满至 `MAX_IP_RANGES` 时约额外增加 4–35 MiB）；实际占用还取决于启用的特性、容量覆盖值、`ENABLE_PERCPU_LRU` 及 CPU 核数。
+`Makefile` 读取构建机 `/proc/meminfo` 的 `MemTotal`，无法读取时回退到 `1g`。各档容量以默认共享双栈 BPF Map 占用稳定落在主机 RAM 的 ~3%–3.7% 为预设依据（按 `LPM_TRIE` 为空估算：`map_range_drop*` 使用 `BPF_F_NO_PREALLOC`，空表近 0 KB，双栈填满至 `MAX_IP_RANGES` 时约额外增加 4–35 MiB）；实际占用还取决于启用的特性、容量覆盖值、`ENABLE_PERCPU_LRU` 及 CPU 核数。
 
 | `MEM_TIER` | 自动匹配的主机内存 | `MAX_RL_IP` / `MAX_RL_FLOW` | `MAX_ALLOW` | `MAX_BLOCK` | `MAX_IP_RANGES` | 预估 BPF Map 内存（共享默认） |
 |---|---|---|---|---|---|---|

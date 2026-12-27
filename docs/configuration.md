@@ -160,7 +160,7 @@ Feature switches and thresholds are in [config.h](../src/common/config.h). Build
 
 ### Automatic Memory Tiers (`MEM_TIER=auto`)
 
-The `Makefile` reads `MemTotal` from `/proc/meminfo` on the build host and falls back to `1g` when unavailable. Estimated kernel BPF map memory below assumes default shared dual-stack maps with empty `LPM_TRIE`s (`map_range_drop*` uses `BPF_F_NO_PREALLOC`, adding ~0 KB when empty and up to ~4–35 MiB if filled to `MAX_IP_RANGES` in both families); actual memory also depends on enabled features, capacity overrides, `ENABLE_PERCPU_LRU`, and CPU count.
+The `Makefile` reads `MemTotal` from `/proc/meminfo` on the build host and falls back to `1g` when unavailable. Each tier is sized to keep default shared dual-stack BPF map memory around ~3%–3.7% of host RAM with empty `LPM_TRIE`s (`map_range_drop*` uses `BPF_F_NO_PREALLOC`, adding ~0 KB when empty and up to ~4–35 MiB if filled to `MAX_IP_RANGES` in both families); actual memory also depends on enabled features, capacity overrides, `ENABLE_PERCPU_LRU`, and CPU count.
 
 | `MEM_TIER` | Auto-selected host RAM | `MAX_RL_IP` / `MAX_RL_FLOW` | `MAX_ALLOW` | `MAX_BLOCK` | `MAX_IP_RANGES` | Est. BPF maps (shared) |
 |---|---|---|---|---|---|---|
