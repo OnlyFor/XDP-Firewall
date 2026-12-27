@@ -352,6 +352,8 @@ int main(int argc, char *argv[])
 
         printf("Using '%s' FD => %d.\n", map_name, map_range_drop);
 
+        audit_drop_range(cli.save ? &cfg : NULL, cli.ip);
+
         int previous_count = cfg.drop_ranges_cnt;
         if (cli.save && edit_config_range(&cfg, cli.ip, 1))
         {

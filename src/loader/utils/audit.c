@@ -504,11 +504,161 @@ static int dst6_targets_local(const char *dst_str, const audit_local_ips_t *loca
 #endif
 
 #ifdef ENABLE_IP_RANGE_DROP
+static void audit_check_drop_range_host(const config__t *cfg, const char *range_str, int *warnings)
+{
+    if (!range_str)
+    {
+        return;
+    }
+
+    if (!strchr(range_str, ':'))
+    {
+        ip_range_t dr = parse_ip_range(range_str);
+        if (!dr.success)
+        {
+            return;
+        }
+        if (dr.cidr == 0)
+        {
+            audit_warn(warnings,
+                       "Stage 2 ip_drop_ranges '%s' matches all IPv4 traffic and drops packets before Stage 7 rules.",
+                       range_str);
+            return;
+        }
+        if (!cfg)
+        {
+            return;
+        }
+        for (int j = 0; j < cfg->my_ips_cnt; j++)
+        {
+            struct in_addr local_ip;
+            if (!cfg->my_ips[j] || inet_pton(AF_INET, cfg->my_ips[j], &local_ip) != 1)
+            {
+                continue;
+            }
+            if (is_ip_in_range(local_ip.s_addr, dr.ip, dr.cidr))
+            {
+                audit_warn(warnings,
+                           "Stage 2 ip_drop_ranges '%s' covers local address '%s' in my_ips.",
+                           range_str, cfg->my_ips[j]);
+                break;
+            }
+        }
+        return;
+    }
+
+#ifdef ENABLE_IPV6
+    ip6_range_t dr6 = parse_ip6_range(range_str);
+    if (!dr6.success)
+    {
+        return;
+    }
+    if (dr6.cidr == 0)
+    {
+        audit_warn(warnings,
+                   "Stage 2 ip_drop_ranges '%s' matches all IPv6 traffic and drops packets before Stage 7 rules (including NDP).",
+                   range_str);
+        return;
+    }
+    if (!cfg)
+    {
+        return;
+    }
+    for (int j = 0; j < cfg->my_ip6s_cnt; j++)
+    {
+        struct in6_addr local6;
+        if (!cfg->my_ip6s[j] || inet_pton(AF_INET6, cfg->my_ip6s[j], &local6) != 1)
+        {
+            continue;
+        }
+        if (cidr6_contains(dr6.ip, dr6.cidr, local6.s6_addr, 128))
+        {
+            audit_warn(warnings,
+                       "Stage 2 ip_drop_ranges '%s' covers local address '%s' in my_ip6s.",
+                       range_str, cfg->my_ip6s[j]);
+            break;
+        }
+    }
+#endif
+}
+
+static int audit_check_filter_drop_range(int idx, const filter_rule_cfg_t *f, const char *range_str, int *warnings)
+{
+    if (!range_str)
+    {
+        return 0;
+    }
+
+    if (!strchr(range_str, ':'))
+    {
+        if (!f->ip.src_ip)
+        {
+            return 0;
+        }
+        ip_range_t src = parse_ip_range(f->ip.src_ip);
+        ip_range_t dr = parse_ip_range(range_str);
+        if (!src.success || src.cidr == 0 || !dr.success)
+        {
+            return 0;
+        }
+        if (cidr4_contains(dr.ip, dr.cidr, src.ip, src.cidr))
+        {
+            audit_warn(warnings,
+                       "Filter #%d ALLOW src_ip='%s' is completely shadowed by Stage 2 ip_drop_ranges '%s'.",
+                       idx + 1, f->ip.src_ip, range_str);
+            return 1;
+        }
+        if (cidr4_overlaps(dr.ip, dr.cidr, src.ip, src.cidr))
+        {
+            audit_warn(warnings,
+                       "Filter #%d ALLOW src_ip='%s' partially overlaps Stage 2 ip_drop_ranges '%s' "
+                       "(overlapping addresses are dropped before Stage 7).",
+                       idx + 1, f->ip.src_ip, range_str);
+            return 1;
+        }
+        return 0;
+    }
+
+#ifdef ENABLE_IPV6
+    if (!f->ip.src_ip6)
+    {
+        return 0;
+    }
+    ip6_range_t src6 = parse_ip6_range(f->ip.src_ip6);
+    ip6_range_t dr6 = parse_ip6_range(range_str);
+    if (!src6.success || src6.cidr == 0 || !dr6.success)
+    {
+        return 0;
+    }
+    if (cidr6_contains(dr6.ip, dr6.cidr, src6.ip, src6.cidr))
+    {
+        audit_warn(warnings,
+                   "Filter #%d ALLOW src_ip6='%s' is completely shadowed by Stage 2 ip_drop_ranges '%s'.",
+                   idx + 1, f->ip.src_ip6, range_str);
+        return 1;
+    }
+    if (cidr6_overlaps(dr6.ip, dr6.cidr, src6.ip, src6.cidr))
+    {
+        audit_warn(warnings,
+                   "Filter #%d ALLOW src_ip6='%s' partially overlaps Stage 2 ip_drop_ranges '%s' "
+                   "(overlapping addresses are dropped before Stage 7).",
+                   idx + 1, f->ip.src_ip6, range_str);
+        return 1;
+    }
+#endif
+    return 0;
+}
+
 static void audit_drop_range_conflicts(const config__t *cfg, int *warnings)
 {
     if (cfg->drop_ranges_cnt <= 0)
     {
         return;
+    }
+
+    for (int r = 0; r < cfg->drop_ranges_cnt; r++)
+    {
+        audit_check_drop_range_host(cfg, cfg->drop_ranges[r], warnings);
     }
 
     for (int i = 0; i < cfg->filters_cnt; i++)
@@ -521,37 +671,12 @@ static void audit_drop_range_conflicts(const config__t *cfg, int *warnings)
 
         if (f->ip.src_ip)
         {
-            ip_range_t src = parse_ip_range(f->ip.src_ip);
-            if (src.success && src.cidr > 0)
+            for (int r = 0; r < cfg->drop_ranges_cnt; r++)
             {
-                for (int r = 0; r < cfg->drop_ranges_cnt; r++)
+                if (cfg->drop_ranges[r] && !strchr(cfg->drop_ranges[r], ':') &&
+                    audit_check_filter_drop_range(i, f, cfg->drop_ranges[r], warnings))
                 {
-                    if (!cfg->drop_ranges[r] || strchr(cfg->drop_ranges[r], ':'))
-                    {
-                        continue;
-                    }
-
-                    ip_range_t dr = parse_ip_range(cfg->drop_ranges[r]);
-                    if (!dr.success)
-                    {
-                        continue;
-                    }
-
-                    if (cidr4_contains(dr.ip, dr.cidr, src.ip, src.cidr))
-                    {
-                        audit_warn(warnings,
-                                   "Filter #%d ALLOW src_ip='%s' is completely shadowed by Stage 2 ip_drop_ranges '%s'.",
-                                   i + 1, f->ip.src_ip, cfg->drop_ranges[r]);
-                        break;
-                    }
-                    else if (cidr4_overlaps(dr.ip, dr.cidr, src.ip, src.cidr))
-                    {
-                        audit_warn(warnings,
-                                   "Filter #%d ALLOW src_ip='%s' partially overlaps Stage 2 ip_drop_ranges '%s' "
-                                   "(overlapping addresses are dropped before Stage 7).",
-                                   i + 1, f->ip.src_ip, cfg->drop_ranges[r]);
-                        break;
-                    }
+                    break;
                 }
             }
         }
@@ -559,37 +684,12 @@ static void audit_drop_range_conflicts(const config__t *cfg, int *warnings)
 #ifdef ENABLE_IPV6
         if (f->ip.src_ip6)
         {
-            ip6_range_t src6 = parse_ip6_range(f->ip.src_ip6);
-            if (src6.success && src6.cidr > 0)
+            for (int r = 0; r < cfg->drop_ranges_cnt; r++)
             {
-                for (int r = 0; r < cfg->drop_ranges_cnt; r++)
+                if (cfg->drop_ranges[r] && strchr(cfg->drop_ranges[r], ':') &&
+                    audit_check_filter_drop_range(i, f, cfg->drop_ranges[r], warnings))
                 {
-                    if (!cfg->drop_ranges[r] || !strchr(cfg->drop_ranges[r], ':'))
-                    {
-                        continue;
-                    }
-
-                    ip6_range_t dr6 = parse_ip6_range(cfg->drop_ranges[r]);
-                    if (!dr6.success)
-                    {
-                        continue;
-                    }
-
-                    if (cidr6_contains(dr6.ip, dr6.cidr, src6.ip, src6.cidr))
-                    {
-                        audit_warn(warnings,
-                                   "Filter #%d ALLOW src_ip6='%s' is completely shadowed by Stage 2 ip_drop_ranges '%s'.",
-                                   i + 1, f->ip.src_ip6, cfg->drop_ranges[r]);
-                        break;
-                    }
-                    else if (cidr6_overlaps(dr6.ip, dr6.cidr, src6.ip, src6.cidr))
-                    {
-                        audit_warn(warnings,
-                                   "Filter #%d ALLOW src_ip6='%s' partially overlaps Stage 2 ip_drop_ranges '%s' "
-                                   "(overlapping addresses are dropped before Stage 7).",
-                                   i + 1, f->ip.src_ip6, cfg->drop_ranges[r]);
-                        break;
-                    }
+                    break;
                 }
             }
         }
@@ -597,6 +697,41 @@ static void audit_drop_range_conflicts(const config__t *cfg, int *warnings)
     }
 }
 #endif
+
+int audit_drop_range(const config__t *cfg, const char *range_str)
+{
+#ifdef ENABLE_IP_RANGE_DROP
+    if (!range_str)
+    {
+        return 0;
+    }
+
+    const config__t *prev_cfg = audit_active_cfg;
+    audit_active_cfg = cfg;
+    int warnings = 0;
+
+    audit_check_drop_range_host(cfg, range_str, &warnings);
+    if (cfg)
+    {
+        for (int i = 0; i < cfg->filters_cnt; i++)
+        {
+            const filter_rule_cfg_t *f = &cfg->filters[i];
+            if (!f->set || !f->enabled || f->action != 1)
+            {
+                continue;
+            }
+            audit_check_filter_drop_range(i, f, range_str, &warnings);
+        }
+    }
+
+    audit_active_cfg = prev_cfg;
+    return warnings;
+#else
+    (void)cfg;
+    (void)range_str;
+    return 0;
+#endif
+}
 
 static int ipv4_opt_covers(const char *a_str, const char *b_str);
 #ifdef ENABLE_IPV6
@@ -1649,6 +1784,13 @@ int audit_rule_is_dead(const config__t *cfg, int idx, const char **reason)
     (void)cfg;
     (void)idx;
     (void)reason;
+    return 0;
+}
+
+int audit_drop_range(const config__t *cfg, const char *range_str)
+{
+    (void)cfg;
+    (void)range_str;
     return 0;
 }
 

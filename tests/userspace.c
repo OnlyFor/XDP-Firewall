@@ -1787,6 +1787,59 @@ static void test_stats_runtime_and_rollup(void)
     stats_rollup_reset();
 }
 
+#ifdef ENABLE_IP_RANGE_DROP
+static void test_drop_range_audit(void)
+{
+    static config__t cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    set_cfg_defaults(&cfg);
+
+    cfg.my_ips[0] = "198.51.100.10";
+    cfg.my_ips_cnt = 1;
+#ifdef ENABLE_IPV6
+    cfg.my_ip6s[0] = "2001:db8:1::10";
+    cfg.my_ip6s_cnt = 1;
+#endif
+    cfg.filters_cnt = 1;
+    set_filter_defaults(&cfg.filters[0]);
+    cfg.filters[0].set = cfg.filters[0].enabled = cfg.filters[0].action = 1;
+    cfg.filters[0].ip.src_ip = "203.0.113.10/32";
+#ifdef ENABLE_IPV6
+    cfg.filters[0].ip.src_ip6 = "2001:db8:2::/64";
+#endif
+
+    // Clean non-overlapping range produces no warnings.
+    assert(audit_drop_range(&cfg, "192.0.2.0/24") == 0);
+#ifdef ENABLE_IPV6
+    assert(audit_drop_range(&cfg, "2001:db8:bad::/48") == 0);
+#endif
+
+    // Wildcard /0 warns even without a loaded config (live-only CLI mode 1).
+    assert(audit_drop_range(NULL, "0.0.0.0/0") == 1);
+#ifdef ENABLE_IPV6
+    assert(audit_drop_range(NULL, "::/0") == 1);
+#endif
+
+    // Covering local my_ips / my_ip6s warns.
+    assert(audit_drop_range(&cfg, "198.51.100.0/24") == 1);
+#ifdef ENABLE_IPV6
+    assert(audit_drop_range(&cfg, "2001:db8:1::/64") == 1);
+#endif
+
+    // Shadowing or overlapping an enabled Stage 7 ALLOW src_ip / src_ip6 warns.
+    assert(audit_drop_range(&cfg, "203.0.113.0/24") == 1);
+#ifdef ENABLE_IPV6
+    assert(audit_drop_range(&cfg, "2001:db8:2::1/128") == 1);
+#endif
+
+    // Full audit_config() also catches /0 and my_ips/my_ip6s coverage in ip_drop_ranges.
+    cfg.drop_ranges[0] = "0.0.0.0/0";
+    cfg.drop_ranges[1] = "198.51.100.0/24";
+    cfg.drop_ranges_cnt = 2;
+    assert(audit_config(&cfg) >= 2);
+}
+#endif
+
 int main(void)
 {
     test_parsers();
@@ -1806,6 +1859,9 @@ int main(void)
     test_quic_race_audit();
 #endif
     test_daemon_audit_logger();
+#ifdef ENABLE_IP_RANGE_DROP
+    test_drop_range_audit();
+#endif
     test_stats_runtime_and_rollup();
     puts("\nUserspace regression tests passed.");
     return 0;

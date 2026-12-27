@@ -27,6 +27,10 @@ int audit_config(const config__t *cfg);
 // Also fill an optional MAX_FILTERS-byte pruning mask indexed by config slot.
 int audit_filters(const config__t *cfg, u8 *dead);
 
+// Audit a single Stage 2 ip_drop_ranges prefix against wildcard /0, local
+// my_ips/my_ip6s, and enabled Stage 7 ALLOW src_ip/src_ip6 rules (cfg may be NULL).
+int audit_drop_range(const config__t *cfg, const char *range_str);
+
 /**
  * Checks whether cfg->filters[idx] is mathematically guaranteed to never match
  * any packet in the XDP pipeline (safe to skip when publishing to map_filters,
