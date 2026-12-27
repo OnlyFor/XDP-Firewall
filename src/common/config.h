@@ -119,7 +119,7 @@
 #define ENABLE_UDP_JUNK_FILTER
 
 // Coarse QUIC header prefilter on QUIC_UDP_PORTS (runs before outbound bypass, cache and Stage 7 rules).
-// 对指定 UDP 目的端口做 QUIC 首部粗筛（先于出站旁路、缓存和规则；检查长度/版本/CID/Initial >=1200B，Initial 复用 SYN 限速）。
+// 对指定 UDP 目的端口做 QUIC 首部粗筛（先于出站旁路、缓存和规则；检查长度/版本/CID/Initial >=1200B，Initial 与 SYN 共用单 IP 限速）。
 #define ENABLE_QUIC_PREFILTER
 #ifdef ENABLE_QUIC_PREFILTER
 #define QUIC_UDP_PORTS(F, ...) \
@@ -136,14 +136,16 @@
     F(51820, __VA_ARGS__)
 #endif
 
-// Shared handshake rate limits for inbound pure TCP SYN and QUIC Initial (0 disables each limit).
-// 入站纯 SYN 与 QUIC Initial 共享建连限速（阈值设为 0 即关闭对应项；全局桶与单 IP 限速均在 Stage 7 显式白名单与 DROP 规则之后执行）：
+// Stage 7 after DROP and explicit source ALLOW: separate global budgets, shared per-IP limits.
+// Stage 7 在 DROP 与显式源 ALLOW 之后对纯 SYN 和 QUIC Initial 分别执行全局限速，共用单 IP 限速。
 #define TCP_SYN_IP_COLD_MAX_PPS      15    // Unshielded soft cap (PPS), 0 = hard cap only / 无护盾软上限（PPS），0 = 仅用硬上限
 #define TCP_SYN_IP_MAX_PPS           40    // Non-exempt hard cap (PPS), 0 = off / 非豁免来源硬上限（PPS），0 = 关闭单 IP 限速
 #define TCP_SYN_IP_SHIELD_REVOKE_PPS 200   // Shield-override cap (PPS), 0 = off / 忽略护盾强制封禁阈值（PPS），0 = 不忽略
 #define TCP_SYN_IP_BLOCK_TIME        300   // Per-IP ban duration (s), 0 = drop only / 单 IP 超限封禁秒数，0 = 只丢不封
 #define TCP_SYN_IP_RL_MAX            16384 // Per-family handshake RL LRU capacity / 每个地址族的握手限速 LRU 容量
-#define TCP_SYN_GLOBAL_MAX_PPS       2000  // Global handshake cap (PPS), 0 = off / 全局共享握手上限（PPS），0 = 关闭
+#define TCP_SYN_GLOBAL_MAX_PPS       2000  // Global pure SYN cap, 0 = off / 纯 SYN 全局上限，0 = 关闭
+// Independent QUIC counter, defaults to the TCP cap. / QUIC 独立计数，默认沿用 TCP 阈值。
+// #define QUIC_INITIAL_GLOBAL_MAX_PPS 2000  // 0 = off / 0 = 关闭
 
 // Inbound TCP socket state check & cache admission in Stage 7 (disable or allowlist if using DNAT/REDIRECT/Docker bridge;
 // note: non-host containers are also subject to Stage 5 OUTBOUND_PORT_MIN..MAX SYN+ACK checks and PORT_SCAN).

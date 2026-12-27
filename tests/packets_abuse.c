@@ -664,7 +664,7 @@ int main(void)
 #endif
 
 #ifdef ENABLE_QUIC_PREFILTER
-        // 13) QUIC v1/v2 prefilter on UDP 443 + unified SYN/QUIC Initial rate limits & cache skip:
+        // 13) QUIC v1/v2 prefilter on UDP 443 + handshake rate limits & cache skip:
         {
             u32 q_src = htonl(0xC63364AAu);
             u32 q_dst = htonl(0xCB007101u);
@@ -766,22 +766,45 @@ int main(void)
             assert(RUN_QUIC(18) == XDP_PASS);
             assert(lookup(&map_allow, &qkey) != NULL);
 
-            // j) Subsequent QUIC v1 Initial still skips allow cache and hits unified SYN/QUIC rate limits!
+            // j) Subsequent QUIC v1 Initial skips the warm cache and consumes only its own global budget.
             qpay[0] = 0xC0; qpay[1] = 0; qpay[2] = 0; qpay[3] = 0; qpay[4] = 1; qpay[5] = 8; qpay[14] = 8;
-#ifdef ENABLE_TCP_SYN_GLOBAL_RL
-            mock_syn_global_rl.pps = TCP_SYN_GLOBAL_MAX_PPS;
-            mock_syn_global_rl.next_update = mock_time_ns + NANO_TO_SEC;
+#ifdef ENABLE_HANDSHAKE_GLOBAL_RL
+            mock_reset_syn_icmp_rl();
+            mock_syn_global_rl[0] = (pps_rl_stats_t){.pps = TCP_SYN_GLOBAL_MAX_PPS, .next_update = mock_time_ns + NANO_TO_SEC};
+#ifdef ENABLE_QUIC_GLOBAL_RL
+            mock_syn_global_rl[1] = (pps_rl_stats_t){.pps = QUIC_INITIAL_GLOBAL_MAX_PPS - 1, .next_update = mock_time_ns + NANO_TO_SEC};
+#endif
+            assert(RUN_QUIC(1200) == XDP_PASS);
+            assert(mock_syn_global_rl[0].pps == TCP_SYN_GLOBAL_MAX_PPS);
+#ifdef ENABLE_QUIC_GLOBAL_RL
+            assert(mock_syn_global_rl[1].pps == QUIC_INITIAL_GLOBAL_MAX_PPS);
             u64 qgrl = counters.cnt[XDP_REASON_DROP_UDP_QUIC_GLOBAL_RL];
+            int blocks = mock_block_updates;
             assert(RUN_QUIC(1200) == XDP_DROP);
             assert(counters.cnt[XDP_REASON_DROP_UDP_QUIC_GLOBAL_RL] == qgrl + 1);
-            mock_syn_global_rl.pps = 0;
+            assert(mock_block_updates == blocks);
+            assert(RUN_QUIC(1200) == XDP_DROP);
+            assert(mock_syn_global_rl[1].pps == QUIC_INITIAL_GLOBAL_MAX_PPS + 1);
+#ifdef ENABLE_TCP_SYN_IP_RL
+            pps_rl_stats_t *shared = lookup(&map_syn_rl, &q_src);
+            assert(shared && shared->pps == 1);
+#endif
+            mock_time_ns += NANO_TO_SEC + 1;
+            assert(RUN_QUIC(1200) == XDP_PASS);
+            assert(mock_syn_global_rl[1].pps == 1);
+#else
+            assert(!mock_syn_global_rl[1].pps);
+#endif
 #endif
 #ifdef ENABLE_TCP_SYN_IP_RL
             // Cold-start soft drop when unshielded (> TCP_SYN_IP_COLD_MAX_PPS)
             mock_time_ns += 2 * NANO_TO_SEC;
             u64 qsoft = counters.cnt[XDP_REASON_DROP_UDP_QUIC_IP_SOFT];
             u64 qhard = counters.cnt[XDP_REASON_DROP_UDP_QUIC_IP_RL];
-            for (int k = 0; k < TCP_SYN_IP_COLD_MAX_PPS; k++) assert(RUN_QUIC(1200) == XDP_PASS);
+            // A TCP SYN and subsequent Initials use the same source window.
+            assert(check_handshake_icmp_rl(&counters, qip, NULL, NULL, NULL, mock_time_ns,
+                                           IPPROTO_TCP, 1, 0, 54321, 443, 0) == XDP_CONTINUE);
+            for (int k = 1; k < TCP_SYN_IP_COLD_MAX_PPS; k++) assert(RUN_QUIC(1200) == XDP_PASS);
             assert(RUN_QUIC(1200) == XDP_DROP);
             assert(counters.cnt[XDP_REASON_DROP_UDP_QUIC_IP_SOFT] == qsoft + 1);
             // Hard limit (> TCP_SYN_IP_MAX_PPS) drops with DROP_UDP_QUIC_IP_RL and bans

@@ -227,7 +227,7 @@ static void mock_reset_udp_port_stats(void)
     memset(mock_outbound_udp_port_stats, 0, sizeof(mock_outbound_udp_port_stats));
 }
 #endif
-#if defined(ENABLE_TCP_SYN_IP_RL) || defined(ENABLE_TCP_SYN_GLOBAL_RL) || \
+#if defined(ENABLE_TCP_SYN_IP_RL) || defined(ENABLE_HANDSHAKE_GLOBAL_RL) || \
     defined(ENABLE_ICMP_IP_RL) || defined(ENABLE_ICMP_GLOBAL_RL)
 #define MOCK_PPS_RL_CAP 16
 static struct { u32 key; pps_rl_stats_t val; int used; } mock_syn_rl[MOCK_PPS_RL_CAP];
@@ -237,13 +237,13 @@ static struct { u128 key; pps_rl_stats_t val; int used; } mock_syn_rl6[MOCK_PPS_
 static struct { u128 key; pps_rl_stats_t val; int used; } mock_icmp_rl6[MOCK_PPS_RL_CAP];
 #endif
 #ifdef ENABLE_PERCPU_LRU
-static pps_rl_stats_t mock_syn_global_rl;
+static pps_rl_stats_t mock_syn_global_rl[2];
 static pps_rl_stats_t mock_icmp_global_rl[2];
 #if defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && (TCP_NO_SOCK_PASS_MAX_PPS > 0)
 static pps_rl_stats_t mock_tcp_no_sock_global_rl;
 #endif
 #else
-#ifdef ENABLE_TCP_SYN_GLOBAL_RL
+#ifdef ENABLE_HANDSHAKE_GLOBAL_RL
 #define mock_syn_global_rl syn_global_rl_state
 #endif
 #ifdef ENABLE_ICMP_GLOBAL_RL
@@ -261,7 +261,7 @@ static void mock_reset_syn_icmp_rl(void)
     memset(mock_syn_rl6, 0, sizeof(mock_syn_rl6));
     memset(mock_icmp_rl6, 0, sizeof(mock_icmp_rl6));
 #endif
-#ifdef ENABLE_TCP_SYN_GLOBAL_RL
+#ifdef ENABLE_HANDSHAKE_GLOBAL_RL
     memset(&mock_syn_global_rl, 0, sizeof(mock_syn_global_rl));
 #endif
 #ifdef ENABLE_ICMP_GLOBAL_RL
@@ -546,8 +546,12 @@ static void *lookup(const void *map, const void *key)
     }
 #endif
 #endif
-#if defined(ENABLE_TCP_SYN_GLOBAL_RL) && defined(ENABLE_PERCPU_LRU)
-    if (map == &map_syn_global_rl) return &mock_syn_global_rl;
+#if defined(ENABLE_HANDSHAKE_GLOBAL_RL) && defined(ENABLE_PERCPU_LRU)
+    if (map == &map_syn_global_rl)
+    {
+        u32 idx = *(const u32 *)key;
+        return idx < 2 ? &mock_syn_global_rl[idx] : NULL;
+    }
 #endif
 #ifdef ENABLE_ICMP_IP_RL
     if (map == &map_icmp_rl)

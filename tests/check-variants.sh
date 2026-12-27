@@ -24,6 +24,9 @@ variant ipv4 '/^#define ENABLE_(IPV6|NDP_FILTER)/d'
 variant no-udp-junk '/^#define ENABLE_(UDP_JUNK_FILTER|QUIC_PREFILTER|WG_PREFILTER)/d'
 variant no-tcp-junk -e '/^#define ENABLE_TCP_JUNK_FILTER/d' \
     -e 's/^#define (TCP_SYN_(IP|GLOBAL)_MAX_PPS) .*/#define \1 0/'
+variant quic-global-only -e 's/^#define (TCP_SYN_(IP|GLOBAL)_MAX_PPS|ICMP_IP_MAX_PPS) .*/#define \1 0/' \
+    -e '1i#define QUIC_INITIAL_GLOBAL_MAX_PPS 500'
+variant syn-global-only '1i#define QUIC_INITIAL_GLOBAL_MAX_PPS 0'
 variant no-icmp-policy -e '/^#define ENABLE_(ARP|NDP)_FILTER/d' \
     -e 's/^#define (ICMP_(IP|GLOBAL)_MAX_PPS) .*/#define \1 0/'
 "$tmp/verifier" "$tmp"/*.o

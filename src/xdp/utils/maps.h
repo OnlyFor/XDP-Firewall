@@ -282,17 +282,17 @@ struct
 #endif
 #endif
 
-#ifdef ENABLE_TCP_SYN_GLOBAL_RL
+#ifdef ENABLE_HANDSHAKE_GLOBAL_RL
 #ifdef ENABLE_PERCPU_LRU
 struct
 {
     __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
-    __uint(max_entries, 1);
+    __uint(max_entries, 2);
     __type(key, u32);
     __type(value, pps_rl_stats_t);
 } map_syn_global_rl SEC(".maps");
 #else
-static pps_rl_stats_t syn_global_rl_state __attribute__((aligned(64)));
+static pps_rl_stats_t syn_global_rl_state[2] __attribute__((aligned(64)));
 #endif
 #endif
 

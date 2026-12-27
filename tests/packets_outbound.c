@@ -1650,7 +1650,7 @@ static void test_rate_rollover(void)
     rate = (cl_stats_t){.pps = 70, .bps = 9000, .next_update = RL_WINDOW_BUSY};
     assert(rl_window_bump(&rate.next_update, &rate.pps, &rate.bps, 101, 80, &bps) == 1);
     assert(bps == 80 && rate.pps == 71 && rate.bps == 9080 && rate.next_update == RL_WINDOW_BUSY);
-#if defined(ENABLE_TCP_SYN_GLOBAL_RL) || defined(ENABLE_ICMP_GLOBAL_RL)
+#if defined(ENABLE_HANDSHAKE_GLOBAL_RL) || defined(ENABLE_ICMP_GLOBAL_RL)
     bucket = (pps_rl_stats_t){.pps = 99, .next_update = RL_WINDOW_BUSY};
     assert(pps_rl_global_check(&bucket, 10, 101) == 1 && bucket.pps == 100);
 #endif

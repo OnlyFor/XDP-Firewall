@@ -104,7 +104,7 @@ static __always_inline u64 rl_window_bump(u64 *deadline, u64 *packets, u64 *byte
     return rl_window_bump_with_history(deadline, packets, bytes, now, len, bps, NULL);
 }
 
-#if defined(ENABLE_TCP_SYN_IP_RL) || defined(ENABLE_TCP_SYN_GLOBAL_RL) || \
+#if defined(ENABLE_TCP_SYN_IP_RL) || defined(ENABLE_HANDSHAKE_GLOBAL_RL) || \
     defined(ENABLE_ICMP_IP_RL) || defined(ENABLE_ICMP_GLOBAL_RL) || \
     (defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && (TCP_NO_SOCK_PASS_MAX_PPS > 0))
 static __always_inline u64 pps_rl_bump(pps_rl_stats_t *st, u64 now)
@@ -138,7 +138,7 @@ static __noinline u64 pps_rl_lru_check(void *map, const void *key, u64 now)
 }
 #endif
 
-#if defined(ENABLE_TCP_SYN_GLOBAL_RL) || defined(ENABLE_ICMP_GLOBAL_RL) || \
+#if defined(ENABLE_HANDSHAKE_GLOBAL_RL) || defined(ENABLE_ICMP_GLOBAL_RL) || \
     (defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && (TCP_NO_SOCK_PASS_MAX_PPS > 0))
 static __always_inline u64 pps_rl_global_check(pps_rl_stats_t *st, u64 max_pps, u64 now)
 {
@@ -173,16 +173,19 @@ static __always_inline u64 syn_ip_rl_check6(const u128 *src_ip6, u64 now)
 #endif
 #endif
 
-#ifdef ENABLE_TCP_SYN_GLOBAL_RL
-__noinline u64 syn_global_rl_check(u64 now)
+#ifdef ENABLE_HANDSHAKE_GLOBAL_RL
+// Return only the verdict. A full-width selector keeps the BPF call site simple.
+__noinline int syn_global_rl_check(u64 now, u64 is_quic_initial)
 {
+    u32 idx = is_quic_initial ? 1U : 0U;
+    u64 limit = is_quic_initial ? QUIC_INITIAL_GLOBAL_MAX_PPS : TCP_SYN_GLOBAL_MAX_PPS;
+    if (!limit) return 0;
 #ifdef ENABLE_PERCPU_LRU
-    u32 zero = 0;
-    pps_rl_stats_t *st = bpf_map_lookup_elem(&map_syn_global_rl, &zero);
+    pps_rl_stats_t *st = bpf_map_lookup_elem(&map_syn_global_rl, &idx);
 #else
-    pps_rl_stats_t *st = &syn_global_rl_state;
+    pps_rl_stats_t *st = &syn_global_rl_state[idx];
 #endif
-    return pps_rl_global_check(st, TCP_SYN_GLOBAL_MAX_PPS, now);
+    return pps_rl_global_check(st, limit, now) > limit;
 }
 #endif
 

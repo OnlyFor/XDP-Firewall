@@ -523,19 +523,23 @@ int main(void)
 #ifdef ENABLE_TCP_SYN_GLOBAL_RL
         // 3. Spoofed-source SYN flood hitting TCP_SYN_GLOBAL_MAX_PPS drops WITHOUT banning.
         mock_reset_syn_icmp_rl();
-        mock_syn_global_rl.pps = TCP_SYN_GLOBAL_MAX_PPS;
-        mock_syn_global_rl.next_update = mock_time_ns + NANO_TO_SEC;
         s_ip->saddr = htonl(0xc6336422);
+#ifdef ENABLE_QUIC_GLOBAL_RL
+        mock_syn_global_rl[1] = (pps_rl_stats_t){.pps = QUIC_INITIAL_GLOBAL_MAX_PPS, .next_update = mock_time_ns + NANO_TO_SEC};
+#endif
+        mock_syn_global_rl[0] = (pps_rl_stats_t){.pps = TCP_SYN_GLOBAL_MAX_PPS - 1, .next_update = mock_time_ns + NANO_TO_SEC};
+        assert(run(syn_pkt, syn_len) == XDP_PASS);
+        assert(mock_syn_global_rl[0].pps == TCP_SYN_GLOBAL_MAX_PPS);
         int prev_g_blocks = mock_block_updates;
         u64 prev_syn_g_cnt = counters.cnt[XDP_REASON_DROP_TCP_SYN_GLOBAL_RL];
         assert(run(syn_pkt, syn_len) == XDP_DROP);
         assert(counters.cnt[XDP_REASON_DROP_TCP_SYN_GLOBAL_RL] == prev_syn_g_cnt + 1);
         assert(mock_block_updates == prev_g_blocks);
         // Once saturated (> TCP_SYN_GLOBAL_MAX_PPS), subsequent drops stay read-only (no further increment).
-        u64 sat_syn_pps = mock_syn_global_rl.pps;
+        u64 sat_syn_pps = mock_syn_global_rl[0].pps;
         assert(sat_syn_pps == TCP_SYN_GLOBAL_MAX_PPS + 1);
         assert(run(syn_pkt, syn_len) == XDP_DROP);
-        assert(mock_syn_global_rl.pps == sat_syn_pps);
+        assert(mock_syn_global_rl[0].pps == sat_syn_pps);
 #endif
 #endif
 

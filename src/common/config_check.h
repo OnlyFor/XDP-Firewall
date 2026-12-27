@@ -55,7 +55,7 @@ XDP_CHECK_BLOCK_TIME(UDP_JUNK_BLOCK_TIME, 0);
 #define IS_UDP_AMP_PRIV_SPORT(sport, dport) (UDP_AMP_PRIV_SPORTS(UDP_AMP_PRIV_MATCH, sport, dport) 0)
 #endif
 
-// --- Shared pure-SYN / QUIC Initial handshake rate limits ---
+// --- Pure-SYN / QUIC Initial handshake rate limits ---
 
 XDP_CHECK_MIN(TCP_SYN_IP_COLD_MAX_PPS, 0);
 XDP_CHECK_MIN(TCP_SYN_IP_MAX_PPS, 0);
@@ -77,6 +77,16 @@ XDP_CHECK_LIMIT_LE(TCP_SYN_IP_MAX_PPS, TCP_SYN_IP_SHIELD_REVOKE_PPS);
 #error "TCP_SYN_GLOBAL_MAX_PPS > 0 requires ENABLE_TCP_JUNK_FILTER"
 #endif
 #define ENABLE_TCP_SYN_GLOBAL_RL
+#endif
+#ifndef QUIC_INITIAL_GLOBAL_MAX_PPS
+#define QUIC_INITIAL_GLOBAL_MAX_PPS TCP_SYN_GLOBAL_MAX_PPS
+#endif
+XDP_CHECK_MIN(QUIC_INITIAL_GLOBAL_MAX_PPS, 0);
+#if defined(ENABLE_QUIC_PREFILTER) && QUIC_INITIAL_GLOBAL_MAX_PPS > 0
+#define ENABLE_QUIC_GLOBAL_RL
+#endif
+#if defined(ENABLE_TCP_SYN_GLOBAL_RL) || defined(ENABLE_QUIC_GLOBAL_RL)
+#define ENABLE_HANDSHAKE_GLOBAL_RL
 #endif
 
 // --- Inbound TCP socket check ---
