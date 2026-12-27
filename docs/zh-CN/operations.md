@@ -128,14 +128,23 @@
 模式 0 默认追加到规则末尾（使用 `--insert-before N` 可插在已有规则之前；`--insert-before` 仅支持模式 0 且与 `-i` 互斥）。模式 0 必须提供至少一个匹配条件或显式传 `--match-all`（两者皆无或同时传入均会报错）；用 `-i` 替换时必须显式传 `--action`。写入 Map 或保存配置前会直接拒绝不可达的已启用规则。
 
 ```bash
-# 在第 1 条规则前插入一条不直接封禁的 TCP 8080 丢弃规则
+# 模式 0：在第 1 条规则前插入一条不直接封禁的 TCP 8080 丢弃规则（自动落盘）
 sudo xdpfw-add --insert-before 1 --tcp 1 --tdport 8080 --action 0 --block-time 0
 
-# 手动封禁单个 IPv4 1 小时（省略 -e 或传 0 为永久封禁）
-sudo xdpfw-add -m 2 -d 198.51.100.10 -e 3600
+# 模式 0：临时放行一个 IPv6 /64 管理网段（--ephemeral 仅改在线表不落盘）
+sudo xdpfw-add --ephemeral --sip6 2001:db8:1::/64 --action 1 --allow-time 300
 
-# 解封单个 IPv4 并重置其历史计分
+# 模式 0：替换第 2 条规则，或删除第 3 条规则
+sudo xdpfw-add -i 2 --tcp 1 --tdport 443 --action 1 --allow-time 300
+sudo xdpfw-del -m 0 -i 3
+
+# 模式 2：手动封禁单个 IPv4（1 小时）或 IPv6（省略 -e 为永久封禁）
+sudo xdpfw-add -m 2 -d 198.51.100.10 -e 3600
+sudo xdpfw-add -m 2 -v -d 2001:db8::5
+
+# 模式 2：解封单个 IPv4 或 IPv6 并重置其历史计分
 sudo xdpfw-del -m 2 -d 198.51.100.10
+sudo xdpfw-del -m 2 -v -d 2001:db8::5
 ```
 
 #### `xdpfw-add` 规则与封禁专用参数
@@ -159,16 +168,25 @@ sudo xdpfw-del -m 2 -d 198.51.100.10
 sudo xdpfw-add -m 1 -d 203.0.113.0/24 -s
 sudo xdpfw-add -m 1 -d 2001:db8::/32 -s
 sudo xdpfw-del -m 1 -d 203.0.113.0/24 -s
+sudo xdpfw-del -m 1 -d 2001:db8::/32 -s
 ```
 
 主机位会自动掩码清零（`192.0.2.42/24` → `192.0.2.0/24`、`2001:db8::1/32` → `2001:db8::/32`）。静态网段无过期时间，不受 GC 或 `preserve_blocks` 快照管理。
 
-### 手动 GC、前缀统计（`-m 3`）与只读查看（`-m 5`）
+### 手动 GC（`-m 3`）、驱逐缓存（`-m 4`）与只读查看（`-m 5`）
 
 ```bash
+# 模式 3：对已固定 Map 执行 GC（可加 --prefix-stats 统计前 10 个 IPv4 /24 与 IPv6 /64）
 sudo xdpfw-del -m 3
 sudo xdpfw-del -m 3 --prefix-stats
-sudo xdpfw-del -m 5 -n 50
+
+# 模式 4：驱逐指定源 IP 的入站护盾与缓存流（IPv4 / IPv6）
+sudo xdpfw-del -m 4 -d 198.51.100.10
+sudo xdpfw-del -m 4 -v -d 2001:db8::5
+
+# 模式 5：纯只读查看活跃封禁（每族最多 -n 条，默认 50）、静态网段与受信前缀
+sudo xdpfw-del -m 5
+sudo xdpfw-del -m 5 -n 20
 ```
 
 模式 `3` 对已固定的封禁、护盾与流缓存 Map 执行 GC；`-p` / `--prefix-stats` 按活跃单 IP 封禁数统计最多前 10 个 IPv4 `/24` 网段（输出密度 `active / 256`），并在启用 `ENABLE_IPV6` 时统计最多前 10 个 IPv6 `/64` 前缀（输出占采样活跃 IPv6 封禁的比例 `Share`）。模式 `5` 为纯只读模式（不执行 GC、不写 Map、不抢写锁），无需 `bpftool` 即可按“永久优先 + 剩余时长降序”列出活跃 IPv4/IPv6 封禁（每族最多 `-n` 条，默认 `50`）以及在线 `map_range_drop*` 与 `map_trusted_ip*` CIDR 列表。

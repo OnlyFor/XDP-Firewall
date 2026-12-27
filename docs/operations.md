@@ -128,14 +128,23 @@ When `pin_maps = true`, `xdpfw-add` and `xdpfw-del` manage live rules, static IP
 Mode 0 appends by default (use `--insert-before N` to insert before an existing rule; `--insert-before` is mode 0 only and conflicts with `-i`). Mode 0 requires either at least one match condition or explicit `--match-all` (not both); replacing with `-i` requires explicit `--action`. Unreachable enabled rules are rejected before writing maps or saving.
 
 ```bash
-# Insert a non-blocking TCP 8080 drop rule before rule #1
+# Mode 0: insert a non-blocking TCP 8080 drop rule before rule #1 (saved to config)
 sudo xdpfw-add --insert-before 1 --tcp 1 --tdport 8080 --action 0 --block-time 0
 
-# Manually ban an IPv4 address for 1 hour (omit -e or use 0 for permanent)
-sudo xdpfw-add -m 2 -d 198.51.100.10 -e 3600
+# Mode 0: allow an IPv6 /64 management subnet (ephemeral live-only edit without saving)
+sudo xdpfw-add --ephemeral --sip6 2001:db8:1::/64 --action 1 --allow-time 300
 
-# Unblock a single IPv4 address and reset its strike history
+# Mode 0: replace rule #2 or delete rule #3
+sudo xdpfw-add -i 2 --tcp 1 --tdport 443 --action 1 --allow-time 300
+sudo xdpfw-del -m 0 -i 3
+
+# Mode 2: manually ban an IPv4 (1 hour) or IPv6 (permanent) address
+sudo xdpfw-add -m 2 -d 198.51.100.10 -e 3600
+sudo xdpfw-add -m 2 -v -d 2001:db8::5
+
+# Mode 2: unblock an IPv4 or IPv6 address and reset its strike history
 sudo xdpfw-del -m 2 -d 198.51.100.10
+sudo xdpfw-del -m 2 -v -d 2001:db8::5
 ```
 
 #### `xdpfw-add` Specific Options
@@ -159,16 +168,25 @@ Enabled by default via `#define ENABLE_IP_RANGE_DROP` in `src/common/config.h`. 
 sudo xdpfw-add -m 1 -d 203.0.113.0/24 -s
 sudo xdpfw-add -m 1 -d 2001:db8::/32 -s
 sudo xdpfw-del -m 1 -d 203.0.113.0/24 -s
+sudo xdpfw-del -m 1 -d 2001:db8::/32 -s
 ```
 
 Host bits are masked (`192.0.2.42/24` → `192.0.2.0/24`, `2001:db8::1/32` → `2001:db8::/32`). Static prefixes have no expiry and are not managed by GC or `preserve_blocks`.
 
-### Manual GC, Prefix Statistics (`-m 3`) & Read-Only Inspection (`-m 5`)
+### Manual GC (`-m 3`), Cache Eviction (`-m 4`) & Read-Only Inspection (`-m 5`)
 
 ```bash
+# Mode 3: run GC across pinned maps (optionally rank top IPv4 /24 & IPv6 /64 prefixes)
 sudo xdpfw-del -m 3
 sudo xdpfw-del -m 3 --prefix-stats
-sudo xdpfw-del -m 5 -n 50
+
+# Mode 4: evict a source IP's inbound shield and cached flows (IPv4 / IPv6)
+sudo xdpfw-del -m 4 -d 198.51.100.10
+sudo xdpfw-del -m 4 -v -d 2001:db8::5
+
+# Mode 5: read-only dump of active bans (up to -n per family, default 50), ranges, and trusted prefixes
+sudo xdpfw-del -m 5
+sudo xdpfw-del -m 5 -n 20
 ```
 
 Mode `3` runs GC across pinned ban, shield, and flow maps; `-p` / `--prefix-stats` ranks up to ten IPv4 `/24` networks (density `active / 256`) and, when `ENABLE_IPV6` is enabled, up to ten IPv6 `/64` prefixes (`Share` of sampled active IPv6 bans) by active single-address bans. Mode `5` is strictly read-only (no GC, no map writes, no writer lock): it lists active IPv4/IPv6 bans with remaining time (permanent first, up to `-n` per family, default `50`) along with live `map_range_drop*` and `map_trusted_ip*` CIDR entries without requiring `bpftool`.
