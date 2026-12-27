@@ -41,7 +41,7 @@ The table assumes the default guards, eligible service ALLOW rules with positive
 | Aspect | TCP (stateful, verifiable handshake) | UDP (connectionless, spoofable source) | ICMP / ICMPv6 (control & diagnostics, no L4 ports) |
 |---|---|---|---|
 | **Stage 4–6 prefilters** | `TCP_JUNK_PORTS`, invalid flags, SYN+ACK reflection, `TCP_SYN_SPOOF_SPORTS`, pure-SYN MSS/modern options & TFO checks | `UDP_JUNK_PORTS`, `UDP_AMP_SPORTS` / `UDP_AMP_PRIV_SPORTS`, UDP 443 QUIC v1/v2 & UDP 51820 WireGuard header screens | Stage 4 bounds check, NDP (`ENABLE_NDP_FILTER`: passes valid RA/NS/NA, checks NS targets when local filtering is active), **dual-bucket global non-NDP ICMP RL** (`200 PPS` each: **Echo/info** `ICMP_ECHO_RL` vs **Error/PMTUD** `ICMP_ERR_RL` — v4 `type 3/11/12`, v6 `type 1–4`) |
-| **Per-IP / handshake RL** | Pure SYNs (global 2k PPS + per-IP cold 15 / warm 40 / shield-revoke 200 PPS) | Only **QUIC Initial** (`>=1200 B`) shares the same global and per-IP handshake limits | Standalone `ENABLE_ICMP_IP_RL` in Stage 7 (`20 PPS` per IP, default `ICMP_IP_BLOCK_TIME = 0` drop-only; exempts NDP & explicit `src_ip` ALLOW) |
+| **Per-IP / handshake RL** | Pure SYNs (independent global 1,500 PPS + shared per-IP cold 15 / warm 40 / shield-revoke 200 PPS) | Only **QUIC Initial** (`>=1200 B`): independent global 500 PPS, sharing per-IP handshake limits and bans with TCP SYN | Standalone `ENABLE_ICMP_IP_RL` in Stage 7 (`20 PPS` per IP, default `ICMP_IP_BLOCK_TIME = 0` drop-only; exempts NDP & explicit `src_ip` ALLOW) |
 | **Inbound cache & IP shield** | Eligible ACKs on established sockets mint `map_allow` (5-tuple) **+ `map_allow_ip` inbound IP shield** (raises the SYN pass limit 15→40 PPS & exempts `HALF_SYN`/orphan scoring; does not exempt `PORT_SCAN`/`JUNK_PORTS`/malformed/empty-close) | Open ports mint `map_allow` (5-tuple) + per-IP `udp_id` token only; **never grants an IP shield** | **Never cached & never grants an IP shield** (no L4 ports; caching would bypass `ICMP_IP_RL` and per-`type`/`code` rules such as drop ping + allow PMTUD) |
 | **Outbound bypass** | Eligible TCP socket matches can refresh a 300 s `outbound` shield. The special SYN+ACK retransmission return skips refresh. | Connected UDP can refresh the shield. Unconnected UDP (`[unconn]`) has Tier 1/2 limits and grants no shield. | No TCP/UDP bypass. In allowlist mode allow PMTUD before the final DROP (IPv4 type 3 code 4, IPv6 type 2). |
 | **Kernel `sock_ops` & socket check** | `sock_ops` (SYN refund, empty or short-reply close, outbound warm-up) + `bpf_skc_lookup_tcp` (orphan ACK budget + SYN cookie) | No `sock_ops`; `bpf_sk_lookup_udp` checks host listener existence (closed ports feed `PORT_SCAN`) | **Not applicable** (no transport socket or port state; does not feed `PORT_SCAN`) |
@@ -69,7 +69,7 @@ A pure SYN has `SYN=1` and `ACK`/`RST`/`FIN` clear. Stage 5 and the fast path ap
 | **Half-open SYN scan** (SYN without completing handshake) | `nmap -sS` | Stage 5/7 can request junk bans or record closed ports. With active `sock_ops`, eligible listener SYNs under cache caps with positive `allow_time` can score +2 once per 3 s. The SYN itself is never cached. |
 | **Connect / empty-close probe** (handshake then 0-byte close) | `nmap -sT`, port liveness probes | **`sock_ops`** — `ENABLE_ABUSE_EMPTY_CONN` can add `+2` for `rx==0` every 2s. See the deferred ban below. |
 | **ACK / Window scan & orphan floods** | `nmap -sA/-sW/-sM`, spoofed ACK/RST floods | **Stage 7** — `bpf_skc_lookup_tcp` (100 PPS global ACK pass budget; excess & non-ACK orphans drop, `+2` abuse on non-ephemeral ports) |
-| **SYN+ACK reflection & SYN floods** | Reflected SYN+ACK, bad AccECN, SYN floods | **Stage 5 + 7** — Drops SYN+ACK outside `42000-43999`; global 2k + per-IP 15/40/200 PPS + SYN cookie awareness |
+| **SYN+ACK reflection & SYN floods** | Reflected SYN+ACK, bad AccECN, SYN floods | **Stage 5 + 7** — Drops SYN+ACK outside `42000-43999`; global 1.5k PPS + per-IP 15/40/200 PPS + SYN cookie awareness |
 | **Bad SNI / WAF / `return 444` rejections** | Cert/Host scanners hitting NGINX/proxy | **`sock_ops`** — `acked <= 16 B` can add points. A later eligible packet may trigger a ban. |
 | **L7 brute-force / slow app abuse** (valid handshake + `>16 B` reply) | SSH password brute-force, HTTP 404 scans, Slowloris | **L7 boundary** — Handled by `sshd`/NGINX + `Fail2Ban`/`CrowdSec` via `return 444`, `iptables DROP` (`HALF_SYN`), or `xdpfw-add -m 2` |
 
@@ -80,7 +80,7 @@ By default (`ENABLE_QUIC_PREFILTER`), Stage 6 checks the first header on `QUIC_U
 This is a coarse screen based on RFC 9000 / RFC 9287 wire minimums:
 * **Short headers** require a readable first byte and a reported UDP payload of at least 18 bytes. This screen does not authenticate the packet.
 * **Long headers**: Must use QUIC v1 or v2; each Connection ID is capped at **20 bytes** (RFC 9000 limit); **Retry** packets are dropped (servers send Retry to clients, never vice versa); **QUIC bit grease** (RFC 9287 random fixed-bit flipping used by modern browsers to prevent middlebox ossification) is allowed.
-* **Initial packets**: Must carry at least **1,200 bytes** of UDP payload (RFC 9000 mandatory client padding to prevent UDP amplification and probe PMTU; subsequent Initials may use a shorter server-issued DCID). Initials share the enabled global and per-source TCP SYN budgets and neither consume nor create a tuple cache entry. The application still validates the handshake.
+* **Initial packets**: Must carry at least **1,200 bytes** of UDP payload (RFC 9000 mandatory client padding to prevent UDP amplification and probe PMTU; subsequent Initials may use a shorter server-issued DCID). Initials use an independent global budget (`QUIC_INITIAL_GLOBAL_MAX_PPS`, default `500 PPS`) while sharing per-source handshake limits and bans with TCP pure SYNs, and neither consume nor create a tuple cache entry. The application still validates the handshake.
 
 ## UDP 51820 and WireGuard
 
@@ -111,9 +111,9 @@ Stage 4 separates the global Echo and Error/PMTUD budgets. Stage 7 applies dynam
 | **Smurf broadcast/multicast amp** | Spoofed Echo targeting broadcast/multicast | **Dropped (Stage 1 + 4)** — Rejected by bogon/multicast/broadcast and `my_ips` checks |
 | **Forged ICMP errors / fake PMTUD** | Spoofed `type 3/11` teardown or tiny-MTU attacks | Stage 4 checks quoted source and protocol, including IPv6 Fragment Header 44. Nonzero port checks apply to TCP/UDP with IPv4 `ihl == 5` or direct IPv6 TCP/UDP. Error bucket 200 PPS, Stage 7 source limit 20 PPS. |
 
-## Shared Handshake Limits
+## Handshake Rate Limits (TCP SYN & QUIC Initial)
 
-By default, pure SYNs and QUIC Initials reaching Stage 7 handshake limits share one-second counters across ports. Above 2,000 PPS globally they drop without a ban. At or below 2,000 PPS the source limits still apply.
+By default, pure TCP SYNs and QUIC Initials reaching Stage 7 use **separate global one-second budgets** (`TCP_SYN_GLOBAL_MAX_PPS = 1,500` and `QUIC_INITIAL_GLOBAL_MAX_PPS = 500`, keeping the combined ceiling at `2,000 PPS` so a flood in one protocol cannot starve the other) and **share per-source counters and bans** across destination ports. Packets exceeding their global budget drop immediately without banning or advancing the per-source counter; otherwise per-source limits apply:
 
 | Source at the time of the check | Drop only | Attempt a 300-second source ban |
 |---|---|---|

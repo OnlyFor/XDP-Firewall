@@ -41,7 +41,7 @@ Stage 2 在任何 socket 豁免和缓存查询之前检查活跃封禁。封禁�
 | 维度 | TCP（有连接、可验证握手） | UDP（无连接、易伪造源 IP） | ICMP / ICMPv6（控制与诊断，无四层端口） |
 |---|---|---|---|
 | **Stage 4–6 前置过滤** | `TCP_JUNK_PORTS`、非法 flags、SYN+ACK 反射、`TCP_SYN_SPOOF_SPORTS`、纯 SYN 选项（MSS + 现代选项）与 TFO 校验 | `UDP_JUNK_PORTS`、`UDP_AMP_SPORTS` / `UDP_AMP_PRIV_SPORTS`（反射放大源端口）、UDP 443 QUIC v1/v2 与 UDP 51820 WireGuard 首部粗筛 | Stage 4 边界校验、NDP（`ENABLE_NDP_FILTER`：放行合法 RA/NS/NA、启用本机过滤时检查 NS 目标）、**全局非 NDP ICMP 双桶独立限速**（各 `200 PPS`：**Echo/普通类** `ICMP_ECHO_RL` 与 **Error/PMTUD 类** `ICMP_ERR_RL`（v4 `type 3/11/12`、v6 `type 1–4`）分离计桶） |
-| **单 IP / 握手限速** | 纯 SYN（全局 2k PPS + 单 IP 冷 15 / 热 40 / 撤盾 200 PPS） | 仅 **QUIC Initial**（`>=1200 B`）与 TCP 纯 SYN 共享同一套全局/单 IP 握手限速 | Stage 7 独立 `ENABLE_ICMP_IP_RL`（单 IP 默认 `20 PPS`，`ICMP_IP_BLOCK_TIME = 0` 只丢不封，豁免 NDP 与显式 `src_ip` 白名单） |
+| **单 IP / 握手限速** | 纯 SYN（独立全局 1,500 PPS + 与 QUIC 共用单 IP 冷 15 / 热 40 / 撤盾 200 PPS） | 仅 **QUIC Initial**（`>=1200 B`）：独立全局 500 PPS，与 TCP 纯 SYN 共用单源握手限速与封禁 | Stage 7 独立 `ENABLE_ICMP_IP_RL`（单 IP 默认 `20 PPS`，`ICMP_IP_BLOCK_TIME = 0` 只丢不封，豁免 NDP 与显式 `src_ip` 白名单） |
 | **入站缓存与 IP 护盾** | 已建立连接上符合条件的 ACK 签发 `map_allow`（5 元组）**+ `map_allow_ip` 入站 IP 护盾**（放宽 SYN 放行上限 15→40 PPS 并豁免 `HALF_SYN`/孤儿计分；不豁免 `PORT_SCAN`/`JUNK_PORTS`/畸形包/空连） | 开放端口仅签发 `map_allow`（5 元组）+ `udp_id` 失效令牌，**永不签发全局 IP 护盾** | **永不进缓存、永不签发 IP 护盾**（无四层端口，且缓存会绕过 `ICMP_IP_RL` 及按 `type/code` 区分的规则如拒 ping + 放 PMTUD） |
 | **出站旁路** | 符合条件的 TCP socket 命中可刷新 300 秒 `outbound` 护盾。SYN+ACK 重传的特殊返回分支跳过刷新。 | 已连接 UDP 可刷新护盾。未连接 UDP（`[unconn]`）受 Tier 1/2 限制，不签发护盾。 | 不走 TCP/UDP 旁路。白名单模式下需在末尾 DROP 前放行 PMTUD（IPv4 type 3 code 4、IPv6 type 2）。 |
 | **`sock_ops` 与 socket 校验** | `sock_ops`（半连接退分、空连或短回复断连计分、出站护盾预热）+ `bpf_skc_lookup_tcp`（孤儿 ACK 预算与 SYN Cookie） | 无 `sock_ops`；`bpf_sk_lookup_udp` 判断本机监听存在性（未监听端口喂给 `PORT_SCAN`） | **不适用**（无传输层 socket 或端口，不参与 `PORT_SCAN`） |
@@ -69,7 +69,7 @@ Stage 2 在任何 socket 豁免和缓存查询之前检查活跃封禁。封禁�
 | **SYN 半连接隐蔽扫描**（只发 SYN 不完成握手） | `nmap -sS` | Stage 5/7 可请求垃圾端口封禁或记录关闭端口。`sock_ops` 活跃时，符合条件、未超缓存上限且 `allow_time` 为正的监听端口 SYN 每 3 秒可加 2 分。SYN 本身不缓存。 |
 | **全连接空扫 / 端口探活**（建连后 0 字节断开） | `nmap -sT`、存活探测 | **`sock_ops`** — `ENABLE_ABUSE_EMPTY_CONN` 对 `rx==0` 每 2s 最多记 `+2` 分。延迟封禁见下文。 |
 | **ACK / Window 扫描与孤儿洪水** | `nmap -sA/-sW/-sM`、伪造 ACK/RST 洪水 | **Stage 7** — `bpf_skc_lookup_tcp`（100 PPS 全局 ACK 预算；超预算及非 ACK 孤儿包直接丢弃，非临时端口记 `+2` 分） |
-| **SYN+ACK 反射与 SYN 洪水** | 反射 SYN+ACK、异常 AccECN、SYN Flood | **Stage 5 + 7** — 拦截非 `42000-43999` 全部 SYN+ACK；全局 2k + 单 IP 15/40/200 PPS + SYN Cookie 感知 |
+| **SYN+ACK 反射与 SYN 洪水** | 反射 SYN+ACK、异常 AccECN、SYN Flood | **Stage 5 + 7** — 拦截非 `42000-43999` 全部 SYN+ACK；全局 1.5k PPS + 单 IP 15/40/200 PPS + SYN Cookie 感知 |
 | **非法 SNI / WAF / `return 444` 拒连** | 扫证书、扫恶意 Host | **`sock_ops`** — `acked <= 16 B` 可计分，后续符合条件的包可能触发封禁。 |
 | **L7 密码爆破 / 慢速应用层滥用**（握手合法且正常回包 `>16 B`） | SSH 爆破、HTTP 404 扫目录、Slowloris | **L7 边界** — 由 `sshd`/NGINX + `Fail2Ban`/`CrowdSec` 通过 `return 444`、`iptables DROP`（触发 `HALF_SYN` 提权）或 `xdpfw-add -m 2` 下沉封禁 |
 
@@ -80,7 +80,7 @@ Stage 2 在任何 socket 豁免和缓存查询之前检查活跃封禁。封禁�
 校验依据 RFC 9000 / RFC 9287 的协议物理下限：
 * **短头**要求首字节可读且 UDP 声明的载荷至少为 18 字节。该检查不验证报文真实性。
 * **长首部**：仅接受 QUIC v1/v2；源/目的连接 ID（SCID/DCID）长度上限 **20 字节**（RFC 9000 规定）；拒绝 **Retry** 包（Retry 仅由服务端发往客户端，客户端不会向服务端发送）；允许 **QUIC bit grease**（RFC 9287 中现代浏览器为防中间盒僵化随机翻转固定位的行为，放行避免误杀）。
-* **Initial 包**：UDP 负载至少 **1,200 字节**（RFC 9000 强制客户端填充以防止 UDP 放大攻击并探测路径 MTU；后续 Initial 允许较短的服务端签发 DCID），与 TCP 纯 SYN 共享全局与单 IP 握手限速，且不命中、不写入入站五元组缓存。
+* **Initial 包**：UDP 负载至少 **1,200 字节**（RFC 9000 强制客户端填充以防止 UDP 放大攻击并探测路径 MTU；后续 Initial 允许较短的服务端签发 DCID）。Initial 拥有独立的全局预算（`QUIC_INITIAL_GLOBAL_MAX_PPS`，默认 `500 PPS`），仅与 TCP 纯 SYN 共享单源握手限速与封禁，且不命中、不写入入站五元组缓存。
 
 ## UDP 51820 与 WireGuard 粗筛
 
@@ -111,9 +111,9 @@ Stage 4 将回显与错误/PMTUD 的全局预算分开。Stage 7 执行动态规
 | **Smurf 广播/组播放大** | 伪造源 IP 向广播/组播发 Echo | **Stage 1 + 4 直接丢弃** — 由 bogon、组播/广播及 `my_ips` 校验拦截 |
 | **伪造 ICMP 错误拆链 / 假 PMTUD** | 伪造 `type 3/11` 掐断连接或恶意压低 MTU | Stage 4 检查引用头源地址和协议，允许 IPv6 分片头 44。仅对 IPv4 `ihl == 5` 的 TCP/UDP 或 IPv6 直接承载的 TCP/UDP 检查端口非零。错误桶 200 PPS，Stage 7 单源上限 20 PPS。 |
 
-## 共享握手限速（TCP SYN + QUIC Initial）
+## 握手限速（TCP SYN 与 QUIC Initial）
 
-默认情况下，到达 Stage 7 握手限速的纯 SYN 和 QUIC Initial 跨端口共用一秒计数器。全局超过 2,000 PPS 仅丢包，等于或低于 2,000 PPS 仍检查单源上限。
+默认情况下，到达 Stage 7 的纯 TCP SYN 与 QUIC Initial 使用**彼此独立的全局 1 秒预算**（`TCP_SYN_GLOBAL_MAX_PPS = 1,500`、`QUIC_INITIAL_GLOBAL_MAX_PPS = 500`，合计仍保持 `2,000 PPS`，防止单一协议洪水饿死另一协议），并跨目的端口**共用单源计数与封禁**。超出对应全局预算的报文会立即丢弃且不封禁、也不再累加单源计数；未超全局预算时继续检查单源上限：
 
 | 检查时的来源状态 | 仅丢包 | 尝试封禁 300 秒 |
 |---|---|---|

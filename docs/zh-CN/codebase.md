@@ -124,7 +124,7 @@ BPF 对象（`xdp_prog.o`）和三个程序（`xdpfw`、`xdpfw-add`、`xdpfw-del
 | [`packets_harness.h`](../../tests/packets_harness.h) | `#include <xdp/prog.c>` | 共用的用户态 BPF Map/helper/ringbuf/socket 桩框架（`run()`、`lookup()`、`mock_time_ns`、`mock_sock`、`mock_block_updates`），供全部报文测试复用。 |
 | [`packets_prefilter.c`](../../tests/packets_prefilter.c) | 经由 `packets_harness.h` | Stage 0–6 前置过滤测试：ARP/NDP、Stage 1 bogon/分片/LAND、ICMP RFC + 内嵌原包 + 双桶限速、TCP flags/MSS/现代选项/AccECN/TFO、UDP 放大/垃圾端口，以及 `map_trusted_ip*` 自动封禁豁免。 |
 | [`packets_outbound.c`](../../tests/packets_outbound.c) | 经由 `packets_harness.h` | 出站 TCP（`ESTABLISHED`/`TIME_WAIT`）与 Connected UDP 旁路、`300s` 出站护盾，以及未连接 UDP（`[unconn]`）Tier 1 软限速与双窗口 Tier 2 硬封禁确认。 |
-| [`packets_abuse.c`](../../tests/packets_abuse.c) | 经由 `packets_harness.h` | Stage 6 QUIC v1/v2 与 WireGuard 粗筛、共享 SYN/QUIC 握手限速、跨协议 `PORT_SCAN`、综合 `map_abuse` 以及 `sock_ops` 半连接/空连退分与撤盾。 |
+| [`packets_abuse.c`](../../tests/packets_abuse.c) | 经由 `packets_harness.h` | Stage 6 QUIC v1/v2 与 WireGuard 粗筛、SYN/QUIC 全局预算隔离与混合单源握手计数、跨协议 `PORT_SCAN`、综合 `map_abuse` 以及 `sock_ops` 半连接/空连退分与撤盾。 |
 | [`userspace.c`](../../tests/userspace.c) | 链接 `loader/utils/{config,helpers,xdp,logging,audit,stats}.c` | 配置解析与写盘（含 `--wrap=strdup` OOM 与 `fsync` 故障注入）、4 级审计与死规则剪枝、日志轮转/缓冲及 `[STATS]` 格式化。 |
 | [`cli.c`](../../tests/cli.c) | `#include <rule_add/prog.c>` | `xdpfw-add` 回归测试（模式 0/1/2、`--insert-before`、`--ephemeral`、参数/时间校验、手动封禁守卫与历史重置）。 |
 | [`maps.c`](../../tests/maps.c) | `#include <rule_del/prog.c>` | `xdpfw-del` 与 pinned map 生命周期（模式 0–4、手动解封/GC/`/24` 密度统计/缓存驱逐、ABI 错配校验）。 |

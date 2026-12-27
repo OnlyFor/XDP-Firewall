@@ -141,7 +141,7 @@ All reason display names map 1:1 to `XDP_REASON_TABLE` in [`src/common/reasons.h
 | `TCP_SYNACK_REFLECT` | With bypass, SYN+ACK outside `OUTBOUND_PORT_MIN..MAX`. Without bypass, destination below 1024 except `DNS_REPLY_PORT`. Earlier junk checks take priority. |
 | `TCP_BAD_SYN` | Pure SYN with zero window or source port in `TCP_SYN_SPOOF_SPORTS` (requests a junk ban), or missing/malformed options, `MSS < 256`, SACK data block, or missing modern TCP option (`+3` abuse). |
 | `TCP_SYN_DATA` | Pure SYN carrying payload without a valid TFO cookie (`+3` abuse). |
-| `TCP_SYN_GLOBAL_RL` | Exceeded Stage 7 global pure-SYN + QUIC Initial cap (`2,000 PPS`, evaluated after explicit `src_ip` ALLOW). |
+| `TCP_SYN_GLOBAL_RL` | Exceeded Stage 7 global pure-SYN budget (`TCP_SYN_GLOBAL_MAX_PPS`, default `1,500 PPS`, evaluated after explicit `src_ip` ALLOW; returns early without advancing per-source counters). |
 | `TCP_SYN_IP_SOFT` / `TCP_SYN_IP_RL` | Per-source handshake excess. Soft drops only. Hard attempts a `300s` ban and retains the hard reason on write failure. |
 | `TCP_NULL_SCAN` | SYN, ACK, FIN, RST, PSH and URG are all clear regardless of ECN bits. |
 | `TCP_STEALTH_SCAN` | Stealth scan flag patterns (e.g. FIN-only, Xmas `FIN+PSH+URG`). |
@@ -159,7 +159,7 @@ All reason display names map 1:1 to `XDP_REASON_TABLE` in [`src/common/reasons.h
 | `UDP_AMP_SPORT` | Source port matched `UDP_AMP_SPORTS` or `UDP_AMP_PRIV_SPORTS` (drop-only). |
 | `UDP_JUNK_PORT` | Destination port matched `UDP_JUNK_PORTS` (drop-only by default via `UDP_JUNK_BLOCK_TIME=0`). |
 | `QUIC_INVALID` | Failed Stage 6 QUIC v1/v2 screen on `QUIC_UDP_PORTS` (`+3` abuse). |
-| `QUIC_GLOBAL_RL` / `QUIC_IP_SOFT` / `QUIC_IP_RL` | QUIC Initial (`>=1200 B`) exceeded shared global or per-IP handshake limits. |
+| `QUIC_GLOBAL_RL` / `QUIC_IP_SOFT` / `QUIC_IP_RL` | QUIC Initial (`>=1200 B`) exceeded its independent global budget (`QUIC_INITIAL_GLOBAL_MAX_PPS`, default `500 PPS`) or the shared per-IP handshake limits. |
 | `WG_INVALID` | Failed Stage 6 WireGuard screen on `WG_UDP_PORTS` (`+3` abuse). |
 | `UDP_UNCONN_PORT` | Unconnected outbound UDP local port bucket saturated (`24k PPS / 240 Mbps`, drop-only). |
 | `UDP_UNCONN_SOFT` | Unconnected UDP flow/source excess, including hard excess without confirmation or with a skipped ban for a trusted or non-blockable source. |

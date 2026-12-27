@@ -174,7 +174,7 @@ filters = (
 |---|---|---|
 | **入站缓存软上限**（`ALLOW_CACHE_MAX_*`） | 单流：`20,000 PPS / 100 Mbps`<br>单 IP：`30,000 PPS / 200 Mbps` | 超限会踢出缓存并触发 Stage 7 规则重扫；如需真正限速丢包请配合相应的 DROP 规则，高速下载场景还需留意回传 ACK 的包速率 |
 | **未连接出站 UDP**（`OUTBOUND_UDP_UNCONN_*`） | Tier 1：单流 `10k/100M`、单 IP `12k/120M`、单端口 `24k/240M`<br>Tier 2：单 IP `20k/200M`（双窗口确认，封 `300s`） | 用于约束未连接 UDP 回包；封禁确认要求在满足时间间隔的连续窗口内均出现符合条件的超限，仅跨窗口边界的单次突发不会误触发 |
-| **共享 SYN + QUIC Initial**（`TCP_SYN_*`） | 全局 `2,000 PPS`；单 IP 冷 `15` / 硬 `40` / 撤盾 `200 PPS`（封 `300s`） | 保护监听队列抗 SYN/QUIC 洪水，同时给已持护盾的正常来源更大突发额度；突发限速 `300s` 冷静期独立于扫描封禁 |
+| **握手限速：TCP SYN 与 QUIC Initial**（`TCP_SYN_*`、`QUIC_INITIAL_GLOBAL_MAX_PPS`） | 全局独立：TCP SYN `1,500 PPS`、QUIC Initial `500 PPS`（未定义 `QUIC_INITIAL_GLOBAL_MAX_PPS` 时默认沿用 `TCP_SYN_GLOBAL_MAX_PPS`，两者均可独立设 `0` 关闭）；单 IP 共享冷 `15` / 硬 `40` / 撤盾 `200 PPS`（封 `300s`） | 独立全局桶可防止单一协议洪水饿死另一协议，同时维持合计 `2,000 PPS` 总上限并贴合用户态 QUIC/TLS 1.3 握手与内核态 SYN Cookie 的开销差异；单 IP 仍共享计数拦截混合洪水，`300s` 冷静期独立于扫描封禁 |
 | **ICMP / ICMPv6**（`ICMP_*`） | 全局双桶各 `200 PPS`（Echo 桶 vs Error/PMTUD 桶）；单 IP `20 PPS`，`ICMP_IP_BLOCK_TIME = 0` | 全局双桶隔离 Ping/Echo 洪水（`ICMP_ECHO_RL`）与关键控制错误报文（`ICMP_ERR_RL`：v4 `type 3/11/12`、v6 `type 1–4`），避免 Ping 洪水饿死 PMTUD；合法 NDP 完全豁免，单 IP 默认只丢不封防误伤 |
 | **孤儿 TCP ACK 透传**（`TCP_NO_SOCK_PASS_MAX_PPS`） | 全局 `100 PPS` | 符合条件的孤儿 ACK 共享全局预算，便于内核温和响应旧连接；不符合条件或超预算的孤儿包会被丢弃，是否计分则取决于端口与源豁免 |
 | **出站临时端口段**（`OUTBOUND_PORT_MIN..MAX`） | `42000–43999`（`2,000` 个端口），出站护盾 `300s` | 整个区间均应留给出站 socket（设 `OUTBOUND_BYPASS_ALLOW_IP_TIME = 0` 可关闭出站护盾）；请结合实际负载评估端口容量，辅助脚本默认开启 `tcp_tw_reuse=1` 与 `tcp_timestamps=1`，但不保证固定的复用耗时 |

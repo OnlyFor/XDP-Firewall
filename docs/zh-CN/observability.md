@@ -141,7 +141,7 @@
 | `TCP_SYNACK_REFLECT` | 开启旁路时为 `OUTBOUND_PORT_MIN..MAX` 外的 SYN+ACK。关闭旁路时为目标端口小于 1024 且不等于 `DNS_REPLY_PORT` 的 SYN+ACK。前面的垃圾检查优先。 |
 | `TCP_BAD_SYN` | 纯 SYN 零窗口或源端口命中 `TCP_SYN_SPOOF_SPORTS`（请求垃圾端口封禁）；或缺失/畸形选项、`MSS < 256`、带 SACK 数据块、缺少现代 TCP 选项（记 `+3` 异常分）。 |
 | `TCP_SYN_DATA` | 无合法 TFO Cookie 却携带载荷的纯 SYN（记 `+3` 异常分）。 |
-| `TCP_SYN_GLOBAL_RL` | 超过 Stage 7 全局共享纯 SYN + QUIC Initial 上限（`2,000 PPS`，位于显式 `src_ip` 白名单之后）。 |
+| `TCP_SYN_GLOBAL_RL` | 超过 Stage 7 独立的纯 SYN 全局预算（`TCP_SYN_GLOBAL_MAX_PPS`，默认 `1,500 PPS`，位于显式 `src_ip` 白名单之后；提前返回且不计入单源计数）。 |
 | `TCP_SYN_IP_SOFT` / `TCP_SYN_IP_RL` | 握手单源超限。软判决只丢包，硬判决尝试封禁 `300s`，写表失败仍使用硬判决原因。 |
 | `TCP_NULL_SCAN` | SYN、ACK、FIN、RST、PSH、URG 六个标志均未置位，不检查 ECN 位。 |
 | `TCP_STEALTH_SCAN` | 隐蔽扫描标志组合（如纯 FIN、Xmas `FIN+PSH+URG`）。 |
@@ -159,7 +159,7 @@
 | `UDP_AMP_SPORT` | 源端口命中 `UDP_AMP_SPORTS` 或 `UDP_AMP_PRIV_SPORTS`（只丢不封）。 |
 | `UDP_JUNK_PORT` | 目的端口命中 `UDP_JUNK_PORTS`（默认 `UDP_JUNK_BLOCK_TIME=0` 只丢不封）。 |
 | `QUIC_INVALID` | 未通过 Stage 6 `QUIC_UDP_PORTS` QUIC v1/v2 粗筛（记 `+3` 异常分）。 |
-| `QUIC_GLOBAL_RL` / `QUIC_IP_SOFT` / `QUIC_IP_RL` | QUIC Initial（`>=1200 B`）触发全局或单 IP 共享握手限速。 |
+| `QUIC_GLOBAL_RL` / `QUIC_IP_SOFT` / `QUIC_IP_RL` | QUIC Initial（`>=1200 B`）触发独立的全局预算（`QUIC_INITIAL_GLOBAL_MAX_PPS`，默认 `500 PPS`）或与 TCP SYN 共享的单 IP 握手限速。 |
 | `WG_INVALID` | 未通过 Stage 6 `WG_UDP_PORTS` WireGuard 粗筛（记 `+3` 异常分）。 |
 | `UDP_UNCONN_PORT` | 未连接出站 UDP 本地端口桶饱和（`24k PPS / 240 Mbps`，只丢不封）。 |
 | `UDP_UNCONN_SOFT` | 未连接 UDP 流或源超限，含硬超限未确认或因受信源、不可封禁源而跳过封禁的情况。 |

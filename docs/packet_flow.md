@@ -443,7 +443,7 @@ Explicit source ALLOW attempts to refund pending empty points, retires a live tu
 │
 ├── check_handshake_icmp_rl()
 │     ├── if (is_pure_syn || is_quic_initial)
-│     │     ├── if (syn_global_rl_check() > 2000) ──► XDP_DROP [DROP_TCP_SYN_GLOBAL_RL / DROP_UDP_QUIC_GLOBAL_RL]
+│     │     ├── if (syn_global_rl_check(now, is_quic_initial)) /*1500 SYN / 500 QUIC*/ ──► XDP_DROP [DROP_TCP_SYN_GLOBAL_RL / DROP_UDP_QUIC_GLOBAL_RL] (returns before per-IP RL)
 │     │     ├── syn_pps = syn_ip_rl_check4/6()
 │     │     ├── if (syn_pps > 40) ──► try ban 300s (above 200 use BAN_IGNORE_SHIELD | BAN_REVOKE_ON_FAILURE)
 │     │     │     ├── SHIELDED / NON_BLOCKABLE → XDP_DROP [DROP_TCP_SYN_IP_SOFT / DROP_UDP_QUIC_IP_SOFT]
