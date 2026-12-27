@@ -5,7 +5,7 @@
 // ENABLE_ALLOW_CACHE、ENABLE_OUTBOUND_BYPASS 与 ENABLE_TCP_INBOUND_SOCK_CHECK 依赖此项。
 #define ENABLE_FILTERS
 
-// Enables Stage 2 static IPv4/IPv6 CIDR range drop maps (empty tries add minimal lookup overhead).
+// Enables Stage 2 static IPv4/IPv6 CIDR range drop maps (empty tries add minimal lookup overhead; capacity scales with MEM_TIER below).
 // 启用 Stage 2 静态 IPv4/IPv6 CIDR 拦截表（空表查表开销极低，按实际条数动态分配内存；容量随 MEM_TIER 分级见下方）。
 #define ENABLE_IP_RANGE_DROP
 
@@ -44,7 +44,7 @@
 // BPF LRU map capacity tier (auto-set by Makefile from host RAM, or override via `make MEM_TIER=1g|2g|4g|high`).
 // BPF LRU Map 容量档位（由 Makefile 根据本机内存自动传入，亦可 `make MEM_TIER=1g|2g|4g|high` 手动指定）：
 // Per-map capacities below; total kernel memlock also depends on block capacity overrides, features and CPU count.
-// 各档主表容量见下方 MAX_RL_IP / MAX_RL_FLOW / MAX_BLOCK / MAX_ALLOW（实际内存还受辅助表与核数影响）。
+// 各档主表容量见下方 MAX_RL_IP / MAX_RL_FLOW / MAX_ALLOW / MAX_BLOCK / MAX_IP_RANGES（实际内存还受辅助表与核数影响）。
 #ifndef XDPFW_MEM_TIER
 #define XDPFW_MEM_TIER 1
 #endif
