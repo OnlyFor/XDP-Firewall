@@ -3,6 +3,7 @@
 #include <common/all.h>
 
 #include <stdio.h>
+#include <sys/stat.h>
 #include <stdlib.h>
 #include <limits.h>
 #include <libconfig.h>
@@ -119,6 +120,7 @@ struct config
     filter_rule_cfg_t filters[MAX_FILTERS];
 
     char* drop_ranges_file;
+    struct stat drop_ranges_stat;
     int drop_ranges_inline_cnt;
     int drop_ranges_cnt;
     int drop_ranges_cap;
@@ -179,6 +181,8 @@ enum cfg_save_result save_cli_cfg(config__t *cfg, const char *path);
 enum cfg_save_result prepare_cli_cfg(config__t *cfg, const char *path, cfg_save_staged_t *staged);
 enum cfg_save_result commit_cli_cfg(const char *path, cfg_save_staged_t *staged);
 
+int same_config_file(const struct stat *a, const struct stat *b);
+int ranges_file_changed(const config__t *cfg);
 int open_cfg(FILE** file, const char *file_name);
 int close_cfg(FILE* file);
 int read_cfg(FILE* file, char** buffer);

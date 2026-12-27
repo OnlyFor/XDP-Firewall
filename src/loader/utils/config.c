@@ -7,16 +7,20 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-/**
- * Loads the config from the file system.
- *
- * @param cfg A pointer to the config structure.
- * @param cfg_file The path to the config file.
- * @param load_defaults Whether to load defaults or not.
- * @param overrides Overrides to use instead of config values.
- *
- * @return 0 on success or 1 on error.
- */
+int same_config_file(const struct stat *a, const struct stat *b)
+{
+    return a->st_dev == b->st_dev && a->st_ino == b->st_ino && a->st_size == b->st_size &&
+           a->st_mtim.tv_sec == b->st_mtim.tv_sec && a->st_mtim.tv_nsec == b->st_mtim.tv_nsec &&
+           a->st_ctim.tv_sec == b->st_ctim.tv_sec && a->st_ctim.tv_nsec == b->st_ctim.tv_nsec;
+}
+
+int ranges_file_changed(const config__t *cfg)
+{
+    struct stat current;
+    return cfg->drop_ranges_file && *cfg->drop_ranges_file &&
+           (stat(cfg->drop_ranges_file, &current) || !same_config_file(&cfg->drop_ranges_stat, &current));
+}
+
 static int ensure_drop_ranges_cap(config__t *cfg, int needed)
 {
     if (needed <= cfg->drop_ranges_cap) return 0;
@@ -56,6 +60,16 @@ static void clear_drop_ranges(config__t *cfg)
     cfg->drop_ranges_cnt = 0;
 }
 
+/**
+ * Loads the config from the file system.
+ *
+ * @param cfg A pointer to the config structure.
+ * @param cfg_file The path to the config file.
+ * @param load_defaults Whether to load defaults or not.
+ * @param overrides Overrides to use instead of config values.
+ *
+ * @return 0 on success or 1 on error.
+ */
 int load_cfg(config__t *cfg, const char* cfg_file, int load_defaults, config_overrides_t* overrides)
 {
     int ret;
@@ -876,6 +890,12 @@ int parse_cfg(config__t *cfg, const char* data, config_overrides_t* overrides)
         }
         cfg->drop_ranges_inline_cnt = cfg->drop_ranges_cnt;
     }
+    else if (cfg->drop_ranges_file)
+    {
+        // Overlay loads retain inline prefixes but replace the external suffix.
+        while (cfg->drop_ranges_cnt > cfg->drop_ranges_inline_cnt)
+            free(cfg->drop_ranges[--cfg->drop_ranges_cnt]);
+    }
 
     const char* ranges_file = NULL;
     if (config_lookup_string(&conf, "ip_drop_ranges_file", &ranges_file) == CONFIG_TRUE)
@@ -916,19 +936,32 @@ int parse_cfg(config__t *cfg, const char* data, config_overrides_t* overrides)
                     cfg->drop_ranges_file, strerror(errno));
             return EXIT_FAILURE;
         }
+        // Poll against the file we actually read, even if the path is replaced later.
+        if (fstat(fileno(rf), &cfg->drop_ranges_stat))
+        {
+            fprintf(stderr, "Cannot stat ip_drop_ranges_file '%s': %s\n", cfg->drop_ranges_file, strerror(errno));
+            fclose(rf);
+            return EXIT_FAILURE;
+        }
         char line[256];
         int lineno = 0;
-        while (fgets(line, sizeof(line), rf))
+        for (;;)
         {
+            size_t len = 0;
+            int ch;
             lineno++;
-            size_t len = strlen(line);
-            if (len == sizeof(line) - 1 && line[len - 1] != '\n')
+            while ((ch = getc_unlocked(rf)) != EOF && ch != '\n')
             {
-                fprintf(stderr, "Line %d too long in ip_drop_ranges_file '%s'.\n",
-                        lineno, cfg->drop_ranges_file);
-                fclose(rf);
-                return EXIT_FAILURE;
+                if (!ch || len == sizeof(line) - 2)
+                {
+                    fprintf(stderr, "NUL byte or oversized line at %s:%d\n", cfg->drop_ranges_file, lineno);
+                    fclose(rf);
+                    return EXIT_FAILURE;
+                }
+                line[len++] = (char)ch;
             }
+            if (ch == EOF && !len) break;
+            line[len] = '\0';
             char *hash = strchr(line, '#');
             if (hash) *hash = '\0';
             char *p = line;
@@ -962,9 +995,9 @@ int parse_cfg(config__t *cfg, const char* data, config_overrides_t* overrides)
         }
         int rerr = ferror(rf);
         fclose(rf);
-        if (rerr)
+        if (rerr || ranges_file_changed(cfg))
         {
-            fprintf(stderr, "Error reading ip_drop_ranges_file '%s'.\n", cfg->drop_ranges_file);
+            fprintf(stderr, "Read error or concurrent change in ip_drop_ranges_file '%s'.\n", cfg->drop_ranges_file);
             return EXIT_FAILURE;
         }
     }

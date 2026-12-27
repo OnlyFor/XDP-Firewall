@@ -14,9 +14,15 @@
 #include <loader/utils/stats.h>
 
 static const char *fail_copy;
+static const char *replace_from, *replace_to;
 char *__real_strdup(const char *s);
 char *__wrap_strdup(const char *s)
 {
+    if (replace_from && !strcmp(s, "198.51.100.0/24"))
+    {
+        assert(!rename(replace_from, replace_to));
+        replace_from = NULL;
+    }
     if (fail_copy && !strcmp(s, fail_copy)) return NULL;
     return __real_strdup(s);
 }
@@ -1879,6 +1885,10 @@ static void test_drop_ranges_file(void)
     assert(cfg.drop_ranges_cnt == 2);
 #endif
 
+    int count = cfg.drop_ranges_cnt;
+    assert(!ranges_file_changed(&cfg));
+    assert(!parse_cfg(&cfg, "filters = ();", NULL) && cfg.drop_ranges_cnt == count);
+
     // Audit automatically covers external ip_drop_ranges_file entries (e.g., overlapping ALLOW).
     cfg.filters_cnt = 1;
     set_filter_defaults(&cfg.filters[0]);
@@ -1912,6 +1922,43 @@ static void test_drop_ranges_file(void)
     assert(cfg.drop_ranges_cnt == 2);
 #endif
     free_cfg(&cfg);
+
+    // Replace the file after the first prefix is read. Keep the old policy
+    // until a stable retry picks up the new file, even without a final newline.
+    assert(!load_cfg(&cfg, cfg_path, 1, NULL));
+    char newer[] = P_tmpdir "/xdpfw-replace-XXXXXX";
+    int fd = mkstemp(newer);
+    const char prefix[] = "192.0.2.128/25";
+    assert(fd >= 0 && write(fd, prefix, sizeof(prefix) - 1) == sizeof(prefix) - 1);
+    close(fd);
+    replace_from = newer;
+    replace_to = list_path;
+    assert(load_cfg(&cfg, cfg_path, 1, NULL) != 0 && !replace_from);
+    assert(ranges_file_changed(&cfg));
+    assert(!strcmp(cfg.drop_ranges[cfg.drop_ranges_inline_cnt], "198.51.100.0/24"));
+    assert(!load_cfg(&cfg, cfg_path, 1, NULL) && !ranges_file_changed(&cfg));
+    assert(!strcmp(cfg.drop_ranges[cfg.drop_ranges_inline_cnt], prefix));
+    assert(!parse_cfg(&cfg, "ip_drop_ranges_file = \"\";", NULL));
+    assert(cfg.drop_ranges_cnt == cfg.drop_ranges_inline_cnt && !ranges_file_changed(&cfg));
+
+    // The original 256-byte reader allowed 254 bytes before the newline.
+    for (int len = 254; len <= 255; len++)
+    {
+        FILE *line = fopen(list_path, "w");
+        assert(line && fprintf(line, "#%*s\n", len - 1, "") == len + 1);
+        assert(!fclose(line));
+        if (len == 255) assert(ranges_file_changed(&cfg));
+        assert((load_cfg(&cfg, cfg_path, 1, NULL) == 0) == (len == 254));
+    }
+    assert(ranges_file_changed(&cfg));
+    assert(cfg.drop_ranges_cnt == cfg.drop_ranges_inline_cnt);
+    free_cfg(&cfg);
+
+    FILE *binary = fopen(list_path, "w");
+    const char invalid[] = "192.0.2.0/24\0ignored\n";
+    assert(binary && fwrite(invalid, 1, sizeof(invalid) - 1, binary) == sizeof(invalid) - 1);
+    fclose(binary);
+    assert(load_cfg(&cfg, cfg_path, 1, NULL) != 0);
 
     // Invalid CIDR line in external file fails parsing.
     FILE *bad = fopen(list_path, "w");

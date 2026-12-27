@@ -730,24 +730,6 @@ failed:
     }
 }
 
-static int same_config(const struct stat *a, const struct stat *b)
-{
-    return a->st_dev == b->st_dev && a->st_ino == b->st_ino && a->st_size == b->st_size &&
-           a->st_mtim.tv_sec == b->st_mtim.tv_sec && a->st_mtim.tv_nsec == b->st_mtim.tv_nsec &&
-           a->st_ctim.tv_sec == b->st_ctim.tv_sec && a->st_ctim.tv_nsec == b->st_ctim.tv_nsec;
-}
-
-static int stat_ranges_file(const config__t *cfg, struct stat *st, int *has_file)
-{
-    if (!cfg->drop_ranges_file || !*cfg->drop_ranges_file)
-    {
-        *has_file = 0;
-        return 0;
-    }
-    *has_file = 1;
-    return stat(cfg->drop_ranges_file, st);
-}
-
 static const char *reload_status(enum reload_result result)
 {
     switch (result)
@@ -1224,12 +1206,10 @@ int main(int argc, char *argv[])
     int lock = read_only ? -1 : lock_policy();
     if (!read_only && lock < 0) return EXIT_FAILURE;
 
-    struct stat last_config, after, last_ranges_file = {0};
-    int has_last_ranges_file = 0;
+    struct stat last_config, after;
     if (stat(cli.cfg_file, &last_config) ||
         load_cfg(&cfg, cli.cfg_file, 1, &cfg_overrides) ||
-        stat(cli.cfg_file, &after) || !same_config(&last_config, &after) ||
-        stat_ranges_file(&cfg, &last_ranges_file, &has_last_ranges_file))
+        stat(cli.cfg_file, &after) || !same_config_file(&last_config, &after))
     {
         fprintf(stderr, "[ERROR] Cannot read a stable configuration from %s.\n", cli.cfg_file);
         free_cfg(&cfg);
@@ -1791,14 +1771,8 @@ int main(int argc, char *argv[])
 
             // Re-stat after taking the lock so a waiting CLI writer cannot be overwritten.
             int stat_err = stat(cli.cfg_file, &conf_stat);
-            struct stat ranges_stat = {0};
-            int ranges_changed = 0;
-            if (!stat_err && has_last_ranges_file)
-            {
-                if (stat(cfg.drop_ranges_file, &ranges_stat) || !same_config(&ranges_stat, &last_ranges_file))
-                    ranges_changed = 1;
-            }
-            int changed = manual_reload || (!stat_err && (!same_config(&conf_stat, &last_config) || ranges_changed));
+            int changed = manual_reload || (!stat_err && (!same_config_file(&conf_stat, &last_config) ||
+                                                           ranges_file_changed(&cfg)));
             enum reload_result result = RELOAD_OK;
             if (stat_err || (changed && (lock = lock_policy()) < 0))
             {
@@ -1812,12 +1786,9 @@ int main(int argc, char *argv[])
                 // Include unsaved CLI additions even when the file started without filters.
                 cfg_overrides.require_filters = cfg.filters_cnt || live_filters_required(maps.filters, maps.policy);
 #endif
-                struct stat cand_ranges_stat = {0};
-                int has_cand_ranges = 0;
                 int reload_err = stat(cli.cfg_file, &conf_stat) ||
                                  load_cfg(&candidate, cli.cfg_file, 1, &cfg_overrides) ||
-                                 stat(cli.cfg_file, &after) || !same_config(&conf_stat, &after) ||
-                                 stat_ranges_file(&candidate, &cand_ranges_stat, &has_cand_ranges);
+                                 stat(cli.cfg_file, &after) || !same_config_file(&conf_stat, &after);
                 if (!reload_err) reload_err = prepare_local_ips(&candidate, &cfg);
                 if (!reload_err && state_dir >= 0 && cfg.stats_rollup_interval > 0)
                 {
@@ -1871,8 +1842,6 @@ int main(int argc, char *argv[])
                     log_sync_sink(cfg.log_file);
                     doing_stats = !cfg.no_stats;
                     last_config = conf_stat;
-                    last_ranges_file = cand_ranges_stat;
-                    has_last_ranges_file = has_cand_ranges;
 #ifdef ENABLE_FILTERS
                     u32 zero = 0, current;
                     if (!bpf_map_lookup_elem(maps.policy, &zero, &current))
