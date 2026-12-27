@@ -15,6 +15,7 @@ struct cli
 
     int mode;
     int prefix_stats;
+    int limit;
 
     int idx;
 

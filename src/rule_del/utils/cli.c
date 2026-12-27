@@ -13,6 +13,7 @@ const struct option opts[] =
 
     { "idx", required_argument, NULL, 'i' },
     { "ip", required_argument, NULL, 'd' },
+    { "limit", required_argument, NULL, 'n' },
     { "prefix-stats", no_argument, NULL, 'p' },
     { "v6", no_argument, NULL, 'v' },
 
@@ -23,7 +24,7 @@ void parse_cli(cli_t* cli, int argc, char* argv[])
 {
     int c;
 
-    while ((c = cli_option(argc, argv, "c:hm:i:d:svp", opts)) != -1)
+    while ((c = cli_option(argc, argv, "c:hm:i:d:n:svp", opts)) != -1)
     {
         switch (c)
         {
@@ -48,7 +49,7 @@ void parse_cli(cli_t* cli, int argc, char* argv[])
                 break;
 
             case 'm':
-                cli->mode = cli_number(optarg, 0, 4);
+                cli->mode = cli_number(optarg, 0, 5);
 
                 break;
 
@@ -59,6 +60,11 @@ void parse_cli(cli_t* cli, int argc, char* argv[])
 
             case 'd':
                 cli->ip = optarg;
+
+                break;
+
+            case 'n':
+                cli->limit = cli_number(optarg, 1, 100000);
 
                 break;
 
@@ -79,6 +85,7 @@ void parse_cli(cli_t* cli, int argc, char* argv[])
     if (optind != argc) cli_invalid(argv[optind]);
     if (cli->help) return;
     if (cli->prefix_stats && cli->mode != 3) cli_invalid("--prefix-stats");
+    if (cli->limit && cli->mode != 5) cli_invalid("--limit");
     if (cli->ephemeral && (cli->mode != 0 || cli->save))
         cli_invalid("--ephemeral");
     if ((cli->idx && cli->mode != 0) || (cli->save && cli->mode > 1) ||

@@ -115,9 +115,10 @@ When `pin_maps = true`, `xdpfw-add` and `xdpfw-del` manage live rules, static IP
 | `-c, --cfg` | `-c ./local/conf` | Config file for mode 0 and saved (`-s`) range edits (default `/etc/xdpfw/xdpfw.conf`). |
 | `-s, --save` | `-s` | Save changes to config file (default on in mode 0; optional in mode 1). |
 | `--ephemeral` | `--ephemeral` | Update live filters in mode 0 without saving (replaced by next reload or mode 0 edit). |
-| `-m, --mode` | `-m 2` | `0` = dynamic filters, `1` = static IPv4/IPv6 CIDR drops, `2` = source IP block list. `xdpfw-del` also supports `3` = manual GC sweep and `4` = evict a source's shield and cached flows. |
+| `-m, --mode` | `-m 2` | `0` = dynamic filters, `1` = static IPv4/IPv6 CIDR drops, `2` = source IP block list. `xdpfw-del` also supports `3` = manual GC sweep, `4` = evict a source's shield and cached flows, and `5` = read-only dump of active bans, `ip_drop_ranges`, and `map_trusted_ip*`. |
 | `-i, --idx` | `-i 3` | 1-based filter index (`xdpfw-add -i` replaces rule and requires `--action`; `xdpfw-del -i` deletes). |
 | `-d, --ip` | `-d 192.168.1.0/24` | IPv4/IPv6 CIDR prefix for mode 1 (auto-detected). Use a single address for modes 2 and 4. |
+| `-n, --limit` | `-n 20` | `xdpfw-del -m 5` only: max active bans displayed per family (default `50`, range `1`–`100000`). |
 | `-v, --v6` | `-v` | Use IPv6 for mode 2 or `xdpfw-del` mode 4. |
 | `-p, --prefix-stats` | `-p` | `xdpfw-del -m 3` only: rank top 10 IPv4 `/24` (`active / 256` density) and IPv6 `/64` (`Share` of sampled active bans) prefixes by active single-IP bans. |
 | `-h, --help` | `-h` | Print help message. |
@@ -162,14 +163,15 @@ sudo xdpfw-del -m 1 -d 203.0.113.0/24 -s
 
 Host bits are masked (`192.0.2.42/24` → `192.0.2.0/24`, `2001:db8::1/32` → `2001:db8::/32`). Static prefixes have no expiry and are not managed by GC or `preserve_blocks`.
 
-### Manual GC and Prefix Statistics (`xdpfw-del -m 3`)
+### Manual GC, Prefix Statistics (`-m 3`) & Read-Only Inspection (`-m 5`)
 
 ```bash
 sudo xdpfw-del -m 3
 sudo xdpfw-del -m 3 --prefix-stats
+sudo xdpfw-del -m 5 -n 50
 ```
 
-Runs GC across pinned ban, shield, and flow maps. `-p` / `--prefix-stats` ranks up to ten IPv4 `/24` networks (density `active / 256`) and, when `ENABLE_IPV6` is enabled, up to ten IPv6 `/64` prefixes (`Share` of sampled active IPv6 bans) by active single-address bans.
+Mode `3` runs GC across pinned ban, shield, and flow maps; `-p` / `--prefix-stats` ranks up to ten IPv4 `/24` networks (density `active / 256`) and, when `ENABLE_IPV6` is enabled, up to ten IPv6 `/64` prefixes (`Share` of sampled active IPv6 bans) by active single-address bans. Mode `5` is strictly read-only (no GC, no map writes, no writer lock): it lists active IPv4/IPv6 bans with remaining time (permanent first, up to `-n` per family, default `50`) along with live `map_range_drop*` and `map_trusted_ip*` CIDR entries without requiring `bpftool`.
 
 ## F.A.Q.
 

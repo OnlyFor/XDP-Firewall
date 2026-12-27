@@ -10,7 +10,7 @@
 #undef main
 #undef lock_policy
 
-enum { LOCAL = 1, ENABLED, FLOW4, FLOW6, SHIELD, BLOCK, POLICY, SHIELD6, BLOCK6, RANGES, UDP4, UDP6, GUARD, GUARD6, UNCONN4, UNCONN6, ABUSE4, ABUSE6, SCAN4, SCAN6 };
+enum { LOCAL = 1, ENABLED, FLOW4, FLOW6, SHIELD, BLOCK, POLICY, SHIELD6, BLOCK6, RANGES, RANGES6, TRUSTED4, TRUSTED6, UDP4, UDP6, GUARD, GUARD6, UNCONN4, UNCONN6, ABUSE4, ABUSE6, SCAN4, SCAN6 };
 static u32 owner;
 static int guard_error;
 static unsigned char keys[MAX_MY_IPS + MAX_MY_IP6S][sizeof(lpm_trie_key6_t)];
@@ -57,6 +57,9 @@ int bpf_obj_get(const char *path)
 {
     const char *name = strrchr(path, '/') + 1;
     if (!strcmp(name, "map_range_drop")) return RANGES;
+    if (!strcmp(name, "map_range_drop6")) return RANGES6;
+    if (!strcmp(name, "map_trusted_ip")) return TRUSTED4;
+    if (!strcmp(name, "map_trusted_ip6")) return TRUSTED6;
     if (!strcmp(name, "map_udp_unconn_ip_stats")) return UNCONN4;
     if (!strcmp(name, "map_udp_unconn_ip_stats6")) return UNCONN6;
     if (IS_PEER_PIN(name, abuse)) return missing_abuse ? fail(ENOENT) :
@@ -85,12 +88,12 @@ static u32 sample_capacity, sample_batches;
 int bpf_obj_get_info_by_fd(int fd, void *data, __u32 *len)
 {
     struct bpf_map_info *info = data;
-    if (fd == RANGES)
+    if (fd == RANGES || fd == RANGES6 || fd == TRUSTED4 || fd == TRUSTED6)
     {
         info->type = BPF_MAP_TYPE_LPM_TRIE;
-        info->key_size = sizeof(lpm_trie_key_t);
+        info->key_size = (fd == RANGES6 || fd == TRUSTED6) ? sizeof(lpm_trie_key6_t) : sizeof(lpm_trie_key_t);
         info->value_size = sizeof(u8);
-        info->max_entries = MAX_IP_RANGES;
+        info->max_entries = (fd == RANGES || fd == RANGES6) ? MAX_IP_RANGES : MAX_FILTERS * 2;
         return 0;
     }
     info->max_entries = (fd == BLOCK || fd == BLOCK6) && sample_capacity ? sample_capacity : 1;
@@ -140,6 +143,8 @@ int bpf_map_get_next_key(int fd, const void *key, void *next)
         memset(next, 0, fd == GUARD ? 4 : 16);
         return 0;
     }
+    if (fd == RANGES6 || fd == TRUSTED4 || fd == TRUSTED6)
+        return fail(ENOENT);
     if (fd == LOCAL || fd == RANGES)
     {
         int i = key ? key_index(key) + 1 : 0;
@@ -237,6 +242,11 @@ int bpf_map_lookup_elem(int fd, const void *key, void *value)
         return 0;
     }
     if (fd == BLOCK6) fd = BLOCK;
+    if (fd == RANGES || fd == RANGES6 || fd == TRUSTED4 || fd == TRUSTED6)
+    {
+        *(u8 *)value = 1;
+        return 0;
+    }
     if (fd == SHIELD6) fd = SHIELD;
     if (fd == BLOCK && block_error) return fail(block_error);
     if (fd == BLOCK && retained) { *(u64 *)value = retained; return 0; }
@@ -312,6 +322,8 @@ int bpf_map_delete_elem(int fd, const void *key)
         assert(owner == BAN_GUARD_MANUAL || owner == BAN_GUARD_GC);
         if (retained) { retained = 0; return 0; }
     }
+    if (fd == RANGES6 || fd == TRUSTED4 || fd == TRUSTED6)
+        return fail(ENOENT);
     if (fd == LOCAL || fd == RANGES)
     {
         if (inject_failure()) return fail(fail_errno);
@@ -647,6 +659,46 @@ static void test_prefix_stats(void)
     deleted = 0;
 }
 
+static void test_mode5_dump(void)
+{
+    // Populate one IPv4 range entry and sample active bans; mode 5 must succeed
+    // read-only without deleting anything.
+    count = 1;
+    width = sizeof(lpm_trie_key_t);
+    lpm_trie_key_t r4 = {.prefix_len = 24, .data = inet_addr("203.0.113.0")};
+    memcpy(keys[0], &r4, sizeof(r4));
+    deleted = 0;
+    sample_capacity = 4;
+    sample_batches = 1;
+    char *args[] = {"xdpfw-del", "-m", "5", "-n", "1", NULL};
+    optind = 0;
+    assert(xdpfw_del_main(5, args) == EXIT_SUCCESS);
+    assert(deleted == 0);
+    sample_capacity = sample_batches = 0;
+    count = 0;
+
+    // Reject invalid flag combinations with mode 5 / --limit.
+    char *bad_save[] = {"xdpfw-del", "-m", "5", "-s", NULL};
+    char *bad_limit_mode[] = {"xdpfw-del", "-m", "3", "-n", "10", NULL};
+    char *bad_limit_zero[] = {"xdpfw-del", "-m", "5", "-n", "0", NULL};
+    char **bad_cases[] = {bad_save, bad_limit_mode, bad_limit_zero};
+    int bad_argcs[] = {4, 5, 5};
+    for (int i = 0; i < 3; i++)
+    {
+        pid_t child = fork();
+        assert(child >= 0);
+        if (!child)
+        {
+            optind = 0;
+            xdpfw_del_main(bad_argcs[i], bad_cases[i]);
+            _exit(0);
+        }
+        int status = 0;
+        assert(waitpid(child, &status, 0) == child && WIFEXITED(status));
+        assert(WEXITSTATUS(status) != 0);
+    }
+}
+
 int main(void)
 {
     test_prefix_stats();
@@ -741,6 +793,7 @@ int main(void)
     steps = 0;
     u32 ip = 0;
     assert(evict_allow_flows(FLOW4, 0, &ip, NULL) != 0 && steps == 3);
+    test_mode5_dump();
     puts("Map regression tests passed.");
     return 0;
 }

@@ -309,6 +309,175 @@ out:
     return ret;
 }
 
+typedef struct
+{
+    u8 ip[16];
+    u64 deadline;
+} ban_list_row_t;
+
+static int ban_list_cmp(const void *a, const void *b)
+{
+    const ban_list_row_t *ra = a;
+    const ban_list_row_t *rb = b;
+    int pa = ra->deadline == 0;
+    int pb = rb->deadline == 0;
+    if (pa != pb) return pb - pa;
+    if (ra->deadline != rb->deadline) return ra->deadline < rb->deadline ? 1 : -1;
+    return memcmp(ra->ip, rb->ip, sizeof(ra->ip));
+}
+
+static void format_ban_remaining(u64 deadline, u64 now, char *buf, size_t sz)
+{
+    if (deadline == 0)
+    {
+        snprintf(buf, sz, "permanent");
+        return;
+    }
+    u64 sec = deadline > now ? (deadline - now) / NANO_TO_SEC : 0;
+    if (sec == 0) sec = 1;
+    if (sec < 60ULL)
+        snprintf(buf, sz, "%llus", (unsigned long long)sec);
+    else if (sec < 3600ULL)
+        snprintf(buf, sz, "%llum%02llus", (unsigned long long)(sec / 60ULL), (unsigned long long)(sec % 60ULL));
+    else if (sec < 86400ULL)
+        snprintf(buf, sz, "%lluh%02llum", (unsigned long long)(sec / 3600ULL), (unsigned long long)((sec % 3600ULL) / 60ULL));
+    else
+        snprintf(buf, sz, "%llud%02lluh", (unsigned long long)(sec / 86400ULL), (unsigned long long)((sec % 86400ULL) / 3600ULL));
+}
+
+static int dump_active_bans(int v6, u64 now, u32 limit)
+{
+    const char *name = PEER_PIN(block, v6);
+    int fd = get_map_fd_pin(XDP_MAP_PIN_DIR, name);
+    if (fd < 0)
+    {
+        if (errno == ENOENT)
+        {
+            printf("  [%s] not pinned\n", name);
+            return 0;
+        }
+        return -1;
+    }
+
+    ban_list_row_t *rows = NULL;
+    u32 count = 0, cap = 0;
+    u64 total_active = 0, total_permanent = 0;
+    u32 cursor = 0;
+    block_batch_t batch = {0};
+    int more = 1, ret = 0;
+    size_t key_len = v6 ? 16 : 4;
+
+    while (more > 0)
+    {
+        more = read_block_batch(fd, cursor, &batch);
+        if (more < 0)
+        {
+            ret = -1;
+            break;
+        }
+        for (u32 i = 0; i < batch.count; i++)
+        {
+            u64 dl = batch.deadlines[i];
+            if (!ban_in_force(dl, now)) continue;
+            total_active++;
+            if (dl == 0) total_permanent++;
+            if (count == cap)
+            {
+                u32 next_cap = cap ? cap * 2 : 64;
+                if (next_cap > 100000U) next_cap = 100000U;
+                if (next_cap <= cap) continue;
+                ban_list_row_t *grown = realloc(rows, (size_t)next_cap * sizeof(*rows));
+                if (!grown) continue;
+                rows = grown;
+                cap = next_cap;
+            }
+            memset(rows[count].ip, 0, sizeof(rows[count].ip));
+            memcpy(rows[count].ip, v6 ? (const void *)&batch.keys.v6[i] : (const void *)&batch.keys.v4[i], key_len);
+            rows[count].deadline = dl;
+            count++;
+        }
+        cursor = batch.next;
+    }
+
+    close(fd);
+    if (ret)
+    {
+        free(rows);
+        return -1;
+    }
+
+    if (total_active == 0)
+    {
+        printf("  [%s] active: 0\n", name);
+        free(rows);
+        return 0;
+    }
+
+    if (count > 1) qsort(rows, count, sizeof(*rows), ban_list_cmp);
+    u32 shown = count < limit ? count : limit;
+    printf("  [%s] active: %llu (permanent: %llu, showing %u):\n",
+           name, (unsigned long long)total_active, (unsigned long long)total_permanent, shown);
+    printf("    %-40s %s\n", "IP", "Remaining");
+    for (u32 i = 0; i < shown; i++)
+    {
+        char ip_buf[INET6_ADDRSTRLEN];
+        char rem_buf[32];
+        if (!inet_ntop(v6 ? AF_INET6 : AF_INET, rows[i].ip, ip_buf, sizeof(ip_buf)))
+            strcpy(ip_buf, v6 ? "::" : "0.0.0.0");
+        format_ban_remaining(rows[i].deadline, now, rem_buf, sizeof(rem_buf));
+        printf("    %-40s %s\n", ip_buf, rem_buf);
+    }
+
+    free(rows);
+    return 0;
+}
+
+static int dump_lpm_map(const char *name, int v6, int max_entries)
+{
+    int fd = get_map_fd_pin(XDP_MAP_PIN_DIR, name);
+    if (fd < 0)
+    {
+        if (errno == ENOENT)
+        {
+            printf("  [%s] not pinned\n", name);
+            return 0;
+        }
+        return -1;
+    }
+
+    lpm_key_any_t prev, cur;
+    u32 found = 0;
+    int ret = 0;
+    for (int i = 0; i <= max_entries; i++)
+    {
+        if (bpf_map_get_next_key(fd, i ? &prev : NULL, &cur) != 0)
+        {
+            if (errno != ENOENT) ret = -1;
+            break;
+        }
+        prev = cur;
+        u8 val = 0;
+        if (bpf_map_lookup_elem(fd, &cur, &val) != 0)
+        {
+            if (errno != ENOENT) { ret = -1; break; }
+            continue;
+        }
+        if (!val) continue;
+        if (found == 0) printf("  [%s] entries:\n", name);
+        char ip_buf[INET6_ADDRSTRLEN];
+        const void *addr = v6 ? (const void *)cur.v6.data : (const void *)&cur.v4.data;
+        u32 plen = v6 ? cur.v6.prefix_len : cur.v4.prefix_len;
+        if (!inet_ntop(v6 ? AF_INET6 : AF_INET, addr, ip_buf, sizeof(ip_buf)))
+            strcpy(ip_buf, v6 ? "::" : "0.0.0.0");
+        printf("    %s/%u\n", ip_buf, plen);
+        found++;
+    }
+    if (!ret && found == 0)
+        printf("  [%s] entries: 0\n", name);
+    close(fd);
+    return ret;
+}
+
 int main(int argc, char *argv[])
 {
     int ret;
@@ -329,8 +498,9 @@ int main(int argc, char *argv[])
         printf("  -c, --cfg         The path to the config file (default /etc/xdpfw/xdpfw.conf).\n");
         printf("  -s, --save        Saves the new config to disk (default in mode 0; optional in mode 1).\n");
         printf("  --ephemeral       Update live filters without saving to disk (mode 0 only; conflicts with -s).\n");
-        printf("  -m, --mode        The mode to use (0 = filters, 1 = IP range drop, 2 = IP block map, 3 = GC & stats all maps, 4 = IP allow map).\n");
+        printf("  -m, --mode        The mode to use (0 = filters, 1 = IP range drop, 2 = IP block map, 3 = GC & stats all maps, 4 = IP allow map, 5 = read-only live map dump).\n");
         printf("  -p, --prefix-stats  Show top 10 IPv4 /24 and IPv6 /64 prefixes by active bans during GC (mode 3 only).\n");
+        printf("  -n, --limit       Max active bans to display per family in mode 5 (default 50, range 1..100000).\n");
         printf("  -i, --idx         The filters index to remove when using filters mode (0) (index starts from 1; retrieve index using xdpfw -l).\n");
         printf("  -d, --ip          IPv4/IPv6 CIDR range (mode 1) or source IP (modes 2 and 4).\n");
         printf("  -v, --v6          Parse the source IP as IPv6 (modes 2 and 4).\n");
@@ -347,11 +517,13 @@ int main(int argc, char *argv[])
         return EXIT_FAILURE;
     }
 
-    // Serialize the entire read/modify/publish/save transaction.
-    // GC/eviction also open several related pins. Never mix two loader
-    // instances or delete a replacement manual ban during a sweep.
-    int policy_lock = lock_policy();
-    if (policy_lock < 0) return EXIT_FAILURE;
+    // Serialize write/GC/eviction transactions. Mode 5 is strictly read-only.
+    int policy_lock = -1;
+    if (cli.mode != 5)
+    {
+        policy_lock = lock_policy();
+        if (policy_lock < 0) return EXIT_FAILURE;
+    }
 
     // Load config.
     config__t cfg = {0};
@@ -612,6 +784,28 @@ int main(int argc, char *argv[])
         }
         u64 now = get_boot_nano_time();
         if (!now || maintain_family(cli.v6, now, 0, ip, NULL)) return EXIT_FAILURE;
+    }
+    else if (cli.mode == 5)
+    {
+        u64 now = get_boot_nano_time();
+        if (!now) return EXIT_FAILURE;
+        u32 limit = cli.limit ? (u32)cli.limit : 50U;
+        if (dump_active_bans(0, now, limit)) return EXIT_FAILURE;
+#ifdef ENABLE_IPV6
+        if (dump_active_bans(1, now, limit)) return EXIT_FAILURE;
+#endif
+#ifdef ENABLE_IP_RANGE_DROP
+        if (dump_lpm_map("map_range_drop", 0, MAX_IP_RANGES)) return EXIT_FAILURE;
+#ifdef ENABLE_IPV6
+        if (dump_lpm_map("map_range_drop6", 1, MAX_IP_RANGES)) return EXIT_FAILURE;
+#endif
+#endif
+#ifdef ENABLE_FILTERS
+        if (dump_lpm_map("map_trusted_ip", 0, MAX_FILTERS * 2)) return EXIT_FAILURE;
+#ifdef ENABLE_IPV6
+        if (dump_lpm_map("map_trusted_ip6", 1, MAX_FILTERS * 2)) return EXIT_FAILURE;
+#endif
+#endif
     }
 
     printf("Success! Exiting.\n");

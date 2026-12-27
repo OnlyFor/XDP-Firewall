@@ -115,9 +115,10 @@
 | `-c, --cfg` | `-c ./local/conf` | 指定配置文件（适用于模式 0 与带 `-s` 的网段保存；默认 `/etc/xdpfw/xdpfw.conf`）。 |
 | `-s, --save` | `-s` | 将修改保存到配置文件（模式 0 默认开启；模式 1 可选）。 |
 | `--ephemeral` | `--ephemeral` | 模式 0 仅更新实时规则不落盘（下次重载或模式 0 操作会覆盖）。 |
-| `-m, --mode` | `-m 2` | `0` = 动态规则、`1` = 静态 IPv4/IPv6 CIDR、`2` = 单 IP 封禁；`xdpfw-del` 额外支持 `3` = 手动 GC、`4` = 驱逐指定 IP 的护盾与缓存流。 |
+| `-m, --mode` | `-m 2` | `0` = 动态规则、`1` = 静态 IPv4/IPv6 CIDR、`2` = 单 IP 封禁；`xdpfw-del` 额外支持 `3` = 手动 GC、`4` = 驱逐指定 IP 的护盾与缓存流、`5` = 只读查看在线活跃封禁、`ip_drop_ranges` 与 `map_trusted_ip*`。 |
 | `-i, --idx` | `-i 3` | 1-based 规则下标（`xdpfw-add -i` 整条替换且需传 `--action`；`xdpfw-del -i` 删除）。 |
 | `-d, --ip` | `-d 192.168.1.0/24` | 模式 1 使用 IPv4/IPv6 CIDR 前缀（自动识别协议族）。模式 2 和 4 使用单个地址。 |
+| `-n, --limit` | `-n 20` | 仅用于 `xdpfw-del -m 5`：每个地址族最多展示的活跃封禁条数（默认 `50`，范围 `1`–`100000`）。 |
 | `-v, --v6` | `-v` | 模式 2 或 `xdpfw-del` 模式 4 使用 IPv6。 |
 | `-p, --prefix-stats` | `-p` | 仅用于 `xdpfw-del -m 3`：按活跃单 IP 封禁数统计前 10 个 IPv4 `/24`（`active / 256` 密度）与 IPv6 `/64`（采样活跃封禁占比 `Share`）网段。 |
 | `-h, --help` | `-h` | 打印帮助信息。 |
@@ -162,14 +163,15 @@ sudo xdpfw-del -m 1 -d 203.0.113.0/24 -s
 
 主机位会自动掩码清零（`192.0.2.42/24` → `192.0.2.0/24`、`2001:db8::1/32` → `2001:db8::/32`）。静态网段无过期时间，不受 GC 或 `preserve_blocks` 快照管理。
 
-### 手动 GC 与前缀统计（`xdpfw-del -m 3`）
+### 手动 GC、前缀统计（`-m 3`）与只读查看（`-m 5`）
 
 ```bash
 sudo xdpfw-del -m 3
 sudo xdpfw-del -m 3 --prefix-stats
+sudo xdpfw-del -m 5 -n 50
 ```
 
-对已固定的封禁、护盾与流缓存 Map 执行 GC。`-p` / `--prefix-stats` 按活跃单 IP 封禁数统计最多前 10 个 IPv4 `/24` 网段（输出密度 `active / 256`），并在启用 `ENABLE_IPV6` 时统计最多前 10 个 IPv6 `/64` 前缀（输出占采样活跃 IPv6 封禁的比例 `Share`）。
+模式 `3` 对已固定的封禁、护盾与流缓存 Map 执行 GC；`-p` / `--prefix-stats` 按活跃单 IP 封禁数统计最多前 10 个 IPv4 `/24` 网段（输出密度 `active / 256`），并在启用 `ENABLE_IPV6` 时统计最多前 10 个 IPv6 `/64` 前缀（输出占采样活跃 IPv6 封禁的比例 `Share`）。模式 `5` 为纯只读模式（不执行 GC、不写 Map、不抢写锁），无需 `bpftool` 即可按“永久优先 + 剩余时长降序”列出活跃 IPv4/IPv6 封禁（每族最多 `-n` 条，默认 `50`）以及在线 `map_range_drop*` 与 `map_trusted_ip*` CIDR 列表。
 
 ## 常见问题（FAQ）
 
