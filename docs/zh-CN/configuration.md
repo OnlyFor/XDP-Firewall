@@ -154,7 +154,7 @@ filters = (
 | `ENABLE_IP_RANGE_DROP` | 开启 | 开启 Stage 2 静态 IPv4/IPv6 CIDR 拦截树（`ip_drop_ranges`；空表内存与查表开销极低）。 |
 | `ALLOW_CACHE_MAX_*` 与 `OUTBOUND_UDP_UNCONN_*` | 100–240 Mbps | 入站缓存与未连接出站 UDP 的软/硬带宽上限（1G 口跑高速代理可按需调高）。 |
 | `ABUSE_WEIGHT_HALF_SYN` / `ABUSE_WEIGHT_EMPTY_CONN` / `ABUSE_EMPTY_CONN_MAX_ACKED` | `2` / `2` / `16` | 微调 `sock_ops` 半连接与空连/短回包断连计分。 |
-| `ENABLE_PERCPU_LRU` | 关闭 | 按 CPU 独立计速，跨核合计可高于单个阈值，值存储随可能 CPU 数增加。授权、封禁、扫描、异常积分与出站日志去重仍共享。 |
+| `ENABLE_PERCPU_LRU` | 关闭 | 按 CPU 独立计速（`BPF_F_NO_COMMON_LRU`），跨核合计可高于单个阈值，值存储随可能 CPU 数增加；单 RX 队列虚拟网卡（如 `ethtool -l` 显示单队列）切勿开启，否则不仅为闲置核白白预分配内存，还会将活跃核可用 LRU 容量按核数缩水。授权、封禁、扫描、异常积分与出站日志去重仍共享。 |
 
 ## 内置自动策略与默认值设计理念
 

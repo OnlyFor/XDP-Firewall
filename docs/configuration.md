@@ -154,7 +154,7 @@ Feature switches and thresholds are in [config.h](../src/common/config.h). Build
 | `ENABLE_IP_RANGE_DROP` | Enabled | Enables Stage 2 static IPv4/IPv6 CIDR deny tries (`ip_drop_ranges`; empty tries use minimal memory/CPU). |
 | `ALLOW_CACHE_MAX_*` & `OUTBOUND_UDP_UNCONN_*` | 100–240 Mbps | Soft/hard bandwidth ceilings for cached flows and unconnected outbound UDP (raise as needed for high-speed proxies on 1 Gbps links). |
 | `ABUSE_WEIGHT_HALF_SYN` / `ABUSE_WEIGHT_EMPTY_CONN` / `ABUSE_EMPTY_CONN_MAX_ACKED` | `2` / `2` / `16` | Fine-tune `sock_ops` half-SYN and empty/short-reply close scoring. |
-| `ENABLE_PERCPU_LRU` | Disabled | Rate counters are per CPU. Aggregate rates may exceed a single threshold and value storage scales with possible CPUs. Grants, bans, scans, abuse scores and outbound log deduplication remain shared. |
+| `ENABLE_PERCPU_LRU` | Disabled | Rate counters are per CPU (`BPF_F_NO_COMMON_LRU`). Aggregate rates may exceed a single threshold and value storage scales with possible CPUs; avoid on single-RX-queue virtual NICs (e.g., `ethtool -l` shows 1 queue), where idle CPUs waste preallocated memory and shrink the active CPU's LRU slice. Grants, bans, scans, abuse scores and outbound log deduplication remain shared. |
 
 ## Built-In Auto-Tuning & Default Rationale
 
