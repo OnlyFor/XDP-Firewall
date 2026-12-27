@@ -1879,6 +1879,15 @@ static void test_drop_ranges_file(void)
     assert(cfg.drop_ranges_cnt == 2);
 #endif
 
+    // Audit automatically covers external ip_drop_ranges_file entries (e.g., overlapping ALLOW).
+    cfg.filters_cnt = 1;
+    set_filter_defaults(&cfg.filters[0]);
+    cfg.filters[0].set = cfg.filters[0].enabled = cfg.filters[0].action = 1;
+    cfg.filters[0].ip.src_ip = strdup("198.51.100.5/32");
+    assert(audit_config(&cfg) >= 1);
+    set_filter_defaults(&cfg.filters[0]);
+    cfg.filters_cnt = 0;
+
     // CLI range add + save must update only inline ip_drop_ranges and keep ip_drop_ranges_file.
     assert(edit_config_range(&cfg, "192.0.2.0/24", 1) == 0);
     assert(cfg.drop_ranges_inline_cnt == 2);

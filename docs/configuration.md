@@ -30,7 +30,7 @@ XDP Firewall uses two configuration layers:
 | `stdout_update_time` | int | `10000` | Interval in milliseconds (`1`–`3,600,000`) for reporting statistics and flushing buffered logs. |
 | `filters` | list of filter objects | `()` | Dynamic rules evaluated in Stage 7 (first match wins). |
 | `ip_drop_ranges` | list of strings | `()` | Static IPv4/IPv6 CIDR prefixes to drop in Stage 2 (`ENABLE_IP_RANGE_DROP`, enabled by default). |
-| `ip_drop_ranges_file` | string | `""` | Optional external file with one IPv4/IPv6 CIDR per line (`#` comments and blank lines ignored), merged with `ip_drop_ranges` up to `MAX_IP_RANGES` on startup and `SIGHUP` reload (CLI `-m 1 -s` edits only inline `ip_drop_ranges` and preserves this path without duplicating external entries into `xdpfw.conf`). |
+| `ip_drop_ranges_file` | string | `""` | Optional external file with one IPv4/IPv6 CIDR per line (`#` comments and blank lines ignored), merged with `ip_drop_ranges` up to `MAX_IP_RANGES` on startup, `SIGHUP`, and `update_time` reloads (CLI `-m 1 -s` edits only inline `ip_drop_ranges` and preserves this path without duplicating external entries into `xdpfw.conf`). |
 | `my_ips` | list of strings | `()` | Local IPv4 addresses for Stage 0/1 ARP & destination filtering (frozen in `.rodata.cfg` when `ENABLE_RODATA_MY_IP` is enabled; requires restart to update). |
 | `my_ip6s` | list of strings | `()` | Local IPv6 addresses for Stage 1/4 NDP & destination filtering. Nonempty list also auto-adds `fe80::` link-local addresses discovered on configured interfaces (frozen in `.rodata.cfg` when `ENABLE_RODATA_MY_IP` is enabled; requires restart to update). |
 
