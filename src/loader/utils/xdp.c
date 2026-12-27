@@ -936,6 +936,49 @@ int update_pinned_filters(config__t *cfg)
     return update_pinned_filters_ex(cfg, NULL);
 }
 
+int publish_cli_filters_impl(const char *cfg_file, int save, config__t *cfg,
+                             config__t *prev_cfg, int index_1based,
+                             enum cfg_save_result (*prepare_fn)(config__t *, const char *, cfg_save_staged_t *),
+                             enum cfg_save_result (*commit_fn)(const char *, cfg_save_staged_t *))
+{
+    // Stage config on disk before touching live pinned maps so disk-full
+    // or permission errors abort cleanly without mutating kernel state.
+    cfg_save_staged_t staged_cfg = {0};
+    if (save && prepare_fn(cfg, cfg_file, &staged_cfg) != CFG_SAVED)
+    {
+        return -1;
+    }
+
+    if (index_1based > 0)
+        fprintf(stdout, "Updating filters (index %d)...\n", index_1based);
+    else
+        fprintf(stdout, "Updating filters...\n");
+
+    if (update_pinned_filters_ex(cfg, prev_cfg) != 0)
+    {
+        abort_cfg_save(&staged_cfg);
+        return -1;
+    }
+
+    if (save)
+    {
+        enum cfg_save_result save_rc = commit_fn(cfg_file, &staged_cfg);
+        if (save_rc != CFG_SAVED)
+        {
+            if (save_rc == CFG_SAVE_FAILED && prev_cfg)
+            {
+                if (update_pinned_filters_ex(prev_cfg, cfg) == 0)
+                    fprintf(stderr, "Rolled back live filters after config save failure.\n");
+                else
+                    fprintf(stderr, "[WARNING] Failed to roll back live filters; live map differs from '%s'.\n", cfg_file);
+            }
+            return -1;
+        }
+    }
+
+    return 0;
+}
+
 /**
  * Pins a BPF map to the file system.
  *

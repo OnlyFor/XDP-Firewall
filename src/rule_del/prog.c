@@ -399,42 +399,10 @@ int main(int argc, char *argv[])
             cfg.filters[cfg.filters_cnt] = (filter_rule_cfg_t){0};
         }
 
-        // Stage config on disk before touching live pinned maps so disk-full
-        // or permission errors abort cleanly without mutating kernel state.
-        cfg_save_staged_t staged_cfg = {0};
-        if (cli.save && prepare_cli_cfg(&cfg, cli.cfg_file, &staged_cfg) != CFG_SAVED)
-        {
-            set_filter_defaults(&removed_filter);
-            return EXIT_FAILURE;
-        }
-
-        // Update filters.
-        fprintf(stdout, "Updating filters...\n");
-
-        if (update_pinned_filters_ex(&cfg, &prev_cfg) != 0)
-        {
-            abort_cfg_save(&staged_cfg);
-            set_filter_defaults(&removed_filter);
-            return EXIT_FAILURE;
-        }
-        if (cli.save)
-        {
-            enum cfg_save_result save_rc = commit_cli_cfg(cli.cfg_file, &staged_cfg);
-            if (save_rc != CFG_SAVED)
-            {
-                if (save_rc == CFG_SAVE_FAILED)
-                {
-                    if (update_pinned_filters_ex(&prev_cfg, &cfg) == 0)
-                        fprintf(stderr, "Rolled back live filters after config save failure.\n");
-                    else
-                        fprintf(stderr, "[WARNING] Failed to roll back live filters; live map differs from '%s'.\n", cli.cfg_file);
-                }
-                set_filter_defaults(&removed_filter);
-                return EXIT_FAILURE;
-            }
-            cli.save = 0;
-        }
+        int pub_rc = publish_cli_filters(cli.cfg_file, cli.save, &cfg, &prev_cfg, 0);
         set_filter_defaults(&removed_filter);
+        if (pub_rc != 0) return EXIT_FAILURE;
+        cli.save = 0;
     }
     // Handle IP range drop mode.
     else if (cli.mode == 1)

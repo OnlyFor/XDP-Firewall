@@ -31,6 +31,12 @@ int live_filters_required(int filters, int policy);
 int load_cli_cfg(config__t *cfg, const char *path);
 int update_pinned_filters(config__t *cfg);
 int update_pinned_filters_ex(config__t *cfg, const config__t *prev_cfg);
+int publish_cli_filters_impl(const char *cfg_file, int save, config__t *cfg,
+                             config__t *prev_cfg, int index_1based,
+                             enum cfg_save_result (*prepare_fn)(config__t *, const char *, cfg_save_staged_t *),
+                             enum cfg_save_result (*commit_fn)(const char *, cfg_save_staged_t *));
+#define publish_cli_filters(cfg_file, save, cfg, prev_cfg, index_1based) \
+    publish_cli_filters_impl((cfg_file), (save), (cfg), (prev_cfg), (index_1based), prepare_cli_cfg, commit_cli_cfg)
 int sync_local_ips(int map_fd, int enabled_fd, int family, char *const *ips, int count);
 int sync_trusted_ips(int fd4, int fd6, const config__t *cfg);
 // Hold the same policy writer lock across staging, side-map updates and commit.
