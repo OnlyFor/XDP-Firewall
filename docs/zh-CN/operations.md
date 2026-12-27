@@ -25,7 +25,7 @@
 | `AUTO_TUNE_SYSCTL=1\|0` | `1` | 控制 `make install` 及 `xdpfw.service`（`ExecStartPre=/usr/bin/xdpfw-port-tune`）是否自动配置并持久化出站临时端口与 TCP sysctl；传 `0` 可关闭（从开启切回关闭不会自动删除之前生成的 `/etc/sysctl.d/99-xdpfw.conf`，如需恢复默认请手动删除）。 |
 
 **端口占用检测（`ss -tulnH`）与运行时重叠差异**：
-* **端口占用检测（`ss -tulnH`）**：检测通过 `ss -tulnH` 比对 `OUTBOUND_PORT_MIN..MAX`，刻意**排除了环回地址**（`127.0.0.0/8`、`::1`、`*%lo`）以及 **`UNCONN` 状态的 UDP socket**（避免把本机代理/QUIC 客户端已打开的临时出站 UDP 端口误报为冲突）。
+* 检测通过 `ss -tulnH` 比对 `OUTBOUND_PORT_MIN..MAX`，刻意**排除了环回地址**（`127.0.0.0/8`、`::1`、`*%lo`）以及 **`UNCONN` 状态的 UDP socket**（避免把本机代理/QUIC 客户端已打开的临时出站 UDP 端口误报为冲突）。
 * **TCP 监听端口落入 `OUTBOUND_PORT_MIN..MAX`** — 本机出站可能出现 `EADDRINUSE`。`LISTEN` 不匹配 `ALLOW_OUTBOUND`。普通 Stage 7 守卫将该端口按无监听处理，不签发缓存，仅纯 SYN 可在此路径计入 `PORT_SCAN`。显式源 ALLOW 会提前跳过这些守卫。
 * **UDP 监听端口落入 `OUTBOUND_PORT_MIN..MAX`** — 未连接 socket（`BPF_TCP_CLOSE`）可命中 `OUTBOUND_MATCH_UDP_UNCONN`。限额内跳过规则，端口超限直接丢弃。单源或单流超限时延迟至 Stage 7.2，仅检查显式源 ALLOW 豁免。`ss` 检查跳过 `UNCONN`，但 `xdpfw --audit` 会对 `/proc/net/udp{,6}` 中重叠的非环回 UDP 绑定告警。请将监听端口移出该区间。
 

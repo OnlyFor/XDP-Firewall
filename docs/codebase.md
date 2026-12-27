@@ -31,7 +31,7 @@ The BPF object (`xdp_prog.o`) and three binaries (`xdpfw`, `xdpfw-add`, `xdpfw-d
   │     │             stage7.h (unconn UDP limits & Stage 7 post-rule guards; uses maps.h/helpers.h/stats.h/rule.h)
   │     └── [Entry]   prog.c (aggregates above: SEC("xdp_prog") pipeline + SEC("sockops"))
   │
-  └── src/loader/utils/  (Shared userspace library; uses src/common/, linked by all 3 binaries)
+  └── src/loader/utils/  (Shared userspace utilities; uses src/common/; subset linked by CLI binaries)
         ├──► src/loader/prog.c    (xdpfw daemon)
         ├──► src/rule_add/        (xdpfw-add CLI)
         └──► src/rule_del/        (xdpfw-del CLI)
@@ -108,7 +108,7 @@ Before changing a verdict, locate it in the [packet flow](packet_flow.md), then 
 
 ## 4. `src/rule_add/` & `src/rule_del/` — Live Management CLIs
 
-Both link directly against `src/loader/utils/*.o` (and `blocks.c`), sharing `/run/xdpfw.lock`, `config.c`, `audit.c`, and `xdp.c`:
+Both link against `RULE_OBJS` (`src/loader/utils/{config,xdp,logging,helpers,audit}.o`, excluding `cli.o`, `stats.o`, and `service.o`) and compile `src/loader/utils/blocks.c` directly, sharing `/run/xdpfw.lock`, `config.c`, `audit.c`, and `xdp.c`:
 
 | File | Responsibility |
 |---|---|
@@ -127,7 +127,7 @@ The `make test` targets use ASan and UBSan by default. Packet tests mock BPF hel
 | [`packets_abuse.c`](../tests/packets_abuse.c) | via `packets_harness.h` | Stage 6 QUIC v1/v2 & WireGuard prefilters, isolated SYN/QUIC global handshake budgets & mixed per-source counting, cross-protocol `PORT_SCAN`, composite `map_abuse`, and `sock_ops` SYN/empty-close refunds & shield revocations. |
 | [`userspace.c`](../tests/userspace.c) | links `loader/utils/{config,helpers,xdp,logging,audit,stats}.c` | Config parsing/saving (with `--wrap=strdup` OOM & `fsync` failure injection), 4-level audit & dead-rule pruning, log rotation/buffering, and `[STATS]` formatting. |
 | [`cli.c`](../tests/cli.c) | `#include <rule_add/prog.c>` | `xdpfw-add` CLI regression tests (modes 0/1/2, `--insert-before`, `--ephemeral`, argument/time validation, manual ban guard/history reset). |
-| [`maps.c`](../tests/maps.c) | `#include <rule_del/prog.c>` | `xdpfw-del` CLI & pinned map lifecycle (modes 0–4, manual unblock/GC/`/24` prefix density stats/eviction, ABI mismatch checks). |
+| [`maps.c`](../tests/maps.c) | `#include <rule_del/prog.c>` | `xdpfw-del` CLI & pinned map lifecycle (modes 0–5, manual unblock/GC/`/24` & `/64` prefix stats/eviction/read-only dump, ABI mismatch checks). |
 | [`local_ips.c`](../tests/local_ips.c) | `#include <loader/prog.c>` + `audit/config/helpers/xdp.c` | Startup & reload local-IP checks in both `ENABLE_RODATA_MY_IP` and map-based modes (mocking `getifaddrs` and `log_msg`, exit `75` retry, reload rollback). |
 | [`service.c`](../tests/service.c) | `#include <loader/utils/service.c>` | `/run/xdpfw/$INVOCATION_ID` ownership records, `pin_maps_for_cli()` ordering, and `--cleanup-service` crash recovery. |
 | [`blocks.c`](../tests/blocks.c) | `#include <loader/utils/blocks.c>` | Persistent ban snapshots (`preserve_blocks`), dual-clock conversion, rollback protection, and `--migrate-blocks` legacy migration. |

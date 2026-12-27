@@ -106,7 +106,7 @@ Automatic ban events use `emit_auto_ban_log`, negative reason IDs and IP-derived
 
 ## Loop bounds and verifier considerations
 
-There are 11 source sites, nine selected by default before optimization. Rule traversal selects one of three forms. Other feature switches can remove more sites. Pragmas express compiler intent. Verify the actual object and kernel separately using the [testing guide](testing.md).
+There are 11 data-plane loop sites under `src/xdp/`, nine selected by default before optimization. Rule traversal selects one of three forms. Other feature switches can remove more sites. Pragmas express compiler intent. Verify the actual object and kernel separately using the [testing guide](testing.md).
 
 | Source | Bound | Strategy |
 |---|---|---|
@@ -121,7 +121,7 @@ Bounded CAS attempts can finish without updating under contention. The two `xdp_
 
 #### Compiler barriers (`barrier_var`) and live-range control
 
-Within `ENABLE_FILTERS`, Stage 7 places four `barrier_var()` compiler barriers outside the rule loop specifically for `l4_meta` and `rule.bank` (in addition to two entry pointer barriers on `tcph` and `udph` under `ENABLE_ALLOW_CACHE || ENABLE_OUTBOUND_BYPASS`, for 6 source sites total under default `USE_BPF_FOR` or 5 under `bpf_loop`). `barrier_var()` is purely a compiler-level constraint—it provides no CPU memory ordering, mutual exclusion, or atomicity, and adds no per-rule work (`bpf_loop` keeps its existing callback context and packet-pointer reloads):
+Within `ENABLE_FILTERS`, Stage 7 places four `barrier_var()` compiler barriers outside the rule loop specifically for `l4_meta` and `rule.bank` (in addition to two entry pointer barriers on `tcph` and `udph` under `ENABLE_ALLOW_CACHE || ENABLE_OUTBOUND_BYPASS`, for 6 Stage 7 source sites under default `USE_BPF_FOR` or 5 under `bpf_loop`; `src/xdp/` has 12 total including 6 pre-Stage 7 barriers). `barrier_var()` is purely a compiler-level constraint—it provides no CPU memory ordering, mutual exclusion, or atomicity, and adds no per-rule work (`bpf_loop` keeps its existing callback context and packet-pointer reloads):
 
 | Site | Variable | Purpose |
 |---|---|---|

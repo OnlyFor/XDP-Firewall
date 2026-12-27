@@ -379,7 +379,7 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 
 `RULE_IS_EXPLICIT_SRC_ALLOW` 按短路顺序求值 `matched && has_src_ip && !has_rl && action`（已命中、当前地址族显式源前缀 >0、无速率条件、动作为 ALLOW）。延迟 UDP 在 7.2 使用该谓词并直接返回，普通路径在 7.3 保存结果并传给 7.5。即使先命中的规则无法授予此豁免，也会终止扫描。Stage 7.2 直接返回，跳过普通规则日志、单规则计数、缓存写入及 Stage 7.5 守卫。
 
-`rule_ctx_t` 将回调匹配结果集中排在速率输入与报文指针之前；`bank` 仅取 `0` 或 `MAX_FILTERS`（`MAX_FILTERS <= 65535` 时用 `u16`，否则 `u32`），`matched_id` 与最终槽位运算保持 32 位。`USE_BPF_FOR` 在进入迭代器前调用 `barrier_var(rule.bank)`（`bpf_loop` 与普通有限循环不执行该屏障）。
+`rule_ctx_t` 将回调匹配结果集中排在速率输入与报文指针之前；`bank` 仅取 `0` 或 `MAX_FILTERS`（`MAX_FILTERS <= 65535` 时用 `u16`，否则 `u32`），`matched_id` 与最终槽位运算保持 32 位。`USE_BPF_FOR` 下 `xdp_prog_eval` 在进入迭代器前调用 `barrier_var(rule.bank)`（`bpf_loop` 与普通有限循环不执行该屏障）。
 
 ```text
 [Stage 7.1] rule loop in xdp_prog_eval ──► process_rule()

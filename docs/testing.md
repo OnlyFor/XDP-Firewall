@@ -20,7 +20,7 @@ make test-packets-prefilter
 make test-packets-abuse
 ```
 
-Available test suites:
+Available test suites (each supports a direct `make test-<suite>` target; `make check-xdp-env` and `make check-host` run build/environment checks):
 * `userspace` — config parsing, validation, audit rules, logging, and stats formatting
 * `maps` — map GC, manual block/unblock, IPv4 `/24` and IPv6 `/64` prefix stats, and concurrency guards
 * `cli` — `xdpfw-add` argument validation, mode 0/1/2 edits, and error handling

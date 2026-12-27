@@ -31,7 +31,7 @@ BPF 对象（`xdp_prog.o`）和三个程序（`xdpfw`、`xdpfw-add`、`xdpfw-del
   │     │           stage7.h（未连接出站 UDP 限速与 Stage 7 规则后守卫，依赖 maps.h/helpers.h/stats.h/rule.h）
   │     └── [入口层] prog.c（汇总上述模块：SEC("xdp_prog") 主流水线 + SEC("sockops") 回调）
   │
-  └── src/loader/utils/  （共享用户态基础库，依赖 src/common/，被全部 3 个二进制链接）
+  └── src/loader/utils/  （共享用户态基础库，依赖 src/common/；CLI 仅链接其中子集）
         ├──► src/loader/prog.c    （xdpfw 守护进程）
         ├──► src/rule_add/        （xdpfw-add 管理工具）
         └──► src/rule_del/        （xdpfw-del 管理工具）
@@ -108,7 +108,7 @@ BPF 对象（`xdp_prog.o`）和三个程序（`xdpfw`、`xdpfw-add`、`xdpfw-del
 
 ## 4. `src/rule_add/` 与 `src/rule_del/` — 在线管理 CLI
 
-两者均直接链接 `src/loader/utils/*.o`（与 `blocks.c`），复用 `/run/xdpfw.lock`、`config.c`、`audit.c` 与 `xdp.c`：
+两者均链接 `RULE_OBJS`（`src/loader/utils/{config,xdp,logging,helpers,audit}.o`，不含 `cli.o`、`stats.o`、`service.o`）并直接编译 `src/loader/utils/blocks.c`，复用 `/run/xdpfw.lock`、`config.c`、`audit.c` 与 `xdp.c`：
 
 | 文件 | 职责说明 |
 |---|---|
@@ -127,7 +127,7 @@ BPF 对象（`xdp_prog.o`）和三个程序（`xdpfw`、`xdpfw-add`、`xdpfw-del
 | [`packets_abuse.c`](../../tests/packets_abuse.c) | 经由 `packets_harness.h` | Stage 6 QUIC v1/v2 与 WireGuard 粗筛、SYN/QUIC 全局预算隔离与混合单源握手计数、跨协议 `PORT_SCAN`、综合 `map_abuse` 以及 `sock_ops` 半连接/空连退分与撤盾。 |
 | [`userspace.c`](../../tests/userspace.c) | 链接 `loader/utils/{config,helpers,xdp,logging,audit,stats}.c` | 配置解析与写盘（含 `--wrap=strdup` OOM 与 `fsync` 故障注入）、4 级审计与死规则剪枝、日志轮转/缓冲及 `[STATS]` 格式化。 |
 | [`cli.c`](../../tests/cli.c) | `#include <rule_add/prog.c>` | `xdpfw-add` 回归测试（模式 0/1/2、`--insert-before`、`--ephemeral`、参数/时间校验、手动封禁守卫与历史重置）。 |
-| [`maps.c`](../../tests/maps.c) | `#include <rule_del/prog.c>` | `xdpfw-del` 与 pinned map 生命周期（模式 0–4、手动解封/GC/`/24` 密度统计/缓存驱逐、ABI 错配校验）。 |
+| [`maps.c`](../../tests/maps.c) | `#include <rule_del/prog.c>` | `xdpfw-del` 与 pinned map 生命周期（模式 0–5、手动解封/GC/`/24` 与 `/64` 前缀统计/缓存驱逐/只读转储、ABI 错配校验）。 |
 | [`local_ips.c`](../../tests/local_ips.c) | `#include <loader/prog.c>` + `audit/config/helpers/xdp.c` | `ENABLE_RODATA_MY_IP` 与 map 双模式下的启动/重载本机地址校验（桩化 `getifaddrs` 与 `log_msg`，测试退出码 `75` 重试与重载回滚）。 |
 | [`service.c`](../../tests/service.c) | `#include <loader/utils/service.c>` | `/run/xdpfw/$INVOCATION_ID` 实例归属记录、`pin_maps_for_cli()` 发布顺序与 `--cleanup-service` 崩溃清理。 |
 | [`blocks.c`](../../tests/blocks.c) | `#include <loader/utils/blocks.c>` | 封禁持久化快照（`preserve_blocks`）、双时钟换算、时钟回拨保护与 `--migrate-blocks` 旧版快照迁移。 |

@@ -20,7 +20,7 @@ make test-packets-prefilter
 make test-packets-abuse
 ```
 
-测试套件列表：
+测试套件列表（每个套件均支持直达目标 `make test-<suite>`；另有 `make check-xdp-env` 与 `make check-host` 用于构建环境与宿主机检查）：
 * `userspace` — 配置解析、校验、审计规则、日志与统计格式化
 * `maps` — Map GC、手动封禁/解封、IPv4 `/24` 与 IPv6 `/64` 前缀统计与并发守卫
 * `cli` — `xdpfw-add` 参数校验、模式 0/1/2 编辑与错误处理

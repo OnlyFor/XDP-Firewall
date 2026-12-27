@@ -176,7 +176,7 @@ Host bits are masked (`192.0.2.42/24` → `192.0.2.0/24`, `2001:db8::1/32` → `
 ### Manual GC (`-m 3`), Cache Eviction (`-m 4`) & Read-Only Inspection (`-m 5`)
 
 ```bash
-# Mode 3: run GC across pinned maps (optionally rank top IPv4 /24 & IPv6 /64 prefixes)
+# Mode 3: run GC across pinned maps (optionally pass --prefix-stats to rank top 10 IPv4 /24 & IPv6 /64 prefixes)
 sudo xdpfw-del -m 3
 sudo xdpfw-del -m 3 --prefix-stats
 

@@ -172,10 +172,10 @@ Changing `abuse_profile` leaves active bans intact. When hot-reloading to a stri
 | Signal | Weight / trigger | Cooldown & refund | Exempted / skipped when |
 |---|---|---|---|
 | **Malformed packet** (Stage 5/6: bad/optionless SYN, non-TFO SYN+Data, invalid QUIC/WG) | `+3` | None / non-refundable | Non-blockable source and trusted source `map_trusted_ip*` (**not** bypassed by inbound/outbound IP shields; the offending packet itself is still dropped) |
-| **Dropped orphan TCP** (Stage 7 non-ephemeral port, ineligible for or over the global ACK budget) | `+2` | None / non-refundable | Non-blockable or trusted source, live IP shield, explicit `src_ip` ALLOW, or ACK passed under global budget |
-| **Half-open pure SYN** (Stage 7 listened port on positive-TTL ALLOW within cache limits) | `+2` | 3 s cooldown; `PASSIVE_ESTABLISHED_CB` refunds up to `2` | Non-blockable or trusted source, live IP shield, explicit `src_ip` ALLOW, `allow_time = 0`, or `sock_ops` inactive |
+| **Dropped orphan TCP** (Stage 7 non-ephemeral port, ineligible for or over the global ACK budget) | `+2` | None / non-refundable | Non-blockable or trusted source, live IP shield, explicit `src_ip`/`src_ip6` ALLOW, or ACK passed under global budget |
+| **Half-open pure SYN** (Stage 7 listened port on positive-TTL ALLOW within cache limits) | `+2` | 3 s cooldown; `PASSIVE_ESTABLISHED_CB` refunds up to `2` | Non-blockable or trusted source, live IP shield, explicit `src_ip`/`src_ip6` ALLOW, `allow_time = 0`, or `sock_ops` inactive |
 | **Empty / short-reply close** (`sock_ops` `BPF_TCP_CLOSE`: `rx == 0` or `acked <= 16`) | `+2` | 2 s cooldown; real-exchange close refunds up to `2`; threshold revokes inbound shield & `udp_id` | Non-blockable or trusted sources (`map_trusted_ip*`). Shields do not exempt. Explicit source ALLOW at Stage 7.5 attempts to refund accumulated empty-close points. |
-| **Port scan (`PORT_SCAN`)** (separate LRU: ≥ 3 distinct eligible destination ports in 600 s, last 2 remembered) | `3` strikes → ban attempt | No refund; single-port or 2-port alternation does not advance | Non-blockable or trusted source, outbound ports `42000-43999` except pure SYNs on the allow path, explicit `src_ip` ALLOW, or DROP with `src_ip`/rate/`block_time > 0` (**not** bypassed by IP shields) |
+| **Port scan (`PORT_SCAN`)** (separate LRU: ≥ 3 distinct eligible destination ports in 600 s, last 2 remembered) | `3` strikes → ban attempt | No refund; single-port or 2-port alternation does not advance | Non-blockable or trusted source, outbound ports `42000-43999` except pure SYNs on the allow path, explicit `src_ip`/`src_ip6` ALLOW, or DROP with `src_ip`/`src_ip6`/rate/`block_time > 0` (**not** bypassed by IP shields) |
 
 ### `sock_ops` Callback Details
 
@@ -193,7 +193,7 @@ The ALLOW rows describe ordinary service rules. Explicit source ALLOW (IPv4 or I
 | Rule setting | Caching & shields | Automatic guards triggered / skipped |
 |---|---|---|
 | DROP, `block_time > 0` | Requests a source ban unless non-blockable or trusted without a source-specific DROP. Inbound shields do not protect. Outbound shields apply only on outbound ports within cache caps. | Skips `PORT_SCAN`. With `log = true`, new or extended bans request immediate logging. |
-| DROP, `block_time = 0` | Drop-only, no direct ban | Feeds `PORT_SCAN` with L4 ports outside `OUTBOUND_PORT_MIN..MAX` when no `src_ip` or rate condition is set; `log = true` is sampled at most once per second per rule |
+| DROP, `block_time = 0` | Drop-only, no direct ban | Feeds `PORT_SCAN` with L4 ports outside `OUTBOUND_PORT_MIN..MAX` when no `src_ip`/`src_ip6` or rate condition is set; `log = true` is sampled at most once per second per rule |
 | ALLOW, `allow_time > 0` (TCP/UDP) | Within caps, eligible TCP ACKs without SYN/RST/FIN can mint `map_allow` and an inbound shield. UDP can mint `map_allow` and `udp_id` only. | Ordinary socket guards require established TCP for caching and check UDP listeners when scan tracking is enabled. Valid hits skip rules. |
 | ALLOW, `allow_time = 0` | No `map_allow` cache and no inbound shield | Skips `HALF_SYN`. Ordinary guards still apply unless explicitly exempt. |
 
