@@ -417,10 +417,12 @@ struct syn_opt_scan_ctx
     const void *data_end;
     u32 opt_len;
     u32 pos;
-    int has_mss;
-    int has_modern;
-    int has_tfo;
-    int invalid;
+    // Keep as separate u8 flags (not a RMW bitmask) to shrink ctx to 32 B
+    // while avoiding bpf_loop verifier state explosion.
+    u8 has_mss;
+    u8 has_modern;
+    u8 has_tfo;
+    u8 invalid;
 };
 
 static long scan_syn_option(u32 index, void *data)
