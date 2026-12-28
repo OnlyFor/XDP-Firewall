@@ -39,16 +39,16 @@
 
 ## 定时增量账本（`stats.log`）
 
-在 `xdpfw.conf` 中设置 `stats_rollup_interval`（`0` 关闭，或 `>= 60` 秒；如 `600` 表示每 10 分钟、`3600` 表示每小时），守护进程会向 `/var/lib/xdpfw-state/<instance>/stats.log`（`0600`，复用与封禁快照相同的受锁 `0700` 状态目录）每周期追加一行纯文本 `[ROLLUP]` 增量记录（行首为与主日志一致的本地时间 `[YY-MM-DD HH:MM:SS]` 前缀，其后为空格分隔的 `key=value` 原始整数计数；`drops=` 与 `top_drop=` 为空时省略）：
+在 `xdpfw.conf` 中设置 `stats_rollup_interval`（`0` 关闭，或 `>= 60` 秒；如 `600` 表示每 10 分钟、`3600` 表示每小时），守护进程会向 `/var/lib/xdpfw-state/<instance>/stats.log`（`0600`，复用与封禁快照相同的受锁 `0700` 状态目录）每周期追加一行纯文本 `[ROLLUP]` 增量记录（行首为与主日志一致的本地时间 `[YY-MM-DD HH:MM:SS]` 前缀，其后为空格分隔的 `key=value` 原始整数计数；`allows=`、`passes=`、`drops=` 与 `top_drop=` 仅输出非零增量，为空时省略）：
 
 ```text
-[26-12-25 18:00:00][ROLLUP] dur_s=3600 pass=46621 drop=90836 rx_pass_b=45455769 rx_drop_b=5439488 bans_active=142 bans_applied=163 ban_cap_pct=0.9 policy_generation=7 ban_busy=0 ban_full=0 ban_error=0 ban_cancelled=1 logs_dropped=2 drops=BLOCK_MAP:23186,ARP_FILTER:65436,L3_NOT_MY_IP:1,L3_MCAST_BCAST:712,TCP_BAD_SYN:476,FILTER_DROP:906,PORT_SCAN:95,ABUSE_STRIKE:24 top_drop=#45:422
+[26-12-25 18:00:00][ROLLUP] dur_s=3600 pass=46621 drop=90836 rx_pass_b=45455769 rx_drop_b=5439488 bans_active=142 bans_applied=163 ban_cap_pct=0.9 policy_generation=7 ban_busy=0 ban_full=0 ban_error=0 ban_cancelled=1 logs_dropped=2 allows=ALLOW_CACHE:1200,OUTBOUND:45000,OUTBOUND_UNCONN:300,FILTER_ALLOW:100,ARP_ALLOW:10,NDP_ALLOW:5 passes=TCP_ORPHAN_ACK:5,CLOSED_PORT:1 drops=BLOCK_MAP:23186,ARP_FILTER:65436,L3_NOT_MY_IP:1,L3_MCAST_BCAST:712,TCP_BAD_SYN:476,FILTER_DROP:906,PORT_SCAN:95,ABUSE_STRIKE:24 top_drop=#45:422
 ```
 
 * **纯用户态、独立基线**：维护独立于 `stats_per_second` 与 `stdout_update_time` 的增量快照（0 BPF 改动、0 新增 Map）。
-* **窗口汇总与字段口径**：完整记录中的 `pass`（`Allowed + Passed`）、`drop`、`rx_pass_b`、`rx_drop_b`、`bans_applied`、`drops` 各原因以及操作异常增量（`ban_busy`、`ban_full`、`ban_error`、`ban_cancelled`、`logs_dropped`）均为窗口增量，可直接跨行相加；`bans_active` 与 `ban_cap_pct` 则是当前水位快照，汇总时不要相加。`top_drop` 在取得一致规则快照时，按丢弃增量降序列出前 `STATS_FILTER_TOP_N`（默认 `8`）条规则（同值按 1-based 编号升序；未列出不代表零次），由于编号对应配置位置，跨策略汇总前请按规则内容核对。`policy_generation` 为窗口末采样的规则代次（不可用时省略，重启后可从 0 重计），而全局总量可能跨越规则变更。解析时建议按键名读取，并兼容旧记录缺失新增字段。
+* **窗口汇总与字段口径**：完整记录中的 `pass`（`Allowed + Passed`）、`drop`、`rx_pass_b`、`rx_drop_b`、`bans_applied`、`allows`（对应 `[STATS]` `Allowed`）、`passes`（对应 `[STATS]` `Passed`）与 `drops` 三类原因以及操作异常增量（`ban_busy`、`ban_full`、`ban_error`、`ban_cancelled`、`logs_dropped`）均为独立基线的窗口增量，可直接跨行相加；`bans_active` 与 `ban_cap_pct` 则是当前水位快照，汇总时不要相加。`top_drop` 在取得一致规则快照时，按丢弃增量降序列出前 `STATS_FILTER_TOP_N`（默认 `8`）条规则（同值按 1-based 编号升序；未列出不代表零次），由于编号对应配置位置，跨策略汇总前请按规则内容核对。`policy_generation` 为窗口末采样的规则代次（不可用时省略，重启后可从 0 重计），而全局总量可能跨越规则变更。解析时建议按键名读取，并兼容旧记录缺失新增字段——旧版本日志可能缺少 `allows=` 与 `passes=`，不能直接将旧记录中的字段缺失解释为实际计数为零。
 * **写入与重试时机**：启用后，守护进程会在应用通过校验的重载前（即使规则未变）与优雅退出时尝试刷盘；周期写入失败后间隔 30s 重试，规则快照读取失败时可能省略 `top_drop`。模式 0 的 CLI 直接编辑不会通知守护进程提前刷盘，切换规则表时可能丢失旧表尚未落盘的单规则增量，但全局 `map_stats` 计数不受影响。
-* **轮转与归档**：`other/xdpfw.logrotate` 刻意仅轮转 `/var/log/xdpfw.log`，保留 `stats.log` 作为连续的单一历史文件以便直接汇总分析（按 `600s` 周期算，一整年也仅约 16 MiB）。由于每次刷盘均以 `O_APPEND` 打开 `stats.log` 并在写入后立即关闭，需要时随时可以手动归档或 `mv`，无需 `copytruncate` 也无需重启服务。
+* **轮转与归档**：`other/xdpfw.logrotate` 刻意仅轮转 `/var/log/xdpfw.log`，保留 `stats.log` 作为连续的单一历史文件以便直接汇总分析（按 `600s` 周期算，一整年通常约 21–24 MiB，具体取决于非零原因数量与计数长度）。由于每次刷盘均以 `O_APPEND` 打开 `stats.log` 并在写入后立即关闭，需要时随时可以手动归档或 `mv`，无需 `copytruncate` 也无需重启服务。
 
 ## 实时事件日志标签
 
