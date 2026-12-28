@@ -258,50 +258,16 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
     }
 
     // =========================================================================
-    // Stage 4: ICMPv4 & ICMPv6 / NDP Pre-Filters
+    // Stages 4–6: L4 Protocol Pre-Filters (TCP -> UDP -> ICMP -> ICMPv6)
     // =========================================================================
-    // Forward only the pointer whose bounds were checked in this branch.
+    // Stage 3 restricts protocol to {TCP, UDP, ICMP, ICMPv6} (all mutually exclusive),
+    // so checking TCP and UDP first avoids two cold ICMP/ICMPv6 branches on 99.9% of packets.
     const u8 *icmp_header __attribute__((unused)) = NULL;
-    if (iph && protocol == IPPROTO_ICMP)
-    {
-        struct icmphdr *icmp = l4_hdr;
-        if (unlikely(l4_len < sizeof(*icmp) || (void *)(icmp + 1) > data_end))
-        {
-            return drop_with_reason(stats, XDP_REASON_DROP_ICMP4_INVALID);
-        }
-#ifdef ENABLE_ARP_FILTER
-        stage_rc = prefilter_icmp4(stats, iph, icmp, data_end, l4_len, now, &is_non_ndp_icmp);
-        if (unlikely(stage_rc >= 0)) return stage_rc;
-#endif
-        icmp_header = l4_hdr;
-        barrier_var(icmp_header);
-    }
-#ifdef ENABLE_IPV6
-    if (iph6 && protocol == IPPROTO_ICMPV6)
-    {
-        struct icmp6hdr *icmp6 = l4_hdr;
-        if (unlikely(l4_len < sizeof(*icmp6) || (void *)(icmp6 + 1) > data_end))
-        {
-            return drop_with_reason(stats, XDP_REASON_DROP_ICMP6_INVALID);
-        }
-#ifdef ENABLE_NDP_FILTER
-        stage_rc = prefilter_icmp6(stats, iph6, &src_ip6, &dst_ip6, icmp6, data_end, l4_len, now, &is_non_ndp_icmp);
-        if (unlikely(stage_rc >= 0)) return stage_rc;
-#endif
-        icmp_header = l4_hdr;
-        barrier_var(icmp_header);
-    }
-#endif
-
-    // =========================================================================
-    // Stage 5: TCP Pre-Filter
-    // =========================================================================
     struct tcphdr *tcph = NULL;
     struct udphdr *udph = NULL;
     int has_l4_ports = 0;
 
-    // Both the IP payload and the linear XDP buffer must contain the
-    // entire TCP header, including options, before any TCP policy runs.
+    // Stage 5: TCP Pre-Filter (validate full header + options before any TCP policy).
     if (protocol == IPPROTO_TCP)
     {
         tcph = l4_hdr;
@@ -320,11 +286,7 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
         has_l4_ports = 1;
         handshake_proto = tcp_is_pure_syn(tcph) ? IPPROTO_TCP : 0;
     }
-
-    // =========================================================================
-    // Stage 6: UDP Pre-Filter
-    // =========================================================================
-    // Validate the datagram independently of the optional port and address policy.
+    // Stage 6: UDP Pre-Filter (validate datagram independently of optional policy).
     else if (protocol == IPPROTO_UDP)
     {
         udph = l4_hdr;
@@ -341,6 +303,38 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
         dst_port = udph->dest;
         has_l4_ports = 1;
     }
+    // Stage 4A: ICMPv4 Pre-Filter. Forward only the pointer whose bounds were checked here.
+    else if (iph && protocol == IPPROTO_ICMP)
+    {
+        struct icmphdr *icmp = l4_hdr;
+        if (unlikely(l4_len < sizeof(*icmp) || (void *)(icmp + 1) > data_end))
+        {
+            return drop_with_reason(stats, XDP_REASON_DROP_ICMP4_INVALID);
+        }
+#ifdef ENABLE_ARP_FILTER
+        stage_rc = prefilter_icmp4(stats, iph, icmp, data_end, l4_len, now, &is_non_ndp_icmp);
+        if (unlikely(stage_rc >= 0)) return stage_rc;
+#endif
+        icmp_header = l4_hdr;
+        barrier_var(icmp_header);
+    }
+#ifdef ENABLE_IPV6
+    // Stage 4B: Non-NDP ICMPv6 Pre-Filter (on-link NDP already returned in Stage 1).
+    else if (iph6 && protocol == IPPROTO_ICMPV6)
+    {
+        struct icmp6hdr *icmp6 = l4_hdr;
+        if (unlikely(l4_len < sizeof(*icmp6) || (void *)(icmp6 + 1) > data_end))
+        {
+            return drop_with_reason(stats, XDP_REASON_DROP_ICMP6_INVALID);
+        }
+#ifdef ENABLE_NDP_FILTER
+        stage_rc = prefilter_icmp6(stats, iph6, &src_ip6, &dst_ip6, icmp6, data_end, l4_len, now, &is_non_ndp_icmp);
+        if (unlikely(stage_rc >= 0)) return stage_rc;
+#endif
+        icmp_header = l4_hdr;
+        barrier_var(icmp_header);
+    }
+#endif
 
     // =========================================================================
     // Stage 7: Outbound Bypass, Rate Accounting, Allow Cache & Dynamic Filters
