@@ -118,3 +118,5 @@ sudo systemctl status xdpfw
 * [Christian Deacon](https://github.com/gamemann) — 原作者。
 * [Phil](https://github.com/Nasty07) — 贡献者。
 * [Hatamiarash7](https://github.com/Hatamiarash7) — 大量改进与修复（PR [#91](https://github.com/gamemann/xdp-firewall/pull/91)）。
+
+**AI 辅助开发**：本分支的架构演进、代码审查、BPF 验证器优化与双语文档同步在维护者审查与验证下，借助了 Gemini Neon、GPT Astra 6.3 与 DeepSeek 4.1 协助完成。

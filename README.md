@@ -118,3 +118,5 @@ sudo systemctl status xdpfw
 * [Christian Deacon](https://github.com/gamemann) — Creator.
 * [Phil](https://github.com/Nasty07) — Contributor.
 * [Hatamiarash7](https://github.com/Hatamiarash7) — Many improvements and bug fixes (PR [#91](https://github.com/gamemann/xdp-firewall/pull/91)).
+
+**AI-Assisted Development**: Architectural refinement, code review, BPF verifier optimization, and bilingual documentation for this fork were developed with assistance from Gemini Neon, GPT Astra 6.3, and DeepSeek 4.1, with all changes reviewed and verified by the maintainer.
