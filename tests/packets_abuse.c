@@ -938,7 +938,7 @@ int main(void)
             assert(mock_log_event.src_port == bqu->source && mock_log_event.dst_port == bqu->dest);
 #endif
             abuse_state_t *st_quic = lookup(&map_abuse, &ab_src);
-            assert(!st_quic || !(st_quic->tally & ABUSE_TALLY_SCORE_MASK));
+            assert(!st_quic || !st_quic->tally);
             // Outbound shield does NOT exempt Stage 5/6 malformed scoring on non-outbound ports.
             assert(!bpf_map_update_elem(&map_allow_ip, &ab_src,
                    &(shield_value_t){.outbound_expires = mock_time_ns + NANO_TO_SEC}, BPF_ANY));
@@ -991,7 +991,7 @@ int main(void)
             assert(mock_log_event.src_port == ot->source && mock_log_event.dst_port == ot->dest);
 #endif
             abuse_state_t *st_tcp = lookup(&map_abuse, &ab_src);
-            assert(!st_tcp || !(st_tcp->tally & ABUSE_TALLY_SCORE_MASK));
+            assert(!st_tcp || !st_tcp->tally);
 #endif
             u64 ab_cnt2 = counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE];
             int ab_blks2 = mock_block_updates;
@@ -1240,11 +1240,11 @@ int main(void)
                 mock_time_ns += 2ULL * NANO_TO_SEC + 1000;
                 assert(xdpfw_sockops(&sk_emp) == 1);
             }
-            // An extra empty close arriving after threshold must NOT arm retry_after
+            // An extra empty close arriving after threshold must NOT arm retry_left_ms
             // before XDP drains the pending ban.
             assert(xdpfw_sockops(&sk_emp) == 1);
             abuse_state_t *st_reentry = lookup(&map_abuse, &ab_src);
-            assert(st_reentry && st_reentry->retry_after == 0);
+            assert(st_reentry && st_reentry->retry_left_ms == 0);
             shield_value_t *sh_after = lookup(&map_allow_ip, &ab_src);
             assert(sh_after && sh_after->inbound.expires == 0);
 #ifdef ENABLE_ALLOW_CACHE
@@ -1503,7 +1503,24 @@ int main(void)
         u64 reason_base = pack_ban_reason4(XDP_REASON_DROP_PORT_SCAN, 1800);
         const u64 expected_secs[5] = {1800, 7200, 28800, 115200, 259200};
 
-        mock_time_ns = 10000ULL * NANO_TO_SEC;
+        // A fractional millisecond rounds the backoff up, never down.
+        u64 start = 10000ULL * NANO_TO_SEC;
+        u64 trigger = start + 500000ULL;
+        assert(!abuse_strike_update(&map_abuse, &esc_src, 3, start));
+        assert(abuse_strike_update(&map_abuse, &esc_src, 7, trigger) == 10);
+        assert(abuse_strike_update(&map_abuse, &esc_src, 1, trigger + 250499999ULL) == -1);
+        assert(abuse_strike_update(&map_abuse, &esc_src, 1, trigger + 250500000ULL) == 10);
+        mock_reset_abuse();
+
+        // Largest supported window, first strike already at threshold.
+        mock_abuse_cfg.window_sec = 4294967;
+        assert(abuse_strike_update(&map_abuse, &esc_src, 10, start) == 10);
+        assert(abuse_strike_update(&map_abuse, &esc_src, 1, start + 249999999ULL) == -1);
+        assert(abuse_strike_update(&map_abuse, &esc_src, 1, start + 250000000ULL) == 10);
+        mock_abuse_cfg.window_sec = 60;
+        mock_reset_abuse();
+
+        mock_time_ns = start;
         blocked = 1;
         for (int step = 0; step < 5; step++)
         {
@@ -1514,7 +1531,7 @@ int main(void)
                 assert(abuse_strike_update(&map_abuse, &esc_src, 10, mock_time_ns) == 10);
                 assert(abuse_ban4(addrs, mock_time_ns, pkt_meta, 10) == 1);
                 abuse_state_t *st = lookup(&map_abuse, &esc_src);
-                assert(st && !st->expire && !(st->tally & ABUSE_TALLY_SCORE_MASK));
+                assert(st && !st->expire && !st->tally);
             }
             else assert(block_src4_with_log(addrs, mock_time_ns, pkt_meta, 0, reason_base) == BLOCK_APPLIED);
             assert(expires == mock_time_ns + expected_secs[step] * NANO_TO_SEC);
@@ -1525,13 +1542,25 @@ int main(void)
             mock_time_ns = expires + 60ULL * NANO_TO_SEC;
         }
 
-        // Window-expired abuse_strike_update must preserve ban escalation history in bits 48..63.
+        // Window-expired abuse_strike_update must preserve ban escalation history.
         abuse_state_t *st_before = lookup(&map_abuse, &esc_src);
-        assert(st_before && abuse_ban_level(st_before->tally) == 4);
-        u64 saved_hist = st_before->tally & ABUSE_BAN_HIST_MASK;
+        assert(st_before && (st_before->ban_hist & 15U) == 4);
+        u32 saved_hist = st_before->ban_hist;
         assert(abuse_strike_update(&map_abuse, &esc_src, 3U, mock_time_ns) == 0);
         abuse_state_t *st_after = lookup(&map_abuse, &esc_src);
-        assert(st_after && (st_after->tally & ABUSE_BAN_HIST_MASK) == saved_hist);
+        assert(st_after && st_after->ban_hist == saved_hist);
+
+        // Near the old half-window, at wrap, and after repeated wraps.
+        const u64 ages[] = {0, 143, 144, 288, 432, 575, 576, 2047, 2048, 4095, 4096, 4097, 8192, 90000};
+        for (int i = 0; i < (int)(sizeof(ages) / sizeof(ages[0])); ++i)
+        {
+            u64 elapsed = ages[i];
+            u64 at = expires + elapsed * ABUSE_BAN_TICK_NS;
+            u64 expected = expected_secs[elapsed >= 576 ? 0 : 4 - elapsed / 144];
+            assert((u32)ban_escalate_compute(&map_abuse, &esc_src, at, 1800) == expected);
+        }
+        assert((u32)ban_escalate_compute(&map_abuse, &esc_src, expires - ABUSE_BAN_TICK_NS, 1800) == 259200);
+        assert((u32)ban_escalate_compute(&map_abuse, &esc_src, ~0ULL, 1800) == 1800);
 
         // 24h quiet after expiry decays level by 1 (4 -> 3 => 32h = 115200s).
         mock_time_ns = expires + 24ULL * 3600ULL * NANO_TO_SEC + 600ULL * NANO_TO_SEC;

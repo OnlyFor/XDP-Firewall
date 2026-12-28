@@ -554,7 +554,7 @@ static int prepare_policy(struct xdp_program *prog, policy_maps_t *m, const conf
     m->abuse[0] = -1;
     m->abuse[1] = -1;
 #ifdef ENABLE_ABUSE_STRIKES
-    m->abuse_cfg = prepare_map(prog, "map_abuse_cfg", BPF_MAP_TYPE_ARRAY, sizeof(u32), sizeof(abuse_cfg_t), 1);
+    m->abuse_cfg = prepare_map(prog, "map_abuse_cfg2", BPF_MAP_TYPE_ARRAY, sizeof(u32), sizeof(abuse_cfg_t), 1);
     m->abuse[0] = prepare_map(prog, "map_abuse", BPF_MAP_TYPE_LRU_HASH, sizeof(u32), sizeof(abuse_state_t), ABUSE_STRIKE_RL_MAX);
     if (m->abuse_cfg < 0 || m->abuse[0] < 0) return -1;
 #ifdef ENABLE_IPV6
@@ -562,7 +562,7 @@ static int prepare_policy(struct xdp_program *prog, policy_maps_t *m, const conf
     if (m->abuse[1] < 0) return -1;
 #endif
 #else
-    if (bpf_object__find_map_by_name(get_bpf_obj(prog), "map_abuse_cfg")) return -1;
+    if (bpf_object__find_map_by_name(obj, "map_abuse")) return -1;
 #endif
     return 0;
 }
@@ -618,7 +618,7 @@ static void seed_escalated_levels_from_blocks(const int block_maps[2], const int
                         if (rem_sec <= tier_sec) break;
                         level++;
                     }
-                    abuse_state_t st = {.tally = abuse_pack_ban_hist(level, abuse_time_tick(expires))};
+                    abuse_state_t st = {.ban_hist = abuse_pack_ban_hist(level, abuse_time_tick(expires))};
                     bpf_map_update_elem(abuse_maps[f], cur, &st, BPF_NOEXIST);
                 }
             }

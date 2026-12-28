@@ -370,6 +370,7 @@ struct
 #endif
 
 #ifdef ENABLE_ABUSE_STRIKES
+// Version the private config map so mixed loaders/objects reject the old 40-byte layout.
 struct
 {
     __uint(type, BPF_MAP_TYPE_ARRAY);
@@ -377,7 +378,7 @@ struct
     __uint(max_entries, 1);
     __type(key, u32);
     __type(value, abuse_cfg_t);
-} map_abuse_cfg SEC(".maps");
+} map_abuse_cfg2 SEC(".maps");
 
 struct
 {

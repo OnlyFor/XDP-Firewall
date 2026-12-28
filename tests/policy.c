@@ -49,7 +49,7 @@ static struct bpf_program *load_and_check_policy(struct bpf_object *obj)
                      !strcmp(name, "map_trusted_ip") || !strcmp(name, "map_trusted_ip6") ||
                      !strcmp(name, "map_range_drop") || !strcmp(name, "map_range_drop6") ||
                      !strcmp(name, "map_sockops_active") ||
-                     !strcmp(name, "map_abuse_cfg");
+                     !strcmp(name, "map_abuse_cfg2");
         struct bpf_map_info info = {0};
         u32 size = sizeof(info);
         assert(!bpf_obj_get_info_by_fd(bpf_map__fd(map), &info, &size));
@@ -198,13 +198,21 @@ static void check_ban_lifecycle(struct xdp_program *prog, policy_maps_t *m)
         assert(!bpf_map_delete_elem(peer.guard, &ip));
         assert(!set_manual_block(&peer, &ip, 0));
         assert(!bpf_map_lookup_elem(peer.block, &ip, &until) && !until);
-        assert(!set_manual_block(&peer, &ip, 60));
+        assert(!set_manual_block(&peer, &ip, 5400));
         assert(!bpf_map_lookup_elem(peer.block, &ip, &until) && until > get_boot_nano_time());
         assert(!set_manual_block(&peer, &other, 0));
         // A manual ban can coexist with both partial strike histories.
 #ifdef ENABLE_ABUSE_STRIKES
         int abuse = get_map_fd(prog, PEER_PIN(abuse, v6));
-        abuse_state_t score = {.tally = 9, .expire = until};
+        // A restored 90-minute deadline seeds level 1 without charging any points.
+        abuse_cfg_t balanced = abuse_cfg_for_profile(2);
+        seed_escalated_levels_from_blocks(m->block, m->abuse, &balanced);
+        abuse_state_t score;
+        assert(!bpf_map_lookup_elem(abuse, &ip, &score));
+        assert(score.ban_hist == abuse_pack_ban_hist(1, abuse_time_tick(until)));
+        assert(!score.tally && !score.expire && !score.retry_left_ms);
+        score.tally = 9;
+        score.expire = until;
         assert(!bpf_map_update_elem(abuse, &ip, &score, BPF_ANY));
         assert(!bpf_map_update_elem(abuse, &other, &score, BPF_ANY));
 #endif

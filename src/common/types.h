@@ -259,37 +259,26 @@ static inline u8 port_scan_strikes(const port_scan_state_t *st)
 struct abuse_state
 {
     u64 expire;
-    u64 retry_after;
+    u32 retry_left_ms; // Remaining window at last attempt, rounded down + 1 (0 = not armed).
+    u32 ban_hist;      // Bits 0..3: next level. Bits 4..31: absolute expiry tick (10 minutes).
     u64 last_syn_ts;   // Half-SYN scoring cooldown (3s per source), independent of pending_syn.
     u64 last_empty_ts; // Empty/reject close scoring cooldown (2s per source), independent of pending_empty.
-    u64 tally;         // Bits 0..15: total score. Bits 16..31: pending_syn. Bits 32..47: pending_empty. Bits 48..51: ban_level. Bits 52..63: ban_end_tick (10m).
+    u64 tally;         // Bits 0..15: total score. Bits 16..31: pending_syn. Bits 32..47: pending_empty.
 } typedef abuse_state_t;
 
 _Static_assert(sizeof(abuse_state_t) == 40, "Keep the per-source abuse map footprint stable");
 
-#define ABUSE_TALLY_SCORE_MASK 0x0000FFFFFFFFFFFFULL
-#define ABUSE_BAN_HIST_MASK    0xFFFF000000000000ULL
-#define ABUSE_BAN_TICK_SEC     600ULL // 10-minute tick (12-bit wrap = 28.4 days)
-#define ABUSE_BAN_TICK_NS      (ABUSE_BAN_TICK_SEC * 1000000000ULL)
+#define ABUSE_BAN_TICK_NS (600ULL * 1000000000ULL)
+_Static_assert(~0ULL / ABUSE_BAN_TICK_NS < (1ULL << 28), "Ban ticks must cover all u64 timestamps");
 
-static inline u64 abuse_pack_ban_hist(u8 level, u16 end_tick)
+static inline u32 abuse_pack_ban_hist(u8 level, u32 end_tick)
 {
-    return (((u64)(level & 0xFU)) << 48) | (((u64)(end_tick & 0x0FFFU)) << 52);
+    return (end_tick << 4) | (level & 15U);
 }
 
-static inline u8 abuse_ban_level(u64 tally)
+static inline u32 abuse_time_tick(u64 ns)
 {
-    return (u8)((tally >> 48) & 0xFU);
-}
-
-static inline u16 abuse_ban_end_tick(u64 tally)
-{
-    return (u16)((tally >> 52) & 0x0FFFU);
-}
-
-static inline u16 abuse_time_tick(u64 ns)
-{
-    return (u16)((ns / ABUSE_BAN_TICK_NS) & 0x0FFFU);
+    return ns / ABUSE_BAN_TICK_NS;
 }
 
 static inline u16 abuse_points(const abuse_state_t *st)

@@ -442,7 +442,7 @@ static void *lookup(const void *map, const void *key)
 #endif
 #endif
 #ifdef ENABLE_ABUSE_STRIKES
-    if (map == &map_abuse_cfg)
+    if (map == &map_abuse_cfg2)
     {
         return &mock_abuse_cfg;
     }
