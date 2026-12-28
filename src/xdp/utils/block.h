@@ -233,12 +233,18 @@ static __always_inline abuse_cfg_t get_abuse_cfg(void)
 // Compute escalated duration using the shared geometric ladder (base_sec << (level * shift))
 // with lazy step-wise decay on quiet time since the previous ban's expiry.
 // Returns (next_level << 32) | (u32)scaled_sec (no out-pointer stack slot).
-static __always_inline u64 ban_escalate_compute(
+// Static __noinline shares the ladder across IPv4/IPv6 without deepening the v6 call chain.
+// Look up abuse_map first so r1/r2 are consumed before map_abuse_cfg, avoiding arg spills.
+static __noinline u64 ban_escalate_compute(
     void *abuse_map,
     const void *key,
     u64 now,
     u64 base_sec)
 {
+    if (!base_sec) return 0;
+    abuse_state_t *st = bpf_map_lookup_elem(abuse_map, key);
+    u64 tally = st ? *(volatile u64 *)&st->tally : 0;
+
     u32 zero = 0;
     const abuse_cfg_t *c = bpf_map_lookup_elem(&map_abuse_cfg, &zero);
     u32 ecfg = (c && c->threshold >= 2 && c->window_sec >= 1 && c->block_time >= 1)
@@ -247,33 +253,27 @@ static __always_inline u64 ban_escalate_compute(
                               BAN_ESCALATE_DECAY_HOURS, BAN_ESCALATE_MAX_HOURS);
     u32 max_level = ecfg & 0xFU;
     u32 shift = (ecfg >> 4) & 0xFU;
-    if (!max_level || !shift || !base_sec)
+    if (!max_level || !shift)
     {
         return (u32)base_sec;
     }
 
-    u8 level = 0;
-    abuse_state_t *st = bpf_map_lookup_elem(abuse_map, key);
-    if (st)
+    u8 level = abuse_ban_level(tally);
+    if (level > 0)
     {
-        u64 tally = *(volatile u64 *)&st->tally;
-        level = abuse_ban_level(tally);
-        if (level > 0)
+        u16 end_tick = abuse_ban_end_tick(tally);
+        u16 now_tick = abuse_time_tick(now);
+        u16 elapsed = (u16)((now_tick - end_tick) & 0x0FFFU);
+        // Half-window guard: treat timestamps prior to stored ban expiry as 0 quiet time.
+        if (elapsed >= 2048U) elapsed = 0;
+        u32 decay_ticks = ((ecfg >> 8) & 0xFFU) * 6U;
+        if (decay_ticks)
         {
-            u16 end_tick = abuse_ban_end_tick(tally);
-            u16 now_tick = abuse_time_tick(now);
-            u16 elapsed = (u16)((now_tick - end_tick) & 0x0FFFU);
-            // Half-window guard: treat timestamps prior to stored ban expiry as 0 quiet time.
-            if (elapsed >= 2048U) elapsed = 0;
-            u32 decay_ticks = ((ecfg >> 8) & 0xFFU) * 6U;
-            if (decay_ticks)
-            {
-                u32 quiet_steps = (u32)elapsed / decay_ticks;
-                level = (quiet_steps >= level) ? 0U : (u8)(level - quiet_steps);
-            }
+            u32 quiet_steps = (u32)elapsed / decay_ticks;
+            level = (quiet_steps >= level) ? 0U : (u8)(level - quiet_steps);
         }
-        if (level > max_level) level = (u8)max_level;
     }
+    if (level > max_level) level = (u8)max_level;
 
     u32 max_sec = ((ecfg >> 16) & 0xFFFFU) * 3600U;
     if (max_sec > XDP_MAX_BLOCK_TIME) max_sec = XDP_MAX_BLOCK_TIME;
@@ -287,7 +287,7 @@ static __always_inline u64 ban_escalate_compute(
 
 static const abuse_state_t zero_abuse_state = {0};
 
-static __always_inline void ban_escalate_commit(
+static __noinline void ban_escalate_commit(
     void *abuse_map,
     const void *key,
     u64 expire_ns,
@@ -384,14 +384,8 @@ __noinline int block_src4_with_log(
     u64 block_sec_reason)
 {
     u32 saddr = (u32)(addrs & 0xFFFFFFFFULL);
-    u32 daddr = (u32)(addrs >> 32);
-    u16 sport = (u16)(ports_proto_len & 0xFFFFULL);
-    u16 dport = (u16)((ports_proto_len >> 16) & 0xFFFFULL);
-    u8 protocol = (u8)((ports_proto_len >> 32) & 0xFFULL);
-    u16 pkt_len = (u16)((ports_proto_len >> 40) & 0xFFFFULL);
     u8 flags = ports_proto_len >> 56;
     u64 block_sec = (u64)(u32)(block_sec_reason & 0xFFFFFFFFULL);
-    u32 reason = (u32)(block_sec_reason >> 32);
 
     if (is_non_blockable_src4(saddr))
     {
@@ -422,16 +416,17 @@ __noinline int block_src4_with_log(
 #endif
 
 #if defined(ENABLE_FILTERS) && defined(ENABLE_FILTER_LOGGING)
+    barrier_var(ports_proto_len);
+    u32 daddr = (u32)(addrs >> 32);
+    u16 sport = (u16)(ports_proto_len & 0xFFFFULL);
+    u16 dport = (u16)((ports_proto_len >> 16) & 0xFFFFULL);
+    u8 protocol = (u8)((ports_proto_len >> 32) & 0xFFULL);
+    u16 pkt_len = (u16)((ports_proto_len >> 40) & 0xFFFFULL);
+    u32 reason = (u32)(block_sec_reason >> 32);
     emit_auto_ban_log(now, reason, sport, dport, protocol, pkt_len, ip_pps,
                       (u32)block_sec, saddr, daddr, NULL, NULL);
 #else
-    (void)daddr;
-    (void)sport;
-    (void)dport;
-    (void)protocol;
-    (void)pkt_len;
     (void)ip_pps;
-    (void)reason;
 #endif
     return BLOCK_APPLIED;
 }
@@ -460,8 +455,7 @@ __noinline int block_src6_with_log(
         return BLOCK_NON_BLOCKABLE;
     }
 #endif
-    u8 flags = ports_proto_len >> 56;
-    if (!(flags & BAN_IGNORE_SHIELD) &&
+    if (!((u8)(ports_proto_len >> 56) & BAN_IGNORE_SHIELD) &&
         is_peer_shielded(&map_allow_ip6, src_ip6, now))
     {
         return BLOCK_SHIELDED;
@@ -473,8 +467,9 @@ __noinline int block_src6_with_log(
     block_sec = (u32)esc;
     u8 next_level = (u8)(esc >> 32);
 #endif
+    barrier_var(ports_proto_len);
     u64 expire = now + (block_sec * NANO_TO_SEC);
-    enum block_result result = ban_source6(src_ip6, expire, flags, now);
+    enum block_result result = ban_source6(src_ip6, expire, (u8)(ports_proto_len >> 56), now);
     if (result != BLOCK_APPLIED) return result;
 #ifdef ENABLE_ABUSE_STRIKES
     ban_escalate_commit(&map_abuse6, src_ip6, expire, next_level);

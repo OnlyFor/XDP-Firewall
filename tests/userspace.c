@@ -490,12 +490,20 @@ static void test_config(void)
     assert(!load_cfg(&cfg, path, 1, NULL) && cfg.abuse_profile == 3);
     abuse_cfg_t scfg = abuse_cfg_for_profile(cfg.abuse_profile);
     assert(scfg.threshold == 6 && scfg.window_sec == 120 && scfg.block_time == 3600);
+    assert(ABUSE_ESCALATE_MAX_LEVEL(scfg) == 4 && ABUSE_ESCALATE_SHIFT(scfg) == 2 &&
+           ABUSE_ESCALATE_DECAY_HOURS(scfg) == 24 && ABUSE_ESCALATE_MAX_HOURS(scfg) == 168);
     write_config(path, "interface=\"eth2\"; abuse_profile=\"relaxed\";");
     assert(!load_cfg(&cfg, path, 1, NULL) && cfg.abuse_profile == 1);
-    assert(abuse_cfg_for_profile(cfg.abuse_profile).block_time == 600);
+    abuse_cfg_t rcfg = abuse_cfg_for_profile(cfg.abuse_profile);
+    assert(rcfg.block_time == 600 && ABUSE_ESCALATE_MAX_LEVEL(rcfg) == 4 &&
+           ABUSE_ESCALATE_SHIFT(rcfg) == 1 && ABUSE_ESCALATE_DECAY_HOURS(rcfg) == 12 &&
+           ABUSE_ESCALATE_MAX_HOURS(rcfg) == 6);
     write_config(path, "interface=\"eth2\"; abuse_profile=\"balanced\";");
     assert(!load_cfg(&cfg, path, 1, NULL) && cfg.abuse_profile == 2);
-    assert(abuse_cfg_for_profile(cfg.abuse_profile).block_time == 1800);
+    abuse_cfg_t bcfg = abuse_cfg_for_profile(cfg.abuse_profile);
+    assert(bcfg.block_time == 1800 && ABUSE_ESCALATE_MAX_LEVEL(bcfg) == 4 &&
+           ABUSE_ESCALATE_SHIFT(bcfg) == 2 && ABUSE_ESCALATE_DECAY_HOURS(bcfg) == 24 &&
+           ABUSE_ESCALATE_MAX_HOURS(bcfg) == 72);
     write_config(path, "interface=\"eth2\"; abuse_profile=\"invalid\";");
     assert(load_cfg(&cfg, path, 1, NULL) && cfg.abuse_profile == 2);
     write_config(path, "interface=\"eth2\"; strict_attach=true; block_max_entries=65536; block6_max_entries=8192; preserve_blocks=2; block_snapshot_interval=300;");
