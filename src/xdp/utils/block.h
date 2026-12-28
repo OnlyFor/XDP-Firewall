@@ -276,10 +276,10 @@ static __noinline u64 ban_escalate_compute(
     if (level > max_level) level = (u8)max_level;
 
     u32 max_sec = ((ecfg >> 16) & 0xFFFFU) * 3600U;
-    if (max_sec > XDP_MAX_BLOCK_TIME) max_sec = XDP_MAX_BLOCK_TIME;
+    if (!max_sec || max_sec > XDP_MAX_BLOCK_TIME) max_sec = XDP_MAX_BLOCK_TIME;
     u32 shifts = (u32)level * shift;
     u64 scaled = (shifts < 24U) ? (base_sec << shifts) : (u64)max_sec;
-    if (max_sec > 0 && scaled > (u64)max_sec) scaled = (u64)max_sec;
+    if (scaled > (u64)max_sec) scaled = (u64)max_sec;
     if (scaled < base_sec) scaled = base_sec;
     u8 next_level = (level < max_level) ? (u8)(level + 1U) : (u8)max_level;
     return ((u64)next_level << 32) | (u32)scaled;
@@ -705,7 +705,14 @@ static __always_inline int abuse_ban_finish(void *map, const void *key, enum blo
     }
     if (BLOCK_RESULT_IS_APPLIED(result))
     {
-        bpf_map_delete_elem(map, key);
+        // End the scoring window without erasing the shared ban ladder.
+        abuse_state_t *st = bpf_map_lookup_elem(map, key);
+        if (st && (st->tally & ABUSE_BAN_HIST_MASK))
+        {
+            st->expire = 0;
+            __sync_fetch_and_and(&st->tally, ABUSE_BAN_HIST_MASK);
+        }
+        else if (st) bpf_map_delete_elem(map, key);
         return 1;
     }
     return -1;

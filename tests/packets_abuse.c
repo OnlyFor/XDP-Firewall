@@ -937,7 +937,8 @@ int main(void)
             assert(mock_log_event.protocol == IPPROTO_UDP && mock_log_event.ip_pps == 12);
             assert(mock_log_event.src_port == bqu->source && mock_log_event.dst_port == bqu->dest);
 #endif
-            assert(lookup(&map_abuse, &ab_src) == NULL); // cleared on successful ban
+            abuse_state_t *st_quic = lookup(&map_abuse, &ab_src);
+            assert(!st_quic || !(st_quic->tally & ABUSE_TALLY_SCORE_MASK));
             // Outbound shield does NOT exempt Stage 5/6 malformed scoring on non-outbound ports.
             assert(!bpf_map_update_elem(&map_allow_ip, &ab_src,
                    &(shield_value_t){.outbound_expires = mock_time_ns + NANO_TO_SEC}, BPF_ANY));
@@ -989,7 +990,8 @@ int main(void)
             assert(mock_log_event.protocol == IPPROTO_TCP && mock_log_event.ip_pps == 10);
             assert(mock_log_event.src_port == ot->source && mock_log_event.dst_port == ot->dest);
 #endif
-            assert(!lookup(&map_abuse, &ab_src));
+            abuse_state_t *st_tcp = lookup(&map_abuse, &ab_src);
+            assert(!st_tcp || !(st_tcp->tally & ABUSE_TALLY_SCORE_MASK));
 #endif
             u64 ab_cnt2 = counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE];
             int ab_blks2 = mock_block_updates;
@@ -1506,7 +1508,15 @@ int main(void)
         for (int step = 0; step < 5; step++)
         {
             expires = 1;
-            assert(block_src4_with_log(addrs, mock_time_ns, pkt_meta, 0, reason_base) == BLOCK_APPLIED);
+            // Alternate triggers to exercise the shared history through abuse_ban_finish().
+            if (step & 1)
+            {
+                assert(abuse_strike_update(&map_abuse, &esc_src, 10, mock_time_ns) == 10);
+                assert(abuse_ban4(addrs, mock_time_ns, pkt_meta, 10) == 1);
+                abuse_state_t *st = lookup(&map_abuse, &esc_src);
+                assert(st && !st->expire && !(st->tally & ABUSE_TALLY_SCORE_MASK));
+            }
+            else assert(block_src4_with_log(addrs, mock_time_ns, pkt_meta, 0, reason_base) == BLOCK_APPLIED);
             assert(expires == mock_time_ns + expected_secs[step] * NANO_TO_SEC);
 #if defined(ENABLE_FILTERS) && defined(ENABLE_FILTER_LOGGING)
             assert(mock_log_event.rule_time == expected_secs[step]);
@@ -1541,6 +1551,26 @@ int main(void)
         expires = 1;
         assert(block_src4_with_log(addrs, mock_time_ns, pkt_meta, 0, reason_base) == BLOCK_APPLIED);
         assert(expires == mock_time_ns + 1800ULL * NANO_TO_SEC);
+
+        // A zero profile cap still respects the 24-bit block time limit.
+        mock_abuse_cfg.escalate_cfg = ABUSE_ESCALATE_PACK(4, 15, 24, 0);
+        assert((u32)ban_escalate_compute(&map_abuse, &esc_src, expires, 1800) == XDP_MAX_BLOCK_TIME);
+
+#ifdef ENABLE_IPV6
+        mock_abuse_cfg.escalate_cfg = ABUSE_ESCALATE_PACK(4, 2, 24, 72);
+        u32 words[4] = {htonl(0x20010db8U), 0, 0, htonl(85)};
+        u128 src6, dst6;
+        memcpy(&src6, words, sizeof(src6));
+        words[3] = htonl(86);
+        memcpy(&dst6, words, sizeof(dst6));
+        for (int step = 0; step < 2; step++)
+        {
+            mock_time_ns = expires + NANO_TO_SEC;
+            assert(abuse_strike_update(&map_abuse6, &src6, 10, mock_time_ns) == 10);
+            assert(abuse_ban6(&src6, &dst6, mock_time_ns, pkt_meta, 10) == 1);
+            assert(expires == mock_time_ns + expected_secs[step] * NANO_TO_SEC);
+        }
+#endif
 
         // max_level = 0 disables escalation cleanly.
         mock_abuse_cfg = (abuse_cfg_t){.threshold = 10, .window_sec = 60, .block_time = 1800, .escalate_cfg = 0};
