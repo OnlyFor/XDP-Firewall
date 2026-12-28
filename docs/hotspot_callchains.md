@@ -4,11 +4,11 @@
 
 Use [packet flow](packet_flow.md) to follow one verdict. Here, start at a shared callee and trace each caller back to [prog.c](../src/xdp/prog.c). For example, `install_auto_block ← ban_source4 ← block_src4_with_log ← abuse_ban4 ← abuse_drop` and `install_auto_block ← ban_source4 ← handle_filter_drop` share a writer but have different logging contracts.
 
-There are **182 distinct function names** under [xdp](../src/xdp/) and [common](../src/common/). Count each direct call, macro-body call and `bpf_loop` callback reference once at its spelling, including mutually exclusive and disabled branches. Exclude comments, declarations, definitions, external helpers and macro expansion copies. Merge the two implementations of each acquire/release wrapper. “Hot” means at least three source references. Runtime frequency requires measurement.
+There are **187 distinct function names** under [xdp](../src/xdp/) and [common](../src/common/). Count each direct call, macro-body call and `bpf_loop` callback reference once at its spelling, including mutually exclusive and disabled branches. Exclude comments, declarations, definitions, external helpers and macro expansion copies. Merge the two implementations of each acquire/release wrapper. “Hot” means at least three source references. Runtime frequency requires measurement.
 
 | References | ≥3 | 2 | 1 | 0 |
 |---|---:|---:|---:|---:|
-| Functions | 44 | 58 | 71 | 9 |
+| Functions | 44 | 61 | 73 | 9 |
 
 Why the distribution looks like this:
 
@@ -42,7 +42,7 @@ The six `abuse_drop` sites pass host-order ports. Bit 31 requests `ABUSE_IGNORE_
 | `stage7.h` · `check_allow_guards` (orphan TCP) | 2 | 0 | 0 | Drop non-ephemeral orphan as `DROP_TCP_NO_SOCK` |
 | `stage7.h` · `check_allow_guards` (listening SYN) | 2 | 1 | 0 | Continue with a listening SYN, no cache |
 
-`abuse_strike_update` packs total, pending SYN and pending empty points into bits 0–15, 16–31 and 32–47, while bits 48–51 (`ban_level`) and 52–63 (`ban_end_tick`, 10-minute ticks) store automatic ban escalation history preserved across window resets and refunds and updated by `ban_escalate_compute` / `ban_escalate_commit` inside `block_src4/6_with_log`. Kind 0 has no cooldown. Kind 1 uses 3 s. Kind 2 enters directly from `abuse_empty_conn_impl` with +2 and 2 s, ignoring shields. The balanced defaults are 10 points in 60 s and a 1800 s base ban. `get_abuse_cfg` reads the runtime profile with compile-time fallback. Saturated empty closes can revoke inbound expiry and UDP ID again. XDP retries use a 250 ms backoff. Applied or already applied bans remove the score. Backoff or failure counts `DROP_ABUSE_STRIKE_FAILED`. Refunds reduce only the corresponding pending field and total, capped at 2 by default or 65535 for explicit source ALLOW empty refunds.
+`abuse_strike_update` packs total, pending SYN, and pending empty points into `tally` bits 0–15, 16–31, and 32–47 (bits 48–63 reserved), updated with 64-bit CAS alongside SYN/empty refunds. Independent 32-bit `ban_hist` (bits 0–3 `next_level`, bits 4–31 absolute 10-minute `end_tick`) stores automatic ban escalation history, updated via 32-bit atomic exchange in `ban_escalate_commit` and read by `ban_escalate_compute` inside `block_src4/6_with_log`. Kind 0 has no cooldown. Kind 1 uses 3 s. Kind 2 enters directly from `abuse_empty_conn_impl` with +2 and 2 s, ignoring shields. The balanced defaults are 10 points in 60 s and a 1800 s base ban. `get_abuse_cfg` reads `map_abuse_cfg2` with compile-time fallback. Saturated empty closes can revoke inbound expiry and UDP ID again. Failed XDP ban retries track window-relative remaining milliseconds (`retry_left_ms`) for at least 250 ms and less than 251 ms backoff. Applied or already applied `ABUSE_STRIKE` bans atomically clear `tally` and zero `expire` when `ban_hist` is present (deleting the entry only when `ban_hist == 0`). Backoff or failure counts `DROP_ABUSE_STRIKE_FAILED`. Refunds reduce only the corresponding pending field and total, capped at 2 by default or 65535 for explicit source ALLOW empty refunds.
 
 ### Ban flags and log fields
 
@@ -106,14 +106,14 @@ Automatic ban events use `emit_auto_ban_log`, negative reason IDs and IP-derived
 
 ## Loop bounds and verifier considerations
 
-There are 12 data-plane loop sites under `src/xdp/`, ten selected by default before optimization. Rule traversal selects one of three forms. Other feature switches can remove more sites. Pragmas express compiler intent. Verify the actual object and kernel separately using the [testing guide](testing.md).
+There are 11 data-plane loop sites under `src/xdp/`, nine selected by default before optimization. Rule traversal selects one of three forms. Other feature switches can remove more sites. Pragmas express compiler intent. Verify the actual object and kernel separately using the [testing guide](testing.md).
 
 | Source | Bound | Strategy |
 |---|---|---|
 | `prog.c` · `xdp_prog_eval` | `MAX_FILTERS` (1000) | `USE_BPF_FOR` → `bpf_for`, else `USE_NEW_LOOP` → `bpf_loop`, else `for` + `unroll 30` |
 | `prefilter.h` · `tcp_inspect_syn_options` | 40 | `bpf_loop` → `scan_syn_option` |
 | `block.h` · `install_auto_block` | `BAN_GUARD_RETRIES` (8) | `unroll(disable)` |
-| `block.h` · `abuse_strike_update` / `ban_escalate_commit`, `stage7.h` · `port_scan_strike_update` | 2 | `unroll` (CAS) |
+| `block.h` · `abuse_strike_update`, `stage7.h` · `port_scan_strike_update` | 2 | `unroll` (CAS) |
 | `block.h` · `abuse_refund_syn_impl` / `abuse_refund_empty` | 4 | `unroll` (CAS) |
 | `helpers.h` · `is_my_ip4` / `is_my_ip6` | `RODATA_MAX_MY_IPS` / `RODATA_MAX_MY_IP6S` (4) | `unroll` |
 
@@ -167,7 +167,7 @@ See the [testing guide](testing.md) to compare verifier work, loaded instruction
 |---|---|---|---|
 | **Hot-path pipeline, packet parsing & tiny helpers** | `__always_inline` | `xdp_prog_eval`, `prefilter_*` (except `prefilter_ndp`), `check_allow_guards`, `process_rule`, `is_trusted_src4`, `is_trusted_src6_inline`, `block_active`, `rl_exceeds` | Use when a helper runs per packet, touches packet pointers (`data`/`data_end`), benefits from `.rodata.cfg` constant folding, or uses ≤16 B of stack, avoiding 32 B frame alignment and call overhead |
 | **Large temporary keys / contexts** | `__noinline` (global where scalar/fixed-ptr) | `allow_cache_check4/6`, `allow_cache_insert4/6` (global); `prefilter_ndp`, `lookup_inbound_tcp4/6`, `has_inbound_udp_sock4/6`, `lookup_outbound_sk4/6`, `outbound_log_cache_check4/6`, `tcp_inspect_syn_options`, `lru_insert_rate_entry` (`static`) | Use when a helper constructs large stack structs (`bpf_sock_tuple` 40 B, `allow_key6_t` 64–88 B frames) or handles cold map insertion so `xdp_prog_main` does not absorb their stack; omit `static` when arguments are scalars/fixed-size pointers (with null guards) so the verifier checks it once |
-| **Multi-site slow paths** | global `__noinline` / `static __noinline` | `block_src4/6_with_log`, `abuse_score4/6`, `abuse_ban4/6`, `port_scan_strike4/6` (global); `outbound_allow_ip_touch4/6`, `claim_udp_ban`, `rollback_udp_ban` (`static`) | Use when a slow path is called from multiple sites (avoiding instruction/stack duplication); keep parameters ≤5 via bit-packing or pointers, and prefer global `__noinline` for scalar/fixed-pointer signatures to cap verifier instruction growth |
+| **Multi-site slow paths** | global `__noinline` / `static __noinline` | `block_src4/6_with_log` (global when `ENABLE_FILTERS && ENABLE_FILTER_LOGGING`, otherwise `static`), `abuse_score4/6`, `abuse_ban4/6`, `port_scan_strike4/6` (global); `outbound_allow_ip_touch4/6`, `claim_udp_ban`, `rollback_udp_ban` (`static`) | Use when a slow path is called from multiple sites (avoiding instruction/stack duplication); keep parameters ≤5 via bit-packing or pointers, and prefer global `__noinline` for scalar/fixed-pointer signatures to cap verifier instruction growth |
 | **Asymmetric family & leaf lookup tables** | `__noinline` (leaf) | `*_global_rl_check` (0 B), `is_non_blockable_src6` (16 B), `check_ip6_range_drop` / `is_trusted_src6` (24 B) (global); `PORT_LOOKUP` (0 B), `ban_escalate_commit` (0 B), `ban_escalate_compute` (4 B), `pps_rl_lru_check` (24 B) (`static`) | Use for leaf helpers that share unrolled IPv6, escalation, or port/RL logic at near-zero stack cost—never assume splitting always shrinks stack (`is_non_blockable_src4` stays `__always_inline` because splitting IPv4 increases peak stack on Clang 19) |
 
 **Measured stack example (`BPF_CPU=v4`, Linux 6.18, Clang 19, `MEM_TIER=1g`)** — Exact frame sizes depend on the compiler, kernel, and build options; use the [testing guide](testing.md) to measure your own deployment object.
@@ -192,7 +192,7 @@ When adding new data-plane code, avoid adding large stack locals to `xdp_prog_ma
 
 Userspace parses configuration and prepares policy tables. BPF parses packets, reads policy and updates runtime state.
 
-* **Kernel BPF (`src/xdp/`)**: Packet bounds checks, stateless L2–L4 prefilters, kernel socket lookups, lock-free reads of `BPF_F_RDONLY_PROG` policy maps (`map_filters`, `map_policy`, `map_trusted_ip*`, `map_range_drop*`, `map_abuse_cfg`, `map_sockops_active`, `map_arp_enabled`, `map_ndp_enabled`, `map_my_ip*`, `.rodata.cfg`), per-CPU stats, atomic 1-second rate windows, and slow-path auto-ban / cache / ringbuf writes.
+* **Kernel BPF (`src/xdp/`)**: Packet bounds checks, stateless L2–L4 prefilters, kernel socket lookups, lock-free reads of `BPF_F_RDONLY_PROG` policy maps (`map_filters`, `map_policy`, `map_trusted_ip*`, `map_range_drop*`, `map_abuse_cfg2`, `map_sockops_active`, `map_arp_enabled`, `map_ndp_enabled`, `map_my_ip*`, `.rodata.cfg`), per-CPU stats, atomic 1-second rate windows, and slow-path auto-ban / cache / ringbuf writes.
 * **Userspace loader & CLIs (`src/loader/`, `src/rule_add/`, `src/rule_del/`)**: `libconfig` parsing & atomic config saves, 4-level auditing (`audit.c`), `/proc/net/{tcp,udp}{,6}` listener scans & sysctl checks (`prog.c`, `helpers.c`), dead-rule pruning, offline dual-bank filter compilation & atomic generation flip, `map_trusted_ip*` / `map_range_drop*` / `map_my_ip*` reconciliation, adaptive ban GC, and persistent ban snapshots.
 
 ## Complete reverse index
@@ -326,8 +326,6 @@ Definition links locate each function. Uppercase callers are macros, including `
 | `cache_flow_over_limit` | [rate_limits.h](../src/common/rate_limits.h) | 1 | `xdp_prog_eval` |
 | `cache_ip_over_limit` | [rate_limits.h](../src/common/rate_limits.h) | 1 | `xdp_prog_eval` |
 | `abuse_pack_ban_hist` | [types.h](../src/common/types.h) | 1 | `ban_escalate_commit` |
-| `abuse_ban_level` | [types.h](../src/common/types.h) | 1 | `ban_escalate_compute` |
-| `abuse_ban_end_tick` | [types.h](../src/common/types.h) | 1 | `ban_escalate_compute` |
 | `xdp_prog_eval` | [prog.c](../src/xdp/prog.c) | 1 | `xdp_prog_main` |
 | `revoke_banned_peer` | [block.h](../src/xdp/utils/block.h) | 1 | `install_auto_block` |
 | `abuse_score4` | [block.h](../src/xdp/utils/block.h) | 1 | `abuse_drop` |

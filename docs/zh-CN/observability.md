@@ -173,5 +173,5 @@
 | `FILTER_SHIELDED` | Stage 7 `block_time > 0` 规则在出站临时端口上命中带出站护盾的源（仅丢包不封禁）。 |
 | `FILTER_BLOCK_FAILED` | Stage 7 DROP 规则尝试写入封禁失败（写锁忙或表满）。 |
 | `PORT_SCAN` / `PORT_SCAN_FAILED` | 跨协议 `PORT_SCAN` 升级封禁（或写封禁失败，进入 250 ms 退避）。按单判决守恒口径，触发封禁的最后一包计入此处而非单规则 `FILTER_DROP`。 |
-| `ABUSE_STRIKE` / `ABUSE_STRIKE_FAILED` | 综合 `map_abuse` 异常积分升级封禁（或写封禁失败，进入 250 ms 退避）。 |
+| `ABUSE_STRIKE` / `ABUSE_STRIKE_FAILED` | 综合 `map_abuse` 异常积分升级封禁（或写封禁失败，进入至少 250 ms、小于 251 ms 的退避；自动封禁日志记录实际应用的阶梯时长）。 |
 | `POLICY_SWITCH` | 规则扫描中途遇到 `map_policy` 原子翻代，安全丢弃以避免混用两代规则。 |

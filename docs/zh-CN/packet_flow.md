@@ -10,7 +10,7 @@
 xdp_prog_main → xdp_prog_eval
   ├─ 0 Ethernet → ARP verdict
   ├─ 1 IP (on-link NDP verdict) → 2 block map / IPv4 & IPv6 LPM → 3 protocol
-  ├─ 4 non-NDP ICMP / 5 TCP / 6 UDP
+  ├─ 4–6 互斥分派：TCP → 5 / UDP → 6 / ICMP → 4A / 非 NDP ICMPv6 → 4B
   ├─ ENABLE_FILTERS
   │   ├─ A outbound → verdict / B unconnected UDP → verdict or defer directly to 7.1
   │   ├─ C ordinary rates → cache hit → PASS / miss or skipped lookup → 7.1
@@ -61,9 +61,9 @@ xdpfw_sockops → passive refund / active shield / close scoring → return 1
 ├── if (iph + 1 > data_end) ──► XDP_DROP [DROP_L3_MALFORMED]
 ├── if (version!=4 || ihl<5 || ttl==0 || tot_len<ihl_len || 14+tot_len>buff_len ||
 │       iph+ihl_len>data_end || IPV4_STAGE1_BOGON(s_msb,32,d_msb,32) ||
-│       saddr==daddr || protocol==IPPROTO_ICMPV6 || (frag_off & 0x8000))
+│       saddr==daddr || protocol==IPPROTO_ICMPV6 || (frag_off & htons(0x8000)))
 │     └── XDP_DROP [DROP_L3_MALFORMED]
-├── if (frag_off & 0x3FFF)
+├── if (frag_off & htons(0x3FFF))
 │     └── XDP_DROP [DROP_L3_FRAG]
 └── #ifdef ENABLE_ARP_FILTER
       if (is_arp_filter_enabled() && !is_my_ip4(iph->daddr))
@@ -77,7 +77,7 @@ xdpfw_sockops → passive refund / active shield / close scoring → return 1
 
 [prog.c](../../src/xdp/prog.c) · [helpers.h](../../src/xdp/utils/helpers.h)
 
-两端都检查回环和 IPv4 映射地址。ICMPv6 目的检查推迟到 Stage 4B。两族汇合后检查偏移上界，到达这里的报文共用一次粗粒度时钟采样。只检查基本头的 Next Header。直接为 44 时记 `DROP_L3_FRAG`，为 59 时记 `DROP_L3_MALFORMED`。其他扩展头若到达 Stage 3 则记 `DROP_L3_PROTO`。
+两端都检查回环和 IPv4 映射地址。普通非 NDP ICMPv6 的目的检查位于 Stage 4B，片上 NDP 则在 Stage 1 独立完成判决，不经过公共粗粒度时钟读取、Stage 2 封禁 Map、Stage 2 静态 IP 范围及 Stage 3+ 协议过滤。两族汇合后检查偏移上界，到达 Stage 2 的报文共用一次粗粒度时钟采样。只检查基本头的 Next Header。直接为 44 时记 `DROP_L3_FRAG`，为 59 时记 `DROP_L3_MALFORMED`。其他扩展头若到达 Stage 3 则记 `DROP_L3_PROTO`。
 
 ```text
 [Stage 1B: IPv6] else (#ifdef ENABLE_IPV6)
@@ -518,9 +518,16 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 ├── #ifdef ENABLE_FILTERS
 │     if (is_trusted_src4/6(src)) ──► return BLOCK_NON_BLOCKABLE   (map_trusted_ip / map_trusted_ip6 LPM)
 ├── if (!(flags & BAN_IGNORE_SHIELD) && is_peer_shielded(src, now)) ──► return BLOCK_SHIELDED
-├── result = ban_source4/6(src, now + block_sec, flags, now) ──► install_auto_block()
-└── if (result == BLOCK_APPLIED) ──► emit_auto_ban_log()
+├── #ifdef ENABLE_ABUSE_STRIKES
+│     (next_level, block_sec) = ban_escalate_compute(map_abuse{,6}, src, now, block_sec)
+├── expire = now + block_sec * NANO_TO_SEC
+├── result = ban_source4/6(src, expire, flags, now) ──► install_auto_block()
+└── if (result == BLOCK_APPLIED)
+      ├── (#ifdef ENABLE_ABUSE_STRIKES) ban_escalate_commit(map_abuse{,6}, src, expire, next_level)
+      └── emit_auto_ban_log(..., block_sec)   (记录实际阶梯时长；非 APPLIED 不推进阶梯)
 ```
+
+`BLOCK_ALREADY_APPLIED`、`BLOCK_FAILED` 与 `BLOCK_CANCELLED` 均不推进阶梯；Stage 7 显式 DROP 规则走独立的 `handle_filter_drop()` 路径写封禁，不参与阶梯递增。
 
 ### 自动封禁写表核心 · `install_auto_block`
 
@@ -563,7 +570,10 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 │     └── abuse_ban_finish(map_abuse{,6}, src, result)
 │           ├── BLOCK_SHIELDED ──► return 0
 │           ├── BLOCK_NON_BLOCKABLE ──► 删除 map_abuse{,6} 条目 ──► return 0
-│           ├── BLOCK_RESULT_IS_APPLIED ──► 删除 map_abuse{,6} 条目 ──► return 1
+│           ├── BLOCK_RESULT_IS_APPLIED
+│           │     ├── st && st->ban_hist ──► st->expire = 0; 原子清零 st->tally
+│           │     ├── else if (st) ──► 删除 map_abuse{,6} 条目
+│           │     └── return 1
 │           └── else ──► return -1
 ├── if (!rc) ──► return 0（调用方保留原丢弃/放行原因）
 └── if (stats) stats->cnt[rc > 0 ? DROP_ABUSE_STRIKE : DROP_ABUSE_STRIKE_FAILED]++ ; return 1

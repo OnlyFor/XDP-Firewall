@@ -10,7 +10,7 @@ Values follow the default build and balanced profile. Check [configuration](../s
 xdp_prog_main → xdp_prog_eval
   ├─ 0 Ethernet → ARP verdict
   ├─ 1 IP (on-link NDP verdict) → 2 block map / IPv4 & IPv6 LPM → 3 protocol
-  ├─ 4 non-NDP ICMP / 5 TCP / 6 UDP
+  ├─ 4–6 mutually exclusive dispatch: TCP → 5 / UDP → 6 / ICMP → 4A / non-NDP ICMPv6 → 4B
   ├─ ENABLE_FILTERS
   │   ├─ A outbound → verdict / B unconnected UDP → verdict or defer directly to 7.1
   │   ├─ C ordinary rates → cache hit → PASS / miss or skipped lookup → 7.1
@@ -61,9 +61,9 @@ Reject either endpoint in 0/8 or 127/8 and sources in 224/3. DF may be set or cl
 ├── if (iph + 1 > data_end) ──► XDP_DROP [DROP_L3_MALFORMED]
 ├── if (version!=4 || ihl<5 || ttl==0 || tot_len<ihl_len || 14+tot_len>buff_len ||
 │       iph+ihl_len>data_end || IPV4_STAGE1_BOGON(s_msb,32,d_msb,32) ||
-│       saddr==daddr || protocol==IPPROTO_ICMPV6 || (frag_off & 0x8000))
+│       saddr==daddr || protocol==IPPROTO_ICMPV6 || (frag_off & htons(0x8000)))
 │     └── XDP_DROP [DROP_L3_MALFORMED]
-├── if (frag_off & 0x3FFF)
+├── if (frag_off & htons(0x3FFF))
 │     └── XDP_DROP [DROP_L3_FRAG]
 └── #ifdef ENABLE_ARP_FILTER
       if (is_arp_filter_enabled() && !is_my_ip4(iph->daddr))
@@ -77,7 +77,7 @@ Reject either endpoint in 0/8 or 127/8 and sources in 224/3. DF may be set or cl
 
 [prog.c](../src/xdp/prog.c) · [helpers.h](../src/xdp/utils/helpers.h)
 
-Loopback and IPv4-mapped tests cover both endpoints. ICMPv6 destination checks move to Stage 4B. Both families share the offset bound and one coarse clock sample per path reaching this point. Only the base Next Header is inspected. An immediate 44 gives `DROP_L3_FRAG`, 59 gives `DROP_L3_MALFORMED`. Other extension headers reaching Stage 3 give `DROP_L3_PROTO`.
+Loopback and IPv4-mapped tests cover both endpoints. Non-NDP ICMPv6 destination checks move to Stage 4B, while on-link NDP is decided in Stage 1 without reading the common coarse clock or touching Stage 2 block/range maps or Stage 3+. Both families share the offset bound and one coarse clock sample per path reaching Stage 2. Only the base Next Header is inspected. An immediate 44 gives `DROP_L3_FRAG`, 59 gives `DROP_L3_MALFORMED`. Other extension headers reaching Stage 3 give `DROP_L3_PROTO`.
 
 ```text
 [Stage 1B: IPv6] else (#ifdef ENABLE_IPV6)
@@ -518,9 +518,16 @@ The following automatic ban triggers (`junk_block_src`, `udp_junk_block_src`, `s
 ├── #ifdef ENABLE_FILTERS
 │     if (is_trusted_src4/6(src)) ──► return BLOCK_NON_BLOCKABLE   (map_trusted_ip / map_trusted_ip6 LPM)
 ├── if (!(flags & BAN_IGNORE_SHIELD) && is_peer_shielded(src, now)) ──► return BLOCK_SHIELDED
-├── result = ban_source4/6(src, now + block_sec, flags, now) ──► install_auto_block()
-└── if (result == BLOCK_APPLIED) ──► emit_auto_ban_log()
+├── #ifdef ENABLE_ABUSE_STRIKES
+│     (next_level, block_sec) = ban_escalate_compute(map_abuse{,6}, src, now, block_sec)
+├── expire = now + block_sec * NANO_TO_SEC
+├── result = ban_source4/6(src, expire, flags, now) ──► install_auto_block()
+└── if (result == BLOCK_APPLIED)
+      ├── (#ifdef ENABLE_ABUSE_STRIKES) ban_escalate_commit(map_abuse{,6}, src, expire, next_level)
+      └── emit_auto_ban_log(..., block_sec)   (logs escalated duration; non-APPLIED skips escalation)
 ```
+
+`BLOCK_ALREADY_APPLIED`, `BLOCK_FAILED`, and `BLOCK_CANCELLED` do not advance the escalation ladder; Stage 7 explicit DROP rules write bans via their own `handle_filter_drop()` path without escalation.
 
 ### Auto-Ban Writer · `install_auto_block`
 
@@ -563,7 +570,10 @@ Six call sites across Stage 5 (malformed SYN / SYN+Data), Stage 6 (invalid QUIC 
 │     └── abuse_ban_finish(map_abuse{,6}, src, result)
 │           ├── BLOCK_SHIELDED ──► return 0
 │           ├── BLOCK_NON_BLOCKABLE ──► delete map_abuse{,6} entry ──► return 0
-│           ├── BLOCK_RESULT_IS_APPLIED ──► delete map_abuse{,6} entry ──► return 1
+│           ├── BLOCK_RESULT_IS_APPLIED
+│           │     ├── st && st->ban_hist ──► st->expire = 0; atomic xchg(st->tally, 0)
+│           │     ├── else if (st) ──► delete map_abuse{,6} entry
+│           │     └── return 1
 │           └── else ──► return -1
 ├── if (!rc) ──► return 0 (caller keeps original drop/pass reason)
 └── if (stats) stats->cnt[rc > 0 ? DROP_ABUSE_STRIKE : DROP_ABUSE_STRIKE_FAILED]++ ; return 1

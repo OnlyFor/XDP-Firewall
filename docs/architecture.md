@@ -165,7 +165,23 @@ The default abuse counter (`map_abuse`) is separate from the port scan counter (
 | `balanced` (default) | 10 | 60 s | 1,800 s (30 min) | `×4` (`30m → 2h → 8h → 32h → 3d`, cap `72h`; `-1` level / `24h` quiet) |
 | `strict` | 6 | 120 s | 3,600 s (1 h) | `×4` (`1h → 4h → 16h → 64h → 7d`, cap `168h`; `-1` level / `24h` quiet) |
 
-Changing `abuse_profile` leaves active bans intact. When hot-reloading to a stricter threshold (e.g. `relaxed`/`balanced` → `strict`), the loader flushes `map_abuse`/`map_abuse6` after committing rules and before lowering the threshold so pre-existing lower-score peers are not banned immediately; keeping or relaxing the threshold retains existing score windows and tallies (for example, `strict` → `relaxed` keeps the prior 120 s window for existing entries). With `ENABLE_ABUSE_STRIKES` enabled, `abuse_profile` also sets the base duration of new `PORT_SCAN` and `JUNK` bans where enabled, and drives escalating automatic ban durations stored in the upper 16 bits of `map_abuse`/`map_abuse6` (`ban_level` + 10-minute `ban_end_tick`, zero extra map memory; idle IPs evict via LRU, manual unblock resets level to `0`, and `preserve_blocks` startup restores infer initial levels from long-lived restored bans; manual Stage 7 `FILTER_DROP` rules keep their configured `block_time`).
+Changing `abuse_profile` leaves active bans intact. When hot-reloading to a stricter threshold (e.g. `relaxed`/`balanced` → `strict`), the loader flushes `map_abuse`/`map_abuse6` after committing rules and before lowering the threshold so pre-existing lower-score peers are not banned immediately; keeping or relaxing the threshold retains existing score windows and tallies (for example, `strict` → `relaxed` keeps the prior 120 s window for existing entries). With `ENABLE_ABUSE_STRIKES` enabled, `abuse_profile` also sets the base duration of new `PORT_SCAN` and `JUNK` bans where enabled, and drives escalating automatic ban durations shared across IPv4 (`map_abuse`) and IPv6 (`map_abuse6`). Each 40-byte `abuse_state_t` stores an independent 32-bit `ban_hist` (4-bit next level + 28-bit monotonic expiry tick in 10-minute units, independent of the active strike window), with quiet-time decay measured from the previous ban's expiry; automatic ban triggers share this ladder while Stage 7 explicit `FILTER_DROP` rules keep their configured `block_time`.
+
+| Event | Strike score | Escalation history (`ban_hist`) |
+|---|---|---|
+| Score window expires | Reset | Preserved |
+| SYN / empty-close refund | Reduced accordingly | Preserved |
+| `ABUSE_STRIKE` ban applied | Cleared | Updated and preserved |
+| Existing ban covers request (`BLOCK_ALREADY_APPLIED`) | Cleared (`ABUSE_STRIKE`) | Not escalated further |
+| Ban write fails | Preserved | Not escalated |
+| Manual unblock (`xdpfw-del -m 2`) | Deleted | Deleted |
+| Ordinary rule reload | Preserved | Preserved |
+| Tightening `abuse_profile` threshold | Cleared | Cleared |
+| Relaxing `abuse_profile` threshold | Preserved | Preserved |
+| LRU eviction | Lost | Lost |
+| Service restart | Not restored | Approximated from restored long-lived bans |
+
+`preserve_blocks` does not persist full strike scores or escalation history; on startup it only infers initial levels from remaining durations of restored temporary bans.
 
 ### Scoring & Exemption Summary
 
@@ -184,7 +200,7 @@ Changing `abuse_profile` leaves active bans intact. When hot-reloading to a stri
   * Short replies and health checks can also qualify. The callback cannot identify a specific application rejection. Set `ABUSE_EMPTY_CONN_MAX_ACKED=0` to count only zero-receive closes or `ABUSE_WEIGHT_EMPTY_CONN=0` to disable close scoring. `bytes_received` describes data received by the local socket. `bytes_acked` measures local data acknowledged by the peer. A client can send a request and still meet the short-reply condition. Check normal response sizes and probe behavior before tuning.
 * **Outbound shield warm-up (`BPF_SOCK_OPS_ACTIVE_ESTABLISHED_CB`)**: Refreshes the peer's outbound IP shield when the host completes an active outbound TCP handshake.
 
-Scoring does not emit a log for each point. Each counted packet has one verdict. For example, under the default `balanced` profile, four invalid QUIC datagrams from a new, eligible source within the window produce three `QUIC_INVALID` drops under UDP and one `ABUSE_STRIKE` drop under FILTER on successful escalation. A failed ban attempt starts a 250 ms backoff (`ABUSE_STRIKE_FAILED`).
+Scoring does not emit a log for each point. Each counted packet has one verdict. For example, under the default `balanced` profile, four invalid QUIC datagrams from a new, eligible source within the window produce three `QUIC_INVALID` drops under UDP and one `ABUSE_STRIKE` drop under FILTER on successful escalation. A failed ban attempt starts a retry backoff of at least 250 ms and less than 251 ms due to millisecond quantization (`ABUSE_STRIKE_FAILED`).
 
 ### `block_time` / `allow_time` Interaction Matrix
 
@@ -207,7 +223,7 @@ The ALLOW rows describe ordinary service rules. Explicit source ALLOW (IPv4 or I
 
 The default scan policy attempts to ban an eligible, untrusted peer regardless of shields for 1,800 seconds (aligned with `abuse_profile`) after three distinct destination ports in a 600-second window. The counter remembers only the last two ports that earned a strike. Repeated traffic to one port alone (or alternating between two ports) cannot reach the threshold. Eligible probes of closed host ports can also earn strikes on the allow path. TCP and UDP share the same destination port history. Scan bans use `PORT_SCAN` and `PORT_SCAN_FAILED` under FILTER with the same 250 ms retry backoff. Only two ports are remembered even at higher thresholds. Once saturated, an eligible repeat can retry after backoff.
 
-The two scores live in separate LRU maps per address family. Eviction can discard a partial score. Concurrent packets can race on score updates, so thresholds are approximate under contention. A successful escalation clears its own score. Ordinary rule reloads do not reset the score maps (only tightening `abuse_profile` flushes `map_abuse`/`map_abuse6`), and ban snapshots do not save them.
+The two scores live in separate LRU maps per address family. Eviction can discard partial scores and escalation history. Concurrent packets can race on score updates, so thresholds are approximate under contention. A successful `ABUSE_STRIKE` ban clears its score while preserving `ban_hist` (or deletes the entry if no history exists). Ordinary rule reloads do not reset the score maps (only tightening `abuse_profile` flushes `map_abuse`/`map_abuse6`), and ban snapshots do not save strike scores or full escalation history.
 
 Packets hitting an active ban drop before rule evaluation and leave the deadline unchanged. Concurrent automatic requests keep the longer deadline or an existing permanent ban. An explicit manual ban can replace either. After expiry, a new violation can start another ban before GC removes the old entry.
 

@@ -4,11 +4,11 @@
 
 单包判决见[报文流转图](packet_flow.md)。本文从共享函数沿调用方反查到 [prog.c](../../src/xdp/prog.c)。例如 `install_auto_block ← ban_source4 ← block_src4_with_log ← abuse_ban4 ← abuse_drop` 与 `install_auto_block ← ban_source4 ← handle_filter_drop` 共用写表函数，日志约定却不同。
 
-在 [xdp](../../src/xdp/) 和 [common](../../src/common/) 中共有 **182 个不同函数名**。直接调用、宏体调用与 `bpf_loop` 回调引用均按书写位置计一次，含互斥和未启用分支。排除注释、声明、定义、外部函数和宏展开副本。读写原语各自的两套实现按同名合并。本文把至少三处引用称为热点，运行频率需另行测量。
+在 [xdp](../../src/xdp/) 和 [common](../../src/common/) 中共有 **187 个不同函数名**。直接调用、宏体调用与 `bpf_loop` 回调引用均按书写位置计一次，含互斥和未启用分支。排除注释、声明、定义、外部函数和宏展开副本。读写原语各自的两套实现按同名合并。本文把至少三处引用称为热点，运行频率需另行测量。
 
 | 引用次数 | ≥3 | 2 | 1 | 0 |
 |---|---:|---:|---:|---:|
-| 函数数 | 44 | 58 | 71 | 9 |
+| 函数数 | 44 | 61 | 73 | 9 |
 
 这一分布反映的是 BPF 数据面的工程分层，而不是随手拆分或死代码堆积：
 
@@ -42,7 +42,7 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 | `stage7.h` · `check_allow_guards`（孤儿 TCP） | 2 | 0 | 0 | 非临时端口孤儿包记 `DROP_TCP_NO_SOCK` |
 | `stage7.h` · `check_allow_guards`（监听 SYN） | 2 | 1 | 0 | 监听端口 SYN 继续放行，不缓存 |
 
-`abuse_strike_update` 将总分、待退半连接分、待退空连分依次存入位 0–15、16–31、32–47，高位 48–51（`ban_level`）与 52–63（10 分钟粒度的 `ban_end_tick`）保存自动封禁阶梯历史，跨窗口重置与退分均原样保留，并由 `block_src4/6_with_log` 内的 `ban_escalate_compute` / `ban_escalate_commit` 读写。类别 0 无冷却，类别 1 冷却 3 秒。类别 2 从 `abuse_empty_conn_impl` 直入，+2、冷却 2 秒，忽略护盾。balanced 默认 60 秒内 10 分，基础封禁 1800 秒。`get_abuse_cfg` 优先读运行时档位，失败回落编译值。已满分的空连关闭仍可再次撤销入站有效期与 UDP ID。XDP 重试退避 250 毫秒。已封或新封删除积分，退避或失败记 `DROP_ABUSE_STRIKE_FAILED`。退分只扣对应待退字段和总分，默认上限 2，显式源 ALLOW 退空连分上限 65535。
+`abuse_strike_update` 将总分、待退半连接分、待退空连分依次存入 `tally` 的位 0–15、16–31、32–47（位 48–63 保留），并与半连接/空连退分共用 64 位 CAS。独立的 32 位 `ban_hist`（位 0–3 存 `next_level`、位 4–31 存绝对 10 分钟刻度 `end_tick`）保存自动封禁阶梯历史，由 `block_src4/6_with_log` 内的 `ban_escalate_commit` 以 32 位原子交换写入、`ban_escalate_compute` 读取。类别 0 无冷却，类别 1 冷却 3 秒。类别 2 从 `abuse_empty_conn_impl` 直入，+2、冷却 2 秒，忽略护盾。balanced 默认 60 秒内 10 分，基础封禁 1800 秒。`get_abuse_cfg` 优先读 `map_abuse_cfg2`，失败回落编译值。已满分的空连关闭仍可再次撤销入站有效期与 UDP ID。XDP 写封禁失败重试通过窗口相对剩余毫秒数（`retry_left_ms`）控制至少 250 ms、小于 251 ms 的退避。`ABUSE_STRIKE` 新封或已覆盖时，若有 `ban_hist` 则清零 `expire` 并原子交换清零全部 `tally`（无 `ban_hist` 时才删除条目）；退避或失败记 `DROP_ABUSE_STRIKE_FAILED`。退分只扣对应待退字段和总分，默认上限 2，显式源 ALLOW 退空连分上限 65535。
 
 ### 封禁标志与日志字段
 
@@ -106,14 +106,14 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 
 ## 循环边界与验证器
 
-`src/xdp/` 数据面源码共有 12 处循环，默认预处理后、优化前保留 10 处。规则循环三选一，关闭其他功能还会减少。展开指令表达编译意图，实际目标文件和内核验证结果需按[测试指南](testing.md)另行检查。
+`src/xdp/` 数据面源码共有 11 处循环，默认预处理后、优化前保留 9 处。规则循环三选一，关闭其他功能还会减少。展开指令表达编译意图，实际目标文件和内核验证结果需按[测试指南](testing.md)另行检查。
 
 | 位置 | 上界 | 策略 |
 |---|---|---|
 | `prog.c` · `xdp_prog_eval` | `MAX_FILTERS` (1000) | `USE_BPF_FOR` → `bpf_for`, else `USE_NEW_LOOP` → `bpf_loop`, else `for` + `unroll 30` |
 | `prefilter.h` · `tcp_inspect_syn_options` | 40 | `bpf_loop` → `scan_syn_option` |
 | `block.h` · `install_auto_block` | `BAN_GUARD_RETRIES` (8) | `unroll(disable)` |
-| `block.h` · `abuse_strike_update` / `ban_escalate_commit`, `stage7.h` · `port_scan_strike_update` | 2 | `unroll` (CAS) |
+| `block.h` · `abuse_strike_update`, `stage7.h` · `port_scan_strike_update` | 2 | `unroll` (CAS) |
 | `block.h` · `abuse_refund_syn_impl` / `abuse_refund_empty` | 4 | `unroll` (CAS) |
 | `helpers.h` · `is_my_ip4` / `is_my_ip6` | `RODATA_MAX_MY_IPS` / `RODATA_MAX_MY_IP6S` (4) | `unroll` |
 
@@ -167,7 +167,7 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 |---|---|---|---|
 | **热路径主流程、包头解析与轻量原语** | `__always_inline` | `xdp_prog_eval`、`prefilter_*`（`prefilter_ndp` 除外）、`check_allow_guards`、`process_rule`、`is_trusted_src4`、`is_trusted_src6_inline`、`block_active`、`rl_exceeds` | 每包必经、需要操作 `data`/`data_end` 包指针、依赖 `.rodata.cfg` 常量折叠，或自身栈占用 ≤16 B 时优先内联，避免 32 B 帧对齐与调用开销 |
 | **大临时键 / 上下文隔离** | `__noinline`（标量/定长指针优先全局） | `allow_cache_check4/6`、`allow_cache_insert4/6`（全局）；`prefilter_ndp`、`lookup_inbound_tcp4/6`、`has_inbound_udp_sock4/6`、`lookup_outbound_sk4/6`、`outbound_log_cache_check4/6`、`tcp_inspect_syn_options`、`lru_insert_rate_entry`（`static`） | 函数内部需要构造较大栈结构体（如 40 B `bpf_sock_tuple`、64–88 B `allow_key6_t` 帧）或执行冷路径 LRU 插入时标 `__noinline`，避免把 `xdp_prog_main` 主栈帧撑爆；参数仅为标量/定长指针时去掉 `static`（加空指针守卫）让验证器仅验一次 |
-| **多点复用的慢路径** | 全局 `__noinline` / `static __noinline` | `block_src4/6_with_log`、`abuse_score4/6`、`abuse_ban4/6`、`port_scan_strike4/6`（全局）；`outbound_allow_ip_touch4/6`、`claim_udp_ban`、`rollback_udp_ban`（`static`） | 在多个阶段被重复调用的慢路径应抽成 `__noinline` 避免指令与栈槽多份展开；参数超过 5 个时做位打包或传指针，纯标量/定长指针签名优先全局 `__noinline` 控制验证复杂度 |
+| **多点复用的慢路径** | 全局 `__noinline` / `static __noinline` | `block_src4/6_with_log`（同时开启 `ENABLE_FILTERS` 与 `ENABLE_FILTER_LOGGING` 时全局，否则 `static`）、`abuse_score4/6`、`abuse_ban4/6`、`port_scan_strike4/6`（全局）；`outbound_allow_ip_touch4/6`、`claim_udp_ban`、`rollback_udp_ban`（`static`） | 在多个阶段被重复调用的慢路径应抽成 `__noinline` 避免指令与栈槽多份展开；参数超过 5 个时做位打包或传指针，纯标量/定长指针签名优先全局 `__noinline` 控制验证复杂度 |
 | **非对称协议族与叶子查表** | `__noinline`（叶节点） | `*_global_rl_check`（0 B）、`is_non_blockable_src6`（16 B）、`check_ip6_range_drop` / `is_trusted_src6`（24 B）（全局）；`PORT_LOOKUP`（0 B）、`ban_escalate_commit`（0 B）、`ban_escalate_compute`（4 B）、`pps_rl_lru_check`（24 B）（`static`） | 适合零栈或极低栈的叶子查表/阶梯计算/IPv6 比对函数；但不要盲目认为拆分一定省栈（`is_non_blockable_src4` 刻意保持 `__always_inline`，因拆分 IPv4 反而推高 Clang 19 峰值栈） |
 
 **实测栈深示例（`BPF_CPU=v4`、Linux 6.18、Clang 19、`MEM_TIER=1g`）** — 具体栈帧取决于编译器、内核和构建选项，请按[测试指南](testing.md)实测部署对象。
@@ -192,7 +192,7 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 
 用户态解析配置并准备策略表。BPF 解析报文、读取策略并更新运行状态。
 
-* **内核态 BPF（`src/xdp/`）**：报文边界校验、无状态 L2–L4 前置过滤、内核 socket 查询、无锁读取 `BPF_F_RDONLY_PROG` 策略表（`map_filters`、`map_policy`、`map_trusted_ip*`、`map_range_drop*`、`map_abuse_cfg`、`map_sockops_active`、`map_arp_enabled`、`map_ndp_enabled`、`map_my_ip*`、`.rodata.cfg`）、Per-CPU 统计、原子 1 秒限速窗口，以及慢路径上的自动封禁/缓存/ringbuf 写入。
+* **内核态 BPF（`src/xdp/`）**：报文边界校验、无状态 L2–L4 前置过滤、内核 socket 查询、无锁读取 `BPF_F_RDONLY_PROG` 策略表（`map_filters`、`map_policy`、`map_trusted_ip*`、`map_range_drop*`、`map_abuse_cfg2`、`map_sockops_active`、`map_arp_enabled`、`map_ndp_enabled`、`map_my_ip*`、`.rodata.cfg`）、Per-CPU 统计、原子 1 秒限速窗口，以及慢路径上的自动封禁/缓存/ringbuf 写入。
 * **用户态 Loader 与 CLI（`src/loader/`、`src/rule_add/`、`src/rule_del/`）**：`libconfig` 解析与原子写盘、4 级配置审计（`audit.c`）、`/proc/net/{tcp,udp}{,6}` 监听扫描与 sysctl 校验（`prog.c`、`helpers.c`）、死规则剪枝、离线双 bank 编译与原子翻代、`map_trusted_ip*` / `map_range_drop*` / `map_my_ip*` 差异同步、自适应封禁 GC 与持久化快照。
 
 ## 全量反向索引
@@ -326,8 +326,6 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 | `cache_flow_over_limit` | [rate_limits.h](../../src/common/rate_limits.h) | 1 | `xdp_prog_eval` |
 | `cache_ip_over_limit` | [rate_limits.h](../../src/common/rate_limits.h) | 1 | `xdp_prog_eval` |
 | `abuse_pack_ban_hist` | [types.h](../../src/common/types.h) | 1 | `ban_escalate_commit` |
-| `abuse_ban_level` | [types.h](../../src/common/types.h) | 1 | `ban_escalate_compute` |
-| `abuse_ban_end_tick` | [types.h](../../src/common/types.h) | 1 | `ban_escalate_compute` |
 | `xdp_prog_eval` | [prog.c](../../src/xdp/prog.c) | 1 | `xdp_prog_main` |
 | `revoke_banned_peer` | [block.h](../../src/xdp/utils/block.h) | 1 | `install_auto_block` |
 | `abuse_score4` | [block.h](../../src/xdp/utils/block.h) | 1 | `abuse_drop` |

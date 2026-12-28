@@ -154,7 +154,8 @@ filters = (
 | `ENABLE_IP_RANGE_DROP` | 开启 | 开启 Stage 2 静态 IPv4/IPv6 CIDR 拦截树（`ip_drop_ranges`；空表内存与查表开销极低）。 |
 | `ALLOW_CACHE_MAX_*` 与 `OUTBOUND_UDP_UNCONN_*` | 100–240 Mbps | 入站缓存与未连接出站 UDP 的软/硬带宽上限（1G 口跑高速代理可按需调高）。 |
 | `ABUSE_WEIGHT_HALF_SYN` / `ABUSE_WEIGHT_EMPTY_CONN` / `ABUSE_EMPTY_CONN_MAX_ACKED` | `2` / `2` / `16` | 微调 `sock_ops` 半连接与空连/短回包断连计分。 |
-| `BAN_ESCALATE_MAX_LEVEL` / `BAN_ESCALATE_SHIFT` / `BAN_ESCALATE_DECAY_HOURS` / `BAN_ESCALATE_MAX_HOURS` | 随档位对齐（`balanced`：`4` / `2` / `24` / `72`） | 自动封禁阶梯递增与安静期惰性递减的编译期默认值（将 `BAN_ESCALATE_MAX_LEVEL` 设为 `0` 可关闭；配置 `abuse_profile` 时按档位热覆盖）。 |
+| `ABUSE_STRIKE_WINDOW_SEC` | 随档位对齐（`balanced`：`60`） | 异常积分窗口秒数（合法范围 `1–4,294,967`，不允许 `0`）。 |
+| `BAN_ESCALATE_MAX_LEVEL` / `BAN_ESCALATE_SHIFT` / `BAN_ESCALATE_DECAY_HOURS` / `BAN_ESCALATE_MAX_HOURS` | 随档位对齐（`balanced`：`4` / `2` / `24` / `72`） | 自动封禁阶梯递增与安静期惰性递减的编译期默认值：`MAX_LEVEL` `0–15`（`0` 关闭阶梯）、`SHIFT` `0–15`（`0` 关闭阶梯）、`DECAY_HOURS` `0–255`（`0` 禁用静默衰减）、`MAX_HOURS` `0–65535`（`0` 仅保留系统硬上限 `XDP_MAX_BLOCK_TIME = 16,777,215` 秒）；配置 `abuse_profile` 时按档位热覆盖。 |
 | `ENABLE_PERCPU_LRU` | 关闭 | 按 CPU 独立计速（`BPF_F_NO_COMMON_LRU`），跨核合计可高于单个阈值，值存储随可能 CPU 数增加；单 RX 队列虚拟网卡（如 `ethtool -l` 显示单队列）通常不建议开启，否则不仅为闲置核白白预分配内存，还会将活跃核可用 LRU 容量按核数缩水。授权、封禁、扫描、异常积分与出站日志去重仍共享。 |
 
 ## 内置自动策略与默认值设计理念
@@ -185,7 +186,7 @@ filters = (
 ### 自动联动、自适应与日志输出机制
 
 * **出站临时端口与 sysctl 自动配置（`xdpfw-port-tune`，默认开启）**：`make install` 在 `AUTO_TUNE_SYSCTL=1` 且启用 `ENABLE_OUTBOUND_BYPASS` 时，会自动从编译配置中提取 `OUTBOUND_PORT_MIN..MAX`、`OUTBOUND_TCP_TIMESTAMPS` 和 `OUTBOUND_TCP_TW_REUSE` 写入 `/usr/bin/xdpfw-port-tune`，立即生效并原子持久化到 `/etc/sysctl.d/99-xdpfw.conf`；同时 `xdpfw.service` 通过 `ExecStartPre=/usr/bin/xdpfw-port-tune` 在每次启动前兜底自检（也可随时运行 `sudo make tune-sysctl`）。如需关闭交由外部运维工具管理：可在安装时传 `make install AUTO_TUNE_SYSCTL=0`，或在 `/etc/xdpfw/port-tune.conf` 中写 `ENABLED=0`，或通过 `systemctl edit xdpfw` 添加 `Environment="XDPFW_AUTO_TUNE_SYSCTL=0"`。
-* **`abuse_profile` 自动联动**：热切换 `abuse_profile` 实时更新 `map_abuse_cfg`，并同步联动 `PORT_SCAN` 与 `JUNK` 基准封禁时长以及自动封禁阶梯上限与安静衰减周期（`JUNK` 联动需同时开启 `ENABLE_ABUSE_STRIKES` 且 TCP 满足 `JUNK_FILTER_BLOCK_TIME > 0` / UDP 满足 `UDP_JUNK_BLOCK_TIME > 0`（默认 `UDP_JUNK_BLOCK_TIME = 0`）；突发限速类保持独立 `300s` 基准，Stage 7 显式规则 `block_time` 不参与阶梯递增）。热切换为更严格档位（阈值下调，如 `relaxed`/`balanced` → `strict`）时，loader 会先清空 `map_abuse`/`map_abuse6` 存量积分再下发新阈值，避免已有低分来源瞬间被误封。
+* **`abuse_profile` 自动联动**：热切换 `abuse_profile` 实时更新 `map_abuse_cfg2`（显式指定时使用对应预设的完整参数，未指定时沿用编译期默认配置），并同步联动 `PORT_SCAN` 与启用封禁的 `JUNK` 基准封禁时长以及自动封禁阶梯上限与安静衰减周期（`JUNK` 联动需同时开启 `ENABLE_ABUSE_STRIKES` 且 TCP 满足 `JUNK_FILTER_BLOCK_TIME > 0` / UDP 满足 `UDP_JUNK_BLOCK_TIME > 0`（默认 `UDP_JUNK_BLOCK_TIME = 0`）；突发限速类保留独立 `300s` 基准并同样参与自动阶梯，Stage 7 显式规则 `block_time` 不参与阶梯递增）。热切换为更严格档位（阈值下调，如 `relaxed`/`balanced` → `strict`）时，loader 会先清空 `map_abuse`/`map_abuse6` 存量积分再下发新阈值，避免已有低分来源瞬间被误封。
 * **`ENABLE_SOCKOPS` 自动汇总**：只要 `ENABLE_ABUSE_HALF_SYN`、`ENABLE_ABUSE_EMPTY_CONN` 或 `ENABLE_OUTBOUND_ALLOW_IP_SHIELD` 任一开启，即会自动编译并尝试挂载 `xdpfw_sockops`（挂载失败请查看启动日志）。两项异常计分均要求对应权重大于 0 且 `ABUSE_STRIKE_THRESHOLD >= 2`（半连接计分另需 `ENABLE_TCP_INBOUND_SOCK_CHECK` 与 `ENABLE_ALLOW_CACHE`）；阈值设为 `0` 会关闭计分，设为 `1` 则无法通过编译。
 * **XDP 挂载模式自动回退**：默认先试 `DRV/native`，失败自动回退 `SKB/generic` 并通过 `log_msg()` 记录真实 errno；卸载时严格按每张网卡实际记录的模式执行。
 * **IPv6 `fe80::` 自动补全**：`my_ip6s` 非空且有空位时自动补入目标网卡的链路本地地址（不参与手填地址匹配校验）。

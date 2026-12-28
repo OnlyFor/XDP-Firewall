@@ -165,7 +165,23 @@ Stage 4 将回显与错误/PMTUD 的全局预算分开。Stage 7 执行动态规
 | `balanced`（均衡，默认） | 10 | 60 s | 1,800 s（30 分钟） | `×4`（`30m → 2h → 8h → 32h → 3d`，封顶 `72h`；每安静 `24h` 降 1 级） |
 | `strict`（严格） | 6 | 120 s | 3,600 s（1 小时） | `×4`（`1h → 4h → 16h → 64h → 7d`，封顶 `168h`；每安静 `24h` 降 1 级） |
 
-热切换 `abuse_profile` 保留已有封禁。当向更严格档位切换（阈值下调，如 `relaxed`/`balanced` → `strict`）时，loader 会在规则提交成功后、下发新阈值前先清空 `map_abuse`/`map_abuse6`，避免存量低分来源瞬间被误封；保持或放宽阈值时则保留存量积分与旧窗口（例如 `strict` 切回 `relaxed` 沿用 120s 窗口）。在启用异常积分（`ENABLE_ABUSE_STRIKES`）且对应封禁开启时，新档位也会同步决定后续 `PORT_SCAN` 与 `JUNK` 的基础封禁时长，并驱动自动封禁阶梯递增（复用 `map_abuse`/`map_abuse6` 的高 16 位存储 `ban_level` 与 10 分钟粒度的 `ban_end_tick`，零新增 Map 内存；不再来的 IP 随 LRU 自然淘汰，手动解封会同步归零，启用 `preserve_blocks` 重启恢复时按剩余时长自动反推高阶 `level`；手写 Stage 7 `FILTER_DROP` 仍严格按配置的 `block_time` 执行）。
+热切换 `abuse_profile` 保留已有封禁。当向更严格档位切换（阈值下调，如 `relaxed`/`balanced` → `strict`）时，loader 会在规则提交成功后、下发新阈值前先清空 `map_abuse`/`map_abuse6`，避免存量低分来源瞬间被误封；保持或放宽阈值时则保留存量积分与旧窗口（例如 `strict` 切回 `relaxed` 沿用 120s 窗口）。在启用异常积分（`ENABLE_ABUSE_STRIKES`）且对应封禁开启时，新档位也会同步决定后续 `PORT_SCAN` 与 `JUNK` 的基础封禁时长，并驱动 IPv4（`map_abuse`）与 IPv6（`map_abuse6`）各自的自动封禁阶梯递增。每条 40 字节 `abuse_state_t` 内使用独立的 32 位 `ban_hist` 保存 4 位下一次封禁等级与 28 位单调时间封禁截止刻度（每刻度 10 分钟，独立于当前异常积分窗口），静默衰减自上一次封禁到期开始计算；各自动封禁原因共享该阶梯历史，而 Stage 7 显式 `FILTER_DROP` 规则保持自定义的 `block_time`。
+
+| 事件 | 积分 | 阶梯历史（`ban_hist`） |
+|---|---|---|
+| 积分窗口到期 | 重置 | 保留 |
+| SYN / 空连接退款 | 对应减少 | 保留 |
+| `ABUSE_STRIKE` 成功封禁 | 清除 | 更新并保留 |
+| 已有封禁覆盖当前请求（`BLOCK_ALREADY_APPLIED`） | 清除对应 `ABUSE_STRIKE` 积分 | 不额外升级 |
+| 封禁写入失败 | 保留 | 不升级 |
+| 手动解封（`xdpfw-del -m 2`） | 删除 | 删除 |
+| 普通规则热更新 | 保留 | 保留 |
+| 收紧 `abuse_profile` 阈值 | 清除 | 清除 |
+| 放宽 `abuse_profile` 阈值 | 保留 | 保留 |
+| LRU 淘汰 | 丢失 | 丢失 |
+| 服务重启 | 不恢复 | 根据恢复的长期封禁近似重建 |
+
+`preserve_blocks` 不持久化完整的异常积分和阶梯历史，启动时仅根据恢复的临时封禁剩余时长近似推断初始等级。
 
 ### 计分与屏蔽/豁免总表
 
@@ -184,7 +200,7 @@ Stage 4 将回显与错误/PMTUD 的全局预算分开。Stage 7 执行动态规
   * 短回复和健康检查也可能满足条件。回调无法识别具体应用层拒绝原因。设 `ABUSE_EMPTY_CONN_MAX_ACKED=0` 仅统计零接收断连，或设 `ABUSE_WEIGHT_EMPTY_CONN=0` 关闭断连计分。`bytes_received` 表示本机 socket 收到的数据量，`bytes_acked` 表示本机发出且已被对端确认的数据量。即使客户端发来请求，连接仍可能满足短回复条件。调参前应核对正常响应大小和探测行为。
 * **主动出站护盾预热（`BPF_SOCK_OPS_ACTIVE_ESTABLISHED_CB`）**：本机主动建连成功时顺手刷新对端 `outbound` 护盾。
 
-异常积分不逐点打日志，每个包仅对应一个最终判决（例如在默认 `balanced` 档位下，来自可计分新源在同一窗口内的 4 个非法 QUIC 包，前 3 个在 UDP 层记 `QUIC_INVALID`，第 4 个成功升级封禁时在 FILTER 层记 `ABUSE_STRIKE`；写入失败则进入 250 ms 退避记 `ABUSE_STRIKE_FAILED`）。
+异常积分不逐点打日志，每个包仅对应一个最终判决（例如在默认 `balanced` 档位下，来自可计分新源在同一窗口内的 4 个非法 QUIC 包，前 3 个在 UDP 层记 `QUIC_INVALID`，第 4 个成功升级封禁时在 FILTER 层记 `ABUSE_STRIKE`；写入失败则进入至少 250 ms、受毫秒量化影响小于 251 ms 的退避并记 `ABUSE_STRIKE_FAILED`）。
 
 ### `block_time` / `allow_time` 交互矩阵
 
@@ -207,7 +223,7 @@ Stage 4 将回显与错误/PMTUD 的全局预算分开。Stage 7 执行动态规
 
 默认端口扫描策略在 600 秒窗口内检测到未受信且可封禁的源 IP 访问 3 个不同的可计分目的端口时忽略双盾并尝试封禁 1,800 秒（随 `abuse_profile` 联动）。计数器仅记录最近 2 个计分端口，因此重复访问单个端口或在 2 个端口间交替不会触发封禁；ALLOW 路径上探测未监听端口也会计分，且 TCP 与 UDP 共享同一目的端口历史。扫描封禁在 FILTER 层使用 `PORT_SCAN` / `PORT_SCAN_FAILED`（写入失败同样进入 250 ms 退避）。即使提高阈值也只记两个端口。达到阈值后，符合条件的重复端口也可在退避结束后触发重试。
 
-端口扫描表与综合异常积分表按协议族分属独立 LRU Map：LRU 淘汰可能丢弃未达阈值的中间分；多核并发计分可能存在轻微竞态；成功升级封禁时会清空自身积分。普通规则重载不重置积分表（仅 `abuse_profile` 阈值收紧时清空 `map_abuse`/`map_abuse6`），封禁快照也不持久化未达阈值的积分。
+端口扫描表与综合异常积分表按协议族分属独立 LRU Map：LRU 淘汰可能丢弃未达阈值的中间分与阶梯历史；多核并发计分可能存在轻微竞态；成功升级 `ABUSE_STRIKE` 封禁时会清空积分并保留 `ban_hist`（若无阶梯历史则删除条目）。普通规则重载不重置积分表（仅 `abuse_profile` 阈值收紧时清空 `map_abuse`/`map_abuse6`），封禁快照也不持久化完整积分与阶梯历史。
 
 命中活跃封禁的报文在规则表之前直接丢弃且不刷新截止时间。并发自动封禁请求只保留更长的截止时间或已有永久封禁，而手动封禁可缩短或覆盖二者；封禁过期后，在 GC 清理旧条目之前新的违规即可开启下一轮封禁。
 

@@ -61,7 +61,7 @@ Use this table to diagnose and tune legitimate Web, proxy, VPN, or container tra
 
 ### Upgrading
 
-Rebuild and install `xdpfw`, `xdpfw-add`, `xdpfw-del` and `xdp_prog.o` together, then restart the service. The loader and CLI validate pinned map ABI sizes on open.
+Rebuild and install `xdpfw`, `xdpfw-add`, `xdpfw-del` and `xdp_prog.o` together, then restart the service. The loader and CLI validate pinned map ABI sizes on open. On startup the service creates fresh runtime abuse maps (`map_abuse_cfg2` catches mismatched loader/BPF builds), while saved ban snapshots (`preserve_blocks`) remain compatible. `map_abuse` and `map_abuse6` keep the same names and 40-byte value size, but their internal field layout (`retry_left_ms` + `ban_hist`) changed—any external tool reading raw map bytes directly must update its struct parser.
 
 `make install` preserves existing `/etc/systemd/system/xdpfw.service` and `/etc/logrotate.d/xdpfw` and warns when they differ from [`other/xdpfw.service`](../other/xdpfw.service) or [`other/xdpfw.logrotate`](../other/xdpfw.logrotate) (pass `sudo make install FORCE_UNIT=1` to overwrite the systemd unit explicitly). After updating the systemd unit, run `systemctl daemon-reload` before restarting.
 

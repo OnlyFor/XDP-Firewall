@@ -173,5 +173,5 @@ All reason display names map 1:1 to `XDP_REASON_TABLE` in [`src/common/reasons.h
 | `FILTER_SHIELDED` | Dropped by a Stage 7 `block_time > 0` DROP rule on an outbound ephemeral port for an outbound-shielded source (dropped without banning). |
 | `FILTER_BLOCK_FAILED` | Stage 7 DROP rule attempted a ban write that failed (guard busy / map full). |
 | `PORT_SCAN` / `PORT_SCAN_FAILED` | Escalated to ban by cross-protocol `PORT_SCAN` (or failed ban write, 250 ms retry backoff). Under single-verdict accounting, the triggering packet is counted here rather than in per-rule `FILTER_DROP`. |
-| `ABUSE_STRIKE` / `ABUSE_STRIKE_FAILED` | Escalated to ban by composite `map_abuse` score (or failed ban write, 250 ms retry backoff). |
+| `ABUSE_STRIKE` / `ABUSE_STRIKE_FAILED` | Escalated to ban by composite `map_abuse` score (or failed ban write, retry backoff at least 250 ms and less than 251 ms; automatic ban logs record the actual escalated duration). |
 | `POLICY_SWITCH` | Packet encountered an atomic `map_policy` generation flip mid-scan and was safely dropped without mixing rule banks. |
