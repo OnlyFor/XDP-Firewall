@@ -305,9 +305,9 @@ static __noinline int prefilter_ndp(
     else
     {
         // RFC 4861 §7.1.2: NA (136) must not use unspecified source address ::.
-        u128 saddr;
-        memcpy(&saddr, iph6->saddr.in6_u.u6_addr32, sizeof(saddr));
-        if (unlikely(l4_len < 24 || (void *)icmp6_hdr + 24 > data_end || (type == 136 && saddr == 0)))
+        const u32 *src = iph6->saddr.in6_u.u6_addr32;
+        if (unlikely(l4_len < 24 || (void *)icmp6_hdr + 24 > data_end ||
+                     (type == 136 && !(src[0] | src[1] | src[2] | src[3]))))
         {
             return drop_with_reason(stats, XDP_REASON_DROP_NDP_INVALID);
         }

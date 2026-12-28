@@ -1363,7 +1363,7 @@ int main(void)
 
 #if defined(ENABLE_NDP_FILTER) && defined(ENABLE_IPV6)
     {
-        // Stage 4 NDP parity with ARP: valid NDP (134 RA / 135 NS for my_ip6 / 136 NA)
+        // Stage 1 NDP parity with ARP: valid NDP (134 RA / 135 NS for my_ip6 / 136 NA)
         // immediately XDP_PASSes with ALLOW_NDP (immune to Stage 7 catch-all DROP/ban),
         // non-my-IP NS drops with DROP_NDP_FILTER, and malformed NDP drops with DROP_NDP_INVALID.
         xdp_rodata_cfg_t saved_rodata = xdp_rodata_cfg;
@@ -1460,6 +1460,15 @@ int main(void)
         assert(run(ndp_pkt, ndp_len) == XDP_DROP);
         assert(counters.cnt[XDP_REASON_DROP_NDP_INVALID] == prev_ndp_inv + 6);
 
+        // Each 32-bit word alone makes the NA source nonzero.
+        for (int i = 0; i < 4; i++)
+        {
+            ndp_ip6->saddr.s6_addr32[i] = htonl(2);
+            assert(run(ndp_pkt, ndp_len) == XDP_PASS);
+            ndp_ip6->saddr.s6_addr32[i] = 0;
+        }
+
+        assert(counters.cnt[XDP_REASON_ALLOW_NDP] == prev_allow_ndp + 8);
         // When rodata overflows, match the full NS target against the fallback map.
         ndp_h->icmp6_type = 135;
         xdp_rodata_cfg.my_ip6_overflow = 1;
@@ -1487,7 +1496,7 @@ int main(void)
         expires = mock_time_ns + 60ULL * NANO_TO_SEC;
         ndp_h->icmp6_type = 135;
         assert(run(ndp_pkt, ndp_len) == XDP_PASS);
-        assert(counters.cnt[XDP_REASON_ALLOW_NDP] == prev_allow_ndp + 6);
+        assert(counters.cnt[XDP_REASON_ALLOW_NDP] == prev_allow_ndp + 10);
         u64 prev_blk_ndp = counters.cnt[XDP_REASON_DROP_BLOCK_MAP];
         ndp_h->icmp6_type = 128;
         assert(run(ndp_pkt, ndp_len) == XDP_DROP);
