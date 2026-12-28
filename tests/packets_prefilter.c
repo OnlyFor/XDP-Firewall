@@ -306,6 +306,28 @@ int main(void)
             xdp_rodata_cfg.my_ips[i] = htonl(0xcb007101u + i);
         }
 
+        // Raw wire bytes exercise the ARP layout independently of struct arphdr.
+        _Alignas(2) u8 arp[42] = {
+            [12] = 0x08, 0x06, 0, 1, 0x08, 0, 6, 4, 0, 1,
+            [28] = 192, 0, 2, 1, [38] = 203, 0, 113, 1
+        };
+        assert(run(arp, sizeof(arp)) == XDP_PASS);
+        arp[21] = 2;
+        assert(run(arp, sizeof(arp)) == XDP_PASS);
+        u64 invalid = counters.cnt[XDP_REASON_DROP_ARP_INVALID];
+        assert(run(arp, sizeof(arp) - 1) == XDP_DROP);
+        arp[21] = 3;
+        assert(run(arp, sizeof(arp)) == XDP_DROP);
+        assert(counters.cnt[XDP_REASON_DROP_ARP_INVALID] == invalid + 2);
+        arp[21] = 1;
+        arp[41] = 0x99;
+        u64 filtered = counters.cnt[XDP_REASON_DROP_ARP_FILTER];
+        assert(run(arp, sizeof(arp)) == XDP_DROP);
+        arp[41] = 1;
+        memcpy(arp + 28, arp + 38, 4);
+        assert(run(arp, sizeof(arp)) == XDP_DROP);
+        assert(counters.cnt[XDP_REASON_DROP_ARP_FILTER] == filtered + 2);
+
         ip->saddr = htonl(0xc0000201);
         ip->daddr = xdp_rodata_cfg.my_ips[0];
         assert(run(packet, udp4_len) == XDP_PASS);

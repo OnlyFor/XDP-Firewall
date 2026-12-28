@@ -18,13 +18,18 @@
 // Define minimal ARP structures locally to avoid pulling <linux/if_arp.h> (arpreq depends on <sys/socket.h>, unavailable under -target bpf).
 #define ARPHRD_ETHER 1
 
+// The 14-byte Ethernet header preserves 16-bit alignment for native halfword loads.
 struct arphdr {
     __be16 ar_hrd;
     __be16 ar_pro;
     u8      ar_hln;
     u8      ar_pln;
     __be16 ar_op;
-} __attribute__((packed));
+};
+_Static_assert(sizeof(struct arphdr) == 8 && __builtin_offsetof(struct arphdr, ar_op) == 6,
+               "ARP header must match the wire layout");
+_Static_assert(_Alignof(struct arphdr) == 2 && sizeof(struct ethhdr) % _Alignof(struct arphdr) == 0,
+               "ARP header must remain halfword-aligned after Ethernet");
 #endif
 
 // =========================================================================
