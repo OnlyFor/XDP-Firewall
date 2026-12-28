@@ -12,6 +12,11 @@
 #define STATS_DROPS_DETAIL_BUF  (2048U + STATS_FILTER_DETAIL_BUF)
 #define STATS_LINE_BUF          (3072U + 2U * STATS_FILTER_DETAIL_BUF)
 
+// Fixed fields and list prefixes, then ",NAME:u64" and ",#u32:u64" at full width.
+#define ROLLUP_REASON_SIZE(name, cat, layer, str) + sizeof(str) + 21U
+enum { ROLLUP_LINE_BUF = 640U + 33U * STATS_FILTER_TOP_N XDP_REASON_TABLE(ROLLUP_REASON_SIZE) };
+#undef ROLLUP_REASON_SIZE
+
 enum { BAN_BUSY, BAN_FULL, BAN_ERROR_COUNT, BAN_APPLIED, BAN_CANCELLED, LOG_DROPPED, BAN_COUNTERS };
 
 typedef struct
@@ -961,7 +966,7 @@ int stats_rollup_flush(int state_dir, int map_stats, int map_filter_stats, int m
 
     double cap_pct = ban_capacity > 0 ? ((double)active_bans * 100.0 / (double)ban_capacity) : 0.0;
 
-    char line[STATS_LINE_BUF];
+    char line[ROLLUP_LINE_BUF];
     size_t len = 0;
     buf_appendf(line, sizeof(line), &len,
                 "%s[ROLLUP] dur_s=%llu pass=%llu drop=%llu rx_pass_b=%llu rx_drop_b=%llu "
@@ -977,15 +982,21 @@ int stats_rollup_flush(int state_dir, int map_stats, int map_filter_stats, int m
                 (unsigned long long)delta[BAN_ERROR_COUNT], (unsigned long long)delta[BAN_CANCELLED],
                 (unsigned long long)delta[LOG_DROPPED]);
 
-    int first = 1;
-    for (int r = XDP_REASON_NONE + 1; r < XDP_REASON_MAX; r++)
+    static const char *const labels[] = {
+        [STAT_CAT_ALLOW] = " allows=", [STAT_CAT_PASS] = " passes=", [STAT_CAT_DROP] = " drops="
+    };
+    for (stat_cat_t cat = STAT_CAT_ALLOW; cat <= STAT_CAT_DROP; cat++)
     {
-        if (d_cnt[r] == 0) continue;
-        const xdp_reason_meta_t *meta = xdp_reason_get_meta(r);
-        if (meta->cat != STAT_CAT_DROP) continue;
-        buf_appendf(line, sizeof(line), &len, "%s%s:%llu",
-                    first ? " drops=" : ",", meta->name, (unsigned long long)d_cnt[r]);
-        first = 0;
+        const char *sep = labels[cat];
+        for (int r = XDP_REASON_NONE + 1; r < XDP_REASON_MAX; r++)
+        {
+            if (!d_cnt[r]) continue;
+            const xdp_reason_meta_t *meta = xdp_reason_get_meta(r);
+            if (meta->cat != cat) continue;
+            buf_appendf(line, sizeof(line), &len, "%s%s:%llu",
+                        sep, meta->name, (unsigned long long)d_cnt[r]);
+            sep = ",";
+        }
     }
 
 #if defined(ENABLE_FILTERS) && (STATS_FILTER_TOP_N > 0)

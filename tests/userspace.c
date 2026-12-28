@@ -50,6 +50,7 @@ static lpm_trie_key_t range_key;
 static u64 mock_extra_drop = 0, mock_busy = 0, mock_full, mock_error, mock_applied, mock_cancelled, mock_log_dropped;
 static u64 mock_filter_allow_extra = 0, mock_filter_drop = 0, mock_filter_shielded = 0;
 static u64 mock_pass_bytes = 0, mock_drop_bytes = 0;
+static u64 mock_reason_delta[XDP_REASON_MAX];
 static filter_stats_t mock_filter_stats[2 * MAX_FILTERS];
 static int mock_rb_queued = 0;
 static int mock_rb_epfd = -1;
@@ -172,6 +173,8 @@ int bpf_map_lookup_elem(int fd, const void *key, void *value)
         stats[i].cnt[XDP_REASON_PASS_DEFAULT_TCP] = 2;
         stats[i].cnt[XDP_REASON_PASS_TCP_ORPHAN_ACK] = 1;
     }
+    for (int r = 1; r < XDP_REASON_MAX; r++)
+        stats[0].cnt[r] += mock_reason_delta[r];
     return 0;
 }
 
@@ -1756,6 +1759,9 @@ static void test_stats_runtime_and_rollup(void)
     mock_cancelled += 4;
     mock_log_dropped += 5;
     mock_extra_drop += 5;
+    mock_reason_delta[XDP_REASON_ALLOW_OUTBOUND_UNCONN] = 7;
+    mock_reason_delta[XDP_REASON_ALLOW_FILTER] = 3;
+    mock_reason_delta[XDP_REASON_PASS_TCP_ORPHAN_ACK] = 2;
     mock_filter_drop += 3;
     mock_filter_stats[7].drop += 3;
     assert(stats_rollup_flush(dfd, 3, 5, 4, possible_cpus, 142, 16384, 1) == 0);
@@ -1768,8 +1774,9 @@ static void test_stats_runtime_and_rollup(void)
     assert(memchr(buf, '\n', (size_t)jn) == buf + jn - 1);
     assert(buf[0] == '[' && strstr(buf, "][ROLLUP] dur_s=") != NULL);
     assert(strstr(buf, " bans_active=142 bans_applied=0 ban_cap_pct=0.9") != NULL);
-    assert(strstr(buf, "TCP_JUNK_PORT:5") != NULL);
-    assert(strstr(buf, " top_drop=#8:3\n") != NULL);
+    assert(strstr(buf, " pass=12 drop=8 "));
+    assert(strstr(buf, " allows=OUTBOUND_UNCONN:7,FILTER_ALLOW:3 passes=TCP_ORPHAN_ACK:2 drops=TCP_JUNK_PORT:5"));
+    assert(STATS_FILTER_TOP_N ? strstr(buf, " top_drop=#8:3\n") != NULL : !strstr(buf, " top_drop="));
     assert(strstr(buf, " policy_generation=0 ban_busy=1 ban_full=2 ban_error=3 ban_cancelled=4 logs_dropped=5 "));
     // A new bank starts at zero, even for the same rule index.
     generation++;
@@ -1779,13 +1786,36 @@ static void test_stats_runtime_and_rollup(void)
     memset(buf, 0, sizeof(buf));
     assert(read(jfd, buf, sizeof(buf) - 1) > 0);
     assert(strstr(buf, " policy_generation=1 ban_busy=0 ban_full=0 ban_error=0 ban_cancelled=0 logs_dropped=1"));
-    assert(strstr(buf, " top_drop=#8:9\n"));
+    assert(STATS_FILTER_TOP_N ? strstr(buf, " top_drop=#8:9\n") != NULL : !strstr(buf, " top_drop="));
+    assert(!strstr(buf, " allows=") && !strstr(buf, " passes="));
+    mock_reason_delta[XDP_REASON_PASS_CLOSED_PORT] = 1;
     mock_cancelled++;
     assert(!stats_rollup_flush(dfd, 3, -1, -1, possible_cpus, 0, 0, 1));
     memset(buf, 0, sizeof(buf));
     assert(read(jfd, buf, sizeof(buf) - 1) > 0);
     assert(!strstr(buf, "policy_generation=") && !strstr(buf, "top_drop="));
-    assert(strstr(buf, " ban_cancelled=1 logs_dropped=0"));
+    assert(strstr(buf, " ban_cancelled=1 logs_dropped=0 passes=CLOSED_PORT:1\n"));
+
+    // Fill every list with wide counters and check the last rule and newline survive.
+    for (int r = 1; r < XDP_REASON_MAX; r++)
+        mock_reason_delta[r] = UINT64_MAX - 10000;
+    for (int i = 0; i < STATS_FILTER_TOP_N; i++)
+        mock_filter_stats[MAX_FILTERS + i].drop = UINT64_MAX;
+    generation += 2; // Fresh generation in the same bank.
+    assert(!stats_rollup_flush(dfd, 3, 5, 4, possible_cpus, 0, 0, 1));
+    char wide[4096 + 33 * STATS_FILTER_TOP_N] = {0};
+    assert(read(jfd, wide, sizeof(wide) - 1) > 0);
+    for (int r = 1; r < XDP_REASON_MAX; r++)
+        assert(strstr(wide, xdp_reason_get_meta(r)->name));
+    if (STATS_FILTER_TOP_N)
+    {
+        char tail[64];
+        snprintf(tail, sizeof(tail), "#%u:%llu\n", (unsigned)STATS_FILTER_TOP_N, (unsigned long long)UINT64_MAX);
+        assert(strstr(wide, tail));
+    }
+    else
+        assert(!strstr(wide, " top_drop=") && wide[strlen(wide) - 1] == '\n');
+    memset(mock_reason_delta, 0, sizeof(mock_reason_delta));
     close(jfd);
     unlinkat(dfd, "stats.log", 0);
     close(dfd);
