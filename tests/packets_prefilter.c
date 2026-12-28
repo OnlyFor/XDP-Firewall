@@ -1564,7 +1564,7 @@ int main(void)
     }
 
 #ifdef ENABLE_IPV6
-    // Wire-level IPv4-mapped IPv6 addresses (::ffff:0:0/96) drop in Stage 1 as L3_MALFORMED.
+    // Stage 1 rejects mapped addresses and special destinations before fragments.
     {
         _Alignas(8) u8 m6buf[2 + sizeof(struct ethhdr) + sizeof(struct ipv6hdr) + sizeof(struct udphdr)] = {0};
         u8 *m6pkt = m6buf + 2;
@@ -1588,6 +1588,26 @@ int main(void)
         u64 prev_mal = counters.cnt[XDP_REASON_DROP_L3_MALFORMED];
         assert(run(m6pkt, m6len) == XDP_DROP);
         assert(counters.cnt[XDP_REASON_DROP_L3_MALFORMED] == prev_mal + 1);
+
+        mip6->nexthdr = IPPROTO_FRAGMENT;
+        struct in6_addr mapped = mip6->saddr;
+        mip6->saddr = mip6->daddr;
+        mip6->daddr = mapped;
+        assert(run(m6pkt, m6len) == XDP_DROP);
+        memset(&mip6->daddr, 0, sizeof(mip6->daddr));
+        assert(run(m6pkt, m6len) == XDP_DROP); // ::
+        mip6->daddr.s6_addr32[3] = htonl(1);
+        assert(run(m6pkt, m6len) == XDP_DROP); // ::1
+        assert(counters.cnt[XDP_REASON_DROP_L3_MALFORMED] == prev_mal + 4);
+
+        // ::2 and an address with only the second word set must reach the fragment check.
+        u64 prev_frag = counters.cnt[XDP_REASON_DROP_L3_FRAG];
+        mip6->daddr.s6_addr32[3] = htonl(2);
+        assert(run(m6pkt, m6len) == XDP_DROP);
+        mip6->daddr.s6_addr32[3] = 0;
+        mip6->daddr.s6_addr32[1] = htonl(1);
+        assert(run(m6pkt, m6len) == XDP_DROP);
+        assert(counters.cnt[XDP_REASON_DROP_L3_FRAG] == prev_frag + 2);
         filter = (filter_t){0};
     }
 #endif

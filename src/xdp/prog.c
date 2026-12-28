@@ -151,22 +151,19 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
 
         u16 plen   = ntohs(iph6->payload_len);
         u8  s6_msb = iph6->saddr.in6_u.u6_addr8[0];
-        u64 s6_hi, d6_hi;
-        __builtin_memcpy(&s6_hi, iph6->saddr.in6_u.u6_addr32, sizeof(s6_hi));
-        __builtin_memcpy(&d6_hi, iph6->daddr.in6_u.u6_addr32, sizeof(d6_hi));
+        // Test the high half in 32-bit words. Only the destination rejects ::
+        // here, since DAD can use an unspecified source.
+        const u32 *s = iph6->saddr.in6_u.u6_addr32;
+        const u32 *d = iph6->daddr.in6_u.u6_addr32;
         int is_special_v6 = 0;
-        if (unlikely(s6_hi == 0))
+        if (unlikely(!(s[0] | s[1])))
         {
-            u32 s2 = iph6->saddr.in6_u.u6_addr32[2];
-            u32 s3 = iph6->saddr.in6_u.u6_addr32[3];
-            if ((s2 == 0 && s3 == htonl(1)) || s2 == htonl(0x0000ffff))
+            if ((s[2] == 0 && s[3] == htonl(1)) || s[2] == htonl(0x0000ffff))
                 is_special_v6 = 1;
         }
-        if (unlikely(d6_hi == 0))
+        if (unlikely(!(d[0] | d[1])))
         {
-            u32 d2 = iph6->daddr.in6_u.u6_addr32[2];
-            u32 d3 = iph6->daddr.in6_u.u6_addr32[3];
-            if ((d2 == 0 && d3 == htonl(1)) || d2 == htonl(0x0000ffff))
+            if ((d[2] == 0 && (d[3] == 0 || d[3] == htonl(1))) || d[2] == htonl(0x0000ffff))
                 is_special_v6 = 1;
         }
 
@@ -174,7 +171,6 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
                         iph6->hop_limit == 0 ||
                         (u64)sizeof(struct ethhdr) + sizeof(struct ipv6hdr) + plen > buff_len ||
                         s6_msb == 0xff ||
-                        dst_ip6 == 0 ||
                         is_special_v6 ||
                         src_ip6 == dst_ip6))
         {
