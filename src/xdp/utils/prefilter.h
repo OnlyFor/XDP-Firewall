@@ -292,10 +292,10 @@ static __always_inline int prefilter_icmp6(
 
         if (type == 134)
         {
-            u8 s0 = iph6->saddr.in6_u.u6_addr8[0];
-            u8 s1 = iph6->saddr.in6_u.u6_addr8[1];
-            // RFC 4861 §4.2: Router Advertisement fixed header is 16 bytes.
-            if (unlikely(l4_len < 16 || (void *)icmp6_hdr + 16 > data_end || s0 != 0xfe || (s1 & 0xc0) != 0x80))
+            // RFC 4861 §4.2: 16-byte RA header and a link-local source (fe80::/10).
+            u16 prefix = iph6->saddr.in6_u.u6_addr16[0];
+            if (unlikely(l4_len < 16 || (void *)icmp6_hdr + 16 > data_end ||
+                         (prefix & htons(0xffc0)) != htons(0xfe80)))
             {
                 return drop_with_reason(stats, XDP_REASON_DROP_NDP_INVALID);
             }

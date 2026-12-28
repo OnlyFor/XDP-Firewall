@@ -1440,12 +1440,25 @@ int main(void)
         assert(run(ndp_pkt, sizeof(*ndp_eth) + sizeof(*ndp_ip6) + 12) == XDP_DROP);
         assert(counters.cnt[XDP_REASON_DROP_NDP_INVALID] == prev_ndp_inv + 2);
         ndp_ip6->payload_len = htons(24);
+        // Check both edges of fe80::/10 and a matching second byte under another prefix.
+        ndp_ip6->saddr.s6_addr[1] = 0xbf;
+        assert(run(ndp_pkt, ndp_len) == XDP_PASS);
+        ndp_ip6->saddr.s6_addr[1] = 0xc0;
+        assert(run(ndp_pkt, ndp_len) == XDP_DROP);
+        ndp_ip6->saddr.s6_addr[1] = 0x7f;
+        assert(run(ndp_pkt, ndp_len) == XDP_DROP);
+        ndp_ip6->saddr.s6_addr[1] = 0x80;
+        ndp_ip6->saddr.s6_addr[0] = 0xfd;
+        assert(run(ndp_pkt, ndp_len) == XDP_DROP);
+        assert(counters.cnt[XDP_REASON_ALLOW_NDP] == prev_allow_ndp + 3);
+        assert(counters.cnt[XDP_REASON_DROP_NDP_INVALID] == prev_ndp_inv + 5);
+        ndp_ip6->saddr.s6_addr[0] = 0xfe;
         ndp_h->icmp6_type = 136;
         assert(run(ndp_pkt, ndp_len) == XDP_PASS);
-        assert(counters.cnt[XDP_REASON_ALLOW_NDP] == prev_allow_ndp + 3);
+        assert(counters.cnt[XDP_REASON_ALLOW_NDP] == prev_allow_ndp + 4);
         memset(&ndp_ip6->saddr, 0, sizeof(ndp_ip6->saddr));
         assert(run(ndp_pkt, ndp_len) == XDP_DROP);
-        assert(counters.cnt[XDP_REASON_DROP_NDP_INVALID] == prev_ndp_inv + 3);
+        assert(counters.cnt[XDP_REASON_DROP_NDP_INVALID] == prev_ndp_inv + 6);
 
         // When rodata overflows, match the full NS target against the fallback map.
         ndp_h->icmp6_type = 135;
@@ -1458,7 +1471,7 @@ int main(void)
         assert(counters.cnt[XDP_REASON_DROP_NDP_FILTER] == prev_ndp_flt + 2);
         ndp_ip6->payload_len = htons(23);
         assert(run(ndp_pkt, ndp_len - 1) == XDP_DROP);
-        assert(counters.cnt[XDP_REASON_DROP_NDP_INVALID] == prev_ndp_inv + 4);
+        assert(counters.cnt[XDP_REASON_DROP_NDP_INVALID] == prev_ndp_inv + 7);
         mock_ndp_enabled_val = mock_my_ip6_enabled = 0;
 
         filter = (filter_t){0};
