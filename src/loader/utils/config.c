@@ -1594,14 +1594,25 @@ abuse_cfg_t abuse_cfg_for_profile(int profile)
 {
     switch (profile)
     {
-        case 1: return (abuse_cfg_t){.threshold = 14, .window_sec = 60, .block_time = 600};
-        case 2: return (abuse_cfg_t){.threshold = 10, .window_sec = 60, .block_time = 1800};
-        case 3: return (abuse_cfg_t){.threshold = 6, .window_sec = 120, .block_time = 3600};
+        case 1: return (abuse_cfg_t){
+            .threshold = 14, .window_sec = 60, .block_time = 600,
+            .escalate_cfg = ABUSE_ESCALATE_PACK(4, 1, 12, 6),
+        };
+        case 2: return (abuse_cfg_t){
+            .threshold = 10, .window_sec = 60, .block_time = 1800,
+            .escalate_cfg = ABUSE_ESCALATE_PACK(4, 2, 24, 72),
+        };
+        case 3: return (abuse_cfg_t){
+            .threshold = 6, .window_sec = 120, .block_time = 3600,
+            .escalate_cfg = ABUSE_ESCALATE_PACK(4, 2, 24, 168),
+        };
         default:
             return (abuse_cfg_t){
                 .threshold = ABUSE_STRIKE_THRESHOLD,
                 .window_sec = ABUSE_STRIKE_WINDOW_SEC,
                 .block_time = ABUSE_STRIKE_BLOCK_TIME,
+                .escalate_cfg = ABUSE_ESCALATE_PACK(BAN_ESCALATE_MAX_LEVEL, BAN_ESCALATE_SHIFT,
+                                                    BAN_ESCALATE_DECAY_HOURS, BAN_ESCALATE_MAX_HOURS),
             };
     }
 }

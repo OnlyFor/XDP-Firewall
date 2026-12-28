@@ -159,13 +159,13 @@ Tune `OUTBOUND_UDP_UNCONN_CONFIRM_MS` (`1–1000`), set `OUTBOUND_UDP_UNCONN_BLO
 
 The default abuse counter (`map_abuse`) is separate from the port scan counter (`map_port_scan`). It combines TCP and UDP events per source IP across ports in a fixed 60-second window starting with the first scored packet, attempting a 1,800-second source ban across services at 10 points, and supports hot-reloading via `abuse_profile` in `xdpfw.conf`:
 
-| `abuse_profile` | Threshold | Window | Ban duration |
-|---|---:|---:|---:|
-| `relaxed` | 14 | 60 s | 600 s (10 min) |
-| `balanced` (default) | 10 | 60 s | 1,800 s (30 min) |
-| `strict` | 6 | 120 s | 3,600 s (1 h) |
+| `abuse_profile` | Threshold | Window | Base ban | Escalation ladder (cap / quiet decay) |
+|---|---:|---:|---:|---|
+| `relaxed` | 14 | 60 s | 600 s (10 min) | `×2` (`10m → 20m → 40m → 80m → 2.7h`, cap `6h`; `-1` level / `12h` quiet) |
+| `balanced` (default) | 10 | 60 s | 1,800 s (30 min) | `×4` (`30m → 2h → 8h → 32h → 3d`, cap `72h`; `-1` level / `24h` quiet) |
+| `strict` | 6 | 120 s | 3,600 s (1 h) | `×4` (`1h → 4h → 16h → 64h → 7d`, cap `168h`; `-1` level / `24h` quiet) |
 
-Changing `abuse_profile` leaves active bans intact. When hot-reloading to a stricter threshold (e.g. `relaxed`/`balanced` → `strict`), the loader flushes `map_abuse`/`map_abuse6` after committing rules and before lowering the threshold so pre-existing lower-score peers are not banned immediately; keeping or relaxing the threshold retains existing score windows and tallies (for example, `strict` → `relaxed` keeps the prior 120 s window for existing entries). With `ENABLE_ABUSE_STRIKES` enabled, `abuse_profile` also sets the duration of new `PORT_SCAN` and `JUNK` bans where enabled.
+Changing `abuse_profile` leaves active bans intact. When hot-reloading to a stricter threshold (e.g. `relaxed`/`balanced` → `strict`), the loader flushes `map_abuse`/`map_abuse6` after committing rules and before lowering the threshold so pre-existing lower-score peers are not banned immediately; keeping or relaxing the threshold retains existing score windows and tallies (for example, `strict` → `relaxed` keeps the prior 120 s window for existing entries). With `ENABLE_ABUSE_STRIKES` enabled, `abuse_profile` also sets the base duration of new `PORT_SCAN` and `JUNK` bans where enabled, and drives escalating automatic ban durations stored in the upper 16 bits of `map_abuse`/`map_abuse6` (`ban_level` + 10-minute `ban_end_tick`, zero extra map memory; idle IPs evict via LRU, manual unblock resets level to `0`, and `preserve_blocks` startup restores infer initial levels from long-lived restored bans; manual Stage 7 `FILTER_DROP` rules keep their configured `block_time`).
 
 ### Scoring & Exemption Summary
 

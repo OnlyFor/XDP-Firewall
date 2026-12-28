@@ -1483,6 +1483,78 @@ int main(void)
         filter = (filter_t){0};
     }
 
+#ifdef ENABLE_ABUSE_STRIKES
+    // Escalating automatic ban duration with lazy step-wise decay (balanced: 30m -> 2h -> 8h -> 32h -> 3d, -1 lvl / 24h quiet).
+    {
+        abuse_cfg_t saved_acfg = mock_abuse_cfg;
+        mock_abuse_cfg = (abuse_cfg_t){
+            .threshold = 10, .window_sec = 60, .block_time = 1800,
+            .escalate_cfg = ABUSE_ESCALATE_PACK(4, 2, 24, 72),
+        };
+        mock_reset_abuse();
+        mock_reset_allow_ip();
+        mock_reset_trusted_ips();
+        u32 esc_src = htonl(0xCB007155U); // 203.0.113.85
+        u32 esc_dst = htonl(0xC6336401U);
+        u64 addrs = (u64)esc_src | ((u64)esc_dst << 32);
+        u64 pkt_meta = PACK_BAN_PACKET(44444, 22, IPPROTO_TCP, 60, BAN_IGNORE_SHIELD);
+        u64 reason_base = pack_ban_reason4(XDP_REASON_DROP_PORT_SCAN, 1800);
+        const u64 expected_secs[5] = {1800, 7200, 28800, 115200, 259200};
+
+        mock_time_ns = 10000ULL * NANO_TO_SEC;
+        blocked = 1;
+        for (int step = 0; step < 5; step++)
+        {
+            expires = 1;
+            assert(block_src4_with_log(addrs, mock_time_ns, pkt_meta, 0, reason_base) == BLOCK_APPLIED);
+            assert(expires == mock_time_ns + expected_secs[step] * NANO_TO_SEC);
+#if defined(ENABLE_FILTERS) && defined(ENABLE_FILTER_LOGGING)
+            assert(mock_log_event.rule_time == expected_secs[step]);
+#endif
+            // Advance just past ban expiry (0 quiet decay steps).
+            mock_time_ns = expires + 60ULL * NANO_TO_SEC;
+        }
+
+        // Window-expired abuse_strike_update must preserve ban escalation history in bits 48..63.
+        abuse_state_t *st_before = lookup(&map_abuse, &esc_src);
+        assert(st_before && abuse_ban_level(st_before->tally) == 4);
+        u64 saved_hist = st_before->tally & ABUSE_BAN_HIST_MASK;
+        assert(abuse_strike_update(&map_abuse, &esc_src, 3U, mock_time_ns) == 0);
+        abuse_state_t *st_after = lookup(&map_abuse, &esc_src);
+        assert(st_after && (st_after->tally & ABUSE_BAN_HIST_MASK) == saved_hist);
+
+        // 24h quiet after expiry decays level by 1 (4 -> 3 => 32h = 115200s).
+        mock_time_ns = expires + 24ULL * 3600ULL * NANO_TO_SEC + 600ULL * NANO_TO_SEC;
+        expires = 1;
+        assert(block_src4_with_log(addrs, mock_time_ns, pkt_meta, 0, reason_base) == BLOCK_APPLIED);
+        assert(expires == mock_time_ns + 115200ULL * NANO_TO_SEC);
+
+        // 96h+ quiet after expiry decays level all the way back to 0 (30m = 1800s).
+        mock_time_ns = expires + 100ULL * 3600ULL * NANO_TO_SEC;
+        expires = 1;
+        assert(block_src4_with_log(addrs, mock_time_ns, pkt_meta, 0, reason_base) == BLOCK_APPLIED);
+        assert(expires == mock_time_ns + 1800ULL * NANO_TO_SEC);
+
+        // Clearing map_abuse (as manual unblock xdpfw-del -m 2 does) resets level to 0 immediately.
+        mock_reset_abuse();
+        mock_time_ns = expires + 60ULL * NANO_TO_SEC;
+        expires = 1;
+        assert(block_src4_with_log(addrs, mock_time_ns, pkt_meta, 0, reason_base) == BLOCK_APPLIED);
+        assert(expires == mock_time_ns + 1800ULL * NANO_TO_SEC);
+
+        // max_level = 0 disables escalation cleanly.
+        mock_abuse_cfg = (abuse_cfg_t){.threshold = 10, .window_sec = 60, .block_time = 1800, .escalate_cfg = 0};
+        mock_time_ns = expires + 60ULL * NANO_TO_SEC;
+        expires = 1;
+        assert(block_src4_with_log(addrs, mock_time_ns, pkt_meta, 0, reason_base) == BLOCK_APPLIED);
+        assert(expires == mock_time_ns + 1800ULL * NANO_TO_SEC);
+        mock_abuse_cfg = saved_acfg;
+        blocked = 0;
+        expires = 0;
+        mock_reset_abuse();
+    }
+#endif
+
     puts("Abuse/QUIC/scan packet regression tests passed.");
     return 0;
 }

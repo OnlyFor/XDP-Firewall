@@ -581,6 +581,52 @@ static void clear_abuse_map(int fd, size_t key_size)
         memcpy(cur, next, key_size);
     }
 }
+
+// Reconstruct ban escalation levels into map_abuse* from restored long-lived
+// bans so high-tier repeat offenders retain their level across daemon restarts
+// without changing the block snapshot binary format.
+static void seed_escalated_levels_from_blocks(const int block_maps[2], const int abuse_maps[2], const abuse_cfg_t *acfg)
+{
+    u32 max_level = ABUSE_ESCALATE_MAX_LEVEL(*acfg);
+    u32 shift = ABUSE_ESCALATE_SHIFT(*acfg);
+    u64 base_sec = acfg->block_time;
+    if (!max_level || !shift || !base_sec) return;
+
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC_COARSE, &ts) != 0) return;
+    u64 now_ns = (u64)ts.tv_sec * 1000000000ULL + (u64)ts.tv_nsec;
+
+    const size_t key_sizes[2] = {sizeof(u32), sizeof(u128)};
+    for (int f = 0; f < 2; f++)
+    {
+        if (block_maps[f] < 0 || abuse_maps[f] < 0) continue;
+        unsigned char cur[sizeof(u128)] = {0}, next[sizeof(u128)] = {0};
+        int has_key = (bpf_map_get_next_key(block_maps[f], NULL, cur) == 0);
+        for (u32 n = 0; has_key && n < (u32)ABUSE_STRIKE_RL_MAX * 2; n++)
+        {
+            u64 expires = 0;
+            if (bpf_map_lookup_elem(block_maps[f], cur, &expires) == 0 && expires > now_ns)
+            {
+                u64 rem_sec = (expires - now_ns) / 1000000000ULL;
+                if (rem_sec > base_sec)
+                {
+                    u8 level = 1;
+                    while (level < max_level)
+                    {
+                        u32 shifts = (u32)level * shift;
+                        u64 tier_sec = (shifts < 24U) ? (base_sec << shifts) : (u64)XDP_MAX_BLOCK_TIME;
+                        if (rem_sec <= tier_sec) break;
+                        level++;
+                    }
+                    abuse_state_t st = {.tally = abuse_pack_ban_hist(level, abuse_time_tick(expires))};
+                    bpf_map_update_elem(abuse_maps[f], cur, &st, BPF_NOEXIST);
+                }
+            }
+            if (bpf_map_get_next_key(block_maps[f], cur, next) != 0) break;
+            memcpy(cur, next, key_sizes[f]);
+        }
+    }
+}
 #endif
 
 enum reload_result { RELOAD_OK, RELOAD_REJECTED, RELOAD_ROLLED_BACK, RELOAD_INCOMPLETE };
@@ -1445,6 +1491,10 @@ int main(int argc, char *argv[])
     const u64 restored_total = (u64)restored[0] + restored[1];
     if (restored_total)
     {
+#ifdef ENABLE_ABUSE_STRIKES
+        abuse_cfg_t acfg = abuse_cfg_for_profile(cfg.abuse_profile);
+        seed_escalated_levels_from_blocks(maps.block, maps.abuse, &acfg);
+#endif
         log_msg(&cfg, 1, 0, "Restored %u IPv4 and %u IPv6 block(s) from snapshot.", restored[0], restored[1]);
     }
 

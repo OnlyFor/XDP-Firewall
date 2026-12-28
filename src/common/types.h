@@ -184,8 +184,18 @@ typedef struct
     u32 threshold;
     u32 window_sec;
     u32 block_time;
-    u32 reserved;
+    u32 escalate_cfg; // Bits 0..3: max_level (0=off). Bits 4..7: shift (1=x2, 2=x4). Bits 8..15: decay_hours. Bits 16..31: max_hours.
 } abuse_cfg_t;
+
+_Static_assert(sizeof(abuse_cfg_t) == 16, "Keep abuse_cfg_t map value size stable");
+
+#define ABUSE_ESCALATE_PACK(max_lvl, shift, decay_h, max_h) \
+    (((u32)(max_lvl) & 0xFU) | (((u32)(shift) & 0xFU) << 4) | \
+     (((u32)(decay_h) & 0xFFU) << 8) | (((u32)(max_h) & 0xFFFFU) << 16))
+#define ABUSE_ESCALATE_MAX_LEVEL(cfg)   ((u32)((cfg).escalate_cfg & 0xFU))
+#define ABUSE_ESCALATE_SHIFT(cfg)       ((u32)(((cfg).escalate_cfg >> 4) & 0xFU))
+#define ABUSE_ESCALATE_DECAY_HOURS(cfg) ((u32)(((cfg).escalate_cfg >> 8) & 0xFFU))
+#define ABUSE_ESCALATE_MAX_HOURS(cfg)   ((u32)(((cfg).escalate_cfg >> 16) & 0xFFFFU))
 
 struct cl_stats
 {
@@ -252,10 +262,35 @@ struct abuse_state
     u64 retry_after;
     u64 last_syn_ts;   // Half-SYN scoring cooldown (3s per source), independent of pending_syn.
     u64 last_empty_ts; // Empty/reject close scoring cooldown (2s per source), independent of pending_empty.
-    u64 tally;         // Bits 0..15: total score. Bits 16..31: pending_syn. Bits 32..47: pending_empty.
+    u64 tally;         // Bits 0..15: total score. Bits 16..31: pending_syn. Bits 32..47: pending_empty. Bits 48..51: ban_level. Bits 52..63: ban_end_tick (10m).
 } typedef abuse_state_t;
 
 _Static_assert(sizeof(abuse_state_t) == 40, "Keep the per-source abuse map footprint stable");
+
+#define ABUSE_TALLY_SCORE_MASK 0x0000FFFFFFFFFFFFULL
+#define ABUSE_BAN_HIST_MASK    0xFFFF000000000000ULL
+#define ABUSE_BAN_TICK_SEC     600ULL // 10-minute tick (12-bit wrap = 28.4 days)
+#define ABUSE_BAN_TICK_NS      (ABUSE_BAN_TICK_SEC * 1000000000ULL)
+
+static inline u64 abuse_pack_ban_hist(u8 level, u16 end_tick)
+{
+    return (((u64)(level & 0xFU)) << 48) | (((u64)(end_tick & 0x0FFFU)) << 52);
+}
+
+static inline u8 abuse_ban_level(u64 tally)
+{
+    return (u8)((tally >> 48) & 0xFU);
+}
+
+static inline u16 abuse_ban_end_tick(u64 tally)
+{
+    return (u16)((tally >> 52) & 0x0FFFU);
+}
+
+static inline u16 abuse_time_tick(u64 ns)
+{
+    return (u16)((ns / ABUSE_BAN_TICK_NS) & 0x0FFFU);
+}
 
 static inline u16 abuse_points(const abuse_state_t *st)
 {

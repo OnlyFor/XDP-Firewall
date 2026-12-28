@@ -159,13 +159,13 @@ Stage 4 将回显与错误/PMTUD 的全局预算分开。Stage 7 执行动态规
 
 综合异常积分（`map_abuse`）独立于端口扫描表（`map_port_scan`），按源 IP 跨协议与端口自首个计分包起在固定时间窗口内累计（默认 `balanced` 下 60 秒满 10 分尝试封禁 1,800 秒），支持在 `xdpfw.conf` 中通过 `abuse_profile` 热切换档位：
 
-| `abuse_profile` | 积分阈值 | 时间窗口 | 封禁时长 |
-|---|---:|---:|---:|
-| `relaxed`（宽松） | 14 | 60 s | 600 s（10 分钟） |
-| `balanced`（均衡，默认） | 10 | 60 s | 1,800 s（30 分钟） |
-| `strict`（严格） | 6 | 120 s | 3,600 s（1 小时） |
+| `abuse_profile` | 积分阈值 | 时间窗口 | 基础封禁 | 阶梯递增（上限 / 安静递减） |
+|---|---:|---:|---:|---|
+| `relaxed`（宽松） | 14 | 60 s | 600 s（10 分钟） | `×2`（`10m → 20m → 40m → 80m → 2.7h`，封顶 `6h`；每安静 `12h` 降 1 级） |
+| `balanced`（均衡，默认） | 10 | 60 s | 1,800 s（30 分钟） | `×4`（`30m → 2h → 8h → 32h → 3d`，封顶 `72h`；每安静 `24h` 降 1 级） |
+| `strict`（严格） | 6 | 120 s | 3,600 s（1 小时） | `×4`（`1h → 4h → 16h → 64h → 7d`，封顶 `168h`；每安静 `24h` 降 1 级） |
 
-热切换 `abuse_profile` 保留已有封禁。当向更严格档位切换（阈值下调，如 `relaxed`/`balanced` → `strict`）时，loader 会在规则提交成功后、下发新阈值前先清空 `map_abuse`/`map_abuse6`，避免存量低分来源瞬间被误封；保持或放宽阈值时则保留存量积分与旧窗口（例如 `strict` 切回 `relaxed` 沿用 120s 窗口）。在启用异常积分（`ENABLE_ABUSE_STRIKES`）且对应封禁开启时，新档位也会同步决定后续 `PORT_SCAN` 与 `JUNK` 封禁时长。
+热切换 `abuse_profile` 保留已有封禁。当向更严格档位切换（阈值下调，如 `relaxed`/`balanced` → `strict`）时，loader 会在规则提交成功后、下发新阈值前先清空 `map_abuse`/`map_abuse6`，避免存量低分来源瞬间被误封；保持或放宽阈值时则保留存量积分与旧窗口（例如 `strict` 切回 `relaxed` 沿用 120s 窗口）。在启用异常积分（`ENABLE_ABUSE_STRIKES`）且对应封禁开启时，新档位也会同步决定后续 `PORT_SCAN` 与 `JUNK` 的基础封禁时长，并驱动自动封禁阶梯递增（复用 `map_abuse`/`map_abuse6` 的高 16 位存储 `ban_level` 与 10 分钟粒度的 `ban_end_tick`，零新增 Map 内存；不再来的 IP 随 LRU 自然淘汰，手动解封会同步归零，启用 `preserve_blocks` 重启恢复时按剩余时长自动反推高阶 `level`；手写 Stage 7 `FILTER_DROP` 仍严格按配置的 `block_time` 执行）。
 
 ### 计分与屏蔽/豁免总表
 

@@ -214,6 +214,106 @@ __noinline int is_trusted_src6(const u128 *src_ip6)
 #endif
 #endif
 
+#ifdef ENABLE_ABUSE_STRIKES
+static __always_inline abuse_cfg_t get_abuse_cfg(void)
+{
+    u32 zero = 0;
+    const abuse_cfg_t *c = bpf_map_lookup_elem(&map_abuse_cfg, &zero);
+    if (c && c->threshold >= 2 && c->window_sec >= 1 && c->block_time >= 1)
+        return *c;
+    return (abuse_cfg_t){
+        .threshold = ABUSE_STRIKE_THRESHOLD,
+        .window_sec = ABUSE_STRIKE_WINDOW_SEC,
+        .block_time = ABUSE_STRIKE_BLOCK_TIME,
+        .escalate_cfg = ABUSE_ESCALATE_PACK(BAN_ESCALATE_MAX_LEVEL, BAN_ESCALATE_SHIFT,
+                                            BAN_ESCALATE_DECAY_HOURS, BAN_ESCALATE_MAX_HOURS),
+    };
+}
+
+// Compute escalated duration using the shared geometric ladder (base_sec << (level * shift))
+// with lazy step-wise decay on quiet time since the previous ban's expiry.
+// Returns (next_level << 32) | (u32)scaled_sec (no out-pointer stack slot).
+static __always_inline u64 ban_escalate_compute(
+    void *abuse_map,
+    const void *key,
+    u64 now,
+    u64 base_sec)
+{
+    u32 zero = 0;
+    const abuse_cfg_t *c = bpf_map_lookup_elem(&map_abuse_cfg, &zero);
+    u32 ecfg = (c && c->threshold >= 2 && c->window_sec >= 1 && c->block_time >= 1)
+        ? c->escalate_cfg
+        : ABUSE_ESCALATE_PACK(BAN_ESCALATE_MAX_LEVEL, BAN_ESCALATE_SHIFT,
+                              BAN_ESCALATE_DECAY_HOURS, BAN_ESCALATE_MAX_HOURS);
+    u32 max_level = ecfg & 0xFU;
+    u32 shift = (ecfg >> 4) & 0xFU;
+    if (!max_level || !shift || !base_sec)
+    {
+        return (u32)base_sec;
+    }
+
+    u8 level = 0;
+    abuse_state_t *st = bpf_map_lookup_elem(abuse_map, key);
+    if (st)
+    {
+        u64 tally = *(volatile u64 *)&st->tally;
+        level = abuse_ban_level(tally);
+        if (level > 0)
+        {
+            u16 end_tick = abuse_ban_end_tick(tally);
+            u16 now_tick = abuse_time_tick(now);
+            u16 elapsed = (u16)((now_tick - end_tick) & 0x0FFFU);
+            // Half-window guard: treat timestamps prior to stored ban expiry as 0 quiet time.
+            if (elapsed >= 2048U) elapsed = 0;
+            u32 decay_ticks = ((ecfg >> 8) & 0xFFU) * 6U;
+            if (decay_ticks)
+            {
+                u32 quiet_steps = (u32)elapsed / decay_ticks;
+                level = (quiet_steps >= level) ? 0U : (u8)(level - quiet_steps);
+            }
+        }
+        if (level > max_level) level = (u8)max_level;
+    }
+
+    u32 max_sec = ((ecfg >> 16) & 0xFFFFU) * 3600U;
+    if (max_sec > XDP_MAX_BLOCK_TIME) max_sec = XDP_MAX_BLOCK_TIME;
+    u32 shifts = (u32)level * shift;
+    u64 scaled = (shifts < 24U) ? (base_sec << shifts) : (u64)max_sec;
+    if (max_sec > 0 && scaled > (u64)max_sec) scaled = (u64)max_sec;
+    if (scaled < base_sec) scaled = base_sec;
+    u8 next_level = (level < max_level) ? (u8)(level + 1U) : (u8)max_level;
+    return ((u64)next_level << 32) | (u32)scaled;
+}
+
+static const abuse_state_t zero_abuse_state = {0};
+
+static __always_inline void ban_escalate_commit(
+    void *abuse_map,
+    const void *key,
+    u64 expire_ns,
+    u8 next_level)
+{
+    if (!next_level) return;
+    u64 hist = abuse_pack_ban_hist(next_level, abuse_time_tick(expire_ns));
+    abuse_state_t *st = bpf_map_lookup_elem(abuse_map, key);
+    if (!st)
+    {
+        bpf_map_update_elem(abuse_map, key, &zero_abuse_state, BPF_NOEXIST);
+        st = bpf_map_lookup_elem(abuse_map, key);
+        if (!st) return;
+    }
+    u64 old = *(volatile u64 *)&st->tally;
+#pragma unroll
+    for (int i = 0; i < 2; i++)
+    {
+        u64 next = (old & ABUSE_TALLY_SCORE_MASK) | hist;
+        u64 seen = __sync_val_compare_and_swap(&st->tally, old, next);
+        if (seen == old) return;
+        old = seen;
+    }
+}
+#endif
+
 // Prefilter ban reasons reuse xdp_reason_t from common/reasons.h (passed as negative filter_id = -(int)reason in log events).
 // Split slow paths into __noinline IPv4/IPv6 subprograms to avoid inlining ~18 times across Stage 5/6/7 and bloating stack/insns.
 #if (defined(ENABLE_TCP_JUNK_FILTER) && (JUNK_FILTER_BLOCK_TIME > 0)) || \
@@ -309,9 +409,17 @@ __noinline int block_src4_with_log(
         return BLOCK_SHIELDED;
     }
 
+#ifdef ENABLE_ABUSE_STRIKES
+    u64 esc = ban_escalate_compute(&map_abuse, &saddr, now, block_sec);
+    block_sec = (u32)esc;
+    u8 next_level = (u8)(esc >> 32);
+#endif
     u64 expire = now + (block_sec * NANO_TO_SEC);
     enum block_result result = ban_source4(saddr, expire, flags, now);
     if (result != BLOCK_APPLIED) return result;
+#ifdef ENABLE_ABUSE_STRIKES
+    ban_escalate_commit(&map_abuse, &saddr, expire, next_level);
+#endif
 
 #if defined(ENABLE_FILTERS) && defined(ENABLE_FILTER_LOGGING)
     emit_auto_ban_log(now, reason, sport, dport, protocol, pkt_len, ip_pps,
@@ -360,9 +468,17 @@ __noinline int block_src6_with_log(
     }
 
     u64 block_sec = (u64)(pps_sec_reason & 0xFFFFFFULL);
+#ifdef ENABLE_ABUSE_STRIKES
+    u64 esc = ban_escalate_compute(&map_abuse6, src_ip6, now, block_sec);
+    block_sec = (u32)esc;
+    u8 next_level = (u8)(esc >> 32);
+#endif
     u64 expire = now + (block_sec * NANO_TO_SEC);
     enum block_result result = ban_source6(src_ip6, expire, flags, now);
     if (result != BLOCK_APPLIED) return result;
+#ifdef ENABLE_ABUSE_STRIKES
+    ban_escalate_commit(&map_abuse6, src_ip6, expire, next_level);
+#endif
 
 #if defined(ENABLE_FILTERS) && defined(ENABLE_FILTER_LOGGING)
     u16 sport = (u16)(ports_proto_len & 0xFFFFULL);
@@ -489,23 +605,9 @@ static __always_inline void udp_junk_block_src(struct iphdr* iph, struct ipv6hdr
 #endif
 
 #ifdef ENABLE_ABUSE_STRIKES
-// Inline the update into each family scorer to avoid a nested BPF call.
-static __always_inline abuse_cfg_t get_abuse_cfg(void)
-{
-    u32 zero = 0;
-    const abuse_cfg_t *c = bpf_map_lookup_elem(&map_abuse_cfg, &zero);
-    if (c && c->threshold >= 2 && c->window_sec >= 1 && c->block_time >= 1)
-        return *c;
-    return (abuse_cfg_t){
-        .threshold = ABUSE_STRIKE_THRESHOLD,
-        .window_sec = ABUSE_STRIKE_WINDOW_SEC,
-        .block_time = ABUSE_STRIKE_BLOCK_TIME,
-    };
-}
-
-// Pack total score (bits 0..15), refundable half-SYN points (bits 16..31) and
-// refundable empty-connection points (bits 32..47) in one u64 so XDP scoring
-// and sock_ops callbacks stay atomic.
+// Pack total score (bits 0..15), refundable half-SYN points (bits 16..31),
+// refundable empty-connection points (bits 32..47), and ban escalation history
+// (bits 48..63) in one u64 so XDP scoring, bans and sock_ops stay atomic.
 static __always_inline int abuse_strike_update(void *map, const void *key, u32 weight_and_kind, u64 now)
 {
     abuse_cfg_t acfg = get_abuse_cfg();
@@ -553,7 +655,7 @@ static __always_inline int abuse_strike_update(void *map, const void *key, u32 w
             u16 next_syn = pending_syn > 65535U ? 65535U : (u16)pending_syn;
             u32 pending_empty = (u16)(old >> 32) + (is_empty ? (u32)weight : 0U);
             u16 next_empty = pending_empty > 65535U ? 65535U : (u16)pending_empty;
-            u64 next = ((u64)next_empty << 32) | ((u64)next_syn << 16) | points;
+            u64 next = (old & ABUSE_BAN_HIST_MASK) | ((u64)next_empty << 32) | ((u64)next_syn << 16) | points;
             u64 seen = __sync_val_compare_and_swap(&st->tally, old, next);
             if (seen == old)
             {
@@ -567,7 +669,9 @@ static __always_inline int abuse_strike_update(void *map, const void *key, u32 w
         return 0;
     }
 
-    u64 init_tally = ((u64)(is_empty ? weight : 0U) << 32) |
+    u64 prev_hist = st ? (*(volatile u64 *)&st->tally & ABUSE_BAN_HIST_MASK) : 0ULL;
+    u64 init_tally = prev_hist |
+                     ((u64)(is_empty ? weight : 0U) << 32) |
                      ((u64)(is_syn ? weight : 0U) << 16) | weight;
     abuse_state_t init = {
         .expire = now + win_ns,
@@ -673,7 +777,7 @@ static __always_inline void abuse_refund_syn_impl(void *map, const void *key)
         u16 score = (u16)old;
         u16 next_score = score > refund ? (u16)(score - refund) : 0;
         u16 next_pending = (u16)(pending - refund);
-        u64 next = (old & 0xFFFF00000000ULL) | ((u64)next_pending << 16) | next_score;
+        u64 next = (old & (ABUSE_BAN_HIST_MASK | 0xFFFF00000000ULL)) | ((u64)next_pending << 16) | next_score;
         u64 seen = __sync_val_compare_and_swap(&st->tally, old, next);
         if (seen == old) return;
         old = seen;
@@ -697,7 +801,7 @@ static __always_inline void abuse_refund_empty(abuse_state_t *st, u64 now, u16 c
         u16 score = (u16)old;
         u16 next_score = score > refund ? (u16)(score - refund) : 0;
         u16 next_empty = (u16)(pending_empty - refund);
-        u64 next = ((u64)next_empty << 32) | (old & 0xFFFF0000ULL) | next_score;
+        u64 next = (old & ABUSE_BAN_HIST_MASK) | ((u64)next_empty << 32) | (old & 0xFFFF0000ULL) | next_score;
         u64 seen = __sync_val_compare_and_swap(&st->tally, old, next);
         if (seen == old) return;
         old = seen;

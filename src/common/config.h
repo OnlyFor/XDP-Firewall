@@ -357,16 +357,43 @@
 #define ABUSE_DEFAULT_THRESHOLD  14
 #define ABUSE_DEFAULT_WINDOW_SEC 60
 #define ABUSE_DEFAULT_BLOCK_TIME 600
+#define ABUSE_DEFAULT_ESCALATE_MAX_LEVEL   4   // 10m -> 20m -> 40m -> 80m -> 2.7h (cap 6h, -1 lvl / 12h quiet)
+#define ABUSE_DEFAULT_ESCALATE_SHIFT       1
+#define ABUSE_DEFAULT_ESCALATE_DECAY_HOURS 12
+#define ABUSE_DEFAULT_ESCALATE_MAX_HOURS   6
 #elif ABUSE_PROFILE == 2
 #define ABUSE_DEFAULT_THRESHOLD  10
 #define ABUSE_DEFAULT_WINDOW_SEC 60
 #define ABUSE_DEFAULT_BLOCK_TIME 1800
+#define ABUSE_DEFAULT_ESCALATE_MAX_LEVEL   4   // 30m -> 2h -> 8h -> 32h -> 3d (cap 72h, -1 lvl / 24h quiet)
+#define ABUSE_DEFAULT_ESCALATE_SHIFT       2
+#define ABUSE_DEFAULT_ESCALATE_DECAY_HOURS 24
+#define ABUSE_DEFAULT_ESCALATE_MAX_HOURS   72
 #elif ABUSE_PROFILE == 3
 #define ABUSE_DEFAULT_THRESHOLD  6
 #define ABUSE_DEFAULT_WINDOW_SEC 120
 #define ABUSE_DEFAULT_BLOCK_TIME 3600
+#define ABUSE_DEFAULT_ESCALATE_MAX_LEVEL   4   // 1h -> 4h -> 16h -> 64h -> 7d (cap 168h, -1 lvl / 24h quiet)
+#define ABUSE_DEFAULT_ESCALATE_SHIFT       2
+#define ABUSE_DEFAULT_ESCALATE_DECAY_HOURS 24
+#define ABUSE_DEFAULT_ESCALATE_MAX_HOURS   168
 #else
 #error "ABUSE_PROFILE must be 1 (relaxed), 2 (balanced), or 3 (strict)"
+#endif
+
+// Escalating automatic ban duration with lazy step-wise decay (set MAX_LEVEL to 0 to disable).
+// 惯犯自动封禁阶梯递增与安静期惰性递减（将 MAX_LEVEL 设为 0 可关闭；随 abuse_profile 热切换）。
+#ifndef BAN_ESCALATE_MAX_LEVEL
+#define BAN_ESCALATE_MAX_LEVEL   ABUSE_DEFAULT_ESCALATE_MAX_LEVEL
+#endif
+#ifndef BAN_ESCALATE_SHIFT
+#define BAN_ESCALATE_SHIFT       ABUSE_DEFAULT_ESCALATE_SHIFT
+#endif
+#ifndef BAN_ESCALATE_DECAY_HOURS
+#define BAN_ESCALATE_DECAY_HOURS ABUSE_DEFAULT_ESCALATE_DECAY_HOURS
+#endif
+#ifndef BAN_ESCALATE_MAX_HOURS
+#define BAN_ESCALATE_MAX_HOURS   ABUSE_DEFAULT_ESCALATE_MAX_HOURS
 #endif
 
 // Composite abuse strike counter (ABUSE_STRIKE_THRESHOLD = 0 disables at build time).
