@@ -42,7 +42,7 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 | `stage7.h` · `check_allow_guards`（孤儿 TCP） | 2 | 0 | 0 | 非临时端口孤儿包记 `DROP_TCP_NO_SOCK` |
 | `stage7.h` · `check_allow_guards`（监听 SYN） | 2 | 1 | 0 | 监听端口 SYN 继续放行，不缓存 |
 
-`abuse_strike_update` 将总分、待退半连接分、待退空连分依次存入位 0–15、16–31、32–47。类别 0 无冷却，类别 1 冷却 3 秒。类别 2 从 `abuse_empty_conn_impl` 直入，+2、冷却 2 秒，忽略护盾。balanced 默认 60 秒内 10 分，封禁 1800 秒。`get_abuse_cfg` 优先读运行时档位，失败回落编译值。已满分的空连关闭仍可再次撤销入站有效期与 UDP ID。XDP 重试退避 250 毫秒。已封或新封删除积分，退避或失败记 `DROP_ABUSE_STRIKE_FAILED`。退分只扣对应待退字段和总分，默认上限 2，显式源 ALLOW 退空连分上限 65535。
+`abuse_strike_update` 将总分、待退半连接分、待退空连分依次存入位 0–15、16–31、32–47，高位 48–51（`ban_level`）与 52–63（10 分钟粒度的 `ban_end_tick`）保存自动封禁阶梯历史，跨窗口重置与退分均原样保留，并由 `block_src4/6_with_log` 内的 `ban_escalate_compute` / `ban_escalate_commit` 读写。类别 0 无冷却，类别 1 冷却 3 秒。类别 2 从 `abuse_empty_conn_impl` 直入，+2、冷却 2 秒，忽略护盾。balanced 默认 60 秒内 10 分，基础封禁 1800 秒。`get_abuse_cfg` 优先读运行时档位，失败回落编译值。已满分的空连关闭仍可再次撤销入站有效期与 UDP ID。XDP 重试退避 250 毫秒。已封或新封删除积分，退避或失败记 `DROP_ABUSE_STRIKE_FAILED`。退分只扣对应待退字段和总分，默认上限 2，显式源 ALLOW 退空连分上限 65535。
 
 ### 封禁标志与日志字段
 
@@ -106,14 +106,14 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 
 ## 循环边界与验证器
 
-`src/xdp/` 数据面源码共有 11 处循环，默认预处理后、优化前保留 9 处。规则循环三选一，关闭其他功能还会减少。展开指令表达编译意图，实际目标文件和内核验证结果需按[测试指南](testing.md)另行检查。
+`src/xdp/` 数据面源码共有 12 处循环，默认预处理后、优化前保留 10 处。规则循环三选一，关闭其他功能还会减少。展开指令表达编译意图，实际目标文件和内核验证结果需按[测试指南](testing.md)另行检查。
 
 | 位置 | 上界 | 策略 |
 |---|---|---|
 | `prog.c` · `xdp_prog_eval` | `MAX_FILTERS` (1000) | `USE_BPF_FOR` → `bpf_for`, else `USE_NEW_LOOP` → `bpf_loop`, else `for` + `unroll 30` |
 | `prefilter.h` · `tcp_inspect_syn_options` | 40 | `bpf_loop` → `scan_syn_option` |
 | `block.h` · `install_auto_block` | `BAN_GUARD_RETRIES` (8) | `unroll(disable)` |
-| `block.h` · `abuse_strike_update`, `stage7.h` · `port_scan_strike_update` | 2 | `unroll` (CAS) |
+| `block.h` · `abuse_strike_update` / `ban_escalate_commit`, `stage7.h` · `port_scan_strike_update` | 2 | `unroll` (CAS) |
 | `block.h` · `abuse_refund_syn_impl` / `abuse_refund_empty` | 4 | `unroll` (CAS) |
 | `helpers.h` · `is_my_ip4` / `is_my_ip6` | `RODATA_MAX_MY_IPS` / `RODATA_MAX_MY_IP6S` (4) | `unroll` |
 
@@ -259,6 +259,7 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 | `tcp_ae` | [tcp_policy.h](../../src/common/tcp_policy.h) | 2 | `prefilter_tcp_junk`<br>`TCP_SYNACK_NEEDS_SOCKET` |
 | `ban_in_force` | [types.h](../../src/common/types.h) | 2 | `block_active`<br>`install_auto_block` |
 | `port_scan_pack` | [types.h](../../src/common/types.h) | 2 | `port_scan_strike_update` (×2) |
+| `abuse_time_tick` | [types.h](../../src/common/types.h) | 2 | `ban_escalate_compute`<br>`ban_escalate_commit` |
 | `sockops_handle_peer` | [prog.c](../../src/xdp/prog.c) | 2 | `xdpfw_sockops` (×2) |
 | `sockops_had_real_exchange` | [prog.c](../../src/xdp/prog.c) | 2 | `sockops_handle_peer` (×2) |
 | `install_auto_block` | [block.h](../../src/xdp/utils/block.h) | 2 | `ban_source4`<br>`ban_source6` |
@@ -266,6 +267,8 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 | `ban_source4` | [block.h](../../src/xdp/utils/block.h) | 2 | `block_src4_with_log`<br>`handle_filter_drop` |
 | `ban_source6` | [block.h](../../src/xdp/utils/block.h) | 2 | `block_src6_with_log`<br>`handle_filter_drop` |
 | `emit_auto_ban_log` | [block.h](../../src/xdp/utils/block.h) | 2 | `block_src4_with_log`<br>`block_src6_with_log` |
+| `ban_escalate_compute` | [block.h](../../src/xdp/utils/block.h) | 2 | `block_src4_with_log`<br>`block_src6_with_log` |
+| `ban_escalate_commit` | [block.h](../../src/xdp/utils/block.h) | 2 | `block_src4_with_log`<br>`block_src6_with_log` |
 | `block_src4_with_log` | [block.h](../../src/xdp/utils/block.h) | 2 | `block_src_with_log_ex`<br>`abuse_ban4` |
 | `block_src6_with_log` | [block.h](../../src/xdp/utils/block.h) | 2 | `block_src_with_log_ex`<br>`abuse_ban6` |
 | `ban_frame_len4` | [block.h](../../src/xdp/utils/block.h) | 2 | `block_src_with_log_ex`<br>`abuse_drop` |
@@ -322,6 +325,9 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 | `is_udp_junk_port` | [port_policy.h](../../src/common/port_policy.h) | 1 | `UDP_JUNK_DST` |
 | `cache_flow_over_limit` | [rate_limits.h](../../src/common/rate_limits.h) | 1 | `xdp_prog_eval` |
 | `cache_ip_over_limit` | [rate_limits.h](../../src/common/rate_limits.h) | 1 | `xdp_prog_eval` |
+| `abuse_pack_ban_hist` | [types.h](../../src/common/types.h) | 1 | `ban_escalate_commit` |
+| `abuse_ban_level` | [types.h](../../src/common/types.h) | 1 | `ban_escalate_compute` |
+| `abuse_ban_end_tick` | [types.h](../../src/common/types.h) | 1 | `ban_escalate_compute` |
 | `xdp_prog_eval` | [prog.c](../../src/xdp/prog.c) | 1 | `xdp_prog_main` |
 | `revoke_banned_peer` | [block.h](../../src/xdp/utils/block.h) | 1 | `install_auto_block` |
 | `abuse_score4` | [block.h](../../src/xdp/utils/block.h) | 1 | `abuse_drop` |

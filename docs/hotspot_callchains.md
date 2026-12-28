@@ -42,7 +42,7 @@ The six `abuse_drop` sites pass host-order ports. Bit 31 requests `ABUSE_IGNORE_
 | `stage7.h` · `check_allow_guards` (orphan TCP) | 2 | 0 | 0 | Drop non-ephemeral orphan as `DROP_TCP_NO_SOCK` |
 | `stage7.h` · `check_allow_guards` (listening SYN) | 2 | 1 | 0 | Continue with a listening SYN, no cache |
 
-`abuse_strike_update` packs total, pending SYN and pending empty points into bits 0–15, 16–31 and 32–47. Kind 0 has no cooldown. Kind 1 uses 3 s. Kind 2 enters directly from `abuse_empty_conn_impl` with +2 and 2 s, ignoring shields. The balanced defaults are 10 points in 60 s and a 1800 s ban. `get_abuse_cfg` reads the runtime profile with compile-time fallback. Saturated empty closes can revoke inbound expiry and UDP ID again. XDP retries use a 250 ms backoff. Applied or already applied bans remove the score. Backoff or failure counts `DROP_ABUSE_STRIKE_FAILED`. Refunds reduce only the corresponding pending field and total, capped at 2 by default or 65535 for explicit source ALLOW empty refunds.
+`abuse_strike_update` packs total, pending SYN and pending empty points into bits 0–15, 16–31 and 32–47, while bits 48–51 (`ban_level`) and 52–63 (`ban_end_tick`, 10-minute ticks) store automatic ban escalation history preserved across window resets and refunds and updated by `ban_escalate_compute` / `ban_escalate_commit` inside `block_src4/6_with_log`. Kind 0 has no cooldown. Kind 1 uses 3 s. Kind 2 enters directly from `abuse_empty_conn_impl` with +2 and 2 s, ignoring shields. The balanced defaults are 10 points in 60 s and a 1800 s base ban. `get_abuse_cfg` reads the runtime profile with compile-time fallback. Saturated empty closes can revoke inbound expiry and UDP ID again. XDP retries use a 250 ms backoff. Applied or already applied bans remove the score. Backoff or failure counts `DROP_ABUSE_STRIKE_FAILED`. Refunds reduce only the corresponding pending field and total, capped at 2 by default or 65535 for explicit source ALLOW empty refunds.
 
 ### Ban flags and log fields
 
@@ -106,14 +106,14 @@ Automatic ban events use `emit_auto_ban_log`, negative reason IDs and IP-derived
 
 ## Loop bounds and verifier considerations
 
-There are 11 data-plane loop sites under `src/xdp/`, nine selected by default before optimization. Rule traversal selects one of three forms. Other feature switches can remove more sites. Pragmas express compiler intent. Verify the actual object and kernel separately using the [testing guide](testing.md).
+There are 12 data-plane loop sites under `src/xdp/`, ten selected by default before optimization. Rule traversal selects one of three forms. Other feature switches can remove more sites. Pragmas express compiler intent. Verify the actual object and kernel separately using the [testing guide](testing.md).
 
 | Source | Bound | Strategy |
 |---|---|---|
 | `prog.c` · `xdp_prog_eval` | `MAX_FILTERS` (1000) | `USE_BPF_FOR` → `bpf_for`, else `USE_NEW_LOOP` → `bpf_loop`, else `for` + `unroll 30` |
 | `prefilter.h` · `tcp_inspect_syn_options` | 40 | `bpf_loop` → `scan_syn_option` |
 | `block.h` · `install_auto_block` | `BAN_GUARD_RETRIES` (8) | `unroll(disable)` |
-| `block.h` · `abuse_strike_update`, `stage7.h` · `port_scan_strike_update` | 2 | `unroll` (CAS) |
+| `block.h` · `abuse_strike_update` / `ban_escalate_commit`, `stage7.h` · `port_scan_strike_update` | 2 | `unroll` (CAS) |
 | `block.h` · `abuse_refund_syn_impl` / `abuse_refund_empty` | 4 | `unroll` (CAS) |
 | `helpers.h` · `is_my_ip4` / `is_my_ip6` | `RODATA_MAX_MY_IPS` / `RODATA_MAX_MY_IP6S` (4) | `unroll` |
 
@@ -259,6 +259,7 @@ Definition links locate each function. Uppercase callers are macros, including `
 | `tcp_ae` | [tcp_policy.h](../src/common/tcp_policy.h) | 2 | `prefilter_tcp_junk`<br>`TCP_SYNACK_NEEDS_SOCKET` |
 | `ban_in_force` | [types.h](../src/common/types.h) | 2 | `block_active`<br>`install_auto_block` |
 | `port_scan_pack` | [types.h](../src/common/types.h) | 2 | `port_scan_strike_update` (×2) |
+| `abuse_time_tick` | [types.h](../src/common/types.h) | 2 | `ban_escalate_compute`<br>`ban_escalate_commit` |
 | `sockops_handle_peer` | [prog.c](../src/xdp/prog.c) | 2 | `xdpfw_sockops` (×2) |
 | `sockops_had_real_exchange` | [prog.c](../src/xdp/prog.c) | 2 | `sockops_handle_peer` (×2) |
 | `install_auto_block` | [block.h](../src/xdp/utils/block.h) | 2 | `ban_source4`<br>`ban_source6` |
@@ -266,6 +267,8 @@ Definition links locate each function. Uppercase callers are macros, including `
 | `ban_source4` | [block.h](../src/xdp/utils/block.h) | 2 | `block_src4_with_log`<br>`handle_filter_drop` |
 | `ban_source6` | [block.h](../src/xdp/utils/block.h) | 2 | `block_src6_with_log`<br>`handle_filter_drop` |
 | `emit_auto_ban_log` | [block.h](../src/xdp/utils/block.h) | 2 | `block_src4_with_log`<br>`block_src6_with_log` |
+| `ban_escalate_compute` | [block.h](../src/xdp/utils/block.h) | 2 | `block_src4_with_log`<br>`block_src6_with_log` |
+| `ban_escalate_commit` | [block.h](../src/xdp/utils/block.h) | 2 | `block_src4_with_log`<br>`block_src6_with_log` |
 | `block_src4_with_log` | [block.h](../src/xdp/utils/block.h) | 2 | `block_src_with_log_ex`<br>`abuse_ban4` |
 | `block_src6_with_log` | [block.h](../src/xdp/utils/block.h) | 2 | `block_src_with_log_ex`<br>`abuse_ban6` |
 | `ban_frame_len4` | [block.h](../src/xdp/utils/block.h) | 2 | `block_src_with_log_ex`<br>`abuse_drop` |
@@ -322,6 +325,9 @@ Definition links locate each function. Uppercase callers are macros, including `
 | `is_udp_junk_port` | [port_policy.h](../src/common/port_policy.h) | 1 | `UDP_JUNK_DST` |
 | `cache_flow_over_limit` | [rate_limits.h](../src/common/rate_limits.h) | 1 | `xdp_prog_eval` |
 | `cache_ip_over_limit` | [rate_limits.h](../src/common/rate_limits.h) | 1 | `xdp_prog_eval` |
+| `abuse_pack_ban_hist` | [types.h](../src/common/types.h) | 1 | `ban_escalate_commit` |
+| `abuse_ban_level` | [types.h](../src/common/types.h) | 1 | `ban_escalate_compute` |
+| `abuse_ban_end_tick` | [types.h](../src/common/types.h) | 1 | `ban_escalate_compute` |
 | `xdp_prog_eval` | [prog.c](../src/xdp/prog.c) | 1 | `xdp_prog_main` |
 | `revoke_banned_peer` | [block.h](../src/xdp/utils/block.h) | 1 | `install_auto_block` |
 | `abuse_score4` | [block.h](../src/xdp/utils/block.h) | 1 | `abuse_drop` |
