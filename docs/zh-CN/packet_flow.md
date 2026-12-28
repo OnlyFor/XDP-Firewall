@@ -443,7 +443,7 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 │     ├── if (is_pure_syn || is_quic_initial)
 │     │     ├── if (syn_global_rl_check(now, is_quic_initial)) /*1500 SYN / 500 QUIC*/ ──► XDP_DROP [DROP_TCP_SYN_GLOBAL_RL / DROP_UDP_QUIC_GLOBAL_RL]（提前返回，不计入单源）
 │     │     ├── syn_pps = syn_ip_rl_check4/6()
-│     │     ├── if (syn_pps > 40) ──► try ban 300s (above 200 use BAN_IGNORE_SHIELD | BAN_REVOKE_ON_FAILURE)
+│     │     ├── if (syn_pps > 40) ──► try base 300s ban (above 200 use BAN_IGNORE_SHIELD | BAN_REVOKE_ON_FAILURE)
 │     │     │     ├── SHIELDED / NON_BLOCKABLE → XDP_DROP [DROP_TCP_SYN_IP_SOFT / DROP_UDP_QUIC_IP_SOFT]
 │     │     │     └── XDP_DROP [DROP_TCP_SYN_IP_RL / DROP_UDP_QUIC_IP_RL]
 │     │     └── if (syn_pps > 15 && !has_allow_ip_shield()) ──► XDP_DROP [DROP_TCP_SYN_IP_SOFT / DROP_UDP_QUIC_IP_SOFT]
@@ -516,7 +516,7 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 ├── (v6 全局 BPF ABI) if (!src_ip6 || !dst_ip6) ──► return BLOCK_FAILED
 ├── if (is_non_blockable_src4/6(src)) ──► return BLOCK_NON_BLOCKABLE
 ├── #ifdef ENABLE_FILTERS
-│     if (is_trusted_src4/6(src)) ──► return BLOCK_NON_BLOCKABLE   (map_trusted_ip / map_trusted_ip6 LPM)
+│     if (is_trusted_src4(saddr) / is_trusted_src6_inline(src_ip6)) ──► return BLOCK_NON_BLOCKABLE   (map_trusted_ip / map_trusted_ip6 LPM)
 ├── if (!(flags & BAN_IGNORE_SHIELD) && is_peer_shielded(src, now)) ──► return BLOCK_SHIELDED
 ├── #ifdef ENABLE_ABUSE_STRIKES
 │     (next_level, block_sec) = ban_escalate_compute(map_abuse{,6}, src, now, block_sec)
@@ -524,7 +524,7 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 ├── result = ban_source4/6(src, expire, flags, now) ──► install_auto_block()
 └── if (result == BLOCK_APPLIED)
       ├── (#ifdef ENABLE_ABUSE_STRIKES) ban_escalate_commit(map_abuse{,6}, src, expire, next_level)
-      └── emit_auto_ban_log(..., block_sec)   (记录实际阶梯时长；非 APPLIED 不推进阶梯)
+      └── (#if ENABLE_FILTERS && ENABLE_FILTER_LOGGING) emit_auto_ban_log(..., block_sec)   (记录实际阶梯时长，ringbuf 满时跳过；非 APPLIED 不推进阶梯)
 ```
 
 `BLOCK_ALREADY_APPLIED`、`BLOCK_FAILED` 与 `BLOCK_CANCELLED` 均不推进阶梯；Stage 7 显式 DROP 规则走独立的 `handle_filter_drop()` 路径写封禁，不参与阶梯递增。

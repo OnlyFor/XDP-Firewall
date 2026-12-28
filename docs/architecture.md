@@ -115,7 +115,7 @@ Stage 4 separates the global Echo and Error/PMTUD budgets. Stage 7 applies dynam
 
 By default, pure TCP SYNs and QUIC Initials reaching Stage 7 use **separate global one-second budgets** (`TCP_SYN_GLOBAL_MAX_PPS = 1,500` and `QUIC_INITIAL_GLOBAL_MAX_PPS = 500`, keeping the combined ceiling at `2,000 PPS` so a flood in one protocol cannot starve the other) and **share per-source counters and bans** across destination ports. Packets exceeding their global budget drop immediately without banning or advancing the per-source counter; otherwise per-source limits apply:
 
-| Source at the time of the check | Drop only | Attempt a 300-second source ban |
+| Source at the time of the check | Drop only | Attempt a 300-second base source ban |
 |---|---|---|
 | Without a valid IP shield | 16–40 PPS | Above 40 PPS |
 | With a valid IP shield | 41–200 PPS | Above 200 PPS, overriding the shield |
@@ -151,13 +151,13 @@ Matches local destination ports in `OUTBOUND_PORT_MIN..MAX` (default `42000–43
 |---|---|---|---|
 | **Local port** | 24,000 PPS / 240 Mbps | `UDP_UNCONN_PORT` even for explicit source ALLOW | Shared across addresses and families. An already over-limit bucket can drop before source/flow updates. A packet crossing the limit at the second check has already updated both. |
 | **Tier 1 (soft limit)** | Flow `10k PPS / 100 Mbps`; IP `12k PPS / 120 Mbps` | Defers to Stage 7 for explicit `src_ip` ALLOW check; otherwise drop-only (`UDP_UNCONN_SOFT`) | Dropped packets still count toward the Tier 2 per-IP ban threshold |
-| **Tier 2** | IP 20,000 PPS / 200 Mbps | Without exemption, first hard excess soft-drops. Confirmed excess in the next window ≥1,000 ms later requests a 300 s ban. | A window without recorded excess or a gap ≥1 s past the previous deadline resets history. Per-CPU confirmation requires the same CPU. Bans apply globally. |
+| **Tier 2** | IP 20,000 PPS / 200 Mbps | Without exemption, first hard excess soft-drops. Confirmed excess in the next window ≥1,000 ms later requests a 300 s base ban. | A window without recorded excess or a gap ≥1 s past the previous deadline resets history. Per-CPU confirmation requires the same CPU. Bans apply globally. |
 
 Tune `OUTBOUND_UDP_UNCONN_CONFIRM_MS` (`1–1000`), set `OUTBOUND_UDP_UNCONN_BLOCK_WINDOWS = 1` for immediate ban attempts, or set `OUTBOUND_UDP_UNCONN_BLOCK_TIME = 0` for drop-only in `src/common/config.h` (rebuild & restart). Confirmation history is transient (independent of reloads/snapshots); `xdpfw-del -m 2` clears that source's unconnected UDP counter across CPUs. Zero block time disables Tier 2 while Tier 1 remains active.
 
 ## Ban Lifetime, Abuse Scoring and Statistics
 
-The default abuse counter (`map_abuse`) is separate from the port scan counter (`map_port_scan`). It combines TCP and UDP events per source IP across ports in a fixed 60-second window starting with the first scored packet, attempting a 1,800-second source ban across services at 10 points, and supports hot-reloading via `abuse_profile` in `xdpfw.conf`:
+The default abuse counter (`map_abuse`) is separate from the port scan counter (`map_port_scan`). It combines TCP and UDP events per source IP across ports in a fixed 60-second window starting with the first scored packet, attempting a 1,800-second base source ban across services at 10 points, and supports hot-reloading via `abuse_profile` in `xdpfw.conf`:
 
 | `abuse_profile` | Threshold | Window | Base ban | Escalation ladder (cap / quiet decay) |
 |---|---:|---:|---:|---|
@@ -165,7 +165,7 @@ The default abuse counter (`map_abuse`) is separate from the port scan counter (
 | `balanced` (default) | 10 | 60 s | 1,800 s (30 min) | `×4` (`30m → 2h → 8h → 32h → 3d`, cap `72h`; `-1` level / `24h` quiet) |
 | `strict` | 6 | 120 s | 3,600 s (1 h) | `×4` (`1h → 4h → 16h → 64h → 7d`, cap `168h`; `-1` level / `24h` quiet) |
 
-Changing `abuse_profile` leaves active bans intact. When hot-reloading to a stricter threshold (e.g. `relaxed`/`balanced` → `strict`), the loader flushes `map_abuse`/`map_abuse6` after committing rules and before lowering the threshold so pre-existing lower-score peers are not banned immediately; keeping or relaxing the threshold retains existing score windows and tallies (for example, `strict` → `relaxed` keeps the prior 120 s window for existing entries). With `ENABLE_ABUSE_STRIKES` enabled, `abuse_profile` also sets the base duration of new `PORT_SCAN` and `JUNK` bans where enabled, and drives escalating automatic ban durations shared across IPv4 (`map_abuse`) and IPv6 (`map_abuse6`). Each 40-byte `abuse_state_t` stores an independent 32-bit `ban_hist` (4-bit next level + 28-bit monotonic expiry tick in 10-minute units, independent of the active strike window), with quiet-time decay measured from the previous ban's expiry; automatic ban triggers share this ladder while Stage 7 explicit `FILTER_DROP` rules keep their configured `block_time`.
+Changing `abuse_profile` leaves active bans intact. When hot-reloading to a stricter threshold (e.g. `relaxed`/`balanced` → `strict`), the loader flushes `map_abuse`/`map_abuse6` after committing rules and before lowering the threshold so pre-existing lower-score peers are not banned immediately; keeping or relaxing the threshold retains existing score windows and tallies (for example, `strict` → `relaxed` keeps the prior 120 s window for existing entries). With `ENABLE_ABUSE_STRIKES` enabled, `abuse_profile` also sets the base duration of new `PORT_SCAN` and `JUNK` bans where enabled, and drives escalating automatic ban durations per source within each address family (`map_abuse` for IPv4, `map_abuse6` for IPv6). Each 40-byte `abuse_state_t` stores an independent 32-bit `ban_hist` (4-bit next level + 28-bit monotonic expiry tick in 10-minute units, independent of the active strike window), with quiet-time decay measured in 10-minute ticks from the previous ban's expiry; automatic ban triggers share escalation history per source within each address family (while keeping their own base ban durations), and Stage 7 explicit `FILTER_DROP` rules keep their configured `block_time`.
 
 | Event | Strike score | Escalation history (`ban_hist`) |
 |---|---|---|
@@ -200,7 +200,7 @@ Changing `abuse_profile` leaves active bans intact. When hot-reloading to a stri
   * Short replies and health checks can also qualify. The callback cannot identify a specific application rejection. Set `ABUSE_EMPTY_CONN_MAX_ACKED=0` to count only zero-receive closes or `ABUSE_WEIGHT_EMPTY_CONN=0` to disable close scoring. `bytes_received` describes data received by the local socket. `bytes_acked` measures local data acknowledged by the peer. A client can send a request and still meet the short-reply condition. Check normal response sizes and probe behavior before tuning.
 * **Outbound shield warm-up (`BPF_SOCK_OPS_ACTIVE_ESTABLISHED_CB`)**: Refreshes the peer's outbound IP shield when the host completes an active outbound TCP handshake.
 
-Scoring does not emit a log for each point. Each counted packet has one verdict. For example, under the default `balanced` profile, four invalid QUIC datagrams from a new, eligible source within the window produce three `QUIC_INVALID` drops under UDP and one `ABUSE_STRIKE` drop under FILTER on successful escalation. A failed ban attempt starts a retry backoff of at least 250 ms and less than 251 ms due to millisecond quantization (`ABUSE_STRIKE_FAILED`).
+Scoring does not emit a log for each point. Each counted packet has one verdict. For example, under the default `balanced` profile, four invalid QUIC datagrams from a new, eligible source within the window produce three `QUIC_INVALID` drops under UDP and one `ABUSE_STRIKE` drop under FILTER on successful escalation. A failed ban attempt starts a retry backoff of at least 250 ms and less than 251 ms due to millisecond quantization (`ABUSE_STRIKE_FAILED`) while the current score window remains active and at threshold (`now <= expire`).
 
 ### `block_time` / `allow_time` Interaction Matrix
 
@@ -221,7 +221,7 @@ The ALLOW rows describe ordinary service rules. Explicit source ALLOW (IPv4 or I
 
 ### Port Scan Policy & Ban Concurrency
 
-The default scan policy attempts to ban an eligible, untrusted peer regardless of shields for 1,800 seconds (aligned with `abuse_profile`) after three distinct destination ports in a 600-second window. The counter remembers only the last two ports that earned a strike. Repeated traffic to one port alone (or alternating between two ports) cannot reach the threshold. Eligible probes of closed host ports can also earn strikes on the allow path. TCP and UDP share the same destination port history. Scan bans use `PORT_SCAN` and `PORT_SCAN_FAILED` under FILTER with the same 250 ms retry backoff. Only two ports are remembered even at higher thresholds. Once saturated, an eligible repeat can retry after backoff.
+The default scan policy attempts a 1,800-second base ban on an eligible, untrusted peer regardless of shields (aligned with `abuse_profile`) after three distinct destination ports in a 600-second window. The counter remembers only the last two ports that earned a strike. Repeated traffic to one port alone (or alternating between two ports) cannot reach the threshold. Eligible probes of closed host ports can also earn strikes on the allow path. TCP and UDP share the same destination port history. Scan bans use `PORT_SCAN` and `PORT_SCAN_FAILED` under FILTER with an exact 250 ms retry backoff within the active scan window (`now <= expire`). Only two ports are remembered even at higher thresholds. Once saturated, an eligible repeat can retry after backoff.
 
 The two scores live in separate LRU maps per address family. Eviction can discard partial scores and escalation history. Concurrent packets can race on score updates, so thresholds are approximate under contention. A successful `ABUSE_STRIKE` ban clears its score while preserving `ban_hist` (or deletes the entry if no history exists). Ordinary rule reloads do not reset the score maps (only tightening `abuse_profile` flushes `map_abuse`/`map_abuse6`), and ban snapshots do not save strike scores or full escalation history.
 

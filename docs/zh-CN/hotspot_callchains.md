@@ -121,7 +121,7 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 
 #### 编译器屏障（`barrier_var`）与生命周期控制
 
-在 `ENABLE_FILTERS` 内，Stage 7 在规则循环外部为 `l4_meta` 与 `rule.bank` 放置了四处 `barrier_var()` 编译器屏障（另加上入口处受 `ENABLE_ALLOW_CACHE || ENABLE_OUTBOUND_BYPASS` 控制的 `tcph`/`udph` 两处指针屏障，Stage 7 在默认 `USE_BPF_FOR` 下共 6 处、`bpf_loop` 下共 5 处源码位置；加上 Stage 7 之前的 6 处，`src/xdp/` 全局共 12 处）。`barrier_var()` 纯属编译器层面约束——不提供 CPU 内存序、互斥或原子性保证，也不增加逐规则循环开销（`bpf_loop` 仍沿用原有的回调上下文及报文指针重载逻辑）：
+在 `ENABLE_FILTERS` 内，Stage 7 在规则循环外部为 `l4_meta` 与 `rule.bank` 放置了四处 `barrier_var()` 编译器屏障（另加上入口处受 `ENABLE_ALLOW_CACHE || ENABLE_OUTBOUND_BYPASS` 控制的 `tcph`/`udph` 两处指针屏障，Stage 7 在默认 `USE_BPF_FOR` 下共 6 处、`bpf_loop` 下共 5 处源码位置；`src/xdp/` 全局共 14 处：主入口前置处理 4 处、`prefilter.h` 2 处、Stage 7 主流程 6 处、共享自动封禁慢路径 `block.h` 2 处）。`barrier_var()` 纯属编译器层面约束——不提供 CPU 内存序、互斥或原子性保证，也不增加逐规则循环开销（`bpf_loop` 仍沿用原有的回调上下文及报文指针重载逻辑）：
 
 | 位置 | 对象 | 目的 |
 |---|---|---|

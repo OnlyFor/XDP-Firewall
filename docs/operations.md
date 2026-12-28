@@ -106,7 +106,7 @@ Config override flags: `-v/--verbose <N ≥ 0>`, `--log-file <path>`, `-i/--inte
 When `pin_maps = true`, `xdpfw-add` and `xdpfw-del` manage live rules, static IPv4/IPv6 CIDR ranges, single-IP bans, manual GC, and cache eviction without restarting `xdpfw`.
 
 * Manual blocking (`xdpfw-add -m 2`) installs the ban, revokes UDP admission and IP shields, and resets peer strike histories.
-* Manual unblocking (`xdpfw-del -m 2`) revokes grants and resets peer abuse, scan, and unconnected UDP confirmation histories before removing the ban.
+* Manual unblocking (`xdpfw-del -m 2`) revokes grants and makes a best-effort reset of peer abuse (including escalation history), scan, and unconnected UDP confirmation histories before removing an existing ban (missing or unremovable history maps log a warning without blocking unban; if the ban was already removed by GC, history is not reset separately).
 
 ### General Arguments
 

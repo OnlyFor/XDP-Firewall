@@ -59,11 +59,11 @@
 | `[OUTBOUND]` | `ENABLE_OUTBOUND_BYPASS_LOG` 记录符合条件的 `SYN_SENT` 状态 SYN+ACK（每元组 1s）、已连接 UDP（滑动空闲 60s）和未连接 UDP（每本地端点 1s）。 | TCP 和已连接 UDP 默认显示 `Allow IP Time => 300`，未连接 UDP 显示 `Allow IP Time => 0 [unconn]`。 |
 | `[FILTER N]` | Stage 7 第 `N` 条规则（1-based 原始序号，`log = true`）慢路径命中 | 显示 `Passed` 或 `Dropped`、IP/Flow 的 PPS 与 BPS、`Filter Block Time`、`Filter Allow Time`，以及可选状态后缀：<br>• `[shielded]`：命中出站端口上带出站护盾的源（仅丢包不封禁）<br>• `[non-blockable]`：私网/环回/链路本地或 `map_trusted_ip*` 受信源跳过写 `map_block`<br>• `[block-failed]`：写 `map_block` 失败（写锁忙或表满） |
 | `[JUNK <id>:<NAME>]` | Stage 5/6 垃圾端口或伪造 SYN 源端口直接封禁 | 开启 `ENABLE_ABUSE_STRIKES` 时 `Junk Block Time` 随 `abuse_profile` 联动。 |
-| `[SYN_RL <id>:<NAME>]` / `[QUIC_RL <id>:<NAME>]` | Stage 7 单 IP 共享握手硬上限触发封禁（`TCP_SYN_IP_MAX_PPS` 或 `TCP_SYN_IP_SHIELD_REVOKE_PPS`） | 标签标明触发包类型（`SYN_RL` 或 `QUIC_RL`），两者共用握手计数桶（开启 `ENABLE_QUIC_PREFILTER` 时显示 `QUIC/SYN`，否则显示 `SYN`；`Block Time` 默认 `300s`）。 |
-| `[ICMP_RL <id>:<NAME>]` | Stage 7 单 IP ICMP 限速封禁（仅当 `ICMP_IP_BLOCK_TIME > 0` 时产生） | 显示 `ICMP PPS` 与 `Block Time`。 |
-| `[UDP_UNCONN_RL <id>:<NAME>]` | 未连接出站 UDP 双窗口确认超 Tier 2 硬限封禁（`OUTBOUND_UDP_UNCONN_BLOCK_IP_*`，默认 `2` 窗口） | 显示 `IP PPS [PPS/BPS limit]` 与 `Block Time`（默认 `300s`）。 |
-| `[PORT_SCAN <id>:<NAME>]` | 跨协议端口扫描达阈值（`PORT_SCAN_STRIKES`，默认 600s 内 3 个不同端口） | 显示 `Strikes` 与 `Block Time`（随 `abuse_profile` 联动）。 |
-| `[ABUSE <id>:<NAME>]` | 综合异常积分达到 `abuse_profile` 阈值 | 显示 `Score` 与 `Block Time`。注意：由 `sock_ops` 空连达阈值后延迟写表时，日志中的协议/端口为在 Stage 7 实际触发待写入封禁表的**符合条件报文**的信息。 |
+| `[SYN_RL <id>:<NAME>]` / `[QUIC_RL <id>:<NAME>]` | Stage 7 单 IP 共享握手硬上限触发封禁（`TCP_SYN_IP_MAX_PPS` 或 `TCP_SYN_IP_SHIELD_REVOKE_PPS`） | 标签标明触发包类型（`SYN_RL` 或 `QUIC_RL`），两者共用握手计数桶（开启 `ENABLE_QUIC_PREFILTER` 时显示 `QUIC/SYN`，否则显示 `SYN`；`Block Time` 显示实际应用的封禁时长，基础 `300s`）。 |
+| `[ICMP_RL <id>:<NAME>]` | Stage 7 单 IP ICMP 限速封禁（仅当 `ICMP_IP_BLOCK_TIME > 0` 时产生） | 显示 `ICMP PPS` 与实际应用的 `Block Time`。 |
+| `[UDP_UNCONN_RL <id>:<NAME>]` | 未连接出站 UDP 双窗口确认超 Tier 2 硬限封禁（`OUTBOUND_UDP_UNCONN_BLOCK_IP_*`，默认 `2` 窗口） | 显示 `IP PPS [PPS/BPS limit]` 与实际应用的 `Block Time`（基础 `300s`）。 |
+| `[PORT_SCAN <id>:<NAME>]` | 跨协议端口扫描达阈值（`PORT_SCAN_STRIKES`，默认 600s 内 3 个不同端口） | 显示 `Strikes` 与实际应用的 `Block Time`（基础时长随 `abuse_profile` 联动）。 |
+| `[ABUSE <id>:<NAME>]` | 综合异常积分达到 `abuse_profile` 阈值 | 显示 `Score` 与实际应用的 `Block Time`。注意：由 `sock_ops` 空连达阈值后延迟写表时，日志中的协议/端口为在 Stage 7 实际触发待写入封禁表的**符合条件报文**的信息。 |
 
 > 所有 ringbuf 事件标签前在任意 `verbose` 值（包括 `verbose = 0`）下均固定带有 `[0]` 前缀；`[1]` 等更高级别前缀仅出现在 `verbose >= req_lvl` 时的常规守护进程 `log_msg(..., req_lvl, ...)` 日志中。
 
@@ -142,7 +142,7 @@
 | `TCP_BAD_SYN` | 纯 SYN 零窗口或源端口命中 `TCP_SYN_SPOOF_SPORTS`（请求垃圾端口封禁）；或缺失/畸形选项、`MSS < 256`、带 SACK 数据块、缺少现代 TCP 选项（记 `+3` 异常分）。 |
 | `TCP_SYN_DATA` | 无合法 TFO Cookie 却携带载荷的纯 SYN（记 `+3` 异常分）。 |
 | `TCP_SYN_GLOBAL_RL` | 超过 Stage 7 独立的纯 SYN 全局预算（`TCP_SYN_GLOBAL_MAX_PPS`，默认 `1,500 PPS`，位于显式 `src_ip` 白名单之后；提前返回且不计入单源计数）。 |
-| `TCP_SYN_IP_SOFT` / `TCP_SYN_IP_RL` | 握手单源超限。软判决只丢包，硬判决尝试封禁 `300s`，写表失败仍使用硬判决原因。 |
+| `TCP_SYN_IP_SOFT` / `TCP_SYN_IP_RL` | 握手单源超限。软判决只丢包，硬判决尝试 `300s` 基础封禁，写表失败仍使用硬判决原因。 |
 | `TCP_NULL_SCAN` | SYN、ACK、FIN、RST、PSH、URG 六个标志均未置位，不检查 ECN 位。 |
 | `TCP_STEALTH_SCAN` | 隐蔽扫描标志组合（如纯 FIN、Xmas `FIN+PSH+URG`）。 |
 | `TCP_BAD_FLAGS` / `TCP_BAD_CWR` | 非法标志或 SYN 带 CWR 且无 ACK/ECE。开启旁路时，SYN+ACK 同时带 AE 与 ECE 会提前失败。其余带 CWR 或 AE 的 SYN+ACK 要求命中出站 socket。关闭旁路时，到达此检查的 SYN+ACK 带 CWR 或 AE 即失败。 |
@@ -172,6 +172,6 @@
 | `FILTER_DROP` | 命中 Stage 7 动态 `action = 0` 规则丢弃（附 `[#i:N]` 分规则明细）。 |
 | `FILTER_SHIELDED` | Stage 7 `block_time > 0` 规则在出站临时端口上命中带出站护盾的源（仅丢包不封禁）。 |
 | `FILTER_BLOCK_FAILED` | Stage 7 DROP 规则尝试写入封禁失败（写锁忙或表满）。 |
-| `PORT_SCAN` / `PORT_SCAN_FAILED` | 跨协议 `PORT_SCAN` 升级封禁（或写封禁失败，进入 250 ms 退避）。按单判决守恒口径，触发封禁的最后一包计入此处而非单规则 `FILTER_DROP`。 |
-| `ABUSE_STRIKE` / `ABUSE_STRIKE_FAILED` | 综合 `map_abuse` 异常积分升级封禁（或写封禁失败，进入至少 250 ms、小于 251 ms 的退避；自动封禁日志记录实际应用的阶梯时长）。 |
+| `PORT_SCAN` / `PORT_SCAN_FAILED` | 跨协议 `PORT_SCAN` 升级封禁；`PORT_SCAN_FAILED` 不仅统计封禁写入失败，也涵盖 250 ms 退避期内（当前扫描窗口有效时）再次命中的丢包及并发达阈值竞态，未必每次都重新执行写表。按单判决守恒口径，触发封禁的最后一包计入此处而非单规则 `FILTER_DROP`。 |
+| `ABUSE_STRIKE` / `ABUSE_STRIKE_FAILED` | 综合 `map_abuse` 异常积分升级封禁（自动封禁日志记录实际应用的阶梯时长）；`ABUSE_STRIKE_FAILED` 涵盖封禁写入失败、退避期内（当前积分窗口有效时至少 250 ms、小于 251 ms）再次命中的丢包以及 CAS 竞态发现其他核已达阈值的情况——它统计的是丢包数，而非 Map 写入失败次数。 |
 | `POLICY_SWITCH` | 规则扫描中途遇到 `map_policy` 原子翻代，安全丢弃以避免混用两代规则。 |
