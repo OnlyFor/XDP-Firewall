@@ -80,7 +80,7 @@
 | `OUTBOUND_UNCONN` | 限额内的未连接 UDP 回包，或经 Stage 7.2 延迟检查获得显式源 ALLOW 豁免的回包。 |
 | `FILTER_ALLOW` | 命中 Stage 7 动态 `action = 1` 规则（附 `[#i:N]` 分规则明细）。 |
 | `ARP_ALLOW` | Stage 0 放行 ARP。`ENABLE_ARP_FILTER` 开启格式校验，地址检查还要求 `my_ips` 非空。 |
-| `NDP_ALLOW` | Stage 4 放行的合法 IPv6 NDP（`RA 134` / `NS 135` / `NA 136`，`hop_limit == 255`）。 |
+| `NDP_ALLOW` | Stage 1（Stage 2 封禁/网段之前）放行的合法 IPv6 NDP（`RA 134` / `NS 135` / `NA 136`，`hop_limit == 255`）。 |
 
 ### `PASS` 层（`STAT_CAT_PASS`）
 

@@ -1474,6 +1474,27 @@ int main(void)
         assert(counters.cnt[XDP_REASON_DROP_NDP_INVALID] == prev_ndp_inv + 7);
         mock_ndp_enabled_val = mock_my_ip6_enabled = 0;
 
+        // 5) Stage 1 NDP runs before Stage 2 map_block6 / map_range_drop6 (mirroring Stage 0 ARP):
+        //    valid NS targeting my_ip6 still passes even when blocked/range-dropped, while
+        //    non-NDP ICMPv6 (Echo 128) continues to Stage 2 and drops as BLOCK_MAP / IP_RANGE.
+        ndp_ip6->payload_len = htons(24);
+        ndp_pkt[ndp_len - 1] ^= 1;
+        memcpy(ndp_pkt + sizeof(struct ethhdr) + sizeof(struct ipv6hdr) + 8, my_v6, sizeof(my_v6));
+        xdp_rodata_cfg.my_ip6_overflow = 0;
+        u8 range6_val = 1;
+        mock_range6 = &range6_val;
+        blocked = 1;
+        expires = mock_time_ns + 60ULL * NANO_TO_SEC;
+        ndp_h->icmp6_type = 135;
+        assert(run(ndp_pkt, ndp_len) == XDP_PASS);
+        assert(counters.cnt[XDP_REASON_ALLOW_NDP] == prev_allow_ndp + 6);
+        u64 prev_blk_ndp = counters.cnt[XDP_REASON_DROP_BLOCK_MAP];
+        ndp_h->icmp6_type = 128;
+        assert(run(ndp_pkt, ndp_len) == XDP_DROP);
+        assert(counters.cnt[XDP_REASON_DROP_BLOCK_MAP] == prev_blk_ndp + 1);
+        blocked = 0;
+        mock_range6 = NULL;
+
         filter = (filter_t){0};
         xdp_rodata_cfg = saved_rodata;
     }

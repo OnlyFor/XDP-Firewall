@@ -9,8 +9,8 @@ Values follow the default build and balanced profile. Check [configuration](../s
 ```text
 xdp_prog_main → xdp_prog_eval
   ├─ 0 Ethernet → ARP verdict
-  ├─ 1 IP → 2 block map / IPv4 & IPv6 LPM → 3 protocol
-  ├─ 4 ICMP (NDP verdict) / 5 TCP / 6 UDP
+  ├─ 1 IP (on-link NDP verdict) → 2 block map / IPv4 & IPv6 LPM → 3 protocol
+  ├─ 4 non-NDP ICMP / 5 TCP / 6 UDP
   ├─ ENABLE_FILTERS
   │   ├─ A outbound → verdict / B unconnected UDP → verdict or defer directly to 7.1
   │   ├─ C ordinary rates → cache hit → PASS / miss or skipped lookup → 7.1
@@ -89,8 +89,17 @@ Loopback and IPv4-mapped tests cover both endpoints. ICMPv6 destination checks m
 ├── if ((src_ip6==0 && protocol!=IPPROTO_ICMPV6) || protocol==IPPROTO_ICMP || protocol==59)
 │     └── XDP_DROP [DROP_L3_MALFORMED]
 └── #ifdef ENABLE_NDP_FILTER
-      if (protocol != IPPROTO_ICMPV6 && is_ndp_filter_enabled() && !is_my_ip6(&dst_ip6))
-        └── XDP_DROP [DROP_L3_MCAST_BCAST / DROP_L3_NOT_MY_IP]
+      ├── if (protocol == IPPROTO_ICMPV6) ──► prefilter_ndp(ctx, stats, l4_len)
+      │     ├── if (l4_len < 8 || icmp6 + 1 > data_end) ──► XDP_DROP [DROP_ICMP6_INVALID]
+      │     ├── if (type ∉ {134, 135, 136}) ──► continue to Stage 2 & Stage 4B
+      │     ├── if (hop_limit != 255 || code != 0) ──► XDP_DROP [DROP_NDP_INVALID]
+      │     ├── if (type == 134 /*RA*/ && (l4_len<16 || out_of_bounds || src∉fe80::/10)) ──► XDP_DROP [DROP_NDP_INVALID]
+      │     ├── if (type ∈ {135,136} && (l4_len<24 || out_of_bounds || (type==136 && src==::))) ──► XDP_DROP [DROP_NDP_INVALID]
+      │     ├── if (type==135 && is_ndp_filter_enabled() && !is_my_ip6(&target)) ──► XDP_DROP [DROP_NDP_FILTER]
+      │     └── XDP_PASS [ALLOW_NDP]
+      └── else if (is_ndp_filter_enabled())
+            ├── if (dst ∈ ff00::/8) ──► XDP_DROP [DROP_L3_MCAST_BCAST]
+            └── if (!is_my_ip6(&dst_ip6)) ──► XDP_DROP [DROP_L3_NOT_MY_IP]
 
 [Stage 1 join: IPv4 + IPv6]
 ├── if (l4_offset > sizeof(ethhdr) + 60) ──► XDP_DROP [DROP_L3_MALFORMED]
@@ -101,7 +110,7 @@ Loopback and IPv4-mapped tests cover both endpoints. ICMPv6 destination checks m
 
 [prog.c](../src/xdp/prog.c) · [prefilter.h](../src/xdp/utils/prefilter.h) · [types.h](../src/common/types.h) · [helpers.c](../src/xdp/utils/helpers.c)
 
-Ban deadlines are inclusive. The static IPv4/IPv6 prefix tries are enabled by default. `DO_STATS_ON_BLOCK_MAP` and `DO_STATS_ON_IP_RANGE_DROP_MAP` control reason counters independently of the verdict. No extension headers are traversed. Stage 2 sees IP traffic including NDP, after Stage 1 validation. ARP already returned. An active ban takes precedence over a matching IPv4/IPv6 prefix.
+Ban deadlines are inclusive. The static IPv4/IPv6 prefix tries are enabled by default. `DO_STATS_ON_BLOCK_MAP` and `DO_STATS_ON_IP_RANGE_DROP_MAP` control reason counters independently of the verdict. No extension headers are traversed. Stage 2 sees IP traffic after Stage 1 validation; ARP (Stage 0) and on-link NDP (Stage 1 when `ENABLE_NDP_FILTER` is compiled) have already returned. An active ban takes precedence over a matching IPv4/IPv6 prefix.
 
 ```text
 [Stage 2] prefilter_block_map(stats, iph, &src_ip6, now)
@@ -143,36 +152,25 @@ ICMPv4 accepts types 0 and 8 with code 0, type 3 with codes 0–15, type 11 with
       └── #ifdef ENABLE_ICMP_IP_RL ──► *is_non_ndp_icmp = 1 ──► XDP_CONTINUE
 ```
 
-## Stage 4B · ICMPv6 / NDP
+## Stage 4B · Non-NDP ICMPv6
 
 [prog.c](../src/xdp/prog.c) · [prefilter.h](../src/xdp/utils/prefilter.h)
 
-Outside the NDP branch accept types 128, 129 and 2 with code 0, type 1 with 0–6, 3 with 0–1 and 4 with 0–2. Both families always check the base ICMP header. Compiling out the corresponding ARP/NDP filter also removes deeper ICMP checks and the per-IP marker. An empty local list disables only address membership checks. The default Stage 4B permits an unspecified source only for NS. Only NS checks the target, and all three accepted NDP types return before rate accounting and rules.
+On-link NDP (`134`/`135`/`136`) already returned in Stage 1 when `ENABLE_NDP_FILTER` is compiled (permitting an unspecified source only for NS, checking the target only for NS, and returning before Stage 2 bans, rate accounting and rules). Stage 4B accepts non-NDP types 128, 129 and 2 with code 0, type 1 with 0–6, 3 with 0–1 and 4 with 0–2. Both families always check the base ICMP header. Compiling out the corresponding ARP/NDP filter also removes deeper ICMP checks and the per-IP marker. An empty local list disables only address membership checks.
 
 ```text
-[Stage 4B: ICMPv6 / NDP] if (iph6 && protocol == IPPROTO_ICMPV6)
+[Stage 4B: Non-NDP ICMPv6] if (iph6 && protocol == IPPROTO_ICMPV6)
 ├── if (l4_len < 8 || icmp6 + 1 > data_end) ──► XDP_DROP [DROP_ICMP6_INVALID]
 └── #ifdef ENABLE_NDP_FILTER ──► prefilter_icmp6()
-      ├── [Case A] if (type ∈ {134, 135, 136})  ──► NDP
-      │     ├── if (hop_limit != 255 || code != 0) ──► XDP_DROP [DROP_NDP_INVALID]
-      │     ├── if (type == 134 /*RA*/)
-      │     │     └── if (l4_len<16 || out_of_bounds || src∉fe80::/10) ──► XDP_DROP [DROP_NDP_INVALID]
-      │     ├── else
-      │     │     ├── if (l4_len<24 || out_of_bounds || (type==136 && src==::)) ──► XDP_DROP [DROP_NDP_INVALID]
-      │     │     └── if (type==135 && is_ndp_filter_enabled() && !is_my_ip6(&target))
-      │     │           └── XDP_DROP [DROP_NDP_FILTER]
-      │     └── XDP_PASS [ALLOW_NDP]
-      │
-      └── [Case B] else  ──► non-NDP ICMPv6
-            ├── if (!valid_icmp6 || src==:: || dst∈ff00::/8) ──► XDP_DROP [DROP_ICMP6_INVALID]
-            ├── if (is_ndp_filter_enabled() && !is_my_ip6(dst_ip6)) ──► XDP_DROP [DROP_L3_NOT_MY_IP]
-            ├── if (type <= 4)  ──► check quoted packet
-            │     ├── if (l4_len<48 || out_of_bounds || inner.v!=6 || inner.saddr!=dst_ip6 ||
-            │     │       inner.nexthdr∉{TCP,UDP,ICMPV6,44})
-            │     │     └── XDP_DROP [DROP_ICMP6_INVALID]
-            │     └── if (inner.nexthdr∈{TCP,UDP} && (l4_len<52 || out_of_bounds || !ports[0] || !ports[1]))
-            │           └── XDP_DROP [DROP_ICMP6_INVALID]
-            ├── #ifdef ENABLE_ICMP_GLOBAL_RL
+      ├── if (!valid_icmp6 || src==:: || dst∈ff00::/8) ──► XDP_DROP [DROP_ICMP6_INVALID]
+      ├── if (is_ndp_filter_enabled() && !is_my_ip6(dst_ip6)) ──► XDP_DROP [DROP_L3_NOT_MY_IP]
+      ├── if (type <= 4)  ──► check quoted packet
+      │     ├── if (l4_len<48 || out_of_bounds || inner.v!=6 || inner.saddr!=dst_ip6 ||
+      │     │       inner.nexthdr∉{TCP,UDP,ICMPV6,44})
+      │     │     └── XDP_DROP [DROP_ICMP6_INVALID]
+      │     └── if (inner.nexthdr∈{TCP,UDP} && (l4_len<52 || out_of_bounds || !ports[0] || !ports[1]))
+      │           └── XDP_DROP [DROP_ICMP6_INVALID]
+      ├── #ifdef ENABLE_ICMP_GLOBAL_RL
             │     if (icmp_global_rl_check(now, type<=4) > ICMP_GLOBAL_MAX_PPS /*200*/ && (#ifdef ENABLE_FILTERS: !is_trusted_src6(src_ip6)))
             │       └── XDP_DROP [DROP_ICMP_ERR_RL / DROP_ICMP_ECHO_RL]
             └── #ifdef ENABLE_ICMP_IP_RL ──► *is_non_ndp_icmp = 1 ──► XDP_CONTINUE

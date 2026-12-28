@@ -260,6 +260,76 @@ static __always_inline int prefilter_icmp4(
 #endif
 
 #if defined(ENABLE_NDP_FILTER) && defined(ENABLE_IPV6)
+// =========================================================================
+// Stage 1 (IPv6): On-link NDP Pre-Filter (134 RA, 135 NS, 136 NA)
+// =========================================================================
+// Mirrors Stage 0 prefilter_arp(): runs before Stage 2 map_block6/map_range_drop6
+// and ktime lookup so neighbor discovery is immune to L3 bans/ranges and off-host
+// NS broadcasts drop without map lookups. Non-NDP ICMPv6 returns -1 to continue.
+static __noinline int prefilter_ndp(
+    struct xdp_md *ctx,
+    stats_t *stats,
+    u16 l4_len)
+{
+    void *data = (void *)(long)ctx->data;
+    void *data_end = (void *)(long)ctx->data_end;
+    struct ipv6hdr *iph6 = data + sizeof(struct ethhdr);
+    struct icmp6hdr *icmp6_hdr = (struct icmp6hdr *)(iph6 + 1);
+    if (unlikely(l4_len < sizeof(*icmp6_hdr) || (void *)(icmp6_hdr + 1) > data_end))
+    {
+        return drop_with_reason(stats, XDP_REASON_DROP_ICMP6_INVALID);
+    }
+
+    u8 type = icmp6_hdr->icmp6_type;
+    if (type != 134 && type != 135 && type != 136)
+    {
+        return -1;
+    }
+
+    // RFC 4861: hop_limit MUST be 255 and code MUST be 0.
+    if (unlikely(iph6->hop_limit != 255 || icmp6_hdr->icmp6_code != 0))
+    {
+        return drop_with_reason(stats, XDP_REASON_DROP_NDP_INVALID);
+    }
+
+    if (type == 134)
+    {
+        // RFC 4861 §4.2: 16-byte RA header and a link-local source (fe80::/10).
+        u16 prefix = iph6->saddr.in6_u.u6_addr16[0];
+        if (unlikely(l4_len < 16 || (void *)icmp6_hdr + 16 > data_end ||
+                     (prefix & htons(0xffc0)) != htons(0xfe80)))
+        {
+            return drop_with_reason(stats, XDP_REASON_DROP_NDP_INVALID);
+        }
+    }
+    else
+    {
+        // RFC 4861 §7.1.2: NA (136) must not use unspecified source address ::.
+        u128 saddr;
+        memcpy(&saddr, iph6->saddr.in6_u.u6_addr32, sizeof(saddr));
+        if (unlikely(l4_len < 24 || (void *)icmp6_hdr + 24 > data_end || (type == 136 && saddr == 0)))
+        {
+            return drop_with_reason(stats, XDP_REASON_DROP_NDP_INVALID);
+        }
+
+        // my_ip6 must contain fe80::
+        // Note: VPS host/client deployment only filters NS target against my_ip6;
+        // ARP-style sender anti-spoofing on NA/NS is intentionally omitted to save
+        // overhead and avoid virtual-bridge/DAD false positives.
+        if (type == 135 && is_ndp_filter_enabled())
+        {
+            u128 target;
+            memcpy(&target, icmp6_hdr + 1, sizeof(target));
+            if (!is_my_ip6(&target))
+            {
+                return drop_with_reason(stats, XDP_REASON_DROP_NDP_FILTER);
+            }
+        }
+    }
+
+    return pass_with_reason(stats, XDP_REASON_ALLOW_NDP);
+}
+
 static __always_inline int prefilter_icmp6(
     stats_t *stats,
     struct ipv6hdr *iph6,
@@ -280,55 +350,7 @@ static __always_inline int prefilter_icmp6(
     u8 type = icmp6_hdr->icmp6_type;
     u8 code = icmp6_hdr->icmp6_code;
 
-    // ---- Case A: On-link NDP (134 RA, 135 NS, 136 NA) ----
-    // Mirrors prefilter_arp(): drop malformed or non-my-IP NDP here and immediately
-    // XDP_PASS valid NDP (counted as ALLOW_NDP) so Stage 7 drop/block rules cannot
-    // break IPv6 neighbor discovery or leak valid NDP into PASS_DEFAULT.
-    if (type == 134 || type == 135 || type == 136)
-    {
-        // RFC 4861: hop_limit MUST be 255 and code MUST be 0.
-        if (unlikely(iph6->hop_limit != 255 || code != 0))
-        {
-            return drop_with_reason(stats, XDP_REASON_DROP_NDP_INVALID);
-        }
-
-        if (type == 134)
-        {
-            // RFC 4861 §4.2: 16-byte RA header and a link-local source (fe80::/10).
-            u16 prefix = iph6->saddr.in6_u.u6_addr16[0];
-            if (unlikely(l4_len < 16 || (void *)icmp6_hdr + 16 > data_end ||
-                         (prefix & htons(0xffc0)) != htons(0xfe80)))
-            {
-                return drop_with_reason(stats, XDP_REASON_DROP_NDP_INVALID);
-            }
-        }
-        else
-        {
-            // RFC 4861 §7.1.2: NA (136) must not use unspecified source address ::.
-            if (unlikely(l4_len < 24 || (void *)icmp6_hdr + 24 > data_end || (type == 136 && *src_ip6 == 0)))
-            {
-                return drop_with_reason(stats, XDP_REASON_DROP_NDP_INVALID);
-            }
-
-            // my_ip6 must contain fe80::
-            // Note: VPS host/client deployment only filters NS target against my_ip6;
-            // ARP-style sender anti-spoofing on NA/NS is intentionally omitted to save
-            // overhead and avoid virtual-bridge/DAD false positives.
-            if (type == 135 && is_ndp_filter_enabled())
-            {
-                u128 target;
-                memcpy(&target, icmp6_hdr + 1, sizeof(target));
-                if (!is_my_ip6(&target))
-                {
-                    return drop_with_reason(stats, XDP_REASON_DROP_NDP_FILTER);
-                }
-            }
-        }
-
-        return pass_with_reason(stats, XDP_REASON_ALLOW_NDP);
-    }
-
-    // ---- Case B: Non-NDP ICMPv6 (Errors 1..4 & Echo 128/129) ----
+    // Non-NDP ICMPv6 (Errors 1..4 & Echo 128/129); on-link NDP (134..136) is handled in Stage 1.
     int valid_icmp6 =
         ((type == 128 || type == 129 || type == 2) && code == 0) ||
         (type == 1 && code <= 6) ||

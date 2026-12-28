@@ -556,7 +556,7 @@ static void audit_check_drop_range_host(const config__t *cfg, const char *range_
     if (dr6.cidr == 0)
     {
         audit_warn(warnings,
-                   "Stage 2 ip_drop_ranges '%s' matches all IPv6 traffic and drops packets before Stage 7 rules (including NDP).",
+                   "Stage 2 ip_drop_ranges '%s' matches all IPv6 traffic and drops packets before Stage 7 rules.",
                    range_str);
         return;
     }

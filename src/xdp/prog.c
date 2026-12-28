@@ -199,10 +199,19 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
         }
 
 #ifdef ENABLE_NDP_FILTER
-        // IPPROTO_ICMPV6 is validated in Stage 4 (NDP uses multicast outer dst_ip6).
-        // Short-circuit non-ICMPv6 multicast (ff00::/8) before scanning my_ip6s.
-        if (protocol != IPPROTO_ICMPV6 && is_ndp_filter_enabled())
+        // On-link NDP (134 RA / 135 NS / 136 NA) runs here before Stage 2 bans/ranges,
+        // mirroring Stage 0 ARP; non-NDP ICMPv6 continues to Stage 2 and Stage 4.
+        if (protocol == IPPROTO_ICMPV6)
         {
+            int ndp_rc = prefilter_ndp(ctx, stats, l4_len);
+            if (ndp_rc >= 0)
+            {
+                return ndp_rc;
+            }
+        }
+        else if (is_ndp_filter_enabled())
+        {
+            // Short-circuit non-ICMPv6 multicast (ff00::/8) before scanning my_ip6s.
             if (unlikely(iph6->daddr.in6_u.u6_addr8[0] == 0xff))
             {
                 return drop_with_reason(stats, XDP_REASON_DROP_L3_MCAST_BCAST);

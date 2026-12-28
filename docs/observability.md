@@ -80,7 +80,7 @@ All reason display names map 1:1 to `XDP_REASON_TABLE` in [`src/common/reasons.h
 | `OUTBOUND_UNCONN` | Unconnected UDP reply within limits or passed by the deferred explicit source ALLOW check in Stage 7.2. |
 | `FILTER_ALLOW` | Allowed by a Stage 7 dynamic `action = 1` rule (with `[#i:N]` per-rule breakdown). |
 | `ARP_ALLOW` | Stage 0 ARP pass. `ENABLE_ARP_FILTER` enables format checks. Address checks also require nonempty `my_ips`. |
-| `NDP_ALLOW` | Valid IPv6 NDP (`RA 134` / `NS 135` / `NA 136`, `hop_limit == 255`) passed in Stage 4. |
+| `NDP_ALLOW` | Valid IPv6 NDP (`RA 134` / `NS 135` / `NA 136`, `hop_limit == 255`) passed in Stage 1 before Stage 2 bans/ranges. |
 
 ### `PASS` Layer (`STAT_CAT_PASS`)
 

@@ -221,8 +221,8 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 | `abuse_refund_empty` | [block.h](../../src/xdp/utils/block.h) | 3 | `abuse_empty_conn_impl`<br>`check_allow_guards` (×2) |
 | `abuse_drop` | [block.h](../../src/xdp/utils/block.h) | 6 | `prefilter_tcp_junk`<br>`prefilter_udp_junk` (×2)<br>`check_allow_guards` (×3) |
 | `is_my_ip4` | [helpers.h](../../src/xdp/utils/helpers.h) | 4 | `xdp_prog_eval`<br>`is_non_blockable_src4`<br>`prefilter_arp` (×2) |
-| `is_ndp_filter_enabled` | [helpers.h](../../src/xdp/utils/helpers.h) | 3 | `xdp_prog_eval`<br>`prefilter_icmp6` (×2) |
-| `is_my_ip6` | [helpers.h](../../src/xdp/utils/helpers.h) | 4 | `xdp_prog_eval`<br>`is_non_blockable_src6`<br>`prefilter_icmp6` (×2) |
+| `is_ndp_filter_enabled` | [helpers.h](../../src/xdp/utils/helpers.h) | 3 | `xdp_prog_eval`<br>`prefilter_ndp`<br>`prefilter_icmp6` |
+| `is_my_ip6` | [helpers.h](../../src/xdp/utils/helpers.h) | 4 | `xdp_prog_eval`<br>`is_non_blockable_src6`<br>`prefilter_ndp`<br>`prefilter_icmp6` |
 | `policy_generation` | [helpers.h](../../src/xdp/utils/helpers.h) | 6 | `xdp_prog_eval` (×3)<br>`allow_valid`<br>`check_cached_tuple`<br>`touch_inbound_shield` |
 | `allow_valid_gen` | [helpers.h](../../src/xdp/utils/helpers.h) | 3 | `allow_valid`<br>`tcp_grant_matches_gen`<br>`check_cached_tuple` |
 | `outbound_shield_valid` | [helpers.h](../../src/xdp/utils/helpers.h) | 3 | `shield_valid`<br>`has_outbound_ip_shield` (×2) |
@@ -236,12 +236,12 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 | `pps_rl_bump` | [pps_rl.h](../../src/xdp/utils/pps_rl.h) | 3 | `pps_rl_lru_check` (×2)<br>`pps_rl_global_check` |
 | `pps_rl_lru_check` | [pps_rl.h](../../src/xdp/utils/pps_rl.h) | 4 | `syn_ip_rl_check4`<br>`syn_ip_rl_check6`<br>`icmp_ip_rl_check4`<br>`icmp_ip_rl_check6` |
 | `pps_rl_global_check` | [pps_rl.h](../../src/xdp/utils/pps_rl.h) | 3 | `syn_global_rl_check`<br>`icmp_global_rl_check`<br>`tcp_no_sock_global_rl_check` |
-| `is_mcast_or_bcast_dst` | [prefilter.h](../../src/xdp/utils/prefilter.h) | 4 | `xdp_prog_eval` (×2)<br>`prefilter_icmp4`<br>`transport_drop_reason` |
+| `is_mcast_or_bcast_dst` | [prefilter.h](../../src/xdp/utils/prefilter.h) | 3 | `xdp_prog_eval`<br>`prefilter_icmp4`<br>`transport_drop_reason` |
 | `rl_cl_stats_lru_update` | [rl.c](../../src/xdp/utils/rl.c) | 4 | `update_flow_stats`<br>`update_flow6_stats`<br>`update_outbound_udp_ip_stats`<br>`update_outbound_udp_ip6_stats` |
 | `process_rule` | [rule.c](../../src/xdp/utils/rule.c) | 3 | `xdp_prog_eval` (×3) |
 | `inc_pkt_stats` | [stats.c](../../src/xdp/utils/stats.c) | 6 | `prefilter_block_map` (×2)<br>`scan_drop` (×2)<br>`pass_with_reason`<br>`drop_with_reason` |
-| `pass_with_reason` | [stats.h](../../src/xdp/utils/stats.h) | 13 | `xdp_prog_eval` (×9)<br>`prefilter_arp`<br>`prefilter_icmp6`<br>`handle_outbound_udp_unconn`<br>`finish_outbound_udp_unconn_defer` |
-| `drop_with_reason` | [stats.h](../../src/xdp/utils/stats.h) | 67 | `xdp_prog_eval` (×19)<br>`prefilter_arp` (×4)<br>`prefilter_icmp4` (×5)<br>`prefilter_icmp6` (×9)<br>`prefilter_tcp_junk` (×12)<br>`prefilter_udp_junk` (×7)<br>`check_handshake_icmp_rl` (×4)<br>`check_allow_guards`<br>`handle_outbound_udp_unconn` (×2)<br>`finish_outbound_udp_unconn_defer` (×3)<br>`handle_filter_drop` |
+| `pass_with_reason` | [stats.h](../../src/xdp/utils/stats.h) | 13 | `xdp_prog_eval` (×9)<br>`prefilter_arp`<br>`prefilter_ndp`<br>`handle_outbound_udp_unconn`<br>`finish_outbound_udp_unconn_defer` |
+| `drop_with_reason` | [stats.h](../../src/xdp/utils/stats.h) | 69 | `xdp_prog_eval` (×20)<br>`prefilter_arp` (×4)<br>`prefilter_icmp4` (×5)<br>`prefilter_ndp` (×5)<br>`prefilter_icmp6` (×5)<br>`prefilter_tcp_junk` (×12)<br>`prefilter_udp_junk` (×7)<br>`check_handshake_icmp_rl` (×4)<br>`check_allow_guards`<br>`handle_outbound_udp_unconn` (×2)<br>`finish_outbound_udp_unconn_defer` (×3)<br>`handle_filter_drop` |
 | `pack_ports_proto` | [tuple.h](../../src/xdp/utils/tuple.h) | 7 | `xdp_prog_eval` (×3)<br>`outbound_log_cache_check`<br>`should_log_outbound_flow`<br>`retire_syn_allow_cache`<br>`PACK_BAN_PACKET` |
 | `init_allow_key4` | [tuple.h](../../src/xdp/utils/tuple.h) | 3 | `allow_cache_check4`<br>`allow_cache_insert4`<br>`outbound_log_cache_check4` |
 | `init_allow_key6` | [tuple.h](../../src/xdp/utils/tuple.h) | 3 | `allow_cache_check6`<br>`allow_cache_insert6`<br>`outbound_log_cache_check6` |
@@ -364,6 +364,7 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 | `prefilter_arp` | [prefilter.h](../../src/xdp/utils/prefilter.h) | 1 | `xdp_prog_eval` |
 | `prefilter_block_map` | [prefilter.h](../../src/xdp/utils/prefilter.h) | 1 | `xdp_prog_eval` |
 | `prefilter_icmp4` | [prefilter.h](../../src/xdp/utils/prefilter.h) | 1 | `xdp_prog_eval` |
+| `prefilter_ndp` | [prefilter.h](../../src/xdp/utils/prefilter.h) | 1 | `xdp_prog_eval` |
 | `prefilter_icmp6` | [prefilter.h](../../src/xdp/utils/prefilter.h) | 1 | `xdp_prog_eval` |
 | `scan_syn_option` | [prefilter.h](../../src/xdp/utils/prefilter.h) | 1 | `tcp_inspect_syn_options` |
 | `tcp_inspect_syn_options` | [prefilter.h](../../src/xdp/utils/prefilter.h) | 1 | `prefilter_tcp_junk` |

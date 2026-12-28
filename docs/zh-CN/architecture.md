@@ -13,10 +13,10 @@
 | 阶段 | 检查范围与功能 | 判决 / 效果 | 显式 `src_ip` 白名单能否绕过？ |
 |---|---|---|---|
 | **Stage 0** | 以太网与 ARP。编译 `ENABLE_ARP_FILTER` 时校验 ARP 格式。运行时过滤开启且 `my_ips` 非空时，要求目标 IP 属于本机、发送方 IP 不属于本机。 | ARP 在此返回，未编译过滤时直接放行 | 否 |
-| **Stage 1** | IP 头、TTL/跳数、LAND、非法地址、IPv4 保留位、映射 IPv6、跨族 ICMP、按条件检查本机目标（ICMPv6 延后）。IPv4 置 MF 或偏移非零，IPv6 基本头的 Next Header 为 44（含原子分片）或 59 | 仅丢包，44 计分片，59 计格式错误 | 否 |
+| **Stage 1** | IP 头、TTL/跳数、LAND、非法地址、IPv4 保留位、映射 IPv6、跨族 ICMP、按条件检查本机目标（非 NDP ICMPv6 延后）、可选 `ENABLE_NDP_FILTER` 片上 NDP（`RA 134`/`NS 135`/`NA 136`，启用本机过滤且 `my_ip6s` 非空时检查 NS 目标）。IPv4 置 MF 或偏移非零，IPv6 基本头的 Next Header 为 44（含原子分片）或 59 | 合法 RA/NS/NA 在 Stage 2 之前直接放行；其余仅丢包（44 计分片，59 计格式错误） | 否 |
 | **Stage 2** | 活跃源 IP 封禁表（`map_block`/`map_block6`）与可选静态 IPv4/IPv6 CIDR 拦截树（`map_range_drop`/`map_range_drop6`） | 立即 `XDP_DROP`（纯只读热路径） | 否 |
 | **Stage 3** | L4 协议白名单（仅允许 TCP、UDP、对应协议族 ICMP） | 丢弃其他 L4 协议及 IPv6 扩展头链 | 否 |
-| **Stage 4** | ICMP 校验、可选 `ENABLE_NDP_FILTER`（启用本机过滤且列表非空时检查 NS 目标）、全局回显/信息与错误两桶（各 200 PPS） | NDP 分支中合法 RA/NS/NA 在 Stage 2 之后、限速和规则之前放行 | 否 |
+| **Stage 4** | 非 NDP 的 ICMPv4/ICMPv6 校验与本机目标检查、全局回显/信息与错误两桶（各 200 PPS） | 丢弃非法或超限 ICMP；合法非 NDP ICMP 进入 Stage 7 | 否 |
 | **Stage 5** | TCP 边界、IPv4 选项、组播/广播、零端口、`TCP_JUNK_PORTS`、`TCP_SYNACK_REFLECTION`、`TCP_SYN_SPOOF_SPORTS`、非法 flags、纯 SYN 的 MSS/现代选项与 TFO 负载 | 丢弃（TCP 垃圾端口请求封禁；SYN 选项非法或无 TFO 携带数据可记 `+3` 异常分） | 丢包：否；自动封禁：是（`map_trusted_ip*`） |
 | **Stage 6** | UDP 边界、IPv4 选项、组播/广播、零端口、`UDP_JUNK_PORTS`、`UDP_AMP_SPORTS`、`ENABLE_QUIC_PREFILTER`（UDP 443 QUIC v1/v2）、`ENABLE_WG_PREFILTER`（UDP 51820 WireGuard） | 丢弃（UDP 垃圾默认 `UDP_JUNK_BLOCK_TIME=0` 只丢不封；非法 QUIC/WG 可记 `+3` 异常分） | 丢包：否；自动封禁：是（`map_trusted_ip*`） |
 | **Fast Path** | 出站 socket 旁路、未连接 UDP 限速、未超限的有效五元组缓存 | 命中放行，端口超限丢弃，未连接 UDP 单源或单流超限延迟至 Stage 7.2 | 仅延迟路径检查显式源 ALLOW |
@@ -26,7 +26,7 @@
 
 本防火墙面向**宿主机本地服务**。若网卡未剥离 802.1Q VLAN 标签，XDP 不会匹配对应 EtherType；Stage 3 仅接受直连 TCP、UDP 和同族 ICMP，不覆盖 GRE、ESP、SCTP 及 IPv6 扩展头链。动态 ALLOW 规则无法覆盖前置阶段的丢弃。在目标宿主机启用严格挂载（`strict_attach`）前，请先确认 VLAN offload、隧道端点与容器端口映射情况。
 
-即使关闭可选策略开关，Stages 4–6 仍始终执行 ICMP/TCP/UDP 报头边界校验，且以太网填充字节不能补足过短的 IP 负载。默认 TCP/UDP 前置过滤按顺序拒绝 IPv4 选项、组播/IPv4 受限广播目的地址及零源/目的端口，首个命中的拒绝条件决定统计原因。TCP 还会丢弃无选项纯 SYN，并要求携带数据的纯 SYN 具备合法 TCP Fast Open cookie；UDP 会拒绝零源端口（尽管 [RFC 768](https://www.rfc-editor.org/rfc/rfc768.html) 允许）。这些限制可能影响少数特殊客户端。开启 NDP 过滤时，合法的 RA/NS/NA 在 Stage 4 直接放行；其余合法 ICMP 进入规则表（不带四层端口）。
+即使关闭可选策略开关，Stages 4–6 仍始终执行 ICMP/TCP/UDP 报头边界校验，且以太网填充字节不能补足过短的 IP 负载。默认 TCP/UDP 前置过滤按顺序拒绝 IPv4 选项、组播/IPv4 受限广播目的地址及零源/目的端口，首个命中的拒绝条件决定统计原因。TCP 还会丢弃无选项纯 SYN，并要求携带数据的纯 SYN 具备合法 TCP Fast Open cookie；UDP 会拒绝零源端口（尽管 [RFC 768](https://www.rfc-editor.org/rfc/rfc768.html) 允许）。这些限制可能影响少数特殊客户端。开启 NDP 过滤时，合法的 RA/NS/NA 在 Stage 1（早于 Stage 2 封禁/网段，与 Stage 0 ARP 对称）直接放行；其余合法 ICMP 进入规则表（不带四层端口）。
 
 Stage 2 在任何 socket 豁免和缓存查询之前检查活跃封禁。封禁按源地址跨协议生效。自动封禁写入通过单 IP 守卫串行化且只会延长已有期限；手动封禁可缩短期限。GC 清理会在守卫保护下再次复核截止时间；启动导入快照时先写入全新的 Map 再挂载程序，导入期间无需吊销活跃授权。
 
@@ -40,7 +40,7 @@ Stage 2 在任何 socket 豁免和缓存查询之前检查活跃封禁。封禁�
 
 | 维度 | TCP（有连接、可验证握手） | UDP（无连接、易伪造源 IP） | ICMP / ICMPv6（控制与诊断，无四层端口） |
 |---|---|---|---|
-| **Stage 4–6 前置过滤** | `TCP_JUNK_PORTS`、非法 flags、SYN+ACK 反射、`TCP_SYN_SPOOF_SPORTS`、纯 SYN 选项（MSS + 现代选项）与 TFO 校验 | `UDP_JUNK_PORTS`、`UDP_AMP_SPORTS` / `UDP_AMP_PRIV_SPORTS`（反射放大源端口）、UDP 443 QUIC v1/v2 与 UDP 51820 WireGuard 首部粗筛 | Stage 4 边界校验、NDP（`ENABLE_NDP_FILTER`：放行合法 RA/NS/NA、启用本机过滤时检查 NS 目标）、**全局非 NDP ICMP 双桶独立限速**（各 `200 PPS`：**Echo/普通类** `ICMP_ECHO_RL` 与 **Error/PMTUD 类** `ICMP_ERR_RL`（v4 `type 3/11/12`、v6 `type 1–4`）分离计桶） |
+| **Stage 4–6 前置过滤** | `TCP_JUNK_PORTS`、非法 flags、SYN+ACK 反射、`TCP_SYN_SPOOF_SPORTS`、纯 SYN 选项（MSS + 现代选项）与 TFO 校验 | `UDP_JUNK_PORTS`、`UDP_AMP_SPORTS` / `UDP_AMP_PRIV_SPORTS`（反射放大源端口）、UDP 443 QUIC v1/v2 与 UDP 51820 WireGuard 首部粗筛 | Stage 1 NDP（`ENABLE_NDP_FILTER`：在 Stage 2 之前放行合法 RA/NS/NA、启用本机过滤时检查 NS 目标）、Stage 4 边界/RFC 校验与**全局非 NDP ICMP 双桶独立限速**（各 `200 PPS`：**Echo/普通类** `ICMP_ECHO_RL` 与 **Error/PMTUD 类** `ICMP_ERR_RL`（v4 `type 3/11/12`、v6 `type 1–4`）分离计桶） |
 | **单 IP / 握手限速** | 纯 SYN（独立全局 1,500 PPS + 与 QUIC 共用单 IP 冷 15 / 热 40 / 撤盾 200 PPS） | 仅 **QUIC Initial**（`>=1200 B`）：独立全局 500 PPS，与 TCP 纯 SYN 共用单源握手限速与封禁 | Stage 7 独立 `ENABLE_ICMP_IP_RL`（单 IP 默认 `20 PPS`，`ICMP_IP_BLOCK_TIME = 0` 只丢不封，豁免 NDP 与显式 `src_ip` 白名单） |
 | **入站缓存与 IP 护盾** | 已建立连接上符合条件的 ACK 签发 `map_allow`（5 元组）**+ `map_allow_ip` 入站 IP 护盾**（放宽 SYN 放行上限 15→40 PPS 并豁免 `HALF_SYN`/孤儿计分；不豁免 `PORT_SCAN`/`JUNK_PORTS`/畸形包/空连） | 开放端口仅签发 `map_allow`（5 元组）+ `udp_id` 失效令牌，**永不签发全局 IP 护盾** | **永不进缓存、永不签发 IP 护盾**（无四层端口，且缓存会绕过 `ICMP_IP_RL` 及按 `type/code` 区分的规则如拒 ping + 放 PMTUD） |
 | **出站旁路** | 符合条件的 TCP socket 命中可刷新 300 秒 `outbound` 护盾。SYN+ACK 重传的特殊返回分支跳过刷新。 | 已连接 UDP 可刷新护盾。未连接 UDP（`[unconn]`）受 Tier 1/2 限制，不签发护盾。 | 不走 TCP/UDP 旁路。白名单模式下需在末尾 DROP 前放行 PMTUD（IPv4 type 3 code 4、IPv6 type 2）。 |

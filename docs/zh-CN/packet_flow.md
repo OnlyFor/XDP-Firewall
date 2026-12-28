@@ -9,8 +9,8 @@
 ```text
 xdp_prog_main → xdp_prog_eval
   ├─ 0 Ethernet → ARP verdict
-  ├─ 1 IP → 2 block map / IPv4 & IPv6 LPM → 3 protocol
-  ├─ 4 ICMP (NDP verdict) / 5 TCP / 6 UDP
+  ├─ 1 IP (on-link NDP verdict) → 2 block map / IPv4 & IPv6 LPM → 3 protocol
+  ├─ 4 non-NDP ICMP / 5 TCP / 6 UDP
   ├─ ENABLE_FILTERS
   │   ├─ A outbound → verdict / B unconnected UDP → verdict or defer directly to 7.1
   │   ├─ C ordinary rates → cache hit → PASS / miss or skipped lookup → 7.1
@@ -89,8 +89,17 @@ xdpfw_sockops → passive refund / active shield / close scoring → return 1
 ├── if ((src_ip6==0 && protocol!=IPPROTO_ICMPV6) || protocol==IPPROTO_ICMP || protocol==59)
 │     └── XDP_DROP [DROP_L3_MALFORMED]
 └── #ifdef ENABLE_NDP_FILTER
-      if (protocol != IPPROTO_ICMPV6 && is_ndp_filter_enabled() && !is_my_ip6(&dst_ip6))
-        └── XDP_DROP [DROP_L3_MCAST_BCAST / DROP_L3_NOT_MY_IP]
+      ├── if (protocol == IPPROTO_ICMPV6) ──► prefilter_ndp(ctx, stats, l4_len)
+      │     ├── if (l4_len < 8 || icmp6 + 1 > data_end) ──► XDP_DROP [DROP_ICMP6_INVALID]
+      │     ├── if (type ∉ {134, 135, 136}) ──► continue to Stage 2 & Stage 4B
+      │     ├── if (hop_limit != 255 || code != 0) ──► XDP_DROP [DROP_NDP_INVALID]
+      │     ├── if (type == 134 /*RA*/ && (l4_len<16 || out_of_bounds || src∉fe80::/10)) ──► XDP_DROP [DROP_NDP_INVALID]
+      │     ├── if (type ∈ {135,136} && (l4_len<24 || out_of_bounds || (type==136 && src==::))) ──► XDP_DROP [DROP_NDP_INVALID]
+      │     ├── if (type==135 && is_ndp_filter_enabled() && !is_my_ip6(&target)) ──► XDP_DROP [DROP_NDP_FILTER]
+      │     └── XDP_PASS [ALLOW_NDP]
+      └── else if (is_ndp_filter_enabled())
+            ├── if (dst ∈ ff00::/8) ──► XDP_DROP [DROP_L3_MCAST_BCAST]
+            └── if (!is_my_ip6(&dst_ip6)) ──► XDP_DROP [DROP_L3_NOT_MY_IP]
 
 [Stage 1 join: IPv4 + IPv6]
 ├── if (l4_offset > sizeof(ethhdr) + 60) ──► XDP_DROP [DROP_L3_MALFORMED]
@@ -101,7 +110,7 @@ xdpfw_sockops → passive refund / active shield / close scoring → return 1
 
 [prog.c](../../src/xdp/prog.c) · [prefilter.h](../../src/xdp/utils/prefilter.h) · [types.h](../../src/common/types.h) · [helpers.c](../../src/xdp/utils/helpers.c)
 
-封禁截止时刻仍有效。静态 IPv4/IPv6 前缀树默认开启。`DO_STATS_ON_BLOCK_MAP` 与 `DO_STATS_ON_IP_RANGE_DROP_MAP` 分别控制原因计数，不改变判决。程序不遍历扩展头。Stage 2 处理通过 Stage 1 的 IP 报文，包括 NDP。ARP 已提前返回。活跃封禁优先于同样命中的 IPv4/IPv6 前缀。
+封禁截止时刻仍有效。静态 IPv4/IPv6 前缀树默认开启。`DO_STATS_ON_BLOCK_MAP` 与 `DO_STATS_ON_IP_RANGE_DROP_MAP` 分别控制原因计数，不改变判决。程序不遍历扩展头。Stage 2 处理通过 Stage 1 的 IP 报文；ARP（Stage 0）与片上 NDP（编译 `ENABLE_NDP_FILTER` 时于 Stage 1 处理）均已提前返回。活跃封禁优先于同样命中的 IPv4/IPv6 前缀。
 
 ```text
 [Stage 2] prefilter_block_map(stats, iph, &src_ip6, now)
@@ -143,36 +152,25 @@ ICMPv4 允许类型 0 和 8 的代码 0、类型 3 的代码 0–15、类型 11 
       └── #ifdef ENABLE_ICMP_IP_RL ──► *is_non_ndp_icmp = 1 ──► XDP_CONTINUE
 ```
 
-## Stage 4B · ICMPv6 与 NDP
+## Stage 4B · 非 NDP ICMPv6
 
 [prog.c](../../src/xdp/prog.c) · [prefilter.h](../../src/xdp/utils/prefilter.h)
 
-NDP 分支外允许 128、129、2 的 code 0，1 的 0–6，3 的 0–1 和 4 的 0–2。两族始终检查基本 ICMP 头。编译时关闭对应 ARP/NDP 过滤也会去掉深入检查和单 IP 限速标记。本机地址列表为空仅关闭地址归属检查。默认 Stage 4B 仅允许 NS 使用未指定源地址。仅 NS 检查目标地址，三类通过检查的 NDP 均在速率统计和规则前返回。
+编译 `ENABLE_NDP_FILTER` 时，片上 NDP（`134`/`135`/`136`）已在 Stage 1 提前返回（仅允许 NS 使用未指定源地址，仅 NS 检查目标地址，三类通过检查的 NDP 均在 Stage 2 封禁、速率统计和规则前放行）。Stage 4B 仅处理非 NDP 报文，允许 128、129、2 的 code 0，1 的 0–6，3 的 0–1 和 4 的 0–2。两族始终检查基本 ICMP 头。编译时关闭对应 ARP/NDP 过滤也会去掉深入检查和单 IP 限速标记。本机地址列表为空仅关闭地址归属检查。
 
 ```text
-[Stage 4B: ICMPv6 / NDP] if (iph6 && protocol == IPPROTO_ICMPV6)
+[Stage 4B: Non-NDP ICMPv6] if (iph6 && protocol == IPPROTO_ICMPV6)
 ├── if (l4_len < 8 || icmp6 + 1 > data_end) ──► XDP_DROP [DROP_ICMP6_INVALID]
 └── #ifdef ENABLE_NDP_FILTER ──► prefilter_icmp6()
-      ├── [Case A] if (type ∈ {134, 135, 136})  ──► NDP
-      │     ├── if (hop_limit != 255 || code != 0) ──► XDP_DROP [DROP_NDP_INVALID]
-      │     ├── if (type == 134 /*RA*/)
-      │     │     └── if (l4_len<16 || out_of_bounds || src∉fe80::/10) ──► XDP_DROP [DROP_NDP_INVALID]
-      │     ├── else
-      │     │     ├── if (l4_len<24 || out_of_bounds || (type==136 && src==::)) ──► XDP_DROP [DROP_NDP_INVALID]
-      │     │     └── if (type==135 && is_ndp_filter_enabled() && !is_my_ip6(&target))
-      │     │           └── XDP_DROP [DROP_NDP_FILTER]
-      │     └── XDP_PASS [ALLOW_NDP]
-      │
-      └── [Case B] else  ──► non-NDP ICMPv6
-            ├── if (!valid_icmp6 || src==:: || dst∈ff00::/8) ──► XDP_DROP [DROP_ICMP6_INVALID]
-            ├── if (is_ndp_filter_enabled() && !is_my_ip6(dst_ip6)) ──► XDP_DROP [DROP_L3_NOT_MY_IP]
-            ├── if (type <= 4)  ──► check quoted packet
-            │     ├── if (l4_len<48 || out_of_bounds || inner.v!=6 || inner.saddr!=dst_ip6 ||
-            │     │       inner.nexthdr∉{TCP,UDP,ICMPV6,44})
-            │     │     └── XDP_DROP [DROP_ICMP6_INVALID]
-            │     └── if (inner.nexthdr∈{TCP,UDP} && (l4_len<52 || out_of_bounds || !ports[0] || !ports[1]))
-            │           └── XDP_DROP [DROP_ICMP6_INVALID]
-            ├── #ifdef ENABLE_ICMP_GLOBAL_RL
+      ├── if (!valid_icmp6 || src==:: || dst∈ff00::/8) ──► XDP_DROP [DROP_ICMP6_INVALID]
+      ├── if (is_ndp_filter_enabled() && !is_my_ip6(dst_ip6)) ──► XDP_DROP [DROP_L3_NOT_MY_IP]
+      ├── if (type <= 4)  ──► check quoted packet
+      │     ├── if (l4_len<48 || out_of_bounds || inner.v!=6 || inner.saddr!=dst_ip6 ||
+      │     │       inner.nexthdr∉{TCP,UDP,ICMPV6,44})
+      │     │     └── XDP_DROP [DROP_ICMP6_INVALID]
+      │     └── if (inner.nexthdr∈{TCP,UDP} && (l4_len<52 || out_of_bounds || !ports[0] || !ports[1]))
+      │           └── XDP_DROP [DROP_ICMP6_INVALID]
+      ├── #ifdef ENABLE_ICMP_GLOBAL_RL
             │     if (icmp_global_rl_check(now, type<=4) > ICMP_GLOBAL_MAX_PPS /*200*/ && (#ifdef ENABLE_FILTERS: !is_trusted_src6(src_ip6)))
             │       └── XDP_DROP [DROP_ICMP_ERR_RL / DROP_ICMP_ECHO_RL]
             └── #ifdef ENABLE_ICMP_IP_RL ──► *is_non_ndp_icmp = 1 ──► XDP_CONTINUE
