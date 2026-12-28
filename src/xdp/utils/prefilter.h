@@ -61,9 +61,11 @@ static __always_inline int prefilter_arp(void *data, void *data_end, stats_t *st
     if (is_arp_filter_enabled())
     {
         // Sender IP (SPA): offset 14B; Target IP (TPA): offset 24B.
+        // Both sit at even offsets from the 2-byte aligned Ethernet/ARP header,
+        // so hinting 2-byte alignment lets LLVM emit two halfword loads instead of four byte loads.
         // 1. Target IP must be one of our own IPs.
         u32 ar_tip;
-        __builtin_memcpy(&ar_tip, (u8 *)arp + 24, sizeof(ar_tip));
+        __builtin_memcpy(&ar_tip, __builtin_assume_aligned((u8 *)arp + 24, 2), sizeof(ar_tip));
         if (!is_my_ip4(ar_tip))
         {
             return drop_with_reason(stats, XDP_REASON_DROP_ARP_FILTER);
@@ -71,7 +73,7 @@ static __always_inline int prefilter_arp(void *data, void *data_end, stats_t *st
 
         // 2. Anti-ARP-Spoofing: external host must never claim our own IP as Sender IP.
         u32 ar_sip;
-        __builtin_memcpy(&ar_sip, (u8 *)arp + 14, sizeof(ar_sip));
+        __builtin_memcpy(&ar_sip, __builtin_assume_aligned((u8 *)arp + 14, 2), sizeof(ar_sip));
         if (unlikely(is_my_ip4(ar_sip)))
         {
             return drop_with_reason(stats, XDP_REASON_DROP_ARP_FILTER);
