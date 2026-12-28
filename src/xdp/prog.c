@@ -151,14 +151,17 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
 
         u16 plen   = ntohs(iph6->payload_len);
         u8  s6_msb = iph6->saddr.in6_u.u6_addr8[0];
-        // Test the high half in 32-bit words. Only the destination rejects ::
-        // here, since DAD can use an unspecified source.
+        // Test the high half in 32-bit words. Unspecified source :: is allowed
+        // only for ICMPv6 (DAD), while IPPROTO_FRAGMENT keeps its DROP_L3_FRAG precedence.
         const u32 *s = iph6->saddr.in6_u.u6_addr32;
         const u32 *d = iph6->daddr.in6_u.u6_addr32;
         int is_special_v6 = 0;
         if (unlikely(!(s[0] | s[1])))
         {
-            if ((s[2] == 0 && s[3] == htonl(1)) || s[2] == htonl(0x0000ffff))
+            u8 nh = iph6->nexthdr;
+            if ((s[2] == 0 && (s[3] == htonl(1) ||
+                               (s[3] == 0 && nh != IPPROTO_ICMPV6 && nh != IPPROTO_FRAGMENT))) ||
+                s[2] == htonl(0x0000ffff))
                 is_special_v6 = 1;
         }
         if (unlikely(!(d[0] | d[1])))
@@ -187,9 +190,7 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
             return drop_with_reason(stats, XDP_REASON_DROP_L3_FRAG);
         }
 
-        if (unlikely((src_ip6 == 0 && protocol != IPPROTO_ICMPV6) ||
-                        protocol == IPPROTO_ICMP ||
-                        protocol == 59))
+        if (unlikely(protocol == IPPROTO_ICMP || protocol == 59))
         {
             return drop_with_reason(stats, XDP_REASON_DROP_L3_MALFORMED);
         }

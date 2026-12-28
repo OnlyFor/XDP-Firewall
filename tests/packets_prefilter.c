@@ -1608,6 +1608,15 @@ int main(void)
         mip6->daddr.s6_addr32[1] = htonl(1);
         assert(run(m6pkt, m6len) == XDP_DROP);
         assert(counters.cnt[XDP_REASON_DROP_L3_FRAG] == prev_frag + 2);
+
+        // Unspecified source :: drops as L3_FRAG for Fragment headers and L3_MALFORMED for UDP.
+        memset(&mip6->saddr, 0, sizeof(mip6->saddr));
+        mip6->nexthdr = IPPROTO_FRAGMENT;
+        assert(run(m6pkt, m6len) == XDP_DROP);
+        assert(counters.cnt[XDP_REASON_DROP_L3_FRAG] == prev_frag + 3);
+        mip6->nexthdr = IPPROTO_UDP;
+        assert(run(m6pkt, m6len) == XDP_DROP);
+        assert(counters.cnt[XDP_REASON_DROP_L3_MALFORMED] == prev_mal + 5);
         filter = (filter_t){0};
     }
 #endif
