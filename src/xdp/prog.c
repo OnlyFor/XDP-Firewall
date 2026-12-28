@@ -83,7 +83,7 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
         u16 ihl_len = iph->ihl * 4;
         u8  s_msb   = *((u8 *)&iph->saddr);
         u8  d_msb   = *((u8 *)&iph->daddr);
-        u16 frag_off = ntohs(iph->frag_off);
+        __be16 frag_off = iph->frag_off;
 
         // 1. IPv4 with nonzero TTL, IHL >= 5 words and a complete header and payload.
         // 2. Bogon saddr/daddr (0.0.0.0/8, 127.0.0.0/8, multicast/reserved saddr >= 224.0.0.0);
@@ -98,7 +98,7 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
                         IPV4_STAGE1_BOGON(s_msb, 32, d_msb, 32) ||
                         iph->saddr == iph->daddr ||
                         iph->protocol == IPPROTO_ICMPV6 ||
-                        (frag_off & 0x8000)))
+                        (frag_off & htons(0x8000))))
         {
             return drop_with_reason(stats, XDP_REASON_DROP_L3_MALFORMED);
         }
@@ -108,7 +108,7 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
         l4_len = tot_len - ihl_len;
 
         // Reject MF or a nonzero offset before any rule, cache, or ban. DF alone is fine.
-        if (unlikely(frag_off & 0x3FFF))
+        if (unlikely(frag_off & htons(0x3FFF)))
         {
             return drop_with_reason(stats, XDP_REASON_DROP_L3_FRAG);
         }
@@ -200,11 +200,17 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
 
 #ifdef ENABLE_NDP_FILTER
         // IPPROTO_ICMPV6 is validated in Stage 4 (NDP uses multicast outer dst_ip6).
-        if (protocol != IPPROTO_ICMPV6 && is_ndp_filter_enabled() && !is_my_ip6(&dst_ip6))
+        // Short-circuit non-ICMPv6 multicast (ff00::/8) before scanning my_ip6s.
+        if (protocol != IPPROTO_ICMPV6 && is_ndp_filter_enabled())
         {
-            return drop_with_reason(stats, is_mcast_or_bcast_dst(NULL, iph6)
-                                        ? XDP_REASON_DROP_L3_MCAST_BCAST
-                                        : XDP_REASON_DROP_L3_NOT_MY_IP);
+            if (unlikely(iph6->daddr.in6_u.u6_addr8[0] == 0xff))
+            {
+                return drop_with_reason(stats, XDP_REASON_DROP_L3_MCAST_BCAST);
+            }
+            if (!is_my_ip6(&dst_ip6))
+            {
+                return drop_with_reason(stats, XDP_REASON_DROP_L3_NOT_MY_IP);
+            }
         }
 #endif
     }
