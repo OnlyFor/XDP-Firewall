@@ -1798,11 +1798,21 @@ static void test_stats_runtime_and_rollup(void)
     assert(!strstr(buf, " allows=") && !strstr(buf, " passes="));
     mock_reason_delta[XDP_REASON_PASS_CLOSED_PORT] = 1;
     mock_cancelled++;
+    stats_rollup_set_ranges_active(5);
+    stats_rollup_add_subnet_bans(2);
     assert(!stats_rollup_flush(dfd, 3, -1, -1, possible_cpus, 0, 0, 1));
     memset(buf, 0, sizeof(buf));
     assert(read(jfd, buf, sizeof(buf) - 1) > 0);
     assert(!strstr(buf, "policy_generation=") && !strstr(buf, "top_drop="));
+    assert(strstr(buf, " ranges_active=5 subnet_bans=2 "));
     assert(strstr(buf, " ban_cancelled=1 logs_dropped=0 passes=CLOSED_PORT:1\n"));
+    // Next flush retains ranges_active snapshot while subnet_bans delta resets to 0 (omitted).
+    mock_cancelled++;
+    assert(!stats_rollup_flush(dfd, 3, -1, -1, possible_cpus, 0, 0, 1));
+    memset(buf, 0, sizeof(buf));
+    assert(read(jfd, buf, sizeof(buf) - 1) > 0);
+    assert(strstr(buf, " ranges_active=5 ") && !strstr(buf, " subnet_bans="));
+    stats_rollup_set_ranges_active(0);
 
     // Fill every list with wide counters and check the last rule and newline survive.
     for (int r = 1; r < XDP_REASON_MAX; r++)

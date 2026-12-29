@@ -1620,6 +1620,7 @@ int main(int argc, char *argv[])
     int map_allow_ip = get_map_fd(prog, PEER_PIN(allow_ip, 0));
     u32 *v4_prefixes = NULL;
     u32 v4_prefix_cap = 0;
+    u64 last_ranges_active[2] = {restored_ranges[0], restored_ranges[1]};
 #endif
 
 #ifdef ENABLE_FILTERS
@@ -1739,6 +1740,9 @@ int main(int argc, char *argv[])
     u64 last_rollup_ms = start_ms, rollup_retry_ms = 0;
     if (state_dir >= 0 && cfg.stats_rollup_interval > 0)
         stats_rollup_init(map_stats, maps.filter_stats, maps.policy, cpus);
+#ifdef ENABLE_IP_RANGE_DROP
+    stats_rollup_set_ranges_active(last_ranges_active[0] + last_ranges_active[1]);
+#endif
     int pressure[2] = {0};
     u64 collect_at[2] = {0};
     for (int family = 0; family < 2; family++)
@@ -1784,7 +1788,9 @@ int main(int argc, char *argv[])
             if (more == 0 && gc_now)
             {
                 int rfd = family ? maps.ranges6 : maps.ranges;
-                if (rfd >= 0) sweep_range_drops(rfd, family, gc_now, NULL);
+                range_gc_t rgc = {0};
+                if (rfd >= 0 && sweep_range_drops(rfd, family, gc_now, &rgc) == 0)
+                    last_ranges_active[family] = rgc.active;
                 if (!family && v4_prefixes && maps.ranges >= 0 && gc[0].active <= v4_prefix_cap)
                 {
                     block_prefix_sample_t sb_sample = {.entries = v4_prefixes, .count = (u32)gc[0].active};
@@ -1794,6 +1800,11 @@ int main(int argc, char *argv[])
                                                    sb_events, (int)(sizeof(sb_events) / sizeof(*sb_events)),
                                                    &sb_stats);
                     if (n > 0) sb_nevents = n;
+                    if (sb_stats.installed > 0)
+                    {
+                        last_ranges_active[0] += sb_stats.installed;
+                        stats_rollup_add_subnet_bans(sb_stats.installed);
+                    }
                     if (sb_stats.released > 0)
                         gc[0].active = gc[0].active > sb_stats.released ? gc[0].active - sb_stats.released : 0;
                     if (sb_stats.installed > 0 && cfg.preserve_blocks == 2 && state_dir >= 0)
@@ -1803,6 +1814,7 @@ int main(int argc, char *argv[])
                             save_blocks(state_dir, cfg.preserve_blocks, maps.block);
                     }
                 }
+                stats_rollup_set_ranges_active(last_ranges_active[0] + last_ranges_active[1]);
             }
             if (!family && more <= 0)
             {

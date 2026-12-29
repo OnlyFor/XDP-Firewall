@@ -75,11 +75,26 @@ void reset_stats_state(void)
     reset_stats_log_state();
 }
 
+static u64 rollup_ranges_active = 0;
+static u64 rollup_subnet_bans = 0;
+
 void stats_rollup_reset(void)
 {
     rollup_initialized = 0;
     rollup_base_ms = 0;
+    rollup_ranges_active = 0;
+    rollup_subnet_bans = 0;
     memset(&rollup_base, 0, sizeof(rollup_base));
+}
+
+void stats_rollup_set_ranges_active(u64 active_ranges)
+{
+    rollup_ranges_active = active_ranges;
+}
+
+void stats_rollup_add_subnet_bans(u64 count)
+{
+    rollup_subnet_bans += count;
 }
 
 static inline u64 counter_delta(u64 cur, u64 prev)
@@ -948,7 +963,7 @@ int stats_rollup_flush(int state_dir, int map_stats, int map_filter_stats, int m
         else if (meta->cat == STAT_CAT_ALLOW || meta->cat == STAT_CAT_PASS) d_pass += d_cnt[r];
     }
     u64 delta[BAN_COUNTERS];
-    int has_events = 0;
+    int has_events = (rollup_subnet_bans > 0);
     for (int i = 0; i < BAN_COUNTERS; i++)
     {
         delta[i] = counter_delta_reset(cur.ban[i], rollup_base.ban[i]);
@@ -974,6 +989,10 @@ int stats_rollup_flush(int state_dir, int map_stats, int map_filter_stats, int m
                 ts, (unsigned long long)dur_s, (unsigned long long)d_pass, (unsigned long long)d_drop,
                 (unsigned long long)d_pb, (unsigned long long)d_db,
                 (unsigned long long)active_bans, (unsigned long long)delta[BAN_APPLIED], cap_pct);
+    if (rollup_ranges_active > 0)
+        buf_appendf(line, sizeof(line), &len, " ranges_active=%llu", (unsigned long long)rollup_ranges_active);
+    if (rollup_subnet_bans > 0)
+        buf_appendf(line, sizeof(line), &len, " subnet_bans=%llu", (unsigned long long)rollup_subnet_bans);
     if (cur.has_gen)
         buf_appendf(line, sizeof(line), &len, " policy_generation=%u", cur.gen);
     buf_appendf(line, sizeof(line), &len,
@@ -1040,6 +1059,7 @@ int stats_rollup_flush(int state_dir, int map_stats, int map_filter_stats, int m
     if (wr != (ssize_t)len || close_rc != 0) return -1;
 
     rollup_base_ms = now_ms;
+    rollup_subnet_bans = 0;
     snapshot_copy_counters(&rollup_base, &cur);
     if (cur.has_filter)
     {
