@@ -1,5 +1,6 @@
 #include <loader/utils/audit.h>
 #include <loader/utils/ranges.h>
+#include <loader/utils/blocks.h>
 #include <loader/utils/xdp.h>
 #include <unistd.h>
 
@@ -2344,12 +2345,13 @@ static int confirm_subnet(int fd, const subnet_cand_t *c, const u8 *ips, size_t 
     return 0;
 }
 
-int apply_auto_subnet_bans(int v6, int ranges_fd, int trusted_fd, int shield_fd,
+int apply_auto_subnet_bans(int v6, range_store_t *store, int trusted_fd, int shield_fd,
                            int block_fd, int guard_fd,
                            const config__t *cfg, void *addresses, u32 count,
                            u64 now, subnet_ban_event_t *events, int max_events,
                            subnet_ban_stats_t *stats_out)
 {
+    int ranges_fd = store->maps[v6];
     subnet_ban_stats_t stats = {0};
     if (stats_out) *stats_out = stats;
 
@@ -2559,7 +2561,8 @@ int apply_auto_subnet_bans(int v6, int ranges_fd, int trusted_fd, int shield_fd,
         }
     }
 
-    // Install surviving /24 or /64 prefixes via unified install_temp_range_drop().
+    // Stage distinct candidates once, including those hidden by a temporary parent.
+    range_tx_t *tx = NULL;
     int nevents = 0, ret = 0;
     u64 deadline = 0;
     if (surviving && manual_deadline(now, sb.block_time, &deadline) != 0)
@@ -2572,37 +2575,14 @@ int apply_auto_subnet_bans(int v6, int ranges_fd, int trusted_fd, int shield_fd,
         if (cands[i].vetoed) continue;
 
         stats.unattempted--;
-        // Avoid repeating writes/logs on every GC cycle while >= 50% TTL remains.
-        u64 existing = 0;
-        int was_exact = 0;
-        if (bpf_map_lookup_elem(ranges_fd, &cands[i].key, &existing) == 0)
+        if (!tx && (ret = begin_ranges(store, &tx))) break;
+        int covered = range_drop_covered_by_permanent(ranges_fd, &cands[i].key, v6);
+        if (covered < 0) { ret = covered; break; }
+        u64 exact = range_deadline(tx, &cands[i].key, v6);
+        if (covered || (exact > now && exact - now >= half_ns))
         {
-            if (existing == 0)
-            {
-                stats.skipped++;
-                continue;
-            }
-            u64 exact_val = 0;
-            int exact = lookup_exact_range_drop(ranges_fd, &cands[i].key, v6, &exact_val);
-            if (exact < 0)
-            {
-                ret = exact;
-                break;
-            }
-            if (exact > 0)
-            {
-                was_exact = 1;
-                if (exact_val > now && exact_val - now >= half_ns)
-                {
-                    stats.skipped++;
-                    continue;
-                }
-            }
-        }
-        else if (errno != ENOENT)
-        {
-            ret = -errno;
-            break;
+            stats.skipped++;
+            continue;
         }
 
         int confirmed = confirm_subnet(block_fd, &cands[i], ips, size);
@@ -2612,11 +2592,11 @@ int apply_auto_subnet_bans(int v6, int ranges_fd, int trusted_fd, int shield_fd,
             stats.vetoed++;
             continue;
         }
-        int rc = install_temp_range_drop(ranges_fd, &cands[i].key, v6, deadline, 0);
+        int rc = stage_range(tx, &cands[i].key, v6, deadline, NULL);
         if (rc == 1)
         {
             stats.installed++;
-            if (!was_exact) stats.added++;
+            if (!exact) stats.added++;
             cands[i].installed = 1;
         }
         else if (rc == 0)
@@ -2629,6 +2609,22 @@ int apply_auto_subnet_bans(int v6, int ranges_fd, int trusted_fd, int shield_fd,
             break;
         }
     }
+
+    // A capacity rejection can still commit the preceding candidates. A failed
+    // publication or incomplete projection must never release individual bans.
+    if (stats.installed)
+    {
+        u32 active[2];
+        int rc = commit_ranges(tx, active);
+        if (rc)
+        {
+            stats.installed = stats.added = 0;
+            for (size_t i = 0; i < ncands; i++) cands[i].installed = 0;
+            ret = rc;
+        }
+        else stats.visible = active[v6];
+    }
+    free_ranges(tx);
 
     // Release redundant temporary single-IP bans in map_block{,6} now fully covered
     // by any installed range ban(s), even if a later candidate failed.

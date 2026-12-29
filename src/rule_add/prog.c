@@ -353,7 +353,7 @@ int main(int argc, char *argv[])
             u64 span = (u64)cli.expires > UINT64_MAX / 1000000000ULL
                 ? UINT64_MAX - now : (u64)cli.expires * 1000000000ULL;
             u64 deadline = span > UINT64_MAX - now ? UINT64_MAX : now + span;
-            int inst_rc = install_temp_range_drop(map_range_drop, &range_key, is_v6, deadline, 1);
+            int inst_rc = edit_pinned_range(map_range_drop, &range_key, is_v6, deadline, NULL);
             close(map_range_drop);
             if (inst_rc < 0)
             {
@@ -379,7 +379,8 @@ int main(int argc, char *argv[])
         // Permanent range add (deadline == 0): saving an existing live-only prefix must
         // leave it intact on failure, while promoting an existing temporary prefix to 0.
         u64 old_val = 0;
-        int existed = lookup_exact_range_drop(map_range_drop, &range_key, is_v6, &old_val);
+        int existed = sync_pinned_ranges(map_range_drop, &range_key, is_v6);
+        if (!existed) existed = lookup_exact_range_drop(map_range_drop, &range_key, is_v6, &old_val);
         int wrote_live = 0;
         if (existed < 0 || ((!existed || old_val != 0) &&
                             (ret = edit_range_drop_key_exp(map_range_drop, &range_key, 0)) != 0))
@@ -415,19 +416,13 @@ int main(int argc, char *argv[])
             }
             cli.save = 0;
         }
-        int pruned_children = prune_temp_range_children(map_range_drop, &range_key, is_v6);
-        if (pruned_children < 0)
-            fprintf(stderr, "[WARNING] Failed to prune covered temporary child prefixes (%d).\n", pruned_children);
+        int sync = sync_pinned_ranges(map_range_drop, NULL, is_v6);
         close(map_range_drop);
-        if ((existed && old_val > 0) || pruned_children != 0)
+        if (sync || checkpoint_pins(0))
         {
-            if (checkpoint_pins(0))
-            {
-                fprintf(stderr, "Range updated, but the persistent snapshot could not be refreshed.\n");
-                return EXIT_FAILURE;
-            }
+            fprintf(stderr, "Range updated, but reconciliation or checkpoint failed.\n");
+            return EXIT_FAILURE;
         }
-        if (pruned_children < 0) return EXIT_FAILURE;
         printf("Added IP range '%s' to IP range drop map...\n", cli.ip);
 
     }

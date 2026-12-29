@@ -1,5 +1,6 @@
 // Exercise the real GC entry point and loader reconciliation without pinned maps.
 #include <assert.h>
+#include <fcntl.h>
 #include <sys/wait.h>
 #include <common/ip_policy.h>
 #include <loader/utils/helpers.h>
@@ -100,7 +101,9 @@ static int mock_range_lpm, range_lookup_error;
 
 int bpf_obj_get_info_by_fd(int fd, void *data, __u32 *len)
 {
+    (void)len;
     struct bpf_map_info *info = data;
+    info->id = (u32)fd;
     if (fd == RANGES || fd == RANGES6 || fd == TRUSTED4 || fd == TRUSTED6)
     {
         info->type = BPF_MAP_TYPE_LPM_TRIE;
@@ -987,6 +990,26 @@ static void add_sampled_blocks(const u32 *ips, u32 n)
     }
 }
 
+static void make_test_range_store(range_store_t *s, int v6, char tmpl[32])
+{
+    strcpy(tmpl, "/tmp/xdpfw-maps-XXXXXX");
+    assert(mkdtemp(tmpl));
+    int dir = open(tmpl, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    assert(dir >= 0);
+    int rmaps[2] = {v6 ? -1 : RANGES, v6 ? RANGES : -1};
+    assert(!init_range_store(s, dir, 2, rmaps));
+    u32 dummy[2] = {0};
+    assert(!restore_ranges(dir, 2, rmaps, dummy));
+}
+
+static void destroy_test_range_store(range_store_t *s, const char *tmpl)
+{
+    unlinkat(s->dir, s->name, 0);
+    unlinkat(s->dir, s->pending, 0);
+    close(s->dir);
+    rmdir(tmpl);
+}
+
 static void test_subnet_search(void)
 {
     // Cross an octet boundary, with hits on both sides and at the midpoint.
@@ -1012,34 +1035,51 @@ static void test_subnet_search(void)
     capacity = MAX_MY_IPS + MAX_MY_IP6S;
     u32 pos = 41 * 4;
     add_sampled_blocks(entries, pos);
+    range_store_t store;
+    char tmpl[32];
+    make_test_range_store(&store, 0, tmpl);
     subnet_ban_stats_t stats;
     subnet_ban_event_t events[2];
-    assert(apply_auto_subnet_bans(0, RANGES, -1, SHIELD, BLOCK, GUARD, &cfg, entries, pos, now, events, 2, &stats) == 2);
+    assert(apply_auto_subnet_bans(0, &store, -1, SHIELD, BLOCK, GUARD, &cfg, entries, pos, now, events, 2, &stats) == 2);
     assert(stats.installed == 38 && stats.vetoed == 3 && stats.released == 1);
     assert(events[0].released == 1 && mock_block4[3].deleted);
     assert(!stats.error && !stats.unattempted && !stats.guard_errors && !stats.release_errors);
 
-    // Preserve successful writes and cleanup even if a later write fails.
-    int errors[] = {E2BIG, ENOSPC, EIO};
-    for (int i = 0; i < 3; i++)
+    // Capacity limit during staging commits the preceding candidates and still runs cleanup.
+    for (int i = 0; i < 2; i++)
     {
+        destroy_test_range_store(&store, tmpl);
         count = 0;
+        make_test_range_store(&store, 0, tmpl);
+        store.capacity[0] = 3;
         mock_block4[3].deleted = 0;
-        fail_at = 4;
-        fail_errno = errors[i];
-        guard_error = i == 2 ? EIO : 0;
-        assert(apply_auto_subnet_bans(0, RANGES, -1, SHIELD, BLOCK, GUARD, &cfg, entries, pos, now, events, 2, &stats) == 2);
-        assert(stats.installed == 3 && stats.added == 3 && stats.error == -errors[i]);
+        guard_error = i ? EIO : 0;
+        assert(apply_auto_subnet_bans(0, &store, -1, SHIELD, BLOCK, GUARD, &cfg, entries, pos, now, events, 2, &stats) == 2);
+        assert(stats.installed == 3 && stats.added == 3 && stats.error == -ENOSPC);
         assert(stats.unattempted == 34 && stats.vetoed == 3 && !stats.skipped);
-        assert(stats.release_errors == (i == 2) && stats.released == (i != 2));
+        assert(stats.release_errors == i && stats.released == !i);
     }
     guard_error = 0;
+    // Mid-commit map write failure aborts release of single-IP bans.
+    destroy_test_range_store(&store, tmpl);
     count = 0;
+    make_test_range_store(&store, 0, tmpl);
+    mock_block4[3].deleted = 0;
+    fail_at = 4;
+    fail_errno = EIO;
+    assert(apply_auto_subnet_bans(0, &store, -1, SHIELD, BLOCK, GUARD, &cfg, entries, pos, now, events, 2, &stats) == -EIO);
+    assert(!stats.installed && !stats.released && !mock_block4[3].deleted && stats.error == -EIO);
+    fail_at = 0;
+    // Lookup error during guard check aborts without installing.
+    destroy_test_range_store(&store, tmpl);
+    count = 0;
+    make_test_range_store(&store, 0, tmpl);
     range_lookup_error = 1;
-    assert(apply_auto_subnet_bans(0, RANGES, -1, SHIELD, BLOCK, GUARD, &cfg, entries, pos, now, events, 2, &stats) == -EIO);
+    assert(apply_auto_subnet_bans(0, &store, -1, SHIELD, BLOCK, GUARD, &cfg, entries, pos, now, events, 2, &stats) == -EIO);
     assert(!stats.installed && stats.error == -EIO && stats.unattempted == 37);
     range_lookup_error = 0;
     fail_errno = EPERM;
+    destroy_test_range_store(&store, tmpl);
     mock_shield4_cnt = mock_block4_cnt = count = 0;
 }
 
@@ -1106,22 +1146,27 @@ static void test_auto_subnet_bans(void)
     owner = 0;
 
     add_sampled_blocks(entries, pos);
+    range_store_t store;
+    char tmpl[32];
+    make_test_range_store(&store, 0, tmpl);
     subnet_ban_event_t events[8];
     subnet_ban_stats_t stats = {0};
     // A restarted walk never reaches ENOENT. No prefix is safe to escalate.
     restart_shield_walk = 1;
-    assert(!apply_auto_subnet_bans(0, RANGES, TRUSTED4, SHIELD, BLOCK, GUARD, &cfg, entries, pos, now, events, 8, &stats));
+    assert(!apply_auto_subnet_bans(0, &store, TRUSTED4, SHIELD, BLOCK, GUARD, &cfg, entries, pos, now, events, 8, &stats));
     assert(!stats.installed && !stats.released && stats.vetoed == 11 && stats.guard_errors == 1);
     restart_shield_walk = 0;
     // 31 live with an inbound shield cannot fall back to the ordinary threshold of 16.
     int last = mock_block4_cnt - 1;
     assert(mock_block4[last].ip == inet_addr("198.46.137.32"));
     mock_block4[last].until = now - 1;
-    assert(apply_auto_subnet_bans(0, RANGES, TRUSTED4, SHIELD, BLOCK, -1, &cfg, entries, pos, now, events, 8, &stats) == 2);
+    assert(apply_auto_subnet_bans(0, &store, TRUSTED4, SHIELD, BLOCK, -1, &cfg, entries, pos, now, events, 8, &stats) == 2);
     assert(stats.vetoed == 8 && !stats.guard_errors);
+    destroy_test_range_store(&store, tmpl);
     count = 1; // Keep the permanent parent.
+    make_test_range_store(&store, 0, tmpl);
     mock_block4[last].until = 0;
-    int nev = apply_auto_subnet_bans(0, RANGES, TRUSTED4, SHIELD, BLOCK, GUARD, &cfg, entries, pos, now, events, 8, &stats);
+    int nev = apply_auto_subnet_bans(0, &store, TRUSTED4, SHIELD, BLOCK, GUARD, &cfg, entries, pos, now, events, 8, &stats);
     assert(nev == 3);
     assert(stats.installed == 3 && stats.added == 3);
     assert(stats.skipped == 1);
@@ -1134,25 +1179,53 @@ static void test_auto_subnet_bans(void)
     assert(mock_block4[3].deleted == 1 && mock_block4[4].deleted == 0 && owner == 0);
 
     // Anti-churn: re-running 60s later skips all 3 because >= 50% TTL remains.
-    nev = apply_auto_subnet_bans(0, RANGES, TRUSTED4, SHIELD, BLOCK, GUARD, &cfg, entries, pos, now + 60 * NANO_TO_SEC, events, 8, &stats);
+    nev = apply_auto_subnet_bans(0, &store, TRUSTED4, SHIELD, BLOCK, GUARD, &cfg, entries, pos, now + 60 * NANO_TO_SEC, events, 8, &stats);
     assert(nev == 0 && stats.installed == 0 && stats.skipped == 4 && stats.vetoed == 7 && stats.released == 0);
 
     // Upgrade short manual temporary ban (< 50% TTL remaining) on 203.0.114.0/24.
-    lpm_trie_key_t k203 = {.prefix_len = 24, .data = inet_addr("203.0.114.0")};
-    int idx = key_index(&k203);
+    lpm_key_any_t k203 = {.v4 = {.prefix_len = 24, .data = inet_addr("203.0.114.0")}};
+    range_tx_t *rtx = NULL;
+    assert(!begin_ranges(&store, &rtx));
+    assert(stage_range(rtx, &k203, 0, now + 300 * NANO_TO_SEC, NULL) == 1);
+    assert(!commit_ranges(rtx, NULL));
+    free_ranges(rtx);
+    int idx = key_index(&k203.v4);
     assert(idx >= 0);
-    key_vals[idx] = now + 300 * NANO_TO_SEC;
-    nev = apply_auto_subnet_bans(0, RANGES, TRUSTED4, SHIELD, BLOCK, GUARD, &cfg, entries, pos, now, events, 8, &stats);
+    nev = apply_auto_subnet_bans(0, &store, TRUSTED4, SHIELD, BLOCK, GUARD, &cfg, entries, pos, now, events, 8, &stats);
     assert(!nev && stats.vetoed == 8 && !stats.guard_errors); // Released .1 is missing.
     mock_block4[0].deleted = 0;
-    nev = apply_auto_subnet_bans(0, RANGES, TRUSTED4, SHIELD, BLOCK, GUARD, &cfg, entries, pos, now, events, 8, &stats);
+    nev = apply_auto_subnet_bans(0, &store, TRUSTED4, SHIELD, BLOCK, GUARD, &cfg, entries, pos, now, events, 8, &stats);
     assert(nev == 1 && stats.installed == 1 && stats.added == 0 && key_vals[idx] == now + 518400ULL * NANO_TO_SEC);
 
     // Disabled config does nothing.
     cfg.auto_subnet_ban_threshold = 0;
-    nev = apply_auto_subnet_bans(0, RANGES, TRUSTED4, SHIELD, BLOCK, GUARD, &cfg, entries, pos, now, events, 8, &stats);
+    nev = apply_auto_subnet_bans(0, &store, TRUSTED4, SHIELD, BLOCK, GUARD, &cfg, entries, pos, now, events, 8, &stats);
     assert(nev == 0 && stats.installed == 0 && stats.skipped == 0 && stats.vetoed == 0 && stats.released == 0);
 
+    // Auto-escalated /24 covered by a longer temporary /23 stays hidden in LPM,
+    // releases covered single-IP bans, and appears when the /23 parent is removed.
+    destroy_test_range_store(&store, tmpl);
+    count = 1; // Keep the permanent parent.
+    make_test_range_store(&store, 0, tmpl);
+    cfg.auto_subnet_ban_threshold = -1;
+    lpm_key_any_t k23 = {.v4 = {.prefix_len = 23, .data = inet_addr("203.0.114.0")}};
+    assert(!begin_ranges(&store, &rtx));
+    assert(stage_range(rtx, &k23, 0, now + 1000000ULL * NANO_TO_SEC, NULL) == 1);
+    assert(!commit_ranges(rtx, NULL));
+    free_ranges(rtx);
+    mock_block4[0].deleted = 0;
+    mock_block4[3].deleted = 0;
+    nev = apply_auto_subnet_bans(0, &store, TRUSTED4, SHIELD, BLOCK, GUARD, &cfg, entries, pos, now, events, 8, &stats);
+    assert(nev == 3 && stats.installed == 3 && stats.added == 3 && mock_block4[0].deleted == 1);
+    assert(key_index(&k23.v4) >= 0 && key_index(&k203.v4) < 0); // /24 hidden under longer /23
+    assert(!begin_ranges(&store, &rtx));
+    assert(stage_range(rtx, &k23, 0, 0, NULL) == 1);
+    assert(!commit_ranges(rtx, NULL));
+    free_ranges(rtx);
+    idx = key_index(&k203.v4);
+    assert(key_index(&k23.v4) < 0 && idx >= 0 && key_vals[idx] == now + 518400ULL * NANO_TO_SEC);
+
+    destroy_test_range_store(&store, tmpl);
     mock_block4_cnt = 0;
     mock_trusted4_cnt = 0;
     mock_shield4_cnt = 0;
@@ -1197,29 +1270,36 @@ static void test_auto_subnet_bans6(void)
     u64 now = get_boot_nano_time();
     memcpy(mock_block6, entries6 + 3, 4 * sizeof(*entries6));
     mock_block6_cnt = 4;
+    range_store_t store;
+    char tmpl[32];
+    make_test_range_store(&store, 1, tmpl);
     subnet_ban_event_t events[4];
     subnet_ban_stats_t stats = {0};
-    assert(!apply_auto_subnet_bans(1, RANGES, TRUSTED6, -1, BLOCK6, -1, &cfg, entries6, pos, now, events, 4, &stats));
+    assert(!apply_auto_subnet_bans(1, &store, TRUSTED6, -1, BLOCK6, -1, &cfg, entries6, pos, now, events, 4, &stats));
     block_error = EIO;
-    assert(!apply_auto_subnet_bans(1, RANGES, TRUSTED6, SHIELD6, BLOCK6, -1, &cfg, entries6, pos, now, events, 4, &stats));
+    assert(!apply_auto_subnet_bans(1, &store, TRUSTED6, SHIELD6, BLOCK6, -1, &cfg, entries6, pos, now, events, 4, &stats));
     assert(stats.guard_errors == 1 && stats.vetoed == 4 && !count);
     block_error = 0;
     confirm_reads = 0;
-    int nev = apply_auto_subnet_bans(1, RANGES, TRUSTED6, SHIELD6, BLOCK6, -1, &cfg, entries6, pos, now, events, 4, &stats);
+    int nev = apply_auto_subnet_bans(1, &store, TRUSTED6, SHIELD6, BLOCK6, -1, &cfg, entries6, pos, now, events, 4, &stats);
     assert(nev == 1 && stats.installed == 1 && stats.added == 1 && stats.vetoed == 3);
     assert(events[0].v6 == 1 && events[0].active == 4 && events[0].block_time == 518400);
     char cidr[64];
     assert(format_lpm_cidr(&events[0].key, 1, cidr, sizeof(cidr)) == 0);
     assert(!strcmp(cidr, "2604:a880:400:d1::/64") && confirm_reads == 4);
+    destroy_test_range_store(&store, tmpl);
     count = 0;
+    make_test_range_store(&store, 1, tmpl);
     cfg.abuse_profile = 3;
     struct in6_addr check[] = {mock_block6[0], mock_block6[1], mock_block6[0], mock_block6[2], mock_block6[3]};
-    assert(!apply_auto_subnet_bans(1, RANGES, TRUSTED6, SHIELD6, BLOCK6, -1, &cfg, check, 3, now, events, 4, &stats));
+    assert(!apply_auto_subnet_bans(1, &store, TRUSTED6, SHIELD6, BLOCK6, -1, &cfg, check, 3, now, events, 4, &stats));
     assert(!stats.guard_errors && stats.vetoed == 1);
     confirm_reads = 0;
-    assert(apply_auto_subnet_bans(1, RANGES, TRUSTED6, SHIELD6, BLOCK6, -1, &cfg, check, 5, now, events, 4, &stats) == 1);
+    assert(apply_auto_subnet_bans(1, &store, TRUSTED6, SHIELD6, BLOCK6, -1, &cfg, check, 5, now, events, 4, &stats) == 1);
     assert(confirm_reads == 3);
+    destroy_test_range_store(&store, tmpl);
     count = 0;
+    make_test_range_store(&store, 1, tmpl);
 
     // Strict IPv6 requires six distinct live addresses while the inbound shield is active.
     inbound6 = 1;
@@ -1227,13 +1307,14 @@ static void test_auto_subnet_bans6(void)
     fill_prefix6_sample(entries6, &pos, "2604:a880:400:d1::", 6);
     memcpy(mock_block6, entries6, pos * sizeof(*entries6));
     mock_block6_cnt = 5;
-    assert(!apply_auto_subnet_bans(1, RANGES, TRUSTED6, SHIELD6, BLOCK6, -1, &cfg, entries6, pos, now, events, 4, &stats));
+    assert(!apply_auto_subnet_bans(1, &store, TRUSTED6, SHIELD6, BLOCK6, -1, &cfg, entries6, pos, now, events, 4, &stats));
     assert(stats.vetoed == 1 && !stats.guard_errors);
     mock_block6_cnt = 6;
-    assert(apply_auto_subnet_bans(1, RANGES, TRUSTED6, SHIELD6, BLOCK6, -1, &cfg, entries6, pos, now, events, 4, &stats) == 1);
+    assert(apply_auto_subnet_bans(1, &store, TRUSTED6, SHIELD6, BLOCK6, -1, &cfg, entries6, pos, now, events, 4, &stats) == 1);
     confirm_reads = 0;
-    assert(!apply_auto_subnet_bans(1, RANGES, TRUSTED6, SHIELD6, BLOCK6, -1, &cfg, entries6, pos, now, events, 4, &stats));
+    assert(!apply_auto_subnet_bans(1, &store, TRUSTED6, SHIELD6, BLOCK6, -1, &cfg, entries6, pos, now, events, 4, &stats));
     assert(stats.skipped == 1 && !confirm_reads);
+    destroy_test_range_store(&store, tmpl);
     inbound6 = mock_block6_cnt = 0;
     count = 0;
 }

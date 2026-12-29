@@ -709,15 +709,16 @@ int main(int argc, char *argv[])
 
         // A prior live-only delete or failed save can leave a file-only prefix.
         u64 old_val = 0;
-        if (cli.save && lookup_exact_range_drop(map_range_drop, &range_key, is_v6, &old_val) < 0)
+        int temporary = edit_pinned_range(map_range_drop, &range_key, is_v6, 0, &old_val);
+        int deleted_live = 0;
+        if (temporary < 0 && temporary != -ENOENT)
         {
             abort_cfg_save(&staged_cfg);
-            fprintf(stderr, "Cannot read the current range deadline for rollback.\n");
+            fprintf(stderr, "Cannot reconcile range deletion (%d).\n", temporary);
             close(map_range_drop);
             return EXIT_FAILURE;
         }
-        int deleted_live = 0;
-        if ((ret = edit_range_drop_key(map_range_drop, &range_key, 0)) != 0)
+        if (temporary <= 0 && (ret = edit_range_drop_key(map_range_drop, &range_key, 0)) != 0)
         {
             if (errno != ENOENT || !cli.save)
             {
@@ -756,7 +757,8 @@ int main(int argc, char *argv[])
             {
                 if (save_rc == CFG_SAVE_FAILED && deleted_live)
                 {
-                    if (edit_range_drop_key_exp(map_range_drop, &range_key, old_val) == 0)
+                    if (temporary > 0 ? edit_pinned_range(map_range_drop, &range_key, is_v6, old_val, NULL) > 0
+                                      : edit_range_drop_key_exp(map_range_drop, &range_key, old_val) == 0)
                         fprintf(stderr, "Rolled back live ip_drop_ranges deletion after config save failure.\n");
                     else
                         fprintf(stderr, "[WARNING] Failed to roll back live ip_drop_ranges deletion; live map differs from '%s'.\n", cli.cfg_file);

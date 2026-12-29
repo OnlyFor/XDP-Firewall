@@ -1511,6 +1511,19 @@ int main(int argc, char *argv[])
         return EXIT_FAILURE;
     }
 
+#ifdef ENABLE_IP_RANGE_DROP
+    range_store_t ranges;
+    if (init_range_store(&ranges, state_dir, cfg.preserve_blocks, range_maps))
+    {
+        log_msg(&cfg, 0, 1, "[ERROR] Cannot initialize temporary range state.");
+        if (state_dir >= 0) close(state_dir);
+        xdp_program__close(prog);
+        log_close();
+        free_cfg(&cfg);
+        return EXIT_FAILURE;
+    }
+    u64 range_retry_ms = 0;
+#endif
     const u64 restored_total = (u64)restored[0] + restored[1];
     if (restored_total)
     {
@@ -1689,6 +1702,9 @@ int main(int argc, char *argv[])
             }
             if (pinned && unpin_maps(obj)) cleanup_failed = 1;
         }
+#ifdef ENABLE_IP_RANGE_DROP
+        close_range_store(&ranges, !cleanup_failed);
+#endif
         if (!cleanup_failed) clear_service();
         if (state_dir >= 0) close(state_dir);
         if (owner >= 0) close(owner);
@@ -1762,6 +1778,24 @@ int main(int argc, char *argv[])
     while (cont)
     {
         u64 now_ms = get_monotonic_ms();
+#ifdef ENABLE_IP_RANGE_DROP
+        // A CLI can die after rename or between two LPM updates. Do not wait
+        // for the next full GC or periodic checkpoint to repair the projection.
+        if (now_ms >= range_retry_ms)
+        {
+            range_retry_ms = now_ms + 1000;
+            if (!faccessat(ranges.dir, ranges.pending, F_OK, 0))
+            {
+                int writer = try_lock_policy();
+                if (writer >= 0)
+                {
+                    if (recover_ranges(&ranges))
+                        log_msg(&cfg, 0, 1, "[WARNING] Temporary range recovery incomplete.");
+                    close(writer);
+                }
+            }
+        }
+#endif
         for (int family = 0; family < 2; family++)
         {
             if (maps.block[family] < 0 || now_ms < collect_at[family]) continue;
@@ -1781,31 +1815,26 @@ int main(int argc, char *argv[])
             subnet_ban_event_t sb_events[16];
             int sb_nevents = 0;
             subnet_ban_stats_t sb_stats = {0};
-            if (more == 0 && gc_now)
+            if (more == 0 && gc_now && !recover_ranges(&ranges))
             {
                 range_gc_t rgc = {0};
                 if (rfd >= 0 && sweep_range_drops(rfd, family, gc_now, &rgc) == 0)
                     maps.ranges_active[family] = rgc.active;
                 if (sample_ips[family] && gc[family].active <= gc[family].capacity)
                 {
-                    int n = apply_auto_subnet_bans(family, rfd, maps.trusted[family], map_allow_ip[family],
+                    int n = apply_auto_subnet_bans(family, &ranges, maps.trusted[family], map_allow_ip[family],
                                                    maps.block[family], maps.guard[family],
                                                    &cfg, sample_ips[family], (u32)gc[family].active, gc_now,
                                                    sb_events, (int)(sizeof(sb_events) / sizeof(*sb_events)),
                                                    &sb_stats);
                     if (n > 0) sb_nevents = n;
-                    if (sb_stats.added > 0)
-                        maps.ranges_active[family] += sb_stats.added;
+                    if (sb_stats.installed) maps.ranges_active[family] = sb_stats.visible;
                     if (sb_stats.released > 0)
                         gc[family].active = gc[family].active > sb_stats.released
                                                 ? gc[family].active - sb_stats.released : 0;
-                    if (sb_stats.installed > 0 && cfg.preserve_blocks == 2 && state_dir >= 0)
-                    {
-                        // Persist the covering prefixes before dropping single IPs from disk.
-                        if (save_ranges(state_dir, cfg.preserve_blocks, range_maps) ||
-                            (sb_stats.released && save_blocks(state_dir, cfg.preserve_blocks, maps.block)))
-                            log_msg(&cfg, 0, 1, "[WARNING] Cannot checkpoint subnet escalation.");
-                    }
+                    if (sb_stats.released && cfg.preserve_blocks == 2 &&
+                        save_blocks(state_dir, cfg.preserve_blocks, maps.block))
+                        log_msg(&cfg, 0, 1, "[WARNING] Cannot checkpoint subnet escalation.");
                 }
                 stats_rollup_set_ranges_active(maps.ranges_active[0] + maps.ranges_active[1]);
             }
@@ -1975,7 +2004,14 @@ int main(int argc, char *argv[])
                                            last_active[0] + last_active[1], ban_cap_total, 1) == 0)
                         last_rollup_ms = get_monotonic_ms();
                 }
+#ifdef ENABLE_IP_RANGE_DROP
+                if (!reload_err) reload_err = prepare_static_ranges(&ranges, &candidate, NULL, 0);
+#endif
                 result = reload_err ? RELOAD_REJECTED : apply_policy(&maps, &candidate, &cfg);
+#ifdef ENABLE_IP_RANGE_DROP
+                if (!reload_err && result != RELOAD_INCOMPLETE && recover_ranges(&ranges))
+                    log_msg(&cfg, 0, 1, "[WARNING] Cannot reconcile ranges after policy update.");
+#endif
                 if (result != RELOAD_OK)
                 {
                     if (manual_reload) log_sync_sink(cfg.log_file);
@@ -2032,9 +2068,6 @@ int main(int argc, char *argv[])
 #else
                     log_msg(&cfg, 1, 0, "Config reloaded successfully.");
 #endif
-                    if (cfg.preserve_blocks == 2 && state_dir >= 0 &&
-                        save_ranges(state_dir, cfg.preserve_blocks, range_maps))
-                        log_msg(&cfg, 0, 1, "[WARNING] Cannot refresh range snapshot after reload.");
                 }
                 close(lock);
                 trim_userspace_heap();
@@ -2189,6 +2222,9 @@ int main(int argc, char *argv[])
         }
         if (unpin_maps(obj)) cleanup_failed = 1;
     }
+#ifdef ENABLE_IP_RANGE_DROP
+    close_range_store(&ranges, !cleanup_failed);
+#endif
     if (!cleanup_failed) clear_service();
 
     if (state_dir >= 0) close(state_dir);

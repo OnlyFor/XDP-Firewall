@@ -140,7 +140,8 @@ typedef struct
 typedef struct
 {
     u32 installed;   // newly written or extended /24 or /64 ranges
-    u32 added;       // newly created ranges (subset of installed, excludes renewals)
+    u32 added;       // newly created logical ranges (excludes renewals)
+    u32 visible;     // physical LPM entries after a successful batch
     u32 skipped;     // covered by permanent or active (>= 50% TTL) temporary range
     u32 vetoed;      // skipped by safety guardrails (non-blockable / my_ips / trusted / shield)
     u32 released;    // total covered temporary single-IP bans released from map_block{,6}
@@ -150,7 +151,8 @@ typedef struct
 } subnet_ban_stats_t;
 
 // Sorts the sampled keys in place. Event active counts refer to the initial scan.
-int apply_auto_subnet_bans(int v6, int ranges_fd, int trusted_fd, int shield_fd,
+struct range_store;
+int apply_auto_subnet_bans(int v6, struct range_store *store, int trusted_fd, int shield_fd,
                            int block_fd, int guard_fd,
                            const config__t *cfg, void *addresses, u32 count,
                            u64 now, subnet_ban_event_t *events, int max_events,

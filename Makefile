@@ -227,12 +227,12 @@ test-userspace:
 
 test-maps:
 	mkdir -p $(BUILD_DIR)/tests
-	$(CC) $(TEST_USER_FLAGS) -o $(BUILD_DIR)/tests/maps tests/maps.c $(TEST_USER_SRCS) $(RULE_DEL_UTILS_DIR)/cli.c -lconfig
+	$(CC) $(TEST_USER_FLAGS) -o $(BUILD_DIR)/tests/maps tests/maps.c $(TEST_USER_SRCS) $(LOADER_UTILS_DIR)/blocks.c $(RULE_DEL_UTILS_DIR)/cli.c -lconfig
 	$(BUILD_DIR)/tests/maps
 
 test-cli:
 	mkdir -p $(BUILD_DIR)/tests
-	$(CC) $(TEST_USER_FLAGS) -o $(BUILD_DIR)/tests/cli tests/cli.c $(TEST_USER_SRCS) $(RULE_ADD_UTILS_DIR)/cli.c -lconfig
+	$(CC) $(TEST_USER_FLAGS) -o $(BUILD_DIR)/tests/cli tests/cli.c $(TEST_USER_SRCS) $(LOADER_UTILS_DIR)/blocks.c $(RULE_ADD_UTILS_DIR)/cli.c -lconfig
 	$(BUILD_DIR)/tests/cli
 
 test-service:
