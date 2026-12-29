@@ -1,5 +1,5 @@
 #include <loader/utils/audit.h>
-#include <common/ip_policy.h>
+#include <loader/utils/ranges.h>
 #include <loader/utils/xdp.h>
 #include <unistd.h>
 
@@ -1645,27 +1645,6 @@ int lookup_exact_range_drop(int fd, const lpm_key_any_t *key, int v6, u64 *val_o
 int has_exact_range_drop(int fd, const lpm_key_any_t *key, int v6)
 {
     return lookup_exact_range_drop(fd, key, v6, NULL);
-}
-
-static int lpm_prefix_covers(const void *parent, const void *child, int v6)
-{
-    if (v6)
-    {
-        const lpm_trie_key6_t *p = parent, *c = child;
-        if (p->prefix_len > c->prefix_len) return 0;
-        u32 bytes = p->prefix_len / 8;
-        if (bytes && memcmp(p->data, c->data, bytes) != 0) return 0;
-        u32 rem = p->prefix_len % 8;
-        if (rem)
-        {
-            u8 mask = (u8)(0xFFU << (8 - rem));
-            if ((p->data[bytes] & mask) != (c->data[bytes] & mask)) return 0;
-        }
-        return 1;
-    }
-    const lpm_trie_key_t *p = parent, *c = child;
-    if (p->prefix_len > c->prefix_len) return 0;
-    return (c->data & ipv4_mask_be(p->prefix_len)) == p->data;
 }
 
 // O(1) LPM check: returns 1 if key is already permanently blocked (exact or ancestor with val == 0).

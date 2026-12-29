@@ -4,6 +4,7 @@
 #include <common/ip_policy.h>
 #include <loader/utils/helpers.h>
 #include <loader/utils/blocks.h>
+#include <loader/utils/ranges.h>
 #define checkpoint_pins(stats) 0
 #define lock_policy() 0
 #define main xdpfw_del_main
@@ -1238,8 +1239,33 @@ static void test_auto_subnet_bans6(void)
 }
 #endif
 
+static void test_range_projection(void)
+{
+    const char *cidr[] = {"192.0.2.128/25", "192.0.2.0/23", "192.0.2.130/32",
+                          "192.0.2.129/25", "192.0.3.0/24", "198.51.100.0/24",
+                          "2001:db8::/47", "2001:db8:1::/65", "2001:db8:1::1/128"};
+    u64 until[] = {200, 600, 700, 300, 600, 99, 400, 100, 401};
+    range_row_t rows[9] = {0};
+    for (int i = 0; i < 9; i++)
+    {
+        int v6;
+        assert(!parse_drop_range_key(cidr[i], &v6, &rows[i].key));
+        rows[i].v6 = v6;
+        rows[i].until = until[i];
+    }
+    size_t n = project_ranges(rows, 9, 100);
+    assert(n == 7 && rows[1].until == 300 && rows[1].hidden && !rows[2].hidden && rows[3].hidden);
+    assert(!rows[4].hidden && rows[5].hidden && !rows[6].hidden);
+    rows[0].until = 250;
+    rows[4].until = 0;
+    n = project_ranges(rows, n, 100);
+    assert(n == 5 && !rows[1].hidden && !rows[3].hidden && !rows[4].until);
+    assert(project_ranges(rows, n, 601) == 2 && rows[0].until == 700);
+}
+
 int main(void)
 {
+    test_range_projection();
     test_prefix_stats();
     shield_value_t mixed = {.inbound = {.generation = 2, .expires = 300, .admission_id = 7}, .outbound_expires = 200};
     assert(!stale_shield(&mixed, 199, 3) && stale_shield(&mixed, 200, 3));
