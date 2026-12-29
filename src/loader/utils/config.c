@@ -1932,12 +1932,20 @@ void print_cfg(config__t* cfg)
     printf("\tBlock Snapshot Interval (s) => %d\n", cfg->block_snapshot_interval);
     printf("\tStats Rollup Interval (s) => %d\n", cfg->stats_rollup_interval);
     {
+#ifdef ENABLE_IP_RANGE_DROP
         subnet_ban_cfg_t sb = effective_subnet_ban_cfg(cfg);
         if (sb.threshold > 0)
+#ifdef ENABLE_IPV6
             printf("\tAuto Subnet Ban (/24, /64) => threshold=%d/%d, time=%us\n",
                    sb.threshold, sb.threshold6, sb.block_time);
+#else
+            printf("\tAuto Subnet Ban (/24) => threshold=%d, time=%us\n", sb.threshold, sb.block_time);
+#endif
         else
-            printf("\tAuto Subnet Ban (/24, /64) => disabled\n");
+            printf("\tAuto Subnet Ban => disabled\n");
+#else
+        printf("\tAuto Subnet Ban => unavailable (ENABLE_IP_RANGE_DROP disabled)\n");
+#endif
     }
     {
         const char *ap_name = abuse_profile_name(cfg->abuse_profile);
