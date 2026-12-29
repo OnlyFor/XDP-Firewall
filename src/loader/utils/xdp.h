@@ -118,9 +118,11 @@ typedef struct
 } range_gc_t;
 
 int parse_drop_range_key(const char *text, int *is_v6, lpm_key_any_t *out);
+int format_lpm_cidr(const lpm_key_any_t *key, int v6, char *buf, size_t len);
 int lookup_exact_range_drop(int fd, const lpm_key_any_t *key, int v6, u64 *val_out);
 int has_exact_range_drop(int fd, const lpm_key_any_t *key, int v6);
 int range_drop_covered_by_permanent(int fd, const lpm_key_any_t *key, int v6);
+int install_temp_range_drop(int fd, const lpm_key_any_t *key, int v6, u64 deadline, int allow_shorten);
 int prune_temp_range_children(int fd, const lpm_key_any_t *parent, int v6);
 int edit_range_drop_key_exp(int fd, const lpm_key_any_t *key, u64 expires);
 int edit_range_drop_key(int fd, const lpm_key_any_t *key, int add);

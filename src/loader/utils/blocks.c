@@ -207,6 +207,15 @@ out:
     return same;
 }
 
+static void preserve_corrupt_snapshot(int dir, const char *name, const char *corrupt, const char *label)
+{
+    unlinkat(dir, corrupt, 0);
+    if (linkat(dir, name, dir, corrupt, 0) == 0)
+        fprintf(stderr, "[WARNING] Ignoring invalid %s snapshot (preserved as %s).\n", label, corrupt);
+    else
+        fprintf(stderr, "[WARNING] Ignoring invalid %s snapshot.\n", label);
+}
+
 static int write_snapshot_file(int dir, const char *name, const char *tmp_name,
                                const struct anchor *now, const char *body, size_t len)
 {
@@ -359,11 +368,7 @@ invalid:
     {
         // Hard-link the corrupt snapshot before the next atomic save_blocks()
         // replaces "blocks", preserving the original bytes for post-mortem inspection.
-        unlinkat(dir, "blocks.corrupt", 0);
-        if (linkat(dir, "blocks", dir, "blocks.corrupt", 0) == 0)
-            fprintf(stderr, "[WARNING] Ignoring invalid block snapshot (preserved as blocks.corrupt).\n");
-        else
-            fprintf(stderr, "[WARNING] Ignoring invalid block snapshot.\n");
+        preserve_corrupt_snapshot(dir, "blocks", "blocks.corrupt", "block");
         ret = 0;
     }
 out:
@@ -417,11 +422,9 @@ int save_ranges(int dir, int mode, const int maps[2])
                 goto error;
             }
             if (!until || !ban_in_force(until, now.mono)) continue;
-            char addr[INET6_ADDRSTRLEN];
-            const void *ip = v6 ? (const void *)cur.v6.data : (const void *)&cur.v4.data;
-            u32 plen = v6 ? cur.v6.prefix_len : cur.v4.prefix_len;
-            if (!inet_ntop(v6 ? AF_INET6 : AF_INET, ip, addr, sizeof(addr)) ||
-                fprintf(f, "%s/%u %llu\n", addr, plen, until) < 0) goto error;
+            char cidr[INET6_ADDRSTRLEN + 8];
+            if (format_lpm_cidr(&cur, v6, cidr, sizeof(cidr)) != 0 ||
+                fprintf(f, "%s %llu\n", cidr, until) < 0) goto error;
         }
     }
     if (ferror(f)) goto error;
@@ -498,24 +501,11 @@ int restore_ranges(int dir, int mode, const int maps[2], u32 restored[2])
     for (size_t i = 0; i < nrows; i++)
     {
         int v6 = rows[i].v6;
-        int covered = range_drop_covered_by_permanent(maps[v6], &rows[i].key, v6);
-        if (covered < 0) goto out;
-        if (covered > 0) continue;
-        u64 existing = 0;
-        int exact = lookup_exact_range_drop(maps[v6], &rows[i].key, v6, &existing);
-        if (exact < 0) goto out;
-        if (exact > 0)
-        {
-            if (existing == 0 || rows[i].until <= existing) continue;
-            if (bpf_map_update_elem(maps[v6], &rows[i].key, &rows[i].until, BPF_ANY) != 0) goto out;
-            continue;
-        }
-        if (bpf_map_update_elem(maps[v6], &rows[i].key, &rows[i].until, BPF_NOEXIST) != 0)
-        {
-            if (errno == EEXIST) continue;
-            goto out;
-        }
-        counts[v6]++;
+        int existed = has_exact_range_drop(maps[v6], &rows[i].key, v6);
+        if (existed < 0) goto out;
+        int rc = install_temp_range_drop(maps[v6], &rows[i].key, v6, rows[i].until, 0);
+        if (rc < 0) goto out;
+        if (rc > 0 && !existed) counts[v6]++;
     }
     restored[0] = counts[0];
     restored[1] = counts[1];
@@ -524,11 +514,7 @@ int restore_ranges(int dir, int mode, const int maps[2], u32 restored[2])
 invalid:
     if (!ferror(f))
     {
-        unlinkat(dir, "ranges.corrupt", 0);
-        if (linkat(dir, "ranges", dir, "ranges.corrupt", 0) == 0)
-            fprintf(stderr, "[WARNING] Ignoring invalid range snapshot (preserved as ranges.corrupt).\n");
-        else
-            fprintf(stderr, "[WARNING] Ignoring invalid range snapshot.\n");
+        preserve_corrupt_snapshot(dir, "ranges", "ranges.corrupt", "range");
         ret = 0;
     }
 out:

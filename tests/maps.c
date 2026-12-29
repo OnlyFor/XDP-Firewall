@@ -509,6 +509,11 @@ static void test_ranges(void)
 
     // Commit reload and verify sweep_range_drops removes expired temporary entries only.
     assert(!sync_ranges(&cfg) && count == 3);
+    // install_temp_range_drop: skips permanent (0), extends longer, ignores shorter when !allow_shorten.
+    assert(install_temp_range_drop(RANGES, &tmp_promo, 0, 9999, 1) == 0);
+    assert(install_temp_range_drop(RANGES, &tmp_keep, 0, 4000, 0) == 0 && key_vals[key_index(&tmp_keep.v4)] == 5000);
+    assert(install_temp_range_drop(RANGES, &tmp_keep, 0, 6000, 0) == 1 && key_vals[key_index(&tmp_keep.v4)] == 6000);
+    assert(install_temp_range_drop(RANGES, &tmp_keep, 0, 5000, 1) == 1 && key_vals[key_index(&tmp_keep.v4)] == 5000);
     range_gc_t rgc = {0};
     assert(!sweep_range_drops(RANGES, 0, 4999, &rgc) && rgc.active == 3 && rgc.permanent == 2 && rgc.deleted == 0);
     assert(!sweep_range_drops(RANGES, 0, 5001, &rgc) && rgc.active == 2 && rgc.permanent == 2 && rgc.deleted == 1);

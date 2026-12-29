@@ -1598,6 +1598,17 @@ int parse_drop_range_key(const char *text, int *is_v6, lpm_key_any_t *out)
     return 0;
 }
 
+int format_lpm_cidr(const lpm_key_any_t *key, int v6, char *buf, size_t len)
+{
+    if (!key || !buf || !len) return -1;
+    char ip_buf[INET6_ADDRSTRLEN];
+    const void *addr = v6 ? (const void *)key->v6.data : (const void *)&key->v4.data;
+    u32 plen = v6 ? key->v6.prefix_len : key->v4.prefix_len;
+    if (!inet_ntop(v6 ? AF_INET6 : AF_INET, addr, ip_buf, sizeof(ip_buf))) return -1;
+    int n = snprintf(buf, len, "%s/%u", ip_buf, plen);
+    return (n < 0 || (size_t)n >= len) ? -1 : 0;
+}
+
 // LPM lookup can return an ancestor. Only an exact key matches the requested prefix.
 int lookup_exact_range_drop(int fd, const lpm_key_any_t *key, int v6, u64 *val_out)
 {
@@ -1647,28 +1658,40 @@ static int lpm_prefix_covers(const void *parent, const void *child, int v6)
     return (c->data & ipv4_mask_be(p->prefix_len)) == p->data;
 }
 
-// Check whether key is already covered by a permanent (val == 0) ancestor prefix.
-// Inserting a shorter-lived child under a permanent parent would shadow the parent once expired.
+// O(1) LPM check: returns 1 if key is already permanently blocked (exact or ancestor with val == 0).
+// Under our invariant (no temporary child under a permanent parent), a single LPM lookup suffices.
 int range_drop_covered_by_permanent(int fd, const lpm_key_any_t *key, int v6)
 {
-    if (!key) return -EINVAL;
-    size_t size = v6 ? sizeof(key->v6) : sizeof(key->v4);
-    lpm_key_any_t prev, cur;
-    for (int i = 0; i <= MAX_IP_RANGES; i++)
+    (void)v6;
+    if (fd < 0 || !key) return -EINVAL;
+    u64 val = 0;
+    if (bpf_map_lookup_elem(fd, key, &val) != 0)
+        return errno == ENOENT ? 0 : -errno;
+    return val == 0 ? 1 : 0;
+}
+
+// Unified temporary range writer used by CLI (-m 1 -e), snapshot restore, and auto-escalation.
+// Returns 1 if written, 0 if skipped (covered by permanent or equal/longer temporary), or < 0 on error.
+int install_temp_range_drop(int fd, const lpm_key_any_t *key, int v6, u64 deadline, int allow_shorten)
+{
+    if (fd < 0 || !key || !deadline) return -EINVAL;
+    u64 val = 0;
+    if (bpf_map_lookup_elem(fd, key, &val) == 0)
     {
-        if (bpf_map_get_next_key(fd, i ? &prev : NULL, &cur))
-            return errno == ENOENT ? 0 : -errno;
-        prev = cur;
-        u64 val = 0;
-        if (bpf_map_lookup_elem(fd, &cur, &val) != 0)
+        if (val == 0) return 0;
+        if (!allow_shorten && val >= deadline)
         {
-            if (errno == ENOENT) continue;
-            return -errno;
+            u64 exact_val = 0;
+            int exact = lookup_exact_range_drop(fd, key, v6, &exact_val);
+            if (exact < 0) return exact;
+            if (exact > 0 && exact_val >= deadline) return 0;
         }
-        if (val == 0 && memcmp(&cur, key, size) != 0 && lpm_prefix_covers(&cur, key, v6))
-            return 1;
     }
-    return -EAGAIN;
+    else if (errno != ENOENT)
+    {
+        return -errno;
+    }
+    return bpf_map_update_elem(fd, key, &deadline, BPF_ANY) == 0 ? 1 : -errno;
 }
 
 // Delete any temporary (val > 0) child prefixes covered by a newly installed

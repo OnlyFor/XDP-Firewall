@@ -342,7 +342,6 @@ int main(int argc, char *argv[])
             return EXIT_FAILURE;
         }
 
-        u64 deadline = 0;
         if (cli.expires > 0)
         {
             u64 now = get_boot_nano_time();
@@ -351,41 +350,45 @@ int main(int argc, char *argv[])
                 close(map_range_drop);
                 return EXIT_FAILURE;
             }
-            int covered = range_drop_covered_by_permanent(map_range_drop, &range_key, is_v6);
-            if (covered < 0)
+            u64 span = (u64)cli.expires > UINT64_MAX / 1000000000ULL
+                ? UINT64_MAX - now : (u64)cli.expires * 1000000000ULL;
+            u64 deadline = span > UINT64_MAX - now ? UINT64_MAX : now + span;
+            int inst_rc = install_temp_range_drop(map_range_drop, &range_key, is_v6, deadline, 1);
+            close(map_range_drop);
+            if (inst_rc < 0)
             {
-                fprintf(stderr, "Error inspecting existing IP range drops (%d).\n", covered);
-                close(map_range_drop);
+                fprintf(stderr, "Error adding temporary range to BPF map (%d).\n", inst_rc);
                 return EXIT_FAILURE;
             }
-            if (covered > 0)
+            if (inst_rc == 0)
             {
                 printf("Range '%s' is already covered by a permanent prefix; skipping temporary entry.\n", cli.ip);
-                close(map_range_drop);
                 printf("Success! Exiting.\n");
                 return EXIT_SUCCESS;
             }
-            u64 span = (u64)cli.expires > UINT64_MAX / 1000000000ULL
-                ? UINT64_MAX - now : (u64)cli.expires * 1000000000ULL;
-            deadline = span > UINT64_MAX - now ? UINT64_MAX : now + span;
+            if (checkpoint_pins(0))
+                fprintf(stderr, "[WARNING] Temporary range added, but the persistent snapshot could not be refreshed.\n");
+            printf("Added temporary IP range '%s' for %lld seconds.\n", cli.ip, cli.expires);
+            printf("Success! Exiting.\n");
+            return EXIT_SUCCESS;
         }
 
-        // Saving an existing live-only prefix must leave it intact on failure,
-        // while promoting an existing temporary prefix (old_val > 0) to permanent (0).
+        // Permanent range add (deadline == 0): saving an existing live-only prefix must
+        // leave it intact on failure, while promoting an existing temporary prefix to 0.
         u64 old_val = 0;
         int existed = lookup_exact_range_drop(map_range_drop, &range_key, is_v6, &old_val);
         int wrote_live = 0;
-        if (existed < 0 || ((!existed || old_val != deadline) &&
-                            (ret = edit_range_drop_key_exp(map_range_drop, &range_key, deadline)) != 0))
+        if (existed < 0 || ((!existed || old_val != 0) &&
+                            (ret = edit_range_drop_key_exp(map_range_drop, &range_key, 0)) != 0))
         {
             abort_cfg_save(&staged_cfg);
             fprintf(stderr, "Error checking or adding range to BPF map (%d).\n", existed < 0 ? existed : ret);
             close(map_range_drop);
             return EXIT_FAILURE;
         }
-        wrote_live = (!existed || old_val != deadline);
+        wrote_live = (!existed || old_val != 0);
 
-        if (!had_save && cli.expires == 0)
+        if (!had_save)
         {
             fprintf(stderr, "[WARNING] Updated live ip_drop_ranges without -s/--save; "
                             "next reload or restart will restore entries from '%s'.\n", cli.cfg_file);
@@ -409,23 +412,16 @@ int main(int argc, char *argv[])
             }
             cli.save = 0;
         }
-        int pruned_children = 0;
-        if (deadline == 0)
-        {
-            pruned_children = prune_temp_range_children(map_range_drop, &range_key, is_v6);
-            if (pruned_children < 0)
-                fprintf(stderr, "[WARNING] Failed to prune covered temporary child prefixes (%d).\n", pruned_children);
-        }
+        int pruned_children = prune_temp_range_children(map_range_drop, &range_key, is_v6);
+        if (pruned_children < 0)
+            fprintf(stderr, "[WARNING] Failed to prune covered temporary child prefixes (%d).\n", pruned_children);
         close(map_range_drop);
-        if (cli.expires > 0 || (existed && old_val > 0 && deadline == 0) || pruned_children > 0)
+        if ((existed && old_val > 0) || pruned_children > 0)
         {
             if (checkpoint_pins(0))
                 fprintf(stderr, "[WARNING] Range updated, but the persistent snapshot could not be refreshed.\n");
         }
-        if (cli.expires > 0)
-            printf("Added temporary IP range '%s' for %lld seconds.\n", cli.ip, cli.expires);
-        else
-            printf("Added IP range '%s' to IP range drop map...\n", cli.ip);
+        printf("Added IP range '%s' to IP range drop map...\n", cli.ip);
 
     }
     // Handle block map mode.

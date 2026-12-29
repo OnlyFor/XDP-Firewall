@@ -464,12 +464,10 @@ static int dump_lpm_map(const char *name, int v6, int max_entries)
         }
         if (!val) continue;
         if (found == 0) printf("  [%s] entries:\n", name);
-        char ip_buf[INET6_ADDRSTRLEN];
-        const void *addr = v6 ? (const void *)cur.v6.data : (const void *)&cur.v4.data;
-        u32 plen = v6 ? cur.v6.prefix_len : cur.v4.prefix_len;
-        if (!inet_ntop(v6 ? AF_INET6 : AF_INET, addr, ip_buf, sizeof(ip_buf)))
-            strcpy(ip_buf, v6 ? "::" : "0.0.0.0");
-        printf("    %s/%u\n", ip_buf, plen);
+        char cidr_buf[INET6_ADDRSTRLEN + 8];
+        if (format_lpm_cidr(&cur, v6, cidr_buf, sizeof(cidr_buf)) != 0)
+            strcpy(cidr_buf, v6 ? "::/0" : "0.0.0.0/0");
+        printf("    %s\n", cidr_buf);
         found++;
     }
     if (!ret && found == 0)
@@ -520,14 +518,10 @@ static int dump_range_drop_map(const char *name, int v6, u64 now, u32 limit)
                 printf("  [%s] active entries (up to %u shown):\n", name, limit);
                 printf("    %-44s %s\n", "CIDR", "Remaining");
             }
-            char ip_buf[INET6_ADDRSTRLEN];
             char cidr_buf[INET6_ADDRSTRLEN + 8];
             char rem_buf[32];
-            const void *addr = v6 ? (const void *)cur.v6.data : (const void *)&cur.v4.data;
-            u32 plen = v6 ? cur.v6.prefix_len : cur.v4.prefix_len;
-            if (!inet_ntop(v6 ? AF_INET6 : AF_INET, addr, ip_buf, sizeof(ip_buf)))
-                strcpy(ip_buf, v6 ? "::" : "0.0.0.0");
-            snprintf(cidr_buf, sizeof(cidr_buf), "%s/%u", ip_buf, plen);
+            if (format_lpm_cidr(&cur, v6, cidr_buf, sizeof(cidr_buf)) != 0)
+                strcpy(cidr_buf, v6 ? "::/0" : "0.0.0.0/0");
             format_ban_remaining(val, now, rem_buf, sizeof(rem_buf));
             printf("    %-44s %s\n", cidr_buf, rem_buf);
             shown++;

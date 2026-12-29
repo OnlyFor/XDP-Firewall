@@ -103,19 +103,33 @@ int parse_drop_range_key(const char *text, int *is_v6, lpm_key_any_t *out)
     return 0;
 }
 
-int range_drop_covered_by_permanent(int fd, const lpm_key_any_t *key, int v6)
+int format_lpm_cidr(const lpm_key_any_t *key, int v6, char *buf, size_t len)
 {
-    (void)fd; (void)key; (void)v6;
-    return mock_range_covered;
+    (void)v6;
+    char ip[INET_ADDRSTRLEN];
+    if (!inet_ntop(AF_INET, &key->v4.data, ip, sizeof(ip))) return -1;
+    int n = snprintf(buf, len, "%s/%u", ip, key->v4.prefix_len);
+    return (n < 0 || (size_t)n >= len) ? -1 : 0;
 }
 
-int lookup_exact_range_drop(int fd, const lpm_key_any_t *key, int v6, u64 *val_out)
+int has_exact_range_drop(int fd, const lpm_key_any_t *key, int v6)
 {
     (void)v6;
     u64 v = 0;
-    if (bpf_map_lookup_elem(fd, key, &v) != 0) return 0;
-    if (val_out) *val_out = v;
-    return 1;
+    return bpf_map_lookup_elem(fd, key, &v) == 0 ? 1 : 0;
+}
+
+int install_temp_range_drop(int fd, const lpm_key_any_t *key, int v6, u64 deadline, int allow_shorten)
+{
+    (void)v6;
+    if (mock_range_covered) return 0;
+    u64 existing = 0;
+    if (bpf_map_lookup_elem(fd, key, &existing) == 0)
+    {
+        if (existing == 0 || (!allow_shorten && existing >= deadline)) return 0;
+        return bpf_map_update_elem(fd, key, &deadline, BPF_ANY) == 0 ? 1 : -1;
+    }
+    return bpf_map_update_elem(fd, key, &deadline, BPF_NOEXIST) == 0 ? 1 : -1;
 }
 
 int bpf_map_update_elem(int fd, const void *key, const void *value, __u64 flags)
