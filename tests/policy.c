@@ -189,7 +189,7 @@ static void check_ban_lifecycle(struct xdp_program *prog, policy_maps_t *m)
 #endif
         u128 ip = 0, other = 0;
         assert(inet_pton(v6 ? AF_INET6 : AF_INET, v6 ? "2001:db8::21" : "192.0.2.21", &ip) == 1);
-        assert(inet_pton(v6 ? AF_INET6 : AF_INET, v6 ? "2001:db8::22" : "192.0.2.22", &other) == 1);
+        assert(inet_pton(v6 ? AF_INET6 : AF_INET, v6 ? "2001:db8:0:1::22" : "192.0.2.22", &other) == 1);
         u64 until;
         cli_prog = prog;
         u32 owner = BAN_GUARD_XDP;
@@ -254,7 +254,7 @@ static void check_ban_lifecycle(struct xdp_program *prog, policy_maps_t *m)
         if (restored[v6] < 0) continue;
         u128 ip = 0;
         u64 until;
-        assert(inet_pton(v6 ? AF_INET6 : AF_INET, v6 ? "2001:db8::22" : "192.0.2.22", &ip) == 1);
+        assert(inet_pton(v6 ? AF_INET6 : AF_INET, v6 ? "2001:db8:0:1::22" : "192.0.2.22", &ip) == 1);
         assert(counts[v6] == 1 && !bpf_map_lookup_elem(restored[v6], &ip, &until) && !until);
         close(restored[v6]);
     }

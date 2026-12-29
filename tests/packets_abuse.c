@@ -235,6 +235,11 @@ int main(void)
             }
             assert(mock_block_updates == prev_blk);
             assert(counters.cnt[XDP_REASON_DROP_PORT_SCAN] == prev_ps);
+            // A 4th probe within 250ms must NOT misreport DROP_PORT_SCAN_FAILED (entry was reset on BLOCK_SHIELDED).
+            u64 prev_ps_fail = counters.cnt[XDP_REASON_DROP_PORT_SCAN_FAILED];
+            p4_udp->dest = htons(8199);
+            assert(run(priv4_pkt, p4_len) == XDP_DROP);
+            assert(counters.cnt[XDP_REASON_DROP_PORT_SCAN_FAILED] == prev_ps_fail);
             p4_ip->saddr = saved_saddr;
             mock_reset_allow_ip();
         }

@@ -630,7 +630,8 @@ static void seed_escalated_levels_from_blocks(const int block_maps[2], const int
                         if (rem_sec <= tier_sec) break;
                         level++;
                     }
-                    abuse_state_t st = {.ban_hist = abuse_pack_ban_hist(level, abuse_time_tick(expires))};
+                    u32 new_tick = abuse_time_tick(expires);
+                    abuse_state_t st = {.ban_hist = abuse_pack_ban_hist(level, new_tick)};
                     ipv6_track_key_t tkey6 = 0;
                     const void *akey = cur;
                     if (f == 1)
@@ -643,7 +644,9 @@ static void seed_escalated_levels_from_blocks(const int block_maps[2], const int
                     abuse_state_t existing;
                     if (bpf_map_lookup_elem(abuse_maps[f], akey, &existing) == 0 && existing.ban_hist)
                     {
-                        if (level > (u8)(existing.ban_hist & 0xFU))
+                        u8 cur_level = (u8)(existing.ban_hist & 0xFU);
+                        u32 cur_tick = existing.ban_hist >> 4;
+                        if (level > cur_level || (level == cur_level && new_tick > cur_tick))
                             bpf_map_update_elem(abuse_maps[f], akey, &st, BPF_EXIST);
                     }
                     else

@@ -130,7 +130,7 @@ static __always_inline int scan_drop(stats_t *stats, struct iphdr *iph, struct i
                                                      get_scanner_block_time(PORT_SCAN_BLOCK_TIME),
                                                      XDP_REASON_DROP_PORT_SCAN, BAN_IGNORE_INBOUND);
     int applied = BLOCK_RESULT_IS_APPLIED(result);
-    if (applied || result == BLOCK_NON_BLOCKABLE)
+    if (applied || result == BLOCK_NON_BLOCKABLE || result == BLOCK_SHIELDED)
     {
         if (iph) bpf_map_delete_elem(&map_port_scan, &iph->saddr);
 #ifdef ENABLE_IPV6
