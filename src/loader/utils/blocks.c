@@ -515,6 +515,7 @@ invalid:
     {
         preserve_corrupt_snapshot(s->dir, "ranges", "ranges.corrupt", "range");
         tx->logical.n = 0;
+        tx->file = 0;
         ret = 0;
     }
 out:
@@ -660,6 +661,32 @@ static int mark_ranges(range_tx_t *tx)
 
 // First discard expired keys, then restore newly visible children before
 // removing their parent. A hidden row still reserves one logical slot.
+static int sync_range_maps(range_tx_t *tx)
+{
+    range_store_t *s = tx->s;
+    range_list_t *l = &tx->logical;
+    // Reverse canonical order also publishes newly visible children before
+    // shortening an existing parent, even if the next map update fails.
+    for (int pass = -1; pass <= 1; pass++)
+    {
+        range_list_t *a = pass ? &tx->live : l, *b = pass ? l : &tx->live;
+        for (size_t i = a->n, j = b->n; i > 0; )
+        {
+            range_row_t *r = &a->rows[--i];
+            if (!r->until || r->hidden) continue;
+            if (pass && ban_in_force(r->until, tx->now.mono) != (pass > 0)) continue;
+            while (j && range_order(&b->rows[j - 1], r) > 0) j--;
+            const range_row_t *match = j ? &b->rows[j - 1] : NULL;
+            if (match && !range_order(match, r) && !match->hidden &&
+                (pass || r->until == match->until)) continue;
+            int fd = s->maps[r->v6];
+            if (pass ? (bpf_map_delete_elem(fd, &r->key) && errno != ENOENT) :
+                       bpf_map_update_elem(fd, &r->key, &r->until, BPF_ANY)) return -errno;
+        }
+    }
+    return 0;
+}
+
 static int apply_ranges(range_tx_t *tx, u32 active[2])
 {
     range_store_t *s = tx->s;
@@ -676,22 +703,8 @@ static int apply_ranges(range_tx_t *tx, u32 active[2])
         if (mark_ranges(tx) || write_ranges(tx)) return -EIO;
     }
 
-    for (int pass = -1; pass <= 1; pass++)
-    {
-        range_list_t *a = pass ? &tx->live : l, *b = pass ? l : &tx->live;
-        for (size_t i = 0, j = 0; i < a->n; i++)
-        {
-            range_row_t *r = &a->rows[i];
-            if (!r->until || r->hidden) continue;
-            if (pass && ban_in_force(r->until, tx->now.mono) != (pass > 0)) continue;
-            while (j < b->n && range_order(&b->rows[j], r) < 0) j++;
-            if (j < b->n && !range_order(&b->rows[j], r) && !b->rows[j].hidden &&
-                (pass || r->until == b->rows[j].until)) continue;
-            int fd = s->maps[r->v6];
-            if (pass ? (bpf_map_delete_elem(fd, &r->key) && errno != ENOENT) :
-                       bpf_map_update_elem(fd, &r->key, &r->until, BPF_ANY)) return -errno;
-        }
-    }
+    int rc = sync_range_maps(tx);
+    if (rc) return rc;
     if (tx->file)
     {
         if (unlinkat(s->dir, s->pending, 0) && errno != ENOENT) return -errno;
@@ -761,7 +774,10 @@ int restore_ranges(int dir, int mode, const int maps[2], u32 restored[2])
     range_store_t s;
     range_tx_t *tx;
     if (init_range_store(&s, dir, mode, maps) || load_ranges(&s, &tx, 1)) return -1;
-    int rc = apply_ranges(tx, NULL);
+    // Fresh maps are still private. Keep a valid snapshot intact until the
+    // post-attach checkpoint commits pruning by the new static policy.
+    int rc = sync_range_maps(tx);
+    if (!rc && !tx->file) rc = write_ranges(tx);
     if (!rc)
         for (size_t i = 0; i < tx->logical.n; i++)
         {

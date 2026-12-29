@@ -2,6 +2,7 @@
 #include <assert.h>
 #define BLOCK_STATE_DIR "state"
 #define PIN_OWNER_PATH "owner"
+#define RANGE_RUN_DIR "."
 #include <loader/utils/blocks.c>
 
 static int wrong_id;
@@ -58,7 +59,7 @@ int read_block_batch(int fd, u32 cursor, block_batch_t *b)
 
 static struct { lpm_trie_key_t key; u64 val; } mock_ranges[8];
 static int mock_range_cnt;
-static int range_writes;
+static int range_writes, fail_range_write;
 
 int bpf_map_delete_elem(int fd, const void *key)
 {
@@ -158,9 +159,10 @@ int lookup_exact_range_drop(int fd, const lpm_key_any_t *key, int v6, u64 *val_o
 
 int bpf_map_update_elem(int fd, const void *key, const void *value, __u64 flags)
 {
-    if (fail_write) return -1;
+    if (fail_write) { errno = EIO; return -1; }
     if (fd == 10)
     {
+        if (fail_range_write && !--fail_range_write) { errno = EIO; return -1; }
         for (int i = 0; i < mock_range_cnt; i++)
         {
             if (!memcmp(&mock_ranges[i].key, key, sizeof(lpm_trie_key_t)))
@@ -455,8 +457,13 @@ int main(void)
     assert(!init_range_store(&rs, dir, 2, rmaps));
     assert(!begin_ranges(&rs, &rtx));
     assert(stage_range(rtx, &k24, 0, 300, &old_dl) == 1 && old_dl == 900);
-    assert(!commit_ranges(rtx, ractive) && ractive[0] == 2 && mock_range_cnt == 2);
+    // If the second write fails, the old parent must still cover both halves.
+    fail_range_write = 2;
+    assert(commit_ranges(rtx, ractive) == -EIO);
     free_ranges(rtx);
+    assert(mock_ranges[0].val == 900 && mock_range_cnt == 2 && mock_ranges[1].val == 400);
+    assert(!recover_ranges(&rs, ractive) && ractive[0] == 2 && mock_range_cnt == 2);
+    assert(mock_ranges[0].val == 300 && mock_ranges[1].val == 400);
     assert(!begin_ranges(&rs, &rtx));
     assert(stage_range(rtx, &k24, 0, 0, &old_dl) == 1 && old_dl == 300);
     assert(!commit_ranges(rtx, ractive) && ractive[0] == 1 && mock_range_cnt == 1);
@@ -477,18 +484,54 @@ int main(void)
     mock_range_cnt = 0;
     assert(!restore_ranges(dir, 2, rmaps, rcounts) && !rcounts[0]);
     assert(!faccessat(dir, "ranges.corrupt", F_OK, 0));
-    // Re-save clean snapshot and test permanent-ancestor pruning on restore.
-    mock_ranges[0].key = (lpm_trie_key_t){.prefix_len = 24, .data = inet_addr("203.0.113.0")};
-    mock_ranges[0].val = 500;
-    mock_range_cnt = 1;
-    assert(!save_ranges(dir, 2, rmaps));
+    // Startup must not commit a candidate policy's pruning before attach.
+    struct anchor prior;
+    assert(!read_anchor(&prior));
+    const char prior_body[] = "203.0.113.0/24 500\n192.0.2.0/24 600\n";
+    assert(!write_snapshot_file(dir, "ranges", "ranges.tmp", &prior, prior_body, sizeof(prior_body) - 1));
     mock_ranges[0].key = (lpm_trie_key_t){.prefix_len = 16, .data = inet_addr("203.0.0.0")};
-    mock_ranges[0].val = 0; // permanent parent already in map
+    mock_ranges[0].val = 0;
     mock_range_cnt = 1;
-    assert(!restore_ranges(dir, 2, rmaps, rcounts) && !rcounts[0] && mock_range_cnt == 1 && !mock_ranges[0].val);
+    fail_range_write = 1;
+    assert(restore_ranges(dir, 2, rmaps, rcounts) && !rcounts[0]);
+    assert(unchanged_file(dir, "ranges", &prior, prior_body, sizeof(prior_body) - 1));
+    assert(!restore_ranges(dir, 2, rmaps, rcounts) && rcounts[0] == 1 && mock_range_cnt == 2);
+    assert(!mock_ranges[0].val && mock_ranges[1].val == 600);
+    assert(unchanged_file(dir, "ranges", &prior, prior_body, sizeof(prior_body) - 1));
+    assert(!save_ranges(dir, 2, rmaps));
+    assert(!begin_ranges(&rs, &rtx) && !range_deadline(rtx, &k24, 0));
+    free_ranges(rtx);
+    mock_range_cnt = 0;
+    assert(!restore_ranges(dir, 2, rmaps, rcounts) && rcounts[0] == 1 && mock_ranges[0].val == 600);
     assert(!save_ranges(dir, 1, rmaps) && faccessat(dir, "ranges", F_OK, 0) && errno == ENOENT);
     // Missing persistent ranges file in mode 2 refuses to treat as empty.
     assert(begin_ranges(&rs, &rtx) != 0);
+
+    // Volatile stores must retain their logical file across a failed reveal,
+    // then remove it once the last hidden key has become visible.
+    for (int mode = 0; mode <= 1; mode++)
+    {
+        mock_range_cnt = 0;
+        assert(!init_range_store(&rs, dir, mode, rmaps));
+        lpm_key_any_t k25 = {.v4 = {.prefix_len = 25, .data = inet_addr("203.0.113.128")}};
+        assert(!begin_ranges(&rs, &rtx));
+        assert(stage_range(rtx, &k24, 0, 900, NULL) == 1);
+        assert(!commit_ranges(rtx, NULL) && faccessat(rs.dir, rs.name, F_OK, 0) && errno == ENOENT);
+        free_ranges(rtx);
+        assert(!begin_ranges(&rs, &rtx));
+        assert(stage_range(rtx, &k25, 0, 400, NULL) == 1);
+        assert(!commit_ranges(rtx, NULL) && !faccessat(rs.dir, rs.name, F_OK, 0));
+        free_ranges(rtx);
+        assert(!begin_ranges(&rs, &rtx));
+        assert(stage_range(rtx, &k24, 0, 0, NULL) == 1);
+        fail_range_write = 1;
+        assert(commit_ranges(rtx, NULL) == -EIO);
+        free_ranges(rtx);
+        assert(mock_range_cnt == 1 && mock_ranges[0].val == 900);
+        assert(!recover_ranges(&rs, NULL) && mock_range_cnt == 1 && mock_ranges[0].val == 400);
+        assert(faccessat(rs.dir, rs.name, F_OK, 0) && errno == ENOENT);
+        close_range_store(&rs, 0);
+    }
 
     close(dir);
     assert(!open_block_state(".", interfaces, 2, 0, &dir, &instance));
