@@ -709,7 +709,13 @@ int main(int argc, char *argv[])
 
         // A prior live-only delete or failed save can leave a file-only prefix.
         u64 old_val = 0;
-        if (cli.save) lookup_exact_range_drop(map_range_drop, &range_key, is_v6, &old_val);
+        if (cli.save && lookup_exact_range_drop(map_range_drop, &range_key, is_v6, &old_val) < 0)
+        {
+            abort_cfg_save(&staged_cfg);
+            fprintf(stderr, "Cannot read the current range deadline for rollback.\n");
+            close(map_range_drop);
+            return EXIT_FAILURE;
+        }
         int deleted_live = 0;
         if ((ret = edit_range_drop_key(map_range_drop, &range_key, 0)) != 0)
         {

@@ -93,7 +93,7 @@ static struct { u32 ip; shield_value_t val; } mock_shield4[4];
 static int mock_shield4_cnt;
 static struct { u32 ip; u64 until; int deleted; } mock_block4[8];
 static int mock_block4_cnt;
-static int mock_range_lpm;
+static int mock_range_lpm, range_lookup_error;
 
 int bpf_obj_get_info_by_fd(int fd, void *data, __u32 *len)
 {
@@ -294,6 +294,7 @@ int bpf_map_lookup_elem(int fd, const void *key, void *value)
     if (fd == BLOCK6) fd = BLOCK;
     if (fd == RANGES || fd == RANGES6)
     {
+        if (range_lookup_error) return fail(EIO);
         int idx = key_index(key);
         if (idx < 0 && fd == RANGES && mock_range_lpm)
         {
@@ -448,6 +449,7 @@ int bpf_map_delete_elem(int fd, const void *key)
     if (fd == LOCAL || fd == RANGES)
     {
         if (inject_failure()) return fail(fail_errno);
+        if (range_lookup_error) return fail(EIO);
         int idx = key_index(key);
         if (idx < 0 && fd == RANGES) return fail(ENOENT);
         assert(idx >= 0);
@@ -756,6 +758,9 @@ static void test_range_retry(void)
     assert(dprintf(fd, "filters = (); ip_drop_ranges = (\"192.0.2.0/24\", \"192.0.2.1/24\", \"192.0.2.7/32\");") > 0);
     assert(!close(fd));
     config__t cfg = {0};
+    range_lookup_error = 1;
+    assert(delete_saved_range(path, 0) == EXIT_FAILURE);
+    range_lookup_error = 0;
     assert(delete_saved_range(path, 1) == EXIT_FAILURE);
     assert(!load_cli_cfg(&cfg, path) && cfg.drop_ranges_cnt == 3);
     free_cfg(&cfg);

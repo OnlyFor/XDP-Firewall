@@ -419,7 +419,7 @@ int main(int argc, char *argv[])
         if (pruned_children < 0)
             fprintf(stderr, "[WARNING] Failed to prune covered temporary child prefixes (%d).\n", pruned_children);
         close(map_range_drop);
-        if ((existed && old_val > 0) || pruned_children > 0)
+        if ((existed && old_val > 0) || pruned_children != 0)
         {
             if (checkpoint_pins(0))
             {
@@ -427,6 +427,7 @@ int main(int argc, char *argv[])
                 return EXIT_FAILURE;
             }
         }
+        if (pruned_children < 0) return EXIT_FAILURE;
         printf("Added IP range '%s' to IP range drop map...\n", cli.ip);
 
     }
