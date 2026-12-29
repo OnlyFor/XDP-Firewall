@@ -629,7 +629,7 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 │           └── (该段恢复放行；若老赖机房继续扫描，凑够 threshold 后在下方重新升级)
 └── if (ENABLE_IP_RANGE_DROP && threshold > 0) ──► apply_auto_subnet_bans()
       ├── 将 map_block 中活跃 IPv4 按 /24 分组计数
-      └── 对每个 active >= threshold 的 /24（relaxed 24 / balanced 16 / strict 10）：
+      └── 对每个 active >= threshold 的 /24 或 /64（v4：24/16/10；v6：8/4/3）：
             ├── if (is_non_blockable_ipv4_octets) ──► 否决（私网 / CGNAT / 环回 / 链路本地 / >=224）
             ├── if (命中 cfg.my_ips)              ──► 否决（本机所在 /24）
             ├── if (与 map_trusted_ip 重叠)       ──► 否决（父包含子或子落入父）

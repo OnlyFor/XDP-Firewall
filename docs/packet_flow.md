@@ -629,7 +629,7 @@ Single-IP escalation (`map_abuse*.ban_hist`, XDP) and dual-stack IPv4 `/24` / IP
 │           └── (subnet traffic resumes; if scanner farm continues, >= threshold IPs re-trigger below)
 └── if (ENABLE_IP_RANGE_DROP && threshold > 0) ──► apply_auto_subnet_bans()
       ├── group active map_block IPv4 entries by /24
-      └── for each /24 with active >= threshold (relaxed 24 / balanced 16 / strict 10):
+      └── for each /24 or /64 with active >= threshold (v4: 24/16/10; v6: 8/4/3):
             ├── if (is_non_blockable_ipv4_octets) ──► veto (private / CGNAT / loopback / link-local / >=224)
             ├── if (matches cfg.my_ips)           ──► veto (local host /24)
             ├── if (overlaps map_trusted_ip)      ──► veto (parent or child prefix)

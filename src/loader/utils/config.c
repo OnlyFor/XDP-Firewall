@@ -1650,12 +1650,12 @@ abuse_cfg_t abuse_cfg_for_profile(int profile)
 subnet_ban_cfg_t effective_subnet_ban_cfg(const config__t *cfg)
 {
     int profile = (cfg && cfg->abuse_profile) ? cfg->abuse_profile : ABUSE_PROFILE;
-    int threshold;
+    int threshold, threshold6;
     switch (profile)
     {
-        case 1:  threshold = 24; break;
-        case 3:  threshold = 10; break;
-        default: threshold = 16; break;
+        case 1:  threshold = 24; threshold6 = 8; break;
+        case 3:  threshold = 10; threshold6 = 3; break;
+        default: threshold = 16; threshold6 = 4; break;
     }
     // Default to 2x the profile's single-IP escalation ceiling so absorbing
     // covered temporary single-IP bans never shortens any automatic ban.
@@ -1665,11 +1665,12 @@ subnet_ban_cfg_t effective_subnet_ban_cfg(const config__t *cfg)
     if (auto_sec < 60ULL) auto_sec = 60ULL;
     if (auto_sec > 2592000ULL) auto_sec = 2592000ULL;
 
-    subnet_ban_cfg_t out = {.threshold = threshold, .block_time = (u32)auto_sec};
+    subnet_ban_cfg_t out = {.threshold = threshold, .threshold6 = threshold6, .block_time = (u32)auto_sec};
     if (!cfg) return out;
     if (cfg->auto_subnet_ban_threshold == 0 || cfg->auto_subnet_ban_time == 0)
-        return (subnet_ban_cfg_t){0, 0};
-    if (cfg->auto_subnet_ban_threshold > 0) out.threshold = cfg->auto_subnet_ban_threshold;
+        return (subnet_ban_cfg_t){0, 0, 0};
+    if (cfg->auto_subnet_ban_threshold > 0)
+        out.threshold = out.threshold6 = cfg->auto_subnet_ban_threshold;
     if (cfg->auto_subnet_ban_time > 0) out.block_time = (u32)cfg->auto_subnet_ban_time;
     return out;
 }
@@ -1933,9 +1934,10 @@ void print_cfg(config__t* cfg)
     {
         subnet_ban_cfg_t sb = effective_subnet_ban_cfg(cfg);
         if (sb.threshold > 0)
-            printf("\tAuto Subnet Ban (/24) => threshold=%d, time=%us\n", sb.threshold, sb.block_time);
+            printf("\tAuto Subnet Ban (/24, /64) => threshold=%d/%d, time=%us\n",
+                   sb.threshold, sb.threshold6, sb.block_time);
         else
-            printf("\tAuto Subnet Ban (/24) => disabled\n");
+            printf("\tAuto Subnet Ban (/24, /64) => disabled\n");
     }
     {
         const char *ap_name = abuse_profile_name(cfg->abuse_profile);

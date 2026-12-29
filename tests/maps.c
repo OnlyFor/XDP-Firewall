@@ -1043,13 +1043,13 @@ static void test_auto_subnet_bans6(void)
     capacity = MAX_MY_IPS + MAX_MY_IP6S;
     width = sizeof(lpm_trie_key6_t);
 
-    block_prefix6_entry_t entries6[160];
+    block_prefix6_entry_t entries6[64];
     u32 pos = 0;
-    fill_prefix6_sample(entries6, &pos, "2604:a880:400:d0::1", 15); // below threshold
-    fill_prefix6_sample(entries6, &pos, "2604:a880:400:d1::1", 16); // triggers /64 ban!
-    fill_prefix6_sample(entries6, &pos, "fe80::1", 20);             // vetoed: link-local
-    fill_prefix6_sample(entries6, &pos, "fc00:1::1", 20);           // vetoed: ULA
-    fill_prefix6_sample(entries6, &pos, "2001:db8:1::99", 20);      // vetoed: my_ip6s
+    fill_prefix6_sample(entries6, &pos, "2604:a880:400:d0::1", 3);  // below balanced threshold6 (3 < 4)
+    fill_prefix6_sample(entries6, &pos, "2604:a880:400:d1::1", 4);  // triggers /64 ban!
+    fill_prefix6_sample(entries6, &pos, "fe80::1", 6);              // vetoed: link-local
+    fill_prefix6_sample(entries6, &pos, "fc00:1::1", 6);            // vetoed: ULA
+    fill_prefix6_sample(entries6, &pos, "2001:db8:1::99", 6);       // vetoed: my_ip6s
 
     u64 now = 1000000ULL * NANO_TO_SEC;
     block_prefix_sample_t sample = {.entries6 = entries6, .count = pos};
@@ -1058,7 +1058,7 @@ static void test_auto_subnet_bans6(void)
     // RANGES mock stores keys[0..count] of `width` bytes; pass TRUSTED6/SHIELD6 empty, block_fd=-1.
     int nev = apply_auto_subnet_bans(1, RANGES, TRUSTED6, -1, -1, -1, &cfg, &sample, now, events, 4, &stats);
     assert(nev == 1 && stats.installed == 1 && stats.added == 1 && stats.vetoed == 3);
-    assert(events[0].v6 == 1 && events[0].active == 16 && events[0].block_time == 518400);
+    assert(events[0].v6 == 1 && events[0].active == 4 && events[0].block_time == 518400);
     char cidr[64];
     assert(format_lpm_cidr(&events[0].key, 1, cidr, sizeof(cidr)) == 0);
     assert(!strcmp(cidr, "2604:a880:400:d1::/64"));

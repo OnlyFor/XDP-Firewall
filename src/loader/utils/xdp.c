@@ -2317,9 +2317,10 @@ int apply_auto_subnet_bans(int v6, int ranges_fd, int trusted_fd, int shield_fd,
     if (stats_out) *stats_out = stats;
 
     subnet_ban_cfg_t sb = effective_subnet_ban_cfg(cfg);
+    int threshold = v6 ? sb.threshold6 : sb.threshold;
     int has_sample = sample && sample->count && (v6 ? (sample->entries6 != NULL) : (sample->entries != NULL));
     if (ranges_fd < 0 || !has_sample || !now ||
-        sb.threshold <= 0 || sb.block_time == 0 || sample->count < (u32)sb.threshold)
+        threshold <= 0 || sb.block_time == 0 || sample->count < (u32)threshold)
         return 0;
 
     // Collect /24 (IPv4) or /64 (IPv6) candidates reaching threshold.
@@ -2335,7 +2336,7 @@ int apply_auto_subnet_bans(int v6, int ranges_fd, int trusted_fd, int shield_fd,
             while (j < sample->count && (sample->entries[j] & 0xffffff00u) == prefix)
                 j++;
             u32 count = j - i;
-            if (count >= (u32)sb.threshold)
+            if (count >= (u32)threshold)
             {
                 if (ncands == cap)
                 {
@@ -2364,7 +2365,7 @@ int apply_auto_subnet_bans(int v6, int ranges_fd, int trusted_fd, int shield_fd,
             while (j < sample->count && memcmp(sample->entries6[j].prefix, prefix, 8) == 0)
                 j++;
             u32 count = j - i;
-            if (count >= (u32)sb.threshold)
+            if (count >= (u32)threshold)
             {
                 if (ncands == cap)
                 {
@@ -2526,7 +2527,7 @@ int apply_auto_subnet_bans(int v6, int ranges_fd, int trusted_fd, int shield_fd,
                     // Ordinary inbound shields veto below 2x threshold so a single keepalive
                     // probe on port 80/443 cannot permanently paralyze subnet escalation.
                     if (sv.outbound_expires > now ||
-                        (sv.inbound.expires > now && cands[i].active < (u32)sb.threshold * 2))
+                        (sv.inbound.expires > now && cands[i].active < (u32)threshold * 2))
                     {
                         cands[i].vetoed = 1;
                         stats.vetoed++;

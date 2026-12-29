@@ -208,6 +208,7 @@ abuse_cfg_t abuse_cfg_for_profile(int profile);
 typedef struct
 {
     int threshold;  // 0 = disabled, >= 4 = IPv4 /24 active single-IP ban count
+    int threshold6; // 0 = disabled, >= 3 = IPv6 /64 active single-IPv6 ban count
     u32 block_time; // seconds
 } subnet_ban_cfg_t;
 

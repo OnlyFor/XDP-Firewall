@@ -183,8 +183,7 @@ static __always_inline int check_handshake_icmp_rl(
         // Evaluated in Stage 7 after explicit src_ip ALLOW exemption and DROP rules
         // so floods to closed ports cannot starve whitelisted management traffic.
         // Separate IPv4 and IPv6 buckets prevent IPv6 /64 rotation from starving IPv4.
-        u64 syn_bucket = (is_quic_initial ? 1ULL : 0ULL) | (iph6 ? 2ULL : 0ULL);
-        if (unlikely(syn_global_rl_check(now, syn_bucket)))
+        if (unlikely(syn_global_rl_check(now, (u64)is_quic_initial + (iph6 ? 2ULL : 0ULL))))
         {
             return drop_with_reason(stats, is_quic_initial
                                         ? XDP_REASON_DROP_UDP_QUIC_GLOBAL_RL
