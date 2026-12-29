@@ -155,7 +155,7 @@ ICMPv4 accepts types 0 and 8 with code 0, type 3 with codes 0–15, type 11 with
 
 [prog.c](../src/xdp/prog.c) · [prefilter.h](../src/xdp/utils/prefilter.h)
 
-On-link NDP (`134`/`135`/`136`) already returned in Stage 1 when `ENABLE_NDP_FILTER` is compiled (permitting an unspecified source only for NS, checking the target only for NS, and returning before Stage 2 bans, rate accounting and rules). Stage 4B accepts non-NDP types 128, 129 and 2 with code 0, type 1 with 0–6, 3 with 0–1 and 4 with 0–2. Both families always check the base ICMP header. Compiling out the corresponding ARP/NDP filter also removes deeper ICMP checks and the per-IP marker. An empty local list disables only address membership checks.
+On-link NDP (`134`/`135`/`136`) already returned in Stage 1 when `ENABLE_NDP_FILTER` is compiled (permitting an unspecified source only for NS, checking the target only for NS, and returning before Stage 2 bans, rate accounting and rules). Stage 4B accepts non-NDP types 128, 129 and 2 with code 0, type 1 with 0–6, 3 with 0–1 and 4 with 0–2. Both families always check the base ICMP header bounds. Compiling out the corresponding ARP/NDP filter removes deeper ICMP validation, per-IP and global ICMP rate limits, and their trusted-source rate-limit exemptions for that family. An empty local list disables only address membership checks.
 
 ```text
 [Stage 4B: Non-NDP ICMPv6] if (iph6 && protocol == IPPROTO_ICMPV6)

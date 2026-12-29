@@ -36,7 +36,7 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 prog.c IPv4/IPv6 GC → collect_block_batch_sample → apply_auto_subnet_bans → confirm_subnet        (pre-write map_block* check)
                                                                           → stage_range → commit_ranges → apply_ranges → sync_range_maps
                                                                           → remove_covered_block  (map_block* cleanup)
-CLI temp range      → edit_pinned_range → pinned_ranges → stage_range → commit_ranges → apply_ranges → sync_range_maps
+CLI temp range (full tx) → edit_pinned_range → pinned_ranges → stage_range → commit_ranges → apply_ranges → sync_range_maps
 Startup restore     → restore_ranges    → load_ranges   → project_ranges → sync_range_maps
 Interrupted recover → recover_ranges    → load_ranges   → apply_ranges   → sync_range_maps
 ```
@@ -191,7 +191,7 @@ For `bpf_for` + Shared, the deepest raw frames are:
 | `bpf_loop` / Shared | 464 B |
 | `bpf_loop` / Per-CPU | 480 B |
 
-*(Peak stack matches between `v3` and `v4` in this environment, though `main_frame` can differ on some combinations.)*
+*(Peak stack matches between `v3` and `v4` in this environment, though `main_frame` may differ on some combinations.)*
 
 When adding new data-plane code, avoid adding large stack locals to `xdp_prog_main` or nesting new `__noinline` calls under `block_src6_with_log`, and always re-verify with `sudo make check-verifier` on the target kernel.
 

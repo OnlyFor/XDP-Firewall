@@ -155,7 +155,7 @@ ICMPv4 允许类型 0 和 8 的代码 0、类型 3 的代码 0–15、类型 11 
 
 [prog.c](../../src/xdp/prog.c) · [prefilter.h](../../src/xdp/utils/prefilter.h)
 
-编译 `ENABLE_NDP_FILTER` 时，片上 NDP（`134`/`135`/`136`）已在 Stage 1 提前返回（仅允许 NS 使用未指定源地址，仅 NS 检查目标地址，三类通过检查的 NDP 均在 Stage 2 封禁、速率统计和规则前放行）。Stage 4B 仅处理非 NDP 报文，允许 128、129、2 的 code 0，1 的 0–6，3 的 0–1 和 4 的 0–2。两族始终检查基本 ICMP 头。编译时关闭对应 ARP/NDP 过滤也会去掉深入检查和单 IP 限速标记。本机地址列表为空仅关闭地址归属检查。
+编译 `ENABLE_NDP_FILTER` 时，片上 NDP（`134`/`135`/`136`）已在 Stage 1 提前返回（仅允许 NS 使用未指定源地址，仅 NS 检查目标地址，三类通过检查的 NDP 均在 Stage 2 封禁、速率统计和规则前放行）。Stage 4B 仅处理非 NDP 报文，允许 128、129、2 的 code 0，1 的 0–6，3 的 0–1 和 4 的 0–2。两族始终检查基本 ICMP 头边界。编译时关闭对应 ARP/NDP 过滤会移除该族的深入 ICMP 合法性校验、单 IP 与全局 ICMP 限速及对应的受信源限速豁免判断。本机地址列表为空仅关闭地址归属检查。
 
 ```text
 [Stage 4B: Non-NDP ICMPv6] if (iph6 && protocol == IPPROTO_ICMPV6)

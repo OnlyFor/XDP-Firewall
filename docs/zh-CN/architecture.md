@@ -16,7 +16,7 @@
 | **Stage 1** | IP 头、TTL/跳数、LAND、非法地址、IPv4 保留位、映射 IPv6、跨族 ICMP、按条件检查本机目标（非 NDP ICMPv6 延后）、可选 `ENABLE_NDP_FILTER` 片上 NDP（`RA 134`/`NS 135`/`NA 136`，启用本机过滤且 `my_ip6s` 非空时检查 NS 目标）。IPv4 置 MF 或偏移非零，IPv6 基本头的 Next Header 为 44（含原子分片）或 59 | 合法 RA/NS/NA 在 Stage 2 之前直接放行；其余仅丢包（44 计分片，59 计格式错误） | 否 |
 | **Stage 2** | 活跃源 IP 封禁表（`map_block`/`map_block6`）与 IPv4/IPv6 CIDR 拦截树（`map_range_drop`/`map_range_drop6`，支持 `0` 永久或 `u64` 过期时间） | 立即 `XDP_DROP`（纯只读热路径） | 否 |
 | **Stage 3** | L4 协议白名单（仅允许 TCP、UDP、对应协议族 ICMP） | 丢弃其他 L4 协议及 IPv6 扩展头链 | 否 |
-| **Stage 4** | 非 NDP 的 ICMPv4/ICMPv6 校验与本机目标检查、全局回显/信息与错误两桶（各 200 PPS） | 丢弃非法或超限 ICMP；合法非 NDP ICMP 进入 Stage 7 | 否 |
+| **Stage 4** | 非 NDP 的 ICMPv4/ICMPv6 合法性与本机目标校验 → `map_trusted_ip*` 受信源豁免 → 单源限速（20 PPS）→ 对应全局回显/信息与错误两桶（各 200 PPS） | 丢弃非法或超限 ICMP；合法非 NDP ICMP 进入 Stage 7 | 限速：是（`map_trusted_ip*`）；校验：否 |
 | **Stage 5** | TCP 边界、IPv4 选项、组播/广播、零端口、`TCP_JUNK_PORTS`、`TCP_SYNACK_REFLECTION`、`TCP_SYN_SPOOF_SPORTS`、非法 flags、纯 SYN 的 MSS/现代选项与 TFO 负载 | 丢弃（TCP 垃圾端口请求封禁；SYN 选项非法或无 TFO 携带数据可记 `+3` 异常分） | 丢包：否；自动封禁：是（`map_trusted_ip*`） |
 | **Stage 6** | UDP 边界、IPv4 选项、组播/广播、零端口、`UDP_JUNK_PORTS`、`UDP_AMP_SPORTS`、`ENABLE_QUIC_PREFILTER`（UDP 443 QUIC v1/v2）、`ENABLE_WG_PREFILTER`（UDP 51820 WireGuard） | 丢弃（UDP 垃圾默认 `UDP_JUNK_BLOCK_TIME=0` 只丢不封；非法 QUIC/WG 可记 `+3` 异常分） | 丢包：否；自动封禁：是（`map_trusted_ip*`） |
 | **Fast Path** | 出站 socket 旁路、未连接 UDP 限速、未超限的有效五元组缓存 | 命中放行，端口超限丢弃，未连接 UDP 单源或单流超限延迟至 Stage 7.2 | 仅延迟路径检查显式源 ALLOW |

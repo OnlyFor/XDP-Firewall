@@ -36,7 +36,7 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 prog.c IPv4/IPv6 GC → collect_block_batch_sample → apply_auto_subnet_bans → confirm_subnet        (写入前精确复核 map_block*)
                                                                           → stage_range → commit_ranges → apply_ranges → sync_range_maps
                                                                           → remove_covered_block  (释放 map_block*)
-CLI 临时网段        → edit_pinned_range → pinned_ranges → stage_range → commit_ranges → apply_ranges → sync_range_maps
+CLI 临时网段（完整事务）→ edit_pinned_range → pinned_ranges → stage_range → commit_ranges → apply_ranges → sync_range_maps
 启动恢复            → restore_ranges    → load_ranges   → project_ranges → sync_range_maps
 中断恢复            → recover_ranges    → load_ranges   → apply_ranges   → sync_range_maps
 ```
@@ -191,7 +191,7 @@ CLI 临时网段        → edit_pinned_range → pinned_ranges → stage_range 
 | `bpf_loop` / Shared | 464 B |
 | `bpf_loop` / Per-CPU | 480 B |
 
-*（该环境下 `v3` 与 `v4` 最大栈结果一致，但部分组合的 `main_frame` 存在差异。）*
+*（该环境下 `v3` 与 `v4` 最大栈结果一致，部分组合的 `main_frame` 可能存在差异。）*
 
 后续新增或修改数据面代码时，避免在 `xdp_prog_main` 新增较大的栈局部变量，也不要在 `block_src6_with_log` 下再嵌套新的 `__noinline` 子程序；凡涉及栈布局变动，均应在目标内核运行 `sudo make check-verifier` 验证。
 
