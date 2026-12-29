@@ -1627,9 +1627,7 @@ int main(int argc, char *argv[])
         -1,
 #endif
     };
-    u32 *v4_prefixes = NULL;
-    block_prefix6_entry_t *v6_prefixes = NULL;
-    u32 prefix_cap[2] = {0};
+    void *sample_ips[2] = {0};
     for (int i = 0; i < 2; i++) maps.ranges_active[i] += restored_ranges[i];
 #endif
 
@@ -1773,30 +1771,13 @@ int main(int argc, char *argv[])
             u64 gc_now = get_boot_nano_time();
 #ifdef ENABLE_IP_RANGE_DROP
             int rfd = family ? maps.ranges6 : maps.ranges;
-            if (!gc[family].cursor)
+            if (!gc[family].cursor && rfd >= 0 && effective_subnet_ban_cfg(&cfg).threshold > 0)
             {
-                if (!family) { free(v4_prefixes); v4_prefixes = NULL; }
-                else         { free(v6_prefixes); v6_prefixes = NULL; }
-                prefix_cap[family] = 0;
-                if (rfd >= 0 && effective_subnet_ban_cfg(&cfg).threshold > 0 && maps.capacity[family])
-                {
-                    if (!family)
-                        v4_prefixes = calloc(maps.capacity[0], sizeof(*v4_prefixes));
-                    else
-                        v6_prefixes = calloc(maps.capacity[1], sizeof(*v6_prefixes));
-                    if ((!family && v4_prefixes) || (family && v6_prefixes))
-                    {
-                        prefix_cap[family] = maps.capacity[family];
-                        gc[family].capacity = prefix_cap[family];
-                    }
-                }
+                gc[family].capacity = maps.capacity[family];
+                sample_ips[family] = calloc(gc[family].capacity, family ? sizeof(u128) : sizeof(u32));
             }
-            int has_buf = family ? (v6_prefixes != NULL) : (v4_prefixes != NULL);
-            int more = has_buf
-                           ? collect_block_batch_sample(maps.block[family], maps.guard[family], family,
-                                                        gc_now, &gc[family], v4_prefixes, v6_prefixes)
-                           : collect_block_batch(maps.block[family], maps.guard[family], family,
-                                                 gc_now, &gc[family]);
+            int more = collect_block_batch_sample(maps.block[family], maps.guard[family], family,
+                                                  gc_now, &gc[family], sample_ips[family]);
             subnet_ban_event_t sb_events[16];
             int sb_nevents = 0;
             subnet_ban_stats_t sb_stats = {0};
@@ -1805,16 +1786,11 @@ int main(int argc, char *argv[])
                 range_gc_t rgc = {0};
                 if (rfd >= 0 && sweep_range_drops(rfd, family, gc_now, &rgc) == 0)
                     maps.ranges_active[family] = rgc.active;
-                if (has_buf && rfd >= 0 && gc[family].active <= prefix_cap[family])
+                if (sample_ips[family] && gc[family].active <= gc[family].capacity)
                 {
-                    block_prefix_sample_t sb_sample = {
-                        .entries = family ? NULL : v4_prefixes,
-                        .entries6 = family ? v6_prefixes : NULL,
-                        .count = (u32)gc[family].active,
-                    };
                     int n = apply_auto_subnet_bans(family, rfd, maps.trusted[family], map_allow_ip[family],
                                                    maps.block[family], maps.guard[family],
-                                                   &cfg, &sb_sample, gc_now,
+                                                   &cfg, sample_ips[family], (u32)gc[family].active, gc_now,
                                                    sb_events, (int)(sizeof(sb_events) / sizeof(*sb_events)),
                                                    &sb_stats);
                     if (n > 0) sb_nevents = n;
@@ -1835,9 +1811,8 @@ int main(int argc, char *argv[])
             }
             if (more <= 0)
             {
-                if (!family) { free(v4_prefixes); v4_prefixes = NULL; }
-                else         { free(v6_prefixes); v6_prefixes = NULL; }
-                prefix_cap[family] = 0;
+                free(sample_ips[family]);
+                sample_ips[family] = NULL;
             }
 #else
             int more = collect_block_batch(maps.block[family], maps.guard[family], family,
@@ -2159,10 +2134,8 @@ int main(int argc, char *argv[])
 #endif
     }
 #ifdef ENABLE_IP_RANGE_DROP
-    free(v4_prefixes);
-    v4_prefixes = NULL;
-    free(v6_prefixes);
-    v6_prefixes = NULL;
+    free(sample_ips[0]);
+    free(sample_ips[1]);
 #endif
 
     if (doing_stats && isatty(STDOUT_FILENO))

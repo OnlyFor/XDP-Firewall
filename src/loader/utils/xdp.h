@@ -102,8 +102,8 @@ typedef struct {
     u32 count;
 } block_prefix_sample_t;
 
-int collect_block_batch_sample(int block, int guard, int v6, u64 now, block_gc_t *gc,
-                               u32 *prefixes4, block_prefix6_entry_t *prefixes6);
+// Optional daemon sample: gc->capacity complete keys in network byte order.
+int collect_block_batch_sample(int block, int guard, int v6, u64 now, block_gc_t *gc, void *addresses);
 
 int collect_blocks(int block, int guard, int v6, u64 now, block_gc_t *gc, block_prefix_sample_t *sample);
 int revoke_blocked_udp(int fd, const void *ip);
@@ -149,9 +149,10 @@ typedef struct
     u32 guard_errors, release_errors;
 } subnet_ban_stats_t;
 
+// Sorts the sampled keys in place. Event active counts refer to the initial scan.
 int apply_auto_subnet_bans(int v6, int ranges_fd, int trusted_fd, int shield_fd,
                            int block_fd, int guard_fd,
-                           const config__t *cfg, block_prefix_sample_t *sample,
+                           const config__t *cfg, void *addresses, u32 count,
                            u64 now, subnet_ban_event_t *events, int max_events,
                            subnet_ban_stats_t *stats_out);
 int edit_range_drop_key_exp(int fd, const lpm_key_any_t *key, u64 expires);

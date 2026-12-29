@@ -1307,9 +1307,9 @@ int read_block_batch(int block, u32 cursor, block_batch_t *batch)
     return 1;
 }
 
-// Specialize the incremental path with constant NULLs so it never samples.
+// The daemon needs exact keys for confirmation. CLI ranking keeps its compact permanence flags.
 static __always_inline int collect_batch(int block, int guard, int v6, u64 now, block_gc_t *gc,
-                                         u32 *prefixes4, block_prefix6_entry_t *prefixes6)
+                                         u32 *prefixes4, block_prefix6_entry_t *prefixes6, u8 *addresses)
 {
     // Reap first: even a guard table exhausted by interrupted operators
     // must be recoverable before trying to lock an expired block.
@@ -1324,7 +1324,12 @@ static __always_inline int collect_batch(int block, int guard, int v6, u64 now, 
         {
             if (gc->active < gc->capacity)
             {
-                if (!v6 && prefixes4)
+                if (addresses)
+                {
+                    size_t size = v6 ? sizeof(u128) : sizeof(u32);
+                    memcpy(addresses + gc->active * size, (u8 *)&batch.keys + i * size, size);
+                }
+                else if (!v6 && prefixes4)
                     prefixes4[gc->active] = (ntohl(batch.keys.v4[i]) & 0xffffff00u) | !until;
                 else if (v6 && prefixes6)
                 {
@@ -1348,13 +1353,12 @@ static __always_inline int collect_batch(int block, int guard, int v6, u64 now, 
 
 int collect_block_batch(int block, int guard, int v6, u64 now, block_gc_t *gc)
 {
-    return collect_batch(block, guard, v6, now, gc, NULL, NULL);
+    return collect_batch(block, guard, v6, now, gc, NULL, NULL, NULL);
 }
 
-int collect_block_batch_sample(int block, int guard, int v6, u64 now, block_gc_t *gc,
-                               u32 *prefixes4, block_prefix6_entry_t *prefixes6)
+int collect_block_batch_sample(int block, int guard, int v6, u64 now, block_gc_t *gc, void *addresses)
 {
-    return collect_batch(block, guard, v6, now, gc, v6 ? NULL : prefixes4, v6 ? prefixes6 : NULL);
+    return collect_batch(block, guard, v6, now, gc, NULL, NULL, addresses);
 }
 
 // A manual sweep must terminate even while new entries are inserted.
@@ -1371,7 +1375,7 @@ int collect_blocks(int block, int guard, int v6, u64 now, block_gc_t *gc, block_
     block_prefix6_entry_t *prefixes6 = sample && v6 ? calloc(gc->capacity, sizeof(*prefixes6)) : NULL;
     for (u64 i = 0; i <= info.max_entries; i++)
     {
-        int more = collect_batch(block, guard, v6, now, gc, prefixes4, prefixes6);
+        int more = collect_batch(block, guard, v6, now, gc, prefixes4, prefixes6, NULL);
         if (more < 0) break;
         if (more) continue;
         // Under churn a sweep can see more keys than fit simultaneously.
@@ -2276,25 +2280,22 @@ int sync_trusted_ips(int fd4, int fd6, const config__t *cfg)
     return ret;
 }
 
-static int u32_cmp_asc(const void *a, const void *b)
+static int address4_cmp(const void *a, const void *b)
 {
-    u32 va = *(const u32 *)a, vb = *(const u32 *)b;
-    return (va > vb) - (va < vb);
+    return memcmp(a, b, sizeof(u32));
 }
 
-static int prefix6_cmp_asc(const void *a, const void *b)
+static int address6_cmp(const void *a, const void *b)
 {
-    const block_prefix6_entry_t *pa = a, *pb = b;
-    return memcmp(pa->prefix, pb->prefix, sizeof(pa->prefix));
+    return memcmp(a, b, sizeof(u128));
 }
 
 typedef struct
 {
-    lpm_key_any_t key; // canonical LPM key: IPv4 /24 or IPv6 /64
-    u32 active;
-    u32 released;
-    int vetoed;
-    int installed;
+    lpm_key_any_t key;
+    u32 first, active, released;
+    u16 required; // Up to 2 * 256 with an inbound shield.
+    u8 vetoed, installed;
 } subnet_cand_t;
 
 // Grouping preserves address order. Compare only the network-order /24 or /64.
@@ -2342,9 +2343,31 @@ static int remove_covered_block(int block_fd, int guard_fd, const void *ip, u64 
     return removed;
 }
 
+// A GC pass spans multiple batches. Confirm distinct sampled keys immediately
+// before writing, stopping once the threshold is met or no longer reachable.
+static int confirm_subnet(int fd, const subnet_cand_t *c, const u8 *ips, size_t size)
+{
+    u64 now = get_boot_nano_time();
+    if (!now) return -1;
+    u32 need = c->required;
+    const u8 *ip = ips + (size_t)c->first * size;
+    for (u32 left = c->active; left >= need; left--, ip += size)
+    {
+        if (left != c->active && !memcmp(ip, ip - size, size)) continue;
+        u64 until;
+        if (bpf_map_lookup_elem(fd, ip, &until))
+        {
+            if (errno != ENOENT) return -1;
+            continue;
+        }
+        if (ban_in_force(until, now) && --need == 0) return 1;
+    }
+    return 0;
+}
+
 int apply_auto_subnet_bans(int v6, int ranges_fd, int trusted_fd, int shield_fd,
                            int block_fd, int guard_fd,
-                           const config__t *cfg, block_prefix_sample_t *sample,
+                           const config__t *cfg, void *addresses, u32 count,
                            u64 now, subnet_ban_event_t *events, int max_events,
                            subnet_ban_stats_t *stats_out)
 {
@@ -2353,83 +2376,52 @@ int apply_auto_subnet_bans(int v6, int ranges_fd, int trusted_fd, int shield_fd,
 
     subnet_ban_cfg_t sb = effective_subnet_ban_cfg(cfg);
     int threshold = v6 ? sb.threshold6 : sb.threshold;
-    int has_sample = sample && sample->count && (v6 ? (sample->entries6 != NULL) : (sample->entries != NULL));
-    if (ranges_fd < 0 || !has_sample || !now ||
-        threshold <= 0 || sb.block_time == 0 || sample->count < (u32)threshold)
-        return 0;
-
-    if (shield_fd < 0)
+    if (ranges_fd < 0 || !addresses || !now || threshold <= 0 ||
+        sb.block_time == 0 || count < (u32)threshold) return 0;
+    if (shield_fd < 0 || block_fd < 0)
     {
         if (stats_out) stats_out->guard_errors++;
         return 0;
     }
 
-    // Collect /24 (IPv4) or /64 (IPv6) candidates reaching threshold.
+    // Network byte order groups both families and puts duplicate keys together.
+    u8 *ips = addresses;
+    size_t size = v6 ? sizeof(u128) : sizeof(u32);
+    size_t prefix_len = v6 ? 8 : 3;
+    qsort(ips, count, size, v6 ? address6_cmp : address4_cmp);
     subnet_cand_t *cands = NULL;
     size_t ncands = 0, cap = 0;
-    if (!v6)
+    for (u32 i = 0; i < count; )
     {
-        qsort(sample->entries, sample->count, sizeof(*sample->entries), u32_cmp_asc);
-        for (u32 i = 0; i < sample->count; )
+        const u8 *prefix = ips + (size_t)i * size;
+        u32 j = i + 1;
+        while (j < count && !memcmp(prefix, ips + (size_t)j * size, prefix_len)) j++;
+        if (j - i >= (u32)threshold)
         {
-            u32 prefix = sample->entries[i] & 0xffffff00u;
-            u32 j = i + 1;
-            while (j < sample->count && (sample->entries[j] & 0xffffff00u) == prefix)
-                j++;
-            u32 count = j - i;
-            if (count >= (u32)threshold)
+            if (ncands == cap)
             {
-                if (ncands == cap)
-                {
-                    size_t next_cap = cap ? cap * 2 : 16;
-                    subnet_cand_t *grown = realloc(cands, next_cap * sizeof(*cands));
-                    if (!grown) goto nomem;
-                    cands = grown;
-                    cap = next_cap;
-                }
-                subnet_cand_t cand = {0};
-                cand.key.v4.prefix_len = 24;
-                cand.key.v4.data = htonl(prefix);
-                cand.active = count;
-                cands[ncands++] = cand;
+                size_t next_cap = cap ? cap * 2 : 16;
+                subnet_cand_t *grown = realloc(cands, next_cap * sizeof(*cands));
+                if (!grown) goto nomem;
+                cands = grown;
+                cap = next_cap;
             }
-            i = j;
-        }
-    }
-    else
-    {
-        qsort(sample->entries6, sample->count, sizeof(*sample->entries6), prefix6_cmp_asc);
-        for (u32 i = 0; i < sample->count; )
-        {
-            const u8 *prefix = sample->entries6[i].prefix;
-            u32 j = i + 1;
-            while (j < sample->count && memcmp(sample->entries6[j].prefix, prefix, 8) == 0)
-                j++;
-            u32 count = j - i;
-            if (count >= (u32)threshold)
+            subnet_cand_t cand = {.first = i, .active = j - i, .required = threshold};
+            if (v6)
             {
-                if (ncands == cap)
-                {
-                    size_t next_cap = cap ? cap * 2 : 16;
-                    subnet_cand_t *grown = realloc(cands, next_cap * sizeof(*cands));
-                    if (!grown) goto nomem;
-                    cands = grown;
-                    cap = next_cap;
-                }
-                subnet_cand_t cand = {0};
                 cand.key.v6.prefix_len = 64;
                 memcpy(cand.key.v6.data, prefix, 8);
-                cand.active = count;
-                cands[ncands++] = cand;
             }
-            i = j;
+            else
+            {
+                cand.key.v4.prefix_len = 24;
+                memcpy(&cand.key.v4.data, prefix, 3);
+            }
+            cands[ncands++] = cand;
         }
+        i = j;
     }
-    if (!ncands)
-    {
-        free(cands);
-        return 0;
-    }
+    if (!ncands) return 0;
 
     // Pre-parse local my_ips / my_ip6s for Guardrail 2.
     u32 my_v4[MAX_MY_IPS];
@@ -2565,8 +2557,11 @@ int apply_auto_subnet_bans(int v6, int ranges_fd, int trusted_fd, int shield_fd,
             if (bpf_map_lookup_elem(shield_fd, &cur_ip, &sv) == 0)
             {
                 // Outbound shields always veto. Inbound shields veto below 2x.
-                if (sv.outbound_expires <= now &&
-                    (sv.inbound.expires <= now || c->active >= (u32)threshold * 2)) continue;
+                if (sv.outbound_expires <= now)
+                {
+                    if (sv.inbound.expires > now) c->required = threshold * 2;
+                    if (c->active >= c->required) continue;
+                }
             }
             else if (errno == ENOENT) continue;
             else stats.guard_errors++;
@@ -2631,6 +2626,13 @@ int apply_auto_subnet_bans(int v6, int ranges_fd, int trusted_fd, int shield_fd,
             break;
         }
 
+        int confirmed = confirm_subnet(block_fd, &cands[i], ips, size);
+        if (confirmed <= 0)
+        {
+            if (confirmed < 0) stats.guard_errors++;
+            stats.vetoed++;
+            continue;
+        }
         int rc = install_temp_range_drop(ranges_fd, &cands[i].key, v6, deadline, 0);
         if (rc == 1)
         {
