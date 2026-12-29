@@ -36,7 +36,7 @@ XDP Firewall 在 Linux 宿主机的网络协议栈最早入口（XDP 驱动层�
 | 威胁 / 扫描类型 | 常见工具 / 特征 | 覆盖情况与机制 |
 |---|---|---|
 | **L3 畸形包 / 分片 / LAND 攻击** | Bogon、`TTL=0`、`src==dst`、IP 分片、Smurf | **Stage 1 + 4** — 规则前直接丢弃畸形 IP、IPv4 分片与 Next Header 为 44 的 IPv6 包，Stage 4 另行校验 ICMP 目标地址 |
-| **ICMP 洪水 / 假 PMTUD / OS 指纹** | Ping 洪水、伪造 ICMP 拆链、`Echo code!=0` | **Stage 4 + 7** — 校验类型、代码与内嵌引用报头，Echo 与 Error 独立全局限速并共享单源 20 PPS 限额（无法验证发送者身份） |
+| **ICMP 洪水 / 假 PMTUD / OS 指纹** | Ping 洪水、伪造 ICMP 拆链、`Echo code!=0` | **Stage 4** — 校验类型、代码与内嵌引用报头，先单源共享 20 PPS 限额、再走 Echo 与 Error 独立全局限速（无法验证发送者身份） |
 | **畸形 TCP Flags 与原始 SYN 扫描** | `nmap -sN/-sF/-sX`、`masscan`、`zmap`、`hping3` | **Stage 5** — 直接丢弃非法标志组合；纯 SYN 选项异常可记 `+3` 分，命中伪造源端口列表可直接请求封禁 |
 | **TCP 半连接隐蔽扫描** | `nmap -sS`（发 SYN 不完成握手） | **Stage 5/7 + `sock_ops`** — 垃圾端口可直接请求封禁，关闭端口可计入 `PORT_SCAN`；`sock_ops` 活跃时合格监听端口 SYN 可记 `+2` `HALF_SYN`（SYN 本身不缓存） |
 | **TCP 全连接空扫 / 端口探活** | `nmap -sT`、建连后 0 字节断开 | **`sock_ops`** — 对 `rx==0` 的被动关闭可记 `+2` 分（冷却 2s），达阈值后由后续符合条件的报文触发封禁 |

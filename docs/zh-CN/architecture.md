@@ -41,8 +41,8 @@ Stage 2 在任何 socket 豁免和缓存查询之前检查活跃封禁。封禁�
 | 维度 | TCP（有连接、可验证握手） | UDP（无连接、易伪造源 IP） | ICMP / ICMPv6（控制与诊断，无四层端口） |
 |---|---|---|---|
 | **Stage 4–6 前置过滤** | `TCP_JUNK_PORTS`、非法 flags、SYN+ACK 反射、`TCP_SYN_SPOOF_SPORTS`、纯 SYN 选项（MSS + 现代选项）与 TFO 校验 | `UDP_JUNK_PORTS`、`UDP_AMP_SPORTS` / `UDP_AMP_PRIV_SPORTS`（反射放大源端口）、UDP 443 QUIC v1/v2 与 UDP 51820 WireGuard 首部粗筛 | Stage 1 NDP（`ENABLE_NDP_FILTER`：在 Stage 2 之前放行合法 RA/NS/NA、启用本机过滤时检查 NS 目标）、Stage 4 边界/RFC 校验与**全局非 NDP ICMP 双桶独立限速**（各 `200 PPS`：**Echo/普通类** `ICMP_ECHO_RL` 与 **Error/PMTUD 类** `ICMP_ERR_RL`（v4 `type 3/11/12`、v6 `type 1–4`）分离计桶） |
-| **单 IP / 握手限速** | 纯 SYN（独立全局 1,500 PPS + 与 QUIC 共用单 IP 冷 15 / 热 40 / 撤盾 200 PPS） | 仅 **QUIC Initial**（`>=1200 B`）：独立全局 500 PPS，与 TCP 纯 SYN 共用单源握手限速与封禁 | Stage 7 独立 `ENABLE_ICMP_IP_RL`（单 IP 默认 `20 PPS`，`ICMP_IP_BLOCK_TIME = 0` 只丢不封，豁免 NDP 与显式 `src_ip` 白名单） |
-| **入站缓存与 IP 护盾** | 已建立连接上符合条件的 ACK 签发 `map_allow`（5 元组）**+ `map_allow_ip` 入站 IP 护盾**（放宽 SYN 放行上限 15→40 PPS 并豁免 `HALF_SYN`/孤儿计分；不豁免 `PORT_SCAN`/`JUNK_PORTS`/畸形包/空连） | 开放端口仅签发 `map_allow`（5 元组）+ `udp_id` 失效令牌，**永不签发全局 IP 护盾** | **永不进缓存、永不签发 IP 护盾**（无四层端口，且缓存会绕过 `ICMP_IP_RL` 及按 `type/code` 区分的规则如拒 ping + 放 PMTUD） |
+| **单 IP / 握手限速** | 纯 SYN（先单 IP 冷 15 / 热 40 / 撤盾 200 PPS，再独立全局 1,500 PPS） | 仅 **QUIC Initial**（`>=1200 B`）：先与 TCP 纯 SYN 共用单源握手限速与封禁，再走独立全局 500 PPS | Stage 4 `ENABLE_ICMP_IP_RL`（单 IP 默认 `20 PPS`，`ICMP_IP_BLOCK_TIME = 0` 只丢不封）早于全局 200 PPS 桶执行，豁免 NDP 与 `map_trusted_ip*` |
+| **入站缓存与 IP 护盾** | 已建立连接上符合条件的 ACK 签发 `map_allow`（5 元组）**+ `map_allow_ip` 入站 IP 护盾**（放宽 SYN 放行上限 15→40 PPS 并豁免 `HALF_SYN`；不豁免 `PORT_SCAN`/`JUNK_PORTS`/畸形包/孤儿/空连） | 开放端口仅签发 `map_allow`（5 元组）+ `udp_id` 失效令牌，**永不签发全局 IP 护盾** | **永不进缓存、永不签发 IP 护盾**（无四层端口，且缓存会绕过按 `type/code` 区分的规则如拒 ping + 放 PMTUD） |
 | **出站旁路** | 符合条件的 TCP socket 命中可刷新 300 秒 `outbound` 护盾。SYN+ACK 重传的特殊返回分支跳过刷新。 | 已连接 UDP 可刷新护盾。未连接 UDP（`[unconn]`）受 Tier 1/2 限制，不签发护盾。 | 不走 TCP/UDP 旁路。白名单模式下需在末尾 DROP 前放行 PMTUD（IPv4 type 3 code 4、IPv6 type 2）。 |
 | **`sock_ops` 与 socket 校验** | `sock_ops`（半连接退分、空连或短回复断连计分、出站护盾预热）+ `bpf_skc_lookup_tcp`（孤儿 ACK 预算与 SYN Cookie） | 无 `sock_ops`；`bpf_sk_lookup_udp` 判断本机监听存在性（未监听端口喂给 `PORT_SCAN`） | **不适用**（无传输层 socket 或端口，不参与 `PORT_SCAN`） |
 | **共享状态** | 同一地址族内 TCP 与 UDP 共享源封禁、`PORT_SCAN` 历史与 `map_abuse` 积分。 | 新增或延长自动封禁时撤销 TCP 双向护盾和 UDP `udp_id`。 | Stage 2 源封禁也覆盖 ICMP。`icmp_type` 和 `icmp_code` 使用数值，需要区分地址族时用 `dst_ip` 或 `dst_ip6`。 |
@@ -100,20 +100,20 @@ Stage 2 在任何 socket 豁免和缓存查询之前检查活跃封禁。封禁�
 
 ## ICMP / ICMPv6 防护策略
 
-Stage 4 将回显与错误/PMTUD 的全局预算分开。Stage 7 执行动态规则，并对同一来源的 ICMP 共用单源限额。
+Stage 4 先执行单源 ICMP 限额（20 PPS），再分别检查回显与错误/PMTUD 的全局预算（各 200 PPS），并对 `map_trusted_ip*` 受信源全部跳过。Stage 7 执行动态规则。
 
 | ICMP 扫描 / 攻击手法 | 常见工具 / 特征 | 防御机制 |
 |---|---|---|
 | **非标准类型存活探测**（Timestamp `13`、Address Mask `17`、Info `15`、Redirect `5`） | `nmap -PP` / `-PM` 绕过简单禁 Ping 规则 | **Stage 4 直接丢弃** — 严格 RFC 白名单（IPv4 仅放 `0/8/3/11/12`；IPv6 仅放合法 NDP `134–136`、`1–4`、`128/129`），其余一律 `ICMP*_INVALID` |
 | **ICMP OS 指纹识别** | `nmap -O`、`Sing`（Echo 带 `code != 0` 或 IPv4 选项） | **Stage 4 直接丢弃** — 拒绝 IPv4 选项（`ihl != 5`），且强制 Echo `code == 0` |
 | **Ping Sweep（批量扫存活）** | `nmap -PE`、`fping` | **Stage 7 按需隐身** — 在 ICMP 放行规则前加一条 `icmp_type = 8, icmp_code = 0`（IPv6 为 `128`）的 `block_time = 0` DROP 即可拒 Ping 且保留 PMTUD |
-| **Ping 洪水 / Ping of Death** | 高频 Echo 洪泛、超长分片 ICMP | **Stage 1 + 4 + 7** — 分片检查，`ICMP_ECHO_RL` 与 `ICMP_ERR_RL` 各有 200 PPS 全局桶，同源共享 20 PPS（默认只丢包）。 |
+| **Ping 洪水 / Ping of Death** | 高频 Echo 洪泛、超长分片 ICMP | **Stage 1 + 4** — 分片检查，先同源共享 20 PPS（默认只丢包），再进 `ICMP_ECHO_RL` 与 `ICMP_ERR_RL` 各自 200 PPS 全局桶。 |
 | **Smurf 广播/组播放大** | 伪造源 IP 向广播/组播发 Echo | **Stage 1 + 4 直接丢弃** — 由 bogon、组播/广播及 `my_ips` 校验拦截 |
-| **伪造 ICMP 错误拆链 / 假 PMTUD** | 伪造 `type 3/11` 掐断连接或恶意压低 MTU | Stage 4 检查引用头源地址和协议，允许 IPv6 分片头 44。仅对 IPv4 `ihl == 5` 的 TCP/UDP 或 IPv6 直接承载的 TCP/UDP 检查端口非零。错误桶 200 PPS，Stage 7 单源上限 20 PPS。 |
+| **伪造 ICMP 错误拆链 / 假 PMTUD** | 伪造 `type 3/11` 掐断连接或恶意压低 MTU | Stage 4 检查引用头源地址和协议，允许 IPv6 分片头 44。仅对 IPv4 `ihl == 5` 的 TCP/UDP 或 IPv6 直接承载的 TCP/UDP 检查端口非零。单源上限 20 PPS 先于 200 PPS 错误桶执行。 |
 
 ## 握手限速（TCP SYN 与 QUIC Initial）
 
-默认情况下，到达 Stage 7 的纯 TCP SYN 与 QUIC Initial 使用**彼此独立的全局 1 秒预算**（`TCP_SYN_GLOBAL_MAX_PPS = 1,500`、`QUIC_INITIAL_GLOBAL_MAX_PPS = 500`，合计仍保持 `2,000 PPS`，防止单一协议洪水饿死另一协议），并跨目的端口**共用单源计数与封禁**。超出对应全局预算的报文会立即丢弃且不封禁、也不再累加单源计数；未超全局预算时继续检查单源上限：
+默认情况下，到达 Stage 7 的纯 TCP SYN 与 QUIC Initial 跨目的端口**共用单源计数与封禁**，并**先于**彼此独立的全局 1 秒预算（`TCP_SYN_GLOBAL_MAX_PPS = 1,500`、`QUIC_INITIAL_GLOBAL_MAX_PPS = 500`，合计仍保持 `2,000 PPS`，防止单一协议洪水饿死另一协议）执行。超出单源上限的报文立即丢弃/封禁且不消耗共享全局预算；通过单源检查后再检查对应协议的全局预算：
 
 | 检查时的来源状态 | 仅丢包 | 尝试封禁（300 秒基础时长） |
 |---|---|---|
@@ -215,8 +215,8 @@ Stage 4 将回显与错误/PMTUD 的全局预算分开。Stage 7 执行动态规
 
 ### 地址信任与单包豁免
 
-* **逐包判定** — `RULE_IS_EXPLICIT_SRC_ALLOW` 要求首条命中为带 `src_ip` 或 `src_ip6` 且无速率条件的 ALLOW。零值也算速率条件。Stage 7.2 仅放行延迟判决的 UDP。Stage 7.5 在相应功能开启时尝试退还空连分、为纯 SYN 清理旧元组，随后跳过握手限速、ICMP 单源限速、待处理封禁、socket 检查、扫描、孤儿与半开处理。符合条件时仍可按 NORMAL 模式缓存。
-* **按地址判定** — 加载器与 CLI 从启用且未被裁剪的规则生成 `map_trusted_ip` 和 `map_trusted_ip6`。没有正值速率阈值的源 ALLOW 即使限定目标或设置 `allow_time = 0`，也可能跨端口授予信任。信任抑制 Stage 4 全局 ICMP 限速超限丢包、新增异常与扫描计分、`block_src{4,6}_with_log` 自动封禁和通用 DROP 封禁。它不直接放行、不取消已有封禁、不免除 Stage 7 单源/单流限速检查，也不覆盖显式指定源的 DROP。`filter_has_rate_cond` 只检查正值阈值。因此速率字段显式为零时仍可成为受信候选，但不满足上面的单包豁免。
+* **逐包判定** — `RULE_IS_EXPLICIT_SRC_ALLOW` 要求首条命中为带 `src_ip` 或 `src_ip6` 且无速率条件的 ALLOW。零值也算速率条件。Stage 7.2 仅放行延迟判决的 UDP。Stage 7.5 在相应功能开启时尝试退还空连分、为纯 SYN 清理旧元组，随后跳过握手限速、待处理封禁、socket 检查、扫描、孤儿与半开处理。符合条件时仍可按 NORMAL 模式缓存。
+* **按地址判定** — 加载器与 CLI 从启用且未被裁剪的规则生成 `map_trusted_ip` 和 `map_trusted_ip6`。没有正值速率阈值的源 ALLOW 即使限定目标或设置 `allow_time = 0`，也可能跨端口授予信任。信任直接跳过 Stage 4 单 IP 与全局 ICMP 限速（不计入桶、不丢包也不触发 `ICMP_IP_RL` 封禁），并抑制新增异常与扫描计分、`block_src{4,6}_with_log` 自动封禁和通用 DROP 封禁。它不直接放行、不取消已有封禁、不免除 Stage 7 单源/单流限速检查，也不覆盖显式指定源的 DROP。`filter_has_rate_cond` 只检查正值阈值。因此速率字段显式为零时仍可成为受信候选，但不满足上面的单包豁免。
 * **冲突处理** — IPv4 规范化 /1–/32，IPv6 规范化 /1–/128（均跳过 /0）。同前缀以首次记录为准。ALLOW 记 1，仅指定源的无条件 DROP 记 0，先记录的覆盖性 DROP 阻止后续 ALLOW 写入。双栈均按最长前缀 LPM 树查询。仅指定源的 DROP 不得附加目标、协议、速率、长度、TTL 或 TOS 条件。
 
 ### 端口扫描策略与封禁并发控制

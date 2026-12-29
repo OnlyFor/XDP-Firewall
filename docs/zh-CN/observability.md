@@ -117,16 +117,16 @@
 | `L3_FRAG` | IPv4 置 MF 或偏移非零，或 IPv6 基本头 Next Header 为 44（含原子分片）。 |
 | `L3_PROTO` | 不支持的 L4 协议（非 TCP/UDP/同族 ICMP）或 IPv6 扩展头链。 |
 
-### `ICMP` 层（Stage 4 & Stage 7）
+### `ICMP` 层（Stage 1 NDP & Stage 4）
 
 | 原因码名称 | 含义 |
 |---|---|
 | `ICMP4_INVALID` / `ICMP6_INVALID` | 截断报头、IPv4 选项、非白名单 type/code、Echo `code != 0`、Smurf 广播/组播，或错误报文内嵌原包校验失败。 |
 | `NDP_INVALID` | 畸形 IPv6 NDP（`hop_limit != 255`、`code != 0`、非法 RA 源地址或 `::` NA 源地址）。 |
 | `NDP_FILTER` | IPv6 邻居请求（NS）目标地址不属于 `my_ip6s`。 |
-| `ICMP_ECHO_RL` | 超过 Stage 4 全局 Echo/普通信息 ICMP 桶被丢弃（`ICMP_GLOBAL_MAX_PPS`，默认 `200 PPS`；`map_trusted_ip*` 受信源仍计入全局桶但超限时豁免丢弃，故仅统计实际丢弃的报文）。 |
-| `ICMP_ERR_RL` | 超过 Stage 4 全局 Error/PMTUD ICMP 桶被丢弃（`ICMP_GLOBAL_MAX_PPS`，默认 `200 PPS`；`map_trusted_ip*` 受信源仍计入全局桶但超限时豁免丢弃，故仅统计实际丢弃的报文）。 |
-| `ICMP_IP_RL` | 超过 Stage 7 单 IP ICMP 限速（`ICMP_IP_MAX_PPS`，默认 `20 PPS`）。 |
+| `ICMP_ECHO_RL` | 超过 Stage 4 全局 Echo/普通信息 ICMP 桶被丢弃（`ICMP_GLOBAL_MAX_PPS`，默认 `200 PPS`；`map_trusted_ip*` 受信源完全跳过单 IP 与全局 ICMP 桶，既不计入也不丢弃）。 |
+| `ICMP_ERR_RL` | 超过 Stage 4 全局 Error/PMTUD ICMP 桶被丢弃（`ICMP_GLOBAL_MAX_PPS`，默认 `200 PPS`；`map_trusted_ip*` 受信源完全跳过单 IP 与全局 ICMP 桶，既不计入也不丢弃）。 |
+| `ICMP_IP_RL` | 超过 Stage 4 单 IP ICMP 限速（`ICMP_IP_MAX_PPS`，默认 `20 PPS`，先于全局桶执行；`map_trusted_ip*` 受信源跳过）。 |
 
 ### `TCP` 层（Stage 5 & Stage 7）
 

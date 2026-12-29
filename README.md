@@ -36,7 +36,7 @@ The table below summarizes the default checks; actual scoring and bans depend on
 | Threat / Scan Pattern | Examples | Coverage & Mechanism |
 |---|---|---|
 | **Malformed L3 / Fragments / LAND** | Bogons, `TTL=0`, `src==dst`, IP fragments, Smurf | **Stage 1 + 4** — Drops malformed IP, IPv4 fragments, and IPv6 base Next Header 44 before rules; Stage 4 also checks ICMP destinations |
-| **ICMP Flood / Fake PMTUD / OS Probe** | Ping flood, forged ICMP errors, `Echo code!=0` | **Stage 4 + 7** — Checks type, code, and quoted headers; separate Echo/Error global buckets with a shared 20 PPS per-source cap (cannot authenticate sender identity) |
+| **ICMP Flood / Fake PMTUD / OS Probe** | Ping flood, forged ICMP errors, `Echo code!=0` | **Stage 4** — Checks type, code, and quoted headers; shared 20 PPS per-source cap before separate Echo/Error global buckets (cannot authenticate sender identity) |
 | **Malformed TCP Flags & Raw SYN Scans** | `nmap -sN/-sF/-sX`, `masscan`, `zmap`, `hping3` | **Stage 5** — Drops illegal flag combos; malformed pure SYN options can score `+3`, and listed spoofed source ports on pure SYN can request a ban |
 | **TCP Half-Open SYN Scans** | `nmap -sS` (SYN without completing handshake) | **Stage 5/7 + `sock_ops`** — Junk ports can request bans and closed ports feed `PORT_SCAN`; with active `sock_ops`, eligible listener SYNs can score `+2` `HALF_SYN` without caching the SYN |
 | **TCP Connect / Empty-Close Probes** | `nmap -sT`, 0-byte connect-and-close probes | **`sock_ops`** — Passive closes with `rx==0` can score `+2` (2s cooldown), escalating on a later eligible packet |
