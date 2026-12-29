@@ -74,7 +74,7 @@ int main(int argc, char *argv[])
         printf("  --insert-before N Insert before existing rule N (mode 0, 1-based, conflicts with -i).\n");
         printf("  -d, --ip          The IP range or single IP to add (for modes 1 and 2).\n");
         printf("  -v, --v6          If set, parses IP address as IPv6 when adding to block map (for mode 2).\n");
-        printf("  -e, --expires     Block duration in seconds (mode 2, omitted or 0 = indefinite).\n");
+        printf("  -e, --expires     Block duration in seconds (modes 1 and 2; omitted or 0 = indefinite; mode 1 conflicts with -s).\n");
         printf("  -h, --help        Prints this help message.\n\n");
 
         printf("Filter Mode Options:\n");
@@ -367,7 +367,10 @@ int main(int argc, char *argv[])
                 return EXIT_SUCCESS;
             }
             if (checkpoint_pins(0))
-                fprintf(stderr, "[WARNING] Temporary range added, but the persistent snapshot could not be refreshed.\n");
+            {
+                fprintf(stderr, "Temporary range added, but the persistent snapshot could not be refreshed.\n");
+                return EXIT_FAILURE;
+            }
             printf("Added temporary IP range '%s' for %lld seconds.\n", cli.ip, cli.expires);
             printf("Success! Exiting.\n");
             return EXIT_SUCCESS;
@@ -419,7 +422,10 @@ int main(int argc, char *argv[])
         if ((existed && old_val > 0) || pruned_children > 0)
         {
             if (checkpoint_pins(0))
-                fprintf(stderr, "[WARNING] Range updated, but the persistent snapshot could not be refreshed.\n");
+            {
+                fprintf(stderr, "Range updated, but the persistent snapshot could not be refreshed.\n");
+                return EXIT_FAILURE;
+            }
         }
         printf("Added IP range '%s' to IP range drop map...\n", cli.ip);
 

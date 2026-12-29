@@ -1991,10 +1991,11 @@ int main(int argc, char *argv[])
                     else
                         log_msg(&cfg, 0, 1, "[WARNING] Config reloaded but cannot read the active generation.");
 #else
-                    if (cfg.preserve_blocks == 2 && save_ranges(state_dir, cfg.preserve_blocks, range_maps))
-                        log_msg(&cfg, 0, 1, "[WARNING] Cannot refresh range snapshot after reload.");
                     log_msg(&cfg, 1, 0, "Config reloaded successfully.");
 #endif
+                    if (cfg.preserve_blocks == 2 && state_dir >= 0 &&
+                        save_ranges(state_dir, cfg.preserve_blocks, range_maps))
+                        log_msg(&cfg, 0, 1, "[WARNING] Cannot refresh range snapshot after reload.");
                 }
                 close(lock);
                 trim_userspace_heap();

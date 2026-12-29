@@ -762,7 +762,10 @@ int main(int argc, char *argv[])
         }
         close(map_range_drop);
         if (deleted_live && checkpoint_pins(0))
-            fprintf(stderr, "[WARNING] Range deleted, but the persistent snapshot could not be refreshed.\n");
+        {
+            fprintf(stderr, "Range deleted, but the persistent snapshot could not be refreshed.\n");
+            return EXIT_FAILURE;
+        }
     }
     // Handle block map mode.
     else if (cli.mode == 2)

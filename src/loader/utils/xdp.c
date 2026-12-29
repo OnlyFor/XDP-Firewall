@@ -1903,12 +1903,21 @@ static int update_lpm_ranges(int fd, int v6, config__t *cfg,
     }
     nwant = uwant;
 
-    // Fetch exact values for sorted old keys.
+    // Fetch exact values for sorted old keys. Skip concurrently vanished keys (ENOENT);
+    // abort reload on unexpected lookup errors so active temporary entries are never mistaken for static.
+    int uold = 0;
     for (int k = 0; k < nold; k++)
     {
-        if (bpf_map_lookup_elem(fd, old + (size_t)k * key_size, &old_vals[k]) != 0)
-            old_vals[k] = 0;
+        u64 val = 0;
+        if (bpf_map_lookup_elem(fd, old + (size_t)k * key_size, &val) != 0)
+        {
+            if (errno == ENOENT) continue;
+            goto rollback;
+        }
+        if (uold != k) memcpy(old + (size_t)uold * key_size, old + (size_t)k * key_size, key_size);
+        old_vals[uold++] = val;
     }
+    nold = uold;
 
     // Compact differences:
     // - Static permanent entries (val == 0) not in want are removed.
