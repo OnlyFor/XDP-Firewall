@@ -32,12 +32,25 @@ static inline int lpm_prefix_covers(const void *parent, const void *child, int v
 }
 
 // Canonical network bytes put ancestors before their contiguous descendants.
+static inline int range4_cmp(const void *a, const void *b)
+{
+    const lpm_trie_key_t *x = a, *y = b;
+    int d = memcmp(&x->data, &y->data, sizeof(x->data));
+    return d ? d : (int)x->prefix_len - (int)y->prefix_len;
+}
+
+static inline int range6_cmp(const void *a, const void *b)
+{
+    const lpm_trie_key6_t *x = a, *y = b;
+    int d = memcmp(&x->data, &y->data, sizeof(x->data));
+    return d ? d : (int)x->prefix_len - (int)y->prefix_len;
+}
+
 static inline int range_order(const void *a, const void *b)
 {
     const range_row_t *x = a, *y = b;
     if (x->v6 != y->v6) return x->v6 - y->v6;
-    int d = memcmp(x->key.v6.data, y->key.v6.data, x->v6 ? 16 : 4);
-    return d ? d : (int)x->key.v4.prefix_len - (int)y->key.v4.prefix_len;
+    return x->v6 ? range6_cmp(&x->key.v6, &y->key.v6) : range4_cmp(&x->key.v4, &y->key.v4);
 }
 
 // Keep independent deadlines even when a longer-lived ancestor makes a

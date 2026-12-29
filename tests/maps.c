@@ -634,6 +634,14 @@ static void test_ranges(void)
     assert(key_vals[key_index(&outer)] == 9000 && key_vals[key_index(&inner)] == 7000);
     count = 0;
 
+    // A narrower static key must not displace /0 for later siblings.
+    assert(!edit_range_drop_key_exp(RANGES, &inner, UINT64_MAX));
+    char *root[] = {"0.0.0.0/1", "0.0.0.0/0"};
+    cfg.drop_ranges = root;
+    assert(!update_range_drops(RANGES, &cfg, &delta) && delta.active == 2 && key_index(&inner) < 0);
+    assert(!finish_range_drops(RANGES, &delta, 1) && count == 1 && key_vals[0] == UINT64_MAX);
+    count = 0;
+
     // Temporary (val > 0) ranges survive SIGHUP reload unless promoted to permanent
     // or covered by a newly installed permanent parent prefix.
     lpm_key_any_t tmp_keep = {.v4 = {.prefix_len = 24, .data = inet_addr("203.0.113.0")}};
@@ -749,6 +757,18 @@ static void test_ranges6(void)
     cfg.drop_ranges[1] = cfg.drop_ranges[3] = NULL;
     assert(!update_range6_drops(RANGES, &cfg, &delta) && !count);
     assert(!finish_range6_drops(RANGES, &delta, 0));
+
+    // A non-byte-aligned parent covers a sibling of the nested /64, but not the next /47.
+    lpm_key_any_t inside = {.v6 = p48}, outside = {.v6 = h128};
+    assert(!edit_range_drop_key_exp(RANGES, &inside, UINT64_MAX));
+    assert(!edit_range_drop_key_exp(RANGES, &outside, UINT64_MAX));
+    ranges[1] = "2001:db8::/47";
+    ranges[2] = "2001:db8::/64";
+    assert(!update_range6_drops(RANGES, &cfg, &delta) && delta.active == 3);
+    assert(key_index(&inside) < 0 && key_index(&outside) >= 0);
+    assert(!finish_range6_drops(RANGES, &delta, 1) && count == 2);
+    assert(key_index(&inside) >= 0 && key_vals[key_index(&inside)] == UINT64_MAX);
+    count = 0;
 }
 #endif
 

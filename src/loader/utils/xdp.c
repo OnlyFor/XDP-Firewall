@@ -1742,17 +1742,6 @@ int sweep_range_drops(int fd, int v6, u64 now, range_gc_t *gc)
     return 0;
 }
 
-// Compare exact canonical keys. LPM lookup alone could match a parent prefix.
-static int range4_cmp(const void *a, const void *b)
-{
-    return memcmp(a, b, sizeof(lpm_trie_key_t));
-}
-
-static int range6_cmp(const void *a, const void *b)
-{
-    return memcmp(a, b, sizeof(lpm_trie_key6_t));
-}
-
 static int finish_lpm_ranges(int fd, void **added_ptr, int *nadded,
                              void **removed_ptr, u64 **removed_vals_ptr, int *nremoved,
                              void **promoted_ptr, u64 **promoted_vals_ptr, int *npromoted,
@@ -1888,23 +1877,19 @@ static int update_lpm_ranges(int fd, int v6, config__t *cfg, u32 *active,
     u64 now = get_boot_nano_time();
     *active = nwant; // Deduplicated permanent entries plus surviving live temporaries.
     int i = 0, j = 0, remove = 0, add = 0, promote = 0;
+    // Descendants are contiguous. Keep the outermost permanent prefix across nested keys.
+    const void *cover = NULL;
     while (i < nold || j < nwant)
     {
         int cmp = i == nold ? 1 : j == nwant ? -1 : cmp_fn(old + (size_t)i * key_size, want + (size_t)j * key_size);
+        if (cmp >= 0)
+        {
+            const void *next = want + (size_t)j * key_size;
+            if (!cover || !lpm_prefix_covers(cover, next, v6)) cover = next;
+        }
         if (cmp < 0)
         {
-            int should_remove = (old_vals[i] == 0);
-            if (!should_remove)
-            {
-                for (int w = 0; w < nwant; w++)
-                {
-                    if (lpm_prefix_covers(want + (size_t)w * key_size, old + (size_t)i * key_size, v6))
-                    {
-                        should_remove = 1;
-                        break;
-                    }
-                }
-            }
+            int should_remove = !old_vals[i] || (cover && lpm_prefix_covers(cover, old + (size_t)i * key_size, v6));
             if (should_remove)
             {
                 if (remove != i) memcpy(old + (size_t)remove * key_size, old + (size_t)i * key_size, key_size);
