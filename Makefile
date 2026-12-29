@@ -613,14 +613,10 @@ $(BUILD_DIR)/xdpfw-port-tune: scripts/xdpfw-port-tune.sh src/common/config.h
 port-tune:
 	$(GEN_PORT_TUNE)
 
-tune-sysctl: $(BUILD_DIR)/xdpfw-port-tune
-	@set -e; \
-	if [ -n "$(OUTBOUND_PORT_FLAGS)" ]; then \
-		$(MAKE) port-tune; \
-	fi; \
+tune-sysctl: port-tune
 	$(BUILD_DIR)/xdpfw-port-tune
 
-install: $(BUILD_DIR)/xdpfw-port-tune
+install: port-tune
 	mkdir -p $(ETC_DIR)
 
 	@if [ ! -e $(ETC_DIR)/xdpfw.conf ]; then install -m 0644 xdpfw.conf.example $(ETC_DIR)/xdpfw.conf; fi
@@ -651,9 +647,6 @@ install: $(BUILD_DIR)/xdpfw-port-tune
 	install -m 0644 $(BUILD_XDP_DIR)/$(XDP_OBJ) $(ETC_DIR)/$(XDP_OBJ)
 
 	@set -e; \
-	if [ -n "$(OUTBOUND_PORT_FLAGS)" ]; then \
-		$(MAKE) port-tune; \
-	fi; \
 	if [ "$(AUTO_TUNE_SYSCTL)" = "0" ]; then \
 		tmp=$$(mktemp); \
 		sed -e "s|^DEFAULT_ENABLED=.*|DEFAULT_ENABLED=0|" $(BUILD_DIR)/xdpfw-port-tune > "$$tmp"; \
@@ -666,11 +659,9 @@ install: $(BUILD_DIR)/xdpfw-port-tune
 	fi
 
 clean:
-	find $(BUILD_DIR) -type f ! -name ".*" -exec rm -f {} +
-	find $(BUILD_LOADER_DIR) -type f ! -name ".*" -exec rm -f {} +
-	find $(BUILD_XDP_DIR) -type f ! -name ".*" -exec rm -f {} +
-	find $(BUILD_RULE_ADD_DIR) -type f ! -name ".*" -exec rm -f {} +
-	find $(BUILD_RULE_DEL_DIR) -type f ! -name ".*" -exec rm -f {} +
+	@for d in $(BUILD_DIR) $(BUILD_LOADER_DIR) $(BUILD_XDP_DIR) $(BUILD_RULE_ADD_DIR) $(BUILD_RULE_DEL_DIR); do \
+		if [ -d "$$d" ]; then find "$$d" -type f ! -name ".*" -exec rm -f {} +; fi; \
+	done
 
 .PHONY: all loader xdp rule_add rule_del port-tune libxdp libxdp_install libxdp_clean tune-sysctl install clean test test-userspace test-maps test-cli test-service test-local-ips test-blocks test-packets test-packets-outbound test-packets-prefilter test-packets-abuse check-configs check-configs-fast check-verifier check-xdp-env check-host
 .DEFAULT: all

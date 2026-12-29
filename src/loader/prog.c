@@ -1829,8 +1829,13 @@ int main(int argc, char *argv[])
                     maps.ranges_active[family] = rgc.active;
                 if (sample_ips[family] && gc[family].active <= gc[family].capacity)
                 {
+                    u32 cur_gen = 0;
+#ifdef ENABLE_FILTERS
+                    u32 zero = 0;
+                    if (maps.policy >= 0) bpf_map_lookup_elem(maps.policy, &zero, &cur_gen);
+#endif
                     int n = apply_auto_subnet_bans(family, &ranges, maps.trusted[family], map_allow_ip[family],
-                                                   maps.block[family], maps.guard[family],
+                                                   maps.block[family], maps.guard[family], cur_gen,
                                                    &cfg, sample_ips[family], (u32)gc[family].active, gc_now,
                                                    sb_events, (int)(sizeof(sb_events) / sizeof(*sb_events)),
                                                    &sb_stats);

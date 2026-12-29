@@ -256,8 +256,7 @@ static __always_inline void retire_syn_allow_cache(
 #endif
 
 // Stage 7 checks for ALLOW and default PASS. Explicit source ALLOW skips
-// global and per-IP handshake limits, per-IP ICMP limits, pending bans,
-// socket checks and both strike counters.
+// per-IP and global handshake limits, pending bans, socket checks and both strike counters.
 // A pure SYN still retires a stale tuple when inbound TCP checks are enabled.
 // Closed-port scan detection runs before orphan scoring and the ACK budget.
 // Listener SYN scoring requires a cacheable rule and no cache rate excess.

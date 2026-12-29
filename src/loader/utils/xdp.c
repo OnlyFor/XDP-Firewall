@@ -2260,7 +2260,7 @@ static int confirm_subnet(int fd, const subnet_cand_t *c, const u8 *ips, size_t 
 }
 
 int apply_auto_subnet_bans(int v6, range_store_t *store, int trusted_fd, int shield_fd,
-                           int block_fd, int guard_fd,
+                           int block_fd, int guard_fd, u32 policy_gen,
                            const config__t *cfg, void *addresses, u32 count,
                            u64 now, subnet_ban_event_t *events, int max_events,
                            subnet_ban_stats_t *stats_out)
@@ -2452,10 +2452,12 @@ int apply_auto_subnet_bans(int v6, range_store_t *store, int trusted_fd, int shi
             if (bpf_map_lookup_elem(shield_fd, &cur_ip, &sv) == 0)
             {
                 // Outbound shields always veto. Inbound shields double the IPv4 /24
-                // threshold, but do not raise single-tenant IPv6 /64 thresholds.
+                // threshold only when valid for the current policy generation (not IPv6 /64).
                 if (sv.outbound_expires <= now)
                 {
-                    if (!v6 && sv.inbound.expires > now) c->required = threshold * 2;
+                    if (!v6 && sv.inbound.expires > now && sv.inbound.admission_id &&
+                        sv.inbound.generation == policy_gen)
+                        c->required = threshold * 2;
                     if (c->active >= c->required) continue;
                 }
             }

@@ -180,9 +180,6 @@ static __always_inline int prefilter_icmp4(
 #if !defined(ENABLE_ICMP_GLOBAL_RL) && !defined(ENABLE_ICMP_IP_RL)
     (void)now;
 #endif
-#ifndef ENABLE_ICMP_IP_RL
-    (void)is_non_ndp_icmp;
-#endif
     // Local policy drops ICMPv4 packets carrying IPv4 Options (ihl > 5), matching TCP/UDP.
     // Also drop multicast/broadcast destinations (Smurf amplification, RFC 2644)
     // in case map_arp_enabled (my_ips) is not configured in xdpfw.conf.
@@ -352,9 +349,6 @@ static __always_inline int prefilter_icmp6(
 {
 #if !defined(ENABLE_ICMP_GLOBAL_RL) && !defined(ENABLE_ICMP_IP_RL)
     (void)now;
-#endif
-#ifndef ENABLE_ICMP_IP_RL
-    (void)is_non_ndp_icmp;
 #endif
     u8 type = icmp6_hdr->icmp6_type;
     u8 code = icmp6_hdr->icmp6_code;

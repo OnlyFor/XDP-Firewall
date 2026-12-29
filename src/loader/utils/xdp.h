@@ -151,7 +151,7 @@ typedef struct
 // Sorts the sampled keys in place. Event active counts refer to the initial scan.
 struct range_store;
 int apply_auto_subnet_bans(int v6, struct range_store *store, int trusted_fd, int shield_fd,
-                           int block_fd, int guard_fd,
+                           int block_fd, int guard_fd, u32 policy_gen,
                            const config__t *cfg, void *addresses, u32 count,
                            u64 now, subnet_ban_event_t *events, int max_events,
                            subnet_ban_stats_t *stats_out);

@@ -543,6 +543,13 @@ static int sweep_pinned_range_map(const char *name, int v6, u64 now)
 {
     int fd = get_map_fd_pin(XDP_MAP_PIN_DIR, name);
     if (fd < 0) return errno == ENOENT ? 0 : -1;
+    // Reconcile any pending range transaction left by an interrupted writer before sweeping.
+    int sync_rc = sync_pinned_ranges(fd, NULL, v6);
+    if (sync_rc)
+    {
+        close(fd);
+        return -1;
+    }
     range_gc_t gc = {0};
     int rc = sweep_range_drops(fd, v6, now, &gc);
     close(fd);
