@@ -90,7 +90,7 @@ static u32 sample_capacity, sample_batches;
 static lpm_trie_key_t mock_trusted4[4];
 static int mock_trusted4_cnt;
 static struct { u32 ip; shield_value_t val; } mock_shield4[4];
-static int mock_shield4_cnt;
+static int mock_shield4_cnt, restart_shield_walk;
 static struct { u32 ip; u64 until; int deleted; } mock_block4[8];
 static int mock_block4_cnt;
 static int mock_range_lpm, range_lookup_error;
@@ -169,6 +169,7 @@ int bpf_map_get_next_key(int fd, const void *key, void *next)
     }
     if (fd == SHIELD && mock_shield4_cnt)
     {
+        if (restart_shield_walk) key = NULL;
         int i = 0;
         if (key)
         {
@@ -1001,6 +1002,11 @@ static void test_auto_subnet_bans(void)
     block_prefix_sample_t sample = {.entries = entries, .count = pos};
     subnet_ban_event_t events[8];
     subnet_ban_stats_t stats = {0};
+    // A restarted walk never reaches ENOENT. No prefix is safe to escalate.
+    restart_shield_walk = 1;
+    assert(!apply_auto_subnet_bans(0, RANGES, TRUSTED4, SHIELD, BLOCK, GUARD, &cfg, &sample, now, events, 8, &stats));
+    assert(!stats.installed && !stats.released && stats.vetoed == 11);
+    restart_shield_walk = 0;
     int nev = apply_auto_subnet_bans(0, RANGES, TRUSTED4, SHIELD, BLOCK, GUARD, &cfg, &sample, now, events, 8, &stats);
     assert(nev == 3);
     assert(stats.installed == 3 && stats.added == 3);
@@ -1075,7 +1081,8 @@ static void test_auto_subnet_bans6(void)
     subnet_ban_event_t events[4];
     subnet_ban_stats_t stats = {0};
     // RANGES mock stores keys[0..count] of `width` bytes; pass TRUSTED6/SHIELD6 empty, block_fd=-1.
-    int nev = apply_auto_subnet_bans(1, RANGES, TRUSTED6, -1, -1, -1, &cfg, &sample, now, events, 4, &stats);
+    assert(!apply_auto_subnet_bans(1, RANGES, TRUSTED6, -1, -1, -1, &cfg, &sample, now, events, 4, &stats));
+    int nev = apply_auto_subnet_bans(1, RANGES, TRUSTED6, SHIELD6, -1, -1, &cfg, &sample, now, events, 4, &stats);
     assert(nev == 1 && stats.installed == 1 && stats.added == 1 && stats.vetoed == 3);
     assert(events[0].v6 == 1 && events[0].active == 4 && events[0].block_time == 518400);
     char cidr[64];

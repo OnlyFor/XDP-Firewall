@@ -2331,7 +2331,7 @@ int apply_auto_subnet_bans(int v6, int ranges_fd, int trusted_fd, int shield_fd,
     subnet_ban_cfg_t sb = effective_subnet_ban_cfg(cfg);
     int threshold = v6 ? sb.threshold6 : sb.threshold;
     int has_sample = sample && sample->count && (v6 ? (sample->entries6 != NULL) : (sample->entries != NULL));
-    if (ranges_fd < 0 || !has_sample || !now ||
+    if (ranges_fd < 0 || shield_fd < 0 || !has_sample || !now ||
         threshold <= 0 || sb.block_time == 0 || sample->count < (u32)threshold)
         return 0;
 
@@ -2470,12 +2470,12 @@ int apply_auto_subnet_bans(int v6, int ranges_fd, int trusted_fd, int shield_fd,
         u64 limit = (!bpf_obj_get_info_by_fd(trusted_fd, &info, &ilen) && info.max_entries)
                         ? (u64)info.max_entries * 2 : (u64)MAX_FILTERS * 2;
         lpm_key_any_t prev = {0}, cur = {0};
-        int has_prev = 0, walk_err = 0;
+        int has_prev = 0, walk_err = 1;
         for (u64 step = 0; step < limit; step++)
         {
             if (bpf_map_get_next_key(trusted_fd, has_prev ? &prev : NULL, &cur) != 0)
             {
-                if (errno != ENOENT) walk_err = 1;
+                walk_err = errno != ENOENT;
                 break;
             }
             prev = cur;
@@ -2484,7 +2484,6 @@ int apply_auto_subnet_bans(int v6, int ranges_fd, int trusted_fd, int shield_fd,
             if (bpf_map_lookup_elem(trusted_fd, &cur, &val) != 0)
             {
                 if (errno == ENOENT) continue;
-                walk_err = 1;
                 break;
             }
             if (!val) continue;
@@ -2512,19 +2511,20 @@ int apply_auto_subnet_bans(int v6, int ranges_fd, int trusted_fd, int shield_fd,
     }
 
     // Guardrail 4: active shields in map_allow_ip{,6} inside the prefix.
-    if (surviving && shield_fd >= 0)
+    if (surviving)
     {
         struct bpf_map_info info = {0};
         u32 ilen = sizeof(info);
-        int walk_err = (bpf_obj_get_info_by_fd(shield_fd, &info, &ilen) != 0 || !info.max_entries);
-        u64 limit = walk_err ? 0 : (u64)info.max_entries * 2;
+        u64 limit = bpf_obj_get_info_by_fd(shield_fd, &info, &ilen) ? 0 : (u64)info.max_entries * 2;
+        // Churn can restart get_next_key. Only ENOENT proves the walk finished.
+        int walk_err = 1;
         union { u32 v4; u8 v6[16]; } prev_ip = {0}, cur_ip = {0};
         int has_prev = 0;
-        for (u64 step = 0; !walk_err && step < limit; step++)
+        for (u64 step = 0; step < limit; step++)
         {
             if (bpf_map_get_next_key(shield_fd, has_prev ? (const void *)&prev_ip : NULL, &cur_ip) != 0)
             {
-                if (errno != ENOENT) walk_err = 1;
+                walk_err = errno != ENOENT;
                 break;
             }
             prev_ip = cur_ip;
