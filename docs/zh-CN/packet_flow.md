@@ -158,7 +158,7 @@ ICMPv4 允许类型 0 和 8 的代码 0、类型 3 的代码 0–15、类型 11 
 
 [prog.c](../../src/xdp/prog.c) · [prefilter.h](../../src/xdp/utils/prefilter.h)
 
-编译 `ENABLE_NDP_FILTER` 时，片上 NDP（`134`/`135`/`136`）已在 Stage 1 提前返回（仅允许 NS 使用未指定源地址，仅 NS 检查目标地址，三类通过检查的 NDP 均在 Stage 2 封禁、速率统计和规则前放行）。Stage 4B 仅处理非 NDP 报文，允许 128、129、2 的 code 0，1 的 0–6，3 的 0–1 和 4 的 0–2。两族始终检查基本 ICMP 头边界。编译时关闭对应 ARP/NDP 过滤会移除该族的深入 ICMP 合法性校验、单 IP 与全局 ICMP 限速及对应的受信源限速豁免判断。本机地址列表为空仅关闭地址归属检查。
+编译 `ENABLE_NDP_FILTER` 时，片上 NDP（`134`/`135`/`136`）已在 Stage 1 提前返回（仅允许 NS 使用未指定源地址，仅 NS 检查目标地址，三类通过检查的 NDP 均在 Stage 2 封禁、速率统计和规则前放行）。Stage 4B 仅处理非 NDP 报文，允许 128、129、2 的 code 0，1 的 0–6，3 的 0–1 和 4 的 0–2，并在默认开启 `ENABLE_IPV6_PREFIX64_TRACKING` 时按 `/64` 前缀索引 `map_icmp_rl6`（关闭时回退 `/128`）。两族始终检查基本 ICMP 头边界。编译时关闭对应 ARP/NDP 过滤会移除该族的深入 ICMP 合法性校验、单 IP 与全局 ICMP 限速及对应的受信源限速豁免判断。本机地址列表为空仅关闭地址归属检查。
 
 ```text
 [Stage 4B: Non-NDP ICMPv6] if (iph6 && protocol == IPPROTO_ICMPV6)
@@ -447,7 +447,7 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 
 [prog.c](../../src/xdp/prog.c) · [stage7.h](../../src/xdp/utils/stage7.h) · [block.h](../../src/xdp/utils/block.h)
 
-命中显式源 ALLOW 时，先尝试退清空连分并在纯 SYN 上淘汰有效旧缓存，随后跳过其余守卫；普通路径则在通过握手限速后才淘汰旧缓存。单源握手速率超过 40 PPS 时尝试触发封禁（若受护盾保护或属于不可封禁源，则退回软限速原因；封禁写入失败仍记硬限速原因），超过 200 PPS 时则忽略双盾并在写表失败时请求撤盾。末尾的待封检查会排空跨协议任一仍有效且已满阈值的异常积分记录。
+命中显式源 ALLOW 时，先尝试退清空连分并在纯 SYN 上淘汰有效旧缓存，随后跳过其余守卫；普通路径则在通过握手限速后才淘汰旧缓存（IPv6 下 `map_syn_rl6` 通过 `ENABLE_IPV6_PREFIX64_TRACKING` 默认按 `/64` 前缀索引）。单源握手速率超过 40 PPS 时尝试触发封禁（若受护盾保护或属于不可封禁源，则退回软限速原因；封禁写入失败仍记硬限速原因），超过 200 PPS 时则忽略双盾并在写表失败时请求撤盾。末尾的待封检查会排空跨协议任一仍有效且已满阈值的异常积分记录。
 
 ```text
 [Stage 7.5A: check_allow_guards()]
@@ -572,7 +572,7 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 
 ### 异常积分与升级漏斗 · `abuse_drop`
 
-横跨 Stage 5（畸形 SYN / SYN+Data）、Stage 6（非法 QUIC / WG）与 Stage 7.5（排空 `sock_ops` 待封、孤儿 TCP、监听 SYN）的 6 处调用点均汇聚于 `abuse_drop()`。返回 0 时调用方保留原有判决；返回非零时由本路径接管丢弃原因（`DROP_ABUSE_STRIKE` 或 `DROP_ABUSE_STRIKE_FAILED`）。
+横跨 Stage 5（畸形 SYN / SYN+Data）、Stage 6（非法 QUIC / WG）与 Stage 7.5（排空 `sock_ops` 待封、孤儿 TCP、监听 SYN）的 6 处调用点均汇聚于 `abuse_drop()`，且 `map_abuse6` 与 `map_port_scan6` 默认按 `/64` 前缀索引（`ENABLE_IPV6_PREFIX64_TRACKING`）。返回 0 时调用方保留原有判决；返回非零时由本路径接管丢弃原因（`DROP_ABUSE_STRIKE` 或 `DROP_ABUSE_STRIKE_FAILED`）。
 
 ```text
 [异常积分漏斗] abuse_drop(stats, ..., weight, is_syn, shield_mode)

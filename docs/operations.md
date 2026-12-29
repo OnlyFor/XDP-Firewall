@@ -143,10 +143,12 @@ sudo xdpfw-del -m 0 -i 3
 sudo xdpfw-add -m 2 -d 198.51.100.10 -e 3600
 sudo xdpfw-add -m 2 -v -d 2001:db8::5
 
-# Mode 2: unblock an IPv4 or IPv6 address and reset its strike history
+# Mode 2: unblock an IPv4 or IPv6 address and reset its strike history (with ENABLE_IPV6_PREFIX64_TRACKING, IPv6 clears that /64 prefix's abuse & scan history)
 sudo xdpfw-del -m 2 -d 198.51.100.10
 sudo xdpfw-del -m 2 -v -d 2001:db8::5
 ```
+
+> Note: toggling `ENABLE_IPV6_PREFIX64_TRACKING` in `src/common/config.h` changes the BPF map key size (`8 B` `/64` vs `16 B` `/128`) of `map_abuse6`, `map_port_scan6`, `map_syn_rl6`, and `map_icmp_rl6`, so rebuild and restart `xdpfw.service` (a `SIGHUP` reload cannot resize pinned maps).
 
 #### `xdpfw-add` Specific Options
 

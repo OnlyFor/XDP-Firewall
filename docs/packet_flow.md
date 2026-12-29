@@ -158,7 +158,7 @@ ICMPv4 accepts types 0 and 8 with code 0, type 3 with codes 0–15, type 11 with
 
 [prog.c](../src/xdp/prog.c) · [prefilter.h](../src/xdp/utils/prefilter.h)
 
-On-link NDP (`134`/`135`/`136`) already returned in Stage 1 when `ENABLE_NDP_FILTER` is compiled (permitting an unspecified source only for NS, checking the target only for NS, and returning before Stage 2 bans, rate accounting and rules). Stage 4B accepts non-NDP types 128, 129 and 2 with code 0, type 1 with 0–6, 3 with 0–1 and 4 with 0–2. Both families always check the base ICMP header bounds. Compiling out the corresponding ARP/NDP filter removes deeper ICMP validation, per-IP and global ICMP rate limits, and their trusted-source rate-limit exemptions for that family. An empty local list disables only address membership checks.
+On-link NDP (`134`/`135`/`136`) already returned in Stage 1 when `ENABLE_NDP_FILTER` is compiled (permitting an unspecified source only for NS, checking the target only for NS, and returning before Stage 2 bans, rate accounting and rules). Stage 4B accepts non-NDP types 128, 129 and 2 with code 0, type 1 with 0–6, 3 with 0–1 and 4 with 0–2, and keys `map_icmp_rl6` by `/64` prefix when `ENABLE_IPV6_PREFIX64_TRACKING` is enabled (default; `/128` when disabled). Both families always check the base ICMP header bounds. Compiling out the corresponding ARP/NDP filter removes deeper ICMP validation, per-IP and global ICMP rate limits, and their trusted-source rate-limit exemptions for that family. An empty local list disables only address membership checks.
 
 ```text
 [Stage 4B: Non-NDP ICMPv6] if (iph6 && protocol == IPPROTO_ICMPV6)
@@ -447,7 +447,7 @@ A positive `block_time` requests a source ban: non-blockable sources always skip
 
 [prog.c](../src/xdp/prog.c) · [stage7.h](../src/xdp/utils/stage7.h) · [block.h](../src/xdp/utils/block.h)
 
-An explicit source ALLOW attempts to refund pending empty-close points, retires any live cached tuple on pure SYN, and skips the remaining guards; on the ordinary path, stale tuples are retired only after handshake limits pass. Above 40 PPS per source, shielded or non-blockable outcomes fall back to the soft drop reason while failed ban writes still report the hard reason; above 200 PPS, both shields are ignored and write failure requests shield revocation. Finally, the pending-ban drain checks any still-active saturated score across protocols.
+An explicit source ALLOW attempts to refund pending empty-close points, retires any live cached tuple on pure SYN, and skips the remaining guards; on the ordinary path, stale tuples are retired only after handshake limits pass (under IPv6, `map_syn_rl6` keys by `/64` prefix by default via `ENABLE_IPV6_PREFIX64_TRACKING`). Above 40 PPS per source, shielded or non-blockable outcomes fall back to the soft drop reason while failed ban writes still report the hard reason; above 200 PPS, both shields are ignored and write failure requests shield revocation. Finally, the pending-ban drain checks any still-active saturated score across protocols.
 
 ```text
 [Stage 7.5A: check_allow_guards()]
@@ -572,7 +572,7 @@ Both `block_src{4,6}_with_log()` and Stage 7.4 `handle_filter_drop()` converge h
 
 ### Abuse Scoring & Escalation · `abuse_drop`
 
-Six call sites across Stage 5 (malformed SYN / SYN+Data), Stage 6 (invalid QUIC / WG), and Stage 7.5 (pending `sock_ops` ban drain, orphan TCP, listening SYN) funnel through `abuse_drop()`. A zero return tells the caller to keep its own verdict; a nonzero return owns the drop counter (`DROP_ABUSE_STRIKE` or `DROP_ABUSE_STRIKE_FAILED`).
+Six call sites across Stage 5 (malformed SYN / SYN+Data), Stage 6 (invalid QUIC / WG), and Stage 7.5 (pending `sock_ops` ban drain, orphan TCP, listening SYN) funnel through `abuse_drop()`, while `map_abuse6` and `map_port_scan6` key by `/64` prefix by default (`ENABLE_IPV6_PREFIX64_TRACKING`). A zero return tells the caller to keep its own verdict; a nonzero return owns the drop counter (`DROP_ABUSE_STRIKE` or `DROP_ABUSE_STRIKE_FAILED`).
 
 ```text
 [Abuse Funnel] abuse_drop(stats, ..., weight, is_syn, shield_mode)

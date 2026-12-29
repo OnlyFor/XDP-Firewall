@@ -143,10 +143,12 @@ sudo xdpfw-del -m 0 -i 3
 sudo xdpfw-add -m 2 -d 198.51.100.10 -e 3600
 sudo xdpfw-add -m 2 -v -d 2001:db8::5
 
-# 模式 2：解封单个 IPv4 或 IPv6 并重置其历史计分
+# 模式 2：解封单个 IPv4 或 IPv6 并重置其历史计分（开启 ENABLE_IPV6_PREFIX64_TRACKING 时，IPv6 会清理该 /64 前缀的异常与扫描历史）
 sudo xdpfw-del -m 2 -d 198.51.100.10
 sudo xdpfw-del -m 2 -v -d 2001:db8::5
 ```
+
+> 注意：在 `src/common/config.h` 中切换 `ENABLE_IPV6_PREFIX64_TRACKING` 会改变 `map_abuse6`、`map_port_scan6`、`map_syn_rl6` 与 `map_icmp_rl6` 的 BPF Map 键长度（`8 B` `/64` 与 `16 B` `/128`），需要重新编译并重启 `xdpfw.service`（`SIGHUP` 热重载无法变更已固定 Map 的键大小）。
 
 #### `xdpfw-add` 规则与封禁专用参数
 
