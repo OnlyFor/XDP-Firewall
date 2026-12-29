@@ -440,6 +440,8 @@ error:
     return -1;
 }
 
+struct range_row { lpm_key_any_t key; int v6; u64 until; };
+
 int restore_ranges(int dir, int mode, const int maps[2], u32 restored[2])
 {
     restored[0] = restored[1] = 0;
@@ -451,6 +453,8 @@ int restore_ranges(int dir, int mode, const int maps[2], u32 restored[2])
     int ret = -1;
     char line[128];
     struct anchor now, old;
+    struct range_row *rows = NULL;
+    size_t nrows = 0, cap = 0;
     if (read_anchor(&now)) goto out;
     if (!fgets(line, sizeof(line), f) || parse_anchor(line, &old)) goto invalid;
     int clock_backwards = strcmp(old.boot, now.boot) != 0 && now.wall < old.wall;
@@ -473,22 +477,48 @@ int restore_ranges(int dir, int mode, const int maps[2], u32 restored[2])
             continue;
         }
         if (!rebase(&until, &old, &now) || !ban_in_force(until, now.mono)) continue;
-        int covered = range_drop_covered_by_permanent(maps[v6], &key, v6);
-        if (covered < 0) goto out;
-        if (covered > 0) continue;
-        int exact = has_exact_range_drop(maps[v6], &key, v6);
-        if (exact < 0) goto out;
-        if (exact > 0) continue;
-        if (bpf_map_update_elem(maps[v6], &key, &until, BPF_NOEXIST) != 0)
+        if (nrows == cap)
         {
-            if (errno == EEXIST) continue;
-            goto out;
+            size_t ncap = cap ? cap * 2 : 64;
+            if (ncap > (size_t)MAX_IP_RANGES * 4) ncap = (size_t)MAX_IP_RANGES * 4;
+            if (nrows == ncap) continue;
+            struct range_row *tmp = realloc(rows, ncap * sizeof(*rows));
+            if (!tmp) goto out;
+            rows = tmp;
+            cap = ncap;
         }
-        restored[v6]++;
+        rows[nrows++] = (struct range_row){.key = key, .v6 = v6, .until = until};
     }
     if (ferror(f)) goto out;
     if (clock_skipped)
         fprintf(stderr, "[WARNING] Wall clock moved backwards across reboot; skipped %llu temporary range(s).\n", clock_skipped);
+
+    // Validate the complete file before changing either fresh range map.
+    u32 counts[2] = {0};
+    for (size_t i = 0; i < nrows; i++)
+    {
+        int v6 = rows[i].v6;
+        int covered = range_drop_covered_by_permanent(maps[v6], &rows[i].key, v6);
+        if (covered < 0) goto out;
+        if (covered > 0) continue;
+        u64 existing = 0;
+        int exact = lookup_exact_range_drop(maps[v6], &rows[i].key, v6, &existing);
+        if (exact < 0) goto out;
+        if (exact > 0)
+        {
+            if (existing == 0 || rows[i].until <= existing) continue;
+            if (bpf_map_update_elem(maps[v6], &rows[i].key, &rows[i].until, BPF_ANY) != 0) goto out;
+            continue;
+        }
+        if (bpf_map_update_elem(maps[v6], &rows[i].key, &rows[i].until, BPF_NOEXIST) != 0)
+        {
+            if (errno == EEXIST) continue;
+            goto out;
+        }
+        counts[v6]++;
+    }
+    restored[0] = counts[0];
+    restored[1] = counts[1];
     ret = 0;
     goto out;
 invalid:
@@ -502,6 +532,7 @@ invalid:
         ret = 0;
     }
 out:
+    free(rows);
     fclose(f);
     return ret;
 }

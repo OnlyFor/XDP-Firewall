@@ -109,11 +109,13 @@ int range_drop_covered_by_permanent(int fd, const lpm_key_any_t *key, int v6)
     return mock_range_covered;
 }
 
-int has_exact_range_drop(int fd, const lpm_key_any_t *key, int v6)
+int lookup_exact_range_drop(int fd, const lpm_key_any_t *key, int v6, u64 *val_out)
 {
     (void)v6;
-    u64 v;
-    return bpf_map_lookup_elem(fd, key, &v) == 0 ? 1 : 0;
+    u64 v = 0;
+    if (bpf_map_lookup_elem(fd, key, &v) != 0) return 0;
+    if (val_out) *val_out = v;
+    return 1;
 }
 
 int bpf_map_update_elem(int fd, const void *key, const void *value, __u64 flags)
@@ -121,6 +123,16 @@ int bpf_map_update_elem(int fd, const void *key, const void *value, __u64 flags)
     if (fail_write) return -1;
     if (fd == 10)
     {
+        for (int i = 0; i < mock_range_cnt; i++)
+        {
+            if (!memcmp(&mock_ranges[i].key, key, sizeof(lpm_trie_key_t)))
+            {
+                assert(flags == BPF_ANY);
+                mock_ranges[i].val = *(const u64 *)value;
+                range_writes++;
+                return 0;
+            }
+        }
         assert(flags == BPF_NOEXIST && mock_range_cnt < 4);
         memcpy(&mock_ranges[mock_range_cnt].key, key, sizeof(lpm_trie_key_t));
         mock_ranges[mock_range_cnt].val = *(const u64 *)value;
@@ -368,10 +380,24 @@ int main(void)
     mock_ranges[2].val = 100; // expired (now == 151)
     mock_range_cnt = 3;
     assert(!save_ranges(dir, 2, rmaps) && !faccessat(dir, "ranges", F_OK, 0));
+    // Duplicate row for same CIDR must keep the longer deadline.
+    fd = openat(dir, "ranges", O_WRONLY | O_APPEND);
+    assert(fd >= 0 && dprintf(fd, "203.0.113.0/24 900\n") > 0 && !close(fd));
     mock_range_cnt = 0;
     range_writes = 0;
-    assert(!restore_ranges(dir, 2, rmaps, rcounts) && rcounts[0] == 1 && !rcounts[1] && range_writes == 1);
-    assert(mock_ranges[0].val == 500);
+    assert(!restore_ranges(dir, 2, rmaps, rcounts) && rcounts[0] == 1 && !rcounts[1] && range_writes == 2);
+    assert(mock_ranges[0].val == 900);
+    // Corrupt ranges snapshot is ignored and preserved as ranges.corrupt.
+    fd = openat(dir, "ranges", O_WRONLY | O_APPEND);
+    assert(fd >= 0 && write(fd, "corrupt_line\n", 13) == 13 && !close(fd));
+    mock_range_cnt = 0;
+    assert(!restore_ranges(dir, 2, rmaps, rcounts) && !rcounts[0]);
+    assert(!faccessat(dir, "ranges.corrupt", F_OK, 0));
+    // Re-save clean snapshot and test permanent-ancestor skip.
+    mock_ranges[0].key = (lpm_trie_key_t){.prefix_len = 24, .data = inet_addr("203.0.113.0")};
+    mock_ranges[0].val = 500;
+    mock_range_cnt = 1;
+    assert(!save_ranges(dir, 2, rmaps));
     mock_range_cnt = 0;
     mock_range_covered = 1;
     assert(!restore_ranges(dir, 2, rmaps, rcounts) && !rcounts[0] && mock_range_cnt == 0);

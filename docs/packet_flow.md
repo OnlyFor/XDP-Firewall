@@ -110,7 +110,7 @@ Loopback and IPv4-mapped tests cover both endpoints. Non-NDP ICMPv6 destination 
 
 [prog.c](../src/xdp/prog.c) · [prefilter.h](../src/xdp/utils/prefilter.h) · [types.h](../src/common/types.h) · [helpers.c](../src/xdp/utils/helpers.c)
 
-Ban deadlines are inclusive. The static IPv4/IPv6 prefix tries are enabled by default. `DO_STATS_ON_BLOCK_MAP` and `DO_STATS_ON_IP_RANGE_DROP_MAP` control reason counters independently of the verdict. No extension headers are traversed. Stage 2 sees IP traffic after Stage 1 validation; ARP (Stage 0) and on-link NDP (Stage 1 when `ENABLE_NDP_FILTER` is compiled) have already returned. An active ban takes precedence over a matching IPv4/IPv6 prefix.
+Ban deadlines are inclusive (`0` = permanent, `> 0` = monotonic ns deadline) for both `map_block*` and `map_range_drop*`. The IPv4/IPv6 prefix tries are enabled by default. `DO_STATS_ON_BLOCK_MAP` and `DO_STATS_ON_IP_RANGE_DROP_MAP` control reason counters independently of the verdict. No extension headers are traversed. Stage 2 sees IP traffic after Stage 1 validation; ARP (Stage 0) and on-link NDP (Stage 1 when `ENABLE_NDP_FILTER` is compiled) have already returned. An active ban takes precedence over a matching IPv4/IPv6 prefix.
 
 ```text
 [Stage 2] prefilter_block_map(stats, iph, &src_ip6, now)
@@ -118,7 +118,7 @@ Ban deadlines are inclusive. The static IPv4/IPv6 prefix tries are enabled by de
 │     └── if (blocked && (*blocked == 0 || now <= *blocked))
 │           └── count DROP_BLOCK_MAP──► XDP_DROP
 ├── #ifdef ENABLE_IP_RANGE_DROP
-│     └── if (iph ? check_ip_range_drop(iph->saddr) : check_ip6_range_drop(src_ip6))
+│     └── if (iph ? check_ip_range_drop(iph->saddr, now) : check_ip6_range_drop(src_ip6, now))
 │           └── count DROP_IP_RANGE──► XDP_DROP
 └── XDP_CONTINUE
 

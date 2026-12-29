@@ -330,6 +330,7 @@ int main(void)
     CHECK(1, "-c", path, "--ephemeral", "--match-all", "--action", "0");
 #endif
     expect_block = 60;
+    CHECK(0, "-m", "1", "-d", "203.0.113.0/24", "-e", "3600", "-s");
     CHECK(0, "-m", "2", "--ephemeral", "-d", "192.0.2.1");
     CHECK(0, "-m", "4", "-d", "192.0.2.1");
     CHECK(0, "-m", "2", "-d", "192.0.2.1", "-e", "-60");

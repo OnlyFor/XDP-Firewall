@@ -110,7 +110,7 @@ xdpfw_sockops → passive refund / active shield / close scoring → return 1
 
 [prog.c](../../src/xdp/prog.c) · [prefilter.h](../../src/xdp/utils/prefilter.h) · [types.h](../../src/common/types.h) · [helpers.c](../../src/xdp/utils/helpers.c)
 
-封禁截止时刻仍有效。静态 IPv4/IPv6 前缀树默认开启。`DO_STATS_ON_BLOCK_MAP` 与 `DO_STATS_ON_IP_RANGE_DROP_MAP` 分别控制原因计数，不改变判决。程序不遍历扩展头。Stage 2 处理通过 Stage 1 的 IP 报文；ARP（Stage 0）与片上 NDP（编译 `ENABLE_NDP_FILTER` 时于 Stage 1 处理）均已提前返回。活跃封禁优先于同样命中的 IPv4/IPv6 前缀。
+`map_block*` 与 `map_range_drop*` 均采用包含截止时刻的期限语义（`0` = 永久、`> 0` = 单调时钟纳秒截止）。IPv4/IPv6 前缀树默认开启。`DO_STATS_ON_BLOCK_MAP` 与 `DO_STATS_ON_IP_RANGE_DROP_MAP` 分别控制原因计数，不改变判决。程序不遍历扩展头。Stage 2 处理通过 Stage 1 的 IP 报文；ARP（Stage 0）与片上 NDP（编译 `ENABLE_NDP_FILTER` 时于 Stage 1 处理）均已提前返回。活跃封禁优先于同样命中的 IPv4/IPv6 前缀。
 
 ```text
 [Stage 2] prefilter_block_map(stats, iph, &src_ip6, now)
@@ -118,7 +118,7 @@ xdpfw_sockops → passive refund / active shield / close scoring → return 1
 │     └── if (blocked && (*blocked == 0 || now <= *blocked))
 │           └── count DROP_BLOCK_MAP──► XDP_DROP
 ├── #ifdef ENABLE_IP_RANGE_DROP
-│     └── if (iph ? check_ip_range_drop(iph->saddr) : check_ip6_range_drop(src_ip6))
+│     └── if (iph ? check_ip_range_drop(iph->saddr, now) : check_ip6_range_drop(src_ip6, now))
 │           └── count DROP_IP_RANGE──► XDP_DROP
 └── XDP_CONTINUE
 

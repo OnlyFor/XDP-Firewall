@@ -1598,10 +1598,10 @@ int parse_drop_range_key(const char *text, int *is_v6, lpm_key_any_t *out)
     return 0;
 }
 
-// LPM lookup can return an ancestor. Only an exact key predates this CLI add.
-int has_exact_range_drop(int fd, const lpm_key_any_t *key, int v6)
+// LPM lookup can return an ancestor. Only an exact key matches the requested prefix.
+int lookup_exact_range_drop(int fd, const lpm_key_any_t *key, int v6, u64 *val_out)
 {
-    u64 value;
+    u64 value = 0;
     if (bpf_map_lookup_elem(fd, key, &value))
         return errno == ENOENT ? 0 : -errno;
 
@@ -1611,10 +1611,19 @@ int has_exact_range_drop(int fd, const lpm_key_any_t *key, int v6)
     {
         if (bpf_map_get_next_key(fd, i ? &prev : NULL, &cur))
             return errno == ENOENT ? 0 : -errno;
-        if (!memcmp(&cur, key, size)) return 1;
+        if (!memcmp(&cur, key, size))
+        {
+            if (val_out) *val_out = value;
+            return 1;
+        }
         prev = cur;
     }
     return -EAGAIN;
+}
+
+int has_exact_range_drop(int fd, const lpm_key_any_t *key, int v6)
+{
+    return lookup_exact_range_drop(fd, key, v6, NULL);
 }
 
 static int lpm_prefix_covers(const void *parent, const void *child, int v6)
@@ -1660,6 +1669,37 @@ int range_drop_covered_by_permanent(int fd, const lpm_key_any_t *key, int v6)
             return 1;
     }
     return -EAGAIN;
+}
+
+// Delete any temporary (val > 0) child prefixes covered by a newly installed
+// permanent parent so an expiring child can never shadow the outer parent.
+int prune_temp_range_children(int fd, const lpm_key_any_t *parent, int v6)
+{
+    if (fd < 0 || !parent) return 0;
+    size_t size = v6 ? sizeof(parent->v6) : sizeof(parent->v4);
+    lpm_key_any_t prev, cur;
+    int has_prev = 0, pruned = 0;
+    for (int i = 0; i <= MAX_IP_RANGES; i++)
+    {
+        if (bpf_map_get_next_key(fd, has_prev ? &prev : NULL, &cur) != 0)
+            return errno == ENOENT ? pruned : -errno;
+        prev = cur;
+        has_prev = 1;
+        if (memcmp(&cur, parent, size) == 0) continue;
+        if (!lpm_prefix_covers(parent, &cur, v6)) continue;
+        u64 val = 0;
+        if (bpf_map_lookup_elem(fd, &cur, &val) != 0)
+        {
+            if (errno == ENOENT) continue;
+            return -errno;
+        }
+        if (val > 0)
+        {
+            if (bpf_map_delete_elem(fd, &cur) == 0) pruned++;
+            else if (errno != ENOENT) return -errno;
+        }
+    }
+    return pruned;
 }
 
 int edit_range_drop_key_exp(int fd, const lpm_key_any_t *key, u64 expires)

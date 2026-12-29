@@ -370,15 +370,20 @@ int main(int argc, char *argv[])
             deadline = span > UINT64_MAX - now ? UINT64_MAX : now + span;
         }
 
-        // Saving an existing live-only prefix must leave it intact on failure.
-        int existed = cli.save ? has_exact_range_drop(map_range_drop, &range_key, is_v6) : 0;
-        if (existed < 0 || (!existed && (ret = edit_range_drop_key_exp(map_range_drop, &range_key, deadline)) != 0))
+        // Saving an existing live-only prefix must leave it intact on failure,
+        // while promoting an existing temporary prefix (old_val > 0) to permanent (0).
+        u64 old_val = 0;
+        int existed = lookup_exact_range_drop(map_range_drop, &range_key, is_v6, &old_val);
+        int wrote_live = 0;
+        if (existed < 0 || ((!existed || old_val != deadline) &&
+                            (ret = edit_range_drop_key_exp(map_range_drop, &range_key, deadline)) != 0))
         {
             abort_cfg_save(&staged_cfg);
             fprintf(stderr, "Error checking or adding range to BPF map (%d).\n", existed < 0 ? existed : ret);
             close(map_range_drop);
             return EXIT_FAILURE;
         }
+        wrote_live = (!existed || old_val != deadline);
 
         if (!had_save && cli.expires == 0)
         {
@@ -390,25 +395,35 @@ int main(int argc, char *argv[])
             enum cfg_save_result save_rc = commit_cli_cfg(cli.cfg_file, &staged_cfg);
             if (save_rc != CFG_SAVED)
             {
-                if (save_rc == CFG_SAVE_FAILED && !existed)
+                if (save_rc == CFG_SAVE_FAILED && wrote_live)
                 {
-                    if (edit_range_drop_key(map_range_drop, &range_key, 0) == 0)
-                        fprintf(stderr, "Rolled back live ip_drop_ranges addition after config save failure.\n");
+                    int rb = existed ? edit_range_drop_key_exp(map_range_drop, &range_key, old_val)
+                                     : edit_range_drop_key(map_range_drop, &range_key, 0);
+                    if (rb == 0)
+                        fprintf(stderr, "Rolled back live ip_drop_ranges change after config save failure.\n");
                     else
-                        fprintf(stderr, "[WARNING] Failed to roll back live ip_drop_ranges addition; live map differs from '%s'.\n", cli.cfg_file);
+                        fprintf(stderr, "[WARNING] Failed to roll back live ip_drop_ranges change; live map differs from '%s'.\n", cli.cfg_file);
                 }
                 close(map_range_drop);
                 return EXIT_FAILURE;
             }
             cli.save = 0;
         }
+        int pruned_children = 0;
+        if (deadline == 0)
+        {
+            pruned_children = prune_temp_range_children(map_range_drop, &range_key, is_v6);
+            if (pruned_children < 0)
+                fprintf(stderr, "[WARNING] Failed to prune covered temporary child prefixes (%d).\n", pruned_children);
+        }
         close(map_range_drop);
-        if (cli.expires > 0)
+        if (cli.expires > 0 || (existed && old_val > 0 && deadline == 0) || pruned_children > 0)
         {
             if (checkpoint_pins(0))
-                fprintf(stderr, "[WARNING] Temporary range added, but the persistent snapshot could not be refreshed.\n");
-            printf("Added temporary IP range '%s' for %lld seconds.\n", cli.ip, cli.expires);
+                fprintf(stderr, "[WARNING] Range updated, but the persistent snapshot could not be refreshed.\n");
         }
+        if (cli.expires > 0)
+            printf("Added temporary IP range '%s' for %lld seconds.\n", cli.ip, cli.expires);
         else
             printf("Added IP range '%s' to IP range drop map...\n", cli.ip);
 

@@ -95,7 +95,7 @@
 | 原因码名称 | 含义 |
 |---|---|
 | `BLOCK_MAP` | 源 IP 命中活跃封禁表 `map_block` / `map_block6`。 |
-| `IP_RANGE` | 源 IPv4/IPv6 命中静态 CIDR 拦截树 `map_range_drop`/`map_range_drop6`（`ENABLE_IP_RANGE_DROP`）。 |
+| `IP_RANGE` | 源 IPv4/IPv6 命中 `map_range_drop`/`map_range_drop6` 中的活跃永久或临时 CIDR 前缀（`ENABLE_IP_RANGE_DROP`）。 |
 
 ### `L2` 层（Stage 0）
 

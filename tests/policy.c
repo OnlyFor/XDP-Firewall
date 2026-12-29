@@ -327,6 +327,13 @@ static stats_t exercise(const char *path, int prune)
     struct bpf_test_run_opts probe = {.sz = sizeof(probe), .data_in = eth, .data_size_in = 64};
     assert(!add_range_drop(ranges, ip->saddr, 24));
     assert(!bpf_prog_test_run_opts(bpf_program__fd(p), &probe) && probe.retval == XDP_DROP);
+    // Verify active temporary deadline drops and expired deadline passes in real kernel LPM trie.
+    lpm_key_any_t rkey = {.v4 = {.prefix_len = 24, .data = ip->saddr & ipv4_mask_be(24)}};
+    u64 now_ns = get_boot_nano_time();
+    assert(now_ns > 1 && !edit_range_drop_key_exp(ranges, &rkey, now_ns + 60ULL * NANO_TO_SEC));
+    assert(!bpf_prog_test_run_opts(bpf_program__fd(p), &probe) && probe.retval == XDP_DROP);
+    assert(!edit_range_drop_key_exp(ranges, &rkey, 1));
+    assert(!bpf_prog_test_run_opts(bpf_program__fd(p), &probe) && probe.retval == XDP_PASS);
     assert(!delete_range_drop(ranges, ip->saddr, 24));
     assert(!bpf_prog_test_run_opts(bpf_program__fd(p), &probe) && probe.retval == XDP_PASS);
     close(ranges);
