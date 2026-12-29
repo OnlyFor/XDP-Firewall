@@ -4,11 +4,11 @@
 
 单包判决见[报文流转图](packet_flow.md)。本文从共享函数沿调用方反查到 [prog.c](../../src/xdp/prog.c)。例如 `install_auto_block ← ban_source4 ← block_src4_with_log ← abuse_ban4 ← abuse_drop` 与 `install_auto_block ← ban_source4 ← handle_filter_drop` 共用写表函数，日志约定却不同。
 
-在 [xdp](../../src/xdp/) 和 [common](../../src/common/) 中共有 **189 个不同函数名**。直接调用、宏体调用与 `bpf_loop` 回调引用均按书写位置计一次，含互斥和未启用分支。排除注释、声明、定义、外部函数和宏展开副本。读写原语各自的两套实现按同名合并。本文把至少三处引用称为热点，运行频率需另行测量。
+在 [xdp](../../src/xdp/) 和 [common](../../src/common/) 中共有 **190 个不同函数名**。直接调用、宏体调用与 `bpf_loop` 回调引用均按书写位置计一次，含互斥和未启用分支。排除注释、声明、定义、外部函数和宏展开副本。读写原语各自的两套实现按同名合并。本文把至少三处引用称为热点，运行频率需另行测量。
 
 | 引用次数 | ≥3 | 2 | 1 | 0 |
 |---|---:|---:|---:|---:|
-| 函数数 | 44 | 59 | 77 | 9 |
+| 函数数 | 44 | 59 | 78 | 9 |
 
 这一分布反映的是 BPF 数据面的工程分层，而不是随手拆分或死代码堆积：
 
@@ -31,6 +31,11 @@ abuse_drop → abuse_score4/6 → positive score → abuse_ban4/6 → block_src{
                                                                   └→ APPLIED → emit_auto_ban_log
 handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_block
                    → optional rule log → log_filter_msg
+
+[用户态控制面：/24 网段升级与 CLI/快照写入（不计入 BPF 验证器范围）]
+prog.c IPv4 GC → collect_block_batch_sample → apply_auto_subnet_bans → install_temp_range_drop (写 map_range_drop)
+                                                                     → remove_covered_block4   (释放 map_block)
+xdpfw-add -m 1 -e / restore_ranges ──────────────────────────────────→ install_temp_range_drop (写 map_range_drop*)
 ```
 
 六处 `abuse_drop` 传主机字节序端口。第 31 位在计分时表示 `ABUSE_IGNORE_SHIELD`，封禁时对应 `BAN_IGNORE_SHIELD`。计分包装函数先清该位再解码类别。两个阶段仍排除不可封源。
@@ -193,7 +198,7 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 用户态解析配置并准备策略表。BPF 解析报文、读取策略并更新运行状态。
 
 * **内核态 BPF（`src/xdp/`）**：报文边界校验、无状态 L2–L4 前置过滤、内核 socket 查询、无锁读取 `BPF_F_RDONLY_PROG` 策略表（`map_filters`、`map_policy`、`map_trusted_ip*`、`map_range_drop*`、`map_abuse_cfg2`、`map_sockops_active`、`map_arp_enabled`、`map_ndp_enabled`、`map_my_ip*`、`.rodata.cfg`）、Per-CPU 统计、原子 1 秒限速窗口，以及慢路径上的自动封禁/缓存/ringbuf 写入。
-* **用户态 Loader 与 CLI（`src/loader/`、`src/rule_add/`、`src/rule_del/`）**：`libconfig` 解析与原子写盘、4 级配置审计（`audit.c`）、`/proc/net/{tcp,udp}{,6}` 监听扫描与 sysctl 校验（`prog.c`、`helpers.c`）、死规则剪枝、离线双 bank 编译与原子翻代、`map_trusted_ip*` / `map_range_drop*` / `map_my_ip*` 差异同步、自适应封禁 GC 与持久化快照。
+* **用户态 Loader 与 CLI（`src/loader/`、`src/rule_add/`、`src/rule_del/`）**：`libconfig` 解析与原子写盘、4 级配置审计（`audit.c`）、`/proc/net/{tcp,udp}{,6}` 监听扫描与 sysctl 校验（`prog.c`、`helpers.c`）、死规则剪枝、离线双 bank 编译与原子翻代、`map_trusted_ip*` / `map_range_drop*` / `map_my_ip*` 差异同步、自适应封禁 GC 与 IPv4 `/24` 自动网段升级（`apply_auto_subnet_bans` / `install_temp_range_drop` / `remove_covered_block4`），以及封禁/网段持久化快照。
 
 ## 全量反向索引
 
@@ -316,6 +321,7 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 
 | 函数 | 定义 | 处数 | 调用方 |
 |---|---|---:|---|
+| `is_non_blockable_ipv4_octets` | [ip_policy.h](../../src/common/ip_policy.h) | 1 | `is_non_blockable_src4`（同时被用户态 `apply_auto_subnet_bans` 调用） |
 | `ipv4_mask_be` | [ip_policy.h](../../src/common/ip_policy.h) | 1 | `is_ip_in_range` |
 | `is_spoofed_syn_port` | [port_policy.h](../../src/common/port_policy.h) | 1 | `prefilter_tcp_junk` |
 | `is_tcp_junk_port` | [port_policy.h](../../src/common/port_policy.h) | 1 | `TCP_JUNK_DST` |
