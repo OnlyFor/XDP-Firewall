@@ -642,9 +642,10 @@ static __always_inline int abuse_strike_update(void *map, const void *key, u32 w
             {
                 if (points < threshold)
                 {
-                    // Mild half-window sliding extension on new strikes to catch paced probing.
+                    // Extend only the window we scored. A concurrent ban may
+                    // already have cleared it, or a later strike extended it.
                     if (weight && end < now + (win_ns >> 1))
-                        st->expire = now + (win_ns >> 1);
+                        __sync_val_compare_and_swap(&st->expire, end, now + (win_ns >> 1));
                     return 0;
                 }
                 if (!is_empty) st->retry_left_ms = (end - now) / ABUSE_NS_PER_MS + 1;
@@ -675,6 +676,9 @@ static __always_inline int abuse_strike_update(void *map, const void *key, u32 w
 }
 
 #define ABUSE_IGNORE_SHIELD (1U << 31)
+// XDP packs a 16-bit weight and one SYN bit. Only sock_ops passes kind 2
+// directly to abuse_strike_update. Keep that branch out of both XDP scorers.
+#define ABUSE_XDP_SCORE_MASK 0x1FFFFU
 
 // Scorers return zero to continue, a negative value during retry backoff,
 // or the positive score to report when attempting a ban.
@@ -685,7 +689,7 @@ __noinline int abuse_score4(u32 saddr, u32 weight_and_syn, u64 now)
     if (is_trusted_src4(saddr)) return 0;
 #endif
     if (!(weight_and_syn & ABUSE_IGNORE_SHIELD) && is_peer_shielded(&map_allow_ip, &saddr, now)) return 0;
-    return abuse_strike_update(&map_abuse, &saddr, weight_and_syn & ~ABUSE_IGNORE_SHIELD, now);
+    return abuse_strike_update(&map_abuse, &saddr, weight_and_syn & ABUSE_XDP_SCORE_MASK, now);
 }
 
 static __always_inline int abuse_ban_finish(void *map, const void *key, enum block_result result)
@@ -729,7 +733,7 @@ __noinline int abuse_score6(const u128 *src_ip6, u32 weight_and_syn, u64 now)
     if (is_trusted_src6(src_ip6)) return 0;
 #endif
     if (!(weight_and_syn & ABUSE_IGNORE_SHIELD) && is_peer_shielded(&map_allow_ip6, src_ip6, now)) return 0;
-    return abuse_strike_update(&map_abuse6, src_ip6, weight_and_syn & ~ABUSE_IGNORE_SHIELD, now);
+    return abuse_strike_update(&map_abuse6, src_ip6, weight_and_syn & ABUSE_XDP_SCORE_MASK, now);
 }
 
 __noinline int abuse_ban6(const u128 *src_ip6, const u128 *dst_ip6, u64 now,
