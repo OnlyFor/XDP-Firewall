@@ -56,7 +56,7 @@ Use this table to diagnose and tune legitimate Web, proxy, VPN, or container tra
 | **Late outbound UDP/TCP replies trigger catch-all DROP bans** | Catch-all DROP uses `block_time > 0` without a non-blocking guard for `42000-43999` | Set catch-all DROP `block_time = 0` (lets scanners still escalate to `PORT_SCAN`), and/or add non-blocking `42000-43999` rules before it |
 | **ESP/AH, GRE, SCTP or 802.1Q dropped** | A visible VLAN tag fails Stage 0 (`L2_PROTO`). Unsupported IP protocols fail Stage 3 (`L3_PROTO`). | Check the EtherType visible at XDP and the IP protocol. Stage 7 cannot override either drop. |
 | **Outbound peers receive shields** | Eligible TCP and connected UDP replies can refresh a 300s shield. Active TCP establishment can also warm it. Unconnected UDP grants none. | Set `OUTBOUND_BYPASS_ALLOW_IP_TIME` to `0` in `src/common/config.h` and rebuild to disable outbound shields. |
-| **Dropped without automatic ban** | `is_non_blockable_src4/6` covers IPv4 zero, private, CGNAT, loopback, link-local and first byte ≥224, IPv6 first byte 0 or ≥252, plus configured local addresses when the corresponding ARP/NDP filter is compiled. | Packet DROP still applies. See [helper details](hotspot_callchains.md) for ranges and trust exceptions. |
+| **Dropped without automatic ban** | `is_non_blockable_src4/6` covers IPv4 `0/8`, private, CGNAT, loopback, link-local and first byte ≥224, IPv6 `::/8` and `fc00::/6`, plus configured local addresses when the corresponding ARP/NDP filter is compiled. | Packet DROP still applies. See [helper details](hotspot_callchains.md) for ranges and trust exceptions. |
 
 ## Upgrading, systemd & Log Rotation
 
@@ -104,7 +104,7 @@ Config override flags: `-v/--verbose <N ≥ 0>`, `--log-file <path>`, `-i/--inte
 
 ## `xdpfw-add` & `xdpfw-del` Utilities
 
-When `pin_maps = true`, `xdpfw-add` and `xdpfw-del` manage live rules, static IPv4/IPv6 CIDR ranges, single-IP bans, manual GC, and cache eviction without restarting `xdpfw`.
+When `pin_maps = true`, `xdpfw-add` and `xdpfw-del` manage live rules, permanent/temporary IPv4/IPv6 CIDR ranges, single-IP bans, manual GC, and cache eviction without restarting `xdpfw`.
 
 * Manual blocking (`xdpfw-add -m 2`) installs the ban, revokes UDP admission and IP shields, and resets peer strike histories.
 * Manual unblocking (`xdpfw-del -m 2`) revokes grants and makes a best-effort reset of peer abuse (including escalation history), scan, and unconnected UDP confirmation histories before removing an existing ban (missing or unremovable history maps log a warning without blocking unban; if the ban was already removed by GC, history is not reset separately).
@@ -116,7 +116,7 @@ When `pin_maps = true`, `xdpfw-add` and `xdpfw-del` manage live rules, static IP
 | `-c, --cfg` | `-c ./local/conf` | Config file for mode 0 and saved (`-s`) range edits (default `/etc/xdpfw/xdpfw.conf`). |
 | `-s, --save` | `-s` | Save changes to config file (default on in mode 0; optional in mode 1). |
 | `--ephemeral` | `--ephemeral` | Update live filters in mode 0 without saving (replaced by next reload or mode 0 edit). |
-| `-m, --mode` | `-m 2` | `0` = dynamic filters, `1` = static IPv4/IPv6 CIDR drops, `2` = source IP block list. `xdpfw-del` also supports `3` = manual GC sweep, `4` = evict a source's shield and cached flows, and `5` = read-only dump of active bans, `ip_drop_ranges`, and `map_trusted_ip*`. |
+| `-m, --mode` | `-m 2` | `0` = dynamic filters, `1` = IPv4/IPv6 CIDR drops (permanent or temporary via `-e`), `2` = source IP block list. `xdpfw-del` also supports `3` = manual GC sweep, `4` = evict a source's shield and cached flows, and `5` = read-only dump of active bans, `map_range_drop*`, and `map_trusted_ip*`. |
 | `-i, --idx` | `-i 3` | 1-based filter index (`xdpfw-add -i` replaces rule and requires `--action`; `xdpfw-del -i` deletes). |
 | `-d, --ip` | `-d 192.168.1.0/24` | IPv4/IPv6 CIDR prefix for mode 1 (auto-detected). Use a single address for modes 2 and 4. |
 | `-n, --limit` | `-n 20` | `xdpfw-del -m 5` only: max active bans displayed per family (default `50`, range `1`–`100000`). |
@@ -161,7 +161,7 @@ sudo xdpfw-del -m 2 -v -d 2001:db8::5
 | `--tcp`, `--tsport`, `--tdport`, `--urg`, `--ack`, `--rst`, `--psh`, `--syn`, `--fin`, `--ece`, `--cwr` | TCP match conditions. |
 | `--udp`, `--usport`, `--udport`, `--icmp`, `--code`, `--type` | UDP and ICMP match conditions. |
 
-### Static IPv4/IPv6 Source Denies (Mode 1)
+### IPv4/IPv6 Source CIDR Denies (Mode 1)
 
 Enabled by default via `#define ENABLE_IP_RANGE_DROP` in `src/common/config.h`. Stage 2 checks `map_range_drop` / `map_range_drop6` before allowlists, caches, shields, and outbound bypass—never add your management IP or `0.0.0.0/0` / `::/0`. Because Stage 7 `DROP` rules do not override outbound bypass replies and `map_block` is LRU-evictable under flood churn, use Mode 1 with `/32` or `/128` for mandatory, LRU-proof permanent single-IP denies.
 
@@ -191,7 +191,7 @@ sudo xdpfw-del -m 5
 sudo xdpfw-del -m 5 -n 20
 ```
 
-Mode `3` runs GC across pinned ban, range-drop, shield, and flow maps; `-p` / `--prefix-stats` ranks up to ten IPv4 `/24` networks (density `active / 256`) and, when `ENABLE_IPV6` is enabled, up to ten IPv6 `/64` prefixes (`Share` of sampled active IPv6 bans) by active single-address bans. Mode `5` is strictly read-only (no GC, no map writes, no writer lock): it lists active IPv4/IPv6 bans and `map_range_drop*` CIDR entries with remaining time (`permanent` or countdown, up to `-n` per family, default `50`) along with live `map_trusted_ip*` prefixes without requiring `bpftool`.
+Mode `3` runs GC across pinned ban, range-drop, shield, and flow maps; `-p` / `--prefix-stats` ranks up to ten IPv4 `/24` networks (density `active / 256`) and, when `ENABLE_IPV6` is enabled, up to ten IPv6 `/64` prefixes (`Share` of sampled active IPv6 bans) by active single-address bans. Mode `5` is strictly read-only (no GC, no map writes, no writer lock): it lists active IPv4/IPv6 single-IP bans sorted permanent-first then descending remaining time, lists active `map_range_drop*` CIDR entries with remaining time (`permanent` or countdown) in LPM traversal order (both capped at `-n` per family, default `50`), and displays live `map_trusted_ip*` prefixes without requiring `bpftool`.
 
 ## F.A.Q.
 

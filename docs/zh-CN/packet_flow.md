@@ -77,17 +77,17 @@ xdpfw_sockops → passive refund / active shield / close scoring → return 1
 
 [prog.c](../../src/xdp/prog.c) · [helpers.h](../../src/xdp/utils/helpers.h)
 
-两端都检查回环和 IPv4 映射地址。普通非 NDP ICMPv6 的目的检查位于 Stage 4B，片上 NDP 则在 Stage 1 独立完成判决，不经过公共粗粒度时钟读取、Stage 2 封禁 Map、Stage 2 静态 IP 范围及 Stage 3+ 协议过滤。两族汇合后检查偏移上界，到达 Stage 2 的报文共用一次粗粒度时钟采样。只检查基本头的 Next Header。直接为 44 时记 `DROP_L3_FRAG`，为 59 时记 `DROP_L3_MALFORMED`。其他扩展头若到达 Stage 3 则记 `DROP_L3_PROTO`。
+两端都检查回环和 IPv4 映射地址。普通非 NDP ICMPv6 的目的检查位于 Stage 4B，片上 NDP 则在 Stage 1 独立完成判决，不经过公共粗粒度时钟读取、Stage 2 封禁 Map、Stage 2 CIDR 网段表及 Stage 3+ 协议过滤。两族汇合后检查偏移上界，到达 Stage 2 的报文共用一次粗粒度时钟采样。只检查基本头的 Next Header。直接为 44 时记 `DROP_L3_FRAG`，为 59 时记 `DROP_L3_MALFORMED`。其他扩展头若到达 Stage 3 则记 `DROP_L3_PROTO`。
 
 ```text
 [Stage 1B: IPv6] else (#ifdef ENABLE_IPV6)
 ├── if (iph6 + 1 > data_end) ──► XDP_DROP [DROP_L3_MALFORMED]
 ├── if (version!=6 || hop_limit==0 || 54+plen>buff_len || s6_msb==0xff || dst_ip6==0 ||
-│       is_loopback_v6 || is_v4mapped_v6 || src_ip6==dst_ip6)
+│       is_loopback_v6 || is_v4mapped_v6 || src_ip6==dst_ip6 ||
+│       (src_ip6==0 && protocol!=IPPROTO_ICMPV6 && protocol!=IPPROTO_FRAGMENT))
 │     └── XDP_DROP [DROP_L3_MALFORMED]
 ├── if (protocol == IPPROTO_FRAGMENT /*44*/) ──► XDP_DROP [DROP_L3_FRAG]
-├── if ((src_ip6==0 && protocol!=IPPROTO_ICMPV6) || protocol==IPPROTO_ICMP || protocol==59)
-│     └── XDP_DROP [DROP_L3_MALFORMED]
+├── if (protocol==IPPROTO_ICMP || protocol==59) ──► XDP_DROP [DROP_L3_MALFORMED]
 └── #ifdef ENABLE_NDP_FILTER
       ├── if (protocol == IPPROTO_ICMPV6) ──► prefilter_ndp(ctx, stats, l4_len)
       │     ├── if (l4_len < 8 || icmp6 + 1 > data_end) ──► XDP_DROP [DROP_ICMP6_INVALID]
@@ -131,7 +131,7 @@ xdpfw_sockops → passive refund / active shield / close scoring → return 1
 
 [prog.c](../../src/xdp/prog.c) · [prefilter.h](../../src/xdp/utils/prefilter.h) · [pps_rl.h](../../src/xdp/utils/pps_rl.h)
 
-ICMPv4 允许类型 0 和 8 的代码 0、类型 3 的代码 0–15、类型 11 的代码 0–1 及类型 12 的代码 0–2。错误报文要求至少 36 字节可读，声明长度还须容纳引用的 IP 头和后续八字节。回显和错误桶各允许 200 PPS，两个地址族共用。
+ICMPv4 允许类型 0 和 8 的代码 0、类型 3 的代码 0–15、类型 11 的代码 0–1 及类型 12 的代码 0–2。错误报文要求至少 36 字节可读，声明长度还须容纳引用的 IP 头和后续八字节。双栈构建维护 4 个独立的 200 PPS 全局 ICMP 桶（`0`=v4 Echo、`1`=v4 Error、`2`=v6 Echo、`3`=v6 Error；纯 IPv4 构建保留 2 个桶）。
 
 ```text
 [Stage 4A: ICMPv4] if (iph && protocol == IPPROTO_ICMP)
@@ -147,7 +147,7 @@ ICMPv4 允许类型 0 和 8 的代码 0、类型 3 的代码 0–15、类型 11 
       │     └── if (inner.ihl==5 && inner.proto∈{TCP,UDP} && (!inner_ports[0] || !inner_ports[1]))
       │           └── XDP_DROP [DROP_ICMP4_INVALID]
       ├── #ifdef ENABLE_ICMP_GLOBAL_RL
-      │     if (icmp_global_rl_check(now, is_err) > ICMP_GLOBAL_MAX_PPS /*200*/ && (#ifdef ENABLE_FILTERS: !is_trusted_src4(saddr)))
+      │     if (icmp_global_rl_check(now, is_err ? 1 : 0) > ICMP_GLOBAL_MAX_PPS /*200*/ && (#ifdef ENABLE_FILTERS: !is_trusted_src4(saddr)))
       │       └── XDP_DROP [DROP_ICMP_ERR_RL / DROP_ICMP_ECHO_RL]
       └── #ifdef ENABLE_ICMP_IP_RL ──► *is_non_ndp_icmp = 1 ──► XDP_CONTINUE
 ```
@@ -171,7 +171,7 @@ ICMPv4 允许类型 0 和 8 的代码 0、类型 3 的代码 0–15、类型 11 
       │     └── if (inner.nexthdr∈{TCP,UDP} && (l4_len<52 || out_of_bounds || !ports[0] || !ports[1]))
       │           └── XDP_DROP [DROP_ICMP6_INVALID]
       ├── #ifdef ENABLE_ICMP_GLOBAL_RL
-            │     if (icmp_global_rl_check(now, type<=4) > ICMP_GLOBAL_MAX_PPS /*200*/ && (#ifdef ENABLE_FILTERS: !is_trusted_src6(src_ip6)))
+            │     if (icmp_global_rl_check(now, type<=4 ? 3 : 2) > ICMP_GLOBAL_MAX_PPS /*200*/ && (#ifdef ENABLE_FILTERS: !is_trusted_src6(src_ip6)))
             │       └── XDP_DROP [DROP_ICMP_ERR_RL / DROP_ICMP_ECHO_RL]
             └── #ifdef ENABLE_ICMP_IP_RL ──► *is_non_ndp_icmp = 1 ──► XDP_CONTINUE
 ```
@@ -441,7 +441,7 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 │
 ├── check_handshake_icmp_rl()
 │     ├── if (is_pure_syn || is_quic_initial)
-│     │     ├── if (syn_global_rl_check(now, is_quic_initial)) /*1500 SYN / 500 QUIC*/ ──► XDP_DROP [DROP_TCP_SYN_GLOBAL_RL / DROP_UDP_QUIC_GLOBAL_RL]（提前返回，不计入单源）
+│     │     ├── if (syn_global_rl_check(now, is_quic_initial + (iph6 ? 2 : 0))) /*每族 1500 SYN / 500 QUIC*/ ──► XDP_DROP [DROP_TCP_SYN_GLOBAL_RL / DROP_UDP_QUIC_GLOBAL_RL]（提前返回，不计入单源）
 │     │     ├── syn_pps = syn_ip_rl_check4/6()
 │     │     ├── if (syn_pps > 40) ──► try base 300s ban (above 200 use BAN_IGNORE_SHIELD | BAN_REVOKE_ON_FAILURE)
 │     │     │     ├── SHIELDED / NON_BLOCKABLE → XDP_DROP [DROP_TCP_SYN_IP_SOFT / DROP_UDP_QUIC_IP_SOFT]
@@ -623,21 +623,21 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 ```
 
 ```text
-[用户态：IPv4 /24 密度升级与到期清理] prog.c GC 循环（空闲约每 60s）
-├── sweep_range_drops(map_range_drop, now)
-│     └── 删除所有 (val > 0 && now > val) 的过期 /24
+[用户态：IPv4 /24 与 IPv6 /64 密度升级与到期清理] prog.c GC 循环（空闲约每 60s，双栈分别执行）
+├── sweep_range_drops(map_range_drop{,6}, now)
+│     └── 先收集再统一删除任意过期临时 CIDR（val > 0 && now > val，含手动 -m 1 -e）
 │           └── (该段恢复放行；若老赖机房继续扫描，凑够 threshold 后在下方重新升级)
-└── if (ENABLE_IP_RANGE_DROP && threshold > 0) ──► apply_auto_subnet_bans()
-      ├── 将 map_block 中活跃 IPv4 按 /24 分组计数
+└── if (ENABLE_IP_RANGE_DROP && threshold > 0) ──► apply_auto_subnet_bans(v6, ...)
+      ├── 将 map_block{,6} 活跃条目按 IPv4 /24 或 IPv6 /64 分组计数
       └── 对每个 active >= threshold 的 /24 或 /64（v4：24/16/10；v6：8/4/3）：
-            ├── if (is_non_blockable_ipv4_octets) ──► 否决（私网 / CGNAT / 环回 / 链路本地 / >=224）
-            ├── if (命中 cfg.my_ips)              ──► 否决（本机所在 /24）
-            ├── if (与 map_trusted_ip 重叠)       ──► 否决（父包含子或子落入父）
-            ├── if (map_allow_ip 存在活跃双盾)    ──► 否决（出站盾始终否决；入站盾仅在 active < 2×threshold 时否决）
-            ├── if (永久父前缀 val == 0 || 精确 /24 剩余 >= 50% TTL) ──► 跳过
-            ├── install_temp_range_drop(/24, now + 2×max_hours)    (relaxed 12h / balanced 6天 / strict 14天)
-            ├── 在 map_ban_guard 保护下扫 map_block：
+            ├── if (is_non_blockable_ipv4_octets / is_non_blockable_ipv6_msb) ──► 否决
+            ├── if (命中 cfg.my_ips / cfg.my_ip6s)                             ──► 否决（本机所在前缀）
+            ├── if (与 map_trusted_ip{,6} 重叠或遍历不完整)                    ──► 否决（双向重叠或保守兜底）
+            ├── if (map_allow_ip{,6} 存在活跃双盾或遍历不完整)                 ──► 否决（出站盾始终否决；入站盾仅在 active < 2×threshold 时否决）
+            ├── if (永久父前缀 val == 0 || 精确 /24 或 /64 剩余 >= 50% TTL)    ──► 跳过
+            ├── install_temp_range_drop(/24 或 /64, now + block_time)          (默认 2×max_hours：12h/6天/14天，或自定义)
+            ├── 在 map_ban_guard{,6} 保护下扫 map_block{,6}：
             │     ├── if (0 < until <= subnet_deadline) ──► 删除被覆盖的冗余临时单 IP 封禁
-            │     └── 永久（until == 0）与更长手动封禁 ──► 保留；map_abuse.ban_hist ──► 保留（随时间自然衰减）
-            └── 记录 [SUBNET_BAN] 日志，并在 preserve_blocks == 2 时刷新 ranges + blocks 快照
+            │     └── 永久（until == 0）与更长封禁（until > subnet_deadline）──► 保留；map_abuse{,6}.ban_hist ──► 保留
+            └── 记录 [SUBNET_BAN]（每族每轮最多 16 条明细）；preserve_blocks == 2 时刷新 ranges（有释放单 IP 时再刷 blocks）
 ```

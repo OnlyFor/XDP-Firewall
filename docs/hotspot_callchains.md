@@ -8,7 +8,7 @@ There are **191 distinct function names** under [xdp](../src/xdp/) and [common](
 
 | References | ≥3 | 2 | 1 | 0 |
 |---|---:|---:|---:|---:|
-| Functions | 44 | 59 | 79 | 9 |
+| Functions | 45 | 58 | 79 | 9 |
 
 Why the distribution looks like this:
 
@@ -64,7 +64,7 @@ The six `abuse_drop` sites pass host-order ports. Bit 31 requests `ABUSE_IGNORE_
 | UDP Tier 2 | I + R (+ C) | 300 | `ip_pps ? ip_pps : flow_pps` |
 | `handle_filter_drop` | R | `rule->block_time` | `rule->ip_pps` |
 
-`is_non_blockable_src4` covers 10/8, 100.64/10, 127/8, 169.254/16, 172.16/12, 192.168/16, first byte ≥224 and address zero. IPv6 checks first byte 0 or ≥0xfc. Each also checks local addresses when its ARP/NDP filter is compiled. On Stage 4 global ICMP rate-limit overflow (`prefilter_icmp4/6`), strike/empty-close entry (`abuse_score4/6`, `abuse_empty_conn_impl`, `port_scan_strike4/6`), the auto-ban slow path (`block_src{4,6}_with_log`), and generic dynamic DROPs (`handle_filter_drop` when `!rule->has_src_ip`), `is_trusted_src4/6` additionally checks read-only `map_trusted_ip` (IPv4 LPM trie) and `map_trusted_ip6` (IPv6 LPM trie), populated from active explicit `src_ip`/`src_ip6` ALLOW rules without positive rate thresholds (skipping dead rules and respecting earlier unconditional source DROP overrides), suppressing ICMP flood drops, new strikes and generic bans while preserving explicit source DROP decisions. `is_my_ip4/6` checks up to four configured addresses in read-only data by default and consults `map_my_ip` or `map_my_ip6` on overflow. The runtime filter switches control destination checks separately.
+`is_non_blockable_src4` covers `0/8`, `10/8`, `100.64/10`, `127/8`, `169.254/16`, `172.16/12`, `192.168/16`, and first byte ≥224. IPv6 covers `::/8` (first byte `0`) and `fc00::/6` (first byte `≥0xfc`). Each also checks local addresses when its ARP/NDP filter is compiled. On Stage 4 global ICMP rate-limit overflow (`prefilter_icmp4/6`), strike/empty-close entry (`abuse_score4/6`, `abuse_empty_conn_impl`, `port_scan_strike4/6`), the auto-ban slow path (`block_src{4,6}_with_log`), and generic dynamic DROPs (`handle_filter_drop` when `!rule->has_src_ip`), `is_trusted_src4/6` additionally checks read-only `map_trusted_ip` (IPv4 LPM trie) and `map_trusted_ip6` (IPv6 LPM trie), populated from active explicit `src_ip`/`src_ip6` ALLOW rules without positive rate thresholds (skipping dead rules and respecting earlier unconditional source DROP overrides), suppressing ICMP flood drops, new strikes and generic bans while preserving explicit source DROP decisions. `is_my_ip4/6` checks up to four configured addresses in read-only data by default and consults `map_my_ip` or `map_my_ip6` on overflow. The runtime filter switches control destination checks separately.
 
 The scan counter shares destination ports across TCP and UDP, remembers the last two credited ports and defaults to three strikes in 600 s. Both a qualifying DROP rule and a missing listener can call `scan_drop`. Only the latter includes pure SYNs to outbound ports. Success clears scan state. Failed or backed-off scans own their drop reason. Junk paths retain the original reason regardless of ban result. At saturation even a remembered port can retry after backoff.
 
@@ -153,7 +153,7 @@ Current call sites always pass non-null stack addresses, but during independent 
 
 | Subprogram | Any null argument | Return | Caller behavior |
 |---|---|---|---|
-| [`check_ip6_range_drop`](../src/xdp/utils/helpers.c) | `src_ip6` | `0` | Optional (`ENABLE_IP_RANGE_DROP` + `ENABLE_IPV6`): skips IPv6 static CIDR lookup; packet continues past Stage 2. |
+| [`check_ip6_range_drop`](../src/xdp/utils/helpers.c) | `src_ip6` | `0` | Optional (`ENABLE_IP_RANGE_DROP` + `ENABLE_IPV6`): skips IPv6 CIDR range lookup (`map_range_drop6`, permanent & temporary); packet continues past Stage 2. |
 | [`is_non_blockable_src6`](../src/xdp/utils/block.h) | `src_ip6` | `1` | Fail-safe non-blockable classification; callers skip banning, scoring, or `sock_ops` peer handling. |
 | [`is_trusted_src6`](../src/xdp/utils/block.h) | `src_ip6` | `0` | Treats null as untrusted; callers proceed with normal ICMP RL, strike, or generic DROP handling (`block_src6_with_log` uses `is_trusted_src6_inline` inside its own stack frame). |
 | [`block_src6_with_log`](../src/xdp/utils/block.h) | `src_ip6`, `dst_ip6` | `BLOCK_FAILED` | No write, success event or `record_ban_result()` call. Existing callers still drop the packet. The caller selects the reason. |
@@ -210,6 +210,7 @@ Definition links locate each function. Uppercase callers are macros, including `
 |---|---|---:|---|
 | `rl_exceeds` | [rate_limits.h](../src/common/rate_limits.h) | 7 | `cache_flow_over_limit`<br>`cache_ip_over_limit`<br>`outbound_udp_port_is_saturated`<br>`outbound_udp_port_commit`<br>`udp_hard_exceeded`<br>`handle_outbound_udp_unconn` (×2) |
 | `tcp_is_pure_syn` | [tcp_policy.h](../src/common/tcp_policy.h) | 3 | `xdp_prog_eval`<br>`classify_inbound_tcp`<br>`prefilter_tcp_junk` |
+| `ban_in_force` | [types.h](../src/common/types.h) | 4 | `block_active`<br>`install_auto_block`<br>`check_ip_range_drop`<br>`check_ip6_range_drop` |
 | `block_active` | [block.h](../src/xdp/utils/block.h) | 4 | `bind_udp_admission`<br>`insert_cached_tuple`<br>`touch_outbound_shield`<br>`prefilter_block_map` |
 | `record_ban_result` | [block.h](../src/xdp/utils/block.h) | 4 | `install_auto_block` (×4) |
 | `is_non_blockable_src4` | [block.h](../src/xdp/utils/block.h) | 5 | `xdpfw_sockops`<br>`block_src4_with_log`<br>`abuse_score4`<br>`scan_drop`<br>`handle_filter_drop` |
@@ -262,7 +263,6 @@ Definition links locate each function. Uppercase callers are macros, including `
 | `match_ip6_masked` | [ip_policy.h](../src/common/ip_policy.h) | 2 | `process_rule` (×2) |
 | `is_bcast_dhcp_reply` | [port_policy.h](../src/common/port_policy.h) | 2 | `xdp_prog_eval`<br>`prefilter_udp_junk` |
 | `tcp_ae` | [tcp_policy.h](../src/common/tcp_policy.h) | 2 | `prefilter_tcp_junk`<br>`TCP_SYNACK_NEEDS_SOCKET` |
-| `ban_in_force` | [types.h](../src/common/types.h) | 2 | `block_active`<br>`install_auto_block` |
 | `port_scan_pack` | [types.h](../src/common/types.h) | 2 | `port_scan_strike_update` (×2) |
 | `abuse_time_tick` | [types.h](../src/common/types.h) | 2 | `ban_escalate_compute`<br>`ban_escalate_commit` |
 | `sockops_handle_peer` | [prog.c](../src/xdp/prog.c) | 2 | `xdpfw_sockops` (×2) |

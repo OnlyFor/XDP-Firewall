@@ -8,7 +8,7 @@
 
 | 引用次数 | ≥3 | 2 | 1 | 0 |
 |---|---:|---:|---:|---:|
-| 函数数 | 44 | 59 | 79 | 9 |
+| 函数数 | 45 | 58 | 79 | 9 |
 
 这一分布反映的是 BPF 数据面的工程分层，而不是随手拆分或死代码堆积：
 
@@ -64,7 +64,7 @@ xdpfw-add -m 1 -e / restore_ranges ───────────────
 | UDP Tier 2 | I + R (+ C) | 300 | `ip_pps ? ip_pps : flow_pps` |
 | `handle_filter_drop` | R | `rule->block_time` | `rule->ip_pps` |
 
-`is_non_blockable_src4` 覆盖 10/8、100.64/10、127/8、169.254/16、172.16/12、192.168/16、首字节 ≥224 以及全零地址。IPv6 判断首字节为 0 或 ≥0xfc。编译对应 ARP/NDP 过滤后还检查本机地址。在 Stage 4 全局 ICMP 限速超限（`prefilter_icmp4/6`）、异常/扫描计分入口（`abuse_score4/6`、`abuse_empty_conn_impl`、`port_scan_strike4/6`）、自动封禁慢路径（`block_src{4,6}_with_log`）以及通用动态 DROP（`handle_filter_drop`，`!rule->has_src_ip` 无显式源条件时）中，`is_trusted_src4/6` 还会额外查询只读表 `map_trusted_ip`（IPv4 LPM 树）与 `map_trusted_ip6`（IPv6 LPM 树，由活跃且没有正值速率阈值的显式 `src_ip`/`src_ip6` ALLOW 规则提取，跳过死规则并尊重前序无条件源 DROP 覆盖），抑制 ICMP 洪水误丢、新增计分和通用封禁，保留显式源 DROP 判决。`is_my_ip4/6` 默认先比对只读段中最多四项，溢出再查 `map_my_ip` 或 `map_my_ip6`。目的检查另受运行期开关控制。
+`is_non_blockable_src4` 覆盖 `0/8`、`10/8`、`100.64/10`、`127/8`、`169.254/16`、`172.16/12`、`192.168/16` 与首字节 ≥224。IPv6 覆盖 `::/8`（首字节 `0`）与 `fc00::/6`（首字节 `≥0xfc`）。编译对应 ARP/NDP 过滤后还检查本机地址。在 Stage 4 全局 ICMP 限速超限（`prefilter_icmp4/6`）、异常/扫描计分入口（`abuse_score4/6`、`abuse_empty_conn_impl`、`port_scan_strike4/6`）、自动封禁慢路径（`block_src{4,6}_with_log`）以及通用动态 DROP（`handle_filter_drop`，`!rule->has_src_ip` 无显式源条件时）中，`is_trusted_src4/6` 还会额外查询只读表 `map_trusted_ip`（IPv4 LPM 树）与 `map_trusted_ip6`（IPv6 LPM 树，由活跃且没有正值速率阈值的显式 `src_ip`/`src_ip6` ALLOW 规则提取，跳过死规则并尊重前序无条件源 DROP 覆盖），抑制 ICMP 洪水误丢、新增计分和通用封禁，保留显式源 DROP 判决。`is_my_ip4/6` 默认先比对只读段中最多四项，溢出再查 `map_my_ip` 或 `map_my_ip6`。目的检查另受运行期开关控制。
 
 扫描计数跨 TCP 和 UDP 共用目的端口，记住最近两个计分端口，默认 600 秒内三次触发。符合条件的 DROP 规则和无监听路径均可调用 `scan_drop`，只有后者包含出站端口纯 SYN。成功清扫描状态，失败或退避由扫描路径自行记丢弃原因。垃圾包不论封禁结果均保留原原因。达到阈值后，即使是已记住的端口也可在退避结束后重试。
 
@@ -153,7 +153,7 @@ xdpfw-add -m 1 -e / restore_ranges ───────────────
 
 | 子程序 | 任一参数为空 | 返回值 | 调用方行为 |
 |---|---|---|---|
-| [`check_ip6_range_drop`](../../src/xdp/utils/helpers.c) | `src_ip6` | `0` | 可选（`ENABLE_IP_RANGE_DROP` + `ENABLE_IPV6`）：跳过 IPv6 静态 CIDR 查询，报文继续通过 Stage 2。 |
+| [`check_ip6_range_drop`](../../src/xdp/utils/helpers.c) | `src_ip6` | `0` | 可选（`ENABLE_IP_RANGE_DROP` + `ENABLE_IPV6`）：跳过 IPv6 CIDR 网段查询（`map_range_drop6`，含永久与临时条目），报文继续通过 Stage 2。 |
 | [`is_non_blockable_src6`](../../src/xdp/utils/block.h) | `src_ip6` | `1` | 按不可封禁源安全兜底，调用方跳过封禁、计分或 `sock_ops` 对端处理。 |
 | [`is_trusted_src6`](../../src/xdp/utils/block.h) | `src_ip6` | `0` | 按非受信源处理，调用方继续常规 ICMP 限速、计分或通用 DROP 处理（`block_src6_with_log` 内部复用 `is_trusted_src6_inline` 避免叠帧）。 |
 | [`block_src6_with_log`](../../src/xdp/utils/block.h) | `src_ip6`、`dst_ip6` | `BLOCK_FAILED` | 不写表、不发成功事件，也不调用 `record_ban_result()`。现有调用路径仍丢包，原因由调用方决定。 |
@@ -210,6 +210,7 @@ xdpfw-add -m 1 -e / restore_ranges ───────────────
 |---|---|---:|---|
 | `rl_exceeds` | [rate_limits.h](../../src/common/rate_limits.h) | 7 | `cache_flow_over_limit`<br>`cache_ip_over_limit`<br>`outbound_udp_port_is_saturated`<br>`outbound_udp_port_commit`<br>`udp_hard_exceeded`<br>`handle_outbound_udp_unconn` (×2) |
 | `tcp_is_pure_syn` | [tcp_policy.h](../../src/common/tcp_policy.h) | 3 | `xdp_prog_eval`<br>`classify_inbound_tcp`<br>`prefilter_tcp_junk` |
+| `ban_in_force` | [types.h](../../src/common/types.h) | 4 | `block_active`<br>`install_auto_block`<br>`check_ip_range_drop`<br>`check_ip6_range_drop` |
 | `block_active` | [block.h](../../src/xdp/utils/block.h) | 4 | `bind_udp_admission`<br>`insert_cached_tuple`<br>`touch_outbound_shield`<br>`prefilter_block_map` |
 | `record_ban_result` | [block.h](../../src/xdp/utils/block.h) | 4 | `install_auto_block` (×4) |
 | `is_non_blockable_src4` | [block.h](../../src/xdp/utils/block.h) | 5 | `xdpfw_sockops`<br>`block_src4_with_log`<br>`abuse_score4`<br>`scan_drop`<br>`handle_filter_drop` |
@@ -262,7 +263,6 @@ xdpfw-add -m 1 -e / restore_ranges ───────────────
 | `match_ip6_masked` | [ip_policy.h](../../src/common/ip_policy.h) | 2 | `process_rule` (×2) |
 | `is_bcast_dhcp_reply` | [port_policy.h](../../src/common/port_policy.h) | 2 | `xdp_prog_eval`<br>`prefilter_udp_junk` |
 | `tcp_ae` | [tcp_policy.h](../../src/common/tcp_policy.h) | 2 | `prefilter_tcp_junk`<br>`TCP_SYNACK_NEEDS_SOCKET` |
-| `ban_in_force` | [types.h](../../src/common/types.h) | 2 | `block_active`<br>`install_auto_block` |
 | `port_scan_pack` | [types.h](../../src/common/types.h) | 2 | `port_scan_strike_update` (×2) |
 | `abuse_time_tick` | [types.h](../../src/common/types.h) | 2 | `ban_escalate_compute`<br>`ban_escalate_commit` |
 | `sockops_handle_peer` | [prog.c](../../src/xdp/prog.c) | 2 | `xdpfw_sockops` (×2) |

@@ -56,7 +56,7 @@
 | **出站迟到回包触发末尾默认拒绝误封** | 末尾默认拒绝设了 `block_time > 0` 且前面缺少 `42000-43999` 非封禁兜底 | 将末尾默认拒绝改为 `block_time = 0`（扫描器仍会自动升级 `PORT_SCAN` 长封禁），并在其前加上 `42000-43999` 非封禁规则隔离日志 |
 | **ESP/AH、GRE、SCTP 或 802.1Q 被丢弃** | 可见 VLAN 标签在 Stage 0 触发 `L2_PROTO`。不支持的 IP 协议在 Stage 3 触发 `L3_PROTO`。 | 检查 XDP 可见的 EtherType 和 IP 协议。Stage 7 无法覆盖这两种丢弃。 |
 | **出站对端获得护盾** | 符合条件的 TCP 和已连接 UDP 回包可刷新 300s 护盾。主动 TCP 建连也可预热护盾。未连接 UDP 不授予护盾。 | 将 `src/common/config.h` 的 `OUTBOUND_BYPASS_ALLOW_IP_TIME` 设为 `0` 并重新编译可关闭出站护盾。 |
-| **丢包但未自动封禁** | `is_non_blockable_src4/6` 覆盖 IPv4 全零、私网、CGNAT、回环、链路本地及首字节 ≥224 的地址，IPv6 首字节为 0 或 ≥252 的地址，以及编译对应 ARP/NDP 过滤时配置的本机地址。 | 单包 DROP 仍有效。地址范围和信任例外见[辅助函数说明](hotspot_callchains.md)。 |
+| **丢包但未自动封禁** | `is_non_blockable_src4/6` 覆盖 IPv4 `0/8`、私网、CGNAT、回环、链路本地及首字节 ≥224 的地址，IPv6 `::/8` 与 `fc00::/6`，以及编译对应 ARP/NDP 过滤时配置的本机地址。 | 单包 DROP 仍有效。地址范围和信任例外见[辅助函数说明](hotspot_callchains.md)。 |
 
 ## 升级、systemd 与日志轮转
 
@@ -104,7 +104,7 @@
 
 ## `xdpfw-add` 与 `xdpfw-del` 管理工具
 
-开启 `pin_maps = true` 时，`xdpfw-add` 与 `xdpfw-del` 可在不重启 `xdpfw` 的情况下在线增删规则、静态 IPv4/IPv6 CIDR、单 IP 封禁、手动 GC 与驱逐缓存：
+开启 `pin_maps = true` 时，`xdpfw-add` 与 `xdpfw-del` 可在不重启 `xdpfw` 的情况下在线增删规则、永久或临时 IPv4/IPv6 CIDR 网段、单 IP 封禁、手动 GC 与驱逐缓存：
 
 * **手动封禁（`xdpfw-add -m 2`）**：写入封禁、吊销 UDP 准入与 IP 护盾，并清理该 IP 的历史异常/扫描/未连接 UDP 计分。
 * **手动解封（`xdpfw-del -m 2`）**：在删除已有封禁条目之前先吊销授权并尽力重置该 IP 的异常积分（含阶梯历史）、扫描与未连接 UDP 确认历史（历史 Map 缺失或删除失败仅告警，不阻断紧急解封；若封禁条目已由 GC 删除，则不会单独进入历史清理）。
@@ -116,7 +116,7 @@
 | `-c, --cfg` | `-c ./local/conf` | 指定配置文件（适用于模式 0 与带 `-s` 的网段保存；默认 `/etc/xdpfw/xdpfw.conf`）。 |
 | `-s, --save` | `-s` | 将修改保存到配置文件（模式 0 默认开启；模式 1 可选）。 |
 | `--ephemeral` | `--ephemeral` | 模式 0 仅更新实时规则不落盘（下次重载或模式 0 操作会覆盖）。 |
-| `-m, --mode` | `-m 2` | `0` = 动态规则、`1` = 静态 IPv4/IPv6 CIDR、`2` = 单 IP 封禁；`xdpfw-del` 额外支持 `3` = 手动 GC、`4` = 驱逐指定 IP 的护盾与缓存流、`5` = 只读查看在线活跃封禁、`ip_drop_ranges` 与 `map_trusted_ip*`。 |
+| `-m, --mode` | `-m 2` | `0` = 动态规则、`1` = IPv4/IPv6 CIDR 网段拦截（永久或经 `-e` 临时生效）、`2` = 单 IP 封禁；`xdpfw-del` 额外支持 `3` = 手动 GC、`4` = 驱逐指定 IP 的护盾与缓存流、`5` = 只读查看在线活跃封禁、`map_range_drop*` 与 `map_trusted_ip*`。 |
 | `-i, --idx` | `-i 3` | 1-based 规则下标（`xdpfw-add -i` 整条替换且需传 `--action`；`xdpfw-del -i` 删除）。 |
 | `-d, --ip` | `-d 192.168.1.0/24` | 模式 1 使用 IPv4/IPv6 CIDR 前缀（自动识别协议族）。模式 2 和 4 使用单个地址。 |
 | `-n, --limit` | `-n 20` | 仅用于 `xdpfw-del -m 5`：每个地址族最多展示的活跃封禁条数（默认 `50`，范围 `1`–`100000`）。 |
@@ -161,7 +161,7 @@ sudo xdpfw-del -m 2 -v -d 2001:db8::5
 | `--tcp`, `--tsport`, `--tdport`, `--urg`, `--ack`, `--rst`, `--psh`, `--syn`, `--fin`, `--ece`, `--cwr` | TCP 匹配条件。 |
 | `--udp`, `--usport`, `--udport`, `--icmp`, `--code`, `--type` | UDP 与 ICMP 匹配条件。 |
 
-### 静态 IPv4/IPv6 源网段拦截（模式 1）
+### IPv4/IPv6 源网段拦截（模式 1）
 
 默认通过 `src/common/config.h` 中的 `#define ENABLE_IP_RANGE_DROP` 开启。Stage 2 会在白名单、缓存、护盾和出站豁免**之前**检查 `map_range_drop` / `map_range_drop6`——**切勿加入你的管理 IP 或 `0.0.0.0/0`、`::/0`**。由于 Stage 7 `DROP` 规则管不到本机主动出站的回包，且 `map_block` 在泛洪冲刷下可能发生 LRU 淘汰，高价值或需要强制阻断的永久单 IP 拉黑推荐使用模式 1 写入 `/32` 或 `/128`（非 LRU 树）。
 
@@ -186,12 +186,12 @@ sudo xdpfw-del -m 3 --prefix-stats
 sudo xdpfw-del -m 4 -d 198.51.100.10
 sudo xdpfw-del -m 4 -v -d 2001:db8::5
 
-# 模式 5：纯只读查看活跃封禁（每族最多 -n 条，默认 50）、静态网段与受信前缀
+# 模式 5：纯只读查看活跃封禁（每族最多 -n 条，默认 50）、网段拦截与受信前缀
 sudo xdpfw-del -m 5
 sudo xdpfw-del -m 5 -n 20
 ```
 
-模式 `3` 对已固定的封禁、网段拦截、护盾与流缓存 Map 执行 GC；`-p` / `--prefix-stats` 按活跃单 IP 封禁数统计最多前 10 个 IPv4 `/24` 网段（输出密度 `active / 256`），并在启用 `ENABLE_IPV6` 时统计最多前 10 个 IPv6 `/64` 前缀（输出占采样活跃 IPv6 封禁的比例 `Share`）。模式 `5` 为纯只读模式（不执行 GC、不写 Map、不抢写锁），无需 `bpftool` 即可按“永久优先 + 剩余时长降序”列出活跃 IPv4/IPv6 封禁及带剩余时长的 `map_range_drop*` CIDR 条目（每族最多 `-n` 条，默认 `50`），同时展示在线 `map_trusted_ip*` 前缀列表。
+模式 `3` 对已固定的封禁、网段拦截、护盾与流缓存 Map 执行 GC；`-p` / `--prefix-stats` 按活跃单 IP 封禁数统计最多前 10 个 IPv4 `/24` 网段（输出密度 `active / 256`），并在启用 `ENABLE_IPV6` 时统计最多前 10 个 IPv6 `/64` 前缀（输出占采样活跃 IPv6 封禁的比例 `Share`）。模式 `5` 为纯只读模式（不执行 GC、不写 Map、不抢写锁），无需 `bpftool` 即可按“永久优先 + 剩余时长降序”列出活跃 IPv4/IPv6 单 IP 封禁，并按 LPM 遍历顺序列出活跃 `map_range_drop*` CIDR 条目及其剩余时长（`permanent` 或倒计时，两者每族均最多 `-n` 条，默认 `50`），同时展示在线 `map_trusted_ip*` 前缀列表。
 
 ## 常见问题（FAQ）
 

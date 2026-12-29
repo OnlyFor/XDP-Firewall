@@ -46,7 +46,7 @@
 ```
 
 * **纯用户态、独立基线**：维护独立于 `stats_per_second` 与 `stdout_update_time` 的增量快照（0 BPF 改动、0 新增 Map）。
-* **窗口汇总与字段口径**：完整记录中的 `pass`（`Allowed + Passed`）、`drop`、`rx_pass_b`、`rx_drop_b`、`bans_applied`、`subnet_bans`（本窗口自动升级的 `/24` 次数，为 `0` 时省略）、`allows`（对应 `[STATS]` `Allowed`）、`passes`（对应 `[STATS]` `Passed`）与 `drops` 三类原因以及操作异常增量（`ban_busy`、`ban_full`、`ban_error`、`ban_cancelled`、`logs_dropped`）均为独立基线的窗口增量，可直接跨行相加；`bans_active`、`ban_cap_pct` 与 `ranges_active`（IPv4+IPv6 `map_range_drop*` 活跃网段数，为 `0` 时省略）则是当前水位快照，汇总时不要相加。`top_drop` 在取得一致规则快照时，按丢弃增量降序列出前 `STATS_FILTER_TOP_N`（默认 `8`）条规则（同值按 1-based 编号升序；未列出不代表零次），由于编号对应配置位置，跨策略汇总前请按规则内容核对。`policy_generation` 为窗口末采样的规则代次（不可用时省略，重启后可从 0 重计），而全局总量可能跨越规则变更。解析时建议按键名读取，并兼容旧记录缺失新增字段——旧版本日志可能缺少 `allows=`、`passes=`、`ranges_active=` 与 `subnet_bans=`，不能直接将旧记录中的字段缺失解释为实际计数为零。
+* **窗口汇总与字段口径**：完整记录中的 `pass`（`Allowed + Passed`）、`drop`、`rx_pass_b`、`rx_drop_b`、`bans_applied`、`subnet_bans`（本窗口自动升级的 IPv4 `/24` 与 IPv6 `/64` 次数，含新增与续期，不含已存在被跳过的前缀；为 `0` 时省略）、`allows`（对应 `[STATS]` `Allowed`）、`passes`（对应 `[STATS]` `Passed`）与 `drops` 三类原因以及操作异常增量（`ban_busy`、`ban_full`、`ban_error`、`ban_cancelled`、`logs_dropped`）均为独立基线的窗口增量，可直接跨行相加；`bans_active`、`ban_cap_pct` 与 `ranges_active`（活跃的永久 + 临时 IPv4/IPv6 `map_range_drop*` 总存量，为 `0` 时省略）则是当前水位快照，汇总时不要相加。`top_drop` 在取得一致规则快照时，按丢弃增量降序列出前 `STATS_FILTER_TOP_N`（默认 `8`）条规则（同值按 1-based 编号升序；未列出不代表零次），由于编号对应配置位置，跨策略汇总前请按规则内容核对。`policy_generation` 为窗口末采样的规则代次（不可用时省略，重启后可从 0 重计），而全局总量可能跨越规则变更。解析时建议按键名读取，并兼容旧记录缺失新增字段——旧版本日志可能缺少 `allows=`、`passes=`、`ranges_active=` 与 `subnet_bans=`，不能直接将旧记录中的字段缺失解释为实际计数为零。
 * **写入与重试时机**：启用后，守护进程会在解析完候选配置并校验本机地址后、进入 `apply_policy()` 之前（即使规则未变或后续 `apply_policy()` 拒绝/回滚重载）以及优雅退出时尝试刷盘；周期写入失败后间隔 30s 重试，规则快照读取失败时可能省略 `top_drop`。模式 0 的 CLI 直接编辑不会通知守护进程提前刷盘，切换规则表时可能丢失旧表尚未落盘的单规则增量，但全局 `map_stats` 计数不受影响。
 * **轮转与归档**：`other/xdpfw.logrotate` 刻意仅轮转 `/var/log/xdpfw.log`，保留 `stats.log` 作为连续的单一历史文件以便直接汇总分析（按 `600s` 周期算，一整年通常约 21–24 MiB，具体取决于非零原因数量与计数长度）。由于每次刷盘均以 `O_APPEND` 打开 `stats.log` 并在写入后立即关闭，需要时随时可以手动归档或 `mv`，无需 `copytruncate` 也无需重启服务。
 
@@ -64,7 +64,7 @@
 | `[UDP_UNCONN_RL <id>:<NAME>]` | 未连接出站 UDP 双窗口确认超 Tier 2 硬限封禁（`OUTBOUND_UDP_UNCONN_BLOCK_IP_*`，默认 `2` 窗口） | 显示 `IP PPS [PPS/BPS limit]` 与实际应用的 `Block Time`（基础 `300s`）。 |
 | `[PORT_SCAN <id>:<NAME>]` | 跨协议端口扫描达阈值（`PORT_SCAN_STRIKES`，默认 600s 内 3 个不同端口） | 显示 `Strikes` 与实际应用的 `Block Time`（基础时长随 `abuse_profile` 联动）。 |
 | `[ABUSE <id>:<NAME>]` | 综合异常积分达到 `abuse_profile` 阈值 | 显示 `Score` 与实际应用的 `Block Time`。注意：由 `sock_ops` 空连达阈值后延迟写表时，日志中的协议/端口为在 Stage 7 实际触发待写入封禁表的**符合条件报文**的信息。 |
-| `[SUBNET_BAN]` | 用户态 GC 将高密度 IPv4 `/24` 或 IPv6 `/64` 自动升级写入 `map_range_drop*`（`auto_subnet_ban_threshold`） | 守护进程日志（非 ringbuf）：`[SUBNET_BAN] <cidr> (active=N, density=X.X%, released=M) -> <sec>s`（IPv6 `/64` 省略 `density`）。仅在首次写入或剩余时长不足 50% 续期时记录；`released` 为从 `map_block*` 自动释放的被覆盖临时单 IP 封禁数。 |
+| `[SUBNET_BAN]` | 用户态 GC 将高密度 IPv4 `/24` 或 IPv6 `/64` 自动升级写入 `map_range_drop*`（`auto_subnet_ban_threshold`） | 守护进程日志（非 ringbuf）：`[SUBNET_BAN] <cidr> (active=N, density=X.X%, released=M) -> <sec>s`（IPv6 `/64` 省略 `density`）。仅在新增或剩余时长不足 50% 续期时记录；每族每轮最多展开 16 条明细（超出部分汇总输出，不影响实际升级数量）；`released` 为从 `map_block*` 自动释放的被覆盖临时单 IP 封禁数。 |
 
 > 所有 ringbuf 事件标签前在任意 `verbose` 值（包括 `verbose = 0`）下均固定带有 `[0]` 前缀；`[1]` 等更高级别前缀仅出现在 `verbose >= req_lvl` 时的常规守护进程 `log_msg(..., req_lvl, ...)` 日志中。
 

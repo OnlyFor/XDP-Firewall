@@ -83,11 +83,11 @@ Loopback and IPv4-mapped tests cover both endpoints. Non-NDP ICMPv6 destination 
 [Stage 1B: IPv6] else (#ifdef ENABLE_IPV6)
 ├── if (iph6 + 1 > data_end) ──► XDP_DROP [DROP_L3_MALFORMED]
 ├── if (version!=6 || hop_limit==0 || 54+plen>buff_len || s6_msb==0xff || dst_ip6==0 ||
-│       is_loopback_v6 || is_v4mapped_v6 || src_ip6==dst_ip6)
+│       is_loopback_v6 || is_v4mapped_v6 || src_ip6==dst_ip6 ||
+│       (src_ip6==0 && protocol!=IPPROTO_ICMPV6 && protocol!=IPPROTO_FRAGMENT))
 │     └── XDP_DROP [DROP_L3_MALFORMED]
 ├── if (protocol == IPPROTO_FRAGMENT /*44*/) ──► XDP_DROP [DROP_L3_FRAG]
-├── if ((src_ip6==0 && protocol!=IPPROTO_ICMPV6) || protocol==IPPROTO_ICMP || protocol==59)
-│     └── XDP_DROP [DROP_L3_MALFORMED]
+├── if (protocol==IPPROTO_ICMP || protocol==59) ──► XDP_DROP [DROP_L3_MALFORMED]
 └── #ifdef ENABLE_NDP_FILTER
       ├── if (protocol == IPPROTO_ICMPV6) ──► prefilter_ndp(ctx, stats, l4_len)
       │     ├── if (l4_len < 8 || icmp6 + 1 > data_end) ──► XDP_DROP [DROP_ICMP6_INVALID]
@@ -131,7 +131,7 @@ Ban deadlines are inclusive (`0` = permanent, `> 0` = monotonic ns deadline) for
 
 [prog.c](../src/xdp/prog.c) · [prefilter.h](../src/xdp/utils/prefilter.h) · [pps_rl.h](../src/xdp/utils/pps_rl.h)
 
-ICMPv4 accepts types 0 and 8 with code 0, type 3 with codes 0–15, type 11 with 0–1 and type 12 with 0–2. Errors require 36 readable bytes and declared space for the quoted header plus eight bytes. The Echo and Error buckets each allow 200 PPS across both families.
+ICMPv4 accepts types 0 and 8 with code 0, type 3 with codes 0–15, type 11 with 0–1 and type 12 with 0–2. Errors require 36 readable bytes and declared space for the quoted header plus eight bytes. Dual-stack builds maintain four independent 200 PPS global ICMP buckets (`0`=v4 Echo, `1`=v4 Error, `2`=v6 Echo, `3`=v6 Error; IPv4-only builds keep two).
 
 ```text
 [Stage 4A: ICMPv4] if (iph && protocol == IPPROTO_ICMP)
@@ -147,7 +147,7 @@ ICMPv4 accepts types 0 and 8 with code 0, type 3 with codes 0–15, type 11 with
       │     └── if (inner.ihl==5 && inner.proto∈{TCP,UDP} && (!inner_ports[0] || !inner_ports[1]))
       │           └── XDP_DROP [DROP_ICMP4_INVALID]
       ├── #ifdef ENABLE_ICMP_GLOBAL_RL
-      │     if (icmp_global_rl_check(now, is_err) > ICMP_GLOBAL_MAX_PPS /*200*/ && (#ifdef ENABLE_FILTERS: !is_trusted_src4(saddr)))
+      │     if (icmp_global_rl_check(now, is_err ? 1 : 0) > ICMP_GLOBAL_MAX_PPS /*200*/ && (#ifdef ENABLE_FILTERS: !is_trusted_src4(saddr)))
       │       └── XDP_DROP [DROP_ICMP_ERR_RL / DROP_ICMP_ECHO_RL]
       └── #ifdef ENABLE_ICMP_IP_RL ──► *is_non_ndp_icmp = 1 ──► XDP_CONTINUE
 ```
@@ -171,7 +171,7 @@ On-link NDP (`134`/`135`/`136`) already returned in Stage 1 when `ENABLE_NDP_FIL
       │     └── if (inner.nexthdr∈{TCP,UDP} && (l4_len<52 || out_of_bounds || !ports[0] || !ports[1]))
       │           └── XDP_DROP [DROP_ICMP6_INVALID]
       ├── #ifdef ENABLE_ICMP_GLOBAL_RL
-            │     if (icmp_global_rl_check(now, type<=4) > ICMP_GLOBAL_MAX_PPS /*200*/ && (#ifdef ENABLE_FILTERS: !is_trusted_src6(src_ip6)))
+            │     if (icmp_global_rl_check(now, type<=4 ? 3 : 2) > ICMP_GLOBAL_MAX_PPS /*200*/ && (#ifdef ENABLE_FILTERS: !is_trusted_src6(src_ip6)))
             │       └── XDP_DROP [DROP_ICMP_ERR_RL / DROP_ICMP_ECHO_RL]
             └── #ifdef ENABLE_ICMP_IP_RL ──► *is_non_ndp_icmp = 1 ──► XDP_CONTINUE
 ```
@@ -441,7 +441,7 @@ Explicit source ALLOW attempts to refund pending empty points, retires a live tu
 │
 ├── check_handshake_icmp_rl()
 │     ├── if (is_pure_syn || is_quic_initial)
-│     │     ├── if (syn_global_rl_check(now, is_quic_initial)) /*1500 SYN / 500 QUIC*/ ──► XDP_DROP [DROP_TCP_SYN_GLOBAL_RL / DROP_UDP_QUIC_GLOBAL_RL] (returns before per-IP RL)
+│     │     ├── if (syn_global_rl_check(now, is_quic_initial + (iph6 ? 2 : 0))) /*1500 SYN / 500 QUIC per family*/ ──► XDP_DROP [DROP_TCP_SYN_GLOBAL_RL / DROP_UDP_QUIC_GLOBAL_RL] (returns before per-IP RL)
 │     │     ├── syn_pps = syn_ip_rl_check4/6()
 │     │     ├── if (syn_pps > 40) ──► try base 300s ban (above 200 use BAN_IGNORE_SHIELD | BAN_REVOKE_ON_FAILURE)
 │     │     │     ├── SHIELDED / NON_BLOCKABLE → XDP_DROP [DROP_TCP_SYN_IP_SOFT / DROP_UDP_QUIC_IP_SOFT]
@@ -623,21 +623,21 @@ Single-IP escalation (`map_abuse*.ban_hist`, XDP) and dual-stack IPv4 `/24` / IP
 ```
 
 ```text
-[Userspace: IPv4 /24 GC Escalation & Expiry] prog.c GC loop (~60s idle)
-├── sweep_range_drops(map_range_drop, now)
-│     └── for each entry with (val > 0 && now > val) ──► delete expired /24
-│           └── (subnet traffic resumes; if scanner farm continues, >= threshold IPs re-trigger below)
-└── if (ENABLE_IP_RANGE_DROP && threshold > 0) ──► apply_auto_subnet_bans()
-      ├── group active map_block IPv4 entries by /24
+[Userspace: IPv4 /24 & IPv6 /64 GC Escalation & Expiry] prog.c GC loop (~60s idle, per family)
+├── sweep_range_drops(map_range_drop{,6}, now)
+│     └── collect-then-delete any expired temporary CIDR (val > 0 && now > val, including manual -m 1 -e)
+│           └── (traffic resumes; if scanner farm continues, >= threshold IPs re-trigger below)
+└── if (ENABLE_IP_RANGE_DROP && threshold > 0) ──► apply_auto_subnet_bans(v6, ...)
+      ├── group active map_block{,6} entries by IPv4 /24 or IPv6 /64
       └── for each /24 or /64 with active >= threshold (v4: 24/16/10; v6: 8/4/3):
-            ├── if (is_non_blockable_ipv4_octets) ──► veto (private / CGNAT / loopback / link-local / >=224)
-            ├── if (matches cfg.my_ips)           ──► veto (local host /24)
-            ├── if (overlaps map_trusted_ip)      ──► veto (parent or child prefix)
-            ├── if (active shield in map_allow_ip)──► veto (outbound always; inbound only if active < 2×threshold)
-            ├── if (permanent parent val == 0 || exact /24 remaining >= 50% TTL) ──► skip
-            ├── install_temp_range_drop(/24, now + 2×max_hours)    (relaxed 12h / balanced 6d / strict 14d)
-            ├── sweep map_block under map_ban_guard:
+            ├── if (is_non_blockable_ipv4_octets / is_non_blockable_ipv6_msb) ──► veto
+            ├── if (matches cfg.my_ips / cfg.my_ip6s)                         ──► veto (local host prefix)
+            ├── if (overlaps map_trusted_ip{,6} or walk incomplete)           ──► veto (parent/child or fail-safe)
+            ├── if (active shield in map_allow_ip{,6} or walk incomplete)     ──► veto (outbound always; inbound only if active < 2×threshold)
+            ├── if (permanent parent val == 0 || exact /24 or /64 remaining >= 50% TTL) ──► skip
+            ├── install_temp_range_drop(/24 or /64, now + block_time)         (default 2×max_hours: 12h/6d/14d, or custom)
+            ├── sweep map_block{,6} under map_ban_guard{,6}:
             │     ├── if (0 < until <= subnet_deadline) ──► delete redundant single-IP ban
-            │     └── permanent (until == 0) & longer manual bans ──► keep; map_abuse.ban_hist ──► keep (decays naturally)
-            └── log [SUBNET_BAN] & refresh ranges + blocks snapshots (if preserve_blocks == 2)
+            │     └── permanent (until == 0) & longer bans (until > subnet_deadline) ──► keep; map_abuse{,6}.ban_hist ──► keep
+            └── log [SUBNET_BAN] (up to 16/family/round); if preserve_blocks == 2: refresh ranges (and blocks if released > 0)
 ```
