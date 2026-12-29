@@ -603,3 +603,50 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
                   └── else ──► abuse_strike_update(..., kind=2, +2, 2s cooldown)
                         └── score >= threshold ──► clear inbound.expires + (#ifdef ENABLE_ALLOW_CACHE: revoke_udp_admission())
 ```
+
+## 用户态 GC · IPv4 `/24` 自动升级生命周期
+
+[prog.c](../../src/loader/prog.c) · [xdp.c](../../src/loader/utils/xdp.c)
+
+纯用户态闭环，复用 IPv4 `map_block` 后台 GC 扫表（依赖 `ENABLE_IP_RANGE_DROP` 及 `auto_subnet_ban_threshold`/`auto_subnet_ban_time`）。
+
+```text
+单 IP 与 IPv4 /24 网段升降级完整生命周期
+────────────────────────────────────────────────────────────────────────────────
+[1. 单 IP 自动封禁（XDP 数据面）]
+  JUNK / PORT_SCAN / ABUSE / SYN_RL / QUIC_RL
+    ├──► map_block[ip] = now + 阶梯时长（封顶 max_hours：6h / 72h / 168h）
+    └──► map_abuse[ip].ban_hist = (next_level, end_tick)
+           │
+           ├── 静默衰减前复发 ──► level++（按 ×2 或 ×4 递增至 max_hours）
+           └── 距 end_tick 静默（每 decay_hours：12h / 24h）──► level--（最低归 0）
+                                 │
+                                 ▼
+[2. /24 密度升级（用户态 IPv4 GC，空闲约每 60s 一轮）]
+  同一 /24 活跃单 IP 封禁数 >= threshold（relaxed 24 / balanced 16 / strict 10）
+    ├── 四重安全护栏（任一命中即一票否决，仅保留原有单 IP 封禁）：
+    │     1. 不可封禁段：0/8、10/8、100.64/10、127/8、169.254/16、172.16/12、192.168/16、>=224/3
+    │     2. 本机地址：  任一配置在 my_ips 中的地址落在该 /24 内
+    │     3. 受信源重叠：map_trusted_ip 中任一前缀与该 /24 双向重叠（父含子或子入父）
+    │     4. 活跃护盾：  map_allow_ip 中该 /24 内存在未过期的入站或出站护盾
+    └── 通过 ──► map_range_drop[/24] = now + 2×max_hours（12h / 6天 / 14天）
+                 ├── 已被永久父前缀覆盖（val == 0）或剩余 TTL >= 50% 时跳过
+                 ├── 在 map_ban_guard 下释放被覆盖的临时 map_block[ip]（0 < until <= deadline）
+                 ├── 保留永久（until == 0）及更长的手动单 IP 封禁
+                 └── 不删 map_abuse[ip].ban_hist（随时间自然静默衰减）
+                                 │
+                                 ▼
+[3. /24 封禁生效期（Stage 2 短路）]
+  该 /24 全部流量 ──► Stage 2 直接 XDP_DROP [IP_RANGE]（0 慢路径与 map_block 抖动）
+                                 │
+                    now > subnet_deadline（GC 清理过期 /24）
+                                 ▼
+[4. /24 到期降级与自愈 / 复发闭环]
+  ├── 网段已停扫（或已转手给正常租户）
+  │     └── 正常流量恢复通过，ban_hist 继续衰减 ──► 自动无感自愈
+  └── 老赖扫段机房继续扫描
+        ├── 原高等级单 IP 仍可能带残余 ban_hist 等级（如 relaxed 12h 仅降 1 级；
+        │   balanced 满级 72h IP 过 144h 后距 end_tick 仅 72h，降 3 级仍从 level 1 起跳）
+        └── 即使全部单 IP 等级已归 0，只要任意 >= threshold 个 IP 再次触发单 IP 封禁，
+            下一轮 GC（~60s）即立刻重新拉起 /24 临时封禁
+```
