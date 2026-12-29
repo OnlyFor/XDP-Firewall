@@ -7,12 +7,13 @@
 static int wrong_id;
 static int pinned[2] = {-1, -1};
 
+static int range_pin_error;
 int get_map_fd_pin(const char *dir, const char *name)
 {
     (void)dir;
     if (!strcmp(name, PEER_PIN(range_drop, 0)) || !strcmp(name, PEER_PIN(range_drop, 1)))
     {
-        errno = ENOENT;
+        errno = range_pin_error ? EIO : ENOENT;
         return -1;
     }
     int v6 = !strcmp(name, PEER_PIN(block, 1));
@@ -296,6 +297,15 @@ int main(void)
     assert(!fstatat(dir, "blocks", &original, 0));
     assert(!checkpoint_pins(0));
     assert(!fstatat(dir, "blocks", &current, 0) && original.st_ino == current.st_ino);
+#ifdef ENABLE_IP_RANGE_DROP
+    // A failed range checkpoint must not replace the previous single-IP snapshot.
+    renewal = 402;
+    range_pin_error = 1;
+    assert(checkpoint_pins(0));
+    assert(!fstatat(dir, "blocks", &current, 0) && original.st_ino == current.st_ino);
+    range_pin_error = 0;
+    renewal = 400;
+#endif
     // A renewal after pin verification but before the final detach must
     // be visible to crash cleanup even with an unchanged record count.
     block_checkpoint_t cp;
@@ -420,6 +430,8 @@ int main(void)
 
     close(dir);
     assert(!open_block_state(".", interfaces, 2, 0, &dir, &instance));
+    assert(!mkdirat(dir, "ranges", 0700));
+    assert(discard_blocks(dir) && !unlinkat(dir, "ranges", AT_REMOVEDIR));
     assert(!restore_blocks(dir, 0, maps, capacity, counts) && !writes && !discard_blocks(dir));
     assert(!counts[0] && !counts[1]);
     assert(faccessat(dir, "blocks", F_OK, 0) && errno == ENOENT);

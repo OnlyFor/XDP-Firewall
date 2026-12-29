@@ -96,7 +96,7 @@ int discard_blocks(int dir)
     {
         unlinkat(dir, "blocks.corrupt", 0);
         unlinkat(dir, "ranges.corrupt", 0);
-        unlinkat(dir, "ranges", 0);
+        if (unlinkat(dir, "ranges", 0) && errno != ENOENT) return -1;
     }
     if (dir >= 0 && unlinkat(dir, "blocks", 0) && errno != ENOENT) return -1;
     return 0;
@@ -649,9 +649,9 @@ fail:
 int finish_checkpoint(block_checkpoint_t *cp)
 {
     if (cp->dir < 0) return 0;
-    int ret = save_blocks(cp->dir, cp->mode, cp->maps);
+    int ret = 0;
 #ifdef ENABLE_IP_RANGE_DROP
-    if (!ret && cp->mode == 2)
+    if (cp->mode == 2)
     {
         int rmaps[2] = {-1, -1};
         rmaps[0] = get_map_fd_pin(XDP_MAP_PIN_DIR, PEER_PIN(range_drop, 0));
@@ -668,6 +668,7 @@ int finish_checkpoint(block_checkpoint_t *cp)
         for (int i = 0; i < 2; i++) if (rmaps[i] >= 0) close(rmaps[i]);
     }
 #endif
+    if (!ret) ret = save_blocks(cp->dir, cp->mode, cp->maps);
     close(cp->dir);
     for (int i = 0; i < 2; i++) if (cp->maps[i] >= 0) close(cp->maps[i]);
     return ret;

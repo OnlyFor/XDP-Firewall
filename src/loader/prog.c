@@ -1664,8 +1664,8 @@ int main(int argc, char *argv[])
     }
     if (!init_err && cont &&
         ((owner >= 0 && publish_block_owner(owner, instance, cfg.preserve_blocks, maps.stats, maps.block)) ||
-         (cfg.preserve_blocks ? (save_blocks(state_dir, cfg.preserve_blocks, maps.block) ||
-                                 save_ranges(state_dir, cfg.preserve_blocks, range_maps))
+         (cfg.preserve_blocks ? (save_ranges(state_dir, cfg.preserve_blocks, range_maps) ||
+                                 save_blocks(state_dir, cfg.preserve_blocks, maps.block))
                               : discard_blocks(state_dir))))
     {
         init_err = -1;
@@ -1825,9 +1825,10 @@ int main(int argc, char *argv[])
                                                 ? gc[family].active - sb_stats.released : 0;
                     if (sb_stats.installed > 0 && cfg.preserve_blocks == 2 && state_dir >= 0)
                     {
-                        save_ranges(state_dir, cfg.preserve_blocks, range_maps);
-                        if (sb_stats.released > 0)
-                            save_blocks(state_dir, cfg.preserve_blocks, maps.block);
+                        // Persist the covering prefixes before dropping single IPs from disk.
+                        if (save_ranges(state_dir, cfg.preserve_blocks, range_maps) ||
+                            (sb_stats.released && save_blocks(state_dir, cfg.preserve_blocks, maps.block)))
+                            log_msg(&cfg, 0, 1, "[WARNING] Cannot checkpoint subnet escalation.");
                     }
                 }
                 stats_rollup_set_ranges_active(last_ranges_active[0] + last_ranges_active[1]);
@@ -1902,13 +1903,13 @@ int main(int argc, char *argv[])
             int writer = try_lock_policy();
             if (writer >= 0)
             {
-                int save_rc = save_blocks(state_dir, cfg.preserve_blocks, maps.block) ||
-                              save_ranges(state_dir, cfg.preserve_blocks, range_maps);
+                int save_rc = save_ranges(state_dir, cfg.preserve_blocks, range_maps) ||
+                              save_blocks(state_dir, cfg.preserve_blocks, maps.block);
                 close(writer);
                 now_ms = get_monotonic_ms();
                 if (save_rc)
                 {
-                    log_msg(&cfg, 0, 1, "[WARNING] Block checkpoint failed. Keeping the last complete snapshot and retrying in 30s.");
+                    log_msg(&cfg, 0, 1, "[WARNING] Block checkpoint failed. Retrying in 30s.");
                     checkpoint_retry_ms = now_ms + 30000;
                 }
                 else
@@ -2178,8 +2179,8 @@ int main(int argc, char *argv[])
 #endif
     int save_failed = cfg.preserve_blocks &&
                       (lock < 0 || !detached ||
-                       save_blocks(state_dir, cfg.preserve_blocks, maps.block) ||
-                       save_ranges(state_dir, cfg.preserve_blocks, range_maps));
+                       save_ranges(state_dir, cfg.preserve_blocks, range_maps) ||
+                       save_blocks(state_dir, cfg.preserve_blocks, maps.block));
     if (save_failed)
         log_msg(&cfg, 0, 1, "[ERROR] Cannot save a consistent block snapshot. The previous snapshot may be stale.");
     if (state_dir >= 0 && cfg.stats_rollup_interval > 0)
