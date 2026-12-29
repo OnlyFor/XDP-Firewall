@@ -184,7 +184,7 @@ On-link NDP (`134`/`135`/`136`) already returned in Stage 1 when `ENABLE_NDP_FIL
 
 [prog.c](../src/xdp/prog.c) · [prefilter.h](../src/xdp/utils/prefilter.h) · [port_policy.h](../src/common/port_policy.h) · [tcp_policy.h](../src/common/tcp_policy.h)
 
-Stages 5A–C after bounds checking depend on `ENABLE_TCP_JUNK_FILTER`. Junk destinations exclude SYN+ACK, hot and exempt ports. SYN conflicts with FIN/RST/URG. With bypass enabled, SYN+ACK outside the outbound range drops, as does AE+ECE on remaining SYN+ACKs. SYN without ACK rejects CWR without ECE. Only marked junk branches attempt bans, ignoring both shields.
+After bounds checking, Stages 5A–5C are gated by `ENABLE_TCP_JUNK_FILTER`: junk-destination checks exclude SYN+ACK, popular, and exempt ports; SYN cannot be combined with FIN/RST/URG; with outbound bypass enabled, SYN+ACK outside the outbound port range is rejected (along with remaining SYN+ACKs carrying both AE and ECE); and SYNs without ACK cannot carry CWR without ECE. Only branches that call `junk_block_src()` attempt a ban, ignoring both shields.
 
 With outbound bypass enabled, the inclusive outbound destination range skips only the junk destination lists. Without bypass, those lists exempt source port 53 to destinations ≥1024. The reflection check then rejects SYN+ACK to ports below 1024 except 53, and remaining SYN+ACK with CWR or AE drops before socket lookup.
 
@@ -212,7 +212,7 @@ With outbound bypass enabled, the inclusive outbound destination range skips onl
 
 [prog.c](../src/xdp/prog.c) · [prefilter.h](../src/xdp/utils/prefilter.h) · [block.h](../src/xdp/utils/block.h)
 
-Pure SYN means SYN without ACK/RST/FIN. Require options and MSS (length 4, value ≥256). Stop at EOL, skip NOP, validate lengths and reject SACK blocks. Default modern-option check accepts WS (kind 3, length 3), SACK permitted (kind 4, length 2), TS (kind 8, length 10) or TFO. Kind 34 accepts length 2 (request only) or even 6–18 (cookie). Kind 254 with F989 and even 8–20 also marks a cookie. Other well-framed unknown options are skipped. Only cookie form permits data. Malformed scoring ignores both shields.
+A pure SYN (SYN without ACK/RST/FIN) must carry TCP options including an MSS option of length 4 and value ≥256. The option walker stops at EOL, skips NOP, validates option lengths, and rejects SACK blocks; by default it also requires at least one modern option—WS (kind 3, len 3), SACK Permitted (kind 4, len 2), Timestamp (kind 8, len 10), or TFO. TFO accepts standard kind 34 (length 2 for request-only, or even lengths 6–18 for a cookie) and experimental kind 254 (magic `F989` with even lengths 8–20, also treated as a cookie), while other well-framed unknown options are skipped. Only cookie-bearing SYNs may carry payload data, and malformed-packet scoring ignores both shields.
 
 ```text
 [Stage 5B: TCP Step 2] if (tcp_is_pure_syn(tcph))
@@ -234,7 +234,7 @@ Pure SYN means SYN without ACK/RST/FIN. Require options and MSS (length 4, value
 
 [prog.c](../src/xdp/prog.c) · [prefilter.h](../src/xdp/utils/prefilter.h) · [tcp_policy.h](../src/common/tcp_policy.h)
 
-NULL clears all six classic flags. Stealth sets FIN/PSH/URG without SYN/ACK/RST. Reject RST with FIN or URG, FIN with URG, and URG with a zero pointer. Port capture and SYN marking also run when junk filtering is off.
+This stage drops three illegal TCP flag combinations: NULL scans (all six classic flags cleared), stealth scans (FIN/PSH/URG without SYN/ACK/RST), and terminal flag conflicts (RST with FIN or URG, FIN with URG, or URG with a zero urgent pointer). Even when junk filtering is disabled, this stage still records ports and the pure-SYN marker for downstream stages.
 
 ```text
 [Stage 5C: TCP Step 3–5]
@@ -251,7 +251,7 @@ NULL clears all six classic flags. Stealth sets FIN/PSH/URG without SYN/ACK/RST.
 
 [prog.c](../src/xdp/prog.c) · [prefilter.h](../src/xdp/utils/prefilter.h) · [port_policy.h](../src/common/port_policy.h)
 
-UDP length may be smaller than L4 length. Amplification checks precede junk destination exemptions. The latter skip hot and exempt ports. `UDP_JUNK_BLOCK_TIME=0` disables junk bans. Both families still record ports if filtering is disabled.
+The UDP header length may be smaller than the IP L4 length; amplification source-port checks run before junk-destination exemptions (which skip popular and exempt ports). By default `UDP_JUNK_BLOCK_TIME=0` drops without banning, and both address families still record L4 ports even when UDP junk filtering is disabled.
 
 ```text
 [Stage 6A: UDP] else if (protocol == IPPROTO_UDP)
@@ -274,7 +274,7 @@ UDP length may be smaller than L4 length. Amplification checks precede junk dest
 
 [prog.c](../src/xdp/prog.c) · [prefilter.h](../src/xdp/utils/prefilter.h)
 
-Use UDP payload length. QUIC long headers require a readable SCID length byte. Valid QUIC returns immediately from the prefilter. Only Initial sets the UDP handshake marker. WireGuard checks the first byte and length, leaving bytes 1–3 unchecked. Both invalid paths use the same optional +3 scoring as Stage 5B.
+Checks here use the UDP payload length: QUIC long headers must expose at least the SCID length byte, and valid QUIC packets return immediately from the prefilter with only Initial packets setting the UDP handshake marker; WireGuard validates the first-byte type and packet length while leaving bytes 1–3 unchecked. Both invalid branches share the same optional +3 abuse scoring as Stage 5B.
 
 ```text
 [Stage 6B: QUIC / WireGuard]
@@ -335,7 +335,7 @@ After Stages 4–6 converge (TCP, UDP, ICMP, and ICMPv6), `ENABLE_FILTERS` packs
 
 [prog.c](../src/xdp/prog.c) · [stage7.h](../src/xdp/utils/stage7.h) · [rl.c](../src/xdp/utils/rl.c)
 
-`ENABLE_OUTBOUND_UDP_UNCONN` handles UDP CLOSE. The local port bucket (24k PPS or 30 MB/s (~240 Mbps)) is checked before LRU work and charged only after source and flow limits pass. Deferred decisions skip that charge and Fast Path C. If the source exceeds its limit, exported flow rates stay zero. No IP shield is issued. The port key is the local port alone, shared across local addresses and families. The initial check reads the existing count. The commit adds this packet and can itself return `DROP_UDP_UNCONN_PORT` after source and flow accounting. Equality at a cap is allowed.
+`ENABLE_OUTBOUND_UDP_UNCONN` handles unconnected outbound UDP sockets in `CLOSE` state. Entry performs a read-only saturation check on the local port bucket (24k PPS or 30 MB/s / ~240 Mbps, keyed solely by local port and shared across local addresses and families) and charges it only after both per-source and per-flow limits pass—so committing the current packet can still return `DROP_UDP_UNCONN_PORT` after source/flow accounting (exact equality at a cap is allowed). Deferred verdicts skip both the port charge and Fast Path C (exporting zero flow rates when the per-source limit tripped), and this path never issues an IP shield.
 
 ```text
 [Fast Path B] if (outbound_match == OUTBOUND_MATCH_UDP_UNCONN) ──► handle_outbound_udp_unconn()
@@ -357,7 +357,7 @@ After Stages 4–6 converge (TCP, UDP, ICMP, and ICMPv6), `ENABLE_FILTERS` packs
 
 [prog.c](../src/xdp/prog.c) · [rl.c](../src/xdp/utils/rl.c) · [inbound.h](../src/xdp/utils/inbound.h) · [rate_limits.h](../src/common/rate_limits.h)
 
-Flow rates key on source IP, both ports and protocol. Cache keys add destination IP. Strict limits are 20k PPS or 12.5 MB/s per flow and 30k PPS or 25 MB/s per source. Shared builds read UDP ID with IP stats. Only live current-generation entries can hit or be deleted here. Over-limit mode deletes, UDP mismatch misses, TCP grant mismatch deletes. Handshakes skip this lookup. Hits do not extend the tuple lifetime. Expired or old-generation entries miss without deletion here. ICMP reaching C contributes to source and flow rates with both ports zero, but cannot hit the tuple cache.
+Flow rates are keyed by source IP, both ports, and protocol, while cache keys also include destination IP; exceeding 20k PPS or 12.5 MB/s per flow—or 30k PPS or 25 MB/s per source—flags over-rate (shared builds read `udp_id` alongside IP stats). Only live current-generation entries can hit or be evicted here (expired or stale-generation entries simply miss without deletion): over-limit mode deletes the entry, a UDP ID mismatch misses without deletion, and a TCP grant mismatch deletes the entry; handshakes skip lookup, and cache hits never extend tuple lifetime. ICMP packets reaching Fast Path C still contribute to source and flow rates (with both ports zero) but cannot hit the tuple cache.
 
 ```text
 [Fast Path C] if (!unconn_rl_defer)
@@ -425,7 +425,7 @@ On the ordinary path, `RULE_IS_EXPLICIT_SRC_ALLOW(&rule)` is saved for Stage 7.5
 
 [prog.c](../src/xdp/prog.c) · [stage7.h](../src/xdp/utils/stage7.h)
 
-A positive `block_time` requests a ban. Non-blockable sources always skip the write. Trusted sources skip it unless the matching DROP has an explicit source in this family. A shield exemption suppresses the ban only. A scan verdict returns before rule logging and counting. Otherwise count by bank and config index. With logging enabled, new or extended bans log directly, already sufficient bans stay silent and other results use one-second sampling with a separate failure slot.
+A positive `block_time` requests a source ban: non-blockable sources always skip the write, trusted sources skip it unless the matching DROP explicitly specifies a source in this family, and an outbound shield suppresses only the ban while still dropping the packet. If port-scan escalation triggers, it returns before rule logging and per-rule counters; otherwise hits are counted by active bank and `config_idx`. When logging is enabled, new or extended bans log immediately, already-sufficient bans stay silent, and other outcomes use per-rule 1-second sampling with a separate failure slot.
 
 ```text
 [Stage 7.4] if (rule.matched && !rule.action) ──► handle_filter_drop()
@@ -446,7 +446,7 @@ A positive `block_time` requests a ban. Non-blockable sources always skip the wr
 
 [prog.c](../src/xdp/prog.c) · [stage7.h](../src/xdp/utils/stage7.h) · [block.h](../src/xdp/utils/block.h)
 
-Explicit source ALLOW attempts to refund pending empty points, retires a live tuple on pure SYN and skips remaining guards. Otherwise retire only after limits. Above 40 PPS, shielded or non-blockable results use the soft reason. Above 200 ignore both shields and request revocation on write failure. A failed ban still uses the hard reason. Pending drain checks any saturated live score across protocols.
+An explicit source ALLOW attempts to refund pending empty-close points, retires any live cached tuple on pure SYN, and skips the remaining guards; on the ordinary path, stale tuples are retired only after handshake limits pass. Above 40 PPS per source, shielded or non-blockable outcomes fall back to the soft drop reason while failed ban writes still report the hard reason; above 200 PPS, both shields are ignored and write failure requests shield revocation. Finally, the pending-ban drain checks any still-active saturated score across protocols.
 
 ```text
 [Stage 7.5A: check_allow_guards()]
@@ -475,7 +475,7 @@ Explicit source ALLOW attempts to refund pending empty points, retires a live tu
 
 [prog.c](../src/xdp/prog.c) · [stage7.h](../src/xdp/utils/stage7.h) · [inbound.h](../src/xdp/utils/inbound.h)
 
-Only ESTABLISHED ACK without SYN/RST/FIN returns NORMAL here. `LISTEN` pure SYN becomes LISTEN_SYN. A non-FIN ACK without SYN/RST can pass a SYN cookie check on IPv4 IHL 5 or IPv6. Other `LISTEN` ACKs without SYN/RST compete for the orphan budget, as do equivalent packets without a socket. Missing-socket pure SYN stays eligible for closed-port PASS. Scans include ephemeral pure SYN here. Half-SYN scoring requires positive rule TTL within cache limits and active refunds. Other matched non-LISTEN states return OK from the classifier and continue as PASS_ONLY. FIN+ACK without SYN/RST may use the orphan ACK budget but cannot validate a cookie. The global budget admits packet 100 and rejects 101 in the same window.
+Only an `ESTABLISHED` TCP ACK without SYN/RST/FIN returns immediately in `NORMAL` mode here. A pure SYN to a `LISTEN` socket is classified as `LISTEN_SYN`; a non-FIN ACK without SYN/RST can validate a SYN cookie on IPv4 (IHL 5) or IPv6; and remaining non-SYN/RST ACKs on `LISTEN` sockets (including FIN+ACKs, which cannot validate a cookie) compete alongside socketless packets for the global orphan ACK budget (admitting packet 100 and rejecting packet 101 per window). Socketless pure SYNs remain eligible for closed-port PASS, port-scan tracking here includes ephemeral pure SYNs, half-SYN scoring requires a positive rule TTL within cache caps plus active `sock_ops` refunds, and other matched non-`LISTEN` states continue in `PASS_ONLY` mode.
 
 ```text
 [Stage 7.5B: check_allow_guards()] if (has_l4_ports)
@@ -504,7 +504,7 @@ Only ESTABLISHED ACK without SYN/RST/FIN returns NORMAL here. `LISTEN` pure SYN 
 
 [prog.c](../src/xdp/prog.c) · [inbound.h](../src/xdp/utils/inbound.h)
 
-A generation mismatch at insertion suppresses insertion only. TCP binds an inbound grant, UDP a source ID. Both recheck bans. Insertion failure leaves the PASS decision intact. Explicit source ALLOW retains NORMAL without socket checks. Orphan and closed-port exits precede rule counts. Successful TCP caching skips ALLOW log sampling. The grant or UDP ID is prepared before the final tuple write. A failed tuple write can leave that state in place. The ALLOW event reports zero cache time unless insertion succeeds.
+If the policy generation has changed by insertion time, only caching is skipped while PASS stands. TCP caching binds an inbound grant and UDP caching binds a source `udp_id`—both recheck active bans and prepare their grant or ID before the final tuple write, so a failed tuple write leaves PASS intact (though prepared state may remain) and reports zero cache time in any ALLOW log. Explicit source ALLOW stays in `NORMAL` mode without socket checks, orphan and closed-port exits precede per-rule counters, and successful TCP caching bypasses ALLOW log sampling.
 
 ```text
 [Stage 7.6]

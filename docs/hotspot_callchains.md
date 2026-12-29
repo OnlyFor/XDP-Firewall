@@ -92,15 +92,15 @@ The six `abuse_drop` sites pass host-order ports. Bit 31 requests `ABUSE_IGNORE_
 * **Non-blockable & local addresses**: `is_non_blockable_src4` covers `0/8`, `10/8`, `100.64/10`, `127/8`, `169.254/16`, `172.16/12`, `192.168/16`, and first byte ≥224; IPv6 covers `::/8` (first byte `0`) and `fc00::/6` (first byte `≥0xfc`). Each also checks local addresses when its ARP/NDP filter is compiled (`is_my_ip4/6` checks up to four addresses in `.rodata` by default and falls back to `map_my_ip`/`map_my_ip6` on overflow; runtime filter switches control destination checks separately).
 * **Trusted sources (`is_trusted_src4/6`)**: Consults read-only `map_trusted_ip` / `map_trusted_ip6` LPM tries (populated from active explicit `src_ip`/`src_ip6` ALLOW rules without positive rate thresholds, skipping dead rules and respecting earlier unconditional source DROP overrides). Checked before Stage 4 per-IP and global ICMP rate-limit buckets (`prefilter_icmp4/6`, skipping both without consuming budget), at strike/empty-close entry (`abuse_score4/6`, `abuse_empty_conn_impl`, `port_scan_strike4/6`), in `block_src{4,6}_with_log`, and on generic dynamic DROPs (`handle_filter_drop` when `!rule->has_src_ip`), while preserving explicit source DROP decisions.
 
-The scan counter shares destination ports across TCP and UDP, remembers the last two credited ports and defaults to three strikes in 600 s. Both a qualifying DROP rule and a missing listener can call `scan_drop`. Only the latter includes pure SYNs to outbound ports. Success clears scan state. Failed or backed-off scans own their drop reason. Junk paths retain the original reason regardless of ban result. At saturation even a remembered port can retry after backoff.
+The scan counter shares destination-port history across TCP and UDP, remembers only the last two credited ports, and defaults to three strikes within 600 s. Both qualifying DROP rules and missing-listener checks call `scan_drop`, though only the latter includes pure SYNs to outbound ports. A successful ban clears scan state, while failed or backed-off scans emit their own drop reason (junk paths always retain their original reason regardless of ban outcome); once saturated, even a remembered port can retry after backoff.
 
-`install_auto_block` acquires a per-source guard. Manual or GC ownership stops retries. An XDP owner may already have published sufficient coverage. Under the guard, a stale UDP claim cancels, permanent or sufficiently long bans remain unchanged, and a successful insert or extension revokes both shields and UDP admission. `record_ban_result` counts applied, cancelled, busy, full or other errors. Already-applied returns skip this counter and the automatic event.
+`install_auto_block` acquires a per-source guard (`map_ban_guard*`): manual or GC ownership stops retries immediately, whereas another XDP owner may already have published sufficient coverage. Under the guard, a stale UDP claim cancels the write, permanent or sufficiently long bans remain untouched, and a successful insert or extension revokes both shields and UDP admission. `record_ban_result` tracks applied, cancelled, busy, full, and other errors, while already-applied returns skip both this counter and automatic ban events.
 
 ## Cache, tuples and generations
 
 `block_src_with_log_ex` and `abuse_drop` share `ban_frame_len4/6` and `PACK_BAN_PACKET`, plus `pack_ban_addrs4` for IPv4. The general path and `abuse_ban4/6` use `pack_ban_reason4/6` for the reason and duration. IPv6 callers clamp seconds with `BAN_SEC24` first. Scan, abuse and unconnected UDP use `BLOCK_RESULT_IS_APPLIED` for new, extended or already sufficient bans. Only new or extended bans trigger automatic logging.
 
-`pack_ports_proto` itself packs only the low 40 bits: source port at bit 0, destination port at bit 16, and protocol at bit 32. Socket and cache keys use network-order ports. Ban paths pack host-order ports, length at bit 40 and flags at bit 56. IPv6 packs seconds, reason and PPS into 24/8/32 bits, saturating seconds and PPS. `init_sock_tuple4/6` fills the selected family. `init_allow_key4/6` zeroes the full key before populating it.
+`pack_ports_proto` packs only the low 40 bits (source port at bit 0, destination port at bit 16, protocol at bit 32): socket and cache keys use network-order ports, while ban paths pack host-order ports with length at bit 40 and flags at bit 56, and IPv6 packs seconds, reason, and PPS into 24/8/32 bits with saturation. When initializing keys, `init_sock_tuple4/6` fills only the selected address family, whereas `init_allow_key4/6` zeroes the full struct before populating it.
 
 At Stage 7 entry, `xdp_prog_eval` reuses those low 40 bits in a local `u64 l4_meta` scalar to guide the compiler to keep ports and L4 flags alive as a single scalar across helper calls instead of spilling individually. `l4_meta` is never written to maps and does not alter tuple keys, log structs, or userspace ABI:
 
@@ -119,7 +119,7 @@ At Stage 7 entry, `xdp_prog_eval` reuses those low 40 bits in a local `u64 l4_me
 | `ALLOW_CACHE_OVER_RATE` | Fast Path C | Delete and miss |
 | `ALLOW_CACHE_NEW_SYN` | `retire_syn_allow_cache` | Delete and miss, UDP ID zero |
 
-`policy_generation` selects the rule bank, detects changes after scanning and gates insertion. The remaining reads validate the inbound shield, cached tuple and existing-grant replacement before claiming `ALLOW_GENERATION_BUSY`. `allow_valid_gen` requires a matching generation and expiry strictly after now. Outbound expiry stands alone. `block_active` is used in Stage 2 and to recheck outbound writes, TCP grant issuance and UDP binding. A detected ban removes the peer shield entry or attempts to undo a newly allocated UDP ID. The final tuple write is separate and can fail independently.
+`policy_generation` selects the active rule bank, detects generation flips after scanning, and gates cache insertion, while three additional reads validate inbound shields, cached tuples, and grant replacement before claiming `ALLOW_GENERATION_BUSY`. For validation, `allow_valid_gen` requires a matching generation and an expiry strictly after `now`, whereas outbound expiry stands alone. Beyond Stage 2, `block_active` also rechecks outbound writes, TCP grant issuance, and UDP binding—removing the peer shield entry or attempting to undo a newly allocated UDP ID if a concurrent ban is found (the final tuple write runs separately and can still fail on its own).
 
 ## Rate windows and accounting
 
@@ -137,7 +137,7 @@ Automatic ban events use `emit_auto_ban_log`, negative reason IDs and IP-derived
 
 ## Loop bounds and verifier considerations
 
-There are 11 data-plane loop sites under `src/xdp/`, nine selected by default before optimization. Rule traversal selects one of three forms. Other feature switches can remove more sites. Pragmas express compiler intent. Verify the actual object and kernel separately using the [testing guide](testing.md).
+There are 11 data-plane loop sites under `src/xdp/` (nine selected by default before compiler optimization, since rule traversal picks one of three loop forms and feature switches can disable additional sites). Loop pragmas express compiler intent only—always verify the built object on the target kernel using the [testing guide](testing.md).
 
 | Source | Bound | Strategy |
 |---|---|---|
