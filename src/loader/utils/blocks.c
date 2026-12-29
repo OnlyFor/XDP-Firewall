@@ -1006,9 +1006,13 @@ static int edit_range(range_store_t *s, const lpm_key_any_t *key, int v6, u64 un
         if (miss && (key->v4.prefix_len == (u32)(v6 ? 128 : 32) ||
                      (bpf_map_get_next_key(fd, NULL, &first) && errno == ENOENT)))
         {
-            if (bpf_map_update_elem(fd, key, &until, BPF_ANY)) return -errno;
-            if (old) *old = 0;
-            return 1;
+            if (!bpf_map_update_elem(fd, key, &until, BPF_ANY))
+            {
+                if (old) *old = 0;
+                return 1;
+            }
+            // A full trie can still contain expired keys awaiting GC.
+            if (errno != ENOSPC) return -errno;
         }
     }
 

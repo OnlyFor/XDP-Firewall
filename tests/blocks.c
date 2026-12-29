@@ -157,7 +157,7 @@ int bpf_map_update_elem(int fd, const void *key, const void *value, __u64 flags)
                 return 0;
             }
         }
-        assert(mock_range_cnt < 8);
+        if (mock_range_cnt == 8) { errno = ENOSPC; return -1; }
         memcpy(&mock_ranges[mock_range_cnt].key, key, sizeof(lpm_trie_key_t));
         mock_ranges[mock_range_cnt].val = *(const u64 *)value;
         mock_range_cnt++;
@@ -540,6 +540,20 @@ int main(void)
         assert(mock_range_cnt == 1 && mock_ranges[0].val == 900);
         assert(!recover_ranges(&rs, NULL) && mock_range_cnt == 1 && mock_ranges[0].val == 400);
         assert(faccessat(rs.dir, rs.name, F_OK, 0) && errno == ENOENT);
+        // Direct host insert retries through projection only on physical capacity pressure.
+        mock_range_cnt = 0;
+        rs.capacity[0] = 8;
+        lpm_key_any_t host = {.v4.prefix_len = 32};
+        for (u32 i = 0; i < 8; i++)
+        {
+            host.v4.data = htonl(i);
+            assert(edit_range(&rs, &host, 0, 900, NULL) == 1);
+        }
+        host.v4.data = htonl(8);
+        assert(edit_range(&rs, &host, 0, 900, NULL) == -ENOSPC);
+        mock_ranges[0].val = now - 1;
+        assert(edit_range(&rs, &host, 0, 900, NULL) == 1 && mock_range_cnt == 8);
+        assert(!bpf_map_lookup_elem(10, &host, &old_dl) && old_dl == 900);
         close_range_store(&rs, 0);
     }
 
