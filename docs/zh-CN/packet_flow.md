@@ -642,9 +642,9 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
             │     ├── 永久（val == 0）与未过期条目有效，重复地址只计一次；已删除/已淘汰/已过期条目不计入
             │     ├── 有效数量达标或剩余样本不足以达标时提前结束
             │     └── 数量不足或查询/取时失败 ──► 否决该候选并继续下一候选（查询/取时失败计入 guard_errors，不中止整轮安装）
-            ├── install_temp_range_drop(/24 或 /64, now + block_time)          (默认 2×max_hours：12h/6天/14天，或自定义；表满/出错时停止剩余候选)
-            ├── 在 map_ban_guard{,6} 保护下扫 map_block{,6}（部分成功时仍对已写入前缀执行）：
+            ├── stage_range(/24 或 /64, now + block_time) → commit_ranges()   (默认 2×max_hours：12h/6天/14天，或自定义；稀疏投影隐藏被长父网覆盖的子网并持久化 ranges；表满/出错时停止剩余候选，提交失败则不释放单 IP)
+            ├── 在 map_ban_guard{,6} 保护下扫 map_block{,6}（即使后续候选遇容量上限，仍对已提交前缀执行）：
             │     ├── if (0 < until <= subnet_deadline) ──► 删除被覆盖的冗余临时单 IP 封禁
             │     └── 永久（until == 0）与更长封禁（until > subnet_deadline）──► 保留；map_abuse{,6}.ban_hist ──► 保留
-            └── 更新活跃计数 ──► 若 installed > 0 && preserve_blocks == 2 && state_dir >= 0：持锁 save_ranges()（仅在 save_ranges() 成功且 released > 0 时再 save_blocks()）──► 释放策略锁 ──► 累计 rollup、输出异常告警与 [SUBNET_BAN] 明细（每族每轮最多 16 条）
+            └── 更新活跃计数 ──► 若 released > 0 && preserve_blocks == 2：持锁 save_blocks()（ranges 已由 commit_ranges() 持久化）──► 释放策略锁 ──► 累计 rollup、输出异常告警与 [SUBNET_BAN] 明细（每族每轮最多 16 条）
 ```

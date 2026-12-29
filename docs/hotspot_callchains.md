@@ -33,10 +33,10 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
                    → optional rule log → log_filter_msg
 
 [Userspace control plane: /24 & /64 subnet escalation & CLI/snapshot writers (outside BPF verifier scope)]
-prog.c IPv4/IPv6 GC → collect_block_batch_sample → apply_auto_subnet_bans → confirm_subnet          (pre-write map_block* check)
-                                                                          → install_temp_range_drop (map_range_drop*)
-                                                                          → remove_covered_block    (map_block* cleanup)
-xdpfw-add -m 1 -e / restore_ranges ───────────────────────────────────────→ install_temp_range_drop (map_range_drop*)
+prog.c IPv4/IPv6 GC → collect_block_batch_sample → apply_auto_subnet_bans → confirm_subnet        (pre-write map_block* check)
+                                                                          → stage_range / commit_ranges (project_ranges → map_range_drop*)
+                                                                          → remove_covered_block  (map_block* cleanup)
+xdpfw-{add,del} -m 1 / restore_ranges ────────────────────────────────────→ edit_pinned_range / commit_ranges (map_range_drop*)
 ```
 
 The six `abuse_drop` sites pass host-order ports. Bit 31 requests `ABUSE_IGNORE_SHIELD` during scoring and maps to `BAN_IGNORE_SHIELD` during installation. The score wrapper removes bit 31 before decoding the kind. Both phases still reject non-blockable sources.
@@ -199,7 +199,7 @@ When adding new data-plane code, avoid adding large stack locals to `xdp_prog_ma
 Userspace parses configuration and prepares policy tables. BPF parses packets, reads policy and updates runtime state.
 
 * **Kernel BPF (`src/xdp/`)**: Packet bounds checks, stateless L2–L4 prefilters, kernel socket lookups, lock-free reads of `BPF_F_RDONLY_PROG` policy maps (`map_filters`, `map_policy`, `map_trusted_ip*`, `map_range_drop*`, `map_abuse_cfg2`, `map_sockops_active`, `map_arp_enabled`, `map_ndp_enabled`, `map_my_ip*`, `.rodata.cfg`), per-CPU stats, atomic 1-second rate windows, and slow-path auto-ban / cache / ringbuf writes.
-* **Userspace loader & CLIs (`src/loader/`, `src/rule_add/`, `src/rule_del/`)**: `libconfig` parsing & atomic config saves, 4-level auditing (`audit.c`), `/proc/net/{tcp,udp}{,6}` listener scans & sysctl checks (`prog.c`, `helpers.c`), dead-rule pruning, offline dual-bank filter compilation & atomic generation flip, `map_trusted_ip*` / `map_range_drop*` / `map_my_ip*` reconciliation, adaptive ban GC + automatic IPv4 `/24` & IPv6 `/64` escalation (`apply_auto_subnet_bans` / `install_temp_range_drop` / `remove_covered_block`), and persistent ban/range snapshots.
+* **Userspace loader & CLIs (`src/loader/`, `src/rule_add/`, `src/rule_del/`)**: `libconfig` parsing & atomic config saves, 4-level auditing (`audit.c`), `/proc/net/{tcp,udp}{,6}` listener scans & sysctl checks (`prog.c`, `helpers.c`), dead-rule pruning, offline dual-bank filter compilation & atomic generation flip, `map_trusted_ip*` / `map_range_drop*` / `map_my_ip*` reconciliation, adaptive ban GC + automatic IPv4 `/24` & IPv6 `/64` escalation (`apply_auto_subnet_bans` / `stage_range` / `commit_ranges` / `remove_covered_block`), and sparse-projected persistent ban/range snapshots.
 
 ## Complete data-plane reverse index (`src/xdp/` & `src/common/`)
 

@@ -33,10 +33,10 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
                    → optional rule log → log_filter_msg
 
 [用户态控制面：/24 与 /64 网段升级及 CLI/快照写入（不计入 BPF 验证器范围）]
-prog.c IPv4/IPv6 GC → collect_block_batch_sample → apply_auto_subnet_bans → confirm_subnet          (写入前精确复核 map_block*)
-                                                                          → install_temp_range_drop (写 map_range_drop*)
-                                                                          → remove_covered_block    (释放 map_block*)
-xdpfw-add -m 1 -e / restore_ranges ───────────────────────────────────────→ install_temp_range_drop (写 map_range_drop*)
+prog.c IPv4/IPv6 GC → collect_block_batch_sample → apply_auto_subnet_bans → confirm_subnet        (写入前精确复核 map_block*)
+                                                                          → stage_range / commit_ranges (project_ranges → 写 map_range_drop*)
+                                                                          → remove_covered_block  (释放 map_block*)
+xdpfw-{add,del} -m 1 / restore_ranges ────────────────────────────────────→ edit_pinned_range / commit_ranges (写 map_range_drop*)
 ```
 
 六处 `abuse_drop` 传主机字节序端口。第 31 位在计分时表示 `ABUSE_IGNORE_SHIELD`，封禁时对应 `BAN_IGNORE_SHIELD`。计分包装函数先清该位再解码类别。两个阶段仍排除不可封源。
@@ -199,7 +199,7 @@ xdpfw-add -m 1 -e / restore_ranges ───────────────
 用户态解析配置并准备策略表。BPF 解析报文、读取策略并更新运行状态。
 
 * **内核态 BPF（`src/xdp/`）**：报文边界校验、无状态 L2–L4 前置过滤、内核 socket 查询、无锁读取 `BPF_F_RDONLY_PROG` 策略表（`map_filters`、`map_policy`、`map_trusted_ip*`、`map_range_drop*`、`map_abuse_cfg2`、`map_sockops_active`、`map_arp_enabled`、`map_ndp_enabled`、`map_my_ip*`、`.rodata.cfg`）、Per-CPU 统计、原子 1 秒限速窗口，以及慢路径上的自动封禁/缓存/ringbuf 写入。
-* **用户态 Loader 与 CLI（`src/loader/`、`src/rule_add/`、`src/rule_del/`）**：`libconfig` 解析与原子写盘、4 级配置审计（`audit.c`）、`/proc/net/{tcp,udp}{,6}` 监听扫描与 sysctl 校验（`prog.c`、`helpers.c`）、死规则剪枝、离线双 bank 编译与原子翻代、`map_trusted_ip*` / `map_range_drop*` / `map_my_ip*` 差异同步、自适应封禁 GC 与 IPv4 `/24` / IPv6 `/64` 自动网段升级（`apply_auto_subnet_bans` / `install_temp_range_drop` / `remove_covered_block`），以及封禁/网段持久化快照。
+* **用户态 Loader 与 CLI（`src/loader/`、`src/rule_add/`、`src/rule_del/`）**：`libconfig` 解析与原子写盘、4 级配置审计（`audit.c`）、`/proc/net/{tcp,udp}{,6}` 监听扫描与 sysctl 校验（`prog.c`、`helpers.c`）、死规则剪枝、离线双 bank 编译与原子翻代、`map_trusted_ip*` / `map_range_drop*` / `map_my_ip*` 差异同步、自适应封禁 GC 与 IPv4 `/24` / IPv6 `/64` 自动网段升级（`apply_auto_subnet_bans` / `stage_range` / `commit_ranges` / `remove_covered_block`），以及稀疏投影封禁/网段持久化快照。
 
 ## 数据面全量反向索引（`src/xdp/` 与 `src/common/`）
 

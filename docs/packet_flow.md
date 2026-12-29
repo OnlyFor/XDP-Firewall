@@ -642,9 +642,9 @@ Single-IP escalation (`map_abuse*.ban_hist`, XDP) and dual-stack IPv4 `/24` / IP
             │     ├── permanent (val == 0) & unexpired entries count once per distinct IP; deleted/evicted/expired entries do not count
             │     ├── stop early once required count is met or remaining samples cannot reach it
             │     └── insufficient count or lookup/clock error ──► veto candidate & continue to next (lookup/clock error also increments guard_errors; never aborts round)
-            ├── install_temp_range_drop(/24 or /64, now + block_time)         (default 2×max_hours: 12h/6d/14d, or custom; stop remaining on full/error)
-            ├── sweep map_block{,6} under map_ban_guard{,6} (runs for already-installed prefixes even on partial failure):
+            ├── stage_range(/24 or /64, now + block_time) → commit_ranges()   (default 2×max_hours: 12h/6d/14d, or custom; sparse-projects hidden children, persists ranges, stops remaining on full/error; commit failure aborts release)
+            ├── sweep map_block{,6} under map_ban_guard{,6} (runs for committed prefixes even if a later candidate hit capacity):
             │     ├── if (0 < until <= subnet_deadline) ──► delete redundant single-IP ban
             │     └── permanent (until == 0) & longer bans (until > subnet_deadline) ──► keep; map_abuse{,6}.ban_hist ──► keep
-            └── update active counters ──► if (installed > 0 && preserve_blocks == 2 && state_dir >= 0): save_ranges() under lock (then save_blocks() only if save_ranges() succeeded && released > 0) ──► release policy lock ──► update rollup, log incomplete warning & [SUBNET_BAN] (up to 16/family/round)
+            └── update active counters ──► if (released > 0 && preserve_blocks == 2): save_blocks() under lock (ranges already persisted by commit_ranges()) ──► release policy lock ──► update rollup, log incomplete warning & [SUBNET_BAN] (up to 16/family/round)
 ```
