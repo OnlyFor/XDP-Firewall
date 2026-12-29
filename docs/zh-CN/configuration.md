@@ -154,6 +154,7 @@ filters = (
 | `ENABLE_TCP_INBOUND_SOCK_CHECK` | 开启 | 控制 TCP 孤儿与半开处理（`#define`/注释开关）。扫描跟踪仍可独立查询 TCP socket。`ENABLE_PORT_SCAN_STRIKES` 要求开启 `ENABLE_FILTERS`、`ENABLE_OUTBOUND_BYPASS` 且 `PORT_SCAN_STRIKES` 为 2–255；将 `PORT_SCAN_STRIKES` 设为 0 可移除扫描跟踪与入站 UDP 监听检查，本 TCP 守卫仍可单独开启。 |
 | `ENABLE_RODATA_MY_IP` | 开启 | 将 `my_ips`/`my_ip6s` 冻结在 `.rodata.cfg`（关闭后支持热重载本机地址）。 |
 | `ENABLE_IP_RANGE_DROP` | 开启 | 开启 Stage 2 IPv4/IPv6 CIDR 拦截树（`map_range_drop*`，同时承载静态 `ip_drop_ranges` 配置前缀、CLI 永久/临时前缀与自动升级临时前缀；空表内存与查表开销极低）。 |
+| `ENABLE_IPV6_PREFIX64_TRACKING` | 开启 | 默认按 8 字节 IPv6 `/64` 前缀（`ipv6_track_key_t`）索引握手限速（`map_syn_rl6`）、ICMP 限速（`map_icmp_rl6`）、端口扫描（`map_port_scan6`）与异常积分/阶梯（`map_abuse6`）四张 Map，防止同 `/64` 内轮换后缀绕过，同时保持封禁（`map_block6`）、护盾（`map_allow_ip6`）与 Stage 7 速率表按 `/128` 精确匹配；注释关闭即可将这四张表回退为按 `/128`（`u128`）独立追踪。 |
 | `ALLOW_CACHE_MAX_*` 与 `OUTBOUND_UDP_UNCONN_*` | 100–240 Mbps | 入站缓存与未连接出站 UDP 的软/硬带宽上限（1G 口跑高速代理可按需调高）。 |
 | `ABUSE_WEIGHT_HALF_SYN` / `ABUSE_WEIGHT_EMPTY_CONN` / `ABUSE_EMPTY_CONN_MAX_ACKED` | `2` / `2` / `16` | 微调 `sock_ops` 半连接与空连/短回包断连计分。 |
 | `ABUSE_STRIKE_WINDOW_SEC` | 随档位对齐（`balanced`：`60`） | 异常积分窗口秒数（合法范围 `1–4,294,967`，不允许 `0`）。 |
