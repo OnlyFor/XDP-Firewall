@@ -231,14 +231,7 @@ Stage 4 将回显与错误/PMTUD 的全局预算分开。Stage 7 执行动态规
 
 ### 自动 IPv4 `/24` 网段封禁升级（纯用户态）
 
-在开启 `ENABLE_IP_RANGE_DROP` 且启用 `auto_subnet_ban_threshold` / `auto_subnet_ban_time`（默认 `-1` 跟随 `abuse_profile` 单 IP 阶梯封顶的 `2×`：`relaxed` 24 IP / 12h、`balanced` 16 IP / 6 天、`strict` 10 IP / 14 天；设为 `0` 关闭）时，守护进程直接复用现有 IPv4 `map_block` GC 扫表（0 BPF 数据面开销）。当一轮完整 IPv4 GC 观测到同一 `/24` 内至少有 `threshold` 个活跃单 IP 封禁时，`apply_auto_subnet_bans()` 会通过 `install_temp_range_drop()` 向 `map_range_drop` 写入临时 `/24` 封禁，并在 `map_ban_guard` 保护下自动释放 `map_block` 中已被该 `/24` 完全覆盖的临时单 IP 封禁（`0 < until <= subnet_deadline`，保留永久封禁与更长手动封禁；`preserve_blocks = 2` 时同步刷新 `ranges` 与 `blocks` 快照）并输出 `[SUBNET_BAN]` 日志，但以下四重安全护栏任一命中即一票否决：
-
-1. **不可封禁网段**：RFC 1918 私网（`10/8`、`172.16/12`、`192.168/16`）、CGNAT（`100.64/10`）、环回（`127/8`）、链路本地/云元数据（`169.254/16`）、`0/8` 及组播/保留段（`>= 224/3`）。
-2. **本机地址**：任一配置在 `my_ips` 中的本机地址落在该 `/24` 内。
-3. **受信源重叠**：`map_trusted_ip` 中任一前缀与该 `/24` 存在双向重叠（父包含子或子落入父）。
-4. **活跃护盾**：`map_allow_ip` 中存在位于该 `/24` 内且入站或出站护盾尚未过期的活跃对端。
-
-已被永久父前缀覆盖（`val == 0`）或已有精确临时 `/24` 且剩余时长仍 `>= 50%` 的网段会直接跳过，既不重复写 Map 也不刷屏日志。
+依赖 `ENABLE_IP_RANGE_DROP` 与 `auto_subnet_ban_threshold` / `auto_subnet_ban_time`（默认 `-1` 跟随 `abuse_profile`；设为 `0` 关闭）。完全在用户态 IPv4 `map_block` GC 中执行（`apply_auto_subnet_bans()`，0 BPF 开销），输出 `[SUBNET_BAN]` 日志并在 `preserve_blocks = 2` 时同步刷新 `ranges` 与 `blocks` 快照；已被永久父前缀覆盖（`val == 0`）或已有精确临时 `/24` 且剩余 TTL `>= 50%` 时直接跳过。
 
 ```text
 单 IP 与 IPv4 /24 网段升降级完整生命周期
@@ -254,12 +247,15 @@ Stage 4 将回显与错误/PMTUD 的全局预算分开。Stage 7 执行动态规
                                  ▼
 [2. /24 密度升级（用户态 IPv4 GC，空闲约每 60s 一轮）]
   同一 /24 活跃单 IP 封禁数 >= threshold（relaxed 24 / balanced 16 / strict 10）
-    ├── 命中四重安全护栏任一条（不可封禁段 / my_ips / trusted / 活跃双盾）？
-    │     └── 是 ──► 一票否决（仅保留原有单 IP 封禁）
-    └── 否 ──► map_range_drop[/24] = now + 2×max_hours（12h / 6天 / 14天）
-               ├── 释放 map_block 中被覆盖的临时单 IP（0 < until <= subnet_deadline）
-               ├── 保留永久（until == 0）及更长的手动单 IP 封禁
-               └── 不删 map_abuse[ip].ban_hist（随时间自然静默衰减）
+    ├── 四重安全护栏（任一命中即一票否决，仅保留原有单 IP 封禁）：
+    │     1. 不可封禁段：0/8、10/8、100.64/10、127/8、169.254/16、172.16/12、192.168/16、>=224/3
+    │     2. 本机地址：  任一配置在 my_ips 中的地址落在该 /24 内
+    │     3. 受信源重叠：map_trusted_ip 中任一前缀与该 /24 双向重叠（父含子或子入父）
+    │     4. 活跃护盾：  map_allow_ip 中该 /24 内存在未过期的入站或出站护盾
+    └── 通过 ──► map_range_drop[/24] = now + 2×max_hours（12h / 6天 / 14天）
+                 ├── 在 map_ban_guard 下释放被覆盖的临时 map_block[ip]（0 < until <= deadline）
+                 ├── 保留永久（until == 0）及更长的手动单 IP 封禁
+                 └── 不删 map_abuse[ip].ban_hist（随时间自然静默衰减）
                                  │
                                  ▼
 [3. /24 封禁生效期（Stage 2 短路）]

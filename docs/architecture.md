@@ -231,14 +231,7 @@ The `map_ban_guard` owner publishes the deadline and retires UDP admission and b
 
 ### Automatic IPv4 `/24` Subnet Ban Escalation (Userspace)
 
-With `ENABLE_IP_RANGE_DROP` enabled and `auto_subnet_ban_threshold` / `auto_subnet_ban_time` active (default `-1`, aligned with `abuse_profile` at `2×` the single-IP escalation ceiling: `relaxed` 24 IPs / 12h, `balanced` 16 IPs / 6d, `strict` 10 IPs / 14d; `0` disables), the daemon piggybacks on its existing IPv4 `map_block` GC sweep with zero BPF data-plane overhead. When a complete IPv4 GC round observes at least `threshold` active bans in the same `/24`, `apply_auto_subnet_bans()` installs a temporary `/24` entry into `map_range_drop` via `install_temp_range_drop()`, releases redundant covered temporary single-IP bans (`0 < until <= subnet_deadline`) from `map_block` under `map_ban_guard` (preserving permanent bans and longer manual bans, and refreshing both `ranges` and `blocks` snapshots when `preserve_blocks = 2`), and logs `[SUBNET_BAN]`, unless vetoed by any of four safety guardrails:
-
-1. **Non-blockable ranges**: RFC 1918 private space (`10/8`, `172.16/12`, `192.168/16`), CGNAT (`100.64/10`), loopback (`127/8`), link-local/metadata (`169.254/16`), `0/8`, and multicast/reserved (`>= 224/3`).
-2. **Local host addresses**: Any configured `my_ips` address inside that `/24`.
-3. **Trusted sources**: Any `map_trusted_ip` prefix overlapping that `/24` in either direction (parent or child).
-4. **Active shields**: Any peer inside that `/24` holding an unexpired inbound or outbound shield in `map_allow_ip`.
-
-Permanent parent prefixes (`val == 0`) and existing temporary `/24` entries with at least 50% of `auto_subnet_ban_time` remaining are skipped without extending or re-logging, preventing per-GC log churn.
+Requires `ENABLE_IP_RANGE_DROP` and active `auto_subnet_ban_threshold` / `auto_subnet_ban_time` (default `-1` follows `abuse_profile`; `0` disables). Runs purely in userspace during IPv4 `map_block` GC (`apply_auto_subnet_bans()`, zero BPF overhead), logs `[SUBNET_BAN]`, refreshes both `ranges` and `blocks` snapshots when `preserve_blocks = 2`, and skips permanent parents (`val == 0`) or existing temporary `/24` entries with `>= 50%` TTL remaining.
 
 ```text
 Single-IP & IPv4 /24 Escalation / Decay Lifecycle
@@ -254,12 +247,15 @@ Single-IP & IPv4 /24 Escalation / Decay Lifecycle
                                  ▼
 [2. /24 Density Escalation (Userspace IPv4 GC, every ~60s idle)]
   Same /24 has >= threshold active bans (relaxed 24 / balanced 16 / strict 10)
-    ├── Hit any of 4 guardrails (non-blockable / my_ips / trusted / active shield)?
-    │     └── YES ──► Veto (keep individual map_block entries only)
-    └── NO  ──► map_range_drop[/24] = now + 2×max_hours (12h / 6d / 14d)
-                ├── Release covered temp map_block[ip] (0 < until <= subnet_deadline)
-                ├── Preserve permanent (until == 0) & longer manual map_block entries
-                └── Keep map_abuse[ip].ban_hist untouched (decays naturally over time)
+    ├── Four Safety Guardrails (any hit vetoes; keeps individual map_block entries):
+    │     1. Non-blockable: 0/8, 10/8, 100.64/10, 127/8, 169.254/16, 172.16/12, 192.168/16, >=224/3
+    │     2. Local host:    any configured my_ips address inside the /24
+    │     3. Trusted:       any map_trusted_ip prefix overlapping the /24 (parent or child)
+    │     4. Active shield: any unexpired inbound or outbound shield in map_allow_ip inside the /24
+    └── Pass ──► map_range_drop[/24] = now + 2×max_hours (12h / 6d / 14d)
+                 ├── Release covered temp map_block[ip] under map_ban_guard (0 < until <= deadline)
+                 ├── Preserve permanent (until == 0) & longer manual map_block entries
+                 └── Keep map_abuse[ip].ban_hist untouched (decays naturally over time)
                                  │
                                  ▼
 [3. /24 Active Window (Stage 2 Short-Circuit)]
