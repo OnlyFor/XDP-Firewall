@@ -152,7 +152,7 @@ sudo xdpfw-del -m 2 -v -d 2001:db8::5
 
 | Flag | Description |
 |---|---|
-| `-e, --expires` | Mode 1 or mode 2 ban duration in seconds (`0` or omitted = permanent; `--expires > 0` cannot be combined with `-s` in mode 1). |
+| `-e, --expires` | Mode 1 or mode 2 ban duration in seconds (`0` or omitted = permanent; `--expires > 0` cannot be combined with `-s` in mode 1; for LRU-proof permanent single-IP bans, prefer mode 1 `/32` or `/128`). |
 | `--match-all` | Explicitly create a mode 0 rule with no match conditions (catch-all). |
 | `--insert-before` | Insert before existing 1-based mode 0 index (conflicts with `-i`). |
 | `--enabled`, `--action`, `--log`, `--block-time`, `--allow-time` | Rule control fields. |

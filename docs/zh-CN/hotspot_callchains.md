@@ -61,14 +61,14 @@ CLI 临时网段（完整事务）→ edit_pinned_range → pinned_ranges  │
                                 └── 否则 → (叠加候选静态配置) → project_tx → mark_ranges
 ```
 
-六处 `abuse_drop` 传主机字节序端口。第 31 位在计分时表示 `ABUSE_IGNORE_SHIELD`，封禁时对应 `BAN_IGNORE_SHIELD`。XDP 计分包装函数通过 `ABUSE_XDP_SCORE_MASK` 仅保留低 16 位权重与第 16 位 SYN 类别（类别 2 仅由 `sock_ops` 直接传入）。两个阶段仍排除不可封源。
+六处 `abuse_drop` 传主机字节序端口。第 30 位（`ABUSE_IGNORE_INBOUND` → `BAN_IGNORE_INBOUND`）仅忽略入站护盾并尊重活跃出站护盾，第 31 位（`ABUSE_IGNORE_SHIELD` → `BAN_IGNORE_SHIELD`）忽略两类护盾。XDP 计分包装函数通过 `ABUSE_XDP_SCORE_MASK` 仅保留低 16 位权重与第 16 位 SYN 类别（类别 2 仅由 `sock_ops` 直接传入）。两个阶段仍排除不可封源。
 
-| 入口 | 权重 | `is_syn` | `ignore_shield` | 返回 0 后的处理 |
+| 入口 | 权重 | `is_syn` | `shield_mode` | 返回 0 后的处理 |
 |---|---:|---:|---:|---|
-| `prefilter.h` · `prefilter_tcp_junk` / `prefilter_udp_junk` | 3 | 0 | 1 | 保留 SYN 选项或载荷、QUIC、WG 原丢弃原因 |
-| `stage7.h` · `check_allow_guards`（排空待封） | 0 | 0 | 1 | 检查待封记录后继续守卫 |
-| `stage7.h` · `check_allow_guards`（孤儿 TCP） | 2 | 0 | 1 | 非临时端口孤儿包记 `DROP_TCP_NO_SOCK` |
-| `stage7.h` · `check_allow_guards`（监听 SYN） | 2 | 1 | 0 | 监听端口 SYN 继续放行，不缓存 |
+| `prefilter.h` · `prefilter_tcp_junk` / `prefilter_udp_junk` | 3 | 0 | 1 (`IN`) | 保留 SYN 选项或载荷、QUIC、WG 原丢弃原因 |
+| `stage7.h` · `check_allow_guards`（排空待封） | 0 | 0 | 2 (`ALL`) | 检查待封记录后继续守卫 |
+| `stage7.h` · `check_allow_guards`（孤儿 TCP） | 2 | 0 | 1 (`IN`) | 非临时端口孤儿包记 `DROP_TCP_NO_SOCK` |
+| `stage7.h` · `check_allow_guards`（监听 SYN） | 2 | 1 | 0 (`DEF`) | 监听端口 SYN 继续放行，不缓存 |
 
 * **位打包积分与滑动窗口**：`abuse_strike_update` 将总分、待退半连接分、待退空连分依次存入 `tally` 的位 0–15、16–31、32–47（位 48–63 保留），并与半连接/空连退分共用 64 位 CAS；窗口内新增有效正权重积分且累计未达阈值时，若剩余期限不足半个窗口，通过独立 CAS 将 `expire` 延长至 `now + window / 2`（零权重排空不创建也不延长窗口，冷却拒绝、退分与已达阈值重试不触发滑动延期）。
 * **阶梯历史（`ban_hist`）**：独立的 32 位 `ban_hist`（位 0–3 存 `next_level`、位 4–31 存绝对 10 分钟刻度 `end_tick`）保存按源维护的自动封禁阶梯历史，由 `block_src4/6_with_log` 内的 `ban_escalate_commit` 以 32 位原子交换写入、`ban_escalate_compute` 读取。
@@ -76,13 +76,13 @@ CLI 临时网段（完整事务）→ edit_pinned_range → pinned_ranges  │
 
 ### 封禁标志与日志字段
 
-`I` 表示 `BAN_IGNORE_SHIELD`，`R` 表示 `BAN_REVOKE_ON_FAILURE`，`C` 表示 `BAN_CHECK_UDP_CLAIM`。`BAN_DEFAULT` 尊重任一有效护盾。`R` 只在已取得守卫且封禁表写入失败时生效。
+`I` 表示 `BAN_IGNORE_SHIELD`（忽略双盾），`In` 表示 `BAN_IGNORE_INBOUND`（仅忽略入站护盾、尊重活跃出站护盾），`R` 表示 `BAN_REVOKE_ON_FAILURE`，`C` 表示 `BAN_CHECK_UDP_CLAIM`。`BAN_DEFAULT` 尊重任一有效护盾。`R` 只在已取得守卫且封禁表写入失败时生效。
 
 | 路径 | 标志 | 秒数 | 日志 `ip_pps` |
 |---|---|---|---|
-| TCP / UDP 垃圾包 | I | `get_scanner_block_time`（UDP 默认关闭） | 0 |
-| `scan_drop` | I | `get_scanner_block_time` | `PORT_SCAN_STRIKES` (3) |
-| `abuse_ban4/6` | I / `BAN_DEFAULT` | `get_abuse_cfg().block_time` | 总分 |
+| TCP / UDP 垃圾包 | In | `get_scanner_block_time`（UDP 默认关闭） | 0 |
+| `scan_drop` | In | `get_scanner_block_time` | `PORT_SCAN_STRIKES` (3) |
+| `abuse_ban4/6` | In / I / `BAN_DEFAULT` | `get_abuse_cfg().block_time` | 总分 |
 | ICMP | `BAN_DEFAULT` | `ICMP_IP_BLOCK_TIME` (0) | `icmp_pps` |
 | SYN / QUIC 41–200 PPS | `BAN_DEFAULT` | 300 | `syn_pps` |
 | SYN / QUIC >200 PPS | I + R | 300 | `syn_pps` |
@@ -109,7 +109,7 @@ CLI 临时网段（完整事务）→ edit_pinned_range → pinned_ranges  │
 | 0–15 | `src_port` | 网络字节序源端口 |
 | 16–31 | `dst_port` | 网络字节序目的端口 |
 | 32–39 | `protocol` | L4 协议 |
-| 40–47 | `handshake_proto` | 纯 SYN（不依赖 `ENABLE_TCP_JUNK_FILTER`）、QUIC Initial（依赖 `ENABLE_UDP_JUNK_FILTER` + `ENABLE_QUIC_PREFILTER`）或 `0` |
+| 40–47 | `handshake_proto` | 纯 SYN（不依赖 `ENABLE_TCP_JUNK_FILTER`）、QUIC Initial / WG Type 1（依赖 `ENABLE_UDP_JUNK_FILTER` + `ENABLE_QUIC_PREFILTER`/`ENABLE_WG_PREFILTER`）或 `0` |
 | 48 | `has_l4_ports` | 是否解析出有效 L4 端口 |
 | 49–63 | — | 当前未使用 |
 

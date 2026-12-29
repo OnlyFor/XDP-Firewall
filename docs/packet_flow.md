@@ -184,7 +184,7 @@ On-link NDP (`134`/`135`/`136`) already returned in Stage 1 when `ENABLE_NDP_FIL
 
 [prog.c](../src/xdp/prog.c) · [prefilter.h](../src/xdp/utils/prefilter.h) · [port_policy.h](../src/common/port_policy.h) · [tcp_policy.h](../src/common/tcp_policy.h)
 
-After bounds checking, Stages 5A–5C are gated by `ENABLE_TCP_JUNK_FILTER`: junk-destination checks exclude SYN+ACK, popular, and exempt ports; SYN cannot be combined with FIN/RST/URG; with outbound bypass enabled, SYN+ACK outside the outbound port range is rejected (along with remaining SYN+ACKs carrying both AE and ECE); and SYNs without ACK cannot carry CWR without ECE. Only branches that call `junk_block_src()` attempt a ban, ignoring both shields.
+After bounds checking, Stages 5A–5C are gated by `ENABLE_TCP_JUNK_FILTER`: junk-destination checks exclude SYN+ACK, popular, and exempt ports; SYN cannot be combined with FIN/RST/URG; with outbound bypass enabled, SYN+ACK outside the outbound port range is rejected (along with remaining SYN+ACKs carrying both AE and ECE); and SYNs without ACK cannot carry CWR without ECE. Only branches that call `junk_block_src()` attempt a ban, ignoring inbound shields while respecting active outbound shields.
 
 With outbound bypass enabled, the inclusive outbound destination range skips only the junk destination lists. Without bypass, those lists exempt source port 53 to destinations ≥1024. The reflection check then rejects SYN+ACK to ports below 1024 except 53, and remaining SYN+ACK with CWR or AE drops before socket lookup.
 
@@ -212,7 +212,7 @@ With outbound bypass enabled, the inclusive outbound destination range skips onl
 
 [prog.c](../src/xdp/prog.c) · [prefilter.h](../src/xdp/utils/prefilter.h) · [block.h](../src/xdp/utils/block.h)
 
-A pure SYN (SYN without ACK/RST/FIN) must carry TCP options including an MSS option of length 4 and value ≥256. The option walker stops at EOL, skips NOP, validates option lengths, and rejects SACK blocks; by default it also requires at least one modern option—WS (kind 3, len 3), SACK Permitted (kind 4, len 2), Timestamp (kind 8, len 10), or TFO. TFO accepts standard kind 34 (length 2 for request-only, or even lengths 6–18 for a cookie) and experimental kind 254 (magic `F989` with even lengths 8–20, also treated as a cookie), while other well-framed unknown options are skipped. Only cookie-bearing SYNs may carry payload data, and malformed-packet scoring ignores both shields.
+A pure SYN (SYN without ACK/RST/FIN) must carry TCP options including an MSS option of length 4 and value ≥256. The option walker stops at EOL, skips NOP, validates option lengths, and rejects SACK blocks; by default it also requires at least one modern option—WS (kind 3, len 3), SACK Permitted (kind 4, len 2), Timestamp (kind 8, len 10), or TFO. TFO accepts standard kind 34 (length 2 for request-only, or even lengths 6–18 for a cookie) and experimental kind 254 (magic `F989` with even lengths 8–20, also treated as a cookie), while other well-framed unknown options are skipped. Only cookie-bearing SYNs may carry payload data, and malformed-packet scoring ignores inbound shields while respecting active outbound shields.
 
 ```text
 [Stage 5B: TCP Step 2] if (tcp_is_pure_syn(tcph))
@@ -274,7 +274,7 @@ The UDP header length may be smaller than the IP L4 length; amplification source
 
 [prog.c](../src/xdp/prog.c) · [prefilter.h](../src/xdp/utils/prefilter.h)
 
-Checks here use the UDP payload length: QUIC long headers must expose at least the SCID length byte, and valid QUIC packets return immediately from the prefilter with only Initial packets setting the UDP handshake marker; WireGuard validates the first-byte type and packet length while leaving bytes 1–3 unchecked. Both invalid branches share the same optional +3 abuse scoring as Stage 5B.
+Checks here use the UDP payload length: QUIC long headers must expose at least the SCID length byte, and valid QUIC packets return immediately from the prefilter with only Initial packets setting the UDP handshake marker; WireGuard validates the first-byte type and packet length (leaving bytes 1–3 unchecked) and sets the same UDP handshake marker on Type 1 (Handshake Initiation, 148 B) so it is rate-limited and kept out of `map_allow`. Both invalid branches share the same optional +3 abuse scoring as Stage 5B.
 
 ```text
 [Stage 6B: QUIC / WireGuard]
@@ -292,10 +292,11 @@ Checks here use the UDP payload length: QUIC long headers must expose at least t
 │           └── XDP_DROP [DROP_UDP_QUIC_INVALID]
 │
 ├── #ifdef ENABLE_WG_PREFILTER ──► if (IS_WG_UDP_PORT(dport) /*51820*/)
-│     └── if (udp_payload<32 || w+1>data_end ||
-│             !((w[0]==1&&len==148)||(w[0]==2&&len==92)||(w[0]==3&&len==64)||(w[0]==4)))
-│           ├── if (abuse_drop(..., weight=+3, is_syn=0, ignore_shield=1)) ──► XDP_DROP [DROP_ABUSE_STRIKE / DROP_ABUSE_STRIKE_FAILED]
-│           └── XDP_DROP [DROP_UDP_WG_INVALID]
+│     ├── if (udp_payload<32 || w+1>data_end ||
+│     │       !((w[0]==1&&len==148)||(w[0]==2&&len==92)||(w[0]==3&&len==64)||(w[0]==4)))
+│     │     ├── if (abuse_drop(..., weight=+3, is_syn=0, shield_mode=1)) ──► XDP_DROP [DROP_ABUSE_STRIKE / DROP_ABUSE_STRIKE_FAILED]
+│     │     └── XDP_DROP [DROP_UDP_WG_INVALID]
+│     └── if (w[0] == 1) ──► *handshake_proto = IPPROTO_UDP
 │
 └── XDP_CONTINUE ──► prog.c set src_port / dst_port / has_l4_ports=1
 ```
@@ -468,7 +469,7 @@ An explicit source ALLOW attempts to refund pending empty-close points, retires 
 ├── (#if ENABLE_ALLOW_CACHE && ENABLE_TCP_INBOUND_SOCK_CHECK) if (is_pure_syn) ──► retire_syn_allow_cache()
 │
 └── if (ENABLE_ABUSE_EMPTY_CONN && abuse_pending_ban())
-      └── if (abuse_drop(..., weight=0, is_syn=0, ignore_shield=1)) ──► XDP_DROP [DROP_ABUSE_STRIKE / DROP_ABUSE_STRIKE_FAILED]
+      └── if (abuse_drop(..., weight=0, is_syn=0, shield_mode=2)) ──► XDP_DROP [DROP_ABUSE_STRIKE / DROP_ABUSE_STRIKE_FAILED]
 ```
 
 ## Stage 7.5B · Inbound sockets
@@ -534,7 +535,7 @@ The following automatic ban triggers (`junk_block_src`, `udp_junk_block_src`, `s
 ├── if (is_non_blockable_src4/6(src)) ──► return BLOCK_NON_BLOCKABLE
 ├── #ifdef ENABLE_FILTERS
 │     if (is_trusted_src4(saddr) / is_trusted_src6_inline(src_ip6)) ──► return BLOCK_NON_BLOCKABLE
-├── if (!(flags & BAN_IGNORE_SHIELD) && is_peer_shielded(src, now)) ──► return BLOCK_SHIELDED
+├── if (is_peer_ban_shielded(src, now, flags)) ──► return BLOCK_SHIELDED  (BAN_IGNORE_INBOUND respects outbound)
 ├── #ifdef ENABLE_ABUSE_STRIKES
 │     (next_level, block_sec) = ban_escalate_compute(map_abuse{,6}, src, now, block_sec)
 ├── expire = now + block_sec * NANO_TO_SEC

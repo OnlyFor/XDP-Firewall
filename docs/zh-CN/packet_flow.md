@@ -184,7 +184,7 @@ ICMPv4 允许类型 0 和 8 的代码 0、类型 3 的代码 0–15、类型 11 
 
 [prog.c](../../src/xdp/prog.c) · [prefilter.h](../../src/xdp/utils/prefilter.h) · [port_policy.h](../../src/common/port_policy.h) · [tcp_policy.h](../../src/common/tcp_policy.h)
 
-边界检查之后的 Stage 5A–5C 均受 `ENABLE_TCP_JUNK_FILTER` 控制：垃圾目的端口检查会跳过 SYN+ACK、常见热门端口及豁免端口；SYN 不能与 FIN/RST/URG 同时置位；开启出站旁路时会拒绝出站端口范围外的 SYN+ACK（其余 SYN+ACK 禁止同时置位 AE 与 ECE），而不带 ACK 的 SYN 禁止仅有 CWR 却无 ECE。只有在图中显式调用垃圾封禁函数的分支才会尝试写入封禁，且忽略入站/出站两类护盾。
+边界检查之后的 Stage 5A–5C 均受 `ENABLE_TCP_JUNK_FILTER` 控制：垃圾目的端口检查会跳过 SYN+ACK、常见热门端口及豁免端口；SYN 不能与 FIN/RST/URG 同时置位；开启出站旁路时会拒绝出站端口范围外的 SYN+ACK（其余 SYN+ACK 禁止同时置位 AE 与 ECE），而不带 ACK 的 SYN 禁止仅有 CWR 却无 ECE。只有在图中显式调用垃圾封禁函数的分支才会尝试写入封禁，忽略入站护盾但尊重活跃出站护盾。
 
 启用出站旁路时，出站目的端口段（含两端）在此仅豁免垃圾目的端口列表。关闭旁路时，列表豁免源端口 53 且目的端口 ≥1024 的报文。此时反射检查拒绝发往 1024 以下端口（53 除外）的 SYN+ACK，剩余带 CWR 或 AE 的 SYN+ACK 在查 socket 前丢弃。
 
@@ -212,7 +212,7 @@ ICMPv4 允许类型 0 和 8 的代码 0、类型 3 的代码 0–15、类型 11 
 
 [prog.c](../../src/xdp/prog.c) · [prefilter.h](../../src/xdp/utils/prefilter.h) · [block.h](../../src/xdp/utils/block.h)
 
-纯 SYN 指仅置位 SYN 且不带 ACK/RST/FIN 的报文，必须携带 TCP 选项以及长度为 4、值不少于 256 的 MSS 选项。解析器遇到 EOL 即停止、跳过 NOP、校验每个选项长度并拒绝 SACK 数据块；默认还要求至少带有 WS（kind 3、长 3）、SACK Permitted（kind 4、长 2）、时间戳（kind 8、长 10）或 TFO 之一。其中 TFO 支持标准 kind 34（长 2 仅请求，或偶数长 6–18 携带 Cookie）和实验性 kind 254（带魔数 `F989` 且偶数长 8–20，同样视作携带 Cookie）；其余长度合法的未知选项会被跳过。只有携带 TFO Cookie 的纯 SYN 才允许附带载荷，畸形包计分忽略两类护盾。
+纯 SYN 指仅置位 SYN 且不带 ACK/RST/FIN 的报文，必须携带 TCP 选项以及长度为 4、值不少于 256 的 MSS 选项。解析器遇到 EOL 即停止、跳过 NOP、校验每个选项长度并拒绝 SACK 数据块；默认还要求至少带有 WS（kind 3、长 3）、SACK Permitted（kind 4、长 2）、时间戳（kind 8、长 10）或 TFO 之一。其中 TFO 支持标准 kind 34（长 2 仅请求，或偶数长 6–18 携带 Cookie）和实验性 kind 254（带魔数 `F989` 且偶数长 8–20，同样视作携带 Cookie）；其余长度合法的未知选项会被跳过。只有携带 TFO Cookie 的纯 SYN 才允许附带载荷，畸形包计分忽略入站护盾但尊重活跃出站护盾。
 
 ```text
 [Stage 5B: TCP Step 2] if (tcp_is_pure_syn(tcph))
@@ -274,7 +274,7 @@ UDP 头长度允许小于 IPv4/IPv6 四层长度；反射放大源端口检查�
 
 [prog.c](../../src/xdp/prog.c) · [prefilter.h](../../src/xdp/utils/prefilter.h)
 
-本阶段以 UDP 载荷长度为准进行校验：QUIC 长头必须至少能够读到 SCID 长度字节，通过校验的合法 QUIC 直接返回预过滤调用方，其中只有 Initial 包会置位 UDP 握手标记；WireGuard 则校验首字节类型与对应长度并忽略字节 1–3。两条非法分支均沿用 Stage 5B 的可选 +3 异常计分机制。
+本阶段以 UDP 载荷长度为准进行校验：QUIC 长头必须至少能够读到 SCID 长度字节，通过校验的合法 QUIC 直接返回预过滤调用方，其中只有 Initial 包会置位 UDP 握手标记；WireGuard 则校验首字节类型与对应长度（忽略字节 1–3），并对 Type 1（Handshake Initiation，148 B）置位相同的 UDP 握手标记以纳入握手限速并避免进入 `map_allow` 缓存。两条非法分支均沿用 Stage 5B 的可选 +3 异常计分机制。
 
 ```text
 [Stage 6B: QUIC / WireGuard]
@@ -292,10 +292,11 @@ UDP 头长度允许小于 IPv4/IPv6 四层长度；反射放大源端口检查�
 │           └── XDP_DROP [DROP_UDP_QUIC_INVALID]
 │
 ├── #ifdef ENABLE_WG_PREFILTER ──► if (IS_WG_UDP_PORT(dport) /*51820*/)
-│     └── if (udp_payload<32 || w+1>data_end ||
-│             !((w[0]==1&&len==148)||(w[0]==2&&len==92)||(w[0]==3&&len==64)||(w[0]==4)))
-│           ├── if (abuse_drop(..., weight=+3, is_syn=0, ignore_shield=1)) ──► XDP_DROP [DROP_ABUSE_STRIKE / DROP_ABUSE_STRIKE_FAILED]
-│           └── XDP_DROP [DROP_UDP_WG_INVALID]
+│     ├── if (udp_payload<32 || w+1>data_end ||
+│     │       !((w[0]==1&&len==148)||(w[0]==2&&len==92)||(w[0]==3&&len==64)||(w[0]==4)))
+│     │     ├── if (abuse_drop(..., weight=+3, is_syn=0, shield_mode=1)) ──► XDP_DROP [DROP_ABUSE_STRIKE / DROP_ABUSE_STRIKE_FAILED]
+│     │     └── XDP_DROP [DROP_UDP_WG_INVALID]
+│     └── if (w[0] == 1) ──► *handshake_proto = IPPROTO_UDP
 │
 └── XDP_CONTINUE ──► prog.c set src_port / dst_port / has_l4_ports=1
 ```
@@ -468,7 +469,7 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 ├── (#if ENABLE_ALLOW_CACHE && ENABLE_TCP_INBOUND_SOCK_CHECK) if (is_pure_syn) ──► retire_syn_allow_cache()
 │
 └── if (ENABLE_ABUSE_EMPTY_CONN && abuse_pending_ban())
-      └── if (abuse_drop(..., weight=0, is_syn=0, ignore_shield=1)) ──► XDP_DROP [DROP_ABUSE_STRIKE / DROP_ABUSE_STRIKE_FAILED]
+      └── if (abuse_drop(..., weight=0, is_syn=0, shield_mode=2)) ──► XDP_DROP [DROP_ABUSE_STRIKE / DROP_ABUSE_STRIKE_FAILED]
 ```
 
 ## Stage 7.5B · 入站套接字
@@ -534,7 +535,7 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 ├── if (is_non_blockable_src4/6(src)) ──► return BLOCK_NON_BLOCKABLE
 ├── #ifdef ENABLE_FILTERS
 │     if (is_trusted_src4(saddr) / is_trusted_src6_inline(src_ip6)) ──► return BLOCK_NON_BLOCKABLE
-├── if (!(flags & BAN_IGNORE_SHIELD) && is_peer_shielded(src, now)) ──► return BLOCK_SHIELDED
+├── if (is_peer_ban_shielded(src, now, flags)) ──► return BLOCK_SHIELDED  （BAN_IGNORE_INBOUND 尊重出站护盾）
 ├── #ifdef ENABLE_ABUSE_STRIKES
 │     (next_level, block_sec) = ban_escalate_compute(map_abuse{,6}, src, now, block_sec)
 ├── expire = now + block_sec * NANO_TO_SEC

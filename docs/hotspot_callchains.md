@@ -61,14 +61,14 @@ Snapshot & recovery primitives:
                                 └── otherwise → (+ candidate static) → project_tx → mark_ranges
 ```
 
-The six `abuse_drop` sites pass host-order ports. Bit 31 requests `ABUSE_IGNORE_SHIELD` during scoring and maps to `BAN_IGNORE_SHIELD` during installation. The XDP score wrapper masks with `ABUSE_XDP_SCORE_MASK` to retain only the low 16-bit weight and bit 16 SYN kind (kind 2 is passed directly by `sock_ops`). Both phases still reject non-blockable sources.
+The six `abuse_drop` sites pass host-order ports. Bit 30 (`ABUSE_IGNORE_INBOUND` → `BAN_IGNORE_INBOUND`) ignores inbound shields while respecting active outbound shields, and bit 31 (`ABUSE_IGNORE_SHIELD` → `BAN_IGNORE_SHIELD`) ignores both shields. The XDP score wrapper masks with `ABUSE_XDP_SCORE_MASK` to retain only the low 16-bit weight and bit 16 SYN kind (kind 2 is passed directly by `sock_ops`). Both phases still reject non-blockable sources.
 
-| Site | Weight | `is_syn` | `ignore_shield` | When the helper returns 0 |
+| Site | Weight | `is_syn` | `shield_mode` | When the helper returns 0 |
 |---|---:|---:|---:|---|
-| `prefilter.h` · `prefilter_tcp_junk` / `prefilter_udp_junk` | 3 | 0 | 1 | Keep original SYN option/data, QUIC or WG drop |
-| `stage7.h` · `check_allow_guards` (pending ban) | 0 | 0 | 1 | Continue guards after checking a pending ban |
-| `stage7.h` · `check_allow_guards` (orphan TCP) | 2 | 0 | 1 | Drop non-ephemeral orphan as `DROP_TCP_NO_SOCK` |
-| `stage7.h` · `check_allow_guards` (listening SYN) | 2 | 1 | 0 | Continue with a listening SYN, no cache |
+| `prefilter.h` · `prefilter_tcp_junk` / `prefilter_udp_junk` | 3 | 0 | 1 (`IN`) | Keep original SYN option/data, QUIC or WG drop |
+| `stage7.h` · `check_allow_guards` (pending ban) | 0 | 0 | 2 (`ALL`) | Continue guards after checking a pending ban |
+| `stage7.h` · `check_allow_guards` (orphan TCP) | 2 | 0 | 1 (`IN`) | Drop non-ephemeral orphan as `DROP_TCP_NO_SOCK` |
+| `stage7.h` · `check_allow_guards` (listening SYN) | 2 | 1 | 0 (`DEF`) | Continue with a listening SYN, no cache |
 
 * **Bit-packed score & sliding expiry**: `abuse_strike_update` packs total, pending SYN, and pending empty points into `tally` bits 0–15, 16–31, and 32–47 (bits 48–63 reserved), updated with 64-bit CAS alongside SYN/empty refunds. On a positive in-window strike still below threshold with less than half a window remaining, an independent CAS slides `expire` to `now + window / 2` (zero-weight drains never open or slide a window; cooldown rejections, refunds, and saturated retries do not slide it).
 * **Escalation history (`ban_hist`)**: Independent 32-bit `ban_hist` (bits 0–3 `next_level`, bits 4–31 absolute 10-minute `end_tick`) stores per-source automatic ban escalation, updated via 32-bit atomic exchange in `ban_escalate_commit` and read by `ban_escalate_compute` inside `block_src4/6_with_log`.
@@ -76,13 +76,13 @@ The six `abuse_drop` sites pass host-order ports. Bit 31 requests `ABUSE_IGNORE_
 
 ### Ban flags and log fields
 
-`I` = `BAN_IGNORE_SHIELD`, `R` = `BAN_REVOKE_ON_FAILURE`, `C` = `BAN_CHECK_UDP_CLAIM`. `BAN_DEFAULT` honors either valid shield. `R` applies only to a failed block-map write while holding the guard.
+`I` = `BAN_IGNORE_SHIELD` (both shields), `In` = `BAN_IGNORE_INBOUND` (ignores inbound only, respects active outbound shield), `R` = `BAN_REVOKE_ON_FAILURE`, `C` = `BAN_CHECK_UDP_CLAIM`. `BAN_DEFAULT` honors either valid shield. `R` applies only to a failed block-map write while holding the guard.
 
 | Path | Flags | Seconds | Logged `ip_pps` |
 |---|---|---|---|
-| TCP / UDP junk | I | `get_scanner_block_time` (UDP off by default) | 0 |
-| `scan_drop` | I | `get_scanner_block_time` | `PORT_SCAN_STRIKES` (3) |
-| `abuse_ban4/6` | I / `BAN_DEFAULT` | `get_abuse_cfg().block_time` | score |
+| TCP / UDP junk | In | `get_scanner_block_time` (UDP off by default) | 0 |
+| `scan_drop` | In | `get_scanner_block_time` | `PORT_SCAN_STRIKES` (3) |
+| `abuse_ban4/6` | In / I / `BAN_DEFAULT` | `get_abuse_cfg().block_time` | score |
 | ICMP | `BAN_DEFAULT` | `ICMP_IP_BLOCK_TIME` (0) | `icmp_pps` |
 | SYN / QUIC 41–200 PPS | `BAN_DEFAULT` | 300 | `syn_pps` |
 | SYN / QUIC >200 PPS | I + R | 300 | `syn_pps` |
@@ -109,7 +109,7 @@ At Stage 7 entry, `xdp_prog_eval` reuses those low 40 bits in a local `u64 l4_me
 | 0–15 | `src_port` | Network-order source port |
 | 16–31 | `dst_port` | Network-order destination port |
 | 32–39 | `protocol` | L4 protocol |
-| 40–47 | `handshake_proto` | Pure SYN (independent of `ENABLE_TCP_JUNK_FILTER`), QUIC Initial (requires `ENABLE_UDP_JUNK_FILTER` + `ENABLE_QUIC_PREFILTER`), or `0` |
+| 40–47 | `handshake_proto` | Pure SYN (independent of `ENABLE_TCP_JUNK_FILTER`), QUIC Initial / WG Type 1 (`ENABLE_UDP_JUNK_FILTER` + `ENABLE_QUIC_PREFILTER`/`ENABLE_WG_PREFILTER`), or `0` |
 | 48 | `has_l4_ports` | Whether valid L4 ports were parsed |
 | 49–63 | — | Unused |
 
