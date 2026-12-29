@@ -200,7 +200,7 @@ xdpfw-add -m 1 -e / restore_ranges ───────────────
 * **内核态 BPF（`src/xdp/`）**：报文边界校验、无状态 L2–L4 前置过滤、内核 socket 查询、无锁读取 `BPF_F_RDONLY_PROG` 策略表（`map_filters`、`map_policy`、`map_trusted_ip*`、`map_range_drop*`、`map_abuse_cfg2`、`map_sockops_active`、`map_arp_enabled`、`map_ndp_enabled`、`map_my_ip*`、`.rodata.cfg`）、Per-CPU 统计、原子 1 秒限速窗口，以及慢路径上的自动封禁/缓存/ringbuf 写入。
 * **用户态 Loader 与 CLI（`src/loader/`、`src/rule_add/`、`src/rule_del/`）**：`libconfig` 解析与原子写盘、4 级配置审计（`audit.c`）、`/proc/net/{tcp,udp}{,6}` 监听扫描与 sysctl 校验（`prog.c`、`helpers.c`）、死规则剪枝、离线双 bank 编译与原子翻代、`map_trusted_ip*` / `map_range_drop*` / `map_my_ip*` 差异同步、自适应封禁 GC 与 IPv4 `/24` 自动网段升级（`apply_auto_subnet_bans` / `install_temp_range_drop` / `remove_covered_block4`），以及封禁/网段持久化快照。
 
-## 全量反向索引
+## 数据面全量反向索引（`src/xdp/` 与 `src/common/`）
 
 函数定义可点击跳转。全大写调用方为宏，其中 `PACK_BAN_PACKET` 定义在 `block.h`。`sockops_handle_peer` 分别处理合并后的 IPv4/映射 IPv4 与原生 IPv6 对端（共两处调用），关闭辅助函数各自的两处引用属于互斥构建。
 

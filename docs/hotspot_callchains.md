@@ -200,7 +200,7 @@ Userspace parses configuration and prepares policy tables. BPF parses packets, r
 * **Kernel BPF (`src/xdp/`)**: Packet bounds checks, stateless L2–L4 prefilters, kernel socket lookups, lock-free reads of `BPF_F_RDONLY_PROG` policy maps (`map_filters`, `map_policy`, `map_trusted_ip*`, `map_range_drop*`, `map_abuse_cfg2`, `map_sockops_active`, `map_arp_enabled`, `map_ndp_enabled`, `map_my_ip*`, `.rodata.cfg`), per-CPU stats, atomic 1-second rate windows, and slow-path auto-ban / cache / ringbuf writes.
 * **Userspace loader & CLIs (`src/loader/`, `src/rule_add/`, `src/rule_del/`)**: `libconfig` parsing & atomic config saves, 4-level auditing (`audit.c`), `/proc/net/{tcp,udp}{,6}` listener scans & sysctl checks (`prog.c`, `helpers.c`), dead-rule pruning, offline dual-bank filter compilation & atomic generation flip, `map_trusted_ip*` / `map_range_drop*` / `map_my_ip*` reconciliation, adaptive ban GC + automatic IPv4 `/24` escalation (`apply_auto_subnet_bans` / `install_temp_range_drop` / `remove_covered_block4`), and persistent ban/range snapshots.
 
-## Complete reverse index
+## Complete data-plane reverse index (`src/xdp/` & `src/common/`)
 
 Definition links locate each function. Uppercase callers are macros, including `PACK_BAN_PACKET` in `block.h`. `sockops_handle_peer` handles merged IPv4/mapped-IPv4 and native IPv6 peers (two call sites). Its two references to each close helper are alternative builds.
 
