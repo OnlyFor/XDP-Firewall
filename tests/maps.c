@@ -982,7 +982,7 @@ static void test_auto_subnet_bans(void)
     block_prefix_sample_t sample = {.entries = entries, .count = pos};
     subnet_ban_event_t events[8];
     subnet_ban_stats_t stats = {0};
-    int nev = apply_auto_subnet_bans(RANGES, TRUSTED4, SHIELD, BLOCK, GUARD, &cfg, &sample, now, events, 8, &stats);
+    int nev = apply_auto_subnet_bans(0, RANGES, TRUSTED4, SHIELD, BLOCK, GUARD, &cfg, &sample, now, events, 8, &stats);
     assert(nev == 3);
     assert(stats.installed == 3 && stats.added == 3);
     assert(stats.skipped == 1);
@@ -995,7 +995,7 @@ static void test_auto_subnet_bans(void)
     assert(mock_block4[3].deleted == 1 && mock_block4[4].deleted == 0 && owner == 0);
 
     // Anti-churn: re-running 60s later skips all 3 because >= 50% TTL remains.
-    nev = apply_auto_subnet_bans(RANGES, TRUSTED4, SHIELD, BLOCK, GUARD, &cfg, &sample, now + 60 * NANO_TO_SEC, events, 8, &stats);
+    nev = apply_auto_subnet_bans(0, RANGES, TRUSTED4, SHIELD, BLOCK, GUARD, &cfg, &sample, now + 60 * NANO_TO_SEC, events, 8, &stats);
     assert(nev == 0 && stats.installed == 0 && stats.skipped == 4 && stats.vetoed == 7 && stats.released == 0);
 
     // Upgrade short manual temporary ban (< 50% TTL remaining) on 203.0.114.0/24.
@@ -1003,12 +1003,12 @@ static void test_auto_subnet_bans(void)
     int idx = key_index(&k203);
     assert(idx >= 0);
     key_vals[idx] = now + 300 * NANO_TO_SEC;
-    nev = apply_auto_subnet_bans(RANGES, TRUSTED4, SHIELD, BLOCK, GUARD, &cfg, &sample, now, events, 8, &stats);
+    nev = apply_auto_subnet_bans(0, RANGES, TRUSTED4, SHIELD, BLOCK, GUARD, &cfg, &sample, now, events, 8, &stats);
     assert(nev == 1 && stats.installed == 1 && stats.added == 0 && key_vals[idx] == now + 518400ULL * NANO_TO_SEC);
 
     // Disabled config does nothing.
     cfg.auto_subnet_ban_threshold = 0;
-    nev = apply_auto_subnet_bans(RANGES, TRUSTED4, SHIELD, BLOCK, GUARD, &cfg, &sample, now, events, 8, &stats);
+    nev = apply_auto_subnet_bans(0, RANGES, TRUSTED4, SHIELD, BLOCK, GUARD, &cfg, &sample, now, events, 8, &stats);
     assert(nev == 0 && stats.installed == 0 && stats.skipped == 0 && stats.vetoed == 0 && stats.released == 0);
 
     mock_block4_cnt = 0;
@@ -1017,6 +1017,54 @@ static void test_auto_subnet_bans(void)
     mock_range_lpm = 0;
     count = 0;
 }
+
+#ifdef ENABLE_IPV6
+static void fill_prefix6_sample(block_prefix6_entry_t *buf, u32 *pos, const char *ip6_str, u32 n)
+{
+    struct in6_addr a6;
+    assert(inet_pton(AF_INET6, ip6_str, &a6) == 1);
+    for (u32 i = 0; i < n; i++)
+    {
+        memcpy(buf[*pos].prefix, a6.s6_addr, 8);
+        buf[*pos].permanent = 0;
+        (*pos)++;
+    }
+}
+
+static void test_auto_subnet_bans6(void)
+{
+    static config__t cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    set_cfg_defaults(&cfg); // balanced: threshold=16, block_time=518400s
+    cfg.my_ip6s[0] = "2001:db8:1::10";
+    cfg.my_ip6s_cnt = 1;
+
+    count = 0;
+    capacity = MAX_MY_IPS + MAX_MY_IP6S;
+    width = sizeof(lpm_trie_key6_t);
+
+    block_prefix6_entry_t entries6[160];
+    u32 pos = 0;
+    fill_prefix6_sample(entries6, &pos, "2604:a880:400:d0::1", 15); // below threshold
+    fill_prefix6_sample(entries6, &pos, "2604:a880:400:d1::1", 16); // triggers /64 ban!
+    fill_prefix6_sample(entries6, &pos, "fe80::1", 20);             // vetoed: link-local
+    fill_prefix6_sample(entries6, &pos, "fc00:1::1", 20);           // vetoed: ULA
+    fill_prefix6_sample(entries6, &pos, "2001:db8:1::99", 20);      // vetoed: my_ip6s
+
+    u64 now = 1000000ULL * NANO_TO_SEC;
+    block_prefix_sample_t sample = {.entries6 = entries6, .count = pos};
+    subnet_ban_event_t events[4];
+    subnet_ban_stats_t stats = {0};
+    // RANGES mock stores keys[0..count] of `width` bytes; pass TRUSTED6/SHIELD6 empty, block_fd=-1.
+    int nev = apply_auto_subnet_bans(1, RANGES, TRUSTED6, -1, -1, -1, &cfg, &sample, now, events, 4, &stats);
+    assert(nev == 1 && stats.installed == 1 && stats.added == 1 && stats.vetoed == 3);
+    assert(events[0].v6 == 1 && events[0].active == 16 && events[0].block_time == 518400);
+    char cidr[64];
+    assert(format_lpm_cidr(&events[0].key, 1, cidr, sizeof(cidr)) == 0);
+    assert(!strcmp(cidr, "2604:a880:400:d1::/64"));
+    count = 0;
+}
+#endif
 
 int main(void)
 {
@@ -1114,6 +1162,9 @@ int main(void)
     assert(evict_allow_flows(FLOW4, 0, &ip, NULL) != 0 && steps == 3);
     test_mode5_dump();
     test_auto_subnet_bans();
+#ifdef ENABLE_IPV6
+    test_auto_subnet_bans6();
+#endif
     puts("Map regression tests passed.");
     return 0;
 }

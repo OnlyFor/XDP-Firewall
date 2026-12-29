@@ -153,7 +153,7 @@ __noinline int is_non_blockable_src6(const u128 *src_ip6)
 {
     if (!src_ip6) return 1;
     u8 s6_msb = *((const u8 *)src_ip6);
-    if (s6_msb == 0 || s6_msb >= 0xfc)
+    if (is_non_blockable_ipv6_msb(s6_msb))
     {
         return 1;
     }

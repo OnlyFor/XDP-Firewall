@@ -88,7 +88,6 @@ int retire_peer(const peer_maps_t *maps, const void *ip, int revoke_udp, int bes
 // changed/busy, -1 for an unexpected map error.
 int clear_manual_block(const peer_maps_t *maps, const void *ip);
 int collect_block_batch(int block, int guard, int v6, u64 now, block_gc_t *gc);
-int collect_block_batch_sample(int block, int guard, int v6, u64 now, block_gc_t *gc, u32 *prefixes4);
 
 // Optional manual IPv4 (/24) or IPv6 (/64) report. Each IPv4 entry uses bit 0 for permanence.
 // Caller frees entries / entries6 on success. NULL on success means unavailable.
@@ -102,6 +101,9 @@ typedef struct {
     block_prefix6_entry_t *entries6;
     u32 count;
 } block_prefix_sample_t;
+
+int collect_block_batch_sample(int block, int guard, int v6, u64 now, block_gc_t *gc,
+                               u32 *prefixes4, block_prefix6_entry_t *prefixes6);
 
 int collect_blocks(int block, int guard, int v6, u64 now, block_gc_t *gc, block_prefix_sample_t *sample);
 int revoke_blocked_udp(int fd, const void *ip);
@@ -128,22 +130,23 @@ int prune_temp_range_children(int fd, const lpm_key_any_t *parent, int v6);
 
 typedef struct
 {
-    u32 prefix_host; // host-order /24 network address (low 8 bits = 0)
-    u32 active;      // active single-IP bans observed in this /24
-    u32 released;    // covered temporary single-IP bans released from map_block
-    u32 block_time;  // applied duration in seconds
+    lpm_key_any_t key; // canonical LPM key: IPv4 /24 or IPv6 /64
+    int v6;            // 0 = IPv4 /24, 1 = IPv6 /64
+    u32 active;        // active single-IP bans observed in this prefix
+    u32 released;      // covered temporary single-IP bans released from map_block{,6}
+    u32 block_time;    // applied duration in seconds
 } subnet_ban_event_t;
 
 typedef struct
 {
-    u32 installed;   // newly written or extended /24 ranges
-    u32 added;       // newly created /24 ranges (subset of installed, excludes renewals)
+    u32 installed;   // newly written or extended /24 or /64 ranges
+    u32 added;       // newly created ranges (subset of installed, excludes renewals)
     u32 skipped;     // covered by permanent or active (>= 50% TTL) temporary range
     u32 vetoed;      // skipped by safety guardrails (non-blockable / my_ips / trusted / shield)
-    u32 released;    // total covered temporary single-IP bans released from map_block
+    u32 released;    // total covered temporary single-IP bans released from map_block{,6}
 } subnet_ban_stats_t;
 
-int apply_auto_subnet_bans(int ranges_fd, int trusted_fd, int shield_fd,
+int apply_auto_subnet_bans(int v6, int ranges_fd, int trusted_fd, int shield_fd,
                            int block_fd, int guard_fd,
                            const config__t *cfg, block_prefix_sample_t *sample,
                            u64 now, subnet_ban_event_t *events, int max_events,

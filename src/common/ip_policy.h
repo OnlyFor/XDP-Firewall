@@ -24,6 +24,13 @@ static __always_inline int is_non_blockable_ipv4_octets(u8 b0, u8 b1)
            b0 >= 224;                                    // multicast/reserved/broadcast
 }
 
+// Shared by XDP single-IPv6 auto-bans and userspace /64 subnet escalation.
+// Covers ::/8 (unspecified/loopback/IPv4-mapped) and fc00::/6 (ULA, link-local, multicast).
+static __always_inline int is_non_blockable_ipv6_msb(u8 b0)
+{
+    return b0 == 0 || b0 >= 0xfc;
+}
+
 static __always_inline u32 ipv4_mask_be(u8 cidr)
 {
     if (!cidr || cidr > 32) return 0;

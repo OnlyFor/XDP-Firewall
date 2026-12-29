@@ -1617,9 +1617,17 @@ int main(int argc, char *argv[])
     // Retrieve BPF maps.
     int map_stats = maps.stats;
 #ifdef ENABLE_IP_RANGE_DROP
-    int map_allow_ip = get_map_fd(prog, PEER_PIN(allow_ip, 0));
+    int map_allow_ip[2] = {
+        get_map_fd(prog, PEER_PIN(allow_ip, 0)),
+#ifdef ENABLE_IPV6
+        get_map_fd(prog, PEER_PIN(allow_ip, 1)),
+#else
+        -1,
+#endif
+    };
     u32 *v4_prefixes = NULL;
-    u32 v4_prefix_cap = 0;
+    block_prefix6_entry_t *v6_prefixes = NULL;
+    u32 prefix_cap[2] = {0};
     u64 last_ranges_active[2] = {restored_ranges[0], restored_ranges[1]};
 #endif
 
@@ -1762,24 +1770,29 @@ int main(int argc, char *argv[])
             if (gc_lock < 0) continue;
             u64 gc_now = get_boot_nano_time();
 #ifdef ENABLE_IP_RANGE_DROP
-            if (!family && !gc[0].cursor)
+            int rfd = family ? maps.ranges6 : maps.ranges;
+            if (!gc[family].cursor)
             {
-                free(v4_prefixes);
-                v4_prefixes = NULL;
-                v4_prefix_cap = 0;
-                if (maps.ranges >= 0 && effective_subnet_ban_cfg(&cfg).threshold > 0 && maps.capacity[0])
+                if (!family) { free(v4_prefixes); v4_prefixes = NULL; }
+                else         { free(v6_prefixes); v6_prefixes = NULL; }
+                prefix_cap[family] = 0;
+                if (rfd >= 0 && effective_subnet_ban_cfg(&cfg).threshold > 0 && maps.capacity[family])
                 {
-                    v4_prefixes = calloc(maps.capacity[0], sizeof(*v4_prefixes));
-                    if (v4_prefixes)
+                    if (!family)
+                        v4_prefixes = calloc(maps.capacity[0], sizeof(*v4_prefixes));
+                    else
+                        v6_prefixes = calloc(maps.capacity[1], sizeof(*v6_prefixes));
+                    if ((!family && v4_prefixes) || (family && v6_prefixes))
                     {
-                        v4_prefix_cap = maps.capacity[0];
-                        gc[0].capacity = v4_prefix_cap;
+                        prefix_cap[family] = maps.capacity[family];
+                        gc[family].capacity = prefix_cap[family];
                     }
                 }
             }
-            int more = (!family && v4_prefixes)
-                           ? collect_block_batch_sample(maps.block[0], maps.guard[0], 0,
-                                                        gc_now, &gc[0], v4_prefixes)
+            int has_buf = family ? (v6_prefixes != NULL) : (v4_prefixes != NULL);
+            int more = has_buf
+                           ? collect_block_batch_sample(maps.block[family], maps.guard[family], family,
+                                                        gc_now, &gc[family], v4_prefixes, v6_prefixes)
                            : collect_block_batch(maps.block[family], maps.guard[family], family,
                                                  gc_now, &gc[family]);
             subnet_ban_event_t sb_events[16];
@@ -1787,25 +1800,29 @@ int main(int argc, char *argv[])
             subnet_ban_stats_t sb_stats = {0};
             if (more == 0 && gc_now)
             {
-                int rfd = family ? maps.ranges6 : maps.ranges;
                 range_gc_t rgc = {0};
                 if (rfd >= 0 && sweep_range_drops(rfd, family, gc_now, &rgc) == 0)
                     last_ranges_active[family] = rgc.active;
-                if (!family && v4_prefixes && maps.ranges >= 0 && gc[0].active <= v4_prefix_cap)
+                if (has_buf && rfd >= 0 && gc[family].active <= prefix_cap[family])
                 {
-                    block_prefix_sample_t sb_sample = {.entries = v4_prefixes, .count = (u32)gc[0].active};
-                    int n = apply_auto_subnet_bans(maps.ranges, maps.trusted[0], map_allow_ip,
-                                                   maps.block[0], maps.guard[0],
+                    block_prefix_sample_t sb_sample = {
+                        .entries = family ? NULL : v4_prefixes,
+                        .entries6 = family ? v6_prefixes : NULL,
+                        .count = (u32)gc[family].active,
+                    };
+                    int n = apply_auto_subnet_bans(family, rfd, maps.trusted[family], map_allow_ip[family],
+                                                   maps.block[family], maps.guard[family],
                                                    &cfg, &sb_sample, gc_now,
                                                    sb_events, (int)(sizeof(sb_events) / sizeof(*sb_events)),
                                                    &sb_stats);
                     if (n > 0) sb_nevents = n;
                     if (sb_stats.added > 0)
-                        last_ranges_active[0] += sb_stats.added;
+                        last_ranges_active[family] += sb_stats.added;
                     if (sb_stats.installed > 0)
                         stats_rollup_add_subnet_bans(sb_stats.installed);
                     if (sb_stats.released > 0)
-                        gc[0].active = gc[0].active > sb_stats.released ? gc[0].active - sb_stats.released : 0;
+                        gc[family].active = gc[family].active > sb_stats.released
+                                                ? gc[family].active - sb_stats.released : 0;
                     if (sb_stats.installed > 0 && cfg.preserve_blocks == 2 && state_dir >= 0)
                     {
                         save_ranges(state_dir, cfg.preserve_blocks, range_maps);
@@ -1815,11 +1832,11 @@ int main(int argc, char *argv[])
                 }
                 stats_rollup_set_ranges_active(last_ranges_active[0] + last_ranges_active[1]);
             }
-            if (!family && more <= 0)
+            if (more <= 0)
             {
-                free(v4_prefixes);
-                v4_prefixes = NULL;
-                v4_prefix_cap = 0;
+                if (!family) { free(v4_prefixes); v4_prefixes = NULL; }
+                else         { free(v6_prefixes); v6_prefixes = NULL; }
+                prefix_cap[family] = 0;
             }
 #else
             int more = collect_block_batch(maps.block[family], maps.guard[family], family,
@@ -1829,21 +1846,26 @@ int main(int argc, char *argv[])
 #ifdef ENABLE_IP_RANGE_DROP
             for (int i = 0; i < sb_nevents; i++)
             {
-                lpm_key_any_t k = {0};
-                k.v4.prefix_len = 24;
-                k.v4.data = htonl(sb_events[i].prefix_host);
                 char cidr[INET6_ADDRSTRLEN + 5];
-                if (format_lpm_cidr(&k, 0, cidr, sizeof(cidr)) == 0)
+                if (format_lpm_cidr(&sb_events[i].key, sb_events[i].v6, cidr, sizeof(cidr)) == 0)
                 {
-                    double density = (double)sb_events[i].active * 100.0 / 256.0;
-                    log_msg(&cfg, 0, 0, "[SUBNET_BAN] %s (active=%u, density=%.1f%%, released=%u) -> %us",
-                            cidr, sb_events[i].active, density, sb_events[i].released, sb_events[i].block_time);
+                    if (!sb_events[i].v6)
+                    {
+                        double density = (double)sb_events[i].active * 100.0 / 256.0;
+                        log_msg(&cfg, 0, 0, "[SUBNET_BAN] %s (active=%u, density=%.1f%%, released=%u) -> %us",
+                                cidr, sb_events[i].active, density, sb_events[i].released, sb_events[i].block_time);
+                    }
+                    else
+                    {
+                        log_msg(&cfg, 0, 0, "[SUBNET_BAN] %s (active=%u, released=%u) -> %us",
+                                cidr, sb_events[i].active, sb_events[i].released, sb_events[i].block_time);
+                    }
                 }
             }
             if (sb_stats.installed > (u32)sb_nevents)
             {
-                log_msg(&cfg, 0, 0, "[SUBNET_BAN] +%u additional /24 subnet(s) escalated in this GC round.",
-                        sb_stats.installed - (u32)sb_nevents);
+                log_msg(&cfg, 0, 0, "[SUBNET_BAN] +%u additional %s subnet(s) escalated in this GC round.",
+                        sb_stats.installed - (u32)sb_nevents, family ? "/64" : "/24");
             }
 #endif
             if (more <= 0)
@@ -2126,6 +2148,8 @@ int main(int argc, char *argv[])
 #ifdef ENABLE_IP_RANGE_DROP
     free(v4_prefixes);
     v4_prefixes = NULL;
+    free(v6_prefixes);
+    v6_prefixes = NULL;
 #endif
 
     if (doing_stats && isatty(STDOUT_FILENO))
