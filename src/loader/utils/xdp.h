@@ -112,9 +112,17 @@ typedef union
     lpm_trie_key6_t v6;
 } lpm_key_any_t;
 
+typedef struct
+{
+    u64 active, permanent, deleted;
+} range_gc_t;
+
 int parse_drop_range_key(const char *text, int *is_v6, lpm_key_any_t *out);
 int has_exact_range_drop(int fd, const lpm_key_any_t *key, int v6);
+int range_drop_covered_by_permanent(int fd, const lpm_key_any_t *key, int v6);
+int edit_range_drop_key_exp(int fd, const lpm_key_any_t *key, u64 expires);
 int edit_range_drop_key(int fd, const lpm_key_any_t *key, int add);
+int sweep_range_drops(int fd, int v6, u64 now, range_gc_t *gc);
 
 int delete_range_drop(int map_range_drop, u32 net, u8 cidr);
 int add_range_drop(int map_range_drop, u32 net, u8 cidr);
@@ -122,14 +130,16 @@ int delete_range6_drop(int map_range_drop6, const u8 net[16], u8 cidr);
 int add_range6_drop(int map_range_drop6, const u8 net[16], u8 cidr);
 typedef struct
 {
-    lpm_trie_key_t *added, *removed;
-    int nadded, nremoved;
+    lpm_trie_key_t *added, *removed, *promoted;
+    u64 *removed_vals, *promoted_vals;
+    int nadded, nremoved, npromoted;
 } range_delta_t;
 
 typedef struct
 {
-    lpm_trie_key6_t *added, *removed;
-    int nadded, nremoved;
+    lpm_trie_key6_t *added, *removed, *promoted;
+    u64 *removed_vals, *promoted_vals;
+    int nadded, nremoved, npromoted;
 } range6_delta_t;
 
 int update_range_drops(int fd, config__t *cfg, range_delta_t *delta);

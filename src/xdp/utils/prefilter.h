@@ -123,12 +123,12 @@ static __always_inline int prefilter_block_map(
     int range_hit = 0;
     if (iph)
     {
-        range_hit = check_ip_range_drop(iph->saddr);
+        range_hit = check_ip_range_drop(iph->saddr, now);
     }
 #ifdef ENABLE_IPV6
     else
     {
-        range_hit = check_ip6_range_drop(src_ip6);
+        range_hit = check_ip6_range_drop(src_ip6, now);
     }
 #endif
     if (range_hit)

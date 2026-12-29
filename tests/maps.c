@@ -14,6 +14,7 @@ enum { LOCAL = 1, ENABLED, FLOW4, FLOW6, SHIELD, BLOCK, POLICY, SHIELD6, BLOCK6,
 static u32 owner;
 static int guard_error;
 static unsigned char keys[MAX_MY_IPS + MAX_MY_IP6S][sizeof(lpm_trie_key6_t)];
+static u64 key_vals[MAX_MY_IPS + MAX_MY_IP6S];
 static int width, capacity, count, fail_at;
 static int fail_errno = EPERM, fail_undo;
 
@@ -92,7 +93,7 @@ int bpf_obj_get_info_by_fd(int fd, void *data, __u32 *len)
     {
         info->type = BPF_MAP_TYPE_LPM_TRIE;
         info->key_size = (fd == RANGES6 || fd == TRUSTED6) ? sizeof(lpm_trie_key6_t) : sizeof(lpm_trie_key_t);
-        info->value_size = sizeof(u8);
+        info->value_size = (fd == RANGES || fd == RANGES6) ? sizeof(u64) : sizeof(u8);
         info->max_entries = (fd == RANGES || fd == RANGES6) ? MAX_IP_RANGES : MAX_FILTERS * 2;
         return 0;
     }
@@ -242,7 +243,14 @@ int bpf_map_lookup_elem(int fd, const void *key, void *value)
         return 0;
     }
     if (fd == BLOCK6) fd = BLOCK;
-    if (fd == RANGES || fd == RANGES6 || fd == TRUSTED4 || fd == TRUSTED6)
+    if (fd == RANGES || fd == RANGES6)
+    {
+        int idx = key_index(key);
+        if (idx < 0) return fail(ENOENT);
+        *(u64 *)value = key_vals[idx];
+        return 0;
+    }
+    if (fd == TRUSTED4 || fd == TRUSTED6)
     {
         *(u8 *)value = 1;
         return 0;
@@ -292,9 +300,19 @@ int bpf_map_update_elem(int fd, const void *key, const void *value, __u64 flags)
         enabled = *(const u32 *)value;
         return 0;
     }
-    assert((fd == LOCAL || fd == RANGES) && count < capacity && key_index(key) == -1);
+    assert((fd == LOCAL || fd == RANGES) && count <= capacity);
+    int idx = key_index(key);
+    if (idx >= 0)
+    {
+        assert(fd == RANGES);
+        key_vals[idx] = *(const u64 *)value;
+        return 0;
+    }
+    assert(count < capacity);
     if (fd == LOCAL) assert(*(const u8 *)value == 1);
-    memcpy(keys[count++], key, width);
+    memcpy(keys[count], key, width);
+    key_vals[count] = fd == RANGES ? *(const u64 *)value : 1;
+    count++;
     return 0;
 }
 
@@ -331,7 +349,11 @@ int bpf_map_delete_elem(int fd, const void *key)
         if (idx < 0 && fd == RANGES) return fail(ENOENT);
         assert(idx >= 0);
         --count;
-        if (idx != count) memcpy(keys[idx], keys[count], width);
+        if (idx != count)
+        {
+            memcpy(keys[idx], keys[count], width);
+            key_vals[idx] = key_vals[count];
+        }
         return 0;
     }
     if (unban)
@@ -461,8 +483,41 @@ static void test_ranges(void)
     assert(key_index(&parent) == -1 && key_index(&child) >= 0);
     cfg.drop_ranges[0] = cfg.drop_ranges[2] = NULL;
     assert(!sync_ranges(&cfg) && !count);
+
+    // Temporary (val > 0) ranges survive SIGHUP reload unless promoted to permanent
+    // or covered by a newly installed permanent parent prefix.
+    lpm_key_any_t tmp_keep = {.v4 = {.prefix_len = 24, .data = inet_addr("203.0.113.0")}};
+    lpm_key_any_t tmp_promo = {.v4 = {.prefix_len = 24, .data = inet_addr("198.51.100.0")}};
+    lpm_key_any_t tmp_child = {.v4 = {.prefix_len = 24, .data = inet_addr("192.0.2.0")}};
+    assert(!edit_range_drop_key_exp(RANGES, &tmp_keep, 5000));
+    assert(!edit_range_drop_key_exp(RANGES, &tmp_promo, 6000));
+    assert(!edit_range_drop_key_exp(RANGES, &tmp_child, 7000));
+    assert(count == 3);
+    char *static_reload[2] = {"198.51.100.0/24", "192.0.0.0/16"};
+    cfg.drop_ranges = static_reload;
+    cfg.drop_ranges_cnt = 2;
+    assert(!update_range_drops(RANGES, &cfg, &delta));
+    // tmp_keep survives with 5000, tmp_promo promoted to 0, tmp_child pruned under /16.
+    assert(count == 3);
+    assert(key_index(&tmp_keep.v4) >= 0 && key_vals[key_index(&tmp_keep.v4)] == 5000);
+    assert(key_index(&tmp_promo.v4) >= 0 && key_vals[key_index(&tmp_promo.v4)] == 0);
+    assert(key_index(&tmp_child.v4) == -1);
+    // Rollback restores exact previous values (including pruned child and promoted temp).
+    assert(!finish_range_drops(RANGES, &delta, 1) && count == 3);
+    assert(key_vals[key_index(&tmp_promo.v4)] == 6000);
+    assert(key_index(&tmp_child.v4) >= 0 && key_vals[key_index(&tmp_child.v4)] == 7000);
+
+    // Commit reload and verify sweep_range_drops removes expired temporary entries only.
+    assert(!sync_ranges(&cfg) && count == 3);
+    range_gc_t rgc = {0};
+    assert(!sweep_range_drops(RANGES, 0, 4999, &rgc) && rgc.active == 3 && rgc.permanent == 2 && rgc.deleted == 0);
+    assert(!sweep_range_drops(RANGES, 0, 5001, &rgc) && rgc.active == 2 && rgc.permanent == 2 && rgc.deleted == 1);
+    assert(key_index(&tmp_keep.v4) == -1 && count == 2);
+
+    // Clean up for subsequent tests.
     cfg.drop_ranges = NULL;
     cfg.drop_ranges_cnt = 0;
+    assert(!sync_ranges(&cfg) && !count);
 
     // A retry must not report success after failing to remove stale trust.
     set_cfg_defaults(&cfg);
@@ -677,6 +732,7 @@ static void test_mode5_dump(void)
     width = sizeof(lpm_trie_key_t);
     lpm_trie_key_t r4 = {.prefix_len = 24, .data = inet_addr("203.0.113.0")};
     memcpy(keys[0], &r4, sizeof(r4));
+    key_vals[0] = 0;
     deleted = 0;
     sample_capacity = 4;
     sample_batches = 1;

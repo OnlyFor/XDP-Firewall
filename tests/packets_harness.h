@@ -338,9 +338,9 @@ static udp_admission_t *udp_source(const void *map, const void *key, int create)
 #endif
 
 #ifdef ENABLE_IP_RANGE_DROP
-static u8 *mock_range;
+static u64 *mock_range;
 #ifdef ENABLE_IPV6
-static u8 *mock_range6;
+static u64 *mock_range6;
 #endif
 #endif
 #ifdef ENABLE_FILTERS

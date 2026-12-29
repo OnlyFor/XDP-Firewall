@@ -321,8 +321,10 @@ void parse_cli(cli_t* cli, int argc, char* argv[])
 #ifndef ENABLE_IPV6
     if (cli->v6) cli_invalid("--v6");
 #endif
-    if ((has_expires && cli->mode != 2) || (filter_option && cli->mode != 0))
+    if ((has_expires && cli->mode != 1 && cli->mode != 2) || (filter_option && cli->mode != 0))
         cli_invalid("--mode");
+    if (cli->mode == 1 && cli->expires > 0 && cli->save)
+        cli_invalid("--expires > 0 cannot be combined with --save in mode 1");
     if (cli->mode == 0)
     {
         if (cli->idx && cli->action < 0) cli_invalid("--idx replaces the entire rule and requires --action");

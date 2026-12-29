@@ -143,8 +143,21 @@ static __always_inline const u8 *lpm4_lookup_u8(void *map, u32 ip)
     return bpf_map_lookup_elem(map, &key);
 }
 
+static __always_inline const volatile u64 *lpm4_lookup_u64(void *map, u32 ip)
+{
+    lpm_trie_key_t key = {.prefix_len = 32, .data = ip};
+    return bpf_map_lookup_elem(map, &key);
+}
+
 #ifdef ENABLE_IPV6
 static __always_inline const u8 *lpm6_lookup_u8(void *map, const u128 *ip6)
+{
+    lpm_trie_key6_t key = {.prefix_len = 128};
+    __builtin_memcpy(key.data, ip6, sizeof(key.data));
+    return bpf_map_lookup_elem(map, &key);
+}
+
+static __always_inline const volatile u64 *lpm6_lookup_u64(void *map, const u128 *ip6)
 {
     lpm_trie_key6_t key = {.prefix_len = 128};
     __builtin_memcpy(key.data, ip6, sizeof(key.data));
@@ -153,9 +166,9 @@ static __always_inline const u8 *lpm6_lookup_u8(void *map, const u128 *ip6)
 #endif
 
 #ifdef ENABLE_IP_RANGE_DROP
-static __always_inline int check_ip_range_drop(u32 ip);
+static __always_inline int check_ip_range_drop(u32 ip, u64 now);
 #ifdef ENABLE_IPV6
-__noinline int check_ip6_range_drop(const u128 *src_ip6);
+__noinline int check_ip6_range_drop(const u128 *src_ip6, u64 now);
 #endif
 #endif
 

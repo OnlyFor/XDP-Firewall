@@ -1490,7 +1490,7 @@ int main(void)
         ndp_pkt[ndp_len - 1] ^= 1;
         memcpy(ndp_pkt + sizeof(struct ethhdr) + sizeof(struct ipv6hdr) + 8, my_v6, sizeof(my_v6));
         xdp_rodata_cfg.my_ip6_overflow = 0;
-        u8 range6_val = 1;
+        u64 range6_val = 0;
         mock_range6 = &range6_val;
         blocked = 1;
         expires = mock_time_ns + 60ULL * NANO_TO_SEC;
@@ -1502,6 +1502,18 @@ int main(void)
         assert(run(ndp_pkt, ndp_len) == XDP_DROP);
         assert(counters.cnt[XDP_REASON_DROP_BLOCK_MAP] == prev_blk_ndp + 1);
         blocked = 0;
+        // Permanent (0) and active (> now) IPv6 range drop entries drop as IP_RANGE; expired entries pass Stage 2.
+        u64 prev_range6 = counters.cnt[XDP_REASON_DROP_IP_RANGE];
+        assert(run(ndp_pkt, ndp_len) == XDP_DROP);
+        assert(counters.cnt[XDP_REASON_DROP_IP_RANGE] == prev_range6 + 1);
+        range6_val = mock_time_ns + 60ULL * NANO_TO_SEC;
+        assert(run(ndp_pkt, ndp_len) == XDP_DROP);
+        assert(counters.cnt[XDP_REASON_DROP_IP_RANGE] == prev_range6 + 2);
+        range6_val = mock_time_ns - 1;
+        u64 prev_icmp6_inv = counters.cnt[XDP_REASON_DROP_ICMP6_INVALID];
+        assert(run(ndp_pkt, ndp_len) == XDP_DROP);
+        assert(counters.cnt[XDP_REASON_DROP_IP_RANGE] == prev_range6 + 2);
+        assert(counters.cnt[XDP_REASON_DROP_ICMP6_INVALID] == prev_icmp6_inv + 1);
         mock_range6 = NULL;
 
         filter = (filter_t){0};

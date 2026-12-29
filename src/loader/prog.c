@@ -533,10 +533,10 @@ static int prepare_policy(struct xdp_program *prog, policy_maps_t *m, const conf
     m->ranges = -1;
     m->ranges6 = -1;
 #ifdef ENABLE_IP_RANGE_DROP
-    m->ranges = prepare_map(prog, PEER_PIN(range_drop, 0), BPF_MAP_TYPE_LPM_TRIE, sizeof(lpm_trie_key_t), sizeof(u8), MAX_IP_RANGES);
+    m->ranges = prepare_map(prog, PEER_PIN(range_drop, 0), BPF_MAP_TYPE_LPM_TRIE, sizeof(lpm_trie_key_t), sizeof(u64), MAX_IP_RANGES);
     if (m->ranges < 0) return -1;
 #ifdef ENABLE_IPV6
-    m->ranges6 = prepare_map(prog, PEER_PIN(range_drop, 1), BPF_MAP_TYPE_LPM_TRIE, sizeof(lpm_trie_key6_t), sizeof(u8), MAX_IP_RANGES);
+    m->ranges6 = prepare_map(prog, PEER_PIN(range_drop, 1), BPF_MAP_TYPE_LPM_TRIE, sizeof(lpm_trie_key6_t), sizeof(u64), MAX_IP_RANGES);
     if (m->ranges6 < 0) return -1;
 #endif
 #endif
@@ -1723,8 +1723,16 @@ int main(int argc, char *argv[])
             collect_at[family] = now_ms + (pressure[family] ? BLOCK_GC_BUSY_BATCH_MS : BLOCK_GC_BATCH_MS);
             int gc_lock = try_lock_policy();
             if (gc_lock < 0) continue;
+            u64 gc_now = get_boot_nano_time();
             int more = collect_block_batch(maps.block[family], maps.guard[family], family,
-                                           get_boot_nano_time(), &gc[family]);
+                                           gc_now, &gc[family]);
+#ifdef ENABLE_IP_RANGE_DROP
+            if (more == 0 && gc_now)
+            {
+                int rfd = family ? maps.ranges6 : maps.ranges;
+                if (rfd >= 0) sweep_range_drops(rfd, family, gc_now, NULL);
+            }
+#endif
             close(gc_lock);
             if (more <= 0)
             {

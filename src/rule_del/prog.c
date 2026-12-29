@@ -478,6 +478,88 @@ static int dump_lpm_map(const char *name, int v6, int max_entries)
     return ret;
 }
 
+#ifdef ENABLE_IP_RANGE_DROP
+static int dump_range_drop_map(const char *name, int v6, u64 now, u32 limit)
+{
+    int fd = get_map_fd_pin(XDP_MAP_PIN_DIR, name);
+    if (fd < 0)
+    {
+        if (errno == ENOENT)
+        {
+            printf("  [%s] not pinned\n", name);
+            return 0;
+        }
+        return -1;
+    }
+
+    lpm_key_any_t prev, cur;
+    u64 active = 0, permanent = 0;
+    u32 shown = 0;
+    int ret = 0;
+    for (int i = 0; i <= MAX_IP_RANGES; i++)
+    {
+        if (bpf_map_get_next_key(fd, i ? &prev : NULL, &cur) != 0)
+        {
+            if (errno != ENOENT) ret = -1;
+            break;
+        }
+        prev = cur;
+        u64 val = 0;
+        if (bpf_map_lookup_elem(fd, &cur, &val) != 0)
+        {
+            if (errno != ENOENT) { ret = -1; break; }
+            continue;
+        }
+        if (val != 0 && now > val) continue;
+        active++;
+        if (val == 0) permanent++;
+        if (shown < limit)
+        {
+            if (shown == 0)
+            {
+                printf("  [%s] active entries (up to %u shown):\n", name, limit);
+                printf("    %-44s %s\n", "CIDR", "Remaining");
+            }
+            char ip_buf[INET6_ADDRSTRLEN];
+            char cidr_buf[INET6_ADDRSTRLEN + 8];
+            char rem_buf[32];
+            const void *addr = v6 ? (const void *)cur.v6.data : (const void *)&cur.v4.data;
+            u32 plen = v6 ? cur.v6.prefix_len : cur.v4.prefix_len;
+            if (!inet_ntop(v6 ? AF_INET6 : AF_INET, addr, ip_buf, sizeof(ip_buf)))
+                strcpy(ip_buf, v6 ? "::" : "0.0.0.0");
+            snprintf(cidr_buf, sizeof(cidr_buf), "%s/%u", ip_buf, plen);
+            format_ban_remaining(val, now, rem_buf, sizeof(rem_buf));
+            printf("    %-44s %s\n", cidr_buf, rem_buf);
+            shown++;
+        }
+    }
+    if (!ret)
+    {
+        if (active == 0)
+            printf("  [%s] entries: 0\n", name);
+        else
+            printf("  [%s] total active: %llu (permanent: %llu, showing %u)\n",
+                   name, (unsigned long long)active, (unsigned long long)permanent, shown);
+    }
+    close(fd);
+    return ret;
+}
+
+static int sweep_pinned_range_map(const char *name, int v6, u64 now)
+{
+    int fd = get_map_fd_pin(XDP_MAP_PIN_DIR, name);
+    if (fd < 0) return errno == ENOENT ? 0 : -1;
+    range_gc_t gc = {0};
+    int rc = sweep_range_drops(fd, v6, now, &gc);
+    close(fd);
+    if (!rc)
+        printf("  [%s] active: %llu/%d | permanent: %llu | expired_del: %llu\n",
+               name, (unsigned long long)gc.active, MAX_IP_RANGES,
+               (unsigned long long)gc.permanent, (unsigned long long)gc.deleted);
+    return rc;
+}
+#endif
+
 int main(int argc, char *argv[])
 {
     int ret;
@@ -760,6 +842,12 @@ int main(int argc, char *argv[])
 #ifdef ENABLE_IPV6
         if (!ret) ret = maintain_family(1, now, generation, NULL, cli.prefix_stats ? &sample6 : NULL);
 #endif
+#ifdef ENABLE_IP_RANGE_DROP
+        if (!ret) ret = sweep_pinned_range_map(PEER_PIN(range_drop, 0), 0, now);
+#ifdef ENABLE_IPV6
+        if (!ret) ret = sweep_pinned_range_map(PEER_PIN(range_drop, 1), 1, now);
+#endif
+#endif
         // The report owns a private copy. Never hold up policy writers while sorting it.
         close(policy_lock);
         if (!ret && cli.prefix_stats)
@@ -806,9 +894,9 @@ int main(int argc, char *argv[])
         if (dump_active_bans(1, now, limit)) return EXIT_FAILURE;
 #endif
 #ifdef ENABLE_IP_RANGE_DROP
-        if (dump_lpm_map("map_range_drop", 0, MAX_IP_RANGES)) return EXIT_FAILURE;
+        if (dump_range_drop_map("map_range_drop", 0, now, limit)) return EXIT_FAILURE;
 #ifdef ENABLE_IPV6
-        if (dump_lpm_map("map_range_drop6", 1, MAX_IP_RANGES)) return EXIT_FAILURE;
+        if (dump_range_drop_map("map_range_drop6", 1, now, limit)) return EXIT_FAILURE;
 #endif
 #endif
 #ifdef ENABLE_FILTERS

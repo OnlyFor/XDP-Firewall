@@ -342,9 +342,37 @@ int main(int argc, char *argv[])
             return EXIT_FAILURE;
         }
 
+        u64 deadline = 0;
+        if (cli.expires > 0)
+        {
+            u64 now = get_boot_nano_time();
+            if (!now)
+            {
+                close(map_range_drop);
+                return EXIT_FAILURE;
+            }
+            int covered = range_drop_covered_by_permanent(map_range_drop, &range_key, is_v6);
+            if (covered < 0)
+            {
+                fprintf(stderr, "Error inspecting existing IP range drops (%d).\n", covered);
+                close(map_range_drop);
+                return EXIT_FAILURE;
+            }
+            if (covered > 0)
+            {
+                printf("Range '%s' is already covered by a permanent prefix; skipping temporary entry.\n", cli.ip);
+                close(map_range_drop);
+                printf("Success! Exiting.\n");
+                return EXIT_SUCCESS;
+            }
+            u64 span = (u64)cli.expires > UINT64_MAX / 1000000000ULL
+                ? UINT64_MAX - now : (u64)cli.expires * 1000000000ULL;
+            deadline = span > UINT64_MAX - now ? UINT64_MAX : now + span;
+        }
+
         // Saving an existing live-only prefix must leave it intact on failure.
         int existed = cli.save ? has_exact_range_drop(map_range_drop, &range_key, is_v6) : 0;
-        if (existed < 0 || (!existed && (ret = edit_range_drop_key(map_range_drop, &range_key, 1)) != 0))
+        if (existed < 0 || (!existed && (ret = edit_range_drop_key_exp(map_range_drop, &range_key, deadline)) != 0))
         {
             abort_cfg_save(&staged_cfg);
             fprintf(stderr, "Error checking or adding range to BPF map (%d).\n", existed < 0 ? existed : ret);
@@ -352,7 +380,7 @@ int main(int argc, char *argv[])
             return EXIT_FAILURE;
         }
 
-        if (!had_save)
+        if (!had_save && cli.expires == 0)
         {
             fprintf(stderr, "[WARNING] Updated live ip_drop_ranges without -s/--save; "
                             "next reload or restart will restore entries from '%s'.\n", cli.cfg_file);
@@ -375,7 +403,10 @@ int main(int argc, char *argv[])
             cli.save = 0;
         }
         close(map_range_drop);
-        printf("Added IP range '%s' to IP range drop map...\n", cli.ip);
+        if (cli.expires > 0)
+            printf("Added temporary IP range '%s' for %lld seconds.\n", cli.ip, cli.expires);
+        else
+            printf("Added IP range '%s' to IP range drop map...\n", cli.ip);
 
     }
     // Handle block map mode.

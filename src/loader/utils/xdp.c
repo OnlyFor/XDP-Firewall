@@ -1052,12 +1052,12 @@ int get_map_fd_pin(const char* pin_dir, const char* map_name)
     else if (!strcmp(map_name, PEER_PIN(range_drop, 0)))
     {
         if (info.type != BPF_MAP_TYPE_LPM_TRIE || info.key_size != sizeof(lpm_trie_key_t) ||
-            info.value_size != sizeof(u8)) goto invalid;
+            info.value_size != sizeof(u64)) goto invalid;
     }
     else if (!strcmp(map_name, PEER_PIN(range_drop, 1)))
     {
         if (info.type != BPF_MAP_TYPE_LPM_TRIE || info.key_size != sizeof(lpm_trie_key6_t) ||
-            info.value_size != sizeof(u8)) goto invalid;
+            info.value_size != sizeof(u64)) goto invalid;
     }
     else if (!strcmp(map_name, PEER_PIN(trusted_ip, 0)))
     {
@@ -1540,7 +1540,7 @@ int add_range_drop(int map_range_drop, u32 net, u8 cidr)
     key.prefix_len = cidr;
     key.data = start;
 
-    u8 val = 1;
+    u64 val = 0;
 
     return bpf_map_update_elem(map_range_drop, &key, &val, BPF_ANY);
 }
@@ -1568,7 +1568,7 @@ int add_range6_drop(int map_range_drop6, const u8 net[16], u8 cidr)
     memcpy(key.data, net, sizeof(key.data));
     ipv6_mask_prefix(key.data, cidr);
 
-    u8 val = 1;
+    u64 val = 0;
     return bpf_map_update_elem(map_range_drop6, &key, &val, BPF_ANY);
 }
 
@@ -1601,7 +1601,7 @@ int parse_drop_range_key(const char *text, int *is_v6, lpm_key_any_t *out)
 // LPM lookup can return an ancestor. Only an exact key predates this CLI add.
 int has_exact_range_drop(int fd, const lpm_key_any_t *key, int v6)
 {
-    u8 value;
+    u64 value;
     if (bpf_map_lookup_elem(fd, key, &value))
         return errno == ENOENT ? 0 : -errno;
 
@@ -1617,15 +1617,102 @@ int has_exact_range_drop(int fd, const lpm_key_any_t *key, int v6)
     return -EAGAIN;
 }
 
+static int lpm_prefix_covers(const void *parent, const void *child, int v6)
+{
+    if (v6)
+    {
+        const lpm_trie_key6_t *p = parent, *c = child;
+        if (p->prefix_len > c->prefix_len) return 0;
+        u32 bytes = p->prefix_len / 8;
+        if (bytes && memcmp(p->data, c->data, bytes) != 0) return 0;
+        u32 rem = p->prefix_len % 8;
+        if (rem)
+        {
+            u8 mask = (u8)(0xFFU << (8 - rem));
+            if ((p->data[bytes] & mask) != (c->data[bytes] & mask)) return 0;
+        }
+        return 1;
+    }
+    const lpm_trie_key_t *p = parent, *c = child;
+    if (p->prefix_len > c->prefix_len) return 0;
+    return (c->data & ipv4_mask_be(p->prefix_len)) == p->data;
+}
+
+// Check whether key is already covered by a permanent (val == 0) ancestor prefix.
+// Inserting a shorter-lived child under a permanent parent would shadow the parent once expired.
+int range_drop_covered_by_permanent(int fd, const lpm_key_any_t *key, int v6)
+{
+    if (!key) return -EINVAL;
+    size_t size = v6 ? sizeof(key->v6) : sizeof(key->v4);
+    lpm_key_any_t prev, cur;
+    for (int i = 0; i <= MAX_IP_RANGES; i++)
+    {
+        if (bpf_map_get_next_key(fd, i ? &prev : NULL, &cur))
+            return errno == ENOENT ? 0 : -errno;
+        prev = cur;
+        u64 val = 0;
+        if (bpf_map_lookup_elem(fd, &cur, &val) != 0)
+        {
+            if (errno == ENOENT) continue;
+            return -errno;
+        }
+        if (val == 0 && memcmp(&cur, key, size) != 0 && lpm_prefix_covers(&cur, key, v6))
+            return 1;
+    }
+    return -EAGAIN;
+}
+
+int edit_range_drop_key_exp(int fd, const lpm_key_any_t *key, u64 expires)
+{
+    if (!key) return -1;
+    return bpf_map_update_elem(fd, key, &expires, BPF_ANY);
+}
+
 int edit_range_drop_key(int fd, const lpm_key_any_t *key, int add)
 {
     if (!key) return -1;
-    if (add)
-    {
-        u8 val = 1;
-        return bpf_map_update_elem(fd, key, &val, BPF_ANY);
-    }
+    if (add) return edit_range_drop_key_exp(fd, key, 0);
     return bpf_map_delete_elem(fd, key);
+}
+
+int sweep_range_drops(int fd, int v6, u64 now, range_gc_t *gc)
+{
+    (void)v6;
+    if (fd < 0) return 0;
+    if (gc) *gc = (range_gc_t){0};
+    lpm_key_any_t prev, cur;
+    int has_prev = 0;
+    for (int i = 0; i <= MAX_IP_RANGES; i++)
+    {
+        if (bpf_map_get_next_key(fd, has_prev ? &prev : NULL, &cur) != 0)
+            return errno == ENOENT ? 0 : -1;
+        prev = cur;
+        has_prev = 1;
+        u64 val = 0;
+        if (bpf_map_lookup_elem(fd, &cur, &val) != 0)
+        {
+            if (errno == ENOENT) continue;
+            return -1;
+        }
+        if (val == 0)
+        {
+            if (gc) { gc->active++; gc->permanent++; }
+        }
+        else if (now > val)
+        {
+            if (bpf_map_delete_elem(fd, &cur) == 0)
+            {
+                if (gc) gc->deleted++;
+            }
+            else if (errno != ENOENT)
+                return -1;
+        }
+        else
+        {
+            if (gc) gc->active++;
+        }
+    }
+    return 0;
 }
 
 // Compare exact canonical keys. LPM lookup alone could match a parent prefix.
@@ -1639,47 +1726,78 @@ static int range6_cmp(const void *a, const void *b)
     return memcmp(a, b, sizeof(lpm_trie_key6_t));
 }
 
-static int finish_lpm_ranges(int fd, void **added_ptr, int *nadded, void **removed_ptr, int *nremoved,
+static int finish_lpm_ranges(int fd, void **added_ptr, int *nadded,
+                             void **removed_ptr, u64 **removed_vals_ptr, int *nremoved,
+                             void **promoted_ptr, u64 **promoted_vals_ptr, int *npromoted,
                              size_t key_size, int rollback)
 {
     int ret = 0;
     u8 *added = *added_ptr;
     u8 *removed = *removed_ptr;
+    u64 *removed_vals = *removed_vals_ptr;
+    u8 *promoted = *promoted_ptr;
+    u64 *promoted_vals = *promoted_vals_ptr;
     if (rollback)
     {
-        u8 one = 1;
         while (*nadded)
             if (undo_insert(fd, added + (size_t)(--(*nadded)) * key_size)) ret = -EIO;
+        while (*npromoted)
+        {
+            int idx = --(*npromoted);
+            const void *k = promoted + (size_t)idx * key_size;
+            u64 v = promoted_vals[idx];
+            int err = bpf_map_update_elem(fd, k, &v, BPF_ANY);
+            if (err && transient_map_error()) err = bpf_map_update_elem(fd, k, &v, BPF_ANY);
+            if (err) ret = -EIO;
+        }
         while (*nremoved)
         {
-            const void *k = removed + (size_t)(--(*nremoved)) * key_size;
-            int err = bpf_map_update_elem(fd, k, &one, BPF_ANY);
-            if (err && transient_map_error()) err = bpf_map_update_elem(fd, k, &one, BPF_ANY);
+            int idx = --(*nremoved);
+            const void *k = removed + (size_t)idx * key_size;
+            u64 v = removed_vals[idx];
+            int err = bpf_map_update_elem(fd, k, &v, BPF_ANY);
+            if (err && transient_map_error()) err = bpf_map_update_elem(fd, k, &v, BPF_ANY);
             if (err) ret = -EIO;
         }
     }
     free(added);
     free(removed);
+    free(removed_vals);
+    free(promoted);
+    free(promoted_vals);
     *added_ptr = NULL;
     *removed_ptr = NULL;
+    *removed_vals_ptr = NULL;
+    *promoted_ptr = NULL;
+    *promoted_vals_ptr = NULL;
     *nadded = 0;
     *nremoved = 0;
+    *npromoted = 0;
     return ret;
 }
 
 static int update_lpm_ranges(int fd, int v6, config__t *cfg,
-                             void **added_ptr, int *nadded, void **removed_ptr, int *nremoved)
+                             void **added_ptr, int *nadded,
+                             void **removed_ptr, u64 **removed_vals_ptr, int *nremoved,
+                             void **promoted_ptr, u64 **promoted_vals_ptr, int *npromoted)
 {
     size_t key_size = v6 ? sizeof(lpm_trie_key6_t) : sizeof(lpm_trie_key_t);
     int (*cmp_fn)(const void *, const void *) = v6 ? range6_cmp : range4_cmp;
     u8 *old = calloc(MAX_IP_RANGES, key_size);
+    u64 *old_vals = calloc(MAX_IP_RANGES, sizeof(u64));
     u8 *want = calloc(MAX_IP_RANGES, key_size);
+    u8 *promoted = calloc(MAX_IP_RANGES, key_size);
+    u64 *promoted_vals = calloc(MAX_IP_RANGES, sizeof(u64));
     int nold = 0, nwant = 0;
     *added_ptr = want;
     *removed_ptr = old;
+    *removed_vals_ptr = old_vals;
+    *promoted_ptr = promoted;
+    *promoted_vals_ptr = promoted_vals;
     *nadded = 0;
     *nremoved = 0;
-    if (!old || !want) goto rollback;
+    *npromoted = 0;
+    if (!old || !old_vals || !want || !promoted || !promoted_vals) goto rollback;
 
     for (int i = 0; cfg->drop_ranges && i < cfg->drop_ranges_cnt; i++)
     {
@@ -1705,27 +1823,86 @@ static int update_lpm_ranges(int fd, int v6, config__t *cfg,
     qsort(old, nold, key_size, cmp_fn);
     qsort(want, nwant, key_size, cmp_fn);
 
-    // Compact the differences in place, never touching a retained prefix.
-    int i = 0, j = 0, remove = 0, add = 0;
+    // Deduplicate sorted static prefixes in place.
+    int uwant = 0;
+    for (int k = 0; k < nwant; k++)
+    {
+        if (uwant == 0 || cmp_fn(want + (size_t)(uwant - 1) * key_size, want + (size_t)k * key_size) != 0)
+        {
+            if (uwant != k) memcpy(want + (size_t)uwant * key_size, want + (size_t)k * key_size, key_size);
+            uwant++;
+        }
+    }
+    nwant = uwant;
+
+    // Fetch exact values for sorted old keys.
+    for (int k = 0; k < nold; k++)
+    {
+        if (bpf_map_lookup_elem(fd, old + (size_t)k * key_size, &old_vals[k]) != 0)
+            old_vals[k] = 0;
+    }
+
+    // Compact differences:
+    // - Static permanent entries (val == 0) not in want are removed.
+    // - Temporary entries (val > 0) not in want are preserved unless covered by a static prefix in want.
+    // - Temporary entries (val > 0) now in want are promoted to permanent (val = 0).
+    // - Entries in want not in old are added as permanent (val = 0).
+    int i = 0, j = 0, remove = 0, add = 0, promote = 0;
     while (i < nold || j < nwant)
     {
         int cmp = i == nold ? 1 : j == nwant ? -1 : cmp_fn(old + (size_t)i * key_size, want + (size_t)j * key_size);
-        if (cmp < 0) memcpy(old + (size_t)(remove++) * key_size, old + (size_t)i * key_size, key_size);
-        if (cmp > 0) memcpy(want + (size_t)(add++) * key_size, want + (size_t)j * key_size, key_size);
-        if (cmp <= 0) i++;
-        if (cmp >= 0)
+        if (cmp < 0)
         {
-            const void *cur = want + (size_t)(j++) * key_size;
-            while (j < nwant && !cmp_fn(want + (size_t)j * key_size, cur)) j++;
+            int should_remove = (old_vals[i] == 0);
+            if (!should_remove)
+            {
+                for (int w = 0; w < nwant; w++)
+                {
+                    if (lpm_prefix_covers(want + (size_t)w * key_size, old + (size_t)i * key_size, v6))
+                    {
+                        should_remove = 1;
+                        break;
+                    }
+                }
+            }
+            if (should_remove)
+            {
+                if (remove != i) memcpy(old + (size_t)remove * key_size, old + (size_t)i * key_size, key_size);
+                old_vals[remove] = old_vals[i];
+                remove++;
+            }
+            i++;
+        }
+        else if (cmp > 0)
+        {
+            if (add != j) memcpy(want + (size_t)add * key_size, want + (size_t)j * key_size, key_size);
+            add++;
+            j++;
+        }
+        else
+        {
+            if (old_vals[i] > 0)
+            {
+                memcpy(promoted + (size_t)promote * key_size, old + (size_t)i * key_size, key_size);
+                promoted_vals[promote] = old_vals[i];
+                promote++;
+            }
+            i++;
+            j++;
         }
     }
 
-    u8 one = 1;
+    u64 zero = 0;
+    for (int p = 0; p < promote; p++)
+    {
+        if (bpf_map_update_elem(fd, promoted + (size_t)p * key_size, &zero, BPF_ANY)) goto rollback;
+        (*npromoted)++;
+    }
     while (*nadded < add || *nremoved < remove)
     {
         if (*nadded < add && nold + *nadded - *nremoved < MAX_IP_RANGES)
         {
-            if (bpf_map_update_elem(fd, want + (size_t)(*nadded) * key_size, &one, BPF_ANY)) goto rollback;
+            if (bpf_map_update_elem(fd, want + (size_t)(*nadded) * key_size, &zero, BPF_ANY)) goto rollback;
             (*nadded)++;
         }
         else
@@ -1734,12 +1911,14 @@ static int update_lpm_ranges(int fd, int v6, config__t *cfg,
             (*nremoved)++;
         }
     }
-    if (!*nadded && !*nremoved)
-        finish_lpm_ranges(fd, added_ptr, nadded, removed_ptr, nremoved, key_size, 0);
+    if (!*nadded && !*nremoved && !*npromoted)
+        finish_lpm_ranges(fd, added_ptr, nadded, removed_ptr, removed_vals_ptr, nremoved,
+                          promoted_ptr, promoted_vals_ptr, npromoted, key_size, 0);
     return 0;
 
 rollback:
-    if (finish_lpm_ranges(fd, added_ptr, nadded, removed_ptr, nremoved, key_size, 1))
+    if (finish_lpm_ranges(fd, added_ptr, nadded, removed_ptr, removed_vals_ptr, nremoved,
+                          promoted_ptr, promoted_vals_ptr, npromoted, key_size, 1))
         return -EUCLEAN;
     return -1;
 }
@@ -1748,37 +1927,45 @@ rollback:
 // publication must restore even temporary CIDRs added by the CLI without -s.
 int finish_range_drops(int fd, range_delta_t *delta, int rollback)
 {
-    void *a = delta->added, *r = delta->removed;
-    int rc = finish_lpm_ranges(fd, &a, &delta->nadded, &r, &delta->nremoved, sizeof(lpm_trie_key_t), rollback);
+    void *a = delta->added, *r = delta->removed, *p = delta->promoted;
+    int rc = finish_lpm_ranges(fd, &a, &delta->nadded, &r, &delta->removed_vals, &delta->nremoved,
+                               &p, &delta->promoted_vals, &delta->npromoted, sizeof(lpm_trie_key_t), rollback);
     delta->added = a;
     delta->removed = r;
+    delta->promoted = p;
     return rc;
 }
 
 int update_range_drops(int fd, config__t *cfg, range_delta_t *delta)
 {
-    void *a = NULL, *r = NULL;
-    int rc = update_lpm_ranges(fd, 0, cfg, &a, &delta->nadded, &r, &delta->nremoved);
+    void *a = NULL, *r = NULL, *p = NULL;
+    int rc = update_lpm_ranges(fd, 0, cfg, &a, &delta->nadded, &r, &delta->removed_vals, &delta->nremoved,
+                               &p, &delta->promoted_vals, &delta->npromoted);
     delta->added = a;
     delta->removed = r;
+    delta->promoted = p;
     return rc;
 }
 
 int finish_range6_drops(int fd, range6_delta_t *delta, int rollback)
 {
-    void *a = delta->added, *r = delta->removed;
-    int rc = finish_lpm_ranges(fd, &a, &delta->nadded, &r, &delta->nremoved, sizeof(lpm_trie_key6_t), rollback);
+    void *a = delta->added, *r = delta->removed, *p = delta->promoted;
+    int rc = finish_lpm_ranges(fd, &a, &delta->nadded, &r, &delta->removed_vals, &delta->nremoved,
+                               &p, &delta->promoted_vals, &delta->npromoted, sizeof(lpm_trie_key6_t), rollback);
     delta->added = a;
     delta->removed = r;
+    delta->promoted = p;
     return rc;
 }
 
 int update_range6_drops(int fd, config__t *cfg, range6_delta_t *delta)
 {
-    void *a = NULL, *r = NULL;
-    int rc = update_lpm_ranges(fd, 1, cfg, &a, &delta->nadded, &r, &delta->nremoved);
+    void *a = NULL, *r = NULL, *p = NULL;
+    int rc = update_lpm_ranges(fd, 1, cfg, &a, &delta->nadded, &r, &delta->removed_vals, &delta->nremoved,
+                               &p, &delta->promoted_vals, &delta->npromoted);
     delta->added = a;
     delta->removed = r;
+    delta->promoted = p;
     return rc;
 }
 
