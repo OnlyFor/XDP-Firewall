@@ -8,6 +8,7 @@
 #include <linux/ipv6.h>
 #include <linux/tcp.h>
 #include <linux/udp.h>
+#include <common/ip_policy.h>
 #define main loader_main
 #include <loader/prog.c>
 #undef main

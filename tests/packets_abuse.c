@@ -1521,6 +1521,26 @@ int main(void)
         assert(abuse_strike_update(&map_abuse, &esc_src, 1, trigger + 250500000ULL) == 10);
         mock_reset_abuse();
 
+        // Zero-weight drains never create or extend a window. Only a new
+        // sub-threshold strike in the second half moves the deadline.
+        assert(!abuse_strike_update(&map_abuse, &esc_src, 0, start));
+        assert(!lookup(&map_abuse, &esc_src));
+        assert(!abuse_strike_update(&map_abuse, &esc_src, 1, start));
+        abuse_state_t *window = lookup(&map_abuse, &esc_src);
+        u64 end = start + 60 * NANO_TO_SEC;
+        assert(window && window->expire == end);
+        assert(!abuse_strike_update(&map_abuse, &esc_src, 1, start + 30 * NANO_TO_SEC));
+        assert(window->expire == end);
+        assert(!abuse_strike_update(&map_abuse, &esc_src, 0, end - 1));
+        assert(window->expire == end);
+        assert(!abuse_strike_update(&map_abuse, &esc_src, 1, end));
+        assert(window->expire == end + 30 * NANO_TO_SEC);
+        assert(abuse_strike_update(&map_abuse, &esc_src, 7, end + 1) == 10);
+        assert(window->expire == end + 30 * NANO_TO_SEC);
+        assert(!abuse_strike_update(&map_abuse, &esc_src, 0, window->expire + 1));
+        assert(window->expire == end + 30 * NANO_TO_SEC && (u16)window->tally == 10);
+        mock_reset_abuse();
+
         // Largest supported window, first strike already at threshold.
         mock_abuse_cfg.window_sec = 4294967;
         assert(abuse_strike_update(&map_abuse, &esc_src, 10, start) == 10);
