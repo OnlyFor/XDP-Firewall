@@ -909,6 +909,13 @@ fail:
     return -1;
 }
 
+// The logical snapshot spans both families. Never rewrite it from a
+// partially unpinned instance or a CLI built for fewer address families.
+static int complete_range_maps(const block_checkpoint_t *cp, const int maps[2])
+{
+    return maps[0] >= 0 && (cp->maps[1] < 0 || maps[1] >= 0);
+}
+
 int finish_checkpoint(block_checkpoint_t *cp)
 {
     if (cp->dir < 0) return 0;
@@ -927,7 +934,7 @@ int finish_checkpoint(block_checkpoint_t *cp)
         }
 #endif
         if (!ret && (rmaps[0] >= 0 || rmaps[1] >= 0))
-            ret = save_ranges(cp->dir, cp->mode, rmaps);
+            ret = complete_range_maps(cp, rmaps) ? save_ranges(cp->dir, cp->mode, rmaps) : -1;
         for (int i = 0; i < 2; i++) if (rmaps[i] >= 0) close(rmaps[i]);
     }
 #endif
@@ -957,8 +964,9 @@ static int pinned_ranges(int fd, const lpm_key_any_t *key, int v6, u64 until, u6
     int rc = -EIO;
     range_store_t s;
 #ifdef ENABLE_IPV6
-    if (maps[!v6] < 0 && (cp.maps[!v6] >= 0 || errno != ENOENT)) goto out;
+    if (maps[!v6] < 0 && errno != ENOENT) goto out;
 #endif
+    if (!complete_range_maps(&cp, maps)) goto out;
     if (init_range_store(&s, cp.dir, cp.mode, maps)) goto out;
     rc = recover_ranges(&s, NULL);
     if (!rc && !edit && key) rc = prepare_static_ranges(&s, NULL, key, v6);

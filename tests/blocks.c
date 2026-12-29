@@ -13,7 +13,9 @@ int get_map_fd_pin(const char *dir, const char *name)
     (void)dir;
     if (!strcmp(name, PEER_PIN(range_drop, 0)) || !strcmp(name, PEER_PIN(range_drop, 1)))
     {
-        errno = range_pin_error ? EIO : ENOENT;
+        if (range_pin_error == 2 && !strcmp(name, PEER_PIN(range_drop, 0)))
+            return open("/dev/null", O_RDONLY);
+        errno = range_pin_error == 1 ? EIO : ENOENT;
         return -1;
     }
     int v6 = !strcmp(name, PEER_PIN(block, 1));
@@ -114,6 +116,12 @@ int parse_drop_range_key(const char *text, int *is_v6, lpm_key_any_t *out)
     if (n >= sizeof(ip)) return -1;
     memcpy(ip, text, n);
     ip[n] = 0;
+    if (strchr(ip, ':'))
+    {
+        *is_v6 = 1;
+        out->v6.prefix_len = (u32)atoi(slash + 1);
+        return inet_pton(AF_INET6, ip, out->v6.data) == 1 ? 0 : -1;
+    }
     struct in_addr a;
     if (inet_pton(AF_INET, ip, &a) != 1) return -1;
     out->v4.prefix_len = (u32)atoi(slash + 1);
@@ -318,6 +326,16 @@ int main(void)
     range_pin_error = 1;
     assert(checkpoint_pins(0));
     assert(!fstatat(dir, "blocks", &current, 0) && original.st_ino == current.st_ino);
+    // A dual-stack owner with only one range pin must not publish half a snapshot.
+    struct anchor anchor;
+    assert(!read_anchor(&anchor));
+    const char body[] = "2001:db8::/64 900\n";
+    assert(!write_snapshot_file(dir, "ranges", "ranges.tmp", &anchor, body, sizeof(body) - 1));
+    range_pin_error = 2;
+    assert(checkpoint_pins(0));
+    assert(unchanged_file(dir, "ranges", &anchor, body, sizeof(body) - 1));
+    assert(!fstatat(dir, "blocks", &current, 0) && original.st_ino == current.st_ino);
+    assert(!unlinkat(dir, "ranges", 0));
     range_pin_error = 0;
     renewal = 400;
 #endif
