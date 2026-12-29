@@ -91,6 +91,8 @@ static lpm_trie_key_t mock_trusted4[4];
 static int mock_trusted4_cnt;
 static struct { u32 ip; shield_value_t val; } mock_shield4[4];
 static int mock_shield4_cnt;
+static struct { u32 ip; u64 until; int deleted; } mock_block4[8];
+static int mock_block4_cnt;
 static int mock_range_lpm;
 
 int bpf_obj_get_info_by_fd(int fd, void *data, __u32 *len)
@@ -226,6 +228,19 @@ int bpf_map_lookup_batch(int fd, void *in, void *out, void *keys, void *values,
         if (in && *(u32 *)in == 7) return fail(ENOENT);
         return 0;
     }
+    if (fd == BLOCK && mock_block4_cnt)
+    {
+        u32 n = 0;
+        for (int i = 0; i < mock_block4_cnt; i++)
+        {
+            if (mock_block4[i].deleted) continue;
+            ((u32 *)keys)[n] = mock_block4[i].ip;
+            ((u64 *)values)[n] = mock_block4[i].until;
+            n++;
+        }
+        *count = n;
+        return fail(ENOENT);
+    }
     if (fd == BLOCK && sample_capacity)
     {
         sample_batches++;
@@ -320,6 +335,18 @@ int bpf_map_lookup_elem(int fd, const void *key, void *value)
         return 0;
     }
     if (fd == SHIELD6) fd = SHIELD;
+    if (fd == BLOCK && mock_block4_cnt)
+    {
+        for (int i = 0; i < mock_block4_cnt; i++)
+        {
+            if (!mock_block4[i].deleted && mock_block4[i].ip == *(const u32 *)key)
+            {
+                *(u64 *)value = mock_block4[i].until;
+                return 0;
+            }
+        }
+        return fail(ENOENT);
+    }
     if (fd == BLOCK && block_error) return fail(block_error);
     if (fd == BLOCK && retained) { *(u64 *)value = retained; return 0; }
     if (fd == BLOCK && !blocked) return fail(ENOENT);
@@ -402,6 +429,18 @@ int bpf_map_delete_elem(int fd, const void *key)
     if (fd == BLOCK || fd == BLOCK6)
     {
         assert(owner == BAN_GUARD_MANUAL || owner == BAN_GUARD_GC);
+        if (fd == BLOCK && mock_block4_cnt)
+        {
+            for (int i = 0; i < mock_block4_cnt; i++)
+            {
+                if (!mock_block4[i].deleted && mock_block4[i].ip == *(const u32 *)key)
+                {
+                    mock_block4[i].deleted = 1;
+                    return 0;
+                }
+            }
+            return fail(ENOENT);
+        }
         if (retained) { retained = 0; return 0; }
     }
     if (fd == RANGES6 || fd == TRUSTED4 || fd == TRUSTED6)
@@ -887,34 +926,48 @@ static void test_auto_subnet_bans(void)
     fill_prefix_sample(entries, &pos, "198.46.134.0", 20); // vetoed: active shield
     fill_prefix_sample(entries, &pos, "198.46.135.0", 18); // triggers ban! (shield expired)
 
+    // Populate mock_block4 to verify covered temporary single-IP release while
+    // preserving permanent bans, longer manual bans, and non-escalated /24s.
+    mock_block4[0] = (typeof(mock_block4[0])){inet_addr("203.0.114.1"), now + 3600ULL * NANO_TO_SEC, 0};     // released
+    mock_block4[1] = (typeof(mock_block4[0])){inet_addr("203.0.114.2"), 0, 0};                               // permanent: kept
+    mock_block4[2] = (typeof(mock_block4[0])){inet_addr("203.0.114.3"), now + 2000000ULL * NANO_TO_SEC, 0};  // > 6d: kept
+    mock_block4[3] = (typeof(mock_block4[0])){inet_addr("198.46.135.9"), now + 86400ULL * NANO_TO_SEC, 0};   // released
+    mock_block4[4] = (typeof(mock_block4[0])){inet_addr("198.46.134.9"), now + 3600ULL * NANO_TO_SEC, 0};    // vetoed /24: kept
+    mock_block4_cnt = 5;
+    owner = 0;
+
     block_prefix_sample_t sample = {.entries = entries, .count = pos};
     subnet_ban_event_t events[8];
     subnet_ban_stats_t stats = {0};
-    int nev = apply_auto_subnet_bans(RANGES, TRUSTED4, SHIELD, &cfg, &sample, now, events, 8, &stats);
+    int nev = apply_auto_subnet_bans(RANGES, TRUSTED4, SHIELD, BLOCK, GUARD, &cfg, &sample, now, events, 8, &stats);
     assert(nev == 2);
     assert(stats.installed == 2);
     assert(stats.skipped == 1);
     assert(stats.vetoed == 6);
-    assert(events[0].active == 18 && events[0].block_time == 86400); // 198.46.135.0/24 (sorted asc)
-    assert(events[1].active == 16 && events[1].block_time == 86400); // 203.0.114.0/24
+    assert(stats.released == 2);
+    assert(events[0].active == 18 && events[0].released == 1 && events[0].block_time == 518400); // 198.46.135.0/24
+    assert(events[1].active == 16 && events[1].released == 1 && events[1].block_time == 518400); // 203.0.114.0/24
+    assert(mock_block4[0].deleted == 1 && mock_block4[1].deleted == 0 && mock_block4[2].deleted == 0);
+    assert(mock_block4[3].deleted == 1 && mock_block4[4].deleted == 0 && owner == 0);
 
     // Anti-churn: re-running 60s later skips both because >= 50% TTL remains.
-    nev = apply_auto_subnet_bans(RANGES, TRUSTED4, SHIELD, &cfg, &sample, now + 60 * NANO_TO_SEC, events, 8, &stats);
-    assert(nev == 0 && stats.installed == 0 && stats.skipped == 3 && stats.vetoed == 6);
+    nev = apply_auto_subnet_bans(RANGES, TRUSTED4, SHIELD, BLOCK, GUARD, &cfg, &sample, now + 60 * NANO_TO_SEC, events, 8, &stats);
+    assert(nev == 0 && stats.installed == 0 && stats.skipped == 3 && stats.vetoed == 6 && stats.released == 0);
 
     // Upgrade short manual temporary ban (< 50% TTL remaining) on 203.0.114.0/24.
     lpm_trie_key_t k203 = {.prefix_len = 24, .data = inet_addr("203.0.114.0")};
     int idx = key_index(&k203);
     assert(idx >= 0);
     key_vals[idx] = now + 300 * NANO_TO_SEC;
-    nev = apply_auto_subnet_bans(RANGES, TRUSTED4, SHIELD, &cfg, &sample, now, events, 8, &stats);
-    assert(nev == 1 && stats.installed == 1 && key_vals[idx] == now + 86400ULL * NANO_TO_SEC);
+    nev = apply_auto_subnet_bans(RANGES, TRUSTED4, SHIELD, BLOCK, GUARD, &cfg, &sample, now, events, 8, &stats);
+    assert(nev == 1 && stats.installed == 1 && key_vals[idx] == now + 518400ULL * NANO_TO_SEC);
 
     // Disabled config does nothing.
     cfg.auto_subnet_ban_threshold = 0;
-    nev = apply_auto_subnet_bans(RANGES, TRUSTED4, SHIELD, &cfg, &sample, now, events, 8, &stats);
-    assert(nev == 0 && stats.installed == 0 && stats.skipped == 0 && stats.vetoed == 0);
+    nev = apply_auto_subnet_bans(RANGES, TRUSTED4, SHIELD, BLOCK, GUARD, &cfg, &sample, now, events, 8, &stats);
+    assert(nev == 0 && stats.installed == 0 && stats.skipped == 0 && stats.vetoed == 0 && stats.released == 0);
 
+    mock_block4_cnt = 0;
     mock_trusted4_cnt = 0;
     mock_shield4_cnt = 0;
     mock_range_lpm = 0;

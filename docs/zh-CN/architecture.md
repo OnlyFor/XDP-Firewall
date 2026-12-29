@@ -231,7 +231,7 @@ Stage 4 将回显与错误/PMTUD 的全局预算分开。Stage 7 执行动态规
 
 ### 自动 IPv4 `/24` 网段封禁升级（纯用户态）
 
-在开启 `ENABLE_IP_RANGE_DROP` 且启用 `auto_subnet_ban_threshold` / `auto_subnet_ban_time`（默认 `-1` 跟随 `abuse_profile`：`relaxed` 24 IP / 6h、`balanced` 16 IP / 24h、`strict` 10 IP / 48h；设为 `0` 关闭）时，守护进程直接复用现有 IPv4 `map_block` GC 扫表（0 BPF 数据面开销）。当一轮完整 IPv4 GC 观测到同一 `/24` 内至少有 `threshold` 个活跃单 IP 封禁时，`apply_auto_subnet_bans()` 会通过 `install_temp_range_drop()` 向 `map_range_drop` 写入临时 `/24` 封禁（`preserve_blocks = 2` 时同步刷新 `ranges` 快照，并输出 `[SUBNET_BAN]` 日志），但以下四重安全护栏任一命中即一票否决：
+在开启 `ENABLE_IP_RANGE_DROP` 且启用 `auto_subnet_ban_threshold` / `auto_subnet_ban_time`（默认 `-1` 跟随 `abuse_profile` 单 IP 阶梯封顶的 `2×`：`relaxed` 24 IP / 12h、`balanced` 16 IP / 6 天、`strict` 10 IP / 14 天；设为 `0` 关闭）时，守护进程直接复用现有 IPv4 `map_block` GC 扫表（0 BPF 数据面开销）。当一轮完整 IPv4 GC 观测到同一 `/24` 内至少有 `threshold` 个活跃单 IP 封禁时，`apply_auto_subnet_bans()` 会通过 `install_temp_range_drop()` 向 `map_range_drop` 写入临时 `/24` 封禁，并在 `map_ban_guard` 保护下自动释放 `map_block` 中已被该 `/24` 完全覆盖的临时单 IP 封禁（`0 < until <= subnet_deadline`，保留永久封禁与更长手动封禁；`preserve_blocks = 2` 时同步刷新 `ranges` 与 `blocks` 快照）并输出 `[SUBNET_BAN]` 日志，但以下四重安全护栏任一命中即一票否决：
 
 1. **不可封禁网段**：RFC 1918 私网（`10/8`、`172.16/12`、`192.168/16`）、CGNAT（`100.64/10`）、环回（`127/8`）、链路本地/云元数据（`169.254/16`）、`0/8` 及组播/保留段（`>= 224/3`）。
 2. **本机地址**：任一配置在 `my_ips` 中的本机地址落在该 `/24` 内。

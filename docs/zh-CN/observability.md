@@ -64,7 +64,7 @@
 | `[UDP_UNCONN_RL <id>:<NAME>]` | 未连接出站 UDP 双窗口确认超 Tier 2 硬限封禁（`OUTBOUND_UDP_UNCONN_BLOCK_IP_*`，默认 `2` 窗口） | 显示 `IP PPS [PPS/BPS limit]` 与实际应用的 `Block Time`（基础 `300s`）。 |
 | `[PORT_SCAN <id>:<NAME>]` | 跨协议端口扫描达阈值（`PORT_SCAN_STRIKES`，默认 600s 内 3 个不同端口） | 显示 `Strikes` 与实际应用的 `Block Time`（基础时长随 `abuse_profile` 联动）。 |
 | `[ABUSE <id>:<NAME>]` | 综合异常积分达到 `abuse_profile` 阈值 | 显示 `Score` 与实际应用的 `Block Time`。注意：由 `sock_ops` 空连达阈值后延迟写表时，日志中的协议/端口为在 Stage 7 实际触发待写入封禁表的**符合条件报文**的信息。 |
-| `[SUBNET_BAN]` | 用户态 IPv4 GC 将高密度 `/24` 自动升级写入 `map_range_drop`（`auto_subnet_ban_threshold`） | 守护进程日志（非 ringbuf）：`[SUBNET_BAN] <cidr> (active=N, density=X.X%) -> <sec>s`。仅在首次写入或剩余时长不足 50% 续期时记录。 |
+| `[SUBNET_BAN]` | 用户态 IPv4 GC 将高密度 `/24` 自动升级写入 `map_range_drop`（`auto_subnet_ban_threshold`） | 守护进程日志（非 ringbuf）：`[SUBNET_BAN] <cidr> (active=N, density=X.X%, released=M) -> <sec>s`。仅在首次写入或剩余时长不足 50% 续期时记录；`released` 为从 `map_block` 自动释放的被覆盖临时单 IP 封禁数。 |
 
 > 所有 ringbuf 事件标签前在任意 `verbose` 值（包括 `verbose = 0`）下均固定带有 `[0]` 前缀；`[1]` 等更高级别前缀仅出现在 `verbose >= req_lvl` 时的常规守护进程 `log_msg(..., req_lvl, ...)` 日志中。
 

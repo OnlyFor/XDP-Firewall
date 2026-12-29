@@ -64,7 +64,7 @@ Event logs are delivered asynchronously via a 256 KiB BPF ring buffer (`map_filt
 | `[UDP_UNCONN_RL <id>:<NAME>]` | Unconnected outbound UDP two-window confirmed Tier 2 hard-limit ban (`OUTBOUND_UDP_UNCONN_BLOCK_IP_*`, default `2` windows) | Shows `IP PPS [PPS/BPS limit]` and actual applied `Block Time` (base `300s`). |
 | `[PORT_SCAN <id>:<NAME>]` | Cross-protocol port-scan threshold reached (`PORT_SCAN_STRIKES`, default `3` distinct ports in `600s`) | Shows `Strikes` and actual applied `Block Time` (base aligned with `abuse_profile`). |
 | `[ABUSE <id>:<NAME>]` | Composite abuse score reached `abuse_profile` threshold | Shows `Score` and actual applied `Block Time`. Note: when triggered by a deferred `sock_ops` empty-close threshold, the logged protocol/port belongs to the **eligible packet** that drained the pending ban in Stage 7. |
-| `[SUBNET_BAN]` | Userspace IPv4 GC auto-escalated a `/24` prefix into `map_range_drop` (`auto_subnet_ban_threshold`) | Daemon log line (not ringbuf): `[SUBNET_BAN] <cidr> (active=N, density=X.X%) -> <sec>s`. Emitted only when newly installed or upgraded (< 50% TTL remaining). |
+| `[SUBNET_BAN]` | Userspace IPv4 GC auto-escalated a `/24` prefix into `map_range_drop` (`auto_subnet_ban_threshold`) | Daemon log line (not ringbuf): `[SUBNET_BAN] <cidr> (active=N, density=X.X%, released=M) -> <sec>s`. Emitted only when newly installed or upgraded (< 50% TTL remaining); `released` counts covered temporary single-IP bans freed from `map_block`. |
 
 > Every ring-buffer event tag is unconditionally prefixed with `[0]` (regardless of `verbose`, including `verbose = 0`). Higher numeric prefixes such as `[1]` appear only on regular daemon `log_msg(..., req_lvl, ...)` lines when `verbose >= req_lvl`.
 

@@ -640,9 +640,9 @@ int parse_cfg(config__t *cfg, const char* data, config_overrides_t* overrides)
     config_lookup_int(&conf, "auto_subnet_ban_time", &cfg->auto_subnet_ban_time);
     if (cfg->auto_subnet_ban_time < -1 ||
         (cfg->auto_subnet_ban_time > 0 && cfg->auto_subnet_ban_time < 60) ||
-        cfg->auto_subnet_ban_time > 604800)
+        cfg->auto_subnet_ban_time > 2592000)
     {
-        fprintf(stderr, "auto_subnet_ban_time must be -1 (auto), 0 (disabled), or 60..604800 (seconds).\n");
+        fprintf(stderr, "auto_subnet_ban_time must be -1 (auto), 0 (disabled), or 60..2592000 (seconds).\n");
         config_destroy(&conf);
         return EXIT_FAILURE;
     }
@@ -1650,13 +1650,22 @@ abuse_cfg_t abuse_cfg_for_profile(int profile)
 subnet_ban_cfg_t effective_subnet_ban_cfg(const config__t *cfg)
 {
     int profile = (cfg && cfg->abuse_profile) ? cfg->abuse_profile : ABUSE_PROFILE;
-    subnet_ban_cfg_t out;
+    int threshold;
     switch (profile)
     {
-        case 1:  out = (subnet_ban_cfg_t){.threshold = 24, .block_time = 21600};  break; // 6h
-        case 3:  out = (subnet_ban_cfg_t){.threshold = 10, .block_time = 172800}; break; // 48h
-        default: out = (subnet_ban_cfg_t){.threshold = 16, .block_time = 86400};  break; // 24h
+        case 1:  threshold = 24; break;
+        case 3:  threshold = 10; break;
+        default: threshold = 16; break;
     }
+    // Default to 2x the profile's single-IP escalation ceiling so absorbing
+    // covered temporary single-IP bans never shortens any automatic ban.
+    abuse_cfg_t acfg = abuse_cfg_for_profile(cfg ? cfg->abuse_profile : 0);
+    u32 max_h = ABUSE_ESCALATE_MAX_HOURS(acfg);
+    u64 auto_sec = max_h ? (u64)max_h * 7200ULL : 172800ULL;
+    if (auto_sec < 60ULL) auto_sec = 60ULL;
+    if (auto_sec > 2592000ULL) auto_sec = 2592000ULL;
+
+    subnet_ban_cfg_t out = {.threshold = threshold, .block_time = (u32)auto_sec};
     if (!cfg) return out;
     if (cfg->auto_subnet_ban_threshold == 0 || cfg->auto_subnet_ban_time == 0)
         return (subnet_ban_cfg_t){0, 0};

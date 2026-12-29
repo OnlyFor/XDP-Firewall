@@ -130,6 +130,7 @@ typedef struct
 {
     u32 prefix_host; // host-order /24 network address (low 8 bits = 0)
     u32 active;      // active single-IP bans observed in this /24
+    u32 released;    // covered temporary single-IP bans released from map_block
     u32 block_time;  // applied duration in seconds
 } subnet_ban_event_t;
 
@@ -138,9 +139,11 @@ typedef struct
     u32 installed;   // newly written or extended /24 ranges
     u32 skipped;     // covered by permanent or active (>= 50% TTL) temporary range
     u32 vetoed;      // skipped by safety guardrails (non-blockable / my_ips / trusted / shield)
+    u32 released;    // total covered temporary single-IP bans released from map_block
 } subnet_ban_stats_t;
 
 int apply_auto_subnet_bans(int ranges_fd, int trusted_fd, int shield_fd,
+                           int block_fd, int guard_fd,
                            const config__t *cfg, block_prefix_sample_t *sample,
                            u64 now, subnet_ban_event_t *events, int max_events,
                            subnet_ban_stats_t *stats_out);

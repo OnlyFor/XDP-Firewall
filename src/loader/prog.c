@@ -1771,12 +1771,17 @@ int main(int argc, char *argv[])
                 {
                     block_prefix_sample_t sb_sample = {.entries = v4_prefixes, .count = (u32)gc[0].active};
                     int n = apply_auto_subnet_bans(maps.ranges, maps.trusted[0], map_allow_ip,
+                                                   maps.block[0], maps.guard[0],
                                                    &cfg, &sb_sample, gc_now,
                                                    sb_events, (int)(sizeof(sb_events) / sizeof(*sb_events)),
                                                    &sb_stats);
                     if (n > 0) sb_nevents = n;
                     if (sb_stats.installed > 0 && cfg.preserve_blocks == 2 && state_dir >= 0)
+                    {
                         save_ranges(state_dir, cfg.preserve_blocks, range_maps);
+                        if (sb_stats.released > 0)
+                            save_blocks(state_dir, cfg.preserve_blocks, maps.block);
+                    }
                 }
             }
             if (!family && more <= 0)
@@ -1800,8 +1805,8 @@ int main(int argc, char *argv[])
                 if (format_lpm_cidr(&k, 0, cidr, sizeof(cidr)) == 0)
                 {
                     double density = (double)sb_events[i].active * 100.0 / 256.0;
-                    log_msg(&cfg, 0, 0, "[SUBNET_BAN] %s (active=%u, density=%.1f%%) -> %us",
-                            cidr, sb_events[i].active, density, sb_events[i].block_time);
+                    log_msg(&cfg, 0, 0, "[SUBNET_BAN] %s (active=%u, density=%.1f%%, released=%u) -> %us",
+                            cidr, sb_events[i].active, density, sb_events[i].released, sb_events[i].block_time);
                 }
             }
             if (sb_stats.installed > (u32)sb_nevents)

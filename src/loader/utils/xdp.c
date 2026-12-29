@@ -2215,10 +2215,36 @@ typedef struct
 {
     u32 prefix_host;
     u32 active;
+    u32 released;
     int vetoed;
+    int installed;
 } subnet_cand_t;
 
+static int remove_covered_block4(int block_fd, int guard_fd, u32 ip_be, u64 subnet_deadline)
+{
+    int acquired = acquire_ban_guard(guard_fd, &ip_be, BAN_GUARD_GC);
+    if (acquired <= 0) return acquired;
+    u64 cur_until = 0;
+    int removed = 0;
+    if (bpf_map_lookup_elem(block_fd, &ip_be, &cur_until) == 0 &&
+        cur_until > 0 && cur_until <= subnet_deadline)
+    {
+        if (bpf_map_delete_elem(block_fd, &ip_be) == 0)
+            removed = 1;
+        else if (errno != ENOENT)
+            removed = -1;
+    }
+    else if (errno != ENOENT && cur_until == 0)
+    {
+        // Permanent or lookup error; leave intact.
+    }
+    if (bpf_map_delete_elem(guard_fd, &ip_be) != 0 && errno != ENOENT)
+        return -1;
+    return removed;
+}
+
 int apply_auto_subnet_bans(int ranges_fd, int trusted_fd, int shield_fd,
+                           int block_fd, int guard_fd,
                            const config__t *cfg, block_prefix_sample_t *sample,
                            u64 now, subnet_ban_event_t *events, int max_events,
                            subnet_ban_stats_t *stats_out)
@@ -2449,14 +2475,7 @@ int apply_auto_subnet_bans(int ranges_fd, int trusted_fd, int shield_fd,
         if (rc == 1)
         {
             stats.installed++;
-            if (events && nevents < max_events)
-            {
-                events[nevents++] = (subnet_ban_event_t){
-                    .prefix_host = cands[i].prefix_host,
-                    .active = cands[i].active,
-                    .block_time = sb.block_time,
-                };
-            }
+            cands[i].installed = 1;
         }
         else if (rc == 0)
         {
@@ -2467,6 +2486,58 @@ int apply_auto_subnet_bans(int ranges_fd, int trusted_fd, int shield_fd,
             if (rc == -ENOSPC || rc == -E2BIG) break;
             ret = rc;
             break;
+        }
+    }
+
+    // Release redundant temporary single-IP bans in map_block now fully covered
+    // by the newly installed /24 range ban(s). Permanent bans (until == 0) and
+    // longer manual bans (until > deadline) are preserved untouched.
+    if (!ret && stats.installed > 0 && block_fd >= 0 && guard_fd >= 0)
+    {
+        struct bpf_map_info info = {0};
+        u32 ilen = sizeof(info);
+        u64 max_batches = (!bpf_obj_get_info_by_fd(block_fd, &info, &ilen) && info.max_entries)
+                              ? (u64)info.max_entries + 1 : 1024;
+        u32 cursor = 0;
+        for (u64 step = 0; step < max_batches; step++)
+        {
+            block_batch_t batch;
+            int more = read_block_batch(block_fd, cursor, &batch);
+            if (more < 0) break;
+            for (u32 j = 0; j < batch.count; j++)
+            {
+                u64 until = batch.deadlines[j];
+                if (!until || until > deadline) continue;
+                u32 ip_be = batch.keys.v4[j];
+                u32 p = ntohl(ip_be) & 0xffffff00u;
+                for (size_t i = 0; i < ncands; i++)
+                {
+                    if (!cands[i].installed || cands[i].prefix_host != p) continue;
+                    int r = remove_covered_block4(block_fd, guard_fd, ip_be, deadline);
+                    if (r == 1)
+                    {
+                        cands[i].released++;
+                        stats.released++;
+                    }
+                    break;
+                }
+            }
+            if (!more) break;
+            cursor = batch.next;
+        }
+    }
+
+    for (size_t i = 0; !ret && i < ncands; i++)
+    {
+        if (!cands[i].installed) continue;
+        if (events && nevents < max_events)
+        {
+            events[nevents++] = (subnet_ban_event_t){
+                .prefix_host = cands[i].prefix_host,
+                .active = cands[i].active,
+                .released = cands[i].released,
+                .block_time = sb.block_time,
+            };
         }
     }
 
