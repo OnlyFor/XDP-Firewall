@@ -945,6 +945,38 @@ static void fill_prefix_sample(u32 *buf, u32 *pos, const char *cidr_base, u32 n)
         buf[(*pos)++] = prefix;
 }
 
+static void test_subnet_search(void)
+{
+    // Cross an octet boundary, with hits on both sides and at the midpoint.
+    static config__t cfg;
+    set_cfg_defaults(&cfg);
+    cfg.auto_subnet_ban_threshold = 4;
+    u32 entries[41 * 4];
+    for (int i = 0; i < 41; i++)
+        for (int j = 0; j < 4; j++)
+            entries[i * 4 + j] = 0x1100f000u + (40 - i) * 512;
+    u64 now = NANO_TO_SEC;
+    int offsets[] = {0, 20, 40, 1};
+    for (int i = 0; i < 4; i++)
+    {
+        u32 ip = htonl(0x1100f0ffu + offsets[i] * 512);
+        mock_shield4[i].ip = ip;
+        mock_shield4[i].val.outbound_expires = i == 3 ? now : now + 1;
+        mock_block4[i] = (typeof(mock_block4[0])){ip, now + 1, 0};
+    }
+    mock_shield4_cnt = mock_block4_cnt = 4;
+    count = 0;
+    width = sizeof(lpm_trie_key_t);
+    capacity = MAX_MY_IPS + MAX_MY_IP6S;
+    block_prefix_sample_t sample = {.entries = entries, .count = 41 * 4};
+    subnet_ban_stats_t stats;
+    subnet_ban_event_t events[2];
+    assert(apply_auto_subnet_bans(0, RANGES, -1, SHIELD, BLOCK, GUARD, &cfg, &sample, now, events, 2, &stats) == 2);
+    assert(stats.installed == 38 && stats.vetoed == 3 && stats.released == 1);
+    assert(events[0].released == 1 && mock_block4[3].deleted);
+    mock_shield4_cnt = mock_block4_cnt = count = 0;
+}
+
 static void test_auto_subnet_bans(void)
 {
     static config__t cfg;
@@ -1196,6 +1228,7 @@ int main(void)
     u32 ip = 0;
     assert(evict_allow_flows(FLOW4, 0, &ip, NULL) != 0 && steps == 3);
     test_mode5_dump();
+    test_subnet_search();
     test_auto_subnet_bans();
 #ifdef ENABLE_IPV6
     test_auto_subnet_bans6();

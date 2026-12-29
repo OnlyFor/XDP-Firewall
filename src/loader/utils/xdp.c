@@ -2297,10 +2297,26 @@ typedef struct
     int installed;
 } subnet_cand_t;
 
-static int subnet_cand_matches_ip(const subnet_cand_t *c, int v6, const void *ip)
+// Grouping preserves address order. Compare only the network-order /24 or /64.
+static subnet_cand_t *find_subnet(subnet_cand_t *cands, size_t count, int v6, const void *ip)
 {
-    if (v6) return memcmp(c->key.v6.data, ip, 8) == 0;
-    return (*(const u32 *)ip & ipv4_mask_be(24)) == c->key.v4.data;
+    size_t lo = 0, hi = count;
+    // A short linear tail also handles the usual small GC batches.
+    while (hi - lo > 32)
+    {
+        size_t mid = lo + (hi - lo) / 2;
+        subnet_cand_t *c = &cands[mid];
+        int cmp = v6 ? memcmp(ip, c->key.v6.data, 8) : memcmp(ip, &c->key.v4.data, 3);
+        if (!cmp) return c;
+        if (cmp < 0) hi = mid;
+        else lo = mid + 1;
+    }
+    for (; lo < hi; lo++)
+    {
+        subnet_cand_t *c = &cands[lo];
+        if (v6 ? !memcmp(ip, c->key.v6.data, 8) : !memcmp(ip, &c->key.v4.data, 3)) return c;
+    }
+    return NULL;
 }
 
 static int remove_covered_block(int block_fd, int guard_fd, const void *ip, u64 subnet_deadline)
@@ -2532,31 +2548,19 @@ int apply_auto_subnet_bans(int v6, int ranges_fd, int trusted_fd, int shield_fd,
             }
             prev_ip = cur_ip;
             has_prev = 1;
-            for (size_t i = 0; i < ncands; i++)
+            subnet_cand_t *c = find_subnet(cands, ncands, v6, &cur_ip);
+            if (!c || c->vetoed) continue;
+            shield_value_t sv = {0};
+            if (bpf_map_lookup_elem(shield_fd, &cur_ip, &sv) == 0)
             {
-                if (cands[i].vetoed || !subnet_cand_matches_ip(&cands[i], v6, &cur_ip)) continue;
-                shield_value_t sv = {0};
-                if (bpf_map_lookup_elem(shield_fd, &cur_ip, &sv) == 0)
-                {
-                    // Outbound shields (host-initiated peers) always veto unconditionally.
-                    // Ordinary inbound shields veto below 2x threshold so a single keepalive
-                    // probe on port 80/443 cannot permanently paralyze subnet escalation.
-                    if (sv.outbound_expires > now ||
-                        (sv.inbound.expires > now && cands[i].active < (u32)threshold * 2))
-                    {
-                        cands[i].vetoed = 1;
-                        stats.vetoed++;
-                        surviving--;
-                    }
-                }
-                else if (errno != ENOENT)
-                {
-                    cands[i].vetoed = 1;
-                    stats.vetoed++;
-                    surviving--;
-                }
-                break;
+                // Outbound shields always veto. Inbound shields veto below 2x.
+                if (sv.outbound_expires <= now &&
+                    (sv.inbound.expires <= now || c->active >= (u32)threshold * 2)) continue;
             }
+            else if (errno == ENOENT) continue;
+            c->vetoed = 1;
+            stats.vetoed++;
+            surviving--;
             if (!surviving) break;
         }
         if (walk_err && surviving)
@@ -2651,16 +2655,12 @@ int apply_auto_subnet_bans(int v6, int ranges_fd, int trusted_fd, int shield_fd,
                 u64 until = batch.deadlines[j];
                 if (!until || until > deadline) continue;
                 const void *ip = v6 ? (const void *)&batch.keys.v6[j] : (const void *)&batch.keys.v4[j];
-                for (size_t i = 0; i < ncands; i++)
+                subnet_cand_t *c = find_subnet(cands, ncands, v6, ip);
+                if (!c || !c->installed) continue;
+                if (remove_covered_block(block_fd, guard_fd, ip, deadline) == 1)
                 {
-                    if (!cands[i].installed || !subnet_cand_matches_ip(&cands[i], v6, ip)) continue;
-                    int r = remove_covered_block(block_fd, guard_fd, ip, deadline);
-                    if (r == 1)
-                    {
-                        cands[i].released++;
-                        stats.released++;
-                    }
-                    break;
+                    c->released++;
+                    stats.released++;
                 }
             }
             if (!more) break;
