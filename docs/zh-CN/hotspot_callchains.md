@@ -33,7 +33,8 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
                    → optional rule log → log_filter_msg
 
 [用户态控制面：/24 与 /64 网段升级及 CLI/快照写入（不计入 BPF 验证器范围）]
-prog.c IPv4/IPv6 GC → collect_block_batch_sample → apply_auto_subnet_bans → install_temp_range_drop (写 map_range_drop*)
+prog.c IPv4/IPv6 GC → collect_block_batch_sample → apply_auto_subnet_bans → confirm_subnet          (写入前精确复核 map_block*)
+                                                                          → install_temp_range_drop (写 map_range_drop*)
                                                                           → remove_covered_block    (释放 map_block*)
 xdpfw-add -m 1 -e / restore_ranges ───────────────────────────────────────→ install_temp_range_drop (写 map_range_drop*)
 ```

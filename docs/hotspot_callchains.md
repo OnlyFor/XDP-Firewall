@@ -33,7 +33,8 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
                    → optional rule log → log_filter_msg
 
 [Userspace control plane: /24 & /64 subnet escalation & CLI/snapshot writers (outside BPF verifier scope)]
-prog.c IPv4/IPv6 GC → collect_block_batch_sample → apply_auto_subnet_bans → install_temp_range_drop (map_range_drop*)
+prog.c IPv4/IPv6 GC → collect_block_batch_sample → apply_auto_subnet_bans → confirm_subnet          (pre-write map_block* check)
+                                                                          → install_temp_range_drop (map_range_drop*)
                                                                           → remove_covered_block    (map_block* cleanup)
 xdpfw-add -m 1 -e / restore_ranges ───────────────────────────────────────→ install_temp_range_drop (map_range_drop*)
 ```
