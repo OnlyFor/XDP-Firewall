@@ -1285,15 +1285,12 @@ static void test_auto_subnet_bans6(void)
     count = 0;
     make_test_range_store(&store, 1, tmpl);
 
-    // Strict IPv6 requires six distinct live addresses while the inbound shield is active.
+    // Single-tenant IPv6 /64 does not double its threshold on an inbound-only shield.
     inbound6 = 1;
     pos = 0;
-    fill_prefix6_sample(entries6, &pos, "2604:a880:400:d1::", 6);
+    fill_prefix6_sample(entries6, &pos, "2604:a880:400:d1::", 3);
     memcpy(mock_block6, entries6, pos * sizeof(*entries6));
-    mock_block6_cnt = 5;
-    assert(!apply_auto_subnet_bans(1, &store, TRUSTED6, SHIELD6, BLOCK6, -1, &cfg, entries6, pos, now, events, 4, &stats));
-    assert(stats.vetoed == 1 && !stats.guard_errors);
-    mock_block6_cnt = 6;
+    mock_block6_cnt = 3;
     assert(apply_auto_subnet_bans(1, &store, TRUSTED6, SHIELD6, BLOCK6, -1, &cfg, entries6, pos, now, events, 4, &stats) == 1);
     confirm_reads = 0;
     assert(!apply_auto_subnet_bans(1, &store, TRUSTED6, SHIELD6, BLOCK6, -1, &cfg, entries6, pos, now, events, 4, &stats));

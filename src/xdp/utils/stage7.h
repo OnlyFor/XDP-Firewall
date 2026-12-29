@@ -143,8 +143,8 @@ static __always_inline int scan_drop(stats_t *stats, struct iphdr *iph, struct i
 }
 #endif
 
-#if defined(ENABLE_HANDSHAKE_GLOBAL_RL) || defined(ENABLE_TCP_SYN_IP_RL) || defined(ENABLE_ICMP_IP_RL)
-static __always_inline int check_handshake_icmp_rl(
+#if defined(ENABLE_HANDSHAKE_GLOBAL_RL) || defined(ENABLE_TCP_SYN_IP_RL)
+static __always_inline int check_handshake_rl(
     stats_t *stats,
     struct iphdr *iph,
     struct ipv6hdr *iph6,
@@ -155,42 +155,28 @@ static __always_inline int check_handshake_icmp_rl(
     int is_pure_syn,
     int is_quic_initial,
     u16 syn_sport,
-    u16 syn_dport,
-    int is_non_ndp_icmp)
+    u16 syn_dport)
 {
-#if !defined(ENABLE_TCP_SYN_IP_RL) && !defined(ENABLE_ICMP_IP_RL)
+#ifndef ENABLE_TCP_SYN_IP_RL
     (void)iph;
 #endif
-#if !defined(ENABLE_IPV6) || (!defined(ENABLE_TCP_SYN_IP_RL) && !defined(ENABLE_ICMP_IP_RL))
+#if !defined(ENABLE_IPV6) || !defined(ENABLE_TCP_SYN_IP_RL)
     (void)iph6;
     (void)src_ip6;
     (void)dst_ip6;
-#elif !(defined(ENABLE_TCP_SYN_IP_RL) && (TCP_SYN_IP_BLOCK_TIME > 0)) && \
-      !(defined(ENABLE_ICMP_IP_RL) && (ICMP_IP_BLOCK_TIME > 0))
+#elif TCP_SYN_IP_BLOCK_TIME == 0
     (void)dst_ip6;
 #endif
 #if !defined(ENABLE_TCP_SYN_IP_RL) || (TCP_SYN_IP_BLOCK_TIME == 0)
+    (void)protocol;
     (void)syn_sport;
     (void)syn_dport;
 #endif
-#if !defined(ENABLE_HANDSHAKE_GLOBAL_RL) && !defined(ENABLE_TCP_SYN_IP_RL)
-    (void)is_pure_syn;
-    (void)is_quic_initial;
-#else
     if (unlikely(is_pure_syn || is_quic_initial))
     {
-#ifdef ENABLE_HANDSHAKE_GLOBAL_RL
-        // Evaluated in Stage 7 after explicit src_ip ALLOW exemption and DROP rules
-        // so floods to closed ports cannot starve whitelisted management traffic.
-        // Separate IPv4 and IPv6 buckets prevent IPv6 /64 rotation from starving IPv4.
-        if (unlikely(syn_global_rl_check(now, (u64)is_quic_initial + (iph6 ? 2ULL : 0ULL))))
-        {
-            return drop_with_reason(stats, is_quic_initial
-                                        ? XDP_REASON_DROP_UDP_QUIC_GLOBAL_RL
-                                        : XDP_REASON_DROP_TCP_SYN_GLOBAL_RL);
-        }
-#endif
 #ifdef ENABLE_TCP_SYN_IP_RL
+        // Enforce per-source handshake limits before the shared global bucket so a
+        // handful of abusive sources get dropped/banned without starving global capacity.
         u64 syn_pps = 0;
         if (iph)
         {
@@ -228,39 +214,18 @@ static __always_inline int check_handshake_icmp_rl(
         }
 #endif
 #endif
+#ifdef ENABLE_HANDSHAKE_GLOBAL_RL
+        // Evaluated after per-source limits so distributed low-rate floods are capped
+        // without letting a few high-rate sources starve global budgets and evade bans.
+        // Separate IPv4 and IPv6 buckets prevent IPv6 /64 rotation from starving IPv4.
+        if (unlikely(syn_global_rl_check(now, (u64)is_quic_initial + (iph6 ? 2ULL : 0ULL))))
+        {
+            return drop_with_reason(stats, is_quic_initial
+                                        ? XDP_REASON_DROP_UDP_QUIC_GLOBAL_RL
+                                        : XDP_REASON_DROP_TCP_SYN_GLOBAL_RL);
+        }
+#endif
     }
-#endif
-#if (!defined(ENABLE_ICMP_IP_RL) || (ICMP_IP_BLOCK_TIME == 0)) && (!defined(ENABLE_TCP_SYN_IP_RL) || (TCP_SYN_IP_BLOCK_TIME == 0))
-    (void)protocol;
-#endif
-#ifndef ENABLE_ICMP_IP_RL
-    (void)is_non_ndp_icmp;
-#else
-    if (unlikely(is_non_ndp_icmp))
-    {
-        u64 icmp_pps = 0;
-#ifdef ENABLE_ARP_FILTER
-        if (iph)
-        {
-            icmp_pps = icmp_ip_rl_check4(iph->saddr, now);
-        }
-#endif
-#if defined(ENABLE_IPV6) && defined(ENABLE_NDP_FILTER)
-        if (iph6)
-        {
-            icmp_pps = icmp_ip_rl_check6(src_ip6, now);
-        }
-#endif
-        if (unlikely(icmp_pps > ICMP_IP_MAX_PPS))
-        {
-#if ICMP_IP_BLOCK_TIME > 0
-            block_src_with_log_ex(iph, iph6, src_ip6, dst_ip6, now, protocol, 0, 0,
-                                  icmp_pps, ICMP_IP_BLOCK_TIME, XDP_REASON_DROP_ICMP_IP_RL, BAN_DEFAULT);
-#endif
-            return drop_with_reason(stats, XDP_REASON_DROP_ICMP_IP_RL);
-        }
-    }
-#endif
     return XDP_CONTINUE;
 }
 #endif
@@ -311,7 +276,6 @@ static __always_inline int check_allow_guards(
     u16 dst_port,
     int is_pure_syn,
     int is_quic_initial,
-    int is_non_ndp_icmp,
     int explicit_src_allow,
     u16 eligible_allow_ttl __attribute__((unused)),
     int *guard_mode)
@@ -323,18 +287,15 @@ static __always_inline int check_allow_guards(
     (void)tcph;
     (void)ctx;
 #endif
-#if !defined(ENABLE_TCP_SYN_IP_RL) && !defined(ENABLE_ICMP_IP_RL) && !defined(ENABLE_PORT_SCAN_STRIKES)
+#if !defined(ENABLE_TCP_SYN_IP_RL) && !defined(ENABLE_PORT_SCAN_STRIKES)
     (void)src_ip6;
     (void)dst_ip6;
     (void)protocol;
 #endif
-#if !defined(ENABLE_TCP_SYN_IP_RL) && !defined(ENABLE_ICMP_IP_RL)
-    (void)is_non_ndp_icmp;
-#endif
-#if !defined(ENABLE_HANDSHAKE_GLOBAL_RL) && !defined(ENABLE_TCP_SYN_IP_RL) && !defined(ENABLE_ICMP_IP_RL) && !(defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && (TCP_NO_SOCK_PASS_MAX_PPS > 0)) && !defined(ENABLE_PORT_SCAN_STRIKES)
+#if !defined(ENABLE_HANDSHAKE_GLOBAL_RL) && !defined(ENABLE_TCP_SYN_IP_RL) && !(defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && (TCP_NO_SOCK_PASS_MAX_PPS > 0)) && !defined(ENABLE_PORT_SCAN_STRIKES)
     (void)now;
 #endif
-#if !defined(ENABLE_HANDSHAKE_GLOBAL_RL) && !defined(ENABLE_TCP_SYN_IP_RL) && !defined(ENABLE_ICMP_IP_RL) && !defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && !defined(ENABLE_PORT_SCAN_STRIKES)
+#if !defined(ENABLE_HANDSHAKE_GLOBAL_RL) && !defined(ENABLE_TCP_SYN_IP_RL) && !defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && !defined(ENABLE_PORT_SCAN_STRIKES)
     (void)stats;
     (void)iph;
     (void)iph6;
@@ -372,9 +333,9 @@ static __always_inline int check_allow_guards(
         return XDP_CONTINUE;
     }
 
-#if defined(ENABLE_HANDSHAKE_GLOBAL_RL) || defined(ENABLE_TCP_SYN_IP_RL) || defined(ENABLE_ICMP_IP_RL)
-    int rl_res = check_handshake_icmp_rl(stats, iph, iph6, src_ip6, dst_ip6, now, protocol,
-                                         is_pure_syn, is_quic_initial, ntohs(src_port), ntohs(dst_port), is_non_ndp_icmp);
+#if defined(ENABLE_HANDSHAKE_GLOBAL_RL) || defined(ENABLE_TCP_SYN_IP_RL)
+    int rl_res = check_handshake_rl(stats, iph, iph6, src_ip6, dst_ip6, now, protocol,
+                                    is_pure_syn, is_quic_initial, ntohs(src_port), ntohs(dst_port));
     if (unlikely(rl_res >= 0))
     {
         return rl_res;
@@ -488,7 +449,7 @@ static __always_inline int check_allow_guards(
 #endif
 #if defined(ENABLE_ABUSE_STRIKES) && (ABUSE_WEIGHT_ORPHAN > 0)
             if (!ephemeral && abuse_drop(stats, iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP,
-                                         ntohs(src_port), ntohs(dst_port), ABUSE_WEIGHT_ORPHAN, 0, 0))
+                                         ntohs(src_port), ntohs(dst_port), ABUSE_WEIGHT_ORPHAN, 0, 1))
             {
                 return XDP_DROP;
             }

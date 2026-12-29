@@ -2451,10 +2451,11 @@ int apply_auto_subnet_bans(int v6, range_store_t *store, int trusted_fd, int shi
             shield_value_t sv = {0};
             if (bpf_map_lookup_elem(shield_fd, &cur_ip, &sv) == 0)
             {
-                // Outbound shields always veto. Inbound shields veto below 2x.
+                // Outbound shields always veto. Inbound shields double the IPv4 /24
+                // threshold, but do not raise single-tenant IPv6 /64 thresholds.
                 if (sv.outbound_expires <= now)
                 {
-                    if (sv.inbound.expires > now) c->required = threshold * 2;
+                    if (!v6 && sv.inbound.expires > now) c->required = threshold * 2;
                     if (c->active >= c->required) continue;
                 }
             }

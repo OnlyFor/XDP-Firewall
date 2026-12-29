@@ -792,7 +792,8 @@ int main(void)
             assert(mock_syn_global_rl[1].pps == QUIC_INITIAL_GLOBAL_MAX_PPS + 1);
 #ifdef ENABLE_TCP_SYN_IP_RL
             pps_rl_stats_t *shared = lookup(&map_syn_rl, &q_src);
-            assert(shared && shared->pps == 1);
+            // Per-source handshake RL runs before global RL so senders still accumulate toward per-IP ban.
+            assert(shared && shared->pps == 3);
 #endif
             mock_time_ns += NANO_TO_SEC + 1;
             assert(RUN_QUIC(1200) == XDP_PASS);
@@ -807,11 +808,14 @@ int main(void)
             u64 qsoft = counters.cnt[XDP_REASON_DROP_UDP_QUIC_IP_SOFT];
             u64 qhard = counters.cnt[XDP_REASON_DROP_UDP_QUIC_IP_RL];
             // A TCP SYN and subsequent Initials use the same source window.
-            assert(check_handshake_icmp_rl(&counters, qip, NULL, NULL, NULL, mock_time_ns,
-                                           IPPROTO_TCP, 1, 0, 54321, 443, 0) == XDP_CONTINUE);
+            assert(check_handshake_rl(&counters, qip, NULL, NULL, NULL, mock_time_ns,
+                                      IPPROTO_TCP, 1, 0, 54321, 443) == XDP_CONTINUE);
             for (int k = 1; k < TCP_SYN_IP_COLD_MAX_PPS; k++) assert(RUN_QUIC(1200) == XDP_PASS);
+            u64 qg_before_soft = mock_syn_global_rl[1].pps;
             assert(RUN_QUIC(1200) == XDP_DROP);
             assert(counters.cnt[XDP_REASON_DROP_UDP_QUIC_IP_SOFT] == qsoft + 1);
+            // Per-IP drop must NOT consume the shared global QUIC bucket.
+            assert(mock_syn_global_rl[1].pps == qg_before_soft);
             // Hard limit (> TCP_SYN_IP_MAX_PPS) drops with DROP_UDP_QUIC_IP_RL and bans
             int qblks_before = mock_block_updates;
             for (int k = TCP_SYN_IP_COLD_MAX_PPS + 1; k < TCP_SYN_IP_MAX_PPS; k++) assert(RUN_QUIC(1200) == XDP_DROP);

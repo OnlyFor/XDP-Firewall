@@ -66,7 +66,6 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
     int   handshake_proto  = 0;
     u16   src_port         = 0;
     u16   dst_port         = 0;
-    int   is_non_ndp_icmp  = 0;
 
     // =========================================================================
     // Stage 1: L3 Header Parsing, Sanity, Fragment Rejection & "Not-My-IP" Filter
@@ -309,7 +308,7 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
             return drop_with_reason(stats, XDP_REASON_DROP_ICMP4_INVALID);
         }
 #ifdef ENABLE_ARP_FILTER
-        stage_rc = prefilter_icmp4(stats, iph, icmp, data_end, l4_len, now, &is_non_ndp_icmp);
+        stage_rc = prefilter_icmp4(stats, iph, icmp, data_end, l4_len, now);
         if (unlikely(stage_rc >= 0)) return stage_rc;
 #endif
         icmp_header = l4_hdr;
@@ -325,7 +324,7 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
             return drop_with_reason(stats, XDP_REASON_DROP_ICMP6_INVALID);
         }
 #ifdef ENABLE_NDP_FILTER
-        stage_rc = prefilter_icmp6(stats, iph6, &src_ip6, &dst_ip6, icmp6, data_end, l4_len, now, &is_non_ndp_icmp);
+        stage_rc = prefilter_icmp6(stats, iph6, &src_ip6, &dst_ip6, icmp6, data_end, l4_len, now);
         if (unlikely(stage_rc >= 0)) return stage_rc;
 #endif
         icmp_header = l4_hdr;
@@ -358,8 +357,7 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
     // Keep one scalar live across Stage 7 helper calls. Without the compiler
     // barrier LLVM can undo the packing and spill each field separately.
     u64 l4_meta = pack_ports_proto(src_port, dst_port, protocol) |
-                  ((u64)handshake_proto << 40) | ((u64)has_l4_ports << 48) |
-                  ((u64)is_non_ndp_icmp << 49);
+                  ((u64)handshake_proto << 40) | ((u64)has_l4_ports << 48);
     barrier_var(l4_meta);
     src_port = (u16)l4_meta;
     dst_port = (u16)(l4_meta >> 16);
@@ -608,7 +606,6 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
     protocol = (u8)(l4_meta >> 32);
     handshake_proto = (u8)(l4_meta >> 40);
     has_l4_ports = (l4_meta >> 48) & 1;
-    is_non_ndp_icmp = (l4_meta >> 49) & 1;
 #else
     int explicit_src_allow = 0;
 #endif
@@ -622,7 +619,7 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
     stage_rc = check_allow_guards(ctx, stats, iph, iph6, &src_ip6, &dst_ip6, now,
                                   protocol, tcph, has_l4_ports, src_port, dst_port,
                                   handshake_proto == IPPROTO_TCP, handshake_proto == IPPROTO_UDP,
-                                  is_non_ndp_icmp, explicit_src_allow, eligible_allow_ttl, &guard_mode);
+                                  explicit_src_allow, eligible_allow_ttl, &guard_mode);
     if (unlikely(stage_rc >= 0))
     {
         return stage_rc;

@@ -640,7 +640,13 @@ static __always_inline int abuse_strike_update(void *map, const void *key, u32 w
             u64 seen = __sync_val_compare_and_swap(&st->tally, old, next);
             if (seen == old)
             {
-                if (points < threshold) return 0;
+                if (points < threshold)
+                {
+                    // Mild half-window sliding extension on new strikes to catch paced probing.
+                    if (weight && end < now + (win_ns >> 1))
+                        st->expire = now + (win_ns >> 1);
+                    return 0;
+                }
                 if (!is_empty) st->retry_left_ms = (end - now) / ABUSE_NS_PER_MS + 1;
                 return points;
             }

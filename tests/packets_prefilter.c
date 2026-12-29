@@ -593,8 +593,11 @@ int main(void)
         int prev_ic_blocks = mock_block_updates;
         int prev_ic_logs = mock_log_submits;
         u64 prev_ic_cnt = counters.cnt[XDP_REASON_DROP_ICMP_IP_RL];
+        u64 prev_ic_global = mock_icmp_global_rl[0].pps;
         assert(run(ic_pkt, ic_len) == XDP_DROP);
         assert(counters.cnt[XDP_REASON_DROP_ICMP_IP_RL] == prev_ic_cnt + 1);
+        // Per-IP ICMP drop must happen BEFORE global bucket so one sender cannot starve global ICMP.
+        assert(mock_icmp_global_rl[0].pps == prev_ic_global);
 #if ICMP_IP_BLOCK_TIME > 0
         assert(mock_block_updates == prev_ic_blocks + 1);
 #ifdef ENABLE_FILTER_LOGGING
@@ -606,13 +609,18 @@ int main(void)
         assert(mock_block_updates == prev_ic_blocks);
         (void)prev_ic_logs;
 #endif
-        // Explicit src_ip whitelist rule MUST exempt the peer from per-IP ICMP RL.
-        filter = (filter_t){.set = 1, .action = 1, .ip = {.do_src_ip = 1, .src_ip = ic_ip->saddr, .src_cidr = 32}};
+        // Trusted source (map_trusted_ip) MUST exempt the peer from Stage 4 per-IP & global ICMP RL
+        // without consuming the global ICMP bucket.
+        mock_reset_trusted_ips();
+        mock_trusted_ip[0] = (typeof(mock_trusted_ip[0])){
+            .used = 1, .key = {.prefix_len = 32, .data = ic_ip->saddr}, .val = 1};
         ic_st->pps = ICMP_IP_MAX_PPS + 100;
         prev_ic_blocks = mock_block_updates;
+        prev_ic_global = mock_icmp_global_rl[0].pps;
         assert(run(ic_pkt, ic_len) == XDP_PASS);
         assert(mock_block_updates == prev_ic_blocks);
-        filter = (filter_t){0};
+        assert(mock_icmp_global_rl[0].pps == prev_ic_global);
+        mock_reset_trusted_ips();
 #endif
 
 #ifdef ENABLE_ICMP_GLOBAL_RL

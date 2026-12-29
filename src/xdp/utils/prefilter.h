@@ -175,10 +175,9 @@ static __always_inline int prefilter_icmp4(
     struct icmphdr *icmph_j,
     void *data_end,
     u16 l4_len,
-    u64 now,
-    int *is_non_ndp_icmp)
+    u64 now)
 {
-#ifndef ENABLE_ICMP_GLOBAL_RL
+#if !defined(ENABLE_ICMP_GLOBAL_RL) && !defined(ENABLE_ICMP_IP_RL)
     (void)now;
 #endif
 #ifndef ENABLE_ICMP_IP_RL
@@ -241,19 +240,30 @@ static __always_inline int prefilter_icmp4(
         }
     }
 
-#ifdef ENABLE_ICMP_GLOBAL_RL
-    int is_icmp4_err = (type == 3 || type == 11 || type == 12);
-    if (unlikely(icmp_global_rl_check(now, is_icmp4_err ? 1 : 0) > ICMP_GLOBAL_MAX_PPS)
+#if defined(ENABLE_ICMP_IP_RL) || defined(ENABLE_ICMP_GLOBAL_RL)
 #ifdef ENABLE_FILTERS
-        && !is_trusted_src4(iph->saddr)
+    if (!is_trusted_src4(iph->saddr))
 #endif
-    )
     {
-        return drop_with_reason(stats, is_icmp4_err ? XDP_REASON_DROP_ICMP_ERR_RL : XDP_REASON_DROP_ICMP_ECHO_RL);
-    }
-#endif
 #ifdef ENABLE_ICMP_IP_RL
-    *is_non_ndp_icmp = 1;
+        u64 icmp_pps = icmp_ip_rl_check4(iph->saddr, now);
+        if (unlikely(icmp_pps > ICMP_IP_MAX_PPS))
+        {
+#if ICMP_IP_BLOCK_TIME > 0
+            block_src_with_log_ex(iph, NULL, NULL, NULL, now, IPPROTO_ICMP, 0, 0,
+                                  icmp_pps, ICMP_IP_BLOCK_TIME, XDP_REASON_DROP_ICMP_IP_RL, BAN_DEFAULT);
+#endif
+            return drop_with_reason(stats, XDP_REASON_DROP_ICMP_IP_RL);
+        }
+#endif
+#ifdef ENABLE_ICMP_GLOBAL_RL
+        int is_icmp4_err = (type == 3 || type == 11 || type == 12);
+        if (unlikely(icmp_global_rl_check(now, is_icmp4_err ? 1 : 0) > ICMP_GLOBAL_MAX_PPS))
+        {
+            return drop_with_reason(stats, is_icmp4_err ? XDP_REASON_DROP_ICMP_ERR_RL : XDP_REASON_DROP_ICMP_ECHO_RL);
+        }
+#endif
+    }
 #endif
     return XDP_CONTINUE;
 }
@@ -338,10 +348,9 @@ static __always_inline int prefilter_icmp6(
     struct icmp6hdr *icmp6_hdr,
     void *data_end,
     u16 l4_len,
-    u64 now,
-    int *is_non_ndp_icmp)
+    u64 now)
 {
-#ifndef ENABLE_ICMP_GLOBAL_RL
+#if !defined(ENABLE_ICMP_GLOBAL_RL) && !defined(ENABLE_ICMP_IP_RL)
     (void)now;
 #endif
 #ifndef ENABLE_ICMP_IP_RL
@@ -398,21 +407,32 @@ static __always_inline int prefilter_icmp6(
         }
     }
 
-    // Global rate-limit non-NDP ICMPv6 (Case A NDP 134/135/136 is intentionally exempt).
-    // Per-IP ICMP rate limiting runs in Stage 7 after rule matching so explicit source ALLOW rules are exempt.
-#ifdef ENABLE_ICMP_GLOBAL_RL
-    int is_icmp6_err = (type <= 4);
-    if (unlikely(icmp_global_rl_check(now, is_icmp6_err ? 3 : 2) > ICMP_GLOBAL_MAX_PPS)
+    // Rate-limit non-NDP ICMPv6 (Case A NDP 134/135/136 is intentionally exempt).
+    // Check trusted sources first, then per-IP before global so a single sender cannot starve PMTUD.
+#if defined(ENABLE_ICMP_IP_RL) || defined(ENABLE_ICMP_GLOBAL_RL)
 #ifdef ENABLE_FILTERS
-        && !is_trusted_src6(src_ip6)
+    if (!is_trusted_src6(src_ip6))
 #endif
-    )
     {
-        return drop_with_reason(stats, is_icmp6_err ? XDP_REASON_DROP_ICMP_ERR_RL : XDP_REASON_DROP_ICMP_ECHO_RL);
-    }
-#endif
 #ifdef ENABLE_ICMP_IP_RL
-    *is_non_ndp_icmp = 1;
+        u64 icmp_pps = icmp_ip_rl_check6(src_ip6, now);
+        if (unlikely(icmp_pps > ICMP_IP_MAX_PPS))
+        {
+#if ICMP_IP_BLOCK_TIME > 0
+            block_src_with_log_ex(NULL, iph6, src_ip6, dst_ip6, now, IPPROTO_ICMPV6, 0, 0,
+                                  icmp_pps, ICMP_IP_BLOCK_TIME, XDP_REASON_DROP_ICMP_IP_RL, BAN_DEFAULT);
+#endif
+            return drop_with_reason(stats, XDP_REASON_DROP_ICMP_IP_RL);
+        }
+#endif
+#ifdef ENABLE_ICMP_GLOBAL_RL
+        int is_icmp6_err = (type <= 4);
+        if (unlikely(icmp_global_rl_check(now, is_icmp6_err ? 3 : 2) > ICMP_GLOBAL_MAX_PPS))
+        {
+            return drop_with_reason(stats, is_icmp6_err ? XDP_REASON_DROP_ICMP_ERR_RL : XDP_REASON_DROP_ICMP_ECHO_RL);
+        }
+#endif
+    }
 #endif
     return XDP_CONTINUE;
 }
