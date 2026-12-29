@@ -432,8 +432,21 @@ int main(void)
     assert(!restore_ranges(dir, 2, rmaps, rcounts) && rcounts[0] == 1 && !rcounts[1] && range_writes == 1);
     assert(mock_range_cnt == 1 && mock_ranges[0].key.prefix_len == 24 && mock_ranges[0].val == 900);
 
-    // Shortening /24 to 300 reveals hidden /25 (400); deleting /24 leaves /25 (400) active.
+    // Hidden children reserve capacity. A rejected preview cannot publish a marker.
+    char *candidate[] = {"192.0.2.0/24", "192.0.2.0/24"};
+    config__t cfg = {.drop_ranges = candidate, .drop_ranges_cnt = 2};
     range_store_t rs;
+    assert(!init_range_store(&rs, dir, 2, rmaps));
+    rs.capacity[0] = 2;
+    range_walks = 0;
+    assert(prepare_static_ranges(&rs, &cfg, NULL, 0) == -ENOSPC);
+    assert(faccessat(dir, rs.pending, F_OK, 0) && errno == ENOENT);
+    rs.capacity[0] = 3;
+    assert(!prepare_static_ranges(&rs, &cfg, NULL, 0) && !range_walks);
+    // Interrupted before publication: replay must retain both original deadlines.
+    assert(!recover_ranges(&rs, NULL) && mock_range_cnt == 1);
+
+    // Shortening /24 to 300 reveals hidden /25 (400); deleting /24 leaves /25 (400) active.
     range_tx_t *rtx = NULL;
     lpm_key_any_t k24 = {.v4 = {.prefix_len = 24, .data = inet_addr("203.0.113.0")}};
     u64 old_dl = 0;
@@ -490,6 +503,7 @@ int main(void)
     assert(!save_ranges(dir, 1, rmaps) && faccessat(dir, "ranges", F_OK, 0) && errno == ENOENT);
     // Missing persistent ranges file in mode 2 refuses to treat as empty.
     assert(begin_ranges(&rs, &rtx) != 0);
+    assert(prepare_static_ranges(&rs, &cfg, NULL, 0) == -EIO);
 
     // Volatile stores must retain their logical file across a failed reveal,
     // then remove it once the last hidden key has become visible.
@@ -498,6 +512,9 @@ int main(void)
         mock_range_cnt = 0;
         assert(!init_range_store(&rs, dir, mode, rmaps));
         lpm_key_any_t k25 = {.v4 = {.prefix_len = 25, .data = inet_addr("203.0.113.128")}};
+        range_walks = 0;
+        assert(!prepare_static_ranges(&rs, &cfg, NULL, 0) && !range_walks);
+        assert(faccessat(rs.dir, rs.pending, F_OK, 0) && errno == ENOENT);
         old_dl = 123;
         assert(edit_range(&rs, &k24, 0, 900, NULL) == 1);
         range_walks = 0;
@@ -511,7 +528,11 @@ int main(void)
         assert(stage_range(rtx, &k25, 0, 400, NULL) == 1);
         assert(!commit_ranges(rtx, NULL) && !faccessat(rs.dir, rs.name, F_OK, 0));
         free_ranges(rtx);
-        assert(!begin_ranges(&rs, &rtx));
+        rs.capacity[0] = 2;
+        assert(prepare_static_ranges(&rs, &cfg, NULL, 0) == -ENOSPC);
+        assert(!prepare_static_ranges(&rs, NULL, &k24, 0));
+        assert(!begin_ranges(&rs, &rtx)); // Interrupted CLI promotion.
+        assert(range_deadline(rtx, &k25, 0) == 400);
         assert(stage_range(rtx, &k24, 0, 0, NULL) == 1);
         fail_range_write = 1;
         assert(commit_ranges(rtx, NULL) == -EIO);

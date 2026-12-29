@@ -591,17 +591,27 @@ static int project_tx(range_tx_t *tx)
     return 0;
 }
 
-static int load_ranges(range_store_t *s, range_tx_t **out, int startup)
+static int read_range_snapshot(range_store_t *s, range_tx_t **out, int startup)
 {
     range_tx_t *tx = calloc(1, sizeof(*tx));
     if (!tx) return -ENOMEM;
     tx->s = s;
-    int rc = -EIO;
-    if (!read_anchor(&tx->now) && !read_ranges(tx, startup))
+    if (read_anchor(&tx->now) || read_ranges(tx, startup))
     {
-        rc = scan_ranges(tx);
-        if (!rc) rc = project_tx(tx);
+        free_ranges(tx);
+        return -EIO;
     }
+    *out = tx;
+    return 0;
+}
+
+static int load_ranges(range_store_t *s, range_tx_t **out, int startup)
+{
+    range_tx_t *tx;
+    int rc = read_range_snapshot(s, &tx, startup);
+    if (rc) return rc;
+    rc = scan_ranges(tx);
+    if (!rc) rc = project_tx(tx);
     if (rc) free_ranges(tx);
     else *out = tx;
     return rc;
@@ -742,15 +752,16 @@ int begin_ranges(range_store_t *s, range_tx_t **tx)
 int prepare_static_ranges(range_store_t *s, const config__t *cfg, const lpm_key_any_t *add, int v6)
 {
     range_tx_t *tx;
-    int rc = begin_ranges(s, &tx);
+    int rc = recover_ranges(s, NULL);
+    if (rc) return rc;
+    rc = read_range_snapshot(s, &tx, 0);
     if (rc) return rc;
     range_list_t *l = &tx->logical;
     if (cfg)
     {
-        size_t keep = 0;
-        for (size_t i = 0; i < l->n; i++)
-            if (l->rows[i].until) l->rows[keep++] = l->rows[i];
-        l->n = keep;
+        // Reload replaces all static keys. Without hidden records the live delta
+        // already checks capacity, so no separate projection is needed.
+        if (!tx->file) { free_ranges(tx); return 0; }
         for (int i = 0; i < cfg->drop_ranges_cnt; i++)
         {
             if (!cfg->drop_ranges[i]) continue;
@@ -760,7 +771,12 @@ int prepare_static_ranges(range_store_t *s, const config__t *cfg, const lpm_key_
             if ((rc = append_range(l, r))) break;
         }
     }
-    else if (add) rc = append_range(l, (range_row_t){.key = *add, .v6 = v6});
+    else if (add)
+    {
+        // A single CLI addition retains existing static keys and needs a rollback image.
+        rc = scan_ranges(tx);
+        if (!rc) rc = append_range(l, (range_row_t){.key = *add, .v6 = v6});
+    }
     if (!rc) rc = project_tx(tx);
     if (!rc && (tx->file || add)) rc = mark_ranges(tx);
     free_ranges(tx);
@@ -1026,8 +1042,7 @@ static int pinned_ranges(int fd, const lpm_key_any_t *key, int v6, u64 until, u6
 #endif
     if (!complete_range_maps(&cp, maps)) goto out;
     if (init_range_store(&s, cp.dir, cp.mode, maps)) goto out;
-    rc = recover_ranges(&s, NULL);
-    if (!rc && !edit && key) rc = prepare_static_ranges(&s, NULL, key, v6);
+    rc = !edit && key ? prepare_static_ranges(&s, NULL, key, v6) : recover_ranges(&s, NULL);
     if (!rc && edit) rc = edit_range(&s, key, v6, until, old);
     close_range_store(&s, 0);
 out:
