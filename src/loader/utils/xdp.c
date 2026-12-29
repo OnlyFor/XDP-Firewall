@@ -1871,12 +1871,13 @@ static int update_lpm_ranges(int fd, int v6, config__t *cfg, u32 *active,
 
     // Compact differences:
     // - Static permanent entries (val == 0) not in want are removed.
-    // - Temporary entries (val > 0) not in want are preserved unless covered by a static prefix in want.
+    // - Preserve uncovered temporaries, reclaiming expired slots only if needed.
     // - Temporary entries (val > 0) now in want are promoted to permanent (val = 0).
     // - Entries in want not in old are added as permanent (val = 0).
     u64 now = get_boot_nano_time();
     *active = nwant; // Deduplicated permanent entries plus surviving live temporaries.
     int i = 0, j = 0, remove = 0, add = 0, promote = 0;
+    int expired_start = nold;
     // Descendants are contiguous. Keep the outermost permanent prefix across nested keys.
     const void *cover = NULL;
     while (i < nold || j < nwant)
@@ -1897,6 +1898,13 @@ static int update_lpm_ranges(int fd, int v6, config__t *cfg, u32 *active,
                 remove++;
             }
             else if (ban_in_force(old_vals[i], now)) (*active)++;
+            else
+            {
+                // Expired and promoted keys are disjoint. Share the rollback buffer.
+                expired_start--;
+                memcpy(promoted + (size_t)expired_start * key_size, old + (size_t)i * key_size, key_size);
+                promoted_vals[expired_start] = old_vals[i];
+            }
             i++;
         }
         else if (cmp > 0)
@@ -1923,7 +1931,12 @@ static int update_lpm_ranges(int fd, int v6, config__t *cfg, u32 *active,
         if (add != k) memcpy(want + (size_t)add * key_size, want + (size_t)k * key_size, key_size);
         add++;
     }
-    if (nold - remove + add > MAX_IP_RANGES) goto rollback;
+    while (nold - remove + add > MAX_IP_RANGES)
+    {
+        if (expired_start == nold) goto rollback;
+        memcpy(old + (size_t)remove * key_size, promoted + (size_t)expired_start * key_size, key_size);
+        old_vals[remove++] = promoted_vals[expired_start++];
+    }
     free(is_new);
     is_new = NULL;
 

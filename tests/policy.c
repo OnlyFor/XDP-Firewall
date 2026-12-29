@@ -508,7 +508,7 @@ static void check_side_maps(policy_maps_t *m, int published)
     assert(has_exact_range_drop(m->ranges6, &key6, v6) == !published);
     assert(!parse_drop_range_key("2001:db8:1::/64", &v6, &key6));
     assert(has_exact_range_drop(m->ranges6, &key6, v6) == published);
-    u8 range;
+    u64 range;
     assert(bpf_map_lookup_elem(m->ranges, &key, &range) == (published ? 0 : -ENOENT));
     key.data = inet_addr("192.0.2.4");
     assert(bpf_map_lookup_elem(m->ranges, &key, &range) == (published ? -ENOENT : 0));
@@ -610,6 +610,24 @@ static void check_rollback(const char *path)
 #ifdef ENABLE_ABUSE_HALF_SYN
     assert(!bpf_map_lookup_elem(active_fd, &zero, &active) && active == 1);
 #endif
+    // A full trie must reject new prefixes until a temporary slot expires.
+    assert(!delete_range_drop(m.ranges, inet_addr("203.0.113.0"), 24));
+    lpm_key_any_t host = {.v4.prefix_len = 32};
+    for (u32 i = 0; i < MAX_IP_RANGES; i++)
+    {
+        host.v4.data = htonl(i);
+        assert(!edit_range_drop_key_exp(m.ranges, &host, UINT64_MAX));
+    }
+    range_delta_t delta = {0};
+    assert(update_range_drops(m.ranges, &next, &delta));
+    assert(!edit_range_drop_key_exp(m.ranges, &host, 1));
+    assert(!update_range_drops(m.ranges, &next, &delta) && delta.active == MAX_IP_RANGES);
+    assert(!has_exact_range_drop(m.ranges, &host, 0));
+    assert(!finish_range_drops(m.ranges, &delta, 1));
+    u64 restored;
+    assert(!bpf_map_lookup_elem(m.ranges, &host, &restored) && restored == 1);
+    assert(!parse_drop_range_key("203.0.113.0/24", &v6, &key));
+    assert(!has_exact_range_drop(m.ranges, &key, 0));
     xdp_program__close(prog);
     free_cfg(&next);
     free_cfg(&old);
