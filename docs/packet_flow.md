@@ -147,8 +147,11 @@ ICMPv4 accepts types 0 and 8 with code 0, type 3 with codes 0–15, type 11 with
       │     └── if (inner.ihl==5 && inner.proto∈{TCP,UDP} && (!inner_ports[0] || !inner_ports[1]))
       │           └── XDP_DROP [DROP_ICMP4_INVALID]
       └── if (#ifdef ENABLE_FILTERS: !is_trusted_src4(saddr))
-            ├── #ifdef ENABLE_ICMP_IP_RL: if (icmp_ip_rl_check4() > 20) ──► (ICMP_IP_BLOCK_TIME>0 ? block_src_with_log_ex(..., BAN_DEFAULT) : noop) ──► XDP_DROP [DROP_ICMP_IP_RL] (skips global bucket)
-            └── #ifdef ENABLE_ICMP_GLOBAL_RL: if (icmp_global_rl_check(now, is_err ? 1 : 0) > ICMP_GLOBAL_MAX_PPS /*200*/) ──► XDP_DROP [DROP_ICMP_ERR_RL / DROP_ICMP_ECHO_RL]
+            ├── #ifdef ENABLE_ICMP_IP_RL: if (icmp_ip_rl_check4() > 20)
+            │     └── (ICMP_IP_BLOCK_TIME>0 ? block_src_with_log_ex(..., BAN_DEFAULT) : noop)
+            │           ──► XDP_DROP [DROP_ICMP_IP_RL] (skips global bucket)
+            └── #ifdef ENABLE_ICMP_GLOBAL_RL: if (icmp_global_rl_check(now, is_err ? 1 : 0) > 200)
+                  └── XDP_DROP [DROP_ICMP_ERR_RL / DROP_ICMP_ECHO_RL]
 ```
 
 ## Stage 4B · Non-NDP ICMPv6
@@ -170,8 +173,11 @@ On-link NDP (`134`/`135`/`136`) already returned in Stage 1 when `ENABLE_NDP_FIL
       │     └── if (inner.nexthdr∈{TCP,UDP} && (l4_len<52 || out_of_bounds || !ports[0] || !ports[1]))
       │           └── XDP_DROP [DROP_ICMP6_INVALID]
       └── if (#ifdef ENABLE_FILTERS: !is_trusted_src6(src_ip6))
-            ├── #ifdef ENABLE_ICMP_IP_RL: if (icmp_ip_rl_check6() > 20) ──► (ICMP_IP_BLOCK_TIME>0 ? block_src_with_log_ex(..., BAN_DEFAULT) : noop) ──► XDP_DROP [DROP_ICMP_IP_RL] (skips global bucket)
-            └── #ifdef ENABLE_ICMP_GLOBAL_RL: if (icmp_global_rl_check(now, type<=4 ? 3 : 2) > ICMP_GLOBAL_MAX_PPS /*200*/) ──► XDP_DROP [DROP_ICMP_ERR_RL / DROP_ICMP_ECHO_RL]
+            ├── #ifdef ENABLE_ICMP_IP_RL: if (icmp_ip_rl_check6() > 20)
+            │     └── (ICMP_IP_BLOCK_TIME>0 ? block_src_with_log_ex(..., BAN_DEFAULT) : noop)
+            │           ──► XDP_DROP [DROP_ICMP_IP_RL] (skips global bucket)
+            └── #ifdef ENABLE_ICMP_GLOBAL_RL: if (icmp_global_rl_check(now, type<=4 ? 3 : 2) > 200)
+                  └── XDP_DROP [DROP_ICMP_ERR_RL / DROP_ICMP_ECHO_RL]
 ```
 
 ## Stage 5A · TCP flags and ports
@@ -441,12 +447,13 @@ Explicit source ALLOW attempts to refund pending empty points, retires a live tu
 │
 ├── check_handshake_rl()
 │     └── if (is_pure_syn || is_quic_initial)
-│           ├── syn_pps = syn_ip_rl_check4/6() (runs BEFORE global bucket so abusive sources get banned without starving global capacity)
-│           ├── if (syn_pps > 40) ──► try base 300s ban (above 200 use BAN_IGNORE_SHIELD | BAN_REVOKE_ON_FAILURE)
+│           ├── syn_pps = syn_ip_rl_check4/6()     (per-IP first; abusive sources never starve global bucket)
+│           ├── if (syn_pps > 40) ──► try base 300s ban (>200: BAN_IGNORE_SHIELD | BAN_REVOKE_ON_FAILURE)
 │           │     ├── SHIELDED / NON_BLOCKABLE → XDP_DROP [DROP_TCP_SYN_IP_SOFT / DROP_UDP_QUIC_IP_SOFT]
 │           │     └── XDP_DROP [DROP_TCP_SYN_IP_RL / DROP_UDP_QUIC_IP_RL]
 │           ├── if (syn_pps > 15 && !has_allow_ip_shield()) ──► XDP_DROP [DROP_TCP_SYN_IP_SOFT / DROP_UDP_QUIC_IP_SOFT]
-│           └── if (syn_global_rl_check(now, is_quic_initial + (iph6 ? 2 : 0))) /*1500 SYN / 500 QUIC per family*/ ──► XDP_DROP [DROP_TCP_SYN_GLOBAL_RL / DROP_UDP_QUIC_GLOBAL_RL]
+│           └── if (syn_global_rl_check(now, is_quic_initial + (iph6 ? 2 : 0)))  /* 1500 SYN / 500 QUIC per family */
+│                 └── XDP_DROP [DROP_TCP_SYN_GLOBAL_RL / DROP_UDP_QUIC_GLOBAL_RL]
 │
 ├── (#if ENABLE_ALLOW_CACHE && ENABLE_TCP_INBOUND_SOCK_CHECK) if (is_pure_syn) ──► retire_syn_allow_cache()
 │
@@ -492,11 +499,13 @@ A generation mismatch at insertion suppresses insertion only. TCP binds an inbou
 ```text
 [Stage 7.6]
 ├── if (rule.matched)
-│     ├── (#ifdef ENABLE_ALLOW_CACHE) will_cache = (allow_time>0 && has_l4_ports && !handshake_proto && !allow_over_rate && guard_mode==NORMAL)
+│     ├── (#ifdef ENABLE_ALLOW_CACHE)
+│     │     ├── will_cache = (allow_time>0 && has_l4_ports && !handshake_proto && !allow_over_rate && NORMAL)
 │     │     └── if (will_cache && generation == policy_generation())
 │     │           └── allow_cache_insert4/6() ──► insert_cached_tuple()
 │     └── (#ifdef ENABLE_FILTER_LOGGING) if (rule.log>0 && guard_mode∈{NORMAL, PASS_ONLY} && ((cached && TCP) || sample_allow_log()))
-│           └── barrier_var(l4_meta) ──► unpack src_port/dst_port/protocol ──► log_filter_msg(..., FILTER_LOG_FLAG_RULE_SNAPSHOT | FILTER_LOG_FLAG_RULE_ALLOW, cached?allow_time:0)
+│           └── barrier_var(l4_meta) ──► unpack src_port/dst_port/protocol
+│                 ──► log_filter_msg(..., RULE_SNAPSHOT | RULE_ALLOW, cached ? allow_time : 0)
 ├── if (guard_mode == ALLOW_GUARD_ORPHAN_ACK)  ──► XDP_PASS [PASS_TCP_ORPHAN_ACK]
 ├── if (guard_mode == ALLOW_GUARD_NO_LISTENER) ──► XDP_PASS [PASS_CLOSED_PORT]
 ├── if (rule.matched) ──► count_filter_stat(..., 1) ──► XDP_PASS [ALLOW_FILTER]
@@ -514,7 +523,7 @@ The following automatic ban triggers (`junk_block_src`, `udp_junk_block_src`, `s
 ├── (v6 global BPF ABI) if (!src_ip6 || !dst_ip6) ──► return BLOCK_FAILED
 ├── if (is_non_blockable_src4/6(src)) ──► return BLOCK_NON_BLOCKABLE
 ├── #ifdef ENABLE_FILTERS
-│     if (is_trusted_src4(saddr) / is_trusted_src6_inline(src_ip6)) ──► return BLOCK_NON_BLOCKABLE   (map_trusted_ip / map_trusted_ip6 LPM)
+│     if (is_trusted_src4(saddr) / is_trusted_src6_inline(src_ip6)) ──► return BLOCK_NON_BLOCKABLE
 ├── if (!(flags & BAN_IGNORE_SHIELD) && is_peer_shielded(src, now)) ──► return BLOCK_SHIELDED
 ├── #ifdef ENABLE_ABUSE_STRIKES
 │     (next_level, block_sec) = ban_escalate_compute(map_abuse{,6}, src, now, block_sec)
@@ -522,7 +531,7 @@ The following automatic ban triggers (`junk_block_src`, `udp_junk_block_src`, `s
 ├── result = ban_source4/6(src, expire, flags, now) ──► install_auto_block()
 └── if (result == BLOCK_APPLIED)
       ├── (#ifdef ENABLE_ABUSE_STRIKES) ban_escalate_commit(map_abuse{,6}, src, expire, next_level)
-      └── (#if ENABLE_FILTERS && ENABLE_FILTER_LOGGING) emit_auto_ban_log(..., block_sec)   (logs escalated duration unless ringbuf full; non-APPLIED skips escalation)
+      └── (#if ENABLE_FILTERS && ENABLE_FILTER_LOGGING) emit_auto_ban_log(..., block_sec)  (actual duration)
 ```
 
 `BLOCK_ALREADY_APPLIED`, `BLOCK_FAILED`, and `BLOCK_CANCELLED` do not advance the escalation ladder; Stage 7 explicit DROP rules write bans via their own `handle_filter_drop()` path without escalation.
@@ -561,7 +570,10 @@ Six call sites across Stage 5 (malformed SYN / SYN+Data), Stage 6 (invalid QUIC 
 │     ├── if (is_non_blockable_src4/6(src)) ──► return 0
 │     ├── (#ifdef ENABLE_FILTERS) if (is_trusted_src4/6(src)) ──► return 0
 │     ├── if (!ignore_shield && is_peer_shielded(src, now)) ──► return 0
-│     └── abuse_strike_update() → 0 (no escalation; positive in-window strike < threshold slides expire via CAS to now+win/2 if < win/2 left; weight=0 never creates/slides) | <0 (backoff or concurrent threshold) | >0 (score >= threshold)
+│     └── abuse_strike_update()
+│           ├── 0  ──► below threshold (positive in-window strike slides expire via CAS to now+win/2 if <win/2 left)
+│           ├── <0 ──► backoff or concurrent threshold
+│           └── >0 ──► score >= threshold (escalate below)
 ├── if (rc > 0) ──► rc = abuse_ban4/6(addrs, now, ports_proto_len, rc)
 │     ├── (v6 global BPF ABI) if (!src_ip6 || !dst_ip6) ──► return -1
 │     ├── result = block_src4/6_with_log(..., XDP_REASON_DROP_ABUSE_STRIKE, get_abuse_cfg().block_time)
@@ -585,7 +597,8 @@ With `ENABLE_SOCKOPS` and attachment, passive establishment requests close notif
 
 ```text
 [sock_ops] xdpfw_sockops(skops)
-├── accept PASSIVE_ESTABLISHED_CB (HALF_SYN || EMPTY_CONN) / ACTIVE_ESTABLISHED_CB (OUTBOUND_ALLOW_IP_SHIELD) / STATE_CB(CLOSE, EMPTY_CONN), else return 1
+├── accept PASSIVE_ESTABLISHED_CB (HALF_SYN || EMPTY_CONN), ACTIVE_ESTABLISHED_CB (OUTBOUND_SHIELD),
+│   or STATE_CB(CLOSE, EMPTY_CONN); else return 1
 ├── AF_INET / ::ffff:a.b.c.d → shared IPv4 path, native AF_INET6 (#ifdef ENABLE_IPV6) → IPv6 path
 ├── if (is_non_blockable_src4/6(remote_ip)) ──► return 1
 └── dispatch ──► sockops_handle_peer(skops, is_v6, key, event)
@@ -596,10 +609,11 @@ With `ENABLE_SOCKOPS` and attachment, passive establishment requests close notif
       │     └── touch_outbound_shield()
       └── else if (SOCKOPS_EVENT_CLOSE) (#ifdef ENABLE_ABUSE_EMPTY_CONN)
             └── abuse_empty_conn_impl(..., sockops_had_real_exchange(skops))
-                  ├── if (bytes_received > 0 && (ABUSE_EMPTY_CONN_MAX_ACKED == 0 || bytes_acked > ABUSE_EMPTY_CONN_MAX_ACKED /*16*/)) ──► abuse_refund_empty(..., 2) → return
-                  ├── (#ifdef ENABLE_FILTERS) if (is_trusted_src4/6(key)) ──► return (no empty-close strike or revocation)
+                  ├── if (bytes_received > 0 && (MAX_ACKED == 0 || bytes_acked > MAX_ACKED /*16*/))
+                  │     └── abuse_refund_empty(..., 2) ──► return
+                  ├── (#ifdef ENABLE_FILTERS) if (is_trusted_src4/6(key)) ──► return (no strike/revocation)
                   └── else ──► abuse_strike_update(..., kind=2, +2, 2s cooldown)
-                        └── score >= threshold ──► clear inbound.expires + (#ifdef ENABLE_ALLOW_CACHE: revoke_udp_admission())
+                        └── score >= threshold ──► clear inbound.expires (+ revoke_udp_admission())
 ```
 
 ## Userspace GC · Single-IP & `/24` / `/64` Ban Lifecycle
@@ -621,33 +635,28 @@ Single-IP escalation (`map_abuse*.ban_hist`, XDP) and dual-stack IPv4 `/24` / IP
 ```
 
 ```text
-[Userspace: IPv4 /24 & IPv6 /64 GC Escalation & Expiry] prog.c GC loop (~60s idle, per family)
+[Userspace GC · Part 1: Sampling, Sweep & Candidate Gating] prog.c GC loop (~60s idle, per family)
 ├── single-IP GC pass (collect_block_batch_sample()) ──► sample complete active map_block{,6} IP keys
-├── recover_ranges() ──► sweep_range_drops(map_range_drop{,6}, now)
-│     └── collect-then-delete expired temporary CIDRs (val > 0 && now > val, incl. manual -m 1 -e)
-│           └── prefix ban lifted; traffic falls through to remaining policies
+├── recover_ranges() ──► sweep_range_drops() ──► delete expired temporary CIDRs (incl. manual -m 1 -e)
 └── if (ENABLE_IP_RANGE_DROP && threshold > 0) ──► apply_auto_subnet_bans(v6, ...)
-      ├── sort sampled IP keys in place and group by /24 or /64 (shared by shield check & release)
-      ├── for each /24 or /64 with active >= threshold (v4: 24/16/10; v6: 8/4/3):
-      │     ├── non-blockable (ipv4_octets / ipv6_msb) or local host (my_ips / my_ip6s) ──► veto
-      │     ├── overlaps map_trusted_ip{,6} or walk incomplete                          ──► veto
-      │     ├── check map_allow_ip{,6} shields:
-      │     │     ├── active outbound shield (IPv4 & IPv6)                              ──► veto
-      │     │     ├── active IPv4 inbound shield (expires>now, admission_id!=0, generation==policy_gen)
-      │     │     │     └── raise confirmation threshold to 2×threshold (IPv6 /64 ignores inbound shield)
-      │     │     └── shield walk incomplete or policy_gen read error ──► veto rest (guard_errors++)
-      │     ├── permanent parent (val == 0) or exact /24 / /64 remaining >= 50% TTL     ──► skip
-      │     ├── confirm_subnet(map_block{,6}): re-lookup sampled IPs with fresh clock per candidate
-      │     │     ├── permanent (val == 0) & unexpired count once per distinct IP; stop early once decided
-      │     │     └── short count or lookup/clock error ──► veto & continue (error increments guard_errors)
-      │     └── stage_range(/24 or /64, now + block_time)     (default 2×max_hours: 12h/6d/14d, or custom)
-      │           └── stops remaining candidates on capacity full or error
-      ├── if (installed > 0) ──► commit_ranges() once per family/round
-      │     ├── sparse-projects hidden children & syncs LPM (persists ranges in mode 2; mode 0/1 sidecar only if hidden)
-      │     └── commit failure aborts single-IP release below
-      ├── sweep map_block{,6} under map_ban_guard{,6} (runs for committed prefixes even if a later candidate hit capacity):
-      │     ├── 0 < until <= subnet_deadline                  ──► delete redundant single-IP ban
-      │     └── permanent (0) or until > subnet_deadline      ──► keep; map_abuse{,6}.ban_hist ──► keep
-      └── update active counters ──► if (released > 0 && preserve_blocks == 2): save_blocks() under lock
-            └── release policy lock ──► update rollup, log incomplete warning & [SUBNET_BAN] (≤16/family/round)
+      ├── sort sampled IPs in place & group by /24 or /64 (v4 threshold: 24/16/10; v6: 8/4/3)
+      └── for each candidate /24 or /64:
+            ├── Guardrails 1–3: non-blockable, local host (my_ips*), or trusted overlap/incomplete ──► veto
+            ├── Guardrail 4 (map_allow_ip*): outbound shield ──► veto; walk/gen error ──► veto rest
+            │     └── active IPv4 inbound shield (valid gen & admission_id) ──► require 2×threshold (v6 ignores)
+            ├── permanent parent (val == 0) or exact /24 / /64 remaining >= 50% TTL                ──► skip
+            ├── confirm_subnet(map_block*): fresh-clock re-lookup per distinct IP (early stop)     ──► veto on short/err
+            └── stage_range(/24 or /64, now + block_time)     (default 2×max_hours; stops rest on full/error)
+```
+
+```text
+[Userspace GC · Part 2: Batch Commit, Single-IP Release & Reporting]
+├── if (installed > 0) ──► commit_ranges() once per family/round
+│     ├── sparse-project hidden children & sync LPM (mode 2 persists ranges; mode 0/1 sidecar only if hidden)
+│     └── commit failure aborts single-IP release below
+├── sweep map_block{,6} under map_ban_guard{,6} (runs for committed prefixes even if later candidate hit full):
+│     ├── 0 < until <= subnet_deadline              ──► delete redundant temporary single-IP ban
+│     └── permanent (0) or until > subnet_deadline  ──► keep; map_abuse{,6}.ban_hist ──► keep
+└── update active counters ──► if (released > 0 && preserve_blocks == 2): save_blocks() under lock
+      └── release policy lock ──► update rollup, log incomplete warning & [SUBNET_BAN] (≤16/family/round)
 ```

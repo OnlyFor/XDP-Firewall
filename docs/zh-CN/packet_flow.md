@@ -147,8 +147,11 @@ ICMPv4 允许类型 0 和 8 的代码 0、类型 3 的代码 0–15、类型 11 
       │     └── if (inner.ihl==5 && inner.proto∈{TCP,UDP} && (!inner_ports[0] || !inner_ports[1]))
       │           └── XDP_DROP [DROP_ICMP4_INVALID]
       └── if (#ifdef ENABLE_FILTERS: !is_trusted_src4(saddr))
-            ├── #ifdef ENABLE_ICMP_IP_RL: if (icmp_ip_rl_check4() > 20) ──► (ICMP_IP_BLOCK_TIME>0 ? block_src_with_log_ex(..., BAN_DEFAULT) : noop) ──► XDP_DROP [DROP_ICMP_IP_RL]（不扣全局桶）
-            └── #ifdef ENABLE_ICMP_GLOBAL_RL: if (icmp_global_rl_check(now, is_err ? 1 : 0) > ICMP_GLOBAL_MAX_PPS /*200*/) ──► XDP_DROP [DROP_ICMP_ERR_RL / DROP_ICMP_ECHO_RL]
+            ├── #ifdef ENABLE_ICMP_IP_RL: if (icmp_ip_rl_check4() > 20)
+            │     └── (ICMP_IP_BLOCK_TIME>0 ? block_src_with_log_ex(..., BAN_DEFAULT) : noop)
+            │           ──► XDP_DROP [DROP_ICMP_IP_RL]（不扣全局桶）
+            └── #ifdef ENABLE_ICMP_GLOBAL_RL: if (icmp_global_rl_check(now, is_err ? 1 : 0) > 200)
+                  └── XDP_DROP [DROP_ICMP_ERR_RL / DROP_ICMP_ECHO_RL]
 ```
 
 ## Stage 4B · 非 NDP ICMPv6
@@ -170,8 +173,11 @@ ICMPv4 允许类型 0 和 8 的代码 0、类型 3 的代码 0–15、类型 11 
       │     └── if (inner.nexthdr∈{TCP,UDP} && (l4_len<52 || out_of_bounds || !ports[0] || !ports[1]))
       │           └── XDP_DROP [DROP_ICMP6_INVALID]
       └── if (#ifdef ENABLE_FILTERS: !is_trusted_src6(src_ip6))
-            ├── #ifdef ENABLE_ICMP_IP_RL: if (icmp_ip_rl_check6() > 20) ──► (ICMP_IP_BLOCK_TIME>0 ? block_src_with_log_ex(..., BAN_DEFAULT) : noop) ──► XDP_DROP [DROP_ICMP_IP_RL]（不扣全局桶）
-            └── #ifdef ENABLE_ICMP_GLOBAL_RL: if (icmp_global_rl_check(now, type<=4 ? 3 : 2) > ICMP_GLOBAL_MAX_PPS /*200*/) ──► XDP_DROP [DROP_ICMP_ERR_RL / DROP_ICMP_ECHO_RL]
+            ├── #ifdef ENABLE_ICMP_IP_RL: if (icmp_ip_rl_check6() > 20)
+            │     └── (ICMP_IP_BLOCK_TIME>0 ? block_src_with_log_ex(..., BAN_DEFAULT) : noop)
+            │           ──► XDP_DROP [DROP_ICMP_IP_RL]（不扣全局桶）
+            └── #ifdef ENABLE_ICMP_GLOBAL_RL: if (icmp_global_rl_check(now, type<=4 ? 3 : 2) > 200)
+                  └── XDP_DROP [DROP_ICMP_ERR_RL / DROP_ICMP_ECHO_RL]
 ```
 
 ## Stage 5A · TCP 标志与端口
@@ -441,12 +447,13 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 │
 ├── check_handshake_rl()
 │     └── if (is_pure_syn || is_quic_initial)
-│           ├── syn_pps = syn_ip_rl_check4/6()（先于全局桶，高频源先丢/封且不消耗全局容量）
-│           ├── if (syn_pps > 40) ──► try base 300s ban (above 200 use BAN_IGNORE_SHIELD | BAN_REVOKE_ON_FAILURE)
+│           ├── syn_pps = syn_ip_rl_check4/6()     （先单源、后全局，避免高频源饿死全局桶）
+│           ├── if (syn_pps > 40) ──► 基础 300s 封禁（>200 用 BAN_IGNORE_SHIELD | BAN_REVOKE_ON_FAILURE）
 │           │     ├── SHIELDED / NON_BLOCKABLE → XDP_DROP [DROP_TCP_SYN_IP_SOFT / DROP_UDP_QUIC_IP_SOFT]
 │           │     └── XDP_DROP [DROP_TCP_SYN_IP_RL / DROP_UDP_QUIC_IP_RL]
 │           ├── if (syn_pps > 15 && !has_allow_ip_shield()) ──► XDP_DROP [DROP_TCP_SYN_IP_SOFT / DROP_UDP_QUIC_IP_SOFT]
-│           └── if (syn_global_rl_check(now, is_quic_initial + (iph6 ? 2 : 0))) /*每族 1500 SYN / 500 QUIC*/ ──► XDP_DROP [DROP_TCP_SYN_GLOBAL_RL / DROP_UDP_QUIC_GLOBAL_RL]
+│           └── if (syn_global_rl_check(now, is_quic_initial + (iph6 ? 2 : 0)))  /* 每族 1500 SYN / 500 QUIC */
+│                 └── XDP_DROP [DROP_TCP_SYN_GLOBAL_RL / DROP_UDP_QUIC_GLOBAL_RL]
 │
 ├── (#if ENABLE_ALLOW_CACHE && ENABLE_TCP_INBOUND_SOCK_CHECK) if (is_pure_syn) ──► retire_syn_allow_cache()
 │
@@ -492,11 +499,13 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 ```text
 [Stage 7.6]
 ├── if (rule.matched)
-│     ├── (#ifdef ENABLE_ALLOW_CACHE) will_cache = (allow_time>0 && has_l4_ports && !handshake_proto && !allow_over_rate && guard_mode==NORMAL)
+│     ├── (#ifdef ENABLE_ALLOW_CACHE)
+│     │     ├── will_cache = (allow_time>0 && has_l4_ports && !handshake_proto && !allow_over_rate && NORMAL)
 │     │     └── if (will_cache && generation == policy_generation())
 │     │           └── allow_cache_insert4/6() ──► insert_cached_tuple()
 │     └── (#ifdef ENABLE_FILTER_LOGGING) if (rule.log>0 && guard_mode∈{NORMAL, PASS_ONLY} && ((cached && TCP) || sample_allow_log()))
-│           └── barrier_var(l4_meta) ──► 解包 src_port/dst_port/protocol ──► log_filter_msg(..., FILTER_LOG_FLAG_RULE_SNAPSHOT | FILTER_LOG_FLAG_RULE_ALLOW, cached?allow_time:0)
+│           └── barrier_var(l4_meta) ──► 解包 src_port/dst_port/protocol
+│                 ──► log_filter_msg(..., RULE_SNAPSHOT | RULE_ALLOW, cached ? allow_time : 0)
 ├── if (guard_mode == ALLOW_GUARD_ORPHAN_ACK)  ──► XDP_PASS [PASS_TCP_ORPHAN_ACK]
 ├── if (guard_mode == ALLOW_GUARD_NO_LISTENER) ──► XDP_PASS [PASS_CLOSED_PORT]
 ├── if (rule.matched) ──► count_filter_stat(..., 1) ──► XDP_PASS [ALLOW_FILTER]
@@ -514,7 +523,7 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 ├── (v6 全局 BPF ABI) if (!src_ip6 || !dst_ip6) ──► return BLOCK_FAILED
 ├── if (is_non_blockable_src4/6(src)) ──► return BLOCK_NON_BLOCKABLE
 ├── #ifdef ENABLE_FILTERS
-│     if (is_trusted_src4(saddr) / is_trusted_src6_inline(src_ip6)) ──► return BLOCK_NON_BLOCKABLE   (map_trusted_ip / map_trusted_ip6 LPM)
+│     if (is_trusted_src4(saddr) / is_trusted_src6_inline(src_ip6)) ──► return BLOCK_NON_BLOCKABLE
 ├── if (!(flags & BAN_IGNORE_SHIELD) && is_peer_shielded(src, now)) ──► return BLOCK_SHIELDED
 ├── #ifdef ENABLE_ABUSE_STRIKES
 │     (next_level, block_sec) = ban_escalate_compute(map_abuse{,6}, src, now, block_sec)
@@ -522,7 +531,7 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 ├── result = ban_source4/6(src, expire, flags, now) ──► install_auto_block()
 └── if (result == BLOCK_APPLIED)
       ├── (#ifdef ENABLE_ABUSE_STRIKES) ban_escalate_commit(map_abuse{,6}, src, expire, next_level)
-      └── (#if ENABLE_FILTERS && ENABLE_FILTER_LOGGING) emit_auto_ban_log(..., block_sec)   (记录实际阶梯时长，ringbuf 满时跳过；非 APPLIED 不推进阶梯)
+      └── (#if ENABLE_FILTERS && ENABLE_FILTER_LOGGING) emit_auto_ban_log(..., block_sec)  （记录实际阶梯时长）
 ```
 
 `BLOCK_ALREADY_APPLIED`、`BLOCK_FAILED` 与 `BLOCK_CANCELLED` 均不推进阶梯；Stage 7 显式 DROP 规则走独立的 `handle_filter_drop()` 路径写封禁，不参与阶梯递增。
@@ -561,7 +570,10 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 │     ├── if (is_non_blockable_src4/6(src)) ──► return 0
 │     ├── (#ifdef ENABLE_FILTERS) if (is_trusted_src4/6(src)) ──► return 0
 │     ├── if (!ignore_shield && is_peer_shielded(src, now)) ──► return 0
-│     └── abuse_strike_update() → 0（未达阈值；窗口内有效正权重积分且未达阈值时，若剩余不足半窗则以独立 CAS 延至 now+win/2；weight=0 不创建不延期）| <0（退避或并发已达阈值）| >0（score >= threshold）
+│     └── abuse_strike_update()
+│           ├── 0  ──► 未达阈值（窗口内正权重计分且剩余不足半窗时，经独立 CAS 延至 now+win/2）
+│           ├── <0 ──► 退避中或并发已达阈值
+│           └── >0 ──► 累计达阈值（转入下方封禁）
 ├── if (rc > 0) ──► rc = abuse_ban4/6(addrs, now, ports_proto_len, rc)
 │     ├── (v6 全局 BPF ABI) if (!src_ip6 || !dst_ip6) ──► return -1
 │     ├── result = block_src4/6_with_log(..., XDP_REASON_DROP_ABUSE_STRIKE, get_abuse_cfg().block_time)
@@ -585,7 +597,8 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 
 ```text
 [sock_ops] xdpfw_sockops(skops)
-├── accept PASSIVE_ESTABLISHED_CB (HALF_SYN || EMPTY_CONN) / ACTIVE_ESTABLISHED_CB (OUTBOUND_ALLOW_IP_SHIELD) / STATE_CB(CLOSE, EMPTY_CONN), else return 1
+├── 仅接收 PASSIVE_ESTABLISHED_CB（HALF_SYN || EMPTY_CONN）、ACTIVE_ESTABLISHED_CB（出站护盾）
+│   或 STATE_CB(CLOSE, EMPTY_CONN)；其余 return 1
 ├── AF_INET / ::ffff:a.b.c.d → 合并 IPv4 路径，原生 AF_INET6 (#ifdef ENABLE_IPV6) → IPv6 路径
 ├── if (is_non_blockable_src4/6(remote_ip)) ──► return 1
 └── dispatch ──► sockops_handle_peer(skops, is_v6, key, event)
@@ -596,10 +609,11 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
       │     └── touch_outbound_shield()
       └── else if (SOCKOPS_EVENT_CLOSE) (#ifdef ENABLE_ABUSE_EMPTY_CONN)
             └── abuse_empty_conn_impl(..., sockops_had_real_exchange(skops))
-                  ├── if (bytes_received > 0 && (ABUSE_EMPTY_CONN_MAX_ACKED == 0 || bytes_acked > ABUSE_EMPTY_CONN_MAX_ACKED /*16*/)) ──► abuse_refund_empty(..., 2) → return
-                  ├── (#ifdef ENABLE_FILTERS) if (is_trusted_src4/6(key)) ──► return (不记空连分、不撤盾)
+                  ├── if (bytes_received > 0 && (MAX_ACKED == 0 || bytes_acked > MAX_ACKED /*16*/))
+                  │     └── abuse_refund_empty(..., 2) ──► return
+                  ├── (#ifdef ENABLE_FILTERS) if (is_trusted_src4/6(key)) ──► return（不计分不撤盾）
                   └── else ──► abuse_strike_update(..., kind=2, +2, 2s cooldown)
-                        └── score >= threshold ──► clear inbound.expires + (#ifdef ENABLE_ALLOW_CACHE: revoke_udp_admission())
+                        └── score >= threshold ──► clear inbound.expires（+ revoke_udp_admission()）
 ```
 
 ## 用户态 GC · 单 IP 与 `/24` / `/64` 封禁生命周期
@@ -621,33 +635,28 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 ```
 
 ```text
-[用户态：IPv4 /24 与 IPv6 /64 密度升级与到期清理] prog.c GC 循环（空闲约每 60s，双栈分别执行）
+[用户态 GC · 阶段 1：采样、过期清理与候选把关] prog.c GC 循环（空闲约每 60s，双栈分别执行）
 ├── 单 IP GC 轮次（collect_block_batch_sample()）──► 采样 map_block{,6} 完整活跃 IP 键
-├── recover_ranges() ──► sweep_range_drops(map_range_drop{,6}, now)
-│     └── 先收集再统一删除过期临时 CIDR（val > 0 && now > val，含手动 -m 1 -e）
-│           └── 解除该前缀封禁，后续报文按其余策略判决
+├── recover_ranges() ──► sweep_range_drops() ──► 批量删除过期临时 CIDR（含手动 -m 1 -e）
 └── if (ENABLE_IP_RANGE_DROP && threshold > 0) ──► apply_auto_subnet_bans(v6, ...)
-      ├── 将已有活跃 IP 采样原地排序并按 /24 或 /64 分组（供护盾检查与单 IP 释放共用）
-      ├── 对每个 active >= threshold 的 /24 或 /64（v4：24/16/10；v6：8/4/3）：
-      │     ├── 不可封禁源（ipv4_octets / ipv6_msb）或本机前缀（my_ips / my_ip6s）    ──► 否决
-      │     ├── 与 map_trusted_ip{,6} 重叠或遍历不完整                                ──► 否决
-      │     ├── 检查 map_allow_ip{,6} 活跃护盾：
-      │     │     ├── 出站护盾有效（IPv4 与 IPv6）                                    ──► 否决
-      │     │     ├── IPv4 入站护盾有效（expires>now、admission_id!=0、generation==policy_gen）
-      │     │     │     └── 最终确认阈值提高至 2×threshold（IPv6 /64 不采用入站护盾翻倍）
-      │     │     └── 护盾遍历不完整或策略代次读取失败 ──► 保守否决剩余候选（guard_errors++）
-      │     ├── 永久父前缀（val == 0）或精确 /24 / /64 剩余 >= 50% TTL                ──► 跳过
-      │     ├── confirm_subnet(map_block{,6})：逐候选重新取时并复查采样 IP
-      │     │     ├── 永久（val == 0）与未过期条目按去重 IP 计一次；达标或剩余不足时提前结束
-      │     │     └── 数量不足或查询/取时失败 ──► 否决并继续下一候选（异常计入 guard_errors）
-      │     └── stage_range(/24 或 /64, now + block_time)     (默认 2×max_hours：12h/6天/14天，或自定义)
-      │           └── 遇容量上限或错误时停止处理剩余候选
-      ├── 若 installed > 0 ──► 每族每轮调用一次 commit_ranges()
-      │     ├── 稀疏投影隐藏子网并同步 LPM（模式 2 持久化 ranges；模式 0/1 仅存在隐藏记录时写 sidecar）
-      │     └── 提交失败则中止下方单 IP 释放
-      ├── 在 map_ban_guard{,6} 保护下扫 map_block{,6}（即使后续候选遇容量上限，仍对已提交前缀执行）：
-      │     ├── 0 < until <= subnet_deadline                  ──► 删除被覆盖的冗余临时单 IP 封禁
-      │     └── 永久（0）或 until > subnet_deadline           ──► 保留；map_abuse{,6}.ban_hist ──► 保留
-      └── 更新活跃计数 ──► 若 released > 0 && preserve_blocks == 2：持锁 save_blocks()
-            └── 释放策略锁 ──► 累计 rollup、输出异常告警与 [SUBNET_BAN] 明细（每族每轮 ≤16 条）
+      ├── 原地排序采样 IP 并按 /24 或 /64 分组（v4 阈值：24/16/10；v6：8/4/3）
+      └── 逐个处理候选 /24 或 /64：
+            ├── 护栏 1–3：不可封禁源、本机前缀（my_ips*）或受信表重叠/遍历不完整 ──► 否决
+            ├── 护栏 4（map_allow_ip*）：出站护盾 ──► 否决；遍历/代次读取失败 ──► 保守否决其余候选
+            │     └── 有效 IPv4 入站护盾（匹配当前代次且 admission_id!=0）──► 阈值翻倍至 2×（v6 忽略）
+            ├── 永久父前缀（val == 0）或精确 /24 / /64 剩余 >= 50% TTL            ──► 跳过
+            ├── confirm_subnet(map_block*)：逐候选重新取时复查去重活跃 IP（提前结束）──► 不足/异常则否决
+            └── stage_range(/24 或 /64, now + block_time)     （默认 2×max_hours；表满/出错停止后续候选）
+```
+
+```text
+[用户态 GC · 阶段 2：批量提交、单 IP 释放与上报]
+├── 若 installed > 0 ──► 每族每轮调用一次 commit_ranges()
+│     ├── 稀疏投影隐藏子网并同步 LPM（模式 2 持久化 ranges；模式 0/1 仅存在隐藏记录时写 sidecar）
+│     └── 提交失败则中止下方单 IP 释放
+├── 在 map_ban_guard{,6} 保护下扫 map_block{,6}（即使后续候选满表，已提交前缀仍执行释放）：
+│     ├── 0 < until <= subnet_deadline              ──► 删除被覆盖的冗余临时单 IP 封禁
+│     └── 永久（0）或 until > subnet_deadline       ──► 保留；map_abuse{,6}.ban_hist ──► 保留
+└── 更新活跃计数 ──► 若 released > 0 && preserve_blocks == 2：持锁 save_blocks()
+      └── 释放策略锁 ──► 累计 rollup、输出异常告警与 [SUBNET_BAN] 明细（每族每轮 ≤16 条）
 ```
