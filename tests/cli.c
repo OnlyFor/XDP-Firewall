@@ -9,7 +9,8 @@
 static int writes, expect_block, fail_block, fail_guard_release, expect_v6;
 static unsigned char blocked_ip[16];
 static int udp_cleared, fail_udp, missing_udp;
-static int live, policy_fd, filters_fd, full, swept;
+static int live, policy_fd, filters_fd, range_fd = -1, full, swept;
+static int expect_range, range_full, range_expired;
 static filter_t staged[MAX_FILTERS];
 static u32 staged_count;
 
@@ -19,6 +20,7 @@ int bpf_obj_get(const char *path)
 {
     const char *name = strrchr(path, '/') + 1;
     if (expect_block) return pin(NULL, name);
+    if (expect_range && !strcmp(name, "map_range_drop")) return range_fd = dup(STDIN_FILENO);
     if (!strcmp(name, "map_policy")) return policy_fd = dup(STDIN_FILENO);
     if (!strcmp(name, "map_filter_stats") ||
         !strcmp(name, "map_trusted_ip") || !strcmp(name, "map_trusted_ip6")) { errno = ENOENT; return -1; }
@@ -44,6 +46,17 @@ static int pin(const char *dir, const char *name)
 }
 int bpf_map_lookup_elem(int fd, const void *key, void *value)
 {
+    if (expect_range && fd == range_fd)
+    {
+        const lpm_trie_key_t *k = key;
+        if (k->prefix_len == 32 && k->data == inet_addr("198.51.100.1") && !swept)
+        {
+            *(u64 *)value = range_expired ? 1 : UINT64_MAX;
+            return 0;
+        }
+        errno = ENOENT;
+        return -1;
+    }
     if (fd == policy_fd) { *(u32 *)value = 3 + writes; return 0; }
     if (fd == filters_fd)
     {
@@ -71,6 +84,13 @@ static int fail_save = 0;
 
 int bpf_map_update_elem(int fd, const void *key, const void *value, u64 flags)
 {
+    if (expect_range && fd == range_fd)
+    {
+        assert(flags == BPF_ANY && *(const u64 *)value == 0);
+        if (range_full && !swept) { errno = ENOSPC; return -1; }
+        writes++;
+        return 0;
+    }
     // Generation 3 is active. Verify the real CLI fills the inactive bank
     // in configuration order before committing generation 4 (or rolls back to 5 on fail_save).
     if (!expect_block)
@@ -128,6 +148,13 @@ int bpf_map_update_elem(int fd, const void *key, const void *value, u64 flags)
 }
 int bpf_map_delete_elem(int fd, const void *key)
 {
+    if (expect_range && fd == range_fd)
+    {
+        const lpm_trie_key_t *k = key;
+        assert(range_expired && !swept && k->prefix_len == 32 && k->data == inet_addr("198.51.100.1"));
+        swept = 1;
+        return 0;
+    }
     if (fd == 6)
     {
         if (fail_guard_release) { errno = EIO; return -1; }
@@ -161,6 +188,12 @@ int bpf_obj_get_info_by_fd(int fd, void *data, __u32 *len)
                            sizeof(shield_value_t);
         return 0;
     }
+    if (expect_range && fd == range_fd)
+    {
+        *(struct bpf_map_info *)data = (struct bpf_map_info){.type = BPF_MAP_TYPE_LPM_TRIE,
+            .key_size = sizeof(lpm_trie_key_t), .value_size = 8, .max_entries = MAX_IP_RANGES};
+        return 0;
+    }
     if (fd == policy_fd || fd == filters_fd)
     {
         *(struct bpf_map_info *)data = (struct bpf_map_info){.type = BPF_MAP_TYPE_ARRAY, .key_size = 4,
@@ -182,6 +215,16 @@ int bpf_map_lookup_batch(int fd, void *in, void *out, void *keys, void *values,
 
 int bpf_map_get_next_key(int fd, const void *key, void *next)
 {
+    if (expect_range && fd == range_fd)
+    {
+        if (!key && !swept)
+        {
+            *(lpm_trie_key_t *)next = (lpm_trie_key_t){.prefix_len = 32, .data = inet_addr("198.51.100.1")};
+            return 0;
+        }
+        errno = ENOENT;
+        return -1;
+    }
     assert(fd == 6);
     errno = ENOENT;
     return -1;
@@ -219,6 +262,7 @@ static enum cfg_save_result commit_and_reload(const char *path, cfg_save_staged_
 #define prepare_cli_cfg prepare_and_check
 #define commit_cli_cfg commit_and_reload
 #define checkpoint_pins(stats) 0
+#define sync_pinned_ranges(fd, add, v6) 0
 #define lock_policy() 0
 #define main add_main
 #include <rule_add/prog.c>
@@ -365,6 +409,18 @@ int main(void)
     full = 0;
     fail_block = 1;
     CHECK(0, "-m", "2", "-d", "192.0.2.1");
+#ifdef ENABLE_IP_RANGE_DROP
+    expect_block = 0;
+    expect_range = 1;
+    range_full = 1;
+    range_expired = 0;
+    CHECK(0, "-m", "1", "-d", "203.0.113.0/24");
+    range_expired = 1;
+    CHECK(1, "-m", "1", "-d", "203.0.113.0/24");
+    expect_range = 0;
+    range_full = 0;
+    range_expired = 0;
+#endif
     unlink(path);
     puts("CLI regression tests passed.");
 }

@@ -382,8 +382,22 @@ int main(int argc, char *argv[])
         int existed = sync_pinned_ranges(map_range_drop, &range_key, is_v6);
         if (!existed) existed = lookup_exact_range_drop(map_range_drop, &range_key, is_v6, &old_val);
         int wrote_live = 0;
-        if (existed < 0 || ((!existed || old_val != 0) &&
-                            (ret = edit_range_drop_key_exp(map_range_drop, &range_key, 0)) != 0))
+        if (existed >= 0 && (!existed || old_val != 0))
+        {
+            ret = edit_range_drop_key_exp(map_range_drop, &range_key, 0);
+            if (ret != 0 && (ret == -ENOSPC || errno == ENOSPC))
+            {
+                // Reclaim only expired temporary keys awaiting GC (zero coverage gap).
+                u64 now = get_boot_nano_time();
+                range_gc_t rgc = {0};
+                if (now && sweep_range_drops(map_range_drop, is_v6, now, &rgc) == 0 && rgc.deleted > 0)
+                    ret = edit_range_drop_key_exp(map_range_drop, &range_key, 0);
+                else
+                    errno = ENOSPC;
+            }
+            if (ret == 0) wrote_live = 1;
+        }
+        if (existed < 0 || ((!existed || old_val != 0) && !wrote_live))
         {
             if (existed >= 0) sync_pinned_ranges(map_range_drop, NULL, is_v6);
             abort_cfg_save(&staged_cfg);
@@ -391,7 +405,6 @@ int main(int argc, char *argv[])
             close(map_range_drop);
             return EXIT_FAILURE;
         }
-        wrote_live = (!existed || old_val != 0);
 
         if (!had_save)
         {
