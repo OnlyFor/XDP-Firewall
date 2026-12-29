@@ -777,8 +777,8 @@ static void test_outbound_bypass(void)
 #endif
 
 #if defined(ENABLE_OUTBOUND_ALLOW_IP_SHIELD) && defined(ENABLE_TCP_JUNK_FILTER)
-    // Verify IPv6 outbound bypass populates map_allow_ip6, and that outbound shield does NOT
-    // exempt non-outbound JUNK_PORTS from junk_block_src.
+    // Verify IPv6 outbound bypass populates map_allow_ip6, and that an active outbound shield
+    // protects the peer from spoofed junk_block_src bans (drop-only) while inbound-only does not.
     {
         shield_value_t *exp6 = lookup(&map_allow_ip6, &ob_ip6->saddr);
         assert(exp6 != NULL && exp6->outbound_expires > mock_time_ns);
@@ -790,6 +790,11 @@ static void test_outbound_bypass(void)
         ob_tcp6->doff = 5;
         ob_tcp6->ack = 1;
         int prev_blocks = mock_block_updates;
+        assert(run(ob_pkt, tcp6_len) == XDP_DROP);
+        assert(mock_block_updates == prev_blocks);
+        // Once outbound expires, inbound-only shield does NOT prevent junk_block_src from banning.
+        exp6->outbound_expires = 0;
+        exp6->inbound = (allow_value_t){.expires = mock_time_ns + NANO_TO_SEC * 60, .generation = mock_generation, .admission_id = 7};
         assert(run(ob_pkt, tcp6_len) == XDP_DROP);
         assert(mock_block_updates == prev_blocks + 1);
     }
@@ -867,9 +872,14 @@ static void test_outbound_bypass(void)
         mock_generation++;
         assert(shield_valid(exp4, outbound_exp - 1) && !shield_valid(exp4, outbound_exp));
 
-        // Even while outbound shield is live, junk_block_src on a non-outbound port still bans.
+        // Active outbound shield protects against spoofed junk_block_src bans (drop-only),
+        // while an inbound-only shield does not.
         ob_tcp->dest = htons(37215);
         int prev_blocks = mock_block_updates;
+        assert(run(ob_pkt, tcp4_len) == XDP_DROP);
+        assert(mock_block_updates == prev_blocks);
+        exp4->outbound_expires = 0;
+        exp4->inbound.generation = mock_generation;
         assert(run(ob_pkt, tcp4_len) == XDP_DROP);
         assert(mock_block_updates == prev_blocks + 1);
         mock_time_ns = long_exp + NANO_TO_SEC;

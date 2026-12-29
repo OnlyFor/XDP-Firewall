@@ -22,7 +22,17 @@ enum ban_flags {
     BAN_IGNORE_SHIELD = 1U << 0,
     BAN_REVOKE_ON_FAILURE = 1U << 1,
     BAN_CHECK_UDP_CLAIM = 1U << 2,
+    BAN_IGNORE_INBOUND = 1U << 3,
 };
+
+static __always_inline int is_peer_ban_shielded(void *shield_map, const void *key, u64 now, u8 flags)
+{
+    if (flags & BAN_IGNORE_SHIELD) return 0;
+    shield_value_t *peer = bpf_map_lookup_elem(shield_map, key);
+    if (!peer) return 0;
+    if (flags & BAN_IGNORE_INBOUND) return outbound_shield_valid(peer, now);
+    return shield_valid(peer, now);
+}
 
 // Count automatic decisions separately from packet verdicts. Only new
 // or extended bans count as applied. Sufficient deadlines skip the write.
@@ -380,8 +390,7 @@ __noinline int block_src4_with_log(
         return BLOCK_NON_BLOCKABLE;
     }
 #endif
-    if (!(flags & BAN_IGNORE_SHIELD) &&
-        is_peer_shielded(&map_allow_ip, &saddr, now))
+    if (is_peer_ban_shielded(&map_allow_ip, &saddr, now, flags))
     {
         return BLOCK_SHIELDED;
     }
@@ -438,8 +447,7 @@ __noinline int block_src6_with_log(
         return BLOCK_NON_BLOCKABLE;
     }
 #endif
-    if (!((u8)(ports_proto_len >> 56) & BAN_IGNORE_SHIELD) &&
-        is_peer_shielded(&map_allow_ip6, src_ip6, now))
+    if (is_peer_ban_shielded(&map_allow_ip6, src_ip6, now, (u8)(ports_proto_len >> 56)))
     {
         return BLOCK_SHIELDED;
     }
@@ -569,16 +577,17 @@ static __always_inline u32 get_scanner_block_time(u32 fallback_sec)
 #if defined(ENABLE_TCP_JUNK_FILTER) && (JUNK_FILTER_BLOCK_TIME > 0)
 static __always_inline void junk_block_src(struct iphdr* iph, struct ipv6hdr* iph6, const u128* src_ip6, const u128* dst_ip6, u64 now, u8 protocol, u16 sport, u16 dport, xdp_reason_t reason)
 {
-    // Stage 5 junk/invalid-flag/spoofed-SYN packets are never valid outbound replies.
+    // Stage 5 junk/invalid-flag/spoofed-SYN packets ignore inbound shields but respect
+    // active outbound shields so spoofed packets cannot sever live outbound peers.
     block_src_with_log_ex(iph, iph6, src_ip6, dst_ip6, now, protocol, sport, dport, 0,
-                          get_scanner_block_time(JUNK_FILTER_BLOCK_TIME), reason, BAN_IGNORE_SHIELD);
+                          get_scanner_block_time(JUNK_FILTER_BLOCK_TIME), reason, BAN_IGNORE_INBOUND);
 }
 #endif
 #if defined(ENABLE_UDP_JUNK_FILTER) && (UDP_JUNK_BLOCK_TIME > 0)
 static __always_inline void udp_junk_block_src(struct iphdr* iph, struct ipv6hdr* iph6, const u128* src_ip6, const u128* dst_ip6, u64 now, u8 protocol, u16 sport, u16 dport, xdp_reason_t reason)
 {
     block_src_with_log_ex(iph, iph6, src_ip6, dst_ip6, now, protocol, sport, dport, 0,
-                          get_scanner_block_time(UDP_JUNK_BLOCK_TIME), reason, BAN_IGNORE_SHIELD);
+                          get_scanner_block_time(UDP_JUNK_BLOCK_TIME), reason, BAN_IGNORE_INBOUND);
 }
 #endif
 
@@ -675,10 +684,18 @@ static __always_inline int abuse_strike_update(void *map, const void *key, u32 w
     return (weight >= threshold) ? (int)weight : 0;
 }
 
-#define ABUSE_IGNORE_SHIELD (1U << 31)
+#define ABUSE_IGNORE_INBOUND (1U << 30)
+#define ABUSE_IGNORE_SHIELD  (1U << 31)
 // XDP packs a 16-bit weight and one SYN bit. Only sock_ops passes kind 2
 // directly to abuse_strike_update. Keep that branch out of both XDP scorers.
 #define ABUSE_XDP_SCORE_MASK 0x1FFFFU
+
+static __always_inline u8 abuse_shield_flags(u32 weight_and_syn)
+{
+    if (weight_and_syn & ABUSE_IGNORE_SHIELD) return BAN_IGNORE_SHIELD;
+    if (weight_and_syn & ABUSE_IGNORE_INBOUND) return BAN_IGNORE_INBOUND;
+    return BAN_DEFAULT;
+}
 
 // Scorers return zero to continue, a negative value during retry backoff,
 // or the positive score to report when attempting a ban.
@@ -688,7 +705,7 @@ __noinline int abuse_score4(u32 saddr, u32 weight_and_syn, u64 now)
 #ifdef ENABLE_FILTERS
     if (is_trusted_src4(saddr)) return 0;
 #endif
-    if (!(weight_and_syn & ABUSE_IGNORE_SHIELD) && is_peer_shielded(&map_allow_ip, &saddr, now)) return 0;
+    if (is_peer_ban_shielded(&map_allow_ip, &saddr, now, abuse_shield_flags(weight_and_syn))) return 0;
     return abuse_strike_update(&map_abuse, &saddr, weight_and_syn & ABUSE_XDP_SCORE_MASK, now);
 }
 
@@ -732,7 +749,7 @@ __noinline int abuse_score6(const u128 *src_ip6, u32 weight_and_syn, u64 now)
 #ifdef ENABLE_FILTERS
     if (is_trusted_src6(src_ip6)) return 0;
 #endif
-    if (!(weight_and_syn & ABUSE_IGNORE_SHIELD) && is_peer_shielded(&map_allow_ip6, src_ip6, now)) return 0;
+    if (is_peer_ban_shielded(&map_allow_ip6, src_ip6, now, abuse_shield_flags(weight_and_syn))) return 0;
     return abuse_strike_update(&map_abuse6, src_ip6, weight_and_syn & ABUSE_XDP_SCORE_MASK, now);
 }
 
@@ -867,18 +884,22 @@ static __always_inline int abuse_pending_ban(struct iphdr *iph, struct ipv6hdr *
 // Pack event fields only when a ban is due. The ban helpers recheck the
 // shield and return zero if the caller should keep the original verdict.
 // A nonzero return here owns the drop counter, including retry backoff.
+// shield_mode: 0 = respect both shields, 1 = ignore inbound (respect outbound), 2 = ignore both.
 static __always_inline int abuse_drop(stats_t *stats, struct iphdr *iph, struct ipv6hdr *iph6,
                                       const u128 *src_ip6, const u128 *dst_ip6, u64 now,
                                       u8 protocol, u16 sport_host, u16 dport_host,
-                                      u16 weight, int is_syn, int ignore_shield)
+                                      u16 weight, int is_syn, int shield_mode)
 {
 #ifndef ENABLE_IPV6
     (void)iph6;
     (void)src_ip6;
     (void)dst_ip6;
 #endif
-    u32 packed = (ignore_shield ? ABUSE_IGNORE_SHIELD : 0U) | ((u32)(is_syn ? 1U : 0U) << 16) | weight;
-    u8 ban_flag = ignore_shield ? BAN_IGNORE_SHIELD : BAN_DEFAULT;
+    u32 shield_bit = shield_mode >= 2 ? ABUSE_IGNORE_SHIELD :
+                     shield_mode == 1 ? ABUSE_IGNORE_INBOUND : 0U;
+    u8 ban_flag = shield_mode >= 2 ? BAN_IGNORE_SHIELD :
+                  shield_mode == 1 ? BAN_IGNORE_INBOUND : BAN_DEFAULT;
+    u32 packed = shield_bit | ((u32)(is_syn ? 1U : 0U) << 16) | weight;
     int rc = 0;
     if (iph)
     {

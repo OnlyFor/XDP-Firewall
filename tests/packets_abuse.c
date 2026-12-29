@@ -220,8 +220,8 @@ int main(void)
         assert(mock_block_updates == prev_blk);
         assert(counters.cnt[XDP_REASON_DROP_PORT_SCAN] == prev_ps);
 
-        // Outbound-shielded peer hitting distinct non-ephemeral ports MUST still escalate to PORT_SCAN
-        // (outbound shield only protects late replies on OUTBOUND_PORT_MIN..MAX, not cross-port scanning).
+        // Outbound-shielded peer hitting distinct non-ephemeral ports stays drop-only (no PORT_SCAN ban)
+        // so spoofed UDP/TCP probes cannot sever active outbound peers.
         {
             u32 saved_saddr = p4_ip->saddr;
             p4_ip->saddr = htonl(0xC6336477u);
@@ -233,10 +233,8 @@ int main(void)
                 p4_udp->dest = htons((u16)(8100 + k));
                 assert(run(priv4_pkt, p4_len) == XDP_DROP);
             }
-            assert(mock_block_updates == prev_blk + 1);
-            assert(counters.cnt[XDP_REASON_DROP_PORT_SCAN] == prev_ps + 1);
-            prev_blk = mock_block_updates;
-            prev_ps = counters.cnt[XDP_REASON_DROP_PORT_SCAN];
+            assert(mock_block_updates == prev_blk);
+            assert(counters.cnt[XDP_REASON_DROP_PORT_SCAN] == prev_ps);
             p4_ip->saddr = saved_saddr;
             mock_reset_allow_ip();
         }
@@ -467,8 +465,9 @@ int main(void)
         assert(lookup(&map_port_scan, &p4_ip->saddr) != NULL);
         mock_reset_port_scan();
 
-        // A failed PORT_SCAN ban drops the triggering packet without reporting a successful block,
-        // even while outbound_expires is still active on non-outbound ports.
+        // A failed PORT_SCAN ban drops the triggering packet without reporting a successful block
+        // once the outbound shield is no longer active.
+        kept->outbound_expires = 0;
         filter.action = 1;
         mock_block_failure = 1;
         u64 prev_failed = counters.cnt[XDP_REASON_DROP_PORT_SCAN_FAILED];
@@ -948,11 +947,17 @@ int main(void)
 #endif
             abuse_state_t *st_quic = lookup(&map_abuse, &ab_src);
             assert(!st_quic || !st_quic->tally);
-            // Outbound shield does NOT exempt Stage 5/6 malformed scoring on non-outbound ports.
+            // Active outbound shield protects against spoofed Stage 5/6 malformed scoring (drop-only),
+            // whereas an inbound-only shield does NOT exempt malformed scoring.
             assert(!bpf_map_update_elem(&map_allow_ip, &ab_src,
                    &(shield_value_t){.outbound_expires = mock_time_ns + NANO_TO_SEC}, BPF_ANY));
             assert(run(badq, badq_len) == XDP_DROP);
             abuse_state_t *st_ob_q = lookup(&map_abuse, &ab_src);
+            assert(!st_ob_q || !abuse_points(st_ob_q));
+            assert(!bpf_map_update_elem(&map_allow_ip, &ab_src,
+                   &(shield_value_t){.inbound = {.expires = mock_time_ns + NANO_TO_SEC, .generation = mock_generation, .admission_id = 7}}, BPF_ANY));
+            assert(run(badq, badq_len) == XDP_DROP);
+            st_ob_q = lookup(&map_abuse, &ab_src);
             assert(st_ob_q && abuse_points(st_ob_q) == ABUSE_WEIGHT_MALFORMED);
             mock_reset_abuse();
             mock_reset_allow_ip();
@@ -1640,6 +1645,52 @@ int main(void)
         blocked = 0;
         expires = 0;
         mock_reset_abuse();
+    }
+#endif
+
+#if defined(ENABLE_WG_PREFILTER) && defined(ENABLE_TCP_SYN_IP_RL) && (TCP_SYN_IP_COLD_MAX_PPS > 0)
+    // WireGuard Type 1 (148 B Handshake Initiation) must be gated by the UDP handshake
+    // rate limiter (just like QUIC Initial) and never populate allow_cache.
+    {
+        mock_reset_allow_ip();
+        mock_reset_syn_icmp_rl();
+        filter_t wg_allow = {0};
+        wg_allow.set = 1;
+        wg_allow.action = 1;
+        wg_allow.allow_time = 60;
+        wg_allow.udp.enabled = 1;
+        wg_allow.udp.dport_min = 51820;
+        wg_allow.udp.dport_max = 51820;
+        assert(update(&map_filters, &(u32){0}, &wg_allow, BPF_ANY) == 0);
+        assert(update(&map_filters, &(u32){1}, &(filter_t){0}, BPF_ANY) == 0);
+
+        _Alignas(8) u8 wg_storage[2 + sizeof(struct ethhdr) + sizeof(struct iphdr) + sizeof(struct udphdr) + 148] = {0};
+        u8 *wg_buf = wg_storage + 2;
+        size_t wg_len = sizeof(wg_storage) - 2;
+        struct ethhdr *weth = (struct ethhdr *)wg_buf;
+        struct iphdr *wip = (struct iphdr *)(weth + 1);
+        struct udphdr *wudp = (struct udphdr *)(wip + 1);
+        u8 *wpay = (u8 *)(wudp + 1);
+        weth->h_proto = htons(ETH_P_IP);
+        wip->version = 4;
+        wip->ihl = 5;
+        wip->ttl = 64;
+        wip->protocol = IPPROTO_UDP;
+        wip->tot_len = htons(sizeof(*wip) + sizeof(*wudp) + 148);
+        wip->saddr = htonl(0xCB007199u);
+        wip->daddr = htonl(0xC6336401u);
+        wudp->source = htons(51820);
+        wudp->dest = htons(51820);
+        wudp->len = htons(sizeof(*wudp) + 148);
+        wpay[0] = 1; // WireGuard Handshake Initiation
+
+        mock_time_ns += 5 * NANO_TO_SEC;
+        u64 prev_soft = counters.cnt[XDP_REASON_DROP_UDP_QUIC_IP_SOFT];
+        for (int i = 0; i < TCP_SYN_IP_COLD_MAX_PPS; i++)
+            assert(run(wg_buf, wg_len) == XDP_PASS);
+        // Next WG Type 1 packet in the same 1s window must trip per-IP handshake soft limit.
+        assert(run(wg_buf, wg_len) == XDP_DROP);
+        assert(counters.cnt[XDP_REASON_DROP_UDP_QUIC_IP_SOFT] == prev_soft + 1);
     }
 #endif
 

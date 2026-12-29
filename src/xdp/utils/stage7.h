@@ -128,7 +128,7 @@ static __always_inline int scan_drop(stats_t *stats, struct iphdr *iph, struct i
     enum block_result result = block_src_with_log_ex(iph, iph6, src_ip6, dst_ip6, now, protocol,
                                                      ntohs(src_port), port, PORT_SCAN_STRIKES,
                                                      get_scanner_block_time(PORT_SCAN_BLOCK_TIME),
-                                                     XDP_REASON_DROP_PORT_SCAN, BAN_IGNORE_SHIELD);
+                                                     XDP_REASON_DROP_PORT_SCAN, BAN_IGNORE_INBOUND);
     int applied = BLOCK_RESULT_IS_APPLIED(result);
     if (applied || result == BLOCK_NON_BLOCKABLE)
     {
@@ -137,7 +137,7 @@ static __always_inline int scan_drop(stats_t *stats, struct iphdr *iph, struct i
         else if (iph6) bpf_map_delete_elem(&map_port_scan6, src_ip6);
 #endif
     }
-    if (result == BLOCK_NON_BLOCKABLE) return 0;
+    if (result == BLOCK_NON_BLOCKABLE || result == BLOCK_SHIELDED) return 0;
     inc_pkt_stats(stats, applied ? XDP_REASON_DROP_PORT_SCAN : XDP_REASON_DROP_PORT_SCAN_FAILED);
     return 1;
 }
@@ -356,7 +356,7 @@ static __always_inline int check_allow_guards(
     // any guard path (TCP, UDP/QUIC, or ICMP/ICMPv6) can continue or re-mint an inbound shield.
     if (unlikely(abuse_pending_ban(iph, iph6, src_ip6, now)) &&
         abuse_drop(stats, iph, iph6, src_ip6, dst_ip6, now, protocol,
-                   has_l4_ports ? ntohs(src_port) : 0, has_l4_ports ? ntohs(dst_port) : 0, 0, 0, 1))
+                   has_l4_ports ? ntohs(src_port) : 0, has_l4_ports ? ntohs(dst_port) : 0, 0, 0, 2))
     {
         return XDP_DROP;
     }

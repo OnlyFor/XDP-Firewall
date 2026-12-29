@@ -823,7 +823,7 @@ static __always_inline int prefilter_udp_junk(
 #if !defined(ENABLE_QUIC_PREFILTER) && !defined(ENABLE_WG_PREFILTER)
     (void)data_end;
 #endif
-#ifndef ENABLE_QUIC_PREFILTER
+#if !defined(ENABLE_QUIC_PREFILTER) && !defined(ENABLE_WG_PREFILTER)
     (void)handshake_proto;
 #endif
 #if UDP_JUNK_BLOCK_TIME == 0 && !((defined(ENABLE_QUIC_PREFILTER) || defined(ENABLE_WG_PREFILTER)) && defined(ENABLE_ABUSE_STRIKES))
@@ -968,6 +968,9 @@ wg_invalid:
 #endif
             return drop_with_reason(stats, XDP_REASON_DROP_UDP_WG_INVALID);
         }
+        // Handshake Initiation (Type 1) triggers asymmetric crypto; subject it to UDP
+        // handshake rate limits and keep it out of allow_cache like QUIC Initial.
+        if (wtype == 1) *handshake_proto = IPPROTO_UDP;
     }
 #endif
 
