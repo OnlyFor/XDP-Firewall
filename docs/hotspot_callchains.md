@@ -20,27 +20,39 @@ Why the distribution looks like this:
 ## Ban and scoring paths
 
 ```text
+[XDP data plane]
 prefilter_tcp_junk → junk_block_src ─────┐
 prefilter_udp_junk → udp_junk_block_src ┤
 scan_drop                               ├→ block_src_with_log_ex ─┐
 check_handshake_rl (SYN/QUIC) ──────────┤                         │
 finish_outbound_udp_unconn_defer ────────┘                         ↓
 abuse_drop → abuse_score4/6 → positive score → abuse_ban4/6 → block_src{4,6}_with_log
-                                                                  ├→ is_non_blockable_src4/6 / is_trusted_src4/6 → NON_BLOCKABLE
-                                                                  ├→ ban_source4/6 → install_auto_block
-                                                                  └→ APPLIED → emit_auto_ban_log
+                                                                ├→ is_non_blockable_src4/6 / is_trusted_src4/6 → NON_BLOCKABLE
+                                                                ├→ ban_source4/6 → install_auto_block
+                                                                └→ APPLIED → emit_auto_ban_log
 handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_block
                    → optional rule log → log_filter_msg
+```
 
-[Userspace control plane: /24 & /64 subnet escalation & CLI/snapshot writers (outside BPF verifier scope)]
-prog.c IPv4/IPv6 GC → collect_block_batch_sample → apply_auto_subnet_bans → confirm_subnet        (pre-write map_block* check)
-                                                                          → stage_range → commit_ranges → apply_ranges → sync_range_maps
-                                                                          → remove_covered_block  (map_block* cleanup)
-CLI temp range (full tx) → edit_pinned_range → pinned_ranges → recover_ranges → edit_range → load_ranges → stage_range → commit_ranges → apply_ranges → sync_range_maps
-Static reload pre-check  → prepare_static_ranges → recover_ranges → read_range_snapshot (mode 0/1 no-sidecar returns early; otherwise + candidate static → project_tx → mark_ranges)
-Full snapshot load       → load_ranges → read_range_snapshot → scan_ranges → project_tx → project_ranges
-Startup restore          → restore_ranges    → load_ranges   → sync_range_maps
-Interrupted recover      → recover_ranges    → load_ranges   → apply_ranges   → sync_range_maps
+```text
+[Userspace control plane: subnet escalation & range snapshot transactions (outside BPF verifier scope)]
+prog.c IPv4/IPv6 GC → collect_block_batch_sample → apply_auto_subnet_bans
+  ├── confirm_subnet          (pre-write map_block* verification)
+  ├── stage_range             (per accepted candidate) ──────┐
+  └── remove_covered_block    (post-commit map_block* sweep) │
+                                                             │
+CLI temp range (full tx) → edit_pinned_range → pinned_ranges │
+  └→ recover_ranges → edit_range → load_ranges → stage_range ┤
+                                                             ↓ (once per round / tx)
+                                       commit_ranges → apply_ranges → sync_range_maps
+
+Snapshot & recovery primitives:
+  ├── load_ranges           → read_range_snapshot → scan_ranges → project_tx → project_ranges
+  ├── restore_ranges        → load_ranges → sync_range_maps
+  ├── recover_ranges        → load_ranges → apply_ranges → sync_range_maps
+  └── prepare_static_ranges → recover_ranges → read_range_snapshot
+                                ├── mode 0/1 without sidecar → return early
+                                └── otherwise → (+ candidate static) → project_tx → mark_ranges
 ```
 
 The six `abuse_drop` sites pass host-order ports. Bit 31 requests `ABUSE_IGNORE_SHIELD` during scoring and maps to `BAN_IGNORE_SHIELD` during installation. The XDP score wrapper masks with `ABUSE_XDP_SCORE_MASK` to retain only the low 16-bit weight and bit 16 SYN kind (kind 2 is passed directly by `sock_ops`). Both phases still reject non-blockable sources.

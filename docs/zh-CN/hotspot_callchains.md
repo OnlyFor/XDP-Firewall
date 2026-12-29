@@ -20,27 +20,39 @@
 ## 封禁与计分路径
 
 ```text
+[XDP 数据面]
 prefilter_tcp_junk → junk_block_src ─────┐
 prefilter_udp_junk → udp_junk_block_src ┤
 scan_drop                               ├→ block_src_with_log_ex ─┐
 check_handshake_rl (SYN/QUIC) ──────────┤                         │
 finish_outbound_udp_unconn_defer ────────┘                         ↓
 abuse_drop → abuse_score4/6 → positive score → abuse_ban4/6 → block_src{4,6}_with_log
-                                                                  ├→ is_non_blockable_src4/6 / is_trusted_src4/6 → NON_BLOCKABLE
-                                                                  ├→ ban_source4/6 → install_auto_block
-                                                                  └→ APPLIED → emit_auto_ban_log
+                                                                ├→ is_non_blockable_src4/6 / is_trusted_src4/6 → NON_BLOCKABLE
+                                                                ├→ ban_source4/6 → install_auto_block
+                                                                └→ APPLIED → emit_auto_ban_log
 handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_block
                    → optional rule log → log_filter_msg
+```
 
-[用户态控制面：/24 与 /64 网段升级及 CLI/快照写入（不计入 BPF 验证器范围）]
-prog.c IPv4/IPv6 GC → collect_block_batch_sample → apply_auto_subnet_bans → confirm_subnet        (写入前精确复核 map_block*)
-                                                                          → stage_range → commit_ranges → apply_ranges → sync_range_maps
-                                                                          → remove_covered_block  (释放 map_block*)
-CLI 临时网段（完整事务）→ edit_pinned_range → pinned_ranges → recover_ranges → edit_range → load_ranges → stage_range → commit_ranges → apply_ranges → sync_range_maps
-静态热重载预检          → prepare_static_ranges → recover_ranges → read_range_snapshot（模式 0/1 无 sidecar 直接返回；否则叠加候选静态配置 → project_tx → mark_ranges）
-完整快照加载            → load_ranges → read_range_snapshot → scan_ranges → project_tx → project_ranges
-启动恢复                → restore_ranges    → load_ranges   → sync_range_maps
-中断恢复                → recover_ranges    → load_ranges   → apply_ranges   → sync_range_maps
+```text
+[用户态控制面：网段升级与快照事务（不计入 BPF 验证器范围）]
+prog.c IPv4/IPv6 GC → collect_block_batch_sample → apply_auto_subnet_bans
+  ├── confirm_subnet          (写入前精确复核 map_block*)
+  ├── stage_range             (逐候选暂存) ───────────────────┐
+  └── remove_covered_block    (提交后释放被覆盖单 IP)         │
+                                                             │
+CLI 临时网段（完整事务）→ edit_pinned_range → pinned_ranges  │
+  └→ recover_ranges → edit_range → load_ranges → stage_range ┤
+                                                             ↓ (每轮 / 每次事务提交一次)
+                                       commit_ranges → apply_ranges → sync_range_maps
+
+快照与恢复原语：
+  ├── load_ranges           → read_range_snapshot → scan_ranges → project_tx → project_ranges
+  ├── restore_ranges        → load_ranges → sync_range_maps
+  ├── recover_ranges        → load_ranges → apply_ranges → sync_range_maps
+  └── prepare_static_ranges → recover_ranges → read_range_snapshot
+                                ├── 模式 0/1 无 sidecar → 直接返回
+                                └── 否则 → (叠加候选静态配置) → project_tx → mark_ranges
 ```
 
 六处 `abuse_drop` 传主机字节序端口。第 31 位在计分时表示 `ABUSE_IGNORE_SHIELD`，封禁时对应 `BAN_IGNORE_SHIELD`。XDP 计分包装函数通过 `ABUSE_XDP_SCORE_MASK` 仅保留低 16 位权重与第 16 位 SYN 类别（类别 2 仅由 `sock_ops` 直接传入）。两个阶段仍排除不可封源。

@@ -381,7 +381,8 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 [Stage 7.1] rule loop in xdp_prog_eval ──► process_rule()
 ├── generation = policy_generation(); rule.bank = (generation & 1) * MAX_FILTERS
 ├── (#ifdef USE_BPF_FOR) barrier_var(rule.bank) ──► bpf_for(0..MAX_FILTERS-1) → process_rule()
-├── (#elif USE_NEW_LOOP) barrier_var(l4_meta) ──► bpf_loop(MAX_FILTERS, process_rule) ──► 重载 iph/iph6/tcph ──► barrier_var(l4_meta) ──► 重提 src_port/dst_port/protocol/has_l4_ports
+├── (#elif USE_NEW_LOOP) barrier_var(l4_meta) ──► bpf_loop(MAX_FILTERS, process_rule)
+│     └── 重载 iph/iph6/tcph ──► barrier_var(l4_meta) ──► 重提 src_port/dst_port/protocol/has_l4_ports
 ├── (#else) 普通有限循环 → process_rule()
 │     └── check ip_pps/bps >=,flow_pps/bps >=,pkt_len,IPv4/IPv6 src/dst/version/tos/ttl,
 │                   TCP(ports + 8 flags) / UDP(ports) / ICMP(type+code)
@@ -623,27 +624,30 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 [用户态：IPv4 /24 与 IPv6 /64 密度升级与到期清理] prog.c GC 循环（空闲约每 60s，双栈分别执行）
 ├── 单 IP GC 轮次（collect_block_batch_sample()）──► 采样 map_block{,6} 完整活跃 IP 键
 ├── recover_ranges() ──► sweep_range_drops(map_range_drop{,6}, now)
-│     └── 先收集再统一删除任意过期临时 CIDR（val > 0 && now > val，含手动 -m 1 -e）
-│           └── (解除该前缀的封禁，后续按其余策略判决；若老赖机房继续扫描，凑够 threshold 后在下方重新升级)
+│     └── 先收集再统一删除过期临时 CIDR（val > 0 && now > val，含手动 -m 1 -e）
+│           └── 解除该前缀封禁，后续报文按其余策略判决
 └── if (ENABLE_IP_RANGE_DROP && threshold > 0) ──► apply_auto_subnet_bans(v6, ...)
-      ├── 将已有活跃 IP 采样原地排序后按 IPv4 /24 或 IPv6 /64 分组（有序候选列表供护盾检查与单 IP 释放共用）
+      ├── 将已有活跃 IP 采样原地排序并按 /24 或 /64 分组（供护盾检查与单 IP 释放共用）
       ├── 对每个 active >= threshold 的 /24 或 /64（v4：24/16/10；v6：8/4/3）：
-      │     ├── if (is_non_blockable_ipv4_octets / is_non_blockable_ipv6_msb) ──► 否决
-      │     ├── if (命中 cfg.my_ips / cfg.my_ip6s)                             ──► 否决（本机所在前缀）
-      │     ├── if (与 map_trusted_ip{,6} 重叠或遍历不完整)                    ──► 否决（双向重叠或保守兜底）
+      │     ├── 不可封禁源（ipv4_octets / ipv6_msb）或本机前缀（my_ips / my_ip6s）    ──► 否决
+      │     ├── 与 map_trusted_ip{,6} 重叠或遍历不完整                                ──► 否决
       │     ├── 检查 map_allow_ip{,6} 活跃护盾：
-      │     │     ├── 出站护盾有效（IPv4 与 IPv6）                            ──► 否决
-      │     │     ├── 入站护盾有效（仅 IPv4 /24：expires>now 且 admission_id!=0 且 generation==policy_gen）──► 最终确认阈值提高至 2×threshold（样本不足则否决；IPv6 /64 不采用入站护盾翻倍）
-      │     │     └── 护盾遍历不完整或策略代次读取失败                         ──► 保守否决剩余候选（计入 guard_errors）
-      │     ├── if (永久父前缀 val == 0 || 精确 /24 或 /64 剩余 >= 50% TTL)    ──► 跳过
-      │     ├── confirm_subnet(map_block{,6})：仅对即将新增或续期的候选重新查表，每个候选重新获取单调时钟
-      │     │     ├── 永久（val == 0）与未过期条目有效，重复地址只计一次；已删除/已淘汰/已过期条目不计入
-      │     │     ├── 有效数量达标或剩余样本不足以达标时提前结束
-      │     │     └── 数量不足或查询/取时失败 ──► 否决该候选并继续下一候选（查询/取时失败计入 guard_errors，不中止整轮安装）
-      │     └── stage_range(/24 或 /64, now + block_time)                     (默认 2×max_hours：12h/6天/14天，或自定义；表满/出错时停止剩余候选)
-      ├── 若 installed > 0 ──► 每族每轮调用一次 commit_ranges()               (稀疏投影隐藏子网、同步 LPM，模式 2 持久化 ranges，模式 0/1 仅在存在隐藏记录时写 sidecar；提交失败则不释放单 IP)
+      │     │     ├── 出站护盾有效（IPv4 与 IPv6）                                    ──► 否决
+      │     │     ├── IPv4 入站护盾有效（expires>now、admission_id!=0、generation==policy_gen）
+      │     │     │     └── 最终确认阈值提高至 2×threshold（IPv6 /64 不采用入站护盾翻倍）
+      │     │     └── 护盾遍历不完整或策略代次读取失败 ──► 保守否决剩余候选（guard_errors++）
+      │     ├── 永久父前缀（val == 0）或精确 /24 / /64 剩余 >= 50% TTL                ──► 跳过
+      │     ├── confirm_subnet(map_block{,6})：逐候选重新取时并复查采样 IP
+      │     │     ├── 永久（val == 0）与未过期条目按去重 IP 计一次；达标或剩余不足时提前结束
+      │     │     └── 数量不足或查询/取时失败 ──► 否决并继续下一候选（异常计入 guard_errors）
+      │     └── stage_range(/24 或 /64, now + block_time)     (默认 2×max_hours：12h/6天/14天，或自定义)
+      │           └── 遇容量上限或错误时停止处理剩余候选
+      ├── 若 installed > 0 ──► 每族每轮调用一次 commit_ranges()
+      │     ├── 稀疏投影隐藏子网并同步 LPM（模式 2 持久化 ranges；模式 0/1 仅存在隐藏记录时写 sidecar）
+      │     └── 提交失败则中止下方单 IP 释放
       ├── 在 map_ban_guard{,6} 保护下扫 map_block{,6}（即使后续候选遇容量上限，仍对已提交前缀执行）：
-      │     ├── if (0 < until <= subnet_deadline) ──► 删除被覆盖的冗余临时单 IP 封禁
-      │     └── 永久（until == 0）与更长封禁（until > subnet_deadline）──► 保留；map_abuse{,6}.ban_hist ──► 保留
-      └── 更新活跃计数 ──► 若 released > 0 && preserve_blocks == 2：持锁 save_blocks()（ranges 已由 commit_ranges() 持久化）──► 释放策略锁 ──► 累计 rollup、输出异常告警与 [SUBNET_BAN] 明细（每族每轮最多 16 条）
+      │     ├── 0 < until <= subnet_deadline                  ──► 删除被覆盖的冗余临时单 IP 封禁
+      │     └── 永久（0）或 until > subnet_deadline           ──► 保留；map_abuse{,6}.ban_hist ──► 保留
+      └── 更新活跃计数 ──► 若 released > 0 && preserve_blocks == 2：持锁 save_blocks()
+            └── 释放策略锁 ──► 累计 rollup、输出异常告警与 [SUBNET_BAN] 明细（每族每轮 ≤16 条）
 ```

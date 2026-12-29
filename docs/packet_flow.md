@@ -381,7 +381,8 @@ Inside `rule_ctx_t`, callback result fields are grouped ahead of rates and packe
 [Stage 7.1] rule loop in xdp_prog_eval ──► process_rule()
 ├── generation = policy_generation(); rule.bank = (generation & 1) * MAX_FILTERS
 ├── (#ifdef USE_BPF_FOR) barrier_var(rule.bank) ──► bpf_for(0..MAX_FILTERS-1) → process_rule()
-├── (#elif USE_NEW_LOOP) barrier_var(l4_meta) ──► bpf_loop(MAX_FILTERS, process_rule) ──► reload iph/iph6/tcph ──► barrier_var(l4_meta) ──► re-extract src_port/dst_port/protocol/has_l4_ports
+├── (#elif USE_NEW_LOOP) barrier_var(l4_meta) ──► bpf_loop(MAX_FILTERS, process_rule)
+│     └── reload iph/iph6/tcph ──► barrier_var(l4_meta) ──► re-extract src_port/dst_port/protocol/has_l4_ports
 ├── (#else) bounded loop → process_rule()
 │     └── check ip_pps/bps >=,flow_pps/bps >=,pkt_len,IPv4/IPv6 src/dst/version/tos/ttl,
 │                   TCP(ports + 8 flags) / UDP(ports) / ICMP(type+code)
@@ -623,27 +624,30 @@ Single-IP escalation (`map_abuse*.ban_hist`, XDP) and dual-stack IPv4 `/24` / IP
 [Userspace: IPv4 /24 & IPv6 /64 GC Escalation & Expiry] prog.c GC loop (~60s idle, per family)
 ├── single-IP GC pass (collect_block_batch_sample()) ──► sample complete active map_block{,6} IP keys
 ├── recover_ranges() ──► sweep_range_drops(map_range_drop{,6}, now)
-│     └── collect-then-delete any expired temporary CIDR (val > 0 && now > val, including manual -m 1 -e)
-│           └── (prefix ban lifted; traffic falls through to remaining policies, and if a scanner farm continues, >= threshold IPs re-trigger below)
+│     └── collect-then-delete expired temporary CIDRs (val > 0 && now > val, incl. manual -m 1 -e)
+│           └── prefix ban lifted; traffic falls through to remaining policies
 └── if (ENABLE_IP_RANGE_DROP && threshold > 0) ──► apply_auto_subnet_bans(v6, ...)
-      ├── sort already-sampled active IP keys in place and group by IPv4 /24 or IPv6 /64 (sorted candidates shared by shield check & release)
+      ├── sort sampled IP keys in place and group by /24 or /64 (shared by shield check & release)
       ├── for each /24 or /64 with active >= threshold (v4: 24/16/10; v6: 8/4/3):
-      │     ├── if (is_non_blockable_ipv4_octets / is_non_blockable_ipv6_msb) ──► veto
-      │     ├── if (matches cfg.my_ips / cfg.my_ip6s)                         ──► veto (local host prefix)
-      │     ├── if (overlaps map_trusted_ip{,6} or walk incomplete)           ──► veto (parent/child or fail-safe)
+      │     ├── non-blockable (ipv4_octets / ipv6_msb) or local host (my_ips / my_ip6s) ──► veto
+      │     ├── overlaps map_trusted_ip{,6} or walk incomplete                          ──► veto
       │     ├── check map_allow_ip{,6} shields:
-      │     │     ├── active outbound shield (IPv4 & IPv6)                    ──► veto
-      │     │     ├── active inbound shield (IPv4 /24 only: expires>now && admission_id!=0 && generation==policy_gen) ──► raise required confirmation to 2×threshold (veto if active < 2×threshold; IPv6 /64 ignores inbound shield)
-      │     │     └── shield walk incomplete or policy_gen read error         ──► fail-safe veto remaining candidates (guard_errors++)
-      │     ├── if (permanent parent val == 0 || exact /24 or /64 remaining >= 50% TTL) ──► skip
-      │     ├── confirm_subnet(map_block{,6}): re-lookup sampled IPs with fresh monotonic clock per candidate (only for impending install/renewal)
-      │     │     ├── permanent (val == 0) & unexpired entries count once per distinct IP; deleted/evicted/expired entries do not count
-      │     │     ├── stop early once required count is met or remaining samples cannot reach it
-      │     │     └── insufficient count or lookup/clock error ──► veto candidate & continue to next (lookup/clock error also increments guard_errors; never aborts round)
-      │     └── stage_range(/24 or /64, now + block_time)                     (default 2×max_hours: 12h/6d/14d, or custom; stops remaining on full/error)
-      ├── if (installed > 0) ──► commit_ranges() once per family/round        (sparse-projects hidden children, syncs LPM, persists ranges in mode 2 or writes sidecar only when hidden records exist; commit failure aborts release)
+      │     │     ├── active outbound shield (IPv4 & IPv6)                              ──► veto
+      │     │     ├── active IPv4 inbound shield (expires>now, admission_id!=0, generation==policy_gen)
+      │     │     │     └── raise confirmation threshold to 2×threshold (IPv6 /64 ignores inbound shield)
+      │     │     └── shield walk incomplete or policy_gen read error ──► veto rest (guard_errors++)
+      │     ├── permanent parent (val == 0) or exact /24 / /64 remaining >= 50% TTL     ──► skip
+      │     ├── confirm_subnet(map_block{,6}): re-lookup sampled IPs with fresh clock per candidate
+      │     │     ├── permanent (val == 0) & unexpired count once per distinct IP; stop early once decided
+      │     │     └── short count or lookup/clock error ──► veto & continue (error increments guard_errors)
+      │     └── stage_range(/24 or /64, now + block_time)     (default 2×max_hours: 12h/6d/14d, or custom)
+      │           └── stops remaining candidates on capacity full or error
+      ├── if (installed > 0) ──► commit_ranges() once per family/round
+      │     ├── sparse-projects hidden children & syncs LPM (persists ranges in mode 2; mode 0/1 sidecar only if hidden)
+      │     └── commit failure aborts single-IP release below
       ├── sweep map_block{,6} under map_ban_guard{,6} (runs for committed prefixes even if a later candidate hit capacity):
-      │     ├── if (0 < until <= subnet_deadline) ──► delete redundant single-IP ban
-      │     └── permanent (until == 0) & longer bans (until > subnet_deadline) ──► keep; map_abuse{,6}.ban_hist ──► keep
-      └── update active counters ──► if (released > 0 && preserve_blocks == 2): save_blocks() under lock (ranges already persisted by commit_ranges()) ──► release policy lock ──► update rollup, log incomplete warning & [SUBNET_BAN] (up to 16/family/round)
+      │     ├── 0 < until <= subnet_deadline                  ──► delete redundant single-IP ban
+      │     └── permanent (0) or until > subnet_deadline      ──► keep; map_abuse{,6}.ban_hist ──► keep
+      └── update active counters ──► if (released > 0 && preserve_blocks == 2): save_blocks() under lock
+            └── release policy lock ──► update rollup, log incomplete warning & [SUBNET_BAN] (≤16/family/round)
 ```
