@@ -23,10 +23,12 @@ int get_map_fd_pin(const char *dir, const char *name)
 
 int bpf_obj_get_info_by_fd(int fd, void *data, u32 *len)
 {
+    (void)len;
     struct bpf_map_info *info = data;
     if (fd == pinned[0]) info->id = 10;
     else if (fd == pinned[1]) info->id = wrong_id ? 99 : 11;
     else info->id = fd + 10;
+    info->max_entries = 8;
     return 0;
 }
 
@@ -52,9 +54,24 @@ int read_block_batch(int fd, u32 cursor, block_batch_t *b)
     return !!b->next;
 }
 
-static struct { lpm_trie_key_t key; u64 val; } mock_ranges[4];
-static int mock_range_cnt, mock_range_covered;
+static struct { lpm_trie_key_t key; u64 val; } mock_ranges[8];
+static int mock_range_cnt;
 static int range_writes;
+
+int bpf_map_delete_elem(int fd, const void *key)
+{
+    if (fd != 10) { errno = ENOENT; return -1; }
+    for (int i = 0; i < mock_range_cnt; i++)
+    {
+        if (!memcmp(&mock_ranges[i].key, key, sizeof(lpm_trie_key_t)))
+        {
+            mock_ranges[i] = mock_ranges[--mock_range_cnt];
+            return 0;
+        }
+    }
+    errno = ENOENT;
+    return -1;
+}
 
 int bpf_map_get_next_key(int fd, const void *key, void *next)
 {
@@ -113,17 +130,22 @@ int format_lpm_cidr(const lpm_key_any_t *key, int v6, char *buf, size_t len)
     return (n < 0 || (size_t)n >= len) ? -1 : 0;
 }
 
-int install_temp_range_drop(int fd, const lpm_key_any_t *key, int v6, u64 deadline, int allow_shorten)
+int range_drop_covered_by_permanent(int fd, const lpm_key_any_t *key, int v6)
 {
     (void)v6;
-    if (mock_range_covered) return 0;
-    u64 existing = 0;
-    if (bpf_map_lookup_elem(fd, key, &existing) == 0)
-    {
-        if (existing == 0 || (!allow_shorten && existing >= deadline)) return 0;
-        return bpf_map_update_elem(fd, key, &deadline, BPF_ANY) == 0 ? 1 : -1;
-    }
-    return bpf_map_update_elem(fd, key, &deadline, BPF_NOEXIST) == 0 ? 1 : -1;
+    if (fd != 10) return 0;
+    for (int i = 0; i < mock_range_cnt; i++)
+        if (!mock_ranges[i].val && lpm_prefix_covers(&mock_ranges[i].key, &key->v4, 0)) return 1;
+    return 0;
+}
+
+int lookup_exact_range_drop(int fd, const lpm_key_any_t *key, int v6, u64 *val_out)
+{
+    (void)v6;
+    u64 v = 0;
+    if (bpf_map_lookup_elem(fd, &key->v4, &v)) return errno == ENOENT ? 0 : -errno;
+    if (val_out) *val_out = v;
+    return 1;
 }
 
 int bpf_map_update_elem(int fd, const void *key, const void *value, __u64 flags)
@@ -141,7 +163,7 @@ int bpf_map_update_elem(int fd, const void *key, const void *value, __u64 flags)
                 return 0;
             }
         }
-        assert(flags == BPF_NOEXIST && mock_range_cnt < 4);
+        assert(mock_range_cnt < 8);
         memcpy(&mock_ranges[mock_range_cnt].key, key, sizeof(lpm_trie_key_t));
         mock_ranges[mock_range_cnt].val = *(const u64 *)value;
         mock_range_cnt++;
@@ -385,8 +407,8 @@ int main(void)
     assert(counts[0] == 1 && !counts[1] && !restored[0][1]);
     writes = 0;
 
-    // Temporary range snapshot: save only active val > 0 under mode 2, restore skips
-    // expired/covered entries, and discard_blocks removes ranges file cleanly.
+    // Temporary range snapshot: save only active val > 0 under mode 2, sparse-project
+    // hidden children while retaining independent deadlines, and test recovery/deletion.
     int rmaps[2] = {10, -1};
     u32 rcounts[2] = {0};
     mock_ranges[0].key = (lpm_trie_key_t){.prefix_len = 24, .data = inet_addr("198.51.100.0")};
@@ -396,31 +418,58 @@ int main(void)
     mock_ranges[2].key = (lpm_trie_key_t){.prefix_len = 24, .data = inet_addr("192.0.2.0")};
     mock_ranges[2].val = 100; // expired (now == 151)
     mock_range_cnt = 3;
+    assert(!restore_ranges(dir, 2, rmaps, rcounts)); // initializes empty ranges snapshot
     assert(!save_ranges(dir, 2, rmaps) && !faccessat(dir, "ranges", F_OK, 0));
-    // Duplicate row for same CIDR must keep the longer deadline.
+    // Duplicate row for same CIDR keeps longest deadline; /25 (400) is hidden under /24 (900).
     fd = openat(dir, "ranges", O_WRONLY | O_APPEND);
     assert(fd >= 0 && dprintf(fd, "203.0.113.0/24 900\n203.0.113.128/25 400\n203.0.113.0/24 600\n") > 0 && !close(fd));
     mock_range_cnt = 0;
     range_writes = 0;
-    assert(!restore_ranges(dir, 2, rmaps, rcounts) && rcounts[0] == 2 && !rcounts[1] && range_writes == 2);
+    assert(!restore_ranges(dir, 2, rmaps, rcounts) && rcounts[0] == 1 && !rcounts[1] && range_writes == 1);
+    assert(mock_range_cnt == 1 && mock_ranges[0].key.prefix_len == 24 && mock_ranges[0].val == 900);
+
+    // Shortening /24 to 300 reveals hidden /25 (400); deleting /24 leaves /25 (400) active.
+    range_store_t rs;
+    range_tx_t *rtx = NULL;
+    lpm_key_any_t k24 = {.v4 = {.prefix_len = 24, .data = inet_addr("203.0.113.0")}};
+    u64 old_dl = 0;
+    u32 ractive[2] = {0};
+    assert(!init_range_store(&rs, dir, 2, rmaps));
+    assert(!begin_ranges(&rs, &rtx));
+    assert(stage_range(rtx, &k24, 0, 300, &old_dl) == 1 && old_dl == 900);
+    assert(!commit_ranges(rtx, ractive) && ractive[0] == 2 && mock_range_cnt == 2);
+    free_ranges(rtx);
+    assert(!begin_ranges(&rs, &rtx));
+    assert(stage_range(rtx, &k24, 0, 0, &old_dl) == 1 && old_dl == 300);
+    assert(!commit_ranges(rtx, ractive) && ractive[0] == 1 && mock_range_cnt == 1);
     assert(mock_ranges[0].key.prefix_len == 25 && mock_ranges[0].val == 400);
-    assert(mock_ranges[1].key.prefix_len == 24 && mock_ranges[1].val == 900);
+    free_ranges(rtx);
+
+    // Simulated crash with pending marker replays logical snapshot to converge live map.
+    mock_range_cnt = 0;
+    fd = openat(dir, rs.pending, O_WRONLY | O_CREAT, 0600);
+    assert(fd >= 0 && !close(fd));
+    assert(!recover_ranges(&rs) && mock_range_cnt == 1 && mock_ranges[0].val == 400);
+    assert(faccessat(dir, rs.pending, F_OK, 0) && errno == ENOENT);
+
     // Corrupt ranges snapshot is ignored and preserved as ranges.corrupt.
     fd = openat(dir, "ranges", O_WRONLY | O_APPEND);
     assert(fd >= 0 && write(fd, "corrupt_line\n", 13) == 13 && !close(fd));
     mock_range_cnt = 0;
     assert(!restore_ranges(dir, 2, rmaps, rcounts) && !rcounts[0]);
     assert(!faccessat(dir, "ranges.corrupt", F_OK, 0));
-    // Re-save clean snapshot and test permanent-ancestor skip.
+    // Re-save clean snapshot and test permanent-ancestor pruning on restore.
     mock_ranges[0].key = (lpm_trie_key_t){.prefix_len = 24, .data = inet_addr("203.0.113.0")};
     mock_ranges[0].val = 500;
     mock_range_cnt = 1;
     assert(!save_ranges(dir, 2, rmaps));
-    mock_range_cnt = 0;
-    mock_range_covered = 1;
-    assert(!restore_ranges(dir, 2, rmaps, rcounts) && !rcounts[0] && mock_range_cnt == 0);
-    mock_range_covered = 0;
+    mock_ranges[0].key = (lpm_trie_key_t){.prefix_len = 16, .data = inet_addr("203.0.0.0")};
+    mock_ranges[0].val = 0; // permanent parent already in map
+    mock_range_cnt = 1;
+    assert(!restore_ranges(dir, 2, rmaps, rcounts) && !rcounts[0] && mock_range_cnt == 1 && !mock_ranges[0].val);
     assert(!save_ranges(dir, 1, rmaps) && faccessat(dir, "ranges", F_OK, 0) && errno == ENOENT);
+    // Missing persistent ranges file in mode 2 refuses to treat as empty.
+    assert(begin_ranges(&rs, &rtx) != 0);
 
     close(dir);
     assert(!open_block_state(".", interfaces, 2, 0, &dir, &instance));

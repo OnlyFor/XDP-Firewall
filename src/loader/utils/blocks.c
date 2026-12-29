@@ -1,4 +1,5 @@
 #include <loader/utils/blocks.h>
+#include <loader/utils/ranges.h>
 #include <fcntl.h>
 #include <linux/fs.h>
 #include <sys/syscall.h>
@@ -383,93 +384,102 @@ int restore_blocks(int dir, int mode, const int maps[2], const u32 capacity[2], 
     return read_blocks(dir, mode, maps, capacity, restored);
 }
 
-// Persist only active temporary range drops (val > 0) under preserve_blocks == 2;
-// permanent ranges come from static config on startup.
-int save_ranges(int dir, int mode, const int maps[2])
+#ifndef RANGE_RUN_DIR
+#define RANGE_RUN_DIR "/run"
+#endif
+
+typedef struct
 {
-    if (dir < 0) return 0;
-    if (mode != 2)
+    range_row_t *rows;
+    size_t n, cap;
+} range_list_t;
+
+struct range_tx
+{
+    range_store_t *s;
+    struct anchor now;
+    range_list_t logical, live;
+    size_t sorted;
+    u32 used[2];
+    int file;
+};
+
+static int append_range(range_list_t *list, range_row_t row)
+{
+    if (list->n == list->cap)
     {
-        if (unlinkat(dir, "ranges", 0) && errno != ENOENT) return -1;
+        size_t cap = list->cap ? list->cap * 2 : 32;
+        range_row_t *rows = realloc(list->rows, cap * sizeof(*rows));
+        if (!rows) return -ENOMEM;
+        list->rows = rows;
+        list->cap = cap;
+    }
+    list->rows[list->n++] = row;
+    return 0;
+}
+
+int init_range_store(range_store_t *s, int dir, int mode, const int maps[2])
+{
+    *s = (range_store_t){.dir = -1, .maps = {maps[0], maps[1]}, .persistent = mode == 2};
+    u32 ids[2] = {0};
+    for (int v = 0; v < 2; v++)
+    {
+        if (maps[v] < 0) continue;
+        struct bpf_map_info info = {0};
+        u32 len = sizeof(info);
+        if (bpf_obj_get_info_by_fd(maps[v], &info, &len) || !info.id || !info.max_entries) return -1;
+        ids[v] = info.id;
+        s->capacity[v] = info.max_entries;
+    }
+    if (s->persistent)
+    {
+        s->dir = dir;
+        strcpy(s->name, "ranges");
+    }
+    else
+    {
+        s->dir = open(RANGE_RUN_DIR, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        snprintf(s->name, sizeof(s->name), "xdpfw.ranges.%u.%u", ids[0], ids[1]);
+    }
+    snprintf(s->pending, sizeof(s->pending), "%s.pending", s->name);
+    return s->dir < 0 ? -1 : 0;
+}
+
+void close_range_store(range_store_t *s, int discard)
+{
+    if (s->persistent || s->dir < 0) return;
+    if (discard)
+    {
+        unlinkat(s->dir, s->name, 0);
+        unlinkat(s->dir, s->pending, 0);
+    }
+    close(s->dir);
+    s->dir = -1;
+}
+
+void free_ranges(range_tx_t *tx)
+{
+    if (!tx) return;
+    free(tx->logical.rows);
+    free(tx->live.rows);
+    free(tx);
+}
+
+static int read_ranges(range_tx_t *tx, int startup)
+{
+    range_store_t *s = tx->s;
+    FILE *f;
+    if (open_snapshot_file(s->dir, s->name, &f)) return -1;
+    if (!f)
+    {
+        if (startup) return 0;
+        if (s->persistent || !faccessat(s->dir, s->pending, F_OK, 0) || errno != ENOENT) return -1;
         return 0;
     }
-    struct anchor now;
-    if (read_anchor(&now)) return -1;
-    if (unlinkat(dir, "ranges.tmp", 0) && errno != ENOENT) return -1;
-    char *body = NULL;
-    size_t len = 0;
-    FILE *f = open_memstream(&body, &len);
-    if (!f) return -1;
-    int ret = -1;
-    for (int v6 = 0; v6 < 2; v6++)
-    {
-        if (maps[v6] < 0) continue;
-        lpm_key_any_t prev, cur;
-        int has_prev = 0;
-        for (int i = 0; i <= MAX_IP_RANGES; i++)
-        {
-            if (bpf_map_get_next_key(maps[v6], has_prev ? &prev : NULL, &cur) != 0)
-            {
-                if (errno != ENOENT) goto error;
-                break;
-            }
-            prev = cur;
-            has_prev = 1;
-            u64 until = 0;
-            if (bpf_map_lookup_elem(maps[v6], &cur, &until) != 0)
-            {
-                if (errno == ENOENT) continue;
-                goto error;
-            }
-            if (!until || !ban_in_force(until, now.mono)) continue;
-            char cidr[INET6_ADDRSTRLEN + 8];
-            if (format_lpm_cidr(&cur, v6, cidr, sizeof(cidr)) != 0 ||
-                fprintf(f, "%s %llu\n", cidr, until) < 0) goto error;
-        }
-    }
-    if (ferror(f)) goto error;
-    if (!fclose(f) && body)
-    {
-        if (len == 0)
-            ret = (unlinkat(dir, "ranges", 0) && errno != ENOENT) ? -1 : 0;
-        else
-            ret = write_snapshot_file(dir, "ranges", "ranges.tmp", &now, body, len);
-    }
-    free(body);
-    return ret;
-error:
-    fclose(f);
-    free(body);
-    return -1;
-}
-
-struct range_row { lpm_key_any_t key; int v6; u64 until; };
-
-// Restore into fresh maps containing only static policy. Children first keeps
-// previously restored temporary ancestors out of the LPM lookup.
-static int range_restore_order(const void *a, const void *b)
-{
-    const struct range_row *x = a, *y = b;
-    if (x->v6 != y->v6) return x->v6 - y->v6;
-    u32 px = x->key.v4.prefix_len, py = y->key.v4.prefix_len;
-    if (px != py) return px > py ? -1 : 1;
-    return memcmp(&x->key, &y->key, x->v6 ? sizeof(x->key.v6) : sizeof(x->key.v4));
-}
-
-int restore_ranges(int dir, int mode, const int maps[2], u32 restored[2])
-{
-    restored[0] = restored[1] = 0;
-    if (dir < 0 || mode != 2) return 0;
-    FILE *f;
-    if (open_snapshot_file(dir, "ranges", &f)) return -1;
-    if (!f) return 0;
-
+    tx->file = 1;
     int ret = -1;
     char line[128];
-    struct anchor now, old;
-    struct range_row *rows = NULL;
-    size_t nrows = 0, cap = 0;
-    if (read_anchor(&now)) goto out;
+    struct anchor now = tx->now, old;
     if (!fgets(line, sizeof(line), f) || parse_anchor(line, &old)) goto invalid;
     int clock_backwards = strcmp(old.boot, now.boot) != 0 && now.wall < old.wall;
     u64 clock_skipped = 0;
@@ -484,60 +494,296 @@ int restore_ranges(int dir, int mode, const int maps[2], u32 restored[2])
         if (parse_rc != 0 && parse_rc != -EAFNOSUPPORT) goto invalid;
         u64 until = 0;
         if (parse_number(value, &end, &until) || strcmp(end, "\n")) goto invalid;
-        if (parse_rc == -EAFNOSUPPORT || !maps || maps[v6] < 0 || !until) continue;
+        if (parse_rc == -EAFNOSUPPORT || s->maps[v6] < 0 || !until) continue;
         if (clock_backwards)
         {
             clock_skipped++;
             continue;
         }
         if (!rebase(&until, &old, &now) || !ban_in_force(until, now.mono)) continue;
-        if (nrows == cap)
-        {
-            size_t ncap = cap ? cap * 2 : 64;
-            if (ncap > (size_t)MAX_IP_RANGES * 4) ncap = (size_t)MAX_IP_RANGES * 4;
-            if (nrows == ncap) continue;
-            struct range_row *tmp = realloc(rows, ncap * sizeof(*rows));
-            if (!tmp) goto out;
-            rows = tmp;
-            cap = ncap;
-        }
-        rows[nrows++] = (struct range_row){.key = key, .v6 = v6, .until = until};
+        if (tx->logical.n >= (size_t)MAX_IP_RANGES * 4 ||
+            append_range(&tx->logical, (range_row_t){.key = key, .v6 = v6, .until = until})) goto out;
     }
     if (ferror(f)) goto out;
     if (clock_skipped)
         fprintf(stderr, "[WARNING] Wall clock moved backwards across reboot; skipped %llu temporary range(s).\n", clock_skipped);
 
-    // Validate the complete file before changing either fresh range map.
-    if (nrows > 1) qsort(rows, nrows, sizeof(*rows), range_restore_order);
-    u32 counts[2] = {0};
-    for (size_t i = 0; i < nrows; )
-    {
-        const struct range_row *row = &rows[i++];
-        u64 until = row->until;
-        while (i < nrows && !range_restore_order(row, &rows[i]))
-        {
-            if (rows[i].until > until) until = rows[i].until;
-            i++;
-        }
-        int v6 = row->v6;
-        int rc = install_temp_range_drop(maps[v6], &row->key, v6, until, 0);
-        if (rc < 0) goto out;
-        if (rc > 0) counts[v6]++;
-    }
-    restored[0] = counts[0];
-    restored[1] = counts[1];
     ret = 0;
     goto out;
 invalid:
-    if (!ferror(f))
+    if (startup && !ferror(f))
     {
-        preserve_corrupt_snapshot(dir, "ranges", "ranges.corrupt", "range");
+        preserve_corrupt_snapshot(s->dir, "ranges", "ranges.corrupt", "range");
+        tx->logical.n = 0;
         ret = 0;
     }
 out:
-    free(rows);
     fclose(f);
     return ret;
+}
+
+static int write_ranges(range_tx_t *tx)
+{
+    range_store_t *s = tx->s;
+    char tmp[80];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", s->name);
+    if (unlinkat(s->dir, tmp, 0) && errno != ENOENT) return -1;
+    char *body = NULL;
+    size_t len = 0;
+    FILE *f = open_memstream(&body, &len);
+    if (!f) return -1;
+    int ret = 0;
+    for (size_t i = 0; i < tx->logical.n; i++)
+    {
+        range_row_t *r = &tx->logical.rows[i];
+        if (!r->until) continue;
+        char cidr[INET6_ADDRSTRLEN + 8];
+        if (format_lpm_cidr(&r->key, r->v6, cidr, sizeof(cidr)) ||
+            fprintf(f, "%s %llu\n", cidr, r->until) < 0)
+        {
+            ret = -1;
+            break;
+        }
+    }
+    if (fclose(f) || !body) ret = -1;
+    if (!ret) ret = write_snapshot_file(s->dir, s->name, tmp, &tx->now, body, len);
+    free(body);
+    return ret;
+}
+
+static int scan_ranges(range_tx_t *tx)
+{
+    for (int v = 0; v < 2; v++)
+    {
+        int fd = tx->s->maps[v];
+        if (fd < 0) continue;
+        lpm_key_any_t prev;
+        range_row_t r = {.v6 = v};
+        for (u32 i = 0; ; i++)
+        {
+            if (bpf_map_get_next_key(fd, i ? &prev : NULL, &r.key))
+            {
+                if (errno != ENOENT) return -errno;
+                break;
+            }
+            if (i >= tx->s->capacity[v]) return -EAGAIN;
+            prev = r.key;
+            if (bpf_map_lookup_elem(fd, &r.key, &r.until)) return -errno;
+            if (append_range(&tx->live, r)) return -ENOMEM;
+            if ((!r.until || !tx->file) && append_range(&tx->logical, r)) return -ENOMEM;
+        }
+    }
+    if (tx->live.n > 1) qsort(tx->live.rows, tx->live.n, sizeof(range_row_t), range_order);
+    return 0;
+}
+
+static int project_tx(range_tx_t *tx)
+{
+    range_list_t *l = &tx->logical;
+    tx->sorted = l->n = project_ranges(l->rows, l->n, tx->now.mono);
+    tx->used[0] = tx->used[1] = 0;
+    for (size_t i = 0; i < l->n; i++)
+    {
+        int v = l->rows[i].v6;
+        if (++tx->used[v] > tx->s->capacity[v]) return -ENOSPC;
+    }
+    return 0;
+}
+
+static int load_ranges(range_store_t *s, range_tx_t **out, int startup)
+{
+    range_tx_t *tx = calloc(1, sizeof(*tx));
+    if (!tx) return -ENOMEM;
+    tx->s = s;
+    int rc = -EIO;
+    if (!read_anchor(&tx->now) && !read_ranges(tx, startup))
+    {
+        rc = scan_ranges(tx);
+        if (!rc) rc = project_tx(tx);
+    }
+    if (rc) free_ranges(tx);
+    else *out = tx;
+    return rc;
+}
+
+// A batch contains distinct keys. Keep its original sorted prefix searchable
+// while appending new auto-escalations without repeated sorting.
+static range_row_t *find_range(range_tx_t *tx, const lpm_key_any_t *key, int v6)
+{
+    range_row_t r = {.key = *key, .v6 = v6};
+    return tx->sorted ? bsearch(&r, tx->logical.rows, tx->sorted, sizeof(r), range_order) : NULL;
+}
+
+u64 range_deadline(range_tx_t *tx, const lpm_key_any_t *key, int v6)
+{
+    range_row_t *r = find_range(tx, key, v6);
+    return r ? r->until : 0;
+}
+
+int stage_range(range_tx_t *tx, const lpm_key_any_t *key, int v6, u64 until, u64 *old)
+{
+    range_row_t *r = find_range(tx, key, v6);
+    if (old) *old = r ? r->until : 0;
+    if (r && !r->until) return 0;
+    if (!until)
+    {
+        if (!r) return -ENOENT;
+        *r = tx->logical.rows[--tx->logical.n];
+        tx->sorted = 0;
+    }
+    else if (r) r->until = until;
+    else
+    {
+        if (tx->used[v6] >= tx->s->capacity[v6]) return -ENOSPC;
+        if (append_range(&tx->logical, (range_row_t){.key = *key, .v6 = v6, .until = until})) return -ENOMEM;
+        tx->used[v6]++;
+    }
+    return 1;
+}
+
+// The snapshot is the commit point. A killed writer leaves a marker so the
+// next lock holder can replay either side of rename, including an empty set.
+static int mark_ranges(range_tx_t *tx)
+{
+    range_store_t *s = tx->s;
+    if (!tx->file)
+    {
+        range_tx_t prior = {.s = s, .now = tx->now, .logical = tx->live};
+        if (write_ranges(&prior)) return -EIO;
+        tx->file = 1;
+    }
+    int fd = openat(s->dir, s->pending, O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) return -errno;
+    close(fd);
+    return 0;
+}
+
+// First discard expired keys, then restore newly visible children before
+// removing their parent. A hidden row still reserves one logical slot.
+static int apply_ranges(range_tx_t *tx, u32 active[2])
+{
+    range_store_t *s = tx->s;
+    range_list_t *l = &tx->logical;
+    u32 count[2] = {0};
+    int hidden = 0;
+    for (size_t i = 0; i < l->n; i++)
+    {
+        if (l->rows[i].hidden) hidden = 1;
+        else count[l->rows[i].v6]++;
+    }
+    if (s->persistent || tx->file || hidden)
+    {
+        if (mark_ranges(tx) || write_ranges(tx)) return -EIO;
+    }
+
+    for (int pass = -1; pass <= 1; pass++)
+    {
+        range_list_t *a = pass ? &tx->live : l, *b = pass ? l : &tx->live;
+        for (size_t i = 0, j = 0; i < a->n; i++)
+        {
+            range_row_t *r = &a->rows[i];
+            if (!r->until || r->hidden) continue;
+            if (pass && ban_in_force(r->until, tx->now.mono) != (pass > 0)) continue;
+            while (j < b->n && range_order(&b->rows[j], r) < 0) j++;
+            if (j < b->n && !range_order(&b->rows[j], r) && !b->rows[j].hidden &&
+                (pass || r->until == b->rows[j].until)) continue;
+            int fd = s->maps[r->v6];
+            if (pass ? (bpf_map_delete_elem(fd, &r->key) && errno != ENOENT) :
+                       bpf_map_update_elem(fd, &r->key, &r->until, BPF_ANY)) return -errno;
+        }
+    }
+    if (tx->file)
+    {
+        if (unlinkat(s->dir, s->pending, 0) && errno != ENOENT) return -errno;
+        if (!s->persistent && !hidden && unlinkat(s->dir, s->name, 0)) return -errno;
+    }
+    if (active) memcpy(active, count, sizeof(count));
+    return 0;
+}
+
+int commit_ranges(range_tx_t *tx, u32 active[2])
+{
+    int rc = project_tx(tx);
+    return rc ? rc : apply_ranges(tx, active);
+}
+
+int recover_ranges(range_store_t *s)
+{
+    if (faccessat(s->dir, s->pending, F_OK, 0)) return errno == ENOENT ? 0 : -errno;
+    range_tx_t *tx;
+    int rc = load_ranges(s, &tx, 0);
+    if (rc) return rc;
+    rc = apply_ranges(tx, NULL);
+    free_ranges(tx);
+    return rc;
+}
+
+int begin_ranges(range_store_t *s, range_tx_t **tx)
+{
+    int rc = recover_ranges(s);
+    return rc ? rc : load_ranges(s, tx, 0);
+}
+
+// Preview new static coverage without discarding any logical records until
+// the caller has either committed or rolled back its live policy delta.
+int prepare_static_ranges(range_store_t *s, const config__t *cfg, const lpm_key_any_t *add, int v6)
+{
+    range_tx_t *tx;
+    int rc = begin_ranges(s, &tx);
+    if (rc) return rc;
+    range_list_t *l = &tx->logical;
+    if (cfg)
+    {
+        size_t keep = 0;
+        for (size_t i = 0; i < l->n; i++)
+            if (l->rows[i].until) l->rows[keep++] = l->rows[i];
+        l->n = keep;
+        for (int i = 0; i < cfg->drop_ranges_cnt; i++)
+        {
+            if (!cfg->drop_ranges[i]) continue;
+            range_row_t r = {0};
+            if (parse_drop_range_key(cfg->drop_ranges[i], &v6, &r.key)) { rc = -EINVAL; break; }
+            r.v6 = v6;
+            if ((rc = append_range(l, r))) break;
+        }
+    }
+    else if (add) rc = append_range(l, (range_row_t){.key = *add, .v6 = v6});
+    if (!rc) rc = project_tx(tx);
+    if (!rc && (tx->file || add)) rc = mark_ranges(tx);
+    free_ranges(tx);
+    return rc;
+}
+
+int restore_ranges(int dir, int mode, const int maps[2], u32 restored[2])
+{
+    restored[0] = restored[1] = 0;
+    if (mode != 2 || dir < 0 || (maps[0] < 0 && maps[1] < 0)) return 0;
+    range_store_t s;
+    range_tx_t *tx;
+    if (init_range_store(&s, dir, mode, maps) || load_ranges(&s, &tx, 1)) return -1;
+    int rc = apply_ranges(tx, NULL);
+    if (!rc)
+        for (size_t i = 0; i < tx->logical.n; i++)
+        {
+            range_row_t *r = &tx->logical.rows[i];
+            if (r->until && !r->hidden) restored[r->v6]++;
+        }
+    free_ranges(tx);
+    return rc;
+}
+
+int save_ranges(int dir, int mode, const int maps[2])
+{
+    if (dir < 0) return 0;
+    if (mode != 2)
+        return unlinkat(dir, "ranges", 0) && errno != ENOENT ? -1 : 0;
+    if (maps[0] < 0 && maps[1] < 0) return 0;
+    range_store_t s;
+    range_tx_t *tx;
+    if (init_range_store(&s, dir, mode, maps) || load_ranges(&s, &tx, 0)) return -1;
+    int rc = apply_ranges(tx, NULL);
+    free_ranges(tx);
+    return rc;
 }
 
 int migrate_blocks(const char *config, char *const *interfaces, int interfaces_cnt, int mode)
@@ -696,4 +942,87 @@ int checkpoint_pins(u32 expected_stats)
     block_checkpoint_t cp;
     if (open_checkpoint(&cp, expected_stats)) return -1;
     return finish_checkpoint(&cp);
+}
+
+// Use the running owner's mode, never the CLI's (possibly stale) config.
+static int pinned_ranges(int fd, const lpm_key_any_t *key, int v6, u64 until, u64 *old, int edit)
+{
+    block_checkpoint_t cp;
+    if (open_checkpoint(&cp, 0)) return -EIO;
+    int maps[2] = {-1, -1};
+    maps[v6] = fd;
+#ifdef ENABLE_IPV6
+    maps[!v6] = get_map_fd_pin(XDP_MAP_PIN_DIR, PEER_PIN(range_drop, !v6));
+#endif
+    int rc = -EIO;
+    range_store_t s;
+#ifdef ENABLE_IPV6
+    if (maps[!v6] < 0 && (cp.maps[!v6] >= 0 || errno != ENOENT)) goto out;
+#endif
+    if (init_range_store(&s, cp.dir, cp.mode, maps)) goto out;
+    rc = recover_ranges(&s);
+    if (!rc && !edit && key) rc = prepare_static_ranges(&s, NULL, key, v6);
+    if (!rc && edit)
+    {
+        int covered = range_drop_covered_by_permanent(fd, key, v6);
+        if (covered < 0) rc = covered;
+        else if (!covered)
+        {
+            // Fast path for mode 0/1 when no sidecar file exists (no hidden children).
+            int no_sidecar = !s.persistent && faccessat(s.dir, s.name, F_OK, 0) && errno == ENOENT;
+            if (no_sidecar && !until)
+            {
+                u64 val = 0;
+                int exact = lookup_exact_range_drop(fd, key, v6, &val);
+                if (exact < 0) rc = exact;
+                else if (!exact) rc = -ENOENT;
+                else if (!val) { if (old) *old = 0; rc = 0; }
+                else if (bpf_map_delete_elem(fd, key) && errno != ENOENT) rc = -errno;
+                else { if (old) *old = val; rc = 1; }
+                goto done_edit;
+            }
+            if (no_sidecar && until > 0)
+            {
+                u64 val = 0;
+                lpm_key_any_t first;
+                int is_host = key->v4.prefix_len == (u32)(v6 ? 128 : 32);
+                if (bpf_map_lookup_elem(fd, key, &val) != 0 && errno == ENOENT &&
+                    (is_host || (bpf_map_get_next_key(fd, NULL, &first) != 0 && errno == ENOENT)))
+                {
+                    if (old) *old = 0;
+                    rc = bpf_map_update_elem(fd, key, &until, BPF_ANY) ? -errno : 1;
+                    goto done_edit;
+                }
+            }
+            range_tx_t *tx;
+            rc = load_ranges(&s, &tx, 0);
+            if (!rc)
+            {
+                rc = stage_range(tx, key, v6, until, old);
+                if (rc > 0)
+                {
+                    int err = commit_ranges(tx, NULL);
+                    if (err) rc = err;
+                }
+                free_ranges(tx);
+            }
+        }
+done_edit:;
+    }
+    close_range_store(&s, 0);
+out:
+    if (maps[!v6] >= 0) close(maps[!v6]);
+    if (cp.dir >= 0) close(cp.dir);
+    for (int i = 0; i < 2; i++) if (cp.maps[i] >= 0) close(cp.maps[i]);
+    return rc;
+}
+
+int edit_pinned_range(int fd, const lpm_key_any_t *key, int v6, u64 until, u64 *old)
+{
+    return pinned_ranges(fd, key, v6, until, old, 1);
+}
+
+int sync_pinned_ranges(int fd, const lpm_key_any_t *add, int v6)
+{
+    return pinned_ranges(fd, add, v6, 0, NULL, 0);
 }
