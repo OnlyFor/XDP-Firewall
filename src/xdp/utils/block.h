@@ -650,6 +650,8 @@ static __always_inline int abuse_strike_update(void *map, const void *key, u32 w
         return 0;
     }
 
+    if (!weight) return 0;
+
     u64 init_tally = ((u64)(is_empty ? weight : 0U) << 32) |
                      ((u64)(is_syn ? weight : 0U) << 16) | weight;
     abuse_state_t init = {
