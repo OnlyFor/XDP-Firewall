@@ -604,49 +604,40 @@ With `ENABLE_SOCKOPS` and attachment, passive establishment requests close notif
                         └── score >= threshold ──► clear inbound.expires + (#ifdef ENABLE_ALLOW_CACHE: revoke_udp_admission())
 ```
 
-## Userspace GC · IPv4 `/24` Auto-Escalation Lifecycle
+## Userspace GC · Single-IP & IPv4 `/24` Ban Lifecycle
 
-[prog.c](../src/loader/prog.c) · [xdp.c](../src/loader/utils/xdp.c)
+[block.h](../src/xdp/utils/block.h) · [prog.c](../src/loader/prog.c) · [xdp.c](../src/loader/utils/xdp.c)
 
-Pure userspace loop piggybacking on IPv4 `map_block` GC (`ENABLE_IP_RANGE_DROP` + `auto_subnet_ban_threshold`/`auto_subnet_ban_time`).
+Single-IP escalation (`map_abuse.ban_hist`, XDP) and `/24` subnet escalation (`map_range_drop`, userspace GC) run as two decoupled loops:
 
 ```text
-Single-IP & IPv4 /24 Escalation / Decay Lifecycle
-────────────────────────────────────────────────────────────────────────────────
-[1. Single-IP Auto-Ban (XDP)]
-  JUNK / PORT_SCAN / ABUSE / SYN_RL / QUIC_RL
-    ├──► map_block[ip] = now + escalated_TTL (capped at max_hours: 6h / 72h / 168h)
-    └──► map_abuse[ip].ban_hist = (next_level, end_tick)
-           │
-           ├── Repeat offense before quiet decay ──► level++ (×2 or ×4 up to max_hours)
-           └── Quiet after end_tick (every decay_hours: 12h / 24h) ──► level-- (down to 0)
-                                 │
-                                 ▼
-[2. /24 Density Escalation (Userspace IPv4 GC, every ~60s idle)]
-  Same /24 has >= threshold active bans (relaxed 24 / balanced 16 / strict 10)
-    ├── Four Safety Guardrails (any hit vetoes; keeps individual map_block entries):
-    │     1. Non-blockable: 0/8, 10/8, 100.64/10, 127/8, 169.254/16, 172.16/12, 192.168/16, >=224/3
-    │     2. Local host:    any configured my_ips address inside the /24
-    │     3. Trusted:       any map_trusted_ip prefix overlapping the /24 (parent or child)
-    │     4. Active shield: any unexpired inbound or outbound shield in map_allow_ip inside the /24
-    └── Pass ──► map_range_drop[/24] = now + 2×max_hours (12h / 6d / 14d)
-                 ├── Skip if covered by permanent parent (val == 0) or >= 50% TTL remains
-                 ├── Release covered temp map_block[ip] under map_ban_guard (0 < until <= deadline)
-                 ├── Preserve permanent (until == 0) & longer manual map_block entries
-                 └── Keep map_abuse[ip].ban_hist untouched (decays naturally over time)
-                                 │
-                                 ▼
-[3. /24 Active Window (Stage 2 Short-Circuit)]
-  All packets from /24 ──► Stage 2 XDP_DROP [IP_RANGE] (0 slow-path / map_block churn)
-                                 │
-                    now > subnet_deadline (GC sweeps /24)
-                                 ▼
-[4. /24 Expiry & De-escalation]
-  ├── Subnet stopped scanning (or reassigned to benign tenant)
-  │     └── Normal traffic passes; ban_hist continues decaying ──► automatic self-healing
-  └── Persistent scanner farm resumes
-        ├── High-level IPs may retain residual ban_hist level (e.g. relaxed 12h = -1 step;
-        │   balanced level-4 IP with 72h end_tick after 144h = -3 steps → starts at level 1)
-        └── Even if all IPs decayed to level 0, any N >= threshold IPs re-triggering
-            single-IP bans are re-escalated to /24 on the very next GC round (~60s)
+[XDP: Single-IP Escalation & Decay] ban_escalate_compute() / ban_escalate_commit()
+├── lookup map_abuse{,6}[ip].ban_hist ──► (next_level: 0..4, end_tick: last ban expiry in 10m ticks)
+├── if (no history) ──► level = 0
+├── else
+│     ├── quiet = max(now_tick - end_tick, 0)                  (quiet time AFTER last ban expired)
+│     ├── decay = quiet / (decay_hours * 6)                    (relaxed: 12h/step; balanced & strict: 24h/step)
+│     └── level = max(next_level - decay, 0)                   (lazy decay on next offense; 0 = back to base)
+├── duration = min(base << (level * shift), max_hours)         (relaxed ×2 ≤ 6h; balanced ×4 ≤ 72h; strict ×4 ≤ 168h)
+└── on BLOCK_APPLIED ──► ban_hist = (min(level + 1, max_level), floor((now + duration) / 10m))
+```
+
+```text
+[Userspace: IPv4 /24 GC Escalation & Expiry] prog.c GC loop (~60s idle)
+├── sweep_range_drops(map_range_drop, now)
+│     └── for each entry with (val > 0 && now > val) ──► delete expired /24
+│           └── (subnet traffic resumes; if scanner farm continues, >= threshold IPs re-trigger below)
+└── if (ENABLE_IP_RANGE_DROP && threshold > 0) ──► apply_auto_subnet_bans()
+      ├── group active map_block IPv4 entries by /24
+      └── for each /24 with active >= threshold (relaxed 24 / balanced 16 / strict 10):
+            ├── if (is_non_blockable_ipv4_octets) ──► veto (private / CGNAT / loopback / link-local / >=224)
+            ├── if (matches cfg.my_ips)           ──► veto (local host /24)
+            ├── if (overlaps map_trusted_ip)      ──► veto (parent or child prefix)
+            ├── if (active shield in map_allow_ip)──► veto (unexpired inbound or outbound shield)
+            ├── if (permanent parent val == 0 || exact /24 remaining >= 50% TTL) ──► skip
+            ├── install_temp_range_drop(/24, now + 2×max_hours)    (relaxed 12h / balanced 6d / strict 14d)
+            ├── sweep map_block under map_ban_guard:
+            │     ├── if (0 < until <= subnet_deadline) ──► delete redundant single-IP ban
+            │     └── permanent (until == 0) & longer manual bans ──► keep; map_abuse.ban_hist ──► keep (decays naturally)
+            └── log [SUBNET_BAN] & refresh ranges + blocks snapshots (if preserve_blocks == 2)
 ```

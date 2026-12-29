@@ -231,7 +231,7 @@ Stage 4 将回显与错误/PMTUD 的全局预算分开。Stage 7 执行动态规
 
 ### 自动 IPv4 `/24` 网段封禁升级（纯用户态）
 
-依赖 `ENABLE_IP_RANGE_DROP` 与 `auto_subnet_ban_threshold` / `auto_subnet_ban_time`（默认 `-1` 跟随 `abuse_profile` 单 IP 阶梯封顶的 `2×`：`relaxed` 24 IP / 12h、`balanced` 16 IP / 6 天、`strict` 10 IP / 14 天；设为 `0` 关闭）。完全在用户态 IPv4 `map_block` GC 中执行（`apply_auto_subnet_bans()`，0 BPF 开销）：当同一 `/24` 达到阈值并通过四重安全护栏（不可封禁段、`my_ips`、`map_trusted_ip` 双向重叠、`map_allow_ip` 活跃入站/出站护盾）时，向 `map_range_drop` 写入临时 `/24`、在 `map_ban_guard` 下释放被覆盖的临时单 IP（`0 < until <= subnet_deadline`）、记录 `[SUBNET_BAN]` 并在 `preserve_blocks = 2` 时同步刷新 `ranges` 与 `blocks` 快照；已被永久父前缀覆盖（`val == 0`）或已有精确临时 `/24` 且剩余 TTL `>= 50%` 时直接跳过。完整的单 IP ↔ `/24` 升降级与衰减流程图见 [用户态 GC · IPv4 `/24` 自动升级生命周期](packet_flow.md#用户态-gc--ipv4-24-自动升级生命周期)。
+依赖 `ENABLE_IP_RANGE_DROP` 与 `auto_subnet_ban_threshold` / `auto_subnet_ban_time`（默认 `-1` 跟随 `abuse_profile` 单 IP 阶梯封顶的 `2×`：`relaxed` 24 IP / 12h、`balanced` 16 IP / 6 天、`strict` 10 IP / 14 天；设为 `0` 关闭）。完全在用户态 IPv4 `map_block` GC 中执行（`apply_auto_subnet_bans()`，0 BPF 开销）：当同一 `/24` 达到阈值并通过四重安全护栏（不可封禁段、`my_ips`、`map_trusted_ip` 双向重叠、`map_allow_ip` 活跃入站/出站护盾）时，向 `map_range_drop` 写入临时 `/24`、在 `map_ban_guard` 下释放被覆盖的临时单 IP（`0 < until <= subnet_deadline`）、记录 `[SUBNET_BAN]` 并在 `preserve_blocks = 2` 时同步刷新 `ranges` 与 `blocks` 快照；已被永久父前缀覆盖（`val == 0`）或已有精确临时 `/24` 且剩余 TTL `>= 50%` 时直接跳过。完整的单 IP ↔ `/24` 升降级与衰减流程图见 [用户态 GC · 单 IP 与 IPv4 `/24` 封禁生命周期](packet_flow.md#用户态-gc--单-ip-与-ipv4-24-封禁生命周期)。
 
 ### 统计口径说明
 
