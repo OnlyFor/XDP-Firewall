@@ -1915,6 +1915,7 @@ static int update_lpm_ranges(int fd, int v6, config__t *cfg,
     u8 *old = calloc(MAX_IP_RANGES, key_size);
     u64 *old_vals = calloc(MAX_IP_RANGES, sizeof(u64));
     u8 *want = calloc(MAX_IP_RANGES, key_size);
+    u8 *is_new = calloc(MAX_IP_RANGES, 1);
     u8 *promoted = calloc(MAX_IP_RANGES, key_size);
     u64 *promoted_vals = calloc(MAX_IP_RANGES, sizeof(u64));
     int nold = 0, nwant = 0;
@@ -1926,7 +1927,7 @@ static int update_lpm_ranges(int fd, int v6, config__t *cfg,
     *nadded = 0;
     *nremoved = 0;
     *npromoted = 0;
-    if (!old || !old_vals || !want || !promoted || !promoted_vals) goto rollback;
+    if (!old || !old_vals || !want || !is_new || !promoted || !promoted_vals) goto rollback;
 
     for (int i = 0; cfg->drop_ranges && i < cfg->drop_ranges_cnt; i++)
     {
@@ -1936,6 +1937,7 @@ static int update_lpm_ranges(int fd, int v6, config__t *cfg,
         lpm_key_any_t parsed;
         int parsed_v6 = 0;
         if (parse_drop_range_key(cfg->drop_ranges[i], &parsed_v6, &parsed) != 0) goto rollback;
+        if (nwant >= MAX_IP_RANGES) goto rollback;
         memcpy(want + (size_t)nwant * key_size, &parsed, key_size);
         nwant++;
     }
@@ -2013,9 +2015,7 @@ static int update_lpm_ranges(int fd, int v6, config__t *cfg,
         }
         else if (cmp > 0)
         {
-            if (add != j) memcpy(want + (size_t)add * key_size, want + (size_t)j * key_size, key_size);
-            add++;
-            j++;
+            is_new[j++] = 1;
         }
         else
         {
@@ -2029,6 +2029,17 @@ static int update_lpm_ranges(int fd, int v6, config__t *cfg,
             j++;
         }
     }
+
+    // Keep all parents available for coverage checks until the merge is complete.
+    for (int k = 0; k < nwant; k++)
+    {
+        if (!is_new[k]) continue;
+        if (add != k) memcpy(want + (size_t)add * key_size, want + (size_t)k * key_size, key_size);
+        add++;
+    }
+    if (nold - remove + add > MAX_IP_RANGES) goto rollback;
+    free(is_new);
+    is_new = NULL;
 
     u64 zero = 0;
     for (int p = 0; p < promote; p++)
@@ -2055,6 +2066,7 @@ static int update_lpm_ranges(int fd, int v6, config__t *cfg,
     return 0;
 
 rollback:
+    free(is_new);
     if (finish_lpm_ranges(fd, added_ptr, nadded, removed_ptr, removed_vals_ptr, nremoved,
                           promoted_ptr, promoted_vals_ptr, npromoted, key_size, 1))
         return -EUCLEAN;

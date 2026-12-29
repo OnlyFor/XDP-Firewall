@@ -587,6 +587,20 @@ static void test_ranges(void)
     cfg.drop_ranges[0] = cfg.drop_ranges[2] = NULL;
     assert(!sync_ranges(&cfg) && !count);
 
+    // Promoting /16 and adding an unrelated /20 must still prune the /24.
+    lpm_key_any_t outer = {.v4 = {.prefix_len = 16, .data = inet_addr("192.0.0.0")}};
+    lpm_key_any_t inner = {.v4 = parent};
+    assert(!edit_range_drop_key_exp(RANGES, &outer, 9000));
+    assert(!edit_range_drop_key_exp(RANGES, &inner, 7000));
+    char *mixed[] = {"192.0.0.0/16", "198.51.96.0/20"};
+    cfg.drop_ranges = mixed;
+    cfg.drop_ranges_cnt = 2;
+    assert(!update_range_drops(RANGES, &cfg, &delta));
+    assert(count == 2 && key_index(&parent) < 0 && key_vals[key_index(&outer)] == 0);
+    assert(!finish_range_drops(RANGES, &delta, 1) && count == 2);
+    assert(key_vals[key_index(&outer)] == 9000 && key_vals[key_index(&inner)] == 7000);
+    count = 0;
+
     // Temporary (val > 0) ranges survive SIGHUP reload unless promoted to permanent
     // or covered by a newly installed permanent parent prefix.
     lpm_key_any_t tmp_keep = {.v4 = {.prefix_len = 24, .data = inet_addr("203.0.113.0")}};
