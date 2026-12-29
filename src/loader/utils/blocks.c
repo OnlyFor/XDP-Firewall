@@ -967,6 +967,48 @@ int checkpoint_pins(u32 expected_stats)
     return finish_checkpoint(&cp);
 }
 
+// Called under the policy lock after replaying any interrupted transaction.
+static int edit_range(range_store_t *s, const lpm_key_any_t *key, int v6, u64 until, u64 *old)
+{
+    int fd = s->maps[v6];
+    u64 val = 0;
+    int miss = bpf_map_lookup_elem(fd, key, &val);
+    if (miss && errno != ENOENT) return -errno;
+    if (!miss && !val) return 0; // Permanent coverage.
+
+    if (!s->persistent && faccessat(s->dir, s->name, F_OK, 0) && errno == ENOENT)
+    {
+        if (!until)
+        {
+            // Lookup can match an ancestor. Only an exact delete validates val for rollback.
+            if (miss) return -ENOENT;
+            if (bpf_map_delete_elem(fd, key)) return -errno;
+            if (old) *old = val;
+            return 1;
+        }
+        lpm_key_any_t first;
+        if (miss && (key->v4.prefix_len == (u32)(v6 ? 128 : 32) ||
+                     (bpf_map_get_next_key(fd, NULL, &first) && errno == ENOENT)))
+        {
+            if (bpf_map_update_elem(fd, key, &until, BPF_ANY)) return -errno;
+            if (old) *old = 0;
+            return 1;
+        }
+    }
+
+    range_tx_t *tx;
+    int rc = load_ranges(s, &tx, 0);
+    if (rc) return rc;
+    rc = stage_range(tx, key, v6, until, old);
+    if (rc > 0)
+    {
+        int err = commit_ranges(tx, NULL);
+        if (err) rc = err;
+    }
+    free_ranges(tx);
+    return rc;
+}
+
 // Use the running owner's mode, never the CLI's (possibly stale) config.
 static int pinned_ranges(int fd, const lpm_key_any_t *key, int v6, u64 until, u64 *old, int edit)
 {
@@ -986,53 +1028,7 @@ static int pinned_ranges(int fd, const lpm_key_any_t *key, int v6, u64 until, u6
     if (init_range_store(&s, cp.dir, cp.mode, maps)) goto out;
     rc = recover_ranges(&s, NULL);
     if (!rc && !edit && key) rc = prepare_static_ranges(&s, NULL, key, v6);
-    if (!rc && edit)
-    {
-        int covered = range_drop_covered_by_permanent(fd, key, v6);
-        if (covered < 0) rc = covered;
-        else if (!covered)
-        {
-            // Fast path for mode 0/1 when no sidecar file exists (no hidden children).
-            int no_sidecar = !s.persistent && faccessat(s.dir, s.name, F_OK, 0) && errno == ENOENT;
-            if (no_sidecar && !until)
-            {
-                u64 val = 0;
-                int exact = lookup_exact_range_drop(fd, key, v6, &val);
-                if (exact < 0) rc = exact;
-                else if (!exact) rc = -ENOENT;
-                else if (!val) { if (old) *old = 0; rc = 0; }
-                else if (bpf_map_delete_elem(fd, key) && errno != ENOENT) rc = -errno;
-                else { if (old) *old = val; rc = 1; }
-                goto done_edit;
-            }
-            if (no_sidecar && until > 0)
-            {
-                u64 val = 0;
-                lpm_key_any_t first;
-                int is_host = key->v4.prefix_len == (u32)(v6 ? 128 : 32);
-                if (bpf_map_lookup_elem(fd, key, &val) != 0 && errno == ENOENT &&
-                    (is_host || (bpf_map_get_next_key(fd, NULL, &first) != 0 && errno == ENOENT)))
-                {
-                    if (old) *old = 0;
-                    rc = bpf_map_update_elem(fd, key, &until, BPF_ANY) ? -errno : 1;
-                    goto done_edit;
-                }
-            }
-            range_tx_t *tx;
-            rc = load_ranges(&s, &tx, 0);
-            if (!rc)
-            {
-                rc = stage_range(tx, key, v6, until, old);
-                if (rc > 0)
-                {
-                    int err = commit_ranges(tx, NULL);
-                    if (err) rc = err;
-                }
-                free_ranges(tx);
-            }
-        }
-done_edit:;
-    }
+    if (!rc && edit) rc = edit_range(&s, key, v6, until, old);
     close_range_store(&s, 0);
 out:
     if (maps[!v6] >= 0) close(maps[!v6]);

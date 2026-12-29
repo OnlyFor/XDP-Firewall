@@ -58,7 +58,7 @@ int read_block_batch(int fd, u32 cursor, block_batch_t *b)
 }
 
 static struct { lpm_trie_key_t key; u64 val; } mock_ranges[8];
-static int mock_range_cnt;
+static int mock_range_cnt, range_walks;
 static int range_writes, fail_range_write;
 
 int bpf_map_delete_elem(int fd, const void *key)
@@ -79,6 +79,7 @@ int bpf_map_delete_elem(int fd, const void *key)
 int bpf_map_get_next_key(int fd, const void *key, void *next)
 {
     if (fd != 10) { errno = ENOENT; return -1; }
+    range_walks++;
     int idx = 0;
     if (key)
     {
@@ -94,13 +95,14 @@ int bpf_map_get_next_key(int fd, const void *key, void *next)
 int bpf_map_lookup_elem(int fd, const void *key, void *value)
 {
     if (fd != 10) { errno = ENOENT; return -1; }
+    int best = -1;
     for (int i = 0; i < mock_range_cnt; i++)
+        if (lpm_prefix_covers(&mock_ranges[i].key, key, 0) &&
+            (best < 0 || mock_ranges[i].key.prefix_len > mock_ranges[best].key.prefix_len)) best = i;
+    if (best >= 0)
     {
-        if (!memcmp(&mock_ranges[i].key, key, sizeof(lpm_trie_key_t)))
-        {
-            *(u64 *)value = mock_ranges[i].val;
-            return 0;
-        }
+        *(u64 *)value = mock_ranges[best].val;
+        return 0;
     }
     errno = ENOENT;
     return -1;
@@ -137,24 +139,6 @@ int format_lpm_cidr(const lpm_key_any_t *key, int v6, char *buf, size_t len)
     if (!inet_ntop(AF_INET, &key->v4.data, ip, sizeof(ip))) return -1;
     int n = snprintf(buf, len, "%s/%u", ip, key->v4.prefix_len);
     return (n < 0 || (size_t)n >= len) ? -1 : 0;
-}
-
-int range_drop_covered_by_permanent(int fd, const lpm_key_any_t *key, int v6)
-{
-    (void)v6;
-    if (fd != 10) return 0;
-    for (int i = 0; i < mock_range_cnt; i++)
-        if (!mock_ranges[i].val && lpm_prefix_covers(&mock_ranges[i].key, &key->v4, 0)) return 1;
-    return 0;
-}
-
-int lookup_exact_range_drop(int fd, const lpm_key_any_t *key, int v6, u64 *val_out)
-{
-    (void)v6;
-    u64 v = 0;
-    if (bpf_map_lookup_elem(fd, &key->v4, &v)) return errno == ENOENT ? 0 : -errno;
-    if (val_out) *val_out = v;
-    return 1;
 }
 
 int bpf_map_update_elem(int fd, const void *key, const void *value, __u64 flags)
@@ -514,10 +498,15 @@ int main(void)
         mock_range_cnt = 0;
         assert(!init_range_store(&rs, dir, mode, rmaps));
         lpm_key_any_t k25 = {.v4 = {.prefix_len = 25, .data = inet_addr("203.0.113.128")}};
-        assert(!begin_ranges(&rs, &rtx));
-        assert(stage_range(rtx, &k24, 0, 900, NULL) == 1);
-        assert(!commit_ranges(rtx, NULL) && faccessat(rs.dir, rs.name, F_OK, 0) && errno == ENOENT);
-        free_ranges(rtx);
+        old_dl = 123;
+        assert(edit_range(&rs, &k24, 0, 900, NULL) == 1);
+        range_walks = 0;
+        assert(edit_range(&rs, &k25, 0, 0, &old_dl) == -ENOENT && old_dl == 123);
+        assert(mock_range_cnt == 1 && mock_ranges[0].val == 900);
+        assert(edit_range(&rs, &k24, 0, 0, &old_dl) == 1 && old_dl == 900);
+        assert(!range_walks && !mock_range_cnt);
+        assert(edit_range(&rs, &k24, 0, old_dl, NULL) == 1);
+        assert(faccessat(rs.dir, rs.name, F_OK, 0) && errno == ENOENT);
         assert(!begin_ranges(&rs, &rtx));
         assert(stage_range(rtx, &k25, 0, 400, NULL) == 1);
         assert(!commit_ranges(rtx, NULL) && !faccessat(rs.dir, rs.name, F_OK, 0));
