@@ -184,7 +184,7 @@ ICMPv4 允许类型 0 和 8 的代码 0、类型 3 的代码 0–15、类型 11 
 
 [prog.c](../../src/xdp/prog.c) · [prefilter.h](../../src/xdp/utils/prefilter.h) · [port_policy.h](../../src/common/port_policy.h) · [tcp_policy.h](../../src/common/tcp_policy.h)
 
-边界检查后的 5A–C 依赖 `ENABLE_TCP_JUNK_FILTER`。垃圾目的端口检查跳过 SYN+ACK、热门和豁免端口。SYN 与 FIN/RST/URG 冲突。开启旁路时拒绝出站范围外的 SYN+ACK，其余 SYN+ACK 拒绝 AE 与 ECE 同置。无 ACK 的 SYN 禁止有 CWR 无 ECE。仅图中调用垃圾封禁函数的分支尝试封禁，忽略两类护盾。
+边界检查之后的 Stage 5A–5C 均受 `ENABLE_TCP_JUNK_FILTER` 控制：垃圾目的端口检查会跳过 SYN+ACK、常见热门端口及豁免端口；SYN 不能与 FIN/RST/URG 同时置位；开启出站旁路时会拒绝出站端口范围外的 SYN+ACK（其余 SYN+ACK 禁止同时置位 AE 与 ECE），而不带 ACK 的 SYN 禁止仅有 CWR 却无 ECE。只有在图中显式调用垃圾封禁函数的分支才会尝试写入封禁，且忽略入站/出站两类护盾。
 
 启用出站旁路时，出站目的端口段（含两端）在此仅豁免垃圾目的端口列表。关闭旁路时，列表豁免源端口 53 且目的端口 ≥1024 的报文。此时反射检查拒绝发往 1024 以下端口（53 除外）的 SYN+ACK，剩余带 CWR 或 AE 的 SYN+ACK 在查 socket 前丢弃。
 
@@ -212,7 +212,7 @@ ICMPv4 允许类型 0 和 8 的代码 0、类型 3 的代码 0–15、类型 11 
 
 [prog.c](../../src/xdp/prog.c) · [prefilter.h](../../src/xdp/utils/prefilter.h) · [block.h](../../src/xdp/utils/block.h)
 
-纯 SYN 指置 SYN 且无 ACK/RST/FIN。须带选项和 MSS（长 4，值 ≥256）。遇 EOL 停止，跳过 NOP，检查长度并拒绝 SACK 数据块。默认还需 WS（kind 3，长 3）、允许 SACK（kind 4，长 2）、时间戳（kind 8，长 10）或 TFO。Kind 34 允许长 2（仅请求）或偶数长 6–18（Cookie）。Kind 254 带 F989 且偶数长 8–20 也标记 Cookie。跳过其他长度合法的未知选项。仅 Cookie 形式允许载荷。畸形计分忽略两类护盾。
+纯 SYN 指仅置位 SYN 且不带 ACK/RST/FIN 的报文，必须携带 TCP 选项以及长度为 4、值不少于 256 的 MSS 选项。解析器遇到 EOL 即停止、跳过 NOP、校验每个选项长度并拒绝 SACK 数据块；默认还要求至少带有 WS（kind 3、长 3）、SACK Permitted（kind 4、长 2）、时间戳（kind 8、长 10）或 TFO 之一。其中 TFO 支持标准 kind 34（长 2 仅请求，或偶数长 6–18 携带 Cookie）和实验性 kind 254（带魔数 F989 且偶数长 8–20，同样视作携带 Cookie）；其余长度合法的未知选项会被跳过。只有携带 TFO Cookie 的纯 SYN 才允许附带载荷，畸形包计分忽略两类护盾。
 
 ```text
 [Stage 5B: TCP Step 2] if (tcp_is_pure_syn(tcph))
@@ -234,7 +234,7 @@ ICMPv4 允许类型 0 和 8 的代码 0、类型 3 的代码 0–15、类型 11 
 
 [prog.c](../../src/xdp/prog.c) · [prefilter.h](../../src/xdp/utils/prefilter.h) · [tcp_policy.h](../../src/common/tcp_policy.h)
 
-NULL 指六个传统标志均为零。隐蔽扫描指无 SYN/ACK/RST 但有 FIN/PSH/URG。拒绝 RST 搭配 FIN 或 URG、FIN 搭配 URG，以及 URG 指针为零。关闭垃圾过滤仍记录端口与纯 SYN 标记。
+本阶段拦截三类非法 TCP 标志组合：六个传统标志全为零的 NULL 扫描、无 SYN/ACK/RST 却带有 FIN/PSH/URG 的隐蔽扫描，以及 RST 搭配 FIN/URG、FIN 搭配 URG 或置位 URG 却将紧急指针设为零的异常包。即使关闭垃圾过滤，本阶段末尾仍会记录端口与纯 SYN 标记供后续阶段使用。
 
 ```text
 [Stage 5C: TCP Step 3–5]
@@ -251,7 +251,7 @@ NULL 指六个传统标志均为零。隐蔽扫描指无 SYN/ACK/RST 但有 FIN/
 
 [prog.c](../../src/xdp/prog.c) · [prefilter.h](../../src/xdp/utils/prefilter.h) · [port_policy.h](../../src/common/port_policy.h)
 
-UDP 长度可小于四层长度。放大源端口检查先于垃圾目的端口豁免，后者跳过热门和豁免端口。`UDP_JUNK_BLOCK_TIME=0` 关闭垃圾封禁。关闭过滤后两族仍记录端口。
+UDP 头长度允许小于 IPv4/IPv6 四层长度；反射放大源端口检查排在垃圾目的端口豁免之前，后者会跳过热门与豁免端口。默认 `UDP_JUNK_BLOCK_TIME = 0` 仅丢包不封禁，且关闭 UDP 垃圾过滤后两族依然会提取并记录四层端口。
 
 ```text
 [Stage 6A: UDP] else if (protocol == IPPROTO_UDP)
@@ -274,7 +274,7 @@ UDP 长度可小于四层长度。放大源端口检查先于垃圾目的端口�
 
 [prog.c](../../src/xdp/prog.c) · [prefilter.h](../../src/xdp/utils/prefilter.h)
 
-使用 UDP 载荷长度。QUIC 长头需能读取 SCID 长度字节。合法 QUIC 直接返回预过滤调用方，仅 Initial 设置 UDP 握手标记。WireGuard 检查首字节与长度，跳过字节 1–3。两条非法路径沿用 5B 的可选 +3 计分。
+本阶段以 UDP 载荷长度为准进行校验：QUIC 长头必须至少能够读到 SCID 长度字节，通过校验的合法 QUIC 直接返回预过滤调用方，其中只有 Initial 包会置位 UDP 握手标记；WireGuard 则校验首字节类型与对应长度并忽略字节 1–3。两条非法分支均沿用 Stage 5B 的可选 +3 异常计分机制。
 
 ```text
 [Stage 6B: QUIC / WireGuard]
@@ -335,7 +335,7 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 
 [prog.c](../../src/xdp/prog.c) · [stage7.h](../../src/xdp/utils/stage7.h) · [rl.c](../../src/xdp/utils/rl.c)
 
-`ENABLE_OUTBOUND_UDP_UNCONN` 处理 UDP CLOSE。先只读检查本地端口桶（24k PPS 或 30 MB/s，约 240 Mbps），单源和单流均通过后才扣算。延迟判决跳过端口扣算与 C 路径。单源超限时导出的单流速率为零。不签发 IP 护盾。端口桶仅按本地端口区分，跨本机地址和地址族共享。首次检查读取既有计数。提交时加上本包，可能在单源和单流计数后才返回 `DROP_UDP_UNCONN_PORT`。恰好达到上限仍允许通过此项检查。
+`ENABLE_OUTBOUND_UDP_UNCONN` 用于处理处于 `CLOSE` 状态的未连接出站 UDP socket。入口先对本地端口桶（上限 24k PPS 或 30 MB/s，约 240 Mbps，仅按本地端口索引并跨本机地址与协议族共享）执行只读饱和检查，待单源与单流均通过后再真正累加端口计数（因此即使首次只读未饱和，累加本包后仍可能在此返回 `DROP_UDP_UNCONN_PORT`，而恰好等于上限仍允许放行）。一旦触发延迟判决，则跳过端口提交与 Fast Path C（单源超限时导出的单流速率记为零），且未连接 UDP 路径绝不签发 IP 护盾。
 
 ```text
 [Fast Path B] if (outbound_match == OUTBOUND_MATCH_UDP_UNCONN) ──► handle_outbound_udp_unconn()
@@ -357,7 +357,7 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 
 [prog.c](../../src/xdp/prog.c) · [rl.c](../../src/xdp/utils/rl.c) · [inbound.h](../../src/xdp/utils/inbound.h) · [rate_limits.h](../../src/common/rate_limits.h)
 
-流速率键为源 IP、双端口和协议，缓存键另含目的 IP。单流超过 20k PPS 或 12.5 MB/s、单源超过 30k PPS 或 25 MB/s 即超限。共享模式随 IP 统计读取 UDP ID。此处只命中或删除当前代未过期条目。超限模式删除，UDP ID 不符只返回未命中，TCP 授权不符删除。握手跳过查询。命中不会延长元组有效期。过期或旧代次条目在此未命中且不删除。到达 C 的 ICMP 参与单源和单流计数，两个端口均为零，但不能命中元组缓存。
+流速率表以「源 IP + 源/目的端口 + 协议」为键，元组缓存表额外包含目的 IP；单流超过 20k PPS 或 12.5 MB/s、或单源超过 30k PPS 或 25 MB/s 即视为超限（共享模式下读取 IP 统计时会顺带取出 `udp_id`）。缓存查询仅命中或删除当前代次且未过期的条目（过期或旧代次条目仅未命中而不在此删除）：超限模式直接删除条目，UDP ID 不符只返回未命中，TCP 授权不符则顺手删除；握手包跳过查询，且命中缓存不会延长元组有效期。到达 Fast Path C 的 ICMP 报文虽会以双端口为零参与单源和单流计数，但不会命中元组缓存。
 
 ```text
 [Fast Path C] if (!unconn_rl_defer)
@@ -425,7 +425,7 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 
 [prog.c](../../src/xdp/prog.c) · [stage7.h](../../src/xdp/utils/stage7.h)
 
-正值 `block_time` 请求封禁。不可封禁源始终跳过写表。受信源也跳过写表，除非命中的 DROP 显式指定了当前地址族的源。护盾豁免仅阻止封禁。扫描判决在规则日志与计数之前返回。其余情况按规则表和原配置编号计数。开启日志时，新增或延长封禁直接记录，已有期限足够时静默，其余结果按秒抽样，失败单独抽样。
+规则设置了正值 `block_time` 时会请求封禁源地址：不可封禁源始终跳过写表，受信源则仅在命中的 DROP 规则未显式指定当前地址族源地址时跳过写表，而护盾豁免仅阻止写封禁而不改变丢包。若触发端口扫描判决，会在规则日志与规则计数之前直接返回；其余情况按当前规则表和原配置编号记账。开启日志时，新增或延长封禁立即记录，已有期限足够时保持静默，其余结果按每规则每秒抽样（失败结果单独抽样）。
 
 ```text
 [Stage 7.4] if (rule.matched && !rule.action) ──► handle_filter_drop()
@@ -446,7 +446,7 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 
 [prog.c](../../src/xdp/prog.c) · [stage7.h](../../src/xdp/utils/stage7.h) · [block.h](../../src/xdp/utils/block.h)
 
-显式源 ALLOW 尝试退清空连分，纯 SYN 淘汰有效旧缓存后跳过其余守卫。普通路径在限速通过后才淘汰。超过 40 PPS 时受盾或不可封结果改用软原因。超过 200 时忽略双盾且请求写失败撤盾。封禁失败仍记硬原因。待封检查覆盖各协议任一仍有效的满分记录。
+命中显式源 ALLOW 时，先尝试退清空连分并在纯 SYN 上淘汰有效旧缓存，随后跳过其余守卫；普通路径则在通过握手限速后才淘汰旧缓存。单源握手速率超过 40 PPS 时尝试触发封禁（若受护盾保护或属于不可封禁源，则退回软限速原因；封禁写入失败仍记硬限速原因），超过 200 PPS 时则忽略双盾并在写表失败时请求撤盾。末尾的待封检查会排空跨协议任一仍有效且已满阈值的异常积分记录。
 
 ```text
 [Stage 7.5A: check_allow_guards()]
@@ -475,7 +475,7 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 
 [prog.c](../../src/xdp/prog.c) · [stage7.h](../../src/xdp/utils/stage7.h) · [inbound.h](../../src/xdp/utils/inbound.h)
 
-此处只有 ESTABLISHED 且带 ACK、不带 SYN/RST/FIN 才提前返回 NORMAL。`LISTEN` 端口纯 SYN 归 LISTEN_SYN。不带 FIN/SYN/RST 的 ACK 在 IPv4 IHL 5 或 IPv6 可验证 SYN Cookie。其余无 SYN/RST 的 `LISTEN` 端口 ACK 与无 socket 的同类包共用孤儿预算。无 socket 纯 SYN 仍可按关闭端口放行。此处扫描包含临时端口纯 SYN。半连接计分要求规则 TTL 为正、未超缓存限且退分已启用。其他已匹配的非 LISTEN 状态由分类函数返回 OK，以 PASS_ONLY 继续。无 SYN/RST 的 FIN+ACK 可使用孤儿 ACK 预算，但不能验证 Cookie。同一窗口全局预算允许第 100 包，第 101 包超限。
+此处仅当报文命中 `ESTABLISHED` TCP socket 且为不带 SYN/RST/FIN 的 ACK 时，才保持 `NORMAL` 模式提前返回；`LISTEN` 端口上的纯 SYN 归为 `LISTEN_SYN`，不带 FIN/SYN/RST 的 ACK 在 IPv4（IHL=5）或 IPv6 下可校验 SYN Cookie，其余无 SYN/RST 的 `LISTEN` 端口 ACK（含可消耗孤儿预算但不能校验 Cookie 的 FIN+ACK）则与无 socket 的同类包共用全局孤儿预算（同一窗口允许第 100 包通过、第 101 包超限）。无 socket 的纯 SYN 仍可按关闭端口放行，且端口扫描计数在此包含临时端口上的纯 SYN；半连接计分则要求规则缓存时长为正、未超缓存限速且 `sock_ops` 退分已激活。其余已匹配的非 `LISTEN` 状态均以 `PASS_ONLY` 继续向下执行。
 
 ```text
 [Stage 7.5B: check_allow_guards()] if (has_l4_ports)
@@ -504,7 +504,7 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 
 [prog.c](../../src/xdp/prog.c) · [inbound.h](../../src/xdp/utils/inbound.h)
 
-插入时发现代号不符仅跳过写缓存。TCP 绑定入站授权，UDP 绑定源 ID，两者复查封禁。写入失败不改变放行判决。显式源 ALLOW 跳过 socket 检查并保持 NORMAL。孤儿与关闭端口出口先于规则计数。TCP 成功缓存后放行日志免抽样。写元组前先准备授权或 UDP ID。最终写元组失败时，先前状态仍可能保留。只有插入成功，ALLOW 事件才报告非零缓存时长。
+写入缓存前若检测到策略代次已变更，仅跳过写缓存而不影响放行；TCP 缓存会绑定入站授权、UDP 缓存会绑定源 ID，两者写入前均会复查封禁表并先准备授权或 UDP ID，即便最终写元组失败（先前准备的状态可能保留）也不会改变放行判决。显式源 ALLOW 跳过 socket 检查并保持 `NORMAL` 模式，孤儿 ACK 与关闭端口出口位于规则计数之前；TCP 成功写入缓存时放行日志免抽样，且只有缓存插入真正成功，ALLOW 日志才会报告非零缓存时长。
 
 ```text
 [Stage 7.6]
@@ -603,7 +603,7 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 
 [prog.c](../../src/xdp/prog.c) · [block.h](../../src/xdp/utils/block.h)
 
-启用并挂载 `ENABLE_SOCKOPS` 后，被动建连按开关订阅关闭事件并退还最多 2 分半连接分。主动建连可预热出站护盾。关闭计分忽略双盾。达阈值撤销入站授权时保留出站有效期。后续满足条件并到达 7.5A 的包才可能落表，期间可能发生退分、过期或更早判决。`remote_ip4` 与 `remote_ip6[3]` 通过固定偏移的 `volatile` 读取，避免编译器合并两处上下文字段访问；关闭 `ENABLE_IPV6` 时 `::ffff:a.b.c.d` → IPv4 归一化路径仍保持启用（原生 IPv6 路径继续受 `ENABLE_IPV6` 控制）。
+启用并挂载 `ENABLE_SOCKOPS` 后，被动建连会按开关订阅关闭事件并退还最多 2 分半连接分，主动建连则顺手预热出站护盾。连接关闭计分忽略入站/出站两类护盾，达到阈值时立即撤销入站授权但保留出站有效期，随后由后续到达 Stage 7.5A 且积分仍达标的报文真正写入封禁（期间可能因退分、窗口过期或更早判决而中止）。实现上，`remote_ip4` 与 `remote_ip6[3]` 通过固定偏移的 `volatile` 读取以避免编译器合并上下文字段访问；即使关闭 `ENABLE_IPV6`，`::ffff:a.b.c.d` 到 IPv4 的归一化路径仍保持启用（原生 IPv6 仍受 `ENABLE_IPV6` 控制）。
 
 ```text
 [sock_ops] xdpfw_sockops(skops)

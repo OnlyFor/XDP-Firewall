@@ -4,7 +4,7 @@
 
 单包判决见[报文流转图](packet_flow.md)。本文从共享函数沿调用方反查到 [prog.c](../../src/xdp/prog.c)。例如 `install_auto_block ← ban_source4 ← block_src4_with_log ← abuse_ban4 ← abuse_drop` 与 `install_auto_block ← ban_source4 ← handle_filter_drop` 共用写表函数，日志约定却不同。
 
-在 [xdp](../../src/xdp/) 和 [common](../../src/common/) 中共有 **191 个不同函数名**。直接调用、宏体调用与 `bpf_loop` 回调引用均按书写位置计一次，含互斥和未启用分支。排除注释、声明、定义、外部函数和宏展开副本。读写原语各自的两套实现按同名合并。本文把至少三处引用称为热点，运行频率需另行测量。
+在 [xdp](../../src/xdp/) 与 [common](../../src/common/) 中共有 **191 个不同函数名**（按书写位置统计直接调用、宏体调用与 `bpf_loop` 回调引用，包含互斥与未启用分支，排除注释、声明、定义、外部函数及宏展开副本，并将两套读写原语实现按同名合并）。本文把源码引用至少三处的函数称为热点，实际运行时频率需另行实测。
 
 | 引用次数 | ≥3 | 2 | 1 | 0 |
 |---|---:|---:|---:|---:|
@@ -92,15 +92,15 @@ CLI 临时网段（完整事务）→ edit_pinned_range → pinned_ranges  │
 * **不可封禁源与本机地址**：`is_non_blockable_src4` 覆盖 `0/8`、`10/8`、`100.64/10`、`127/8`、`169.254/16`、`172.16/12`、`192.168/16` 与首字节 ≥224；IPv6 覆盖 `::/8`（首字节 `0`）与 `fc00::/6`（首字节 `≥0xfc`）。编译对应 ARP/NDP 过滤后还会检查本机地址（`is_my_ip4/6` 默认先比对 `.rodata` 中最多四项，溢出再查 `map_my_ip`/`map_my_ip6`；目的检查另受运行期开关控制）。
 * **受信源（`is_trusted_src4/6`）**：查询只读 LPM 树 `map_trusted_ip` / `map_trusted_ip6`（由活跃且无正值速率阈值的显式 `src_ip`/`src_ip6` ALLOW 规则提取，跳过死规则并尊重前序无条件源 DROP 覆盖）。在 Stage 4 单 IP 与全局 ICMP 限速桶之前（`prefilter_icmp4/6`，跳过双桶且不消耗预算）、异常/扫描计分入口（`abuse_score4/6`、`abuse_empty_conn_impl`、`port_scan_strike4/6`）、`block_src{4,6}_with_log` 及通用动态 DROP（`handle_filter_drop`，`!rule->has_src_ip`）生效，同时保留显式源 DROP 判决。
 
-扫描计数跨 TCP 和 UDP 共用目的端口，记住最近两个计分端口，默认 600 秒内三次触发。符合条件的 DROP 规则和无监听路径均可调用 `scan_drop`，只有后者包含出站端口纯 SYN。成功清扫描状态，失败或退避由扫描路径自行记丢弃原因。垃圾包不论封禁结果均保留原原因。达到阈值后，即使是已记住的端口也可在退避结束后重试。
+扫描计数器跨 TCP 与 UDP 共享目的端口历史，仅记住最近两个计分端口，默认在 600 秒内累计三次触发封禁。符合条件的 DROP 规则与无监听端口路径均可调用 `scan_drop`，但只有后者包含出站端口上的纯 SYN。封禁成功后会清空扫描状态，写入失败或处于退避期时由扫描路径自行记账（垃圾包路径则无论封禁结果如何均保留原始丢弃原因）；达到阈值后，即使是已记住的端口也能在退避结束后触发重试。
 
-`install_auto_block` 争取单源守卫。手动或 GC 持有时停止重试，XDP 持有时可识别已发布的足期封禁。取得守卫后，失效的 UDP 认领取消操作，永久或足期封禁保持原样。新增或延长成功撤销双盾及 UDP 准入。`record_ban_result` 统计成功、取消、繁忙、容量或其他错误。已有足期封禁跳过该计数和自动事件。
+`install_auto_block` 负责争抢单源写锁（`map_ban_guard*`）：若锁被手动封禁或 GC 持有则停止重试，若被其他 XDP 核持有且已发布足够长的封禁则直接复用。取得写锁后，失效的 UDP 认领会取消本次操作，已有的永久或更长封禁保持不变；仅在新增或延长成功后撤销双盾与 UDP 准入。`record_ban_result` 负责统计成功、取消、锁忙、容量满及其他错误，已有足期封禁时则跳过该计数与自动封禁事件。
 
 ## 缓存、元组与代次
 
 `block_src_with_log_ex` 和 `abuse_drop` 共用 `ban_frame_len4/6` 和 `PACK_BAN_PACKET`，IPv4 还共用 `pack_ban_addrs4`。普通路径与 `abuse_ban4/6` 分别通过 `pack_ban_reason4/6` 编码原因和时长。IPv6 调用前用 `BAN_SEC24` 限制秒数。`BLOCK_RESULT_IS_APPLIED` 只判断封禁是否已满足，覆盖新增、延长和已有足期封禁。扫描、异常积分和未连接 UDP 共用此判断，只有新增或延长才触发自动封禁日志。
 
-`pack_ports_proto` 本身仅打包低 40 位：位 0 放源端口、位 16 放目的端口、位 32 放协议。socket 与缓存键使用网络序端口。封禁路径使用主机序端口，位 40 起存长度，位 56 起存标志。IPv6 将秒数、原因和 PPS 压入 24/8/32 位，秒数和 PPS 饱和截断。`init_sock_tuple4/6` 填充所选地址族，`init_allow_key4/6` 先清空整个键再填充。
+`pack_ports_proto` 仅打包低 40 位（位 0 放源端口、位 16 放目的端口、位 32 放协议）：socket 与缓存键使用网络序端口，封禁路径则使用主机序端口并在位 40 起存帧长、位 56 起存标志；IPv6 另将秒数、原因和 PPS 压入 24/8/32 位（秒数与 PPS 饱和截断）。构造键时，`init_sock_tuple4/6` 仅填充所选地址族，`init_allow_key4/6` 则先清零整个结构体再填充。
 
 进入 Stage 7 时，`xdp_prog_eval` 将低 40 位与其余 L4 标志打包进局部 `u64 l4_meta`，引导编译器尽量以单个标量维持其生命周期，避免跨辅助函数调用时逐字段溢出。`l4_meta` 仅在 Stage 7 局部使用，不写入 Map，也不改变元组 Key、日志结构体或用户态 ABI：
 
@@ -119,7 +119,7 @@ CLI 临时网段（完整事务）→ edit_pinned_range → pinned_ranges  │
 | `ALLOW_CACHE_OVER_RATE` | Fast Path C | 删除并返回未命中 |
 | `ALLOW_CACHE_NEW_SYN` | `retire_syn_allow_cache` | 删除并返回未命中，UDP ID 为零 |
 
-`policy_generation` 用于选规则 bank、扫描后检测翻代和写缓存前复核。另三处用于入站盾校验、缓存查询、替换已有授权前抢占 `ALLOW_GENERATION_BUSY`。`allow_valid_gen` 要求代次相等且有效期严格晚于当前时间。出站盾单看有效期。`block_active` 除 Stage 2 外还用于出站写入、TCP 授权和 UDP 绑定复查。发现封禁时删除该源护盾条目或尝试回滚新分配的 UDP ID。最后的元组写入独立执行，可能单独失败。
+`policy_generation` 在主流程中用于选择活跃规则 bank、扫描结束后检测翻代及写缓存前复核，另在三处用于入站盾校验、缓存查询以及替换已有授权前抢占 `ALLOW_GENERATION_BUSY`。校验时，`allow_valid_gen` 要求代次一致且有效期严格晚于当前时间，而出站盾仅看有效期。`block_active` 除用于 Stage 2 外，还会在出站写入、TCP 授权和 UDP 绑定时复查封禁：一旦发现源已被封禁，立即删除其护盾条目或尝试回滚新分配的 UDP ID（最终的元组写入独立执行，仍可能单独失败）。
 
 ## 速率窗口与统计
 
