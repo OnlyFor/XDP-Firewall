@@ -146,10 +146,9 @@ ICMPv4 accepts types 0 and 8 with code 0, type 3 with codes 0–15, type 11 with
       │     │     └── XDP_DROP [DROP_ICMP4_INVALID]
       │     └── if (inner.ihl==5 && inner.proto∈{TCP,UDP} && (!inner_ports[0] || !inner_ports[1]))
       │           └── XDP_DROP [DROP_ICMP4_INVALID]
-      ├── #ifdef ENABLE_ICMP_GLOBAL_RL
-      │     if (icmp_global_rl_check(now, is_err ? 1 : 0) > ICMP_GLOBAL_MAX_PPS /*200*/ && (#ifdef ENABLE_FILTERS: !is_trusted_src4(saddr)))
-      │       └── XDP_DROP [DROP_ICMP_ERR_RL / DROP_ICMP_ECHO_RL]
-      └── #ifdef ENABLE_ICMP_IP_RL ──► *is_non_ndp_icmp = 1 ──► XDP_CONTINUE
+      └── if (#ifdef ENABLE_FILTERS: !is_trusted_src4(saddr))
+            ├── #ifdef ENABLE_ICMP_IP_RL: if (icmp_ip_rl_check4() > 20) ──► (ICMP_IP_BLOCK_TIME>0 ? block_src_with_log_ex(..., BAN_DEFAULT) : noop) ──► XDP_DROP [DROP_ICMP_IP_RL] (skips global bucket)
+            └── #ifdef ENABLE_ICMP_GLOBAL_RL: if (icmp_global_rl_check(now, is_err ? 1 : 0) > ICMP_GLOBAL_MAX_PPS /*200*/) ──► XDP_DROP [DROP_ICMP_ERR_RL / DROP_ICMP_ECHO_RL]
 ```
 
 ## Stage 4B · Non-NDP ICMPv6
@@ -170,10 +169,9 @@ On-link NDP (`134`/`135`/`136`) already returned in Stage 1 when `ENABLE_NDP_FIL
       │     │     └── XDP_DROP [DROP_ICMP6_INVALID]
       │     └── if (inner.nexthdr∈{TCP,UDP} && (l4_len<52 || out_of_bounds || !ports[0] || !ports[1]))
       │           └── XDP_DROP [DROP_ICMP6_INVALID]
-      ├── #ifdef ENABLE_ICMP_GLOBAL_RL
-            │     if (icmp_global_rl_check(now, type<=4 ? 3 : 2) > ICMP_GLOBAL_MAX_PPS /*200*/ && (#ifdef ENABLE_FILTERS: !is_trusted_src6(src_ip6)))
-            │       └── XDP_DROP [DROP_ICMP_ERR_RL / DROP_ICMP_ECHO_RL]
-            └── #ifdef ENABLE_ICMP_IP_RL ──► *is_non_ndp_icmp = 1 ──► XDP_CONTINUE
+      └── if (#ifdef ENABLE_FILTERS: !is_trusted_src6(src_ip6))
+            ├── #ifdef ENABLE_ICMP_IP_RL: if (icmp_ip_rl_check6() > 20) ──► (ICMP_IP_BLOCK_TIME>0 ? block_src_with_log_ex(..., BAN_DEFAULT) : noop) ──► XDP_DROP [DROP_ICMP_IP_RL] (skips global bucket)
+            └── #ifdef ENABLE_ICMP_GLOBAL_RL: if (icmp_global_rl_check(now, type<=4 ? 3 : 2) > ICMP_GLOBAL_MAX_PPS /*200*/) ──► XDP_DROP [DROP_ICMP_ERR_RL / DROP_ICMP_ECHO_RL]
 ```
 
 ## Stage 5A · TCP flags and ports
@@ -423,7 +421,7 @@ A positive `block_time` requests a ban. Non-blockable sources always skip the wr
 └── count_filter_stat(..., 0) ──► XDP_DROP [DROP_FILTER_SHIELDED / DROP_FILTER_BLOCK_FAILED / DROP_FILTER]
 
 [Non-DROP continuation] (#ifdef ENABLE_FILTERS)
-└── barrier_var(l4_meta) ──► re-extract ports / protocol / handshake_proto / has_l4_ports / is_non_ndp_icmp ──► Stage 7.5
+└── barrier_var(l4_meta) ──► re-extract ports / protocol / handshake_proto / has_l4_ports ──► Stage 7.5
 ```
 
 ## Stage 7.5A · Exemptions and limits
@@ -439,16 +437,14 @@ Explicit source ALLOW attempts to refund pending empty points, retires a live tu
 │     ├── (#if ENABLE_ALLOW_CACHE && ENABLE_TCP_INBOUND_SOCK_CHECK) if (is_pure_syn) ──► retire_syn_allow_cache()
 │     └── return XDP_CONTINUE
 │
-├── check_handshake_icmp_rl()
-│     ├── if (is_pure_syn || is_quic_initial)
-│     │     ├── if (syn_global_rl_check(now, is_quic_initial + (iph6 ? 2 : 0))) /*1500 SYN / 500 QUIC per family*/ ──► XDP_DROP [DROP_TCP_SYN_GLOBAL_RL / DROP_UDP_QUIC_GLOBAL_RL] (returns before per-IP RL)
-│     │     ├── syn_pps = syn_ip_rl_check4/6()
-│     │     ├── if (syn_pps > 40) ──► try base 300s ban (above 200 use BAN_IGNORE_SHIELD | BAN_REVOKE_ON_FAILURE)
-│     │     │     ├── SHIELDED / NON_BLOCKABLE → XDP_DROP [DROP_TCP_SYN_IP_SOFT / DROP_UDP_QUIC_IP_SOFT]
-│     │     │     └── XDP_DROP [DROP_TCP_SYN_IP_RL / DROP_UDP_QUIC_IP_RL]
-│     │     └── if (syn_pps > 15 && !has_allow_ip_shield()) ──► XDP_DROP [DROP_TCP_SYN_IP_SOFT / DROP_UDP_QUIC_IP_SOFT]
-│     └── if (is_non_ndp_icmp && icmp_ip_rl_check4/6() > 20)
-│           └── (ICMP_IP_BLOCK_TIME>0 ? block_src_with_log_ex(..., BAN_DEFAULT) : noop) ──► XDP_DROP [DROP_ICMP_IP_RL]
+├── check_handshake_rl()
+│     └── if (is_pure_syn || is_quic_initial)
+│           ├── syn_pps = syn_ip_rl_check4/6() (runs BEFORE global bucket so abusive sources get banned without starving global capacity)
+│           ├── if (syn_pps > 40) ──► try base 300s ban (above 200 use BAN_IGNORE_SHIELD | BAN_REVOKE_ON_FAILURE)
+│           │     ├── SHIELDED / NON_BLOCKABLE → XDP_DROP [DROP_TCP_SYN_IP_SOFT / DROP_UDP_QUIC_IP_SOFT]
+│           │     └── XDP_DROP [DROP_TCP_SYN_IP_RL / DROP_UDP_QUIC_IP_RL]
+│           ├── if (syn_pps > 15 && !has_allow_ip_shield()) ──► XDP_DROP [DROP_TCP_SYN_IP_SOFT / DROP_UDP_QUIC_IP_SOFT]
+│           └── if (syn_global_rl_check(now, is_quic_initial + (iph6 ? 2 : 0))) /*1500 SYN / 500 QUIC per family*/ ──► XDP_DROP [DROP_TCP_SYN_GLOBAL_RL / DROP_UDP_QUIC_GLOBAL_RL]
 │
 ├── (#if ENABLE_ALLOW_CACHE && ENABLE_TCP_INBOUND_SOCK_CHECK) if (is_pure_syn) ──► retire_syn_allow_cache()
 │
@@ -478,7 +474,7 @@ Only ESTABLISHED ACK without SYN/RST/FIN returns NORMAL here. `LISTEN` pure SYN 
 ├── if (inbound_state ∈ {ORPHAN_ACK, ORPHAN_DROP})
 │     ├── if (ORPHAN_ACK && tcp_no_sock_global_rl_check() <= 100)
 │     │     └── guard_mode = ALLOW_GUARD_ORPHAN_ACK ──► return XDP_CONTINUE
-│     ├── if (!ephemeral && abuse_drop(..., weight=+2, is_syn=0, ignore_shield=0)) ──► XDP_DROP [DROP_ABUSE_STRIKE / DROP_ABUSE_STRIKE_FAILED]
+│     ├── if (!ephemeral && abuse_drop(..., weight=+2, is_syn=0, ignore_shield=1)) ──► XDP_DROP [DROP_ABUSE_STRIKE / DROP_ABUSE_STRIKE_FAILED]
 │     └── XDP_DROP [DROP_TCP_NO_SOCK]
 │
 └── if (inbound_state == INBOUND_TCP_LISTEN_SYN && eligible_allow_ttl && sockops_refund_active())
@@ -635,7 +631,7 @@ Single-IP escalation (`map_abuse*.ban_hist`, XDP) and dual-stack IPv4 `/24` / IP
             ├── if (overlaps map_trusted_ip{,6} or walk incomplete)           ──► veto (parent/child or fail-safe)
             ├── check map_allow_ip{,6} shields:
             │     ├── active outbound shield                                  ──► veto
-            │     ├── active inbound shield                                   ──► raise required confirmation to 2×threshold (veto if active < 2×threshold)
+            │     ├── active inbound shield (IPv4 /24 only)                   ──► raise required confirmation to 2×threshold (veto if active < 2×threshold; IPv6 /64 ignores single inbound shield)
             │     └── shield walk incomplete                                  ──► fail-safe veto remaining candidates
             ├── if (permanent parent val == 0 || exact /24 or /64 remaining >= 50% TTL) ──► skip
             ├── confirm_subnet(map_block{,6}): re-lookup sampled IPs with fresh monotonic clock per candidate (only for impending install/renewal)

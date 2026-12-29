@@ -23,7 +23,7 @@ Why the distribution looks like this:
 prefilter_tcp_junk → junk_block_src ─────┐
 prefilter_udp_junk → udp_junk_block_src ┤
 scan_drop                               ├→ block_src_with_log_ex ─┐
-check_handshake_icmp_rl (SYN/QUIC, ICMP)┤                         │
+check_handshake_rl (SYN/QUIC) ──────────┤                         │
 finish_outbound_udp_unconn_defer ────────┘                         ↓
 abuse_drop → abuse_score4/6 → positive score → abuse_ban4/6 → block_src{4,6}_with_log
                                                                   ├→ is_non_blockable_src4/6 / is_trusted_src4/6 → NON_BLOCKABLE
@@ -86,8 +86,7 @@ At Stage 7 entry, `xdp_prog_eval` reuses those low 40 bits in a local `u64 l4_me
 | 32–39 | `protocol` | L4 protocol |
 | 40–47 | `handshake_proto` | Pure SYN (independent of `ENABLE_TCP_JUNK_FILTER`), QUIC Initial (requires `ENABLE_UDP_JUNK_FILTER` + `ENABLE_QUIC_PREFILTER`), or `0` |
 | 48 | `has_l4_ports` | Whether valid L4 ports were parsed |
-| 49 | `is_non_ndp_icmp` | Non-NDP ICMP marker requiring per-IP rate limiting (only set under `ENABLE_ICMP_IP_RL`) |
-| 50–63 | — | Unused |
+| 49–63 | — | Unused |
 
 | `cache_request` mode (bit 40) | Caller | Live current-generation tuple |
 |---|---|---|
@@ -219,7 +218,7 @@ Definition links locate each function. Uppercase callers are macros, including `
 | `is_trusted_src4` | [block.h](../src/xdp/utils/block.h) | 6 | `prefilter_icmp4`<br>`block_src4_with_log`<br>`abuse_score4`<br>`abuse_empty_conn_impl`<br>`port_scan_strike4`<br>`handle_filter_drop` |
 | `is_trusted_src6` | [block.h](../src/xdp/utils/block.h) | 5 | `prefilter_icmp6`<br>`abuse_score6`<br>`abuse_empty_conn_impl`<br>`port_scan_strike6`<br>`handle_filter_drop` |
 | `is_peer_shielded` | [block.h](../src/xdp/utils/block.h) | 4 | `block_src4_with_log`<br>`block_src6_with_log`<br>`abuse_score4`<br>`abuse_score6` |
-| `block_src_with_log_ex` | [block.h](../src/xdp/utils/block.h) | 6 | `junk_block_src`<br>`udp_junk_block_src`<br>`scan_drop`<br>`check_handshake_icmp_rl` (×2)<br>`finish_outbound_udp_unconn_defer` |
+| `block_src_with_log_ex` | [block.h](../src/xdp/utils/block.h) | 7 | `junk_block_src`<br>`udp_junk_block_src`<br>`prefilter_icmp4`<br>`prefilter_icmp6`<br>`scan_drop`<br>`check_handshake_rl`<br>`finish_outbound_udp_unconn_defer` |
 | `get_scanner_block_time` | [block.h](../src/xdp/utils/block.h) | 3 | `junk_block_src`<br>`udp_junk_block_src`<br>`scan_drop` |
 | `junk_block_src` | [block.h](../src/xdp/utils/block.h) | 8 | `prefilter_tcp_junk` (×8) |
 | `udp_junk_block_src` | [block.h](../src/xdp/utils/block.h) | 3 | `prefilter_udp_junk` (×3) |
@@ -248,7 +247,7 @@ Definition links locate each function. Uppercase callers are macros, including `
 | `process_rule` | [rule.c](../src/xdp/utils/rule.c) | 3 | `xdp_prog_eval` (×3) |
 | `inc_pkt_stats` | [stats.c](../src/xdp/utils/stats.c) | 6 | `prefilter_block_map` (×2)<br>`scan_drop` (×2)<br>`pass_with_reason`<br>`drop_with_reason` |
 | `pass_with_reason` | [stats.h](../src/xdp/utils/stats.h) | 13 | `xdp_prog_eval` (×9)<br>`prefilter_arp`<br>`prefilter_ndp`<br>`handle_outbound_udp_unconn`<br>`finish_outbound_udp_unconn_defer` |
-| `drop_with_reason` | [stats.h](../src/xdp/utils/stats.h) | 69 | `xdp_prog_eval` (×20)<br>`prefilter_arp` (×4)<br>`prefilter_icmp4` (×5)<br>`prefilter_ndp` (×5)<br>`prefilter_icmp6` (×5)<br>`prefilter_tcp_junk` (×12)<br>`prefilter_udp_junk` (×7)<br>`check_handshake_icmp_rl` (×4)<br>`check_allow_guards`<br>`handle_outbound_udp_unconn` (×2)<br>`finish_outbound_udp_unconn_defer` (×3)<br>`handle_filter_drop` |
+| `drop_with_reason` | [stats.h](../src/xdp/utils/stats.h) | 70 | `xdp_prog_eval` (×20)<br>`prefilter_arp` (×4)<br>`prefilter_icmp4` (×6)<br>`prefilter_ndp` (×5)<br>`prefilter_icmp6` (×6)<br>`prefilter_tcp_junk` (×12)<br>`prefilter_udp_junk` (×7)<br>`check_handshake_rl` (×3)<br>`check_allow_guards`<br>`handle_outbound_udp_unconn` (×2)<br>`finish_outbound_udp_unconn_defer` (×3)<br>`handle_filter_drop` |
 | `pack_ports_proto` | [tuple.h](../src/xdp/utils/tuple.h) | 7 | `xdp_prog_eval` (×3)<br>`outbound_log_cache_check`<br>`should_log_outbound_flow`<br>`retire_syn_allow_cache`<br>`PACK_BAN_PACKET` |
 | `init_allow_key4` | [tuple.h](../src/xdp/utils/tuple.h) | 3 | `allow_cache_check4`<br>`allow_cache_insert4`<br>`outbound_log_cache_check4` |
 | `init_allow_key6` | [tuple.h](../src/xdp/utils/tuple.h) | 3 | `allow_cache_check6`<br>`allow_cache_insert6`<br>`outbound_log_cache_check6` |
@@ -349,7 +348,7 @@ Definition links locate each function. Uppercase callers are macros, including `
 | `lpm6_lookup_u64` | [helpers.h](../src/xdp/utils/helpers.h) | 1 | `check_ip6_range_drop` |
 | `allow_valid` | [helpers.h](../src/xdp/utils/helpers.h) | 1 | `shield_valid` |
 | `has_outbound_ip_shield` | [helpers.h](../src/xdp/utils/helpers.h) | 1 | `handle_filter_drop` |
-| `has_allow_ip_shield` | [helpers.h](../src/xdp/utils/helpers.h) | 1 | `check_handshake_icmp_rl` |
+| `has_allow_ip_shield` | [helpers.h](../src/xdp/utils/helpers.h) | 1 | `check_handshake_rl` |
 | `lookup_inbound_tcp4` | [inbound.h](../src/xdp/utils/inbound.h) | 1 | `lookup_inbound_tcp` |
 | `lookup_inbound_tcp6` | [inbound.h](../src/xdp/utils/inbound.h) | 1 | `lookup_inbound_tcp` |
 | `lookup_inbound_tcp` | [inbound.h](../src/xdp/utils/inbound.h) | 1 | `check_allow_guards` |
@@ -369,11 +368,11 @@ Definition links locate each function. Uppercase callers are macros, including `
 | `outbound_allow_ip_touch6` | [outbound.h](../src/xdp/utils/outbound.h) | 1 | `outbound_allow_ip_touch` |
 | `outbound_allow_ip_touch` | [outbound.h](../src/xdp/utils/outbound.h) | 1 | `xdp_prog_eval` |
 | `outbound_log_cache_check` | [outbound.h](../src/xdp/utils/outbound.h) | 1 | `should_log_outbound_flow` |
-| `syn_ip_rl_check4` | [pps_rl.h](../src/xdp/utils/pps_rl.h) | 1 | `check_handshake_icmp_rl` |
-| `syn_ip_rl_check6` | [pps_rl.h](../src/xdp/utils/pps_rl.h) | 1 | `check_handshake_icmp_rl` |
-| `syn_global_rl_check` | [pps_rl.h](../src/xdp/utils/pps_rl.h) | 1 | `check_handshake_icmp_rl` |
-| `icmp_ip_rl_check4` | [pps_rl.h](../src/xdp/utils/pps_rl.h) | 1 | `check_handshake_icmp_rl` |
-| `icmp_ip_rl_check6` | [pps_rl.h](../src/xdp/utils/pps_rl.h) | 1 | `check_handshake_icmp_rl` |
+| `syn_ip_rl_check4` | [pps_rl.h](../src/xdp/utils/pps_rl.h) | 1 | `check_handshake_rl` |
+| `syn_ip_rl_check6` | [pps_rl.h](../src/xdp/utils/pps_rl.h) | 1 | `check_handshake_rl` |
+| `syn_global_rl_check` | [pps_rl.h](../src/xdp/utils/pps_rl.h) | 1 | `check_handshake_rl` |
+| `icmp_ip_rl_check4` | [pps_rl.h](../src/xdp/utils/pps_rl.h) | 1 | `prefilter_icmp4` |
+| `icmp_ip_rl_check6` | [pps_rl.h](../src/xdp/utils/pps_rl.h) | 1 | `prefilter_icmp6` |
 | `tcp_no_sock_global_rl_check` | [pps_rl.h](../src/xdp/utils/pps_rl.h) | 1 | `check_allow_guards` |
 | `prefilter_arp` | [prefilter.h](../src/xdp/utils/prefilter.h) | 1 | `xdp_prog_eval` |
 | `prefilter_block_map` | [prefilter.h](../src/xdp/utils/prefilter.h) | 1 | `xdp_prog_eval` |
@@ -393,7 +392,7 @@ Definition links locate each function. Uppercase callers are macros, including `
 | `revoke_inbound_allow_shield` | [stage7.h](../src/xdp/utils/stage7.h) | 1 | `xdp_prog_eval` |
 | `port_scan_strike4` | [stage7.h](../src/xdp/utils/stage7.h) | 1 | `scan_drop` |
 | `port_scan_strike6` | [stage7.h](../src/xdp/utils/stage7.h) | 1 | `scan_drop` |
-| `check_handshake_icmp_rl` | [stage7.h](../src/xdp/utils/stage7.h) | 1 | `check_allow_guards` |
+| `check_handshake_rl` | [stage7.h](../src/xdp/utils/stage7.h) | 1 | `check_allow_guards` |
 | `check_allow_guards` | [stage7.h](../src/xdp/utils/stage7.h) | 1 | `xdp_prog_eval` |
 | `handle_outbound_udp_unconn` | [stage7.h](../src/xdp/utils/stage7.h) | 1 | `xdp_prog_eval` |
 | `claim_udp_ban` | [stage7.h](../src/xdp/utils/stage7.h) | 1 | `finish_outbound_udp_unconn_defer` |

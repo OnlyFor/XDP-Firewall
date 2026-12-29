@@ -146,10 +146,9 @@ ICMPv4 允许类型 0 和 8 的代码 0、类型 3 的代码 0–15、类型 11 
       │     │     └── XDP_DROP [DROP_ICMP4_INVALID]
       │     └── if (inner.ihl==5 && inner.proto∈{TCP,UDP} && (!inner_ports[0] || !inner_ports[1]))
       │           └── XDP_DROP [DROP_ICMP4_INVALID]
-      ├── #ifdef ENABLE_ICMP_GLOBAL_RL
-      │     if (icmp_global_rl_check(now, is_err ? 1 : 0) > ICMP_GLOBAL_MAX_PPS /*200*/ && (#ifdef ENABLE_FILTERS: !is_trusted_src4(saddr)))
-      │       └── XDP_DROP [DROP_ICMP_ERR_RL / DROP_ICMP_ECHO_RL]
-      └── #ifdef ENABLE_ICMP_IP_RL ──► *is_non_ndp_icmp = 1 ──► XDP_CONTINUE
+      └── if (#ifdef ENABLE_FILTERS: !is_trusted_src4(saddr))
+            ├── #ifdef ENABLE_ICMP_IP_RL: if (icmp_ip_rl_check4() > 20) ──► (ICMP_IP_BLOCK_TIME>0 ? block_src_with_log_ex(..., BAN_DEFAULT) : noop) ──► XDP_DROP [DROP_ICMP_IP_RL]（不扣全局桶）
+            └── #ifdef ENABLE_ICMP_GLOBAL_RL: if (icmp_global_rl_check(now, is_err ? 1 : 0) > ICMP_GLOBAL_MAX_PPS /*200*/) ──► XDP_DROP [DROP_ICMP_ERR_RL / DROP_ICMP_ECHO_RL]
 ```
 
 ## Stage 4B · 非 NDP ICMPv6
@@ -170,10 +169,9 @@ ICMPv4 允许类型 0 和 8 的代码 0、类型 3 的代码 0–15、类型 11 
       │     │     └── XDP_DROP [DROP_ICMP6_INVALID]
       │     └── if (inner.nexthdr∈{TCP,UDP} && (l4_len<52 || out_of_bounds || !ports[0] || !ports[1]))
       │           └── XDP_DROP [DROP_ICMP6_INVALID]
-      ├── #ifdef ENABLE_ICMP_GLOBAL_RL
-            │     if (icmp_global_rl_check(now, type<=4 ? 3 : 2) > ICMP_GLOBAL_MAX_PPS /*200*/ && (#ifdef ENABLE_FILTERS: !is_trusted_src6(src_ip6)))
-            │       └── XDP_DROP [DROP_ICMP_ERR_RL / DROP_ICMP_ECHO_RL]
-            └── #ifdef ENABLE_ICMP_IP_RL ──► *is_non_ndp_icmp = 1 ──► XDP_CONTINUE
+      └── if (#ifdef ENABLE_FILTERS: !is_trusted_src6(src_ip6))
+            ├── #ifdef ENABLE_ICMP_IP_RL: if (icmp_ip_rl_check6() > 20) ──► (ICMP_IP_BLOCK_TIME>0 ? block_src_with_log_ex(..., BAN_DEFAULT) : noop) ──► XDP_DROP [DROP_ICMP_IP_RL]（不扣全局桶）
+            └── #ifdef ENABLE_ICMP_GLOBAL_RL: if (icmp_global_rl_check(now, type<=4 ? 3 : 2) > ICMP_GLOBAL_MAX_PPS /*200*/) ──► XDP_DROP [DROP_ICMP_ERR_RL / DROP_ICMP_ECHO_RL]
 ```
 
 ## Stage 5A · TCP 标志与端口
@@ -423,7 +421,7 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 └── count_filter_stat(..., 0) ──► XDP_DROP [DROP_FILTER_SHIELDED / DROP_FILTER_BLOCK_FAILED / DROP_FILTER]
 
 [非 DROP 续行路径] (#ifdef ENABLE_FILTERS)
-└── barrier_var(l4_meta) ──► 重新提取端口 / 协议 / handshake_proto / has_l4_ports / is_non_ndp_icmp ──► Stage 7.5
+└── barrier_var(l4_meta) ──► 重新提取端口 / 协议 / handshake_proto / has_l4_ports ──► Stage 7.5
 ```
 
 ## Stage 7.5A · 豁免与限速
@@ -439,16 +437,14 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 │     ├── (#if ENABLE_ALLOW_CACHE && ENABLE_TCP_INBOUND_SOCK_CHECK) if (is_pure_syn) ──► retire_syn_allow_cache()
 │     └── return XDP_CONTINUE
 │
-├── check_handshake_icmp_rl()
-│     ├── if (is_pure_syn || is_quic_initial)
-│     │     ├── if (syn_global_rl_check(now, is_quic_initial + (iph6 ? 2 : 0))) /*每族 1500 SYN / 500 QUIC*/ ──► XDP_DROP [DROP_TCP_SYN_GLOBAL_RL / DROP_UDP_QUIC_GLOBAL_RL]（提前返回，不计入单源）
-│     │     ├── syn_pps = syn_ip_rl_check4/6()
-│     │     ├── if (syn_pps > 40) ──► try base 300s ban (above 200 use BAN_IGNORE_SHIELD | BAN_REVOKE_ON_FAILURE)
-│     │     │     ├── SHIELDED / NON_BLOCKABLE → XDP_DROP [DROP_TCP_SYN_IP_SOFT / DROP_UDP_QUIC_IP_SOFT]
-│     │     │     └── XDP_DROP [DROP_TCP_SYN_IP_RL / DROP_UDP_QUIC_IP_RL]
-│     │     └── if (syn_pps > 15 && !has_allow_ip_shield()) ──► XDP_DROP [DROP_TCP_SYN_IP_SOFT / DROP_UDP_QUIC_IP_SOFT]
-│     └── if (is_non_ndp_icmp && icmp_ip_rl_check4/6() > 20)
-│           └── (ICMP_IP_BLOCK_TIME>0 ? block_src_with_log_ex(..., BAN_DEFAULT) : noop) ──► XDP_DROP [DROP_ICMP_IP_RL]
+├── check_handshake_rl()
+│     └── if (is_pure_syn || is_quic_initial)
+│           ├── syn_pps = syn_ip_rl_check4/6()（先于全局桶，高频源先丢/封且不消耗全局容量）
+│           ├── if (syn_pps > 40) ──► try base 300s ban (above 200 use BAN_IGNORE_SHIELD | BAN_REVOKE_ON_FAILURE)
+│           │     ├── SHIELDED / NON_BLOCKABLE → XDP_DROP [DROP_TCP_SYN_IP_SOFT / DROP_UDP_QUIC_IP_SOFT]
+│           │     └── XDP_DROP [DROP_TCP_SYN_IP_RL / DROP_UDP_QUIC_IP_RL]
+│           ├── if (syn_pps > 15 && !has_allow_ip_shield()) ──► XDP_DROP [DROP_TCP_SYN_IP_SOFT / DROP_UDP_QUIC_IP_SOFT]
+│           └── if (syn_global_rl_check(now, is_quic_initial + (iph6 ? 2 : 0))) /*每族 1500 SYN / 500 QUIC*/ ──► XDP_DROP [DROP_TCP_SYN_GLOBAL_RL / DROP_UDP_QUIC_GLOBAL_RL]
 │
 ├── (#if ENABLE_ALLOW_CACHE && ENABLE_TCP_INBOUND_SOCK_CHECK) if (is_pure_syn) ──► retire_syn_allow_cache()
 │
@@ -478,7 +474,7 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 ├── if (inbound_state ∈ {ORPHAN_ACK, ORPHAN_DROP})
 │     ├── if (ORPHAN_ACK && tcp_no_sock_global_rl_check() <= 100)
 │     │     └── guard_mode = ALLOW_GUARD_ORPHAN_ACK ──► return XDP_CONTINUE
-│     ├── if (!ephemeral && abuse_drop(..., weight=+2, is_syn=0, ignore_shield=0)) ──► XDP_DROP [DROP_ABUSE_STRIKE / DROP_ABUSE_STRIKE_FAILED]
+│     ├── if (!ephemeral && abuse_drop(..., weight=+2, is_syn=0, ignore_shield=1)) ──► XDP_DROP [DROP_ABUSE_STRIKE / DROP_ABUSE_STRIKE_FAILED]
 │     └── XDP_DROP [DROP_TCP_NO_SOCK]
 │
 └── if (inbound_state == INBOUND_TCP_LISTEN_SYN && eligible_allow_ttl && sockops_refund_active())
@@ -635,7 +631,7 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
             ├── if (与 map_trusted_ip{,6} 重叠或遍历不完整)                    ──► 否决（双向重叠或保守兜底）
             ├── 检查 map_allow_ip{,6} 活跃护盾：
             │     ├── 出站护盾有效                                            ──► 否决
-            │     ├── 入站护盾有效                                            ──► 最终确认阈值提高至 2×threshold（样本不足则否决）
+            │     ├── 入站护盾有效（仅 IPv4 /24）                              ──► 最终确认阈值提高至 2×threshold（样本不足则否决；IPv6 /64 不因单入站护盾翻倍）
             │     └── 护盾遍历不完整                                          ──► 保守否决剩余候选
             ├── if (永久父前缀 val == 0 || 精确 /24 或 /64 剩余 >= 50% TTL)    ──► 跳过
             ├── confirm_subnet(map_block{,6})：仅对即将新增或续期的候选重新查表，每个候选重新获取单调时钟
