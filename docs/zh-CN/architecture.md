@@ -229,6 +229,17 @@ Stage 4 将回显与错误/PMTUD 的全局预算分开。Stage 7 执行动态规
 
 `map_ban_guard` 串行化单 IP 封禁写入并在释放守卫前同步吊销 UDP 准入令牌与入站/出站 IP 护盾；对于`block_time` 为正值 的动态 DROP、极端握手速率及已确认的未连接 UDP 滥用，即使持锁写封禁表失败仍会吊销护盾与授权（未连接 UDP 只要 claim 仍匹配即可重试），而抢锁失败的写入者绝不撤盾。
 
+### 自动 IPv4 `/24` 网段封禁升级（纯用户态）
+
+在开启 `ENABLE_IP_RANGE_DROP` 且启用 `auto_subnet_ban_threshold` / `auto_subnet_ban_time`（默认 `-1` 跟随 `abuse_profile`：`relaxed` 24 IP / 6h、`balanced` 16 IP / 24h、`strict` 10 IP / 48h；设为 `0` 关闭）时，守护进程直接复用现有 IPv4 `map_block` GC 扫表（0 BPF 数据面开销）。当一轮完整 IPv4 GC 观测到同一 `/24` 内至少有 `threshold` 个活跃单 IP 封禁时，`apply_auto_subnet_bans()` 会通过 `install_temp_range_drop()` 向 `map_range_drop` 写入临时 `/24` 封禁（`preserve_blocks = 2` 时同步刷新 `ranges` 快照，并输出 `[SUBNET_BAN]` 日志），但以下四重安全护栏任一命中即一票否决：
+
+1. **不可封禁网段**：RFC 1918 私网（`10/8`、`172.16/12`、`192.168/16`）、CGNAT（`100.64/10`）、环回（`127/8`）、链路本地/云元数据（`169.254/16`）、`0/8` 及组播/保留段（`>= 224/3`）。
+2. **本机地址**：任一配置在 `my_ips` 中的本机地址落在该 `/24` 内。
+3. **受信源重叠**：`map_trusted_ip` 中任一前缀与该 `/24` 存在双向重叠（父包含子或子落入父）。
+4. **活跃护盾**：`map_allow_ip` 中存在位于该 `/24` 内且入站或出站护盾尚未过期的活跃对端。
+
+已被永久父前缀覆盖（`val == 0`）或已有精确临时 `/24` 且剩余时长仍 `>= 50%` 的网段会直接跳过，既不重复写 Map 也不刷屏日志。
+
 ### 统计口径说明
 
 累计模式日志包含启动时从快照恢复的条目。例如 `Bans (total) total=160 restored=128 applied=32 cancelled=2` 表示启动恢复 128 条加上本次运行成功写入自动封禁 32 次。`total` 计入新增与续期，不随过期或手动解封减少，因此不代表当前活跃封禁数。

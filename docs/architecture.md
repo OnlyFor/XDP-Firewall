@@ -229,6 +229,17 @@ Packets hitting an active ban drop before rule evaluation and leave the deadline
 
 The `map_ban_guard` owner publishes the deadline and retires UDP admission and both IP grants before releasing the guard. Dynamic DROP rules with positive `block_time`, extreme handshake rates and confirmed unconnected UDP abuse can revoke grants even if the block write fails while holding the guard. A writer that cannot acquire the guard never revokes grants. A failed UDP attempt can retry while its claim still matches.
 
+### Automatic IPv4 `/24` Subnet Ban Escalation (Userspace)
+
+With `ENABLE_IP_RANGE_DROP` enabled and `auto_subnet_ban_threshold` / `auto_subnet_ban_time` active (default `-1`, aligned with `abuse_profile`: `relaxed` 24 IPs / 6h, `balanced` 16 IPs / 24h, `strict` 10 IPs / 48h; `0` disables), the daemon piggybacks on its existing IPv4 `map_block` GC sweep with zero BPF data-plane overhead. When a complete IPv4 GC round observes at least `threshold` active bans in the same `/24`, `apply_auto_subnet_bans()` installs a temporary `/24` entry into `map_range_drop` via `install_temp_range_drop()` (persisted in `ranges` when `preserve_blocks = 2`, and logged as `[SUBNET_BAN]`) unless vetoed by any of four safety guardrails:
+
+1. **Non-blockable ranges**: RFC 1918 private space (`10/8`, `172.16/12`, `192.168/16`), CGNAT (`100.64/10`), loopback (`127/8`), link-local/metadata (`169.254/16`), `0/8`, and multicast/reserved (`>= 224/3`).
+2. **Local host addresses**: Any configured `my_ips` address inside that `/24`.
+3. **Trusted sources**: Any `map_trusted_ip` prefix overlapping that `/24` in either direction (parent or child).
+4. **Active shields**: Any peer inside that `/24` holding an unexpired inbound or outbound shield in `map_allow_ip`.
+
+Permanent parent prefixes (`val == 0`) and existing temporary `/24` entries with at least 50% of `auto_subnet_ban_time` remaining are skipped without extending or re-logging, preventing per-GC log churn.
+
 ### Statistics Accounting
 
 Cumulative logs include the entries restored at startup. For example, `Bans (total) total=160 restored=128 applied=32 cancelled=2` reports 128 restored entries plus 32 successful automatic ban writes since startup. The total counts both new bans and extensions; expiry and removal do not decrease it, so it does not represent the current active ban count.

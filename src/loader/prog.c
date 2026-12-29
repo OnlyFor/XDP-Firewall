@@ -1598,6 +1598,11 @@ int main(int argc, char *argv[])
 
     // Retrieve BPF maps.
     int map_stats = maps.stats;
+#ifdef ENABLE_IP_RANGE_DROP
+    int map_allow_ip = get_map_fd(prog, PEER_PIN(allow_ip, 0));
+    u32 *v4_prefixes = NULL;
+    u32 v4_prefix_cap = 0;
+#endif
 
 #ifdef ENABLE_FILTERS
 #ifdef ENABLE_FILTER_LOGGING
@@ -1734,16 +1739,77 @@ int main(int argc, char *argv[])
             int gc_lock = try_lock_policy();
             if (gc_lock < 0) continue;
             u64 gc_now = get_boot_nano_time();
-            int more = collect_block_batch(maps.block[family], maps.guard[family], family,
-                                           gc_now, &gc[family]);
 #ifdef ENABLE_IP_RANGE_DROP
+            if (!family && !gc[0].cursor)
+            {
+                free(v4_prefixes);
+                v4_prefixes = NULL;
+                v4_prefix_cap = 0;
+                if (maps.ranges >= 0 && effective_subnet_ban_cfg(&cfg).threshold > 0 && maps.capacity[0])
+                {
+                    v4_prefixes = calloc(maps.capacity[0], sizeof(*v4_prefixes));
+                    if (v4_prefixes)
+                    {
+                        v4_prefix_cap = maps.capacity[0];
+                        gc[0].capacity = v4_prefix_cap;
+                    }
+                }
+            }
+            int more = (!family && v4_prefixes)
+                           ? collect_block_batch_sample(maps.block[0], maps.guard[0], 0,
+                                                        gc_now, &gc[0], v4_prefixes)
+                           : collect_block_batch(maps.block[family], maps.guard[family], family,
+                                                 gc_now, &gc[family]);
+            subnet_ban_event_t sb_events[16];
+            int sb_nevents = 0;
+            subnet_ban_stats_t sb_stats = {0};
             if (more == 0 && gc_now)
             {
                 int rfd = family ? maps.ranges6 : maps.ranges;
                 if (rfd >= 0) sweep_range_drops(rfd, family, gc_now, NULL);
+                if (!family && v4_prefixes && maps.ranges >= 0 && gc[0].active <= v4_prefix_cap)
+                {
+                    block_prefix_sample_t sb_sample = {.entries = v4_prefixes, .count = (u32)gc[0].active};
+                    int n = apply_auto_subnet_bans(maps.ranges, maps.trusted[0], map_allow_ip,
+                                                   &cfg, &sb_sample, gc_now,
+                                                   sb_events, (int)(sizeof(sb_events) / sizeof(*sb_events)),
+                                                   &sb_stats);
+                    if (n > 0) sb_nevents = n;
+                    if (sb_stats.installed > 0 && cfg.preserve_blocks == 2 && state_dir >= 0)
+                        save_ranges(state_dir, cfg.preserve_blocks, range_maps);
+                }
             }
+            if (!family && more <= 0)
+            {
+                free(v4_prefixes);
+                v4_prefixes = NULL;
+                v4_prefix_cap = 0;
+            }
+#else
+            int more = collect_block_batch(maps.block[family], maps.guard[family], family,
+                                           gc_now, &gc[family]);
 #endif
             close(gc_lock);
+#ifdef ENABLE_IP_RANGE_DROP
+            for (int i = 0; i < sb_nevents; i++)
+            {
+                lpm_key_any_t k = {0};
+                k.v4.prefix_len = 24;
+                k.v4.data = htonl(sb_events[i].prefix_host);
+                char cidr[INET6_ADDRSTRLEN + 5];
+                if (format_lpm_cidr(&k, 0, cidr, sizeof(cidr)) == 0)
+                {
+                    double density = (double)sb_events[i].active * 100.0 / 256.0;
+                    log_msg(&cfg, 0, 0, "[SUBNET_BAN] %s (active=%u, density=%.1f%%) -> %us",
+                            cidr, sb_events[i].active, density, sb_events[i].block_time);
+                }
+            }
+            if (sb_stats.installed > (u32)sb_nevents)
+            {
+                log_msg(&cfg, 0, 0, "[SUBNET_BAN] +%u additional /24 subnet(s) escalated in this GC round.",
+                        sb_stats.installed - (u32)sb_nevents);
+            }
+#endif
             if (more <= 0)
             {
                 if (more < 0) log_msg(&cfg, 0, 1, "[WARNING] Block GC failed for IPv%d.", family ? 6 : 4);
@@ -2020,6 +2086,10 @@ int main(int argc, char *argv[])
         usleep((unsigned int)wait_ms * 1000U);
 #endif
     }
+#ifdef ENABLE_IP_RANGE_DROP
+    free(v4_prefixes);
+    v4_prefixes = NULL;
+#endif
 
     if (doing_stats && isatty(STDOUT_FILENO))
     {
