@@ -613,8 +613,12 @@ int hdl_filters_rb_event(void* ctx, void* data, size_t sz)
             }
             // The tag identifies the triggering packet. Both use the same per-IP bucket.
             const char *tag = reason == (unsigned int)XDP_REASON_DROP_TCP_SYN_IP_RL ? "SYN_RL" : "QUIC_RL";
-#if defined(ENABLE_QUIC_PREFILTER) || defined(ENABLE_WG_PREFILTER)
+#if defined(ENABLE_QUIC_PREFILTER) && defined(ENABLE_WG_PREFILTER)
+            const char *bucket = "QUIC/WG/SYN";
+#elif defined(ENABLE_QUIC_PREFILTER)
             const char *bucket = "QUIC/SYN";
+#elif defined(ENABLE_WG_PREFILTER)
+            const char *bucket = "WG/SYN";
 #else
             const char *bucket = "SYN";
 #endif

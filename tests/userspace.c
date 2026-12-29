@@ -1068,9 +1068,15 @@ static void test_maps(void)
 #ifdef OUTBOUND_BYPASS_LOG_ID
         assert(strstr(buf, "Allow IP Time => 0 [unconn], length => 60") != NULL);
 #endif
-#ifdef ENABLE_QUIC_PREFILTER
+#if defined(ENABLE_QUIC_PREFILTER) && defined(ENABLE_WG_PREFILTER)
+        assert(strstr(buf, "TCP_SYN_IP_RL] Blocked TCP packet '198.51.100.33:54321' => '203.0.113.1:443' (QUIC/WG/SYN PPS => 41, Block Time => ") != NULL);
+        assert(strstr(buf, "QUIC_IP_RL] Blocked UDP packet '198.51.100.38:54321' => '203.0.113.1:443' (QUIC/WG/SYN PPS => 41, Block Time => ") != NULL);
+#elif defined(ENABLE_QUIC_PREFILTER)
         assert(strstr(buf, "TCP_SYN_IP_RL] Blocked TCP packet '198.51.100.33:54321' => '203.0.113.1:443' (QUIC/SYN PPS => 41, Block Time => ") != NULL);
         assert(strstr(buf, "QUIC_IP_RL] Blocked UDP packet '198.51.100.38:54321' => '203.0.113.1:443' (QUIC/SYN PPS => 41, Block Time => ") != NULL);
+#elif defined(ENABLE_WG_PREFILTER)
+        assert(strstr(buf, "TCP_SYN_IP_RL] Blocked TCP packet '198.51.100.33:54321' => '203.0.113.1:443' (WG/SYN PPS => 41, Block Time => ") != NULL);
+        assert(strstr(buf, "QUIC_IP_RL] Blocked UDP packet '198.51.100.38:54321' => '203.0.113.1:443' (WG/SYN PPS => 41, Block Time => ") != NULL);
 #else
         assert(strstr(buf, "TCP_SYN_IP_RL] Blocked TCP packet '198.51.100.33:54321' => '203.0.113.1:443' (SYN PPS => 41, Block Time => ") != NULL);
 #endif
