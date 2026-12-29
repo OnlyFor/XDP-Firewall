@@ -377,11 +377,9 @@ Flow rates key on source IP, both ports and protocol. Cache keys add destination
 
 [prog.c](../src/xdp/prog.c) · [rule.c](../src/xdp/utils/rule.c) · [stage7.h](../src/xdp/utils/stage7.h)
 
-Stop at the first missing, unset or matching slot. Rate minima and length/TTL bounds are inclusive. Both IPv4 and IPv6 match by CIDR; IPv6 also matches traffic class and hop limit. Match TCP, else UDP, else ICMP if enabled. `matched_id` is `config_idx`. Explicit source requires an IPv4 or IPv6 prefix length >0. Deferred traffic uses only this ALLOW exception. Default confirmation requires hard excess in consecutive source windows ≥1000 ms apart. A failed write or non-blockable source attempts claim rollback; cancellation or a non-blockable source falls back to soft drop. Stage 7.3 clears only inbound expiry.
+### Stage 7.1 · Rule loop
 
-`RULE_IS_EXPLICIT_SRC_ALLOW` evaluates in short-circuit order `matched && has_src_ip && !has_rl && action` (a match, an explicit source prefix >0 in this family, no rate-limit condition, and ALLOW). Deferred UDP uses it in 7.2 and returns there. The ordinary path saves the result in 7.3 for use in 7.5. A preceding matching rule ends the scan even if it cannot grant this exception. Stage 7.2 returns without normal rule logging, per-rule counters, cache insertion or the Stage 7.5 guards.
-
-Inside `rule_ctx_t`, callback result fields are grouped ahead of rates and packet pointers; `bank` is `0` or `MAX_FILTERS` (`u16` when `MAX_FILTERS <= 65535`, else `u32`), while `matched_id` and slot arithmetic stay 32-bit. Under `USE_BPF_FOR`, `xdp_prog_eval` calls `barrier_var(rule.bank)` before entering the iterator without the `bpf_loop` `l4_meta` barriers. Under `bpf_loop` (`USE_NEW_LOOP && !USE_BPF_FOR`), `xdp_prog_eval` wraps the callback with `barrier_var(l4_meta)` before `bpf_loop()` and again after reloading `iph`/`iph6`/`tcph`, re-extracting `src_port`/`dst_port`/`protocol`/`has_l4_ports` (leaving `handshake_proto` to the existing post-DROP common `l4_meta` unpack). Scan count, callback count, verdicts, and policy-generation checks are unchanged.
+The loop stops at the first missing, unset, or matching slot (`matched_id` records `config_idx`). Rate minima and length/TTL bounds are inclusive; both IPv4 and IPv6 match by CIDR (IPv6 also matches traffic class and hop limit), then check the enabled TCP, UDP, or ICMP conditions in order. Inside `rule_ctx_t`, callback result fields sit ahead of rates and packet pointers (`bank` is `u16` when `MAX_FILTERS <= 65535`, else `u32`). Under `USE_BPF_FOR`, `xdp_prog_eval` places `barrier_var(rule.bank)` before the iterator; under `bpf_loop` (`USE_NEW_LOOP && !USE_BPF_FOR`), it wraps the callback with `barrier_var(l4_meta)` and re-extracts `src_port`/`dst_port`/`protocol`/`has_l4_ports` after reloading packet pointers (leaving `handshake_proto` to the post-DROP unpack).
 
 ```text
 [Stage 7.1] rule loop in xdp_prog_eval ──► process_rule()
@@ -390,10 +388,16 @@ Inside `rule_ctx_t`, callback result fields are grouped ahead of rates and packe
 ├── (#elif USE_NEW_LOOP) barrier_var(l4_meta) ──► bpf_loop(MAX_FILTERS, process_rule)
 │     └── reload iph/iph6/tcph ──► barrier_var(l4_meta) ──► re-extract src_port/dst_port/protocol/has_l4_ports
 ├── (#else) bounded loop → process_rule()
-│     └── check ip_pps/bps >=,flow_pps/bps >=,pkt_len,IPv4/IPv6 src/dst/version/tos/ttl,
+│     └── check ip_pps/bps >=, flow_pps/bps >=, pkt_len, IPv4/IPv6 src/dst/version/tos/ttl,
 │                   TCP(ports + 8 flags) / UDP(ports) / ICMP(type+code)
 └── if (generation != policy_generation()) ──► XDP_DROP [DROP_POLICY_SWITCH]
+```
 
+### Stage 7.2 · Deferred unconnected UDP
+
+Deferred outbound UDP traffic only accepts the `RULE_IS_EXPLICIT_SRC_ALLOW` exception (`matched && has_src_ip && !has_rl && action`, requiring an explicit source prefix >0 in this family and no rate-limit condition; a preceding matching rule still stops the scan). When granted, Stage 7.2 returns `ALLOW_OUTBOUND_UNCONN` immediately without rule logging, per-rule counters, caching, or Stage 7.5 guards. Otherwise, hard-limit bans require excess in consecutive source windows ≥1000 ms apart by default; a failed write or non-blockable source attempts claim rollback, and cancellation or a non-blockable source falls back to soft drop.
+
+```text
 [Stage 7.2] if (unconn_rl_defer) ──► finish_outbound_udp_unconn_defer()
 ├── if (RULE_IS_EXPLICIT_SRC_ALLOW(rule))
 │     └── XDP_PASS [ALLOW_OUTBOUND_UNCONN]
@@ -405,7 +409,13 @@ Inside `rule_ctx_t`, callback result fields are grouped ahead of rates and packe
 │     ├── if (BLOCK_FAILED) ──► XDP_DROP [DROP_UDP_UNCONN_HARD_FAILED]
 │     └── if (BLOCK_RESULT_IS_APPLIED(result)) ──► XDP_DROP [DROP_UDP_UNCONN_HARD]
 └── drop_only ──► XDP_DROP [DROP_UDP_UNCONN_SOFT]
+```
 
+### Stage 7.3 · Source ALLOW and shield revocation
+
+On the ordinary path, `RULE_IS_EXPLICIT_SRC_ALLOW(&rule)` is saved for Stage 7.5. If the source exceeded `allow_ip` cache rate caps without matching an explicit source ALLOW, Stage 7.3 revokes only its inbound shield expiry (leaving outbound expiry intact).
+
+```text
 [Stage 7.3] source ALLOW / revocation
 ├── explicit_src_allow = RULE_IS_EXPLICIT_SRC_ALLOW(&rule)
 └── if (allow_ip_over_rate && !explicit_src_allow) ──► revoke_inbound_allow_shield()
@@ -620,7 +630,7 @@ With `ENABLE_SOCKOPS` and attachment, passive establishment requests close notif
 
 [block.h](../src/xdp/utils/block.h) · [prog.c](../src/loader/prog.c) · [xdp.c](../src/loader/utils/xdp.c)
 
-Single-IP escalation (`map_abuse*.ban_hist`, XDP) and dual-stack IPv4 `/24` / IPv6 `/64` subnet escalation (`map_range_drop*`, userspace GC) run as two decoupled loops with zero BPF data-plane overhead for subnet tracking. On the XDP side, `ban_hist` packs `(next_level, end_tick)` in 10-minute ticks and decays lazily on the next offense based on quiet time after the previous ban expired (never via a background timer). On the userspace side, a full IPv4 or IPv6 GC pass samples complete active IP keys, groups them by `/24` or `/64`, applies four safety guardrails, re-confirms enough distinct live single-IP bans right before writing, installs a temporary prefix ban (default `2×max_hours`, or custom `auto_subnet_ban_time`), releases covered temporary single-IP bans under `map_ban_guard*`, and leaves `ban_hist` to decay naturally so quiet or reassigned subnets self-heal cleanly upon expiry.
+Single-IP escalation (`map_abuse*.ban_hist`, XDP) and dual-stack IPv4 `/24` / IPv6 `/64` subnet escalation (`map_range_drop*`, userspace GC) run as decoupled loops with zero BPF data-plane overhead for subnet tracking. On the XDP side, `ban_hist` packs `(next_level, end_tick)` in 10-minute ticks and decays lazily on the next offense based on quiet time after the previous ban expired (never via a background timer):
 
 ```text
 [XDP: Single-IP Escalation & Decay] ban_escalate_compute() / ban_escalate_commit()
@@ -633,6 +643,8 @@ Single-IP escalation (`map_abuse*.ban_hist`, XDP) and dual-stack IPv4 `/24` / IP
 ├── duration = min(base << (level * shift), max_hours)         (relaxed ×2 ≤ 6h; balanced ×4 ≤ 72h; strict ×4 ≤ 168h)
 └── on BLOCK_APPLIED ──► ban_hist = (min(level + 1, max_level), floor((now + duration) / 10m))
 ```
+
+On the userspace side, each full IPv4 or IPv6 GC pass samples active IP keys before sweeping expired temporary CIDRs, then groups the sampled IPs by `/24` or `/64`, applies four safety guardrails, and re-confirms enough distinct live single-IP bans right before staging:
 
 ```text
 [Userspace GC · Part 1: Sampling, Sweep & Candidate Gating] prog.c GC loop (~60s idle, per family)
@@ -648,6 +660,8 @@ Single-IP escalation (`map_abuse*.ban_hist`, XDP) and dual-stack IPv4 `/24` / IP
             ├── confirm_subnet(map_block*): fresh-clock re-lookup per distinct IP (early stop)     ──► veto on short/err
             └── stage_range(/24 or /64, now + block_time)     (default 2×max_hours; stops rest on full/error)
 ```
+
+Staged prefixes commit once per family per round via sparse LPM projection, after which redundant covered temporary single-IP bans are released under `map_ban_guard*` (leaving `ban_hist` intact to decay naturally so quiet or reassigned subnets self-heal on expiry):
 
 ```text
 [Userspace GC · Part 2: Batch Commit, Single-IP Release & Reporting]

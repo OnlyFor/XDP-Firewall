@@ -377,11 +377,9 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 
 [prog.c](../../src/xdp/prog.c) · [rule.c](../../src/xdp/utils/rule.c) · [stage7.h](../../src/xdp/utils/stage7.h)
 
-首次缺项、未设置或命中即停止。速率下限与长度、TTL 边界均含等号。IPv4 与 IPv6 均按 CIDR 匹配，IPv6 另支持流量类别和跳数限制。依序选择已启用的 TCP、UDP 或 ICMP 条件。`matched_id` 取 `config_idx`。显式源要求 IPv4 或 IPv6 前缀长度大于零。延迟路径只接受这种 ALLOW 豁免。默认须在连续两个单源窗口硬超限且间隔至少 1000 毫秒。写失败或不可封源均尝试回滚认领；取消或不可封源归为软丢弃。7.3 仅清入站有效期。
+### Stage 7.1 · 规则循环
 
-`RULE_IS_EXPLICIT_SRC_ALLOW` 按短路顺序求值 `matched && has_src_ip && !has_rl && action`（已命中、当前地址族显式源前缀 >0、无速率条件、动作为 ALLOW）。延迟 UDP 在 7.2 使用该谓词并直接返回，普通路径在 7.3 保存结果并传给 7.5。即使先命中的规则无法授予此豁免，也会终止扫描。Stage 7.2 直接返回，跳过普通规则日志、单规则计数、缓存写入及 Stage 7.5 守卫。
-
-`rule_ctx_t` 将回调匹配结果集中排在速率输入与报文指针之前；`bank` 仅取 `0` 或 `MAX_FILTERS`（`MAX_FILTERS <= 65535` 时用 `u16`，否则 `u32`），`matched_id` 与最终槽位运算保持 32 位。`USE_BPF_FOR` 下 `xdp_prog_eval` 在进入迭代器前调用 `barrier_var(rule.bank)`，不经过 `bpf_loop` 的两处 `l4_meta` 屏障；`bpf_loop`（`USE_NEW_LOOP && !USE_BPF_FOR`）在调用 `bpf_loop()` 前先执行 `barrier_var(l4_meta)`，回调返回并重载 `iph`/`iph6`/`tcph` 后再次执行 `barrier_var(l4_meta)` 并重新提取 `src_port`/`dst_port`/`protocol`/`has_l4_ports`（不立即重提 `handshake_proto`，保留原有规则 DROP 后的公共 `l4_meta` 解包）。规则扫描次数、回调次数、判决条件与策略代次检查次数均不变。
+规则遍历在首次遇到缺项、未启用槽位或命中规则时立即停止（`matched_id` 取 `config_idx`）。速率下限与长度、TTL 边界均含等号；IPv4/IPv6 均按 CIDR 匹配（IPv6 另支持流量类别与跳数限制），随后按序检查已启用的 TCP、UDP 或 ICMP 条件。`rule_ctx_t` 将回调结果字段排在速率输入与报文指针之前（`MAX_FILTERS <= 65535` 时 `bank` 用 `u16`，否则用 `u32`）。`USE_BPF_FOR` 下在迭代器前放置 `barrier_var(rule.bank)`；`bpf_loop`（`USE_NEW_LOOP && !USE_BPF_FOR`）在回调前后使用 `barrier_var(l4_meta)`，并在重载报文指针后重新提取 `src_port`/`dst_port`/`protocol`/`has_l4_ports`（`handshake_proto` 留待规则 DROP 后的公共解包）。
 
 ```text
 [Stage 7.1] rule loop in xdp_prog_eval ──► process_rule()
@@ -390,10 +388,16 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 ├── (#elif USE_NEW_LOOP) barrier_var(l4_meta) ──► bpf_loop(MAX_FILTERS, process_rule)
 │     └── 重载 iph/iph6/tcph ──► barrier_var(l4_meta) ──► 重提 src_port/dst_port/protocol/has_l4_ports
 ├── (#else) 普通有限循环 → process_rule()
-│     └── check ip_pps/bps >=,flow_pps/bps >=,pkt_len,IPv4/IPv6 src/dst/version/tos/ttl,
+│     └── check ip_pps/bps >=, flow_pps/bps >=, pkt_len, IPv4/IPv6 src/dst/version/tos/ttl,
 │                   TCP(ports + 8 flags) / UDP(ports) / ICMP(type+code)
 └── if (generation != policy_generation()) ──► XDP_DROP [DROP_POLICY_SWITCH]
+```
 
+### Stage 7.2 · 延迟判决的未连接 UDP
+
+延迟出站 UDP 仅接受 `RULE_IS_EXPLICIT_SRC_ALLOW` 豁免（`matched && has_src_ip && !has_rl && action`，要求当前地址族显式源前缀 >0 且无速率条件；前序命中规则同样终止扫描）。命中豁免时直接返回 `ALLOW_OUTBOUND_UNCONN`，跳过普通规则日志、单规则计数、缓存写入与 Stage 7.5 守卫。否则硬超限封禁默认需在连续两个单源窗口超限且间隔至少 1000 ms；写失败或不可封源均尝试回滚认领，取消或不可封源回退为软丢弃。
+
+```text
 [Stage 7.2] if (unconn_rl_defer) ──► finish_outbound_udp_unconn_defer()
 ├── if (RULE_IS_EXPLICIT_SRC_ALLOW(rule))
 │     └── XDP_PASS [ALLOW_OUTBOUND_UNCONN]
@@ -405,7 +409,13 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 │     ├── if (BLOCK_FAILED) ──► XDP_DROP [DROP_UDP_UNCONN_HARD_FAILED]
 │     └── if (BLOCK_RESULT_IS_APPLIED(result)) ──► XDP_DROP [DROP_UDP_UNCONN_HARD]
 └── drop_only ──► XDP_DROP [DROP_UDP_UNCONN_SOFT]
+```
 
+### Stage 7.3 · 显式源放行与护盾撤销
+
+普通路径在此保存 `RULE_IS_EXPLICIT_SRC_ALLOW(&rule)` 供 Stage 7.5 使用。若源地址超出 `allow_ip` 缓存速率上限且未命中显式源 ALLOW，Stage 7.3 仅撤销其入站护盾有效期（保留出站护盾）。
+
+```text
 [Stage 7.3] source ALLOW / revocation
 ├── explicit_src_allow = RULE_IS_EXPLICIT_SRC_ALLOW(&rule)
 └── if (allow_ip_over_rate && !explicit_src_allow) ──► revoke_inbound_allow_shield()
@@ -620,7 +630,7 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 
 [block.h](../../src/xdp/utils/block.h) · [prog.c](../../src/loader/prog.c) · [xdp.c](../../src/loader/utils/xdp.c)
 
-单 IP 阶梯（`map_abuse*.ban_hist`，XDP 数据面）与双栈 IPv4 `/24` / IPv6 `/64` 网段升级（`map_range_drop*`，用户态 GC）为两条解耦的执行流，网段聚合不引入任何 BPF 数据面开销。XDP 侧将 `(next_level, end_tick)` 以 10 分钟为刻度打包在 `ban_hist` 中，不在后台定时递减，而是在下次违规时按“距上次封禁到期后的静默时长”惰性结算衰减。用户态侧在完整 IPv4/IPv6 GC 扫表期间采样完整活跃 IP 键并按 `/24` 或 `/64` 分组，通过四重安全护栏后在写入前逐项精确复核足够数量的有效单 IP 封禁，随后写入临时网段（默认时长 `2×max_hours`，亦支持自定义 `auto_subnet_ban_time`）、在 `map_ban_guard*` 保护下释放被覆盖的临时单 IP，并保留 `ban_hist` 随时间自然衰减，使停扫或转手的网段在到期后自动无感自愈。
+单 IP 阶梯（`map_abuse*.ban_hist`，XDP 数据面）与双栈 IPv4 `/24` / IPv6 `/64` 网段升级（`map_range_drop*`，用户态 GC）为两条解耦的执行流，网段聚合不引入任何 BPF 数据面开销。XDP 侧将 `(next_level, end_tick)` 以 10 分钟刻度打包在 `ban_hist` 中，不在后台定时递减，而是在下次违规时按上次封禁到期后的静默时长惰性结算衰减：
 
 ```text
 [XDP：单 IP 阶梯升级与静默衰减] ban_escalate_compute() / ban_escalate_commit()
@@ -633,6 +643,8 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 ├── duration = min(base << (level * shift), max_hours)         (relaxed ×2 ≤ 6h；balanced ×4 ≤ 72h；strict ×4 ≤ 168h)
 └── BLOCK_APPLIED 成功时 ──► ban_hist = (min(level + 1, max_level), floor((now + duration) / 10m))
 ```
+
+用户态侧在每轮完整 IPv4/IPv6 GC 中先采样活跃单 IP 键、再清理过期临时 CIDR，随后按 `/24` 或 `/64` 分组并通过四重安全护栏与写入前逐项精确复核，确认达标后暂存待写前缀：
 
 ```text
 [用户态 GC · 阶段 1：采样、过期清理与候选把关] prog.c GC 循环（空闲约每 60s，双栈分别执行）
@@ -648,6 +660,8 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
             ├── confirm_subnet(map_block*)：逐候选重新取时复查去重活跃 IP（提前结束）──► 不足/异常则否决
             └── stage_range(/24 或 /64, now + block_time)     （默认 2×max_hours；表满/出错停止后续候选）
 ```
+
+暂存的前缀按每族每轮经稀疏 LPM 投影统一提交一次，随后在 `map_ban_guard*` 保护下释放被覆盖的冗余临时单 IP（保留 `ban_hist` 随时间自然衰减，使停扫或转手的网段在到期后自动无感自愈）：
 
 ```text
 [用户态 GC · 阶段 2：批量提交、单 IP 释放与上报]

@@ -165,7 +165,8 @@ Stage 4 先执行单源 ICMP 限额（20 PPS），再分别检查回显与错误
 | `balanced`（均衡，默认） | 10 | 60 s | 1,800 s（30 分钟） | `×4`（`30m → 2h → 8h → 32h → 3d`，封顶 `72h`；每安静 `24h` 降 1 级） |
 | `strict`（严格） | 6 | 120 s | 3,600 s（1 小时） | `×4`（`1h → 4h → 16h → 64h → 7d`，封顶 `168h`；每安静 `24h` 降 1 级） |
 
-热切换 `abuse_profile` 保留已有封禁。当向更严格档位切换（阈值下调，如 `relaxed`/`balanced` → `strict`）时，loader 会在规则提交成功后、下发新阈值前先清空 `map_abuse`/`map_abuse6`，避免存量低分来源瞬间被误封；保持或放宽阈值时则保留存量积分与旧窗口（例如 `strict` 切回 `relaxed` 沿用 120s 窗口）。在启用异常积分（`ENABLE_ABUSE_STRIKES`）且对应封禁开启时，新档位也会同步决定后续 `PORT_SCAN` 与 `JUNK` 的基础封禁时长，并驱动 IPv4（`map_abuse`）与 IPv6（`map_abuse6`）各自地址族内按源维护的自动封禁阶梯递增。每条 40 字节 `abuse_state_t` 内使用独立的 32 位 `ban_hist` 保存 4 位下一次封禁等级与 28 位单调时间封禁截止刻度（每刻度 10 分钟，独立于当前异常积分窗口），静默衰减按 10 分钟刻度自上一次封禁到期开始计算；各地址族内不同自动封禁原因共享同一来源的阶梯历史（但保留各自的基础封禁时长），而 Stage 7 显式 `FILTER_DROP` 规则保持自定义的 `block_time`。
+* **热切换行为**：切换 `abuse_profile` 保留已有封禁。向更严格档位切换（阈值下调，如 `relaxed`/`balanced` → `strict`）时，loader 会在规则提交成功后、下发新阈值前清空 `map_abuse`/`map_abuse6`，避免存量低分来源瞬间被误封；保持或放宽阈值时则保留存量积分与旧窗口（例如 `strict` 切回 `relaxed` 沿用 120s 窗口）。
+* **共享阶梯历史（`ban_hist`）**：启用 `ENABLE_ABUSE_STRIKES` 时，`abuse_profile` 同步决定后续 `PORT_SCAN` 与开启封禁的 `JUNK` 基础时长，并驱动 IPv4（`map_abuse`）与 IPv6（`map_abuse6`）各自地址族内按源维护的自动封禁阶梯递增。每条 40 字节 `abuse_state_t` 内以独立的 32 位 `ban_hist` 保存 4 位下一次封禁等级与 28 位单调时间截止刻度（每刻度 10 分钟，独立于积分窗口），静默衰减按 10 分钟刻度自上次封禁到期开始惰性结算；同族内不同自动封禁原因共享阶梯历史（保留各自基础时长），Stage 7 显式 `FILTER_DROP` 规则保持自定义的 `block_time`。
 
 | 事件 | 积分 | 阶梯历史（`ban_hist`） |
 |---|---|---|
@@ -231,7 +232,9 @@ Stage 4 先执行单源 ICMP 限额（20 PPS），再分别检查回显与错误
 
 ### 自动 IPv4 `/24` 与 IPv6 `/64` 网段封禁升级（纯用户态）
 
-依赖 `ENABLE_IP_RANGE_DROP` 与 `auto_subnet_ban_threshold` / `auto_subnet_ban_time`（默认 `-1` 跟随 `abuse_profile` 单 IP 阶梯封顶的 `2×`：IPv4/IPv6 `relaxed` 24/8 & 12h、`balanced` 16/4 & 6 天、`strict` 10/3 & 14 天；设为 `0` 关闭）。完全在用户态 IPv4/IPv6 `map_block*` GC 中执行（`apply_auto_subnet_bans()`，0 BPF 开销）：当同一 IPv4 `/24` 或 IPv6 `/64` 达到阈值并通过四重安全护栏（不可封禁段、`my_ips`/`my_ip6s`、`map_trusted_ip*` 双向重叠、`map_allow_ip*` 活跃护盾——其中出站护盾始终一票否决、入站护盾仅在 IPv4 `/24` 下将最终确认阈值提高至 `2×threshold`，单租户 IPv6 `/64` 不翻倍）时，先跳过已被永久父前缀覆盖（`val == 0`）或已有精确临时网段且剩余 TTL `>= 50%` 的前缀，再执行写入前精确复核（`confirm_subnet()`，逐项重查采样到的去重单 IP 在 `map_block*` 中的实时状态，过滤跨批次采样期间已过期、被手动解封或被淘汰的条目；逐项复核不构成原子快照）。确认通过后经用户态稀疏 LPM 投影批量暂存并提交（`stage_range()` → `commit_ranges()`，保留被覆盖临时子网的独立期限并在 `preserve_blocks = 2` 时持久化 `ranges`）、在 `map_ban_guard*` 下释放被覆盖的临时单 IP（`0 < until <= subnet_deadline`）、在 `preserve_blocks = 2` 且有释放单 IP 时持锁刷新 `blocks` 快照，随后释放策略锁并记录 `[SUBNET_BAN]` 与 rollup。完整的单 IP ↔ `/24` / `/64` 升降级与衰减流程图见 [用户态 GC · 单 IP 与 `/24` / `/64` 封禁生命周期](packet_flow.md#用户态-gc--单-ip-与-24--64-封禁生命周期)。
+* **触发条件与默认值**：依赖 `ENABLE_IP_RANGE_DROP` 与 `auto_subnet_ban_threshold` / `auto_subnet_ban_time`（默认 `-1` 跟随 `abuse_profile` 单 IP 阶梯封顶的 `2×`：IPv4/IPv6 `relaxed` 24/8 & 12h、`balanced` 16/4 & 6 天、`strict` 10/3 & 14 天；设为 `0` 关闭）。完全在用户态 IPv4/IPv6 `map_block*` GC 中执行（`apply_auto_subnet_bans()`，0 BPF 开销）。
+* **四重安全护栏与写入前复核**：同一 `/24` 或 `/64` 达到阈值后，须通过不可封禁段、`my_ips`/`my_ip6s`、`map_trusted_ip*` 双向重叠与 `map_allow_ip*` 活跃护盾四重护栏（出站护盾始终否决；入站护盾仅在 IPv4 `/24` 下将确认阈值翻倍至 `2×threshold`，单租户 IPv6 `/64` 不翻倍）。跳过永久父前缀（`val == 0`）或剩余 TTL `>= 50%` 的精确临时网段后，`confirm_subnet()` 在写入前逐项重查采样到的去重单 IP 在 `map_block*` 中的实时状态，过滤跨批次已过期、手动解封或被淘汰的条目（逐项复核不构成原子快照）。
+* **稀疏投影、单 IP 释放与持久化**：确认通过的前缀经用户态稀疏 LPM 投影批量暂存并提交（`stage_range()` → `commit_ranges()`，保留被覆盖临时子网的独立期限并在 `preserve_blocks = 2` 时持久化 `ranges`）；随后在 `map_ban_guard*` 下释放被覆盖的临时单 IP（`0 < until <= subnet_deadline`），`preserve_blocks = 2` 且有释放时持锁刷新 `blocks` 快照，最后释放策略锁并记录 `[SUBNET_BAN]` 与 rollup。完整流程图见 [用户态 GC · 单 IP 与 `/24` / `/64` 封禁生命周期](packet_flow.md#用户态-gc--单-ip-与-24--64-封禁生命周期)。
 
 ### 统计口径说明
 

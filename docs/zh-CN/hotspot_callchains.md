@@ -21,7 +21,7 @@
 
 [block.h](../../src/xdp/utils/block.h) · [stage7.h](../../src/xdp/utils/stage7.h) · [xdp.c](../../src/loader/utils/xdp.c) · [blocks.c](../../src/loader/utils/blocks.c)
 
-下方两张图将 **XDP 数据面**的封禁/计分写入路径与**用户态控制面**的网段事务链路（不计入 BPF 验证器范围）分开呈现。数据面侧，所有自动封禁与异常计分入口均收口至 `block_src{4,6}_with_log` → `install_auto_block` 与 `emit_auto_ban_log`，而 Stage 7 规则 DROP 直接调用 `ban_source4/6` 并走 `log_filter_msg`；控制面侧，自动 `/24`/`/64` 网段升级与 CLI 完整事务临时网段编辑均汇聚到共享的 `commit_ranges → apply_ranges → sync_range_maps` 稀疏投影提交链（模式 `0/1` 无 sidecar 的直删/直写快路径仅在遇 `ENOSPC` 回退时进入该链），底层复用文末列出的四组快照与恢复原语。
+在 **XDP 数据面**，所有自动封禁与异常计分入口均收口至 `block_src{4,6}_with_log` → `install_auto_block` 与 `emit_auto_ban_log`，而 Stage 7 规则 DROP 直接调用 `ban_source4/6` 并经 `log_filter_msg` 输出日志：
 
 ```text
 [XDP 数据面]
@@ -37,6 +37,8 @@ abuse_drop → abuse_score4/6 → positive score → abuse_ban4/6 → block_src{
 handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_block
                    → optional rule log → log_filter_msg
 ```
+
+在**用户态控制面**（不计入 BPF 验证器范围），自动 `/24`/`/64` 网段升级与 CLI 完整事务临时网段编辑均汇聚到共享的 `commit_ranges → apply_ranges → sync_range_maps` 稀疏投影提交链（模式 `0/1` 无 sidecar 的直删/直写快路径仅在遇 `ENOSPC` 回退时进入该链），底层复用文末四组快照与恢复原语：
 
 ```text
 [用户态控制面：网段升级与快照事务（不计入 BPF 验证器范围）]
@@ -68,7 +70,9 @@ CLI 临时网段（完整事务）→ edit_pinned_range → pinned_ranges  │
 | `stage7.h` · `check_allow_guards`（孤儿 TCP） | 2 | 0 | 1 | 非临时端口孤儿包记 `DROP_TCP_NO_SOCK` |
 | `stage7.h` · `check_allow_guards`（监听 SYN） | 2 | 1 | 0 | 监听端口 SYN 继续放行，不缓存 |
 
-`abuse_strike_update` 将总分、待退半连接分、待退空连分依次存入 `tally` 的位 0–15、16–31、32–47（位 48–63 保留），并与半连接/空连退分共用 64 位 CAS；窗口内新增有效正权重积分且累计尚未达阈值时，若剩余期限不足半个窗口，通过独立 CAS 将 `expire` 延长至 `now + window / 2`（零权重排空不创建也不延长窗口，冷却拒绝、退分与已达阈值重试不触发滑动延期）。独立的 32 位 `ban_hist`（位 0–3 存 `next_level`、位 4–31 存绝对 10 分钟刻度 `end_tick`）保存自动封禁阶梯历史，由 `block_src4/6_with_log` 内的 `ban_escalate_commit` 以 32 位原子交换写入、`ban_escalate_compute` 读取。类别 0 无冷却，类别 1 冷却 3 秒。类别 2 从 `abuse_empty_conn_impl` 直入，+2、冷却 2 秒，忽略护盾。balanced 默认 60 秒内 10 分，基础封禁 1800 秒。`get_abuse_cfg` 优先读 `map_abuse_cfg2`，失败回落编译值。已满分的空连关闭仍可再次撤销入站有效期与 UDP ID。XDP 写封禁失败重试通过窗口相对剩余毫秒数（`retry_left_ms`）控制至少 250 ms、小于 251 ms 的退避。`ABUSE_STRIKE` 新封或已覆盖时，若有 `ban_hist` 则清零 `expire` 并原子交换清零全部 `tally`（无 `ban_hist` 时才删除条目）；退避或失败记 `DROP_ABUSE_STRIKE_FAILED`。退分只扣对应待退字段和总分，默认上限 2，显式源 ALLOW 退空连分上限 65535。
+* **位打包积分与滑动窗口**：`abuse_strike_update` 将总分、待退半连接分、待退空连分依次存入 `tally` 的位 0–15、16–31、32–47（位 48–63 保留），并与半连接/空连退分共用 64 位 CAS；窗口内新增有效正权重积分且累计未达阈值时，若剩余期限不足半个窗口，通过独立 CAS 将 `expire` 延长至 `now + window / 2`（零权重排空不创建也不延长窗口，冷却拒绝、退分与已达阈值重试不触发滑动延期）。
+* **阶梯历史（`ban_hist`）**：独立的 32 位 `ban_hist`（位 0–3 存 `next_level`、位 4–31 存绝对 10 分钟刻度 `end_tick`）保存按源维护的自动封禁阶梯历史，由 `block_src4/6_with_log` 内的 `ban_escalate_commit` 以 32 位原子交换写入、`ban_escalate_compute` 读取。
+* **计分类别、档位与重试**：类别 0 无冷却，类别 1 冷却 3 秒，类别 2 从 `abuse_empty_conn_impl` 直入（+2、冷却 2 秒、忽略护盾）。balanced 默认 60 秒内 10 分、基础封禁 1800 秒（`get_abuse_cfg` 优先读 `map_abuse_cfg2`，失败回落编译值）。已满分的空连关闭仍可再次撤销入站有效期与 UDP ID。XDP 写封禁失败重试通过窗口相对剩余毫秒数（`retry_left_ms`）控制至少 250 ms、小于 251 ms 的退避（记 `DROP_ABUSE_STRIKE_FAILED`）。`ABUSE_STRIKE` 新封或已覆盖时，若有 `ban_hist` 则清零 `expire` 并原子清零 `tally`（仅无 `ban_hist` 时删除条目）。退分只扣对应待退字段和总分，默认上限 2，显式源 ALLOW 退空连分上限 65535。
 
 ### 封禁标志与日志字段
 
@@ -85,7 +89,8 @@ CLI 临时网段（完整事务）→ edit_pinned_range → pinned_ranges  │
 | UDP Tier 2 | I + R (+ C) | 300 | `ip_pps ? ip_pps : flow_pps` |
 | `handle_filter_drop` | R | `rule->block_time` | `rule->ip_pps` |
 
-`is_non_blockable_src4` 覆盖 `0/8`、`10/8`、`100.64/10`、`127/8`、`169.254/16`、`172.16/12`、`192.168/16` 与首字节 ≥224。IPv6 覆盖 `::/8`（首字节 `0`）与 `fc00::/6`（首字节 `≥0xfc`）。编译对应 ARP/NDP 过滤后还检查本机地址。在 Stage 4 单 IP 与全局 ICMP 限速桶之前（`prefilter_icmp4/6`，直接跳过双桶且不消耗预算）、异常/扫描计分入口（`abuse_score4/6`、`abuse_empty_conn_impl`、`port_scan_strike4/6`）、自动封禁慢路径（`block_src{4,6}_with_log`）以及通用动态 DROP（`handle_filter_drop`，`!rule->has_src_ip` 无显式源条件时）中，`is_trusted_src4/6` 还会额外查询只读表 `map_trusted_ip`（IPv4 LPM 树）与 `map_trusted_ip6`（IPv6 LPM 树，由活跃且没有正值速率阈值的显式 `src_ip`/`src_ip6` ALLOW 规则提取，跳过死规则并尊重前序无条件源 DROP 覆盖），跳过 ICMP 限速桶与丢弃、抑制新增计分和通用封禁，保留显式源 DROP 判决。`is_my_ip4/6` 默认先比对只读段中最多四项，溢出再查 `map_my_ip` 或 `map_my_ip6`。目的检查另受运行期开关控制。
+* **不可封禁源与本机地址**：`is_non_blockable_src4` 覆盖 `0/8`、`10/8`、`100.64/10`、`127/8`、`169.254/16`、`172.16/12`、`192.168/16` 与首字节 ≥224；IPv6 覆盖 `::/8`（首字节 `0`）与 `fc00::/6`（首字节 `≥0xfc`）。编译对应 ARP/NDP 过滤后还会检查本机地址（`is_my_ip4/6` 默认先比对 `.rodata` 中最多四项，溢出再查 `map_my_ip`/`map_my_ip6`；目的检查另受运行期开关控制）。
+* **受信源（`is_trusted_src4/6`）**：查询只读 LPM 树 `map_trusted_ip` / `map_trusted_ip6`（由活跃且无正值速率阈值的显式 `src_ip`/`src_ip6` ALLOW 规则提取，跳过死规则并尊重前序无条件源 DROP 覆盖）。在 Stage 4 单 IP 与全局 ICMP 限速桶之前（`prefilter_icmp4/6`，跳过双桶且不消耗预算）、异常/扫描计分入口（`abuse_score4/6`、`abuse_empty_conn_impl`、`port_scan_strike4/6`）、`block_src{4,6}_with_log` 及通用动态 DROP（`handle_filter_drop`，`!rule->has_src_ip`）生效，同时保留显式源 DROP 判决。
 
 扫描计数跨 TCP 和 UDP 共用目的端口，记住最近两个计分端口，默认 600 秒内三次触发。符合条件的 DROP 规则和无监听路径均可调用 `scan_drop`，只有后者包含出站端口纯 SYN。成功清扫描状态，失败或退避由扫描路径自行记丢弃原因。垃圾包不论封禁结果均保留原原因。达到阈值后，即使是已记住的端口也可在退避结束后重试。
 
@@ -118,7 +123,8 @@ CLI 临时网段（完整事务）→ edit_pinned_range → pinned_ranges  │
 
 ## 速率窗口与统计
 
-`rl_exceeds` 对启用的任一维度用严格大于判断。BPS 字段按一秒窗口统计字节。流更新传 `unconn=0`，未连接 UDP 专用源更新传 1。`hard_history` 的最高**两位**存代次，低位在认领前记录上窗年龄与本窗首次超限，认领后改存标记与 61 位时间戳。认领、守卫内复核与回滚共用 `udp_claim_token`。`rl_window_elapsed` 使用有符号比较，窗口忙时跳过饱和短路。`pps_rl_bump` 复用窗口但不统计字节。全局桶覆盖握手（按 IPv4/IPv6 分族各设 TCP SYN 1,500 PPS 与 QUIC Initial 500 PPS 独立双桶；单源握手计数仍共用）、ICMP 回显与错误（按 IPv4/IPv6 分族各 200）、孤儿 ACK（100）。单源 LRU 按地址族以及握手和 ICMP 分开。限速窗口超过截止时间才滚动。共享窗口切换忙时仍计入当前包，但判决按 1 包及其长度计算。全局桶超限后可跳过递增。扫描与异常计分窗口包含截止时刻。封禁包含截止时刻（零表示永久），元组和护盾则要求到期时间晚于当前时间。
+* **单流与未连接 UDP 窗口**：`rl_exceeds` 对启用的任一维度用严格大于判断，BPS 字段按 1 秒窗口统计字节；流更新传 `unconn=0`，未连接 UDP 专用源更新传 `1`。`hard_history` 最高**两位**存代次，低位在认领前记录上窗年龄与本窗首次超限，认领后改存标记与 61 位时间戳（认领、守卫内复核与回滚共用 `udp_claim_token`）。`rl_window_elapsed` 用有符号比较使窗口忙时跳过饱和短路；`pps_rl_bump` 复用窗口但不统计字节。
+* **全局桶与窗口边界**：全局桶覆盖握手（IPv4/IPv6 分族各设 TCP SYN 1,500 PPS 与 QUIC Initial 500 PPS 独立双桶；单源握手计数仍共用）、ICMP 回显/错误（分族各 200）及孤儿 ACK（100），单源 LRU 按协议族与握手/ICMP 分开。限速窗口超过截止时间才滚动（共享窗口切换忙时仍计入当前包，但判决按 1 包及其长度计算；全局桶超限后可跳过递增）。扫描、异常计分与封禁窗口均包含截止时刻（`0` 表示永久），元组与护盾则要求到期时间严格晚于当前时间。
 
 | `log_filter_msg` | `filter_id` | 标志与时间 | 抽样 |
 |---|---|---|---|
