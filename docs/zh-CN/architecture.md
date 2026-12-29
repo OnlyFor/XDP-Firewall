@@ -165,7 +165,7 @@ Stage 4 先执行单源 ICMP 限额（20 PPS），再分别检查回显与错误
 | `balanced`（均衡，默认） | 10 | 60 s | 1,800 s（30 分钟） | `×4`（`30m → 2h → 8h → 32h → 3d`，封顶 `72h`；每安静 `24h` 降 1 级） |
 | `strict`（严格） | 6 | 120 s | 3,600 s（1 小时） | `×4`（`1h → 4h → 16h → 64h → 7d`，封顶 `168h`；每安静 `24h` 降 1 级） |
 
-* **热切换行为**：切换 `abuse_profile` 保留已有封禁。向更严格档位切换（阈值下调，如 `relaxed`/`balanced` → `strict`）时，loader 会在规则提交成功后、下发新阈值前清空 `map_abuse`/`map_abuse6`，避免存量低分来源瞬间被误封；保持或放宽阈值时则保留存量积分与旧窗口（例如 `strict` 切回 `relaxed` 沿用 120s 窗口）。
+* **热切换行为**：切换 `abuse_profile` 保留已有封禁。向更严格档位切换（阈值下调，如 `relaxed`/`balanced` → `strict`）时，loader 会在规则提交成功后、下发新阈值前清空 `map_abuse`/`map_abuse6` 中的待结算积分与冷却状态（保留已有 `ban_hist` 阶梯历史，仅在 `ban_hist == 0` 时删除条目），避免存量低分来源瞬间被误封；保持或放宽阈值时则保留存量积分与旧窗口（例如 `strict` 切回 `relaxed` 沿用 120s 窗口）。
 * **共享阶梯历史（`ban_hist`）**：启用 `ENABLE_ABUSE_STRIKES` 时，`abuse_profile` 同步决定后续 `PORT_SCAN` 与开启封禁的 `JUNK` 基础时长，并驱动 IPv4（`map_abuse`）与 IPv6（`map_abuse6`）各自地址族内按源维护的自动封禁阶梯递增。每条 40 字节 `abuse_state_t` 内以独立的 32 位 `ban_hist` 保存 4 位下一次封禁等级与 28 位单调时间截止刻度（每刻度 10 分钟，独立于积分窗口），静默衰减按 10 分钟刻度自上次封禁到期开始惰性结算；同族内不同自动封禁原因共享阶梯历史（保留各自基础时长），Stage 7 显式 `FILTER_DROP` 规则保持自定义的 `block_time`。
 
 | 事件 | 积分 | 阶梯历史（`ban_hist`） |
@@ -177,7 +177,7 @@ Stage 4 先执行单源 ICMP 限额（20 PPS），再分别检查回显与错误
 | 封禁写入失败 | 保留 | 不升级 |
 | 手动解封（`xdpfw-del -m 2`） | 删除 | 删除 |
 | 普通规则热更新 | 保留 | 保留 |
-| 收紧 `abuse_profile` 阈值 | 清除 | 清除 |
+| 收紧 `abuse_profile` 阈值 | 清除 | 保留 |
 | 放宽 `abuse_profile` 阈值 | 保留 | 保留 |
 | LRU 淘汰 | 丢失 | 丢失 |
 | 服务重启 | 不恢复 | 根据恢复的长期封禁近似重建 |

@@ -165,7 +165,7 @@ The default abuse counter (`map_abuse`) is separate from the port scan counter (
 | `balanced` (default) | 10 | 60 s | 1,800 s (30 min) | `×4` (`30m → 2h → 8h → 32h → 3d`, cap `72h`; `-1` level / `24h` quiet) |
 | `strict` | 6 | 120 s | 3,600 s (1 h) | `×4` (`1h → 4h → 16h → 64h → 7d`, cap `168h`; `-1` level / `24h` quiet) |
 
-* **Hot-reload behavior**: Changing `abuse_profile` leaves active bans intact. Reloading to a stricter threshold (e.g. `relaxed`/`balanced` → `strict`) flushes `map_abuse`/`map_abuse6` after committing rules and before lowering the threshold so pre-existing lower-score peers are not banned immediately; keeping or relaxing the threshold retains existing score windows and tallies (e.g. `strict` → `relaxed` keeps the prior 120 s window for existing entries).
+* **Hot-reload behavior**: Changing `abuse_profile` leaves active bans intact. Reloading to a stricter threshold (e.g. `relaxed`/`balanced` → `strict`) clears pending strike tallies/cooldowns in `map_abuse`/`map_abuse6` (preserving existing `ban_hist` escalation history and deleting entries only when `ban_hist == 0`) after committing rules and before lowering the threshold so pre-existing lower-score peers are not banned immediately; keeping or relaxing the threshold retains existing score windows and tallies (e.g. `strict` → `relaxed` keeps the prior 120 s window for existing entries).
 * **Shared escalation (`ban_hist`)**: With `ENABLE_ABUSE_STRIKES`, `abuse_profile` also sets the base duration for new `PORT_SCAN` and enabled `JUNK` bans, and drives escalating automatic ban durations per source within each address family (`map_abuse` for IPv4, `map_abuse6` for IPv6). Each 40-byte `abuse_state_t` stores an independent 32-bit `ban_hist` (4-bit next level + 28-bit monotonic expiry tick in 10-minute units, independent of the active strike window), decaying lazily by 10-minute ticks measured from the previous ban's expiry; automatic ban triggers share escalation history per source within each address family (keeping their own base durations), while Stage 7 explicit `FILTER_DROP` rules keep their configured `block_time`.
 
 | Event | Strike score | Escalation history (`ban_hist`) |
@@ -177,7 +177,7 @@ The default abuse counter (`map_abuse`) is separate from the port scan counter (
 | Ban write fails | Preserved | Not escalated |
 | Manual unblock (`xdpfw-del -m 2`) | Deleted | Deleted |
 | Ordinary rule reload | Preserved | Preserved |
-| Tightening `abuse_profile` threshold | Cleared | Cleared |
+| Tightening `abuse_profile` threshold | Cleared | Preserved |
 | Relaxing `abuse_profile` threshold | Preserved | Preserved |
 | LRU eviction | Lost | Lost |
 | Service restart | Not restored | Approximated from restored long-lived bans |

@@ -8,7 +8,7 @@
 
 ### 主机预检（`make check-host`）
 
-启用出站旁路时，loader 要求 `net.ipv4.ip_local_port_range` 完全落在编译端口区间（默认 `42000–43999`）内，且默认要求 `net.ipv4.tcp_timestamps=1` 和 `net.ipv4.tcp_tw_reuse=1`。默认情况下（`AUTO_TUNE_SYSCTL=1`），`make install` 会安装并运行 `/usr/bin/xdpfw-port-tune`（同时接入 `xdpfw.service` 的 `ExecStartPre` 并支持 `sudo make tune-sysctl`），自动完成运行时调优与 `/etc/sysctl.d/99-xdpfw.conf` 持久化。请确保所有对外监听服务避开整个预留出站区间。
+启用出站旁路时，loader 要求 `net.ipv4.ip_local_port_range` 完全落在编译端口区间（默认 `42000–43999`）内，且默认要求 `net.ipv4.tcp_timestamps=1` 和 `net.ipv4.tcp_tw_reuse=1`。默认情况下（`AUTO_TUNE_SYSCTL=1`），`make install` 会安装并运行 `/usr/bin/xdpfw-port-tune`（直接复用 `make` 阶段生成的脚本，若向 `make install` 显式传入 `OUTBOUND_PORT_MIN/MAX` 则按新参数重生成；同时接入 `xdpfw.service` 的 `ExecStartPre` 并支持 `sudo make tune-sysctl`），自动完成运行时调优与 `/etc/sysctl.d/99-xdpfw.conf` 持久化。请确保所有对外监听服务避开整个预留出站区间。
 
 在目标 VPS 上用与构建相同的 `BPF_CPU` / `OUTBOUND_PORT_MIN/MAX` 参数执行 `make check-host`，它会自动检查内核版本、NAT/DNAT 冲突、监听端口重叠、出站 sysctl、`/sys/fs/bpf`（`bpffs`）、`/sys/fs/cgroup`（启用 `ENABLE_SOCKOPS` 时的 `cgroup2fs`）、`preserve_blocks = 2` 时的时钟同步服务（`systemd-time-wait-sync.service` / `chrony-wait.service`）以及 `bpftool` helper 支持情况。阻断性不匹配会返回非零退出码。
 
