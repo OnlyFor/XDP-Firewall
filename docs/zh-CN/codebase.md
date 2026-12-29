@@ -127,7 +127,7 @@ BPF 对象（`xdp_prog.o`）和三个程序（`xdpfw`、`xdpfw-add`、`xdpfw-del
 | [`packets_abuse.c`](../../tests/packets_abuse.c) | 经由 `packets_harness.h` | Stage 6 QUIC v1/v2 与 WireGuard 粗筛、SYN/QUIC 全局预算隔离与混合单源握手计数、跨协议 `PORT_SCAN`、综合 `map_abuse` 以及 `sock_ops` 半连接/空连退分与撤盾。 |
 | [`userspace.c`](../../tests/userspace.c) | 链接 `loader/utils/{config,helpers,xdp,logging,audit,stats}.c` | 配置解析与写盘（含 `--wrap=strdup` OOM 与 `fsync` 故障注入）、4 级审计与死规则剪枝、日志轮转/缓冲及 `[STATS]` 格式化。 |
 | [`cli.c`](../../tests/cli.c) | `#include <rule_add/prog.c>` | `xdpfw-add` 回归测试（模式 0/1/2、`--insert-before`、`--ephemeral`、参数/时间校验、手动封禁守卫与历史重置）。 |
-| [`maps.c`](../../tests/maps.c) | `#include <rule_del/prog.c>` | `xdpfw-del` 与 pinned map 生命周期（模式 0–5、手动解封/GC/`/24` 与 `/64` 前缀统计/缓存驱逐/只读转储、ABI 错配校验，以及 `apply_auto_subnet_bans()` 护栏单测）。 |
+| [`maps.c`](../../tests/maps.c) | `#include <rule_del/prog.c>` | `xdpfw-del` 与 pinned map 生命周期（模式 0–5、手动解封/GC/`/24` 与 `/64` 前缀统计/缓存驱逐/只读转储、ABI 错配校验，以及 `apply_auto_subnet_bans()` 护栏、有序候选查找、部分安装失败、容量不足与释放异常回归测试）。 |
 | [`local_ips.c`](../../tests/local_ips.c) | `#include <loader/prog.c>` + `audit/config/helpers/xdp.c` | `ENABLE_RODATA_MY_IP` 与 map 双模式下的启动/重载本机地址校验（桩化 `getifaddrs` 与 `log_msg`，测试退出码 `75` 重试与重载回滚）。 |
 | [`service.c`](../../tests/service.c) | `#include <loader/utils/service.c>` | `/run/xdpfw/$INVOCATION_ID` 实例归属记录、`pin_maps_for_cli()` 发布顺序与 `--cleanup-service` 崩溃清理。 |
 | [`blocks.c`](../../tests/blocks.c) | `#include <loader/utils/blocks.c>` | 封禁与临时网段持久化快照（`preserve_blocks`）、双时钟换算、时钟回拨保护、损坏快照保留与 `--migrate-blocks` 旧版快照迁移。 |

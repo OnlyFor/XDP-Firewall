@@ -608,7 +608,7 @@ With `ENABLE_SOCKOPS` and attachment, passive establishment requests close notif
 
 [block.h](../src/xdp/utils/block.h) · [prog.c](../src/loader/prog.c) · [xdp.c](../src/loader/utils/xdp.c)
 
-Single-IP escalation (`map_abuse*.ban_hist`, XDP) and dual-stack IPv4 `/24` / IPv6 `/64` subnet escalation (`map_range_drop*`, userspace GC) run as two decoupled loops with zero BPF data-plane overhead for subnet tracking. On the XDP side, `ban_hist` packs `(next_level, end_tick)` in 10-minute ticks and decays lazily on the next offense based on quiet time after the previous ban expired (never via a background timer). On the userspace side, when a full IPv4 or IPv6 GC pass observes `>= threshold` active bans in the same `/24` or `/64` and passes all four safety guardrails, it installs a `2×max_hours` temporary prefix ban, releases covered temporary single-IP bans under `map_ban_guard*`, and leaves `ban_hist` to decay naturally so quiet or reassigned subnets self-heal cleanly upon expiry.
+Single-IP escalation (`map_abuse*.ban_hist`, XDP) and dual-stack IPv4 `/24` / IPv6 `/64` subnet escalation (`map_range_drop*`, userspace GC) run as two decoupled loops with zero BPF data-plane overhead for subnet tracking. On the XDP side, `ban_hist` packs `(next_level, end_tick)` in 10-minute ticks and decays lazily on the next offense based on quiet time after the previous ban expired (never via a background timer). On the userspace side, when a full IPv4 or IPv6 GC pass observes `>= threshold` active bans in the same `/24` or `/64` and passes all four safety guardrails, it installs a temporary prefix ban (default `2×max_hours`, or custom `auto_subnet_ban_time`), releases covered temporary single-IP bans under `map_ban_guard*`, and leaves `ban_hist` to decay naturally so quiet or reassigned subnets self-heal cleanly upon expiry.
 
 ```text
 [XDP: Single-IP Escalation & Decay] ban_escalate_compute() / ban_escalate_commit()
@@ -628,16 +628,16 @@ Single-IP escalation (`map_abuse*.ban_hist`, XDP) and dual-stack IPv4 `/24` / IP
 │     └── collect-then-delete any expired temporary CIDR (val > 0 && now > val, including manual -m 1 -e)
 │           └── (traffic resumes; if scanner farm continues, >= threshold IPs re-trigger below)
 └── if (ENABLE_IP_RANGE_DROP && threshold > 0) ──► apply_auto_subnet_bans(v6, ...)
-      ├── group active map_block{,6} entries by IPv4 /24 or IPv6 /64
+      ├── group active map_block{,6} entries by IPv4 /24 or IPv6 /64 (sorted candidates shared by shield check & release)
       └── for each /24 or /64 with active >= threshold (v4: 24/16/10; v6: 8/4/3):
             ├── if (is_non_blockable_ipv4_octets / is_non_blockable_ipv6_msb) ──► veto
             ├── if (matches cfg.my_ips / cfg.my_ip6s)                         ──► veto (local host prefix)
             ├── if (overlaps map_trusted_ip{,6} or walk incomplete)           ──► veto (parent/child or fail-safe)
             ├── if (active shield in map_allow_ip{,6} or walk incomplete)     ──► veto (outbound always; inbound only if active < 2×threshold)
             ├── if (permanent parent val == 0 || exact /24 or /64 remaining >= 50% TTL) ──► skip
-            ├── install_temp_range_drop(/24 or /64, now + block_time)         (default 2×max_hours: 12h/6d/14d, or custom)
-            ├── sweep map_block{,6} under map_ban_guard{,6}:
+            ├── install_temp_range_drop(/24 or /64, now + block_time)         (default 2×max_hours: 12h/6d/14d, or custom; stop remaining on full/error)
+            ├── sweep map_block{,6} under map_ban_guard{,6} (runs for already-installed prefixes even on partial failure):
             │     ├── if (0 < until <= subnet_deadline) ──► delete redundant single-IP ban
             │     └── permanent (until == 0) & longer bans (until > subnet_deadline) ──► keep; map_abuse{,6}.ban_hist ──► keep
-            └── log [SUBNET_BAN] (up to 16/family/round); if preserve_blocks == 2: refresh ranges (and blocks if released > 0)
+            └── log [SUBNET_BAN] (up to 16/family/round) & incomplete warning if full/error; update rollup; if preserve_blocks == 2: refresh ranges (and blocks if released > 0)
 ```

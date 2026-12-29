@@ -608,7 +608,7 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 
 [block.h](../../src/xdp/utils/block.h) · [prog.c](../../src/loader/prog.c) · [xdp.c](../../src/loader/utils/xdp.c)
 
-单 IP 阶梯（`map_abuse*.ban_hist`，XDP 数据面）与双栈 IPv4 `/24` / IPv6 `/64` 网段升级（`map_range_drop*`，用户态 GC）为两条解耦的执行流，网段聚合不引入任何 BPF 数据面开销。XDP 侧将 `(next_level, end_tick)` 以 10 分钟为刻度打包在 `ban_hist` 中，不在后台定时递减，而是在下次违规时按“距上次封禁到期后的静默时长”惰性结算衰减。用户态侧在完整 IPv4/IPv6 GC 扫表发现同一 `/24` 或 `/64` 活跃封禁数达到阈值且通过四重安全护栏后，写入 `2×max_hours` 临时网段、在 `map_ban_guard*` 保护下释放被覆盖的临时单 IP，并保留 `ban_hist` 随时间自然衰减，使停扫或转手的网段在到期后自动无感自愈。
+单 IP 阶梯（`map_abuse*.ban_hist`，XDP 数据面）与双栈 IPv4 `/24` / IPv6 `/64` 网段升级（`map_range_drop*`，用户态 GC）为两条解耦的执行流，网段聚合不引入任何 BPF 数据面开销。XDP 侧将 `(next_level, end_tick)` 以 10 分钟为刻度打包在 `ban_hist` 中，不在后台定时递减，而是在下次违规时按“距上次封禁到期后的静默时长”惰性结算衰减。用户态侧在完整 IPv4/IPv6 GC 扫表发现同一 `/24` 或 `/64` 活跃封禁数达到阈值且通过四重安全护栏后，写入临时网段（默认时长 `2×max_hours`，亦支持自定义 `auto_subnet_ban_time`）、在 `map_ban_guard*` 保护下释放被覆盖的临时单 IP，并保留 `ban_hist` 随时间自然衰减，使停扫或转手的网段在到期后自动无感自愈。
 
 ```text
 [XDP：单 IP 阶梯升级与静默衰减] ban_escalate_compute() / ban_escalate_commit()
@@ -628,16 +628,16 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 │     └── 先收集再统一删除任意过期临时 CIDR（val > 0 && now > val，含手动 -m 1 -e）
 │           └── (该段恢复放行；若老赖机房继续扫描，凑够 threshold 后在下方重新升级)
 └── if (ENABLE_IP_RANGE_DROP && threshold > 0) ──► apply_auto_subnet_bans(v6, ...)
-      ├── 将 map_block{,6} 活跃条目按 IPv4 /24 或 IPv6 /64 分组计数
+      ├── 将 map_block{,6} 活跃条目按 IPv4 /24 或 IPv6 /64 分组计数（有序候选列表供护盾检查与单 IP 释放共用）
       └── 对每个 active >= threshold 的 /24 或 /64（v4：24/16/10；v6：8/4/3）：
             ├── if (is_non_blockable_ipv4_octets / is_non_blockable_ipv6_msb) ──► 否决
             ├── if (命中 cfg.my_ips / cfg.my_ip6s)                             ──► 否决（本机所在前缀）
             ├── if (与 map_trusted_ip{,6} 重叠或遍历不完整)                    ──► 否决（双向重叠或保守兜底）
             ├── if (map_allow_ip{,6} 存在活跃双盾或遍历不完整)                 ──► 否决（出站盾始终否决；入站盾仅在 active < 2×threshold 时否决）
             ├── if (永久父前缀 val == 0 || 精确 /24 或 /64 剩余 >= 50% TTL)    ──► 跳过
-            ├── install_temp_range_drop(/24 或 /64, now + block_time)          (默认 2×max_hours：12h/6天/14天，或自定义)
-            ├── 在 map_ban_guard{,6} 保护下扫 map_block{,6}：
+            ├── install_temp_range_drop(/24 或 /64, now + block_time)          (默认 2×max_hours：12h/6天/14天，或自定义；表满/出错时停止剩余候选)
+            ├── 在 map_ban_guard{,6} 保护下扫 map_block{,6}（部分成功时仍对已写入前缀执行）：
             │     ├── if (0 < until <= subnet_deadline) ──► 删除被覆盖的冗余临时单 IP 封禁
             │     └── 永久（until == 0）与更长封禁（until > subnet_deadline）──► 保留；map_abuse{,6}.ban_hist ──► 保留
-            └── 记录 [SUBNET_BAN]（每族每轮最多 16 条明细）；preserve_blocks == 2 时刷新 ranges（有释放单 IP 时再刷 blocks）
+            └── 记录 [SUBNET_BAN]（每族每轮最多 16 条明细）并在表满/出错时输出汇总告警、更新 rollup；preserve_blocks == 2 时刷新 ranges（有释放单 IP 时再刷 blocks）
 ```
