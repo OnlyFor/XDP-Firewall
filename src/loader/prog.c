@@ -958,6 +958,8 @@ static void scan_proc_listeners(const char *path, int is_v6, int is_udp, int *wa
 
     const unsigned int target_state = is_udp ? 0x07U : 0x0AU; // UDP: TCP_CLOSE (unconnected), TCP: TCP_LISTEN
     int reported = 0;
+    int udp_count = 0;
+    unsigned int udp_samples[3] = {0};
     while (fgets(line, sizeof(line), f))
     {
         char local_tok[96] = {0};
@@ -991,11 +993,9 @@ static void scan_proc_listeners(const char *path, int is_v6, int is_udp, int *wa
         {
             if (is_udp)
             {
-                fprintf(stderr,
-                        "[WARNING] [audit] Host %s unconnected UDP socket on port %u overlaps compiled "
-                        "OUTBOUND_PORT_MIN..MAX (%d..%d): inbound UDP on this port will bypass Stage 7 "
-                        "rules via ALLOW_OUTBOUND_UNCONN (move UDP services outside this range).\n",
-                        is_v6 ? "IPv6" : "IPv4", port, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX);
+                if (udp_count < 3)
+                    udp_samples[udp_count] = port;
+                udp_count++;
             }
             else
             {
@@ -1004,13 +1004,31 @@ static void scan_proc_listeners(const char *path, int is_v6, int is_udp, int *wa
                         "OUTBOUND_PORT_MIN..MAX (%d..%d): inbound traffic on this port cannot use "
                         "ALLOW_CACHE/PORT_SCAN and outbound connections may hit EADDRINUSE.\n",
                         is_v6 ? "IPv6" : "IPv4", port, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX);
+                (*warnings)++;
+                if (++reported >= 8)
+                    break;
             }
-            (*warnings)++;
-            if (++reported >= 8)
-                break;
         }
     }
     fclose(f);
+
+    // Unconnected UDP clients (DNS, NTP, proxies) legitimately bind ephemeral ports in
+    // OUTBOUND_PORT_MIN..MAX and look identical to UDP servers in /proc/net/udp{,6} (state 0x07).
+    // Report a single [INFO] summary instead of false [WARNING]s.
+    if (is_udp && udp_count > 0)
+    {
+        char sample_buf[64] = {0};
+        int off = 0;
+        int nshow = udp_count < 3 ? udp_count : 3;
+        for (int i = 0; i < nshow; i++)
+            off += snprintf(sample_buf + off, sizeof(sample_buf) - (size_t)off, "%s%u", i ? ", " : "", udp_samples[i]);
+        fprintf(stderr,
+                "[INFO] [audit] Found %d non-loopback unconnected %s UDP socket(s) in OUTBOUND_PORT_MIN..MAX "
+                "(%d..%d; e.g. port %s%s): normal for ephemeral outbound UDP clients (DNS/NTP/proxy); "
+                "ignore unless you intentionally run a public UDP listener in this range.\n",
+                udp_count, is_v6 ? "IPv6" : "IPv4", OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX,
+                sample_buf, udp_count > 3 ? ", ..." : "");
+    }
 }
 
 static void audit_outbound_listeners(int *warnings)
