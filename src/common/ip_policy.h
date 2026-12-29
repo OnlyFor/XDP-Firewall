@@ -1,6 +1,22 @@
 #pragma once
 
+#include <common/config.h>
 #include <common/int_types.h>
+
+#ifdef ENABLE_IPV6_PREFIX64_TRACKING
+typedef u64 ipv6_track_key_t;
+#else
+typedef u128 ipv6_track_key_t;
+#endif
+_Static_assert(sizeof(u128) >= sizeof(ipv6_track_key_t),
+               "ipv6_track_key_t must be a prefix of u128 for zero-copy BPF map lookups");
+
+static __always_inline ipv6_track_key_t ipv6_track_key(const void *ip6)
+{
+    ipv6_track_key_t k;
+    __builtin_memcpy(&k, ip6, sizeof(k));
+    return k;
+}
 
 // XDP tests a single address (/32). Audit can reject a whole rule prefix
 // only if every address it covers belongs to a rejected range.

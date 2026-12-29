@@ -454,6 +454,7 @@ __noinline int block_src6_with_log(
 
     u64 block_sec = (u64)(pps_sec_reason & 0xFFFFFFULL);
 #ifdef ENABLE_ABUSE_STRIKES
+    // Bytes 0..sizeof(ipv6_track_key_t)-1 of src_ip6 hold the /64 (or /128) tracking key directly.
     u64 esc = ban_escalate_compute(&map_abuse6, src_ip6, now, block_sec);
     block_sec = (u32)esc;
     u8 next_level = (u8)(esc >> 32);

@@ -1326,7 +1326,8 @@ int main(void)
         mock_reset_allow_ip();
         mock_reset_abuse();
         assert(run(ack6_pkt, ack6_len + 8) == XDP_PASS);
-        abuse_state_t *pending6 = lookup(&map_abuse6, &ack6_ip->saddr);
+        ipv6_track_key_t pending6_key = ipv6_track_key(&ack6_ip->saddr);
+        abuse_state_t *pending6 = lookup(&map_abuse6, &pending6_key);
         assert(pending6 && abuse_points(pending6) == ABUSE_WEIGHT_HALF_SYN);
         mock_sock.state = BPF_TCP_FIN_WAIT1;
         ack6_tcp->syn = 0;

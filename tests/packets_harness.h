@@ -233,8 +233,8 @@ static void mock_reset_udp_port_stats(void)
 static struct { u32 key; pps_rl_stats_t val; int used; } mock_syn_rl[MOCK_PPS_RL_CAP];
 static struct { u32 key; pps_rl_stats_t val; int used; } mock_icmp_rl[MOCK_PPS_RL_CAP];
 #ifdef ENABLE_IPV6
-static struct { u128 key; pps_rl_stats_t val; int used; } mock_syn_rl6[MOCK_PPS_RL_CAP];
-static struct { u128 key; pps_rl_stats_t val; int used; } mock_icmp_rl6[MOCK_PPS_RL_CAP];
+static struct { ipv6_track_key_t key; pps_rl_stats_t val; int used; } mock_syn_rl6[MOCK_PPS_RL_CAP];
+static struct { ipv6_track_key_t key; pps_rl_stats_t val; int used; } mock_icmp_rl6[MOCK_PPS_RL_CAP];
 #endif
 #ifdef ENABLE_PERCPU_LRU
 static pps_rl_stats_t mock_syn_global_rl[GLOBAL_RL_BUCKETS];
@@ -276,7 +276,7 @@ static void mock_reset_syn_icmp_rl(void)
 #define MOCK_PORT_SCAN_CAP 8
 static struct { int used; u32 key; port_scan_state_t val; } mock_port_scan[MOCK_PORT_SCAN_CAP];
 #ifdef ENABLE_IPV6
-static struct { int used; u128 key; port_scan_state_t val; } mock_port_scan6[MOCK_PORT_SCAN_CAP];
+static struct { int used; ipv6_track_key_t key; port_scan_state_t val; } mock_port_scan6[MOCK_PORT_SCAN_CAP];
 #endif
 static void mock_reset_port_scan(void)
 {
@@ -291,7 +291,7 @@ static abuse_cfg_t mock_abuse_cfg;
 #define MOCK_ABUSE_CAP 8
 static struct { int used; u32 key; abuse_state_t val; } mock_abuse[MOCK_ABUSE_CAP];
 #ifdef ENABLE_IPV6
-static struct { int used; u128 key; abuse_state_t val; } mock_abuse6[MOCK_ABUSE_CAP];
+static struct { int used; ipv6_track_key_t key; abuse_state_t val; } mock_abuse6[MOCK_ABUSE_CAP];
 #endif
 #ifdef ENABLE_ABUSE_HALF_SYN
 static u32 mock_sockops_active = 1;
@@ -434,7 +434,7 @@ static void *lookup(const void *map, const void *key)
     {
         for (int i = 0; i < MOCK_PORT_SCAN_CAP; i++)
         {
-            if (mock_port_scan6[i].used && memcmp(&mock_port_scan6[i].key, key, sizeof(u128)) == 0)
+            if (mock_port_scan6[i].used && memcmp(&mock_port_scan6[i].key, key, sizeof(ipv6_track_key_t)) == 0)
                 return &mock_port_scan6[i].val;
         }
         return NULL;
@@ -466,7 +466,7 @@ static void *lookup(const void *map, const void *key)
     {
         for (int i = 0; i < MOCK_ABUSE_CAP; i++)
         {
-            if (mock_abuse6[i].used && memcmp(&mock_abuse6[i].key, key, sizeof(u128)) == 0)
+            if (mock_abuse6[i].used && memcmp(&mock_abuse6[i].key, key, sizeof(ipv6_track_key_t)) == 0)
                 return &mock_abuse6[i].val;
         }
         return NULL;
@@ -540,7 +540,7 @@ static void *lookup(const void *map, const void *key)
     {
         for (int i = 0; i < MOCK_PPS_RL_CAP; i++)
         {
-            if (mock_syn_rl6[i].used && memcmp(&mock_syn_rl6[i].key, key, sizeof(u128)) == 0) return &mock_syn_rl6[i].val;
+            if (mock_syn_rl6[i].used && memcmp(&mock_syn_rl6[i].key, key, sizeof(ipv6_track_key_t)) == 0) return &mock_syn_rl6[i].val;
         }
         return NULL;
     }
@@ -567,7 +567,7 @@ static void *lookup(const void *map, const void *key)
     {
         for (int i = 0; i < MOCK_PPS_RL_CAP; i++)
         {
-            if (mock_icmp_rl6[i].used && memcmp(&mock_icmp_rl6[i].key, key, sizeof(u128)) == 0) return &mock_icmp_rl6[i].val;
+            if (mock_icmp_rl6[i].used && memcmp(&mock_icmp_rl6[i].key, key, sizeof(ipv6_track_key_t)) == 0) return &mock_icmp_rl6[i].val;
         }
         return NULL;
     }
@@ -742,7 +742,7 @@ static long update(const void *map, const void *key, const void *value, u64 flag
         int free_idx = -1;
         for (int i = 0; i < MOCK_PORT_SCAN_CAP; i++)
         {
-            if (mock_port_scan6[i].used && memcmp(&mock_port_scan6[i].key, key, sizeof(u128)) == 0)
+            if (mock_port_scan6[i].used && memcmp(&mock_port_scan6[i].key, key, sizeof(ipv6_track_key_t)) == 0)
             {
                 if (flags == BPF_NOEXIST) return -EEXIST;
                 mock_port_scan6[i].val = *(const port_scan_state_t *)value;
@@ -753,7 +753,7 @@ static long update(const void *map, const void *key, const void *value, u64 flag
         if (free_idx >= 0)
         {
             mock_port_scan6[free_idx].used = 1;
-            memcpy(&mock_port_scan6[free_idx].key, key, sizeof(u128));
+            memcpy(&mock_port_scan6[free_idx].key, key, sizeof(ipv6_track_key_t));
             mock_port_scan6[free_idx].val = *(const port_scan_state_t *)value;
         }
         return 0;
@@ -787,7 +787,7 @@ static long update(const void *map, const void *key, const void *value, u64 flag
         int free_idx = -1;
         for (int i = 0; i < MOCK_ABUSE_CAP; i++)
         {
-            if (mock_abuse6[i].used && memcmp(&mock_abuse6[i].key, key, sizeof(u128)) == 0)
+            if (mock_abuse6[i].used && memcmp(&mock_abuse6[i].key, key, sizeof(ipv6_track_key_t)) == 0)
             {
                 mock_abuse6[i].val = *(const abuse_state_t *)value;
                 return 0;
@@ -797,7 +797,7 @@ static long update(const void *map, const void *key, const void *value, u64 flag
         if (free_idx >= 0)
         {
             mock_abuse6[free_idx].used = 1;
-            memcpy(&mock_abuse6[free_idx].key, key, sizeof(u128));
+            memcpy(&mock_abuse6[free_idx].key, key, sizeof(ipv6_track_key_t));
             mock_abuse6[free_idx].val = *(const abuse_state_t *)value;
         }
         return 0;
@@ -831,7 +831,7 @@ static long update(const void *map, const void *key, const void *value, u64 flag
         int free_idx = -1;
         for (int i = 0; i < MOCK_PPS_RL_CAP; i++)
         {
-            if (mock_syn_rl6[i].used && memcmp(&mock_syn_rl6[i].key, key, sizeof(u128)) == 0)
+            if (mock_syn_rl6[i].used && memcmp(&mock_syn_rl6[i].key, key, sizeof(ipv6_track_key_t)) == 0)
             {
                 mock_syn_rl6[i].val = *(const pps_rl_stats_t *)value;
                 return 0;
@@ -841,7 +841,7 @@ static long update(const void *map, const void *key, const void *value, u64 flag
         if (free_idx >= 0)
         {
             mock_syn_rl6[free_idx].used = 1;
-            memcpy(&mock_syn_rl6[free_idx].key, key, sizeof(u128));
+            memcpy(&mock_syn_rl6[free_idx].key, key, sizeof(ipv6_track_key_t));
             mock_syn_rl6[free_idx].val = *(const pps_rl_stats_t *)value;
         }
         return 0;
@@ -875,7 +875,7 @@ static long update(const void *map, const void *key, const void *value, u64 flag
         int free_idx = -1;
         for (int i = 0; i < MOCK_PPS_RL_CAP; i++)
         {
-            if (mock_icmp_rl6[i].used && memcmp(&mock_icmp_rl6[i].key, key, sizeof(u128)) == 0)
+            if (mock_icmp_rl6[i].used && memcmp(&mock_icmp_rl6[i].key, key, sizeof(ipv6_track_key_t)) == 0)
             {
                 mock_icmp_rl6[i].val = *(const pps_rl_stats_t *)value;
                 return 0;
@@ -885,7 +885,7 @@ static long update(const void *map, const void *key, const void *value, u64 flag
         if (free_idx >= 0)
         {
             mock_icmp_rl6[free_idx].used = 1;
-            memcpy(&mock_icmp_rl6[free_idx].key, key, sizeof(u128));
+            memcpy(&mock_icmp_rl6[free_idx].key, key, sizeof(ipv6_track_key_t));
             mock_icmp_rl6[free_idx].val = *(const pps_rl_stats_t *)value;
         }
         return 0;
@@ -1089,7 +1089,7 @@ static long del_elem(const void *map, const void *key)
     {
         for (int i = 0; i < MOCK_PORT_SCAN_CAP; i++)
         {
-            if (mock_port_scan6[i].used && memcmp(&mock_port_scan6[i].key, key, sizeof(u128)) == 0)
+            if (mock_port_scan6[i].used && memcmp(&mock_port_scan6[i].key, key, sizeof(ipv6_track_key_t)) == 0)
             {
                 mock_port_scan6[i].used = 0;
                 return 0;
@@ -1117,7 +1117,7 @@ static long del_elem(const void *map, const void *key)
     {
         for (int i = 0; i < MOCK_ABUSE_CAP; i++)
         {
-            if (mock_abuse6[i].used && memcmp(&mock_abuse6[i].key, key, sizeof(u128)) == 0)
+            if (mock_abuse6[i].used && memcmp(&mock_abuse6[i].key, key, sizeof(ipv6_track_key_t)) == 0)
             {
                 mock_abuse6[i].used = 0;
                 return 0;

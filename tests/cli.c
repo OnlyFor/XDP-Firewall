@@ -1,6 +1,7 @@
 // Run the real add command in child processes. Replace all privileged operations
 // so a parser regression cannot modify a pinned map or a system configuration.
 #include <assert.h>
+#include <common/ip_policy.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <loader/utils/xdp.h>
@@ -162,7 +163,9 @@ int bpf_map_delete_elem(int fd, const void *key)
     }
     if (fd == 7 || fd == 8 || fd == 9)
     {
-        assert(writes == 2 && !memcmp(key, blocked_ip, expect_v6 ? 16 : 4));
+        size_t klen = (fd == 8 || fd == 9) ? (expect_v6 ? sizeof(ipv6_track_key_t) : sizeof(u32))
+                                           : (expect_v6 ? sizeof(u128) : sizeof(u32));
+        assert(writes == 2 && !memcmp(key, blocked_ip, klen));
         return 0;
     }
 #ifdef ENABLE_ALLOW_CACHE
@@ -180,7 +183,8 @@ int bpf_obj_get_info_by_fd(int fd, void *data, __u32 *len)
         struct bpf_map_info *info = data;
         info->max_entries = 2;
         info->type = fd == 6 ? BPF_MAP_TYPE_HASH : BPF_MAP_TYPE_LRU_HASH;
-        info->key_size = expect_v6 ? 16 : 4;
+        info->key_size = (fd == 8 || fd == 9) ? (expect_v6 ? sizeof(ipv6_track_key_t) : sizeof(u32))
+                                              : (expect_v6 ? sizeof(u128) : sizeof(u32));
         info->value_size = fd == 1 ? 8 : fd == 6 ? 4 : fd == 5 ? sizeof(udp_admission_t) :
                            fd == 7 ? sizeof(udp_unconn_stats_t) :
                            fd == 8 ? sizeof(abuse_state_t) :

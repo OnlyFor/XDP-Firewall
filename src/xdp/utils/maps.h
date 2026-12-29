@@ -276,7 +276,7 @@ struct
     __uint(type, XDP_RL_LRU_MAP_TYPE);
     __uint(max_entries, TCP_SYN_IP_RL_MAX);
     XDP_LRU_FLAGS
-    __type(key, u128);
+    __type(key, ipv6_track_key_t);
     __type(value, pps_rl_stats_t);
 } map_syn_rl6 SEC(".maps");
 #endif
@@ -321,7 +321,7 @@ struct
     __uint(type, XDP_RL_LRU_MAP_TYPE);
     __uint(max_entries, ICMP_IP_RL_MAX);
     XDP_LRU_FLAGS
-    __type(key, u128);
+    __type(key, ipv6_track_key_t);
     __type(value, pps_rl_stats_t);
 } map_icmp_rl6 SEC(".maps");
 #endif
@@ -370,7 +370,7 @@ struct
 {
     __uint(type, BPF_MAP_TYPE_LRU_HASH);
     __uint(max_entries, PORT_SCAN_RL_MAX);
-    __type(key, u128);
+    __type(key, ipv6_track_key_t);
     __type(value, port_scan_state_t);
 } map_port_scan6 SEC(".maps");
 #endif
@@ -400,7 +400,7 @@ struct
 {
     __uint(type, BPF_MAP_TYPE_LRU_HASH);
     __uint(max_entries, ABUSE_STRIKE_RL_MAX);
-    __type(key, u128);
+    __type(key, ipv6_track_key_t);
     __type(value, abuse_state_t);
 } map_abuse6 SEC(".maps");
 #endif

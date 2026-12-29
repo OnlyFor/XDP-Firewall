@@ -99,6 +99,12 @@
 // Enables IPv6 filtering. / 启用 IPv6 过滤。
 #define ENABLE_IPV6
 
+// Aggregate IPv6 handshake RL, ICMP RL, port-scan, and abuse/escalation tracking by /64 prefix
+// (8-byte u64 key) to prevent /64 suffix rotation; comment out to fall back to per-/128 (u128).
+// 默认按 IPv6 /64 前缀（8 字节 u64 键）聚合握手限速、ICMP 限速、端口扫描与异常积分/阶梯，
+// 防止同 /64 内轮换后缀绕过；注释掉即可回退为按单个 /128（u128）独立追踪。
+#define ENABLE_IPV6_PREFIX64_TRACKING
+
 // Use BPF open-coded iterator bpf_for() (Linux 6.4+) for Stage 7 rule loop; comment out to fall back to bpf_loop().
 // 启用 Linux 6.4+ 的 bpf_for() 规则循环（免去回调开销）；旧内核请注释以回退到 USE_NEW_LOOP（bpf_loop）。
 #define USE_BPF_FOR

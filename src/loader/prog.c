@@ -1,3 +1,4 @@
+#include <common/ip_policy.h>
 #include <loader/utils/audit.h>
 #include <ifaddrs.h>
 #include <sysexits.h>
@@ -559,7 +560,7 @@ static int prepare_policy(struct xdp_program *prog, policy_maps_t *m, const conf
     m->abuse[0] = prepare_map(prog, "map_abuse", BPF_MAP_TYPE_LRU_HASH, sizeof(u32), sizeof(abuse_state_t), ABUSE_STRIKE_RL_MAX);
     if (m->abuse_cfg < 0 || m->abuse[0] < 0) return -1;
 #ifdef ENABLE_IPV6
-    m->abuse[1] = prepare_map(prog, "map_abuse6", BPF_MAP_TYPE_LRU_HASH, sizeof(u128), sizeof(abuse_state_t), ABUSE_STRIKE_RL_MAX);
+    m->abuse[1] = prepare_map(prog, "map_abuse6", BPF_MAP_TYPE_LRU_HASH, sizeof(ipv6_track_key_t), sizeof(abuse_state_t), ABUSE_STRIKE_RL_MAX);
     if (m->abuse[1] < 0) return -1;
 #endif
 #else
@@ -630,7 +631,25 @@ static void seed_escalated_levels_from_blocks(const int block_maps[2], const int
                         level++;
                     }
                     abuse_state_t st = {.ban_hist = abuse_pack_ban_hist(level, abuse_time_tick(expires))};
-                    bpf_map_update_elem(abuse_maps[f], cur, &st, BPF_NOEXIST);
+                    ipv6_track_key_t tkey6 = 0;
+                    const void *akey = cur;
+                    if (f == 1)
+                    {
+                        u128 ip6;
+                        memcpy(&ip6, cur, sizeof(ip6));
+                        tkey6 = ipv6_track_key(&ip6);
+                        akey = &tkey6;
+                    }
+                    abuse_state_t existing;
+                    if (bpf_map_lookup_elem(abuse_maps[f], akey, &existing) == 0 && existing.ban_hist)
+                    {
+                        if (level > (u8)(existing.ban_hist & 0xFU))
+                            bpf_map_update_elem(abuse_maps[f], akey, &st, BPF_EXIST);
+                    }
+                    else
+                    {
+                        bpf_map_update_elem(abuse_maps[f], akey, &st, BPF_NOEXIST);
+                    }
                 }
             }
             if (bpf_map_get_next_key(block_maps[f], cur, next) != 0) break;
@@ -747,7 +766,7 @@ static enum reload_result apply_policy(policy_maps_t *m, config__t *next, config
                 // before lowering the ban threshold so peers below the old threshold are
                 // not immediately banned on reload.
                 clear_abuse_map(m->abuse[0], sizeof(u32));
-                clear_abuse_map(m->abuse[1], sizeof(u128));
+                clear_abuse_map(m->abuse[1], sizeof(ipv6_track_key_t));
             }
         }
         if (bpf_map_update_elem(m->abuse_cfg, &zero, &acfg, BPF_ANY)) goto failed;

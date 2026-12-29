@@ -358,6 +358,7 @@ check-configs:
 		fi; \
 	}; \
 	run_cfg fast "default (v4)" v4 none -e ''; \
+	run_cfg full "no-ipv6-prefix64 (v4)" v4 none -e 's|^#define ENABLE_IPV6_PREFIX64_TRACKING|// #define ENABLE_IPV6_PREFIX64_TRACKING|'; \
 	run_cfg full "no-ip-range-drop (v4)" v4 none -e 's|^#define ENABLE_IP_RANGE_DROP|// #define ENABLE_IP_RANGE_DROP|'; \
 	run_cfg full "map-based local IPs (v4)" v4 none -e 's|^#define ENABLE_RODATA_MY_IP|// #define ENABLE_RODATA_MY_IP|'; \
 	run_cfg fast "percpu-lru (v3)" v3 none -e 's|^// #define ENABLE_PERCPU_LRU|#define ENABLE_PERCPU_LRU|'; \

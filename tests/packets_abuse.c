@@ -1162,8 +1162,9 @@ int main(void)
             u32 ab6_words[4] = {htonl(0x20010db8U), 0, 0, htonl(0x00000099U)};
             u128 ab6_src = 0;
             memcpy(&ab6_src, ab6_words, sizeof(ab6_src));
-            assert(!abuse_strike_update(&map_abuse6, &ab6_src, (1U << 16) | ABUSE_WEIGHT_HALF_SYN, mock_time_ns));
-            abuse_state_t *st6 = lookup(&map_abuse6, &ab6_src);
+            ipv6_track_key_t ab6_tkey = ipv6_track_key(&ab6_src);
+            assert(!abuse_strike_update(&map_abuse6, &ab6_tkey, (1U << 16) | ABUSE_WEIGHT_HALF_SYN, mock_time_ns));
+            abuse_state_t *st6 = lookup(&map_abuse6, &ab6_tkey);
             assert(st6 && abuse_points(st6) == ABUSE_WEIGHT_HALF_SYN &&
                    abuse_pending_syn(st6) == ABUSE_WEIGHT_HALF_SYN);
             struct bpf_sock_ops skops6 = {0};
@@ -1629,9 +1630,35 @@ int main(void)
         for (int step = 0; step < 2; step++)
         {
             mock_time_ns = expires + NANO_TO_SEC;
-            assert(abuse_strike_update(&map_abuse6, &src6, 10, mock_time_ns) == 10);
+            ipv6_track_key_t tkey6 = ipv6_track_key(&src6);
+            assert(abuse_strike_update(&map_abuse6, &tkey6, 10, mock_time_ns) == 10);
             assert(abuse_ban6(&src6, &dst6, mock_time_ns, pkt_meta, 10) == 1);
             assert(expires == mock_time_ns + expected_secs[step] * NANO_TO_SEC);
+        }
+        // Verify /64 prefix aggregation vs /128 per-host isolation across distinct suffixes.
+        {
+            u32 peer_a_w[4] = {htonl(0x20010db8U), htonl(0xabcd0001U), 0, htonl(1)};
+            u32 peer_b_w[4] = {htonl(0x20010db8U), htonl(0xabcd0001U), 0, htonl(2)};
+            u128 peer_a, peer_b;
+            memcpy(&peer_a, peer_a_w, sizeof(peer_a));
+            memcpy(&peer_b, peer_b_w, sizeof(peer_b));
+            mock_reset_abuse();
+            mock_reset_port_scan();
+            mock_reset_syn_icmp_rl();
+            assert(abuse_score6(&peer_a, ABUSE_IGNORE_INBOUND | 6, mock_time_ns) == 0);
+            int rc_b = abuse_score6(&peer_b, ABUSE_IGNORE_INBOUND | 6, mock_time_ns);
+#ifdef ENABLE_IPV6_PREFIX64_TRACKING
+            assert(rc_b == 12); // Shared /64 prefix reaches balanced threshold (10) across suffixes
+            assert(syn_ip_rl_check6(&peer_a, mock_time_ns) == 1);
+            assert(syn_ip_rl_check6(&peer_b, mock_time_ns) == 2);
+            assert(port_scan_strike6(&peer_a, 10001, mock_time_ns) == 0);
+            assert(port_scan_strike6(&peer_b, 10002, mock_time_ns) == 0);
+            assert(port_scan_strike6(&peer_a, 10003, mock_time_ns) == 1);
+#else
+            assert(rc_b == 0); // Independent /128 tracking
+            assert(syn_ip_rl_check6(&peer_a, mock_time_ns) == 1);
+            assert(syn_ip_rl_check6(&peer_b, mock_time_ns) == 1);
+#endif
         }
 #endif
 

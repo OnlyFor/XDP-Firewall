@@ -1040,7 +1040,7 @@ int get_map_fd_pin(const char* pin_dir, const char* map_name)
     }
     else if (IS_PEER_PIN(map_name, abuse) || IS_PEER_PIN(map_name, port_scan))
     {
-        u32 key = map_name[strlen(map_name)-1] == '6' ? sizeof(u128) : sizeof(u32);
+        u32 key = map_name[strlen(map_name)-1] == '6' ? sizeof(ipv6_track_key_t) : sizeof(u32);
         u32 value = IS_PEER_PIN(map_name, abuse) ? sizeof(abuse_state_t) : sizeof(port_scan_state_t);
         if (info.type != BPF_MAP_TYPE_LRU_HASH || info.key_size != key || info.value_size != value) goto invalid;
     }
@@ -1254,11 +1254,22 @@ static void reset_peer_histories(const peer_maps_t *m, const void *ip, const cha
 #ifdef ENABLE_UDP_UNCONN_CONFIRM
     reset_peer_history(PEER_PIN(udp_unconn_ip_stats, m->v6), ip, op);
 #endif
+#if defined(ENABLE_ABUSE_STRIKES) || defined(ENABLE_PORT_SCAN_STRIKES)
+    ipv6_track_key_t tkey6 = 0;
+    const void *tkey = ip;
+    if (m->v6)
+    {
+        u128 ip6;
+        memcpy(&ip6, ip, sizeof(ip6));
+        tkey6 = ipv6_track_key(&ip6);
+        tkey = &tkey6;
+    }
 #ifdef ENABLE_ABUSE_STRIKES
-    reset_peer_history(PEER_PIN(abuse, m->v6), ip, op);
+    reset_peer_history(PEER_PIN(abuse, m->v6), tkey, op);
 #endif
 #ifdef ENABLE_PORT_SCAN_STRIKES
-    reset_peer_history(PEER_PIN(port_scan, m->v6), ip, op);
+    reset_peer_history(PEER_PIN(port_scan, m->v6), tkey, op);
+#endif
 #endif
 }
 #endif

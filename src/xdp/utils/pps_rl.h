@@ -168,6 +168,7 @@ static __always_inline u64 syn_ip_rl_check4(u32 src_ip, u64 now)
 #ifdef ENABLE_IPV6
 static __always_inline u64 syn_ip_rl_check6(const u128 *src_ip6, u64 now)
 {
+    // Prefix /64 occupies bytes 0..7 of src_ip6; map_syn_rl6 reads sizeof(ipv6_track_key_t) bytes.
     return pps_rl_lru_check(&map_syn_rl6, src_ip6, now);
 }
 #endif

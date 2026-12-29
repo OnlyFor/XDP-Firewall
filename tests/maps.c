@@ -127,7 +127,7 @@ int bpf_obj_get_info_by_fd(int fd, void *data, __u32 *len)
     }
     if (fd >= ABUSE4 && fd <= SCAN6)
     {
-        info->key_size = fd == ABUSE4 || fd == SCAN4 ? 4 : 16;
+        info->key_size = fd == ABUSE4 || fd == SCAN4 ? sizeof(u32) : sizeof(ipv6_track_key_t);
         info->value_size = fd <= ABUSE6 ? sizeof(abuse_state_t) : sizeof(port_scan_state_t);
         return 0;
     }
@@ -445,7 +445,7 @@ int bpf_map_delete_elem(int fd, const void *key)
     if (fd >= ABUSE4 && fd <= SCAN6)
     {
         assert(owner == BAN_GUARD_MANUAL && blocked && unban_step == !retained);
-        assert(!memcmp(key, unban_ip, unban == 6 ? 16 : 4));
+        assert(!memcmp(key, unban_ip, unban == 6 ? sizeof(ipv6_track_key_t) : sizeof(u32)));
         int abuse = fd <= ABUSE6;
         assert(fd == (abuse ? ABUSE4 : SCAN4) + (unban == 6));
         strike_reset |= abuse ? 1 : 2;
