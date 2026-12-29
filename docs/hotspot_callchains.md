@@ -19,6 +19,10 @@ Why the distribution looks like this:
 
 ## Ban and scoring paths
 
+[block.h](../src/xdp/utils/block.h) · [stage7.h](../src/xdp/utils/stage7.h) · [xdp.c](../src/loader/utils/xdp.c) · [blocks.c](../src/loader/utils/blocks.c)
+
+The two diagrams below separate the **XDP data-plane** ban/scoring writers from the **userspace control-plane** range transaction pipeline (outside BPF verifier scope). On the data plane, all automatic ban and abuse-scoring triggers converge on `block_src{4,6}_with_log` → `install_auto_block` and `emit_auto_ban_log`, whereas Stage 7 rule DROPs invoke `ban_source4/6` directly and log through `log_filter_msg`. On the control plane, both automatic `/24`/`/64` subnet escalation and full-transaction CLI temporary-range edits stage into the shared `commit_ranges → apply_ranges → sync_range_maps` sparse-projection path (direct mode `0/1` fast paths without a sidecar bypass `stage_range` unless falling back on `ENOSPC`), backed by the four snapshot/recovery primitives listed below.
+
 ```text
 [XDP data plane]
 prefilter_tcp_junk → junk_block_src ─────┐

@@ -19,6 +19,10 @@
 
 ## 封禁与计分路径
 
+[block.h](../../src/xdp/utils/block.h) · [stage7.h](../../src/xdp/utils/stage7.h) · [xdp.c](../../src/loader/utils/xdp.c) · [blocks.c](../../src/loader/utils/blocks.c)
+
+下方两张图将 **XDP 数据面**的封禁/计分写入路径与**用户态控制面**的网段事务链路（不计入 BPF 验证器范围）分开呈现。数据面侧，所有自动封禁与异常计分入口均收口至 `block_src{4,6}_with_log` → `install_auto_block` 与 `emit_auto_ban_log`，而 Stage 7 规则 DROP 直接调用 `ban_source4/6` 并走 `log_filter_msg`；控制面侧，自动 `/24`/`/64` 网段升级与 CLI 完整事务临时网段编辑均汇聚到共享的 `commit_ranges → apply_ranges → sync_range_maps` 稀疏投影提交链（模式 `0/1` 无 sidecar 的直删/直写快路径仅在遇 `ENOSPC` 回退时进入该链），底层复用文末列出的四组快照与恢复原语。
+
 ```text
 [XDP 数据面]
 prefilter_tcp_junk → junk_block_src ─────┐
