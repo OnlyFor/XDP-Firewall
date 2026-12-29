@@ -626,22 +626,25 @@ Single-IP escalation (`map_abuse*.ban_hist`, XDP) and dual-stack IPv4 `/24` / IP
 [Userspace: IPv4 /24 & IPv6 /64 GC Escalation & Expiry] prog.c GC loop (~60s idle, per family)
 ├── sweep_range_drops(map_range_drop{,6}, now)
 │     └── collect-then-delete any expired temporary CIDR (val > 0 && now > val, including manual -m 1 -e)
-│           └── (traffic resumes; if scanner farm continues, >= threshold IPs re-trigger below)
+│           └── (prefix ban lifted; traffic falls through to remaining policies, and if a scanner farm continues, >= threshold IPs re-trigger below)
 └── if (ENABLE_IP_RANGE_DROP && threshold > 0) ──► apply_auto_subnet_bans(v6, ...)
       ├── sample complete active map_block{,6} IP keys, sort in place, and group by IPv4 /24 or IPv6 /64 (sorted candidates shared by shield check & release)
       └── for each /24 or /64 with active >= threshold (v4: 24/16/10; v6: 8/4/3):
             ├── if (is_non_blockable_ipv4_octets / is_non_blockable_ipv6_msb) ──► veto
             ├── if (matches cfg.my_ips / cfg.my_ip6s)                         ──► veto (local host prefix)
             ├── if (overlaps map_trusted_ip{,6} or walk incomplete)           ──► veto (parent/child or fail-safe)
-            ├── if (active shield in map_allow_ip{,6} or walk incomplete)     ──► veto (outbound always; active inbound raises confirmation need to 2×threshold)
+            ├── check map_allow_ip{,6} shields:
+            │     ├── active outbound shield                                  ──► veto
+            │     ├── active inbound shield                                   ──► raise required confirmation to 2×threshold (veto if active < 2×threshold)
+            │     └── shield walk incomplete                                  ──► fail-safe veto remaining candidates
             ├── if (permanent parent val == 0 || exact /24 or /64 remaining >= 50% TTL) ──► skip
             ├── confirm_subnet(map_block{,6}): re-lookup sampled IPs with fresh monotonic clock per candidate (only for impending install/renewal)
             │     ├── permanent (val == 0) & unexpired entries count once per distinct IP; deleted/evicted/expired entries do not count
-            │     ├── stop early once required count is met or remaining distinct samples cannot reach it
+            │     ├── stop early once required count is met or remaining samples cannot reach it
             │     └── insufficient count or lookup/clock error ──► veto candidate & continue to next (lookup/clock error also increments guard_errors; never aborts round)
             ├── install_temp_range_drop(/24 or /64, now + block_time)         (default 2×max_hours: 12h/6d/14d, or custom; stop remaining on full/error)
             ├── sweep map_block{,6} under map_ban_guard{,6} (runs for already-installed prefixes even on partial failure):
             │     ├── if (0 < until <= subnet_deadline) ──► delete redundant single-IP ban
             │     └── permanent (until == 0) & longer bans (until > subnet_deadline) ──► keep; map_abuse{,6}.ban_hist ──► keep
-            └── update active counters ──► refresh ranges (and blocks if released > 0) under lock ──► release policy lock ──► update rollup, log incomplete warning & [SUBNET_BAN] (up to 16/family/round)
+            └── update active counters ──► if (installed > 0 && preserve_blocks == 2 && state_dir >= 0): save_ranges() under lock (then save_blocks() only if save_ranges() succeeded && released > 0) ──► release policy lock ──► update rollup, log incomplete warning & [SUBNET_BAN] (up to 16/family/round)
 ```

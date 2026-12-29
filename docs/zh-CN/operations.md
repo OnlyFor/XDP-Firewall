@@ -173,7 +173,7 @@ sudo xdpfw-del -m 1 -d 203.0.113.0/24 -s
 sudo xdpfw-del -m 1 -d 2001:db8::/32 -s
 ```
 
-主机位会自动掩码清零（`192.0.2.42/24` → `192.0.2.0/24`、`2001:db8::1/32` → `2001:db8::/32`）。配置文件中的静态网段无过期时间（`0` = 永久）；通过 `-e / --expires` 添加的临时网段会在 Stage 2 自动失效，由后台 GC 与 `xdpfw-del -m 3` 清理，支持跨越 `SIGHUP` 热重载保留（除非被静态配置晋升为永久或被新永久父前缀覆盖），且在 `preserve_blocks = 2` 时持久化至 `/var/lib/xdpfw-state/<instance>/ranges`。两张表均基于带 `BPF_F_NO_PREALLOC` 的 `BPF_MAP_TYPE_LPM_TRIE`（IPv4 与 IPv6 各自拥有 `MAX_IP_RANGES` 容量，随 `MEM_TIER` 自动分级为 `16,384`–`131,072`；注意配置加载阶段内联 `ip_drop_ranges` 与外部 `ip_drop_ranges_file`、IPv4 与 IPv6 共用单个 `MAX_IP_RANGES` 解析上限，重复条目也会先占用解析额度再在 Map 同步阶段去重；若需加载十万级全量 GeoIP 黑名单，建议交给 `nftables` set 或 `ipset`，不要盲目调大 `MAX_IP_RANGES`）。
+主机位会自动掩码清零（`192.0.2.42/24` → `192.0.2.0/24`、`2001:db8::1/32` → `2001:db8::/32`）。配置文件中的静态网段无过期时间（`0` = 永久）；通过 `-e / --expires` 添加的临时网段会在 Stage 2 自动失效，由后台 GC 与 `xdpfw-del -m 3` 清理，支持跨越 `SIGHUP` 热重载保留（除非被静态配置晋升为永久或被新永久父前缀覆盖），且在 `preserve_blocks = 2` 时持久化至 `/var/lib/xdpfw-state/<instance>/ranges`（启动恢复临时网段时，先校验完整快照，合并重复的标准化 CIDR 并保留最长有效期限，再按子网优先顺序恢复，跳过已被永久网段覆盖的记录）。两张表均基于带 `BPF_F_NO_PREALLOC` 的 `BPF_MAP_TYPE_LPM_TRIE`（IPv4 与 IPv6 各自拥有 `MAX_IP_RANGES` 容量，随 `MEM_TIER` 自动分级为 `16,384`–`131,072`；注意配置加载阶段内联 `ip_drop_ranges` 与外部 `ip_drop_ranges_file`、IPv4 与 IPv6 共用单个 `MAX_IP_RANGES` 解析上限，重复条目也会先占用解析额度再在 Map 同步阶段去重；若需加载十万级全量 GeoIP 黑名单，建议交给 `nftables` set 或 `ipset`，不要盲目调大 `MAX_IP_RANGES`）。
 
 ### 手动 GC（`-m 3`）、驱逐缓存（`-m 4`）与只读查看（`-m 5`）
 
