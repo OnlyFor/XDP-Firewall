@@ -232,7 +232,7 @@ Stage 4 先执行单源 ICMP 限额（20 PPS），再分别检查回显与错误
 
 ### 自动 IPv4 `/24` 与 IPv6 `/64` 网段封禁升级（纯用户态）
 
-* **触发条件与默认值**：依赖 `ENABLE_IP_RANGE_DROP` 与 `auto_subnet_ban_threshold` / `auto_subnet_ban_time`（默认 `-1` 跟随 `abuse_profile` 单 IP 阶梯封顶的 `2×`：IPv4/IPv6 `relaxed` 24/8 & 12h、`balanced` 16/4 & 6 天、`strict` 10/3 & 14 天；设为 `0` 关闭）。完全在用户态 IPv4/IPv6 `map_block*` GC 中执行（`apply_auto_subnet_bans()`，0 BPF 开销）。
+* **触发条件与默认值**：依赖 `ENABLE_IP_RANGE_DROP` 与 `auto_subnet_ban_threshold` / `auto_subnet_ban_time`（默认 `-1` 跟随 `abuse_profile` 单 IP 阶梯封顶 `max_hours` 的 `2×`：IPv4/IPv6 `relaxed` 24/8 & 12h、`balanced` 16/4 & 6 天、`strict` 10/3 & 14 天；设为 `0` 关闭）。完全在用户态 IPv4/IPv6 `map_block*` GC 中执行（`apply_auto_subnet_bans()`，0 BPF 开销）。
 * **四重安全护栏与写入前复核**：同一 `/24` 或 `/64` 达到阈值后，须通过不可封禁段、`my_ips`/`my_ip6s`、`map_trusted_ip*` 双向重叠与 `map_allow_ip*` 活跃护盾四重护栏（出站护盾始终否决；入站护盾仅在 IPv4 `/24` 下将确认阈值翻倍至 `2×threshold`，单租户 IPv6 `/64` 不翻倍）。跳过永久父前缀（`val == 0`）或剩余 TTL `>= 50%` 的精确临时网段后，`confirm_subnet()` 在写入前逐项重查采样到的去重单 IP 在 `map_block*` 中的实时状态，过滤跨批次已过期、手动解封或被淘汰的条目（逐项复核不构成原子快照）。
 * **稀疏投影、单 IP 释放与持久化**：确认通过的前缀经用户态稀疏 LPM 投影批量暂存并提交（`stage_range()` → `commit_ranges()`，保留被覆盖临时子网的独立期限并在 `preserve_blocks = 2` 时持久化 `ranges`）；随后在 `map_ban_guard*` 下释放被覆盖的临时单 IP（`0 < until <= subnet_deadline`），`preserve_blocks = 2` 且有释放时持锁刷新 `blocks` 快照，最后释放策略锁并记录 `[SUBNET_BAN]` 与 rollup。完整流程图见 [用户态 GC · 单 IP 与 `/24` / `/64` 封禁生命周期](packet_flow.md#用户态-gc--单-ip-与-24--64-封禁生命周期)。
 

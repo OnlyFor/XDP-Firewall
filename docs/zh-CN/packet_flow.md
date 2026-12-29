@@ -212,7 +212,7 @@ ICMPv4 允许类型 0 和 8 的代码 0、类型 3 的代码 0–15、类型 11 
 
 [prog.c](../../src/xdp/prog.c) · [prefilter.h](../../src/xdp/utils/prefilter.h) · [block.h](../../src/xdp/utils/block.h)
 
-纯 SYN 指仅置位 SYN 且不带 ACK/RST/FIN 的报文，必须携带 TCP 选项以及长度为 4、值不少于 256 的 MSS 选项。解析器遇到 EOL 即停止、跳过 NOP、校验每个选项长度并拒绝 SACK 数据块；默认还要求至少带有 WS（kind 3、长 3）、SACK Permitted（kind 4、长 2）、时间戳（kind 8、长 10）或 TFO 之一。其中 TFO 支持标准 kind 34（长 2 仅请求，或偶数长 6–18 携带 Cookie）和实验性 kind 254（带魔数 F989 且偶数长 8–20，同样视作携带 Cookie）；其余长度合法的未知选项会被跳过。只有携带 TFO Cookie 的纯 SYN 才允许附带载荷，畸形包计分忽略两类护盾。
+纯 SYN 指仅置位 SYN 且不带 ACK/RST/FIN 的报文，必须携带 TCP 选项以及长度为 4、值不少于 256 的 MSS 选项。解析器遇到 EOL 即停止、跳过 NOP、校验每个选项长度并拒绝 SACK 数据块；默认还要求至少带有 WS（kind 3、长 3）、SACK Permitted（kind 4、长 2）、时间戳（kind 8、长 10）或 TFO 之一。其中 TFO 支持标准 kind 34（长 2 仅请求，或偶数长 6–18 携带 Cookie）和实验性 kind 254（带魔数 `F989` 且偶数长 8–20，同样视作携带 Cookie）；其余长度合法的未知选项会被跳过。只有携带 TFO Cookie 的纯 SYN 才允许附带载荷，畸形包计分忽略两类护盾。
 
 ```text
 [Stage 5B: TCP Step 2] if (tcp_is_pure_syn(tcph))
@@ -379,7 +379,7 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 
 ### Stage 7.1 · 规则循环
 
-规则遍历在首次遇到缺项、未启用槽位或命中规则时立即停止（`matched_id` 取 `config_idx`）。速率下限与长度、TTL 边界均含等号；IPv4/IPv6 均按 CIDR 匹配（IPv6 另支持流量类别与跳数限制），随后按序检查已启用的 TCP、UDP 或 ICMP 条件。`rule_ctx_t` 将回调结果字段排在速率输入与报文指针之前（`MAX_FILTERS <= 65535` 时 `bank` 用 `u16`，否则用 `u32`）。`USE_BPF_FOR` 下在迭代器前放置 `barrier_var(rule.bank)`；`bpf_loop`（`USE_NEW_LOOP && !USE_BPF_FOR`）在回调前后使用 `barrier_var(l4_meta)`，并在重载报文指针后重新提取 `src_port`/`dst_port`/`protocol`/`has_l4_ports`（`handshake_proto` 留待规则 DROP 后的公共解包）。
+规则遍历在首次遇到缺项、未启用槽位或命中规则时立即停止（`matched_id` 取 `config_idx`）。速率下限与长度、TTL 边界均含等号；IPv4/IPv6 均按 CIDR 匹配（IPv6 另支持流量类别与跳数限制），随后按序检查已启用的 TCP、UDP 或 ICMP 条件。`rule_ctx_t` 将回调结果字段排在速率输入与报文指针之前（`MAX_FILTERS <= 65535` 时 `bank` 用 `u16`，否则用 `u32`）。`USE_BPF_FOR` 下 `xdp_prog_eval` 在迭代器前放置 `barrier_var(rule.bank)`；`bpf_loop`（`USE_NEW_LOOP && !USE_BPF_FOR`）则在回调前后使用 `barrier_var(l4_meta)`，并在重载报文指针后重新提取 `src_port`/`dst_port`/`protocol`/`has_l4_ports`（`handshake_proto` 留待规则 DROP 后的公共解包）。
 
 ```text
 [Stage 7.1] rule loop in xdp_prog_eval ──► process_rule()
@@ -425,7 +425,7 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 
 [prog.c](../../src/xdp/prog.c) · [stage7.h](../../src/xdp/utils/stage7.h)
 
-规则设置了正值 `block_time` 时会请求封禁源地址：不可封禁源始终跳过写表，受信源则仅在命中的 DROP 规则未显式指定当前地址族源地址时跳过写表，而护盾豁免仅阻止写封禁而不改变丢包。若触发端口扫描判决，会在规则日志与规则计数之前直接返回；其余情况按当前规则表和原配置编号记账。开启日志时，新增或延长封禁立即记录，已有期限足够时保持静默，其余结果按每规则每秒抽样（失败结果单独抽样）。
+规则设置了正值 `block_time` 时会请求封禁源地址：不可封禁源始终跳过写表，受信源则仅在命中的 DROP 规则未显式指定当前地址族源地址时跳过写表，而护盾豁免仅阻止写封禁而不改变丢包。若触发端口扫描判决，会在规则日志与规则计数之前直接返回；其余情况按当前规则表和 `config_idx` 记账。开启日志时，新增或延长封禁立即记录，已有期限足够时保持静默，其余结果按每规则每秒抽样（失败结果单独抽样）。
 
 ```text
 [Stage 7.4] if (rule.matched && !rule.action) ──► handle_filter_drop()
@@ -504,7 +504,7 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 
 [prog.c](../../src/xdp/prog.c) · [inbound.h](../../src/xdp/utils/inbound.h)
 
-写入缓存前若检测到策略代次已变更，仅跳过写缓存而不影响放行；TCP 缓存会绑定入站授权、UDP 缓存会绑定源 ID，两者写入前均会复查封禁表并先准备授权或 UDP ID，即便最终写元组失败（先前准备的状态可能保留）也不会改变放行判决。显式源 ALLOW 跳过 socket 检查并保持 `NORMAL` 模式，孤儿 ACK 与关闭端口出口位于规则计数之前；TCP 成功写入缓存时放行日志免抽样，且只有缓存插入真正成功，ALLOW 日志才会报告非零缓存时长。
+写入缓存前若检测到策略代次已变更，仅跳过写缓存而不影响放行；TCP 缓存会绑定入站授权、UDP 缓存会绑定源 `udp_id`，两者写入前均会复查封禁表并先准备授权或 UDP ID，即便最终写元组失败（先前准备的状态可能保留）也不会改变放行判决。显式源 ALLOW 跳过 socket 检查并保持 `NORMAL` 模式，孤儿 ACK 与关闭端口出口位于规则计数之前；TCP 成功写入缓存时放行日志免抽样，且只有缓存插入真正成功，ALLOW 日志才会报告非零缓存时长。
 
 ```text
 [Stage 7.6]

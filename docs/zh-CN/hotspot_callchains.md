@@ -38,7 +38,7 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
                    → optional rule log → log_filter_msg
 ```
 
-在**用户态控制面**（不计入 BPF 验证器范围），自动 `/24`/`/64` 网段升级与 CLI 完整事务临时网段编辑均汇聚到共享的 `commit_ranges → apply_ranges → sync_range_maps` 稀疏投影提交链（模式 `0/1` 无 sidecar 的直删/直写快路径仅在遇 `ENOSPC` 回退时进入该链），底层复用文末四组快照与恢复原语：
+在**用户态控制面**（不计入 BPF 验证器范围），自动 `/24`/`/64` 网段升级与 CLI 完整事务临时网段编辑均汇聚到共享的 `commit_ranges → apply_ranges → sync_range_maps` 稀疏投影提交链（模式 `0/1` 无 sidecar 的直删/直写快路径会跳过 `stage_range`，仅在遇 `ENOSPC` 回退时进入该链），底层复用文末四组快照与恢复原语：
 
 ```text
 [用户态控制面：网段升级与快照事务（不计入 BPF 验证器范围）]
