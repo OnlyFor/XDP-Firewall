@@ -9,6 +9,12 @@ static int pinned[2] = {-1, -1};
 
 int get_map_fd_pin(const char *dir, const char *name)
 {
+    (void)dir;
+    if (!strcmp(name, PEER_PIN(range_drop, 0)) || !strcmp(name, PEER_PIN(range_drop, 1)))
+    {
+        errno = ENOENT;
+        return -1;
+    }
     int v6 = !strcmp(name, PEER_PIN(block, 1));
     assert(!strcmp(name, PEER_PIN(block, v6)));
     return pinned[v6] = open("/dev/null", O_RDONLY);
@@ -45,9 +51,83 @@ int read_block_batch(int fd, u32 cursor, block_batch_t *b)
     return !!b->next;
 }
 
+static struct { lpm_trie_key_t key; u64 val; } mock_ranges[4];
+static int mock_range_cnt, mock_range_covered;
+static int range_writes;
+
+int bpf_map_get_next_key(int fd, const void *key, void *next)
+{
+    if (fd != 10) { errno = ENOENT; return -1; }
+    int idx = 0;
+    if (key)
+    {
+        for (idx = 0; idx < mock_range_cnt; idx++)
+            if (!memcmp(&mock_ranges[idx].key, key, sizeof(lpm_trie_key_t))) break;
+        idx++;
+    }
+    if (idx >= mock_range_cnt) { errno = ENOENT; return -1; }
+    memcpy(next, &mock_ranges[idx].key, sizeof(lpm_trie_key_t));
+    return 0;
+}
+
+int bpf_map_lookup_elem(int fd, const void *key, void *value)
+{
+    if (fd != 10) { errno = ENOENT; return -1; }
+    for (int i = 0; i < mock_range_cnt; i++)
+    {
+        if (!memcmp(&mock_ranges[i].key, key, sizeof(lpm_trie_key_t)))
+        {
+            *(u64 *)value = mock_ranges[i].val;
+            return 0;
+        }
+    }
+    errno = ENOENT;
+    return -1;
+}
+
+int parse_drop_range_key(const char *text, int *is_v6, lpm_key_any_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    *is_v6 = 0;
+    const char *slash = strchr(text, '/');
+    if (!slash) return -1;
+    char ip[64];
+    size_t n = (size_t)(slash - text);
+    if (n >= sizeof(ip)) return -1;
+    memcpy(ip, text, n);
+    ip[n] = 0;
+    struct in_addr a;
+    if (inet_pton(AF_INET, ip, &a) != 1) return -1;
+    out->v4.prefix_len = (u32)atoi(slash + 1);
+    out->v4.data = a.s_addr;
+    return 0;
+}
+
+int range_drop_covered_by_permanent(int fd, const lpm_key_any_t *key, int v6)
+{
+    (void)fd; (void)key; (void)v6;
+    return mock_range_covered;
+}
+
+int has_exact_range_drop(int fd, const lpm_key_any_t *key, int v6)
+{
+    (void)v6;
+    u64 v;
+    return bpf_map_lookup_elem(fd, key, &v) == 0 ? 1 : 0;
+}
+
 int bpf_map_update_elem(int fd, const void *key, const void *value, __u64 flags)
 {
     if (fail_write) return -1;
+    if (fd == 10)
+    {
+        assert(flags == BPF_NOEXIST && mock_range_cnt < 4);
+        memcpy(&mock_ranges[mock_range_cnt].key, key, sizeof(lpm_trie_key_t));
+        mock_ranges[mock_range_cnt].val = *(const u64 *)value;
+        mock_range_cnt++;
+        range_writes++;
+        return 0;
+    }
     u128 ip = 0;
     if (fd) memcpy(&ip, key, 16);
     else { u32 v4; memcpy(&v4, key, 4); ip = ntohl(v4); }
@@ -275,6 +355,29 @@ int main(void)
     assert(!restore_blocks(dir, 2, maps, capacity, counts) && writes == 1);
     assert(counts[0] == 1 && !counts[1] && !restored[0][1]);
     writes = 0;
+
+    // Temporary range snapshot: save only active val > 0 under mode 2, restore skips
+    // expired/covered entries, and discard_blocks removes ranges file cleanly.
+    int rmaps[2] = {10, -1};
+    u32 rcounts[2] = {0};
+    mock_ranges[0].key = (lpm_trie_key_t){.prefix_len = 24, .data = inet_addr("198.51.100.0")};
+    mock_ranges[0].val = 0;   // permanent (not saved to ranges snapshot)
+    mock_ranges[1].key = (lpm_trie_key_t){.prefix_len = 24, .data = inet_addr("203.0.113.0")};
+    mock_ranges[1].val = 500; // active temporary
+    mock_ranges[2].key = (lpm_trie_key_t){.prefix_len = 24, .data = inet_addr("192.0.2.0")};
+    mock_ranges[2].val = 100; // expired (now == 151)
+    mock_range_cnt = 3;
+    assert(!save_ranges(dir, 2, rmaps) && !faccessat(dir, "ranges", F_OK, 0));
+    mock_range_cnt = 0;
+    range_writes = 0;
+    assert(!restore_ranges(dir, 2, rmaps, rcounts) && rcounts[0] == 1 && !rcounts[1] && range_writes == 1);
+    assert(mock_ranges[0].val == 500);
+    mock_range_cnt = 0;
+    mock_range_covered = 1;
+    assert(!restore_ranges(dir, 2, rmaps, rcounts) && !rcounts[0] && mock_range_cnt == 0);
+    mock_range_covered = 0;
+    assert(!save_ranges(dir, 1, rmaps) && faccessat(dir, "ranges", F_OK, 0) && errno == ENOENT);
+
     close(dir);
     assert(!open_block_state(".", interfaces, 2, 0, &dir, &instance));
     assert(!restore_blocks(dir, 0, maps, capacity, counts) && !writes && !discard_blocks(dir));

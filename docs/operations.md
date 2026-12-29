@@ -151,7 +151,7 @@ sudo xdpfw-del -m 2 -v -d 2001:db8::5
 
 | Flag | Description |
 |---|---|
-| `-e, --expires` | Mode 2 ban duration in seconds (`0` or omitted = permanent). |
+| `-e, --expires` | Mode 1 or mode 2 ban duration in seconds (`0` or omitted = permanent; `--expires > 0` cannot be combined with `-s` in mode 1). |
 | `--match-all` | Explicitly create a mode 0 rule with no match conditions (catch-all). |
 | `--insert-before` | Insert before existing 1-based mode 0 index (conflicts with `-i`). |
 | `--enabled`, `--action`, `--log`, `--block-time`, `--allow-time` | Rule control fields. |
@@ -167,11 +167,12 @@ Enabled by default via `#define ENABLE_IP_RANGE_DROP` in `src/common/config.h`. 
 ```bash
 sudo xdpfw-add -m 1 -d 203.0.113.0/24 -s
 sudo xdpfw-add -m 1 -d 2001:db8::/32 -s
+sudo xdpfw-add -m 1 -d 198.51.100.0/24 -e 3600
 sudo xdpfw-del -m 1 -d 203.0.113.0/24 -s
 sudo xdpfw-del -m 1 -d 2001:db8::/32 -s
 ```
 
-Host bits are masked (`192.0.2.42/24` → `192.0.2.0/24`, `2001:db8::1/32` → `2001:db8::/32`). Static prefixes have no expiry and are not managed by GC or `preserve_blocks`. Both maps use `BPF_MAP_TYPE_LPM_TRIE` with `BPF_F_NO_PREALLOC` (each family map holds up to `MAX_IP_RANGES` entries, scaling with `MEM_TIER` from `16,384` to `131,072`; note that config loading shares a single `MAX_IP_RANGES` parse cap across combined inline `ip_drop_ranges` + `ip_drop_ranges_file` IPv4/IPv6 entries before map-sync deduplication; for hundreds of thousands of entries such as full-country GeoIP feeds, prefer `nftables` sets or `ipset` instead of inflating `MAX_IP_RANGES`).
+Host bits are masked (`192.0.2.42/24` → `192.0.2.0/24`, `2001:db8::1/32` → `2001:db8::/32`). Static prefixes from config have no expiry (`0 = permanent`); temporary prefixes added with `-e / --expires` expire automatically in Stage 2, are swept by GC (both daemon GC and `xdpfw-del -m 3`), survive `SIGHUP` reloads (unless promoted to permanent or covered by a newly installed permanent parent prefix), and are persisted under `/var/lib/xdpfw-state/<instance>/ranges` when `preserve_blocks = 2`. Both maps use `BPF_MAP_TYPE_LPM_TRIE` with `BPF_F_NO_PREALLOC` (each family map holds up to `MAX_IP_RANGES` entries, scaling with `MEM_TIER` from `16,384` to `131,072`; note that config loading shares a single `MAX_IP_RANGES` parse cap across combined inline `ip_drop_ranges` + `ip_drop_ranges_file` IPv4/IPv6 entries before map-sync deduplication; for hundreds of thousands of entries such as full-country GeoIP feeds, prefer `nftables` sets or `ipset` instead of inflating `MAX_IP_RANGES`).
 
 ### Manual GC (`-m 3`), Cache Eviction (`-m 4`) & Read-Only Inspection (`-m 5`)
 
@@ -189,7 +190,7 @@ sudo xdpfw-del -m 5
 sudo xdpfw-del -m 5 -n 20
 ```
 
-Mode `3` runs GC across pinned ban, shield, and flow maps; `-p` / `--prefix-stats` ranks up to ten IPv4 `/24` networks (density `active / 256`) and, when `ENABLE_IPV6` is enabled, up to ten IPv6 `/64` prefixes (`Share` of sampled active IPv6 bans) by active single-address bans. Mode `5` is strictly read-only (no GC, no map writes, no writer lock): it lists active IPv4/IPv6 bans with remaining time (permanent first, up to `-n` per family, default `50`) along with live `map_range_drop*` and `map_trusted_ip*` CIDR entries without requiring `bpftool`.
+Mode `3` runs GC across pinned ban, range-drop, shield, and flow maps; `-p` / `--prefix-stats` ranks up to ten IPv4 `/24` networks (density `active / 256`) and, when `ENABLE_IPV6` is enabled, up to ten IPv6 `/64` prefixes (`Share` of sampled active IPv6 bans) by active single-address bans. Mode `5` is strictly read-only (no GC, no map writes, no writer lock): it lists active IPv4/IPv6 bans and `map_range_drop*` CIDR entries with remaining time (`permanent` or countdown, up to `-n` per family, default `50`) along with live `map_trusted_ip*` prefixes without requiring `bpftool`.
 
 ## F.A.Q.
 

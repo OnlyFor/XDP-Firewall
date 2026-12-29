@@ -151,7 +151,7 @@ sudo xdpfw-del -m 2 -v -d 2001:db8::5
 
 | 参数 | 说明 |
 |---|---|
-| `-e, --expires` | 模式 2 封禁秒数（`0` 或省略为永久封禁）。 |
+| `-e, --expires` | 模式 1 或模式 2 封禁秒数（`0` 或省略为永久封禁；模式 1 下 `--expires > 0` 不可与 `-s` 同用）。 |
 | `--match-all` | 模式 0 显式创建无匹配条件的兜底规则。 |
 | `--insert-before` | 在指定 1-based 规则序号前插入（模式 0，与 `-i` 冲突）。 |
 | `--enabled`, `--action`, `--log`, `--block-time`, `--allow-time` | 规则控制字段。 |
@@ -167,11 +167,12 @@ sudo xdpfw-del -m 2 -v -d 2001:db8::5
 ```bash
 sudo xdpfw-add -m 1 -d 203.0.113.0/24 -s
 sudo xdpfw-add -m 1 -d 2001:db8::/32 -s
+sudo xdpfw-add -m 1 -d 198.51.100.0/24 -e 3600
 sudo xdpfw-del -m 1 -d 203.0.113.0/24 -s
 sudo xdpfw-del -m 1 -d 2001:db8::/32 -s
 ```
 
-主机位会自动掩码清零（`192.0.2.42/24` → `192.0.2.0/24`、`2001:db8::1/32` → `2001:db8::/32`）。静态网段无过期时间，不受 GC 或 `preserve_blocks` 快照管理。两张表均基于带 `BPF_F_NO_PREALLOC` 的 `BPF_MAP_TYPE_LPM_TRIE`（IPv4 与 IPv6 各自拥有 `MAX_IP_RANGES` 容量，随 `MEM_TIER` 自动分级为 `16,384`–`131,072`；注意配置加载阶段内联 `ip_drop_ranges` 与外部 `ip_drop_ranges_file`、IPv4 与 IPv6 共用单个 `MAX_IP_RANGES` 解析上限，重复条目也会先占用解析额度再在 Map 同步阶段去重；若需加载十万级全量 GeoIP 黑名单，建议交给 `nftables` set 或 `ipset`，不要盲目调大 `MAX_IP_RANGES`）。
+主机位会自动掩码清零（`192.0.2.42/24` → `192.0.2.0/24`、`2001:db8::1/32` → `2001:db8::/32`）。配置文件中的静态网段无过期时间（`0` = 永久）；通过 `-e / --expires` 添加的临时网段会在 Stage 2 自动失效，由后台 GC 与 `xdpfw-del -m 3` 清理，支持跨越 `SIGHUP` 热重载保留（除非被静态配置晋升为永久或被新永久父前缀覆盖），且在 `preserve_blocks = 2` 时持久化至 `/var/lib/xdpfw-state/<instance>/ranges`。两张表均基于带 `BPF_F_NO_PREALLOC` 的 `BPF_MAP_TYPE_LPM_TRIE`（IPv4 与 IPv6 各自拥有 `MAX_IP_RANGES` 容量，随 `MEM_TIER` 自动分级为 `16,384`–`131,072`；注意配置加载阶段内联 `ip_drop_ranges` 与外部 `ip_drop_ranges_file`、IPv4 与 IPv6 共用单个 `MAX_IP_RANGES` 解析上限，重复条目也会先占用解析额度再在 Map 同步阶段去重；若需加载十万级全量 GeoIP 黑名单，建议交给 `nftables` set 或 `ipset`，不要盲目调大 `MAX_IP_RANGES`）。
 
 ### 手动 GC（`-m 3`）、驱逐缓存（`-m 4`）与只读查看（`-m 5`）
 
@@ -189,7 +190,7 @@ sudo xdpfw-del -m 5
 sudo xdpfw-del -m 5 -n 20
 ```
 
-模式 `3` 对已固定的封禁、护盾与流缓存 Map 执行 GC；`-p` / `--prefix-stats` 按活跃单 IP 封禁数统计最多前 10 个 IPv4 `/24` 网段（输出密度 `active / 256`），并在启用 `ENABLE_IPV6` 时统计最多前 10 个 IPv6 `/64` 前缀（输出占采样活跃 IPv6 封禁的比例 `Share`）。模式 `5` 为纯只读模式（不执行 GC、不写 Map、不抢写锁），无需 `bpftool` 即可按“永久优先 + 剩余时长降序”列出活跃 IPv4/IPv6 封禁（每族最多 `-n` 条，默认 `50`）以及在线 `map_range_drop*` 与 `map_trusted_ip*` CIDR 列表。
+模式 `3` 对已固定的封禁、网段拦截、护盾与流缓存 Map 执行 GC；`-p` / `--prefix-stats` 按活跃单 IP 封禁数统计最多前 10 个 IPv4 `/24` 网段（输出密度 `active / 256`），并在启用 `ENABLE_IPV6` 时统计最多前 10 个 IPv6 `/64` 前缀（输出占采样活跃 IPv6 封禁的比例 `Share`）。模式 `5` 为纯只读模式（不执行 GC、不写 Map、不抢写锁），无需 `bpftool` 即可按“永久优先 + 剩余时长降序”列出活跃 IPv4/IPv6 封禁及带剩余时长的 `map_range_drop*` CIDR 条目（每族最多 `-n` 条，默认 `50`），同时展示在线 `map_trusted_ip*` 前缀列表。
 
 ## 常见问题（FAQ）
 

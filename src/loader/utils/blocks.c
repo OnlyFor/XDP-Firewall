@@ -92,7 +92,12 @@ int open_block_state(const char *config, char *const *interfaces, int interfaces
 
 int discard_blocks(int dir)
 {
-    if (dir >= 0) unlinkat(dir, "blocks.corrupt", 0);
+    if (dir >= 0)
+    {
+        unlinkat(dir, "blocks.corrupt", 0);
+        unlinkat(dir, "ranges.corrupt", 0);
+        unlinkat(dir, "ranges", 0);
+    }
     if (dir >= 0 && unlinkat(dir, "blocks", 0) && errno != ENOENT) return -1;
     return 0;
 }
@@ -158,10 +163,10 @@ static int selected(int mode, u64 until, u64 now)
     return mode == 2 ? ban_in_force(until, now) : mode == 1 && !until;
 }
 
-static int open_snapshot(int dir, FILE **file)
+static int open_snapshot_file(int dir, const char *name, FILE **file)
 {
     *file = NULL;
-    int fd = openat(dir, "blocks", O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    int fd = openat(dir, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) return errno == ENOENT ? 0 : -1;
     struct stat st;
     if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & 077))
@@ -178,10 +183,10 @@ static int open_snapshot(int dir, FILE **file)
 // Compare the body exactly, including deadlines. Counts alone miss
 // renewals and LRU replacements. Refresh the cross-boot clock anchor
 // after a significant wall-clock correction even if no bans changed.
-static int unchanged(int dir, const struct anchor *now, const char *body, size_t len)
+static int unchanged_file(int dir, const char *name, const struct anchor *now, const char *body, size_t len)
 {
     FILE *f;
-    if (open_snapshot(dir, &f) || !f) return 0;
+    if (open_snapshot_file(dir, name, &f) || !f) return 0;
     struct anchor old;
     char buf[4096];
     int same = 0;
@@ -202,19 +207,20 @@ out:
     return same;
 }
 
-static int write_snapshot(int dir, const struct anchor *now, const char *body, size_t len)
+static int write_snapshot_file(int dir, const char *name, const char *tmp_name,
+                               const struct anchor *now, const char *body, size_t len)
 {
-    if (unchanged(dir, now, body, len)) return 0;
-    int fd = openat(dir, "blocks.tmp", O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (unchanged_file(dir, name, now, body, len)) return 0;
+    int fd = openat(dir, tmp_name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (fd < 0) return -1;
     FILE *f = fdopen(fd, "w");
     if (!f) { close(fd); goto fail; }
     int failed = fprintf(f, "# xdpfw-blocks-v2 %s %llu %llu\n", now->boot, now->mono, now->wall) < 0 ||
                  fwrite(body, 1, len, f) != len || fflush(f) || fsync(fd);
-    if (fclose(f) || failed || renameat(dir, "blocks.tmp", dir, "blocks")) goto fail;
+    if (fclose(f) || failed || renameat(dir, tmp_name, dir, name)) goto fail;
     return fsync(dir);
 fail:
-    unlinkat(dir, "blocks.tmp", 0);
+    unlinkat(dir, tmp_name, 0);
     return -1;
 }
 
@@ -250,7 +256,7 @@ int save_blocks(int dir, int mode, const int maps[2])
         } while (cursor);
     }
     if (ferror(f)) goto error;
-    if (!fclose(f) && body) ret = write_snapshot(dir, &now, body, len);
+    if (!fclose(f) && body) ret = write_snapshot_file(dir, "blocks", "blocks.tmp", &now, body, len);
     free(body);
     return ret;
 error:
@@ -295,7 +301,7 @@ static int read_blocks(int dir, int mode, const int maps[2], const u32 capacity[
     restored[0] = restored[1] = 0;
     if (!mode) return 0;
     FILE *f;
-    if (open_snapshot(dir, &f)) return -1;
+    if (open_snapshot_file(dir, "blocks", &f)) return -1;
     if (!f) return maps ? 0 : -1;
 
     struct entry *rows[2] = {0};
@@ -370,6 +376,134 @@ out:
 int restore_blocks(int dir, int mode, const int maps[2], const u32 capacity[2], u32 restored[2])
 {
     return read_blocks(dir, mode, maps, capacity, restored);
+}
+
+// Persist only active temporary range drops (val > 0) under preserve_blocks == 2;
+// permanent ranges come from static config on startup.
+int save_ranges(int dir, int mode, const int maps[2])
+{
+    if (dir < 0) return 0;
+    if (mode != 2)
+    {
+        if (unlinkat(dir, "ranges", 0) && errno != ENOENT) return -1;
+        return 0;
+    }
+    struct anchor now;
+    if (read_anchor(&now)) return -1;
+    if (unlinkat(dir, "ranges.tmp", 0) && errno != ENOENT) return -1;
+    char *body = NULL;
+    size_t len = 0;
+    FILE *f = open_memstream(&body, &len);
+    if (!f) return -1;
+    int ret = -1;
+    for (int v6 = 0; v6 < 2; v6++)
+    {
+        if (maps[v6] < 0) continue;
+        lpm_key_any_t prev, cur;
+        int has_prev = 0;
+        for (int i = 0; i <= MAX_IP_RANGES; i++)
+        {
+            if (bpf_map_get_next_key(maps[v6], has_prev ? &prev : NULL, &cur) != 0)
+            {
+                if (errno != ENOENT) goto error;
+                break;
+            }
+            prev = cur;
+            has_prev = 1;
+            u64 until = 0;
+            if (bpf_map_lookup_elem(maps[v6], &cur, &until) != 0)
+            {
+                if (errno == ENOENT) continue;
+                goto error;
+            }
+            if (!until || !ban_in_force(until, now.mono)) continue;
+            char addr[INET6_ADDRSTRLEN];
+            const void *ip = v6 ? (const void *)cur.v6.data : (const void *)&cur.v4.data;
+            u32 plen = v6 ? cur.v6.prefix_len : cur.v4.prefix_len;
+            if (!inet_ntop(v6 ? AF_INET6 : AF_INET, ip, addr, sizeof(addr)) ||
+                fprintf(f, "%s/%u %llu\n", addr, plen, until) < 0) goto error;
+        }
+    }
+    if (ferror(f)) goto error;
+    if (!fclose(f) && body)
+    {
+        if (len == 0)
+            ret = (unlinkat(dir, "ranges", 0) && errno != ENOENT) ? -1 : 0;
+        else
+            ret = write_snapshot_file(dir, "ranges", "ranges.tmp", &now, body, len);
+    }
+    free(body);
+    return ret;
+error:
+    fclose(f);
+    free(body);
+    return -1;
+}
+
+int restore_ranges(int dir, int mode, const int maps[2], u32 restored[2])
+{
+    restored[0] = restored[1] = 0;
+    if (dir < 0 || mode != 2) return 0;
+    FILE *f;
+    if (open_snapshot_file(dir, "ranges", &f)) return -1;
+    if (!f) return 0;
+
+    int ret = -1;
+    char line[128];
+    struct anchor now, old;
+    if (read_anchor(&now)) goto out;
+    if (!fgets(line, sizeof(line), f) || parse_anchor(line, &old)) goto invalid;
+    int clock_backwards = strcmp(old.boot, now.boot) != 0 && now.wall < old.wall;
+    u64 clock_skipped = 0;
+    while (fgets(line, sizeof(line), f))
+    {
+        char *value = strchr(line, ' '), *end;
+        if (!value) goto invalid;
+        *value++ = 0;
+        int v6 = 0;
+        lpm_key_any_t key;
+        int parse_rc = parse_drop_range_key(line, &v6, &key);
+        if (parse_rc != 0 && parse_rc != -EAFNOSUPPORT) goto invalid;
+        u64 until = 0;
+        if (parse_number(value, &end, &until) || strcmp(end, "\n")) goto invalid;
+        if (parse_rc == -EAFNOSUPPORT || !maps || maps[v6] < 0 || !until) continue;
+        if (clock_backwards)
+        {
+            clock_skipped++;
+            continue;
+        }
+        if (!rebase(&until, &old, &now) || !ban_in_force(until, now.mono)) continue;
+        int covered = range_drop_covered_by_permanent(maps[v6], &key, v6);
+        if (covered < 0) goto out;
+        if (covered > 0) continue;
+        int exact = has_exact_range_drop(maps[v6], &key, v6);
+        if (exact < 0) goto out;
+        if (exact > 0) continue;
+        if (bpf_map_update_elem(maps[v6], &key, &until, BPF_NOEXIST) != 0)
+        {
+            if (errno == EEXIST) continue;
+            goto out;
+        }
+        restored[v6]++;
+    }
+    if (ferror(f)) goto out;
+    if (clock_skipped)
+        fprintf(stderr, "[WARNING] Wall clock moved backwards across reboot; skipped %llu temporary range(s).\n", clock_skipped);
+    ret = 0;
+    goto out;
+invalid:
+    if (!ferror(f))
+    {
+        unlinkat(dir, "ranges.corrupt", 0);
+        if (linkat(dir, "ranges", dir, "ranges.corrupt", 0) == 0)
+            fprintf(stderr, "[WARNING] Ignoring invalid range snapshot (preserved as ranges.corrupt).\n");
+        else
+            fprintf(stderr, "[WARNING] Ignoring invalid range snapshot.\n");
+        ret = 0;
+    }
+out:
+    fclose(f);
+    return ret;
 }
 
 int migrate_blocks(const char *config, char *const *interfaces, int interfaces_cnt, int mode)
@@ -499,6 +633,24 @@ int finish_checkpoint(block_checkpoint_t *cp)
 {
     if (cp->dir < 0) return 0;
     int ret = save_blocks(cp->dir, cp->mode, cp->maps);
+#ifdef ENABLE_IP_RANGE_DROP
+    if (!ret && cp->mode == 2)
+    {
+        int rmaps[2] = {-1, -1};
+        rmaps[0] = get_map_fd_pin(XDP_MAP_PIN_DIR, PEER_PIN(range_drop, 0));
+        if (rmaps[0] < 0 && errno != ENOENT) ret = -1;
+#ifdef ENABLE_IPV6
+        if (!ret)
+        {
+            rmaps[1] = get_map_fd_pin(XDP_MAP_PIN_DIR, PEER_PIN(range_drop, 1));
+            if (rmaps[1] < 0 && errno != ENOENT) ret = -1;
+        }
+#endif
+        if (!ret && (rmaps[0] >= 0 || rmaps[1] >= 0))
+            ret = save_ranges(cp->dir, cp->mode, rmaps);
+        for (int i = 0; i < 2; i++) if (rmaps[i] >= 0) close(rmaps[i]);
+    }
+#endif
     close(cp->dir);
     for (int i = 0; i < 2; i++) if (cp->maps[i] >= 0) close(cp->maps[i]);
     return ret;

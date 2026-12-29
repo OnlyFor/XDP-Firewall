@@ -1476,10 +1476,13 @@ int main(int argc, char *argv[])
 
     int state_dir;
     u32 restored[2];
+    u32 restored_ranges[2] = {0};
+    const int range_maps[2] = {maps.ranges, maps.ranges6};
     u64 instance = 0;
     if (open_block_state(cli.cfg_file, cfg.interfaces, cfg.interfaces_cnt,
                          cfg.preserve_blocks || cfg.stats_rollup_interval > 0, &state_dir, &instance) ||
-        restore_blocks(state_dir, cfg.preserve_blocks, maps.block, maps.capacity, restored))
+        restore_blocks(state_dir, cfg.preserve_blocks, maps.block, maps.capacity, restored) ||
+        restore_ranges(state_dir, cfg.preserve_blocks, range_maps, restored_ranges))
     {
         log_msg(&cfg, 0, 1, "[ERROR] Cannot open or restore block state. No interface was attached.");
         xdp_program__close(prog);
@@ -1496,6 +1499,11 @@ int main(int argc, char *argv[])
         seed_escalated_levels_from_blocks(maps.block, maps.abuse, &acfg);
 #endif
         log_msg(&cfg, 1, 0, "Restored %u IPv4 and %u IPv6 block(s) from snapshot.", restored[0], restored[1]);
+    }
+    if ((u64)restored_ranges[0] + restored_ranges[1])
+    {
+        log_msg(&cfg, 1, 0, "Restored %u IPv4 and %u IPv6 temporary range drop(s) from snapshot.",
+                restored_ranges[0], restored_ranges[1]);
     }
 
     int if_idx[MAX_INTERFACES] = {0};
@@ -1624,7 +1632,9 @@ int main(int argc, char *argv[])
     }
     if (!init_err && cont &&
         ((owner >= 0 && publish_block_owner(owner, instance, cfg.preserve_blocks, maps.stats, maps.block)) ||
-         (cfg.preserve_blocks ? save_blocks(state_dir, cfg.preserve_blocks, maps.block) : discard_blocks(state_dir))))
+         (cfg.preserve_blocks ? (save_blocks(state_dir, cfg.preserve_blocks, maps.block) ||
+                                 save_ranges(state_dir, cfg.preserve_blocks, range_maps))
+                              : discard_blocks(state_dir))))
     {
         init_err = -1;
     }
@@ -1768,7 +1778,8 @@ int main(int argc, char *argv[])
             int writer = try_lock_policy();
             if (writer >= 0)
             {
-                int save_rc = save_blocks(state_dir, cfg.preserve_blocks, maps.block);
+                int save_rc = save_blocks(state_dir, cfg.preserve_blocks, maps.block) ||
+                              save_ranges(state_dir, cfg.preserve_blocks, range_maps);
                 close(writer);
                 now_ms = get_monotonic_ms();
                 if (save_rc)
@@ -2033,7 +2044,9 @@ int main(int argc, char *argv[])
     int sockops_failed = 0;
 #endif
     int save_failed = cfg.preserve_blocks &&
-                      (lock < 0 || !detached || save_blocks(state_dir, cfg.preserve_blocks, maps.block));
+                      (lock < 0 || !detached ||
+                       save_blocks(state_dir, cfg.preserve_blocks, maps.block) ||
+                       save_ranges(state_dir, cfg.preserve_blocks, range_maps));
     if (save_failed)
         log_msg(&cfg, 0, 1, "[ERROR] Cannot save a consistent block snapshot. The previous snapshot may be stale.");
     if (state_dir >= 0 && cfg.stats_rollup_interval > 0)

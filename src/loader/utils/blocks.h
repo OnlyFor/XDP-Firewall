@@ -33,6 +33,8 @@ int migrate_blocks(const char *config, char *const *interfaces, int interfaces_c
 int restore_blocks(int dir, int mode, const int maps[2], const u32 capacity[2], u32 restored[2]);
 int discard_blocks(int dir);
 int save_blocks(int dir, int mode, const int maps[2]);
+int restore_ranges(int dir, int mode, const int maps[2], u32 restored[2]);
+int save_ranges(int dir, int mode, const int maps[2]);
 
 #ifndef PIN_OWNER_PATH
 #define PIN_OWNER_PATH "/run/xdpfw.pins.lock"

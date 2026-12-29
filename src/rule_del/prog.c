@@ -765,6 +765,8 @@ int main(int argc, char *argv[])
             cli.save = 0;
         }
         close(map_range_drop);
+        if (deleted_live && checkpoint_pins(0))
+            fprintf(stderr, "[WARNING] Range deleted, but the persistent snapshot could not be refreshed.\n");
     }
     // Handle block map mode.
     else if (cli.mode == 2)

@@ -404,7 +404,11 @@ int main(int argc, char *argv[])
         }
         close(map_range_drop);
         if (cli.expires > 0)
+        {
+            if (checkpoint_pins(0))
+                fprintf(stderr, "[WARNING] Temporary range added, but the persistent snapshot could not be refreshed.\n");
             printf("Added temporary IP range '%s' for %lld seconds.\n", cli.ip, cli.expires);
+        }
         else
             printf("Added IP range '%s' to IP range drop map...\n", cli.ip);
 
