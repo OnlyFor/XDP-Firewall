@@ -144,6 +144,9 @@ typedef struct
     u32 skipped;     // covered by permanent or active (>= 50% TTL) temporary range
     u32 vetoed;      // skipped by safety guardrails (non-blockable / my_ips / trusted / shield)
     u32 released;    // total covered temporary single-IP bans released from map_block{,6}
+    int error;       // negative errno ending installation, even after partial success
+    u32 unattempted; // eligible candidates after an early stop
+    u32 guard_errors, release_errors;
 } subnet_ban_stats_t;
 
 int apply_auto_subnet_bans(int v6, int ranges_fd, int trusted_fd, int shield_fd,

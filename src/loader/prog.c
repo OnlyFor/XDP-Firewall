@@ -1820,8 +1820,6 @@ int main(int argc, char *argv[])
                     if (n > 0) sb_nevents = n;
                     if (sb_stats.added > 0)
                         maps.ranges_active[family] += sb_stats.added;
-                    if (sb_stats.installed > 0)
-                        stats_rollup_add_subnet_bans(sb_stats.installed);
                     if (sb_stats.released > 0)
                         gc[family].active = gc[family].active > sb_stats.released
                                                 ? gc[family].active - sb_stats.released : 0;
@@ -1847,6 +1845,15 @@ int main(int argc, char *argv[])
 #endif
             close(gc_lock);
 #ifdef ENABLE_IP_RANGE_DROP
+            int full = sb_stats.error == -ENOSPC || sb_stats.error == -E2BIG;
+            int failed = (sb_stats.error && !full) || sb_stats.guard_errors || sb_stats.release_errors;
+            if (sb_stats.installed || full || failed)
+                stats_rollup_add_subnet_bans(sb_stats.installed, full, failed);
+            if (full || failed)
+                log_msg(&cfg, 0, 1, "[WARNING] IPv%d subnet escalation incomplete: installed=%u skipped=%u vetoed=%u "
+                        "full=%d install_errno=%d unattempted=%u guard_errors=%u release_errors=%u.",
+                        family ? 6 : 4, sb_stats.installed, sb_stats.skipped, sb_stats.vetoed, full,
+                        -sb_stats.error, sb_stats.unattempted, sb_stats.guard_errors, sb_stats.release_errors);
             for (int i = 0; i < sb_nevents; i++)
             {
                 char cidr[INET6_ADDRSTRLEN + 5];

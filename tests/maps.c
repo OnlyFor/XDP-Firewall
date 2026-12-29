@@ -974,6 +974,29 @@ static void test_subnet_search(void)
     assert(apply_auto_subnet_bans(0, RANGES, -1, SHIELD, BLOCK, GUARD, &cfg, &sample, now, events, 2, &stats) == 2);
     assert(stats.installed == 38 && stats.vetoed == 3 && stats.released == 1);
     assert(events[0].released == 1 && mock_block4[3].deleted);
+    assert(!stats.error && !stats.unattempted && !stats.guard_errors && !stats.release_errors);
+
+    // Preserve successful writes and cleanup even if a later write fails.
+    int errors[] = {E2BIG, ENOSPC, EIO};
+    for (int i = 0; i < 3; i++)
+    {
+        count = 0;
+        mock_block4[3].deleted = 0;
+        fail_at = 4;
+        fail_errno = errors[i];
+        guard_error = i == 2 ? EIO : 0;
+        assert(apply_auto_subnet_bans(0, RANGES, -1, SHIELD, BLOCK, GUARD, &cfg, &sample, now, events, 2, &stats) == 2);
+        assert(stats.installed == 3 && stats.added == 3 && stats.error == -errors[i]);
+        assert(stats.unattempted == 34 && stats.vetoed == 3 && !stats.skipped);
+        assert(stats.release_errors == (i == 2) && stats.released == (i != 2));
+    }
+    guard_error = 0;
+    count = 0;
+    range_lookup_error = 1;
+    assert(apply_auto_subnet_bans(0, RANGES, -1, SHIELD, BLOCK, GUARD, &cfg, &sample, now, events, 2, &stats) == -EIO);
+    assert(!stats.installed && stats.error == -EIO && stats.unattempted == 37);
+    range_lookup_error = 0;
+    fail_errno = EPERM;
     mock_shield4_cnt = mock_block4_cnt = count = 0;
 }
 
@@ -1045,7 +1068,7 @@ static void test_auto_subnet_bans(void)
     // A restarted walk never reaches ENOENT. No prefix is safe to escalate.
     restart_shield_walk = 1;
     assert(!apply_auto_subnet_bans(0, RANGES, TRUSTED4, SHIELD, BLOCK, GUARD, &cfg, &sample, now, events, 8, &stats));
-    assert(!stats.installed && !stats.released && stats.vetoed == 11);
+    assert(!stats.installed && !stats.released && stats.vetoed == 11 && stats.guard_errors == 1);
     restart_shield_walk = 0;
     int nev = apply_auto_subnet_bans(0, RANGES, TRUSTED4, SHIELD, BLOCK, GUARD, &cfg, &sample, now, events, 8, &stats);
     assert(nev == 3);

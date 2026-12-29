@@ -2319,22 +2319,26 @@ static subnet_cand_t *find_subnet(subnet_cand_t *cands, size_t count, int v6, co
     return NULL;
 }
 
-static int remove_covered_block(int block_fd, int guard_fd, const void *ip, u64 subnet_deadline)
+static int remove_covered_block(int block_fd, int guard_fd, const void *ip, u64 subnet_deadline, u32 *errors)
 {
     int acquired = acquire_ban_guard(guard_fd, ip, BAN_GUARD_GC);
-    if (acquired <= 0) return acquired;
+    if (acquired < 0) (*errors)++;
+    if (acquired <= 0) return 0;
     u64 cur_until = 0;
     int removed = 0;
-    if (bpf_map_lookup_elem(block_fd, ip, &cur_until) == 0 &&
-        cur_until > 0 && cur_until <= subnet_deadline)
+    if (bpf_map_lookup_elem(block_fd, ip, &cur_until))
+    {
+        if (errno != ENOENT) (*errors)++;
+    }
+    else if (cur_until > 0 && cur_until <= subnet_deadline)
     {
         if (bpf_map_delete_elem(block_fd, ip) == 0)
             removed = 1;
         else if (errno != ENOENT)
-            removed = -1;
+            (*errors)++;
     }
     if (bpf_map_delete_elem(guard_fd, ip) != 0 && errno != ENOENT)
-        return -1;
+        (*errors)++;
     return removed;
 }
 
@@ -2350,9 +2354,15 @@ int apply_auto_subnet_bans(int v6, int ranges_fd, int trusted_fd, int shield_fd,
     subnet_ban_cfg_t sb = effective_subnet_ban_cfg(cfg);
     int threshold = v6 ? sb.threshold6 : sb.threshold;
     int has_sample = sample && sample->count && (v6 ? (sample->entries6 != NULL) : (sample->entries != NULL));
-    if (ranges_fd < 0 || shield_fd < 0 || !has_sample || !now ||
+    if (ranges_fd < 0 || !has_sample || !now ||
         threshold <= 0 || sb.block_time == 0 || sample->count < (u32)threshold)
         return 0;
+
+    if (shield_fd < 0)
+    {
+        if (stats_out) stats_out->guard_errors++;
+        return 0;
+    }
 
     // Collect /24 (IPv4) or /64 (IPv6) candidates reaching threshold.
     subnet_cand_t *cands = NULL;
@@ -2373,7 +2383,7 @@ int apply_auto_subnet_bans(int v6, int ranges_fd, int trusted_fd, int shield_fd,
                 {
                     size_t next_cap = cap ? cap * 2 : 16;
                     subnet_cand_t *grown = realloc(cands, next_cap * sizeof(*cands));
-                    if (!grown) { free(cands); return -ENOMEM; }
+                    if (!grown) goto nomem;
                     cands = grown;
                     cap = next_cap;
                 }
@@ -2402,7 +2412,7 @@ int apply_auto_subnet_bans(int v6, int ranges_fd, int trusted_fd, int shield_fd,
                 {
                     size_t next_cap = cap ? cap * 2 : 16;
                     subnet_cand_t *grown = realloc(cands, next_cap * sizeof(*cands));
-                    if (!grown) { free(cands); return -ENOMEM; }
+                    if (!grown) goto nomem;
                     cands = grown;
                     cap = next_cap;
                 }
@@ -2522,6 +2532,7 @@ int apply_auto_subnet_bans(int v6, int ranges_fd, int trusted_fd, int shield_fd,
         // Fail-safe: if trusted map walk errored, veto remaining candidates.
         if (walk_err && surviving)
         {
+            stats.guard_errors++;
             for (size_t i = 0; i < ncands; i++)
             {
                 if (!cands[i].vetoed) { cands[i].vetoed = 1; stats.vetoed++; surviving--; }
@@ -2558,6 +2569,7 @@ int apply_auto_subnet_bans(int v6, int ranges_fd, int trusted_fd, int shield_fd,
                     (sv.inbound.expires <= now || c->active >= (u32)threshold * 2)) continue;
             }
             else if (errno == ENOENT) continue;
+            else stats.guard_errors++;
             c->vetoed = 1;
             stats.vetoed++;
             surviving--;
@@ -2565,6 +2577,7 @@ int apply_auto_subnet_bans(int v6, int ranges_fd, int trusted_fd, int shield_fd,
         }
         if (walk_err && surviving)
         {
+            stats.guard_errors++;
             for (size_t i = 0; i < ncands; i++)
             {
                 if (!cands[i].vetoed) { cands[i].vetoed = 1; stats.vetoed++; surviving--; }
@@ -2579,10 +2592,12 @@ int apply_auto_subnet_bans(int v6, int ranges_fd, int trusted_fd, int shield_fd,
         ret = -EOVERFLOW;
 
     u64 half_ns = (u64)sb.block_time * NANO_TO_SEC / 2;
+    stats.unattempted = surviving;
     for (size_t i = 0; !ret && surviving && i < ncands; i++)
     {
         if (cands[i].vetoed) continue;
 
+        stats.unattempted--;
         // Avoid repeating writes/logs on every GC cycle while >= 50% TTL remains.
         u64 existing = 0;
         int was_exact = 0;
@@ -2629,7 +2644,6 @@ int apply_auto_subnet_bans(int v6, int ranges_fd, int trusted_fd, int shield_fd,
         }
         else
         {
-            if (rc == -ENOSPC || rc == -E2BIG) break;
             ret = rc;
             break;
         }
@@ -2649,7 +2663,7 @@ int apply_auto_subnet_bans(int v6, int ranges_fd, int trusted_fd, int shield_fd,
         {
             block_batch_t batch;
             int more = read_block_batch(block_fd, cursor, &batch);
-            if (more < 0) break;
+            if (more < 0) { stats.release_errors++; break; }
             for (u32 j = 0; j < batch.count; j++)
             {
                 u64 until = batch.deadlines[j];
@@ -2657,13 +2671,14 @@ int apply_auto_subnet_bans(int v6, int ranges_fd, int trusted_fd, int shield_fd,
                 const void *ip = v6 ? (const void *)&batch.keys.v6[j] : (const void *)&batch.keys.v4[j];
                 subnet_cand_t *c = find_subnet(cands, ncands, v6, ip);
                 if (!c || !c->installed) continue;
-                if (remove_covered_block(block_fd, guard_fd, ip, deadline) == 1)
+                if (remove_covered_block(block_fd, guard_fd, ip, deadline, &stats.release_errors))
                 {
                     c->released++;
                     stats.released++;
                 }
             }
             if (!more) break;
+            if (step + 1 == max_batches) stats.release_errors++;
             cursor = batch.next;
         }
     }
@@ -2683,7 +2698,15 @@ int apply_auto_subnet_bans(int v6, int ranges_fd, int trusted_fd, int shield_fd,
         }
     }
 
+    stats.error = ret;
     free(cands);
     if (stats_out) *stats_out = stats;
+    // Preserve the event count and historical full-map return contract.
+    if (ret == -ENOSPC || ret == -E2BIG) ret = 0;
     return nevents > 0 ? nevents : ret;
+
+nomem:
+    free(cands);
+    if (stats_out) stats_out->error = -ENOMEM;
+    return -ENOMEM;
 }

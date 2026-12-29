@@ -1799,7 +1799,7 @@ static void test_stats_runtime_and_rollup(void)
     mock_reason_delta[XDP_REASON_PASS_CLOSED_PORT] = 1;
     mock_cancelled++;
     stats_rollup_set_ranges_active(5);
-    stats_rollup_add_subnet_bans(2);
+    stats_rollup_add_subnet_bans(2, 0, 0);
     assert(!stats_rollup_flush(dfd, 3, -1, -1, possible_cpus, 0, 0, 1));
     memset(buf, 0, sizeof(buf));
     assert(read(jfd, buf, sizeof(buf) - 1) > 0);
@@ -1812,6 +1812,13 @@ static void test_stats_runtime_and_rollup(void)
     memset(buf, 0, sizeof(buf));
     assert(read(jfd, buf, sizeof(buf) - 1) > 0);
     assert(strstr(buf, " ranges_active=5 ") && !strstr(buf, " subnet_bans="));
+    // A failure-only window must flush even with no packet deltas.
+    stats_rollup_add_subnet_bans(0, 1, 0);
+    stats_rollup_add_subnet_bans(0, 1, 1);
+    assert(!stats_rollup_flush(dfd, 3, -1, -1, possible_cpus, 0, 0, 1));
+    memset(buf, 0, sizeof(buf));
+    assert(read(jfd, buf, sizeof(buf) - 1) > 0);
+    assert(strstr(buf, " subnet_full=2 subnet_error=1 ") && !strstr(buf, " subnet_bans="));
     stats_rollup_set_ranges_active(0);
 
     // Fill every list with wide counters and check the last rule and newline survive.
@@ -1823,6 +1830,7 @@ static void test_stats_runtime_and_rollup(void)
     assert(!stats_rollup_flush(dfd, 3, 5, 4, possible_cpus, 0, 0, 1));
     char wide[4096 + 33 * STATS_FILTER_TOP_N] = {0};
     assert(read(jfd, wide, sizeof(wide) - 1) > 0);
+    assert(!strstr(wide, " subnet_full=") && !strstr(wide, " subnet_error="));
     for (int r = 1; r < XDP_REASON_MAX; r++)
         assert(strstr(wide, xdp_reason_get_meta(r)->name));
     if (STATS_FILTER_TOP_N)
