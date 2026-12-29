@@ -2260,7 +2260,7 @@ static int confirm_subnet(int fd, const subnet_cand_t *c, const u8 *ips, size_t 
 }
 
 int apply_auto_subnet_bans(int v6, range_store_t *store, int trusted_fd, int shield_fd,
-                           int block_fd, int guard_fd, u32 policy_gen,
+                           int block_fd, int guard_fd, int policy_fd,
                            const config__t *cfg, void *addresses, u32 count,
                            u64 now, subnet_ban_event_t *events, int max_events,
                            subnet_ban_stats_t *stats_out)
@@ -2433,6 +2433,10 @@ int apply_auto_subnet_bans(int v6, range_store_t *store, int trusted_fd, int shi
         struct bpf_map_info info = {0};
         u32 ilen = sizeof(info);
         u64 limit = bpf_obj_get_info_by_fd(shield_fd, &info, &ilen) ? 0 : (u64)info.max_entries * 2;
+        // A failed generation read is not generation zero. Treat it like an
+        // incomplete shield walk. IPv6 only checks outbound expiry.
+        u32 zero = 0, policy_gen = 0;
+        if (!v6 && policy_fd >= 0 && bpf_map_lookup_elem(policy_fd, &zero, &policy_gen)) limit = 0;
         // Churn can restart get_next_key. Only ENOENT proves the walk finished.
         int walk_err = 1;
         union { u32 v4; u8 v6[16]; } prev_ip = {0}, cur_ip = {0};

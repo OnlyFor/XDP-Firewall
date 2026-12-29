@@ -513,6 +513,7 @@ static int prepare_policy(struct xdp_program *prog, policy_maps_t *m, const conf
     m->stats = prepare_map(prog, "map_stats", BPF_MAP_TYPE_PERCPU_ARRAY, sizeof(u32), sizeof(stats_t), 1);
     if (m->stats < 0) return -1;
     m->filter_stats = -1;
+    m->policy = -1;
     m->trusted[0] = -1;
     m->trusted[1] = -1;
 #ifdef ENABLE_FILTERS
@@ -1829,13 +1830,8 @@ int main(int argc, char *argv[])
                     maps.ranges_active[family] = rgc.active;
                 if (sample_ips[family] && gc[family].active <= gc[family].capacity)
                 {
-                    u32 cur_gen = 0;
-#ifdef ENABLE_FILTERS
-                    u32 zero = 0;
-                    if (maps.policy >= 0) bpf_map_lookup_elem(maps.policy, &zero, &cur_gen);
-#endif
                     int n = apply_auto_subnet_bans(family, &ranges, maps.trusted[family], map_allow_ip[family],
-                                                   maps.block[family], maps.guard[family], cur_gen,
+                                                   maps.block[family], maps.guard[family], maps.policy,
                                                    &cfg, sample_ips[family], (u32)gc[family].active, gc_now,
                                                    sb_events, (int)(sizeof(sb_events) / sizeof(*sb_events)),
                                                    &sb_stats);

@@ -15,7 +15,8 @@
 
 enum { LOCAL = 1, ENABLED, FLOW4, FLOW6, SHIELD, BLOCK, POLICY, SHIELD6, BLOCK6, RANGES, RANGES6, TRUSTED4, TRUSTED6, UDP4, UDP6, GUARD, GUARD6, UNCONN4, UNCONN6, ABUSE4, ABUSE6, SCAN4, SCAN6 };
 static u32 owner;
-static int guard_error;
+static int guard_error, policy_error;
+static u32 mock_generation;
 static unsigned char keys[MAX_MY_IPS + MAX_MY_IP6S][sizeof(lpm_trie_key6_t)];
 static u64 key_vals[MAX_MY_IPS + MAX_MY_IP6S];
 static int width, capacity, count, fail_at;
@@ -284,7 +285,12 @@ int bpf_map_lookup_elem(int fd, const void *key, void *value)
         *(u32 *)value = enabled;
         return 0;
     }
-    if (fd == POLICY) { *(u32 *)value = 0; return 0; }
+    if (fd == POLICY)
+    {
+        if (policy_error) return fail(EIO);
+        *(u32 *)value = mock_generation;
+        return 0;
+    }
     if (fd == UDP4 || fd == UDP6)
     {
         if (udp_error) return fail(udp_error);
@@ -1024,7 +1030,7 @@ static void test_subnet_search(void)
     make_test_range_store(&store, 0, tmpl);
     subnet_ban_stats_t stats;
     subnet_ban_event_t events[2];
-    assert(apply_auto_subnet_bans(0, &store, -1, SHIELD, BLOCK, GUARD, 0, &cfg, entries, pos, now, events, 2, &stats) == 2);
+    assert(apply_auto_subnet_bans(0, &store, -1, SHIELD, BLOCK, GUARD, POLICY, &cfg, entries, pos, now, events, 2, &stats) == 2);
     assert(stats.installed == 38 && stats.vetoed == 3 && stats.released == 1);
     assert(events[0].released == 1 && mock_block4[3].deleted);
     assert(!stats.error && !stats.unattempted && !stats.guard_errors && !stats.release_errors);
@@ -1038,7 +1044,7 @@ static void test_subnet_search(void)
         store.capacity[0] = 3;
         mock_block4[3].deleted = 0;
         guard_error = i ? EIO : 0;
-        assert(apply_auto_subnet_bans(0, &store, -1, SHIELD, BLOCK, GUARD, 0, &cfg, entries, pos, now, events, 2, &stats) == 2);
+        assert(apply_auto_subnet_bans(0, &store, -1, SHIELD, BLOCK, GUARD, POLICY, &cfg, entries, pos, now, events, 2, &stats) == 2);
         assert(stats.installed == 3 && stats.added == 3 && stats.error == -ENOSPC);
         assert(stats.unattempted == 34 && stats.vetoed == 3 && !stats.skipped);
         assert(stats.release_errors == i && stats.released == !i);
@@ -1051,7 +1057,7 @@ static void test_subnet_search(void)
     mock_block4[3].deleted = 0;
     fail_at = 4;
     fail_errno = EIO;
-    assert(apply_auto_subnet_bans(0, &store, -1, SHIELD, BLOCK, GUARD, 0, &cfg, entries, pos, now, events, 2, &stats) == -EIO);
+    assert(apply_auto_subnet_bans(0, &store, -1, SHIELD, BLOCK, GUARD, POLICY, &cfg, entries, pos, now, events, 2, &stats) == -EIO);
     assert(!stats.installed && !stats.released && !mock_block4[3].deleted && stats.error == -EIO);
     fail_at = 0;
     // Lookup error during guard check aborts without installing.
@@ -1059,7 +1065,7 @@ static void test_subnet_search(void)
     count = 0;
     make_test_range_store(&store, 0, tmpl);
     range_lookup_error = 1;
-    assert(apply_auto_subnet_bans(0, &store, -1, SHIELD, BLOCK, GUARD, 0, &cfg, entries, pos, now, events, 2, &stats) == -EIO);
+    assert(apply_auto_subnet_bans(0, &store, -1, SHIELD, BLOCK, GUARD, POLICY, &cfg, entries, pos, now, events, 2, &stats) == -EIO);
     assert(!stats.installed && stats.error == -EIO && stats.unattempted == 37);
     range_lookup_error = 0;
     fail_errno = EPERM;
@@ -1135,27 +1141,34 @@ static void test_auto_subnet_bans(void)
     make_test_range_store(&store, 0, tmpl);
     subnet_ban_event_t events[8];
     subnet_ban_stats_t stats = {0};
+    policy_error = 1;
+    assert(!apply_auto_subnet_bans(0, &store, TRUSTED4, SHIELD, BLOCK, GUARD, POLICY, &cfg, entries, pos, now, events, 8, &stats));
+    assert(!stats.installed && !stats.released && stats.vetoed == 11 && stats.guard_errors == 1);
+    policy_error = 0;
+    mock_generation = 1;
     // A restarted walk never reaches ENOENT. No prefix is safe to escalate.
     restart_shield_walk = 1;
-    assert(!apply_auto_subnet_bans(0, &store, TRUSTED4, SHIELD, BLOCK, GUARD, 1, &cfg, entries, pos, now, events, 8, &stats));
+    assert(!apply_auto_subnet_bans(0, &store, TRUSTED4, SHIELD, BLOCK, GUARD, POLICY, &cfg, entries, pos, now, events, 8, &stats));
     assert(!stats.installed && !stats.released && stats.vetoed == 11 && stats.guard_errors == 1);
     restart_shield_walk = 0;
     // 31 live with an inbound shield cannot fall back to the ordinary threshold of 16.
     int last = mock_block4_cnt - 1;
     assert(mock_block4[last].ip == inet_addr("198.46.137.32"));
     mock_block4[last].until = now - 1;
-    assert(apply_auto_subnet_bans(0, &store, TRUSTED4, SHIELD, BLOCK, -1, 1, &cfg, entries, pos, now, events, 8, &stats) == 2);
+    assert(apply_auto_subnet_bans(0, &store, TRUSTED4, SHIELD, BLOCK, -1, POLICY, &cfg, entries, pos, now, events, 8, &stats) == 2);
     assert(stats.vetoed == 8 && !stats.guard_errors);
+    mock_generation = 2;
     // Stale-generation inbound shields (policy_gen=2 != shield.generation=1) do not double /24 threshold.
     destroy_test_range_store(&store, tmpl);
     count = 1;
     make_test_range_store(&store, 0, tmpl);
-    assert(apply_auto_subnet_bans(0, &store, TRUSTED4, SHIELD, BLOCK, -1, 2, &cfg, entries, pos, now, events, 8, &stats) == 4);
+    assert(apply_auto_subnet_bans(0, &store, TRUSTED4, SHIELD, BLOCK, -1, POLICY, &cfg, entries, pos, now, events, 8, &stats) == 4);
     destroy_test_range_store(&store, tmpl);
+    mock_generation = 1;
     count = 1; // Keep the permanent parent.
     make_test_range_store(&store, 0, tmpl);
     mock_block4[last].until = 0;
-    int nev = apply_auto_subnet_bans(0, &store, TRUSTED4, SHIELD, BLOCK, GUARD, 1, &cfg, entries, pos, now, events, 8, &stats);
+    int nev = apply_auto_subnet_bans(0, &store, TRUSTED4, SHIELD, BLOCK, GUARD, POLICY, &cfg, entries, pos, now, events, 8, &stats);
     assert(nev == 3);
     assert(stats.installed == 3 && stats.added == 3);
     assert(stats.skipped == 1);
@@ -1168,7 +1181,7 @@ static void test_auto_subnet_bans(void)
     assert(mock_block4[3].deleted == 1 && mock_block4[4].deleted == 0 && owner == 0);
 
     // Anti-churn: re-running 60s later skips all 3 because >= 50% TTL remains.
-    nev = apply_auto_subnet_bans(0, &store, TRUSTED4, SHIELD, BLOCK, GUARD, 1, &cfg, entries, pos, now + 60 * NANO_TO_SEC, events, 8, &stats);
+    nev = apply_auto_subnet_bans(0, &store, TRUSTED4, SHIELD, BLOCK, GUARD, POLICY, &cfg, entries, pos, now + 60 * NANO_TO_SEC, events, 8, &stats);
     assert(nev == 0 && stats.installed == 0 && stats.skipped == 4 && stats.vetoed == 7 && stats.released == 0);
 
     // Upgrade short manual temporary ban (< 50% TTL remaining) on 203.0.114.0/24.
@@ -1180,15 +1193,15 @@ static void test_auto_subnet_bans(void)
     free_ranges(rtx);
     int idx = key_index(&k203.v4);
     assert(idx >= 0);
-    nev = apply_auto_subnet_bans(0, &store, TRUSTED4, SHIELD, BLOCK, GUARD, 1, &cfg, entries, pos, now, events, 8, &stats);
+    nev = apply_auto_subnet_bans(0, &store, TRUSTED4, SHIELD, BLOCK, GUARD, POLICY, &cfg, entries, pos, now, events, 8, &stats);
     assert(!nev && stats.vetoed == 8 && !stats.guard_errors); // Released .1 is missing.
     mock_block4[0].deleted = 0;
-    nev = apply_auto_subnet_bans(0, &store, TRUSTED4, SHIELD, BLOCK, GUARD, 1, &cfg, entries, pos, now, events, 8, &stats);
+    nev = apply_auto_subnet_bans(0, &store, TRUSTED4, SHIELD, BLOCK, GUARD, POLICY, &cfg, entries, pos, now, events, 8, &stats);
     assert(nev == 1 && stats.installed == 1 && stats.added == 0 && key_vals[idx] == now + 518400ULL * NANO_TO_SEC);
 
     // Disabled config does nothing.
     cfg.auto_subnet_ban_threshold = 0;
-    nev = apply_auto_subnet_bans(0, &store, TRUSTED4, SHIELD, BLOCK, GUARD, 1, &cfg, entries, pos, now, events, 8, &stats);
+    nev = apply_auto_subnet_bans(0, &store, TRUSTED4, SHIELD, BLOCK, GUARD, POLICY, &cfg, entries, pos, now, events, 8, &stats);
     assert(nev == 0 && stats.installed == 0 && stats.skipped == 0 && stats.vetoed == 0 && stats.released == 0);
 
     // Auto-escalated /24 covered by a longer temporary /23 stays hidden in LPM,
@@ -1204,7 +1217,7 @@ static void test_auto_subnet_bans(void)
     free_ranges(rtx);
     mock_block4[0].deleted = 0;
     mock_block4[3].deleted = 0;
-    nev = apply_auto_subnet_bans(0, &store, TRUSTED4, SHIELD, BLOCK, GUARD, 1, &cfg, entries, pos, now, events, 8, &stats);
+    nev = apply_auto_subnet_bans(0, &store, TRUSTED4, SHIELD, BLOCK, GUARD, POLICY, &cfg, entries, pos, now, events, 8, &stats);
     assert(nev == 3 && stats.installed == 3 && stats.added == 3 && mock_block4[0].deleted == 1);
     assert(key_index(&k23.v4) >= 0 && key_index(&k203.v4) < 0); // /24 hidden under longer /23
     assert(!begin_ranges(&store, &rtx));
@@ -1264,13 +1277,15 @@ static void test_auto_subnet_bans6(void)
     make_test_range_store(&store, 1, tmpl);
     subnet_ban_event_t events[4];
     subnet_ban_stats_t stats = {0};
-    assert(!apply_auto_subnet_bans(1, &store, TRUSTED6, -1, BLOCK6, -1, 0, &cfg, entries6, pos, now, events, 4, &stats));
+    assert(!apply_auto_subnet_bans(1, &store, TRUSTED6, -1, BLOCK6, -1, POLICY, &cfg, entries6, pos, now, events, 4, &stats));
     block_error = EIO;
-    assert(!apply_auto_subnet_bans(1, &store, TRUSTED6, SHIELD6, BLOCK6, -1, 0, &cfg, entries6, pos, now, events, 4, &stats));
+    assert(!apply_auto_subnet_bans(1, &store, TRUSTED6, SHIELD6, BLOCK6, -1, POLICY, &cfg, entries6, pos, now, events, 4, &stats));
     assert(stats.guard_errors == 1 && stats.vetoed == 4 && !count);
     block_error = 0;
     confirm_reads = 0;
-    int nev = apply_auto_subnet_bans(1, &store, TRUSTED6, SHIELD6, BLOCK6, -1, 0, &cfg, entries6, pos, now, events, 4, &stats);
+    policy_error = 1; // IPv6 ignores inbound generation even if the policy lookup would fail.
+    int nev = apply_auto_subnet_bans(1, &store, TRUSTED6, SHIELD6, BLOCK6, -1, POLICY, &cfg, entries6, pos, now, events, 4, &stats);
+    policy_error = 0;
     assert(nev == 1 && stats.installed == 1 && stats.added == 1 && stats.vetoed == 3);
     assert(events[0].v6 == 1 && events[0].active == 4 && events[0].block_time == 518400);
     char cidr[64];
@@ -1281,10 +1296,10 @@ static void test_auto_subnet_bans6(void)
     make_test_range_store(&store, 1, tmpl);
     cfg.abuse_profile = 3;
     struct in6_addr check[] = {mock_block6[0], mock_block6[1], mock_block6[0], mock_block6[2], mock_block6[3]};
-    assert(!apply_auto_subnet_bans(1, &store, TRUSTED6, SHIELD6, BLOCK6, -1, 0, &cfg, check, 3, now, events, 4, &stats));
+    assert(!apply_auto_subnet_bans(1, &store, TRUSTED6, SHIELD6, BLOCK6, -1, POLICY, &cfg, check, 3, now, events, 4, &stats));
     assert(!stats.guard_errors && stats.vetoed == 1);
     confirm_reads = 0;
-    assert(apply_auto_subnet_bans(1, &store, TRUSTED6, SHIELD6, BLOCK6, -1, 0, &cfg, check, 5, now, events, 4, &stats) == 1);
+    assert(apply_auto_subnet_bans(1, &store, TRUSTED6, SHIELD6, BLOCK6, -1, POLICY, &cfg, check, 5, now, events, 4, &stats) == 1);
     assert(confirm_reads == 3);
     destroy_test_range_store(&store, tmpl);
     count = 0;
@@ -1296,9 +1311,9 @@ static void test_auto_subnet_bans6(void)
     fill_prefix6_sample(entries6, &pos, "2604:a880:400:d1::", 3);
     memcpy(mock_block6, entries6, pos * sizeof(*entries6));
     mock_block6_cnt = 3;
-    assert(apply_auto_subnet_bans(1, &store, TRUSTED6, SHIELD6, BLOCK6, -1, 0, &cfg, entries6, pos, now, events, 4, &stats) == 1);
+    assert(apply_auto_subnet_bans(1, &store, TRUSTED6, SHIELD6, BLOCK6, -1, POLICY, &cfg, entries6, pos, now, events, 4, &stats) == 1);
     confirm_reads = 0;
-    assert(!apply_auto_subnet_bans(1, &store, TRUSTED6, SHIELD6, BLOCK6, -1, 0, &cfg, entries6, pos, now, events, 4, &stats));
+    assert(!apply_auto_subnet_bans(1, &store, TRUSTED6, SHIELD6, BLOCK6, -1, POLICY, &cfg, entries6, pos, now, events, 4, &stats));
     assert(stats.skipped == 1 && !confirm_reads);
     destroy_test_range_store(&store, tmpl);
     inbound6 = mock_block6_cnt = 0;
