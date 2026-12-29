@@ -37,9 +37,9 @@ prog.c IPv4/IPv6 GC → collect_block_batch_sample → apply_auto_subnet_bans �
                                                                           → stage_range → commit_ranges → apply_ranges → sync_range_maps
                                                                           → remove_covered_block  (map_block* cleanup)
 CLI temp range (full tx) → edit_pinned_range → pinned_ranges → recover_ranges → edit_range → load_ranges → stage_range → commit_ranges → apply_ranges → sync_range_maps
-Static reload pre-check  → prepare_static_ranges → recover_ranges → read_range_snapshot (+ candidate static) → project_tx → mark_ranges (mode 0/1 no-sidecar returns early)
+Static reload pre-check  → prepare_static_ranges → recover_ranges → read_range_snapshot (mode 0/1 no-sidecar returns early; otherwise + candidate static → project_tx → mark_ranges)
 Full snapshot load       → load_ranges → read_range_snapshot → scan_ranges → project_tx → project_ranges
-Startup restore          → restore_ranges    → load_ranges   → project_ranges → sync_range_maps
+Startup restore          → restore_ranges    → load_ranges   → sync_range_maps
 Interrupted recover      → recover_ranges    → load_ranges   → apply_ranges   → sync_range_maps
 ```
 
@@ -130,7 +130,7 @@ Bounded CAS attempts can finish without updating under contention. The two `xdp_
 
 #### Compiler barriers (`barrier_var`) and live-range control
 
-Within `ENABLE_FILTERS`, Stage 7 contains six `barrier_var()` source sites outside the rule loop for `l4_meta` and `rule.bank` (plus two entry pointer barriers on `tcph` and `udph` under `ENABLE_ALLOW_CACHE || ENABLE_OUTBOUND_BYPASS`, for 8 Stage 7 source sites total; after mutually exclusive loop preprocessing, a single build retains 6 sites under default `USE_BPF_FOR`, 7 under `bpf_loop` [`ENABLE_FILTERS && USE_NEW_LOOP && !USE_BPF_FOR`], or 5 under plain bounded loops; `src/xdp/` has 16 source sites total: 4 pre-Stage 7 in `prog.c`, 2 in `prefilter.h`, 8 in Stage 7, and 2 in the shared auto-ban slow path `block.h`). `barrier_var()` is purely a compiler-level constraint—it provides no CPU memory ordering, mutual exclusion, or atomicity, and sits outside the rule loop so it adds no per-rule work:
+Within `ENABLE_FILTERS`, Stage 7 contains six `barrier_var()` source sites outside the rule loop for `l4_meta` and `rule.bank` (plus two entry pointer barriers on `tcph` and `udph` under `ENABLE_ALLOW_CACHE || ENABLE_OUTBOUND_BYPASS`, for 8 Stage 7 source sites total; with other features at defaults, mutually exclusive loop preprocessing retains 6 sites under default `USE_BPF_FOR`, 7 under `bpf_loop` [`ENABLE_FILTERS && USE_NEW_LOOP && !USE_BPF_FOR`], or 5 under plain bounded loops; `src/xdp/` has 16 source sites total: 4 pre-Stage 7 in `prog.c`, 2 in `prefilter.h`, 8 in Stage 7, and 2 in the shared auto-ban slow path `block.h`). `barrier_var()` is purely a compiler-level constraint—it provides no CPU memory ordering, mutual exclusion, or atomicity, and sits outside the rule loop so it adds no per-rule work:
 
 | Site | Variable | Purpose |
 |---|---|---|
@@ -195,7 +195,7 @@ For `bpf_for` + Shared, the deepest raw frames are:
 | `bpf_loop` / Shared | 368 B | 464 B | 368 B | 464 B |
 | `bpf_loop` / Per-CPU | 368 B | 464 B | 360 B | 448 B |
 
-*(In this environment, `bpf_loop` + Per-CPU shrinks further on `v4` (`360 B` main frame / `448 B` peak stack vs `368 B` / `464 B` on `v3`), leaving 64 B headroom.)*
+*(In this environment, `bpf_loop` + Per-CPU shrinks further on `v4` (`360 B` main frame / `448 B` peak stack, leaving `64 B` headroom) vs `v3` (`368 B` / `464 B`, leaving `48 B` headroom).)*
 
 When adding new data-plane code, avoid adding large stack locals to `xdp_prog_main` or nesting new `__noinline` calls under `block_src6_with_log`, and always re-verify with `sudo make check-verifier` on the target kernel.
 

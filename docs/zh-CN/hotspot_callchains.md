@@ -37,9 +37,9 @@ prog.c IPv4/IPv6 GC → collect_block_batch_sample → apply_auto_subnet_bans �
                                                                           → stage_range → commit_ranges → apply_ranges → sync_range_maps
                                                                           → remove_covered_block  (释放 map_block*)
 CLI 临时网段（完整事务）→ edit_pinned_range → pinned_ranges → recover_ranges → edit_range → load_ranges → stage_range → commit_ranges → apply_ranges → sync_range_maps
-静态热重载预检          → prepare_static_ranges → recover_ranges → read_range_snapshot（叠加候选静态配置）→ project_tx → mark_ranges（模式 0/1 无 sidecar 直接结束）
+静态热重载预检          → prepare_static_ranges → recover_ranges → read_range_snapshot（模式 0/1 无 sidecar 直接返回；否则叠加候选静态配置 → project_tx → mark_ranges）
 完整快照加载            → load_ranges → read_range_snapshot → scan_ranges → project_tx → project_ranges
-启动恢复                → restore_ranges    → load_ranges   → project_ranges → sync_range_maps
+启动恢复                → restore_ranges    → load_ranges   → sync_range_maps
 中断恢复                → recover_ranges    → load_ranges   → apply_ranges   → sync_range_maps
 ```
 
@@ -130,7 +130,7 @@ CLI 临时网段（完整事务）→ edit_pinned_range → pinned_ranges → re
 
 #### 编译器屏障（`barrier_var`）与生命周期控制
 
-在 `ENABLE_FILTERS` 内，Stage 7 在规则循环外部为 `l4_meta` 与 `rule.bank` 放置了六处 `barrier_var()` 源码位置（另加上入口处受 `ENABLE_ALLOW_CACHE || ENABLE_OUTBOUND_BYPASS` 控制的 `tcph`/`udph` 两处指针屏障，Stage 7 全部源码位置共 8 处；按互斥循环条件编译后，单一构建在默认 `USE_BPF_FOR` 下保留 6 处、`bpf_loop`［`ENABLE_FILTERS && USE_NEW_LOOP && !USE_BPF_FOR`］下保留 7 处、普通有限循环下保留 5 处；`src/xdp/` 全部源码位置共 16 处：主入口前置处理 4 处、`prefilter.h` 2 处、Stage 7 主流程 8 处、共享自动封禁慢路径 `block.h` 2 处）。`barrier_var()` 纯属编译器层面约束——不提供 CPU 内存序、互斥或原子性保证，且均位于规则循环外部，不产生逐规则屏障开销：
+在 `ENABLE_FILTERS` 内，Stage 7 在规则循环外部为 `l4_meta` 与 `rule.bank` 放置了六处 `barrier_var()` 源码位置（另加上入口处受 `ENABLE_ALLOW_CACHE || ENABLE_OUTBOUND_BYPASS` 控制的 `tcph`/`udph` 两处指针屏障，Stage 7 全部源码位置共 8 处；在其余功能保持默认开启时，按互斥循环条件编译后单一构建在默认 `USE_BPF_FOR` 下保留 6 处、`bpf_loop`［`ENABLE_FILTERS && USE_NEW_LOOP && !USE_BPF_FOR`］下保留 7 处、普通有限循环下保留 5 处；`src/xdp/` 全部源码位置共 16 处：主入口前置处理 4 处、`prefilter.h` 2 处、Stage 7 主流程 8 处、共享自动封禁慢路径 `block.h` 2 处）。`barrier_var()` 纯属编译器层面约束——不提供 CPU 内存序、互斥或原子性保证，且均位于规则循环外部，不产生逐规则屏障开销：
 
 | 位置 | 对象 | 目的 |
 |---|---|---|
@@ -195,7 +195,7 @@ CLI 临时网段（完整事务）→ edit_pinned_range → pinned_ranges → re
 | `bpf_loop` / Shared | 368 B | 464 B | 368 B | 464 B |
 | `bpf_loop` / Per-CPU | 368 B | 464 B | 360 B | 448 B |
 
-*（该环境下 `bpf_loop` + Per-CPU 在 `v4` 上进一步收紧至 `360 B` 主帧 / `448 B` 最大栈，`v3` 为 `368 B` / `464 B`，余量达 64 B。）*
+*（该环境下 `bpf_loop` + Per-CPU 在 `v4` 上进一步收紧至 `360 B` 主帧 / `448 B` 最大栈、余量 `64 B`，`v3` 为 `368 B` / `464 B`、余量 `48 B`。）*
 
 后续新增或修改数据面代码时，避免在 `xdp_prog_main` 新增较大的栈局部变量，也不要在 `block_src6_with_log` 下再嵌套新的 `__noinline` 子程序；凡涉及栈布局变动，均应在目标内核运行 `sudo make check-verifier` 验证。
 
