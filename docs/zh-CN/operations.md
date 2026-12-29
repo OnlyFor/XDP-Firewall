@@ -162,7 +162,7 @@ sudo xdpfw-del -m 2 -v -d 2001:db8::5
 
 ### 静态 IPv4/IPv6 源网段拦截（模式 1）
 
-默认通过 `src/common/config.h` 中的 `#define ENABLE_IP_RANGE_DROP` 开启。Stage 2 会在白名单、缓存、护盾和出站豁免**之前**检查 `map_range_drop` / `map_range_drop6`——**切勿加入你的管理 IP 或 `0.0.0.0/0`、`::/0`**。
+默认通过 `src/common/config.h` 中的 `#define ENABLE_IP_RANGE_DROP` 开启。Stage 2 会在白名单、缓存、护盾和出站豁免**之前**检查 `map_range_drop` / `map_range_drop6`——**切勿加入你的管理 IP 或 `0.0.0.0/0`、`::/0`**。由于 Stage 7 `DROP` 规则管不到本机主动出站的回包，且 `map_block` 在泛洪冲刷下可能发生 LRU 淘汰，高价值或需要强制阻断的永久单 IP 拉黑推荐使用模式 1 写入 `/32` 或 `/128`（非 LRU 树）。
 
 ```bash
 sudo xdpfw-add -m 1 -d 203.0.113.0/24 -s

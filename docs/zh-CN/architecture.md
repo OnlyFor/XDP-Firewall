@@ -197,7 +197,7 @@ Stage 4 将回显与错误/PMTUD 的全局预算分开。Stage 7 执行动态规
 
 * **被动握手退分（`BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB`）**：内核完成三次握手后最多退还 `2` 分（1 次待退 SYN 积分；IPv4-mapped IPv6 对端记入 IPv4 积分表），保持畸形/孤儿分、计分窗口与 SYN 冷却不变，且永不借此授予流缓存或 IP 护盾。在 `src/common/config.h` 中将 `ABUSE_WEIGHT_HALF_SYN` 设为 `0` 仅关闭半连接计分，不影响其余 `sock_ops` 功能。
 * **被动连接关闭（`BPF_SOCK_OPS_STATE_CB` → `BPF_TCP_CLOSE`）** — 默认对 `bytes_received == 0` 或 `bytes_acked <= 16` 的连接按源每 2s 最多记 `+2` 分。有实际收发时最多退还 2 分待退断连积分。达到阈值时，回调吊销入站信任和 `udp_id`。后续符合条件的报文到达 Stage 7.5A 且积分仍达标时才可能写入封禁表。
-  * 短回复和健康检查也可能满足条件。回调无法识别具体应用层拒绝原因。设 `ABUSE_EMPTY_CONN_MAX_ACKED=0` 仅统计零接收断连，或设 `ABUSE_WEIGHT_EMPTY_CONN=0` 关闭断连计分。`bytes_received` 表示本机 socket 收到的数据量，`bytes_acked` 表示本机发出且已被对端确认的数据量。即使客户端发来请求，连接仍可能满足短回复条件。调参前应核对正常响应大小和探测行为。
+  * 短回复和健康检查也可能满足条件。回调无法识别具体应用层拒绝原因。设 `ABUSE_EMPTY_CONN_MAX_ACKED=0` 仅统计零接收断连，或设 `ABUSE_WEIGHT_EMPTY_CONN=0` 关闭断连计分。`bytes_received` 表示本机 socket 收到的数据量，`bytes_acked` 表示本机发出且已被对端确认的数据量。即使客户端发来请求，连接仍可能满足短回复条件。调参前应核对正常响应大小和探测行为。对于建连后不发数据也不主动关闭的 L7 占坑攻击（Slowloris），在服务端超时踢出前不会触发 `BPF_TCP_CLOSE`，应由应用层（如 Nginx/Caddy 的 `client_header_timeout` 与单 IP 并发连接限制）负责兜底。
 * **主动出站护盾预热（`BPF_SOCK_OPS_ACTIVE_ESTABLISHED_CB`）**：本机主动建连成功时顺手刷新对端 `outbound` 护盾。
 
 异常积分不逐点打日志，每个包仅对应一个最终判决（例如在默认 `balanced` 档位下，来自可计分新源在同一窗口内的 4 个非法 QUIC 包，前 3 个在 UDP 层记 `QUIC_INVALID`，第 4 个成功升级封禁时在 FILTER 层记 `ABUSE_STRIKE`；写入失败则在当前积分窗口仍有效且满阈值期间（`now <= expire`）进入至少 250 ms、受毫秒量化影响小于 251 ms 的退避并记 `ABUSE_STRIKE_FAILED`）。

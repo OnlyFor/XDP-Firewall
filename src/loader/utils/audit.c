@@ -1674,6 +1674,10 @@ int audit_filters(const config__t *cfg, u8 *dead)
     // config index so pruning cannot renumber logs or alter rule priority.
     int limit = dead ? MAX_FILTERS : cfg->filters_cnt;
     int live_rules = 0;
+#ifdef ENABLE_ALLOW_CACHE
+    int seen_rate_drop = 0;
+    int cached_allow_no_rate_drop = 0;
+#endif
     for (int i = 0; i < limit; i++)
     {
         const char *dead_reason = NULL;
@@ -1689,6 +1693,12 @@ int audit_filters(const config__t *cfg, u8 *dead)
             live_rules++;
             // Report candidates only. Prefix precedence is resolved at publication.
             const filter_rule_cfg_t *f = &cfg->filters[i];
+#ifdef ENABLE_ALLOW_CACHE
+            if (f->action == 0 && filter_has_rate_cond(f))
+                seen_rate_drop = 1;
+            else if (f->action == 1 && f->allow_time > 0 && !f->ip.src_ip && !f->ip.src_ip6 && !seen_rate_drop)
+                cached_allow_no_rate_drop = 1;
+#endif
             if (!dead && f->action == 1 && !filter_has_rate_cond(f) && (f->ip.src_ip || f->ip.src_ip6))
             {
                 ip_range_t r = parse_ip_range(f->ip.src_ip);
@@ -1758,6 +1768,14 @@ int audit_filters(const config__t *cfg, u8 *dead)
         audit_info("All enabled Stage 7 filter rules are dead and will be skipped at load time; "
                    "all traffic passing prefilters will default to PASS.");
     }
+#ifdef ENABLE_ALLOW_CACHE
+    if (cached_allow_no_rate_drop)
+    {
+        audit_info("Cached ALLOW rule(s) (allow_time > 0) have no preceding rate-limit DROP rule. "
+                   "ALLOW_CACHE_MAX_* only evicts flows back to Stage 7 and does not drop traffic; "
+                   "add a flow_bps/ip_bps DROP rule ahead of ALLOW if you need post-handshake flood limits.");
+    }
+#endif
 #if defined(ENABLE_ABUSE_HALF_SYN) && defined(ENABLE_QUIC_PREFILTER)
     for (size_t j = 0; j < sizeof(quic) / sizeof(*quic); j++)
     {

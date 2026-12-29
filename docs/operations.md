@@ -162,7 +162,7 @@ sudo xdpfw-del -m 2 -v -d 2001:db8::5
 
 ### Static IPv4/IPv6 Source Denies (Mode 1)
 
-Enabled by default via `#define ENABLE_IP_RANGE_DROP` in `src/common/config.h`. Stage 2 checks `map_range_drop` / `map_range_drop6` before allowlists, caches, shields, and outbound bypass—never add your management IP or `0.0.0.0/0` / `::/0`.
+Enabled by default via `#define ENABLE_IP_RANGE_DROP` in `src/common/config.h`. Stage 2 checks `map_range_drop` / `map_range_drop6` before allowlists, caches, shields, and outbound bypass—never add your management IP or `0.0.0.0/0` / `::/0`. Because Stage 7 `DROP` rules do not override outbound bypass replies and `map_block` is LRU-evictable under flood churn, use Mode 1 with `/32` or `/128` for mandatory, LRU-proof permanent single-IP denies.
 
 ```bash
 sudo xdpfw-add -m 1 -d 203.0.113.0/24 -s
