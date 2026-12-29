@@ -240,6 +240,43 @@ With `ENABLE_IP_RANGE_DROP` enabled and `auto_subnet_ban_threshold` / `auto_subn
 
 Permanent parent prefixes (`val == 0`) and existing temporary `/24` entries with at least 50% of `auto_subnet_ban_time` remaining are skipped without extending or re-logging, preventing per-GC log churn.
 
+```text
+Single-IP & IPv4 /24 Escalation / Decay Lifecycle
+────────────────────────────────────────────────────────────────────────────────
+[1. Single-IP Auto-Ban (XDP)]
+  JUNK / PORT_SCAN / ABUSE / SYN_RL / QUIC_RL
+    ├──► map_block[ip] = now + escalated_TTL (capped at max_hours: 6h / 72h / 168h)
+    └──► map_abuse[ip].ban_hist = (next_level, end_tick)
+           │
+           ├── Repeat offense before quiet decay ──► level++ (×2 or ×4 up to max_hours)
+           └── Quiet after end_tick (every decay_hours: 12h / 24h) ──► level-- (down to 0)
+                                 │
+                                 ▼
+[2. /24 Density Escalation (Userspace IPv4 GC, every ~60s idle)]
+  Same /24 has >= threshold active bans (relaxed 24 / balanced 16 / strict 10)
+    ├── Hit any of 4 guardrails (non-blockable / my_ips / trusted / active shield)?
+    │     └── YES ──► Veto (keep individual map_block entries only)
+    └── NO  ──► map_range_drop[/24] = now + 2×max_hours (12h / 6d / 14d)
+                ├── Release covered temp map_block[ip] (0 < until <= subnet_deadline)
+                ├── Preserve permanent (until == 0) & longer manual map_block entries
+                └── Keep map_abuse[ip].ban_hist untouched (decays naturally over time)
+                                 │
+                                 ▼
+[3. /24 Active Window (Stage 2 Short-Circuit)]
+  All packets from /24 ──► Stage 2 XDP_DROP [IP_RANGE] (0 slow-path / map_block churn)
+                                 │
+                    now > subnet_deadline (GC sweeps /24)
+                                 ▼
+[4. /24 Expiry & De-escalation]
+  ├── Subnet stopped scanning (or reassigned to benign tenant)
+  │     └── Normal traffic passes; ban_hist continues decaying ──► automatic self-healing
+  └── Persistent scanner farm resumes
+        ├── High-level IPs may retain residual ban_hist level (e.g. relaxed 12h = -1 step;
+        │   balanced level-4 IP with 72h end_tick after 144h = -3 steps → starts at level 1)
+        └── Even if all IPs decayed to level 0, any N >= threshold IPs re-triggering
+            single-IP bans are re-escalated to /24 on the very next GC round (~60s)
+```
+
 ### Statistics Accounting
 
 Cumulative logs include the entries restored at startup. For example, `Bans (total) total=160 restored=128 applied=32 cancelled=2` reports 128 restored entries plus 32 successful automatic ban writes since startup. The total counts both new bans and extensions; expiry and removal do not decrease it, so it does not represent the current active ban count.
