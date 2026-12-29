@@ -604,11 +604,11 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
                         └── score >= threshold ──► clear inbound.expires + (#ifdef ENABLE_ALLOW_CACHE: revoke_udp_admission())
 ```
 
-## 用户态 GC · 单 IP 与 IPv4 `/24` 封禁生命周期
+## 用户态 GC · 单 IP 与 `/24` / `/64` 封禁生命周期
 
 [block.h](../../src/xdp/utils/block.h) · [prog.c](../../src/loader/prog.c) · [xdp.c](../../src/loader/utils/xdp.c)
 
-单 IP 阶梯（`map_abuse.ban_hist`，XDP 数据面）与 `/24` 网段升级（`map_range_drop`，用户态 GC）为两条解耦的执行流，网段聚合不引入任何 BPF 数据面开销。XDP 侧将 `(next_level, end_tick)` 以 10 分钟为刻度打包在 `ban_hist` 中，不在后台定时递减，而是在下次违规时按“距上次封禁到期后的静默时长”惰性结算衰减。用户态侧在完整 IPv4 GC 扫表发现同一 `/24` 活跃封禁数达到阈值且通过四重安全护栏后，写入 `2×max_hours` 临时 `/24`、在 `map_ban_guard` 保护下释放被覆盖的临时单 IP，并保留 `ban_hist` 随时间自然衰减，使停扫或转手的网段在到期后自动无感自愈。
+单 IP 阶梯（`map_abuse*.ban_hist`，XDP 数据面）与双栈 IPv4 `/24` / IPv6 `/64` 网段升级（`map_range_drop*`，用户态 GC）为两条解耦的执行流，网段聚合不引入任何 BPF 数据面开销。XDP 侧将 `(next_level, end_tick)` 以 10 分钟为刻度打包在 `ban_hist` 中，不在后台定时递减，而是在下次违规时按“距上次封禁到期后的静默时长”惰性结算衰减。用户态侧在完整 IPv4/IPv6 GC 扫表发现同一 `/24` 或 `/64` 活跃封禁数达到阈值且通过四重安全护栏后，写入 `2×max_hours` 临时网段、在 `map_ban_guard*` 保护下释放被覆盖的临时单 IP，并保留 `ban_hist` 随时间自然衰减，使停扫或转手的网段在到期后自动无感自愈。
 
 ```text
 [XDP：单 IP 阶梯升级与静默衰减] ban_escalate_compute() / ban_escalate_commit()

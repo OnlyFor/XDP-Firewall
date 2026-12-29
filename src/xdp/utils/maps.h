@@ -282,17 +282,24 @@ struct
 #endif
 #endif
 
+#ifdef ENABLE_IPV6
+#define GLOBAL_RL_BUCKETS 4
+#else
+#define GLOBAL_RL_BUCKETS 2
+#endif
+
 #ifdef ENABLE_HANDSHAKE_GLOBAL_RL
 #ifdef ENABLE_PERCPU_LRU
 struct
 {
     __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
-    __uint(max_entries, 2);
+    __uint(max_entries, GLOBAL_RL_BUCKETS);
     __type(key, u32);
     __type(value, pps_rl_stats_t);
 } map_syn_global_rl SEC(".maps");
 #else
-static pps_rl_stats_t syn_global_rl_state[2] __attribute__((aligned(64)));
+// [0]=v4 SYN, [1]=v4 QUIC, [2]=v6 SYN, [3]=v6 QUIC.
+static pps_rl_stats_t syn_global_rl_state[GLOBAL_RL_BUCKETS] __attribute__((aligned(64)));
 #endif
 #endif
 
@@ -325,13 +332,13 @@ struct
 struct
 {
     __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
-    __uint(max_entries, 2);
+    __uint(max_entries, GLOBAL_RL_BUCKETS);
     __type(key, u32);
     __type(value, pps_rl_stats_t);
 } map_icmp_global_rl SEC(".maps");
 #else
-// [0] = ICMP Echo (v4 0/8, v6 128/129), [1] = ICMP Error/PMTUD (v4 3/11/12, v6 1..4).
-static pps_rl_stats_t icmp_global_rl_state[2] __attribute__((aligned(64)));
+// [0]=v4 Echo, [1]=v4 Error/PMTUD, [2]=v6 Echo, [3]=v6 Error/PMTUD.
+static pps_rl_stats_t icmp_global_rl_state[GLOBAL_RL_BUCKETS] __attribute__((aligned(64)));
 #endif
 #endif
 

@@ -771,6 +771,11 @@ int main(void)
 #ifdef ENABLE_HANDSHAKE_GLOBAL_RL
             mock_reset_syn_icmp_rl();
             mock_syn_global_rl[0] = (pps_rl_stats_t){.pps = TCP_SYN_GLOBAL_MAX_PPS, .next_update = mock_time_ns + NANO_TO_SEC};
+#ifdef ENABLE_IPV6
+            // Saturating IPv6 SYN/QUIC buckets [2]/[3] must not starve IPv4 QUIC [1].
+            mock_syn_global_rl[2] = (pps_rl_stats_t){.pps = TCP_SYN_GLOBAL_MAX_PPS + 10, .next_update = mock_time_ns + NANO_TO_SEC};
+            mock_syn_global_rl[3] = (pps_rl_stats_t){.pps = QUIC_INITIAL_GLOBAL_MAX_PPS + 10, .next_update = mock_time_ns + NANO_TO_SEC};
+#endif
 #ifdef ENABLE_QUIC_GLOBAL_RL
             mock_syn_global_rl[1] = (pps_rl_stats_t){.pps = QUIC_INITIAL_GLOBAL_MAX_PPS - 1, .next_update = mock_time_ns + NANO_TO_SEC};
 #endif

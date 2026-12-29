@@ -243,7 +243,7 @@ static __always_inline int prefilter_icmp4(
 
 #ifdef ENABLE_ICMP_GLOBAL_RL
     int is_icmp4_err = (type == 3 || type == 11 || type == 12);
-    if (unlikely(icmp_global_rl_check(now, is_icmp4_err) > ICMP_GLOBAL_MAX_PPS)
+    if (unlikely(icmp_global_rl_check(now, is_icmp4_err ? 1 : 0) > ICMP_GLOBAL_MAX_PPS)
 #ifdef ENABLE_FILTERS
         && !is_trusted_src4(iph->saddr)
 #endif
@@ -402,7 +402,7 @@ static __always_inline int prefilter_icmp6(
     // Per-IP ICMP rate limiting runs in Stage 7 after rule matching so explicit source ALLOW rules are exempt.
 #ifdef ENABLE_ICMP_GLOBAL_RL
     int is_icmp6_err = (type <= 4);
-    if (unlikely(icmp_global_rl_check(now, is_icmp6_err) > ICMP_GLOBAL_MAX_PPS)
+    if (unlikely(icmp_global_rl_check(now, is_icmp6_err ? 3 : 2) > ICMP_GLOBAL_MAX_PPS)
 #ifdef ENABLE_FILTERS
         && !is_trusted_src6(src_ip6)
 #endif

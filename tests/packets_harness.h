@@ -237,8 +237,8 @@ static struct { u128 key; pps_rl_stats_t val; int used; } mock_syn_rl6[MOCK_PPS_
 static struct { u128 key; pps_rl_stats_t val; int used; } mock_icmp_rl6[MOCK_PPS_RL_CAP];
 #endif
 #ifdef ENABLE_PERCPU_LRU
-static pps_rl_stats_t mock_syn_global_rl[2];
-static pps_rl_stats_t mock_icmp_global_rl[2];
+static pps_rl_stats_t mock_syn_global_rl[GLOBAL_RL_BUCKETS];
+static pps_rl_stats_t mock_icmp_global_rl[GLOBAL_RL_BUCKETS];
 #if defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && (TCP_NO_SOCK_PASS_MAX_PPS > 0)
 static pps_rl_stats_t mock_tcp_no_sock_global_rl;
 #endif
@@ -550,7 +550,7 @@ static void *lookup(const void *map, const void *key)
     if (map == &map_syn_global_rl)
     {
         u32 idx = *(const u32 *)key;
-        return idx < 2 ? &mock_syn_global_rl[idx] : NULL;
+        return idx < GLOBAL_RL_BUCKETS ? &mock_syn_global_rl[idx] : NULL;
     }
 #endif
 #ifdef ENABLE_ICMP_IP_RL
@@ -577,7 +577,7 @@ static void *lookup(const void *map, const void *key)
     if (map == &map_icmp_global_rl)
     {
         u32 idx = *(const u32 *)key;
-        return (idx < 2) ? &mock_icmp_global_rl[idx] : NULL;
+        return (idx < GLOBAL_RL_BUCKETS) ? &mock_icmp_global_rl[idx] : NULL;
     }
 #endif
 #ifdef ENABLE_RL_FLOW

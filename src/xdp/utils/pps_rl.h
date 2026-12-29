@@ -174,11 +174,11 @@ static __always_inline u64 syn_ip_rl_check6(const u128 *src_ip6, u64 now)
 #endif
 
 #ifdef ENABLE_HANDSHAKE_GLOBAL_RL
-// Return only the verdict. A full-width selector keeps the BPF call site simple.
-__noinline int syn_global_rl_check(u64 now, u64 is_quic_initial)
+// Return only the verdict. Bucket bits: bit 0 = QUIC Initial, bit 1 = IPv6.
+__noinline int syn_global_rl_check(u64 now, u64 bucket)
 {
-    u32 idx = is_quic_initial ? 1U : 0U;
-    u64 limit = is_quic_initial ? QUIC_INITIAL_GLOBAL_MAX_PPS : TCP_SYN_GLOBAL_MAX_PPS;
+    u32 idx = (u32)(bucket & (GLOBAL_RL_BUCKETS - 1));
+    u64 limit = (bucket & 1U) ? QUIC_INITIAL_GLOBAL_MAX_PPS : TCP_SYN_GLOBAL_MAX_PPS;
     if (!limit) return 0;
 #ifdef ENABLE_PERCPU_LRU
     pps_rl_stats_t *st = bpf_map_lookup_elem(&map_syn_global_rl, &idx);
@@ -206,9 +206,10 @@ static __always_inline u64 icmp_ip_rl_check6(const u128 *src_ip6, u64 now)
 #endif
 
 #ifdef ENABLE_ICMP_GLOBAL_RL
-__noinline u64 icmp_global_rl_check(u64 now, int is_err)
+// Bucket bits: bit 0 = ICMP Error/PMTUD, bit 1 = IPv6.
+__noinline u64 icmp_global_rl_check(u64 now, int bucket)
 {
-    u32 idx = is_err ? 1U : 0U;
+    u32 idx = (u32)(bucket & (GLOBAL_RL_BUCKETS - 1));
 #ifdef ENABLE_PERCPU_LRU
     pps_rl_stats_t *st = bpf_map_lookup_elem(&map_icmp_global_rl, &idx);
 #else

@@ -4,11 +4,11 @@
 
 Use [packet flow](packet_flow.md) to follow one verdict. Here, start at a shared callee and trace each caller back to [prog.c](../src/xdp/prog.c). For example, `install_auto_block ← ban_source4 ← block_src4_with_log ← abuse_ban4 ← abuse_drop` and `install_auto_block ← ban_source4 ← handle_filter_drop` share a writer but have different logging contracts.
 
-There are **190 distinct function names** under [xdp](../src/xdp/) and [common](../src/common/). Count each direct call, macro-body call and `bpf_loop` callback reference once at its spelling, including mutually exclusive and disabled branches. Exclude comments, declarations, definitions, external helpers and macro expansion copies. Merge the two implementations of each acquire/release wrapper. “Hot” means at least three source references. Runtime frequency requires measurement.
+There are **191 distinct function names** under [xdp](../src/xdp/) and [common](../src/common/). Count each direct call, macro-body call and `bpf_loop` callback reference once at its spelling, including mutually exclusive and disabled branches. Exclude comments, declarations, definitions, external helpers and macro expansion copies. Merge the two implementations of each acquire/release wrapper. “Hot” means at least three source references. Runtime frequency requires measurement.
 
 | References | ≥3 | 2 | 1 | 0 |
 |---|---:|---:|---:|---:|
-| Functions | 44 | 59 | 78 | 9 |
+| Functions | 44 | 59 | 79 | 9 |
 
 Why the distribution looks like this:
 
@@ -32,10 +32,10 @@ abuse_drop → abuse_score4/6 → positive score → abuse_ban4/6 → block_src{
 handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_block
                    → optional rule log → log_filter_msg
 
-[Userspace control plane: /24 subnet escalation & CLI/snapshot writers (outside BPF verifier scope)]
-prog.c IPv4 GC → collect_block_batch_sample → apply_auto_subnet_bans → install_temp_range_drop (map_range_drop)
-                                                                     → remove_covered_block4   (map_block cleanup)
-xdpfw-add -m 1 -e / restore_ranges ──────────────────────────────────→ install_temp_range_drop (map_range_drop*)
+[Userspace control plane: /24 & /64 subnet escalation & CLI/snapshot writers (outside BPF verifier scope)]
+prog.c IPv4/IPv6 GC → collect_block_batch_sample → apply_auto_subnet_bans → install_temp_range_drop (map_range_drop*)
+                                                                          → remove_covered_block    (map_block* cleanup)
+xdpfw-add -m 1 -e / restore_ranges ───────────────────────────────────────→ install_temp_range_drop (map_range_drop*)
 ```
 
 The six `abuse_drop` sites pass host-order ports. Bit 31 requests `ABUSE_IGNORE_SHIELD` during scoring and maps to `BAN_IGNORE_SHIELD` during installation. The score wrapper removes bit 31 before decoding the kind. Both phases still reject non-blockable sources.
@@ -322,6 +322,7 @@ Definition links locate each function. Uppercase callers are macros, including `
 | Function | Definition | Sites | Callers |
 |---|---|---:|---|
 | `is_non_blockable_ipv4_octets` | [ip_policy.h](../src/common/ip_policy.h) | 1 | `is_non_blockable_src4` (also called from userspace `apply_auto_subnet_bans`) |
+| `is_non_blockable_ipv6_msb` | [ip_policy.h](../src/common/ip_policy.h) | 1 | `is_non_blockable_src6` (also called from userspace `apply_auto_subnet_bans`) |
 | `ipv4_mask_be` | [ip_policy.h](../src/common/ip_policy.h) | 1 | `is_ip_in_range` |
 | `is_spoofed_syn_port` | [port_policy.h](../src/common/port_policy.h) | 1 | `prefilter_tcp_junk` |
 | `is_tcp_junk_port` | [port_policy.h](../src/common/port_policy.h) | 1 | `TCP_JUNK_DST` |
