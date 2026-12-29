@@ -2017,6 +2017,92 @@ static void test_drop_ranges_file(void)
 }
 #endif
 
+static void test_auto_subnet_ban_config(void)
+{
+    static config__t cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    set_cfg_defaults(&cfg);
+
+    // Defaults are -1 (profile-aligned auto).
+    assert(cfg.auto_subnet_ban_threshold == -1);
+    assert(cfg.auto_subnet_ban_time == -1);
+    subnet_ban_cfg_t sb = effective_subnet_ban_cfg(&cfg);
+    assert(sb.threshold == 16 && sb.block_time == 86400);
+
+    // Profile alignment: relaxed / balanced / strict.
+    assert(!parse_cfg(&cfg, "abuse_profile = \"relaxed\"; filters = ();", NULL));
+    sb = effective_subnet_ban_cfg(&cfg);
+    assert(sb.threshold == 24 && sb.block_time == 21600);
+
+    assert(!parse_cfg(&cfg, "abuse_profile = \"strict\"; filters = ();", NULL));
+    sb = effective_subnet_ban_cfg(&cfg);
+    assert(sb.threshold == 10 && sb.block_time == 172800);
+
+    // Explicit 0 disables auto subnet ban regardless of the other parameter.
+    assert(!parse_cfg(&cfg, "auto_subnet_ban_threshold = 0; filters = ();", NULL));
+    sb = effective_subnet_ban_cfg(&cfg);
+    assert(sb.threshold == 0 && sb.block_time == 0);
+
+    assert(!parse_cfg(&cfg, "auto_subnet_ban_threshold = 12; auto_subnet_ban_time = 0; filters = ();", NULL));
+    sb = effective_subnet_ban_cfg(&cfg);
+    assert(sb.threshold == 0 && sb.block_time == 0);
+
+    // Explicit custom values override presets and survive save_cfg().
+    assert(!parse_cfg(&cfg, "auto_subnet_ban_threshold = 12; auto_subnet_ban_time = 7200; filters = ();", NULL));
+    sb = effective_subnet_ban_cfg(&cfg);
+    assert(sb.threshold == 12 && sb.block_time == 7200);
+
+    char cfg_path[] = P_tmpdir "/xdpfw-subnet-cfg-XXXXXX";
+    int cfd = mkstemp(cfg_path);
+    assert(cfd >= 0);
+    close(cfd);
+    assert(save_cfg(&cfg, cfg_path) == 0);
+    free_cfg(&cfg);
+
+    // Reload saved custom config.
+    set_cfg_defaults(&cfg);
+    assert(load_cfg(&cfg, cfg_path, 0, NULL) == 0);
+    assert(cfg.auto_subnet_ban_threshold == 12 && cfg.auto_subnet_ban_time == 7200);
+
+    // Reset to -1 (auto) and verify save_cfg() omits both keys.
+    cfg.auto_subnet_ban_threshold = -1;
+    cfg.auto_subnet_ban_time = -1;
+    assert(save_cfg(&cfg, cfg_path) == 0);
+    FILE *fp = fopen(cfg_path, "r");
+    assert(fp != NULL);
+    char saved[4096] = {0};
+    size_t nread = fread(saved, 1, sizeof(saved) - 1, fp);
+    fclose(fp);
+    assert(nread > 0);
+    assert(strstr(saved, "auto_subnet_ban_threshold") == NULL);
+    assert(strstr(saved, "auto_subnet_ban_time") == NULL);
+    unlink(cfg_path);
+
+    // Out-of-range values are rejected.
+    const char *bad_cfgs[] = {
+        "auto_subnet_ban_threshold = -2; filters = ();",
+        "auto_subnet_ban_threshold = 3; filters = ();",
+        "auto_subnet_ban_threshold = 257; filters = ();",
+        "auto_subnet_ban_time = -2; filters = ();",
+        "auto_subnet_ban_time = 59; filters = ();",
+        "auto_subnet_ban_time = 604801; filters = ();",
+    };
+    for (size_t i = 0; i < sizeof(bad_cfgs) / sizeof(*bad_cfgs); i++)
+    {
+        static config__t bad;
+        memset(&bad, 0, sizeof(bad));
+        set_cfg_defaults(&bad);
+        assert(parse_cfg(&bad, bad_cfgs[i], NULL) != 0);
+        free_cfg(&bad);
+    }
+
+    // Aggressive threshold (< 8) triggers an audit warning.
+    assert(!parse_cfg(&cfg, "auto_subnet_ban_threshold = 4; filters = ();", NULL));
+    assert(audit_config(&cfg) >= 1);
+
+    free_cfg(&cfg);
+}
+
 int main(void)
 {
     test_parsers();
@@ -2040,6 +2126,7 @@ int main(void)
     test_drop_range_audit();
     test_drop_ranges_file();
 #endif
+    test_auto_subnet_ban_config();
     test_stats_runtime_and_rollup();
     puts("\nUserspace regression tests passed.");
     return 0;

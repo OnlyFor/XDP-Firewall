@@ -456,6 +456,8 @@ int parse_cfg(config__t *cfg, const char* data, config_overrides_t* overrides)
         {"block_snapshot_interval", CONFIG_TYPE_INT},
         {"stats_rollup_interval", CONFIG_TYPE_INT},
         {"abuse_profile", CONFIG_TYPE_STRING},
+        {"auto_subnet_ban_threshold", CONFIG_TYPE_INT},
+        {"auto_subnet_ban_time", CONFIG_TYPE_INT},
         {"ip_drop_ranges_file", CONFIG_TYPE_STRING},
         // These aggregate settings have their own type and length checks below.
         {"interface", 0}, {"filters", 0}, {"my_ips", 0}, {"my_ip6s", 0}, {"ip_drop_ranges", 0},
@@ -623,6 +625,24 @@ int parse_cfg(config__t *cfg, const char* data, config_overrides_t* overrides)
         (cfg->stats_rollup_interval > 0 && cfg->stats_rollup_interval < 60))
     {
         fprintf(stderr, "stats_rollup_interval must be 0 (disabled) or >= 60 (seconds).\n");
+        config_destroy(&conf);
+        return EXIT_FAILURE;
+    }
+    config_lookup_int(&conf, "auto_subnet_ban_threshold", &cfg->auto_subnet_ban_threshold);
+    if (cfg->auto_subnet_ban_threshold < -1 ||
+        (cfg->auto_subnet_ban_threshold > 0 && cfg->auto_subnet_ban_threshold < 4) ||
+        cfg->auto_subnet_ban_threshold > 256)
+    {
+        fprintf(stderr, "auto_subnet_ban_threshold must be -1 (auto), 0 (disabled), or 4..256.\n");
+        config_destroy(&conf);
+        return EXIT_FAILURE;
+    }
+    config_lookup_int(&conf, "auto_subnet_ban_time", &cfg->auto_subnet_ban_time);
+    if (cfg->auto_subnet_ban_time < -1 ||
+        (cfg->auto_subnet_ban_time > 0 && cfg->auto_subnet_ban_time < 60) ||
+        cfg->auto_subnet_ban_time > 604800)
+    {
+        fprintf(stderr, "auto_subnet_ban_time must be -1 (auto), 0 (disabled), or 60..604800 (seconds).\n");
         config_destroy(&conf);
         return EXIT_FAILURE;
     }
@@ -1262,6 +1282,16 @@ enum cfg_save_result prepare_cfg_save(config__t* cfg, const char* file_path, cfg
         setting = config_setting_add(root, "abuse_profile", CONFIG_TYPE_STRING);
         config_setting_set_string(setting, abuse_profile_name(cfg->abuse_profile));
     }
+    if (cfg->auto_subnet_ban_threshold >= 0)
+    {
+        setting = config_setting_add(root, "auto_subnet_ban_threshold", CONFIG_TYPE_INT);
+        config_setting_set_int(setting, cfg->auto_subnet_ban_threshold);
+    }
+    if (cfg->auto_subnet_ban_time >= 0)
+    {
+        setting = config_setting_add(root, "auto_subnet_ban_time", CONFIG_TYPE_INT);
+        config_setting_set_int(setting, cfg->auto_subnet_ban_time);
+    }
 
     // Add update time.
     setting = config_setting_add(root, "update_time", CONFIG_TYPE_INT);
@@ -1617,6 +1647,24 @@ abuse_cfg_t abuse_cfg_for_profile(int profile)
     }
 }
 
+subnet_ban_cfg_t effective_subnet_ban_cfg(const config__t *cfg)
+{
+    int profile = (cfg && cfg->abuse_profile) ? cfg->abuse_profile : ABUSE_PROFILE;
+    subnet_ban_cfg_t out;
+    switch (profile)
+    {
+        case 1:  out = (subnet_ban_cfg_t){.threshold = 24, .block_time = 21600};  break; // 6h
+        case 3:  out = (subnet_ban_cfg_t){.threshold = 10, .block_time = 172800}; break; // 48h
+        default: out = (subnet_ban_cfg_t){.threshold = 16, .block_time = 86400};  break; // 24h
+    }
+    if (!cfg) return out;
+    if (cfg->auto_subnet_ban_threshold == 0 || cfg->auto_subnet_ban_time == 0)
+        return (subnet_ban_cfg_t){0, 0};
+    if (cfg->auto_subnet_ban_threshold > 0) out.threshold = cfg->auto_subnet_ban_threshold;
+    if (cfg->auto_subnet_ban_time > 0) out.block_time = (u32)cfg->auto_subnet_ban_time;
+    return out;
+}
+
 void set_cfg_defaults(config__t* cfg)
 {
     cfg->verbose = 2;
@@ -1628,6 +1676,8 @@ void set_cfg_defaults(config__t* cfg)
     cfg->block_snapshot_interval = 600;
     cfg->stats_rollup_interval = 0;
     cfg->abuse_profile = 0;
+    cfg->auto_subnet_ban_threshold = -1;
+    cfg->auto_subnet_ban_time = -1;
     cfg->no_stats = 0;
     cfg->stats_per_second = 0;
     cfg->stdout_update_time = 10000;
@@ -1871,6 +1921,13 @@ void print_cfg(config__t* cfg)
     printf("\tPreserve Blocks => %d\n", cfg->preserve_blocks);
     printf("\tBlock Snapshot Interval (s) => %d\n", cfg->block_snapshot_interval);
     printf("\tStats Rollup Interval (s) => %d\n", cfg->stats_rollup_interval);
+    {
+        subnet_ban_cfg_t sb = effective_subnet_ban_cfg(cfg);
+        if (sb.threshold > 0)
+            printf("\tAuto Subnet Ban (/24) => threshold=%d, time=%us\n", sb.threshold, sb.block_time);
+        else
+            printf("\tAuto Subnet Ban (/24) => disabled\n");
+    }
     {
         const char *ap_name = abuse_profile_name(cfg->abuse_profile);
         const char *def_name = abuse_profile_name(ABUSE_PROFILE);

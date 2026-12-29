@@ -1602,6 +1602,19 @@ int audit_filters(const config__t *cfg, u8 *dead)
     const config__t *prev_cfg = audit_active_cfg;
     audit_active_cfg = cfg;
     int warnings = warn_cache_rate_conflicts(cfg);
+    {
+        subnet_ban_cfg_t sb = effective_subnet_ban_cfg(cfg);
+#ifdef ENABLE_IP_RANGE_DROP
+        if (sb.threshold > 0 && sb.threshold < 8)
+            audit_warn(&warnings,
+                       "auto_subnet_ban_threshold=%d is aggressive; shared cloud or CGNAT /24 ranges may be affected (recommended >= 10).",
+                       sb.threshold);
+#else
+        if (cfg->auto_subnet_ban_threshold > 0 || cfg->auto_subnet_ban_time > 0)
+            audit_warn(&warnings,
+                       "auto_subnet_ban_* is configured, but ENABLE_IP_RANGE_DROP is disabled in this build.");
+#endif
+    }
     int skipped_dst4 = 0;
     int skipped_dst6 = 0;
     audit_local_ips_t local_ips;

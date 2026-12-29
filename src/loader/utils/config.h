@@ -102,6 +102,8 @@ struct config
     int block_snapshot_interval;
     int stats_rollup_interval;
     int abuse_profile; // 0 = compile-time default, 1 = relaxed, 2 = balanced, 3 = strict
+    int auto_subnet_ban_threshold; // -1 = profile auto, 0 = off, 4..256 = IPv4 /24 active bans
+    int auto_subnet_ban_time;      // -1 = profile auto, 0 = off, 60..604800 = seconds
     unsigned int no_stats : 1;
     unsigned int stats_per_second : 1;
     int stdout_update_time;
@@ -202,6 +204,14 @@ int validate_filter(const filter_rule_cfg_t *filter);
 int get_next_filter_idx(config__t* cfg);
 const char *abuse_profile_name(int profile);
 abuse_cfg_t abuse_cfg_for_profile(int profile);
+
+typedef struct
+{
+    int threshold;  // 0 = disabled, >= 4 = IPv4 /24 active single-IP ban count
+    u32 block_time; // seconds
+} subnet_ban_cfg_t;
+
+subnet_ban_cfg_t effective_subnet_ban_cfg(const config__t *cfg);
 int edit_config_range(config__t *cfg, const char *text, int add);
 void warn_unsaved_filters(const char *path);
 

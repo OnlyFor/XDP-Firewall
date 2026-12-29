@@ -60,6 +60,15 @@ stats_rollup_interval = 0;
 # 其封禁时长同时联动 PORT_SCAN 与 JUNK 扫描类封禁；省略时沿用编译期 ABUSE_PROFILE 默认值。
 # abuse_profile = "balanced";
 
+# Automatic IPv4 /24 temporary subnet escalation (reloadable; requires ENABLE_IP_RANGE_DROP).
+# Omit or set -1 to follow abuse_profile (relaxed: 24/6h, balanced: 16/24h, strict: 10/48h); set 0 to disable.
+# Automatically skips private/local/trusted ranges and any /24 with an active inbound/outbound shield.
+# 自动 IPv4 /24 高密度临时网段封禁（支持热重载；需开启 ENABLE_IP_RANGE_DROP）。
+# 省略或设为 -1 随 abuse_profile 联动（relaxed: 24/6h、balanced: 16/24h、strict: 10/48h）；设为 0 关闭。
+# 自动跳过私网/本机/白名单网段以及任何存在活跃入站或出站护盾的 /24。
+# auto_subnet_ban_threshold = -1;
+# auto_subnet_ban_time = -1;
+
 # Statistics output settings (no_stats stops userspace [STATS] only; event logging is independent).
 # stdout_update_time is in ms. With stats_per_second = true, packets show PPS/bitrate and bans show deltas.
 # 统计输出配置（no_stats 仅关闭用户态统计输出，事件日志独立；stdout_update_time 单位毫秒；stats_per_second 开启增量/PPS 模式）。
