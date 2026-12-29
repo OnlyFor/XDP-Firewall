@@ -608,7 +608,7 @@ With `ENABLE_SOCKOPS` and attachment, passive establishment requests close notif
 
 [block.h](../src/xdp/utils/block.h) · [prog.c](../src/loader/prog.c) · [xdp.c](../src/loader/utils/xdp.c)
 
-Single-IP escalation (`map_abuse.ban_hist`, XDP) and `/24` subnet escalation (`map_range_drop`, userspace GC) run as two decoupled loops:
+Single-IP escalation (`map_abuse.ban_hist`, XDP) and `/24` subnet escalation (`map_range_drop`, userspace GC) run as two decoupled loops with zero BPF data-plane overhead for subnet tracking. On the XDP side, `ban_hist` packs `(next_level, end_tick)` in 10-minute ticks and decays lazily on the next offense based on quiet time after the previous ban expired (never via a background timer). On the userspace side, when a full IPv4 GC pass observes `>= threshold` active bans in the same `/24` and passes all four safety guardrails, it installs a `2×max_hours` temporary `/24` ban, releases covered temporary single-IP bans under `map_ban_guard`, and leaves `ban_hist` to decay naturally so quiet or reassigned subnets self-heal cleanly upon expiry.
 
 ```text
 [XDP: Single-IP Escalation & Decay] ban_escalate_compute() / ban_escalate_commit()
