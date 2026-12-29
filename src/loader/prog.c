@@ -1789,8 +1789,15 @@ int main(int argc, char *argv[])
                 int writer = try_lock_policy();
                 if (writer >= 0)
                 {
-                    if (recover_ranges(&ranges))
+                    u32 post_active[2] = {maps.ranges_active[0], maps.ranges_active[1]};
+                    if (recover_ranges(&ranges, post_active))
                         log_msg(&cfg, 0, 1, "[WARNING] Temporary range recovery incomplete.");
+                    else
+                    {
+                        maps.ranges_active[0] = post_active[0];
+                        maps.ranges_active[1] = post_active[1];
+                        stats_rollup_set_ranges_active(maps.ranges_active[0] + maps.ranges_active[1]);
+                    }
                     close(writer);
                 }
             }
@@ -1815,7 +1822,7 @@ int main(int argc, char *argv[])
             subnet_ban_event_t sb_events[16];
             int sb_nevents = 0;
             subnet_ban_stats_t sb_stats = {0};
-            if (more == 0 && gc_now && !recover_ranges(&ranges))
+            if (more == 0 && gc_now && !recover_ranges(&ranges, NULL))
             {
                 range_gc_t rgc = {0};
                 if (rfd >= 0 && sweep_range_drops(rfd, family, gc_now, &rgc) == 0)
@@ -2009,8 +2016,18 @@ int main(int argc, char *argv[])
 #endif
                 result = reload_err ? RELOAD_REJECTED : apply_policy(&maps, &candidate, &cfg);
 #ifdef ENABLE_IP_RANGE_DROP
-                if (!reload_err && result != RELOAD_INCOMPLETE && recover_ranges(&ranges))
-                    log_msg(&cfg, 0, 1, "[WARNING] Cannot reconcile ranges after policy update.");
+                if (!reload_err && result != RELOAD_INCOMPLETE)
+                {
+                    u32 post_active[2] = {maps.ranges_active[0], maps.ranges_active[1]};
+                    if (recover_ranges(&ranges, post_active))
+                        log_msg(&cfg, 0, 1, "[WARNING] Cannot reconcile ranges after policy update.");
+                    else
+                    {
+                        maps.ranges_active[0] = post_active[0];
+                        maps.ranges_active[1] = post_active[1];
+                        stats_rollup_set_ranges_active(maps.ranges_active[0] + maps.ranges_active[1]);
+                    }
+                }
 #endif
                 if (result != RELOAD_OK)
                 {

@@ -385,6 +385,7 @@ int main(int argc, char *argv[])
         if (existed < 0 || ((!existed || old_val != 0) &&
                             (ret = edit_range_drop_key_exp(map_range_drop, &range_key, 0)) != 0))
         {
+            if (existed >= 0) sync_pinned_ranges(map_range_drop, NULL, is_v6);
             abort_cfg_save(&staged_cfg);
             fprintf(stderr, "Error checking or adding range to BPF map (%d).\n", existed < 0 ? existed : ret);
             close(map_range_drop);
@@ -407,9 +408,16 @@ int main(int argc, char *argv[])
                     int rb = existed ? edit_range_drop_key_exp(map_range_drop, &range_key, old_val)
                                      : edit_range_drop_key(map_range_drop, &range_key, 0);
                     if (rb == 0)
+                    {
+                        sync_pinned_ranges(map_range_drop, NULL, is_v6);
                         fprintf(stderr, "Rolled back live ip_drop_ranges change after config save failure.\n");
+                    }
                     else
                         fprintf(stderr, "[WARNING] Failed to roll back live ip_drop_ranges change; live map differs from '%s'.\n", cli.cfg_file);
+                }
+                else if (save_rc == CFG_SAVE_FAILED)
+                {
+                    sync_pinned_ranges(map_range_drop, NULL, is_v6);
                 }
                 close(map_range_drop);
                 return EXIT_FAILURE;

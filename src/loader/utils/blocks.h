@@ -47,7 +47,7 @@ typedef struct range_store
 typedef struct range_tx range_tx_t;
 int init_range_store(range_store_t *s, int dir, int mode, const int maps[2]);
 void close_range_store(range_store_t *s, int discard);
-int recover_ranges(range_store_t *s);
+int recover_ranges(range_store_t *s, u32 active[2]);
 int begin_ranges(range_store_t *s, range_tx_t **tx);
 u64 range_deadline(range_tx_t *tx, const lpm_key_any_t *key, int v6);
 int stage_range(range_tx_t *tx, const lpm_key_any_t *key, int v6, u64 until, u64 *old);

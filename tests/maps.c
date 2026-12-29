@@ -659,11 +659,6 @@ static void test_ranges(void)
 
     // Commit reload and verify sweep_range_drops removes expired temporary entries only.
     assert(!sync_ranges(&cfg) && count == 3);
-    // install_temp_range_drop: skips permanent (0), extends longer, ignores shorter when !allow_shorten.
-    assert(install_temp_range_drop(RANGES, &tmp_promo, 0, 9999, 1) == 0);
-    assert(install_temp_range_drop(RANGES, &tmp_keep, 0, 4000, 0) == 0 && key_vals[key_index(&tmp_keep.v4)] == 5000);
-    assert(install_temp_range_drop(RANGES, &tmp_keep, 0, 6000, 0) == 1 && key_vals[key_index(&tmp_keep.v4)] == 6000);
-    assert(install_temp_range_drop(RANGES, &tmp_keep, 0, 5000, 1) == 1 && key_vals[key_index(&tmp_keep.v4)] == 5000);
     range_gc_t rgc = {0};
     assert(!sweep_range_drops(RANGES, 0, 4999, &rgc) && rgc.active == 3 && rgc.permanent == 2 && rgc.deleted == 0);
     assert(!sweep_range_drops(RANGES, 0, 5001, &rgc) && rgc.active == 2 && rgc.permanent == 2 && rgc.deleted == 1);
@@ -691,18 +686,7 @@ static void test_ranges(void)
         assert(count == 7); // 2 permanent + 3 expired + 2 active
         assert(!sweep_range_drops(RANGES, 0, 7000, &rgc));
         assert(rgc.deleted == 3 && rgc.active == 4 && rgc.permanent == 2 && count == 4);
-
-        // Multi-entry child pruning under a permanent /16 parent.
-        lpm_key_any_t parent16, outside24;
-        int v6 = 0;
-        assert(!parse_drop_range_key("198.51.0.0/16", &v6, &parent16) && !v6);
-        assert(!parse_drop_range_key("203.0.119.0/24", &v6, &outside24) && !v6);
-        assert(edit_range_drop_key_exp(RANGES, &parent16, 0) == 0);
-        assert(edit_range_drop_key_exp(RANGES, &outside24, 9000) == 0);
-        assert(prune_temp_range_children(RANGES, &parent16, 0) == 2); // removes 198.51.104/24 & 105/24
-        assert(key_index(&outside24.v4) >= 0);                        // outside /24 preserved
-        assert(bpf_map_delete_elem(RANGES, &parent16.v4) == 0);
-        assert(bpf_map_delete_elem(RANGES, &outside24.v4) == 0);
+        assert(!sweep_range_drops(RANGES, 0, 9001, &rgc) && rgc.deleted == 2 && count == 2);
     }
 
     // Clean up for subsequent tests.

@@ -695,7 +695,7 @@ static int apply_ranges(range_tx_t *tx, u32 active[2])
     if (tx->file)
     {
         if (unlinkat(s->dir, s->pending, 0) && errno != ENOENT) return -errno;
-        if (!s->persistent && !hidden && unlinkat(s->dir, s->name, 0)) return -errno;
+        if (!s->persistent && !hidden && unlinkat(s->dir, s->name, 0) && errno != ENOENT) return -errno;
     }
     if (active) memcpy(active, count, sizeof(count));
     return 0;
@@ -707,20 +707,20 @@ int commit_ranges(range_tx_t *tx, u32 active[2])
     return rc ? rc : apply_ranges(tx, active);
 }
 
-int recover_ranges(range_store_t *s)
+int recover_ranges(range_store_t *s, u32 active[2])
 {
     if (faccessat(s->dir, s->pending, F_OK, 0)) return errno == ENOENT ? 0 : -errno;
     range_tx_t *tx;
     int rc = load_ranges(s, &tx, 0);
     if (rc) return rc;
-    rc = apply_ranges(tx, NULL);
+    rc = apply_ranges(tx, active);
     free_ranges(tx);
     return rc;
 }
 
 int begin_ranges(range_store_t *s, range_tx_t **tx)
 {
-    int rc = recover_ranges(s);
+    int rc = recover_ranges(s, NULL);
     return rc ? rc : load_ranges(s, tx, 0);
 }
 
@@ -960,7 +960,7 @@ static int pinned_ranges(int fd, const lpm_key_any_t *key, int v6, u64 until, u6
     if (maps[!v6] < 0 && (cp.maps[!v6] >= 0 || errno != ENOENT)) goto out;
 #endif
     if (init_range_store(&s, cp.dir, cp.mode, maps)) goto out;
-    rc = recover_ranges(&s);
+    rc = recover_ranges(&s, NULL);
     if (!rc && !edit && key) rc = prepare_static_ranges(&s, NULL, key, v6);
     if (!rc && edit)
     {

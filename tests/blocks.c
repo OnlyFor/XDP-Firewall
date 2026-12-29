@@ -449,7 +449,8 @@ int main(void)
     mock_range_cnt = 0;
     fd = openat(dir, rs.pending, O_WRONLY | O_CREAT, 0600);
     assert(fd >= 0 && !close(fd));
-    assert(!recover_ranges(&rs) && mock_range_cnt == 1 && mock_ranges[0].val == 400);
+    ractive[0] = 0;
+    assert(!recover_ranges(&rs, ractive) && ractive[0] == 1 && mock_range_cnt == 1 && mock_ranges[0].val == 400);
     assert(faccessat(dir, rs.pending, F_OK, 0) && errno == ENOENT);
 
     // Corrupt ranges snapshot is ignored and preserved as ranges.corrupt.
