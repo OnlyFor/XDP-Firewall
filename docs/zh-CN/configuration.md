@@ -31,7 +31,7 @@ XDP Firewall 采用两层配置：
 | `filters` | list | `()` | Stage 7 动态规则列表（自上而下，首条命中即停）。 |
 | `ip_drop_ranges` | list | `()` | Stage 2 静态 IPv4/IPv6 CIDR 拦截列表（`ENABLE_IP_RANGE_DROP`，默认开启）。 |
 | `ip_drop_ranges_file` | string | `""` | 可选外部 CIDR 文本文件路径（每行一条 IPv4/IPv6 CIDR，忽略 `#` 注释与空行），在启动、`SIGHUP` 与 `update_time` 轮询热重载时与内联 `ip_drop_ranges` 合并加载。内联与外部文件、IPv4 与 IPv6 共用单个 `MAX_IP_RANGES` 解析上限（重复条目在解析阶段同样计入额度，随后在 Map 同步阶段去重）。文件缺失、读取失败、非法/含 NUL/超长行或读取期间发生变更均会拒绝本次加载（热重载失败保留上一份生效策略）。CLI `-m 1 -s` 仅编辑内联 `ip_drop_ranges`、保留此路径且不修改外部文件（用 `xdpfw-del -m 1 -s` 删除外部条目仅改实时 Map，下次重载会恢复，需手动修改外部文件）。 |
-| `auto_subnet_ban_threshold` | int | `-1` | 用户态 IPv4 `/24` 与 IPv6 `/64` 自动网段升级阈值（首次 GC 聚合达到该值后进入候选集合，实际写入前须重新确认足够数量的有效去重单 IP 封禁；存在有效入站护盾时要求 `2×` 数量）：`-1` = 跟随 `abuse_profile`（IPv4/IPv6：`relaxed` `24`/`8`、`balanced` `16`/`4`、`strict` `10`/`3`），`0` = 关闭，`4`–`256` = 自定义（双栈共用）。**支持热重载**；为 `-1` 时 CLI 写盘省略该键。依赖 `ENABLE_IP_RANGE_DROP`。 |
+| `auto_subnet_ban_threshold` | int | `-1` | 用户态 IPv4 `/24` 与 IPv6 `/64` 自动网段升级阈值（首次 GC 聚合达到该值后进入候选集合，实际写入前须重新确认足够数量的有效去重单 IP 封禁；出站护盾对双栈均直接否决，IPv4 入站护盾仅在 `expires > now`、`admission_id != 0` 且 `generation` 匹配当前策略时将 `/24` 确认阈值提高至 `2×`，IPv6 `/64` 不采用入站护盾翻倍，策略代次读取失败按守卫错误处理并保守否决）：`-1` = 跟随 `abuse_profile`（IPv4/IPv6：`relaxed` `24`/`8`、`balanced` `16`/`4`、`strict` `10`/`3`），`0` = 关闭，`4`–`256` = 自定义（双栈共用）。**支持热重载**；为 `-1` 时 CLI 写盘省略该键。依赖 `ENABLE_IP_RANGE_DROP`。 |
 | `auto_subnet_ban_time` | int | `-1` | 自动升级写入 `map_range_drop*` 的 IPv4 `/24` 与 IPv6 `/64` 临时封禁时长（秒）：`-1` = 当前档位单 IP 阶梯封顶的 `2×`（`relaxed` `43200` [12h]、`balanced` `518400` [6天]、`strict` `1209600` [14天]；未显式设 `abuse_profile` 时自动继承编译期 `BAN_ESCALATE_MAX_HOURS`，为 `0` 时保底 `48h`），`0` = 关闭，`60`–`2592000` = 自定义。**支持热重载**；为 `-1` 时 CLI 写盘省略该键。 |
 | `my_ips` | list | `()` | 本机 IPv4 地址列表，用于 Stage 0/1 ARP 与非本机目的 IP 过滤（默认开启 `ENABLE_RODATA_MY_IP` 时冻结于 `.rodata.cfg`，**修改需重启**）。 |
 | `my_ip6s` | list | `()` | 本机 IPv6 地址列表，用于 Stage 1/4 NDP 与目的 IP 过滤。非空时会自动补充目标网卡上的 `fe80::` 链路本地地址（默认开启 `ENABLE_RODATA_MY_IP` 时冻结于 `.rodata.cfg`，**修改需重启**）。 |
@@ -39,7 +39,7 @@ XDP Firewall 采用两层配置：
 #### 本机地址校验规则
 
 * 规则 bank、策略选择器、受信源表、异常档位配置表、`sock_ops` 活跃标志、本机地址表、ARP/NDP 开关及 IPv4/IPv6 CIDR 拦截树（`map_range_drop*`，承载静态配置前缀、CLI 永久/临时前缀及自动升级临时前缀）均标记 `BPF_F_RDONLY_PROG`（XDP 只读，用户态在支持的场景下仍可发布更新）；独立的 `.rodata.cfg` 地址快照在重启前保持固定。
-* 启动挂载前会校验每个非空 `my_ips` / `my_ip6s` 列表：带标签的辅助 IPv4 地址（如 `eth0:1`），`interface` 仍填 `"eth0"`，把该地址加入 `my_ips` 即可；VLAN 接口（如 `eth0.1`）视作独立网卡。空列表仅关闭地址归属检查。编译时关闭 `ENABLE_ARP_FILTER` 或 `ENABLE_NDP_FILTER` 还会移除相应地址族的深层 ICMP 校验与单源限速标记。
+* 启动挂载前会校验每个非空 `my_ips` / `my_ip6s` 列表：带标签的辅助 IPv4 地址（如 `eth0:1`），`interface` 仍填 `"eth0"`，把该地址加入 `my_ips` 即可；VLAN 接口（如 `eth0.1`）视作独立网卡。空列表仅关闭地址归属检查。编译时关闭 `ENABLE_ARP_FILTER` 或 `ENABLE_NDP_FILTER` 会移除相应地址族的深层 ICMP 校验，并要求同步关闭对应 ICMP 限速（`ICMP_GLOBAL_MAX_PPS` / `ICMP_IP_MAX_PPS` 设为 `0`，否则 `src/common/config_check.h` 编译期报错）。
 * loader 会对缺失地址打印告警，并拒绝应用零匹配的地址列表：自动发现的链路本地地址不计入该校验，而显式手填且匹配的链路本地地址计入校验且不会重复自动添加。基于 Map 的热重载沿用相同校验，失败时保留旧策略。**即使已有其他地址匹配，也务必把你的 SSH 目标地址包含在内**。
 * 默认 `strict_attach = false` 允许部分目标网卡挂载成功即启动（全部缺失/失败时以退出码 `75` 退出由 systemd 重试）；开启 `strict_attach = true` 时，缺失网卡会在地址校验前直接以退出码 `75`（`EX_TEMPFAIL`）返回；若某地址族在网卡上仅有链路本地地址或尚无地址（如 DHCP/SLAAC 未就绪），返回 `75` 由 systemd 自动重试，若已有非链路本地地址却无一匹配则直接报配置错误。loader 不会自动跟踪运行期的 DHCP/SLAAC 租约变化。
 * 默认拒绝策略下，请将 [`xdpfw.conf.example`](../../xdpfw.conf.example) 中的 PMTUD 示例（IPv4 `type 3, code 4`；IPv6 `type 2, code 0`）放在末尾 DROP 规则之前并替换为你的本机地址，否则配合 Stage 1 丢分片会产生 MTU 黑洞（握手成功但大包/大图卡死）。TCP/UDP 出站豁免不覆盖 ICMP 差错包。

@@ -559,7 +559,7 @@ Six call sites across Stage 5 (malformed SYN / SYN+Data), Stage 6 (invalid QUIC 
 │     ├── if (is_non_blockable_src4/6(src)) ──► return 0
 │     ├── (#ifdef ENABLE_FILTERS) if (is_trusted_src4/6(src)) ──► return 0
 │     ├── if (!ignore_shield && is_peer_shielded(src, now)) ──► return 0
-│     └── abuse_strike_update() → 0 (no escalation) | <0 (backoff or concurrent threshold) | >0 (score >= threshold)
+│     └── abuse_strike_update() → 0 (no escalation; positive in-window strike < threshold slides expire via CAS to now+win/2 if < win/2 left; weight=0 never creates/slides) | <0 (backoff or concurrent threshold) | >0 (score >= threshold)
 ├── if (rc > 0) ──► rc = abuse_ban4/6(addrs, now, ports_proto_len, rc)
 │     ├── (v6 global BPF ABI) if (!src_ip6 || !dst_ip6) ──► return -1
 │     ├── result = block_src4/6_with_log(..., XDP_REASON_DROP_ABUSE_STRIKE, get_abuse_cfg().block_time)
@@ -630,9 +630,9 @@ Single-IP escalation (`map_abuse*.ban_hist`, XDP) and dual-stack IPv4 `/24` / IP
             ├── if (matches cfg.my_ips / cfg.my_ip6s)                         ──► veto (local host prefix)
             ├── if (overlaps map_trusted_ip{,6} or walk incomplete)           ──► veto (parent/child or fail-safe)
             ├── check map_allow_ip{,6} shields:
-            │     ├── active outbound shield                                  ──► veto
-            │     ├── active inbound shield (IPv4 /24 only)                   ──► raise required confirmation to 2×threshold (veto if active < 2×threshold; IPv6 /64 ignores single inbound shield)
-            │     └── shield walk incomplete                                  ──► fail-safe veto remaining candidates
+            │     ├── active outbound shield (IPv4 & IPv6)                    ──► veto
+            │     ├── active inbound shield (IPv4 /24 only: expires>now && admission_id!=0 && generation==policy_gen) ──► raise required confirmation to 2×threshold (veto if active < 2×threshold; IPv6 /64 ignores inbound shield)
+            │     └── shield walk incomplete or policy_gen read error         ──► fail-safe veto remaining candidates (guard_errors++)
             ├── if (permanent parent val == 0 || exact /24 or /64 remaining >= 50% TTL) ──► skip
             ├── confirm_subnet(map_block{,6}): re-lookup sampled IPs with fresh monotonic clock per candidate (only for impending install/renewal)
             │     ├── permanent (val == 0) & unexpired entries count once per distinct IP; deleted/evicted/expired entries do not count

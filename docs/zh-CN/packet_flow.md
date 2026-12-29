@@ -559,7 +559,7 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 │     ├── if (is_non_blockable_src4/6(src)) ──► return 0
 │     ├── (#ifdef ENABLE_FILTERS) if (is_trusted_src4/6(src)) ──► return 0
 │     ├── if (!ignore_shield && is_peer_shielded(src, now)) ──► return 0
-│     └── abuse_strike_update() → 0 (no escalation) | <0 (backoff or concurrent threshold) | >0 (score >= threshold)
+│     └── abuse_strike_update() → 0（未达阈值；窗口内有效正权重积分且未达阈值时，若剩余不足半窗则以独立 CAS 延至 now+win/2；weight=0 不创建不延期）| <0（退避或并发已达阈值）| >0（score >= threshold）
 ├── if (rc > 0) ──► rc = abuse_ban4/6(addrs, now, ports_proto_len, rc)
 │     ├── (v6 全局 BPF ABI) if (!src_ip6 || !dst_ip6) ──► return -1
 │     ├── result = block_src4/6_with_log(..., XDP_REASON_DROP_ABUSE_STRIKE, get_abuse_cfg().block_time)
@@ -630,9 +630,9 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
             ├── if (命中 cfg.my_ips / cfg.my_ip6s)                             ──► 否决（本机所在前缀）
             ├── if (与 map_trusted_ip{,6} 重叠或遍历不完整)                    ──► 否决（双向重叠或保守兜底）
             ├── 检查 map_allow_ip{,6} 活跃护盾：
-            │     ├── 出站护盾有效                                            ──► 否决
-            │     ├── 入站护盾有效（仅 IPv4 /24）                              ──► 最终确认阈值提高至 2×threshold（样本不足则否决；IPv6 /64 不因单入站护盾翻倍）
-            │     └── 护盾遍历不完整                                          ──► 保守否决剩余候选
+            │     ├── 出站护盾有效（IPv4 与 IPv6）                            ──► 否决
+            │     ├── 入站护盾有效（仅 IPv4 /24：expires>now 且 admission_id!=0 且 generation==policy_gen）──► 最终确认阈值提高至 2×threshold（样本不足则否决；IPv6 /64 不采用入站护盾翻倍）
+            │     └── 护盾遍历不完整或策略代次读取失败                         ──► 保守否决剩余候选（计入 guard_errors）
             ├── if (永久父前缀 val == 0 || 精确 /24 或 /64 剩余 >= 50% TTL)    ──► 跳过
             ├── confirm_subnet(map_block{,6})：仅对即将新增或续期的候选重新查表，每个候选重新获取单调时钟
             │     ├── 永久（val == 0）与未过期条目有效，重复地址只计一次；已删除/已淘汰/已过期条目不计入
