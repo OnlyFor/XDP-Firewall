@@ -225,7 +225,7 @@ A pure SYN (SYN without ACK/RST/FIN) must carry TCP options including an MSS opt
 │           └── syn_bad = DROP_TCP_SYN_DATA
 └── if (syn_bad != NONE)
       ├── #if defined(ENABLE_ABUSE_STRIKES) && (ABUSE_WEIGHT_MALFORMED > 0)
-      │     if (abuse_drop(..., weight=+3, is_syn=0, ignore_shield=1))
+      │     if (abuse_drop(..., weight=+3, is_syn=0, shield_mode=1))
       │       └── XDP_DROP [DROP_ABUSE_STRIKE / DROP_ABUSE_STRIKE_FAILED]
       └── XDP_DROP [syn_bad]
 ```
@@ -288,7 +288,7 @@ Checks here use the UDP payload length: QUIC long headers must expose at least t
 │     │     └── valid long header → XDP_CONTINUE
 │     ├── else (Short Header 1-RTT) ──► >=18B, QUIC Bit Grease OK ──► XDP_CONTINUE
 │     └── quic_invalid:
-│           ├── if (abuse_drop(..., weight=+3, is_syn=0, ignore_shield=1)) ──► XDP_DROP [DROP_ABUSE_STRIKE / DROP_ABUSE_STRIKE_FAILED]
+│           ├── if (abuse_drop(..., weight=+3, is_syn=0, shield_mode=1)) ──► XDP_DROP [DROP_ABUSE_STRIKE / DROP_ABUSE_STRIKE_FAILED]
 │           └── XDP_DROP [DROP_UDP_QUIC_INVALID]
 │
 ├── #ifdef ENABLE_WG_PREFILTER ──► if (IS_WG_UDP_PORT(dport) /*51820*/)
@@ -494,11 +494,11 @@ Only an `ESTABLISHED` TCP ACK without SYN/RST/FIN returns immediately in `NORMAL
 ├── if (inbound_state ∈ {ORPHAN_ACK, ORPHAN_DROP})
 │     ├── if (ORPHAN_ACK && tcp_no_sock_global_rl_check() <= 100)
 │     │     └── guard_mode = ALLOW_GUARD_ORPHAN_ACK ──► return XDP_CONTINUE
-│     ├── if (!ephemeral && abuse_drop(..., weight=+2, is_syn=0, ignore_shield=1)) ──► XDP_DROP [DROP_ABUSE_STRIKE / DROP_ABUSE_STRIKE_FAILED]
+│     ├── if (!ephemeral && abuse_drop(..., weight=+2, is_syn=0, shield_mode=1)) ──► XDP_DROP [DROP_ABUSE_STRIKE / DROP_ABUSE_STRIKE_FAILED]
 │     └── XDP_DROP [DROP_TCP_NO_SOCK]
 │
 └── if (inbound_state == INBOUND_TCP_LISTEN_SYN && eligible_allow_ttl && sockops_refund_active())
-      └── if (abuse_drop(..., weight=+2, is_syn=1, ignore_shield=0)) ──► XDP_DROP [DROP_ABUSE_STRIKE / DROP_ABUSE_STRIKE_FAILED]
+      └── if (abuse_drop(..., weight=+2, is_syn=1, shield_mode=0)) ──► XDP_DROP [DROP_ABUSE_STRIKE / DROP_ABUSE_STRIKE_FAILED]
 ```
 
 ## Stage 7.6 · Cache, logs and PASS
@@ -575,12 +575,12 @@ Both `block_src{4,6}_with_log()` and Stage 7.4 `handle_filter_drop()` converge h
 Six call sites across Stage 5 (malformed SYN / SYN+Data), Stage 6 (invalid QUIC / WG), and Stage 7.5 (pending `sock_ops` ban drain, orphan TCP, listening SYN) funnel through `abuse_drop()`. A zero return tells the caller to keep its own verdict; a nonzero return owns the drop counter (`DROP_ABUSE_STRIKE` or `DROP_ABUSE_STRIKE_FAILED`).
 
 ```text
-[Abuse Funnel] abuse_drop(stats, ..., weight, is_syn, ignore_shield)
+[Abuse Funnel] abuse_drop(stats, ..., weight, is_syn, shield_mode)
 ├── rc = abuse_score4/6(src, packed_weight_flags, now)
 │     ├── (v6 global BPF ABI) if (!src_ip6) ──► return 0
 │     ├── if (is_non_blockable_src4/6(src)) ──► return 0
 │     ├── (#ifdef ENABLE_FILTERS) if (is_trusted_src4/6(src)) ──► return 0
-│     ├── if (!ignore_shield && is_peer_shielded(src, now)) ──► return 0
+│     ├── if (is_peer_ban_shielded(src, now, sflags)) ──► return 0  (mode 0: both, 1: outbound only, 2: none)
 │     └── abuse_strike_update()
 │           ├── 0  ──► below threshold (positive in-window strike slides expire via CAS to now+win/2 if <win/2 left)
 │           ├── <0 ──► backoff or concurrent threshold

@@ -225,7 +225,7 @@ ICMPv4 允许类型 0 和 8 的代码 0、类型 3 的代码 0–15、类型 11 
 │           └── syn_bad = DROP_TCP_SYN_DATA
 └── if (syn_bad != NONE)
       ├── #if defined(ENABLE_ABUSE_STRIKES) && (ABUSE_WEIGHT_MALFORMED > 0)
-      │     if (abuse_drop(..., weight=+3, is_syn=0, ignore_shield=1))
+      │     if (abuse_drop(..., weight=+3, is_syn=0, shield_mode=1))
       │       └── XDP_DROP [DROP_ABUSE_STRIKE / DROP_ABUSE_STRIKE_FAILED]
       └── XDP_DROP [syn_bad]
 ```
@@ -288,7 +288,7 @@ UDP 头长度允许小于 IPv4/IPv6 四层长度；反射放大源端口检查�
 │     │     └── valid long header → XDP_CONTINUE
 │     ├── else (Short Header 1-RTT) ──► >=18B, QUIC Bit Grease OK ──► XDP_CONTINUE
 │     └── quic_invalid:
-│           ├── if (abuse_drop(..., weight=+3, is_syn=0, ignore_shield=1)) ──► XDP_DROP [DROP_ABUSE_STRIKE / DROP_ABUSE_STRIKE_FAILED]
+│           ├── if (abuse_drop(..., weight=+3, is_syn=0, shield_mode=1)) ──► XDP_DROP [DROP_ABUSE_STRIKE / DROP_ABUSE_STRIKE_FAILED]
 │           └── XDP_DROP [DROP_UDP_QUIC_INVALID]
 │
 ├── #ifdef ENABLE_WG_PREFILTER ──► if (IS_WG_UDP_PORT(dport) /*51820*/)
@@ -494,11 +494,11 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 ├── if (inbound_state ∈ {ORPHAN_ACK, ORPHAN_DROP})
 │     ├── if (ORPHAN_ACK && tcp_no_sock_global_rl_check() <= 100)
 │     │     └── guard_mode = ALLOW_GUARD_ORPHAN_ACK ──► return XDP_CONTINUE
-│     ├── if (!ephemeral && abuse_drop(..., weight=+2, is_syn=0, ignore_shield=1)) ──► XDP_DROP [DROP_ABUSE_STRIKE / DROP_ABUSE_STRIKE_FAILED]
+│     ├── if (!ephemeral && abuse_drop(..., weight=+2, is_syn=0, shield_mode=1)) ──► XDP_DROP [DROP_ABUSE_STRIKE / DROP_ABUSE_STRIKE_FAILED]
 │     └── XDP_DROP [DROP_TCP_NO_SOCK]
 │
 └── if (inbound_state == INBOUND_TCP_LISTEN_SYN && eligible_allow_ttl && sockops_refund_active())
-      └── if (abuse_drop(..., weight=+2, is_syn=1, ignore_shield=0)) ──► XDP_DROP [DROP_ABUSE_STRIKE / DROP_ABUSE_STRIKE_FAILED]
+      └── if (abuse_drop(..., weight=+2, is_syn=1, shield_mode=0)) ──► XDP_DROP [DROP_ABUSE_STRIKE / DROP_ABUSE_STRIKE_FAILED]
 ```
 
 ## Stage 7.6 · 缓存、日志与放行
@@ -575,12 +575,12 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 横跨 Stage 5（畸形 SYN / SYN+Data）、Stage 6（非法 QUIC / WG）与 Stage 7.5（排空 `sock_ops` 待封、孤儿 TCP、监听 SYN）的 6 处调用点均汇聚于 `abuse_drop()`。返回 0 时调用方保留原有判决；返回非零时由本路径接管丢弃原因（`DROP_ABUSE_STRIKE` 或 `DROP_ABUSE_STRIKE_FAILED`）。
 
 ```text
-[异常积分漏斗] abuse_drop(stats, ..., weight, is_syn, ignore_shield)
+[异常积分漏斗] abuse_drop(stats, ..., weight, is_syn, shield_mode)
 ├── rc = abuse_score4/6(src, packed_weight_flags, now)
 │     ├── (v6 全局 BPF ABI) if (!src_ip6) ──► return 0
 │     ├── if (is_non_blockable_src4/6(src)) ──► return 0
 │     ├── (#ifdef ENABLE_FILTERS) if (is_trusted_src4/6(src)) ──► return 0
-│     ├── if (!ignore_shield && is_peer_shielded(src, now)) ──► return 0
+│     ├── if (is_peer_ban_shielded(src, now, sflags)) ──► return 0（mode 0 双盾、1 仅出站、2 均忽略）
 │     └── abuse_strike_update()
 │           ├── 0  ──► 未达阈值（窗口内正权重计分且剩余不足半窗时，经独立 CAS 延至 now+win/2）
 │           ├── <0 ──► 退避中或并发已达阈值
