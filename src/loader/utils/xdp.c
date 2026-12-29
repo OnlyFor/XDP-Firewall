@@ -2455,7 +2455,11 @@ int apply_auto_subnet_bans(int ranges_fd, int trusted_fd, int shield_fd,
                 shield_value_t sv = {0};
                 if (bpf_map_lookup_elem(shield_fd, &cur_ip, &sv) == 0)
                 {
-                    if (sv.inbound.expires > now || sv.outbound_expires > now)
+                    // Outbound shields (host-initiated peers) always veto unconditionally.
+                    // Ordinary inbound shields veto below 2x threshold so a single keepalive
+                    // probe on port 80/443 cannot permanently paralyze subnet escalation.
+                    if (sv.outbound_expires > now ||
+                        (sv.inbound.expires > now && cands[i].active < (u32)sb.threshold * 2))
                     {
                         cands[i].vetoed = 1;
                         stats.vetoed++;

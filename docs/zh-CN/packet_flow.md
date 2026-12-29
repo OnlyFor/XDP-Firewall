@@ -633,7 +633,7 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
             ├── if (is_non_blockable_ipv4_octets) ──► 否决（私网 / CGNAT / 环回 / 链路本地 / >=224）
             ├── if (命中 cfg.my_ips)              ──► 否决（本机所在 /24）
             ├── if (与 map_trusted_ip 重叠)       ──► 否决（父包含子或子落入父）
-            ├── if (map_allow_ip 存在活跃双盾)    ──► 否决（入站或出站护盾未过期）
+            ├── if (map_allow_ip 存在活跃双盾)    ──► 否决（出站盾始终否决；入站盾仅在 active < 2×threshold 时否决）
             ├── if (永久父前缀 val == 0 || 精确 /24 剩余 >= 50% TTL) ──► 跳过
             ├── install_temp_range_drop(/24, now + 2×max_hours)    (relaxed 12h / balanced 6天 / strict 14天)
             ├── 在 map_ban_guard 保护下扫 map_block：

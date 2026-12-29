@@ -942,14 +942,19 @@ static void test_auto_subnet_bans(void)
     mock_trusted4_cnt = 2;
 
     u64 now = 1000000ULL * NANO_TO_SEC;
-    // Active outbound shield in 198.46.134.0/24, expired shield in 198.46.135.0/24.
+    // Active outbound shield in 198.46.134.0/24, expired shield in 198.46.135.0/24,
+    // inbound-only shields in 198.46.136.0/24 (< 2x threshold: vetoed) and 198.46.137.0/24 (>= 2x: escalated).
     mock_shield4[0].ip = inet_addr("198.46.134.5");
     mock_shield4[0].val = (shield_value_t){.outbound_expires = now + 300 * NANO_TO_SEC};
     mock_shield4[1].ip = inet_addr("198.46.135.5");
     mock_shield4[1].val = (shield_value_t){.outbound_expires = now - 1};
-    mock_shield4_cnt = 2;
+    mock_shield4[2].ip = inet_addr("198.46.136.5");
+    mock_shield4[2].val = (shield_value_t){.inbound = {.expires = now + 300 * NANO_TO_SEC}};
+    mock_shield4[3].ip = inet_addr("198.46.137.5");
+    mock_shield4[3].val = (shield_value_t){.inbound = {.expires = now + 300 * NANO_TO_SEC}};
+    mock_shield4_cnt = 4;
 
-    u32 entries[256];
+    u32 entries[320];
     u32 pos = 0;
     fill_prefix_sample(entries, &pos, "203.0.113.0", 15);  // below threshold (15 < 16)
     fill_prefix_sample(entries, &pos, "203.0.114.0", 16);  // triggers ban!
@@ -959,8 +964,10 @@ static void test_auto_subnet_bans(void)
     fill_prefix_sample(entries, &pos, "192.0.2.0", 20);    // vetoed: my_ips
     fill_prefix_sample(entries, &pos, "85.217.149.0", 20); // vetoed: trusted child /32
     fill_prefix_sample(entries, &pos, "85.216.140.0", 20); // vetoed: trusted parent /16
-    fill_prefix_sample(entries, &pos, "198.46.134.0", 20); // vetoed: active shield
+    fill_prefix_sample(entries, &pos, "198.46.134.0", 35); // vetoed: active outbound shield (>= 2x still vetoed!)
     fill_prefix_sample(entries, &pos, "198.46.135.0", 18); // triggers ban! (shield expired)
+    fill_prefix_sample(entries, &pos, "198.46.136.0", 20); // vetoed: active inbound shield (< 2x threshold)
+    fill_prefix_sample(entries, &pos, "198.46.137.0", 32); // triggers ban! (inbound shield overridden at >= 2x)
 
     // Populate mock_block4 to verify covered temporary single-IP release while
     // preserving permanent bans, longer manual bans, and non-escalated /24s.
@@ -976,19 +983,20 @@ static void test_auto_subnet_bans(void)
     subnet_ban_event_t events[8];
     subnet_ban_stats_t stats = {0};
     int nev = apply_auto_subnet_bans(RANGES, TRUSTED4, SHIELD, BLOCK, GUARD, &cfg, &sample, now, events, 8, &stats);
-    assert(nev == 2);
-    assert(stats.installed == 2 && stats.added == 2);
+    assert(nev == 3);
+    assert(stats.installed == 3 && stats.added == 3);
     assert(stats.skipped == 1);
-    assert(stats.vetoed == 6);
+    assert(stats.vetoed == 7);
     assert(stats.released == 2);
     assert(events[0].active == 18 && events[0].released == 1 && events[0].block_time == 518400); // 198.46.135.0/24
-    assert(events[1].active == 16 && events[1].released == 1 && events[1].block_time == 518400); // 203.0.114.0/24
+    assert(events[1].active == 32 && events[1].released == 0 && events[1].block_time == 518400); // 198.46.137.0/24
+    assert(events[2].active == 16 && events[2].released == 1 && events[2].block_time == 518400); // 203.0.114.0/24
     assert(mock_block4[0].deleted == 1 && mock_block4[1].deleted == 0 && mock_block4[2].deleted == 0);
     assert(mock_block4[3].deleted == 1 && mock_block4[4].deleted == 0 && owner == 0);
 
-    // Anti-churn: re-running 60s later skips both because >= 50% TTL remains.
+    // Anti-churn: re-running 60s later skips all 3 because >= 50% TTL remains.
     nev = apply_auto_subnet_bans(RANGES, TRUSTED4, SHIELD, BLOCK, GUARD, &cfg, &sample, now + 60 * NANO_TO_SEC, events, 8, &stats);
-    assert(nev == 0 && stats.installed == 0 && stats.skipped == 3 && stats.vetoed == 6 && stats.released == 0);
+    assert(nev == 0 && stats.installed == 0 && stats.skipped == 4 && stats.vetoed == 7 && stats.released == 0);
 
     // Upgrade short manual temporary ban (< 50% TTL remaining) on 203.0.114.0/24.
     lpm_trie_key_t k203 = {.prefix_len = 24, .data = inet_addr("203.0.114.0")};

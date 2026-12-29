@@ -633,7 +633,7 @@ Single-IP escalation (`map_abuse.ban_hist`, XDP) and `/24` subnet escalation (`m
             ├── if (is_non_blockable_ipv4_octets) ──► veto (private / CGNAT / loopback / link-local / >=224)
             ├── if (matches cfg.my_ips)           ──► veto (local host /24)
             ├── if (overlaps map_trusted_ip)      ──► veto (parent or child prefix)
-            ├── if (active shield in map_allow_ip)──► veto (unexpired inbound or outbound shield)
+            ├── if (active shield in map_allow_ip)──► veto (outbound always; inbound only if active < 2×threshold)
             ├── if (permanent parent val == 0 || exact /24 remaining >= 50% TTL) ──► skip
             ├── install_temp_range_drop(/24, now + 2×max_hours)    (relaxed 12h / balanced 6d / strict 14d)
             ├── sweep map_block under map_ban_guard:
