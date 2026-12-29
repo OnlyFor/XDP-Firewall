@@ -942,7 +942,8 @@ static void test_auto_subnet_bans(void)
 {
     static config__t cfg;
     memset(&cfg, 0, sizeof(cfg));
-    set_cfg_defaults(&cfg); // balanced: threshold=16, block_time=86400s
+    set_cfg_defaults(&cfg);
+    cfg.abuse_profile = 2; // These fixtures exercise balanced thresholds and TTL.
     cfg.my_ips[0] = "192.0.2.10";
     cfg.my_ips_cnt = 1;
 
@@ -1060,7 +1061,8 @@ static void test_auto_subnet_bans6(void)
 {
     static config__t cfg;
     memset(&cfg, 0, sizeof(cfg));
-    set_cfg_defaults(&cfg); // balanced: threshold=16, block_time=518400s
+    set_cfg_defaults(&cfg);
+    cfg.abuse_profile = 2; // These fixtures exercise balanced thresholds and TTL.
     cfg.my_ip6s[0] = "2001:db8:1::10";
     cfg.my_ip6s_cnt = 1;
 

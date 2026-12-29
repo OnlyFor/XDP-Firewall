@@ -2037,6 +2037,10 @@ static void test_auto_subnet_ban_config(void)
     assert(cfg.auto_subnet_ban_threshold == -1);
     assert(cfg.auto_subnet_ban_time == -1);
     subnet_ban_cfg_t sb = effective_subnet_ban_cfg(&cfg);
+    assert(sb.threshold == (ABUSE_PROFILE == 1 ? 24 : ABUSE_PROFILE == 3 ? 10 : 16));
+    assert(sb.threshold6 == (ABUSE_PROFILE == 1 ? 8 : ABUSE_PROFILE == 3 ? 3 : 4));
+    assert(!parse_cfg(&cfg, "abuse_profile = \"balanced\"; filters = ();", NULL));
+    sb = effective_subnet_ban_cfg(&cfg);
     assert(sb.threshold == 16 && sb.threshold6 == 4 && sb.block_time == 518400);
 
     // Profile alignment: relaxed (24/8, 12h) / balanced (16/4, 6d) / strict (10/3, 14d).
