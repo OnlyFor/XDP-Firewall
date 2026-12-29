@@ -103,7 +103,7 @@ struct config
     int stats_rollup_interval;
     int abuse_profile; // 0 = compile-time default, 1 = relaxed, 2 = balanced, 3 = strict
     int auto_subnet_ban_threshold; // -1 = profile auto, 0 = off, 4..256 = IPv4 /24 active bans
-    int auto_subnet_ban_time;      // -1 = profile auto, 0 = off, 60..604800 = seconds
+    int auto_subnet_ban_time;      // -1 = profile auto, 0 = off, 60..2592000 = seconds
     unsigned int no_stats : 1;
     unsigned int stats_per_second : 1;
     int stdout_update_time;

@@ -9,6 +9,21 @@
      ((src_bits) >= 8 && (src) == 127) || ((dst_bits) >= 8 && (dst) == 127) || \
      ((src_bits) >= 3 && (src) >= 224))
 
+// Shared by XDP single-IP auto-bans and userspace /24 subnet escalation.
+// All covered ranges are /8../16 aligned, so checking the top two octets is exact
+// for both individual IPv4 addresses and IPv4 /24 prefixes.
+static __always_inline int is_non_blockable_ipv4_octets(u8 b0, u8 b1)
+{
+    return b0 == 0 ||                                    // 0.0.0.0/8
+           b0 == 10 ||                                   // 10.0.0.0/8
+           (b0 == 100 && b1 >= 64 && b1 <= 127) ||       // 100.64.0.0/10 CGNAT
+           b0 == 127 ||                                  // 127.0.0.0/8
+           (b0 == 169 && b1 == 254) ||                   // 169.254.0.0/16 link-local/metadata
+           (b0 == 172 && b1 >= 16 && b1 <= 31) ||        // 172.16.0.0/12
+           (b0 == 192 && b1 == 168) ||                   // 192.168.0.0/16
+           b0 >= 224;                                    // multicast/reserved/broadcast
+}
+
 static __always_inline u32 ipv4_mask_be(u8 cidr)
 {
     if (!cidr || cidr > 32) return 0;

@@ -1776,6 +1776,8 @@ int main(int argc, char *argv[])
                                                    sb_events, (int)(sizeof(sb_events) / sizeof(*sb_events)),
                                                    &sb_stats);
                     if (n > 0) sb_nevents = n;
+                    if (sb_stats.released > 0)
+                        gc[0].active = gc[0].active > sb_stats.released ? gc[0].active - sb_stats.released : 0;
                     if (sb_stats.installed > 0 && cfg.preserve_blocks == 2 && state_dir >= 0)
                     {
                         save_ranges(state_dir, cfg.preserve_blocks, range_maps);

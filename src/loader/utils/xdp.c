@@ -2197,20 +2197,6 @@ static int u32_cmp_asc(const void *a, const void *b)
     return (va > vb) - (va < vb);
 }
 
-static int is_non_blockable_v4_prefix24(u32 prefix_host)
-{
-    u8 b0 = (u8)(prefix_host >> 24);
-    u8 b1 = (u8)(prefix_host >> 16);
-    return b0 == 0 ||                                    // 0.0.0.0/8
-           b0 == 10 ||                                   // 10.0.0.0/8
-           (b0 == 100 && b1 >= 64 && b1 <= 127) ||       // 100.64.0.0/10 CGNAT
-           b0 == 127 ||                                  // 127.0.0.0/8
-           (b0 == 169 && b1 == 254) ||                   // 169.254.0.0/16 link-local/metadata
-           (b0 == 172 && b1 >= 16 && b1 <= 31) ||        // 172.16.0.0/12
-           (b0 == 192 && b1 == 168) ||                   // 192.168.0.0/16
-           b0 >= 224;                                    // multicast/reserved/broadcast
-}
-
 typedef struct
 {
     u32 prefix_host;
@@ -2233,10 +2219,6 @@ static int remove_covered_block4(int block_fd, int guard_fd, u32 ip_be, u64 subn
             removed = 1;
         else if (errno != ENOENT)
             removed = -1;
-    }
-    else if (errno != ENOENT && cur_until == 0)
-    {
-        // Permanent or lookup error; leave intact.
     }
     if (bpf_map_delete_elem(guard_fd, &ip_be) != 0 && errno != ENOENT)
         return -1;
@@ -2310,7 +2292,8 @@ int apply_auto_subnet_bans(int ranges_fd, int trusted_fd, int shield_fd,
     size_t surviving = ncands;
     for (size_t i = 0; i < ncands; i++)
     {
-        if (is_non_blockable_v4_prefix24(cands[i].prefix_host))
+        if (is_non_blockable_ipv4_octets((u8)(cands[i].prefix_host >> 24),
+                                         (u8)(cands[i].prefix_host >> 16)))
         {
             cands[i].vetoed = 1;
             stats.vetoed++;

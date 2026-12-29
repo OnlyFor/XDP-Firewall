@@ -133,14 +133,7 @@ static __always_inline int is_non_blockable_src4(u32 saddr)
 {
     u8 src_msb = *((u8 *)&saddr);
     u8 src_b1  = *((u8 *)&saddr + 1);
-    int is_private = (src_msb == 10) ||                                      // 10/8
-                     (src_msb == 100 && src_b1 >= 64 && src_b1 <= 127) ||    // 100.64/10 CGNAT
-                     (src_msb == 127) ||                                     // 127/8
-                     (src_msb == 169 && src_b1 == 254) ||                    // 169.254/16 link-local/metadata
-                     (src_msb == 172 && src_b1 >= 16 && src_b1 <= 31) ||     // 172.16/12
-                     (src_msb == 192 && src_b1 == 168);                      // 192.168/16
-
-    if (is_private || src_msb >= 224 || saddr == 0)
+    if (is_non_blockable_ipv4_octets(src_msb, src_b1))
     {
         return 1;
     }
