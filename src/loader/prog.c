@@ -462,7 +462,7 @@ typedef struct
     int abuse[2];
     int trusted[2];
     int block[2], guard[2];
-    u32 capacity[2];
+    u32 capacity[2], ranges_active[2];
     int my_ip, arp, my_ip6, ndp;
 } policy_maps_t;
 
@@ -743,8 +743,10 @@ static enum reload_result apply_policy(policy_maps_t *m, config__t *next, config
     }
 #endif
 #ifdef ENABLE_IP_RANGE_DROP
+    m->ranges_active[0] = delta.active;
     finish_range_drops(m->ranges, &delta, 0);
 #ifdef ENABLE_IPV6
+    m->ranges_active[1] = delta6.active;
     finish_range6_drops(m->ranges6, &delta6, 0);
 #endif
 #endif
@@ -1628,7 +1630,7 @@ int main(int argc, char *argv[])
     u32 *v4_prefixes = NULL;
     block_prefix6_entry_t *v6_prefixes = NULL;
     u32 prefix_cap[2] = {0};
-    u64 last_ranges_active[2] = {restored_ranges[0], restored_ranges[1]};
+    for (int i = 0; i < 2; i++) maps.ranges_active[i] += restored_ranges[i];
 #endif
 
 #ifdef ENABLE_FILTERS
@@ -1749,7 +1751,7 @@ int main(int argc, char *argv[])
     if (state_dir >= 0 && cfg.stats_rollup_interval > 0)
         stats_rollup_init(map_stats, maps.filter_stats, maps.policy, cpus);
 #ifdef ENABLE_IP_RANGE_DROP
-    stats_rollup_set_ranges_active(last_ranges_active[0] + last_ranges_active[1]);
+    stats_rollup_set_ranges_active(maps.ranges_active[0] + maps.ranges_active[1]);
 #endif
     int pressure[2] = {0};
     u64 collect_at[2] = {0};
@@ -1802,7 +1804,7 @@ int main(int argc, char *argv[])
             {
                 range_gc_t rgc = {0};
                 if (rfd >= 0 && sweep_range_drops(rfd, family, gc_now, &rgc) == 0)
-                    last_ranges_active[family] = rgc.active;
+                    maps.ranges_active[family] = rgc.active;
                 if (has_buf && rfd >= 0 && gc[family].active <= prefix_cap[family])
                 {
                     block_prefix_sample_t sb_sample = {
@@ -1817,7 +1819,7 @@ int main(int argc, char *argv[])
                                                    &sb_stats);
                     if (n > 0) sb_nevents = n;
                     if (sb_stats.added > 0)
-                        last_ranges_active[family] += sb_stats.added;
+                        maps.ranges_active[family] += sb_stats.added;
                     if (sb_stats.installed > 0)
                         stats_rollup_add_subnet_bans(sb_stats.installed);
                     if (sb_stats.released > 0)
@@ -1831,7 +1833,7 @@ int main(int argc, char *argv[])
                             log_msg(&cfg, 0, 1, "[WARNING] Cannot checkpoint subnet escalation.");
                     }
                 }
-                stats_rollup_set_ranges_active(last_ranges_active[0] + last_ranges_active[1]);
+                stats_rollup_set_ranges_active(maps.ranges_active[0] + maps.ranges_active[1]);
             }
             if (more <= 0)
             {
@@ -2031,6 +2033,9 @@ int main(int argc, char *argv[])
                         stats_rollup_init(map_stats, maps.filter_stats, maps.policy, cpus);
                         last_rollup_ms = get_monotonic_ms();
                     }
+#ifdef ENABLE_IP_RANGE_DROP
+                    stats_rollup_set_ranges_active(maps.ranges_active[0] + maps.ranges_active[1]);
+#endif
                     free_cfg(&cfg);
                     cfg = candidate;
                     log_sync_sink(cfg.log_file);

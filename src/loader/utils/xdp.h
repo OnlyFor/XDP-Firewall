@@ -164,6 +164,7 @@ typedef struct
     lpm_trie_key_t *added, *removed, *promoted;
     u64 *removed_vals, *promoted_vals;
     int nadded, nremoved, npromoted;
+    u32 active;
 } range_delta_t;
 
 typedef struct
@@ -171,6 +172,7 @@ typedef struct
     lpm_trie_key6_t *added, *removed, *promoted;
     u64 *removed_vals, *promoted_vals;
     int nadded, nremoved, npromoted;
+    u32 active;
 } range6_delta_t;
 
 int update_range_drops(int fd, config__t *cfg, range_delta_t *delta);

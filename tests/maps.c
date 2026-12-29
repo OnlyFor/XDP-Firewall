@@ -617,6 +617,7 @@ static void test_ranges(void)
     cfg.drop_ranges = static_reload;
     cfg.drop_ranges_cnt = 2;
     assert(!update_range_drops(RANGES, &cfg, &delta));
+    assert(delta.active == 2); // Two static prefixes, tmp_keep already expired.
     // tmp_keep survives with 5000, tmp_promo promoted to 0, tmp_child pruned under /16.
     assert(count == 3);
     assert(key_index(&tmp_keep.v4) >= 0 && key_vals[key_index(&tmp_keep.v4)] == 5000);
@@ -626,6 +627,11 @@ static void test_ranges(void)
     assert(!finish_range_drops(RANGES, &delta, 1) && count == 3);
     assert(key_vals[key_index(&tmp_promo.v4)] == 6000);
     assert(key_index(&tmp_child.v4) >= 0 && key_vals[key_index(&tmp_child.v4)] == 7000);
+
+    key_vals[key_index(&tmp_keep)] = UINT64_MAX;
+    assert(!update_range_drops(RANGES, &cfg, &delta) && delta.active == 3);
+    assert(!finish_range_drops(RANGES, &delta, 1));
+    key_vals[key_index(&tmp_keep)] = 5000;
 
     // Commit reload and verify sweep_range_drops removes expired temporary entries only.
     assert(!sync_ranges(&cfg) && count == 3);
@@ -712,6 +718,7 @@ static void test_ranges6(void)
     cfg.drop_ranges_cnt = 4;
     range6_delta_t delta = {0};
     assert(!update_range6_drops(RANGES, &cfg, &delta) && count == 2);
+    assert(delta.active == 2); // Duplicate /48 and IPv4 entry do not inflate the count.
     assert(!finish_range6_drops(RANGES, &delta, 0));
 
     lpm_trie_key6_t p48 = {.prefix_len = 48};

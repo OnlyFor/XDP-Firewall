@@ -1905,7 +1905,7 @@ static int finish_lpm_ranges(int fd, void **added_ptr, int *nadded,
     return ret;
 }
 
-static int update_lpm_ranges(int fd, int v6, config__t *cfg,
+static int update_lpm_ranges(int fd, int v6, config__t *cfg, u32 *active,
                              void **added_ptr, int *nadded,
                              void **removed_ptr, u64 **removed_vals_ptr, int *nremoved,
                              void **promoted_ptr, u64 **promoted_vals_ptr, int *npromoted)
@@ -1987,6 +1987,8 @@ static int update_lpm_ranges(int fd, int v6, config__t *cfg,
     // - Temporary entries (val > 0) not in want are preserved unless covered by a static prefix in want.
     // - Temporary entries (val > 0) now in want are promoted to permanent (val = 0).
     // - Entries in want not in old are added as permanent (val = 0).
+    u64 now = get_boot_nano_time();
+    *active = nwant; // Deduplicated permanent entries plus surviving live temporaries.
     int i = 0, j = 0, remove = 0, add = 0, promote = 0;
     while (i < nold || j < nwant)
     {
@@ -2011,6 +2013,7 @@ static int update_lpm_ranges(int fd, int v6, config__t *cfg,
                 old_vals[remove] = old_vals[i];
                 remove++;
             }
+            else if (ban_in_force(old_vals[i], now)) (*active)++;
             i++;
         }
         else if (cmp > 0)
@@ -2089,7 +2092,7 @@ int finish_range_drops(int fd, range_delta_t *delta, int rollback)
 int update_range_drops(int fd, config__t *cfg, range_delta_t *delta)
 {
     void *a = NULL, *r = NULL, *p = NULL;
-    int rc = update_lpm_ranges(fd, 0, cfg, &a, &delta->nadded, &r, &delta->removed_vals, &delta->nremoved,
+    int rc = update_lpm_ranges(fd, 0, cfg, &delta->active, &a, &delta->nadded, &r, &delta->removed_vals, &delta->nremoved,
                                &p, &delta->promoted_vals, &delta->npromoted);
     delta->added = a;
     delta->removed = r;
@@ -2111,7 +2114,7 @@ int finish_range6_drops(int fd, range6_delta_t *delta, int rollback)
 int update_range6_drops(int fd, config__t *cfg, range6_delta_t *delta)
 {
     void *a = NULL, *r = NULL, *p = NULL;
-    int rc = update_lpm_ranges(fd, 1, cfg, &a, &delta->nadded, &r, &delta->removed_vals, &delta->nremoved,
+    int rc = update_lpm_ranges(fd, 1, cfg, &delta->active, &a, &delta->nadded, &r, &delta->removed_vals, &delta->nremoved,
                                &p, &delta->promoted_vals, &delta->npromoted);
     delta->added = a;
     delta->removed = r;
