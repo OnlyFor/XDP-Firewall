@@ -622,6 +622,42 @@ static void test_ranges(void)
     assert(!sweep_range_drops(RANGES, 0, 5001, &rgc) && rgc.active == 2 && rgc.permanent == 2 && rgc.deleted == 1);
     assert(key_index(&tmp_keep.v4) == -1 && count == 2);
 
+    // Multi-entry LPM batch sweep: verify deleting multiple expired entries in one
+    // pass never restarts iteration, never misses entries, and keeps rgc exact.
+    {
+        const char *exp_cidrs[] = {"198.51.101.0/24", "198.51.102.0/24", "198.51.103.0/24"};
+        const char *act_cidrs[] = {"198.51.104.0/24", "198.51.105.0/24"};
+        for (int i = 0; i < 3; i++)
+        {
+            lpm_key_any_t k;
+            int v6 = 0;
+            assert(!parse_drop_range_key(exp_cidrs[i], &v6, &k) && !v6);
+            assert(edit_range_drop_key_exp(RANGES, &k, 6000) == 0);
+        }
+        for (int i = 0; i < 2; i++)
+        {
+            lpm_key_any_t k;
+            int v6 = 0;
+            assert(!parse_drop_range_key(act_cidrs[i], &v6, &k) && !v6);
+            assert(edit_range_drop_key_exp(RANGES, &k, 9000) == 0);
+        }
+        assert(count == 7); // 2 permanent + 3 expired + 2 active
+        assert(!sweep_range_drops(RANGES, 0, 7000, &rgc));
+        assert(rgc.deleted == 3 && rgc.active == 4 && rgc.permanent == 2 && count == 4);
+
+        // Multi-entry child pruning under a permanent /16 parent.
+        lpm_key_any_t parent16, outside24;
+        int v6 = 0;
+        assert(!parse_drop_range_key("198.51.0.0/16", &v6, &parent16) && !v6);
+        assert(!parse_drop_range_key("203.0.119.0/24", &v6, &outside24) && !v6);
+        assert(edit_range_drop_key_exp(RANGES, &parent16, 0) == 0);
+        assert(edit_range_drop_key_exp(RANGES, &outside24, 9000) == 0);
+        assert(prune_temp_range_children(RANGES, &parent16, 0) == 2); // removes 198.51.104/24 & 105/24
+        assert(key_index(&outside24.v4) >= 0);                        // outside /24 preserved
+        assert(bpf_map_delete_elem(RANGES, &parent16.v4) == 0);
+        assert(bpf_map_delete_elem(RANGES, &outside24.v4) == 0);
+    }
+
     // Clean up for subsequent tests.
     cfg.drop_ranges = NULL;
     cfg.drop_ranges_cnt = 0;

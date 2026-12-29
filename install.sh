@@ -6,6 +6,7 @@ CLEAN=0
 OBJDUMP=0
 HELP=0
 STATIC=1
+MAKE_ARGS=()
 
 while [[ $# -gt 0 ]]; do
     key="$1"
@@ -46,6 +47,16 @@ while [[ $# -gt 0 ]]; do
 
             shift
             ;;
+        *=*)
+            if [[ "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then
+                MAKE_ARGS+=("$key")
+                shift
+            else
+                echo "Unknown option: $key" >&2
+                echo "Run './install.sh --help' for usage." >&2
+                exit 1
+            fi
+            ;;
         *)
             echo "Unknown option: $key" >&2
             echo "Run './install.sh --help' for usage." >&2
@@ -55,7 +66,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [ "$HELP" -gt 0 ]; then
-    echo "Usage: install.sh [OPTIONS]"
+    echo "Usage: install.sh [OPTIONS] [MAKE_VAR=VALUE ...]"
     echo
     echo "Options:"
     echo "  --libxdp       Build and install LibXDP before building the tool."
@@ -64,6 +75,9 @@ if [ "$HELP" -gt 0 ]; then
     echo "  --no-static    Do not statically link LibXDP and LibBPF object files when building the tool and rely on shared libraries (-lbpf and -lxdp flags)."
     echo "  --objdump      Dumps the XDP/BPF object file using 'llvm-objdump' to Assemby into 'objdump.asm'."
     echo "  --help         Display this help message."
+    echo
+    echo "Make variables (forwarded to build and install, e.g. MEM_TIER=2g BPF_CPU=v4 AUTO_TUNE_SYSCTL=0 FORCE_UNIT=1):"
+    echo "  Any KEY=VALUE pair is passed directly to make / make install."
 
     exit 0
 fi
@@ -104,10 +118,10 @@ fi
 
 echo "Building tool..."
 
-./scripts/build.sh "$STATIC"
+./scripts/build.sh "$STATIC" "${MAKE_ARGS[@]}"
 
 if [ "$INSTALL" -gt 0 ]; then
     echo "Installing tool..."
 
-    sudo ./scripts/install.sh
+    sudo ./scripts/install.sh "${MAKE_ARGS[@]}"
 fi
