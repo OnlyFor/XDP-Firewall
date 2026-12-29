@@ -88,6 +88,7 @@ int retire_peer(const peer_maps_t *maps, const void *ip, int revoke_udp, int bes
 // changed/busy, -1 for an unexpected map error.
 int clear_manual_block(const peer_maps_t *maps, const void *ip);
 int collect_block_batch(int block, int guard, int v6, u64 now, block_gc_t *gc);
+int collect_block_batch_sample(int block, int guard, int v6, u64 now, block_gc_t *gc, u32 *prefixes4);
 
 // Optional manual IPv4 (/24) or IPv6 (/64) report. Each IPv4 entry uses bit 0 for permanence.
 // Caller frees entries / entries6 on success. NULL on success means unavailable.
@@ -124,6 +125,25 @@ int has_exact_range_drop(int fd, const lpm_key_any_t *key, int v6);
 int range_drop_covered_by_permanent(int fd, const lpm_key_any_t *key, int v6);
 int install_temp_range_drop(int fd, const lpm_key_any_t *key, int v6, u64 deadline, int allow_shorten);
 int prune_temp_range_children(int fd, const lpm_key_any_t *parent, int v6);
+
+typedef struct
+{
+    u32 prefix_host; // host-order /24 network address (low 8 bits = 0)
+    u32 active;      // active single-IP bans observed in this /24
+    u32 block_time;  // applied duration in seconds
+} subnet_ban_event_t;
+
+typedef struct
+{
+    u32 installed;   // newly written or extended /24 ranges
+    u32 skipped;     // covered by permanent or active (>= 50% TTL) temporary range
+    u32 vetoed;      // skipped by safety guardrails (non-blockable / my_ips / trusted / shield)
+} subnet_ban_stats_t;
+
+int apply_auto_subnet_bans(int ranges_fd, int trusted_fd, int shield_fd,
+                           const config__t *cfg, block_prefix_sample_t *sample,
+                           u64 now, subnet_ban_event_t *events, int max_events,
+                           subnet_ban_stats_t *stats_out);
 int edit_range_drop_key_exp(int fd, const lpm_key_any_t *key, u64 expires);
 int edit_range_drop_key(int fd, const lpm_key_any_t *key, int add);
 int sweep_range_drops(int fd, int v6, u64 now, range_gc_t *gc);

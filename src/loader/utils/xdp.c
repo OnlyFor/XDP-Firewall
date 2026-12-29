@@ -1351,6 +1351,11 @@ int collect_block_batch(int block, int guard, int v6, u64 now, block_gc_t *gc)
     return collect_batch(block, guard, v6, now, gc, NULL, NULL);
 }
 
+int collect_block_batch_sample(int block, int guard, int v6, u64 now, block_gc_t *gc, u32 *prefixes4)
+{
+    return collect_batch(block, guard, v6, now, gc, v6 ? NULL : prefixes4, NULL);
+}
+
 // A manual sweep must terminate even while new entries are inserted.
 // The kernel returns whole buckets in increasing order, never a restarted key walk.
 int collect_blocks(int block, int guard, int v6, u64 now, block_gc_t *gc, block_prefix_sample_t *sample)
@@ -2184,4 +2189,288 @@ int sync_trusted_ips(int fd4, int fd6, const config__t *cfg)
     (void)fd6;
 #endif
     return ret;
+}
+
+static int u32_cmp_asc(const void *a, const void *b)
+{
+    u32 va = *(const u32 *)a, vb = *(const u32 *)b;
+    return (va > vb) - (va < vb);
+}
+
+static int is_non_blockable_v4_prefix24(u32 prefix_host)
+{
+    u8 b0 = (u8)(prefix_host >> 24);
+    u8 b1 = (u8)(prefix_host >> 16);
+    return b0 == 0 ||                                    // 0.0.0.0/8
+           b0 == 10 ||                                   // 10.0.0.0/8
+           (b0 == 100 && b1 >= 64 && b1 <= 127) ||       // 100.64.0.0/10 CGNAT
+           b0 == 127 ||                                  // 127.0.0.0/8
+           (b0 == 169 && b1 == 254) ||                   // 169.254.0.0/16 link-local/metadata
+           (b0 == 172 && b1 >= 16 && b1 <= 31) ||        // 172.16.0.0/12
+           (b0 == 192 && b1 == 168) ||                   // 192.168.0.0/16
+           b0 >= 224;                                    // multicast/reserved/broadcast
+}
+
+typedef struct
+{
+    u32 prefix_host;
+    u32 active;
+    int vetoed;
+} subnet_cand_t;
+
+int apply_auto_subnet_bans(int ranges_fd, int trusted_fd, int shield_fd,
+                           const config__t *cfg, block_prefix_sample_t *sample,
+                           u64 now, subnet_ban_event_t *events, int max_events,
+                           subnet_ban_stats_t *stats_out)
+{
+    subnet_ban_stats_t stats = {0};
+    if (stats_out) *stats_out = stats;
+
+    subnet_ban_cfg_t sb = effective_subnet_ban_cfg(cfg);
+    if (ranges_fd < 0 || !sample || !sample->entries || !sample->count || !now ||
+        sb.threshold <= 0 || sb.block_time == 0 || sample->count < (u32)sb.threshold)
+        return 0;
+
+    qsort(sample->entries, sample->count, sizeof(*sample->entries), u32_cmp_asc);
+
+    // Collect /24 candidates reaching threshold.
+    subnet_cand_t *cands = NULL;
+    size_t ncands = 0, cap = 0;
+    for (u32 i = 0; i < sample->count; )
+    {
+        u32 prefix = sample->entries[i] & 0xffffff00u;
+        u32 j = i + 1;
+        while (j < sample->count && (sample->entries[j] & 0xffffff00u) == prefix)
+            j++;
+        u32 count = j - i;
+        if (count >= (u32)sb.threshold)
+        {
+            if (ncands == cap)
+            {
+                size_t next_cap = cap ? cap * 2 : 16;
+                subnet_cand_t *grown = realloc(cands, next_cap * sizeof(*cands));
+                if (!grown)
+                {
+                    free(cands);
+                    return -ENOMEM;
+                }
+                cands = grown;
+                cap = next_cap;
+            }
+            cands[ncands++] = (subnet_cand_t){.prefix_host = prefix, .active = count, .vetoed = 0};
+        }
+        i = j;
+    }
+    if (!ncands)
+    {
+        free(cands);
+        return 0;
+    }
+
+    // Pre-parse local my_ips for Guardrail 2.
+    u32 my_prefixes[MAX_MY_IPS];
+    int nmy = 0;
+    if (cfg)
+    {
+        for (int i = 0; i < cfg->my_ips_cnt && nmy < MAX_MY_IPS; i++)
+        {
+            struct in_addr a;
+            if (cfg->my_ips[i] && inet_pton(AF_INET, cfg->my_ips[i], &a) == 1)
+                my_prefixes[nmy++] = ntohl(a.s_addr) & 0xffffff00u;
+        }
+    }
+
+    // Guardrail 1 (non-blockable / private / CGNAT) & Guardrail 2 (local my_ips).
+    size_t surviving = ncands;
+    for (size_t i = 0; i < ncands; i++)
+    {
+        if (is_non_blockable_v4_prefix24(cands[i].prefix_host))
+        {
+            cands[i].vetoed = 1;
+            stats.vetoed++;
+            surviving--;
+            continue;
+        }
+        for (int m = 0; m < nmy; m++)
+        {
+            if (cands[i].prefix_host == my_prefixes[m])
+            {
+                cands[i].vetoed = 1;
+                stats.vetoed++;
+                surviving--;
+                break;
+            }
+        }
+    }
+
+    // Guardrail 3: bidirectional overlap with map_trusted_ip.
+    if (surviving && trusted_fd >= 0)
+    {
+        struct bpf_map_info info = {0};
+        u32 ilen = sizeof(info);
+        u64 limit = (!bpf_obj_get_info_by_fd(trusted_fd, &info, &ilen) && info.max_entries)
+                        ? (u64)info.max_entries * 2 : (u64)MAX_FILTERS * 2;
+        lpm_trie_key_t prev = {0}, cur = {0};
+        int has_prev = 0, walk_err = 0;
+        for (u64 step = 0; step < limit; step++)
+        {
+            if (bpf_map_get_next_key(trusted_fd, has_prev ? &prev : NULL, &cur) != 0)
+            {
+                if (errno != ENOENT) walk_err = 1;
+                break;
+            }
+            prev = cur;
+            has_prev = 1;
+            u8 val = 0;
+            if (bpf_map_lookup_elem(trusted_fd, &cur, &val) != 0)
+            {
+                if (errno == ENOENT) continue;
+                walk_err = 1;
+                break;
+            }
+            if (!val) continue;
+            for (size_t i = 0; i < ncands; i++)
+            {
+                if (cands[i].vetoed) continue;
+                lpm_trie_key_t ck = {.prefix_len = 24, .data = htonl(cands[i].prefix_host)};
+                if (lpm_prefix_covers(&cur, &ck, 0) || lpm_prefix_covers(&ck, &cur, 0))
+                {
+                    cands[i].vetoed = 1;
+                    stats.vetoed++;
+                    surviving--;
+                }
+            }
+            if (!surviving) break;
+        }
+        // Fail-safe: if trusted map walk errored, veto remaining candidates.
+        if (walk_err && surviving)
+        {
+            for (size_t i = 0; i < ncands; i++)
+            {
+                if (!cands[i].vetoed) { cands[i].vetoed = 1; stats.vetoed++; surviving--; }
+            }
+        }
+    }
+
+    // Guardrail 4: any active inbound/outbound shield in map_allow_ip inside the /24.
+    if (surviving && shield_fd >= 0)
+    {
+        struct bpf_map_info info = {0};
+        u32 ilen = sizeof(info);
+        int walk_err = (bpf_obj_get_info_by_fd(shield_fd, &info, &ilen) != 0 || !info.max_entries);
+        u64 limit = walk_err ? 0 : (u64)info.max_entries * 2;
+        u32 prev_ip = 0, cur_ip = 0;
+        int has_prev = 0;
+        for (u64 step = 0; !walk_err && step < limit; step++)
+        {
+            if (bpf_map_get_next_key(shield_fd, has_prev ? &prev_ip : NULL, &cur_ip) != 0)
+            {
+                if (errno != ENOENT) walk_err = 1;
+                break;
+            }
+            prev_ip = cur_ip;
+            has_prev = 1;
+            u32 p = ntohl(cur_ip) & 0xffffff00u;
+            for (size_t i = 0; i < ncands; i++)
+            {
+                if (cands[i].vetoed || cands[i].prefix_host != p) continue;
+                shield_value_t sv = {0};
+                if (bpf_map_lookup_elem(shield_fd, &cur_ip, &sv) == 0)
+                {
+                    if (sv.inbound.expires > now || sv.outbound_expires > now)
+                    {
+                        cands[i].vetoed = 1;
+                        stats.vetoed++;
+                        surviving--;
+                    }
+                }
+                else if (errno != ENOENT)
+                {
+                    cands[i].vetoed = 1;
+                    stats.vetoed++;
+                    surviving--;
+                }
+                break;
+            }
+            if (!surviving) break;
+        }
+        if (walk_err && surviving)
+        {
+            for (size_t i = 0; i < ncands; i++)
+            {
+                if (!cands[i].vetoed) { cands[i].vetoed = 1; stats.vetoed++; surviving--; }
+            }
+        }
+    }
+
+    // Install surviving /24 prefixes via unified install_temp_range_drop().
+    int nevents = 0, ret = 0;
+    u64 deadline = 0;
+    if (surviving && manual_deadline(now, sb.block_time, &deadline) != 0)
+        ret = -EOVERFLOW;
+
+    u64 half_ns = (u64)sb.block_time * NANO_TO_SEC / 2;
+    for (size_t i = 0; !ret && surviving && i < ncands; i++)
+    {
+        if (cands[i].vetoed) continue;
+        lpm_key_any_t key = {0};
+        key.v4.prefix_len = 24;
+        key.v4.data = htonl(cands[i].prefix_host);
+
+        // Avoid repeating writes/logs on every GC cycle while >= 50% TTL remains.
+        u64 existing = 0;
+        if (bpf_map_lookup_elem(ranges_fd, &key, &existing) == 0)
+        {
+            if (existing == 0)
+            {
+                stats.skipped++;
+                continue;
+            }
+            u64 exact_val = 0;
+            int exact = lookup_exact_range_drop(ranges_fd, &key, 0, &exact_val);
+            if (exact < 0)
+            {
+                ret = exact;
+                break;
+            }
+            if (exact > 0 && exact_val > now && exact_val - now >= half_ns)
+            {
+                stats.skipped++;
+                continue;
+            }
+        }
+        else if (errno != ENOENT)
+        {
+            ret = -errno;
+            break;
+        }
+
+        int rc = install_temp_range_drop(ranges_fd, &key, 0, deadline, 0);
+        if (rc == 1)
+        {
+            stats.installed++;
+            if (events && nevents < max_events)
+            {
+                events[nevents++] = (subnet_ban_event_t){
+                    .prefix_host = cands[i].prefix_host,
+                    .active = cands[i].active,
+                    .block_time = sb.block_time,
+                };
+            }
+        }
+        else if (rc == 0)
+        {
+            stats.skipped++;
+        }
+        else
+        {
+            if (rc == -ENOSPC || rc == -E2BIG) break;
+            ret = rc;
+            break;
+        }
+    }
+
+    free(cands);
+    if (stats_out) *stats_out = stats;
+    return ret < 0 ? ret : nevents;
 }

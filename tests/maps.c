@@ -1,6 +1,7 @@
 // Exercise the real GC entry point and loader reconciliation without pinned maps.
 #include <assert.h>
 #include <sys/wait.h>
+#include <common/ip_policy.h>
 #include <loader/utils/helpers.h>
 #include <loader/utils/blocks.h>
 #define checkpoint_pins(stats) 0
@@ -86,6 +87,12 @@ static int churn, steps;
 static int renewing, reads;
 static u32 sample_capacity, sample_batches;
 
+static lpm_trie_key_t mock_trusted4[4];
+static int mock_trusted4_cnt;
+static struct { u32 ip; shield_value_t val; } mock_shield4[4];
+static int mock_shield4_cnt;
+static int mock_range_lpm;
+
 int bpf_obj_get_info_by_fd(int fd, void *data, __u32 *len)
 {
     struct bpf_map_info *info = data;
@@ -97,7 +104,8 @@ int bpf_obj_get_info_by_fd(int fd, void *data, __u32 *len)
         info->max_entries = (fd == RANGES || fd == RANGES6) ? MAX_IP_RANGES : MAX_FILTERS * 2;
         return 0;
     }
-    info->max_entries = (fd == BLOCK || fd == BLOCK6) && sample_capacity ? sample_capacity : 1;
+    info->max_entries = (fd == BLOCK || fd == BLOCK6) && sample_capacity ? sample_capacity :
+                        (fd == SHIELD && mock_shield4_cnt) ? (u32)mock_shield4_cnt + 4 : 1;
     info->type = fd == POLICY ? BPF_MAP_TYPE_ARRAY : BPF_MAP_TYPE_LRU_HASH;
     info->value_size = fd == SHIELD || fd == SHIELD6 ? sizeof(shield_value_t) : fd == POLICY ? sizeof(u32) : (fd == BLOCK || fd == BLOCK6 ? sizeof(u64) : sizeof(allow_value_t));
     if (fd == BLOCK || fd == BLOCK6 || fd == GUARD || fd == GUARD6)
@@ -142,6 +150,32 @@ int bpf_map_get_next_key(int fd, const void *key, void *next)
     {
         if (!owner || key) return fail(ENOENT);
         memset(next, 0, fd == GUARD ? 4 : 16);
+        return 0;
+    }
+    if (fd == TRUSTED4 && mock_trusted4_cnt)
+    {
+        int i = 0;
+        if (key)
+        {
+            for (; i < mock_trusted4_cnt; i++)
+                if (!memcmp(key, &mock_trusted4[i], sizeof(lpm_trie_key_t))) break;
+            i++;
+        }
+        if (i >= mock_trusted4_cnt) return fail(ENOENT);
+        memcpy(next, &mock_trusted4[i], sizeof(lpm_trie_key_t));
+        return 0;
+    }
+    if (fd == SHIELD && mock_shield4_cnt)
+    {
+        int i = 0;
+        if (key)
+        {
+            for (; i < mock_shield4_cnt; i++)
+                if (*(const u32 *)key == mock_shield4[i].ip) break;
+            i++;
+        }
+        if (i >= mock_shield4_cnt) return fail(ENOENT);
+        *(u32 *)next = mock_shield4[i].ip;
         return 0;
     }
     if (fd == RANGES6 || fd == TRUSTED4 || fd == TRUSTED6)
@@ -246,9 +280,39 @@ int bpf_map_lookup_elem(int fd, const void *key, void *value)
     if (fd == RANGES || fd == RANGES6)
     {
         int idx = key_index(key);
+        if (idx < 0 && fd == RANGES && mock_range_lpm)
+        {
+            const lpm_trie_key_t *q = key;
+            int best = -1;
+            u32 best_len = 0;
+            for (int i = 0; i < count; i++)
+            {
+                const lpm_trie_key_t *e = (const lpm_trie_key_t *)keys[i];
+                if (e->prefix_len <= q->prefix_len &&
+                    (q->data & ipv4_mask_be(e->prefix_len)) == e->data &&
+                    (best < 0 || e->prefix_len > best_len))
+                {
+                    best = i;
+                    best_len = e->prefix_len;
+                }
+            }
+            idx = best;
+        }
         if (idx < 0) return fail(ENOENT);
         *(u64 *)value = key_vals[idx];
         return 0;
+    }
+    if (fd == SHIELD && mock_shield4_cnt)
+    {
+        for (int i = 0; i < mock_shield4_cnt; i++)
+        {
+            if (*(const u32 *)key == mock_shield4[i].ip)
+            {
+                *(shield_value_t *)value = mock_shield4[i].val;
+                return 0;
+            }
+        }
+        return fail(ENOENT);
     }
     if (fd == TRUSTED4 || fd == TRUSTED6)
     {
@@ -770,6 +834,93 @@ static void test_mode5_dump(void)
     }
 }
 
+static void fill_prefix_sample(u32 *buf, u32 *pos, const char *cidr_base, u32 n)
+{
+    struct in_addr a;
+    assert(inet_pton(AF_INET, cidr_base, &a) == 1);
+    u32 prefix = ntohl(a.s_addr) & 0xffffff00u;
+    for (u32 i = 0; i < n; i++)
+        buf[(*pos)++] = prefix;
+}
+
+static void test_auto_subnet_bans(void)
+{
+    static config__t cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    set_cfg_defaults(&cfg); // balanced: threshold=16, block_time=86400s
+    cfg.my_ips[0] = "192.0.2.10";
+    cfg.my_ips_cnt = 1;
+
+    count = 0;
+    capacity = MAX_MY_IPS + MAX_MY_IP6S;
+    width = sizeof(lpm_trie_key_t);
+    mock_range_lpm = 1;
+
+    // Pre-install a permanent /16 parent covering 198.51.100.0/24.
+    lpm_trie_key_t perm16 = {.prefix_len = 16, .data = inet_addr("198.51.0.0")};
+    memcpy(keys[count], &perm16, width);
+    key_vals[count++] = 0;
+
+    // Trusted /32 child inside 85.217.149.0/24 and /16 parent covering 85.216.140.0/24.
+    mock_trusted4[0] = (lpm_trie_key_t){.prefix_len = 32, .data = inet_addr("85.217.149.7")};
+    mock_trusted4[1] = (lpm_trie_key_t){.prefix_len = 16, .data = inet_addr("85.216.0.0")};
+    mock_trusted4_cnt = 2;
+
+    u64 now = 1000000ULL * NANO_TO_SEC;
+    // Active outbound shield in 198.46.134.0/24, expired shield in 198.46.135.0/24.
+    mock_shield4[0].ip = inet_addr("198.46.134.5");
+    mock_shield4[0].val = (shield_value_t){.outbound_expires = now + 300 * NANO_TO_SEC};
+    mock_shield4[1].ip = inet_addr("198.46.135.5");
+    mock_shield4[1].val = (shield_value_t){.outbound_expires = now - 1};
+    mock_shield4_cnt = 2;
+
+    u32 entries[256];
+    u32 pos = 0;
+    fill_prefix_sample(entries, &pos, "203.0.113.0", 15);  // below threshold (15 < 16)
+    fill_prefix_sample(entries, &pos, "203.0.114.0", 16);  // triggers ban!
+    fill_prefix_sample(entries, &pos, "198.51.100.0", 20); // skipped: permanent /16 parent
+    fill_prefix_sample(entries, &pos, "10.1.2.0", 20);     // vetoed: RFC1918
+    fill_prefix_sample(entries, &pos, "100.64.5.0", 20);   // vetoed: CGNAT
+    fill_prefix_sample(entries, &pos, "192.0.2.0", 20);    // vetoed: my_ips
+    fill_prefix_sample(entries, &pos, "85.217.149.0", 20); // vetoed: trusted child /32
+    fill_prefix_sample(entries, &pos, "85.216.140.0", 20); // vetoed: trusted parent /16
+    fill_prefix_sample(entries, &pos, "198.46.134.0", 20); // vetoed: active shield
+    fill_prefix_sample(entries, &pos, "198.46.135.0", 18); // triggers ban! (shield expired)
+
+    block_prefix_sample_t sample = {.entries = entries, .count = pos};
+    subnet_ban_event_t events[8];
+    subnet_ban_stats_t stats = {0};
+    int nev = apply_auto_subnet_bans(RANGES, TRUSTED4, SHIELD, &cfg, &sample, now, events, 8, &stats);
+    assert(nev == 2);
+    assert(stats.installed == 2);
+    assert(stats.skipped == 1);
+    assert(stats.vetoed == 6);
+    assert(events[0].active == 18 && events[0].block_time == 86400); // 198.46.135.0/24 (sorted asc)
+    assert(events[1].active == 16 && events[1].block_time == 86400); // 203.0.114.0/24
+
+    // Anti-churn: re-running 60s later skips both because >= 50% TTL remains.
+    nev = apply_auto_subnet_bans(RANGES, TRUSTED4, SHIELD, &cfg, &sample, now + 60 * NANO_TO_SEC, events, 8, &stats);
+    assert(nev == 0 && stats.installed == 0 && stats.skipped == 3 && stats.vetoed == 6);
+
+    // Upgrade short manual temporary ban (< 50% TTL remaining) on 203.0.114.0/24.
+    lpm_trie_key_t k203 = {.prefix_len = 24, .data = inet_addr("203.0.114.0")};
+    int idx = key_index(&k203);
+    assert(idx >= 0);
+    key_vals[idx] = now + 300 * NANO_TO_SEC;
+    nev = apply_auto_subnet_bans(RANGES, TRUSTED4, SHIELD, &cfg, &sample, now, events, 8, &stats);
+    assert(nev == 1 && stats.installed == 1 && key_vals[idx] == now + 86400ULL * NANO_TO_SEC);
+
+    // Disabled config does nothing.
+    cfg.auto_subnet_ban_threshold = 0;
+    nev = apply_auto_subnet_bans(RANGES, TRUSTED4, SHIELD, &cfg, &sample, now, events, 8, &stats);
+    assert(nev == 0 && stats.installed == 0 && stats.skipped == 0 && stats.vetoed == 0);
+
+    mock_trusted4_cnt = 0;
+    mock_shield4_cnt = 0;
+    mock_range_lpm = 0;
+    count = 0;
+}
+
 int main(void)
 {
     test_prefix_stats();
@@ -865,6 +1016,7 @@ int main(void)
     u32 ip = 0;
     assert(evict_allow_flows(FLOW4, 0, &ip, NULL) != 0 && steps == 3);
     test_mode5_dump();
+    test_auto_subnet_bans();
     puts("Map regression tests passed.");
     return 0;
 }
