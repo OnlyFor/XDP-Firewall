@@ -548,12 +548,19 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
         }
     }
 #elif defined(USE_NEW_LOOP)
+    // Keep only packed L4 metadata live across the rule callback.
+    barrier_var(l4_meta);
     bpf_loop(MAX_FILTERS, process_rule, &rule, 0);
     // Reload the unchanged pointers instead of spilling duplicate copies
     // across the callback. The inline rule loop needs no such reload.
     iph = rule.iph;
     iph6 = rule.iph6;
     tcph = rule.tcph;
+    barrier_var(l4_meta);
+    src_port = (u16)l4_meta;
+    dst_port = (u16)(l4_meta >> 16);
+    protocol = (u8)(l4_meta >> 32);
+    has_l4_ports = (l4_meta >> 48) & 1;
 #else
 #pragma unroll 30
     for (int i = 0; i < MAX_FILTERS; i++)
