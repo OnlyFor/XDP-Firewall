@@ -36,9 +36,11 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 prog.c IPv4/IPv6 GC → collect_block_batch_sample → apply_auto_subnet_bans → confirm_subnet        (pre-write map_block* check)
                                                                           → stage_range → commit_ranges → apply_ranges → sync_range_maps
                                                                           → remove_covered_block  (map_block* cleanup)
-CLI temp range (full tx) → edit_pinned_range → pinned_ranges → stage_range → commit_ranges → apply_ranges → sync_range_maps
-Startup restore     → restore_ranges    → load_ranges   → project_ranges → sync_range_maps
-Interrupted recover → recover_ranges    → load_ranges   → apply_ranges   → sync_range_maps
+CLI temp range (full tx) → edit_pinned_range → pinned_ranges → recover_ranges → edit_range → load_ranges → stage_range → commit_ranges → apply_ranges → sync_range_maps
+Static reload pre-check  → prepare_static_ranges → recover_ranges → read_range_snapshot (+ candidate static) → project_tx → mark_ranges (mode 0/1 no-sidecar returns early)
+Full snapshot load       → load_ranges → read_range_snapshot → scan_ranges → project_tx → project_ranges
+Startup restore          → restore_ranges    → load_ranges   → project_ranges → sync_range_maps
+Interrupted recover      → recover_ranges    → load_ranges   → apply_ranges   → sync_range_maps
 ```
 
 The six `abuse_drop` sites pass host-order ports. Bit 31 requests `ABUSE_IGNORE_SHIELD` during scoring and maps to `BAN_IGNORE_SHIELD` during installation. The XDP score wrapper masks with `ABUSE_XDP_SCORE_MASK` to retain only the low 16-bit weight and bit 16 SYN kind (kind 2 is passed directly by `sock_ops`). Both phases still reject non-blockable sources.
@@ -128,13 +130,15 @@ Bounded CAS attempts can finish without updating under contention. The two `xdp_
 
 #### Compiler barriers (`barrier_var`) and live-range control
 
-Within `ENABLE_FILTERS`, Stage 7 places four `barrier_var()` compiler barriers outside the rule loop specifically for `l4_meta` and `rule.bank` (in addition to two entry pointer barriers on `tcph` and `udph` under `ENABLE_ALLOW_CACHE || ENABLE_OUTBOUND_BYPASS`, for 6 Stage 7 source sites under default `USE_BPF_FOR` or 5 under `bpf_loop`; `src/xdp/` has 14 total: 4 pre-Stage 7 in `prog.c`, 2 in `prefilter.h`, 6 in Stage 7, and 2 in the shared auto-ban slow path `block.h`). `barrier_var()` is purely a compiler-level constraint—it provides no CPU memory ordering, mutual exclusion, or atomicity, and adds no per-rule work (`bpf_loop` keeps its existing callback context and packet-pointer reloads):
+Within `ENABLE_FILTERS`, Stage 7 contains six `barrier_var()` source sites outside the rule loop for `l4_meta` and `rule.bank` (plus two entry pointer barriers on `tcph` and `udph` under `ENABLE_ALLOW_CACHE || ENABLE_OUTBOUND_BYPASS`, for 8 Stage 7 source sites total; after mutually exclusive loop preprocessing, a single build retains 6 sites under default `USE_BPF_FOR`, 7 under `bpf_loop` [`ENABLE_FILTERS && USE_NEW_LOOP && !USE_BPF_FOR`], or 5 under plain bounded loops; `src/xdp/` has 16 source sites total: 4 pre-Stage 7 in `prog.c`, 2 in `prefilter.h`, 8 in Stage 7, and 2 in the shared auto-ban slow path `block.h`). `barrier_var()` is purely a compiler-level constraint—it provides no CPU memory ordering, mutual exclusion, or atomicity, and sits outside the rule loop so it adds no per-rule work:
 
 | Site | Variable | Purpose |
 |---|---|---|
 | Stage 7 entry (`ENABLE_FILTERS`) | `l4_meta` | Keeps packed L4 metadata intact across helper calls instead of letting LLVM re-split and spill each field |
 | Before `bpf_for` (`USE_BPF_FOR` only) | `rule.bank` | Materializes the active bank offset before entering the iterator, simplifying loop-entry verifier states |
-| After matched DROP early return (`ENABLE_FILTERS`) | `l4_meta` | Re-extracts L4 metadata for `check_allow_guards()` after the rule loop |
+| Before `bpf_loop` (`USE_NEW_LOOP && !USE_BPF_FOR`) | `l4_meta` | Prevents unpacked L4 fields from staying live across the `bpf_loop` callback |
+| After `bpf_loop` pointer reloads (`USE_NEW_LOOP && !USE_BPF_FOR`) | `l4_meta` | Re-extracts `src_port`, `dst_port`, `protocol`, and `has_l4_ports` needed by post-loop verdict paths |
+| After matched DROP early return (`ENABLE_FILTERS`) | `l4_meta` | Re-extracts L4 metadata (including `handshake_proto`) for `check_allow_guards()` after the rule loop |
 | Inside ALLOW log branch (`ENABLE_FILTER_LOGGING`) | `l4_meta` | Re-extracts `src_port`, `dst_port`, and `protocol` only after ALLOW log eligibility passes, shortening live ranges for `log_filter_msg()` |
 
 ### BPF constraints, `__noinline` / `__always_inline` layout & kernel/userspace split
@@ -184,14 +188,14 @@ For `bpf_for` + Shared, the deepest raw frames are:
 * `xdp_prog_main (320 B) → abuse_ban4 (8 B) → block_src4_with_log (72 B) → ban_escalate_compute (4 B)`
 * `xdpfw_sockops`: main frame `64 B`, peak call-chain stack **96 / 512 B** (416 B headroom)
 
-| Loop & counter mode | Reported peak stack (`v3` & `v4`) |
-|---|---|
-| `bpf_for` / Shared | 432 B |
-| `bpf_for` / Per-CPU | 448 B |
-| `bpf_loop` / Shared | 464 B |
-| `bpf_loop` / Per-CPU | 480 B |
+| Loop & counter mode | `v3` `main_frame` | `v3` peak stack | `v4` `main_frame` | `v4` peak stack |
+|---|---:|---:|---:|---:|
+| `bpf_for` / Shared | 320 B | 432 B | 320 B | 432 B |
+| `bpf_for` / Per-CPU | 328 B | 448 B | 328 B | 448 B |
+| `bpf_loop` / Shared | 368 B | 464 B | 368 B | 464 B |
+| `bpf_loop` / Per-CPU | 368 B | 464 B | 360 B | 448 B |
 
-*(Peak stack matches between `v3` and `v4` in this environment, though `main_frame` may differ on some combinations.)*
+*(In this environment, `bpf_loop` + Per-CPU shrinks further on `v4` (`360 B` main frame / `448 B` peak stack vs `368 B` / `464 B` on `v3`), leaving 64 B headroom.)*
 
 When adding new data-plane code, avoid adding large stack locals to `xdp_prog_main` or nesting new `__noinline` calls under `block_src6_with_log`, and always re-verify with `sudo make check-verifier` on the target kernel.
 

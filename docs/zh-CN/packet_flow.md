@@ -375,13 +375,14 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 
 `RULE_IS_EXPLICIT_SRC_ALLOW` 按短路顺序求值 `matched && has_src_ip && !has_rl && action`（已命中、当前地址族显式源前缀 >0、无速率条件、动作为 ALLOW）。延迟 UDP 在 7.2 使用该谓词并直接返回，普通路径在 7.3 保存结果并传给 7.5。即使先命中的规则无法授予此豁免，也会终止扫描。Stage 7.2 直接返回，跳过普通规则日志、单规则计数、缓存写入及 Stage 7.5 守卫。
 
-`rule_ctx_t` 将回调匹配结果集中排在速率输入与报文指针之前；`bank` 仅取 `0` 或 `MAX_FILTERS`（`MAX_FILTERS <= 65535` 时用 `u16`，否则 `u32`），`matched_id` 与最终槽位运算保持 32 位。`USE_BPF_FOR` 下 `xdp_prog_eval` 在进入迭代器前调用 `barrier_var(rule.bank)`（`bpf_loop` 与普通有限循环不执行该屏障）。
+`rule_ctx_t` 将回调匹配结果集中排在速率输入与报文指针之前；`bank` 仅取 `0` 或 `MAX_FILTERS`（`MAX_FILTERS <= 65535` 时用 `u16`，否则 `u32`），`matched_id` 与最终槽位运算保持 32 位。`USE_BPF_FOR` 下 `xdp_prog_eval` 在进入迭代器前调用 `barrier_var(rule.bank)`，不经过 `bpf_loop` 的两处 `l4_meta` 屏障；`bpf_loop`（`USE_NEW_LOOP && !USE_BPF_FOR`）在调用 `bpf_loop()` 前先执行 `barrier_var(l4_meta)`，回调返回并重载 `iph`/`iph6`/`tcph` 后再次执行 `barrier_var(l4_meta)` 并重新提取 `src_port`/`dst_port`/`protocol`/`has_l4_ports`（不立即重提 `handshake_proto`，保留原有规则 DROP 后的公共 `l4_meta` 解包）。规则扫描次数、回调次数、判决条件与策略代次检查次数均不变。
 
 ```text
 [Stage 7.1] rule loop in xdp_prog_eval ──► process_rule()
 ├── generation = policy_generation(); rule.bank = (generation & 1) * MAX_FILTERS
-├── (#ifdef USE_BPF_FOR) barrier_var(rule.bank)
-├── for i in 0..MAX_FILTERS-1 → process_rule(i, &rule)
+├── (#ifdef USE_BPF_FOR) barrier_var(rule.bank) ──► bpf_for(0..MAX_FILTERS-1) → process_rule()
+├── (#elif USE_NEW_LOOP) barrier_var(l4_meta) ──► bpf_loop(MAX_FILTERS, process_rule) ──► 重载 iph/iph6/tcph ──► barrier_var(l4_meta) ──► 重提 src_port/dst_port/protocol/has_l4_ports
+├── (#else) 普通有限循环 → process_rule()
 │     └── check ip_pps/bps >=,flow_pps/bps >=,pkt_len,IPv4/IPv6 src/dst/version/tos/ttl,
 │                   TCP(ports + 8 flags) / UDP(ports) / ICMP(type+code)
 └── if (generation != policy_generation()) ──► XDP_DROP [DROP_POLICY_SWITCH]

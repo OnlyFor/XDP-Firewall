@@ -36,9 +36,11 @@ handle_filter_drop → eligible rule ban → ban_source4/6 → install_auto_bloc
 prog.c IPv4/IPv6 GC → collect_block_batch_sample → apply_auto_subnet_bans → confirm_subnet        (写入前精确复核 map_block*)
                                                                           → stage_range → commit_ranges → apply_ranges → sync_range_maps
                                                                           → remove_covered_block  (释放 map_block*)
-CLI 临时网段（完整事务）→ edit_pinned_range → pinned_ranges → stage_range → commit_ranges → apply_ranges → sync_range_maps
-启动恢复            → restore_ranges    → load_ranges   → project_ranges → sync_range_maps
-中断恢复            → recover_ranges    → load_ranges   → apply_ranges   → sync_range_maps
+CLI 临时网段（完整事务）→ edit_pinned_range → pinned_ranges → recover_ranges → edit_range → load_ranges → stage_range → commit_ranges → apply_ranges → sync_range_maps
+静态热重载预检          → prepare_static_ranges → recover_ranges → read_range_snapshot（叠加候选静态配置）→ project_tx → mark_ranges（模式 0/1 无 sidecar 直接结束）
+完整快照加载            → load_ranges → read_range_snapshot → scan_ranges → project_tx → project_ranges
+启动恢复                → restore_ranges    → load_ranges   → project_ranges → sync_range_maps
+中断恢复                → recover_ranges    → load_ranges   → apply_ranges   → sync_range_maps
 ```
 
 六处 `abuse_drop` 传主机字节序端口。第 31 位在计分时表示 `ABUSE_IGNORE_SHIELD`，封禁时对应 `BAN_IGNORE_SHIELD`。XDP 计分包装函数通过 `ABUSE_XDP_SCORE_MASK` 仅保留低 16 位权重与第 16 位 SYN 类别（类别 2 仅由 `sock_ops` 直接传入）。两个阶段仍排除不可封源。
@@ -128,13 +130,15 @@ CLI 临时网段（完整事务）→ edit_pinned_range → pinned_ranges → st
 
 #### 编译器屏障（`barrier_var`）与生命周期控制
 
-在 `ENABLE_FILTERS` 内，Stage 7 在规则循环外部为 `l4_meta` 与 `rule.bank` 放置了四处 `barrier_var()` 编译器屏障（另加上入口处受 `ENABLE_ALLOW_CACHE || ENABLE_OUTBOUND_BYPASS` 控制的 `tcph`/`udph` 两处指针屏障，Stage 7 在默认 `USE_BPF_FOR` 下共 6 处、`bpf_loop` 下共 5 处源码位置；`src/xdp/` 全局共 14 处：主入口前置处理 4 处、`prefilter.h` 2 处、Stage 7 主流程 6 处、共享自动封禁慢路径 `block.h` 2 处）。`barrier_var()` 纯属编译器层面约束——不提供 CPU 内存序、互斥或原子性保证，也不增加逐规则循环开销（`bpf_loop` 仍沿用原有的回调上下文及报文指针重载逻辑）：
+在 `ENABLE_FILTERS` 内，Stage 7 在规则循环外部为 `l4_meta` 与 `rule.bank` 放置了六处 `barrier_var()` 源码位置（另加上入口处受 `ENABLE_ALLOW_CACHE || ENABLE_OUTBOUND_BYPASS` 控制的 `tcph`/`udph` 两处指针屏障，Stage 7 全部源码位置共 8 处；按互斥循环条件编译后，单一构建在默认 `USE_BPF_FOR` 下保留 6 处、`bpf_loop`［`ENABLE_FILTERS && USE_NEW_LOOP && !USE_BPF_FOR`］下保留 7 处、普通有限循环下保留 5 处；`src/xdp/` 全部源码位置共 16 处：主入口前置处理 4 处、`prefilter.h` 2 处、Stage 7 主流程 8 处、共享自动封禁慢路径 `block.h` 2 处）。`barrier_var()` 纯属编译器层面约束——不提供 CPU 内存序、互斥或原子性保证，且均位于规则循环外部，不产生逐规则屏障开销：
 
 | 位置 | 对象 | 目的 |
 |---|---|---|
 | Stage 7 入口（`ENABLE_FILTERS`） | `l4_meta` | 限制入口 L4 元数据被 LLVM 重新拆散并逐字段溢出到栈上 |
 | `bpf_for` 循环之前（仅 `USE_BPF_FOR`） | `rule.bank` | 在进入迭代器前固定规则 bank 偏移，改善循环入口的验证器状态 |
-| 动态规则 DROP 提前返回之后（`ENABLE_FILTERS`） | `l4_meta` | 跨规则循环后重新提取 `check_allow_guards()` 所需的 L4 元数据 |
+| `bpf_loop` 调用前（`USE_NEW_LOOP && !USE_BPF_FOR`） | `l4_meta` | 限制已解包字段跨回调存活 |
+| 回调返回并重载报文指针后（`USE_NEW_LOOP && !USE_BPF_FOR`） | `l4_meta` | 重新提取后续判决所需的 `src_port`、`dst_port`、`protocol` 及 `has_l4_ports` |
+| 动态规则 DROP 提前返回之后（`ENABLE_FILTERS`） | `l4_meta` | 跨规则循环后重新提取 `check_allow_guards()` 所需的完整 L4 元数据（含 `handshake_proto`） |
 | ALLOW 日志执行分支内（`ENABLE_FILTER_LOGGING`） | `l4_meta` | 仅在满足 ALLOW 日志记录条件后重新提取 `src_port`、`dst_port` 与 `protocol`，缩短 `log_filter_msg()` 参数活跃区间 |
 
 ### BPF 核心约束、`__noinline` / `__always_inline` 布局与内核/用户态分工
@@ -184,14 +188,14 @@ CLI 临时网段（完整事务）→ edit_pinned_range → pinned_ranges → st
 * `xdp_prog_main (320 B) → abuse_ban4 (8 B) → block_src4_with_log (72 B) → ban_escalate_compute (4 B)`
 * `xdpfw_sockops`：主帧 `64 B`，最大调用链栈深 **96 / 512 B**（余量 416 B）
 
-| 循环与计数模式 | 内核报告最大栈（`v3` 与 `v4`） |
-|---|---|
-| `bpf_for` / Shared | 432 B |
-| `bpf_for` / Per-CPU | 448 B |
-| `bpf_loop` / Shared | 464 B |
-| `bpf_loop` / Per-CPU | 480 B |
+| 循环与计数模式 | `v3` 主帧 | `v3` 最大栈 | `v4` 主帧 | `v4` 最大栈 |
+|---|---:|---:|---:|---:|
+| `bpf_for` / Shared | 320 B | 432 B | 320 B | 432 B |
+| `bpf_for` / Per-CPU | 328 B | 448 B | 328 B | 448 B |
+| `bpf_loop` / Shared | 368 B | 464 B | 368 B | 464 B |
+| `bpf_loop` / Per-CPU | 368 B | 464 B | 360 B | 448 B |
 
-*（该环境下 `v3` 与 `v4` 最大栈结果一致，部分组合的 `main_frame` 可能存在差异。）*
+*（该环境下 `bpf_loop` + Per-CPU 在 `v4` 上进一步收紧至 `360 B` 主帧 / `448 B` 最大栈，`v3` 为 `368 B` / `464 B`，余量达 64 B。）*
 
 后续新增或修改数据面代码时，避免在 `xdp_prog_main` 新增较大的栈局部变量，也不要在 `block_src6_with_log` 下再嵌套新的 `__noinline` 子程序；凡涉及栈布局变动，均应在目标内核运行 `sudo make check-verifier` 验证。
 

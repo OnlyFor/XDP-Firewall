@@ -375,13 +375,14 @@ Stop at the first missing, unset or matching slot. Rate minima and length/TTL bo
 
 `RULE_IS_EXPLICIT_SRC_ALLOW` evaluates in short-circuit order `matched && has_src_ip && !has_rl && action` (a match, an explicit source prefix >0 in this family, no rate-limit condition, and ALLOW). Deferred UDP uses it in 7.2 and returns there. The ordinary path saves the result in 7.3 for use in 7.5. A preceding matching rule ends the scan even if it cannot grant this exception. Stage 7.2 returns without normal rule logging, per-rule counters, cache insertion or the Stage 7.5 guards.
 
-Inside `rule_ctx_t`, callback result fields are grouped ahead of rates and packet pointers; `bank` is `0` or `MAX_FILTERS` (`u16` when `MAX_FILTERS <= 65535`, else `u32`), while `matched_id` and slot arithmetic stay 32-bit. Under `USE_BPF_FOR`, `xdp_prog_eval` calls `barrier_var(rule.bank)` before entering the iterator (`bpf_loop` and plain bounded loops do not).
+Inside `rule_ctx_t`, callback result fields are grouped ahead of rates and packet pointers; `bank` is `0` or `MAX_FILTERS` (`u16` when `MAX_FILTERS <= 65535`, else `u32`), while `matched_id` and slot arithmetic stay 32-bit. Under `USE_BPF_FOR`, `xdp_prog_eval` calls `barrier_var(rule.bank)` before entering the iterator without the `bpf_loop` `l4_meta` barriers. Under `bpf_loop` (`USE_NEW_LOOP && !USE_BPF_FOR`), `xdp_prog_eval` wraps the callback with `barrier_var(l4_meta)` before `bpf_loop()` and again after reloading `iph`/`iph6`/`tcph`, re-extracting `src_port`/`dst_port`/`protocol`/`has_l4_ports` (leaving `handshake_proto` to the existing post-DROP common `l4_meta` unpack). Scan count, callback count, verdicts, and policy-generation checks are unchanged.
 
 ```text
 [Stage 7.1] rule loop in xdp_prog_eval ──► process_rule()
 ├── generation = policy_generation(); rule.bank = (generation & 1) * MAX_FILTERS
-├── (#ifdef USE_BPF_FOR) barrier_var(rule.bank)
-├── for i in 0..MAX_FILTERS-1 → process_rule(i, &rule)
+├── (#ifdef USE_BPF_FOR) barrier_var(rule.bank) ──► bpf_for(0..MAX_FILTERS-1) → process_rule()
+├── (#elif USE_NEW_LOOP) barrier_var(l4_meta) ──► bpf_loop(MAX_FILTERS, process_rule) ──► reload iph/iph6/tcph ──► barrier_var(l4_meta) ──► re-extract src_port/dst_port/protocol/has_l4_ports
+├── (#else) bounded loop → process_rule()
 │     └── check ip_pps/bps >=,flow_pps/bps >=,pkt_len,IPv4/IPv6 src/dst/version/tos/ttl,
 │                   TCP(ports + 8 flags) / UDP(ports) / ICMP(type+code)
 └── if (generation != policy_generation()) ──► XDP_DROP [DROP_POLICY_SWITCH]
