@@ -577,7 +577,17 @@ static void clear_abuse_map(int fd, size_t key_size)
     for (u32 n = 0; has_key && n < (u32)ABUSE_STRIKE_RL_MAX * 2; n++)
     {
         int has_next = (bpf_map_get_next_key(fd, cur, next) == 0);
-        bpf_map_delete_elem(fd, cur);
+        abuse_state_t st;
+        if (bpf_map_lookup_elem(fd, cur, &st) == 0 && st.ban_hist)
+        {
+            // Reset pending strike tallies/cooldowns while keeping escalation history.
+            abuse_state_t kept = {.ban_hist = st.ban_hist};
+            bpf_map_update_elem(fd, cur, &kept, BPF_EXIST);
+        }
+        else
+        {
+            bpf_map_delete_elem(fd, cur);
+        }
         if (!has_next) break;
         memcpy(cur, next, key_size);
     }

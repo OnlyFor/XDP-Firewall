@@ -616,7 +616,7 @@ port-tune:
 tune-sysctl: port-tune
 	$(BUILD_DIR)/xdpfw-port-tune
 
-install: port-tune
+install: $(if $(OUTBOUND_PORT_FLAGS),port-tune,$(BUILD_DIR)/xdpfw-port-tune)
 	mkdir -p $(ETC_DIR)
 
 	@if [ ! -e $(ETC_DIR)/xdpfw.conf ]; then install -m 0644 xdpfw.conf.example $(ETC_DIR)/xdpfw.conf; fi

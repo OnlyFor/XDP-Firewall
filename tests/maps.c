@@ -3,6 +3,7 @@
 #include <fcntl.h>
 #include <sys/wait.h>
 #include <common/ip_policy.h>
+#include <loader/utils/audit.h>
 #include <loader/utils/helpers.h>
 #include <loader/utils/blocks.h>
 #include <loader/utils/ranges.h>
@@ -1465,6 +1466,24 @@ int main(void)
     test_auto_subnet_bans();
 #ifdef ENABLE_IPV6
     test_auto_subnet_bans6();
+    {
+        // Dual-stack ALLOW with a Stage 1 dead IPv4 branch (dst_ip=127.0.0.1) and live IPv6 branch:
+        // rule overall is live, IPv4 branch is dead, IPv6 branch is live.
+        config__t tc = {0};
+        set_cfg_defaults(&tc);
+        tc.filters_cnt = 1;
+        tc.filters[0].set = 1;
+        tc.filters[0].enabled = 1;
+        tc.filters[0].action = 1;
+        tc.filters[0].ip.src_ip = "203.0.113.10";
+        tc.filters[0].ip.dst_ip = "127.0.0.1";
+        tc.filters[0].ip.src_ip6 = "2001:db8::/32";
+        assert(!audit_rule_is_dead(&tc, 0, NULL));
+        assert(audit_rule_is_dead_for_family(&tc, 0, 0) == 1);
+        assert(audit_rule_is_dead_for_family(&tc, 0, 1) == 0);
+        tc.filters[0].ip.src_ip = tc.filters[0].ip.dst_ip = tc.filters[0].ip.src_ip6 = NULL;
+        free_cfg(&tc);
+    }
 #endif
     puts("Map regression tests passed.");
     return 0;

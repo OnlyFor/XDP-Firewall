@@ -727,7 +727,7 @@ static __always_inline int prefilter_tcp_junk(
         }
 
         // Drop optionless pure SYNs, malformed SYN options, and SYN+Data without a TFO cookie
-        // without an immediate ban; repeated unshielded probes escalate via abuse strikes.
+        // without an immediate ban; repeated untrusted probes escalate via abuse strikes (ignore_shield=1).
         xdp_reason_t syn_bad = XDP_REASON_NONE;
         int syn_opts = tcp_inspect_syn_options(tcph_j, data_end);
         if (unlikely(syn_opts < 0))

@@ -179,7 +179,7 @@
 #define ICMP_IP_MAX_PPS          20        // Per-IP cap (PPS), 0 = off / 单 IP 上限（PPS），0 = 关闭
 #define ICMP_IP_BLOCK_TIME       0         // Per-IP ban duration (s), 0 = drop only / 单 IP 超限封禁秒数（默认 0 = 只丢不封）
 #define ICMP_IP_RL_MAX           4096      // Per-IP ICMP RL LRU capacity / 单 IP ICMP 限速 LRU 容量
-#define ICMP_GLOBAL_MAX_PPS      200       // Global ICMP cap (PPS), 0 = off / 全局 ICMP 总上限（PPS），0 = 关闭
+#define ICMP_GLOBAL_MAX_PPS      200       // Per-family Echo/Error global ICMP cap (PPS each), 0 = off / 按协议族 Echo/Error 各自全局 ICMP 上限（PPS），0 = 关闭
 
 #if defined(ENABLE_UDP_JUNK_FILTER) || defined(ENABLE_TCP_JUNK_FILTER)
 // Direct ban duration for TCP junk ports (s, 0 = drop only; follows abuse_profile when ENABLE_ABUSE_STRIKES is on).

@@ -50,3 +50,6 @@ int audit_drop_range(const config__t *cfg, const char *range_str);
  * @return 1 if mathematically dead (safe to skip at load time), 0 otherwise.
  */
 int audit_rule_is_dead(const config__t *cfg, int idx, const char **reason);
+
+// Checks whether cfg->filters[idx] cannot match any packet in address family v6 (0=IPv4, 1=IPv6).
+int audit_rule_is_dead_for_family(const config__t *cfg, int idx, int v6);

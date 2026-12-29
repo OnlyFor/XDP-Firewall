@@ -2082,7 +2082,7 @@ static int sync_trusted_family(int fd, int v6, const config__t *cfg)
         const filter_rule_cfg_t *f = &cfg->filters[i];
         const char *src_str = v6 ? f->ip.src_ip6 : f->ip.src_ip;
         if (!f->set || !f->enabled || !src_str) continue;
-        if (audit_rule_is_dead(cfg, i, NULL)) continue;
+        if (audit_rule_is_dead_for_family(cfg, i, v6)) continue;
         lpm_key_any_t k;
         int parsed_v6 = 0;
         if (parse_drop_range_key(src_str, &parsed_v6, &k) != 0 || parsed_v6 != v6) continue;
