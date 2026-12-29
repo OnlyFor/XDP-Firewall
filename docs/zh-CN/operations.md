@@ -52,7 +52,7 @@
 | **入站高速流量无法命中缓存** | 超过 `ALLOW_CACHE_MAX_*` 触发重扫。此处仅单 IP 超限且无显式源豁免时吊销入站信任。 | 启用的缓存阈值须严格低于对应速率 DROP 阈值，或设 `allow_time = 0`。缓存使用 `>`，规则使用 `>=`。 |
 | **转发端口（DNAT、Docker 网桥、TPROXY）** | XDP 看到转换前的地址，可能查不到宿主机监听。Stage 5 可在规则之前拒绝 SYN+ACK。 | 优先使用主机网络。转发时同时检查 `ENABLE_TCP_INBOUND_SOCK_CHECK` 和 `PORT_SCAN_STRIKES`。仅对齐出站端口范围不能提供宿主机 socket 状态。 |
 | **大包 UDP / 隧道传输极卡，小包正常** | Stage 1 丢弃 IPv4 分片与 IPv6 基本头直连的分片头（`L3_FRAG`），或末尾规则拦截了 PMTUD ICMP | 在末尾 DROP 前放行 PMTUD（IPv4 `type 3 code 4` / IPv6 `type 2`），并将隧道 MTU 调小（如 `1280`–`1400`） |
-| **HTTP/3 竞速或外部 TCP 存活探针触发 `[ABUSE]`** | 放弃的 TCP SYN（`HALF_SYN`）或 0 字节/短回包关闭（`EMPTY_CONN`）累计达阈值 | 将探针 IP 放入靠前的显式 `src_ip` ALLOW 规则；切到 `abuse_profile = "relaxed"`；或调低 `ABUSE_WEIGHT_HALF_SYN` / `ABUSE_WEIGHT_EMPTY_CONN` / `ABUSE_EMPTY_CONN_MAX_ACKED` |
+| **HTTP/3 竞速或 CGNAT / 外部 TCP 存活探针触发 `[ABUSE]`** | 放弃的 TCP SYN（`HALF_SYN`）或 0 字节/短回包关闭（`EMPTY_CONN`）累计达阈值 | 将探针 IP 放入靠前的显式 `src_ip` ALLOW 规则；切到 `abuse_profile = "relaxed"`；或调低 `ABUSE_WEIGHT_HALF_SYN` / `ABUSE_WEIGHT_EMPTY_CONN` / `ABUSE_EMPTY_CONN_MAX_ACKED` |
 | **出站迟到回包触发末尾默认拒绝误封** | 末尾默认拒绝设了 `block_time > 0` 且前面缺少 `42000-43999` 非封禁兜底 | 将末尾默认拒绝改为 `block_time = 0`（扫描器仍会自动升级 `PORT_SCAN` 长封禁），并在其前加上 `42000-43999` 非封禁规则隔离日志 |
 | **ESP/AH、GRE、SCTP 或 802.1Q 被丢弃** | 可见 VLAN 标签在 Stage 0 触发 `L2_PROTO`。不支持的 IP 协议在 Stage 3 触发 `L3_PROTO`。 | 检查 XDP 可见的 EtherType 和 IP 协议。Stage 7 无法覆盖这两种丢弃。 |
 | **出站对端获得护盾** | 符合条件的 TCP 和已连接 UDP 回包可刷新 300s 护盾。主动 TCP 建连也可预热护盾。未连接 UDP 不授予护盾。 | 将 `src/common/config.h` 的 `OUTBOUND_BYPASS_ALLOW_IP_TIME` 设为 `0` 并重新编译可关闭出站护盾。 |

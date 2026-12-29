@@ -608,7 +608,7 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 
 ```text
 [sock_ops] xdpfw_sockops(skops)
-├── 仅接收 PASSIVE_ESTABLISHED_CB（HALF_SYN || EMPTY_CONN）、ACTIVE_ESTABLISHED_CB（出站护盾）
+├── 仅接收 PASSIVE_ESTABLISHED_CB（HALF_SYN || EMPTY_CONN）、ACTIVE_ESTABLISHED_CB（OUTBOUND_SHIELD）
 │   或 STATE_CB(CLOSE, EMPTY_CONN)；其余 return 1
 ├── AF_INET / ::ffff:a.b.c.d → 合并 IPv4 路径，原生 AF_INET6 (#ifdef ENABLE_IPV6) → IPv6 路径
 ├── if (is_non_blockable_src4/6(remote_ip)) ──► return 1

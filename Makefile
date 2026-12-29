@@ -608,7 +608,7 @@ define GEN_PORT_TUNE
 	mv -f "$$tmp" $(BUILD_DIR)/xdpfw-port-tune
 endef
 
-$(BUILD_DIR)/xdpfw-port-tune: scripts/xdpfw-port-tune.sh src/common/config.h
+$(BUILD_DIR)/xdpfw-port-tune: scripts/xdpfw-port-tune.sh src/common/config.h src/common/config_check.h
 	$(GEN_PORT_TUNE)
 
 port-tune:
