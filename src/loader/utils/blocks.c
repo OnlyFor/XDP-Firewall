@@ -445,6 +445,17 @@ error:
 
 struct range_row { lpm_key_any_t key; int v6; u64 until; };
 
+// Restore into fresh maps containing only static policy. Children first keeps
+// previously restored temporary ancestors out of the LPM lookup.
+static int range_restore_order(const void *a, const void *b)
+{
+    const struct range_row *x = a, *y = b;
+    if (x->v6 != y->v6) return x->v6 - y->v6;
+    u32 px = x->key.v4.prefix_len, py = y->key.v4.prefix_len;
+    if (px != py) return px > py ? -1 : 1;
+    return memcmp(&x->key, &y->key, x->v6 ? sizeof(x->key.v6) : sizeof(x->key.v4));
+}
+
 int restore_ranges(int dir, int mode, const int maps[2], u32 restored[2])
 {
     restored[0] = restored[1] = 0;
@@ -497,15 +508,21 @@ int restore_ranges(int dir, int mode, const int maps[2], u32 restored[2])
         fprintf(stderr, "[WARNING] Wall clock moved backwards across reboot; skipped %llu temporary range(s).\n", clock_skipped);
 
     // Validate the complete file before changing either fresh range map.
+    if (nrows > 1) qsort(rows, nrows, sizeof(*rows), range_restore_order);
     u32 counts[2] = {0};
-    for (size_t i = 0; i < nrows; i++)
+    for (size_t i = 0; i < nrows; )
     {
-        int v6 = rows[i].v6;
-        int existed = has_exact_range_drop(maps[v6], &rows[i].key, v6);
-        if (existed < 0) goto out;
-        int rc = install_temp_range_drop(maps[v6], &rows[i].key, v6, rows[i].until, 0);
+        const struct range_row *row = &rows[i++];
+        u64 until = row->until;
+        while (i < nrows && !range_restore_order(row, &rows[i]))
+        {
+            if (rows[i].until > until) until = rows[i].until;
+            i++;
+        }
+        int v6 = row->v6;
+        int rc = install_temp_range_drop(maps[v6], &row->key, v6, until, 0);
         if (rc < 0) goto out;
-        if (rc > 0 && !existed) counts[v6]++;
+        if (rc > 0) counts[v6]++;
     }
     restored[0] = counts[0];
     restored[1] = counts[1];

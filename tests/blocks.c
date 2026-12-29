@@ -113,13 +113,6 @@ int format_lpm_cidr(const lpm_key_any_t *key, int v6, char *buf, size_t len)
     return (n < 0 || (size_t)n >= len) ? -1 : 0;
 }
 
-int has_exact_range_drop(int fd, const lpm_key_any_t *key, int v6)
-{
-    (void)v6;
-    u64 v = 0;
-    return bpf_map_lookup_elem(fd, key, &v) == 0 ? 1 : 0;
-}
-
 int install_temp_range_drop(int fd, const lpm_key_any_t *key, int v6, u64 deadline, int allow_shorten)
 {
     (void)v6;
@@ -406,11 +399,12 @@ int main(void)
     assert(!save_ranges(dir, 2, rmaps) && !faccessat(dir, "ranges", F_OK, 0));
     // Duplicate row for same CIDR must keep the longer deadline.
     fd = openat(dir, "ranges", O_WRONLY | O_APPEND);
-    assert(fd >= 0 && dprintf(fd, "203.0.113.0/24 900\n") > 0 && !close(fd));
+    assert(fd >= 0 && dprintf(fd, "203.0.113.0/24 900\n203.0.113.128/25 400\n203.0.113.0/24 600\n") > 0 && !close(fd));
     mock_range_cnt = 0;
     range_writes = 0;
-    assert(!restore_ranges(dir, 2, rmaps, rcounts) && rcounts[0] == 1 && !rcounts[1] && range_writes == 2);
-    assert(mock_ranges[0].val == 900);
+    assert(!restore_ranges(dir, 2, rmaps, rcounts) && rcounts[0] == 2 && !rcounts[1] && range_writes == 2);
+    assert(mock_ranges[0].key.prefix_len == 25 && mock_ranges[0].val == 400);
+    assert(mock_ranges[1].key.prefix_len == 24 && mock_ranges[1].val == 900);
     // Corrupt ranges snapshot is ignored and preserved as ranges.corrupt.
     fd = openat(dir, "ranges", O_WRONLY | O_APPEND);
     assert(fd >= 0 && write(fd, "corrupt_line\n", 13) == 13 && !close(fd));
