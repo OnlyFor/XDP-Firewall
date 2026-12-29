@@ -137,6 +137,7 @@ typedef struct
 typedef struct
 {
     u32 installed;   // newly written or extended /24 ranges
+    u32 added;       // newly created /24 ranges (subset of installed, excludes renewals)
     u32 skipped;     // covered by permanent or active (>= 50% TTL) temporary range
     u32 vetoed;      // skipped by safety guardrails (non-blockable / my_ips / trusted / shield)
     u32 released;    // total covered temporary single-IP bans released from map_block

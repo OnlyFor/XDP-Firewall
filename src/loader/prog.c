@@ -1800,11 +1800,10 @@ int main(int argc, char *argv[])
                                                    sb_events, (int)(sizeof(sb_events) / sizeof(*sb_events)),
                                                    &sb_stats);
                     if (n > 0) sb_nevents = n;
+                    if (sb_stats.added > 0)
+                        last_ranges_active[0] += sb_stats.added;
                     if (sb_stats.installed > 0)
-                    {
-                        last_ranges_active[0] += sb_stats.installed;
                         stats_rollup_add_subnet_bans(sb_stats.installed);
-                    }
                     if (sb_stats.released > 0)
                         gc[0].active = gc[0].active > sb_stats.released ? gc[0].active - sb_stats.released : 0;
                     if (sb_stats.installed > 0 && cfg.preserve_blocks == 2 && state_dir >= 0)

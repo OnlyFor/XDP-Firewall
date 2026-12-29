@@ -941,7 +941,7 @@ static void test_auto_subnet_bans(void)
     subnet_ban_stats_t stats = {0};
     int nev = apply_auto_subnet_bans(RANGES, TRUSTED4, SHIELD, BLOCK, GUARD, &cfg, &sample, now, events, 8, &stats);
     assert(nev == 2);
-    assert(stats.installed == 2);
+    assert(stats.installed == 2 && stats.added == 2);
     assert(stats.skipped == 1);
     assert(stats.vetoed == 6);
     assert(stats.released == 2);
@@ -960,7 +960,7 @@ static void test_auto_subnet_bans(void)
     assert(idx >= 0);
     key_vals[idx] = now + 300 * NANO_TO_SEC;
     nev = apply_auto_subnet_bans(RANGES, TRUSTED4, SHIELD, BLOCK, GUARD, &cfg, &sample, now, events, 8, &stats);
-    assert(nev == 1 && stats.installed == 1 && key_vals[idx] == now + 518400ULL * NANO_TO_SEC);
+    assert(nev == 1 && stats.installed == 1 && stats.added == 0 && key_vals[idx] == now + 518400ULL * NANO_TO_SEC);
 
     // Disabled config does nothing.
     cfg.auto_subnet_ban_threshold = 0;

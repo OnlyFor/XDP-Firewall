@@ -1701,32 +1701,63 @@ int install_temp_range_drop(int fd, const lpm_key_any_t *key, int v6, u64 deadli
 
 // Delete any temporary (val > 0) child prefixes covered by a newly installed
 // permanent parent so an expiring child can never shadow the outer parent.
+// Collect matching keys in a read-only pass first so LPM trie iteration never
+// restarts or reorders due to mid-walk deletions.
 int prune_temp_range_children(int fd, const lpm_key_any_t *parent, int v6)
 {
     if (fd < 0 || !parent) return 0;
     size_t size = v6 ? sizeof(parent->v6) : sizeof(parent->v4);
     lpm_key_any_t prev, cur;
-    int has_prev = 0, pruned = 0;
+    int has_prev = 0;
+    lpm_key_any_t *to_del = NULL;
+    size_t ndel = 0, cap = 0;
     for (int i = 0; i <= MAX_IP_RANGES; i++)
     {
         if (bpf_map_get_next_key(fd, has_prev ? &prev : NULL, &cur) != 0)
-            return errno == ENOENT ? pruned : -errno;
+        {
+            if (errno == ENOENT) break;
+            free(to_del);
+            return -errno;
+        }
         prev = cur;
         has_prev = 1;
-        if (memcmp(&cur, parent, size) == 0) continue;
-        if (!lpm_prefix_covers(parent, &cur, v6)) continue;
+        if (memcmp(&cur, parent, size) == 0 || !lpm_prefix_covers(parent, &cur, v6)) continue;
         u64 val = 0;
         if (bpf_map_lookup_elem(fd, &cur, &val) != 0)
         {
             if (errno == ENOENT) continue;
+            free(to_del);
             return -errno;
         }
         if (val > 0)
         {
-            if (bpf_map_delete_elem(fd, &cur) == 0) pruned++;
-            else if (errno != ENOENT) return -errno;
+            if (ndel == cap)
+            {
+                size_t next_cap = cap ? cap * 2 : 16;
+                lpm_key_any_t *grown = realloc(to_del, next_cap * sizeof(*to_del));
+                if (!grown)
+                {
+                    free(to_del);
+                    return -ENOMEM;
+                }
+                to_del = grown;
+                cap = next_cap;
+            }
+            to_del[ndel++] = cur;
         }
     }
+    int pruned = 0;
+    for (size_t i = 0; i < ndel; i++)
+    {
+        if (bpf_map_delete_elem(fd, &to_del[i]) == 0) pruned++;
+        else if (errno != ENOENT)
+        {
+            int err = -errno;
+            free(to_del);
+            return err;
+        }
+    }
+    free(to_del);
     return pruned;
 }
 
@@ -1743,6 +1774,8 @@ int edit_range_drop_key(int fd, const lpm_key_any_t *key, int add)
     return bpf_map_delete_elem(fd, key);
 }
 
+// Collect expired keys in a read-only pass first so LPM trie iteration never
+// restarts or miscounts gc->active / gc->permanent due to mid-walk deletions.
 int sweep_range_drops(int fd, int v6, u64 now, range_gc_t *gc)
 {
     (void)v6;
@@ -1750,16 +1783,23 @@ int sweep_range_drops(int fd, int v6, u64 now, range_gc_t *gc)
     if (gc) *gc = (range_gc_t){0};
     lpm_key_any_t prev, cur;
     int has_prev = 0;
+    lpm_key_any_t *expired = NULL;
+    size_t nexp = 0, cap = 0;
     for (int i = 0; i <= MAX_IP_RANGES; i++)
     {
         if (bpf_map_get_next_key(fd, has_prev ? &prev : NULL, &cur) != 0)
-            return errno == ENOENT ? 0 : -1;
+        {
+            if (errno == ENOENT) break;
+            free(expired);
+            return -1;
+        }
         prev = cur;
         has_prev = 1;
         u64 val = 0;
         if (bpf_map_lookup_elem(fd, &cur, &val) != 0)
         {
             if (errno == ENOENT) continue;
+            free(expired);
             return -1;
         }
         if (val == 0)
@@ -1768,18 +1808,38 @@ int sweep_range_drops(int fd, int v6, u64 now, range_gc_t *gc)
         }
         else if (now > val)
         {
-            if (bpf_map_delete_elem(fd, &cur) == 0)
+            if (nexp == cap)
             {
-                if (gc) gc->deleted++;
+                size_t next_cap = cap ? cap * 2 : 16;
+                lpm_key_any_t *grown = realloc(expired, next_cap * sizeof(*expired));
+                if (!grown)
+                {
+                    free(expired);
+                    return -1;
+                }
+                expired = grown;
+                cap = next_cap;
             }
-            else if (errno != ENOENT)
-                return -1;
+            expired[nexp++] = cur;
         }
         else
         {
             if (gc) gc->active++;
         }
     }
+    for (size_t i = 0; i < nexp; i++)
+    {
+        if (bpf_map_delete_elem(fd, &expired[i]) == 0)
+        {
+            if (gc) gc->deleted++;
+        }
+        else if (errno != ENOENT)
+        {
+            free(expired);
+            return -1;
+        }
+    }
+    free(expired);
     return 0;
 }
 
@@ -2437,6 +2497,7 @@ int apply_auto_subnet_bans(int ranges_fd, int trusted_fd, int shield_fd,
 
         // Avoid repeating writes/logs on every GC cycle while >= 50% TTL remains.
         u64 existing = 0;
+        int was_exact = 0;
         if (bpf_map_lookup_elem(ranges_fd, &key, &existing) == 0)
         {
             if (existing == 0)
@@ -2451,10 +2512,14 @@ int apply_auto_subnet_bans(int ranges_fd, int trusted_fd, int shield_fd,
                 ret = exact;
                 break;
             }
-            if (exact > 0 && exact_val > now && exact_val - now >= half_ns)
+            if (exact > 0)
             {
-                stats.skipped++;
-                continue;
+                was_exact = 1;
+                if (exact_val > now && exact_val - now >= half_ns)
+                {
+                    stats.skipped++;
+                    continue;
+                }
             }
         }
         else if (errno != ENOENT)
@@ -2467,6 +2532,7 @@ int apply_auto_subnet_bans(int ranges_fd, int trusted_fd, int shield_fd,
         if (rc == 1)
         {
             stats.installed++;
+            if (!was_exact) stats.added++;
             cands[i].installed = 1;
         }
         else if (rc == 0)
@@ -2482,9 +2548,9 @@ int apply_auto_subnet_bans(int ranges_fd, int trusted_fd, int shield_fd,
     }
 
     // Release redundant temporary single-IP bans in map_block now fully covered
-    // by the newly installed /24 range ban(s). Permanent bans (until == 0) and
-    // longer manual bans (until > deadline) are preserved untouched.
-    if (!ret && stats.installed > 0 && block_fd >= 0 && guard_fd >= 0)
+    // by any installed /24 range ban(s), even if a later candidate failed.
+    // Permanent bans (until == 0) and longer manual bans (until > deadline) are preserved untouched.
+    if (stats.installed > 0 && block_fd >= 0 && guard_fd >= 0)
     {
         struct bpf_map_info info = {0};
         u32 ilen = sizeof(info);
@@ -2519,7 +2585,7 @@ int apply_auto_subnet_bans(int ranges_fd, int trusted_fd, int shield_fd,
         }
     }
 
-    for (size_t i = 0; !ret && i < ncands; i++)
+    for (size_t i = 0; i < ncands; i++)
     {
         if (!cands[i].installed) continue;
         if (events && nevents < max_events)
@@ -2535,5 +2601,5 @@ int apply_auto_subnet_bans(int ranges_fd, int trusted_fd, int shield_fd,
 
     free(cands);
     if (stats_out) *stats_out = stats;
-    return ret < 0 ? ret : nevents;
+    return nevents > 0 ? nevents : ret;
 }
