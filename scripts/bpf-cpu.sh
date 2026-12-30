@@ -138,6 +138,7 @@ def index_progs(progs):
         by_id[pid] = {
             "name": p.get("name", ""),
             "type": p.get("type", ""),
+            "btf_id": p.get("btf_id"),
             "run_time_ns": int(p.get("run_time_ns", 0)),
             "run_cnt": int(p.get("run_cnt", 0)),
             "memlock": int(p.get("bytes_memlock", 0)),
@@ -156,21 +157,94 @@ def inspect_xdp_attach(net_data):
     return attached
 
 
+def load_reason_names(btf_id):
+    if not btf_id:
+        return {}
+    data = run_bpftool_json(["btf", "dump", "id", str(btf_id), "format", "raw"])
+    types = data.get("types", []) if isinstance(data, dict) else []
+    for t in types:
+        if t.get("kind") == "ENUM" and t.get("name") == "xdp_reason":
+            return {int(v["val"]): v["name"] for v in t.get("values", []) if "val" in v and "name" in v}
+    return {}
+
+
+def read_map_stats_cnt(map_id):
+    if not map_id:
+        return None
+    entries = run_bpftool_json(["map", "dump", "id", str(map_id)])
+    if not isinstance(entries, list):
+        return None
+    for entry in entries:
+        fmt = entry.get("formatted")
+        if not isinstance(fmt, dict):
+            continue
+        vals = fmt.get("values")
+        if not isinstance(vals, list):
+            continue
+        totals = None
+        for cpu_item in vals:
+            v = cpu_item.get("value") if isinstance(cpu_item, dict) else None
+            cnt = v.get("cnt") if isinstance(v, dict) else None
+            if not isinstance(cnt, list):
+                continue
+            if totals is None:
+                totals = [0] * len(cnt)
+            for idx, n in enumerate(cnt):
+                if idx < len(totals):
+                    totals[idx] += int(n)
+        if totals is not None:
+            return totals
+    return None
+
+
+def classify_reason(name):
+    short = name[len("XDP_REASON_"):] if name.startswith("XDP_REASON_") else name
+    if short in ("ALLOW_OUTBOUND", "ALLOW_CACHE", "ALLOW_OUTBOUND_UNCONN", "ALLOW_ARP", "ALLOW_NDP"):
+        return "Fast Path (bypass / cache)", short
+    if (
+        short.endswith("_RL")
+        or short.endswith("_IP_SOFT")
+        or short.startswith("DROP_PORT_SCAN")
+        or short.startswith("DROP_ABUSE_STRIKE")
+        or short.startswith("DROP_UDP_UNCONN_HARD")
+        or short == "DROP_FILTER_BLOCK_FAILED"
+    ):
+        return "Slow Path (RL / ban escalation)", short
+    if (
+        short in ("ALLOW_FILTER", "PASS_TCP_ORPHAN_ACK", "PASS_CLOSED_PORT", "DROP_FILTER", "DROP_FILTER_SHIELDED", "DROP_POLICY_SWITCH", "DROP_TCP_NO_SOCK", "DROP_UDP_UNCONN_SOFT")
+        or short.startswith("PASS_DEFAULT_")
+    ):
+        return "Stage 7 (rule scan / pass)", short
+    return "Early Drop (Stage 0-6 / block)", short
+
+
 def fmt_mib(b):
     return f"{b / (1024 * 1024):.1f} MiB"
 
 
 pid = find_xdpfw_pid()
 mem_total = read_mem_total_bytes()
+maps_raw = run_bpftool_json(["map", "show"])
 t0 = time.monotonic()
 p0 = index_progs(run_bpftool_json(["prog", "show"]))
 u0, _ = read_proc_cpu(pid)
+
+xdp_main_ids0 = [i for i, d in p0.items() if d["name"] == "xdp_prog_main"]
+owned_ids0 = set()
+btf_id0 = None
+for i in xdp_main_ids0:
+    owned_ids0.update(p0[i]["map_ids"])
+    if p0[i]["btf_id"]:
+        btf_id0 = p0[i]["btf_id"]
+stats_map_id = next((m.get("id") for m in maps_raw if m.get("id") in owned_ids0 and m.get("name") == "map_stats"), None)
+s0 = read_map_stats_cnt(stats_map_id)
 
 time.sleep(duration)
 
 t1 = time.monotonic()
 p1 = index_progs(run_bpftool_json(["prog", "show"]))
 u1, rss_bytes = read_proc_cpu(pid)
+s1 = read_map_stats_cnt(stats_map_id)
 maps_raw = run_bpftool_json(["map", "show"])
 net_raw = run_bpftool_json(["net", "show"])
 
@@ -289,6 +363,43 @@ if owned_map_ids:
     if top3:
         print(f"Largest    : {top3}")
 
+# Traffic path breakdown from map_stats + BTF enum xdp_reason (zero data-plane overhead).
+bucket_order = [
+    "Fast Path (bypass / cache)",
+    "Early Drop (Stage 0-6 / block)",
+    "Stage 7 (rule scan / pass)",
+    "Slow Path (RL / ban escalation)",
+]
+bucket_cnt = {b: 0 for b in bucket_order}
+bucket_top = {b: {} for b in bucket_order}
+stats_total_pkts = 0
+
+if s0 is not None and s1 is not None and len(s0) == len(s1):
+    reason_names = load_reason_names(btf_id0)
+    if reason_names:
+        for idx in range(1, len(s1)):
+            delta = max(0, s1[idx] - s0[idx])
+            if not delta:
+                continue
+            rname = reason_names.get(idx)
+            if not rname or rname in ("XDP_REASON_NONE", "XDP_REASON_MAX"):
+                continue
+            bucket, short = classify_reason(rname)
+            bucket_cnt[bucket] += delta
+            bucket_top[bucket][short] = bucket_top[bucket].get(short, 0) + delta
+            stats_total_pkts += delta
+
+if stats_total_pkts > 0:
+    print(f"\n=== Traffic Path Breakdown ({stats_total_pkts:,} packets, {stats_total_pkts / elapsed:,.1f} PPS) ===")
+    print(f"{'Path':<34} {'PPS':>10} {'Share':>8}   Top Reasons")
+    print("-" * 92)
+    for b in bucket_order:
+        c = bucket_cnt[b]
+        share = c / stats_total_pkts * 100.0
+        tops = sorted(bucket_top[b].items(), key=lambda kv: (-kv[1], kv[0]))[:2]
+        top_str = ", ".join(f"{k}:{v}" for k, v in tops) if tops else "-"
+        print(f"{b:<34} {c / elapsed:>10,.1f} {share:>7.1f}%   {top_str}")
+
 # Health assessment & actionable diagnostics (tuned for personal <=1 Gbps VPS hosts).
 print("\n=== Health Assessment (<=1 Gbps VPS reference) ===")
 
@@ -308,6 +419,17 @@ if xdp_avg_ns is not None:
         print(f"  [MOD]  Avg latency : {xdp_avg_ns:.0f} ns/pkt (moderate — higher share of uncached/new-flow Stage 7 scans).")
     else:
         print(f"  [HIGH] Avg latency : {xdp_avg_ns:.0f} ns/pkt (>800 ns — check ALLOW_CACHE_MAX_* eviction, rule order, or SKB mode).")
+
+if stats_total_pkts > 0:
+    fast_pct = bucket_cnt["Fast Path (bypass / cache)"] / stats_total_pkts * 100.0
+    s7_pct = bucket_cnt["Stage 7 (rule scan / pass)"] / stats_total_pkts * 100.0
+    slow_pct = bucket_cnt["Slow Path (RL / ban escalation)"] / stats_total_pkts * 100.0
+    if xdp_avg_ns is not None and fast_pct >= 80.0 and xdp_avg_ns > 300:
+        print(f"  [HINT] Path mix    : Fast Path is {fast_pct:.1f}% yet avg latency is {xdp_avg_ns:.0f} ns — check SKB mode or UDP_UNCONN rate checks.")
+    elif s7_pct >= 30.0 and (xdp_avg_ns is None or xdp_avg_ns > 300):
+        print(f"  [HINT] Path mix    : Stage 7 accounts for {s7_pct:.1f}% of packets — check ALLOW_CACHE_MAX_* caps, allow_time, or rule ordering.")
+    if slow_pct >= 10.0:
+        print(f"  [HINT] Slow path   : {slow_pct:.1f}% of packets hit RL/ban escalation — active scan/flood or ban-map contention.")
 
 if mem_pct is not None:
     if mem_pct < 6.0:
