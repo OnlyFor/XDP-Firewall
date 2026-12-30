@@ -1691,6 +1691,7 @@ int main(void)
         wg_allow.action = 1;
         wg_allow.allow_time = 60;
         wg_allow.udp.enabled = 1;
+        wg_allow.udp.do_dport_min = wg_allow.udp.do_dport_max = 1;
         wg_allow.udp.dport_min = 51820;
         wg_allow.udp.dport_max = 51820;
         assert(update(&map_filters, &(u32){0}, &wg_allow, BPF_ANY) == 0);
@@ -1720,6 +1721,13 @@ int main(void)
         u64 prev_soft = counters.cnt[XDP_REASON_DROP_UDP_QUIC_IP_SOFT];
         for (int i = 0; i < TCP_SYN_IP_COLD_MAX_PPS; i++)
             assert(run(wg_buf, wg_len) == XDP_PASS);
+#ifdef ENABLE_ALLOW_CACHE
+        assert(!mock_allow[0].used);
+#endif
+#ifdef ENABLE_QUIC_GLOBAL_RL
+        assert(mock_syn_global_rl[1].pps == TCP_SYN_IP_COLD_MAX_PPS);
+        assert(!mock_syn_global_rl[0].pps);
+#endif
         // Next WG Type 1 packet in the same 1s window must trip per-IP handshake soft limit.
         assert(run(wg_buf, wg_len) == XDP_DROP);
         assert(counters.cnt[XDP_REASON_DROP_UDP_QUIC_IP_SOFT] == prev_soft + 1);
