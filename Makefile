@@ -695,6 +695,7 @@ install: $(if $(OUTBOUND_PORT_FLAGS),port-tune,$(BUILD_DIR)/xdpfw-port-tune)
 	@if [ -f $(BUILD_XDP_DIR)/$(CAPTURE_OBJ) ]; then install -m 0644 $(BUILD_XDP_DIR)/$(CAPTURE_OBJ) $(ETC_DIR)/$(CAPTURE_OBJ); fi
 	@if [ -f $(BUILD_TRACE_DIR)/$(TRACE_OUT) ]; then install -D -m 0755 $(BUILD_TRACE_DIR)/$(TRACE_OUT) /usr/local/bin/$(TRACE_OUT); fi
 	install -D -m 0755 scripts/bpf-cpu.sh /usr/local/bin/xdpfw-cpu
+	install -D -m 0755 scripts/xdpfw-report.py /usr/local/bin/xdpfw-report
 
 	@set -e; \
 	if [ "$(AUTO_TUNE_SYSCTL)" = "0" ]; then \
