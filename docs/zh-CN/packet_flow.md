@@ -586,7 +586,7 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 │           ├── 查询 map_abuse{,6}
 │           ├── 已达标重试：if (overrides && !(saved_flags & overrides)) ──► return 0（不推进退避）
 │           │     └── 退避期内 ──► return -1；否则 return ABUSE_RETRY | (saved_flags << 16) | score
-│           └── 未达阈值：正权重计分以单次 CAS 同步更新积分与标志（剩余不足半窗时延长 expire）
+│           └── 未达阈值：有效窗口内以最多两次 CAS 同步更新积分与标志（仅本次计分后仍未达阈值且剩余不足半窗时延长 expire）；新建或过期窗口通过 Map 更新初始化
 │                 └── 0（未达阈值）/ -1（并发达阈值）/ score（首次达阈值）
 ├── if (rc > 0) ──► rc = abuse_ban4/6(addrs, now, ports_proto_len, rc)
 │     ├── (v6 全局 BPF ABI) if (!src_ip6 || !dst_ip6) ──► return -1

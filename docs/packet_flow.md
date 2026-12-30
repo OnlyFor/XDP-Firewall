@@ -586,7 +586,7 @@ Six call sites across Stage 5 (malformed SYN / SYN+Data), Stage 6 (invalid QUIC 
 │           ├── lookup map_abuse{,6}
 │           ├── saturated retry: if (overrides && !(saved_flags & overrides)) ──► return 0 (no backoff advance)
 │           │     └── backoff active ──► return -1; else return ABUSE_RETRY | (saved_flags << 16) | score
-│           └── below threshold: positive strike updates score + saved flags in one CAS (slides expire if <win/2 left)
+│           └── below threshold: active window updates score + saved flags in up to 2 CAS tries (slides expire only if still < threshold and <win/2 left); new/expired window initializes via map update
 │                 └── 0 (below threshold) / -1 (concurrent threshold) / score (reached threshold)
 ├── if (rc > 0) ──► rc = abuse_ban4/6(addrs, now, ports_proto_len, rc)
 │     ├── (v6 global BPF ABI) if (!src_ip6 || !dst_ip6) ──► return -1
