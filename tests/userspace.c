@@ -2200,20 +2200,20 @@ static void test_auto_subnet_ban_config(void)
     assert(cfg.auto_subnet_ban_threshold == -1);
     assert(cfg.auto_subnet_ban_time == -1);
     subnet_ban_cfg_t sb = effective_subnet_ban_cfg(&cfg);
-    assert(sb.threshold == (ABUSE_PROFILE == 1 ? 24 : ABUSE_PROFILE == 3 ? 10 : 16));
+    assert(sb.threshold == (ABUSE_PROFILE == 1 ? 32 : ABUSE_PROFILE == 3 ? 8 : 16));
     assert(sb.threshold6 == (ABUSE_PROFILE == 1 ? 8 : ABUSE_PROFILE == 3 ? 3 : 4));
     assert(!parse_cfg(&cfg, "abuse_profile = \"balanced\"; filters = ();", NULL));
     sb = effective_subnet_ban_cfg(&cfg);
     assert(sb.threshold == 16 && sb.threshold6 == 4 && sb.block_time == 518400);
 
-    // Profile alignment: relaxed (24/8, 12h) / balanced (16/4, 6d) / strict (10/3, 14d).
+    // Profile alignment: relaxed (32/8, 12h) / balanced (16/4, 6d) / strict (8/3, 14d).
     assert(!parse_cfg(&cfg, "abuse_profile = \"relaxed\"; filters = ();", NULL));
     sb = effective_subnet_ban_cfg(&cfg);
-    assert(sb.threshold == 24 && sb.threshold6 == 8 && sb.block_time == 43200);
+    assert(sb.threshold == 32 && sb.threshold6 == 8 && sb.block_time == 43200);
 
     assert(!parse_cfg(&cfg, "abuse_profile = \"strict\"; filters = ();", NULL));
     sb = effective_subnet_ban_cfg(&cfg);
-    assert(sb.threshold == 10 && sb.threshold6 == 3 && sb.block_time == 1209600);
+    assert(sb.threshold == 8 && sb.threshold6 == 3 && sb.block_time == 1209600);
 
     // Explicit 0 disables auto subnet ban regardless of the other parameter.
     assert(!parse_cfg(&cfg, "auto_subnet_ban_threshold = 0; filters = ();", NULL));

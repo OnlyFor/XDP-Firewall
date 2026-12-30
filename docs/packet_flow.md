@@ -659,7 +659,7 @@ On the userspace side, each full IPv4 or IPv6 GC pass samples active IP keys bef
 ├── single-IP GC pass (collect_block_batch_sample()) ──► sample complete active map_block{,6} IP keys
 ├── recover_ranges() ──► sweep_range_drops() ──► delete expired temporary CIDRs (incl. manual -m 1 -e)
 └── if (ENABLE_IP_RANGE_DROP && threshold > 0) ──► apply_auto_subnet_bans(v6, ...)
-      ├── sort sampled IPs in place & group by /24 or /64 (v4 threshold: 24/16/10; v6: 8/4/3)
+      ├── sort sampled IPs in place & group by /24 or /64 (v4 threshold: 32/16/8; v6: 8/4/3)
       └── for each candidate /24 or /64:
             ├── Guardrails 1–3: non-blockable, local host (my_ips*), or trusted overlap/incomplete ──► veto
             ├── Guardrail 4 (map_allow_ip*): outbound shield ──► veto; walk/gen error ──► veto rest

@@ -1653,8 +1653,8 @@ subnet_ban_cfg_t effective_subnet_ban_cfg(const config__t *cfg)
     int threshold, threshold6;
     switch (profile)
     {
-        case 1:  threshold = 24; threshold6 = 8; break;
-        case 3:  threshold = 10; threshold6 = 3; break;
+        case 1:  threshold = 32; threshold6 = 8; break;
+        case 3:  threshold = 8; threshold6 = 3; break;
         default: threshold = 16; threshold6 = 4; break;
     }
     // Default to 2x the profile's single-IP escalation ceiling so absorbing

@@ -1696,9 +1696,9 @@ int audit_filter_families(const config__t *cfg, u8 *live)
     {
 #ifdef ENABLE_IP_RANGE_DROP
         subnet_ban_cfg_t sb = effective_subnet_ban_cfg(cfg);
-        if (sb.threshold > 0 && sb.threshold < 10)
+        if (sb.threshold > 0 && sb.threshold < 8)
             audit_warn(&warnings,
-                       "auto_subnet_ban_threshold=%d is aggressive; shared cloud or CGNAT /24 (and IPv6 /64) ranges may be affected (recommended >= 10).",
+                       "auto_subnet_ban_threshold=%d is aggressive; shared cloud or CGNAT /24 (and IPv6 /64) ranges may be affected (recommended >= 8).",
                        sb.threshold);
 #else
         if (cfg->auto_subnet_ban_threshold > 0 || cfg->auto_subnet_ban_time > 0)

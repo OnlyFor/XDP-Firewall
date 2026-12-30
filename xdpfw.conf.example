@@ -61,10 +61,10 @@ stats_rollup_interval = 0;
 # abuse_profile = "balanced";
 
 # Automatic IPv4 /24 & IPv6 /64 temporary subnet escalation (reloadable; requires ENABLE_IP_RANGE_DROP).
-# Omit or set -1 to follow abuse_profile (v4/v6 threshold & 2x single-IP max_hours: relaxed 24/8 & 12h, balanced 16/4 & 6d, strict 10/3 & 14d); set 0 to disable.
+# Omit or set -1 to follow abuse_profile (v4/v6 threshold & 2x single-IP max_hours: relaxed 32/8 & 12h, balanced 16/4 & 6d, strict 8/3 & 14d); set 0 to disable.
 # Automatically skips non-blockable/local/trusted ranges and shielded prefixes (outbound always vetoes; inbound below 2x threshold on IPv4 /24 only), and releases covered temporary single-IP bans.
 # 自动 IPv4 /24 与 IPv6 /64 高密度临时网段封禁（支持热重载；需开启 ENABLE_IP_RANGE_DROP）。
-# 省略或设为 -1 随 abuse_profile 联动（v4/v6 阈值与单 IP 封顶 2 倍：relaxed 24/8 & 12h、balanced 16/4 & 6天、strict 10/3 & 14天）；设为 0 关闭。
+# 省略或设为 -1 随 abuse_profile 联动（v4/v6 阈值与单 IP 封顶 2 倍：relaxed 32/8 & 12h、balanced 16/4 & 6天、strict 8/3 & 14天）；设为 0 关闭。
 # 自动跳过不可封禁/本机/白名单网段及受保护网段（出站盾始终否决、IPv4 /24 入站盾在 <2 倍阈值时否决），升级后自动释放 map_block* 内被覆盖的临时单 IP 封禁。
 # auto_subnet_ban_threshold = -1;
 # auto_subnet_ban_time = -1;
