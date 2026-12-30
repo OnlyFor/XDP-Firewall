@@ -233,7 +233,7 @@ def extract_cnt_from_cpu_val(val, max_cnt):
         raw = bytes(int(x, 0) if isinstance(x, str) else int(x) for x in val)
         n = min(max_cnt, len(raw) // 8) if max_cnt else (len(raw) // 8)
         if n > 0:
-            return list(struct.unpack(f"<{n}Q", raw[: n * 8]))
+            return list(struct.unpack(f"={n}Q", raw[: n * 8]))
     return None
 
 
@@ -442,7 +442,9 @@ meta = index_progs(run_bpftool_json(["prog", "show"]))
 mains, dispatchers = xdp_scope(meta)
 stats_map_id = shared_stats_map(meta, mains, maps_raw)
 reason_names = load_reason_names(meta[mains[0]]["btf_id"]) if stats_map_id else {}
-max_reason_cnt = max(reason_names, default=-1) + 1
+# BTF includes the array bound. The reasons.h fallback lists only real counters.
+max_reason_cnt = next((i for i, name in reason_names.items() if name == "XDP_REASON_MAX"),
+                      max(reason_names, default=-1) + 1)
 direct = [i for i in mains if meta[i]["type"] != "ext"]
 timing_ids = direct + dispatchers
 unique_timing = len(direct) == len(mains) or (not direct and len(dispatchers) == 1)
@@ -655,10 +657,11 @@ elif xdp_core_pct <= 10.0:
 else:
     print(f"  [HIGH] XDP CPU     : {xdp_core_pct:.3f}% of 1 core (>10% — check for floods, SKB mode, or uncached Stage 7 traffic).")
 
-low_traffic = (xdp_pps is not None and xdp_pps < 500.0)
+low_pps = 500.0
+low_traffic = xdp_pps is not None and xdp_pps < low_pps
 if xdp_avg_ns is not None:
     if low_traffic and xdp_avg_ns >= 300:
-        print(f"  [INFO] Avg latency : {xdp_avg_ns:.0f} ns/pkt (low traffic {xdp_pps:.1f} PPS — cold-cache & CPU C-state wakeups dominate; re-test under load).")
+        print(f"  [INFO] Avg latency : {xdp_avg_ns:.0f} ns/pkt (low traffic {xdp_pps:.1f} PPS — cold caches or CPU wakeups may contribute, re-test under load).")
     elif xdp_avg_ns < 300:
         print(f"  [OK]   Avg latency : {xdp_avg_ns:.0f} ns/pkt (normal: <300 ns, moderate: 300-800 ns, high: >800 ns).")
     elif xdp_avg_ns <= 800:
@@ -667,12 +670,12 @@ if xdp_avg_ns is not None:
         print(f"  [HIGH] Avg latency : {xdp_avg_ns:.0f} ns/pkt (>800 ns — check ALLOW_CACHE_MAX_* eviction, rule order, or SKB mode).")
 
 if pmu_data:
-    if pmu_ipc < 0.30 and low_traffic:
-        print(f"  [INFO] PMU profile : {pmu_insns_pkt:,.0f} insns/pkt, IPC {pmu_ipc:.2f} (cold-cache / wakeup bound under idle traffic; code is lightweight).")
+    if pmu_ipc < 0.30 and pmu_runs / pmu_dur < low_pps:
+        print(f"  [INFO] PMU profile : {pmu_insns_pkt:,.0f} insns/pkt, IPC {pmu_ipc:.2f} (low PMU sample rate, cold caches or wakeups may contribute).")
     elif pmu_ipc >= 0.80:
-        print(f"  [OK]   PMU profile : {pmu_insns_pkt:,.0f} insns/pkt, IPC {pmu_ipc:.2f} (warm cache, healthy instruction efficiency).")
+        print(f"  [OK]   PMU profile : {pmu_insns_pkt:,.0f} insns/pkt, IPC {pmu_ipc:.2f} (higher instruction throughput).")
     else:
-        print(f"  [MOD]  PMU profile : {pmu_insns_pkt:,.0f} insns/pkt, IPC {pmu_ipc:.2f} (cache/memory-latency bound — normal at low PPS; under load check map/LRU misses).")
+        print(f"  [MOD]  PMU profile : {pmu_insns_pkt:,.0f} insns/pkt, IPC {pmu_ipc:.2f} (under load check for cache or memory stalls).")
 
 if stats_total_pkts > 0 and unique_timing:
     fast_pct = bucket_cnt["Fast Path (bypass / cache)"] / stats_total_pkts * 100.0

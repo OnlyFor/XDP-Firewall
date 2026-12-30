@@ -3,6 +3,7 @@ import contextlib
 import io
 import json
 from pathlib import Path
+import struct
 import sys
 from unittest.mock import patch
 
@@ -10,7 +11,7 @@ script = Path(__file__).resolve().parents[1] / "scripts/bpf-cpu.sh"
 body = script.read_text().split("<<'PY'\n", 1)[1].rsplit("\nPY", 1)[0]
 
 
-def report(windows, owners=(10,), dispatchers=0, mismatch=False, reload=False):
+def report(windows, owners=(10,), dispatchers=0, mismatch=False, reload=False, layout=None, pmu_runs=20):
     step = -2  # metadata, then baseline
     profile = []
 
@@ -20,23 +21,36 @@ def report(windows, owners=(10,), dispatchers=0, mismatch=False, reload=False):
             return ""
         if cmd[1] == "prog":
             profile.append(step)
-            return "20 run_cnt\n200 cycles\n100 instructions"
+            return f"{pmu_runs} run_cnt\n{pmu_runs*10} cycles\n{pmu_runs} instructions"
         op = cmd[2:4]
         if op == ["map", "show"]:
             return json.dumps([dict(id=i, name="map_stats") for i in set(owners)])
+        if op == ["btf", "dump"]:
+            names = ["NONE", "ALLOW_CACHE", "ALLOW_OUTBOUND", "ALLOW_OUTBOUND_UNCONN", "ALLOW_FILTER", "MAX"]
+            values = [dict(val=i, name="XDP_REASON_" + name) for i, name in enumerate(names)]
+            return json.dumps(
+                {"types": [dict(kind="ENUM", name="xdp_reason", values=values)]})
         if op == ["prog", "show"]:
             step += 1
             cnt = sum(a + b for a, b in windows[:max(0, step)])
             ns = sum(100*a + 300*b for a, b in windows[:max(0, step)])
             progs = [dict(id=i + (50 if reload and step > 0 else 1), name="xdp_prog_main",
-                          type="ext" if dispatchers else "xdp", map_ids=[owner])
+                          type="ext" if dispatchers else "xdp", map_ids=[owner], btf_id=1 if layout else None)
                      for i, owner in enumerate(owners)]
             progs += [dict(id=i+100, name="xdp_dispatcher") for i in range(dispatchers)]
             progs[-1].update(run_time_ns=ns, run_cnt=cnt * (2 if mismatch else 1))
             return json.dumps(progs)
         if op == ["map", "dump"]:
             a, b = (sum(row[i] for row in windows[:step]) for i in range(2))
-            return json.dumps([{"values": [{"value": {"cnt": [0, a, 0, 0, b]}}]}])
+            # Two CPUs, with ban_busy changing just past the last reason counter.
+            values = []
+            for cnt in ([0, a, 0, 0, 0], [0, 0, 0, 0, b]):
+                val = dict(cnt=cnt, ban_busy=step)
+                if layout == "raw":
+                    val = [hex(x) for x in struct.pack("=6Q", *cnt, step)]
+                values.append(dict(value=val))
+            entry = {"values": values}
+            return json.dumps([{"formatted": entry} if layout == "formatted" else entry])
         assert op == ["net", "show"]
         return "[]"
 
@@ -53,6 +67,13 @@ def report(windows, owners=(10,), dispatchers=0, mismatch=False, reload=False):
 mix = [(100, 0), (0, 100), (200, 0), (0, 200), (100, 100), (200, 100)]
 text, env = report(mix)
 assert "6.00s window" in text and "~100 ns" in text and "~300 ns" in text
+assert env["max_reason_cnt"] == max(env["reason_names"]) + 1  # reasons.h has no sentinel
+for layout in ("raw", "formatted"):
+    result, btf = report(mix, layout=layout)
+    assert btf["max_reason_cnt"] == 5 and result == text
+# PMU samples are independent of the main window (2 s here).
+assert "[MOD]  PMU profile" in report(mix, pmu_runs=1000)[0]
+assert "[INFO] PMU profile" in report([(2000, 0)] * 6)[0]
 assert "NNLS estimate" in report(mix, (10, 10))[0]
 assert "NNLS estimate" in report(mix, dispatchers=1)[0]
 assert "Path Breakdown" not in report(mix, (10, 11))[0]
