@@ -7,7 +7,7 @@
 
 set -euo pipefail
 
-DURATION=10
+DURATION=30
 ENABLE_PROFILE=1
 
 usage() {
@@ -15,7 +15,7 @@ usage() {
 Usage: sudo bash scripts/bpf-cpu.sh [OPTIONS] [SECONDS]
    or: sudo xdpfw-cpu [OPTIONS] [SECONDS]
 
-Samples live XDP-Firewall runtime metrics over SECONDS (default: 10):
+Samples live XDP-Firewall runtime metrics over SECONDS (default: 30):
   - BPF & daemon CPU usage, avg ns/pkt, attach mode, and BPF map memory
   - 4-path traffic breakdown (via BTF + map_stats) with multi-window NNLS ~ns/pkt estimate
   - Hardware PMU profile of xdp_prog_main (insns/pkt, cycles/pkt, IPC) when supported

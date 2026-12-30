@@ -611,8 +611,8 @@ check-stack: $(if $(filter $(BUILD_XDP_DIR)/$(XDP_OBJ),$(STACK_OBJ)),xdp,)
 		python3 scripts/bpf-stack.py $(STACK_OBJ); \
 	fi
 
-# Live runtime BPF & daemon CPU report (requires root + bpftool; override DURATION=10).
-DURATION ?= 10
+# Live runtime BPF & daemon CPU report (requires root + bpftool; override DURATION=30).
+DURATION ?= 30
 check-cpu:
 	bash scripts/bpf-cpu.sh $(DURATION)
 
