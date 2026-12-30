@@ -449,7 +449,17 @@ static int ipv4_field_is_wildcard(const char *ip_str)
     return r.success && r.cidr == 0;
 }
 
-static int dst4_targets_local(const char *dst_str, const audit_local_ips_t *local_ips)
+// Guard diagnostics need any local hit. Default PASS needs every known
+// destination covered, possibly by separate unconditional rules.
+typedef struct
+{
+    u8 v4[MAX_MY_IPS];
+#ifdef ENABLE_IPV6
+    u8 v6[MAX_MY_IP6S];
+#endif
+} local_hits_t;
+
+static int dst4_targets_local(const char *dst_str, const audit_local_ips_t *local_ips, u8 *hits)
 {
     if (ipv4_field_is_wildcard(dst_str))
     {
@@ -466,15 +476,16 @@ static int dst4_targets_local(const char *dst_str, const audit_local_ips_t *loca
     {
         if (cidr4_contains(r.ip, r.cidr, local_ips->v4[i], 32))
         {
-            return 1;
+            if (!hits) return 1;
+            hits[i] = 1;
         }
     }
 
-    return 0;
+    return hits && !memchr(hits, 0, local_ips->v4_cnt);
 }
 
 #ifdef ENABLE_IPV6
-static int dst6_targets_local(const char *dst_str, const audit_local_ips_t *local_ips)
+static int dst6_targets_local(const char *dst_str, const audit_local_ips_t *local_ips, u8 *hits)
 {
     if (ipv6_field_is_wildcard(dst_str))
     {
@@ -491,11 +502,12 @@ static int dst6_targets_local(const char *dst_str, const audit_local_ips_t *loca
     {
         if (cidr6_contains(r6.ip, r6.cidr, local_ips->v6[i].s6_addr, 128))
         {
-            return 1;
+            if (!hits) return 1;
+            hits[i] = 1;
         }
     }
 
-    return 0;
+    return hits && !memchr(hits, 0, local_ips->v6_cnt);
 }
 #endif
 
@@ -738,12 +750,14 @@ static int ipv6_opt_covers(const char *a_str, const char *b_str);
 static u8 tcp_rule_bits(const filter_rule_filter_tcp_t *t, int state);
 
 // Diagnostic coverage only. Local addresses can change independently of the rules.
-static u8 local_coverage(const filter_rule_cfg_t *f, u8 live, const audit_local_ips_t *ips)
+static u8 local_coverage(const filter_rule_cfg_t *f, u8 live, const audit_local_ips_t *ips, local_hits_t *hits)
 {
-    if ((live & RULE_V4) && (!ipv4_field_is_wildcard(f->ip.src_ip) || !dst4_targets_local(f->ip.dst_ip, ips)))
+    if ((live & RULE_V4) && (!ipv4_field_is_wildcard(f->ip.src_ip) ||
+                             !dst4_targets_local(f->ip.dst_ip, ips, hits ? hits->v4 : NULL)))
         live &= ~RULE_V4;
 #ifdef ENABLE_IPV6
-    if ((live & RULE_V6) && (!ipv6_field_is_wildcard(f->ip.src_ip6) || !dst6_targets_local(f->ip.dst_ip6, ips)))
+    if ((live & RULE_V6) && (!ipv6_field_is_wildcard(f->ip.src_ip6) ||
+                             !dst6_targets_local(f->ip.dst_ip6, ips, hits ? hits->v6 : NULL)))
         live &= ~RULE_V6;
 #endif
     return live;
@@ -891,7 +905,7 @@ static void audit_outbound_port_traps(const config__t *cfg, const u8 *live, cons
             continue;
         }
 
-        u8 covered = local_coverage(f, live[i], local_ips);
+        u8 covered = local_coverage(f, live[i], local_ips, NULL);
         int covers_v4 = covered & RULE_V4;
         int covers_v6 = covered & RULE_V6;
 
@@ -951,6 +965,7 @@ static int audit_default_pass_mode(const config__t *cfg, const u8 *live, const a
 {
     int enabled_rules = 0;
     int has_selective_allow = 0;
+    local_hits_t hits = {0};
     u8 uncovered = RULE_V4;
 #ifdef ENABLE_IPV6
     uncovered |= RULE_V6;
@@ -965,7 +980,7 @@ static int audit_default_pass_mode(const config__t *cfg, const u8 *live, const a
         int unconditional = !filter_has_rate_cond(f) && !rule_has_ip_hdr_cond(f) &&
                             f->tcp.enabled != 1 && f->udp.enabled != 1 && f->icmp.enabled != 1;
         // Either unconditional verdict prevents implicit PASS for that family.
-        u8 covered = unconditional ? local_coverage(f, live[i], local_ips) : 0;
+        u8 covered = unconditional ? local_coverage(f, live[i], local_ips, &hits) : 0;
         uncovered &= ~covered;
         if (!uncovered) break;
         if (f->action == 1 && (live[i] & ~covered)) has_selective_allow = 1;
@@ -1006,7 +1021,7 @@ static void audit_catchall_icmp(const config__t *cfg, const u8 *live, const audi
             continue;
         }
 
-        u8 covered = local_coverage(f, live[i], local_ips);
+        u8 covered = local_coverage(f, live[i], local_ips, NULL);
         int covers_v4 = covered & RULE_V4;
 #ifdef ENABLE_IPV6
         int covers_v6 = covered & RULE_V6;
@@ -1760,106 +1775,105 @@ int audit_filter_families(const config__t *cfg, u8 *live)
         const char *dead_reason = NULL;
         u8 sources = 0;
         u8 families = rule_live_families(cfg, i, &dead_reason, &warnings, &sources, cache);
-        int skip = !families;
         reachable[i] = families;
-        if (skip)
+        if (!families)
         {
             audit_info("Filter #%d is dead and will be skipped at load time (%s).",
                        i + 1, dead_reason ? dead_reason : "unreachable");
+            continue;
         }
-        else if (cfg->filters[i].set && cfg->filters[i].enabled)
-        {
-            live_rules++;
-            // Report candidates only. Prefix precedence is resolved at publication.
-            const filter_rule_cfg_t *f = &cfg->filters[i];
+        const filter_rule_cfg_t *f = &cfg->filters[i];
+        if (!f->set || !f->enabled) continue;
+        live_rules++;
 #ifdef ENABLE_IPV6
-            if (f->icmp.enabled == 1 && f->icmp.type >= 0 &&
-                !f->ip.src_ip && !f->ip.dst_ip && !f->ip.src_ip6 && !f->ip.dst_ip6)
-            {
-                if (families == (RULE_V4 | RULE_V6))
-                    audit_warn(&warnings, "Filter #%d with icmp_type=%d has no IPv4/IPv6 address filter and matches both families by raw numeric type.",
-                               i + 1, f->icmp.type);
-                else
-                    audit_info("Filter #%d with icmp_type=%d is reachable only on IPv%d.", i + 1, f->icmp.type, families == RULE_V4 ? 4 : 6);
-            }
+        if (f->icmp.enabled == 1 && f->icmp.type >= 0 &&
+            !f->ip.src_ip && !f->ip.dst_ip && !f->ip.src_ip6 && !f->ip.dst_ip6)
+        {
+            if (families == (RULE_V4 | RULE_V6))
+                audit_warn(&warnings, "Filter #%d with icmp_type=%d has no IPv4/IPv6 address filter and matches both families by raw numeric type.",
+                           i + 1, f->icmp.type);
+            else
+                audit_info("Filter #%d with icmp_type=%d is reachable only on IPv%d.", i + 1, f->icmp.type, families == RULE_V4 ? 4 : 6);
+        }
 #endif
+        int rate = filter_has_rate_cond(f);
+        if (f->action != 1)
+        {
 #ifdef ENABLE_ALLOW_CACHE
-            if (f->action == 0 && filter_has_rate_cond(f))
-                seen_rate_drop |= transport_mask(f, families);
-            else if (f->action == 1 && f->allow_time > 0 && !rule_exceeds_cache_limits(f))
-            {
-                cached |= transport_mask(f, families);
-                if (transport_mask(f, families & ~sources) & ~seen_rate_drop)
-                {
-                    if (!cached_allow_first) cached_allow_first = i + 1;
-                    cached_allow_count++;
-                }
-            }
+            if (rate) seen_rate_drop |= transport_mask(f, families);
 #endif
-            if (!live && f->action == 1 && !filter_has_rate_cond(f) && (f->ip.src_ip || f->ip.src_ip6))
+            continue;
+        }
+
+        // Positive minima preclude source trust. Zero still sets has_rl
+        // and prevents the Stage 7 packet exemption (see rule.c).
+        u8 trusted = rate ? 0 : families & sources;
+        int zero = !f->ip_pps || !f->ip_bps || !f->flow_pps || !f->flow_bps;
+        if (!live && trusted)
+        {
+            const char *v4 = trusted & RULE_V4 ? f->ip.src_ip : NULL;
+            const char *v6 = trusted & RULE_V6 ? f->ip.src_ip6 : NULL;
+            audit_info("Filter #%d source trust candidate %s%s%s: trust can span all ports and destinations. %s",
+                       i + 1, v4 ?: "", v4 && v6 ? ", " : "", v6 ?: "",
+                       zero ? "Zero rate fields prevent the Stage 7 packet exemption but do not exclude source trust."
+                            : "The Stage 7 packet exemption requires a first match.");
+        }
+        if (f->icmp.enabled == 1) continue;
+#ifdef ENABLE_ALLOW_CACHE
+        int cacheable = f->allow_time > 0 && !rule_exceeds_cache_limits(f);
+        if (cacheable)
+        {
+            u8 exempt = zero ? 0 : trusted;
+            cached |= transport_mask(f, families);
+            if (transport_mask(f, families & ~exempt) & ~seen_rate_drop)
             {
-                u8 trusted = families & sources;
-                const char *v4 = trusted & RULE_V4 ? f->ip.src_ip : NULL;
-                const char *v6 = trusted & RULE_V6 ? f->ip.src_ip6 : NULL;
-                if (v4 || v6)
-                {
-                    int zero = !f->ip_pps || !f->ip_bps || !f->flow_pps || !f->flow_bps;
-                    audit_info("Filter #%d source trust candidate %s%s%s: trust can span all ports and destinations. %s",
-                               i + 1, v4 ?: "", v4 && v6 ? ", " : "", v6 ?: "",
-                               zero ? "Zero rate fields prevent the Stage 7 packet exemption but do not exclude source trust."
-                                    : "The Stage 7 packet exemption requires a first match.");
-                }
+                if (!cached_allow_first) cached_allow_first = i + 1;
+                cached_allow_count++;
             }
         }
+#endif
 #if defined(ENABLE_ABUSE_HALF_SYN) && defined(ENABLE_QUIC_PREFILTER)
-        // Only published rules without explicit source exemptions on the same port and family can overlap.
+        // HALF_SYN scoring also checks the trust map, even for a zero minimum.
+        u8 scored = families & ~trusted;
+        if (scored)
         {
-            const filter_rule_cfg_t *f = &cfg->filters[i];
-            if (!skip && f->set && f->enabled && f->action == 1 && f->icmp.enabled != 1)
+            int tcp = f->tcp.enabled == 1, udp = f->udp.enabled == 1;
+            port_range_t dst = candidate_ports(tcp ? f->tcp.dport : udp ? f->udp.dport : NULL);
+            if (dst.success)
             {
-                int tcp = f->tcp.enabled == 1, udp = f->udp.enabled == 1;
-                port_range_t dst = candidate_ports(tcp ? f->tcp.dport : udp ? f->udp.dport : NULL);
-                u8 scored = families & ~sources;
-                if (dst.success && scored)
+                int cached_syn = !udp && cacheable && (!tcp || (f->tcp.syn != 0 && f->tcp.ack != 1));
+                for (size_t j = 0; j < sizeof(quic) / sizeof(*quic); j++)
                 {
-                    int cached_syn = !udp && f->allow_time > 0 && (!tcp || (f->tcp.syn != 0 && f->tcp.ack != 1));
-                    for (size_t j = 0; j < sizeof(quic) / sizeof(*quic); j++)
+                    if (quic[j].port < dst.min || quic[j].port > dst.max) continue;
+                    if (!tcp)
                     {
-                        if (quic[j].port < dst.min || quic[j].port > dst.max) continue;
-                        if (!tcp)
-                        {
-                            if ((scored & RULE_V4) && !quic[j].udp_idx[0]) quic[j].udp_idx[0] = i + 1;
-                            if ((scored & RULE_V6) && !quic[j].udp_idx[1]) quic[j].udp_idx[1] = i + 1;
-                            quic[j].udp |= scored;
-                        }
-                        if (cached_syn)
-                        {
-                            if ((scored & RULE_V4) && !quic[j].tcp_idx[0]) quic[j].tcp_idx[0] = i + 1;
-                            if ((scored & RULE_V6) && !quic[j].tcp_idx[1]) quic[j].tcp_idx[1] = i + 1;
-                            quic[j].tcp |= scored;
-                        }
+                        if ((scored & RULE_V4) && !quic[j].udp_idx[0]) quic[j].udp_idx[0] = i + 1;
+                        if ((scored & RULE_V6) && !quic[j].udp_idx[1]) quic[j].udp_idx[1] = i + 1;
+                        quic[j].udp |= scored;
+                    }
+                    if (cached_syn)
+                    {
+                        if ((scored & RULE_V4) && !quic[j].tcp_idx[0]) quic[j].tcp_idx[0] = i + 1;
+                        if ((scored & RULE_V6) && !quic[j].tcp_idx[1]) quic[j].tcp_idx[1] = i + 1;
+                        quic[j].tcp |= scored;
                     }
                 }
             }
         }
 #endif
 #ifdef ENABLE_WG_PREFILTER
-        if (!wg_hit_port)
+        if (!wg_hit_port && f->udp.enabled == 1)
         {
-            const filter_rule_cfg_t *wf = &cfg->filters[i];
-            if (!skip && wf->set && wf->enabled && wf->action == 1 && wf->udp.enabled == 1)
+            port_range_t wdst = candidate_ports(f->udp.dport);
+            if (wdst.success)
             {
-                port_range_t wdst = candidate_ports(wf->udp.dport);
-                if (wdst.success)
+                for (size_t j = 0; j < sizeof(wg_ports) / sizeof(*wg_ports); j++)
                 {
-                    for (size_t j = 0; j < sizeof(wg_ports) / sizeof(*wg_ports); j++)
+                    if (wg_ports[j] >= wdst.min && wg_ports[j] <= wdst.max)
                     {
-                        if (wg_ports[j] >= wdst.min && wg_ports[j] <= wdst.max)
-                        {
-                            wg_hit_port = wg_ports[j];
-                            wg_hit_idx = i + 1;
-                            break;
-                        }
+                        wg_hit_port = wg_ports[j];
+                        wg_hit_idx = i + 1;
+                        break;
                     }
                 }
             }

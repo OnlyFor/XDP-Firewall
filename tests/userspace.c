@@ -1678,6 +1678,59 @@ static void test_audit_log_cb(const config__t *cfg, int is_warn, const char *msg
             is_warn ? "WARNING" : "INFO", msg);
 }
 
+static int pass_notes;
+static void count_pass_notes(const config__t *cfg, int is_warn, const char *msg)
+{
+    if (strstr(msg, "unmatched traffic defaults to PASS")) pass_notes++;
+}
+
+static void test_local_coverage(void)
+{
+    static config__t cfg;
+    set_cfg_defaults(&cfg);
+    audit_set_logger(count_pass_notes);
+    cfg.my_ips[0] = strdup("192.0.2.1");
+    cfg.my_ips[1] = strdup("192.0.2.2");
+    cfg.my_ips_cnt = 2;
+    cfg.filters_cnt = 3;
+    for (int i = 0; i < cfg.filters_cnt; i++)
+    {
+        cfg.filters[i].set = 1;
+        cfg.filters[i].action = i == 0;
+    }
+    cfg.filters[0].tcp.enabled = 1;
+    cfg.filters[1].ip.dst_ip = strdup("192.0.2.1");
+    cfg.filters[2].ip.dst_ip = strdup("192.0.2.2");
+#ifdef ENABLE_IPV6
+    cfg.my_ip6s[0] = strdup("2001:db8::1");
+    cfg.my_ip6s[1] = strdup("2001:db8::2");
+    cfg.my_ip6s_cnt = 2;
+    cfg.filters[1].ip.dst_ip6 = strdup("2001:db8::1");
+    cfg.filters[2].ip.dst_ip6 = strdup("2001:db8::2");
+#endif
+    audit_config(&cfg);
+    assert(!pass_notes); // Separate rules cover all local destinations.
+    free(cfg.filters[2].ip.dst_ip);
+    cfg.filters[2].ip.dst_ip = strdup("192.0.2.1");
+    audit_config(&cfg);
+    assert(pass_notes == 1);
+    free(cfg.filters[1].ip.dst_ip);
+    cfg.filters[1].ip.dst_ip = strdup("192.0.2.0/24");
+    audit_config(&cfg);
+    assert(pass_notes == 1);
+#ifdef ENABLE_IPV6
+    cfg.filters[2].enabled = 0;
+    audit_config(&cfg);
+    assert(pass_notes == 2);
+    free(cfg.filters[1].ip.dst_ip6);
+    cfg.filters[1].ip.dst_ip6 = strdup("2001:db8::/64");
+    audit_config(&cfg);
+    assert(pass_notes == 2);
+#endif
+    audit_set_logger(NULL);
+    free_cfg(&cfg);
+}
+
 #if defined(ENABLE_ABUSE_HALF_SYN) && defined(ENABLE_QUIC_PREFILTER)
 static int race_notes;
 static void count_race_notes(const config__t *cfg, int is_warn, const char *msg)
@@ -2303,6 +2356,7 @@ int main(void)
 #if defined(ENABLE_ABUSE_HALF_SYN) && defined(ENABLE_QUIC_PREFILTER)
     test_quic_race_audit();
 #endif
+    test_local_coverage();
     test_daemon_audit_logger();
 #ifdef ENABLE_IP_RANGE_DROP
     test_drop_range_audit();

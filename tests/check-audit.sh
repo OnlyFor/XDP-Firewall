@@ -140,3 +140,18 @@ echo 'interface=("lo");filters=({action=1;tcp_enabled=true;max_ttl=0;allow_time=
     {action=0;tcp_enabled=true;ip_pps=2;});' >"$work/config"
 check_failure 'zero TTL'
 check_absent "rate DROP may be skipped"
+
+# A zero minimum still enables the packet rate predicate, but permits source trust.
+check_rules 'filters=({action=1;src_ip="192.0.2.1";allow_time=30;ip_pps=0;});'
+grep -Fq "Zero rate fields prevent" "$work/log"
+grep -Fq "no preceding rate-limit DROP" "$work/log"
+check_absent "HTTP/3"
+check_rules 'filters=({action=1;src_ip="192.0.2.1";tcp_enabled=true;tcp_dport=443;allow_time=30;ip_pps=2;},
+    {action=1;udp_enabled=true;udp_dport=443;});'
+check_absent "source trust candidate"
+grep -Fq "no preceding rate-limit DROP" "$work/log"
+grep -Fq "HTTP/3" "$work/log"
+echo 'interface=("lo");filters=({action=1;tcp_enabled=true;tcp_dport=443;allow_time=30;flow_pps=20001;},
+    {action=1;udp_enabled=true;udp_dport=443;});' >"$work/config"
+check_failure "will never populate the allow cache"
+check_absent "HTTP/3"
