@@ -6,7 +6,7 @@ This developer guide maps every directory and file under [`src/`](../src/), expl
 
 ## Top-Level Architecture & Dependency Graph
 
-The BPF objects (`xdp_prog.o`, `xdp_trace.o`) and four binaries (`xdpfw`, `xdpfw-add`, `xdpfw-del`, `xdpfw-trace`) share headers in `src/common/`. Only the daemon and rule CLIs use `src/loader/utils/`. The build also generates `xdpfw-port-tune`.
+The three BPF objects (`xdp_prog.o`, `xdp_trace.o`, `xdp_capture.o`) and four binaries (`xdpfw`, `xdpfw-add`, `xdpfw-del`, `xdpfw-trace`) share headers in `src/common/`. Only the daemon and rule CLIs use `src/loader/utils/`. The build also generates `xdpfw-port-tune` and installs `xdpfw-cpu` and `xdpfw-report`.
 
 ```text
 [src/] Core Source
@@ -31,9 +31,10 @@ The BPF objects (`xdp_prog.o`, `xdp_trace.o`) and four binaries (`xdpfw`, `xdpfw
   │     │             stage7.h (unconn UDP limits & Stage 7 post-rule guards; uses maps.h/helpers.h/stats.h/rule.h)
   │     └── [Entry]   prog.c (aggregates above: SEC("xdp_prog") pipeline + SEC("sockops"))
   │
-  ├── src/trace/  (On-demand fentry/fexit latency profiler; uses src/common/)
-  │     ├── trace_types.h (16-bucket log2 histogram struct)
-  │     ├── xdp_trace.bpf.c (fentry/fexit probes ──► build/xdp/xdp_trace.o)
+  ├── src/trace/  (On-demand fentry/fexit latency profiler & packet capture; uses src/common/)
+  │     ├── trace_types.h (16-bucket log2 histogram & ringbuf capture structs)
+  │     ├── display.h (captured header decoder, reason lookup & ASCII histogram renderer)
+  │     ├── xdp_trace.bpf.c (fentry/fexit probes ──► build/xdp/xdp_trace.o & xdp_capture.o)
   │     └── prog.c (xdpfw-trace CLI ──► build/trace/xdpfw-trace)
   │
   └── src/loader/utils/  (Shared userspace utilities; uses src/common/; subset linked by CLI binaries)
@@ -119,7 +120,7 @@ Before changing a verdict, locate it in the [packet flow](packet_flow.md), then 
 |---|---|
 | [`rule_add/prog.c`](../src/rule_add/prog.c) & [`utils/cli.{h,c}`](../src/rule_add/utils/cli.c) | `xdpfw-add`: live rule append/replace/`--insert-before` (mode 0, with `--ephemeral`, audit check, and `publish_cli_filters()`), permanent/temporary IPv4/IPv6 CIDR add (mode 1, with `-e`/`--expires` and `audit_drop_range()`), and manual source ban with history reset (mode 2). |
 | [`rule_del/prog.c`](../src/rule_del/prog.c) & [`utils/cli.{h,c}`](../src/rule_del/utils/cli.c) | `xdpfw-del`: live rule delete (mode 0, with `--ephemeral` and `publish_cli_filters()`), permanent/temporary IPv4/IPv6 CIDR delete (mode 1), manual unblock with history reset (mode 2), manual GC + IPv4 `/24` & IPv6 `/64` prefix stats (mode 3), per-IP shield/flow cache eviction (mode 4), and read-only live ban/range/trusted dump (mode 5). |
-| [`trace/xdp_trace.bpf.c`](../src/trace/xdp_trace.bpf.c), [`trace/prog.c`](../src/trace/prog.c) & [`trace/trace_types.h`](../src/trace/trace_types.h) | `xdpfw-trace` + `xdp_trace.o`: on-demand `fentry`/`fexit` latency profiler attaching to live `xdp_prog_main` and reusing `map_stats->last_reason` to report exact per-path and per-reason latency distributions (`Avg`/`Min`/`P50`/`P95`/`P99`/`Max`) with automatic detach on exit. |
+| [`trace/xdp_trace.bpf.c`](../src/trace/xdp_trace.bpf.c), [`trace/prog.c`](../src/trace/prog.c), [`trace/display.h`](../src/trace/display.h) & [`trace/trace_types.h`](../src/trace/trace_types.h) | `xdpfw-trace` + `xdp_trace.o` / `xdp_capture.o`: on-demand `fentry`/`fexit` latency profiler and bounded reason-filtered packet header capture (`--drops`/`--reason`/`--hist`/`--btf`) attaching to live `xdp_prog_main`, reusing `map_stats->last_reason`, and detaching automatically on exit. |
 
 ## 5. `tests/` — Test Suite & `src/` Coupling Map
 
@@ -145,7 +146,7 @@ The `make test` targets use ASan and UBSan by default. Packet tests mock BPF hel
 
 | Directory / Files | Responsibility |
 |---|---|
-| **[`scripts/`](../scripts/)** | Host preflight, sysctl tuning, and build wrappers (documented in [`scripts/README.md`](../scripts/README.md)):<br>• `check-host.sh` — read-only host environment checker invoked by `make check-host`.<br>• `xdpfw-port-tune.sh` — stamped with preprocessed build-time defaults (from `src/common/config.h` and any `OUTBOUND_PORT_MIN`/`OUTBOUND_PORT_MAX` overrides) into `build/xdpfw-port-tune` by `make port-tune`, installed to `/usr/bin/xdpfw-port-tune` by `make install` (and run via `systemd` `ExecStartPre`) to configure & persist outbound port and TCP `TIME_WAIT` sysctls.<br>• `build.sh`, `install.sh`, `clean.sh`, `objdump.sh`, `libxdp_build.sh`, `libxdp_install.sh`, `libxdp_clean.sh` — convenience wrappers around `Makefile` targets (also called by root `install.sh`).<br>• `update-xdp-tools.sh` / `update-xdp-tools.bat` — cross-platform helper (invoked by `make check-xdp-tools` / `make update-xdp-tools`, or via `.bat` on Windows CMD/PowerShell) to check or update `modules/xdp-tools` and its nested `libbpf` submodule to the latest stable release tag without auto-committing.<br>• `bpf-stack.py` — rootless BPF stack-frame & deepest call-chain analyzer invoked by `make check-stack`.<br>• `bpf-cpu.sh` — live runtime CPU, BPF-map memory, and attach-mode health report (`sudo make check-cpu`, installed to `/usr/local/bin/xdpfw-cpu`). |
+| **[`scripts/`](../scripts/)** | Host preflight, sysctl tuning, and build wrappers (documented in [`scripts/README.md`](../scripts/README.md)):<br>• `check-host.sh` — read-only host environment checker invoked by `make check-host`.<br>• `xdpfw-port-tune.sh` — stamped with preprocessed build-time defaults (from `src/common/config.h` and any `OUTBOUND_PORT_MIN`/`OUTBOUND_PORT_MAX` overrides) into `build/xdpfw-port-tune` by `make port-tune`, installed to `/usr/bin/xdpfw-port-tune` by `make install` (and run via `systemd` `ExecStartPre`) to configure & persist outbound port and TCP `TIME_WAIT` sysctls.<br>• `build.sh`, `install.sh`, `clean.sh`, `objdump.sh`, `libxdp_build.sh`, `libxdp_install.sh`, `libxdp_clean.sh` — convenience wrappers around `Makefile` targets (also called by root `install.sh`).<br>• `update-xdp-tools.sh` / `update-xdp-tools.bat` — cross-platform helper (invoked by `make check-xdp-tools` / `make update-xdp-tools`, or via `.bat` on Windows CMD/PowerShell) to check or update `modules/xdp-tools` and its nested `libbpf` submodule to the latest stable release tag without auto-committing.<br>• `bpf-stack.py` — rootless BPF stack-frame & deepest call-chain analyzer invoked by `make check-stack`.<br>• `bpf-cpu.sh` — live runtime CPU, BPF-map memory, and attach-mode health report (`sudo make check-cpu`, installed to `/usr/local/bin/xdpfw-cpu`).<br>• `xdpfw-report.py` — offline Python stdlib summary tool for `/var/lib/xdpfw-state/*/stats.log` `[ROLLUP]` ledgers (installed to `/usr/local/bin/xdpfw-report`). |
 | **[`other/`](../other/)** | Deployment unit files copied by `make install`:<br>• `xdpfw.service` — `systemd` unit (`Type=notify`, `RuntimeDirectory=xdpfw`, `ExecStartPre=/usr/bin/xdpfw-port-tune`, `ExecStopPost=/usr/bin/xdpfw --cleanup-service`).<br>• `xdpfw.logrotate` — logrotate rule (`create 0640 root root`, paired with the daemon's 5s inode recheck). |
 | **[`modules/`](../modules/)** | Git submodules for bundled dependencies (`xdp-tools` containing `libxdp` and `libbpf`, used when building with default `LIBXDP_STATIC=1`). |
 | **[`.github/`](../.github/)** | GitHub Actions CI workflows (`workflows/build.yml`, `workflows/run.yml`) and repository metadata (`FUNDING.yml`). |

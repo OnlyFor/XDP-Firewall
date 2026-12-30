@@ -70,26 +70,37 @@
 
 > 所有 ringbuf 事件标签前在任意 `verbose` 值（包括 `verbose = 0`）下均固定带有 `[0]` 前缀；`[1]` 等更高级别前缀仅出现在 `verbose >= req_lvl` 时的常规守护进程 `log_msg(..., req_lvl, ...)` 日志中。
 
-## 运行时性能诊断与按需精确耗时剖析（`xdpfw-trace` / `xdpfw-cpu`）
+## 运行时性能诊断、按需精确剖析与离线日报（`xdpfw-trace` / `xdpfw-cpu` / `xdpfw-report`）
 
-`make install` 会在 `/usr/local/bin/` 安装两个互补的在线诊断工具，均无需重启 `xdpfw`：
+`make install` 会在 `/usr/local/bin/` 安装三个互补的观测工具（同时安装 `/etc/xdpfw/xdp_trace.o` 与 `/etc/xdpfw/xdp_capture.o`），均无需重启 `xdpfw`：
 
 | 工具 | 采集机制 | 核心指标 | 适用场景 |
 |---|---|---|---|
 | **`xdpfw-cpu`**（`sudo make check-cpu`） | 临时开启 `kernel.bpf_stats_enabled` + 可选独立 PMU 窗口 | XDP / `sockops` / 守护进程 CPU 占比、BPF Map 内存水位、挂载模式（`driver`/`skb`）及 NNLS 路径估算 | 日常资源体检、内存档位评估、整体 CPU 占用排查 |
-| **`xdpfw-trace`**（`sudo xdpfw-trace [SECONDS]`） | 动态挂载临时 `fentry`/`fexit` 探针到运行中的 `xdp_prog_main`，读取 `bpf_ktime_get_ns()` 与 Per-CPU `stats->last_reason` | **精确**的 4 路径及逐原因包数、`Avg`、`Min`、`Max`、log2 直方图 `P50`/`P95`/`P99` 与单核 CPU 占比 | 定位慢路径热点、对比 `ALLOW_CACHE` / `OUTBOUND` / Stage 7 真实耗时、压测验证 |
+| **`xdpfw-trace`**（`sudo xdpfw-trace [OPTIONS] [SECONDS]`） | 动态挂载临时 `fentry`/`fexit` 探针（`xdp_trace.o` 或 `xdp_capture.o`）到运行中的 `xdp_prog_main`，读取 `bpf_ktime_get_ns()` 与 Per-CPU `stats->last_reason` | **精确**的 4 路径及逐原因耗时（`Avg`、`Min`、`Max`、log2 直方图 `P50`/`P95`/`P99` 与单核 CPU 占比）、ASCII 延迟直方图（`--hist`）及按原因过滤的实时报头抓包（`--drops` / `--reason`） | 定位慢路径热点、识别双峰延迟、透视 `tcpdump` 抓不到的 `XDP_DROP` 报文 |
+| **`xdpfw-report`**（`xdpfw-report [OPTIONS] [FILES...]`） | 纯离线 Python 标准库脚本，直接读取 `/var/lib/xdpfw-state/*/stats.log`，不依赖运行中的防火墙 | 最近 24 小时或 7 天的放行/丢弃包数与 GiB、峰值丢包与封禁窗口速率、Top 丢弃原因、已记录的 `top_drop` 规则及封禁/异常汇总 | 复盘每日/每周攻击趋势与历史归档账本 |
 
-* **常态零计时开销**：未运行 `xdpfw-trace` 时，数据面仅在既有的 Per-CPU 计数写入旁顺手记录 `stats->last_reason`（0 B 栈增长，无时间戳调用）。采样结束或 `Ctrl-C` 中断时立即卸载探针。
+### `xdpfw-trace` 参数与行为说明
+
+* **常态零计时开销**：未运行 `xdpfw-trace` 时，数据面仅在既有的 Per-CPU 计数写入旁顺手记录 `stats->last_reason`（0 B 栈增长，无时间戳调用）。采样结束、`Ctrl-C` 或进程退出时自动卸载探针（采样期间的实际探针开销受内核、虚拟化、抓包模式及输出压力影响）。
+* **核心选项**：
+  * `--drops` / `--reason NAME`：加载 `xdp_capture.o` 实时输出匹配报头（最多读取前 `96 B`，支持 IPv4/IPv6、ARP、802.1Q/802.1ad VLAN、分片与 TCP Flags 解析；包长来自 XDP 线性数据区域）。抓包过滤仅影响事件输出，计时汇总仍覆盖全部判决。
+  * `--hist [NAME]`：输出全部流量或指定原因的 16 桶 log2 延迟直方图（首桶 `0–63 ns`，末桶 `>= 1,048,576 ns`）。分位数为桶内估算，`Avg`、`Min`、`Max` 由实际时间戳精确累计。
+  * `-n N` / `--top N` / `[SECONDS]`：默认采样 `10s`。抓包模式下 `-n N` 限制输出包数，`--top N` 独立控制汇总表行数（默认 `20`，`0` 为全部）；非抓包模式下 `-n N` 等价于 `--top N`。
+  * `--btf PATH`：为抓包指定内核 BTF 路径（`xdp_capture.o` 需要可读的 `/sys/kernel/btf/vmlinux` 或 `--btf` 完成 `struct xdp_buff` CO-RE 重定位；纯计时模式的 `xdp_trace.o` 不需要）。Linux 5.18–6.5 等旧内核需使用 `BPF_CPU=v3` 构建。
+* **有界抓包与丢失统计**：`xdp_capture.o` 使用 `256 KiB` RingBuffer，饱和时按 CPU 退避 `50 μs` 避免读端阻塞拖慢数据面；退出时分别报告预留失败（`full`）、退避跳过（`skipped`）及停止时尚未读取的事件数。
 * **ABI 校验**：挂载前会自动校验运行中 `map_stats` 的 `value_size == sizeof(stats_t)`；从不含 `last_reason` 的旧版本升级时，需重新编译并重启一次 `xdpfw`。
-
-### 操作案例
 
 ```bash
 # 默认精确采样 10 秒（Ctrl-C 可提前安全卸载并打印已采样本）
 sudo xdpfw-trace
 
-# 采样 30 秒并显示全部活跃原因（-n 0）
-sudo xdpfw-trace -n 0 30
+# 采样 30 秒并输出 ALLOW_CACHE 的 ASCII 延迟直方图
+sudo xdpfw-trace --hist ALLOW_CACHE 30
+
+# 实时抓最多 20 个 XDP_DROP 报头（或仅过滤单个原因）
+sudo xdpfw-trace --drops -n 20
+sudo xdpfw-trace --reason TCP_BAD_SYN -n 20 30
 
 # 配合 iperf3 或大文件下载，在数千 PPS 负载下测量热缓存真实耗时
 sudo xdpfw-trace 5
@@ -118,10 +129,21 @@ FILTER_ALLOW                    18    2.1%  18518 ns   1084 ns  12287 ns  49151 
 IP_RANGE                        37    0.8%   3626 ns    983 ns   3071 ns   6143 ns   6143 ns  10564 ns
 ```
 
-### 结果判读要点
 * **看 `Min` 判断代码本身的热缓存成本**：健康基线通常为早期丢包（`ARP_FILTER`）约 80–250 ns、`OUTBOUND` / `ALLOW_CACHE` 约 200–400 ns、Stage 7（`FILTER_ALLOW` / `IP_RANGE`）约 1 μs。
-* **低 PPS 下的 KVM 冷缓存放大**：VPS 低于 ~1,000 PPS 时，零散包（如心跳包或新连接首包 `FILTER_ALLOW`）容易撞上 L1/L2 缓存变冷与 vCPU 唤醒，使 `Avg`/`P50` 升至 3–18 μs；而同一轮 NAPI 连续回包（如上例 `OUTBOUND` `P50 = 383 ns`）会立刻回到热缓存水平。
-* **何时需要排查**：建议在持续流量（`>= 2,000 PPS`）下跑 `sudo xdpfw-trace 5` 复核。仅当高负载下 `Fast Path` `P50` 仍明显高于 1–1.5 μs、`Stage 7` 包占比异常升高（缓存淘汰或规则顺序问题），或单核 `CPU(1c)` 超过 10% 时才需要进一步优化。
+* **低 PPS 下的 KVM 冷缓存放大**：VPS 低于 ~1,000 PPS 时，零散包容易撞上 L1/L2 缓存变冷与 vCPU 唤醒，使 `Avg`/`P50` 升至 3–18 μs（用 `--hist` 可直接看到热缓存与冷唤醒的双峰分布）。建议在持续流量（`>= 2,000 PPS`）下跑 `sudo xdpfw-trace 5` 复核；仅当高负载下 `Fast Path` `P50` 仍明显高于 1–1.5 μs、`Stage 7` 包占比异常升高或单核 `CPU(1c)` 超过 10% 时才需要进一步优化。
+
+### `xdpfw-report` 离线账本汇总
+
+`xdpfw-report`（安装至 `/usr/local/bin/xdpfw-report`）直接离线汇总 `[ROLLUP]` 记录，不依赖运行中的防火墙：
+
+```bash
+sudo xdpfw-report                                             # 汇总 /var/lib/xdpfw-state/*/stats.log 最近 24 小时
+sudo xdpfw-report --window 7d --top 10                        # 最近 7 天，展示前 10 条原因/规则
+xdpfw-report --window 7d --end 2026-12-30T00:00:00 stats.log  # 按历史截止时间汇总归档日志
+```
+
+* **时间窗口与峰值口径**：按本地时间与窗口结束时间归属（`(start, end]`），完整计入整个 `[ROLLUP]` 窗口；峰值丢包速率与封禁速率表示单个 `[ROLLUP]` 窗口的平均速率。
+* **旧日志与规则统计边界**：旧日志缺失的可选事件字段（`subnet_bans`、`subnet_full`、`subnet_error`、`ban_full`、`ban_error`、`logs_dropped`）按 `0` 处理。`top_drop` 仅汇总每个窗口已记录的 Top 丢弃规则，按账本文件与策略 `policy_generation` 区分（守护进程重启后代次与规则槽位编号仍可能复用）。
 
 ## 完整 XDP 原因码字典
 

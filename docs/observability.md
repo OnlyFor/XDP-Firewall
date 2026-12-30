@@ -70,26 +70,37 @@ Event logs are delivered asynchronously via a 256 KiB BPF ring buffer (`map_filt
 
 > Every ring-buffer event tag is unconditionally prefixed with `[0]` (regardless of `verbose`, including `verbose = 0`). Higher numeric prefixes such as `[1]` appear only on regular daemon `log_msg(..., req_lvl, ...)` lines when `verbose >= req_lvl`.
 
-## Runtime Performance & Exact Latency Profiling (`xdpfw-trace` / `xdpfw-cpu`)
+## Runtime Performance, Exact Latency Profiling & Rollup Reports (`xdpfw-trace` / `xdpfw-cpu` / `xdpfw-report`)
 
-Two complementary CLI tools are installed to `/usr/local/bin/` by `make install` for live runtime diagnostics without restarting `xdpfw`:
+Three complementary CLI tools are installed to `/usr/local/bin/` by `make install` (alongside `/etc/xdpfw/xdp_trace.o` and `/etc/xdpfw/xdp_capture.o`) without requiring `xdpfw` restarts:
 
 | Tool | Mechanism | What It Measures | Best Used For |
 |---|---|---|---|
 | **`xdpfw-cpu`** (`sudo make check-cpu`) | Temporarily toggles `kernel.bpf_stats_enabled` + optional separate PMU window | Overall XDP/sockops/daemon CPU %, BPF map memory footprint, attach mode (`driver`/`skb`), and NNLS per-path estimates | Routine health checks, memory sizing, and overall CPU budget verification |
-| **`xdpfw-trace`** (`sudo xdpfw-trace [SECONDS]`) | Dynamically attaches temporary `fentry`/`fexit` probes to live `xdp_prog_main`, reading `bpf_ktime_get_ns()` and Per-CPU `stats->last_reason` | **Exact** per-path and per-reason packet counts, `Avg`, `Min`, `Max`, log2-histogram `P50`/`P95`/`P99`, and single-core CPU % | Pinpointing slow verdict paths, comparing `ALLOW_CACHE` vs `OUTBOUND` vs Stage 7, and verifying latency under load |
+| **`xdpfw-trace`** (`sudo xdpfw-trace [OPTIONS] [SECONDS]`) | Dynamically attaches temporary `fentry`/`fexit` probes (`xdp_trace.o` or `xdp_capture.o`) to live `xdp_prog_main`, reading `bpf_ktime_get_ns()` and Per-CPU `stats->last_reason` | **Exact** per-path/per-reason latency (`Avg`, `Min`, `Max`, log2-histogram `P50`/`P95`/`P99`, single-core CPU %), ASCII latency histograms (`--hist`), and live reason-filtered packet headers (`--drops` / `--reason`) | Pinpointing slow paths, exposing bimodal latency, and inspecting `XDP_DROP` packets invisible to `tcpdump` |
+| **`xdpfw-report`** (`xdpfw-report [OPTIONS] [FILES...]`) | Pure offline Python parser (stdlib only) reading `/var/lib/xdpfw-state/*/stats.log`; does not require a running daemon | Daily (`24h`) or weekly (`7d`) pass/drop packets & GiB, peak drop & ban window rates, top drop reasons, recorded `top_drop` rules, and ban/error totals | Reviewing daily/weekly attack trends and archived rollup ledgers |
 
-* **Zero steady-state timing overhead**: When `xdpfw-trace` is not running, the datapath only records `stats->last_reason` alongside its existing Per-CPU counter update (0 B stack growth, no timestamps). Probes detach immediately on completion or `Ctrl-C`.
+### `xdpfw-trace` Options & Behavior
+
+* **Zero steady-state timing overhead**: When `xdpfw-trace` is not running, the datapath only records `stats->last_reason` alongside its existing Per-CPU counter update (0 B stack growth, no timestamps). Probes detach automatically on completion, `Ctrl-C`, or process exit (actual probing overhead during an active trace varies by kernel, virtualization, capture mode, and output rate).
+* **Options**:
+  * `--drops` / `--reason NAME`: Stream matching packet headers via `xdp_capture.o` (up to the first `96 B`, parsing IPv4/IPv6, ARP, 802.1Q/802.1ad VLAN, fragments, and TCP flags; packet length reflects the XDP linear data area). Capture filtering affects only streamed packet output—the timing summary still covers all verdicts.
+  * `--hist [NAME]`: Print a 16-bucket log2 latency histogram (`0–63 ns` first bucket through `>= 1,048,576 ns` last bucket) for all packets or one reason. Percentiles are bucket estimates; `Avg`, `Min`, and `Max` are exact timestamp aggregates.
+  * `-n N` / `--top N` / `[SECONDS]`: Default duration is `10s`. In capture mode, `-n N` caps captured packets while `--top N` independently controls summary table rows (default `20`, `0` = all); without capture, `-n N` sets `--top N`.
+  * `--btf PATH`: Override kernel BTF path for packet capture (`xdp_capture.o` requires readable `/sys/kernel/btf/vmlinux` or `--btf` for `struct xdp_buff` CO-RE relocations, whereas timing-only `xdp_trace.o` does not). On older kernels such as Linux 5.18–6.5, build with `BPF_CPU=v3`.
+* **Bounded capture & ring accounting**: `xdp_capture.o` uses a `256 KiB` ring buffer with a `50 μs` per-CPU backoff when full so a stalled reader cannot thrash the ring. On exit, `xdpfw-trace` separately reports ring reservation failures (`full`), backoff skips (`skipped`), and events still unread when stopped.
 * **ABI safety**: `xdpfw-trace` verifies `map_stats` `value_size == sizeof(stats_t)` before attaching; after upgrading from an older build without `last_reason`, rebuild and restart `xdpfw` once.
-
-### Usage Examples
 
 ```bash
 # Exact 10-second trace (default); Ctrl-C detaches cleanly and prints the partial report
 sudo xdpfw-trace
 
-# 30-second trace showing all active reasons (-n 0)
-sudo xdpfw-trace -n 0 30
+# 30-second trace with ASCII latency histogram for ALLOW_CACHE
+sudo xdpfw-trace --hist ALLOW_CACHE 30
+
+# Stream up to 20 XDP_DROP packet headers (or filter a single reason)
+sudo xdpfw-trace --drops -n 20
+sudo xdpfw-trace --reason TCP_BAD_SYN -n 20 30
 
 # Under load (e.g. during an iperf3 or large download) to measure hot-cache latency
 sudo xdpfw-trace 5
@@ -118,10 +129,21 @@ FILTER_ALLOW                    18    2.1%  18518 ns   1084 ns  12287 ns  49151 
 IP_RANGE                        37    0.8%   3626 ns    983 ns   3071 ns   6143 ns   6143 ns  10564 ns
 ```
 
-### Reading the Numbers
 * **`Min` reflects hot-cache code cost**: Typical healthy minimums are ~80–250 ns for early drops (`ARP_FILTER`), ~200–400 ns for `OUTBOUND` / `ALLOW_CACHE`, and ~1 μs for Stage 7 (`FILTER_ALLOW` / `IP_RANGE`).
-* **Low-PPS VPS inflation**: Below ~1,000 PPS on KVM guests, sparse packets (such as keepalives or first-packet `FILTER_ALLOW`) hit cold L1/L2 caches and vCPU wakeups, pushing `Avg`/`P50` to 3–18 μs even when `Min` is a few hundred nanoseconds. Burst replies inside the same NAPI poll (e.g. `OUTBOUND` `P50 = 383 ns` above) immediately drop back to hot-cache speed.
-* **When to investigate**: Re-test under sustained traffic (`>= 2,000 PPS`) with `sudo xdpfw-trace 5`. Investigate only if `Fast Path` `P50` stays above ~1–1.5 μs under load, `Stage 7` share grows unexpectedly (cache eviction / rule ordering), or single-core `CPU(1c)` exceeds ~10%.
+* **Low-PPS VPS inflation**: Below ~1,000 PPS on KVM guests, sparse packets hit cold L1/L2 caches and vCPU wakeups, pushing `Avg`/`P50` to 3–18 μs even when `Min` is a few hundred nanoseconds (`--hist` makes this bimodal split immediately visible). Re-test under sustained traffic (`>= 2,000 PPS`) with `sudo xdpfw-trace 5`; investigate if `Fast Path` `P50` stays above ~1–1.5 μs under load, `Stage 7` share grows unexpectedly, or single-core `CPU(1c)` exceeds ~10%.
+
+### `xdpfw-report` Offline Rollup Summaries
+
+`xdpfw-report` (installed to `/usr/local/bin/xdpfw-report`) summarizes `[ROLLUP]` records offline with no running daemon required:
+
+```bash
+sudo xdpfw-report                                             # last 24h across /var/lib/xdpfw-state/*/stats.log
+sudo xdpfw-report --window 7d --top 10                        # last 7 days, top 10 reasons/rules
+xdpfw-report --window 7d --end 2026-12-30T00:00:00 stats.log  # archived ledger up to a historical cutoff
+```
+
+* **Windowing & peaks**: Filters whole `[ROLLUP]` windows by local window-end timestamp (`(start, end]`); peak drop and ban rates represent the mean rate of a single `[ROLLUP]` window.
+* **Schema & rule caveats**: Optional fields missing from older logs (`subnet_bans`, `subnet_full`, `subnet_error`, `ban_full`, `ban_error`, `logs_dropped`) default to `0`. `top_drop` aggregates only the recorded top rules per window, separated by ledger file and `policy_generation` (generation numbers and slots may repeat across daemon restarts).
 
 ## Complete XDP Reason Code Dictionary
 

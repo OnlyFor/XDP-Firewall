@@ -279,7 +279,7 @@ The default attach order is native (DRV), then generic (SKB) if native fails. `-
 
 ### BPF Loop Selection
 
-The [`Makefile`](../Makefile) requires Linux 5.18 or newer (`BPF_CPU=v4` targets Linux 6.6+ and Clang 18+), and the instruction set and rule loop are independent build choices. Object BTF describes global helper signatures, while the kernel BTF requirement below applies specifically to `bpf_for` loop support:
+The [`Makefile`](../Makefile) requires Linux 5.18 or newer (`BPF_CPU=v4` targets Linux 6.6+ and Clang 18+), and the instruction set and rule loop are independent build choices. Object BTF describes global helper signatures, while the kernel BTF requirement below applies to `bpf_for` loop support and `xdpfw-trace` packet capture (`xdp_capture.o` CO-RE relocations, overridable with `--btf PATH`):
 
 | Target kernel | Build settings for the rule scan |
 | --- | --- |

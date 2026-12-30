@@ -6,7 +6,7 @@
 
 ## 顶层架构与模块依赖图
 
-BPF 对象（`xdp_prog.o`、`xdp_trace.o`）和四个程序（`xdpfw`、`xdpfw-add`、`xdpfw-del`、`xdpfw-trace`）共用 `src/common/` 头文件。只有守护进程与规则管理 CLI 使用 `src/loader/utils/`。构建还会生成 `xdpfw-port-tune`。
+三个 BPF 对象（`xdp_prog.o`、`xdp_trace.o`、`xdp_capture.o`）和四个程序（`xdpfw`、`xdpfw-add`、`xdpfw-del`、`xdpfw-trace`）共用 `src/common/` 头文件。只有守护进程与规则管理 CLI 使用 `src/loader/utils/`。构建还会生成 `xdpfw-port-tune` 并安装 `xdpfw-cpu` 与 `xdpfw-report`。
 
 ```text
 [src/] 核心源码
@@ -31,9 +31,10 @@ BPF 对象（`xdp_prog.o`、`xdp_trace.o`）和四个程序（`xdpfw`、`xdpfw-a
   │     │           stage7.h（未连接出站 UDP 限速与 Stage 7 规则后守卫，依赖 maps.h/helpers.h/stats.h/rule.h）
   │     └── [入口层] prog.c（汇总上述模块：SEC("xdp_prog") 主流水线 + SEC("sockops") 回调）
   │
-  ├── src/trace/  （按需 fentry/fexit 精确耗时剖析器，依赖 src/common/）
-  │     ├── trace_types.h（16 桶 log2 延迟直方图结构）
-  │     ├── xdp_trace.bpf.c（fentry/fexit 探针 ──► build/xdp/xdp_trace.o）
+  ├── src/trace/  （按需 fentry/fexit 精确耗时剖析与报头抓包，依赖 src/common/）
+  │     ├── trace_types.h（16 桶 log2 延迟直方图与 ringbuf 抓包结构）
+  │     ├── display.h（抓包报头解析、原因码查表与 ASCII 直方图渲染）
+  │     ├── xdp_trace.bpf.c（fentry/fexit 探针 ──► build/xdp/xdp_trace.o 与 xdp_capture.o）
   │     └── prog.c（xdpfw-trace CLI ──► build/trace/xdpfw-trace）
   │
   └── src/loader/utils/  （共享用户态基础库，依赖 src/common/；CLI 仅链接其中子集）
@@ -119,7 +120,7 @@ BPF 对象（`xdp_prog.o`、`xdp_trace.o`）和四个程序（`xdpfw`、`xdpfw-a
 |---|---|
 | [`rule_add/prog.c`](../../src/rule_add/prog.c) 与 [`utils/cli.{h,c}`](../../src/rule_add/utils/cli.c) | `xdpfw-add`：在线追加/替换/`--insert-before` 动态规则（模式 0，支持 `--ephemeral`、前置审计与 `publish_cli_filters()`）、添加永久/临时 IPv4/IPv6 CIDR（模式 1，支持 `-e`/`--expires` 与 `audit_drop_range()`）、手动封禁源 IP 并清历史计分（模式 2）。 |
 | [`rule_del/prog.c`](../../src/rule_del/prog.c) 与 [`utils/cli.{h,c}`](../../src/rule_del/utils/cli.c) | `xdpfw-del`：在线删除动态规则（模式 0，支持 `--ephemeral` 与 `publish_cli_filters()`）、删除永久/临时 IPv4/IPv6 CIDR（模式 1）、手动解封并清历史计分（模式 2）、手动 GC 与 IPv4 `/24`、IPv6 `/64` 前缀统计（模式 3）、驱逐指定 IP 护盾与流缓存（模式 4），以及只读查看活跃封禁/网段/受信源（模式 5）。 |
-| [`trace/xdp_trace.bpf.c`](../../src/trace/xdp_trace.bpf.c)、[`trace/prog.c`](../../src/trace/prog.c) 与 [`trace/trace_types.h`](../../src/trace/trace_types.h) | `xdpfw-trace` + `xdp_trace.o`：按需 `fentry`/`fexit` 耗时剖析器，动态挂载到运行中的 `xdp_prog_main` 并复用 `map_stats->last_reason`，输出精确的 4 路径及逐原因延迟分布（`Avg`/`Min`/`P50`/`P95`/`P99`/`Max`），退出时自动卸载恢复零计时开销。 |
+| [`trace/xdp_trace.bpf.c`](../../src/trace/xdp_trace.bpf.c)、[`trace/prog.c`](../../src/trace/prog.c)、[`trace/display.h`](../../src/trace/display.h) 与 [`trace/trace_types.h`](../../src/trace/trace_types.h) | `xdpfw-trace` + `xdp_trace.o` / `xdp_capture.o`：按需 `fentry`/`fexit` 耗时剖析与有界报头抓包工具（`--drops`/`--reason`/`--hist`/`--btf`），动态挂载到运行中的 `xdp_prog_main` 并复用 `map_stats->last_reason`，退出时自动卸载恢复零计时开销。 |
 
 ## 5. `tests/` — 测试套件与 `src/` 耦合关系
 
@@ -145,7 +146,7 @@ BPF 对象（`xdp_prog.o`、`xdp_trace.o`）和四个程序（`xdpfw`、`xdpfw-a
 
 | 目录 / 文件 | 职责说明 |
 |---|---|
-| **[`scripts/`](../../scripts/)** | 宿主机预检、sysctl 自动调优与构建封装脚本（说明见 [`scripts/README.zh-CN.md`](../../scripts/README.zh-CN.md)）：<br>• `check-host.sh` — `make check-host` 调用的只读环境预检脚本。<br>• `xdpfw-port-tune.sh` — 经 `make port-tune` 写入预处理后的构建期默认值（来自 `src/common/config.h` 及命令行 `OUTBOUND_PORT_MIN`/`OUTBOUND_PORT_MAX` 覆盖）生成 `build/xdpfw-port-tune`，再由 `make install` 安装为 `/usr/bin/xdpfw-port-tune`（并接入 `systemd` `ExecStartPre`），自动配置并持久化出站端口与 TCP `TIME_WAIT` 参数。<br>• `build.sh`、`install.sh`、`clean.sh`、`objdump.sh`、`libxdp_build.sh`、`libxdp_install.sh`、`libxdp_clean.sh` — `Makefile` 目标的封装脚本（供根目录 `install.sh` 调用）。<br>• `update-xdp-tools.sh` / `update-xdp-tools.bat` — 跨平台子模块更新辅助脚本（对应 `make check-xdp-tools` / `make update-xdp-tools`，Windows CMD/PowerShell 可直接跑 `.bat`），检查或更新 `modules/xdp-tools` 及内嵌 `libbpf` 到上游最新正式 release tag 且不自动提交。<br>• `bpf-stack.py` — 无 root 的 BPF 栈帧与最深调用链分析脚本（`make check-stack`）。<br>• `bpf-cpu.sh` — 在线运行时 CPU、BPF Map 内存与挂载模式体检脚本（`sudo make check-cpu`，`make install` 安装至 `/usr/local/bin/xdpfw-cpu`）。 |
+| **[`scripts/`](../../scripts/)** | 宿主机预检、sysctl 自动调优与构建封装脚本（说明见 [`scripts/README.zh-CN.md`](../../scripts/README.zh-CN.md)）：<br>• `check-host.sh` — `make check-host` 调用的只读环境预检脚本。<br>• `xdpfw-port-tune.sh` — 经 `make port-tune` 写入预处理后的构建期默认值（来自 `src/common/config.h` 及命令行 `OUTBOUND_PORT_MIN`/`OUTBOUND_PORT_MAX` 覆盖）生成 `build/xdpfw-port-tune`，再由 `make install` 安装为 `/usr/bin/xdpfw-port-tune`（并接入 `systemd` `ExecStartPre`），自动配置并持久化出站端口与 TCP `TIME_WAIT` 参数。<br>• `build.sh`、`install.sh`、`clean.sh`、`objdump.sh`、`libxdp_build.sh`、`libxdp_install.sh`、`libxdp_clean.sh` — `Makefile` 目标的封装脚本（供根目录 `install.sh` 调用）。<br>• `update-xdp-tools.sh` / `update-xdp-tools.bat` — 跨平台子模块更新辅助脚本（对应 `make check-xdp-tools` / `make update-xdp-tools`，Windows CMD/PowerShell 可直接跑 `.bat`），检查或更新 `modules/xdp-tools` 及内嵌 `libbpf` 到上游最新正式 release tag 且不自动提交。<br>• `bpf-stack.py` — 无 root 的 BPF 栈帧与最深调用链分析脚本（`make check-stack`）。<br>• `bpf-cpu.sh` — 在线运行时 CPU、BPF Map 内存与挂载模式体检脚本（`sudo make check-cpu`，`make install` 安装至 `/usr/local/bin/xdpfw-cpu`）。<br>• `xdpfw-report.py` — 离线汇总 `/var/lib/xdpfw-state/*/stats.log` `[ROLLUP]` 账本的 Python 标准库脚本（`make install` 安装至 `/usr/local/bin/xdpfw-report`）。 |
 | **[`other/`](../../other/)** | `make install` 使用的系统部署模板：<br>• `xdpfw.service` — `systemd` 服务单元（`Type=notify`、`RuntimeDirectory=xdpfw`、`ExecStartPre=/usr/bin/xdpfw-port-tune`、`ExecStopPost=/usr/bin/xdpfw --cleanup-service`）。<br>• `xdpfw.logrotate` — 日志轮转配置（`create 0640 root root`，配合守护进程 5 秒 inode 自动重开）。 |
 | **[`modules/`](../../modules/)** | 第三方 Git 子模块依赖（`xdp-tools`，内含 `libxdp` 与 `libbpf`，在默认 `LIBXDP_STATIC=1` 静态构建时使用）。 |
 | **[`.github/`](../../.github/)** | GitHub Actions CI 工作流（`workflows/build.yml`、`workflows/run.yml`）与仓库元数据（`FUNDING.yml`）。 |

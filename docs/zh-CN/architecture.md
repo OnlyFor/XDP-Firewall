@@ -279,7 +279,7 @@ Stage 4 先执行单源 ICMP 限额（20 PPS），再分别检查回显与错误
 
 ### BPF 循环选型
 
-[`Makefile`](../../Makefile) 要求构建主机内核 ≥ 5.18（`BPF_CPU=v4` 需 Linux 6.6+ 与 Clang 18+），指令集版本与规则循环方式可独立选择；对象自带的 BTF 用于描述全局辅助函数签名，而下表中的“内核 BTF”要求仅针对 `bpf_for` 规则循环：
+[`Makefile`](../../Makefile) 要求构建主机内核 ≥ 5.18（`BPF_CPU=v4` 需 Linux 6.6+ 与 Clang 18+），指令集版本与规则循环方式可独立选择；对象自带的 BTF 用于描述全局辅助函数签名，而下表中的“内核 BTF”要求适用于 `bpf_for` 规则循环以及 `xdpfw-trace` 报头抓包（`xdp_capture.o` 的 CO-RE 重定位，可用 `--btf PATH` 指定）：
 
 | 目标内核 | 规则循环构建配置 |
 | --- | --- |
