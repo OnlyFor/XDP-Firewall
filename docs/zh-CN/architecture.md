@@ -114,7 +114,15 @@ Stage 4 先执行单源 ICMP 限额（20 PPS），再分别检查回显与错误
 
 ## 握手限速（TCP SYN、QUIC Initial 与 WireGuard Type 1）
 
-默认情况下，到达 Stage 7 的纯 TCP SYN 与 UDP 握手（QUIC Initial、WireGuard Type 1）跨目的端口**共用单源计数与封禁**，并**先于**两套彼此独立的分族全局 1 秒预算（IPv4/IPv6 各自隔离：纯 TCP SYN 为 `TCP_SYN_GLOBAL_MAX_PPS = 1,500`，QUIC Initial 与 WireGuard Type 1 共用 `QUIC_INITIAL_GLOBAL_MAX_PPS = 500`，单族合计仍保持 `2,000 PPS`，防止 TCP SYN 洪水与 UDP 握手洪水互相饿死）执行。超出单源上限的报文立即丢弃/封禁且不消耗全局预算；通过单源检查后再检查对应协议的全局预算：
+到达 Stage 7 的纯 TCP SYN 与 UDP 握手（QUIC Initial、WireGuard Type 1）默认先跨目的端口**共用单源计数与封禁**，通过后再按协议和地址族检查独立的全局 1 秒预算（IPv4/IPv6 各自隔离，防止单一协议洪水互相饿死）。超出单源上限的报文立即丢弃或尝试封禁，不消耗全局预算：
+
+| 握手类型 | 单源预算 | 全局 1 秒预算（IPv4 / IPv6 各自独立） |
+|---|---|---|
+| TCP 纯 SYN | 跨协议共用 | `1,500 PPS`（`TCP_SYN_GLOBAL_MAX_PPS`） |
+| QUIC Initial | 跨协议共用 | UDP 共用 `500 PPS`（`QUIC_INITIAL_GLOBAL_MAX_PPS`） |
+| WireGuard Type 1 | 跨协议共用 | UDP 共用 `500 PPS`（`QUIC_INITIAL_GLOBAL_MAX_PPS`） |
+
+单族全局合计仍保持 `2,000 PPS`；单源阈值按来源是否持有有效护盾分级：
 
 | 检查时的来源状态 | 仅丢包 | 尝试封禁（300 秒基础时长） |
 |---|---|---|
@@ -158,7 +166,7 @@ Stage 4 先执行单源 ICMP 限额（20 PPS），再分别检查回显与错误
 
 ## 封禁生命周期、异常积分与统计口径
 
-综合异常积分（`map_abuse`）独立于端口扫描表（`map_port_scan`），按源 IP 跨协议与端口累计：首次有效计分建立完整窗口（默认 `balanced` 为 60 秒），窗口内新增有效积分且累计尚未达到阈值时，若剩余期限不足半个窗口则通过独立 CAS 延长至 `now + window / 2`（零权重排空不创建也不延长窗口，冷却拒绝、退分与已达阈值重试不触发滑动延期）；满 10 分尝试 1,800 秒基础封禁，并支持在 `xdpfw.conf` 中通过 `abuse_profile` 热切换档位：
+综合异常积分（`map_abuse`）独立于端口扫描表（`map_port_scan`），按源 IP 跨协议与端口累计。首次有效计分建立完整窗口（默认 `balanced` 为 60 秒）；窗口内新增有效积分且仍低于阈值时，若剩余期限不足半个窗口，会滑动延长至 `now + window / 2`（零权重排空、冷却拒绝、退分与已达阈值重试均不延长窗口）。累计达到阈值后尝试基础封禁，并支持在 `xdpfw.conf` 中通过 `abuse_profile` 热切换档位：
 
 | `abuse_profile` | 积分阈值 | 时间窗口 | 基础封禁 | 阶梯递增（上限 / 安静递减） |
 |---|---:|---:|---:|---|
@@ -166,9 +174,10 @@ Stage 4 先执行单源 ICMP 限额（20 PPS），再分别检查回显与错误
 | `balanced`（均衡，默认） | 10 | 60 s | 1,800 s（30 分钟） | `×4`（`30m → 2h → 8h → 32h → 3d`，封顶 `72h`；每安静 `24h` 降 1 级） |
 | `strict`（严格） | 6 | 120 s | 3,600 s（1 小时） | `×4`（`1h → 4h → 16h → 64h → 7d`，封顶 `168h`；每安静 `24h` 降 1 级） |
 
-* **重试与延迟排空保留原护盾等级**：积分达到阈值时会在 `tally` 高位（位 48–55）保存对应触发事件的护盾等级，后续异常入口或 Stage 7.5A 统一待封排空均不能扩大原有封禁权限；封禁写入失败时同时保留积分与原始等级，而退分使积分回落至阈值以下后，下次重新达标将按新触发事件重新确定护盾等级（默认 IPv6 `/64` 聚合下，同 `/64` 内不同地址共享积分与已保存的护盾等级）。
-* **热切换行为**：切换 `abuse_profile` 保留已有封禁。向更严格档位切换（阈值下调，如 `relaxed`/`balanced` → `strict`）时，loader 会在规则提交成功后、下发新阈值前清空 `map_abuse`/`map_abuse6` 中的待结算积分与冷却状态（保留已有 `ban_hist` 阶梯历史，仅在 `ban_hist == 0` 时删除条目），避免存量低分来源瞬间被误封；若任一异常表清理失败或未能完整遍历，loader 会中止本次重载并回滚策略 Map，拒绝发布更低阈值（已清理的异常积分不回退）。保持或放宽阈值时则保留存量积分与旧窗口（例如 `strict` 切回 `relaxed` 沿用 120s 窗口）。
-* **共享阶梯历史（`ban_hist`）**：启用 `ENABLE_ABUSE_STRIKES` 时，`abuse_profile` 同步决定后续 `PORT_SCAN` 与开启封禁的 `JUNK` 基础时长，并驱动 IPv4（`map_abuse`）与 IPv6（`map_abuse6`）各自地址族内按源维护的自动封禁阶梯递增。每条 40 字节 `abuse_state_t` 内以独立的 32 位 `ban_hist` 保存 4 位下一次封禁等级与 28 位单调时间截止刻度（每刻度 10 分钟，独立于积分窗口），静默衰减按 10 分钟刻度自上次封禁到期开始惰性结算；同族内不同自动封禁原因共享阶梯历史（保留各自基础时长），Stage 7 显式 `FILTER_DROP` 规则保持自定义的 `block_time`。在 IPv6 下，默认开启的 `ENABLE_IPV6_PREFIX64_TRACKING` 会将 `map_abuse6`、`map_port_scan6`、`map_syn_rl6` 与 `map_icmp_rl6` 按 8 字节 `/64` 前缀聚合，防止通过轮换低 64 位后缀重置积分或绕过限速——相应地，同一 `/64` 内不同地址的异常计分、冷却、SYN/空连退款及阶梯历史也会相互影响——而 `map_block6` 与护盾保持 `/128`（注释该宏可整体回退至 `/128`）。
+* **重试保留原护盾等级**：达到阈值时会记录触发事件的护盾等级，后续异常入口或 Stage 7.5A 统一待封排空均不能扩大原有封禁权限；写封禁失败时保留积分与原始等级，退分使积分回落至阈值以下后，下次重新达标再按新事件确定等级（内部位布局见[调用链与热点说明](hotspot_callchains.md)）。
+* **热切换 `abuse_profile`**：保留已有封禁。收紧阈值（如 `balanced` → `strict`）时，loader 会在规则提交成功后、下发新阈值前清空 `map_abuse`/`map_abuse6` 中的待结算积分与冷却状态（保留 `ban_hist` 阶梯历史，仅无历史时删除条目），避免存量低分来源瞬间被误封；若任一表清理失败或未遍历完整，则中止重载并回滚策略 Map（已清积分不回退）。保持或放宽阈值时则保留存量积分与旧窗口（如 `strict` → `relaxed` 沿用 120s 窗口）。
+* **共享阶梯历史（`ban_hist`）**：启用 `ENABLE_ABUSE_STRIKES` 时，`abuse_profile` 同步联动 `PORT_SCAN` 与开启封禁的 `JUNK` 基础时长，并驱动同地址族内按源共享的自动封禁阶梯递增（各自动封禁原因保留各自基础时长，静默衰减按 10 分钟刻度自上次封禁到期惰性结算）。Stage 7 显式 `FILTER_DROP` 保持自定义 `block_time`，不参与阶梯递增。
+* **IPv6 `/64` 前缀聚合**：默认开启 `ENABLE_IPV6_PREFIX64_TRACKING` 后，`map_abuse6`、`map_port_scan6`、`map_syn_rl6` 与 `map_icmp_rl6` 按 `/64` 前缀聚合，防止轮换后缀重置积分或绕过限速；相应地，同 `/64` 内不同地址共享异常积分、保存的护盾等级、冷却、退分与阶梯历史，而 `map_block6` 与护盾保持 `/128`（注释该宏可整体回退至 `/128`）。
 
 | 事件 | 积分 | 阶梯历史（`ban_hist`） |
 |---|---|---|
@@ -203,7 +212,7 @@ Stage 4 先执行单源 ICMP 限额（20 PPS），再分别检查回显与错误
   * 短回复和健康检查也可能满足条件。回调无法识别具体应用层拒绝原因。设 `ABUSE_EMPTY_CONN_MAX_ACKED=0` 仅统计零接收断连，或设 `ABUSE_WEIGHT_EMPTY_CONN=0` 关闭断连计分。`bytes_received` 表示本机 socket 收到的数据量，`bytes_acked` 表示本机发出且已被对端确认的数据量。即使客户端发来请求，连接仍可能满足短回复条件。调参前应核对正常响应大小和探测行为。对于建连后不发数据也不主动关闭的 L7 占坑攻击（Slowloris），在服务端超时踢出前不会触发 `BPF_TCP_CLOSE`，应由应用层（如 Nginx/Caddy 的 `client_header_timeout` 与单 IP 并发连接限制）负责兜底。
 * **主动出站护盾预热（`BPF_SOCK_OPS_ACTIVE_ESTABLISHED_CB`）**：本机主动建连成功时顺手刷新对端 `outbound` 护盾。
 
-异常积分不逐点打日志，每个包仅对应一个最终判决（例如在默认 `balanced` 档位下，来自可计分新源在同一窗口内的 4 个非法 QUIC 包，前 3 个在 UDP 层记 `QUIC_INVALID`，第 4 个成功升级封禁时在 FILTER 层记 `ABUSE_STRIKE`；写入失败则在当前积分窗口仍有效且满阈值期间（`now <= expire`）进入至少 250 ms、受毫秒量化影响小于 251 ms 的退避并记 `ABUSE_STRIKE_FAILED`）。
+异常积分不逐点打日志，每个包仅对应一个最终判决。例如默认 `balanced` 档位下，同一窗口内的 4 个非法 QUIC 包中，前 3 个在 UDP 层记 `QUIC_INVALID`，第 4 个升级封禁成功时在 FILTER 层记 `ABUSE_STRIKE`；若写封禁失败，在当前积分窗口有效且满阈值期间会进入约 250 ms 的重试退避并记 `ABUSE_STRIKE_FAILED`。
 
 ### `block_time` / `allow_time` 交互矩阵
 

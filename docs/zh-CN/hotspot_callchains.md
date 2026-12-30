@@ -70,10 +70,17 @@ CLI 临时网段（完整事务）→ edit_pinned_range → pinned_ranges  │
 | `stage7.h` · `check_allow_guards`（孤儿 TCP） | 2 | 0 | 1 (`IN`) | 非临时端口孤儿包记 `DROP_TCP_NO_SOCK` |
 | `stage7.h` · `check_allow_guards`（监听 SYN） | 2 | 1 | 0 (`DEF`) | 监听端口 SYN 继续放行，不缓存 |
 
-* **位打包积分、达标护盾标志与滑动窗口**：`abuse_strike_update` 将总分、待退半连接分、待退空连分及最近一次正权重事件的封禁标志依次存入 `tally` 的位 0–15、16–31、32–47 与 48–55（位 56–63 保留），并与正权重计分共用单次 64 位 CAS；半连接与空连退分均保留高位标志（因此总积分为 0 时 `tally` 未必整体为零）。已达标重试不会覆盖原护盾等级：在 `abuse_strike_update` 的入口检查或历史达标等级检查中被护盾拒绝时直接返回 0 且不推进 `retry_left_ms`；若在随后进入 `block_src4/6_with_log` 最终复核前新获得护盾，仍返回 0 阻止封禁，但已推进的 `retry_left_ms` 不会回滚。窗口内新增有效正权重积分且累计未达阈值时，若剩余期限不足半个窗口，通过独立 CAS 将 `expire` 延长至 `now + window / 2`（零权重排空不创建也不延长窗口，冷却拒绝、退分与已达阈值重试不触发滑动延期）。
-* **阶梯历史（`ban_hist`）**：独立的 32 位 `ban_hist`（位 0–3 存 `next_level`、位 4–31 存绝对 10 分钟刻度 `end_tick`）保存按源维护的自动封禁阶梯历史，由 `block_src4/6_with_log` 内的 `ban_escalate_commit` 以 32 位原子交换写入、`ban_escalate_compute` 读取。
-* **IPv6 `/64` 前缀跟踪（`ENABLE_IPV6_PREFIX64_TRACKING`）**：默认开启时，`map_abuse6`、`map_port_scan6`、`map_syn_rl6` 与 `map_icmp_rl6` 使用 8 字节 `ipv6_track_key_t` 键，直接零拷贝复用 `src_ip6` 前 8 字节查表（全部 8 组验证器组合 0 B 额外 BPF 栈开销）；注释该宏则四张表整体回退为 16 字节 `u128`。
-* **计分类别、档位与重试**：类别 0 无冷却，类别 1 冷却 3 秒，类别 2 从 `abuse_empty_conn_impl` 直入（+2、冷却 2 秒、忽略护盾）。balanced 默认 60 秒内 10 分、基础封禁 1800 秒（`get_abuse_cfg` 优先读 `map_abuse_cfg2`，失败回落编译值）。已满分的空连关闭仍可再次撤销入站有效期与 UDP ID。XDP 写封禁失败重试通过窗口相对剩余毫秒数（`retry_left_ms`）控制至少 250 ms、小于 251 ms 的退避（记 `DROP_ABUSE_STRIKE_FAILED`）。`ABUSE_STRIKE` 新封或已覆盖时，若有 `ban_hist` 则清零 `expire` 并原子清零 `tally`（仅无 `ban_hist` 时删除条目）。退分只扣对应待退字段和总分，默认上限 2，显式源 ALLOW 退空连分上限 65535。
+* **位打包积分与滑动窗口**：`abuse_strike_update` 在单个 64 位 `tally` 中依次存放总分（位 0–15）、待退半连接分（16–31）、待退空连分（32–47）与最近一次正权重事件的封禁标志（48–55，56–63 保留），正权重计分与标志共用单次 CAS；退分均保留高位标志（总分为 0 时 `tally` 未必整体为零），已达标重试不覆盖原等级。窗口内新增有效正权重且仍低于阈值、剩余不足半窗时，通过独立 CAS 将 `expire` 延至 `now + window / 2`（零权重排空、冷却拒绝、退分与已达标重试均不延期）。
+* **护盾拒绝与退避推进边界**：不同检查点被护盾拒绝时的 `retry_left_ms` 行为如下：
+
+| 护盾拒绝位置 | 返回值 | 是否已推进 `retry_left_ms` |
+|---|---|---|
+| `abuse_strike_update` 入口等级检查 | `0` | 否 |
+| `abuse_strike_update` 历史达标等级检查 | `0` | 否 |
+| `block_src4/6_with_log` 写表前最终复核 | `0` | 是（新获护盾阻止封禁，不回滚已更新的退避） |
+
+* **阶梯历史与 IPv6 `/64` 跟踪**：独立的 32 位 `ban_hist`（位 0–3 存 `next_level`、位 4–31 存绝对 10 分钟刻度 `end_tick`）在 `block_src4/6_with_log` 内由 `ban_escalate_compute` 读取、`ban_escalate_commit` 以 32 位原子交换更新。默认开启 `ENABLE_IPV6_PREFIX64_TRACKING` 时，`map_abuse6`、`map_port_scan6`、`map_syn_rl6` 与 `map_icmp_rl6` 零拷贝复用 `src_ip6` 前 8 字节（`ipv6_track_key_t`，8 组验证器构建 0 B 额外栈开销）；注释该宏则四张表回退为 16 字节 `u128`。
+* **计分类别、档位与重试**：类别 0 无冷却，类别 1 冷却 3 s，类别 2 从 `abuse_empty_conn_impl` 直入（+2、冷却 2 s、忽略护盾；已满分仍可再次撤销入站有效期与 UDP ID）。`balanced` 默认 60 s 内 10 分、基础封禁 1800 s（`get_abuse_cfg` 优先读 `map_abuse_cfg2`，失败回落编译值）。XDP 写封禁失败以窗口相对剩余毫秒数 `retry_left_ms` 控制至少 250 ms、小于 251 ms 的退避（记 `DROP_ABUSE_STRIKE_FAILED`）；新封或已覆盖时，有 `ban_hist` 则清零 `expire` 并原子清零 `tally`，仅无 `ban_hist` 时删条目。退分仅扣对应待退字段与总分（默认上限 2，显式源 ALLOW 退空连分上限 65535）。
 
 ### 封禁标志与日志字段
 

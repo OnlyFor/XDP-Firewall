@@ -154,11 +154,11 @@ filters = (
 | `ENABLE_TCP_INBOUND_SOCK_CHECK` | 开启 | 控制 TCP 孤儿与半开处理（`#define`/注释开关）。扫描跟踪仍可独立查询 TCP socket。`ENABLE_PORT_SCAN_STRIKES` 要求开启 `ENABLE_FILTERS`、`ENABLE_OUTBOUND_BYPASS` 且 `PORT_SCAN_STRIKES` 为 2–255；将 `PORT_SCAN_STRIKES` 设为 0 可移除扫描跟踪与入站 UDP 监听检查，本 TCP 守卫仍可单独开启。 |
 | `ENABLE_RODATA_MY_IP` | 开启 | 将 `my_ips`/`my_ip6s` 冻结在 `.rodata.cfg`（关闭后支持热重载本机地址）。 |
 | `ENABLE_IP_RANGE_DROP` | 开启 | 开启 Stage 2 IPv4/IPv6 CIDR 拦截树（`map_range_drop*`，同时承载静态 `ip_drop_ranges` 配置前缀、CLI 永久/临时前缀与自动升级临时前缀；空表内存与查表开销极低）。 |
-| `ENABLE_IPV6_PREFIX64_TRACKING` | 开启 | 默认按 8 字节 IPv6 `/64` 前缀（`ipv6_track_key_t`）索引握手限速（`map_syn_rl6`）、ICMP 限速（`map_icmp_rl6`）、端口扫描（`map_port_scan6`）与异常积分/阶梯（`map_abuse6`）四张 Map，防止同 `/64` 内轮换后缀绕过，同时保持封禁（`map_block6`）、护盾（`map_allow_ip6`）与 Stage 7 速率表按 `/128` 精确匹配；注释关闭即可将这四张表回退为按 `/128`（`u128`）独立追踪。 |
+| `ENABLE_IPV6_PREFIX64_TRACKING` | 开启 | 默认按 IPv6 `/64` 前缀索引握手限速（`map_syn_rl6`）、ICMP 限速（`map_icmp_rl6`）、端口扫描（`map_port_scan6`）与异常积分（`map_abuse6`），防后缀轮换绕过；封禁（`map_block6`）、护盾与 Stage 7 速率仍按 `/128`。注释可回退至 `/128`。 |
 | `ALLOW_CACHE_MAX_*` 与 `OUTBOUND_UDP_UNCONN_*` | 100–240 Mbps | 入站缓存与未连接出站 UDP 的软/硬带宽上限（1G 口跑高速代理可按需调高）。 |
 | `ABUSE_WEIGHT_HALF_SYN` / `ABUSE_WEIGHT_EMPTY_CONN` / `ABUSE_EMPTY_CONN_MAX_ACKED` | `2` / `2` / `16` | 微调 `sock_ops` 半连接与空连/短回包断连计分。 |
 | `ABUSE_STRIKE_WINDOW_SEC` | 随档位对齐（`balanced`：`60`） | 异常积分窗口秒数（合法范围 `1–4,294,967`，不允许 `0`）。 |
-| `BAN_ESCALATE_MAX_LEVEL` / `BAN_ESCALATE_SHIFT` / `BAN_ESCALATE_DECAY_HOURS` / `BAN_ESCALATE_MAX_HOURS` | 随档位对齐（`balanced`：`4` / `2` / `24` / `72`） | 自动封禁阶梯递增与安静期惰性递减的编译期默认值：`MAX_LEVEL` `0–15`（`0` 关闭阶梯）、`SHIFT` `0–15`（`0` 关闭阶梯）、`DECAY_HOURS` `0–255`（`0` 禁用静默衰减）、`MAX_HOURS` `0–65535`（`0` 仅保留系统硬上限 `XDP_MAX_BLOCK_TIME = 16,777,215` 秒；上限仅约束阶梯放大后的时长，不会缩短触发器本身的基础封禁时长）；配置 `abuse_profile` 时按档位热覆盖。 |
+| `BAN_ESCALATE_MAX_LEVEL` / `BAN_ESCALATE_SHIFT` / `BAN_ESCALATE_DECAY_HOURS` / `BAN_ESCALATE_MAX_HOURS` | 随档位对齐（`balanced`：`4` / `2` / `24` / `72`） | 自动封禁阶梯递增与静默衰减的编译期默认值：`MAX_LEVEL` 与 `SHIFT` 为 `0–15`（`0` 关闭阶梯）、`DECAY_HOURS` 为 `0–255`（`0` 关闭衰减）、`MAX_HOURS` 为 `0–65535`（`0` 仅保留硬上限 `16,777,215` 秒，且上限不缩短基础时长）；配置 `abuse_profile` 时按档位热覆盖。 |
 | `ENABLE_PERCPU_LRU` | 关闭 | 按 CPU 独立计速（`BPF_F_NO_COMMON_LRU`），跨核合计可高于单个阈值，值存储随可能 CPU 数增加；单 RX 队列虚拟网卡（如 `ethtool -l` 显示单队列）通常不建议开启，否则不仅为闲置核白白预分配内存，还会将活跃核可用 LRU 容量按核数缩水。授权、封禁、扫描、异常积分与出站日志去重仍共享。 |
 
 ## 内置自动策略与默认值设计理念
@@ -180,7 +180,7 @@ filters = (
 |---|---|---|
 | **入站缓存软上限**（`ALLOW_CACHE_MAX_*`） | 单流：`20,000 PPS / 100 Mbps`<br>单 IP：`30,000 PPS / 200 Mbps` | 超限会踢出缓存并触发 Stage 7 规则重扫；如需真正限速丢包请配合相应的 DROP 规则，高速下载场景还需留意回传 ACK 的包速率 |
 | **未连接出站 UDP**（`OUTBOUND_UDP_UNCONN_*`） | Tier 1：单流 `10k/100M`、单 IP `12k/120M`、单端口 `24k/240M`<br>Tier 2：单 IP `20k/200M`（双窗口确认，`300s` 基础封禁） | 用于约束未连接 UDP 回包；封禁确认要求在满足时间间隔的连续窗口内均出现符合条件的超限，仅跨窗口边界的单次突发不会误触发 |
-| **握手限速：TCP SYN、QUIC Initial 与 WireGuard Type 1**（`TCP_SYN_*`、`QUIC_INITIAL_GLOBAL_MAX_PPS`） | 全局独立（按 IPv4/IPv6 分族隔离）：每族 TCP SYN `1,500 PPS`、UDP 握手 `500 PPS`（沿用 `QUIC_INITIAL_GLOBAL_MAX_PPS` 宏名以保持配置兼容；只要开启 `ENABLE_QUIC_PREFILTER` 或 `ENABLE_WG_PREFILTER` 任一即生效，同时开启时由 QUIC Initial 与 WG Type 1 共用 UDP 全局桶；未定义时默认沿用 `TCP_SYN_GLOBAL_MAX_PPS`，两者均可独立设 `0` 关闭）；单源共享冷 `15` / 硬 `40` / 撤盾 `200 PPS`（`300s` 基础封禁；IPv6 默认经 `ENABLE_IPV6_PREFIX64_TRACKING` 按 `/64` 统计） | 分协议且分地址族的独立全局桶可防止单一协议洪水或 IPv6 `/64` 轮换饿死 IPv4 或另一协议；单源仍共享计数拦截混合洪水，握手计数及其 `300s` 基础封禁时长独立于扫描封禁配置（开启阶梯后仍共享同一来源的自动封禁等级） |
+| **握手限速：TCP SYN、QUIC Initial 与 WireGuard Type 1**（`TCP_SYN_*`、`QUIC_INITIAL_GLOBAL_MAX_PPS`） | 全局（按 IPv4/IPv6 隔离）：每族 TCP SYN `1,500 PPS`、UDP 握手 `500 PPS`<br>单源共用：冷 `15` / 硬 `40` / 撤盾 `200 PPS`（`300s` 基础封禁；IPv6 默认按 `/64` 统计） | 分协议且分族的独立全局桶防止单一协议洪水或 IPv6 `/64` 轮换互相饿死；UDP 全局桶沿用 `QUIC_INITIAL_GLOBAL_MAX_PPS` 宏名以保持兼容（开启 QUIC 或 WG 任一即生效，同开时共用；未定义沿用 `TCP_SYN_GLOBAL_MAX_PPS`，均可设 `0` 关闭）。单源共享计数拦截混合洪水，基础封禁独立于扫描配置，但开启阶梯后共享同源等级。 |
 | **ICMP / ICMPv6**（`ICMP_*`） | 全局每地址族双桶各 `200 PPS`（Echo 桶 vs Error/PMTUD 桶，IPv4/IPv6 隔离）；单 IP `20 PPS`，`ICMP_IP_BLOCK_TIME = 0` | 分地址族的全局双桶隔离 Ping/Echo 洪水（`ICMP_ECHO_RL`）与关键控制错误报文（`ICMP_ERR_RL`：v4 `type 3/11/12`、v6 `type 1–4`），避免 Ping 洪水或 IPv6 轮换饿死 IPv4 PMTUD；合法 NDP 完全豁免，单 IP 默认只丢不封防误伤 |
 | **孤儿 TCP ACK 透传**（`TCP_NO_SOCK_PASS_MAX_PPS`） | 全局 `100 PPS` | 符合条件的孤儿 ACK 共享全局预算，便于内核温和响应旧连接；不符合条件或超预算的孤儿包会被丢弃，是否计分则取决于端口与源豁免 |
 | **出站临时端口段**（`OUTBOUND_PORT_MIN..MAX`） | `42000–43999`（`2,000` 个端口），出站护盾 `300s` | 整个区间均应留给出站 socket（设 `OUTBOUND_BYPASS_ALLOW_IP_TIME = 0` 可关闭出站护盾）；请结合实际负载评估端口容量，辅助脚本默认开启 `tcp_tw_reuse=1` 与 `tcp_timestamps=1`，但不保证固定的复用耗时 |

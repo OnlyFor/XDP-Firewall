@@ -447,7 +447,7 @@ A positive `block_time` requests a source ban: non-blockable sources always skip
 
 [prog.c](../src/xdp/prog.c) · [stage7.h](../src/xdp/utils/stage7.h) · [block.h](../src/xdp/utils/block.h)
 
-An explicit source ALLOW attempts to refund pending empty-close points, retires any live cached tuple on pure SYN, and skips the remaining guards; on the ordinary path, stale tuples are retired only after handshake limits pass (under IPv6, `map_syn_rl6` keys by `/64` prefix by default via `ENABLE_IPV6_PREFIX64_TRACKING`). Above 40 PPS per source, shielded or non-blockable outcomes fall back to the soft drop reason while failed ban writes still report the hard reason; above 200 PPS, both shields are ignored and write failure requests shield revocation. Finally, the pending-ban drain checks any still-active saturated score across protocols while honoring the shield flags saved when that score reached threshold.
+An explicit source ALLOW attempts to refund pending empty-close points, retires any live cached tuple on pure SYN, and skips the remaining guards; on the ordinary path, stale tuples are retired only after handshake limits pass (under IPv6, `map_syn_rl6` keys by `/64` prefix by default). Above 40 PPS per source, shielded or non-blockable outcomes fall back to the soft drop reason while failed ban writes still report the hard reason; above 200 PPS, both shields are ignored and write failure requests shield revocation. Finally, the unified pending-ban drain checks any still-active saturated score across protocols while honoring the shield flags saved when that score reached threshold.
 
 ```text
 [Stage 7.5A: check_allow_guards()]
@@ -468,8 +468,9 @@ An explicit source ALLOW attempts to refund pending empty-close points, retires 
 │
 ├── (#if ENABLE_ALLOW_CACHE && ENABLE_TCP_INBOUND_SOCK_CHECK) if (is_pure_syn) ──► retire_syn_allow_cache()
 │
-└── if (ENABLE_ABUSE_EMPTY_CONN && abuse_pending_ban())   /* checks total score >= threshold (sock_ops or prior failed ban) */
-      └── if (abuse_drop(..., weight=0, is_syn=0, shield_mode=2)) /* mode 2 admits drain; internal retry rechecks saved flags */ ──► XDP_DROP [DROP_ABUSE_STRIKE / DROP_ABUSE_STRIKE_FAILED]
+└── if (ENABLE_ABUSE_EMPTY_CONN && abuse_pending_ban())   /* total score >= threshold (empty close or prior failed ban) */
+      └── if (abuse_drop(..., weight=0, is_syn=0, shield_mode=2)) /* mode 2 admits drain; retry rechecks saved flags */
+            └── XDP_DROP [DROP_ABUSE_STRIKE / DROP_ABUSE_STRIKE_FAILED]
 ```
 
 ## Stage 7.5B · Inbound sockets
@@ -572,7 +573,7 @@ Both `block_src{4,6}_with_log()` and Stage 7.4 `handle_filter_drop()` converge h
 
 ### Abuse Scoring & Escalation · `abuse_drop`
 
-Six call sites across Stage 5 (malformed SYN / SYN+Data), Stage 6 (invalid QUIC / WG), and Stage 7.5 (unified pending-ban drain for any source whose total score already reached threshold—whether armed by `sock_ops` empty closes or left saturated after a prior failed ban retry—plus orphan TCP and listening SYN) funnel through `abuse_drop()`, while `map_abuse6` and `map_port_scan6` key by `/64` prefix by default (`ENABLE_IPV6_PREFIX64_TRACKING`). Scoring and retries follow one sequence inside `abuse_strike_update()`: entry shield-level check → abuse map lookup → on already-saturated retry, check saved threshold-reaching shield flags before backoff → restore saved flags via `abuse_ban_packet()` and low-16-bit real score → final shield recheck inside `block_src4/6_with_log()`. A zero return tells the caller to keep its own verdict; a nonzero return owns the drop counter (`DROP_ABUSE_STRIKE` or `DROP_ABUSE_STRIKE_FAILED`).
+Six call sites across Stage 5 (malformed SYN / SYN+Data), Stage 6 (invalid QUIC / WG), and Stage 7.5 (unified pending-ban drain, orphan TCP, and listening SYN) funnel through `abuse_drop()`, with `map_abuse6` and `map_port_scan6` keyed by `/64` prefix by default. One shared shield lookup gates both fresh scoring and saturated retries, preserving the threshold-reaching shield policy before a final recheck in `block_src4/6_with_log()`. A zero return keeps the caller's original verdict; a nonzero return owns the drop counter (`DROP_ABUSE_STRIKE` or `DROP_ABUSE_STRIKE_FAILED`).
 
 ```text
 [Abuse Funnel] abuse_drop(stats, ..., weight, is_syn, shield_mode)
@@ -586,8 +587,10 @@ Six call sites across Stage 5 (malformed SYN / SYN+Data), Stage 6 (invalid QUIC 
 │           ├── lookup map_abuse{,6}
 │           ├── saturated retry: if (overrides && !(saved_flags & overrides)) ──► return 0 (no backoff advance)
 │           │     └── backoff active ──► return -1; else return ABUSE_RETRY | (saved_flags << 16) | score
-│           └── below threshold: active window updates score + saved flags in up to 2 CAS tries (slides expire only if still < threshold and <win/2 left); new/expired window initializes via map update
-│                 └── 0 (below threshold) / -1 (concurrent threshold) / score (reached threshold)
+│           └── below threshold:
+│                 ├── active window: update score + saved flags in up to 2 CAS tries (slide expire if still < threshold and <win/2 left)
+│                 ├── new/expired window: initialize via map update
+│                 └── return 0 (below threshold) / -1 (concurrent threshold) / score (reached threshold)
 ├── if (rc > 0) ──► rc = abuse_ban4/6(addrs, now, ports_proto_len, rc)
 │     ├── (v6 global BPF ABI) if (!src_ip6 || !dst_ip6) ──► return -1
 │     ├── ports_proto_len = abuse_ban_packet(ports_proto_len, rc); score = (u16)rc  (restore saved flags & real score)

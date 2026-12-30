@@ -106,8 +106,14 @@ Config override flags: `-v/--verbose <N ≥ 0>`, `--log-file <path>`, `-i/--inte
 
 When `pin_maps = true`, `xdpfw-add` and `xdpfw-del` manage live rules, permanent/temporary IPv4/IPv6 CIDR ranges, single-IP bans, manual GC, and cache eviction without restarting `xdpfw`.
 
-* Manual blocking (`xdpfw-add -m 2`) installs the ban (specified IPv4 `/32` or IPv6 `/128`), revokes UDP admission and IP shields (`/128` for IPv6), and makes a best-effort reset of unconnected UDP confirmation (`/128`), abuse/escalation, and port-scan histories (under `ENABLE_IPV6_PREFIX64_TRACKING`, IPv6 resets the whole `/64` prefix for abuse and scan histories; handshake RL and ICMP RL counters are not reset).
-* Manual unblocking (`xdpfw-del -m 2`) revokes grants and makes the same best-effort history reset before removing an existing ban (missing or unremovable history maps log a warning without blocking unban; if the ban was already removed by GC, history is not reset separately; handshake RL and ICMP RL counters are not reset).
+* **Manual blocking (`xdpfw-add -m 2`)**: Installs the single-address ban, revokes that source's IP shields and UDP admission, and makes a best-effort reset of associated strike histories.
+* **Manual unblocking (`xdpfw-del -m 2`)**: Revokes grants and runs the same best-effort history reset before removing an existing ban (missing or unremovable history maps warn without blocking emergency unban; if GC already removed the ban, history is not reset separately).
+
+| Manual ban / unban scope (IPv6 with default `ENABLE_IPV6_PREFIX64_TRACKING`) | Affected state |
+|---|---|
+| **Exact `/128` address** | IPv6 ban entry, IP shields, UDP admission, unconnected UDP confirmation history |
+| **Whole `/64` prefix (default)** | Abuse score & escalation history (`map_abuse6`), port-scan history (`map_port_scan6`) |
+| **Not reset** | Handshake RL counters (`map_syn_rl*`), ICMP RL counters (`map_icmp_rl*`) |
 
 ### General Arguments
 
