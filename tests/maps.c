@@ -9,9 +9,12 @@
 #include <loader/utils/ranges.h>
 #define checkpoint_pins(stats) 0
 #define lock_policy() 0
+static int fail_list_alloc;
+#define realloc(ptr, size) (fail_list_alloc ? (errno = ENOMEM, (void *)0) : realloc(ptr, size))
 #define main xdpfw_del_main
 #include <rule_del/prog.c>
 #undef main
+#undef realloc
 #undef lock_policy
 
 enum { LOCAL = 1, ENABLED, FLOW4, FLOW6, SHIELD, BLOCK, POLICY, SHIELD6, BLOCK6, RANGES, RANGES6, TRUSTED4, TRUSTED6, UDP4, UDP6, GUARD, GUARD6, UNCONN4, UNCONN6, ABUSE4, ABUSE6, SCAN4, SCAN6 };
@@ -990,6 +993,13 @@ static void test_mode5_dump(void)
     assert(xdpfw_del_main(5, args) == EXIT_SUCCESS);
     assert(deleted == 0);
 
+    fail_list_alloc = 1;
+    sample_batches = 0;
+    assert(dump_active_bans(0, 100, 1, NULL, NULL) < 0);
+    assert(dump_range_drop_map("map_range_drop", 0, 100, 1) < 0);
+    fail_list_alloc = 0;
+    assert(!deleted);
+
     // Mode 5 with --prefix-stats reports top prefixes read-only.
     char *args_p[] = {"xdpfw-del", "-m", "5", "-n", "10", "--prefix-stats", NULL};
     sample_batches = 0;
@@ -1012,15 +1022,48 @@ static void test_mode5_dump(void)
     assert(rr[2].deadline == 500 && rr[2].key.v4.data == inet_addr("192.0.2.0"));
     assert(rr[3].deadline == 100 && rr[3].key.v4.data == inet_addr("198.51.100.0"));
 
-    lpm_key_any_t tk[3] = {
-        {.v4 = {.prefix_len = 24, .data = inet_addr("192.0.2.0")}},
-        {.v4 = {.prefix_len = 16, .data = inet_addr("192.0.0.0")}},
-        {.v4 = {.prefix_len = 32, .data = inet_addr("192.0.2.0")}},
+    // A full buffer must not hide a later permanent ban.
+    u32 kept = 0, cap = 0;
+    ban_list_row_t *rows = NULL;
+    for (u32 i = 1; i <= 100001; i++)
+    {
+        if (kept == cap) rows = grow_dump_rows(rows, &kept, &cap, sizeof(*rows), 2, ban_list_cmp);
+        assert(rows && kept < cap && cap <= 4096);
+        rows[kept++] = (ban_list_row_t){.deadline = i == 100001 ? 0 : i};
+    }
+    qsort(rows, kept, sizeof(*rows), ban_list_cmp);
+    assert(rows[0].deadline == 0 && rows[1].deadline == 100000);
+    free(rows);
+
+    trust_list_row_t tk[3] = {
+        {.key.v4 = {.prefix_len = 24, .data = inet_addr("192.0.2.0")}, .trusted = 1},
+        {.key.v4 = {.prefix_len = 16, .data = inet_addr("192.0.0.0")}, .trusted = 1},
+        {.key.v4 = {.prefix_len = 32, .data = inet_addr("192.0.2.0")}},
     };
-    qsort(tk, 3, sizeof(*tk), lpm_key_cmp4);
-    assert(tk[0].v4.data == inet_addr("192.0.0.0") && tk[0].v4.prefix_len == 16);
-    assert(tk[1].v4.data == inet_addr("192.0.2.0") && tk[1].v4.prefix_len == 24);
-    assert(tk[2].v4.data == inet_addr("192.0.2.0") && tk[2].v4.prefix_len == 32);
+    qsort(tk, 3, sizeof(*tk), trust_list_cmp4);
+    assert(tk[0].key.v4.data == inet_addr("192.0.0.0") && tk[0].key.v4.prefix_len == 16);
+    assert(tk[1].key.v4.prefix_len == 24 && tk[1].trusted);
+    assert(tk[2].key.v4.prefix_len == 32 && !tk[2].trusted);
+
+    // Use the byte-valued mock trie to check the actual CLI rendering.
+    trust_values = 1;
+    count = 2;
+    memcpy(keys[0], &tk[2].key, width);
+    memcpy(keys[1], &tk[1].key, width);
+    key_vals[0] = 0;
+    key_vals[1] = 1;
+    FILE *log = tmpfile();
+    int saved = dup(STDOUT_FILENO);
+    assert(log && saved >= 0 && !fflush(stdout) && dup2(fileno(log), STDOUT_FILENO) >= 0);
+    assert(!dump_lpm_map("map_range_drop", 0, MAX_FILTERS));
+    assert(!fflush(stdout) && dup2(saved, STDOUT_FILENO) >= 0);
+    close(saved);
+    rewind(log);
+    char output[256] = {0};
+    assert(fread(output, 1, sizeof(output) - 1, log));
+    assert(strstr(output, "192.0.2.0/24\n    192.0.2.0/32 (excluded)"));
+    fclose(log);
+    trust_values = count = 0;
 
     // Reject invalid flag combinations with mode 5 / --limit / --prefix-stats.
     char *bad_save[] = {"xdpfw-del", "-m", "5", "-s", NULL};

@@ -326,6 +326,26 @@ static int ban_list_cmp(const void *a, const void *b)
     return memcmp(ra->ip, rb->ip, sizeof(ra->ip));
 }
 
+// Keep the best limit rows from each full buffer. Later entries can
+// still outrank them, including permanent bans at the end of a large map.
+static void *grow_dump_rows(void *rows, u32 *count, u32 *cap, size_t size, u32 limit,
+                            int (*cmp)(const void *, const void *))
+{
+    u32 bound = limit > 2048 ? limit * 2 : 4096;
+    if (*cap >= bound)
+    {
+        qsort(rows, *count, size, cmp);
+        *count = limit;
+        return rows;
+    }
+    u32 next = *cap ? *cap * 2 : 64;
+    if (next > bound) next = bound;
+    void *grown = realloc(rows, (size_t)next * size);
+    if (grown) *cap = next;
+    else perror("Cannot allocate map dump");
+    return grown;
+}
+
 static void format_ban_remaining(u64 deadline, u64 now, char *buf, size_t sz)
 {
     if (deadline == 0)
@@ -414,19 +434,16 @@ static int dump_active_bans(int v6, u64 now, u32 limit, block_prefix_sample_t *s
             if (dl == 0) total_permanent++;
             if (count == cap)
             {
-                u32 next_cap = cap ? cap * 2 : 64;
-                if (next_cap > 100000U) next_cap = 100000U;
-                if (next_cap <= cap) continue;
-                ban_list_row_t *grown = realloc(rows, (size_t)next_cap * sizeof(*rows));
-                if (!grown) continue;
+                ban_list_row_t *grown = grow_dump_rows(rows, &count, &cap, sizeof(*rows), limit, ban_list_cmp);
+                if (!grown) { ret = -1; break; }
                 rows = grown;
-                cap = next_cap;
             }
             memset(rows[count].ip, 0, sizeof(rows[count].ip));
             memcpy(rows[count].ip, v6 ? (const void *)&batch.keys.v6[i] : (const void *)&batch.keys.v4[i], key_len);
             rows[count].deadline = dl;
             count++;
         }
+        if (ret) break;
         cursor = batch.next;
     }
 
@@ -491,14 +508,22 @@ static int lpm_key_cmp(const lpm_key_any_t *a, const lpm_key_any_t *b, int v6)
     return (pa > pb) - (pa < pb);
 }
 
-static int lpm_key_cmp4(const void *a, const void *b)
+typedef struct
 {
-    return lpm_key_cmp(a, b, 0);
+    lpm_key_any_t key;
+    u8 trusted;
+} trust_list_row_t;
+
+static int trust_list_cmp4(const void *a, const void *b)
+{
+    const trust_list_row_t *ra = a, *rb = b;
+    return lpm_key_cmp(&ra->key, &rb->key, 0);
 }
 
-static int lpm_key_cmp6(const void *a, const void *b)
+static int trust_list_cmp6(const void *a, const void *b)
 {
-    return lpm_key_cmp(a, b, 1);
+    const trust_list_row_t *ra = a, *rb = b;
+    return lpm_key_cmp(&ra->key, &rb->key, 1);
 }
 
 static int dump_lpm_map(const char *name, int v6, int max_entries)
@@ -515,7 +540,7 @@ static int dump_lpm_map(const char *name, int v6, int max_entries)
     }
 
     lpm_key_any_t prev, cur;
-    lpm_key_any_t *entries = NULL;
+    trust_list_row_t *entries = NULL;
     u32 found = 0, cap = 0;
     int ret = 0;
     for (int i = 0; i <= max_entries; i++)
@@ -532,16 +557,15 @@ static int dump_lpm_map(const char *name, int v6, int max_entries)
             if (errno != ENOENT) { ret = -1; break; }
             continue;
         }
-        if (!val) continue;
         if (found == cap)
         {
             u32 next_cap = cap ? cap * 2 : 32;
-            lpm_key_any_t *grown = realloc(entries, (size_t)next_cap * sizeof(*entries));
-            if (!grown) { ret = -1; break; }
+            trust_list_row_t *grown = realloc(entries, (size_t)next_cap * sizeof(*entries));
+            if (!grown) { perror("Cannot allocate trust dump"); ret = -1; break; }
             entries = grown;
             cap = next_cap;
         }
-        entries[found++] = cur;
+        entries[found++] = (trust_list_row_t){.key = cur, .trusted = val};
     }
     close(fd);
     if (ret)
@@ -555,14 +579,14 @@ static int dump_lpm_map(const char *name, int v6, int max_entries)
         free(entries);
         return 0;
     }
-    if (found > 1) qsort(entries, found, sizeof(*entries), v6 ? lpm_key_cmp6 : lpm_key_cmp4);
+    if (found > 1) qsort(entries, found, sizeof(*entries), v6 ? trust_list_cmp6 : trust_list_cmp4);
     printf("  [%s] entries:\n", name);
     for (u32 i = 0; i < found; i++)
     {
         char cidr_buf[INET6_ADDRSTRLEN + 8];
-        if (format_lpm_cidr(&entries[i], v6, cidr_buf, sizeof(cidr_buf)) != 0)
+        if (format_lpm_cidr(&entries[i].key, v6, cidr_buf, sizeof(cidr_buf)) != 0)
             strcpy(cidr_buf, v6 ? "::/0" : "0.0.0.0/0");
-        printf("    %s\n", cidr_buf);
+        printf("    %s%s\n", cidr_buf, entries[i].trusted ? "" : " (excluded)");
     }
     free(entries);
     return 0;
@@ -626,18 +650,15 @@ static int dump_range_drop_map(const char *name, int v6, u64 now, u32 limit)
             if (errno != ENOENT) { ret = -1; break; }
             continue;
         }
-        if (val != 0 && now > val) continue;
+        if (!ban_in_force(val, now)) continue;
         active++;
         if (val == 0) permanent++;
         if (count == cap)
         {
-            u32 next_cap = cap ? cap * 2 : 64;
-            if (next_cap > (u32)MAX_IP_RANGES) next_cap = (u32)MAX_IP_RANGES;
-            if (next_cap <= cap) continue;
-            range_list_row_t *grown = realloc(rows, (size_t)next_cap * sizeof(*rows));
-            if (!grown) continue;
+            range_list_row_t *grown = grow_dump_rows(rows, &count, &cap, sizeof(*rows), limit,
+                                                     v6 ? range_list_cmp6 : range_list_cmp4);
+            if (!grown) { ret = -1; break; }
             rows = grown;
-            cap = next_cap;
         }
         rows[count].key = cur;
         rows[count].deadline = val;
