@@ -1632,6 +1632,14 @@ static int rule_is_dead(const config__t *cfg, int idx, const char **reason, int 
         return 1;
     }
 
+    // Cross-stage elimination: e.g. IPv4 rejected in Stage 1 while IPv6 is rejected in Stage 4 ICMP.
+    if ((rule_family_stage1_dead(f, 0) || icmp_family_dead(f, 0)) &&
+        (rule_family_stage1_dead(f, 1) || icmp_family_dead(f, 1)))
+    {
+        if (reason) *reason = "Stage 1 and Stage 4 prefilters reject every eligible address family";
+        return 1;
+    }
+
     // Local addresses are diagnostic only. Reloads can retain startup
     // rodata, and pinned CLI updates do not publish the address maps.
     for (int i = 0; i < idx; i++)

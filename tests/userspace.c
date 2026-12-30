@@ -706,6 +706,15 @@ static void test_prefilter_pruning(void)
 #if defined(ENABLE_ARP_FILTER) && defined(ENABLE_NDP_FILTER)
     assert(audit_rule_is_dead(&cfg, 0, NULL));
 #endif
+    // Cross-stage elimination: IPv4 dies in Stage 1 (loopback) while IPv6 dies in Stage 4 (ICMPv4 type 8).
+    f->ip.src_ip = "127.0.0.1";
+    f->ip.src_ip6 = "2001:db8::5";
+    f->icmp.type = 8;
+#ifdef ENABLE_NDP_FILTER
+    assert(audit_rule_is_dead(&cfg, 0, NULL));
+    assert(audit_rule_is_dead_for_family(&cfg, 0, 0));
+    assert(audit_rule_is_dead_for_family(&cfg, 0, 1));
+#endif
     f->ip.src_ip = NULL;
     f->ip.src_ip6 = NULL;
 #endif
