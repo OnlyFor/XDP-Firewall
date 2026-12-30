@@ -22,7 +22,7 @@ check_failure() {
 # Reject ambiguous modes before opening a configuration or migrating any state.
 check_failure 'cannot be combined' --list
 check_failure 'cannot be combined' --migrate-blocks
-echo 'filters=({icmp_enabled=true;icmp_type=8;});' >"$work/config"
+echo 'filters=({icmp_enabled=true;icmp_type=3;});' >"$work/config"
 check_failure 'matches both families'
 echo 'filters=({icmp_enabled=true;icmp_code=0;},{action=0;block_time=0;});' >"$work/config"
 check_failure 'no preceding unrestricted ICMP'
@@ -98,7 +98,7 @@ filters=(
 );
 CONFIG
 "$loader" -a -c "$work/config" >"$work/log" 2>&1
-grep -Fq "Filter #2 (allow_time > 0) has no preceding rate-limit DROP rule." "$work/log"
+grep -Fq "Filter #2 (allow_time > 0) has no preceding rate-limit DROP for at least one protocol/address family." "$work/log"
 check_absent "QUIC_UDP_PORTS"
 check_absent "WG_UDP_PORTS"
 
@@ -111,6 +111,32 @@ filters=(
 );
 CONFIG
 "$loader" -a -c "$work/config" >"$work/log" 2>&1
-grep -Fq "Filter #1 (and 2 other cached ALLOW rule(s), allow_time > 0) have no preceding rate-limit DROP rule." "$work/log"
-grep -Fq "Filter #1 (TCP) and Filter #2 (UDP) allow both cached TCP and UDP on QUIC_UDP_PORTS (port 443)" "$work/log"
+grep -Fq "Filter #1 (and 2 other cached ALLOW rule(s), allow_time > 0) have no preceding rate-limit DROP for at least one protocol/address family." "$work/log"
+grep -Fq "Filter #1 (TCP) and Filter #2 (UDP) allow TCP with caching and UDP on QUIC_UDP_PORTS (port 443)" "$work/log"
 grep -Fq "Filter #3 allows UDP on WG_UDP_PORTS (port 51820)" "$work/log"
+
+# Diagnostics use surviving branches, just like trust publication.
+check_rules() {
+    echo "interface=(\"lo\"); $1" >"$work/config"
+    "$loader" -a -c "$work/config" >"$work/log" 2>&1 || { cat "$work/log" >&2; exit 1; }
+}
+check_rules 'ip_drop_ranges=("2001:db8::/64"); filters=(
+    {action=1;src_ip="192.0.2.10";src_ip6="2001:db8::10";icmp_enabled=true;icmp_type=8;},
+    {action=1;icmp_enabled=true;icmp_type=8;});'
+grep -Fq "reachable only on IPv4" "$work/log"
+check_rules 'filters=({action=1;icmp_enabled=true;},{action=1;src_ip="192.0.2.1";},
+    {action=0;src_ip="0.0.0.0/0";block_time=0;},{action=0;src_ip6="::/0";block_time=0;});'
+check_absent "unmatched traffic defaults"
+check_rules 'filters=({action=0;src_ip6="::/0";tcp_enabled=true;ip_pps=1;},
+    {action=1;tcp_enabled=true;max_len=60;allow_time=30;});'
+grep -Fq "no preceding rate-limit DROP" "$work/log"
+check_rules 'filters=({action=0;udp_enabled=true;ip_pps=1;},
+    {action=1;src_ip="0.0.0.0/0";tcp_enabled=true;allow_time=30;});'
+grep -Fq "no preceding rate-limit DROP" "$work/log"
+echo 'interface=("lo");filters=({action=1;icmp_enabled=true;allow_time=30;});' >"$work/config"
+check_failure 'only applies to TCP/UDP'
+check_absent "no preceding rate-limit DROP"
+echo 'interface=("lo");filters=({action=1;tcp_enabled=true;max_ttl=0;allow_time=30;},
+    {action=0;tcp_enabled=true;ip_pps=2;});' >"$work/config"
+check_failure 'zero TTL'
+check_absent "rate DROP may be skipped"

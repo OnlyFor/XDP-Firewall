@@ -305,25 +305,25 @@ static void test_cache_rate_warning(void)
     drop->ip_bps = -1;
 #if ALLOW_CACHE_MAX_FLOW_PPS > 0
     allow->flow_pps = ALLOW_CACHE_MAX_FLOW_PPS + 1;
-    warn_cache_rate_conflicts(&cfg); // ALLOW itself always exceeds the cache limit
+    assert(audit_config(&cfg) == 1); // Only the ALLOW itself exceeds the cache limit
     allow->flow_pps = -1;
 #endif
 #if defined(ENABLE_IPV6) && defined(ALLOW_SINGLE_IP_V4_V6)
-    drop->ip.dst_ip = "192.0.2.1";
-    allow->ip.dst_ip6 = "2001:db8::1";
-    warn_cache_rate_conflicts(&cfg); // different address families
-    drop->ip.dst_ip = NULL;
-    allow->ip.dst_ip6 = NULL;
+    drop->ip.src_ip = "192.0.2.1";
+    allow->ip.src_ip6 = "2001:db8::1";
+    assert(!audit_config(&cfg)); // different address families
+    drop->ip.src_ip = NULL;
+    allow->ip.src_ip6 = NULL;
 #endif
     drop->enabled = 0;
-    warn_cache_rate_conflicts(&cfg);
+    assert(!audit_config(&cfg));
     assert(!fflush(stderr));
     rewind(log);
     char line[512];
     int saw_default_pass_info = 0;
     while (fgets(line, sizeof(line), log))
     {
-        assert(strstr(line, "[WARNING]") == NULL);
+        assert(!strstr(line, "rate DROP may be skipped"));
         if (strstr(line, "without a trailing catch-all DROP"))
             saw_default_pass_info = 1;
     }
@@ -2047,6 +2047,10 @@ static void test_drop_range_audit(void)
     assert(audit_drop_range(&cfg, "203.0.113.0/24") == 1);
 #ifdef ENABLE_IPV6
     assert(audit_drop_range(&cfg, "2001:db8:2::1/128") == 1);
+    cfg.filters[0].ip.max_len = 60;
+    assert(!audit_drop_range(&cfg, "2001:db8:2::1/128"));
+    assert(audit_drop_range(&cfg, "203.0.113.0/24") == 1);
+    cfg.filters[0].ip.max_len = -1;
 #endif
 
     // Full audit_config() also catches /0 and my_ips/my_ip6s coverage in ip_drop_ranges.

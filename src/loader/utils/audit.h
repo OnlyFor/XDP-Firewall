@@ -8,9 +8,6 @@ typedef void (*audit_log_fn)(const config__t *cfg, int is_warn, const char *msg)
 // Pass NULL to restore the default stderr sink used by --audit and CLI tools.
 void audit_set_logger(audit_log_fn fn);
 
-// Emit a warning through the active audit logger (or stderr if unset).
-void audit_emit_warning(const config__t *cfg, const char *fmt, ...);
-
 /**
  * Performs read-only static diagnostics on parsed configuration and filter rules.
  * Emits [WARNING] and [INFO] lines to the configured sink for dead rules, my_ips/my_ip6s

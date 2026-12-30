@@ -357,50 +357,7 @@ int rule_exceeds_cache_limits(const filter_rule_cfg_t *f)
     return cache_flow_over_limit(f->flow_pps > 0 ? f->flow_pps : 0, f->flow_bps > 0 ? f->flow_bps : 0) ||
            cache_ip_over_limit(f->ip_pps > 0 ? f->ip_pps : 0, f->ip_bps > 0 ? f->ip_bps : 0);
 }
-
-static int cache_candidates(const filter_rule_cfg_t *f)
-{
-    if (!f->set || !f->enabled || rule_exceeds_cache_limits(f)) return 0;
-
-    enum { TCP4 = 1, UDP4 = 2, TCP6 = 4, UDP6 = 8 };
-    int family = filter_ip_version(f);
-    int mask = family == 4 ? TCP4 | UDP4 : family == 6 ? TCP6 | UDP6 : TCP4 | UDP4 | TCP6 | UDP6;
-    if (f->tcp.enabled == 1) return mask & (TCP4 | TCP6);
-    if (f->udp.enabled == 1) return mask & (UDP4 | UDP6);
-    return f->icmp.enabled == 1 ? 0 : mask;
-}
 #endif
-
-// Check the complete candidate, including unsaved CLI edits. Address and
-// port overlap is deliberately left to the operator.
-int warn_cache_rate_conflicts(const config__t *cfg)
-{
-    int warnings = 0;
-#ifdef ENABLE_ALLOW_CACHE
-    int protocols = 0;
-    for (int i = 0; i < cfg->filters_cnt; i++)
-    {
-        const filter_rule_cfg_t *f = &cfg->filters[i];
-        if (f->action == 1 && f->allow_time > 0) protocols |= cache_candidates(f);
-    }
-    if (!protocols) return 0;
-    for (int i = 0; i < cfg->filters_cnt; i++)
-    {
-        const filter_rule_cfg_t *f = &cfg->filters[i];
-        if (f->action != 0 || !(protocols & cache_candidates(f))) continue;
-        if (f->flow_pps < 0 && f->flow_bps < 0 && f->ip_pps < 0 && f->ip_bps < 0) continue;
-        warnings++;
-        audit_emit_warning(cfg, "Filter #%d rate DROP may be skipped on cache hits if it overlaps a cached ALLOW. "
-                "Keep source exemptions first. For other traffic, put DROP before ALLOW and lower the relevant "
-                "nonzero cache limit or disable caching on that ALLOW. Cache limits (0 = off): flow_pps=%lld flow_bps=%lld ip_pps=%lld ip_bps=%lld.",
-                i + 1, (long long)ALLOW_CACHE_MAX_FLOW_PPS, (long long)ALLOW_CACHE_MAX_FLOW_BPS,
-                (long long)ALLOW_CACHE_MAX_IP_PPS, (long long)ALLOW_CACHE_MAX_IP_BPS);
-    }
-#else
-    (void)cfg;
-#endif
-    return warnings;
-}
 
 /**
  * Read the config file and stores values in config structure.
