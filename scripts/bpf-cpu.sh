@@ -83,32 +83,6 @@ script_dir = sys.argv[2]
 ncpus = os.cpu_count() or 1
 clk_tck = os.sysconf(os.sysconf_names["SC_CLK_TCK"])
 
-# Built-in fallback matching src/common/reasons.h XDP_REASON_TABLE (index 1..N)
-# for installed copies under /usr/share/xdpfw/scripts/ when BTF omits enum xdp_reason.
-DEFAULT_REASONS = [
-    "ALLOW_CACHE", "ALLOW_OUTBOUND", "ALLOW_OUTBOUND_UNCONN", "ALLOW_FILTER",
-    "ALLOW_ARP", "ALLOW_NDP", "PASS_TCP_ORPHAN_ACK", "PASS_CLOSED_PORT",
-    "PASS_DEFAULT_TCP", "PASS_DEFAULT_UDP", "PASS_DEFAULT_ICMP",
-    "DROP_BLOCK_MAP", "DROP_IP_RANGE",
-    "DROP_L2_MALFORMED", "DROP_L2_PROTO", "DROP_ARP_INVALID", "DROP_ARP_FILTER",
-    "DROP_L3_NOT_MY_IP", "DROP_L3_MCAST_BCAST", "DROP_L3_MALFORMED", "DROP_L3_FRAG", "DROP_L3_PROTO",
-    "DROP_ICMP4_INVALID", "DROP_NDP_INVALID", "DROP_NDP_FILTER", "DROP_ICMP6_INVALID",
-    "DROP_ICMP_IP_RL", "DROP_ICMP_ECHO_RL", "DROP_ICMP_ERR_RL",
-    "DROP_TCP_MALFORMED", "DROP_TCP_PORT0", "DROP_TCP_JUNK_PORT", "DROP_TCP_MCAST_DST",
-    "DROP_TCP_SYN_COMBO", "DROP_TCP_SYNACK_REF", "DROP_TCP_BAD_SYN", "DROP_TCP_SYN_DATA",
-    "DROP_TCP_SYN_IP_SOFT", "DROP_TCP_SYN_IP_RL", "DROP_TCP_SYN_GLOBAL_RL",
-    "DROP_TCP_NULL_SCAN", "DROP_TCP_STEALTH", "DROP_TCP_BAD_FLAGS", "DROP_TCP_BAD_CWR",
-    "DROP_TCP_NO_SOCK",
-    "DROP_UDP_MALFORMED", "DROP_UDP_MCAST_DST", "DROP_UDP_PORT0", "DROP_UDP_V6_ZCSUM",
-    "DROP_UDP_AMP_SPORT", "DROP_UDP_JUNK_PORT", "DROP_UDP_QUIC_INVALID",
-    "DROP_UDP_QUIC_GLOBAL_RL", "DROP_UDP_QUIC_IP_SOFT", "DROP_UDP_QUIC_IP_RL",
-    "DROP_UDP_WG_INVALID", "DROP_UDP_UNCONN_PORT", "DROP_UDP_UNCONN_SOFT",
-    "DROP_UDP_UNCONN_HARD", "DROP_UDP_UNCONN_HARD_FAILED",
-    "DROP_FILTER", "DROP_FILTER_SHIELDED", "DROP_PORT_SCAN", "DROP_POLICY_SWITCH",
-    "DROP_FILTER_BLOCK_FAILED", "DROP_PORT_SCAN_FAILED",
-    "DROP_ABUSE_STRIKE", "DROP_ABUSE_STRIKE_FAILED",
-]
-
 
 def run_bpftool_json(args):
     try:
@@ -241,8 +215,7 @@ def load_reason_names(btf_id):
                     return {idx + 1: f"XDP_REASON_{name}" for idx, name in enumerate(names)}
         except Exception:
             pass
-    # 4. Final fallback: built-in table matching this release.
-    return {idx + 1: f"XDP_REASON_{name}" for idx, name in enumerate(DEFAULT_REASONS)}
+    return {}
 
 
 def extract_cnt_from_cpu_val(val, max_cnt):

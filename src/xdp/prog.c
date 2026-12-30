@@ -862,6 +862,9 @@ int xdpfw_sockops(struct bpf_sock_ops *skops)
 }
 #endif
 
+// Retain enum xdp_reason in BPF BTF for runtime diagnostics (0 runtime overhead).
+enum xdp_reason xdp_reason_btf_anchor SEC(".bss") __attribute__((used));
+
 char _license[] SEC("license") = "GPL";
 
 __uint(xsk_prog_version, XDP_DISPATCHER_VERSION) SEC(XDP_METADATA_SECTION);
