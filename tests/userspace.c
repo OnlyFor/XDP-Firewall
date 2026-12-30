@@ -2064,6 +2064,41 @@ static void test_stats_runtime_and_rollup(void)
     assert(read(jfd, buf, sizeof(buf) - 1) > 0);
     assert(!STATS_FILTER_TOP_N || strstr(buf, " top_allow=#2:1\n"));
 
+    // Failed appends must not commit a missing rule snapshot or consume GC events.
+    mock_busy++;
+    stats_rollup_add_subnet_bans(1, 0, 1);
+    assert(stats_rollup_flush(jfd, 3, -1, 4, possible_cpus, 0, 0, 1) < 0); // ENOTDIR
+    mock_filter_stats[MAX_FILTERS + 1].allow++;
+    assert(!stats_rollup_flush(dfd, 3, 5, 4, possible_cpus, 0, 0, 1));
+    memset(buf, 0, sizeof(buf));
+    assert(read(jfd, buf, sizeof(buf) - 1) > 0);
+    assert(strstr(buf, " subnet_bans=1 subnet_error=1 ") && strstr(buf, " ban_busy=1 "));
+    assert(!STATS_FILTER_TOP_N || strstr(buf, " top_allow=#2:1\n"));
+
+    // A quiet pre-reload flush can still recover a missing rule baseline.
+    mock_busy++;
+    assert(!stats_rollup_flush(dfd, 3, -1, 4, possible_cpus, 0, 0, 1));
+    assert(read(jfd, buf, sizeof(buf)) > 0);
+    mock_filter_stats[MAX_FILTERS + 1].allow += 10;
+    assert(!stats_rollup_flush(dfd, 3, 5, 4, possible_cpus, 0, 0, 1));
+    assert(read(jfd, buf, sizeof(buf)) == 0);
+    mock_filter_stats[MAX_FILTERS + 1].allow++;
+    mock_pass_bytes++;
+    assert(!stats_rollup_flush(dfd, 3, 5, 4, possible_cpus, 0, 0, 1));
+    memset(buf, 0, sizeof(buf));
+    assert(read(jfd, buf, sizeof(buf) - 1) > 0);
+    assert(!STATS_FILTER_TOP_N || strstr(buf, " top_allow=#2:1\n"));
+
+    // Retrying an initial stats failure must not reset independent GC accounting.
+    assert(stats_rollup_init(-1, 5, 4, possible_cpus) < 0);
+    stats_rollup_set_ranges_active(7);
+    stats_rollup_add_subnet_bans(3, 0, 0);
+    assert(!stats_rollup_flush(dfd, 3, 5, 4, possible_cpus, 0, 0, 0));
+    memset(buf, 0, sizeof(buf));
+    assert(read(jfd, buf, sizeof(buf) - 1) > 0);
+    assert(strstr(buf, " ranges_active=7 subnet_bans=3 ") && strstr(buf, " pass=0 drop=0 "));
+    stats_rollup_set_ranges_active(0);
+
     // Fill every list with wide counters and check the last rule and newline survive.
     for (int r = 1; r < XDP_REASON_MAX; r++)
         mock_reason_delta[r] = UINT64_MAX - 10000;

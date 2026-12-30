@@ -983,14 +983,20 @@ int stats_rollup_flush(int state_dir, int map_stats, int map_filter_stats, int m
                        u64 active_bans, u64 ban_capacity, int force)
 {
     if (state_dir < 0 || map_stats < 0 || cpus < 1) return 0;
-    if (!rollup_initialized)
-        return stats_rollup_init(map_stats, map_filter_stats, map_policy, cpus);
 
     stats_snapshot_t cur;
     if (read_rollup_snapshot(map_stats, map_filter_stats, map_policy, cpus, &cur) != 0)
         return -1;
 
     u64 now_ms = get_monotonic_ms();
+    if (!rollup_initialized)
+    {
+        // Retry only the map baseline. GC may already have recorded independent events.
+        rollup_base = cur;
+        rollup_base_ms = now_ms;
+        rollup_initialized = 1;
+        force = 1; // Flush pending GC events now, outside the next timed window.
+    }
     u64 dur_s = (now_ms >= rollup_base_ms) ? ((now_ms - rollup_base_ms) / 1000ULL) : 0;
 
     u64 d_cnt[XDP_REASON_MAX] = {0};
@@ -1019,7 +1025,12 @@ int stats_rollup_flush(int state_dir, int map_stats, int map_filter_stats, int m
     u64 v6_drop = counter_delta_reset(cur.v6_drop, rollup_base.v6_drop);
     if (!dur_s && (!force || !(d_pass || d_drop || d_pb || d_db || v4_pass || v4_drop ||
                                v6_pass || v6_drop || has_events)))
+    {
+        // An empty forced window still provides a valid starting point for rule deltas.
+        if (force && !rollup_base.has_filter && cur.has_filter)
+            rollup_base = cur;
         return 0;
+    }
 
     // Same "[YY-MM-DD HH:MM:SS]" local-time prefix as the main log so stats.log lines grep/merge alike.
     char ts[24];
