@@ -514,6 +514,13 @@ static void check_side_maps(policy_maps_t *m, int published)
     assert(bpf_map_lookup_elem(m->ranges, &key, &range) == (published ? -ENOENT : 0));
 }
 
+static enum cfg_save_result fail_rename(const char *path, cfg_save_staged_t *staged)
+{
+    // Remove only the staged file to force the actual rename to fail.
+    assert(!unlink(staged->temp));
+    return commit_cli_cfg(path, staged);
+}
+
 static void check_family_trust(struct xdp_program *prog, policy_maps_t *m)
 {
     static config__t cfg;
@@ -540,7 +547,82 @@ static void check_family_trust(struct xdp_program *prog, policy_maps_t *m)
     assert(!update_pinned_filters(&cfg));
     assert(!bpf_map_lookup_elem(m->trusted[0], &k4, &val) && val == 1);
     assert(bpf_map_lookup_elem(m->trusted[1], &k6, &val) == -ENOENT);
+
+    // The old bank contains an ephemeral rule that is absent from disk.
+    char path[] = "/tmp/xdpfw-trust-XXXXXX";
+    int file = mkstemp(path);
+    assert(file >= 0);
+    close(file);
+    u32 gen, restored;
+    assert(!bpf_map_lookup_elem(m->policy, &(u32){0}, &gen));
+    drop->set = 1;
+    allow->ip.max_len = 74;
+    assert(publish_cli_filters_impl(path, 1, &cfg, 1, prepare_cli_cfg, fail_rename));
+    assert(!unlink(path));
+    assert(!bpf_map_lookup_elem(m->policy, &(u32){0}, &restored) && restored == gen + 2);
+    assert(!bpf_map_lookup_elem(m->trusted[0], &k4, &val) && val == 1);
+    assert(bpf_map_lookup_elem(m->trusted[1], &k6, &val) == -ENOENT);
+
+    // A writer can disappear before commit or rollback. Even a no-op publication
+    // must reconcile the live tries without advancing the policy generation.
+    pid_t writer = fork();
+    assert(writer >= 0);
+    if (!writer)
+    {
+        trust_update_t pending = {0};
+        assert(!stage_trust(m->trusted, &cfg, NULL, &pending));
+        _exit(0);
+    }
+    int status;
+    assert(waitpid(writer, &status, 0) == writer && WIFEXITED(status) && !WEXITSTATUS(status));
+    assert(!bpf_map_lookup_elem(m->trusted[1], &k6, &val) && val == 1);
+    drop->set = 0;
+    allow->ip.max_len = 73;
+    assert(!update_pinned_filters(&cfg));
+    assert(!bpf_map_lookup_elem(m->policy, &(u32){0}, &gen) && gen == restored);
+    assert(!bpf_map_lookup_elem(m->trusted[0], &k4, &val) && val == 1);
+    assert(bpf_map_lookup_elem(m->trusted[1], &k6, &val) == -ENOENT);
     cli_prog = NULL;
+}
+
+static void check_full_trust(policy_maps_t *m)
+{
+    static config__t cfg;
+    set_cfg_defaults(&cfg);
+    cfg.filters_cnt = MAX_FILTERS;
+    u8 live[MAX_FILTERS];
+    memset(live, RULE_V4 | RULE_V6, sizeof(live));
+    trust_update_t trust = {0};
+    for (int pass = 0; pass < 2; pass++)
+    {
+        for (int i = 0; i < MAX_FILTERS; i++)
+        {
+            filter_rule_cfg_t *f = &cfg.filters[i];
+            set_filter_defaults(f);
+            f->set = 1;
+            char ip[INET6_ADDRSTRLEN];
+            struct in_addr a = {.s_addr = htonl(0x0a000001 + pass * MAX_FILTERS + i)};
+            assert(inet_ntop(AF_INET, &a, ip, sizeof(ip)));
+            f->ip.src_ip = strdup(ip);
+            snprintf(ip, sizeof(ip), "2001:db8:%x::%x", pass, i + 1);
+            f->ip.src_ip6 = strdup(ip);
+            assert(f->ip.src_ip && f->ip.src_ip6);
+        }
+        assert(!stage_trust(m->trusted, &cfg, live, &trust));
+        assert(!finish_trust(&trust, pass)); // Roll back a completely disjoint replacement.
+    }
+    for (int i = 0; i < MAX_FILTERS; i++)
+    {
+        lpm_trie_key_t k4 = {.prefix_len = 32, .data = htonl(0x0a000001 + i)};
+        lpm_trie_key6_t k6 = {.prefix_len = 128};
+        char ip[INET6_ADDRSTRLEN];
+        snprintf(ip, sizeof(ip), "2001:db8:0::%x", i + 1);
+        assert(inet_pton(AF_INET6, ip, k6.data) == 1);
+        u8 val;
+        assert(!bpf_map_lookup_elem(m->trusted[0], &k4, &val) && val == 1);
+        assert(!bpf_map_lookup_elem(m->trusted[1], &k6, &val) && val == 1);
+    }
+    free_cfg(&cfg);
 }
 
 static void check_rollback(const char *path)
@@ -643,6 +725,21 @@ static void check_rollback(const char *path)
     // Tightening must not publish a lower threshold if score reset failed.
     next.abuse_profile = 2;
     assert(!apply_policy(&m, &next, &next));
+    // The loader's old config does not contain this live-only deny override.
+    lpm_trie_key_t child_key = {.prefix_len = 32, .data = inet_addr("192.0.2.9")};
+    u8 trust_val;
+    assert(!bpf_map_update_elem(m.trusted[0], &child_key, &(u8){0}, BPF_ANY));
+    struct bpf_get_fd_by_id_opts rd = {.sz = sizeof(rd), .open_flags = BPF_F_RDONLY};
+    int original6 = m.trusted[1];
+    m.trusted[1] = bpf_map_get_fd_by_id_opts(map_id(original6), &rd);
+    assert(m.trusted[1] >= 0);
+    config__t both = next;
+    both.filters[0].ip.src_ip = "192.0.2.9";
+    both.filters[0].ip.src_ip6 = "2001:db8::9";
+    assert(apply_policy(&m, &both, &next) == RELOAD_ROLLED_BACK);
+    assert(!bpf_map_lookup_elem(m.trusted[0], &child_key, &trust_val) && !trust_val);
+    close(m.trusted[1]);
+    m.trusted[1] = original6;
     config__t strict = next;
     strict.abuse_profile = 3;
     u32 peer = inet_addr("192.0.2.9");
@@ -658,6 +755,7 @@ static void check_rollback(const char *path)
     strict.filters[0].ip.max_ttl = 64;
     assert(apply_policy(&m, &strict, &next) == RELOAD_ROLLED_BACK);
     assert(!bpf_map_lookup_elem(m.policy, &(u32){0}, &gen) && gen == before_gen + 2);
+    assert(!bpf_map_lookup_elem(m.trusted[0], &child_key, &trust_val) && !trust_val);
     close(m.abuse[0]);
     m.abuse[0] = writable;
     abuse_cfg_t live;
@@ -720,6 +818,7 @@ static void check_rollback(const char *path)
     }
 #endif
     check_family_trust(prog, &m);
+    check_full_trust(&m);
     xdp_program__close(prog);
     free_cfg(&next);
     free_cfg(&old);
