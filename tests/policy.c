@@ -623,13 +623,20 @@ static void check_rollback(const char *path)
     struct bpf_get_fd_by_id_opts ro = {.sz = sizeof(ro), .open_flags = BPF_F_RDONLY};
     m.abuse[0] = bpf_map_get_fd_by_id_opts(map_id(writable), &ro);
     assert(m.abuse[0] >= 0);
+    // Force a bank flip before the late failure. The failed generation must stay retired.
+    u32 before_gen, gen;
+    assert(!bpf_map_lookup_elem(m.policy, &(u32){0}, &before_gen));
+    strict.filters[0].ip.max_ttl = 64;
     assert(apply_policy(&m, &strict, &next) == RELOAD_ROLLED_BACK);
+    assert(!bpf_map_lookup_elem(m.policy, &(u32){0}, &gen) && gen == before_gen + 2);
     close(m.abuse[0]);
     m.abuse[0] = writable;
     abuse_cfg_t live;
     assert(!bpf_map_lookup_elem(m.abuse_cfg, &(u32){0}, &live) && live.threshold == 10);
     assert(!bpf_map_lookup_elem(writable, &peer, &after) && after.tally == 9);
+    strict.filters[0].ip.max_ttl = 65;
     assert(!apply_policy(&m, &strict, &next));
+    assert(!bpf_map_lookup_elem(m.policy, &(u32){0}, &gen) && gen == before_gen + 3);
     assert(!bpf_map_lookup_elem(m.abuse_cfg, &(u32){0}, &live) && live.threshold == 6);
     assert(!bpf_map_lookup_elem(writable, &peer, &after));
     assert(after.ban_hist == before.ban_hist && !after.tally && !after.expire);

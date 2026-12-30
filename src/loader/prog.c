@@ -790,7 +790,10 @@ failed:
         if (filters_committed)
         {
             u32 zero = 0;
-            err |= bpf_map_update_elem(m->policy, &zero, &update.generation, BPF_ANY) != 0;
+            // Return to the original bank without recycling the failed policy's cache generation.
+            u32 restored = update.generation + 2;
+            if (bpf_map_update_elem(m->policy, &zero, &restored, BPF_ANY)) err = 1;
+            else stats_filter_rollback(update.generation);
         }
 #endif
 #ifdef ENABLE_IP_RANGE_DROP

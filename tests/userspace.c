@@ -1880,6 +1880,15 @@ static void test_stats_runtime_and_rollup(void)
     assert(strstr(buf, " allows=OUTBOUND_UNCONN:7,FILTER_ALLOW:3 passes=TCP_ORPHAN_ACK:2 drops=TCP_JUNK_PORT:5"));
     assert(STATS_FILTER_TOP_N ? strstr(buf, " top_drop=#8:3\n") != NULL : !strstr(buf, " top_drop="));
     assert(strstr(buf, " policy_generation=0 ban_busy=1 ban_full=2 ban_error=3 ban_cancelled=4 logs_dropped=5 "));
+    // Rollback reselects the same bank without recounting its history.
+    stats_filter_rollback(generation);
+    mock_filter_drop++;
+    generation += 2;
+    mock_filter_stats[7].drop++;
+    assert(!stats_rollup_flush(dfd, 3, 5, 4, possible_cpus, 0, 0, 1));
+    memset(buf, 0, sizeof(buf));
+    assert(read(jfd, buf, sizeof(buf) - 1) > 0);
+    assert(!STATS_FILTER_TOP_N || strstr(buf, " top_drop=#8:1\n"));
     // A new bank starts at zero, even for the same rule index.
     generation++;
     mock_filter_stats[MAX_FILTERS + 7].drop = 9;
@@ -1887,7 +1896,7 @@ static void test_stats_runtime_and_rollup(void)
     assert(!stats_rollup_flush(dfd, 3, 5, 4, possible_cpus, 0, 0, 1));
     memset(buf, 0, sizeof(buf));
     assert(read(jfd, buf, sizeof(buf) - 1) > 0);
-    assert(strstr(buf, " policy_generation=1 ban_busy=0 ban_full=0 ban_error=0 ban_cancelled=0 logs_dropped=1"));
+    assert(strstr(buf, " policy_generation=3 ban_busy=0 ban_full=0 ban_error=0 ban_cancelled=0 logs_dropped=1"));
     assert(STATS_FILTER_TOP_N ? strstr(buf, " top_drop=#8:9\n") != NULL : !strstr(buf, " top_drop="));
     assert(!strstr(buf, " allows=") && !strstr(buf, " passes="));
     mock_reason_delta[XDP_REASON_PASS_CLOSED_PORT] = 1;

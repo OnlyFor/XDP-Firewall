@@ -51,6 +51,13 @@ static int rollup_initialized = 0;
 static u64 rollup_base_ms = 0;
 static stats_snapshot_t rollup_base = {0};
 
+// The restored bank retains its counters. Only carry baselines for that exact policy.
+void stats_filter_rollback(u32 previous)
+{
+    if (last_sample.has_filter && last_sample.filter_gen == previous) last_sample.filter_gen += 2;
+    if (rollup_base.has_filter && rollup_base.filter_gen == previous) rollup_base.filter_gen += 2;
+}
+
 void stats_set_runtime(const stats_runtime_t *rt)
 {
     if (rt) stats_runtime = *rt;

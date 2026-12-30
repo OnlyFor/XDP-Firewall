@@ -11,5 +11,5 @@ set -- -I"$tmp" -Isrc -O2 -DXDPFW_MEM_TIER=1
 "$cc" "$@" -g -target bpf -mcpu="${BPF_CPU:-v4}" -c src/xdp/prog.c -o "$tmp/prog.o"
 "$cc" "$@" -DPOLICY_LOCK_PATH=\""$tmp/writer.lock"\" -ffunction-sections -Wl,--gc-sections tests/policy.c \
     src/loader/utils/config.c src/loader/utils/helpers.c src/loader/utils/xdp.c \
-    src/loader/utils/logging.c src/loader/utils/audit.c src/loader/utils/blocks.c -lxdp -lbpf -lconfig -lelf -lz -o "$tmp/policy"
+    src/loader/utils/stats.c src/loader/utils/logging.c src/loader/utils/audit.c src/loader/utils/blocks.c -lxdp -lbpf -lconfig -lelf -lz -o "$tmp/policy"
 "$tmp/policy" "$tmp/prog.o"
