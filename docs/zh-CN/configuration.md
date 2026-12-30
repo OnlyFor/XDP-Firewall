@@ -93,7 +93,7 @@ XDP Firewall 采用两层配置：
 
 #### ICMP 选项
 
-ICMPv4 与 ICMPv6 按数值共用 `icmp_type` 与 `icmp_code`（例如 `type 3` 在 IPv4 为目的不可达、在 IPv6 为超时）。开启 `ALLOW_SINGLE_IP_V4_V6` 时，请使用 `dst_ip` / `dst_ip6` 将 IPv4 与 IPv6 规则分开编写。
+ICMPv4 与 ICMPv6 按数值共用 `icmp_type` 与 `icmp_code`（例如 `type 3` 在 IPv4 为目的不可达、在 IPv6 为超时）。开启 `ALLOW_SINGLE_IP_V4_V6` 时，请使用 `dst_ip` / `dst_ip6` 将 IPv4 与 IPv6 规则分开编写。`icmp_type`/`icmp_code` 的预过滤可达性校验受匹配地址族及对应的 `ENABLE_ARP_FILTER`（IPv4）/ `ENABLE_NDP_FILTER`（IPv6）开关约束。
 
 | 字段 | 类型 | 默认值 | 说明 |
 | ---- | ---- | ------- | ----------- |
@@ -194,7 +194,7 @@ filters = (
 * **XDP 挂载模式自动回退**：默认先试 `DRV/native`，失败自动回退 `SKB/generic` 并通过 `log_msg()` 记录真实 errno；卸载时严格按每张网卡实际记录的模式执行。
 * **IPv6 `fe80::` 自动补全**：`my_ip6s` 非空且有空位时自动补入目标网卡的链路本地地址（不参与手填地址匹配校验）。
 * **封禁表自适应 GC**：启动首次扫描延迟按恢复占用率分级（`<80%` 为 `60s`、`80%` 为 `5s`、`90%` 为 `1s`、`95%` 立即扫描）；运行期单轮内分批间隔为 `100ms`（常态）或 `50ms`（高压），轮间休眠在 `<80%` 时为 `60s`、`>=80%` 时为 `1s`（高压时 GC 出错退避 `5s`，空闲时仍为 `60s`，压力回落带 5% 迟滞，阈值 `75%`/`85%`/`90%`）。
-* **死规则自动剪枝**：发布时自动跳过 Stage 1/5/6 不可达或被前序规则完全遮蔽的规则，日志与 `[STATS]` 保留原始规则编号。
+* **死规则自动剪枝**：发布时自动跳过 Stage 1/4/5/6 不可达或被前序规则完全遮蔽的规则，日志与 `[STATS]` 保留原始规则编号。
 * **日志样式、采样节流与自动轮转重开**：
   * `[STATS]` 按 `STATS_FILTER_TOP_N`（默认 `8`）降序内联展开 `FILTER_ALLOW[#i:N]` / `FILTER_DROP[#i:N]`，超出 `STATS_FILTER_TOP_N` 时末尾追加 `,+N` 表示省略条数（缓冲区大小编译期按比例自动派生；规则翻代自动清零非活跃 `map_filter_stats` bank 统计）。
   * 事件日志采用 64 KiB 缓冲按 `stdout_update_time` 批量刷盘，正常停服前排空最多 4,096 条残余事件；`block_time = 0` 的 DROP 与普通 ALLOW 自动按每规则每秒最多 1 条采样防刷爆。

@@ -176,5 +176,5 @@
 | `FILTER_SHIELDED` | Stage 7 `block_time > 0` 规则在出站临时端口上命中带出站护盾的源（仅丢包不封禁）。 |
 | `FILTER_BLOCK_FAILED` | Stage 7 DROP 规则尝试写入封禁失败（写锁忙或表满）。 |
 | `PORT_SCAN` / `PORT_SCAN_FAILED` | 跨协议 `PORT_SCAN` 升级封禁；`PORT_SCAN_FAILED` 不仅统计封禁写入失败，也涵盖 250 ms 退避期内（当前扫描窗口有效时）再次命中的丢包及并发达阈值竞态，未必每次都重新执行写表。按单判决守恒口径，触发封禁的最后一包计入此处而非单规则 `FILTER_DROP`。 |
-| `ABUSE_STRIKE` / `ABUSE_STRIKE_FAILED` | 综合 `map_abuse` 异常积分升级封禁（自动封禁日志记录实际应用的阶梯时长）；`ABUSE_STRIKE_FAILED` 涵盖封禁写入失败、退避期内（当前积分窗口有效时至少 250 ms、小于 251 ms）再次命中的丢包以及 CAS 竞态发现其他核已达阈值的情况——它统计的是丢包数，而非 Map 写入失败次数。 |
+| `ABUSE_STRIKE` / `ABUSE_STRIKE_FAILED` | 综合 `map_abuse` 异常积分升级封禁（自动封禁日志记录实际应用的阶梯时长与低 16 位真实积分，不含内部重试标志）；达标后因护盾复核被拒绝的重试会交回原判决且**不计入** `ABUSE_STRIKE_FAILED`，而封禁写入失败、退避期内（当前积分窗口有效时至少 250 ms、小于 251 ms）再次命中的丢包及 CAS 竞态发现其他核已达阈值的情况均计入此处——它统计的是丢包数，而非 Map 写入失败次数。 |
 | `POLICY_SWITCH` | 规则扫描中途遇到 `map_policy` 原子翻代，安全丢弃以避免混用两代规则。 |

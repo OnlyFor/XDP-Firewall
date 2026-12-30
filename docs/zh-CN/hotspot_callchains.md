@@ -4,11 +4,11 @@
 
 单包判决见[报文流转图](packet_flow.md)。本文从共享函数沿调用方反查到 [prog.c](../../src/xdp/prog.c)。例如 `install_auto_block ← ban_source4 ← block_src4_with_log ← abuse_ban4 ← abuse_drop` 与 `install_auto_block ← ban_source4 ← handle_filter_drop` 共用写表函数，日志约定却不同。
 
-在 [xdp](../../src/xdp/) 与 [common](../../src/common/) 中共有 **193 个不同函数名**（按书写位置统计直接调用、宏体调用与 `bpf_loop` 回调引用，包含互斥与未启用分支，排除注释、声明、定义、外部函数及宏展开副本，并将两套读写原语实现按同名合并）。本文把源码引用至少三处的函数称为热点，实际运行时频率需另行实测。
+在 [xdp](../../src/xdp/) 与 [common](../../src/common/) 中共有 **195 个不同函数名**（按书写位置统计直接调用、宏体调用与 `bpf_loop` 回调引用，包含互斥与未启用分支，排除注释、声明、定义、外部函数及宏展开副本，并将两套读写原语实现按同名合并）。本文把源码引用至少三处的函数称为热点，实际运行时频率需另行实测。
 
 | 引用次数 | ≥3 | 2 | 1 | 0 |
 |---|---:|---:|---:|---:|
-| 函数数 | 45 | 59 | 79 | 10 |
+| 函数数 | 44 | 61 | 80 | 10 |
 
 这一分布反映的是 BPF 数据面的工程分层，而不是随手拆分或死代码堆积：
 
@@ -61,16 +61,16 @@ CLI 临时网段（完整事务）→ edit_pinned_range → pinned_ranges  │
                                 └── 否则 → (叠加候选静态配置) → project_tx → mark_ranges
 ```
 
-六处 `abuse_drop` 传主机字节序端口。第 30 位（`ABUSE_IGNORE_INBOUND` → `BAN_IGNORE_INBOUND`）仅忽略入站护盾并尊重活跃出站护盾，第 31 位（`ABUSE_IGNORE_SHIELD` → `BAN_IGNORE_SHIELD`）忽略两类护盾。XDP 计分包装函数通过 `ABUSE_XDP_SCORE_MASK` 仅保留低 16 位权重与第 16 位 SYN 类别（类别 2 仅由 `sock_ops` 直接传入）。两个阶段仍排除不可封源。
+六处 `abuse_drop` 传主机字节序端口。`weight_and_kind` 按位打包：位 0–15 存权重、位 16 存 XDP SYN 类别、位 17 存 `sock_ops` 空连类别、位 20 存 `ABUSE_IGNORE_SHIELD`（`BAN_IGNORE_SHIELD << 20`）、位 23 存 `ABUSE_IGNORE_INBOUND`（`BAN_IGNORE_INBOUND << 20`）。XDP 计分包装函数通过 `ABUSE_XDP_SCORE_MASK` 保留权重、SYN 类别与两种护盾标志，排除仅由 `sock_ops` 直接传入的空连类别。两个阶段仍排除不可封源。
 
 | 入口 | 权重 | `is_syn` | `shield_mode` | 返回 0 后的处理 |
 |---|---:|---:|---:|---|
 | `prefilter.h` · `prefilter_tcp_junk` / `prefilter_udp_junk` | 3 | 0 | 1 (`IN`) | 保留 SYN 选项或载荷、QUIC、WG 原丢弃原因 |
-| `stage7.h` · `check_allow_guards`（排空待封） | 0 | 0 | 2 (`ALL`) | 检查待封记录后继续守卫 |
+| `stage7.h` · `check_allow_guards`（排空待封） | 0 | 0 | 2 (`ALL`) | Mode 2 允许进入排空，但最终重试仍受已保存的达标护盾等级约束 |
 | `stage7.h` · `check_allow_guards`（孤儿 TCP） | 2 | 0 | 1 (`IN`) | 非临时端口孤儿包记 `DROP_TCP_NO_SOCK` |
 | `stage7.h` · `check_allow_guards`（监听 SYN） | 2 | 1 | 0 (`DEF`) | 监听端口 SYN 继续放行，不缓存 |
 
-* **位打包积分与滑动窗口**：`abuse_strike_update` 将总分、待退半连接分、待退空连分依次存入 `tally` 的位 0–15、16–31、32–47（位 48–63 保留），并与半连接/空连退分共用 64 位 CAS；窗口内新增有效正权重积分且累计未达阈值时，若剩余期限不足半个窗口，通过独立 CAS 将 `expire` 延长至 `now + window / 2`（零权重排空不创建也不延长窗口，冷却拒绝、退分与已达阈值重试不触发滑动延期）。
+* **位打包积分、达标护盾标志与滑动窗口**：`abuse_strike_update` 将总分、待退半连接分、待退空连分及最近一次正权重事件的封禁标志依次存入 `tally` 的位 0–15、16–31、32–47 与 48–55（位 56–63 保留），并与正权重计分共用单次 64 位 CAS；半连接与空连退分均保留高位标志（因此总积分为 0 时 `tally` 未必整体为零）。已达标重试不会覆盖原护盾等级，若重试被护盾拒绝则直接返回 0 且不推进 `retry_left_ms` 退避时间。窗口内新增有效正权重积分且累计未达阈值时，若剩余期限不足半个窗口，通过独立 CAS 将 `expire` 延长至 `now + window / 2`（零权重排空不创建也不延长窗口，冷却拒绝、退分与已达阈值重试不触发滑动延期）。
 * **阶梯历史（`ban_hist`）**：独立的 32 位 `ban_hist`（位 0–3 存 `next_level`、位 4–31 存绝对 10 分钟刻度 `end_tick`）保存按源维护的自动封禁阶梯历史，由 `block_src4/6_with_log` 内的 `ban_escalate_commit` 以 32 位原子交换写入、`ban_escalate_compute` 读取。
 * **IPv6 `/64` 前缀跟踪（`ENABLE_IPV6_PREFIX64_TRACKING`）**：默认开启时，`map_abuse6`、`map_port_scan6`、`map_syn_rl6` 与 `map_icmp_rl6` 使用 8 字节 `ipv6_track_key_t` 键，直接零拷贝复用 `src_ip6` 前 8 字节查表（全部 8 组验证器组合 0 B 额外 BPF 栈开销）；注释该宏则四张表整体回退为 16 字节 `u128`。
 * **计分类别、档位与重试**：类别 0 无冷却，类别 1 冷却 3 秒，类别 2 从 `abuse_empty_conn_impl` 直入（+2、冷却 2 秒、忽略护盾）。balanced 默认 60 秒内 10 分、基础封禁 1800 秒（`get_abuse_cfg` 优先读 `map_abuse_cfg2`，失败回落编译值）。已满分的空连关闭仍可再次撤销入站有效期与 UDP ID。XDP 写封禁失败重试通过窗口相对剩余毫秒数（`retry_left_ms`）控制至少 250 ms、小于 251 ms 的退避（记 `DROP_ABUSE_STRIKE_FAILED`）。`ABUSE_STRIKE` 新封或已覆盖时，若有 `ban_hist` 则清零 `expire` 并原子清零 `tally`（仅无 `ban_hist` 时删除条目）。退分只扣对应待退字段和总分，默认上限 2，显式源 ALLOW 退空连分上限 65535。
@@ -153,7 +153,7 @@ CLI 临时网段（完整事务）→ edit_pinned_range → pinned_ranges  │
 
 #### 编译器屏障（`barrier_var`）与生命周期控制
 
-在 `ENABLE_FILTERS` 内，Stage 7 在规则循环外部为 `l4_meta` 与 `rule.bank` 放置了六处 `barrier_var()` 源码位置（另加上入口处受 `ENABLE_ALLOW_CACHE || ENABLE_OUTBOUND_BYPASS` 控制的 `tcph`/`udph` 两处指针屏障，Stage 7 全部源码位置共 8 处；在其余功能保持默认开启时，按互斥循环条件编译后单一构建在默认 `USE_BPF_FOR` 下保留 6 处、`bpf_loop`［`ENABLE_FILTERS && USE_NEW_LOOP && !USE_BPF_FOR`］下保留 7 处、普通有限循环下保留 5 处；`src/xdp/` 全部源码位置共 16 处：主入口前置处理 4 处、`prefilter.h` 2 处、Stage 7 主流程 8 处、共享自动封禁慢路径 `block.h` 2 处）。`barrier_var()` 纯属编译器层面约束——不提供 CPU 内存序、互斥或原子性保证，且均位于规则循环外部，不产生逐规则屏障开销：
+在 `ENABLE_FILTERS` 内，Stage 7 在规则循环外部为 `l4_meta` 与 `rule.bank` 放置了六处 `barrier_var()` 源码位置（另加上入口处受 `ENABLE_ALLOW_CACHE || ENABLE_OUTBOUND_BYPASS` 控制的 `tcph`/`udph` 两处指针屏障，Stage 7 全部源码位置共 8 处；在其余功能保持默认开启时，按互斥循环条件编译后单一构建在默认 `USE_BPF_FOR` 下保留 6 处、`bpf_loop`［`ENABLE_FILTERS && USE_NEW_LOOP && !USE_BPF_FOR`］下保留 7 处、普通有限循环下保留 5 处；`src/xdp/` 全部源码位置共 17 处：主入口前置处理 4 处、`prefilter.h` 2 处、Stage 7 主流程 8 处、`block.h` 3 处——其中 2 处位于共享自动封禁慢路径，另 1 处为受 `ENABLE_ABUSE_STRIKES` 控制的 `abuse_strike_update()` 计分 CAS 循环前的 `barrier_var(old)`）。`barrier_var()` 纯属编译器层面约束——不提供 CPU 内存序、互斥或原子性保证，且均位于规则循环外部，不产生逐规则屏障开销：
 
 | 位置 | 对象 | 目的 |
 |---|---|---|
@@ -246,7 +246,6 @@ CLI 临时网段（完整事务）→ edit_pinned_range → pinned_ranges  │
 | `is_non_blockable_src6` | [block.h](../../src/xdp/utils/block.h) | 5 | `xdpfw_sockops`<br>`block_src6_with_log`<br>`abuse_score6`<br>`scan_drop`<br>`handle_filter_drop` |
 | `is_trusted_src4` | [block.h](../../src/xdp/utils/block.h) | 6 | `prefilter_icmp4`<br>`block_src4_with_log`<br>`abuse_score4`<br>`abuse_empty_conn_impl`<br>`port_scan_strike4`<br>`handle_filter_drop` |
 | `is_trusted_src6` | [block.h](../../src/xdp/utils/block.h) | 5 | `prefilter_icmp6`<br>`abuse_score6`<br>`abuse_empty_conn_impl`<br>`port_scan_strike6`<br>`handle_filter_drop` |
-| `is_peer_ban_shielded` | [block.h](../../src/xdp/utils/block.h) | 4 | `block_src4_with_log`<br>`block_src6_with_log`<br>`abuse_score4`<br>`abuse_score6` |
 | `block_src_with_log_ex` | [block.h](../../src/xdp/utils/block.h) | 7 | `junk_block_src`<br>`udp_junk_block_src`<br>`prefilter_icmp4`<br>`prefilter_icmp6`<br>`scan_drop`<br>`check_handshake_rl`<br>`finish_outbound_udp_unconn_defer` |
 | `get_scanner_block_time` | [block.h](../../src/xdp/utils/block.h) | 3 | `junk_block_src`<br>`udp_junk_block_src`<br>`scan_drop` |
 | `junk_block_src` | [block.h](../../src/xdp/utils/block.h) | 8 | `prefilter_tcp_junk` (×8) |
@@ -260,7 +259,7 @@ CLI 临时网段（完整事务）→ edit_pinned_range → pinned_ranges  │
 | `is_my_ip6` | [helpers.h](../../src/xdp/utils/helpers.h) | 4 | `xdp_prog_eval`<br>`is_non_blockable_src6`<br>`prefilter_ndp`<br>`prefilter_icmp6` |
 | `policy_generation` | [helpers.h](../../src/xdp/utils/helpers.h) | 6 | `xdp_prog_eval` (×3)<br>`allow_valid`<br>`check_cached_tuple`<br>`touch_inbound_shield` |
 | `allow_valid_gen` | [helpers.h](../../src/xdp/utils/helpers.h) | 3 | `allow_valid`<br>`tcp_grant_matches_gen`<br>`check_cached_tuple` |
-| `outbound_shield_valid` | [helpers.h](../../src/xdp/utils/helpers.h) | 4 | `is_peer_ban_shielded`<br>`shield_valid`<br>`has_outbound_ip_shield` (×2) |
+| `outbound_shield_valid` | [helpers.h](../../src/xdp/utils/helpers.h) | 5 | `is_peer_ban_shielded`<br>`abuse_shield_overrides`<br>`shield_valid`<br>`has_outbound_ip_shield` (×2) |
 | `shield_valid` | [helpers.h](../../src/xdp/utils/helpers.h) | 3 | `is_peer_ban_shielded`<br>`has_allow_ip_shield` (×2) |
 | `revoke_udp_admission` | [helpers.h](../../src/xdp/utils/helpers.h) | 4 | `revoke_banned_peer` (×2)<br>`abuse_empty_conn_impl` (×2) |
 | `cache_request` | [inbound.h](../../src/xdp/utils/inbound.h) | 4 | `xdp_prog_eval` (×2)<br>`retire_syn_allow_cache` (×2) |
@@ -297,6 +296,7 @@ CLI 临时网段（完整事务）→ edit_pinned_range → pinned_ranges  │
 | `sockops_handle_peer` | [prog.c](../../src/xdp/prog.c) | 2 | `xdpfw_sockops` (×2) |
 | `sockops_had_real_exchange` | [prog.c](../../src/xdp/prog.c) | 2 | `sockops_handle_peer` (×2) |
 | `install_auto_block` | [block.h](../../src/xdp/utils/block.h) | 2 | `ban_source4`<br>`ban_source6` |
+| `is_peer_ban_shielded` | [block.h](../../src/xdp/utils/block.h) | 2 | `block_src4_with_log`<br>`block_src6_with_log` |
 | `is_trusted_src6_inline` | [block.h](../../src/xdp/utils/block.h) | 2 | `is_trusted_src6`<br>`block_src6_with_log` |
 | `ban_source4` | [block.h](../../src/xdp/utils/block.h) | 2 | `block_src4_with_log`<br>`handle_filter_drop` |
 | `ban_source6` | [block.h](../../src/xdp/utils/block.h) | 2 | `block_src6_with_log`<br>`handle_filter_drop` |
@@ -310,13 +310,14 @@ CLI 临时网段（完整事务）→ edit_pinned_range → pinned_ranges  │
 | `pack_ban_addrs4` | [block.h](../../src/xdp/utils/block.h) | 2 | `block_src_with_log_ex`<br>`abuse_drop` |
 | `pack_ban_reason4` | [block.h](../../src/xdp/utils/block.h) | 2 | `block_src_with_log_ex`<br>`abuse_ban4` |
 | `pack_ban_reason6` | [block.h](../../src/xdp/utils/block.h) | 2 | `block_src_with_log_ex`<br>`abuse_ban6` |
-| `abuse_shield_flags` | [block.h](../../src/xdp/utils/block.h) | 2 | `abuse_score4`<br>`abuse_score6` |
 | `abuse_ban_finish` | [block.h](../../src/xdp/utils/block.h) | 2 | `abuse_ban4`<br>`abuse_ban6` |
+| `abuse_ban_packet` | [block.h](../../src/xdp/utils/block.h) | 2 | `abuse_ban4`<br>`abuse_ban6` |
 | `abuse_refund_syn_impl` | [block.h](../../src/xdp/utils/block.h) | 2 | `sockops_handle_peer` (×2) |
 | `abuse_empty_conn_impl` | [block.h](../../src/xdp/utils/block.h) | 2 | `sockops_handle_peer` (×2) |
 | `record_log_drop` | [helpers.h](../../src/xdp/utils/helpers.h) | 2 | `emit_auto_ban_log`<br>`log_filter_msg` |
 | `is_arp_filter_enabled` | [helpers.h](../../src/xdp/utils/helpers.h) | 2 | `xdp_prog_eval`<br>`prefilter_arp` |
 | `xdp_store_rel_u64` | [helpers.h](../../src/xdp/utils/helpers.h) | 2 | `touch_inbound_shield`<br>`rl_window_bump_with_history` |
+| `inbound_shield_valid` | [helpers.h](../../src/xdp/utils/helpers.h) | 2 | `shield_valid`<br>`abuse_shield_overrides` |
 | `classify_orphan_tcp` | [inbound.h](../../src/xdp/utils/inbound.h) | 2 | `classify_inbound_tcp`<br>`check_allow_guards` |
 | `classify_inbound_tcp` | [inbound.h](../../src/xdp/utils/inbound.h) | 2 | `lookup_inbound_tcp4`<br>`lookup_inbound_tcp6` |
 | `check_cached_tuple` | [inbound.h](../../src/xdp/utils/inbound.h) | 2 | `allow_cache_check4`<br>`allow_cache_check6` |
@@ -367,6 +368,7 @@ CLI 临时网段（完整事务）→ edit_pinned_range → pinned_ranges  │
 | `abuse_ban4` | [block.h](../../src/xdp/utils/block.h) | 1 | `abuse_drop` |
 | `abuse_score6` | [block.h](../../src/xdp/utils/block.h) | 1 | `abuse_drop` |
 | `abuse_ban6` | [block.h](../../src/xdp/utils/block.h) | 1 | `abuse_drop` |
+| `abuse_shield_overrides` | [block.h](../../src/xdp/utils/block.h) | 1 | `abuse_strike_update` |
 | `sockops_refund_active` | [block.h](../../src/xdp/utils/block.h) | 1 | `check_allow_guards` |
 | `abuse_pending_ban` | [block.h](../../src/xdp/utils/block.h) | 1 | `check_allow_guards` |
 | `check_ip_range_drop` | [helpers.c](../../src/xdp/utils/helpers.c) | 1 | `prefilter_block_map` |
@@ -376,7 +378,7 @@ CLI 临时网段（完整事务）→ edit_pinned_range → pinned_ranges  │
 | `lpm4_lookup_u64` | [helpers.h](../../src/xdp/utils/helpers.h) | 1 | `check_ip_range_drop` |
 | `lpm6_lookup_u8` | [helpers.h](../../src/xdp/utils/helpers.h) | 1 | `is_trusted_src6_inline` |
 | `lpm6_lookup_u64` | [helpers.h](../../src/xdp/utils/helpers.h) | 1 | `check_ip6_range_drop` |
-| `allow_valid` | [helpers.h](../../src/xdp/utils/helpers.h) | 1 | `shield_valid` |
+| `allow_valid` | [helpers.h](../../src/xdp/utils/helpers.h) | 1 | `inbound_shield_valid` |
 | `has_outbound_ip_shield` | [helpers.h](../../src/xdp/utils/helpers.h) | 1 | `handle_filter_drop` |
 | `has_allow_ip_shield` | [helpers.h](../../src/xdp/utils/helpers.h) | 1 | `check_handshake_rl` |
 | `lookup_inbound_tcp4` | [inbound.h](../../src/xdp/utils/inbound.h) | 1 | `lookup_inbound_tcp` |

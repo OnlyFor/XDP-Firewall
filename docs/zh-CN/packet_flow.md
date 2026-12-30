@@ -447,7 +447,7 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 
 [prog.c](../../src/xdp/prog.c) · [stage7.h](../../src/xdp/utils/stage7.h) · [block.h](../../src/xdp/utils/block.h)
 
-命中显式源 ALLOW 时，先尝试退清空连分并在纯 SYN 上淘汰有效旧缓存，随后跳过其余守卫；普通路径则在通过握手限速后才淘汰旧缓存（IPv6 下 `map_syn_rl6` 通过 `ENABLE_IPV6_PREFIX64_TRACKING` 默认按 `/64` 前缀索引）。单源握手速率超过 40 PPS 时尝试触发封禁（若受护盾保护或属于不可封禁源，则退回软限速原因；封禁写入失败仍记硬限速原因），超过 200 PPS 时则忽略双盾并在写表失败时请求撤盾。末尾的待封检查会排空跨协议任一仍有效且已满阈值的异常积分记录。
+命中显式源 ALLOW 时，先尝试退清空连分并在纯 SYN 上淘汰有效旧缓存，随后跳过其余守卫；普通路径则在通过握手限速后才淘汰旧缓存（IPv6 下 `map_syn_rl6` 通过 `ENABLE_IPV6_PREFIX64_TRACKING` 默认按 `/64` 前缀索引）。单源握手速率超过 40 PPS 时尝试触发封禁（若受护盾保护或属于不可封禁源，则退回软限速原因；封禁写入失败仍记硬限速原因），超过 200 PPS 时则忽略双盾并在写表失败时请求撤盾。末尾的待封检查会排空跨协议任一仍有效且已满阈值的异常积分记录，并遵循当初达标时保存的护盾等级。
 
 ```text
 [Stage 7.5A: check_allow_guards()]
@@ -469,7 +469,7 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 ├── (#if ENABLE_ALLOW_CACHE && ENABLE_TCP_INBOUND_SOCK_CHECK) if (is_pure_syn) ──► retire_syn_allow_cache()
 │
 └── if (ENABLE_ABUSE_EMPTY_CONN && abuse_pending_ban())   /* 判断总积分已达阈值（含 sock_ops 空连或前次写封禁失败待重试） */
-      └── if (abuse_drop(..., weight=0, is_syn=0, shield_mode=2)) ──► XDP_DROP [DROP_ABUSE_STRIKE / DROP_ABUSE_STRIKE_FAILED]
+      └── if (abuse_drop(..., weight=0, is_syn=0, shield_mode=2)) /* Mode 2 允许进入排空，内部重试复核原始 flags */ ──► XDP_DROP [DROP_ABUSE_STRIKE / DROP_ABUSE_STRIKE_FAILED]
 ```
 
 ## Stage 7.5B · 入站套接字
@@ -572,7 +572,7 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 
 ### 异常积分与升级漏斗 · `abuse_drop`
 
-横跨 Stage 5（畸形 SYN / SYN+Data）、Stage 6（非法 QUIC / WG）与 Stage 7.5（统一排空所有总积分已达阈值的待封来源——无论由 `sock_ops` 空连触发还是其他路径写封禁失败后留存待重试——以及孤儿 TCP、监听 SYN）的 6 处调用点均汇聚于 `abuse_drop()`，且 `map_abuse6` 与 `map_port_scan6` 默认按 `/64` 前缀索引（`ENABLE_IPV6_PREFIX64_TRACKING`）。返回 0 时调用方保留原有判决；返回非零时由本路径接管丢弃原因（`DROP_ABUSE_STRIKE` 或 `DROP_ABUSE_STRIKE_FAILED`）。
+横跨 Stage 5（畸形 SYN / SYN+Data）、Stage 6（非法 QUIC / WG）与 Stage 7.5（统一排空所有总积分已达阈值的待封来源——无论由 `sock_ops` 空连触发还是其他路径写封禁失败后留存待重试——以及孤儿 TCP、监听 SYN）的 6 处调用点均汇聚于 `abuse_drop()`，且 `map_abuse6` 与 `map_port_scan6` 默认按 `/64` 前缀索引（`ENABLE_IPV6_PREFIX64_TRACKING`）。`abuse_strike_update()` 内部按固定顺序区分首次计分与已达标重试：入口护盾等级检查 → 查异常积分表 → 已达标时复核历史达标护盾等级 → 判断退避 → 经 `abuse_ban_packet()` 恢复原始标志并还原低 16 位真实积分 → 在 `block_src4/6_with_log()` 写表前再次复核护盾。返回 0 时调用方保留原有判决；返回非零时由本路径接管丢弃原因（`DROP_ABUSE_STRIKE` 或 `DROP_ABUSE_STRIKE_FAILED`）。
 
 ```text
 [异常积分漏斗] abuse_drop(stats, ..., weight, is_syn, shield_mode)
@@ -580,13 +580,17 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 │     ├── (v6 全局 BPF ABI) if (!src_ip6) ──► return 0
 │     ├── if (is_non_blockable_src4/6(src)) ──► return 0
 │     ├── (#ifdef ENABLE_FILTERS) if (is_trusted_src4/6(src)) ──► return 0
-│     ├── if (is_peer_ban_shielded(src, now, sflags)) ──► return 0（mode 0 双盾、1 仅出站、2 均忽略）
 │     └── abuse_strike_update()
-│           ├── 0  ──► 未达阈值（窗口内正权重计分且剩余不足半窗时，经独立 CAS 延至 now+win/2）
-│           ├── <0 ──► 退避中或并发已达阈值
-│           └── >0 ──► 累计达阈值（转入下方封禁）
+│           ├── overrides = abuse_shield_overrides(map, key, now)  （入口与重试共用一次护盾查询）
+│           ├── if (overrides && !(flags & overrides)) ──► return 0
+│           ├── 查询 map_abuse{,6}
+│           ├── 已达标重试：if (overrides && !(saved_flags & overrides)) ──► return 0（不推进退避）
+│           │     └── 退避期内 ──► return -1；否则 return ABUSE_RETRY | (saved_flags << 16) | score
+│           └── 未达阈值：正权重计分以单次 CAS 同步更新积分与标志（剩余不足半窗时延长 expire）
+│                 └── 0（未达阈值）/ -1（并发达阈值）/ score（首次达阈值）
 ├── if (rc > 0) ──► rc = abuse_ban4/6(addrs, now, ports_proto_len, rc)
 │     ├── (v6 全局 BPF ABI) if (!src_ip6 || !dst_ip6) ──► return -1
+│     ├── ports_proto_len = abuse_ban_packet(ports_proto_len, rc); score = (u16)rc（恢复原始 flags 与真实积分）
 │     ├── result = block_src4/6_with_log(..., XDP_REASON_DROP_ABUSE_STRIKE, get_abuse_cfg().block_time)
 │     └── abuse_ban_finish(map_abuse{,6}, src, result)
 │           ├── BLOCK_SHIELDED ──► return 0
@@ -604,7 +608,7 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 
 [prog.c](../../src/xdp/prog.c) · [block.h](../../src/xdp/utils/block.h)
 
-启用并挂载 `ENABLE_SOCKOPS` 后，被动建连会按开关订阅关闭事件并退还最多 2 分半连接分，主动建连则顺手预热出站护盾。连接关闭计分忽略入站/出站两类护盾，达到阈值时立即撤销入站授权但保留出站有效期，随后由后续到达 Stage 7.5A 且积分仍达标的报文真正写入封禁（期间可能因退分、窗口过期或更早判决而中止）。实现上，`remote_ip4` 与 `remote_ip6[3]` 通过固定偏移的 `volatile` 读取以避免编译器合并上下文字段访问；即使关闭 `ENABLE_IPV6`，`::ffff:a.b.c.d` 到 IPv4 的归一化路径仍保持启用（原生 IPv6 仍受 `ENABLE_IPV6` 控制）。
+启用并挂载 `ENABLE_SOCKOPS` 后，被动建连会按开关订阅关闭事件并退还最多 2 分半连接分（半连接与空连退分均保留 `tally` 高位标志元数据），主动建连则顺手预热出站护盾。连接关闭计分忽略入站/出站两类护盾，达到阈值时立即撤销入站授权但保留出站有效期，随后由后续到达 Stage 7.5A 且积分仍达标的报文真正写入封禁（期间可能因退分、窗口过期或更早判决而中止）。实现上，`remote_ip4` 与 `remote_ip6[3]` 通过固定偏移的 `volatile` 读取以避免编译器合并上下文字段访问；即使关闭 `ENABLE_IPV6`，`::ffff:a.b.c.d` 到 IPv4 的归一化路径仍保持启用（原生 IPv6 仍受 `ENABLE_IPV6` 控制）。
 
 ```text
 [sock_ops] xdpfw_sockops(skops)

@@ -4,11 +4,11 @@
 
 Use [packet flow](packet_flow.md) to follow one verdict. Here, start at a shared callee and trace each caller back to [prog.c](../src/xdp/prog.c). For example, `install_auto_block ← ban_source4 ← block_src4_with_log ← abuse_ban4 ← abuse_drop` and `install_auto_block ← ban_source4 ← handle_filter_drop` share a writer but have different logging contracts.
 
-There are **193 distinct function names** under [xdp](../src/xdp/) and [common](../src/common/). Count each direct call, macro-body call and `bpf_loop` callback reference once at its spelling, including mutually exclusive and disabled branches. Exclude comments, declarations, definitions, external helpers and macro expansion copies. Merge the two implementations of each acquire/release wrapper. “Hot” means at least three source references. Runtime frequency requires measurement.
+There are **195 distinct function names** under [xdp](../src/xdp/) and [common](../src/common/). Count each direct call, macro-body call and `bpf_loop` callback reference once at its spelling, including mutually exclusive and disabled branches. Exclude comments, declarations, definitions, external helpers and macro expansion copies. Merge the two implementations of each acquire/release wrapper. “Hot” means at least three source references. Runtime frequency requires measurement.
 
 | References | ≥3 | 2 | 1 | 0 |
 |---|---:|---:|---:|---:|
-| Functions | 45 | 59 | 79 | 10 |
+| Functions | 44 | 61 | 80 | 10 |
 
 Why the distribution looks like this:
 
@@ -61,16 +61,16 @@ Snapshot & recovery primitives:
                                 └── otherwise → (+ candidate static) → project_tx → mark_ranges
 ```
 
-The six `abuse_drop` sites pass host-order ports. Bit 30 (`ABUSE_IGNORE_INBOUND` → `BAN_IGNORE_INBOUND`) ignores inbound shields while respecting active outbound shields, and bit 31 (`ABUSE_IGNORE_SHIELD` → `BAN_IGNORE_SHIELD`) ignores both shields. The XDP score wrapper masks with `ABUSE_XDP_SCORE_MASK` to retain only the low 16-bit weight and bit 16 SYN kind (kind 2 is passed directly by `sock_ops`). Both phases still reject non-blockable sources.
+The six `abuse_drop` sites pass host-order ports. `weight_and_kind` packs weight in bits 0–15, XDP SYN kind in bit 16, `sock_ops` empty-close kind in bit 17, `ABUSE_IGNORE_SHIELD` (`BAN_IGNORE_SHIELD << 20`) in bit 20, and `ABUSE_IGNORE_INBOUND` (`BAN_IGNORE_INBOUND << 20`) in bit 23. `ABUSE_XDP_SCORE_MASK` retains the weight, SYN kind, and both shield flags while excluding the empty-close kind (passed directly by `sock_ops`). Both phases still reject non-blockable sources.
 
 | Site | Weight | `is_syn` | `shield_mode` | When the helper returns 0 |
 |---|---:|---:|---:|---|
 | `prefilter.h` · `prefilter_tcp_junk` / `prefilter_udp_junk` | 3 | 0 | 1 (`IN`) | Keep original SYN option/data, QUIC or WG drop |
-| `stage7.h` · `check_allow_guards` (pending ban) | 0 | 0 | 2 (`ALL`) | Continue guards after checking a pending ban |
+| `stage7.h` · `check_allow_guards` (pending ban) | 0 | 0 | 2 (`ALL`) | Mode 2 admits drain entry; retries still obey the saved threshold-reaching shield flags |
 | `stage7.h` · `check_allow_guards` (orphan TCP) | 2 | 0 | 1 (`IN`) | Drop non-ephemeral orphan as `DROP_TCP_NO_SOCK` |
 | `stage7.h` · `check_allow_guards` (listening SYN) | 2 | 1 | 0 (`DEF`) | Continue with a listening SYN, no cache |
 
-* **Bit-packed score & sliding expiry**: `abuse_strike_update` packs total, pending SYN, and pending empty points into `tally` bits 0–15, 16–31, and 32–47 (bits 48–63 reserved), updated with 64-bit CAS alongside SYN/empty refunds. On a positive in-window strike still below threshold with less than half a window remaining, an independent CAS slides `expire` to `now + window / 2` (zero-weight drains never open or slide a window; cooldown rejections, refunds, and saturated retries do not slide it).
+* **Bit-packed score, saved shield flags & sliding expiry**: `abuse_strike_update` packs total, pending SYN, pending empty points, and the last scoring event's ban flags into `tally` bits 0–15, 16–31, 32–47, and 48–55 (bits 56–63 reserved), updated with a single 64-bit CAS alongside positive strikes; SYN and empty-close refunds preserve the high flag bits (so `tally` need not be zero even when total points drop to 0). Saturated retries do not overwrite the saved shield flags, and a shield refusal on retry returns 0 without advancing `retry_left_ms`. On a positive in-window strike still below threshold with less than half a window remaining, an independent CAS slides `expire` to `now + window / 2` (zero-weight drains never open or slide a window; cooldown rejections, refunds, and saturated retries do not slide it).
 * **Escalation history (`ban_hist`)**: Independent 32-bit `ban_hist` (bits 0–3 `next_level`, bits 4–31 absolute 10-minute `end_tick`) stores per-source automatic ban escalation, updated via 32-bit atomic exchange in `ban_escalate_commit` and read by `ban_escalate_compute` inside `block_src4/6_with_log`.
 * **IPv6 `/64` prefix tracking (`ENABLE_IPV6_PREFIX64_TRACKING`)**: On by default, `map_abuse6`, `map_port_scan6`, `map_syn_rl6`, and `map_icmp_rl6` use 8-byte `ipv6_track_key_t` keys looked up zero-copy directly on bytes `0..7` of `src_ip6` (0 B extra BPF stack across all 8 verifier builds); commenting out the macro reverts all four maps to 16-byte `u128`.
 * **Strike kinds, profiles & retries**: Kind 0 has no cooldown; kind 1 uses 3 s; kind 2 enters directly from `abuse_empty_conn_impl` with +2 and 2 s, ignoring shields. Balanced defaults are 10 points in 60 s and a 1800 s base ban (`get_abuse_cfg` reads `map_abuse_cfg2` with compile-time fallback). Saturated empty closes can revoke inbound expiry and UDP ID again. Failed XDP ban retries track window-relative remaining milliseconds (`retry_left_ms`) for at least 250 ms and less than 251 ms backoff (`DROP_ABUSE_STRIKE_FAILED`). Applied or already-applied `ABUSE_STRIKE` bans atomically clear `tally` and zero `expire` when `ban_hist` is present (deleting the entry only when `ban_hist == 0`). Refunds reduce only the corresponding pending field and total, capped at 2 by default or 65535 for explicit source ALLOW empty refunds.
@@ -153,7 +153,7 @@ Bounded CAS attempts can finish without updating under contention. The two `xdp_
 
 #### Compiler barriers (`barrier_var`) and live-range control
 
-Within `ENABLE_FILTERS`, Stage 7 contains six `barrier_var()` source sites outside the rule loop for `l4_meta` and `rule.bank` (plus two entry pointer barriers on `tcph` and `udph` under `ENABLE_ALLOW_CACHE || ENABLE_OUTBOUND_BYPASS`, for 8 Stage 7 source sites total; with other features at defaults, mutually exclusive loop preprocessing retains 6 sites under default `USE_BPF_FOR`, 7 under `bpf_loop` [`ENABLE_FILTERS && USE_NEW_LOOP && !USE_BPF_FOR`], or 5 under plain bounded loops; `src/xdp/` has 16 source sites total: 4 pre-Stage 7 in `prog.c`, 2 in `prefilter.h`, 8 in Stage 7, and 2 in the shared auto-ban slow path `block.h`). `barrier_var()` is purely a compiler-level constraint—it provides no CPU memory ordering, mutual exclusion, or atomicity, and sits outside the rule loop so it adds no per-rule work:
+Within `ENABLE_FILTERS`, Stage 7 contains six `barrier_var()` source sites outside the rule loop for `l4_meta` and `rule.bank` (plus two entry pointer barriers on `tcph` and `udph` under `ENABLE_ALLOW_CACHE || ENABLE_OUTBOUND_BYPASS`, for 8 Stage 7 source sites total; with other features at defaults, mutually exclusive loop preprocessing retains 6 sites under default `USE_BPF_FOR`, 7 under `bpf_loop` [`ENABLE_FILTERS && USE_NEW_LOOP && !USE_BPF_FOR`], or 5 under plain bounded loops; `src/xdp/` has 17 source sites total: 4 pre-Stage 7 in `prog.c`, 2 in `prefilter.h`, 8 in Stage 7, and 3 in `block.h`—2 in the shared auto-ban slow path plus `barrier_var(old)` before the scoring CAS loop in `abuse_strike_update()` under `ENABLE_ABUSE_STRIKES`). `barrier_var()` is purely a compiler-level constraint—it provides no CPU memory ordering, mutual exclusion, or atomicity, and sits outside the rule loop so it adds no per-rule work:
 
 | Site | Variable | Purpose |
 |---|---|---|
@@ -246,7 +246,6 @@ Definition links locate each function. Uppercase callers are macros, including `
 | `is_non_blockable_src6` | [block.h](../src/xdp/utils/block.h) | 5 | `xdpfw_sockops`<br>`block_src6_with_log`<br>`abuse_score6`<br>`scan_drop`<br>`handle_filter_drop` |
 | `is_trusted_src4` | [block.h](../src/xdp/utils/block.h) | 6 | `prefilter_icmp4`<br>`block_src4_with_log`<br>`abuse_score4`<br>`abuse_empty_conn_impl`<br>`port_scan_strike4`<br>`handle_filter_drop` |
 | `is_trusted_src6` | [block.h](../src/xdp/utils/block.h) | 5 | `prefilter_icmp6`<br>`abuse_score6`<br>`abuse_empty_conn_impl`<br>`port_scan_strike6`<br>`handle_filter_drop` |
-| `is_peer_ban_shielded` | [block.h](../src/xdp/utils/block.h) | 4 | `block_src4_with_log`<br>`block_src6_with_log`<br>`abuse_score4`<br>`abuse_score6` |
 | `block_src_with_log_ex` | [block.h](../src/xdp/utils/block.h) | 7 | `junk_block_src`<br>`udp_junk_block_src`<br>`prefilter_icmp4`<br>`prefilter_icmp6`<br>`scan_drop`<br>`check_handshake_rl`<br>`finish_outbound_udp_unconn_defer` |
 | `get_scanner_block_time` | [block.h](../src/xdp/utils/block.h) | 3 | `junk_block_src`<br>`udp_junk_block_src`<br>`scan_drop` |
 | `junk_block_src` | [block.h](../src/xdp/utils/block.h) | 8 | `prefilter_tcp_junk` (×8) |
@@ -260,7 +259,7 @@ Definition links locate each function. Uppercase callers are macros, including `
 | `is_my_ip6` | [helpers.h](../src/xdp/utils/helpers.h) | 4 | `xdp_prog_eval`<br>`is_non_blockable_src6`<br>`prefilter_ndp`<br>`prefilter_icmp6` |
 | `policy_generation` | [helpers.h](../src/xdp/utils/helpers.h) | 6 | `xdp_prog_eval` (×3)<br>`allow_valid`<br>`check_cached_tuple`<br>`touch_inbound_shield` |
 | `allow_valid_gen` | [helpers.h](../src/xdp/utils/helpers.h) | 3 | `allow_valid`<br>`tcp_grant_matches_gen`<br>`check_cached_tuple` |
-| `outbound_shield_valid` | [helpers.h](../src/xdp/utils/helpers.h) | 4 | `is_peer_ban_shielded`<br>`shield_valid`<br>`has_outbound_ip_shield` (×2) |
+| `outbound_shield_valid` | [helpers.h](../src/xdp/utils/helpers.h) | 5 | `is_peer_ban_shielded`<br>`abuse_shield_overrides`<br>`shield_valid`<br>`has_outbound_ip_shield` (×2) |
 | `shield_valid` | [helpers.h](../src/xdp/utils/helpers.h) | 3 | `is_peer_ban_shielded`<br>`has_allow_ip_shield` (×2) |
 | `revoke_udp_admission` | [helpers.h](../src/xdp/utils/helpers.h) | 4 | `revoke_banned_peer` (×2)<br>`abuse_empty_conn_impl` (×2) |
 | `cache_request` | [inbound.h](../src/xdp/utils/inbound.h) | 4 | `xdp_prog_eval` (×2)<br>`retire_syn_allow_cache` (×2) |
@@ -297,6 +296,7 @@ Definition links locate each function. Uppercase callers are macros, including `
 | `sockops_handle_peer` | [prog.c](../src/xdp/prog.c) | 2 | `xdpfw_sockops` (×2) |
 | `sockops_had_real_exchange` | [prog.c](../src/xdp/prog.c) | 2 | `sockops_handle_peer` (×2) |
 | `install_auto_block` | [block.h](../src/xdp/utils/block.h) | 2 | `ban_source4`<br>`ban_source6` |
+| `is_peer_ban_shielded` | [block.h](../src/xdp/utils/block.h) | 2 | `block_src4_with_log`<br>`block_src6_with_log` |
 | `is_trusted_src6_inline` | [block.h](../src/xdp/utils/block.h) | 2 | `is_trusted_src6`<br>`block_src6_with_log` |
 | `ban_source4` | [block.h](../src/xdp/utils/block.h) | 2 | `block_src4_with_log`<br>`handle_filter_drop` |
 | `ban_source6` | [block.h](../src/xdp/utils/block.h) | 2 | `block_src6_with_log`<br>`handle_filter_drop` |
@@ -310,13 +310,14 @@ Definition links locate each function. Uppercase callers are macros, including `
 | `pack_ban_addrs4` | [block.h](../src/xdp/utils/block.h) | 2 | `block_src_with_log_ex`<br>`abuse_drop` |
 | `pack_ban_reason4` | [block.h](../src/xdp/utils/block.h) | 2 | `block_src_with_log_ex`<br>`abuse_ban4` |
 | `pack_ban_reason6` | [block.h](../src/xdp/utils/block.h) | 2 | `block_src_with_log_ex`<br>`abuse_ban6` |
-| `abuse_shield_flags` | [block.h](../src/xdp/utils/block.h) | 2 | `abuse_score4`<br>`abuse_score6` |
 | `abuse_ban_finish` | [block.h](../src/xdp/utils/block.h) | 2 | `abuse_ban4`<br>`abuse_ban6` |
+| `abuse_ban_packet` | [block.h](../src/xdp/utils/block.h) | 2 | `abuse_ban4`<br>`abuse_ban6` |
 | `abuse_refund_syn_impl` | [block.h](../src/xdp/utils/block.h) | 2 | `sockops_handle_peer` (×2) |
 | `abuse_empty_conn_impl` | [block.h](../src/xdp/utils/block.h) | 2 | `sockops_handle_peer` (×2) |
 | `record_log_drop` | [helpers.h](../src/xdp/utils/helpers.h) | 2 | `emit_auto_ban_log`<br>`log_filter_msg` |
 | `is_arp_filter_enabled` | [helpers.h](../src/xdp/utils/helpers.h) | 2 | `xdp_prog_eval`<br>`prefilter_arp` |
 | `xdp_store_rel_u64` | [helpers.h](../src/xdp/utils/helpers.h) | 2 | `touch_inbound_shield`<br>`rl_window_bump_with_history` |
+| `inbound_shield_valid` | [helpers.h](../src/xdp/utils/helpers.h) | 2 | `shield_valid`<br>`abuse_shield_overrides` |
 | `classify_orphan_tcp` | [inbound.h](../src/xdp/utils/inbound.h) | 2 | `classify_inbound_tcp`<br>`check_allow_guards` |
 | `classify_inbound_tcp` | [inbound.h](../src/xdp/utils/inbound.h) | 2 | `lookup_inbound_tcp4`<br>`lookup_inbound_tcp6` |
 | `check_cached_tuple` | [inbound.h](../src/xdp/utils/inbound.h) | 2 | `allow_cache_check4`<br>`allow_cache_check6` |
@@ -367,6 +368,7 @@ Definition links locate each function. Uppercase callers are macros, including `
 | `abuse_ban4` | [block.h](../src/xdp/utils/block.h) | 1 | `abuse_drop` |
 | `abuse_score6` | [block.h](../src/xdp/utils/block.h) | 1 | `abuse_drop` |
 | `abuse_ban6` | [block.h](../src/xdp/utils/block.h) | 1 | `abuse_drop` |
+| `abuse_shield_overrides` | [block.h](../src/xdp/utils/block.h) | 1 | `abuse_strike_update` |
 | `sockops_refund_active` | [block.h](../src/xdp/utils/block.h) | 1 | `check_allow_guards` |
 | `abuse_pending_ban` | [block.h](../src/xdp/utils/block.h) | 1 | `check_allow_guards` |
 | `check_ip_range_drop` | [helpers.c](../src/xdp/utils/helpers.c) | 1 | `prefilter_block_map` |
@@ -376,7 +378,7 @@ Definition links locate each function. Uppercase callers are macros, including `
 | `lpm4_lookup_u64` | [helpers.h](../src/xdp/utils/helpers.h) | 1 | `check_ip_range_drop` |
 | `lpm6_lookup_u8` | [helpers.h](../src/xdp/utils/helpers.h) | 1 | `is_trusted_src6_inline` |
 | `lpm6_lookup_u64` | [helpers.h](../src/xdp/utils/helpers.h) | 1 | `check_ip6_range_drop` |
-| `allow_valid` | [helpers.h](../src/xdp/utils/helpers.h) | 1 | `shield_valid` |
+| `allow_valid` | [helpers.h](../src/xdp/utils/helpers.h) | 1 | `inbound_shield_valid` |
 | `has_outbound_ip_shield` | [helpers.h](../src/xdp/utils/helpers.h) | 1 | `handle_filter_drop` |
 | `has_allow_ip_shield` | [helpers.h](../src/xdp/utils/helpers.h) | 1 | `check_handshake_rl` |
 | `lookup_inbound_tcp4` | [inbound.h](../src/xdp/utils/inbound.h) | 1 | `lookup_inbound_tcp` |

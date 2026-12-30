@@ -93,7 +93,7 @@ Set `tcp_enabled = true` to match TCP. Each flag accepts `true` (must be set) or
 
 #### ICMP Options
 
-ICMPv4 and ICMPv6 share numeric `icmp_type` and `icmp_code` filters (e.g. type `3` is Destination Unreachable in IPv4 and Time Exceeded in IPv6). With `ALLOW_SINGLE_IP_V4_V6`, split IPv4 and IPv6 rules using `dst_ip` / `dst_ip6`.
+ICMPv4 and ICMPv6 share numeric `icmp_type` and `icmp_code` filters (e.g. type `3` is Destination Unreachable in IPv4 and Time Exceeded in IPv6). With `ALLOW_SINGLE_IP_V4_V6`, split IPv4 and IPv6 rules using `dst_ip` / `dst_ip6`. Reachability checks for `icmp_type`/`icmp_code` depend on the matching address family and whether `ENABLE_ARP_FILTER` (IPv4) / `ENABLE_NDP_FILTER` (IPv6) are enabled.
 
 | Name | Type | Default | Description |
 | ---- | ---- | ------- | ----------- |
@@ -194,7 +194,7 @@ The `Makefile` reads `MemTotal` from `/proc/meminfo` on the build host and falls
 * **XDP attach fallback**: Tries `DRV/native` first and falls back automatically to `SKB/generic` (logging the native failure errno via `log_msg()`), remembering each interface's active mode for clean detach.
 * **IPv6 link-local auto-completion**: When `my_ip6s` is nonempty and has free slots, link-local `fe80::` addresses on target interfaces are automatically added (without counting toward manual-address validation).
 * **Adaptive ban GC**: Startup initial sweep delay scales by restored occupancy (`<80%`: `60s`, `80%`: `5s`, `90%`: `1s`, `95%`: immediate); at runtime, batches run every `100ms` (idle) or `50ms` (under pressure), and inter-round sleep is `60s` below `80%` or `1s` at `>=80%` (`5s` backoff on GC error under pressure, `60s` when idle, with 5% downward hysteresis at `75%`/`85%`/`90%`).
-* **Dead-rule auto-pruning**: Unreachable (Stage 1/5/6) or shadowed rules are skipped during bank publication while preserving original rule indices in logs and `[STATS]`.
+* **Dead-rule auto-pruning**: Unreachable (Stage 1/4/5/6) or shadowed rules are skipped during bank publication while preserving original rule indices in logs and `[STATS]`.
 * **Log styling, sampling & rotation**:
   * `[STATS]` expands top `STATS_FILTER_TOP_N` (default `8`) rules in descending hit order inline as `FILTER_ALLOW[#i:N]` / `FILTER_DROP[#i:N]`, appending `,+N` when more than `STATS_FILTER_TOP_N` rules match (buffer sizes scale automatically at compile time; inactive `map_filter_stats` bank is cleared on policy switch).
   * Event logs use a 64 KiB buffer flushed every `stdout_update_time` and drain up to 4,096 queued events before orderly shutdown; `block_time = 0` DROPs and ordinary ALLOWs auto-sample at most 1 event/sec/rule.

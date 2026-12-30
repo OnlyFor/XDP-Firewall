@@ -447,7 +447,7 @@ A positive `block_time` requests a source ban: non-blockable sources always skip
 
 [prog.c](../src/xdp/prog.c) · [stage7.h](../src/xdp/utils/stage7.h) · [block.h](../src/xdp/utils/block.h)
 
-An explicit source ALLOW attempts to refund pending empty-close points, retires any live cached tuple on pure SYN, and skips the remaining guards; on the ordinary path, stale tuples are retired only after handshake limits pass (under IPv6, `map_syn_rl6` keys by `/64` prefix by default via `ENABLE_IPV6_PREFIX64_TRACKING`). Above 40 PPS per source, shielded or non-blockable outcomes fall back to the soft drop reason while failed ban writes still report the hard reason; above 200 PPS, both shields are ignored and write failure requests shield revocation. Finally, the pending-ban drain checks any still-active saturated score across protocols.
+An explicit source ALLOW attempts to refund pending empty-close points, retires any live cached tuple on pure SYN, and skips the remaining guards; on the ordinary path, stale tuples are retired only after handshake limits pass (under IPv6, `map_syn_rl6` keys by `/64` prefix by default via `ENABLE_IPV6_PREFIX64_TRACKING`). Above 40 PPS per source, shielded or non-blockable outcomes fall back to the soft drop reason while failed ban writes still report the hard reason; above 200 PPS, both shields are ignored and write failure requests shield revocation. Finally, the pending-ban drain checks any still-active saturated score across protocols while honoring the shield flags saved when that score reached threshold.
 
 ```text
 [Stage 7.5A: check_allow_guards()]
@@ -469,7 +469,7 @@ An explicit source ALLOW attempts to refund pending empty-close points, retires 
 ├── (#if ENABLE_ALLOW_CACHE && ENABLE_TCP_INBOUND_SOCK_CHECK) if (is_pure_syn) ──► retire_syn_allow_cache()
 │
 └── if (ENABLE_ABUSE_EMPTY_CONN && abuse_pending_ban())   /* checks total score >= threshold (sock_ops or prior failed ban) */
-      └── if (abuse_drop(..., weight=0, is_syn=0, shield_mode=2)) ──► XDP_DROP [DROP_ABUSE_STRIKE / DROP_ABUSE_STRIKE_FAILED]
+      └── if (abuse_drop(..., weight=0, is_syn=0, shield_mode=2)) /* mode 2 admits drain; internal retry rechecks saved flags */ ──► XDP_DROP [DROP_ABUSE_STRIKE / DROP_ABUSE_STRIKE_FAILED]
 ```
 
 ## Stage 7.5B · Inbound sockets
@@ -572,7 +572,7 @@ Both `block_src{4,6}_with_log()` and Stage 7.4 `handle_filter_drop()` converge h
 
 ### Abuse Scoring & Escalation · `abuse_drop`
 
-Six call sites across Stage 5 (malformed SYN / SYN+Data), Stage 6 (invalid QUIC / WG), and Stage 7.5 (unified pending-ban drain for any source whose total score already reached threshold—whether armed by `sock_ops` empty closes or left saturated after a prior failed ban retry—plus orphan TCP and listening SYN) funnel through `abuse_drop()`, while `map_abuse6` and `map_port_scan6` key by `/64` prefix by default (`ENABLE_IPV6_PREFIX64_TRACKING`). A zero return tells the caller to keep its own verdict; a nonzero return owns the drop counter (`DROP_ABUSE_STRIKE` or `DROP_ABUSE_STRIKE_FAILED`).
+Six call sites across Stage 5 (malformed SYN / SYN+Data), Stage 6 (invalid QUIC / WG), and Stage 7.5 (unified pending-ban drain for any source whose total score already reached threshold—whether armed by `sock_ops` empty closes or left saturated after a prior failed ban retry—plus orphan TCP and listening SYN) funnel through `abuse_drop()`, while `map_abuse6` and `map_port_scan6` key by `/64` prefix by default (`ENABLE_IPV6_PREFIX64_TRACKING`). Scoring and retries follow one sequence inside `abuse_strike_update()`: entry shield-level check → abuse map lookup → on already-saturated retry, check saved threshold-reaching shield flags before backoff → restore saved flags via `abuse_ban_packet()` and low-16-bit real score → final shield recheck inside `block_src4/6_with_log()`. A zero return tells the caller to keep its own verdict; a nonzero return owns the drop counter (`DROP_ABUSE_STRIKE` or `DROP_ABUSE_STRIKE_FAILED`).
 
 ```text
 [Abuse Funnel] abuse_drop(stats, ..., weight, is_syn, shield_mode)
@@ -580,13 +580,17 @@ Six call sites across Stage 5 (malformed SYN / SYN+Data), Stage 6 (invalid QUIC 
 │     ├── (v6 global BPF ABI) if (!src_ip6) ──► return 0
 │     ├── if (is_non_blockable_src4/6(src)) ──► return 0
 │     ├── (#ifdef ENABLE_FILTERS) if (is_trusted_src4/6(src)) ──► return 0
-│     ├── if (is_peer_ban_shielded(src, now, sflags)) ──► return 0  (mode 0: both, 1: outbound only, 2: none)
 │     └── abuse_strike_update()
-│           ├── 0  ──► below threshold (positive in-window strike slides expire via CAS to now+win/2 if <win/2 left)
-│           ├── <0 ──► backoff or concurrent threshold
-│           └── >0 ──► score >= threshold (escalate below)
+│           ├── overrides = abuse_shield_overrides(map, key, now)  (one lookup for entry & retry)
+│           ├── if (overrides && !(flags & overrides)) ──► return 0
+│           ├── lookup map_abuse{,6}
+│           ├── saturated retry: if (overrides && !(saved_flags & overrides)) ──► return 0 (no backoff advance)
+│           │     └── backoff active ──► return -1; else return ABUSE_RETRY | (saved_flags << 16) | score
+│           └── below threshold: positive strike updates score + saved flags in one CAS (slides expire if <win/2 left)
+│                 └── 0 (below threshold) / -1 (concurrent threshold) / score (reached threshold)
 ├── if (rc > 0) ──► rc = abuse_ban4/6(addrs, now, ports_proto_len, rc)
 │     ├── (v6 global BPF ABI) if (!src_ip6 || !dst_ip6) ──► return -1
+│     ├── ports_proto_len = abuse_ban_packet(ports_proto_len, rc); score = (u16)rc  (restore saved flags & real score)
 │     ├── result = block_src4/6_with_log(..., XDP_REASON_DROP_ABUSE_STRIKE, get_abuse_cfg().block_time)
 │     └── abuse_ban_finish(map_abuse{,6}, src, result)
 │           ├── BLOCK_SHIELDED ──► return 0
@@ -604,7 +608,7 @@ Six call sites across Stage 5 (malformed SYN / SYN+Data), Stage 6 (invalid QUIC 
 
 [prog.c](../src/xdp/prog.c) · [block.h](../src/xdp/utils/block.h)
 
-With `ENABLE_SOCKOPS` and attachment, passive establishment requests close notifications for empty scoring and refunds up to two pending SYN points when enabled. Active establishment can warm the outbound shield. Close scoring ignores both shields. Threshold revocation leaves outbound expiry intact. A later eligible Stage 7.5A visit may install the ban. A refund, expiry or earlier verdict can intervene. `remote_ip4` and `remote_ip6[3]` are read via fixed-offset `volatile` loads so the compiler does not merge the two context accesses; the `::ffff:a.b.c.d` → IPv4 normalization path remains active even when `ENABLE_IPV6` is disabled (native IPv6 handling remains gated by `ENABLE_IPV6`).
+With `ENABLE_SOCKOPS` and attachment, passive establishment requests close notifications for empty scoring and refunds up to two pending SYN points when enabled (both SYN and empty-close refunds preserve the high flag metadata bits in `tally`). Active establishment can warm the outbound shield. Close scoring ignores both shields. Threshold revocation leaves outbound expiry intact. A later eligible Stage 7.5A visit may install the ban. A refund, expiry or earlier verdict can intervene. `remote_ip4` and `remote_ip6[3]` are read via fixed-offset `volatile` loads so the compiler does not merge the two context accesses; the `::ffff:a.b.c.d` → IPv4 normalization path remains active even when `ENABLE_IPV6` is disabled (native IPv6 handling remains gated by `ENABLE_IPV6`).
 
 ```text
 [sock_ops] xdpfw_sockops(skops)
