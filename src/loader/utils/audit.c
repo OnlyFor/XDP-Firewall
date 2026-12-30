@@ -1382,28 +1382,21 @@ static int icmp6_can_reach_scan(int type, int code)
 }
 #endif
 
-static int icmp_family_dead(const filter_rule_cfg_t *f, int v6)
+enum { RULE_V4 = 1, RULE_V6 = 2 };
+
+static u8 rule_families(const filter_rule_cfg_t *f)
 {
-    if (f->icmp.enabled != 1 || (f->icmp.type < 0 && f->icmp.code < 0))
-        return 0;
-    if (!v6)
-    {
-#ifdef ENABLE_ARP_FILTER
-        return !icmp4_can_reach_scan(f->icmp.type, f->icmp.code);
-#else
-        return 0;
+    int family = filter_ip_version(f);
+    u8 mask = family == 6 ? 0 : RULE_V4;
+#ifdef ENABLE_IPV6
+    if (family != 4) mask |= RULE_V6;
 #endif
-    }
-#if defined(ENABLE_NDP_FILTER) && defined(ENABLE_IPV6)
-    return !icmp6_can_reach_scan(f->icmp.type, f->icmp.code);
-#else
-    return 0;
-#endif
+    return mask;
 }
 
 // Only reject predicates that cannot reach the rule scan. An unset flag
 // (-1) is a wildcard, and a range starting at zero can include valid ports.
-static const char *prefilter_rejection(const filter_rule_cfg_t *f)
+static const char *prefilter_rejection(const filter_rule_cfg_t *f, u8 *families)
 {
     if (f->ip.max_ttl == 0) return "Stage 1 rejects zero TTL or Hop Limit";
 #ifdef ENABLE_TCP_JUNK_FILTER
@@ -1433,18 +1426,16 @@ static const char *prefilter_rejection(const filter_rule_cfg_t *f)
 #endif
     if (f->icmp.enabled == 1 && (f->icmp.type >= 0 || f->icmp.code >= 0))
     {
-        int fam = filter_ip_version(f);
-        int v4_ok = (fam != 6) && !icmp_family_dead(f, 0);
-        int v6_ok = 0;
-#ifdef ENABLE_IPV6
-        v6_ok = (fam != 4) && !icmp_family_dead(f, 1);
-#endif
-        if (!v4_ok && !v6_ok)
-        {
 #if defined(ENABLE_NDP_FILTER) && defined(ENABLE_IPV6)
-            if (fam == 6 && f->icmp.type >= 134 && f->icmp.type <= 136)
-                return "Stage 1 NDP prefilter handles ICMPv6 types 134..136 before Stage 7";
+        if (*families == RULE_V6 && f->icmp.type >= 134 && f->icmp.type <= 136)
+            return "Stage 1 NDP prefilter handles ICMPv6 types 134..136 before Stage 7";
+        if (!icmp6_can_reach_scan(f->icmp.type, f->icmp.code)) *families &= ~RULE_V6;
 #endif
+#ifdef ENABLE_ARP_FILTER
+        if (!icmp4_can_reach_scan(f->icmp.type, f->icmp.code)) *families &= ~RULE_V4;
+#endif
+        if (!*families)
+        {
             return "Stage 4 ICMP prefilter rejects this icmp_type/icmp_code before Stage 7";
         }
     }
@@ -1477,7 +1468,8 @@ static void audit_rule_semantics(const config__t *cfg, int *warnings)
                        number, f->ip.min_len, f->ip.max_len);
         }
 
-        const char *rejection = prefilter_rejection(f);
+        u8 families = rule_families(f);
+        const char *rejection = prefilter_rejection(f, &families);
         if (rejection)
         {
             audit_warn(warnings, "Filter #%d can never match. %s.", number, rejection);
@@ -1565,79 +1557,72 @@ static void audit_rule_semantics(const config__t *cfg, int *warnings)
     }
 }
 
-static int rule_family_stage1_dead(const filter_rule_cfg_t *f, int v6)
+static u8 stage1_families(const filter_rule_cfg_t *f, u8 families, u8 *sources)
 {
-    int family = filter_ip_version(f);
-    if (!v6)
+    if (families & RULE_V4)
     {
-        ip_range_t src4 = {0}, dst4 = {0};
-        if (f->ip.src_ip) src4 = parse_ip_range(f->ip.src_ip);
-        if (f->ip.dst_ip) dst4 = parse_ip_range(f->ip.dst_ip);
-        return family == 6 ||
-               ipv4_range_is_stage1_bogon(src4, 1) ||
-               ipv4_range_is_stage1_bogon(dst4, 0) ||
-               (src4.success && dst4.success && src4.cidr == 32 && dst4.cidr == 32 && src4.ip == dst4.ip);
+        ip_range_t src = parse_ip_range(f->ip.src_ip);
+        ip_range_t dst = parse_ip_range(f->ip.dst_ip);
+        if (sources && src.success && src.cidr) *sources |= RULE_V4;
+        if (ipv4_range_is_stage1_bogon(src, 1) || ipv4_range_is_stage1_bogon(dst, 0) ||
+            (src.success && dst.success && src.cidr == 32 && dst.cidr == 32 && src.ip == dst.ip))
+            families &= ~RULE_V4;
     }
 #ifdef ENABLE_IPV6
-    ip6_range_t src6 = {0}, dst6 = {0};
-    if (f->ip.src_ip6) src6 = parse_ip6_range(f->ip.src_ip6);
-    if (f->ip.dst_ip6) dst6 = parse_ip6_range(f->ip.dst_ip6);
-    return family == 4 ||
-           ipv6_range_is_stage1_bogon(src6, 1) ||
-           ipv6_range_is_stage1_bogon(dst6, 0) ||
-           (src6.success && dst6.success && src6.cidr == 128 && dst6.cidr == 128 &&
-            memcmp(src6.ip, dst6.ip, sizeof(src6.ip)) == 0);
-#else
-    return 1;
+    if (families & RULE_V6)
+    {
+        ip6_range_t src = parse_ip6_range(f->ip.src_ip6);
+        ip6_range_t dst = parse_ip6_range(f->ip.dst_ip6);
+        if (sources && src.success && src.cidr) *sources |= RULE_V6;
+        if (ipv6_range_is_stage1_bogon(src, 1) || ipv6_range_is_stage1_bogon(dst, 0) ||
+            (src.success && dst.success && src.cidr == 128 && dst.cidr == 128 &&
+             memcmp(src.ip, dst.ip, sizeof(src.ip)) == 0))
+            families &= ~RULE_V6;
+    }
 #endif
+    return families;
 }
 
-static int rule_is_dead(const config__t *cfg, int idx, const char **reason, int *warnings)
+static u8 rule_live_families(const config__t *cfg, int idx, const char **reason, int *warnings, u8 *sources)
 {
-    if (!cfg || idx < 0 || idx >= MAX_FILTERS)
-    {
-        return 0;
-    }
-
+    // Inactive or invalid slots are never marked dead by either audit API.
+    if (!cfg || idx < 0 || idx >= MAX_FILTERS) return RULE_V4 | RULE_V6;
     const filter_rule_cfg_t *f = &cfg->filters[idx];
-    if (!f->set || !f->enabled)
-    {
-        return 0;
-    }
+    if (!f->set || !f->enabled) return RULE_V4 | RULE_V6;
 
-    // The matcher evaluates each family independently. In particular, an
-    // unrestricted family can still match when the other one is impossible.
-    if (rule_family_stage1_dead(f, 0) && rule_family_stage1_dead(f, 1))
+    // Keep the masks separate until both stages have supplied their own diagnostics.
+    u8 families = rule_families(f);
+    u8 addresses = stage1_families(f, families, sources);
+    if (!addresses)
     {
         if (reason) *reason = "Stage 1 rejects every eligible address family";
-        return 1;
+        return 0;
     }
 
     // Impossible IP header bounds.
     if (f->ip.min_ttl >= 0 && f->ip.max_ttl >= 0 && f->ip.min_ttl > f->ip.max_ttl)
     {
         if (reason) *reason = "min_ttl > max_ttl";
-        return 1;
+        return 0;
     }
     if (f->ip.min_len >= 0 && f->ip.max_len >= 0 && f->ip.min_len > f->ip.max_len)
     {
         if (reason) *reason = "min_len > max_len";
-        return 1;
+        return 0;
     }
 
-    const char *rejection = prefilter_rejection(f);
+    const char *rejection = prefilter_rejection(f, &families);
     if (rejection)
     {
         if (reason) *reason = rejection;
-        return 1;
+        return 0;
     }
 
-    // Cross-stage elimination: e.g. IPv4 rejected in Stage 1 while IPv6 is rejected in Stage 4 ICMP.
-    if ((rule_family_stage1_dead(f, 0) || icmp_family_dead(f, 0)) &&
-        (rule_family_stage1_dead(f, 1) || icmp_family_dead(f, 1)))
+    families &= addresses;
+    if (!families)
     {
         if (reason) *reason = "Stage 1 and Stage 4 prefilters reject every eligible address family";
-        return 1;
+        return 0;
     }
 
     // Local addresses are diagnostic only. Reloads can retain startup
@@ -1658,24 +1643,21 @@ static int rule_is_dead(const config__t *cfg, int idx, const char **reason, int 
                            idx + 1, f->action == 1 ? "ALLOW" : "DROP",
                            i + 1, earlier->action == 1 ? "ALLOW" : "DROP");
             if (reason) *reason = "completely shadowed by an earlier rule";
-            return 1;
+            return 0;
         }
     }
 
-    return 0;
+    return families;
 }
 
 int audit_rule_is_dead(const config__t *cfg, int idx, const char **reason)
 {
-    return rule_is_dead(cfg, idx, reason, NULL);
+    return !rule_live_families(cfg, idx, reason, NULL, NULL);
 }
 
 int audit_rule_is_dead_for_family(const config__t *cfg, int idx, int v6)
 {
-    if (!cfg || idx < 0 || idx >= MAX_FILTERS) return 0;
-    const filter_rule_cfg_t *f = &cfg->filters[idx];
-    if (!f->set || !f->enabled) return 0;
-    return rule_family_stage1_dead(f, v6) || icmp_family_dead(f, v6) || rule_is_dead(cfg, idx, NULL, NULL);
+    return !(rule_live_families(cfg, idx, NULL, NULL, NULL) & (v6 ? RULE_V6 : RULE_V4));
 }
 
 int audit_filters(const config__t *cfg, u8 *dead)
@@ -1767,7 +1749,9 @@ int audit_filters(const config__t *cfg, u8 *dead)
     for (int i = 0; i < limit; i++)
     {
         const char *dead_reason = NULL;
-        int skip = rule_is_dead(cfg, i, &dead_reason, &warnings);
+        u8 sources = 0;
+        u8 families = rule_live_families(cfg, i, &dead_reason, &warnings, &sources);
+        int skip = !families;
         if (dead) dead[i] = skip;
         if (skip)
         {
@@ -1787,13 +1771,9 @@ int audit_filters(const config__t *cfg, u8 *dead)
 #endif
             if (!dead && f->action == 1 && !filter_has_rate_cond(f) && (f->ip.src_ip || f->ip.src_ip6))
             {
-                ip_range_t r = parse_ip_range(f->ip.src_ip);
-                const char *v4 = r.success && r.cidr ? f->ip.src_ip : NULL;
-                const char *v6 = NULL;
-#ifdef ENABLE_IPV6
-                ip6_range_t r6 = parse_ip6_range(f->ip.src_ip6);
-                v6 = r6.success && r6.cidr ? f->ip.src_ip6 : NULL;
-#endif
+                u8 trusted = families & sources;
+                const char *v4 = trusted & RULE_V4 ? f->ip.src_ip : NULL;
+                const char *v6 = trusted & RULE_V6 ? f->ip.src_ip6 : NULL;
                 if (v4 || v6)
                 {
                     int zero = !f->ip_pps || !f->ip_bps || !f->flow_pps || !f->flow_bps;
@@ -1811,14 +1791,8 @@ int audit_filters(const config__t *cfg, u8 *dead)
         int tcp = f->tcp.enabled == 1, udp = f->udp.enabled == 1;
         port_range_t dst = candidate_ports(tcp ? f->tcp.dport : udp ? f->udp.dport : NULL);
         if (!dst.success) continue;
-        int family = filter_ip_version(f);
-        u8 families = family == 6 ? 0 : 1;
         int cached_syn = !udp && f->allow_time > 0 && (!tcp || (f->tcp.syn != 0 && f->tcp.ack != 1));
-        u8 scored = f->ip.src_ip && parse_ip_range(f->ip.src_ip).cidr > 0 ? 0 : families;
-#ifdef ENABLE_IPV6
-        if (family != 4) families |= 2;
-        if (!f->ip.src_ip6 || parse_ip6_range(f->ip.src_ip6).cidr == 0) scored |= families & 2;
-#endif
+        u8 scored = families & ~sources;
         for (size_t j = 0; j < sizeof(quic) / sizeof(*quic); j++)
         {
             if (quic[j].port < dst.min || quic[j].port > dst.max) continue;
@@ -1902,6 +1876,12 @@ int audit_rule_is_dead(const config__t *cfg, int idx, const char **reason)
     (void)idx;
     (void)reason;
     return 0;
+}
+
+int audit_rule_is_dead_for_family(const config__t *cfg, int idx, int v6)
+{
+    (void)v6;
+    return audit_rule_is_dead(cfg, idx, NULL);
 }
 
 int audit_drop_range(const config__t *cfg, const char *range_str)

@@ -715,6 +715,15 @@ static void test_prefilter_pruning(void)
     assert(audit_rule_is_dead_for_family(&cfg, 0, 0));
     assert(audit_rule_is_dead_for_family(&cfg, 0, 1));
 #endif
+    // Reverse the two stages: IPv6 loopback and an IPv6-only ICMP type.
+    f->ip.src_ip = "192.0.2.1";
+    f->ip.src_ip6 = "::1";
+    f->icmp.type = 128;
+#ifdef ENABLE_ARP_FILTER
+    assert(audit_rule_is_dead(&cfg, 0, NULL));
+    assert(audit_rule_is_dead_for_family(&cfg, 0, 0));
+    assert(audit_rule_is_dead_for_family(&cfg, 0, 1));
+#endif
     f->ip.src_ip = NULL;
     f->ip.src_ip6 = NULL;
 #endif

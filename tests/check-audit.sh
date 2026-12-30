@@ -54,3 +54,17 @@ grep -Fq "Filter #1 source trust candidate 192.0.2.7" "$work/log"
 grep -Fq "Filter #2 source trust candidate 2001:db8::1" "$work/log"
 grep -Fq "Zero rate fields prevent" "$work/log"
 test "$(grep -c 'source trust candidate' "$work/log")" -eq 2
+
+# A dual-stack rule only grants source trust in families that reach Stage 7.
+cat >"$work/config" <<'CONFIG'
+interface=("lo");
+filters=(
+    {action=1;src_ip="192.0.2.1";src_ip6="2001:db8::1";icmp_enabled=true;icmp_type=8;},
+    {action=1;src_ip="192.0.2.2";src_ip6="2001:db8::2";icmp_enabled=true;icmp_type=128;},
+    {action=1;src_ip="192.0.2.3";src_ip6="2001:db8::3";icmp_enabled=true;icmp_type=3;}
+);
+CONFIG
+"$loader" -a -c "$work/config" >"$work/log" 2>&1
+grep -Fq "Filter #1 source trust candidate 192.0.2.1:" "$work/log"
+grep -Fq "Filter #2 source trust candidate 2001:db8::2:" "$work/log"
+grep -Fq "Filter #3 source trust candidate 192.0.2.3, 2001:db8::3:" "$work/log"
