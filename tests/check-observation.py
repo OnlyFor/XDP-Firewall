@@ -21,6 +21,8 @@ with tempfile.TemporaryDirectory() as tmp:
     out = run(exe)
     assert "TCP 192.0.2.1:443 -> 192.0.2.2:80 flags=0x12[SA]" in out
     assert "UDP [::1]:53 -> [::2]:1234" in out
+    assert "first-fragment TCP" in out and "first-fragment UDP" in out
+    assert "192.0.2.1 -> 192.0.2.2 truncated" in out
     assert "::1 -> ::2 fragment" in out
     assert "1048576+" in out and out.count("|") == 16
     for args in [("--reason", "invalid"), ("--hist", "bad"), ("--drops", "--reason", "OUTBOUND"),
@@ -38,6 +40,7 @@ with tempfile.TemporaryDirectory() as tmp:
     )
     cmd = (sys.executable, "scripts/xdpfw-report.py", path, "--end", "2026-12-27T12:00")
     out = run(*cmd)
+    assert "IPv4 packets" not in out and "IPv6 packets" not in out
     assert "2 windows" in out and "1 invalid" in out and "2.00 pps" in out
     assert "gen=1 #3" in out and "gen=2 #3" in out and "80.00%" in out
     assert "Total 16 2.0000 20 0.0000 6 2" in " ".join(out.split())
@@ -53,4 +56,27 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "3 windows" in out and "5 invalid" in out and "totals retained" in out
     run(*cmd, "--top", "0", ok=False)
     run(*cmd, "--end", "2020-01-01", ok=False)
+
+    # Out-of-order snapshots, omitted zero fields and old/new pass breakdowns.
+    path.write_text(
+        f"[26-12-27 11:59:00][ROLLUP] dur_s=5 {common} allows=OUTBOUND:6 passes=TCP_ORPHAN_ACK:2 "
+        "ban_cap_pct=0.3 ban_busy=2 ban_cancelled=1 v4_pass=3 v4_drop=0 v6_pass=1 v6_drop=13 "
+        "policy_generation=2 top_allow=#3:6\n"
+        f"[26-12-27 11:00:00][ROLLUP] dur_s=5 {common} allows=ALLOW_CACHE:8 ranges_active=4 "
+        "ban_cap_pct=1.1 ban_busy=1 ban_cancelled=3 v4_pass=4 v4_drop=1 v6_pass=0 v6_drop=0 "
+        "policy_generation=3 top_allow=#3:8\n"
+        f"[26-12-27 10:00:00][ROLLUP] dur_s=5 {common} passes=CLOSED_PORT:8 v4_pass=0 v4_drop=0\n"
+        f"[26-12-27 09:00:00][ROLLUP] dur_s=5 {common} allows=BAD_SUM:7 v4_pass=7 v6_pass=oops v6_drop=9\n"
+        f"[26-12-27 08:00:00][ROLLUP] dur_s=5 {common}\n"
+    )
+    out = " ".join(run(*cmd).split())
+    assert "Allowed 14 Passed 10 Unclassified 16" in out and "BAD_SUM" not in out
+    assert "OUTBOUND 6 15.00%" in out and "CLOSED_PORT 8 20.00%" in out
+    assert "bans_active 99 / 99" in out and "ranges_active - / 4" in out
+    assert "ban_cap_pct 0.3% / 1.1%" in out and "ban_busy=3" in out and "ban_cancelled=4" in out
+    assert "IPv4 packets pass=7 drop=1 (3/5 windows)" in out
+    assert "IPv6 packets pass=1 drop=13 (2/5 windows)" in out
+    assert "top_allow gen=2 #3 6" in out and "top_allow gen=3 #3 8" in out
+    assert "top_drop gen=2 #3 2" in out and "top_drop gen=? #3 6" in out
+    assert "OUTBOUND" not in run(*cmd, "--top", "1")
 print("Observation checks passed")

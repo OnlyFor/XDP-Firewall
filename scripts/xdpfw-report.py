@@ -34,11 +34,37 @@ def breakdown(value, pattern):
     return counts
 
 
+EVENTS = ("ban_busy", "ban_full", "ban_error", "ban_cancelled", "subnet_full", "subnet_error", "logs_dropped")
+
+
+def snapshot(fields):
+    values = {k: counter(fields[k]) for k in ("bans_active", "ranges_active") if k in fields}
+    if "ban_cap_pct" in fields:
+        pct = fields["ban_cap_pct"]
+        if not re.fullmatch(r"[0-9]{1,20}(?:[.][0-9]+)?", pct):
+            raise ValueError
+        values["ban_cap_pct"] = float(pct)
+    return values
+
+
+def ranking(title, counts, total, top):
+    if not counts:
+        return
+    print(title)
+    for name, count in counts.most_common(top):
+        if count:
+            print(f"  {name:26} {count:14,}  {100*count/total:6.2f}%")
+
+
 def summarize(path, start, end, top):
-    totals, reasons, rules = Counter(), Counter(), Counter()
+    totals, reasons = Counter(), Counter()
+    rules = {"top_allow": Counter(), "top_drop": Counter()}
+    families = {"v4": Counter(), "v6": Counter()}
+    allowed, passed = Counter(), Counter()
     days = defaultdict(Counter)
+    latest, high, last_ts = {}, {}, None
     peak = ban_peak = None
-    skipped = windows = incomplete = 0
+    skipped = windows = incomplete = missing_pass = 0
     with path.open(encoding="utf-8", errors="replace") as stream:
         for line in stream:
             if "[ROLLUP]" not in line:
@@ -53,14 +79,16 @@ def summarize(path, start, end, top):
                 if not line.endswith("\n") or len(fields) != len(tokens):
                     raise ValueError  # interrupted write or concatenated windows
                 row = {k: counter(fields[k]) for k in ("dur_s", "pass", "drop", "rx_pass_b", "rx_drop_b", "bans_applied")}
-                for key in ("subnet_bans", "subnet_full", "subnet_error", "ban_full", "ban_error", "logs_dropped"):
+                for key in ("subnet_bans", *EVENTS):
                     row[key] = counter(fields.get(key, "0"))
                 dur = row["dur_s"]
                 if dur > ts:
                     raise ValueError
                 gen = counter(fields["policy_generation"]) if "policy_generation" in fields else "?"
-                drops = breakdown(fields.get("drops"), r"[A-Z0-9_]+")
-                hits = breakdown(fields.get("top_drop"), r"#[0-9]+")
+                levels = snapshot(fields)
+                allows, passes, drops = (breakdown(fields.get(k), r"[A-Z0-9_]+")
+                                         for k in ("allows", "passes", "drops"))
+                hits = {key: breakdown(fields.get(key), r"#[0-9]+") for key in rules}
             except (KeyError, ValueError, OverflowError):
                 skipped += 1
                 continue
@@ -68,11 +96,32 @@ def summarize(path, start, end, top):
             windows += 1
             totals.update(row)
             days[local(ts)[:10]].update(row)
+            if last_ts is None or ts >= last_ts:
+                last_ts, latest = ts, levels
+            for key, value in levels.items():
+                high[key] = max(high.get(key, 0), value)
+            # Either category can be omitted at zero. Old ledgers have neither.
+            if sum(allows.values()) + sum(passes.values()) == row["pass"]:
+                allowed.update(allows)
+                passed.update(passes)
+            else:
+                missing_pass += row["pass"]
             if sum(drops.values()) == row["drop"]:
                 reasons.update(drops)
             else:
                 incomplete += 1
-            rules.update({f"gen={gen} {name}": count for name, count in hits.items()})
+            for key, counts in hits.items():
+                rules[key].update({f"gen={gen} {name}": n for name, n in counts.items()})
+            # EtherType counts have their own coverage and need not sum to verdict counts.
+            for family, counts in families.items():
+                try:
+                    accept = counter(fields[family + "_pass"])
+                    drop = counter(fields[family + "_drop"])
+                except (KeyError, ValueError):
+                    continue
+                counts["windows"] += 1
+                counts["pass"] += accept
+                counts["drop"] += drop
             if dur and row["bans_applied"] and (ban_peak is None or row["bans_applied"] / dur > ban_peak[0]):
                 ban_peak = row["bans_applied"] / dur, ts - dur, ts
             if dur and row["drop"] and (peak is None or row["drop"] / dur > peak[0]):
@@ -85,22 +134,36 @@ def summarize(path, start, end, top):
     for label, r in sorted(days.items()) + [("Total", totals)]:
         print(f"{label:10} {r['pass']:14,} {r['rx_pass_b']/2**30:11.4f} "
               f"{r['drop']:14,} {r['rx_drop_b']/2**30:11.4f} {r['bans_applied']:7,} {r['subnet_bans']:9,}")
+    for family, counts in families.items():
+        if counts:
+            print(f"IP{family} packets   pass={counts['pass']:,}   drop={counts['drop']:,}   "
+                  f"({counts['windows']}/{windows} windows)")
     if peak:
         print(f"Peak drop rate (window mean)  {peak[0]:,.2f} pps   {local(peak[1])} to {local(peak[2])}")
     if ban_peak:
         print(f"Peak applied bans (window mean)  {ban_peak[0]*60:,.2f}/min   {local(ban_peak[1])} to {local(ban_peak[2])}")
-    print("  ".join(f"{key}={totals[key]}" for key in ("ban_full", "ban_error", "subnet_full", "subnet_error", "logs_dropped")))
-    print("Top drop reasons (% of all counted drops)")
-    for reason, count in reasons.most_common(top):
-        if not count:
-            continue
-        print(f"  {reason:26} {count:14,}  {100*count/totals['drop']:6.2f}%")
+    if high:
+        print(f"Snapshots at {local(last_ts)} / recorded max (- = omitted)")
+        for key, value in high.items():
+            unit = "%" if key == "ban_cap_pct" else ""
+            last = f"{latest[key]}{unit}" if key in latest else "-"
+            print(f"  {key:16} {last} / {value}{unit}")
+    print("  ".join(f"{key}={totals[key]}" for key in EVENTS))
+    if totals["pass"] and totals["pass"] == missing_pass:
+        print(f"Pass detail unavailable for all {missing_pass:,} packets")
+    elif totals["pass"]:
+        print(f"Recorded pass detail   Allowed {sum(allowed.values()):,}   Passed {sum(passed.values()):,}   "
+              f"Unclassified {missing_pass:,} (missing or inconsistent detail)")
+    ranking("Top Allowed reasons (% of all pass)", allowed, totals["pass"], top)
+    ranking("Top Passed reasons (% of all pass)", passed, totals["pass"], top)
+    ranking("Top drop reasons (% of all counted drops)", reasons, totals["drop"], top)
     if incomplete:
         print(f"  Omitted incomplete reason breakdowns for {incomplete} windows (totals retained)")
-    print("Recorded top_drop hits (partial, generation and slot may repeat after restart)")
-    for rule, count in rules.most_common(top):
-        print(f"  {rule:26} {count:14,}")
-    if not rules:
+    print("Recorded rule hits (partial, generation and slot may repeat after restart)")
+    for key, counts in rules.items():
+        for rule, count in counts.most_common(top):
+            print(f"  {key:10} {rule:26} {count:14,}")
+    if not any(rules.values()):
         print("  No rule samples")
     return True
 
