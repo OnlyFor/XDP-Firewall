@@ -14,7 +14,7 @@
 
 // Fixed fields and list prefixes, then ",NAME:u64" and ",#u32:u64" at full width.
 #define ROLLUP_REASON_SIZE(name, cat, layer, str) + sizeof(str) + 21U
-enum { ROLLUP_LINE_BUF = 720U + 33U * STATS_FILTER_TOP_N XDP_REASON_TABLE(ROLLUP_REASON_SIZE) };
+enum { ROLLUP_LINE_BUF = 864U + 2U * 33U * STATS_FILTER_TOP_N XDP_REASON_TABLE(ROLLUP_REASON_SIZE) };
 #undef ROLLUP_REASON_SIZE
 
 enum { BAN_BUSY, BAN_FULL, BAN_ERROR_COUNT, BAN_APPLIED, BAN_CANCELLED, LOG_DROPPED, BAN_COUNTERS };
@@ -930,7 +930,7 @@ static int read_rollup_snapshot(int map_stats, int map_filter_stats, int map_pol
 {
     if (read_stats_snapshot(map_stats, map_policy, cpus, out) != 0) return -1;
 #if defined(ENABLE_FILTERS) && (STATS_FILTER_TOP_N > 0)
-    // Best effort: a failed or torn per-rule read only omits top_drop for this window.
+    // Best effort: a failed or torn per-rule read leaves no reliable per-rule baseline.
     if (map_policy >= 0 && out->has_gen)
         (void)read_filter_snapshot(map_filter_stats, map_policy, cpus, out);
 #else
@@ -948,6 +948,36 @@ int stats_rollup_init(int map_stats, int map_filter_stats, int map_policy, int c
     rollup_initialized = 1;
     return 0;
 }
+
+#if defined(ENABLE_FILTERS) && (STATS_FILTER_TOP_N > 0)
+static void append_rollup_top(char *line, size_t size, size_t *len, const char *label,
+                              const u64 *current, const u64 *base)
+{
+    typedef struct { u32 id; u64 cnt; } top_rule_t;
+    top_rule_t top[STATS_FILTER_TOP_N];
+    int ntop = 0;
+    for (u32 idx = 0; idx < MAX_FILTERS; idx++)
+    {
+        u64 base_v = base ? base[idx] : 0;
+        u64 dv = counter_delta_reset(current[idx], base_v);
+        if (dv == 0) continue;
+        if (ntop == STATS_FILTER_TOP_N && dv <= top[STATS_FILTER_TOP_N - 1].cnt)
+            continue;
+        int pos = ntop < STATS_FILTER_TOP_N ? ntop++ : STATS_FILTER_TOP_N - 1;
+        top[pos] = (top_rule_t){.id = idx + 1, .cnt = dv};
+        while (pos > 0 && top[pos].cnt > top[pos - 1].cnt)
+        {
+            top_rule_t tmp = top[pos - 1];
+            top[pos - 1] = top[pos];
+            top[pos] = tmp;
+            pos--;
+        }
+    }
+    for (int i = 0; i < ntop; i++)
+        buf_appendf(line, size, len, "%s#%u:%llu",
+                    i ? "," : label, top[i].id, (unsigned long long)top[i].cnt);
+}
+#endif
 
 int stats_rollup_flush(int state_dir, int map_stats, int map_filter_stats, int map_policy, int cpus,
                        u64 active_bans, u64 ban_capacity, int force)
@@ -982,7 +1012,13 @@ int stats_rollup_flush(int state_dir, int map_stats, int map_filter_stats, int m
     u64 d_pb = counter_delta_reset(cur.pass_bytes, rollup_base.pass_bytes);
     u64 d_db = counter_delta_reset(cur.drop_bytes, rollup_base.drop_bytes);
 
-    if (dur_s == 0 && (!force || (d_pass == 0 && d_drop == 0 && !has_events)))
+    // EtherType counters include uncounted block hits and exclude non-IP frames.
+    u64 v4_pass = counter_delta_reset(cur.v4_pass, rollup_base.v4_pass);
+    u64 v4_drop = counter_delta_reset(cur.v4_drop, rollup_base.v4_drop);
+    u64 v6_pass = counter_delta_reset(cur.v6_pass, rollup_base.v6_pass);
+    u64 v6_drop = counter_delta_reset(cur.v6_drop, rollup_base.v6_drop);
+    if (!dur_s && (!force || !(d_pass || d_drop || d_pb || d_db || v4_pass || v4_drop ||
+                               v6_pass || v6_drop || has_events)))
         return 0;
 
     // Same "[YY-MM-DD HH:MM:SS]" local-time prefix as the main log so stats.log lines grep/merge alike.
@@ -999,6 +1035,10 @@ int stats_rollup_flush(int state_dir, int map_stats, int map_filter_stats, int m
                 ts, (unsigned long long)dur_s, (unsigned long long)d_pass, (unsigned long long)d_drop,
                 (unsigned long long)d_pb, (unsigned long long)d_db,
                 (unsigned long long)active_bans, (unsigned long long)delta[BAN_APPLIED], cap_pct);
+    buf_appendf(line, sizeof(line), &len, " v4_pass=%llu v4_drop=%llu", v4_pass, v4_drop);
+#ifdef ENABLE_IPV6
+    buf_appendf(line, sizeof(line), &len, " v6_pass=%llu v6_drop=%llu", v6_pass, v6_drop);
+#endif
     if (rollup_ranges_active > 0)
         buf_appendf(line, sizeof(line), &len, " ranges_active=%llu", (unsigned long long)rollup_ranges_active);
     if (rollup_subnet_bans > 0)
@@ -1033,32 +1073,14 @@ int stats_rollup_flush(int state_dir, int map_stats, int map_filter_stats, int m
     }
 
 #if defined(ENABLE_FILTERS) && (STATS_FILTER_TOP_N > 0)
-    if (cur.has_filter)
+    // Both endpoints must be reliable. After a torn read, rebase without replaying old hits.
+    if (cur.has_filter && rollup_base.has_filter)
     {
-        int same_gen = (rollup_base.has_filter && cur.filter_gen == rollup_base.filter_gen);
-        typedef struct { u32 id; u64 cnt; } top_rule_t;
-        top_rule_t top[STATS_FILTER_TOP_N];
-        int ntop = 0;
-        for (u32 idx = 0; idx < MAX_FILTERS; idx++)
-        {
-            u64 base_v = same_gen ? rollup_base.filter_drop[idx] : 0;
-            u64 dv = counter_delta_reset(cur.filter_drop[idx], base_v);
-            if (dv == 0) continue;
-            if (ntop == STATS_FILTER_TOP_N && dv <= top[STATS_FILTER_TOP_N - 1].cnt)
-                continue;
-            int pos = ntop < STATS_FILTER_TOP_N ? ntop++ : STATS_FILTER_TOP_N - 1;
-            top[pos] = (top_rule_t){.id = idx + 1, .cnt = dv};
-            while (pos > 0 && top[pos].cnt > top[pos - 1].cnt)
-            {
-                top_rule_t tmp = top[pos - 1];
-                top[pos - 1] = top[pos];
-                top[pos] = tmp;
-                pos--;
-            }
-        }
-        for (int i = 0; i < ntop; i++)
-            buf_appendf(line, sizeof(line), &len, "%s#%u:%llu",
-                        i ? "," : " top_drop=", top[i].id, (unsigned long long)top[i].cnt);
+        int same = cur.filter_gen == rollup_base.filter_gen;
+        append_rollup_top(line, sizeof(line), &len, " top_allow=", cur.filter_allow,
+                          same ? rollup_base.filter_allow : NULL);
+        append_rollup_top(line, sizeof(line), &len, " top_drop=", cur.filter_drop,
+                          same ? rollup_base.filter_drop : NULL);
     }
 #endif
     // Always terminate the record, even if the body was truncated.
@@ -1074,13 +1096,6 @@ int stats_rollup_flush(int state_dir, int map_stats, int map_filter_stats, int m
 
     rollup_base_ms = now_ms;
     rollup_subnet_bans = rollup_subnet_full = rollup_subnet_error = 0;
-    snapshot_copy_counters(&rollup_base, &cur);
-    if (cur.has_filter)
-    {
-        rollup_base.has_filter = 1;
-        rollup_base.filter_gen = cur.filter_gen;
-        memcpy(rollup_base.filter_allow, cur.filter_allow, sizeof(rollup_base.filter_allow));
-        memcpy(rollup_base.filter_drop, cur.filter_drop, sizeof(rollup_base.filter_drop));
-    }
+    rollup_base = cur;
     return 0;
 }

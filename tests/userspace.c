@@ -47,6 +47,7 @@ static u32 generation;
 static int writes;
 static int fail_key = -1;
 static lpm_trie_key_t range_key;
+static u64 mock_v4_pass, mock_v4_drop, mock_v6_pass, mock_v6_drop;
 static u64 mock_extra_drop = 0, mock_busy = 0, mock_full, mock_error, mock_applied, mock_cancelled, mock_log_dropped;
 static u64 mock_filter_allow_extra = 0, mock_filter_drop = 0, mock_filter_shielded = 0;
 static u64 mock_pass_bytes = 0, mock_drop_bytes = 0;
@@ -142,12 +143,18 @@ int bpf_map_lookup_elem(int fd, const void *key, void *value)
             stats[i].ban_cancelled = mock_cancelled;
             stats[i].log_dropped = mock_log_dropped;
             stats[i].pass_bytes = mock_pass_bytes;
+            stats[i].v4_pass = mock_v4_pass;
+            stats[i].v4_drop = mock_v4_drop;
         }
         if (i == possible_cpus - 1)
         {
             stats[i].ban_full = mock_full;
             stats[i].ban_error = mock_error;
             stats[i].drop_bytes = mock_drop_bytes;
+#ifdef ENABLE_IPV6
+            stats[i].v6_pass = mock_v6_pass;
+            stats[i].v6_drop = mock_v6_drop;
+#endif
         }
         if (!i)
         {
@@ -1970,6 +1977,11 @@ static void test_stats_runtime_and_rollup(void)
     mock_reason_delta[XDP_REASON_ALLOW_FILTER] = 3;
     mock_reason_delta[XDP_REASON_PASS_TCP_ORPHAN_ACK] = 2;
     mock_filter_drop += 3;
+    mock_v4_pass = 5;
+    mock_v4_drop = 6;
+    mock_v6_pass = 7;
+    mock_v6_drop = 2;
+    mock_filter_stats[2].allow += 3;
     mock_filter_stats[7].drop += 3;
     assert(stats_rollup_flush(dfd, 3, 5, 4, possible_cpus, 142, 16384, 1) == 0);
 
@@ -1982,6 +1994,13 @@ static void test_stats_runtime_and_rollup(void)
     assert(buf[0] == '[' && strstr(buf, "][ROLLUP] dur_s=") != NULL);
     assert(strstr(buf, " bans_active=142 bans_applied=0 ban_cap_pct=0.9") != NULL);
     assert(strstr(buf, " pass=12 drop=8 "));
+    assert(strstr(buf, " v4_pass=5 v4_drop=6 "));
+#ifdef ENABLE_IPV6
+    assert(strstr(buf, " v6_pass=7 v6_drop=2 "));
+#else
+    assert(!strstr(buf, " v6_pass="));
+#endif
+    assert(STATS_FILTER_TOP_N ? strstr(buf, " top_allow=#3:3 ") != NULL : !strstr(buf, " top_allow="));
     assert(strstr(buf, " allows=OUTBOUND_UNCONN:7,FILTER_ALLOW:3 passes=TCP_ORPHAN_ACK:2 drops=TCP_JUNK_PORT:5"));
     assert(STATS_FILTER_TOP_N ? strstr(buf, " top_drop=#8:3\n") != NULL : !strstr(buf, " top_drop="));
     assert(strstr(buf, " policy_generation=0 ban_busy=1 ban_full=2 ban_error=3 ban_cancelled=4 logs_dropped=5 "));
@@ -1994,6 +2013,7 @@ static void test_stats_runtime_and_rollup(void)
     memset(buf, 0, sizeof(buf));
     assert(read(jfd, buf, sizeof(buf) - 1) > 0);
     assert(!STATS_FILTER_TOP_N || strstr(buf, " top_drop=#8:1\n"));
+    assert(!strstr(buf, " top_allow=") && strstr(buf, " v4_pass=0 v4_drop=0 "));
     // A new bank starts at zero, even for the same rule index.
     generation++;
     mock_filter_stats[MAX_FILTERS + 7].drop = 9;
@@ -2029,14 +2049,30 @@ static void test_stats_runtime_and_rollup(void)
     assert(strstr(buf, " subnet_full=2 subnet_error=1 ") && !strstr(buf, " subnet_bans="));
     stats_rollup_set_ranges_active(0);
 
+    // A missing rule baseline must not replay earlier hits. Flush even uncounted IP-only drops.
+    mock_v4_drop = 1; // reset
+    mock_filter_stats[MAX_FILTERS + 1].allow = 10;
+    assert(!stats_rollup_flush(dfd, 3, 5, 4, possible_cpus, 0, 0, 1));
+    memset(buf, 0, sizeof(buf));
+    assert(read(jfd, buf, sizeof(buf) - 1) > 0);
+    assert(strstr(buf, " pass=0 drop=0 ") && strstr(buf, " v4_pass=0 v4_drop=1 "));
+    assert(!strstr(buf, " top_"));
+    mock_filter_stats[MAX_FILTERS + 1].allow++;
+    mock_pass_bytes++;
+    assert(!stats_rollup_flush(dfd, 3, 5, 4, possible_cpus, 0, 0, 1));
+    memset(buf, 0, sizeof(buf));
+    assert(read(jfd, buf, sizeof(buf) - 1) > 0);
+    assert(!STATS_FILTER_TOP_N || strstr(buf, " top_allow=#2:1\n"));
+
     // Fill every list with wide counters and check the last rule and newline survive.
     for (int r = 1; r < XDP_REASON_MAX; r++)
         mock_reason_delta[r] = UINT64_MAX - 10000;
     for (int i = 0; i < STATS_FILTER_TOP_N; i++)
-        mock_filter_stats[MAX_FILTERS + i].drop = UINT64_MAX;
+        mock_filter_stats[MAX_FILTERS + i].allow = mock_filter_stats[MAX_FILTERS + i].drop = UINT64_MAX;
+    mock_v4_pass = mock_v4_drop = mock_v6_pass = mock_v6_drop = UINT64_MAX;
     generation += 2; // Fresh generation in the same bank.
     assert(!stats_rollup_flush(dfd, 3, 5, 4, possible_cpus, 0, 0, 1));
-    char wide[4096 + 33 * STATS_FILTER_TOP_N] = {0};
+    char wide[4096 + 66 * STATS_FILTER_TOP_N] = {0};
     assert(read(jfd, wide, sizeof(wide) - 1) > 0);
     assert(!strstr(wide, " subnet_full=") && !strstr(wide, " subnet_error="));
     for (int r = 1; r < XDP_REASON_MAX; r++)
@@ -2046,6 +2082,8 @@ static void test_stats_runtime_and_rollup(void)
         char tail[64];
         snprintf(tail, sizeof(tail), "#%u:%llu\n", (unsigned)STATS_FILTER_TOP_N, (unsigned long long)UINT64_MAX);
         assert(strstr(wide, tail));
+        assert(strstr(wide, " top_allow=#1:18446744073709551615"));
+        assert(strstr(wide, " top_drop=#1:18446744073709551615"));
     }
     else
         assert(!strstr(wide, " top_drop=") && wide[strlen(wide) - 1] == '\n');
