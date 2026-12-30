@@ -639,6 +639,61 @@ static void test_prefilter_pruning(void)
     assert(!audit_config(&cfg) && !audit_rule_is_dead(&cfg, 0, NULL));
 #endif
     f->udp.dport = NULL;
+
+    // Stage 1 NDP & Stage 4 ICMPv4/ICMPv6 prefilter reachability.
+    set_filter_defaults(f);
+    f->set = 1;
+    f->icmp.enabled = 1;
+    f->ip.dst_ip = "192.0.2.1";
+    f->icmp.type = 5; // ICMPv4 Redirect (not in Stage 4 whitelist)
+#ifdef ENABLE_ARP_FILTER
+    assert(audit_rule_is_dead(&cfg, 0, NULL));
+    f->icmp.type = 8;
+    f->icmp.code = 1; // ICMPv4 Echo requires code 0
+    assert(audit_rule_is_dead(&cfg, 0, NULL));
+    f->icmp.code = 0;
+    assert(!audit_rule_is_dead(&cfg, 0, NULL));
+    f->icmp.type = -1;
+    f->icmp.code = 16; // Exceeds max valid ICMPv4 code (15)
+    assert(audit_rule_is_dead(&cfg, 0, NULL));
+#else
+    assert(!audit_rule_is_dead(&cfg, 0, NULL));
+#endif
+    f->ip.dst_ip = NULL;
+
+#ifdef ENABLE_IPV6
+    set_filter_defaults(f);
+    f->set = 1;
+    f->icmp.enabled = 1;
+    f->ip.dst_ip6 = "2001:db8::1";
+    f->icmp.type = 135; // Stage 1 NDP NS
+#ifdef ENABLE_NDP_FILTER
+    {
+        const char *reason = NULL;
+        assert(audit_rule_is_dead(&cfg, 0, &reason));
+        assert(reason && strstr(reason, "NDP"));
+    }
+    f->icmp.type = 128;
+    f->icmp.code = 1; // ICMPv6 Echo requires code 0
+    assert(audit_rule_is_dead(&cfg, 0, NULL));
+    f->icmp.code = 0;
+    assert(!audit_rule_is_dead(&cfg, 0, NULL));
+#else
+    assert(!audit_rule_is_dead(&cfg, 0, NULL));
+#endif
+    f->ip.dst_ip6 = NULL;
+
+    // Dual-stack ICMP rule must stay reachable if valid on either family.
+    set_filter_defaults(f);
+    f->set = 1;
+    f->icmp.enabled = 1;
+    f->icmp.type = 8; // Valid on IPv4 even though invalid on IPv6
+    assert(!audit_rule_is_dead(&cfg, 0, NULL));
+    f->icmp.type = 5; // Invalid on both IPv4 and IPv6
+#if defined(ENABLE_ARP_FILTER) && defined(ENABLE_NDP_FILTER)
+    assert(audit_rule_is_dead(&cfg, 0, NULL));
+#endif
+#endif
 }
 
 #ifdef ENABLE_TCP_JUNK_FILTER

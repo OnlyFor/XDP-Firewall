@@ -737,6 +737,7 @@ static int ipv4_opt_covers(const char *a_str, const char *b_str);
 #ifdef ENABLE_IPV6
 static int ipv6_opt_covers(const char *a_str, const char *b_str);
 #endif
+static u8 tcp_rule_bits(const filter_rule_filter_tcp_t *t, int state);
 
 #ifdef ENABLE_OUTBOUND_BYPASS
 static int port_range_overlaps_outbound(const char *range_str)
@@ -772,7 +773,9 @@ static int rule_covers_outbound_proto(const filter_rule_cfg_t *r, int is_tcp)
     {
         return 1;
     }
-    return is_tcp ? (r->tcp.enabled == 1 && !r->tcp.sport && port_range_covers_outbound(r->tcp.dport))
+    return is_tcp ? (r->tcp.enabled == 1 && !r->tcp.sport &&
+                     port_range_covers_outbound(r->tcp.dport) &&
+                     tcp_rule_bits(&r->tcp, -1) == 0xff)
                   : (r->udp.enabled == 1 && !r->udp.sport && port_range_covers_outbound(r->udp.dport));
 }
 
@@ -1355,6 +1358,30 @@ static int tcp_flags_can_reach_scan(const filter_rule_filter_tcp_t *t)
 }
 #endif
 
+#ifdef ENABLE_ARP_FILTER
+static int icmp4_can_reach_scan(int type, int code)
+{
+    if (type < 0) return code < 0 || code <= 15;
+    if (type == 0 || type == 8) return code < 0 || code == 0;
+    if (type == 3) return code < 0 || code <= 15;
+    if (type == 11) return code < 0 || code <= 1;
+    if (type == 12) return code < 0 || code <= 2;
+    return 0;
+}
+#endif
+
+#if defined(ENABLE_NDP_FILTER) && defined(ENABLE_IPV6)
+static int icmp6_can_reach_scan(int type, int code)
+{
+    if (type < 0) return code < 0 || code <= 6;
+    if (type == 128 || type == 129 || type == 2) return code < 0 || code == 0;
+    if (type == 1) return code < 0 || code <= 6;
+    if (type == 3) return code < 0 || code <= 1;
+    if (type == 4) return code < 0 || code <= 2;
+    return 0;
+}
+#endif
+
 // Only reject predicates that cannot reach the rule scan. An unset flag
 // (-1) is a wildcard, and a range starting at zero can include valid ports.
 static const char *prefilter_rejection(const filter_rule_cfg_t *f)
@@ -1385,6 +1412,29 @@ static const char *prefilter_rejection(const filter_rule_cfg_t *f)
             return "Stage 6 rejects all ports in udp_dport (UDP_JUNK_PORTS); edit src/common/config.h and rebuild if needed";
     }
 #endif
+    if (f->icmp.enabled == 1 && (f->icmp.type >= 0 || f->icmp.code >= 0))
+    {
+        int fam = filter_ip_version(f);
+        int v4_ok = (fam != 6);
+#ifdef ENABLE_ARP_FILTER
+        if (v4_ok) v4_ok = icmp4_can_reach_scan(f->icmp.type, f->icmp.code);
+#endif
+        int v6_ok = 0;
+#ifdef ENABLE_IPV6
+        v6_ok = (fam != 4);
+#ifdef ENABLE_NDP_FILTER
+        if (v6_ok) v6_ok = icmp6_can_reach_scan(f->icmp.type, f->icmp.code);
+#endif
+#endif
+        if (!v4_ok && !v6_ok)
+        {
+#if defined(ENABLE_NDP_FILTER) && defined(ENABLE_IPV6)
+            if (fam == 6 && f->icmp.type >= 134 && f->icmp.type <= 136)
+                return "Stage 1 NDP prefilter handles ICMPv6 types 134..136 before Stage 7";
+#endif
+            return "Stage 4 ICMP prefilter rejects this icmp_type/icmp_code before Stage 7";
+        }
+    }
     return NULL;
 }
 
@@ -1622,7 +1672,7 @@ int audit_filters(const config__t *cfg, u8 *dead)
         subnet_ban_cfg_t sb = effective_subnet_ban_cfg(cfg);
         if (sb.threshold > 0 && sb.threshold < 10)
             audit_warn(&warnings,
-                       "auto_subnet_ban_threshold=%d is aggressive; shared cloud or CGNAT /24 ranges may be affected (recommended >= 10).",
+                       "auto_subnet_ban_threshold=%d is aggressive; shared cloud or CGNAT /24 (and IPv6 /64) ranges may be affected (recommended >= 10).",
                        sb.threshold);
 #else
         if (cfg->auto_subnet_ban_threshold > 0 || cfg->auto_subnet_ban_time > 0)

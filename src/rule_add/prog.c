@@ -87,8 +87,8 @@ int main(int argc, char *argv[])
 
         printf("  --sip             The source IPv4 address (with CIDR support).\n");
         printf("  --dip             The destination IPv4 address (with CIDR support).\n");
-        printf("  --sip6            The source IPv6 address.\n");
-        printf("  --dip6            The destination IPv6 address.\n");
+        printf("  --sip6            The source IPv6 address (with CIDR support).\n");
+        printf("  --dip6            The destination IPv6 address (with CIDR support).\n");
         printf("  --min-ttl         The minimum IP TTL to match.\n");
         printf("  --max-ttl         The maximum IP TTL to match.\n");
         printf("  --min-len         The minimum packet length to match.\n");
