@@ -401,20 +401,8 @@ reason_names = load_reason_names(btf_id0)
 max_reason_cnt = (max(reason_names.keys()) + 1) if reason_names else 0
 s0 = read_map_stats_cnt(stats_map_id, max_reason_cnt)
 
-# Launch optional hardware PMU profiler in parallel with the sampling window (no extra wait).
-pmu_proc = None
-if enable_profile and xdp_main_ids0:
-    try:
-        pmu_proc = subprocess.Popen(
-            ["bpftool", "prog", "profile", "id", str(xdp_main_ids0[0]), "duration", str(duration), "cycles", "instructions"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
-    except Exception:
-        pmu_proc = None
-
-# Sample in 1-second sub-windows for multi-window per-path latency estimation.
+# Sample in 1-second sub-windows cleanly (WITHOUT PMU fentry probes attached,
+# avoiding KVM VM-Exit overhead polluting run_time_ns).
 t0 = time.monotonic()
 prev_p = p0
 prev_s = s0
@@ -451,17 +439,21 @@ u1, rss_bytes = read_proc_cpu(pid)
 maps_raw = run_bpftool_json(["map", "show"])
 net_raw = run_bpftool_json(["net", "show"])
 
+# Run optional 2s hardware PMU profile AFTER the clean timing window so fentry/fexit
+# VM-Exits on KVM never inflate xdp_dispatcher run_time_ns.
 pmu_data = None
-if pmu_proc is not None:
+if enable_profile and xdp_main_ids0:
+    pmu_dur = min(3, max(2, duration // 4))
     try:
-        pmu_out, _ = pmu_proc.communicate(timeout=5)
-        if pmu_proc.returncode == 0:
-            pmu_data = parse_pmu_profile(pmu_out)
+        pmu_out = subprocess.check_output(
+            ["bpftool", "prog", "profile", "id", str(xdp_main_ids0[0]), "duration", str(pmu_dur), "cycles", "instructions"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=pmu_dur + 5,
+        )
+        pmu_data = parse_pmu_profile(pmu_out)
     except Exception:
-        try:
-            pmu_proc.kill()
-        except Exception:
-            pass
+        pmu_data = None
 
 elapsed = max(t1 - t0, 1e-6)
 elapsed_ns = elapsed * 1e9
@@ -599,8 +591,11 @@ if s0 is not None and s1 is not None and len(s0) == len(s1) and reason_names:
 
 est_ns_by_bucket = {}
 fit_r2 = 0.0
-active_bidxs = [i for i, b in enumerate(bucket_order) if bucket_cnt[b] > 0]
-if stats_total_pkts >= 200 and len(active_bidxs) == 1 and xdp_avg_ns is not None:
+active_bidxs = [
+    i for i, b in enumerate(bucket_order)
+    if bucket_cnt[b] >= 20 and stats_total_pkts > 0 and (bucket_cnt[b] / stats_total_pkts) >= 0.02
+]
+if stats_total_pkts >= 200 and len(active_bidxs) == 1 and xdp_avg_ns is not None and bucket_cnt[bucket_order[active_bidxs[0]]] / stats_total_pkts >= 0.95:
     est_ns_by_bucket[bucket_order[active_bidxs[0]]] = xdp_avg_ns
     fit_r2 = 1.0
 elif stats_total_pkts >= 200 and len(active_bidxs) >= 2 and len(sub_samples) >= len(active_bidxs) + 2:
