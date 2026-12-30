@@ -13,4 +13,4 @@ The main [`install.sh`](../install.sh) script calls the build, installation, cle
 * [`libxdp_install.sh`](./libxdp_install.sh) - Installs the bundled LibBPF and LibXDP libraries.
 * [`libxdp_clean.sh`](./libxdp_clean.sh) - Cleans the XDP Tools and LibBPF build files.
 * [`objdump.sh`](./objdump.sh) - Dumps the XDP/BPF object file using `llvm-objdump` as assembly in `objdump.asm`.
-* [`update-xdp-tools.sh`](./update-xdp-tools.sh) - Checks (`--check` / `make check-xdp-tools`) or updates (`make update-xdp-tools`, optional `XDP_TOOLS_TAG=vX.Y.Z`) `modules/xdp-tools` and its nested `libbpf` submodule to the latest upstream stable release tag without auto-committing (works on Linux, WSL, and Windows Git Bash).
+* [`update-xdp-tools.sh`](./update-xdp-tools.sh) / [`update-xdp-tools.bat`](./update-xdp-tools.bat) - Checks (`--check` / `make check-xdp-tools`) or updates (`make update-xdp-tools`, optional `XDP_TOOLS_TAG=vX.Y.Z`) `modules/xdp-tools` and its nested `libbpf` submodule to the latest upstream stable release tag without auto-committing (use `.bat` from Windows CMD/PowerShell to invoke Git Bash directly).

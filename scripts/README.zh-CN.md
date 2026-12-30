@@ -13,4 +13,4 @@
 * [`libxdp_install.sh`](./libxdp_install.sh) 安装随仓库提供的 LibBPF 和 LibXDP。
 * [`libxdp_clean.sh`](./libxdp_clean.sh) 清理 XDP Tools 和 LibBPF 的构建产物。
 * [`objdump.sh`](./objdump.sh) 用 `llvm-objdump` 反汇编 XDP/BPF 对象文件，结果写入 `objdump.asm`。
-* [`update-xdp-tools.sh`](./update-xdp-tools.sh) 检查（`--check` / `make check-xdp-tools`）或将 `modules/xdp-tools` 及其内嵌 `libbpf` 子模块更新到上游最新正式 release tag（`make update-xdp-tools`，可选 `XDP_TOOLS_TAG=vX.Y.Z`），不自动提交 commit，兼容 Linux、WSL 与 Windows Git Bash。
+* [`update-xdp-tools.sh`](./update-xdp-tools.sh) / [`update-xdp-tools.bat`](./update-xdp-tools.bat) 检查（`--check` / `make check-xdp-tools`）或将 `modules/xdp-tools` 及其内嵌 `libbpf` 子模块更新到上游最新正式 release tag（`make update-xdp-tools`，可选 `XDP_TOOLS_TAG=vX.Y.Z`），不自动提交 commit；Windows CMD/PowerShell 下可直接运行 `.bat` 自动调用 Git Bash。
