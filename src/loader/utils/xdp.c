@@ -1010,6 +1010,11 @@ int pin_bpf_map(struct bpf_map* map, const char* pin_dir, const char* map_name)
  */
 int get_map_fd_pin(const char* pin_dir, const char* map_name)
 {
+    return get_map_fd_pin_capacity(pin_dir, map_name, NULL);
+}
+
+int get_map_fd_pin_capacity(const char *pin_dir, const char *map_name, u32 *capacity)
+{
     char full_path[255];
     snprintf(full_path, sizeof(full_path), "%s/%s", pin_dir, map_name);
 
@@ -1086,6 +1091,11 @@ int get_map_fd_pin(const char* pin_dir, const char* map_name)
         u32 value = IS_PEER_PIN(map_name, allow_ip) ? sizeof(shield_value_t) :
                     sizeof(allow_value_t);
         if (info.type != BPF_MAP_TYPE_LRU_HASH || info.key_size != key || info.value_size != value) goto invalid;
+    }
+    if (capacity)
+    {
+        if (!info.max_entries) goto invalid;
+        *capacity = info.max_entries;
     }
     return fd;
 

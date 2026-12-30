@@ -57,6 +57,7 @@ int update_filters_pruned(int map_filters, int map_policy, config__t *cfg);
 
 int pin_bpf_map(struct bpf_map* map, const char* pin_dir, const char* map_name);
 int get_map_fd_pin(const char* pin_dir, const char* map_name);
+int get_map_fd_pin_capacity(const char *pin_dir, const char *map_name, u32 *capacity);
 
 // Stable userspace pin names, including the shared UDP admission aliases.
 #define PEER_PIN(base, v6) ((v6) ? "map_" #base "6" : "map_" #base)

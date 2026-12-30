@@ -365,23 +365,26 @@ static void format_ban_remaining(u64 deadline, u64 now, char *buf, size_t sz)
         snprintf(buf, sz, "%llud%02lluh", (unsigned long long)(sec / 86400ULL), (unsigned long long)((sec % 86400ULL) / 3600ULL));
 }
 
+// Missing optional pins are not errors. Reuse the capacity from ABI validation.
+static int open_dump_map(const char *name, int *fd, u32 *capacity)
+{
+    *fd = get_map_fd_pin_capacity(XDP_MAP_PIN_DIR, name, capacity);
+    if (*fd >= 0) return 1;
+    if (errno != ENOENT) return -1;
+    printf("  [%s] not pinned\n", name);
+    return 0;
+}
+
 static int dump_active_bans(int v6, u64 now, u32 limit, block_prefix_sample_t *sample, int *sample_pinned)
 {
     if (sample) *sample = (block_prefix_sample_t){0};
     if (sample_pinned) *sample_pinned = 0;
     const char *name = PEER_PIN(block, v6);
-    int fd = get_map_fd_pin(XDP_MAP_PIN_DIR, name);
-    if (fd < 0)
-    {
-        if (errno == ENOENT)
-        {
-            printf("  [%s] not pinned\n", name);
-            return 0;
-        }
-        return -1;
-    }
+    u32 capacity;
+    int fd;
+    int opened = open_dump_map(name, &fd, &capacity);
+    if (opened <= 0) return opened;
 
-    u32 sample_cap = 0;
     u32 *prefixes4 = NULL;
 #ifdef ENABLE_IPV6
     block_prefix6_entry_t *prefixes6 = NULL;
@@ -389,16 +392,10 @@ static int dump_active_bans(int v6, u64 now, u32 limit, block_prefix_sample_t *s
     if (sample)
     {
         if (sample_pinned) *sample_pinned = 1;
-        struct bpf_map_info info = {0};
-        u32 info_len = sizeof(info);
-        if (!bpf_obj_get_info_by_fd(fd, &info, &info_len) && info.max_entries)
-        {
-            sample_cap = info.max_entries;
-            if (!v6) prefixes4 = calloc(sample_cap, sizeof(*prefixes4));
+        if (!v6) prefixes4 = calloc(capacity, sizeof(*prefixes4));
 #ifdef ENABLE_IPV6
-            else prefixes6 = calloc(sample_cap, sizeof(*prefixes6));
+        else prefixes6 = calloc(capacity, sizeof(*prefixes6));
 #endif
-        }
     }
 
     ban_list_row_t *rows = NULL;
@@ -421,10 +418,10 @@ static int dump_active_bans(int v6, u64 now, u32 limit, block_prefix_sample_t *s
         {
             u64 dl = batch.deadlines[i];
             if (!ban_in_force(dl, now)) continue;
-            if (!v6 && prefixes4 && total_active < sample_cap)
+            if (!v6 && prefixes4 && total_active < capacity)
                 prefixes4[total_active] = (ntohl(batch.keys.v4[i]) & ~0xffu) | (dl == 0 ? 1u : 0u);
 #ifdef ENABLE_IPV6
-            if (v6 && prefixes6 && total_active < sample_cap)
+            if (v6 && prefixes6 && total_active < capacity)
             {
                 memcpy(prefixes6[total_active].prefix, &batch.keys.v6[i], sizeof(prefixes6[total_active].prefix));
                 prefixes6[total_active].permanent = dl == 0 ? 1 : 0;
@@ -460,12 +457,12 @@ static int dump_active_bans(int v6, u64 now, u32 limit, block_prefix_sample_t *s
 
     if (sample)
     {
-        if (!v6 && prefixes4 && total_active <= sample_cap)
+        if (!v6 && prefixes4 && total_active <= capacity)
             *sample = (block_prefix_sample_t){.entries = prefixes4, .count = (u32)total_active};
         else
             free(prefixes4);
 #ifdef ENABLE_IPV6
-        if (v6 && prefixes6 && total_active <= sample_cap)
+        if (v6 && prefixes6 && total_active <= capacity)
             *sample = (block_prefix_sample_t){.entries6 = prefixes6, .count = (u32)total_active};
         else
             free(prefixes6);
@@ -526,31 +523,36 @@ static int trust_list_cmp6(const void *a, const void *b)
     return lpm_key_cmp(&ra->key, &rb->key, 1);
 }
 
-static int dump_lpm_map(const char *name, int v6, int max_entries)
+// Probe once past a full trie for ENOENT. A moving trie may restart
+// enumeration, in which case a partial ranking would be misleading.
+static int next_dump_key(int fd, const char *name, u32 capacity, u64 index,
+                         lpm_key_any_t *prev, lpm_key_any_t *cur)
 {
-    int fd = get_map_fd_pin(XDP_MAP_PIN_DIR, name);
-    if (fd < 0)
+    if (bpf_map_get_next_key(fd, index ? prev : NULL, cur) != 0)
+        return errno == ENOENT ? 0 : -1;
+    if (index >= capacity)
     {
-        if (errno == ENOENT)
-        {
-            printf("  [%s] not pinned\n", name);
-            return 0;
-        }
+        fprintf(stderr, "Map %s changed during enumeration, retry the dump.\n", name);
         return -1;
     }
+    *prev = *cur;
+    return 1;
+}
+
+static int dump_lpm_map(const char *name, int v6)
+{
+    u32 capacity;
+    int fd;
+    int opened = open_dump_map(name, &fd, &capacity);
+    if (opened <= 0) return opened;
 
     lpm_key_any_t prev, cur;
     trust_list_row_t *entries = NULL;
     u32 found = 0, cap = 0;
-    int ret = 0;
-    for (int i = 0; i <= max_entries; i++)
+    int ret;
+    u64 index = 0;
+    while ((ret = next_dump_key(fd, name, capacity, index++, &prev, &cur)) > 0)
     {
-        if (bpf_map_get_next_key(fd, i ? &prev : NULL, &cur) != 0)
-        {
-            if (errno != ENOENT) ret = -1;
-            break;
-        }
-        prev = cur;
         u8 val = 0;
         if (bpf_map_lookup_elem(fd, &cur, &val) != 0)
         {
@@ -620,30 +622,19 @@ static int range_list_cmp6(const void *a, const void *b)
 
 static int dump_range_drop_map(const char *name, int v6, u64 now, u32 limit)
 {
-    int fd = get_map_fd_pin(XDP_MAP_PIN_DIR, name);
-    if (fd < 0)
-    {
-        if (errno == ENOENT)
-        {
-            printf("  [%s] not pinned\n", name);
-            return 0;
-        }
-        return -1;
-    }
+    u32 capacity;
+    int fd;
+    int opened = open_dump_map(name, &fd, &capacity);
+    if (opened <= 0) return opened;
 
     lpm_key_any_t prev, cur;
     range_list_row_t *rows = NULL;
     u32 count = 0, cap = 0;
     u64 active = 0, permanent = 0;
-    int ret = 0;
-    for (int i = 0; i <= MAX_IP_RANGES; i++)
+    int ret;
+    u64 index = 0;
+    while ((ret = next_dump_key(fd, name, capacity, index++, &prev, &cur)) > 0)
     {
-        if (bpf_map_get_next_key(fd, i ? &prev : NULL, &cur) != 0)
-        {
-            if (errno != ENOENT) ret = -1;
-            break;
-        }
-        prev = cur;
         u64 val = 0;
         if (bpf_map_lookup_elem(fd, &cur, &val) != 0)
         {
@@ -1071,9 +1062,9 @@ int main(int argc, char *argv[])
 #endif
 #endif
 #ifdef ENABLE_FILTERS
-        if (!ret) ret = dump_lpm_map("map_trusted_ip", 0, MAX_FILTERS * 2);
+        if (!ret) ret = dump_lpm_map("map_trusted_ip", 0);
 #ifdef ENABLE_IPV6
-        if (!ret) ret = dump_lpm_map("map_trusted_ip6", 1, MAX_FILTERS * 2);
+        if (!ret) ret = dump_lpm_map("map_trusted_ip6", 1);
 #endif
 #endif
         if (!ret && cli.prefix_stats)

@@ -92,7 +92,7 @@ int bpf_obj_get(const char *path)
 
 static int churn, steps;
 static int renewing, reads;
-static u32 sample_capacity, sample_batches;
+static u32 sample_capacity, sample_batches, dump_capacity, dump_keys;
 
 static lpm_trie_key_t mock_trusted4[4];
 static int mock_trusted4_cnt;
@@ -115,6 +115,7 @@ int bpf_obj_get_info_by_fd(int fd, void *data, __u32 *len)
         info->key_size = (fd == RANGES6 || fd == TRUSTED6) ? sizeof(lpm_trie_key6_t) : sizeof(lpm_trie_key_t);
         info->value_size = (fd == RANGES || fd == RANGES6) ? sizeof(u64) : sizeof(u8);
         info->max_entries = (fd == RANGES || fd == RANGES6) ? MAX_IP_RANGES : MAX_FILTERS;
+        if (fd == RANGES && dump_capacity) info->max_entries = dump_capacity;
         return 0;
     }
     info->max_entries = (fd == BLOCK || fd == BLOCK6) && sample_capacity ? sample_capacity :
@@ -159,6 +160,12 @@ int bpf_obj_get_info_by_fd(int fd, void *data, __u32 *len)
 
 int bpf_map_get_next_key(int fd, const void *key, void *next)
 {
+    if (fd == RANGES && dump_capacity)
+    {
+        if (dump_keys == MAX_IP_RANGES + 2) return fail(ENOENT);
+        *(lpm_trie_key_t *)next = (lpm_trie_key_t){.prefix_len = 32, .data = htonl(++dump_keys)};
+        return 0;
+    }
     if (fd == GUARD || fd == GUARD6)
     {
         if (!owner || key) return fail(ENOENT);
@@ -283,6 +290,11 @@ int bpf_map_lookup_batch(int fd, void *in, void *out, void *keys, void *values,
 
 int bpf_map_lookup_elem(int fd, const void *key, void *value)
 {
+    if (fd == RANGES && dump_capacity)
+    {
+        *(u64 *)value = dump_keys == MAX_IP_RANGES + 2 ? 0 : 100;
+        return 0;
+    }
     if (fd == GUARD || fd == GUARD6) { *(u32 *)value = owner; return 0; }
     if (fd == ENABLED)
     {
@@ -1055,13 +1067,21 @@ static void test_mode5_dump(void)
     FILE *log = tmpfile();
     int saved = dup(STDOUT_FILENO);
     assert(log && saved >= 0 && !fflush(stdout) && dup2(fileno(log), STDOUT_FILENO) >= 0);
-    assert(!dump_lpm_map("map_range_drop", 0, MAX_FILTERS));
+    assert(!dump_lpm_map("map_range_drop", 0));
+    // A larger live tier has a permanent entry beyond the CLI's compiled limit.
+    dump_capacity = MAX_IP_RANGES + 2;
+    assert(!dump_range_drop_map("map_range_drop", 0, 1, 1) && dump_keys == dump_capacity);
+    dump_capacity = 2;
+    dump_keys = 0;
+    assert(dump_range_drop_map("map_range_drop", 0, 1, 1) < 0); // moving trie exceeded bound
+    dump_capacity = dump_keys = 0;
     assert(!fflush(stdout) && dup2(saved, STDOUT_FILENO) >= 0);
     close(saved);
     rewind(log);
-    char output[256] = {0};
+    char output[512] = {0};
     assert(fread(output, 1, sizeof(output) - 1, log));
     assert(strstr(output, "192.0.2.0/24\n    192.0.2.0/32 (excluded)"));
+    assert(strstr(output, "permanent: 1, showing 1"));
     fclose(log);
     trust_values = count = 0;
 
