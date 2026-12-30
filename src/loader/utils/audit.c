@@ -1382,6 +1382,25 @@ static int icmp6_can_reach_scan(int type, int code)
 }
 #endif
 
+static int icmp_family_dead(const filter_rule_cfg_t *f, int v6)
+{
+    if (f->icmp.enabled != 1 || (f->icmp.type < 0 && f->icmp.code < 0))
+        return 0;
+    if (!v6)
+    {
+#ifdef ENABLE_ARP_FILTER
+        return !icmp4_can_reach_scan(f->icmp.type, f->icmp.code);
+#else
+        return 0;
+#endif
+    }
+#if defined(ENABLE_NDP_FILTER) && defined(ENABLE_IPV6)
+    return !icmp6_can_reach_scan(f->icmp.type, f->icmp.code);
+#else
+    return 0;
+#endif
+}
+
 // Only reject predicates that cannot reach the rule scan. An unset flag
 // (-1) is a wildcard, and a range starting at zero can include valid ports.
 static const char *prefilter_rejection(const filter_rule_cfg_t *f)
@@ -1415,16 +1434,10 @@ static const char *prefilter_rejection(const filter_rule_cfg_t *f)
     if (f->icmp.enabled == 1 && (f->icmp.type >= 0 || f->icmp.code >= 0))
     {
         int fam = filter_ip_version(f);
-        int v4_ok = (fam != 6);
-#ifdef ENABLE_ARP_FILTER
-        if (v4_ok) v4_ok = icmp4_can_reach_scan(f->icmp.type, f->icmp.code);
-#endif
+        int v4_ok = (fam != 6) && !icmp_family_dead(f, 0);
         int v6_ok = 0;
 #ifdef ENABLE_IPV6
-        v6_ok = (fam != 4);
-#ifdef ENABLE_NDP_FILTER
-        if (v6_ok) v6_ok = icmp6_can_reach_scan(f->icmp.type, f->icmp.code);
-#endif
+        v6_ok = (fam != 4) && !icmp_family_dead(f, 1);
 #endif
         if (!v4_ok && !v6_ok)
         {
@@ -1654,7 +1667,7 @@ int audit_rule_is_dead_for_family(const config__t *cfg, int idx, int v6)
     if (!cfg || idx < 0 || idx >= MAX_FILTERS) return 0;
     const filter_rule_cfg_t *f = &cfg->filters[idx];
     if (!f->set || !f->enabled) return 0;
-    return rule_family_stage1_dead(f, v6) || rule_is_dead(cfg, idx, NULL, NULL);
+    return rule_family_stage1_dead(f, v6) || icmp_family_dead(f, v6) || rule_is_dead(cfg, idx, NULL, NULL);
 }
 
 int audit_filters(const config__t *cfg, u8 *dead)

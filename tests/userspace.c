@@ -683,16 +683,31 @@ static void test_prefilter_pruning(void)
 #endif
     f->ip.dst_ip6 = NULL;
 
-    // Dual-stack ICMP rule must stay reachable if valid on either family.
+    // Dual-stack ICMP rule must stay reachable if valid on either family,
+    // while per-family deadness (used by trusted-source sync) must still reject the unreachable family.
     set_filter_defaults(f);
     f->set = 1;
     f->icmp.enabled = 1;
-    f->icmp.type = 8; // Valid on IPv4 even though invalid on IPv6
+    f->ip.src_ip = "192.0.2.1";
+    f->ip.src_ip6 = "2001:db8::1";
+    f->icmp.type = 8; // Valid on IPv4 only
     assert(!audit_rule_is_dead(&cfg, 0, NULL));
+    assert(!audit_rule_is_dead_for_family(&cfg, 0, 0));
+#ifdef ENABLE_NDP_FILTER
+    assert(audit_rule_is_dead_for_family(&cfg, 0, 1));
+#endif
+    f->icmp.type = 128; // Valid on IPv6 only
+    assert(!audit_rule_is_dead(&cfg, 0, NULL));
+#ifdef ENABLE_ARP_FILTER
+    assert(audit_rule_is_dead_for_family(&cfg, 0, 0));
+#endif
+    assert(!audit_rule_is_dead_for_family(&cfg, 0, 1));
     f->icmp.type = 5; // Invalid on both IPv4 and IPv6
 #if defined(ENABLE_ARP_FILTER) && defined(ENABLE_NDP_FILTER)
     assert(audit_rule_is_dead(&cfg, 0, NULL));
 #endif
+    f->ip.src_ip = NULL;
+    f->ip.src_ip6 = NULL;
 #endif
 }
 
