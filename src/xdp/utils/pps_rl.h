@@ -175,7 +175,7 @@ static __always_inline u64 syn_ip_rl_check6(const u128 *src_ip6, u64 now)
 #endif
 
 #ifdef ENABLE_HANDSHAKE_GLOBAL_RL
-// Return only the verdict. Bucket bits: bit 0 = QUIC Initial, bit 1 = IPv6.
+// Return only the verdict. Bucket bits: bit 0 = UDP handshake, bit 1 = IPv6.
 __noinline int syn_global_rl_check(u64 now, u64 bucket)
 {
     u32 idx = (u32)(bucket & (GLOBAL_RL_BUCKETS - 1));

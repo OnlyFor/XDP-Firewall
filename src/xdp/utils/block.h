@@ -190,12 +190,6 @@ static __always_inline enum block_result ban_source6(const u128 *ip, u64 until, 
 }
 #endif
 
-static __always_inline int is_peer_shielded(void *map, const void *key, u64 now)
-{
-    shield_value_t *shield = bpf_map_lookup_elem(map, key);
-    return shield_valid(shield, now);
-}
-
 #ifdef ENABLE_FILTERS
 static __always_inline int is_trusted_src4(u32 saddr)
 {

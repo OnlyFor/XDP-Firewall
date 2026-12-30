@@ -727,7 +727,7 @@ static __always_inline int prefilter_tcp_junk(
         }
 
         // Drop optionless pure SYNs, malformed SYN options, and SYN+Data without a TFO cookie
-        // without an immediate ban; repeated untrusted probes escalate via abuse strikes (ignore_shield=1).
+        // without an immediate ban; repeated untrusted probes escalate via abuse strikes (shield_mode=1).
         xdp_reason_t syn_bad = XDP_REASON_NONE;
         int syn_opts = tcp_inspect_syn_options(tcph_j, data_end);
         if (unlikely(syn_opts < 0))
@@ -822,8 +822,6 @@ static __always_inline int prefilter_udp_junk(
 #endif
 #if !defined(ENABLE_QUIC_PREFILTER) && !defined(ENABLE_WG_PREFILTER)
     (void)data_end;
-#endif
-#if !defined(ENABLE_QUIC_PREFILTER) && !defined(ENABLE_WG_PREFILTER)
     (void)handshake_proto;
 #endif
 #if UDP_JUNK_BLOCK_TIME == 0 && !((defined(ENABLE_QUIC_PREFILTER) || defined(ENABLE_WG_PREFILTER)) && defined(ENABLE_ABUSE_STRIKES))

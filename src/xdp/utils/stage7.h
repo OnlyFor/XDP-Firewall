@@ -153,7 +153,7 @@ static __always_inline int check_handshake_rl(
     u64 now,
     u8 protocol,
     int is_pure_syn,
-    int is_quic_initial,
+    int is_udp_handshake,
     u16 syn_sport,
     u16 syn_dport)
 {
@@ -172,7 +172,7 @@ static __always_inline int check_handshake_rl(
     (void)syn_sport;
     (void)syn_dport;
 #endif
-    if (unlikely(is_pure_syn || is_quic_initial))
+    if (unlikely(is_pure_syn || is_udp_handshake))
     {
 #ifdef ENABLE_TCP_SYN_IP_RL
         // Enforce per-source handshake limits before the shared global bucket so a
@@ -188,8 +188,8 @@ static __always_inline int check_handshake_rl(
             syn_pps = syn_ip_rl_check6(src_ip6, now);
         }
 #endif
-        xdp_reason_t hard_reason = is_quic_initial ? XDP_REASON_DROP_UDP_QUIC_IP_RL : XDP_REASON_DROP_TCP_SYN_IP_RL;
-        xdp_reason_t soft_reason = is_quic_initial ? XDP_REASON_DROP_UDP_QUIC_IP_SOFT : XDP_REASON_DROP_TCP_SYN_IP_SOFT;
+        xdp_reason_t hard_reason = is_udp_handshake ? XDP_REASON_DROP_UDP_QUIC_IP_RL : XDP_REASON_DROP_TCP_SYN_IP_RL;
+        xdp_reason_t soft_reason = is_udp_handshake ? XDP_REASON_DROP_UDP_QUIC_IP_SOFT : XDP_REASON_DROP_TCP_SYN_IP_SOFT;
         if (unlikely(syn_pps > TCP_SYN_IP_MAX_PPS))
         {
             xdp_reason_t reason = hard_reason;
@@ -218,9 +218,9 @@ static __always_inline int check_handshake_rl(
         // Evaluated after per-source limits so distributed low-rate floods are capped
         // without letting a few high-rate sources starve global budgets and evade bans.
         // Separate IPv4 and IPv6 buckets prevent IPv6 /64 rotation from starving IPv4.
-        if (unlikely(syn_global_rl_check(now, (u64)is_quic_initial + (iph6 ? 2ULL : 0ULL))))
+        if (unlikely(syn_global_rl_check(now, (u64)is_udp_handshake + (iph6 ? 2ULL : 0ULL))))
         {
-            return drop_with_reason(stats, is_quic_initial
+            return drop_with_reason(stats, is_udp_handshake
                                         ? XDP_REASON_DROP_UDP_QUIC_GLOBAL_RL
                                         : XDP_REASON_DROP_TCP_SYN_GLOBAL_RL);
         }
@@ -274,13 +274,13 @@ static __always_inline int check_allow_guards(
     u16 src_port,
     u16 dst_port,
     int is_pure_syn,
-    int is_quic_initial,
+    int is_udp_handshake,
     int explicit_src_allow,
     u16 eligible_allow_ttl __attribute__((unused)),
     int *guard_mode)
 {
 #if !defined(ENABLE_HANDSHAKE_GLOBAL_RL) && !defined(ENABLE_TCP_SYN_IP_RL)
-    (void)is_quic_initial;
+    (void)is_udp_handshake;
 #endif
 #if !defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && !defined(ENABLE_PORT_SCAN_STRIKES)
     (void)tcph;
@@ -334,7 +334,7 @@ static __always_inline int check_allow_guards(
 
 #if defined(ENABLE_HANDSHAKE_GLOBAL_RL) || defined(ENABLE_TCP_SYN_IP_RL)
     int rl_res = check_handshake_rl(stats, iph, iph6, src_ip6, dst_ip6, now, protocol,
-                                    is_pure_syn, is_quic_initial, ntohs(src_port), ntohs(dst_port));
+                                    is_pure_syn, is_udp_handshake, ntohs(src_port), ntohs(dst_port));
     if (unlikely(rl_res >= 0))
     {
         return rl_res;
