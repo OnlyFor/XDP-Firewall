@@ -2036,10 +2036,12 @@ int main(int argc, char *argv[])
                 if (!reload_err) reload_err = prepare_local_ips(&candidate, &cfg);
                 if (!reload_err && state_dir >= 0 && cfg.stats_rollup_interval > 0)
                 {
-                    // Flush current bank's per-rule drop deltas before apply_policy flips the filter bank.
+                    // Flush current bank's per-rule deltas before apply_policy flips the filter bank.
                     if (stats_rollup_flush(state_dir, map_stats, maps.filter_stats, maps.policy, cpus,
                                            last_active[0] + last_active[1], ban_cap_total, 1) == 0)
                         last_rollup_ms = get_monotonic_ms();
+                    else
+                        log_msg(&cfg, 0, 1, "[WARNING] Failed to flush stats rollup before reload. A policy switch may lose per-rule deltas.");
                 }
 #ifdef ENABLE_IP_RANGE_DROP
                 if (!reload_err) reload_err = prepare_static_ranges(&ranges, &candidate, NULL, 0);
