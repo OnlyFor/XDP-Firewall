@@ -53,7 +53,7 @@
 | **水位快照** *（勿累加）* | `bans_active`、`ban_cap_pct`、`ranges_active` | 当前时刻水位快照（`ranges_active` 为活跃永久 + 临时 `map_range_drop*` 总存量，为 `0` 时省略）。 |
 | **规则排行与兼容** | `top_allow`、`top_drop`、`policy_generation` | 窗口前后均取得可靠快照时，`top_allow`/`top_drop` 分别按增量降序列出前 `STATS_FILTER_TOP_N`（默认 `8`）条规则（同值按 1-based 编号升序；未列出不代表零次；跨策略汇总前按规则内容核对）。规则快照缺失的窗口成功写入后，首次恢复可靠快照时仅重建规则基线而不输出本次排行；日志写入本身失败则保留原有基线等待重试。`policy_generation` 为窗口末规则代次（不可用时省略，重启后可重计）。解析时按键名读取——旧日志可能缺少 `v4_*`/`v6_*`、`allows=`、`passes=`、`top_allow=`、`ranges_active=`、`subnet_bans=`、`subnet_full=`、`subnet_error=`，切勿直接视缺失为零。 |
 
-* **刷盘与重试边界**：在候选配置解析与本机地址校验之后、静态网段准备及 `apply_policy()` 之前（因此后续静态网段检查或策略重载失败也可能已产生 `[ROLLUP]`）以及优雅退出时刷盘。周期写入失败保留基线并于 30s 后重试；模式 0 CLI 直接编辑不触发预刷盘，切换规则表时可能丢失未落盘的单规则增量，全局 `map_stats` 不受影响。
+* **刷盘与重试边界**：在候选配置解析与本机地址校验之后、静态网段准备及 `apply_policy()` 之前（因此后续静态网段检查或策略重载失败也可能已产生 `[ROLLUP]`）以及优雅退出时刷盘。热重载前写入失败会输出警告并继续执行重载；写入失败均保留原有统计基线（周期写入于 30s 后重试），但策略切换仍可能丢失旧规则表未写入的单规则增量。模式 0 CLI 直接编辑不触发预刷盘，全局 `map_stats` 不受影响。
 * **轮转与归档**：`other/xdpfw.logrotate` 仅轮转 `/var/log/xdpfw.log`，保留 `stats.log` 为连续历史文件（`600s` 周期下全年约 21–24 MiB）。每次写入以 `O_APPEND` 打开并立即关闭，手动 `mv` 归档无需 `copytruncate` 或重启服务。
 
 ## 实时事件日志标签
@@ -81,8 +81,8 @@
 | 工具 | 采集机制 | 核心指标 | 适用场景 |
 |---|---|---|---|
 | **`xdpfw-cpu`**（`sudo make check-cpu`） | 临时开启 `kernel.bpf_stats_enabled` + 可选独立 PMU 窗口 | XDP / `sockops` / 守护进程 CPU 占比、BPF Map 内存水位、挂载模式（`driver`/`skb`）及 NNLS 路径估算 | 日常资源体检、内存档位评估、整体 CPU 占用排查 |
-| **`xdpfw-trace`**（`sudo xdpfw-trace [OPTIONS] [SECONDS]`） | 动态挂载临时 `fentry`/`fexit` 探针（`xdp_trace.o` 或 `xdp_capture.o`）到运行中的 `xdp_prog_main`，读取 `bpf_ktime_get_ns()` 与 Per-CPU `stats->last_reason` | **精确**的 4 路径及逐原因耗时（`Avg`、`Min`、`Max`、log2 直方图 `P50`/`P95`/`P99` 与单核 CPU 占比）、ASCII 延迟直方图（`--hist`）及按原因过滤的实时报头抓包（`--drops` / `--reason`） | 定位慢路径热点、识别双峰延迟、透视 `tcpdump` 抓不到的 `XDP_DROP` 报文 |
-| **`xdpfw-report`**（`xdpfw-report [OPTIONS] [FILES...]`） | 纯离线 Python 标准库脚本，直接读取 `/var/lib/xdpfw-state/*/stats.log`，不依赖运行中的防火墙 | 最近 24 小时或 7 天的放行/丢弃包数与 GiB、双栈汇总与覆盖窗口数、`Allowed`/`Passed`/`Unclassified` 明细、窗口峰值速率、独立的 `top_allow`/`top_drop` 排行、水位快照期末/峰值及封禁异常增量 | 复盘每日/每周攻击趋势与历史归档账本 |
+| **`xdpfw-trace`**（`sudo xdpfw-trace [OPTIONS] [SECONDS]`） | 动态挂载临时 `fentry`/`fexit` 探针（`xdp_trace.o` 或 `xdp_capture.o`）到运行中的 `xdp_prog_main`，读取 `bpf_ktime_get_ns()` 与 Per-CPU `stats->last_reason` | **精确**的 4 路径及逐原因耗时（`Avg`、`Min`、`Max`、log2 直方图 `P50`/`P95`/`P99`、`Share` 与单核 CPU 占比）、可选分核统计（`--per-cpu`）、ASCII 延迟直方图（`--hist`）及按原因过滤的实时报头抓包（`--drops` / `--reason`） | 定位慢路径热点、检查多核均衡、识别双峰延迟、透视 `tcpdump` 抓不到的 `XDP_DROP` 报文 |
+| **`xdpfw-report`**（`xdpfw-report [OPTIONS] [FILES...]`） | 纯离线 Python 标准库脚本，直接读取 `/var/lib/xdpfw-state/*/stats.log`，不依赖运行中的防火墙 | 最近 24 小时或 7 天的放行/丢弃包数与 GiB、双栈汇总与覆盖窗口数、`Background`/`Other` 丢包构成与独立峰值归因、`Allowed`/`Passed`/`Unclassified` 明细、独立 `top_allow`/`top_drop` 排行、水位快照及封禁异常增量 | 复盘每日/每周攻击趋势与历史归档账本 |
 
 ### `xdpfw-trace` 参数与行为说明
 
@@ -90,6 +90,7 @@
 |---|---|
 | `--drops` / `--reason NAME` | 加载 `xdp_capture.o` 实时输出匹配报头（最多前 `96 B`，解析 IPv4/IPv6、ARP、802.1Q/802.1ad VLAN、`first-fragment`/`fragment`、`truncated` 及 TCP Flags；包长来自 XDP 线性数据区）。过滤仅影响事件输出，计时汇总仍覆盖全部判决。 |
 | `--hist [NAME]` | 输出全部流量或指定原因的 16 桶 log2 直方图（`0–63 ns` 至 `>= 1,048,576 ns`）。分位数为桶内估算，`Avg`/`Min`/`Max` 由时间戳精确累计。汇总按最终原因归入四类路径，存在未计入报文时额外显示 `Uncounted`。 |
+| `--per-cpu` | 可选显示每个活跃 CPU 的包数、包占比、平均延迟及单核等效占用（保留实际 CPU 编号，省略无样本 CPU）。覆盖全部计时判决，独立于抓包筛选条件，直接复用现有 Per-CPU 统计且无额外 BPF 查询。 |
 | `-n N` / `--top N` / `[SECONDS]` | 默认 `10s`。抓包模式下 `-n N` 限制输出包数（`-n 0` 不限包数，仍受时长与信号控制），`--top N` 独立控制汇总行数（默认 `20`，`0` 为全部）；非抓包模式下 `-n N` 等价于 `--top N`。 |
 | `--prog-id <id>` | 自动发现仅匹配已加载且 ABI 兼容的 `xdp_prog_main`，不保证仍挂载在网卡；多实例或枚举不完整时需显式指定 `--prog-id`。 |
 | `--btf PATH` | `fentry`/`fexit` 挂载依赖目标程序自带 BTF；`xdp_capture.o` 抓包额外需要内核 CO-RE 类型信息（`/sys/kernel/btf/vmlinux` 或 `--btf`）解析 `struct xdp_buff`（纯计时 `xdp_trace.o` 不需要）。Linux 5.18–6.5 需用 `BPF_CPU=v3` 构建。 |
@@ -102,8 +103,9 @@
 # 默认精确采样 10 秒（Ctrl-C 可提前安全卸载并打印已采样本）
 sudo xdpfw-trace
 
-# 采样 30 秒并输出 ALLOW_CACHE 的 ASCII 延迟直方图
+# 采样 30 秒并输出 ALLOW_CACHE 直方图，或 10 秒附带分核统计与全局直方图
 sudo xdpfw-trace --hist ALLOW_CACHE 30
+sudo xdpfw-trace --per-cpu --hist 10
 
 # 实时抓最多 20 个 XDP_DROP 报头（或仅过滤单个原因）
 sudo xdpfw-trace --drops -n 20
@@ -127,13 +129,13 @@ Stage 7 (rule scan / pass)               21    0.5%  18120 ns  12287 ns  49151 n
 Slow Path (RL / ban escalation)           0    0.0%        -        -        -        -    0.000%
 
 === Exact Per-Reason Breakdown (top 5 of 12 active reasons, sorted by total time) ===
-Reason                     Packets   Time%      Avg      Min      P50      P95      P99      Max
------------------------------------------------------------------------------------------------------
-ALLOW_CACHE                   1649   59.0%   5810 ns    265 ns   6143 ns  12287 ns  12287 ns  35955 ns
-OUTBOUND                      1919   33.9%   2871 ns    212 ns    383 ns  12287 ns  12287 ns  45353 ns
-ARP_FILTER                     447    3.4%   1235 ns     83 ns   1535 ns   1535 ns   3071 ns   4249 ns
-FILTER_ALLOW                    18    2.1%  18518 ns   1084 ns  12287 ns  49151 ns  49151 ns  58829 ns
-IP_RANGE                        37    0.8%   3626 ns    983 ns   3071 ns   6143 ns   6143 ns  10564 ns
+Reason                     Packets   Share   Time%      Avg      Min      P50      P95      P99      Max
+-------------------------------------------------------------------------------------------------------------
+ALLOW_CACHE                   1649   40.3%   59.0%   5810 ns    265 ns   6143 ns  12287 ns  12287 ns  35955 ns
+OUTBOUND                      1919   46.9%   33.9%   2871 ns    212 ns    383 ns  12287 ns  12287 ns  45353 ns
+ARP_FILTER                     447   10.9%    3.4%   1235 ns     83 ns   1535 ns   1535 ns   3071 ns   4249 ns
+FILTER_ALLOW                    18    0.4%    2.1%  18518 ns   1084 ns  12287 ns  49151 ns  49151 ns  58829 ns
+IP_RANGE                        37    0.9%    0.8%   3626 ns    983 ns   3071 ns   6143 ns   6143 ns  10564 ns
 ```
 
 * **看 `Min` 判断热缓存成本**：健康基线通常为早期 L2 丢包（`ARP_FILTER`）约 80–250 ns、`OUTBOUND` / `ALLOW_CACHE` 约 200–400 ns、Stage 2 网段查表（`IP_RANGE`）与 Stage 7 规则扫描（`FILTER_ALLOW`）约 1 μs。
@@ -159,7 +161,13 @@ Window end       Pass pkt    Pass GiB       Drop pkt    Drop GiB    Bans   Subne
 2026-12-29        271,025      0.1489        126,263      0.0074     163         0
 2026-12-30      1,984,540      1.1194      1,516,595      0.0862   1,568         4
 Total           2,255,565      1.2682      1,642,858      0.0937   1,731         4
+Counted drops   Background 1,474,488 (89.75%)   Other 168,370 (10.25%)   Unclassified 0
 Peak drop rate (window mean)  34.27 pps   2026-12-30 13:15:50 to 2026-12-30 13:25:50
+  Reasons  ARP_FILTER=18,412, BLOCK_MAP=1,840, IP_RANGE=310
+  Whole window  bans_applied=14  subnet_bans=0  drop=0.016 Mbit/s
+Peak other drop rate (window mean)  12.40 pps   2026-12-30 19:36:58 to 2026-12-30 19:46:58
+  Reasons  BLOCK_MAP=4,910, IP_RANGE=1,820, FILTER_DROP=710
+  Whole window  bans_applied=86  subnet_bans=1  drop=0.008 Mbit/s
 Peak applied bans (window mean)  40.00/min   2026-12-30 19:46:58 to 2026-12-30 19:47:01
 Snapshots at 2026-12-30 21:34:42 / recorded max (- = omitted)
   bans_active      120 / 343
@@ -189,11 +197,13 @@ Recorded rule hits (partial, generation and slot may repeat after restart)
 
 | 输出区块 / 指标 | 口径与边界 |
 |---|---|
-| **时间窗口与峰值** | 按本地时间与窗口结束时间归属（`(start, end]`），完整计入整个 `[ROLLUP]` 窗口。零秒窗口（`dur_s=0`）参与总量累计，不参与速率峰值计算；峰值表示单个 `[ROLLUP]` 窗口的平均速率。 |
-| **双栈覆盖** | 对 IPv4 与 IPv6 各自独立统计同时包含有效 `pass` 与 `drop` 字段的窗口数（含两者均为 `0` 的窗口）；地址族字段缺失不影响全局包数与字节数。 |
+| **时间窗口与双栈覆盖** | 按本地时间与窗口结束时间归属（`(start, end]`），完整计入整个 `[ROLLUP]` 窗口。双栈覆盖对 IPv4 与 IPv6 各自独立统计同时包含有效 `pass` 与 `drop` 字段的窗口数（含两者均为 `0` 的窗口），地址族字段缺失不影响全局包数与字节数。 |
+| **丢包构成** | 按 4 种 `Background` 原因（`ARP_FILTER`、`NDP_FILTER`、`L3_MCAST_BCAST`、`L3_NOT_MY_IP`）、`Other` 与 `Unclassified`（丢包明细缺失或不一致的窗口）拆分，百分比分母为全部已计数丢包。`Background` 与 `Other` 仅用于流量分析分类，不能直接等同于正常流量与攻击流量。 |
+| **峰值归因** | 总丢包峰值与 `Other` 峰值独立选取（均排除 `dur_s=0` 零秒窗口，`Other` 峰值仅采纳原因明细完整的窗口）。峰值为单个 `[ROLLUP]` 窗口平均速率，`Whole window` 中的封禁数与丢包带宽均属于整个窗口。 |
 | **放行拆解** | 拆解为 `Allowed`、`Passed` 与 `Unclassified`。任一窗口只要明细缺失或加和不一致，该窗口的全部放行包整体归入 `Unclassified`（全部窗口均无有效明细时显示 `Pass detail unavailable`）；原因占比分母始终包含 `Unclassified`。 |
 | **水位快照** | 对 `bans_active`、`ban_cap_pct`、`ranges_active`：统计期间从未出现的字段不展示；最高值仅取实际记录过的有效快照；曾经出现但末窗口省略时显示 `-`（不可直接视为 `0`，如写入端会省略 `ranges_active=0`）。 |
 | **规则排行与异常增量** | `top_allow` 与 `top_drop` 分别独立排行，按账本文件与 `policy_generation` 区分（重启后代次与槽位编号仍可能复用）。累计 `ban_busy`、`ban_cancelled`、`ban_full`、`ban_error`、`subnet_full`、`subnet_error` 与 `logs_dropped` 增量（旧日志缺失的可选字段按 `0` 处理）。 |
+| **异常字段容错** | 损坏的可选数字字段或明细列表会独立忽略并输出告警，保留同窗其余有效计数；损坏的 `policy_generation` 显示为 `?`；必需字段损坏仍跳过整条窗口并计入 `invalid`。 |
 
 ## 完整 XDP 原因码字典
 

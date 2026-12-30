@@ -53,7 +53,7 @@ Set `stats_rollup_interval` in `xdpfw.conf` (`0` disables, or `>= 60` seconds; e
 | **Occupancy snapshots** *(do not sum)* | `bans_active`, `ban_cap_pct`, `ranges_active` | Point-in-time watermarks (`ranges_active` counts active permanent + temporary `map_range_drop*` entries and is omitted when `0`). |
 | **Rule rankings & schema** | `top_allow`, `top_drop`, `policy_generation` | With reliable before/after snapshots, `top_allow`/`top_drop` list up to `STATS_FILTER_TOP_N` (default `8`) rules by descending delta (ties by ascending 1-based slot; omitted rules are not necessarily zero; match by content across policy changes). After a missing-snapshot window writes cleanly, the first reliable snapshot only rebuilds the baseline without emitting rule deltas; a failed write keeps the prior baseline for retry. `policy_generation` records the interval-end selector (omitted if unavailable; may reset on restart). Parse by key—older logs may omit `v4_*`/`v6_*`, `allows=`, `passes=`, `top_allow=`, `ranges_active=`, `subnet_bans=`, `subnet_full=`, and `subnet_error=`; do not treat missing historical keys as zero. |
 
-* **Flush & retry boundaries**: Flushes after candidate config parsing and local-IP verification—before static range staging and `apply_policy()` (so a later range check or reload failure may still have produced a `[ROLLUP]` line)—and on clean shutdown. Failed periodic writes keep their baseline and retry after 30s; direct mode 0 CLI edits do not pre-flush, so a bank switch may lose unflushed per-rule deltas while global `map_stats` totals continue uninterrupted.
+* **Flush & retry boundaries**: Flushes after candidate config parsing and local-IP verification—before static range staging and `apply_policy()` (so a later range check or reload failure may still have produced a `[ROLLUP]` line)—and on clean shutdown. A failed pre-reload write logs a warning and continues the reload; failed writes keep their statistical baseline (periodic writes retry after 30s), though a policy bank switch can still lose unflushed per-rule deltas from the old bank. Direct mode 0 CLI edits do not pre-flush, while global `map_stats` totals continue uninterrupted.
 * **Rotation & archiving**: `other/xdpfw.logrotate` rotates only `/var/log/xdpfw.log`, leaving `stats.log` continuous (~21–24 MiB/year at `600s` intervals). Each write opens with `O_APPEND` and closes immediately, so manual `mv`/archiving needs neither `copytruncate` nor a daemon restart.
 
 ## Real-Time Event Log Tags
@@ -81,8 +81,8 @@ Three complementary CLI tools are installed to `/usr/local/bin/` by `make instal
 | Tool | Mechanism | What It Measures | Best Used For |
 |---|---|---|---|
 | **`xdpfw-cpu`** (`sudo make check-cpu`) | Temporarily toggles `kernel.bpf_stats_enabled` + optional separate PMU window | Overall XDP/sockops/daemon CPU %, BPF map memory footprint, attach mode (`driver`/`skb`), and NNLS per-path estimates | Routine health checks, memory sizing, and overall CPU budget verification |
-| **`xdpfw-trace`** (`sudo xdpfw-trace [OPTIONS] [SECONDS]`) | Dynamically attaches temporary `fentry`/`fexit` probes (`xdp_trace.o` or `xdp_capture.o`) to live `xdp_prog_main`, reading `bpf_ktime_get_ns()` and Per-CPU `stats->last_reason` | **Exact** per-path/per-reason latency (`Avg`, `Min`, `Max`, log2-histogram `P50`/`P95`/`P99`, single-core CPU %), ASCII latency histograms (`--hist`), and live reason-filtered packet headers (`--drops` / `--reason`) | Pinpointing slow paths, exposing bimodal latency, and inspecting `XDP_DROP` packets invisible to `tcpdump` |
-| **`xdpfw-report`** (`xdpfw-report [OPTIONS] [FILES...]`) | Pure offline Python parser (stdlib only) reading `/var/lib/xdpfw-state/*/stats.log`; does not require a running daemon | Daily (`24h`) or weekly (`7d`) pass/drop packets & GiB, dual-stack IPv4/IPv6 totals & coverage, `Allowed`/`Passed`/`Unclassified` breakdown, peak window rates, independent `top_allow`/`top_drop` rankings, snapshot peaks, and ban/error deltas | Reviewing daily/weekly attack trends and archived rollup ledgers |
+| **`xdpfw-trace`** (`sudo xdpfw-trace [OPTIONS] [SECONDS]`) | Dynamically attaches temporary `fentry`/`fexit` probes (`xdp_trace.o` or `xdp_capture.o`) to live `xdp_prog_main`, reading `bpf_ktime_get_ns()` and Per-CPU `stats->last_reason` | **Exact** per-path/per-reason latency (`Avg`, `Min`, `Max`, log2-histogram `P50`/`P95`/`P99`, `Share`, single-core CPU %), optional per-CPU breakdown (`--per-cpu`), ASCII latency histograms (`--hist`), and live reason-filtered packet headers (`--drops` / `--reason`) | Pinpointing slow paths, checking CPU balance, exposing bimodal latency, and inspecting `XDP_DROP` packets invisible to `tcpdump` |
+| **`xdpfw-report`** (`xdpfw-report [OPTIONS] [FILES...]`) | Pure offline Python parser (stdlib only) reading `/var/lib/xdpfw-state/*/stats.log`; does not require a running daemon | Daily (`24h`) or weekly (`7d`) pass/drop packets & GiB, dual-stack IPv4/IPv6 totals & coverage, `Background`/`Other` drop split & independent peak attribution, `Allowed`/`Passed`/`Unclassified` breakdown, independent `top_allow`/`top_drop` rankings, snapshot peaks, and ban/error deltas | Reviewing daily/weekly attack trends and archived rollup ledgers |
 
 ### `xdpfw-trace` Options & Behavior
 
@@ -90,6 +90,7 @@ Three complementary CLI tools are installed to `/usr/local/bin/` by `make instal
 |---|---|
 | `--drops` / `--reason NAME` | Loads `xdp_capture.o` to stream matching headers (up to `96 B`, parsing IPv4/IPv6, ARP, 802.1Q/802.1ad VLAN, `first-fragment`/`fragment`, `truncated`, and TCP flags; length reflects XDP linear data). Filtering affects streamed output only—timing still covers all verdicts. |
 | `--hist [NAME]` | Prints a 16-bucket log2 histogram (`0–63 ns` to `>= 1,048,576 ns`) for all packets or one reason. Percentiles are bucket estimates; `Avg`/`Min`/`Max` are exact timestamp aggregates. Summary groups traffic into four paths plus `Uncounted` when present. |
+| `--per-cpu` | Optionally prints packet count, packet share, average latency, and single-core CPU % for each active CPU (preserving real CPU IDs and omitting idle CPUs). Covers all timed verdicts independently of capture filters and reuses existing Per-CPU maps with no extra BPF lookups. |
 | `-n N` / `--top N` / `[SECONDS]` | Default `10s`. In capture mode, `-n N` caps captured packets (`-n 0` = unlimited, still bounded by duration/signals) while `--top N` independently sets summary rows (default `20`, `0` = all); without capture, `-n N` sets `--top N`. |
 | `--prog-id <id>` | Auto-discovery matches loaded, ABI-compatible `xdp_prog_main` programs without guaranteeing they remain attached to an interface; specify `--prog-id` when multiple matches exist or enumeration is incomplete. |
 | `--btf PATH` | `fentry`/`fexit` attachment uses the target program's own BTF; `xdp_capture.o` additionally needs kernel CO-RE type info (`/sys/kernel/btf/vmlinux` or `--btf`) for `struct xdp_buff` (timing-only `xdp_trace.o` does not). On Linux 5.18–6.5, build with `BPF_CPU=v3`. |
@@ -102,8 +103,9 @@ Three complementary CLI tools are installed to `/usr/local/bin/` by `make instal
 # Exact 10-second trace (default); Ctrl-C detaches cleanly and prints the partial report
 sudo xdpfw-trace
 
-# 30-second trace with ASCII latency histogram for ALLOW_CACHE
+# 30-second trace with ASCII latency histogram for ALLOW_CACHE, or 10s with per-CPU breakdown
 sudo xdpfw-trace --hist ALLOW_CACHE 30
+sudo xdpfw-trace --per-cpu --hist 10
 
 # Stream up to 20 XDP_DROP packet headers (or filter a single reason)
 sudo xdpfw-trace --drops -n 20
@@ -127,13 +129,13 @@ Stage 7 (rule scan / pass)               21    0.5%  18120 ns  12287 ns  49151 n
 Slow Path (RL / ban escalation)           0    0.0%        -        -        -        -    0.000%
 
 === Exact Per-Reason Breakdown (top 5 of 12 active reasons, sorted by total time) ===
-Reason                     Packets   Time%      Avg      Min      P50      P95      P99      Max
------------------------------------------------------------------------------------------------------
-ALLOW_CACHE                   1649   59.0%   5810 ns    265 ns   6143 ns  12287 ns  12287 ns  35955 ns
-OUTBOUND                      1919   33.9%   2871 ns    212 ns    383 ns  12287 ns  12287 ns  45353 ns
-ARP_FILTER                     447    3.4%   1235 ns     83 ns   1535 ns   1535 ns   3071 ns   4249 ns
-FILTER_ALLOW                    18    2.1%  18518 ns   1084 ns  12287 ns  49151 ns  49151 ns  58829 ns
-IP_RANGE                        37    0.8%   3626 ns    983 ns   3071 ns   6143 ns   6143 ns  10564 ns
+Reason                     Packets   Share   Time%      Avg      Min      P50      P95      P99      Max
+-------------------------------------------------------------------------------------------------------------
+ALLOW_CACHE                   1649   40.3%   59.0%   5810 ns    265 ns   6143 ns  12287 ns  12287 ns  35955 ns
+OUTBOUND                      1919   46.9%   33.9%   2871 ns    212 ns    383 ns  12287 ns  12287 ns  45353 ns
+ARP_FILTER                     447   10.9%    3.4%   1235 ns     83 ns   1535 ns   1535 ns   3071 ns   4249 ns
+FILTER_ALLOW                    18    0.4%    2.1%  18518 ns   1084 ns  12287 ns  49151 ns  49151 ns  58829 ns
+IP_RANGE                        37    0.9%    0.8%   3626 ns    983 ns   3071 ns   6143 ns   6143 ns  10564 ns
 ```
 
 * **`Min` reflects hot-cache code cost**: Typical healthy minimums are ~80–250 ns for early L2 drops (`ARP_FILTER`), ~200–400 ns for `OUTBOUND` / `ALLOW_CACHE`, and ~1 μs for Stage 2 LPM lookups (`IP_RANGE`) or Stage 7 rule scans (`FILTER_ALLOW`).
@@ -159,7 +161,13 @@ Window end       Pass pkt    Pass GiB       Drop pkt    Drop GiB    Bans   Subne
 2026-12-29        271,025      0.1489        126,263      0.0074     163         0
 2026-12-30      1,984,540      1.1194      1,516,595      0.0862   1,568         4
 Total           2,255,565      1.2682      1,642,858      0.0937   1,731         4
+Counted drops   Background 1,474,488 (89.75%)   Other 168,370 (10.25%)   Unclassified 0
 Peak drop rate (window mean)  34.27 pps   2026-12-30 13:15:50 to 2026-12-30 13:25:50
+  Reasons  ARP_FILTER=18,412, BLOCK_MAP=1,840, IP_RANGE=310
+  Whole window  bans_applied=14  subnet_bans=0  drop=0.016 Mbit/s
+Peak other drop rate (window mean)  12.40 pps   2026-12-30 19:36:58 to 2026-12-30 19:46:58
+  Reasons  BLOCK_MAP=4,910, IP_RANGE=1,820, FILTER_DROP=710
+  Whole window  bans_applied=86  subnet_bans=1  drop=0.008 Mbit/s
 Peak applied bans (window mean)  40.00/min   2026-12-30 19:46:58 to 2026-12-30 19:47:01
 Snapshots at 2026-12-30 21:34:42 / recorded max (- = omitted)
   bans_active      120 / 343
@@ -189,11 +197,13 @@ Recorded rule hits (partial, generation and slot may repeat after restart)
 
 | Section / Metric | Semantics & Caveats |
 |---|---|
-| **Window & peaks** | Filters whole `[ROLLUP]` records by local window-end timestamp (`(start, end]`). Zero-second windows (`dur_s=0`) count toward totals but are excluded from peak rates; each peak is the mean rate of a single `[ROLLUP]` window. |
-| **Dual-stack coverage** | Counts IPv4 and IPv6 independently for windows carrying both valid `pass` and `drop` fields (including windows where both are `0`). Missing family fields never affect global packet or byte totals. |
+| **Window & dual-stack coverage** | Filters whole `[ROLLUP]` records by local window-end timestamp (`(start, end]`). Counts IPv4 and IPv6 independently for windows carrying both valid `pass` and `drop` fields (including windows where both are `0`); missing family fields never affect global packet or byte totals. |
+| **Drop composition** | Splits counted drops into `Background` (`ARP_FILTER`, `NDP_FILTER`, `L3_MCAST_BCAST`, `L3_NOT_MY_IP`), `Other`, and `Unclassified` (when a window's drop breakdown is missing or inconsistent); percentages divide by all counted drops. `Background` and `Other` are traffic-analysis categories, not a strict normal-vs-attack classification. |
+| **Peak attribution** | Selects total drop peak and `Other` drop peak independently (excluding zero-second `dur_s=0` windows; `Other` peak considers only windows with complete drop breakdowns). Each peak is a single `[ROLLUP]` window mean, and its `Whole window` bans and drop bitrate reflect the entire window. |
 | **Pass breakdown** | Splits passed packets into `Allowed`, `Passed`, and `Unclassified`. Any window with a missing or mismatched breakdown assigns its entire `pass` count to `Unclassified` (printing `Pass detail unavailable` if no window has valid details); reason percentages always divide by total passed packets including `Unclassified`. |
 | **Occupancy snapshots** | For `bans_active`, `ban_cap_pct`, and `ranges_active`: omits fields never seen in the period, takes peaks over recorded valid snapshots only, and prints `-` when a previously seen field is omitted in the final record (cannot be assumed `0`, e.g. `ranges_active=0` is omitted by the writer). |
 | **Rule rankings & deltas** | Ranks `top_allow` and `top_drop` independently from recorded per-window entries, separated by ledger file and `policy_generation` (generations and slots may repeat after restart). Accumulates `ban_busy`, `ban_cancelled`, `ban_full`, `ban_error`, `subnet_full`, `subnet_error`, and `logs_dropped` deltas (missing optional fields in older logs default to `0`). |
+| **Malformed field tolerance** | Malformed optional numeric fields or breakdown lists are ignored individually with a summary warning while keeping valid counters; a malformed `policy_generation` renders as `?`; malformed required fields still skip the whole window (`invalid`). |
 
 ## Complete XDP Reason Code Dictionary
 
