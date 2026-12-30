@@ -584,6 +584,13 @@ libxdp_install:
 
 libxdp_clean:
 	$(MAKE) -C $(XDP_TOOLS_DIR) clean
+
+# Optional upstream xdp-tools submodule release check / update (never auto-commits).
+check-xdp-tools:
+	bash scripts/update-xdp-tools.sh --check
+
+update-xdp-tools:
+	bash scripts/update-xdp-tools.sh $(if $(XDP_TOOLS_TAG),--tag "$(XDP_TOOLS_TAG)",)
 	$(MAKE) -C $(LIBBPF_SRC) clean
 
 define GEN_PORT_TUNE
@@ -664,5 +671,5 @@ clean:
 		if [ -d "$$d" ]; then find "$$d" -type f ! -name ".*" -exec rm -f {} +; fi; \
 	done
 
-.PHONY: all loader xdp rule_add rule_del port-tune libxdp libxdp_install libxdp_clean tune-sysctl install clean test test-userspace test-maps test-cli test-service test-local-ips test-blocks test-packets test-packets-outbound test-packets-prefilter test-packets-abuse check-configs check-configs-fast check-verifier check-xdp-env check-host
+.PHONY: all loader xdp rule_add rule_del port-tune libxdp libxdp_install libxdp_clean check-xdp-tools update-xdp-tools tune-sysctl install clean test test-userspace test-maps test-cli test-service test-local-ips test-blocks test-packets test-packets-outbound test-packets-prefilter test-packets-abuse check-configs check-configs-fast check-verifier check-xdp-env check-host
 .DEFAULT: all
