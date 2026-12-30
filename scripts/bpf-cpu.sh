@@ -1,38 +1,45 @@
 #!/usr/bin/env bash
 # Measure live XDP-Firewall BPF (xdp_dispatcher / xdp_prog_main, xdpfw_sockops),
-# userspace daemon CPU/RSS, BPF map memory, and XDP attach mode over a sampling
-# window (default 10s), with built-in health guidance for <=1 Gbps VPS hosts.
+# userspace daemon CPU/RSS, BPF map memory, XDP attach mode, per-path traffic
+# breakdown (with multi-window NNLS latency estimation), and hardware PMU
+# profiling (cycles / instructions / IPC) in one command.
 # Temporarily enables kernel.bpf_stats_enabled and restores its prior value on exit.
 
 set -euo pipefail
 
 DURATION=10
+ENABLE_PROFILE=1
 
 usage() {
     cat <<'EOF'
-Usage: sudo bash scripts/bpf-cpu.sh [SECONDS]
-   or: sudo /usr/share/xdpfw/scripts/bpf-cpu.sh [SECONDS]
+Usage: sudo bash scripts/bpf-cpu.sh [OPTIONS] [SECONDS]
+   or: sudo /usr/share/xdpfw/scripts/bpf-cpu.sh [OPTIONS] [SECONDS]
 
-Samples live XDP-Firewall kernel BPF programs, BPF map memory, XDP attach mode,
-and the userspace xdpfw daemon over SECONDS (default: 10, positive integer).
-Prints an easy-to-read report with built-in health thresholds and diagnostics.
+Samples live XDP-Firewall runtime metrics over SECONDS (default: 10):
+  - BPF & daemon CPU usage, avg ns/pkt, attach mode, and BPF map memory
+  - 4-path traffic breakdown (via BTF + map_stats) with multi-window NNLS ~ns/pkt estimate
+  - Hardware PMU profile of xdp_prog_main (insns/pkt, cycles/pkt, IPC) when supported
+
+Options:
+  --no-profile   Skip bpftool prog profile (hardware PMU) attachment.
+  -h, --help     Show this help message.
 
 Requires root (or CAP_SYS_ADMIN / CAP_BPF), bpftool, and python3.
 EOF
 }
 
-if [ "$#" -gt 1 ]; then
-    usage >&2
-    exit 1
-fi
-if [ "$#" -eq 1 ]; then
+while [ "$#" -gt 0 ]; do
     case "$1" in
+        --no-profile)
+            ENABLE_PROFILE=0
+            shift
+            ;;
         -h|--help)
             usage
             exit 0
             ;;
         *[!0-9]*|"")
-            echo "[ERROR] Sampling duration must be a positive integer (seconds): $1" >&2
+            echo "[ERROR] Invalid argument or duration (expected positive integer seconds): $1" >&2
             exit 1
             ;;
         *)
@@ -41,9 +48,10 @@ if [ "$#" -eq 1 ]; then
                 echo "[ERROR] Sampling duration must be >= 1 second." >&2
                 exit 1
             fi
+            shift
             ;;
     esac
-fi
+done
 
 if [ "$(id -u)" -ne 0 ]; then
     echo "[ERROR] This script requires root (sudo) to toggle kernel.bpf_stats_enabled and query bpftool." >&2
@@ -69,7 +77,7 @@ fi
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 echo "Sampling XDP-Firewall runtime metrics for ${DURATION}s..."
 
-python3 - "$DURATION" "$SCRIPT_DIR" <<'PY'
+python3 - "$DURATION" "$SCRIPT_DIR" "$ENABLE_PROFILE" <<'PY'
 import json
 import os
 import re
@@ -80,6 +88,7 @@ import time
 
 duration = int(sys.argv[1])
 script_dir = sys.argv[2]
+enable_profile = int(sys.argv[3]) != 0
 ncpus = os.cpu_count() or 1
 clk_tck = os.sysconf(os.sysconf_names["SC_CLK_TCK"])
 
@@ -163,7 +172,6 @@ def inspect_xdp_attach(net_data):
 
 def load_reason_names(btf_id):
     if btf_id:
-        # 1. Try JSON raw BTF dump (handles both {"types": [...]} and top-level list).
         data = run_bpftool_json(["btf", "dump", "id", str(btf_id), "format", "raw"])
         types = data.get("types", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
         for t in types:
@@ -171,7 +179,6 @@ def load_reason_names(btf_id):
                 res = {int(v["val"]): v["name"] for v in t.get("values", []) if "val" in v and "name" in v}
                 if res:
                     return res
-        # 2. Fallback: parse `bpftool btf dump id <id> format c`.
         try:
             out = subprocess.check_output(
                 ["bpftool", "btf", "dump", "id", str(btf_id), "format", "c"],
@@ -198,7 +205,6 @@ def load_reason_names(btf_id):
                     return res
         except Exception:
             pass
-    # 3. Fallback: parse local src/common/reasons.h when running inside a source tree.
     reasons_h = os.path.normpath(os.path.join(script_dir, "..", "src", "common", "reasons.h"))
     if os.path.isfile(reasons_h):
         try:
@@ -224,7 +230,6 @@ def extract_cnt_from_cpu_val(val, max_cnt):
         if isinstance(cnt, list):
             return [int(x) for x in cnt]
     if isinstance(val, list) and val:
-        # Raw byte array ["0x00", ...] from bpftool -j map dump (stats_t.cnt[] starts at offset 0).
         raw = bytes(int(x, 0) if isinstance(x, str) else int(x) for x in val)
         n = min(max_cnt, len(raw) // 8) if max_cnt else (len(raw) // 8)
         if n > 0:
@@ -241,7 +246,6 @@ def read_map_stats_cnt(map_id, max_cnt):
     for entry in entries:
         if not isinstance(entry, dict):
             continue
-        # Prefer BTF-formatted per-CPU values, fallback to raw top-level "values".
         cand_lists = []
         fmt = entry.get("formatted")
         if isinstance(fmt, dict):
@@ -289,18 +293,103 @@ def classify_reason(name):
     return "Early Drop (Stage 0-6 / block)", short
 
 
+def parse_pmu_profile(text):
+    if not text:
+        return None
+    res = {}
+    for key in ("run_cnt", "cycles", "instructions"):
+        m = re.search(rf"^\s*(\d+)\s+{key}\b", text, re.M)
+        if m:
+            res[key] = int(m.group(1))
+    if res.get("run_cnt", 0) > 0 and "cycles" in res and "instructions" in res:
+        return res
+    return None
+
+
+def fit_nnls(X, y):
+    """Non-negative least squares via coordinate descent (zero external deps).
+    Returns (coeffs, r2) or (None, 0.0) if underdetermined/collinear.
+    """
+    n = len(y)
+    m = len(X[0]) if n else 0
+    if m == 0 or n < m + 2:
+        return None, 0.0
+    # Compute normal equations G = X^T X, b = X^T y
+    G = [[0.0] * m for _ in range(m)]
+    b = [0.0] * m
+    for k in range(n):
+        row = X[k]
+        yk = y[k]
+        for i in range(m):
+            ri = row[i]
+            if ri:
+                b[i] += ri * yk
+                for j in range(m):
+                    G[i][j] += ri * row[j]
+    if any(G[i][i] <= 0.0 for i in range(m)):
+        return None, 0.0
+    # Check pairwise correlation to guard against collinear traffic ratios.
+    for i in range(m):
+        for j in range(i + 1, m):
+            corr = G[i][j] / ((G[i][i] * G[j][j]) ** 0.5)
+            if corr > 0.985:
+                return None, 0.0
+    c = [0.0] * m
+    for _ in range(400):
+        max_diff = 0.0
+        for i in range(m):
+            rhs = b[i]
+            for j in range(m):
+                if j != i:
+                    rhs -= G[i][j] * c[j]
+            new_ci = rhs / G[i][i] if rhs > 0.0 else 0.0
+            diff = abs(new_ci - c[i])
+            if diff > max_diff:
+                max_diff = diff
+            c[i] = new_ci
+        if max_diff < 1e-6:
+            break
+    y_mean = sum(y) / n
+    ss_tot = sum((yk - y_mean) ** 2 for yk in y)
+    ss_res = sum((y[k] - sum(X[k][j] * c[j] for j in range(m))) ** 2 for k in range(n))
+    if ss_tot <= 0.0:
+        return None, 0.0
+    r2 = 1.0 - (ss_res / ss_tot)
+    return c, r2
+
+
 def fmt_mib(b):
     return f"{b / (1024 * 1024):.1f} MiB"
 
 
+def sum_prog_delta(p_a, p_b, ids):
+    d_ns = 0
+    d_cnt = 0
+    for i in ids:
+        if i in p_a and i in p_b:
+            d_ns += max(0, p_b[i]["run_time_ns"] - p_a[i]["run_time_ns"])
+            d_cnt += max(0, p_b[i]["run_cnt"] - p_a[i]["run_cnt"])
+    return d_ns, d_cnt
+
+
+bucket_order = [
+    "Fast Path (bypass / cache)",
+    "Early Drop (Stage 0-6 / block)",
+    "Stage 7 (rule scan / pass)",
+    "Slow Path (RL / ban escalation)",
+]
+
 pid = find_xdpfw_pid()
 mem_total = read_mem_total_bytes()
 maps_raw = run_bpftool_json(["map", "show"])
-t0 = time.monotonic()
 p0 = index_progs(run_bpftool_json(["prog", "show"]))
 u0, _ = read_proc_cpu(pid)
 
 xdp_main_ids0 = [i for i, d in p0.items() if d["name"] == "xdp_prog_main"]
+disp_ids0 = [i for i, d in p0.items() if d["name"] == "xdp_dispatcher"]
+xdp_ext_only0 = bool(xdp_main_ids0) and all(p0[i]["type"] == "ext" for i in xdp_main_ids0)
+xdp_stat_ids0 = disp_ids0 if (xdp_ext_only0 and disp_ids0) else xdp_main_ids0
+
 owned_ids0 = set()
 btf_id0 = None
 for i in xdp_main_ids0:
@@ -312,14 +401,67 @@ reason_names = load_reason_names(btf_id0)
 max_reason_cnt = (max(reason_names.keys()) + 1) if reason_names else 0
 s0 = read_map_stats_cnt(stats_map_id, max_reason_cnt)
 
-time.sleep(duration)
+# Launch optional hardware PMU profiler in parallel with the sampling window (no extra wait).
+pmu_proc = None
+if enable_profile and xdp_main_ids0:
+    try:
+        pmu_proc = subprocess.Popen(
+            ["bpftool", "prog", "profile", "id", str(xdp_main_ids0[0]), "duration", str(duration), "cycles", "instructions"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+    except Exception:
+        pmu_proc = None
+
+# Sample in 1-second sub-windows for multi-window per-path latency estimation.
+t0 = time.monotonic()
+prev_p = p0
+prev_s = s0
+sub_samples = []  # list of (d_ns, [cnt_b0, cnt_b1, cnt_b2, cnt_b3])
+steps = max(1, duration)
+for step in range(1, steps + 1):
+    target_t = t0 + step
+    rem = target_t - time.monotonic()
+    if rem > 0:
+        time.sleep(rem)
+    cur_p = index_progs(run_bpftool_json(["prog", "show"]))
+    cur_s = read_map_stats_cnt(stats_map_id, max_reason_cnt)
+    if prev_s is not None and cur_s is not None and len(prev_s) == len(cur_s) and reason_names and xdp_stat_ids0:
+        w_ns, w_cnt = sum_prog_delta(prev_p, cur_p, xdp_stat_ids0)
+        bvec = [0, 0, 0, 0]
+        for idx in range(1, len(cur_s)):
+            delta = max(0, cur_s[idx] - prev_s[idx])
+            if not delta:
+                continue
+            rname = reason_names.get(idx)
+            if not rname or rname in ("XDP_REASON_NONE", "XDP_REASON_MAX"):
+                continue
+            bname, _ = classify_reason(rname)
+            bvec[bucket_order.index(bname)] += delta
+        if w_ns > 0 and sum(bvec) > 0:
+            sub_samples.append((float(w_ns), [float(x) for x in bvec]))
+    prev_p = cur_p
+    prev_s = cur_s
 
 t1 = time.monotonic()
-p1 = index_progs(run_bpftool_json(["prog", "show"]))
+p1 = prev_p
+s1 = prev_s
 u1, rss_bytes = read_proc_cpu(pid)
-s1 = read_map_stats_cnt(stats_map_id, max_reason_cnt)
 maps_raw = run_bpftool_json(["map", "show"])
 net_raw = run_bpftool_json(["net", "show"])
+
+pmu_data = None
+if pmu_proc is not None:
+    try:
+        pmu_out, _ = pmu_proc.communicate(timeout=5)
+        if pmu_proc.returncode == 0:
+            pmu_data = parse_pmu_profile(pmu_out)
+    except Exception:
+        try:
+            pmu_proc.kill()
+        except Exception:
+            pass
 
 elapsed = max(t1 - t0, 1e-6)
 elapsed_ns = elapsed * 1e9
@@ -327,17 +469,6 @@ elapsed_ns = elapsed * 1e9
 xdp_main_ids = [i for i, d in p1.items() if d["name"] == "xdp_prog_main"]
 disp_ids = [i for i, d in p1.items() if d["name"] == "xdp_dispatcher"]
 sockops_ids = [i for i, d in p1.items() if d["name"] == "xdpfw_sockops"]
-
-
-def sum_delta(ids):
-    d_ns = 0
-    d_cnt = 0
-    for i in ids:
-        if i in p1 and i in p0:
-            d_ns += max(0, p1[i]["run_time_ns"] - p0[i]["run_time_ns"])
-            d_cnt += max(0, p1[i]["run_cnt"] - p0[i]["run_cnt"])
-    return d_ns, d_cnt
-
 
 rows = []
 total_core_pct = 0.0
@@ -347,7 +478,7 @@ xdp_pps = None
 
 xdp_ext_only = bool(xdp_main_ids) and all(p1[i]["type"] == "ext" for i in xdp_main_ids)
 if xdp_ext_only and disp_ids:
-    d_ns, d_cnt = sum_delta(disp_ids)
+    d_ns, d_cnt = sum_prog_delta(p0, p1, disp_ids)
     xdp_core_pct = (d_ns / elapsed_ns) * 100.0
     xdp_avg_ns = (d_ns / d_cnt) if d_cnt else None
     xdp_pps = d_cnt / elapsed
@@ -359,7 +490,7 @@ if xdp_ext_only and disp_ids:
         xdp_core_pct,
     ))
 elif xdp_main_ids:
-    d_ns, d_cnt = sum_delta(xdp_main_ids)
+    d_ns, d_cnt = sum_prog_delta(p0, p1, xdp_main_ids)
     xdp_core_pct = (d_ns / elapsed_ns) * 100.0
     xdp_avg_ns = (d_ns / d_cnt) if d_cnt else None
     xdp_pps = d_cnt / elapsed
@@ -374,7 +505,7 @@ else:
     rows.append(("xdp_prog_main (not loaded)", "-", "-", 0.0))
 
 if sockops_ids:
-    d_ns, d_cnt = sum_delta(sockops_ids)
+    d_ns, d_cnt = sum_prog_delta(p0, p1, sockops_ids)
     core_pct = (d_ns / elapsed_ns) * 100.0
     total_core_pct += core_pct
     rows.append((
@@ -391,7 +522,6 @@ if pid is not None and u0 is not None and u1 is not None:
     rss_str = f", RSS {fmt_mib(rss_bytes)}" if rss_bytes is not None else ""
     rows.append((f"xdpfw daemon (pid {pid}{rss_str})", "-", "-", core_pct))
 
-# Collect memory locked by maps referenced by xdp_prog_main / xdpfw_sockops.
 owned_map_ids = set()
 prog_memlock = 0
 for i in set(xdp_main_ids + sockops_ids):
@@ -439,13 +569,17 @@ if owned_map_ids:
     if top3:
         print(f"Largest    : {top3}")
 
-# Traffic path breakdown from map_stats + BTF enum xdp_reason (zero data-plane overhead).
-bucket_order = [
-    "Fast Path (bypass / cache)",
-    "Early Drop (Stage 0-6 / block)",
-    "Stage 7 (rule scan / pass)",
-    "Slow Path (RL / ban escalation)",
-]
+if pmu_data:
+    pmu_runs = pmu_data["run_cnt"]
+    pmu_insns_pkt = pmu_data["instructions"] / pmu_runs
+    pmu_cycles_pkt = pmu_data["cycles"] / pmu_runs
+    pmu_ipc = pmu_data["instructions"] / pmu_data["cycles"] if pmu_data["cycles"] else 0.0
+    print(
+        f"PMU (XDP)  : {pmu_insns_pkt:,.0f} insns/pkt | {pmu_cycles_pkt:,.0f} cycles/pkt"
+        f" | IPC {pmu_ipc:.2f} ({pmu_runs:,} runs)"
+    )
+
+# Traffic path breakdown + optional multi-window NNLS latency estimation.
 bucket_cnt = {b: 0 for b in bucket_order}
 bucket_top = {b: {} for b in bucket_order}
 stats_total_pkts = 0
@@ -463,16 +597,37 @@ if s0 is not None and s1 is not None and len(s0) == len(s1) and reason_names:
         bucket_top[bucket][short] = bucket_top[bucket].get(short, 0) + delta
         stats_total_pkts += delta
 
+est_ns_by_bucket = {}
+fit_r2 = 0.0
+active_bidxs = [i for i, b in enumerate(bucket_order) if bucket_cnt[b] > 0]
+if stats_total_pkts >= 200 and len(active_bidxs) == 1 and xdp_avg_ns is not None:
+    est_ns_by_bucket[bucket_order[active_bidxs[0]]] = xdp_avg_ns
+    fit_r2 = 1.0
+elif stats_total_pkts >= 200 and len(active_bidxs) >= 2 and len(sub_samples) >= len(active_bidxs) + 2:
+    X_fit = [[vec[i] for i in active_bidxs] for _, vec in sub_samples]
+    y_fit = [w_ns for w_ns, _ in sub_samples]
+    coeffs, r2 = fit_nnls(X_fit, y_fit)
+    if coeffs is not None and r2 >= 0.70:
+        fit_r2 = r2
+        for idx_pos, bidx in enumerate(active_bidxs):
+            if coeffs[idx_pos] > 0.0:
+                est_ns_by_bucket[bucket_order[bidx]] = coeffs[idx_pos]
+
 if stats_total_pkts > 0:
     print(f"\n=== Traffic Path Breakdown ({stats_total_pkts:,} packets, {stats_total_pkts / elapsed:,.1f} PPS) ===")
-    print(f"{'Path':<34} {'PPS':>10} {'Share':>8}   Top Reasons")
-    print("-" * 92)
+    print(f"{'Path':<34} {'PPS':>9} {'Share':>7} {'Est ns/pkt':>11}   Top Reasons")
+    print("-" * 96)
     for b in bucket_order:
         c = bucket_cnt[b]
         share = c / stats_total_pkts * 100.0
+        est_str = f"~{est_ns_by_bucket[b]:,.0f} ns" if b in est_ns_by_bucket else "-"
         tops = sorted(bucket_top[b].items(), key=lambda kv: (-kv[1], kv[0]))[:2]
         top_str = ", ".join(f"{k}:{v}" for k, v in tops) if tops else "-"
-        print(f"{b:<34} {c / elapsed:>10,.1f} {share:>7.1f}%   {top_str}")
+        print(f"{b:<34} {c / elapsed:>9,.1f} {share:>6.1f}% {est_str:>11}   {top_str}")
+    if est_ns_by_bucket:
+        print(f"  (Per-path ~ns/pkt estimated via {len(sub_samples)}x 1s sub-window NNLS fit, R^2={fit_r2:.2f}; zero data-plane overhead.)")
+    elif stats_total_pkts > 0:
+        print("  (Per-path ~ns/pkt omitted: need >=200 pkts with varying path mix across sub-windows for reliable regression.)")
 
 # Health assessment & actionable diagnostics (tuned for personal <=1 Gbps VPS hosts).
 print("\n=== Health Assessment (<=1 Gbps VPS reference) ===")
@@ -496,6 +651,14 @@ if xdp_avg_ns is not None:
         print(f"  [MOD]  Avg latency : {xdp_avg_ns:.0f} ns/pkt (moderate — higher share of uncached/new-flow Stage 7 scans).")
     else:
         print(f"  [HIGH] Avg latency : {xdp_avg_ns:.0f} ns/pkt (>800 ns — check ALLOW_CACHE_MAX_* eviction, rule order, or SKB mode).")
+
+if pmu_data:
+    if pmu_ipc < 0.30 and low_traffic:
+        print(f"  [INFO] PMU profile : {pmu_insns_pkt:,.0f} insns/pkt, IPC {pmu_ipc:.2f} (cold-cache / wakeup bound under idle traffic; code is lightweight).")
+    elif pmu_ipc >= 0.80:
+        print(f"  [OK]   PMU profile : {pmu_insns_pkt:,.0f} insns/pkt, IPC {pmu_ipc:.2f} (warm cache, healthy instruction efficiency).")
+    else:
+        print(f"  [MOD]  PMU profile : {pmu_insns_pkt:,.0f} insns/pkt, IPC {pmu_ipc:.2f} (cache/memory-latency bound — normal at low PPS; under load check map/LRU misses).")
 
 if stats_total_pkts > 0:
     fast_pct = bucket_cnt["Fast Path (bypass / cache)"] / stats_total_pkts * 100.0
