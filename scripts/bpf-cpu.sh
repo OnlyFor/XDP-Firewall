@@ -71,6 +71,8 @@ echo "Sampling XDP-Firewall runtime metrics for ${DURATION}s..."
 python3 - "$DURATION" <<'PY'
 import json
 import os
+import re
+import struct
 import subprocess
 import sys
 import time
@@ -160,40 +162,91 @@ def inspect_xdp_attach(net_data):
 def load_reason_names(btf_id):
     if not btf_id:
         return {}
+    # 1. Try JSON raw BTF dump (handles both {"types": [...]} and top-level list).
     data = run_bpftool_json(["btf", "dump", "id", str(btf_id), "format", "raw"])
-    types = data.get("types", []) if isinstance(data, dict) else []
+    types = data.get("types", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
     for t in types:
-        if t.get("kind") == "ENUM" and t.get("name") == "xdp_reason":
-            return {int(v["val"]): v["name"] for v in t.get("values", []) if "val" in v and "name" in v}
+        if isinstance(t, dict) and t.get("kind") == "ENUM" and t.get("name") == "xdp_reason":
+            res = {int(v["val"]): v["name"] for v in t.get("values", []) if "val" in v and "name" in v}
+            if res:
+                return res
+    # 2. Fallback: parse `bpftool btf dump id <id> format c`.
+    try:
+        out = subprocess.check_output(
+            ["bpftool", "btf", "dump", "id", str(btf_id), "format", "c"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        )
+        m = re.search(r"enum\s+xdp_reason\s*\{([^}]*)\}", out, re.S)
+        if m:
+            res = {}
+            next_val = 0
+            for item in m.group(1).split(","):
+                item = item.strip()
+                if not item:
+                    continue
+                if "=" in item:
+                    k, v = item.split("=", 1)
+                    next_val = int(v.strip(), 0)
+                    k = k.strip()
+                else:
+                    k = item
+                res[next_val] = k
+                next_val += 1
+            if res:
+                return res
+    except Exception:
+        pass
     return {}
 
 
-def read_map_stats_cnt(map_id):
+def extract_cnt_from_cpu_val(val, max_cnt):
+    if isinstance(val, dict):
+        cnt = val.get("cnt")
+        if isinstance(cnt, list):
+            return [int(x) for x in cnt]
+    if isinstance(val, list) and val:
+        # Raw byte array ["0x00", ...] from bpftool -j map dump (stats_t.cnt[] starts at offset 0).
+        raw = bytes(int(x, 0) if isinstance(x, str) else int(x) for x in val)
+        n = min(max_cnt, len(raw) // 8) if max_cnt else (len(raw) // 8)
+        if n > 0:
+            return list(struct.unpack(f"<{n}Q", raw[: n * 8]))
+    return None
+
+
+def read_map_stats_cnt(map_id, max_cnt):
     if not map_id:
         return None
     entries = run_bpftool_json(["map", "dump", "id", str(map_id)])
     if not isinstance(entries, list):
         return None
     for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        # Prefer BTF-formatted per-CPU values, fallback to raw top-level "values".
+        cand_lists = []
         fmt = entry.get("formatted")
-        if not isinstance(fmt, dict):
-            continue
-        vals = fmt.get("values")
-        if not isinstance(vals, list):
-            continue
-        totals = None
-        for cpu_item in vals:
-            v = cpu_item.get("value") if isinstance(cpu_item, dict) else None
-            cnt = v.get("cnt") if isinstance(v, dict) else None
-            if not isinstance(cnt, list):
-                continue
-            if totals is None:
-                totals = [0] * len(cnt)
-            for idx, n in enumerate(cnt):
-                if idx < len(totals):
-                    totals[idx] += int(n)
-        if totals is not None:
-            return totals
+        if isinstance(fmt, dict):
+            if isinstance(fmt.get("values"), list):
+                cand_lists.append(fmt["values"])
+            elif isinstance(fmt.get("value"), list):
+                cand_lists.append(fmt["value"])
+        if isinstance(entry.get("values"), list):
+            cand_lists.append(entry["values"])
+        for vals in cand_lists:
+            totals = None
+            for cpu_item in vals:
+                v = cpu_item.get("value") if isinstance(cpu_item, dict) else None
+                cnt = extract_cnt_from_cpu_val(v, max_cnt)
+                if not cnt:
+                    continue
+                if totals is None:
+                    totals = [0] * len(cnt)
+                for idx, n in enumerate(cnt):
+                    if idx < len(totals):
+                        totals[idx] += n
+            if totals is not None:
+                return totals
     return None
 
 
@@ -237,14 +290,16 @@ for i in xdp_main_ids0:
     if p0[i]["btf_id"]:
         btf_id0 = p0[i]["btf_id"]
 stats_map_id = next((m.get("id") for m in maps_raw if m.get("id") in owned_ids0 and m.get("name") == "map_stats"), None)
-s0 = read_map_stats_cnt(stats_map_id)
+reason_names = load_reason_names(btf_id0)
+max_reason_cnt = (max(reason_names.keys()) + 1) if reason_names else 0
+s0 = read_map_stats_cnt(stats_map_id, max_reason_cnt)
 
 time.sleep(duration)
 
 t1 = time.monotonic()
 p1 = index_progs(run_bpftool_json(["prog", "show"]))
 u1, rss_bytes = read_proc_cpu(pid)
-s1 = read_map_stats_cnt(stats_map_id)
+s1 = read_map_stats_cnt(stats_map_id, max_reason_cnt)
 maps_raw = run_bpftool_json(["map", "show"])
 net_raw = run_bpftool_json(["net", "show"])
 
@@ -270,16 +325,18 @@ rows = []
 total_core_pct = 0.0
 xdp_core_pct = None
 xdp_avg_ns = None
+xdp_pps = None
 
 xdp_ext_only = bool(xdp_main_ids) and all(p1[i]["type"] == "ext" for i in xdp_main_ids)
 if xdp_ext_only and disp_ids:
     d_ns, d_cnt = sum_delta(disp_ids)
     xdp_core_pct = (d_ns / elapsed_ns) * 100.0
     xdp_avg_ns = (d_ns / d_cnt) if d_cnt else None
+    xdp_pps = d_cnt / elapsed
     total_core_pct += xdp_core_pct
     rows.append((
         "xdp_dispatcher (incl. xdp_prog_main)",
-        f"{d_cnt / elapsed:,.1f}",
+        f"{xdp_pps:,.1f}",
         f"{xdp_avg_ns:,.0f} ns" if xdp_avg_ns is not None else "-",
         xdp_core_pct,
     ))
@@ -287,10 +344,11 @@ elif xdp_main_ids:
     d_ns, d_cnt = sum_delta(xdp_main_ids)
     xdp_core_pct = (d_ns / elapsed_ns) * 100.0
     xdp_avg_ns = (d_ns / d_cnt) if d_cnt else None
+    xdp_pps = d_cnt / elapsed
     total_core_pct += xdp_core_pct
     rows.append((
         "xdp_prog_main",
-        f"{d_cnt / elapsed:,.1f}",
+        f"{xdp_pps:,.1f}",
         f"{xdp_avg_ns:,.0f} ns" if xdp_avg_ns is not None else "-",
         xdp_core_pct,
     ))
@@ -374,20 +432,18 @@ bucket_cnt = {b: 0 for b in bucket_order}
 bucket_top = {b: {} for b in bucket_order}
 stats_total_pkts = 0
 
-if s0 is not None and s1 is not None and len(s0) == len(s1):
-    reason_names = load_reason_names(btf_id0)
-    if reason_names:
-        for idx in range(1, len(s1)):
-            delta = max(0, s1[idx] - s0[idx])
-            if not delta:
-                continue
-            rname = reason_names.get(idx)
-            if not rname or rname in ("XDP_REASON_NONE", "XDP_REASON_MAX"):
-                continue
-            bucket, short = classify_reason(rname)
-            bucket_cnt[bucket] += delta
-            bucket_top[bucket][short] = bucket_top[bucket].get(short, 0) + delta
-            stats_total_pkts += delta
+if s0 is not None and s1 is not None and len(s0) == len(s1) and reason_names:
+    for idx in range(1, len(s1)):
+        delta = max(0, s1[idx] - s0[idx])
+        if not delta:
+            continue
+        rname = reason_names.get(idx)
+        if not rname or rname in ("XDP_REASON_NONE", "XDP_REASON_MAX"):
+            continue
+        bucket, short = classify_reason(rname)
+        bucket_cnt[bucket] += delta
+        bucket_top[bucket][short] = bucket_top[bucket].get(short, 0) + delta
+        stats_total_pkts += delta
 
 if stats_total_pkts > 0:
     print(f"\n=== Traffic Path Breakdown ({stats_total_pkts:,} packets, {stats_total_pkts / elapsed:,.1f} PPS) ===")
@@ -412,8 +468,11 @@ elif xdp_core_pct <= 10.0:
 else:
     print(f"  [HIGH] XDP CPU     : {xdp_core_pct:.3f}% of 1 core (>10% — check for floods, SKB mode, or uncached Stage 7 traffic).")
 
+low_traffic = (xdp_pps is not None and xdp_pps < 500.0)
 if xdp_avg_ns is not None:
-    if xdp_avg_ns < 300:
+    if low_traffic and xdp_avg_ns >= 300:
+        print(f"  [INFO] Avg latency : {xdp_avg_ns:.0f} ns/pkt (low traffic {xdp_pps:.1f} PPS — cold-cache & CPU C-state wakeups dominate; re-test under load).")
+    elif xdp_avg_ns < 300:
         print(f"  [OK]   Avg latency : {xdp_avg_ns:.0f} ns/pkt (normal: <300 ns, moderate: 300-800 ns, high: >800 ns).")
     elif xdp_avg_ns <= 800:
         print(f"  [MOD]  Avg latency : {xdp_avg_ns:.0f} ns/pkt (moderate — higher share of uncached/new-flow Stage 7 scans).")
@@ -424,9 +483,9 @@ if stats_total_pkts > 0:
     fast_pct = bucket_cnt["Fast Path (bypass / cache)"] / stats_total_pkts * 100.0
     s7_pct = bucket_cnt["Stage 7 (rule scan / pass)"] / stats_total_pkts * 100.0
     slow_pct = bucket_cnt["Slow Path (RL / ban escalation)"] / stats_total_pkts * 100.0
-    if xdp_avg_ns is not None and fast_pct >= 80.0 and xdp_avg_ns > 300:
+    if not low_traffic and xdp_avg_ns is not None and fast_pct >= 80.0 and xdp_avg_ns > 300:
         print(f"  [HINT] Path mix    : Fast Path is {fast_pct:.1f}% yet avg latency is {xdp_avg_ns:.0f} ns — check SKB mode or UDP_UNCONN rate checks.")
-    elif s7_pct >= 30.0 and (xdp_avg_ns is None or xdp_avg_ns > 300):
+    elif not low_traffic and s7_pct >= 30.0 and (xdp_avg_ns is None or xdp_avg_ns > 300):
         print(f"  [HINT] Path mix    : Stage 7 accounts for {s7_pct:.1f}% of packets — check ALLOW_CACHE_MAX_* caps, allow_time, or rule ordering.")
     if slow_pct >= 10.0:
         print(f"  [HINT] Slow path   : {slow_pct:.1f}% of packets hit RL/ban escalation — active scan/flood or ban-map contention.")
