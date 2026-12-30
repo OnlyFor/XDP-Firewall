@@ -676,6 +676,7 @@ install: $(if $(OUTBOUND_PORT_FLAGS),port-tune,$(BUILD_DIR)/xdpfw-port-tune)
 	install -m 0755 $(BUILD_RULE_DEL_DIR)/$(RULE_DEL_OUT) /usr/bin/$(RULE_DEL_OUT)
 
 	install -m 0644 $(BUILD_XDP_DIR)/$(XDP_OBJ) $(ETC_DIR)/$(XDP_OBJ)
+	install -D -m 0755 scripts/bpf-cpu.sh /usr/share/xdpfw/scripts/bpf-cpu.sh
 
 	@set -e; \
 	if [ "$(AUTO_TUNE_SYSCTL)" = "0" ]; then \
