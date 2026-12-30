@@ -13,7 +13,7 @@ ENABLE_PROFILE=1
 usage() {
     cat <<'EOF'
 Usage: sudo bash scripts/bpf-cpu.sh [OPTIONS] [SECONDS]
-   or: sudo /usr/share/xdpfw/scripts/bpf-cpu.sh [OPTIONS] [SECONDS]
+   or: sudo xdpfw-cpu [OPTIONS] [SECONDS]
 
 Samples live XDP-Firewall runtime metrics over SECONDS (default: 10):
   - BPF & daemon CPU usage, avg ns/pkt, attach mode, and BPF map memory
