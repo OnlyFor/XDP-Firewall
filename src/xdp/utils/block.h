@@ -952,7 +952,12 @@ static __always_inline int abuse_drop(stats_t *stats, struct iphdr *iph, struct 
     }
 #endif
     if (!rc) return 0;
-    if (stats) stats->cnt[rc > 0 ? XDP_REASON_DROP_ABUSE_STRIKE : XDP_REASON_DROP_ABUSE_STRIKE_FAILED]++;
+    if (stats)
+    {
+        xdp_reason_t reason = rc > 0 ? XDP_REASON_DROP_ABUSE_STRIKE : XDP_REASON_DROP_ABUSE_STRIKE_FAILED;
+        stats->cnt[reason]++;
+        stats->last_reason = (u64)reason;
+    }
     return 1;
 }
 #endif

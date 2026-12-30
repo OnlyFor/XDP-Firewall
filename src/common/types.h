@@ -171,6 +171,8 @@ struct stats
 #ifdef ENABLE_IPV6
     u64 v6_pass, v6_drop;
 #endif
+    // Last counted verdict reason on this CPU for optional fexit latency tracing (0 = none).
+    u64 last_reason;
 } typedef stats_t;
 
 struct filter_stats

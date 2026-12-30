@@ -8,6 +8,7 @@ static __always_inline int inc_pkt_stats(stats_t* stats, xdp_reason_t reason)
     }
 
     stats->cnt[reason]++;
+    stats->last_reason = (u64)reason;
 
     return 0;
 }

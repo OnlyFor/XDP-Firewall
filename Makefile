@@ -32,6 +32,7 @@ BUILD_LOADER_DIR = $(BUILD_DIR)/loader
 BUILD_XDP_DIR = $(BUILD_DIR)/xdp
 BUILD_RULE_ADD_DIR = $(BUILD_DIR)/rule_add
 BUILD_RULE_DEL_DIR = $(BUILD_DIR)/rule_del
+BUILD_TRACE_DIR = $(BUILD_DIR)/trace
 
 # XDP Tools directories.
 XDP_TOOLS_DIR = $(MODULES_DIR)/xdp-tools
@@ -98,6 +99,11 @@ endif
 # XDP directories.
 XDP_SRC = prog.c
 XDP_OBJ = xdp_prog.o
+TRACE_DIR = $(SRC_DIR)/trace
+TRACE_BPF_SRC = xdp_trace.bpf.c
+TRACE_OBJ = xdp_trace.o
+TRACE_SRC = prog.c
+TRACE_OUT = xdpfw-trace
 
 # Rule common.
 RULE_OBJS = $(BUILD_LOADER_DIR)/$(LOADER_UTILS_CONFIG_OBJ) $(BUILD_LOADER_DIR)/$(LOADER_UTILS_XDP_OBJ) $(BUILD_LOADER_DIR)/$(LOADER_UTILS_LOGGING_OBJ) $(BUILD_LOADER_DIR)/$(LOADER_UTILS_HELPERS_OBJ) $(BUILD_LOADER_DIR)/$(LOADER_UTILS_AUDIT_OBJ)
@@ -209,7 +215,7 @@ else
 endif
 
 # All chains.
-all: loader xdp rule_add rule_del port-tune
+all: loader xdp rule_add rule_del port-tune trace
 
 # Rootless regression tests with mocked BPF maps/helpers.
 TEST_FLAGS ?= -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
@@ -577,6 +583,13 @@ rule_del_utils: rule_del_utils_cli
 rule_del_utils_cli:
 	$(CC) $(INCS) $(FLAGS) -c -o $(BUILD_RULE_DEL_DIR)/$(RULE_DEL_UTILS_cli_OBJ) $(RULE_DEL_UTILS_DIR)/$(RULE_DEL_UTILS_cli_SRC)
 
+# On-demand fentry/fexit exact per-reason latency tracer.
+TRACE_LIBS = $(if $(filter 1,$(LIBXDP_STATIC)),$(LIBBPF_OBJS) $(if $(filter 1,$(CUSTOM_STATIC)),$(CUST_STATIC_OBJS),) $(if $(filter 1,$(CUSTOM_STATIC)),,$(SYS_LIBS)),-lbpf)
+trace:
+	mkdir -p $(BUILD_XDP_DIR) $(BUILD_TRACE_DIR)
+	$(CC) $(INCS) $(FLAGS_XDP) -target bpf -c -o $(BUILD_XDP_DIR)/$(TRACE_OBJ) $(TRACE_DIR)/$(TRACE_BPF_SRC)
+	$(CC) $(INCS) $(FLAGS) $(FLAGS_LOADER) -o $(BUILD_TRACE_DIR)/$(TRACE_OUT) $(TRACE_DIR)/$(TRACE_SRC) $(TRACE_LIBS)
+
 # LibXDP chain. We need to install objects here since our program relies on installed object files and such.
 libxdp:
 	$(MAKE) -C $(XDP_TOOLS_DIR) libxdp
@@ -676,6 +689,8 @@ install: $(if $(OUTBOUND_PORT_FLAGS),port-tune,$(BUILD_DIR)/xdpfw-port-tune)
 	install -m 0755 $(BUILD_RULE_DEL_DIR)/$(RULE_DEL_OUT) /usr/bin/$(RULE_DEL_OUT)
 
 	install -m 0644 $(BUILD_XDP_DIR)/$(XDP_OBJ) $(ETC_DIR)/$(XDP_OBJ)
+	@if [ -f $(BUILD_XDP_DIR)/$(TRACE_OBJ) ]; then install -m 0644 $(BUILD_XDP_DIR)/$(TRACE_OBJ) $(ETC_DIR)/$(TRACE_OBJ); fi
+	@if [ -f $(BUILD_TRACE_DIR)/$(TRACE_OUT) ]; then install -D -m 0755 $(BUILD_TRACE_DIR)/$(TRACE_OUT) /usr/local/bin/$(TRACE_OUT); fi
 	install -D -m 0755 scripts/bpf-cpu.sh /usr/local/bin/xdpfw-cpu
 
 	@set -e; \
@@ -691,9 +706,9 @@ install: $(if $(OUTBOUND_PORT_FLAGS),port-tune,$(BUILD_DIR)/xdpfw-port-tune)
 	fi
 
 clean:
-	@for d in $(BUILD_DIR) $(BUILD_LOADER_DIR) $(BUILD_XDP_DIR) $(BUILD_RULE_ADD_DIR) $(BUILD_RULE_DEL_DIR); do \
+	@for d in $(BUILD_DIR) $(BUILD_LOADER_DIR) $(BUILD_XDP_DIR) $(BUILD_RULE_ADD_DIR) $(BUILD_RULE_DEL_DIR) $(BUILD_TRACE_DIR); do \
 		if [ -d "$$d" ]; then find "$$d" -type f ! -name ".*" -exec rm -f {} +; fi; \
 	done
 
-.PHONY: all loader xdp rule_add rule_del port-tune libxdp libxdp_install libxdp_clean check-xdp-tools update-xdp-tools check-stack check-cpu tune-sysctl install clean test test-userspace test-maps test-cli test-service test-local-ips test-blocks test-packets test-packets-outbound test-packets-prefilter test-packets-abuse check-configs check-configs-fast check-verifier check-xdp-env check-host
+.PHONY: all loader xdp rule_add rule_del port-tune trace libxdp libxdp_install libxdp_clean check-xdp-tools update-xdp-tools check-stack check-cpu tune-sysctl install clean test test-userspace test-maps test-cli test-service test-local-ips test-blocks test-packets test-packets-outbound test-packets-prefilter test-packets-abuse check-configs check-configs-fast check-verifier check-xdp-env check-host
 .DEFAULT: all
