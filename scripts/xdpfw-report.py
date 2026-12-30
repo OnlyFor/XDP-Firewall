@@ -64,11 +64,17 @@ def summarize(path, start, end, top):
     days = defaultdict(Counter)
     latest, high, last_ts = {}, {}, None
     peak = ban_peak = None
-    skipped = windows = incomplete = missing_pass = 0
+    skipped = windows = incomplete = missing_pass = malformed = 0
     with path.open(encoding="utf-8", errors="replace") as stream:
         for line in stream:
-            if "[ROLLUP]" not in line:
+            marker = line.rfind("[ROLLUP]")
+            if marker < 0:
                 continue
+            # A short O_APPEND write may precede a complete retry without a newline.
+            offset = line.rfind("[", 0, marker)
+            if offset > 0:
+                skipped += 1
+                line = line[offset:]
             try:
                 stamp, body = line.split("][ROLLUP] ", 1)
                 ts = datetime.strptime(stamp, "[%y-%m-%d %H:%M:%S").timestamp()
@@ -86,13 +92,19 @@ def summarize(path, start, end, top):
                     raise ValueError
                 gen = counter(fields["policy_generation"]) if "policy_generation" in fields else "?"
                 levels = snapshot(fields)
-                allows, passes, drops = (breakdown(fields.get(k), r"[A-Z0-9_]+")
-                                         for k in ("allows", "passes", "drops"))
-                hits = {key: breakdown(fields.get(key), r"#[0-9]+") for key in rules}
             except (KeyError, ValueError, OverflowError):
                 skipped += 1
                 continue
 
+            # A malformed optional list must not discard valid independent counters.
+            lists = {}
+            for key in ("allows", "passes", "drops", *rules):
+                try:
+                    lists[key] = breakdown(fields.get(key), r"#[0-9]+" if key in rules else r"[A-Z0-9_]+")
+                except ValueError:
+                    malformed += 1
+                    lists[key] = None
+            allows, passes, drops = lists["allows"], lists["passes"], lists["drops"]
             windows += 1
             totals.update(row)
             days[local(ts)[:10]].update(row)
@@ -101,17 +113,19 @@ def summarize(path, start, end, top):
             for key, value in levels.items():
                 high[key] = max(high.get(key, 0), value)
             # Either category can be omitted at zero. Old ledgers have neither.
-            if sum(allows.values()) + sum(passes.values()) == row["pass"]:
+            if (allows is not None and passes is not None and
+                    sum(allows.values()) + sum(passes.values()) == row["pass"]):
                 allowed.update(allows)
                 passed.update(passes)
             else:
                 missing_pass += row["pass"]
-            if sum(drops.values()) == row["drop"]:
+            if drops is not None and sum(drops.values()) == row["drop"]:
                 reasons.update(drops)
             else:
                 incomplete += 1
-            for key, counts in hits.items():
-                rules[key].update({f"gen={gen} {name}": n for name, n in counts.items()})
+            for key in rules:
+                if lists[key]:
+                    rules[key].update({f"gen={gen} {name}": n for name, n in lists[key].items()})
             # EtherType counts have their own coverage and need not sum to verdict counts.
             for family, counts in families.items():
                 try:
@@ -128,6 +142,8 @@ def summarize(path, start, end, top):
                 peak = row["drop"] / dur, ts - dur, ts
 
     print(f"\n{path}   {windows} windows, {totals['dur_s']/3600:.2f} h recorded, {skipped} invalid")
+    if malformed:
+        print(f"Omitted {malformed} malformed reason or rule lists (totals retained)")
     if not windows:
         return False
     print("Window end       Pass pkt    Pass GiB       Drop pkt    Drop GiB    Bans   Subnets")

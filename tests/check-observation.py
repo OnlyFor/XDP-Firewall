@@ -79,4 +79,20 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "top_allow gen=2 #3 6" in out and "top_allow gen=3 #3 8" in out
     assert "top_drop gen=2 #3 2" in out and "top_drop gen=? #3 6" in out
     assert "OUTBOUND" not in run(*cmd, "--top", "1")
+
+    # Retry after every possible short write, including a cut inside the timestamp.
+    record = f"{stamp}dur_s=2 {common}\n"
+    cuts = len(record) - 1
+    path.write_text("".join(record[:i] + record for i in range(1, len(record))))
+    out = " ".join(run(*cmd).split())
+    assert f"{cuts} windows" in out and f"{cuts} invalid" in out
+    assert f"Total {8*cuts:,} {cuts:.4f} {10*cuts:,}" in out
+
+    path.write_text(f"[26-12-26 10:00:00][ROLLUP] dur_s=1 pass=1{stamp}dur_s=2 {common}\n"
+                    f"{stamp}dur_s=3 {common} allows=OUTBOUND:bad top_allow=#1:bad\n"
+                    f"{stamp}dur_s=3 {common} allows=ALLOW_CACHE:8\n")
+    out = " ".join(run(*cmd).split())
+    assert "3 windows" in out and "Total 24 3.0000 30 0.0000 9 0" in out
+    assert "Allowed 8 Passed 0 Unclassified 16" in out and "top_drop gen=? #3 6" in out
+    assert "top_allow" not in out and "malformed" in out
 print("Observation checks passed")
