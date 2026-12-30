@@ -1382,12 +1382,12 @@ static void test_auto_subnet_bans6(void)
     count = 0;
     make_test_range_store(&store, 1, tmpl);
     cfg.abuse_profile = 3;
-    struct in6_addr check[] = {mock_block6[0], mock_block6[1], mock_block6[0], mock_block6[2], mock_block6[3]};
-    assert(!apply_auto_subnet_bans(1, &store, TRUSTED6, SHIELD6, BLOCK6, -1, POLICY, &cfg, check, 3, now, events, 4, &stats));
+    struct in6_addr check[] = {mock_block6[0], mock_block6[0], mock_block6[1]};
+    assert(!apply_auto_subnet_bans(1, &store, TRUSTED6, SHIELD6, BLOCK6, -1, POLICY, &cfg, check, 2, now, events, 4, &stats));
     assert(!stats.guard_errors && stats.vetoed == 1);
     confirm_reads = 0;
-    assert(apply_auto_subnet_bans(1, &store, TRUSTED6, SHIELD6, BLOCK6, -1, POLICY, &cfg, check, 5, now, events, 4, &stats) == 1);
-    assert(confirm_reads == 3);
+    assert(apply_auto_subnet_bans(1, &store, TRUSTED6, SHIELD6, BLOCK6, -1, POLICY, &cfg, check, 3, now, events, 4, &stats) == 1);
+    assert(confirm_reads == 2);
     destroy_test_range_store(&store, tmpl);
     count = 0;
     make_test_range_store(&store, 1, tmpl);

@@ -4,6 +4,12 @@ set -eu
 loader=${1:?usage: sh tests/check-audit.sh PATH_TO_XDPFW}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+check_absent() {
+    if grep -Fq "$1" "$work/log"; then
+        cat "$work/log" >&2
+        exit 1
+    fi
+}
 check_failure() {
     pattern=$1
     shift
@@ -81,7 +87,7 @@ CONFIG
 grep -Fq "Filter #2 source trust candidate 2001:db8::8:" "$work/log"
 sed -i '/^filters=(/a\    {action=0;src_ip6="2001:db8::/64";tcp_enabled=true;tcp_dport="443";},' "$work/config"
 check_failure 'Filter #3 is completely shadowed'
-! grep -Fq 'source trust candidate' "$work/log"
+check_absent 'source trust candidate'
 
 # Explicit source all-protocol ALLOW must not trigger QUIC/WG notices; explicit UDP/TCP rules cite Filter #N.
 cat >"$work/config" <<'CONFIG'
@@ -93,8 +99,8 @@ filters=(
 CONFIG
 "$loader" -a -c "$work/config" >"$work/log" 2>&1
 grep -Fq "Filter #2 (allow_time > 0) has no preceding rate-limit DROP rule." "$work/log"
-! grep -Fq "QUIC_UDP_PORTS" "$work/log"
-! grep -Fq "WG_UDP_PORTS" "$work/log"
+check_absent "QUIC_UDP_PORTS"
+check_absent "WG_UDP_PORTS"
 
 cat >"$work/config" <<'CONFIG'
 interface=("lo");
