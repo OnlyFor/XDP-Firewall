@@ -869,34 +869,16 @@ int update_pinned_filters_ex(config__t *cfg, const config__t *prev_cfg)
     int t4 = -1, t6 = -1;
     int trusted_touched = 0;
     filter_update_t update;
-    int ret = (filters < 0 || policy < 0) ? -1 : stage_filters(filters, policy, cfg, 1, &update);
-    if (!ret)
-    {
-        errno = 0;
-        t4 = get_map_fd_pin(XDP_MAP_PIN_DIR, PEER_PIN(trusted_ip, 0));
-        int t4_err = (t4 < 0 && errno && errno != ENOENT) ? errno : 0;
-        int t6_err = 0;
+    int ret = -1;
+    if (filters < 0 || policy < 0) goto out;
+    if ((t4 = get_map_fd_pin(XDP_MAP_PIN_DIR, PEER_PIN(trusted_ip, 0))) < 0) goto missing;
 #ifdef ENABLE_IPV6
-        errno = 0;
-        t6 = get_map_fd_pin(XDP_MAP_PIN_DIR, PEER_PIN(trusted_ip, 1));
-        t6_err = (t6 < 0 && errno && errno != ENOENT) ? errno : 0;
+    if ((t6 = get_map_fd_pin(XDP_MAP_PIN_DIR, PEER_PIN(trusted_ip, 1))) < 0) goto missing;
 #endif
-        if (t4_err || t6_err)
-        {
-            fprintf(stderr, "Failed to open pinned trusted source map: %s.\n",
-                    strerror(t4_err ? t4_err : t6_err));
-            ret = -1;
-        }
-        else if (t4 >= 0 || t6 >= 0)
-        {
-            trusted_touched = 1;
-            if (sync_trusted_ips_masked(t4, t6, cfg, update.live) != 0)
-            {
-                fprintf(stderr, "Failed to sync pinned trusted source maps.\n");
-                ret = -1;
-            }
-        }
-    }
+    if (stage_filters(filters, policy, cfg, 1, &update)) goto out;
+    trusted_touched = 1;
+    ret = sync_trusted_ips_masked(t4, t6, cfg, update.live);
+    if (ret) fprintf(stderr, "Failed to sync pinned trusted source maps.\n");
     if (!ret && update.changed)
     {
         errno = 0;
@@ -922,6 +904,7 @@ int update_pinned_filters_ex(config__t *cfg, const config__t *prev_cfg)
         if (sync_trusted_ips(t4, t6, prev_cfg) != 0)
             fprintf(stderr, "Warning: failed to roll back pinned trusted source maps.\n");
     }
+out:
     if (ret) fprintf(stderr, "Failed to publish the new filter table.\n");
     else if (!update.changed) printf("Live filters unchanged (generation %u).\n", update.generation);
     if (t4 >= 0) close(t4);
@@ -929,6 +912,10 @@ int update_pinned_filters_ex(config__t *cfg, const config__t *prev_cfg)
     if (filters >= 0) close(filters);
     if (policy >= 0) close(policy);
     return ret;
+
+missing:
+    fprintf(stderr, "Failed to open required %s: %s.\n", PEER_PIN(trusted_ip, t4 >= 0), strerror(errno));
+    goto out;
 }
 
 int update_pinned_filters(config__t *cfg)
@@ -1059,15 +1046,11 @@ int get_map_fd_pin(const char* pin_dir, const char* map_name)
         if (info.type != BPF_MAP_TYPE_LPM_TRIE || info.key_size != sizeof(lpm_trie_key6_t) ||
             info.value_size != sizeof(u64)) goto invalid;
     }
-    else if (!strcmp(map_name, PEER_PIN(trusted_ip, 0)))
+    else if (IS_PEER_PIN(map_name, trusted_ip))
     {
-        if (info.type != BPF_MAP_TYPE_LPM_TRIE || info.key_size != sizeof(lpm_trie_key_t) ||
-            info.value_size != sizeof(u8)) goto invalid;
-    }
-    else if (!strcmp(map_name, PEER_PIN(trusted_ip, 1)))
-    {
-        if (info.type != BPF_MAP_TYPE_LPM_TRIE || info.key_size != sizeof(lpm_trie_key6_t) ||
-            info.value_size != sizeof(u8)) goto invalid;
+        u32 key = !strcmp(map_name, PEER_PIN(trusted_ip, 0)) ? sizeof(lpm_trie_key_t) : sizeof(lpm_trie_key6_t);
+        if (info.type != BPF_MAP_TYPE_LPM_TRIE || info.key_size != key ||
+            info.value_size != sizeof(u8) || info.max_entries != MAX_FILTERS) goto invalid;
     }
     else if (IS_PEER_PIN(map_name, block) || IS_PEER_PIN(map_name, ban_guard))
     {

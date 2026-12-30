@@ -11,6 +11,7 @@ static int writes, expect_block, fail_block, fail_guard_release, expect_v6;
 static unsigned char blocked_ip[16];
 static int udp_cleared, fail_udp, missing_udp;
 static int live, policy_fd, filters_fd, range_fd = -1, full, swept;
+static int trusted_fd[2] = {-1, -1}, missing_trust = -1, wrong_capacity = -1;
 static int expect_range, range_full, range_expired;
 static filter_t staged[MAX_FILTERS];
 static u32 staged_count;
@@ -23,8 +24,13 @@ int bpf_obj_get(const char *path)
     if (expect_block) return pin(NULL, name);
     if (expect_range && !strcmp(name, "map_range_drop")) return range_fd = dup(STDIN_FILENO);
     if (!strcmp(name, "map_policy")) return policy_fd = dup(STDIN_FILENO);
-    if (!strcmp(name, "map_filter_stats") ||
-        !strcmp(name, "map_trusted_ip") || !strcmp(name, "map_trusted_ip6")) { errno = ENOENT; return -1; }
+    if (!strcmp(name, "map_filter_stats")) { errno = ENOENT; return -1; }
+    if (IS_PEER_PIN(name, trusted_ip))
+    {
+        int v6 = !strcmp(name, "map_trusted_ip6");
+        if (missing_trust == v6) { errno = ENOENT; return -1; }
+        return trusted_fd[v6] = dup(STDIN_FILENO);
+    }
     assert(!strcmp(name, "map_filters"));
     return filters_fd = dup(STDIN_FILENO);
 }
@@ -198,6 +204,14 @@ int bpf_obj_get_info_by_fd(int fd, void *data, __u32 *len)
             .key_size = sizeof(lpm_trie_key_t), .value_size = 8, .max_entries = MAX_IP_RANGES};
         return 0;
     }
+    if (fd == trusted_fd[0] || fd == trusted_fd[1])
+    {
+        int v6 = fd == trusted_fd[1];
+        *(struct bpf_map_info *)data = (struct bpf_map_info){.type = BPF_MAP_TYPE_LPM_TRIE,
+            .key_size = v6 ? sizeof(lpm_trie_key6_t) : sizeof(lpm_trie_key_t), .value_size = 1,
+            .max_entries = MAX_FILTERS + (wrong_capacity == v6)};
+        return 0;
+    }
     if (fd == policy_fd || fd == filters_fd)
     {
         *(struct bpf_map_info *)data = (struct bpf_map_info){.type = BPF_MAP_TYPE_ARRAY, .key_size = 4,
@@ -229,7 +243,7 @@ int bpf_map_get_next_key(int fd, const void *key, void *next)
         errno = ENOENT;
         return -1;
     }
-    assert(fd == 6);
+    assert(fd == 6 || fd == trusted_fd[0] || fd == trusted_fd[1]);
     errno = ENOENT;
     return -1;
 }
@@ -320,6 +334,18 @@ int main(void)
     CHECK(0, "-c", path, "-i", "2", "--action", "0", "--match-all");
     CHECK(0, "-c", path, "-i", "2", "--action", "0", "--match-all", "-s");
     CHECK(0, "-c", path, "--ephemeral", "-s", "--tcp", "1");
+    for (int v6 = 0; v6 < 2; v6++)
+    {
+#ifndef ENABLE_IPV6
+        if (v6) break;
+#endif
+        missing_trust = v6;
+        CHECK(0, "-c", path, "--tcp", "1", "--action", "0");
+        missing_trust = -1;
+        wrong_capacity = v6;
+        CHECK(0, "-c", path, "--ephemeral", "--tcp", "1", "--action", "0");
+        wrong_capacity = -1;
+    }
     CHECK(UNCHANGED, "-c", path, "--ephemeral", "--tcp", "1", "--enabled", "0");
     CHECK(1, "-c", path, "--ephemeral", "--tcp", "1", "--action", "0");
     {

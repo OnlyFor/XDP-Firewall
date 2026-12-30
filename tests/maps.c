@@ -111,7 +111,7 @@ int bpf_obj_get_info_by_fd(int fd, void *data, __u32 *len)
         info->type = BPF_MAP_TYPE_LPM_TRIE;
         info->key_size = (fd == RANGES6 || fd == TRUSTED6) ? sizeof(lpm_trie_key6_t) : sizeof(lpm_trie_key_t);
         info->value_size = (fd == RANGES || fd == RANGES6) ? sizeof(u64) : sizeof(u8);
-        info->max_entries = (fd == RANGES || fd == RANGES6) ? MAX_IP_RANGES : MAX_FILTERS * 2;
+        info->max_entries = (fd == RANGES || fd == RANGES6) ? MAX_IP_RANGES : MAX_FILTERS;
         return 0;
     }
     info->max_entries = (fd == BLOCK || fd == BLOCK6) && sample_capacity ? sample_capacity :
