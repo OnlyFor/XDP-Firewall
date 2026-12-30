@@ -70,6 +70,59 @@ Event logs are delivered asynchronously via a 256 KiB BPF ring buffer (`map_filt
 
 > Every ring-buffer event tag is unconditionally prefixed with `[0]` (regardless of `verbose`, including `verbose = 0`). Higher numeric prefixes such as `[1]` appear only on regular daemon `log_msg(..., req_lvl, ...)` lines when `verbose >= req_lvl`.
 
+## Runtime Performance & Exact Latency Profiling (`xdpfw-trace` / `xdpfw-cpu`)
+
+Two complementary CLI tools are installed to `/usr/local/bin/` by `make install` for live runtime diagnostics without restarting `xdpfw`:
+
+| Tool | Mechanism | What It Measures | Best Used For |
+|---|---|---|---|
+| **`xdpfw-cpu`** (`sudo make check-cpu`) | Temporarily toggles `kernel.bpf_stats_enabled` + optional separate PMU window | Overall XDP/sockops/daemon CPU %, BPF map memory footprint, attach mode (`driver`/`skb`), and NNLS per-path estimates | Routine health checks, memory sizing, and overall CPU budget verification |
+| **`xdpfw-trace`** (`sudo xdpfw-trace [SECONDS]`) | Dynamically attaches temporary `fentry`/`fexit` probes to live `xdp_prog_main`, reading `bpf_ktime_get_ns()` and Per-CPU `stats->last_reason` | **Exact** per-path and per-reason packet counts, `Avg`, `Min`, `Max`, log2-histogram `P50`/`P95`/`P99`, and single-core CPU % | Pinpointing slow verdict paths, comparing `ALLOW_CACHE` vs `OUTBOUND` vs Stage 7, and verifying latency under load |
+
+* **Zero steady-state timing overhead**: When `xdpfw-trace` is not running, the datapath only records `stats->last_reason` alongside its existing Per-CPU counter update (0 B stack growth, no timestamps). Probes detach immediately on completion or `Ctrl-C`.
+* **ABI safety**: `xdpfw-trace` verifies `map_stats` `value_size == sizeof(stats_t)` before attaching; after upgrading from an older build without `last_reason`, rebuild and restart `xdpfw` once.
+
+### Usage Examples
+
+```bash
+# Exact 10-second trace (default); Ctrl-C detaches cleanly and prints the partial report
+sudo xdpfw-trace
+
+# 30-second trace showing all active reasons (-n 0)
+sudo xdpfw-trace -n 0 30
+
+# Under load (e.g. during an iperf3 or large download) to measure hot-cache latency
+sudo xdpfw-trace 5
+```
+
+Sample output (idle 136 PPS KVM VPS, 30s):
+
+```text
+=== XDP-Firewall Exact Per-Path Latency Report (30.00s, 4088 packets, 136.3 PPS) ===
+Overall: Avg 3971 ns | Min 83 ns | P50 ~1535 ns | P95 ~12287 ns | P99 ~12287 ns | Max 58829 ns | CPU 0.054% (1 core)
+
+Path                                Packets   Share      Avg      P50      P99      Max   CPU(1c)
+-----------------------------------------------------------------------------------------------------
+Fast Path (bypass / cache)             3570   87.3%   4237 ns   3071 ns  12287 ns  45353 ns    0.050%
+Early Drop (Stage 0-6 / block)          497   12.2%   1467 ns   1535 ns   6143 ns  11783 ns    0.002%
+Stage 7 (rule scan / pass)               21    0.5%  18120 ns  12287 ns  49151 ns  58829 ns    0.001%
+Slow Path (RL / ban escalation)           0    0.0%        -        -        -        -    0.000%
+
+=== Exact Per-Reason Breakdown (top 5 of 12 active reasons, sorted by total time) ===
+Reason                     Packets   Time%      Avg      Min      P50      P95      P99      Max
+-----------------------------------------------------------------------------------------------------
+ALLOW_CACHE                   1649   59.0%   5810 ns    265 ns   6143 ns  12287 ns  12287 ns  35955 ns
+OUTBOUND                      1919   33.9%   2871 ns    212 ns    383 ns  12287 ns  12287 ns  45353 ns
+ARP_FILTER                     447    3.4%   1235 ns     83 ns   1535 ns   1535 ns   3071 ns   4249 ns
+FILTER_ALLOW                    18    2.1%  18518 ns   1084 ns  12287 ns  49151 ns  49151 ns  58829 ns
+IP_RANGE                        37    0.8%   3626 ns    983 ns   3071 ns   6143 ns   6143 ns  10564 ns
+```
+
+### Reading the Numbers
+* **`Min` reflects hot-cache code cost**: Typical healthy minimums are ~80–250 ns for early drops (`ARP_FILTER`), ~200–400 ns for `OUTBOUND` / `ALLOW_CACHE`, and ~1 μs for Stage 7 (`FILTER_ALLOW` / `IP_RANGE`).
+* **Low-PPS VPS inflation**: Below ~1,000 PPS on KVM guests, sparse packets (such as keepalives or first-packet `FILTER_ALLOW`) hit cold L1/L2 caches and vCPU wakeups, pushing `Avg`/`P50` to 3–18 μs even when `Min` is a few hundred nanoseconds. Burst replies inside the same NAPI poll (e.g. `OUTBOUND` `P50 = 383 ns` above) immediately drop back to hot-cache speed.
+* **When to investigate**: Re-test under sustained traffic (`>= 2,000 PPS`) with `sudo xdpfw-trace 5`. Investigate only if `Fast Path` `P50` stays above ~1–1.5 μs under load, `Stage 7` share grows unexpectedly (cache eviction / rule ordering), or single-core `CPU(1c)` exceeds ~10%.
+
 ## Complete XDP Reason Code Dictionary
 
 All reason display names map 1:1 to `XDP_REASON_TABLE` in [`src/common/reasons.h`](../src/common/reasons.h). Zero-count reasons are omitted from `[STATS]`.

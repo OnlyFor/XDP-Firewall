@@ -6,7 +6,7 @@ This developer guide maps every directory and file under [`src/`](../src/), expl
 
 ## Top-Level Architecture & Dependency Graph
 
-The BPF object (`xdp_prog.o`) and three binaries (`xdpfw`, `xdpfw-add`, `xdpfw-del`) share headers in `src/common/`. Only the binaries use `src/loader/utils/`. The build also generates `xdpfw-port-tune`.
+The BPF objects (`xdp_prog.o`, `xdp_trace.o`) and four binaries (`xdpfw`, `xdpfw-add`, `xdpfw-del`, `xdpfw-trace`) share headers in `src/common/`. Only the daemon and rule CLIs use `src/loader/utils/`. The build also generates `xdpfw-port-tune`.
 
 ```text
 [src/] Core Source
@@ -30,6 +30,11 @@ The BPF object (`xdp_prog.o`) and three binaries (`xdpfw`, `xdpfw-add`, `xdpfw-d
   │     │             prefilter.h (Stages 0/2/4/5/6; uses maps.h/helpers.h/stats.h)
   │     │             stage7.h (unconn UDP limits & Stage 7 post-rule guards; uses maps.h/helpers.h/stats.h/rule.h)
   │     └── [Entry]   prog.c (aggregates above: SEC("xdp_prog") pipeline + SEC("sockops"))
+  │
+  ├── src/trace/  (On-demand fentry/fexit latency profiler; uses src/common/)
+  │     ├── trace_types.h (16-bucket log2 histogram struct)
+  │     ├── xdp_trace.bpf.c (fentry/fexit probes ──► build/xdp/xdp_trace.o)
+  │     └── prog.c (xdpfw-trace CLI ──► build/trace/xdpfw-trace)
   │
   └── src/loader/utils/  (Shared userspace utilities; uses src/common/; subset linked by CLI binaries)
         ├──► src/loader/prog.c    (xdpfw daemon)
@@ -106,14 +111,15 @@ Before changing a verdict, locate it in the [packet flow](packet_flow.md), then 
 | [`utils/helpers.h`](../src/loader/utils/helpers.h) & [`.c`](../src/loader/utils/helpers.c) | Cross-process `/run/xdpfw.lock` (`flock`), IP/CIDR/port-range parsers, string helpers, and `cont` signal handler. |
 | [`utils/cli.h`](../src/loader/utils/cli.h) & [`.c`](../src/loader/utils/cli.c) | `xdpfw` daemon command-line argument parser. |
 
-## 4. `src/rule_add/` & `src/rule_del/` — Live Management CLIs
+## 4. `src/rule_add/`, `src/rule_del/` & `src/trace/` — Live Management & Profiling CLIs
 
-Both link against `RULE_OBJS` (`src/loader/utils/{config,xdp,logging,helpers,audit}.o`, excluding `cli.o`, `stats.o`, and `service.o`) and compile `src/loader/utils/blocks.c` directly, sharing `/run/xdpfw.lock`, `config.c`, `audit.c`, and `xdp.c`:
+`xdpfw-add` and `xdpfw-del` link against `RULE_OBJS` (`src/loader/utils/{config,xdp,logging,helpers,audit}.o`, excluding `cli.o`, `stats.o`, and `service.o`) and compile `src/loader/utils/blocks.c` directly, sharing `/run/xdpfw.lock`, `config.c`, `audit.c`, and `xdp.c`. `xdpfw-trace` is standalone (`libbpf` + `src/common/` only):
 
 | File | Responsibility |
 |---|---|
 | [`rule_add/prog.c`](../src/rule_add/prog.c) & [`utils/cli.{h,c}`](../src/rule_add/utils/cli.c) | `xdpfw-add`: live rule append/replace/`--insert-before` (mode 0, with `--ephemeral`, audit check, and `publish_cli_filters()`), permanent/temporary IPv4/IPv6 CIDR add (mode 1, with `-e`/`--expires` and `audit_drop_range()`), and manual source ban with history reset (mode 2). |
 | [`rule_del/prog.c`](../src/rule_del/prog.c) & [`utils/cli.{h,c}`](../src/rule_del/utils/cli.c) | `xdpfw-del`: live rule delete (mode 0, with `--ephemeral` and `publish_cli_filters()`), permanent/temporary IPv4/IPv6 CIDR delete (mode 1), manual unblock with history reset (mode 2), manual GC + IPv4 `/24` & IPv6 `/64` prefix stats (mode 3), per-IP shield/flow cache eviction (mode 4), and read-only live ban/range/trusted dump (mode 5). |
+| [`trace/xdp_trace.bpf.c`](../src/trace/xdp_trace.bpf.c), [`trace/prog.c`](../src/trace/prog.c) & [`trace/trace_types.h`](../src/trace/trace_types.h) | `xdpfw-trace` + `xdp_trace.o`: on-demand `fentry`/`fexit` latency profiler attaching to live `xdp_prog_main` and reusing `map_stats->last_reason` to report exact per-path and per-reason latency distributions (`Avg`/`Min`/`P50`/`P95`/`P99`/`Max`) with automatic detach on exit. |
 
 ## 5. `tests/` — Test Suite & `src/` Coupling Map
 

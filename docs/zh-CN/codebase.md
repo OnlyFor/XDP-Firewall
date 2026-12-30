@@ -6,7 +6,7 @@
 
 ## 顶层架构与模块依赖图
 
-BPF 对象（`xdp_prog.o`）和三个程序（`xdpfw`、`xdpfw-add`、`xdpfw-del`）共用 `src/common/` 头文件。只有用户态程序使用 `src/loader/utils/`。构建还会生成 `xdpfw-port-tune`。
+BPF 对象（`xdp_prog.o`、`xdp_trace.o`）和四个程序（`xdpfw`、`xdpfw-add`、`xdpfw-del`、`xdpfw-trace`）共用 `src/common/` 头文件。只有守护进程与规则管理 CLI 使用 `src/loader/utils/`。构建还会生成 `xdpfw-port-tune`。
 
 ```text
 [src/] 核心源码
@@ -30,6 +30,11 @@ BPF 对象（`xdp_prog.o`）和三个程序（`xdpfw`、`xdpfw-add`、`xdpfw-del
   │     │           prefilter.h（Stage 0/2/4/5/6 前置过滤，依赖 maps.h/helpers.h/stats.h）
   │     │           stage7.h（未连接出站 UDP 限速与 Stage 7 规则后守卫，依赖 maps.h/helpers.h/stats.h/rule.h）
   │     └── [入口层] prog.c（汇总上述模块：SEC("xdp_prog") 主流水线 + SEC("sockops") 回调）
+  │
+  ├── src/trace/  （按需 fentry/fexit 精确耗时剖析器，依赖 src/common/）
+  │     ├── trace_types.h（16 桶 log2 延迟直方图结构）
+  │     ├── xdp_trace.bpf.c（fentry/fexit 探针 ──► build/xdp/xdp_trace.o）
+  │     └── prog.c（xdpfw-trace CLI ──► build/trace/xdpfw-trace）
   │
   └── src/loader/utils/  （共享用户态基础库，依赖 src/common/；CLI 仅链接其中子集）
         ├──► src/loader/prog.c    （xdpfw 守护进程）
@@ -106,14 +111,15 @@ BPF 对象（`xdp_prog.o`）和三个程序（`xdpfw`、`xdpfw-add`、`xdpfw-del
 | [`utils/helpers.h`](../../src/loader/utils/helpers.h) 与 [`.c`](../../src/loader/utils/helpers.c) | 跨进程 `/run/xdpfw.lock`（`flock`）、IP/CIDR/端口范围解析、字符串辅助与信号标志 `cont`。 |
 | [`utils/cli.h`](../../src/loader/utils/cli.h) 与 [`.c`](../../src/loader/utils/cli.c) | `xdpfw` 守护进程命令行参数解析。 |
 
-## 4. `src/rule_add/` 与 `src/rule_del/` — 在线管理 CLI
+## 4. `src/rule_add/`、`src/rule_del/` 与 `src/trace/` — 在线管理与剖析 CLI
 
-两者均链接 `RULE_OBJS`（`src/loader/utils/{config,xdp,logging,helpers,audit}.o`，不含 `cli.o`、`stats.o`、`service.o`）并直接编译 `src/loader/utils/blocks.c`，复用 `/run/xdpfw.lock`、`config.c`、`audit.c` 与 `xdp.c`：
+`xdpfw-add` 与 `xdpfw-del` 链接 `RULE_OBJS`（`src/loader/utils/{config,xdp,logging,helpers,audit}.o`，不含 `cli.o`、`stats.o`、`service.o`）并直接编译 `src/loader/utils/blocks.c`，复用 `/run/xdpfw.lock`、`config.c`、`audit.c` 与 `xdp.c`；`xdpfw-trace` 为独立工具（仅依赖 `libbpf` 与 `src/common/`）：
 
 | 文件 | 职责说明 |
 |---|---|
 | [`rule_add/prog.c`](../../src/rule_add/prog.c) 与 [`utils/cli.{h,c}`](../../src/rule_add/utils/cli.c) | `xdpfw-add`：在线追加/替换/`--insert-before` 动态规则（模式 0，支持 `--ephemeral`、前置审计与 `publish_cli_filters()`）、添加永久/临时 IPv4/IPv6 CIDR（模式 1，支持 `-e`/`--expires` 与 `audit_drop_range()`）、手动封禁源 IP 并清历史计分（模式 2）。 |
 | [`rule_del/prog.c`](../../src/rule_del/prog.c) 与 [`utils/cli.{h,c}`](../../src/rule_del/utils/cli.c) | `xdpfw-del`：在线删除动态规则（模式 0，支持 `--ephemeral` 与 `publish_cli_filters()`）、删除永久/临时 IPv4/IPv6 CIDR（模式 1）、手动解封并清历史计分（模式 2）、手动 GC 与 IPv4 `/24`、IPv6 `/64` 前缀统计（模式 3）、驱逐指定 IP 护盾与流缓存（模式 4），以及只读查看活跃封禁/网段/受信源（模式 5）。 |
+| [`trace/xdp_trace.bpf.c`](../../src/trace/xdp_trace.bpf.c)、[`trace/prog.c`](../../src/trace/prog.c) 与 [`trace/trace_types.h`](../../src/trace/trace_types.h) | `xdpfw-trace` + `xdp_trace.o`：按需 `fentry`/`fexit` 耗时剖析器，动态挂载到运行中的 `xdp_prog_main` 并复用 `map_stats->last_reason`，输出精确的 4 路径及逐原因延迟分布（`Avg`/`Min`/`P50`/`P95`/`P99`/`Max`），退出时自动卸载恢复零计时开销。 |
 
 ## 5. `tests/` — 测试套件与 `src/` 耦合关系
 

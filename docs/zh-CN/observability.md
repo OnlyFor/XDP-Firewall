@@ -70,6 +70,59 @@
 
 > 所有 ringbuf 事件标签前在任意 `verbose` 值（包括 `verbose = 0`）下均固定带有 `[0]` 前缀；`[1]` 等更高级别前缀仅出现在 `verbose >= req_lvl` 时的常规守护进程 `log_msg(..., req_lvl, ...)` 日志中。
 
+## 运行时性能诊断与按需精确耗时剖析（`xdpfw-trace` / `xdpfw-cpu`）
+
+`make install` 会在 `/usr/local/bin/` 安装两个互补的在线诊断工具，均无需重启 `xdpfw`：
+
+| 工具 | 采集机制 | 核心指标 | 适用场景 |
+|---|---|---|---|
+| **`xdpfw-cpu`**（`sudo make check-cpu`） | 临时开启 `kernel.bpf_stats_enabled` + 可选独立 PMU 窗口 | XDP / `sockops` / 守护进程 CPU 占比、BPF Map 内存水位、挂载模式（`driver`/`skb`）及 NNLS 路径估算 | 日常资源体检、内存档位评估、整体 CPU 占用排查 |
+| **`xdpfw-trace`**（`sudo xdpfw-trace [SECONDS]`） | 动态挂载临时 `fentry`/`fexit` 探针到运行中的 `xdp_prog_main`，读取 `bpf_ktime_get_ns()` 与 Per-CPU `stats->last_reason` | **精确**的 4 路径及逐原因包数、`Avg`、`Min`、`Max`、log2 直方图 `P50`/`P95`/`P99` 与单核 CPU 占比 | 定位慢路径热点、对比 `ALLOW_CACHE` / `OUTBOUND` / Stage 7 真实耗时、压测验证 |
+
+* **常态零计时开销**：未运行 `xdpfw-trace` 时，数据面仅在既有的 Per-CPU 计数写入旁顺手记录 `stats->last_reason`（0 B 栈增长，无时间戳调用）。采样结束或 `Ctrl-C` 中断时立即卸载探针。
+* **ABI 校验**：挂载前会自动校验运行中 `map_stats` 的 `value_size == sizeof(stats_t)`；从不含 `last_reason` 的旧版本升级时，需重新编译并重启一次 `xdpfw`。
+
+### 操作案例
+
+```bash
+# 默认精确采样 10 秒（Ctrl-C 可提前安全卸载并打印已采样本）
+sudo xdpfw-trace
+
+# 采样 30 秒并显示全部活跃原因（-n 0）
+sudo xdpfw-trace -n 0 30
+
+# 配合 iperf3 或大文件下载，在数千 PPS 负载下测量热缓存真实耗时
+sudo xdpfw-trace 5
+```
+
+典型输出（空闲 136 PPS KVM VPS，30 秒窗口）：
+
+```text
+=== XDP-Firewall Exact Per-Path Latency Report (30.00s, 4088 packets, 136.3 PPS) ===
+Overall: Avg 3971 ns | Min 83 ns | P50 ~1535 ns | P95 ~12287 ns | P99 ~12287 ns | Max 58829 ns | CPU 0.054% (1 core)
+
+Path                                Packets   Share      Avg      P50      P99      Max   CPU(1c)
+-----------------------------------------------------------------------------------------------------
+Fast Path (bypass / cache)             3570   87.3%   4237 ns   3071 ns  12287 ns  45353 ns    0.050%
+Early Drop (Stage 0-6 / block)          497   12.2%   1467 ns   1535 ns   6143 ns  11783 ns    0.002%
+Stage 7 (rule scan / pass)               21    0.5%  18120 ns  12287 ns  49151 ns  58829 ns    0.001%
+Slow Path (RL / ban escalation)           0    0.0%        -        -        -        -    0.000%
+
+=== Exact Per-Reason Breakdown (top 5 of 12 active reasons, sorted by total time) ===
+Reason                     Packets   Time%      Avg      Min      P50      P95      P99      Max
+-----------------------------------------------------------------------------------------------------
+ALLOW_CACHE                   1649   59.0%   5810 ns    265 ns   6143 ns  12287 ns  12287 ns  35955 ns
+OUTBOUND                      1919   33.9%   2871 ns    212 ns    383 ns  12287 ns  12287 ns  45353 ns
+ARP_FILTER                     447    3.4%   1235 ns     83 ns   1535 ns   1535 ns   3071 ns   4249 ns
+FILTER_ALLOW                    18    2.1%  18518 ns   1084 ns  12287 ns  49151 ns  49151 ns  58829 ns
+IP_RANGE                        37    0.8%   3626 ns    983 ns   3071 ns   6143 ns   6143 ns  10564 ns
+```
+
+### 结果判读要点
+* **看 `Min` 判断代码本身的热缓存成本**：健康基线通常为早期丢包（`ARP_FILTER`）约 80–250 ns、`OUTBOUND` / `ALLOW_CACHE` 约 200–400 ns、Stage 7（`FILTER_ALLOW` / `IP_RANGE`）约 1 μs。
+* **低 PPS 下的 KVM 冷缓存放大**：VPS 低于 ~1,000 PPS 时，零散包（如心跳包或新连接首包 `FILTER_ALLOW`）容易撞上 L1/L2 缓存变冷与 vCPU 唤醒，使 `Avg`/`P50` 升至 3–18 μs；而同一轮 NAPI 连续回包（如上例 `OUTBOUND` `P50 = 383 ns`）会立刻回到热缓存水平。
+* **何时需要排查**：建议在持续流量（`>= 2,000 PPS`）下跑 `sudo xdpfw-trace 5` 复核。仅当高负载下 `Fast Path` `P50` 仍明显高于 1–1.5 μs、`Stage 7` 包占比异常升高（缓存淘汰或规则顺序问题），或单核 `CPU(1c)` 超过 10% 时才需要进一步优化。
+
 ## 完整 XDP 原因码字典
 
 所有原因显示名与 [`src/common/reasons.h`](../../src/common/reasons.h) 中的 `XDP_REASON_TABLE` 1:1 对应；计数为 0 的项在 `[STATS]` 中自动省略。
