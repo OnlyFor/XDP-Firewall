@@ -768,6 +768,58 @@ static void test_tcp_pruned_publication(void)
 }
 #endif
 
+static void test_family_pruning(void)
+{
+    static config__t cfg;
+    filter_rule_cfg_t *f = cfg.filters;
+    set_filter_defaults(f);
+    f->set = 1;
+    f->ip.max_len = 41;
+    assert(audit_rule_is_dead(&cfg, 0, NULL));
+    f->ip.max_len = 42;
+    assert(!audit_rule_is_dead(&cfg, 0, NULL));
+    f->tcp.enabled = 1;
+    f->ip.max_len = 53;
+    assert(audit_rule_is_dead(&cfg, 0, NULL));
+    f->ip.max_len = 54;
+    assert(!audit_rule_is_dead_for_family(&cfg, 0, 0));
+#ifdef ENABLE_IPV6
+    f->ip.max_len = 73;
+    assert(audit_rule_is_dead_for_family(&cfg, 0, 1));
+    f->ip.max_len = 74;
+    assert(!audit_rule_is_dead_for_family(&cfg, 0, 1));
+    f->ip.src_ip6 = "::ffff:192.0.2.1/96";
+    assert(audit_rule_is_dead_for_family(&cfg, 0, 1));
+    f->ip.src_ip6 = "::ffff:192.0.2.1/95";
+    assert(!audit_rule_is_dead_for_family(&cfg, 0, 1));
+    f->ip.src_ip6 = NULL;
+    f->ip.dst_ip6 = "::ffff:192.0.2.1";
+    assert(audit_rule_is_dead_for_family(&cfg, 0, 1));
+#ifdef ENABLE_TCP_JUNK_FILTER
+    f->ip.dst_ip6 = "ff00::/8";
+    assert(audit_rule_is_dead_for_family(&cfg, 0, 1));
+#endif
+    f->ip.dst_ip6 = NULL;
+#endif
+    f->ip.max_len = -1;
+#ifdef ENABLE_TCP_JUNK_FILTER
+    f->ip.dst_ip = "224.0.0.0/4";
+    assert(audit_rule_is_dead_for_family(&cfg, 0, 0));
+    f->ip.dst_ip = "224.0.0.0/3";
+    assert(!audit_rule_is_dead_for_family(&cfg, 0, 0));
+#endif
+#ifdef ENABLE_UDP_JUNK_FILTER
+    f->tcp.enabled = 0;
+    f->udp.enabled = 1;
+    f->ip.dst_ip = "255.255.255.255";
+    f->udp.sport = "66-67";
+    f->udp.dport = "68";
+    assert(!audit_rule_is_dead_for_family(&cfg, 0, 0));
+    f->udp.sport = "66";
+    assert(audit_rule_is_dead_for_family(&cfg, 0, 0));
+#endif
+}
+
 static void test_pruned_publication(void)
 {
     config__t cfg = {0};
@@ -2242,6 +2294,7 @@ int main(void)
 #ifdef ENABLE_TCP_JUNK_FILTER
     test_tcp_pruned_publication();
 #endif
+    test_family_pruning();
     test_pruned_publication();
 #if defined(ENABLE_ABUSE_HALF_SYN) && defined(ENABLE_QUIC_PREFILTER)
     test_quic_race_audit();

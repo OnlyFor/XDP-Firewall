@@ -5,6 +5,10 @@
 
 #include <arpa/inet.h>
 #include <ifaddrs.h>
+#include <linux/if_ether.h>
+#include <linux/ip.h>
+#include <linux/ipv6.h>
+#include <linux/udp.h>
 #include <netinet/in.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -257,10 +261,11 @@ static int ipv6_range_is_stage1_bogon(ip6_range_t r, int is_src)
 {
     if (!r.success || r.cidr == 0) return 0;
     if (is_src && r.cidr >= 8 && r.ip[0] == 0xff) return 1;
+    struct in6_addr addr;
+    memcpy(&addr, r.ip, sizeof(addr));
+    if (r.cidr >= 96 && IN6_IS_ADDR_V4MAPPED(&addr)) return 1;
     if (r.cidr == 128)
     {
-        struct in6_addr addr;
-        memcpy(&addr, r.ip, sizeof(addr));
         if (IN6_IS_ADDR_LOOPBACK(&addr)) return 1;
         if (!is_src && IN6_IS_ADDR_UNSPECIFIED(&addr)) return 1;
     }
@@ -378,7 +383,7 @@ static void audit_rule_ips(const filter_rule_cfg_t *f, int number,
         if (ipv6_range_is_stage1_bogon(src6, 1))
         {
             audit_warn(warnings,
-                       "Filter #%d src_ip6='%s' is dropped in Stage 1 (loopback ::1 or multicast ff00::/8) and will never match.",
+                       "Filter #%d src_ip6='%s' is dropped in Stage 1 (loopback, multicast or IPv4-mapped) and will never match.",
                        number, f->ip.src_ip6);
         }
     }
@@ -389,7 +394,7 @@ static void audit_rule_ips(const filter_rule_cfg_t *f, int number,
         if (ipv6_range_is_stage1_bogon(dst6, 0))
         {
             audit_warn(warnings,
-                       "Filter #%d dst_ip6='%s' is dropped in Stage 1 (unspecified :: or loopback ::1) and will never match.",
+                       "Filter #%d dst_ip6='%s' is dropped in Stage 1 (unspecified, loopback or IPv4-mapped) and will never match.",
                        number, f->ip.dst_ip6);
         }
         else if (dst6.success && dst6.cidr > 0)
@@ -1172,36 +1177,8 @@ static u8 tcp_rule_bits(const filter_rule_filter_tcp_t *t, int state)
     return ((const u8 *)&tcp)[13];
 }
 
-// Conservative check: returns 1 only when rule 'a' is guaranteed to match every
-// packet that rule 'b' could match.
-static int rule_shadows(const filter_rule_cfg_t *a, const filter_rule_cfg_t *b)
+static int protocol_covers(const filter_rule_cfg_t *a, const filter_rule_cfg_t *b)
 {
-    if (filter_has_rate_cond(a) || rule_has_ip_hdr_cond(a))
-    {
-        return 0;
-    }
-
-    int fam_a = filter_ip_version(a);
-    int fam_b = filter_ip_version(b);
-    if (fam_a != 0 && fam_a != fam_b)
-    {
-        return 0;
-    }
-
-    if (!ipv4_opt_covers(a->ip.src_ip, b->ip.src_ip) ||
-        !ipv4_opt_covers(a->ip.dst_ip, b->ip.dst_ip))
-    {
-        return 0;
-    }
-
-#ifdef ENABLE_IPV6
-    if (!ipv6_opt_covers(a->ip.src_ip6, b->ip.src_ip6) ||
-        !ipv6_opt_covers(a->ip.dst_ip6, b->ip.dst_ip6))
-    {
-        return 0;
-    }
-#endif
-
     int a_l4 = (a->tcp.enabled == 1) || (a->udp.enabled == 1) || (a->icmp.enabled == 1);
     if (!a_l4)
     {
@@ -1557,13 +1534,42 @@ static void audit_rule_semantics(const config__t *cfg, int *warnings)
     }
 }
 
-static u8 stage1_families(const filter_rule_cfg_t *f, u8 families, u8 *sources)
+// Coverage of one family says nothing about the other side of a dual-stack rule.
+static u8 shadowed_families(const filter_rule_cfg_t *a, const filter_rule_cfg_t *b, u8 live)
 {
+    if (filter_has_rate_cond(a) || rule_has_ip_hdr_cond(a)) return 0;
+    u8 covered = live & rule_families(a);
+    if ((covered & RULE_V4) && (!ipv4_opt_covers(a->ip.src_ip, b->ip.src_ip) ||
+                                !ipv4_opt_covers(a->ip.dst_ip, b->ip.dst_ip)))
+        covered &= ~RULE_V4;
+#ifdef ENABLE_IPV6
+    if ((covered & RULE_V6) && (!ipv6_opt_covers(a->ip.src_ip6, b->ip.src_ip6) ||
+                                !ipv6_opt_covers(a->ip.dst_ip6, b->ip.dst_ip6)))
+        covered &= ~RULE_V6;
+#endif
+    return covered && protocol_covers(a, b) ? covered : 0;
+}
+
+static u8 address_families(const filter_rule_cfg_t *f, u8 families, u8 *sources, u8 *multicast)
+{
+    int transport = 0;
+#ifdef ENABLE_TCP_JUNK_FILTER
+    transport = f->tcp.enabled == 1;
+#endif
+#ifdef ENABLE_UDP_JUNK_FILTER
+    transport |= f->udp.enabled == 1;
+#endif
     if (families & RULE_V4)
     {
         ip_range_t src = parse_ip_range(f->ip.src_ip);
         ip_range_t dst = parse_ip_range(f->ip.dst_ip);
         if (sources && src.success && src.cidr) *sources |= RULE_V4;
+        // Limited broadcast still admits DHCP replies when both port ranges allow them.
+        if (transport && dst.success &&
+            ((dst.cidr >= 4 && IN_MULTICAST(ntohl(dst.ip))) ||
+             (dst.cidr == 32 && dst.ip == INADDR_BROADCAST &&
+              !(f->udp.enabled == 1 && port_covers(f->udp.sport, "67") && port_covers(f->udp.dport, "68")))))
+            *multicast |= RULE_V4;
         if (ipv4_range_is_stage1_bogon(src, 1) || ipv4_range_is_stage1_bogon(dst, 0) ||
             (src.success && dst.success && src.cidr == 32 && dst.cidr == 32 && src.ip == dst.ip))
             families &= ~RULE_V4;
@@ -1574,6 +1580,8 @@ static u8 stage1_families(const filter_rule_cfg_t *f, u8 families, u8 *sources)
         ip6_range_t src = parse_ip6_range(f->ip.src_ip6);
         ip6_range_t dst = parse_ip6_range(f->ip.dst_ip6);
         if (sources && src.success && src.cidr) *sources |= RULE_V6;
+        if (transport && dst.success && dst.cidr >= 8 && dst.ip[0] == 0xff)
+            *multicast |= RULE_V6;
         if (ipv6_range_is_stage1_bogon(src, 1) || ipv6_range_is_stage1_bogon(dst, 0) ||
             (src.success && dst.success && src.cidr == 128 && dst.cidr == 128 &&
              memcmp(src.ip, dst.ip, sizeof(src.ip)) == 0))
@@ -1592,7 +1600,8 @@ static u8 rule_live_families(const config__t *cfg, int idx, const char **reason,
 
     // Keep the masks separate until both stages have supplied their own diagnostics.
     u8 families = rule_families(f);
-    u8 addresses = stage1_families(f, families, sources);
+    u8 multicast = 0;
+    u8 addresses = address_families(f, families, sources, &multicast);
     if (!addresses)
     {
         if (reason) *reason = "Stage 1 rejects every eligible address family";
@@ -1625,6 +1634,24 @@ static u8 rule_live_families(const config__t *cfg, int idx, const char **reason,
         return 0;
     }
 
+    // Stage 7 measures the Ethernet frame. UDP and both ICMP headers are 8 bytes.
+    if (f->ip.max_len >= 0)
+    {
+        unsigned base = ETH_HLEN + (f->tcp.enabled == 1 ? sizeof(struct tcphdr) : sizeof(struct udphdr));
+        if ((unsigned)f->ip.max_len < base + sizeof(struct iphdr)) families &= ~RULE_V4;
+        if ((unsigned)f->ip.max_len < base + sizeof(struct ipv6hdr)) families &= ~RULE_V6;
+    }
+    if (!(families & ~multicast))
+    {
+        const char *why = families ? "remaining destinations are multicast or limited broadcast"
+                                    : "max_len is below the minimum Ethernet frame length for this rule";
+        if (reason) *reason = why;
+        if (warnings) audit_warn(warnings, "Filter #%d can never match. %s.", idx + 1, why);
+        return 0;
+    }
+
+    families &= ~multicast;
+    u8 initial = families;
     // Local addresses are diagnostic only. Reloads can retain startup
     // rodata, and pinned CLI updates do not publish the address maps.
     for (int i = 0; i < idx; i++)
@@ -1635,14 +1662,18 @@ static u8 rule_live_families(const config__t *cfg, int idx, const char **reason,
             continue;
         }
 
-        if (rule_shadows(earlier, f))
+        u8 covered = shadowed_families(earlier, f, families);
+        families &= ~covered;
+        if (!families)
         {
-            if (warnings)
+            if (warnings && covered != initial)
+                audit_warn(warnings, "Filter #%d is completely shadowed by earlier rules across both families.", idx + 1);
+            else if (warnings)
                 audit_warn(warnings,
                            "Filter #%d (%s) is completely shadowed by earlier Filter #%d (%s) and will never be reached.",
                            idx + 1, f->action == 1 ? "ALLOW" : "DROP",
                            i + 1, earlier->action == 1 ? "ALLOW" : "DROP");
-            if (reason) *reason = "completely shadowed by an earlier rule";
+            if (reason) *reason = "completely shadowed by earlier rules";
             return 0;
         }
     }

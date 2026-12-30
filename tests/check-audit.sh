@@ -68,3 +68,17 @@ CONFIG
 grep -Fq "Filter #1 source trust candidate 192.0.2.1:" "$work/log"
 grep -Fq "Filter #2 source trust candidate 2001:db8::2:" "$work/log"
 grep -Fq "Filter #3 source trust candidate 192.0.2.3, 2001:db8::3:" "$work/log"
+
+# Independent earlier rules can cover one or both sides of a dual-stack ALLOW.
+cat >"$work/config" <<'CONFIG'
+interface=("lo");
+filters=(
+    {action=0;src_ip="192.0.2.0/24";tcp_enabled=true;tcp_dport="443";},
+    {action=1;src_ip="192.0.2.8";src_ip6="2001:db8::8";tcp_enabled=true;tcp_dport="443";}
+);
+CONFIG
+"$loader" -a -c "$work/config" >"$work/log" 2>&1
+grep -Fq "Filter #2 source trust candidate 2001:db8::8:" "$work/log"
+sed -i '/^filters=(/a\    {action=0;src_ip6="2001:db8::/64";tcp_enabled=true;tcp_dport="443";},' "$work/config"
+check_failure 'Filter #3 is completely shadowed'
+! grep -Fq 'source trust candidate' "$work/log"
