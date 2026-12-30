@@ -599,7 +599,17 @@ update-xdp-tools:
 # Rootless BPF stack frame & call-chain report (override STACK_OBJ=... to inspect another .o).
 STACK_OBJ ?= $(BUILD_XDP_DIR)/$(XDP_OBJ)
 check-stack: $(if $(filter $(BUILD_XDP_DIR)/$(XDP_OBJ),$(STACK_OBJ)),xdp,)
-	python3 scripts/bpf-stack.py $(STACK_OBJ)
+	@if [ "$(STACK_OBJ)" = "$(BUILD_XDP_DIR)/$(XDP_OBJ)" ]; then \
+		defs=$$($(XDP_CONFIG_DEFS)); \
+		loop="bounded"; \
+		if printf '%s\n' "$$defs" | grep -Eq '^#define USE_BPF_FOR([[:space:]]|$$)'; then loop="bpf_for"; \
+		elif printf '%s\n' "$$defs" | grep -Eq '^#define USE_NEW_LOOP([[:space:]]|$$)'; then loop="bpf_loop"; fi; \
+		rates="shared"; \
+		if printf '%s\n' "$$defs" | grep -Eq '^#define ENABLE_PERCPU_LRU([[:space:]]|$$)'; then rates="percpu"; fi; \
+		python3 scripts/bpf-stack.py --label "$$loop / $$rates / $(BPF_CPU) / mem_tier=$(MEM_TIER_ID)" $(STACK_OBJ); \
+	else \
+		python3 scripts/bpf-stack.py $(STACK_OBJ); \
+	fi
 
 define GEN_PORT_TUNE
 	@set -e; \

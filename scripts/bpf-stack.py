@@ -17,7 +17,15 @@ RE_STACK = re.compile(r"r10\s*-\s*(0x[0-9a-fA-F]+|\d+)")
 RE_CALL_IMM = re.compile(r"^call\s+(-?0x[0-9a-fA-F]+|-?\d+)\b")
 
 
-def analyze_object(obj_path: str, objdump: str, top_funcs: int, top_chains: int) -> int:
+def detect_loop_kind(lines, fn_stack) -> str:
+    if any("bpf_iter_num_new" in line for line in lines):
+        return "bpf_for"
+    if "filter_loop_cb" in fn_stack:
+        return "bpf_loop"
+    return "bounded"
+
+
+def analyze_object(obj_path: str, objdump: str, top_funcs: int, top_chains: int, label: str = "") -> int:
     if not os.path.isfile(obj_path):
         print(f"[ERROR] BPF object not found: {obj_path}", file=sys.stderr)
         return 1
@@ -105,7 +113,8 @@ def analyze_object(obj_path: str, objdump: str, top_funcs: int, top_chains: int)
                         edges[cur_fn].add(target)
         i += 1
 
-    print(f"=== BPF Stack Report: {obj_path} ===")
+    tag = label or detect_loop_kind(lines, fn_stack)
+    print(f"=== BPF Stack Report: {obj_path} [{tag}] ===")
     print(f"Top {top_funcs} single-function frames (raw r10 offsets):")
     for fn, sz in sorted(fn_stack.items(), key=lambda kv: (-kv[1], kv[0]))[:top_funcs]:
         print(f"  {sz:4d} B  {fn}")
@@ -146,12 +155,23 @@ def main() -> int:
     objdump = os.environ.get("OBJDUMP") or shutil.which("llvm-objdump") or "llvm-objdump"
     top_funcs = int(os.environ.get("STACK_TOP_FUNCS", "10"))
     top_chains = int(os.environ.get("STACK_TOP_CHAINS", "5"))
-    objs = sys.argv[1:] or ["build/xdp/xdp_prog.o"]
+    args = sys.argv[1:]
+    label = ""
+    objs = []
+    i = 0
+    while i < len(args):
+        if args[i] == "--label" and i + 1 < len(args):
+            label = args[i + 1]
+            i += 2
+        else:
+            objs.append(args[i])
+            i += 1
+    objs = objs or ["build/xdp/xdp_prog.o"]
     rc = 0
     for idx, obj in enumerate(objs):
         if idx > 0:
             print()
-        rc |= analyze_object(obj, objdump, top_funcs, top_chains)
+        rc |= analyze_object(obj, objdump, top_funcs, top_chains, label if len(objs) == 1 else "")
     return rc
 
 
