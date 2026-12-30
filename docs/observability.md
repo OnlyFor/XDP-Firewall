@@ -39,18 +39,22 @@ Each counted packet has one final reason. Stage 2 can omit reason counts via `DO
 
 ## Periodic Delta Rollup Ledger (`stats.log`)
 
-Set `stats_rollup_interval` in `xdpfw.conf` (`0` disables, or `>= 60` seconds; e.g. `600` for 10 min or `3600` for 1 h) to append one plain-text `[ROLLUP]` delta line per interval to `/var/lib/xdpfw-state/<instance>/stats.log` (`0600`, reusing the same locked `0700` state directory as block snapshots). Each line carries the same local-time `[YY-MM-DD HH:MM:SS]` prefix as the main log, followed by space-separated `key=value` fields with raw integer counters; `allows=`, `passes=`, `drops=`, `top_allow=`, and `top_drop=` emit only nonzero deltas and are omitted when empty.
+Set `stats_rollup_interval` in `xdpfw.conf` (`0` disables, or `>= 60` seconds; e.g. `600` or `3600`) to append one plain-text `[ROLLUP]` delta line per interval to `/var/lib/xdpfw-state/<instance>/stats.log` (`0600`, same locked `0700` state directory as block snapshots). Maintained purely in userspace with an independent baseline (zero BPF changes); `allows=`, `passes=`, `drops=`, `top_allow=`, and `top_drop=` emit only nonzero deltas.
 
 ```text
 [26-12-25 18:00:00][ROLLUP] dur_s=3600 pass=46621 drop=90836 rx_pass_b=45455769 rx_drop_b=5439488 bans_active=142 bans_applied=163 ban_cap_pct=0.9 v4_pass=41200 v4_drop=21664 v6_pass=5411 v6_drop=3736 policy_generation=7 ban_busy=0 ban_full=0 ban_error=0 ban_cancelled=1 logs_dropped=2 allows=ALLOW_CACHE:1200,OUTBOUND:45000,OUTBOUND_UNCONN:300,FILTER_ALLOW:100,ARP_ALLOW:10,NDP_ALLOW:5 passes=TCP_ORPHAN_ACK:5,CLOSED_PORT:1 drops=BLOCK_MAP:23186,ARP_FILTER:65436,L3_NOT_MY_IP:1,L3_MCAST_BCAST:712,TCP_BAD_SYN:476,FILTER_DROP:906,PORT_SCAN:95,ABUSE_STRIKE:24 top_allow=#26:100 top_drop=#45:906
 ```
 
-* **Pure userspace, independent baseline**: Maintains its own snapshot independent of `stats_per_second` and `stdout_update_time` (zero BPF or map changes).
-* **Summable window deltas**: Across complete records, `pass` (`Allowed + Passed`), `drop`, `rx_pass_b`, `rx_drop_b`, EtherType-based address-family counts (`v4_pass`, `v4_drop`, plus `v6_pass` and `v6_drop` when compiled with IPv6 support), `bans_applied`, individual `allows` (`[STATS]` `Allowed`), `passes` (`[STATS]` `Passed`), and `drops` reasons, plus operational counters (`ban_busy`, `ban_full`, `ban_error`, `ban_cancelled`, `logs_dropped`) are independent-baseline per-window deltas that can be summed directly across lines.
-* **Subnet escalation & occupancy snapshots**: `subnet_bans` (auto-escalated IPv4 `/24` & IPv6 `/64` installs + renewals, excluding skipped prefixes) and `subnet_full` / `subnet_error` (per-family GC passes hitting `map_range_drop*` capacity or other escalation/guard/release errors—independent of single-IP `ban_full`/`ban_error`, not a failed-prefix count, may both increment in the same pass) are also summable window deltas (omitted when `0`). In contrast, `bans_active`, `ban_cap_pct`, and `ranges_active` (active permanent + temporary IPv4/IPv6 `map_range_drop*` entries, omitted when `0`) are point-in-time snapshots—do not sum them.
-* **Rule rankings & schema compatibility**: When reliable before-and-after rule snapshots are available, `top_allow` and `top_drop` each list up to `STATS_FILTER_TOP_N` (default `8`) rules by descending delta (ties by ascending 1-based config index; omitted rules are not necessarily zero), so match rules by content before summing across policy changes. After a window missing a rule snapshot is written successfully, the first subsequent reliable snapshot only rebuilds the rule baseline without emitting rule deltas; if writing the rollup line itself fails, the prior baseline is kept for retry. `policy_generation` records the selector at interval end (omitted if unavailable and may restart from zero after a daemon restart), while global totals span rule changes. Parse fields by key and tolerate missing keys in older records—older logs may omit `v4_*`/`v6_*`, `allows=`, `passes=`, `top_allow=`, `ranges_active=`, `subnet_bans=`, `subnet_full=`, and `subnet_error=`, so do not treat missing historical keys as zero.
-* **Flush & retry boundaries**: When enabled, the daemon flushes after parsing a candidate config and verifying local IPs—before static range staging and `apply_policy()` (so a subsequent range check or policy reload failure may still have produced a `[ROLLUP]` line)—and on clean shutdown; a failed periodic write retains its baseline and retries after 30s, while a failed rule snapshot omits `top_allow`/`top_drop` until the baseline is rebuilt. Direct mode 0 CLI edits do not request a pre-flush, so a bank switch may lose unflushed per-rule deltas from the old bank while global `map_stats` totals continue uninterrupted.
-* **Rotation & archiving**: `other/xdpfw.logrotate` intentionally rotates only `/var/log/xdpfw.log`, leaving `stats.log` as one continuous historical file for direct analysis (at `600s` intervals a full year is typically ~21–24 MiB, depending on active nonzero reasons and counter widths). Because each rollup opens `stats.log` with `O_APPEND` and closes it immediately after writing, you can archive or `mv` it manually whenever needed without `copytruncate` or restarting the daemon.
+| Group | Fields | Semantics & Boundaries |
+|---|---|---|
+| **Window deltas** *(summable)* | `pass`, `drop`, `rx_pass_b`, `rx_drop_b`, `bans_applied`, `allows`, `passes`, `drops`, `ban_busy`, `ban_full`, `ban_error`, `ban_cancelled`, `logs_dropped` | Independent-baseline per-window deltas (`pass = Allowed + Passed`); directly summable across complete records. |
+| **Address family** *(summable)* | `v4_pass`, `v4_drop`, `v6_pass`, `v6_drop` | EtherType-based window deltas; IPv6 fields are omitted when compiled without IPv6 support. |
+| **Subnet escalation** *(summable)* | `subnet_bans`, `subnet_full`, `subnet_error` | Omitted when `0`. `subnet_bans` counts auto-escalated IPv4 `/24` & IPv6 `/64` installs + renewals (excluding skipped prefixes). `subnet_full`/`subnet_error` count per-family GC passes hitting `map_range_drop*` capacity or escalation/guard/release errors (independent of single-IP `ban_full`/`ban_error`, not failed-prefix counts; may both increment in one pass). |
+| **Occupancy snapshots** *(do not sum)* | `bans_active`, `ban_cap_pct`, `ranges_active` | Point-in-time watermarks (`ranges_active` counts active permanent + temporary `map_range_drop*` entries and is omitted when `0`). |
+| **Rule rankings & schema** | `top_allow`, `top_drop`, `policy_generation` | With reliable before/after snapshots, `top_allow`/`top_drop` list up to `STATS_FILTER_TOP_N` (default `8`) rules by descending delta (ties by ascending 1-based slot; omitted rules are not necessarily zero; match by content across policy changes). After a missing-snapshot window writes cleanly, the first reliable snapshot only rebuilds the baseline without emitting rule deltas; a failed write keeps the prior baseline for retry. `policy_generation` records the interval-end selector (omitted if unavailable; may reset on restart). Parse by key—older logs may omit `v4_*`/`v6_*`, `allows=`, `passes=`, `top_allow=`, `ranges_active=`, `subnet_bans=`, `subnet_full=`, and `subnet_error=`; do not treat missing historical keys as zero. |
+
+* **Flush & retry boundaries**: Flushes after candidate config parsing and local-IP verification—before static range staging and `apply_policy()` (so a later range check or reload failure may still have produced a `[ROLLUP]` line)—and on clean shutdown. Failed periodic writes keep their baseline and retry after 30s; direct mode 0 CLI edits do not pre-flush, so a bank switch may lose unflushed per-rule deltas while global `map_stats` totals continue uninterrupted.
+* **Rotation & archiving**: `other/xdpfw.logrotate` rotates only `/var/log/xdpfw.log`, leaving `stats.log` continuous (~21–24 MiB/year at `600s` intervals). Each write opens with `O_APPEND` and closes immediately, so manual `mv`/archiving needs neither `copytruncate` nor a daemon restart.
 
 ## Real-Time Event Log Tags
 
@@ -82,14 +86,17 @@ Three complementary CLI tools are installed to `/usr/local/bin/` by `make instal
 
 ### `xdpfw-trace` Options & Behavior
 
-* **Zero steady-state timing overhead**: When `xdpfw-trace` is not running, the datapath only records `stats->last_reason` alongside its existing Per-CPU counter update (0 B stack growth, no timestamps). Probes detach automatically on completion, `Ctrl-C`, or process exit (actual probing overhead during an active trace varies by kernel, virtualization, capture mode, and output rate). Auto-discovery matches loaded, ABI-compatible `xdp_prog_main` programs without guaranteeing they are still attached to an interface; if multiple matches exist or program enumeration is incomplete, specify `--prog-id <id>` explicitly.
-* **Options**:
-  * `--drops` / `--reason NAME`: Stream matching packet headers via `xdp_capture.o` (up to the first `96 B`, parsing IPv4/IPv6, ARP, 802.1Q/802.1ad VLAN, `first-fragment` / `fragment`, incomplete-header `truncated` notices, and TCP flags; packet length reflects the XDP linear data area). Capture filtering affects only streamed packet output—the timing summary still covers all verdicts.
-  * `--hist [NAME]`: Print a 16-bucket log2 latency histogram (`0–63 ns` first bucket through `>= 1,048,576 ns` last bucket) for all packets or one reason. Percentiles are bucket estimates; `Avg`, `Min`, and `Max` are exact timestamp aggregates. The summary groups packets into four logical paths by final reason, plus an extra `Uncounted` row when uncounted packets are observed.
-  * `-n N` / `--top N` / `[SECONDS]`: Default duration is `10s`. In capture mode, `-n N` caps captured packets (`-n 0` removes the packet cap while still honoring duration and signals) and `--top N` independently controls summary table rows (default `20`, `0` = all); without capture, `-n N` sets `--top N`.
-  * `--btf PATH`: Override kernel BTF path for packet capture. `fentry`/`fexit` attachment relies on the target program's own BTF, whereas `xdp_capture.o` additionally requires kernel CO-RE type info (`/sys/kernel/btf/vmlinux` or `--btf`) for `struct xdp_buff`; timing-only `xdp_trace.o` does not. On older kernels such as Linux 5.18–6.5, build with `BPF_CPU=v3`.
-* **Bounded capture, ring accounting & exit behavior**: `xdp_capture.o` uses a `256 KiB` ring buffer with a `50 μs` per-CPU backoff when full; backoff reduces repeated ring reservations under reader pressure, while the timing probe still runs on each packet. On normal completion, `xdpfw-trace` separately reports ring reservation failures (`full`), backoff skips (`skipped`), and events still unread when stopped. If the output pipe fails (e.g. broken pipe or write error), `xdpfw-trace` may exit with a non-zero status and cannot guarantee printing the final report.
-* **ABI safety**: `xdpfw-trace` verifies `map_stats` `value_size == sizeof(stats_t)` before attaching; after upgrading from an older build without `last_reason`, rebuild and restart `xdpfw` once.
+| Option | Behavior & Boundaries |
+|---|---|
+| `--drops` / `--reason NAME` | Loads `xdp_capture.o` to stream matching headers (up to `96 B`, parsing IPv4/IPv6, ARP, 802.1Q/802.1ad VLAN, `first-fragment`/`fragment`, `truncated`, and TCP flags; length reflects XDP linear data). Filtering affects streamed output only—timing still covers all verdicts. |
+| `--hist [NAME]` | Prints a 16-bucket log2 histogram (`0–63 ns` to `>= 1,048,576 ns`) for all packets or one reason. Percentiles are bucket estimates; `Avg`/`Min`/`Max` are exact timestamp aggregates. Summary groups traffic into four paths plus `Uncounted` when present. |
+| `-n N` / `--top N` / `[SECONDS]` | Default `10s`. In capture mode, `-n N` caps captured packets (`-n 0` = unlimited, still bounded by duration/signals) while `--top N` independently sets summary rows (default `20`, `0` = all); without capture, `-n N` sets `--top N`. |
+| `--prog-id <id>` | Auto-discovery matches loaded, ABI-compatible `xdp_prog_main` programs without guaranteeing they remain attached to an interface; specify `--prog-id` when multiple matches exist or enumeration is incomplete. |
+| `--btf PATH` | `fentry`/`fexit` attachment uses the target program's own BTF; `xdp_capture.o` additionally needs kernel CO-RE type info (`/sys/kernel/btf/vmlinux` or `--btf`) for `struct xdp_buff` (timing-only `xdp_trace.o` does not). On Linux 5.18–6.5, build with `BPF_CPU=v3`. |
+
+* **Zero steady-state overhead**: When not running, the datapath only writes `stats->last_reason` alongside its Per-CPU counter update (0 B stack growth, no timestamps). Probes detach on completion, `Ctrl-C`, or process exit; active probe overhead varies by kernel, virtualization, capture mode, and output rate.
+* **Bounded capture & exit**: `xdp_capture.o` uses a `256 KiB` ring buffer with a `50 μs` per-CPU backoff when full (reducing ring reservations while timing still runs per packet). Normal completion reports `full`, `skipped`, and unread counts; a broken/blocked output pipe may exit non-zero without guaranteeing the final summary.
+* **ABI safety**: Checks `map_stats` `value_size == sizeof(stats_t)` before attaching; after upgrading from a build without `last_reason`, rebuild and restart `xdpfw` once.
 
 ```bash
 # Exact 10-second trace (default); Ctrl-C detaches cleanly and prints the partial report
@@ -142,8 +149,51 @@ sudo xdpfw-report --window 7d --top 10                        # last 7 days, top
 xdpfw-report --window 7d --end 2026-12-30T00:00:00 stats.log  # archived ledger up to a historical cutoff
 ```
 
-* **Windowing, dual-stack & peaks**: Filters whole `[ROLLUP]` windows by local window-end timestamp (`(start, end]`). Dual-stack IPv4 and IPv6 coverage counts each family independently for windows containing both valid `pass` and `drop` fields (including windows where both are `0`), without affecting global packet or byte totals when family fields are absent. Zero-second windows (`dur_s=0`) count toward totals but are excluded from peak drop/ban rates (each peak is the mean rate of a single `[ROLLUP]` window).
-* **Pass breakdown, snapshots & rule rankings**: Splits passed packets into `Allowed`, `Passed`, and `Unclassified`—any window with a missing or mismatched pass breakdown assigns its entire `pass` count to `Unclassified` (printing `Pass detail unavailable` if no window has valid pass details), and all `Allowed`/`Passed` reason percentages divide by total passed packets including `Unclassified`. Accumulates `ban_busy`, `ban_cancelled`, `ban_full`, `ban_error`, `subnet_full`, `subnet_error`, and `logs_dropped` deltas (missing optional fields in older logs default to `0`). For occupancy snapshots (`bans_active`, `ban_cap_pct`, `ranges_active`), omits any field never seen in the window, takes peaks over recorded valid snapshots only, and prints `-` when a previously seen field is omitted in the final record (so `-` cannot be assumed to mean `0`, e.g. because `ranges_active=0` is omitted by the writer). `top_allow` and `top_drop` are ranked independently from recorded per-window entries, separated by ledger file and `policy_generation` (generation numbers and slots may repeat across daemon restarts).
+Sample output (24h ledger):
+
+```text
+ROLLUP window ends in (2026-12-29 21:43:07, 2026-12-30 21:43:07] local time, whole records
+
+/var/lib/xdpfw-state/<instance>/stats.log   146 windows, 23.80 h recorded, 0 invalid
+Window end       Pass pkt    Pass GiB       Drop pkt    Drop GiB    Bans   Subnets
+2026-12-29        271,025      0.1489        126,263      0.0074     163         0
+2026-12-30      1,984,540      1.1194      1,516,595      0.0862   1,568         4
+Total           2,255,565      1.2682      1,642,858      0.0937   1,731         4
+Peak drop rate (window mean)  34.27 pps   2026-12-30 13:15:50 to 2026-12-30 13:25:50
+Peak applied bans (window mean)  40.00/min   2026-12-30 19:46:58 to 2026-12-30 19:47:01
+Snapshots at 2026-12-30 21:34:42 / recorded max (- = omitted)
+  bans_active      120 / 343
+  ban_cap_pct      0.1% / 0.3%
+  ranges_active    4 / 4
+ban_busy=0  ban_full=0  ban_error=0  ban_cancelled=0  subnet_full=0  subnet_error=0  logs_dropped=0
+Recorded pass detail   Allowed 2,250,814   Passed 4,751   Unclassified 0 (missing or inconsistent detail)
+Top Allowed reasons (% of all pass)
+  OUTBOUND                        1,063,934   47.17%
+  ALLOW_CACHE                     1,062,499   47.11%
+  OUTBOUND_UNCONN                    89,075    3.95%
+  FILTER_ALLOW                       34,043    1.51%
+  ARP_ALLOW                             983    0.04%
+Top Passed reasons (% of all pass)
+  TCP_ORPHAN_ACK                      4,730    0.21%
+  CLOSED_PORT                            21    0.00%
+Top drop reasons (% of all counted drops)
+  ARP_FILTER                      1,456,831   88.68%
+  BLOCK_MAP                          97,599    5.94%
+  IP_RANGE                           41,045    2.50%
+  NDP_FILTER                         17,657    1.07%
+  FILTER_DROP                        13,139    0.80%
+Recorded rule hits (partial, generation and slot may repeat after restart)
+  top_drop   gen=1 #38                           5,676
+  top_drop   gen=1 #39                           5,622
+```
+
+| Section / Metric | Semantics & Caveats |
+|---|---|
+| **Window & peaks** | Filters whole `[ROLLUP]` records by local window-end timestamp (`(start, end]`). Zero-second windows (`dur_s=0`) count toward totals but are excluded from peak rates; each peak is the mean rate of a single `[ROLLUP]` window. |
+| **Dual-stack coverage** | Counts IPv4 and IPv6 independently for windows carrying both valid `pass` and `drop` fields (including windows where both are `0`). Missing family fields never affect global packet or byte totals. |
+| **Pass breakdown** | Splits passed packets into `Allowed`, `Passed`, and `Unclassified`. Any window with a missing or mismatched breakdown assigns its entire `pass` count to `Unclassified` (printing `Pass detail unavailable` if no window has valid details); reason percentages always divide by total passed packets including `Unclassified`. |
+| **Occupancy snapshots** | For `bans_active`, `ban_cap_pct`, and `ranges_active`: omits fields never seen in the period, takes peaks over recorded valid snapshots only, and prints `-` when a previously seen field is omitted in the final record (cannot be assumed `0`, e.g. `ranges_active=0` is omitted by the writer). |
+| **Rule rankings & deltas** | Ranks `top_allow` and `top_drop` independently from recorded per-window entries, separated by ledger file and `policy_generation` (generations and slots may repeat after restart). Accumulates `ban_busy`, `ban_cancelled`, `ban_full`, `ban_error`, `subnet_full`, `subnet_error`, and `logs_dropped` deltas (missing optional fields in older logs default to `0`). |
 
 ## Complete XDP Reason Code Dictionary
 
