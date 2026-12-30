@@ -735,14 +735,13 @@ int stage_filters(int map_filters, int map_policy, config__t *cfg, int prune_dea
 
     // Validate every rule before pruning. Reuse the audit decisions so the
     // quadratic shadow check only runs once per candidate policy.
-    u8 dead[MAX_FILTERS];
-    audit_filters(cfg, prune_dead ? dead : NULL);
+    audit_filter_families(cfg, prune_dead ? update->live : NULL);
     if (prune_dead)
     {
         u32 kept = 0;
         for (u32 i = 0; i < count; i++)
         {
-            if (dead[next[i].config_idx]) continue;
+            if (!update->live[next[i].config_idx]) continue;
             if (kept != i) memcpy(&next[kept], &next[i], sizeof(*next));
             kept++;
         }
@@ -891,7 +890,7 @@ int update_pinned_filters_ex(config__t *cfg, const config__t *prev_cfg)
         else if (t4 >= 0 || t6 >= 0)
         {
             trusted_touched = 1;
-            if (sync_trusted_ips(t4, t6, cfg) != 0)
+            if (sync_trusted_ips_masked(t4, t6, cfg, update.live) != 0)
             {
                 fprintf(stderr, "Failed to sync pinned trusted source maps.\n");
                 ret = -1;
@@ -2072,7 +2071,7 @@ static int trusted_key_covered_by_drop(const lpm_key_any_t *keys, const u8 *vals
     return 0;
 }
 
-static int sync_trusted_family(int fd, int v6, const config__t *cfg)
+static int sync_trusted_family(int fd, int v6, const config__t *cfg, const u8 *live)
 {
     if (fd < 0) return 0;
     size_t key_size = v6 ? sizeof(lpm_trie_key6_t) : sizeof(lpm_trie_key_t);
@@ -2093,7 +2092,7 @@ static int sync_trusted_family(int fd, int v6, const config__t *cfg)
         const filter_rule_cfg_t *f = &cfg->filters[i];
         const char *src_str = v6 ? f->ip.src_ip6 : f->ip.src_ip;
         if (!f->set || !f->enabled || !src_str) continue;
-        if (audit_rule_is_dead_for_family(cfg, i, v6)) continue;
+        if (live ? !(live[i] & (v6 ? RULE_V6 : RULE_V4)) : audit_rule_is_dead_for_family(cfg, i, v6)) continue;
         lpm_key_any_t k;
         int parsed_v6 = 0;
         if (parse_drop_range_key(src_str, &parsed_v6, &k) != 0 || parsed_v6 != v6) continue;
@@ -2172,11 +2171,11 @@ out:
     return ret;
 }
 
-int sync_trusted_ips(int fd4, int fd6, const config__t *cfg)
+int sync_trusted_ips_masked(int fd4, int fd6, const config__t *cfg, const u8 *live)
 {
-    int ret = sync_trusted_family(fd4, 0, cfg);
+    int ret = sync_trusted_family(fd4, 0, cfg, live);
 #ifdef ENABLE_IPV6
-    if (!ret) ret = sync_trusted_family(fd6, 1, cfg);
+    if (!ret) ret = sync_trusted_family(fd6, 1, cfg, live);
 #else
     (void)fd6;
 #endif

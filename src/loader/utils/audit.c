@@ -1117,27 +1117,9 @@ static int port_covers(const char *a_str, const char *b_str)
 
 static int ipv4_opt_covers(const char *a_str, const char *b_str)
 {
-    if (!a_str)
-    {
-        return 1;
-    }
-
+    if (!a_str) return 1;
     ip_range_t a = parse_ip_range(a_str);
-    if (!a.success)
-    {
-        return 0;
-    }
-
-    if (a.cidr == 0)
-    {
-        return 1;
-    }
-
-    if (!b_str)
-    {
-        return 0;
-    }
-
+    if (!a.success || !a.cidr) return a.success;
     ip_range_t b = parse_ip_range(b_str);
     return b.success && cidr4_contains(a.ip, a.cidr, b.ip, b.cidr);
 }
@@ -1145,22 +1127,9 @@ static int ipv4_opt_covers(const char *a_str, const char *b_str)
 #ifdef ENABLE_IPV6
 static int ipv6_opt_covers(const char *a_str, const char *b_str)
 {
-    if (ipv6_field_is_wildcard(a_str))
-    {
-        return 1;
-    }
-
+    if (!a_str) return 1;
     ip6_range_t a = parse_ip6_range(a_str);
-    if (!a.success)
-    {
-        return 0;
-    }
-
-    if (ipv6_field_is_wildcard(b_str))
-    {
-        return 0;
-    }
-
+    if (!a.success || !a.cidr) return a.success;
     ip6_range_t b = parse_ip6_range(b_str);
     return b.success && cidr6_contains(a.ip, a.cidr, b.ip, b.cidr);
 }
@@ -1359,8 +1328,6 @@ static int icmp6_can_reach_scan(int type, int code)
 }
 #endif
 
-enum { RULE_V4 = 1, RULE_V6 = 2 };
-
 static u8 rule_families(const filter_rule_cfg_t *f)
 {
     int family = filter_ip_version(f);
@@ -1534,23 +1501,45 @@ static void audit_rule_semantics(const config__t *cfg, int *warnings)
     }
 }
 
+typedef struct
+{
+    ip_range_t src, dst;
+#ifdef ENABLE_IPV6
+    ip6_range_t src6, dst6;
+#endif
+} rule_ranges_t;
+
+static rule_ranges_t rule_ranges(const filter_rule_cfg_t *f)
+{
+    rule_ranges_t r = {0};
+    if (f->ip.src_ip) r.src = parse_ip_range(f->ip.src_ip);
+    if (f->ip.dst_ip) r.dst = parse_ip_range(f->ip.dst_ip);
+#ifdef ENABLE_IPV6
+    if (f->ip.src_ip6) r.src6 = parse_ip6_range(f->ip.src_ip6);
+    if (f->ip.dst_ip6) r.dst6 = parse_ip6_range(f->ip.dst_ip6);
+#endif
+    return r;
+}
+
 // Coverage of one family says nothing about the other side of a dual-stack rule.
-static u8 shadowed_families(const filter_rule_cfg_t *a, const filter_rule_cfg_t *b, u8 live)
+static u8 shadowed_families(const filter_rule_cfg_t *a, const filter_rule_cfg_t *b, u8 live,
+                             const rule_ranges_t *x, const rule_ranges_t *y)
 {
     if (filter_has_rate_cond(a) || rule_has_ip_hdr_cond(a)) return 0;
     u8 covered = live & rule_families(a);
-    if ((covered & RULE_V4) && (!ipv4_opt_covers(a->ip.src_ip, b->ip.src_ip) ||
-                                !ipv4_opt_covers(a->ip.dst_ip, b->ip.dst_ip)))
+    if ((covered & RULE_V4) && (!cidr4_contains(x->src.ip, x->src.cidr, y->src.ip, y->src.cidr) ||
+                                !cidr4_contains(x->dst.ip, x->dst.cidr, y->dst.ip, y->dst.cidr)))
         covered &= ~RULE_V4;
 #ifdef ENABLE_IPV6
-    if ((covered & RULE_V6) && (!ipv6_opt_covers(a->ip.src_ip6, b->ip.src_ip6) ||
-                                !ipv6_opt_covers(a->ip.dst_ip6, b->ip.dst_ip6)))
+    if ((covered & RULE_V6) && (!cidr6_contains(x->src6.ip, x->src6.cidr, y->src6.ip, y->src6.cidr) ||
+                                !cidr6_contains(x->dst6.ip, x->dst6.cidr, y->dst6.ip, y->dst6.cidr)))
         covered &= ~RULE_V6;
 #endif
     return covered && protocol_covers(a, b) ? covered : 0;
 }
 
-static u8 address_families(const filter_rule_cfg_t *f, u8 families, u8 *sources, u8 *multicast)
+static u8 address_families(const filter_rule_cfg_t *f, const rule_ranges_t *r, u8 families,
+                           u8 *sources, u8 *multicast)
 {
     int transport = 0;
 #ifdef ENABLE_TCP_JUNK_FILTER
@@ -1561,8 +1550,7 @@ static u8 address_families(const filter_rule_cfg_t *f, u8 families, u8 *sources,
 #endif
     if (families & RULE_V4)
     {
-        ip_range_t src = parse_ip_range(f->ip.src_ip);
-        ip_range_t dst = parse_ip_range(f->ip.dst_ip);
+        ip_range_t src = r->src, dst = r->dst;
         if (sources && src.success && src.cidr) *sources |= RULE_V4;
         // Limited broadcast still admits DHCP replies when both port ranges allow them.
         if (transport && dst.success &&
@@ -1577,8 +1565,7 @@ static u8 address_families(const filter_rule_cfg_t *f, u8 families, u8 *sources,
 #ifdef ENABLE_IPV6
     if (families & RULE_V6)
     {
-        ip6_range_t src = parse_ip6_range(f->ip.src_ip6);
-        ip6_range_t dst = parse_ip6_range(f->ip.dst_ip6);
+        ip6_range_t src = r->src6, dst = r->dst6;
         if (sources && src.success && src.cidr) *sources |= RULE_V6;
         if (transport && dst.success && dst.cidr >= 8 && dst.ip[0] == 0xff)
             *multicast |= RULE_V6;
@@ -1591,7 +1578,8 @@ static u8 address_families(const filter_rule_cfg_t *f, u8 families, u8 *sources,
     return families;
 }
 
-static u8 rule_live_families(const config__t *cfg, int idx, const char **reason, int *warnings, u8 *sources)
+static u8 rule_live_families(const config__t *cfg, int idx, const char **reason, int *warnings, u8 *sources,
+                               rule_ranges_t *cache)
 {
     // Inactive or invalid slots are never marked dead by either audit API.
     if (!cfg || idx < 0 || idx >= MAX_FILTERS) return RULE_V4 | RULE_V6;
@@ -1601,7 +1589,9 @@ static u8 rule_live_families(const config__t *cfg, int idx, const char **reason,
     // Keep the masks separate until both stages have supplied their own diagnostics.
     u8 families = rule_families(f);
     u8 multicast = 0;
-    u8 addresses = address_families(f, families, sources, &multicast);
+    rule_ranges_t current = rule_ranges(f);
+    if (cache) cache[idx] = current;
+    u8 addresses = address_families(f, &current, families, sources, &multicast);
     if (!addresses)
     {
         if (reason) *reason = "Stage 1 rejects every eligible address family";
@@ -1662,7 +1652,9 @@ static u8 rule_live_families(const config__t *cfg, int idx, const char **reason,
             continue;
         }
 
-        u8 covered = shadowed_families(earlier, f, families);
+        rule_ranges_t tmp;
+        if (!cache) tmp = rule_ranges(earlier);
+        u8 covered = shadowed_families(earlier, f, families, cache ? &cache[i] : &tmp, &current);
         families &= ~covered;
         if (!families)
         {
@@ -1683,15 +1675,15 @@ static u8 rule_live_families(const config__t *cfg, int idx, const char **reason,
 
 int audit_rule_is_dead(const config__t *cfg, int idx, const char **reason)
 {
-    return !rule_live_families(cfg, idx, reason, NULL, NULL);
+    return !rule_live_families(cfg, idx, reason, NULL, NULL, NULL);
 }
 
 int audit_rule_is_dead_for_family(const config__t *cfg, int idx, int v6)
 {
-    return !(rule_live_families(cfg, idx, NULL, NULL, NULL) & (v6 ? RULE_V6 : RULE_V4));
+    return !(rule_live_families(cfg, idx, NULL, NULL, NULL, NULL) & (v6 ? RULE_V6 : RULE_V4));
 }
 
-int audit_filters(const config__t *cfg, u8 *dead)
+int audit_filter_families(const config__t *cfg, u8 *live)
 {
     if (!cfg)
     {
@@ -1771,7 +1763,15 @@ int audit_filters(const config__t *cfg, u8 *dead)
 
     // Publication also accepts sparse programmatic configs. Use the original
     // config index so pruning cannot renumber logs or alter rule priority.
-    int limit = dead ? MAX_FILTERS : cfg->filters_cnt;
+    int limit = live ? MAX_FILTERS : cfg->filters_cnt;
+    if (live)
+    {
+        while (limit && !cfg->filters[limit - 1].set) limit--;
+        memset(live + limit, RULE_V4 | RULE_V6, MAX_FILTERS - limit);
+    }
+    // Reuse parsed prefixes across the quadratic shadow check. Single-rule callers
+    // and allocation failure use the same comparison with on-demand parsing.
+    rule_ranges_t *cache = limit > 1 ? calloc(limit, sizeof(*cache)) : NULL;
     int live_rules = 0;
 #ifdef ENABLE_ALLOW_CACHE
     int seen_rate_drop = 0;
@@ -1781,9 +1781,9 @@ int audit_filters(const config__t *cfg, u8 *dead)
     {
         const char *dead_reason = NULL;
         u8 sources = 0;
-        u8 families = rule_live_families(cfg, i, &dead_reason, &warnings, &sources);
+        u8 families = rule_live_families(cfg, i, &dead_reason, &warnings, &sources, cache);
         int skip = !families;
-        if (dead) dead[i] = skip;
+        if (live) live[i] = families;
         if (skip)
         {
             audit_info("Filter #%d is dead and will be skipped at load time (%s).",
@@ -1800,7 +1800,7 @@ int audit_filters(const config__t *cfg, u8 *dead)
             else if (f->action == 1 && f->allow_time > 0 && !f->ip.src_ip && !f->ip.src_ip6 && !seen_rate_drop)
                 cached_allow_no_rate_drop = 1;
 #endif
-            if (!dead && f->action == 1 && !filter_has_rate_cond(f) && (f->ip.src_ip || f->ip.src_ip6))
+            if (!live && f->action == 1 && !filter_has_rate_cond(f) && (f->ip.src_ip || f->ip.src_ip6))
             {
                 u8 trusted = families & sources;
                 const char *v4 = trusted & RULE_V4 ? f->ip.src_ip : NULL;
@@ -1854,6 +1854,7 @@ int audit_filters(const config__t *cfg, u8 *dead)
         }
 #endif
     }
+    free(cache);
     if (enabled_rules > 0 && live_rules == 0)
     {
         audit_info("All enabled Stage 7 filter rules are dead and will be skipped at load time; "
@@ -1894,10 +1895,10 @@ int audit_filters(const config__t *cfg, u8 *dead)
 
 #else
 
-int audit_filters(const config__t *cfg, u8 *dead)
+int audit_filter_families(const config__t *cfg, u8 *live)
 {
     (void)cfg;
-    if (dead) memset(dead, 0, MAX_FILTERS);
+    if (live) memset(live, RULE_V4 | RULE_V6, MAX_FILTERS);
     return 0;
 }
 
@@ -1923,6 +1924,14 @@ int audit_drop_range(const config__t *cfg, const char *range_str)
 }
 
 #endif
+
+int audit_filters(const config__t *cfg, u8 *dead)
+{
+    int warnings = audit_filter_families(cfg, dead);
+    if (cfg && dead)
+        for (int i = 0; i < MAX_FILTERS; i++) dead[i] = !dead[i];
+    return warnings;
+}
 
 int audit_config(const config__t *cfg)
 {

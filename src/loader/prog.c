@@ -748,7 +748,7 @@ static enum reload_result apply_policy(policy_maps_t *m, config__t *next, config
 #endif
 #ifdef ENABLE_FILTERS
     trusted_done = 1;
-    if (sync_trusted_ips(m->trusted[0], m->trusted[1], next)) goto failed;
+    if (sync_trusted_ips_masked(m->trusted[0], m->trusted[1], next, update.live)) goto failed;
     if (update.changed && m->filter_stats >= 0 && clear_filter_stats_bank(m->filter_stats, update.generation + 1)) goto failed;
     if (commit_filters(m->policy, &update)) goto failed;
     filters_committed = update.changed;

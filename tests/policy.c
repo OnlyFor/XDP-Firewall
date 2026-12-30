@@ -514,6 +514,35 @@ static void check_side_maps(policy_maps_t *m, int published)
     assert(bpf_map_lookup_elem(m->ranges, &key, &range) == (published ? -ENOENT : 0));
 }
 
+static void check_family_trust(struct xdp_program *prog, policy_maps_t *m)
+{
+    static config__t cfg;
+    set_cfg_defaults(&cfg);
+    cfg.filters_cnt = 3;
+    filter_rule_cfg_t *drop = cfg.filters, *allow = drop + 2; // Leave a sparse CLI slot.
+    drop->set = allow->set = drop->tcp.enabled = allow->tcp.enabled = 1;
+    drop->action = 0;
+    drop->ip.src_ip = "192.0.2.0/24";
+    allow->ip.src_ip = "192.0.2.8";
+    allow->ip.src_ip6 = "2001:db8::8";
+    lpm_trie_key_t k4 = {.prefix_len = 32, .data = inet_addr(allow->ip.src_ip)};
+    lpm_trie_key6_t k6 = {.prefix_len = 128};
+    assert(inet_pton(AF_INET6, allow->ip.src_ip6, k6.data) == 1);
+    u8 val;
+    cli_prog = prog;
+    assert(!update_pinned_filters(&cfg));
+    assert(bpf_map_lookup_elem(m->trusted[0], &k4, &val) == -ENOENT);
+    assert(!bpf_map_lookup_elem(m->trusted[1], &k6, &val) && val == 1);
+    drop->set = 0;
+    assert(!update_pinned_filters(&cfg));
+    assert(!bpf_map_lookup_elem(m->trusted[0], &k4, &val) && val == 1);
+    allow->ip.max_len = 73;
+    assert(!update_pinned_filters(&cfg));
+    assert(!bpf_map_lookup_elem(m->trusted[0], &k4, &val) && val == 1);
+    assert(bpf_map_lookup_elem(m->trusted[1], &k6, &val) == -ENOENT);
+    cli_prog = NULL;
+}
+
 static void check_rollback(const char *path)
 {
     struct xdp_program *prog = load_bpf_obj(path);
@@ -690,6 +719,7 @@ static void check_rollback(const char *path)
         assert(st.ban_hist == abuse_pack_ban_hist(1, abuse_time_tick(expected)));
     }
 #endif
+    check_family_trust(prog, &m);
     xdp_program__close(prog);
     free_cfg(&next);
     free_cfg(&old);

@@ -38,9 +38,18 @@ int publish_cli_filters_impl(const char *cfg_file, int save, config__t *cfg,
 #define publish_cli_filters(cfg_file, save, cfg, prev_cfg, index_1based) \
     publish_cli_filters_impl((cfg_file), (save), (cfg), (prev_cfg), (index_1based), prepare_cli_cfg, commit_cli_cfg)
 int sync_local_ips(int map_fd, int enabled_fd, int family, char *const *ips, int count);
-int sync_trusted_ips(int fd4, int fd6, const config__t *cfg);
+int sync_trusted_ips_masked(int fd4, int fd6, const config__t *cfg, const u8 *live);
+static inline int sync_trusted_ips(int fd4, int fd6, const config__t *cfg)
+{
+    return sync_trusted_ips_masked(fd4, fd6, cfg, NULL);
+}
 // Hold the same policy writer lock across staging, side-map updates and commit.
-typedef struct { u32 generation; int changed; } filter_update_t;
+typedef struct
+{
+    u32 generation;
+    int changed;
+    u8 live[MAX_FILTERS]; // Original config indices, valid after staging with pruning.
+} filter_update_t;
 int stage_filters(int filters, int policy, config__t *cfg, int prune_dead, filter_update_t *update);
 int clear_filter_stats_bank(int map_filter_stats, u32 next_generation);
 int commit_filters(int policy, const filter_update_t *update);

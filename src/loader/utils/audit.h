@@ -24,6 +24,10 @@ void audit_emit_warning(const config__t *cfg, const char *fmt, ...);
  */
 int audit_config(const config__t *cfg);
 
+enum { RULE_V4 = 1, RULE_V6 = 2 };
+// Per-slot publication masks for enabled rules, consumed before the candidate changes.
+int audit_filter_families(const config__t *cfg, u8 *live);
+
 // Also fill an optional MAX_FILTERS-byte pruning mask indexed by config slot.
 int audit_filters(const config__t *cfg, u8 *dead);
 
