@@ -1,6 +1,8 @@
 // On-demand exact per-reason / per-path XDP latency profiler via fentry/fexit.
 // Attaches to live xdp_prog_main without restarting xdpfw and detaches cleanly on exit.
 
+#include <arpa/inet.h>
+#include <linux/bpf.h>
 #include <errno.h>
 #include <signal.h>
 #include <stdint.h>
@@ -25,8 +27,10 @@ static volatile sig_atomic_t stop_trace = 0;
 
 static void on_signal(int sig)
 {
-    (void)sig;
+    // A full output pipe can block stdio even after the last ring callback.
+    if (sig == SIGALRM && stop_trace) _exit(EXIT_FAILURE);
     stop_trace = 1;
+    alarm(1);
 }
 
 static void usage(const char *prog)
@@ -37,9 +41,14 @@ static void usage(const char *prog)
             "exact per-path and per-reason packet latency (Avg, Min, P50, P95, P99, Max).\n"
             "Detaches automatically on exit or Ctrl-C, restoring zero timing overhead.\n\n"
             "Options:\n"
-            "  -o, --obj <path>   Path to xdp_trace.o (default: ./build/xdp/xdp_trace.o or /etc/xdpfw/xdp_trace.o).\n"
+            "  -o, --obj <path>   Override xdp_trace.o or xdp_capture.o in build/xdp or /etc/xdpfw.\n"
+            "  --btf <path>       Matching kernel BTF for packet capture (default: auto).\n"
             "  -p, --prog-id <id> Attach to a specific BPF program ID instead of auto-detecting xdp_prog_main.\n"
-            "  -n, --top <N>      Max per-reason rows to display (default: 20, 0 = all).\n"
+            "  --drops            Stream XDP_DROP packet headers.\n"
+            "  --reason NAME      Stream headers for one reason (e.g. TCP_BAD_SYN).\n"
+            "  --hist [NAME]      Print latency histogram for all packets or one reason.\n"
+            "  -n N               Stop after N captures, or set --top without capture.\n"
+            "  --top N            Summary rows (default 20, 0 = all). Capture defaults to 10s.\n"
             "  -h, --help         Show this help message.\n",
             prog);
 }
@@ -78,7 +87,8 @@ static int find_live_xdp_prog(u32 requested_id, int *prog_fd_out, int *stats_map
             continue;
         }
 
-        if (!requested_id && strcmp(info.name, "xdp_prog_main") != 0)
+        if ((info.type != BPF_PROG_TYPE_XDP && info.type != BPF_PROG_TYPE_EXT) ||
+            strcmp(info.name, "xdp_prog_main") != 0)
         {
             close(pfd);
             continue;
@@ -104,12 +114,13 @@ static int find_live_xdp_prog(u32 requested_id, int *prog_fd_out, int *stats_map
                     if (bpf_obj_get_info_by_fd(mfd, &minfo, &mlen) == 0 &&
                         strcmp(minfo.name, "map_stats") == 0)
                     {
-                        if (minfo.value_size != sizeof(stats_t))
+                        if (minfo.type != BPF_MAP_TYPE_PERCPU_ARRAY || minfo.key_size != sizeof(u32) ||
+                            minfo.max_entries != 1 || minfo.value_size != sizeof(stats_t))
                         {
                             fprintf(stderr,
-                                    "[ERROR] Live map_stats value_size (%u B) != expected sizeof(stats_t) (%zu B).\n"
+                                    "[ERROR] Incompatible map_stats (expected single PerCPU slot, size %zu B, found %u B).\n"
                                     "Rebuild and restart xdpfw with matching xdp_prog.o before running xdpfw-trace.\n",
-                                    minfo.value_size, sizeof(stats_t));
+                                    sizeof(stats_t), minfo.value_size);
                             close(mfd);
                             free(map_ids);
                             close(pfd);
@@ -137,12 +148,11 @@ static int find_live_xdp_prog(u32 requested_id, int *prog_fd_out, int *stats_map
     return -1;
 }
 
-static const char *resolve_trace_obj(const char *override_path)
+static const char *resolve_trace_obj(int capture)
 {
-    if (override_path && *override_path) return override_path;
-    if (access("build/xdp/xdp_trace.o", R_OK) == 0) return "build/xdp/xdp_trace.o";
-    if (access("/etc/xdpfw/xdp_trace.o", R_OK) == 0) return "/etc/xdpfw/xdp_trace.o";
-    return NULL;
+    const char *local = capture ? "build/xdp/xdp_capture.o" : "build/xdp/xdp_trace.o";
+    if (access(local, R_OK) == 0) return local;
+    return capture ? "/etc/xdpfw/xdp_capture.o" : "/etc/xdpfw/xdp_trace.o";
 }
 
 enum path_bucket
@@ -221,9 +231,9 @@ static enum path_bucket classify_reason_id(u32 reason)
 static void merge_bin(trace_reason_t *dst, const trace_reason_t *src)
 {
     if (!src->count) return;
+    if (!dst->count || src->min_ns < dst->min_ns) dst->min_ns = src->min_ns;
     dst->count += src->count;
     dst->total_ns += src->total_ns;
-    if (src->min_ns && (!dst->min_ns || src->min_ns < dst->min_ns)) dst->min_ns = src->min_ns;
     if (src->max_ns > dst->max_ns) dst->max_ns = src->max_ns;
     for (int b = 0; b < TRACE_HIST_BUCKETS; b++) dst->hist[b] += src->hist[b];
 }
@@ -233,6 +243,7 @@ static u64 hist_percentile_ns(const trace_reason_t *r, double q)
 {
     if (!r->count) return 0;
     u64 target = (u64)(r->count * q);
+    if (target < r->count * q) target++;
     if (target == 0) target = 1;
     u64 acc = 0;
     for (int b = 0; b < TRACE_HIST_BUCKETS; b++)
@@ -244,7 +255,7 @@ static u64 hist_percentile_ns(const trace_reason_t *r, double q)
             u64 hi = (b == TRACE_HIST_BUCKETS - 1) ? r->max_ns : ((1ULL << (b + 6)) - 1ULL);
             u64 est = (lo + hi) / 2ULL;
             if (r->min_ns && est < r->min_ns) est = r->min_ns;
-            if (r->max_ns && est > r->max_ns) est = r->max_ns;
+            if (est > r->max_ns) est = r->max_ns;
             return est;
         }
     }
@@ -275,12 +286,90 @@ static double monotonic_sec(void)
     return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
 }
 
+#include "display.h"
+
+static int run_trace(struct bpf_object *obj, struct bpf_program *enter, struct bpf_program *exit_prog,
+                     u32 id, int duration, const trace_cfg_t *cfg, unsigned limit, double *elapsed)
+{
+    struct capture cap = {.limit = limit};
+    struct ring_buffer *rb = NULL;
+    struct bpf_link *entry = NULL, *exit_link = NULL;
+    u32 zero = 0;
+    int err = 0;
+    if (cfg->capture_mode)
+    {
+        signal(SIGPIPE, SIG_IGN);
+        int fd = bpf_object__find_map_fd_by_name(obj, "map_trace_cfg");
+        if (bpf_map_update_elem(fd, &zero, cfg, BPF_ANY)) return -errno;
+        fd = bpf_object__find_map_fd_by_name(obj, "map_trace_rb");
+        rb = ring_buffer__new(fd, receive_packet, &cap, NULL);
+        if (!rb) return -errno;
+    }
+
+    struct sigaction sa = {.sa_handler = on_signal};
+    sigaction(SIGALRM, &sa, NULL);
+    sigaction(SIGINT, &sa, NULL);
+    sigaction(SIGTERM, &sa, NULL);
+    exit_link = bpf_program__attach_trace(exit_prog);
+    err = libbpf_get_error(exit_link);
+    if (err) { exit_link = NULL; goto out; }
+    entry = bpf_program__attach_trace(enter);
+    err = libbpf_get_error(entry);
+    if (err) { entry = NULL; goto out; }
+
+    double start = monotonic_sec();
+    cap.deadline = start + duration;
+    alarm(duration);
+    printf("Tracing xdp_prog_main (id=%u) for up to %ds (Ctrl-C to stop)...\n", id, duration);
+    if (fflush(stdout) || ferror(stdout)) err = -EIO;
+    while (!err && !stop_trace && monotonic_sec() < cap.deadline)
+    {
+        if (!rb) { sleep(1); continue; }
+        int rc = ring_buffer__poll(rb, 100);
+        if (rc == -ECANCELED || (rc == -EINTR && stop_trace)) break;
+        if (rc < 0) { err = rc; break; }
+    }
+    alarm(1);
+    *elapsed = monotonic_sec() - start;
+    if (*elapsed < 1e-6) *elapsed = 1e-6;
+out:
+    bpf_link__destroy(entry);
+    bpf_link__destroy(exit_link);
+    ring_buffer__free(rb);
+    if (!err && cfg->capture_mode)
+    {
+        int fd = bpf_object__find_map_fd_by_name(obj, "map_trace_ts");
+        int n = libbpf_num_possible_cpus();
+        if (n < 1) return -EINVAL;
+        trace_state_t *counts = calloc(n, sizeof(*counts));
+        if (!counts) return -ENOMEM;
+        if (bpf_map_lookup_elem(fd, &zero, counts)) err = -errno;
+        u64 submitted = 0, full = 0, skipped = 0;
+        for (int i = 0; i < n; i++)
+        {
+            submitted += counts[i].submitted;
+            full += counts[i].full;
+            skipped += counts[i].skipped;
+        }
+        free(counts);
+        if (err) return err;
+        printf("Captured %llu packets, reserve failures %llu, backoff skips %llu, unread at stop %llu.\n"
+               "Latency includes all verdicts.\n", cap.seen, full, skipped,
+               submitted > cap.seen ? submitted - cap.seen : 0);
+    }
+    return err;
+}
+
 int main(int argc, char **argv)
 {
-    int duration = 10;
+    int duration = 0, hist = -2;
+    trace_cfg_t cfg = {0};
+    unsigned limit = 0;
+    int have_limit = 0;
     int top_n = 20;
     u32 req_prog_id = 0;
-    const char *obj_override = NULL;
+    const char *obj_path = NULL;
+    struct bpf_object_open_opts opts = {.sz = sizeof(opts)};
 
     for (int i = 1; i < argc; i++)
     {
@@ -291,7 +380,11 @@ int main(int argc, char **argv)
         }
         else if ((!strcmp(argv[i], "-o") || !strcmp(argv[i], "--obj")) && i + 1 < argc)
         {
-            obj_override = argv[++i];
+            obj_path = argv[++i];
+        }
+        else if (!strcmp(argv[i], "--btf") && i + 1 < argc)
+        {
+            opts.btf_custom_path = argv[++i];
         }
         else if ((!strcmp(argv[i], "-p") || !strcmp(argv[i], "--prog-id")) && i + 1 < argc)
         {
@@ -304,16 +397,37 @@ int main(int argc, char **argv)
             }
             req_prog_id = (u32)v;
         }
+        else if (!strcmp(argv[i], "--drops") || !strcmp(argv[i], "--reason"))
+        {
+            if (cfg.capture_mode) goto invalid;
+            cfg.capture_mode = TRACE_CAP_DROPS;
+            if (!strcmp(argv[i], "--reason"))
+            {
+                if (++i >= argc) goto invalid;
+                int r = reason_id(argv[i]);
+                if (r < 0) goto invalid;
+                cfg.capture_mode = TRACE_CAP_REASON;
+                cfg.target_reason = r;
+            }
+        }
+        else if (!strcmp(argv[i], "--hist"))
+        {
+            hist = -1;
+            if (i + 1 < argc && argv[i+1][0] != '-' && !strchr("0123456789", argv[i+1][0]))
+            {
+                hist = reason_id(argv[++i]);
+                if (hist < 0) goto invalid;
+            }
+        }
         else if ((!strcmp(argv[i], "-n") || !strcmp(argv[i], "--top")) && i + 1 < argc)
         {
-            char *end = NULL;
-            long v = strtol(argv[++i], &end, 10);
-            if (!end || *end || v < 0 || v > XDP_REASON_MAX)
-            {
-                fprintf(stderr, "[ERROR] Invalid --top.\n");
-                return EXIT_FAILURE;
-            }
-            top_n = (int)v;
+            int top = !strcmp(argv[i], "--top");
+            char *end;
+            unsigned long v = strtoul(argv[++i], &end, 10);
+            if (end == argv[i] || *end || argv[i][0] == '-' || v > UINT32_MAX) goto invalid;
+            if (top && v > XDP_REASON_MAX) goto invalid;
+            if (top) top_n = (int)v;
+            else { limit = v; have_limit = 1; }
         }
         else if (argv[i][0] == '-')
         {
@@ -325,7 +439,7 @@ int main(int argc, char **argv)
         {
             char *end = NULL;
             long v = strtol(argv[i], &end, 10);
-            if (!end || *end || v < 1 || v > 86400)
+            if (duration || !end || *end || v < 1 || v > 86400)
             {
                 fprintf(stderr, "[ERROR] Duration must be 1..86400 seconds.\n");
                 return EXIT_FAILURE;
@@ -334,18 +448,21 @@ int main(int argc, char **argv)
         }
     }
 
+    if (!cfg.capture_mode && have_limit)
+    {
+        if (limit > XDP_REASON_MAX) goto invalid;
+        top_n = (int)limit;
+    }
+    if (!duration) duration = 10;
+
+    if (!cfg.capture_mode && opts.btf_custom_path) goto invalid;
     if (geteuid() != 0)
     {
         fprintf(stderr, "[ERROR] xdpfw-trace requires root (CAP_BPF / CAP_SYS_ADMIN).\n");
         return EXIT_FAILURE;
     }
 
-    const char *obj_path = resolve_trace_obj(obj_override);
-    if (!obj_path)
-    {
-        fprintf(stderr, "[ERROR] Cannot find xdp_trace.o (tried build/xdp/xdp_trace.o and /etc/xdpfw/xdp_trace.o).\n");
-        return EXIT_FAILURE;
-    }
+    if (!obj_path) obj_path = resolve_trace_obj(cfg.capture_mode);
 
     int prog_fd = -1, stats_fd = -1;
     u32 prog_id = 0;
@@ -357,7 +474,7 @@ int main(int argc, char **argv)
         return EXIT_FAILURE;
     }
 
-    struct bpf_object *obj = bpf_object__open_file(obj_path, NULL);
+    struct bpf_object *obj = bpf_object__open_file(obj_path, &opts);
     if (libbpf_get_error(obj))
     {
         fprintf(stderr, "[ERROR] Failed to open %s: %s\n", obj_path, strerror((int)-libbpf_get_error(obj)));
@@ -370,9 +487,16 @@ int main(int argc, char **argv)
     struct bpf_map *m_bins = bpf_object__find_map_by_name(obj, "map_trace_bins");
     struct bpf_program *p_enter = bpf_object__find_program_by_name(obj, "trace_xdp_enter");
     struct bpf_program *p_exit = bpf_object__find_program_by_name(obj, "trace_xdp_exit");
-    if (!m_stats || !m_bins || !p_enter || !p_exit)
+    struct bpf_map *config = bpf_object__find_map_by_name(obj, "map_trace_cfg");
+    struct bpf_map *state = bpf_object__find_map_by_name(obj, "map_trace_ts");
+    if (!m_stats || !m_bins || bpf_map__value_size(m_bins) != sizeof(trace_reason_t) ||
+        !p_enter || !p_exit || !!cfg.capture_mode != !!config ||
+        (config && (bpf_map__value_size(config) != sizeof(cfg) || !state ||
+                    bpf_map__value_size(state) != sizeof(trace_state_t) ||
+                    !bpf_object__find_map_by_name(obj, "map_trace_rb"))))
     {
-        fprintf(stderr, "[ERROR] Invalid trace object %s (missing maps or fentry/fexit programs).\n", obj_path);
+        fprintf(stderr, "[ERROR] Incompatible %s, expected %s.\n", obj_path,
+                cfg.capture_mode ? "xdp_capture.o" : "xdp_trace.o");
         bpf_object__close(obj);
         close(stats_fd);
         close(prog_fd);
@@ -394,88 +518,42 @@ int main(int argc, char **argv)
     if (err)
     {
         fprintf(stderr, "[ERROR] Failed to load %s (%d): %s\n", obj_path, err, strerror(-err));
+        if (cfg.capture_mode)
+            fprintf(stderr, "Capture needs matching kernel BTF (see --btf). Try --hist for latency only.\n");
         bpf_object__close(obj);
         close(stats_fd);
         close(prog_fd);
         return EXIT_FAILURE;
     }
 
-    struct bpf_link *link_exit = bpf_program__attach_trace(p_exit);
-    if (libbpf_get_error(link_exit))
-    {
-        fprintf(stderr, "[ERROR] Failed to attach fexit/xdp_prog_main: %s\n",
-                strerror((int)-libbpf_get_error(link_exit)));
-        bpf_object__close(obj);
-        close(stats_fd);
-        close(prog_fd);
-        return EXIT_FAILURE;
-    }
-
-    struct bpf_link *link_enter = bpf_program__attach_trace(p_enter);
-    if (libbpf_get_error(link_enter))
-    {
-        fprintf(stderr, "[ERROR] Failed to attach fentry/xdp_prog_main: %s\n",
-                strerror((int)-libbpf_get_error(link_enter)));
-        bpf_link__destroy(link_exit);
-        bpf_object__close(obj);
-        close(stats_fd);
-        close(prog_fd);
-        return EXIT_FAILURE;
-    }
-
-    struct sigaction sa = {0};
-    sa.sa_handler = on_signal;
-    sigaction(SIGINT, &sa, NULL);
-    sigaction(SIGTERM, &sa, NULL);
-
-    printf("Tracing live xdp_prog_main (id=%u) for %ds via fentry/fexit (Ctrl-C to stop early)...\n",
-           prog_id, duration);
-    fflush(stdout);
-
-    double t0 = monotonic_sec();
-    for (int s = 0; s < duration && !stop_trace; s++)
-    {
-        struct timespec req = {.tv_sec = 1, .tv_nsec = 0};
-        nanosleep(&req, NULL);
-    }
-    double elapsed = monotonic_sec() - t0;
-    if (elapsed < 1e-6) elapsed = 1e-6;
-
-    // Detach probes immediately so xdp_prog_main returns to zero timing overhead.
-    bpf_link__destroy(link_enter);
-    bpf_link__destroy(link_exit);
-
-    int ncpus = libbpf_num_possible_cpus();
-    if (ncpus < 1) ncpus = 1;
-    trace_reason_t *percpu = calloc((size_t)ncpus, sizeof(*percpu));
-    trace_reason_t by_reason[XDP_REASON_MAX];
-    trace_reason_t by_path[PATH_MAX];
+    double elapsed = 0;
+    err = run_trace(obj, p_enter, p_exit, prog_id, duration, &cfg, limit, &elapsed);
+    trace_reason_t by_reason[XDP_REASON_MAX] = {0};
+    trace_reason_t by_path[PATH_MAX] = {0};
     trace_reason_t grand = {0};
-    memset(by_reason, 0, sizeof(by_reason));
-    memset(by_path, 0, sizeof(by_path));
-
-    int bins_fd = bpf_map__fd(m_bins);
-    if (percpu)
+    int ncpus = libbpf_num_possible_cpus();
+    trace_reason_t *percpu = ncpus > 0 ? calloc((size_t)ncpus, sizeof(*percpu)) : NULL;
+    if (!err && !percpu) err = -ENOMEM;
+    for (u32 r = 0; !err && r < XDP_REASON_MAX; r++)
     {
-        for (u32 r = 0; r < XDP_REASON_MAX; r++)
+        if (bpf_map_lookup_elem(bpf_map__fd(m_bins), &r, percpu))
         {
-            if (bpf_map_lookup_elem(bins_fd, &r, percpu) != 0) continue;
-            for (int c = 0; c < ncpus; c++)
-            {
-                merge_bin(&by_reason[r], &percpu[c]);
-            }
-            if (by_reason[r].count)
-            {
-                merge_bin(&by_path[classify_reason_id(r)], &by_reason[r]);
-                merge_bin(&grand, &by_reason[r]);
-            }
+            err = -errno;
+            break;
         }
-        free(percpu);
+        for (int c = 0; c < ncpus; c++) merge_bin(&by_reason[r], &percpu[c]);
+        merge_bin(&by_path[classify_reason_id(r)], &by_reason[r]);
+        merge_bin(&grand, &by_reason[r]);
     }
-
+    free(percpu);
     bpf_object__close(obj);
     close(stats_fd);
     close(prog_fd);
+    if (err)
+    {
+        fprintf(stderr, "[ERROR] Trace failed: %s\n", strerror(-err));
+        return EXIT_FAILURE;
+    }
 
     printf("\n=== XDP-Firewall Exact Per-Path Latency Report (%.2fs, %llu packets, %.1f PPS) ===\n",
            elapsed, (unsigned long long)grand.count, (double)grand.count / elapsed);
@@ -558,7 +636,13 @@ int main(int argc, char **argv)
                (unsigned long long)b->max_ns);
     }
 
-    printf("\nNote: measured via temporary fentry/fexit + bpf_ktime_get_ns() (~30-50 ns probe overhead during trace;\n"
+    if (hist != -2)
+        print_hist(hist < 0 ? "ALL" : reason_display_names[hist], hist < 0 ? &grand : &by_reason[hist]);
+    printf("\nNote: measured via temporary fentry/fexit + bpf_ktime_get_ns() (probe overhead varies;\n"
            "      zero timing overhead once detached). P50/P95/P99 are log2-histogram estimates.\n");
     return EXIT_SUCCESS;
+invalid:
+    fprintf(stderr, "[ERROR] Invalid arguments or reason name.\n");
+    usage(argv[0]);
+    return EXIT_FAILURE;
 }

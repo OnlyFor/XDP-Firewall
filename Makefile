@@ -102,6 +102,7 @@ XDP_OBJ = xdp_prog.o
 TRACE_DIR = $(SRC_DIR)/trace
 TRACE_BPF_SRC = xdp_trace.bpf.c
 TRACE_OBJ = xdp_trace.o
+CAPTURE_OBJ = xdp_capture.o
 TRACE_SRC = prog.c
 TRACE_OUT = xdpfw-trace
 
@@ -588,6 +589,7 @@ TRACE_LIBS = $(if $(filter 1,$(LIBXDP_STATIC)),$(LIBBPF_OBJS) $(if $(filter 1,$(
 trace:
 	mkdir -p $(BUILD_XDP_DIR) $(BUILD_TRACE_DIR)
 	$(CC) $(INCS) $(FLAGS_XDP) -target bpf -c -o $(BUILD_XDP_DIR)/$(TRACE_OBJ) $(TRACE_DIR)/$(TRACE_BPF_SRC)
+	$(CC) $(INCS) $(FLAGS_XDP) -DTRACE_CAPTURE -target bpf -c -o $(BUILD_XDP_DIR)/$(CAPTURE_OBJ) $(TRACE_DIR)/$(TRACE_BPF_SRC)
 	$(CC) $(INCS) $(FLAGS) $(FLAGS_LOADER) -o $(BUILD_TRACE_DIR)/$(TRACE_OUT) $(TRACE_DIR)/$(TRACE_SRC) $(TRACE_LIBS)
 
 # LibXDP chain. We need to install objects here since our program relies on installed object files and such.
@@ -690,6 +692,7 @@ install: $(if $(OUTBOUND_PORT_FLAGS),port-tune,$(BUILD_DIR)/xdpfw-port-tune)
 
 	install -m 0644 $(BUILD_XDP_DIR)/$(XDP_OBJ) $(ETC_DIR)/$(XDP_OBJ)
 	@if [ -f $(BUILD_XDP_DIR)/$(TRACE_OBJ) ]; then install -m 0644 $(BUILD_XDP_DIR)/$(TRACE_OBJ) $(ETC_DIR)/$(TRACE_OBJ); fi
+	@if [ -f $(BUILD_XDP_DIR)/$(CAPTURE_OBJ) ]; then install -m 0644 $(BUILD_XDP_DIR)/$(CAPTURE_OBJ) $(ETC_DIR)/$(CAPTURE_OBJ); fi
 	@if [ -f $(BUILD_TRACE_DIR)/$(TRACE_OUT) ]; then install -D -m 0755 $(BUILD_TRACE_DIR)/$(TRACE_OUT) /usr/local/bin/$(TRACE_OUT); fi
 	install -D -m 0755 scripts/bpf-cpu.sh /usr/local/bin/xdpfw-cpu
 
