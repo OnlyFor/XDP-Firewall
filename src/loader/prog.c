@@ -712,7 +712,7 @@ static enum reload_result apply_policy(policy_maps_t *m, config__t *next, config
     int v4_done = 0, v6_done = 0;
 #ifdef ENABLE_FILTERS
     int filters_committed = 0;
-    int trusted_done = 0;
+    trust_update_t trust = {0};
 #endif
 #ifdef ENABLE_IP_RANGE_DROP
     range_delta_t delta = {0};
@@ -747,9 +747,9 @@ static enum reload_result apply_policy(policy_maps_t *m, config__t *next, config
 #endif
 #endif
 #ifdef ENABLE_FILTERS
-    trusted_done = 1;
-    if (sync_trusted_ips_masked(m->trusted[0], m->trusted[1], next, update.live)) goto failed;
     if (update.changed && m->filter_stats >= 0 && clear_filter_stats_bank(m->filter_stats, update.generation + 1)) goto failed;
+    sync_rc = stage_trust(m->trusted, next, update.live, &trust);
+    if (sync_rc) goto failed;
     if (commit_filters(m->policy, &update)) goto failed;
     filters_committed = update.changed;
 #endif
@@ -781,20 +781,19 @@ static enum reload_result apply_policy(policy_maps_t *m, config__t *next, config
     finish_range6_drops(m->ranges6, &delta6, 0);
 #endif
 #endif
+#ifdef ENABLE_FILTERS
+    finish_trust(&trust, 0);
+#endif
     return RELOAD_OK;
 
 failed:
     {
         int err = sync_rc == -EUCLEAN;
 #ifdef ENABLE_FILTERS
-        if (filters_committed)
-        {
-            u32 zero = 0;
-            // Return to the original bank without recycling the failed policy's cache generation.
-            u32 restored = update.generation + 2;
-            if (bpf_map_update_elem(m->policy, &zero, &restored, BPF_ANY)) err = 1;
-            else stats_filter_rollback(update.generation);
-        }
+        int restore = !filters_committed || !rollback_filters(m->policy, &update);
+        if (!restore) err = 1;
+        else if (filters_committed) stats_filter_rollback(update.generation);
+        err |= finish_trust(&trust, restore) != 0;
 #endif
 #ifdef ENABLE_IP_RANGE_DROP
 #ifdef ENABLE_IPV6
@@ -803,9 +802,6 @@ failed:
         err |= finish_range_drops(m->ranges, &delta, 1);
 #endif
         if (!old) return RELOAD_REJECTED;
-#ifdef ENABLE_FILTERS
-        if (trusted_done) err |= sync_trusted_ips(m->trusted[0], m->trusted[1], old) != 0;
-#endif
         if (v6_done) err |= sync_local_ips(m->my_ip6, m->ndp, AF_INET6, old->my_ip6s, old->my_ip6s_cnt);
         if (v4_done) err |= sync_local_ips(m->my_ip, m->arp, AF_INET, old->my_ips, old->my_ips_cnt);
         return err ? RELOAD_INCOMPLETE : RELOAD_ROLLED_BACK;

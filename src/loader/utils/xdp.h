@@ -30,19 +30,17 @@ int prepare_map(struct xdp_program *prog, const char *name, enum bpf_map_type ty
 int live_filters_required(int filters, int policy);
 int load_cli_cfg(config__t *cfg, const char *path);
 int update_pinned_filters(config__t *cfg);
-int update_pinned_filters_ex(config__t *cfg, const config__t *prev_cfg);
 int publish_cli_filters_impl(const char *cfg_file, int save, config__t *cfg,
-                             config__t *prev_cfg, int index_1based,
+                             int index_1based,
                              enum cfg_save_result (*prepare_fn)(config__t *, const char *, cfg_save_staged_t *),
                              enum cfg_save_result (*commit_fn)(const char *, cfg_save_staged_t *));
-#define publish_cli_filters(cfg_file, save, cfg, prev_cfg, index_1based) \
-    publish_cli_filters_impl((cfg_file), (save), (cfg), (prev_cfg), (index_1based), prepare_cli_cfg, commit_cli_cfg)
+#define publish_cli_filters(cfg_file, save, cfg, index_1based) \
+    publish_cli_filters_impl((cfg_file), (save), (cfg), (index_1based), prepare_cli_cfg, commit_cli_cfg)
 int sync_local_ips(int map_fd, int enabled_fd, int family, char *const *ips, int count);
-int sync_trusted_ips_masked(int fd4, int fd6, const config__t *cfg, const u8 *live);
-static inline int sync_trusted_ips(int fd4, int fd6, const config__t *cfg)
-{
-    return sync_trusted_ips_masked(fd4, fd6, cfg, NULL);
-}
+// Zero-initialize before staging and finish even after failure, while the FDs and lock are held.
+typedef struct { struct trust_delta *family[2]; } trust_update_t;
+int stage_trust(const int fds[2], const config__t *cfg, const u8 *live, trust_update_t *update);
+int finish_trust(trust_update_t *update, int rollback);
 // Hold the same policy writer lock across staging, side-map updates and commit.
 typedef struct
 {
@@ -53,6 +51,7 @@ typedef struct
 int stage_filters(int filters, int policy, config__t *cfg, int prune_dead, filter_update_t *update);
 int clear_filter_stats_bank(int map_filter_stats, u32 next_generation);
 int commit_filters(int policy, const filter_update_t *update);
+int rollback_filters(int policy, const filter_update_t *update);
 int update_filters(int map_filters, int map_policy, config__t *cfg);
 int update_filters_pruned(int map_filters, int map_policy, config__t *cfg);
 

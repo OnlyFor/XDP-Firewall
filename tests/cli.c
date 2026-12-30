@@ -105,12 +105,7 @@ int bpf_map_update_elem(int fd, const void *key, const void *value, u64 flags)
         assert(flags == BPF_ANY);
         if (fail_save && writes == 1)
         {
-            if (fd == filters_fd)
-            {
-                u32 slot = *(const u32 *)key;
-                assert(slot >= MAX_FILTERS && slot < 2 * MAX_FILTERS);
-                return 0;
-            }
+            // A failed rename reselects the original bank without recompiling disk rules.
             assert(fd == policy_fd && !*(const u32 *)key && *(const u32 *)value == 5);
             writes++;
             return 0;

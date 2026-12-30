@@ -20,7 +20,7 @@ static int guard_error, policy_error;
 static u32 mock_generation;
 static unsigned char keys[MAX_MY_IPS + MAX_MY_IP6S][sizeof(lpm_trie_key6_t)];
 static u64 key_vals[MAX_MY_IPS + MAX_MY_IP6S];
-static int width, capacity, count, fail_at;
+static int width, capacity, count, fail_at, trust_values;
 static int fail_errno = EPERM, fail_undo;
 
 // Optionally fail the first undo operation after the primary error.
@@ -347,7 +347,8 @@ int bpf_map_lookup_elem(int fd, const void *key, void *value)
             idx = best;
         }
         if (idx < 0) return fail(ENOENT);
-        *(u64 *)value = key_vals[idx];
+        if (trust_values) *(u8 *)value = key_vals[idx];
+        else *(u64 *)value = key_vals[idx];
         return 0;
     }
     if (fd == SHIELD && mock_shield4_cnt)
@@ -429,13 +430,13 @@ int bpf_map_update_elem(int fd, const void *key, const void *value, __u64 flags)
     if (idx >= 0)
     {
         assert(fd == RANGES);
-        key_vals[idx] = *(const u64 *)value;
+        key_vals[idx] = trust_values ? *(const u8 *)value : *(const u64 *)value;
         return 0;
     }
     assert(count < capacity);
     if (fd == LOCAL) assert(*(const u8 *)value == 1);
     memcpy(keys[count], key, width);
-    key_vals[count] = fd == RANGES ? *(const u64 *)value : 1;
+    key_vals[count] = fd == RANGES && !trust_values ? *(const u64 *)value : *(const u8 *)value;
     count++;
     return 0;
 }
@@ -709,16 +710,50 @@ static void test_ranges(void)
     cfg.drop_ranges_cnt = 0;
     assert(!sync_ranges(&cfg) && !count);
 
-    // A retry must not report success after failing to remove stale trust.
+    // Reuse the mock LPM with byte values. A zero child is a real override.
+    trust_values = 1;
+    int fds[] = {RANGES, -1};
+    trust_update_t trust = {0};
     set_cfg_defaults(&cfg);
-    cfg.filters_cnt = 1;
-    cfg.filters[0].set = cfg.filters[0].enabled = cfg.filters[0].action = 1;
-    cfg.filters[0].ip.src_ip = strdup("192.0.2.1");
-    assert(!sync_trusted_ips(RANGES, -1, &cfg) && count == 1);
-    free(cfg.filters[0].ip.src_ip);
-    cfg.filters[0].ip.src_ip = strdup("198.51.100.1");
-    fail_at = fail_undo = 1;
-    assert(sync_trusted_ips(RANGES, -1, &cfg) == -EPERM && count == 1);
+    cfg.filters_cnt = 2;
+    cfg.filters[0].set = cfg.filters[1].set = 1;
+    cfg.filters[0].action = 0;
+    cfg.filters[0].ip.src_ip = strdup("192.0.2.42");
+    cfg.filters[1].ip.src_ip = strdup("192.0.2.0/24");
+    assert(!stage_trust(fds, &cfg, NULL, &trust) && count == 2);
+    assert(!finish_trust(&trust, 0));
+    fail_at = 1; // No writes for an unchanged map, including rollback.
+    assert(!stage_trust(fds, &cfg, NULL, &trust));
+    assert(!finish_trust(&trust, 1) && fail_at == 1);
+    cfg.filters[0].action = 1;
+    free(cfg.filters[1].ip.src_ip);
+    cfg.filters[1].ip.src_ip = strdup("198.51.100.1");
+    for (int step = 1; step <= 4; step++)
+    {
+        fail_at = step == 4 ? 0 : step;
+        assert(stage_trust(fds, &cfg, NULL, &trust) == (step == 4 ? 0 : -EPERM));
+        assert(!finish_trust(&trust, 1) && count == 2);
+        assert(key_index(&child) >= 0 && !key_vals[key_index(&child)]);
+        assert(key_index(&parent) >= 0 && key_vals[key_index(&parent)] == 1);
+    }
+    fail_errno = ENOMEM;
+    for (int step = 1; step <= 3; step++)
+    {
+        assert(!stage_trust(fds, &cfg, NULL, &trust));
+        fail_at = step;
+        assert(!finish_trust(&trust, 1) && count == 2);
+        assert(key_index(&child) >= 0 && !key_vals[key_index(&child)]);
+        assert(key_index(&parent) >= 0 && key_vals[key_index(&parent)] == 1);
+    }
+    fail_errno = EPERM;
+    fail_at = 3;
+    fail_undo = 1;
+    assert(stage_trust(fds, &cfg, NULL, &trust) == -EPERM);
+    assert(finish_trust(&trust, 1) == -EUCLEAN);
+    assert(key_index(&child) >= 0 && !key_vals[key_index(&child)]); // Continue restoring after one undo failed.
+    assert(!stage_trust(fds, &cfg, NULL, &trust));
+    assert(!finish_trust(&trust, 0) && count == 2 && key_index(&parent) < 0);
+    trust_values = 0;
     free_cfg(&cfg);
     count = 0;
 }

@@ -244,9 +244,6 @@ int main(int argc, char *argv[])
             fprintf(stderr, "Invalid rule conditions or block/allow time for selected action.\n");
             return EXIT_FAILURE;
         }
-        config__t prev_cfg = cfg;
-        filter_rule_cfg_t replaced_filter = {0};
-        int had_replaced = 0;
         if (cli.insert_before)
         {
             // Move ownership of the existing strings with their rules.
@@ -256,11 +253,7 @@ int main(int argc, char *argv[])
         }
         else
         {
-            // Defer freeing replaced strings until after save_cli_cfg() succeeds so
-            // prev_cfg stays valid if we need to roll back live filters on save failure.
-            replaced_filter = cfg.filters[idx];
-            had_replaced = 1;
-            memset(&cfg.filters[idx], 0, sizeof(cfg.filters[idx]));
+            set_filter_defaults(&cfg.filters[idx]);
         }
         cfg.filters[idx] = new_filter;
         if (cfg.filters_cnt <= idx)
@@ -272,7 +265,6 @@ int main(int argc, char *argv[])
         const char *reason = NULL;
         if (audit_rule_is_dead(&cfg, idx, &reason))
         {
-            if (had_replaced) set_filter_defaults(&replaced_filter);
             fprintf(stderr, "Filter #%d is unreachable (%s). No changes made. "
                     "Check prefilters and rule order with xdpfw --audit -c '%s'. "
                     "Use --insert-before N to precede an existing rule.\n", idx + 1, reason, cli.cfg_file);
@@ -280,9 +272,7 @@ int main(int argc, char *argv[])
         }
 
         if (!cli.save) warn_unsaved_filters(cli.cfg_file);
-        int pub_rc = publish_cli_filters(cli.cfg_file, cli.save, &cfg, &prev_cfg, idx + 1);
-        if (had_replaced) set_filter_defaults(&replaced_filter);
-        if (pub_rc != 0) return EXIT_FAILURE;
+        if (publish_cli_filters(cli.cfg_file, cli.save, &cfg, idx + 1)) return EXIT_FAILURE;
         cli.save = 0;
     }
     // Handle IP range drop mode.

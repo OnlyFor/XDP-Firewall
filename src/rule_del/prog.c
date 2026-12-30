@@ -638,11 +638,6 @@ int main(int argc, char *argv[])
         }
 
         int cfg_idx = cli.idx - 1;
-        config__t prev_cfg = cfg;
-        // Defer freeing removed strings until after save_cli_cfg() succeeds so
-        // prev_cfg stays valid if we need to roll back live filters on save failure.
-        filter_rule_cfg_t removed_filter = cfg.filters[cfg_idx];
-        memset(&cfg.filters[cfg_idx], 0, sizeof(cfg.filters[cfg_idx]));
         // A saved list closes the gap (including disabled rules). Match
         // its indices before publication so the next reload is a no-op.
         set_filter_defaults(&cfg.filters[cfg_idx]);
@@ -654,9 +649,7 @@ int main(int argc, char *argv[])
             cfg.filters[cfg.filters_cnt] = (filter_rule_cfg_t){0};
         }
 
-        int pub_rc = publish_cli_filters(cli.cfg_file, cli.save, &cfg, &prev_cfg, 0);
-        set_filter_defaults(&removed_filter);
-        if (pub_rc != 0) return EXIT_FAILURE;
+        if (publish_cli_filters(cli.cfg_file, cli.save, &cfg, 0)) return EXIT_FAILURE;
         cli.save = 0;
     }
     // Handle IP range drop mode.

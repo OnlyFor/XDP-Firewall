@@ -795,22 +795,33 @@ int clear_filter_stats_bank(int map_filter_stats, u32 next_generation)
     return ret;
 }
 
-int commit_filters(int policy, const filter_update_t *update)
+static int switch_filters(int policy, u32 expected, int changed)
 {
     // The lock serializes writers. A stale candidate must never flip the
     // selector back, even if its filter contents originally compared equal.
     u32 zero = 0, generation;
     if (bpf_map_lookup_elem(policy, &zero, &generation)) return -1;
-    if (generation != update->generation)
+    if (generation != expected)
     {
         errno = ESTALE;
         return -1;
     }
-    if (!update->changed) return 0;
+    if (!changed) return 0;
     generation++;
     if (bpf_map_update_elem(policy, &zero, &generation, BPF_ANY)) return -1;
     usleep(1000);
     return 0;
+}
+
+int commit_filters(int policy, const filter_update_t *update)
+{
+    return switch_filters(policy, update->generation, update->changed);
+}
+
+// The previous bank is intact. Advance again to retire the failed generation.
+int rollback_filters(int policy, const filter_update_t *update)
+{
+    return switch_filters(policy, update->generation + 1, 1);
 }
 
 static int update_filters_impl(int filters, int policy, config__t *cfg, int prune_dead)
@@ -862,69 +873,8 @@ int load_cli_cfg(config__t *cfg, const char *path)
     return ret;
 }
 
-int update_pinned_filters_ex(config__t *cfg, const config__t *prev_cfg)
-{
-    int filters = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_filters");
-    int policy = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_policy");
-    int t4 = -1, t6 = -1;
-    int trusted_touched = 0;
-    filter_update_t update;
-    int ret = -1;
-    if (filters < 0 || policy < 0) goto out;
-    if ((t4 = get_map_fd_pin(XDP_MAP_PIN_DIR, PEER_PIN(trusted_ip, 0))) < 0) goto missing;
-#ifdef ENABLE_IPV6
-    if ((t6 = get_map_fd_pin(XDP_MAP_PIN_DIR, PEER_PIN(trusted_ip, 1))) < 0) goto missing;
-#endif
-    if (stage_filters(filters, policy, cfg, 1, &update)) goto out;
-    trusted_touched = 1;
-    ret = sync_trusted_ips_masked(t4, t6, cfg, update.live);
-    if (ret) fprintf(stderr, "Failed to sync pinned trusted source maps.\n");
-    if (!ret && update.changed)
-    {
-        errno = 0;
-        int fstats = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_filter_stats");
-        if (fstats >= 0)
-        {
-            if (clear_filter_stats_bank(fstats, update.generation + 1) != 0)
-            {
-                fprintf(stderr, "Failed to clear inactive filter stats bank.\n");
-                ret = -1;
-            }
-            close(fstats);
-        }
-        else if (errno && errno != ENOENT)
-        {
-            fprintf(stderr, "Failed to open pinned map_filter_stats: %s.\n", strerror(errno));
-            ret = -1;
-        }
-    }
-    if (!ret) ret = commit_filters(policy, &update);
-    if (ret && trusted_touched && prev_cfg)
-    {
-        if (sync_trusted_ips(t4, t6, prev_cfg) != 0)
-            fprintf(stderr, "Warning: failed to roll back pinned trusted source maps.\n");
-    }
-out:
-    if (ret) fprintf(stderr, "Failed to publish the new filter table.\n");
-    else if (!update.changed) printf("Live filters unchanged (generation %u).\n", update.generation);
-    if (t4 >= 0) close(t4);
-    if (t6 >= 0) close(t6);
-    if (filters >= 0) close(filters);
-    if (policy >= 0) close(policy);
-    return ret;
-
-missing:
-    fprintf(stderr, "Failed to open required %s: %s.\n", PEER_PIN(trusted_ip, t4 >= 0), strerror(errno));
-    goto out;
-}
-
-int update_pinned_filters(config__t *cfg)
-{
-    return update_pinned_filters_ex(cfg, NULL);
-}
-
 int publish_cli_filters_impl(const char *cfg_file, int save, config__t *cfg,
-                             config__t *prev_cfg, int index_1based,
+                             int index_1based,
                              enum cfg_save_result (*prepare_fn)(config__t *, const char *, cfg_save_staged_t *),
                              enum cfg_save_result (*commit_fn)(const char *, cfg_save_staged_t *))
 {
@@ -938,32 +888,99 @@ int publish_cli_filters_impl(const char *cfg_file, int save, config__t *cfg,
 
     if (index_1based > 0)
         fprintf(stdout, "Updating filters (index %d)...\n", index_1based);
-    else
+    else if (index_1based == 0)
         fprintf(stdout, "Updating filters...\n");
 
-    if (update_pinned_filters_ex(cfg, prev_cfg) != 0)
+    int filters = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_filters");
+    int policy = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_policy");
+    int trusted[2] = {-1, -1};
+    trust_update_t trust = {0};
+    filter_update_t update;
+    int ret = -1, rollback = 1;
+    if (filters < 0 || policy < 0)
     {
-        abort_cfg_save(&staged_cfg);
-        return -1;
+        fprintf(stderr, "Failed to open pinned filter table or policy selector.\n");
+        goto out;
     }
-
-    if (save)
+    for (int v6 = 0; v6 < 2; v6++)
     {
-        enum cfg_save_result save_rc = commit_fn(cfg_file, &staged_cfg);
-        if (save_rc != CFG_SAVED)
+#ifndef ENABLE_IPV6
+        if (v6) break;
+#endif
+        const char *name = PEER_PIN(trusted_ip, v6);
+        trusted[v6] = get_map_fd_pin(XDP_MAP_PIN_DIR, name);
+        if (trusted[v6] < 0)
         {
-            if (save_rc == CFG_SAVE_FAILED && prev_cfg)
-            {
-                if (update_pinned_filters_ex(prev_cfg, cfg) == 0)
-                    fprintf(stderr, "Rolled back live filters after config save failure.\n");
-                else
-                    fprintf(stderr, "[WARNING] Failed to roll back live filters; live map differs from '%s'.\n", cfg_file);
-            }
-            return -1;
+            fprintf(stderr, "Failed to open required %s: %s.\n", name, strerror(errno));
+            goto out;
         }
     }
+    if (stage_filters(filters, policy, cfg, 1, &update))
+    {
+        fprintf(stderr, "Failed to stage the new filter table.\n");
+        goto out;
+    }
+    if (update.changed)
+    {
+        errno = 0;
+        int fstats = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_filter_stats");
+        if (fstats >= 0)
+        {
+            if (clear_filter_stats_bank(fstats, update.generation + 1) != 0)
+            {
+                fprintf(stderr, "Failed to clear inactive filter stats bank.\n");
+                close(fstats);
+                goto out;
+            }
+            close(fstats);
+        }
+        else if (errno && errno != ENOENT)
+        {
+            fprintf(stderr, "Failed to open pinned map_filter_stats: %s.\n", strerror(errno));
+            goto out;
+        }
+    }
+    int rc = stage_trust(trusted, cfg, update.live, &trust);
+    if (rc)
+    {
+        fprintf(stderr, "Failed to sync pinned trusted source maps: %s.\n", strerror(-rc));
+        goto out;
+    }
+    if (commit_filters(policy, &update))
+    {
+        fprintf(stderr, "Failed to commit the new filter table.\n");
+        goto out;
+    }
+    rollback = 0;
+    if (save)
+    {
+        enum cfg_save_result result = commit_fn(cfg_file, &staged_cfg);
+        if (result == CFG_SAVE_FAILED)
+        {
+            // Restore the live bank, which may include unsaved CLI edits.
+            rollback = !update.changed || !rollback_filters(policy, &update);
+            if (!rollback) fprintf(stderr, "[WARNING] Failed to restore live filters after config save failure.\n");
+            goto out;
+        }
+        // Rename succeeded even if the directory sync failed. Keep the new maps.
+        if (result != CFG_SAVED) goto out;
+    }
+    ret = 0;
+out:
+    if (finish_trust(&trust, rollback))
+        fprintf(stderr, "[WARNING] Incomplete rollback of pinned trusted source maps.\n");
+    if (ret) abort_cfg_save(&staged_cfg);
+    else if (!update.changed) printf("Live filters unchanged (generation %u).\n", update.generation);
+    for (int i = 0; i < 2; i++)
+        if (trusted[i] >= 0) close(trusted[i]);
+    if (filters >= 0) close(filters);
+    if (policy >= 0) close(policy);
+    return ret;
+}
 
-    return 0;
+int update_pinned_filters(config__t *cfg)
+{
+    return publish_cli_filters(NULL, 0, cfg, -1);
 }
 
 /**
@@ -2020,55 +2037,58 @@ static int filter_cfg_is_uncond_src_drop(const filter_rule_cfg_t *f)
            f->tcp.enabled != 1 && f->udp.enabled != 1 && f->icmp.enabled != 1;
 }
 
-static int trusted_key_find(const lpm_key_any_t *keys, int count, const lpm_key_any_t *k, size_t key_size)
+typedef struct
+{
+    lpm_key_any_t key;
+    u8 before, after, present;
+} trust_entry_t;
+
+struct trust_delta
+{
+    int fd, wanted, total, space;
+    int written, removed;
+    // Desired prefixes followed by stale ones. A disjoint replacement needs both sets.
+    trust_entry_t entries[2 * MAX_FILTERS];
+};
+
+static int trusted_key_find(const trust_entry_t *entries, int count, const lpm_key_any_t *k, size_t key_size)
 {
     for (int i = 0; i < count; i++)
     {
-        if (memcmp(&keys[i], k, key_size) == 0)
+        if (memcmp(&entries[i].key, k, key_size) == 0)
             return i;
     }
     return -1;
 }
 
-static int trusted_key_covered_by_drop(const lpm_key_any_t *keys, const u8 *vals, int count,
+static int trusted_key_covered_by_drop(const trust_entry_t *entries, int count,
                                        const lpm_key_any_t *k, int v6)
 {
     for (int i = 0; i < count; i++)
     {
-        if (vals[i] != 0) continue;
+        if (entries[i].after != 0) continue;
         if (!v6)
         {
-            if (keys[i].v4.prefix_len <= k->v4.prefix_len &&
-                (k->v4.data & ipv4_mask_be((u8)keys[i].v4.prefix_len)) == keys[i].v4.data)
+            if (entries[i].key.v4.prefix_len <= k->v4.prefix_len &&
+                (k->v4.data & ipv4_mask_be((u8)entries[i].key.v4.prefix_len)) == entries[i].key.v4.data)
                 return 1;
         }
-        else if (keys[i].v6.prefix_len <= k->v6.prefix_len)
+        else if (entries[i].key.v6.prefix_len <= k->v6.prefix_len)
         {
             u8 masked[16];
             memcpy(masked, k->v6.data, sizeof(masked));
-            ipv6_mask_prefix(masked, (u8)keys[i].v6.prefix_len);
-            if (memcmp(masked, keys[i].v6.data, sizeof(masked)) == 0)
+            ipv6_mask_prefix(masked, (u8)entries[i].key.v6.prefix_len);
+            if (memcmp(masked, entries[i].key.v6.data, sizeof(masked)) == 0)
                 return 1;
         }
     }
     return 0;
 }
 
-static int sync_trusted_family(int fd, int v6, const config__t *cfg, const u8 *live)
+static int prepare_trust(struct trust_delta *d, int v6, const config__t *cfg, const u8 *live)
 {
-    if (fd < 0) return 0;
     size_t key_size = v6 ? sizeof(lpm_trie_key6_t) : sizeof(lpm_trie_key_t);
-    lpm_key_any_t *want_keys = calloc(MAX_FILTERS, sizeof(*want_keys));
-    u8 *want_vals = calloc(MAX_FILTERS, sizeof(*want_vals));
-    lpm_key_any_t *stale = calloc(MAX_FILTERS, sizeof(*stale));
-    if (!want_keys || !want_vals || !stale)
-    {
-        free(want_keys);
-        free(want_vals);
-        free(stale);
-        return -ENOMEM;
-    }
-
+    trust_entry_t *entries = d->entries;
     int nwant = 0;
     for (int i = 0; i < MAX_FILTERS; i++)
     {
@@ -2080,88 +2100,121 @@ static int sync_trusted_family(int fd, int v6, const config__t *cfg, const u8 *l
         int parsed_v6 = 0;
         if (parse_drop_range_key(src_str, &parsed_v6, &k) != 0 || parsed_v6 != v6) continue;
         if ((v6 ? k.v6.prefix_len : k.v4.prefix_len) == 0) continue;
-        if (trusted_key_find(want_keys, nwant, &k, key_size) >= 0) continue;
+        if (trusted_key_find(entries, nwant, &k, key_size) >= 0) continue;
         if (f->action == 1 && !filter_has_rate_cond(f))
         {
-            if (trusted_key_covered_by_drop(want_keys, want_vals, nwant, &k, v6)) continue;
-            want_keys[nwant] = k;
-            want_vals[nwant++] = 1;
+            if (trusted_key_covered_by_drop(entries, nwant, &k, v6)) continue;
+            entries[nwant++] = (trust_entry_t){.key = k, .after = 1};
         }
         else if (filter_cfg_is_uncond_src_drop(f))
         {
-            want_keys[nwant] = k;
-            want_vals[nwant++] = 0;
+            entries[nwant++] = (trust_entry_t){.key = k};
         }
     }
 
-    int ret = 0, nstale = 0;
-    lpm_key_any_t prev = {0}, key = {0};
-    int seen = 0;
-    errno = 0;
-    while (bpf_map_get_next_key(fd, seen ? &prev : NULL, &key) == 0)
+    // Enumerate exact keys under the writer lock. A direct LPM lookup of a
+    // desired key could return an ancestor, including a zero-valued override.
+    d->wanted = d->total = nwant;
+    d->space = MAX_FILTERS;
+    lpm_key_any_t prev, key = {0};
+    while (bpf_map_get_next_key(d->fd, d->space == MAX_FILTERS ? NULL : &prev, &key) == 0)
     {
-        seen++;
+        if (!d->space) return -EOVERFLOW;
+        d->space--;
         prev = key;
-        if (trusted_key_find(want_keys, nwant, &key, key_size) < 0 && nstale < MAX_FILTERS)
-            stale[nstale++] = key;
-        if (seen >= MAX_FILTERS * 2) break;
-    }
-    if (seen >= MAX_FILTERS * 2)
-    {
-        fprintf(stderr, "Warning: %s scan reached limit (%d); stale entries may remain.\n",
-                PEER_PIN(trusted_ip, v6), MAX_FILTERS * 2);
-    }
-    else if (errno != ENOENT)
-    {
-        ret = -errno;
-        goto out;
-    }
-
-    // Add/update desired prefixes first (never dropping a retained trusted prefix), then delete stale ones.
-    for (int i = 0; i < nwant; i++)
-    {
-        if (bpf_map_update_elem(fd, &want_keys[i], &want_vals[i], BPF_ANY) != 0)
+        int i = trusted_key_find(entries, nwant, &key, key_size);
+        if (i < 0)
         {
-            for (int j = 0; j < nstale; j++)
-            {
-                if (bpf_map_delete_elem(fd, &stale[j]) != 0 && errno != ENOENT)
-                {
-                    ret = -errno;
-                    goto out;
-                }
-            }
-            nstale = 0;
-            if (bpf_map_update_elem(fd, &want_keys[i], &want_vals[i], BPF_ANY) != 0)
-            {
-                ret = -errno;
-                goto out;
-            }
+            i = d->total++;
+            entries[i].key = key;
         }
+        if (bpf_map_lookup_elem(d->fd, &key, &entries[i].before)) return -errno;
+        entries[i].present = 1;
     }
-    for (int i = 0; i < nstale; i++)
-    {
-        if (bpf_map_delete_elem(fd, &stale[i]) != 0 && errno != ENOENT)
-        {
-            ret = -errno;
-            goto out;
-        }
-    }
-
-out:
-    free(want_keys);
-    free(want_vals);
-    free(stale);
-    return ret;
+    return errno == ENOENT ? 0 : -errno;
 }
 
-int sync_trusted_ips_masked(int fd4, int fd6, const config__t *cfg, const u8 *live)
+static int remove_stale_trust(struct trust_delta *d)
 {
-    int ret = sync_trusted_family(fd4, 0, cfg, live);
-#ifdef ENABLE_IPV6
-    if (!ret) ret = sync_trusted_family(fd6, 1, cfg, live);
-#else
-    (void)fd6;
-#endif
+    int i = d->wanted + d->removed;
+    if (i >= d->total) return -ENOSPC;
+    if (bpf_map_delete_elem(d->fd, &d->entries[i].key)) return -errno;
+    d->removed++;
+    d->space++;
+    return 0;
+}
+
+static int apply_trust(struct trust_delta *d)
+{
+    for (; d->written < d->wanted; d->written++)
+    {
+        trust_entry_t *e = &d->entries[d->written];
+        if (e->present && e->before == e->after) continue;
+        // At capacity, release just one obsolete slot before each insertion.
+        if (!e->present && !d->space)
+        {
+            int ret = remove_stale_trust(d);
+            if (ret) return ret;
+        }
+        if (bpf_map_update_elem(d->fd, &e->key, &e->after, BPF_ANY)) return -errno;
+        if (!e->present) d->space--;
+    }
+    while (d->wanted + d->removed < d->total)
+    {
+        int ret = remove_stale_trust(d);
+        if (ret) return ret;
+    }
+    return 0;
+}
+
+int stage_trust(const int fds[2], const config__t *cfg, const u8 *live, trust_update_t *update)
+{
+    // Finish both snapshots before touching either live trie.
+    for (int v6 = 0; v6 < 2; v6++)
+    {
+        if (fds[v6] < 0) continue;
+        struct trust_delta *d = calloc(1, sizeof(*d));
+        if (!d) return -ENOMEM;
+        update->family[v6] = d;
+        d->fd = fds[v6];
+        int ret = prepare_trust(d, v6, cfg, live);
+        if (ret) return ret;
+    }
+    for (int v6 = 0; v6 < 2; v6++)
+    {
+        if (!update->family[v6]) continue;
+        int ret = apply_trust(update->family[v6]);
+        if (ret) return ret;
+    }
+    return 0;
+}
+
+int finish_trust(trust_update_t *update, int rollback)
+{
+    int ret = 0;
+    for (int v6 = 1; v6 >= 0; v6--)
+    {
+        struct trust_delta *d = update->family[v6];
+        if (!d) continue;
+        if (rollback)
+        {
+            // Undo successful writes first to make room for all removed keys.
+            while (d->written)
+            {
+                trust_entry_t *e = &d->entries[--d->written];
+                if (e->present && e->before == e->after) continue;
+                if (e->present ? undo_update(d->fd, &e->key, &e->before) : undo_insert(d->fd, &e->key))
+                    ret = -EUCLEAN;
+            }
+            while (d->removed)
+            {
+                trust_entry_t *e = &d->entries[d->wanted + --d->removed];
+                if (undo_update(d->fd, &e->key, &e->before)) ret = -EUCLEAN;
+            }
+        }
+        free(d);
+        update->family[v6] = NULL;
+    }
     return ret;
 }
 
