@@ -7,13 +7,17 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/common"
 cc=${CC:-clang}
+iter_flag=-DXDPFW_BPF_ITER_NUM_PROBED
+if printf '#include <linux/bpf.h>\nint x = sizeof(struct bpf_iter_num);\n' | "$cc" -Isrc -target bpf -x c -fsyntax-only - >/dev/null 2>&1; then
+    iter_flag="$iter_flag -DHAVE_BPF_ITER_NUM"
+fi
 "$cc" -O2 -Wall -Wextra -Werror tests/verifier.c -o "$tmp/verifier" -lbpf
 
 variant() {
     name=$1
     shift
     sed -E "$@" src/common/config.h > "$tmp/common/config.h"
-    "$cc" -I"$tmp" -Isrc -g -O2 -DXDPFW_MEM_TIER=1 -mcpu="${BPF_CPU:-v4}" \
+    "$cc" -I"$tmp" -Isrc $iter_flag -g -O2 -DXDPFW_MEM_TIER=1 -mcpu="${BPF_CPU:-v4}" \
         -target bpf -c src/xdp/prog.c -o "$tmp/$name.o"
 }
 

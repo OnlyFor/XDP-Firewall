@@ -14,11 +14,13 @@
 #include <bpf/bpf_helpers.h>
 #endif
 
-#if defined(USE_BPF_FOR) && defined(__bpf__) && !defined(__BPF_FUNC_MAPPER_APPLY)
-// Bundled xdp-tools UAPI <linux/bpf.h> predates Linux 6.4 open-coded iterators.
+#if defined(USE_BPF_FOR) && defined(__bpf__) && !defined(HAVE_BPF_ITER_NUM)
+#if defined(XDPFW_BPF_ITER_NUM_PROBED) || !defined(__BPF_FUNC_MAPPER_APPLY)
+// Fallback when active UAPI <linux/bpf.h> predates Linux 6.4 open-coded iterators.
 struct bpf_iter_num {
     __u64 __opaque[1];
 } __attribute__((aligned(8)));
+#endif
 #endif
 
 #include <xdp/utils/maps.h>

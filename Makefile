@@ -188,8 +188,11 @@ FORCE_UNIT ?= 0
 # BPF ISA v4 requires Linux 6.6+ and Clang/LLVM 18+; override with `make xdp BPF_CPU=v3` for older kernels (Linux 5.18+).
 BPF_CPU ?= v4
 X86_FLAGS := $(if $(filter x86,$(ARCH)),-mprefer-vector-width=256)
+HAVE_BPF_ITER_NUM := $(shell printf '#include <linux/bpf.h>\nint x = sizeof(struct bpf_iter_num);\n' | $(CC) $(INCS) -target bpf -x c -fsyntax-only - >/dev/null 2>&1 && echo 1 || echo 0)
+BPF_ITER_NUM_FLAGS := -DXDPFW_BPF_ITER_NUM_PROBED $(if $(filter 1,$(HAVE_BPF_ITER_NUM)),-DHAVE_BPF_ITER_NUM,)
+
 FLAGS = -g0 -O3 -ffast-math $(CPU_FLAGS) -flto -falign-functions=32 -falign-loops=32 $(X86_FLAGS) -DXDPFW_MEM_TIER=$(MEM_TIER_ID) -DABUSE_PROFILE=$(ABUSE_PROFILE_ID) $(OUTBOUND_PORT_FLAGS)
-FLAGS_XDP = -g -O2 -mcpu=$(BPF_CPU) -DXDPFW_MEM_TIER=$(MEM_TIER_ID) -DABUSE_PROFILE=$(ABUSE_PROFILE_ID) $(OUTBOUND_PORT_FLAGS)
+FLAGS_XDP = -g -O2 -mcpu=$(BPF_CPU) -DXDPFW_MEM_TIER=$(MEM_TIER_ID) -DABUSE_PROFILE=$(ABUSE_PROFILE_ID) $(OUTBOUND_PORT_FLAGS) $(BPF_ITER_NUM_FLAGS)
 FLAGS_LOADER =
 LOADER_LIBS =
 
@@ -328,7 +331,7 @@ check-configs:
 		do_job() { \
 			mkdir -p "$$dir/common"; \
 			sed "$$@" $(COMMON_DIR)/config.h > "$$dir/common/config.h"; \
-			$(CC) -I "$$dir" $(INCS) -g -O2 -Wall -Wextra -Werror -mcpu="$$mcpu" -target bpf -c -o /dev/null $(XDP_DIR)/$(XDP_SRC); \
+			$(CC) -I "$$dir" $(INCS) $(BPF_ITER_NUM_FLAGS) -g -O2 -Wall -Wextra -Werror -mcpu="$$mcpu" -target bpf -c -o /dev/null $(XDP_DIR)/$(XDP_SRC); \
 			if [ "$(CHECK_USER)" != "0" ]; then \
 				$(CC) -I "$$dir" $(INCS) $(if $(filter 1,$(LIBXDP_STATIC)),-D__LIBXDP_STATIC__) -fsyntax-only $(USER_SOURCES); \
 				if [ "$$extra" = "abuse" ]; then \
@@ -350,9 +353,9 @@ check-configs:
 		should_run "$$tier" "$$name" || return 0; \
 		matched=$$((matched + 1)); \
 		if [ "$$jobs" -le 1 ]; then \
-			$(CC) "$$@" $(INCS) -g -O2 -Wall -Wextra -Werror -mcpu="$$mcpu" -target bpf -c -o /dev/null $(XDP_DIR)/$(XDP_SRC) && echo "[OK] check-configs: $$name" || fail=1; \
+			$(CC) "$$@" $(INCS) $(BPF_ITER_NUM_FLAGS) -g -O2 -Wall -Wextra -Werror -mcpu="$$mcpu" -target bpf -c -o /dev/null $(XDP_DIR)/$(XDP_SRC) && echo "[OK] check-configs: $$name" || fail=1; \
 		else \
-			( $(CC) "$$@" $(INCS) -g -O2 -Wall -Wextra -Werror -mcpu="$$mcpu" -target bpf -c -o /dev/null $(XDP_DIR)/$(XDP_SRC) && echo "[OK] check-configs: $$name" ) & \
+			( $(CC) "$$@" $(INCS) $(BPF_ITER_NUM_FLAGS) -g -O2 -Wall -Wextra -Werror -mcpu="$$mcpu" -target bpf -c -o /dev/null $(XDP_DIR)/$(XDP_SRC) && echo "[OK] check-configs: $$name" ) & \
 			pids="$$pids $$!"; active=$$((active + 1)); \
 			if [ "$$active" -ge "$$jobs" ]; then wait_batch; fi; \
 		fi; \
