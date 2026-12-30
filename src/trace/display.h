@@ -6,7 +6,7 @@ static u16 read_be16(const u8 *p)
 
 static void print_packet(const u8 *p, size_t n)
 {
-    if (n < 14) { printf("short Ethernet"); return; }
+    if (n < 14) { printf("truncated Ethernet"); return; }
     u16 type = read_be16(p + 12);
     p += 14;
     n -= 14;
@@ -17,11 +17,17 @@ static void print_packet(const u8 *p, size_t n)
         n -= 4;
     }
 
+    if (type == 0x8100 || type == 0x88a8 || (type == 0x0800 && n < 20) ||
+        (type == 0x86dd && n < 40) || (type == 0x0806 && n < 8))
+    {
+        printf("eth=0x%04x truncated", type);
+        return;
+    }
     char src[INET6_ADDRSTRLEN], dst[INET6_ADDRSTRLEN];
     unsigned proto;
     size_t off;
     int fragment = 0, more = 0;
-    if (type == 0x0800 && n >= 20 && p[0] >> 4 == 4)
+    if (type == 0x0800 && p[0] >> 4 == 4)
     {
         inet_ntop(AF_INET, p + 12, src, sizeof(src));
         inet_ntop(AF_INET, p + 16, dst, sizeof(dst));
@@ -32,7 +38,7 @@ static void print_packet(const u8 *p, size_t n)
         fragment = read_be16(p + 6) & 0x1fff;
         more = read_be16(p + 6) & 0x2000;
     }
-    else if (type == 0x86dd && n >= 40 && p[0] >> 4 == 6)
+    else if (type == 0x86dd && p[0] >> 4 == 6)
     {
         inet_ntop(AF_INET6, p + 8, src, sizeof(src));
         inet_ntop(AF_INET6, p + 24, dst, sizeof(dst));
@@ -40,8 +46,9 @@ static void print_packet(const u8 *p, size_t n)
         off = 40;
         size_t end = off + read_be16(p + 4);
         if (end < n) n = end;
-        while (off + 8 <= n && (proto == 0 || proto == 43 || proto == 44 || proto == 60 || proto == 51))
+        while (proto == 0 || proto == 43 || proto == 44 || proto == 60 || proto == 51)
         {
+            if (off + 8 > n) { off = n + 1; break; }
             const u8 *ext = p + off;
             if (proto == 44)
             {
@@ -53,8 +60,9 @@ static void print_packet(const u8 *p, size_t n)
             if (fragment) break;
         }
     }
-    else if (type == 0x0806 && n >= 28 && read_be16(p + 2) == 0x0800 && p[4] == 6 && p[5] == 4)
+    else if (type == 0x0806 && read_be16(p + 2) == 0x0800 && p[4] == 6 && p[5] == 4)
     {
+        if (n < 28) { printf("ARP truncated"); return; }
         inet_ntop(AF_INET, p + 14, src, sizeof(src));
         inet_ntop(AF_INET, p + 24, dst, sizeof(dst));
         printf("ARP op=%u %s -> %s", read_be16(p + 6), src, dst);
@@ -81,7 +89,8 @@ static void print_packet(const u8 *p, size_t n)
             if (flags & (1u << i)) putchar("FSRPAUEC"[i]);
         putchar(']');
     }
-    if (off + (proto == 6 ? 20 : 8) > n) printf(" truncated");
+    if (off + (proto == 6 ? 20 : 8) > n ||
+        (proto == 6 && off + (p[off + 12] >> 4) * 4 > n)) printf(" truncated");
 }
 
 static int reason_id(const char *name)

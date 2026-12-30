@@ -53,34 +53,37 @@ static void usage(const char *prog)
             prog);
 }
 
+enum { NO_STATS_MAP = -1, INCOMPATIBLE_MAP = -2, INSPECTION_FAILED = -3 };
+
 static int find_stats_map(int pfd, u32 count)
 {
+    if (!count) return NO_STATS_MAP;
     struct bpf_prog_info info = {.nr_map_ids = count};
     u32 len = sizeof(info);
     u32 *ids = calloc(count, sizeof(*ids));
-    if (!ids) return -1;
+    if (!ids) return INSPECTION_FAILED;
     info.map_ids = (uintptr_t)ids;
-    int result = -1;
-    if (!bpf_obj_get_info_by_fd(pfd, &info, &len))
+    int result = NO_STATS_MAP;
+    if (bpf_obj_get_info_by_fd(pfd, &info, &len) || info.nr_map_ids > count)
+        result = INSPECTION_FAILED;
+    for (u32 i = 0; result == NO_STATS_MAP && i < info.nr_map_ids; i++)
     {
-        for (u32 i = 0; i < info.nr_map_ids && i < count; i++)
+        int fd = bpf_map_get_fd_by_id(ids[i]);
+        struct bpf_map_info map = {0};
+        len = sizeof(map);
+        if (fd < 0 || bpf_obj_get_info_by_fd(fd, &map, &len))
+            result = INSPECTION_FAILED;
+        else if (!strcmp(map.name, "map_stats"))
         {
-            int fd = bpf_map_get_fd_by_id(ids[i]);
-            if (fd < 0) continue;
-            struct bpf_map_info map = {0};
-            len = sizeof(map);
-            if (!bpf_obj_get_info_by_fd(fd, &map, &len) && !strcmp(map.name, "map_stats"))
+            if (map.type == BPF_MAP_TYPE_PERCPU_ARRAY && map.key_size == sizeof(u32) &&
+                map.max_entries == 1 && map.value_size == sizeof(stats_t))
             {
-                if (map.type == BPF_MAP_TYPE_PERCPU_ARRAY && map.key_size == sizeof(u32) &&
-                    map.max_entries == 1 && map.value_size == sizeof(stats_t))
-                {
-                    result = fd;
-                    break;
-                }
-                result = -2;
+                result = fd;
+                break;
             }
-            close(fd);
+            result = INCOMPATIBLE_MAP;
         }
+        if (fd >= 0) close(fd);
     }
     free(ids);
     return result;
@@ -89,16 +92,23 @@ static int find_stats_map(int pfd, u32 count)
 static int find_live_xdp_prog(u32 requested_id, int *prog_fd_out, int *stats_map_fd_out, u32 *prog_id_out)
 {
     u32 id = requested_id, incompatible = 0;
-    int matches = 0;
-    while (requested_id || !bpf_prog_get_next_id(id, &id))
+    int matches = 0, incomplete = 0;
+    do
     {
+        if (!requested_id && bpf_prog_get_next_id(id, &id))
+        {
+            incomplete = errno != ENOENT;
+            break;
+        }
         int pfd = bpf_prog_get_fd_by_id(id);
+        if (pfd < 0 && errno == ENOENT) continue; // Unloaded during enumeration.
         struct bpf_prog_info info = {0};
         u32 len = sizeof(info);
-        int stats = -1;
-        if (pfd >= 0 && !bpf_obj_get_info_by_fd(pfd, &info, &len) &&
-            (info.type == BPF_PROG_TYPE_XDP || info.type == BPF_PROG_TYPE_EXT) &&
-            !strcmp(info.name, "xdp_prog_main"))
+        int stats = NO_STATS_MAP;
+        if (pfd < 0 || bpf_obj_get_info_by_fd(pfd, &info, &len))
+            stats = INSPECTION_FAILED;
+        else if ((info.type == BPF_PROG_TYPE_XDP || info.type == BPF_PROG_TYPE_EXT) &&
+                 !strcmp(info.name, "xdp_prog_main"))
             stats = find_stats_map(pfd, info.nr_map_ids);
 
         if (stats >= 0 && ++matches == 1)
@@ -106,31 +116,37 @@ static int find_live_xdp_prog(u32 requested_id, int *prog_fd_out, int *stats_map
             *prog_fd_out = pfd;
             *stats_map_fd_out = stats;
             *prog_id_out = id;
+            continue;
         }
-        else
+        if (pfd >= 0) close(pfd);
+        if (stats == INSPECTION_FAILED)
         {
-            if (stats >= 0)
-            {
-                if (matches == 2)
-                    fprintf(stderr, "[ERROR] Multiple xdp_prog_main programs. Select --prog-id from: %u", *prog_id_out);
-                fprintf(stderr, " %u", id);
-                close(stats);
-            }
-            if (stats == -2) incompatible = id;
-            if (pfd >= 0) close(pfd);
+            incomplete = 1;
+            break;
         }
-        if (requested_id) break;
-    }
-    if (matches == 1) return 0;
-    if (matches > 1)
+        if (stats == INCOMPATIBLE_MAP) incompatible = id;
+        if (stats >= 0)
+        {
+            if (matches == 2)
+                fprintf(stderr, "[ERROR] Multiple xdp_prog_main programs. Select --prog-id from: %u", *prog_id_out);
+            fprintf(stderr, " %u", id);
+            close(stats);
+        }
+    } while (!requested_id);
+
+    // A partial walk cannot establish that the first candidate is unique.
+    if (matches == 1 && !incomplete) return 0;
+    if (matches)
     {
-        fputc('\n', stderr);
         close(*prog_fd_out);
         close(*stats_map_fd_out);
     }
-    else if (incompatible)
+    if (matches > 1) fputc('\n', stderr);
+    if (incomplete)
+        fprintf(stderr, "[ERROR] Could not inspect BPF programs completely. Check permissions or specify --prog-id.\n");
+    else if (!matches && incompatible)
         fprintf(stderr, "[ERROR] Incompatible map_stats on program %u. Rebuild and restart xdpfw with matching xdp_prog.o.\n", incompatible);
-    else
+    else if (!matches)
         fprintf(stderr, "[ERROR] Could not find live xdp_prog_main with map_stats (is xdpfw running?).\n");
     return -1;
 }

@@ -23,6 +23,8 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "UDP [::1]:53 -> [::2]:1234" in out
     assert "first-fragment TCP" in out and "first-fragment UDP" in out
     assert "192.0.2.1 -> 192.0.2.2 truncated" in out
+    assert "eth=0x0800 truncated" in out and "flags=0x12[SA] truncated" in out
+    assert "::1 -> ::2 truncated" in out
     assert "::1 -> ::2 fragment" in out
     assert "1048576+" in out and out.count("|") == 16
     for args in [("--reason", "invalid"), ("--hist", "bad"), ("--drops", "--reason", "OUTBOUND"),

@@ -3,9 +3,67 @@
 #include "../src/trace/prog.c"
 #undef main
 
+// Simulate a partial kernel walk after one compatible candidate.
+static int end_error, second_error;
+int bpf_prog_get_next_id(u32 start, u32 *next)
+{
+    if (!start || (start == 1 && second_error)) { *next = start + 1; return 0; }
+    errno = end_error;
+    return -1;
+}
+
+int bpf_prog_get_fd_by_id(u32 id)
+{
+    if (id == 2) { errno = second_error; return -1; }
+    assert(id == 1);
+    return dup(STDOUT_FILENO);
+}
+int bpf_map_get_fd_by_id(u32 id) { assert(id == 2); return dup(STDOUT_FILENO); }
+
+int bpf_obj_get_info_by_fd(int fd, void *data, u32 *len)
+{
+    assert(fd >= 0);
+    if (*len == sizeof(struct bpf_prog_info))
+    {
+        struct bpf_prog_info *prog = data;
+        prog->type = BPF_PROG_TYPE_EXT;
+        strcpy(prog->name, "xdp_prog_main");
+        prog->nr_map_ids = 1;
+        if (prog->map_ids) *(u32 *)(uintptr_t)prog->map_ids = 2;
+    }
+    else
+    {
+        assert(*len == sizeof(struct bpf_map_info));
+        struct bpf_map_info *map = data;
+        strcpy(map->name, "map_stats");
+        map->type = BPF_MAP_TYPE_PERCPU_ARRAY;
+        map->max_entries = 1;
+        map->key_size = sizeof(u32);
+        map->value_size = sizeof(stats_t);
+    }
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 1) return trace_main(argc, argv);
+    int prog, stats;
+    u32 id;
+    end_error = EIO;
+    assert(find_live_xdp_prog(0, &prog, &stats, &id) < 0);
+    assert(close(prog) < 0 && errno == EBADF);
+    assert(close(stats) < 0 && errno == EBADF);
+    end_error = ENOENT;
+    second_error = EPERM;
+    assert(find_live_xdp_prog(0, &prog, &stats, &id) < 0);
+    assert(!find_live_xdp_prog(1, &prog, &stats, &id) && id == 1);
+    close(prog);
+    close(stats);
+    second_error = ENOENT; // Unloaded before open.
+    assert(find_live_xdp_prog(2, &prog, &stats, &id) < 0);
+    assert(!find_live_xdp_prog(0, &prog, &stats, &id) && id == 1);
+    close(prog);
+    close(stats);
     assert(reason_id("QUIC_INVALID") == XDP_REASON_DROP_UDP_QUIC_INVALID);
     assert(reason_id("xdp_reason_allow_outbound") == XDP_REASON_ALLOW_OUTBOUND);
     assert(reason_id("UNCOUNTED") == 0);
@@ -24,9 +82,16 @@ int main(int argc, char **argv)
     tcp[20] = 0;
     print_packet(tcp, 37);
     putchar('\n');
+    tcp[46] = 0x60;
+    print_packet(tcp, sizeof(tcp));
+    putchar('\n');
+    print_packet(tcp, 19);
+    putchar('\n');
     u8 udp[70] = {[12]=0x86, [13]=0xdd, [14]=0x60, [19]=16, [20]=44,
                   [37]=1, [53]=2, [54]=17, [63]=53, [64]=4, [65]=210};
     print_packet(udp, sizeof(udp));
+    putchar('\n');
+    print_packet(udp, 60);
     putchar('\n');
     udp[57] = 1;
     print_packet(udp, sizeof(udp));
