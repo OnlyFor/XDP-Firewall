@@ -27,6 +27,9 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "::1 -> ::2 truncated" in out
     assert "::1 -> ::2 fragment" in out
     assert "1048576+" in out and out.count("|") == 16
+    run(exe, "--per-cpu", "--help")
+    assert "0 4 66.67% 2500 ns 1.000%" in " ".join(out.split())
+    assert "2 2 33.33% 1000 ns 0.200%" in " ".join(out.split())
     for args in [("--reason", "invalid"), ("--hist", "bad"), ("--drops", "--reason", "OUTBOUND"),
                  ("--btf", "vmlinux"), ("--top", "-1"), ("--drops", "-n", "-1"), ("10", "20")]:
         run(exe, *args, ok=False)

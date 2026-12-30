@@ -107,6 +107,19 @@ static int reason_id(const char *name)
     return -1;
 }
 
+static void print_cpus(const cpu_totals_t *cpus, int n, u64 packets, double elapsed)
+{
+    printf("\nActive CPUs (all verdicts)\n%5s %12s %8s %12s %10s\n",
+           "CPU", "Packets", "Share", "Avg", "CPU(1c)");
+    for (int c = 0; c < n; c++)
+    {
+        const cpu_totals_t *b = &cpus[c];
+        if (!b->count) continue;
+        printf("%5d %12llu %7.2f%% %9llu ns %9.3f%%\n", c, b->count, 100.0 * b->count / packets,
+               b->total_ns / b->count, 100.0 * b->total_ns / (elapsed * 1e9));
+    }
+}
+
 static void print_hist(const char *name, const trace_reason_t *r)
 {
     printf("\nLatency histogram (ns)  %s  %llu packets\n", name, r->count);

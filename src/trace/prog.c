@@ -46,6 +46,7 @@ static void usage(const char *prog)
             "  -p, --prog-id <id> Attach to a specific BPF program ID instead of auto-detecting xdp_prog_main.\n"
             "  --drops            Stream XDP_DROP packet headers.\n"
             "  --reason NAME      Stream headers for one reason (e.g. TCP_BAD_SYN).\n"
+            "  --per-cpu          Show packet and timing totals by active CPU.\n"
             "  --hist [NAME]      Print latency histogram for all packets or one reason.\n"
             "  -n N               Stop after N captures, or set --top without capture.\n"
             "  --top N            Summary rows (default 20, 0 = all). Capture defaults to 10s.\n"
@@ -289,6 +290,21 @@ static double monotonic_sec(void)
     return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
 }
 
+typedef struct { u64 count, total_ns; } cpu_totals_t;
+
+static void merge_cpus(trace_reason_t *reason, const trace_reason_t *bins, int n, cpu_totals_t *cpus)
+{
+    for (int c = 0; c < n; c++)
+    {
+        merge_bin(reason, &bins[c]);
+        if (cpus)
+        {
+            cpus[c].count += bins[c].count;
+            cpus[c].total_ns += bins[c].total_ns;
+        }
+    }
+}
+
 #include "display.h"
 
 static int run_trace(struct bpf_object *obj, struct bpf_program *enter, struct bpf_program *exit_prog,
@@ -370,7 +386,7 @@ int main(int argc, char **argv)
     trace_cfg_t cfg = {0};
     unsigned limit = 0;
     int limit_arg = 0, top_arg = 0;
-    int top_n = 20;
+    int top_n = 20, per_cpu = 0;
     u32 req_prog_id = 0;
     const char *obj_path = NULL;
     struct bpf_object_open_opts opts = {.sz = sizeof(opts)};
@@ -414,6 +430,7 @@ int main(int argc, char **argv)
                 cfg.target_reason = r;
             }
         }
+        else if (!strcmp(argv[i], "--per-cpu")) per_cpu = 1;
         else if (!strcmp(argv[i], "--hist"))
         {
             hist = -1;
@@ -532,7 +549,8 @@ int main(int argc, char **argv)
     trace_reason_t grand = {0};
     int ncpus = libbpf_num_possible_cpus();
     trace_reason_t *percpu = ncpus > 0 ? calloc((size_t)ncpus, sizeof(*percpu)) : NULL;
-    if (!err && !percpu) err = -ENOMEM;
+    cpu_totals_t *cpus = per_cpu && percpu ? calloc((size_t)ncpus, sizeof(*cpus)) : NULL;
+    if (!err && (!percpu || (per_cpu && !cpus))) err = -ENOMEM;
     for (u32 r = 0; !err && r < XDP_REASON_MAX; r++)
     {
         if (bpf_map_lookup_elem(bpf_map__fd(m_bins), &r, percpu))
@@ -540,7 +558,7 @@ int main(int argc, char **argv)
             err = -errno;
             break;
         }
-        for (int c = 0; c < ncpus; c++) merge_bin(&by_reason[r], &percpu[c]);
+        merge_cpus(&by_reason[r], percpu, ncpus, cpus);
         merge_bin(&by_path[classify_reason_id(r)], &by_reason[r]);
         merge_bin(&grand, &by_reason[r]);
     }
@@ -550,6 +568,7 @@ int main(int argc, char **argv)
     close(prog_fd);
     if (err)
     {
+        free(cpus);
         fprintf(stderr, "[ERROR] Trace failed: %s\n", strerror(-err));
         return EXIT_FAILURE;
     }
@@ -558,6 +577,7 @@ int main(int argc, char **argv)
            elapsed, (unsigned long long)grand.count, (double)grand.count / elapsed);
     if (!grand.count)
     {
+        free(cpus);
         printf("No packets observed during tracing window.\n");
         return fflush(stdout) || ferror(stdout) ? EXIT_FAILURE : EXIT_SUCCESS;
     }
@@ -598,6 +618,9 @@ int main(int argc, char **argv)
                core_pct);
     }
 
+    if (cpus) print_cpus(cpus, ncpus, grand.count, elapsed);
+    free(cpus);
+
     reason_row_t rows[XDP_REASON_MAX];
     int nrows = 0;
     for (u32 r = 0; r < XDP_REASON_MAX; r++)
@@ -614,16 +637,16 @@ int main(int argc, char **argv)
     int show = (top_n > 0 && top_n < nrows) ? top_n : nrows;
     printf("\n=== Exact Per-Reason Breakdown (top %d of %d active reasons, sorted by total time) ===\n",
            show, nrows);
-    printf("%-24s %9s %7s %8s %8s %8s %8s %8s %8s\n",
-           "Reason", "Packets", "Time%", "Avg", "Min", "P50", "P95", "P99", "Max");
-    printf("-----------------------------------------------------------------------------------------------------\n");
+    printf("%-24s %9s %7s %8s %8s %8s %8s %8s %8s %7s\n",
+           "Reason", "Packets", "Time%", "Avg", "Min", "P50", "P95", "P99", "Max", "Share");
+    printf("-------------------------------------------------------------------------------------------------------------\n");
     for (int i = 0; i < show; i++)
     {
         u32 r = rows[i].reason;
         const trace_reason_t *b = &rows[i].stats;
         const char *rname = (r < XDP_REASON_MAX && reason_display_names[r]) ? reason_display_names[r] : "UNKNOWN";
         double tshare = grand.total_ns ? ((double)b->total_ns / (double)grand.total_ns * 100.0) : 0.0;
-        printf("%-24s %9llu %6.1f%% %6llu ns %6llu ns %6llu ns %6llu ns %6llu ns %6llu ns\n",
+        printf("%-24s %9llu %6.1f%% %6llu ns %6llu ns %6llu ns %6llu ns %6llu ns %6llu ns %6.1f%%\n",
                rname,
                (unsigned long long)b->count,
                tshare,
@@ -632,7 +655,7 @@ int main(int argc, char **argv)
                (unsigned long long)hist_percentile_ns(b, 0.50),
                (unsigned long long)hist_percentile_ns(b, 0.95),
                (unsigned long long)hist_percentile_ns(b, 0.99),
-               (unsigned long long)b->max_ns);
+               (unsigned long long)b->max_ns, 100.0 * b->count / grand.count);
     }
 
     if (hist != -2)

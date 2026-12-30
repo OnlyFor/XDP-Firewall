@@ -71,6 +71,21 @@ int main(int argc, char **argv)
     assert(hist_percentile_ns(&r, .95) >= 1048576);
     print_hist("ALL", &r);
 
+    // Sparse CPU IDs and unequal sample counts require weighted means across reasons.
+    trace_reason_t bins[3] = {{.count=1, .total_ns=1000}, {0}, {.count=2, .total_ns=2000}};
+    cpu_totals_t cpus[3] = {0};
+    trace_reason_t first = {0}, second = {0}, plain = {0};
+    merge_cpus(&first, bins, 3, cpus);
+    merge_cpus(&plain, bins, 3, NULL);
+    assert(first.count == plain.count && first.total_ns == plain.total_ns);
+    bins[0] = (trace_reason_t){.count=3, .total_ns=9000};
+    bins[2] = (trace_reason_t){0};
+    merge_cpus(&second, bins, 3, cpus);
+    assert(!cpus[1].count && cpus[2].count == 2);
+    assert(cpus[0].count + cpus[2].count == first.count + second.count);
+    assert(cpus[0].total_ns + cpus[2].total_ns == first.total_ns + second.total_ns);
+    print_cpus(cpus, 3, first.count + second.count, .001);
+
     u8 tcp[54] = {[12]=8, [14]=0x45, [17]=40, [23]=6,
                   [26]=192, [28]=2, [29]=1, [30]=192, [32]=2, [33]=2,
                   [34]=1, [35]=187, [37]=80, [47]=0x12};
