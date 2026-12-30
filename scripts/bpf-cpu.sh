@@ -644,6 +644,9 @@ if stats_total_pkts > 0:
 # Health assessment & actionable diagnostics (tuned for personal <=1 Gbps VPS hosts).
 print("\n=== Health Assessment (<=1 Gbps VPS reference) ===")
 
+all_driver = bool(attached) and all("driver" in mode for _, mode in attached)
+skb_hint = "" if all_driver else ", SKB mode"
+
 if stable and not unique_timing and not dispatchers:
     print("  [INFO] XDP CPU     : missing dispatcher accounting for ext programs.")
 elif stable and dispatchers and not unique_timing:
@@ -655,19 +658,20 @@ elif xdp_core_pct < 2.0:
 elif xdp_core_pct <= 10.0:
     print(f"  [MOD]  XDP CPU     : {xdp_core_pct:.3f}% of 1 core (moderate; normal for 1G bursts or active scans).")
 else:
-    print(f"  [HIGH] XDP CPU     : {xdp_core_pct:.3f}% of 1 core (>10% — check for floods, SKB mode, or uncached Stage 7 traffic).")
+    print(f"  [HIGH] XDP CPU     : {xdp_core_pct:.3f}% of 1 core (>10% — check for floods{skb_hint}, or uncached Stage 7 traffic).")
 
 low_pps = 500.0
-low_traffic = xdp_pps is not None and xdp_pps < low_pps
+low_traffic = (xdp_pps is not None and xdp_pps < low_pps) or (xdp_core_pct is not None and xdp_core_pct < 1.0)
 if xdp_avg_ns is not None:
     if low_traffic and xdp_avg_ns >= 300:
-        print(f"  [INFO] Avg latency : {xdp_avg_ns:.0f} ns/pkt (low traffic {xdp_pps:.1f} PPS — cold caches or CPU wakeups may contribute, re-test under load).")
+        print(f"  [INFO] Avg latency : {xdp_avg_ns:.0f} ns/pkt (low load: {xdp_pps:.1f} PPS, {xdp_core_pct:.3f}% of 1 core — cold caches or VM scheduling may dominate; re-test under heavier load).")
     elif xdp_avg_ns < 300:
         print(f"  [OK]   Avg latency : {xdp_avg_ns:.0f} ns/pkt (normal: <300 ns, moderate: 300-800 ns, high: >800 ns).")
     elif xdp_avg_ns <= 800:
         print(f"  [MOD]  Avg latency : {xdp_avg_ns:.0f} ns/pkt (moderate — higher share of uncached/new-flow Stage 7 scans).")
     else:
-        print(f"  [HIGH] Avg latency : {xdp_avg_ns:.0f} ns/pkt (>800 ns — check ALLOW_CACHE_MAX_* eviction, rule order, or SKB mode).")
+        lat_tail = "" if all_driver else ", or SKB mode"
+        print(f"  [HIGH] Avg latency : {xdp_avg_ns:.0f} ns/pkt (>800 ns — check ALLOW_CACHE_MAX_* eviction, rule order{lat_tail}).")
 
 if pmu_data:
     if pmu_ipc < 0.30 and pmu_runs / pmu_dur < low_pps:
@@ -682,7 +686,8 @@ if stats_total_pkts > 0 and unique_timing:
     s7_pct = bucket_cnt["Stage 7 (rule scan / pass)"] / stats_total_pkts * 100.0
     slow_pct = bucket_cnt["Slow Path (RL / ban escalation)"] / stats_total_pkts * 100.0
     if not low_traffic and xdp_avg_ns is not None and fast_pct >= 80.0 and xdp_avg_ns > 300:
-        print(f"  [HINT] Path mix    : Fast Path is {fast_pct:.1f}% yet avg latency is {xdp_avg_ns:.0f} ns — check SKB mode or UDP_UNCONN rate checks.")
+        fast_cause = "UDP_UNCONN rate checks or host cache contention" if all_driver else "SKB mode or UDP_UNCONN rate checks"
+        print(f"  [HINT] Path mix    : Fast Path is {fast_pct:.1f}% yet avg latency is {xdp_avg_ns:.0f} ns — check {fast_cause}.")
     elif not low_traffic and s7_pct >= 30.0 and (xdp_avg_ns is None or xdp_avg_ns > 300):
         print(f"  [HINT] Path mix    : Stage 7 accounts for {s7_pct:.1f}% of packets — check ALLOW_CACHE_MAX_* caps, allow_time, or rule ordering.")
     if slow_pct >= 10.0:
