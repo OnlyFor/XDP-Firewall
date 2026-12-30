@@ -263,7 +263,7 @@ struct abuse_state
     u32 ban_hist;      // Bits 0..3: next level. Bits 4..31: absolute expiry tick (10 minutes).
     u64 last_syn_ts;   // Half-SYN scoring cooldown (3s per source), independent of pending_syn.
     u64 last_empty_ts; // Empty/reject close scoring cooldown (2s per source), independent of pending_empty.
-    u64 tally;         // Bits 0..15: total score. Bits 16..31: pending_syn. Bits 32..47: pending_empty.
+    u64 tally;         // Bits 0..15: total score. Bits 16..31: pending_syn. Bits 32..47: pending_empty. Bits 48..55: ban flags.
 } typedef abuse_state_t;
 
 _Static_assert(sizeof(abuse_state_t) == 40, "Keep the per-source abuse map footprint stable");

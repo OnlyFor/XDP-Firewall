@@ -352,8 +352,8 @@ static __always_inline int check_allow_guards(
 #endif
 
 #ifdef ENABLE_ABUSE_EMPTY_CONN
-    // Drain any pending abuse ban armed by sock_ops (e.g. empty/444 closes) before
-    // any guard path (TCP, UDP/QUIC, or ICMP/ICMPv6) can continue or re-mint an inbound shield.
+    // Drain empty closes and failed bans before guards can renew inbound trust.
+    // Mode 2 admits the drain. The saved flags still govern retries.
     if (unlikely(abuse_pending_ban(iph, iph6, src_ip6, now)) &&
         abuse_drop(stats, iph, iph6, src_ip6, dst_ip6, now, protocol,
                    has_l4_ports ? ntohs(src_port) : 0, has_l4_ports ? ntohs(dst_port) : 0, 0, 0, 2))

@@ -1168,7 +1168,7 @@ int main(void)
             u128 ab6_src = 0;
             memcpy(&ab6_src, ab6_words, sizeof(ab6_src));
             ipv6_track_key_t ab6_tkey = ipv6_track_key(&ab6_src);
-            assert(!abuse_strike_update(&map_abuse6, &ab6_tkey, (1U << 16) | ABUSE_WEIGHT_HALF_SYN, mock_time_ns));
+            assert(!abuse_strike_update(&map_abuse6, &ab6_src, (1U << 16) | ABUSE_WEIGHT_HALF_SYN, mock_time_ns));
             abuse_state_t *st6 = lookup(&map_abuse6, &ab6_tkey);
             assert(st6 && abuse_points(st6) == ABUSE_WEIGHT_HALF_SYN &&
                    abuse_pending_syn(st6) == ABUSE_WEIGHT_HALF_SYN);
@@ -1265,6 +1265,7 @@ int main(void)
             assert(xdpfw_sockops(&sk_emp) == 1);
             abuse_state_t *st_reentry = lookup(&map_abuse, &ab_src);
             assert(st_reentry && st_reentry->retry_left_ms == 0);
+            assert((st_reentry->tally >> 48) == BAN_IGNORE_SHIELD);
             shield_value_t *sh_after = lookup(&map_allow_ip, &ab_src);
             assert(sh_after && sh_after->inbound.expires == 0);
 #ifdef ENABLE_ALLOW_CACHE
@@ -1328,7 +1329,7 @@ int main(void)
             assert(counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE] == emp_ban_before);
             assert(mock_block_updates == emp_blk_before);
             st_emp = lookup(&map_abuse, &ab_src);
-            assert(st_emp && st_emp->tally == 0);
+            assert(st_emp && (st_emp->tally & 0xffffffffffffULL) == 0);
 
             // The same IP can have other traffic outside this allow rule.
             assert(!abuse_strike_update(&map_abuse, &ab_src, ABUSE_WEIGHT_MALFORMED, mock_time_ns));
@@ -1338,9 +1339,13 @@ int main(void)
             assert(run(ort, ort_len) == XDP_PASS);
             st_emp = lookup(&map_abuse, &ab_src);
             assert(st_emp && abuse_points(st_emp) == ABUSE_WEIGHT_MALFORMED + ABUSE_WEIGHT_HALF_SYN);
-            assert(abuse_pending_syn(st_emp) == ABUSE_WEIGHT_HALF_SYN && !(st_emp->tally >> 32));
+            assert(abuse_pending_syn(st_emp) == ABUSE_WEIGHT_HALF_SYN && !(u16)(st_emp->tally >> 32));
             abuse_refund_syn_impl(&map_abuse, &ab_src);
-            assert(st_emp->tally == ABUSE_WEIGHT_MALFORMED);
+            assert(abuse_points(st_emp) == ABUSE_WEIGHT_MALFORMED);
+            // Refunds preserve the flags. The next positive event replaces them.
+            assert((st_emp->tally >> 48) == BAN_IGNORE_SHIELD);
+            assert(!abuse_score4(ab_src, ABUSE_IGNORE_INBOUND | 1, mock_time_ns));
+            assert((st_emp->tally >> 48) == BAN_IGNORE_INBOUND);
             filter.ip.do_src_ip = 0;
             filter.ip.src_ip = 0;
             filter.ip.src_cidr = 0;
@@ -1521,6 +1526,42 @@ int main(void)
         u64 addrs = (u64)esc_src | ((u64)esc_dst << 32);
         u64 pkt_meta = PACK_BAN_PACKET(44444, 22, IPPROTO_TCP, 60, BAN_IGNORE_SHIELD);
         u64 reason_base = pack_ban_reason4(XDP_REASON_DROP_PORT_SCAN, 1800);
+        // A failed ban keeps its original shield policy, including mode 0.
+        for (int mode = 0; mode <= 1; mode++)
+        {
+            struct iphdr ip = {.saddr = esc_src, .daddr = esc_dst, .tot_len = htons(40)};
+            int writes = mock_block_updates;
+            mock_block_failure = 1;
+            assert(abuse_drop(NULL, &ip, NULL, NULL, NULL, mock_time_ns, IPPROTO_TCP,
+                              44444, 22, 10, !mode, mode));
+            mock_block_failure = 0;
+            assert(mock_block_updates == writes + 1);
+            abuse_state_t *st = lookup(&map_abuse, &esc_src);
+            assert(st && abuse_points(st) == 10);
+            u32 mark = st->retry_left_ms;
+            shield_value_t grant = {0};
+            u64 until = mock_time_ns + NANO_TO_SEC;
+            if (mode) grant.outbound_expires = until;
+            else grant.inbound = (allow_value_t){.expires = until, .generation = mock_generation, .admission_id = 1};
+            assert(!update(&map_allow_ip, &esc_src, &grant, BPF_ANY));
+            assert(!abuse_score4(esc_src, ABUSE_IGNORE_SHIELD, mock_time_ns + 1));
+            assert(!abuse_score4(esc_src, ABUSE_IGNORE_SHIELD, until - 1));
+            assert(!abuse_score4(esc_src, ABUSE_IGNORE_INBOUND | 3, until - 1));
+            assert(st->retry_left_ms == mark);
+            int retry = abuse_score4(esc_src, ABUSE_IGNORE_SHIELD, until);
+            assert(retry == (int)(ABUSE_RETRY | ((mode ? BAN_IGNORE_INBOUND : 0) << 16) | 10));
+            // A shield renewed between scoring and the final write must still win.
+            if (mode) grant.outbound_expires += NANO_TO_SEC;
+            else grant.inbound.expires += NANO_TO_SEC;
+            assert(!update(&map_allow_ip, &esc_src, &grant, BPF_ANY));
+            assert(!abuse_ban4(addrs, until, pkt_meta, retry));
+            assert(mock_block_updates == writes + 1);
+            assert(abuse_ban4(addrs, until + NANO_TO_SEC, pkt_meta, retry) == 1);
+            assert(mock_block_updates == writes + 2);
+            mock_reset_abuse();
+            mock_reset_allow_ip();
+        }
+
         const u64 expected_secs[5] = {1800, 7200, 28800, 115200, 259200};
 
         // A fractional millisecond rounds the backoff up, never down.
@@ -1529,7 +1570,7 @@ int main(void)
         assert(!abuse_strike_update(&map_abuse, &esc_src, 3, start));
         assert(abuse_strike_update(&map_abuse, &esc_src, 7, trigger) == 10);
         assert(abuse_strike_update(&map_abuse, &esc_src, 1, trigger + 250499999ULL) == -1);
-        assert(abuse_strike_update(&map_abuse, &esc_src, 1, trigger + 250500000ULL) == 10);
+        assert(abuse_strike_update(&map_abuse, &esc_src, 1, trigger + 250500000ULL) == (ABUSE_RETRY | 10));
         mock_reset_abuse();
 
         // Zero-weight drains never create or extend a window. Only a new
@@ -1556,7 +1597,7 @@ int main(void)
         mock_abuse_cfg.window_sec = 4294967;
         assert(abuse_strike_update(&map_abuse, &esc_src, 10, start) == 10);
         assert(abuse_strike_update(&map_abuse, &esc_src, 1, start + 249999999ULL) == -1);
-        assert(abuse_strike_update(&map_abuse, &esc_src, 1, start + 250000000ULL) == 10);
+        assert(abuse_strike_update(&map_abuse, &esc_src, 1, start + 250000000ULL) == (ABUSE_RETRY | 10));
         mock_abuse_cfg.window_sec = 60;
         mock_reset_abuse();
 
@@ -1635,8 +1676,7 @@ int main(void)
         for (int step = 0; step < 2; step++)
         {
             mock_time_ns = expires + NANO_TO_SEC;
-            ipv6_track_key_t tkey6 = ipv6_track_key(&src6);
-            assert(abuse_strike_update(&map_abuse6, &tkey6, 10, mock_time_ns) == 10);
+            assert(abuse_strike_update(&map_abuse6, &src6, 10, mock_time_ns) == 10);
             assert(abuse_ban6(&src6, &dst6, mock_time_ns, pkt_meta, 10) == 1);
             assert(expires == mock_time_ns + expected_secs[step] * NANO_TO_SEC);
         }

@@ -231,12 +231,15 @@ static __always_inline int outbound_shield_valid(const shield_value_t *peer, u64
     return peer && *(const volatile u64 *)&peer->outbound_expires > now;
 }
 
+static __always_inline int inbound_shield_valid(const shield_value_t *peer, u64 now)
+{
+    return peer && allow_valid(&peer->inbound, now) &&
+           *(const volatile u64 *)&peer->inbound.admission_id != 0;
+}
+
 static __always_inline int shield_valid(const shield_value_t *peer, u64 now)
 {
-    if (!peer) return 0;
-    if (outbound_shield_valid(peer, now)) return 1;
-    return allow_valid(&peer->inbound, now) &&
-           *(const volatile u64 *)&peer->inbound.admission_id != 0;
+    return outbound_shield_valid(peer, now) || inbound_shield_valid(peer, now);
 }
 
 static __always_inline int has_outbound_ip_shield(

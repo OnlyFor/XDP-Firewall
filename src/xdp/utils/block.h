@@ -587,32 +587,68 @@ static __always_inline void udp_junk_block_src(struct iphdr* iph, struct ipv6hdr
 #endif
 
 #ifdef ENABLE_ABUSE_STRIKES
-// Score and both refundable balances share one CAS. Ban history is independent.
+// Only sock_ops passes kind 2. XDP carries a weight, a SYN bit and the ban flags.
+#define ABUSE_IGNORE_INBOUND (BAN_IGNORE_INBOUND << 20)
+#define ABUSE_IGNORE_SHIELD  (BAN_IGNORE_SHIELD << 20)
+#define ABUSE_XDP_SCORE_MASK (0x1FFFFU | ABUSE_IGNORE_INBOUND | ABUSE_IGNORE_SHIELD)
 #define ABUSE_NS_PER_MS 1000000ULL
+#define ABUSE_RETRY (1U << 24)
+
+// Use one lookup for both the incoming event and any pending retry.
+// Return the set of flags that can override the strongest live shield.
+static __always_inline u8 abuse_shield_overrides(void *map, const void *key, u64 now)
+{
+    void *shields = &map_allow_ip;
+#ifdef ENABLE_IPV6
+    if (map == &map_abuse6) shields = &map_allow_ip6;
+#else
+    (void)map;
+#endif
+    shield_value_t *peer = bpf_map_lookup_elem(shields, key);
+    if (outbound_shield_valid(peer, now)) return BAN_IGNORE_SHIELD;
+    if (inbound_shield_valid(peer, now)) return BAN_IGNORE_SHIELD | BAN_IGNORE_INBOUND;
+    return 0;
+}
+
+// Score, refundable balances and the last scoring event's flags share one CAS.
 static __always_inline int abuse_strike_update(void *map, const void *key, u32 weight_and_kind, u64 now)
 {
-    abuse_cfg_t acfg = get_abuse_cfg();
-    u16 threshold = acfg.threshold > 65535U ? 65535U : (u16)acfg.threshold;
     u16 weight = (u16)weight_and_kind;
-    u32 kind = weight_and_kind >> 16;
+    u32 kind = (weight_and_kind >> 16) & 3;
     int is_syn = (kind == 1U);
     int is_empty = (kind == 2U);
+    u8 flags = (u8)(weight_and_kind >> 20);
+    u8 overrides = 0;
+    if (!is_empty)
+    {
+        overrides = abuse_shield_overrides(map, key, now);
+        if (overrides && !(flags & overrides)) return 0;
+    }
+
+    abuse_cfg_t acfg = get_abuse_cfg();
+    u16 threshold = acfg.threshold > 65535U ? 65535U : (u16)acfg.threshold;
     u64 win_ns = (u64)acfg.window_sec * NANO_TO_SEC;
     abuse_state_t *st = bpf_map_lookup_elem(map, key);
     u64 end = st ? st->expire : 0;
+    u64 meta = (u64)flags << 48;
     if (st && now <= end)
     {
         u64 old = *(volatile u64 *)&st->tally;
         if ((u16)old >= threshold)
         {
             if (is_empty) return (u16)old;
+            // A drain or a later strike must also respect the original shield policy.
+            u8 saved = (u8)(old >> 48);
+            if (!(saved & overrides) && overrides) return 0;
             u64 remaining = end - now;
             // Round the retry deadline up by <1 ms. The extra ms cancels the marker bias.
             u32 mark = st->retry_left_ms;
             if (mark && remaining + 251 * ABUSE_NS_PER_MS > (u64)mark * ABUSE_NS_PER_MS) return -1;
             st->retry_left_ms = remaining / ABUSE_NS_PER_MS + 1;
-            return (u16)old;
+            return ABUSE_RETRY | ((u32)saved << 16) | (u16)old;
         }
+        if (!weight) return 0;
+        barrier_var(old); // Bound register spills across the scoring CAS loop.
         if (is_syn)
         {
             // 3s cooldown prevents normal TCP SYN exponential backoff (0s, 1s, 3s, 7s, 15s)
@@ -640,7 +676,7 @@ static __always_inline int abuse_strike_update(void *map, const void *key, u32 w
             u16 next_syn = pending_syn > 65535U ? 65535U : (u16)pending_syn;
             u32 pending_empty = (u16)(old >> 32) + (is_empty ? (u32)weight : 0U);
             u16 next_empty = pending_empty > 65535U ? 65535U : (u16)pending_empty;
-            u64 next = ((u64)next_empty << 32) | ((u64)next_syn << 16) | points;
+            u64 next = ((u64)next_empty << 32) | ((u64)next_syn << 16) | points | meta;
             u64 seen = __sync_val_compare_and_swap(&st->tally, old, next);
             if (seen == old)
             {
@@ -671,7 +707,7 @@ static __always_inline int abuse_strike_update(void *map, const void *key, u32 w
         .ban_hist = st ? *(volatile u32 *)&st->ban_hist : 0,
         .last_syn_ts = is_syn ? now : 0,
         .last_empty_ts = is_empty ? now : 0,
-        .tally = init_tally,
+        .tally = init_tally | meta,
     };
     // Use BPF_ANY on expired entries so the kernel swaps a fresh RCU node
     // instead of tearing fields concurrently read by sock_ops.
@@ -679,28 +715,14 @@ static __always_inline int abuse_strike_update(void *map, const void *key, u32 w
     return (weight >= threshold) ? (int)weight : 0;
 }
 
-#define ABUSE_IGNORE_INBOUND (1U << 30)
-#define ABUSE_IGNORE_SHIELD  (1U << 31)
-// XDP packs a 16-bit weight and one SYN bit. Only sock_ops passes kind 2
-// directly to abuse_strike_update. Keep that branch out of both XDP scorers.
-#define ABUSE_XDP_SCORE_MASK 0x1FFFFU
-
-static __always_inline u8 abuse_shield_flags(u32 weight_and_syn)
-{
-    if (weight_and_syn & ABUSE_IGNORE_SHIELD) return BAN_IGNORE_SHIELD;
-    if (weight_and_syn & ABUSE_IGNORE_INBOUND) return BAN_IGNORE_INBOUND;
-    return BAN_DEFAULT;
-}
-
 // Scorers return zero to continue, a negative value during retry backoff,
-// or the positive score to report when attempting a ban.
+// or the score in bits 0..15 plus saved flags in 16..23 on retry.
 __noinline int abuse_score4(u32 saddr, u32 weight_and_syn, u64 now)
 {
     if (is_non_blockable_src4(saddr)) return 0;
 #ifdef ENABLE_FILTERS
     if (is_trusted_src4(saddr)) return 0;
 #endif
-    if (is_peer_ban_shielded(&map_allow_ip, &saddr, now, abuse_shield_flags(weight_and_syn))) return 0;
     return abuse_strike_update(&map_abuse, &saddr, weight_and_syn & ABUSE_XDP_SCORE_MASK, now);
 }
 
@@ -727,9 +749,18 @@ static __always_inline int abuse_ban_finish(void *map, const void *key, enum blo
     return -1;
 }
 
+// Keep the final shield recheck in block_src*_with_log, including saved mode 0.
+static __always_inline u64 abuse_ban_packet(u64 packet, u32 score)
+{
+    if (score < ABUSE_RETRY) return packet;
+    return (packet & 0x00FFFFFFFFFFFFFFULL) | ((u64)(score >> 16) << 56);
+}
+
 __noinline int abuse_ban4(u64 addrs, u64 now, u64 ports_proto_len, int score)
 {
     u32 saddr = (u32)(addrs & 0xFFFFFFFFULL);
+    ports_proto_len = abuse_ban_packet(ports_proto_len, score);
+    score = (u16)score;
     u32 block_time = get_abuse_cfg().block_time;
     u64 block_sec_reason = pack_ban_reason4(XDP_REASON_DROP_ABUSE_STRIKE, block_time);
     enum block_result result = block_src4_with_log(addrs, now, ports_proto_len, (u64)score, block_sec_reason);
@@ -744,7 +775,6 @@ __noinline int abuse_score6(const u128 *src_ip6, u32 weight_and_syn, u64 now)
 #ifdef ENABLE_FILTERS
     if (is_trusted_src6(src_ip6)) return 0;
 #endif
-    if (is_peer_ban_shielded(&map_allow_ip6, src_ip6, now, abuse_shield_flags(weight_and_syn))) return 0;
     return abuse_strike_update(&map_abuse6, src_ip6, weight_and_syn & ABUSE_XDP_SCORE_MASK, now);
 }
 
@@ -752,6 +782,8 @@ __noinline int abuse_ban6(const u128 *src_ip6, const u128 *dst_ip6, u64 now,
                           u64 ports_proto_len, int score)
 {
     if (!src_ip6 || !dst_ip6) return -1;
+    ports_proto_len = abuse_ban_packet(ports_proto_len, score);
+    score = (u16)score;
     u32 block_time = get_abuse_cfg().block_time;
     u64 pps_sec_reason = pack_ban_reason6(XDP_REASON_DROP_ABUSE_STRIKE, BAN_SEC24(block_time), (u32)score);
     enum block_result result = block_src6_with_log(src_ip6, dst_ip6, now, ports_proto_len, pps_sec_reason);
@@ -788,7 +820,7 @@ static __always_inline void abuse_refund_syn_impl(void *map, const void *key)
         u16 score = (u16)old;
         u16 next_score = score > refund ? (u16)(score - refund) : 0;
         u16 next_pending = (u16)(pending - refund);
-        u64 next = (old & 0xFFFF00000000ULL) | ((u64)next_pending << 16) | next_score;
+        u64 next = (old & 0xFFFFFFFF00000000ULL) | ((u64)next_pending << 16) | next_score;
         u64 seen = __sync_val_compare_and_swap(&st->tally, old, next);
         if (seen == old) return;
         old = seen;
@@ -812,7 +844,7 @@ static __always_inline void abuse_refund_empty(abuse_state_t *st, u64 now, u16 c
         u16 score = (u16)old;
         u16 next_score = score > refund ? (u16)(score - refund) : 0;
         u16 next_empty = (u16)(pending_empty - refund);
-        u64 next = ((u64)next_empty << 32) | (old & 0xFFFF0000ULL) | next_score;
+        u64 next = ((u64)next_empty << 32) | (old & 0xFFFF0000FFFF0000ULL) | next_score;
         u64 seen = __sync_val_compare_and_swap(&st->tally, old, next);
         if (seen == old) return;
         old = seen;
@@ -843,7 +875,7 @@ static __always_inline void abuse_empty_conn_impl(void *map, void *shield_map, c
     if (is_trusted_src4(*(const u32 *)key)) return;
 #endif
 
-    int score = abuse_strike_update(map, key, (2U << 16) | ABUSE_WEIGHT_EMPTY_CONN, now);
+    int score = abuse_strike_update(map, key, ABUSE_IGNORE_SHIELD | (2U << 16) | ABUSE_WEIGHT_EMPTY_CONN, now);
     if (score > 0)
     {
         shield_value_t *shield = bpf_map_lookup_elem(shield_map, key);
