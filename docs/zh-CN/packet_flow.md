@@ -659,7 +659,7 @@ Stage 5（畸形 SYN / SYN+Data）、Stage 6（非法 QUIC / WG）与 Stage 7.5�
 ├── 单 IP GC 轮次（collect_block_batch_sample()）──► 采样 map_block{,6} 完整活跃 IP 键
 ├── recover_ranges() ──► sweep_range_drops() ──► 批量删除过期临时 CIDR（含手动 -m 1 -e）
 └── if (ENABLE_IP_RANGE_DROP && threshold > 0) ──► apply_auto_subnet_bans(v6, ...)
-      ├── 原地排序采样 IP 并按 /24 或 /64 分组（v4 阈值：32/16/8；v6：8/4/3）
+      ├── 原地排序采样 IP 并按 /24 或 /64 分组（v4 阈值：32/16/8；v6：8/4/2）
       └── 逐个处理候选 /24 或 /64：
             ├── 护栏 1–3：不可封禁源、本机前缀（my_ips*）或受信表重叠/遍历不完整 ──► 否决
             ├── 护栏 4（map_allow_ip*）：出站护盾 ──► 否决；遍历/代次读取失败 ──► 保守否决其余候选
