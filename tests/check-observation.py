@@ -77,6 +77,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "bans_active 99 / 99" in out and "ranges_active - / 4" in out
     assert "ban_cap_pct 0.3% / 1.1%" in out and "ban_busy=3" in out and "ban_cancelled=4" in out
     assert "IPv4 packets pass=7 drop=1 (3/5 windows)" in out
+    assert "v6_pass=1" in out and "partial aggregates" in out
     assert "IPv6 packets pass=1 drop=13 (2/5 windows)" in out
     assert "top_allow gen=2 #3 6" in out and "top_allow gen=3 #3 8" in out
     assert "top_drop gen=2 #3 2" in out and "top_drop gen=? #3 6" in out
@@ -97,4 +98,29 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "3 windows" in out and "Total 24 3.0000 30 0.0000 9 0" in out
     assert "Allowed 8 Passed 0 Unclassified 16" in out and "top_drop gen=? #3 6" in out
     assert "top_allow" not in out and "malformed" in out
+
+    assert "0 invalid" in run(*cmd, "--end", "2026-12-28T11:10", ok=False)
+
+    # Peak windows differ. Only complete breakdowns contribute to Other.
+    base = common.split(" drops=")[0]
+    path.write_text(
+        f"{stamp}dur_s=1 {base} drops=ARP_FILTER:5,NDP_FILTER:2,L3_NOT_MY_IP:1,L3_MCAST_BCAST:1,TCP_BAD_SYN:1\n"
+        f"{stamp}dur_s=2 {base} drops=ARP_FILTER:4,BLOCK_MAP:5,FILTER_DROP:1 subnet_bans=2\n"
+        f"{stamp}dur_s=0 {base} drops=BLOCK_MAP:10\n"
+        f"{stamp}dur_s=1 {base} drops=ARP_FILTER:2 policy_generation=oops top_drop=#2:3 "
+        "ban_busy=-1 ban_cap_pct=X ranges_active=9 subnet_bans=? logs_dropped=4\n"
+        f"{stamp}dur_s=1 {base}\n"
+    )
+    out = " ".join(run(*cmd, "--top", "1").split())
+    assert "5 windows" in out and "0 invalid" in out and "Total 40 5.0000 50 0.0000 15 2" in out
+    assert "Background 13 (26.00%) Other 17 (34.00%) Unclassified 20" in out
+    assert "Peak drop rate (window mean) 10.00 pps" in out and "Reasons ARP_FILTER=5 Whole window" in out
+    assert "Peak other drop rate (window mean) 3.00 pps" in out
+    assert "Reasons BLOCK_MAP=5 Whole window bans_applied=3 subnet_bans=2" in out
+    assert "partial aggregates" in out and "top_drop gen=? #2 3" in out
+    assert "ranges_active - / 9" in out and "logs_dropped=4" in out
+    path.write_text(f"{stamp}dur_s=1 {base} drops=BLOCK_MAP:bad\n")
+    out = " ".join(run(*cmd).split())
+    assert "subnet_bans=? drop=0.000 Mbit/s" in out
+    assert "Reasons unavailable" in out and "Unclassified 10" in out and "Peak other" not in out
 print("Observation checks passed")

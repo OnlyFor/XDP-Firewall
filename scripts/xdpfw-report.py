@@ -35,16 +35,37 @@ def breakdown(value, pattern):
 
 
 EVENTS = ("ban_busy", "ban_full", "ban_error", "ban_cancelled", "subnet_full", "subnet_error", "logs_dropped")
+BACKGROUND = {"ARP_FILTER", "NDP_FILTER", "L3_MCAST_BCAST", "L3_NOT_MY_IP"}
+LEVELS = ("bans_active", "ranges_active", "ban_cap_pct")
 
 
-def snapshot(fields):
-    values = {k: counter(fields[k]) for k in ("bans_active", "ranges_active") if k in fields}
-    if "ban_cap_pct" in fields:
-        pct = fields["ban_cap_pct"]
-        if not re.fullmatch(r"[0-9]{1,20}(?:[.][0-9]+)?", pct):
-            raise ValueError
-        values["ban_cap_pct"] = float(pct)
+def optional_numbers(fields, bad):
+    values = {}
+    for key in (*LEVELS, "policy_generation", "subnet_bans", *EVENTS, "v4_pass", "v4_drop", "v6_pass", "v6_drop"):
+        if key not in fields:
+            continue
+        try:
+            value = fields[key]
+            if key == "ban_cap_pct":
+                if not re.fullmatch(r"[0-9]{1,20}(?:[.][0-9]+)?", value):
+                    raise ValueError
+                values[key] = float(value)
+            else:
+                values[key] = counter(value)
+        except ValueError:
+            bad[key] += 1
     return values
+
+
+def print_peak(label, peak, top):
+    if not peak:
+        return
+    rate, start, end, causes, row = peak
+    print(f"Peak {label} rate (window mean)  {rate:,.2f} pps   {local(start)} to {local(end)}")
+    detail = ", ".join(f"{k}={v:,}" for k, v in causes.most_common(top) if v) if causes else "unavailable"
+    print(f"  Reasons  {detail}")
+    print(f"  Whole window  bans_applied={row['bans_applied']:,}  subnet_bans={row.get('subnet_bans', '?')} "
+          f" drop={row['rx_drop_b'] * 8 / row['dur_s'] / 1e6:,.3f} Mbit/s")
 
 
 def ranking(title, counts, total, top):
@@ -63,7 +84,9 @@ def summarize(path, start, end, top):
     allowed, passed = Counter(), Counter()
     days = defaultdict(Counter)
     latest, high, last_ts = {}, {}, None
-    peak = ban_peak = None
+    peak = other_peak = ban_peak = None
+    background = other = 0
+    bad_numbers = Counter()
     skipped = windows = incomplete = missing_pass = malformed = 0
     with path.open(encoding="utf-8", errors="replace") as stream:
         for line in stream:
@@ -73,29 +96,29 @@ def summarize(path, start, end, top):
             # A short O_APPEND write may precede a complete retry without a newline.
             offset = line.rfind("[", 0, marker)
             if offset > 0:
-                skipped += 1
                 line = line[offset:]
             try:
                 stamp, body = line.split("][ROLLUP] ", 1)
                 ts = datetime.strptime(stamp, "[%y-%m-%d %H:%M:%S").timestamp()
                 if not start < ts <= end:
                     continue
+                skipped += offset > 0
                 tokens = body.split()
                 fields = dict(token.split("=", 1) for token in tokens)
                 if not line.endswith("\n") or len(fields) != len(tokens):
                     raise ValueError  # interrupted write or concatenated windows
                 row = {k: counter(fields[k]) for k in ("dur_s", "pass", "drop", "rx_pass_b", "rx_drop_b", "bans_applied")}
-                for key in ("subnet_bans", *EVENTS):
-                    row[key] = counter(fields.get(key, "0"))
                 dur = row["dur_s"]
                 if dur > ts:
                     raise ValueError
-                gen = counter(fields["policy_generation"]) if "policy_generation" in fields else "?"
-                levels = snapshot(fields)
             except (KeyError, ValueError, OverflowError):
                 skipped += 1
                 continue
 
+            numbers = optional_numbers(fields, bad_numbers)
+            gen = numbers.get("policy_generation", "?")
+            levels = {k: numbers[k] for k in LEVELS if k in numbers}
+            row.update({k: numbers[k] for k in ("subnet_bans", *EVENTS) if k in numbers})
             # A malformed optional list must not discard valid independent counters.
             lists = {}
             for key in ("allows", "passes", "drops", *rules):
@@ -121,17 +144,24 @@ def summarize(path, start, end, top):
                 missing_pass += row["pass"]
             if drops is not None and sum(drops.values()) == row["drop"]:
                 reasons.update(drops)
+                # Only complete breakdowns can separate background from other drops.
+                bg = sum(drops.get(k, 0) for k in BACKGROUND)
+                background += bg
+                rest = row["drop"] - bg
+                other += rest
+                if dur and rest and (other_peak is None or rest / dur > other_peak[0]):
+                    causes = Counter({k: v for k, v in drops.items() if v and k not in BACKGROUND})
+                    other_peak = rest / dur, ts - dur, ts, causes, row
             else:
+                drops = None
                 incomplete += 1
             for key in rules:
                 if lists[key]:
                     rules[key].update({f"gen={gen} {name}": n for name, n in lists[key].items()})
             # EtherType counts have their own coverage and need not sum to verdict counts.
             for family, counts in families.items():
-                try:
-                    accept = counter(fields[family + "_pass"])
-                    drop = counter(fields[family + "_drop"])
-                except (KeyError, ValueError):
+                accept, drop = numbers.get(family + "_pass"), numbers.get(family + "_drop")
+                if accept is None or drop is None:
                     continue
                 counts["windows"] += 1
                 counts["pass"] += accept
@@ -139,9 +169,12 @@ def summarize(path, start, end, top):
             if dur and row["bans_applied"] and (ban_peak is None or row["bans_applied"] / dur > ban_peak[0]):
                 ban_peak = row["bans_applied"] / dur, ts - dur, ts
             if dur and row["drop"] and (peak is None or row["drop"] / dur > peak[0]):
-                peak = row["drop"] / dur, ts - dur, ts
+                peak = row["drop"] / dur, ts - dur, ts, Counter(drops), row
 
     print(f"\n{path}   {windows} windows, {totals['dur_s']/3600:.2f} h recorded, {skipped} invalid")
+    if bad_numbers:
+        print("Omitted malformed optional numbers (partial aggregates)  " +
+              "  ".join(f"{k}={v}" for k, v in bad_numbers.items()))
     if malformed:
         print(f"Omitted {malformed} malformed reason or rule lists (totals retained)")
     if not windows:
@@ -154,8 +187,13 @@ def summarize(path, start, end, top):
         if counts:
             print(f"IP{family} packets   pass={counts['pass']:,}   drop={counts['drop']:,}   "
                   f"({counts['windows']}/{windows} windows)")
-    if peak:
-        print(f"Peak drop rate (window mean)  {peak[0]:,.2f} pps   {local(peak[1])} to {local(peak[2])}")
+    dropped = totals["drop"]
+    if dropped:
+        print(f"Counted drops   Background {background:,} ({100 * background / dropped:.2f}%)   "
+              f"Other {other:,} ({100 * other / dropped:.2f}%)   "
+              f"Unclassified {dropped - background - other:,}")
+    print_peak("drop", peak, top)
+    print_peak("other drop", other_peak, top)
     if ban_peak:
         print(f"Peak applied bans (window mean)  {ban_peak[0]*60:,.2f}/min   {local(ban_peak[1])} to {local(ban_peak[2])}")
     if high:
