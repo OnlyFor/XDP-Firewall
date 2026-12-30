@@ -39,17 +39,17 @@
 
 ## 定时增量账本（`stats.log`）
 
-在 `xdpfw.conf` 中设置 `stats_rollup_interval`（`0` 关闭，或 `>= 60` 秒；如 `600` 表示每 10 分钟、`3600` 表示每小时），守护进程会向 `/var/lib/xdpfw-state/<instance>/stats.log`（`0600`，复用与封禁快照相同的受锁 `0700` 状态目录）每周期追加一行纯文本 `[ROLLUP]` 增量记录（行首为与主日志一致的本地时间 `[YY-MM-DD HH:MM:SS]` 前缀，其后为空格分隔的 `key=value` 原始整数计数；`allows=`、`passes=`、`drops=` 与 `top_drop=` 仅输出非零增量，为空时省略）：
+在 `xdpfw.conf` 中设置 `stats_rollup_interval`（`0` 关闭，或 `>= 60` 秒；如 `600` 表示每 10 分钟、`3600` 表示每小时），守护进程会向 `/var/lib/xdpfw-state/<instance>/stats.log`（`0600`，复用与封禁快照相同的受锁 `0700` 状态目录）每周期追加一行纯文本 `[ROLLUP]` 增量记录（行首为与主日志一致的本地时间 `[YY-MM-DD HH:MM:SS]` 前缀，其后为空格分隔的 `key=value` 原始整数计数；`allows=`、`passes=`、`drops=`、`top_allow=` 与 `top_drop=` 仅输出非零增量，为空时省略）：
 
 ```text
-[26-12-25 18:00:00][ROLLUP] dur_s=3600 pass=46621 drop=90836 rx_pass_b=45455769 rx_drop_b=5439488 bans_active=142 bans_applied=163 ban_cap_pct=0.9 policy_generation=7 ban_busy=0 ban_full=0 ban_error=0 ban_cancelled=1 logs_dropped=2 allows=ALLOW_CACHE:1200,OUTBOUND:45000,OUTBOUND_UNCONN:300,FILTER_ALLOW:100,ARP_ALLOW:10,NDP_ALLOW:5 passes=TCP_ORPHAN_ACK:5,CLOSED_PORT:1 drops=BLOCK_MAP:23186,ARP_FILTER:65436,L3_NOT_MY_IP:1,L3_MCAST_BCAST:712,TCP_BAD_SYN:476,FILTER_DROP:906,PORT_SCAN:95,ABUSE_STRIKE:24 top_drop=#45:422
+[26-12-25 18:00:00][ROLLUP] dur_s=3600 pass=46621 drop=90836 rx_pass_b=45455769 rx_drop_b=5439488 v4_pass=41200 v4_drop=87100 v6_pass=5406 v6_drop=3736 bans_active=142 bans_applied=163 ban_cap_pct=0.9 policy_generation=7 ban_busy=0 ban_full=0 ban_error=0 ban_cancelled=1 logs_dropped=2 allows=ALLOW_CACHE:1200,OUTBOUND:45000,OUTBOUND_UNCONN:300,FILTER_ALLOW:100,ARP_ALLOW:10,NDP_ALLOW:5 passes=TCP_ORPHAN_ACK:5,CLOSED_PORT:1 drops=BLOCK_MAP:23186,ARP_FILTER:65436,L3_NOT_MY_IP:1,L3_MCAST_BCAST:712,TCP_BAD_SYN:476,FILTER_DROP:906,PORT_SCAN:95,ABUSE_STRIKE:24 top_allow=#26:82 top_drop=#45:422
 ```
 
 * **纯用户态、独立基线**：维护独立于 `stats_per_second` 与 `stdout_update_time` 的增量快照（0 BPF 改动、0 新增 Map）。
-* **可跨行累加的窗口增量**：完整记录中的 `pass`（`Allowed + Passed`）、`drop`、`rx_pass_b`、`rx_drop_b`、`bans_applied`、`allows`（对应 `[STATS]` `Allowed`）、`passes`（对应 `[STATS]` `Passed`）、`drops` 三类原因以及操作异常计数（`ban_busy`、`ban_full`、`ban_error`、`ban_cancelled`、`logs_dropped`）均为独立基线的窗口增量，可直接跨行相加。
+* **可跨行累加的窗口增量**：完整记录中的 `pass`（`Allowed + Passed`）、`drop`、`rx_pass_b`、`rx_drop_b`、按 EtherType 维度统计的地址族增量（`v4_pass`、`v4_drop`，以及编译启用 IPv6 时的 `v6_pass`、`v6_drop`；未编译 IPv6 时省略 IPv6 字段）、`bans_applied`、`allows`（对应 `[STATS]` `Allowed`）、`passes`（对应 `[STATS]` `Passed`）、`drops` 三类原因以及操作异常计数（`ban_busy`、`ban_full`、`ban_error`、`ban_cancelled`、`logs_dropped`）均为独立基线的窗口增量，可直接跨行相加。
 * **网段升级与水位快照**：`subnet_bans`（本窗口自动升级的 IPv4 `/24` 与 IPv6 `/64` 次数，含新增与续期、不含已跳过前缀）以及 `subnet_full` / `subnet_error`（分别按遇到 `map_range_drop*` 容量不足或其他升级/守卫/释放异常的分族 GC 轮次累计，独立于单 IP `ban_full`/`ban_error`，不代表失败前缀数量，同轮允许同时增加）同为窗口增量（为 `0` 时省略）。而 `bans_active`、`ban_cap_pct` 与 `ranges_active`（活跃的永久 + 临时 IPv4/IPv6 `map_range_drop*` 总存量，为 `0` 时省略）属于当前水位快照，汇总时不要相加。
-* **规则排行与旧日志兼容**：`top_drop` 在取得一致规则快照时按丢弃增量降序列出前 `STATS_FILTER_TOP_N`（默认 `8`）条规则（同值按 1-based 编号升序；未列出不代表零次），跨策略汇总前请按规则内容核对。`policy_generation` 为窗口末采样的规则代次（不可用时省略，重启后可从 0 重计），全局总量可能跨越规则变更。解析时建议按键名读取——旧版本日志可能缺少 `allows=`、`passes=`、`ranges_active=`、`subnet_bans=`、`subnet_full=` 与 `subnet_error=`，不能直接将历史记录中的字段缺失解释为零。
-* **写入与重试时机**：启用后，守护进程会在解析完候选配置并校验本机地址后、进入 `apply_policy()` 之前（即使规则未变或后续 `apply_policy()` 拒绝/回滚重载）以及优雅退出时尝试刷盘；周期写入失败后间隔 30s 重试，规则快照读取失败时可能省略 `top_drop`。模式 0 的 CLI 直接编辑不会通知守护进程提前刷盘，切换规则表时可能丢失旧表尚未落盘的单规则增量，但全局 `map_stats` 计数不受影响。
+* **规则排行与旧日志兼容**：当窗口前后均取得可靠规则快照时，`top_allow` 与 `top_drop` 分别按对应增量降序列出前 `STATS_FILTER_TOP_N`（默认 `8`）条规则（同值按 1-based 编号升序；未列出不代表零次），跨策略汇总前请按规则内容核对；规则快照读取失败后的首次成功恢复仅重建基线，不输出本次规则排行。`policy_generation` 为窗口末采样的规则代次（不可用时省略，重启后可从 0 重计），全局总量可能跨越规则变更。解析时建议按键名读取——旧版本日志可能缺少 `v4_*`/`v6_*`、`allows=`、`passes=`、`top_allow=`、`ranges_active=`、`subnet_bans=`、`subnet_full=` 与 `subnet_error=`，不能直接将历史记录中的字段缺失解释为零。
+* **写入与重试时机**：启用后，守护进程会在解析完候选配置并校验本机地址后、进入 `apply_policy()` 之前（即使规则未变或后续 `apply_policy()` 拒绝/回滚重载）以及优雅退出时尝试刷盘；周期写入失败后间隔 30s 重试，规则快照读取失败时会省略 `top_allow`/`top_drop` 直至重建基线。模式 0 的 CLI 直接编辑不会通知守护进程提前刷盘，切换规则表时可能丢失旧表尚未落盘的单规则增量，但全局 `map_stats` 计数不受影响。
 * **轮转与归档**：`other/xdpfw.logrotate` 刻意仅轮转 `/var/log/xdpfw.log`，保留 `stats.log` 作为连续的单一历史文件以便直接汇总分析（按 `600s` 周期算，一整年通常约 21–24 MiB，具体取决于非零原因数量与计数长度）。由于每次刷盘均以 `O_APPEND` 打开 `stats.log` 并在写入后立即关闭，需要时随时可以手动归档或 `mv`，无需 `copytruncate` 也无需重启服务。
 
 ## 实时事件日志标签
@@ -78,17 +78,17 @@
 |---|---|---|---|
 | **`xdpfw-cpu`**（`sudo make check-cpu`） | 临时开启 `kernel.bpf_stats_enabled` + 可选独立 PMU 窗口 | XDP / `sockops` / 守护进程 CPU 占比、BPF Map 内存水位、挂载模式（`driver`/`skb`）及 NNLS 路径估算 | 日常资源体检、内存档位评估、整体 CPU 占用排查 |
 | **`xdpfw-trace`**（`sudo xdpfw-trace [OPTIONS] [SECONDS]`） | 动态挂载临时 `fentry`/`fexit` 探针（`xdp_trace.o` 或 `xdp_capture.o`）到运行中的 `xdp_prog_main`，读取 `bpf_ktime_get_ns()` 与 Per-CPU `stats->last_reason` | **精确**的 4 路径及逐原因耗时（`Avg`、`Min`、`Max`、log2 直方图 `P50`/`P95`/`P99` 与单核 CPU 占比）、ASCII 延迟直方图（`--hist`）及按原因过滤的实时报头抓包（`--drops` / `--reason`） | 定位慢路径热点、识别双峰延迟、透视 `tcpdump` 抓不到的 `XDP_DROP` 报文 |
-| **`xdpfw-report`**（`xdpfw-report [OPTIONS] [FILES...]`） | 纯离线 Python 标准库脚本，直接读取 `/var/lib/xdpfw-state/*/stats.log`，不依赖运行中的防火墙 | 最近 24 小时或 7 天的放行/丢弃包数与 GiB、峰值丢包与封禁窗口速率、Top 丢弃原因、已记录的 `top_drop` 规则及封禁/异常汇总 | 复盘每日/每周攻击趋势与历史归档账本 |
+| **`xdpfw-report`**（`xdpfw-report [OPTIONS] [FILES...]`） | 纯离线 Python 标准库脚本，直接读取 `/var/lib/xdpfw-state/*/stats.log`，不依赖运行中的防火墙 | 最近 24 小时或 7 天的放行/丢弃包数与 GiB、双栈汇总与覆盖窗口数、`Allowed`/`Passed`/`Unclassified` 明细、窗口峰值速率、独立的 `top_allow`/`top_drop` 排行、水位快照期末/峰值及封禁异常增量 | 复盘每日/每周攻击趋势与历史归档账本 |
 
 ### `xdpfw-trace` 参数与行为说明
 
-* **常态零计时开销**：未运行 `xdpfw-trace` 时，数据面仅在既有的 Per-CPU 计数写入旁顺手记录 `stats->last_reason`（0 B 栈增长，无时间戳调用）。采样结束、`Ctrl-C` 或进程退出时自动卸载探针（采样期间的实际探针开销受内核、虚拟化、抓包模式及输出压力影响）。
+* **常态零计时开销**：未运行 `xdpfw-trace` 时，数据面仅在既有的 Per-CPU 计数写入旁顺手记录 `stats->last_reason`（0 B 栈增长，无时间戳调用）。采样结束、`Ctrl-C` 或进程退出时自动卸载探针（采样期间的实际探针开销受内核、虚拟化、抓包模式及输出压力影响）。若系统中存在多个兼容的 `xdp_prog_main` 实例，会列出对应程序 ID 并要求通过 `--prog-id <id>` 显式指定。
 * **核心选项**：
-  * `--drops` / `--reason NAME`：加载 `xdp_capture.o` 实时输出匹配报头（最多读取前 `96 B`，支持 IPv4/IPv6、ARP、802.1Q/802.1ad VLAN、分片与 TCP Flags 解析；包长来自 XDP 线性数据区域）。抓包过滤仅影响事件输出，计时汇总仍覆盖全部判决。
-  * `--hist [NAME]`：输出全部流量或指定原因的 16 桶 log2 延迟直方图（首桶 `0–63 ns`，末桶 `>= 1,048,576 ns`）。分位数为桶内估算，`Avg`、`Min`、`Max` 由实际时间戳精确累计。
+  * `--drops` / `--reason NAME`：加载 `xdp_capture.o` 实时输出匹配报头（最多读取前 `96 B`，支持 IPv4/IPv6、ARP、802.1Q/802.1ad VLAN、`first-fragment`/`fragment` 首分片与后续分片提示、报头不完整 `truncated` 提示及 TCP Flags 解析；包长来自 XDP 线性数据区域）。抓包过滤仅影响事件输出，计时汇总仍覆盖全部判决。
+  * `--hist [NAME]`：输出全部流量或指定原因的 16 桶 log2 延迟直方图（首桶 `0–63 ns`，末桶 `>= 1,048,576 ns`）。分位数为桶内估算，`Avg`、`Min`、`Max` 由实际时间戳精确累计。汇总表按最终原因归入四类逻辑路径，存在未计入原因的报文时会额外显示 `Uncounted` 行。
   * `-n N` / `--top N` / `[SECONDS]`：默认采样 `10s`。抓包模式下 `-n N` 限制输出包数，`--top N` 独立控制汇总表行数（默认 `20`，`0` 为全部）；非抓包模式下 `-n N` 等价于 `--top N`。
-  * `--btf PATH`：为抓包指定内核 BTF 路径（`xdp_capture.o` 需要可读的 `/sys/kernel/btf/vmlinux` 或 `--btf` 完成 `struct xdp_buff` CO-RE 重定位；纯计时模式的 `xdp_trace.o` 不需要）。Linux 5.18–6.5 等旧内核需使用 `BPF_CPU=v3` 构建。
-* **有界抓包与丢失统计**：`xdp_capture.o` 使用 `256 KiB` RingBuffer，饱和时按 CPU 退避 `50 μs` 避免读端阻塞拖慢数据面；退出时分别报告预留失败（`full`）、退避跳过（`skipped`）及停止时尚未读取的事件数。
+  * `--btf PATH`：为抓包指定内核 BTF 路径。`fentry`/`fexit` 挂载本身依赖目标程序自带的 BTF，而 `xdp_capture.o` 抓包还额外需要内核 CO-RE 类型信息（`/sys/kernel/btf/vmlinux` 或 `--btf`）解析 `struct xdp_buff`；纯计时模式的 `xdp_trace.o` 不需要内核 BTF。Linux 5.18–6.5 等旧内核需使用 `BPF_CPU=v3` 构建。
+* **有界抓包、丢失统计与退出行为**：`xdp_capture.o` 使用 `256 KiB` RingBuffer，饱和时按 CPU 退避 `50 μs`；退避仅减少重复 RingBuffer 预留，不会跳过探针计时。正常结束时分别报告预留失败（`full`）、退避跳过（`skipped`）及停止时尚未读取的事件数；若输出管道异常（如断管或写入失败），工具可能以非零状态退出，无法保证打印最终报告。
 * **ABI 校验**：挂载前会自动校验运行中 `map_stats` 的 `value_size == sizeof(stats_t)`；从不含 `last_reason` 的旧版本升级时，需重新编译并重启一次 `xdpfw`。
 
 ```bash
@@ -129,8 +129,8 @@ FILTER_ALLOW                    18    2.1%  18518 ns   1084 ns  12287 ns  49151 
 IP_RANGE                        37    0.8%   3626 ns    983 ns   3071 ns   6143 ns   6143 ns  10564 ns
 ```
 
-* **看 `Min` 判断代码本身的热缓存成本**：健康基线通常为早期丢包（`ARP_FILTER`）约 80–250 ns、`OUTBOUND` / `ALLOW_CACHE` 约 200–400 ns、Stage 7（`FILTER_ALLOW` / `IP_RANGE`）约 1 μs。
-* **低 PPS 下的 KVM 冷缓存放大**：VPS 低于 ~1,000 PPS 时，零散包容易撞上 L1/L2 缓存变冷与 vCPU 唤醒，使 `Avg`/`P50` 升至 3–18 μs（用 `--hist` 可直接看到热缓存与冷唤醒的双峰分布）。建议在持续流量（`>= 2,000 PPS`）下跑 `sudo xdpfw-trace 5` 复核；仅当高负载下 `Fast Path` `P50` 仍明显高于 1–1.5 μs、`Stage 7` 包占比异常升高或单核 `CPU(1c)` 超过 10% 时才需要进一步优化。
+* **看 `Min` 判断热缓存成本**：健康基线通常为早期 L2 丢包（`ARP_FILTER`）约 80–250 ns、`OUTBOUND` / `ALLOW_CACHE` 约 200–400 ns、Stage 2 网段查表（`IP_RANGE`）与 Stage 7 规则扫描（`FILTER_ALLOW`）约 1 μs。
+* **低 PPS 下的冷热路径判读**：VPS 低于 ~1,000 PPS 时，零散包常呈现 3–18 μs 的 `Avg`/`P50` 而 `Min` 仅数百纳秒；`Min` 与 `--hist` 双峰分布可以辅助区分冷热路径，但无法单独证明具体抖动来源。建议在持续流量（`>= 2,000 PPS`）下跑 `sudo xdpfw-trace 5` 复核；仅当高负载下 `Fast Path` `P50` 仍明显高于 1–1.5 μs、`Stage 7` 包占比异常升高或单核 `CPU(1c)` 超过 10% 时才需要进一步优化。
 
 ### `xdpfw-report` 离线账本汇总
 
@@ -142,8 +142,8 @@ sudo xdpfw-report --window 7d --top 10                        # 最近 7 天，�
 xdpfw-report --window 7d --end 2026-12-30T00:00:00 stats.log  # 按历史截止时间汇总归档日志
 ```
 
-* **时间窗口与峰值口径**：按本地时间与窗口结束时间归属（`(start, end]`），完整计入整个 `[ROLLUP]` 窗口；峰值丢包速率与封禁速率表示单个 `[ROLLUP]` 窗口的平均速率。
-* **旧日志与规则统计边界**：旧日志缺失的可选事件字段（`subnet_bans`、`subnet_full`、`subnet_error`、`ban_full`、`ban_error`、`logs_dropped`）按 `0` 处理。`top_drop` 仅汇总每个窗口已记录的 Top 丢弃规则，按账本文件与策略 `policy_generation` 区分（守护进程重启后代次与规则槽位编号仍可能复用）。
+* **时间窗口、双栈覆盖与峰值口径**：按本地时间与窗口结束时间归属（`(start, end]`），完整计入整个 `[ROLLUP]` 窗口。同步汇总 IPv4/IPv6 双栈流量及包含地址族字段的覆盖窗口数；零秒窗口（`dur_s=0`）参与总量累计，不参与丢包/封禁速率峰值计算（峰值表示单个 `[ROLLUP]` 窗口的平均速率）。
+* **放行拆解、水位快照与规则排行**：将总放行拆解为 `Allowed`、`Passed` 及原因明细缺失/不完整时的 `Unclassified`；累计 `ban_busy`、`ban_cancelled`、`ban_full`、`ban_error`、`subnet_full`、`subnet_error` 与 `logs_dropped` 增量；对水位快照（`bans_active`、`ban_cap_pct`、`ranges_active`）展示期末值、最高值及缺失标记。`top_allow` 与 `top_drop` 分别独立排行，按账本文件与策略 `policy_generation` 区分（守护进程重启后代次与规则槽位编号仍可能复用）；旧日志缺失的可选事件字段按 `0` 处理。
 
 ## 完整 XDP 原因码字典
 
