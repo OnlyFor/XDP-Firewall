@@ -53,98 +53,85 @@ static void usage(const char *prog)
             prog);
 }
 
+static int find_stats_map(int pfd, u32 count)
+{
+    struct bpf_prog_info info = {.nr_map_ids = count};
+    u32 len = sizeof(info);
+    u32 *ids = calloc(count, sizeof(*ids));
+    if (!ids) return -1;
+    info.map_ids = (uintptr_t)ids;
+    int result = -1;
+    if (!bpf_obj_get_info_by_fd(pfd, &info, &len))
+    {
+        for (u32 i = 0; i < info.nr_map_ids && i < count; i++)
+        {
+            int fd = bpf_map_get_fd_by_id(ids[i]);
+            if (fd < 0) continue;
+            struct bpf_map_info map = {0};
+            len = sizeof(map);
+            if (!bpf_obj_get_info_by_fd(fd, &map, &len) && !strcmp(map.name, "map_stats"))
+            {
+                if (map.type == BPF_MAP_TYPE_PERCPU_ARRAY && map.key_size == sizeof(u32) &&
+                    map.max_entries == 1 && map.value_size == sizeof(stats_t))
+                {
+                    result = fd;
+                    break;
+                }
+                result = -2;
+            }
+            close(fd);
+        }
+    }
+    free(ids);
+    return result;
+}
+
 static int find_live_xdp_prog(u32 requested_id, int *prog_fd_out, int *stats_map_fd_out, u32 *prog_id_out)
 {
-    *prog_fd_out = -1;
-    *stats_map_fd_out = -1;
-    *prog_id_out = 0;
-
-    u32 id = 0;
-    while (1)
+    u32 id = requested_id, incompatible = 0;
+    int matches = 0;
+    while (requested_id || !bpf_prog_get_next_id(id, &id))
     {
-        if (requested_id)
-        {
-            if (id) break;
-            id = requested_id;
-        }
-        else if (bpf_prog_get_next_id(id, &id) != 0)
-        {
-            break;
-        }
-
         int pfd = bpf_prog_get_fd_by_id(id);
-        if (pfd < 0)
-        {
-            if (requested_id) break;
-            continue;
-        }
-
         struct bpf_prog_info info = {0};
-        u32 info_len = sizeof(info);
-        if (bpf_obj_get_info_by_fd(pfd, &info, &info_len) != 0)
-        {
-            close(pfd);
-            continue;
-        }
+        u32 len = sizeof(info);
+        int stats = -1;
+        if (pfd >= 0 && !bpf_obj_get_info_by_fd(pfd, &info, &len) &&
+            (info.type == BPF_PROG_TYPE_XDP || info.type == BPF_PROG_TYPE_EXT) &&
+            !strcmp(info.name, "xdp_prog_main"))
+            stats = find_stats_map(pfd, info.nr_map_ids);
 
-        if ((info.type != BPF_PROG_TYPE_XDP && info.type != BPF_PROG_TYPE_EXT) ||
-            strcmp(info.name, "xdp_prog_main") != 0)
-        {
-            close(pfd);
-            continue;
-        }
-
-        u32 nr_maps = info.nr_map_ids;
-        u32 *map_ids = nr_maps ? calloc(nr_maps, sizeof(u32)) : NULL;
-        int stats_fd = -1;
-        if (map_ids)
-        {
-            memset(&info, 0, sizeof(info));
-            info.nr_map_ids = nr_maps;
-            info.map_ids = (uintptr_t)map_ids;
-            info_len = sizeof(info);
-            if (bpf_obj_get_info_by_fd(pfd, &info, &info_len) == 0)
-            {
-                for (u32 i = 0; i < info.nr_map_ids; i++)
-                {
-                    int mfd = bpf_map_get_fd_by_id(map_ids[i]);
-                    if (mfd < 0) continue;
-                    struct bpf_map_info minfo = {0};
-                    u32 mlen = sizeof(minfo);
-                    if (bpf_obj_get_info_by_fd(mfd, &minfo, &mlen) == 0 &&
-                        strcmp(minfo.name, "map_stats") == 0)
-                    {
-                        if (minfo.type != BPF_MAP_TYPE_PERCPU_ARRAY || minfo.key_size != sizeof(u32) ||
-                            minfo.max_entries != 1 || minfo.value_size != sizeof(stats_t))
-                        {
-                            fprintf(stderr,
-                                    "[ERROR] Incompatible map_stats (expected single PerCPU slot, size %zu B, found %u B).\n"
-                                    "Rebuild and restart xdpfw with matching xdp_prog.o before running xdpfw-trace.\n",
-                                    sizeof(stats_t), minfo.value_size);
-                            close(mfd);
-                            free(map_ids);
-                            close(pfd);
-                            return -2;
-                        }
-                        stats_fd = mfd;
-                        break;
-                    }
-                    close(mfd);
-                }
-            }
-            free(map_ids);
-        }
-
-        if (stats_fd >= 0)
+        if (stats >= 0 && ++matches == 1)
         {
             *prog_fd_out = pfd;
-            *stats_map_fd_out = stats_fd;
+            *stats_map_fd_out = stats;
             *prog_id_out = id;
-            return 0;
         }
-        close(pfd);
+        else
+        {
+            if (stats >= 0)
+            {
+                if (matches == 2)
+                    fprintf(stderr, "[ERROR] Multiple xdp_prog_main programs. Select --prog-id from: %u", *prog_id_out);
+                fprintf(stderr, " %u", id);
+                close(stats);
+            }
+            if (stats == -2) incompatible = id;
+            if (pfd >= 0) close(pfd);
+        }
+        if (requested_id) break;
     }
-
+    if (matches == 1) return 0;
+    if (matches > 1)
+    {
+        fputc('\n', stderr);
+        close(*prog_fd_out);
+        close(*stats_map_fd_out);
+    }
+    else if (incompatible)
+        fprintf(stderr, "[ERROR] Incompatible map_stats on program %u. Rebuild and restart xdpfw with matching xdp_prog.o.\n", incompatible);
+    else
+        fprintf(stderr, "[ERROR] Could not find live xdp_prog_main with map_stats (is xdpfw running?).\n");
     return -1;
 }
 
@@ -320,6 +307,7 @@ static int run_trace(struct bpf_object *obj, struct bpf_program *enter, struct b
     double start = monotonic_sec();
     cap.deadline = start + duration;
     alarm(duration);
+    if (stop_trace) { alarm(1); err = -EINTR; goto out; }
     printf("Tracing xdp_prog_main (id=%u) for up to %ds (Ctrl-C to stop)...\n", id, duration);
     if (fflush(stdout) || ferror(stdout)) err = -EIO;
     while (!err && !stop_trace && monotonic_sec() < cap.deadline)
@@ -365,7 +353,7 @@ int main(int argc, char **argv)
     int duration = 0, hist = -2;
     trace_cfg_t cfg = {0};
     unsigned limit = 0;
-    int have_limit = 0;
+    int limit_arg = 0, top_arg = 0;
     int top_n = 20;
     u32 req_prog_id = 0;
     const char *obj_path = NULL;
@@ -426,8 +414,8 @@ int main(int argc, char **argv)
             unsigned long v = strtoul(argv[++i], &end, 10);
             if (end == argv[i] || *end || argv[i][0] == '-' || v > UINT32_MAX) goto invalid;
             if (top && v > XDP_REASON_MAX) goto invalid;
-            if (top) top_n = (int)v;
-            else { limit = v; have_limit = 1; }
+            if (top) { top_n = (int)v; top_arg = i; }
+            else { limit = v; limit_arg = i; }
         }
         else if (argv[i][0] == '-')
         {
@@ -448,10 +436,10 @@ int main(int argc, char **argv)
         }
     }
 
-    if (!cfg.capture_mode && have_limit)
+    if (!cfg.capture_mode && limit_arg)
     {
         if (limit > XDP_REASON_MAX) goto invalid;
-        top_n = (int)limit;
+        if (limit_arg > top_arg) top_n = (int)limit;
     }
     if (!duration) duration = 10;
 
@@ -466,13 +454,8 @@ int main(int argc, char **argv)
 
     int prog_fd = -1, stats_fd = -1;
     u32 prog_id = 0;
-    int frc = find_live_xdp_prog(req_prog_id, &prog_fd, &stats_fd, &prog_id);
-    if (frc != 0)
-    {
-        if (frc == -1)
-            fprintf(stderr, "[ERROR] Could not find live xdp_prog_main with map_stats (is xdpfw running?).\n");
+    if (find_live_xdp_prog(req_prog_id, &prog_fd, &stats_fd, &prog_id))
         return EXIT_FAILURE;
-    }
 
     struct bpf_object *obj = bpf_object__open_file(obj_path, &opts);
     if (libbpf_get_error(obj))
@@ -560,7 +543,7 @@ int main(int argc, char **argv)
     if (!grand.count)
     {
         printf("No packets observed during tracing window.\n");
-        return EXIT_SUCCESS;
+        return fflush(stdout) || ferror(stdout) ? EXIT_FAILURE : EXIT_SUCCESS;
     }
 
     double total_core_pct = ((double)grand.total_ns / (elapsed * 1e9)) * 100.0;
@@ -640,7 +623,7 @@ int main(int argc, char **argv)
         print_hist(hist < 0 ? "ALL" : reason_display_names[hist], hist < 0 ? &grand : &by_reason[hist]);
     printf("\nNote: measured via temporary fentry/fexit + bpf_ktime_get_ns() (probe overhead varies;\n"
            "      zero timing overhead once detached). P50/P95/P99 are log2-histogram estimates.\n");
-    return EXIT_SUCCESS;
+    return fflush(stdout) || ferror(stdout) ? EXIT_FAILURE : EXIT_SUCCESS;
 invalid:
     fprintf(stderr, "[ERROR] Invalid arguments or reason name.\n");
     usage(argv[0]);

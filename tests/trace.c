@@ -18,8 +18,17 @@ int main(int argc, char **argv)
                   [34]=1, [35]=187, [37]=80, [47]=0x12};
     print_packet(tcp, sizeof(tcp));
     putchar('\n');
+    tcp[20] = 0x20;
+    print_packet(tcp, sizeof(tcp));
+    putchar('\n');
+    tcp[20] = 0;
+    print_packet(tcp, 37);
+    putchar('\n');
     u8 udp[70] = {[12]=0x86, [13]=0xdd, [14]=0x60, [19]=16, [20]=44,
                   [37]=1, [53]=2, [54]=17, [63]=53, [64]=4, [65]=210};
+    print_packet(udp, sizeof(udp));
+    putchar('\n');
+    udp[57] = 1;
     print_packet(udp, sizeof(udp));
     putchar('\n');
     udp[57] = 8;

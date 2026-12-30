@@ -20,7 +20,7 @@ static void print_packet(const u8 *p, size_t n)
     char src[INET6_ADDRSTRLEN], dst[INET6_ADDRSTRLEN];
     unsigned proto;
     size_t off;
-    int fragment = 0;
+    int fragment = 0, more = 0;
     if (type == 0x0800 && n >= 20 && p[0] >> 4 == 4)
     {
         inet_ntop(AF_INET, p + 12, src, sizeof(src));
@@ -30,6 +30,7 @@ static void print_packet(const u8 *p, size_t n)
         if (read_be16(p + 2) < n) n = read_be16(p + 2);
         if (off < 20) off = n + 1;
         fragment = read_be16(p + 6) & 0x1fff;
+        more = read_be16(p + 6) & 0x2000;
     }
     else if (type == 0x86dd && n >= 40 && p[0] >> 4 == 6)
     {
@@ -42,7 +43,11 @@ static void print_packet(const u8 *p, size_t n)
         while (off + 8 <= n && (proto == 0 || proto == 43 || proto == 44 || proto == 60 || proto == 51))
         {
             const u8 *ext = p + off;
-            if (proto == 44) fragment = read_be16(ext + 2) & 0xfff8;
+            if (proto == 44)
+            {
+                fragment = read_be16(ext + 2) & 0xfff8;
+                more = read_be16(ext + 2) & 1;
+            }
             off += proto == 44 ? 8 : proto == 51 ? (ext[1] + 2) * 4 : (ext[1] + 1) * 8;
             proto = ext[0];
             if (fragment) break;
@@ -57,11 +62,13 @@ static void print_packet(const u8 *p, size_t n)
     }
     else { printf("eth=0x%04x", type); return; }
 
+    if (more && !fragment) printf("first-fragment ");
     if (proto == 6 || proto == 17) printf("%s ", proto == 6 ? "TCP" : "UDP");
     else printf("proto=%u ", proto);
     if (fragment || off + 4 > n || (proto != 6 && proto != 17))
     {
-        printf("%s -> %s%s", src, dst, fragment ? " fragment" : off > n ? " truncated" : "");
+        int short_hdr = off > n || ((proto == 6 || proto == 17) && off + 4 > n);
+        printf("%s -> %s%s", src, dst, fragment ? " fragment" : short_hdr ? " truncated" : "");
         return;
     }
     printf(type == 0x86dd ? "[%s]:%u -> [%s]:%u" : "%s:%u -> %s:%u",
@@ -74,6 +81,7 @@ static void print_packet(const u8 *p, size_t n)
             if (flags & (1u << i)) putchar("FSRPAUEC"[i]);
         putchar(']');
     }
+    if (off + (proto == 6 ? 20 : 8) > n) printf(" truncated");
 }
 
 static int reason_id(const char *name)
