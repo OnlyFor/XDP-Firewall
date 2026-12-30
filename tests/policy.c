@@ -207,7 +207,7 @@ static void check_ban_lifecycle(struct xdp_program *prog, policy_maps_t *m)
         int abuse = get_map_fd(prog, PEER_PIN(abuse, v6));
         // A restored 90-minute deadline seeds level 1 without charging any points.
         abuse_cfg_t balanced = abuse_cfg_for_profile(2);
-        seed_escalated_levels_from_blocks(m->block, m->abuse, &balanced);
+        seed_escalated_levels_from_blocks(m, &balanced);
         abuse_state_t score;
         assert(!bpf_map_lookup_elem(abuse, &ip, &score));
         assert(score.ban_hist == abuse_pack_ban_hist(1, abuse_time_tick(until)));
@@ -628,6 +628,37 @@ static void check_rollback(const char *path)
     assert(!bpf_map_lookup_elem(m.ranges, &host, &restored) && restored == 1);
     assert(!parse_drop_range_key("203.0.113.0/24", &v6, &key));
     assert(!has_exact_range_drop(m.ranges, &key, 0));
+#ifdef ENABLE_ABUSE_STRIKES
+    // Only the last two keys have long bans. They share a /64 and the same level.
+    u32 entries = 2 * ABUSE_STRIKE_RL_MAX + 2;
+    if (entries <= m.capacity[1])
+    {
+        struct in6_addr addr, prev;
+        assert(inet_pton(AF_INET6, "2001:db8::", &addr) == 1);
+        for (u32 i = 0; i < entries; i++)
+        {
+            memcpy(&addr.s6_addr[12], &i, sizeof(i));
+            assert(!bpf_map_update_elem(m.block[1], &addr, &(u64){0}, BPF_NOEXIST));
+        }
+        assert(!bpf_map_get_next_key(m.block[1], NULL, &addr));
+        for (u32 i = 1; i < entries; i++)
+        {
+            prev = addr;
+            assert(!bpf_map_get_next_key(m.block[1], &prev, &addr));
+        }
+        u64 early = get_boot_nano_time() + 3600 * NANO_TO_SEC, late = early + 1200 * NANO_TO_SEC;
+        assert(!bpf_map_update_elem(m.block[1], &prev, &early, BPF_EXIST));
+        assert(!bpf_map_update_elem(m.block[1], &addr, &late, BPF_EXIST));
+        abuse_cfg_t balanced = abuse_cfg_for_profile(2);
+        seed_escalated_levels_from_blocks(&m, &balanced);
+        abuse_state_t st;
+        assert(!bpf_map_lookup_elem(m.abuse[1], &addr, &st));
+        assert(st.ban_hist == abuse_pack_ban_hist(1, abuse_time_tick(late)));
+        assert(!bpf_map_lookup_elem(m.abuse[1], &prev, &st));
+        u64 expected = sizeof(ipv6_track_key_t) == 8 ? late : early;
+        assert(st.ban_hist == abuse_pack_ban_hist(1, abuse_time_tick(expected)));
+    }
+#endif
     xdp_program__close(prog);
     free_cfg(&next);
     free_cfg(&old);

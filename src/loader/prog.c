@@ -597,7 +597,7 @@ static void clear_abuse_map(int fd, size_t key_size)
 // Reconstruct ban escalation levels into map_abuse* from restored long-lived
 // bans so high-tier repeat offenders retain their level across daemon restarts
 // without changing the block snapshot binary format.
-static void seed_escalated_levels_from_blocks(const int block_maps[2], const int abuse_maps[2], const abuse_cfg_t *acfg)
+static void seed_escalated_levels_from_blocks(const policy_maps_t *m, const abuse_cfg_t *acfg)
 {
     u32 max_level = ABUSE_ESCALATE_MAX_LEVEL(*acfg);
     u32 shift = ABUSE_ESCALATE_SHIFT(*acfg);
@@ -611,13 +611,14 @@ static void seed_escalated_levels_from_blocks(const int block_maps[2], const int
     const size_t key_sizes[2] = {sizeof(u32), sizeof(u128)};
     for (int f = 0; f < 2; f++)
     {
-        if (block_maps[f] < 0 || abuse_maps[f] < 0) continue;
+        if (m->block[f] < 0 || m->abuse[f] < 0) continue;
         unsigned char cur[sizeof(u128)] = {0}, next[sizeof(u128)] = {0};
-        int has_key = (bpf_map_get_next_key(block_maps[f], NULL, cur) == 0);
-        for (u32 n = 0; has_key && n < (u32)ABUSE_STRIKE_RL_MAX * 2; n++)
+        // Before attachment the source is stable and can dwarf the history LRU.
+        int has_key = (bpf_map_get_next_key(m->block[f], NULL, cur) == 0);
+        for (u32 n = 0; has_key && n < m->capacity[f]; n++)
         {
             u64 expires = 0;
-            if (bpf_map_lookup_elem(block_maps[f], cur, &expires) == 0 && expires > now_ns)
+            if (bpf_map_lookup_elem(m->block[f], cur, &expires) == 0 && expires > now_ns)
             {
                 u64 rem_sec = (expires - now_ns) / 1000000000ULL;
                 if (rem_sec > base_sec)
@@ -632,30 +633,24 @@ static void seed_escalated_levels_from_blocks(const int block_maps[2], const int
                     }
                     u32 new_tick = abuse_time_tick(expires);
                     abuse_state_t st = {.ban_hist = abuse_pack_ban_hist(level, new_tick)};
-                    ipv6_track_key_t tkey6 = 0;
-                    const void *akey = cur;
-                    if (f == 1)
+                    // The history map reads only the leading bytes of the full address.
+                    if (bpf_map_update_elem(m->abuse[f], cur, &st, BPF_NOEXIST) && errno == EEXIST)
                     {
-                        u128 ip6;
-                        memcpy(&ip6, cur, sizeof(ip6));
-                        tkey6 = ipv6_track_key(&ip6);
-                        akey = &tkey6;
-                    }
-                    abuse_state_t existing;
-                    if (bpf_map_lookup_elem(abuse_maps[f], akey, &existing) == 0 && existing.ban_hist)
-                    {
-                        u8 cur_level = (u8)(existing.ban_hist & 0xFU);
-                        u32 cur_tick = existing.ban_hist >> 4;
-                        if (level > cur_level || (level == cur_level && new_tick > cur_tick))
-                            bpf_map_update_elem(abuse_maps[f], akey, &st, BPF_EXIST);
-                    }
-                    else
-                    {
-                        bpf_map_update_elem(abuse_maps[f], akey, &st, BPF_NOEXIST);
+                        abuse_state_t existing;
+                        if (!bpf_map_lookup_elem(m->abuse[f], cur, &existing))
+                        {
+                            u8 cur_level = existing.ban_hist & 0xFU;
+                            u32 cur_tick = existing.ban_hist >> 4;
+                            if (level > cur_level || (level == cur_level && new_tick > cur_tick))
+                            {
+                                existing.ban_hist = st.ban_hist;
+                                bpf_map_update_elem(m->abuse[f], cur, &existing, BPF_EXIST);
+                            }
+                        }
                     }
                 }
             }
-            if (bpf_map_get_next_key(block_maps[f], cur, next) != 0) break;
+            if (bpf_map_get_next_key(m->block[f], cur, next) != 0) break;
             memcpy(cur, next, key_sizes[f]);
         }
     }
@@ -1562,7 +1557,7 @@ int main(int argc, char *argv[])
     {
 #ifdef ENABLE_ABUSE_STRIKES
         abuse_cfg_t acfg = abuse_cfg_for_profile(cfg.abuse_profile);
-        seed_escalated_levels_from_blocks(maps.block, maps.abuse, &acfg);
+        seed_escalated_levels_from_blocks(&maps, &acfg);
 #endif
         log_msg(&cfg, 1, 0, "Restored %u IPv4 and %u IPv6 block(s) from snapshot.", restored[0], restored[1]);
     }
