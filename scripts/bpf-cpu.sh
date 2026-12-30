@@ -66,9 +66,10 @@ if [ "$ORIG_STATS" != "1" ]; then
     sysctl -qw kernel.bpf_stats_enabled=1
 fi
 
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 echo "Sampling XDP-Firewall runtime metrics for ${DURATION}s..."
 
-python3 - "$DURATION" <<'PY'
+python3 - "$DURATION" "$SCRIPT_DIR" <<'PY'
 import json
 import os
 import re
@@ -78,8 +79,35 @@ import sys
 import time
 
 duration = int(sys.argv[1])
+script_dir = sys.argv[2]
 ncpus = os.cpu_count() or 1
 clk_tck = os.sysconf(os.sysconf_names["SC_CLK_TCK"])
+
+# Built-in fallback matching src/common/reasons.h XDP_REASON_TABLE (index 1..N)
+# for installed copies under /usr/share/xdpfw/scripts/ when BTF omits enum xdp_reason.
+DEFAULT_REASONS = [
+    "ALLOW_CACHE", "ALLOW_OUTBOUND", "ALLOW_OUTBOUND_UNCONN", "ALLOW_FILTER",
+    "ALLOW_ARP", "ALLOW_NDP", "PASS_TCP_ORPHAN_ACK", "PASS_CLOSED_PORT",
+    "PASS_DEFAULT_TCP", "PASS_DEFAULT_UDP", "PASS_DEFAULT_ICMP",
+    "DROP_BLOCK_MAP", "DROP_IP_RANGE",
+    "DROP_L2_MALFORMED", "DROP_L2_PROTO", "DROP_ARP_INVALID", "DROP_ARP_FILTER",
+    "DROP_L3_NOT_MY_IP", "DROP_L3_MCAST_BCAST", "DROP_L3_MALFORMED", "DROP_L3_FRAG", "DROP_L3_PROTO",
+    "DROP_ICMP4_INVALID", "DROP_NDP_INVALID", "DROP_NDP_FILTER", "DROP_ICMP6_INVALID",
+    "DROP_ICMP_IP_RL", "DROP_ICMP_ECHO_RL", "DROP_ICMP_ERR_RL",
+    "DROP_TCP_MALFORMED", "DROP_TCP_PORT0", "DROP_TCP_JUNK_PORT", "DROP_TCP_MCAST_DST",
+    "DROP_TCP_SYN_COMBO", "DROP_TCP_SYNACK_REF", "DROP_TCP_BAD_SYN", "DROP_TCP_SYN_DATA",
+    "DROP_TCP_SYN_IP_SOFT", "DROP_TCP_SYN_IP_RL", "DROP_TCP_SYN_GLOBAL_RL",
+    "DROP_TCP_NULL_SCAN", "DROP_TCP_STEALTH", "DROP_TCP_BAD_FLAGS", "DROP_TCP_BAD_CWR",
+    "DROP_TCP_NO_SOCK",
+    "DROP_UDP_MALFORMED", "DROP_UDP_MCAST_DST", "DROP_UDP_PORT0", "DROP_UDP_V6_ZCSUM",
+    "DROP_UDP_AMP_SPORT", "DROP_UDP_JUNK_PORT", "DROP_UDP_QUIC_INVALID",
+    "DROP_UDP_QUIC_GLOBAL_RL", "DROP_UDP_QUIC_IP_SOFT", "DROP_UDP_QUIC_IP_RL",
+    "DROP_UDP_WG_INVALID", "DROP_UDP_UNCONN_PORT", "DROP_UDP_UNCONN_SOFT",
+    "DROP_UDP_UNCONN_HARD", "DROP_UDP_UNCONN_HARD_FAILED",
+    "DROP_FILTER", "DROP_FILTER_SHIELDED", "DROP_PORT_SCAN", "DROP_POLICY_SWITCH",
+    "DROP_FILTER_BLOCK_FAILED", "DROP_PORT_SCAN_FAILED",
+    "DROP_ABUSE_STRIKE", "DROP_ABUSE_STRIKE_FAILED",
+]
 
 
 def run_bpftool_json(args):
@@ -160,44 +188,61 @@ def inspect_xdp_attach(net_data):
 
 
 def load_reason_names(btf_id):
-    if not btf_id:
-        return {}
-    # 1. Try JSON raw BTF dump (handles both {"types": [...]} and top-level list).
-    data = run_bpftool_json(["btf", "dump", "id", str(btf_id), "format", "raw"])
-    types = data.get("types", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
-    for t in types:
-        if isinstance(t, dict) and t.get("kind") == "ENUM" and t.get("name") == "xdp_reason":
-            res = {int(v["val"]): v["name"] for v in t.get("values", []) if "val" in v and "name" in v}
-            if res:
-                return res
-    # 2. Fallback: parse `bpftool btf dump id <id> format c`.
-    try:
-        out = subprocess.check_output(
-            ["bpftool", "btf", "dump", "id", str(btf_id), "format", "c"],
-            text=True,
-            stderr=subprocess.DEVNULL,
-        )
-        m = re.search(r"enum\s+xdp_reason\s*\{([^}]*)\}", out, re.S)
-        if m:
-            res = {}
-            next_val = 0
-            for item in m.group(1).split(","):
-                item = item.strip()
-                if not item:
-                    continue
-                if "=" in item:
-                    k, v = item.split("=", 1)
-                    next_val = int(v.strip(), 0)
-                    k = k.strip()
-                else:
-                    k = item
-                res[next_val] = k
-                next_val += 1
-            if res:
-                return res
-    except Exception:
-        pass
-    return {}
+    if btf_id:
+        # 1. Try JSON raw BTF dump (handles both {"types": [...]} and top-level list).
+        data = run_bpftool_json(["btf", "dump", "id", str(btf_id), "format", "raw"])
+        types = data.get("types", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
+        for t in types:
+            if isinstance(t, dict) and t.get("kind") == "ENUM" and t.get("name") == "xdp_reason":
+                res = {int(v["val"]): v["name"] for v in t.get("values", []) if "val" in v and "name" in v}
+                if res:
+                    return res
+        # 2. Fallback: parse `bpftool btf dump id <id> format c`.
+        try:
+            out = subprocess.check_output(
+                ["bpftool", "btf", "dump", "id", str(btf_id), "format", "c"],
+                text=True,
+                stderr=subprocess.DEVNULL,
+            )
+            m = re.search(r"enum\s+xdp_reason\s*\{([^}]*)\}", out, re.S)
+            if m:
+                res = {}
+                next_val = 0
+                for item in m.group(1).split(","):
+                    item = item.strip()
+                    if not item:
+                        continue
+                    if "=" in item:
+                        k, v = item.split("=", 1)
+                        next_val = int(v.strip(), 0)
+                        k = k.strip()
+                    else:
+                        k = item
+                    res[next_val] = k
+                    next_val += 1
+                if res:
+                    return res
+        except Exception:
+            pass
+    # 3. Fallback: parse local src/common/reasons.h when running inside a source tree.
+    reasons_h = os.path.normpath(os.path.join(script_dir, "..", "src", "common", "reasons.h"))
+    if os.path.isfile(reasons_h):
+        try:
+            with open(reasons_h, "r", encoding="utf-8") as f:
+                txt = f.read()
+            pos = txt.find("#define XDP_REASON_TABLE(X)")
+            if pos >= 0:
+                body = txt[pos:]
+                end = body.find("#define XDP_REASON_ENUM_ENTRY")
+                if end > 0:
+                    body = body[:end]
+                names = re.findall(r"\bX\(\s*([A-Z0-9_]+)\s*,", body)
+                if names:
+                    return {idx + 1: f"XDP_REASON_{name}" for idx, name in enumerate(names)}
+        except Exception:
+            pass
+    # 4. Final fallback: built-in table matching this release.
+    return {idx + 1: f"XDP_REASON_{name}" for idx, name in enumerate(DEFAULT_REASONS)}
 
 
 def extract_cnt_from_cpu_val(val, max_cnt):
