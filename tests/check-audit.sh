@@ -82,3 +82,29 @@ grep -Fq "Filter #2 source trust candidate 2001:db8::8:" "$work/log"
 sed -i '/^filters=(/a\    {action=0;src_ip6="2001:db8::/64";tcp_enabled=true;tcp_dport="443";},' "$work/config"
 check_failure 'Filter #3 is completely shadowed'
 ! grep -Fq 'source trust candidate' "$work/log"
+
+# Explicit source all-protocol ALLOW must not trigger QUIC/WG notices; explicit UDP/TCP rules cite Filter #N.
+cat >"$work/config" <<'CONFIG'
+interface=("lo");
+filters=(
+    {action=1;src_ip="192.0.2.9";allow_time=300;},
+    {action=1;tcp_enabled=true;tcp_dport=443;allow_time=300;}
+);
+CONFIG
+"$loader" -a -c "$work/config" >"$work/log" 2>&1
+grep -Fq "Filter #2 (allow_time > 0) has no preceding rate-limit DROP rule." "$work/log"
+! grep -Fq "QUIC_UDP_PORTS" "$work/log"
+! grep -Fq "WG_UDP_PORTS" "$work/log"
+
+cat >"$work/config" <<'CONFIG'
+interface=("lo");
+filters=(
+    {action=1;tcp_enabled=true;tcp_dport=443;allow_time=300;},
+    {action=1;udp_enabled=true;udp_dport=443;allow_time=300;},
+    {action=1;udp_enabled=true;udp_dport=51820;allow_time=300;}
+);
+CONFIG
+"$loader" -a -c "$work/config" >"$work/log" 2>&1
+grep -Fq "Filter #1 (and 2 other cached ALLOW rule(s), allow_time > 0) have no preceding rate-limit DROP rule." "$work/log"
+grep -Fq "Filter #1 (TCP) and Filter #2 (UDP) allow both cached TCP and UDP on QUIC_UDP_PORTS (port 443)" "$work/log"
+grep -Fq "Filter #3 allows UDP on WG_UDP_PORTS (port 51820)" "$work/log"

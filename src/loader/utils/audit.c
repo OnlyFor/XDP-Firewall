@@ -1751,7 +1751,7 @@ int audit_filter_families(const config__t *cfg, u8 *live)
 
 #if defined(ENABLE_ABUSE_HALF_SYN) && defined(ENABLE_QUIC_PREFILTER)
 #define QUIC_PORT_ENTRY(p, ...) { .port = (p) },
-    struct { u16 port; u8 tcp, udp; } quic[] = { QUIC_UDP_PORTS(QUIC_PORT_ENTRY, 0) };
+    struct { u16 port; u8 tcp, udp; int tcp_idx[2], udp_idx[2]; } quic[] = { QUIC_UDP_PORTS(QUIC_PORT_ENTRY, 0) };
 #undef QUIC_PORT_ENTRY
 #endif
 #ifdef ENABLE_WG_PREFILTER
@@ -1759,6 +1759,7 @@ int audit_filter_families(const config__t *cfg, u8 *live)
     static const u16 wg_ports[] = { WG_UDP_PORTS(WG_PORT_ENTRY, 0) };
 #undef WG_PORT_ENTRY
     u16 wg_hit_port = 0;
+    int wg_hit_idx = 0;
 #endif
 
     // Publication also accepts sparse programmatic configs. Use the original
@@ -1775,7 +1776,8 @@ int audit_filter_families(const config__t *cfg, u8 *live)
     int live_rules = 0;
 #ifdef ENABLE_ALLOW_CACHE
     int seen_rate_drop = 0;
-    int cached_allow_no_rate_drop = 0;
+    int cached_allow_first = 0;
+    int cached_allow_count = 0;
 #endif
     for (int i = 0; i < limit; i++)
     {
@@ -1798,7 +1800,10 @@ int audit_filter_families(const config__t *cfg, u8 *live)
             if (f->action == 0 && filter_has_rate_cond(f))
                 seen_rate_drop = 1;
             else if (f->action == 1 && f->allow_time > 0 && !f->ip.src_ip && !f->ip.src_ip6 && !seen_rate_drop)
-                cached_allow_no_rate_drop = 1;
+            {
+                if (!cached_allow_first) cached_allow_first = i + 1;
+                cached_allow_count++;
+            }
 #endif
             if (!live && f->action == 1 && !filter_has_rate_cond(f) && (f->ip.src_ip || f->ip.src_ip6))
             {
@@ -1816,29 +1821,44 @@ int audit_filter_families(const config__t *cfg, u8 *live)
             }
         }
 #if defined(ENABLE_ABUSE_HALF_SYN) && defined(ENABLE_QUIC_PREFILTER)
-        // Only published rules on the same port and address family can overlap.
-        const filter_rule_cfg_t *f = &cfg->filters[i];
-        if (skip || !f->set || !f->enabled || f->action != 1 || f->icmp.enabled == 1) continue;
-        int tcp = f->tcp.enabled == 1, udp = f->udp.enabled == 1;
-        port_range_t dst = candidate_ports(tcp ? f->tcp.dport : udp ? f->udp.dport : NULL);
-        if (!dst.success) continue;
-        int cached_syn = !udp && f->allow_time > 0 && (!tcp || (f->tcp.syn != 0 && f->tcp.ack != 1));
-        u8 scored = families & ~sources;
-        for (size_t j = 0; j < sizeof(quic) / sizeof(*quic); j++)
+        // Only published rules without explicit source exemptions on the same port and family can overlap.
         {
-            if (quic[j].port < dst.min || quic[j].port > dst.max) continue;
-            if (!tcp) quic[j].udp |= families;
-            if (cached_syn) quic[j].tcp |= scored;
+            const filter_rule_cfg_t *f = &cfg->filters[i];
+            if (!skip && f->set && f->enabled && f->action == 1 && f->icmp.enabled != 1)
+            {
+                int tcp = f->tcp.enabled == 1, udp = f->udp.enabled == 1;
+                port_range_t dst = candidate_ports(tcp ? f->tcp.dport : udp ? f->udp.dport : NULL);
+                u8 scored = families & ~sources;
+                if (dst.success && scored)
+                {
+                    int cached_syn = !udp && f->allow_time > 0 && (!tcp || (f->tcp.syn != 0 && f->tcp.ack != 1));
+                    for (size_t j = 0; j < sizeof(quic) / sizeof(*quic); j++)
+                    {
+                        if (quic[j].port < dst.min || quic[j].port > dst.max) continue;
+                        if (!tcp)
+                        {
+                            if ((scored & RULE_V4) && !quic[j].udp_idx[0]) quic[j].udp_idx[0] = i + 1;
+                            if ((scored & RULE_V6) && !quic[j].udp_idx[1]) quic[j].udp_idx[1] = i + 1;
+                            quic[j].udp |= scored;
+                        }
+                        if (cached_syn)
+                        {
+                            if ((scored & RULE_V4) && !quic[j].tcp_idx[0]) quic[j].tcp_idx[0] = i + 1;
+                            if ((scored & RULE_V6) && !quic[j].tcp_idx[1]) quic[j].tcp_idx[1] = i + 1;
+                            quic[j].tcp |= scored;
+                        }
+                    }
+                }
+            }
         }
 #endif
 #ifdef ENABLE_WG_PREFILTER
         if (!wg_hit_port)
         {
             const filter_rule_cfg_t *wf = &cfg->filters[i];
-            if (!skip && wf->set && wf->enabled && wf->action == 1 &&
-                (wf->udp.enabled == 1 || (wf->tcp.enabled != 1 && wf->icmp.enabled != 1)))
+            if (!skip && wf->set && wf->enabled && wf->action == 1 && wf->udp.enabled == 1)
             {
-                port_range_t wdst = candidate_ports(wf->udp.enabled == 1 ? wf->udp.dport : NULL);
+                port_range_t wdst = candidate_ports(wf->udp.dport);
                 if (wdst.success)
                 {
                     for (size_t j = 0; j < sizeof(wg_ports) / sizeof(*wg_ports); j++)
@@ -1846,6 +1866,7 @@ int audit_filter_families(const config__t *cfg, u8 *live)
                         if (wg_ports[j] >= wdst.min && wg_ports[j] <= wdst.max)
                         {
                             wg_hit_port = wg_ports[j];
+                            wg_hit_idx = i + 1;
                             break;
                         }
                     }
@@ -1861,30 +1882,53 @@ int audit_filter_families(const config__t *cfg, u8 *live)
                    "all traffic passing prefilters will default to PASS.");
     }
 #ifdef ENABLE_ALLOW_CACHE
-    if (cached_allow_no_rate_drop)
+    if (cached_allow_count == 1)
     {
-        audit_info("Cached ALLOW rule(s) (allow_time > 0) have no preceding rate-limit DROP rule. "
+        audit_info("Filter #%d (allow_time > 0) has no preceding rate-limit DROP rule. "
                    "ALLOW_CACHE_MAX_* only evicts flows back to Stage 7 and does not drop traffic; "
-                   "add a flow_bps/ip_bps DROP rule ahead of ALLOW if you need post-handshake flood limits.");
+                   "add a flow_bps/ip_bps DROP rule ahead of ALLOW if you need post-handshake flood limits.",
+                   cached_allow_first);
+    }
+    else if (cached_allow_count > 1)
+    {
+        audit_info("Filter #%d (and %d other cached ALLOW rule(s), allow_time > 0) have no preceding rate-limit DROP rule. "
+                   "ALLOW_CACHE_MAX_* only evicts flows back to Stage 7 and does not drop traffic; "
+                   "add a flow_bps/ip_bps DROP rule ahead of ALLOW if you need post-handshake flood limits.",
+                   cached_allow_first, cached_allow_count - 1);
     }
 #endif
 #if defined(ENABLE_ABUSE_HALF_SYN) && defined(ENABLE_QUIC_PREFILTER)
     for (size_t j = 0; j < sizeof(quic) / sizeof(*quic); j++)
     {
-        if (!(quic[j].tcp & quic[j].udp)) continue;
-        audit_info("Rules allow both cached TCP and UDP on QUIC_UDP_PORTS while ENABLE_ABUSE_HALF_SYN is active. "
-                   "HTTP/3 Happy Eyeballs races can occasionally abandon TCP SYNs or close zero-byte/short TCP preconnections; "
-                   "adjust ABUSE_WEIGHT_HALF_SYN, ABUSE_WEIGHT_EMPTY_CONN, or ABUSE_EMPTY_CONN_MAX_ACKED in src/common/config.h if you observe false bans.");
+        u8 overlap = quic[j].tcp & quic[j].udp;
+        if (!overlap) continue;
+        int fam = (overlap & RULE_V4) ? 0 : 1;
+        int tidx = quic[j].tcp_idx[fam];
+        int uidx = quic[j].udp_idx[fam];
+        if (tidx == uidx)
+        {
+            audit_info("Filter #%d allows both cached TCP and UDP on QUIC_UDP_PORTS (port %u) while ENABLE_ABUSE_HALF_SYN is active. "
+                       "HTTP/3 Happy Eyeballs races can occasionally abandon TCP SYNs or close zero-byte/short TCP preconnections; "
+                       "adjust ABUSE_WEIGHT_HALF_SYN, ABUSE_WEIGHT_EMPTY_CONN, or ABUSE_EMPTY_CONN_MAX_ACKED in src/common/config.h if you observe false bans.",
+                       tidx, quic[j].port);
+        }
+        else
+        {
+            audit_info("Filter #%d (TCP) and Filter #%d (UDP) allow both cached TCP and UDP on QUIC_UDP_PORTS (port %u) while ENABLE_ABUSE_HALF_SYN is active. "
+                       "HTTP/3 Happy Eyeballs races can occasionally abandon TCP SYNs or close zero-byte/short TCP preconnections; "
+                       "adjust ABUSE_WEIGHT_HALF_SYN, ABUSE_WEIGHT_EMPTY_CONN, or ABUSE_EMPTY_CONN_MAX_ACKED in src/common/config.h if you observe false bans.",
+                       tidx, uidx, quic[j].port);
+        }
         break;
     }
 #endif
 #ifdef ENABLE_WG_PREFILTER
     if (wg_hit_port)
     {
-        audit_info("Rules allow UDP on WG_UDP_PORTS (port %u) while ENABLE_WG_PREFILTER is active. "
+        audit_info("Filter #%d allows UDP on WG_UDP_PORTS (port %u) while ENABLE_WG_PREFILTER is active. "
                    "Standard WireGuard (kernel, wireguard-go, WARP, Xray, sing-box, mihomo) passes; "
                    "if running AmneziaWG or another non-WireGuard UDP service on this port, disable ENABLE_WG_PREFILTER or edit WG_UDP_PORTS in src/common/config.h.",
-                   wg_hit_port);
+                   wg_hit_idx, wg_hit_port);
     }
 #endif
 
