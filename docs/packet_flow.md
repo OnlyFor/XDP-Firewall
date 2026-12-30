@@ -457,18 +457,18 @@ An explicit source ALLOW attempts to refund pending empty-close points, retires 
 │     └── return XDP_CONTINUE
 │
 ├── check_handshake_rl()
-│     └── if (is_pure_syn || is_quic_initial)
+│     └── if (is_pure_syn || is_udp_handshake)
 │           ├── syn_pps = syn_ip_rl_check4/6()     (per-IP first; abusive sources never starve global bucket)
 │           ├── if (syn_pps > 40) ──► try base 300s ban (>200: BAN_IGNORE_SHIELD | BAN_REVOKE_ON_FAILURE)
 │           │     ├── SHIELDED / NON_BLOCKABLE → XDP_DROP [DROP_TCP_SYN_IP_SOFT / DROP_UDP_QUIC_IP_SOFT]
 │           │     └── XDP_DROP [DROP_TCP_SYN_IP_RL / DROP_UDP_QUIC_IP_RL]
 │           ├── if (syn_pps > 15 && !has_allow_ip_shield()) ──► XDP_DROP [DROP_TCP_SYN_IP_SOFT / DROP_UDP_QUIC_IP_SOFT]
-│           └── if (syn_global_rl_check(now, is_quic_initial + (iph6 ? 2 : 0)))  /* 1500 SYN / 500 QUIC per family */
+│           └── if (syn_global_rl_check(now, is_udp_handshake + (iph6 ? 2 : 0)))  /* 1500 SYN / 500 UDP handshake per family */
 │                 └── XDP_DROP [DROP_TCP_SYN_GLOBAL_RL / DROP_UDP_QUIC_GLOBAL_RL]
 │
 ├── (#if ENABLE_ALLOW_CACHE && ENABLE_TCP_INBOUND_SOCK_CHECK) if (is_pure_syn) ──► retire_syn_allow_cache()
 │
-└── if (ENABLE_ABUSE_EMPTY_CONN && abuse_pending_ban())
+└── if (ENABLE_ABUSE_EMPTY_CONN && abuse_pending_ban())   /* checks total score >= threshold (sock_ops or prior failed ban) */
       └── if (abuse_drop(..., weight=0, is_syn=0, shield_mode=2)) ──► XDP_DROP [DROP_ABUSE_STRIKE / DROP_ABUSE_STRIKE_FAILED]
 ```
 
@@ -527,7 +527,7 @@ If the policy generation has changed by insertion time, only caching is skipped 
 
 [block.h](../src/xdp/utils/block.h)
 
-The following automatic ban triggers (`junk_block_src`, `udp_junk_block_src`, `scan_drop`, `abuse_ban4/6`, SYN/QUIC/ICMP RL, and unconnected UDP Tier 2) funnel through `block_src4_with_log()` / `block_src6_with_log()`. Non-blockable ranges and explicit trusted source prefixes (`map_trusted_ip` / `map_trusted_ip6`) exit early as `BLOCK_NON_BLOCKABLE` before shield checks or map writes, so Stage 5/6 still drops the offending packet without auto-banning trusted sources. The IPv6 guard checks the first byte for `0x00` or `>= 0xfc`. With `ENABLE_NDP_FILTER` it also checks configured local IPv6 addresses. Dynamic DROP rules use their own ban path. See [the ten entry guards](hotspot_callchains.md#ten-null-guards-in-global-bpf-subprograms) for return values and caller behavior.
+The following automatic ban triggers (`junk_block_src`, `udp_junk_block_src`, `scan_drop`, `abuse_ban4/6`, SYN/QUIC/WG/ICMP RL, and unconnected UDP Tier 2) funnel through `block_src4_with_log()` / `block_src6_with_log()`. Non-blockable ranges and explicit trusted source prefixes (`map_trusted_ip` / `map_trusted_ip6`) exit early as `BLOCK_NON_BLOCKABLE` before shield checks or map writes, so Stage 5/6 still drops the offending packet without auto-banning trusted sources. The IPv6 guard checks the first byte for `0x00` or `>= 0xfc`. With `ENABLE_NDP_FILTER` it also checks configured local IPv6 addresses. Dynamic DROP rules use their own ban path. See [the ten entry guards](hotspot_callchains.md#ten-null-guards-in-global-bpf-subprograms) for return values and caller behavior.
 
 ```text
 [Auto-Ban Slow Path] block_src4_with_log() / block_src6_with_log()
@@ -572,7 +572,7 @@ Both `block_src{4,6}_with_log()` and Stage 7.4 `handle_filter_drop()` converge h
 
 ### Abuse Scoring & Escalation · `abuse_drop`
 
-Six call sites across Stage 5 (malformed SYN / SYN+Data), Stage 6 (invalid QUIC / WG), and Stage 7.5 (pending `sock_ops` ban drain, orphan TCP, listening SYN) funnel through `abuse_drop()`, while `map_abuse6` and `map_port_scan6` key by `/64` prefix by default (`ENABLE_IPV6_PREFIX64_TRACKING`). A zero return tells the caller to keep its own verdict; a nonzero return owns the drop counter (`DROP_ABUSE_STRIKE` or `DROP_ABUSE_STRIKE_FAILED`).
+Six call sites across Stage 5 (malformed SYN / SYN+Data), Stage 6 (invalid QUIC / WG), and Stage 7.5 (unified pending-ban drain for any source whose total score already reached threshold—whether armed by `sock_ops` empty closes or left saturated after a prior failed ban retry—plus orphan TCP and listening SYN) funnel through `abuse_drop()`, while `map_abuse6` and `map_port_scan6` key by `/64` prefix by default (`ENABLE_IPV6_PREFIX64_TRACKING`). A zero return tells the caller to keep its own verdict; a nonzero return owns the drop counter (`DROP_ABUSE_STRIKE` or `DROP_ABUSE_STRIKE_FAILED`).
 
 ```text
 [Abuse Funnel] abuse_drop(stats, ..., weight, is_syn, shield_mode)

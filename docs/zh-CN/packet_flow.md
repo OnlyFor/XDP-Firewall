@@ -457,18 +457,18 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 │     └── return XDP_CONTINUE
 │
 ├── check_handshake_rl()
-│     └── if (is_pure_syn || is_quic_initial)
+│     └── if (is_pure_syn || is_udp_handshake)
 │           ├── syn_pps = syn_ip_rl_check4/6()     （先单源、后全局，避免高频源饿死全局桶）
 │           ├── if (syn_pps > 40) ──► 基础 300s 封禁（>200 用 BAN_IGNORE_SHIELD | BAN_REVOKE_ON_FAILURE）
 │           │     ├── SHIELDED / NON_BLOCKABLE → XDP_DROP [DROP_TCP_SYN_IP_SOFT / DROP_UDP_QUIC_IP_SOFT]
 │           │     └── XDP_DROP [DROP_TCP_SYN_IP_RL / DROP_UDP_QUIC_IP_RL]
 │           ├── if (syn_pps > 15 && !has_allow_ip_shield()) ──► XDP_DROP [DROP_TCP_SYN_IP_SOFT / DROP_UDP_QUIC_IP_SOFT]
-│           └── if (syn_global_rl_check(now, is_quic_initial + (iph6 ? 2 : 0)))  /* 每族 1500 SYN / 500 QUIC */
+│           └── if (syn_global_rl_check(now, is_udp_handshake + (iph6 ? 2 : 0)))  /* 每族 1500 SYN / 500 UDP 握手 */
 │                 └── XDP_DROP [DROP_TCP_SYN_GLOBAL_RL / DROP_UDP_QUIC_GLOBAL_RL]
 │
 ├── (#if ENABLE_ALLOW_CACHE && ENABLE_TCP_INBOUND_SOCK_CHECK) if (is_pure_syn) ──► retire_syn_allow_cache()
 │
-└── if (ENABLE_ABUSE_EMPTY_CONN && abuse_pending_ban())
+└── if (ENABLE_ABUSE_EMPTY_CONN && abuse_pending_ban())   /* 判断总积分已达阈值（含 sock_ops 空连或前次写封禁失败待重试） */
       └── if (abuse_drop(..., weight=0, is_syn=0, shield_mode=2)) ──► XDP_DROP [DROP_ABUSE_STRIKE / DROP_ABUSE_STRIKE_FAILED]
 ```
 
@@ -527,7 +527,7 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 
 [block.h](../../src/xdp/utils/block.h)
 
-下列自动封禁入口（`junk_block_src`、`udp_junk_block_src`、`scan_drop`、`abuse_ban4/6`、SYN/QUIC/ICMP 限速及未连接 UDP Tier 2）均汇总到 `block_src4_with_log()` / `block_src6_with_log()`。不可封禁源段与显式受信源前缀（`map_trusted_ip` / `map_trusted_ip6`）在护盾检查和写封禁表之前即返回 `BLOCK_NON_BLOCKABLE`，因此 Stage 5/6 仍会丢弃违规单包，但不会自动封禁受信管理源。IPv6 保护条件检查首字节是否为 `0x00` 或 `>= 0xfc`。开启 `ENABLE_NDP_FILTER` 时还检查已配置的本机 IPv6 地址。动态 DROP 规则另走独立的封禁路径。十处入口守卫的返回值与调用方行为见[调用链说明](hotspot_callchains.md#全局-bpf-子程序的十处空指针守卫)。
+下列自动封禁入口（`junk_block_src`、`udp_junk_block_src`、`scan_drop`、`abuse_ban4/6`、SYN/QUIC/WG/ICMP 限速及未连接 UDP Tier 2）均汇总到 `block_src4_with_log()` / `block_src6_with_log()`。不可封禁源段与显式受信源前缀（`map_trusted_ip` / `map_trusted_ip6`）在护盾检查和写封禁表之前即返回 `BLOCK_NON_BLOCKABLE`，因此 Stage 5/6 仍会丢弃违规单包，但不会自动封禁受信管理源。IPv6 保护条件检查首字节是否为 `0x00` 或 `>= 0xfc`。开启 `ENABLE_NDP_FILTER` 时还检查已配置的本机 IPv6 地址。动态 DROP 规则另走独立的封禁路径。十处入口守卫的返回值与调用方行为见[调用链说明](hotspot_callchains.md#全局-bpf-子程序的十处空指针守卫)。
 
 ```text
 [自动封禁慢路径] block_src4_with_log() / block_src6_with_log()
@@ -572,7 +572,7 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 
 ### 异常积分与升级漏斗 · `abuse_drop`
 
-横跨 Stage 5（畸形 SYN / SYN+Data）、Stage 6（非法 QUIC / WG）与 Stage 7.5（排空 `sock_ops` 待封、孤儿 TCP、监听 SYN）的 6 处调用点均汇聚于 `abuse_drop()`，且 `map_abuse6` 与 `map_port_scan6` 默认按 `/64` 前缀索引（`ENABLE_IPV6_PREFIX64_TRACKING`）。返回 0 时调用方保留原有判决；返回非零时由本路径接管丢弃原因（`DROP_ABUSE_STRIKE` 或 `DROP_ABUSE_STRIKE_FAILED`）。
+横跨 Stage 5（畸形 SYN / SYN+Data）、Stage 6（非法 QUIC / WG）与 Stage 7.5（统一排空所有总积分已达阈值的待封来源——无论由 `sock_ops` 空连触发还是其他路径写封禁失败后留存待重试——以及孤儿 TCP、监听 SYN）的 6 处调用点均汇聚于 `abuse_drop()`，且 `map_abuse6` 与 `map_port_scan6` 默认按 `/64` 前缀索引（`ENABLE_IPV6_PREFIX64_TRACKING`）。返回 0 时调用方保留原有判决；返回非零时由本路径接管丢弃原因（`DROP_ABUSE_STRIKE` 或 `DROP_ABUSE_STRIKE_FAILED`）。
 
 ```text
 [异常积分漏斗] abuse_drop(stats, ..., weight, is_syn, shield_mode)

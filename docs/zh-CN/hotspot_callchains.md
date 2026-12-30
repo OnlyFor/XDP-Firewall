@@ -4,18 +4,18 @@
 
 单包判决见[报文流转图](packet_flow.md)。本文从共享函数沿调用方反查到 [prog.c](../../src/xdp/prog.c)。例如 `install_auto_block ← ban_source4 ← block_src4_with_log ← abuse_ban4 ← abuse_drop` 与 `install_auto_block ← ban_source4 ← handle_filter_drop` 共用写表函数，日志约定却不同。
 
-在 [xdp](../../src/xdp/) 与 [common](../../src/common/) 中共有 **191 个不同函数名**（按书写位置统计直接调用、宏体调用与 `bpf_loop` 回调引用，包含互斥与未启用分支，排除注释、声明、定义、外部函数及宏展开副本，并将两套读写原语实现按同名合并）。本文把源码引用至少三处的函数称为热点，实际运行时频率需另行实测。
+在 [xdp](../../src/xdp/) 与 [common](../../src/common/) 中共有 **193 个不同函数名**（按书写位置统计直接调用、宏体调用与 `bpf_loop` 回调引用，包含互斥与未启用分支，排除注释、声明、定义、外部函数及宏展开副本，并将两套读写原语实现按同名合并）。本文把源码引用至少三处的函数称为热点，实际运行时频率需另行实测。
 
 | 引用次数 | ≥3 | 2 | 1 | 0 |
 |---|---:|---:|---:|---:|
-| 函数数 | 45 | 58 | 79 | 9 |
+| 函数数 | 45 | 59 | 79 | 10 |
 
 这一分布反映的是 BPF 数据面的工程分层，而不是随手拆分或死代码堆积：
 
 * **`≥3`（共享基础原语与统一出口）**：跨阶段复用的核心原语，例如判决记账（`drop_with_reason`、`pass_with_reason`）、自动封禁与异常计分入口（`block_src_with_log_ex`、`abuse_drop`）以及速率/代次校验（`rl_exceeds`、`policy_generation`、`block_active`）。收口到单一原语可保证各阶段的统计口径、并发守卫和日志契约完全一致。
 * **`2`（双栈对称或双路径复用）**：大量由 IPv4/IPv6 包装函数共用的协议无关核心（如 `install_auto_block`、`lookup_outbound_sk`、`check_cached_tuple`、`port_scan_strike_update`），以及“主流程 + 延迟/兜底路径”两处复用的辅助函数（如 `scan_drop`、`should_log_outbound_flow`、`update_flow_stats`）。
 * **`1`（面向可读性与 BPF 验证器约束的结构边界）**：并非过度拆分，主要对应三类设计——① 按 Stage 划分的流水线阶段函数（`prefilter_*`、`check_allow_guards`、`handle_filter_drop`），让主流程清晰可维护；② 标记 `__noinline` 的 BPF 子程序边界（如 `lookup_inbound_tcp6`、`claim_udp_ban`、`abuse_score4/6`），用于隔离局部栈帧、把整条调用链的合并栈深控制在 512 字节以内并抑制 verifier 状态爆炸；③ IPv4/IPv6 协议族包装器与 `bpf_loop` 回调（`scan_syn_option`）。
-* **`0`（均非死代码）**：数据面源码内无直接调用，而是由外部入口或用户态调用——包括 2 个内核 ELF 入口（`xdp_prog_main`、`xdpfw_sockops`），以及 7 个定义在 `common/` 中供用户态 loader、统计输出或回归测试使用的公共辅助函数（`xdp_reason_get_meta`、`xdp_layer_name`、`ipv6_mask_prefix`、`ipv6_fill_mask` 与 3 个位域解包函数）。
+* **`0`（均非死代码）**：数据面源码内无直接调用，而是由外部入口或用户态调用——包括 2 个内核 ELF 入口（`xdp_prog_main`、`xdpfw_sockops`），以及 8 个定义在 `common/` 中供用户态 loader、统计输出或回归测试使用的公共辅助函数（`xdp_reason_get_meta`、`xdp_layer_name`、`ipv6_track_key`、`ipv6_mask_prefix`、`ipv6_fill_mask` 与 3 个位域解包函数）。
 
 ## 封禁与计分路径
 
@@ -28,7 +28,7 @@
 prefilter_tcp_junk → junk_block_src ─────┐
 prefilter_udp_junk → udp_junk_block_src ┤
 scan_drop                               ├→ block_src_with_log_ex ─┐
-check_handshake_rl (SYN/QUIC) ──────────┤                         │
+check_handshake_rl (SYN/QUIC/WG) ───────┤                         │
 finish_outbound_udp_unconn_defer ────────┘                         ↓
 abuse_drop → abuse_score4/6 → positive score → abuse_ban4/6 → block_src{4,6}_with_log
                                                                 ├→ is_non_blockable_src4/6 / is_trusted_src4/6 → NON_BLOCKABLE
@@ -85,15 +85,15 @@ CLI 临时网段（完整事务）→ edit_pinned_range → pinned_ranges  │
 | `scan_drop` | In | `get_scanner_block_time` | `PORT_SCAN_STRIKES` (3) |
 | `abuse_ban4/6` | In / I / `BAN_DEFAULT` | `get_abuse_cfg().block_time` | 总分 |
 | ICMP | `BAN_DEFAULT` | `ICMP_IP_BLOCK_TIME` (0) | `icmp_pps` |
-| SYN / QUIC 41–200 PPS | `BAN_DEFAULT` | 300 | `syn_pps` |
-| SYN / QUIC >200 PPS | I + R | 300 | `syn_pps` |
+| SYN / QUIC / WG 41–200 PPS | `BAN_DEFAULT` | 300 | `syn_pps` |
+| SYN / QUIC / WG >200 PPS | I + R | 300 | `syn_pps` |
 | UDP Tier 2 | I + R (+ C) | 300 | `ip_pps ? ip_pps : flow_pps` |
 | `handle_filter_drop` | R | `rule->block_time` | `rule->ip_pps` |
 
 * **不可封禁源与本机地址**：`is_non_blockable_src4` 覆盖 `0/8`、`10/8`、`100.64/10`、`127/8`、`169.254/16`、`172.16/12`、`192.168/16` 与首字节 ≥224；IPv6 覆盖 `::/8`（首字节 `0`）与 `fc00::/6`（首字节 `≥0xfc`）。编译对应 ARP/NDP 过滤后还会检查本机地址（`is_my_ip4/6` 默认先比对 `.rodata` 中最多四项，溢出再查 `map_my_ip`/`map_my_ip6`；目的检查另受运行期开关控制）。
 * **受信源（`is_trusted_src4/6`）**：查询只读 LPM 树 `map_trusted_ip` / `map_trusted_ip6`（由活跃且无正值速率阈值的显式 `src_ip`/`src_ip6` ALLOW 规则提取，跳过死规则并尊重前序无条件源 DROP 覆盖）。在 Stage 4 单 IP 与全局 ICMP 限速桶之前（`prefilter_icmp4/6`，跳过双桶且不消耗预算）、异常/扫描计分入口（`abuse_score4/6`、`abuse_empty_conn_impl`、`port_scan_strike4/6`）、`block_src{4,6}_with_log` 及通用动态 DROP（`handle_filter_drop`，`!rule->has_src_ip`）生效，同时保留显式源 DROP 判决。
 
-扫描计数器跨 TCP 与 UDP 共享目的端口历史，仅记住最近两个计分端口，默认在 600 秒内累计三次触发封禁。符合条件的 DROP 规则与无监听端口路径均可调用 `scan_drop`，但只有后者包含出站端口上的纯 SYN。封禁成功后会清空扫描状态，写入失败或处于退避期时由扫描路径自行记账（垃圾包路径则无论封禁结果如何均保留原始丢弃原因）；达到阈值后，即使是已记住的端口也能在退避结束后触发重试。
+扫描计数器跨 TCP 与 UDP 共享目的端口历史，仅记住最近两个计分端口，默认在 600 秒内累计三次触发封禁。符合条件的 DROP 规则与无监听端口路径均可调用 `scan_drop`，但只有后者包含出站端口上的纯 SYN。封禁成功、返回 `BLOCK_NON_BLOCKABLE` 或 `BLOCK_SHIELDED` 时会清空扫描状态，写入失败或处于退避期时由扫描路径自行记账（垃圾包路径则无论封禁结果如何均保留原始丢弃原因）；达到阈值后，即使是已记住的端口也能在退避结束后触发重试。
 
 `install_auto_block` 负责争抢单源写锁（`map_ban_guard*`）：若锁被手动封禁或 GC 持有则停止重试，若被其他 XDP 核持有且已发布足够长的封禁则直接复用。取得写锁后，失效的 UDP 认领会取消本次操作，已有的永久或更长封禁保持不变；仅在新增或延长成功后撤销双盾与 UDP 准入。`record_ban_result` 负责统计成功、取消、锁忙、容量满及其他错误，已有足期封禁时则跳过该计数与自动封禁事件。
 
@@ -125,7 +125,7 @@ CLI 临时网段（完整事务）→ edit_pinned_range → pinned_ranges  │
 ## 速率窗口与统计
 
 * **单流与未连接 UDP 窗口**：`rl_exceeds` 对启用的任一维度用严格大于判断，BPS 字段按 1 秒窗口统计字节；流更新传 `unconn=0`，未连接 UDP 专用源更新传 `1`。`hard_history` 最高**两位**存代次，低位在认领前记录上窗年龄与本窗首次超限，认领后改存标记与 61 位时间戳（认领、守卫内复核与回滚共用 `udp_claim_token`）。`rl_window_elapsed` 用有符号比较使窗口忙时跳过饱和短路；`pps_rl_bump` 复用窗口但不统计字节。
-* **全局桶与窗口边界**：全局桶覆盖握手（IPv4/IPv6 分族各设 TCP SYN 1,500 PPS 与 QUIC Initial 500 PPS 独立双桶；单源握手计数仍共用）、ICMP 回显/错误（分族各 200）及孤儿 ACK（100），单源 LRU 按协议族与握手/ICMP 分开。限速窗口超过截止时间才滚动（共享窗口切换忙时仍计入当前包，但判决按 1 包及其长度计算；全局桶超限后可跳过递增）。扫描、异常计分与封禁窗口均包含截止时刻（`0` 表示永久），元组与护盾则要求到期时间严格晚于当前时间。
+* **全局桶与窗口边界**：全局桶覆盖握手（IPv4/IPv6 分族各设 TCP SYN 1,500 PPS 与 UDP 握手［QUIC Initial / WG Type 1］500 PPS 独立双桶；单源握手计数仍共用）、ICMP 回显/错误（分族各 200）及孤儿 ACK（100），单源 LRU 按协议族与握手/ICMP 分开。限速窗口超过截止时间才滚动（共享窗口切换忙时仍计入当前包，但判决按 1 包及其长度计算；全局桶超限后可跳过递增）。扫描、异常计分与封禁窗口均包含截止时刻（`0` 表示永久），元组与护盾则要求到期时间严格晚于当前时间。
 
 | `log_filter_msg` | `filter_id` | 标志与时间 | 抽样 |
 |---|---|---|---|
@@ -246,7 +246,7 @@ CLI 临时网段（完整事务）→ edit_pinned_range → pinned_ranges  │
 | `is_non_blockable_src6` | [block.h](../../src/xdp/utils/block.h) | 5 | `xdpfw_sockops`<br>`block_src6_with_log`<br>`abuse_score6`<br>`scan_drop`<br>`handle_filter_drop` |
 | `is_trusted_src4` | [block.h](../../src/xdp/utils/block.h) | 6 | `prefilter_icmp4`<br>`block_src4_with_log`<br>`abuse_score4`<br>`abuse_empty_conn_impl`<br>`port_scan_strike4`<br>`handle_filter_drop` |
 | `is_trusted_src6` | [block.h](../../src/xdp/utils/block.h) | 5 | `prefilter_icmp6`<br>`abuse_score6`<br>`abuse_empty_conn_impl`<br>`port_scan_strike6`<br>`handle_filter_drop` |
-| `is_peer_shielded` | [block.h](../../src/xdp/utils/block.h) | 4 | `block_src4_with_log`<br>`block_src6_with_log`<br>`abuse_score4`<br>`abuse_score6` |
+| `is_peer_ban_shielded` | [block.h](../../src/xdp/utils/block.h) | 4 | `block_src4_with_log`<br>`block_src6_with_log`<br>`abuse_score4`<br>`abuse_score6` |
 | `block_src_with_log_ex` | [block.h](../../src/xdp/utils/block.h) | 7 | `junk_block_src`<br>`udp_junk_block_src`<br>`prefilter_icmp4`<br>`prefilter_icmp6`<br>`scan_drop`<br>`check_handshake_rl`<br>`finish_outbound_udp_unconn_defer` |
 | `get_scanner_block_time` | [block.h](../../src/xdp/utils/block.h) | 3 | `junk_block_src`<br>`udp_junk_block_src`<br>`scan_drop` |
 | `junk_block_src` | [block.h](../../src/xdp/utils/block.h) | 8 | `prefilter_tcp_junk` (×8) |
@@ -260,8 +260,8 @@ CLI 临时网段（完整事务）→ edit_pinned_range → pinned_ranges  │
 | `is_my_ip6` | [helpers.h](../../src/xdp/utils/helpers.h) | 4 | `xdp_prog_eval`<br>`is_non_blockable_src6`<br>`prefilter_ndp`<br>`prefilter_icmp6` |
 | `policy_generation` | [helpers.h](../../src/xdp/utils/helpers.h) | 6 | `xdp_prog_eval` (×3)<br>`allow_valid`<br>`check_cached_tuple`<br>`touch_inbound_shield` |
 | `allow_valid_gen` | [helpers.h](../../src/xdp/utils/helpers.h) | 3 | `allow_valid`<br>`tcp_grant_matches_gen`<br>`check_cached_tuple` |
-| `outbound_shield_valid` | [helpers.h](../../src/xdp/utils/helpers.h) | 3 | `shield_valid`<br>`has_outbound_ip_shield` (×2) |
-| `shield_valid` | [helpers.h](../../src/xdp/utils/helpers.h) | 3 | `is_peer_shielded`<br>`has_allow_ip_shield` (×2) |
+| `outbound_shield_valid` | [helpers.h](../../src/xdp/utils/helpers.h) | 4 | `is_peer_ban_shielded`<br>`shield_valid`<br>`has_outbound_ip_shield` (×2) |
+| `shield_valid` | [helpers.h](../../src/xdp/utils/helpers.h) | 3 | `is_peer_ban_shielded`<br>`has_allow_ip_shield` (×2) |
 | `revoke_udp_admission` | [helpers.h](../../src/xdp/utils/helpers.h) | 4 | `revoke_banned_peer` (×2)<br>`abuse_empty_conn_impl` (×2) |
 | `cache_request` | [inbound.h](../../src/xdp/utils/inbound.h) | 4 | `xdp_prog_eval` (×2)<br>`retire_syn_allow_cache` (×2) |
 | `log_filter_msg` | [logging.c](../../src/xdp/utils/logging.c) | 4 | `xdp_prog_eval` (×2)<br>`handle_outbound_udp_unconn`<br>`handle_filter_drop` |
@@ -310,6 +310,7 @@ CLI 临时网段（完整事务）→ edit_pinned_range → pinned_ranges  │
 | `pack_ban_addrs4` | [block.h](../../src/xdp/utils/block.h) | 2 | `block_src_with_log_ex`<br>`abuse_drop` |
 | `pack_ban_reason4` | [block.h](../../src/xdp/utils/block.h) | 2 | `block_src_with_log_ex`<br>`abuse_ban4` |
 | `pack_ban_reason6` | [block.h](../../src/xdp/utils/block.h) | 2 | `block_src_with_log_ex`<br>`abuse_ban6` |
+| `abuse_shield_flags` | [block.h](../../src/xdp/utils/block.h) | 2 | `abuse_score4`<br>`abuse_score6` |
 | `abuse_ban_finish` | [block.h](../../src/xdp/utils/block.h) | 2 | `abuse_ban4`<br>`abuse_ban6` |
 | `abuse_refund_syn_impl` | [block.h](../../src/xdp/utils/block.h) | 2 | `sockops_handle_peer` (×2) |
 | `abuse_empty_conn_impl` | [block.h](../../src/xdp/utils/block.h) | 2 | `sockops_handle_peer` (×2) |
@@ -434,6 +435,7 @@ CLI 临时网段（完整事务）→ edit_pinned_range → pinned_ranges  │
 
 | 函数 | 定义 | 处数 | 调用方 |
 |---|---|---:|---|
+| `ipv6_track_key` | [ip_policy.h](../../src/common/ip_policy.h) | 0 | — |
 | `ipv6_mask_prefix` | [ip_policy.h](../../src/common/ip_policy.h) | 0 | — |
 | `ipv6_fill_mask` | [ip_policy.h](../../src/common/ip_policy.h) | 0 | — |
 | `xdp_reason_get_meta` | [reasons.h](../../src/common/reasons.h) | 0 | — |
