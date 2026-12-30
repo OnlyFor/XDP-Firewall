@@ -587,6 +587,7 @@ libxdp_install:
 
 libxdp_clean:
 	$(MAKE) -C $(XDP_TOOLS_DIR) clean
+	$(MAKE) -C $(LIBBPF_SRC) clean
 
 # Optional upstream xdp-tools submodule release check / update (never auto-commits).
 check-xdp-tools:
@@ -594,7 +595,11 @@ check-xdp-tools:
 
 update-xdp-tools:
 	bash scripts/update-xdp-tools.sh $(if $(XDP_TOOLS_TAG),--tag "$(XDP_TOOLS_TAG)",)
-	$(MAKE) -C $(LIBBPF_SRC) clean
+
+# Rootless BPF stack frame & call-chain report (override STACK_OBJ=... to inspect another .o).
+STACK_OBJ ?= $(BUILD_XDP_DIR)/$(XDP_OBJ)
+check-stack: $(if $(filter $(BUILD_XDP_DIR)/$(XDP_OBJ),$(STACK_OBJ)),xdp,)
+	python3 scripts/bpf-stack.py $(STACK_OBJ)
 
 define GEN_PORT_TUNE
 	@set -e; \
@@ -674,5 +679,5 @@ clean:
 		if [ -d "$$d" ]; then find "$$d" -type f ! -name ".*" -exec rm -f {} +; fi; \
 	done
 
-.PHONY: all loader xdp rule_add rule_del port-tune libxdp libxdp_install libxdp_clean check-xdp-tools update-xdp-tools tune-sysctl install clean test test-userspace test-maps test-cli test-service test-local-ips test-blocks test-packets test-packets-outbound test-packets-prefilter test-packets-abuse check-configs check-configs-fast check-verifier check-xdp-env check-host
+.PHONY: all loader xdp rule_add rule_del port-tune libxdp libxdp_install libxdp_clean check-xdp-tools update-xdp-tools check-stack tune-sysctl install clean test test-userspace test-maps test-cli test-service test-local-ips test-blocks test-packets test-packets-outbound test-packets-prefilter test-packets-abuse check-configs check-configs-fast check-verifier check-xdp-env check-host
 .DEFAULT: all
