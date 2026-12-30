@@ -26,7 +26,7 @@
 
 ### 两种展示模式与附加字段
 
-* **累计模式（`stats_per_second = false`，默认）**：展示进程启动以来的累计包数、RX 累计字节数（`pass=` / `drop=`，按含 `xdp_frags` 在内的完整以太网帧长统计）以及 `Bans (total) active=N(P%) total=restored+applied restored=R applied=A cancelled=C`（当 `restored`/`applied`/`cancelled`/`active` 不全为 0 时显示；容量为 `0` 时省略 `active=N(P%)`），其中 `active` 为最近一次 GC 扫表得到的当前活跃封禁数（首次 GC 前以 `restored` 兜底）及其占 IPv4+IPv6 封禁表总容量的百分比。注意：单规则明细 `[#i:N]` 展示的是**当前规则代次**的计数（每次改规则翻代清零），而外层 `FILTER_ALLOW` / `FILTER_DROP` 是进程生命周期累计值。
+* **累计模式（`stats_per_second = false`，默认）**：展示进程启动以来的累计包数、RX 累计字节数（`pass=` / `drop=`，按含 `xdp_frags` 在内的完整以太网帧长统计）以及 `Bans (total) active=N(P%) total=restored+applied restored=R applied=A cancelled=C`（当 `restored`/`applied`/`cancelled`/`active` 不全为 0 时显示；容量为 `0` 时省略 `active=N(P%)`），其中 `active` 为最近一次 GC 扫表得到的当前活跃封禁数（首次 GC 前以 `restored` 兜底）及其占 IPv4+IPv6 封禁表总容量的百分比。注意：单规则明细 `[#i:N]` 展示的是**当前规则代次**的计数（正常切换新规则区时会清零对应统计；失败回滚重新启用原规则区时，保留原规则计数并推进代次），而外层 `FILTER_ALLOW` / `FILTER_DROP` 是进程生命周期累计值。
 * **增量/速率模式（`stats_per_second = true`）**：以每秒包速率（`PPS`）、RX 带宽（`bps`/`Kbps`/`Mbps`/`Gbps`）、每秒单规则速率 `[#i:N]`（`PPS`，非零极小值显示 `<1`），以及仅统计本周期 `applied`/`cancelled` 增量的 `Auto bans (delta)`（非零时显示）形式输出。两种模式均会在行首展示守护进程运行时长（`up=...`）。
 * **IPv4 / IPv6 分族汇总（`IP: v4(...) v6(...)`）**：紧跟在 `RX:` 之后（仅在存在对应协议族流量时显示），按 IPv4/IPv6 分别展示放行（`XDP_PASS`）与丢弃（`XDP_DROP`）包数或 `PPS`（不含 ARP 等非 IP 二层帧）。
 * **单规则内联明细（`[#i:N]`）**：按命中数降序展示前 `STATS_FILTER_TOP_N`（默认 `8`）条规则，编号始终使用 **`xdpfw.conf` 原始 1-based 规则序号**（即使中间存在被剪枝的死规则也不会错位），超出时末尾追加 `,+N` 表示省略条数。分规则丢弃包含 `FILTER_DROP`、`FILTER_SHIELDED` 与 `FILTER_BLOCK_FAILED`。扫描判决在规则计数前返回。有护盾豁免或写表失败的规则丢弃时，明细置于整个 `FILTER` 分组之后。

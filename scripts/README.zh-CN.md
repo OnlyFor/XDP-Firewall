@@ -14,5 +14,5 @@
 * [`libxdp_clean.sh`](./libxdp_clean.sh) 清理 XDP Tools 和 LibBPF 的构建产物。
 * [`objdump.sh`](./objdump.sh) 用 `llvm-objdump` 反汇编 XDP/BPF 对象文件，结果写入 `objdump.asm`。
 * [`update-xdp-tools.sh`](./update-xdp-tools.sh) / [`update-xdp-tools.bat`](./update-xdp-tools.bat) 检查（`--check` / `make check-xdp-tools`）或将 `modules/xdp-tools` 及其内嵌 `libbpf` 子模块更新到上游最新正式 release tag（`make update-xdp-tools`，可选 `XDP_TOOLS_TAG=vX.Y.Z`），不自动提交 commit；Windows CMD/PowerShell 下可直接运行 `.bat` 自动调用 Git Bash。
-* [`bpf-stack.py`](./bpf-stack.py) 无 root 的 BPF 单函数栈帧与最深调用链分析脚本（`make check-stack`，可选 `STACK_OBJ=...`），基于 `llvm-objdump -dr`。
-* [`bpf-cpu.sh`](./bpf-cpu.sh) 在线运行时 CPU、内存与挂载模式体检脚本（`sudo make check-cpu`，可选 `DURATION=10`；`make install` 同步安装至 `/usr/share/xdpfw/scripts/bpf-cpu.sh`）。临时开启并在退出时自动恢复 `kernel.bpf_stats_enabled`，汇总 `xdp_dispatcher`/`xdp_prog_main`、`xdpfw_sockops`、用户态 RSS 与 BPF Map 内核内存占比，并附正常/中等/偏高三档诊断指引。
+* [`bpf-stack.py`](./bpf-stack.py) 无 root 的 BPF 单函数栈帧与最深调用链静态估算脚本（`make check-stack`，可选 `STACK_OBJ=...`），基于 `llvm-objdump -dr` 汇总原始栈帧，最终内核栈深以 `sudo make check-verifier` 为准。
+* [`bpf-cpu.sh`](./bpf-cpu.sh) 在线运行时 CPU、内存与挂载模式体检脚本（`sudo make check-cpu`，可选 `DURATION=10`；`make install` 同步安装至 `/usr/share/xdpfw/scripts/bpf-cpu.sh`）。临时开启并在退出时自动恢复 `kernel.bpf_stats_enabled`，汇总 `xdp_dispatcher`/`xdp_prog_main`、`xdpfw_sockops`、用户态 RSS 与 BPF Map 内核内存占比并附三档诊断指引；流量路径占比来自实际 reason 计数，单路径耗时由多窗口 NNLS 估算（样本不足、共线或归属不明确时自动省略）；硬件 PMU 使用独立采样窗口且支持 `--no-profile` 关闭。离线自测可运行 `python3 tests/check-bpf-cpu.py`。
