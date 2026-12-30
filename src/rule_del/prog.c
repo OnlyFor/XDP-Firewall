@@ -174,19 +174,19 @@ static unsigned rank_prefixes(block_prefix_sample_t *sample, prefix_row_t top[PR
     return count;
 }
 
-static void print_prefix_stats(block_prefix_sample_t *sample)
+static void print_prefix_stats(block_prefix_sample_t *sample, const char *when)
 {
     prefix_row_t top[PREFIX_TOP];
     unsigned count = rank_prefixes(sample, top);
     if (!count)
     {
-        puts("  No active IPv4 bans sampled during GC.");
+        printf("  No active IPv4 bans sampled %s.\n", when);
         return;
     }
     u32 covered = 0;
     for (unsigned i = 0; i < count; i++) covered += top[i].active;
-    printf("  Top %u IPv4 /24 prefixes cover %u/%u active bans sampled during GC (%.2f%%)\n",
-           count, covered, sample->count, covered * 100.0 / sample->count);
+    printf("  Top %u IPv4 /24 prefixes cover %u/%u active bans sampled %s (%.2f%%)\n",
+           count, covered, sample->count, when, covered * 100.0 / sample->count);
     printf("  %-18s %7s %10s %10s %9s\n", "Prefix", "Active", "Temporary", "Permanent", "Density");
     for (unsigned i = 0; i < count; i++)
     {
@@ -232,19 +232,19 @@ static unsigned rank_prefixes6(block_prefix_sample_t *sample, prefix6_row_t top[
     return count;
 }
 
-static void print_prefix6_stats(block_prefix_sample_t *sample)
+static void print_prefix6_stats(block_prefix_sample_t *sample, const char *when)
 {
     prefix6_row_t top[PREFIX_TOP];
     unsigned count = rank_prefixes6(sample, top);
     if (!count)
     {
-        puts("  No active IPv6 bans sampled during GC.");
+        printf("  No active IPv6 bans sampled %s.\n", when);
         return;
     }
     u32 covered = 0;
     for (unsigned i = 0; i < count; i++) covered += top[i].active;
-    printf("  Top %u IPv6 /64 prefixes cover %u/%u active bans sampled during GC (%.2f%%)\n",
-           count, covered, sample->count, covered * 100.0 / sample->count);
+    printf("  Top %u IPv6 /64 prefixes cover %u/%u active bans sampled %s (%.2f%%)\n",
+           count, covered, sample->count, when, covered * 100.0 / sample->count);
     printf("  %-26s %7s %10s %10s %9s\n", "Prefix", "Active", "Temporary", "Permanent", "Share");
     for (unsigned i = 0; i < count; i++)
     {
@@ -345,8 +345,10 @@ static void format_ban_remaining(u64 deadline, u64 now, char *buf, size_t sz)
         snprintf(buf, sz, "%llud%02lluh", (unsigned long long)(sec / 86400ULL), (unsigned long long)((sec % 86400ULL) / 3600ULL));
 }
 
-static int dump_active_bans(int v6, u64 now, u32 limit)
+static int dump_active_bans(int v6, u64 now, u32 limit, block_prefix_sample_t *sample, int *sample_pinned)
 {
+    if (sample) *sample = (block_prefix_sample_t){0};
+    if (sample_pinned) *sample_pinned = 0;
     const char *name = PEER_PIN(block, v6);
     int fd = get_map_fd_pin(XDP_MAP_PIN_DIR, name);
     if (fd < 0)
@@ -357,6 +359,26 @@ static int dump_active_bans(int v6, u64 now, u32 limit)
             return 0;
         }
         return -1;
+    }
+
+    u32 sample_cap = 0;
+    u32 *prefixes4 = NULL;
+#ifdef ENABLE_IPV6
+    block_prefix6_entry_t *prefixes6 = NULL;
+#endif
+    if (sample)
+    {
+        if (sample_pinned) *sample_pinned = 1;
+        struct bpf_map_info info = {0};
+        u32 info_len = sizeof(info);
+        if (!bpf_obj_get_info_by_fd(fd, &info, &info_len) && info.max_entries)
+        {
+            sample_cap = info.max_entries;
+            if (!v6) prefixes4 = calloc(sample_cap, sizeof(*prefixes4));
+#ifdef ENABLE_IPV6
+            else prefixes6 = calloc(sample_cap, sizeof(*prefixes6));
+#endif
+        }
     }
 
     ban_list_row_t *rows = NULL;
@@ -379,6 +401,15 @@ static int dump_active_bans(int v6, u64 now, u32 limit)
         {
             u64 dl = batch.deadlines[i];
             if (!ban_in_force(dl, now)) continue;
+            if (!v6 && prefixes4 && total_active < sample_cap)
+                prefixes4[total_active] = (ntohl(batch.keys.v4[i]) & ~0xffu) | (dl == 0 ? 1u : 0u);
+#ifdef ENABLE_IPV6
+            if (v6 && prefixes6 && total_active < sample_cap)
+            {
+                memcpy(prefixes6[total_active].prefix, &batch.keys.v6[i], sizeof(prefixes6[total_active].prefix));
+                prefixes6[total_active].permanent = dl == 0 ? 1 : 0;
+            }
+#endif
             total_active++;
             if (dl == 0) total_permanent++;
             if (count == cap)
@@ -402,8 +433,26 @@ static int dump_active_bans(int v6, u64 now, u32 limit)
     close(fd);
     if (ret)
     {
+        free(prefixes4);
+#ifdef ENABLE_IPV6
+        free(prefixes6);
+#endif
         free(rows);
         return -1;
+    }
+
+    if (sample)
+    {
+        if (!v6 && prefixes4 && total_active <= sample_cap)
+            *sample = (block_prefix_sample_t){.entries = prefixes4, .count = (u32)total_active};
+        else
+            free(prefixes4);
+#ifdef ENABLE_IPV6
+        if (v6 && prefixes6 && total_active <= sample_cap)
+            *sample = (block_prefix_sample_t){.entries6 = prefixes6, .count = (u32)total_active};
+        else
+            free(prefixes6);
+#endif
     }
 
     if (total_active == 0)
@@ -432,6 +481,26 @@ static int dump_active_bans(int v6, u64 now, u32 limit)
     return 0;
 }
 
+static int lpm_key_cmp(const lpm_key_any_t *a, const lpm_key_any_t *b, int v6)
+{
+    int c = v6 ? memcmp(a->v6.data, b->v6.data, sizeof(a->v6.data))
+               : memcmp(&a->v4.data, &b->v4.data, sizeof(a->v4.data));
+    if (c != 0) return c;
+    u32 pa = v6 ? a->v6.prefix_len : a->v4.prefix_len;
+    u32 pb = v6 ? b->v6.prefix_len : b->v4.prefix_len;
+    return (pa > pb) - (pa < pb);
+}
+
+static int lpm_key_cmp4(const void *a, const void *b)
+{
+    return lpm_key_cmp(a, b, 0);
+}
+
+static int lpm_key_cmp6(const void *a, const void *b)
+{
+    return lpm_key_cmp(a, b, 1);
+}
+
 static int dump_lpm_map(const char *name, int v6, int max_entries)
 {
     int fd = get_map_fd_pin(XDP_MAP_PIN_DIR, name);
@@ -446,7 +515,8 @@ static int dump_lpm_map(const char *name, int v6, int max_entries)
     }
 
     lpm_key_any_t prev, cur;
-    u32 found = 0;
+    lpm_key_any_t *entries = NULL;
+    u32 found = 0, cap = 0;
     int ret = 0;
     for (int i = 0; i <= max_entries; i++)
     {
@@ -463,20 +533,67 @@ static int dump_lpm_map(const char *name, int v6, int max_entries)
             continue;
         }
         if (!val) continue;
-        if (found == 0) printf("  [%s] entries:\n", name);
+        if (found == cap)
+        {
+            u32 next_cap = cap ? cap * 2 : 32;
+            lpm_key_any_t *grown = realloc(entries, (size_t)next_cap * sizeof(*entries));
+            if (!grown) { ret = -1; break; }
+            entries = grown;
+            cap = next_cap;
+        }
+        entries[found++] = cur;
+    }
+    close(fd);
+    if (ret)
+    {
+        free(entries);
+        return -1;
+    }
+    if (found == 0)
+    {
+        printf("  [%s] entries: 0\n", name);
+        free(entries);
+        return 0;
+    }
+    if (found > 1) qsort(entries, found, sizeof(*entries), v6 ? lpm_key_cmp6 : lpm_key_cmp4);
+    printf("  [%s] entries:\n", name);
+    for (u32 i = 0; i < found; i++)
+    {
         char cidr_buf[INET6_ADDRSTRLEN + 8];
-        if (format_lpm_cidr(&cur, v6, cidr_buf, sizeof(cidr_buf)) != 0)
+        if (format_lpm_cidr(&entries[i], v6, cidr_buf, sizeof(cidr_buf)) != 0)
             strcpy(cidr_buf, v6 ? "::/0" : "0.0.0.0/0");
         printf("    %s\n", cidr_buf);
-        found++;
     }
-    if (!ret && found == 0)
-        printf("  [%s] entries: 0\n", name);
-    close(fd);
-    return ret;
+    free(entries);
+    return 0;
 }
 
 #ifdef ENABLE_IP_RANGE_DROP
+typedef struct
+{
+    lpm_key_any_t key;
+    u64 deadline;
+} range_list_row_t;
+
+static int range_list_cmp(const range_list_row_t *ra, const range_list_row_t *rb, int v6)
+{
+    int pa = ra->deadline == 0;
+    int pb = rb->deadline == 0;
+    if (pa != pb) return pb - pa;
+    if (ra->deadline != rb->deadline) return ra->deadline < rb->deadline ? 1 : -1;
+    return lpm_key_cmp(&ra->key, &rb->key, v6);
+}
+
+static int range_list_cmp4(const void *a, const void *b)
+{
+    return range_list_cmp(a, b, 0);
+}
+
+static int range_list_cmp6(const void *a, const void *b)
+{
+    return range_list_cmp(a, b, 1);
+}
+
 static int dump_range_drop_map(const char *name, int v6, u64 now, u32 limit)
 {
     int fd = get_map_fd_pin(XDP_MAP_PIN_DIR, name);
@@ -491,8 +608,9 @@ static int dump_range_drop_map(const char *name, int v6, u64 now, u32 limit)
     }
 
     lpm_key_any_t prev, cur;
+    range_list_row_t *rows = NULL;
+    u32 count = 0, cap = 0;
     u64 active = 0, permanent = 0;
-    u32 shown = 0;
     int ret = 0;
     for (int i = 0; i <= MAX_IP_RANGES; i++)
     {
@@ -511,32 +629,49 @@ static int dump_range_drop_map(const char *name, int v6, u64 now, u32 limit)
         if (val != 0 && now > val) continue;
         active++;
         if (val == 0) permanent++;
-        if (shown < limit)
+        if (count == cap)
         {
-            if (shown == 0)
-            {
-                printf("  [%s] active entries (up to %u shown):\n", name, limit);
-                printf("    %-44s %s\n", "CIDR", "Remaining");
-            }
-            char cidr_buf[INET6_ADDRSTRLEN + 8];
-            char rem_buf[32];
-            if (format_lpm_cidr(&cur, v6, cidr_buf, sizeof(cidr_buf)) != 0)
-                strcpy(cidr_buf, v6 ? "::/0" : "0.0.0.0/0");
-            format_ban_remaining(val, now, rem_buf, sizeof(rem_buf));
-            printf("    %-44s %s\n", cidr_buf, rem_buf);
-            shown++;
+            u32 next_cap = cap ? cap * 2 : 64;
+            if (next_cap > (u32)MAX_IP_RANGES) next_cap = (u32)MAX_IP_RANGES;
+            if (next_cap <= cap) continue;
+            range_list_row_t *grown = realloc(rows, (size_t)next_cap * sizeof(*rows));
+            if (!grown) continue;
+            rows = grown;
+            cap = next_cap;
         }
-    }
-    if (!ret)
-    {
-        if (active == 0)
-            printf("  [%s] entries: 0\n", name);
-        else
-            printf("  [%s] total active: %llu (permanent: %llu, showing %u)\n",
-                   name, (unsigned long long)active, (unsigned long long)permanent, shown);
+        rows[count].key = cur;
+        rows[count].deadline = val;
+        count++;
     }
     close(fd);
-    return ret;
+    if (ret)
+    {
+        free(rows);
+        return -1;
+    }
+    if (active == 0)
+    {
+        printf("  [%s] entries: 0\n", name);
+        free(rows);
+        return 0;
+    }
+    if (count > 1) qsort(rows, count, sizeof(*rows), v6 ? range_list_cmp6 : range_list_cmp4);
+    u32 shown = count < limit ? count : limit;
+    printf("  [%s] active entries (up to %u shown):\n", name, limit);
+    printf("    %-44s %s\n", "CIDR", "Remaining");
+    for (u32 i = 0; i < shown; i++)
+    {
+        char cidr_buf[INET6_ADDRSTRLEN + 8];
+        char rem_buf[32];
+        if (format_lpm_cidr(&rows[i].key, v6, cidr_buf, sizeof(cidr_buf)) != 0)
+            strcpy(cidr_buf, v6 ? "::/0" : "0.0.0.0/0");
+        format_ban_remaining(rows[i].deadline, now, rem_buf, sizeof(rem_buf));
+        printf("    %-44s %s\n", cidr_buf, rem_buf);
+    }
+    printf("  [%s] total active: %llu (permanent: %llu, showing %u)\n",
+           name, (unsigned long long)active, (unsigned long long)permanent, shown);
+    free(rows);
+    return 0;
 }
 
 static int sweep_pinned_range_map(const char *name, int v6, u64 now)
@@ -582,7 +717,7 @@ int main(int argc, char *argv[])
         printf("  -s, --save        Saves the new config to disk (default in mode 0; optional in mode 1).\n");
         printf("  --ephemeral       Update live filters without saving to disk (mode 0 only; conflicts with -s).\n");
         printf("  -m, --mode        The mode to use (0 = filters, 1 = IP range drop, 2 = IP block map, 3 = GC & stats all maps, 4 = IP allow map, 5 = read-only live map dump).\n");
-        printf("  -p, --prefix-stats  Show top 10 IPv4 /24 and IPv6 /64 prefixes by active bans during GC (mode 3 only).\n");
+        printf("  -p, --prefix-stats  Show top 10 IPv4 /24 and IPv6 /64 prefixes by active bans (modes 3 and 5).\n");
         printf("  -n, --limit       Max active bans to display per family in mode 5 (default 50, range 1..100000).\n");
         printf("  -i, --idx         The filters index to remove when using filters mode (0) (index starts from 1; retrieve index using xdpfw -l).\n");
         printf("  -d, --ip          IPv4/IPv6 CIDR range (mode 1) or source IP (modes 2 and 4).\n");
@@ -861,14 +996,14 @@ int main(int argc, char *argv[])
         close(policy_lock);
         if (!ret && cli.prefix_stats)
         {
-            if (sample.entries) print_prefix_stats(&sample);
+            if (sample.entries) print_prefix_stats(&sample, "during GC");
             else
             {
                 fprintf(stderr, "GC completed, but IPv4 prefix statistics unavailable (allocation failed or sweep exceeded capacity).\n");
                 ret = -1;
             }
 #ifdef ENABLE_IPV6
-            if (sample6.entries6) print_prefix6_stats(&sample6);
+            if (sample6.entries6) print_prefix6_stats(&sample6, "during GC");
             else
             {
                 fprintf(stderr, "GC completed, but IPv6 prefix statistics unavailable (allocation failed or sweep exceeded capacity).\n");
@@ -898,22 +1033,56 @@ int main(int argc, char *argv[])
         u64 now = get_boot_nano_time();
         if (!now) return EXIT_FAILURE;
         u32 limit = cli.limit ? (u32)cli.limit : 50U;
-        if (dump_active_bans(0, now, limit)) return EXIT_FAILURE;
+        block_prefix_sample_t sample = {0};
+        int pinned4 = 0;
 #ifdef ENABLE_IPV6
-        if (dump_active_bans(1, now, limit)) return EXIT_FAILURE;
+        block_prefix_sample_t sample6 = {0};
+        int pinned6 = 0;
+#endif
+        ret = dump_active_bans(0, now, limit, cli.prefix_stats ? &sample : NULL, &pinned4);
+#ifdef ENABLE_IPV6
+        if (!ret) ret = dump_active_bans(1, now, limit, cli.prefix_stats ? &sample6 : NULL, &pinned6);
 #endif
 #ifdef ENABLE_IP_RANGE_DROP
-        if (dump_range_drop_map("map_range_drop", 0, now, limit)) return EXIT_FAILURE;
+        if (!ret) ret = dump_range_drop_map("map_range_drop", 0, now, limit);
 #ifdef ENABLE_IPV6
-        if (dump_range_drop_map("map_range_drop6", 1, now, limit)) return EXIT_FAILURE;
+        if (!ret) ret = dump_range_drop_map("map_range_drop6", 1, now, limit);
 #endif
 #endif
 #ifdef ENABLE_FILTERS
-        if (dump_lpm_map("map_trusted_ip", 0, MAX_FILTERS * 2)) return EXIT_FAILURE;
+        if (!ret) ret = dump_lpm_map("map_trusted_ip", 0, MAX_FILTERS * 2);
 #ifdef ENABLE_IPV6
-        if (dump_lpm_map("map_trusted_ip6", 1, MAX_FILTERS * 2)) return EXIT_FAILURE;
+        if (!ret) ret = dump_lpm_map("map_trusted_ip6", 1, MAX_FILTERS * 2);
 #endif
 #endif
+        if (!ret && cli.prefix_stats)
+        {
+            if (pinned4)
+            {
+                if (sample.entries) print_prefix_stats(&sample, "in live map");
+                else
+                {
+                    fprintf(stderr, "IPv4 prefix statistics unavailable (allocation failed or sweep exceeded capacity).\n");
+                    ret = -1;
+                }
+            }
+#ifdef ENABLE_IPV6
+            if (pinned6)
+            {
+                if (sample6.entries6) print_prefix6_stats(&sample6, "in live map");
+                else
+                {
+                    fprintf(stderr, "IPv6 prefix statistics unavailable (allocation failed or sweep exceeded capacity).\n");
+                    ret = -1;
+                }
+            }
+#endif
+        }
+        free(sample.entries);
+#ifdef ENABLE_IPV6
+        free(sample6.entries6);
+#endif
+        if (ret) return EXIT_FAILURE;
     }
 
     printf("Success! Exiting.\n");

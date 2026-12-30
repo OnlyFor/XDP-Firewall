@@ -975,8 +975,8 @@ static void test_prefix_stats(void)
 
 static void test_mode5_dump(void)
 {
-    // Populate one IPv4 range entry and sample active bans; mode 5 must succeed
-    // read-only without deleting anything.
+    // Populate IPv4 range entries and sample active bans; mode 5 (including
+    // --prefix-stats) must succeed read-only without deleting anything.
     count = 1;
     width = sizeof(lpm_trie_key_t);
     lpm_trie_key_t r4 = {.prefix_len = 24, .data = inet_addr("203.0.113.0")};
@@ -989,16 +989,47 @@ static void test_mode5_dump(void)
     optind = 0;
     assert(xdpfw_del_main(5, args) == EXIT_SUCCESS);
     assert(deleted == 0);
+
+    // Mode 5 with --prefix-stats reports top prefixes read-only.
+    char *args_p[] = {"xdpfw-del", "-m", "5", "-n", "10", "--prefix-stats", NULL};
+    sample_batches = 0;
+    optind = 0;
+    assert(xdpfw_del_main(6, args_p) == EXIT_SUCCESS);
+    assert(deleted == 0 && sample_batches == 2);
     sample_capacity = sample_batches = 0;
     count = 0;
 
-    // Reject invalid flag combinations with mode 5 / --limit.
+    // Verify mode 5 LPM sorting: permanent first, then longer deadline, then CIDR ascending.
+    range_list_row_t rr[4] = {
+        {.key.v4 = {.prefix_len = 24, .data = inet_addr("198.51.100.0")}, .deadline = 100},
+        {.key.v4 = {.prefix_len = 24, .data = inet_addr("203.0.113.0")}, .deadline = 0},
+        {.key.v4 = {.prefix_len = 16, .data = inet_addr("198.51.0.0")}, .deadline = 0},
+        {.key.v4 = {.prefix_len = 24, .data = inet_addr("192.0.2.0")}, .deadline = 500},
+    };
+    qsort(rr, 4, sizeof(*rr), range_list_cmp4);
+    assert(rr[0].deadline == 0 && rr[0].key.v4.data == inet_addr("198.51.0.0"));
+    assert(rr[1].deadline == 0 && rr[1].key.v4.data == inet_addr("203.0.113.0"));
+    assert(rr[2].deadline == 500 && rr[2].key.v4.data == inet_addr("192.0.2.0"));
+    assert(rr[3].deadline == 100 && rr[3].key.v4.data == inet_addr("198.51.100.0"));
+
+    lpm_key_any_t tk[3] = {
+        {.v4 = {.prefix_len = 24, .data = inet_addr("192.0.2.0")}},
+        {.v4 = {.prefix_len = 16, .data = inet_addr("192.0.0.0")}},
+        {.v4 = {.prefix_len = 32, .data = inet_addr("192.0.2.0")}},
+    };
+    qsort(tk, 3, sizeof(*tk), lpm_key_cmp4);
+    assert(tk[0].v4.data == inet_addr("192.0.0.0") && tk[0].v4.prefix_len == 16);
+    assert(tk[1].v4.data == inet_addr("192.0.2.0") && tk[1].v4.prefix_len == 24);
+    assert(tk[2].v4.data == inet_addr("192.0.2.0") && tk[2].v4.prefix_len == 32);
+
+    // Reject invalid flag combinations with mode 5 / --limit / --prefix-stats.
     char *bad_save[] = {"xdpfw-del", "-m", "5", "-s", NULL};
     char *bad_limit_mode[] = {"xdpfw-del", "-m", "3", "-n", "10", NULL};
     char *bad_limit_zero[] = {"xdpfw-del", "-m", "5", "-n", "0", NULL};
-    char **bad_cases[] = {bad_save, bad_limit_mode, bad_limit_zero};
-    int bad_argcs[] = {4, 5, 5};
-    for (int i = 0; i < 3; i++)
+    char *bad_prefix_mode[] = {"xdpfw-del", "-m", "2", "-d", "192.0.2.1", "-p", NULL};
+    char **bad_cases[] = {bad_save, bad_limit_mode, bad_limit_zero, bad_prefix_mode};
+    int bad_argcs[] = {4, 5, 5, 6};
+    for (int i = 0; i < 4; i++)
     {
         pid_t child = fork();
         assert(child >= 0);

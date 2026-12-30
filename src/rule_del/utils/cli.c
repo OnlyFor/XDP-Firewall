@@ -84,7 +84,7 @@ void parse_cli(cli_t* cli, int argc, char* argv[])
     }
     if (optind != argc) cli_invalid(argv[optind]);
     if (cli->help) return;
-    if (cli->prefix_stats && cli->mode != 3) cli_invalid("--prefix-stats");
+    if (cli->prefix_stats && cli->mode != 3 && cli->mode != 5) cli_invalid("--prefix-stats");
     if (cli->limit && cli->mode != 5) cli_invalid("--limit");
     if (cli->ephemeral && (cli->mode != 0 || cli->save))
         cli_invalid("--ephemeral");

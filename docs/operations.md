@@ -127,7 +127,7 @@ When `pin_maps = true`, `xdpfw-add` and `xdpfw-del` manage live rules, permanent
 | `-d, --ip` | `-d 192.168.1.0/24` | IPv4/IPv6 CIDR prefix for mode 1 (auto-detected). Use a single address for modes 2 and 4. |
 | `-n, --limit` | `-n 20` | `xdpfw-del -m 5` only: max active bans displayed per family (default `50`, range `1`–`100000`). |
 | `-v, --v6` | `-v` | Use IPv6 for mode 2 or `xdpfw-del` mode 4. |
-| `-p, --prefix-stats` | `-p` | `xdpfw-del -m 3` only: rank top 10 IPv4 `/24` (`active / 256` density) and IPv6 `/64` (`Share` of sampled active bans) prefixes by active single-IP bans. |
+| `-p, --prefix-stats` | `-p` | `xdpfw-del -m 3` and `-m 5` only: rank top 10 IPv4 `/24` (`active / 256` density) and IPv6 `/64` (`Share` of sampled active bans) prefixes by active single-IP bans. |
 | `-h, --help` | `-h` | Print help message. |
 
 ### `xdpfw-add` Rule & Ban Options
