@@ -41,7 +41,7 @@ Stage 2 在任何 socket 豁免和缓存查询之前检查活跃封禁。封禁�
 | 维度 | TCP（有连接、可验证握手） | UDP（无连接、易伪造源 IP） | ICMP / ICMPv6（控制与诊断，无四层端口） |
 |---|---|---|---|
 | **Stage 4–6 前置过滤** | `TCP_JUNK_PORTS`、非法 flags、SYN+ACK 反射、`TCP_SYN_SPOOF_SPORTS`、纯 SYN 选项（MSS + 现代选项）与 TFO 校验 | `UDP_JUNK_PORTS`、`UDP_AMP_SPORTS` / `UDP_AMP_PRIV_SPORTS`（反射放大源端口）、UDP 443 QUIC v1/v2 与 UDP 51820 WireGuard 首部粗筛 | Stage 1 NDP（`ENABLE_NDP_FILTER`：在 Stage 2 之前放行合法 RA/NS/NA、启用本机过滤时检查 NS 目标）、Stage 4 边界/RFC 校验与**全局非 NDP ICMP 双桶独立限速**（各 `200 PPS`：**Echo/普通类** `ICMP_ECHO_RL` 与 **Error/PMTUD 类** `ICMP_ERR_RL`（v4 `type 3/11/12`、v6 `type 1–4`）分离计桶） |
-| **单 IP / 握手限速** | 纯 SYN（先单 IP 冷 15 / 热 40 / 撤盾 200 PPS，再独立全局 1,500 PPS） | 仅 **QUIC Initial**（`>=1200 B`）：先与 TCP 纯 SYN 共用单源握手限速与封禁，再走独立全局 500 PPS | Stage 4 `ENABLE_ICMP_IP_RL`（单 IP 默认 `20 PPS`，`ICMP_IP_BLOCK_TIME = 0` 只丢不封）早于全局 200 PPS 桶执行，豁免 NDP 与 `map_trusted_ip*` |
+| **单 IP / 握手限速** | 纯 SYN（先单 IP 冷 15 / 热 40 / 撤盾 200 PPS，再独立全局 1,500 PPS） | **QUIC Initial**（`>=1200 B`）与 **WireGuard Type 1**（`148 B`）：先与 TCP 纯 SYN 共用单源握手限速与封禁，再走共享的独立全局 500 PPS | Stage 4 `ENABLE_ICMP_IP_RL`（单 IP 默认 `20 PPS`，`ICMP_IP_BLOCK_TIME = 0` 只丢不封）早于全局 200 PPS 桶执行，豁免 NDP 与 `map_trusted_ip*` |
 | **入站缓存与 IP 护盾** | 已建立连接上符合条件的 ACK 签发 `map_allow`（5 元组）**+ `map_allow_ip` 入站 IP 护盾**（放宽 SYN 放行上限 15→40 PPS 并豁免 `HALF_SYN`；不豁免 `PORT_SCAN`/`JUNK_PORTS`/畸形包/孤儿/空连） | 开放端口仅签发 `map_allow`（5 元组）+ `udp_id` 失效令牌，**永不签发全局 IP 护盾** | **永不进缓存、永不签发 IP 护盾**（无四层端口，且缓存会绕过按 `type/code` 区分的规则如拒 ping + 放 PMTUD） |
 | **出站旁路** | 符合条件的 TCP socket 命中可刷新 300 秒 `outbound` 护盾。SYN+ACK 重传的特殊返回分支跳过刷新。 | 已连接 UDP 可刷新护盾。未连接 UDP（`[unconn]`）受 Tier 1/2 限制，不签发护盾。 | 不走 TCP/UDP 旁路。白名单模式下需在末尾 DROP 前放行 PMTUD（IPv4 type 3 code 4、IPv6 type 2）。 |
 | **`sock_ops` 与 socket 校验** | `sock_ops`（半连接退分、空连或短回复断连计分、出站护盾预热）+ `bpf_skc_lookup_tcp`（孤儿 ACK 预算与 SYN Cookie） | 无 `sock_ops`；`bpf_sk_lookup_udp` 判断本机监听存在性（未监听端口喂给 `PORT_SCAN`） | **不适用**（无传输层 socket 或端口，不参与 `PORT_SCAN`） |
@@ -80,13 +80,14 @@ Stage 2 在任何 socket 豁免和缓存查询之前检查活跃封禁。封禁�
 校验依据 RFC 9000 / RFC 9287 的协议物理下限：
 * **短头**要求首字节可读且 UDP 声明的载荷至少为 18 字节。该检查不验证报文真实性。
 * **长首部**：仅接受 QUIC v1/v2；源/目的连接 ID（SCID/DCID）长度上限 **20 字节**（RFC 9000 规定）；拒绝 **Retry** 包（Retry 仅由服务端发往客户端，客户端不会向服务端发送）；允许 **QUIC bit grease**（RFC 9287 中现代浏览器为防中间盒僵化随机翻转固定位的行为，放行避免误杀）。
-* **Initial 包**：UDP 负载至少 **1,200 字节**（RFC 9000 强制客户端填充以防止 UDP 放大攻击并探测路径 MTU；后续 Initial 允许较短的服务端签发 DCID）。Initial 拥有独立的全局预算（`QUIC_INITIAL_GLOBAL_MAX_PPS`，默认 `500 PPS`），仅与 TCP 纯 SYN 共享单源握手限速与封禁，且不命中、不写入入站五元组缓存。
+* **Initial 包**：UDP 负载至少 **1,200 字节**（RFC 9000 强制客户端填充以防止 UDP 放大攻击并探测路径 MTU；后续 Initial 允许较短的服务端签发 DCID）。Initial 与 WireGuard Type 1 共用 UDP 握手全局预算（`QUIC_INITIAL_GLOBAL_MAX_PPS`，默认 `500 PPS`），并与 TCP 纯 SYN 共享单源握手限速与封禁，且不命中、不写入入站五元组缓存。
 
 ## UDP 51820 与 WireGuard 粗筛
 
 默认开启 `ENABLE_WG_PREFILTER`，在 Stage 6（**早于出站旁路、缓存和 Stage 7 规则白名单**）对 `WG_UDP_PORTS`（默认 UDP `51820`）做轻量 WireGuard 首部粗筛：
 * 放行标准消息类型与长度：Type `1` 握手发起（`148 B`）、Type `2` 握手响应（`92 B`）、Type `3` Cookie 回复（`64 B`）、Type `4` 数据/保活包（`≥ 32 B`）。
 * 仅检查首字节与长度，不检查 `payload[1..3]`。通过检查不代表协议有效。
+* Type `1` 握手发起（`148 B`）涉及非对称密码运算，因此走与 QUIC Initial 相同的 Stage 7 UDP 握手路径：跳过且不写入 `map_allow`，与 TCP 纯 SYN 及 QUIC Initial 共享单源握手限速与封禁，并与 QUIC Initial 共用 `QUIC_INITIAL_GLOBAL_MAX_PPS`（`500 PPS`）全局 UDP 握手预算。
 * 失败时按 `WG_INVALID` 丢包，可能加 3 分。升级封禁时原因可改为 `ABUSE_STRIKE` 或 `ABUSE_STRIKE_FAILED`。若 51820 使用其他格式，请调整 `WG_UDP_PORTS` 或关闭 `ENABLE_WG_PREFILTER`。
 
 #### 为什么 Stage 6 只默认对 QUIC（443）与 WireGuard（51820）做协议粗筛？
@@ -111,9 +112,9 @@ Stage 4 先执行单源 ICMP 限额（20 PPS），再分别检查回显与错误
 | **Smurf 广播/组播放大** | 伪造源 IP 向广播/组播发 Echo | **Stage 1 + 4 直接丢弃** — 由 bogon、组播/广播及 `my_ips` 校验拦截 |
 | **伪造 ICMP 错误拆链 / 假 PMTUD** | 伪造 `type 3/11` 掐断连接或恶意压低 MTU | Stage 4 检查引用头源地址和协议，允许 IPv6 分片头 44。仅对 IPv4 `ihl == 5` 的 TCP/UDP 或 IPv6 直接承载的 TCP/UDP 检查端口非零。单源上限 20 PPS 先于 200 PPS 错误桶执行。 |
 
-## 握手限速（TCP SYN 与 QUIC Initial）
+## 握手限速（TCP SYN、QUIC Initial 与 WireGuard Type 1）
 
-默认情况下，到达 Stage 7 的纯 TCP SYN 与 QUIC Initial 跨目的端口**共用单源计数与封禁**，并**先于**彼此独立的全局 1 秒预算（`TCP_SYN_GLOBAL_MAX_PPS = 1,500`、`QUIC_INITIAL_GLOBAL_MAX_PPS = 500`，合计仍保持 `2,000 PPS`，防止单一协议洪水饿死另一协议）执行。超出单源上限的报文立即丢弃/封禁且不消耗共享全局预算；通过单源检查后再检查对应协议的全局预算：
+默认情况下，到达 Stage 7 的纯 TCP SYN 与 UDP 握手（QUIC Initial、WireGuard Type 1）跨目的端口**共用单源计数与封禁**，并**先于**两套彼此独立的分族全局 1 秒预算（IPv4/IPv6 各自隔离：纯 TCP SYN 为 `TCP_SYN_GLOBAL_MAX_PPS = 1,500`，QUIC Initial 与 WireGuard Type 1 共用 `QUIC_INITIAL_GLOBAL_MAX_PPS = 500`，单族合计仍保持 `2,000 PPS`，防止 TCP SYN 洪水与 UDP 握手洪水互相饿死）执行。超出单源上限的报文立即丢弃/封禁且不消耗全局预算；通过单源检查后再检查对应协议的全局预算：
 
 | 检查时的来源状态 | 仅丢包 | 尝试封禁（300 秒基础时长） |
 |---|---|---|
@@ -165,8 +166,8 @@ Stage 4 先执行单源 ICMP 限额（20 PPS），再分别检查回显与错误
 | `balanced`（均衡，默认） | 10 | 60 s | 1,800 s（30 分钟） | `×4`（`30m → 2h → 8h → 32h → 3d`，封顶 `72h`；每安静 `24h` 降 1 级） |
 | `strict`（严格） | 6 | 120 s | 3,600 s（1 小时） | `×4`（`1h → 4h → 16h → 64h → 7d`，封顶 `168h`；每安静 `24h` 降 1 级） |
 
-* **热切换行为**：切换 `abuse_profile` 保留已有封禁。向更严格档位切换（阈值下调，如 `relaxed`/`balanced` → `strict`）时，loader 会在规则提交成功后、下发新阈值前清空 `map_abuse`/`map_abuse6` 中的待结算积分与冷却状态（保留已有 `ban_hist` 阶梯历史，仅在 `ban_hist == 0` 时删除条目），避免存量低分来源瞬间被误封；保持或放宽阈值时则保留存量积分与旧窗口（例如 `strict` 切回 `relaxed` 沿用 120s 窗口）。
-* **共享阶梯历史（`ban_hist`）**：启用 `ENABLE_ABUSE_STRIKES` 时，`abuse_profile` 同步决定后续 `PORT_SCAN` 与开启封禁的 `JUNK` 基础时长，并驱动 IPv4（`map_abuse`）与 IPv6（`map_abuse6`）各自地址族内按源维护的自动封禁阶梯递增。每条 40 字节 `abuse_state_t` 内以独立的 32 位 `ban_hist` 保存 4 位下一次封禁等级与 28 位单调时间截止刻度（每刻度 10 分钟，独立于积分窗口），静默衰减按 10 分钟刻度自上次封禁到期开始惰性结算；同族内不同自动封禁原因共享阶梯历史（保留各自基础时长），Stage 7 显式 `FILTER_DROP` 规则保持自定义的 `block_time`。在 IPv6 下，默认开启的 `ENABLE_IPV6_PREFIX64_TRACKING` 会将 `map_abuse6`、`map_port_scan6`、`map_syn_rl6` 与 `map_icmp_rl6` 按 8 字节 `/64` 前缀聚合，防止通过轮换低 64 位后缀重置积分或绕过限速，而 `map_block6` 与护盾保持 `/128`（注释该宏可整体回退至 `/128`）。
+* **热切换行为**：切换 `abuse_profile` 保留已有封禁。向更严格档位切换（阈值下调，如 `relaxed`/`balanced` → `strict`）时，loader 会在规则提交成功后、下发新阈值前清空 `map_abuse`/`map_abuse6` 中的待结算积分与冷却状态（保留已有 `ban_hist` 阶梯历史，仅在 `ban_hist == 0` 时删除条目），避免存量低分来源瞬间被误封；若任一异常表清理失败或未能完整遍历，loader 会中止本次重载并回滚策略 Map，拒绝发布更低阈值（已清理的异常积分不回退）。保持或放宽阈值时则保留存量积分与旧窗口（例如 `strict` 切回 `relaxed` 沿用 120s 窗口）。
+* **共享阶梯历史（`ban_hist`）**：启用 `ENABLE_ABUSE_STRIKES` 时，`abuse_profile` 同步决定后续 `PORT_SCAN` 与开启封禁的 `JUNK` 基础时长，并驱动 IPv4（`map_abuse`）与 IPv6（`map_abuse6`）各自地址族内按源维护的自动封禁阶梯递增。每条 40 字节 `abuse_state_t` 内以独立的 32 位 `ban_hist` 保存 4 位下一次封禁等级与 28 位单调时间截止刻度（每刻度 10 分钟，独立于积分窗口），静默衰减按 10 分钟刻度自上次封禁到期开始惰性结算；同族内不同自动封禁原因共享阶梯历史（保留各自基础时长），Stage 7 显式 `FILTER_DROP` 规则保持自定义的 `block_time`。在 IPv6 下，默认开启的 `ENABLE_IPV6_PREFIX64_TRACKING` 会将 `map_abuse6`、`map_port_scan6`、`map_syn_rl6` 与 `map_icmp_rl6` 按 8 字节 `/64` 前缀聚合，防止通过轮换低 64 位后缀重置积分或绕过限速——相应地，同一 `/64` 内不同地址的异常计分、冷却、SYN/空连退款及阶梯历史也会相互影响——而 `map_block6` 与护盾保持 `/128`（注释该宏可整体回退至 `/128`）。
 
 | 事件 | 积分 | 阶梯历史（`ban_hist`） |
 |---|---|---|
@@ -175,14 +176,14 @@ Stage 4 先执行单源 ICMP 限额（20 PPS），再分别检查回显与错误
 | `ABUSE_STRIKE` 成功封禁 | 清除 | 更新并保留 |
 | 已有封禁覆盖当前请求（`BLOCK_ALREADY_APPLIED`） | 清除对应 `ABUSE_STRIKE` 积分 | 不额外升级 |
 | 封禁写入失败 | 保留 | 不升级 |
-| 手动解封（`xdpfw-del -m 2`） | 删除 | 删除 |
+| 手动封禁 / 解封（`xdpfw-add` / `xdpfw-del -m 2`） | 删除 | 删除 |
 | 普通规则热更新 | 保留 | 保留 |
 | 收紧 `abuse_profile` 阈值 | 清除 | 保留 |
 | 放宽 `abuse_profile` 阈值 | 保留 | 保留 |
 | LRU 淘汰 | 丢失 | 丢失 |
 | 服务重启 | 不恢复 | 根据恢复的长期封禁近似重建 |
 
-`preserve_blocks` 不持久化完整的异常积分和阶梯历史，启动时仅根据恢复的临时封禁剩余时长近似推断初始等级。
+`preserve_blocks` 不持久化完整的异常积分和阶梯历史；启动时 `seed_escalated_levels_from_blocks()` 会扫描完整的已恢复 `map_block`/`map_block6`，仅根据剩余时长超过基础封禁时长的临时封禁近似推断初始等级（IPv6 `/64` 聚合下，同前缀多条封禁合并时取最高等级，同等级取更晚的到期刻度）。
 
 ### 计分与屏蔽/豁免总表
 

@@ -106,8 +106,8 @@
 
 开启 `pin_maps = true` 时，`xdpfw-add` 与 `xdpfw-del` 可在不重启 `xdpfw` 的情况下在线增删规则、永久或临时 IPv4/IPv6 CIDR 网段、单 IP 封禁、手动 GC 与驱逐缓存：
 
-* **手动封禁（`xdpfw-add -m 2`）**：写入封禁、吊销 UDP 准入与 IP 护盾，并清理该 IP 的历史异常/扫描/未连接 UDP 计分。
-* **手动解封（`xdpfw-del -m 2`）**：在删除已有封禁条目之前先吊销授权并尽力重置该 IP 的异常积分（含阶梯历史）、扫描与未连接 UDP 确认历史（历史 Map 缺失或删除失败仅告警，不阻断紧急解封；若封禁条目已由 GC 删除，则不会单独进入历史清理）。
+* **手动封禁（`xdpfw-add -m 2`）**：写入指定地址封禁（IPv4 `/32` 或 IPv6 `/128`），吊销该地址的 IP 护盾与 UDP 准入（IPv6 按 `/128`），并尽力重置未连接 UDP 确认历史（`/128`）以及异常积分/阶梯历史与扫描历史（默认 `ENABLE_IPV6_PREFIX64_TRACKING` 下，IPv6 清理整个 `/64` 前缀的异常与扫描历史；握手限速与 ICMP 限速计数不主动重置）。
+* **手动解封（`xdpfw-del -m 2`）**：在删除已有封禁条目之前先吊销授权并执行相同的历史清理（历史 Map 缺失或删除失败仅告警，不阻断紧急解封；若封禁条目已由 GC 删除，则不会单独进入历史清理；握手限速与 ICMP 限速计数同样不主动重置）。
 
 ### 通用参数
 
@@ -139,11 +139,11 @@ sudo xdpfw-add --ephemeral --sip6 2001:db8:1::/64 --action 1 --allow-time 300
 sudo xdpfw-add -i 2 --tcp 1 --tdport 443 --action 1 --allow-time 300
 sudo xdpfw-del -m 0 -i 3
 
-# 模式 2：手动封禁单个 IPv4（1 小时）或 IPv6（省略 -e 为永久封禁）
+# 模式 2：手动封禁单个 IPv4（1 小时）或 IPv6（省略 -e 为永久封禁；开启 ENABLE_IPV6_PREFIX64_TRACKING 时，IPv6 封禁 /128 并清理该 /64 前缀的异常与扫描历史）
 sudo xdpfw-add -m 2 -d 198.51.100.10 -e 3600
 sudo xdpfw-add -m 2 -v -d 2001:db8::5
 
-# 模式 2：解封单个 IPv4 或 IPv6 并重置其历史计分（开启 ENABLE_IPV6_PREFIX64_TRACKING 时，IPv6 会清理该 /64 前缀的异常与扫描历史）
+# 模式 2：解封单个 IPv4 或 IPv6 并重置其历史计分（开启 ENABLE_IPV6_PREFIX64_TRACKING 时，IPv6 解封 /128 并清理该 /64 前缀的异常与扫描历史；握手/ICMP 限速计数不重置）
 sudo xdpfw-del -m 2 -d 198.51.100.10
 sudo xdpfw-del -m 2 -v -d 2001:db8::5
 ```

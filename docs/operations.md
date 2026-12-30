@@ -106,8 +106,8 @@ Config override flags: `-v/--verbose <N ≥ 0>`, `--log-file <path>`, `-i/--inte
 
 When `pin_maps = true`, `xdpfw-add` and `xdpfw-del` manage live rules, permanent/temporary IPv4/IPv6 CIDR ranges, single-IP bans, manual GC, and cache eviction without restarting `xdpfw`.
 
-* Manual blocking (`xdpfw-add -m 2`) installs the ban, revokes UDP admission and IP shields, and resets peer strike histories.
-* Manual unblocking (`xdpfw-del -m 2`) revokes grants and makes a best-effort reset of peer abuse (including escalation history), scan, and unconnected UDP confirmation histories before removing an existing ban (missing or unremovable history maps log a warning without blocking unban; if the ban was already removed by GC, history is not reset separately).
+* Manual blocking (`xdpfw-add -m 2`) installs the ban (specified IPv4 `/32` or IPv6 `/128`), revokes UDP admission and IP shields (`/128` for IPv6), and makes a best-effort reset of unconnected UDP confirmation (`/128`), abuse/escalation, and port-scan histories (under `ENABLE_IPV6_PREFIX64_TRACKING`, IPv6 resets the whole `/64` prefix for abuse and scan histories; handshake RL and ICMP RL counters are not reset).
+* Manual unblocking (`xdpfw-del -m 2`) revokes grants and makes the same best-effort history reset before removing an existing ban (missing or unremovable history maps log a warning without blocking unban; if the ban was already removed by GC, history is not reset separately; handshake RL and ICMP RL counters are not reset).
 
 ### General Arguments
 
@@ -139,11 +139,11 @@ sudo xdpfw-add --ephemeral --sip6 2001:db8:1::/64 --action 1 --allow-time 300
 sudo xdpfw-add -i 2 --tcp 1 --tdport 443 --action 1 --allow-time 300
 sudo xdpfw-del -m 0 -i 3
 
-# Mode 2: manually ban an IPv4 (1 hour) or IPv6 (permanent) address
+# Mode 2: manually ban an IPv4 (1 hour) or IPv6 (permanent) address (with ENABLE_IPV6_PREFIX64_TRACKING, IPv6 bans /128 while clearing that /64 prefix's abuse & scan history)
 sudo xdpfw-add -m 2 -d 198.51.100.10 -e 3600
 sudo xdpfw-add -m 2 -v -d 2001:db8::5
 
-# Mode 2: unblock an IPv4 or IPv6 address and reset its strike history (with ENABLE_IPV6_PREFIX64_TRACKING, IPv6 clears that /64 prefix's abuse & scan history)
+# Mode 2: unblock an IPv4 or IPv6 address and reset its strike history (with ENABLE_IPV6_PREFIX64_TRACKING, IPv6 unbans /128 while clearing that /64 prefix's abuse & scan history; handshake/ICMP RL counters stay untouched)
 sudo xdpfw-del -m 2 -d 198.51.100.10
 sudo xdpfw-del -m 2 -v -d 2001:db8::5
 ```
