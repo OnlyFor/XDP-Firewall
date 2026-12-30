@@ -610,6 +610,30 @@ static void check_rollback(const char *path)
 #ifdef ENABLE_ABUSE_HALF_SYN
     assert(!bpf_map_lookup_elem(active_fd, &zero, &active) && active == 1);
 #endif
+#ifdef ENABLE_ABUSE_STRIKES
+    // Tightening must not publish a lower threshold if score reset failed.
+    next.abuse_profile = 2;
+    assert(!apply_policy(&m, &next, &next));
+    config__t strict = next;
+    strict.abuse_profile = 3;
+    u32 peer = inet_addr("192.0.2.9");
+    abuse_state_t before = {.ban_hist = 17, .tally = 9, .expire = UINT64_MAX}, after;
+    assert(!bpf_map_update_elem(m.abuse[0], &peer, &before, BPF_ANY));
+    int writable = m.abuse[0];
+    struct bpf_get_fd_by_id_opts ro = {.sz = sizeof(ro), .open_flags = BPF_F_RDONLY};
+    m.abuse[0] = bpf_map_get_fd_by_id_opts(map_id(writable), &ro);
+    assert(m.abuse[0] >= 0);
+    assert(apply_policy(&m, &strict, &next) == RELOAD_ROLLED_BACK);
+    close(m.abuse[0]);
+    m.abuse[0] = writable;
+    abuse_cfg_t live;
+    assert(!bpf_map_lookup_elem(m.abuse_cfg, &(u32){0}, &live) && live.threshold == 10);
+    assert(!bpf_map_lookup_elem(writable, &peer, &after) && after.tally == 9);
+    assert(!apply_policy(&m, &strict, &next));
+    assert(!bpf_map_lookup_elem(m.abuse_cfg, &(u32){0}, &live) && live.threshold == 6);
+    assert(!bpf_map_lookup_elem(writable, &peer, &after));
+    assert(after.ban_hist == before.ban_hist && !after.tally && !after.expire);
+#endif
     // A full trie must reject new prefixes until a temporary slot expires.
     assert(!delete_range_drop(m.ranges, inet_addr("203.0.113.0"), 24));
     lpm_key_any_t host = {.v4.prefix_len = 32};

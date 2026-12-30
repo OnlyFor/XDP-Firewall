@@ -570,28 +570,31 @@ static int prepare_policy(struct xdp_program *prog, policy_maps_t *m, const conf
 }
 
 #ifdef ENABLE_ABUSE_STRIKES
-static void clear_abuse_map(int fd, size_t key_size)
+static int clear_abuse_map(int fd, size_t key_size)
 {
-    if (fd < 0 || key_size > sizeof(u128)) return;
+    if (fd < 0) return 0;
     unsigned char cur[sizeof(u128)], next[sizeof(u128)];
-    int has_key = (bpf_map_get_next_key(fd, NULL, cur) == 0);
-    for (u32 n = 0; has_key && n < (u32)ABUSE_STRIKE_RL_MAX * 2; n++)
+    if (key_size > sizeof(cur)) return -1;
+    if (bpf_map_get_next_key(fd, NULL, cur)) return errno == ENOENT ? 0 : -1;
+    for (u32 n = 0; n < (u32)ABUSE_STRIKE_RL_MAX * 2; n++)
     {
-        int has_next = (bpf_map_get_next_key(fd, cur, next) == 0);
+        int last = bpf_map_get_next_key(fd, cur, next);
+        if (last && errno != ENOENT) return -1;
         abuse_state_t st;
-        if (bpf_map_lookup_elem(fd, cur, &st) == 0 && st.ban_hist)
+        int rc = bpf_map_lookup_elem(fd, cur, &st);
+        if (!rc)
         {
-            // Reset pending strike tallies/cooldowns while keeping escalation history.
+            // Reset scores and cooldowns, retaining only the escalation history.
             abuse_state_t kept = {.ban_hist = st.ban_hist};
-            bpf_map_update_elem(fd, cur, &kept, BPF_EXIST);
+            rc = st.ban_hist ? bpf_map_update_elem(fd, cur, &kept, BPF_EXIST)
+                             : bpf_map_delete_elem(fd, cur);
         }
-        else
-        {
-            bpf_map_delete_elem(fd, cur);
-        }
-        if (!has_next) break;
+        // LRU eviction is harmless. Other failures must prevent threshold publication.
+        if (rc && errno != ENOENT) return -1;
+        if (last) return 0;
         memcpy(cur, next, key_size);
     }
+    return -1;
 }
 
 // Reconstruct ban escalation levels into map_abuse* from restored long-lived
@@ -763,8 +766,8 @@ static enum reload_result apply_policy(policy_maps_t *m, config__t *next, config
                 // Flush stale strike tallies only after filter commit succeeds and right
                 // before lowering the ban threshold so peers below the old threshold are
                 // not immediately banned on reload.
-                clear_abuse_map(m->abuse[0], sizeof(u32));
-                clear_abuse_map(m->abuse[1], sizeof(ipv6_track_key_t));
+                if (clear_abuse_map(m->abuse[0], sizeof(u32)) ||
+                    clear_abuse_map(m->abuse[1], sizeof(ipv6_track_key_t))) goto failed;
             }
         }
         if (bpf_map_update_elem(m->abuse_cfg, &zero, &acfg, BPF_ANY)) goto failed;
