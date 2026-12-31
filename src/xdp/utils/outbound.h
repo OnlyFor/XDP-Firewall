@@ -13,6 +13,7 @@
 #define OUTBOUND_MATCH_UDP_UNCONN 4
 #define OUTBOUND_MATCH_TCP_SYN_ACK_ESTABLISHED 5
 #define OUTBOUND_MATCH_UDP_UNCONN_MISS 6
+#define OUTBOUND_MATCH_TCP_NO_SOCK 7
 
 #define OUTBOUND_LOOKUP_UDP         0
 #define OUTBOUND_LOOKUP_TCP         1
@@ -56,7 +57,7 @@ static __always_inline int lookup_outbound_sk(
 
     if (!sk)
     {
-        return OUTBOUND_MATCH_NONE;
+        return (mode == OUTBOUND_LOOKUP_UDP) ? OUTBOUND_MATCH_NONE : OUTBOUND_MATCH_TCP_NO_SOCK;
     }
 
     u32 state = sk->state;
@@ -149,13 +150,21 @@ static __noinline int lookup_outbound_udp_peer6(const u128 *saddr, const u128 *d
 #endif
 #endif
 
+static __always_inline int is_tcp_service_port(int is_v6, u16 dport_host)
+{
+    u32 slot = 2U | (policy_generation() & 1U);
+    service_ports_t *svc = bpf_map_lookup_elem(&map_service_ports, &slot);
+    if (!svc) return 1; // Conservative fail-closed: treat as service port if unreadable.
+    u32 fam_idx = is_v6 ? 1U : 0U;
+    return (svc->word[fam_idx][dport_host >> 6] & (1ULL << (dport_host & 63U))) != 0;
+}
+
 /**
- * Classify replies to local sockets:
- * - TCP: checked only in the configured ephemeral port range (OUTBOUND_PORT_MIN..MAX).
- * - UDP: checked across all ports (no ephemeral port range restriction). Connected UDP
- *   returns OUTBOUND_MATCH_UDP; unconnected UDP (BPF_TCP_CLOSE) checks the TX-recorded
- *   4-tuple map and returns OUTBOUND_MATCH_UDP_UNCONN on hit or OUTBOUND_MATCH_UDP_UNCONN_MISS
- *   when a local socket exists without a valid TX peer entry.
+ * Classify replies to local sockets without ephemeral port-range restrictions:
+ * - TCP: pure SYNs and open inbound TCP service ports (from map_service_ports) skip
+ *   outbound bypass; all other ports query kernel TCP sockets for SYN_SENT / ESTABLISHED / TIME_WAIT.
+ * - UDP: checked across all ports. Connected UDP returns OUTBOUND_MATCH_UDP; unconnected
+ *   UDP (BPF_TCP_CLOSE) checks the TX-recorded 4-tuple map.
  */
 static __always_inline int is_local_outbound_flow(
     struct xdp_md *ctx,
@@ -182,9 +191,18 @@ static __always_inline int is_local_outbound_flow(
 
     if (tcph)
     {
-        // Fast path: reject non-ephemeral TCP destination ports inline with zero subprog call overhead.
+        // Fast path: pure SYN is never an outbound reply; skip socket lookup immediately.
+        if (tcph->syn && !tcph->ack)
+        {
+            return OUTBOUND_MATCH_NONE;
+        }
+        // Open inbound TCP service ports must stay on the inbound path (rate limits + map_allow).
         u16 dport_host = ntohs(dport);
-        if (!IS_OUTBOUND_PORT(dport_host))
+        int is_v6 = 0;
+#ifdef ENABLE_IPV6
+        is_v6 = (iph6 != NULL);
+#endif
+        if (is_tcp_service_port(is_v6, dport_host))
         {
             return OUTBOUND_MATCH_NONE;
         }

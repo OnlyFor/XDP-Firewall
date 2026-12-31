@@ -374,8 +374,9 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
 #ifdef ENABLE_OUTBOUND_BYPASS
     int outbound_match = is_local_outbound_flow(ctx, iph, iph6, &src_ip6, &dst_ip6, tcph, udph, src_port, dst_port, now);
 #ifdef ENABLE_TCP_JUNK_FILTER
-    // Reject before shield updates, logging, cache lookup or rule evaluation.
-    if (unlikely(tcph && TCP_SYNACK_NEEDS_SOCKET(tcph)))
+    // Verify SYN+ACK packets against kernel SYN_SENT / ESTABLISHED sockets across all ports
+    // before shield updates, logging, cache lookup or rule evaluation.
+    if (unlikely(tcph && tcph->syn && tcph->ack))
     {
         // A lost final ACK can cause a retransmission. Let TCP validate it
         // without refreshing trust or logging another handshake.
@@ -385,12 +386,15 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
         }
         if (outbound_match != OUTBOUND_MATCH_TCP_NEW)
         {
-            return drop_with_reason(stats, XDP_REASON_DROP_TCP_BAD_CWR);
+            return drop_with_reason(stats, TCP_SYNACK_NEEDS_SOCKET(tcph)
+                                        ? XDP_REASON_DROP_TCP_BAD_CWR
+                                        : XDP_REASON_DROP_TCP_SYNACK_REF);
         }
     }
 #endif
     if (outbound_match && outbound_match != OUTBOUND_MATCH_UDP_UNCONN &&
-        outbound_match != OUTBOUND_MATCH_UDP_UNCONN_MISS)
+        outbound_match != OUTBOUND_MATCH_UDP_UNCONN_MISS &&
+        outbound_match != OUTBOUND_MATCH_TCP_NO_SOCK)
     {
 #ifdef ENABLE_OUTBOUND_ALLOW_IP_SHIELD
         outbound_allow_ip_touch(iph, iph6, &src_ip6, now);
@@ -412,12 +416,18 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
                                           src_port, dst_port, protocol, pkt_len, now);
     }
 #endif
-    // Encode the UDP socket lookup outcome into l4_meta bits 49..50 so Stage 7.5B
-    // skips a duplicate bpf_sk_lookup_udp() on unmatched UDP packets.
+    // Encode socket lookup outcome into l4_meta bits 49..50 so Stage 7.5B
+    // skips duplicate bpf_sk_lookup_udp() / bpf_skc_lookup_tcp() calls:
+    //   0 = unknown, 1 = no socket, 2 = local UDP socket present.
     if (udph)
     {
-        u64 udp_sock_state = (outbound_match == OUTBOUND_MATCH_UDP_UNCONN_MISS) ? 2ULL : 1ULL;
-        l4_meta |= (udp_sock_state << 49);
+        u64 sock_state = (outbound_match == OUTBOUND_MATCH_UDP_UNCONN_MISS) ? 2ULL : 1ULL;
+        l4_meta |= (sock_state << 49);
+        barrier_var(l4_meta);
+    }
+    else if (outbound_match == OUTBOUND_MATCH_TCP_NO_SOCK)
+    {
+        l4_meta |= (1ULL << 49);
         barrier_var(l4_meta);
     }
 #endif
@@ -584,7 +594,7 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
     {
         return handle_filter_drop(stats, iph, iph6, &src_ip6, &dst_ip6,
                                   src_port, dst_port, protocol, now,
-                                  has_l4_ports, allow_over_rate, &rule);
+                                  has_l4_ports, ((u8)(l4_meta >> 40)) == IPPROTO_TCP, allow_over_rate, &rule);
     }
 
     // Reuse the same packed value across the rule loop.
@@ -911,7 +921,7 @@ int xdpfw_udp_tx(struct __sk_buff *skb)
     }
     u32 gen = *gen_ptr;
     u32 bank = gen & 1U;
-    udp_service_ports_t *svc = bpf_map_lookup_elem(&map_udp_service_ports, &bank);
+    service_ports_t *svc = bpf_map_lookup_elem(&map_service_ports, &bank);
     if (!svc)
     {
         return 1;

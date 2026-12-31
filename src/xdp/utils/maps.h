@@ -145,17 +145,20 @@ struct
 #endif
 #endif
 
-#if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
-// Dual-bank dual-stack UDP service port bitmaps, synchronized with map_policy generation.
+#ifdef ENABLE_OUTBOUND_BYPASS
+// Dual-bank dual-stack service port bitmaps, synchronized with map_policy generation.
+// Slots 0..1 = UDP banks 0/1; slots 2..3 = TCP banks 0/1.
 struct
 {
     __uint(type, BPF_MAP_TYPE_ARRAY);
     __uint(map_flags, BPF_F_RDONLY_PROG);
-    __uint(max_entries, 2);
+    __uint(max_entries, 4);
     __type(key, u32);
-    __type(value, udp_service_ports_t);
-} map_udp_service_ports SEC(".maps");
+    __type(value, service_ports_t);
+} map_service_ports SEC(".maps");
+#endif
 
+#if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
 // Shared LRU of TX-recorded unconnected outbound UDP 4-tuples (always shared across CPUs).
 struct
 {

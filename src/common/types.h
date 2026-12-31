@@ -206,13 +206,16 @@ struct cl_stats
     u64 next_update;
 } typedef cl_stats_t;
 
-// Dual-stack 65536-bit service port bitmap (16 KiB per policy bank; [0]=IPv4, [1]=IPv6).
+// Dual-stack 65536-bit service port bitmap (16 KiB per bank; [0]=IPv4, [1]=IPv6).
+// map_service_ports uses 4 slots: [0..1] = UDP banks 0/1, [2..3] = TCP banks 0/1.
 typedef struct
 {
     u64 word[2][1024];
-} udp_service_ports_t;
+} service_ports_t;
 
-_Static_assert(sizeof(udp_service_ports_t) == 16384, "Keep udp_service_ports_t size stable");
+typedef service_ports_t udp_service_ports_t;
+
+_Static_assert(sizeof(service_ports_t) == 16384, "Keep service_ports_t size stable");
 
 // Exact 4-tuple key for TX-recorded unconnected outbound UDP flows.
 typedef struct

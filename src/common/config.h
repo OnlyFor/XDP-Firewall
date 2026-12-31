@@ -185,10 +185,8 @@
 #define QUIC_INITIAL_GLOBAL_MAX_PPS  500
 #endif
 
-// Inbound TCP socket state check & cache admission in Stage 7 (disable or allowlist if using DNAT/REDIRECT/Docker bridge;
-// note: non-host containers are also subject to Stage 5 OUTBOUND_PORT_MIN..MAX SYN+ACK checks and PORT_SCAN).
-// 入站 TCP socket 状态检查与缓存授权（XDP 早于 PREROUTING，DNAT/REDIRECT/Docker bridge 转发请配白名单或关闭此项；
-// 注意：非 host 网络容器的主动出站仍受 Stage 5 OUTBOUND_PORT_MIN..MAX 的 SYN+ACK 约束及 PORT_SCAN 检查）。
+// Inbound TCP socket state check & cache admission in Stage 7 (disable or allowlist if using DNAT/REDIRECT/Docker bridge).
+// 入站 TCP socket 状态检查与缓存授权（XDP 早于 PREROUTING，DNAT/REDIRECT/Docker bridge 转发请配白名单或关闭此项）。
 #define ENABLE_TCP_INBOUND_SOCK_CHECK
 #define TCP_NO_SOCK_PASS_MAX_PPS 100       // Global orphan ACK pass budget for kernel RST (PPS), 0 = drop all / 孤儿 ACK 透传内核回 RST 全局上限，0 = 全丢
 
@@ -310,16 +308,11 @@
 #define ALLOW_CACHE_MAX_IP_BPS   25000000    // Per-IP total BPS ceiling (~200 Mbps) / 单 IP 总 BPS 阈值（~200 Mbps）
 #endif
 
-// Fast-path replies for host-initiated outbound TCP (incl. TIME_WAIT) and connected UDP without conntrack.
-// 自动放行本机主动发起的已建立出站回包（TCP 含 TIME_WAIT + Connected UDP，不依赖 conntrack；监听端口应避开此区间）。
+// Fast-path replies for host-initiated outbound TCP (incl. TIME_WAIT) and UDP without conntrack
+// or ephemeral port-range restrictions (service ports are automatically excluded via map_service_ports).
+// 自动放行本机主动发起的出站回包（TCP 含 TIME_WAIT + Connected/Unconnected UDP，不依赖 conntrack 或临时端口段；服务端口由 map_service_ports 自动排除）。
 #define ENABLE_OUTBOUND_BYPASS
 #ifdef ENABLE_OUTBOUND_BYPASS
-#ifndef OUTBOUND_PORT_MIN
-#define OUTBOUND_PORT_MIN 42000
-#endif
-#ifndef OUTBOUND_PORT_MAX
-#define OUTBOUND_PORT_MAX 43999
-#endif
 // Startup sysctl checks for tcp_timestamps / tcp_tw_reuse (-1 skips the check). / 启动时校验 sysctl（-1 跳过）。
 #define OUTBOUND_TCP_TIMESTAMPS 1
 #define OUTBOUND_TCP_TW_REUSE   1

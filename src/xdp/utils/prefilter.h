@@ -668,8 +668,9 @@ static __always_inline int prefilter_tcp_junk(
     }
 
     // ---- Junk destination ports ----
-    // Skip this port check for SYN+ACK. Flag conflicts still take precedence over reflection checks.
-    if (unlikely(TCP_JUNK_DST(sport, dport, tcph_j->syn && tcph_j->ack)))
+    // Skip packets with ACK set so outbound replies on arbitrary ephemeral ports never hit
+    // TCP_JUNK_PORTS; orphan ACK/FIN probes are caught in Stage 7. Flag conflicts still run next.
+    if (unlikely(TCP_JUNK_DST(sport, dport, tcph_j->ack)))
     {
 #if JUNK_FILTER_BLOCK_TIME > 0
         junk_block_src(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP, sport, dport, XDP_REASON_DROP_TCP_JUNK_PORT);

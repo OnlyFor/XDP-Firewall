@@ -392,7 +392,6 @@ check-configs:
 	run_cfg fast "no-filters (v4)" v4 none -e 's|^#define ENABLE_FILTERS|// #define ENABLE_FILTERS|' -e 's|^#define ENABLE_ALLOW_CACHE|// #define ENABLE_ALLOW_CACHE|' -e 's|^#define ENABLE_OUTBOUND_BYPASS|// #define ENABLE_OUTBOUND_BYPASS|' -e 's|^#define ENABLE_TCP_INBOUND_SOCK_CHECK|// #define ENABLE_TCP_INBOUND_SOCK_CHECK|'; \
 	run_cfg full "no-filters + unified-syn (v4)" v4 none -e 's|^#define ENABLE_FILTERS|// #define ENABLE_FILTERS|' -e 's|^#define ENABLE_ALLOW_CACHE|// #define ENABLE_ALLOW_CACHE|' -e 's|^#define ENABLE_OUTBOUND_BYPASS|// #define ENABLE_OUTBOUND_BYPASS|' -e 's|^#define ENABLE_TCP_INBOUND_SOCK_CHECK|// #define ENABLE_TCP_INBOUND_SOCK_CHECK|' -e 's|^#define TCP_SYN_IP_COLD_MAX_PPS .*|#define TCP_SYN_IP_COLD_MAX_PPS 0|'; \
 	run_def full "mem-tier-1g (v4)" v4 -DXDPFW_MEM_TIER=1; \
-	run_def full "custom-outbound-range-5000 (v4)" v4 -DOUTBOUND_PORT_MIN=38000 -DOUTBOUND_PORT_MAX=42999; \
 	wait_batch; \
 	if [ "$$matched" -eq 0 ]; then \
 		echo "[ERROR] check-configs: no variants matched CONFIG_FILTER='$(CONFIG_FILTER)'" >&2; \

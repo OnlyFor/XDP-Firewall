@@ -371,23 +371,7 @@ static __always_inline int check_allow_guards(
     {
 #if defined(ENABLE_TCP_INBOUND_SOCK_CHECK) || defined(ENABLE_PORT_SCAN_STRIKES)
         int inbound_state = INBOUND_TCP_OK;
-#endif
-        // Active outbound sockets already passed. Late TCP replies on ephemeral
-        // ports are exempt from scan strikes, but unmatched TCP still shares the
-        // orphan ACK budget. UDP no longer relies on ephemeral port ranges.
-        int ephemeral = tcph && IS_OUTBOUND_PORT(ntohs(dst_port));
-        if (ephemeral)
-        {
-            if (guard_mode)
-            {
-                *guard_mode = ALLOW_GUARD_NO_LISTENER;
-            }
-#if defined(ENABLE_TCP_INBOUND_SOCK_CHECK) || defined(ENABLE_PORT_SCAN_STRIKES)
-            inbound_state = INBOUND_TCP_NO_LISTENER;
-#endif
-        }
-#if defined(ENABLE_TCP_INBOUND_SOCK_CHECK) || defined(ENABLE_PORT_SCAN_STRIKES)
-        else if (tcph)
+        if (tcph)
         {
 #ifndef ENABLE_PORT_SCAN_STRIKES
             if (is_pure_syn && !eligible_allow_ttl)
@@ -399,7 +383,10 @@ static __always_inline int check_allow_guards(
                 return XDP_CONTINUE;
             }
 #endif
-            inbound_state = lookup_inbound_tcp(ctx, iph, iph6, tcph);
+            if (udp_sock_state == 1)
+                inbound_state = INBOUND_TCP_NO_LISTENER;
+            else
+                inbound_state = lookup_inbound_tcp(ctx, iph, iph6, tcph);
 #ifdef ENABLE_TCP_INBOUND_SOCK_CHECK
             if (inbound_state == INBOUND_TCP_ESTABLISHED)
             {
@@ -424,7 +411,7 @@ static __always_inline int check_allow_guards(
             else if (udp_sock_state == 0)
                 udp_no_sock = !has_inbound_udp_sock(ctx, iph, iph6, src_ip6, dst_ip6, src_port, dst_port);
         }
-        if ((!ephemeral || is_pure_syn) && unlikely(inbound_state == INBOUND_TCP_NO_LISTENER || udp_no_sock))
+        if (unlikely(inbound_state == INBOUND_TCP_NO_LISTENER || udp_no_sock))
         {
             if (guard_mode)
             {
@@ -435,7 +422,7 @@ static __always_inline int check_allow_guards(
         }
 #endif
 #ifdef ENABLE_TCP_INBOUND_SOCK_CHECK
-        // A scan ban takes precedence. Only the TCP branches above set NO_LISTENER,
+        // A scan ban takes precedence. Only the TCP branch above sets NO_LISTENER,
         // so the validated header and Stage 5 SYN classification are available here.
         if (inbound_state == INBOUND_TCP_NO_LISTENER)
         {
@@ -455,8 +442,8 @@ static __always_inline int check_allow_guards(
             }
 #endif
 #if defined(ENABLE_ABUSE_STRIKES) && (ABUSE_WEIGHT_ORPHAN > 0)
-            if (!ephemeral && abuse_drop(stats, iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP,
-                                         ntohs(src_port), ntohs(dst_port), ABUSE_WEIGHT_ORPHAN, 0, 1))
+            if (abuse_drop(stats, iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP,
+                           ntohs(src_port), ntohs(dst_port), ABUSE_WEIGHT_ORPHAN, 0, 1))
             {
                 return XDP_DROP;
             }
@@ -587,6 +574,7 @@ static __always_inline int handle_filter_drop(
     u8 protocol,
     u64 now,
     int has_l4_ports,
+    int is_pure_syn,
     int allow_over_rate,
     const rule_ctx_t *rule)
 {
@@ -599,6 +587,9 @@ static __always_inline int handle_filter_drop(
 #endif
 #if !defined(ENABLE_OUTBOUND_ALLOW_IP_SHIELD) || !defined(ENABLE_ALLOW_CACHE)
     (void)allow_over_rate;
+#endif
+#ifndef ENABLE_OUTBOUND_ALLOW_IP_SHIELD
+    (void)is_pure_syn;
 #endif
 #if !defined(ENABLE_OUTBOUND_ALLOW_IP_SHIELD) && !defined(ENABLE_PORT_SCAN_STRIKES)
     (void)has_l4_ports;
@@ -617,8 +608,17 @@ static __always_inline int handle_filter_drop(
     if (rule->block_time > 0)
     {
 #ifdef ENABLE_OUTBOUND_ALLOW_IP_SHIELD
-        // Only late TCP replies on outbound ports with an outbound IP shield may avoid a ban.
-        if (protocol == IPPROTO_TCP && has_l4_ports && IS_OUTBOUND_PORT(ntohs(dst_port)))
+        // Late non-SYN replies to non-service ports from peers with an active outbound IP shield avoid a ban.
+        int is_svc_port = 0;
+        if (protocol == IPPROTO_TCP)
+        {
+            int is_v6 = 0;
+#ifdef ENABLE_IPV6
+            is_v6 = (iph6 != NULL);
+#endif
+            is_svc_port = is_tcp_service_port(is_v6, ntohs(dst_port));
+        }
+        if (has_l4_ports && !is_pure_syn && !is_svc_port)
         {
 #ifdef ENABLE_ALLOW_CACHE
             if (!allow_over_rate)
@@ -646,12 +646,11 @@ static __always_inline int handle_filter_drop(
         }
     }
 #ifdef ENABLE_PORT_SCAN_STRIKES
-    else if (!rule->has_src_ip && !rule->has_rl && has_l4_ports &&
-             !(protocol == IPPROTO_TCP && IS_OUTBOUND_PORT(ntohs(dst_port))))
+    else if (!rule->has_src_ip && !rule->has_rl && has_l4_ports)
     {
         // Share scan history with closed ports. Only the two most recent
         // scored destination ports are remembered, regardless of protocol.
-        // TCP outbound ports and rules with source or rate conditions skip this path.
+        // Active outbound peers are protected inside scan_drop() via BAN_IGNORE_INBOUND.
         if (scan_drop(stats, iph, iph6, src_ip6, dst_ip6, now, protocol, src_port, dst_port))
             return XDP_DROP;
     }
