@@ -524,8 +524,8 @@ static int prepare_policy(struct xdp_program *prog, policy_maps_t *m, const conf
     m->filter_stats = prepare_map(prog, "map_filter_stats", BPF_MAP_TYPE_PERCPU_ARRAY, sizeof(u32), sizeof(filter_stats_t), 2 * MAX_FILTERS);
     m->trusted[0] = prepare_map(prog, PEER_PIN(trusted_ip, 0), BPF_MAP_TYPE_LPM_TRIE, sizeof(lpm_trie_key_t), sizeof(u8), MAX_FILTERS);
     if (m->filters < 0 || m->policy < 0 || m->filter_stats < 0 || m->trusted[0] < 0) return -1;
-#if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
-    m->udp_svc = prepare_map(prog, "map_udp_service_ports", BPF_MAP_TYPE_ARRAY, sizeof(u32), sizeof(udp_service_ports_t), 2);
+#ifdef ENABLE_OUTBOUND_BYPASS
+    m->udp_svc = prepare_map(prog, "map_service_ports", BPF_MAP_TYPE_ARRAY, sizeof(u32), sizeof(service_ports_t), 4);
     if (m->udp_svc < 0) return -1;
 #endif
 #ifdef ENABLE_IPV6
@@ -979,154 +979,8 @@ static void notify_active_status(int ready, enum reload_result result, int my_ip
 }
 
 #ifdef ENABLE_OUTBOUND_BYPASS
-// Check /proc/net/{tcp,udp}{,6} for non-loopback listening/bound sockets inside OUTBOUND_PORT_MIN..MAX.
-static void scan_proc_listeners(const char *path, int is_v6, int is_udp, int *warnings)
-{
-    FILE *f = fopen(path, "r");
-    if (!f)
-        return;
-
-    char line[512];
-    if (!fgets(line, sizeof(line), f)) // skip header
-    {
-        fclose(f);
-        return;
-    }
-
-    const unsigned int target_state = is_udp ? 0x07U : 0x0AU; // UDP: TCP_CLOSE (unconnected), TCP: TCP_LISTEN
-    int reported = 0;
-    int udp_count = 0;
-    unsigned int udp_samples[3] = {0};
-    while (fgets(line, sizeof(line), f))
-    {
-        char local_tok[96] = {0};
-        unsigned int state = 0;
-        if (sscanf(line, " %*u: %95s %*s %x", local_tok, &state) != 2)
-            continue;
-        if (state != target_state)
-            continue;
-
-        unsigned int port = 0;
-        if (!is_v6)
-        {
-            unsigned int ip4 = 0;
-            if (sscanf(local_tok, "%8x:%x", &ip4, &port) != 2)
-                continue;
-            if ((ntohl(ip4) >> 24) == 127U)
-                continue;
-        }
-        else
-        {
-            unsigned int w0 = 0, w1 = 0, w2 = 0, w3 = 0;
-            if (sscanf(local_tok, "%8x%8x%8x%8x:%x", &w0, &w1, &w2, &w3, &port) != 5)
-                continue;
-            if (w0 == 0 && w1 == 0 && w2 == 0 && w3 == htonl(1U))
-                continue; // ::1
-            if (w0 == 0 && w1 == 0 && w2 == htonl(0xFFFFU) && (ntohl(w3) >> 24) == 127U)
-                continue; // ::ffff:127.0.0.0/8
-        }
-
-        if (port >= OUTBOUND_PORT_MIN && port <= OUTBOUND_PORT_MAX)
-        {
-            if (is_udp)
-            {
-                if (udp_count < 3)
-                    udp_samples[udp_count] = port;
-                udp_count++;
-            }
-            else
-            {
-                fprintf(stderr,
-                        "[WARNING] [audit] Host %s TCP LISTEN socket on port %u overlaps compiled "
-                        "OUTBOUND_PORT_MIN..MAX (%d..%d): inbound traffic on this port cannot use "
-                        "ALLOW_CACHE/PORT_SCAN and outbound connections may hit EADDRINUSE.\n",
-                        is_v6 ? "IPv6" : "IPv4", port, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX);
-                (*warnings)++;
-                if (++reported >= 8)
-                    break;
-            }
-        }
-    }
-    fclose(f);
-
-    // Unconnected UDP clients (DNS, NTP, proxies) legitimately bind ephemeral ports in
-    // OUTBOUND_PORT_MIN..MAX and look identical to UDP servers in /proc/net/udp{,6} (state 0x07).
-    // Report a single [INFO] summary instead of false [WARNING]s.
-    if (is_udp && udp_count > 0)
-    {
-        char sample_buf[64] = {0};
-        int off = 0;
-        int nshow = udp_count < 3 ? udp_count : 3;
-        for (int i = 0; i < nshow; i++)
-            off += snprintf(sample_buf + off, sizeof(sample_buf) - (size_t)off, "%s%u", i ? ", " : "", udp_samples[i]);
-        fprintf(stderr,
-                "[INFO] [audit] Found %d non-loopback unconnected %s UDP socket(s) in OUTBOUND_PORT_MIN..MAX "
-                "(%d..%d; e.g. port %s%s): normal for ephemeral outbound UDP clients (DNS/NTP/proxy); "
-                "ignore unless you intentionally run a public UDP listener in this range.\n",
-                udp_count, is_v6 ? "IPv6" : "IPv4", OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX,
-                sample_buf, udp_count > 3 ? ", ..." : "");
-    }
-}
-
-static void audit_outbound_listeners(int *warnings)
-{
-    scan_proc_listeners("/proc/net/tcp", 0, 0, warnings);
-    scan_proc_listeners("/proc/net/tcp6", 1, 0, warnings);
-    scan_proc_listeners("/proc/net/udp", 0, 1, warnings);
-    scan_proc_listeners("/proc/net/udp6", 1, 1, warnings);
-}
-
 static int check_outbound_sysctls(config__t *cfg, int audit_mode, int *notices)
 {
-    u16 sys_port_min = 0;
-    u16 sys_port_max = 0;
-
-    if (read_local_port_range(LOCAL_PORT_RANGE_PROC_PATH, &sys_port_min, &sys_port_max) != 0)
-    {
-        if (audit_mode)
-        {
-            fprintf(stderr, "[INFO] [audit] Could not read %s (startup requires readable outbound sysctls).\n",
-                    LOCAL_PORT_RANGE_PROC_PATH);
-            if (notices) (*notices)++;
-        }
-        else
-        {
-            log_msg(cfg, 0, 1, "[ERROR] Failed to read '%s' for ENABLE_OUTBOUND_BYPASS verification.", LOCAL_PORT_RANGE_PROC_PATH);
-            return -1;
-        }
-    }
-    else if (sys_port_min < OUTBOUND_PORT_MIN || sys_port_max > OUTBOUND_PORT_MAX || sys_port_min > sys_port_max)
-    {
-        if (audit_mode)
-        {
-            fprintf(stderr, "[INFO] [audit] Host net.ipv4.ip_local_port_range (%u %u) is outside compiled %d..%d "
-                    "(startup requires xdpfw-port-tune or 'make tune-sysctl').\n",
-                    sys_port_min, sys_port_max, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX);
-            if (notices) (*notices)++;
-        }
-        else
-        {
-            log_msg(cfg, 0, 1, "[ERROR] Sysctl net.ipv4.ip_local_port_range (%u %u) is outside compiled OUTBOUND_PORT_MIN/MAX (%d %d). Run: sysctl -w net.ipv4.ip_local_port_range=\"%d %d\"",
-                    sys_port_min, sys_port_max, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX);
-            return -1;
-        }
-    }
-    else if (sys_port_min != OUTBOUND_PORT_MIN || sys_port_max != OUTBOUND_PORT_MAX)
-    {
-        if (audit_mode)
-        {
-            fprintf(stderr, "[INFO] [audit] Host net.ipv4.ip_local_port_range (%u-%u) is narrower than compiled %d-%d "
-                    "(keep listeners outside the full compiled range to avoid bypass and scan exemptions).\n",
-                    sys_port_min, sys_port_max, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX);
-            if (notices) (*notices)++;
-        }
-        else
-        {
-            log_msg(cfg, 0, 1, "[WARNING] Local port range %u-%u is narrower than XDP's reserved range %d-%d. Keep listeners outside the full XDP range to avoid bypass and scan exemptions.",
-                    sys_port_min, sys_port_max, OUTBOUND_PORT_MIN, OUTBOUND_PORT_MAX);
-        }
-    }
-
 #if OUTBOUND_TCP_TIMESTAMPS >= 0
     int sys_ts = -1;
     if (read_sysctl_int(TCP_TIMESTAMPS_PROC_PATH, &sys_ts) != 0)
@@ -1360,7 +1214,6 @@ int main(int argc, char *argv[])
         }
 #ifdef ENABLE_OUTBOUND_BYPASS
         check_outbound_sysctls(&cfg, 1, &notices);
-        audit_outbound_listeners(&warnings);
 #endif
 #ifdef ENABLE_SOCKOPS
         probe_cgroup_prog_support(&cfg, 1, &notices, BPF_PROG_TYPE_SOCK_OPS, "sock_ops",

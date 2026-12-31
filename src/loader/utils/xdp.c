@@ -712,7 +712,7 @@ static int compile_filter(filter_rule_cfg_t *filter_cfg, int config_idx, filter_
     return 0;
 }
 
-void build_udp_service_ports(const filter_t *rules, u32 count, udp_service_ports_t *out)
+static void build_proto_service_ports(const filter_t *rules, u32 count, int is_tcp, service_ports_t *out)
 {
     memset(out, 0, sizeof(*out));
     int has_catchall_drop[2] = {0, 0};
@@ -721,7 +721,8 @@ void build_udp_service_ports(const filter_t *rules, u32 count, udp_service_ports
     {
         const filter_t *r = &rules[i];
         if (!r->set || !r->enabled) continue;
-        if (r->tcp.enabled || r->icmp.enabled) continue;
+        if (r->icmp.enabled) continue;
+        if (is_tcp ? r->udp.enabled : r->tcp.enabled) continue;
 
         int fam[2] = {1, 1};
 #ifndef ENABLE_IPV6
@@ -743,11 +744,25 @@ void build_udp_service_ports(const filter_t *rules, u32 count, udp_service_ports
 #ifdef ENABLE_RL_FLOW
             common_uncond = common_uncond && !r->do_flow_pps && !r->do_flow_bps;
 #endif
-            int udp_all = !r->udp.enabled ||
-                          (!r->udp.do_sport_min && !r->udp.do_sport_max &&
-                           (!r->udp.do_dport_min || r->udp.dport_min == 0) &&
-                           (!r->udp.do_dport_max || r->udp.dport_max == 65535));
-            if (common_uncond && udp_all)
+            int proto_all = 0;
+            if (is_tcp)
+            {
+                int no_flags = !r->tcp.do_urg && !r->tcp.do_ack && !r->tcp.do_rst &&
+                               !r->tcp.do_psh && !r->tcp.do_syn && !r->tcp.do_fin &&
+                               !r->tcp.do_ece && !r->tcp.do_cwr;
+                proto_all = !r->tcp.enabled ||
+                            (no_flags && !r->tcp.do_sport_min && !r->tcp.do_sport_max &&
+                             (!r->tcp.do_dport_min || r->tcp.dport_min == 0) &&
+                             (!r->tcp.do_dport_max || r->tcp.dport_max == 65535));
+            }
+            else
+            {
+                proto_all = !r->udp.enabled ||
+                            (!r->udp.do_sport_min && !r->udp.do_sport_max &&
+                             (!r->udp.do_dport_min || r->udp.dport_min == 0) &&
+                             (!r->udp.do_dport_max || r->udp.dport_max == 65535));
+            }
+            if (common_uncond && proto_all)
             {
                 if (fam[0] && !r->ip.do_src_ip && !r->ip.do_dst_ip)
                     has_catchall_drop[0] = 1;
@@ -759,16 +774,42 @@ void build_udp_service_ports(const filter_t *rules, u32 count, udp_service_ports
             continue;
         }
 
-        // ALLOW rule applicable to UDP (either explicit UDP or protocol-agnostic L4).
-        int wide_ports = !r->udp.enabled || (!r->udp.do_dport_min && !r->udp.do_dport_max);
-        u32 lo = (r->udp.enabled && r->udp.do_dport_min) ? r->udp.dport_min : 0;
-        u32 hi = (r->udp.enabled && r->udp.do_dport_max) ? r->udp.dport_max : 65535;
-        if (lo > hi) continue;
+        // ALLOW rule applicable to this protocol (explicit protocol or protocol-agnostic L4).
+        int has_dport = is_tcp ? (r->tcp.enabled && (r->tcp.do_dport_min || r->tcp.do_dport_max))
+                               : (r->udp.enabled && (r->udp.do_dport_min || r->udp.do_dport_max));
+        u32 lo = 0, hi = 65535;
+        if (has_dport)
+        {
+            if (is_tcp)
+            {
+                lo = r->tcp.do_dport_min ? r->tcp.dport_min : 0;
+                hi = r->tcp.do_dport_max ? r->tcp.dport_max : 65535;
+            }
+            else
+            {
+                lo = r->udp.do_dport_min ? r->udp.dport_min : 0;
+                hi = r->udp.do_dport_max ? r->udp.dport_max : 65535;
+            }
+            if (lo > hi) continue;
+        }
 
         for (int f = 0; f < 2; f++)
         {
             if (!fam[f] || has_catchall_drop[f]) continue;
-            if (wide_ports || (lo == 0 && hi == 65535))
+            if (!has_dport)
+            {
+                // A source-scoped admin/management ALLOW (e.g. src_ip = 1.2.3.4/32 without dport)
+                // does not open all ports to the internet; only unscoped wide ALLOWs exclude all ports.
+                int has_src_scope = (f == 0) ? (r->ip.do_src_ip && r->ip.src_cidr > 0)
+#ifdef ENABLE_IPV6
+                                             : (r->ip.do_src_ip6 && r->ip.src_ip6_cidr > 0);
+#else
+                                             : 0;
+#endif
+                if (!has_src_scope)
+                    memset(out->word[f], 0xFF, sizeof(out->word[f]));
+            }
+            else if (lo == 0 && hi == 65535)
             {
                 memset(out->word[f], 0xFF, sizeof(out->word[f]));
             }
@@ -780,8 +821,8 @@ void build_udp_service_ports(const filter_t *rules, u32 count, udp_service_ports
         }
     }
 
-    // Without a catch-all UDP DROP in a family, default PASS accepts unsolicited
-    // UDP on any port; conservatively exclude all ports in that family from TX bypass.
+    // Without a catch-all DROP in a family, default PASS accepts unsolicited
+    // traffic on any port; conservatively exclude all ports in that family.
     for (int f = 0; f < 2; f++)
     {
 #ifndef ENABLE_IPV6
@@ -792,14 +833,24 @@ void build_udp_service_ports(const filter_t *rules, u32 count, udp_service_ports
     }
 }
 
-int stage_filters_ex(int map_filters, int map_policy, int map_udp_svc, config__t *cfg, int prune_dead, filter_update_t *update)
+void build_service_ports(const filter_t *rules, u32 count, service_ports_t *udp_out, service_ports_t *tcp_out)
+{
+    if (udp_out) build_proto_service_ports(rules, count, 0, udp_out);
+    if (tcp_out) build_proto_service_ports(rules, count, 1, tcp_out);
+}
+
+void build_udp_service_ports(const filter_t *rules, u32 count, udp_service_ports_t *out)
+{
+    build_service_ports(rules, count, out, NULL);
+}
+
+int stage_filters_ex(int map_filters, int map_policy, int map_svc, config__t *cfg, int prune_dead, filter_update_t *update)
 {
     u32 zero = 0, generation;
     if (bpf_map_lookup_elem(map_policy, &zero, &generation) != 0) return -1;
     *update = (filter_update_t){.generation = generation};
     filter_t *next = calloc(MAX_FILTERS, sizeof(*next));
-    udp_service_ports_t *svc = NULL;
-    udp_service_ports_t *live_svc = NULL;
+    service_ports_t *udp_svc = NULL, *tcp_svc = NULL, *live_svc = NULL;
     if (!next) return -1;
     int ret = -1;
     u32 count = 0;
@@ -832,12 +883,13 @@ int stage_filters_ex(int map_filters, int map_policy, int map_udp_svc, config__t
     u32 rule_count = count;
     if (count < MAX_FILTERS) memset(&next[count++], 0, sizeof(*next));
 
-    if (map_udp_svc >= 0)
+    if (map_svc >= 0)
     {
-        svc = calloc(1, sizeof(*svc));
+        udp_svc = calloc(1, sizeof(*udp_svc));
+        tcp_svc = calloc(1, sizeof(*tcp_svc));
         live_svc = calloc(1, sizeof(*live_svc));
-        if (!svc || !live_svc) goto done;
-        build_udp_service_ports(next, rule_count, svc);
+        if (!udp_svc || !tcp_svc || !live_svc) goto done;
+        build_service_ports(next, rule_count, udp_svc, tcp_svc);
     }
 
     u32 active_bank = generation & 1;
@@ -849,10 +901,14 @@ int stage_filters_ex(int map_filters, int map_policy, int map_udp_svc, config__t
         if (bpf_map_lookup_elem(map_filters, &slot, &live) != 0) goto done;
         if (memcmp(&live, &next[i], sizeof(live)) != 0) goto stage;
     }
-    if (map_udp_svc >= 0)
+    if (map_svc >= 0)
     {
-        if (bpf_map_lookup_elem(map_udp_svc, &active_bank, live_svc) != 0) goto done;
-        if (memcmp(live_svc, svc, sizeof(*svc)) != 0) goto stage;
+        u32 udp_slot = active_bank;
+        u32 tcp_slot = 2U | active_bank;
+        if (bpf_map_lookup_elem(map_svc, &udp_slot, live_svc) != 0) goto done;
+        if (memcmp(live_svc, udp_svc, sizeof(*udp_svc)) != 0) goto stage;
+        if (bpf_map_lookup_elem(map_svc, &tcp_slot, live_svc) != 0) goto done;
+        if (memcmp(live_svc, tcp_svc, sizeof(*tcp_svc)) != 0) goto stage;
     }
     ret = 0; // Log, stats and other unrelated edits must not evict healthy caches.
     goto done;
@@ -865,15 +921,19 @@ stage:
         u32 slot = next_bank * MAX_FILTERS + i;
         if (bpf_map_update_elem(map_filters, &slot, &next[i], BPF_ANY) != 0) goto done;
     }
-    if (map_udp_svc >= 0)
+    if (map_svc >= 0)
     {
-        if (bpf_map_update_elem(map_udp_svc, &next_bank, svc, BPF_ANY) != 0) goto done;
+        u32 udp_slot = next_bank;
+        u32 tcp_slot = 2U | next_bank;
+        if (bpf_map_update_elem(map_svc, &udp_slot, udp_svc, BPF_ANY) != 0) goto done;
+        if (bpf_map_update_elem(map_svc, &tcp_slot, tcp_svc, BPF_ANY) != 0) goto done;
     }
     update->changed = 1;
     ret = 0;
 done:
     free(live_svc);
-    free(svc);
+    free(tcp_svc);
+    free(udp_svc);
     free(next);
     return ret;
 }
@@ -1013,12 +1073,12 @@ int publish_cli_filters_impl(const char *cfg_file, int save, config__t *cfg,
         fprintf(stderr, "Failed to open pinned filter table or policy selector.\n");
         goto out;
     }
-#if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
+#ifdef ENABLE_OUTBOUND_BYPASS
     errno = 0;
-    udp_svc = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_udp_service_ports");
+    udp_svc = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_service_ports");
     if (udp_svc < 0 && errno && errno != ENOENT)
     {
-        fprintf(stderr, "Failed to open pinned map_udp_service_ports: %s.\n", strerror(errno));
+        fprintf(stderr, "Failed to open pinned map_service_ports: %s.\n", strerror(errno));
         goto out;
     }
 #endif
@@ -1173,10 +1233,10 @@ int get_map_fd_pin_capacity(const char *pin_dir, const char *map_name, u32 *capa
         u32 value = IS_PEER_PIN(map_name, abuse) ? sizeof(abuse_state_t) : sizeof(port_scan_state_t);
         if (info.type != BPF_MAP_TYPE_LRU_HASH || info.key_size != key || info.value_size != value) goto invalid;
     }
-    else if (!strcmp(map_name, "map_udp_service_ports"))
+    else if (!strcmp(map_name, "map_service_ports"))
     {
         if (info.type != BPF_MAP_TYPE_ARRAY || info.key_size != sizeof(u32) ||
-            info.value_size != sizeof(udp_service_ports_t) || info.max_entries != 2) goto invalid;
+            info.value_size != sizeof(service_ports_t) || info.max_entries != 4) goto invalid;
     }
     else if (!strcmp(map_name, "map_outbound_udp_peer"))
     {
