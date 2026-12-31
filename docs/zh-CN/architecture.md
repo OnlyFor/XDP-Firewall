@@ -158,7 +158,7 @@ Stage 4 先执行单源 ICMP 限额（20 PPS），再分别检查回显与错误
 
 * **双银行双栈服务端口位图（`map_service_ports`）**：Loader / CLI 在规则剪枝后自动生成 4 槽位 16 KiB 位图（槽 `0..1` 为 UDP 银行 0/1，槽 `2..3` 为 TCP 银行 0/1），随 `map_policy` generation 原子切换。显式允许入站的服务端口、无源限制的宽泛 ALLOW、以及缺少兜底 DROP（默认 PASS）的地址族均保守排除；带 `src_ip`/`src_ip6` 限定的管理员白名单不污染全端口位图。
 * **出站 TCP**：Fast Path A 对纯 SYN 零查表短路，对已开放的 TCP 服务端口通过 `map_service_ports` 短路；其余全端口查询内核 socket（`SYN_SENT` / `ESTABLISHED` / `TIME_WAIT` 等）。Stage 5 仅对无 `ACK` 标志的报文检查 `TCP_JUNK_PORTS`（避免高位出站回包误杀），并拦截 `< 1024`（53 除外）的 `SYN+ACK`；非特权端口的 `SYN+ACK` 在 Fast Path A 由内核 socket 精确校验。无 socket 的未命中结果通过 `l4_meta` 传给 Stage 7.5B 避免重复 `bpf_skc_lookup_tcp()`。
-* **未连接出站 UDP（`[unconn]`）**：由 `cgroup_skb/egress`（`xdpfw_udp_tx`，挂载并 pin 于 `/sys/fs/cgroup`）记录 `BPF_TCP_CLOSE` 精确四元组至共享 LRU `map_outbound_udp_peer`（容量随 `MEM_TIER` 分档，默认 TTL `30s`、半 TTL 惰性续期），有意不授予 IP 护盾。由于 XDP RX 侧对 TCP 与 UDP 统一执行当前银行的 `map_service_ports[gen & 1]` 校验，无关的 CLI 改规则或热重载不会导致活跃 UDP/QUIC 流瞬间失效，同时新开放的 UDP 服务端口会立即生效排除。XDP RX 侧命中后可选复用 `map_flow_stats`/`map_flow6_stats` 检查 `OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS/BPS`（默认 `10k PPS / 100 Mbps`，全 `0` 关闭），超限返回 `DROP_UDP_UNCONN_SOFT`（只丢不封）；未命中时同样复用已查过的 UDP socket 状态避免重复 `bpf_sk_lookup_udp()`。
+* **未连接出站 UDP（`[unconn]`）**：由 `cgroup_skb/egress`（`xdpfw_udp_tx`，挂载并 pin 于 `/sys/fs/cgroup`）记录 `BPF_TCP_CLOSE` 精确四元组至共享 LRU `map_outbound_udp_peer`（容量随 `MEM_TIER` 分档，默认 TTL `30s`、半 TTL 惰性续期，跳过回环与组播/广播地址），有意不授予 IP 护盾。由于 XDP RX 侧对 TCP 与 UDP 统一执行当前银行的 `map_service_ports[gen & 1]` 校验，无关的 CLI 改规则或热重载不会导致活跃 UDP/QUIC 流瞬间失效，同时新开放的 UDP 服务端口会立即生效排除。XDP RX 侧命中后由 `handle_outbound_udp_unconn()` 可选复用 `map_flow_stats`/`map_flow6_stats` 检查 `OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS/BPS`（默认 `10k PPS / 100 Mbps`，全 `0` 关闭），超限返回 `DROP_UDP_UNCONN_SOFT`（只丢不封）；未命中时同样复用已查过的 UDP socket 状态避免重复 `bpf_sk_lookup_udp()`。
 * **降级与边界**：无 cgroup v2 时 `map_udp_egress_active` 保持 `0`，自动关闭未连接 UDP 旁路并回落至普通规则。NAT 改写四元组、非 host netns 容器或无 cgroup 归属的纯内核态发包不建立记录；socket 关闭后 30s TTL 内同地址同端口重绑属于已知时间窗口边界。
 
 ## 封禁生命周期、异常积分与统计口径
@@ -174,7 +174,7 @@ Stage 4 先执行单源 ICMP 限额（20 PPS），再分别检查回显与错误
 * **重试保留原护盾等级**：达到阈值时会记录触发事件的护盾等级，后续异常入口或 Stage 7.5A 统一待封排空均不能扩大原有封禁权限；写封禁失败时保留积分与原始等级，退分使积分回落至阈值以下后，下次重新达标再按新事件确定等级（内部位布局见[调用链与热点说明](hotspot_callchains.md)）。
 * **热切换 `abuse_profile`**：保留已有封禁。收紧阈值（如 `balanced` → `strict`）时，loader 会在规则提交成功后、下发新阈值前清空 `map_abuse`/`map_abuse6` 中的待结算积分与冷却状态（保留 `ban_hist` 阶梯历史，仅无历史时删除条目），避免存量低分来源瞬间被误封；若任一表清理失败或未遍历完整，则中止重载并回滚策略 Map（已清积分不回退）。保持或放宽阈值时则保留存量积分与旧窗口（如 `strict` → `relaxed` 沿用 120s 窗口）。
 * **共享阶梯历史（`ban_hist`）**：启用 `ENABLE_ABUSE_STRIKES` 时，`abuse_profile` 同步联动 `PORT_SCAN` 与开启封禁的 `JUNK` 基础时长，并驱动同地址族内按源共享的自动封禁阶梯递增（各自动封禁原因保留各自基础时长，静默衰减按 10 分钟刻度自上次封禁到期惰性结算）。Stage 7 显式 `FILTER_DROP` 保持自定义 `block_time`，不参与阶梯递增。
-* **IPv6 `/64` 前缀聚合**：默认开启 `ENABLE_IPV6_PREFIX64_TRACKING` 后，`map_abuse6`、`map_port_scan6`、`map_syn_rl6` 与 `map_icmp_rl6` 按 `/64` 前缀聚合，防止轮换后缀重置积分或绕过限速；相应地，同 `/64` 内不同地址共享异常积分、保存的护盾等级、冷却、退分与阶梯历史，而 `map_block6` 与护盾保持 `/128`（注释该宏可整体回退至 `/128`）。
+* **IPv6 `/64` 前缀聚合**：默认开启 `ENABLE_IPV6_PREFIX64_TRACKING` 后，`map_abuse6`、`map_port_scan6`、`map_syn_rl6` 与 `map_icmp_rl6` 按 `/64` 前缀聚合，防止轮换后缀重置积分或绕过限速；相应地，同 `/64` 内不同地址共享异常积分、保存的护盾等级、冷却、退分、阶梯历史，以及由单个 `/128` 触发的显式白名单空连退分或护盾扫描清零，而 `map_block6` 与护盾保持 `/128`（注释该宏可整体回退至 `/128`）。
 
 | 事件 | 积分 | 阶梯历史（`ban_hist`） |
 |---|---|---|

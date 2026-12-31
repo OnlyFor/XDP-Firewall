@@ -4,11 +4,11 @@
 
 单包判决见[报文流转图](packet_flow.md)。本文从共享函数沿调用方反查到 [prog.c](../../src/xdp/prog.c)。例如 `install_auto_block ← ban_source4 ← block_src4_with_log ← abuse_ban4 ← abuse_drop` 与 `install_auto_block ← ban_source4 ← handle_filter_drop` 共用写表函数，日志约定却不同。
 
-在 [xdp](../../src/xdp/) 与 [common](../../src/common/) 中共有 **195 个不同函数名**（按书写位置统计直接调用、宏体调用与 `bpf_loop` 回调引用，包含互斥与未启用分支，排除注释、声明、定义、外部函数及宏展开副本，并将两套读写原语实现按同名合并）。本文把源码引用至少三处的函数称为热点，实际运行时频率需另行实测。
+在 [xdp](../../src/xdp/) 与 [common](../../src/common/) 中共有 **192 个不同函数名**（按书写位置统计直接调用、宏体调用与 `bpf_loop` 回调引用，包含互斥与未启用分支，排除注释、声明、定义、外部函数及宏展开副本，并将两套读写原语实现按同名合并）。本文把源码引用至少三处的函数称为热点，实际运行时频率需另行实测。
 
 | 引用次数 | ≥3 | 2 | 1 | 0 |
 |---|---:|---:|---:|---:|
-| 函数数 | 44 | 61 | 80 | 10 |
+| 函数数 | 43 | 60 | 79 | 10 |
 
 这一分布反映的是 BPF 数据面的工程分层，而不是随手拆分或死代码堆积：
 
@@ -67,7 +67,7 @@ CLI 临时网段（完整事务）→ edit_pinned_range → pinned_ranges  │
 |---|---:|---:|---:|---|
 | `prefilter.h` · `prefilter_tcp_junk` / `prefilter_udp_junk` | 3 | 0 | 1 (`IN`) | 保留 SYN 选项或载荷、QUIC、WG 原丢弃原因 |
 | `stage7.h` · `check_allow_guards`（排空待封） | 0 | 0 | 2 (`ALL`) | Mode 2 允许进入排空，但最终重试仍受已保存的达标护盾等级约束 |
-| `stage7.h` · `check_allow_guards`（孤儿 TCP） | 2 | 0 | 1 (`IN`) | 非临时端口孤儿包记 `DROP_TCP_NO_SOCK` |
+| `stage7.h` · `check_allow_guards`（孤儿 TCP） | 2 | 0 | 1 (`IN`) | 孤儿包记 `DROP_TCP_NO_SOCK` |
 | `stage7.h` · `check_allow_guards`（监听 SYN） | 2 | 1 | 0 (`DEF`) | 监听端口 SYN 继续放行，不缓存 |
 
 * **位打包积分与滑动窗口**：`abuse_strike_update` 在单个 64 位 `tally` 中依次存放总分（位 0–15）、待退半连接分（16–31）、待退空连分（32–47）与最近一次正权重事件的封禁标志（48–55，56–63 保留），正权重计分与标志共用单次 CAS；退分均保留高位标志（总分为 0 时 `tally` 未必整体为零），已达标重试不覆盖原等级。窗口内新增有效正权重且仍低于阈值、剩余不足半窗时，通过独立 CAS 将 `expire` 延至 `now + window / 2`（零权重排空、冷却拒绝、退分与已达标重试均不延期）。
@@ -161,7 +161,7 @@ CLI 临时网段（完整事务）→ edit_pinned_range → pinned_ranges  │
 
 #### 编译器屏障（`barrier_var`）与生命周期控制
 
-在 `ENABLE_FILTERS` 内，Stage 7 在规则循环外部为 `l4_meta` 与 `rule.bank` 放置了六处 `barrier_var()` 源码位置（另加上入口处受 `ENABLE_ALLOW_CACHE || ENABLE_OUTBOUND_BYPASS` 控制的 `tcph`/`udph` 两处指针屏障，Stage 7 全部源码位置共 8 处；在其余功能保持默认开启时，按互斥循环条件编译后单一构建在默认 `USE_BPF_FOR` 下保留 6 处、`bpf_loop`［`ENABLE_FILTERS && USE_NEW_LOOP && !USE_BPF_FOR`］下保留 7 处、普通有限循环下保留 5 处；`src/xdp/` 全部源码位置共 17 处：主入口前置处理 4 处、`prefilter.h` 2 处、Stage 7 主流程 8 处、`block.h` 3 处——其中 2 处位于共享自动封禁慢路径，另 1 处为受 `ENABLE_ABUSE_STRIKES` 控制的 `abuse_strike_update()` 计分 CAS 循环前的 `barrier_var(old)`）。`barrier_var()` 纯属编译器层面约束——不提供 CPU 内存序、互斥或原子性保证，且均位于规则循环外部，不产生逐规则屏障开销：
+在 `ENABLE_FILTERS` 内，Stage 7 在规则循环外部为 `l4_meta`（含 Fast Path A 将 `sock_state` 写入 `l4_meta` 后的两处）与 `rule.bank` 放置了八处 `barrier_var()` 源码位置（另加上入口处受 `ENABLE_ALLOW_CACHE || ENABLE_OUTBOUND_BYPASS` 控制的 `tcph`/`udph` 两处指针屏障，Stage 7 全部源码位置共 10 处；`src/xdp/` 全部源码位置共 19 处：主入口前置处理 4 处、`prefilter.h` 2 处、Stage 7 主流程 10 处、`block.h` 3 处——其中 2 处位于共享自动封禁慢路径，另 1 处为受 `ENABLE_ABUSE_STRIKES` 控制的 `abuse_strike_update()` 计分 CAS 循环前的 `barrier_var(old)`）。`barrier_var()` 纯属编译器层面约束——不提供 CPU 内存序、互斥或原子性保证，且均位于规则循环外部，不产生逐规则屏障开销：
 
 | 位置 | 对象 | 目的 |
 |---|---|---|

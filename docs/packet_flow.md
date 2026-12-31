@@ -455,7 +455,7 @@ An explicit source ALLOW attempts to refund pending empty-close points, retires 
 
 [prog.c](../src/xdp/prog.c) · [stage7.h](../src/xdp/utils/stage7.h) · [inbound.h](../src/xdp/utils/inbound.h)
 
-Only an `ESTABLISHED` TCP ACK without SYN/RST/FIN returns immediately in `NORMAL` mode here. A pure SYN to a `LISTEN` socket is classified as `LISTEN_SYN`; a non-FIN ACK without SYN/RST can validate a SYN cookie on IPv4 (IHL 5) or IPv6; and remaining non-SYN/RST ACKs on `LISTEN` sockets (including FIN+ACKs, which cannot validate a cookie) compete alongside socketless packets for the global orphan ACK budget (admitting packet 100 and rejecting packet 101 per window). Socketless pure SYNs remain eligible for closed-port PASS, port-scan tracking here includes ephemeral pure SYNs, half-SYN scoring requires a positive rule TTL within cache caps plus active `sock_ops` refunds, and other matched non-`LISTEN` states continue in `PASS_ONLY` mode.
+Only an `ESTABLISHED` TCP ACK without SYN/RST/FIN returns immediately in `NORMAL` mode here. A pure SYN to a `LISTEN` socket is classified as `LISTEN_SYN`; a non-FIN ACK without SYN/RST can validate a SYN cookie on IPv4 (IHL 5) or IPv6; and remaining non-SYN/RST ACKs on `LISTEN` sockets (including FIN+ACKs, which cannot validate a cookie) compete alongside socketless packets for the global orphan ACK budget (admitting packet 100 and rejecting packet 101 per window). Socketless pure SYNs remain eligible for closed-port PASS, closed-port scan tracking applies across all ports, half-SYN scoring requires a positive rule TTL within cache caps plus active `sock_ops` refunds, and other matched non-`LISTEN` states continue in `PASS_ONLY` mode.
 
 ```text
 [Stage 7.5B: check_allow_guards()] if (has_l4_ports)

@@ -306,7 +306,7 @@ Recorded rule hits (partial, generation and slot may repeat after restart)
 | 原因码名称 | 含义 |
 |---|---|
 | `FILTER_DROP` | 命中 Stage 7 动态 `action = 0` 规则丢弃（附 `[#i:N]` 分规则明细）。 |
-| `FILTER_SHIELDED` | Stage 7 `block_time > 0` 规则在出站临时端口上命中带出站护盾的源（仅丢包不封禁）。 |
+| `FILTER_SHIELDED` | Stage 7 `block_time > 0` 规则在非服务端口（`!is_service_port_bank`）上命中带出站护盾的源（仅丢包不封禁）。 |
 | `FILTER_BLOCK_FAILED` | Stage 7 DROP 规则尝试写入封禁失败（写锁忙或表满）。 |
 | `PORT_SCAN` / `PORT_SCAN_FAILED` | 跨协议 `PORT_SCAN` 升级封禁；`PORT_SCAN_FAILED` 不仅统计封禁写入失败，也涵盖 250 ms 退避期内（当前扫描窗口有效时）再次命中的丢包及并发达阈值竞态，未必每次都重新执行写表。按单判决守恒口径，触发封禁的最后一包计入此处而非单规则 `FILTER_DROP`。 |
 | `ABUSE_STRIKE` / `ABUSE_STRIKE_FAILED` | 综合 `map_abuse` 异常积分升级封禁（自动封禁日志记录实际阶梯时长与真实积分，不含内部重试标志）。达标后因护盾复核被拒绝的重试会交回原判决且**不计入** `ABUSE_STRIKE_FAILED`；封禁写入失败、约 250 ms 退避期内再次命中的丢包及并发达标竞态均计入此处——它统计的是丢包数，而非 Map 写入失败次数。 |

@@ -455,7 +455,7 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 
 [prog.c](../../src/xdp/prog.c) · [stage7.h](../../src/xdp/utils/stage7.h) · [inbound.h](../../src/xdp/utils/inbound.h)
 
-此处仅当报文命中 `ESTABLISHED` TCP socket 且为不带 SYN/RST/FIN 的 ACK 时，才保持 `NORMAL` 模式提前返回；`LISTEN` 端口上的纯 SYN 归为 `LISTEN_SYN`，不带 FIN/SYN/RST 的 ACK 在 IPv4（IHL=5）或 IPv6 下可校验 SYN Cookie，其余无 SYN/RST 的 `LISTEN` 端口 ACK（含可消耗孤儿预算但不能校验 Cookie 的 FIN+ACK）则与无 socket 的同类包共用全局孤儿预算（同一窗口允许第 100 包通过、第 101 包超限）。无 socket 的纯 SYN 仍可按关闭端口放行，且端口扫描计数在此包含临时端口上的纯 SYN；半连接计分则要求规则缓存时长为正、未超缓存限速且 `sock_ops` 退分已激活。其余已匹配的非 `LISTEN` 状态均以 `PASS_ONLY` 继续向下执行。
+此处仅当报文命中 `ESTABLISHED` TCP socket 且为不带 SYN/RST/FIN 的 ACK 时，才保持 `NORMAL` 模式提前返回；`LISTEN` 端口上的纯 SYN 归为 `LISTEN_SYN`，不带 FIN/SYN/RST 的 ACK 在 IPv4（IHL=5）或 IPv6 下可校验 SYN Cookie，其余无 SYN/RST 的 `LISTEN` 端口 ACK（含可消耗孤儿预算但不能校验 Cookie 的 FIN+ACK）则与无 socket 的同类包共用全局孤儿预算（同一窗口允许第 100 包通过、第 101 包超限）。无 socket 的纯 SYN 仍可按关闭端口放行，关闭端口扫描计数覆盖全端口；半连接计分则要求规则缓存时长为正、未超缓存限速且 `sock_ops` 退分已激活。其余已匹配的非 `LISTEN` 状态均以 `PASS_ONLY` 继续向下执行。
 
 ```text
 [Stage 7.5B: check_allow_guards()] if (has_l4_ports)

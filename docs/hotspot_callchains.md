@@ -4,11 +4,11 @@
 
 Use [packet flow](packet_flow.md) to follow one verdict. Here, start at a shared callee and trace each caller back to [prog.c](../src/xdp/prog.c). For example, `install_auto_block ← ban_source4 ← block_src4_with_log ← abuse_ban4 ← abuse_drop` and `install_auto_block ← ban_source4 ← handle_filter_drop` share a writer but have different logging contracts.
 
-There are **195 distinct function names** under [xdp](../src/xdp/) and [common](../src/common/). Count each direct call, macro-body call and `bpf_loop` callback reference once at its spelling, including mutually exclusive and disabled branches. Exclude comments, declarations, definitions, external helpers and macro expansion copies. Merge the two implementations of each acquire/release wrapper. “Hot” means at least three source references. Runtime frequency requires measurement.
+There are **192 distinct function names** under [xdp](../src/xdp/) and [common](../src/common/). Count each direct call, macro-body call and `bpf_loop` callback reference once at its spelling, including mutually exclusive and disabled branches. Exclude comments, declarations, definitions, external helpers and macro expansion copies. Merge the two implementations of each acquire/release wrapper. “Hot” means at least three source references. Runtime frequency requires measurement.
 
 | References | ≥3 | 2 | 1 | 0 |
 |---|---:|---:|---:|---:|
-| Functions | 44 | 61 | 80 | 10 |
+| Functions | 43 | 60 | 79 | 10 |
 
 Why the distribution looks like this:
 
@@ -67,7 +67,7 @@ The six `abuse_drop` sites pass host-order ports. `weight_and_kind` packs weight
 |---|---:|---:|---:|---|
 | `prefilter.h` · `prefilter_tcp_junk` / `prefilter_udp_junk` | 3 | 0 | 1 (`IN`) | Keep original SYN option/data, QUIC or WG drop |
 | `stage7.h` · `check_allow_guards` (pending ban) | 0 | 0 | 2 (`ALL`) | Mode 2 admits drain entry; retries still obey the saved threshold-reaching shield flags |
-| `stage7.h` · `check_allow_guards` (orphan TCP) | 2 | 0 | 1 (`IN`) | Drop non-ephemeral orphan as `DROP_TCP_NO_SOCK` |
+| `stage7.h` · `check_allow_guards` (orphan TCP) | 2 | 0 | 1 (`IN`) | Drop orphan as `DROP_TCP_NO_SOCK` |
 | `stage7.h` · `check_allow_guards` (listening SYN) | 2 | 1 | 0 (`DEF`) | Continue with a listening SYN, no cache |
 
 * **Bit-packed score & sliding expiry**: `abuse_strike_update` packs total (bits 0–15), pending SYN (16–31), pending empty (32–47), and the last positive event's ban flags (48–55; 56–63 reserved) into one 64-bit `tally`, updated via a single CAS alongside positive strikes. Refunds preserve the high flag bits (so `tally` need not be zero when total points hit 0), and saturated retries never overwrite saved flags. On an in-window positive strike still below threshold with less than half a window left, an independent CAS slides `expire` to `now + window / 2` (zero-weight drains, cooldown rejections, refunds, and saturated retries never open or slide it).
@@ -161,7 +161,7 @@ Bounded CAS attempts can finish without updating under contention. The two `xdp_
 
 #### Compiler barriers (`barrier_var`) and live-range control
 
-Within `ENABLE_FILTERS`, Stage 7 contains six `barrier_var()` source sites outside the rule loop for `l4_meta` and `rule.bank` (plus two entry pointer barriers on `tcph` and `udph` under `ENABLE_ALLOW_CACHE || ENABLE_OUTBOUND_BYPASS`, for 8 Stage 7 source sites total; with other features at defaults, mutually exclusive loop preprocessing retains 6 sites under default `USE_BPF_FOR`, 7 under `bpf_loop` [`ENABLE_FILTERS && USE_NEW_LOOP && !USE_BPF_FOR`], or 5 under plain bounded loops; `src/xdp/` has 17 source sites total: 4 pre-Stage 7 in `prog.c`, 2 in `prefilter.h`, 8 in Stage 7, and 3 in `block.h`—2 in the shared auto-ban slow path plus `barrier_var(old)` before the scoring CAS loop in `abuse_strike_update()` under `ENABLE_ABUSE_STRIKES`). `barrier_var()` is purely a compiler-level constraint—it provides no CPU memory ordering, mutual exclusion, or atomicity, and sits outside the rule loop so it adds no per-rule work:
+Within `ENABLE_FILTERS`, Stage 7 contains eight `barrier_var()` source sites outside the rule loop for `l4_meta` (including two sites in Fast Path A packing `sock_state` into `l4_meta`) and `rule.bank` (plus two entry pointer barriers on `tcph` and `udph` under `ENABLE_ALLOW_CACHE || ENABLE_OUTBOUND_BYPASS`, for 10 Stage 7 source sites total; `src/xdp/` has 19 source sites total: 4 pre-Stage 7 in `prog.c`, 2 in `prefilter.h`, 10 in Stage 7, and 3 in `block.h`—2 in the shared auto-ban slow path plus `barrier_var(old)` before the scoring CAS loop in `abuse_strike_update()` under `ENABLE_ABUSE_STRIKES`). `barrier_var()` is purely a compiler-level constraint—it provides no CPU memory ordering, mutual exclusion, or atomicity, and sits outside the rule loop so it adds no per-rule work:
 
 | Site | Variable | Purpose |
 |---|---|---|

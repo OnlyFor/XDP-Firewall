@@ -9,7 +9,7 @@ verbose = 2;
 log_file = "/var/log/xdpfw.log";
 
 # Replace with actual NIC name(s), e.g. interface = ("ens18", "ens19"); (changing requires restart).
-# Run `make check-host` before startup to verify ephemeral ports and TCP sysctls.
+# Run `make check-host` before startup to verify kernel/BTF, bpffs/cgroup2fs, and XDP/BPF support.
 # 替换为实际网卡名（多网卡示例：interface = ("ens18", "ens19");，修改需重启）；启动前请先运行 make check-host。
 interface = "ens18";
 
