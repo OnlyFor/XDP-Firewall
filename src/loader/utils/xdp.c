@@ -1131,7 +1131,7 @@ int publish_cli_filters_impl(const char *cfg_file, int save, config__t *cfg,
 
     int filters = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_filters");
     int policy = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_policy");
-    int udp_svc = -1;
+    int svc_fd = -1;
     int trusted[2] = {-1, -1};
     trust_update_t trust = {0};
     filter_update_t update;
@@ -1141,15 +1141,18 @@ int publish_cli_filters_impl(const char *cfg_file, int save, config__t *cfg,
         fprintf(stderr, "Failed to open pinned filter table or policy selector.\n");
         goto out;
     }
+    // The selector publishes both rule and service-port banks together.
+    svc_fd = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_service_ports");
 #ifdef ENABLE_OUTBOUND_BYPASS
-    errno = 0;
-    udp_svc = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_service_ports");
-    if (udp_svc < 0 && errno && errno != ENOENT)
+    if (svc_fd < 0)
+#else
+    if (svc_fd >= 0 || errno != ENOENT)
+#endif
     {
-        fprintf(stderr, "Failed to open pinned map_service_ports: %s.\n", strerror(errno));
+        fprintf(stderr, "Incompatible service-port map: %s. Check loader and CLI builds.\n",
+                svc_fd < 0 ? strerror(errno) : "unexpected map_service_ports");
         goto out;
     }
-#endif
     for (int v6 = 0; v6 < 2; v6++)
     {
 #ifndef ENABLE_IPV6
@@ -1163,7 +1166,7 @@ int publish_cli_filters_impl(const char *cfg_file, int save, config__t *cfg,
             goto out;
         }
     }
-    if (stage_filters_ex(filters, policy, udp_svc, cfg, 1, &update))
+    if (stage_filters_ex(filters, policy, svc_fd, cfg, 1, &update))
     {
         fprintf(stderr, "Failed to stage the new filter table.\n");
         goto out;
@@ -1221,7 +1224,7 @@ out:
     else if (!update.changed) printf("Live filters unchanged (generation %u).\n", update.generation);
     for (int i = 0; i < 2; i++)
         if (trusted[i] >= 0) close(trusted[i]);
-    if (udp_svc >= 0) close(udp_svc);
+    if (svc_fd >= 0) close(svc_fd);
     if (filters >= 0) close(filters);
     if (policy >= 0) close(policy);
     return ret;

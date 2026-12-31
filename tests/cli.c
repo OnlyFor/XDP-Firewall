@@ -11,6 +11,8 @@ static int writes, expect_block, fail_block, fail_guard_release, expect_v6;
 static unsigned char blocked_ip[16];
 static int udp_cleared, fail_udp, missing_udp;
 static int live, policy_fd, filters_fd, range_fd = -1, full, swept;
+static int svc_fd = -1, missing_svc, short_svc, svc_writes;
+static service_ports_t svc_staged[2];
 static int trusted_fd[2] = {-1, -1}, missing_trust = -1, wrong_capacity = -1;
 static int expect_range, range_full, range_expired;
 static filter_t staged[MAX_FILTERS];
@@ -25,7 +27,14 @@ int bpf_obj_get(const char *path)
     if (expect_range && !strcmp(name, "map_range_drop")) return range_fd = dup(STDIN_FILENO);
     if (!strcmp(name, "map_policy")) return policy_fd = dup(STDIN_FILENO);
     if (!strcmp(name, "map_filter_stats")) { errno = ENOENT; return -1; }
-    if (!strcmp(name, "map_service_ports")) { errno = ENOENT; return -1; }
+    if (!strcmp(name, "map_service_ports"))
+    {
+#ifdef ENABLE_OUTBOUND_BYPASS
+        if (!missing_svc) return svc_fd = dup(STDIN_FILENO);
+#endif
+        errno = ENOENT;
+        return -1;
+    }
     if (IS_PEER_PIN(name, trusted_ip))
     {
         int v6 = !strcmp(name, "map_trusted_ip6");
@@ -64,6 +73,12 @@ int bpf_map_lookup_elem(int fd, const void *key, void *value)
         }
         errno = ENOENT;
         return -1;
+    }
+    if (!expect_block && fd == svc_fd)
+    {
+        if (writes) memcpy(value, &svc_staged[*(const u32 *)key >> 1], sizeof(service_ports_t));
+        else memset(value, 0xff, sizeof(service_ports_t)); // empty rules default to PASS
+        return 0;
     }
     if (fd == policy_fd) { *(u32 *)value = 3 + writes; return 0; }
     if (fd == filters_fd)
@@ -112,12 +127,22 @@ int bpf_map_update_elem(int fd, const void *key, const void *value, u64 flags)
             return 0;
         }
         assert(!writes);
+        if (fd == svc_fd)
+        {
+            assert(*(const u32 *)key == (u32)svc_writes * 2);
+            assert(svc_writes < 2);
+            memcpy(&svc_staged[svc_writes++], value, sizeof(service_ports_t));
+            return 0;
+        }
         if (fd == filters_fd)
         {
             assert(*(const u32 *)key == staged_count && staged_count < MAX_FILTERS);
             memcpy(&staged[staged_count++], value, sizeof(filter_t));
             return 0;
         }
+#ifdef ENABLE_OUTBOUND_BYPASS
+        assert(svc_writes == 2);
+#endif
         assert(fd == policy_fd && !*(const u32 *)key && *(const u32 *)value == 4);
         assert(staged_count && staged[0].set);
         assert(staged_count == MAX_FILTERS || !staged[staged_count - 1].set);
@@ -197,6 +222,12 @@ int bpf_obj_get_info_by_fd(int fd, void *data, __u32 *len)
     {
         *(struct bpf_map_info *)data = (struct bpf_map_info){.type = BPF_MAP_TYPE_LPM_TRIE,
             .key_size = sizeof(lpm_trie_key_t), .value_size = 8, .max_entries = MAX_IP_RANGES};
+        return 0;
+    }
+    if (fd == svc_fd)
+    {
+        *(struct bpf_map_info *)data = (struct bpf_map_info){.type = BPF_MAP_TYPE_ARRAY, .key_size = 4,
+            .value_size = sizeof(service_ports_t), .max_entries = short_svc ? 2 : 4};
         return 0;
     }
     if (fd == trusted_fd[0] || fd == trusted_fd[1])
@@ -329,6 +360,14 @@ int main(void)
     CHECK(0, "-c", path, "-i", "2", "--action", "0", "--match-all");
     CHECK(0, "-c", path, "-i", "2", "--action", "0", "--match-all", "-s");
     CHECK(0, "-c", path, "--ephemeral", "-s", "--tcp", "1");
+#ifdef ENABLE_OUTBOUND_BYPASS
+    missing_svc = 1;
+    CHECK(0, "-c", path, "--tcp", "1", "--action", "0");
+    missing_svc = 0;
+    short_svc = 1;
+    CHECK(0, "-c", path, "--ephemeral", "--tcp", "1", "--action", "0");
+    short_svc = 0;
+#endif
     for (int v6 = 0; v6 < 2; v6++)
     {
 #ifndef ENABLE_IPV6
