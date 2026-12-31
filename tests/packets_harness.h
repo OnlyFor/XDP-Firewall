@@ -206,6 +206,7 @@ static void mock_reset_udp_peers(void)
 }
 static void mock_put_udp_peer4(u32 local_ip, u32 remote_ip, u16 local_port_be, u16 remote_port_be, u64 expiry, u32 gen)
 {
+    (void)gen;
     outbound_udp_key_t k = {0};
     k.local[0] = local_ip;
     k.remote[0] = remote_ip;
@@ -216,7 +217,7 @@ static void mock_put_udp_peer4(u32 local_ip, u32 remote_ip, u16 local_port_be, u
     {
         if (mock_udp_peers[i].used && memcmp(&mock_udp_peers[i].key, &k, sizeof(k)) == 0)
         {
-            mock_udp_peers[i].val = (outbound_udp_val_t){.expiry = expiry, .generation = gen};
+            mock_udp_peers[i].val = (outbound_udp_val_t){.expiry = expiry};
             return;
         }
     }
@@ -226,7 +227,7 @@ static void mock_put_udp_peer4(u32 local_ip, u32 remote_ip, u16 local_port_be, u
         {
             mock_udp_peers[i].used = 1;
             mock_udp_peers[i].key = k;
-            mock_udp_peers[i].val = (outbound_udp_val_t){.expiry = expiry, .generation = gen};
+            mock_udp_peers[i].val = (outbound_udp_val_t){.expiry = expiry};
             return;
         }
     }
@@ -235,6 +236,7 @@ static void mock_put_udp_peer4(u32 local_ip, u32 remote_ip, u16 local_port_be, u
 #ifdef ENABLE_IPV6
 static void mock_put_udp_peer6(const u128 *local_ip6, const u128 *remote_ip6, u16 local_port_be, u16 remote_port_be, u64 expiry, u32 gen)
 {
+    (void)gen;
     outbound_udp_key_t k = {0};
     memcpy(k.local, local_ip6, 16);
     memcpy(k.remote, remote_ip6, 16);
@@ -245,7 +247,7 @@ static void mock_put_udp_peer6(const u128 *local_ip6, const u128 *remote_ip6, u1
     {
         if (mock_udp_peers[i].used && memcmp(&mock_udp_peers[i].key, &k, sizeof(k)) == 0)
         {
-            mock_udp_peers[i].val = (outbound_udp_val_t){.expiry = expiry, .generation = gen};
+            mock_udp_peers[i].val = (outbound_udp_val_t){.expiry = expiry};
             return;
         }
     }
@@ -255,7 +257,7 @@ static void mock_put_udp_peer6(const u128 *local_ip6, const u128 *remote_ip6, u1
         {
             mock_udp_peers[i].used = 1;
             mock_udp_peers[i].key = k;
-            mock_udp_peers[i].val = (outbound_udp_val_t){.expiry = expiry, .generation = gen};
+            mock_udp_peers[i].val = (outbound_udp_val_t){.expiry = expiry};
             return;
         }
     }

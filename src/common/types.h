@@ -233,11 +233,9 @@ _Static_assert(sizeof(outbound_udp_key_t) == 40, "Keep outbound_udp_key_t size s
 typedef struct
 {
     u64 expiry;
-    u32 generation;
-    u32 _pad;
 } outbound_udp_val_t;
 
-_Static_assert(sizeof(outbound_udp_val_t) == 16, "Keep outbound_udp_val_t size stable");
+_Static_assert(sizeof(outbound_udp_val_t) == 8, "Keep outbound_udp_val_t size stable");
 
 // Only the shared inbound IP counters can carry a cross-CPU UDP token.
 // Per-CPU counters instead use a separate shared hash containing just the ID.

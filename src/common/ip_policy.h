@@ -47,6 +47,18 @@ static __always_inline int is_non_blockable_ipv6_msb(u8 b0)
     return b0 == 0 || b0 >= 0xfc;
 }
 
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+#define IPV6_LOOPBACK_WORD3 0x01000000U
+#else
+#define IPV6_LOOPBACK_WORD3 0x00000001U
+#endif
+
+// True when a 16-byte network-order IPv6 address is unspecified (::) or loopback (::1).
+static __always_inline int is_ipv6_unspec_or_loopback(const u32 a[4])
+{
+    return !(a[0] | a[1] | a[2]) && (a[3] == 0 || a[3] == IPV6_LOOPBACK_WORD3);
+}
+
 static __always_inline u32 ipv4_mask_be(u8 cidr)
 {
     if (!cidr || cidr > 32) return 0;

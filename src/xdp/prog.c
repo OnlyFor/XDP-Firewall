@@ -165,7 +165,7 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
         }
         if (unlikely(!(d[0] | d[1])))
         {
-            if ((d[2] == 0 && (d[3] == 0 || d[3] == htonl(1))) || d[2] == htonl(0x0000ffff))
+            if (is_ipv6_unspec_or_loopback(d) || d[2] == htonl(0x0000ffff))
                 is_special_v6 = 1;
         }
 
@@ -902,13 +902,9 @@ int xdpfw_udp_tx(struct __sk_buff *skb)
         if ((void *)(iph6 + 1) > data_end) return 1;
         if (iph6->nexthdr != IPPROTO_UDP) return 1;
         // Skip multicast (ff00::/8) and loopback/unspecified (::, ::1) endpoints.
-        if (iph6->daddr.s6_addr[0] == 0xFFU)
-            return 1;
-        if (!(iph6->daddr.s6_addr32[0] | iph6->daddr.s6_addr32[1] | iph6->daddr.s6_addr32[2]) &&
-            (iph6->daddr.s6_addr32[3] == 0 || iph6->daddr.s6_addr32[3] == htonl(1)))
-            return 1;
-        if (!(iph6->saddr.s6_addr32[0] | iph6->saddr.s6_addr32[1] | iph6->saddr.s6_addr32[2]) &&
-            (iph6->saddr.s6_addr32[3] == 0 || iph6->saddr.s6_addr32[3] == htonl(1)))
+        if (iph6->daddr.s6_addr[0] == 0xFFU ||
+            is_ipv6_unspec_or_loopback(iph6->daddr.s6_addr32) ||
+            is_ipv6_unspec_or_loopback(iph6->saddr.s6_addr32))
             return 1;
         struct udphdr *udph = (void *)(iph6 + 1);
         if ((void *)(udph + 1) > data_end) return 1;
@@ -955,7 +951,7 @@ int xdpfw_udp_tx(struct __sk_buff *skb)
     }
     else
     {
-        outbound_udp_val_t val = {.expiry = new_exp, .generation = gen};
+        outbound_udp_val_t val = {.expiry = new_exp};
         bpf_map_update_elem(&map_outbound_udp_peer, &key, &val, BPF_ANY);
     }
     return 1;

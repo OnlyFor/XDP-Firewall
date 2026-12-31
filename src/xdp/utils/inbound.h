@@ -306,7 +306,7 @@ static __always_inline u64 touch_inbound_shield(void *map, const void *ip, u64 n
     // is u32, so ALLOW_GENERATION_BUSY cannot match a published generation.
     // On contention skip caching this packet and keep its verdict.
     allow_value_t *grant = &peer->inbound;
-    u64 gen = *(const volatile u64 *)&grant->generation;
+    u64 gen = xdp_load_acq_u64(&grant->generation);
     if (gen == entry->generation)
     {
         u64 expires = *(const volatile u64 *)&grant->expires;

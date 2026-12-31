@@ -37,6 +37,8 @@ make test-packets-abuse
 
 * `sh tests/check-tcp-pruning.sh` — 编译运行 `tests/tcp_pruning.c` 与 `tests/pruning_rules.c`，穷举全部 6,561 种 TCP 标志位规则组合与 256 种线缆标志位，在 4 组特性配置（`default`、`no-bypass`、`no-tcp-junk`、`no-udp-junk`）下验证剪枝前后判决一致。
 * `sh tests/check-audit.sh build/loader/xdpfw` — 验证 `--audit` 退出码与冲突参数组合。
+* `python3 tests/check-bpf-cpu.py` — 无 root 验证 `scripts/bpf-cpu.sh` 的原因分类与 PMU/Map 报表解析。
+* `python3 tests/check-observation.py` — 编译运行 `tests/trace.c`（`xdpfw-trace` 直方图与抓包解析辅助测试），并验证 `scripts/xdpfw-report.py` 离线 `[ROLLUP]` 账本汇总逻辑。
 
 ## 编译矩阵与内核 Verifier 验证
 

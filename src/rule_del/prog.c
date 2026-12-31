@@ -884,7 +884,7 @@ int main(int argc, char *argv[])
         if (!had_save)
         {
             fprintf(stderr, "[WARNING] Updated live ip_drop_ranges without -s/--save; "
-                            "next reload or restart will restore entries from '%s'.\n", cli.cfg_file);
+                            "next reload or restart will restore any static entries present in '%s'.\n", cli.cfg_file);
         }
         else if (!cli.save)
         {

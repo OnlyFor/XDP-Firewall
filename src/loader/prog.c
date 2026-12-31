@@ -1752,7 +1752,8 @@ int main(int argc, char *argv[])
             u64 gc_now = get_boot_nano_time();
 #ifdef ENABLE_IP_RANGE_DROP
             int rfd = family ? maps.ranges6 : maps.ranges;
-            if (!gc[family].cursor && rfd >= 0 && effective_subnet_ban_cfg(&cfg).threshold > 0)
+            subnet_ban_cfg_t sb_cfg = effective_subnet_ban_cfg(&cfg);
+            if (!gc[family].cursor && rfd >= 0 && (family ? sb_cfg.threshold6 : sb_cfg.threshold) > 0)
             {
                 gc[family].capacity = maps.capacity[family];
                 sample_ips[family] = calloc(gc[family].capacity, family ? sizeof(u128) : sizeof(u32));

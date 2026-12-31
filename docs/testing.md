@@ -37,6 +37,8 @@ For differential packet tests, build any of `tests/packets_outbound.c`, `tests/p
 
 * `sh tests/check-tcp-pruning.sh` — builds `tests/tcp_pruning.c` and `tests/pruning_rules.c` to test all 6,561 combinations of unset/clear/set TCP flags against 256 wire flag values and compare verdicts before and after pruning across 4 feature combinations (`default`, `no-bypass`, `no-tcp-junk`, `no-udp-junk`).
 * `sh tests/check-audit.sh build/loader/xdpfw` — verifies `--audit` exit codes and conflicting CLI options against a built loader.
+* `python3 tests/check-bpf-cpu.py` — rootless unit tests for `scripts/bpf-cpu.sh` reason classification and PMU/map formatting.
+* `python3 tests/check-observation.py` — builds and runs `tests/trace.c` (`xdpfw-trace` histogram/capture parser helpers) and verifies `scripts/xdpfw-report.py` offline `[ROLLUP]` ledger reporting.
 
 ## Compile Matrix & Kernel Verifier Checks
 
