@@ -19,8 +19,8 @@ The first final verdict ends processing. After Stage 3, exactly one of Stages 4,
 | **Stage 4** | Non-NDP ICMPv4/ICMPv6 validation and local destination check → `map_trusted_ip*` exemption → per-source limit (20 PPS) → global Echo/info and error buckets (200 PPS each) | Drop invalid or over-limit ICMP; valid non-NDP ICMP continues to Stage 7 | Rate limits: Yes (`map_trusted_ip*`); Validation: No |
 | **Stage 5** | TCP bounds, IPv4 options, multicast/broadcast, zero port, `TCP_JUNK_PORTS`, `TCP_SYNACK_REFLECTION`, `TCP_SYN_SPOOF_SPORTS`, invalid flags, pure-SYN MSS/modern options & TFO data | Drop (TCP junk ports request a ban; invalid SYN options or non-TFO data can add `+3` abuse) | Drop: No; Auto-ban: Yes (`map_trusted_ip*`) |
 | **Stage 6** | UDP bounds, IPv4 options, multicast/broadcast, zero port, `UDP_JUNK_PORTS`, `UDP_AMP_SPORTS`, `ENABLE_QUIC_PREFILTER` (UDP 443 QUIC v1/v2), `ENABLE_WG_PREFILTER` (UDP 51820 WireGuard) | Drop (UDP junk drop-only by default via `UDP_JUNK_BLOCK_TIME=0`; invalid QUIC/WG can add `+3` abuse) | Drop: No; Auto-ban: Yes (`map_trusted_ip*`) |
-| **Fast Path** | Outbound sockets, unconnected UDP limits and valid 5-tuple cache entries within limits | Pass on hit, drop on port excess, defer unconnected UDP source or flow excess to Stage 7.2 | Only deferred decisions check explicit source ALLOW |
-| **Stage 7** | First match → generation check → deferred verdict or inbound shield review → matched DROP exit → limits → pure SYN retirement → pending ban → sockets/scan → orphan or `HALF_SYN` → cache/log | `XDP_PASS` or `XDP_DROP` | Matching rate-free source ALLOW skips ordinary guards, see below |
+| **Fast Path** | Outbound sockets, `cgroup_skb/egress` unconnected UDP 4-tuples (with optional per-flow soft cap) and valid 5-tuple cache entries within limits | Pass on hit, drop on unconnected UDP per-flow soft cap excess (`UDP_UNCONN_SOFT`) | No |
+| **Stage 7** | First match → generation check → inbound shield review → matched DROP exit → limits → pure SYN retirement → pending ban → sockets/scan → orphan or `HALF_SYN` → cache/log | `XDP_PASS` or `XDP_DROP` | Matching rate-free source ALLOW skips ordinary guards, see below |
 
 ### Deployment Limits & Header Checks
 
@@ -143,7 +143,7 @@ For example, 10 pure SYNs and 6 Initials in one source window exceed the 15 PPS 
 | **Uncached inbound** | If it reaches the ordinary scan | Flow keys use source address, both ports and protocol, excluding destination address. |
 | **Cached inbound** | Valid hits skip rules | No sliding expiry. Expiry or generation mismatch misses without immediate deletion. Invalid grants or IDs, skipped lookups and excesses also lead to rescans. Excess evicts a checked tuple. |
 | **Outbound TCP & connected UDP replies** | **No (bypassed)** | Fast-pathed via `ALLOW_OUTBOUND` without updating inbound rate counters or scanning Stage 7 rules |
-| **Unconnected UDP replies** | Dedicated source and port counters, shared flow LRU | Port excess drops directly. Source or flow excess defers to Stage 7.2 for the explicit source exception. |
+| **Unconnected UDP replies** | **No (bypassed)** | Fast-pathed via `ALLOW_OUTBOUND_UNCONN` on `cgroup_skb/egress` 4-tuple hit, with optional drop-only per-flow soft cap (`map_flow_stats*`, `UDP_UNCONN_SOFT`). |
 
 ### Cache Soft Caps & Rule Ordering
 
@@ -224,7 +224,7 @@ The ALLOW rows describe ordinary service rules. Explicit source ALLOW (IPv4 or I
 
 ### Source trust and packet exemptions
 
-* **Per packet** — `RULE_IS_EXPLICIT_SRC_ALLOW` requires the first match to be a `src_ip` or `src_ip6` ALLOW without rate conditions. Even zero is a rate condition. At Stage 7.2 this just passes deferred UDP. At Stage 7.5 it attempts an empty-close refund and retires stale pure-SYN tuples when enabled, then skips handshake limits, pending bans, socket checks, scan, orphan and half-open handling. Eligible caching can still follow in NORMAL mode.
+* **Per packet** — `RULE_IS_EXPLICIT_SRC_ALLOW` requires the first match to be a `src_ip` or `src_ip6` ALLOW without rate conditions. Even zero is a rate condition. At Stage 7.5 it attempts an empty-close refund and retires stale pure-SYN tuples when enabled, then skips handshake limits, pending bans, socket checks, scan, orphan and half-open handling. Eligible caching can still follow in NORMAL mode.
 * **Per address** — The loader and CLI derive `map_trusted_ip` and `map_trusted_ip6` from enabled, non-pruned rules. A source ALLOW without positive rate thresholds can confer trust across ports even with destination restrictions or `allow_time = 0`. Trust skips Stage 4 per-IP and global ICMP rate limits (neither counting, dropping, nor triggering `ICMP_IP_RL` bans), suppresses new abuse and scan strikes, automatic `block_src{4,6}_with_log` bans and generic DROP bans. It does not grant PASS, cancel existing bans, waive Stage 7 per-IP/flow rate checks or override source-specific DROP. `filter_has_rate_cond` checks positive thresholds. A zero field therefore permits trust candidacy but prevents the per-packet exemption above.
 * **Resolution** — IPv4 normalizes `/1`–`/32` and IPv6 normalizes `/1`–`/128` (both skip `/0`), with the first recorded entry per prefix winning: ALLOW records `1`, unconditional source-only DROP (no destination, protocol, rate, length, TTL, or TOS constraints) records `0`, an earlier covering DROP prevents a later ALLOW entry, and both families use longest-prefix LPM trie lookup.
 

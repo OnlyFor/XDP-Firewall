@@ -14,7 +14,7 @@ Why the distribution looks like this:
 
 * **`≥3` (shared primitives & unified exits)**: Cross-stage building blocks such as verdict accounting (`drop_with_reason`, `pass_with_reason`), auto-ban/abuse entrypoints (`block_src_with_log_ex`, `abuse_drop`), and rate/generation guards (`rl_exceeds`, `policy_generation`, `block_active`). Centralizing them keeps stats accounting, concurrency guards, and logging contracts consistent across every stage.
 * **`2` (dual-stack or dual-path reuse)**: Protocol-agnostic cores shared by IPv4 and IPv6 wrappers (`install_auto_block`, `lookup_outbound_sk`, `check_cached_tuple`, `port_scan_strike_update`), plus helpers reused across a primary path and a secondary/deferred path (`scan_drop`, `should_log_outbound_flow`, `update_flow_stats`).
-* **`1` (structural & BPF-verifier boundaries, not over-fragmentation)**: Falls into three intentional groups—per-stage pipeline units (`prefilter_*`, `check_allow_guards`, `handle_filter_drop`) for readability; `__noinline` BPF subprogram boundaries (`lookup_inbound_tcp6`, `claim_udp_ban`, `abuse_score4/6`) that isolate local stack frames to stay within the 512-byte combined BPF stack limit and curb verifier state explosion; and IPv4/IPv6 family wrappers or `bpf_loop` callbacks (`scan_syn_option`).
+* **`1` (structural & BPF-verifier boundaries, not over-fragmentation)**: Falls into three intentional groups—per-stage pipeline units (`prefilter_*`, `check_allow_guards`, `handle_filter_drop`) for readability; `__noinline` BPF subprogram boundaries (`lookup_inbound_tcp6`, `abuse_score4/6`) that isolate local stack frames to stay within the 512-byte combined BPF stack limit and curb verifier state explosion; and IPv4/IPv6 family wrappers or `bpf_loop` callbacks (`scan_syn_option`).
 * **`0` (not dead code)**: Functions invoked outside data-plane C calls—specifically the 2 kernel ELF entrypoints (`xdp_prog_main`, `xdpfw_sockops`) and 8 shared `common/` helpers consumed by the userspace loader, stats formatter, or regression tests (`xdp_reason_get_meta`, `xdp_layer_name`, `ipv6_track_key`, `ipv6_mask_prefix`, `ipv6_fill_mask`, and 3 bitfield unpackers).
 
 ## Ban and scoring paths
@@ -119,7 +119,8 @@ At Stage 7 entry, `xdp_prog_eval` reuses those low 40 bits in a local `u64 l4_me
 | 32–39 | `protocol` | L4 protocol |
 | 40–47 | `handshake_proto` | Pure SYN (independent of `ENABLE_TCP_JUNK_FILTER`), QUIC Initial / WG Type 1 (`ENABLE_UDP_JUNK_FILTER` + `ENABLE_QUIC_PREFILTER`/`ENABLE_WG_PREFILTER`), or `0` |
 | 48 | `has_l4_ports` | Whether valid L4 ports were parsed |
-| 49–63 | — | Unused |
+| 49–50 | `sock_state` | Cached Fast Path A socket lookup result for Stage 7.5B (`0` = unknown, `1` = no socket, `2` = local UDP socket present) |
+| 51–63 | — | Unused |
 
 | `cache_request` mode (bit 40) | Caller | Live current-generation tuple |
 |---|---|---|
@@ -131,7 +132,7 @@ At Stage 7 entry, `xdp_prog_eval` reuses those low 40 bits in a local `u64 l4_me
 
 ## Rate windows and accounting
 
-* **Per-flow & unconnected UDP windows**: `rl_exceeds` checks either enabled dimension with strict `>`; BPS fields count bytes per 1-second window. Flow updates pass `unconn=0`, dedicated unconnected UDP source updates pass `1`. The top **two** bits of `hard_history` hold the epoch; before a claim the lower bits track previous age and first excess, and after a claim they store a marker and 61 timestamp bits (claim, guarded recheck, and rollback share `udp_claim_token`). `rl_window_elapsed` uses signed comparison so a busy deadline skips saturation shortcuts; `pps_rl_bump` reuses the window without bytes.
+* **Per-flow & per-IP windows**: `rl_exceeds` checks either enabled dimension with strict `>`; BPS fields count bytes per 1-second window. `rl_window_elapsed` uses signed comparison so a busy deadline skips saturation shortcuts; `pps_rl_bump` reuses the window without bytes.
 * **Global buckets & boundary rules**: Global buckets cover handshakes (separate 1,500 PPS TCP SYN and 500 PPS UDP handshake [QUIC Initial / WG Type 1] buckets per address family; per-source handshake limits remain shared), ICMP echo/error (200 each per address family), and orphan ACKs (100). Per-source LRUs separate address families and handshake vs ICMP traffic. Rate windows roll only after the deadline (during shared rollover, a busy observer counts the packet but judges against 1 packet and its length; saturated global buckets may skip increments). Scan, abuse, and ban windows include their deadline (`0` = permanent), while tuples and shields require a strictly future expiry.
 
 | `log_filter_msg` | `filter_id` | Flags / time | Sampling |
@@ -208,7 +209,7 @@ See the [testing guide](testing.md) to compare verifier work, loaded instruction
 |---|---|---|---|
 | **Hot-path pipeline, packet parsing & tiny helpers** | `__always_inline` | `xdp_prog_eval`, `prefilter_*` (except `prefilter_ndp`), `check_allow_guards`, `process_rule`, `is_trusted_src4`, `is_trusted_src6_inline`, `block_active`, `rl_exceeds` | Use when a helper runs per packet, touches packet pointers (`data`/`data_end`), benefits from `.rodata.cfg` constant folding, or uses ≤16 B of stack, avoiding 32 B frame alignment and call overhead |
 | **Large temporary keys / contexts** | `__noinline` (global where scalar/fixed-ptr) | `allow_cache_check4/6`, `allow_cache_insert4/6` (global); `prefilter_ndp`, `lookup_inbound_tcp4/6`, `has_inbound_udp_sock4/6`, `lookup_outbound_sk4/6`, `outbound_log_cache_check4/6`, `tcp_inspect_syn_options`, `lru_insert_rate_entry` (`static`) | Use when a helper constructs large stack structs (`bpf_sock_tuple` 40 B, `allow_key6_t` 64–88 B frames) or handles cold map insertion so `xdp_prog_main` does not absorb their stack; omit `static` when arguments are scalars/fixed-size pointers (with null guards) so the verifier checks it once |
-| **Multi-site slow paths** | global `__noinline` / `static __noinline` | `block_src4/6_with_log` (global when `ENABLE_FILTERS && ENABLE_FILTER_LOGGING`, otherwise `static`), `abuse_score4/6`, `abuse_ban4/6`, `port_scan_strike4/6` (global); `outbound_allow_ip_touch4/6`, `claim_udp_ban`, `rollback_udp_ban` (`static`) | Use when a slow path is called from multiple sites (avoiding instruction/stack duplication); keep parameters ≤5 via bit-packing or pointers, and prefer global `__noinline` for scalar/fixed-pointer signatures to cap verifier instruction growth |
+| **Multi-site slow paths** | global `__noinline` / `static __noinline` | `block_src4/6_with_log` (global when `ENABLE_FILTERS && ENABLE_FILTER_LOGGING`, otherwise `static`), `abuse_score4/6`, `abuse_ban4/6`, `port_scan_strike4/6` (global); `outbound_allow_ip_touch4/6` (`static`) | Use when a slow path is called from multiple sites (avoiding instruction/stack duplication); keep parameters ≤5 via bit-packing or pointers, and prefer global `__noinline` for scalar/fixed-pointer signatures to cap verifier instruction growth |
 | **Asymmetric family & leaf lookup tables** | `__noinline` (leaf) | `*_global_rl_check` (0 B), `is_non_blockable_src6` (16 B), `check_ip6_range_drop` / `is_trusted_src6` (24 B) (global); `PORT_LOOKUP` (0 B), `ban_escalate_commit` (0 B), `ban_escalate_compute` (4 B), `pps_rl_lru_check` (24 B) (`static`) | Use for leaf helpers that share unrolled IPv6, escalation, or port/RL logic at near-zero stack cost—never assume splitting always shrinks stack (`is_non_blockable_src4` stays `__always_inline` because splitting IPv4 increases peak stack on Clang 19) |
 
 **Measured stack example (`BPF_CPU=v4`, Linux 6.18, Clang 19, `MEM_TIER=1g`)** — Exact frame sizes depend on the compiler, kernel, and build options; use the [testing guide](testing.md) to measure your own deployment object.
@@ -273,7 +274,6 @@ Definition links locate each function. Uppercase callers are macros, including `
 | `log_filter_msg` | [logging.c](../src/xdp/utils/logging.c) | 4 | `xdp_prog_eval` (×2)<br>`handle_outbound_udp_unconn`<br>`handle_filter_drop` |
 | `touch_outbound_shield` | [outbound.h](../src/xdp/utils/outbound.h) | 4 | `sockops_handle_peer` (×2)<br>`outbound_allow_ip_touch4`<br>`outbound_allow_ip_touch6` |
 | `rl_window_elapsed` | [pps_rl.h](../src/xdp/utils/pps_rl.h) | 3 | `rl_window_bump_with_history`<br>`pps_rl_global_check`<br>`outbound_udp_port_is_saturated` |
-| `udp_claim_token` | [pps_rl.h](../src/xdp/utils/pps_rl.h) | 3 | `install_auto_block`<br>`claim_udp_ban`<br>`rollback_udp_ban` |
 | `pps_rl_bump` | [pps_rl.h](../src/xdp/utils/pps_rl.h) | 3 | `pps_rl_lru_check` (×2)<br>`pps_rl_global_check` |
 | `pps_rl_lru_check` | [pps_rl.h](../src/xdp/utils/pps_rl.h) | 4 | `syn_ip_rl_check4`<br>`syn_ip_rl_check6`<br>`icmp_ip_rl_check4`<br>`icmp_ip_rl_check6` |
 | `pps_rl_global_check` | [pps_rl.h](../src/xdp/utils/pps_rl.h) | 3 | `syn_global_rl_check`<br>`icmp_global_rl_check`<br>`tcp_no_sock_global_rl_check` |
@@ -350,7 +350,6 @@ Definition links locate each function. Uppercase callers are macros, including `
 | `scan_drop` | [stage7.h](../src/xdp/utils/stage7.h) | 2 | `check_allow_guards`<br>`handle_filter_drop` |
 | `retire_syn_allow_cache` | [stage7.h](../src/xdp/utils/stage7.h) | 2 | `check_allow_guards` (×2) |
 | `udp_hard_exceeded` | [stage7.h](../src/xdp/utils/stage7.h) | 2 | `handle_outbound_udp_unconn`<br>`finish_outbound_udp_unconn_defer` |
-| `rollback_udp_ban` | [stage7.h](../src/xdp/utils/stage7.h) | 2 | `finish_outbound_udp_unconn_defer` (×2) |
 | `sample_log_slot` | [stage7.h](../src/xdp/utils/stage7.h) | 2 | `sample_allow_log`<br>`sample_drop_log` |
 | `count_filter_stat` | [stage7.h](../src/xdp/utils/stage7.h) | 2 | `xdp_prog_eval`<br>`handle_filter_drop` |
 | `pack_ports` | [tuple.h](../src/xdp/utils/tuple.h) | 2 | `has_inbound_udp_sock`<br>`is_local_outbound_flow` |
@@ -434,7 +433,6 @@ Definition links locate each function. Uppercase callers are macros, including `
 | `check_handshake_rl` | [stage7.h](../src/xdp/utils/stage7.h) | 1 | `check_allow_guards` |
 | `check_allow_guards` | [stage7.h](../src/xdp/utils/stage7.h) | 1 | `xdp_prog_eval` |
 | `handle_outbound_udp_unconn` | [stage7.h](../src/xdp/utils/stage7.h) | 1 | `xdp_prog_eval` |
-| `claim_udp_ban` | [stage7.h](../src/xdp/utils/stage7.h) | 1 | `finish_outbound_udp_unconn_defer` |
 | `finish_outbound_udp_unconn_defer` | [stage7.h](../src/xdp/utils/stage7.h) | 1 | `xdp_prog_eval` |
 | `sample_allow_log` | [stage7.h](../src/xdp/utils/stage7.h) | 1 | `xdp_prog_eval` |
 | `sample_drop_log` | [stage7.h](../src/xdp/utils/stage7.h) | 1 | `handle_filter_drop` |

@@ -12,9 +12,9 @@ xdp_prog_main → xdp_prog_eval
   ├─ 1 IP (on-link NDP verdict) → 2 block map / IPv4 & IPv6 LPM → 3 protocol
   ├─ 4–6 mutually exclusive dispatch: TCP → 5 / UDP → 6 / ICMP → 4A / non-NDP ICMPv6 → 4B
   ├─ ENABLE_FILTERS
-  │   ├─ A outbound → verdict / B unconnected UDP → verdict or defer directly to 7.1
+  │   ├─ A outbound → verdict / B unconnected UDP → verdict (with optional per-flow soft cap)
   │   ├─ C ordinary rates → cache hit → PASS / miss or skipped lookup → 7.1
-  │   └─ 7.1 rules → generation check → deferred? 7.2 verdict : 7.3 shield → 7.4 DROP if matched
+  │   └─ 7.1 rules → generation check → 7.3 shield → 7.4 DROP if matched
   ├─ 7.5 ALLOW / default guards
   └─ 7.6 optional cache + log → PASS
 xdp_prog_main ← action → byte & family counters → return action
@@ -184,9 +184,7 @@ On-link NDP (`134`/`135`/`136`) already returned in Stage 1 when `ENABLE_NDP_FIL
 
 [prog.c](../src/xdp/prog.c) · [prefilter.h](../src/xdp/utils/prefilter.h) · [port_policy.h](../src/common/port_policy.h) · [tcp_policy.h](../src/common/tcp_policy.h)
 
-After bounds checking, Stages 5A–5C are gated by `ENABLE_TCP_JUNK_FILTER`: junk-destination checks exclude SYN+ACK, popular, and exempt ports; SYN cannot be combined with FIN/RST/URG; with outbound bypass enabled, SYN+ACK outside the outbound port range is rejected (along with remaining SYN+ACKs carrying both AE and ECE); and SYNs without ACK cannot carry CWR without ECE. Only branches that call `junk_block_src()` attempt a ban, ignoring inbound shields while respecting active outbound shields.
-
-With outbound bypass enabled, the inclusive outbound destination range skips only the junk destination lists. Without bypass, those lists exempt source port 53 to destinations ≥1024. The reflection check then rejects SYN+ACK to ports below 1024 except 53, and remaining SYN+ACK with CWR or AE drops before socket lookup.
+After bounds checking, Stages 5A–5C are gated by `ENABLE_TCP_JUNK_FILTER`: junk-destination checks skip packets with `ACK=1` (as well as popular and exempt ports); SYN cannot be combined with FIN/RST/URG; `TCP_SYNACK_REFLECTION` rejects `SYN+ACK` on privileged ports `< 1024` except 53 (with outbound bypass enabled, remaining `SYN+ACK`s are validated against kernel sockets in Fast Path A, while `AE=1 && ECE=1` drops early here); and SYNs without ACK cannot carry CWR without ECE. Only branches that call `junk_block_src()` attempt a ban, ignoring inbound shields while respecting active outbound shields.
 
 ```text
 [Stage 5A: TCP Step 0–1] if (protocol == IPPROTO_TCP)
@@ -196,7 +194,7 @@ With outbound bypass enabled, the inclusive outbound destination range skips onl
       ├── if (iph && iph->ihl != 5) ──► XDP_DROP [DROP_TCP_MALFORMED]
       ├── reason = transport_drop_reason(iph, iph6, sport, dport, IPPROTO_TCP)
       │     └── if (reason != NONE) ──► junk_block_src() ──► XDP_DROP [DROP_TCP_MCAST_DST / DROP_TCP_PORT0]
-      ├── if (TCP_JUNK_DST(sport, dport, syn&&ack))
+      ├── if (TCP_JUNK_DST(sport, dport, tcph->ack))
       │     └── junk_block_src() ──► XDP_DROP [DROP_TCP_JUNK_PORT]
       ├── if (TCP_SYN_CONFLICT(tcph))
       │     └── junk_block_src() ──► XDP_DROP [DROP_TCP_SYN_COMBO]
@@ -359,7 +357,7 @@ After Stages 4–6 converge (TCP, UDP, ICMP, and ICMPv6), `ENABLE_FILTERS` packs
 Flow rates are keyed by source IP, both ports, and protocol, while cache keys also include destination IP; exceeding 20k PPS or 12.5 MB/s per flow—or 30k PPS or 25 MB/s per source—flags over-rate (shared builds read `udp_id` alongside IP stats). Only live current-generation entries can hit or be evicted here (expired or stale-generation entries simply miss without deletion): over-limit mode deletes the entry, a UDP ID mismatch misses without deletion, and a TCP grant mismatch deletes the entry; handshakes skip lookup, and cache hits never extend tuple lifetime. ICMP packets reaching Fast Path C still contribute to source and flow rates (with both ports zero) but cannot hit the tuple cache.
 
 ```text
-[Fast Path C] if (!unconn_rl_defer)
+[Fast Path C]
 ├── update map_ip_stats/map_ip6_stats + map_flow_stats/map_flow6_stats
 └── #ifdef ENABLE_ALLOW_CACHE
       ├── if (cache_flow_over_limit(flow_pps, flow_bps)) ──► allow_over_rate = 1
@@ -372,7 +370,7 @@ Flow rates are keyed by source IP, both ports, and protocol, while cache keys al
             └── if (cache_hit) ──► XDP_PASS [ALLOW_CACHE]
 ```
 
-## Stage 7.1–7.3 · Rules and deferred decisions
+## Stage 7.1 & 7.3 · Rules and shield revocation
 
 [prog.c](../src/xdp/prog.c) · [rule.c](../src/xdp/utils/rule.c) · [stage7.h](../src/xdp/utils/stage7.h)
 
@@ -390,24 +388,6 @@ The loop stops at the first missing, unset, or matching slot (`matched_id` recor
 │     └── check ip_pps/bps >=, flow_pps/bps >=, pkt_len, IPv4/IPv6 src/dst/version/tos/ttl,
 │                   TCP(ports + 8 flags) / UDP(ports) / ICMP(type+code)
 └── if (generation != policy_generation()) ──► XDP_DROP [DROP_POLICY_SWITCH]
-```
-
-### Stage 7.2 · Deferred unconnected UDP
-
-Deferred outbound UDP traffic only accepts the `RULE_IS_EXPLICIT_SRC_ALLOW` exception (`matched && has_src_ip && !has_rl && action`, requiring an explicit source prefix >0 in this family and no rate-limit condition; a preceding matching rule still stops the scan). When granted, Stage 7.2 returns `ALLOW_OUTBOUND_UNCONN` immediately without rule logging, per-rule counters, caching, or Stage 7.5 guards. Otherwise, hard-limit bans require excess in consecutive source windows ≥1000 ms apart by default; a failed write or non-blockable source attempts claim rollback, and cancellation or a non-blockable source falls back to soft drop.
-
-```text
-[Stage 7.2] if (unconn_rl_defer) ──► finish_outbound_udp_unconn_defer()
-├── if (RULE_IS_EXPLICIT_SRC_ALLOW(rule))
-│     └── XDP_PASS [ALLOW_OUTBOUND_UNCONN]
-├── if (unconn_rl_defer == UNCONN_UDP_RL_DEFER_HARD)
-│     ├── (#ifdef ENABLE_UDP_UNCONN_CONFIRM) recheck hard limit + claim_udp_ban()
-│     │     └── no claim ──► goto drop_only
-│     ├── block_src_with_log_ex(..., BAN_IGNORE_SHIELD | BAN_REVOKE_ON_FAILURE [| BAN_CHECK_UDP_CLAIM])
-│     ├── if (BLOCK_FAILED || BLOCK_NON_BLOCKABLE) ──► optional rollback_udp_ban()
-│     ├── if (BLOCK_FAILED) ──► XDP_DROP [DROP_UDP_UNCONN_HARD_FAILED]
-│     └── if (BLOCK_RESULT_IS_APPLIED(result)) ──► XDP_DROP [DROP_UDP_UNCONN_HARD]
-└── drop_only ──► XDP_DROP [DROP_UDP_UNCONN_SOFT]
 ```
 
 ### Stage 7.3 · Source ALLOW and shield revocation

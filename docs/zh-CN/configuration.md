@@ -153,7 +153,7 @@ filters = (
 | `ENABLE_RODATA_MY_IP` | 开启 | 将 `my_ips`/`my_ip6s` 冻结在 `.rodata.cfg`（关闭后支持热重载本机地址）。 |
 | `ENABLE_IP_RANGE_DROP` | 开启 | 开启 Stage 2 IPv4/IPv6 CIDR 拦截树（`map_range_drop*`，同时承载静态 `ip_drop_ranges` 配置前缀、CLI 永久/临时前缀与自动升级临时前缀；空表内存与查表开销极低）。 |
 | `ENABLE_IPV6_PREFIX64_TRACKING` | 开启 | 默认按 IPv6 `/64` 前缀索引握手限速（`map_syn_rl6`）、ICMP 限速（`map_icmp_rl6`）、端口扫描（`map_port_scan6`）与异常积分（`map_abuse6`），防后缀轮换绕过；封禁（`map_block6`）、护盾与 Stage 7 速率仍按 `/128`。注释可回退至 `/128`。 |
-| `ALLOW_CACHE_MAX_*` 与 `OUTBOUND_UDP_UNCONN_*` | 100–240 Mbps | 入站缓存与未连接出站 UDP 的软/硬带宽上限（1G 口跑高速代理可按需调高）。 |
+| `ALLOW_CACHE_MAX_*` 与 `OUTBOUND_UDP_UNCONN_MAX_FLOW_*` | 100–200 Mbps | 入站缓存（`100/200 Mbps`）与未连接出站 UDP（`100 Mbps`，只丢不封）的软带宽上限（1G 口跑高速代理可按需调高）。 |
 | `ABUSE_WEIGHT_HALF_SYN` / `ABUSE_WEIGHT_EMPTY_CONN` / `ABUSE_EMPTY_CONN_MAX_ACKED` | `2` / `2` / `16` | 微调 `sock_ops` 半连接与空连/短回包断连计分。 |
 | `ABUSE_STRIKE_WINDOW_SEC` | 随档位对齐（`balanced`：`60`） | 异常积分窗口秒数（合法范围 `1–4,294,967`，不允许 `0`）。 |
 | `BAN_ESCALATE_MAX_LEVEL` / `BAN_ESCALATE_SHIFT` / `BAN_ESCALATE_DECAY_HOURS` / `BAN_ESCALATE_MAX_HOURS` | 随档位对齐（`balanced`：`4` / `2` / `24` / `72`） | 自动封禁阶梯递增与静默衰减的编译期默认值：`MAX_LEVEL` 与 `SHIFT` 为 `0–15`（`0` 关闭阶梯）、`DECAY_HOURS` 为 `0–255`（`0` 关闭衰减）、`MAX_HOURS` 为 `0–65535`（`0` 仅保留硬上限 `16,777,215` 秒，且上限不缩短基础时长）；配置 `abuse_profile` 时按档位热覆盖。 |

@@ -19,8 +19,8 @@
 | **Stage 4** | 非 NDP 的 ICMPv4/ICMPv6 合法性与本机目标校验 → `map_trusted_ip*` 受信源豁免 → 单源限速（20 PPS）→ 对应全局回显/信息与错误两桶（各 200 PPS） | 丢弃非法或超限 ICMP；合法非 NDP ICMP 进入 Stage 7 | 限速：是（`map_trusted_ip*`）；校验：否 |
 | **Stage 5** | TCP 边界、IPv4 选项、组播/广播、零端口、`TCP_JUNK_PORTS`、`TCP_SYNACK_REFLECTION`、`TCP_SYN_SPOOF_SPORTS`、非法 flags、纯 SYN 的 MSS/现代选项与 TFO 负载 | 丢弃（TCP 垃圾端口请求封禁；SYN 选项非法或无 TFO 携带数据可记 `+3` 异常分） | 丢包：否；自动封禁：是（`map_trusted_ip*`） |
 | **Stage 6** | UDP 边界、IPv4 选项、组播/广播、零端口、`UDP_JUNK_PORTS`、`UDP_AMP_SPORTS`、`ENABLE_QUIC_PREFILTER`（UDP 443 QUIC v1/v2）、`ENABLE_WG_PREFILTER`（UDP 51820 WireGuard） | 丢弃（UDP 垃圾默认 `UDP_JUNK_BLOCK_TIME=0` 只丢不封；非法 QUIC/WG 可记 `+3` 异常分） | 丢包：否；自动封禁：是（`map_trusted_ip*`） |
-| **Fast Path** | 出站 socket 旁路、未连接 UDP 限速、未超限的有效五元组缓存 | 命中放行，端口超限丢弃，未连接 UDP 单源或单流超限延迟至 Stage 7.2 | 仅延迟路径检查显式源 ALLOW |
-| **Stage 7** | 首条命中 → 代号复查 → 延迟判决或入站护盾复查 → 命中 DROP 则返回 → 限速 → 纯 SYN 清理旧授权 → 待处理封禁 → socket/扫描 → 孤儿或 `HALF_SYN` → 缓存/日志 | `XDP_PASS` 或 `XDP_DROP` | 命中无速率条件的显式源 ALLOW 可跳过普通路径守卫，详见下文 |
+| **Fast Path** | 出站 socket 旁路、`cgroup_skb/egress` 未连接 UDP 四元组（带可选单流软限速）、未超限的有效五元组缓存 | 命中放行，未连接 UDP 单流超软限速直接丢弃（`UDP_UNCONN_SOFT`） | 否 |
+| **Stage 7** | 首条命中 → 代号复查 → 入站护盾复查 → 命中 DROP 则返回 → 限速 → 纯 SYN 清理旧授权 → 待处理封禁 → socket/扫描 → 孤儿或 `HALF_SYN` → 缓存/日志 | `XDP_PASS` 或 `XDP_DROP` | 命中无速率条件的显式源 ALLOW 可跳过普通路径守卫，详见下文 |
 
 ### 部署限制与基础校验说明
 
@@ -143,7 +143,7 @@ Stage 4 先执行单源 ICMP 限额（20 PPS），再分别检查回显与错误
 | **未缓存入站流量** | 到达普通规则扫描时 | 流键含源地址、两端端口与协议，不含目标地址。 |
 | **已缓存入站流量** | 有效命中跳过规则 | 命中不续期。过期或代号不符时未命中，不立即删除。授权或 ID 无效、跳过查询、超限也会重新扫描。超限会淘汰已检查的元组。 |
 | **出站 TCP 与已连接 UDP 回包** | **否（完全豁免）** | Fast Path 直接 `ALLOW_OUTBOUND` 放行，不更新入站速率表，也不进入 Stage 7 |
-| **未连接 UDP 回包** | 单源与端口独立计数，共用流 LRU | 端口超限直接丢弃。源或流超限延后至 Stage 7.2 判断显式源豁免。 |
+| **未连接 UDP 回包** | **否（旁路）** | `cgroup_skb/egress` 四元组命中时直接走 `ALLOW_OUTBOUND_UNCONN`，可选复用 `map_flow_stats*` 执行单流只丢不封软限速（`UDP_UNCONN_SOFT`）。 |
 
 ### 缓存软阈值与规则排序原则
 
@@ -224,7 +224,7 @@ Stage 4 先执行单源 ICMP 限额（20 PPS），再分别检查回显与错误
 
 ### 地址信任与单包豁免
 
-* **逐包判定** — `RULE_IS_EXPLICIT_SRC_ALLOW` 要求首条命中为带 `src_ip` 或 `src_ip6` 且无速率条件的 ALLOW。零值也算速率条件。Stage 7.2 仅放行延迟判决的 UDP。Stage 7.5 在相应功能开启时尝试退还空连分、为纯 SYN 清理旧元组，随后跳过握手限速、待处理封禁、socket 检查、扫描、孤儿与半开处理。符合条件时仍可按 NORMAL 模式缓存。
+* **逐包判定** — `RULE_IS_EXPLICIT_SRC_ALLOW` 要求首条命中为带 `src_ip` 或 `src_ip6` 且无速率条件的 ALLOW。零值也算速率条件。Stage 7.5 在相应功能开启时尝试退还空连分、为纯 SYN 清理旧元组，随后跳过握手限速、待处理封禁、socket 检查、扫描、孤儿与半开处理。符合条件时仍可按 NORMAL 模式缓存。
 * **按地址判定** — 加载器与 CLI 从启用且未被裁剪的规则生成 `map_trusted_ip` 和 `map_trusted_ip6`。没有正值速率阈值的源 ALLOW 即使限定目标或设置 `allow_time = 0`，也可能跨端口授予信任。信任直接跳过 Stage 4 单 IP 与全局 ICMP 限速（不计入桶、不丢包也不触发 `ICMP_IP_RL` 封禁），并抑制新增异常与扫描计分、`block_src{4,6}_with_log` 自动封禁和通用 DROP 封禁。它不直接放行、不取消已有封禁、不免除 Stage 7 单源/单流限速检查，也不覆盖显式指定源的 DROP。`filter_has_rate_cond` 只检查正值阈值。因此速率字段显式为零时仍可成为受信候选，但不满足上面的单包豁免。
 * **冲突处理** — IPv4 规范化 `/1`–`/32`、IPv6 规范化 `/1`–`/128`（均跳过 `/0`），同一前缀以首次记录为准：ALLOW 记 `1`，仅指定源的无条件 DROP（不得附加目标、协议、速率、长度、TTL 或 TOS 条件）记 `0`，先记录的覆盖性 DROP 会阻止后续 ALLOW 写入，双栈均按最长前缀 LPM 树查询。
 

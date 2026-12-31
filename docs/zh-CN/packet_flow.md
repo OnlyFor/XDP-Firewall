@@ -12,9 +12,9 @@ xdp_prog_main → xdp_prog_eval
   ├─ 1 IP (on-link NDP verdict) → 2 block map / IPv4 & IPv6 LPM → 3 protocol
   ├─ 4–6 互斥分派：TCP → 5 / UDP → 6 / ICMP → 4A / 非 NDP ICMPv6 → 4B
   ├─ ENABLE_FILTERS
-  │   ├─ A outbound → verdict / B unconnected UDP → verdict or defer directly to 7.1
+  │   ├─ A outbound → verdict / B unconnected UDP → verdict (with optional per-flow soft cap)
   │   ├─ C ordinary rates → cache hit → PASS / miss or skipped lookup → 7.1
-  │   └─ 7.1 rules → generation check → deferred? 7.2 verdict : 7.3 shield → 7.4 DROP if matched
+  │   └─ 7.1 rules → generation check → 7.3 shield → 7.4 DROP if matched
   ├─ 7.5 ALLOW / default guards
   └─ 7.6 optional cache + log → PASS
 xdp_prog_main ← action → byte & family counters → return action
@@ -184,9 +184,7 @@ ICMPv4 允许类型 0 和 8 的代码 0、类型 3 的代码 0–15、类型 11 
 
 [prog.c](../../src/xdp/prog.c) · [prefilter.h](../../src/xdp/utils/prefilter.h) · [port_policy.h](../../src/common/port_policy.h) · [tcp_policy.h](../../src/common/tcp_policy.h)
 
-边界检查之后的 Stage 5A–5C 均受 `ENABLE_TCP_JUNK_FILTER` 控制：垃圾目的端口检查会跳过 SYN+ACK、常见热门端口及豁免端口；SYN 不能与 FIN/RST/URG 同时置位；开启出站旁路时会拒绝出站端口范围外的 SYN+ACK（其余 SYN+ACK 禁止同时置位 AE 与 ECE），而不带 ACK 的 SYN 禁止仅有 CWR 却无 ECE。只有在图中显式调用垃圾封禁函数的分支才会尝试写入封禁，忽略入站护盾但尊重活跃出站护盾。
-
-启用出站旁路时，出站目的端口段（含两端）在此仅豁免垃圾目的端口列表。关闭旁路时，列表豁免源端口 53 且目的端口 ≥1024 的报文。此时反射检查拒绝发往 1024 以下端口（53 除外）的 SYN+ACK，剩余带 CWR 或 AE 的 SYN+ACK 在查 socket 前丢弃。
+边界检查之后的 Stage 5A–5C 均受 `ENABLE_TCP_JUNK_FILTER` 控制：垃圾目的端口检查跳过所有带 `ACK=1` 的报文（以及常见热门端口与豁免端口）；SYN 不能与 FIN/RST/URG 同时置位；`TCP_SYNACK_REFLECTION` 拦截发往特权端口 `< 1024`（53 除外）的 `SYN+ACK`（开启出站旁路时其余 `SYN+ACK` 交由 Fast Path A 查内核 socket，`AE=1 && ECE=1` 在此提前丢弃）；不带 ACK 的 SYN 禁止仅有 CWR 却无 ECE。只有在图中显式调用垃圾封禁函数的分支才会尝试写入封禁，忽略入站护盾但尊重活跃出站护盾。
 
 ```text
 [Stage 5A: TCP Step 0–1] if (protocol == IPPROTO_TCP)
@@ -196,7 +194,7 @@ ICMPv4 允许类型 0 和 8 的代码 0、类型 3 的代码 0–15、类型 11 
       ├── if (iph && iph->ihl != 5) ──► XDP_DROP [DROP_TCP_MALFORMED]
       ├── reason = transport_drop_reason(iph, iph6, sport, dport, IPPROTO_TCP)
       │     └── if (reason != NONE) ──► junk_block_src() ──► XDP_DROP [DROP_TCP_MCAST_DST / DROP_TCP_PORT0]
-      ├── if (TCP_JUNK_DST(sport, dport, syn&&ack))
+      ├── if (TCP_JUNK_DST(sport, dport, tcph->ack))
       │     └── junk_block_src() ──► XDP_DROP [DROP_TCP_JUNK_PORT]
       ├── if (TCP_SYN_CONFLICT(tcph))
       │     └── junk_block_src() ──► XDP_DROP [DROP_TCP_SYN_COMBO]
@@ -359,7 +357,7 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 流速率表以「源 IP + 源/目的端口 + 协议」为键，元组缓存表额外包含目的 IP；单流超过 20k PPS 或 12.5 MB/s、或单源超过 30k PPS 或 25 MB/s 即视为超限（共享模式下读取 IP 统计时会顺带取出 `udp_id`）。缓存查询仅命中或删除当前代次且未过期的条目（过期或旧代次条目仅未命中而不在此删除）：超限模式直接删除条目，UDP ID 不符只返回未命中，TCP 授权不符则顺手删除；握手包跳过查询，且命中缓存不会延长元组有效期。到达 Fast Path C 的 ICMP 报文虽会以双端口为零参与单源和单流计数，但不会命中元组缓存。
 
 ```text
-[Fast Path C] if (!unconn_rl_defer)
+[Fast Path C]
 ├── update map_ip_stats/map_ip6_stats + map_flow_stats/map_flow6_stats
 └── #ifdef ENABLE_ALLOW_CACHE
       ├── if (cache_flow_over_limit(flow_pps, flow_bps)) ──► allow_over_rate = 1
@@ -372,7 +370,7 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
             └── if (cache_hit) ──► XDP_PASS [ALLOW_CACHE]
 ```
 
-## Stage 7.1–7.3 · 规则与延迟判决
+## Stage 7.1 与 7.3 · 规则与护盾撤销
 
 [prog.c](../../src/xdp/prog.c) · [rule.c](../../src/xdp/utils/rule.c) · [stage7.h](../../src/xdp/utils/stage7.h)
 
@@ -390,24 +388,6 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 │     └── check ip_pps/bps >=, flow_pps/bps >=, pkt_len, IPv4/IPv6 src/dst/version/tos/ttl,
 │                   TCP(ports + 8 flags) / UDP(ports) / ICMP(type+code)
 └── if (generation != policy_generation()) ──► XDP_DROP [DROP_POLICY_SWITCH]
-```
-
-### Stage 7.2 · 延迟判决的未连接 UDP
-
-延迟出站 UDP 仅接受 `RULE_IS_EXPLICIT_SRC_ALLOW` 豁免（`matched && has_src_ip && !has_rl && action`，要求当前地址族显式源前缀 >0 且无速率条件；前序命中规则同样终止扫描）。命中豁免时直接返回 `ALLOW_OUTBOUND_UNCONN`，跳过普通规则日志、单规则计数、缓存写入与 Stage 7.5 守卫。否则硬超限封禁默认需在连续两个单源窗口超限且间隔至少 1000 ms；写失败或不可封源均尝试回滚认领，取消或不可封源回退为软丢弃。
-
-```text
-[Stage 7.2] if (unconn_rl_defer) ──► finish_outbound_udp_unconn_defer()
-├── if (RULE_IS_EXPLICIT_SRC_ALLOW(rule))
-│     └── XDP_PASS [ALLOW_OUTBOUND_UNCONN]
-├── if (unconn_rl_defer == UNCONN_UDP_RL_DEFER_HARD)
-│     ├── (#ifdef ENABLE_UDP_UNCONN_CONFIRM) recheck hard limit + claim_udp_ban()
-│     │     └── no claim ──► goto drop_only
-│     ├── block_src_with_log_ex(..., BAN_IGNORE_SHIELD | BAN_REVOKE_ON_FAILURE [| BAN_CHECK_UDP_CLAIM])
-│     ├── if (BLOCK_FAILED || BLOCK_NON_BLOCKABLE) ──► optional rollback_udp_ban()
-│     ├── if (BLOCK_FAILED) ──► XDP_DROP [DROP_UDP_UNCONN_HARD_FAILED]
-│     └── if (BLOCK_RESULT_IS_APPLIED(result)) ──► XDP_DROP [DROP_UDP_UNCONN_HARD]
-└── drop_only ──► XDP_DROP [DROP_UDP_UNCONN_SOFT]
 ```
 
 ### Stage 7.3 · 显式源放行与护盾撤销

@@ -14,7 +14,7 @@
 
 * **`≥3`（共享基础原语与统一出口）**：跨阶段复用的核心原语，例如判决记账（`drop_with_reason`、`pass_with_reason`）、自动封禁与异常计分入口（`block_src_with_log_ex`、`abuse_drop`）以及速率/代次校验（`rl_exceeds`、`policy_generation`、`block_active`）。收口到单一原语可保证各阶段的统计口径、并发守卫和日志契约完全一致。
 * **`2`（双栈对称或双路径复用）**：大量由 IPv4/IPv6 包装函数共用的协议无关核心（如 `install_auto_block`、`lookup_outbound_sk`、`check_cached_tuple`、`port_scan_strike_update`），以及“主流程 + 延迟/兜底路径”两处复用的辅助函数（如 `scan_drop`、`should_log_outbound_flow`、`update_flow_stats`）。
-* **`1`（面向可读性与 BPF 验证器约束的结构边界）**：并非过度拆分，主要对应三类设计——① 按 Stage 划分的流水线阶段函数（`prefilter_*`、`check_allow_guards`、`handle_filter_drop`），让主流程清晰可维护；② 标记 `__noinline` 的 BPF 子程序边界（如 `lookup_inbound_tcp6`、`claim_udp_ban`、`abuse_score4/6`），用于隔离局部栈帧、把整条调用链的合并栈深控制在 512 字节以内并抑制 verifier 状态爆炸；③ IPv4/IPv6 协议族包装器与 `bpf_loop` 回调（`scan_syn_option`）。
+* **`1`（面向可读性与 BPF 验证器约束的结构边界）**：并非过度拆分，主要对应三类设计——① 按 Stage 划分的流水线阶段函数（`prefilter_*`、`check_allow_guards`、`handle_filter_drop`），让主流程清晰可维护；② 标记 `__noinline` 的 BPF 子程序边界（如 `lookup_inbound_tcp6`、`abuse_score4/6`），用于隔离局部栈帧、把整条调用链的合并栈深控制在 512 字节以内并抑制 verifier 状态爆炸；③ IPv4/IPv6 协议族包装器与 `bpf_loop` 回调（`scan_syn_option`）。
 * **`0`（均非死代码）**：数据面源码内无直接调用，而是由外部入口或用户态调用——包括 2 个内核 ELF 入口（`xdp_prog_main`、`xdpfw_sockops`），以及 8 个定义在 `common/` 中供用户态 loader、统计输出或回归测试使用的公共辅助函数（`xdp_reason_get_meta`、`xdp_layer_name`、`ipv6_track_key`、`ipv6_mask_prefix`、`ipv6_fill_mask` 与 3 个位域解包函数）。
 
 ## 封禁与计分路径
@@ -119,7 +119,8 @@ CLI 临时网段（完整事务）→ edit_pinned_range → pinned_ranges  │
 | 32–39 | `protocol` | L4 协议 |
 | 40–47 | `handshake_proto` | 纯 SYN（不依赖 `ENABLE_TCP_JUNK_FILTER`）、QUIC Initial / WG Type 1（依赖 `ENABLE_UDP_JUNK_FILTER` + `ENABLE_QUIC_PREFILTER`/`ENABLE_WG_PREFILTER`）或 `0` |
 | 48 | `has_l4_ports` | 是否解析出有效 L4 端口 |
-| 49–63 | — | 当前未使用 |
+| 49–50 | `sock_state` | Fast Path A 的 socket 查询复用状态，供 Stage 7.5B 读取（`0` = 未知，`1` = 无 socket，`2` = 存在本机 UDP socket） |
+| 51–63 | — | 当前未使用 |
 
 | `cache_request` 模式（位 40 起） | 调用方 | 当前代有效元组 |
 |---|---|---|
@@ -131,7 +132,7 @@ CLI 临时网段（完整事务）→ edit_pinned_range → pinned_ranges  │
 
 ## 速率窗口与统计
 
-* **单流与未连接 UDP 窗口**：`rl_exceeds` 对启用的任一维度用严格大于判断，BPS 字段按 1 秒窗口统计字节；流更新传 `unconn=0`，未连接 UDP 专用源更新传 `1`。`hard_history` 最高**两位**存代次，低位在认领前记录上窗年龄与本窗首次超限，认领后改存标记与 61 位时间戳（认领、守卫内复核与回滚共用 `udp_claim_token`）。`rl_window_elapsed` 用有符号比较使窗口忙时跳过饱和短路；`pps_rl_bump` 复用窗口但不统计字节。
+* **单流与单 IP 窗口**：`rl_exceeds` 对启用的任一维度用严格大于判断，BPS 字段按 1 秒窗口统计字节。`rl_window_elapsed` 用有符号比较使窗口忙时跳过饱和短路；`pps_rl_bump` 复用窗口但不统计字节。
 * **全局桶与窗口边界**：全局桶覆盖握手（IPv4/IPv6 分族各设 TCP SYN 1,500 PPS 与 UDP 握手［QUIC Initial / WG Type 1］500 PPS 独立双桶；单源握手计数仍共用）、ICMP 回显/错误（分族各 200）及孤儿 ACK（100），单源 LRU 按协议族与握手/ICMP 分开。限速窗口超过截止时间才滚动（共享窗口切换忙时仍计入当前包，但判决按 1 包及其长度计算；全局桶超限后可跳过递增）。扫描、异常计分与封禁窗口均包含截止时刻（`0` 表示永久），元组与护盾则要求到期时间严格晚于当前时间。
 
 | `log_filter_msg` | `filter_id` | 标志与时间 | 抽样 |
@@ -208,7 +209,7 @@ CLI 临时网段（完整事务）→ edit_pinned_range → pinned_ranges  │
 |---|---|---|---|
 | **热路径主流程、包头解析与轻量原语** | `__always_inline` | `xdp_prog_eval`、`prefilter_*`（`prefilter_ndp` 除外）、`check_allow_guards`、`process_rule`、`is_trusted_src4`、`is_trusted_src6_inline`、`block_active`、`rl_exceeds` | 每包必经、需要操作 `data`/`data_end` 包指针、依赖 `.rodata.cfg` 常量折叠，或自身栈占用 ≤16 B 时优先内联，避免 32 B 帧对齐与调用开销 |
 | **大临时键 / 上下文隔离** | `__noinline`（标量/定长指针优先全局） | `allow_cache_check4/6`、`allow_cache_insert4/6`（全局）；`prefilter_ndp`、`lookup_inbound_tcp4/6`、`has_inbound_udp_sock4/6`、`lookup_outbound_sk4/6`、`outbound_log_cache_check4/6`、`tcp_inspect_syn_options`、`lru_insert_rate_entry`（`static`） | 函数内部需要构造较大栈结构体（如 40 B `bpf_sock_tuple`、64–88 B `allow_key6_t` 帧）或执行冷路径 LRU 插入时标 `__noinline`，避免把 `xdp_prog_main` 主栈帧撑爆；参数仅为标量/定长指针时去掉 `static`（加空指针守卫）让验证器仅验一次 |
-| **多点复用的慢路径** | 全局 `__noinline` / `static __noinline` | `block_src4/6_with_log`（同时开启 `ENABLE_FILTERS` 与 `ENABLE_FILTER_LOGGING` 时全局，否则 `static`）、`abuse_score4/6`、`abuse_ban4/6`、`port_scan_strike4/6`（全局）；`outbound_allow_ip_touch4/6`、`claim_udp_ban`、`rollback_udp_ban`（`static`） | 在多个阶段被重复调用的慢路径应抽成 `__noinline` 避免指令与栈槽多份展开；参数超过 5 个时做位打包或传指针，纯标量/定长指针签名优先全局 `__noinline` 控制验证复杂度 |
+| **多点复用的慢路径** | 全局 `__noinline` / `static __noinline` | `block_src4/6_with_log`（同时开启 `ENABLE_FILTERS` 与 `ENABLE_FILTER_LOGGING` 时全局，否则 `static`）、`abuse_score4/6`、`abuse_ban4/6`、`port_scan_strike4/6`（全局）；`outbound_allow_ip_touch4/6`（`static`） | 在多个阶段被重复调用的慢路径应抽成 `__noinline` 避免指令与栈槽多份展开；参数超过 5 个时做位打包或传指针，纯标量/定长指针签名优先全局 `__noinline` 控制验证复杂度 |
 | **非对称协议族与叶子查表** | `__noinline`（叶节点） | `*_global_rl_check`（0 B）、`is_non_blockable_src6`（16 B）、`check_ip6_range_drop` / `is_trusted_src6`（24 B）（全局）；`PORT_LOOKUP`（0 B）、`ban_escalate_commit`（0 B）、`ban_escalate_compute`（4 B）、`pps_rl_lru_check`（24 B）（`static`） | 适合零栈或极低栈的叶子查表/阶梯计算/IPv6 比对函数；但不要盲目认为拆分一定省栈（`is_non_blockable_src4` 刻意保持 `__always_inline`，因拆分 IPv4 反而推高 Clang 19 峰值栈） |
 
 **实测栈深示例（`BPF_CPU=v4`、Linux 6.18、Clang 19、`MEM_TIER=1g`）** — 具体栈帧取决于编译器、内核和构建选项，请按[测试指南](testing.md)实测部署对象。
@@ -273,7 +274,6 @@ CLI 临时网段（完整事务）→ edit_pinned_range → pinned_ranges  │
 | `log_filter_msg` | [logging.c](../../src/xdp/utils/logging.c) | 4 | `xdp_prog_eval` (×2)<br>`handle_outbound_udp_unconn`<br>`handle_filter_drop` |
 | `touch_outbound_shield` | [outbound.h](../../src/xdp/utils/outbound.h) | 4 | `sockops_handle_peer` (×2)<br>`outbound_allow_ip_touch4`<br>`outbound_allow_ip_touch6` |
 | `rl_window_elapsed` | [pps_rl.h](../../src/xdp/utils/pps_rl.h) | 3 | `rl_window_bump_with_history`<br>`pps_rl_global_check`<br>`outbound_udp_port_is_saturated` |
-| `udp_claim_token` | [pps_rl.h](../../src/xdp/utils/pps_rl.h) | 3 | `install_auto_block`<br>`claim_udp_ban`<br>`rollback_udp_ban` |
 | `pps_rl_bump` | [pps_rl.h](../../src/xdp/utils/pps_rl.h) | 3 | `pps_rl_lru_check` (×2)<br>`pps_rl_global_check` |
 | `pps_rl_lru_check` | [pps_rl.h](../../src/xdp/utils/pps_rl.h) | 4 | `syn_ip_rl_check4`<br>`syn_ip_rl_check6`<br>`icmp_ip_rl_check4`<br>`icmp_ip_rl_check6` |
 | `pps_rl_global_check` | [pps_rl.h](../../src/xdp/utils/pps_rl.h) | 3 | `syn_global_rl_check`<br>`icmp_global_rl_check`<br>`tcp_no_sock_global_rl_check` |
@@ -350,7 +350,6 @@ CLI 临时网段（完整事务）→ edit_pinned_range → pinned_ranges  │
 | `scan_drop` | [stage7.h](../../src/xdp/utils/stage7.h) | 2 | `check_allow_guards`<br>`handle_filter_drop` |
 | `retire_syn_allow_cache` | [stage7.h](../../src/xdp/utils/stage7.h) | 2 | `check_allow_guards` (×2) |
 | `udp_hard_exceeded` | [stage7.h](../../src/xdp/utils/stage7.h) | 2 | `handle_outbound_udp_unconn`<br>`finish_outbound_udp_unconn_defer` |
-| `rollback_udp_ban` | [stage7.h](../../src/xdp/utils/stage7.h) | 2 | `finish_outbound_udp_unconn_defer` (×2) |
 | `sample_log_slot` | [stage7.h](../../src/xdp/utils/stage7.h) | 2 | `sample_allow_log`<br>`sample_drop_log` |
 | `count_filter_stat` | [stage7.h](../../src/xdp/utils/stage7.h) | 2 | `xdp_prog_eval`<br>`handle_filter_drop` |
 | `pack_ports` | [tuple.h](../../src/xdp/utils/tuple.h) | 2 | `has_inbound_udp_sock`<br>`is_local_outbound_flow` |
@@ -434,7 +433,6 @@ CLI 临时网段（完整事务）→ edit_pinned_range → pinned_ranges  │
 | `check_handshake_rl` | [stage7.h](../../src/xdp/utils/stage7.h) | 1 | `check_allow_guards` |
 | `check_allow_guards` | [stage7.h](../../src/xdp/utils/stage7.h) | 1 | `xdp_prog_eval` |
 | `handle_outbound_udp_unconn` | [stage7.h](../../src/xdp/utils/stage7.h) | 1 | `xdp_prog_eval` |
-| `claim_udp_ban` | [stage7.h](../../src/xdp/utils/stage7.h) | 1 | `finish_outbound_udp_unconn_defer` |
 | `finish_outbound_udp_unconn_defer` | [stage7.h](../../src/xdp/utils/stage7.h) | 1 | `xdp_prog_eval` |
 | `sample_allow_log` | [stage7.h](../../src/xdp/utils/stage7.h) | 1 | `xdp_prog_eval` |
 | `sample_drop_log` | [stage7.h](../../src/xdp/utils/stage7.h) | 1 | `handle_filter_drop` |

@@ -67,7 +67,6 @@ Event logs are delivered asynchronously via a 256 KiB BPF ring buffer (`map_filt
 | `[JUNK <id>:<NAME>]` | Stage 5/6 junk port or spoofed SYN source port ban | `Junk Block Time` follows `abuse_profile` when `ENABLE_ABUSE_STRIKES` is active. |
 | `[SYN_RL <id>:<NAME>]` / `[QUIC_RL <id>:<NAME>]` | Stage 7 per-IP shared handshake hard limit exceeded (`TCP_SYN_IP_MAX_PPS` or `TCP_SYN_IP_SHIELD_REVOKE_PPS`) | Tag names the triggering packet (`SYN_RL` vs `QUIC_RL`, which also covers WireGuard Type 1 Handshake Initiation); all share the handshake PPS bucket (`QUIC/WG/SYN` when both `ENABLE_QUIC_PREFILTER` and `ENABLE_WG_PREFILTER` are enabled, `QUIC/SYN` or `WG/SYN` when only one is enabled, otherwise `SYN`; `Block Time` reports the actual applied duration, base `300s`). |
 | `[ICMP_RL <id>:<NAME>]` | Stage 4 per-IP ICMP limit exceeded (only logged when `ICMP_IP_BLOCK_TIME > 0`) | Shows `ICMP PPS` and actual applied `Block Time`. |
-| `[UDP_UNCONN_RL <id>:<NAME>]` | Unconnected outbound UDP two-window confirmed Tier 2 hard-limit ban (`OUTBOUND_UDP_UNCONN_BLOCK_IP_*`, default `2` windows) | Shows `IP PPS [PPS/BPS limit]` and actual applied `Block Time` (base `300s`). |
 | `[PORT_SCAN <id>:<NAME>]` | Cross-protocol port-scan threshold reached (`PORT_SCAN_STRIKES`, default `3` distinct ports in `600s`) | Shows `Strikes` and actual applied `Block Time` (base aligned with `abuse_profile`). |
 | `[ABUSE <id>:<NAME>]` | Composite abuse score reached `abuse_profile` threshold | Shows `Score` and actual applied `Block Time`. Note: when triggered by a deferred `sock_ops` empty-close threshold, the logged protocol/port belongs to the **eligible packet** that drained the pending ban in Stage 7. |
 | `[SUBNET_BAN]` | Userspace GC auto-escalated an IPv4 `/24` or IPv6 `/64` prefix into `map_range_drop*` (`auto_subnet_ban_threshold`) | Daemon log line (not ringbuf): `[SUBNET_BAN] <cidr> (active=N, density=X.X%, released=M) -> <sec>s` (IPv6 `/64` omits `density`). `active` and `density` (`active / 256`) reflect the initial GC aggregation sample (pre-write confirmation stops as soon as the required live count is met rather than recounting all entries), while `released` is the actual count of covered temporary single-IP bans freed from `map_block*`. Emitted only on new installs or renewals (< 50% TTL remaining); up to 16 detailed lines per family per GC round (excess summarized without affecting actual installs). On capacity exhaustion or escalation/guard/release errors, logs `[WARNING] IPv<4\|6> subnet escalation incomplete:` with `installed`, `skipped`, `vetoed`, `full`, `install_errno`, `unattempted`, `guard_errors`, and `release_errors` (insufficient deduplicated live count increments only `vetoed`, not `guard_errors`/`subnet_error`, and duplicate sampled addresses alone do not trigger a veto or error; confirmation map-lookup or clock errors increment `vetoed`, `guard_errors`, and `subnet_error`). Partial-success behavior depends on phase: hitting capacity during candidate staging still commits the preceding candidates and releases their covered temporary single-IP bans; snapshot publication failures or partial map-write failures during projection release no single-IP bans; individual release errors after a successful commit keep the installed prefixes and increment `release_errors`. |
@@ -216,7 +215,7 @@ All reason display names map 1:1 to `XDP_REASON_TABLE` in [`src/common/reasons.h
 |---|---|
 | `ALLOW_CACHE` | Fast-path hit on 5-tuple `map_allow` cache (within `ALLOW_CACHE_MAX_*` soft caps). |
 | `OUTBOUND` | Outbound TCP socket match (including `SYN_SENT` and `TIME_WAIT`) or connected UDP reply. |
-| `OUTBOUND_UNCONN` | Unconnected UDP reply within limits or passed by the deferred explicit source ALLOW check in Stage 7.2. |
+| `OUTBOUND_UNCONN` | Unconnected outbound UDP reply matched via `cgroup_skb/egress` 4-tuple tracking within optional flow soft cap. |
 | `FILTER_ALLOW` | Allowed by a Stage 7 dynamic `action = 1` rule (with `[#i:N]` per-rule breakdown). |
 | `ARP_ALLOW` | Stage 0 ARP pass. `ENABLE_ARP_FILTER` enables format checks. Address checks also require nonempty `my_ips`. |
 | `NDP_ALLOW` | Valid IPv6 NDP (`RA 134` / `NS 135` / `NA 136`, `hop_limit == 255`) passed in Stage 1 before Stage 2 bans/ranges. |
@@ -300,9 +299,7 @@ All reason display names map 1:1 to `XDP_REASON_TABLE` in [`src/common/reasons.h
 | `QUIC_INVALID` | Failed Stage 6 QUIC v1/v2 screen on `QUIC_UDP_PORTS` (`+3` abuse; QUIC-only). |
 | `QUIC_GLOBAL_RL` / `QUIC_IP_SOFT` / `QUIC_IP_RL` | Shared UDP handshake RL counters (retaining historical `QUIC_*` names) triggered by **QUIC Initial** (`>=1200 B`) or **WireGuard Type 1** (`148 B`) exceeding per-source handshake limits or the shared UDP handshake global budget (`QUIC_INITIAL_GLOBAL_MAX_PPS`, default `500 PPS`). |
 | `WG_INVALID` | Failed Stage 6 WireGuard screen on `WG_UDP_PORTS` (`+3` abuse; WireGuard-only). |
-| `UDP_UNCONN_PORT` | Unconnected outbound UDP local port bucket saturated (`24k PPS / 240 Mbps`, drop-only). |
-| `UDP_UNCONN_SOFT` | Unconnected UDP flow/source excess, including hard excess without confirmation or with a skipped ban for a trusted or non-blockable source. |
-| `UDP_UNCONN_HARD` / `UDP_UNCONN_HARD_FAILED` | Unconnected outbound UDP confirmed Tier 2 hard-limit ban (or failed ban write). |
+| `UDP_UNCONN_SOFT` | Unconnected outbound UDP flow exceeded optional per-flow soft cap (`10k PPS / 100 Mbps`, drop-only). |
 
 ### `FILTER` Layer (Stage 7)
 

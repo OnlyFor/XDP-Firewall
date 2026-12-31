@@ -67,7 +67,6 @@
 | `[JUNK <id>:<NAME>]` | Stage 5/6 垃圾端口或伪造 SYN 源端口直接封禁 | 开启 `ENABLE_ABUSE_STRIKES` 时 `Junk Block Time` 随 `abuse_profile` 联动。 |
 | `[SYN_RL <id>:<NAME>]` / `[QUIC_RL <id>:<NAME>]` | Stage 7 单 IP 共享握手硬上限触发封禁（`TCP_SYN_IP_MAX_PPS` 或 `TCP_SYN_IP_SHIELD_REVOKE_PPS`） | 标签标明触发包类型（`SYN_RL` 或 `QUIC_RL`，后者同时涵盖 WireGuard Type 1 握手初始化包），共用握手计数桶（同时开启 `ENABLE_QUIC_PREFILTER` 与 `ENABLE_WG_PREFILTER` 时显示 `QUIC/WG/SYN`，仅开其一时分别显示 `QUIC/SYN` 或 `WG/SYN`，均关闭时显示 `SYN`；`Block Time` 显示实际应用的封禁时长，基础 `300s`）。 |
 | `[ICMP_RL <id>:<NAME>]` | Stage 4 单 IP ICMP 限速封禁（仅当 `ICMP_IP_BLOCK_TIME > 0` 时产生） | 显示 `ICMP PPS` 与实际应用的 `Block Time`。 |
-| `[UDP_UNCONN_RL <id>:<NAME>]` | 未连接出站 UDP 双窗口确认超 Tier 2 硬限封禁（`OUTBOUND_UDP_UNCONN_BLOCK_IP_*`，默认 `2` 窗口） | 显示 `IP PPS [PPS/BPS limit]` 与实际应用的 `Block Time`（基础 `300s`）。 |
 | `[PORT_SCAN <id>:<NAME>]` | 跨协议端口扫描达阈值（`PORT_SCAN_STRIKES`，默认 600s 内 3 个不同端口） | 显示 `Strikes` 与实际应用的 `Block Time`（基础时长随 `abuse_profile` 联动）。 |
 | `[ABUSE <id>:<NAME>]` | 综合异常积分达到 `abuse_profile` 阈值 | 显示 `Score` 与实际应用的 `Block Time`。注意：由 `sock_ops` 空连达阈值后延迟写表时，日志中的协议/端口为在 Stage 7 实际触发待写入封禁表的**符合条件报文**的信息。 |
 | `[SUBNET_BAN]` | 用户态 GC 将高密度 IPv4 `/24` 或 IPv6 `/64` 自动升级写入 `map_range_drop*`（`auto_subnet_ban_threshold`） | 守护进程日志（非 ringbuf）：`[SUBNET_BAN] <cidr> (active=N, density=X.X%, released=M) -> <sec>s`（IPv6 `/64` 省略 `density`）。`active` 与 `density`（`active / 256`）仍为首次 GC 聚合的活跃样本统计（写入前精确复核达标即止，不重算完整活跃数），`released` 为从 `map_block*` 实际释放的被覆盖临时单 IP 数量。仅在新增或剩余时长不足 50% 续期时记录；每族每轮最多展开 16 条明细（超出部分汇总输出，不影响实际升级数量）。遇到容量不足或升级/守卫/释放异常时，输出 `[WARNING] IPv<4\|6> subnet escalation incomplete:` 汇总告警，包含 `installed`、`skipped`、`vetoed`、`full`、`install_errno`、`unattempted`、`guard_errors` 与 `release_errors`（去重后有效数量不足时仅增加 `vetoed`、不增加 `guard_errors`/`subnet_error`，重复地址本身不单独计入否决或错误；精确查表或取时异常同时增加 `vetoed`、`guard_errors` 与 `subnet_error`）。部分成功按阶段区分：暂存候选时遇容量上限仍可提交此前候选并在提交成功后释放被覆盖临时单 IP；快照发布失败或投影写 Map 部分失败时不释放单 IP；提交成功后释放阶段个别失败则保留已写入网段并计入 `release_errors`。 |
@@ -216,7 +215,7 @@ Recorded rule hits (partial, generation and slot may repeat after restart)
 |---|---|
 | `ALLOW_CACHE` | 命中五元组 `map_allow` 快路径缓存（未超 `ALLOW_CACHE_MAX_*` 软阈值）。 |
 | `OUTBOUND` | 出站 TCP socket 匹配（含 `SYN_SENT` 和 `TIME_WAIT`）或已连接 UDP 回包。 |
-| `OUTBOUND_UNCONN` | 限额内的未连接 UDP 回包，或经 Stage 7.2 延迟检查获得显式源 ALLOW 豁免的回包。 |
+| `OUTBOUND_UNCONN` | 经 `cgroup_skb/egress` 四元组跟踪命中且未超可选单流软上限的未连接出站 UDP 回包。 |
 | `FILTER_ALLOW` | 命中 Stage 7 动态 `action = 1` 规则（附 `[#i:N]` 分规则明细）。 |
 | `ARP_ALLOW` | Stage 0 放行 ARP。`ENABLE_ARP_FILTER` 开启格式校验，地址检查还要求 `my_ips` 非空。 |
 | `NDP_ALLOW` | Stage 1（Stage 2 封禁/网段之前）放行的合法 IPv6 NDP（`RA 134` / `NS 135` / `NA 136`，`hop_limit == 255`）。 |
@@ -300,9 +299,7 @@ Recorded rule hits (partial, generation and slot may repeat after restart)
 | `QUIC_INVALID` | 未通过 Stage 6 `QUIC_UDP_PORTS` QUIC v1/v2 粗筛（记 `+3` 异常分；仅属 QUIC）。 |
 | `QUIC_GLOBAL_RL` / `QUIC_IP_SOFT` / `QUIC_IP_RL` | 保留历史 `QUIC_*` 命名的共用 UDP 握手限速统计：**QUIC Initial**（`>=1200 B`）或 **WireGuard Type 1**（`148 B`）触发与 TCP SYN 共享的单源握手限速，或触发共用的 UDP 握手全局预算（`QUIC_INITIAL_GLOBAL_MAX_PPS`，默认 `500 PPS`）。 |
 | `WG_INVALID` | 未通过 Stage 6 `WG_UDP_PORTS` WireGuard 粗筛（记 `+3` 异常分；仅属 WireGuard）。 |
-| `UDP_UNCONN_PORT` | 未连接出站 UDP 本地端口桶饱和（`24k PPS / 240 Mbps`，只丢不封）。 |
-| `UDP_UNCONN_SOFT` | 未连接 UDP 流或源超限，含硬超限未确认或因受信源、不可封禁源而跳过封禁的情况。 |
-| `UDP_UNCONN_HARD` / `UDP_UNCONN_HARD_FAILED` | 未连接出站 UDP 双窗口确认超 Tier 2 硬上限封禁（或写封禁失败）。 |
+| `UDP_UNCONN_SOFT` | 未连接出站 UDP 单流超出可选软上限（默认 `10k PPS / 100 Mbps`，只丢不封）。 |
 
 ### `FILTER` 层（Stage 7）
 
