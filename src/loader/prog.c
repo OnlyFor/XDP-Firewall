@@ -1757,6 +1757,9 @@ int main(int argc, char *argv[])
             {
                 gc[family].capacity = maps.capacity[family];
                 sample_ips[family] = calloc(gc[family].capacity, family ? sizeof(u128) : sizeof(u32));
+                if (!sample_ips[family])
+                    log_msg(&cfg, 0, 1, "[WARNING] Failed to allocate IPv%d GC subnet-escalation sample buffer (%u entries); skipping escalation this round.",
+                            family ? 6 : 4, gc[family].capacity);
             }
             int more = collect_block_batch_sample(maps.block[family], maps.guard[family], family,
                                                   gc_now, &gc[family], sample_ips[family]);

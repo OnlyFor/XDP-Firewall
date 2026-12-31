@@ -101,7 +101,7 @@
 
 | 文件 | 职责说明 |
 |---|---|
-| [`prog.c`](../../src/loader/prog.c) | `xdpfw` 守护进程主入口：CLI/配置加载、`--audit`（含 `/proc/net/{tcp,udp}{,6}` 出站端口段监听扫描）/ `--migrate-blocks` / `--cleanup-service` 模式、宿主机 sysctl 与本机地址校验、XDP 与 `sock_ops` 挂卸载、`sd_notify`、SIGHUP/轮询热重载、自适应封禁 GC 循环与优雅退出。 |
+| [`prog.c`](../../src/loader/prog.c) | `xdpfw` 守护进程主入口：CLI/配置加载、`--audit` / `--migrate-blocks` / `--cleanup-service` 模式、本机地址校验、XDP / `sock_ops` / `udp_egress` 挂卸载、`sd_notify`、SIGHUP/轮询热重载、自适应封禁 GC 循环与优雅退出。 |
 | [`utils/config.h`](../../src/loader/utils/config.h) 与 [`.c`](../../src/loader/utils/config.c) | `libconfig` 解析与原子写盘（`mkstemp` → `fchown`/`fchmod` → `fsync` → `rename`）、单一 `rule_fields[]` 元数据表同时驱动 `read_filter()` 与 `write_filter()`、默认值填充与合法性校验。 |
 | [`utils/audit.h`](../../src/loader/utils/audit.h) 与 [`.c`](../../src/loader/utils/audit.c) | 4 级配置审计器（服务于 `xdpfw --audit`、热重载与 `xdpfw-add`）：死规则检测与剪枝（遮蔽、Stage 1/4/5/6 不可达）、Stage 2 `ip_drop_ranges` `/0`/本机地址/`ALLOW` 冲突检查（`audit_drop_range()`）、空规则/全禁用告警、ICMP/PMTUD 检查与 HTTP/3 竞速提示。 |
 | [`utils/xdp.h`](../../src/loader/utils/xdp.h) 与 [`.c`](../../src/loader/utils/xdp.c) | LibXDP/LibBPF 加载、DRV→SKB 回退挂载、`.rodata.cfg` 填充、双 bank `map_filters` 准备与 `map_policy` 原子翻代、`publish_cli_filters()` 两阶段 CLI 落盘与回滚、`stage_trust()` / `finish_trust()`（`map_trusted_ip*` 差量同步与回滚）、`map_range_drop*` 临时期限 GC 与覆盖查询（`sweep_range_drops()`、`range_drop_covered_by_permanent()`）、守护进程完整 IP 采样（`collect_block_batch_sample()` → `apply_auto_subnet_bans()` / `confirm_subnet()`）与 CLI 前缀统计采样（`collect_blocks()`）、`get_map_fd_pin()` ABI 校验、手动封禁/解封与历史计分清理。 |

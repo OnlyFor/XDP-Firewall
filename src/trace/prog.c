@@ -154,9 +154,9 @@ static int find_live_xdp_prog(u32 requested_id, int *prog_fd_out, int *stats_map
 
 static const char *resolve_trace_obj(int capture)
 {
-    const char *local = capture ? "build/xdp/xdp_capture.o" : "build/xdp/xdp_trace.o";
-    if (access(local, R_OK) == 0) return local;
-    return capture ? "/etc/xdpfw/xdp_capture.o" : "/etc/xdpfw/xdp_trace.o";
+    const char *installed = capture ? "/etc/xdpfw/xdp_capture.o" : "/etc/xdpfw/xdp_trace.o";
+    if (access(installed, R_OK) == 0) return installed;
+    return capture ? "build/xdp/xdp_capture.o" : "build/xdp/xdp_trace.o";
 }
 
 enum path_bucket
