@@ -313,10 +313,6 @@
 // 自动放行本机主动发起的出站回包（TCP 含 TIME_WAIT + Connected/Unconnected UDP，不依赖 conntrack 或临时端口段；服务端口由 map_service_ports 自动排除）。
 #define ENABLE_OUTBOUND_BYPASS
 #ifdef ENABLE_OUTBOUND_BYPASS
-// Startup sysctl checks for tcp_timestamps / tcp_tw_reuse (-1 skips the check). / 启动时校验 sysctl（-1 跳过）。
-#define OUTBOUND_TCP_TIMESTAMPS 1
-#define OUTBOUND_TCP_TW_REUSE   1
-
 // Outbound IP shield TTL granted on verified outbound bypass hit (s, 0 = off). / 出站旁路命中授予的对端 IP 护盾秒数（0 = 关闭）。
 #define OUTBOUND_BYPASS_ALLOW_IP_TIME 300
 

@@ -17,17 +17,6 @@ for key in ipv4/tcp_ecn ipv4/tcp_fastopen ipv4/tcp_congestion_control mptcp/enab
     echo "net.$(echo "$key" | tr / .) = $(setting "$key")"
 done
 
-if enabled ENABLE_OUTBOUND_BYPASS; then
-    for key in tcp_timestamps tcp_tw_reuse; do
-        want=$(macro "OUTBOUND_$(echo "$key" | tr a-z A-Z)")
-        actual=$(setting "ipv4/$key")
-        echo "net.ipv4.$key = $actual"
-        if [ "$want" != -1 ] && [ "$actual" != "$want" ]; then
-            error "Loader requires net.ipv4.$key=$want"
-        fi
-    done
-fi
-
 for dev in /sys/class/net/*; do
     [ -r "$dev/mtu" ] && [ "${dev##*/}" != lo ] || continue
     echo "${dev##*/} MTU $(cat "$dev/mtu")"

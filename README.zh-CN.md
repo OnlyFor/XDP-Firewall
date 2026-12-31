@@ -61,7 +61,7 @@ cd XDP-Firewall
 
 **系统动态库** — 默认 `BPF_CPU=v4` 面向启用内核 BTF 的 Linux 6.6+ 和 Clang 18+。在 Linux < 6.15 上使用 Clang 21+ 时，请参阅 [BPF 循环选型](./docs/zh-CN/architecture.md#bpf-循环选型)。
 
-> 默认安装会对齐 TCP `TIME_WAIT` sysctl 参数（`tcp_timestamps` / `tcp_tw_reuse`）并持久化到 `/etc/sysctl.d/99-xdpfw.conf`。如需自行管理，请使用 `sudo make install AUTO_TUNE_SYSCTL=0`。[示例配置](./xdpfw.conf.example) 使用 `ens18` 和一条 `allow_time = 60` 的兜底 ALLOW 规则，启动前请核对这两项。
+> [示例配置](./xdpfw.conf.example) 使用 `ens18` 和一条 `allow_time = 60` 的兜底 ALLOW 规则，启动前请核对这两项。
 
 ```bash
 sudo apt install -y build-essential clang llvm libconfig-dev libelf-dev zlib1g-dev libbpf-dev libxdp-dev
@@ -89,7 +89,7 @@ sudo make install
 ### 2. 上线前检查、配置与启动
 
 ```bash
-# 1) 检查内核版本、sysctl（tcp_timestamps / tcp_tw_reuse）、bpffs、cgroup2fs 及 XDP/BPF 支持
+# 1) 检查内核版本、bpffs、cgroup2fs 及 XDP/BPF 支持
 make check-host
 
 # 2) 编辑 /etc/xdpfw/xdpfw.conf（参考 xdpfw.conf.example 与 docs/zh-CN/configuration.md）

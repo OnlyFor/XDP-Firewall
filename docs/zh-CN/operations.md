@@ -8,9 +8,7 @@
 
 ### 主机预检（`make check-host`）
 
-启用出站旁路时，loader 默认要求 `net.ipv4.tcp_timestamps=1` 和 `net.ipv4.tcp_tw_reuse=1`（出站旁路已不再依赖收缩 `net.ipv4.ip_local_port_range`）。默认情况下（`AUTO_TUNE_SYSCTL=1`），`make install` 会安装并运行 `/usr/bin/xdpfw-port-tune`（同时接入 `xdpfw.service` 的 `ExecStartPre` 并支持 `sudo make tune-sysctl`），自动完成 TCP sysctl 运行时调优与 `/etc/sysctl.d/99-xdpfw.conf` 持久化。
-
-在目标 VPS 上用与构建相同的 `BPF_CPU` 参数执行 `make check-host`，它会自动检查内核版本、NAT/DNAT 冲突、出站 TCP sysctl、`/sys/fs/bpf`（`bpffs`）、`/sys/fs/cgroup`（启用 `ENABLE_SOCKOPS` 或 `ENABLE_OUTBOUND_UDP_UNCONN` 时的 `cgroup2fs`）、`preserve_blocks = 2` 时的时钟同步服务（`systemd-time-wait-sync.service` / `chrony-wait.service`）以及 `bpftool` helper 支持情况。阻断性不匹配会返回非零退出码。
+在目标 VPS 上用与构建相同的 `BPF_CPU` 参数执行 `make check-host`，它会自动检查内核版本、NAT/DNAT 冲突、`/sys/fs/bpf`（`bpffs`）、`/sys/fs/cgroup`（启用 `ENABLE_SOCKOPS` 或 `ENABLE_OUTBOUND_UDP_UNCONN` 时的 `cgroup2fs`）、`preserve_blocks = 2` 时的时钟同步服务（`systemd-time-wait-sync.service` / `chrony-wait.service`）以及 `bpftool` helper 支持情况。阻断性不匹配会返回非零退出码。
 
 #### Makefile 预检控制变量
 
@@ -22,7 +20,6 @@
 | `SKIP_NAT_CHECK=1` | `0` | 跳过 `iptables`/`ip6tables`/`nft` 的 `DNAT`/`REDIRECT`/`TPROXY` 冲突检查。 |
 | `NAT_CHECK_WARN=1` | `0` | 将检测到的 `DNAT`/`REDIRECT`/`TPROXY` 规则从报错阻断降级为 `[WARNING]`。 |
 | `MCPU=<arch>` | 自动探测（回退 `native`） | 指定用户态二进制的目标 CPU 架构（优先通过 `gcc` 探测本机微架构，失败回退 `native`；跨机编译到老 CPU VPS 时可设 `MCPU=x86-64-v2` 防 `SIGILL`）。 |
-| `AUTO_TUNE_SYSCTL=1\|0` | `1` | 控制 `make install` 及 `xdpfw.service`（`ExecStartPre=/usr/bin/xdpfw-port-tune`）是否自动配置并持久化 TCP `TIME_WAIT` sysctl（`tcp_timestamps` / `tcp_tw_reuse`）；传 `0` 可关闭（从开启切回关闭不会自动删除之前生成的 `/etc/sysctl.d/99-xdpfw.conf`，如需恢复默认请手动删除）。 |
 
 ### 配置审计（`xdpfw --audit`）
 
@@ -33,7 +30,7 @@
 | **硬错误（直接拒绝）** | 非零 | 拒绝加载（重载失败保留旧策略） | 拒绝写入与保存 | 语法/类型/未知字段错误、负数 `block_time`/`allow_time`、双栈方向不对称、非法 IP/CIDR/端口、超 `MAX_FILTERS`（守护进程启动/重载遇到 `my_ips`/`my_ip6s` 零匹配同样硬失败，仅链路本地/无地址时启动返回 `75` 重试；`--audit` 逐条报 `[WARNING]` 并返回非零） |
 | **死规则（自动剪枝跳过）** | 非零（`[WARNING]` + `[INFO]`） | 发布时自动跳过、不写入 BPF 表，其余规则保留原始编号 | **直接拒绝**（本次新增或编辑的规则自身不可达时拒绝） | 被前序规则完全覆盖（按地址族独立判断，支持多条前序规则分别遮蔽不同地址族）、仅匹配 Stage 1 非法/bogon 地址或已由 Stage 1 消费的 ICMPv6 NDP `134–136`（开启 `ENABLE_NDP_FILTER` 时）、Stage 4 拒绝的 ICMP `type`/`code` 组合（双栈规则只要任一地址族可达即保留，同步受信源时按族跳过不可达分支）、端口全部落在 `TCP_JUNK_PORTS`/`UDP_JUNK_PORTS`/`UDP_AMP_*` 或纯 SYN `TCP_SYN_SPOOF_SPORTS`、Stage 5 必拒的 TCP flags（如 `SYN+FIN`）、`max_ttl=0`、低于最小合法帧长的 `max_len` 或纯零端口 |
 | **仅 `[WARNING]`** | 非零 | 放行加载（记录告警） | 放行（记录告警） | Stage 7 `filters` 为空或全部禁用（默认放行）、Stage 2 `ip_drop_ranges` 含 `/0` 全量网段、覆盖本机 `my_ips`/`my_ip6s` 或与启用中的 Stage 7 `ALLOW` `src_ip`/`src_ip6` 按最终可达地址族重叠（`xdpfw-add -m 1` 始终检查 `/0`，使用 `--save` 加载配置时才同时检查配置中的本机地址与 `ALLOW` 来源）、端口与 `JUNK_PORTS` 部分重叠、`my_ips`/`my_ip6s` 部分地址缺失、`dst_ip` 不在本机地址中、ICMP 写 `allow_time > 0`、无地址限制的 ICMP 数字类型在双栈两族均可达时的跨族歧义告警、可缓存 `ALLOW` 的速率阈值高于 `ALLOW_CACHE_MAX_*` 或按协议与可达地址族判断速率 DROP 与缓存 ALLOW 存在潜在冲突（未完整计算端口与 CIDR 交集）、兜底 DROP（不要求 `block_time > 0`）缺少 ICMP ALLOW |
-| **仅 `[INFO]`** | `0` | 放行加载（出站 sysctl 不合规会在守护进程启动时硬失败） | 放行（不检查出站 sysctl） | 通用 `DROP` 设 `0 < block_time < PORT_SCAN` 封禁时长（建议改为 `block_time = 0`）、仅有选择性 `ALLOW` 而无末尾全量 `DROP`（默认放行提示；按地址族累计全部已知本机目的地址覆盖情况，支持多条无条件规则分别完成覆盖）、按可达地址族、协议与逐包显式来源豁免资格判断缓存 `ALLOW` 前方缺少速率 `DROP`（零值速率字段会取消逐包豁免；`ALLOW_CACHE_MAX_*` 仅驱逐缓存不丢包）、无地址限制的 ICMP 数字类型仅单族可达时的提示、全部启用规则均被剪枝为死规则的默认放行汇总提示（与每条死规则的 `[WARNING]` 配对）、`QUIC_UDP_PORTS` 上具备有效缓存资格的 TCP ALLOW 与 UDP ALLOW 存在同端口同地址族交集时的 HTTP/3 竞速提示（UDP 无须缓存，来源信任候选仍排除在计分提示外）、`WG_UDP_PORTS` 在启用 `ENABLE_WG_PREFILTER` 时的显式 UDP ALLOW 提示、兜底 DROP 前存在全类型/全 code ICMPv4/ICMPv6 ALLOW 提示、宿主机出站 TCP sysctl 不可读或尚未达标（启动时由 `xdpfw-port-tune` 自动校准）、`ENABLE_SOCKOPS` / `ENABLE_OUTBOUND_UDP_UNCONN` 下 `/sys/fs/cgroup` 非 `cgroup2fs` 或内核不支持对应 cgroup BPF 程序类型的降级提示（`--audit` 仅在 root 权限下探测）、`xdp_prog.o` 尚未可读提示（需先 `make install`） |
+| **仅 `[INFO]`** | `0` | 放行加载 | 放行 | 通用 `DROP` 设 `0 < block_time < PORT_SCAN` 封禁时长（建议改为 `block_time = 0`）、仅有选择性 `ALLOW` 而无末尾全量 `DROP`（默认放行提示；按地址族累计全部已知本机目的地址覆盖情况，支持多条无条件规则分别完成覆盖）、按可达地址族、协议与逐包显式来源豁免资格判断缓存 `ALLOW` 前方缺少速率 `DROP`（零值速率字段会取消逐包豁免；`ALLOW_CACHE_MAX_*` 仅驱逐缓存不丢包）、无地址限制的 ICMP 数字类型仅单族可达时的提示、全部启用规则均被剪枝为死规则的默认放行汇总提示（与每条死规则的 `[WARNING]` 配对）、`QUIC_UDP_PORTS` 上具备有效缓存资格的 TCP ALLOW 与 UDP ALLOW 存在同端口同地址族交集时的 HTTP/3 竞速提示（UDP 无须缓存，来源信任候选仍排除在计分提示外）、`WG_UDP_PORTS` 在启用 `ENABLE_WG_PREFILTER` 时的显式 UDP ALLOW 提示、兜底 DROP 前存在全类型/全 code ICMPv4/ICMPv6 ALLOW 提示、`ENABLE_SOCKOPS` / `ENABLE_OUTBOUND_UDP_UNCONN` 下 `/sys/fs/cgroup` 非 `cgroup2fs` 或内核不支持对应 cgroup BPF 程序类型的降级提示（`--audit` 仅在 root 权限下探测）、`xdp_prog.o` 尚未可读提示（需先 `make install`） |
 
 ## 常见误伤 / 冲突场景与调参表
 

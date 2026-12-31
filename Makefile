@@ -176,9 +176,6 @@ else
 	$(error Invalid ABUSE_PROFILE='$(ABUSE_PROFILE)' (expected relaxed, balanced, or strict))
 endif
 
-# Automatically configure and persist host TCP TIME_WAIT sysctls during `make install`
-# (and enable `/usr/bin/xdpfw-port-tune` in systemd ExecStartPre). Pass `AUTO_TUNE_SYSCTL=0` to disable.
-AUTO_TUNE_SYSCTL ?= 1
 # Set `FORCE_UNIT=1` during `make install` to overwrite an existing /etc/systemd/system/xdpfw.service.
 FORCE_UNIT ?= 0
 
@@ -207,7 +204,7 @@ else
 endif
 
 # All chains.
-all: loader xdp rule_add rule_del port-tune trace
+all: loader xdp rule_add rule_del trace
 
 # Rootless regression tests with mocked BPF maps/helpers.
 TEST_FLAGS ?= -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
@@ -594,34 +591,7 @@ DURATION ?= 30
 check-cpu:
 	bash scripts/bpf-cpu.sh $(DURATION)
 
-define GEN_PORT_TUNE
-	@set -e; \
-	mkdir -p $(BUILD_DIR); \
-	defs=$$($(XDP_CONFIG_DEFS)); \
-	has_ob=0; \
-	if printf '%s\n' "$$defs" | grep -Eq '^#define ENABLE_OUTBOUND_BYPASS([[:space:]]|$$)'; then has_ob=1; fi; \
-	ts=$$(printf '%s\n' "$$defs" | awk '/^#define OUTBOUND_TCP_TIMESTAMPS / {print $$3; exit}'); \
-	tw=$$(printf '%s\n' "$$defs" | awk '/^#define OUTBOUND_TCP_TW_REUSE / {print $$3; exit}'); \
-	tmp=$$(mktemp $(BUILD_DIR)/xdpfw-port-tune.XXXXXX); \
-	trap 'rm -f "$$tmp"' EXIT; \
-	sed -e "s|^DEFAULT_ENABLED=.*|DEFAULT_ENABLED=$$has_ob|" \
-	    -e "s|^DEFAULT_TIMESTAMPS=.*|DEFAULT_TIMESTAMPS=$${ts:-1}|" \
-	    -e "s|^DEFAULT_TW_REUSE=.*|DEFAULT_TW_REUSE=$${tw:-1}|" \
-	    scripts/xdpfw-port-tune.sh > "$$tmp"; \
-	chmod 0755 "$$tmp"; \
-	mv -f "$$tmp" $(BUILD_DIR)/xdpfw-port-tune
-endef
-
-$(BUILD_DIR)/xdpfw-port-tune: scripts/xdpfw-port-tune.sh src/common/config.h src/common/config_check.h
-	$(GEN_PORT_TUNE)
-
-port-tune:
-	$(GEN_PORT_TUNE)
-
-tune-sysctl: port-tune
-	$(BUILD_DIR)/xdpfw-port-tune
-
-install: $(BUILD_DIR)/xdpfw-port-tune
+install:
 	mkdir -p $(ETC_DIR)
 
 	@if [ ! -e $(ETC_DIR)/xdpfw.conf ]; then install -m 0644 xdpfw.conf.example $(ETC_DIR)/xdpfw.conf; fi
@@ -634,7 +604,7 @@ install: $(BUILD_DIR)/xdpfw-port-tune
 			echo "[INFO] Installed /etc/systemd/system/xdpfw.service; run 'systemctl daemon-reload' before enabling/starting." >&2; \
 		fi; \
 	elif ! cmp -s other/xdpfw.service /etc/systemd/system/xdpfw.service; then \
-		echo "[WARNING] /etc/systemd/system/xdpfw.service differs from other/xdpfw.service; re-run with 'make install FORCE_UNIT=1' (or update manually) and run 'systemctl daemon-reload' (needed for RuntimeDirectory=xdpfw, xdpfw-port-tune & --cleanup-service)." >&2; \
+		echo "[WARNING] /etc/systemd/system/xdpfw.service differs from other/xdpfw.service; re-run with 'make install FORCE_UNIT=1' (or update manually) and run 'systemctl daemon-reload' (needed for RuntimeDirectory=xdpfw & --cleanup-service)." >&2; \
 	fi
 
 	@if [ -d /etc/logrotate.d ]; then \
@@ -656,22 +626,10 @@ install: $(BUILD_DIR)/xdpfw-port-tune
 	install -D -m 0755 scripts/bpf-cpu.sh /usr/local/bin/xdpfw-cpu
 	install -D -m 0755 scripts/xdpfw-report.py /usr/local/bin/xdpfw-report
 
-	@set -e; \
-	if [ "$(AUTO_TUNE_SYSCTL)" = "0" ]; then \
-		tmp=$$(mktemp); \
-		sed -e "s|^DEFAULT_ENABLED=.*|DEFAULT_ENABLED=0|" $(BUILD_DIR)/xdpfw-port-tune > "$$tmp"; \
-		install -m 0755 "$$tmp" /usr/bin/xdpfw-port-tune; \
-		rm -f "$$tmp"; \
-		echo "[xdpfw-port-tune] auto-tuning disabled (AUTO_TUNE_SYSCTL=0), skipping"; \
-	else \
-		install -m 0755 $(BUILD_DIR)/xdpfw-port-tune /usr/bin/xdpfw-port-tune; \
-		/usr/bin/xdpfw-port-tune; \
-	fi
-
 clean:
 	@for d in $(BUILD_DIR) $(BUILD_LOADER_DIR) $(BUILD_XDP_DIR) $(BUILD_RULE_ADD_DIR) $(BUILD_RULE_DEL_DIR) $(BUILD_TRACE_DIR); do \
 		if [ -d "$$d" ]; then find "$$d" -type f ! -name ".*" -exec rm -f {} +; fi; \
 	done
 
-.PHONY: all loader xdp rule_add rule_del port-tune trace libxdp libxdp_install libxdp_clean check-xdp-tools update-xdp-tools check-stack check-cpu tune-sysctl install clean test test-userspace test-maps test-cli test-service test-local-ips test-blocks test-packets test-packets-outbound test-packets-prefilter test-packets-abuse check-configs check-configs-fast check-verifier check-xdp-env check-host
+.PHONY: all loader xdp rule_add rule_del trace libxdp libxdp_install libxdp_clean check-xdp-tools update-xdp-tools check-stack check-cpu install clean test test-userspace test-maps test-cli test-service test-local-ips test-blocks test-packets test-packets-outbound test-packets-prefilter test-packets-abuse check-configs check-configs-fast check-verifier check-xdp-env check-host
 .DEFAULT: all

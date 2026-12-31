@@ -147,7 +147,6 @@ filters = (
 | `BPF_CPU=v4\|v3` | `v4` | 内核、BTF 及 Clang 21+ 的要求见 [BPF 循环选型](architecture.md#bpf-循环选型)。 |
 | `USE_BPF_FOR` / `USE_NEW_LOOP` | `USE_BPF_FOR` | 规则循环实现（低于 Linux 6.4 或无 BTF 时请关闭 `USE_BPF_FOR`）。 |
 | `ABUSE_PROFILE=relaxed\|balanced\|strict` | `balanced` | `xdpfw.conf` 未写 `abuse_profile` 时采用的默认异常积分档位。 |
-| `AUTO_TUNE_SYSCTL=1\|0` | `1` | `make install` 及 `systemd` `ExecStartPre` 自动通过 `xdpfw-port-tune` 配置并持久化 TCP `TIME_WAIT` 参数（`tcp_timestamps` / `tcp_tw_reuse`）；传 `0` 可关闭。 |
 | `ENABLE_QUIC_PREFILTER` / `QUIC_UDP_PORTS` | 开启（UDP `443`） | Stage 6 QUIC v1/v2 粗筛；若 UDP 443 复用给非 QUIC 协议请关闭或修改端口。 |
 | `ENABLE_WG_PREFILTER` / `WG_UDP_PORTS` | 开启（UDP `51820`） | Stage 6 检查消息类型和长度，忽略保留字节。其他格式请调整端口或关闭检查。 |
 | `ENABLE_TCP_INBOUND_SOCK_CHECK` | 开启 | 控制 TCP 孤儿与半开处理（`#define`/注释开关）。扫描跟踪仍可独立查询 TCP socket。`ENABLE_PORT_SCAN_STRIKES` 要求开启 `ENABLE_FILTERS`、`ENABLE_OUTBOUND_BYPASS` 且 `PORT_SCAN_STRIKES` 为 2–255；将 `PORT_SCAN_STRIKES` 设为 0 可移除扫描跟踪与入站 UDP 监听检查，本 TCP 守卫仍可单独开启。 |
@@ -182,12 +181,11 @@ filters = (
 | **握手限速：TCP SYN、QUIC Initial 与 WireGuard Type 1**（`TCP_SYN_*`、`QUIC_INITIAL_GLOBAL_MAX_PPS`） | 全局（按 IPv4/IPv6 隔离）：每族 TCP SYN `1,500 PPS`、UDP 握手 `500 PPS`<br>单源共用：冷 `15` / 硬 `40` / 撤盾 `200 PPS`（`300s` 基础封禁；IPv6 默认按 `/64` 统计） | 分协议且分族的独立全局桶防止单一协议洪水或 IPv6 `/64` 轮换互相饿死；UDP 全局桶沿用 `QUIC_INITIAL_GLOBAL_MAX_PPS` 宏名以保持兼容（开启 QUIC 或 WG 任一即生效，同开时共用；未定义沿用 `TCP_SYN_GLOBAL_MAX_PPS`，均可设 `0` 关闭）。单源共享计数拦截混合洪水，基础封禁独立于扫描配置，但开启阶梯后共享同源等级。 |
 | **ICMP / ICMPv6**（`ICMP_*`） | 全局每地址族双桶各 `200 PPS`（Echo 桶 vs Error/PMTUD 桶，IPv4/IPv6 隔离）；单 IP `20 PPS`，`ICMP_IP_BLOCK_TIME = 0` | 分地址族的全局双桶隔离 Ping/Echo 洪水（`ICMP_ECHO_RL`）与关键控制错误报文（`ICMP_ERR_RL`：v4 `type 3/11/12`、v6 `type 1–4`），避免 Ping 洪水或 IPv6 轮换饿死 IPv4 PMTUD；合法 NDP 完全豁免，单 IP 默认只丢不封防误伤 |
 | **孤儿 TCP ACK 透传**（`TCP_NO_SOCK_PASS_MAX_PPS`） | 全局 `100 PPS` | 符合条件的孤儿 ACK 共享全局预算，便于内核温和响应旧连接；不符合条件或超预算的孤儿包会被丢弃，是否计分则取决于端口与源豁免 |
-| **出站旁路与 TCP sysctl**（`OUTBOUND_BYPASS_*`、`OUTBOUND_TCP_*`） | 全量非服务端口，出站护盾 `300s`；`tcp_timestamps=1`、`tcp_tw_reuse=1` | 通过 `map_service_ports` + 内核 socket + `cgroup_skb/egress` 识别出站回包，无需收缩宿主机临时端口段（设 `OUTBOUND_BYPASS_ALLOW_IP_TIME = 0` 可关闭出站护盾） |
+| **出站旁路**（`OUTBOUND_BYPASS_*`） | 全量非服务端口，出站护盾 `300s` | 通过 `map_service_ports` + 内核 socket + `cgroup_skb/egress` 识别出站回包，无需修改宿主机 sysctl 或收缩临时端口段（设 `OUTBOUND_BYPASS_ALLOW_IP_TIME = 0` 可关闭出站护盾） |
 | **端口扫描与异常积分预设**（`PORT_SCAN_*`、`ABUSE_PROFILE`、`BAN_ESCALATE_*`） | `3` 个不同端口 / `600s`；`balanced` `10` 分 / `60s` 基准 `1,800s`（`relaxed` `600s` ×2 封顶 `6h` / 每 `12h` 降 1 档，`balanced` ×4 封顶 `72h` / `24h`，`strict` `3,600s` ×4 封顶 `7d` / `24h`） | 扫描历史与异常积分彼此独立维护；自动封禁在复发时按阶梯递增、安静期惰性回落（Stage 7 显式规则 `block_time` 保持固定）。切向更严格档位前，建议先评估共享出口流量与存活探针是否会触发误伤 |
 
 ### 自动联动、自适应与日志输出机制
 
-* **出站 TCP sysctl 自动配置（`xdpfw-port-tune`，默认开启）**：`make install` 在 `AUTO_TUNE_SYSCTL=1` 且启用 `ENABLE_OUTBOUND_BYPASS` 时，会自动从编译配置中提取 `OUTBOUND_TCP_TIMESTAMPS` 和 `OUTBOUND_TCP_TW_REUSE` 写入 `/usr/bin/xdpfw-port-tune`，立即生效并原子持久化到 `/etc/sysctl.d/99-xdpfw.conf`；同时 `xdpfw.service` 通过 `ExecStartPre=/usr/bin/xdpfw-port-tune` 在每次启动前兜底自检（也可随时运行 `sudo make tune-sysctl`）。如需关闭交由外部运维工具管理：可在安装时传 `make install AUTO_TUNE_SYSCTL=0`，或在 `/etc/xdpfw/port-tune.conf` 中写 `ENABLED=0`，或通过 `systemctl edit xdpfw` 添加 `Environment="XDPFW_AUTO_TUNE_SYSCTL=0"`。
 * **`abuse_profile` 自动联动**：热切换 `abuse_profile` 实时更新 `map_abuse_cfg2`（显式指定时使用对应预设的完整参数，未指定时沿用编译期默认配置），并同步联动 `PORT_SCAN` 与启用封禁的 `JUNK` 基准封禁时长以及自动封禁阶梯上限与安静衰减周期（`JUNK` 联动需同时开启 `ENABLE_ABUSE_STRIKES` 且 TCP 满足 `JUNK_FILTER_BLOCK_TIME > 0` / UDP 满足 `UDP_JUNK_BLOCK_TIME > 0`（默认 `UDP_JUNK_BLOCK_TIME = 0`）；突发限速类保留独立 `300s` 基准并同样参与自动阶梯，Stage 7 显式规则 `block_time` 不参与阶梯递增）。热切换为更严格档位（阈值下调，如 `relaxed`/`balanced` → `strict`）时，loader 会先重置 `map_abuse`/`map_abuse6` 中的存量积分与冷却时间（保留 `ban_hist` 阶梯历史）再下发新阈值；若清理未完整则中止并回滚本次重载，避免已有低分来源瞬间被误封。
 * **`ENABLE_SOCKOPS` 自动汇总**：只要 `ENABLE_ABUSE_HALF_SYN`、`ENABLE_ABUSE_EMPTY_CONN` 或 `ENABLE_OUTBOUND_ALLOW_IP_SHIELD` 任一开启，即会自动编译并尝试挂载 `xdpfw_sockops`（挂载失败请查看启动日志）。两项异常计分均要求对应权重大于 0 且 `ABUSE_STRIKE_THRESHOLD >= 2`（半连接计分另需 `ENABLE_TCP_INBOUND_SOCK_CHECK` 与 `ENABLE_ALLOW_CACHE`）；阈值设为 `0` 会关闭计分，设为 `1` 则无法通过编译。
 * **XDP 挂载模式自动回退**：默认先试 `DRV/native`，失败自动回退 `SKB/generic` 并通过 `log_msg()` 记录真实 errno；卸载时严格按每张网卡实际记录的模式执行。

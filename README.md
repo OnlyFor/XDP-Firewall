@@ -61,7 +61,7 @@ cd XDP-Firewall
 
 **System libraries** — The default `BPF_CPU=v4` targets Linux 6.6+ with kernel BTF and Clang 18+. With Clang 21+ on Linux < 6.15, see [BPF loop selection](./docs/architecture.md#bpf-loop-selection).
 
-> By default installation aligns TCP `TIME_WAIT` sysctls (`tcp_timestamps` / `tcp_tw_reuse`) and persists them in `/etc/sysctl.d/99-xdpfw.conf`. Use `sudo make install AUTO_TUNE_SYSCTL=0` to manage them yourself. The [example](./xdpfw.conf.example) uses `ens18` and a catch-all ALLOW with `allow_time = 60`. Review both before starting.
+> The [example](./xdpfw.conf.example) uses `ens18` and a catch-all ALLOW with `allow_time = 60`. Review both before starting.
 
 ```bash
 sudo apt install -y build-essential clang llvm libconfig-dev libelf-dev zlib1g-dev libbpf-dev libxdp-dev
@@ -89,7 +89,7 @@ sudo make install
 ### 2. Preflight, Configure & Start
 
 ```bash
-# 1) Verify kernel, sysctls (tcp_timestamps / tcp_tw_reuse), bpffs, cgroup2fs, and XDP/BPF support
+# 1) Verify kernel, bpffs, cgroup2fs, and XDP/BPF support
 make check-host
 
 # 2) Edit /etc/xdpfw/xdpfw.conf (see xdpfw.conf.example and docs/configuration.md)

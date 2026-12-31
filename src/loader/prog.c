@@ -1019,81 +1019,6 @@ static void flush_rollup_before_commit(void *arg)
         log_msg(rc->cfg, 0, 1, "[WARNING] Failed to flush stats rollup before reload. A policy switch may lose per-rule deltas.");
 }
 
-#ifdef ENABLE_OUTBOUND_BYPASS
-static int check_outbound_sysctls(config__t *cfg, int audit_mode, int *notices)
-{
-#if OUTBOUND_TCP_TIMESTAMPS >= 0
-    int sys_ts = -1;
-    if (read_sysctl_int(TCP_TIMESTAMPS_PROC_PATH, &sys_ts) != 0)
-    {
-        if (audit_mode)
-        {
-            fprintf(stderr, "[INFO] [audit] Could not read %s (startup requires readable outbound sysctls).\n",
-                    TCP_TIMESTAMPS_PROC_PATH);
-            if (notices) (*notices)++;
-        }
-        else
-        {
-            log_msg(cfg, 0, 1, "[ERROR] Failed to read '%s' for ENABLE_OUTBOUND_BYPASS verification.", TCP_TIMESTAMPS_PROC_PATH);
-            return -1;
-        }
-    }
-    else if (sys_ts != OUTBOUND_TCP_TIMESTAMPS)
-    {
-        if (audit_mode)
-        {
-            fprintf(stderr, "[INFO] [audit] Host net.ipv4.tcp_timestamps (%d) differs from compiled %d "
-                    "(startup requires xdpfw-port-tune or sysctl update).\n",
-                    sys_ts, OUTBOUND_TCP_TIMESTAMPS);
-            if (notices) (*notices)++;
-        }
-        else
-        {
-            log_msg(cfg, 0, 1, "[ERROR] Sysctl net.ipv4.tcp_timestamps (%d) does not match compiled OUTBOUND_TCP_TIMESTAMPS (%d). Run: sysctl -w net.ipv4.tcp_timestamps=%d",
-                    sys_ts, OUTBOUND_TCP_TIMESTAMPS, OUTBOUND_TCP_TIMESTAMPS);
-            return -1;
-        }
-    }
-#endif
-
-#if OUTBOUND_TCP_TW_REUSE >= 0
-    int sys_tw = -1;
-    if (read_sysctl_int(TCP_TW_REUSE_PROC_PATH, &sys_tw) != 0)
-    {
-        if (audit_mode)
-        {
-            fprintf(stderr, "[INFO] [audit] Could not read %s (startup requires readable outbound sysctls).\n",
-                    TCP_TW_REUSE_PROC_PATH);
-            if (notices) (*notices)++;
-        }
-        else
-        {
-            log_msg(cfg, 0, 1, "[ERROR] Failed to read '%s' for ENABLE_OUTBOUND_BYPASS verification.", TCP_TW_REUSE_PROC_PATH);
-            return -1;
-        }
-    }
-    else if (sys_tw != OUTBOUND_TCP_TW_REUSE)
-    {
-        if (audit_mode)
-        {
-            fprintf(stderr, "[INFO] [audit] Host net.ipv4.tcp_tw_reuse (%d) differs from compiled %d "
-                    "(startup requires xdpfw-port-tune or sysctl update).\n",
-                    sys_tw, OUTBOUND_TCP_TW_REUSE);
-            if (notices) (*notices)++;
-        }
-        else
-        {
-            log_msg(cfg, 0, 1, "[ERROR] Sysctl net.ipv4.tcp_tw_reuse (%d) does not match compiled OUTBOUND_TCP_TW_REUSE (%d). Run: sysctl -w net.ipv4.tcp_tw_reuse=%d",
-                    sys_tw, OUTBOUND_TCP_TW_REUSE, OUTBOUND_TCP_TW_REUSE);
-            return -1;
-        }
-    }
-#endif
-
-    return 0;
-}
-#endif
-
 #if defined(ENABLE_SOCKOPS) || (defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN))
 static int probe_cgroup_prog_support(config__t *cfg, int audit_mode, int *notices,
                                      enum bpf_prog_type prog_type, const char *label, const char *desc)
@@ -1253,9 +1178,6 @@ int main(int argc, char *argv[])
                 warnings++;
             }
         }
-#ifdef ENABLE_OUTBOUND_BYPASS
-        check_outbound_sysctls(&cfg, 1, &notices);
-#endif
 #ifdef ENABLE_SOCKOPS
         probe_cgroup_prog_support(&cfg, 1, &notices, BPF_PROG_TYPE_SOCK_OPS, "sock_ops",
                                   "HALF_SYN refund, empty-close scoring, outbound shield warm-up");
@@ -1307,15 +1229,6 @@ int main(int argc, char *argv[])
         free_cfg(&cfg);
         return interface_rc;
     }
-
-#ifdef ENABLE_OUTBOUND_BYPASS
-    if (check_outbound_sysctls(&cfg, 0, NULL) != 0)
-    {
-        log_close();
-        free_cfg(&cfg);
-        return EXIT_FAILURE;
-    }
-#endif
 
     log_msg(&cfg, 2, 0, "Raising RLimit...");
 

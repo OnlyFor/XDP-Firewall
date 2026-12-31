@@ -6,7 +6,7 @@ This developer guide maps every directory and file under [`src/`](../src/), expl
 
 ## Top-Level Architecture & Dependency Graph
 
-The three BPF objects (`xdp_prog.o`, `xdp_trace.o`, `xdp_capture.o`) and four binaries (`xdpfw`, `xdpfw-add`, `xdpfw-del`, `xdpfw-trace`) share headers in `src/common/`. Only the daemon and rule CLIs use `src/loader/utils/`. The build also generates `xdpfw-port-tune` and installs `xdpfw-cpu` and `xdpfw-report`.
+The three BPF objects (`xdp_prog.o`, `xdp_trace.o`, `xdp_capture.o`) and four binaries (`xdpfw`, `xdpfw-add`, `xdpfw-del`, `xdpfw-trace`) share headers in `src/common/`. Only the daemon and rule CLIs use `src/loader/utils/`. The build also installs `xdpfw-cpu` and `xdpfw-report`.
 
 ```text
 [src/] Core Source
@@ -51,7 +51,7 @@ The three BPF objects (`xdp_prog.o`, `xdp_trace.o`, `xdp_capture.o`) and four bi
   │                       cli.c (#include <rule_add/prog.c>), maps.c (#include <rule_del/prog.c>)
   │                       local_ips.c (#include <loader/prog.c>), service.c, blocks.c, pruning_rules.c, tcp_pruning.c
   ├── [Kernel / BPF run]  verifier.c (4 loop×LRU BPF objs), policy.c (BPF_PROG_TEST_RUN)
-  └── [Variant runners]   check-variants.sh, check-audit.sh, check-policy-maps.sh, check-tcp-pruning.sh, check-port-tune.sh
+  └── [Variant runners]   check-variants.sh, check-audit.sh, check-policy-maps.sh, check-tcp-pruning.sh
 ```
 
 > Legend: `├──` / `└──` indicates directory containment; `──►` indicates downstream dependency/consumption.
@@ -140,14 +140,14 @@ The `make test` targets use ASan and UBSan by default. Packet tests mock BPF hel
 | [`blocks.c`](../tests/blocks.c) | `#include <loader/utils/blocks.c>` | Persistent ban & temporary range snapshots (`preserve_blocks`), sparse range projection (hidden child reveal, `.pending` crash recovery, permanent-ancestor pruning), dual-clock conversion, rollback protection, corrupt snapshot preservation, and `--migrate-blocks` legacy migration. |
 | [`pruning_rules.c`](../tests/pruning_rules.c) & [`tcp_pruning.c`](../tests/tcp_pruning.c) | `#include <loader/utils/xdp.c>` / `packets_harness.h` | Targeted dead-rule compaction (`pruning_rules.c`) and TCP prefilter pruning verification (`tcp_pruning.c`, calling `compile_tcp_case`). |
 | [`verifier.c`](../tests/verifier.c) & [`policy.c`](../tests/policy.c) | BPF objs / `#include <loader/prog.c>` + `<loader/utils/service.c>` | Privileged kernel verification: loads all 4 `bpf_for`/`bpf_loop` × `shared`/`percpu` BPF objects through the kernel verifier (`make check-verifier`) and runs `BPF_PROG_TEST_RUN` policy tests (including ALLOW/DROP log snapshots, network-order ports, original config indices, cache/ban times, cache/ban-hit suppression, and pre/post-pruning log parity). |
-| [`check-*.sh`](../tests/) | `Makefile`, `config.h` & `scripts/` | `check-variants.sh`, `check-audit.sh`, `check-policy-maps.sh`, `check-tcp-pruning.sh`, `check-port-tune.sh` — automated multi-variant compilation, differential, and port-tune test drivers. |
+| [`check-*.sh`](../tests/) | `Makefile`, `config.h` & `scripts/` | `check-variants.sh`, `check-audit.sh`, `check-policy-maps.sh`, `check-tcp-pruning.sh` — automated multi-variant compilation and differential test drivers. |
 
 ## 6. Other Repository Directories (`scripts/`, `other/`, `modules/`)
 
 | Directory / Files | Responsibility |
 |---|---|
-| **[`scripts/`](../scripts/)** | Host preflight, sysctl tuning, and build wrappers (documented in [`scripts/README.md`](../scripts/README.md)):<br>• `check-host.sh` — read-only host environment checker invoked by `make check-host`.<br>• `xdpfw-port-tune.sh` — stamped with preprocessed build-time defaults (from `src/common/config.h`) into `build/xdpfw-port-tune` by `make port-tune`, installed to `/usr/bin/xdpfw-port-tune` by `make install` (and run via `systemd` `ExecStartPre`) to configure & persist TCP `TIME_WAIT` sysctls (`tcp_timestamps` / `tcp_tw_reuse`).<br>• `build.sh`, `install.sh`, `clean.sh`, `objdump.sh`, `libxdp_build.sh`, `libxdp_install.sh`, `libxdp_clean.sh` — convenience wrappers around `Makefile` targets (also called by root `install.sh`).<br>• `update-xdp-tools.sh` / `update-xdp-tools.bat` — cross-platform helper (invoked by `make check-xdp-tools` / `make update-xdp-tools`, or via `.bat` on Windows CMD/PowerShell) to check or update `modules/xdp-tools` and its nested `libbpf` submodule to the latest stable release tag without auto-committing.<br>• `bpf-stack.py` — rootless BPF stack-frame & deepest call-chain analyzer invoked by `make check-stack`.<br>• `bpf-cpu.sh` — live runtime CPU, BPF-map memory, and attach-mode health report (`sudo make check-cpu`, installed to `/usr/local/bin/xdpfw-cpu`).<br>• `xdpfw-report.py` — offline Python stdlib summary tool for `/var/lib/xdpfw-state/*/stats.log` `[ROLLUP]` ledgers (installed to `/usr/local/bin/xdpfw-report`). |
-| **[`other/`](../other/)** | Deployment unit files copied by `make install`:<br>• `xdpfw.service` — `systemd` unit (`Type=notify`, `RuntimeDirectory=xdpfw`, `ExecStartPre=/usr/bin/xdpfw-port-tune`, `ExecStopPost=/usr/bin/xdpfw --cleanup-service`).<br>• `xdpfw.logrotate` — logrotate rule (`create 0640 root root`, paired with the daemon's 5s inode recheck). |
+| **[`scripts/`](../scripts/)** | Host preflight, monitoring, and build wrappers (documented in [`scripts/README.md`](../scripts/README.md)):<br>• `check-host.sh` — read-only host environment checker invoked by `make check-host`.<br>• `build.sh`, `install.sh`, `clean.sh`, `objdump.sh`, `libxdp_build.sh`, `libxdp_install.sh`, `libxdp_clean.sh` — convenience wrappers around `Makefile` targets (also called by root `install.sh`).<br>• `update-xdp-tools.sh` / `update-xdp-tools.bat` — cross-platform helper (invoked by `make check-xdp-tools` / `make update-xdp-tools`, or via `.bat` on Windows CMD/PowerShell) to check or update `modules/xdp-tools` and its nested `libbpf` submodule to the latest stable release tag without auto-committing.<br>• `bpf-stack.py` — rootless BPF stack-frame & deepest call-chain analyzer invoked by `make check-stack`.<br>• `bpf-cpu.sh` — live runtime CPU, BPF-map memory, and attach-mode health report (`sudo make check-cpu`, installed to `/usr/local/bin/xdpfw-cpu`).<br>• `xdpfw-report.py` — offline Python stdlib summary tool for `/var/lib/xdpfw-state/*/stats.log` `[ROLLUP]` ledgers (installed to `/usr/local/bin/xdpfw-report`). |
+| **[`other/`](../other/)** | Deployment unit files copied by `make install`:<br>• `xdpfw.service` — `systemd` unit (`Type=notify`, `RuntimeDirectory=xdpfw`, `ExecStopPost=/usr/bin/xdpfw --cleanup-service`).<br>• `xdpfw.logrotate` — logrotate rule (`create 0640 root root`, paired with the daemon's 5s inode recheck). |
 | **[`modules/`](../modules/)** | Git submodules for bundled dependencies (`xdp-tools` containing `libxdp` and `libbpf`, used when building with default `LIBXDP_STATIC=1`). |
 | **[`.github/`](../.github/)** | GitHub Actions CI workflows (`workflows/build.yml`, `workflows/run.yml`) and repository metadata (`FUNDING.yml`). |
 
