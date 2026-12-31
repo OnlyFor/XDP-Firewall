@@ -708,14 +708,10 @@ __noinline int abuse_score4(u32 saddr, u32 weight_and_syn, u64 now)
 static __always_inline int abuse_ban_finish(void *map, const void *key, enum block_result result)
 {
     if (result == BLOCK_SHIELDED) return 0;
-    if (result == BLOCK_NON_BLOCKABLE)
+    if (result == BLOCK_NON_BLOCKABLE || BLOCK_RESULT_IS_APPLIED(result))
     {
-        bpf_map_delete_elem(map, key);
-        return 0;
-    }
-    if (BLOCK_RESULT_IS_APPLIED(result))
-    {
-        // End the scoring window without erasing the shared ban ladder.
+        // End the scoring window without erasing the shared ban ladder
+        // (especially important under IPv6 /64 prefix aggregation).
         abuse_state_t *st = bpf_map_lookup_elem(map, key);
         if (st && st->ban_hist)
         {
@@ -723,7 +719,7 @@ static __always_inline int abuse_ban_finish(void *map, const void *key, enum blo
             __sync_lock_test_and_set(&st->tally, 0);
         }
         else if (st) bpf_map_delete_elem(map, key);
-        return 1;
+        return (result == BLOCK_NON_BLOCKABLE) ? 0 : 1;
     }
     return -1;
 }

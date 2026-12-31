@@ -883,8 +883,8 @@ int xdpfw_udp_tx(struct __sk_buff *skb)
             return 1;
         // Skip loopback (127/8), unspecified (0/8), and multicast/reserved/broadcast (224/3)
         // destinations/sources: they never return via NIC XDP and would pollute the peer LRU.
-        u8 s0 = (u8)(iph->saddr & 0xFFU);
-        u8 d0 = (u8)(iph->daddr & 0xFFU);
+        u8 s0 = *((u8 *)&iph->saddr);
+        u8 d0 = *((u8 *)&iph->daddr);
         if (IPV4_STAGE1_BOGON(d0, 32, s0, 32))
             return 1;
         struct udphdr *udph = (void *)(iph + 1);

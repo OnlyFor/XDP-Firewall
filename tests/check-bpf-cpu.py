@@ -11,7 +11,7 @@ script = Path(__file__).resolve().parents[1] / "scripts/bpf-cpu.sh"
 body = script.read_text().split("<<'PY'\n", 1)[1].rsplit("\nPY", 1)[0]
 
 
-def report(windows, owners=(10,), dispatchers=0, mismatch=False, reload=False, layout=None, pmu_runs=20):
+def report(windows, owners=(10,), dispatchers=0, mismatch=False, reload=False, layout=None, pmu_runs=20, udp_tx=False):
     step = -2  # metadata, then baseline
     profile = []
 
@@ -39,6 +39,10 @@ def report(windows, owners=(10,), dispatchers=0, mismatch=False, reload=False, l
                      for i, owner in enumerate(owners)]
             progs += [dict(id=i+100, name="xdp_dispatcher") for i in range(dispatchers)]
             progs[-1].update(run_time_ns=ns, run_cnt=cnt * (2 if mismatch else 1))
+            if udp_tx:
+                progs.append(dict(id=200, name="xdpfw_udp_tx", type="cgroup_skb",
+                                  map_ids=[], bytes_memlock=4096,
+                                  run_time_ns=max(0, step) * 20000, run_cnt=max(0, step) * 100))
             return json.dumps(progs)
         if op == ["map", "dump"]:
             a, b = (sum(row[i] for row in windows[:step]) for i in range(2))
@@ -88,4 +92,6 @@ assert env["fit_nnls"](X, [400*a + 500*b for a, b in mix])[0] is None
 estimate = env["estimate_paths"]
 assert not estimate([(100*a+300*b+10000, [a, b, 1, 0]) for a, b in mix])[0]
 assert not env["path_deltas"]([0, 10], [0, 1], {1: "XDP_REASON_ALLOW_CACHE"})
+tx_text, tx_env = report(mix, udp_tx=True)
+assert "xdpfw_udp_tx" in tx_text and "200 ns" in tx_text and tx_env["prog_memlock"] >= 4096
 print("BPF CPU report checks passed.")

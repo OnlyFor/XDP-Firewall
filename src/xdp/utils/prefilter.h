@@ -816,7 +816,7 @@ static __always_inline int prefilter_udp_junk(
     (void)iph6;
     (void)src_ip6;
     (void)dst_ip6;
-#elif UDP_JUNK_BLOCK_TIME == 0 && !((defined(ENABLE_QUIC_PREFILTER) || defined(ENABLE_WG_PREFILTER)) && defined(ENABLE_ABUSE_STRIKES))
+#elif UDP_JUNK_BLOCK_TIME == 0 && !((defined(ENABLE_QUIC_PREFILTER) || defined(ENABLE_WG_PREFILTER)) && defined(ENABLE_ABUSE_STRIKES) && (ABUSE_WEIGHT_MALFORMED > 0))
     (void)src_ip6;
     (void)dst_ip6;
 #endif
@@ -824,7 +824,7 @@ static __always_inline int prefilter_udp_junk(
     (void)data_end;
     (void)handshake_proto;
 #endif
-#if UDP_JUNK_BLOCK_TIME == 0 && !((defined(ENABLE_QUIC_PREFILTER) || defined(ENABLE_WG_PREFILTER)) && defined(ENABLE_ABUSE_STRIKES))
+#if UDP_JUNK_BLOCK_TIME == 0 && !((defined(ENABLE_QUIC_PREFILTER) || defined(ENABLE_WG_PREFILTER)) && defined(ENABLE_ABUSE_STRIKES) && (ABUSE_WEIGHT_MALFORMED > 0))
     (void)now;
 #endif
     // Local policy drops UDP packets carrying IPv4 Options (ihl > 5).

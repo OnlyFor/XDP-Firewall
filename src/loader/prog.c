@@ -770,7 +770,7 @@ static enum reload_result apply_policy(policy_maps_t *m, config__t *next, config
         if (old)
         {
             abuse_cfg_t old_acfg = abuse_cfg_for_profile(old->abuse_profile);
-            if (acfg.threshold < old_acfg.threshold)
+            if (acfg.threshold < old_acfg.threshold || acfg.window_sec > old_acfg.window_sec)
             {
                 // Flush stale strike tallies only after filter commit succeeds and right
                 // before lowering the ban threshold so peers below the old threshold are

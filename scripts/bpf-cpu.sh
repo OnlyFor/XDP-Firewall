@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Measure live XDP-Firewall BPF (xdp_dispatcher / xdp_prog_main, xdpfw_sockops),
+# Measure live XDP-Firewall BPF (xdp_dispatcher / xdp_prog_main, xdpfw_sockops, xdpfw_udp_tx),
 # userspace daemon CPU/RSS, BPF map memory, XDP attach mode, per-path traffic
 # breakdown (with multi-window NNLS latency estimation), and hardware PMU
 # profiling (cycles / instructions / IPC) in one command.
@@ -505,6 +505,7 @@ elapsed_ns = elapsed * 1e9
 
 xdp_main_ids, _ = xdp_scope(p1)
 sockops_ids = [i for i, d in p1.items() if d["name"] == "xdpfw_sockops"]
+udp_tx_ids = [i for i, d in p1.items() if d["name"] == "xdpfw_udp_tx"]
 
 rows = []
 total_core_pct = 0.0
@@ -541,6 +542,17 @@ if sockops_ids:
         core_pct,
     ))
 
+if udp_tx_ids:
+    d_ns, d_cnt = sum_prog_delta(p0, p1, udp_tx_ids)
+    core_pct = (d_ns / elapsed_ns) * 100.0
+    total_core_pct += core_pct
+    rows.append((
+        "xdpfw_udp_tx",
+        f"{d_cnt / elapsed:,.1f}",
+        f"{d_ns / d_cnt:,.0f} ns" if d_cnt else "-",
+        core_pct,
+    ))
+
 if pid is not None and u0 is not None and u1 is not None:
     d_cpu = max(0.0, u1 - u0)
     core_pct = (d_cpu / elapsed) * 100.0
@@ -550,7 +562,7 @@ if pid is not None and u0 is not None and u1 is not None:
 
 owned_map_ids = set()
 prog_memlock = 0
-for i in set(xdp_main_ids + sockops_ids):
+for i in set(xdp_main_ids + sockops_ids + udp_tx_ids):
     owned_map_ids.update(p1[i]["map_ids"])
     prog_memlock += p1[i]["memlock"]
 
