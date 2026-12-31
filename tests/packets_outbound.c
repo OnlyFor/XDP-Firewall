@@ -406,12 +406,15 @@ static void test_outbound_bypass(void)
                            mock_time_ns - 1, mock_generation);
         assert(run(ob_pkt, udp4_len) == XDP_DROP);
 
+        // Unrelated policy generation bump must NOT break healthy unconnected UDP flows,
+        // while adding the port to map_service_ports immediately disables outbound bypass.
         mock_put_udp_peer4(ob_ip->daddr, ob_ip->saddr, ob_udp->dest, ob_udp->source,
                            mock_time_ns + 30 * NANO_TO_SEC, mock_generation + 1);
-        assert(run(ob_pkt, udp4_len) == XDP_DROP);
+        assert(run(ob_pkt, udp4_len) == XDP_PASS);
 
-        mock_put_udp_peer4(ob_ip->daddr, ob_ip->saddr, ob_udp->dest, ob_udp->source,
-                           mock_time_ns + 30 * NANO_TO_SEC, mock_generation);
+        mock_set_service_port(0, 0, ntohs(ob_udp->dest));
+        assert(run(ob_pkt, udp4_len) == XDP_DROP);
+        mock_reset_service_ports();
         assert(run(ob_pkt, udp4_len) == XDP_PASS);
     }
 

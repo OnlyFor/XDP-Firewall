@@ -13,7 +13,7 @@
 #define OUTBOUND_MATCH_UDP_UNCONN 4
 #define OUTBOUND_MATCH_TCP_SYN_ACK_ESTABLISHED 5
 #define OUTBOUND_MATCH_UDP_UNCONN_MISS 6
-#define OUTBOUND_MATCH_TCP_NO_SOCK 7
+#define OUTBOUND_MATCH_NO_SOCK 7
 
 #define OUTBOUND_LOOKUP_UDP         0
 #define OUTBOUND_LOOKUP_TCP         1
@@ -57,7 +57,7 @@ static __always_inline int lookup_outbound_sk(
 
     if (!sk)
     {
-        return (mode == OUTBOUND_LOOKUP_UDP) ? OUTBOUND_MATCH_NONE : OUTBOUND_MATCH_TCP_NO_SOCK;
+        return OUTBOUND_MATCH_NO_SOCK;
     }
 
     u32 state = sk->state;
@@ -120,7 +120,8 @@ static __always_inline int outbound_udp_peer_valid(const outbound_udp_key_t *key
     if (!udp_egress_active()) return 0;
     outbound_udp_val_t *val = bpf_map_lookup_elem(&map_outbound_udp_peer, key);
     if (!val) return 0;
-    if (*(const volatile u32 *)&val->generation != policy_generation()) return 0;
+    // Live service-port exclusion is enforced on RX via map_service_ports[gen & 1],
+    // so unrelated policy reloads/CLI edits do not invalidate healthy UDP/QUIC flows.
     return now <= *(const volatile u64 *)&val->expiry;
 }
 
@@ -150,9 +151,9 @@ static __noinline int lookup_outbound_udp_peer6(const u128 *saddr, const u128 *d
 #endif
 #endif
 
-static __always_inline int is_tcp_service_port(int is_v6, u16 dport_host)
+static __always_inline int is_service_port(int is_tcp, int is_v6, u16 dport_host)
 {
-    u32 slot = 2U | (policy_generation() & 1U);
+    u32 slot = (is_tcp ? 2U : 0U) | (policy_generation() & 1U);
     service_ports_t *svc = bpf_map_lookup_elem(&map_service_ports, &slot);
     if (!svc) return 1; // Conservative fail-closed: treat as service port if unreadable.
     u32 fam_idx = is_v6 ? 1U : 0U;
@@ -161,10 +162,11 @@ static __always_inline int is_tcp_service_port(int is_v6, u16 dport_host)
 
 /**
  * Classify replies to local sockets without ephemeral port-range restrictions:
- * - TCP: pure SYNs and open inbound TCP service ports (from map_service_ports) skip
- *   outbound bypass; all other ports query kernel TCP sockets for SYN_SENT / ESTABLISHED / TIME_WAIT.
- * - UDP: checked across all ports. Connected UDP returns OUTBOUND_MATCH_UDP; unconnected
- *   UDP (BPF_TCP_CLOSE) checks the TX-recorded 4-tuple map.
+ * - Both TCP and UDP skip open inbound service ports (via map_service_ports), keeping
+ *   server traffic (including connected UDP servers) on the normal inbound path.
+ * - TCP skips pure SYNs (0 lookups) and queries kernel sockets across all other ports.
+ * - UDP queries kernel sockets across all other ports: connected UDP returns OUTBOUND_MATCH_UDP,
+ *   while unconnected UDP (BPF_TCP_CLOSE) checks the TX-recorded 4-tuple map.
  */
 static __always_inline int is_local_outbound_flow(
     struct xdp_md *ctx,
@@ -188,6 +190,11 @@ static __always_inline int is_local_outbound_flow(
 #endif
 
     u32 mode = 0;
+    int is_v6 = 0;
+#ifdef ENABLE_IPV6
+    is_v6 = (iph6 != NULL);
+#endif
+    u16 dport_host = ntohs(dport);
 
     if (tcph)
     {
@@ -196,13 +203,7 @@ static __always_inline int is_local_outbound_flow(
         {
             return OUTBOUND_MATCH_NONE;
         }
-        // Open inbound TCP service ports must stay on the inbound path (rate limits + map_allow).
-        u16 dport_host = ntohs(dport);
-        int is_v6 = 0;
-#ifdef ENABLE_IPV6
-        is_v6 = (iph6 != NULL);
-#endif
-        if (is_tcp_service_port(is_v6, dport_host))
+        if (is_service_port(1, is_v6, dport_host))
         {
             return OUTBOUND_MATCH_NONE;
         }
@@ -210,6 +211,12 @@ static __always_inline int is_local_outbound_flow(
     }
     else if (udph)
     {
+        // Open inbound UDP service ports must stay on the inbound path even if
+        // a server uses connected UDP or a stale TX peer entry exists after reload.
+        if (is_service_port(0, is_v6, dport_host))
+        {
+            return OUTBOUND_MATCH_NONE;
+        }
         mode = OUTBOUND_LOOKUP_UDP;
     }
     else

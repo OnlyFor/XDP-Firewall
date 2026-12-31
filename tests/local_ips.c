@@ -396,7 +396,7 @@ static void check_dual_stack_addresses(int manual_link_local)
 #endif
 
     policy_maps_t maps = {.my_ip = IP4, .my_ip6 = IP6, .arp = ARP_FLAG, .ndp = NDP_FLAG,
-                          .filters = FILTERS, .policy = GENERATION, .udp_svc = -1, .filter_stats = -1, .abuse_cfg = -1,
+                          .filters = FILTERS, .policy = GENERATION, .svc_ports = -1, .filter_stats = -1, .abuse_cfg = -1,
                           .trusted = {-1, -1}};
     memset(addresses, 0, sizeof(addresses));
     assert(!apply_policy(&maps, &cfg, NULL));

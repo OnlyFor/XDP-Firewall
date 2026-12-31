@@ -277,11 +277,11 @@ static __always_inline int check_allow_guards(
     int is_udp_handshake,
     int explicit_src_allow,
     u16 eligible_allow_ttl __attribute__((unused)),
-    int udp_sock_state,
+    int sock_state,
     int *guard_mode)
 {
-#ifndef ENABLE_PORT_SCAN_STRIKES
-    (void)udp_sock_state;
+#if !defined(ENABLE_PORT_SCAN_STRIKES) && !defined(ENABLE_TCP_INBOUND_SOCK_CHECK)
+    (void)sock_state;
 #endif
 #if !defined(ENABLE_HANDSHAKE_GLOBAL_RL) && !defined(ENABLE_TCP_SYN_IP_RL)
     (void)is_udp_handshake;
@@ -383,7 +383,7 @@ static __always_inline int check_allow_guards(
                 return XDP_CONTINUE;
             }
 #endif
-            if (udp_sock_state == 1)
+            if (sock_state == 1)
                 inbound_state = INBOUND_TCP_NO_LISTENER;
             else
                 inbound_state = lookup_inbound_tcp(ctx, iph, iph6, tcph);
@@ -402,13 +402,13 @@ static __always_inline int check_allow_guards(
 #ifdef ENABLE_PORT_SCAN_STRIKES
         // With L4 ports and no TCP header, Stage 6 validated UDP.
         // Reuse the UDP socket lookup performed in Fast Path A when available
-        // (udp_sock_state: 0=unknown, 1=none, 2=present) to avoid a second lookup.
+        // (sock_state: 0=unknown, 1=none, 2=present) to avoid a second lookup.
         int udp_no_sock = 0;
         if (!tcph)
         {
-            if (udp_sock_state == 1)
+            if (sock_state == 1)
                 udp_no_sock = 1;
-            else if (udp_sock_state == 0)
+            else if (sock_state == 0)
                 udp_no_sock = !has_inbound_udp_sock(ctx, iph, iph6, src_ip6, dst_ip6, src_port, dst_port);
         }
         if (unlikely(inbound_state == INBOUND_TCP_NO_LISTENER || udp_no_sock))
@@ -610,13 +610,13 @@ static __always_inline int handle_filter_drop(
 #ifdef ENABLE_OUTBOUND_ALLOW_IP_SHIELD
         // Late non-SYN replies to non-service ports from peers with an active outbound IP shield avoid a ban.
         int is_svc_port = 0;
-        if (protocol == IPPROTO_TCP)
+        if (protocol == IPPROTO_TCP || protocol == IPPROTO_UDP)
         {
             int is_v6 = 0;
 #ifdef ENABLE_IPV6
             is_v6 = (iph6 != NULL);
 #endif
-            is_svc_port = is_tcp_service_port(is_v6, ntohs(dst_port));
+            is_svc_port = is_service_port(protocol == IPPROTO_TCP, is_v6, ntohs(dst_port));
         }
         if (has_l4_ports && !is_pure_syn && !is_svc_port)
         {

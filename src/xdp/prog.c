@@ -394,7 +394,7 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
 #endif
     if (outbound_match && outbound_match != OUTBOUND_MATCH_UDP_UNCONN &&
         outbound_match != OUTBOUND_MATCH_UDP_UNCONN_MISS &&
-        outbound_match != OUTBOUND_MATCH_TCP_NO_SOCK)
+        outbound_match != OUTBOUND_MATCH_NO_SOCK)
     {
 #ifdef ENABLE_OUTBOUND_ALLOW_IP_SHIELD
         outbound_allow_ip_touch(iph, iph6, &src_ip6, now);
@@ -419,13 +419,14 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
     // Encode socket lookup outcome into l4_meta bits 49..50 so Stage 7.5B
     // skips duplicate bpf_sk_lookup_udp() / bpf_skc_lookup_tcp() calls:
     //   0 = unknown, 1 = no socket, 2 = local UDP socket present.
-    if (udph)
+    // Note: if UDP was short-circuited by is_service_port() without calling bpf_sk_lookup_udp(),
+    // leave sock_state = 0 so Stage 7.5B performs the inbound listener check accurately.
+    if (outbound_match == OUTBOUND_MATCH_UDP_UNCONN_MISS)
     {
-        u64 sock_state = (outbound_match == OUTBOUND_MATCH_UDP_UNCONN_MISS) ? 2ULL : 1ULL;
-        l4_meta |= (sock_state << 49);
+        l4_meta |= (2ULL << 49);
         barrier_var(l4_meta);
     }
-    else if (outbound_match == OUTBOUND_MATCH_TCP_NO_SOCK)
+    else if (outbound_match == OUTBOUND_MATCH_NO_SOCK)
     {
         l4_meta |= (1ULL << 49);
         barrier_var(l4_meta);
@@ -604,10 +605,10 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
     protocol = (u8)(l4_meta >> 32);
     handshake_proto = (u8)(l4_meta >> 40);
     has_l4_ports = (l4_meta >> 48) & 1;
-    int udp_sock_state = (int)((l4_meta >> 49) & 3);
+    int sock_state = (int)((l4_meta >> 49) & 3);
 #else
     int explicit_src_allow = 0;
-    int udp_sock_state = 0;
+    int sock_state = 0;
 #endif
 
     // Default PASS and uncached ALLOW cannot issue a shield even for successful connections.
@@ -619,7 +620,7 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
     stage_rc = check_allow_guards(ctx, stats, iph, iph6, &src_ip6, &dst_ip6, now,
                                   protocol, tcph, has_l4_ports, src_port, dst_port,
                                   handshake_proto == IPPROTO_TCP, handshake_proto == IPPROTO_UDP,
-                                  explicit_src_allow, eligible_allow_ttl, udp_sock_state, &guard_mode);
+                                  explicit_src_allow, eligible_allow_ttl, sock_state, &guard_mode);
     if (unlikely(stage_rc >= 0))
     {
         return stage_rc;
@@ -938,7 +939,7 @@ int xdpfw_udp_tx(struct __sk_buff *skb)
     u64 new_exp = now + ttl_ns;
 
     outbound_udp_val_t *cur = bpf_map_lookup_elem(&map_outbound_udp_peer, &key);
-    if (cur && *(const volatile u32 *)&cur->generation == gen)
+    if (cur)
     {
         if (*(const volatile u64 *)&cur->expiry <= now + (ttl_ns >> 1))
         {
