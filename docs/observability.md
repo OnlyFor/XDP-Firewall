@@ -33,7 +33,7 @@ Each counted packet has one final reason. Stage 2 can omit reason counts via `DO
 * **Ban & ringbuf telemetry**:
   * `restored`: IPv4 + IPv6 entries loaded from the startup snapshot (including manual bans).
   * `applied`: Successful automatic ban writes (both new bans and deadline extensions; manual `xdpfw-add -m 2` bans do not increment this).
-  * `cancelled`: Unconnected UDP ban claims invalidated under the per-IP guard.
+  * `cancelled`: Compatibility counter retained at `0` in `[STATS]` / `[ROLLUP]`.
   * `Ban failures (total|delta)` `busy` / `full` / `error` (shown when nonzero): Per-IP ban guard contention, map allocation failures, or other BPF write errors.
   * `Logs dropped (total|delta)` (shown when nonzero): Failed reservations in the 256 KiB ring buffer (excludes intentional per-rule sampling).
 

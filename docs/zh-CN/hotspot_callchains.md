@@ -84,7 +84,7 @@ CLI 临时网段（完整事务）→ edit_pinned_range → pinned_ranges  │
 
 ### 封禁标志与日志字段
 
-`I` 表示 `BAN_IGNORE_SHIELD`（忽略双盾），`In` 表示 `BAN_IGNORE_INBOUND`（仅忽略入站护盾、尊重活跃出站护盾），`R` 表示 `BAN_REVOKE_ON_FAILURE`，`C` 表示 `BAN_CHECK_UDP_CLAIM`。`BAN_DEFAULT` 尊重任一有效护盾。`R` 只在已取得守卫且封禁表写入失败时生效。
+`I` 表示 `BAN_IGNORE_SHIELD`（忽略双盾），`In` 表示 `BAN_IGNORE_INBOUND`（仅忽略入站护盾、尊重活跃出站护盾），`R` 表示 `BAN_REVOKE_ON_FAILURE`。`BAN_DEFAULT` 尊重任一有效护盾。`R` 只在已取得守卫且封禁表写入失败时生效。
 
 | 路径 | 标志 | 秒数 | 日志 `ip_pps` |
 |---|---|---|---|
@@ -94,7 +94,6 @@ CLI 临时网段（完整事务）→ edit_pinned_range → pinned_ranges  │
 | ICMP | `BAN_DEFAULT` | `ICMP_IP_BLOCK_TIME` (0) | `icmp_pps` |
 | SYN / QUIC / WG 41–200 PPS | `BAN_DEFAULT` | 300 | `syn_pps` |
 | SYN / QUIC / WG >200 PPS | I + R | 300 | `syn_pps` |
-| UDP Tier 2 | I + R (+ C) | 300 | `ip_pps ? ip_pps : flow_pps` |
 | `handle_filter_drop` | R | `rule->block_time` | `rule->ip_pps` |
 
 * **不可封禁源与本机地址**：`is_non_blockable_src4` 覆盖 `0/8`、`10/8`、`100.64/10`、`127/8`、`169.254/16`、`172.16/12`、`192.168/16` 与首字节 ≥224；IPv6 覆盖 `::/8`（首字节 `0`）与 `fc00::/6`（首字节 `≥0xfc`）。编译对应 ARP/NDP 过滤后还会检查本机地址（`is_my_ip4/6` 默认先比对 `.rodata` 中最多四项，溢出再查 `map_my_ip`/`map_my_ip6`；目的检查另受运行期开关控制）。
@@ -102,7 +101,7 @@ CLI 临时网段（完整事务）→ edit_pinned_range → pinned_ranges  │
 
 扫描计数器跨 TCP 与 UDP 共享目的端口历史，仅记住最近两个计分端口，默认在 600 秒内累计三次触发封禁。符合条件的 DROP 规则与无监听端口路径均可调用 `scan_drop`，但只有后者包含出站端口上的纯 SYN。封禁成功、返回 `BLOCK_NON_BLOCKABLE` 或 `BLOCK_SHIELDED` 时会清空扫描状态，写入失败或处于退避期时由扫描路径自行记账（垃圾包路径则无论封禁结果如何均保留原始丢弃原因）；达到阈值后，即使是已记住的端口也能在退避结束后触发重试。
 
-`install_auto_block` 负责争抢单源写锁（`map_ban_guard*`）：若锁被手动封禁或 GC 持有则停止重试，若被其他 XDP 核持有且已发布足够长的封禁则直接复用。取得写锁后，失效的 UDP 认领会取消本次操作，已有的永久或更长封禁保持不变；仅在新增或延长成功后撤销双盾与 UDP 准入。`record_ban_result` 负责统计成功、取消、锁忙、容量满及其他错误，已有足期封禁时则跳过该计数与自动封禁事件。
+`install_auto_block` 负责争抢单源写锁（`map_ban_guard*`）：若锁被手动封禁或 GC 持有则停止重试，若被其他 XDP 核持有且已发布足够长的封禁则直接复用。取得写锁后，已有的永久或更长封禁保持不变；仅在新增或延长成功后撤销双盾与 UDP 准入。`record_ban_result` 负责统计成功、锁忙、容量满及其他错误（`cancelled` 作为恒 `0` 兼容计数保留），已有足期封禁时则跳过该计数与自动封禁事件。
 
 ## 缓存、元组与代次
 

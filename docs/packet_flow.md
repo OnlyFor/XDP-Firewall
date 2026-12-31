@@ -504,7 +504,7 @@ If the policy generation has changed by insertion time, only caching is skipped 
 
 [block.h](../src/xdp/utils/block.h)
 
-The following automatic ban triggers (`junk_block_src`, `udp_junk_block_src`, `scan_drop`, `abuse_ban4/6`, SYN/QUIC/WG/ICMP RL, and unconnected UDP Tier 2) funnel through `block_src4_with_log()` / `block_src6_with_log()`. Non-blockable ranges and explicit trusted source prefixes (`map_trusted_ip` / `map_trusted_ip6`) exit early as `BLOCK_NON_BLOCKABLE` before shield checks or map writes, so Stage 5/6 still drops the offending packet without auto-banning trusted sources. The IPv6 guard checks the first byte for `0x00` or `>= 0xfc`. With `ENABLE_NDP_FILTER` it also checks configured local IPv6 addresses. Dynamic DROP rules use their own ban path. See [the ten entry guards](hotspot_callchains.md#ten-null-guards-in-global-bpf-subprograms) for return values and caller behavior.
+The following automatic ban triggers (`junk_block_src`, `udp_junk_block_src`, `scan_drop`, `abuse_ban4/6`, and SYN/QUIC/WG/ICMP RL) funnel through `block_src4_with_log()` / `block_src6_with_log()`. Non-blockable ranges and explicit trusted source prefixes (`map_trusted_ip` / `map_trusted_ip6`) exit early as `BLOCK_NON_BLOCKABLE` before shield checks or map writes, so Stage 5/6 still drops the offending packet without auto-banning trusted sources. The IPv6 guard checks the first byte for `0x00` or `>= 0xfc`. With `ENABLE_NDP_FILTER` it also checks configured local IPv6 addresses. Dynamic DROP rules use their own ban path. See [the ten entry guards](hotspot_callchains.md#ten-null-guards-in-global-bpf-subprograms) for return values and caller behavior.
 
 ```text
 [Auto-Ban Slow Path] block_src4_with_log() / block_src6_with_log()
@@ -522,7 +522,7 @@ The following automatic ban triggers (`junk_block_src`, `udp_junk_block_src`, `s
       └── (#if ENABLE_FILTERS && ENABLE_FILTER_LOGGING) emit_auto_ban_log(..., block_sec)  (actual duration)
 ```
 
-`BLOCK_ALREADY_APPLIED`, `BLOCK_FAILED`, and `BLOCK_CANCELLED` do not advance the escalation ladder; Stage 7 explicit DROP rules write bans via their own `handle_filter_drop()` path without escalation.
+`BLOCK_ALREADY_APPLIED` and `BLOCK_FAILED` do not advance the escalation ladder; Stage 7 explicit DROP rules write bans via their own `handle_filter_drop()` path without escalation.
 
 ### Auto-Ban Writer · `install_auto_block`
 
@@ -533,8 +533,6 @@ Both `block_src{4,6}_with_log()` and Stage 7.4 `handle_filter_drop()` converge h
 └── for attempt in 0..BAN_GUARD_RETRIES-1:
       ├── bpf_map_update_elem(guards, key, BAN_GUARD_XDP, BPF_NOEXIST)
       ├── if (acquired)
-      │     ├── (#ifdef ENABLE_UDP_UNCONN_CONFIRM) if (flags & BAN_CHECK_UDP_CLAIM)
-      │     │     └── claim token mismatch/evicted ──► release guard ──► record_ban_result(BLOCK_CANCELLED)
       │     ├── lookup existing deadline in map_block{,6}
       │     ├── if (entry exists && (existing == 0 || existing >= until)) ──► release guard ──► return BLOCK_ALREADY_APPLIED
       │     ├── err = bpf_map_update_elem(map, key, &until, BPF_ANY)

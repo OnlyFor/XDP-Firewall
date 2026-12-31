@@ -236,7 +236,7 @@ The two scores live in separate LRU maps per address family. Eviction can discar
 
 Packets hitting an active ban drop before rule evaluation and leave the deadline unchanged. Concurrent automatic requests keep the longer deadline or an existing permanent ban. An explicit manual ban can replace either. After expiry, a new violation can start another ban before GC removes the old entry.
 
-The `map_ban_guard` owner publishes the deadline and retires UDP admission and both IP grants before releasing the guard. Dynamic DROP rules with positive `block_time`, extreme handshake rates and confirmed unconnected UDP abuse can revoke grants even if the block write fails while holding the guard. A writer that cannot acquire the guard never revokes grants. A failed UDP attempt can retry while its claim still matches.
+The `map_ban_guard` owner publishes the deadline and retires UDP admission and both IP grants before releasing the guard. Dynamic DROP rules with positive `block_time` and extreme handshake rates can revoke grants even if the block write fails while holding the guard. A writer that cannot acquire the guard never revokes grants.
 
 ### Automatic IPv4 `/24` & IPv6 `/64` Subnet Ban Escalation (Userspace)
 
@@ -252,7 +252,7 @@ Cumulative logs include the entries restored at startup. For example, `Bans (tot
 * `restored` counts IPv4 and IPv6 entries successfully imported from the snapshot, including manual bans.
 * `total` is `restored + applied`. Manual edits during this run, exemptions, failed writes and cancelled requests do not increase it. In per-second mode (`stats_per_second = true`), `Auto bans (delta)` reports only changes to `applied` and `cancelled` over the reporting interval.
 * `applied` counts new bans and extensions. A concurrent request covered by an existing deadline still counts as a packet drop and skips the ban write/event.
-* `cancelled` counts UDP claims that failed revalidation under the guard.
+* `cancelled` is retained as a `0`-valued compatibility counter in `[STATS]` / `[ROLLUP]` logs.
 * `busy`, `full` and `error` report contention, capacity/allocation failures, and other write errors.
 
 ## Key Data-Plane Engineering Highlights

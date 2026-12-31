@@ -504,7 +504,7 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 
 [block.h](../../src/xdp/utils/block.h)
 
-下列自动封禁入口（`junk_block_src`、`udp_junk_block_src`、`scan_drop`、`abuse_ban4/6`、SYN/QUIC/WG/ICMP 限速及未连接 UDP Tier 2）均汇总到 `block_src4_with_log()` / `block_src6_with_log()`。不可封禁源段与显式受信源前缀（`map_trusted_ip` / `map_trusted_ip6`）在护盾检查和写封禁表之前即返回 `BLOCK_NON_BLOCKABLE`，因此 Stage 5/6 仍会丢弃违规单包，但不会自动封禁受信管理源。IPv6 保护条件检查首字节是否为 `0x00` 或 `>= 0xfc`。开启 `ENABLE_NDP_FILTER` 时还检查已配置的本机 IPv6 地址。动态 DROP 规则另走独立的封禁路径。十处入口守卫的返回值与调用方行为见[调用链说明](hotspot_callchains.md#全局-bpf-子程序的十处空指针守卫)。
+下列自动封禁入口（`junk_block_src`、`udp_junk_block_src`、`scan_drop`、`abuse_ban4/6` 与 SYN/QUIC/WG/ICMP 限速）均汇总到 `block_src4_with_log()` / `block_src6_with_log()`。不可封禁源段与显式受信源前缀（`map_trusted_ip` / `map_trusted_ip6`）在护盾检查和写封禁表之前即返回 `BLOCK_NON_BLOCKABLE`，因此 Stage 5/6 仍会丢弃违规单包，但不会自动封禁受信管理源。IPv6 保护条件检查首字节是否为 `0x00` 或 `>= 0xfc`。开启 `ENABLE_NDP_FILTER` 时还检查已配置的本机 IPv6 地址。动态 DROP 规则另走独立的封禁路径。十处入口守卫的返回值与调用方行为见[调用链说明](hotspot_callchains.md#全局-bpf-子程序的十处空指针守卫)。
 
 ```text
 [自动封禁慢路径] block_src4_with_log() / block_src6_with_log()
@@ -522,7 +522,7 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
       └── (#if ENABLE_FILTERS && ENABLE_FILTER_LOGGING) emit_auto_ban_log(..., block_sec)  （记录实际阶梯时长）
 ```
 
-`BLOCK_ALREADY_APPLIED`、`BLOCK_FAILED` 与 `BLOCK_CANCELLED` 均不推进阶梯；Stage 7 显式 DROP 规则走独立的 `handle_filter_drop()` 路径写封禁，不参与阶梯递增。
+`BLOCK_ALREADY_APPLIED` 与 `BLOCK_FAILED` 均不推进阶梯；Stage 7 显式 DROP 规则走独立的 `handle_filter_drop()` 路径写封禁，不参与阶梯递增。
 
 ### 自动封禁写表核心 · `install_auto_block`
 
@@ -533,8 +533,6 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 └── for attempt in 0..BAN_GUARD_RETRIES-1:
       ├── bpf_map_update_elem(guards, key, BAN_GUARD_XDP, BPF_NOEXIST)
       ├── if (取得守卫锁)
-      │     ├── (#ifdef ENABLE_UDP_UNCONN_CONFIRM) if (flags & BAN_CHECK_UDP_CLAIM)
-      │     │     └── 认领令牌失配或已被淘汰 ──► 释放守卫 ──► record_ban_result(BLOCK_CANCELLED)
       │     ├── 查询 map_block{,6} 已有截止时间
       │     ├── if (entry exists && (existing == 0 || existing >= until)) ──► release guard ──► return BLOCK_ALREADY_APPLIED
       │     ├── err = bpf_map_update_elem(map, key, &until, BPF_ANY)

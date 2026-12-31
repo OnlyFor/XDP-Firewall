@@ -84,7 +84,7 @@ The six `abuse_drop` sites pass host-order ports. `weight_and_kind` packs weight
 
 ### Ban flags and log fields
 
-`I` = `BAN_IGNORE_SHIELD` (both shields), `In` = `BAN_IGNORE_INBOUND` (ignores inbound only, respects active outbound shield), `R` = `BAN_REVOKE_ON_FAILURE`, `C` = `BAN_CHECK_UDP_CLAIM`. `BAN_DEFAULT` honors either valid shield. `R` applies only to a failed block-map write while holding the guard.
+`I` = `BAN_IGNORE_SHIELD` (both shields), `In` = `BAN_IGNORE_INBOUND` (ignores inbound only, respects active outbound shield), `R` = `BAN_REVOKE_ON_FAILURE`. `BAN_DEFAULT` honors either valid shield. `R` applies only to a failed block-map write while holding the guard.
 
 | Path | Flags | Seconds | Logged `ip_pps` |
 |---|---|---|---|
@@ -94,7 +94,6 @@ The six `abuse_drop` sites pass host-order ports. `weight_and_kind` packs weight
 | ICMP | `BAN_DEFAULT` | `ICMP_IP_BLOCK_TIME` (0) | `icmp_pps` |
 | SYN / QUIC / WG 41–200 PPS | `BAN_DEFAULT` | 300 | `syn_pps` |
 | SYN / QUIC / WG >200 PPS | I + R | 300 | `syn_pps` |
-| UDP Tier 2 | I + R (+ C) | 300 | `ip_pps ? ip_pps : flow_pps` |
 | `handle_filter_drop` | R | `rule->block_time` | `rule->ip_pps` |
 
 * **Non-blockable & local addresses**: `is_non_blockable_src4` covers `0/8`, `10/8`, `100.64/10`, `127/8`, `169.254/16`, `172.16/12`, `192.168/16`, and first byte ≥224; IPv6 covers `::/8` (first byte `0`) and `fc00::/6` (first byte `≥0xfc`). Each also checks local addresses when its ARP/NDP filter is compiled (`is_my_ip4/6` checks up to four addresses in `.rodata` by default and falls back to `map_my_ip`/`map_my_ip6` on overflow; runtime filter switches control destination checks separately).
@@ -102,7 +101,7 @@ The six `abuse_drop` sites pass host-order ports. `weight_and_kind` packs weight
 
 The scan counter shares destination-port history across TCP and UDP, remembers only the last two credited ports, and defaults to three strikes within 600 s. Both qualifying DROP rules and missing-listener checks call `scan_drop`, though only the latter includes pure SYNs to outbound ports. A successful ban, `BLOCK_NON_BLOCKABLE`, or `BLOCK_SHIELDED` clears scan state, while failed or backed-off scans emit their own drop reason (junk paths always retain their original reason regardless of ban outcome); once saturated, even a remembered port can retry after backoff.
 
-`install_auto_block` acquires a per-source guard (`map_ban_guard*`): manual or GC ownership stops retries immediately, whereas another XDP owner may already have published sufficient coverage. Under the guard, a stale UDP claim cancels the write, permanent or sufficiently long bans remain untouched, and a successful insert or extension revokes both shields and UDP admission. `record_ban_result` tracks applied, cancelled, busy, full, and other errors, while already-applied returns skip both this counter and automatic ban events.
+`install_auto_block` acquires a per-source guard (`map_ban_guard*`): manual or GC ownership stops retries immediately, whereas another XDP owner may already have published sufficient coverage. Under the guard, permanent or sufficiently long bans remain untouched, and a successful insert or extension revokes both shields and UDP admission. `record_ban_result` tracks applied, busy, full, and other errors (retaining `cancelled` as a zero-valued compatibility counter), while already-applied returns skip both this counter and automatic ban events.
 
 ## Cache, tuples and generations
 

@@ -33,7 +33,7 @@
 * **封禁与日志队列遥测**：
   * `restored`：启动时从快照恢复的 IPv4 + IPv6 封禁总数（含历史手动封禁）。
   * `applied`：本次运行自动封禁成功写入次数（含新封与续期；运行期 `xdpfw-add -m 2` 手动封禁不计入）。
-  * `cancelled`：未连接出站 UDP 封禁在获取单 IP 守卫后因复验失效而取消的次数。
+  * `cancelled`：为保持 `[STATS]` / `[ROLLUP]` 与报表格式兼容保留的恒 `0` 计数。
   * `Ban failures (total|delta)` `busy` / `full` / `error`（非零时显示）：单 IP 封禁写锁竞争、Map 容量不足或其他 BPF 写入失败次数。
   * `Logs dropped (total|delta)`（非零时显示）：256 KiB ringbuf 预留失败次数（不含主动抽样节流）。
 

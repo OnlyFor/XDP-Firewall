@@ -1,3 +1,5 @@
+# Note: /var/lib/xdpfw-state/*/stats.log is intentionally not rotated here; it is a
+# compact append-only [ROLLUP] ledger (a few KB/day) consumed offline by xdpfw-report.
 /var/log/xdpfw.log {
     daily
     maxsize 20M
