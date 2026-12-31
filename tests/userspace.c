@@ -1746,6 +1746,7 @@ static void test_daemon_audit_logger(void)
     cfg.filters[0].action = 1;
     cfg.filters[0].tcp.enabled = 1;
     cfg.filters[0].tcp.dport = strdup("23");
+    cfg.filters[0].tcp.ack = 0;
     cfg.filters[1].set = 1;
     cfg.filters[1].action = 1;
     cfg.filters[1].tcp.enabled = 1;
@@ -1799,11 +1800,7 @@ static void test_daemon_audit_logger(void)
     assert(n > 0);
 #ifdef ENABLE_TCP_JUNK_FILTER
     const char *overlap = strstr(buf, "Filter #1 ALLOW tcp_dport=23 overlaps TCP_JUNK_PORTS");
-#ifdef ENABLE_OUTBOUND_BYPASS
-    assert(!overlap);
-#else
-    assert(!dead[0] && overlap); // sport 53 can reach the rule
-#endif
+    assert(dead[0] && !overlap);
     assert(strstr(buf, "[WARNING] [audit] Filter #2 ALLOW tcp_dport=22-23 overlaps TCP_JUNK_PORTS") != NULL);
 #endif
     assert(strstr(buf, "[WARNING] [audit] Filter #4 (ALLOW) is completely shadowed") != NULL);

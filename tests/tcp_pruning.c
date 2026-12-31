@@ -118,16 +118,18 @@ static void test_port_pruning(void)
         for (int ack = -1; ack <= 1; ack++)
         {
             int synack = syn != 0 && ack != 0;
+            // ACK without SYN reaches the scan even on a junk destination.
+            int ack_only = syn != 1 && ack != 0;
             check_ports(1, "55000", "37215", syn, ack, 55000, 37215,
-                        tcp_junk && (bypass || !synack), synack && !(tcp_junk && bypass));
-            check_ports(1, "55000", "23", syn, ack, 55000, 23, tcp_junk, synack && !tcp_junk);
+                        tcp_junk && !ack_only && (bypass || !synack), synack && !(tcp_junk && bypass));
+            check_ports(1, "55000", "23", syn, ack, 55000, 23, tcp_junk && !ack_only, synack && !tcp_junk);
         }
     }
-    check_ports(1, "52-54", "37215", -1, -1, 53, 37215, tcp_junk && bypass, !(tcp_junk && bypass));
-    // Without bypass, DNS replies are exempt only for destinations >= 1024.
-    // Port 23 still rejects both junk traffic and reflected SYN+ACKs.
-    check_ports(1, NULL, "23", -1, -1, 53, 23, tcp_junk, !tcp_junk);
-    check_ports(1, "55000", "49664-49670", -1, -1, 55000, 49670, tcp_junk && bypass, !(tcp_junk && bypass));
+    check_ports(1, "52-54", "37215", -1, -1, 53, 37215, 0, !(tcp_junk && bypass));
+    check_ports(1, NULL, "23", -1, -1, 53, 23, 0, !tcp_junk);
+    check_ports(1, "55000", "49664-49670", -1, -1, 55000, 49670, 0, !(tcp_junk && bypass));
+    check_ports(1, NULL, "443", 1, 1, 55000, 443, tcp_junk, !tcp_junk);
+    check_ports(1, NULL, "53", 1, 1, 55000, 53, tcp_junk && bypass, !(tcp_junk && bypass));
     check_ports(0, "53", "443", -1, -1, 53, 443, udp_junk, !udp_junk);
     check_ports(0, "123", "443", -1, -1, 123, 443, udp_junk, !udp_junk);
     check_ports(0, "53", "53", -1, -1, 53, 53, 0, 1);
@@ -137,7 +139,7 @@ static void test_port_pruning(void)
     check_ports(0, "52-54", "443", -1, -1, 54, 443, 0, 1);
     check_ports(0, "53", NULL, -1, -1, 53, 5000, 0, 1);
     check_ports(0, "1900", NULL, -1, -1, 1900, 5000, udp_junk, !udp_junk);
-    check_ports(0, "52-54", "5060", -1, -1, 53, 5060, udp_junk && bypass, !(udp_junk && bypass));
+    check_ports(0, "52-54", "5060", -1, -1, 53, 5060, udp_junk, !udp_junk);
     check_ports(0, "55000", "5060", -1, -1, 55000, 5060, udp_junk, !udp_junk);
 }
 
@@ -198,7 +200,11 @@ int main(void)
     // Pin the independently verified baseline as well as comparing both
     // implementations. A shared predicate change can affect both at once.
 #ifdef ENABLE_TCP_JUNK_FILTER
+#ifdef ENABLE_OUTBOUND_BYPASS
+    assert(pruned == 3489);
+#else
     assert(pruned == 3345);
+#endif
 #else
     assert(pruned == 0);
 #endif

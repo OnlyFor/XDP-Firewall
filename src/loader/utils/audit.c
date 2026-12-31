@@ -1013,34 +1013,23 @@ static port_range_t candidate_ports(const char *range)
     return ports;
 }
 
-// Source 53 is the only possible source exception to either junk table.
-// For full coverage try the exception first, for overlap try a nonexception.
+// TCP junk filtering applies only to packets without ACK. Neither junk
+// table exempts source port 53.
 static int junk_dports(const filter_rule_cfg_t *f, int all)
 {
-    const int tcp = f->tcp.enabled == 1;
+    int tcp = f->tcp.enabled == 1;
     const char *dest = tcp ? f->tcp.dport : f->udp.dport;
-    if (!dest) return 0;
-    port_range_t src = candidate_ports(tcp ? f->tcp.sport : f->udp.sport);
+    if (!dest || (tcp && f->tcp.ack == 1)) return 0;
     port_range_t dst = candidate_ports(dest);
-    if (!src.success || !dst.success) return 0;
-    u16 sport = src.min;
-    if (all && src.min <= DNS_REPLY_PORT && src.max >= DNS_REPLY_PORT) sport = DNS_REPLY_PORT;
-    if (!all && sport == DNS_REPLY_PORT) sport = src.max;
+    if (!dst.success) return 0;
     for (u32 p = dst.min; p <= dst.max; p++)
     {
         int rejected = 0;
 #ifdef ENABLE_TCP_JUNK_FILTER
-        if (tcp)
-        {
-            // SYN+ACK skips the junk table and faces a separate reflection
-            // check. A wildcard permits both paths, a forced flag may not.
-            int synack = all ? f->tcp.syn != 0 && f->tcp.ack != 0
-                             : f->tcp.syn == 1 && f->tcp.ack == 1;
-            rejected = TCP_JUNK_DST(sport, p, 0) && (!synack || TCP_SYNACK_REFLECTION(p));
-        }
+        if (tcp) rejected = TCP_JUNK_DST(0, p, 0);
 #endif
 #ifdef ENABLE_UDP_JUNK_FILTER
-        if (!tcp) rejected = UDP_JUNK_DST(sport, p);
+        if (!tcp) rejected = UDP_JUNK_DST(0, p);
 #endif
         if (rejected != all) return !all;
     }
@@ -1070,11 +1059,23 @@ static int udp_amp_sports(const filter_rule_filter_udp_t *u, int all)
 #ifdef ENABLE_TCP_JUNK_FILTER
 // Only the loader expands wildcards. Try subsets of unspecified bits until
 // one can reach the scan. AE can be clear and URG can have a valid pointer.
-// Socket, port and rate checks cannot establish that a flag pattern is dead.
+// SYN+ACK bypasses the rule scan regardless of socket outcome when Fast Path A runs.
+static int synack_can_reach_scan(const filter_rule_filter_tcp_t *t)
+{
+#ifdef ENABLE_OUTBOUND_BYPASS
+    (void)t;
+    return 0;
+#else
+    port_range_t dst = candidate_ports(t->dport);
+    return !dst.success || !TCP_SYNACK_REFLECTION(dst.max) ||
+           (dst.min <= DNS_REPLY_PORT && dst.max >= DNS_REPLY_PORT);
+#endif
+}
+
 static int tcp_syn_spoof_sports(const filter_rule_filter_tcp_t *t)
 {
     // Stage 5 rejects TCP_SYN_SPOOF_SPORTS on pure SYN only.
-    if (t->syn != 1 || t->ack != 0 || !t->sport) return 0;
+    if (t->syn != 1 || t->ack == 1 || !t->sport) return 0;
     port_range_t src = candidate_ports(t->sport);
     if (!src.success) return 0;
     for (u32 p = src.min; p <= src.max; p++)
@@ -1084,7 +1085,7 @@ static int tcp_syn_spoof_sports(const filter_rule_filter_tcp_t *t)
     return 1;
 }
 
-static int tcp_flags_can_reach_scan(const filter_rule_filter_tcp_t *t)
+static int tcp_flags_can_reach_scan(const filter_rule_filter_tcp_t *t, int need_ack, int synack)
 {
     const u8 optional = tcp_rule_bits(t, -1);
     if (optional == 0xff) return 1;
@@ -1094,7 +1095,8 @@ static int tcp_flags_can_reach_scan(const filter_rule_filter_tcp_t *t)
     do
     {
         ((u8 *)&tcp)[13] = required | subset;
-        if (!TCP_SYN_CONFLICT(&tcp) && !TCP_SYNACK_NEEDS_SOCKET(&tcp) && !TCP_BAD_SYN_CWR(&tcp) &&
+        if ((!need_ack || tcp.ack) && (synack || !tcp.syn || !tcp.ack) &&
+            !TCP_SYN_CONFLICT(&tcp) && !TCP_SYNACK_NEEDS_SOCKET(&tcp) && !TCP_BAD_SYN_CWR(&tcp) &&
             !TCP_NULL_SCAN(&tcp) && !TCP_STEALTH_SCAN(&tcp) && !TCP_TERMINAL_CONFLICT(&tcp))
             return 1;
         // Advance to the next subset in ascending order, wrapping at 0.
@@ -1149,11 +1151,14 @@ static const char *prefilter_rejection(const filter_rule_cfg_t *f, u8 *families)
     {
         if (only_port_zero(t->sport) || only_port_zero(t->dport))
             return "Stage 5 rejects TCP port zero";
-        if (junk_dports(f, 1))
+        int junk = junk_dports(f, 1);
+        int synack = synack_can_reach_scan(t);
+        if (junk && t->ack == 0)
             return "Stage 5 rejects all ports in tcp_dport (TCP_JUNK_PORTS); edit src/common/config.h and rebuild if needed";
-        if (tcp_syn_spoof_sports(t))
+        int spoof = tcp_syn_spoof_sports(t);
+        if (spoof && (t->ack == 0 || !synack))
             return "Stage 5 rejects pure SYN from all ports in tcp_sport (TCP_SYN_SPOOF_SPORTS); edit src/common/config.h and rebuild if needed";
-        if (!tcp_flags_can_reach_scan(t))
+        if (!tcp_flags_can_reach_scan(t, junk || spoof, synack))
             return "TCP flags cannot reach the rule scan after prefiltering and outbound checks";
     }
 #endif
@@ -1224,7 +1229,7 @@ static void audit_rule_semantics(const config__t *cfg, int *warnings)
             if (f->tcp.enabled == 1 && junk_dports(f, 0))
             {
                 audit_warn(warnings,
-                           "Filter #%d ALLOW tcp_dport=%s overlaps TCP_JUNK_PORTS (overlapping ports are filtered in Stage 5).",
+                           "Filter #%d ALLOW tcp_dport=%s overlaps TCP_JUNK_PORTS (Stage 5 filters packets without ACK).",
                            number, f->tcp.dport);
             }
 #endif
