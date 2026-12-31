@@ -104,10 +104,10 @@ ICMPv4 与 ICMPv6 按数值共用 `icmp_type` 与 `icmp_code`（例如 `type 3` 
 ### 规则语义补充说明
 
 * 源地址豁免要求命中不含速率条件的 ALLOW，且显式匹配报文所属地址族的源地址（IPv4 或 IPv6 前缀长度 > 0）。单栈规则默认仅匹配对应地址族。双栈规则的源、目的地址条件须在两族对称设置。
-* 即使系统实际 `ip_local_port_range` 更窄，也请把整个编译期 `OUTBOUND_PORT_MIN..OUTBOUND_PORT_MAX` 留给出站流量。
+* 出站旁路通过 `map_service_ports` + 内核 socket + `cgroup_skb/egress` 在全量非服务端口上工作，不再依赖固定临时端口段。
 * Stage 1 在白名单、出站检查与动态规则之前直接丢弃所有 IPv4 分片与 IPv6 Fragment 扩展头（含原子分片），不封禁源 IP。
-* 对本机 TCP 服务，监听与关闭端口的孤儿 ACK 共享 `TCP_NO_SOCK_PASS_MAX_PPS`；关闭的服务端口先计入端口扫描检测，未匹配的出站临时端口对迟到非 SYN 回包跳过端口扫描（入站纯 TCP SYN 探测出站临时端口仍计入 `PORT_SCAN`）。
-* 动态封禁成功会吊销两类 IP 护盾及 UDP 准入。设有 `block_time > 0` 的 DROP 忽略入站护盾。出站护盾仅在出站端口且未超缓存阈值时阻止该封禁。
+* 对本机 TCP 服务，监听与关闭端口的孤儿 ACK 共享 `TCP_NO_SOCK_PASS_MAX_PPS`；关闭端口先计入端口扫描检测。
+* 动态封禁成功会吊销两类 IP 护盾及 UDP 准入。设有 `block_time > 0` 的 DROP 忽略入站护盾。出站护盾仅在非服务端口（`!is_service_port`）且未超缓存阈值时阻止该封禁。
 * 规则写封禁表失败仍丢包并记为 `FILTER_BLOCK_FAILED`，抽样输出的规则日志带 `[block-failed]`。扫描和异常积分封禁失败分别使用 `PORT_SCAN_FAILED` 和 `ABUSE_STRIKE_FAILED`。
 * 省略可选字段即使用默认值，未知字段或类型错误会直接触发校验失败；每条规则最多启用一种协议，使用协议子字段时必须显式启用对应协议，且 DROP 填 `allow_time` 或 ALLOW 填 `block_time`（即便为 `0`）均会被拒绝。以 `_bps` 结尾的速率字段按含报头的字节/秒计，规则速率字段省略或填 `-1` 表示未设置，填 `0` 则是有效的匹配下限。
 * 有效缓存命中将跳过规则扫描：TCP 要求同代次且非零 `admission_id` 的活跃入站授权，入站 UDP 仅缓存五元组且永不签发 IP 护盾。
@@ -147,8 +147,7 @@ filters = (
 | `BPF_CPU=v4\|v3` | `v4` | 内核、BTF 及 Clang 21+ 的要求见 [BPF 循环选型](architecture.md#bpf-循环选型)。 |
 | `USE_BPF_FOR` / `USE_NEW_LOOP` | `USE_BPF_FOR` | 规则循环实现（低于 Linux 6.4 或无 BTF 时请关闭 `USE_BPF_FOR`）。 |
 | `ABUSE_PROFILE=relaxed\|balanced\|strict` | `balanced` | `xdpfw.conf` 未写 `abuse_profile` 时采用的默认异常积分档位。 |
-| `OUTBOUND_PORT_MIN` / `OUTBOUND_PORT_MAX` | `42000` / `43999` | 预留出站临时端口范围（必须完整覆盖 `net.ipv4.ip_local_port_range`）。 |
-| `AUTO_TUNE_SYSCTL=1\|0` | `1` | `make install` 及 `systemd` `ExecStartPre` 自动通过 `xdpfw-port-tune` 配置并持久化出站临时端口与 TCP `TIME_WAIT` 参数；传 `0` 可关闭。 |
+| `AUTO_TUNE_SYSCTL=1\|0` | `1` | `make install` 及 `systemd` `ExecStartPre` 自动通过 `xdpfw-port-tune` 配置并持久化 TCP `TIME_WAIT` 参数（`tcp_timestamps` / `tcp_tw_reuse`）；传 `0` 可关闭。 |
 | `ENABLE_QUIC_PREFILTER` / `QUIC_UDP_PORTS` | 开启（UDP `443`） | Stage 6 QUIC v1/v2 粗筛；若 UDP 443 复用给非 QUIC 协议请关闭或修改端口。 |
 | `ENABLE_WG_PREFILTER` / `WG_UDP_PORTS` | 开启（UDP `51820`） | Stage 6 检查消息类型和长度，忽略保留字节。其他格式请调整端口或关闭检查。 |
 | `ENABLE_TCP_INBOUND_SOCK_CHECK` | 开启 | 控制 TCP 孤儿与半开处理（`#define`/注释开关）。扫描跟踪仍可独立查询 TCP socket。`ENABLE_PORT_SCAN_STRIKES` 要求开启 `ENABLE_FILTERS`、`ENABLE_OUTBOUND_BYPASS` 且 `PORT_SCAN_STRIKES` 为 2–255；将 `PORT_SCAN_STRIKES` 设为 0 可移除扫描跟踪与入站 UDP 监听检查，本 TCP 守卫仍可单独开启。 |
@@ -179,16 +178,16 @@ filters = (
 | 子系统（`src/common/config.h`） | 默认值 | 设计依据 |
 |---|---|---|
 | **入站缓存软上限**（`ALLOW_CACHE_MAX_*`） | 单流：`20,000 PPS / 100 Mbps`<br>单 IP：`30,000 PPS / 200 Mbps` | 超限会踢出缓存并触发 Stage 7 规则重扫；如需真正限速丢包请配合相应的 DROP 规则，高速下载场景还需留意回传 ACK 的包速率 |
-| **未连接出站 UDP**（`OUTBOUND_UDP_UNCONN_*`） | Tier 1：单流 `10k/100M`、单 IP `12k/120M`、单端口 `24k/240M`<br>Tier 2：单 IP `20k/200M`（双窗口确认，`300s` 基础封禁） | 用于约束未连接 UDP 回包；封禁确认要求在满足时间间隔的连续窗口内均出现符合条件的超限，仅跨窗口边界的单次突发不会误触发 |
+| **未连接出站 UDP**（`OUTBOUND_UDP_UNCONN_*`） | 四元组 LRU 随 `MEM_TIER` 分档，TTL `30s`；可选单流软上限 `10k PPS / 100 Mbps` | 通过 `cgroup_skb/egress`（`xdpfw_udp_tx`）精确跟踪未连接出站 UDP 四元组，无需依赖临时端口段；只丢不封的单流软上限复用 `map_flow_stats*` |
 | **握手限速：TCP SYN、QUIC Initial 与 WireGuard Type 1**（`TCP_SYN_*`、`QUIC_INITIAL_GLOBAL_MAX_PPS`） | 全局（按 IPv4/IPv6 隔离）：每族 TCP SYN `1,500 PPS`、UDP 握手 `500 PPS`<br>单源共用：冷 `15` / 硬 `40` / 撤盾 `200 PPS`（`300s` 基础封禁；IPv6 默认按 `/64` 统计） | 分协议且分族的独立全局桶防止单一协议洪水或 IPv6 `/64` 轮换互相饿死；UDP 全局桶沿用 `QUIC_INITIAL_GLOBAL_MAX_PPS` 宏名以保持兼容（开启 QUIC 或 WG 任一即生效，同开时共用；未定义沿用 `TCP_SYN_GLOBAL_MAX_PPS`，均可设 `0` 关闭）。单源共享计数拦截混合洪水，基础封禁独立于扫描配置，但开启阶梯后共享同源等级。 |
 | **ICMP / ICMPv6**（`ICMP_*`） | 全局每地址族双桶各 `200 PPS`（Echo 桶 vs Error/PMTUD 桶，IPv4/IPv6 隔离）；单 IP `20 PPS`，`ICMP_IP_BLOCK_TIME = 0` | 分地址族的全局双桶隔离 Ping/Echo 洪水（`ICMP_ECHO_RL`）与关键控制错误报文（`ICMP_ERR_RL`：v4 `type 3/11/12`、v6 `type 1–4`），避免 Ping 洪水或 IPv6 轮换饿死 IPv4 PMTUD；合法 NDP 完全豁免，单 IP 默认只丢不封防误伤 |
 | **孤儿 TCP ACK 透传**（`TCP_NO_SOCK_PASS_MAX_PPS`） | 全局 `100 PPS` | 符合条件的孤儿 ACK 共享全局预算，便于内核温和响应旧连接；不符合条件或超预算的孤儿包会被丢弃，是否计分则取决于端口与源豁免 |
-| **出站临时端口段**（`OUTBOUND_PORT_MIN..MAX`） | `42000–43999`（`2,000` 个端口），出站护盾 `300s` | 整个区间均应留给出站 socket（设 `OUTBOUND_BYPASS_ALLOW_IP_TIME = 0` 可关闭出站护盾）；请结合实际负载评估端口容量，辅助脚本默认开启 `tcp_tw_reuse=1` 与 `tcp_timestamps=1`，但不保证固定的复用耗时 |
+| **出站旁路与 TCP sysctl**（`OUTBOUND_BYPASS_*`、`OUTBOUND_TCP_*`） | 全量非服务端口，出站护盾 `300s`；`tcp_timestamps=1`、`tcp_tw_reuse=1` | 通过 `map_service_ports` + 内核 socket + `cgroup_skb/egress` 识别出站回包，无需收缩宿主机临时端口段（设 `OUTBOUND_BYPASS_ALLOW_IP_TIME = 0` 可关闭出站护盾） |
 | **端口扫描与异常积分预设**（`PORT_SCAN_*`、`ABUSE_PROFILE`、`BAN_ESCALATE_*`） | `3` 个不同端口 / `600s`；`balanced` `10` 分 / `60s` 基准 `1,800s`（`relaxed` `600s` ×2 封顶 `6h` / 每 `12h` 降 1 档，`balanced` ×4 封顶 `72h` / `24h`，`strict` `3,600s` ×4 封顶 `7d` / `24h`） | 扫描历史与异常积分彼此独立维护；自动封禁在复发时按阶梯递增、安静期惰性回落（Stage 7 显式规则 `block_time` 保持固定）。切向更严格档位前，建议先评估共享出口流量与存活探针是否会触发误伤 |
 
 ### 自动联动、自适应与日志输出机制
 
-* **出站临时端口与 sysctl 自动配置（`xdpfw-port-tune`，默认开启）**：`make install` 在 `AUTO_TUNE_SYSCTL=1` 且启用 `ENABLE_OUTBOUND_BYPASS` 时，会自动从编译配置中提取 `OUTBOUND_PORT_MIN..MAX`、`OUTBOUND_TCP_TIMESTAMPS` 和 `OUTBOUND_TCP_TW_REUSE` 写入 `/usr/bin/xdpfw-port-tune`，立即生效并原子持久化到 `/etc/sysctl.d/99-xdpfw.conf`；同时 `xdpfw.service` 通过 `ExecStartPre=/usr/bin/xdpfw-port-tune` 在每次启动前兜底自检（也可随时运行 `sudo make tune-sysctl`）。如需关闭交由外部运维工具管理：可在安装时传 `make install AUTO_TUNE_SYSCTL=0`，或在 `/etc/xdpfw/port-tune.conf` 中写 `ENABLED=0`，或通过 `systemctl edit xdpfw` 添加 `Environment="XDPFW_AUTO_TUNE_SYSCTL=0"`。
+* **出站 TCP sysctl 自动配置（`xdpfw-port-tune`，默认开启）**：`make install` 在 `AUTO_TUNE_SYSCTL=1` 且启用 `ENABLE_OUTBOUND_BYPASS` 时，会自动从编译配置中提取 `OUTBOUND_TCP_TIMESTAMPS` 和 `OUTBOUND_TCP_TW_REUSE` 写入 `/usr/bin/xdpfw-port-tune`，立即生效并原子持久化到 `/etc/sysctl.d/99-xdpfw.conf`；同时 `xdpfw.service` 通过 `ExecStartPre=/usr/bin/xdpfw-port-tune` 在每次启动前兜底自检（也可随时运行 `sudo make tune-sysctl`）。如需关闭交由外部运维工具管理：可在安装时传 `make install AUTO_TUNE_SYSCTL=0`，或在 `/etc/xdpfw/port-tune.conf` 中写 `ENABLED=0`，或通过 `systemctl edit xdpfw` 添加 `Environment="XDPFW_AUTO_TUNE_SYSCTL=0"`。
 * **`abuse_profile` 自动联动**：热切换 `abuse_profile` 实时更新 `map_abuse_cfg2`（显式指定时使用对应预设的完整参数，未指定时沿用编译期默认配置），并同步联动 `PORT_SCAN` 与启用封禁的 `JUNK` 基准封禁时长以及自动封禁阶梯上限与安静衰减周期（`JUNK` 联动需同时开启 `ENABLE_ABUSE_STRIKES` 且 TCP 满足 `JUNK_FILTER_BLOCK_TIME > 0` / UDP 满足 `UDP_JUNK_BLOCK_TIME > 0`（默认 `UDP_JUNK_BLOCK_TIME = 0`）；突发限速类保留独立 `300s` 基准并同样参与自动阶梯，Stage 7 显式规则 `block_time` 不参与阶梯递增）。热切换为更严格档位（阈值下调，如 `relaxed`/`balanced` → `strict`）时，loader 会先重置 `map_abuse`/`map_abuse6` 中的存量积分与冷却时间（保留 `ban_hist` 阶梯历史）再下发新阈值；若清理未完整则中止并回滚本次重载，避免已有低分来源瞬间被误封。
 * **`ENABLE_SOCKOPS` 自动汇总**：只要 `ENABLE_ABUSE_HALF_SYN`、`ENABLE_ABUSE_EMPTY_CONN` 或 `ENABLE_OUTBOUND_ALLOW_IP_SHIELD` 任一开启，即会自动编译并尝试挂载 `xdpfw_sockops`（挂载失败请查看启动日志）。两项异常计分均要求对应权重大于 0 且 `ABUSE_STRIKE_THRESHOLD >= 2`（半连接计分另需 `ENABLE_TCP_INBOUND_SOCK_CHECK` 与 `ENABLE_ALLOW_CACHE`）；阈值设为 `0` 会关闭计分，设为 `1` 则无法通过编译。
 * **XDP 挂载模式自动回退**：默认先试 `DRV/native`，失败自动回退 `SKB/generic` 并通过 `log_msg()` 记录真实 errno；卸载时严格按每张网卡实际记录的模式执行。

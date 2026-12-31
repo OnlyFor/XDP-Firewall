@@ -277,7 +277,7 @@ All reason display names map 1:1 to `XDP_REASON_TABLE` in [`src/common/reasons.h
 | `TCP_MCAST_DST` | Multicast or limited-broadcast destination. |
 | `TCP_JUNK_PORT` | `TCP_JUNK_PORTS` match after exceptions. Requests a junk ban. |
 | `TCP_SYN_COMBO` | Illegal flag combination with SYN (e.g. `SYN+FIN`, `SYN+RST`, `SYN+URG`). |
-| `TCP_SYNACK_REFLECT` | With bypass, SYN+ACK outside `OUTBOUND_PORT_MIN..MAX`. Without bypass, destination below 1024 except `DNS_REPLY_PORT`. Earlier junk checks take priority. |
+| `TCP_SYNACK_REFLECT` | `SYN+ACK` on privileged destination port below 1024 (except `DNS_REPLY_PORT` 53), or (with outbound bypass) any non-privileged `SYN+ACK` without a matching local `SYN_SENT`/`ESTABLISHED` socket. Earlier junk checks take priority. |
 | `TCP_BAD_SYN` | Pure SYN with zero window or source port in `TCP_SYN_SPOOF_SPORTS` (requests a junk ban), or missing/malformed options, `MSS < 256`, SACK data block, or missing modern TCP option (`+3` abuse). |
 | `TCP_SYN_DATA` | Pure SYN carrying payload without a valid TFO cookie (`+3` abuse). |
 | `TCP_SYN_GLOBAL_RL` | Exceeded Stage 7 global pure-SYN budget (`TCP_SYN_GLOBAL_MAX_PPS`, default `1,500 PPS`, evaluated after explicit `src_ip` ALLOW and per-source handshake RL). |
@@ -285,7 +285,7 @@ All reason display names map 1:1 to `XDP_REASON_TABLE` in [`src/common/reasons.h
 | `TCP_NULL_SCAN` | SYN, ACK, FIN, RST, PSH and URG are all clear regardless of ECN bits. |
 | `TCP_STEALTH_SCAN` | Stealth scan flag patterns (e.g. FIN-only, Xmas `FIN+PSH+URG`). |
 | `TCP_BAD_FLAGS` / `TCP_BAD_CWR` | Illegal flags or SYN CWR without ACK/ECE. With bypass, SYN+ACK with AE and ECE fails early. Remaining SYN+ACK with CWR or AE requires an outbound socket match. Without bypass, CWR or AE on SYN+ACK fails directly if reached. |
-| `TCP_NO_SOCK` | Orphan TCP ineligible for or above the ACK budget. Only eligible drops outside the outbound range can score `+2`. |
+| `TCP_NO_SOCK` | Orphan TCP ineligible for or above the ACK budget. Eligible drops can score `+2`. |
 
 ### `UDP` Layer (Stage 6 & Fast Path)
 

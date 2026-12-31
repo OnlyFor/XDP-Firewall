@@ -8,27 +8,21 @@
 
 ### 主机预检（`make check-host`）
 
-启用出站旁路时，loader 要求 `net.ipv4.ip_local_port_range` 完全落在编译端口区间（默认 `42000–43999`）内，且默认要求 `net.ipv4.tcp_timestamps=1` 和 `net.ipv4.tcp_tw_reuse=1`。默认情况下（`AUTO_TUNE_SYSCTL=1`），`make install` 会安装并运行 `/usr/bin/xdpfw-port-tune`（直接复用 `make` 阶段生成的脚本，若向 `make install` 显式传入 `OUTBOUND_PORT_MIN/MAX` 则按新参数重生成；同时接入 `xdpfw.service` 的 `ExecStartPre` 并支持 `sudo make tune-sysctl`），自动完成运行时调优与 `/etc/sysctl.d/99-xdpfw.conf` 持久化。请确保所有对外监听服务避开整个预留出站区间。
+启用出站旁路时，loader 默认要求 `net.ipv4.tcp_timestamps=1` 和 `net.ipv4.tcp_tw_reuse=1`（出站旁路已不再依赖收缩 `net.ipv4.ip_local_port_range`）。默认情况下（`AUTO_TUNE_SYSCTL=1`），`make install` 会安装并运行 `/usr/bin/xdpfw-port-tune`（同时接入 `xdpfw.service` 的 `ExecStartPre` 并支持 `sudo make tune-sysctl`），自动完成 TCP sysctl 运行时调优与 `/etc/sysctl.d/99-xdpfw.conf` 持久化。
 
-在目标 VPS 上用与构建相同的 `BPF_CPU` / `OUTBOUND_PORT_MIN/MAX` 参数执行 `make check-host`，它会自动检查内核版本、NAT/DNAT 冲突、监听端口重叠、出站 sysctl、`/sys/fs/bpf`（`bpffs`）、`/sys/fs/cgroup`（启用 `ENABLE_SOCKOPS` 时的 `cgroup2fs`）、`preserve_blocks = 2` 时的时钟同步服务（`systemd-time-wait-sync.service` / `chrony-wait.service`）以及 `bpftool` helper 支持情况。阻断性不匹配会返回非零退出码。
+在目标 VPS 上用与构建相同的 `BPF_CPU` 参数执行 `make check-host`，它会自动检查内核版本、NAT/DNAT 冲突、出站 TCP sysctl、`/sys/fs/bpf`（`bpffs`）、`/sys/fs/cgroup`（启用 `ENABLE_SOCKOPS` 或 `ENABLE_OUTBOUND_UDP_UNCONN` 时的 `cgroup2fs`）、`preserve_blocks = 2` 时的时钟同步服务（`systemd-time-wait-sync.service` / `chrony-wait.service`）以及 `bpftool` helper 支持情况。阻断性不匹配会返回非零退出码。
 
-#### Makefile 预检控制变量与端口重叠运行行为
+#### Makefile 预检控制变量
 
-`check-xdp-env`（由 `make xdp` 和 `make check-host` 自动调用）直接复用编译展开后的 `OUTBOUND_PORT_MIN..OUTBOUND_PORT_MAX`，并支持以下控制变量：
+`check-xdp-env`（由 `make xdp` 和 `make check-host` 自动调用）支持以下控制变量：
 
 | Make 变量 | 默认值 | 作用 |
 |---|---|---|
-| `SKIP_KERNEL_CHECK=1` | `0` | 跳过宿主机内核版本、BTF、NAT 及 `ss` 端口检查（跨机编译时可用）。 |
+| `SKIP_KERNEL_CHECK=1` | `0` | 跳过宿主机内核版本、BTF 及 NAT 检查（跨机编译时可用）。 |
 | `SKIP_NAT_CHECK=1` | `0` | 跳过 `iptables`/`ip6tables`/`nft` 的 `DNAT`/`REDIRECT`/`TPROXY` 冲突检查。 |
 | `NAT_CHECK_WARN=1` | `0` | 将检测到的 `DNAT`/`REDIRECT`/`TPROXY` 规则从报错阻断降级为 `[WARNING]`。 |
 | `MCPU=<arch>` | 自动探测（回退 `native`） | 指定用户态二进制的目标 CPU 架构（优先通过 `gcc` 探测本机微架构，失败回退 `native`；跨机编译到老 CPU VPS 时可设 `MCPU=x86-64-v2` 防 `SIGILL`）。 |
-| `AUTO_TUNE_SYSCTL=1\|0` | `1` | 控制 `make install` 及 `xdpfw.service`（`ExecStartPre=/usr/bin/xdpfw-port-tune`）是否自动配置并持久化出站临时端口与 TCP sysctl；传 `0` 可关闭（从开启切回关闭不会自动删除之前生成的 `/etc/sysctl.d/99-xdpfw.conf`，如需恢复默认请手动删除）。 |
-
-**端口占用检测（`ss -tulnH`）与运行时重叠差异**：
-* 检测通过 `ss -tulnH` 比对 `OUTBOUND_PORT_MIN..MAX`，刻意**排除了环回地址**（`127.0.0.0/8`、`::1`、`*%lo`）以及 **`UNCONN` 状态的 UDP socket**（避免把本机代理/QUIC 客户端已打开的临时出站 UDP 端口误报为冲突）。
-* **TCP 监听端口落入 `OUTBOUND_PORT_MIN..MAX`** — 本机出站可能出现 `EADDRINUSE`。`LISTEN` 不匹配 `ALLOW_OUTBOUND`。普通 Stage 7 守卫将该端口按无监听处理，不签发缓存，仅纯 SYN 可在此路径计入 `PORT_SCAN`。显式源 ALLOW 会提前跳过这些守卫。
-* **UDP 监听端口落入 `OUTBOUND_PORT_MIN..MAX`** — 未连接 socket（`BPF_TCP_CLOSE`）可命中 `OUTBOUND_MATCH_UDP_UNCONN`。限额内跳过规则，端口超限直接丢弃。单源或单流超限时延迟至 Stage 7.2，仅检查显式源 ALLOW 豁免。`ss` 检查跳过 `UNCONN`，而 `xdpfw --audit` 会对 `/proc/net/udp{,6}` 中落入该区间的非环回未连接 UDP 绑定输出汇总 `[INFO]` 提示（因为临时出站 UDP 客户端具有相同状态）。请将公网 UDP 监听端口移出该区间。
-* **加固建议**：面向公网的高对抗主机建议在编译时自定义 `OUTBOUND_PORT_MIN..MAX`（例如在 `32768–60999` 内自选 2,000 个端口区间：`make OUTBOUND_PORT_MIN=... OUTBOUND_PORT_MAX=...`），避免直接使用公开默认值 `42000–43999`，降低白盒定位本机临时出站 UDP 端口的风险。
+| `AUTO_TUNE_SYSCTL=1\|0` | `1` | 控制 `make install` 及 `xdpfw.service`（`ExecStartPre=/usr/bin/xdpfw-port-tune`）是否自动配置并持久化 TCP `TIME_WAIT` sysctl（`tcp_timestamps` / `tcp_tw_reuse`）；传 `0` 可关闭（从开启切回关闭不会自动删除之前生成的 `/etc/sysctl.d/99-xdpfw.conf`，如需恢复默认请手动删除）。 |
 
 ### 配置审计（`xdpfw --audit`）
 
@@ -38,8 +32,8 @@
 |---|---|---|---|---|
 | **硬错误（直接拒绝）** | 非零 | 拒绝加载（重载失败保留旧策略） | 拒绝写入与保存 | 语法/类型/未知字段错误、负数 `block_time`/`allow_time`、双栈方向不对称、非法 IP/CIDR/端口、超 `MAX_FILTERS`（守护进程启动/重载遇到 `my_ips`/`my_ip6s` 零匹配同样硬失败，仅链路本地/无地址时启动返回 `75` 重试；`--audit` 逐条报 `[WARNING]` 并返回非零） |
 | **死规则（自动剪枝跳过）** | 非零（`[WARNING]` + `[INFO]`） | 发布时自动跳过、不写入 BPF 表，其余规则保留原始编号 | **直接拒绝**（本次新增或编辑的规则自身不可达时拒绝） | 被前序规则完全覆盖（按地址族独立判断，支持多条前序规则分别遮蔽不同地址族）、仅匹配 Stage 1 非法/bogon 地址或已由 Stage 1 消费的 ICMPv6 NDP `134–136`（开启 `ENABLE_NDP_FILTER` 时）、Stage 4 拒绝的 ICMP `type`/`code` 组合（双栈规则只要任一地址族可达即保留，同步受信源时按族跳过不可达分支）、端口全部落在 `TCP_JUNK_PORTS`/`UDP_JUNK_PORTS`/`UDP_AMP_*` 或纯 SYN `TCP_SYN_SPOOF_SPORTS`、Stage 5 必拒的 TCP flags（如 `SYN+FIN`）、`max_ttl=0`、低于最小合法帧长的 `max_len` 或纯零端口 |
-| **仅 `[WARNING]`** | 非零 | 放行加载（记录告警） | 放行（记录告警） | Stage 7 `filters` 为空或全部禁用（默认放行）、Stage 2 `ip_drop_ranges` 含 `/0` 全量网段、覆盖本机 `my_ips`/`my_ip6s` 或与启用中的 Stage 7 `ALLOW` `src_ip`/`src_ip6` 按最终可达地址族重叠（`xdpfw-add -m 1` 始终检查 `/0`，使用 `--save` 加载配置时才同时检查配置中的本机地址与 `ALLOW` 来源）、端口与 `JUNK_PORTS` 部分重叠、`my_ips`/`my_ip6s` 部分地址缺失、`dst_ip` 不在本机地址中、ICMP 写 `allow_time > 0`、无地址限制的 ICMP 数字类型在双栈两族均可达时的跨族歧义告警、可缓存 `ALLOW` 的速率阈值高于 `ALLOW_CACHE_MAX_*` 或按协议与可达地址族判断速率 DROP 与缓存 ALLOW 存在潜在冲突（未完整计算端口与 CIDR 交集）、末尾 `block_time > 0` 缺少 `42000-43999` UDP 兜底、兜底 DROP（不要求 `block_time > 0`）缺少 ICMP ALLOW、宿主机 TCP `LISTEN` 端口落入 `OUTBOUND_PORT_MIN..MAX` |
-| **仅 `[INFO]`** | `0` | 放行加载（出站 sysctl 不合规会在守护进程启动时硬失败） | 放行（不检查出站 sysctl） | 通用 `DROP` 设 `0 < block_time < PORT_SCAN` 封禁时长（建议改为 `block_time = 0`）、末尾 `block_time > 0` 缺少可选 `42000-43999` TCP 兜底（TCP flags 须全部为通配状态才认定为完整兜底）、仅有选择性 `ALLOW` 而无末尾全量 `DROP`（默认放行提示；按地址族累计全部已知本机目的地址覆盖情况，支持多条无条件规则分别完成覆盖）、按可达地址族、协议与逐包显式来源豁免资格判断缓存 `ALLOW` 前方缺少速率 `DROP`（零值速率字段会取消逐包豁免；`ALLOW_CACHE_MAX_*` 仅驱逐缓存不丢包）、无地址限制的 ICMP 数字类型仅单族可达时的提示、全部启用规则均被剪枝为死规则的默认放行汇总提示（与每条死规则的 `[WARNING]` 配对）、`QUIC_UDP_PORTS` 上具备有效缓存资格的 TCP ALLOW 与 UDP ALLOW 存在同端口同地址族交集时的 HTTP/3 竞速提示（UDP 无须缓存，来源信任候选仍排除在计分提示外）、`WG_UDP_PORTS` 在启用 `ENABLE_WG_PREFILTER` 时的显式 UDP ALLOW 提示、兜底 DROP 前存在全类型/全 code ICMPv4/ICMPv6 ALLOW 提示、已检测到出站 UDP 兜底确认、宿主机落入 `OUTBOUND_PORT_MIN..MAX` 的未连接 UDP socket 汇总提示（临时出站客户端正常现象）、宿主机出站 sysctl 不可读或尚未达标（启动时由 `xdpfw-port-tune` 自动校准；落在编译区间内的更窄合法 `ip_local_port_range` 启动时仅告警）、`ENABLE_SOCKOPS` 下 `/sys/fs/cgroup` 非 `cgroup2fs` 或内核不支持 `BPF_PROG_TYPE_SOCK_OPS` 的降级提示（`--audit` 仅在 root 权限下探测 `BPF_PROG_TYPE_SOCK_OPS`）、`xdp_prog.o` 尚未可读提示（需先 `make install`） |
+| **仅 `[WARNING]`** | 非零 | 放行加载（记录告警） | 放行（记录告警） | Stage 7 `filters` 为空或全部禁用（默认放行）、Stage 2 `ip_drop_ranges` 含 `/0` 全量网段、覆盖本机 `my_ips`/`my_ip6s` 或与启用中的 Stage 7 `ALLOW` `src_ip`/`src_ip6` 按最终可达地址族重叠（`xdpfw-add -m 1` 始终检查 `/0`，使用 `--save` 加载配置时才同时检查配置中的本机地址与 `ALLOW` 来源）、端口与 `JUNK_PORTS` 部分重叠、`my_ips`/`my_ip6s` 部分地址缺失、`dst_ip` 不在本机地址中、ICMP 写 `allow_time > 0`、无地址限制的 ICMP 数字类型在双栈两族均可达时的跨族歧义告警、可缓存 `ALLOW` 的速率阈值高于 `ALLOW_CACHE_MAX_*` 或按协议与可达地址族判断速率 DROP 与缓存 ALLOW 存在潜在冲突（未完整计算端口与 CIDR 交集）、兜底 DROP（不要求 `block_time > 0`）缺少 ICMP ALLOW |
+| **仅 `[INFO]`** | `0` | 放行加载（出站 sysctl 不合规会在守护进程启动时硬失败） | 放行（不检查出站 sysctl） | 通用 `DROP` 设 `0 < block_time < PORT_SCAN` 封禁时长（建议改为 `block_time = 0`）、仅有选择性 `ALLOW` 而无末尾全量 `DROP`（默认放行提示；按地址族累计全部已知本机目的地址覆盖情况，支持多条无条件规则分别完成覆盖）、按可达地址族、协议与逐包显式来源豁免资格判断缓存 `ALLOW` 前方缺少速率 `DROP`（零值速率字段会取消逐包豁免；`ALLOW_CACHE_MAX_*` 仅驱逐缓存不丢包）、无地址限制的 ICMP 数字类型仅单族可达时的提示、全部启用规则均被剪枝为死规则的默认放行汇总提示（与每条死规则的 `[WARNING]` 配对）、`QUIC_UDP_PORTS` 上具备有效缓存资格的 TCP ALLOW 与 UDP ALLOW 存在同端口同地址族交集时的 HTTP/3 竞速提示（UDP 无须缓存，来源信任候选仍排除在计分提示外）、`WG_UDP_PORTS` 在启用 `ENABLE_WG_PREFILTER` 时的显式 UDP ALLOW 提示、兜底 DROP 前存在全类型/全 code ICMPv4/ICMPv6 ALLOW 提示、宿主机出站 TCP sysctl 不可读或尚未达标（启动时由 `xdpfw-port-tune` 自动校准）、`ENABLE_SOCKOPS` / `ENABLE_OUTBOUND_UDP_UNCONN` 下 `/sys/fs/cgroup` 非 `cgroup2fs` 或内核不支持对应 cgroup BPF 程序类型的降级提示（`--audit` 仅在 root 权限下探测）、`xdp_prog.o` 尚未可读提示（需先 `make install`） |
 
 ## 常见误伤 / 冲突场景与调参表
 
@@ -48,12 +42,12 @@
 | 现象 / 场景 | 根因 | 建议调整方式 |
 |---|---|---|
 | **UDP 443 / 51820 代理/VPN 被封**（443 非 QUIC，或 51820 跑 AmneziaWG/其他 UDP） | Stage 6 `ENABLE_QUIC_PREFILTER` / `ENABLE_WG_PREFILTER` 早于 Stage 7 白名单执行，可将不合规 UDP 按 `+3` 畸形计分（`QUIC_INVALID` / `WG_INVALID`） | 在 `src/common/config.h` 中注释 `ENABLE_QUIC_PREFILTER` / `ENABLE_WG_PREFILTER` 或修改 `QUIC_UDP_PORTS` / `WG_UDP_PORTS` 后重编 |
-| **1G 口高速出站 QUIC / 代理 UDP 下载回包锯齿卡顿或误封上游 CDN** | 未连接出站 UDP（`[unconn]`）回程流量触发默认 Tier 1（100/120 Mbps `UDP_UNCONN_SOFT`）或 Tier 2（200 Mbps `UDP_UNCONN_HARD`） | 一并核对单流、单 IP 和端口的 PPS/BPS 限额。`OUTBOUND_UDP_UNCONN_BLOCK_TIME = 0` 只关闭封禁，软限速和端口超限仍会丢包。 |
+| **1G 口高速出站 QUIC / 代理 UDP 下载回包锯齿卡顿** | 未连接出站 UDP（`[unconn]`）回程流量触发可选单流软限速（默认 `10k PPS / 100 Mbps`，`UDP_UNCONN_SOFT`，只丢不封） | 在 `src/common/config.h` 调高 `OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS` / `OUTBOUND_UDP_UNCONN_MAX_FLOW_BPS`（或全设 `0` 关闭软上限）后重编 |
 | **入站高速流量无法命中缓存** | 超过 `ALLOW_CACHE_MAX_*` 触发重扫。此处仅单 IP 超限且无显式源豁免时吊销入站信任。 | 启用的缓存阈值须严格低于对应速率 DROP 阈值，或设 `allow_time = 0`。缓存使用 `>`，规则使用 `>=`。 |
 | **转发端口（DNAT、Docker 网桥、TPROXY）** | XDP 看到转换前的地址，可能查不到宿主机监听。Stage 5 可在规则之前拒绝 SYN+ACK。 | 优先使用主机网络。转发时同时检查 `ENABLE_TCP_INBOUND_SOCK_CHECK` 和 `PORT_SCAN_STRIKES`。仅对齐出站端口范围不能提供宿主机 socket 状态。 |
 | **大包 UDP / 隧道传输极卡，小包正常** | Stage 1 丢弃 IPv4 分片与 IPv6 基本头直连的分片头（`L3_FRAG`），或末尾规则拦截了 PMTUD ICMP | 在末尾 DROP 前放行 PMTUD（IPv4 `type 3 code 4` / IPv6 `type 2`），并将隧道 MTU 调小（如 `1280`–`1400`） |
 | **HTTP/3 竞速或 CGNAT / 外部 TCP 存活探针触发 `[ABUSE]`** | 放弃的 TCP SYN（`HALF_SYN`）或 0 字节/短回包关闭（`EMPTY_CONN`）累计达阈值 | 将探针 IP 放入靠前的显式 `src_ip` ALLOW 规则；切到 `abuse_profile = "relaxed"`；或调低 `ABUSE_WEIGHT_HALF_SYN` / `ABUSE_WEIGHT_EMPTY_CONN` / `ABUSE_EMPTY_CONN_MAX_ACKED` |
-| **出站迟到回包触发末尾默认拒绝误封** | 末尾默认拒绝设了 `block_time > 0` 且前面缺少 `42000-43999` 非封禁兜底 | 将末尾默认拒绝改为 `block_time = 0`（扫描器仍会自动升级 `PORT_SCAN` 长封禁），并在其前加上 `42000-43999` 非封禁规则隔离日志 |
+| **出站迟到回包触发末尾默认拒绝误封** | 末尾默认拒绝设了 `block_time > 0` | 将末尾默认拒绝改为 `block_time = 0`（迟到残包零误封，扫描器仍会自动升级 `PORT_SCAN` 长封禁） |
 | **ESP/AH、GRE、SCTP 或 802.1Q 被丢弃** | 可见 VLAN 标签在 Stage 0 触发 `L2_PROTO`。不支持的 IP 协议在 Stage 3 触发 `L3_PROTO`。 | 检查 XDP 可见的 EtherType 和 IP 协议。Stage 7 无法覆盖这两种丢弃。 |
 | **出站对端获得护盾** | 符合条件的 TCP 和已连接 UDP 回包可刷新 300s 护盾。主动 TCP 建连也可预热护盾。未连接 UDP 不授予护盾。 | 将 `src/common/config.h` 的 `OUTBOUND_BYPASS_ALLOW_IP_TIME` 设为 `0` 并重新编译可关闭出站护盾。 |
 | **丢包但未自动封禁** | `is_non_blockable_src4/6` 覆盖 IPv4 `0/8`、私网、CGNAT、回环、链路本地及首字节 ≥224 的地址，IPv6 `::/8` 与 `fc00::/6`，以及编译对应 ARP/NDP 过滤时配置的本机地址。 | 单包 DROP 仍有效。地址范围和信任例外见[辅助函数说明](hotspot_callchains.md)。 |

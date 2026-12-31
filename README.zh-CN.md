@@ -40,8 +40,8 @@ XDP Firewall 在 Linux 宿主机的网络协议栈最早入口（XDP 驱动层�
 | **畸形 TCP Flags 与原始 SYN 扫描** | `nmap -sN/-sF/-sX`、`masscan`、`zmap`、`hping3` | **Stage 5** — 直接丢弃非法标志组合；纯 SYN 选项异常可记 `+3` 分，命中伪造源端口列表可直接请求封禁 |
 | **TCP 半连接隐蔽扫描** | `nmap -sS`（发 SYN 不完成握手） | **Stage 5/7 + `sock_ops`** — 垃圾端口可直接请求封禁，关闭端口可计入 `PORT_SCAN`；`sock_ops` 活跃时合格监听端口 SYN 可记 `+2` `HALF_SYN`（SYN 本身不缓存） |
 | **TCP 全连接空扫 / 端口探活** | `nmap -sT`、建连后 0 字节断开 | **`sock_ops`** — 对 `rx==0` 的被动关闭可记 `+2` 分（冷却 2s），达阈值后由后续符合条件的报文触发封禁 |
-| **TCP ACK / Window 扫描与孤儿洪水** | `nmap -sA/-sW/-sM`、伪造 ACK/RST 洪水 | **Stage 7** — 符合条件的孤儿 ACK 共享全局 100 PPS 预算，出站端口段外被丢弃的孤儿包可记 `+2` 分 |
-| **SYN+ACK 反射与 SYN 洪水** | 反射 SYN+ACK、异常 AccECN、SYN Flood | **Stage 5 + 7** — 拦截非 `42000-43999` 全部 SYN+ACK；全局 1.5k PPS（与 QUIC/WG 500 PPS 隔离）+ 单 IP 15/40/200 PPS + SYN Cookie 感知 |
+| **TCP ACK / Window 扫描与孤儿洪水** | `nmap -sA/-sW/-sM`、伪造 ACK/RST 洪水 | **Stage 7** — 符合条件的孤儿 ACK 共享全局 100 PPS 预算，被丢弃的孤儿包可记 `+2` 分 |
+| **SYN+ACK 反射与 SYN 洪水** | 反射 SYN+ACK、异常 AccECN、SYN Flood | **Stage 5 + 快路径 + 7** — 拦截特权端口（`< 1024`，53 除外）及无对应 `SYN_SENT`/`ESTABLISHED` socket 的全部 SYN+ACK；全局 1.5k PPS（与 QUIC/WG 500 PPS 隔离）+ 单 IP 15/40/200 PPS + SYN Cookie 感知 |
 | **UDP 反射放大与协议端口探测** | DNS/NTP/SSDP/Memcached 放大、UDP 443/51820 探测 | **Stage 6** — `UDP_AMP_*`、`UDP_JUNK_PORTS`、QUIC v1/v2（443）与 WireGuard（51820）粗筛（非法记 `+3` 分） |
 | **跨协议慢速/混合端口扫描** | 跨 TCP/UDP 慢速/混合扫多个端口 | **Stage 7** — 默认 `PORT_SCAN` 在 600 秒内累计三次有效计分时请求封禁，TCP 与 UDP 共用最近两个已计分目的端口记录 |
 | **建连后带宽 / 包速率洪水** | 已建连发垃圾流打满网卡 | **Fast Path → Stage 7** — 超过 `ALLOW_CACHE_MAX_*` 会踢出缓存并重扫规则，命中丢弃规则或其他守卫时拦截 |
@@ -61,7 +61,7 @@ cd XDP-Firewall
 
 **系统动态库** — 默认 `BPF_CPU=v4` 面向启用内核 BTF 的 Linux 6.6+ 和 Clang 18+。在 Linux < 6.15 上使用 Clang 21+ 时，请参阅 [BPF 循环选型](./docs/zh-CN/architecture.md#bpf-循环选型)。
 
-> 默认安装会立即修改出站端口和 TCP 的 sysctl 参数，并持久化到 `/etc/sysctl.d/99-xdpfw.conf`。如需自行管理，请使用 `sudo make install AUTO_TUNE_SYSCTL=0`。[示例配置](./xdpfw.conf.example) 使用 `ens18` 和一条 `allow_time = 60` 的兜底 ALLOW 规则，启动前请核对这两项。
+> 默认安装会对齐 TCP `TIME_WAIT` sysctl 参数（`tcp_timestamps` / `tcp_tw_reuse`）并持久化到 `/etc/sysctl.d/99-xdpfw.conf`。如需自行管理，请使用 `sudo make install AUTO_TUNE_SYSCTL=0`。[示例配置](./xdpfw.conf.example) 使用 `ens18` 和一条 `allow_time = 60` 的兜底 ALLOW 规则，启动前请核对这两项。
 
 ```bash
 sudo apt install -y build-essential clang llvm libconfig-dev libelf-dev zlib1g-dev libbpf-dev libxdp-dev
@@ -89,7 +89,7 @@ sudo make install
 ### 2. 上线前检查、配置与启动
 
 ```bash
-# 1) 检查内核版本、sysctl（ip_local_port_range / tcp_timestamps / tcp_tw_reuse）、bpffs、cgroup2fs 及端口占用
+# 1) 检查内核版本、sysctl（tcp_timestamps / tcp_tw_reuse）、bpffs、cgroup2fs 及 XDP/BPF 支持
 make check-host
 
 # 2) 编辑 /etc/xdpfw/xdpfw.conf（参考 xdpfw.conf.example 与 docs/zh-CN/configuration.md）

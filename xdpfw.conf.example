@@ -127,16 +127,13 @@ filters = (
     # --- Optional allowlist-mode trailing rules (replace the catch-all ALLOW above and separate entries with commas) ---
     # --- 白名单模式可选末尾规则（替换上方无条件 ALLOW 后用逗号分隔） ---
 
-    # Late replies on outbound ephemeral ports (42000-43999; match compiled OUTBOUND_PORT_MIN..MAX):
-    # - Unconnected UDP ([unconn]) intentionally gets no IP shield; add the UDP rule below before a block_time > 0 catch-all DROP.
-    # - Connected TCP already gets a 300s outbound shield, but the symmetric TCP rule catches >300s stray packets and keeps log = true clean.
-    # - Setting the final catch-all DROP to block_time = 0 avoids false bans while still escalating scanners (>=3 ports) to PORT_SCAN (10-60 min).
-    # 出站临时端口（42000-43999，须与编译配置一致）的迟到回包处理：
-    # - 未连接 UDP（[unconn]）无 IP 护盾，若末尾默认拒绝带 block_time > 0 须配下方 UDP 规则防误封；
-    # - 对称的 TCP 规则可兜住超 300s 护盾的极晚残包并将出站端口噪音与末尾 log = true 日志隔离；
-    # - 末尾默认拒绝推荐设 block_time = 0：迟到回包零误封，扫 >=3 个非出站端口仍会自动升级 PORT_SCAN 长封禁（10-60 分钟）。
-    # { enabled = true, log = false, action = 0, udp_enabled = true, udp_dport = "42000-43999", block_time = 0 },
-    # { enabled = true, log = false, action = 0, tcp_enabled = true, tcp_dport = "42000-43999", block_time = 0 },
+    # Late replies after outbound sockets close (no fixed ephemeral port range is required):
+    # - Outbound TCP/UDP replies are matched across all non-service ports via kernel sockets + cgroup_skb/egress.
+    # - Setting the final catch-all DROP to block_time = 0 avoids false bans on stray late replies
+    #   while still escalating scanners (>=3 closed ports) to PORT_SCAN (10-60 min).
+    # 出站连接关闭后的迟到回包处理（已不再依赖固定临时端口段）：
+    # - 活跃出站 TCP/UDP 回包由内核 socket + cgroup_skb/egress 在全量非服务端口上精确放行；
+    # - 末尾默认拒绝推荐设 block_time = 0：迟到回包零误封，扫 >=3 个端口仍会自动升级 PORT_SCAN 长封禁（10-60 分钟）。
 
     # DHCPv4 replies (both unicast and limited-broadcast 255.255.255.255, UDP 67->68) pass Stage 1 & Stage 6.
     # DHCPv4 回包（含单播及 255.255.255.255 广播回包，UDP 67->68）会自动通过 Stage 1 与 Stage 6 进入 Stage 7：

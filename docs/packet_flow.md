@@ -314,19 +314,21 @@ After Stages 4–6 converge (TCP, UDP, ICMP, and ICMPv6), `ENABLE_FILTERS` packs
 
 [Fast Path A] (#ifdef ENABLE_OUTBOUND_BYPASS)
 ├── outbound_match = is_local_outbound_flow()
-│     ├── TCP/UDP && IS_OUTBOUND_PORT(dport) /*42000..43999*/ ? lookup : NONE
+│     ├── TCP: pure SYN or is_service_port(1, v6, dport) ──► NONE (0 lookups)
+│     ├── UDP: is_service_port(0, v6, dport) ──► NONE (0 lookups)
 │     └── lookup_outbound_sk4/6() ──► lookup_outbound_sk():
-│           ├── UDP: ESTABLISHED ──► MATCH_UDP, CLOSE ──► MATCH_UDP_UNCONN, else NONE
+│           ├── !sk ──► OUTBOUND_MATCH_NO_SOCK (reused in Stage 7.5B via l4_meta)
+│           ├── UDP: ESTABLISHED ──► MATCH_UDP, CLOSE + valid peer ──► MATCH_UDP_UNCONN, else UDP_UNCONN_MISS
 │           └── TCP: SYN_SENT ──► SYNACK ? TCP_NEW : MATCH_TCP, ESTABLISHED+SYNACK ──► TCP_SYN_ACK_ESTABLISHED,
 │                    ESTABLISHED/FIN_WAIT*/CLOSE_WAIT/CLOSING/LAST_ACK/TIME_WAIT ──► MATCH_TCP, else NONE
 │
-├── if (ENABLE_TCP_JUNK_FILTER && tcph && TCP_SYNACK_NEEDS_SOCKET(tcph))
-│     ├── if (outbound_match == OUTBOUND_MATCH_TCP_SYN_ACK_ESTABLISHED)
-│     │     └── XDP_PASS [ALLOW_OUTBOUND]
-│     └── if (outbound_match != OUTBOUND_MATCH_TCP_NEW)
-│           └── XDP_DROP [DROP_TCP_BAD_CWR]
+├── if (outbound_match == OUTBOUND_MATCH_TCP_SYN_ACK_ESTABLISHED)
+│     └── XDP_PASS [ALLOW_OUTBOUND]
+├── if (ENABLE_TCP_JUNK_FILTER && tcph && tcph->syn && tcph->ack && outbound_match != OUTBOUND_MATCH_TCP_NEW)
+│     └── XDP_DROP [DROP_TCP_BAD_CWR / DROP_TCP_SYNACK_REF]
 │
-└── if (outbound_match && outbound_match != OUTBOUND_MATCH_UDP_UNCONN)
+└── if (outbound_match && outbound_match != OUTBOUND_MATCH_UDP_UNCONN &&
+        outbound_match != OUTBOUND_MATCH_UDP_UNCONN_MISS && outbound_match != OUTBOUND_MATCH_NO_SOCK)
       ├── outbound_allow_ip_touch()
       ├── if (should_log_outbound_flow()) ──► log_filter_msg(..., OUTBOUND_BYPASS_LOG_ID, 0, 0)
       └── XDP_PASS [ALLOW_OUTBOUND]
@@ -336,13 +338,13 @@ After Stages 4–6 converge (TCP, UDP, ICMP, and ICMPv6), `ENABLE_FILTERS` packs
 
 [prog.c](../src/xdp/prog.c) · [outbound.h](../src/xdp/utils/outbound.h) · [stage7.h](../src/xdp/utils/stage7.h)
 
-`ENABLE_OUTBOUND_UDP_UNCONN` records exact 4-tuples for unconnected outbound UDP via `cgroup_skb/egress` (`xdpfw_udp_tx`, excluding `map_udp_service_ports` with lazy half-TTL refresh). XDP RX queries UDP sockets across all ports: a `BPF_TCP_CLOSE` hit with `map_udp_egress_active == 1` and a valid, current-generation `map_outbound_udp_peer` entry enters `handle_outbound_udp_unconn()`, which optionally applies a drop-only per-flow soft cap reusing `map_flow_stats*` (`DROP_UDP_UNCONN_SOFT`) and never grants an IP shield. Unmatched UDP packets pass their socket lookup result in `l4_meta` to Stage 7.5B to skip a duplicate `bpf_sk_lookup_udp()`.
+`ENABLE_OUTBOUND_UDP_UNCONN` records exact 4-tuples for unconnected outbound UDP via `cgroup_skb/egress` (`xdpfw_udp_tx`, excluding `map_service_ports[gen & 1]` with lazy half-TTL refresh). XDP RX skips open UDP service ports via `map_service_ports[gen & 1]` and queries UDP sockets across all other ports: a `BPF_TCP_CLOSE` hit with `map_udp_egress_active == 1` and a live `map_outbound_udp_peer` entry enters `handle_outbound_udp_unconn()`, which optionally applies a drop-only per-flow soft cap reusing `map_flow_stats*` (`DROP_UDP_UNCONN_SOFT`) and never grants an IP shield. Unmatched TCP/UDP packets pass their socket lookup result in `l4_meta` to Stage 7.5B to skip a duplicate socket lookup.
 
 ```text
 [TX: cgroup_skb/egress] xdpfw_udp_tx()
 ├── if (!sk || sk->state != BPF_TCP_CLOSE) ──► return 1
 ├── parse IPv4/IPv6 UDP ──► if (svc_port[gen&1][fam][lport]) ──► return 1
-└── upsert map_outbound_udp_peer (TTL=30s, half-TTL lazy refresh, gen) ──► return 1
+└── upsert map_outbound_udp_peer (TTL=30s, half-TTL lazy refresh) ──► return 1
 
 [Fast Path B] if (outbound_match == OUTBOUND_MATCH_UDP_UNCONN) ──► handle_outbound_udp_unconn()
 ├── (#ifdef ENABLE_OUTBOUND_UDP_UNCONN_FLOW_RL) update_flow[6]_stats()
@@ -427,10 +429,10 @@ A positive `block_time` requests a source ban: non-blockable sources always skip
 ```text
 [Stage 7.4] if (rule.matched && !rule.action) ──► handle_filter_drop()
 ├── if (rule->block_time > 0)
-│     ├── if (has_l4_ports && IS_OUTBOUND_PORT(dport) && !allow_over_rate && has_outbound_ip_shield())
+│     ├── if (has_l4_ports && !is_pure_syn && !is_service_port(...) && !allow_over_rate && has_outbound_ip_shield())
 │     │     └── shielded = 1
 │     └── else ──► if blockable && (has_src_ip || !trusted): ban_source4/6(..., BAN_REVOKE_ON_FAILURE)
-├── else if (!has_src_ip && !has_rl && has_l4_ports && !IS_OUTBOUND_PORT(dport))
+├── else if (!has_src_ip && !has_rl && has_l4_ports)
 │     └── if (scan_drop()) ──► XDP_DROP [DROP_PORT_SCAN / DROP_PORT_SCAN_FAILED]
 ├── if (rule->log > 0 && !block_already) ──► new ban || sample_drop_log() ──► log_filter_msg()
 └── count_filter_stat(..., 0) ──► XDP_DROP [DROP_FILTER_SHIELDED / DROP_FILTER_BLOCK_FAILED / DROP_FILTER]
@@ -477,21 +479,19 @@ Only an `ESTABLISHED` TCP ACK without SYN/RST/FIN returns immediately in `NORMAL
 
 ```text
 [Stage 7.5B: check_allow_guards()] if (has_l4_ports)
-├── if (IS_OUTBOUND_PORT(dport))
-│     └── guard_mode = NO_LISTENER, if tcph then inbound_state = INBOUND_TCP_NO_LISTENER
-├── else if (tcph)
-│     ├── inbound_state = lookup_inbound_tcp()
+├── if (tcph)
+│     ├── inbound_state = (sock_state == 1) ? INBOUND_TCP_NO_LISTENER : lookup_inbound_tcp()
 │     ├── if (inbound_state == INBOUND_TCP_ESTABLISHED) ──► return XDP_CONTINUE
 │     └── else ──► guard_mode = ALLOW_GUARD_PASS_ONLY
 │
-├── if ((!ephemeral || is_pure_syn) && (inbound_state == INBOUND_TCP_NO_LISTENER || (!tcph && !has_inbound_udp_sock())))
+├── if (inbound_state == INBOUND_TCP_NO_LISTENER || (!tcph && (sock_state == 1 || (sock_state == 0 && !has_inbound_udp_sock()))))
 │     └── guard_mode = NO_LISTENER, if (scan_drop()) ──► XDP_DROP [DROP_PORT_SCAN / DROP_PORT_SCAN_FAILED]
 │
 ├── if (inbound_state == INBOUND_TCP_NO_LISTENER) ──► inbound_state = classify_orphan_tcp(tcph, is_pure_syn)
 ├── if (inbound_state ∈ {ORPHAN_ACK, ORPHAN_DROP})
 │     ├── if (ORPHAN_ACK && tcp_no_sock_global_rl_check() <= 100)
 │     │     └── guard_mode = ALLOW_GUARD_ORPHAN_ACK ──► return XDP_CONTINUE
-│     ├── if (!ephemeral && abuse_drop(..., weight=+2, is_syn=0, shield_mode=1)) ──► XDP_DROP [DROP_ABUSE_STRIKE / DROP_ABUSE_STRIKE_FAILED]
+│     ├── if (abuse_drop(..., weight=+2, is_syn=0, shield_mode=1)) ──► XDP_DROP [DROP_ABUSE_STRIKE / DROP_ABUSE_STRIKE_FAILED]
 │     └── XDP_DROP [DROP_TCP_NO_SOCK]
 │
 └── if (inbound_state == INBOUND_TCP_LISTEN_SYN && eligible_allow_ttl && sockops_refund_active())

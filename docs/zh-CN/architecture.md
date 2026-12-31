@@ -32,7 +32,7 @@ Stage 2 在任何 socket 豁免和缓存查询之前检查活跃封禁。封禁�
 
 **兼容性注意事项**
 * **丢弃全部分片 + 必须放行 PMTUD**：现代公网 TCP 与 QUIC 默认启用路径 MTU 发现（`DF=1`）避免中途分片，而非首片不含四层端口且常被用来绕过无状态过滤或制造重组 DoS。正因 Stage 1 丢弃全部分片，默认拒绝策略下**务必**放行 PMTUD ICMP（IPv4 `type 3, code 4` 需要分片；IPv6 `type 2` 包过大），否则会出现经典的 **MTU 黑洞**（能连上 SSH 但 `ls` 卡死、TLS 能握手但大图/大响应加载不动）。
-* **源端口** — `TCP_SYN_SPOOF_SPORTS` 检查纯 SYN，包括合法客户端绑定 `80` 或 `443` 发出的纯 SYN。UDP 源端口 `53`、`123` 的 `UDP_AMP_PRIV_SPORTS` 检查要求 `dport < 1024 && dport != sport`。发往 `42000–43999` 的回包与对称 NTP `123→123` 跳过该项检查。
+* **源端口** — `TCP_SYN_SPOOF_SPORTS` 检查纯 SYN，包括合法客户端绑定 `80` 或 `443` 发出的纯 SYN。UDP 源端口 `53`、`123` 的 `UDP_AMP_PRIV_SPORTS` 检查要求 `dport < 1024 && dport != sport`。非特权端口回包（`dport >= 1024`）与对称 NTP `123→123` 跳过该项检查。
 
 ## TCP、UDP 与 ICMP 防护设计差异
 
@@ -43,7 +43,7 @@ Stage 2 在任何 socket 豁免和缓存查询之前检查活跃封禁。封禁�
 | **Stage 4–6 前置过滤** | `TCP_JUNK_PORTS`、非法 flags、SYN+ACK 反射、`TCP_SYN_SPOOF_SPORTS`、纯 SYN 选项（MSS + 现代选项）与 TFO 校验 | `UDP_JUNK_PORTS`、`UDP_AMP_SPORTS` / `UDP_AMP_PRIV_SPORTS`（反射放大源端口）、UDP 443 QUIC v1/v2 与 UDP 51820 WireGuard 首部粗筛 | Stage 1 NDP（`ENABLE_NDP_FILTER`：在 Stage 2 之前放行合法 RA/NS/NA、启用本机过滤时检查 NS 目标）、Stage 4 边界/RFC 校验与**全局非 NDP ICMP 双桶独立限速**（各 `200 PPS`：**Echo/普通类** `ICMP_ECHO_RL` 与 **Error/PMTUD 类** `ICMP_ERR_RL`（v4 `type 3/11/12`、v6 `type 1–4`）分离计桶） |
 | **单 IP / 握手限速** | 纯 SYN（先单 IP 冷 15 / 热 40 / 撤盾 200 PPS，再独立全局 1,500 PPS） | **QUIC Initial**（`>=1200 B`）与 **WireGuard Type 1**（`148 B`）：先与 TCP 纯 SYN 共用单源握手限速与封禁，再走共享的独立全局 500 PPS | Stage 4 `ENABLE_ICMP_IP_RL`（单 IP 默认 `20 PPS`，`ICMP_IP_BLOCK_TIME = 0` 只丢不封）早于全局 200 PPS 桶执行，豁免 NDP 与 `map_trusted_ip*` |
 | **入站缓存与 IP 护盾** | 已建立连接上符合条件的 ACK 签发 `map_allow`（5 元组）**+ `map_allow_ip` 入站 IP 护盾**（放宽 SYN 放行上限 15→40 PPS 并豁免 `HALF_SYN`；不豁免 `PORT_SCAN`/`JUNK_PORTS`/畸形包/孤儿/空连） | 开放端口仅签发 `map_allow`（5 元组）+ `udp_id` 失效令牌，**永不签发全局 IP 护盾** | **永不进缓存、永不签发 IP 护盾**（无四层端口，且缓存会绕过按 `type/code` 区分的规则如拒 ping + 放 PMTUD） |
-| **出站旁路** | 符合条件的 TCP socket 命中可刷新 300 秒 `outbound` 护盾。SYN+ACK 重传的特殊返回分支跳过刷新。 | 已连接 UDP 可刷新护盾。未连接 UDP（`[unconn]`）受 Tier 1/2 限制，不签发护盾。 | 不走 TCP/UDP 旁路。白名单模式下需在末尾 DROP 前放行 PMTUD（IPv4 type 3 code 4、IPv6 type 2）。 |
+| **出站旁路** | 符合条件的 TCP socket 命中可刷新 300 秒 `outbound` 护盾。SYN+ACK 重传的特殊返回分支跳过刷新。 | 已连接 UDP 可刷新护盾。未连接 UDP（`[unconn]`）由 `cgroup_skb/egress` 四元组跟踪并支持可选单流软上限，不签发护盾。 | 不走 TCP/UDP 旁路。白名单模式下需在末尾 DROP 前放行 PMTUD（IPv4 type 3 code 4、IPv6 type 2）。 |
 | **`sock_ops` 与 socket 校验** | `sock_ops`（半连接退分、空连或短回复断连计分、出站护盾预热）+ `bpf_skc_lookup_tcp`（孤儿 ACK 预算与 SYN Cookie） | 无 `sock_ops`；`bpf_sk_lookup_udp` 判断本机监听存在性（未监听端口喂给 `PORT_SCAN`） | **不适用**（无传输层 socket 或端口，不参与 `PORT_SCAN`） |
 | **共享状态** | 同一地址族内 TCP 与 UDP 共享源封禁、`PORT_SCAN` 历史与 `map_abuse` 积分。 | 新增或延长自动封禁时撤销 TCP 双向护盾和 UDP `udp_id`。 | Stage 2 源封禁也覆盖 ICMP。`icmp_type` 和 `icmp_code` 使用数值，需要区分地址族时用 `dst_ip` 或 `dst_ip6`。 |
 
@@ -58,7 +58,7 @@ Stage 2 在任何 socket 豁免和缓存查询之前检查活跃封禁。封禁�
 | **现代 TCP 选项要求** | 默认开启 `ENABLE_TCP_SYN_MODERN_OPTS` 且除 MSS 外未携带 WScale、SACK-Permitted、Timestamps、可识别的 TFO 中的任何一种 | 丢弃（`TCP_BAD_SYN`）+ `+3` 异常分（其余格式合规的未知选项直接跳过） |
 | **纯 SYN 携带载荷** | 纯 SYN 带载荷但无合法 TFO Cookie（仅 Cookie 请求不允许带数据；Cookie 合法性由内核协议栈验证） | 丢弃（`TCP_SYN_DATA`）+ `+3` 异常分 |
 | **SYN+ACK 反射 / 非法 AE+ECE** | 目的端口 `< 1024`（53 除外）的 `SYN+ACK`，或 `AE=1 && ECE=1` | 只丢不封（`TCP_SYNACK_REFLECT` / `TCP_BAD_CWR`） |
-| **需 socket 校验的 AccECN `SYN+ACK`** | 出站端口段内带 `CWR` 或 `AE` 的 `SYN+ACK` | `SYN_SENT` 放行并刷新出站护盾；`ESTABLISHED` 放行重传但不刷新护盾/不记日志；其他状态在规则前丢弃 |
+| **需 socket 校验的 `SYN+ACK` / AccECN** | 非特权端口的 `SYN+ACK`（含带 `CWR` 或 `AE`） | `SYN_SENT` 放行并刷新出站护盾；`ESTABLISHED` 放行重传但不刷新护盾/不记日志；其他状态在规则前丢弃（`TCP_SYNACK_REFLECT` / `TCP_BAD_CWR`） |
 
 #### TCP 扫描与滥用覆盖盘点
 
@@ -68,8 +68,8 @@ Stage 2 在任何 socket 豁免和缓存查询之前检查活跃封禁。封禁�
 | **原始套接字 / 畸形 SYN 扫描**（缺 MSS/现代选项、`MSS<256`、伪造源端口） | `masscan`、`zmap`、`hping3`、僵尸网络 | **Stage 5** — 记 `+3` 异常分（伪造源端口直接走垃圾端口封禁） |
 | **SYN 半连接隐蔽扫描**（只发 SYN 不完成握手） | `nmap -sS` | Stage 5/7 可请求垃圾端口封禁或记录关闭端口。`sock_ops` 活跃时，符合条件、未超缓存上限且 `allow_time` 为正的监听端口 SYN 每 3 秒可加 2 分。SYN 本身不缓存。 |
 | **全连接空扫 / 端口探活**（建连后 0 字节断开） | `nmap -sT`、存活探测 | **`sock_ops`** — `ENABLE_ABUSE_EMPTY_CONN` 对 `rx==0` 每 2s 最多记 `+2` 分。延迟封禁见下文。 |
-| **ACK / Window 扫描与孤儿洪水** | `nmap -sA/-sW/-sM`、伪造 ACK/RST 洪水 | **Stage 7** — `bpf_skc_lookup_tcp`（100 PPS 全局 ACK 预算；超预算及非 ACK 孤儿包直接丢弃，非临时端口记 `+2` 分） |
-| **SYN+ACK 反射与 SYN 洪水** | 反射 SYN+ACK、异常 AccECN、SYN Flood | **Stage 5 + 7** — 拦截非 `42000-43999` 全部 SYN+ACK；全局 1.5k PPS + 单 IP 15/40/200 PPS + SYN Cookie 感知 |
+| **ACK / Window 扫描与孤儿洪水** | `nmap -sA/-sW/-sM`、伪造 ACK/RST 洪水 | **Stage 7** — `bpf_skc_lookup_tcp`（100 PPS 全局 ACK 预算；超预算及非 ACK 孤儿包直接丢弃并可记 `+2` 分） |
+| **SYN+ACK 反射与 SYN 洪水** | 反射 SYN+ACK、异常 AccECN、SYN Flood | **Stage 5 + 快路径 + 7** — 拦截特权端口（`< 1024`，53 除外）及无对应 `SYN_SENT`/`ESTABLISHED` socket 的全部 SYN+ACK；全局 1.5k PPS + 单 IP 15/40/200 PPS + SYN Cookie 感知 |
 | **非法 SNI / WAF / `return 444` 拒连** | 扫证书、扫恶意 Host | **`sock_ops`** — `acked <= 16 B` 可计分，后续符合条件的包可能触发封禁。 |
 | **L7 密码爆破 / 慢速应用层滥用**（握手合法且正常回包 `>16 B`） | SSH 爆破、HTTP 404 扫目录、Slowloris | **L7 边界** — 由 `sshd`/NGINX + `Fail2Ban`/`CrowdSec` 通过 `return 444`、`iptables DROP`（触发 `HALF_SYN` 提权）或 `xdpfw-add -m 2` 下沉封禁 |
 
@@ -96,7 +96,7 @@ Stage 2 在任何 socket 豁免和缓存查询之前检查活跃封禁。封禁�
 |---|---|---|
 | **161 (SNMP)、1900 (SSDP)、5060 (SIP)、389 (CLDAP)、11211 (Memcached)、137–138、111、1434、5353、5683、623、19、69、27015** | **Stage 6 `UDP_JUNK_PORTS`**（默认 `UDP_JUNK_BLOCK_TIME=0` 只丢不封；设为 `> 0` 可 1 包直封） | 已在 Stage 6 直接无条件丢弃，比协议解析更狠、开销更低 |
 | **443 (QUIC) 与 51820 (WireGuard)** | **Stage 6 `ENABLE_QUIC_PREFILTER` / `ENABLE_WG_PREFILTER`** | 仅校验部分字段与长度。共用这些端口的其他协议可能被丢弃。 |
-| **53 (DNS) 与 123 (NTP)** | 源端口反射在 `UDP_AMP_PRIV_SPORTS`（针对非同端口的 `dport < 1024`）；`dport` 交由 Stage 7 | 扫描器常发合法标准查询（`ANY .`、NTP `monlist`）会绕过首部校验，且个人 VPS 常在 UDP 53 挂隧道；若不开公网 DNS/NTP，可将 `53`/`123` 直接加进自己的 `UDP_JUNK_PORTS` 或 Stage 7 DROP 更彻底（不影响本机出站查 DNS/同步 NTP，回包走 `42000-43999`） |
+| **53 (DNS) 与 123 (NTP)** | 源端口反射在 `UDP_AMP_PRIV_SPORTS`（针对非同端口的 `dport < 1024`）；`dport` 交由 Stage 7 | 扫描器常发合法标准查询（`ANY .`、NTP `monlist`）会绕过首部校验，且个人 VPS 常在 UDP 53 挂隧道；若不开公网 DNS/NTP，可将 `53`/`123` 直接加进自己的 `UDP_JUNK_PORTS` 或 Stage 7 DROP 更彻底（本机出站查 DNS/同步 NTP 由 `cgroup_skb/egress` 四元组精确放行，不受影响） |
 | **500 / 4500 (IKE) 与 1194 (OpenVPN)** | 交由 Stage 7（`PORT_SCAN`） | IKE 扫描器发合法 ISAKMP 头（且 Stage 3 已拦 ESP）；现代 OpenVPN `tls-crypt` 全加密首部，无状态粗筛会误杀正常客户端 |
 
 ## ICMP / ICMPv6 防护策略
@@ -197,10 +197,10 @@ Stage 4 先执行单源 ICMP 限额（20 PPS），再分别检查回显与错误
 | 计分项 | 分值 / 触发条件 | 冷却与退分 | 豁免（不计分 / 屏蔽策略） |
 |---|---|---|---|
 | **畸形协议包**（Stage 5/6：非法/无选项 SYN、无 Cookie SYN+Data、非法 QUIC/WG） | `+3` | 无冷却 / 不退分 | 不可封禁源、受信源 `map_trusted_ip*` 与活跃**出站** IP 护盾（**不豁免入站护盾**；违规单包本身仍丢弃） |
-| **被丢弃孤儿 TCP**（Stage 7 非出站端口，不适用或超过全局 ACK 预算时） | `+2` | 无冷却 / 不退分 | 不可封禁源、受信源、显式 `src_ip`/`src_ip6` 白名单、活跃**出站** IP 护盾、预算内放行的 ACK（**不豁免入站护盾**） |
+| **被丢弃孤儿 TCP**（Stage 7 不适用或超过全局 ACK 预算时） | `+2` | 无冷却 / 不退分 | 不可封禁源、受信源、显式 `src_ip`/`src_ip6` 白名单、活跃**出站** IP 护盾、预算内放行的 ACK（**不豁免入站护盾**） |
 | **半连接纯 SYN**（Stage 7 监听端口 + 命中缓存时长为正的 ALLOW 且未超限） | `+2` | 3s 冷却 / `PASSIVE_ESTABLISHED_CB` 最多退 `2` | 不可封禁源、受信源、有效 IP 护盾、显式 `src_ip`/`src_ip6` 白名单、`allow_time = 0`、`sock_ops` 未激活 |
 | **空连 / 拒握断开**（`sock_ops` `BPF_TCP_CLOSE`：`rx == 0` 或 `acked <= 16`） | `+2` | 2s 冷却 / 正常交互断开最多退 `2`；达阈值撤 `inbound` 护盾与 `udp_id` | 不可封禁源或受信源（`map_trusted_ip*`）。护盾不豁免。Stage 7.5 显式源 ALLOW 尝试退还已累计的空连分。 |
-| **端口扫描 `PORT_SCAN`**（独立 LRU：600s 内 ≥ 3 个不同的可计分目的端口，记最近 2 端口） | 累计 `3` 次计分后尝试封禁 | 不退分；单端口或双端口交替不涨分 | 不可封禁源、受信源、活跃**出站** IP 护盾、出站端口 `42000-43999`（放行路径纯 SYN 除外）、显式 `src_ip`/`src_ip6` 白名单、带 `src_ip`/`src_ip6`/速率/`block_time > 0` 的 DROP（**不豁免入站护盾**） |
+| **端口扫描 `PORT_SCAN`**（独立 LRU：600s 内 ≥ 3 个不同的可计分目的端口，记最近 2 端口） | 累计 `3` 次计分后尝试封禁 | 不退分；单端口或双端口交替不涨分 | 不可封禁源、受信源、活跃**出站** IP 护盾、显式 `src_ip`/`src_ip6` 白名单、带 `src_ip`/`src_ip6`/速率/`block_time > 0` 的 DROP（**不豁免入站护盾**） |
 
 ### `sock_ops` 回调机制
 
@@ -217,7 +217,7 @@ Stage 4 先执行单源 ICMP 限额（20 PPS），再分别检查回显与错误
 
 | 规则与参数 | 缓存与护盾行为 | 触发 / 跳过的自动防护 |
 |---|---|---|
-| DROP，`block_time > 0` | 请求封禁源地址。不可封禁源始终豁免，受信源仅在 DROP 未指定源时豁免。入站护盾无效，出站护盾仅在出站端口且未超缓存上限时有效。 | 跳过 `PORT_SCAN`。`log = true` 时新增或延长封禁请求立即记录。 |
+| DROP，`block_time > 0` | 请求封禁源地址。不可封禁源始终豁免，受信源仅在 DROP 未指定源时豁免。入站护盾无效，出站护盾仅在非服务端口（`!is_service_port`）且未超缓存上限时有效。 | 跳过 `PORT_SCAN`。`log = true` 时新增或延长封禁请求立即记录。 |
 | **DROP + `block_time = 0`** | 只丢包，不直接封禁 | **喂给 `PORT_SCAN`**（前提：无 `src_ip`/`src_ip6`、无速率条件、有 L4 端口）；`log = true` 自动每规则每秒最多抽样 1 条 |
 | ALLOW，`allow_time > 0`（TCP/UDP） | 未超限且符合条件时，不带 SYN/RST/FIN 的 TCP ACK 可写入 `map_allow` 并签发入站护盾。UDP 仅可写入 `map_allow` 和 `udp_id`。 | 普通 socket 守卫要求 TCP 已建立才能缓存，开启扫描跟踪时检查 UDP 监听。有效命中跳过规则。 |
 | **ALLOW + `allow_time = 0`** | 不签发 `map_allow` 和入站护盾 | 跳过 `HALF_SYN`。未获显式豁免时仍执行普通守卫。 |

@@ -314,19 +314,21 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 
 [Fast Path A] (#ifdef ENABLE_OUTBOUND_BYPASS)
 ├── outbound_match = is_local_outbound_flow()
-│     ├── TCP/UDP && IS_OUTBOUND_PORT(dport) /*42000..43999*/ ? lookup : NONE
+│     ├── TCP: 纯 SYN 或 is_service_port(1, v6, dport) ──► NONE（0 次查表）
+│     ├── UDP: is_service_port(0, v6, dport) ──► NONE（0 次查表）
 │     └── lookup_outbound_sk4/6() ──► lookup_outbound_sk():
-│           ├── UDP: ESTABLISHED ──► MATCH_UDP, CLOSE ──► MATCH_UDP_UNCONN, else NONE
+│           ├── !sk ──► OUTBOUND_MATCH_NO_SOCK（经 l4_meta 传给 Stage 7.5B 复用）
+│           ├── UDP: ESTABLISHED ──► MATCH_UDP, CLOSE + 有效四元组 ──► MATCH_UDP_UNCONN, else UDP_UNCONN_MISS
 │           └── TCP: SYN_SENT ──► SYNACK ? TCP_NEW : MATCH_TCP, ESTABLISHED+SYNACK ──► TCP_SYN_ACK_ESTABLISHED,
 │                    ESTABLISHED/FIN_WAIT*/CLOSE_WAIT/CLOSING/LAST_ACK/TIME_WAIT ──► MATCH_TCP, else NONE
 │
-├── if (ENABLE_TCP_JUNK_FILTER && tcph && TCP_SYNACK_NEEDS_SOCKET(tcph))
-│     ├── if (outbound_match == OUTBOUND_MATCH_TCP_SYN_ACK_ESTABLISHED)
-│     │     └── XDP_PASS [ALLOW_OUTBOUND]
-│     └── if (outbound_match != OUTBOUND_MATCH_TCP_NEW)
-│           └── XDP_DROP [DROP_TCP_BAD_CWR]
+├── if (outbound_match == OUTBOUND_MATCH_TCP_SYN_ACK_ESTABLISHED)
+│     └── XDP_PASS [ALLOW_OUTBOUND]
+├── if (ENABLE_TCP_JUNK_FILTER && tcph && tcph->syn && tcph->ack && outbound_match != OUTBOUND_MATCH_TCP_NEW)
+│     └── XDP_DROP [DROP_TCP_BAD_CWR / DROP_TCP_SYNACK_REF]
 │
-└── if (outbound_match && outbound_match != OUTBOUND_MATCH_UDP_UNCONN)
+└── if (outbound_match && outbound_match != OUTBOUND_MATCH_UDP_UNCONN &&
+        outbound_match != OUTBOUND_MATCH_UDP_UNCONN_MISS && outbound_match != OUTBOUND_MATCH_NO_SOCK)
       ├── outbound_allow_ip_touch()
       ├── if (should_log_outbound_flow()) ──► log_filter_msg(..., OUTBOUND_BYPASS_LOG_ID, 0, 0)
       └── XDP_PASS [ALLOW_OUTBOUND]
@@ -336,13 +338,13 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 
 [prog.c](../../src/xdp/prog.c) · [outbound.h](../../src/xdp/utils/outbound.h) · [stage7.h](../../src/xdp/utils/stage7.h)
 
-`ENABLE_OUTBOUND_UDP_UNCONN` 通过 `cgroup_skb/egress`（`xdpfw_udp_tx`）记录未连接 UDP 的精确四元组（排除 `map_udp_service_ports` 服务端口，半 TTL 惰性续期）。XDP RX 侧对 UDP 全端口查询 socket：命中 `BPF_TCP_CLOSE` 且 `map_udp_egress_active == 1`、`map_outbound_udp_peer` 四元组未过期且 `generation == policy_generation()` 时进入 `handle_outbound_udp_unconn()`，可选复用 `map_flow_stats*` 做单流软限速（超限 `DROP_UDP_UNCONN_SOFT`，只丢不封），且绝不签发 IP 护盾；未命中四元组时记录 `udp_sock_state` 到 `l4_meta` 供 Stage 7.5B 复用，避免重复 `bpf_sk_lookup_udp()`。
+`ENABLE_OUTBOUND_UDP_UNCONN` 通过 `cgroup_skb/egress`（`xdpfw_udp_tx`）记录未连接 UDP 的精确四元组（排除 `map_service_ports[gen & 1]` 服务端口，半 TTL 惰性续期）。XDP RX 侧先经 `map_service_ports[gen & 1]` 短路已开放的 UDP 服务端口，对其余全端口查询 socket：命中 `BPF_TCP_CLOSE` 且 `map_udp_egress_active == 1`、`map_outbound_udp_peer` 四元组未过期时进入 `handle_outbound_udp_unconn()`，可选复用 `map_flow_stats*` 做单流软限速（超限 `DROP_UDP_UNCONN_SOFT`，只丢不封），且绝不签发 IP 护盾；未命中时记录 `sock_state` 到 `l4_meta` 供 Stage 7.5B 复用，避免重复查询 socket。
 
 ```text
 [TX: cgroup_skb/egress] xdpfw_udp_tx()
 ├── if (!sk || sk->state != BPF_TCP_CLOSE) ──► return 1
 ├── parse IPv4/IPv6 UDP ──► if (svc_port[gen&1][fam][lport]) ──► return 1
-└── upsert map_outbound_udp_peer (TTL=30s, half-TTL lazy refresh, gen) ──► return 1
+└── upsert map_outbound_udp_peer (TTL=30s, half-TTL lazy refresh) ──► return 1
 
 [Fast Path B] if (outbound_match == OUTBOUND_MATCH_UDP_UNCONN) ──► handle_outbound_udp_unconn()
 ├── (#ifdef ENABLE_OUTBOUND_UDP_UNCONN_FLOW_RL) update_flow[6]_stats()
@@ -427,10 +429,10 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 ```text
 [Stage 7.4] if (rule.matched && !rule.action) ──► handle_filter_drop()
 ├── if (rule->block_time > 0)
-│     ├── if (has_l4_ports && IS_OUTBOUND_PORT(dport) && !allow_over_rate && has_outbound_ip_shield())
+│     ├── if (has_l4_ports && !is_pure_syn && !is_service_port(...) && !allow_over_rate && has_outbound_ip_shield())
 │     │     └── shielded = 1
 │     └── else ──► if blockable && (has_src_ip || !trusted): ban_source4/6(..., BAN_REVOKE_ON_FAILURE)
-├── else if (!has_src_ip && !has_rl && has_l4_ports && !IS_OUTBOUND_PORT(dport))
+├── else if (!has_src_ip && !has_rl && has_l4_ports)
 │     └── if (scan_drop()) ──► XDP_DROP [DROP_PORT_SCAN / DROP_PORT_SCAN_FAILED]
 ├── if (rule->log > 0 && !block_already) ──► new ban || sample_drop_log() ──► log_filter_msg()
 └── count_filter_stat(..., 0) ──► XDP_DROP [DROP_FILTER_SHIELDED / DROP_FILTER_BLOCK_FAILED / DROP_FILTER]
@@ -477,21 +479,19 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 
 ```text
 [Stage 7.5B: check_allow_guards()] if (has_l4_ports)
-├── if (IS_OUTBOUND_PORT(dport))
-│     └── guard_mode = NO_LISTENER, if tcph then inbound_state = INBOUND_TCP_NO_LISTENER
-├── else if (tcph)
-│     ├── inbound_state = lookup_inbound_tcp()
+├── if (tcph)
+│     ├── inbound_state = (sock_state == 1) ? INBOUND_TCP_NO_LISTENER : lookup_inbound_tcp()
 │     ├── if (inbound_state == INBOUND_TCP_ESTABLISHED) ──► return XDP_CONTINUE
 │     └── else ──► guard_mode = ALLOW_GUARD_PASS_ONLY
 │
-├── if ((!ephemeral || is_pure_syn) && (inbound_state == INBOUND_TCP_NO_LISTENER || (!tcph && !has_inbound_udp_sock())))
+├── if (inbound_state == INBOUND_TCP_NO_LISTENER || (!tcph && (sock_state == 1 || (sock_state == 0 && !has_inbound_udp_sock()))))
 │     └── guard_mode = NO_LISTENER, if (scan_drop()) ──► XDP_DROP [DROP_PORT_SCAN / DROP_PORT_SCAN_FAILED]
 │
 ├── if (inbound_state == INBOUND_TCP_NO_LISTENER) ──► inbound_state = classify_orphan_tcp(tcph, is_pure_syn)
 ├── if (inbound_state ∈ {ORPHAN_ACK, ORPHAN_DROP})
 │     ├── if (ORPHAN_ACK && tcp_no_sock_global_rl_check() <= 100)
 │     │     └── guard_mode = ALLOW_GUARD_ORPHAN_ACK ──► return XDP_CONTINUE
-│     ├── if (!ephemeral && abuse_drop(..., weight=+2, is_syn=0, shield_mode=1)) ──► XDP_DROP [DROP_ABUSE_STRIKE / DROP_ABUSE_STRIKE_FAILED]
+│     ├── if (abuse_drop(..., weight=+2, is_syn=0, shield_mode=1)) ──► XDP_DROP [DROP_ABUSE_STRIKE / DROP_ABUSE_STRIKE_FAILED]
 │     └── XDP_DROP [DROP_TCP_NO_SOCK]
 │
 └── if (inbound_state == INBOUND_TCP_LISTEN_SYN && eligible_allow_ttl && sockops_refund_active())

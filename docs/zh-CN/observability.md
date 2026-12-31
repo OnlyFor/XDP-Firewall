@@ -277,7 +277,7 @@ Recorded rule hits (partial, generation and slot may repeat after restart)
 | `TCP_MCAST_DST` | 组播或受限广播目的地址。 |
 | `TCP_JUNK_PORT` | 排除例外后命中 `TCP_JUNK_PORTS`，请求垃圾端口封禁。 |
 | `TCP_SYN_COMBO` | 含 SYN 的非法标志组合（如 `SYN+FIN`、`SYN+RST`、`SYN+URG`）。 |
-| `TCP_SYNACK_REFLECT` | 开启旁路时为 `OUTBOUND_PORT_MIN..MAX` 外的 SYN+ACK。关闭旁路时为目标端口小于 1024 且不等于 `DNS_REPLY_PORT` 的 SYN+ACK。前面的垃圾检查优先。 |
+| `TCP_SYNACK_REFLECT` | 目的端口小于 1024（`DNS_REPLY_PORT` 53 除外）的 `SYN+ACK`，或在开启出站旁路时无对应本机 `SYN_SENT`/`ESTABLISHED` socket 的非特权端口 `SYN+ACK`。前面的垃圾检查优先。 |
 | `TCP_BAD_SYN` | 纯 SYN 零窗口或源端口命中 `TCP_SYN_SPOOF_SPORTS`（请求垃圾端口封禁）；或缺失/畸形选项、`MSS < 256`、带 SACK 数据块、缺少现代 TCP 选项（记 `+3` 异常分）。 |
 | `TCP_SYN_DATA` | 无合法 TFO Cookie 却携带载荷的纯 SYN（记 `+3` 异常分）。 |
 | `TCP_SYN_GLOBAL_RL` | 超过 Stage 7 独立的纯 SYN 全局预算（`TCP_SYN_GLOBAL_MAX_PPS`，默认 `1,500 PPS`，位于显式 `src_ip` 白名单与单源握手限速之后）。 |
@@ -285,7 +285,7 @@ Recorded rule hits (partial, generation and slot may repeat after restart)
 | `TCP_NULL_SCAN` | SYN、ACK、FIN、RST、PSH、URG 六个标志均未置位，不检查 ECN 位。 |
 | `TCP_STEALTH_SCAN` | 隐蔽扫描标志组合（如纯 FIN、Xmas `FIN+PSH+URG`）。 |
 | `TCP_BAD_FLAGS` / `TCP_BAD_CWR` | 非法标志或 SYN 带 CWR 且无 ACK/ECE。开启旁路时，SYN+ACK 同时带 AE 与 ECE 会提前失败。其余带 CWR 或 AE 的 SYN+ACK 要求命中出站 socket。关闭旁路时，到达此检查的 SYN+ACK 带 CWR 或 AE 即失败。 |
-| `TCP_NO_SOCK` | 孤儿 TCP 不符合 ACK 预算条件或已超预算。仅出站端口段外符合条件的丢弃才可记 `+2` 分。 |
+| `TCP_NO_SOCK` | 孤儿 TCP 不符合 ACK 预算条件或已超预算，符合条件的丢弃可记 `+2` 分。 |
 
 ### `UDP` 层（Stage 6 & Fast Path）
 

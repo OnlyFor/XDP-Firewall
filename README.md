@@ -40,8 +40,8 @@ The table below summarizes the default checks; actual scoring and bans depend on
 | **Malformed TCP Flags & Raw SYN Scans** | `nmap -sN/-sF/-sX`, `masscan`, `zmap`, `hping3` | **Stage 5** — Drops illegal flag combos; malformed pure SYN options can score `+3`, and listed spoofed source ports on pure SYN can request a ban |
 | **TCP Half-Open SYN Scans** | `nmap -sS` (SYN without completing handshake) | **Stage 5/7 + `sock_ops`** — Junk ports can request bans and closed ports feed `PORT_SCAN`; with active `sock_ops`, eligible listener SYNs can score `+2` `HALF_SYN` without caching the SYN |
 | **TCP Connect / Empty-Close Probes** | `nmap -sT`, 0-byte connect-and-close probes | **`sock_ops`** — Passive closes with `rx==0` can score `+2` (2s cooldown), escalating on a later eligible packet |
-| **TCP ACK / Window Scans & Orphan Floods** | `nmap -sA/-sW/-sM`, spoofed ACK/RST floods | **Stage 7** — Eligible orphan ACKs share a 100 PPS global budget; dropped orphans outside the outbound range can score `+2` |
-| **TCP SYN+ACK Reflection & SYN Floods** | Reflected SYN+ACK, bad AccECN, SYN floods | **Stage 5 + 7** — Drops SYN+ACK outside `42000-43999`; global 1.5k PPS (independent of QUIC/WG's 500 PPS) + per-IP 15/40/200 PPS + SYN cookie awareness |
+| **TCP ACK / Window Scans & Orphan Floods** | `nmap -sA/-sW/-sM`, spoofed ACK/RST floods | **Stage 7** — Eligible orphan ACKs share a 100 PPS global budget; dropped orphans can score `+2` |
+| **TCP SYN+ACK Reflection & SYN Floods** | Reflected SYN+ACK, bad AccECN, SYN floods | **Stage 5 + Fast Path + 7** — Drops `SYN+ACK` on privileged ports (`< 1024`, except 53) or without a matching `SYN_SENT`/`ESTABLISHED` socket; global 1.5k PPS (independent of QUIC/WG's 500 PPS) + per-IP 15/40/200 PPS + SYN cookie awareness |
 | **UDP Amplification & Junk / Protocol Probes** | DNS/NTP/SSDP/Memcached amp, UDP 443/51820 probes | **Stage 6** — `UDP_AMP_*`, `UDP_JUNK_PORTS`, QUIC v1/v2 (443) & WireGuard (51820) screens (`+3` abuse on invalid) |
 | **Cross-Protocol Port Scans** | Slow/mixed TCP + UDP port scanning | **Stage 7** — Default `PORT_SCAN` requests a ban at three eligible strikes in 600 s; TCP and UDP share the last two credited destination ports |
 | **Post-Connect Bandwidth / PPS Floods** | Established flow or single-IP flood | **Fast Path → Stage 7** — Exceeding `ALLOW_CACHE_MAX_*` evicts cache and forces a rule rescan, dropping when a rule or guard matches |
@@ -61,7 +61,7 @@ cd XDP-Firewall
 
 **System libraries** — The default `BPF_CPU=v4` targets Linux 6.6+ with kernel BTF and Clang 18+. With Clang 21+ on Linux < 6.15, see [BPF loop selection](./docs/architecture.md#bpf-loop-selection).
 
-> By default installation immediately changes outbound port and TCP sysctls and persists them in `/etc/sysctl.d/99-xdpfw.conf`. Use `sudo make install AUTO_TUNE_SYSCTL=0` to manage them yourself. The [example](./xdpfw.conf.example) uses `ens18` and a catch-all ALLOW with `allow_time = 60`. Review both before starting.
+> By default installation aligns TCP `TIME_WAIT` sysctls (`tcp_timestamps` / `tcp_tw_reuse`) and persists them in `/etc/sysctl.d/99-xdpfw.conf`. Use `sudo make install AUTO_TUNE_SYSCTL=0` to manage them yourself. The [example](./xdpfw.conf.example) uses `ens18` and a catch-all ALLOW with `allow_time = 60`. Review both before starting.
 
 ```bash
 sudo apt install -y build-essential clang llvm libconfig-dev libelf-dev zlib1g-dev libbpf-dev libxdp-dev
@@ -89,7 +89,7 @@ sudo make install
 ### 2. Preflight, Configure & Start
 
 ```bash
-# 1) Verify kernel, sysctls (ip_local_port_range / tcp_timestamps / tcp_tw_reuse), bpffs, cgroup2fs, and listening ports
+# 1) Verify kernel, sysctls (tcp_timestamps / tcp_tw_reuse), bpffs, cgroup2fs, and XDP/BPF support
 make check-host
 
 # 2) Edit /etc/xdpfw/xdpfw.conf (see xdpfw.conf.example and docs/configuration.md)
