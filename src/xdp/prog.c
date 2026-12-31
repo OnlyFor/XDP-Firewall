@@ -881,6 +881,12 @@ int xdpfw_udp_tx(struct __sk_buff *skb)
         if ((void *)(iph + 1) > data_end) return 1;
         if (iph->protocol != IPPROTO_UDP || iph->ihl != 5 || (iph->frag_off & htons(0x3FFF)))
             return 1;
+        // Skip loopback (127/8), unspecified (0/8), and multicast/reserved/broadcast (224/3)
+        // destinations/sources: they never return via NIC XDP and would pollute the peer LRU.
+        u8 s0 = (u8)(iph->saddr & 0xFFU);
+        u8 d0 = (u8)(iph->daddr & 0xFFU);
+        if (IPV4_STAGE1_BOGON(d0, 32, s0, 32))
+            return 1;
         struct udphdr *udph = (void *)(iph + 1);
         if ((void *)(udph + 1) > data_end) return 1;
         key.local[0] = iph->saddr;
@@ -895,6 +901,15 @@ int xdpfw_udp_tx(struct __sk_buff *skb)
         struct ipv6hdr *iph6 = data;
         if ((void *)(iph6 + 1) > data_end) return 1;
         if (iph6->nexthdr != IPPROTO_UDP) return 1;
+        // Skip multicast (ff00::/8) and loopback/unspecified (::, ::1) endpoints.
+        if (iph6->daddr.s6_addr[0] == 0xFFU)
+            return 1;
+        if (!(iph6->daddr.s6_addr32[0] | iph6->daddr.s6_addr32[1] | iph6->daddr.s6_addr32[2]) &&
+            (iph6->daddr.s6_addr32[3] == 0 || iph6->daddr.s6_addr32[3] == htonl(1)))
+            return 1;
+        if (!(iph6->saddr.s6_addr32[0] | iph6->saddr.s6_addr32[1] | iph6->saddr.s6_addr32[2]) &&
+            (iph6->saddr.s6_addr32[3] == 0 || iph6->saddr.s6_addr32[3] == htonl(1)))
+            return 1;
         struct udphdr *udph = (void *)(iph6 + 1);
         if ((void *)(udph + 1) > data_end) return 1;
         __builtin_memcpy(key.local, &iph6->saddr, 16);
@@ -921,15 +936,7 @@ int xdpfw_udp_tx(struct __sk_buff *skb)
         return 1;
     }
     u32 gen = *gen_ptr;
-    u32 bank = gen & 1U;
-    service_ports_t *svc = bpf_map_lookup_elem(&map_service_ports, &bank);
-    if (!svc)
-    {
-        return 1;
-    }
-    u16 lport_host = ntohs(key.local_port);
-    u32 fam_idx = (key.family == 6) ? 1U : 0U;
-    if (svc->word[fam_idx][lport_host >> 6] & (1ULL << (lport_host & 63U)))
+    if (is_service_port_bank(0, key.family == 6, ntohs(key.local_port), gen))
     {
         return 1;
     }
