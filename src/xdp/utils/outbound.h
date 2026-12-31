@@ -65,14 +65,18 @@ static __always_inline int outbound_udp_peer_valid(const outbound_udp_key_t *key
 #ifdef ENABLE_UDP_SOCKET_ID
 #ifndef UDP_SOCKET_COOKIE
 #include <bpf/bpf_core_read.h>
+struct sock_reuseport___xdpfw
+{
+    u16 num_socks;
+} __attribute__((preserve_access_index));
+
 struct sock___xdpfw
 {
     struct
     {
         struct { long long counter; } skc_cookie;
-        unsigned char skc_reuse : 4;
-        unsigned char skc_reuseport : 1;
     } __sk_common;
+    struct sock_reuseport___xdpfw *sk_reuseport_cb;
 } __attribute__((preserve_access_index));
 
 extern void *bpf_rdonly_cast(const void *, u32) __ksym;
@@ -80,9 +84,10 @@ extern void *bpf_rdonly_cast(const void *, u32) __ksym;
 static __always_inline u64 udp_socket_cookie(struct bpf_sock *sk)
 {
     struct sock___xdpfw *s = bpf_rdonly_cast(sk, __builtin_btf_type_id(*(struct sock___xdpfw *)0, 1));
-    // A reuse group can select a different recipient later in the stack.
-    if (BPF_CORE_READ_BITFIELD(s, __sk_common.skc_reuseport) ||
-        BPF_CORE_READ_BITFIELD(s, __sk_common.skc_reuse)) return 0;
+    // SO_REUSEADDR alone does not select a group. A shared reuseport
+    // group may choose a different recipient when the skb becomes available.
+    struct sock_reuseport___xdpfw *group = s->sk_reuseport_cb;
+    if (group && group->num_socks != 1) return 0;
     return s->__sk_common.skc_cookie.counter;
 }
 #define UDP_SOCKET_COOKIE(sk) udp_socket_cookie(sk)
