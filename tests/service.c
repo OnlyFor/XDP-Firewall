@@ -5,6 +5,7 @@ static char sockops_pin_path[PATH_MAX];
 #define SOCKOPS_LINK_PIN sockops_pin_path
 #include <loader/utils/service.c>
 
+static int retired_reads;
 static int detached, fail_info, pin_reads, fail_pin, fail_owner, owner_checks;
 static int sockops_link_fd = -1, sockops_prog_fd = -1, fail_sockops_pin, fail_link_info, fail_prog_info;
 static u32 sockops_prog_id = 77, sockops_map_id = 42;
@@ -96,6 +97,10 @@ int bpf_obj_get(const char *path)
         assert(sockops_link_fd >= 0);
         return sockops_link_fd;
     }
+    if (!pin_reads && !retired_reads) assert(!strcmp(path, XDP_MAP_PIN_DIR "/map_policy"));
+    if (!strcmp(path, XDP_MAP_PIN_DIR "/map_udp_unconn_ip_stats") ||
+        !strcmp(path, XDP_MAP_PIN_DIR "/map_udp_unconn_ip_stats6") ||
+        !strcmp(path, XDP_MAP_PIN_DIR "/map_udp_service_ports")) retired_reads++;
     pin_reads++;
     errno = fail_pin && !strcmp(path, XDP_MAP_PIN_DIR "/map_stats") ? EACCES : ENOENT;
     return -1;
@@ -152,6 +157,7 @@ int main(void)
     assert(!pin_reads); // A single detach must not unpin shared maps.
     u32 ids[] = {42};
     assert(!unpin_owned(ids, 1)); // already removed
+    assert(retired_reads == 3);
     fail_pin = 1;
     assert(unpin_owned(ids, 1)); // inaccessible is not the same as absent
     // No real pins. Use a private file for the service record.

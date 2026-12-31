@@ -126,14 +126,22 @@ static int contains_id(const u32 *ids, u32 count, u32 id)
     return 0;
 }
 
+// Visit the selector first, then include retired pins without changing service_state.
+static const char *cleanup_pin(size_t i)
+{
+    static const char *const retired[] = {PEER_PINS(udp_unconn_ip_stats), "map_udp_service_ports", NULL};
+    return i < PIN_COUNT ? pins[PIN_COUNT - 1 - i] : retired[i - PIN_COUNT];
+}
+
 // Never unlink a pin replaced by another loader after this instance started.
 static int unpin_owned(const u32 *ids, u32 count)
 {
     int failed = 0;
-    for (size_t i = sizeof(pins) / sizeof(*pins); i > 0; i--)
+    const char *pin;
+    for (size_t i = 0; (pin = cleanup_pin(i)); i++)
     {
         char path[PATH_MAX];
-        snprintf(path, sizeof(path), XDP_MAP_PIN_DIR "/%s", pins[i - 1]);
+        snprintf(path, sizeof(path), XDP_MAP_PIN_DIR "/%s", pin);
         int fd = bpf_obj_get(path);
         if (fd < 0 && errno == ENOENT) continue;
         u32 id = fd < 0 ? 0 : map_id(fd);
@@ -187,10 +195,11 @@ int pin_maps_for_cli(config__t *cfg, struct bpf_object *obj)
     // The CLI must never see a new selector paired with an old filter bank.
     // Remove the old selector first and publish it last, under the writer lock.
     int filters_ready = 0;
-    for (size_t i = sizeof(pins) / sizeof(*pins); i > 0; i--)
+    const char *pin;
+    for (size_t i = 0; (pin = cleanup_pin(i)); i++)
     {
         char path[PATH_MAX];
-        snprintf(path, sizeof(path), XDP_MAP_PIN_DIR "/%s", pins[i - 1]);
+        snprintf(path, sizeof(path), XDP_MAP_PIN_DIR "/%s", pin);
         int fd = bpf_obj_get(path);
         if (fd < 0 && errno == ENOENT) continue;
         if (fd >= 0) close(fd);
