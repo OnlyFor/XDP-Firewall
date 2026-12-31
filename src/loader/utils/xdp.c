@@ -713,7 +713,7 @@ static int compile_filter(filter_rule_cfg_t *filter_cfg, int config_idx, filter_
 }
 
 static void build_proto_service_ports(const config__t *cfg, const filter_t *rules, u32 count,
-                                      int is_tcp, service_ports_t *out)
+                                      const u8 *live, int is_tcp, service_ports_t *out)
 {
     memset(out, 0, sizeof(*out));
     int has_catchall_drop[2] = {0, 0};
@@ -757,7 +757,9 @@ static void build_proto_service_ports(const config__t *cfg, const filter_t *rule
         if (r->icmp.enabled) continue;
         if (is_tcp ? r->udp.enabled : r->tcp.enabled) continue;
 
-        int fam[2] = {1, 1};
+        // A retained dual-stack rule can be dead in just one family.
+        u8 mask = live ? live[r->config_idx] : (RULE_V4 | RULE_V6);
+        int fam[2] = {mask & RULE_V4, mask & RULE_V6};
 #ifndef ENABLE_IPV6
         fam[1] = 0;
 #else
@@ -772,10 +774,18 @@ static void build_proto_service_ports(const config__t *cfg, const filter_t *rule
             int common_uncond = !r->ip.do_min_ttl && !r->ip.do_max_ttl &&
                                 !r->ip.do_min_len && !r->ip.do_max_len && !r->ip.do_tos;
 #ifdef ENABLE_RL_IP
-            common_uncond = common_uncond && !r->do_ip_pps && !r->do_ip_bps;
+            common_uncond = common_uncond && !(r->do_ip_pps && r->ip_pps) && !(r->do_ip_bps && r->ip_bps);
 #endif
 #ifdef ENABLE_RL_FLOW
-            common_uncond = common_uncond && !r->do_flow_pps && !r->do_flow_bps;
+            common_uncond = common_uncond && !(r->do_flow_pps && r->flow_pps) && !(r->do_flow_bps && r->flow_bps);
+#endif
+            // Stage 5/6 reject port zero only with the corresponding filter.
+            u16 first_port = 0;
+#ifdef ENABLE_TCP_JUNK_FILTER
+            if (is_tcp) first_port = 1;
+#endif
+#ifdef ENABLE_UDP_JUNK_FILTER
+            if (!is_tcp) first_port = 1;
 #endif
             int proto_all = 0;
             if (is_tcp)
@@ -784,15 +794,17 @@ static void build_proto_service_ports(const config__t *cfg, const filter_t *rule
                                !r->tcp.do_psh && !r->tcp.do_syn && !r->tcp.do_fin &&
                                !r->tcp.do_ece && !r->tcp.do_cwr;
                 proto_all = !r->tcp.enabled ||
-                            (no_flags && !r->tcp.do_sport_min && !r->tcp.do_sport_max &&
-                             (!r->tcp.do_dport_min || r->tcp.dport_min == 0) &&
+                            (no_flags && (!r->tcp.do_sport_min || r->tcp.sport_min <= first_port) &&
+                             (!r->tcp.do_sport_max || r->tcp.sport_max == 65535) &&
+                             (!r->tcp.do_dport_min || r->tcp.dport_min <= first_port) &&
                              (!r->tcp.do_dport_max || r->tcp.dport_max == 65535));
             }
             else
             {
                 proto_all = !r->udp.enabled ||
-                            (!r->udp.do_sport_min && !r->udp.do_sport_max &&
-                             (!r->udp.do_dport_min || r->udp.dport_min == 0) &&
+                            ((!r->udp.do_sport_min || r->udp.sport_min <= first_port) &&
+                             (!r->udp.do_sport_max || r->udp.sport_max == 65535) &&
+                             (!r->udp.do_dport_min || r->udp.dport_min <= first_port) &&
                              (!r->udp.do_dport_max || r->udp.dport_max == 65535));
             }
             if (common_uncond && proto_all)
@@ -903,8 +915,8 @@ static void build_proto_service_ports(const config__t *cfg, const filter_t *rule
 void build_service_ports_cfg(const config__t *cfg, const filter_t *rules, u32 count,
                              service_ports_t *udp_out, service_ports_t *tcp_out)
 {
-    if (udp_out) build_proto_service_ports(cfg, rules, count, 0, udp_out);
-    if (tcp_out) build_proto_service_ports(cfg, rules, count, 1, tcp_out);
+    if (udp_out) build_proto_service_ports(cfg, rules, count, NULL, 0, udp_out);
+    if (tcp_out) build_proto_service_ports(cfg, rules, count, NULL, 1, tcp_out);
 }
 
 void build_service_ports(const filter_t *rules, u32 count, service_ports_t *udp_out, service_ports_t *tcp_out)
@@ -957,7 +969,9 @@ int stage_filters_ex(int map_filters, int map_policy, int map_svc, config__t *cf
         tcp_svc = calloc(1, sizeof(*tcp_svc));
         live_svc = calloc(1, sizeof(*live_svc));
         if (!udp_svc || !tcp_svc || !live_svc) goto done;
-        build_service_ports_cfg(cfg, next, rule_count, udp_svc, tcp_svc);
+        const u8 *live = prune_dead ? update->live : NULL;
+        build_proto_service_ports(cfg, next, rule_count, live, 0, udp_svc);
+        build_proto_service_ports(cfg, next, rule_count, live, 1, tcp_svc);
     }
 
     u32 active_bank = generation & 1;

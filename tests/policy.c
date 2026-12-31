@@ -626,6 +626,37 @@ static void check_full_trust(policy_maps_t *m)
     free_cfg(&cfg);
 }
 
+#ifdef ENABLE_OUTBOUND_BYPASS
+static void check_service_banks(policy_maps_t *m)
+{
+    config__t cfg = {0};
+    set_cfg_defaults(&cfg);
+    cfg.filters_cnt = 3;
+    filter_rule_cfg_t *allow = &cfg.filters[1], *drop = &cfg.filters[2];
+    allow->set = allow->action = allow->udp.enabled = 1;
+    allow->udp.dport = strdup("8443");
+    allow->ip.max_len = 50; // IPv4 UDP fits, IPv6 UDP does not.
+    drop->set = 1;
+    drop->action = drop->block_time = 0;
+    drop->flow_pps = 0;
+
+    filter_update_t t;
+    assert(!stage_filters_ex(m->filters, m->policy, m->svc_ports, &cfg, 1, &t));
+    assert(t.changed && t.live[1] == RULE_V4);
+    u32 bank = (t.generation + 1) & 1;
+    service_ports_t svc;
+    assert(!bpf_map_lookup_elem(m->svc_ports, &bank, &svc));
+    assert(svc.word[0][8443 / 64] == (1ULL << (8443 % 64)));
+    assert(!svc.word[1][8443 / 64]);
+    bank |= 2;
+    assert(!bpf_map_lookup_elem(m->svc_ports, &bank, &svc));
+    assert(!svc.word[0][8443 / 64] && !svc.word[1][8443 / 64]);
+    assert(!commit_filters(m->policy, &t));
+    assert(!rollback_filters(m->policy, &t));
+    free_cfg(&cfg);
+}
+#endif
+
 static void check_rollback(const char *path)
 {
     struct xdp_program *prog = load_bpf_obj(path);
@@ -820,6 +851,9 @@ static void check_rollback(const char *path)
 #endif
     check_family_trust(prog, &m);
     check_full_trust(&m);
+#ifdef ENABLE_OUTBOUND_BYPASS
+    check_service_banks(&m);
+#endif
     xdp_program__close(prog);
     free_cfg(&next);
     free_cfg(&old);

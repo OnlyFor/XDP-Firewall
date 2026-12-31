@@ -2439,6 +2439,20 @@ static void test_udp_service_ports(void)
     build_service_ports_cfg(&cfg_ips, r7, 2, &svc, &tcp_svc);
     assert(svc_port_set(&tcp_svc, 0, 443) && !svc_port_set(&tcp_svc, 0, 45555));
     assert(!svc_port_set(&svc, 0, 45555));
+
+    filter_t all_udp = {.set = 1, .enabled = 1, .udp = {.enabled = 1,
+        .do_sport_min = 1, .sport_min = 1, .do_sport_max = 1, .sport_max = 65535,
+        .do_dport_min = 1, .dport_min = 1, .do_dport_max = 1, .dport_max = 65535}};
+    build_service_ports(&all_udp, 1, &svc, &tcp_svc);
+#ifdef ENABLE_UDP_JUNK_FILTER
+    assert(!svc_port_set(&svc, 0, 45555));
+#else
+    assert(svc_port_set(&svc, 0, 45555));
+#endif
+    assert(svc_port_set(&tcp_svc, 0, 45555));
+    all_udp.udp.dport_min = 2;
+    build_service_ports(&all_udp, 1, &svc, NULL);
+    assert(svc_port_set(&svc, 0, 45555));
 }
 
 int main(void)
