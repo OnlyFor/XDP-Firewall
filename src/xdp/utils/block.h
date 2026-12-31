@@ -337,11 +337,7 @@ static __always_inline void emit_auto_ban_log(
 }
 #endif
 
-// Without event logging LLVM can omit the unused PPS argument. Keep the
-// function local then so the verifier checks only the arguments actually used.
-#if !defined(ENABLE_FILTERS) || !defined(ENABLE_FILTER_LOGGING)
-static
-#endif
+// Keep ban helpers global so the verifier checks each body once, even without logs.
 __noinline int block_src4_with_log(
     u64 addrs,
     u64 now,
@@ -391,7 +387,7 @@ __noinline int block_src4_with_log(
     emit_auto_ban_log(now, reason, sport, dport, protocol, pkt_len, ip_pps,
                       (u32)block_sec, saddr, daddr, NULL, NULL);
 #else
-    (void)ip_pps;
+    barrier_var(ip_pps); // Keep the global call ABI when LLVM sees no log consumer.
 #endif
     return BLOCK_APPLIED;
 }
@@ -399,9 +395,6 @@ __noinline int block_src4_with_log(
 #ifdef ENABLE_IPV6
 _Static_assert(XDP_REASON_MAX <= 0xFF, "XDP_REASON_MAX exceeds IPv6 8-bit packed reason");
 
-#if !defined(ENABLE_FILTERS) || !defined(ENABLE_FILTER_LOGGING)
-static
-#endif
 __noinline int block_src6_with_log(
     const u128 *src_ip6,
     const u128 *dst_ip6,
@@ -451,8 +444,7 @@ __noinline int block_src6_with_log(
     emit_auto_ban_log(now, reason, sport, dport, protocol, pkt_len, ip_pps,
                       (u32)block_sec, 0, 0, src_ip6, dst_ip6);
 #else
-    (void)dst_ip6;
-    (void)ports_proto_len;
+    barrier_var(dst_ip6);
 #endif
     return BLOCK_APPLIED;
 }

@@ -22,6 +22,10 @@ variant() {
 }
 
 variant no-logging '/^#define ENABLE_FILTER_LOGGING/d'
+variant no-logging-loop -e '/^#define (ENABLE_FILTER_LOGGING|USE_BPF_FOR)$/d'
+variant no-logging-percpu -e '/^#define ENABLE_FILTER_LOGGING/d' -e '1i#define ENABLE_PERCPU_LRU'
+variant no-logging-loop-percpu -e '/^#define (ENABLE_FILTER_LOGGING|USE_BPF_FOR)$/d' -e '1i#define ENABLE_PERCPU_LRU'
+variant no-unconnected-udp '/^#define ENABLE_OUTBOUND_UDP_UNCONN$/d'
 variant no-filters '/^#define ENABLE_(FILTERS|ALLOW_CACHE|TCP_INBOUND_SOCK_CHECK|OUTBOUND_BYPASS)([[:space:]]|$)/d'
 variant no-cache '/^#define ENABLE_ALLOW_CACHE/d'
 variant ipv6-host '/^#define ENABLE_IPV6_PREFIX64_TRACKING/d'
