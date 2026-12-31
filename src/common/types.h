@@ -224,9 +224,16 @@ typedef struct
     u16 remote_port;
     u8  family; // 4 or 6
     u8  _pad[3];
+#ifdef ENABLE_UDP_SOCKET_ID
+    u64 cookie;
+#endif
 } outbound_udp_key_t;
 
+#ifdef ENABLE_UDP_SOCKET_ID
+_Static_assert(sizeof(outbound_udp_key_t) == 48, "UDP socket key layout");
+#else
 _Static_assert(sizeof(outbound_udp_key_t) == 40, "Keep outbound_udp_key_t size stable");
+#endif
 
 typedef struct
 {

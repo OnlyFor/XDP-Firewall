@@ -30,7 +30,7 @@ static void test_tuple_keys(void)
 // Feed the reverse of the RX fixture through the actual cgroup program.
 static void register_tx_peer(const void *ip, const struct udphdr *udp, int v6)
 {
-    struct bpf_sock sk = {.state = BPF_TCP_ESTABLISHED};
+    struct bpf_sock sk = {.state = BPF_TCP_ESTABLISHED, .protocol = IPPROTO_UDP};
     struct { struct iphdr ip; struct udphdr udp; } tx4 = {0};
     struct { struct ipv6hdr ip; struct udphdr udp; } tx6 = {0};
     struct __sk_buff skb = {.sk = &sk};
@@ -55,14 +55,29 @@ static void register_tx_peer(const void *ip, const struct udphdr *udp, int v6)
     tx->source = udp->dest;
     tx->dest = udp->source;
     skb.data_end = (unsigned long)(tx + 1);
+#ifdef ENABLE_UDP_SOCKET_ID
+    mock_udp_sk = NULL;
+    assert(xdpfw_udp_tx(&skb) == 1 && !mock_peer.used);
+    assert(xdpfw_udp_new(&sk) == 1 && mock_udp_sk == &sk);
+    struct __sk_buff rx_skb = {.sk = &sk, .data = (unsigned long)ip, .data_end = (unsigned long)(udp + 1)};
+    assert(xdpfw_udp_rx(&rx_skb) == 1 && mock_rx_bits);
+    assert(xdpfw_udp_tx(&skb) == 1 && !mock_peer.used);
+    mock_rx_bits = 0;
+    sk.state = mock_sock.state;
+#else
     assert(xdpfw_udp_tx(&skb) == 1 && !mock_peer.used);
     sk.state = BPF_TCP_CLOSE;
     mock_set_service_port(0, v6, ntohs(tx->source));
     assert(xdpfw_udp_tx(&skb) == 1 && !mock_peer.used);
     mock_reset_service_ports();
+#endif
     u64 ttl = (u64)OUTBOUND_UDP_PEER_TTL_SEC * NANO_TO_SEC;
     assert(xdpfw_udp_tx(&skb) == 1 && mock_peer.used);
     assert(mock_peer.val.expiry == mock_time_ns + ttl);
+#ifdef ENABLE_UDP_SOCKET_ID
+    assert(xdpfw_udp_rx(&rx_skb) == 1 && !mock_rx_bits);
+    assert(mock_peer.key.cookie == mock_cookie);
+#endif
     mock_peer.val.expiry--;
     assert(xdpfw_udp_tx(&skb) == 1 && mock_peer.val.expiry == mock_time_ns + ttl - 1);
     mock_peer.val.expiry = mock_time_ns + ttl / 2;
@@ -426,6 +441,10 @@ static void test_outbound_bypass(void)
 
     mock_has_sock = 1;
     mock_sock.state = BPF_TCP_ESTABLISHED;
+#ifdef ENABLE_UDP_SOCKET_ID
+    register_tx_peer(ob_ip, ob_udp, 0);
+    mock_peer.val.expiry = ~0ULL;
+#endif
     prev_releases = mock_sock_releases;
     int prev_logs = mock_log_submits;
     assert(run(ob_pkt, udp4_len) == XDP_PASS);
@@ -462,6 +481,10 @@ static void test_outbound_bypass(void)
     // A second connected UDP flow on another local port logs independently.
     prev_logs = mock_log_submits;
     ob_udp->dest = htons(42001);
+#ifdef ENABLE_UDP_SOCKET_ID
+    mock_reset_udp_peers();
+    register_tx_peer(ob_ip, ob_udp, 0);
+#endif
     assert(run(ob_pkt, udp4_len) == XDP_PASS);
     assert(mock_log_submits == prev_logs + 1);
     ob_udp->dest = htons(42000);
@@ -520,14 +543,21 @@ static void test_outbound_bypass(void)
         assert(run(ob_pkt, udp4_len) == XDP_DROP);
 
         // Unrelated policy generation bump must NOT break healthy unconnected UDP flows,
-        // while adding the port to map_service_ports immediately disables outbound bypass.
+        // only compatibility mode consults the new service bitmap.
         mock_peer.val.expiry = mock_time_ns + 30 * NANO_TO_SEC;
         mock_generation++;
         assert(run(ob_pkt, udp4_len) == XDP_PASS);
 
         u16 port = ntohs(ob_udp->dest);
         mock_service_ports[mock_generation & 1].word[0][port >> 6] |= 1ULL << (port & 63);
+#ifdef ENABLE_UDP_SOCKET_ID
+        assert(run(ob_pkt, udp4_len) == XDP_PASS);
+        mock_cookie++;
+        assert(run(ob_pkt, udp4_len) == XDP_DROP); // Rebound port, different socket.
+        mock_cookie--;
+#else
         assert(run(ob_pkt, udp4_len) == XDP_DROP);
+#endif
         mock_generation--; // Roll back with the staged bitmap still populated.
         assert(run(ob_pkt, udp4_len) == XDP_PASS);
         mock_reset_service_ports();
@@ -623,6 +653,9 @@ static void test_outbound_bypass(void)
     ob_udp6->check = htons(0x1234); // RFC 8200: IPv6 UDP checksum must be non-zero.
 
     mock_sock.state = BPF_TCP_ESTABLISHED;
+#ifdef ENABLE_UDP_SOCKET_ID
+    register_tx_peer(ob_ip6, ob_udp6, 1);
+#endif
     prev_releases = mock_sock_releases;
     prev_logs = mock_log_submits;
     assert(run(ob_pkt, udp6_len) == XDP_PASS);

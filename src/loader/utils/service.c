@@ -285,8 +285,11 @@ static int finish_service_cleanup(const char *path, const struct service_state *
         else err |= unpin_owned_cgroup_link(link_path, "xdpfw_sockops", state->pin_ids, state->pin_count);
         // Older loaders used one shared path. Verify map ownership there too.
         err |= unpin_owned_cgroup_link(SOCKOPS_LINK_PIN, "xdpfw_sockops", state->pin_ids, state->pin_count);
-        if (format_udp_egress_pin(link_path, state->stats_id)) err = 1;
-        else err |= unpin_owned_cgroup_link(link_path, "xdpfw_udp_tx", state->pin_ids, state->pin_count);
+        for (size_t i = 0; i < sizeof(udp_hooks) / sizeof(*udp_hooks); i++)
+        {
+            if (format_udp_pin(link_path, state->stats_id, i)) err = 1;
+            else err |= unpin_owned_cgroup_link(link_path, udp_hooks[i].name, state->pin_ids, state->pin_count);
+        }
         err |= unpin_owned(state->pin_ids, state->pin_count);
         if (!err && unlink(path) && errno != ENOENT) err = 1;
     }

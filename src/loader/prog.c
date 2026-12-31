@@ -490,14 +490,21 @@ static int outbound_object_matches(struct bpf_object *obj)
     if (!ns || bpf_map__type(ns) != BPF_MAP_TYPE_ARRAY || bpf_map__key_size(ns) != sizeof(u32) ||
         bpf_map__value_size(ns) != sizeof(u64) || bpf_map__max_entries(ns) != 1) return 0;
 #endif
-    struct bpf_program *tx = bpf_object__find_program_by_name(obj, "xdpfw_udp_tx");
+    for (size_t i = 0; i < sizeof(udp_hooks) / sizeof(*udp_hooks); i++)
+    {
+        int expected = 0;
+#if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
+        expected = i < UDP_HOOK_COUNT;
+#endif
+        if (!!bpf_object__find_program_by_name(obj, udp_hooks[i].name) != expected) return 0;
+    }
     struct bpf_map *gate = bpf_object__find_map_by_name(obj, "map_udp_egress_active");
 #if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
-    return tx && gate && bpf_map__type(gate) == BPF_MAP_TYPE_ARRAY &&
+    return gate && bpf_map__type(gate) == BPF_MAP_TYPE_ARRAY &&
            bpf_map__max_entries(gate) == 1 && bpf_map__key_size(gate) == sizeof(u32) &&
            bpf_map__value_size(gate) == sizeof(u32);
 #else
-    return !tx && !gate && !bpf_object__find_map_by_name(obj, "map_outbound_udp_peer");
+    return !gate && !bpf_object__find_map_by_name(obj, "map_outbound_udp_peer");
 #endif
 }
 
@@ -961,6 +968,64 @@ static int detach_cgroup_link(struct bpf_link *link, int active_fd, int detached
 }
 #endif
 
+#if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
+struct udp_links
+{
+    struct bpf_link *link[UDP_HOOK_COUNT];
+    int gate;
+};
+
+static int detach_udp(struct udp_links *udp, int detached)
+{
+    int failed = detach_cgroup_link(udp->link[0], udp->gate, detached, udp_hooks[0].name);
+    for (size_t i = 1; i < UDP_HOOK_COUNT; i++)
+    {
+        if (!detached && failed) bpf_link__destroy(udp->link[i]); // Leave the remaining pins live.
+        else failed |= detach_cgroup_link(udp->link[i], -1, detached, udp_hooks[i].name);
+    }
+    *udp = (struct udp_links){.gate = -1};
+    return failed;
+}
+
+static int attach_udp(config__t *cfg, struct xdp_program *prog, u32 id, struct udp_links *udp)
+{
+    int fd = open("/sys/fs/cgroup", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    int err = fd < 0 ? -errno : 0;
+    const char *step = "cgroup";
+    if (!err) (void)mkdir(XDP_MAP_PIN_DIR, 0755);
+    for (size_t i = 0; !err && i < UDP_HOOK_COUNT; i++)
+    {
+        char path[PATH_MAX];
+        step = udp_hooks[i].name;
+        if (format_udp_pin(path, id, i)) { err = -EINVAL; break; }
+        struct bpf_program *p = bpf_object__find_program_by_name(get_bpf_obj(prog), step);
+        struct bpf_link *link = bpf_program__attach_cgroup(p, fd);
+        err = libbpf_get_error(link);
+        if (err) break;
+        err = bpf_link__pin(link, path);
+        if (err) bpf_link__destroy(link);
+        else udp->link[i] = link;
+    }
+    if (fd >= 0) close(fd);
+    if (!err)
+    {
+        // Enroll sockets only after the entire hook set is pinned.
+        step = "map_udp_egress_active";
+        int gate = get_map_fd(prog, step);
+        u32 zero = 0, one = 1;
+        if (gate >= 0 && !bpf_map_update_elem(gate, &zero, &one, BPF_ANY))
+        {
+            udp->gate = gate;
+            log_msg(cfg, 1, 0, "Attached and pinned %d UDP hook(s) to /sys/fs/cgroup.", UDP_HOOK_COUNT);
+            return 0;
+        }
+        err = gate < 0 ? -ENOENT : -errno;
+    }
+    log_msg(cfg, 0, 1, "[WARNING] Cannot enable %s (%s); UDP peer bypass disabled.", step, strerror(-err));
+    return detach_udp(udp, 1);
+}
+#endif
+
 #if defined(ENABLE_FILTERS) && defined(ENABLE_FILTER_LOGGING)
 static void close_filter_log(struct ring_buffer *rb)
 {
@@ -1001,6 +1066,9 @@ static const char build_features[] =
 #endif
 #ifdef ENABLE_OUTBOUND_BYPASS
     " outbound=on"
+#ifdef ENABLE_UDP_SOCKET_ID
+    " udp_identity=socket"
+#endif
 #else
     " outbound=off"
 #endif
@@ -1235,7 +1303,11 @@ int main(int argc, char *argv[])
 #endif
 #if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
         probe_cgroup_prog_support(&cfg, 1, &notices, BPF_PROG_TYPE_CGROUP_SKB, "udp_egress",
-                                  "unconnected outbound UDP 4-tuple bypass");
+                                  "UDP peer bypass");
+#ifdef ENABLE_UDP_SOCKET_ID
+        probe_cgroup_prog_support(&cfg, 1, &notices, BPF_PROG_TYPE_CGROUP_SOCK, "udp_create",
+                                  "UDP socket identity");
+#endif
 #endif
         if (access(XDP_OBJ_PATH, R_OK) != 0)
         {
@@ -1381,22 +1453,18 @@ int main(int argc, char *argv[])
     }
 #endif
 #if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
-    int udp_tx_cg2_ok = 0;
-    {
-        struct bpf_program *udp_tx_prog = bpf_object__find_program_by_name(get_bpf_obj(prog), "xdpfw_udp_tx");
-        if (udp_tx_prog)
+    int udp_tx_cg2_ok = probe_cgroup_prog_support(&cfg, 0, NULL, BPF_PROG_TYPE_CGROUP_SKB,
+                                                  "udp_egress", "UDP peer bypass");
+#ifdef ENABLE_UDP_SOCKET_ID
+    udp_tx_cg2_ok &= probe_cgroup_prog_support(&cfg, 0, NULL, BPF_PROG_TYPE_CGROUP_SOCK,
+                                              "udp_create", "UDP socket identity");
+#endif
+    if (!udp_tx_cg2_ok)
+        for (size_t i = 0; i < UDP_HOOK_COUNT; i++)
         {
-            if (probe_cgroup_prog_support(&cfg, 0, NULL, BPF_PROG_TYPE_CGROUP_SKB, "udp_egress",
-                                          "unconnected outbound UDP 4-tuple bypass"))
-            {
-                udp_tx_cg2_ok = 1;
-            }
-            else
-            {
-                bpf_program__set_autoload(udp_tx_prog, false);
-            }
+            struct bpf_program *p = bpf_object__find_program_by_name(get_bpf_obj(prog), udp_hooks[i].name);
+            if (p) bpf_program__set_autoload(p, false);
         }
-    }
 #endif
 
     policy_maps_t maps = {0};
@@ -1548,67 +1616,9 @@ int main(int argc, char *argv[])
 #endif
 
 #if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
-    struct bpf_link *udp_tx_link = NULL;
-    int udp_tx_active_fd = -1;
+    struct udp_links udp = {.gate = -1};
     if (!init_err && udp_tx_cg2_ok)
-    {
-        struct bpf_program *udp_tx_prog = bpf_object__find_program_by_name(obj, "xdpfw_udp_tx");
-        if (udp_tx_prog)
-        {
-            int cg_fd = open("/sys/fs/cgroup", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-            if (cg_fd < 0)
-            {
-                log_msg(&cfg, 0, 1, "[WARNING] Cannot open /sys/fs/cgroup (%s); unconnected UDP outbound bypass disabled.", strerror(errno));
-            }
-            else
-            {
-                struct bpf_link *link = bpf_program__attach_cgroup(udp_tx_prog, cg_fd);
-                int attach_err = libbpf_get_error(link);
-                close(cg_fd);
-                if (attach_err)
-                {
-                    log_msg(&cfg, 0, 1, "[WARNING] Cannot attach udp_egress to /sys/fs/cgroup (%s); unconnected UDP outbound bypass disabled.", strerror(-attach_err));
-                }
-                else
-                {
-                    (void)mkdir(XDP_MAP_PIN_DIR, 0755);
-                    char link_path[PATH_MAX];
-                    if (format_udp_egress_pin(link_path, map_id(maps.stats)))
-                    {
-                        log_msg(&cfg, 0, 1, "[WARNING] Cannot determine udp_egress pin path; unconnected UDP outbound bypass disabled.");
-                        bpf_link__destroy(link);
-                    }
-                    else
-                    {
-                        int pin_err = bpf_link__pin(link, link_path);
-                        if (pin_err)
-                        {
-                            log_msg(&cfg, 0, 1, "[WARNING] Cannot pin %s (%s); unconnected UDP outbound bypass disabled.",
-                                    link_path, strerror(-pin_err));
-                            bpf_link__destroy(link);
-                        }
-                        else
-                        {
-                            int active_fd = get_map_fd(prog, "map_udp_egress_active");
-                            u32 zero = 0, one = 1;
-                            if (active_fd < 0 || bpf_map_update_elem(active_fd, &zero, &one, BPF_ANY) != 0)
-                            {
-                                log_msg(&cfg, 0, 1, "[WARNING] Cannot enable map_udp_egress_active; unconnected UDP outbound bypass disabled.");
-                                bpf_link__unpin(link);
-                                bpf_link__destroy(link);
-                            }
-                            else
-                            {
-                                udp_tx_link = link;
-                                udp_tx_active_fd = active_fd;
-                                log_msg(&cfg, 1, 0, "Attached and pinned udp_egress to /sys/fs/cgroup.");
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
+        init_err = attach_udp(&cfg, prog, map_id(maps.stats), &udp);
 #endif
 
     // Retrieve BPF maps.
@@ -1675,7 +1685,7 @@ int main(int argc, char *argv[])
         int sockops_failed = 0;
 #endif
 #if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
-        int udp_tx_failed = detach_cgroup_link(udp_tx_link, udp_tx_active_fd, detached, "udp_egress");
+        int udp_tx_failed = detach_udp(&udp, detached);
 #else
         int udp_tx_failed = 0;
 #endif
@@ -1718,7 +1728,7 @@ int main(int argc, char *argv[])
     const char *sockops_status = "not-built";
 #endif
 #if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
-    const int udp_tx_degraded = (udp_tx_link == NULL);
+    const int udp_tx_degraded = (udp.link[0] == NULL);
     const char *udp_tx_status = udp_tx_degraded ? "unavailable" : "active";
 #else
     const int udp_tx_degraded = 0;
@@ -2214,7 +2224,7 @@ int main(int argc, char *argv[])
         || sockops_link
 #endif
 #if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
-        || udp_tx_link
+        || udp.link[0]
 #endif
         ;
     lock = need_shutdown_lock ? lock_policy() : -1;
@@ -2226,7 +2236,7 @@ int main(int argc, char *argv[])
     int sockops_failed = 0;
 #endif
 #if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
-    int udp_tx_failed = detach_cgroup_link(udp_tx_link, udp_tx_active_fd, detached, "udp_egress");
+    int udp_tx_failed = detach_udp(&udp, detached);
 #else
     int udp_tx_failed = 0;
 #endif

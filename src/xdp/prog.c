@@ -911,74 +911,124 @@ int xdpfw_sockops(struct bpf_sock_ops *skops)
 #endif
 
 #if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
-SEC("cgroup_skb/egress")
-int xdpfw_udp_tx(struct __sk_buff *skb)
+static __always_inline int udp_skb_key(struct __sk_buff *skb, outbound_udp_key_t *key, int tx)
 {
-    struct bpf_sock *sk = skb->sk;
-    if (!sk || sk->state != BPF_TCP_CLOSE)
-    {
-        return 1;
-    }
-
     void *data = (void *)(long)skb->data;
     void *data_end = (void *)(long)skb->data_end;
     if (data + 1 > data_end)
     {
-        return 1;
+        return 0;
     }
 
-    outbound_udp_key_t key = {0};
+
     u8 ver = *(u8 *)data >> 4;
     if (ver == 4)
     {
         struct iphdr *iph = data;
-        if ((void *)(iph + 1) > data_end) return 1;
+        if ((void *)(iph + 1) > data_end) return 0;
         if (iph->protocol != IPPROTO_UDP || iph->ihl != 5 || (iph->frag_off & htons(0x3FFF)))
-            return 1;
+            return 0;
         // Skip loopback (127/8), unspecified (0/8), and multicast/reserved/broadcast (224/3)
         // destinations/sources: they never return via NIC XDP and would pollute the peer LRU.
         u8 s0 = *((u8 *)&iph->saddr);
         u8 d0 = *((u8 *)&iph->daddr);
         if (IPV4_STAGE1_BOGON(d0, 32, s0, 32))
-            return 1;
+            return 0;
         struct udphdr *udph = (void *)(iph + 1);
-        if ((void *)(udph + 1) > data_end) return 1;
-        key.local[0] = iph->saddr;
-        key.remote[0] = iph->daddr;
-        key.local_port = udph->source;
-        key.remote_port = udph->dest;
-        key.family = 4;
+        if ((void *)(udph + 1) > data_end) return 0;
+        key->local[0] = tx ? iph->saddr : iph->daddr;
+        key->remote[0] = tx ? iph->daddr : iph->saddr;
+        key->local_port = tx ? udph->source : udph->dest;
+        key->remote_port = tx ? udph->dest : udph->source;
+        key->family = 4;
     }
 #ifdef ENABLE_IPV6
     else if (ver == 6)
     {
         struct ipv6hdr *iph6 = data;
-        if ((void *)(iph6 + 1) > data_end) return 1;
-        if (iph6->nexthdr != IPPROTO_UDP) return 1;
+        if ((void *)(iph6 + 1) > data_end) return 0;
+        if (iph6->nexthdr != IPPROTO_UDP) return 0;
         // Skip multicast (ff00::/8) and loopback/unspecified (::, ::1) endpoints.
         if (iph6->daddr.s6_addr[0] == 0xFFU ||
             is_ipv6_unspec_or_loopback(iph6->daddr.s6_addr32) ||
             is_ipv6_unspec_or_loopback(iph6->saddr.s6_addr32))
-            return 1;
+            return 0;
         struct udphdr *udph = (void *)(iph6 + 1);
-        if ((void *)(udph + 1) > data_end) return 1;
-        __builtin_memcpy(key.local, &iph6->saddr, 16);
-        __builtin_memcpy(key.remote, &iph6->daddr, 16);
-        key.local_port = udph->source;
-        key.remote_port = udph->dest;
-        key.family = 6;
+        if ((void *)(udph + 1) > data_end) return 0;
+        __builtin_memcpy(key->local, tx ? &iph6->saddr : &iph6->daddr, 16);
+        __builtin_memcpy(key->remote, tx ? &iph6->daddr : &iph6->saddr, 16);
+        key->local_port = tx ? udph->source : udph->dest;
+        key->remote_port = tx ? udph->dest : udph->source;
+        key->family = 6;
     }
 #endif
     else
     {
-        return 1;
+        return 0;
     }
 
-    if (!key.local_port || !key.remote_port)
+    return key->local_port && key->remote_port;
+}
+
+#ifdef ENABLE_UDP_SOCKET_ID
+SEC("cgroup/sock_create")
+int xdpfw_udp_new(struct bpf_sock *sk)
+{
+    // Only enroll sockets observed from birth. map_stats identifies this link to crash cleanup.
+    u32 zero = 0;
+    if (sk->protocol == IPPROTO_UDP && udp_egress_active() && bpf_map_lookup_elem(&map_stats, &zero))
+        bpf_sk_storage_get(&map_udp_passive, sk, NULL, BPF_SK_STORAGE_GET_F_CREATE);
+    return 1;
+}
+
+// Collisions only deny new grants. Wildcard servers may reply from another local IP.
+static __always_inline u64 udp_rx_bit(const outbound_udp_key_t *key)
+{
+    u32 h = key->remote_port;
+    for (int i = 0; i < 4; i++) h ^= key->remote[i];
+    return 1ULL << ((h * 0x9e3779b1U) >> 26);
+}
+
+SEC("cgroup_skb/ingress")
+int xdpfw_udp_rx(struct __sk_buff *skb)
+{
+    struct bpf_sock *sk = skb->sk;
+    if (!sk || !(sk = bpf_sk_fullsock(sk)) || sk->protocol != IPPROTO_UDP) return 1;
+    u64 *seen = bpf_sk_storage_get(&map_udp_passive, sk, NULL, 0);
+    if (!seen || *seen == ~0ULL) return 1;
+
+    outbound_udp_key_t key = {0};
+    if (!udp_skb_key(skb, &key, 0))
     {
+        __sync_fetch_and_or(seen, ~0ULL);
         return 1;
     }
+    key.cookie = bpf_get_socket_cookie(skb);
+    u64 bit = udp_rx_bit(&key);
+    if (!(*seen & bit) && !outbound_udp_peer_valid(&key, bpf_ktime_get_coarse_ns()))
+        __sync_fetch_and_or(seen, bit);
+    return 1;
+}
+#endif
 
+SEC("cgroup_skb/egress")
+int xdpfw_udp_tx(struct __sk_buff *skb)
+{
+    struct bpf_sock *sk = skb->sk;
+    if (!sk) return 1;
+#ifdef ENABLE_UDP_SOCKET_ID
+    if (!(sk = bpf_sk_fullsock(sk)) || sk->protocol != IPPROTO_UDP) return 1;
+    u64 *seen = bpf_sk_storage_get(&map_udp_passive, sk, NULL, 0);
+    if (!seen) return 1;
+#else
+    if (sk->state != BPF_TCP_CLOSE) return 1;
+#endif
+    outbound_udp_key_t key = {0};
+    if (!udp_skb_key(skb, &key, 1)) return 1;
+#ifdef ENABLE_UDP_SOCKET_ID
+    key.cookie = bpf_get_socket_cookie(skb);
+    if (!key.cookie) return 1;
+#else
     u32 zero = 0;
     u32 *gen_ptr = bpf_map_lookup_elem(&map_policy, &zero);
     if (!gen_ptr)
@@ -991,11 +1041,15 @@ int xdpfw_udp_tx(struct __sk_buff *skb)
         return 1;
     }
 
+#endif
     u64 now = bpf_ktime_get_coarse_ns();
     u64 ttl_ns = (u64)OUTBOUND_UDP_PEER_TTL_SEC * NANO_TO_SEC;
     u64 new_exp = now + ttl_ns;
 
     outbound_udp_val_t *cur = bpf_map_lookup_elem(&map_outbound_udp_peer, &key);
+#ifdef ENABLE_UDP_SOCKET_ID
+    if ((!cur || cur->expiry < now) && (*seen & udp_rx_bit(&key))) return 1;
+#endif
     if (cur)
     {
         if (*(const volatile u64 *)&cur->expiry <= now + (ttl_ns >> 1))

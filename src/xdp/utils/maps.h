@@ -169,7 +169,17 @@ struct
 #endif
 
 #if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
-// Shared LRU of TX-recorded unconnected outbound UDP 4-tuples (always shared across CPUs).
+#ifdef ENABLE_UDP_SOCKET_ID
+// Sticky RX-first fingerprints survive peer eviction and die with the socket.
+struct
+{
+    __uint(type, BPF_MAP_TYPE_SK_STORAGE);
+    __uint(map_flags, BPF_F_NO_PREALLOC);
+    __type(key, int);
+    __type(value, u64);
+} map_udp_passive SEC(".maps");
+#endif
+// Shared across CPUs and independent of policy generations.
 struct
 {
     __uint(type, BPF_MAP_TYPE_LRU_HASH);

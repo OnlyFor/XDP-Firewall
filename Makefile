@@ -179,6 +179,12 @@ endif
 # Set `FORCE_UNIT=1` during `make install` to overwrite an existing /etc/systemd/system/xdpfw.service.
 FORCE_UNIT ?= 0
 
+# Optional socket identity requires kernel BTF and bpf_rdonly_cast.
+UDP_SOCKET_ID ?= 0
+ifeq ($(UDP_SOCKET_ID),1)
+INCS += -DXDPFW_UDP_SOCKET_ID
+endif
+
 # Flags.
 # BPF ISA v4 requires Linux 6.6+ and Clang/LLVM 18+; override with `make xdp BPF_CPU=v3` for older kernels (Linux 5.18+).
 BPF_CPU ?= v4
@@ -208,7 +214,7 @@ all: loader xdp rule_add rule_del trace observation-tools
 
 # Rootless regression tests with mocked BPF maps/helpers.
 TEST_FLAGS ?= -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
-TEST_INCS = -I $(SRC_DIR) -I $(XDP_TOOLS_HEADERS) -I $(LIBBPF_SRC)
+TEST_INCS = $(if $(filter 1,$(UDP_SOCKET_ID)),-DXDPFW_UDP_SOCKET_ID) -I $(SRC_DIR) -I $(XDP_TOOLS_HEADERS) -I $(LIBBPF_SRC)
 
 TEST_USER_FLAGS = $(TEST_INCS) $(TEST_FLAGS) -DXDPFW_MEM_TIER=$(MEM_TIER_ID) -DABUSE_PROFILE=$(ABUSE_PROFILE_ID) -D__LIBXDP_STATIC__ -ffunction-sections -fdata-sections -Wl,--gc-sections
 TEST_USER_SRCS = $(LOADER_UTILS_DIR)/config.c $(LOADER_UTILS_DIR)/helpers.c $(LOADER_UTILS_DIR)/xdp.c $(LOADER_UTILS_DIR)/logging.c $(LOADER_UTILS_DIR)/audit.c
@@ -443,6 +449,10 @@ check-xdp-env:
 				echo "[ERROR] Clang $$cmaj with BPF_CPU=v4 emits native acquire/release atomics requiring Linux 6.15+ (running $$krel). Uncomment DISABLE_BPF_ACQ_REL in $(COMMON_DIR)/config.h or rebuild with BPF_CPU=v3." >&2; \
 				exit 1; \
 			fi; \
+		fi; \
+		if [ "$(UDP_SOCKET_ID)" = 1 ] && [ ! -r /sys/kernel/btf/vmlinux ]; then \
+			echo "[ERROR] UDP_SOCKET_ID=1 requires kernel BTF and bpf_rdonly_cast. Use UDP_SOCKET_ID=0 for compatibility." >&2; \
+			exit 1; \
 		fi; \
 		if $(XDP_CONFIG_DEFS) | grep -q '^#define USE_BPF_FOR'; then \
 			if [ "$$kver" -lt 6004 ]; then \

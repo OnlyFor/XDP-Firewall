@@ -46,6 +46,101 @@ static __always_inline int classify_outbound_tcp_state(u32 state, int is_syn_ack
     return OUTBOUND_MATCH_NONE;
 }
 
+#ifdef ENABLE_OUTBOUND_UDP_UNCONN
+static __always_inline int udp_egress_active(void)
+{
+    u32 zero = 0;
+    u32 *active = bpf_map_lookup_elem(&map_udp_egress_active, &zero);
+    return active && *active != 0;
+}
+
+static __always_inline int outbound_udp_peer_valid(const outbound_udp_key_t *key, u64 now)
+{
+    if (!udp_egress_active()) return 0;
+    outbound_udp_val_t *val = bpf_map_lookup_elem(&map_outbound_udp_peer, key);
+    if (!val) return 0;
+    return now <= *(const volatile u64 *)&val->expiry;
+}
+
+#ifdef ENABLE_UDP_SOCKET_ID
+#ifndef UDP_SOCKET_COOKIE
+#include <bpf/bpf_core_read.h>
+struct sock___xdpfw
+{
+    struct
+    {
+        struct { long long counter; } skc_cookie;
+        unsigned char skc_reuse : 4;
+        unsigned char skc_reuseport : 1;
+    } __sk_common;
+} __attribute__((preserve_access_index));
+
+extern void *bpf_rdonly_cast(const void *, u32) __ksym;
+
+static __always_inline u64 udp_socket_cookie(struct bpf_sock *sk)
+{
+    struct sock___xdpfw *s = bpf_rdonly_cast(sk, __builtin_btf_type_id(*(struct sock___xdpfw *)0, 1));
+    // A reuse group can select a different recipient later in the stack.
+    if (BPF_CORE_READ_BITFIELD(s, __sk_common.skc_reuseport) ||
+        BPF_CORE_READ_BITFIELD(s, __sk_common.skc_reuse)) return 0;
+    return s->__sk_common.skc_cookie.counter;
+}
+#define UDP_SOCKET_COOKIE(sk) udp_socket_cookie(sk)
+#endif
+
+static __always_inline int udp_socket_peer(const struct bpf_sock_tuple *tuple, u32 len, u64 cookie)
+{
+    if (!cookie) return 0;
+    outbound_udp_key_t key = {.cookie = cookie};
+#ifdef ENABLE_IPV6
+    if (len == sizeof(tuple->ipv6))
+    {
+        __builtin_memcpy(key.local, tuple->ipv6.daddr, 16);
+        __builtin_memcpy(key.remote, tuple->ipv6.saddr, 16);
+        key.local_port = tuple->ipv6.dport;
+        key.remote_port = tuple->ipv6.sport;
+        key.family = 6;
+    }
+    else
+#endif
+    {
+        (void)len;
+        key.local[0] = tuple->ipv4.daddr;
+        key.remote[0] = tuple->ipv4.saddr;
+        key.local_port = tuple->ipv4.dport;
+        key.remote_port = tuple->ipv4.sport;
+        key.family = 4;
+    }
+    return outbound_udp_peer_valid(&key, bpf_ktime_get_coarse_ns());
+}
+#else
+static __noinline int lookup_outbound_udp_peer4(u32 saddr, u32 daddr, u32 ports, u64 now)
+{
+    outbound_udp_key_t key = {0};
+    key.local[0] = daddr;
+    key.remote[0] = saddr;
+    key.local_port = (u16)(ports >> 16);
+    key.remote_port = (u16)ports;
+    key.family = 4;
+    return outbound_udp_peer_valid(&key, now);
+}
+
+#ifdef ENABLE_IPV6
+static __noinline int lookup_outbound_udp_peer6(const u128 *saddr, const u128 *daddr, u32 ports, u64 now)
+{
+    if (!saddr || !daddr) return 0;
+    outbound_udp_key_t key = {0};
+    __builtin_memcpy(key.local, daddr, 16);
+    __builtin_memcpy(key.remote, saddr, 16);
+    key.local_port = (u16)(ports >> 16);
+    key.remote_port = (u16)ports;
+    key.family = 6;
+    return outbound_udp_peer_valid(&key, now);
+}
+#endif
+#endif
+#endif
+
 static __always_inline int lookup_outbound_sk(
     struct xdp_md *ctx,
     struct bpf_sock_tuple *tuple,
@@ -65,10 +160,16 @@ static __always_inline int lookup_outbound_sk(
     }
 
     u32 state = sk->state;
+#ifdef ENABLE_UDP_SOCKET_ID
+    u64 cookie = mode == OUTBOUND_LOOKUP_UDP ? UDP_SOCKET_COOKIE(sk) : 0;
+#endif
     bpf_sk_release(sk);
 
     if (mode == OUTBOUND_LOOKUP_UDP)
     {
+#ifdef ENABLE_UDP_SOCKET_ID
+        if (!udp_socket_peer(tuple, tuple_len, cookie)) return OUTBOUND_MATCH_UDP_UNCONN_MISS;
+#endif
         // Connected UDP matches exact 4-tuple (full bypass + IP shield).
         if (state == BPF_TCP_ESTABLISHED)
         {
@@ -116,50 +217,6 @@ static __noinline int lookup_outbound_sk6(
 }
 #endif
 
-#ifdef ENABLE_OUTBOUND_UDP_UNCONN
-static __always_inline int udp_egress_active(void)
-{
-    u32 zero = 0;
-    u32 *active = bpf_map_lookup_elem(&map_udp_egress_active, &zero);
-    return active && *active != 0;
-}
-
-static __always_inline int outbound_udp_peer_valid(const outbound_udp_key_t *key, u64 now)
-{
-    if (!udp_egress_active()) return 0;
-    outbound_udp_val_t *val = bpf_map_lookup_elem(&map_outbound_udp_peer, key);
-    if (!val) return 0;
-    // Live service-port exclusion is enforced on RX via map_service_ports[gen & 1],
-    // so unrelated policy reloads/CLI edits do not invalidate healthy UDP/QUIC flows.
-    return now <= *(const volatile u64 *)&val->expiry;
-}
-
-static __noinline int lookup_outbound_udp_peer4(u32 saddr, u32 daddr, u32 ports, u64 now)
-{
-    outbound_udp_key_t key = {0};
-    key.local[0] = daddr;
-    key.remote[0] = saddr;
-    key.local_port = (u16)(ports >> 16);
-    key.remote_port = (u16)ports;
-    key.family = 4;
-    return outbound_udp_peer_valid(&key, now);
-}
-
-#ifdef ENABLE_IPV6
-static __noinline int lookup_outbound_udp_peer6(const u128 *saddr, const u128 *daddr, u32 ports, u64 now)
-{
-    if (!saddr || !daddr) return 0;
-    outbound_udp_key_t key = {0};
-    __builtin_memcpy(key.local, daddr, 16);
-    __builtin_memcpy(key.remote, saddr, 16);
-    key.local_port = (u16)(ports >> 16);
-    key.remote_port = (u16)ports;
-    key.family = 6;
-    return outbound_udp_peer_valid(&key, now);
-}
-#endif
-#endif
-
 static __always_inline int is_service_port_bank(int is_tcp, int is_v6, u16 dport_host, u32 bank)
 {
     u32 slot = (is_tcp ? 2U : 0U) | (bank & 1U);
@@ -177,9 +234,7 @@ static __always_inline int is_service_port(int is_tcp, int is_v6, u16 dport_host
 /**
  * Classify replies to local sockets without ephemeral port-range restrictions:
  * - TCP requires an active open after the initial handshake, independent of policy.
- * - UDP skips inbound service ports (including connected UDP servers).
- * - UDP queries kernel sockets across all other ports: connected UDP returns OUTBOUND_MATCH_UDP,
- *   while unconnected UDP (BPF_TCP_CLOSE) checks the TX-recorded 4-tuple map.
+ * - UDP uses a socket-specific TX grant or the compatibility service bitmap.
  */
 static __always_inline int is_local_outbound_flow(
     struct xdp_md *ctx,
@@ -198,16 +253,11 @@ static __always_inline int is_local_outbound_flow(
     (void)src_ip6;
     (void)dst_ip6;
 #endif
-#ifndef ENABLE_OUTBOUND_UDP_UNCONN
+#if !defined(ENABLE_OUTBOUND_UDP_UNCONN) || defined(ENABLE_UDP_SOCKET_ID)
     (void)now;
 #endif
 
     u32 mode = 0;
-    int is_v6 = 0;
-#ifdef ENABLE_IPV6
-    is_v6 = (iph6 != NULL);
-#endif
-    u16 dport_host = ntohs(dport);
 
     if (tcph)
     {
@@ -221,12 +271,14 @@ static __always_inline int is_local_outbound_flow(
     }
     else if (udph)
     {
+#ifndef ENABLE_UDP_SOCKET_ID
         // Open inbound UDP service ports must stay on the inbound path even if
         // a server uses connected UDP or a stale TX peer entry exists after reload.
-        if (is_service_port(0, is_v6, dport_host))
+        if (is_service_port(0, iph6 != NULL, ntohs(dport)))
         {
             return OUTBOUND_MATCH_NONE;
         }
+#endif
         mode = OUTBOUND_LOOKUP_UDP;
     }
     else
@@ -240,6 +292,7 @@ static __always_inline int is_local_outbound_flow(
     if (iph)
     {
         res = lookup_outbound_sk4(ctx, iph->saddr, iph->daddr, ports, mode);
+#ifndef ENABLE_UDP_SOCKET_ID
         if (res == OUTBOUND_MATCH_UDP_UNCONN)
         {
 #ifdef ENABLE_OUTBOUND_UDP_UNCONN
@@ -248,12 +301,14 @@ static __always_inline int is_local_outbound_flow(
 #endif
             return OUTBOUND_MATCH_UDP_UNCONN_MISS;
         }
+#endif
         return res;
     }
 #ifdef ENABLE_IPV6
     else if (iph6)
     {
         res = lookup_outbound_sk6(ctx, src_ip6, dst_ip6, ports, mode);
+#ifndef ENABLE_UDP_SOCKET_ID
         if (res == OUTBOUND_MATCH_UDP_UNCONN)
         {
 #ifdef ENABLE_OUTBOUND_UDP_UNCONN
@@ -262,6 +317,7 @@ static __always_inline int is_local_outbound_flow(
 #endif
             return OUTBOUND_MATCH_UDP_UNCONN_MISS;
         }
+#endif
         return res;
     }
 #endif
