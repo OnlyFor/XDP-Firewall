@@ -154,15 +154,11 @@ For example, 10 pure SYNs and 6 Initials in one source window exceed the 15 PPS 
 
 ### Unconnected Outbound UDP (`[unconn]`)
 
-Matches local destination ports in `OUTBOUND_PORT_MIN..MAX` (default `42000–43999`) with an unconnected kernel UDP socket (`BPF_TCP_CLOSE`), and **intentionally grants no IP shield**. Keep UDP listeners outside this range.
+`cgroup_skb/egress` (`xdpfw_udp_tx`, attached and pinned on `/sys/fs/cgroup` alongside `xdpfw_sockops`) records exact 4-tuples `(local_ip, remote_ip, local_port, remote_port, family)` for unconnected outbound UDP (`BPF_TCP_CLOSE`) into the shared LRU `map_outbound_udp_peer` (capacity scaled by `MEM_TIER`, default TTL `30s`, lazy half-TTL refresh, tagged with current `map_policy` generation). **This path no longer depends on `OUTBOUND_PORT_MIN..MAX` and intentionally grants no IP shield.**
 
-| Layer | Default threshold | On excess | Notes |
-|---|---|---|---|
-| **Local port** | 24,000 PPS / 240 Mbps | `UDP_UNCONN_PORT` even for explicit source ALLOW | Shared across addresses and families. An already over-limit bucket can drop before source/flow updates. A packet crossing the limit at the second check has already updated both. |
-| **Tier 1 (soft limit)** | Flow `10k PPS / 100 Mbps`; IP `12k PPS / 120 Mbps` | Defers to Stage 7 for explicit `src_ip` ALLOW check; otherwise drop-only (`UDP_UNCONN_SOFT`) | Dropped packets still count toward the Tier 2 per-IP ban threshold |
-| **Tier 2** | IP 20,000 PPS / 200 Mbps | Without exemption, first hard excess soft-drops. Confirmed excess in the next window ≥1,000 ms later requests a 300 s base ban. | A window without recorded excess or a gap ≥1 s past the previous deadline resets history. Per-CPU confirmation requires the same CPU. Bans apply globally. |
-
-Tune `OUTBOUND_UDP_UNCONN_CONFIRM_MS` (`1–1000`), set `OUTBOUND_UDP_UNCONN_BLOCK_WINDOWS = 1` for immediate ban attempts, or set `OUTBOUND_UDP_UNCONN_BLOCK_TIME = 0` for drop-only in `src/common/config.h` (rebuild & restart). Confirmation history is transient (independent of reloads/snapshots); `xdpfw-del -m 2` clears that source's unconnected UDP counter across CPUs. Zero block time disables Tier 2 while Tier 1 remains active.
+* **Automatic service-port exclusion (`map_udp_service_ports`)**: Loader and CLI generate dual-bank dual-stack 16 KiB service port bitmaps after rule pruning, flipped atomically with `map_policy` generation. Explicit UDP ALLOW ports, wide portless ALLOW rules, and families without a catch-all UDP DROP (default PASS) are conservatively excluded so server replies cannot populate the outbound bypass table.
+* **Optional per-flow soft rate cap**: On XDP RX hit (`BPF_TCP_CLOSE` + valid 4-tuple), `handle_outbound_udp_unconn()` optionally reuses `map_flow_stats`/`map_flow6_stats` against `OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS/BPS` (default `10k PPS / 100 Mbps`, `0` disables), dropping excess as `DROP_UDP_UNCONN_SOFT` without banning. Unmatched UDP packets pass their socket lookup result in `l4_meta` to Stage 7.5B to avoid a duplicate `bpf_sk_lookup_udp()`.
+* **Degradation & boundaries**: Without cgroup v2, `map_udp_egress_active` remains `0` and unconnected UDP bypass is disabled (falling back to normal rules). NAT-rewritten tuples, non-host container netns, and non-cgroup kernel-originated UDP do not populate peer entries; closing and rebinding the same local address/port within the 30s TTL is a known bounded window.
 
 ## Ban Lifetime, Abuse Scoring and Statistics
 

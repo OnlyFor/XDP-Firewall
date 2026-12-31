@@ -334,23 +334,19 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 
 ## Fast Path B · 未连接 UDP
 
-[prog.c](../../src/xdp/prog.c) · [stage7.h](../../src/xdp/utils/stage7.h) · [rl.c](../../src/xdp/utils/rl.c)
+[prog.c](../../src/xdp/prog.c) · [outbound.h](../../src/xdp/utils/outbound.h) · [stage7.h](../../src/xdp/utils/stage7.h)
 
-`ENABLE_OUTBOUND_UDP_UNCONN` 用于处理处于 `CLOSE` 状态的未连接出站 UDP socket。入口先对本地端口桶（上限 24k PPS 或 30 MB/s，约 240 Mbps，仅按本地端口索引并跨本机地址与协议族共享）执行只读饱和检查，待单源与单流均通过后再真正累加端口计数（因此即使首次只读未饱和，累加本包后仍可能在此返回 `DROP_UDP_UNCONN_PORT`，而恰好等于上限仍允许放行）。一旦触发延迟判决，则跳过端口提交与 Fast Path C（单源超限时导出的单流速率记为零），且未连接 UDP 路径绝不签发 IP 护盾。
+`ENABLE_OUTBOUND_UDP_UNCONN` 通过 `cgroup_skb/egress`（`xdpfw_udp_tx`）记录未连接 UDP 的精确四元组（排除 `map_udp_service_ports` 服务端口，半 TTL 惰性续期）。XDP RX 侧对 UDP 全端口查询 socket：命中 `BPF_TCP_CLOSE` 且 `map_udp_egress_active == 1`、`map_outbound_udp_peer` 四元组未过期且 `generation == policy_generation()` 时进入 `handle_outbound_udp_unconn()`，可选复用 `map_flow_stats*` 做单流软限速（超限 `DROP_UDP_UNCONN_SOFT`，只丢不封），且绝不签发 IP 护盾；未命中四元组时记录 `udp_sock_state` 到 `l4_meta` 供 Stage 7.5B 复用，避免重复 `bpf_sk_lookup_udp()`。
 
 ```text
+[TX: cgroup_skb/egress] xdpfw_udp_tx()
+├── if (!sk || sk->state != BPF_TCP_CLOSE) ──► return 1
+├── parse IPv4/IPv6 UDP ──► if (svc_port[gen&1][fam][lport]) ──► return 1
+└── upsert map_outbound_udp_peer (TTL=30s, half-TTL lazy refresh, gen) ──► return 1
+
 [Fast Path B] if (outbound_match == OUTBOUND_MATCH_UDP_UNCONN) ──► handle_outbound_udp_unconn()
-├── if (outbound_udp_port_is_saturated(port_stats, now))
-│     └── XDP_DROP [DROP_UDP_UNCONN_PORT]
-├── update per-IP LRU (update_outbound_udp_ip[6]_stats, unconn=1)
-│     ├── if (rl_exceeds > Tier 1: 12k PPS / 120 Mbps) ──► unconn_over_rate = 1
-│     └── if (udp_hard_exceeded > Tier 2: 20k PPS / 200 Mbps) ──► unconn_hard_abuse = 1, unconn_over_rate = 1
-├── if (!unconn_over_rate) ──► update shared flow LRU (update_flow[6]_stats)
-│     └── if (rl_exceeds > Tier 1: 10k PPS / 100 Mbps) ──► unconn_over_rate = 1
-├── if (unconn_over_rate)
-│     └── export rates to rule, return UNCONN_UDP_RL_DEFER_HARD(-2) / SOFT(-1) ──► skip C, go to Stage 7.1
-├── if (outbound_udp_port_commit(port_stats, pkt_len, now))
-│     └── XDP_DROP [DROP_UDP_UNCONN_PORT]
+├── (#ifdef ENABLE_OUTBOUND_UDP_UNCONN_FLOW_RL) update_flow[6]_stats()
+│     └── if (rl_exceeds > 10k PPS / 100 Mbps) ──► XDP_DROP [DROP_UDP_UNCONN_SOFT]
 └── (optional log, FILTER_LOG_FLAG_OUTBOUND_UNCONN) ──► XDP_PASS [ALLOW_OUTBOUND_UNCONN]
 ```
 

@@ -334,23 +334,19 @@ After Stages 4–6 converge (TCP, UDP, ICMP, and ICMPv6), `ENABLE_FILTERS` packs
 
 ## Fast Path B · Unconnected UDP
 
-[prog.c](../src/xdp/prog.c) · [stage7.h](../src/xdp/utils/stage7.h) · [rl.c](../src/xdp/utils/rl.c)
+[prog.c](../src/xdp/prog.c) · [outbound.h](../src/xdp/utils/outbound.h) · [stage7.h](../src/xdp/utils/stage7.h)
 
-`ENABLE_OUTBOUND_UDP_UNCONN` handles unconnected outbound UDP sockets in `CLOSE` state. Entry performs a read-only saturation check on the local port bucket (24k PPS or 30 MB/s / ~240 Mbps, keyed solely by local port and shared across local addresses and families) and charges it only after both per-source and per-flow limits pass—so committing the current packet can still return `DROP_UDP_UNCONN_PORT` after source/flow accounting (exact equality at a cap is allowed). Deferred verdicts skip both the port charge and Fast Path C (exporting zero flow rates when the per-source limit tripped), and this path never issues an IP shield.
+`ENABLE_OUTBOUND_UDP_UNCONN` records exact 4-tuples for unconnected outbound UDP via `cgroup_skb/egress` (`xdpfw_udp_tx`, excluding `map_udp_service_ports` with lazy half-TTL refresh). XDP RX queries UDP sockets across all ports: a `BPF_TCP_CLOSE` hit with `map_udp_egress_active == 1` and a valid, current-generation `map_outbound_udp_peer` entry enters `handle_outbound_udp_unconn()`, which optionally applies a drop-only per-flow soft cap reusing `map_flow_stats*` (`DROP_UDP_UNCONN_SOFT`) and never grants an IP shield. Unmatched UDP packets pass their socket lookup result in `l4_meta` to Stage 7.5B to skip a duplicate `bpf_sk_lookup_udp()`.
 
 ```text
+[TX: cgroup_skb/egress] xdpfw_udp_tx()
+├── if (!sk || sk->state != BPF_TCP_CLOSE) ──► return 1
+├── parse IPv4/IPv6 UDP ──► if (svc_port[gen&1][fam][lport]) ──► return 1
+└── upsert map_outbound_udp_peer (TTL=30s, half-TTL lazy refresh, gen) ──► return 1
+
 [Fast Path B] if (outbound_match == OUTBOUND_MATCH_UDP_UNCONN) ──► handle_outbound_udp_unconn()
-├── if (outbound_udp_port_is_saturated(port_stats, now))
-│     └── XDP_DROP [DROP_UDP_UNCONN_PORT]
-├── update per-IP LRU (update_outbound_udp_ip[6]_stats, unconn=1)
-│     ├── if (rl_exceeds > Tier 1: 12k PPS / 120 Mbps) ──► unconn_over_rate = 1
-│     └── if (udp_hard_exceeded > Tier 2: 20k PPS / 200 Mbps) ──► unconn_hard_abuse = 1, unconn_over_rate = 1
-├── if (!unconn_over_rate) ──► update shared flow LRU (update_flow[6]_stats)
-│     └── if (rl_exceeds > Tier 1: 10k PPS / 100 Mbps) ──► unconn_over_rate = 1
-├── if (unconn_over_rate)
-│     └── export rates to rule, return UNCONN_UDP_RL_DEFER_HARD(-2) / SOFT(-1) ──► skip C, go to Stage 7.1
-├── if (outbound_udp_port_commit(port_stats, pkt_len, now))
-│     └── XDP_DROP [DROP_UDP_UNCONN_PORT]
+├── (#ifdef ENABLE_OUTBOUND_UDP_UNCONN_FLOW_RL) update_flow[6]_stats()
+│     └── if (rl_exceeds > 10k PPS / 100 Mbps) ──► XDP_DROP [DROP_UDP_UNCONN_SOFT]
 └── (optional log, FILTER_LOG_FLAG_OUTBOUND_UNCONN) ──► XDP_PASS [ALLOW_OUTBOUND_UNCONN]
 ```
 

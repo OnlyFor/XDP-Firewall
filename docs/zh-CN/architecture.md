@@ -152,17 +152,13 @@ Stage 4 先执行单源 ICMP 限额（20 PPS），再分别检查回显与错误
 * **严格大于（`>`）与包含大于等于（`>=`）**：刚好等于 `ALLOW_CACHE_MAX_*` 时缓存命中仍跳过 Stage 7 规则，仅严格超过（`>`）非零软上限时才逐出缓存并触发重扫（设为 `0` 关闭该维度检查）；规则条件采用大于等于（`>=`）匹配。若想让某条自定义限速规则（如 50 Mbps）对缓存流生效，必须把对应的 `ALLOW_CACHE_MAX_*` 调到比它更低，或给重叠的 ALLOW 规则设 `allow_time = 0`。
 * **建议顺序** — 无速率条件的源 ALLOW → 速率 DROP → 服务 ALLOW → PMTUD ICMP → 兜底 DROP。建议先用 `block_time = 0`。正值即使只命中单流也会请求封禁整个源地址。
 
-### 未连接出站 UDP（`[unconn]`）双窗口确认机制
+### 未连接出站 UDP（`[unconn]`）精确四元组机制
 
-命中条件为本地目的端口落在 `OUTBOUND_PORT_MIN..MAX`（默认 `42000–43999`）且内核存在对应的未 `connect()` UDP socket（`BPF_TCP_CLOSE`），**有意不授予 IP 护盾**。请将 UDP 监听服务移出该区间。
+由 `cgroup_skb/egress`（`xdpfw_udp_tx`，与 `xdpfw_sockops` 同级挂载并 pin 于 `/sys/fs/cgroup`）在出站路径记录未 `connect()` UDP（`BPF_TCP_CLOSE`）的精确四元组 `(local_ip, remote_ip, local_port, remote_port, family)` 至共享 LRU `map_outbound_udp_peer`（容量随 `MEM_TIER` 分档，默认 TTL `30s`、半 TTL 惰性续期，绑定当前 `map_policy` generation），**不再依赖 `OUTBOUND_PORT_MIN..MAX` 临时端口段，且有意不授予 IP 护盾**。
 
-| 防护层 | 默认阈值 | 超限行为 | 说明 |
-|---|---|---|---|
-| **本机端口** | 24,000 PPS / 240 Mbps | 即使显式源 ALLOW 也按 `UDP_UNCONN_PORT` 丢弃 | 跨地址和地址族共享。桶已超限时可在更新源和流之前丢弃。第二次检查时刚越限的包已更新两者。 |
-| **Tier 1 软限速** | 单流 `10k PPS / 100 Mbps`；单 IP `12k PPS / 120 Mbps` | 延迟至 Stage 7 检查显式 `src_ip` ALLOW 豁免；未豁免则只丢不封（`UDP_UNCONN_SOFT`） | 被 Tier 1 丢弃的包仍计入 Tier 2 单 IP 封禁阈值 |
-| **Tier 2** | 单源 20,000 PPS / 200 Mbps | 未豁免时首次硬超限按软超限丢弃。下一窗口中间隔至少 1,000 ms 的确认超限请求 300 秒基础封禁。 | 窗口未记录超限或距上一截止时间已达 1 秒时重置历史。逐 CPU 模式要求在同一 CPU 确认。封禁全局生效。 |
-
-可在 `src/common/config.h` 中调整 `OUTBOUND_UDP_UNCONN_CONFIRM_MS`（`1–1000`），或将 `OUTBOUND_UDP_UNCONN_BLOCK_WINDOWS` 设为 `1`（即时封禁）、`OUTBOUND_UDP_UNCONN_BLOCK_TIME` 设为 `0`（只丢不封，修改需重编重启）。确认历史为瞬态，独立于重载与封禁快照；`xdpfw-del -m 2` 手动解封会跨核清理该源的未连接 UDP 计数。封禁时长为零时关闭 Tier 2，Tier 1 仍生效。
+* **服务端口自动排除（`map_udp_service_ports`）**：Loader / CLI 在规则剪枝后自动生成双银行双栈 16 KiB 服务端口位图，与 `map_policy` generation 同步原子切换；凡显式允许入站的 UDP 服务端口、宽泛无端口 ALLOW、或缺少兜底 UDP DROP（默认 PASS）的地址族均保守排除，防止服务端回包写入出站白名单绕过入站限速。
+* **极简单流软限速（可选）**：XDP RX 侧查到 `BPF_TCP_CLOSE` UDP socket 且精确四元组有效时，默认复用 `map_flow_stats`/`map_flow6_stats` 检查 `OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS/BPS`（默认 `10k PPS / 100 Mbps`，全 `0` 关闭），超限直接返回 `DROP_UDP_UNCONN_SOFT`（只丢不封）；未命中四元组时复用已查过的 UDP socket 状态进入普通 Stage 7，避免重复 `bpf_sk_lookup_udp()`。
+* **降级与边界**：无 cgroup v2 时 `map_udp_egress_active` 保持 `0`，自动关闭未连接 UDP 旁路并回落至普通规则。NAT 改写四元组、非 host netns 容器或无 cgroup 归属的纯内核态发包不建立记录；socket 关闭后 30s TTL 内同地址同端口重绑属于已知时间窗口边界。
 
 ## 封禁生命周期、异常积分与统计口径
 
