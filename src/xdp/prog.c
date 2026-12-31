@@ -373,17 +373,17 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
 
 #ifdef ENABLE_OUTBOUND_BYPASS
     int outbound_match = is_local_outbound_flow(ctx, iph, iph6, &src_ip6, &dst_ip6, tcph, udph, src_port, dst_port, now);
+    // A lost final ACK can cause a SYN+ACK retransmission on an ESTABLISHED socket.
+    // Let TCP validate it without refreshing trust or logging another handshake.
+    if (unlikely(outbound_match == OUTBOUND_MATCH_TCP_SYN_ACK_ESTABLISHED))
+    {
+        return pass_with_reason(stats, XDP_REASON_ALLOW_OUTBOUND);
+    }
 #ifdef ENABLE_TCP_JUNK_FILTER
     // Verify SYN+ACK packets against kernel SYN_SENT / ESTABLISHED sockets across all ports
     // before shield updates, logging, cache lookup or rule evaluation.
     if (unlikely(tcph && tcph->syn && tcph->ack))
     {
-        // A lost final ACK can cause a retransmission. Let TCP validate it
-        // without refreshing trust or logging another handshake.
-        if (outbound_match == OUTBOUND_MATCH_TCP_SYN_ACK_ESTABLISHED)
-        {
-            return pass_with_reason(stats, XDP_REASON_ALLOW_OUTBOUND);
-        }
         if (outbound_match != OUTBOUND_MATCH_TCP_NEW)
         {
             return drop_with_reason(stats, TCP_SYNACK_NEEDS_SOCKET(tcph)

@@ -176,16 +176,7 @@ else
 	$(error Invalid ABUSE_PROFILE='$(ABUSE_PROFILE)' (expected relaxed, balanced, or strict))
 endif
 
-# Optional compile-time override for outbound ephemeral port range (e.g. `make OUTBOUND_PORT_MIN=38000 OUTBOUND_PORT_MAX=42999`).
-OUTBOUND_PORT_FLAGS :=
-ifdef OUTBOUND_PORT_MIN
-	OUTBOUND_PORT_FLAGS += -DOUTBOUND_PORT_MIN=$(OUTBOUND_PORT_MIN)
-endif
-ifdef OUTBOUND_PORT_MAX
-	OUTBOUND_PORT_FLAGS += -DOUTBOUND_PORT_MAX=$(OUTBOUND_PORT_MAX)
-endif
-
-# Automatically configure and persist host ephemeral port / TCP TIME_WAIT sysctls during `make install`
+# Automatically configure and persist host TCP TIME_WAIT sysctls during `make install`
 # (and enable `/usr/bin/xdpfw-port-tune` in systemd ExecStartPre). Pass `AUTO_TUNE_SYSCTL=0` to disable.
 AUTO_TUNE_SYSCTL ?= 1
 # Set `FORCE_UNIT=1` during `make install` to overwrite an existing /etc/systemd/system/xdpfw.service.
@@ -198,8 +189,8 @@ X86_FLAGS := $(if $(filter x86,$(ARCH)),-mprefer-vector-width=256)
 HAVE_BPF_ITER_NUM := $(shell printf '#include <linux/bpf.h>\nint x = sizeof(struct bpf_iter_num);\n' | $(CC) $(INCS) -target bpf -x c -fsyntax-only - >/dev/null 2>&1 && echo 1 || echo 0)
 BPF_ITER_NUM_FLAGS := -DXDPFW_BPF_ITER_NUM_PROBED $(if $(filter 1,$(HAVE_BPF_ITER_NUM)),-DHAVE_BPF_ITER_NUM,)
 
-FLAGS = -g0 -O3 -ffast-math $(CPU_FLAGS) -flto -falign-functions=32 -falign-loops=32 $(X86_FLAGS) -DXDPFW_MEM_TIER=$(MEM_TIER_ID) -DABUSE_PROFILE=$(ABUSE_PROFILE_ID) $(OUTBOUND_PORT_FLAGS)
-FLAGS_XDP = -g -O2 -mcpu=$(BPF_CPU) -DXDPFW_MEM_TIER=$(MEM_TIER_ID) -DABUSE_PROFILE=$(ABUSE_PROFILE_ID) $(OUTBOUND_PORT_FLAGS) $(BPF_ITER_NUM_FLAGS)
+FLAGS = -g0 -O3 -ffast-math $(CPU_FLAGS) -flto -falign-functions=32 -falign-loops=32 $(X86_FLAGS) -DXDPFW_MEM_TIER=$(MEM_TIER_ID) -DABUSE_PROFILE=$(ABUSE_PROFILE_ID)
+FLAGS_XDP = -g -O2 -mcpu=$(BPF_CPU) -DXDPFW_MEM_TIER=$(MEM_TIER_ID) -DABUSE_PROFILE=$(ABUSE_PROFILE_ID) $(BPF_ITER_NUM_FLAGS)
 FLAGS_LOADER =
 LOADER_LIBS =
 
@@ -222,7 +213,7 @@ all: loader xdp rule_add rule_del port-tune trace
 TEST_FLAGS ?= -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
 TEST_INCS = -I $(SRC_DIR) -I $(XDP_TOOLS_HEADERS) -I $(LIBBPF_SRC)
 
-TEST_USER_FLAGS = $(TEST_INCS) $(TEST_FLAGS) -DXDPFW_MEM_TIER=$(MEM_TIER_ID) -DABUSE_PROFILE=$(ABUSE_PROFILE_ID) $(OUTBOUND_PORT_FLAGS) -D__LIBXDP_STATIC__ -ffunction-sections -fdata-sections -Wl,--gc-sections
+TEST_USER_FLAGS = $(TEST_INCS) $(TEST_FLAGS) -DXDPFW_MEM_TIER=$(MEM_TIER_ID) -DABUSE_PROFILE=$(ABUSE_PROFILE_ID) -D__LIBXDP_STATIC__ -ffunction-sections -fdata-sections -Wl,--gc-sections
 TEST_USER_SRCS = $(LOADER_UTILS_DIR)/config.c $(LOADER_UTILS_DIR)/helpers.c $(LOADER_UTILS_DIR)/xdp.c $(LOADER_UTILS_DIR)/logging.c $(LOADER_UTILS_DIR)/audit.c
 
 TESTS ?= userspace maps cli service local-ips blocks packets
@@ -266,17 +257,17 @@ test-packets: test-packets-outbound test-packets-prefilter test-packets-abuse
 
 test-packets-outbound:
 	mkdir -p $(BUILD_DIR)/tests
-	$(CC) $(TEST_INCS) $(TEST_FLAGS) -DXDPFW_MEM_TIER=$(MEM_TIER_ID) -DABUSE_PROFILE=$(ABUSE_PROFILE_ID) $(OUTBOUND_PORT_FLAGS) -D__LIBXDP_STATIC__ -Wno-pass-failed -o $(BUILD_DIR)/tests/packets_outbound tests/packets_outbound.c
+	$(CC) $(TEST_INCS) $(TEST_FLAGS) -DXDPFW_MEM_TIER=$(MEM_TIER_ID) -DABUSE_PROFILE=$(ABUSE_PROFILE_ID) -D__LIBXDP_STATIC__ -Wno-pass-failed -o $(BUILD_DIR)/tests/packets_outbound tests/packets_outbound.c
 	$(BUILD_DIR)/tests/packets_outbound
 
 test-packets-prefilter:
 	mkdir -p $(BUILD_DIR)/tests
-	$(CC) $(TEST_INCS) $(TEST_FLAGS) -DXDPFW_MEM_TIER=$(MEM_TIER_ID) -DABUSE_PROFILE=$(ABUSE_PROFILE_ID) $(OUTBOUND_PORT_FLAGS) -D__LIBXDP_STATIC__ -Wno-pass-failed -o $(BUILD_DIR)/tests/packets_prefilter tests/packets_prefilter.c
+	$(CC) $(TEST_INCS) $(TEST_FLAGS) -DXDPFW_MEM_TIER=$(MEM_TIER_ID) -DABUSE_PROFILE=$(ABUSE_PROFILE_ID) -D__LIBXDP_STATIC__ -Wno-pass-failed -o $(BUILD_DIR)/tests/packets_prefilter tests/packets_prefilter.c
 	$(BUILD_DIR)/tests/packets_prefilter
 
 test-packets-abuse:
 	mkdir -p $(BUILD_DIR)/tests
-	$(CC) $(TEST_INCS) $(TEST_FLAGS) -DXDPFW_MEM_TIER=$(MEM_TIER_ID) -DABUSE_PROFILE=$(ABUSE_PROFILE_ID) $(OUTBOUND_PORT_FLAGS) -D__LIBXDP_STATIC__ -Wno-pass-failed -o $(BUILD_DIR)/tests/packets_abuse tests/packets_abuse.c
+	$(CC) $(TEST_INCS) $(TEST_FLAGS) -DXDPFW_MEM_TIER=$(MEM_TIER_ID) -DABUSE_PROFILE=$(ABUSE_PROFILE_ID) -D__LIBXDP_STATIC__ -Wno-pass-failed -o $(BUILD_DIR)/tests/packets_abuse tests/packets_abuse.c
 	$(BUILD_DIR)/tests/packets_abuse
 
 # Check both rule loops and both LRU layouts without attaching or pinning. Requires
@@ -609,15 +600,11 @@ define GEN_PORT_TUNE
 	defs=$$($(XDP_CONFIG_DEFS)); \
 	has_ob=0; \
 	if printf '%s\n' "$$defs" | grep -Eq '^#define ENABLE_OUTBOUND_BYPASS([[:space:]]|$$)'; then has_ob=1; fi; \
-	low=$$(printf '%s\n' "$$defs" | awk '/^#define OUTBOUND_PORT_MIN / {print $$3; exit}'); \
-	high=$$(printf '%s\n' "$$defs" | awk '/^#define OUTBOUND_PORT_MAX / {print $$3; exit}'); \
 	ts=$$(printf '%s\n' "$$defs" | awk '/^#define OUTBOUND_TCP_TIMESTAMPS / {print $$3; exit}'); \
 	tw=$$(printf '%s\n' "$$defs" | awk '/^#define OUTBOUND_TCP_TW_REUSE / {print $$3; exit}'); \
 	tmp=$$(mktemp $(BUILD_DIR)/xdpfw-port-tune.XXXXXX); \
 	trap 'rm -f "$$tmp"' EXIT; \
 	sed -e "s|^DEFAULT_ENABLED=.*|DEFAULT_ENABLED=$$has_ob|" \
-	    -e "s|^DEFAULT_LOW=.*|DEFAULT_LOW=$${low:-42000}|" \
-	    -e "s|^DEFAULT_HIGH=.*|DEFAULT_HIGH=$${high:-43999}|" \
 	    -e "s|^DEFAULT_TIMESTAMPS=.*|DEFAULT_TIMESTAMPS=$${ts:-1}|" \
 	    -e "s|^DEFAULT_TW_REUSE=.*|DEFAULT_TW_REUSE=$${tw:-1}|" \
 	    scripts/xdpfw-port-tune.sh > "$$tmp"; \
@@ -634,7 +621,7 @@ port-tune:
 tune-sysctl: port-tune
 	$(BUILD_DIR)/xdpfw-port-tune
 
-install: $(if $(OUTBOUND_PORT_FLAGS),port-tune,$(BUILD_DIR)/xdpfw-port-tune)
+install: $(BUILD_DIR)/xdpfw-port-tune
 	mkdir -p $(ETC_DIR)
 
 	@if [ ! -e $(ETC_DIR)/xdpfw.conf ]; then install -m 0644 xdpfw.conf.example $(ETC_DIR)/xdpfw.conf; fi

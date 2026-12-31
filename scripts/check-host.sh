@@ -18,19 +18,6 @@ for key in ipv4/tcp_ecn ipv4/tcp_fastopen ipv4/tcp_congestion_control mptcp/enab
 done
 
 if enabled ENABLE_OUTBOUND_BYPASS; then
-    low=$(macro OUTBOUND_PORT_MIN)
-    high=$(macro OUTBOUND_PORT_MAX)
-    range=$(setting ipv4/ip_local_port_range)
-    echo "net.ipv4.ip_local_port_range = $range (reserved $low..$high)"
-    read -r first last <<RANGE
-$range
-RANGE
-    if ! printf '%s\n' "$range" | grep -Eq '^[[:space:]]*[0-9]+[[:space:]]+[0-9]+[[:space:]]*$' ||
-       [ "$first" -lt "$low" ] || [ "$last" -gt "$high" ] || [ "$first" -gt "$last" ]; then
-        error "Local port range must be contained in $low..$high"
-    elif [ "$first" != "$low" ] || [ "$last" != "$high" ]; then
-        warn "Keep listeners outside the entire reserved range $low..$high"
-    fi
     for key in tcp_timestamps tcp_tw_reuse; do
         want=$(macro "OUTBOUND_$(echo "$key" | tr a-z A-Z)")
         actual=$(setting "ipv4/$key")
@@ -39,7 +26,6 @@ RANGE
             error "Loader requires net.ipv4.$key=$want"
         fi
     done
-    command -v ss >/dev/null || warn "Cannot inspect listening ports with ss"
 fi
 
 for dev in /sys/class/net/*; do
@@ -57,13 +43,13 @@ case "$bpf_magic" in
         ;;
 esac
 
-if enabled ENABLE_SOCKOPS; then
+if enabled ENABLE_SOCKOPS || enabled ENABLE_OUTBOUND_UDP_UNCONN; then
     cg_magic=$(stat -f -c %t /sys/fs/cgroup 2>/dev/null || echo unknown)
     case "$cg_magic" in
         63677270) ;;
         *)
             cg_fs=$(stat -f -c %T /sys/fs/cgroup 2>/dev/null || echo unknown)
-            warn "/sys/fs/cgroup is '$cg_fs' (magic 0x$cg_magic, expected cgroup2fs 0x63677270); sock_ops features (half-SYN, empty-conn, outbound shield warm-up) will be disabled"
+            warn "/sys/fs/cgroup is '$cg_fs' (magic 0x$cg_magic, expected cgroup2fs 0x63677270); cgroup BPF features (sock_ops / unconnected outbound UDP egress) will be disabled"
             ;;
     esac
 fi
