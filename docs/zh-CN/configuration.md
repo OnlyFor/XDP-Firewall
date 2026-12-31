@@ -177,7 +177,7 @@ filters = (
 | 子系统（`src/common/config.h`） | 默认值 | 设计依据 |
 |---|---|---|
 | **入站缓存软上限**（`ALLOW_CACHE_MAX_*`） | 单流：`20,000 PPS / 100 Mbps`<br>单 IP：`30,000 PPS / 200 Mbps` | 超限会踢出缓存并触发 Stage 7 规则重扫；如需真正限速丢包请配合相应的 DROP 规则，高速下载场景还需留意回传 ACK 的包速率 |
-| **未连接出站 UDP**（`OUTBOUND_UDP_UNCONN_*`） | 四元组 LRU 随 `MEM_TIER` 分档，TTL `30s`；可选单流软上限 `10k PPS / 100 Mbps` | 通过 `cgroup_skb/egress`（`xdpfw_udp_tx`）精确跟踪未连接出站 UDP 四元组，无需依赖临时端口段；只丢不封的单流软上限复用 `map_flow_stats*` |
+| **未连接出站 UDP**（`OUTBOUND_UDP_UNCONN_*`） | 双栈共享的四元组 LRU 随 `MEM_TIER` 分档，TTL `30s`；可选单流软上限 `10k PPS / 100 Mbps` | 通过 `cgroup_skb/egress`（`xdpfw_udp_tx`）精确跟踪未连接出站 UDP 四元组，无需依赖临时端口段；只丢不封的单流软上限复用 `map_flow_stats*`，统计键不含本机 IP |
 | **握手限速：TCP SYN、QUIC Initial 与 WireGuard Type 1**（`TCP_SYN_*`、`QUIC_INITIAL_GLOBAL_MAX_PPS`） | 全局（按 IPv4/IPv6 隔离）：每族 TCP SYN `1,500 PPS`、UDP 握手 `500 PPS`<br>单源共用：冷 `15` / 硬 `40` / 撤盾 `200 PPS`（`300s` 基础封禁；IPv6 默认按 `/64` 统计） | 分协议且分族的独立全局桶防止单一协议洪水或 IPv6 `/64` 轮换互相饿死；UDP 全局桶沿用 `QUIC_INITIAL_GLOBAL_MAX_PPS` 宏名以保持兼容（开启 QUIC 或 WG 任一即生效，同开时共用；未定义沿用 `TCP_SYN_GLOBAL_MAX_PPS`，均可设 `0` 关闭）。单源共享计数拦截混合洪水，基础封禁独立于扫描配置，但开启阶梯后共享同源等级。 |
 | **ICMP / ICMPv6**（`ICMP_*`） | 全局每地址族双桶各 `200 PPS`（Echo 桶 vs Error/PMTUD 桶，IPv4/IPv6 隔离）；单 IP `20 PPS`，`ICMP_IP_BLOCK_TIME = 0` | 分地址族的全局双桶隔离 Ping/Echo 洪水（`ICMP_ECHO_RL`）与关键控制错误报文（`ICMP_ERR_RL`：v4 `type 3/11/12`、v6 `type 1–4`），避免 Ping 洪水或 IPv6 轮换饿死 IPv4 PMTUD；合法 NDP 完全豁免，单 IP 默认只丢不封防误伤 |
 | **孤儿 TCP ACK 透传**（`TCP_NO_SOCK_PASS_MAX_PPS`） | 全局 `100 PPS` | 符合条件的孤儿 ACK 共享全局预算，便于内核温和响应旧连接；不符合条件或超预算的孤儿包会被丢弃，是否计分则取决于端口与源豁免 |

@@ -312,11 +312,11 @@ After Stages 4–6 converge (TCP, UDP, ICMP, and ICMPv6), `ENABLE_FILTERS` packs
 
 [Fast Path A] (#ifdef ENABLE_OUTBOUND_BYPASS)
 ├── outbound_match = is_local_outbound_flow()
-│     ├── TCP: pure SYN or is_service_port(1, v6, dport) ──► NONE (0 lookups)
-│     ├── UDP: is_service_port(0, v6, dport) ──► NONE (0 lookups)
+│     ├── TCP: pure SYN or (!SYNACK && is_service_port(1, v6, dport)) ──► NONE (0 socket lookups)
+│     ├── UDP: is_service_port(0, v6, dport) ──► NONE (0 socket lookups)
 │     └── lookup_outbound_sk4/6() ──► lookup_outbound_sk():
 │           ├── !sk ──► OUTBOUND_MATCH_NO_SOCK (reused in Stage 7.5B via l4_meta)
-│           ├── UDP: ESTABLISHED ──► MATCH_UDP, CLOSE + valid peer ──► MATCH_UDP_UNCONN, else UDP_UNCONN_MISS
+│           ├── UDP: ESTABLISHED ──► MATCH_UDP, CLOSE ──► caller checks TX peer ──► MATCH_UDP_UNCONN / UDP_UNCONN_MISS
 │           └── TCP: SYN_SENT ──► SYNACK ? TCP_NEW : MATCH_TCP, ESTABLISHED+SYNACK ──► TCP_SYN_ACK_ESTABLISHED,
 │                    ESTABLISHED/FIN_WAIT*/CLOSE_WAIT/CLOSING/LAST_ACK/TIME_WAIT ──► MATCH_TCP, else NONE
 │
@@ -336,7 +336,7 @@ After Stages 4–6 converge (TCP, UDP, ICMP, and ICMPv6), `ENABLE_FILTERS` packs
 
 [prog.c](../src/xdp/prog.c) · [outbound.h](../src/xdp/utils/outbound.h) · [stage7.h](../src/xdp/utils/stage7.h)
 
-`ENABLE_OUTBOUND_UDP_UNCONN` records exact 4-tuples for unconnected outbound UDP via `cgroup_skb/egress` (`xdpfw_udp_tx`, excluding `map_service_ports[gen & 1]` with lazy half-TTL refresh). XDP RX skips open UDP service ports via `map_service_ports[gen & 1]` and queries UDP sockets across all other ports: a `BPF_TCP_CLOSE` hit with `map_udp_egress_active == 1` and a live `map_outbound_udp_peer` entry enters `handle_outbound_udp_unconn()`, which optionally applies a drop-only per-flow soft cap reusing `map_flow_stats*` (`DROP_UDP_UNCONN_SOFT`) and never grants an IP shield. Unmatched TCP/UDP packets pass their socket lookup result in `l4_meta` to Stage 7.5B to skip a duplicate socket lookup.
+`ENABLE_OUTBOUND_UDP_UNCONN` records exact 4-tuples for unconnected outbound UDP via `cgroup_skb/egress` (`xdpfw_udp_tx`, excluding `map_service_ports[gen & 1]` with lazy half-TTL refresh). XDP RX skips open UDP service ports via `map_service_ports[gen & 1]` and queries UDP sockets across all other ports: a `BPF_TCP_CLOSE` hit with `map_udp_egress_active == 1` and a live `map_outbound_udp_peer` entry enters `handle_outbound_udp_unconn()`, which optionally applies a drop-only per-flow soft cap reusing `map_flow_stats*` (`DROP_UDP_UNCONN_SOFT`) and never grants an IP shield. Misses continue through normal inbound processing. Stage 7.5B reuses available socket results from `l4_meta`.
 
 ```text
 [TX: cgroup_skb/egress] xdpfw_udp_tx()

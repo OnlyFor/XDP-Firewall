@@ -53,7 +53,7 @@
 
 ### 升级注意事项
 
-升级时请同时重新编译并安装 `xdpfw`、`xdpfw-add`、`xdpfw-del` 与 `xdp_prog.o`，再重启服务（CLI 打开 pinned map 时会严格校验 ABI 大小，`map_range_drop*` 值现为 `u64` 过期时间戳）。服务启动时会创建新的运行时异常积分 Map（`map_abuse_cfg2` 会在加载器与 BPF 对象版本错配时直接拒绝启动），已保存的封禁快照（`preserve_blocks`）格式保持兼容；`map_abuse` 与 `map_abuse6` 的名称和 40 字节值大小不变，但内部字段布局已更新为 `retry_left_ms` + `ban_hist`，自行读取原始 Map 二进制内容的外部工具需同步更新结构解析。
+升级时请同时重新编译并安装 `xdpfw`、`xdpfw-add`、`xdpfw-del`、`xdp_prog.o` 及观测工具，再重启服务（CLI 打开 pinned map 时会严格校验 ABI 大小，`map_range_drop*` 值现为 `u64` 过期时间戳）。服务启动时会创建新的运行时异常积分 Map（`map_abuse_cfg2` 会在加载器与 BPF 对象版本错配时直接拒绝启动），已保存的封禁快照（`preserve_blocks`）格式保持兼容；`map_abuse` 与 `map_abuse6` 的名称和 40 字节值大小不变，但内部字段布局已更新为 `retry_left_ms` + `ban_hist`，自行读取原始 Map 二进制内容的外部工具需同步更新结构解析。
 
 `make install` 会保留已存在的 `/etc/systemd/system/xdpfw.service` 和 `/etc/logrotate.d/xdpfw`，若与仓库 [`other/xdpfw.service`](../../other/xdpfw.service) 或 [`other/xdpfw.logrotate`](../../other/xdpfw.logrotate) 不一致会打印 `[WARNING]`（可传 `sudo make install FORCE_UNIT=1` 显式覆盖 unit）。更新 unit 后请在重启服务前执行 `systemctl daemon-reload`。
 

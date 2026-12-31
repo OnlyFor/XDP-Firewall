@@ -79,9 +79,11 @@ Three complementary CLI tools are installed to `/usr/local/bin/` by `make instal
 
 | Tool | Mechanism | What It Measures | Best Used For |
 |---|---|---|---|
-| **`xdpfw-cpu`** (`sudo make check-cpu`) | Temporarily toggles `kernel.bpf_stats_enabled` + optional separate PMU window | Overall XDP/sockops/daemon CPU %, BPF map memory footprint, attach mode (`driver`/`skb`), and NNLS per-path estimates | Routine health checks, memory sizing, and overall CPU budget verification |
+| **`xdpfw-cpu`** (`sudo make check-cpu`) | Temporarily toggles `kernel.bpf_stats_enabled` + optional separate PMU window | Overall XDP/`xdpfw_sockops`/`xdpfw_udp_tx`/daemon CPU %, BPF map memory footprint, attach mode (`driver`/`skb`), and NNLS per-path estimates | Routine health checks, memory sizing, and overall CPU budget verification |
 | **`xdpfw-trace`** (`sudo xdpfw-trace [OPTIONS] [SECONDS]`) | Dynamically attaches temporary `fentry`/`fexit` probes (`xdp_trace.o` or `xdp_capture.o`) to live `xdp_prog_main`, reading `bpf_ktime_get_ns()` and Per-CPU `stats->last_reason` | **Exact** per-path/per-reason latency (`Avg`, `Min`, `Max`, log2-histogram `P50`/`P95`/`P99`, `Share`, single-core CPU %), optional per-CPU breakdown (`--per-cpu`), ASCII latency histograms (`--hist`), and live reason-filtered packet headers (`--drops` / `--reason`) | Pinpointing slow paths, checking CPU balance, exposing bimodal latency, and inspecting `XDP_DROP` packets invisible to `tcpdump` |
 | **`xdpfw-report`** (`xdpfw-report [OPTIONS] [FILES...]`) | Pure offline Python parser (stdlib only) reading `/var/lib/xdpfw-state/*/stats.log`; does not require a running daemon | Daily (`24h`) or weekly (`7d`) pass/drop packets & GiB, dual-stack IPv4/IPv6 totals & coverage, `Background`/`Other` drop split & independent peak attribution, `Allowed`/`Passed`/`Unclassified` breakdown, independent `top_allow`/`top_drop` rankings, snapshot peaks, and ban/error deltas | Reviewing daily/weekly attack trends and archived rollup ledgers |
+
+When `xdpfw-cpu` can identify the relevant maps, `UDP peer RX` shows the unconnected UDP bypass gate and `Service bits` lists the TCP and UDP port counts excluded by the active policy (IPv4/IPv6). A count of `65536` means all ports are excluded. Check for broad ALLOW rules or a missing catch-all DROP.
 
 ### `xdpfw-trace` Options & Behavior
 
@@ -207,7 +209,7 @@ Recorded rule hits (partial, generation and slot may repeat after restart)
 
 ## Complete XDP Reason Code Dictionary
 
-All reason display names map 1:1 to `XDP_REASON_TABLE` in [`src/common/reasons.h`](../src/common/reasons.h). Zero-count reasons are omitted from `[STATS]`.
+All reason display names map 1:1 to `XDP_REASON_TABLE` in [`src/common/reasons.h`](../src/common/reasons.h). Zero-count reasons are omitted from `[STATS]`. The same table defines the path groups for `xdpfw-trace` and `xdpfw-cpu` and the background drops for `xdpfw-report`. The build embeds these classifications in both scripts so they run without the source tree.
 
 ### `ALLOW` Layer (`STAT_CAT_ALLOW`)
 
@@ -299,7 +301,7 @@ All reason display names map 1:1 to `XDP_REASON_TABLE` in [`src/common/reasons.h
 | `QUIC_INVALID` | Failed Stage 6 QUIC v1/v2 screen on `QUIC_UDP_PORTS` (`+3` abuse; QUIC-only). |
 | `QUIC_GLOBAL_RL` / `QUIC_IP_SOFT` / `QUIC_IP_RL` | Shared UDP handshake RL counters (retaining historical `QUIC_*` names) triggered by **QUIC Initial** (`>=1200 B`) or **WireGuard Type 1** (`148 B`) exceeding per-source handshake limits or the shared UDP handshake global budget (`QUIC_INITIAL_GLOBAL_MAX_PPS`, default `500 PPS`). |
 | `WG_INVALID` | Failed Stage 6 WireGuard screen on `WG_UDP_PORTS` (`+3` abuse; WireGuard-only). |
-| `UDP_UNCONN_SOFT` | Unconnected outbound UDP flow exceeded optional per-flow soft cap (`10k PPS / 100 Mbps`, drop-only). |
+| `UDP_UNCONN_SOFT` | Unconnected outbound UDP flow exceeded optional per-flow soft cap (`10k PPS / 100 Mbps`, drop-only, counted under Slow Path). |
 
 ### `FILTER` Layer (Stage 7)
 

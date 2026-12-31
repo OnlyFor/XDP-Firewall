@@ -156,10 +156,10 @@ Stage 4 先执行单源 ICMP 限额（20 PPS），再分别检查回显与错误
 
 出站旁路不再依赖固定的 `OUTBOUND_PORT_MIN..MAX` 临时端口段，也无需修改宿主机 `net.ipv4.ip_local_port_range`：
 
-* **双银行双栈服务端口位图（`map_service_ports`）**：Loader / CLI 在规则剪枝后自动生成 4 槽位 16 KiB 位图（槽 `0..1` 为 UDP 银行 0/1，槽 `2..3` 为 TCP 银行 0/1），随 `map_policy` generation 原子切换。显式允许入站的服务端口、无源限制的宽泛 ALLOW、以及缺少兜底 DROP（默认 PASS）的地址族均保守排除；带 `src_ip`/`src_ip6` 限定的管理员白名单不污染全端口位图。
-* **出站 TCP**：Fast Path A 对纯 SYN 零查表短路，对已开放的 TCP 服务端口通过 `map_service_ports` 短路；其余全端口查询内核 socket（`SYN_SENT` / `ESTABLISHED` / `TIME_WAIT` 等）。Stage 5 仅对无 `ACK` 标志的报文检查 `TCP_JUNK_PORTS`（避免高位出站回包误杀），并拦截 `< 1024`（53 除外）的 `SYN+ACK`；非特权端口的 `SYN+ACK` 在 Fast Path A 由内核 socket 精确校验。无 socket 的未命中结果通过 `l4_meta` 传给 Stage 7.5B 避免重复 `bpf_skc_lookup_tcp()`。
-* **未连接出站 UDP（`[unconn]`）**：由 `cgroup_skb/egress`（`xdpfw_udp_tx`，挂载并 pin 于 `/sys/fs/cgroup`）记录 `BPF_TCP_CLOSE` 精确四元组至共享 LRU `map_outbound_udp_peer`（容量随 `MEM_TIER` 分档，默认 TTL `30s`、半 TTL 惰性续期，跳过回环与组播/广播地址），有意不授予 IP 护盾。由于 XDP RX 侧对 TCP 与 UDP 统一执行当前银行的 `map_service_ports[gen & 1]` 校验，无关的 CLI 改规则或热重载不会导致活跃 UDP/QUIC 流瞬间失效，同时新开放的 UDP 服务端口会立即生效排除。XDP RX 侧命中后由 `handle_outbound_udp_unconn()` 可选复用 `map_flow_stats`/`map_flow6_stats` 检查 `OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS/BPS`（默认 `10k PPS / 100 Mbps`，全 `0` 关闭），超限返回 `DROP_UDP_UNCONN_SOFT`（只丢不封）；未命中时同样复用已查过的 UDP socket 状态避免重复 `bpf_sk_lookup_udp()`。
-* **降级与边界**：无 cgroup v2 时 `map_udp_egress_active` 保持 `0`，自动关闭未连接 UDP 旁路并回落至普通规则。NAT 改写四元组、非 host netns 容器或无 cgroup 归属的纯内核态发包不建立记录；socket 关闭后 30s TTL 内同地址同端口重绑属于已知时间窗口边界。
+* **双银行双栈服务端口位图（`map_service_ports`）**：Loader / CLI 按剪枝后各地址族的可达规则生成 4 张 16 KiB 位图（槽 `0..1` 为 UDP 银行 0/1，槽 `2..3` 为 TCP 银行 0/1），随 `map_policy` generation 原子切换。显式允许入站的服务端口、无源限制的宽泛 ALLOW、以及缺少兜底 DROP（默认 PASS）的协议与地址族组合均保守排除；仅限定 `src_ip`/`src_ip6`、未指定目的端口的管理员白名单不会排除全部端口。
+* **出站 TCP**：Fast Path A 对纯 SYN 零查表短路，对 TCP 服务端口（`SYN+ACK` 除外）跳过 socket 查询；其余全端口查询内核 socket（`SYN_SENT` / `ESTABLISHED` / `TIME_WAIT` 等）。Stage 5 仅对无 `ACK` 标志的报文检查 `TCP_JUNK_PORTS`（避免高位出站回包误杀），并拦截 `< 1024`（53 除外）的 `SYN+ACK`；通过前置检查的 `SYN+ACK` 在 Fast Path A 由内核 socket 精确校验。无 socket 的未命中结果通过 `l4_meta` 传给 Stage 7.5B 避免重复 `bpf_skc_lookup_tcp()`。
+* **未连接出站 UDP（`[unconn]`）**：由 `cgroup_skb/egress`（`xdpfw_udp_tx`，挂载于 `/sys/fs/cgroup`，Link 在 bpffs 中按实例 pin）记录 `BPF_TCP_CLOSE` 精确四元组至共享 LRU `map_outbound_udp_peer`（容量随 `MEM_TIER` 分档，默认 TTL `30s`、半 TTL 惰性续期，跳过回环与组播/广播地址），有意不授予 IP 护盾。由于 XDP RX 侧按当前 UDP 银行 `map_service_ports[gen & 1]` 校验，无关的 CLI 改规则或热重载不会导致活跃 UDP/QUIC 流瞬间失效，同时新开放的 UDP 服务端口会立即生效排除。XDP RX 侧命中后由 `handle_outbound_udp_unconn()` 可选复用 `map_flow_stats`/`map_flow6_stats` 检查 `OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS/BPS`（默认 `10k PPS / 100 Mbps`，全 `0` 关闭），超限返回 `DROP_UDP_UNCONN_SOFT`（只丢不封）；未命中时同样复用已查过的 UDP socket 状态避免重复 `bpf_sk_lookup_udp()`。
+* **降级与边界**：无 cgroup v2 时 `map_udp_egress_active` 保持 `0`，自动关闭未连接 UDP 旁路并回落至普通规则。NAT 改写四元组或容器使用独立 netns 时，TX 记录与 RX 回包可能不匹配；未经过该挂载点的发包不建立记录；socket 关闭后 30s TTL 内同地址同端口重绑属于已知时间窗口边界。
 
 ## 封禁生命周期、异常积分与统计口径
 

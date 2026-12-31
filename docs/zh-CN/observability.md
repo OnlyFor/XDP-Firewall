@@ -79,9 +79,11 @@
 
 | 工具 | 采集机制 | 核心指标 | 适用场景 |
 |---|---|---|---|
-| **`xdpfw-cpu`**（`sudo make check-cpu`） | 临时开启 `kernel.bpf_stats_enabled` + 可选独立 PMU 窗口 | XDP / `sockops` / 守护进程 CPU 占比、BPF Map 内存水位、挂载模式（`driver`/`skb`）及 NNLS 路径估算 | 日常资源体检、内存档位评估、整体 CPU 占用排查 |
+| **`xdpfw-cpu`**（`sudo make check-cpu`） | 临时开启 `kernel.bpf_stats_enabled` + 可选独立 PMU 窗口 | XDP / `xdpfw_sockops` / `xdpfw_udp_tx` / 守护进程 CPU 占比、BPF Map 内存水位、挂载模式（`driver`/`skb`）及 NNLS 路径估算 | 日常资源体检、内存档位评估、整体 CPU 占用排查 |
 | **`xdpfw-trace`**（`sudo xdpfw-trace [OPTIONS] [SECONDS]`） | 动态挂载临时 `fentry`/`fexit` 探针（`xdp_trace.o` 或 `xdp_capture.o`）到运行中的 `xdp_prog_main`，读取 `bpf_ktime_get_ns()` 与 Per-CPU `stats->last_reason` | **精确**的 4 路径及逐原因耗时（`Avg`、`Min`、`Max`、log2 直方图 `P50`/`P95`/`P99`、`Share` 与单核 CPU 占比）、可选分核统计（`--per-cpu`）、ASCII 延迟直方图（`--hist`）及按原因过滤的实时报头抓包（`--drops` / `--reason`） | 定位慢路径热点、检查多核均衡、识别双峰延迟、透视 `tcpdump` 抓不到的 `XDP_DROP` 报文 |
 | **`xdpfw-report`**（`xdpfw-report [OPTIONS] [FILES...]`） | 纯离线 Python 标准库脚本，直接读取 `/var/lib/xdpfw-state/*/stats.log`，不依赖运行中的防火墙 | 最近 24 小时或 7 天的放行/丢弃包数与 GiB、双栈汇总与覆盖窗口数、`Background`/`Other` 丢包构成与独立峰值归因、`Allowed`/`Passed`/`Unclassified` 明细、独立 `top_allow`/`top_drop` 排行、水位快照及封禁异常增量 | 复盘每日/每周攻击趋势与历史归档账本 |
+
+`xdpfw-cpu` 能唯一确定对应 Map 时，`UDP peer RX` 显示未连接 UDP 旁路开关，`Service bits` 按 IPv4/IPv6 列出当前策略排除的 TCP、UDP 端口数。某项为 `65536` 表示全端口排除，可检查宽泛 ALLOW 和兜底 DROP。
 
 ### `xdpfw-trace` 参数与行为说明
 
@@ -207,7 +209,7 @@ Recorded rule hits (partial, generation and slot may repeat after restart)
 
 ## 完整 XDP 原因码字典
 
-所有原因显示名与 [`src/common/reasons.h`](../../src/common/reasons.h) 中的 `XDP_REASON_TABLE` 1:1 对应；计数为 0 的项在 `[STATS]` 中自动省略。
+所有原因显示名与 [`src/common/reasons.h`](../../src/common/reasons.h) 中的 `XDP_REASON_TABLE` 1:1 对应；计数为 0 的项在 `[STATS]` 中自动省略。同一张表还定义了 `xdpfw-trace` 与 `xdpfw-cpu` 的路径分类，以及 `xdpfw-report` 的背景丢包范围。构建时会将分类嵌入两个脚本，安装后无需源码。
 
 ### `ALLOW` 层（`STAT_CAT_ALLOW`）
 
@@ -299,7 +301,7 @@ Recorded rule hits (partial, generation and slot may repeat after restart)
 | `QUIC_INVALID` | 未通过 Stage 6 `QUIC_UDP_PORTS` QUIC v1/v2 粗筛（记 `+3` 异常分；仅属 QUIC）。 |
 | `QUIC_GLOBAL_RL` / `QUIC_IP_SOFT` / `QUIC_IP_RL` | 保留历史 `QUIC_*` 命名的共用 UDP 握手限速统计：**QUIC Initial**（`>=1200 B`）或 **WireGuard Type 1**（`148 B`）触发与 TCP SYN 共享的单源握手限速，或触发共用的 UDP 握手全局预算（`QUIC_INITIAL_GLOBAL_MAX_PPS`，默认 `500 PPS`）。 |
 | `WG_INVALID` | 未通过 Stage 6 `WG_UDP_PORTS` WireGuard 粗筛（记 `+3` 异常分；仅属 WireGuard）。 |
-| `UDP_UNCONN_SOFT` | 未连接出站 UDP 单流超出可选软上限（默认 `10k PPS / 100 Mbps`，只丢不封）。 |
+| `UDP_UNCONN_SOFT` | 未连接出站 UDP 单流超出可选软上限（默认 `10k PPS / 100 Mbps`，只丢不封，计入 Slow Path）。 |
 
 ### `FILTER` 层（Stage 7）
 

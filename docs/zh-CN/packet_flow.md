@@ -312,11 +312,11 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 
 [Fast Path A] (#ifdef ENABLE_OUTBOUND_BYPASS)
 ├── outbound_match = is_local_outbound_flow()
-│     ├── TCP: 纯 SYN 或 is_service_port(1, v6, dport) ──► NONE（0 次查表）
-│     ├── UDP: is_service_port(0, v6, dport) ──► NONE（0 次查表）
+│     ├── TCP: 纯 SYN 或 (!SYNACK && is_service_port(1, v6, dport)) ──► NONE（0 次 socket 查询）
+│     ├── UDP: is_service_port(0, v6, dport) ──► NONE（0 次 socket 查询）
 │     └── lookup_outbound_sk4/6() ──► lookup_outbound_sk():
 │           ├── !sk ──► OUTBOUND_MATCH_NO_SOCK（经 l4_meta 传给 Stage 7.5B 复用）
-│           ├── UDP: ESTABLISHED ──► MATCH_UDP, CLOSE + 有效四元组 ──► MATCH_UDP_UNCONN, else UDP_UNCONN_MISS
+│           ├── UDP: ESTABLISHED ──► MATCH_UDP, CLOSE ──► 外层检查 TX 四元组 ──► MATCH_UDP_UNCONN / UDP_UNCONN_MISS
 │           └── TCP: SYN_SENT ──► SYNACK ? TCP_NEW : MATCH_TCP, ESTABLISHED+SYNACK ──► TCP_SYN_ACK_ESTABLISHED,
 │                    ESTABLISHED/FIN_WAIT*/CLOSE_WAIT/CLOSING/LAST_ACK/TIME_WAIT ──► MATCH_TCP, else NONE
 │
@@ -336,7 +336,7 @@ Stage 4–6（TCP、UDP、ICMP、ICMPv6）在此汇合；开启 `ENABLE_FILTERS`
 
 [prog.c](../../src/xdp/prog.c) · [outbound.h](../../src/xdp/utils/outbound.h) · [stage7.h](../../src/xdp/utils/stage7.h)
 
-`ENABLE_OUTBOUND_UDP_UNCONN` 通过 `cgroup_skb/egress`（`xdpfw_udp_tx`）记录未连接 UDP 的精确四元组（排除 `map_service_ports[gen & 1]` 服务端口，半 TTL 惰性续期）。XDP RX 侧先经 `map_service_ports[gen & 1]` 短路已开放的 UDP 服务端口，对其余全端口查询 socket：命中 `BPF_TCP_CLOSE` 且 `map_udp_egress_active == 1`、`map_outbound_udp_peer` 四元组未过期时进入 `handle_outbound_udp_unconn()`，可选复用 `map_flow_stats*` 做单流软限速（超限 `DROP_UDP_UNCONN_SOFT`，只丢不封），且绝不签发 IP 护盾；未命中时记录 `sock_state` 到 `l4_meta` 供 Stage 7.5B 复用，避免重复查询 socket。
+`ENABLE_OUTBOUND_UDP_UNCONN` 通过 `cgroup_skb/egress`（`xdpfw_udp_tx`）记录未连接 UDP 的精确四元组（排除 `map_service_ports[gen & 1]` 服务端口，半 TTL 惰性续期）。XDP RX 侧先经 `map_service_ports[gen & 1]` 短路已开放的 UDP 服务端口，对其余全端口查询 socket：命中 `BPF_TCP_CLOSE` 且 `map_udp_egress_active == 1`、`map_outbound_udp_peer` 四元组未过期时进入 `handle_outbound_udp_unconn()`，可选复用 `map_flow_stats*` 做单流软限速（超限 `DROP_UDP_UNCONN_SOFT`，只丢不封），且绝不签发 IP 护盾；未命中时继续普通入站处理，Stage 7.5B 可复用 `l4_meta` 中已有的 socket 查询结果。
 
 ```text
 [TX: cgroup_skb/egress] xdpfw_udp_tx()
