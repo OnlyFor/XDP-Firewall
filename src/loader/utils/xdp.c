@@ -712,12 +712,94 @@ static int compile_filter(filter_rule_cfg_t *filter_cfg, int config_idx, filter_
     return 0;
 }
 
-int stage_filters(int map_filters, int map_policy, config__t *cfg, int prune_dead, filter_update_t *update)
+void build_udp_service_ports(const filter_t *rules, u32 count, udp_service_ports_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    int has_catchall_drop[2] = {0, 0};
+
+    for (u32 i = 0; i < count; i++)
+    {
+        const filter_t *r = &rules[i];
+        if (!r->set || !r->enabled) continue;
+        if (r->tcp.enabled || r->icmp.enabled) continue;
+
+        int fam[2] = {1, 1};
+#ifndef ENABLE_IPV6
+        fam[1] = 0;
+#else
+#ifdef ALLOW_SINGLE_IP_V4_V6
+        if (r->ip_version == 4) fam[1] = 0;
+        else if (r->ip_version == 6) fam[0] = 0;
+#endif
+#endif
+
+        if (r->action == 0)
+        {
+            int common_uncond = !r->ip.do_min_ttl && !r->ip.do_max_ttl &&
+                                !r->ip.do_min_len && !r->ip.do_max_len && !r->ip.do_tos;
+#ifdef ENABLE_RL_IP
+            common_uncond = common_uncond && !r->do_ip_pps && !r->do_ip_bps;
+#endif
+#ifdef ENABLE_RL_FLOW
+            common_uncond = common_uncond && !r->do_flow_pps && !r->do_flow_bps;
+#endif
+            int udp_all = !r->udp.enabled ||
+                          (!r->udp.do_sport_min && !r->udp.do_sport_max &&
+                           (!r->udp.do_dport_min || r->udp.dport_min == 0) &&
+                           (!r->udp.do_dport_max || r->udp.dport_max == 65535));
+            if (common_uncond && udp_all)
+            {
+                if (fam[0] && !r->ip.do_src_ip && !r->ip.do_dst_ip)
+                    has_catchall_drop[0] = 1;
+#ifdef ENABLE_IPV6
+                if (fam[1] && !r->ip.do_src_ip6 && !r->ip.do_dst_ip6)
+                    has_catchall_drop[1] = 1;
+#endif
+            }
+            continue;
+        }
+
+        // ALLOW rule applicable to UDP (either explicit UDP or protocol-agnostic L4).
+        int wide_ports = !r->udp.enabled || (!r->udp.do_dport_min && !r->udp.do_dport_max);
+        u32 lo = (r->udp.enabled && r->udp.do_dport_min) ? r->udp.dport_min : 0;
+        u32 hi = (r->udp.enabled && r->udp.do_dport_max) ? r->udp.dport_max : 65535;
+        if (lo > hi) continue;
+
+        for (int f = 0; f < 2; f++)
+        {
+            if (!fam[f] || has_catchall_drop[f]) continue;
+            if (wide_ports || (lo == 0 && hi == 65535))
+            {
+                memset(out->word[f], 0xFF, sizeof(out->word[f]));
+            }
+            else
+            {
+                for (u32 p = lo; p <= hi; p++)
+                    out->word[f][p >> 6] |= (1ULL << (p & 63));
+            }
+        }
+    }
+
+    // Without a catch-all UDP DROP in a family, default PASS accepts unsolicited
+    // UDP on any port; conservatively exclude all ports in that family from TX bypass.
+    for (int f = 0; f < 2; f++)
+    {
+#ifndef ENABLE_IPV6
+        if (f) break;
+#endif
+        if (!has_catchall_drop[f])
+            memset(out->word[f], 0xFF, sizeof(out->word[f]));
+    }
+}
+
+int stage_filters_ex(int map_filters, int map_policy, int map_udp_svc, config__t *cfg, int prune_dead, filter_update_t *update)
 {
     u32 zero = 0, generation;
     if (bpf_map_lookup_elem(map_policy, &zero, &generation) != 0) return -1;
     *update = (filter_update_t){.generation = generation};
     filter_t *next = calloc(MAX_FILTERS, sizeof(*next));
+    udp_service_ports_t *svc = NULL;
+    udp_service_ports_t *live_svc = NULL;
     if (!next) return -1;
     int ret = -1;
     u32 count = 0;
@@ -747,8 +829,19 @@ int stage_filters(int map_filters, int map_policy, config__t *cfg, int prune_dea
         }
         count = kept;
     }
+    u32 rule_count = count;
     if (count < MAX_FILTERS) memset(&next[count++], 0, sizeof(*next));
-    u32 active = (generation & 1) * MAX_FILTERS;
+
+    if (map_udp_svc >= 0)
+    {
+        svc = calloc(1, sizeof(*svc));
+        live_svc = calloc(1, sizeof(*live_svc));
+        if (!svc || !live_svc) goto done;
+        build_udp_service_ports(next, rule_count, svc);
+    }
+
+    u32 active_bank = generation & 1;
+    u32 active = active_bank * MAX_FILTERS;
     for (u32 i = 0; i < count; i++)
     {
         filter_t live;
@@ -756,21 +849,38 @@ int stage_filters(int map_filters, int map_policy, config__t *cfg, int prune_dea
         if (bpf_map_lookup_elem(map_filters, &slot, &live) != 0) goto done;
         if (memcmp(&live, &next[i], sizeof(live)) != 0) goto stage;
     }
+    if (map_udp_svc >= 0)
+    {
+        if (bpf_map_lookup_elem(map_udp_svc, &active_bank, live_svc) != 0) goto done;
+        if (memcmp(live_svc, svc, sizeof(*svc)) != 0) goto stage;
+    }
     ret = 0; // Log, stats and other unrelated edits must not evict healthy caches.
     goto done;
 
 stage:
     generation++;
+    u32 next_bank = generation & 1;
     for (u32 i = 0; i < count; i++)
     {
-        u32 slot = (generation & 1) * MAX_FILTERS + i;
+        u32 slot = next_bank * MAX_FILTERS + i;
         if (bpf_map_update_elem(map_filters, &slot, &next[i], BPF_ANY) != 0) goto done;
+    }
+    if (map_udp_svc >= 0)
+    {
+        if (bpf_map_update_elem(map_udp_svc, &next_bank, svc, BPF_ANY) != 0) goto done;
     }
     update->changed = 1;
     ret = 0;
 done:
+    free(live_svc);
+    free(svc);
     free(next);
     return ret;
+}
+
+int stage_filters(int map_filters, int map_policy, config__t *cfg, int prune_dead, filter_update_t *update)
+{
+    return stage_filters_ex(map_filters, map_policy, -1, cfg, prune_dead, update);
 }
 
 int clear_filter_stats_bank(int map_filter_stats, u32 next_generation)
@@ -893,6 +1003,7 @@ int publish_cli_filters_impl(const char *cfg_file, int save, config__t *cfg,
 
     int filters = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_filters");
     int policy = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_policy");
+    int udp_svc = -1;
     int trusted[2] = {-1, -1};
     trust_update_t trust = {0};
     filter_update_t update;
@@ -902,6 +1013,15 @@ int publish_cli_filters_impl(const char *cfg_file, int save, config__t *cfg,
         fprintf(stderr, "Failed to open pinned filter table or policy selector.\n");
         goto out;
     }
+#if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
+    errno = 0;
+    udp_svc = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_udp_service_ports");
+    if (udp_svc < 0 && errno && errno != ENOENT)
+    {
+        fprintf(stderr, "Failed to open pinned map_udp_service_ports: %s.\n", strerror(errno));
+        goto out;
+    }
+#endif
     for (int v6 = 0; v6 < 2; v6++)
     {
 #ifndef ENABLE_IPV6
@@ -915,7 +1035,7 @@ int publish_cli_filters_impl(const char *cfg_file, int save, config__t *cfg,
             goto out;
         }
     }
-    if (stage_filters(filters, policy, cfg, 1, &update))
+    if (stage_filters_ex(filters, policy, udp_svc, cfg, 1, &update))
     {
         fprintf(stderr, "Failed to stage the new filter table.\n");
         goto out;
@@ -973,6 +1093,7 @@ out:
     else if (!update.changed) printf("Live filters unchanged (generation %u).\n", update.generation);
     for (int i = 0; i < 2; i++)
         if (trusted[i] >= 0) close(trusted[i]);
+    if (udp_svc >= 0) close(udp_svc);
     if (filters >= 0) close(filters);
     if (policy >= 0) close(policy);
     return ret;
@@ -1052,11 +1173,15 @@ int get_map_fd_pin_capacity(const char *pin_dir, const char *map_name, u32 *capa
         u32 value = IS_PEER_PIN(map_name, abuse) ? sizeof(abuse_state_t) : sizeof(port_scan_state_t);
         if (info.type != BPF_MAP_TYPE_LRU_HASH || info.key_size != key || info.value_size != value) goto invalid;
     }
-    else if (IS_PEER_PIN(map_name, udp_unconn_ip_stats))
+    else if (!strcmp(map_name, "map_udp_service_ports"))
     {
-        u32 key = !strcmp(map_name, PEER_PIN(udp_unconn_ip_stats, 1)) ? sizeof(u128) : sizeof(u32);
-        if ((info.type != BPF_MAP_TYPE_LRU_HASH && info.type != BPF_MAP_TYPE_LRU_PERCPU_HASH) ||
-            info.key_size != key || info.value_size != sizeof(udp_unconn_stats_t)) goto invalid;
+        if (info.type != BPF_MAP_TYPE_ARRAY || info.key_size != sizeof(u32) ||
+            info.value_size != sizeof(udp_service_ports_t) || info.max_entries != 2) goto invalid;
+    }
+    else if (!strcmp(map_name, "map_outbound_udp_peer"))
+    {
+        if (info.type != BPF_MAP_TYPE_LRU_HASH || info.key_size != sizeof(outbound_udp_key_t) ||
+            info.value_size != sizeof(outbound_udp_val_t)) goto invalid;
     }
     else if (!strcmp(map_name, PEER_PIN(range_drop, 0)))
     {
@@ -1248,7 +1373,7 @@ static int revoke_peer_grants(const peer_maps_t *m, const void *ip, int revoke_u
     return failed ? -1 : 0;
 }
 
-#if defined(ENABLE_UDP_UNCONN_CONFIRM) || defined(ENABLE_ABUSE_STRIKES) || defined(ENABLE_PORT_SCAN_STRIKES)
+#if defined(ENABLE_ABUSE_STRIKES) || defined(ENABLE_PORT_SCAN_STRIKES)
 // History pins may be absent on older loaders. Try each independently
 // while the guard and ban still hold, without blocking emergency removal.
 static void reset_peer_history(const char *name, const void *ip, const char *op)
@@ -1260,10 +1385,6 @@ static void reset_peer_history(const char *name, const void *ip, const char *op)
 }
 static void reset_peer_histories(const peer_maps_t *m, const void *ip, const char *op)
 {
-#ifdef ENABLE_UDP_UNCONN_CONFIRM
-    reset_peer_history(PEER_PIN(udp_unconn_ip_stats, m->v6), ip, op);
-#endif
-#if defined(ENABLE_ABUSE_STRIKES) || defined(ENABLE_PORT_SCAN_STRIKES)
     ipv6_track_key_t tkey6 = 0;
     const void *tkey = ip;
     if (m->v6)
@@ -1278,7 +1399,6 @@ static void reset_peer_histories(const peer_maps_t *m, const void *ip, const cha
 #endif
 #ifdef ENABLE_PORT_SCAN_STRIKES
     reset_peer_history(PEER_PIN(port_scan, m->v6), tkey, op);
-#endif
 #endif
 }
 #endif
@@ -1298,7 +1418,7 @@ int clear_manual_block(const peer_maps_t *m, const void *ip)
         u64 now = get_boot_nano_time();
         if (now && (!ban_in_force(until, now) || !revoke_peer_grants(m, ip, 1, 0)))
         {
-#if defined(ENABLE_UDP_UNCONN_CONFIRM) || defined(ENABLE_ABUSE_STRIKES) || defined(ENABLE_PORT_SCAN_STRIKES)
+#if defined(ENABLE_ABUSE_STRIKES) || defined(ENABLE_PORT_SCAN_STRIKES)
             reset_peer_histories(m, ip, "unblock");
 #endif
             ret = delete_matching_block(m->block, ip, until);
@@ -1440,7 +1560,7 @@ int set_manual_block(const peer_maps_t *m, const void *ip, u64 seconds)
         if (!ret) ret = bpf_map_update_elem(m->block, ip, &until, BPF_ANY);
         int saved = errno;
         int revoked = !ret ? revoke_peer_grants(m, ip, 1, 1) : 0;
-#if defined(ENABLE_UDP_UNCONN_CONFIRM) || defined(ENABLE_ABUSE_STRIKES) || defined(ENABLE_PORT_SCAN_STRIKES)
+#if defined(ENABLE_ABUSE_STRIKES) || defined(ENABLE_PORT_SCAN_STRIKES)
         if (!ret) reset_peer_histories(m, ip, "ban");
 #endif
         if (bpf_map_delete_elem(m->guard, ip))

@@ -48,6 +48,8 @@ typedef struct
     int changed;
     u8 live[MAX_FILTERS]; // Original config indices, valid after staging with pruning.
 } filter_update_t;
+void build_udp_service_ports(const filter_t *rules, u32 count, udp_service_ports_t *out);
+int stage_filters_ex(int filters, int policy, int udp_svc, config__t *cfg, int prune_dead, filter_update_t *update);
 int stage_filters(int filters, int policy, config__t *cfg, int prune_dead, filter_update_t *update);
 int clear_filter_stats_bank(int map_filter_stats, u32 next_generation);
 int commit_filters(int policy, const filter_update_t *update);

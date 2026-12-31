@@ -17,7 +17,7 @@
 static const char *const pins[] = {
     "map_stats", PEER_PINS(ban_guard), PEER_PINS(block), PEER_PINS(allow),
     PEER_PINS(allow_ip), PEER_PINS(range_drop), "map_filter_log",
-    PEER_PINS(udp_id), PEER_PINS(udp_unconn_ip_stats), PEER_PINS(abuse),
+    PEER_PINS(udp_id), "map_udp_service_ports", "map_outbound_udp_peer", PEER_PINS(abuse),
     PEER_PINS(port_scan), PEER_PINS(trusted_ip), "map_filters", "map_filter_stats", "map_policy"
 };
 #define PIN_COUNT (sizeof(pins) / sizeof(*pins))
@@ -54,23 +54,13 @@ void clear_service(void)
         (void)unlink(path);
 }
 
-// The CLI reads one shared UDP admission record per source. The independent
-// unconnected rate pin is delete-only and may hold per-CPU values.
+// The CLI reads one shared UDP admission record per source.
 static struct bpf_map *pin_source(struct bpf_object *obj, const char *name)
 {
 #ifdef ENABLE_ALLOW_CACHE
     if (!strcmp(name, PEER_PIN(udp_id, 0))) name = UDP_ADMISSION_MAP4;
     if (!strcmp(name, PEER_PIN(udp_id, 1))) name = UDP_ADMISSION_MAP6;
 #endif
-    // Only the two-window CLI needs these pins. Deleting a key resets all CPUs.
-    if (IS_PEER_PIN(name, udp_unconn_ip_stats))
-    {
-#ifdef ENABLE_UDP_UNCONN_CONFIRM
-        if (!strcmp(name, PEER_PIN(udp_unconn_ip_stats, 1))) name = "map_udp_unconn_ip6_stats";
-#else
-        return NULL;
-#endif
-    }
     return bpf_object__find_map_by_name(obj, name);
 }
 
@@ -157,7 +147,7 @@ static int unpin_owned(const u32 *ids, u32 count)
     return failed;
 }
 
-static int unpin_owned_sockops_link(const char *path, const u32 *ids, u32 count)
+static int unpin_owned_cgroup_link(const char *path, const char *prog_name, const u32 *ids, u32 count)
 {
     int fd = bpf_obj_get(path);
     if (fd < 0) return errno == ENOENT ? 0 : 1;
@@ -174,8 +164,7 @@ static int unpin_owned_sockops_link(const char *path, const u32 *ids, u32 count)
     err = bpf_obj_get_info_by_fd(pfd, &pinfo, &plen);
     close(pfd);
     if (err || pinfo.nr_map_ids > sizeof(map_ids) / sizeof(*map_ids)) return 1;
-    _Static_assert(sizeof("xdpfw_sockops") <= BPF_OBJ_NAME_LEN, "sockops program name must not truncate");
-    if (strcmp(pinfo.name, "xdpfw_sockops")) return 0;
+    if (strcmp(pinfo.name, prog_name)) return 0;
     for (u32 i = 0; i < pinfo.nr_map_ids; i++)
     {
         if (!contains_id(ids, count, map_ids[i])) continue;
@@ -281,10 +270,14 @@ static int finish_service_cleanup(const char *path, const struct service_state *
             err = 1;
         }
         char link_path[PATH_MAX];
+        _Static_assert(sizeof("xdpfw_sockops") <= BPF_OBJ_NAME_LEN, "sockops program name must not truncate");
+        _Static_assert(sizeof("xdpfw_udp_tx") <= BPF_OBJ_NAME_LEN, "udp tx program name must not truncate");
         if (format_sockops_pin(link_path, state->stats_id)) err = 1;
-        else err |= unpin_owned_sockops_link(link_path, state->pin_ids, state->pin_count);
+        else err |= unpin_owned_cgroup_link(link_path, "xdpfw_sockops", state->pin_ids, state->pin_count);
         // Older loaders used one shared path. Verify map ownership there too.
-        err |= unpin_owned_sockops_link(SOCKOPS_LINK_PIN, state->pin_ids, state->pin_count);
+        err |= unpin_owned_cgroup_link(SOCKOPS_LINK_PIN, "xdpfw_sockops", state->pin_ids, state->pin_count);
+        if (format_udp_egress_pin(link_path, state->stats_id)) err = 1;
+        else err |= unpin_owned_cgroup_link(link_path, "xdpfw_udp_tx", state->pin_ids, state->pin_count);
         err |= unpin_owned(state->pin_ids, state->pin_count);
         if (!err && unlink(path) && errno != ENOENT) err = 1;
     }

@@ -8,10 +8,20 @@
 #define SOCKOPS_LINK_PIN XDP_MAP_PIN_DIR "/sockops_link"
 #endif
 
+#ifndef UDP_EGRESS_LINK_PIN
+#define UDP_EGRESS_LINK_PIN XDP_MAP_PIN_DIR "/udp_egress_link"
+#endif
+
 // Each loader has a distinct stats map, even with CLI map pinning disabled.
 static inline int format_sockops_pin(char path[PATH_MAX], u32 stats_id)
 {
     int n = snprintf(path, PATH_MAX, "%s_%u", SOCKOPS_LINK_PIN, stats_id);
+    return stats_id && n > 0 && n < PATH_MAX ? 0 : -1;
+}
+
+static inline int format_udp_egress_pin(char path[PATH_MAX], u32 stats_id)
+{
+    int n = snprintf(path, PATH_MAX, "%s_%u", UDP_EGRESS_LINK_PIN, stats_id);
     return stats_id && n > 0 && n < PATH_MAX ? 0 : -1;
 }
 

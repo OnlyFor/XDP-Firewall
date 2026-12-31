@@ -459,7 +459,7 @@ rollback:
 
 typedef struct
 {
-    int stats, filter_stats, filters, policy, ranges, ranges6, abuse_cfg;
+    int stats, filter_stats, filters, policy, udp_svc, ranges, ranges6, abuse_cfg;
     int abuse[2];
     int trusted[2];
     int block[2], guard[2];
@@ -515,6 +515,7 @@ static int prepare_policy(struct xdp_program *prog, policy_maps_t *m, const conf
     if (m->stats < 0) return -1;
     m->filter_stats = -1;
     m->policy = -1;
+    m->udp_svc = -1;
     m->trusted[0] = -1;
     m->trusted[1] = -1;
 #ifdef ENABLE_FILTERS
@@ -523,6 +524,10 @@ static int prepare_policy(struct xdp_program *prog, policy_maps_t *m, const conf
     m->filter_stats = prepare_map(prog, "map_filter_stats", BPF_MAP_TYPE_PERCPU_ARRAY, sizeof(u32), sizeof(filter_stats_t), 2 * MAX_FILTERS);
     m->trusted[0] = prepare_map(prog, PEER_PIN(trusted_ip, 0), BPF_MAP_TYPE_LPM_TRIE, sizeof(lpm_trie_key_t), sizeof(u8), MAX_FILTERS);
     if (m->filters < 0 || m->policy < 0 || m->filter_stats < 0 || m->trusted[0] < 0) return -1;
+#if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
+    m->udp_svc = prepare_map(prog, "map_udp_service_ports", BPF_MAP_TYPE_ARRAY, sizeof(u32), sizeof(udp_service_ports_t), 2);
+    if (m->udp_svc < 0) return -1;
+#endif
 #ifdef ENABLE_IPV6
     m->trusted[1] = prepare_map(prog, PEER_PIN(trusted_ip, 1), BPF_MAP_TYPE_LPM_TRIE, sizeof(lpm_trie_key6_t), sizeof(u8), MAX_FILTERS);
     if (m->trusted[1] < 0) return -1;
@@ -692,7 +697,7 @@ static enum reload_result apply_policy(policy_maps_t *m, config__t *next, config
             next->my_ips_cnt = old->my_ips_cnt;
             next->my_ip6s_cnt = old->my_ip6s_cnt;
         }
-        stage_rc = stage_filters(m->filters, m->policy, next, 1, &update);
+        stage_rc = stage_filters_ex(m->filters, m->policy, m->udp_svc, next, 1, &update);
         memcpy(next->interfaces, saved_ifs, sizeof(saved_ifs));
         next->interfaces_cnt = saved_cnt;
         if (frozen_ips)
@@ -705,7 +710,7 @@ static enum reload_result apply_policy(policy_maps_t *m, config__t *next, config
     }
     else
     {
-        stage_rc = stage_filters(m->filters, m->policy, next, 1, &update);
+        stage_rc = stage_filters_ex(m->filters, m->policy, m->udp_svc, next, 1, &update);
     }
     if (stage_rc) return RELOAD_REJECTED;
 #endif
@@ -890,20 +895,20 @@ static int preserve_startup_settings(config__t *live, config__t *candidate)
     return stale;
 }
 
-#ifdef ENABLE_SOCKOPS
-static int detach_sockops(struct bpf_link *link, int active_fd, int detached)
+#if defined(ENABLE_SOCKOPS) || (defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN))
+static int detach_cgroup_link(struct bpf_link *link, int active_fd, int detached, const char *label)
 {
     if (!link) return 0;
     u32 zero = 0;
     int failed = (active_fd >= 0) ? (bpf_map_update_elem(active_fd, &zero, &zero, BPF_ANY) != 0) : 0;
-    if (failed) perror("Cannot disable half-SYN scoring");
-    // A remaining XDP attachment must keep its refund callback while scoring is active.
+    if (failed) fprintf(stderr, "Cannot disable %s active flag: %s\n", label, strerror(errno));
+    // A remaining XDP attachment must keep its callback while active.
     if (detached || !failed)
     {
         int err = bpf_link__unpin(link);
         if (err && err != -ENOENT)
         {
-            fprintf(stderr, "Cannot unpin sock_ops link: %s\n", strerror(-err));
+            fprintf(stderr, "Cannot unpin %s link: %s\n", label, strerror(-err));
             failed = 1;
         }
     }
@@ -1194,15 +1199,16 @@ static int check_outbound_sysctls(config__t *cfg, int audit_mode, int *notices)
 }
 #endif
 
-#ifdef ENABLE_SOCKOPS
-static int probe_sockops_support(config__t *cfg, int audit_mode, int *notices)
+#if defined(ENABLE_SOCKOPS) || (defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN))
+static int probe_cgroup_prog_support(config__t *cfg, int audit_mode, int *notices,
+                                     enum bpf_prog_type prog_type, const char *label, const char *desc)
 {
     struct statfs cg_fs;
     int cg2 = (statfs("/sys/fs/cgroup", &cg_fs) == 0 && (unsigned long)cg_fs.f_type == CGROUP2_SUPER_MAGIC);
     int probed = 1;
     if (cg2 && (!audit_mode || geteuid() == 0))
     {
-        probed = libbpf_probe_bpf_prog_type(BPF_PROG_TYPE_SOCK_OPS, NULL);
+        probed = libbpf_probe_bpf_prog_type(prog_type, NULL);
     }
     if (cg2 && probed > 0)
     {
@@ -1210,18 +1216,15 @@ static int probe_sockops_support(config__t *cfg, int audit_mode, int *notices)
     }
 
     const char *reason = !cg2 ? "/sys/fs/cgroup is not cgroup2fs"
-                              : "kernel does not support BPF_PROG_TYPE_SOCK_OPS";
+                              : "kernel does not support required cgroup BPF program type";
     if (audit_mode)
     {
-        fprintf(stderr, "[INFO] [audit] %s; sock_ops features "
-                "(HALF_SYN refund, empty-close scoring, outbound shield warm-up) will run degraded.\n",
-                reason);
+        fprintf(stderr, "[INFO] [audit] %s; %s (%s) will run degraded.\n", reason, label, desc);
         if (notices) (*notices)++;
     }
     else
     {
-        log_msg(cfg, 0, 1, "[WARNING] %s; skipping sock_ops load (half-SYN, empty-conn, and outbound shield warm-up disabled).",
-                reason);
+        log_msg(cfg, 0, 1, "[WARNING] %s; skipping %s load (%s disabled).", reason, label, desc);
     }
     return 0;
 }
@@ -1360,7 +1363,12 @@ int main(int argc, char *argv[])
         audit_outbound_listeners(&warnings);
 #endif
 #ifdef ENABLE_SOCKOPS
-        probe_sockops_support(&cfg, 1, &notices);
+        probe_cgroup_prog_support(&cfg, 1, &notices, BPF_PROG_TYPE_SOCK_OPS, "sock_ops",
+                                  "HALF_SYN refund, empty-close scoring, outbound shield warm-up");
+#endif
+#if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
+        probe_cgroup_prog_support(&cfg, 1, &notices, BPF_PROG_TYPE_CGROUP_SKB, "udp_egress",
+                                  "unconnected outbound UDP 4-tuple bypass");
 #endif
         if (access(XDP_OBJ_PATH, R_OK) != 0)
         {
@@ -1502,13 +1510,32 @@ int main(int argc, char *argv[])
         struct bpf_program *sockops_prog = bpf_object__find_program_by_name(get_bpf_obj(prog), "xdpfw_sockops");
         if (sockops_prog)
         {
-            if (probe_sockops_support(&cfg, 0, NULL))
+            if (probe_cgroup_prog_support(&cfg, 0, NULL, BPF_PROG_TYPE_SOCK_OPS, "sock_ops",
+                                          "half-SYN, empty-conn, and outbound shield warm-up"))
             {
                 sockops_cg2_ok = 1;
             }
             else
             {
                 bpf_program__set_autoload(sockops_prog, false);
+            }
+        }
+    }
+#endif
+#if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
+    int udp_tx_cg2_ok = 0;
+    {
+        struct bpf_program *udp_tx_prog = bpf_object__find_program_by_name(get_bpf_obj(prog), "xdpfw_udp_tx");
+        if (udp_tx_prog)
+        {
+            if (probe_cgroup_prog_support(&cfg, 0, NULL, BPF_PROG_TYPE_CGROUP_SKB, "udp_egress",
+                                          "unconnected outbound UDP 4-tuple bypass"))
+            {
+                udp_tx_cg2_ok = 1;
+            }
+            else
+            {
+                bpf_program__set_autoload(udp_tx_prog, false);
             }
         }
     }
@@ -1659,6 +1686,70 @@ int main(int argc, char *argv[])
     }
 #endif
 
+#if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
+    struct bpf_link *udp_tx_link = NULL;
+    int udp_tx_active_fd = -1;
+    if (!init_err && udp_tx_cg2_ok)
+    {
+        struct bpf_program *udp_tx_prog = bpf_object__find_program_by_name(obj, "xdpfw_udp_tx");
+        if (udp_tx_prog)
+        {
+            int cg_fd = open("/sys/fs/cgroup", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+            if (cg_fd < 0)
+            {
+                log_msg(&cfg, 0, 1, "[WARNING] Cannot open /sys/fs/cgroup (%s); unconnected UDP outbound bypass disabled.", strerror(errno));
+            }
+            else
+            {
+                struct bpf_link *link = bpf_program__attach_cgroup(udp_tx_prog, cg_fd);
+                int attach_err = libbpf_get_error(link);
+                close(cg_fd);
+                if (attach_err)
+                {
+                    log_msg(&cfg, 0, 1, "[WARNING] Cannot attach udp_egress to /sys/fs/cgroup (%s); unconnected UDP outbound bypass disabled.", strerror(-attach_err));
+                }
+                else
+                {
+                    (void)mkdir(XDP_MAP_PIN_DIR, 0755);
+                    char link_path[PATH_MAX];
+                    if (format_udp_egress_pin(link_path, map_id(maps.stats)))
+                    {
+                        log_msg(&cfg, 0, 1, "[WARNING] Cannot determine udp_egress pin path; unconnected UDP outbound bypass disabled.");
+                        bpf_link__destroy(link);
+                    }
+                    else
+                    {
+                        int pin_err = bpf_link__pin(link, link_path);
+                        if (pin_err)
+                        {
+                            log_msg(&cfg, 0, 1, "[WARNING] Cannot pin %s (%s); unconnected UDP outbound bypass disabled.",
+                                    link_path, strerror(-pin_err));
+                            bpf_link__destroy(link);
+                        }
+                        else
+                        {
+                            int active_fd = get_map_fd(prog, "map_udp_egress_active");
+                            u32 zero = 0, one = 1;
+                            if (active_fd < 0 || bpf_map_update_elem(active_fd, &zero, &one, BPF_ANY) != 0)
+                            {
+                                log_msg(&cfg, 0, 1, "[WARNING] Cannot enable map_udp_egress_active; unconnected UDP outbound bypass disabled.");
+                                bpf_link__unpin(link);
+                                bpf_link__destroy(link);
+                            }
+                            else
+                            {
+                                udp_tx_link = link;
+                                udp_tx_active_fd = active_fd;
+                                log_msg(&cfg, 1, 0, "Attached and pinned udp_egress to /sys/fs/cgroup.");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+#endif
+
     // Retrieve BPF maps.
     int map_stats = maps.stats;
 #ifdef ENABLE_IP_RANGE_DROP
@@ -1718,11 +1809,16 @@ int main(int argc, char *argv[])
         log_msg(&cfg, 0, 1, "[ERROR] Cannot finalize service ownership, map pins or block state. Detaching.");
         int detached = !detach_attached_interfaces(&cfg, prog, if_idx, cli.skb, cli.offload);
 #ifdef ENABLE_SOCKOPS
-        int sockops_failed = detach_sockops(sockops_link, sockops_active_fd, detached);
+        int sockops_failed = detach_cgroup_link(sockops_link, sockops_active_fd, detached, "sock_ops");
 #else
         int sockops_failed = 0;
 #endif
-        int cleanup_failed = !detached || sockops_failed;
+#if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
+        int udp_tx_failed = detach_cgroup_link(udp_tx_link, udp_tx_active_fd, detached, "udp_egress");
+#else
+        int udp_tx_failed = 0;
+#endif
+        int cleanup_failed = !detached || sockops_failed || udp_tx_failed;
         if (detached || !service_cleanup_pending())
         {
             if (owner >= 0 && ftruncate(owner, 0))
@@ -1756,14 +1852,19 @@ int main(int argc, char *argv[])
     const int sockops_degraded = 0;
     const char *sockops_status = "not-built";
 #endif
+#if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
+    const char *udp_tx_status = (udp_tx_link == NULL) ? "unavailable" : "active";
+#else
+    const char *udp_tx_status = "not-built";
+#endif
     if (cont) notify_active_status(1, RELOAD_OK, 0, 0, sockops_degraded);
     trim_userspace_heap();
 
     // Receive CPU count for stats map parsing.
     int cpus = libbpf_num_possible_cpus();
 
-    log_msg(&cfg, 1, 0, "Loader build: %s mem_tier=%d possible_cpus=%d | Startup: sock_ops=%s",
-            build_features, XDPFW_MEM_TIER, cpus, sockops_status);
+    log_msg(&cfg, 1, 0, "Loader build: %s mem_tier=%d possible_cpus=%d | Startup: sock_ops=%s udp_egress=%s",
+            build_features, XDPFW_MEM_TIER, cpus, sockops_status, udp_tx_status);
 
     u64 start_ms = get_monotonic_ms();
     int has_end_time = (cli.time > 0);
@@ -2231,18 +2332,26 @@ int main(int argc, char *argv[])
 
     // Hold the writer lock through unpinning. Keep the pins and owner
     // available to ExecStopPost if shutdown is interrupted during save.
+    int need_shutdown_lock = pinned || cfg.preserve_blocks
 #ifdef ENABLE_SOCKOPS
-    int need_shutdown_lock = pinned || sockops_link || cfg.preserve_blocks;
-#else
-    int need_shutdown_lock = pinned || cfg.preserve_blocks;
+        || sockops_link
 #endif
+#if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
+        || udp_tx_link
+#endif
+        ;
     lock = need_shutdown_lock ? lock_policy() : -1;
-    // Detach XDP program from interfaces before detaching sock_ops refund.
+    // Detach XDP program from interfaces before detaching cgroup helpers.
     int detached = !detach_attached_interfaces(&cfg, prog, if_idx, cli.skb, cli.offload);
 #ifdef ENABLE_SOCKOPS
-    int sockops_failed = detach_sockops(sockops_link, sockops_active_fd, detached);
+    int sockops_failed = detach_cgroup_link(sockops_link, sockops_active_fd, detached, "sock_ops");
 #else
     int sockops_failed = 0;
+#endif
+#if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
+    int udp_tx_failed = detach_cgroup_link(udp_tx_link, udp_tx_active_fd, detached, "udp_egress");
+#else
+    int udp_tx_failed = 0;
 #endif
     int save_failed = cfg.preserve_blocks &&
                       (lock < 0 || !detached ||
@@ -2256,7 +2365,7 @@ int main(int argc, char *argv[])
                                last_active[0] + last_active[1], ban_cap_total, 1) != 0)
             log_msg(&cfg, 0, 1, "[WARNING] Failed to flush final stats rollup on shutdown.");
     }
-    int cleanup_failed = !detached || sockops_failed || save_failed || (pinned && lock < 0);
+    int cleanup_failed = !detached || sockops_failed || udp_tx_failed || save_failed || (pinned && lock < 0);
     // Keep pins for a partial detach even when snapshotting is disabled.
     if (pinned && lock >= 0 && !((!detached || save_failed) && service_cleanup_pending()))
     {
