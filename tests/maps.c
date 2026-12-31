@@ -69,8 +69,6 @@ int bpf_obj_get(const char *path)
     if (!strcmp(name, "map_range_drop6")) return RANGES6;
     if (!strcmp(name, "map_trusted_ip")) return TRUSTED4;
     if (!strcmp(name, "map_trusted_ip6")) return TRUSTED6;
-    if (!strcmp(name, "map_udp_unconn_ip_stats")) return UNCONN4;
-    if (!strcmp(name, "map_udp_unconn_ip_stats6")) return UNCONN6;
     if (IS_PEER_PIN(name, abuse)) return missing_abuse ? fail(ENOENT) :
         (!strcmp(name, "map_abuse") ? ABUSE4 : ABUSE6);
     if (!strcmp(name, "map_port_scan")) return SCAN4;
@@ -133,15 +131,6 @@ int bpf_obj_get_info_by_fd(int fd, void *data, __u32 *len)
     {
         info->key_size = fd == ABUSE4 || fd == SCAN4 ? sizeof(u32) : sizeof(ipv6_track_key_t);
         info->value_size = fd <= ABUSE6 ? sizeof(abuse_state_t) : sizeof(port_scan_state_t);
-        return 0;
-    }
-    if (fd == UNCONN4 || fd == UNCONN6)
-    {
-#ifdef ENABLE_PERCPU_LRU
-        info->type = BPF_MAP_TYPE_LRU_PERCPU_HASH;
-#endif
-        info->key_size = fd == UNCONN4 ? 4 : 16;
-        info->value_size = sizeof(udp_unconn_stats_t);
         return 0;
     }
     if (fd == UDP4 || fd == UDP6)

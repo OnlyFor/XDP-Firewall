@@ -288,14 +288,14 @@ int bpf_link__destroy(struct bpf_link *link)
 static void check_sockops_shutdown(void)
 {
     struct bpf_link *link = (void *)&unpins;
-    assert(!detach_sockops(NULL, -1, 0));
+    assert(!detach_cgroup_link(NULL, -1, 0, "sock_ops"));
     fail_disable = 1;
-    assert(detach_sockops(link, 77, 0) && !unpins && destroys == 1);
-    assert(detach_sockops(link, 77, 1) && unpins == 1 && destroys == 2);
+    assert(detach_cgroup_link(link, 77, 0, "sock_ops") && !unpins && destroys == 1);
+    assert(detach_cgroup_link(link, 77, 1, "sock_ops") && unpins == 1 && destroys == 2);
     fail_disable = 0;
-    assert(!detach_sockops(link, 77, 0) && unpins == 2 && destroys == 3);
+    assert(!detach_cgroup_link(link, 77, 0, "sock_ops") && unpins == 2 && destroys == 3);
     unpin_error = -EACCES;
-    assert(detach_sockops(link, 77, 1) && unpins == 3 && destroys == 4);
+    assert(detach_cgroup_link(link, 77, 1, "sock_ops") && unpins == 3 && destroys == 4);
 }
 #endif
 
@@ -396,7 +396,7 @@ static void check_dual_stack_addresses(int manual_link_local)
 #endif
 
     policy_maps_t maps = {.my_ip = IP4, .my_ip6 = IP6, .arp = ARP_FLAG, .ndp = NDP_FLAG,
-                          .filters = FILTERS, .policy = GENERATION, .filter_stats = -1, .abuse_cfg = -1,
+                          .filters = FILTERS, .policy = GENERATION, .udp_svc = -1, .filter_stats = -1, .abuse_cfg = -1,
                           .trusted = {-1, -1}};
     memset(addresses, 0, sizeof(addresses));
     assert(!apply_policy(&maps, &cfg, NULL));

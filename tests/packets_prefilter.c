@@ -158,6 +158,7 @@ int main(void)
     ip->ihl = 5;
     ip->frag_off = htons(0x4000); // DF alone is not fragmentation.
     mock_has_sock = 1;
+    mock_sock.state = BPF_TCP_CLOSE;
     // UDP length is structural even with the optional junk policy disabled.
     u64 malformed = counters.cnt[XDP_REASON_DROP_UDP_MALFORMED];
     int udp_rules = mock_filter_lookups, udp_socks = mock_lookup_calls, udp_bans = mock_block_updates;
@@ -171,6 +172,7 @@ int main(void)
     u64 prev_pass = counters.cnt[XDP_REASON_PASS_DEFAULT_UDP];
     assert(run(packet, udp4_len) == XDP_PASS);
     assert(counters.cnt[XDP_REASON_PASS_DEFAULT_UDP] == prev_pass + 1);
+    mock_sock.state = BPF_TCP_ESTABLISHED;
     mock_has_sock = 0;
 #ifdef ENABLE_UDP_JUNK_FILTER
     // Shared UDP_JUNK_PORTS table drops configured junk destination ports.

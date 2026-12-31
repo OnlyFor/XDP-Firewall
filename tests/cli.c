@@ -25,6 +25,7 @@ int bpf_obj_get(const char *path)
     if (expect_range && !strcmp(name, "map_range_drop")) return range_fd = dup(STDIN_FILENO);
     if (!strcmp(name, "map_policy")) return policy_fd = dup(STDIN_FILENO);
     if (!strcmp(name, "map_filter_stats")) { errno = ENOENT; return -1; }
+    if (!strcmp(name, "map_udp_service_ports")) { errno = ENOENT; return -1; }
     if (IS_PEER_PIN(name, trusted_ip))
     {
         int v6 = !strcmp(name, "map_trusted_ip6");
@@ -46,7 +47,7 @@ static int pin(const char *dir, const char *name)
     if (!strncmp(name, "map_ban_guard", 13)) return 6;
     if (!strncmp(name, "map_block", 9)) return 1;
     if (!strncmp(name, "map_allow_ip", 12)) return 2;
-    if (!strncmp(name, "map_udp_unconn_ip_stats", 23)) return 7;
+    if (!strcmp(name, "map_udp_service_ports")) { errno = ENOENT; return -1; }
     if (!strncmp(name, "map_abuse", 9)) return 8;
     if (!strncmp(name, "map_port_scan", 13)) return 9;
     assert(0 && "Manual blocking must not open the flow table");
@@ -187,7 +188,6 @@ int bpf_obj_get_info_by_fd(int fd, void *data, __u32 *len)
         info->key_size = (fd == 8 || fd == 9) ? (expect_v6 ? sizeof(ipv6_track_key_t) : sizeof(u32))
                                               : (expect_v6 ? sizeof(u128) : sizeof(u32));
         info->value_size = fd == 1 ? 8 : fd == 6 ? 4 : fd == 5 ? sizeof(udp_admission_t) :
-                           fd == 7 ? sizeof(udp_unconn_stats_t) :
                            fd == 8 ? sizeof(abuse_state_t) :
                            fd == 9 ? sizeof(port_scan_state_t) :
                            sizeof(shield_value_t);

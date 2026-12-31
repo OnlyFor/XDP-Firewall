@@ -375,241 +375,89 @@ static void test_outbound_bypass(void)
     mock_sock.state = BPF_TCP_CLOSE;
     prev_releases = mock_sock_releases;
 #ifdef ENABLE_OUTBOUND_UDP_UNCONN
-    // Port range is checked before lookup even with a matching unconnected socket.
-    ob_udp->dest = htons(OUTBOUND_PORT_MIN - 1);
-    assert(is_local_outbound_flow(NULL, ob_ip, NULL, NULL, NULL, NULL, ob_udp, ob_udp->source, ob_udp->dest) == OUTBOUND_MATCH_NONE);
-    assert(mock_sock_releases == prev_releases);
-    ob_udp->dest = htons(OUTBOUND_PORT_MIN);
-    // Unconnected ephemeral UDP (BPF_TCP_CLOSE): passes within dedicated OUTBOUND_UDP_UNCONN_*
-    // limits, is rate-accounted, does NOT grant map_allow_ip shield, and flags log as unconn.
     mock_reset_allow_ip();
     mock_reset_ob_log();
-#ifdef ENABLE_OUTBOUND_UDP_UNCONN_PORT_RL
-    mock_reset_udp_port_stats();
-#endif
+    mock_reset_udp_peers();
+
+    // Unconnected UDP without a TX peer entry falls through as OUTBOUND_MATCH_UDP_UNCONN_MISS
+    // (including outside OUTBOUND_PORT_MIN..MAX) and does not get bypassed.
+    ob_udp->dest = htons(45555);
+    {
+        struct xdp_md dummy_ctx = {.data = (unsigned long)ob_pkt, .data_end = (unsigned long)(ob_pkt + udp4_len)};
+        assert(is_local_outbound_flow(&dummy_ctx, ob_ip, NULL, NULL, NULL, NULL, ob_udp, ob_udp->source, ob_udp->dest, mock_time_ns) == OUTBOUND_MATCH_UDP_UNCONN_MISS);
+    }
+    assert(mock_sock_releases == prev_releases + 1);
+    assert(run(ob_pkt, udp4_len) == XDP_DROP);
+
+    // Register exact 4-tuple for non-ephemeral local port 45555: passes as OUTBOUND_UNCONN,
+    // grants no IP shield, and logs with FILTER_LOG_FLAG_OUTBOUND_UNCONN.
+    mock_put_udp_peer4(ob_ip->daddr, ob_ip->saddr, ob_udp->dest, ob_udp->source,
+                       mock_time_ns + 30 * NANO_TO_SEC, mock_generation);
+    prev_releases = mock_sock_releases;
     prev_logs = mock_log_submits;
+    u64 prev_u4_allow = counters.cnt[XDP_REASON_ALLOW_OUTBOUND_UNCONN];
     assert(run(ob_pkt, udp4_len) == XDP_PASS);
     assert(mock_sock_releases == prev_releases + 1);
+    assert(counters.cnt[XDP_REASON_ALLOW_OUTBOUND_UNCONN] == prev_u4_allow + 1);
     assert(lookup(&map_allow_ip, &ob_ip->saddr) == NULL);
 #if defined(ENABLE_FILTER_LOGGING) && defined(ENABLE_OUTBOUND_BYPASS_LOG)
     assert(mock_log_submits == prev_logs + 1);
     assert((mock_log_event.flags & FILTER_LOG_FLAG_OUTBOUND_UNCONN) != 0);
     assert(mock_log_event.src_ip == ob_ip->saddr);
     assert(mock_log_event.src_port == ob_udp->source);
-    // Unconnected UDP logs deduplicate by local endpoint (0, dst_ip, 0, dst_port, UDP):
-    // varying src_port or src_ip to the same local port must NOT emit extra logs,
-    // while a different local port still logs once.
+#endif
+
+    // Different remote port or expired entry or stale generation or inactive udp_egress must miss.
     {
         u16 saved_sport = ob_udp->source;
-        u32 saved_saddr_log = ob_ip->saddr;
-        ob_udp->source = htons(5354);
-        assert(run(ob_pkt, udp4_len) == XDP_PASS);
-        assert(mock_log_submits == prev_logs + 1);
-        ob_ip->saddr = htonl(0xc6336477);
-        ob_udp->source = htons(5356);
-        assert(run(ob_pkt, udp4_len) == XDP_PASS);
-        assert(mock_log_submits == prev_logs + 1);
-        ob_udp->dest = htons(OUTBOUND_PORT_MIN + 1);
-        assert(run(ob_pkt, udp4_len) == XDP_PASS);
-        assert(mock_log_submits == prev_logs + 2);
-        assert(mock_log_event.src_ip == ob_ip->saddr);
-        assert(mock_log_event.src_port == ob_udp->source);
-        ob_udp->dest = htons(OUTBOUND_PORT_MIN);
+        ob_udp->source = htons(ntohs(saved_sport) + 1);
+        assert(run(ob_pkt, udp4_len) == XDP_DROP);
         ob_udp->source = saved_sport;
-        ob_ip->saddr = saved_saddr_log;
+
+        mock_udp_egress_active = 0;
+        assert(run(ob_pkt, udp4_len) == XDP_DROP);
+        mock_udp_egress_active = 1;
+
+        mock_put_udp_peer4(ob_ip->daddr, ob_ip->saddr, ob_udp->dest, ob_udp->source,
+                           mock_time_ns - 1, mock_generation);
+        assert(run(ob_pkt, udp4_len) == XDP_DROP);
+
+        mock_put_udp_peer4(ob_ip->daddr, ob_ip->saddr, ob_udp->dest, ob_udp->source,
+                           mock_time_ns + 30 * NANO_TO_SEC, mock_generation + 1);
+        assert(run(ob_pkt, udp4_len) == XDP_DROP);
+
+        mock_put_udp_peer4(ob_ip->daddr, ob_ip->saddr, ob_udp->dest, ob_udp->source,
+                           mock_time_ns + 30 * NANO_TO_SEC, mock_generation);
+        assert(run(ob_pkt, udp4_len) == XDP_PASS);
     }
-#endif
-#ifdef ENABLE_OUTBOUND_UDP_UNCONN_IP_RL
-    // High inbound map_ip_stats (e.g. 450 Mbps / 50k PPS on inbound 443) must NOT cross-talk
-    // with unconnected outbound UDP, because unconnected UDP tracks per-IP stats separately.
-#ifdef ENABLE_RL_IP
-    mock_use_ip_stats = 1;
-    mock_ip_stats.pps = 50000;
-    mock_ip_stats.bps = 56000000;
-    mock_ip_stats.next_update = mock_time_ns + NANO_TO_SEC;
-    assert(run(ob_pkt, udp4_len) == XDP_PASS);
-    mock_use_ip_stats = 0;
-#endif
-#if OUTBOUND_UDP_UNCONN_MAX_IP_BPS > 0
-    // Tier 1 (soft limit): over dedicated OUTBOUND_UDP_UNCONN_MAX_IP_BPS but below Tier 2
-    // BLOCK_IP_BPS -> drop-only (fail-closed even without a Stage 7 DROP rule), does NOT ban,
-    // does NOT revoke map_allow_ip, and does NOT charge the shared per-port bucket.
-    filter_t saved_unconn_f = filter;
-    filter = (filter_t){0}; // no Stage 7 DROP rule at all -> must still fail-closed!
-#ifdef ENABLE_OUTBOUND_UDP_UNCONN_PORT_RL
-    u32 unconn_port_bkt = OUTBOUND_PORT_MIN & (OUTBOUND_UDP_UNCONN_PORT_BUCKETS - 1);
-    u64 pre_port_pps = OUTBOUND_UDP_UNCONN_PORT_MAX_PPS > 0 ? OUTBOUND_UDP_UNCONN_PORT_MAX_PPS : 1;
-    u64 pre_port_bps = OUTBOUND_UDP_UNCONN_PORT_MAX_BPS;
-    mock_outbound_udp_port_stats[unconn_port_bkt].pps = pre_port_pps;
-    mock_outbound_udp_port_stats[unconn_port_bkt].bps = pre_port_bps;
-    mock_outbound_udp_port_stats[unconn_port_bkt].next_update = mock_time_ns + NANO_TO_SEC;
-#endif
-    mock_use_udp_unconn_ip_stats = 1;
-    mock_udp_unconn_ip_stats.pps = 1;
-    mock_udp_unconn_ip_stats.bps = OUTBOUND_UDP_UNCONN_MAX_IP_BPS;
-    mock_udp_unconn_ip_stats.next_update = mock_time_ns + NANO_TO_SEC;
-    int prev_blocks_u4 = mock_block_updates;
-    prev_logs = mock_log_submits;
-    u64 prev_u4_soft = counters.cnt[XDP_REASON_DROP_UDP_UNCONN_SOFT];
-    assert(run(ob_pkt, udp4_len) == XDP_DROP);
-    mock_use_udp_unconn_ip_stats = 0;
-    filter = saved_unconn_f;
-    assert(counters.cnt[XDP_REASON_DROP_UDP_UNCONN_SOFT] == prev_u4_soft + 1);
-#ifdef ENABLE_OUTBOUND_UDP_UNCONN_PORT_RL
-    // Tier-1 dropped packet must not charge or saturate the shared port bucket.
-    assert(mock_outbound_udp_port_stats[unconn_port_bkt].pps == pre_port_pps);
-    assert(mock_outbound_udp_port_stats[unconn_port_bkt].bps == pre_port_bps);
-    mock_reset_udp_port_stats();
-#endif
-#if defined(ENABLE_OUTBOUND_UDP_UNCONN_BLOCK) && (OUTBOUND_UDP_UNCONN_BLOCK_IP_BPS == 0 || OUTBOUND_UDP_UNCONN_BLOCK_IP_BPS > OUTBOUND_UDP_UNCONN_MAX_IP_BPS + 64)
-    assert(mock_block_updates == prev_blocks_u4);
-#ifdef ENABLE_FILTER_LOGGING
-    assert(mock_log_submits == prev_logs);
-#endif
+
+#ifdef ENABLE_OUTBOUND_UDP_UNCONN_FLOW_RL
+    // D1: Optional per-flow soft cap reusing map_flow_stats drops without banning.
+    mock_use_flow_stats = 1;
+    mock_flow_stats.pps = OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS > 0 ? OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS : 1;
+    mock_flow_stats.bps = OUTBOUND_UDP_UNCONN_MAX_FLOW_BPS;
+    mock_flow_stats.next_update = mock_time_ns + NANO_TO_SEC;
+    {
+        int prev_blocks_u4 = mock_block_updates;
+        u64 prev_u4_soft = counters.cnt[XDP_REASON_DROP_UDP_UNCONN_SOFT];
+        assert(run(ob_pkt, udp4_len) == XDP_DROP);
+        assert(counters.cnt[XDP_REASON_DROP_UDP_UNCONN_SOFT] == prev_u4_soft + 1);
+        assert(mock_block_updates == prev_blocks_u4);
+    }
+    mock_use_flow_stats = 0;
 #endif
 
-#if defined(ENABLE_OUTBOUND_ALLOW_IP_SHIELD) && defined(ENABLE_ALLOW_CACHE) && defined(ENABLE_OUTBOUND_UDP_UNCONN_BLOCK) && (OUTBOUND_UDP_UNCONN_BLOCK_IP_BPS > 0)
-    // Explicit src_ip ALLOW whitelist MUST exempt trusted peers even above Tier-2 BLOCK_IP_BPS
-    // (passes without banning or revoking map_allow_ip).
-    u64 dual_exp = mock_time_ns + (u64)OUTBOUND_BYPASS_ALLOW_IP_TIME * NANO_TO_SEC;
-    assert(update(&map_allow_ip, &ob_ip->saddr, &(shield_value_t){.inbound = {.expires = dual_exp, .generation = mock_generation, .admission_id = 42}}, BPF_ANY) == 0);
-    filter_t saved_wl_f = filter;
-    filter = (filter_t){0};
-    filter.set = 1;
-    filter.enabled = 1;
-    filter.action = 1;
-    filter.ip.do_src_ip = 1;
-    filter.ip.src_ip = ob_ip->saddr;
-    filter.ip.src_cidr = 32;
-    mock_use_udp_unconn_ip_stats = 1;
-    mock_udp_unconn_ip_stats.pps = 1;
-    mock_udp_unconn_ip_stats.bps = OUTBOUND_UDP_UNCONN_BLOCK_IP_BPS;
-    mock_udp_unconn_ip_stats.next_update = mock_time_ns + NANO_TO_SEC;
-    prev_blocks_u4 = mock_block_updates;
-    u64 prev_unconn_allow = counters.cnt[XDP_REASON_ALLOW_OUTBOUND_UNCONN];
+    // Connected UDP outside OUTBOUND_PORT_MIN..MAX also bypasses directly.
+    mock_sock.state = BPF_TCP_ESTABLISHED;
     assert(run(ob_pkt, udp4_len) == XDP_PASS);
-    assert(counters.cnt[XDP_REASON_ALLOW_OUTBOUND_UNCONN] == prev_unconn_allow + 1);
-    assert(mock_block_updates == prev_blocks_u4);
-    assert(lookup(&map_allow_ip, &ob_ip->saddr) != NULL);
-    filter = saved_wl_f;
 
-    // Non-whitelisted shielded peer exceeding Tier-2 (> OUTBOUND_UDP_UNCONN_BLOCK_IP_BPS)
-    // revokes map_allow_ip and bans into map_block so a flooder is silenced at Stage 2.
-    filter.block_time = 60;
-#if OUTBOUND_UDP_UNCONN_BLOCK_IP_BPS > OUTBOUND_UDP_UNCONN_MAX_IP_BPS
-    // Exactly at the hard limit is still Tier 1. Even this dropped packet
-    // counts toward the next packet's ban in the same window.
-    mock_udp_unconn_ip_stats.bps = OUTBOUND_UDP_UNCONN_BLOCK_IP_BPS - udp4_len;
-    assert(run(ob_pkt, udp4_len) == XDP_DROP && mock_block_updates == prev_blocks_u4);
-    assert(mock_udp_unconn_ip_stats.bps == OUTBOUND_UDP_UNCONN_BLOCK_IP_BPS);
-    assert(lookup(&map_allow_ip, &ob_ip->saddr));
-#endif
-#ifdef ENABLE_UDP_UNCONN_CONFIRM
-    assert(!(u32)mock_unconn_entry.hard_history); // whitelist and Tier 1 did not arm
-    replace_unconn_during_scan = 1;
-    assert(run(ob_pkt, udp4_len) == XDP_DROP && !replace_unconn_during_scan);
-    assert(!(u32)mock_unconn_entry.hard_history && mock_block_updates == prev_blocks_u4);
-    mock_udp_unconn_ip_stats.bps = OUTBOUND_UDP_UNCONN_BLOCK_IP_BPS;
-    assert(run(ob_pkt, udp4_len) == XDP_DROP && mock_block_updates == prev_blocks_u4);
-    assert((u32)mock_unconn_entry.hard_history == NANO_TO_SEC + 1);
-    assert(run(ob_pkt, udp4_len) == XDP_DROP && mock_block_updates == prev_blocks_u4);
-    assert(lookup(&map_allow_ip, &ob_ip->saddr));
-    mock_time_ns = mock_udp_unconn_ip_stats.next_update + 1;
-    assert(run(ob_pkt, udp4_len) == XDP_PASS); // actual window rollover
-    mock_udp_unconn_ip_stats.bps = OUTBOUND_UDP_UNCONN_BLOCK_IP_BPS;
-#endif
-    u64 failed_before = counters.cnt[XDP_REASON_DROP_UDP_UNCONN_HARD_FAILED];
-    u64 applied_before = counters.cnt[XDP_REASON_DROP_UDP_UNCONN_HARD];
-    mock_block_failure = 1;
-    assert(run(ob_pkt, udp4_len) == XDP_DROP);
-    assert(counters.cnt[XDP_REASON_DROP_UDP_UNCONN_HARD_FAILED] == failed_before + 1);
-    assert(counters.cnt[XDP_REASON_DROP_UDP_UNCONN_HARD] == applied_before);
-    assert(!lookup(&map_allow_ip, &ob_ip->saddr));
-    mock_block_failure = 0;
-    assert(!update(&map_allow_ip, &ob_ip->saddr, &(shield_value_t){.outbound_expires = dual_exp}, BPF_ANY));
-    mock_udp_unconn_ip_stats.pps = 1;
-    mock_udp_unconn_ip_stats.bps = OUTBOUND_UDP_UNCONN_BLOCK_IP_BPS;
-    mock_udp_unconn_ip_stats.next_update = mock_time_ns + NANO_TO_SEC;
-    prev_blocks_u4 = mock_block_updates;
-    prev_logs = mock_log_submits;
-    u64 prev_u4_hard = counters.cnt[XDP_REASON_DROP_UDP_UNCONN_HARD];
-    assert(run(ob_pkt, udp4_len) == XDP_DROP);
-    mock_use_udp_unconn_ip_stats = 0;
-    filter.block_time = 0;
-    assert(counters.cnt[XDP_REASON_DROP_UDP_UNCONN_HARD] == prev_u4_hard + 1);
-    assert(mock_block_updates == prev_blocks_u4 + 1);
-#ifdef ENABLE_UDP_UNCONN_CONFIRM
-    assert(mock_unconn_entry.hard_history & UDP_CLAIMED);
-    mock_unconn_entry = (udp_unconn_stats_t){0};
-#endif
-#ifdef ENABLE_FILTER_LOGGING
-    assert(mock_log_submits == prev_logs + 1);
-    assert(mock_log_event.filter_id == -(int)XDP_REASON_DROP_UDP_UNCONN_HARD);
-#endif
-    assert(lookup(&map_allow_ip, &ob_ip->saddr) == NULL);
-    mock_reset_allow_ip();
-#endif
-#endif
-#endif
-#ifdef ENABLE_OUTBOUND_UDP_UNCONN_PORT_RL
-    // Spoofed/multi-source flood targeting a single open local UDP port:
-    // 1) Boundary commit (pps == PORT_MAX_PPS): Step 3 drops without emitting an OUTBOUND pass log
-    //    or polluting map_block;
-    // 2) Already-saturated bucket (pps > PORT_MAX_PPS): Step 1 short-circuits O(1) before LRU
-    //    per-IP accounting (leaving mock_udp_unconn_ip_stats untouched) and without colliding with
-    //    OUTBOUND_PORT_MIN + 1024 (2048 buckets cover all 2000 ports).
-    mock_reset_udp_port_stats();
-    u32 port_bucket = OUTBOUND_PORT_MIN & (OUTBOUND_UDP_UNCONN_PORT_BUCKETS - 1);
-    mock_outbound_udp_port_stats[port_bucket].pps = OUTBOUND_UDP_UNCONN_PORT_MAX_PPS > 0 ? OUTBOUND_UDP_UNCONN_PORT_MAX_PPS : 1;
-    mock_outbound_udp_port_stats[port_bucket].bps = OUTBOUND_UDP_UNCONN_PORT_MAX_BPS;
-    mock_outbound_udp_port_stats[port_bucket].next_update = mock_time_ns + NANO_TO_SEC;
-    u32 saved_saddr = ob_ip->saddr;
-    filter_t saved_port_f = filter;
-    filter = (filter_t){0};
-    ob_ip->saddr = htonl(0xc63364aa); // fresh spoofed src IP (ip_pps = 1)
-    u64 prev_port_rl = counters.cnt[XDP_REASON_DROP_UDP_UNCONN_PORT];
-    int prev_port_blocks = mock_block_updates;
-#ifdef ENABLE_FILTER_LOGGING
-    int prev_port_logs = mock_log_submits;
-#endif
-    assert(run(ob_pkt, udp4_len) == XDP_DROP);
-    assert(counters.cnt[XDP_REASON_DROP_UDP_UNCONN_PORT] == prev_port_rl + 1);
-    assert(mock_block_updates == prev_port_blocks);
-#ifdef ENABLE_FILTER_LOGGING
-    assert(mock_log_submits == prev_port_logs);
-#endif
-    // Bucket is now saturated (> PORT_MAX_PPS/BPS): next packet must short-circuit in Step 1
-    // before touching per-IP LRU stats.
-#ifdef ENABLE_OUTBOUND_UDP_UNCONN_IP_RL
-    mock_use_udp_unconn_ip_stats = 1;
-    mock_udp_unconn_ip_stats.pps = 7;
-    mock_udp_unconn_ip_stats.bps = 700;
-    mock_udp_unconn_ip_stats.next_update = mock_time_ns + NANO_TO_SEC;
-#endif
-    assert(run(ob_pkt, udp4_len) == XDP_DROP);
-    assert(counters.cnt[XDP_REASON_DROP_UDP_UNCONN_PORT] == prev_port_rl + 2);
-    assert(mock_block_updates == prev_port_blocks);
-#ifdef ENABLE_OUTBOUND_UDP_UNCONN_IP_RL
-    assert(mock_udp_unconn_ip_stats.pps == 7);
-    assert(mock_udp_unconn_ip_stats.bps == 700);
-    mock_use_udp_unconn_ip_stats = 0;
-#endif
-    ob_udp->dest = htons(OUTBOUND_PORT_MIN + 1);
-    assert(run(ob_pkt, udp4_len) == XDP_PASS);
-#if (OUTBOUND_PORT_MIN + 1024) <= OUTBOUND_PORT_MAX
-    ob_udp->dest = htons(OUTBOUND_PORT_MIN + 1024);
-    assert(run(ob_pkt, udp4_len) == XDP_PASS);
-#endif
-    ob_udp->dest = htons(OUTBOUND_PORT_MIN);
-    ob_ip->saddr = saved_saddr;
-    filter = saved_port_f;
-    mock_reset_udp_port_stats();
-#endif
     // Non-ESTABLISHED/non-CLOSE socket states still fall through to drop.
     mock_sock.state = BPF_TCP_LISTEN;
     prev_releases = mock_sock_releases;
     assert(run(ob_pkt, udp4_len) == XDP_DROP);
     assert(mock_sock_releases == prev_releases + 1);
+    ob_udp->dest = htons(OUTBOUND_PORT_MIN);
+    mock_reset_udp_peers();
 #else
     assert(run(ob_pkt, udp4_len) == XDP_DROP);
     assert(mock_sock_releases == prev_releases + 1);
@@ -684,20 +532,28 @@ static void test_outbound_bypass(void)
     mock_sock.state = BPF_TCP_CLOSE;
     prev_releases = mock_sock_releases;
 #ifdef ENABLE_OUTBOUND_UDP_UNCONN
-    // IPv6 unconnected ephemeral UDP (BPF_TCP_CLOSE): passes within dedicated limits, updates
-    // flow6 stats, does NOT grant map_allow_ip6 shield, and drops when over IP/port rate.
+    // IPv6 unconnected UDP (BPF_TCP_CLOSE) with exact TX peer entry: passes without
+    // granting map_allow_ip6 shield, updates flow6 stats, and drops softly over flow cap.
     {
         u8 saved_s6_last = ob_ip6->saddr.s6_addr[15];
+        u16 saved_dport6 = ob_udp6->dest;
         ob_ip6->saddr.s6_addr[15] = 0x99;
+        ob_udp6->dest = htons(45555);
         mock_reset_ob_log();
-#ifdef ENABLE_OUTBOUND_UDP_UNCONN_PORT_RL
-        mock_reset_udp_port_stats();
-#endif
+        mock_reset_udp_peers();
+
+        // Missing peer entry falls through to drop.
+        assert(run(ob_pkt, udp6_len) == XDP_DROP);
+
+        u128 ob_s6_unconn = 0, ob_d6_unconn = 0;
+        memcpy(&ob_s6_unconn, &ob_ip6->saddr, sizeof(ob_s6_unconn));
+        memcpy(&ob_d6_unconn, &ob_ip6->daddr, sizeof(ob_d6_unconn));
+        mock_put_udp_peer6(&ob_d6_unconn, &ob_s6_unconn, ob_udp6->dest, ob_udp6->source,
+                           mock_time_ns + 30 * NANO_TO_SEC, mock_generation);
+        prev_releases = mock_sock_releases;
         prev_logs = mock_log_submits;
         assert(run(ob_pkt, udp6_len) == XDP_PASS);
         assert(mock_sock_releases == prev_releases + 1);
-        u128 ob_s6_unconn = 0;
-        memcpy(&ob_s6_unconn, &ob_ip6->saddr, sizeof(ob_s6_unconn));
         assert(lookup(&map_allow_ip6, &ob_s6_unconn) == NULL);
 #if defined(ENABLE_FILTER_LOGGING) && defined(ENABLE_OUTBOUND_BYPASS_LOG)
         assert(mock_log_submits == prev_logs + 1);
@@ -705,75 +561,30 @@ static void test_outbound_bypass(void)
         assert(memcmp(mock_log_event.src_ip6, &ob_ip6->saddr, 16) == 0);
         assert(mock_log_event.src_port == ob_udp6->source);
 #endif
-#ifdef ENABLE_RL_FLOW
+#ifdef ENABLE_OUTBOUND_UDP_UNCONN_FLOW_RL
         assert(memcmp(&mock_last_flow6_key.ip, &ob_ip6->saddr, 16) == 0);
         assert(mock_last_flow6_key.src_port == ob_udp6->source);
         assert(mock_last_flow6_key.dst_port == ob_udp6->dest);
         assert(mock_last_flow6_key.protocol == IPPROTO_UDP);
-#endif
-#if defined(ENABLE_FILTER_LOGGING) && defined(ENABLE_OUTBOUND_BYPASS_LOG)
-        // IPv6 unconnected UDP logs also deduplicate by local endpoint (::, dst_ip6, 0, dst_port, UDP).
-        {
-            u16 saved_sport6 = ob_udp6->source;
-            u8 saved_s6_cur = ob_ip6->saddr.s6_addr[15];
-            ob_udp6->source = htons(5354);
-            assert(run(ob_pkt, udp6_len) == XDP_PASS);
-            assert(mock_log_submits == prev_logs + 1);
-            ob_ip6->saddr.s6_addr[15] = 0xaa;
-            ob_udp6->source = htons(5356);
-            assert(run(ob_pkt, udp6_len) == XDP_PASS);
-            assert(mock_log_submits == prev_logs + 1);
-            ob_udp6->dest = htons(OUTBOUND_PORT_MIN + 1);
-            assert(run(ob_pkt, udp6_len) == XDP_PASS);
-            assert(mock_log_submits == prev_logs + 2);
-            assert(memcmp(mock_log_event.src_ip6, &ob_ip6->saddr, 16) == 0);
-            assert(mock_log_event.src_port == ob_udp6->source);
-            ob_udp6->dest = htons(OUTBOUND_PORT_MIN);
-            ob_udp6->source = saved_sport6;
-            ob_ip6->saddr.s6_addr[15] = saved_s6_cur;
-        }
-#endif
-#if defined(ENABLE_OUTBOUND_UDP_UNCONN_IP_RL) && (OUTBOUND_UDP_UNCONN_MAX_IP_BPS > 0)
-        // IPv6 Tier 1 soft drop (no ban) and Tier 2 hard ban.
-        filter.block_time = 60;
-        mock_use_udp_unconn_ip_stats = 1;
-        mock_udp_unconn_ip_stats.pps = 1;
-        mock_udp_unconn_ip_stats.bps = OUTBOUND_UDP_UNCONN_MAX_IP_BPS;
-        mock_udp_unconn_ip_stats.next_update = mock_time_ns + NANO_TO_SEC;
+
+        mock_use_flow_stats = 1;
+        mock_flow_stats.pps = OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS > 0 ? OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS : 1;
+        mock_flow_stats.bps = OUTBOUND_UDP_UNCONN_MAX_FLOW_BPS;
+        mock_flow_stats.next_update = mock_time_ns + NANO_TO_SEC;
         int prev_blocks_u6 = mock_block_updates;
         u64 prev_u6_soft = counters.cnt[XDP_REASON_DROP_UDP_UNCONN_SOFT];
         assert(run(ob_pkt, udp6_len) == XDP_DROP);
         assert(counters.cnt[XDP_REASON_DROP_UDP_UNCONN_SOFT] == prev_u6_soft + 1);
-#if defined(ENABLE_OUTBOUND_UDP_UNCONN_BLOCK) && (OUTBOUND_UDP_UNCONN_BLOCK_IP_BPS == 0 || OUTBOUND_UDP_UNCONN_BLOCK_IP_BPS > OUTBOUND_UDP_UNCONN_MAX_IP_BPS + 80)
         assert(mock_block_updates == prev_blocks_u6);
+        mock_use_flow_stats = 0;
 #endif
-#if defined(ENABLE_OUTBOUND_UDP_UNCONN_BLOCK) && (OUTBOUND_UDP_UNCONN_BLOCK_IP_BPS > 0)
-        u64 prev_u6_hard = counters.cnt[XDP_REASON_DROP_UDP_UNCONN_HARD];
-        mock_udp_unconn_ip_stats.bps = OUTBOUND_UDP_UNCONN_BLOCK_IP_BPS;
-#ifdef ENABLE_UDP_UNCONN_CONFIRM
-        assert(run(ob_pkt, udp6_len) == XDP_DROP && mock_block_updates == prev_blocks_u6);
-        mock_time_ns = mock_udp_unconn_ip_stats.next_update + 1;
-        assert(run(ob_pkt, udp6_len) == XDP_PASS);
-        mock_udp_unconn_ip_stats.bps = OUTBOUND_UDP_UNCONN_BLOCK_IP_BPS;
-#endif
-        assert(run(ob_pkt, udp6_len) == XDP_DROP);
-        assert(counters.cnt[XDP_REASON_DROP_UDP_UNCONN_HARD] == prev_u6_hard + 1);
-        assert(mock_block_updates == prev_blocks_u6 + 1);
-#endif
-        mock_use_udp_unconn_ip_stats = 0;
-        filter.block_time = 0;
-#endif
+        ob_udp6->dest = saved_dport6;
         ob_ip6->saddr.s6_addr[15] = saved_s6_last;
+        mock_reset_udp_peers();
     }
 #else
     assert(run(ob_pkt, udp6_len) == XDP_DROP);
     assert(mock_sock_releases == prev_releases + 1);
-#ifdef ENABLE_RL_FLOW
-    assert(memcmp(&mock_last_flow6_key.ip, &ob_ip6->saddr, 16) == 0);
-    assert(mock_last_flow6_key.src_port == ob_udp6->source);
-    assert(mock_last_flow6_key.dst_port == ob_udp6->dest);
-    assert(mock_last_flow6_key.protocol == IPPROTO_UDP);
-#endif
 #endif
 
 #if defined(ENABLE_OUTBOUND_ALLOW_IP_SHIELD) && defined(ENABLE_TCP_JUNK_FILTER)
@@ -1552,97 +1363,6 @@ static void test_block_merge(void)
 #endif
 }
 
-#ifdef ENABLE_UDP_UNCONN_CONFIRM
-static void test_udp_confirmation(void)
-{
-    const u64 end = 5 * NANO_TO_SEC, wait = OUTBOUND_UDP_UNCONN_CONFIRM_MS * 1000000ULL;
-    udp_unconn_stats_t ip = {.rate.next_update = end};
-    u64 bps;
-    assert(!claim_udp_ban(NULL, end));
-    assert(!claim_udp_ban(&ip, end)); // very late first strike
-    assert(!claim_udp_ban(&ip, end) && (u32)ip.hard_history == 1);
-    assert(!claim_udp_ban(&ip, end + 1)); // expired snapshot
-    rl_window_bump_with_history(&ip.rate.next_update, &ip.rate.pps, &ip.rate.bps, end + 1, 60, &bps, &ip);
-    assert(!claim_udp_ban(&ip, end)); // delayed old packet
-    assert(!claim_udp_ban(&ip, end + wait - 1)); // cross-boundary burst
-    assert(claim_udp_ban(&ip, end + wait));
-    assert(!claim_udp_ban(&ip, end + wait)); // only one winner
-    assert(!claim_udp_ban(&ip, end + NANO_TO_SEC));
-    ip.rate.next_update = RL_WINDOW_BUSY;
-    assert(!claim_udp_ban(&ip, end));
-
-    // An early strike in window two is too soon to confirm window one,
-    // but must qualify as the first strike for window three.
-    ip = (udp_unconn_stats_t){.rate.next_update = end};
-    assert(!claim_udp_ban(&ip, end));
-    rl_window_bump_with_history(&ip.rate.next_update, &ip.rate.pps, &ip.rate.bps, end + 1, 60, &bps, &ip);
-    assert(!claim_udp_ban(&ip, end + 2));
-    u64 early = ip.hard_history;
-    assert(!claim_udp_ban(&ip, end + 3) && ip.hard_history == early);
-    rl_window_bump_with_history(&ip.rate.next_update, &ip.rate.pps, &ip.rate.bps, end + NANO_TO_SEC + 2, 60, &bps, &ip);
-    assert(claim_udp_ban(&ip, end + NANO_TO_SEC + 2));
-
-    // Reproduce an old failed writer resuming after four real rollovers.
-    // The epoch and the age of the preceding strike both repeat.
-    u32 key = 42;
-    mock_use_udp_unconn_ip_stats = 1;
-    udp_unconn_stats_t *live = &mock_unconn_entry;
-    *live = (udp_unconn_stats_t){.rate.next_update = end};
-    assert(!claim_udp_ban(live, end - NANO_TO_SEC));
-    u64 first_time = end + 1, first_record = 0, latest = 0;
-    for (int i = 0; i <= 4; i++)
-    {
-        u64 start = live->rate.next_update + 1;
-        rl_window_bump_with_history(&live->rate.next_update, &live->rate.pps,
-                                    &live->rate.bps, start, 60, &bps, live);
-        if (i == 0) first_record = claim_udp_ban(live, start);
-        if (i == 3) assert(!claim_udp_ban(live, start));
-        if (i == 4) latest = claim_udp_ban(live, start);
-    }
-    assert(first_record && latest == first_record);
-    u64 claimed = live->hard_history;
-    rollback_udp_ban(&map_udp_unconn_ip_stats, &key, first_time, first_record);
-    assert(live->hard_history == claimed);
-    u64 current = live->rate.next_update - NANO_TO_SEC;
-    rollback_udp_ban(&map_udp_unconn_ip_stats, &key, current, latest);
-    assert(live->hard_history == latest && claim_udp_ban(live, current));
-
-    // Unblock deleted the entry just before the writer acquired ban_guard.
-    int writes = mock_block_updates;
-    u8 flags = BAN_IGNORE_SHIELD | BAN_REVOKE_ON_FAILURE | BAN_CHECK_UDP_CLAIM;
-    u64 cancelled = counters.ban_cancelled;
-    reset_on_guard = 1;
-    assert(ban_source4(key, current + NANO_TO_SEC, flags, current) == BLOCK_CANCELLED);
-    assert(!reset_on_guard && mock_block_updates == writes);
-    assert(counters.ban_cancelled == cancelled + 1);
-    rollback_udp_ban(&map_udp_unconn_ip_stats, &key, current, latest);
-    assert(!live->hard_history);
-
-    // The manual writer can still hold the guard after resetting the record.
-    // A stale forced ban must not revoke a newly issued shield on contention.
-    assert(!update(&map_allow_ip, &key, &(shield_value_t){.outbound_expires = current + NANO_TO_SEC}, BPF_ANY));
-    guard_attempts = 0;
-    u64 busy_before = counters.ban_busy;
-    guard_busy = 1;
-    guard_owner = BAN_GUARD_MANUAL;
-    assert(ban_source4(key, current + NANO_TO_SEC, flags, current) == BLOCK_FAILED);
-    assert(counters.ban_busy == busy_before + 1 && guard_attempts == 1);
-    assert(lookup(&map_allow_ip, &key) && mock_block_updates == writes);
-    assert(counters.ban_cancelled == cancelled + 1);
-    assert(!del_elem(&map_allow_ip, &key));
-    guard_busy = guard_attempts = guard_owner = 0;
-    mock_use_udp_unconn_ip_stats = 0;
-
-    // A quiet window or a full idle gap breaks adjacency.
-    ip = (udp_unconn_stats_t){.rate.next_update = end, .hard_history = 1};
-    rl_window_bump_with_history(&ip.rate.next_update, &ip.rate.pps, &ip.rate.bps, end + NANO_TO_SEC, 60, &bps, &ip);
-    assert(!claim_udp_ban(&ip, end + NANO_TO_SEC));
-    for (int i = 0; i < 2; i++)
-        rl_window_bump_with_history(&ip.rate.next_update, &ip.rate.pps, &ip.rate.bps, ip.rate.next_update + 1, 60, &bps, &ip);
-    assert(!claim_udp_ban(&ip, ip.rate.next_update));
-}
-#endif
-
 static void test_rate_rollover(void)
 {
     cl_stats_t rate = {.pps = 70, .bps = 9000, .next_update = 100};
@@ -1672,9 +1392,6 @@ int main(void)
 {
     test_tuple_keys();
     test_rate_rollover();
-#ifdef ENABLE_UDP_UNCONN_CONFIRM
-    test_udp_confirmation();
-#endif
     test_rule_and_ban_helpers();
     test_block_merge();
     test_fragments_and_lengths();

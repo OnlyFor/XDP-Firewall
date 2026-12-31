@@ -195,21 +195,21 @@ int main(void)
     assert(access(record, F_OK) && access(own, F_OK) && !access(other, F_OK));
     assert(!rename(other, sockops_pin_path));
     fail_sockops_pin = 1;
-    assert(unpin_owned_sockops_link(sockops_pin_path, ids, 1) != 0);
+    assert(unpin_owned_cgroup_link(sockops_pin_path, "xdpfw_sockops", ids, 1) != 0);
     assert(access(sockops_pin_path, F_OK) == 0);
     fail_sockops_pin = 0;
     sockops_prog_name = "other_sockops";
     sockops_map_id = 42;
-    assert(unpin_owned_sockops_link(sockops_pin_path, ids, 1) == 0);
+    assert(unpin_owned_cgroup_link(sockops_pin_path, "xdpfw_sockops", ids, 1) == 0);
     assert(access(sockops_pin_path, F_OK) == 0);
     sockops_prog_name = "xdpfw_sockops";
     sockops_map_id = 99;
-    assert(unpin_owned_sockops_link(sockops_pin_path, ids, 1) == 0);
+    assert(unpin_owned_cgroup_link(sockops_pin_path, "xdpfw_sockops", ids, 1) == 0);
     assert(access(sockops_pin_path, F_OK) == 0);
     sockops_map_id = 42;
-    assert(unpin_owned_sockops_link(sockops_pin_path, ids, 1) == 0);
+    assert(unpin_owned_cgroup_link(sockops_pin_path, "xdpfw_sockops", ids, 1) == 0);
     assert(access(sockops_pin_path, F_OK) != 0 && errno == ENOENT);
-    assert(unpin_owned_sockops_link(sockops_pin_path, ids, 1) == 0);
+    assert(unpin_owned_cgroup_link(sockops_pin_path, "xdpfw_sockops", ids, 1) == 0);
     sockops_pin_path[0] = '\0';
 
     // Verify systemd Type=notify datagram delivery without libsystemd.

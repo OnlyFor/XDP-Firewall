@@ -202,14 +202,26 @@ int main(void)
         prev_blk = mock_block_updates;
         u64 prev_ps = counters.cnt[XDP_REASON_DROP_PORT_SCAN];
 
-        // Outbound ephemeral ports (40100..40103) are exempt even without map_allow_ip shield.
-        for (int k = 0; k < PORT_SCAN_STRIKES + 1; k++)
+        // TCP outbound ephemeral ports (non-SYN late replies) are exempt even without map_allow_ip shield.
         {
-            p4_udp->dest = htons((u16)(OUTBOUND_PORT_MIN + 100 + k));
-            assert(run(priv4_pkt, p4_len) == XDP_DROP);
+            u32 saved_t4_saddr = t4_ip->saddr;
+            u16 saved_t4_dport = t4_tcp->dest;
+            u8 saved_syn = t4_tcp->syn, saved_ack = t4_tcp->ack;
+            t4_ip->saddr = p4_ip->saddr;
+            t4_tcp->syn = 0;
+            t4_tcp->ack = 1;
+            for (int k = 0; k < PORT_SCAN_STRIKES + 1; k++)
+            {
+                t4_tcp->dest = htons((u16)(OUTBOUND_PORT_MIN + 100 + k));
+                assert(run(t4_pkt, t4_len) == XDP_DROP);
+            }
+            assert(mock_block_updates == prev_blk);
+            assert(counters.cnt[XDP_REASON_DROP_PORT_SCAN] == prev_ps);
+            t4_ip->saddr = saved_t4_saddr;
+            t4_tcp->dest = saved_t4_dport;
+            t4_tcp->syn = saved_syn;
+            t4_tcp->ack = saved_ack;
         }
-        assert(mock_block_updates == prev_blk);
-        assert(counters.cnt[XDP_REASON_DROP_PORT_SCAN] == prev_ps);
 
         // Two-port alternation (8080 -> 8081 -> 8080 -> 8081) must NOT trigger PORT_SCAN_STRIKES=3.
         for (int k = 0; k < 4; k++)
@@ -315,9 +327,10 @@ int main(void)
         assert(mock_block_updates == prev_blk + 1);
         assert(counters.cnt[XDP_REASON_DROP_PORT_SCAN] == prev_ps + 1);
 
-        // Open UDP listener (mock_has_sock = 1) passes as ALLOW_FILTER and populates 5-tuple map_allow,
+        // Open UDP listener (mock_has_sock = 1, BPF_TCP_CLOSE) passes as ALLOW_FILTER and populates 5-tuple map_allow,
         // but MUST NOT mint a global map_allow_ip shield (stateless UDP cannot prove a handshake).
         mock_has_sock = 1;
+        mock_sock.state = BPF_TCP_CLOSE;
         p4_udp->dest = htons(8443);
         filter.log = 1;
         filter.config_idx = 17;
@@ -343,13 +356,14 @@ int main(void)
 #else
         (void)prev_cache_allow;
 #endif
+        mock_sock.state = BPF_TCP_ESTABLISHED;
         mock_has_sock = 0;
         mock_reset_allow_ip();
         mock_reset_port_scan();
 
         // 9) Broad ALLOW rule (allow_time > 0, log = 1) targeting un-socketed outbound ephemeral
-        //    ports (OUTBOUND_PORT_MIN..MAX): MUST pass as PASS_CLOSED_PORT without minting
-        //    map_allow / map_allow_ip, without emitting filter logs, and without port-scan bans.
+        //    ports (OUTBOUND_PORT_MIN..MAX): UDP no longer has an ephemeral port-range exemption,
+        //    so unsolicited probes to closed UDP ports in OUTBOUND_PORT_MIN..MAX now strike PORT_SCAN.
         filter = (filter_t){.set = 1, .log = 1, .action = 1, .allow_time = 60};
         p4_ip->saddr = htonl(0xC6336489u); // 198.51.100.137
         p4_ip->daddr = htonl(0xCB007101u);
@@ -360,10 +374,7 @@ int main(void)
         prev_blk = mock_block_updates;
         prev_ps = counters.cnt[XDP_REASON_DROP_PORT_SCAN];
         prev_closed = counters.cnt[XDP_REASON_PASS_CLOSED_PORT];
-#ifdef ENABLE_FILTER_LOGGING
-        u64 prev_ob_logs = mock_log_submits;
-#endif
-        for (int k = 0; k < PORT_SCAN_STRIKES + 1; k++)
+        for (int k = 0; k < PORT_SCAN_STRIKES - 1; k++)
         {
             p4_udp->dest = htons((u16)(OUTBOUND_PORT_MIN + 200 + k));
             assert(run(priv4_pkt, p4_len) == XDP_PASS);
@@ -372,11 +383,10 @@ int main(void)
             assert(lookup(&map_allow_ip, &p4_ip->saddr) == NULL);
 #endif
         }
-        assert(mock_block_updates == prev_blk);
-        assert(counters.cnt[XDP_REASON_DROP_PORT_SCAN] == prev_ps);
-#ifdef ENABLE_FILTER_LOGGING
-        assert(mock_log_submits == prev_ob_logs);
-#endif
+        p4_udp->dest = htons((u16)(OUTBOUND_PORT_MIN + 200 + PORT_SCAN_STRIKES - 1));
+        assert(run(priv4_pkt, p4_len) == XDP_DROP);
+        assert(mock_block_updates == prev_blk + 1);
+        assert(counters.cnt[XDP_REASON_DROP_PORT_SCAN] == prev_ps + 1);
 
         // 10) Explicit src_ip soft-drop rule (action = 0, block_time = 0) across distinct ports
         //     must remain drop-only and NOT escalate to a PORT_SCAN ban.

@@ -180,13 +180,75 @@ static ip_stats_t mock_ip_entry;
 #define mock_ip_stats mock_ip_entry
 #endif
 #endif
-#ifdef ENABLE_OUTBOUND_UDP_UNCONN_IP_RL
-static int mock_use_udp_unconn_ip_stats;
-static udp_unconn_stats_t mock_unconn_entry;
-#ifdef ENABLE_UDP_UNCONN_CONFIRM
-static int replace_unconn_during_scan, reset_on_guard;
+#if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
+static u32 mock_udp_egress_active = 1;
+static udp_service_ports_t mock_udp_service_ports[2];
+#define MOCK_UDP_PEER_CAP 16
+static struct { outbound_udp_key_t key; outbound_udp_val_t val; int used; } mock_udp_peers[MOCK_UDP_PEER_CAP];
+static void mock_reset_udp_peers(void)
+{
+    memset(mock_udp_peers, 0, sizeof(mock_udp_peers));
+    memset(mock_udp_service_ports, 0, sizeof(mock_udp_service_ports));
+    mock_udp_egress_active = 1;
+}
+static void mock_put_udp_peer4(u32 local_ip, u32 remote_ip, u16 local_port_be, u16 remote_port_be, u64 expiry, u32 gen)
+{
+    outbound_udp_key_t k = {0};
+    k.local[0] = local_ip;
+    k.remote[0] = remote_ip;
+    k.local_port = local_port_be;
+    k.remote_port = remote_port_be;
+    k.family = 4;
+    for (int i = 0; i < MOCK_UDP_PEER_CAP; i++)
+    {
+        if (mock_udp_peers[i].used && memcmp(&mock_udp_peers[i].key, &k, sizeof(k)) == 0)
+        {
+            mock_udp_peers[i].val = (outbound_udp_val_t){.expiry = expiry, .generation = gen};
+            return;
+        }
+    }
+    for (int i = 0; i < MOCK_UDP_PEER_CAP; i++)
+    {
+        if (!mock_udp_peers[i].used)
+        {
+            mock_udp_peers[i].used = 1;
+            mock_udp_peers[i].key = k;
+            mock_udp_peers[i].val = (outbound_udp_val_t){.expiry = expiry, .generation = gen};
+            return;
+        }
+    }
+    assert(0 && "mock_udp_peers full");
+}
+#ifdef ENABLE_IPV6
+static void mock_put_udp_peer6(const u128 *local_ip6, const u128 *remote_ip6, u16 local_port_be, u16 remote_port_be, u64 expiry, u32 gen)
+{
+    outbound_udp_key_t k = {0};
+    memcpy(k.local, local_ip6, 16);
+    memcpy(k.remote, remote_ip6, 16);
+    k.local_port = local_port_be;
+    k.remote_port = remote_port_be;
+    k.family = 6;
+    for (int i = 0; i < MOCK_UDP_PEER_CAP; i++)
+    {
+        if (mock_udp_peers[i].used && memcmp(&mock_udp_peers[i].key, &k, sizeof(k)) == 0)
+        {
+            mock_udp_peers[i].val = (outbound_udp_val_t){.expiry = expiry, .generation = gen};
+            return;
+        }
+    }
+    for (int i = 0; i < MOCK_UDP_PEER_CAP; i++)
+    {
+        if (!mock_udp_peers[i].used)
+        {
+            mock_udp_peers[i].used = 1;
+            mock_udp_peers[i].key = k;
+            mock_udp_peers[i].val = (outbound_udp_val_t){.expiry = expiry, .generation = gen};
+            return;
+        }
+    }
+    assert(0 && "mock_udp_peers full");
+}
 #endif
-#define mock_udp_unconn_ip_stats mock_unconn_entry.rate
 #endif
 #ifdef ENABLE_ARP_FILTER
 static u32 mock_arp_enabled_val;
@@ -216,17 +278,6 @@ static void mock_reset_ob_log(void)
 #endif
 #endif
 }
-#ifdef ENABLE_OUTBOUND_UDP_UNCONN_PORT_RL
-#ifdef ENABLE_PERCPU_LRU
-static cl_stats_t mock_outbound_udp_port_stats[OUTBOUND_UDP_UNCONN_PORT_BUCKETS];
-#else
-#define mock_outbound_udp_port_stats outbound_udp_port_stats
-#endif
-static void mock_reset_udp_port_stats(void)
-{
-    memset(mock_outbound_udp_port_stats, 0, sizeof(mock_outbound_udp_port_stats));
-}
-#endif
 #if defined(ENABLE_TCP_SYN_IP_RL) || defined(ENABLE_HANDSHAKE_GLOBAL_RL) || \
     defined(ENABLE_ICMP_IP_RL) || defined(ENABLE_ICMP_GLOBAL_RL)
 #define MOCK_PPS_RL_CAP 16
@@ -477,13 +528,6 @@ static void *lookup(const void *map, const void *key)
     if (map == &map_filters)
     {
         mock_filter_lookups++;
-#ifdef ENABLE_UDP_UNCONN_CONFIRM
-        if (replace_unconn_during_scan)
-        {
-            mock_unconn_entry = (udp_unconn_stats_t){.rate.next_update = mock_time_ns + NANO_TO_SEC};
-            replace_unconn_during_scan = 0;
-        }
-#endif
         u32 bank = (mock_generation & 1) * MAX_FILTERS;
         if (switch_during_scan)
         {
@@ -519,11 +563,21 @@ static void *lookup(const void *map, const void *key)
     }
 #endif
 #endif
-#if defined(ENABLE_OUTBOUND_UDP_UNCONN_PORT_RL) && defined(ENABLE_PERCPU_LRU)
-    if (map == &map_outbound_udp_port_stats)
+#if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
+    if (map == &map_udp_egress_active) return &mock_udp_egress_active;
+    if (map == &map_udp_service_ports)
     {
-        u32 idx = *(const u32 *)key;
-        return (idx < OUTBOUND_UDP_UNCONN_PORT_BUCKETS) ? &mock_outbound_udp_port_stats[idx] : NULL;
+        u32 bank = *(const u32 *)key;
+        return bank < 2 ? &mock_udp_service_ports[bank] : NULL;
+    }
+    if (map == &map_outbound_udp_peer)
+    {
+        for (int i = 0; i < MOCK_UDP_PEER_CAP; i++)
+        {
+            if (mock_udp_peers[i].used && memcmp(&mock_udp_peers[i].key, key, sizeof(outbound_udp_key_t)) == 0)
+                return &mock_udp_peers[i].val;
+        }
+        return NULL;
     }
 #endif
 #ifdef ENABLE_TCP_SYN_IP_RL
@@ -615,13 +669,6 @@ static void *lookup(const void *map, const void *key)
         udp_lookups++;
         return udp_source(map, key, 0);
     }
-#endif
-#ifdef ENABLE_OUTBOUND_UDP_UNCONN_IP_RL
-    if (mock_use_udp_unconn_ip_stats && (map == &map_udp_unconn_ip_stats
-#ifdef ENABLE_IPV6
-        || map == &map_udp_unconn_ip6_stats
-#endif
-    )) return &mock_unconn_entry;
 #endif
 #ifdef ENABLE_IPV6
     if (map == &map_allow6)
@@ -1021,13 +1068,6 @@ static long update(const void *map, const void *key, const void *value, u64 flag
     if (map == &map_ban_guard)
     {
         assert(flags == BPF_NOEXIST);
-#ifdef ENABLE_UDP_UNCONN_CONFIRM
-        if (reset_on_guard)
-        {
-            mock_unconn_entry = (udp_unconn_stats_t){0};
-            reset_on_guard = 0;
-        }
-#endif
         guard_attempts++;
         if (guard_busy && guard_attempts <= guard_busy) return -EEXIST;
         assert(!guard_held);

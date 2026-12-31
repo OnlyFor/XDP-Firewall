@@ -2410,9 +2410,62 @@ static void test_auto_subnet_ban_config(void)
     free_cfg(&cfg);
 }
 
+static int svc_port_set(const udp_service_ports_t *svc, int v6, u16 port)
+{
+    return (svc->word[v6 ? 1 : 0][port >> 6] & (1ULL << (port & 63))) != 0;
+}
+
+static void test_udp_service_ports(void)
+{
+    udp_service_ports_t svc;
+
+    // 1) Dual-stack UDP ALLOW 8442..8444 + 65535 + catch-all DROP.
+    filter_t r1[3] = {
+        {.set = 1, .enabled = 1, .action = 1, .udp = {.enabled = 1, .do_dport_min = 1, .dport_min = 8442, .do_dport_max = 1, .dport_max = 8444}},
+        {.set = 1, .enabled = 1, .action = 1, .udp = {.enabled = 1, .do_dport_min = 1, .dport_min = 65535, .do_dport_max = 1, .dport_max = 65535}},
+        {.set = 1, .enabled = 1, .action = 0},
+    };
+    build_udp_service_ports(r1, 3, &svc);
+    assert(svc_port_set(&svc, 0, 8442) && svc_port_set(&svc, 0, 8443) && svc_port_set(&svc, 0, 8444));
+    assert(svc_port_set(&svc, 0, 65535) && !svc_port_set(&svc, 0, 8441) && !svc_port_set(&svc, 0, 45555));
+#ifdef ENABLE_IPV6
+    assert(svc_port_set(&svc, 1, 8442) && svc_port_set(&svc, 1, 65535) && !svc_port_set(&svc, 1, 45555));
+#endif
+
+    // 2) IPv4-only UDP ALLOW 51820 + dual-stack catch-all DROP.
+#if defined(ENABLE_IPV6) && defined(ALLOW_SINGLE_IP_V4_V6)
+    filter_t r2[2] = {
+        {.set = 1, .enabled = 1, .action = 1, .ip_version = 4, .udp = {.enabled = 1, .do_dport_min = 1, .dport_min = 51820, .do_dport_max = 1, .dport_max = 51820}},
+        {.set = 1, .enabled = 1, .action = 0},
+    };
+    build_udp_service_ports(r2, 2, &svc);
+    assert(svc_port_set(&svc, 0, 51820) && !svc_port_set(&svc, 0, 443));
+    assert(!svc_port_set(&svc, 1, 51820) && !svc_port_set(&svc, 1, 443));
+#endif
+
+    // 3) No catch-all UDP DROP (default PASS) conservatively excludes all ports.
+    filter_t r3[1] = {
+        {.set = 1, .enabled = 1, .action = 1, .udp = {.enabled = 1, .do_dport_min = 1, .dport_min = 443, .do_dport_max = 1, .dport_max = 443}},
+    };
+    build_udp_service_ports(r3, 1, &svc);
+    assert(svc_port_set(&svc, 0, 443) && svc_port_set(&svc, 0, 45555));
+#ifdef ENABLE_IPV6
+    assert(svc_port_set(&svc, 1, 443) && svc_port_set(&svc, 1, 45555));
+#endif
+
+    // 4) Generic L4 ALLOW (no protocol restriction) + catch-all DROP conservatively excludes all ports.
+    filter_t r4[2] = {
+        {.set = 1, .enabled = 1, .action = 1, .ip = {.do_src_ip = 1, .src_ip = 0x01020304, .src_cidr = 32}},
+        {.set = 1, .enabled = 1, .action = 0},
+    };
+    build_udp_service_ports(r4, 2, &svc);
+    assert(svc_port_set(&svc, 0, 12345) && svc_port_set(&svc, 0, 45555));
+}
+
 int main(void)
 {
     test_parsers();
+    test_udp_service_ports();
 #ifdef ENABLE_ALLOW_CACHE
     test_cache_rate_warning();
 #endif
