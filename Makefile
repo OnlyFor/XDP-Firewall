@@ -518,33 +518,6 @@ check-xdp-env:
 			fi; \
 		fi; \
 	fi
-	@PATH="$$PATH:/usr/local/sbin:/usr/sbin:/sbin"; export PATH; \
-	if [ "$(SKIP_KERNEL_CHECK)" != "1" ] && command -v ss >/dev/null 2>&1; then \
-		ob_defs=$$($(XDP_CONFIG_DEFS)); \
-		if printf '%s\n' "$$ob_defs" | grep -q '^#define ENABLE_OUTBOUND_BYPASS'; then \
-			ob_min=$$(printf '%s\n' "$$ob_defs" | awk '/^#define OUTBOUND_PORT_MIN / {print $$3}'); \
-			ob_max=$$(printf '%s\n' "$$ob_defs" | awk '/^#define OUTBOUND_PORT_MAX / {print $$3}'); \
-			if [ -n "$$ob_min" ] && [ -n "$$ob_max" ]; then \
-				port_hits=$$({ ss -tulnH 2>/dev/null || echo "[WARNING] Cannot read host sockets with ss" >&2; } | awk -v pmin="$$ob_min" -v pmax="$$ob_max" '{ \
-					if ($$1 != "tcp" && $$1 != "udp") next; \
-					if ($$2 == "UNCONN") next; \
-					addr = tolower($$5); sub(/:[^:]*$$/, "", addr); \
-					sub(/^\[/, "", addr); sub(/\]$$/, "", addr); \
-					if (addr ~ /%lo$$/) next; \
-					sub(/%.*/, "", addr); \
-					if (addr == "::1" || addr ~ /^(::ffff:)?127[.]/) next; \
-					port = $$5; sub(/.*:/, "", port); \
-					if (port ~ /^[0-9]+$$/ && (port + 0) >= pmin && (port + 0) <= pmax) \
-						printf "  [%s/%s] %s\n", $$1, $$2, $$5; \
-				}' || true); \
-				if [ -n "$$port_hits" ]; then \
-					echo "[WARNING] Detected host listening sockets bound within OUTBOUND_PORT_MIN..MAX ($$ob_min..$$ob_max):" >&2; \
-					printf '%s\n' "$$port_hits" >&2; \
-					echo "[WARNING] Host listening services must not overlap OUTBOUND_PORT_MIN..MAX (TCP listeners risk EADDRINUSE; UDP UNCONN sockets are skipped to avoid ephemeral outbound false positives). Adjust OUTBOUND_PORT_MIN/MAX (e.g. make OUTBOUND_PORT_MIN=44000 OUTBOUND_PORT_MAX=45999)." >&2; \
-				fi; \
-			fi; \
-		fi; \
-	fi
 
 check-host: check-xdp-env
 	@$(XDP_CONFIG_CC) -fsyntax-only

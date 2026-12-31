@@ -57,7 +57,7 @@ Stage 2 在任何 socket 豁免和缓存查询之前检查活跃封禁。封禁�
 | **MSS 与选项帧校验** | 缺失 MSS、选项长度畸形、携带 SACK 数据块，或 `MSS < 256` B（正常公网 MSS 通常为 `1220–1460` B） | 丢弃（`TCP_BAD_SYN`）+ `+3` 异常分 |
 | **现代 TCP 选项要求** | 默认开启 `ENABLE_TCP_SYN_MODERN_OPTS` 且除 MSS 外未携带 WScale、SACK-Permitted、Timestamps、可识别的 TFO 中的任何一种 | 丢弃（`TCP_BAD_SYN`）+ `+3` 异常分（其余格式合规的未知选项直接跳过） |
 | **纯 SYN 携带载荷** | 纯 SYN 带载荷但无合法 TFO Cookie（仅 Cookie 请求不允许带数据；Cookie 合法性由内核协议栈验证） | 丢弃（`TCP_SYN_DATA`）+ `+3` 异常分 |
-| **SYN+ACK 反射 / 非法 AE+ECE** | `SYN+ACK` 目的端口不在 `OUTBOUND_PORT_MIN..MAX`，或 `AE=1 && ECE=1` | 只丢不封（`TCP_SYNACK_REFLECT` / `TCP_BAD_CWR`） |
+| **SYN+ACK 反射 / 非法 AE+ECE** | 目的端口 `< 1024`（53 除外）的 `SYN+ACK`，或 `AE=1 && ECE=1` | 只丢不封（`TCP_SYNACK_REFLECT` / `TCP_BAD_CWR`） |
 | **需 socket 校验的 AccECN `SYN+ACK`** | 出站端口段内带 `CWR` 或 `AE` 的 `SYN+ACK` | `SYN_SENT` 放行并刷新出站护盾；`ESTABLISHED` 放行重传但不刷新护盾/不记日志；其他状态在规则前丢弃 |
 
 #### TCP 扫描与滥用覆盖盘点
@@ -158,7 +158,7 @@ Stage 4 先执行单源 ICMP 限额（20 PPS），再分别检查回显与错误
 
 * **双银行双栈服务端口位图（`map_service_ports`）**：Loader / CLI 在规则剪枝后自动生成 4 槽位 16 KiB 位图（槽 `0..1` 为 UDP 银行 0/1，槽 `2..3` 为 TCP 银行 0/1），随 `map_policy` generation 原子切换。显式允许入站的服务端口、无源限制的宽泛 ALLOW、以及缺少兜底 DROP（默认 PASS）的地址族均保守排除；带 `src_ip`/`src_ip6` 限定的管理员白名单不污染全端口位图。
 * **出站 TCP**：Fast Path A 对纯 SYN 零查表短路，对已开放的 TCP 服务端口通过 `map_service_ports` 短路；其余全端口查询内核 socket（`SYN_SENT` / `ESTABLISHED` / `TIME_WAIT` 等）。Stage 5 仅对无 `ACK` 标志的报文检查 `TCP_JUNK_PORTS`（避免高位出站回包误杀），并拦截 `< 1024`（53 除外）的 `SYN+ACK`；非特权端口的 `SYN+ACK` 在 Fast Path A 由内核 socket 精确校验。无 socket 的未命中结果通过 `l4_meta` 传给 Stage 7.5B 避免重复 `bpf_skc_lookup_tcp()`。
-* **未连接出站 UDP（`[unconn]`）**：由 `cgroup_skb/egress`（`xdpfw_udp_tx`，挂载并 pin 于 `/sys/fs/cgroup`）记录 `BPF_TCP_CLOSE` 精确四元组至共享 LRU `map_outbound_udp_peer`（容量随 `MEM_TIER` 分档，默认 TTL `30s`、半 TTL 惰性续期，绑定当前 `map_policy` generation），有意不授予 IP 护盾。XDP RX 侧命中后可选复用 `map_flow_stats`/`map_flow6_stats` 检查 `OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS/BPS`（默认 `10k PPS / 100 Mbps`，全 `0` 关闭），超限返回 `DROP_UDP_UNCONN_SOFT`（只丢不封）；未命中时同样复用已查过的 UDP socket 状态避免重复 `bpf_sk_lookup_udp()`。
+* **未连接出站 UDP（`[unconn]`）**：由 `cgroup_skb/egress`（`xdpfw_udp_tx`，挂载并 pin 于 `/sys/fs/cgroup`）记录 `BPF_TCP_CLOSE` 精确四元组至共享 LRU `map_outbound_udp_peer`（容量随 `MEM_TIER` 分档，默认 TTL `30s`、半 TTL 惰性续期），有意不授予 IP 护盾。由于 XDP RX 侧对 TCP 与 UDP 统一执行当前银行的 `map_service_ports[gen & 1]` 校验，无关的 CLI 改规则或热重载不会导致活跃 UDP/QUIC 流瞬间失效，同时新开放的 UDP 服务端口会立即生效排除。XDP RX 侧命中后可选复用 `map_flow_stats`/`map_flow6_stats` 检查 `OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS/BPS`（默认 `10k PPS / 100 Mbps`，全 `0` 关闭），超限返回 `DROP_UDP_UNCONN_SOFT`（只丢不封）；未命中时同样复用已查过的 UDP socket 状态避免重复 `bpf_sk_lookup_udp()`。
 * **降级与边界**：无 cgroup v2 时 `map_udp_egress_active` 保持 `0`，自动关闭未连接 UDP 旁路并回落至普通规则。NAT 改写四元组、非 host netns 容器或无 cgroup 归属的纯内核态发包不建立记录；socket 关闭后 30s TTL 内同地址同端口重绑属于已知时间窗口边界。
 
 ## 封禁生命周期、异常积分与统计口径
@@ -218,7 +218,7 @@ Stage 4 先执行单源 ICMP 限额（20 PPS），再分别检查回显与错误
 | 规则与参数 | 缓存与护盾行为 | 触发 / 跳过的自动防护 |
 |---|---|---|
 | DROP，`block_time > 0` | 请求封禁源地址。不可封禁源始终豁免，受信源仅在 DROP 未指定源时豁免。入站护盾无效，出站护盾仅在出站端口且未超缓存上限时有效。 | 跳过 `PORT_SCAN`。`log = true` 时新增或延长封禁请求立即记录。 |
-| **DROP + `block_time = 0`** | 只丢包，不直接封禁 | **喂给 `PORT_SCAN`**（前提：无 `src_ip`/`src_ip6`、无速率条件、有 L4 端口、非出站端口 `OUTBOUND_PORT_MIN..MAX`）；`log = true` 自动每规则每秒最多抽样 1 条 |
+| **DROP + `block_time = 0`** | 只丢包，不直接封禁 | **喂给 `PORT_SCAN`**（前提：无 `src_ip`/`src_ip6`、无速率条件、有 L4 端口）；`log = true` 自动每规则每秒最多抽样 1 条 |
 | ALLOW，`allow_time > 0`（TCP/UDP） | 未超限且符合条件时，不带 SYN/RST/FIN 的 TCP ACK 可写入 `map_allow` 并签发入站护盾。UDP 仅可写入 `map_allow` 和 `udp_id`。 | 普通 socket 守卫要求 TCP 已建立才能缓存，开启扫描跟踪时检查 UDP 监听。有效命中跳过规则。 |
 | **ALLOW + `allow_time = 0`** | 不签发 `map_allow` 和入站护盾 | 跳过 `HALF_SYN`。未获显式豁免时仍执行普通守卫。 |
 
