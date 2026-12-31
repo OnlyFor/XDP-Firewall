@@ -56,7 +56,7 @@ PORT_LOOKUP int is_udp_junk_port(u16 port)
 }
 
 #define UDP_JUNK_DST(sport, dport) \
-    (!IS_HOT_UDP_PORT(dport) && !JUNK_PORT_EXEMPT(sport, dport) && is_udp_junk_port(dport))
+    ((void)(sport), !IS_HOT_UDP_PORT(dport) && is_udp_junk_port(dport))
 #endif
 
 #undef PORT_LOOKUP

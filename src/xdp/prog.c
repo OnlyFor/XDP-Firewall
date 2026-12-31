@@ -372,7 +372,7 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
     u64 flow_bps = 0;
 
 #ifdef ENABLE_OUTBOUND_BYPASS
-    int outbound_match = is_local_outbound_flow(ctx, iph, iph6, &src_ip6, &dst_ip6, tcph, udph, src_port, dst_port);
+    int outbound_match = is_local_outbound_flow(ctx, iph, iph6, &src_ip6, &dst_ip6, tcph, udph, src_port, dst_port, now);
 #ifdef ENABLE_TCP_JUNK_FILTER
     // Reject before shield updates, logging, cache lookup or rule evaluation.
     if (unlikely(tcph && TCP_SYNACK_NEEDS_SOCKET(tcph)))
@@ -389,7 +389,8 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
         }
     }
 #endif
-    if (outbound_match && outbound_match != OUTBOUND_MATCH_UDP_UNCONN)
+    if (outbound_match && outbound_match != OUTBOUND_MATCH_UDP_UNCONN &&
+        outbound_match != OUTBOUND_MATCH_UDP_UNCONN_MISS)
     {
 #ifdef ENABLE_OUTBOUND_ALLOW_IP_SHIELD
         outbound_allow_ip_touch(iph, iph6, &src_ip6, now);
@@ -405,29 +406,22 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
         return pass_with_reason(stats, XDP_REASON_ALLOW_OUTBOUND);
     }
 #ifdef ENABLE_OUTBOUND_UDP_UNCONN
-    int unconn_rl_defer = 0;
     if (outbound_match == OUTBOUND_MATCH_UDP_UNCONN)
     {
-        int unconn_res = handle_outbound_udp_unconn(stats, iph, iph6, &src_ip6, &dst_ip6,
-                                                    src_port, dst_port, protocol, pkt_len, now,
-#if defined(USE_NEW_LOOP) && !defined(USE_BPF_FOR)
-                                                    &rule.ip_pps, &rule.ip_bps, &rule.flow_pps, &rule.flow_bps);
-#else
-                                                    &ip_pps, &ip_bps, &flow_pps, &flow_bps);
-#endif
-        if (likely(unconn_res >= 0))
-        {
-            return unconn_res;
-        }
-        unconn_rl_defer = unconn_res;
+        return handle_outbound_udp_unconn(stats, iph, iph6, &src_ip6, &dst_ip6,
+                                          src_port, dst_port, protocol, pkt_len, now);
     }
 #endif
+    // Encode the UDP socket lookup outcome into l4_meta bits 49..50 so Stage 7.5B
+    // skips a duplicate bpf_sk_lookup_udp() on unmatched UDP packets.
+    if (udph)
+    {
+        u64 udp_sock_state = (outbound_match == OUTBOUND_MATCH_UDP_UNCONN_MISS) ? 2ULL : 1ULL;
+        l4_meta |= (udp_sock_state << 49);
+        barrier_var(l4_meta);
+    }
 #endif
 
-#if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
-    if (likely(!unconn_rl_defer))
-    {
-#endif
 #if defined(ENABLE_RL_IP) || defined(ENABLE_RL_FLOW)
     if (iph)
     {
@@ -509,9 +503,6 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
     rule.flow_pps = flow_pps;
     rule.flow_bps = flow_bps;
 #endif
-#if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
-    }
-#endif
 
     u32 generation = policy_generation();
 #if defined(USE_NEW_LOOP) && !defined(USE_BPF_FOR)
@@ -578,16 +569,6 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
         return drop_with_reason(stats, XDP_REASON_DROP_POLICY_SWITCH);
     }
 
-#if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
-    if (unlikely(unconn_rl_defer))
-    {
-        return finish_outbound_udp_unconn_defer(stats, iph, iph6, &src_ip6, &dst_ip6,
-                                                src_port, dst_port, now,
-                                                rule.ip_pps ? rule.ip_pps : rule.flow_pps,
-                                                unconn_rl_defer, &rule);
-    }
-#endif
-
     int explicit_src_allow = RULE_IS_EXPLICIT_SRC_ALLOW(&rule);
 #ifdef ENABLE_ALLOW_CACHE
     // Covers cache misses, new tuples and traffic without ports (e.g. ICMP).
@@ -613,8 +594,10 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
     protocol = (u8)(l4_meta >> 32);
     handshake_proto = (u8)(l4_meta >> 40);
     has_l4_ports = (l4_meta >> 48) & 1;
+    int udp_sock_state = (int)((l4_meta >> 49) & 3);
 #else
     int explicit_src_allow = 0;
+    int udp_sock_state = 0;
 #endif
 
     // Default PASS and uncached ALLOW cannot issue a shield even for successful connections.
@@ -626,7 +609,7 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
     stage_rc = check_allow_guards(ctx, stats, iph, iph6, &src_ip6, &dst_ip6, now,
                                   protocol, tcph, has_l4_ports, src_port, dst_port,
                                   handshake_proto == IPPROTO_TCP, handshake_proto == IPPROTO_UDP,
-                                  explicit_src_allow, eligible_allow_ttl, &guard_mode);
+                                  explicit_src_allow, eligible_allow_ttl, udp_sock_state, &guard_mode);
     if (unlikely(stage_rc >= 0))
     {
         return stage_rc;
@@ -857,6 +840,105 @@ int xdpfw_sockops(struct bpf_sock_ops *skops)
     {
         if (is_non_blockable_src4(saddr)) return 1;
         sockops_handle_peer(skops, 0, &saddr, event);
+    }
+    return 1;
+}
+#endif
+
+#if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
+SEC("cgroup_skb/egress")
+int xdpfw_udp_tx(struct __sk_buff *skb)
+{
+    struct bpf_sock *sk = skb->sk;
+    if (!sk || sk->state != BPF_TCP_CLOSE)
+    {
+        return 1;
+    }
+
+    void *data = (void *)(long)skb->data;
+    void *data_end = (void *)(long)skb->data_end;
+    if (data + 1 > data_end)
+    {
+        return 1;
+    }
+
+    outbound_udp_key_t key = {0};
+    u8 ver = *(u8 *)data >> 4;
+    if (ver == 4)
+    {
+        struct iphdr *iph = data;
+        if ((void *)(iph + 1) > data_end) return 1;
+        if (iph->protocol != IPPROTO_UDP || iph->ihl != 5 || (iph->frag_off & htons(0x3FFF)))
+            return 1;
+        struct udphdr *udph = (void *)(iph + 1);
+        if ((void *)(udph + 1) > data_end) return 1;
+        key.local[0] = iph->saddr;
+        key.remote[0] = iph->daddr;
+        key.local_port = udph->source;
+        key.remote_port = udph->dest;
+        key.family = 4;
+    }
+#ifdef ENABLE_IPV6
+    else if (ver == 6)
+    {
+        struct ipv6hdr *iph6 = data;
+        if ((void *)(iph6 + 1) > data_end) return 1;
+        if (iph6->nexthdr != IPPROTO_UDP) return 1;
+        struct udphdr *udph = (void *)(iph6 + 1);
+        if ((void *)(udph + 1) > data_end) return 1;
+        __builtin_memcpy(key.local, &iph6->saddr, 16);
+        __builtin_memcpy(key.remote, &iph6->daddr, 16);
+        key.local_port = udph->source;
+        key.remote_port = udph->dest;
+        key.family = 6;
+    }
+#endif
+    else
+    {
+        return 1;
+    }
+
+    if (!key.local_port || !key.remote_port)
+    {
+        return 1;
+    }
+
+    u32 zero = 0;
+    u32 *gen_ptr = bpf_map_lookup_elem(&map_policy, &zero);
+    if (!gen_ptr)
+    {
+        return 1;
+    }
+    u32 gen = *gen_ptr;
+    u32 bank = gen & 1U;
+    udp_service_ports_t *svc = bpf_map_lookup_elem(&map_udp_service_ports, &bank);
+    if (!svc)
+    {
+        return 1;
+    }
+    u16 lport_host = ntohs(key.local_port);
+    u32 fam_idx = (key.family == 6) ? 1U : 0U;
+    if (svc->word[fam_idx][lport_host >> 6] & (1ULL << (lport_host & 63U)))
+    {
+        return 1;
+    }
+
+    u64 now = bpf_ktime_get_coarse_ns();
+    u64 ttl_ns = (u64)OUTBOUND_UDP_PEER_TTL_SEC * NANO_TO_SEC;
+    u64 new_exp = now + ttl_ns;
+
+    outbound_udp_val_t *cur = bpf_map_lookup_elem(&map_outbound_udp_peer, &key);
+    if (cur && *(const volatile u32 *)&cur->generation == gen)
+    {
+        if (*(const volatile u64 *)&cur->expiry <= now + (ttl_ns >> 1))
+        {
+            *(volatile u64 *)&cur->expiry = new_exp;
+        }
+    }
+    else
+    {
+        outbound_udp_val_t val = {.expiry = new_exp, .generation = gen};
+        bpf_map_update_elem(&map_outbound_udp_peer, &key, &val, BPF_ANY);
     }
     return 1;
 }

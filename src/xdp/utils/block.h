@@ -21,7 +21,6 @@ enum ban_flags {
     BAN_DEFAULT = 0,
     BAN_IGNORE_SHIELD = 1U << 0,
     BAN_REVOKE_ON_FAILURE = 1U << 1,
-    BAN_CHECK_UDP_CLAIM = 1U << 2,
     BAN_IGNORE_INBOUND = 1U << 3,
 };
 
@@ -79,9 +78,7 @@ static __always_inline void revoke_banned_peer(void *map, const void *key)
 static __always_inline enum block_result install_auto_block(void *map, void *guards, const void *key,
                                                             u64 until, u8 flags, u64 now)
 {
-#ifndef ENABLE_UDP_UNCONN_CONFIRM
     (void)now;
-#endif
     u32 owner = BAN_GUARD_XDP;
 #pragma clang loop unroll(disable)
     for (int attempt = 0; attempt < BAN_GUARD_RETRIES; attempt++)
@@ -89,23 +86,6 @@ static __always_inline enum block_result install_auto_block(void *map, void *gua
         long err = bpf_map_update_elem(guards, key, &owner, BPF_NOEXIST);
         if (!err)
         {
-#ifdef ENABLE_UDP_UNCONN_CONFIRM
-            // A manual unblock or LRU eviction may have retired this claim.
-            if (flags & BAN_CHECK_UDP_CLAIM)
-            {
-                udp_unconn_stats_t *ip;
-#ifdef ENABLE_IPV6
-                if (map == &map_block6) ip = bpf_map_lookup_elem(&map_udp_unconn_ip6_stats, key);
-                else
-#endif
-                    ip = bpf_map_lookup_elem(&map_udp_unconn_ip_stats, key);
-                if (!ip || (ip->hard_history & (UDP_EPOCH_STEP - 1)) != udp_claim_token(now))
-                {
-                    bpf_map_delete_elem(guards, key);
-                    return record_ban_result(BLOCK_CANCELLED, 0);
-                }
-            }
-#endif
             const volatile u64 *value = bpf_map_lookup_elem(map, key);
             u64 old = value ? *value : 0;
             int updated = (!value || (old && old < until));
@@ -307,7 +287,6 @@ static __noinline void ban_escalate_commit(
     (defined(ENABLE_UDP_JUNK_FILTER) && (UDP_JUNK_BLOCK_TIME > 0)) || \
     (defined(ENABLE_TCP_SYN_IP_RL) && (TCP_SYN_IP_BLOCK_TIME > 0)) || \
     (defined(ENABLE_ICMP_IP_RL) && (ICMP_IP_BLOCK_TIME > 0)) || \
-    (defined(ENABLE_OUTBOUND_UDP_UNCONN) && defined(ENABLE_OUTBOUND_UDP_UNCONN_BLOCK)) || \
     defined(ENABLE_PORT_SCAN_STRIKES) || defined(ENABLE_ABUSE_STRIKES)
 
 #if defined(ENABLE_FILTERS) && defined(ENABLE_FILTER_LOGGING)

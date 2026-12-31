@@ -12,6 +12,7 @@
 #define OUTBOUND_MATCH_UDP        3
 #define OUTBOUND_MATCH_UDP_UNCONN 4
 #define OUTBOUND_MATCH_TCP_SYN_ACK_ESTABLISHED 5
+#define OUTBOUND_MATCH_UDP_UNCONN_MISS 6
 
 #define OUTBOUND_LOOKUP_UDP         0
 #define OUTBOUND_LOOKUP_TCP         1
@@ -68,14 +69,11 @@ static __always_inline int lookup_outbound_sk(
         {
             return OUTBOUND_MATCH_UDP;
         }
-#ifdef ENABLE_OUTBOUND_UDP_UNCONN
-        // Unconnected local ephemeral UDP socket (BPF_TCP_CLOSE): allow only under the
-        // dedicated OUTBOUND_UDP_UNCONN_* rate guards and without granting an IP shield.
+        // Unconnected local UDP socket (BPF_TCP_CLOSE): caller checks exact TX 4-tuple.
         if (state == BPF_TCP_CLOSE)
         {
             return OUTBOUND_MATCH_UDP_UNCONN;
         }
-#endif
         return OUTBOUND_MATCH_NONE;
     }
 
@@ -108,15 +106,56 @@ static __noinline int lookup_outbound_sk6(
 }
 #endif
 
+#ifdef ENABLE_OUTBOUND_UDP_UNCONN
+static __always_inline int udp_egress_active(void)
+{
+    u32 zero = 0;
+    u32 *active = bpf_map_lookup_elem(&map_udp_egress_active, &zero);
+    return active && *active != 0;
+}
+
+static __always_inline int outbound_udp_peer_valid(const outbound_udp_key_t *key, u64 now)
+{
+    if (!udp_egress_active()) return 0;
+    outbound_udp_val_t *val = bpf_map_lookup_elem(&map_outbound_udp_peer, key);
+    if (!val) return 0;
+    if (*(const volatile u32 *)&val->generation != policy_generation()) return 0;
+    return now <= *(const volatile u64 *)&val->expiry;
+}
+
+static __noinline int lookup_outbound_udp_peer4(u32 saddr, u32 daddr, u32 ports, u64 now)
+{
+    outbound_udp_key_t key = {0};
+    key.local[0] = daddr;
+    key.remote[0] = saddr;
+    key.local_port = (u16)(ports >> 16);
+    key.remote_port = (u16)ports;
+    key.family = 4;
+    return outbound_udp_peer_valid(&key, now);
+}
+
+#ifdef ENABLE_IPV6
+static __noinline int lookup_outbound_udp_peer6(const u128 *saddr, const u128 *daddr, u32 ports, u64 now)
+{
+    if (!saddr || !daddr) return 0;
+    outbound_udp_key_t key = {0};
+    __builtin_memcpy(key.local, daddr, 16);
+    __builtin_memcpy(key.remote, saddr, 16);
+    key.local_port = (u16)(ports >> 16);
+    key.remote_port = (u16)ports;
+    key.family = 6;
+    return outbound_udp_peer_valid(&key, now);
+}
+#endif
+#endif
+
 /**
- * Classify replies to local sockets in the configured ephemeral port range.
- * Other ports skip this lookup and may still undergo inbound socket checks.
- *
- * @return OUTBOUND_MATCH_TCP_NEW for SYN_SENT SYN+ACK, OUTBOUND_MATCH_TCP_SYN_ACK_ESTABLISHED
- *         for a possible retransmission, or OUTBOUND_MATCH_TCP for other eligible
- *         TCP replies (including TIME_WAIT). Connected UDP returns OUTBOUND_MATCH_UDP.
- *         When enabled, OUTBOUND_MATCH_UDP_UNCONN requests the Stage 7 rate checks
- *         for unconnected UDP and grants no IP shield. Otherwise OUTBOUND_MATCH_NONE.
+ * Classify replies to local sockets:
+ * - TCP: checked only in the configured ephemeral port range (OUTBOUND_PORT_MIN..MAX).
+ * - UDP: checked across all ports (no ephemeral port range restriction). Connected UDP
+ *   returns OUTBOUND_MATCH_UDP; unconnected UDP (BPF_TCP_CLOSE) checks the TX-recorded
+ *   4-tuple map and returns OUTBOUND_MATCH_UDP_UNCONN on hit or OUTBOUND_MATCH_UDP_UNCONN_MISS
+ *   when a local socket exists without a valid TX peer entry.
  */
 static __always_inline int is_local_outbound_flow(
     struct xdp_md *ctx,
@@ -127,18 +166,28 @@ static __always_inline int is_local_outbound_flow(
     struct tcphdr *tcph,
     struct udphdr *udph,
     u16 sport,
-    u16 dport)
+    u16 dport,
+    u64 now)
 {
 #ifndef ENABLE_IPV6
     (void)iph6;
     (void)src_ip6;
     (void)dst_ip6;
 #endif
+#ifndef ENABLE_OUTBOUND_UDP_UNCONN
+    (void)now;
+#endif
 
     u32 mode = 0;
 
     if (tcph)
     {
+        // Fast path: reject non-ephemeral TCP destination ports inline with zero subprog call overhead.
+        u16 dport_host = ntohs(dport);
+        if (!IS_OUTBOUND_PORT(dport_host))
+        {
+            return OUTBOUND_MATCH_NONE;
+        }
         mode = (tcph->syn && tcph->ack) ? OUTBOUND_LOOKUP_TCP_SYN_ACK : OUTBOUND_LOOKUP_TCP;
     }
     else if (udph)
@@ -150,23 +199,35 @@ static __always_inline int is_local_outbound_flow(
         return OUTBOUND_MATCH_NONE;
     }
 
-    // Fast path: reject non-ephemeral destination ports inline with zero subprog call overhead.
-    u16 dport_host = ntohs(dport);
-    if (!IS_OUTBOUND_PORT(dport_host))
-    {
-        return OUTBOUND_MATCH_NONE;
-    }
-
     u32 ports = pack_ports(sport, dport);
+    int res = OUTBOUND_MATCH_NONE;
 
     if (iph)
     {
-        return lookup_outbound_sk4(ctx, iph->saddr, iph->daddr, ports, mode);
+        res = lookup_outbound_sk4(ctx, iph->saddr, iph->daddr, ports, mode);
+        if (res == OUTBOUND_MATCH_UDP_UNCONN)
+        {
+#ifdef ENABLE_OUTBOUND_UDP_UNCONN
+            if (lookup_outbound_udp_peer4(iph->saddr, iph->daddr, ports, now))
+                return OUTBOUND_MATCH_UDP_UNCONN;
+#endif
+            return OUTBOUND_MATCH_UDP_UNCONN_MISS;
+        }
+        return res;
     }
 #ifdef ENABLE_IPV6
     else if (iph6)
     {
-        return lookup_outbound_sk6(ctx, src_ip6, dst_ip6, ports, mode);
+        res = lookup_outbound_sk6(ctx, src_ip6, dst_ip6, ports, mode);
+        if (res == OUTBOUND_MATCH_UDP_UNCONN)
+        {
+#ifdef ENABLE_OUTBOUND_UDP_UNCONN
+            if (lookup_outbound_udp_peer6(src_ip6, dst_ip6, ports, now))
+                return OUTBOUND_MATCH_UDP_UNCONN;
+#endif
+            return OUTBOUND_MATCH_UDP_UNCONN_MISS;
+        }
+        return res;
     }
 #endif
 

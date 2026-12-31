@@ -59,6 +59,9 @@
 #ifndef MAX_IP_RANGES
 #define MAX_IP_RANGES 16384
 #endif
+#ifndef OUTBOUND_UDP_PEER_MAX
+#define OUTBOUND_UDP_PEER_MAX 4096
+#endif
 #elif XDPFW_MEM_TIER == 2
 #define MAX_RL_IP     32768
 #define MAX_RL_FLOW   32768
@@ -68,6 +71,9 @@
 #endif
 #ifndef MAX_IP_RANGES
 #define MAX_IP_RANGES 32768
+#endif
+#ifndef OUTBOUND_UDP_PEER_MAX
+#define OUTBOUND_UDP_PEER_MAX 8192
 #endif
 #elif XDPFW_MEM_TIER == 3
 #define MAX_RL_IP     65536
@@ -79,6 +85,9 @@
 #ifndef MAX_IP_RANGES
 #define MAX_IP_RANGES 65536
 #endif
+#ifndef OUTBOUND_UDP_PEER_MAX
+#define OUTBOUND_UDP_PEER_MAX 16384
+#endif
 #else
 #define MAX_RL_IP     100000
 #define MAX_RL_FLOW   100000
@@ -88,6 +97,9 @@
 #endif
 #ifndef MAX_IP_RANGES
 #define MAX_IP_RANGES 131072
+#endif
+#ifndef OUTBOUND_UDP_PEER_MAX
+#define OUTBOUND_UDP_PEER_MAX 32768
 #endif
 #endif
 
@@ -315,23 +327,21 @@
 // Outbound IP shield TTL granted on verified outbound bypass hit (s, 0 = off). / 出站旁路命中授予的对端 IP 护盾秒数（0 = 关闭）。
 #define OUTBOUND_BYPASS_ALLOW_IP_TIME 300
 
-// Two-tier rate limits for unconnected outbound UDP (BPF_TCP_CLOSE) on ephemeral ports (all 0 disables bypass).
-// 未 connect() 的本地临时端口 UDP 两级限速（全 0 禁用）：Tier 1 超限只丢不封，Tier 2 按单 IP 封禁并吊销护盾。
-#define OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS 10000     // Tier 1 per-flow soft PPS, 0 = off / Tier 1 单流软限速 PPS
-#define OUTBOUND_UDP_UNCONN_MAX_FLOW_BPS 12500000  // Tier 1 per-flow soft BPS (~100 Mbps) / Tier 1 单流软限速 BPS（~100 Mbps）
-#define OUTBOUND_UDP_UNCONN_MAX_IP_PPS   12000     // Tier 1 per-IP soft PPS (recommend <= PORT/2) / Tier 1 单 IP 软限速 PPS
-#define OUTBOUND_UDP_UNCONN_MAX_IP_BPS   15000000  // Tier 1 per-IP soft BPS (~120 Mbps) / Tier 1 单 IP 软限速 BPS（~120 Mbps）
-#define OUTBOUND_UDP_UNCONN_IP_RL_MAX    4096      // Per-IP unconnected UDP RL LRU capacity / 单 IP 未连接 UDP 限速 LRU 容量
-#define OUTBOUND_UDP_UNCONN_PORT_MAX_PPS 24000     // Per-local-port total PPS cap, 0 = off / 单本地端口总 PPS 上限
-#define OUTBOUND_UDP_UNCONN_PORT_MAX_BPS 30000000  // Per-local-port total BPS cap (~240 Mbps) / 单本地端口总 BPS 上限（~240 Mbps）
-#define OUTBOUND_UDP_UNCONN_BLOCK_IP_PPS 20000     // Tier 2 per-IP ban PPS, 0 = off / Tier 2 单 IP 硬拉黑 PPS
-#define OUTBOUND_UDP_UNCONN_BLOCK_IP_BPS 25000000  // Tier 2 per-IP ban BPS (~200 Mbps) / Tier 2 单 IP 硬拉黑 BPS（~200 Mbps）
-#define OUTBOUND_UDP_UNCONN_BLOCK_TIME   300       // Tier 2 ban duration (s), 0 = drop only / Tier 2 硬拉黑封禁秒数，0 = 只丢不封
-#ifndef OUTBOUND_UDP_UNCONN_BLOCK_WINDOWS
-#define OUTBOUND_UDP_UNCONN_BLOCK_WINDOWS 2        // 1 = immediate ban, 2 = two-window confirmation / 1 = 立即封，2 = 双窗口确认
+// Exact 4-tuple TX-recorded bypass for unconnected outbound UDP (BPF_TCP_CLOSE) via cgroup_skb/egress.
+// 通过 cgroup_skb/egress 记录精确四元组的未连接出站 UDP 旁路（不依赖临时端口段，不授予 IP 护盾；需 cgroup v2）。
+#define ENABLE_OUTBOUND_UDP_UNCONN
+#ifdef ENABLE_OUTBOUND_UDP_UNCONN
+#ifndef OUTBOUND_UDP_PEER_TTL_SEC
+#define OUTBOUND_UDP_PEER_TTL_SEC        30        // Peer 4-tuple TTL (s); refreshed lazily at half-TTL / 四元组有效期（秒），半 TTL 惰性续期
 #endif
-#ifndef OUTBOUND_UDP_UNCONN_CONFIRM_MS
-#define OUTBOUND_UDP_UNCONN_CONFIRM_MS 1000        // Min separation for 2-window confirm (1..1000 ms) / 双窗口确认最小间隔（ms）
+// Optional per-flow soft rate cap reusing map_flow_stats* (drop only, no ban; both 0 disables).
+// 可选单流软限速（复用 map_flow_stats*，超限只丢不封；全 0 关闭）。
+#ifndef OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS
+#define OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS 10000     // Per-flow soft PPS, 0 = off / 单流软限速 PPS
+#endif
+#ifndef OUTBOUND_UDP_UNCONN_MAX_FLOW_BPS
+#define OUTBOUND_UDP_UNCONN_MAX_FLOW_BPS 12500000  // Per-flow soft BPS (~100 Mbps) / 单流软限速 BPS（~100 Mbps）
+#endif
 #endif
 
 // Log outbound bypass hits (TCP: 1s per-tuple; Connected UDP: sliding idle; Unconnected UDP: 1s per local endpoint).

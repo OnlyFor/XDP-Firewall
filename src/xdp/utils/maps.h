@@ -145,40 +145,35 @@ struct
 #endif
 #endif
 
-#ifdef ENABLE_OUTBOUND_UDP_UNCONN_IP_RL
+#if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
+// Dual-bank dual-stack UDP service port bitmaps, synchronized with map_policy generation.
 struct
 {
-    __uint(type, XDP_RL_LRU_MAP_TYPE);
-    __uint(max_entries, OUTBOUND_UDP_UNCONN_IP_RL_MAX);
-    XDP_LRU_FLAGS
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(map_flags, BPF_F_RDONLY_PROG);
+    __uint(max_entries, 2);
     __type(key, u32);
-    __type(value, udp_unconn_stats_t);
-} map_udp_unconn_ip_stats SEC(".maps");
+    __type(value, udp_service_ports_t);
+} map_udp_service_ports SEC(".maps");
 
-#ifdef ENABLE_IPV6
+// Shared LRU of TX-recorded unconnected outbound UDP 4-tuples (always shared across CPUs).
 struct
 {
-    __uint(type, XDP_RL_LRU_MAP_TYPE);
-    __uint(max_entries, OUTBOUND_UDP_UNCONN_IP_RL_MAX);
-    XDP_LRU_FLAGS
-    __type(key, u128);
-    __type(value, udp_unconn_stats_t);
-} map_udp_unconn_ip6_stats SEC(".maps");
-#endif
-#endif
+    __uint(type, BPF_MAP_TYPE_LRU_HASH);
+    __uint(max_entries, OUTBOUND_UDP_PEER_MAX);
+    __type(key, outbound_udp_key_t);
+    __type(value, outbound_udp_val_t);
+} map_outbound_udp_peer SEC(".maps");
 
-#ifdef ENABLE_OUTBOUND_UDP_UNCONN_PORT_RL
-#ifdef ENABLE_PERCPU_LRU
+// The loader sets this only after attaching and pinning the cgroup_skb/egress link.
 struct
 {
-    __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
-    __uint(max_entries, OUTBOUND_UDP_UNCONN_PORT_BUCKETS);
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(map_flags, BPF_F_RDONLY_PROG);
+    __uint(max_entries, 1);
     __type(key, u32);
-    __type(value, cl_stats_t);
-} map_outbound_udp_port_stats SEC(".maps");
-#else
-static cl_stats_t outbound_udp_port_stats[OUTBOUND_UDP_UNCONN_PORT_BUCKETS] __attribute__((aligned(64)));
-#endif
+    __type(value, u32);
+} map_udp_egress_active SEC(".maps");
 #endif
 
 struct

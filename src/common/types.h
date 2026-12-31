@@ -206,14 +206,35 @@ struct cl_stats
     u64 next_update;
 } typedef cl_stats_t;
 
-// Only unconnected UDP source counters carry confirmation history.
+// Dual-stack 65536-bit service port bitmap (16 KiB per policy bank; [0]=IPv4, [1]=IPv6).
 typedef struct
 {
-    cl_stats_t rate;
-#ifdef ENABLE_UDP_UNCONN_CONFIRM
-    u64 hard_history; // window-relative times, updated together by CAS
-#endif
-} udp_unconn_stats_t;
+    u64 word[2][1024];
+} udp_service_ports_t;
+
+_Static_assert(sizeof(udp_service_ports_t) == 16384, "Keep udp_service_ports_t size stable");
+
+// Exact 4-tuple key for TX-recorded unconnected outbound UDP flows.
+typedef struct
+{
+    u32 local[4];
+    u32 remote[4];
+    u16 local_port;
+    u16 remote_port;
+    u8  family; // 4 or 6
+    u8  _pad[3];
+} outbound_udp_key_t;
+
+_Static_assert(sizeof(outbound_udp_key_t) == 40, "Keep outbound_udp_key_t size stable");
+
+typedef struct
+{
+    u64 expiry;
+    u32 generation;
+    u32 _pad;
+} outbound_udp_val_t;
+
+_Static_assert(sizeof(outbound_udp_val_t) == 16, "Keep outbound_udp_val_t size stable");
 
 // Only the shared inbound IP counters can carry a cross-CPU UDP token.
 // Per-CPU counters instead use a separate shared hash containing just the ID.

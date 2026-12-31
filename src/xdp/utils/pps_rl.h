@@ -7,53 +7,15 @@ static __always_inline int rl_window_elapsed(u64 now, u64 deadline)
     return (s64)now > (s64)deadline;
 }
 
-#ifdef ENABLE_UDP_UNCONN_CONFIRM
-// One atomic word. Low 32 bits: ns from first excess to window end, plus
-// one (zero = none, bit 31 = claimed). Upper 30 bits below the epoch:
-// age of the previous excess at window start, plus one, capped at 1 s.
-// Advance the epoch even across empty windows to reject racing old CASes.
-#define UDP_CLAIMED (1ULL << 31)
-#define UDP_AGE_MASK ((1ULL << 30) - 1)
-#define UDP_EPOCH_STEP (1ULL << 62)
-
-// A consumed window needs no offsets. Keep its epoch and use the other
-// 61 free bits for the claiming packet's timestamp, not a repeating sentinel.
-static __always_inline u64 udp_claim_token(u64 now)
-{
-    return (((now >> 31) & UDP_AGE_MASK) << 32) | UDP_CLAIMED | (now & (UDP_CLAIMED - 1));
-}
-#endif
-
-// Only the rollover owner advances history before publishing the deadline.
-static __always_inline void roll_udp_history(udp_unconn_stats_t *ip, u64 end, u64 now)
-{
-#ifdef ENABLE_UDP_UNCONN_CONFIRM
-    if (!ip) return;
-    u64 old = __sync_lock_test_and_set(&ip->hard_history, ~0ULL);
-    u64 next = (old + UDP_EPOCH_STEP) & ~(UDP_EPOCH_STEP - 1);
-    u32 first = (u32)old;
-    if (first && !(first & UDP_CLAIMED) && now - end < NANO_TO_SEC)
-    {
-        u64 age = first + (now - end);
-        if (age > NANO_TO_SEC + 1) age = NANO_TO_SEC + 1;
-        next |= age << 32;
-    }
-    *(volatile u64 *)&ip->hard_history = next;
-#else
-    (void)ip; (void)end; (void)now;
-#endif
-}
-
 // The optional byte counter is compiled out for PPS-only buckets. Only
 // the rollover path needs a CAS. Publishing a new deadline and then storing
 // 1 would overwrite increments by CPUs which already saw the new window.
-static __always_inline u64 rl_window_bump_with_history(u64 *deadline, u64 *packets, u64 *bytes,
-                                          u64 now, u16 len, u64 *bps, udp_unconn_stats_t *history)
+static __always_inline u64 rl_window_bump(u64 *deadline, u64 *packets, u64 *bytes,
+                                          u64 now, u16 len, u64 *bps)
 {
 #ifdef ENABLE_PERCPU_LRU
     if (now > *deadline)
     {
-        roll_udp_history(history, *deadline, now);
         *deadline = now + NANO_TO_SEC;
         *packets = 1;
         if (bytes) *bps = *bytes = len;
@@ -75,7 +37,6 @@ static __always_inline u64 rl_window_bump_with_history(u64 *deadline, u64 *packe
         {
             u64 pps = __sync_add_and_fetch(packets, 1 - old_pps);
             if (bytes) *bps = __sync_add_and_fetch(bytes, (u64)len - old_bps);
-            roll_udp_history(history, prev, now);
             xdp_store_rel_u64(deadline, now + NANO_TO_SEC);
             return pps;
         }
@@ -96,12 +57,6 @@ rolling:
     }
     return 1;
 #endif
-}
-
-static __always_inline u64 rl_window_bump(u64 *deadline, u64 *packets, u64 *bytes,
-                                          u64 now, u16 len, u64 *bps)
-{
-    return rl_window_bump_with_history(deadline, packets, bytes, now, len, bps, NULL);
 }
 
 #if defined(ENABLE_TCP_SYN_IP_RL) || defined(ENABLE_HANDSHAKE_GLOBAL_RL) || \

@@ -277,8 +277,12 @@ static __always_inline int check_allow_guards(
     int is_udp_handshake,
     int explicit_src_allow,
     u16 eligible_allow_ttl __attribute__((unused)),
+    int udp_sock_state,
     int *guard_mode)
 {
+#ifndef ENABLE_PORT_SCAN_STRIKES
+    (void)udp_sock_state;
+#endif
 #if !defined(ENABLE_HANDSHAKE_GLOBAL_RL) && !defined(ENABLE_TCP_SYN_IP_RL)
     (void)is_udp_handshake;
 #endif
@@ -368,9 +372,10 @@ static __always_inline int check_allow_guards(
 #if defined(ENABLE_TCP_INBOUND_SOCK_CHECK) || defined(ENABLE_PORT_SCAN_STRIKES)
         int inbound_state = INBOUND_TCP_OK;
 #endif
-        // Active outbound sockets already passed. Late replies are exempt from
-        // scan strikes, but unmatched TCP still shares the orphan ACK budget.
-        int ephemeral = IS_OUTBOUND_PORT(ntohs(dst_port));
+        // Active outbound sockets already passed. Late TCP replies on ephemeral
+        // ports are exempt from scan strikes, but unmatched TCP still shares the
+        // orphan ACK budget. UDP no longer relies on ephemeral port ranges.
+        int ephemeral = tcph && IS_OUTBOUND_PORT(ntohs(dst_port));
         if (ephemeral)
         {
             if (guard_mode)
@@ -378,10 +383,7 @@ static __always_inline int check_allow_guards(
                 *guard_mode = ALLOW_GUARD_NO_LISTENER;
             }
 #if defined(ENABLE_TCP_INBOUND_SOCK_CHECK) || defined(ENABLE_PORT_SCAN_STRIKES)
-            if (tcph)
-            {
-                inbound_state = INBOUND_TCP_NO_LISTENER;
-            }
+            inbound_state = INBOUND_TCP_NO_LISTENER;
 #endif
         }
 #if defined(ENABLE_TCP_INBOUND_SOCK_CHECK) || defined(ENABLE_PORT_SCAN_STRIKES)
@@ -412,11 +414,17 @@ static __always_inline int check_allow_guards(
 #endif
 #ifdef ENABLE_PORT_SCAN_STRIKES
         // With L4 ports and no TCP header, Stage 6 validated UDP.
-        // Outbound ephemeral ports exempt late non-SYN TCP/UDP replies from scan strikes,
-        // but inbound pure TCP SYNs to ephemeral ports are never valid outbound replies.
-        if ((!ephemeral || is_pure_syn) && unlikely(inbound_state == INBOUND_TCP_NO_LISTENER ||
-                                                    (!tcph && !has_inbound_udp_sock(ctx, iph, iph6, src_ip6, dst_ip6,
-                                                                                   src_port, dst_port))))
+        // Reuse the UDP socket lookup performed in Fast Path A when available
+        // (udp_sock_state: 0=unknown, 1=none, 2=present) to avoid a second lookup.
+        int udp_no_sock = 0;
+        if (!tcph)
+        {
+            if (udp_sock_state == 1)
+                udp_no_sock = 1;
+            else if (udp_sock_state == 0)
+                udp_no_sock = !has_inbound_udp_sock(ctx, iph, iph6, src_ip6, dst_ip6, src_port, dst_port);
+        }
+        if ((!ephemeral || is_pure_syn) && unlikely(inbound_state == INBOUND_TCP_NO_LISTENER || udp_no_sock))
         {
             if (guard_mode)
             {
@@ -473,24 +481,9 @@ static __always_inline int check_allow_guards(
 }
 
 #if defined(ENABLE_FILTERS) && defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
-#define UNCONN_UDP_RL_DEFER_SOFT (-1)
-#define UNCONN_UDP_RL_DEFER_HARD (-2)
-
-#ifdef ENABLE_OUTBOUND_UDP_UNCONN_BLOCK
-static __always_inline int udp_hard_exceeded(u64 pps, u64 bps)
-{
-    return rl_exceeds(pps, bps, OUTBOUND_UDP_UNCONN_BLOCK_IP_PPS, OUTBOUND_UDP_UNCONN_BLOCK_IP_BPS);
-}
-#endif
-
-// Bounded pass for unconnected local ephemeral UDP sockets (BPF_TCP_CLOSE):
-//   1. Read-only port-bucket saturation short-circuit (O(1) drop on spoofed-source floods before LRU
-//      and the rule scan). An already saturated port also drops explicit source ALLOW traffic.
-//   2. Dedicated per-IP LRU stats (isolated from inbound map_ip_stats) + per-flow stats:
-//      on Tier-1/Tier-2 excess, defers to Stage 7 rule loop (without charging the port bucket) so
-//      explicit src_ip/src_ip6 ALLOW whitelists are exempt, while non-whitelisted traffic fails closed;
-//   3. Commit to shared per-port bucket only for packets passing per-flow/per-IP checks;
-//   4. Never grants map_allow_ip.
+// Bounded pass for TX-recorded unconnected outbound UDP flows (BPF_TCP_CLOSE):
+//   - Optional per-flow soft rate cap reusing map_flow_stats* (drop only, no ban);
+//   - Never grants map_allow_ip.
 static __always_inline int handle_outbound_udp_unconn(
     stats_t *stats,
     struct iphdr *iph,
@@ -501,100 +494,37 @@ static __always_inline int handle_outbound_udp_unconn(
     u16 dst_port,
     u8 protocol,
     u16 pkt_len,
-    u64 now,
-    u64 *out_ip_pps,
-    u64 *out_ip_bps,
-    u64 *out_flow_pps,
-    u64 *out_flow_bps)
+    u64 now)
 {
 #ifndef ENABLE_IPV6
     (void)iph6;
     (void)src_ip6;
     (void)dst_ip6;
-#elif !defined(ENABLE_FILTER_LOGGING) || !defined(ENABLE_OUTBOUND_BYPASS) || !defined(ENABLE_OUTBOUND_BYPASS_LOG)
+#elif !defined(ENABLE_FILTER_LOGGING) || !defined(ENABLE_OUTBOUND_BYPASS_LOG)
     (void)dst_ip6;
 #endif
-#ifdef ENABLE_OUTBOUND_UDP_UNCONN_PORT_RL
-    cl_stats_t *port_stats = outbound_udp_port_stats_get(ntohs(dst_port));
-    if (unlikely(outbound_udp_port_is_saturated(port_stats, now)))
-    {
-        return drop_with_reason(stats, XDP_REASON_DROP_UDP_UNCONN_PORT);
-    }
-#endif
-
-    u64 unconn_ip_pps = 0;
-    u64 unconn_ip_bps = 0;
     u64 unconn_flow_pps = 0;
     u64 unconn_flow_bps = 0;
-    int unconn_over_rate = 0;
 
-#ifdef ENABLE_OUTBOUND_UDP_UNCONN_IP_RL
+#ifdef ENABLE_OUTBOUND_UDP_UNCONN_FLOW_RL
     if (iph)
     {
-        update_outbound_udp_ip_stats(&unconn_ip_pps, &unconn_ip_bps, iph->saddr, pkt_len, now);
+        update_flow_stats(&unconn_flow_pps, &unconn_flow_bps, iph->saddr, src_port, dst_port, protocol, pkt_len, now);
     }
 #ifdef ENABLE_IPV6
     else if (iph6)
     {
-        update_outbound_udp_ip6_stats(&unconn_ip_pps, &unconn_ip_bps, src_ip6, pkt_len, now);
+        update_flow6_stats(&unconn_flow_pps, &unconn_flow_bps, src_ip6, src_port, dst_port, protocol, pkt_len, now);
     }
 #endif
-    if (rl_exceeds(unconn_ip_pps, unconn_ip_bps, OUTBOUND_UDP_UNCONN_MAX_IP_PPS, OUTBOUND_UDP_UNCONN_MAX_IP_BPS))
+    if (unlikely(rl_exceeds(unconn_flow_pps, unconn_flow_bps,
+                            OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS, OUTBOUND_UDP_UNCONN_MAX_FLOW_BPS)))
     {
-        unconn_over_rate = 1;
+        return drop_with_reason(stats, XDP_REASON_DROP_UDP_UNCONN_SOFT);
     }
-#endif
-#ifdef ENABLE_OUTBOUND_UDP_UNCONN_BLOCK
-    int unconn_hard_abuse = udp_hard_exceeded(unconn_ip_pps, unconn_ip_bps);
-    if (unlikely(unconn_hard_abuse))
-    {
-        unconn_over_rate = 1;
-    }
-#endif
-
-#if defined(ENABLE_RL_FLOW) && (OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS > 0 || OUTBOUND_UDP_UNCONN_MAX_FLOW_BPS > 0)
-    // Skip shared map_flow_stats updates once per-IP limits are already exceeded so a single-IP
-    // random-src_port flood cannot pollute the shared flow LRU during Tier-1 drops.
-    if (likely(!unconn_over_rate))
-    {
-        if (iph)
-        {
-            update_flow_stats(&unconn_flow_pps, &unconn_flow_bps, iph->saddr, src_port, dst_port, protocol, pkt_len, now);
-        }
-#ifdef ENABLE_IPV6
-        else if (iph6)
-        {
-            update_flow6_stats(&unconn_flow_pps, &unconn_flow_bps, src_ip6, src_port, dst_port, protocol, pkt_len, now);
-        }
-#endif
-        if (rl_exceeds(unconn_flow_pps, unconn_flow_bps, OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS, OUTBOUND_UDP_UNCONN_MAX_FLOW_BPS))
-        {
-            unconn_over_rate = 1;
-        }
-    }
-#endif
-
-    if (unlikely(unconn_over_rate))
-    {
-        // Slow path: defer to Stage 7 rule loop so explicit src_ip/src_ip6 ALLOW rules are exempt.
-        *out_ip_pps = unconn_ip_pps;
-        *out_ip_bps = unconn_ip_bps;
-        *out_flow_pps = unconn_flow_pps;
-        *out_flow_bps = unconn_flow_bps;
-#ifdef ENABLE_OUTBOUND_UDP_UNCONN_BLOCK
-        if (unlikely(unconn_hard_abuse))
-        {
-            return UNCONN_UDP_RL_DEFER_HARD;
-        }
-#endif
-        return UNCONN_UDP_RL_DEFER_SOFT;
-    }
-
-#ifdef ENABLE_OUTBOUND_UDP_UNCONN_PORT_RL
-    if (unlikely(outbound_udp_port_commit(port_stats, pkt_len, now)))
-    {
-        return drop_with_reason(stats, XDP_REASON_DROP_UDP_UNCONN_PORT);
-    }
+#else
+    (void)unconn_flow_pps;
+    (void)unconn_flow_bps;
 #endif
 
 #if defined(ENABLE_FILTER_LOGGING) && defined(ENABLE_OUTBOUND_BYPASS_LOG)
@@ -602,7 +532,7 @@ static __always_inline int handle_outbound_udp_unconn(
                                  src_port, dst_port, protocol, now))
     {
         log_filter_msg(iph, iph6, src_port, dst_port, protocol, now,
-                       unconn_ip_pps, unconn_ip_bps, unconn_flow_pps, unconn_flow_bps, pkt_len,
+                       0, 0, unconn_flow_pps, unconn_flow_bps, pkt_len,
                        OUTBOUND_BYPASS_LOG_ID, FILTER_LOG_FLAG_OUTBOUND_UNCONN, 0);
     }
 #else
@@ -610,117 +540,6 @@ static __always_inline int handle_outbound_udp_unconn(
     (void)pkt_len;
 #endif
     return pass_with_reason(stats, XDP_REASON_ALLOW_OUTBOUND_UNCONN);
-}
-
-#ifdef ENABLE_UDP_UNCONN_CONFIRM
-// Call only after the explicit source exemption and policy check. The first
-// excess in this window must survive even when it is too early to confirm.
-static __noinline u64 claim_udp_ban(udp_unconn_stats_t *ip, u64 now)
-{
-    if (!ip) return 0;
-    u64 end = *(volatile u64 *)&ip->rate.next_update;
-    u64 left = end - now;
-    if (left > NANO_TO_SEC) return 0; // busy, expired or not yet started
-    u64 old = *(volatile u64 *)&ip->hard_history;
-    if (old & UDP_CLAIMED) return 0;
-    u64 age = (old >> 32) & UDP_AGE_MASK;
-    u64 recorded = (u32)old ? old : old | (left + 1);
-    int confirm = age && age + NANO_TO_SEC - left > OUTBOUND_UDP_UNCONN_CONFIRM_MS * 1000000ULL;
-    if (!confirm && recorded == old) return 0;
-    if (*(volatile u64 *)&ip->rate.next_update != end) return 0;
-    u64 next = confirm ? (old & ~(UDP_EPOCH_STEP - 1)) | udp_claim_token(now) : recorded;
-    if (__sync_val_compare_and_swap(&ip->hard_history, old, next) != old) return 0;
-    return confirm ? recorded : 0;
-}
-
-// Helpers may have raced with LRU recycling or manual deletion. Reacquire
-// by key and undo only this packet's own claim.
-static __noinline void rollback_udp_ban(void *map, const void *key, u64 now, u64 recorded)
-{
-    udp_unconn_stats_t *ip = bpf_map_lookup_elem(map, key);
-    u64 expected = (recorded & ~(UDP_EPOCH_STEP - 1)) | udp_claim_token(now);
-    if (ip) __sync_val_compare_and_swap(&ip->hard_history, expected, recorded);
-}
-#endif
-
-static __always_inline int finish_outbound_udp_unconn_defer(
-    stats_t *stats,
-    struct iphdr *iph,
-    struct ipv6hdr *iph6,
-    const u128 *src_ip6,
-    const u128 *dst_ip6,
-    u16 src_port,
-    u16 dst_port,
-    u64 now,
-    u64 log_pps,
-    int unconn_rl_defer,
-    const rule_ctx_t *rule)
-{
-#if !defined(ENABLE_OUTBOUND_UDP_UNCONN_BLOCK)
-    (void)iph;
-    (void)iph6;
-    (void)src_ip6;
-    (void)dst_ip6;
-    (void)src_port;
-    (void)dst_port;
-    (void)now;
-    (void)log_pps;
-    (void)unconn_rl_defer;
-#elif !defined(ENABLE_IPV6)
-    (void)iph6;
-    (void)src_ip6;
-    (void)dst_ip6;
-#endif
-    if (RULE_IS_EXPLICIT_SRC_ALLOW(rule))
-    {
-        return pass_with_reason(stats, XDP_REASON_ALLOW_OUTBOUND_UNCONN);
-    }
-
-#ifdef ENABLE_OUTBOUND_UDP_UNCONN_BLOCK
-    if (unlikely(unconn_rl_defer == UNCONN_UDP_RL_DEFER_HARD))
-    {
-#ifdef ENABLE_UDP_UNCONN_CONFIRM
-        udp_unconn_stats_t *ip = NULL;
-        if (iph) ip = bpf_map_lookup_elem(&map_udp_unconn_ip_stats, &iph->saddr);
-#ifdef ENABLE_IPV6
-        else if (iph6) ip = bpf_map_lookup_elem(&map_udp_unconn_ip6_stats, src_ip6);
-#endif
-        // The LRU entry may have been evicted or manually cleared during the scan.
-        if (!ip || !udp_hard_exceeded(ip->rate.pps, ip->rate.bps)) goto drop_only;
-        u64 recorded = claim_udp_ban(ip, now);
-        if (!recorded) goto drop_only;
-#endif
-        u8 flags = BAN_IGNORE_SHIELD | BAN_REVOKE_ON_FAILURE;
-#ifdef ENABLE_UDP_UNCONN_CONFIRM
-        flags |= BAN_CHECK_UDP_CLAIM;
-#endif
-        enum block_result result = block_src_with_log_ex(iph, iph6, src_ip6, dst_ip6, now, IPPROTO_UDP,
-                              ntohs(src_port), ntohs(dst_port), log_pps,
-                              OUTBOUND_UDP_UNCONN_BLOCK_TIME, XDP_REASON_DROP_UDP_UNCONN_HARD, flags);
-#ifdef ENABLE_UDP_UNCONN_CONFIRM
-        // Retry contention/failed writes and release claims skipped for non-blockable/trusted sources.
-        if (result == BLOCK_FAILED || result == BLOCK_NON_BLOCKABLE)
-        {
-            if (iph) rollback_udp_ban(&map_udp_unconn_ip_stats, &iph->saddr, now, recorded);
-#ifdef ENABLE_IPV6
-            else if (iph6) rollback_udp_ban(&map_udp_unconn_ip6_stats, src_ip6, now, recorded);
-#endif
-        }
-#endif
-        if (BLOCK_RESULT_IS_APPLIED(result))
-        {
-            return drop_with_reason(stats, XDP_REASON_DROP_UDP_UNCONN_HARD);
-        }
-        if (result == BLOCK_FAILED)
-        {
-            return drop_with_reason(stats, XDP_REASON_DROP_UDP_UNCONN_HARD_FAILED);
-        }
-    }
-#endif
-#ifdef ENABLE_UDP_UNCONN_CONFIRM
-drop_only:
-#endif
-    return drop_with_reason(stats, XDP_REASON_DROP_UDP_UNCONN_SOFT);
 }
 #endif
 
@@ -798,8 +617,8 @@ static __always_inline int handle_filter_drop(
     if (rule->block_time > 0)
     {
 #ifdef ENABLE_OUTBOUND_ALLOW_IP_SHIELD
-        // Only late replies on outbound ports with an outbound IP shield may avoid a ban.
-        if (has_l4_ports && IS_OUTBOUND_PORT(ntohs(dst_port)))
+        // Only late TCP replies on outbound ports with an outbound IP shield may avoid a ban.
+        if (protocol == IPPROTO_TCP && has_l4_ports && IS_OUTBOUND_PORT(ntohs(dst_port)))
         {
 #ifdef ENABLE_ALLOW_CACHE
             if (!allow_over_rate)
@@ -827,11 +646,12 @@ static __always_inline int handle_filter_drop(
         }
     }
 #ifdef ENABLE_PORT_SCAN_STRIKES
-    else if (!rule->has_src_ip && !rule->has_rl && has_l4_ports && !IS_OUTBOUND_PORT(ntohs(dst_port)))
+    else if (!rule->has_src_ip && !rule->has_rl && has_l4_ports &&
+             !(protocol == IPPROTO_TCP && IS_OUTBOUND_PORT(ntohs(dst_port))))
     {
         // Share scan history with closed ports. Only the two most recent
         // scored destination ports are remembered, regardless of protocol.
-        // Outbound ports and rules with source or rate conditions skip this path.
+        // TCP outbound ports and rules with source or rate conditions skip this path.
         if (scan_drop(stats, iph, iph6, src_ip6, dst_ip6, now, protocol, src_port, dst_port))
             return XDP_DROP;
     }
