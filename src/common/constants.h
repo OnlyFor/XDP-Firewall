@@ -1,6 +1,5 @@
 #pragma once
 
-#define MAX_PCKT_LENGTH 65535
 #define MAX_BAN_GUARDS 256
 #define BAN_GUARD_XDP 1U
 #define BAN_GUARD_GC 2U

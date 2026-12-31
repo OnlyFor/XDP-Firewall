@@ -1006,7 +1006,7 @@ static void test_transport_drop_order(void)
         if (tcp)
             *(struct tcphdr *)(ip + 1) = (struct tcphdr){.dest = htons(37215), .doff = 5, .ack = 1};
         else
-            *(struct udphdr *)(ip + 1) = (struct udphdr){.dest = htons(53413), .len = htons(len)};
+            *(struct udphdr *)(ip + 1) = (struct udphdr){.dest = htons(27015), .len = htons(len)};
         xdp_reason_t mcast = tcp ? XDP_REASON_DROP_TCP_MCAST_DST : XDP_REASON_DROP_UDP_MCAST_DST;
         xdp_reason_t zero = tcp ? XDP_REASON_DROP_TCP_PORT0 : XDP_REASON_DROP_UDP_PORT0;
         u64 before = counters.cnt[mcast];

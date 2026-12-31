@@ -213,8 +213,6 @@ typedef struct
     u64 word[2][1024];
 } service_ports_t;
 
-typedef service_ports_t udp_service_ports_t;
-
 _Static_assert(sizeof(service_ports_t) == 16384, "Keep service_ports_t size stable");
 
 // Exact 4-tuple key for TX-recorded unconnected outbound UDP flows.

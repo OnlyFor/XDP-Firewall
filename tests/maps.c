@@ -887,9 +887,6 @@ static void test_unban(int v6)
     assert(xdpfw_del_main(n, args) && blocked && unban_step == 1 && !owner);
     changed_ban = unban_step = optind = history_reset = strike_reset = 0;
     assert(!xdpfw_del_main(n, args) && !blocked && unban_step == 2 && !owner);
-#ifdef ENABLE_UDP_UNCONN_CONFIRM
-    assert(history_reset == 1);
-#endif
 #ifdef ENABLE_ABUSE_STRIKES
     assert(strike_reset & 1);
 #endif

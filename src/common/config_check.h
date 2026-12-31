@@ -13,8 +13,6 @@
     XDP_CHECK_RANGE(name, lo, XDP_MAX_BLOCK_TIME)
 #define XDP_CHECK_LIMIT_LE(lo, hi) \
     _Static_assert(!((lo) > 0 && (hi) > 0) || (lo) <= (hi), #lo " must be 0 or <= " #hi)
-#define XDP_CHECK_LIMIT_LT(lo, hi) \
-    _Static_assert(!((lo) > 0 && (hi) > 0) || (lo) < (hi), #lo " must be < " #hi)
 
 // --- Core & local IP checks ---
 

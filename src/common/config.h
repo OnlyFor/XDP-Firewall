@@ -294,8 +294,6 @@
     PORT(17185)          /* VxWorks WDB / IoT worm */ \
     PORT(21027)          /* Syncthing */ \
     PORT(27015)          /* Steam/Source Engine query */ \
-    PORT(33445)          /* Tox / common scan */ \
-    PORT(53413)          /* Netis */ \
     PORT(64738)          /* Mumble */
 
 // 5-tuple allow cache: valid hits skip Stage 7 rules; exceeding any nonzero soft cap forces a rescan (no direct ban).

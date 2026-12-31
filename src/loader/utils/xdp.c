@@ -841,11 +841,6 @@ void build_service_ports(const filter_t *rules, u32 count, service_ports_t *udp_
     if (tcp_out) build_proto_service_ports(rules, count, 1, tcp_out);
 }
 
-void build_udp_service_ports(const filter_t *rules, u32 count, udp_service_ports_t *out)
-{
-    build_service_ports(rules, count, out, NULL);
-}
-
 int stage_filters_ex(int map_filters, int map_policy, int map_svc, config__t *cfg, int prune_dead, filter_update_t *update)
 {
     u32 zero = 0, generation;

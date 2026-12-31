@@ -1079,7 +1079,18 @@ int main(int argc, char *argv[])
     }
 
     // Recovery must also work when the config has been modified or removed.
-    if (argc == 2 && !strcmp(argv[1], "--cleanup-service")) return cleanup_service();
+    for (int i = 1; i < argc; i++)
+    {
+        if (!strcmp(argv[i], "--cleanup-service"))
+        {
+            if (argc != 2)
+            {
+                fprintf(stderr, "Error: --cleanup-service does not accept additional options.\n");
+                return EXIT_FAILURE;
+            }
+            return cleanup_service();
+        }
+    }
 
     // Parse the command line.
     cli_t cli = {0};

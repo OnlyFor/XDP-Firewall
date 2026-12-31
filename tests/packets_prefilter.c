@@ -176,7 +176,7 @@ int main(void)
     mock_has_sock = 0;
 #ifdef ENABLE_UDP_JUNK_FILTER
     // Shared UDP_JUNK_PORTS table drops configured junk destination ports.
-    udp->dest = htons(53413);
+    udp->dest = htons(27015);
     u64 prev_udp_junk = counters.cnt[XDP_REASON_DROP_UDP_JUNK_PORT];
     assert(run(packet, udp4_len) == XDP_DROP);
     assert(counters.cnt[XDP_REASON_DROP_UDP_JUNK_PORT] == prev_udp_junk + 1);
