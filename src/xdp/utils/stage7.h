@@ -576,6 +576,7 @@ static __always_inline int handle_filter_drop(
     int has_l4_ports,
     int is_pure_syn,
     int allow_over_rate,
+    u32 policy_gen,
     const rule_ctx_t *rule)
 {
 #ifndef ENABLE_IPV6
@@ -590,6 +591,7 @@ static __always_inline int handle_filter_drop(
 #endif
 #ifndef ENABLE_OUTBOUND_ALLOW_IP_SHIELD
     (void)is_pure_syn;
+    (void)policy_gen;
 #endif
 #if !defined(ENABLE_OUTBOUND_ALLOW_IP_SHIELD) && !defined(ENABLE_PORT_SCAN_STRIKES)
     (void)has_l4_ports;
@@ -616,7 +618,7 @@ static __always_inline int handle_filter_drop(
 #ifdef ENABLE_IPV6
             is_v6 = (iph6 != NULL);
 #endif
-            is_svc_port = is_service_port(protocol == IPPROTO_TCP, is_v6, ntohs(dst_port));
+            is_svc_port = is_service_port_bank(protocol == IPPROTO_TCP, is_v6, ntohs(dst_port), policy_gen);
         }
         if (has_l4_ports && !is_pure_syn && !is_svc_port)
         {

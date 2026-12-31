@@ -764,10 +764,12 @@ static void build_proto_service_ports(const filter_t *rules, u32 count, int is_t
             }
             if (common_uncond && proto_all)
             {
-                if (fam[0] && !r->ip.do_src_ip && !r->ip.do_dst_ip)
+                if (fam[0] && (!r->ip.do_src_ip || r->ip.src_cidr == 0) &&
+                    (!r->ip.do_dst_ip || r->ip.dst_cidr == 0))
                     has_catchall_drop[0] = 1;
 #ifdef ENABLE_IPV6
-                if (fam[1] && !r->ip.do_src_ip6 && !r->ip.do_dst_ip6)
+                if (fam[1] && (!r->ip.do_src_ip6 || r->ip.src_ip6_cidr == 0) &&
+                    (!r->ip.do_dst_ip6 || r->ip.dst_ip6_cidr == 0))
                     has_catchall_drop[1] = 1;
 #endif
             }

@@ -207,7 +207,6 @@ static enum path_bucket classify_reason_id(u32 reason)
         case XDP_REASON_DROP_POLICY_SWITCH:
         case XDP_REASON_DROP_TCP_NO_SOCK:
         case XDP_REASON_DROP_UDP_UNCONN_SOFT:
-        case XDP_REASON_DROP_UDP_UNCONN_PORT:
             return PATH_STAGE7;
 
         case XDP_REASON_DROP_ICMP_IP_RL:
@@ -219,8 +218,6 @@ static enum path_bucket classify_reason_id(u32 reason)
         case XDP_REASON_DROP_UDP_QUIC_GLOBAL_RL:
         case XDP_REASON_DROP_UDP_QUIC_IP_SOFT:
         case XDP_REASON_DROP_UDP_QUIC_IP_RL:
-        case XDP_REASON_DROP_UDP_UNCONN_HARD:
-        case XDP_REASON_DROP_UDP_UNCONN_HARD_FAILED:
         case XDP_REASON_DROP_PORT_SCAN:
         case XDP_REASON_DROP_PORT_SCAN_FAILED:
         case XDP_REASON_DROP_ABUSE_STRIKE:

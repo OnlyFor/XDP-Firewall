@@ -195,7 +195,7 @@ void log_sync_sink(const char* log_path)
     }
     if (log_sink.stderr_same) ensure_log_append(STDERR_FILENO);
 
-    if (log_sink.fp && log_sink.stdout_same && log_sink.stderr_same)
+    if (log_sink.fp && log_sink.stdout_same)
     {
         close_log_fp();
     }
@@ -639,22 +639,6 @@ int hdl_filters_rb_event(void* ctx, void* data, size_t sz)
 #endif
             }
             log_event_msg(cfg, "[ICMP_RL %u:%s] Blocked %s packet '%s:%d' => '%s:%d' (ICMP PPS => %llu, Block Time => %u, length => %d)...",
-                          reason, meta->name, protocol_str,
-                          src_ip_str, ntohs(e->src_port), dst_ip_str, ntohs(e->dst_port),
-                          e->ip_pps, block_time, e->length);
-            return 0;
-        }
-
-        if (reason == (unsigned int)XDP_REASON_DROP_UDP_UNCONN_HARD)
-        {
-            u32 block_time = e->rule_time;
-            if (!block_time)
-            {
-#ifdef OUTBOUND_UDP_UNCONN_BLOCK_TIME
-                block_time = OUTBOUND_UDP_UNCONN_BLOCK_TIME;
-#endif
-            }
-            log_event_msg(cfg, "[UDP_UNCONN_RL %u:%s] Blocked %s packet '%s:%d' => '%s:%d' (IP PPS => %llu [PPS/BPS limit], Block Time => %u, length => %d)...",
                           reason, meta->name, protocol_str,
                           src_ip_str, ntohs(e->src_port), dst_ip_str, ntohs(e->dst_port),
                           e->ip_pps, block_time, e->length);

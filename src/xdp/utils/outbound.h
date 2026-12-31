@@ -151,13 +151,18 @@ static __noinline int lookup_outbound_udp_peer6(const u128 *saddr, const u128 *d
 #endif
 #endif
 
-static __always_inline int is_service_port(int is_tcp, int is_v6, u16 dport_host)
+static __always_inline int is_service_port_bank(int is_tcp, int is_v6, u16 dport_host, u32 bank)
 {
-    u32 slot = (is_tcp ? 2U : 0U) | (policy_generation() & 1U);
+    u32 slot = (is_tcp ? 2U : 0U) | (bank & 1U);
     service_ports_t *svc = bpf_map_lookup_elem(&map_service_ports, &slot);
     if (!svc) return 1; // Conservative fail-closed: treat as service port if unreadable.
     u32 fam_idx = is_v6 ? 1U : 0U;
     return (svc->word[fam_idx][dport_host >> 6] & (1ULL << (dport_host & 63U))) != 0;
+}
+
+static __always_inline int is_service_port(int is_tcp, int is_v6, u16 dport_host)
+{
+    return is_service_port_bank(is_tcp, is_v6, dport_host, policy_generation());
 }
 
 /**

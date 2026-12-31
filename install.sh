@@ -76,7 +76,7 @@ if [ "$HELP" -gt 0 ]; then
     echo "  --objdump      Dumps the XDP/BPF object file using 'llvm-objdump' to Assemby into 'objdump.asm'."
     echo "  --help         Display this help message."
     echo
-    echo "Make variables (forwarded to build and install, e.g. MEM_TIER=2g BPF_CPU=v4 AUTO_TUNE_SYSCTL=0 FORCE_UNIT=1):"
+    echo "Make variables (forwarded to build and install, e.g. MEM_TIER=2g BPF_CPU=v4 FORCE_UNIT=1):"
     echo "  Any KEY=VALUE pair is passed directly to make / make install."
 
     exit 0

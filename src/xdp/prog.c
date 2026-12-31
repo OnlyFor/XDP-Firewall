@@ -595,7 +595,7 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
     {
         return handle_filter_drop(stats, iph, iph6, &src_ip6, &dst_ip6,
                                   src_port, dst_port, protocol, now,
-                                  has_l4_ports, ((u8)(l4_meta >> 40)) == IPPROTO_TCP, allow_over_rate, &rule);
+                                  has_l4_ports, ((u8)(l4_meta >> 40)) == IPPROTO_TCP, allow_over_rate, generation, &rule);
     }
 
     // Reuse the same packed value across the rule loop.

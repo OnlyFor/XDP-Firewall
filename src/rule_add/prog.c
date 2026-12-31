@@ -340,9 +340,13 @@ int main(int argc, char *argv[])
                 close(map_range_drop);
                 return EXIT_FAILURE;
             }
-            u64 span = (u64)cli.expires > UINT64_MAX / 1000000000ULL
-                ? UINT64_MAX - now : (u64)cli.expires * 1000000000ULL;
-            u64 deadline = span > UINT64_MAX - now ? UINT64_MAX : now + span;
+            if ((u64)cli.expires > (UINT64_MAX - now) / 1000000000ULL)
+            {
+                fprintf(stderr, "Error adding temporary range: expiration time overflows.\n");
+                close(map_range_drop);
+                return EXIT_FAILURE;
+            }
+            u64 deadline = now + (u64)cli.expires * 1000000000ULL;
             int inst_rc = edit_pinned_range(map_range_drop, &range_key, is_v6, deadline, NULL);
             close(map_range_drop);
             if (inst_rc < 0)

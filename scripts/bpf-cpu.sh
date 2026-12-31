@@ -281,7 +281,6 @@ def classify_reason(name):
         or short.endswith("_IP_SOFT")
         or short.startswith("DROP_PORT_SCAN")
         or short.startswith("DROP_ABUSE_STRIKE")
-        or short.startswith("DROP_UDP_UNCONN_HARD")
         or short == "DROP_FILTER_BLOCK_FAILED"
     ):
         return "Slow Path (RL / ban escalation)", short
