@@ -1,4 +1,4 @@
-// Outbound bypass, allow cache, IP shield, UDP admission/confirmation, block merge, and rate rollover tests.
+// Outbound bypass, allow cache, IP shield, UDP admission/peer tracking, block merge, and rate rollover tests.
 #include "packets_harness.h"
 
 static void test_tuple_keys(void)
@@ -26,6 +26,49 @@ static void test_tuple_keys(void)
 
 
 #ifdef ENABLE_OUTBOUND_BYPASS
+#ifdef ENABLE_OUTBOUND_UDP_UNCONN
+// Feed the reverse of the RX fixture through the actual cgroup program.
+static void register_tx_peer(const void *ip, const struct udphdr *udp, int v6)
+{
+    struct bpf_sock sk = {.state = BPF_TCP_ESTABLISHED};
+    struct { struct iphdr ip; struct udphdr udp; } tx4 = {0};
+    struct { struct ipv6hdr ip; struct udphdr udp; } tx6 = {0};
+    struct __sk_buff skb = {.sk = &sk};
+    if (v6)
+    {
+        const struct ipv6hdr *rx = ip;
+        tx6.ip = *rx;
+        tx6.ip.saddr = rx->daddr;
+        tx6.ip.daddr = rx->saddr;
+        skb.data = (unsigned long)&tx6;
+    }
+    else
+    {
+        const struct iphdr *rx = ip;
+        tx4.ip = *rx;
+        tx4.ip.saddr = rx->daddr;
+        tx4.ip.daddr = rx->saddr;
+        skb.data = (unsigned long)&tx4;
+    }
+    struct udphdr *tx = v6 ? &tx6.udp : &tx4.udp;
+    *tx = *udp;
+    tx->source = udp->dest;
+    tx->dest = udp->source;
+    skb.data_end = (unsigned long)(tx + 1);
+    assert(xdpfw_udp_tx(&skb) == 1 && !mock_peer.used);
+    sk.state = BPF_TCP_CLOSE;
+    mock_set_service_port(0, v6, ntohs(tx->source));
+    assert(xdpfw_udp_tx(&skb) == 1 && !mock_peer.used);
+    mock_reset_service_ports();
+    u64 ttl = (u64)OUTBOUND_UDP_PEER_TTL_SEC * NANO_TO_SEC;
+    assert(xdpfw_udp_tx(&skb) == 1 && mock_peer.used);
+    assert(mock_peer.val.expiry == mock_time_ns + ttl);
+    mock_peer.val.expiry--;
+    assert(xdpfw_udp_tx(&skb) == 1 && mock_peer.val.expiry == mock_time_ns + ttl - 1);
+    mock_peer.val.expiry = mock_time_ns + ttl / 2;
+    assert(xdpfw_udp_tx(&skb) == 1 && mock_peer.val.expiry == mock_time_ns + ttl);
+}
+#endif
 #ifdef ENABLE_TCP_JUNK_FILTER
 static void test_accecn(void *packet, size_t len, struct tcphdr *tcp)
 {
@@ -379,7 +422,7 @@ static void test_outbound_bypass(void)
     mock_reset_udp_peers();
 
     // Unconnected UDP without a TX peer entry falls through as OUTBOUND_MATCH_UDP_UNCONN_MISS
-    // (including outside 42000..MAX) and does not get bypassed.
+    // and does not get bypassed.
     ob_udp->dest = htons(45555);
     {
         struct xdp_md dummy_ctx = {.data = (unsigned long)ob_pkt, .data_end = (unsigned long)(ob_pkt + udp4_len)};
@@ -390,8 +433,7 @@ static void test_outbound_bypass(void)
 
     // Register exact 4-tuple for non-ephemeral local port 45555: passes as OUTBOUND_UNCONN,
     // grants no IP shield, and logs with FILTER_LOG_FLAG_OUTBOUND_UNCONN.
-    mock_put_udp_peer4(ob_ip->daddr, ob_ip->saddr, ob_udp->dest, ob_udp->source,
-                       mock_time_ns + 30 * NANO_TO_SEC, mock_generation);
+    register_tx_peer(ob_ip, ob_udp, 0);
     prev_releases = mock_sock_releases;
     prev_logs = mock_log_submits;
     u64 prev_u4_allow = counters.cnt[XDP_REASON_ALLOW_OUTBOUND_UNCONN];
@@ -406,7 +448,7 @@ static void test_outbound_bypass(void)
     assert(mock_log_event.src_port == ob_udp->source);
 #endif
 
-    // Different remote port or expired entry or stale generation or inactive udp_egress must miss.
+    // Different remote port or expired entry or inactive udp_egress must miss.
     {
         u16 saved_sport = ob_udp->source;
         ob_udp->source = htons(ntohs(saved_sport) + 1);
@@ -417,20 +459,23 @@ static void test_outbound_bypass(void)
         assert(run(ob_pkt, udp4_len) == XDP_DROP);
         mock_udp_egress_active = 1;
 
-        mock_put_udp_peer4(ob_ip->daddr, ob_ip->saddr, ob_udp->dest, ob_udp->source,
-                           mock_time_ns - 1, mock_generation);
+        mock_peer.val.expiry = mock_time_ns;
+        assert(run(ob_pkt, udp4_len) == XDP_PASS); // Inclusive expiry.
+        mock_peer.val.expiry--;
         assert(run(ob_pkt, udp4_len) == XDP_DROP);
 
         // Unrelated policy generation bump must NOT break healthy unconnected UDP flows,
         // while adding the port to map_service_ports immediately disables outbound bypass.
-        mock_put_udp_peer4(ob_ip->daddr, ob_ip->saddr, ob_udp->dest, ob_udp->source,
-                           mock_time_ns + 30 * NANO_TO_SEC, mock_generation + 1);
+        mock_peer.val.expiry = mock_time_ns + 30 * NANO_TO_SEC;
+        mock_generation++;
         assert(run(ob_pkt, udp4_len) == XDP_PASS);
 
-        mock_set_service_port(0, 0, ntohs(ob_udp->dest));
+        u16 port = ntohs(ob_udp->dest);
+        mock_service_ports[mock_generation & 1].word[0][port >> 6] |= 1ULL << (port & 63);
         assert(run(ob_pkt, udp4_len) == XDP_DROP);
-        mock_reset_service_ports();
+        mock_generation--; // Roll back with the staged bitmap still populated.
         assert(run(ob_pkt, udp4_len) == XDP_PASS);
+        mock_reset_service_ports();
     }
 
 #ifdef ENABLE_OUTBOUND_UDP_UNCONN_FLOW_RL
@@ -547,11 +592,9 @@ static void test_outbound_bypass(void)
         // Missing peer entry falls through to drop.
         assert(run(ob_pkt, udp6_len) == XDP_DROP);
 
-        u128 ob_s6_unconn = 0, ob_d6_unconn = 0;
+        u128 ob_s6_unconn = 0;
         memcpy(&ob_s6_unconn, &ob_ip6->saddr, sizeof(ob_s6_unconn));
-        memcpy(&ob_d6_unconn, &ob_ip6->daddr, sizeof(ob_d6_unconn));
-        mock_put_udp_peer6(&ob_d6_unconn, &ob_s6_unconn, ob_udp6->dest, ob_udp6->source,
-                           mock_time_ns + 30 * NANO_TO_SEC, mock_generation);
+        register_tx_peer(ob_ip6, ob_udp6, 1);
         prev_releases = mock_sock_releases;
         prev_logs = mock_log_submits;
         assert(run(ob_pkt, udp6_len) == XDP_PASS);

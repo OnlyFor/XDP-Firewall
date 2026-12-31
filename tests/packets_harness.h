@@ -100,6 +100,8 @@ static void mock_ringbuf_submit(void *data, __u64 flags)
 // in userspace. BPF helpers are mocked; no kernel maps or interfaces are touched.
 struct test_xdp_md { unsigned long data, data_end; };
 #define xdp_md test_xdp_md
+struct test_skb { unsigned long data, data_end; struct bpf_sock *sk; };
+#define __sk_buff test_skb
 #define bpf_map_lookup_elem lookup
 #define bpf_map_update_elem update
 #define bpf_map_delete_elem del_elem
@@ -196,74 +198,13 @@ static void mock_set_service_port(int is_tcp, int is_v6, u16 port_host)
 #endif
 #if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
 static u32 mock_udp_egress_active = 1;
-#define MOCK_UDP_PEER_CAP 16
-static struct { outbound_udp_key_t key; outbound_udp_val_t val; int used; } mock_udp_peers[MOCK_UDP_PEER_CAP];
+static struct { outbound_udp_key_t key; outbound_udp_val_t val; int used; } mock_peer;
 static void mock_reset_udp_peers(void)
 {
-    memset(mock_udp_peers, 0, sizeof(mock_udp_peers));
+    memset(&mock_peer, 0, sizeof(mock_peer));
     mock_reset_service_ports();
     mock_udp_egress_active = 1;
 }
-static void mock_put_udp_peer4(u32 local_ip, u32 remote_ip, u16 local_port_be, u16 remote_port_be, u64 expiry, u32 gen)
-{
-    (void)gen;
-    outbound_udp_key_t k = {0};
-    k.local[0] = local_ip;
-    k.remote[0] = remote_ip;
-    k.local_port = local_port_be;
-    k.remote_port = remote_port_be;
-    k.family = 4;
-    for (int i = 0; i < MOCK_UDP_PEER_CAP; i++)
-    {
-        if (mock_udp_peers[i].used && memcmp(&mock_udp_peers[i].key, &k, sizeof(k)) == 0)
-        {
-            mock_udp_peers[i].val = (outbound_udp_val_t){.expiry = expiry};
-            return;
-        }
-    }
-    for (int i = 0; i < MOCK_UDP_PEER_CAP; i++)
-    {
-        if (!mock_udp_peers[i].used)
-        {
-            mock_udp_peers[i].used = 1;
-            mock_udp_peers[i].key = k;
-            mock_udp_peers[i].val = (outbound_udp_val_t){.expiry = expiry};
-            return;
-        }
-    }
-    assert(0 && "mock_udp_peers full");
-}
-#ifdef ENABLE_IPV6
-static void mock_put_udp_peer6(const u128 *local_ip6, const u128 *remote_ip6, u16 local_port_be, u16 remote_port_be, u64 expiry, u32 gen)
-{
-    (void)gen;
-    outbound_udp_key_t k = {0};
-    memcpy(k.local, local_ip6, 16);
-    memcpy(k.remote, remote_ip6, 16);
-    k.local_port = local_port_be;
-    k.remote_port = remote_port_be;
-    k.family = 6;
-    for (int i = 0; i < MOCK_UDP_PEER_CAP; i++)
-    {
-        if (mock_udp_peers[i].used && memcmp(&mock_udp_peers[i].key, &k, sizeof(k)) == 0)
-        {
-            mock_udp_peers[i].val = (outbound_udp_val_t){.expiry = expiry};
-            return;
-        }
-    }
-    for (int i = 0; i < MOCK_UDP_PEER_CAP; i++)
-    {
-        if (!mock_udp_peers[i].used)
-        {
-            mock_udp_peers[i].used = 1;
-            mock_udp_peers[i].key = k;
-            mock_udp_peers[i].val = (outbound_udp_val_t){.expiry = expiry};
-            return;
-        }
-    }
-    assert(0 && "mock_udp_peers full");
-}
-#endif
 #endif
 #ifdef ENABLE_ARP_FILTER
 static u32 mock_arp_enabled_val;
@@ -589,12 +530,7 @@ static void *lookup(const void *map, const void *key)
     if (map == &map_udp_egress_active) return &mock_udp_egress_active;
     if (map == &map_outbound_udp_peer)
     {
-        for (int i = 0; i < MOCK_UDP_PEER_CAP; i++)
-        {
-            if (mock_udp_peers[i].used && memcmp(&mock_udp_peers[i].key, key, sizeof(outbound_udp_key_t)) == 0)
-                return &mock_udp_peers[i].val;
-        }
-        return NULL;
+        return mock_peer.used && !memcmp(&mock_peer.key, key, sizeof(mock_peer.key)) ? &mock_peer.val : NULL;
     }
 #endif
 #ifdef ENABLE_TCP_SYN_IP_RL
@@ -768,6 +704,16 @@ static void *lookup(const void *map, const void *key)
 }
 static long update(const void *map, const void *key, const void *value, u64 flags)
 {
+#if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
+    if (map == &map_outbound_udp_peer)
+    {
+        assert(flags == BPF_ANY && !mock_peer.used);
+        memcpy(&mock_peer.key, key, sizeof(mock_peer.key));
+        memcpy(&mock_peer.val, value, sizeof(mock_peer.val));
+        mock_peer.used = 1;
+        return 0;
+    }
+#endif
 #ifdef ENABLE_ALLOW_CACHE
     if (udp_key_size(map))
     {
