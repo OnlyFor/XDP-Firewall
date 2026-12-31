@@ -146,6 +146,16 @@ struct
 #endif
 
 #ifdef ENABLE_OUTBOUND_BYPASS
+// Live active opens only. Never evict a long-lived connection to admit a new one.
+// IPv4 keys have a zero tail (valid IPv6 tuples have nonzero trailing ports).
+struct
+{
+    __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(max_entries, OUTBOUND_TCP_PEER_MAX);
+    __type(key, struct bpf_sock_tuple);
+    __type(value, u64);
+} map_outbound_tcp_peer SEC(".maps");
+
 // Dual-bank dual-stack service port bitmaps, synchronized with map_policy generation.
 // Slots 0..1 = UDP banks 0/1; slots 2..3 = TCP banks 0/1.
 struct
@@ -402,19 +412,29 @@ struct
     __type(value, abuse_state_t);
 } map_abuse6 SEC(".maps");
 #endif
+#endif
 
-#ifdef ENABLE_ABUSE_HALF_SYN
-// The loader sets this only after attaching and pinning the cgroup v2 link.
-// Policy reloads leave it alone. Zero disables listener SYN charges only.
+#ifdef ENABLE_ABUSE_EMPTY_CONN
+// STATE_CB flags can outlive a program restart. Only score our own passive opens.
+struct
+{
+    __uint(type, BPF_MAP_TYPE_SK_STORAGE);
+    __uint(map_flags, BPF_F_NO_PREALLOC);
+    __type(key, int);
+    __type(value, u32);
+} map_passive_open SEC(".maps");
+#endif
+
+#ifdef ENABLE_SOCKOPS
+// Loader network namespace cookie, published only after pinning the link.
 struct
 {
     __uint(type, BPF_MAP_TYPE_ARRAY);
     __uint(map_flags, BPF_F_RDONLY_PROG);
     __uint(max_entries, 1);
     __type(key, u32);
-    __type(value, u32);
+    __type(value, u64);
 } map_sockops_active SEC(".maps");
-#endif
 #endif
 
 // Keep the flow pins and key/value ABI for CLI maintenance even when

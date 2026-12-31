@@ -304,6 +304,15 @@ static __always_inline void revoke_udp_admission(void *map, const void *key)
 }
 #endif
 
+#ifdef ENABLE_SOCKOPS
+static __always_inline u64 sockops_netns(void)
+{
+    u32 zero = 0;
+    u64 *ns = bpf_map_lookup_elem(&map_sockops_active, &zero);
+    return ns ? *ns : 0;
+}
+#endif
+
 #include <xdp/utils/pps_rl.h>
 #include <xdp/utils/tuple.h>
 #include <xdp/utils/block.h>

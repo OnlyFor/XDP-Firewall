@@ -453,7 +453,7 @@ static __always_inline int check_allow_guards(
 #ifdef ENABLE_ABUSE_HALF_SYN
         // A missing shield is only a heuristic. Never score a closed port as a listener,
         // and require the sock_ops passive-established refund callback to be attached.
-        if (unlikely(inbound_state == INBOUND_TCP_LISTEN_SYN && eligible_allow_ttl && sockops_refund_active()) &&
+        if (unlikely(inbound_state == INBOUND_TCP_LISTEN_SYN && eligible_allow_ttl && sockops_netns()) &&
             abuse_drop(stats, iph, iph6, src_ip6, dst_ip6, now, IPPROTO_TCP,
                        ntohs(src_port), ntohs(dst_port), ABUSE_WEIGHT_HALF_SYN, 1, 0))
         {

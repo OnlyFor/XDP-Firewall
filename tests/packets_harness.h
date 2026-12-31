@@ -119,8 +119,20 @@ struct test_skb { unsigned long data, data_end; struct bpf_sock *sk; };
 #define bpf_tcp_check_syncookie mock_tcp_check_syncookie
 #define bpf_ringbuf_reserve mock_ringbuf_reserve
 #define bpf_ringbuf_submit mock_ringbuf_submit
+static u64 mock_sockops_active = 1, mock_cookie = 1;
+static int mock_cb_error;
+static struct bpf_sock *mock_passive;
+static void *mock_storage(struct bpf_sock *sk, u64 flags)
+{
+    if (flags) mock_passive = sk;
+    return sk == mock_passive ? sk : NULL;
+}
+#define bpf_sk_storage_get(map, sk, init, flags) mock_storage(sk, flags)
+#define bpf_get_socket_cookie(ctx) mock_cookie
+#define bpf_get_netns_cookie(ctx) 1ULL
 static long mock_sock_ops_cb_flags_set(struct bpf_sock_ops *skops, int flags)
 {
+    if (mock_cb_error) return mock_cb_error;
     skops->bpf_sock_ops_cb_flags = (u32)flags;
     return 0;
 }
@@ -131,6 +143,11 @@ static xdp_rodata_cfg_t xdp_rodata_cfg;
 #endif
 #include <xdp/prog.c>
 
+#ifdef ENABLE_OUTBOUND_BYPASS
+static struct bpf_sock_tuple mock_tcp_key;
+static u64 mock_tcp_owner;
+static int mock_tcp_full;
+#endif
 static filter_t filter, fallback;
 static int policy_reads, guard_busy, guard_attempts;
 static u32 guard_owner;
@@ -300,9 +317,6 @@ static struct { int used; u32 key; abuse_state_t val; } mock_abuse[MOCK_ABUSE_CA
 #ifdef ENABLE_IPV6
 static struct { int used; ipv6_track_key_t key; abuse_state_t val; } mock_abuse6[MOCK_ABUSE_CAP];
 #endif
-#ifdef ENABLE_ABUSE_HALF_SYN
-static u32 mock_sockops_active = 1;
-#endif
 static void mock_reset_abuse(void)
 {
     memset(mock_abuse, 0, sizeof(mock_abuse));
@@ -367,6 +381,13 @@ static void mock_reset_trusted_ips(void)
 
 static void *lookup(const void *map, const void *key)
 {
+#ifdef ENABLE_SOCKOPS
+    if (map == &map_sockops_active) return &mock_sockops_active;
+#endif
+#ifdef ENABLE_OUTBOUND_BYPASS
+    if (map == &map_outbound_tcp_peer)
+        return mock_tcp_owner && !memcmp(key, &mock_tcp_key, sizeof(mock_tcp_key)) ? &mock_tcp_owner : NULL;
+#endif
 #ifdef ENABLE_IP_RANGE_DROP
     if (map == &map_range_drop) return mock_range;
 #ifdef ENABLE_IPV6
@@ -453,12 +474,7 @@ static void *lookup(const void *map, const void *key)
     {
         return &mock_abuse_cfg;
     }
-#ifdef ENABLE_ABUSE_HALF_SYN
-    if (map == &map_sockops_active)
-    {
-        return &mock_sockops_active;
-    }
-#endif
+
     if (map == &map_abuse)
     {
         for (int i = 0; i < MOCK_ABUSE_CAP; i++)
@@ -704,6 +720,15 @@ static void *lookup(const void *map, const void *key)
 }
 static long update(const void *map, const void *key, const void *value, u64 flags)
 {
+#ifdef ENABLE_OUTBOUND_BYPASS
+    if (map == &map_outbound_tcp_peer)
+    {
+        if (mock_tcp_full) return -1;
+        memcpy(&mock_tcp_key, key, sizeof(mock_tcp_key));
+        mock_tcp_owner = *(const u64 *)value;
+        return 0;
+    }
+#endif
 #if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
     if (map == &map_outbound_udp_peer)
     {
@@ -1053,6 +1078,14 @@ static long update(const void *map, const void *key, const void *value, u64 flag
 
 static long del_elem(const void *map, const void *key)
 {
+#ifdef ENABLE_OUTBOUND_BYPASS
+    if (map == &map_outbound_tcp_peer)
+    {
+        if (!lookup(map, key)) return -1;
+        mock_tcp_owner = 0;
+        return 0;
+    }
+#endif
     if (map == &map_ban_guard)
     {
         assert(guard_held);

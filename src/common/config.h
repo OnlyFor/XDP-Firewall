@@ -306,11 +306,13 @@
 #define ALLOW_CACHE_MAX_IP_BPS   25000000    // Per-IP total BPS ceiling (~200 Mbps) / 单 IP 总 BPS 阈值（~200 Mbps）
 #endif
 
-// Fast-path replies for host-initiated outbound TCP (incl. TIME_WAIT) and UDP without conntrack
-// or ephemeral port-range restrictions (service ports are automatically excluded via map_service_ports).
-// 自动放行本机主动发起的出站回包（TCP 含 TIME_WAIT + Connected/Unconnected UDP，不依赖 conntrack 或临时端口段；服务端口由 map_service_ports 自动排除）。
+// TCP uses active sock_ops tuples. UDP excludes inbound service ports.
+// TCP 由 sock_ops 记录主动连接，UDP 排除入站服务端口。
 #define ENABLE_OUTBOUND_BYPASS
 #ifdef ENABLE_OUTBOUND_BYPASS
+#ifndef OUTBOUND_TCP_PEER_MAX
+#define OUTBOUND_TCP_PEER_MAX (MAX_ALLOW / 4)
+#endif
 // Outbound IP shield TTL granted on verified outbound bypass hit (s, 0 = off). / 出站旁路命中授予的对端 IP 护盾秒数（0 = 关闭）。
 #define OUTBOUND_BYPASS_ALLOW_IP_TIME 300
 

@@ -759,13 +759,6 @@ __noinline int abuse_ban6(const u128 *src_ip6, const u128 *dst_ip6, u64 now,
 #endif
 
 #ifdef ENABLE_ABUSE_HALF_SYN
-static __always_inline int sockops_refund_active(void)
-{
-    u32 zero = 0;
-    u32 *active = bpf_map_lookup_elem(&map_sockops_active, &zero);
-    return active && *active != 0;
-}
-
 // Called from BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB once the kernel TCP stack
 // validates the handshake ACK. Pending SYN points are shared by source IP,
 // including across policy generations. Update both counters in one CAS,

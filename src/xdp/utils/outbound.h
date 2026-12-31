@@ -18,6 +18,7 @@
 #define OUTBOUND_LOOKUP_UDP         0
 #define OUTBOUND_LOOKUP_TCP         1
 #define OUTBOUND_LOOKUP_TCP_SYN_ACK 2
+#define OUTBOUND_LOOKUP_TCP_RST     3
 
 static __always_inline int classify_outbound_tcp_state(u32 state, int is_syn_ack)
 {
@@ -51,6 +52,9 @@ static __always_inline int lookup_outbound_sk(
     u32 tuple_len,
     u32 mode)
 {
+    if (mode == OUTBOUND_LOOKUP_TCP && !bpf_map_lookup_elem(&map_outbound_tcp_peer, tuple))
+        return OUTBOUND_MATCH_NONE;
+
     struct bpf_sock *sk = (mode == OUTBOUND_LOOKUP_UDP)
         ? bpf_sk_lookup_udp(ctx, tuple, tuple_len, (u64)BPF_F_CURRENT_NETNS, 0)
         : bpf_skc_lookup_tcp(ctx, tuple, tuple_len, (u64)BPF_F_CURRENT_NETNS, 0);
@@ -78,6 +82,11 @@ static __always_inline int lookup_outbound_sk(
         return OUTBOUND_MATCH_NONE;
     }
 
+    // Initial SYN+ACK and connection refusals precede ACTIVE_ESTABLISHED.
+    if (mode != OUTBOUND_LOOKUP_TCP && state != BPF_TCP_SYN_SENT &&
+        !bpf_map_lookup_elem(&map_outbound_tcp_peer, tuple))
+        return OUTBOUND_MATCH_NONE;
+    if (state != BPF_TCP_SYN_SENT && !sockops_netns()) return OUTBOUND_MATCH_NONE;
     return classify_outbound_tcp_state(state, mode == OUTBOUND_LOOKUP_TCP_SYN_ACK);
 }
 
@@ -88,7 +97,7 @@ static __noinline int lookup_outbound_sk4(
     u32 ports,
     u32 mode)
 {
-    struct bpf_sock_tuple tuple;
+    struct bpf_sock_tuple tuple = {0};
     init_sock_tuple4(&tuple, saddr, daddr, (u16)ports, (u16)(ports >> 16));
     return lookup_outbound_sk(ctx, &tuple, sizeof(tuple.ipv4), mode);
 }
@@ -167,9 +176,8 @@ static __always_inline int is_service_port(int is_tcp, int is_v6, u16 dport_host
 
 /**
  * Classify replies to local sockets without ephemeral port-range restrictions:
- * - Both TCP and UDP skip open inbound service ports (via map_service_ports), keeping
- *   server traffic (including connected UDP servers) on the normal inbound path.
- * - TCP skips pure SYNs (0 lookups) and queries kernel sockets across all other ports.
+ * - TCP requires an active open after the initial handshake, independent of policy.
+ * - UDP skips inbound service ports (including connected UDP servers).
  * - UDP queries kernel sockets across all other ports: connected UDP returns OUTBOUND_MATCH_UDP,
  *   while unconnected UDP (BPF_TCP_CLOSE) checks the TX-recorded 4-tuple map.
  */
@@ -208,15 +216,8 @@ static __always_inline int is_local_outbound_flow(
         {
             return OUTBOUND_MATCH_NONE;
         }
-        // SYN+ACK must always consult kernel SYN_SENT/ESTABLISHED sockets across all ports
-        // (even when map_service_ports is all-ones in default-PASS mode or overlaps an
-        // ephemeral port); classify_outbound_tcp_state() never accepts BPF_TCP_LISTEN.
-        int is_synack = (tcph->syn && tcph->ack);
-        if (!is_synack && is_service_port(1, is_v6, dport_host))
-        {
-            return OUTBOUND_MATCH_NONE;
-        }
-        mode = is_synack ? OUTBOUND_LOOKUP_TCP_SYN_ACK : OUTBOUND_LOOKUP_TCP;
+        mode = tcph->syn ? OUTBOUND_LOOKUP_TCP_SYN_ACK :
+               tcph->rst && tcph->ack ? OUTBOUND_LOOKUP_TCP_RST : OUTBOUND_LOOKUP_TCP;
     }
     else if (udph)
     {

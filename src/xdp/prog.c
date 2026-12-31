@@ -742,16 +742,68 @@ enum sockops_event
     SOCKOPS_EVENT_CLOSE = 3,
 };
 
+#ifdef ENABLE_OUTBOUND_BYPASS
+static __always_inline int track_tcp_open(struct bpf_sock_ops *skops, int is_v6, const void *remote,
+                                          enum sockops_event event)
+{
+    (void)is_v6;
+    struct bpf_sock_tuple tuple = {0};
+    u16 sport = htons((u16)ntohl(skops->remote_port));
+    u16 dport = htons((u16)skops->local_port);
+#ifdef ENABLE_IPV6
+    if (is_v6)
+        init_sock_tuple6(&tuple, remote, skops->local_ip6, sport, dport);
+    else
+#endif
+    {
+        // Keep ctx loads at fixed offsets for the verifier (including mapped IPv4).
+        u32 local = *(const volatile u32 *)&skops->local_ip4;
+        if (skops->family == 10) local = *(const volatile u32 *)&skops->local_ip6[3];
+        init_sock_tuple4(&tuple, *(const u32 *)remote, local, sport, dport);
+    }
+
+    if (event == SOCKOPS_EVENT_PASSIVE_ESTAB)
+    {
+        bpf_map_delete_elem(&map_outbound_tcp_peer, &tuple);
+        return 0;
+    }
+    if (event == SOCKOPS_EVENT_CLOSE)
+    {
+        u64 *owner = bpf_map_lookup_elem(&map_outbound_tcp_peer, &tuple);
+        if (!owner) return 0;
+        // A delayed close must not retire a newer active open or score it as empty.
+        if (*owner == bpf_get_socket_cookie(skops)) bpf_map_delete_elem(&map_outbound_tcp_peer, &tuple);
+        return 1;
+    }
+    u64 cookie = bpf_get_socket_cookie(skops);
+    if (cookie && !bpf_map_update_elem(&map_outbound_tcp_peer, &tuple, &cookie, BPF_ANY) &&
+        bpf_sock_ops_cb_flags_set(skops, skops->bpf_sock_ops_cb_flags | BPF_SOCK_OPS_STATE_CB_FLAG))
+        bpf_map_delete_elem(&map_outbound_tcp_peer, &tuple);
+    return 0;
+}
+#endif
+
 static __always_inline void sockops_handle_peer(struct bpf_sock_ops *skops, int is_v6, const void *key,
                                                 enum sockops_event event)
 {
     (void)skops;
     (void)is_v6;
     (void)key;
+#ifdef ENABLE_OUTBOUND_BYPASS
+    if (track_tcp_open(skops, is_v6, key, event)) return;
+#endif
+    // Ban exemptions do not determine whether a private upstream is an active open.
+#ifdef ENABLE_IPV6
+    if (is_v6 ? is_non_blockable_src6(key) : is_non_blockable_src4(*(const u32 *)key)) return;
+#else
+    if (is_non_blockable_src4(*(const u32 *)key)) return;
+#endif
     if (event == SOCKOPS_EVENT_PASSIVE_ESTAB)
     {
 #ifdef ENABLE_ABUSE_EMPTY_CONN
-        bpf_sock_ops_cb_flags_set(skops, skops->bpf_sock_ops_cb_flags | BPF_SOCK_OPS_STATE_CB_FLAG);
+        struct bpf_sock *sk = skops->sk;
+        if (sk && bpf_sk_storage_get(&map_passive_open, sk, NULL, BPF_SK_STORAGE_GET_F_CREATE))
+            bpf_sock_ops_cb_flags_set(skops, skops->bpf_sock_ops_cb_flags | BPF_SOCK_OPS_STATE_CB_FLAG);
 #endif
 #ifdef ENABLE_ABUSE_HALF_SYN
 #ifdef ENABLE_IPV6
@@ -776,6 +828,8 @@ static __always_inline void sockops_handle_peer(struct bpf_sock_ops *skops, int 
 #ifdef ENABLE_ABUSE_EMPTY_CONN
     else if (event == SOCKOPS_EVENT_CLOSE)
     {
+        struct bpf_sock *sk = skops->sk;
+        if (!sk || !bpf_sk_storage_get(&map_passive_open, sk, NULL, 0)) return;
 #ifdef ENABLE_IPV6
         abuse_empty_conn_impl(is_v6 ? (void *)&map_abuse6 : (void *)&map_abuse,
                               is_v6 ? (void *)&map_allow_ip6 : (void *)&map_allow_ip,
@@ -791,19 +845,17 @@ SEC("sockops")
 int xdpfw_sockops(struct bpf_sock_ops *skops)
 {
     enum sockops_event event = SOCKOPS_EVENT_NONE;
-#if defined(ENABLE_ABUSE_HALF_SYN) || defined(ENABLE_ABUSE_EMPTY_CONN)
     if (skops->op == BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB)
     {
         event = SOCKOPS_EVENT_PASSIVE_ESTAB;
     }
-#endif
-#ifdef ENABLE_OUTBOUND_ALLOW_IP_SHIELD
+#ifdef ENABLE_OUTBOUND_BYPASS
     if (skops->op == BPF_SOCK_OPS_ACTIVE_ESTABLISHED_CB)
     {
         event = SOCKOPS_EVENT_ACTIVE_ESTAB;
     }
 #endif
-#ifdef ENABLE_ABUSE_EMPTY_CONN
+#if defined(ENABLE_ABUSE_EMPTY_CONN) || defined(ENABLE_OUTBOUND_BYPASS)
     if (skops->op == BPF_SOCK_OPS_STATE_CB && skops->args[1] == BPF_TCP_CLOSE)
     {
         event = SOCKOPS_EVENT_CLOSE;
@@ -813,6 +865,10 @@ int xdpfw_sockops(struct bpf_sock_ops *skops)
     {
         return 1;
     }
+
+    // Root cgroup callbacks also cover sockets in container network namespaces.
+    u64 ns = sockops_netns();
+    if (!ns || ns != bpf_get_netns_cookie(skops)) return 1;
 
     u32 saddr = 0;
     int has_v4 = 0;
@@ -840,7 +896,6 @@ int xdpfw_sockops(struct bpf_sock_ops *skops)
             u32 words[4] = {w0, w1, w2, w3};
             u128 src_ip6;
             __builtin_memcpy(&src_ip6, words, sizeof(src_ip6));
-            if (is_non_blockable_src6(&src_ip6)) return 1;
             sockops_handle_peer(skops, 1, &src_ip6, event);
             return 1;
         }
@@ -849,7 +904,6 @@ int xdpfw_sockops(struct bpf_sock_ops *skops)
 
     if (has_v4)
     {
-        if (is_non_blockable_src4(saddr)) return 1;
         sockops_handle_peer(skops, 0, &saddr, event);
     }
     return 1;

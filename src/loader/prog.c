@@ -21,6 +21,9 @@
 #include <linux/magic.h>
 
 #include <net/if.h>
+#ifndef SO_NETNS_COOKIE
+#define SO_NETNS_COOKIE 71
+#endif
 
 #include <loader/utils/cli.h>
 #include <loader/utils/service.h>
@@ -474,9 +477,18 @@ typedef struct
 static int outbound_object_matches(struct bpf_object *obj)
 {
 #ifdef ENABLE_OUTBOUND_BYPASS
-    if (!bpf_object__find_map_by_name(obj, "map_service_ports")) return 0;
+    struct bpf_map *tcp = bpf_object__find_map_by_name(obj, "map_outbound_tcp_peer");
+    if (!tcp || bpf_map__type(tcp) != BPF_MAP_TYPE_HASH ||
+        bpf_map__key_size(tcp) != sizeof(struct bpf_sock_tuple) || bpf_map__value_size(tcp) != sizeof(u64) ||
+        !bpf_object__find_map_by_name(obj, "map_service_ports")) return 0;
 #else
-    if (bpf_object__find_map_by_name(obj, "map_service_ports")) return 0;
+    if (bpf_object__find_map_by_name(obj, "map_service_ports") ||
+        bpf_object__find_map_by_name(obj, "map_outbound_tcp_peer")) return 0;
+#endif
+#ifdef ENABLE_SOCKOPS
+    struct bpf_map *ns = bpf_object__find_map_by_name(obj, "map_sockops_active");
+    if (!ns || bpf_map__type(ns) != BPF_MAP_TYPE_ARRAY || bpf_map__key_size(ns) != sizeof(u32) ||
+        bpf_map__value_size(ns) != sizeof(u64) || bpf_map__max_entries(ns) != 1) return 0;
 #endif
     struct bpf_program *tx = bpf_object__find_program_by_name(obj, "xdpfw_udp_tx");
     struct bpf_map *gate = bpf_object__find_map_by_name(obj, "map_udp_egress_active");
@@ -931,7 +943,7 @@ static int preserve_startup_settings(config__t *live, config__t *candidate)
 static int detach_cgroup_link(struct bpf_link *link, int active_fd, int detached, const char *label)
 {
     if (!link) return 0;
-    u32 zero = 0;
+    u64 zero = 0;
     int failed = (active_fd >= 0) ? (bpf_map_update_elem(active_fd, &zero, &zero, BPF_ANY) != 0) : 0;
     if (failed) fprintf(stderr, "Cannot disable %s active flag: %s\n", label, strerror(errno));
     // A remaining XDP attachment must keep its callback while active.
@@ -1219,7 +1231,7 @@ int main(int argc, char *argv[])
         }
 #ifdef ENABLE_SOCKOPS
         probe_cgroup_prog_support(&cfg, 1, &notices, BPF_PROG_TYPE_SOCK_OPS, "sock_ops",
-                                  "HALF_SYN refund, empty-close scoring, outbound shield warm-up");
+                                  "HALF_SYN refund, empty-close scoring, outbound TCP tracking");
 #endif
 #if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
         probe_cgroup_prog_support(&cfg, 1, &notices, BPF_PROG_TYPE_CGROUP_SKB, "udp_egress",
@@ -1357,7 +1369,7 @@ int main(int argc, char *argv[])
         if (sockops_prog)
         {
             if (probe_cgroup_prog_support(&cfg, 0, NULL, BPF_PROG_TYPE_SOCK_OPS, "sock_ops",
-                                          "half-SYN, empty-conn, and outbound shield warm-up"))
+                                          "half-SYN, empty-conn, and outbound TCP tracking"))
             {
                 sockops_cg2_ok = 1;
             }
@@ -1505,10 +1517,17 @@ int main(int argc, char *argv[])
                         }
                         else
                         {
-#ifdef ENABLE_ABUSE_HALF_SYN
                             int active_fd = get_map_fd(prog, "map_sockops_active");
-                            u32 zero = 0, one = 1;
-                            if (active_fd < 0 || bpf_map_update_elem(active_fd, &zero, &one, BPF_ANY) != 0)
+                            u32 zero = 0;
+                            u64 ns = 0;
+                            socklen_t len = sizeof(ns);
+                            int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+                            if (fd >= 0)
+                            {
+                                if (getsockopt(fd, SOL_SOCKET, SO_NETNS_COOKIE, &ns, &len)) ns = 0;
+                                close(fd);
+                            }
+                            if (!ns || active_fd < 0 || bpf_map_update_elem(active_fd, &zero, &ns, BPF_ANY) != 0)
                             {
                                 log_msg(&cfg, 0, 1, "[WARNING] Cannot enable map_sockops_active; sock_ops features disabled.");
                                 bpf_link__unpin(link);
@@ -1520,10 +1539,6 @@ int main(int argc, char *argv[])
                                 sockops_active_fd = active_fd;
                                 log_msg(&cfg, 1, 0, "Attached and pinned sock_ops to /sys/fs/cgroup.");
                             }
-#else
-                            sockops_link = link;
-                            log_msg(&cfg, 1, 0, "Attached and pinned sock_ops to /sys/fs/cgroup.");
-#endif
                         }
                     }
                 }
@@ -1693,6 +1708,10 @@ int main(int argc, char *argv[])
     close(lock);
 #ifdef ENABLE_SOCKOPS
     const int sockops_degraded = (sockops_link == NULL);
+#ifdef ENABLE_OUTBOUND_BYPASS
+    if (sockops_degraded)
+        log_msg(&cfg, 0, 1, "[WARNING] No sock_ops: established outbound TCP replies follow inbound policy.");
+#endif
     const char *sockops_status = sockops_degraded ? "unavailable" : "active";
 #else
     const int sockops_degraded = 0;

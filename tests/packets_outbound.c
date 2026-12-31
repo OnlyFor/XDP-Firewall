@@ -169,6 +169,49 @@ static void test_outbound_bypass(void)
         mock_range = NULL;
     }
 #endif
+    struct bpf_sock_ops open4 = {
+        .op = BPF_SOCK_OPS_ACTIVE_ESTABLISHED_CB, .family = 2,
+        .local_ip4 = ob_ip->daddr, .remote_ip4 = ob_ip->saddr,
+        .remote_port = htonl(443), .local_port = 42000,
+    };
+    mock_has_sock = 1;
+    mock_sock.state = BPF_TCP_ESTABLISHED;
+    assert(run(ob_pkt, tcp4_len) == XDP_DROP);
+    mock_sockops_active = 0;
+    assert(xdpfw_sockops(&open4) == 1 && !mock_tcp_owner);
+    mock_sockops_active = 2;
+    assert(xdpfw_sockops(&open4) == 1 && !mock_tcp_owner);
+    mock_sockops_active = 1;
+    mock_tcp_full = 1;
+    assert(xdpfw_sockops(&open4) == 1 && !mock_tcp_owner);
+    mock_tcp_full = 0;
+    mock_cb_error = 1;
+    assert(xdpfw_sockops(&open4) == 1 && !mock_tcp_owner);
+    mock_cb_error = 0;
+    assert(xdpfw_sockops(&open4) == 1 && mock_tcp_owner);
+    assert(open4.bpf_sock_ops_cb_flags & BPF_SOCK_OPS_STATE_CB_FLAG);
+    mock_set_service_port(1, 0, 42000);
+    mock_generation++;
+    assert(run(ob_pkt, tcp4_len) == XDP_PASS);
+    mock_sockops_active = 0;
+    assert(run(ob_pkt, tcp4_len) == XDP_DROP);
+    mock_sockops_active = 1;
+    struct bpf_sock_ops close4 = open4;
+    close4.op = BPF_SOCK_OPS_STATE_CB;
+    close4.args[1] = BPF_TCP_CLOSE;
+    mock_cookie++;
+    assert(xdpfw_sockops(&close4) == 1 && mock_tcp_owner);
+    mock_cookie--;
+    assert(xdpfw_sockops(&close4) == 1 && !mock_tcp_owner);
+    assert(run(ob_pkt, tcp4_len) == XDP_DROP);
+    // An initial refusal can arrive before any active-established callback.
+    ob_tcp->rst = 1;
+    mock_sock.state = BPF_TCP_SYN_SENT;
+    assert(run(ob_pkt, tcp4_len) == XDP_PASS);
+    ob_tcp->rst = 0;
+    mock_reset_service_ports();
+    assert(xdpfw_sockops(&open4) == 1);
+
     // Allowed TCP outbound states (including TIME_WAIT) must pass and release sk.
     const u32 tcp_allow_states[] = {
         BPF_TCP_ESTABLISHED,
@@ -275,13 +318,16 @@ static void test_outbound_bypass(void)
         assert(mock_sock_releases == prev_releases + 1);
     }
 
-    // Arbitrary non-service ports (e.g. 35000, 55000) are accepted for outbound TCP;
-    // open TCP service ports in map_service_ports skip outbound lookup completely.
+    // The tuple, not the current policy bank, determines the active open.
     mock_reset_service_ports();
     mock_sock.state = BPF_TCP_ESTABLISHED;
     ob_tcp->dest = htons(35000);
+    open4.local_port = 35000;
+    assert(xdpfw_sockops(&open4) == 1);
     assert(run(ob_pkt, tcp4_len) == XDP_PASS);
     ob_tcp->dest = htons(55000);
+    open4.local_port = 55000;
+    assert(xdpfw_sockops(&open4) == 1);
     assert(run(ob_pkt, tcp4_len) == XDP_PASS);
 
     int prev_lookups = mock_lookup_calls;
@@ -297,14 +343,23 @@ static void test_outbound_bypass(void)
     ob_tcp->ack = 1;
     mock_set_service_port(1, 0, 45678);
     ob_tcp->dest = htons(45678);
+    open4.local_port = 45678;
     mock_sock.state = BPF_TCP_SYN_SENT;
     assert(run(ob_pkt, tcp4_len) == XDP_PASS);
+    assert(xdpfw_sockops(&open4) == 1);
     mock_sock.state = BPF_TCP_ESTABLISHED;
     assert(run(ob_pkt, tcp4_len) == XDP_PASS);
     mock_sock.state = BPF_TCP_LISTEN;
     assert(run(ob_pkt, tcp4_len) == XDP_DROP);
     ob_tcp->syn = 0;
+    open4.op = BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB;
+    assert(xdpfw_sockops(&open4) == 1 && !mock_tcp_owner);
+    mock_sock.state = BPF_TCP_ESTABLISHED;
+    assert(run(ob_pkt, tcp4_len) == XDP_DROP);
     mock_reset_service_ports();
+    open4.op = BPF_SOCK_OPS_ACTIVE_ESTABLISHED_CB;
+    open4.local_port = 42000;
+    assert(xdpfw_sockops(&open4) == 1);
 
     // No matching socket -> drop without calling bpf_sk_release.
     ob_tcp->dest = htons(42000);
@@ -531,6 +586,11 @@ static void test_outbound_bypass(void)
     ob_tcp6->ack = 1;
 
     mock_has_sock = 1;
+    struct bpf_sock_ops open6 = {.op = BPF_SOCK_OPS_ACTIVE_ESTABLISHED_CB, .family = 10,
+                                 .local_port = 42000, .remote_port = htonl(443)};
+    memcpy(open6.local_ip6, &ob_ip6->daddr, 16);
+    memcpy(open6.remote_ip6, &ob_ip6->saddr, 16);
+    assert(xdpfw_sockops(&open6) == 1);
     mock_sock.state = BPF_TCP_TIME_WAIT;
     prev_releases = mock_sock_releases;
 #ifdef ENABLE_RL_FLOW
@@ -677,6 +737,8 @@ static void test_outbound_bypass(void)
         ob_tcp->doff = 5;
         ob_tcp->ack = 1;
 
+        assert(xdpfw_sockops(&open4) == 1);
+        mock_reset_allow_ip();
         u64 allow_ttl_ns = (u64)OUTBOUND_BYPASS_ALLOW_IP_TIME * NANO_TO_SEC;
         mock_has_sock = 1;
         mock_sock.state = BPF_TCP_ESTABLISHED;
@@ -933,6 +995,8 @@ static void test_outbound_bypass(void)
 
         mock_has_sock = 1;
         mock_sock.state = BPF_TCP_ESTABLISHED;
+        memcpy(open6.remote_ip6, &sh_ip6->saddr, 16);
+        assert(xdpfw_sockops(&open6) == 1);
         assert(run(ob_pkt, sh_tcp6_len) == XDP_PASS);
         mock_generation++;
 

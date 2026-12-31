@@ -1108,14 +1108,20 @@ int main(void)
                    abuse_pending_syn(st_so) == 3 * ABUSE_WEIGHT_HALF_SYN);
             // Non-passive op (outbound ACTIVE_ESTABLISHED) must not refund half-SYN points,
             // and when ENABLE_OUTBOUND_ALLOW_IP_SHIELD is on it warms the outbound IP shield
-            // without enabling STATE_CB_FLAG.
+            // while requesting close notification for tuple cleanup.
             struct bpf_sock_ops skops = {0};
             skops.op = BPF_SOCK_OPS_ACTIVE_ESTABLISHED_CB;
             skops.family = 2; // AF_INET
             skops.remote_ip4 = ab_src;
             assert(xdpfw_sockops(&skops) == 1);
             assert(abuse_points(st_so) == 3 * ABUSE_WEIGHT_HALF_SYN);
-            assert((skops.bpf_sock_ops_cb_flags & BPF_SOCK_OPS_STATE_CB_FLAG) == 0);
+#ifdef ENABLE_OUTBOUND_BYPASS
+            assert(skops.bpf_sock_ops_cb_flags & BPF_SOCK_OPS_STATE_CB_FLAG);
+            skops.op = BPF_SOCK_OPS_STATE_CB;
+            skops.args[1] = BPF_TCP_CLOSE;
+            assert(xdpfw_sockops(&skops) == 1 && !mock_tcp_owner);
+            assert(abuse_points(st_so) == 3 * ABUSE_WEIGHT_HALF_SYN);
+#endif
 #ifdef ENABLE_OUTBOUND_ALLOW_IP_SHIELD
             shield_value_t *warmed = lookup(&map_allow_ip, &ab_src);
             assert(warmed && warmed->outbound_expires == mock_time_ns + (u64)OUTBOUND_BYPASS_ALLOW_IP_TIME * NANO_TO_SEC);
@@ -1205,6 +1211,7 @@ int main(void)
             mock_reset_abuse();
             mock_reset_allow_ip();
             struct bpf_sock_ops sk_emp = {0};
+            sk_emp.sk = &mock_sock;
             sk_emp.op = BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB;
             sk_emp.family = 2;
             sk_emp.remote_ip4 = ab_src;
@@ -1213,6 +1220,10 @@ int main(void)
 
             sk_emp.op = BPF_SOCK_OPS_STATE_CB;
             sk_emp.args[0] = BPF_TCP_ESTABLISHED;
+            sk_emp.args[1] = BPF_TCP_CLOSE;
+            mock_passive = NULL; // A restart loses the passive marker, not the socket's callback flag.
+            assert(xdpfw_sockops(&sk_emp) == 1 && !lookup(&map_abuse, &ab_src));
+            mock_passive = sk_emp.sk;
             sk_emp.args[1] = BPF_TCP_CLOSE_WAIT;
             sk_emp.bytes_received = 0;
             assert(xdpfw_sockops(&sk_emp) == 1 && !lookup(&map_abuse, &ab_src));
@@ -1451,12 +1462,16 @@ int main(void)
             struct bpf_sock_ops sk_tr = {
                 .op = BPF_SOCK_OPS_STATE_CB,
                 .family = 2,
+                .sk = &mock_sock,
                 .remote_ip4 = tr_src,
                 .args = { BPF_TCP_ESTABLISHED, BPF_TCP_CLOSE },
                 .bytes_received = 0,
                 .bytes_acked = 0,
                 .is_fullsock = 1,
             };
+            sk_tr.op = BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB;
+            assert(xdpfw_sockops(&sk_tr) == 1);
+            sk_tr.op = BPF_SOCK_OPS_STATE_CB;
             for (int k = 0; k < 6; k++)
             {
                 mock_time_ns += 2ULL * NANO_TO_SEC + 1000;

@@ -675,13 +675,21 @@ static void check_rollback(const char *path)
     set_cfg_defaults(&next);
     assert(prog && !prepare_policy(prog, &m, &old));
     load_and_check_policy(get_bpf_obj(prog));
-#ifdef ENABLE_ABUSE_HALF_SYN
+#ifdef ENABLE_SOCKOPS
     // Only the loader's attach/detach path owns this flag. Simulate activation
     // on private maps and verify that policy rollback and publication leave it alone.
     int active_fd = get_map_fd(prog, "map_sockops_active");
-    u32 zero = 0, one = 1, active;
+    u32 zero = 0;
+    u64 one = 1, active;
     assert(!bpf_map_lookup_elem(active_fd, &zero, &active) && !active);
     assert(!bpf_map_update_elem(active_fd, &zero, &one, BPF_ANY));
+#endif
+#ifdef ENABLE_OUTBOUND_BYPASS
+    int tcp_fd = get_map_fd(prog, "map_outbound_tcp_peer");
+    struct bpf_sock_tuple tuple = {.ipv4 = {inet_addr("192.0.2.1"), inet_addr("203.0.113.1"),
+                                            htons(443), htons(56746)}};
+    u64 owner = 42;
+    assert(!bpf_map_update_elem(tcp_fd, &tuple, &owner, BPF_ANY));
 #endif
     // Unsaved CLI prefix, deliberately absent from the old file.
     assert(!add_range_drop(m.ranges, inet_addr("192.0.2.0"), 24));
@@ -746,7 +754,10 @@ static void check_rollback(const char *path)
         close(*targets[i]);
         *targets[i] = original;
         check_side_maps(&m, 0);
-#ifdef ENABLE_ABUSE_HALF_SYN
+#ifdef ENABLE_OUTBOUND_BYPASS
+        assert(!bpf_map_lookup_elem(tcp_fd, &tuple, &owner) && owner == 42);
+#endif
+#ifdef ENABLE_SOCKOPS
         assert(!bpf_map_lookup_elem(active_fd, &zero, &active) && active == 1);
 #endif
     }
@@ -759,7 +770,10 @@ static void check_rollback(const char *path)
     assert(!delete_range_drop(m.ranges, inet_addr("203.0.113.0"), 24));
     assert(!apply_policy(&m, &next, &next));
     check_side_maps(&m, 1);
-#ifdef ENABLE_ABUSE_HALF_SYN
+#ifdef ENABLE_OUTBOUND_BYPASS
+    assert(!bpf_map_lookup_elem(tcp_fd, &tuple, &owner) && owner == 42);
+#endif
+#ifdef ENABLE_SOCKOPS
     assert(!bpf_map_lookup_elem(active_fd, &zero, &active) && active == 1);
 #endif
 #ifdef ENABLE_ABUSE_STRIKES
