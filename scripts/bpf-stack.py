@@ -120,7 +120,7 @@ def analyze_object(obj_path: str, objdump: str, top_funcs: int, top_chains: int,
         print(f"  {sz:4d} B  {fn}")
 
     # Entry points: standard program names first, otherwise non-.text sections.
-    entries = [name for name in ("xdp_prog_main", "xdpfw_sockops", "xdpfw_udp_tx") if name in fn_stack]
+    entries = [name for name in ("xdp_prog_main", "xdpfw_sockops", "xdpfw_udp_tx", "xdpfw_udp_rx", "xdpfw_udp_new") if name in fn_stack]
     if not entries:
         entries = sorted(fn for fn, sec in fn_sec.items() if sec and sec != ".text")
 

@@ -32,25 +32,39 @@ static int verify(const char *path)
     struct bpf_object *obj = bpf_object__open_file(path, NULL);
     if (libbpf_get_error(obj)) return 1;
     struct bpf_program *prog = bpf_object__find_program_by_name(obj, "xdp_prog_main");
-    struct bpf_program *sockops = bpf_object__find_program_by_name(obj, "xdpfw_sockops");
-    struct bpf_program *udp_tx = bpf_object__find_program_by_name(obj, "xdpfw_udp_tx");
+    struct {
+        const char *name, *prefix;
+        struct bpf_program *prog;
+        char log[16384];
+    } hooks[] = {
+        {"xdpfw_sockops", "sockops_", NULL, {0}},
+        {"xdpfw_udp_tx", "udp_tx_", NULL, {0}},
+        {"xdpfw_udp_rx", "udp_rx_", NULL, {0}},
+        {"xdpfw_udp_new", "udp_new_", NULL, {0}},
+    };
+    const size_t count = sizeof(hooks) / sizeof(*hooks);
     struct bpf_prog_info info = {0};
     __u32 size = sizeof(info);
     char log[65536] = {0};
-    char sockops_log[16384] = {0};
-    char udp_tx_log[16384] = {0};
     int failed = !prog || bpf_program__set_log_buf(prog, log, sizeof(log)) ||
                  bpf_program__set_log_level(prog, VERIFIER_STATS) ||
                  bpf_program__set_type(prog, BPF_PROG_TYPE_XDP) ||
-                 bpf_program__set_flags(prog, BPF_F_XDP_HAS_FRAGS) ||
-                 (sockops && (bpf_program__set_log_buf(sockops, sockops_log, sizeof(sockops_log)) ||
-                              bpf_program__set_log_level(sockops, VERIFIER_STATS))) ||
-                 (udp_tx && (bpf_program__set_log_buf(udp_tx, udp_tx_log, sizeof(udp_tx_log)) ||
-                             bpf_program__set_log_level(udp_tx, VERIFIER_STATS))) ||
-                 bpf_object__load(obj) ||
+                 bpf_program__set_flags(prog, BPF_F_XDP_HAS_FRAGS);
+    for (size_t i = 0; !failed && i < count; i++)
+    {
+        struct bpf_program *p = bpf_object__find_program_by_name(obj, hooks[i].name);
+        hooks[i].prog = p;
+        if (p) failed = bpf_program__set_log_buf(p, hooks[i].log, sizeof(hooks[i].log)) ||
+                        bpf_program__set_log_level(p, VERIFIER_STATS);
+    }
+    failed = failed || bpf_object__load(obj) ||
                  bpf_obj_get_info_by_fd(bpf_program__fd(prog), &info, &size);
     if (failed)
-        fprintf(stderr, "%s%s%s[FAIL] %s could not be loaded or inspected\n", log, sockops_log, udp_tx_log, path);
+    {
+        fputs(log, stderr);
+        for (size_t i = 0; i < count; i++) fputs(hooks[i].log, stderr);
+        fprintf(stderr, "[FAIL] %s could not be loaded or inspected\n", path);
+    }
     else
     {
         printf("[OK] %s", path);
@@ -66,21 +80,14 @@ static int verify(const char *path)
         if (info.jited_prog_len)
             printf(" jit_bytes=%u", info.jited_prog_len);
         print_stack(log, "");
-        if (sockops)
+        for (size_t i = 0; i < count; i++)
         {
-            struct bpf_prog_info so_info = {0};
-            __u32 so_size = sizeof(so_info);
-            if (!bpf_obj_get_info_by_fd(bpf_program__fd(sockops), &so_info, &so_size))
-                printf(" sockops_insns=%u", so_info.verified_insns);
-            print_stack(sockops_log, "sockops_");
-        }
-        if (udp_tx)
-        {
-            struct bpf_prog_info tx_info = {0};
-            __u32 tx_size = sizeof(tx_info);
-            if (!bpf_obj_get_info_by_fd(bpf_program__fd(udp_tx), &tx_info, &tx_size))
-                printf(" udp_tx_insns=%u", tx_info.verified_insns);
-            print_stack(udp_tx_log, "udp_tx_");
+            if (!hooks[i].prog) continue;
+            struct bpf_prog_info hook_info = {0};
+            __u32 len = sizeof(hook_info);
+            if (!bpf_obj_get_info_by_fd(bpf_program__fd(hooks[i].prog), &hook_info, &len))
+                printf(" %sinsns=%u", hooks[i].prefix, hook_info.verified_insns);
+            print_stack(hooks[i].log, hooks[i].prefix);
         }
         putchar('\n');
     }

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Measure live XDP-Firewall BPF (xdp_dispatcher / xdp_prog_main, xdpfw_sockops, xdpfw_udp_tx),
+# Measure live XDP-Firewall BPF (xdp_dispatcher / xdp_prog_main, xdpfw_sockops, UDP hooks),
 # userspace daemon CPU/RSS, BPF map memory, XDP attach mode, per-path traffic
 # breakdown (with multi-window NNLS latency estimation), and hardware PMU
 # profiling (cycles / instructions / IPC) in one command.
@@ -521,8 +521,8 @@ elapsed = max(t1 - t0, 1e-6)
 elapsed_ns = elapsed * 1e9
 
 xdp_main_ids, _ = xdp_scope(p1)
-sockops_ids = [i for i, d in p1.items() if d["name"] == "xdpfw_sockops"]
-udp_tx_ids = [i for i, d in p1.items() if d["name"] == "xdpfw_udp_tx"]
+hooks = {name: [i for i, d in p1.items() if d["name"] == name]
+         for name in ("xdpfw_sockops", "xdpfw_udp_tx", "xdpfw_udp_rx", "xdpfw_udp_new")}
 
 rows = []
 total_core_pct = 0.0
@@ -548,23 +548,14 @@ if mains and stable and (unique_timing or dispatchers):
 else:
     rows.append(("xdp_prog_main (unavailable)", "-", "-", 0.0))
 
-if sockops_ids:
-    d_ns, d_cnt = sum_prog_delta(p0, p1, sockops_ids)
+for name, ids in hooks.items():
+    if not ids:
+        continue
+    d_ns, d_cnt = sum_prog_delta(p0, p1, ids)
     core_pct = (d_ns / elapsed_ns) * 100.0
     total_core_pct += core_pct
     rows.append((
-        "xdpfw_sockops",
-        f"{d_cnt / elapsed:,.1f}",
-        f"{d_ns / d_cnt:,.0f} ns" if d_cnt else "-",
-        core_pct,
-    ))
-
-if udp_tx_ids:
-    d_ns, d_cnt = sum_prog_delta(p0, p1, udp_tx_ids)
-    core_pct = (d_ns / elapsed_ns) * 100.0
-    total_core_pct += core_pct
-    rows.append((
-        "xdpfw_udp_tx",
+        name,
         f"{d_cnt / elapsed:,.1f}",
         f"{d_ns / d_cnt:,.0f} ns" if d_cnt else "-",
         core_pct,
@@ -579,7 +570,7 @@ if pid is not None and u0 is not None and u1 is not None:
 
 owned_map_ids = set()
 prog_memlock = 0
-for i in set(xdp_main_ids + sockops_ids + udp_tx_ids):
+for i in set(xdp_main_ids).union(*hooks.values()):
     owned_map_ids.update(p1[i]["map_ids"])
     prog_memlock += p1[i]["memlock"]
 

@@ -45,6 +45,8 @@ def report(windows, owners=(10,), dispatchers=0, mismatch=False, reload=False, l
                 progs.append(dict(id=200, name="xdpfw_udp_tx", type="cgroup_skb",
                                   map_ids=[], bytes_memlock=4096,
                                   run_time_ns=max(0, step) * 20000, run_cnt=max(0, step) * 100))
+                progs.append(dict(progs[-1], id=201, name="xdpfw_udp_rx"))
+                progs.append(dict(progs[-1], id=202, name="xdpfw_udp_new", type="cgroup_sock"))
             return json.dumps(progs)
         if op == ["map", "dump"]:
             a, b = (sum(row[i] for row in windows[:step]) for i in range(2))
@@ -103,7 +105,8 @@ estimate = env["estimate_paths"]
 assert not estimate([(100*a+300*b+10000, [a, b, 1, 0]) for a, b in mix])[0]
 assert not env["path_deltas"]([0, 10], [0, 1], {1: "XDP_REASON_ALLOW_CACHE"})
 tx_text, tx_env = report(mix, udp_tx=True)
-assert "xdpfw_udp_tx" in tx_text and "200 ns" in tx_text and tx_env["prog_memlock"] >= 4096
+assert "xdpfw_udp_tx" in tx_text and "200 ns" in tx_text and tx_env["prog_memlock"] >= 3 * 4096
+assert "xdpfw_udp_rx" in tx_text and "xdpfw_udp_new" in tx_text
 # Distinguish loaded TX programs from the RX gate and read only the selected banks.
 def status(layout, switch=False, shared=True):
     maps = [dict(id=i, name=name[:15]) for i, name in enumerate(
