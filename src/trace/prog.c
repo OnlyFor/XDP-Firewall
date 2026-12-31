@@ -161,73 +161,36 @@ static const char *resolve_trace_obj(int capture)
 
 enum path_bucket
 {
-    PATH_FAST = 0,
-    PATH_EARLY = 1,
-    PATH_STAGE7 = 2,
-    PATH_SLOW = 3,
-    PATH_UNCOUNTED = 4,
-    PATH_MAX = 5
+#define TRACE_PATH_ID(id, label) PATH_##id,
+    XDP_PATH_TABLE(TRACE_PATH_ID)
+#undef TRACE_PATH_ID
+    PATH_UNCOUNTED,
+    PATH_MAX
 };
 
 static const char *const reason_display_names[XDP_REASON_MAX] = {
     [XDP_REASON_NONE] = "UNCOUNTED",
-#define TRACE_REASON_NAME(suffix, cat, layer, str) [XDP_REASON_##suffix] = str,
+#define TRACE_REASON_NAME(suffix, cat, layer, str, path, bg) [XDP_REASON_##suffix] = str,
     XDP_REASON_TABLE(TRACE_REASON_NAME)
 #undef TRACE_REASON_NAME
 };
 
 static const char *path_names[PATH_MAX] = {
-    "Fast Path (bypass / cache)",
-    "Early Drop (Stage 0-6 / block)",
-    "Stage 7 (rule scan / pass)",
-    "Slow Path (RL / ban escalation)",
-    "Uncounted (stats disabled)",
+#define TRACE_PATH_NAME(id, label) [PATH_##id] = label,
+    XDP_PATH_TABLE(TRACE_PATH_NAME)
+#undef TRACE_PATH_NAME
+    [PATH_UNCOUNTED] = "Uncounted (stats disabled)",
 };
 
 static enum path_bucket classify_reason_id(u32 reason)
 {
-    if (reason == XDP_REASON_NONE || reason >= XDP_REASON_MAX) return PATH_UNCOUNTED;
-    switch (reason)
-    {
-        case XDP_REASON_ALLOW_CACHE:
-        case XDP_REASON_ALLOW_OUTBOUND:
-        case XDP_REASON_ALLOW_OUTBOUND_UNCONN:
-        case XDP_REASON_ALLOW_ARP:
-        case XDP_REASON_ALLOW_NDP:
-            return PATH_FAST;
-
-        case XDP_REASON_ALLOW_FILTER:
-        case XDP_REASON_PASS_TCP_ORPHAN_ACK:
-        case XDP_REASON_PASS_CLOSED_PORT:
-        case XDP_REASON_PASS_DEFAULT_TCP:
-        case XDP_REASON_PASS_DEFAULT_UDP:
-        case XDP_REASON_PASS_DEFAULT_ICMP:
-        case XDP_REASON_DROP_FILTER:
-        case XDP_REASON_DROP_FILTER_SHIELDED:
-        case XDP_REASON_DROP_POLICY_SWITCH:
-        case XDP_REASON_DROP_TCP_NO_SOCK:
-            return PATH_STAGE7;
-
-        case XDP_REASON_DROP_ICMP_IP_RL:
-        case XDP_REASON_DROP_ICMP_ECHO_RL:
-        case XDP_REASON_DROP_ICMP_ERR_RL:
-        case XDP_REASON_DROP_TCP_SYN_IP_SOFT:
-        case XDP_REASON_DROP_TCP_SYN_IP_RL:
-        case XDP_REASON_DROP_TCP_SYN_GLOBAL_RL:
-        case XDP_REASON_DROP_UDP_QUIC_GLOBAL_RL:
-        case XDP_REASON_DROP_UDP_QUIC_IP_SOFT:
-        case XDP_REASON_DROP_UDP_UNCONN_SOFT:
-        case XDP_REASON_DROP_UDP_QUIC_IP_RL:
-        case XDP_REASON_DROP_PORT_SCAN:
-        case XDP_REASON_DROP_PORT_SCAN_FAILED:
-        case XDP_REASON_DROP_ABUSE_STRIKE:
-        case XDP_REASON_DROP_ABUSE_STRIKE_FAILED:
-        case XDP_REASON_DROP_FILTER_BLOCK_FAILED:
-            return PATH_SLOW;
-
-        default:
-            return PATH_EARLY;
-    }
+    static const enum path_bucket paths[XDP_REASON_MAX] = {
+        [XDP_REASON_NONE] = PATH_UNCOUNTED,
+#define TRACE_PATH(suffix, cat, layer, str, path, bg) [XDP_REASON_##suffix] = PATH_##path,
+        XDP_REASON_TABLE(TRACE_PATH)
+#undef TRACE_PATH
+    };
+    return reason < XDP_REASON_MAX ? paths[reason] : PATH_UNCOUNTED;
 }
 
 static void merge_bin(trace_reason_t *dst, const trace_reason_t *src)

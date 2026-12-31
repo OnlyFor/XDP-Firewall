@@ -2,6 +2,7 @@
 """Rootless checks for trace decoding and archived ROLLUP reports."""
 
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -18,6 +19,12 @@ def run(*cmd, ok=True):
 with tempfile.TemporaryDirectory() as tmp:
     exe = Path(tmp) / "trace-test"
     run("clang", "-Isrc", "-Wall", "-Wextra", "tests/trace.c", "-lbpf", "-o", exe)
+    table = runpy.run_path(str(root / "scripts/reason_table.py"))
+    rows = run(exe, "--test-paths").splitlines()
+    assert len(rows) == len(table["REASONS"])
+    for i, (_, _, label, path_id, _) in enumerate(table["entries"], 1):
+        assert rows[i - 1] == f'{i} {label} {table["PATHS"][path_id]}'
+    run(sys.executable, "scripts/reason_table.py", tmp)
     out = run(exe)
     assert "TCP 192.0.2.1:443 -> 192.0.2.2:80 flags=0x12[SA]" in out
     assert "UDP [::1]:53 -> [::2]:1234" in out
@@ -116,6 +123,7 @@ with tempfile.TemporaryDirectory() as tmp:
     )
     out = " ".join(run(*cmd, "--top", "1").split())
     assert "5 windows" in out and "0 invalid" in out and "Total 40 5.0000 50 0.0000 15 2" in out
+    assert run(sys.executable, Path(tmp) / "xdpfw-report", *cmd[2:]) == run(*cmd)
     assert "Background 13 (26.00%) Other 17 (34.00%) Unclassified 20" in out
     assert "Peak drop rate (window mean) 10.00 pps" in out and "Reasons ARP_FILTER=5 Whole window" in out
     assert "Peak other drop rate (window mean) 3.00 pps" in out

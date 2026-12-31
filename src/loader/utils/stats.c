@@ -13,7 +13,7 @@
 #define STATS_LINE_BUF          (3072U + 2U * STATS_FILTER_DETAIL_BUF)
 
 // Fixed fields and list prefixes, then ",NAME:u64" and ",#u32:u64" at full width.
-#define ROLLUP_REASON_SIZE(name, cat, layer, str) + sizeof(str) + 21U
+#define ROLLUP_REASON_SIZE(name, cat, layer, str, path, bg) + sizeof(str) + 21U
 enum { ROLLUP_LINE_BUF = 864U + 2U * 33U * STATS_FILTER_TOP_N XDP_REASON_TABLE(ROLLUP_REASON_SIZE) };
 #undef ROLLUP_REASON_SIZE
 

@@ -46,6 +46,12 @@ int bpf_obj_get_info_by_fd(int fd, void *data, u32 *len)
 
 int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "--test-paths"))
+    {
+        for (u32 i = 1; i < XDP_REASON_MAX; i++)
+            printf("%u %s %s\n", i, reason_display_names[i], path_names[classify_reason_id(i)]);
+        return 0;
+    }
     if (argc > 1) return trace_main(argc, argv);
     int prog, stats;
     u32 id;

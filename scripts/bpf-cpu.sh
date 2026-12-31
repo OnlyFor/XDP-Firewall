@@ -82,6 +82,7 @@ python3 - "$DURATION" "$SCRIPT_DIR" "$ENABLE_PROFILE" <<'PY'
 import json
 import os
 import re
+import runpy
 import struct
 import subprocess
 import sys
@@ -89,6 +90,7 @@ import time
 
 duration = int(sys.argv[1])
 script_dir = sys.argv[2]
+paths, reasons = runpy.run_path(os.path.join(script_dir, "reason_table.py"))["CPU_TABLE"]
 enable_profile = int(sys.argv[3]) != 0
 ncpus = os.cpu_count() or 1
 clk_tck = os.sysconf(os.sysconf_names["SC_CLK_TCK"])
@@ -206,23 +208,7 @@ def load_reason_names(btf_id):
                     return res
         except Exception:
             pass
-    reasons_h = os.path.normpath(os.path.join(script_dir, "..", "src", "common", "reasons.h"))
-    if os.path.isfile(reasons_h):
-        try:
-            with open(reasons_h, "r", encoding="utf-8") as f:
-                txt = f.read()
-            pos = txt.find("#define XDP_REASON_TABLE(X)")
-            if pos >= 0:
-                body = txt[pos:]
-                end = body.find("#define XDP_REASON_ENUM_ENTRY")
-                if end > 0:
-                    body = body[:end]
-                names = re.findall(r"\bX\(\s*([A-Z0-9_]+)\s*,", body)
-                if names:
-                    return {idx + 1: f"XDP_REASON_{name}" for idx, name in enumerate(names)}
-        except Exception:
-            pass
-    return {}
+    return {i: "XDP_REASON_" + name for i, name in enumerate(reasons, 1)}
 
 
 def extract_cnt_from_cpu_val(val, max_cnt):
@@ -275,22 +261,7 @@ def read_map_stats_cnt(map_id, max_cnt):
 
 def classify_reason(name):
     short = name[len("XDP_REASON_"):] if name.startswith("XDP_REASON_") else name
-    if short in ("ALLOW_OUTBOUND", "ALLOW_CACHE", "ALLOW_OUTBOUND_UNCONN", "ALLOW_ARP", "ALLOW_NDP"):
-        return "Fast Path (bypass / cache)", short
-    if (
-        short.endswith("_RL")
-        or short.endswith("_SOFT")
-        or short.startswith("DROP_PORT_SCAN")
-        or short.startswith("DROP_ABUSE_STRIKE")
-        or short == "DROP_FILTER_BLOCK_FAILED"
-    ):
-        return "Slow Path (RL / ban escalation)", short
-    if (
-        short in ("ALLOW_FILTER", "PASS_TCP_ORPHAN_ACK", "PASS_CLOSED_PORT", "DROP_FILTER", "DROP_FILTER_SHIELDED", "DROP_POLICY_SWITCH", "DROP_TCP_NO_SOCK")
-        or short.startswith("PASS_DEFAULT_")
-    ):
-        return "Stage 7 (rule scan / pass)", short
-    return "Early Drop (Stage 0-6 / block)", short
+    return paths.get(reasons.get(short)), short
 
 
 def parse_pmu_profile(text):
@@ -455,6 +426,8 @@ def path_deltas(before, after, names):
         if b < a or not name or name in ("XDP_REASON_NONE", "XDP_REASON_MAX"):
             return []  # Counter reset or unknown layout.
         bucket, short = classify_reason(name)
+        if bucket is None:
+            return []  # Newer live enum than the installed path table.
         deltas.append((bucket, short, b - a))
     return deltas
 
@@ -476,12 +449,7 @@ def estimate_paths(samples):
     return estimates, r2
 
 
-bucket_order = [
-    "Fast Path (bypass / cache)",
-    "Early Drop (Stage 0-6 / block)",
-    "Stage 7 (rule scan / pass)",
-    "Slow Path (RL / ban escalation)",
-]
+bucket_order = list(paths.values())
 
 pid = find_xdpfw_pid()
 mem_total = read_mem_total_bytes()
@@ -745,9 +713,9 @@ if pmu_data:
         print(f"  [MOD]  PMU profile : {pmu_insns_pkt:,.0f} insns/pkt, IPC {pmu_ipc:.2f} (under load check for cache or memory stalls).")
 
 if stats_total_pkts > 0 and unique_timing:
-    fast_pct = bucket_cnt["Fast Path (bypass / cache)"] / stats_total_pkts * 100.0
-    s7_pct = bucket_cnt["Stage 7 (rule scan / pass)"] / stats_total_pkts * 100.0
-    slow_pct = bucket_cnt["Slow Path (RL / ban escalation)"] / stats_total_pkts * 100.0
+    fast_pct = bucket_cnt[paths["FAST"]] / stats_total_pkts * 100.0
+    s7_pct = bucket_cnt[paths["STAGE7"]] / stats_total_pkts * 100.0
+    slow_pct = bucket_cnt[paths["SLOW"]] / stats_total_pkts * 100.0
     if not low_traffic and xdp_avg_ns is not None and fast_pct >= 80.0 and xdp_avg_ns > 300:
         fast_cause = "UDP_UNCONN rate checks or host cache contention" if all_driver else "SKB mode or UDP_UNCONN rate checks"
         print(f"  [HINT] Path mix    : Fast Path is {fast_pct:.1f}% yet avg latency is {xdp_avg_ns:.0f} ns — check {fast_cause}.")

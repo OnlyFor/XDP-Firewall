@@ -6,6 +6,7 @@ from collections import Counter, defaultdict
 from datetime import datetime
 from pathlib import Path
 import re
+import runpy
 import sys
 
 
@@ -35,7 +36,7 @@ def breakdown(value, pattern):
 
 
 EVENTS = ("ban_busy", "ban_full", "ban_error", "ban_cancelled", "subnet_full", "subnet_error", "logs_dropped")
-BACKGROUND = {"ARP_FILTER", "NDP_FILTER", "L3_MCAST_BCAST", "L3_NOT_MY_IP"}
+BACKGROUND = runpy.run_path(str(Path(__file__).with_name("reason_table.py")))["BACKGROUND"]
 LEVELS = ("bans_active", "ranges_active", "ban_cap_pct")
 
 

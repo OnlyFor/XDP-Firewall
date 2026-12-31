@@ -97,7 +97,7 @@ static int reason_id(const char *name)
 {
     static const char *const suffix[] = {
         [0] = "NONE",
-#define TRACE_SUFFIX(s, cat, layer, str) [XDP_REASON_##s] = #s,
+#define TRACE_SUFFIX(s, cat, layer, str, path, bg) [XDP_REASON_##s] = #s,
         XDP_REASON_TABLE(TRACE_SUFFIX)
 #undef TRACE_SUFFIX
     };

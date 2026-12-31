@@ -204,7 +204,7 @@ else
 endif
 
 # All chains.
-all: loader xdp rule_add rule_del trace
+all: loader xdp rule_add rule_del trace observation-tools
 
 # Rootless regression tests with mocked BPF maps/helpers.
 TEST_FLAGS ?= -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
@@ -591,7 +591,10 @@ DURATION ?= 30
 check-cpu:
 	bash scripts/bpf-cpu.sh $(DURATION)
 
-install:
+observation-tools: scripts/reason_table.py scripts/bpf-cpu.sh scripts/xdpfw-report.py $(COMMON_DIR)/reasons.h
+	python3 scripts/reason_table.py $(BUILD_TRACE_DIR)
+
+install: observation-tools
 	mkdir -p $(ETC_DIR)
 
 	@if [ ! -e $(ETC_DIR)/xdpfw.conf ]; then install -m 0644 xdpfw.conf.example $(ETC_DIR)/xdpfw.conf; fi
@@ -623,13 +626,13 @@ install:
 	@if [ -f $(BUILD_XDP_DIR)/$(TRACE_OBJ) ]; then install -m 0644 $(BUILD_XDP_DIR)/$(TRACE_OBJ) $(ETC_DIR)/$(TRACE_OBJ); fi
 	@if [ -f $(BUILD_XDP_DIR)/$(CAPTURE_OBJ) ]; then install -m 0644 $(BUILD_XDP_DIR)/$(CAPTURE_OBJ) $(ETC_DIR)/$(CAPTURE_OBJ); fi
 	@if [ -f $(BUILD_TRACE_DIR)/$(TRACE_OUT) ]; then install -D -m 0755 $(BUILD_TRACE_DIR)/$(TRACE_OUT) /usr/local/bin/$(TRACE_OUT); fi
-	install -D -m 0755 scripts/bpf-cpu.sh /usr/local/bin/xdpfw-cpu
-	install -D -m 0755 scripts/xdpfw-report.py /usr/local/bin/xdpfw-report
+	install -D -m 0755 $(BUILD_TRACE_DIR)/xdpfw-cpu /usr/local/bin/xdpfw-cpu
+	install -D -m 0755 $(BUILD_TRACE_DIR)/xdpfw-report /usr/local/bin/xdpfw-report
 
 clean:
 	@for d in $(BUILD_DIR) $(BUILD_LOADER_DIR) $(BUILD_XDP_DIR) $(BUILD_RULE_ADD_DIR) $(BUILD_RULE_DEL_DIR) $(BUILD_TRACE_DIR); do \
 		if [ -d "$$d" ]; then find "$$d" -type f ! -name ".*" -exec rm -f {} +; fi; \
 	done
 
-.PHONY: all loader xdp rule_add rule_del trace libxdp libxdp_install libxdp_clean check-xdp-tools update-xdp-tools check-stack check-cpu install clean test test-userspace test-maps test-cli test-service test-local-ips test-blocks test-packets test-packets-outbound test-packets-prefilter test-packets-abuse check-configs check-configs-fast check-verifier check-xdp-env check-host
+.PHONY: all observation-tools loader xdp rule_add rule_del trace libxdp libxdp_install libxdp_clean check-xdp-tools update-xdp-tools check-stack check-cpu install clean test test-userspace test-maps test-cli test-service test-local-ips test-blocks test-packets test-packets-outbound test-packets-prefilter test-packets-abuse check-configs check-configs-fast check-verifier check-xdp-env check-host
 .DEFAULT: all

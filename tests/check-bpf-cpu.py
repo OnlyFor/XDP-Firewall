@@ -4,14 +4,16 @@ import io
 import json
 from pathlib import Path
 import struct
+import subprocess
 import sys
+import tempfile
 from unittest.mock import patch
 
 script = Path(__file__).resolve().parents[1] / "scripts/bpf-cpu.sh"
-body = script.read_text().split("<<'PY'\n", 1)[1].rsplit("\nPY", 1)[0]
 
 
-def report(windows, owners=(10,), dispatchers=0, mismatch=False, reload=False, layout=None, pmu_runs=20, udp_tx=False):
+def report(windows, owners=(10,), dispatchers=0, mismatch=False, reload=False, layout=None, pmu_runs=20, udp_tx=False, script=script):
+    body = script.read_text().split("<<'PY'\n", 1)[1].rsplit("\nPY", 1)[0]
     step = -2  # metadata, then baseline
     profile = []
 
@@ -72,6 +74,12 @@ mix = [(100, 0), (0, 100), (200, 0), (0, 200), (100, 100), (200, 100)]
 text, env = report(mix)
 assert env["classify_reason"]("XDP_REASON_DROP_UDP_UNCONN_SOFT")[0] == env["bucket_order"][3]
 assert env["classify_reason"]("XDP_REASON_ALLOW_OUTBOUND_UNCONN")[0] == env["bucket_order"][0]
+assert not env["path_deltas"]([0, 0], [0, 1], {1: "XDP_REASON_UNKNOWN_FUTURE"})
+with tempfile.TemporaryDirectory() as tmp:
+    subprocess.run([sys.executable, script.with_name("reason_table.py"), tmp], check=True)
+    installed, embedded = report(mix, script=Path(tmp) / "xdpfw-cpu")
+    assert installed == text and embedded["reason_names"] == env["reason_names"]
+    assert embedded["paths"] == env["paths"] and embedded["reasons"] == env["reasons"]
 assert "6.00s window" in text and "~100 ns" in text and "~300 ns" in text
 assert env["max_reason_cnt"] == max(env["reason_names"]) + 1  # reasons.h has no sentinel
 for layout in ("raw", "formatted"):
