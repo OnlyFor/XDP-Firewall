@@ -712,10 +712,43 @@ static int compile_filter(filter_rule_cfg_t *filter_cfg, int config_idx, filter_
     return 0;
 }
 
-static void build_proto_service_ports(const filter_t *rules, u32 count, int is_tcp, service_ports_t *out)
+static void build_proto_service_ports(const config__t *cfg, const filter_t *rules, u32 count,
+                                      int is_tcp, service_ports_t *out)
 {
     memset(out, 0, sizeof(*out));
     int has_catchall_drop[2] = {0, 0};
+
+    // Parse configured my_ips/my_ip6s so unconditional dst_ip/dst_ip6 DROP rules
+    // covering every configured local address are recognized as catch-all DROPs.
+    u32 local_v4[MAX_MY_IPS];
+    u8 v4_covered[MAX_MY_IPS] = {0};
+    int n_v4 = 0;
+    if (cfg)
+    {
+        for (int k = 0; k < cfg->my_ips_cnt && k < MAX_MY_IPS; k++)
+        {
+            struct in_addr a;
+            if (cfg->my_ips[k] && inet_pton(AF_INET, cfg->my_ips[k], &a) == 1)
+                local_v4[n_v4++] = a.s_addr;
+        }
+    }
+#ifdef ENABLE_IPV6
+    u32 local_v6[MAX_MY_IP6S][4];
+    u8 v6_covered[MAX_MY_IP6S] = {0};
+    int n_v6 = 0;
+    if (cfg)
+    {
+        for (int k = 0; k < cfg->my_ip6s_cnt && k < MAX_MY_IP6S; k++)
+        {
+            struct in6_addr a6;
+            if (cfg->my_ip6s[k] && inet_pton(AF_INET6, cfg->my_ip6s[k], &a6) == 1)
+            {
+                memcpy(local_v6[n_v6], &a6, 16);
+                n_v6++;
+            }
+        }
+    }
+#endif
 
     for (u32 i = 0; i < count; i++)
     {
@@ -764,13 +797,45 @@ static void build_proto_service_ports(const filter_t *rules, u32 count, int is_t
             }
             if (common_uncond && proto_all)
             {
-                if (fam[0] && (!r->ip.do_src_ip || r->ip.src_cidr == 0) &&
-                    (!r->ip.do_dst_ip || r->ip.dst_cidr == 0))
-                    has_catchall_drop[0] = 1;
+                if (fam[0] && (!r->ip.do_src_ip || r->ip.src_cidr == 0))
+                {
+                    if (!r->ip.do_dst_ip || r->ip.dst_cidr == 0)
+                    {
+                        has_catchall_drop[0] = 1;
+                    }
+                    else if (n_v4 > 0)
+                    {
+                        int all_cov = 1;
+                        for (int k = 0; k < n_v4; k++)
+                        {
+                            if (!v4_covered[k] && is_ip_in_range(local_v4[k], r->ip.dst_ip, r->ip.dst_cidr))
+                                v4_covered[k] = 1;
+                            if (!v4_covered[k]) all_cov = 0;
+                        }
+                        if (all_cov) has_catchall_drop[0] = 1;
+                    }
+                }
 #ifdef ENABLE_IPV6
-                if (fam[1] && (!r->ip.do_src_ip6 || r->ip.src_ip6_cidr == 0) &&
-                    (!r->ip.do_dst_ip6 || r->ip.dst_ip6_cidr == 0))
-                    has_catchall_drop[1] = 1;
+                if (fam[1] && (!r->ip.do_src_ip6 || r->ip.src_ip6_cidr == 0))
+                {
+                    if (!r->ip.do_dst_ip6 || r->ip.dst_ip6_cidr == 0)
+                    {
+                        has_catchall_drop[1] = 1;
+                    }
+                    else if (n_v6 > 0)
+                    {
+                        u32 mask[4];
+                        ipv6_fill_mask(mask, r->ip.dst_ip6_cidr);
+                        int all_cov = 1;
+                        for (int k = 0; k < n_v6; k++)
+                        {
+                            if (!v6_covered[k] && match_ip6_masked(local_v6[k], r->ip.dst_ip6, mask))
+                                v6_covered[k] = 1;
+                            if (!v6_covered[k]) all_cov = 0;
+                        }
+                        if (all_cov) has_catchall_drop[1] = 1;
+                    }
+                }
 #endif
             }
             continue;
@@ -835,10 +900,16 @@ static void build_proto_service_ports(const filter_t *rules, u32 count, int is_t
     }
 }
 
+void build_service_ports_cfg(const config__t *cfg, const filter_t *rules, u32 count,
+                             service_ports_t *udp_out, service_ports_t *tcp_out)
+{
+    if (udp_out) build_proto_service_ports(cfg, rules, count, 0, udp_out);
+    if (tcp_out) build_proto_service_ports(cfg, rules, count, 1, tcp_out);
+}
+
 void build_service_ports(const filter_t *rules, u32 count, service_ports_t *udp_out, service_ports_t *tcp_out)
 {
-    if (udp_out) build_proto_service_ports(rules, count, 0, udp_out);
-    if (tcp_out) build_proto_service_ports(rules, count, 1, tcp_out);
+    build_service_ports_cfg(NULL, rules, count, udp_out, tcp_out);
 }
 
 int stage_filters_ex(int map_filters, int map_policy, int map_svc, config__t *cfg, int prune_dead, filter_update_t *update)
@@ -886,7 +957,7 @@ int stage_filters_ex(int map_filters, int map_policy, int map_svc, config__t *cf
         tcp_svc = calloc(1, sizeof(*tcp_svc));
         live_svc = calloc(1, sizeof(*live_svc));
         if (!udp_svc || !tcp_svc || !live_svc) goto done;
-        build_service_ports(next, rule_count, udp_svc, tcp_svc);
+        build_service_ports_cfg(cfg, next, rule_count, udp_svc, tcp_svc);
     }
 
     u32 active_bank = generation & 1;

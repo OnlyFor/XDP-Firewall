@@ -208,11 +208,15 @@ static __always_inline int is_local_outbound_flow(
         {
             return OUTBOUND_MATCH_NONE;
         }
-        if (is_service_port(1, is_v6, dport_host))
+        // SYN+ACK must always consult kernel SYN_SENT/ESTABLISHED sockets across all ports
+        // (even when map_service_ports is all-ones in default-PASS mode or overlaps an
+        // ephemeral port); classify_outbound_tcp_state() never accepts BPF_TCP_LISTEN.
+        int is_synack = (tcph->syn && tcph->ack);
+        if (!is_synack && is_service_port(1, is_v6, dport_host))
         {
             return OUTBOUND_MATCH_NONE;
         }
-        mode = (tcph->syn && tcph->ack) ? OUTBOUND_LOOKUP_TCP_SYN_ACK : OUTBOUND_LOOKUP_TCP;
+        mode = is_synack ? OUTBOUND_LOOKUP_TCP_SYN_ACK : OUTBOUND_LOOKUP_TCP;
     }
     else if (udph)
     {

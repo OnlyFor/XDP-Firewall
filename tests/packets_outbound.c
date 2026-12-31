@@ -246,6 +246,21 @@ static void test_outbound_bypass(void)
     ob_tcp->dest = htons(443);
     assert(run(ob_pkt, tcp4_len) == XDP_DROP);
     assert(mock_lookup_calls == prev_lookups);
+
+    // SYN+ACK must still consult kernel SYN_SENT/ESTABLISHED sockets even when
+    // the destination port is marked in map_service_ports (e.g. default-PASS all-0xFF),
+    // while spoofed SYN+ACK to BPF_TCP_LISTEN still drops as TCP_SYNACK_REFLECT.
+    ob_tcp->syn = 1;
+    ob_tcp->ack = 1;
+    mock_set_service_port(1, 0, 45678);
+    ob_tcp->dest = htons(45678);
+    mock_sock.state = BPF_TCP_SYN_SENT;
+    assert(run(ob_pkt, tcp4_len) == XDP_PASS);
+    mock_sock.state = BPF_TCP_ESTABLISHED;
+    assert(run(ob_pkt, tcp4_len) == XDP_PASS);
+    mock_sock.state = BPF_TCP_LISTEN;
+    assert(run(ob_pkt, tcp4_len) == XDP_DROP);
+    ob_tcp->syn = 0;
     mock_reset_service_ports();
 
     // No matching socket -> drop without calling bpf_sk_release.

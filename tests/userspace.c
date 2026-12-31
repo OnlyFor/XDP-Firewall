@@ -2430,6 +2430,18 @@ static void test_udp_service_ports(void)
     assert(svc_port_set(&tcp_svc, 0, 22) && svc_port_set(&tcp_svc, 0, 443));
     assert(!svc_port_set(&tcp_svc, 0, 80) && !svc_port_set(&tcp_svc, 0, 45555));
     assert(!svc_port_set(&svc, 0, 22) && !svc_port_set(&svc, 0, 443));
+
+    // 6) Unconditional dst_ip DROP covering all configured my_ips counts as catch-all DROP.
+    config__t cfg_ips = {0};
+    cfg_ips.my_ips[0] = "203.0.113.10";
+    cfg_ips.my_ips_cnt = 1;
+    filter_t r7[2] = {
+        {.set = 1, .enabled = 1, .action = 1, .tcp = {.enabled = 1, .do_dport_min = 1, .dport_min = 443, .do_dport_max = 1, .dport_max = 443}},
+        {.set = 1, .enabled = 1, .action = 0, .ip = {.do_dst_ip = 1, .dst_ip = inet_addr("203.0.113.10"), .dst_cidr = 32}},
+    };
+    build_service_ports_cfg(&cfg_ips, r7, 2, &svc, &tcp_svc);
+    assert(svc_port_set(&tcp_svc, 0, 443) && !svc_port_set(&tcp_svc, 0, 45555));
+    assert(!svc_port_set(&svc, 0, 45555));
 }
 
 int main(void)

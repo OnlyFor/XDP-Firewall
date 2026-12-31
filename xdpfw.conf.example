@@ -144,7 +144,7 @@ filters = (
     # - 若 VPS 使用静态 IP 且不需要 DHCP，可取消注释下方 DROP 规则显式屏蔽（或直接交由末尾默认拒绝）：
     # { enabled = true, log = false, action = 0, udp_enabled = true, udp_sport = "67", udp_dport = "68", block_time = 0 },
 
-    # Final catch-all DROP (specify IPv6 separately or omit dst_ip for dual-stack):
-    # 末尾默认拒绝（双栈请另配 IPv6 或省略 dst_ip）：
-    # { enabled = true, log = true,  action = 0, dst_ip = "1.2.3.4", block_time = 0 }
+    # Final catch-all DROP (omit dst_ip for dual-stack default-deny; if specifying dst_ip/dst_ip6, configure my_ips/my_ip6s to match):
+    # 末尾默认拒绝（省略 dst_ip 即双栈全量默认拒绝；若指定 dst_ip/dst_ip6 请同步配置 my_ips/my_ip6s）：
+    # { enabled = true, log = true,  action = 0, block_time = 0 }
 );
