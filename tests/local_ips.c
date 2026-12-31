@@ -115,19 +115,21 @@ static void check_attach(void)
     assert(preserve_startup_settings(&live, &cfg) == 1);
     assert(cfg.strict_attach);
     assert(preserve_startup_settings(&live, &cfg) == 0);
-    notify_active_status(1, RELOAD_REJECTED, 1, 1, 1);
+    notify_active_status(1, RELOAD_REJECTED, 1, 1, 1, 0);
     assert(!strcmp(notification, "STATUS=Config reload failed; previous policy retained "
                                  "(sock_ops disabled; restart required for my_ips/my_ip6s and startup settings)\nREADY=1"));
-    notify_active_status(0, RELOAD_REJECTED, 0, 0, 1);
-    assert(!strcmp(notification, "STATUS=Config reload failed; previous policy retained (sock_ops disabled)"));
-    notify_active_status(0, RELOAD_ROLLED_BACK, 0, 0, 0);
+    notify_active_status(0, RELOAD_REJECTED, 0, 0, 1, 1);
+    assert(!strcmp(notification, "STATUS=Config reload failed; previous policy retained (sock_ops disabled; udp_egress disabled)"));
+    notify_active_status(0, RELOAD_ROLLED_BACK, 0, 0, 0, 0);
     assert(!strcmp(notification, "STATUS=Config reload failed; policy maps rolled back"));
-    notify_active_status(1, RELOAD_INCOMPLETE, 1, 1, 1);
+    notify_active_status(1, RELOAD_INCOMPLETE, 1, 1, 1, 0);
     assert(strstr(notification, "Incomplete policy rollback") && !strstr(notification, "retained"));
     assert(strstr(notification, "startup settings)\nREADY=1"));
-    notify_active_status(0, 0, 0, 1, 0);
+    notify_active_status(0, 0, 0, 1, 0, 0);
     assert(!strcmp(notification, "STATUS=Active (restart required for startup settings)"));
-    notify_active_status(1, 0, 0, 0, 0);
+    notify_active_status(1, 0, 0, 0, 0, 1);
+    assert(!strcmp(notification, "STATUS=Active (udp_egress disabled)\nREADY=1"));
+    notify_active_status(1, 0, 0, 0, 0, 0);
     assert(!strcmp(notification, "STATUS=Active\nREADY=1"));
     int attached[MAX_INTERFACES] = {0};
     assert(attach_interfaces(&cfg, NULL, 0, attached, 1, 0) == EX_TEMPFAIL && !total);

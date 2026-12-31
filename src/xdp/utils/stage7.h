@@ -105,8 +105,8 @@ __noinline int port_scan_strike6(const u128 *src_ip6, u16 dport_host, u64 now)
 #endif
 
 // Closed ports and generic soft drops ignore inbound shields while respecting active outbound
-// shields (outbound replies are already exempt via OUTBOUND_PORT_MIN..MAX, and respecting
-// outbound shields prevents spoofed-source scans from banning active upstream peers).
+// shields (verified outbound replies already exit in Fast Path A, and respecting outbound
+// shields prevents spoofed-source scans from banning active upstream peers).
 static __always_inline int scan_drop(stats_t *stats, struct iphdr *iph, struct ipv6hdr *iph6,
                                      const u128 *src_ip6, const u128 *dst_ip6, u64 now,
                                      u8 protocol, u16 src_port, u16 dst_port)

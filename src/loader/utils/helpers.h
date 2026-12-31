@@ -40,7 +40,6 @@ struct port_range
 
 extern volatile sig_atomic_t cont;
 
-#define LOCAL_PORT_RANGE_PROC_PATH "/proc/sys/net/ipv4/ip_local_port_range"
 #define TCP_TIMESTAMPS_PROC_PATH   "/proc/sys/net/ipv4/tcp_timestamps"
 #define TCP_TW_REUSE_PROC_PATH     "/proc/sys/net/ipv4/tcp_tw_reuse"
 
@@ -54,7 +53,6 @@ void print_tool_info();
 u64 get_boot_nano_time();
 u64 get_monotonic_ms(void);
 port_range_t parse_port_range(const char* range_str);
-int read_local_port_range(const char* path, u16* min_port, u16* max_port);
 int read_sysctl_int(const char* path, int* value);
 
 int lock_policy(void);

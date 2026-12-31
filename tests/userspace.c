@@ -226,17 +226,7 @@ static void test_parsers(void)
     int pr_fd = mkstemp(pr_path);
     assert(pr_fd >= 0);
     close(pr_fd);
-    u16 pr_min = 0, pr_max = 0;
-    FILE *pr_f = fopen(pr_path, "w");
-    assert(pr_f && fputs("40000\t41999\n", pr_f) >= 0 && fclose(pr_f) == 0);
-    assert(read_local_port_range(pr_path, &pr_min, &pr_max) == 0 && pr_min == 40000 && pr_max == 41999);
-    const char *bad_pr[] = {"", "40000\n", "0 41999\n", "40000 65536\n", "41999 40000\n", "40000 41999 extra\n", "abc def\n"};
-    for (size_t i = 0; i < sizeof(bad_pr) / sizeof(*bad_pr); i++)
-    {
-        pr_f = fopen(pr_path, "w");
-        assert(pr_f && fputs(bad_pr[i], pr_f) >= 0 && fclose(pr_f) == 0);
-        assert(read_local_port_range(pr_path, &pr_min, &pr_max) != 0);
-    }
+    FILE *pr_f = NULL;
 
     int sys_val = -1;
     const char *good_int[] = {"0\n", "1\n", " 2 \t\n"};
@@ -258,7 +248,6 @@ static void test_parsers(void)
     assert(read_sysctl_int(pr_path, NULL) != 0);
 
     unlink(pr_path);
-    assert(read_local_port_range(pr_path, &pr_min, &pr_max) != 0);
     assert(read_sysctl_int(pr_path, &sys_val) != 0);
 }
 

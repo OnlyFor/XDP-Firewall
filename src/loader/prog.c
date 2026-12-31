@@ -465,6 +465,8 @@ typedef struct
     int block[2], guard[2];
     u32 capacity[2], ranges_active[2];
     int my_ip, arp, my_ip6, ndp;
+    void (*pre_commit_rollup)(void *ctx);
+    void *rollup_ctx;
 } policy_maps_t;
 
 static int prepare_policy(struct xdp_program *prog, policy_maps_t *m, const config__t *cfg)
@@ -755,6 +757,8 @@ static enum reload_result apply_policy(policy_maps_t *m, config__t *next, config
     if (update.changed && m->filter_stats >= 0 && clear_filter_stats_bank(m->filter_stats, update.generation + 1)) goto failed;
     sync_rc = stage_trust(m->trusted, next, update.live, &trust);
     if (sync_rc) goto failed;
+    if (old && update.changed && m->pre_commit_rollup)
+        m->pre_commit_rollup(m->rollup_ctx);
     if (commit_filters(m->policy, &update)) goto failed;
     filters_committed = update.changed;
 #endif
@@ -962,20 +966,57 @@ static const char build_features[] =
 #endif
     ;
 
-static void notify_active_status(int ready, enum reload_result result, int my_ips_stale, int startup_stale, int sockops_degraded)
+static void notify_active_status(int ready, enum reload_result result, int my_ips_stale, int startup_stale,
+                                 int sockops_degraded, int udp_tx_degraded)
 {
-    char buf[192];
+    char buf[256];
     const char *restart = (my_ips_stale && startup_stale) ? "restart required for my_ips/my_ip6s and startup settings"
                         : my_ips_stale ? "restart required for my_ips/my_ip6s"
                         : startup_stale ? "restart required for startup settings"
                         : NULL;
+    const char *parts[3];
+    int nparts = 0;
+    if (sockops_degraded) parts[nparts++] = "sock_ops disabled";
+    if (udp_tx_degraded) parts[nparts++] = "udp_egress disabled";
+    if (restart) parts[nparts++] = restart;
+
+    char details[192] = {0};
+    size_t pos = 0;
+    for (int i = 0; i < nparts && pos + 1 < sizeof(details); i++)
+    {
+        int w = snprintf(details + pos, sizeof(details) - pos, "%s%s", i ? "; " : "", parts[i]);
+        if (w < 0) break;
+        pos += ((size_t)w < sizeof(details) - pos) ? (size_t)w : (sizeof(details) - pos - 1);
+    }
+
     const char *status = reload_status(result);
-    int detail = sockops_degraded || restart;
-    snprintf(buf, sizeof(buf), "STATUS=%s%s%s%s%s%s%s", status,
-             detail ? " (" : "", sockops_degraded ? "sock_ops disabled" : "",
-             sockops_degraded && restart ? "; " : "", restart ? restart : "",
-             detail ? ")" : "", ready ? "\nREADY=1" : "");
+    snprintf(buf, sizeof(buf), "STATUS=%s%s%s%s%s", status,
+             nparts ? " (" : "", details, nparts ? ")" : "", ready ? "\nREADY=1" : "");
     notify_service(buf);
+}
+
+typedef struct
+{
+    config__t *cfg;
+    int state_dir;
+    int map_stats;
+    int filter_stats;
+    int policy;
+    int cpus;
+    u64 active_bans;
+    u64 ban_cap_total;
+    u64 *last_rollup_ms;
+} reload_rollup_ctx_t;
+
+static void flush_rollup_before_commit(void *arg)
+{
+    reload_rollup_ctx_t *rc = (reload_rollup_ctx_t *)arg;
+    if (!rc || rc->state_dir < 0 || rc->cfg->stats_rollup_interval <= 0) return;
+    if (stats_rollup_flush(rc->state_dir, rc->map_stats, rc->filter_stats, rc->policy, rc->cpus,
+                           rc->active_bans, rc->ban_cap_total, 1) == 0)
+        *rc->last_rollup_ms = get_monotonic_ms();
+    else
+        log_msg(rc->cfg, 0, 1, "[WARNING] Failed to flush stats rollup before reload. A policy switch may lose per-rule deltas.");
 }
 
 #ifdef ENABLE_OUTBOUND_BYPASS
@@ -1706,11 +1747,13 @@ int main(int argc, char *argv[])
     const char *sockops_status = "not-built";
 #endif
 #if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
-    const char *udp_tx_status = (udp_tx_link == NULL) ? "unavailable" : "active";
+    const int udp_tx_degraded = (udp_tx_link == NULL);
+    const char *udp_tx_status = udp_tx_degraded ? "unavailable" : "active";
 #else
+    const int udp_tx_degraded = 0;
     const char *udp_tx_status = "not-built";
 #endif
-    if (cont) notify_active_status(1, RELOAD_OK, 0, 0, sockops_degraded);
+    if (cont) notify_active_status(1, RELOAD_OK, 0, 0, sockops_degraded, udp_tx_degraded);
     trim_userspace_heap();
 
     // Receive CPU count for stats map parsing.
@@ -1988,19 +2031,25 @@ int main(int argc, char *argv[])
                                  load_cfg(&candidate, cli.cfg_file, 1, &cfg_overrides) ||
                                  stat(cli.cfg_file, &after) || !same_config_file(&conf_stat, &after);
                 if (!reload_err) reload_err = prepare_local_ips(&candidate, &cfg);
-                if (!reload_err && state_dir >= 0 && cfg.stats_rollup_interval > 0)
-                {
-                    // Flush current bank's per-rule deltas before apply_policy flips the filter bank.
-                    if (stats_rollup_flush(state_dir, map_stats, maps.filter_stats, maps.policy, cpus,
-                                           last_active[0] + last_active[1], ban_cap_total, 1) == 0)
-                        last_rollup_ms = get_monotonic_ms();
-                    else
-                        log_msg(&cfg, 0, 1, "[WARNING] Failed to flush stats rollup before reload. A policy switch may lose per-rule deltas.");
-                }
 #ifdef ENABLE_IP_RANGE_DROP
                 if (!reload_err) reload_err = prepare_static_ranges(&ranges, &candidate, NULL, 0);
 #endif
+                reload_rollup_ctx_t rollup_ctx = {
+                    .cfg = &cfg,
+                    .state_dir = state_dir,
+                    .map_stats = map_stats,
+                    .filter_stats = maps.filter_stats,
+                    .policy = maps.policy,
+                    .cpus = cpus,
+                    .active_bans = last_active[0] + last_active[1],
+                    .ban_cap_total = ban_cap_total,
+                    .last_rollup_ms = &last_rollup_ms,
+                };
+                maps.pre_commit_rollup = flush_rollup_before_commit;
+                maps.rollup_ctx = &rollup_ctx;
                 result = reload_err ? RELOAD_REJECTED : apply_policy(&maps, &candidate, &cfg);
+                maps.pre_commit_rollup = NULL;
+                maps.rollup_ctx = NULL;
 #ifdef ENABLE_IP_RANGE_DROP
                 if (!reload_err && result != RELOAD_INCOMPLETE)
                 {
@@ -2085,7 +2134,7 @@ int main(int argc, char *argv[])
                     reload_failed(&cfg, result);
                 }
                 if (manual_reload || result == RELOAD_OK || result != last_reload)
-                    notify_active_status(manual_reload, result, my_ips_stale, startup_stale, sockops_degraded);
+                    notify_active_status(manual_reload, result, my_ips_stale, startup_stale, sockops_degraded, udp_tx_degraded);
                 last_reload = result;
             }
 

@@ -688,10 +688,9 @@ static __always_inline int prefilter_tcp_junk(
     }
 
     // SYN+ACK reflection: drop ONLY (do not ban innocent reflector IPs).
-    // With ENABLE_OUTBOUND_BYPASS, host outbound TCP ephemeral ports are constrained to
-    // OUTBOUND_PORT_MIN..MAX, so any SYN+ACK outside that range is reflection noise.
-    // Note: if Docker bridge / SNAT containers initiating outbound TCP are added later,
-    // either run containers with --network host or narrow this back to (dport < 1024 && dport != 53).
+    // Privileged ports (< 1024, except 53) are dropped early here; non-privileged
+    // SYN+ACK replies are validated against kernel SYN_SENT/ESTABLISHED sockets
+    // in Fast Path A (after Stage 6).
     // Stage 7 src_ip whitelists run after Stage 5 and cannot exempt this check.
     if (tcph_j->syn && tcph_j->ack && TCP_SYNACK_REFLECTION(dport))
     {
