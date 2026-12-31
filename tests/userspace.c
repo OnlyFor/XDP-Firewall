@@ -2453,13 +2453,34 @@ static void test_udp_service_ports(void)
     assert(svc_port_set(&svc, 1, 443) && svc_port_set(&svc, 1, 45555));
 #endif
 
-    // 4) Generic L4 ALLOW (no protocol restriction) + catch-all DROP conservatively excludes all ports.
+    // 4) Source-scoped admin ALLOW (src_ip = 1.2.3.4/32, no dport) + catch-all DROP must NOT
+    //    exclude all ports, whereas an unscoped wide ALLOW (no src_ip, no dport) must exclude all ports.
     filter_t r4[2] = {
         {.set = 1, .enabled = 1, .action = 1, .ip = {.do_src_ip = 1, .src_ip = 0x01020304, .src_cidr = 32}},
         {.set = 1, .enabled = 1, .action = 0},
     };
-    build_udp_service_ports(r4, 2, &svc);
-    assert(svc_port_set(&svc, 0, 12345) && svc_port_set(&svc, 0, 45555));
+    service_ports_t tcp_svc;
+    build_service_ports(r4, 2, &svc, &tcp_svc);
+    assert(!svc_port_set(&svc, 0, 12345) && !svc_port_set(&svc, 0, 45555));
+    assert(!svc_port_set(&tcp_svc, 0, 12345) && !svc_port_set(&tcp_svc, 0, 45555));
+
+    filter_t r5[2] = {
+        {.set = 1, .enabled = 1, .action = 1},
+        {.set = 1, .enabled = 1, .action = 0},
+    };
+    build_service_ports(r5, 2, &svc, &tcp_svc);
+    assert(svc_port_set(&svc, 0, 12345) && svc_port_set(&tcp_svc, 0, 45555));
+
+    // 5) Explicit TCP ALLOW 22, 443 + catch-all DROP excludes only 22, 443 in TCP bitmap.
+    filter_t r6[3] = {
+        {.set = 1, .enabled = 1, .action = 1, .tcp = {.enabled = 1, .do_dport_min = 1, .dport_min = 22, .do_dport_max = 1, .dport_max = 22}},
+        {.set = 1, .enabled = 1, .action = 1, .tcp = {.enabled = 1, .do_dport_min = 1, .dport_min = 443, .do_dport_max = 1, .dport_max = 443}},
+        {.set = 1, .enabled = 1, .action = 0},
+    };
+    build_service_ports(r6, 3, &svc, &tcp_svc);
+    assert(svc_port_set(&tcp_svc, 0, 22) && svc_port_set(&tcp_svc, 0, 443));
+    assert(!svc_port_set(&tcp_svc, 0, 80) && !svc_port_set(&tcp_svc, 0, 45555));
+    assert(!svc_port_set(&svc, 0, 22) && !svc_port_set(&svc, 0, 443));
 }
 
 int main(void)

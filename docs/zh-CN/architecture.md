@@ -152,12 +152,13 @@ Stage 4 先执行单源 ICMP 限额（20 PPS），再分别检查回显与错误
 * **严格大于（`>`）与包含大于等于（`>=`）**：刚好等于 `ALLOW_CACHE_MAX_*` 时缓存命中仍跳过 Stage 7 规则，仅严格超过（`>`）非零软上限时才逐出缓存并触发重扫（设为 `0` 关闭该维度检查）；规则条件采用大于等于（`>=`）匹配。若想让某条自定义限速规则（如 50 Mbps）对缓存流生效，必须把对应的 `ALLOW_CACHE_MAX_*` 调到比它更低，或给重叠的 ALLOW 规则设 `allow_time = 0`。
 * **建议顺序** — 无速率条件的源 ALLOW → 速率 DROP → 服务 ALLOW → PMTUD ICMP → 兜底 DROP。建议先用 `block_time = 0`。正值即使只命中单流也会请求封禁整个源地址。
 
-### 未连接出站 UDP（`[unconn]`）精确四元组机制
+### 出站旁路与服务端口自动排除（无 `OUTBOUND_PORT_MIN..MAX` 依赖）
 
-由 `cgroup_skb/egress`（`xdpfw_udp_tx`，与 `xdpfw_sockops` 同级挂载并 pin 于 `/sys/fs/cgroup`）在出站路径记录未 `connect()` UDP（`BPF_TCP_CLOSE`）的精确四元组 `(local_ip, remote_ip, local_port, remote_port, family)` 至共享 LRU `map_outbound_udp_peer`（容量随 `MEM_TIER` 分档，默认 TTL `30s`、半 TTL 惰性续期，绑定当前 `map_policy` generation），**不再依赖 `OUTBOUND_PORT_MIN..MAX` 临时端口段，且有意不授予 IP 护盾**。
+出站旁路不再依赖固定的 `OUTBOUND_PORT_MIN..MAX` 临时端口段，也无需修改宿主机 `net.ipv4.ip_local_port_range`：
 
-* **服务端口自动排除（`map_udp_service_ports`）**：Loader / CLI 在规则剪枝后自动生成双银行双栈 16 KiB 服务端口位图，与 `map_policy` generation 同步原子切换；凡显式允许入站的 UDP 服务端口、宽泛无端口 ALLOW、或缺少兜底 UDP DROP（默认 PASS）的地址族均保守排除，防止服务端回包写入出站白名单绕过入站限速。
-* **极简单流软限速（可选）**：XDP RX 侧查到 `BPF_TCP_CLOSE` UDP socket 且精确四元组有效时，默认复用 `map_flow_stats`/`map_flow6_stats` 检查 `OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS/BPS`（默认 `10k PPS / 100 Mbps`，全 `0` 关闭），超限直接返回 `DROP_UDP_UNCONN_SOFT`（只丢不封）；未命中四元组时复用已查过的 UDP socket 状态进入普通 Stage 7，避免重复 `bpf_sk_lookup_udp()`。
+* **双银行双栈服务端口位图（`map_service_ports`）**：Loader / CLI 在规则剪枝后自动生成 4 槽位 16 KiB 位图（槽 `0..1` 为 UDP 银行 0/1，槽 `2..3` 为 TCP 银行 0/1），随 `map_policy` generation 原子切换。显式允许入站的服务端口、无源限制的宽泛 ALLOW、以及缺少兜底 DROP（默认 PASS）的地址族均保守排除；带 `src_ip`/`src_ip6` 限定的管理员白名单不污染全端口位图。
+* **出站 TCP**：Fast Path A 对纯 SYN 零查表短路，对已开放的 TCP 服务端口通过 `map_service_ports` 短路；其余全端口查询内核 socket（`SYN_SENT` / `ESTABLISHED` / `TIME_WAIT` 等）。Stage 5 仅对无 `ACK` 标志的报文检查 `TCP_JUNK_PORTS`（避免高位出站回包误杀），并拦截 `< 1024`（53 除外）的 `SYN+ACK`；非特权端口的 `SYN+ACK` 在 Fast Path A 由内核 socket 精确校验。无 socket 的未命中结果通过 `l4_meta` 传给 Stage 7.5B 避免重复 `bpf_skc_lookup_tcp()`。
+* **未连接出站 UDP（`[unconn]`）**：由 `cgroup_skb/egress`（`xdpfw_udp_tx`，挂载并 pin 于 `/sys/fs/cgroup`）记录 `BPF_TCP_CLOSE` 精确四元组至共享 LRU `map_outbound_udp_peer`（容量随 `MEM_TIER` 分档，默认 TTL `30s`、半 TTL 惰性续期，绑定当前 `map_policy` generation），有意不授予 IP 护盾。XDP RX 侧命中后可选复用 `map_flow_stats`/`map_flow6_stats` 检查 `OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS/BPS`（默认 `10k PPS / 100 Mbps`，全 `0` 关闭），超限返回 `DROP_UDP_UNCONN_SOFT`（只丢不封）；未命中时同样复用已查过的 UDP socket 状态避免重复 `bpf_sk_lookup_udp()`。
 * **降级与边界**：无 cgroup v2 时 `map_udp_egress_active` 保持 `0`，自动关闭未连接 UDP 旁路并回落至普通规则。NAT 改写四元组、非 host netns 容器或无 cgroup 归属的纯内核态发包不建立记录；socket 关闭后 30s TTL 内同地址同端口重绑属于已知时间窗口边界。
 
 ## 封禁生命周期、异常积分与统计口径

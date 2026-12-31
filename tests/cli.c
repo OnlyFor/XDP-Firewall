@@ -25,7 +25,7 @@ int bpf_obj_get(const char *path)
     if (expect_range && !strcmp(name, "map_range_drop")) return range_fd = dup(STDIN_FILENO);
     if (!strcmp(name, "map_policy")) return policy_fd = dup(STDIN_FILENO);
     if (!strcmp(name, "map_filter_stats")) { errno = ENOENT; return -1; }
-    if (!strcmp(name, "map_udp_service_ports")) { errno = ENOENT; return -1; }
+    if (!strcmp(name, "map_service_ports")) { errno = ENOENT; return -1; }
     if (IS_PEER_PIN(name, trusted_ip))
     {
         int v6 = !strcmp(name, "map_trusted_ip6");
@@ -47,7 +47,7 @@ static int pin(const char *dir, const char *name)
     if (!strncmp(name, "map_ban_guard", 13)) return 6;
     if (!strncmp(name, "map_block", 9)) return 1;
     if (!strncmp(name, "map_allow_ip", 12)) return 2;
-    if (!strcmp(name, "map_udp_service_ports")) { errno = ENOENT; return -1; }
+    if (!strcmp(name, "map_service_ports")) { errno = ENOENT; return -1; }
     if (!strncmp(name, "map_abuse", 9)) return 8;
     if (!strncmp(name, "map_port_scan", 13)) return 9;
     assert(0 && "Manual blocking must not open the flow table");

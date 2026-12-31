@@ -180,15 +180,28 @@ static ip_stats_t mock_ip_entry;
 #define mock_ip_stats mock_ip_entry
 #endif
 #endif
+#ifdef ENABLE_OUTBOUND_BYPASS
+static service_ports_t mock_service_ports[4];
+static void mock_reset_service_ports(void)
+{
+    memset(mock_service_ports, 0, sizeof(mock_service_ports));
+}
+static void mock_set_service_port(int is_tcp, int is_v6, u16 port_host)
+{
+    u32 base = is_tcp ? 2U : 0U;
+    u32 fam = is_v6 ? 1U : 0U;
+    mock_service_ports[base].word[fam][port_host >> 6] |= (1ULL << (port_host & 63U));
+    mock_service_ports[base | 1U].word[fam][port_host >> 6] |= (1ULL << (port_host & 63U));
+}
+#endif
 #if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
 static u32 mock_udp_egress_active = 1;
-static udp_service_ports_t mock_udp_service_ports[2];
 #define MOCK_UDP_PEER_CAP 16
 static struct { outbound_udp_key_t key; outbound_udp_val_t val; int used; } mock_udp_peers[MOCK_UDP_PEER_CAP];
 static void mock_reset_udp_peers(void)
 {
     memset(mock_udp_peers, 0, sizeof(mock_udp_peers));
-    memset(mock_udp_service_ports, 0, sizeof(mock_udp_service_ports));
+    mock_reset_service_ports();
     mock_udp_egress_active = 1;
 }
 static void mock_put_udp_peer4(u32 local_ip, u32 remote_ip, u16 local_port_be, u16 remote_port_be, u64 expiry, u32 gen)
@@ -563,13 +576,15 @@ static void *lookup(const void *map, const void *key)
     }
 #endif
 #endif
+#ifdef ENABLE_OUTBOUND_BYPASS
+    if (map == &map_service_ports)
+    {
+        u32 slot = *(const u32 *)key;
+        return slot < 4 ? &mock_service_ports[slot] : NULL;
+    }
+#endif
 #if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
     if (map == &map_udp_egress_active) return &mock_udp_egress_active;
-    if (map == &map_udp_service_ports)
-    {
-        u32 bank = *(const u32 *)key;
-        return bank < 2 ? &mock_udp_service_ports[bank] : NULL;
-    }
     if (map == &map_outbound_udp_peer)
     {
         for (int i = 0; i < MOCK_UDP_PEER_CAP; i++)

@@ -146,7 +146,7 @@ int main(void)
     int reachable[256] = {0};
     probe_tcp(0, 443, reachable);
 #ifdef ENABLE_OUTBOUND_BYPASS
-    u16 port = OUTBOUND_PORT_MIN;
+    u16 port = 42000;
 #else
     u16 port = 8443;
 #endif

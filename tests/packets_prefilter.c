@@ -204,7 +204,7 @@ int main(void)
     ip->protocol = IPPROTO_TCP;
     tcp->source = htons(12345);
     tcp->doff = 5;
-    tcp->ack = 1;
+    tcp->syn = 1;
     tcp->dest = htons(37215);
     u64 prev_tcp_junk = counters.cnt[XDP_REASON_DROP_TCP_JUNK_PORT];
     assert(run(packet, tcp4_len) == XDP_DROP);
@@ -215,6 +215,8 @@ int main(void)
     tcp->dest = htons(49665);
     assert(run(packet, tcp4_len) == XDP_DROP);
     // Hot TCP service ports short-circuit junk-port checks cleanly.
+    tcp->syn = 0;
+    tcp->ack = 1;
     mock_has_sock = 1;
     mock_sock.state = BPF_TCP_ESTABLISHED;
     tcp->dest = htons(80);
@@ -224,15 +226,20 @@ int main(void)
     tcp->dest = htons(8443);
     assert(run(packet, tcp4_len) == XDP_PASS);
     mock_has_sock = 0;
+    mock_reset_allow_ip();
 #ifdef ENABLE_PORT_SCAN_STRIKES
     mock_reset_port_scan();
 #endif
 #ifdef ENABLE_OUTBOUND_BYPASS
-    // With ENABLE_OUTBOUND_BYPASS, sport==53 no longer bypasses Step 0b junk-port drop;
+    // With ENABLE_OUTBOUND_BYPASS, sport==53 SYN no longer bypasses Step 0b junk-port drop;
     // spoofed pure SYN with sport==53 to a non-junk port is still dropped by Step 2.
+    tcp->syn = 1;
+    tcp->ack = 0;
     tcp->source = htons(53);
     tcp->dest = htons(37215);
     assert(run(packet, tcp4_len) == XDP_DROP);
+    tcp->syn = 0;
+    tcp->ack = 1;
     tcp->dest = htons(54321);
 #else
     // Without ENABLE_OUTBOUND_BYPASS, TCP sport==53 ACK replies bypass Step 0b junk-port drop.
@@ -746,6 +753,14 @@ int main(void)
         mock_sock.state = BPF_TCP_LISTEN;
         mock_syncookie_ret = -1;
         mock_syncookie_calls = 0;
+#ifdef ENABLE_OUTBOUND_BYPASS
+        mock_set_service_port(1, 0, 80);
+        mock_set_service_port(1, 0, 443);
+        mock_set_service_port(1, 0, 8443);
+        mock_set_service_port(1, 1, 80);
+        mock_set_service_port(1, 1, 443);
+        mock_set_service_port(1, 1, 8443);
+#endif
 
         _Alignas(8) unsigned char ack_buf[2 + sizeof(struct ethhdr) + sizeof(struct iphdr) + sizeof(struct tcphdr) + 8] = {0};
         unsigned char *ack_pkt = ack_buf + 2;
@@ -1180,6 +1195,7 @@ int main(void)
 #endif
         mock_reset_allow_ip();
         mock_has_sock = 0;
+    mock_reset_allow_ip();
 #ifdef ENABLE_PORT_SCAN_STRIKES
         mock_reset_port_scan();
 #endif
@@ -1230,7 +1246,7 @@ int main(void)
 #endif
         assert(run(ack_pkt, ack_len) == XDP_DROP);
 #ifdef ENABLE_OUTBOUND_BYPASS
-        ack_tcp->dest = htons(OUTBOUND_PORT_MIN);
+        ack_tcp->dest = htons(42000);
         prev_lookups = mock_lookup_calls;
         assert(run(ack_pkt, ack_len) == XDP_DROP && mock_lookup_calls == prev_lookups + 1);
 #endif

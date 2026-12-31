@@ -62,7 +62,7 @@ int main(void)
         p4_udp->dest = htons(123);
         assert(run(priv4_pkt, p4_len) == XDP_PASS);
 #ifdef ENABLE_OUTBOUND_BYPASS
-        p4_udp->dest = htons(OUTBOUND_PORT_MIN);
+        p4_udp->dest = htons(42000);
 #else
         p4_udp->dest = htons(42000);
 #endif
@@ -159,7 +159,7 @@ int main(void)
         assert(mock_block_updates == prev_blk);
 
         // SYN+ACK with CWR=1 targeting outbound port -> DROP_TCP_BAD_CWR.
-        t4_tcp->dest = htons(OUTBOUND_PORT_MIN);
+        t4_tcp->dest = htons(42000);
         t4_tcp->cwr = 1;
         u64 prev_cwr = counters.cnt[XDP_REASON_DROP_TCP_BAD_CWR];
         assert(run(t4_pkt, t4_len) == XDP_DROP);
@@ -177,8 +177,9 @@ int main(void)
         assert(mock_block_updates == prev_blk);
         t4_tcp->ack = 1;
 
-        // sport=53 non-SYN targeting junk port 3306 -> DROP_TCP_JUNK_PORT.
-        t4_tcp->syn = 0;
+        // sport=53 SYN targeting junk port 3306 -> DROP_TCP_JUNK_PORT.
+        t4_tcp->syn = 1;
+        t4_tcp->ack = 0;
         t4_tcp->cwr = 0;
         t4_tcp->source = htons(53);
         t4_tcp->dest = htons(3306);
@@ -189,7 +190,7 @@ int main(void)
 
 #ifdef ENABLE_PORT_SCAN_STRIKES
         // 7) Port-scan strike counter on soft-drop (block_time == 0) rule:
-        //    - Ephemeral OUTBOUND_PORT_MIN..MAX ports (late unconnected UDP replies) never strike;
+        //    - Ephemeral 42000..MAX ports (late unconnected UDP replies) never strike;
         //    - Repeated hits to the SAME port or alternating 2 ports (A -> B -> A) stay drop-only;
         //    - Shielded peer hitting distinct ports stays drop-only;
         //    - Unshielded scanner probing >= PORT_SCAN_STRIKES distinct non-ephemeral ports bans with DROP_PORT_SCAN.
@@ -202,7 +203,7 @@ int main(void)
         prev_blk = mock_block_updates;
         u64 prev_ps = counters.cnt[XDP_REASON_DROP_PORT_SCAN];
 
-        // TCP outbound ephemeral ports (non-SYN late replies) are exempt even without map_allow_ip shield.
+        // Outbound-shielded peer's late non-SYN TCP replies across distinct ports do not trigger PORT_SCAN.
         {
             u32 saved_t4_saddr = t4_ip->saddr;
             u16 saved_t4_dport = t4_tcp->dest;
@@ -210,13 +211,17 @@ int main(void)
             t4_ip->saddr = p4_ip->saddr;
             t4_tcp->syn = 0;
             t4_tcp->ack = 1;
+            u64 ob_exp = mock_time_ns + 60 * NANO_TO_SEC;
+            assert(update(&map_allow_ip, &t4_ip->saddr, &(shield_value_t){.outbound_expires = ob_exp}, BPF_ANY) == 0);
             for (int k = 0; k < PORT_SCAN_STRIKES + 1; k++)
             {
-                t4_tcp->dest = htons((u16)(OUTBOUND_PORT_MIN + 100 + k));
+                t4_tcp->dest = htons((u16)(42100 + k));
                 assert(run(t4_pkt, t4_len) == XDP_DROP);
             }
             assert(mock_block_updates == prev_blk);
             assert(counters.cnt[XDP_REASON_DROP_PORT_SCAN] == prev_ps);
+            mock_reset_allow_ip();
+            mock_reset_port_scan();
             t4_ip->saddr = saved_t4_saddr;
             t4_tcp->dest = saved_t4_dport;
             t4_tcp->syn = saved_syn;
@@ -362,8 +367,8 @@ int main(void)
         mock_reset_port_scan();
 
         // 9) Broad ALLOW rule (allow_time > 0, log = 1) targeting un-socketed outbound ephemeral
-        //    ports (OUTBOUND_PORT_MIN..MAX): UDP no longer has an ephemeral port-range exemption,
-        //    so unsolicited probes to closed UDP ports in OUTBOUND_PORT_MIN..MAX now strike PORT_SCAN.
+        //    ports (42000..MAX): UDP no longer has an ephemeral port-range exemption,
+        //    so unsolicited probes to closed UDP ports in 42000..MAX now strike PORT_SCAN.
         filter = (filter_t){.set = 1, .log = 1, .action = 1, .allow_time = 60};
         p4_ip->saddr = htonl(0xC6336489u); // 198.51.100.137
         p4_ip->daddr = htonl(0xCB007101u);
@@ -376,14 +381,14 @@ int main(void)
         prev_closed = counters.cnt[XDP_REASON_PASS_CLOSED_PORT];
         for (int k = 0; k < PORT_SCAN_STRIKES - 1; k++)
         {
-            p4_udp->dest = htons((u16)(OUTBOUND_PORT_MIN + 200 + k));
+            p4_udp->dest = htons((u16)(42000 + 200 + k));
             assert(run(priv4_pkt, p4_len) == XDP_PASS);
             assert(counters.cnt[XDP_REASON_PASS_CLOSED_PORT] == prev_closed + (u64)(k + 1));
 #ifdef ENABLE_ALLOW_CACHE
             assert(lookup(&map_allow_ip, &p4_ip->saddr) == NULL);
 #endif
         }
-        p4_udp->dest = htons((u16)(OUTBOUND_PORT_MIN + 200 + PORT_SCAN_STRIKES - 1));
+        p4_udp->dest = htons((u16)(42000 + 200 + PORT_SCAN_STRIKES - 1));
         assert(run(priv4_pkt, p4_len) == XDP_DROP);
         assert(mock_block_updates == prev_blk + 1);
         assert(counters.cnt[XDP_REASON_DROP_PORT_SCAN] == prev_ps + 1);
@@ -1283,6 +1288,10 @@ int main(void)
             assert(udp_after && udp_after->udp_id == 0);
 #endif
             // Concurrent ESTABLISHED ACK must NOT re-mint the inbound shield; it lands the ban immediately.
+#ifdef ENABLE_OUTBOUND_BYPASS
+            mock_set_service_port(1, 0, 443);
+            mock_set_service_port(1, 1, 443);
+#endif
             u64 emp_ban_before = counters.cnt[XDP_REASON_DROP_ABUSE_STRIKE];
             int emp_blk_before = mock_block_updates;
             mock_sock.state = BPF_TCP_ESTABLISHED;

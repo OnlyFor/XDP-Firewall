@@ -109,7 +109,7 @@ static void test_outbound_bypass(void)
     ob_ip->saddr = htonl(0x01010101); // 1.1.1.1 (remote)
     ob_ip->daddr = htonl(0xcb007101); // 203.0.113.1 (local)
     ob_tcp->source = htons(443);
-    ob_tcp->dest = htons(OUTBOUND_PORT_MIN);
+    ob_tcp->dest = htons(42000);
     ob_tcp->doff = 5;
     ob_tcp->ack = 1;
 
@@ -232,38 +232,24 @@ static void test_outbound_bypass(void)
         assert(mock_sock_releases == prev_releases + 1);
     }
 
-    // Upper boundary port is accepted; out-of-range ports skip lookup completely.
+    // Arbitrary non-service ports (e.g. 35000, 55000) are accepted for outbound TCP;
+    // open TCP service ports in map_service_ports skip outbound lookup completely.
+    mock_reset_service_ports();
     mock_sock.state = BPF_TCP_ESTABLISHED;
-    ob_tcp->dest = htons(OUTBOUND_PORT_MAX);
+    ob_tcp->dest = htons(35000);
+    assert(run(ob_pkt, tcp4_len) == XDP_PASS);
+    ob_tcp->dest = htons(55000);
     assert(run(ob_pkt, tcp4_len) == XDP_PASS);
 
     int prev_lookups = mock_lookup_calls;
-    u16 below_min = OUTBOUND_PORT_MIN - 1;
-#ifdef ENABLE_TCP_JUNK_FILTER
-    while (below_min > 1 && is_tcp_junk_port(below_min))
-    {
-        below_min--;
-    }
-#endif
-    ob_tcp->dest = htons(below_min);
+    mock_set_service_port(1, 0, 443);
+    ob_tcp->dest = htons(443);
     assert(run(ob_pkt, tcp4_len) == XDP_DROP);
     assert(mock_lookup_calls == prev_lookups);
-
-#if OUTBOUND_PORT_MAX < 65535
-    u16 above_max = OUTBOUND_PORT_MAX + 1;
-#ifdef ENABLE_TCP_JUNK_FILTER
-    while (above_max < 65535 && is_tcp_junk_port(above_max))
-    {
-        above_max++;
-    }
-#endif
-    ob_tcp->dest = htons(above_max);
-    assert(run(ob_pkt, tcp4_len) == XDP_DROP);
-    assert(mock_lookup_calls == prev_lookups);
-#endif
+    mock_reset_service_ports();
 
     // No matching socket -> drop without calling bpf_sk_release.
-    ob_tcp->dest = htons(OUTBOUND_PORT_MIN);
+    ob_tcp->dest = htons(42000);
     mock_has_sock = 0;
     int prev_releases = mock_sock_releases;
     assert(run(ob_pkt, tcp4_len) == XDP_DROP);
@@ -322,7 +308,7 @@ static void test_outbound_bypass(void)
     ob_ip->tot_len = htons((u16)(sizeof(*ob_ip) + sizeof(*ob_udp)));
     ob_ip->protocol = IPPROTO_UDP;
     ob_udp->source = htons(53);
-    ob_udp->dest = htons(OUTBOUND_PORT_MIN);
+    ob_udp->dest = htons(42000);
     ob_udp->len = htons(sizeof(*ob_udp));
 
     mock_has_sock = 1;
@@ -360,14 +346,12 @@ static void test_outbound_bypass(void)
     assert(run(ob_pkt, udp4_len) == XDP_PASS);
     assert(mock_log_submits == prev_logs + 1);
 
-#if OUTBOUND_PORT_MAX > OUTBOUND_PORT_MIN
     // A second connected UDP flow on another local port logs independently.
     prev_logs = mock_log_submits;
-    ob_udp->dest = htons(OUTBOUND_PORT_MIN + 1);
+    ob_udp->dest = htons(42001);
     assert(run(ob_pkt, udp4_len) == XDP_PASS);
     assert(mock_log_submits == prev_logs + 1);
-    ob_udp->dest = htons(OUTBOUND_PORT_MIN);
-#endif
+    ob_udp->dest = htons(42000);
 #else
     (void)prev_logs;
 #endif
@@ -380,7 +364,7 @@ static void test_outbound_bypass(void)
     mock_reset_udp_peers();
 
     // Unconnected UDP without a TX peer entry falls through as OUTBOUND_MATCH_UDP_UNCONN_MISS
-    // (including outside OUTBOUND_PORT_MIN..MAX) and does not get bypassed.
+    // (including outside 42000..MAX) and does not get bypassed.
     ob_udp->dest = htons(45555);
     {
         struct xdp_md dummy_ctx = {.data = (unsigned long)ob_pkt, .data_end = (unsigned long)(ob_pkt + udp4_len)};
@@ -447,7 +431,7 @@ static void test_outbound_bypass(void)
     mock_use_flow_stats = 0;
 #endif
 
-    // Connected UDP outside OUTBOUND_PORT_MIN..MAX also bypasses directly.
+    // Connected UDP outside 42000..MAX also bypasses directly.
     mock_sock.state = BPF_TCP_ESTABLISHED;
     assert(run(ob_pkt, udp4_len) == XDP_PASS);
 
@@ -456,7 +440,7 @@ static void test_outbound_bypass(void)
     prev_releases = mock_sock_releases;
     assert(run(ob_pkt, udp4_len) == XDP_DROP);
     assert(mock_sock_releases == prev_releases + 1);
-    ob_udp->dest = htons(OUTBOUND_PORT_MIN);
+    ob_udp->dest = htons(42000);
     mock_reset_udp_peers();
 #else
     assert(run(ob_pkt, udp4_len) == XDP_DROP);
@@ -479,7 +463,7 @@ static void test_outbound_bypass(void)
     ob_ip6->daddr.s6_addr[0] = 0x20;
     ob_ip6->daddr.s6_addr[15] = 2;
     ob_tcp6->source = htons(443);
-    ob_tcp6->dest = htons(OUTBOUND_PORT_MIN);
+    ob_tcp6->dest = htons(42000);
     ob_tcp6->doff = 5;
     ob_tcp6->ack = 1;
 
@@ -511,7 +495,7 @@ static void test_outbound_bypass(void)
     ob_ip6->payload_len = htons(sizeof(*ob_udp6));
     ob_ip6->nexthdr = IPPROTO_UDP;
     ob_udp6->source = htons(53);
-    ob_udp6->dest = htons(OUTBOUND_PORT_MIN);
+    ob_udp6->dest = htons(42000);
     ob_udp6->len = htons(sizeof(*ob_udp6));
     ob_udp6->check = htons(0x1234); // RFC 8200: IPv6 UDP checksum must be non-zero.
 
@@ -599,7 +583,7 @@ static void test_outbound_bypass(void)
         ob_tcp6->source = htons(443);
         ob_tcp6->dest = htons(37215); // TCP junk port
         ob_tcp6->doff = 5;
-        ob_tcp6->ack = 1;
+        ob_tcp6->syn = 1;
         int prev_blocks = mock_block_updates;
         assert(run(ob_pkt, tcp6_len) == XDP_DROP);
         assert(mock_block_updates == prev_blocks);
@@ -628,7 +612,7 @@ static void test_outbound_bypass(void)
         ob_ip->saddr = htonl(0x01010101);
         ob_ip->daddr = htonl(0xcb007101);
         ob_tcp->source = htons(443);
-        ob_tcp->dest = htons(OUTBOUND_PORT_MIN);
+        ob_tcp->dest = htons(42000);
         ob_tcp->doff = 5;
         ob_tcp->ack = 1;
 
@@ -649,6 +633,7 @@ static void test_outbound_bypass(void)
 #if defined(ENABLE_TCP_INBOUND_SOCK_CHECK) && defined(ENABLE_ALLOW_CACHE)
         // The same peer now opens an inbound connection. Its outbound shield
         // cannot authorize the pending tuple, and the pending ACK cannot extend it.
+        mock_set_service_port(1, 0, 443);
         filter_t saved_filter = filter;
         filter = (filter_t){.set = 1, .action = 1, .allow_time = 65535};
         ob_tcp->source = htons(54321);
@@ -657,10 +642,11 @@ static void test_outbound_bypass(void)
         int before_lookup = mock_lookup_calls;
         assert(run(ob_pkt, tcp4_len) == XDP_PASS && mock_lookup_calls == before_lookup + 1);
         assert(!mock_allow[0].used && exp4->outbound_expires == initial_exp);
+        mock_reset_service_ports();
         filter = saved_filter;
         mock_sock.state = BPF_TCP_ESTABLISHED;
         ob_tcp->source = htons(443);
-        ob_tcp->dest = htons(OUTBOUND_PORT_MIN);
+        ob_tcp->dest = htons(42000);
 #endif
 
         // Within half-TTL, subsequent outbound traffic keeps the entry read-only.
@@ -686,6 +672,8 @@ static void test_outbound_bypass(void)
         // Active outbound shield protects against spoofed junk_block_src bans (drop-only),
         // while an inbound-only shield does not.
         ob_tcp->dest = htons(37215);
+        ob_tcp->syn = 1;
+        ob_tcp->ack = 0;
         int prev_blocks = mock_block_updates;
         assert(run(ob_pkt, tcp4_len) == XDP_DROP);
         assert(mock_block_updates == prev_blocks);
@@ -693,10 +681,13 @@ static void test_outbound_bypass(void)
         exp4->inbound.generation = mock_generation;
         assert(run(ob_pkt, tcp4_len) == XDP_DROP);
         assert(mock_block_updates == prev_blocks + 1);
+        ob_tcp->syn = 0;
+        ob_tcp->ack = 1;
         mock_time_ns = long_exp + NANO_TO_SEC;
 
 #if defined(ENABLE_ALLOW_CACHE) && defined(ENABLE_RL_IP) && (ALLOW_CACHE_MAX_IP_BPS > 0)
         // Soft eviction removes the tuple and clears only the inbound grant.
+        mock_set_service_port(1, 0, 443);
         allow_key4_t in_key = {0};
         in_key.src_ip   = ob_ip->saddr;
         in_key.dst_ip   = ob_ip->daddr;
@@ -718,10 +709,11 @@ static void test_outbound_bypass(void)
         assert(!shield_valid(lookup(&map_allow_ip, &ob_ip->saddr), mock_time_ns));
         // Subsequent outbound return traffic immediately restores the IP shield.
         ob_tcp->source = htons(443);
-        ob_tcp->dest = htons(OUTBOUND_PORT_MIN);
+        ob_tcp->dest = htons(42000);
         assert(run(ob_pkt, tcp4_len) == XDP_PASS);
         exp4 = lookup(&map_allow_ip, &ob_ip->saddr);
         assert(exp4 != NULL && exp4->outbound_expires == mock_time_ns + allow_ttl_ns);
+        mock_reset_service_ports();
 #endif
     }
 #endif
@@ -729,9 +721,9 @@ static void test_outbound_bypass(void)
 #ifdef ENABLE_OUTBOUND_ALLOW_IP_SHIELD
     // Verify Stage 7 filter drop (rule.block_time > 0) respects map_allow_ip ONLY for
     // outbound ephemeral ports:
-    //   1. Shielded peer's post-close TCP packet to OUTBOUND_PORT_MIN is dropped WITHOUT blocking;
+    //   1. Shielded peer's post-close TCP packet to 42000 is dropped WITHOUT blocking;
     //   2. Same shielded peer's packet to a service port (443) IS still blocked normally;
-    //   3. Unshielded scanner probing OUTBOUND_PORT_MIN IS still blocked normally;
+    //   3. Unshielded scanner probing 42000 IS still blocked normally;
     //   4. An over-rate peer loses the shield even on an outbound port.
     //   5. IPv6 mirrors the same behavior with map_allow_ip6.
     {
@@ -747,7 +739,7 @@ static void test_outbound_bypass(void)
         ob_ip->saddr = htonl(0x01010101);
         ob_ip->daddr = htonl(0xcb007101);
         ob_tcp->source = htons(443);
-        ob_tcp->dest = htons(OUTBOUND_PORT_MIN);
+        ob_tcp->dest = htons(42000);
         ob_tcp->doff = 5;
         ob_tcp->ack = 1;
 
@@ -757,7 +749,7 @@ static void test_outbound_bypass(void)
         assert(run(ob_pkt, tcp4_len) == XDP_PASS);
 
         mock_generation++; // A new rule table must not remove a socket-derived grant.
-        // 1. Socket closes (mock_has_sock = 0): late in-flight packet to OUTBOUND_PORT_MIN
+        // 1. Socket closes (mock_has_sock = 0): late in-flight packet to 42000
         //    drops via filter, does NOT insert the shielded peer into map_block, flags the log event,
         //    and throttles immediate duplicate shielded logs via sample_drop_log without touching map_outbound_log.
         mock_reset_ob_log();
@@ -776,7 +768,7 @@ static void test_outbound_bypass(void)
         // Immediate second shielded stray packet (even with different sport/dport) is throttled
         // per rule slot without evicting entries from map_outbound_log.
         ob_tcp->source = htons(54321);
-        ob_tcp->dest = htons(OUTBOUND_PORT_MIN + 1);
+        ob_tcp->dest = htons(42000 + 1);
         assert(run(ob_pkt, tcp4_len) == XDP_DROP);
         assert(mock_block_updates == prev_blocks);
         assert(mock_log_submits == prev_logs + 1);
@@ -784,10 +776,11 @@ static void test_outbound_bypass(void)
         assert(!mock_ob_log[0].used);
 #endif
         ob_tcp->source = htons(443);
-        ob_tcp->dest = htons(OUTBOUND_PORT_MIN);
+        ob_tcp->dest = htons(42000);
 #endif
 
         // 2. Only the soft drop preserves the shield. A failed guarded write revokes it.
+        mock_set_service_port(1, 0, 443);
         ob_tcp->dest = htons(443);
         filter.block_time = 0;
         assert(run(ob_pkt, tcp4_len) == XDP_DROP && mock_block_updates == prev_blocks);
@@ -821,9 +814,9 @@ static void test_outbound_bypass(void)
 
         assert(!lookup(&map_allow_ip, &ob_ip->saddr));
 
-        // 3. Unshielded IP probing OUTBOUND_PORT_MIN MUST still be blocked (unshielded log).
+        // 3. Unshielded IP probing 42000 MUST still be blocked (unshielded log).
         ob_ip->saddr = htonl(0xc6336409); // 198.51.100.9 (not in map_allow_ip)
-        ob_tcp->dest = htons(OUTBOUND_PORT_MIN);
+        ob_tcp->dest = htons(42000);
         prev_blocks = mock_block_updates;
         prev_logs = mock_log_submits;
         assert(run(ob_pkt, tcp4_len) == XDP_DROP);
@@ -857,7 +850,7 @@ static void test_outbound_bypass(void)
 #endif
 
 #ifdef ENABLE_IPV6
-        // 5. IPv6 shielded peer: post-close OUTBOUND_PORT_MIN drops without blocking,
+        // 5. IPv6 shielded peer: post-close 42000 drops without blocking,
         //    while service port 443 still blocks into map_block6.
         memset(ob_pkt, 0, sizeof(ob_storage) - 2);
         struct ipv6hdr *sh_ip6 = (void *)(ob_eth + 1);
@@ -873,7 +866,7 @@ static void test_outbound_bypass(void)
         sh_ip6->daddr.s6_addr[0] = 0x20;
         sh_ip6->daddr.s6_addr[15] = 0x02;
         sh_tcp6->source = htons(443);
-        sh_tcp6->dest = htons(OUTBOUND_PORT_MIN);
+        sh_tcp6->dest = htons(42000);
         sh_tcp6->doff = 5;
         sh_tcp6->ack = 1;
 
@@ -903,10 +896,12 @@ static void test_outbound_bypass(void)
         u128 sh_s6 = 0;
         memcpy(&sh_s6, &sh_ip6->saddr, sizeof(sh_s6));
         assert(lookup(&map_allow_ip6, &sh_s6));
+        mock_set_service_port(1, 1, 443);
         sh_tcp6->dest = htons(443);
         prev_logs = mock_log_submits;
         assert(run(ob_pkt, sh_tcp6_len) == XDP_DROP);
         assert(mock_block_updates == prev_blocks + 1);
+        mock_reset_service_ports();
 #ifdef ENABLE_FILTER_LOGGING
         assert(mock_log_submits == prev_logs + 1);
         assert(mock_log_event.flags == FILTER_LOG_FLAG_RULE_SNAPSHOT);
@@ -915,7 +910,7 @@ static void test_outbound_bypass(void)
         assert(!lookup(&map_allow_ip6, &sh_s6));
 #if defined(ENABLE_ALLOW_CACHE) && defined(ENABLE_RL_IP) && (ALLOW_CACHE_MAX_IP_BPS > 0)
         // 5b. Repeat with a fresh IPv6 outbound shield.
-        sh_tcp6->dest = htons(OUTBOUND_PORT_MIN);
+        sh_tcp6->dest = htons(42000);
         mock_has_sock = 1;
         assert(run(ob_pkt, sh_tcp6_len) == XDP_PASS);
         assert(lookup(&map_allow_ip6, &sh_s6));
@@ -1287,7 +1282,7 @@ static void test_block_merge(void)
     rule.log = 1;
 #endif
     assert(handle_filter_drop(&counters, &peer, NULL, NULL, NULL, 0, 0,
-                              IPPROTO_ICMP, 100, 0, 0, &rule) == XDP_DROP);
+                              IPPROTO_ICMP, 100, 0, 0, 0, &rule) == XDP_DROP);
     assert(counters.cnt[XDP_REASON_DROP_FILTER] == drops + 1);
     assert(mock_log_submits == logs && counters.ban_applied == applied);
     expires = 80;
