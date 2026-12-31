@@ -17,6 +17,7 @@ Usage: sudo bash scripts/bpf-cpu.sh [OPTIONS] [SECONDS]
 
 Samples live XDP-Firewall runtime metrics over SECONDS (default: 30):
   - BPF & daemon CPU usage, avg ns/pkt, attach mode, and BPF map memory
+  - UDP peer RX gate and active TCP/UDP service bitmap counts when available
   - 4-path traffic breakdown (via BTF + map_stats) with multi-window NNLS ~ns/pkt estimate
   - Hardware PMU profile of xdp_prog_main (insns/pkt, cycles/pkt, IPC) when supported
 
@@ -386,13 +387,61 @@ def xdp_scope(progs):
     return mains, dispatchers
 
 
-def shared_stats_map(progs, mains, maps):
+def shared_map(progs, mains, maps, name):
     # Never pair aggregate program time with a single instance's counters.
-    stats = {m["id"] for m in maps if m.get("name") == "map_stats"}
-    ids = [stats.intersection(progs[i]["map_ids"]) for i in mains]
+    candidates = {m["id"] for m in maps if m.get("name") in (name, name[:15])}
+    ids = [candidates.intersection(progs[i]["map_ids"]) for i in mains]
     if ids and len(ids[0]) == 1 and all(row == ids[0] for row in ids):
         return next(iter(ids[0]))
     return None
+
+
+def array_value(mid, slot, size):
+    key = [str(b) for b in struct.pack("=I", slot)]
+    entry = run_bpftool_json(["map", "lookup", "id", str(mid), "key", *key])
+    if not isinstance(entry, dict):
+        return None
+    raw = entry.get("value")
+    try:
+        if isinstance(raw, list) and len(raw) == size:
+            return bytes(int(b, 0) if isinstance(b, str) else b for b in raw)
+        fmt = entry.get("formatted") or entry
+        if isinstance(fmt, dict):
+            value = fmt.get("value")
+            if size == 4 and isinstance(value, int):
+                return struct.pack("=I", value)
+            if size == 16384 and isinstance(value, dict):
+                words = value.get("word")
+                if isinstance(words, list) and len(words) == 2 and all(isinstance(w, list) and len(w) == 1024 for w in words):
+                    return struct.pack("=2048Q", *words[0], *words[1])
+    except (ValueError, TypeError, struct.error):
+        pass
+    return None
+
+
+def outbound_status(progs, mains, maps):
+    # Read only the active banks, outside the sampling window. Never walk the peer LRU.
+    svc, policy, gate = (shared_map(progs, mains, maps, name)
+                         for name in ("map_service_ports", "map_policy", "map_udp_egress_active"))
+    if gate:
+        enabled = array_value(gate, 0, 4)
+        state = "unknown" if enabled is None else ("enabled" if any(enabled) else "disabled")
+        print(f"UDP peer RX: {state} (loader gate)")
+    if not svc or not policy:
+        return
+    before = array_value(policy, 0, 4)
+    if before is None:
+        return
+    generation, = struct.unpack("=I", before)
+    counts = []
+    for proto, base in (("TCP", 2), ("UDP", 0)):
+        bits = array_value(svc, base | (generation & 1), 16384)
+        if bits is None:
+            return
+        v4, v6 = (sum(bin(b).count("1") for b in half) for half in (bits[:8192], bits[8192:]))
+        counts.append(f"{proto} {v4}/{v6}")
+    if before == array_value(policy, 0, 4):
+        print(f"Service bits: {', '.join(counts)} (v4/v6, generation {generation})")
 
 
 def path_deltas(before, after, names):
@@ -439,7 +488,7 @@ mem_total = read_mem_total_bytes()
 maps_raw = run_bpftool_json(["map", "show"])
 meta = index_progs(run_bpftool_json(["prog", "show"]))
 mains, dispatchers = xdp_scope(meta)
-stats_map_id = shared_stats_map(meta, mains, maps_raw)
+stats_map_id = shared_map(meta, mains, maps_raw, "map_stats")
 reason_names = load_reason_names(meta[mains[0]]["btf_id"]) if stats_map_id else {}
 # BTF includes the array bound. The reasons.h fallback lists only real counters.
 max_reason_cnt = next((i for i, name in reason_names.items() if name == "XDP_REASON_MAX"),
@@ -606,6 +655,9 @@ if owned_map_ids:
     top3 = ", ".join(f"{n} ({fmt_mib(sz)})" for sz, n, _, _ in map_mem_entries[:3])
     if top3:
         print(f"Largest    : {top3}")
+
+if stable:
+    outbound_status(p1, mains, maps_raw)
 
 if pmu_data:
     pmu_runs = pmu_data["run_cnt"]

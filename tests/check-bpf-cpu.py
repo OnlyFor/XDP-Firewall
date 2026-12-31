@@ -96,4 +96,38 @@ assert not estimate([(100*a+300*b+10000, [a, b, 1, 0]) for a, b in mix])[0]
 assert not env["path_deltas"]([0, 10], [0, 1], {1: "XDP_REASON_ALLOW_CACHE"})
 tx_text, tx_env = report(mix, udp_tx=True)
 assert "xdpfw_udp_tx" in tx_text and "200 ns" in tx_text and tx_env["prog_memlock"] >= 4096
+# Distinguish loaded TX programs from the RX gate and read only the selected banks.
+def status(layout, switch=False, shared=True):
+    maps = [dict(id=i, name=name[:15]) for i, name in enumerate(
+        ("map_policy", "map_service_ports", "map_udp_egress_active"), 1)]
+    progs = {1: dict(map_ids=[1, 2, 3]), 2: dict(map_ids=[1, 2, 3] if shared else [4, 5, 6])}
+    reads = []
+    def lookup(args):
+        mid, slot = int(args[3]), int.from_bytes(bytes(map(int, args[5:])), sys.byteorder)
+        assert args[:3] == ["map", "lookup", "id"]
+        if not layout:
+            return []
+        if mid == 2:
+            assert slot in (1, 3)
+            words = [[0] * 1024 for _ in range(2)]
+            words[0][-1] = 1 << 63
+            words[1][0] = slot
+            value = {"word": words}
+            raw = struct.pack("=2048Q", *words[0], *words[1])
+        else:
+            value = 0 if mid == 3 else 1 + int(switch and mid in reads)
+            raw = struct.pack("=I", value)
+        reads.append(mid)
+        return {"formatted": {"value": value}} if layout == "formatted" else {"value": list(map(hex, raw))}
+    result = io.StringIO()
+    with patch.dict(env, run_bpftool_json=lookup), contextlib.redirect_stdout(result):
+        env["outbound_status"](progs, [1, 2], maps)
+    return result.getvalue()
+
+for layout in ("raw", "formatted"):
+    snapshot = status(layout)
+    assert "UDP peer RX: disabled" in snapshot and "TCP 1/2, UDP 1/1" in snapshot
+    assert "Service bits" not in status(layout, switch=True)
+    assert not status(layout, shared=False)
+assert "UDP peer RX: unknown" in status(None)
 print("BPF CPU report checks passed.")
