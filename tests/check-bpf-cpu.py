@@ -70,6 +70,8 @@ def report(windows, owners=(10,), dispatchers=0, mismatch=False, reload=False, l
 
 mix = [(100, 0), (0, 100), (200, 0), (0, 200), (100, 100), (200, 100)]
 text, env = report(mix)
+assert env["classify_reason"]("XDP_REASON_DROP_UDP_UNCONN_SOFT")[0] == env["bucket_order"][3]
+assert env["classify_reason"]("XDP_REASON_ALLOW_OUTBOUND_UNCONN")[0] == env["bucket_order"][0]
 assert "6.00s window" in text and "~100 ns" in text and "~300 ns" in text
 assert env["max_reason_cnt"] == max(env["reason_names"]) + 1  # reasons.h has no sentinel
 for layout in ("raw", "formatted"):

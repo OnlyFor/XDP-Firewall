@@ -278,14 +278,14 @@ def classify_reason(name):
         return "Fast Path (bypass / cache)", short
     if (
         short.endswith("_RL")
-        or short.endswith("_IP_SOFT")
+        or short.endswith("_SOFT")
         or short.startswith("DROP_PORT_SCAN")
         or short.startswith("DROP_ABUSE_STRIKE")
         or short == "DROP_FILTER_BLOCK_FAILED"
     ):
         return "Slow Path (RL / ban escalation)", short
     if (
-        short in ("ALLOW_FILTER", "PASS_TCP_ORPHAN_ACK", "PASS_CLOSED_PORT", "DROP_FILTER", "DROP_FILTER_SHIELDED", "DROP_POLICY_SWITCH", "DROP_TCP_NO_SOCK", "DROP_UDP_UNCONN_SOFT")
+        short in ("ALLOW_FILTER", "PASS_TCP_ORPHAN_ACK", "PASS_CLOSED_PORT", "DROP_FILTER", "DROP_FILTER_SHIELDED", "DROP_POLICY_SWITCH", "DROP_TCP_NO_SOCK")
         or short.startswith("PASS_DEFAULT_")
     ):
         return "Stage 7 (rule scan / pass)", short

@@ -65,6 +65,8 @@ int main(int argc, char **argv)
     close(prog);
     close(stats);
     assert(reason_id("QUIC_INVALID") == XDP_REASON_DROP_UDP_QUIC_INVALID);
+    assert(classify_reason_id(XDP_REASON_DROP_UDP_UNCONN_SOFT) == PATH_SLOW);
+    assert(classify_reason_id(XDP_REASON_ALLOW_OUTBOUND_UNCONN) == PATH_FAST);
     assert(reason_id("xdp_reason_allow_outbound") == XDP_REASON_ALLOW_OUTBOUND);
     assert(reason_id("UNCOUNTED") == 0);
     trace_reason_t r = {.count = 2, .min_ns = 1, .max_ns = 2000000, .hist = {1, [15] = 1}};
