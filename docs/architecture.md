@@ -129,7 +129,7 @@ The combined per-family ceiling stays at `2,000 PPS`; per-source limits depend o
 | Without a valid IP shield | 16–40 PPS | Above 40 PPS |
 | With a valid IP shield | 41–200 PPS | Above 200 PPS, overriding the shield |
 
-For example, 10 pure SYNs and 6 Initials in one source window exceed the 15 PPS unshielded limit. Other policies can still drop or ban a source. With `ENABLE_PERCPU_LRU`, per-CPU rate accounting applies across the handshake, ICMP (global/per-IP), orphan TCP ACK budget, Stage 7 `map_ip_stats`/`map_flow_stats`, and unconnected UDP IP/port counters (scaling effective global caps by CPU count); scan and abuse scores remain shared.
+For example, 10 pure SYNs and 6 Initials in one source window exceed the 15 PPS unshielded limit. Other policies can still drop or ban a source. With `ENABLE_PERCPU_LRU`, per-CPU rate accounting applies across the handshake, ICMP (global/per-IP), orphan TCP ACK budget, and Stage 7 `map_ip_stats`/`map_flow_stats` counters (scaling effective global caps by CPU count); `map_outbound_udp_peer`, scan, and abuse scores remain shared.
 
 ## Rate Rules and Cached Traffic
 
@@ -246,7 +246,7 @@ The `map_ban_guard` owner publishes the deadline and retires UDP admission and b
 
 ### Statistics Accounting
 
-Cumulative logs include the entries restored at startup. For example, `Bans (total) total=160 restored=128 applied=32 cancelled=2` reports 128 restored entries plus 32 successful automatic ban writes since startup. The total counts both new bans and extensions; expiry and removal do not decrease it, so it does not represent the current active ban count.
+Cumulative logs include the entries restored at startup. For example, `Bans (total) total=160 restored=128 applied=32 cancelled=0` reports 128 restored entries plus 32 successful automatic ban writes since startup. The total counts both new bans and extensions; expiry and removal do not decrease it, so it does not represent the current active ban count.
 
 * `Logs dropped` counts failed event reservations in the 256 KiB ring buffer, excluding intentional sampling. It follows total or delta mode.
 * `restored` counts IPv4 and IPv6 entries successfully imported from the snapshot, including manual bans.

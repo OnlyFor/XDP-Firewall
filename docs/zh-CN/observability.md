@@ -42,7 +42,7 @@
 在 `xdpfw.conf` 中设置 `stats_rollup_interval`（`0` 关闭，或 `>= 60` 秒；如 `600`、`3600`），守护进程会向 `/var/lib/xdpfw-state/<instance>/stats.log`（`0600`，复用封禁快照的受锁 `0700` 目录）每周期追加一行纯文本 `[ROLLUP]` 记录。纯用户态维护独立基线（0 BPF 改动）；`allows=`、`passes=`、`drops=`、`top_allow=` 与 `top_drop=` 仅输出非零增量。
 
 ```text
-[26-12-25 18:00:00][ROLLUP] dur_s=3600 pass=46621 drop=90836 rx_pass_b=45455769 rx_drop_b=5439488 bans_active=142 bans_applied=163 ban_cap_pct=0.9 v4_pass=41200 v4_drop=21664 v6_pass=5411 v6_drop=3736 policy_generation=7 ban_busy=0 ban_full=0 ban_error=0 ban_cancelled=1 logs_dropped=2 allows=ALLOW_CACHE:1200,OUTBOUND:45000,OUTBOUND_UNCONN:300,FILTER_ALLOW:100,ARP_ALLOW:10,NDP_ALLOW:5 passes=TCP_ORPHAN_ACK:5,CLOSED_PORT:1 drops=BLOCK_MAP:23186,ARP_FILTER:65436,L3_NOT_MY_IP:1,L3_MCAST_BCAST:712,TCP_BAD_SYN:476,FILTER_DROP:906,PORT_SCAN:95,ABUSE_STRIKE:24 top_allow=#26:100 top_drop=#45:906
+[26-12-25 18:00:00][ROLLUP] dur_s=3600 pass=46621 drop=90836 rx_pass_b=45455769 rx_drop_b=5439488 bans_active=142 bans_applied=163 ban_cap_pct=0.9 v4_pass=41200 v4_drop=21664 v6_pass=5411 v6_drop=3736 policy_generation=7 ban_busy=0 ban_full=0 ban_error=0 ban_cancelled=0 logs_dropped=2 allows=ALLOW_CACHE:1200,OUTBOUND:45000,OUTBOUND_UNCONN:300,FILTER_ALLOW:100,ARP_ALLOW:10,NDP_ALLOW:5 passes=TCP_ORPHAN_ACK:5,CLOSED_PORT:1 drops=BLOCK_MAP:23186,ARP_FILTER:65436,L3_NOT_MY_IP:1,L3_MCAST_BCAST:712,TCP_BAD_SYN:476,FILTER_DROP:906,PORT_SCAN:95,ABUSE_STRIKE:24 top_allow=#26:100 top_drop=#45:906
 ```
 
 | 类别 | 字段 | 口径与边界 |

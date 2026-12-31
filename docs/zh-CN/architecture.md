@@ -129,7 +129,7 @@ Stage 4 先执行单源 ICMP 限额（20 PPS），再分别检查回显与错误
 | 无有效 IP 护盾 | 16–40 PPS | > 40 PPS |
 | 持有有效 IP 护盾 | 41–200 PPS | > 200 PPS（无视护盾强制封禁） |
 
-例如，单个无护盾源在同一窗口内发送 10 个纯 SYN 和 6 个 QUIC Initial 就会超过 15 PPS 上限；其他策略仍可按各自条件丢弃或封禁来源。开启 `ENABLE_PERCPU_LRU` 时，握手、全局/单 IP ICMP、孤儿 TCP ACK 预算、Stage 7 `map_ip_stats`/`map_flow_stats` 及未连接 UDP 单 IP/单端口限速计数均按 CPU 独立统计（全局上限等效乘以核数）；端口扫描与异常积分仍跨核共享。
+例如，单个无护盾源在同一窗口内发送 10 个纯 SYN 和 6 个 QUIC Initial 就会超过 15 PPS 上限；其他策略仍可按各自条件丢弃或封禁来源。开启 `ENABLE_PERCPU_LRU` 时，握手、全局/单 IP ICMP、孤儿 TCP ACK 预算与 Stage 7 `map_ip_stats`/`map_flow_stats` 均按 CPU 独立统计（全局上限等效乘以核数）；`map_outbound_udp_peer`、端口扫描与异常积分仍跨核共享。
 
 ## 限速规则与缓存流量
 
@@ -246,7 +246,7 @@ Stage 4 先执行单源 ICMP 限额（20 PPS），再分别检查回显与错误
 
 ### 统计口径说明
 
-累计模式日志包含启动时从快照恢复的条目。例如 `Bans (total) total=160 restored=128 applied=32 cancelled=2` 表示启动恢复 128 条加上本次运行成功写入自动封禁 32 次。`total` 计入新增与续期，不随过期或手动解封减少，因此不代表当前活跃封禁数。
+累计模式日志包含启动时从快照恢复的条目。例如 `Bans (total) total=160 restored=128 applied=32 cancelled=0` 表示启动恢复 128 条加上本次运行成功写入自动封禁 32 次。`total` 计入新增与续期，不随过期或手动解封减少，因此不代表当前活跃封禁数。
 
 * `Logs dropped`：仅统计 256 KiB ringbuf 预留失败，不含主动抽样节流，随累计/增量模式切换。
 * `restored`：启动时从快照成功导入的 IPv4 与 IPv6 封禁总数（含手动封禁）。
