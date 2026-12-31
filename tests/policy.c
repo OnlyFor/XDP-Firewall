@@ -271,6 +271,15 @@ static stats_t exercise(const char *path, int prune)
     struct xdp_program *prog = load_bpf_obj(path);
     assert(prog);
     struct bpf_object *obj = get_bpf_obj(prog);
+#if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
+    struct bpf_map *gate = bpf_object__find_map_by_name(obj, "map_udp_egress_active");
+    struct bpf_program *tx = bpf_object__find_program_by_name(obj, "xdpfw_udp_tx");
+    assert(tx && gate && !bpf_map__set_max_entries(gate, 2));
+    assert(!outbound_object_matches(obj));
+    assert(!bpf_map__set_max_entries(gate, 1));
+    assert(!bpf_program__set_autoload(tx, false) && outbound_object_matches(obj));
+    assert(!bpf_program__set_autoload(tx, true));
+#endif
     // Cache-disabled builds keep the CLI ABI without allocating full tuple LRUs.
 #ifdef ENABLE_ALLOW_CACHE
     const u32 tuples = MAX_ALLOW;

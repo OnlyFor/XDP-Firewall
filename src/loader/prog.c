@@ -469,11 +469,39 @@ typedef struct
     void *rollup_ctx;
 } policy_maps_t;
 
+// A disabled loader must never leave a bypass-capable object with empty
+// service banks. Check object features even when cgroup autoload is disabled.
+static int outbound_object_matches(struct bpf_object *obj)
+{
+#ifdef ENABLE_OUTBOUND_BYPASS
+    if (!bpf_object__find_map_by_name(obj, "map_service_ports")) return 0;
+#else
+    if (bpf_object__find_map_by_name(obj, "map_service_ports")) return 0;
+#endif
+    struct bpf_program *tx = bpf_object__find_program_by_name(obj, "xdpfw_udp_tx");
+    struct bpf_map *gate = bpf_object__find_map_by_name(obj, "map_udp_egress_active");
+#if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
+    return tx && gate && bpf_map__type(gate) == BPF_MAP_TYPE_ARRAY &&
+           bpf_map__max_entries(gate) == 1 && bpf_map__key_size(gate) == sizeof(u32) &&
+           bpf_map__value_size(gate) == sizeof(u32);
+#else
+    return !tx && !gate && !bpf_object__find_map_by_name(obj, "map_outbound_udp_peer");
+#endif
+}
+
 static int prepare_policy(struct xdp_program *prog, policy_maps_t *m, const config__t *cfg)
 {
     // The selector and filter bank may still match when the shield ABI changes.
     struct bpf_object *obj = get_bpf_obj(prog);
+    if (!outbound_object_matches(obj))
+    {
+        fprintf(stderr, "Incompatible outbound bypass features. Rebuild the loader and XDP object together.\n");
+        return -1;
+    }
     static const struct { const char *name; u32 key, value; } caches[] = {
+#if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
+        {"map_outbound_udp_peer", sizeof(outbound_udp_key_t), sizeof(outbound_udp_val_t)},
+#endif
 #ifdef ENABLE_ALLOW_CACHE
         {UDP_ADMISSION_MAP4, sizeof(u32), sizeof(udp_admission_t)},
 #ifdef ENABLE_IPV6
