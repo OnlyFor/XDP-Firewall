@@ -285,9 +285,16 @@ test-packets-abuse:
 
 # Check both rule loops and both LRU layouts without attaching or pinning. Requires
 # system libbpf development files and permission to load BPF programs.
+VERIFIER_CONFIG ?= $(wildcard $(ETC_DIR)/xdpfw.conf)
+VERIFIER_OBJ ?=
 check-verifier:
 	mkdir -p $(BUILD_DIR)/tests/common
-	$(CC) -O2 -Wall -Wextra -Werror tests/verifier.c -o $(BUILD_DIR)/tests/verifier -lbpf
+	$(CC) -O2 -Wall -Wextra -Werror $(TEST_INCS) -DXDPFW_MEM_TIER=$(MEM_TIER_ID) -DABUSE_PROFILE=$(ABUSE_PROFILE_ID) \
+		-include common/all.h tests/verifier.c -o $(BUILD_DIR)/tests/verifier \
+		$(if $(VERIFIER_CONFIG),-DVERIFY_CONFIG -D__LIBXDP_STATIC__ -ffunction-sections -fdata-sections -Xlinker --gc-sections $(TEST_USER_SRCS) -lconfig) -lbpf
+ifneq ($(strip $(VERIFIER_OBJ)),)
+	VERIFIER_CONFIG="$(VERIFIER_CONFIG)" $(BUILD_DIR)/tests/verifier "$(VERIFIER_OBJ)"
+else
 	sed -E '/^[[:space:]]*#[[:space:]]*define[[:space:]]+(ENABLE_PERCPU_LRU|USE_BPF_FOR|USE_NEW_LOOP)\>/d' $(COMMON_DIR)/config.h > $(BUILD_DIR)/tests/common/config.h
 	@set -e; set --; \
 	for loop in bpf_for bpf_loop; do \
@@ -299,7 +306,8 @@ check-verifier:
 			set -- "$$@" "$$obj"; \
 		done; \
 	done; \
-	$(BUILD_DIR)/tests/verifier "$$@"
+	VERIFIER_CONFIG="$(VERIFIER_CONFIG)" $(BUILD_DIR)/tests/verifier "$$@"
+endif
 
 # Build BPF with strict warnings and syntax-check all userspace consumers of the same config.
 # Tune for low-core / low-RAM hosts:

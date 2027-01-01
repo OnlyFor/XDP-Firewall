@@ -45,6 +45,7 @@ make test-packets-abuse
 
 * `make check-configs`（共 25 组变体；或 `make check-configs-fast` 仅跑 7 组核心正交变体）— 在多种特性裁剪组合下验证 XDP 编译，并对其中 24 组 `run_cfg` 变体的全部用户态源码（`USER_SOURCES`）及 `no-half-syn` 变体下的 `tests/packets_abuse.c` 执行 `-fsyntax-only` 语法检查（另 1 组 `run_def` 宏覆盖变体 `mem-tier-1g` 仅编译 XDP；无需 root）。支持 `CHECK_USER=0`（仅编 XDP BPF）、`CONFIG_FILTER="<ERE>"`（按名称筛选变体）与 `CHECK_CONFIGS_JOBS=<N>`（默认 `nproc`，1G 内存 VPS 可设为 `1`）。
 * `make check-verifier MEM_TIER=1g` — 需要 BPF 加载权限与系统 libbpf 开发包。对共享与 Per-CPU 变体分别测试 `bpf_for` 与 `bpf_loop`（不挂载、不 pin），并输出 `verified_insns`、`xlated_slots`、`jit_bytes`、主栈帧、调用链峰值栈深（对照 512 字节 XDP 限制），以及 `sockops_insns`、`udp_tx_insns` 与各自主栈帧/峰值栈深。测 v3 可加 `BPF_CPU=v3`。 分别用 `UDP_SOCKET_ID=0` 和支持该能力的内核上的 `UDP_SOCKET_ID=1` 复测，后者还报告 `udp_rx_insns`、`udp_new_insns` 与对应栈深。
+  启用 `ENABLE_RODATA_MY_IP` 时，若存在 `/etc/xdpfw/xdpfw.conf`，默认按该配置检查（需要 libconfig 开发包）。可用 `VERIFIER_CONFIG=路径` 指定其他配置，或用 `VERIFIER_CONFIG=` 测试含溢出回退在内的模拟地址组合。加 `VERIFIER_OBJ=/etc/xdpfw/xdp_prog.o` 可在目标内核上只检查已安装的对象。
 * `sh tests/check-variants.sh`（及 `BPF_CPU=v3 sh tests/check-variants.sh`）— 验证特性裁剪变体（含仅追踪对端的 `sock_ops`、关闭日志后的循环与计数组合、关闭未连接 UDP 旁路、无动态规则、按 `/128` 追踪 IPv6 的 `ipv6-host`，以及彼此独立的单预算握手变体：关闭 `ENABLE_WG_PREFILTER` 的 `quic-global-only`、`wg-global-only`、`syn-global-only`）的内核 verifier 通过性。
 * `sh tests/check-policy-maps.sh` — 需要 BPF 权限；验证写锁互斥、中断暂存、服务端口银行切换与回滚、只读 Map 句柄回滚（含异常表清理未完成时中止 `abuse_profile` 收紧并回滚）、重启全表扫描恢复阶梯历史、`map_sockops_active` 持久性，以及 ALLOW/DROP 日志快照与缓存/封禁命中去重回归。
 

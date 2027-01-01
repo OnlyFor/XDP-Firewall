@@ -2,7 +2,54 @@
 #include <bpf/bpf.h>
 #include <bpf/libbpf.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <arpa/inet.h>
 #include <string.h>
+
+#ifdef ENABLE_RODATA_MY_IP
+#ifdef VERIFY_CONFIG
+// Use the same address validation, link-local discovery and packing as startup.
+#define main loader_main
+#include <loader/prog.c>
+#undef main
+
+static int configured_addresses(xdp_rodata_cfg_t *rodata)
+{
+    config__t cfg = {0};
+    my_ip_snapshot_t snap;
+    const char *path = getenv("VERIFIER_CONFIG");
+    int failed = !path || !*path || load_cfg(&cfg, path, 1, NULL);
+    free(cfg.log_file);
+    cfg.log_file = NULL;
+    if (!failed) failed = prepare_local_ips(&cfg, NULL);
+    if (!failed) build_rodata_cfg(&cfg, rodata, &snap, 0);
+    free_cfg(&cfg);
+    return failed;
+}
+#else
+static void sample_addresses(xdp_rodata_cfg_t *cfg, unsigned n, unsigned n6)
+{
+    (void)cfg; (void)n; (void)n6;
+#ifdef ENABLE_ARP_FILTER
+    cfg->arp_enabled = n != 0;
+    cfg->my_ip_cnt = n < RODATA_MAX_MY_IPS ? n : RODATA_MAX_MY_IPS;
+    for (unsigned i = 0; i < cfg->my_ip_cnt; i++)
+        cfg->my_ips[i] = htonl(0xc0000201U + i);
+    cfg->my_ip_overflow = n > RODATA_MAX_MY_IPS && MAX_MY_IPS > RODATA_MAX_MY_IPS;
+#endif
+#if defined(ENABLE_NDP_FILTER) && defined(ENABLE_IPV6)
+    cfg->ndp_enabled = n6 != 0;
+    cfg->my_ip6_cnt = n6 < RODATA_MAX_MY_IP6S ? n6 : RODATA_MAX_MY_IP6S;
+    for (unsigned i = 0; i < cfg->my_ip6_cnt; i++)
+    {
+        cfg->my_ip6s[i].lo = htobe64(0x20010db800000000ULL);
+        cfg->my_ip6s[i].hi = htobe64(i + 1);
+    }
+    cfg->my_ip6_overflow = n6 > RODATA_MAX_MY_IP6S && MAX_MY_IP6S > RODATA_MAX_MY_IP6S;
+#endif
+}
+#endif
+#endif
 
 enum { VERIFIER_STATS = 4, BPF_STACK_LIMIT = 512 };
 
@@ -27,10 +74,20 @@ static void print_stack(const char *log, const char *prefix)
         printf(" %sstack_peak=unavailable", prefix);
 }
 
-static int verify(const char *path)
+static int verify(const char *path, const void *initial, size_t len)
 {
     struct bpf_object *obj = bpf_object__open_file(path, NULL);
     if (libbpf_get_error(obj)) return 1;
+    if (initial)
+    {
+        struct bpf_map *map = bpf_object__find_map_by_name(obj, ".rodata.cfg");
+        if (!map || bpf_map__set_initial_value(map, initial, len))
+        {
+            fprintf(stderr, "[FAIL] %s incompatible .rodata.cfg\n", path);
+            bpf_object__close(obj);
+            return 1;
+        }
+    }
     struct bpf_program *prog = bpf_object__find_program_by_name(obj, "xdp_prog_main");
     struct {
         const char *name, *prefix;
@@ -98,6 +155,30 @@ static int verify(const char *path)
 int main(int argc, char **argv)
 {
     int failed = argc < 2;
-    for (int i = 1; i < argc; i++) failed |= verify(argv[i]);
+#ifdef ENABLE_RODATA_MY_IP
+#ifdef VERIFY_CONFIG
+    xdp_rodata_cfg_t profiles[1] = {0};
+    if (configured_addresses(profiles)) return 1;
+    printf("Address configuration: %s\n", getenv("VERIFIER_CONFIG"));
+#else
+    xdp_rodata_cfg_t profiles[6] = {0};
+    sample_addresses(&profiles[1], 1, 1);
+    sample_addresses(&profiles[2], 2, 2);
+    sample_addresses(&profiles[3], RODATA_MAX_MY_IPS, RODATA_MAX_MY_IP6S);
+    sample_addresses(&profiles[4], 2, ~0U);
+    sample_addresses(&profiles[5], ~0U, ~0U);
+    puts("Synthetic address profiles (set VERIFIER_CONFIG to check the startup configuration)");
+#endif
+    for (size_t j = 0; j < sizeof(profiles) / sizeof(*profiles); j++)
+    {
+        xdp_rodata_cfg_t *c = &profiles[j];
+        printf(".rodata.cfg v4=%u%s v6=%u%s\n", c->my_ip_cnt, c->my_ip_overflow ? "+map" : "",
+               c->my_ip6_cnt, c->my_ip6_overflow ? "+map" : "");
+        fflush(stdout);
+        for (int i = 1; i < argc; i++) failed |= verify(argv[i], c, sizeof(*c));
+    }
+#else
+    for (int i = 1; i < argc; i++) failed |= verify(argv[i], NULL, 0);
+#endif
     return failed;
 }
