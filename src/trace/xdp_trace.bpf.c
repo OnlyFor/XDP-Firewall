@@ -74,6 +74,27 @@ struct
     __uint(max_entries, 256 * 1024);
 } map_trace_rb SEC(".maps");
 
+// Both global lookup functions take (ctx, src, dst, ports, mode).
+// Preserve the actual result, never re-run the lookup after the packet.
+static __always_inline int trace_tcp_lookup(u64 *ctx)
+{
+    u32 mode = ctx[4], zero = 0;
+    if (mode == OUTBOUND_LOOKUP_UDP) return 0;
+    trace_state_t *ts = bpf_map_lookup_elem(&map_trace_ts, &zero);
+    if (ts && ts->start)
+    {
+        ts->mode = mode;
+        ts->match = ctx[5];
+    }
+    return 0;
+}
+
+SEC("fexit/lookup_outbound_sk4")
+int trace_tcp4(u64 *ctx) { return trace_tcp_lookup(ctx); }
+
+SEC("fexit/lookup_outbound_sk6")
+int trace_tcp6(u64 *ctx) { return trace_tcp_lookup(ctx); }
+
 static __always_inline void trace_emit_packet(struct xdp_buff *xdp, int ret, u32 reason, u64 dt,
                                                trace_state_t *state, u64 now)
 {
@@ -81,6 +102,7 @@ static __always_inline void trace_emit_packet(struct xdp_buff *xdp, int ret, u32
     trace_cfg_t *cfg = bpf_map_lookup_elem(&map_trace_cfg, &zero);
     if (!cfg || cfg->capture_mode == TRACE_CAP_NONE) return;
 
+    if (cfg->capture_mode == TRACE_CAP_TCP && !state->mode) return;
     if (cfg->capture_mode == TRACE_CAP_DROPS && ret != XDP_DROP) return;
     if (cfg->capture_mode == TRACE_CAP_REASON && reason != cfg->target_reason) return;
 
@@ -98,6 +120,8 @@ static __always_inline void trace_emit_packet(struct xdp_buff *xdp, int ret, u32
         return;
     }
 
+    ev->mode = state->mode;
+    ev->match = state->match;
     ev->dt_ns = dt;
     ev->reason = reason;
     ev->action = (u32)ret;
@@ -129,7 +153,13 @@ int BPF_PROG(trace_xdp_enter, struct xdp_buff *xdp)
     if (stats) stats->last_reason = 0;
 
     trace_state_t *ts = bpf_map_lookup_elem(&map_trace_ts, &zero);
-    if (ts) ts->start = bpf_ktime_get_ns();
+    if (ts)
+    {
+#ifdef TRACE_CAPTURE
+        ts->mode = ts->match = 0;
+#endif
+        ts->start = bpf_ktime_get_ns();
+    }
     return 0;
 }
 

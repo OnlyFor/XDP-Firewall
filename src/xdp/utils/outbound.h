@@ -6,22 +6,6 @@
 #include <linux/tcp.h>
 #include <linux/udp.h>
 
-#define OUTBOUND_MATCH_NONE       0
-#define OUTBOUND_MATCH_TCP        1
-#define OUTBOUND_MATCH_TCP_NEW    2
-#define OUTBOUND_MATCH_UDP        3
-#define OUTBOUND_MATCH_UDP_UNCONN 4
-#define OUTBOUND_MATCH_TCP_SYN_ACK_ESTABLISHED 5
-// Miss codes carry the inbound guard state above the three verdict bits.
-#define OUTBOUND_MATCH_UDP_UNCONN_MISS (LOOKUP_UDP_NO_GRANT << 3)
-#define OUTBOUND_MATCH_NO_SOCK (LOOKUP_NO_SOCKET << 3)
-#define OUTBOUND_MATCH_TCP_NO_OWNER (LOOKUP_TCP_NO_OWNER << 3)
-
-#define OUTBOUND_LOOKUP_UDP         0
-#define OUTBOUND_LOOKUP_TCP         1
-#define OUTBOUND_LOOKUP_TCP_SYN_ACK 2
-#define OUTBOUND_LOOKUP_TCP_RST     3
-
 static __always_inline int classify_outbound_tcp_state(u32 state, int is_syn_ack)
 {
     if (state == BPF_TCP_SYN_SENT)

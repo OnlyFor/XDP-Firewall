@@ -128,6 +128,11 @@ int main(int argc, char **argv)
     ev.cap_len = TRACE_CAP_BYTES + 1;
     assert(receive_packet(&cap, &ev, sizeof(ev)) == -EINVAL);
     ev.cap_len = 0;
+    ev.mode = OUTBOUND_LOOKUP_TCP;
+    ev.match = OUTBOUND_MATCH_TCP_NO_OWNER;
+    assert(!strcmp(tcp_result(OUTBOUND_MATCH_NO_SOCK), "no-socket"));
+    assert(!strcmp(tcp_result(OUTBOUND_MATCH_TCP_NEW), "syn-sent"));
+    assert(!strcmp(tcp_result(OUTBOUND_MATCH_NONE), "state-or-hook"));
     assert(receive_packet(&cap, &ev, sizeof(ev)) == -ECANCELED && cap.seen == 1);
     cap.deadline = 0;
     assert(receive_packet(&cap, &ev, sizeof(ev)) == -ECANCELED && cap.seen == 1);

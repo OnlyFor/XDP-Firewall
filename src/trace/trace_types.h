@@ -10,6 +10,7 @@ enum trace_capture_mode
     TRACE_CAP_NONE = 0,
     TRACE_CAP_DROPS = 1,
     TRACE_CAP_REASON = 2,
+    TRACE_CAP_TCP = 3,
 };
 
 typedef struct trace_cfg
@@ -25,6 +26,8 @@ typedef struct trace_state
     u64 submitted;
     u64 full;
     u64 skipped;
+    u32 mode;
+    u32 match;
 } trace_state_t;
 
 typedef struct trace_reason
@@ -43,5 +46,7 @@ typedef struct trace_pkt_event
     u32 action;
     u32 pkt_len;
     u32 cap_len;
+    u32 mode;
+    u32 match;
     u8 pkt[TRACE_CAP_BYTES];
 } trace_pkt_event_t;

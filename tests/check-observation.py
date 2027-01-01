@@ -26,6 +26,9 @@ with tempfile.TemporaryDirectory() as tmp:
         assert rows[i - 1] == f'{i} {label} {table["PATHS"][path_id]}'
     run(sys.executable, "scripts/reason_table.py", tmp)
     out = run(exe)
+    assert "lookup=tcp-no-owner" in out
+    run(exe, "--tcp-peer", "--help")
+    run(exe, "--tcp-peer", "--drops", "--help", ok=False)
     assert "TCP 192.0.2.1:443 -> 192.0.2.2:80 flags=0x12[SA]" in out
     assert "UDP [::1]:53 -> [::2]:1234" in out
     assert "first-fragment TCP" in out and "first-fragment UDP" in out

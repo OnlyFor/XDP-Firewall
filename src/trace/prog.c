@@ -18,9 +18,11 @@
 #ifdef __LIBXDP_STATIC__
 #include <bpf.h>
 #include <libbpf.h>
+#include <btf.h>
 #else
 #include <bpf/bpf.h>
 #include <bpf/libbpf.h>
+#include <bpf/btf.h>
 #endif
 
 static volatile sig_atomic_t stop_trace = 0;
@@ -44,6 +46,7 @@ static void usage(const char *prog)
             "  -o, --obj <path>   Override xdp_trace.o or xdp_capture.o in build/xdp or /etc/xdpfw.\n"
             "  --btf <path>       Matching kernel BTF for packet capture (default: auto).\n"
             "  -p, --prog-id <id> Attach to a specific BPF program ID instead of auto-detecting xdp_prog_main.\n"
+            "  --tcp-peer         Stream TCP outbound lookups with their final packet verdicts.\n"
             "  --drops            Stream XDP_DROP packet headers.\n"
             "  --reason NAME      Stream headers for one reason (e.g. TCP_BAD_SYN).\n"
             "  --per-cpu          Show packet and timing totals by active CPU.\n"
@@ -268,11 +271,39 @@ static void merge_cpus(trace_reason_t *reason, const trace_reason_t *bins, int n
 
 #include "display.h"
 
+static const char *const probes[] = {"trace_tcp4", "trace_tcp6"};
+
+static int bind_tcp_probes(struct bpf_object *obj, int fd, int enabled)
+{
+    struct btf *btf = NULL;
+    if (enabled)
+    {
+        struct bpf_prog_info info = {0};
+        u32 size = sizeof(info);
+        if (bpf_obj_get_info_by_fd(fd, &info, &size) || !info.btf_id) return -1;
+        btf = btf__load_from_kernel_by_id(info.btf_id);
+        if (libbpf_get_error(btf)) return -1;
+    }
+    int err = 0;
+    for (int i = 0; i < 2 && !err; i++)
+    {
+        struct bpf_program *p = bpf_object__find_program_by_name(obj, probes[i]);
+        const char *name = i ? "lookup_outbound_sk6" : "lookup_outbound_sk4";
+        if (!p) err = enabled ? -1 : 0;
+        else if (!enabled || (i && btf__find_by_name_kind(btf, name, BTF_KIND_FUNC) < 0))
+            err = bpf_program__set_autoload(p, false);
+        else err = bpf_program__set_attach_target(p, fd, name);
+    }
+    btf__free(btf);
+    return err;
+}
+
 static int run_trace(struct bpf_object *obj, struct bpf_program *enter, struct bpf_program *exit_prog,
                      u32 id, int duration, const trace_cfg_t *cfg, unsigned limit, double *elapsed)
 {
     struct capture cap = {.limit = limit};
     struct ring_buffer *rb = NULL;
+    struct bpf_link *tcp[2] = {0};
     struct bpf_link *entry = NULL, *exit_link = NULL;
     u32 zero = 0;
     int err = 0;
@@ -293,6 +324,15 @@ static int run_trace(struct bpf_object *obj, struct bpf_program *enter, struct b
     exit_link = bpf_program__attach_trace(exit_prog);
     err = libbpf_get_error(exit_link);
     if (err) { exit_link = NULL; goto out; }
+    if (cfg->capture_mode == TRACE_CAP_TCP)
+        for (int i = 0; i < 2; i++)
+        {
+            struct bpf_program *p = bpf_object__find_program_by_name(obj, probes[i]);
+            if (!bpf_program__autoload(p)) continue;
+            tcp[i] = bpf_program__attach_trace(p);
+            err = libbpf_get_error(tcp[i]);
+            if (err) { tcp[i] = NULL; goto out; }
+        }
     entry = bpf_program__attach_trace(enter);
     err = libbpf_get_error(entry);
     if (err) { entry = NULL; goto out; }
@@ -315,6 +355,7 @@ static int run_trace(struct bpf_object *obj, struct bpf_program *enter, struct b
     if (*elapsed < 1e-6) *elapsed = 1e-6;
 out:
     bpf_link__destroy(entry);
+    for (int i = 0; i < 2; i++) bpf_link__destroy(tcp[i]);
     bpf_link__destroy(exit_link);
     ring_buffer__free(rb);
     if (!err && cfg->capture_mode)
@@ -378,10 +419,10 @@ int main(int argc, char **argv)
             }
             req_prog_id = (u32)v;
         }
-        else if (!strcmp(argv[i], "--drops") || !strcmp(argv[i], "--reason"))
+        else if (!strcmp(argv[i], "--tcp-peer") || !strcmp(argv[i], "--drops") || !strcmp(argv[i], "--reason"))
         {
             if (cfg.capture_mode) goto invalid;
-            cfg.capture_mode = TRACE_CAP_DROPS;
+            cfg.capture_mode = !strcmp(argv[i], "--tcp-peer") ? TRACE_CAP_TCP : TRACE_CAP_DROPS;
             if (!strcmp(argv[i], "--reason"))
             {
                 if (++i >= argc) goto invalid;
@@ -480,7 +521,8 @@ int main(int argc, char **argv)
         return EXIT_FAILURE;
     }
 
-    if (bpf_map__reuse_fd(m_stats, stats_fd) != 0 ||
+    if ((config && bind_tcp_probes(obj, prog_fd, cfg.capture_mode == TRACE_CAP_TCP)) ||
+        bpf_map__reuse_fd(m_stats, stats_fd) != 0 ||
         bpf_program__set_attach_target(p_enter, prog_fd, "xdp_prog_main") != 0 ||
         bpf_program__set_attach_target(p_exit, prog_fd, "xdp_prog_main") != 0)
     {

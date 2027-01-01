@@ -147,6 +147,20 @@ struct capture
     double deadline;
 };
 
+static const char *tcp_result(u32 match)
+{
+    switch (match)
+    {
+        case OUTBOUND_MATCH_TCP_NEW: return "syn-sent";
+        case OUTBOUND_MATCH_TCP_SYN_ACK_ESTABLISHED: return "synack-retransmit";
+        case OUTBOUND_MATCH_TCP: return "accepted";
+        case OUTBOUND_MATCH_TCP_NO_OWNER: return "tcp-no-owner";
+        case OUTBOUND_MATCH_NO_SOCK: return "no-socket";
+        case OUTBOUND_MATCH_NONE: return "state-or-hook";
+        default: return "unknown";
+    }
+}
+
 static int receive_packet(void *ctx, void *data, size_t len)
 {
     struct capture *cap = ctx;
@@ -161,6 +175,7 @@ static int receive_packet(void *ctx, void *data, size_t len)
            ev->pkt_len, ev->dt_ns);
     if (ev->cap_len) print_packet(ev->pkt, ev->cap_len);
     else printf("header unavailable");
+    if (ev->mode) printf(" lookup=%s", tcp_result(ev->match));
     putchar('\n');
     if (fflush(stdout) || ferror(stdout)) return -EIO;
     return ++cap->seen == cap->limit ? -ECANCELED : 0;
