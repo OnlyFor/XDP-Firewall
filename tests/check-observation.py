@@ -30,8 +30,10 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "PEER active TCP 192.0.2.1:443 -> 192.0.2.2:80 cookie=23 owner=23" in out
     assert "state=1->7 cookie=23 owner=0" in out
     run(exe, "--tcp-peer", "--ip", "2001:db8::1", "--help")
-    run(exe, "--drops", "--ip", "192.0.2.0/24", "--help", ok=False)
-    run(exe, "--ip", "::1", "--ip", "::2", "--help", ok=False)
+    run(exe, "--drops", "--ip", "192.0.2.0/24,::1", "--ip", "::ffff:192.0.2.2/128", "--help")
+    for value in ("", ",::1", "::1,", "::1,,::2", "::/129", "::/-1", "::ffff:1.2.3.4/95",
+                  "192.0.2.1/33", "192.0.2.1/", "192.0.2.1/+1", "192.0.2.1/24/1", "::1,invalid"):
+        run(exe, "--tcp-peer", "--ip", value, "--help", ok=False)
     run(exe, "--ip", "::1", ok=False)
     run(exe, "--tcp-peer", "--drops", "--help", ok=False)
     assert "TCP 192.0.2.1:443 -> 192.0.2.2:80 flags=0x12[SA]" in out

@@ -14,13 +14,26 @@ enum trace_capture_mode
     TRACE_CAP_TCP = 3,
 };
 
+#define TRACE_IP_MAX 256
+#define TRACE_IPV4 1U
+#define TRACE_IPV6 2U
+
+// Include the family in the LPM prefix so even /0 stays family-specific.
+typedef struct trace_prefix
+{
+    u32 prefix_len;
+    u32 family;
+    u32 ip[4];
+} trace_prefix_t;
+
 typedef struct trace_cfg
 {
     u32 capture_mode;
     u32 target_reason;
     u64 netns;
-    u32 family;
-    u32 ip[4];
+    u32 families, multi;
+    u32 ip4, mask4;
+    u32 ip6[4], mask6[4];
 } trace_cfg_t;
 
 typedef struct trace_state

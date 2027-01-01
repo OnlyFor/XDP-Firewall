@@ -1,6 +1,7 @@
 #pragma once
 
 #include <trace/trace_types.h>
+#include <common/ip_policy.h>
 
 static __always_inline u16 read_be16(const u8 *p)
 {
@@ -20,14 +21,29 @@ static __always_inline u32 trace_l3_offset(const u8 *p, u32 n, u16 *type)
     return off;
 }
 
-static __always_inline int trace_ip4(const trace_cfg_t *cfg, const void *a, const void *b)
+#ifdef TRACE_CAPTURE
+// Keep one prefix per family inline. Larger lists need at most two trie lookups.
+static __always_inline int trace_endpoint(const trace_cfg_t *cfg, u32 family, const void *addr)
 {
-    return cfg->family == 4 && (!__builtin_memcmp(a, cfg->ip, 4) || !__builtin_memcmp(b, cfg->ip, 4));
+    trace_prefix_t key = {.family = family};
+    if (family == TRACE_IPV4)
+    {
+        __builtin_memcpy(key.ip, addr, 4);
+        if (!(cfg->multi & family)) return !((key.ip[0] ^ cfg->ip4) & cfg->mask4);
+        key.prefix_len = 32 + 32;
+    }
+    else
+    {
+        __builtin_memcpy(key.ip, addr, 16);
+        if (!(cfg->multi & family)) return match_ip6_masked(key.ip, cfg->ip6, cfg->mask6);
+        key.prefix_len = 32 + 128;
+    }
+    return trace_prefix_lookup(&key);
 }
 
-static __always_inline int trace_ip6(const trace_cfg_t *cfg, const void *a, const void *b)
+static __always_inline int trace_endpoints(const trace_cfg_t *cfg, u32 family, const void *a, const void *b)
 {
-    return cfg->family == 6 && (!__builtin_memcmp(a, cfg->ip, 16) || !__builtin_memcmp(b, cfg->ip, 16));
+    return (cfg->families & family) && (trace_endpoint(cfg, family, a) || trace_endpoint(cfg, family, b));
 }
 
 static __always_inline int trace_packet_matches(const trace_cfg_t *cfg, const u8 *p, u32 n)
@@ -37,10 +53,11 @@ static __always_inline int trace_packet_matches(const trace_cfg_t *cfg, const u8
     u32 off = trace_l3_offset(p, n, &type);
     p += off;
     if (type == 0x0800 && off + 20 <= n && p[0] >> 4 == 4)
-        return trace_ip4(cfg, p + 12, p + 16);
+        return trace_endpoints(cfg, TRACE_IPV4, p + 12, p + 16);
     if (type == 0x86dd && off + 40 <= n && p[0] >> 4 == 6)
-        return trace_ip6(cfg, p + 8, p + 24);
+        return trace_endpoints(cfg, TRACE_IPV6, p + 8, p + 24);
     if (type == 0x0806 && off + 28 <= n && read_be16(p + 2) == 0x0800 && p[4] == 6 && p[5] == 4)
-        return trace_ip4(cfg, p + 14, p + 24);
+        return trace_endpoints(cfg, TRACE_IPV4, p + 14, p + 24);
     return 0;
 }
+#endif

@@ -47,7 +47,8 @@ static void usage(const char *prog)
             "  --btf <path>       Matching kernel BTF for packet capture (default: auto).\n"
             "  -p, --prog-id <id> Attach to a specific BPF program ID instead of auto-detecting xdp_prog_main.\n"
             "  --tcp-peer         Stream TCP lookup verdicts and sock_ops events (-n counts both).\n"
-            "  --ip ADDR          Capture either endpoint (one IPv4 or IPv6 address). Timing stays global.\n"
+            "  --ip ADDR[/BITS]   Capture either endpoint. Repeat or comma-separate IPv4/IPv6 prefixes\n"
+            "                     (up to %u entries). Timing stays global.\n"
             "  --drops            Stream XDP_DROP packet headers.\n"
             "  --reason NAME      Stream headers for one reason (e.g. TCP_BAD_SYN).\n"
             "  --per-cpu          Show packet and timing totals by active CPU.\n"
@@ -55,7 +56,7 @@ static void usage(const char *prog)
             "  -n N               Stop after N captures, or set --top without capture.\n"
             "  --top N            Summary rows (default 20, 0 = all). Capture defaults to 10s.\n"
             "  -h, --help         Show this help message.\n",
-            prog);
+            prog, TRACE_IP_MAX);
 }
 
 enum { NO_STATS_MAP = -1, INCOMPATIBLE_MAP = -2, INSPECTION_FAILED = -3 };
@@ -464,19 +465,77 @@ out:
     return err;
 }
 
-static int parse_trace_ip(trace_cfg_t *cfg, const char *addr)
+struct trace_ips
 {
-    if (cfg->family) return -1;
-    struct in6_addr a;
-    if (inet_pton(AF_INET, addr, cfg->ip) == 1) cfg->family = 4;
-    else if (inet_pton(AF_INET6, addr, &a) == 1)
+    u32 count;
+    trace_prefix_t keys[TRACE_IP_MAX];
+};
+
+static int parse_trace_ip(trace_cfg_t *cfg, struct trace_ips *ips, const char *arg)
+{
+    for (;;)
     {
-        // sock_ops normalizes mapped IPv4 sockets to the wire family.
-        int mapped = IN6_IS_ADDR_V4MAPPED(&a);
-        cfg->family = mapped ? 4 : 6;
-        memcpy(cfg->ip, a.s6_addr + (mapped ? 12 : 0), mapped ? 4 : 16);
+        char addr[INET6_ADDRSTRLEN + 4];
+        size_t n = strcspn(arg, ",");
+        if (!n || n >= sizeof(addr) || ips->count == TRACE_IP_MAX) return -1;
+        memcpy(addr, arg, n);
+        addr[n] = 0;
+        char *suffix = strchr(addr, '/');
+        if (suffix) *suffix++ = 0;
+        struct in6_addr a;
+        trace_prefix_t key = {0};
+        int v4 = inet_pton(AF_INET, addr, key.ip) == 1;
+        if (!v4 && inet_pton(AF_INET6, addr, &a) != 1) return -1;
+        u32 bits = v4 ? 32 : 128;
+        if (suffix)
+        {
+            char *end;
+            if (*suffix < '0' || *suffix > '9') return -1;
+            unsigned long prefix = strtoul(suffix, &end, 10);
+            if (*end || prefix > bits) return -1;
+            bits = prefix;
+        }
+        // A mapped prefix must stay within ::ffff:0:0/96.
+        if (!v4 && IN6_IS_ADDR_V4MAPPED(&a))
+        {
+            if (bits < 96) return -1;
+            bits -= 96;
+            memcpy(key.ip, a.s6_addr + 12, 4);
+            v4 = 1;
+        }
+        key.family = v4 ? TRACE_IPV4 : TRACE_IPV6;
+        key.prefix_len = 32 + bits;
+        if (v4)
+        {
+            cfg->mask4 = ipv4_mask_be(bits);
+            key.ip[0] &= cfg->mask4;
+            cfg->ip4 = key.ip[0];
+        }
+        else
+        {
+            ipv6_mask_prefix(a.s6_addr, bits);
+            memcpy(key.ip, &a, 16);
+            memcpy(cfg->ip6, &a, 16);
+            ipv6_fill_mask(cfg->mask6, bits);
+        }
+        // The second entry switches only its family to the trie, including the first key.
+        cfg->multi |= cfg->families & key.family;
+        cfg->families |= key.family;
+        ips->keys[ips->count++] = key;
+        if (!arg[n]) return 0;
+        arg += n + 1;
     }
-    else return -1;
+}
+
+static int load_trace_ips(struct bpf_object *obj, const struct trace_ips *ips, u32 multi)
+{
+    if (!multi) return 0;
+    int fd = bpf_object__find_map_fd_by_name(obj, "map_trace_ips");
+    if (fd < 0) return fd;
+    u8 one = 1;
+    for (u32 i = 0; i < ips->count; i++)
+        if ((ips->keys[i].family & multi) && bpf_map_update_elem(fd, &ips->keys[i], &one, BPF_ANY))
+            return -errno;
     return 0;
 }
 
@@ -484,6 +543,7 @@ int main(int argc, char **argv)
 {
     int duration = 0, hist = -2;
     trace_cfg_t cfg = {0};
+    struct trace_ips ips = {0};
     unsigned limit = 0;
     int limit_arg = 0, top_arg = 0;
     int top_n = 20, per_cpu = 0;
@@ -504,7 +564,7 @@ int main(int argc, char **argv)
         }
         else if (!strcmp(argv[i], "--ip"))
         {
-            if (++i >= argc || parse_trace_ip(&cfg, argv[i])) goto invalid;
+            if (++i >= argc || parse_trace_ip(&cfg, &ips, argv[i])) goto invalid;
         }
         else if (!strcmp(argv[i], "--btf") && i + 1 < argc)
         {
@@ -580,7 +640,7 @@ int main(int argc, char **argv)
     }
     if (!duration) duration = 10;
 
-    if (!cfg.capture_mode && (opts.btf_custom_path || cfg.family)) goto invalid;
+    if (!cfg.capture_mode && (opts.btf_custom_path || cfg.families)) goto invalid;
     if (geteuid() != 0)
     {
         fprintf(stderr, "[ERROR] xdpfw-trace requires root (CAP_BPF / CAP_SYS_ADMIN).\n");
@@ -680,7 +740,8 @@ open_trace:
     }
 
     double elapsed = 0;
-    err = run_trace(obj, p_enter, p_exit, prog_id, duration, &cfg, limit, &elapsed);
+    err = load_trace_ips(obj, &ips, cfg.multi);
+    if (!err) err = run_trace(obj, p_enter, p_exit, prog_id, duration, &cfg, limit, &elapsed);
     trace_reason_t by_reason[XDP_REASON_MAX] = {0};
     trace_reason_t by_path[PATH_MAX] = {0};
     trace_reason_t grand = {0};

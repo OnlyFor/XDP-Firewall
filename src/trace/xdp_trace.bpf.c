@@ -62,6 +62,20 @@ static __always_inline u32 trace_hist_bucket(u64 dt)
 
 // libbpf checks CO-RE relocations for the whole object, even for disabled programs.
 #ifdef TRACE_CAPTURE
+struct
+{
+    __uint(type, BPF_MAP_TYPE_LPM_TRIE);
+    __uint(map_flags, BPF_F_NO_PREALLOC);
+    __uint(max_entries, TRACE_IP_MAX);
+    __type(key, trace_prefix_t);
+    __type(value, u8);
+} map_trace_ips SEC(".maps");
+
+static __always_inline int trace_prefix_lookup(const trace_prefix_t *key)
+{
+    return bpf_map_lookup_elem(&map_trace_ips, key) != NULL;
+}
+
 #include "ip.h"
 
 struct
@@ -158,8 +172,9 @@ int BPF_PROG(trace_peer_event, struct bpf_sock_ops_kern *ops)
         }
     }
 
-    if (cfg->family && !(key.ipv6.dport ? trace_ip6(cfg, key.ipv6.saddr, key.ipv6.daddr) :
-                                          trace_ip4(cfg, &key.ipv4.saddr, &key.ipv4.daddr))) return 0;
+    if (cfg->families && !(key.ipv6.dport ?
+            trace_endpoints(cfg, TRACE_IPV6, key.ipv6.saddr, key.ipv6.daddr) :
+            trace_endpoints(cfg, TRACE_IPV4, &key.ipv4.saddr, &key.ipv4.daddr))) return 0;
     trace_peer_event_t *event = trace_reserve(ts, now, sizeof(*event));
     if (!event) return 0;
     u64 *owner = bpf_map_lookup_elem(&map_outbound_tcp_peer, &key);
@@ -214,7 +229,7 @@ static __always_inline void trace_emit_packet(struct xdp_buff *xdp, int ret, u32
     u64 plen = end > start ? end - start : 0;
     u32 len = plen > TRACE_CAP_BYTES ? TRACE_CAP_BYTES : (u32)plen;
     u8 prefix[TRACE_CAP_BYTES] = {};
-    int filter = cfg->family != 0;
+    int filter = cfg->families != 0;
     if (filter && (!len || len > TRACE_CAP_BYTES || bpf_probe_read_kernel(prefix, len, data) ||
                    !trace_packet_matches(cfg, prefix, len))) return;
 

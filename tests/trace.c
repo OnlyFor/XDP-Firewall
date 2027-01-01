@@ -1,7 +1,75 @@
 #include <assert.h>
+#include <string.h>
+#include <trace/trace_types.h>
+#define TRACE_CAPTURE
+static int trace_prefix_lookup(const trace_prefix_t *key);
 #define main trace_main
 #include "../src/trace/prog.c"
 #undef main
+
+// Reference lookup for the two endpoint checks in the capture probe.
+static struct trace_ips filters;
+static int trace_prefix_lookup(const trace_prefix_t *key)
+{
+    for (u32 i = 0; i < filters.count; i++)
+    {
+        const trace_prefix_t *p = &filters.keys[i];
+        if (p->family != key->family || p->prefix_len > key->prefix_len) continue;
+        u32 bits = p->prefix_len - 32;
+        const u8 *a = (const u8 *)p->ip, *b = (const u8 *)key->ip;
+        u32 bit = 0;
+        while (bit < bits && !((a[bit / 8] ^ b[bit / 8]) & (0x80U >> (bit % 8)))) bit++;
+        if (bit == bits) return 1;
+    }
+    return 0;
+}
+
+static void check_trace_prefixes(void)
+{
+    // Exercise every mask boundary against the first bit outside the prefix.
+    for (int v6 = 0; v6 <= 1; v6++)
+        for (int bits = 0; bits <= (v6 ? 128 : 32); bits++)
+        {
+            trace_cfg_t single = {0};
+            char cidr[64];
+            snprintf(cidr, sizeof(cidr), "%s/%d", v6 ? "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff" : "255.255.255.255", bits);
+            filters.count = 0;
+            assert(!parse_trace_ip(&single, &filters, cidr));
+            u8 addr[16];
+            memset(addr, 255, sizeof(addr));
+            if (bits < (v6 ? 128 : 32)) addr[bits / 8] ^= 0x80U >> (bits % 8);
+            assert(trace_endpoint(&single, single.families, addr));
+            if (!bits) continue;
+            addr[(bits - 1) / 8] ^= 0x80U >> ((bits - 1) % 8);
+            assert(!trace_endpoint(&single, single.families, addr));
+        }
+    filters.count = 0;
+    trace_cfg_t cfg = {0};
+    assert(!parse_trace_ip(&cfg, &filters, "162.159.197.2/24,2001:db8::7/127"));
+    assert(!cfg.multi && filters.count == 2);
+    u32 a = inet_addr("162.159.197.255"), b = inet_addr("162.159.196.255");
+    struct in6_addr c, d;
+    assert(inet_pton(AF_INET6, "2001:db8::6", &c) && inet_pton(AF_INET6, "2001:db8::8", &d));
+    for (int multi = 0; multi <= 1; multi++)
+    {
+        assert(trace_endpoints(&cfg, TRACE_IPV4, &b, &a));
+        assert(!trace_endpoints(&cfg, TRACE_IPV4, &b, &b));
+        assert(trace_endpoints(&cfg, TRACE_IPV6, &c, &d));
+        assert(!trace_endpoints(&cfg, TRACE_IPV6, &d, &d));
+        if (!multi)
+            assert(!parse_trace_ip(&cfg, &filters, "::ffff:20.27.177.116/120,2001:db9::/32,162.159.197.0/25"));
+    }
+    assert(cfg.multi == (TRACE_IPV4 | TRACE_IPV6));
+    assert(filters.keys[2].prefix_len == 32 + 24 && filters.keys[2].ip[0] == inet_addr("20.27.177.0"));
+    assert(!parse_trace_ip(&cfg, &filters, "::ffff:0.0.0.0/96"));
+    assert(trace_endpoints(&cfg, TRACE_IPV4, &b, &b));
+    assert(!trace_endpoints(&cfg, TRACE_IPV6, &d, &d));
+    assert(!parse_trace_ip(&cfg, &filters, "::/0"));
+    assert(trace_endpoints(&cfg, TRACE_IPV6, &d, &d));
+    while (filters.count < TRACE_IP_MAX) assert(!parse_trace_ip(&cfg, &filters, "::1"));
+    assert(parse_trace_ip(&cfg, &filters, "192.0.2.1"));
+    filters.count = 0;
+}
 
 // Simulate a partial kernel walk after one compatible candidate.
 static int end_error, second_error, multi;
@@ -60,6 +128,7 @@ int main(int argc, char **argv)
         return 0;
     }
     if (argc > 1) return trace_main(argc, argv);
+    check_trace_prefixes();
     int prog, stats;
     u32 id;
     assert(shares_peer_maps(100, 101, 102));
@@ -114,8 +183,10 @@ int main(int argc, char **argv)
                   [26]=192, [28]=2, [29]=1, [30]=192, [32]=2, [33]=2,
                   [34]=1, [35]=187, [37]=80, [47]=0x12};
     trace_cfg_t v4 = {0}, mapped = {0}, v6 = {0};
-    assert(!parse_trace_ip(&v4, "192.0.2.1") && !parse_trace_ip(&mapped, "::ffff:192.0.2.2"));
-    assert(!parse_trace_ip(&v6, "::2"));
+    assert(!parse_trace_ip(&v4, &filters, "192.0.2.1") && !parse_trace_ip(&mapped, &filters, "::ffff:192.0.2.2"));
+    assert(!parse_trace_ip(&v6, &filters, "::2"));
+    assert(trace_packet_matches(&v4, tcp, sizeof(tcp)));
+    assert(!parse_trace_ip(&v4, &filters, "192.0.2.2/32"));
     assert(trace_packet_matches(&v4, tcp, sizeof(tcp)));
     assert(trace_packet_matches(&mapped, tcp, sizeof(tcp)));
     assert(!trace_packet_matches(&v6, tcp, sizeof(tcp)));
