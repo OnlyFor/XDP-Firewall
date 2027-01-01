@@ -24,6 +24,14 @@ struct
     __uint(XDP_MULTIPROG_ACTION, XDP_MULTIPROG_ENABLED);
 } XDP_RUN_CONFIG(xdp_prog_main);
 
+#ifdef ENABLE_FILTERS
+// A global call keeps prefilter scalar states from multiplying across the rule loop.
+__noinline u64 stage7_l4_meta(u64 meta, u8 handshake_proto)
+{
+    return meta | ((u64)handshake_proto << 40);
+}
+#endif
+
 static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64 buff_len)
 {
     void *data_end = (void *)(long)ctx->data_end;
@@ -411,7 +419,7 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
     rule_ctx_t rule;
 #endif
 
-    l4_meta |= (u64)handshake_proto << 40;
+    l4_meta = stage7_l4_meta(l4_meta, handshake_proto);
     barrier_var(l4_meta);
     src_port = (u16)l4_meta;
     dst_port = (u16)(l4_meta >> 16);
