@@ -62,6 +62,8 @@ static __always_inline u32 trace_hist_bucket(u64 dt)
 
 // libbpf checks CO-RE relocations for the whole object, even for disabled programs.
 #ifdef TRACE_CAPTURE
+#include "ip.h"
+
 struct
 {
     __uint(type, BPF_MAP_TYPE_ARRAY);
@@ -138,8 +140,6 @@ int BPF_PROG(trace_peer_event, struct bpf_sock_ops_kern *ops)
     if (!ts) return 0;
     struct sock_common *s = &sk->__sk_common;
     if (s->skc_family != 2 && s->skc_family != 10) return 0;
-    trace_peer_event_t *event = trace_reserve(ts, now, sizeof(*event));
-    if (!event) return 0;
     struct bpf_sock_tuple key = {};
     u16 local = bpf_htons(s->skc_num);
     if (s->skc_family == 2)
@@ -158,6 +158,10 @@ int BPF_PROG(trace_peer_event, struct bpf_sock_ops_kern *ops)
         }
     }
 
+    if (cfg->family && !(key.ipv6.dport ? trace_ip6(cfg, key.ipv6.saddr, key.ipv6.daddr) :
+                                          trace_ip4(cfg, &key.ipv4.saddr, &key.ipv4.daddr))) return 0;
+    trace_peer_event_t *event = trace_reserve(ts, now, sizeof(*event));
+    if (!event) return 0;
     u64 *owner = bpf_map_lookup_elem(&map_outbound_tcp_peer, &key);
     *event = (trace_peer_event_t){.now = now, .cookie = s->skc_cookie.counter, .owner = owner ? *owner : 0,
                                   .op = op, .key = key};
@@ -203,6 +207,17 @@ static __always_inline void trace_emit_packet(struct xdp_buff *xdp, int ret, u32
     if (cfg->capture_mode == TRACE_CAP_DROPS && ret != XDP_DROP) return;
     if (cfg->capture_mode == TRACE_CAP_REASON && reason != cfg->target_reason) return;
 
+    // Filter before reservation so unrelated traffic cannot fill the ring or
+    // consume the per-CPU backoff. Reuse the same bytes for the printed header.
+    void *data = xdp->data;
+    u64 start = (u64)data, end = (u64)xdp->data_end;
+    u64 plen = end > start ? end - start : 0;
+    u32 len = plen > TRACE_CAP_BYTES ? TRACE_CAP_BYTES : (u32)plen;
+    u8 prefix[TRACE_CAP_BYTES] = {};
+    int filter = cfg->family != 0;
+    if (filter && (!len || len > TRACE_CAP_BYTES || bpf_probe_read_kernel(prefix, len, data) ||
+                   !trace_packet_matches(cfg, prefix, len))) return;
+
     trace_pkt_event_t *ev = trace_reserve(state, now, sizeof(*ev));
     if (!ev) return;
     ev->now = now;
@@ -211,19 +226,15 @@ static __always_inline void trace_emit_packet(struct xdp_buff *xdp, int ret, u32
     ev->dt_ns = dt;
     ev->reason = reason;
     ev->action = (u32)ret;
-    ev->pkt_len = 0;
+    ev->pkt_len = (u32)plen;
     ev->cap_len = 0;
-
-    void *data = xdp->data;
-    u64 start = (u64)data, end = (u64)xdp->data_end;
-    if (end > start)
+    if (filter)
     {
-        u64 plen = end - start;
-        ev->pkt_len = (u32)plen;
-        u32 len = plen > TRACE_CAP_BYTES ? TRACE_CAP_BYTES : (u32)plen;
-        if (len && len <= TRACE_CAP_BYTES && !bpf_probe_read_kernel(ev->pkt, len, data))
-            ev->cap_len = len;
+        __builtin_memcpy(ev->pkt, prefix, sizeof(prefix));
+        ev->cap_len = len;
     }
+    else if (len && len <= TRACE_CAP_BYTES && !bpf_probe_read_kernel(ev->pkt, len, data))
+        ev->cap_len = len;
     bpf_ringbuf_submit(ev, 0);
     state->submitted++;
 }

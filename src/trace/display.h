@@ -1,21 +1,13 @@
-// Decode only the captured prefix. Never interpret padding or a later fragment as ports.
-static u16 read_be16(const u8 *p)
-{
-    return ((u16)p[0] << 8) | p[1];
-}
+#include "ip.h"
 
+// Decode only the captured prefix. Never interpret padding or a later fragment as ports.
 static void print_packet(const u8 *p, size_t n)
 {
     if (n < 14) { printf("truncated Ethernet"); return; }
-    u16 type = read_be16(p + 12);
-    p += 14;
-    n -= 14;
-    while ((type == 0x8100 || type == 0x88a8) && n >= 4)
-    {
-        type = read_be16(p + 2);
-        p += 4;
-        n -= 4;
-    }
+    u16 type;
+    u32 l3 = trace_l3_offset(p, n, &type);
+    p += l3;
+    n -= l3;
 
     if (type == 0x8100 || type == 0x88a8 || (type == 0x0800 && n < 20) ||
         (type == 0x86dd && n < 40) || (type == 0x0806 && n < 8))

@@ -29,7 +29,10 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "lookup=tcp-no-owner" in out
     assert "PEER active TCP 192.0.2.1:443 -> 192.0.2.2:80 cookie=23 owner=23" in out
     assert "state=1->7 cookie=23 owner=0" in out
-    run(exe, "--tcp-peer", "--help")
+    run(exe, "--tcp-peer", "--ip", "2001:db8::1", "--help")
+    run(exe, "--drops", "--ip", "192.0.2.0/24", "--help", ok=False)
+    run(exe, "--ip", "::1", "--ip", "::2", "--help", ok=False)
+    run(exe, "--ip", "::1", ok=False)
     run(exe, "--tcp-peer", "--drops", "--help", ok=False)
     assert "TCP 192.0.2.1:443 -> 192.0.2.2:80 flags=0x12[SA]" in out
     assert "UDP [::1]:53 -> [::2]:1234" in out

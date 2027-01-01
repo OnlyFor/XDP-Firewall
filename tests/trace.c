@@ -113,6 +113,19 @@ int main(int argc, char **argv)
     u8 tcp[54] = {[12]=8, [14]=0x45, [17]=40, [23]=6,
                   [26]=192, [28]=2, [29]=1, [30]=192, [32]=2, [33]=2,
                   [34]=1, [35]=187, [37]=80, [47]=0x12};
+    trace_cfg_t v4 = {0}, mapped = {0}, v6 = {0};
+    assert(!parse_trace_ip(&v4, "192.0.2.1") && !parse_trace_ip(&mapped, "::ffff:192.0.2.2"));
+    assert(!parse_trace_ip(&v6, "::2"));
+    assert(trace_packet_matches(&v4, tcp, sizeof(tcp)));
+    assert(trace_packet_matches(&mapped, tcp, sizeof(tcp)));
+    assert(!trace_packet_matches(&v6, tcp, sizeof(tcp)));
+    u8 tags[62] = {[12]=0x88, [13]=0xa8, [16]=0x81};
+    memcpy(tags + 20, tcp + 12, sizeof(tcp) - 12);
+    for (u32 n = 0; n < 42; n++) assert(!trace_packet_matches(&v4, tags, n));
+    assert(trace_packet_matches(&v4, tags, sizeof(tags)));
+    u8 arp[42] = {[12]=8, [13]=6, [16]=8, [18]=6, [19]=4, [38]=192, [40]=2, [41]=1};
+    assert(trace_packet_matches(&v4, arp, sizeof(arp)));
+    assert(!trace_packet_matches(&mapped, arp, sizeof(arp)));
     print_packet(tcp, sizeof(tcp));
     putchar('\n');
     tcp[20] = 0x20;
@@ -128,6 +141,9 @@ int main(int argc, char **argv)
     putchar('\n');
     u8 udp[70] = {[12]=0x86, [13]=0xdd, [14]=0x60, [19]=16, [20]=44,
                   [37]=1, [53]=2, [54]=17, [63]=53, [64]=4, [65]=210};
+    assert(trace_packet_matches(&v6, udp, sizeof(udp)));
+    assert(!trace_packet_matches(&v6, udp, 53));
+    assert(!trace_packet_matches(&v4, udp, sizeof(udp)));
     print_packet(udp, sizeof(udp));
     putchar('\n');
     print_packet(udp, 60);

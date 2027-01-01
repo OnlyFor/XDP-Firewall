@@ -47,6 +47,7 @@ static void usage(const char *prog)
             "  --btf <path>       Matching kernel BTF for packet capture (default: auto).\n"
             "  -p, --prog-id <id> Attach to a specific BPF program ID instead of auto-detecting xdp_prog_main.\n"
             "  --tcp-peer         Stream TCP lookup verdicts and sock_ops events (-n counts both).\n"
+            "  --ip ADDR          Capture either endpoint (one IPv4 or IPv6 address). Timing stays global.\n"
             "  --drops            Stream XDP_DROP packet headers.\n"
             "  --reason NAME      Stream headers for one reason (e.g. TCP_BAD_SYN).\n"
             "  --per-cpu          Show packet and timing totals by active CPU.\n"
@@ -459,6 +460,22 @@ out:
     return err;
 }
 
+static int parse_trace_ip(trace_cfg_t *cfg, const char *addr)
+{
+    if (cfg->family) return -1;
+    struct in6_addr a;
+    if (inet_pton(AF_INET, addr, cfg->ip) == 1) cfg->family = 4;
+    else if (inet_pton(AF_INET6, addr, &a) == 1)
+    {
+        // sock_ops normalizes mapped IPv4 sockets to the wire family.
+        int mapped = IN6_IS_ADDR_V4MAPPED(&a);
+        cfg->family = mapped ? 4 : 6;
+        memcpy(cfg->ip, a.s6_addr + (mapped ? 12 : 0), mapped ? 4 : 16);
+    }
+    else return -1;
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     int duration = 0, hist = -2;
@@ -480,6 +497,10 @@ int main(int argc, char **argv)
         else if ((!strcmp(argv[i], "-o") || !strcmp(argv[i], "--obj")) && i + 1 < argc)
         {
             obj_path = argv[++i];
+        }
+        else if (!strcmp(argv[i], "--ip"))
+        {
+            if (++i >= argc || parse_trace_ip(&cfg, argv[i])) goto invalid;
         }
         else if (!strcmp(argv[i], "--btf") && i + 1 < argc)
         {
@@ -555,7 +576,7 @@ int main(int argc, char **argv)
     }
     if (!duration) duration = 10;
 
-    if (!cfg.capture_mode && opts.btf_custom_path) goto invalid;
+    if (!cfg.capture_mode && (opts.btf_custom_path || cfg.family)) goto invalid;
     if (geteuid() != 0)
     {
         fprintf(stderr, "[ERROR] xdpfw-trace requires root (CAP_BPF / CAP_SYS_ADMIN).\n");

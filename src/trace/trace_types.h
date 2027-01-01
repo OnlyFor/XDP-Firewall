@@ -19,6 +19,8 @@ typedef struct trace_cfg
     u32 capture_mode;
     u32 target_reason;
     u64 netns;
+    u32 family;
+    u32 ip[4];
 } trace_cfg_t;
 
 typedef struct trace_state
