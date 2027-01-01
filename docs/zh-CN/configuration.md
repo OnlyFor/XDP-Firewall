@@ -104,10 +104,10 @@ ICMPv4 与 ICMPv6 按数值共用 `icmp_type` 与 `icmp_code`（例如 `type 3` 
 ### 规则语义补充说明
 
 * 源地址豁免要求命中不含速率条件的 ALLOW，且显式匹配报文所属地址族的源地址（IPv4 或 IPv6 前缀长度 > 0）。单栈规则默认仅匹配对应地址族。双栈规则的源、目的地址条件须在两族对称设置。
-* 出站旁路通过 `map_service_ports` + 内核 socket + `cgroup_skb/egress` 在全量非服务端口上工作，不再依赖固定临时端口段。
+* 已确认的回包在 Stage 2 前跳过入站封禁与规则。TCP 依据主动连接识别，仅兼容模式 UDP 排除服务端口，均无需固定临时端口段。
 * Stage 1 在白名单、出站检查与动态规则之前直接丢弃所有 IPv4 分片与 IPv6 Fragment 扩展头（含原子分片），不封禁源 IP。
 * 对本机 TCP 服务，监听与关闭端口的孤儿 ACK 共享 `TCP_NO_SOCK_PASS_MAX_PPS`；关闭端口先计入端口扫描检测。
-* 动态封禁成功会吊销两类 IP 护盾及 UDP 准入。设有 `block_time > 0` 的 DROP 忽略入站护盾。出站护盾仅在非服务端口（`!is_service_port`）且未超缓存阈值时阻止该封禁。
+* 动态封禁成功会吊销两类 IP 护盾及 UDP 准入。设有 `block_time > 0` 的 DROP 忽略入站护盾。对未超缓存上限、发往非服务端口的 TCP/UDP 报文（纯 SYN 除外），出站护盾可阻止该封禁。
 * 规则写封禁表失败仍丢包并记为 `FILTER_BLOCK_FAILED`，抽样输出的规则日志带 `[block-failed]`。扫描和异常积分封禁失败分别使用 `PORT_SCAN_FAILED` 和 `ABUSE_STRIKE_FAILED`。
 * 省略可选字段即使用默认值，未知字段或类型错误会直接触发校验失败；每条规则最多启用一种协议，使用协议子字段时必须显式启用对应协议，且 DROP 填 `allow_time` 或 ALLOW 填 `block_time`（即便为 `0`）均会被拒绝。以 `_bps` 结尾的速率字段按含报头的字节/秒计，规则速率字段省略或填 `-1` 表示未设置，填 `0` 则是有效的匹配下限。
 * 有效缓存命中将跳过规则扫描：TCP 要求同代次且非零 `admission_id` 的活跃入站授权，入站 UDP 仅缓存五元组且永不签发 IP 护盾。
@@ -153,7 +153,8 @@ filters = (
 | `ENABLE_RODATA_MY_IP` | 开启 | 将 `my_ips`/`my_ip6s` 冻结在 `.rodata.cfg`（关闭后支持热重载本机地址）。 |
 | `ENABLE_IP_RANGE_DROP` | 开启 | 开启 Stage 2 IPv4/IPv6 CIDR 拦截树（`map_range_drop*`，同时承载静态 `ip_drop_ranges` 配置前缀、CLI 永久/临时前缀与自动升级临时前缀；空表内存与查表开销极低）。 |
 | `ENABLE_IPV6_PREFIX64_TRACKING` | 开启 | 默认按 IPv6 `/64` 前缀索引握手限速（`map_syn_rl6`）、ICMP 限速（`map_icmp_rl6`）、端口扫描（`map_port_scan6`）与异常积分（`map_abuse6`），防后缀轮换绕过；封禁（`map_block6`）、护盾与 Stage 7 速率仍按 `/128`。注释可回退至 `/128`。 |
-| `ALLOW_CACHE_MAX_*` 与 `OUTBOUND_UDP_UNCONN_MAX_FLOW_*` | 100–200 Mbps | 入站缓存（`100/200 Mbps`）与未连接出站 UDP（`100 Mbps`，只丢不封）的软带宽上限（1G 口跑高速代理可按需调高）。 |
+| `ALLOW_CACHE_MAX_*` | 100 / 200 Mbps | 入站缓存单流 / 单 IP 软带宽上限 |
+| `OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS` / `OUTBOUND_UDP_UNCONN_MAX_FLOW_BPS` | `0` / `0` | 未连接 UDP 可选单流上限（包/秒、字节/秒）。非零时需要 `ENABLE_RL_FLOW`，超限只丢不封 |
 | `ABUSE_WEIGHT_HALF_SYN` / `ABUSE_WEIGHT_EMPTY_CONN` / `ABUSE_EMPTY_CONN_MAX_ACKED` | `2` / `2` / `16` | 微调 `sock_ops` 半连接与空连/短回包断连计分。 |
 | `ABUSE_STRIKE_WINDOW_SEC` | 随档位对齐（`balanced`：`60`） | 异常积分窗口秒数（合法范围 `1–4,294,967`，不允许 `0`）。 |
 | `BAN_ESCALATE_MAX_LEVEL` / `BAN_ESCALATE_SHIFT` / `BAN_ESCALATE_DECAY_HOURS` / `BAN_ESCALATE_MAX_HOURS` | 随档位对齐（`balanced`：`4` / `2` / `24` / `72`） | 自动封禁阶梯递增与静默衰减的编译期默认值：`MAX_LEVEL` 与 `SHIFT` 为 `0–15`（`0` 关闭阶梯）、`DECAY_HOURS` 为 `0–255`（`0` 关闭衰减）、`MAX_HOURS` 为 `0–65535`（`0` 仅保留硬上限 `16,777,215` 秒，且上限不缩短基础时长）；配置 `abuse_profile` 时按档位热覆盖。 |
@@ -177,17 +178,18 @@ filters = (
 | 子系统（`src/common/config.h`） | 默认值 | 设计依据 |
 |---|---|---|
 | **入站缓存软上限**（`ALLOW_CACHE_MAX_*`） | 单流：`20,000 PPS / 100 Mbps`<br>单 IP：`30,000 PPS / 200 Mbps` | 超限会踢出缓存并触发 Stage 7 规则重扫；如需真正限速丢包请配合相应的 DROP 规则，高速下载场景还需留意回传 ACK 的包速率 |
-| **未连接出站 UDP**（`OUTBOUND_UDP_UNCONN_*`） | 双栈共享的四元组 LRU 随 `MEM_TIER` 分档，TTL `30s`；可选单流软上限 `10k PPS / 100 Mbps` | 通过 `cgroup_skb/egress`（`xdpfw_udp_tx`）精确跟踪未连接出站 UDP 四元组，无需依赖临时端口段；只丢不封的单流软上限复用 `map_flow_stats*`，统计键不含本机 IP |
+| **UDP 对端** | `OUTBOUND_UDP_PEER_MAX` = 4096 / 8192 / 16384 / 32768 | 双栈 LRU 随内存档位调整。`OUTBOUND_UDP_PEER_TTL_SEC = 30`，TX 在剩余半个 TTL 时续期。未连接回包不签发 IP 护盾 |
 | **握手限速：TCP SYN、QUIC Initial 与 WireGuard Type 1**（`TCP_SYN_*`、`QUIC_INITIAL_GLOBAL_MAX_PPS`） | 全局（按 IPv4/IPv6 隔离）：每族 TCP SYN `1,500 PPS`、UDP 握手 `500 PPS`<br>单源共用：冷 `15` / 硬 `40` / 撤盾 `200 PPS`（`300s` 基础封禁；IPv6 默认按 `/64` 统计） | 分协议且分族的独立全局桶防止单一协议洪水或 IPv6 `/64` 轮换互相饿死；UDP 全局桶沿用 `QUIC_INITIAL_GLOBAL_MAX_PPS` 宏名以保持兼容（开启 QUIC 或 WG 任一即生效，同开时共用；未定义沿用 `TCP_SYN_GLOBAL_MAX_PPS`，均可设 `0` 关闭）。单源共享计数拦截混合洪水，基础封禁独立于扫描配置，但开启阶梯后共享同源等级。 |
 | **ICMP / ICMPv6**（`ICMP_*`） | 全局每地址族双桶各 `200 PPS`（Echo 桶 vs Error/PMTUD 桶，IPv4/IPv6 隔离）；单 IP `20 PPS`，`ICMP_IP_BLOCK_TIME = 0` | 分地址族的全局双桶隔离 Ping/Echo 洪水（`ICMP_ECHO_RL`）与关键控制错误报文（`ICMP_ERR_RL`：v4 `type 3/11/12`、v6 `type 1–4`），避免 Ping 洪水或 IPv6 轮换饿死 IPv4 PMTUD；合法 NDP 完全豁免，单 IP 默认只丢不封防误伤 |
 | **孤儿 TCP ACK 透传**（`TCP_NO_SOCK_PASS_MAX_PPS`） | 全局 `100 PPS` | 符合条件的孤儿 ACK 共享全局预算，便于内核温和响应旧连接；不符合条件或超预算的孤儿包会被丢弃，是否计分则取决于端口与源豁免 |
-| **出站旁路**（`OUTBOUND_BYPASS_*`） | 全量非服务端口，出站护盾 `300s` | 通过 `map_service_ports` + 内核 socket + `cgroup_skb/egress` 识别出站回包，无需修改宿主机 sysctl 或收缩临时端口段（设 `OUTBOUND_BYPASS_ALLOW_IP_TIME = 0` 可关闭出站护盾） |
+| **出站旁路** | `OUTBOUND_TCP_PEER_MAX = MAX_ALLOW / 4` | 符合条件的 TCP 和已连接 UDP 使用 `OUTBOUND_BYPASS_ALLOW_IP_TIME`，默认 300 秒，设为 0 仅关闭护盾 |
 | **端口扫描与异常积分预设**（`PORT_SCAN_*`、`ABUSE_PROFILE`、`BAN_ESCALATE_*`） | `3` 个不同端口 / `600s`；`balanced` `10` 分 / `60s` 基准 `1,800s`（`relaxed` `600s` ×2 封顶 `6h` / 每 `12h` 降 1 档，`balanced` ×4 封顶 `72h` / `24h`，`strict` `3,600s` ×4 封顶 `7d` / `24h`） | 扫描历史与异常积分彼此独立维护；自动封禁在复发时按阶梯递增、安静期惰性回落（Stage 7 显式规则 `block_time` 保持固定）。切向更严格档位前，建议先评估共享出口流量与存活探针是否会触发误伤 |
 
 ### 自动联动、自适应与日志输出机制
 
 * **`abuse_profile` 自动联动**：热切换 `abuse_profile` 实时更新 `map_abuse_cfg2`（显式指定时使用对应预设的完整参数，未指定时沿用编译期默认配置），并同步联动 `PORT_SCAN` 与启用封禁的 `JUNK` 基准封禁时长以及自动封禁阶梯上限与安静衰减周期（`JUNK` 联动需同时开启 `ENABLE_ABUSE_STRIKES` 且 TCP 满足 `JUNK_FILTER_BLOCK_TIME > 0` / UDP 满足 `UDP_JUNK_BLOCK_TIME > 0`（默认 `UDP_JUNK_BLOCK_TIME = 0`）；突发限速类保留独立 `300s` 基准并同样参与自动阶梯，Stage 7 显式规则 `block_time` 不参与阶梯递增）。热切换为更严格档位（阈值下调，如 `relaxed`/`balanced` → `strict`）时，loader 会先重置 `map_abuse`/`map_abuse6` 中的存量积分与冷却时间（保留 `ban_hist` 阶梯历史）再下发新阈值；若清理未完整则中止并回滚本次重载，避免已有低分来源瞬间被误封。
-* **`ENABLE_SOCKOPS` 自动汇总**：只要 `ENABLE_ABUSE_HALF_SYN`、`ENABLE_ABUSE_EMPTY_CONN` 或 `ENABLE_OUTBOUND_ALLOW_IP_SHIELD` 任一开启，即会自动编译并尝试挂载 `xdpfw_sockops`（挂载失败请查看启动日志）。两项异常计分均要求对应权重大于 0 且 `ABUSE_STRIKE_THRESHOLD >= 2`（半连接计分另需 `ENABLE_TCP_INBOUND_SOCK_CHECK` 与 `ENABLE_ALLOW_CACHE`）；阈值设为 `0` 会关闭计分，设为 `1` 则无法通过编译。
+* **`ENABLE_SOCKOPS` 自动汇总**：只要 `ENABLE_ABUSE_HALF_SYN`、`ENABLE_ABUSE_EMPTY_CONN` 或 `ENABLE_OUTBOUND_BYPASS` 任一开启，即会自动编译并尝试挂载 `xdpfw_sockops`（挂载失败请查看启动日志）。两项异常计分均要求对应权重大于 0 且 `ABUSE_STRIKE_THRESHOLD >= 2`（半连接计分另需 `ENABLE_TCP_INBOUND_SOCK_CHECK` 与 `ENABLE_ALLOW_CACHE`）；阈值设为 `0` 会关闭计分，设为 `1` 则无法通过编译。
+* **`UDP_SOCKET_ID=auto`** — 开启 `ENABLE_OUTBOUND_UDP_UNCONN` 时，原生构建在 Linux ≥ 6.12、cgroup v2 controllers 可读且内核 BTF 可读并包含 `bpf_rdonly_cast`、`skc_cookie`、`sk_reuseport_cb` 和 `num_socks` 时选择身份模式。其余情况（含 `SKIP_KERNEL_CHECK=1`）自动选择兼容模式。可在构建时指定 `0` 兼容模式，或为已确认支持的目标指定 `1`。
 * **XDP 挂载模式自动回退**：默认先试 `DRV/native`，失败自动回退 `SKB/generic` 并通过 `log_msg()` 记录真实 errno；卸载时严格按每张网卡实际记录的模式执行。
 * **IPv6 `fe80::` 自动补全**：`my_ip6s` 非空且有空位时自动补入目标网卡的链路本地地址（不参与手填地址匹配校验）。
 * **封禁表自适应 GC**：启动首次扫描延迟按恢复占用率分级（`<80%` 为 `60s`、`80%` 为 `5s`、`90%` 为 `1s`、`95%` 立即扫描）；运行期单轮内分批间隔为 `100ms`（常态）或 `50ms`（高压），轮间休眠在 `<80%` 时为 `60s`、`>=80%` 时为 `1s`（高压时 GC 出错退避 `5s`，空闲时仍为 `60s`，压力回落带 5% 迟滞，阈值 `75%`/`85%`/`90%`）。

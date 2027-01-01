@@ -24,7 +24,7 @@ XDP Firewall 在 Linux 宿主机的网络协议栈最早入口（XDP 驱动层�
 编译前可在 [`src/common/config.h`](./src/common/config.h) 中裁剪功能开关；运行期策略在 `/etc/xdpfw/xdpfw.conf` 中配置。
 
 * **XDP 多阶段流水线（Stage 0–7）** — 在规则匹配前完成 ARP/NDP、bogon、LAND 攻击、IP 分片、封禁表、垃圾/反射端口、畸形 TCP SYN、UDP 443 QUIC 与 UDP 51820 WireGuard 首部粗筛。
-* **出站旁路与五元组放行缓存** — 无需 conntrack，直接通过内核 socket 查询放行本机主动出站的 TCP/UDP 回包，并缓存合法入站 TCP/UDP 流。
+* **出站旁路与五元组放行缓存** — 结合本机 socket 和对端记录，在入站策略前识别 TCP/UDP 回包，并缓存符合条件的入站流，无需 conntrack。
 * **自动异常积分与端口扫描防护** — 结合跨协议 `PORT_SCAN`（TCP/UDP 共享）、支持热重载的 `abuse_profile`（`relaxed` / `balanced` / `strict`）以及 `sock_ops` 半连接退分、空连或短回复断连计分与主动出站护盾预热。
 * **动态规则与静态 CIDR 拦截** — 支持 IPv4/IPv6 首条命中即停规则、单 IP 与单流 PPS/BPS 限速、规则表双缓冲原子切换，以及可选 Stage 2 静态 IPv4/IPv6 CIDR 拦截树（`ENABLE_IP_RANGE_DROP`）。
 * **可观测性与在线管理工具** — 实时 `[STATS]`（含单规则内联命中明细与 RX 放行/丢弃字节数）、256 KiB ringbuf 事件日志、跨重启封禁快照（`preserve_blocks`）及 pinned-map CLI（`xdpfw-add`、`xdpfw-del`）。
@@ -41,7 +41,7 @@ XDP Firewall 在 Linux 宿主机的网络协议栈最早入口（XDP 驱动层�
 | **TCP 半连接隐蔽扫描** | `nmap -sS`（发 SYN 不完成握手） | **Stage 5/7 + `sock_ops`** — 垃圾端口可直接请求封禁，关闭端口可计入 `PORT_SCAN`；`sock_ops` 活跃时合格监听端口 SYN 可记 `+2` `HALF_SYN`（SYN 本身不缓存） |
 | **TCP 全连接空扫 / 端口探活** | `nmap -sT`、建连后 0 字节断开 | **`sock_ops`** — 对 `rx==0` 的被动关闭可记 `+2` 分（冷却 2s），达阈值后由后续符合条件的报文触发封禁 |
 | **TCP ACK / Window 扫描与孤儿洪水** | `nmap -sA/-sW/-sM`、伪造 ACK/RST 洪水 | **Stage 7** — 符合条件的孤儿 ACK 共享全局 100 PPS 预算，被丢弃的孤儿包可记 `+2` 分 |
-| **SYN+ACK 反射与 SYN 洪水** | 反射 SYN+ACK、异常 AccECN、SYN Flood | **Stage 5 + 快路径 + 7** — 拦截特权端口（`< 1024`，53 除外）及无对应 `SYN_SENT`/`ESTABLISHED` socket 的全部 SYN+ACK；全局 1.5k PPS（与 QUIC/WG 500 PPS 隔离）+ 单 IP 15/40/200 PPS + SYN Cookie 感知 |
+| **SYN+ACK 反射与 SYN 洪水** | 反射 SYN+ACK、异常 AccECN、SYN Flood | **快路径 A + Stage 5/7** — 拦截未通过出站校验的 SYN+ACK，全局 1.5k PPS（与 QUIC/WG 500 PPS 隔离）+ 单 IP 15/40/200 PPS + SYN Cookie 感知 |
 | **UDP 反射放大与协议端口探测** | DNS/NTP/SSDP/Memcached 放大、UDP 443/51820 探测 | **Stage 6** — `UDP_AMP_*`、`UDP_JUNK_PORTS`、QUIC v1/v2（443）与 WireGuard（51820）粗筛（非法记 `+3` 分） |
 | **跨协议慢速/混合端口扫描** | 跨 TCP/UDP 慢速/混合扫多个端口 | **Stage 7** — 默认 `PORT_SCAN` 在 600 秒内累计三次有效计分时请求封禁，TCP 与 UDP 共用最近两个已计分目的端口记录 |
 | **建连后带宽 / 包速率洪水** | 已建连发垃圾流打满网卡 | **Fast Path → Stage 7** — 超过 `ALLOW_CACHE_MAX_*` 会踢出缓存并重扫规则，命中丢弃规则或其他守卫时拦截 |

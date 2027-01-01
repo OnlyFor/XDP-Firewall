@@ -9,17 +9,18 @@ Values follow the default build and balanced profile. Check [configuration](../s
 ```text
 xdp_prog_main → xdp_prog_eval
   ├─ 0 Ethernet → ARP verdict
-  ├─ 1 IP (on-link NDP verdict) → 2 block map / IPv4 & IPv6 LPM → 3 protocol
+  ├─ 1 IP (on-link NDP verdict) → 3 protocol → TCP/UDP bounds
+  ├─ A outbound / B unconnected UDP → verdict on hit
+  ├─ 2 block map / IPv4 & IPv6 LPM
   ├─ 4–6 mutually exclusive dispatch: TCP → 5 / UDP → 6 / ICMP → 4A / non-NDP ICMPv6 → 4B
   ├─ ENABLE_FILTERS
-  │   ├─ A outbound → verdict / B unconnected UDP → verdict (with optional per-flow soft cap)
   │   ├─ C ordinary rates → cache hit → PASS / miss or skipped lookup → 7.1
   │   └─ 7.1 rules → generation check → 7.3 shield → 7.4 DROP if matched
   ├─ 7.5 ALLOW / default guards
   └─ 7.6 optional cache + log → PASS
 xdp_prog_main ← action → byte & family counters → return action
 
-xdpfw_sockops → passive refund / active shield / close scoring → return 1
+xdpfw_sockops → TCP peer tracking / passive refund / active shield / close scoring → return 1
 ```
 
 [Entry and exit](../src/xdp/prog.c) (`xdp_prog_main`) use `map_stats[0]` when available. Bytes use `bpf_xdp_get_buff_len`, family totals use the visible EtherType, and rule/rate length saturates at 65535. Direct header reads must fit within `data_end`. Without `ENABLE_FILTERS`, evaluation continues from transport parsing to the compiled guards with no source exemption or cache TTL. The trees show default thresholds unless stated otherwise. With `ENABLE_IPV6` disabled, IPv6 frames count toward `DROP_L2_PROTO` and RX drop bytes but no IPv6 family total.
@@ -91,7 +92,7 @@ Loopback and IPv4-mapped tests cover both endpoints. Non-NDP ICMPv6 destination 
 └── #ifdef ENABLE_NDP_FILTER
       ├── if (protocol == IPPROTO_ICMPV6) ──► prefilter_ndp(ctx, stats, l4_len)
       │     ├── if (l4_len < 8 || icmp6 + 1 > data_end) ──► XDP_DROP [DROP_ICMP6_INVALID]
-      │     ├── if (type ∉ {134, 135, 136}) ──► continue to Stage 2 & Stage 4B
+      │     ├── if (type ∉ {134, 135, 136}) ──► continue to Stage 3 → Stage 2 → Stage 4B
       │     ├── if (hop_limit != 255 || code != 0) ──► XDP_DROP [DROP_NDP_INVALID]
       │     ├── if (type == 134 /*RA*/ && (l4_len<16 || out_of_bounds || src∉fe80::/10)) ──► XDP_DROP [DROP_NDP_INVALID]
       │     ├── if (type ∈ {135,136} && (l4_len<24 || out_of_bounds || (type==136 && src==::))) ──► XDP_DROP [DROP_NDP_INVALID]
@@ -106,13 +107,69 @@ Loopback and IPv4-mapped tests cover both endpoints. Non-NDP ICMPv6 destination 
 └── l4_hdr = data + l4_offset, now = bpf_ktime_get_coarse_ns()
 ```
 
-## Stages 2–3 · Bans and protocols
+## Stage 3 · Protocol and transport bounds
 
 [prog.c](../src/xdp/prog.c) · [prefilter.h](../src/xdp/utils/prefilter.h) · [types.h](../src/common/types.h) · [helpers.c](../src/xdp/utils/helpers.c)
 
-Ban deadlines are inclusive (`0` = permanent, `> 0` = monotonic ns deadline) for both `map_block*` and `map_range_drop*`. The IPv4/IPv6 prefix tries are enabled by default. `DO_STATS_ON_BLOCK_MAP` and `DO_STATS_ON_IP_RANGE_DROP_MAP` control reason counters independently of the verdict. No extension headers are traversed. Stage 2 sees IP traffic after Stage 1 validation; ARP (Stage 0) and on-link NDP (Stage 1 when `ENABLE_NDP_FILTER` is compiled) have already returned. An active ban takes precedence over a matching IPv4/IPv6 prefix.
+Check the protocol and read transport ports once, even with junk filtering disabled. No extension headers are traversed.
 
 ```text
+[Stage 3] L4 allowlist
+└── if (protocol != TCP && protocol != UDP && protocol != ICMP && protocol != ICMPV6)
+      └── XDP_DROP [DROP_L3_PROTO]
+[TCP] save ports and pure SYN marker after validation
+└── if (l4_len<20 || tcph+1>data_end || doff<5 || doff*4>l4_len || tcph+doff*4>data_end)
+      └── XDP_DROP [DROP_TCP_MALFORMED]
+[UDP] save ports after validation
+└── if (l4_len<8 || udph+1>data_end || ntohs(udph->len)<8 || ntohs(udph->len)>l4_len)
+      └── XDP_DROP [DROP_UDP_MALFORMED]
+```
+
+## Fast Path A · Outbound sockets
+
+[prog.c](../src/xdp/prog.c) · [outbound.h](../src/xdp/utils/outbound.h)
+
+```text
+[Fast Path A] #ifdef ENABLE_OUTBOUND_BYPASS
+├── is_local_outbound_flow()
+│     ├── zero port / IPv6 UDP zero checksum / SYN without ACK, conflicting flags or AE+ECE → NONE
+│     └── lookup_outbound_sk4/6() → lookup_outbound_sk()
+│           ├── compatibility UDP service port → NONE
+│           ├── TCP except SYN+ACK / RST+ACK → require owner before socket lookup
+│           ├── no socket → NO_SOCK
+│           ├── UDP → see B for TX grants
+│           ├── SYN_SENT → SYN+ACK ? TCP_NEW : TCP
+│           └── other TCP → require owner + sockops_netns()
+│                 ├── SYN+ACK → ESTABLISHED ? TCP_SYN_ACK_ESTABLISHED : NONE
+│                 └── ESTABLISHED / FIN_WAIT1/2 / CLOSE_WAIT / CLOSING / LAST_ACK / TIME_WAIT → TCP
+├── TCP_SYN_ACK_ESTABLISHED → XDP_PASS [ALLOW_OUTBOUND]
+└── TCP / TCP_NEW / UDP → optional shield refresh and sampled log → XDP_PASS [ALLOW_OUTBOUND]
+```
+
+## Fast Path B · Unconnected UDP
+
+[prog.c](../src/xdp/prog.c) · [outbound.h](../src/xdp/utils/outbound.h) · [stage7.h](../src/xdp/utils/stage7.h)
+
+Compatibility mode excludes UDP service ports on RX and TX. Identity mode binds the exact grant to the socket cookie and excludes shared reuseport groups. Both modes include the local IP in the key. Only A can refresh the outbound IP shield (default 300 s). B logs `0 [unconn]` regardless of the TX grant lifetime.
+
+```text
+[TX] xdpfw_udp_tx() → record eligible peers (TTL 30 s, lazy refresh at half TTL)
+[RX] bpf_sk_lookup_udp()
+├── identity mode → require live TX grant for this socket
+├── ESTABLISHED → UDP (A)
+└── CLOSE → require live TX grant → UDP_UNCONN (B)
+
+[Fast Path B] if (outbound_match == OUTBOUND_MATCH_UDP_UNCONN) ──► handle_outbound_udp_unconn()
+├── (#ifdef ENABLE_OUTBOUND_UDP_UNCONN_FLOW_RL) update_flow[6]_stats()
+│     └── if (rl_exceeds configured cap, default off) ──► XDP_DROP [DROP_UDP_UNCONN_SOFT]
+└── (optional log, FILTER_LOG_FLAG_OUTBOUND_UNCONN) ──► XDP_PASS [ALLOW_OUTBOUND_UNCONN]
+```
+## Stage 2 · Inbound bans
+
+Ban deadlines are inclusive (`0` = permanent, `> 0` = monotonic ns deadline) for both `map_block*` and `map_range_drop*`. The IPv4/IPv6 prefix tries are enabled by default. `DO_STATS_ON_BLOCK_MAP` and `DO_STATS_ON_IP_RANGE_DROP_MAP` control reason counters independently of the verdict. Verified replies have already returned. An active source ban takes precedence over a matching prefix.
+
+```text
+[ENABLE_FILTERS] pack ports, protocol, has_l4_ports and sock_state → barrier_var(l4_meta)
 [Stage 2] prefilter_block_map(stats, iph, &src_ip6, now)
 ├── lookup map_block (IPv4) / map_block6 (IPv6)
 │     └── if (blocked && (*blocked == 0 || now <= *blocked))
@@ -121,10 +178,6 @@ Ban deadlines are inclusive (`0` = permanent, `> 0` = monotonic ns deadline) for
 │     └── if (iph ? check_ip_range_drop(iph->saddr, now) : check_ip6_range_drop(src_ip6, now))
 │           └── count DROP_IP_RANGE──► XDP_DROP
 └── XDP_CONTINUE
-
-[Stage 3] L4 allowlist
-└── if (protocol != TCP && protocol != UDP && protocol != ICMP && protocol != ICMPV6)
-      └── XDP_DROP [DROP_L3_PROTO]
 ```
 
 ## Stage 4A · ICMPv4
@@ -184,12 +237,10 @@ On-link NDP (`134`/`135`/`136`) already returned in Stage 1 when `ENABLE_NDP_FIL
 
 [prog.c](../src/xdp/prog.c) · [prefilter.h](../src/xdp/utils/prefilter.h) · [port_policy.h](../src/common/port_policy.h) · [tcp_policy.h](../src/common/tcp_policy.h)
 
-After bounds checking, Stages 5A–5C are gated by `ENABLE_TCP_JUNK_FILTER`: junk-destination checks skip packets with `ACK=1` (as well as popular and exempt ports); SYN cannot be combined with FIN/RST/URG; `TCP_SYNACK_REFLECTION` rejects `SYN+ACK` on privileged ports `< 1024` except 53 (with outbound bypass enabled, remaining `SYN+ACK`s are validated against kernel sockets in Fast Path A, while `AE=1 && ECE=1` drops early here); and SYNs without ACK cannot carry CWR without ECE. Only branches that call `junk_block_src()` attempt a ban, ignoring inbound shields while respecting active outbound shields.
+After bounds checking, Stages 5A–5C are gated by `ENABLE_TCP_JUNK_FILTER`: junk-destination checks skip packets with `ACK=1` (as well as popular and exempt ports); SYN cannot be combined with FIN/RST/URG; `TCP_SYNACK_REFLECTION` rejects `SYN+ACK` on privileged ports `< 1024` except 53; and SYNs without ACK cannot carry CWR without ECE. Only branches that call `junk_block_src()` attempt a ban, ignoring inbound shields while respecting active outbound shields.
 
 ```text
 [Stage 5A: TCP Step 0–1] if (protocol == IPPROTO_TCP)
-├── if (l4_len<20 || tcph+1>data_end || doff<5 || doff*4>l4_len || tcph+doff*4>data_end)
-│     └── XDP_DROP [DROP_TCP_MALFORMED]
 └── #ifdef ENABLE_TCP_JUNK_FILTER ──► prefilter_tcp_junk()
       ├── if (iph && iph->ihl != 5) ──► XDP_DROP [DROP_TCP_MALFORMED]
       ├── reason = transport_drop_reason(iph, iph6, sport, dport, IPPROTO_TCP)
@@ -232,7 +283,7 @@ A pure SYN (SYN without ACK/RST/FIN) must carry TCP options including an MSS opt
 
 [prog.c](../src/xdp/prog.c) · [prefilter.h](../src/xdp/utils/prefilter.h) · [tcp_policy.h](../src/common/tcp_policy.h)
 
-This stage drops three illegal TCP flag combinations: NULL scans (all six classic flags cleared), stealth scans (FIN/PSH/URG without SYN/ACK/RST), and terminal flag conflicts (RST with FIN or URG, FIN with URG, or URG with a zero urgent pointer). Even when junk filtering is disabled, this stage still records ports and the pure-SYN marker for downstream stages.
+This stage drops three illegal TCP flag combinations: NULL scans (all six classic flags cleared), stealth scans (FIN/PSH/URG without SYN/ACK/RST), and terminal flag conflicts (RST with FIN or URG, FIN with URG, or URG with a zero urgent pointer).
 
 ```text
 [Stage 5C: TCP Step 3–5]
@@ -242,7 +293,9 @@ This stage drops three illegal TCP flag combinations: NULL scans (all six classi
 │     └── junk_block_src() ──► XDP_DROP [DROP_TCP_STEALTH]
 ├── if (TCP_TERMINAL_CONFLICT(tcph) || (tcph->urg && tcph->urg_ptr == 0))
 │     └── junk_block_src() ──► XDP_DROP [DROP_TCP_BAD_FLAGS]
-└── XDP_CONTINUE ──► prog.c set src_port / dst_port / has_l4_ports=1 / handshake_proto=(pure_SYN?TCP:0)
+└── XDP_CONTINUE
+[prog.c] ENABLE_OUTBOUND_BYPASS && ENABLE_TCP_JUNK_FILTER
+└── remaining SYN+ACK → XDP_DROP [TCP_SYNACK_NEEDS_SOCKET ? DROP_TCP_BAD_CWR : DROP_TCP_SYNACK_REF]
 ```
 
 ## Stage 6A · UDP length and ports
@@ -253,8 +306,6 @@ The UDP header length may be smaller than the IP L4 length; amplification source
 
 ```text
 [Stage 6A: UDP] else if (protocol == IPPROTO_UDP)
-├── if (l4_len<8 || udph+1>data_end || ntohs(udph->len)<8 || ntohs(udph->len)>l4_len)
-│     └── XDP_DROP [DROP_UDP_MALFORMED]
 └── #ifdef ENABLE_UDP_JUNK_FILTER ──► prefilter_udp_junk()
       ├── if (iph && iph->ihl != 5) ──► XDP_DROP [DROP_UDP_MALFORMED]
       ├── is_bcast_dhcp = (iph && is_bcast_dhcp_reply(iph->daddr, sport, dport))
@@ -296,58 +347,7 @@ Checks here use the UDP payload length: QUIC long headers must expose at least t
 │     │     └── XDP_DROP [DROP_UDP_WG_INVALID]
 │     └── if (w[0] == 1) ──► *handshake_proto = IPPROTO_UDP
 │
-└── XDP_CONTINUE ──► prog.c set src_port / dst_port / has_l4_ports=1
-```
-
-## Fast Path A · Outbound sockets
-
-[prog.c](../src/xdp/prog.c) · [outbound.h](../src/xdp/utils/outbound.h)
-
-After Stages 4–6 converge (TCP, UDP, ICMP, and ICMPv6), `ENABLE_FILTERS` packs `l4_meta` (ICMP/ICMPv6 carry zero ports and `has_l4_ports=0`; omitted when `ENABLE_FILTERS` is disabled) and unpacks the Stage 7 working scalars before Fast Path A. Look up the current network namespace and release socket references after classification data is read. With TCP junk filtering, SYN+ACK carrying CWR or AE requires a socket. Only this gated ESTABLISHED retransmit returns before shield and log handling. Normal touches create a 300 s grant or renew below half life, then check for a concurrent ban after a write.
-
-```text
-[Stage 7 common entry] (#ifdef ENABLE_FILTERS: TCP / UDP / ICMP / ICMPv6 converge)
-└── (#if ENABLE_ALLOW_CACHE || ENABLE_OUTBOUND_BYPASS: barrier_var(tcph/udph))
-    ──► pack l4_meta ──► barrier_var(l4_meta) ──► unpack ports / proto / handshake_proto / has_l4_ports
-
-[Fast Path A] (#ifdef ENABLE_OUTBOUND_BYPASS)
-├── outbound_match = is_local_outbound_flow()
-│     ├── TCP: pure SYN or (!SYNACK && is_service_port(1, v6, dport)) ──► NONE (0 socket lookups)
-│     ├── UDP: is_service_port(0, v6, dport) ──► NONE (0 socket lookups)
-│     └── lookup_outbound_sk4/6() ──► lookup_outbound_sk():
-│           ├── !sk ──► OUTBOUND_MATCH_NO_SOCK (reused in Stage 7.5B via l4_meta)
-│           ├── UDP: ESTABLISHED ──► MATCH_UDP, CLOSE ──► caller checks TX peer ──► MATCH_UDP_UNCONN / UDP_UNCONN_MISS
-│           └── TCP: SYN_SENT ──► SYNACK ? TCP_NEW : MATCH_TCP, ESTABLISHED+SYNACK ──► TCP_SYN_ACK_ESTABLISHED,
-│                    ESTABLISHED/FIN_WAIT*/CLOSE_WAIT/CLOSING/LAST_ACK/TIME_WAIT ──► MATCH_TCP, else NONE
-│
-├── if (outbound_match == OUTBOUND_MATCH_TCP_SYN_ACK_ESTABLISHED)
-│     └── XDP_PASS [ALLOW_OUTBOUND]
-├── if (ENABLE_TCP_JUNK_FILTER && tcph && tcph->syn && tcph->ack && outbound_match != OUTBOUND_MATCH_TCP_NEW)
-│     └── XDP_DROP [DROP_TCP_BAD_CWR / DROP_TCP_SYNACK_REF]
-│
-└── if (outbound_match && outbound_match != OUTBOUND_MATCH_UDP_UNCONN &&
-        outbound_match != OUTBOUND_MATCH_UDP_UNCONN_MISS && outbound_match != OUTBOUND_MATCH_NO_SOCK)
-      ├── outbound_allow_ip_touch()
-      ├── if (should_log_outbound_flow()) ──► log_filter_msg(..., OUTBOUND_BYPASS_LOG_ID, 0, 0)
-      └── XDP_PASS [ALLOW_OUTBOUND]
-```
-
-## Fast Path B · Unconnected UDP
-
-[prog.c](../src/xdp/prog.c) · [outbound.h](../src/xdp/utils/outbound.h) · [stage7.h](../src/xdp/utils/stage7.h)
-
-`ENABLE_OUTBOUND_UDP_UNCONN` records exact 4-tuples for unconnected outbound UDP via `cgroup_skb/egress` (`xdpfw_udp_tx`, excluding `map_service_ports[gen & 1]` with lazy half-TTL refresh). XDP RX skips open UDP service ports via `map_service_ports[gen & 1]` and queries UDP sockets across all other ports: a `BPF_TCP_CLOSE` hit with `map_udp_egress_active == 1` and a live `map_outbound_udp_peer` entry enters `handle_outbound_udp_unconn()`, which optionally applies a drop-only per-flow soft cap reusing `map_flow_stats*` (`DROP_UDP_UNCONN_SOFT`) and never grants an IP shield. Misses continue through normal inbound processing. Stage 7.5B reuses available socket results from `l4_meta`.
-
-```text
-[TX: cgroup_skb/egress] xdpfw_udp_tx()
-├── if (!sk || sk->state != BPF_TCP_CLOSE) ──► return 1
-├── parse IPv4/IPv6 UDP ──► if (svc_port[gen&1][fam][lport]) ──► return 1
-└── upsert map_outbound_udp_peer (TTL=30s, half-TTL lazy refresh) ──► return 1
-
-[Fast Path B] if (outbound_match == OUTBOUND_MATCH_UDP_UNCONN) ──► handle_outbound_udp_unconn()
-├── (#ifdef ENABLE_OUTBOUND_UDP_UNCONN_FLOW_RL) update_flow[6]_stats()
-│     └── if (rl_exceeds > 10k PPS / 100 Mbps) ──► XDP_DROP [DROP_UDP_UNCONN_SOFT]
-└── (optional log, FILTER_LOG_FLAG_OUTBOUND_UNCONN) ──► XDP_PASS [ALLOW_OUTBOUND_UNCONN]
+└── XDP_CONTINUE
 ```
 
 ## Fast Path C · Rates and cache
@@ -358,6 +358,8 @@ Flow rates are keyed by source IP, both ports, and protocol, while cache keys al
 
 ```text
 [Fast Path C]
+├── ENABLE_ALLOW_CACHE || ENABLE_OUTBOUND_BYPASS → barrier_var(tcph/udph)
+├── l4_meta |= handshake_proto << 40 → barrier_var(l4_meta) → unpack
 ├── update map_ip_stats/map_ip6_stats + map_flow_stats/map_flow6_stats
 └── #ifdef ENABLE_ALLOW_CACHE
       ├── if (cache_flow_over_limit(flow_pps, flow_bps)) ──► allow_over_rate = 1
@@ -404,12 +406,12 @@ On the ordinary path, `RULE_IS_EXPLICIT_SRC_ALLOW(&rule)` is saved for Stage 7.5
 
 [prog.c](../src/xdp/prog.c) · [stage7.h](../src/xdp/utils/stage7.h)
 
-A positive `block_time` requests a source ban: non-blockable sources always skip the write, trusted sources skip it unless the matching DROP explicitly specifies a source in this family, and an outbound shield suppresses only the ban while still dropping the packet. If port-scan escalation triggers, it returns before rule logging and per-rule counters; otherwise hits are counted by active bank and `config_idx`. When logging is enabled, new or extended bans log immediately, already-sufficient bans stay silent, and other outcomes use per-rule 1-second sampling with a separate failure slot.
+A positive `block_time` requests a source ban: non-blockable sources always skip the write, trusted sources skip it unless the matching DROP explicitly specifies a source in this family, and an eligible outbound shield suppresses only the ban while still dropping the packet. If port-scan escalation triggers, it returns before rule logging and per-rule counters; otherwise hits are counted by active bank and `config_idx`. When logging is enabled, new or extended bans log immediately, already-sufficient bans stay silent, and other outcomes use per-rule 1-second sampling with a separate failure slot.
 
 ```text
 [Stage 7.4] if (rule.matched && !rule.action) ──► handle_filter_drop()
 ├── if (rule->block_time > 0)
-│     ├── if (has_l4_ports && !is_pure_syn && !is_service_port(...) && !allow_over_rate && has_outbound_ip_shield())
+│     ├── if (has_l4_ports && !is_pure_syn && !is_service_port_bank(...) && !allow_over_rate && has_outbound_ip_shield())
 │     │     └── shielded = 1
 │     └── else ──► if blockable && (has_src_ip || !trusted): ban_source4/6(..., BAN_REVOKE_ON_FAILURE)
 ├── else if (!has_src_ip && !has_rl && has_l4_ports)
@@ -457,6 +459,8 @@ An explicit source ALLOW attempts to refund pending empty-close points, retires 
 
 Only an `ESTABLISHED` TCP ACK without SYN/RST/FIN returns immediately in `NORMAL` mode here. A pure SYN to a `LISTEN` socket is classified as `LISTEN_SYN`; a non-FIN ACK without SYN/RST can validate a SYN cookie on IPv4 (IHL 5) or IPv6; and remaining non-SYN/RST ACKs on `LISTEN` sockets (including FIN+ACKs, which cannot validate a cookie) compete alongside socketless packets for the global orphan ACK budget (admitting packet 100 and rejecting packet 101 per window). Socketless pure SYNs remain eligible for closed-port PASS, closed-port scan tracking applies across all ports, half-SYN scoring requires a positive rule TTL within cache caps plus active `sock_ops` refunds, and other matched non-`LISTEN` states continue in `PASS_ONLY` mode.
 
+Bits 49–50 of `l4_meta` carry the earlier result. Unknown (0) requires a lookup, no socket (1) skips it, and UDP without a grant (2) already found a socket. A missing TCP owner (3) still requires the inbound lookup.
+
 ```text
 [Stage 7.5B: check_allow_guards()] if (has_l4_ports)
 ├── if (tcph)
@@ -474,7 +478,7 @@ Only an `ESTABLISHED` TCP ACK without SYN/RST/FIN returns immediately in `NORMAL
 │     ├── if (abuse_drop(..., weight=+2, is_syn=0, shield_mode=1)) ──► XDP_DROP [DROP_ABUSE_STRIKE / DROP_ABUSE_STRIKE_FAILED]
 │     └── XDP_DROP [DROP_TCP_NO_SOCK]
 │
-└── if (inbound_state == INBOUND_TCP_LISTEN_SYN && eligible_allow_ttl && sockops_refund_active())
+└── if (inbound_state == INBOUND_TCP_LISTEN_SYN && eligible_allow_ttl && sockops_netns())
       └── if (abuse_drop(..., weight=+2, is_syn=1, shield_mode=0)) ──► XDP_DROP [DROP_ABUSE_STRIKE / DROP_ABUSE_STRIKE_FAILED]
 ```
 
@@ -589,17 +593,21 @@ With `ENABLE_SOCKOPS` and attachment, passive establishment requests close notif
 
 ```text
 [sock_ops] xdpfw_sockops(skops)
-├── accept PASSIVE_ESTABLISHED_CB (HALF_SYN || EMPTY_CONN), ACTIVE_ESTABLISHED_CB (OUTBOUND_SHIELD),
-│   or STATE_CB(CLOSE, EMPTY_CONN); else return 1
+├── PASSIVE_ESTABLISHED_CB / ACTIVE_ESTABLISHED_CB (BYPASS) / STATE_CB(CLOSE, EMPTY_CONN || BYPASS)
+├── require sockops_netns() == bpf_get_netns_cookie(skops) != 0
 ├── AF_INET / ::ffff:a.b.c.d → shared IPv4 path, native AF_INET6 (#ifdef ENABLE_IPV6) → IPv6 path
-├── if (is_non_blockable_src4/6(remote_ip)) ──► return 1
-└── dispatch ──► sockops_handle_peer(skops, is_v6, key, event)
+└── sockops_handle_peer(skops, is_v6, key, event)
+      ├── ENABLE_OUTBOUND_BYPASS → track_tcp_open()
+      │     ├── passive → delete stale owner
+      │     ├── active → store cookie, request STATE_CB, remove on callback setup failure
+      │     └── close with owner → delete only on matching cookie, then return
+      ├── non-blockable source → return
       ├── if (SOCKOPS_EVENT_PASSIVE_ESTAB)
-      │     ├── (#ifdef ENABLE_ABUSE_EMPTY_CONN) bpf_sock_ops_cb_flags_set(..., BPF_SOCK_OPS_STATE_CB_FLAG)
+      │     ├── (#ifdef ENABLE_ABUSE_EMPTY_CONN) mark passive socket → bpf_sock_ops_cb_flags_set(..., BPF_SOCK_OPS_STATE_CB_FLAG)
       │     └── (#ifdef ENABLE_ABUSE_HALF_SYN) abuse_refund_syn_impl()
       ├── else if (SOCKOPS_EVENT_ACTIVE_ESTAB) (#ifdef ENABLE_OUTBOUND_ALLOW_IP_SHIELD)
       │     └── touch_outbound_shield()
-      └── else if (SOCKOPS_EVENT_CLOSE) (#ifdef ENABLE_ABUSE_EMPTY_CONN)
+      └── else if (SOCKOPS_EVENT_CLOSE) (ENABLE_ABUSE_EMPTY_CONN && passive marker)
             └── abuse_empty_conn_impl(..., sockops_had_real_exchange(skops))
                   ├── if (bytes_received > 0 && (MAX_ACKED == 0 || bytes_acked > MAX_ACKED /*16*/))
                   │     └── abuse_refund_empty(..., 2) ──► return

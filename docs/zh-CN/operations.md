@@ -8,7 +8,7 @@
 
 ### 主机预检（`make check-host`）
 
-在目标 VPS 上用与构建相同的 `BPF_CPU` 参数执行 `make check-host`，它会自动检查内核版本、NAT/DNAT 冲突、`/sys/fs/bpf`（`bpffs`）、`/sys/fs/cgroup`（启用 `ENABLE_SOCKOPS` 或 `ENABLE_OUTBOUND_UDP_UNCONN` 时的 `cgroup2fs`）、`preserve_blocks = 2` 时的时钟同步服务（`systemd-time-wait-sync.service` / `chrony-wait.service`）以及 `bpftool` helper 支持情况。阻断性不匹配会返回非零退出码。
+在目标 VPS 上用与构建相同的 `BPF_CPU` 和 `UDP_SOCKET_ID` 参数执行 `make check-host`，它会自动检查内核版本、NAT/DNAT 冲突、`/sys/fs/bpf`（`bpffs`）、`/sys/fs/cgroup`（启用 `ENABLE_SOCKOPS` 或 `ENABLE_OUTBOUND_UDP_UNCONN` 时的 `cgroup2fs`）、`preserve_blocks = 2` 时的时钟同步服务（`systemd-time-wait-sync.service` / `chrony-wait.service`）以及 `bpftool` helper 支持情况。阻断性不匹配会返回非零退出码。
 
 #### Makefile 预检控制变量
 
@@ -39,7 +39,7 @@
 | 现象 / 场景 | 根因 | 建议调整方式 |
 |---|---|---|
 | **UDP 443 / 51820 代理/VPN 被封**（443 非 QUIC，或 51820 跑 AmneziaWG/其他 UDP） | Stage 6 `ENABLE_QUIC_PREFILTER` / `ENABLE_WG_PREFILTER` 早于 Stage 7 白名单执行，可将不合规 UDP 按 `+3` 畸形计分（`QUIC_INVALID` / `WG_INVALID`） | 在 `src/common/config.h` 中注释 `ENABLE_QUIC_PREFILTER` / `ENABLE_WG_PREFILTER` 或修改 `QUIC_UDP_PORTS` / `WG_UDP_PORTS` 后重编 |
-| **1G 口高速出站 QUIC / 代理 UDP 下载回包锯齿卡顿** | 未连接出站 UDP（`[unconn]`）回程流量触发可选单流软限速（默认 `10k PPS / 100 Mbps`，`UDP_UNCONN_SOFT`，只丢不封） | 在 `src/common/config.h` 调高 `OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS` / `OUTBOUND_UDP_UNCONN_MAX_FLOW_BPS`（或全设 `0` 关闭软上限）后重编 |
+| **1G 口高速出站 QUIC / 代理 UDP 下载回包锯齿卡顿** | 未连接出站 UDP（`[unconn]`）回程流量触发可选单流软限速（默认关闭，`UDP_UNCONN_SOFT`，只丢不封） | 在 `src/common/config.h` 调高 `OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS` / `OUTBOUND_UDP_UNCONN_MAX_FLOW_BPS`（或全设 `0` 关闭软上限）后重编 |
 | **入站高速流量无法命中缓存** | 超过 `ALLOW_CACHE_MAX_*` 触发重扫。此处仅单 IP 超限且无显式源豁免时吊销入站信任。 | 启用的缓存阈值须严格低于对应速率 DROP 阈值，或设 `allow_time = 0`。缓存使用 `>`，规则使用 `>=`。 |
 | **转发端口（DNAT、Docker 网桥、TPROXY）** | XDP 看到转换前的地址，可能查不到宿主机监听。Stage 5 可在规则之前拒绝 SYN+ACK。 | 优先使用主机网络。转发时同时检查 `ENABLE_TCP_INBOUND_SOCK_CHECK` 和 `PORT_SCAN_STRIKES`。仅对齐出站端口范围不能提供宿主机 socket 状态。 |
 | **大包 UDP / 隧道传输极卡，小包正常** | Stage 1 丢弃 IPv4 分片与 IPv6 基本头直连的分片头（`L3_FRAG`），或末尾规则拦截了 PMTUD ICMP | 在末尾 DROP 前放行 PMTUD（IPv4 `type 3 code 4` / IPv6 `type 2`），并将隧道 MTU 调小（如 `1280`–`1400`） |
@@ -58,7 +58,10 @@
 `make install` 会保留已存在的 `/etc/systemd/system/xdpfw.service` 和 `/etc/logrotate.d/xdpfw`，若与仓库 [`other/xdpfw.service`](../../other/xdpfw.service) 或 [`other/xdpfw.logrotate`](../../other/xdpfw.logrotate) 不一致会打印 `[WARNING]`（可传 `sudo make install FORCE_UNIT=1` 显式覆盖 unit）。更新 unit 后请在重启服务前执行 `systemctl daemon-reload`。
 
 * **崩溃兜底**：unit 使用 `RuntimeDirectory=xdpfw` 与 `ExecStopPost=/usr/bin/xdpfw --cleanup-service`，仅在异常崩溃或卸载不完整时校验程序及其私有统计 map（`stats_id`）后再经 libxdp 精确清理。
-* **`sock_ops` 链接固定**：挂载成功后 `xdpfw_sockops` 固定在 `/sys/fs/bpf/xdpfw/sockops_link_<stats_map_id>`（不受 `pin_maps` 控制）。启动后可通过 `systemctl status xdpfw` 检查是否存在 `sock_ops disabled`，并通过 `journalctl -u xdpfw -b` 排查启动告警：当链接不可用时，被动握手退分、空连断连计分与主动 TCP 护盾预热均会停用（XDP 半连接计分也会因缺少退分回调而暂停，但符合条件的出站回包仍可在 XDP 侧刷新护盾）。在 `verbose >= 1` 时，启动日志还会输出 `Loader build` 与运行时 `sock_ops` 状态（`active`、`unavailable` 或 `not-built`）；各网卡实际挂载模式请查看逐接口日志（加载器构建参数本身不能单独证明已安装的 BPF 对象与其一致）。
+* **钩子启动顺序** — 加载器在挂载首个 XDP 接口前准备共享 Map 并挂载可用的 cgroup 钩子。通过 `journalctl -u xdpfw -b` 查看 `sock_ops` 和 `udp_egress`。缺少 `sock_ops` 时，TCP 首包仍可命中 `SYN_SENT`，但已建立连接的旁路、半连接计分与退分、断连计分和主动护盾预热均失效。UDP 钩子未能全套挂载时，依赖授权的回包走入站策略。
+* **对端恢复** — 随附 unit 设置 `FileDescriptorStoreMax=2` 和 `FileDescriptorStorePreserve=yes`。在支持的 systemd 版本上，显式 stop 后只要 unit 仍加载，Map 就可能继续占用内存。FDSTORE 保存 TCP 和身份模式 UDP 对端表，独立于 `preserve_blocks`。校验通过且兼容的 Map 直接复用，替换时删除与交存是两次独立通知。
+  * **TCP** — 启动时通过双栈 `SOCK_DIAG` 复核已建立及关闭中连接的四元组与 cookie，排除 `TIME_WAIT`。冷启动、系统重启或记录缺失时，无法仅凭 socket 状态恢复方向。
+  * **UDP** — 缺少追踪存储的旧 socket 可续期四元组与 cookie 均匹配的有效授权。空闲到期时间达到本次启用界限（单调时钟整秒加一）时，后续 TX 也可恢复授权。若过期后 RX 先到，则清除此机会。更早过期、记录淘汰或 cookie 变化时无法恢复。
 * **启动通知与重试**：unit 使用 `Type=notify`（等待 `READY=1`），异常退出及退出码 `75`（等待地址/网卡就绪）均按 `RestartSec=5s` 重试（120 秒内最多 15 次），并设 `OOMScoreAdjust=-500` 与 `TimeoutStopSec=30s`。请在启动日志中逐一核对目标网卡和实际挂载模式。`strict_attach` 要求全部目标网卡挂载成功，仍允许从原生模式回退到通用模式。
 * **日志与轮转**：unit 默认 `StandardOutput=null`、`StandardError=journal`（若想用 `journalctl -u xdpfw` 查看事件与 `[STATS]`，请改为 `StandardOutput=journal` 并设 `log_file = "";`）。自带的 [`other/xdpfw.logrotate`](../../other/xdpfw.logrotate) 仅轮转 `/var/log/xdpfw.log` 并默认使用 `create 0640 root root`，由 daemon 自动检测 inode 变化并重开日志文件（仅在重定向 stdout 写日志时才需要 `copytruncate`）。若启用了 `stats_rollup_interval`，`/var/lib/xdpfw-state/<instance>/stats.log` 每次刷盘按 `O_APPEND` 打开后立即关闭，可按需独立归档或轮转。
 
@@ -73,7 +76,7 @@
 
 ### 控制面安全与崩溃自愈设计
 
-* **基于 `INVOCATION_ID` + `stats_id` 的精准实例归属**：挂载 XDP **前**即在 root 独占的 `/run/xdpfw/$INVOCATION_ID` 记录本次独有的 `stats_id`、全部 pinned map ID 与解析后的目标网卡索引（挂载完成后再以实际挂载索引刷新）。即使进程被 `SIGKILL`/OOM 强杀，`ExecStopPost=/usr/bin/xdpfw --cleanup-service` 也会通过 `bpf_obj_get_info_by_fd()` 精确比对内核对象 ID，**只清理属于本次崩溃实例的 XDP 程序、pinned map、`sockops_link_*` 与 `udp_egress_link_*`**，绝不误拆同机其他 XDP 程序或新启动实例。
+* **基于 `INVOCATION_ID` + `stats_id` 的精准实例归属**：挂载 XDP **前**即在 root 独占的 `/run/xdpfw/$INVOCATION_ID` 记录本次独有的 `stats_id`、全部 pinned map ID 与解析后的目标网卡索引（挂载完成后再以实际挂载索引刷新）。即使进程被 `SIGKILL`/OOM 强杀，`ExecStopPost=/usr/bin/xdpfw --cleanup-service` 也会通过 `bpf_obj_get_info_by_fd()` 精确比对内核对象 ID，**只清理属于本次崩溃实例的 XDP 程序、pinned map、`sockops_link_*` 与 `udp_egress_link_*` / `udp_ingress_link_*` / `udp_create_link_*`**，绝不误拆同机其他 XDP 程序或新启动实例。
 * **CLI 先撤后发 `map_policy`、ABI 校验与两阶段原子落盘**：`pin_maps_for_cli()` 正向发布时**最后** pin `map_policy`、反向清理时**最先**撤下 `map_policy`，杜绝 CLI 读到“新 selector 配旧表”；CLI 打开所有 pinned map 时均校验 `type / key_size / value_size`（并对 `map_filters`、`map_policy`、`map_filter_stats` 与 `map_trusted_ip*` 额外校验 `max_entries`）防止跨版本写坏内核态；所有写入进程共享 `/run/xdpfw.lock` 全局文件锁，CLI `--save` 先将同目录 `mkstemp` 临时文件写完（`fchown`/`fchmod` 保留属主与权限）并 `fsync`，确认磁盘可写后再更新在线 pinned map，最后原子 `rename`（保留符号链接）并 `fsync` 目录。暂存失败不会改变在线表；发布后若重命名失败，CLI 会尝试恢复更新前的实际在线策略（若写入意外中断，下一次成功发布会重新同步受信源）；重命名成功后若目录同步失败，新配置仍在，但无法保证断电后保留。
 * **封禁快照的双时钟换算（`CLOCK_MONOTONIC` ↔ `CLOCK_REALTIME`）**：内核态过期时间使用单调时钟（免疫 NTP 时间跳变）；落盘快照时在文件首行写入单个 `# xdpfw-blocks-v2 <boot_id> <mono> <wall>` 锚点头，每条记录仍保存原始 `CLOCK_MONOTONIC` 截止时间，跨重启恢复时按 `CLOCK_REALTIME` 流逝时间重算期限（若检测到时钟回拨或期限早于锚点则自动跳过可疑临时封禁并告警，永久封禁不受影响）。
 
@@ -102,7 +105,7 @@
 
 | 手动封禁 / 解封作用范围（IPv6 默认 `ENABLE_IPV6_PREFIX64_TRACKING`） | 涉及对象 |
 |---|---|
-| **指定 `/128` 精确处理** | IPv6 实际封禁、IP 护盾、UDP 准入、未连接 UDP 确认历史 |
+| **指定 `/128` 精确处理** | IPv6 实际封禁、IP 护盾、UDP 准入、UDP 对端键（两端地址） |
 | **默认整个 `/64` 前缀清理** | 异常积分与阶梯历史（`map_abuse6`）、端口扫描历史（`map_port_scan6`） |
 | **不主动重置** | 握手限速计数（`map_syn_rl*`）、ICMP 限速计数（`map_icmp_rl*`） |
 
@@ -162,7 +165,7 @@ sudo xdpfw-del -m 2 -v -d 2001:db8::5
 
 ### IPv4/IPv6 源网段拦截（模式 1）
 
-默认通过 `src/common/config.h` 中的 `#define ENABLE_IP_RANGE_DROP` 开启。Stage 2 会在白名单、缓存、护盾和出站豁免**之前**检查 `map_range_drop` / `map_range_drop6`——**切勿加入你的管理 IP 或 `0.0.0.0/0`、`::/0`**。由于 Stage 7 `DROP` 规则管不到本机主动出站的回包，且 `map_block` 在泛洪冲刷下可能发生 LRU 淘汰，高价值或需要强制阻断的永久单 IP 拉黑推荐使用模式 1 写入 `/32` 或 `/128`（非 LRU 树）。
+默认开启 `ENABLE_IP_RANGE_DROP`。Stage 2 在出站回包识别之后、入站缓存与规则之前检查 `map_range_drop` / `map_range_drop6`。模式 1 永久 `/32` 或 `/128` 不受 LRU 淘汰影响，但无法覆盖出站旁路。**切勿加入管理 IP 或 `0.0.0.0/0`、`::/0`。**
 
 ```bash
 sudo xdpfw-add -m 1 -d 203.0.113.0/24 -s

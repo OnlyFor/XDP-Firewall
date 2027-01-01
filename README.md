@@ -24,7 +24,7 @@ XDP Firewall filters incoming Ethernet traffic on Linux hosts at the earliest po
 Choose optional features in [`src/common/config.h`](./src/common/config.h) before compilation; runtime settings live in `/etc/xdpfw/xdpfw.conf`.
 
 * **XDP Multi-Stage Pipeline (Stage 0–7)** — Filters ARP/NDP, bogons, LAND attacks, IP fragments, active bans, junk/amplification ports, malformed TCP SYNs, UDP 443 QUIC headers, and UDP 51820 WireGuard headers before rule evaluation.
-* **Outbound Bypass & 5-Tuple Allow Cache** — Fast-paths replies for host-initiated TCP/UDP sockets and cached inbound TCP/UDP flows without conntrack.
+* **Outbound Bypass & 5-Tuple Allow Cache** — Identifies TCP/UDP replies using local sockets and peer state before inbound policy. Caches eligible inbound flows without conntrack.
 * **Automatic Abuse & Port-Scan Defenses** — Combines `PORT_SCAN` (cross-protocol TCP/UDP) and hot-reloadable `abuse_profile` (`relaxed` / `balanced` / `strict`) with `sock_ops` half-SYN refund, empty or short-reply close scoring, and outbound shield warm-up.
 * **Dynamic Rules & Static CIDR Denies** — First-match-wins IPv4/IPv6 rules with per-IP and per-flow PPS/BPS limits, atomic rule bank switching, and optional Stage 2 IPv4/IPv6 CIDR tries (`ENABLE_IP_RANGE_DROP`).
 * **Observability & Live CLI** — Real-time `[STATS]` with per-rule inline breakdown and RX pass/drop bytes, 256 KiB ring-buffer event logging, persistent ban snapshots (`preserve_blocks`), and pinned-map CLI tools (`xdpfw-add`, `xdpfw-del`).
@@ -41,7 +41,7 @@ The table below summarizes the default checks; actual scoring and bans depend on
 | **TCP Half-Open SYN Scans** | `nmap -sS` (SYN without completing handshake) | **Stage 5/7 + `sock_ops`** — Junk ports can request bans and closed ports feed `PORT_SCAN`; with active `sock_ops`, eligible listener SYNs can score `+2` `HALF_SYN` without caching the SYN |
 | **TCP Connect / Empty-Close Probes** | `nmap -sT`, 0-byte connect-and-close probes | **`sock_ops`** — Passive closes with `rx==0` can score `+2` (2s cooldown), escalating on a later eligible packet |
 | **TCP ACK / Window Scans & Orphan Floods** | `nmap -sA/-sW/-sM`, spoofed ACK/RST floods | **Stage 7** — Eligible orphan ACKs share a 100 PPS global budget; dropped orphans can score `+2` |
-| **TCP SYN+ACK Reflection & SYN Floods** | Reflected SYN+ACK, bad AccECN, SYN floods | **Stage 5 + Fast Path + 7** — Drops `SYN+ACK` on privileged ports (`< 1024`, except 53) or without a matching `SYN_SENT`/`ESTABLISHED` socket; global 1.5k PPS (independent of QUIC/WG's 500 PPS) + per-IP 15/40/200 PPS + SYN cookie awareness |
+| **TCP SYN+ACK Reflection & SYN Floods** | Reflected SYN+ACK, bad AccECN, SYN floods | **Fast Path A + Stages 5/7** — Rejects SYN+ACKs that fail outbound verification, with global 1.5k PPS (independent of QUIC/WG's 500 PPS) + per-IP 15/40/200 PPS + SYN cookie awareness |
 | **UDP Amplification & Junk / Protocol Probes** | DNS/NTP/SSDP/Memcached amp, UDP 443/51820 probes | **Stage 6** — `UDP_AMP_*`, `UDP_JUNK_PORTS`, QUIC v1/v2 (443) & WireGuard (51820) screens (`+3` abuse on invalid) |
 | **Cross-Protocol Port Scans** | Slow/mixed TCP + UDP port scanning | **Stage 7** — Default `PORT_SCAN` requests a ban at three eligible strikes in 600 s; TCP and UDP share the last two credited destination ports |
 | **Post-Connect Bandwidth / PPS Floods** | Established flow or single-IP flood | **Fast Path → Stage 7** — Exceeding `ALLOW_CACHE_MAX_*` evicts cache and forces a rule rescan, dropping when a rule or guard matches |
