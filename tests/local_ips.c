@@ -275,7 +275,8 @@ int bpf_map_get_next_key(int fd, const void *key, void *next)
 }
 
 #ifdef ENABLE_ABUSE_HALF_SYN
-static int fail_disable, unpins, destroys, unpin_error;
+static int fail_disable, unpins, destroys, unpin_error, gate_fd = -1;
+static const u64 test_cookie = 1;
 int bpf_link__unpin(struct bpf_link *link)
 {
     unpins++;
@@ -287,17 +288,29 @@ int bpf_link__destroy(struct bpf_link *link)
     return 0;
 }
 
+static int test_gate(void)
+{
+    int fd = open("/dev/null", O_RDONLY);
+    assert(fd >= 0);
+    int gate = enable_hook_gate(fd, &test_cookie);
+    close(fd); // Simulate libbpf unwinding a failed XDP load.
+    assert(gate >= 0 && fcntl(gate, F_GETFD) == FD_CLOEXEC);
+    return gate;
+}
+
 static void check_sockops_shutdown(void)
 {
     struct bpf_link *link = (void *)&unpins;
     assert(!detach_cgroup_link(NULL, -1, 0, "sock_ops"));
     fail_disable = 1;
-    assert(detach_cgroup_link(link, 77, 0, "sock_ops") && !unpins && destroys == 1);
-    assert(detach_cgroup_link(link, 77, 1, "sock_ops") && unpins == 1 && destroys == 2);
+    assert(detach_cgroup_link(link, test_gate(), 0, "sock_ops") && !unpins && destroys == 1);
+    assert(detach_cgroup_link(link, test_gate(), 1, "sock_ops") && unpins == 1 && destroys == 2);
     fail_disable = 0;
-    assert(!detach_cgroup_link(link, 77, 0, "sock_ops") && unpins == 2 && destroys == 3);
+    assert(!detach_cgroup_link(link, test_gate(), 0, "sock_ops") && unpins == 2 && destroys == 3);
     unpin_error = -EACCES;
-    assert(detach_cgroup_link(link, 77, 1, "sock_ops") && unpins == 3 && destroys == 4);
+    assert(detach_cgroup_link(link, test_gate(), 1, "sock_ops") && unpins == 3 && destroys == 4);
+    assert(fcntl(gate_fd, F_GETFD) == -1 && errno == EBADF);
+    gate_fd = -1;
 }
 #endif
 
@@ -306,8 +319,10 @@ int libbpf_num_possible_cpus(void) { return 2; }
 int bpf_map_update_elem(int fd, const void *key, const void *value, __u64 flags)
 {
 #ifdef ENABLE_ABUSE_HALF_SYN
-    if (fd == 77)
+    if (value == &test_cookie) { gate_fd = fd; return 0; }
+    if (fd == gate_fd && fd >= 0)
     {
+        assert(fcntl(fd, F_GETFD) == FD_CLOEXEC);
         assert(flags == BPF_ANY && !*(const u32 *)key && !*(const u32 *)value);
         if (fail_disable) errno = EIO;
         return fail_disable ? -1 : 0;

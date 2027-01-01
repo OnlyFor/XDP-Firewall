@@ -952,6 +952,14 @@ static struct bpf_object *load_early_hooks(struct bpf_object *obj, const char *p
 {
     struct bpf_object *hooks = bpf_object__open_file(path, NULL);
     if (libbpf_get_error(hooks)) return NULL;
+#ifdef ENABLE_RODATA_MY_IP
+    // sock_ops must exclude the same local addresses as XDP.
+    struct bpf_map *cfg = bpf_object__find_map_by_name(obj, ".rodata.cfg");
+    struct bpf_map *dest = bpf_object__find_map_by_name(hooks, ".rodata.cfg");
+    size_t size;
+    const void *initial = cfg ? bpf_map__initial_value(cfg, &size) : NULL;
+    if (!initial || !dest || bpf_map__set_initial_value(dest, initial, size)) goto fail;
+#endif
     struct bpf_program *p;
     bpf_object__for_each_program(p, hooks)
     {
@@ -985,12 +993,26 @@ fail:
 #endif
 
 #if defined(ENABLE_SOCKOPS) || (defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN))
+// A failed XDP load can close the main object's map FDs before rollback.
+static int enable_hook_gate(int fd, const void *value)
+{
+    if (fd < 0) return -ENOENT;
+    int gate = fcntl(fd, F_DUPFD_CLOEXEC, 3);
+    if (gate < 0) return -errno;
+    u32 zero = 0;
+    if (!bpf_map_update_elem(gate, &zero, value, BPF_ANY)) return gate;
+    int err = -errno;
+    close(gate);
+    return err;
+}
+
 static int detach_cgroup_link(struct bpf_link *link, int active_fd, int detached, const char *label)
 {
     if (!link) return 0;
     u64 zero = 0;
     int failed = (active_fd >= 0) ? (bpf_map_update_elem(active_fd, &zero, &zero, BPF_ANY) != 0) : 0;
     if (failed) fprintf(stderr, "Cannot disable %s active flag: %s\n", label, strerror(errno));
+    if (active_fd >= 0) close(active_fd);
     // A remaining XDP attachment must keep its callback while active.
     if (detached || !failed)
     {
@@ -1066,20 +1088,20 @@ static int attach_udp(config__t *cfg, struct xdp_program *prog, struct bpf_objec
     {
         // Enroll sockets only after the entire hook set is pinned.
         step = "map_udp_egress_active";
-        int gate = get_map_fd(prog, step);
-        u32 zero = 0, active = 1;
+        u32 active = 1;
 #ifdef ENABLE_UDP_SOCKET_ID
         // Round up so a grant expired before hook activation cannot be revived.
         struct timespec ts;
         active = clock_gettime(CLOCK_MONOTONIC_COARSE, &ts) ? UINT32_MAX : (u32)ts.tv_sec + 1;
 #endif
-        if (gate >= 0 && !bpf_map_update_elem(gate, &zero, &active, BPF_ANY))
+        int gate = enable_hook_gate(get_map_fd(prog, step), &active);
+        if (gate >= 0)
         {
             udp->gate = gate;
             log_msg(cfg, 1, 0, "Attached and pinned %d UDP hook(s) to /sys/fs/cgroup.", UDP_HOOK_COUNT);
             return 0;
         }
-        err = gate < 0 ? -ENOENT : -errno;
+        err = gate;
     }
     log_msg(cfg, 0, 1, "[WARNING] Cannot enable %s (%s); UDP peer bypass disabled.", step, strerror(-err));
     return detach_udp(udp, 1);
@@ -1642,8 +1664,6 @@ int main(int argc, char *argv[])
                         }
                         else
                         {
-                            int active_fd = get_map_fd(prog, "map_sockops_active");
-                            u32 zero = 0;
                             u64 ns = 0;
                             socklen_t len = sizeof(ns);
                             int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
@@ -1652,7 +1672,8 @@ int main(int argc, char *argv[])
                                 if (getsockopt(fd, SOL_SOCKET, SO_NETNS_COOKIE, &ns, &len)) ns = 0;
                                 close(fd);
                             }
-                            if (!ns || active_fd < 0 || bpf_map_update_elem(active_fd, &zero, &ns, BPF_ANY) != 0)
+                            int active_fd = ns ? enable_hook_gate(get_map_fd(prog, "map_sockops_active"), &ns) : -EINVAL;
+                            if (active_fd < 0)
                             {
                                 log_msg(&cfg, 0, 1, "[WARNING] Cannot enable map_sockops_active; sock_ops features disabled.");
                                 bpf_link__unpin(link);
@@ -1691,7 +1712,7 @@ int main(int argc, char *argv[])
         failed |= detach_cgroup_link(sockops_link, sockops_active_fd, detached, "sock_ops");
 #endif
 #if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
-        failed |= detach_udp(&udp, attach_rc != -2);
+        failed |= detach_udp(&udp, detached);
 #endif
         if (!failed) clear_service();
         if (state_dir >= 0) close(state_dir);
