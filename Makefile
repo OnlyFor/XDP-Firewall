@@ -179,9 +179,19 @@ endif
 # Set `FORCE_UNIT=1` during `make install` to overwrite an existing /etc/systemd/system/xdpfw.service.
 FORCE_UNIT ?= 0
 
-# Optional socket identity requires kernel BTF and bpf_rdonly_cast.
-UDP_SOCKET_ID ?= 0
-ifeq ($(UDP_SOCKET_ID),1)
+# Detect native builds only. Keep cross builds portable unless explicitly opted in.
+UDP_SOCKET_ID ?= auto
+ifeq ($(UDP_SOCKET_ID),auto)
+UDP_ID_ENABLED := $(shell export LC_ALL=C; btf=/sys/kernel/btf/vmlinux; \
+    test "$(SKIP_KERNEL_CHECK)" != 1 && test -r /sys/fs/cgroup/cgroup.controllers && test -r $$btf || exit; \
+    uname -r | awk -F. '{exit !($$1 * 1000 + $$2 >= 6012)}' || exit; \
+    for sym in bpf_rdonly_cast skc_cookie sk_reuseport_cb num_socks; do grep -awq "$$sym" "$$btf" || exit; done; echo 1)
+else ifneq ($(filter 0 1,$(UDP_SOCKET_ID)),)
+UDP_ID_ENABLED := $(UDP_SOCKET_ID)
+else
+$(error UDP_SOCKET_ID must be auto, 0 or 1)
+endif
+ifeq ($(UDP_ID_ENABLED),1)
 INCS += -DXDPFW_UDP_SOCKET_ID
 endif
 
@@ -214,7 +224,7 @@ all: loader xdp rule_add rule_del trace observation-tools
 
 # Rootless regression tests with mocked BPF maps/helpers.
 TEST_FLAGS ?= -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
-TEST_INCS = $(if $(filter 1,$(UDP_SOCKET_ID)),-DXDPFW_UDP_SOCKET_ID) -I $(SRC_DIR) -I $(XDP_TOOLS_HEADERS) -I $(LIBBPF_SRC)
+TEST_INCS = $(if $(filter 1,$(UDP_ID_ENABLED)),-DXDPFW_UDP_SOCKET_ID) -I $(SRC_DIR) -I $(XDP_TOOLS_HEADERS) -I $(LIBBPF_SRC)
 
 TEST_USER_FLAGS = $(TEST_INCS) $(TEST_FLAGS) -DXDPFW_MEM_TIER=$(MEM_TIER_ID) -DABUSE_PROFILE=$(ABUSE_PROFILE_ID) -D__LIBXDP_STATIC__ -ffunction-sections -fdata-sections -Wl,--gc-sections
 TEST_USER_SRCS = $(LOADER_UTILS_DIR)/config.c $(LOADER_UTILS_DIR)/helpers.c $(LOADER_UTILS_DIR)/xdp.c $(LOADER_UTILS_DIR)/logging.c $(LOADER_UTILS_DIR)/audit.c
@@ -450,7 +460,7 @@ check-xdp-env:
 				exit 1; \
 			fi; \
 		fi; \
-		if [ "$(UDP_SOCKET_ID)" = 1 ] && [ ! -r /sys/kernel/btf/vmlinux ]; then \
+		if [ "$(UDP_ID_ENABLED)" = 1 ] && [ ! -r /sys/kernel/btf/vmlinux ]; then \
 			echo "[ERROR] UDP_SOCKET_ID=1 requires kernel BTF and bpf_rdonly_cast. Use UDP_SOCKET_ID=0 for compatibility." >&2; \
 			exit 1; \
 		fi; \
@@ -523,6 +533,7 @@ check-host: check-xdp-env
 	printf '%s\n' "$$defs" | sh scripts/check-host.sh "$(BPF_CPU)"
 
 xdp: check-xdp-env
+	@echo "[INFO] UDP_SOCKET_ID=$(UDP_SOCKET_ID) -> $(if $(UDP_ID_ENABLED),$(UDP_ID_ENABLED),0)"
 	$(CC) $(INCS) $(FLAGS_XDP) -target bpf -c -o $(BUILD_XDP_DIR)/$(XDP_OBJ) $(XDP_DIR)/$(XDP_SRC)
 	@if command -v llvm-readelf >/dev/null 2>&1; then \
 		secs=$$(llvm-readelf -S $(BUILD_XDP_DIR)/$(XDP_OBJ)); \
