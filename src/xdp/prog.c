@@ -987,15 +987,34 @@ int xdpfw_udp_rx(struct __sk_buff *skb)
     struct bpf_sock *sk = skb->sk;
     if (!sk || !(sk = bpf_sk_fullsock(sk)) || sk->protocol != IPPROTO_UDP) return 1;
     u64 *seen = bpf_sk_storage_get(&map_udp_passive, sk, NULL, 0);
-    if (!seen || *seen == ~0ULL) return 1;
+    if (seen && *seen == ~0ULL) return 1;
 
     outbound_udp_key_t key = {0};
     if (!udp_skb_key(skb, &key, 0))
     {
-        __sync_fetch_and_or(seen, ~0ULL);
+        if (seen) __sync_fetch_and_or(seen, ~0ULL);
+        else
+        {
+            // Without a parsed tuple, disable idle recovery on this old socket.
+            u64 deny = ~0ULL;
+            bpf_sk_storage_get(&map_udp_passive, sk, &deny, BPF_SK_STORAGE_GET_F_CREATE);
+        }
         return 1;
     }
     key.cookie = bpf_get_socket_cookie(skb);
+    if (!seen)
+    {
+        // An inbound request after expiry must not turn a server reply into
+        // a new outbound grant on a socket predating this attachment.
+        outbound_udp_val_t *old = bpf_map_lookup_elem(&map_outbound_udp_peer, &key);
+        if (old)
+        {
+            u64 expiry = *(volatile u64 *)&old->expiry;
+            if (expiry && expiry < bpf_ktime_get_coarse_ns())
+                __sync_val_compare_and_swap(&old->expiry, expiry, 0);
+        }
+        return 1;
+    }
     u64 bit = udp_rx_bit(&key);
     if (!(*seen & bit) && !outbound_udp_peer_valid(&key, bpf_ktime_get_coarse_ns()))
         __sync_fetch_and_or(seen, bit);
@@ -1039,8 +1058,20 @@ int xdpfw_udp_tx(struct __sk_buff *skb)
 
     outbound_udp_val_t *cur = bpf_map_lookup_elem(&map_outbound_udp_peer, &key);
 #ifdef ENABLE_UDP_SOCKET_ID
-    // A socket predating this attachment may only renew a live, cookie-bound peer.
-    if ((!cur || cur->expiry < now) && (!seen || (*seen & udp_rx_bit(&key)))) return 1;
+    if (!seen)
+    {
+        if (!cur) return 1;
+        u64 expiry = *(volatile u64 *)&cur->expiry;
+        if (expiry < now)
+        {
+            // Only TX can resume a previously live exact peer after idle.
+            u32 since = udp_egress_active();
+            if (since > 1 && expiry >= (u64)since * NANO_TO_SEC)
+                __sync_val_compare_and_swap(&cur->expiry, expiry, new_exp);
+            return 1;
+        }
+    }
+    else if ((!cur || cur->expiry < now) && (*seen & udp_rx_bit(&key))) return 1;
 #endif
     if (cur)
     {

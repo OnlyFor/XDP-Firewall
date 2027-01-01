@@ -48,11 +48,11 @@ static __always_inline int classify_outbound_tcp_state(u32 state, int is_syn_ack
 }
 
 #ifdef ENABLE_OUTBOUND_UDP_UNCONN
-static __always_inline int udp_egress_active(void)
+static __always_inline u32 udp_egress_active(void)
 {
     u32 zero = 0;
     u32 *active = bpf_map_lookup_elem(&map_udp_egress_active, &zero);
-    return active && *active != 0;
+    return active ? *active : 0;
 }
 
 static __always_inline int outbound_udp_peer_valid(const outbound_udp_key_t *key, u64 now)

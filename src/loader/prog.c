@@ -1012,8 +1012,13 @@ static int attach_udp(config__t *cfg, struct xdp_program *prog, u32 id, struct u
         // Enroll sockets only after the entire hook set is pinned.
         step = "map_udp_egress_active";
         int gate = get_map_fd(prog, step);
-        u32 zero = 0, one = 1;
-        if (gate >= 0 && !bpf_map_update_elem(gate, &zero, &one, BPF_ANY))
+        u32 zero = 0, active = 1;
+#ifdef ENABLE_UDP_SOCKET_ID
+        // Round up so a grant expired before hook activation cannot be revived.
+        struct timespec ts;
+        active = clock_gettime(CLOCK_MONOTONIC_COARSE, &ts) ? UINT32_MAX : (u32)ts.tv_sec + 1;
+#endif
+        if (gate >= 0 && !bpf_map_update_elem(gate, &zero, &active, BPF_ANY))
         {
             udp->gate = gate;
             log_msg(cfg, 1, 0, "Attached and pinned %d UDP hook(s) to /sys/fs/cgroup.", UDP_HOOK_COUNT);

@@ -188,7 +188,8 @@ struct
     __type(value, outbound_udp_val_t);
 } map_outbound_udp_peer SEC(".maps");
 
-// The loader sets this only after attaching and pinning the cgroup_skb/egress link.
+// Zero until all UDP links are pinned. Socket identity uses the rounded-up
+// monotonic activation second, while compatibility mode uses 1.
 struct
 {
     __uint(type, BPF_MAP_TYPE_ARRAY);
