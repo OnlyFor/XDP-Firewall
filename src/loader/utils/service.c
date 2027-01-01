@@ -344,6 +344,9 @@ int notify_service(const char *state)
 }
 
 #define PEER_STORE "xdpfw-peers-v1"
+#define STORE_PEERS "FDSTORE=1\nFDPOLL=0\nFDNAME=" PEER_STORE
+
+enum { TCP_PEERS, UDP_PEERS, UDP_PASSIVE, UDP_OBSERVER, PEER_FD_MAX };
 
 #ifdef ENABLE_OUTBOUND_BYPASS
 #include <linux/inet_diag.h>
@@ -416,11 +419,13 @@ failed:
 }
 
 static const char *const peer_maps[] = {
-    "map_outbound_tcp_peer",
+    [TCP_PEERS] = "map_outbound_tcp_peer",
 #ifdef ENABLE_UDP_SOCKET_ID
-    "map_outbound_udp_peer",
+    [UDP_PEERS] = "map_outbound_udp_peer",
+    [UDP_PASSIVE] = "map_udp_passive",
 #endif
 };
+#define PEER_MAP_COUNT (sizeof(peer_maps) / sizeof(*peer_maps))
 
 // No writer is attached yet. Remove stale owners from the inherited hash,
 // using the freshly verified subset as the fallback if pruning fails.
@@ -441,38 +446,72 @@ static int prune_tcp_peers(int old, int fresh, u32 capacity)
     return -1;
 }
 
-static unsigned restore_peer_fd(struct xdp_program *prog, int fd)
+// FDSTORE ordering is not guaranteed. Identify compatible maps before reuse.
+static int peer_slot(struct xdp_program *prog, int fd)
 {
     struct bpf_map_info info = {0};
     u32 size = sizeof(info);
-    if (bpf_obj_get_info_by_fd(fd, &info, &size)) return 0;
-    for (size_t j = 0; j < sizeof(peer_maps) / sizeof(*peer_maps); j++)
+    if (bpf_obj_get_info_by_fd(fd, &info, &size)) return -1;
+    for (size_t j = 0; j < PEER_MAP_COUNT; j++)
     {
         struct bpf_map *m = bpf_object__find_map_by_name(get_bpf_obj(prog), peer_maps[j]);
-        if (!m || info.type != bpf_map__type(m) || info.key_size != bpf_map__key_size(m) ||
-            info.value_size != bpf_map__value_size(m) || info.map_flags != bpf_map__map_flags(m) ||
-            strncmp(info.name, peer_maps[j], BPF_OBJ_NAME_LEN - 1)) continue;
-        u32 capacity = bpf_map__max_entries(m);
-        if (j == 0)
-        {
-            int fresh = prepare_map(prog, peer_maps[j], info.type, info.key_size, info.value_size, capacity);
-            if (fresh < 0) return 0;
-            int v4 = restore_tcp_family(fd, fresh, AF_INET);
-            int v6 = restore_tcp_family(fd, fresh, AF_INET6);
-            if (v4 < 0 || v6 < 0)
-            {
-                fprintf(stderr, "[WARNING] Incomplete outbound TCP recovery.\n");
-                return 0;
-            }
-            fprintf(stdout, "Restored outbound TCP peers: IPv4=%d IPv6=%d\n", v4, v6);
-            if (info.max_entries != capacity || prune_tcp_peers(fd, fresh, capacity)) return 0;
-        }
-        if (info.max_entries != capacity) return 0;
-        if (!bpf_map__reuse_fd(m, fd)) return 1U << j;
-        fprintf(stderr, "[WARNING] Cannot reuse %s.\n", peer_maps[j]);
+        if (m && info.type == bpf_map__type(m) && info.key_size == bpf_map__key_size(m) &&
+            info.value_size == bpf_map__value_size(m) && info.map_flags == bpf_map__map_flags(m) &&
+            !strncmp(info.name, peer_maps[j], BPF_OBJ_NAME_LEN - 1)) return (int)j;
     }
+    return -1;
+}
+
+static int restore_peer_fd(struct xdp_program *prog, int fd, size_t j)
+{
+    struct bpf_map *m = bpf_object__find_map_by_name(get_bpf_obj(prog), peer_maps[j]);
+    struct bpf_map_info info = {0};
+    u32 size = sizeof(info);
+    if (bpf_obj_get_info_by_fd(fd, &info, &size)) return 0;
+    u32 capacity = bpf_map__max_entries(m);
+    if (j == TCP_PEERS)
+    {
+        int fresh = prepare_map(prog, peer_maps[j], info.type, info.key_size, info.value_size, capacity);
+        if (fresh < 0) return 0;
+        int v4 = restore_tcp_family(fd, fresh, AF_INET);
+        int v6 = restore_tcp_family(fd, fresh, AF_INET6);
+        if (v4 < 0 || v6 < 0)
+        {
+            fprintf(stderr, "[WARNING] Incomplete outbound TCP recovery.\n");
+            return 0;
+        }
+        fprintf(stdout, "Restored outbound TCP peers: IPv4=%d IPv6=%d\n", v4, v6);
+        if (info.max_entries != capacity || prune_tcp_peers(fd, fresh, capacity)) return 0;
+    }
+    if (info.max_entries != capacity) return 0;
+    if (!bpf_map__reuse_fd(m, fd)) return 1;
+    fprintf(stderr, "[WARNING] Cannot reuse %s.\n", peer_maps[j]);
     return 0;
 }
+
+#ifdef ENABLE_UDP_SOCKET_ID
+// A detached link reports cgroup_id=0. Hold the checked program for BPF_F_REPLACE.
+static int observer_program(int fd, int peers, int passive)
+{
+    struct bpf_link_info link = {0};
+    struct stat cg;
+    u32 len = sizeof(link);
+    if (bpf_obj_get_info_by_fd(fd, &link, &len) || link.type != BPF_LINK_TYPE_CGROUP ||
+        link.cgroup.attach_type != BPF_CGROUP_INET_INGRESS || !link.cgroup.cgroup_id ||
+        stat("/sys/fs/cgroup", &cg) || link.cgroup.cgroup_id != cg.st_ino) return -1;
+    int pfd = bpf_prog_get_fd_by_id(link.prog_id);
+    if (pfd < 0) return -1;
+    u32 ids[8];
+    struct bpf_prog_info p = {.map_ids = (uintptr_t)ids, .nr_map_ids = 8};
+    len = sizeof(p);
+    if (!bpf_obj_get_info_by_fd(pfd, &p, &len) && p.type == BPF_PROG_TYPE_CGROUP_SKB &&
+        !strcmp(p.name, udp_hooks[1].name) && p.nr_map_ids <= 8 &&
+        contains_id(ids, p.nr_map_ids, map_id(peers)) &&
+        contains_id(ids, p.nr_map_ids, map_id(passive))) return pfd;
+    close(pfd);
+    return -1;
+}
+#endif
 #endif
 
 // Socket activation and other named descriptors can precede the peer maps.
@@ -490,7 +529,7 @@ static int next_peer_fd(const char **names, int *idx, int count)
     return -1;
 }
 
-int restore_service_peers(struct xdp_program *prog)
+int restore_service_peers(struct xdp_program *prog, struct udp_observer *rx)
 {
     const char *pid = getenv("LISTEN_PID"), *fds = getenv("LISTEN_FDS"), *names = getenv("LISTEN_FDNAMES");
     char self[24], *end;
@@ -499,28 +538,64 @@ int restore_service_peers(struct xdp_program *prog)
     long count = strtol(fds, &end, 10);
     if (*end || count < 1 || count > INT_MAX - 3) return 0;
     int fd, idx = 0;
-    unsigned reused = 0, inherited = 0;
+    int slots[PEER_FD_MAX] = {-1, -1, -1, -1};
+    unsigned inherited = 0, reused = 0;
+    (void)prog;
+    (void)rx;
     while ((fd = next_peer_fd(&names, &idx, (int)count)) >= 0)
     {
-#ifdef ENABLE_OUTBOUND_BYPASS
-        reused |= restore_peer_fd(prog, fd);
-#else
-        (void)prog;
-#endif
         inherited++;
+#ifdef ENABLE_OUTBOUND_BYPASS
+        int slot = peer_slot(prog, fd);
+#ifdef ENABLE_UDP_SOCKET_ID
+        if (slot < 0) slot = UDP_OBSERVER; // Candidate link, verified below.
+#endif
+        if (slot >= 0 && slots[slot] < 0)
+        {
+            slots[slot] = fd;
+            continue;
+        }
+#endif
         close(fd);
     }
 #ifdef ENABLE_OUTBOUND_BYPASS
-    const unsigned total = sizeof(peer_maps) / sizeof(*peer_maps);
-    return inherited == total && reused == (1U << total) - 1;
+    if (slots[TCP_PEERS] >= 0) reused += restore_peer_fd(prog, slots[TCP_PEERS], TCP_PEERS);
+#ifdef ENABLE_UDP_SOCKET_ID
+    int udp = slots[UDP_PEERS], passive = slots[UDP_PASSIVE], link = slots[UDP_OBSERVER];
+    if (udp >= 0 && passive < 0 && link < 0)
+    {
+        // Legacy two-map stores can recover exact grants, never passive history.
+        reused += restore_peer_fd(prog, udp, UDP_PEERS);
+    }
+    else if (passive >= 0 || link >= 0)
+    {
+        int pfd = udp >= 0 && passive >= 0 && link >= 0 ? observer_program(link, udp, passive) : -1;
+        if (pfd >= 0 && restore_peer_fd(prog, udp, UDP_PEERS) && restore_peer_fd(prog, passive, UDP_PASSIVE))
+        {
+            *rx = (struct udp_observer){link, pfd};
+            slots[UDP_OBSERVER] = -1;
+            reused += 3;
+        }
+        else
+        {
+            if (pfd >= 0) close(pfd);
+            fprintf(stderr, "[WARNING] UDP observer unavailable or incompatible; discarding passive history.\n");
+        }
+    }
+#endif
+#endif
+    for (size_t i = 0; i < PEER_FD_MAX; i++)
+        if (slots[i] >= 0) close(slots[i]);
+#ifdef ENABLE_OUTBOUND_BYPASS
+    return reused == inherited && reused == (PEER_MAP_COUNT == 1 ? 1 : PEER_FD_MAX);
 #else
-    (void)reused;
-    return !inherited;
+    return reused == inherited;
 #endif
 }
 
-void store_service_peers(struct bpf_object *obj)
+void store_service_peers(struct bpf_object *obj, struct bpf_link *rx)
 {
+    (void)rx;
     if (!getenv("NOTIFY_SOCKET")) return;
     // A build without bypass must also retire a previous build's maps.
     if (notify_service("FDSTOREREMOVE=1\nFDNAME=" PEER_STORE))
@@ -529,14 +604,25 @@ void store_service_peers(struct bpf_object *obj)
         return;
     }
 #ifdef ENABLE_OUTBOUND_BYPASS
-    int fds[sizeof(peer_maps) / sizeof(*peer_maps)], n = 0;
-    for (size_t i = 0; i < sizeof(peer_maps) / sizeof(*peer_maps); i++)
+    // Send the original pair first: units capped at two FDs must retain both peers.
+    int fds[2] = {bpf_object__find_map_fd_by_name(obj, peer_maps[TCP_PEERS]), -1};
+#ifdef ENABLE_UDP_SOCKET_ID
+    fds[1] = bpf_object__find_map_fd_by_name(obj, peer_maps[UDP_PEERS]);
+#endif
+    if (fds[0] < 0 || notify_fds(STORE_PEERS, fds, fds[1] >= 0 ? 2 : 1))
     {
-        int fd = bpf_object__find_map_fd_by_name(obj, peer_maps[i]);
-        if (fd >= 0) fds[n++] = fd;
-    }
-    if (n && notify_fds("FDSTORE=1\nFDPOLL=0\nFDNAME=" PEER_STORE, fds, n))
         fprintf(stderr, "[WARNING] Cannot send outbound peer maps to systemd.\n");
+        return;
+    }
+#ifdef ENABLE_UDP_SOCKET_ID
+    if (rx && fds[1] >= 0)
+    {
+        fds[0] = bpf_object__find_map_fd_by_name(obj, peer_maps[UDP_PASSIVE]);
+        fds[1] = bpf_link__fd(rx);
+        if (fds[0] < 0 || notify_fds(STORE_PEERS, fds, 2))
+            fprintf(stderr, "[WARNING] Cannot send UDP observer to systemd.\n");
+    }
+#endif
 #else
     (void)obj;
 #endif

@@ -11,7 +11,8 @@ StartLimitBurst=15
 [Service]
 
 Type=notify
-FileDescriptorStoreMax=2
+# Keep UDP ingress observing tracked sockets even during an explicit stop.
+FileDescriptorStoreMax=4
 FileDescriptorStorePreserve=yes
 IPAccounting=yes
 OOMScoreAdjust=-500

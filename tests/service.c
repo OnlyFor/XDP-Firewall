@@ -10,6 +10,10 @@ static int detached, fail_info, pin_reads, fail_pin, fail_owner, owner_checks;
 static int sockops_link_fd = -1, sockops_prog_fd = -1, fail_sockops_pin, fail_link_info, fail_prog_info;
 static u32 sockops_prog_id = 77, sockops_map_id = 42;
 static const char *sockops_prog_name = "xdpfw_sockops";
+#ifdef ENABLE_UDP_SOCKET_ID
+static u64 observer_cg;
+static u32 observer_attach = BPF_CGROUP_INET_INGRESS;
+#endif
 
 int clear_orphan_block_owner(u32 id)
 {
@@ -34,6 +38,11 @@ int bpf_obj_get_info_by_fd(int fd, void *data, u32 *len)
         assert(*len == sizeof(*linfo));
         if (fail_link_info) return -1;
         linfo->prog_id = sockops_prog_id;
+#ifdef ENABLE_UDP_SOCKET_ID
+        linfo->type = BPF_LINK_TYPE_CGROUP;
+        linfo->cgroup.cgroup_id = observer_cg;
+        linfo->cgroup.attach_type = observer_attach;
+#endif
         return 0;
     }
     if (sockops_prog_fd >= 0 && fd == sockops_prog_fd)
@@ -46,6 +55,19 @@ int bpf_obj_get_info_by_fd(int fd, void *data, u32 *len)
         assert(pinfo->nr_map_ids >= 1);
         ids[0] = sockops_map_id;
         pinfo->nr_map_ids = 1;
+#ifdef ENABLE_UDP_SOCKET_ID
+        if (observer_cg)
+        {
+            pinfo->type = BPF_PROG_TYPE_CGROUP_SKB;
+            ids[1] = 43;
+            pinfo->nr_map_ids = 2;
+        }
+#endif
+        return 0;
+    }
+    if (*len == sizeof(struct bpf_map_info))
+    {
+        ((struct bpf_map_info *)data)->id = fd;
         return 0;
     }
     struct bpf_prog_info *info = data;
@@ -217,6 +239,28 @@ int main(void)
     assert(access(sockops_pin_path, F_OK) != 0 && errno == ENOENT);
     assert(unpin_owned_cgroup_link(sockops_pin_path, "xdpfw_sockops", ids, 1) == 0);
     sockops_pin_path[0] = '\0';
+
+#ifdef ENABLE_UDP_SOCKET_ID
+    // Reusing socket storage requires both maps and the original live ingress.
+    struct stat cg;
+    assert(!stat("/sys/fs/cgroup", &cg));
+    observer_cg = cg.st_ino;
+    sockops_link_fd = 100;
+    assert(observer_program(100, 42, 43) < 0); // wrong program
+    sockops_prog_name = "xdpfw_udp_rx";
+    assert(observer_program(100, 42, 44) < 0);
+    assert(observer_program(100, 44, 43) < 0);
+    int rx = observer_program(100, 42, 43);
+    assert(rx >= 0);
+    close(rx);
+    observer_attach = BPF_CGROUP_INET_EGRESS;
+    assert(observer_program(100, 42, 43) < 0);
+    observer_attach = BPF_CGROUP_INET_INGRESS;
+    observer_cg++;
+    assert(observer_program(100, 42, 43) < 0);
+    observer_cg = 0;
+    assert(observer_program(100, 42, 43) < 0);
+#endif
 
     const char *names = "socket:" PEER_STORE ":other:" PEER_STORE;
     int idx = 0;

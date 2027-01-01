@@ -1025,7 +1025,7 @@ static int detach_udp(struct udp_links *udp, int detached)
     return failed;
 }
 
-static int attach_udp(config__t *cfg, struct xdp_program *prog, struct bpf_object *hooks, u32 id, struct udp_links *udp)
+static int attach_udp(config__t *cfg, struct xdp_program *prog, struct bpf_object *hooks, u32 id, struct udp_links *udp, const struct udp_observer *rx)
 {
     int fd = open("/sys/fs/cgroup", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     int err = fd < 0 ? -errno : 0;
@@ -1037,6 +1037,23 @@ static int attach_udp(config__t *cfg, struct xdp_program *prog, struct bpf_objec
         step = udp_hooks[i].name;
         if (format_udp_pin(path, id, i)) { err = -EINVAL; break; }
         struct bpf_program *p = bpf_object__find_program_by_name(hooks, step);
+        if (i == 1 && rx->link_fd >= 0)
+        {
+            // Replace in place: even a crash before READY leaves ingress attached.
+            LIBBPF_OPTS(bpf_link_update_opts, opts, .flags = BPF_F_REPLACE, .old_prog_fd = rx->prog_fd);
+            step = "replace UDP ingress";
+            err = bpf_link_update(rx->link_fd, bpf_program__fd(p), &opts);
+            if (err) break;
+            step = "pin UDP ingress";
+            err = bpf_obj_pin(rx->link_fd, path);
+            if (err) break;
+            step = "open UDP ingress";
+            struct bpf_link *link = bpf_link__open(path);
+            err = libbpf_get_error(link);
+            if (err) unlink(path);
+            else udp->link[i] = link;
+            continue;
+        }
         struct bpf_link *link = bpf_program__attach_cgroup(p, fd);
         err = libbpf_get_error(link);
         if (err) break;
@@ -1520,7 +1537,8 @@ int main(int argc, char *argv[])
         return EXIT_FAILURE;
     }
 
-    int peers_stored = restore_service_peers(prog);
+    struct udp_observer rx = {-1, -1};
+    int peers_stored = restore_service_peers(prog, &rx);
     int state_dir;
     u32 restored[2];
     u32 restored_ranges[2] = {0};
@@ -1657,12 +1675,13 @@ int main(int argc, char *argv[])
 #if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
     struct udp_links udp = {.gate = -1};
     if (!init_err && udp_tx_cg2_ok)
-        init_err = attach_udp(&cfg, prog, hooks, map_id(maps.stats), &udp);
+        init_err = attach_udp(&cfg, prog, hooks, map_id(maps.stats), &udp, &rx);
 #endif
 
 #ifdef ENABLE_SOCKOPS
     bpf_object__close(hooks);
 #endif
+    if (rx.link_fd >= 0) { close(rx.link_fd); close(rx.prog_fd); }
     int attach_rc = init_err ? -1 : attach_interfaces(&cfg, prog, maps.stats, if_idx, cli.skb, cli.offload);
     if (attach_rc)
     {
@@ -1796,7 +1815,11 @@ int main(int argc, char *argv[])
     const int udp_tx_degraded = 0;
     const char *udp_tx_status = "not-built";
 #endif
-    if (cont && !peers_stored) store_service_peers(obj);
+    struct bpf_link *observer = NULL;
+#ifdef ENABLE_UDP_SOCKET_ID
+    observer = udp.link[1];
+#endif
+    if (cont && !peers_stored) store_service_peers(obj, observer);
     if (cont) notify_active_status(1, RELOAD_OK, 0, 0, sockops_degraded, udp_tx_degraded);
     trim_userspace_heap();
 
