@@ -153,18 +153,18 @@
 #define ENABLE_TCP_SYN_MODERN_OPTS
 #define ENABLE_UDP_JUNK_FILTER
 
-// Coarse QUIC header prefilter on QUIC_UDP_PORTS (runs before outbound bypass, cache and Stage 7 rules).
-// 对指定 UDP 目的端口做 QUIC 首部粗筛（先于出站旁路、缓存和规则；检查长度/版本/CID/Initial >=1200B，Initial 与 SYN 共用单 IP 限速）。
+// Coarse QUIC header prefilter on QUIC_UDP_PORTS (after outbound lookup, before cache and Stage 7 rules).
+// 对指定 UDP 目的端口做 QUIC 首部粗筛（晚于出站识别，早于缓存和规则；检查长度/版本/CID/Initial >=1200B，Initial 与 SYN 共用单 IP 限速）。
 #define ENABLE_QUIC_PREFILTER
 #ifdef ENABLE_QUIC_PREFILTER
 #define QUIC_UDP_PORTS(F, ...) \
     F(443, __VA_ARGS__)
 #endif
 
-// Coarse WireGuard prefilter on WG_UDP_PORTS (runs before outbound bypass, cache and Stage 7 rules).
+// Coarse WireGuard prefilter on WG_UDP_PORTS (after outbound lookup, before cache and Stage 7 rules).
 // Checks message type (1..4) and wire length (148 / 92 / 64 / >=32 B) while leaving reserved bytes 1..3 unchecked
 // so kernel WG, wireguard-go, WARP, Xray, sing-box, and mihomo all pass. Comment out if running AmneziaWG or non-WG UDP on 51820.
-// 对指定 UDP 目的端口做 WireGuard 首部粗筛（检查类型 1..4 与长度 148/92/64/>=32B，不强检保留字节以兼容 WARP/Xray/mihomo；若在 51820 跑 AmneziaWG 或其他 UDP 服务请注释）。
+// 对指定 UDP 目的端口做 WireGuard 首部粗筛（晚于出站识别，早于缓存和规则。检查类型 1..4 与长度 148/92/64/>=32B，不强检保留字节以兼容 WARP/Xray/mihomo；若在 51820 跑 AmneziaWG 或其他 UDP 服务请注释）。
 #define ENABLE_WG_PREFILTER
 #ifdef ENABLE_WG_PREFILTER
 #define WG_UDP_PORTS(F, ...) \
@@ -306,8 +306,8 @@
 #define ALLOW_CACHE_MAX_IP_BPS   25000000    // Per-IP total BPS ceiling (~200 Mbps) / 单 IP 总 BPS 阈值（~200 Mbps）
 #endif
 
-// TCP uses active sock_ops tuples. UDP excludes inbound service ports.
-// TCP 由 sock_ops 记录主动连接，UDP 排除入站服务端口。
+// TCP uses active sock_ops tuples. Only compatibility UDP excludes service ports.
+// TCP 由 sock_ops 记录主动连接，仅兼容模式 UDP 排除服务端口。
 #define ENABLE_OUTBOUND_BYPASS
 #ifdef ENABLE_OUTBOUND_BYPASS
 #ifndef OUTBOUND_TCP_PEER_MAX
@@ -316,8 +316,8 @@
 // Outbound IP shield TTL granted on verified outbound bypass hit (s, 0 = off). / 出站旁路命中授予的对端 IP 护盾秒数（0 = 关闭）。
 #define OUTBOUND_BYPASS_ALLOW_IP_TIME 300
 
-// Exact 4-tuple TX-recorded bypass for unconnected outbound UDP (BPF_TCP_CLOSE) via cgroup_skb/egress.
-// 通过 cgroup_skb/egress 记录精确四元组的未连接出站 UDP 旁路（不依赖临时端口段，不授予 IP 护盾；需 cgroup v2）。
+// Track unconnected UDP via cgroup_skb/egress. Socket identity also requires TX grants for connected UDP.
+// 通过 cgroup_skb/egress 跟踪未连接 UDP，身份模式下已连接 UDP 也需 TX 授权。
 #define ENABLE_OUTBOUND_UDP_UNCONN
 #ifdef ENABLE_OUTBOUND_UDP_UNCONN
 #ifndef OUTBOUND_UDP_PEER_TTL_SEC
@@ -343,8 +343,8 @@
 #endif
 
 // Cross-protocol port-scan strike counter (0 disables at build time). Tracks last 2 distinct eligible
-// dst ports (non-outbound, plus pure TCP SYNs to outbound ports; exact for strikes <= 3). Docker bridge / DNAT setups forwarding >=3 ports should set this to 0 too.
-// 跨端口扫描计分（设为 0 关闭；仅记忆最近 2 个不同可计分目的端口，含非出站端口及命中出站端口的纯 TCP SYN，适合阈值 <= 3；Docker bridge / DNAT 转发多端口时需连同入站 socket 检查一并关闭）。
+// dst ports (any port, exact for strikes <= 3). Docker bridge / DNAT setups forwarding >=3 ports should set this to 0 too.
+// 跨端口扫描计分（设为 0 关闭；仅记忆最近 2 个不同可计分目的端口，不区分端口段，适合阈值 <= 3；Docker bridge / DNAT 转发多端口时需连同入站 socket 检查一并关闭）。
 #define PORT_SCAN_STRIKES    3     // Distinct ports in window to trigger ban (>= 2, 0 = off) / 触发封禁的不同端口数
 #define PORT_SCAN_WINDOW_SEC 600   // Strike window (s) / 统计时间窗口（秒）
 #define PORT_SCAN_BLOCK_TIME 1800  // Fallback ban duration (s; follows abuse_profile when ENABLE_ABUSE_STRIKES is on) / 封禁秒数（随 abuse_profile 联动）

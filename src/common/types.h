@@ -215,7 +215,7 @@ typedef struct
 
 _Static_assert(sizeof(service_ports_t) == 16384, "Keep service_ports_t size stable");
 
-// Exact 4-tuple key for TX-recorded unconnected outbound UDP flows.
+// TX grant for an exact UDP tuple, optionally bound to a socket cookie.
 typedef struct
 {
     u32 local[4];

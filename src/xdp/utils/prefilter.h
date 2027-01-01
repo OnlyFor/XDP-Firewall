@@ -696,7 +696,7 @@ static __always_inline int prefilter_tcp_junk(
     }
 
     // RFC 9768 Table 2: AccECN SYN+ACK uses ACE 010, 011, 100 or 110.
-    // Other AE/CWR replies are drop-only. Stage 7 checks socket state for valid replies.
+    // Verified replies already returned. Reject the remaining AE/CWR combinations without a ban.
 #ifdef ENABLE_OUTBOUND_BYPASS
     if (tcph_j->syn && tcph_j->ack && tcp_ae(tcph_j) && tcph_j->ece)
 #else

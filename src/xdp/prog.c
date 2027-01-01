@@ -61,7 +61,7 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
     u8    protocol         = 0;
     u32   l4_offset        = 0;
     u16   l4_len           = 0;
-    // Only pure SYN and QUIC Initial bypass the cache as handshakes.
+    // Pure SYN, QUIC Initial and WireGuard Type 1 skip the cache as handshakes.
     // Keep one tag live across rule evaluation and decode it for the guards.
     int   handshake_proto  = 0;
     u16   src_port         = 0;
@@ -475,7 +475,7 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
         if (source) udp_id = *(const volatile u64 *)&source->udp_id;
     }
 #endif
-    // UDP without an admission token cannot hit. QUIC Initial skips the allow
+    // UDP without an admission token cannot hit. UDP handshakes skip the allow
     // cache like a pure SYN so handshake floods cannot bypass rate limits or churn LRU.
     if (has_l4_ports && !handshake_proto && (protocol != IPPROTO_UDP || udp_id || allow_over_rate))
     {
