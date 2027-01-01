@@ -462,6 +462,39 @@ static int peer_slot(struct xdp_program *prog, int fd)
     return -1;
 }
 
+#ifdef ENABLE_UDP_SOCKET_ID
+// A tier change only resizes the LRU. Keep the socket bitmap and transfer
+// live grants verbatim, never extending a deadline or guessing a direction.
+static int resize_udp_peers(struct xdp_program *prog, int old, u32 old_capacity, u32 capacity)
+{
+    u64 now = get_boot_nano_time();
+    if (!now) return 0;
+    int fresh = prepare_map(prog, peer_maps[UDP_PEERS], BPF_MAP_TYPE_LRU_HASH,
+                            sizeof(outbound_udp_key_t), sizeof(outbound_udp_val_t), capacity);
+    if (fresh < 0) return 0;
+    outbound_udp_key_t key, next;
+    const outbound_udp_key_t *prev = NULL;
+    u32 copied = 0;
+    while (old_capacity-- && copied < capacity)
+    {
+        if (bpf_map_get_next_key(old, prev, &next))
+        {
+            if (errno != ENOENT) return 0;
+            break;
+        }
+        key = next;
+        prev = &key;
+        outbound_udp_val_t val;
+        if (bpf_map_lookup_elem(old, &key, &val)) return 0;
+        if (!key.cookie || val.expiry < now) continue;
+        if (bpf_map_update_elem(fresh, &key, &val, BPF_NOEXIST)) return 0;
+        copied++;
+    }
+    fprintf(stdout, "Restored %u outbound UDP peers into resized map (capacity %u).\n", copied, capacity);
+    return 1;
+}
+#endif
+
 static int restore_peer_fd(struct xdp_program *prog, int fd, size_t j)
 {
     struct bpf_map *m = bpf_object__find_map_by_name(get_bpf_obj(prog), peer_maps[j]);
@@ -483,6 +516,10 @@ static int restore_peer_fd(struct xdp_program *prog, int fd, size_t j)
         fprintf(stdout, "Restored outbound TCP peers: IPv4=%d IPv6=%d\n", v4, v6);
         if (info.max_entries != capacity || prune_tcp_peers(fd, fresh, capacity)) return 0;
     }
+#ifdef ENABLE_UDP_SOCKET_ID
+    if (j == UDP_PEERS && info.max_entries != capacity)
+        return resize_udp_peers(prog, fd, info.max_entries, capacity);
+#endif
     if (info.max_entries != capacity) return 0;
     if (!bpf_map__reuse_fd(m, fd)) return 1;
     fprintf(stderr, "[WARNING] Cannot reuse %s.\n", peer_maps[j]);
@@ -574,7 +611,9 @@ int restore_service_peers(struct xdp_program *prog, struct udp_observer *rx)
         {
             *rx = (struct udp_observer){link, pfd};
             slots[UDP_OBSERVER] = -1;
-            reused += 3;
+            // A replacement LRU must be sent back to the manager.
+            u32 id = map_id(udp);
+            if (id && id == map_id(get_map_fd(prog, peer_maps[UDP_PEERS]))) reused += 3;
         }
         else
         {

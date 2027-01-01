@@ -900,6 +900,47 @@ static void check_rollback(const char *path)
 #endif
 
 #ifdef ENABLE_OUTBOUND_BYPASS
+#ifdef ENABLE_UDP_SOCKET_ID
+static void check_udp_resize(const char *path, u32 capacity)
+{
+    struct xdp_program *prog = load_bpf_obj(path);
+    assert(prog);
+    const char *name = peer_maps[UDP_PEERS];
+    struct bpf_map *map = bpf_object__find_map_by_name(get_bpf_obj(prog), name);
+    assert(map && !bpf_map__set_max_entries(map, capacity));
+    outbound_udp_key_t key = {.local_port = htons(42000), .remote_port = htons(443), .cookie = 42};
+    u64 until = get_boot_nano_time() + 30ULL * NANO_TO_SEC;
+    int old = bpf_map_create(BPF_MAP_TYPE_LRU_HASH, name, sizeof(key), sizeof(until), 8, NULL);
+    assert(old >= 0 && peer_slot(prog, old) == UDP_PEERS);
+    for (int i = 0; i < 4; i++)
+    {
+        key.family = i & 1 ? 6 : 4;
+        key.remote[0] = i + 1;
+        u64 expiry = i < 2 ? until : i - 2;
+        assert(!bpf_map_update_elem(old, &key, &expiry, BPF_ANY));
+    }
+    assert(restore_peer_fd(prog, old, UDP_PEERS));
+    int fresh = bpf_map__fd(map);
+    assert(map_id(fresh) && map_id(fresh) != map_id(old));
+    unsigned found = 0;
+    for (int i = 0; i < 4; i++)
+    {
+        key.family = i & 1 ? 6 : 4;
+        key.remote[0] = i + 1;
+        u64 expiry;
+        if (bpf_map_lookup_elem(fresh, &key, &expiry)) { assert(errno == ENOENT); continue; }
+        assert(i < 2 && expiry == until);
+        found++;
+        key.cookie++;
+        assert(bpf_map_lookup_elem(fresh, &key, &expiry) && errno == ENOENT);
+        key.cookie--;
+    }
+    assert(found == (capacity < 2 ? capacity : 2));
+    close(old);
+    xdp_program__close(prog);
+}
+#endif
+
 static void check_tcp_restart(void)
 {
     int listener = socket(AF_INET, SOCK_STREAM, 0), client = socket(AF_INET, SOCK_STREAM, 0);
@@ -947,6 +988,10 @@ int main(int argc, char **argv)
     check_tcp_restart();
 #endif
     assert(argc == 2);
+#if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_UDP_SOCKET_ID)
+    check_udp_resize(argv[1], 1);
+    check_udp_resize(argv[1], 16);
+#endif
 #if defined(ENABLE_IP_RANGE_DROP) && defined(ENABLE_ARP_FILTER) && defined(ENABLE_NDP_FILTER) && !defined(ENABLE_RODATA_MY_IP)
     check_rollback(argv[1]);
 #endif
