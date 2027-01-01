@@ -134,7 +134,16 @@ int main(int argc, char **argv)
     assert(!strcmp(tcp_result(OUTBOUND_MATCH_TCP_NEW), "syn-sent"));
     assert(!strcmp(tcp_result(OUTBOUND_MATCH_NONE), "state-or-hook"));
     assert(receive_packet(&cap, &ev, sizeof(ev)) == -ECANCELED && cap.seen == 1);
+    trace_peer_event_t peer = {.op = BPF_SOCK_OPS_ACTIVE_ESTABLISHED_CB, .cookie = 23, .owner = 23};
+    peer.key.ipv4 = (typeof(peer.key.ipv4)){inet_addr("192.0.2.1"), inet_addr("192.0.2.2"), htons(443), htons(80)};
+    cap.limit = 3;
+    assert(!receive_packet(&cap, &peer, sizeof(peer)));
+    peer.op = BPF_SOCK_OPS_STATE_CB;
+    peer.old = BPF_TCP_ESTABLISHED;
+    peer.new_state = BPF_TCP_CLOSE;
+    peer.owner = 0;
+    assert(receive_packet(&cap, &peer, sizeof(peer)) == -ECANCELED && cap.seen == 3);
     cap.deadline = 0;
-    assert(receive_packet(&cap, &ev, sizeof(ev)) == -ECANCELED && cap.seen == 1);
+    assert(receive_packet(&cap, &ev, sizeof(ev)) == -ECANCELED && cap.seen == 3);
     return 0;
 }

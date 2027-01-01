@@ -46,7 +46,7 @@ static void usage(const char *prog)
             "  -o, --obj <path>   Override xdp_trace.o or xdp_capture.o in build/xdp or /etc/xdpfw.\n"
             "  --btf <path>       Matching kernel BTF for packet capture (default: auto).\n"
             "  -p, --prog-id <id> Attach to a specific BPF program ID instead of auto-detecting xdp_prog_main.\n"
-            "  --tcp-peer         Stream TCP outbound lookups with their final packet verdicts.\n"
+            "  --tcp-peer         Stream TCP lookup verdicts and sock_ops events (-n counts both).\n"
             "  --drops            Stream XDP_DROP packet headers.\n"
             "  --reason NAME      Stream headers for one reason (e.g. TCP_BAD_SYN).\n"
             "  --per-cpu          Show packet and timing totals by active CPU.\n"
@@ -59,7 +59,7 @@ static void usage(const char *prog)
 
 enum { NO_STATS_MAP = -1, INCOMPATIBLE_MAP = -2, INSPECTION_FAILED = -3 };
 
-static int find_stats_map(int pfd, u32 count)
+static int find_prog_map(int pfd, u32 count, const char *name, u32 type, u32 key, u32 value)
 {
     if (!count) return NO_STATS_MAP;
     struct bpf_prog_info info = {.nr_map_ids = count};
@@ -77,10 +77,10 @@ static int find_stats_map(int pfd, u32 count)
         len = sizeof(map);
         if (fd < 0 || bpf_obj_get_info_by_fd(fd, &map, &len))
             result = INSPECTION_FAILED;
-        else if (!strcmp(map.name, "map_stats"))
+        else if (!strncmp(map.name, name, BPF_OBJ_NAME_LEN - 1))
         {
-            if (map.type == BPF_MAP_TYPE_PERCPU_ARRAY && map.key_size == sizeof(u32) &&
-                map.max_entries == 1 && map.value_size == sizeof(stats_t))
+            if (map.type == type && map.key_size == key && map.value_size == value &&
+                (type == BPF_MAP_TYPE_HASH || map.max_entries == 1))
             {
                 result = fd;
                 break;
@@ -113,7 +113,7 @@ static int find_live_xdp_prog(u32 requested_id, int *prog_fd_out, int *stats_map
             stats = INSPECTION_FAILED;
         else if ((info.type == BPF_PROG_TYPE_XDP || info.type == BPF_PROG_TYPE_EXT) &&
                  !strcmp(info.name, "xdp_prog_main"))
-            stats = find_stats_map(pfd, info.nr_map_ids);
+            stats = find_prog_map(pfd, info.nr_map_ids, "map_stats", BPF_MAP_TYPE_PERCPU_ARRAY, sizeof(u32), sizeof(stats_t));
 
         if (stats >= 0 && ++matches == 1)
         {
@@ -271,7 +271,46 @@ static void merge_cpus(trace_reason_t *reason, const trace_reason_t *bins, int n
 
 #include "display.h"
 
-static const char *const probes[] = {"trace_tcp4", "trace_tcp6"};
+// Match the pinned sock_ops link to this instance, even with pin_maps=0.
+static int bind_peer_events(struct bpf_object *obj, int stats, trace_cfg_t *cfg)
+{
+    struct bpf_map_info mi = {0};
+    struct bpf_link_info li = {0};
+    struct bpf_prog_info pi = {0};
+    u32 size = sizeof(mi), zero = 0;
+    char path[96];
+    if (bpf_obj_get_info_by_fd(stats, &mi, &size)) return -1;
+    snprintf(path, sizeof(path), "%s_%u", SOCKOPS_LINK_PIN, mi.id);
+    int link = bpf_obj_get(path);
+    if (link < 0) return -1;
+    size = sizeof(li);
+    int err = bpf_obj_get_info_by_fd(link, &li, &size);
+    close(link);
+    if (err) return -1;
+
+    int fd = bpf_prog_get_fd_by_id(li.prog_id);
+    if (fd < 0) return -1;
+    int peer = -1, ns = -1;
+    size = sizeof(pi);
+    int result = -1;
+    if (bpf_obj_get_info_by_fd(fd, &pi, &size) || pi.type != BPF_PROG_TYPE_SOCK_OPS ||
+        strcmp(pi.name, "xdpfw_sockops")) goto out;
+    peer = find_prog_map(fd, pi.nr_map_ids, "map_outbound_tcp_peer", BPF_MAP_TYPE_HASH,
+                         sizeof(struct bpf_sock_tuple), sizeof(u64));
+    ns = find_prog_map(fd, pi.nr_map_ids, "map_sockops_active", BPF_MAP_TYPE_ARRAY, sizeof(u32), sizeof(u64));
+    if (peer < 0 || ns < 0 || bpf_map_lookup_elem(ns, &zero, &cfg->netns) || !cfg->netns) goto out;
+    struct bpf_map *m = bpf_object__find_map_by_name(obj, "map_outbound_tcp_peer");
+    struct bpf_program *p = bpf_object__find_program_by_name(obj, "trace_peer_event");
+    if (m && p && !bpf_program__set_attach_target(p, fd, "xdpfw_sockops") && !bpf_map__reuse_fd(m, peer))
+        result = fd;
+out:
+    if (peer >= 0) close(peer);
+    if (ns >= 0) close(ns);
+    if (result < 0) close(fd);
+    return result;
+}
+
+static const char *const probes[] = {"trace_tcp4", "trace_tcp6", "trace_peer_event"};
 
 static int bind_tcp_probes(struct bpf_object *obj, int fd, int enabled)
 {
@@ -303,7 +342,7 @@ static int run_trace(struct bpf_object *obj, struct bpf_program *enter, struct b
 {
     struct capture cap = {.limit = limit};
     struct ring_buffer *rb = NULL;
-    struct bpf_link *tcp[2] = {0};
+    struct bpf_link *tcp[3] = {0};
     struct bpf_link *entry = NULL, *exit_link = NULL;
     u32 zero = 0;
     int err = 0;
@@ -325,10 +364,10 @@ static int run_trace(struct bpf_object *obj, struct bpf_program *enter, struct b
     err = libbpf_get_error(exit_link);
     if (err) { exit_link = NULL; goto out; }
     if (cfg->capture_mode == TRACE_CAP_TCP)
-        for (int i = 0; i < 2; i++)
+        for (int i = 0; i < 3; i++)
         {
             struct bpf_program *p = bpf_object__find_program_by_name(obj, probes[i]);
-            if (!bpf_program__autoload(p)) continue;
+            if (!p || !bpf_program__autoload(p)) continue;
             tcp[i] = bpf_program__attach_trace(p);
             err = libbpf_get_error(tcp[i]);
             if (err) { tcp[i] = NULL; goto out; }
@@ -355,7 +394,7 @@ static int run_trace(struct bpf_object *obj, struct bpf_program *enter, struct b
     if (*elapsed < 1e-6) *elapsed = 1e-6;
 out:
     bpf_link__destroy(entry);
-    for (int i = 0; i < 2; i++) bpf_link__destroy(tcp[i]);
+    for (int i = 0; i < 3; i++) bpf_link__destroy(tcp[i]);
     bpf_link__destroy(exit_link);
     ring_buffer__free(rb);
     if (!err && cfg->capture_mode)
@@ -375,8 +414,9 @@ out:
         }
         free(counts);
         if (err) return err;
-        printf("Captured %llu packets, reserve failures %llu, backoff skips %llu, unread at stop %llu.\n"
-               "Latency includes all verdicts.\n", cap.seen, full, skipped,
+        printf("Captured %llu %s, reserve failures %llu, backoff skips %llu, unread at stop %llu.\n"
+               "Latency includes all verdicts.\n", cap.seen,
+               cfg->capture_mode == TRACE_CAP_TCP ? "events" : "packets", full, skipped,
                submitted > cap.seen ? submitted - cap.seen : 0);
     }
     return err;
@@ -533,7 +573,24 @@ int main(int argc, char **argv)
         return EXIT_FAILURE;
     }
 
+    int sockops = -1;
+    if (config)
+    {
+        struct bpf_program *p = bpf_object__find_program_by_name(obj, "trace_peer_event");
+        if (cfg.capture_mode == TRACE_CAP_TCP)
+        {
+            sockops = bind_peer_events(obj, stats_fd, &cfg);
+            if (sockops < 0) fprintf(stderr, "[WARNING] sock_ops unavailable, tracing packet lookups only.\n");
+        }
+        if (sockops < 0 && p)
+        {
+            bpf_program__set_autoload(p, false);
+            struct bpf_map *m = bpf_object__find_map_by_name(obj, "map_outbound_tcp_peer");
+            if (m) bpf_map__set_autocreate(m, false);
+        }
+    }
     int err = bpf_object__load(obj);
+    if (sockops >= 0) close(sockops);
     if (err)
     {
         fprintf(stderr, "[ERROR] Failed to load %s (%d): %s\n", obj_path, err, strerror(-err));

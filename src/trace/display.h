@@ -161,21 +161,41 @@ static const char *tcp_result(u32 match)
     }
 }
 
+static void print_peer(const trace_peer_event_t *e)
+{
+    const struct bpf_sock_tuple *t = &e->key;
+    int v6 = !!t->ipv6.dport;
+    char src[INET6_ADDRSTRLEN], dst[INET6_ADDRSTRLEN];
+    inet_ntop(v6 ? AF_INET6 : AF_INET, v6 ? (const void *)t->ipv6.saddr : (const void *)&t->ipv4.saddr, src, sizeof(src));
+    inet_ntop(v6 ? AF_INET6 : AF_INET, v6 ? (const void *)t->ipv6.daddr : (const void *)&t->ipv4.daddr, dst, sizeof(dst));
+    printf("PEER %s TCP ", e->op == BPF_SOCK_OPS_ACTIVE_ESTABLISHED_CB ? "active" :
+           e->op == BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB ? "passive" : "state");
+    printf(v6 ? "[%s]:%u -> [%s]:%u" : "%s:%u -> %s:%u",
+           src, ntohs(v6 ? t->ipv6.sport : t->ipv4.sport), dst, ntohs(v6 ? t->ipv6.dport : t->ipv4.dport));
+    if (e->op == BPF_SOCK_OPS_STATE_CB) printf(" state=%u->%u", e->old, e->new_state);
+    printf(" cookie=%llu owner=%llu t=%llu", e->cookie, e->owner, e->now);
+}
+
 static int receive_packet(void *ctx, void *data, size_t len)
 {
     struct capture *cap = ctx;
     const trace_pkt_event_t *ev = data;
-    if (len != sizeof(*ev) || ev->cap_len > sizeof(ev->pkt) || ev->cap_len > ev->pkt_len ||
-        ev->reason >= XDP_REASON_MAX)
+    int peer = len == sizeof(trace_peer_event_t);
+    if (!peer && (len != sizeof(*ev) || ev->cap_len > sizeof(ev->pkt) || ev->cap_len > ev->pkt_len ||
+        ev->reason >= XDP_REASON_MAX))
         return -EINVAL;
     // A busy ring can keep a single poll running indefinitely.
     if (stop_trace || monotonic_sec() >= cap->deadline) return -ECANCELED;
-    printf("%s %-22s len=%u %lluns ", ev->action == XDP_DROP ? "DROP" :
-           ev->action == XDP_PASS ? "PASS" : "OTHER", reason_display_names[ev->reason],
-           ev->pkt_len, ev->dt_ns);
-    if (ev->cap_len) print_packet(ev->pkt, ev->cap_len);
-    else printf("header unavailable");
-    if (ev->mode) printf(" lookup=%s", tcp_result(ev->match));
+    if (peer) print_peer(data);
+    else
+    {
+        printf("%s %-22s len=%u %lluns ", ev->action == XDP_DROP ? "DROP" :
+               ev->action == XDP_PASS ? "PASS" : "OTHER", reason_display_names[ev->reason],
+               ev->pkt_len, ev->dt_ns);
+        if (ev->cap_len) print_packet(ev->pkt, ev->cap_len);
+        else printf("header unavailable");
+        if (ev->mode) printf(" lookup=%s t=%llu", tcp_result(ev->match), ev->now);
+    }
     putchar('\n');
     if (fflush(stdout) || ferror(stdout)) return -EIO;
     return ++cap->seen == cap->limit ? -ECANCELED : 0;

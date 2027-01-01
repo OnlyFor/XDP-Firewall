@@ -4,10 +4,6 @@
 #include <limits.h>
 #include <stdio.h>
 
-#ifndef SOCKOPS_LINK_PIN
-#define SOCKOPS_LINK_PIN XDP_MAP_PIN_DIR "/sockops_link"
-#endif
-
 #ifndef UDP_EGRESS_LINK_PIN
 #define UDP_EGRESS_LINK_PIN XDP_MAP_PIN_DIR "/udp_egress_link"
 #endif

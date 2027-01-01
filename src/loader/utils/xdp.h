@@ -8,7 +8,6 @@
 #include <loader/utils/helpers.h>
 
 #define XDP_OBJ_PATH "/etc/xdpfw/xdp_prog.o"
-#define XDP_MAP_PIN_DIR "/sys/fs/bpf/xdpfw"
 
 static inline u32 map_id(int fd)
 {

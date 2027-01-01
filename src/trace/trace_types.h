@@ -1,6 +1,7 @@
 #pragma once
 
 #include <common/int_types.h>
+#include <linux/bpf.h>
 
 #define TRACE_HIST_BUCKETS 16
 #define TRACE_CAP_BYTES 96
@@ -17,6 +18,7 @@ typedef struct trace_cfg
 {
     u32 capture_mode;
     u32 target_reason;
+    u64 netns;
 } trace_cfg_t;
 
 typedef struct trace_state
@@ -39,8 +41,16 @@ typedef struct trace_reason
     u64 hist[TRACE_HIST_BUCKETS];
 } trace_reason_t;
 
+typedef struct trace_peer_event
+{
+    u64 now, cookie, owner;
+    u32 op, old, new_state;
+    struct bpf_sock_tuple key;
+} trace_peer_event_t;
+
 typedef struct trace_pkt_event
 {
+    u64 now;
     u64 dt_ns;
     u32 reason;
     u32 action;
@@ -50,3 +60,5 @@ typedef struct trace_pkt_event
     u32 match;
     u8 pkt[TRACE_CAP_BYTES];
 } trace_pkt_event_t;
+
+_Static_assert(sizeof(trace_peer_event_t) != sizeof(trace_pkt_event_t), "Ring records are distinguished by size");
