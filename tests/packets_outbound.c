@@ -77,6 +77,15 @@ static void register_tx_peer(const void *ip, const struct udphdr *udp, int v6)
 #ifdef ENABLE_UDP_SOCKET_ID
     assert(xdpfw_udp_rx(&rx_skb) == 1 && !mock_rx_bits);
     assert(mock_peer.key.cookie == mock_cookie);
+    // Restart loses socket storage. Only the exact live grant can be renewed.
+    mock_udp_sk = NULL;
+    mock_peer.val.expiry = mock_time_ns - 1;
+    assert(xdpfw_udp_tx(&skb) == 1 && mock_peer.val.expiry == mock_time_ns - 1);
+    mock_peer.val.expiry = mock_time_ns;
+    mock_cookie++;
+    assert(xdpfw_udp_tx(&skb) == 1 && mock_peer.val.expiry == mock_time_ns);
+    mock_cookie--;
+    assert(xdpfw_udp_tx(&skb) == 1 && mock_peer.val.expiry == mock_time_ns + ttl);
 #endif
     mock_peer.val.expiry--;
     assert(xdpfw_udp_tx(&skb) == 1 && mock_peer.val.expiry == mock_time_ns + ttl - 1);

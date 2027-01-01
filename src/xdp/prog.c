@@ -1011,7 +1011,6 @@ int xdpfw_udp_tx(struct __sk_buff *skb)
 #ifdef ENABLE_UDP_SOCKET_ID
     if (!(sk = bpf_sk_fullsock(sk)) || sk->protocol != IPPROTO_UDP) return 1;
     u64 *seen = bpf_sk_storage_get(&map_udp_passive, sk, NULL, 0);
-    if (!seen) return 1;
 #else
     if (sk->state != BPF_TCP_CLOSE) return 1;
 #endif
@@ -1040,7 +1039,8 @@ int xdpfw_udp_tx(struct __sk_buff *skb)
 
     outbound_udp_val_t *cur = bpf_map_lookup_elem(&map_outbound_udp_peer, &key);
 #ifdef ENABLE_UDP_SOCKET_ID
-    if ((!cur || cur->expiry < now) && (*seen & udp_rx_bit(&key))) return 1;
+    // A socket predating this attachment may only renew a live, cookie-bound peer.
+    if ((!cur || cur->expiry < now) && (!seen || (*seen & udp_rx_bit(&key)))) return 1;
 #endif
     if (cur)
     {
