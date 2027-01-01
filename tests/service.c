@@ -218,6 +218,12 @@ int main(void)
     assert(unpin_owned_cgroup_link(sockops_pin_path, "xdpfw_sockops", ids, 1) == 0);
     sockops_pin_path[0] = '\0';
 
+    const char *names = "socket:" PEER_STORE ":other:" PEER_STORE;
+    int idx = 0;
+    assert(next_peer_fd(&names, &idx, 4) == 4);
+    assert(next_peer_fd(&names, &idx, 4) == 6);
+    assert(next_peer_fd(&names, &idx, 4) == -1);
+
     // Verify systemd Type=notify datagram delivery without libsystemd.
     unsetenv("NOTIFY_SOCKET");
     assert(notify_service("READY=1") == 0);

@@ -1482,9 +1482,7 @@ int main(int argc, char *argv[])
         return EXIT_FAILURE;
     }
 
-#ifdef ENABLE_OUTBOUND_BYPASS
     restore_service_peers(prog);
-#endif
     int state_dir;
     u32 restored[2];
     u32 restored_ranges[2] = {0};
@@ -1742,9 +1740,7 @@ int main(int argc, char *argv[])
     const int udp_tx_degraded = 0;
     const char *udp_tx_status = "not-built";
 #endif
-#ifdef ENABLE_OUTBOUND_BYPASS
     if (cont) store_service_peers(obj);
-#endif
     if (cont) notify_active_status(1, RELOAD_OK, 0, 0, sockops_degraded, udp_tx_degraded);
     trim_userspace_heap();
 
