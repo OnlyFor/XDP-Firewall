@@ -23,7 +23,7 @@
 
 ### 配置审计（`xdpfw --audit`）
 
-在目标主机运行 `xdpfw --audit -c /etc/xdpfw/xdpfw.conf`，检查配置、接口地址及出站 sysctl，不挂载 XDP 或修改 Map。`Loader build` 行显示加载器的规则循环、计速模式、IPv6、缓存、出站旁路、内存档位及可能 CPU 数。`rates=per-cpu` 时各 CPU 独立计速，逐 CPU 值的存储量随 `possible_cpus` 增长。`source trust candidate` 按规则序号和配置源地址提示可能跨端口生效的信任，最终仍受前缀优先级影响。零值速率字段会另作说明。这些 `[INFO]` 消息不改变审计退出码。
+在目标主机运行 `xdpfw --audit -c /etc/xdpfw/xdpfw.conf`，检查配置、接口地址及cgroup 支持情况，不挂载 XDP 或修改 Map。`Loader build` 行显示加载器的规则循环、计速模式、IPv6、缓存、出站旁路、内存档位及可能 CPU 数。`rates=per-cpu` 时各 CPU 独立计速，逐 CPU 值的存储量随 `possible_cpus` 增长。`source trust candidate` 按规则序号和配置源地址提示可能跨端口生效的信任，最终仍受前缀优先级影响。零值速率字段会另作说明。这些 `[INFO]` 消息不改变审计退出码。 `udp_identity=socket` 表示构建时启用了身份模式。钩子是否挂载成功需另查启动状态。
 
 | 级别 | `--audit` 退出码 | 守护进程启动 / 重载 | `xdpfw-add`（模式 0） | 典型触发场景 |
 |---|---|---|---|---|
@@ -41,7 +41,7 @@
 | **UDP 443 / 51820 代理/VPN 被封**（443 非 QUIC，或 51820 跑 AmneziaWG/其他 UDP） | Stage 6 `ENABLE_QUIC_PREFILTER` / `ENABLE_WG_PREFILTER` 早于 Stage 7 白名单执行，可将不合规 UDP 按 `+3` 畸形计分（`QUIC_INVALID` / `WG_INVALID`） | 在 `src/common/config.h` 中注释 `ENABLE_QUIC_PREFILTER` / `ENABLE_WG_PREFILTER` 或修改 `QUIC_UDP_PORTS` / `WG_UDP_PORTS` 后重编 |
 | **1G 口高速出站 QUIC / 代理 UDP 下载回包锯齿卡顿** | 未连接出站 UDP（`[unconn]`）回程流量触发可选单流软限速（默认关闭，`UDP_UNCONN_SOFT`，只丢不封） | 在 `src/common/config.h` 调高 `OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS` / `OUTBOUND_UDP_UNCONN_MAX_FLOW_BPS`（或全设 `0` 关闭软上限）后重编 |
 | **入站高速流量无法命中缓存** | 超过 `ALLOW_CACHE_MAX_*` 触发重扫。此处仅单 IP 超限且无显式源豁免时吊销入站信任。 | 启用的缓存阈值须严格低于对应速率 DROP 阈值，或设 `allow_time = 0`。缓存使用 `>`，规则使用 `>=`。 |
-| **转发端口（DNAT、Docker 网桥、TPROXY）** | XDP 看到转换前的地址，可能查不到宿主机监听。Stage 5 可在规则之前拒绝 SYN+ACK。 | 优先使用主机网络。转发时同时检查 `ENABLE_TCP_INBOUND_SOCK_CHECK` 和 `PORT_SCAN_STRIKES`。仅对齐出站端口范围不能提供宿主机 socket 状态。 |
+| **转发端口（DNAT、Docker 网桥、TPROXY）** | XDP 看到转换前的地址，可能查不到宿主机监听。Stage 5 可在规则之前拒绝 SYN+ACK。 | 优先使用主机网络。转发时同时检查 `ENABLE_TCP_INBOUND_SOCK_CHECK` 和 `PORT_SCAN_STRIKES`。 |
 | **大包 UDP / 隧道传输极卡，小包正常** | Stage 1 丢弃 IPv4 分片与 IPv6 基本头直连的分片头（`L3_FRAG`），或末尾规则拦截了 PMTUD ICMP | 在末尾 DROP 前放行 PMTUD（IPv4 `type 3 code 4` / IPv6 `type 2`），并将隧道 MTU 调小（如 `1280`–`1400`） |
 | **HTTP/3 竞速或 CGNAT / 外部 TCP 存活探针触发 `[ABUSE]`** | 放弃的 TCP SYN（`HALF_SYN`）或 0 字节/短回包关闭（`EMPTY_CONN`）累计达阈值 | 将探针 IP 放入靠前的显式 `src_ip` ALLOW 规则；切到 `abuse_profile = "relaxed"`；或调低 `ABUSE_WEIGHT_HALF_SYN` / `ABUSE_WEIGHT_EMPTY_CONN` / `ABUSE_EMPTY_CONN_MAX_ACKED` |
 | **出站迟到回包触发末尾默认拒绝误封** | 末尾默认拒绝设了 `block_time > 0` | 将末尾默认拒绝改为 `block_time = 0`（迟到残包零误封，扫描器仍会自动升级 `PORT_SCAN` 长封禁） |
@@ -58,7 +58,7 @@
 `make install` 会保留已存在的 `/etc/systemd/system/xdpfw.service` 和 `/etc/logrotate.d/xdpfw`，若与仓库 [`other/xdpfw.service`](../../other/xdpfw.service) 或 [`other/xdpfw.logrotate`](../../other/xdpfw.logrotate) 不一致会打印 `[WARNING]`（可传 `sudo make install FORCE_UNIT=1` 显式覆盖 unit）。更新 unit 后请在重启服务前执行 `systemctl daemon-reload`。
 
 * **崩溃兜底**：unit 使用 `RuntimeDirectory=xdpfw` 与 `ExecStopPost=/usr/bin/xdpfw --cleanup-service`，仅在异常崩溃或卸载不完整时校验程序及其私有统计 map（`stats_id`）后再经 libxdp 精确清理。
-* **钩子启动顺序** — 加载器在挂载首个 XDP 接口前准备共享 Map 并挂载可用的 cgroup 钩子。通过 `journalctl -u xdpfw -b` 查看 `sock_ops` 和 `udp_egress`。缺少 `sock_ops` 时，TCP 首包仍可命中 `SYN_SENT`，但已建立连接的旁路、半连接计分与退分、断连计分和主动护盾预热均失效。UDP 钩子未能全套挂载时，依赖授权的回包走入站策略。
+* **钩子启动顺序** — 加载器在挂载首个 XDP 接口前准备共享 Map 并挂载可用的 cgroup 钩子。通过 `journalctl -u xdpfw -b` 查看 `sock_ops` 和 `udp_egress`。缺少 `sock_ops` 时，TCP 首包仍可命中 `SYN_SENT`，但已建立连接的旁路、半连接计分与退分、断连计分和主动护盾预热均失效。UDP 钩子未能全套挂载时，依赖授权的回包走入站策略。 即使 `pin_maps = false`，链接仍按实例 stats ID 固定在 `/sys/fs/bpf/xdpfw/` 下。
 * **对端恢复** — 随附 unit 设置 `FileDescriptorStoreMax=2` 和 `FileDescriptorStorePreserve=yes`。在支持的 systemd 版本上，显式 stop 后只要 unit 仍加载，Map 就可能继续占用内存。FDSTORE 保存 TCP 和身份模式 UDP 对端表，独立于 `preserve_blocks`。校验通过且兼容的 Map 直接复用，替换时删除与交存是两次独立通知。
   * **TCP** — 启动时通过双栈 `SOCK_DIAG` 复核已建立及关闭中连接的四元组与 cookie，排除 `TIME_WAIT`。冷启动、系统重启或记录缺失时，无法仅凭 socket 状态恢复方向。
   * **UDP** — 缺少追踪存储的旧 socket 可续期四元组与 cookie 均匹配的有效授权。空闲到期时间达到本次启用界限（单调时钟整秒加一）时，后续 TX 也可恢复授权。若过期后 RX 先到，则清除此机会。更早过期、记录淘汰或 cookie 变化时无法恢复。
@@ -70,14 +70,14 @@
 * **`systemctl reload xdpfw`** 异步发送 SIGHUP。修改 `interface`、`strict_attach`、`pin_maps`、`preserve_blocks`、`block_max_entries`、`block6_max_entries`、冻结的 `my_ips`/`my_ip6s`，或在启动时未打开状态目录（启动时 `preserve_blocks = 0` 且 `stats_rollup_interval = 0`）的情况下将 `stats_rollup_interval` 从 `0` 开启，均需要重启服务（`systemctl status xdpfw` 会给出提示）。
 * **封禁 GC**：IPv4 与 IPv6 封禁使用独立 LRU Map。过期封禁立即停止匹配；loader 分批回收过期条目，并在占用率达到 80% / 90% / 95% 时自动加快 GC 节奏。
 * **封禁快照（`preserve_blocks`）**：`0` 关闭、`1` 仅永久、`2` 全部未过期单 IP 及临时 `map_range_drop*` 网段。保存在 `/var/lib/xdpfw-state/<instance>/blocks`（`preserve_blocks = 2` 时含同目录 `ranges`，权限 `0600`），按规范化配置路径与排序后的网卡名列表区分实例。同一次开机重启保留精确单调时钟期限；跨重启扣除流逝墙钟时间（若 RTC 回拨则跳过临时条目）。从旧版仅按路径分目录的快照升级时，可离线执行 `sudo xdpfw --migrate-blocks -c /etc/xdpfw/xdpfw.conf`。
-* **规则发布**：每次发布都会按需同步本机地址与 IPv4/IPv6 网段，并依据实际信任 Map 键值进行差量同步（从而自动修复此前写入进程中断留下的受信源偏差）；仅当编译后的规则表发生变化时，才写入非活跃规则区、清空对应 `map_filter_stats` 区并原子切换 `map_policy` 代次（使旧五元组缓存与入站护盾失效，同时保留出站护盾、活跃封禁、速率计数与扫描历史），规则表未变时沿用原代次。调低异常阈值时，会在规则发布后、应用新阈值前清空异常积分。
+* **规则发布**：每次发布都会按需同步本机地址与 IPv4/IPv6 网段，并依据实际信任 Map 键值进行差量同步（从而自动修复此前写入进程中断留下的受信源偏差）；仅当编译后的规则表发生变化时，才写入非活跃规则区和对应服务端口位图、清空对应 `map_filter_stats` 区并原子切换 `map_policy` 代次（使旧五元组缓存与入站护盾失效，同时保留对端记录、出站护盾、活跃封禁、速率计数与扫描历史），规则表未变时沿用原代次。调低异常阈值时，会在规则发布后、应用新阈值前清空异常积分。
 * **重载失败**：日志与 systemd 会明确区分发布前拒绝（`previous policy retained`）、策略表回滚成功（`policy maps rolled back`）及恢复不完整（`Incomplete policy rollback`）。回滚时受信源尝试恢复更新前的在线状态；若规则已切换后发生回滚，会以新代次重新启用原规则区并保留原规则计数（旧缓存与入站护盾不恢复）。“恢复不完整”告警会跨后续失败重试持续保留，直到某次重载成功为止；遇到该状态请核对运行中的 Map 与配置（含未保存的 CLI 修改），同时注意回滚无法恢复已清空的异常积分。
 * **写入串行化**：loader 与 CLI 写入进程通过 `/run/xdpfw.lock` 串行化修改；成功重载会用配置文件中的规则覆盖 `--ephemeral` 模式 0 的临时 CLI 修改。
 
 ### 控制面安全与崩溃自愈设计
 
 * **基于 `INVOCATION_ID` + `stats_id` 的精准实例归属**：挂载 XDP **前**即在 root 独占的 `/run/xdpfw/$INVOCATION_ID` 记录本次独有的 `stats_id`、全部 pinned map ID 与解析后的目标网卡索引（挂载完成后再以实际挂载索引刷新）。即使进程被 `SIGKILL`/OOM 强杀，`ExecStopPost=/usr/bin/xdpfw --cleanup-service` 也会通过 `bpf_obj_get_info_by_fd()` 精确比对内核对象 ID，**只清理属于本次崩溃实例的 XDP 程序、pinned map、`sockops_link_*` 与 `udp_egress_link_*` / `udp_ingress_link_*` / `udp_create_link_*`**，绝不误拆同机其他 XDP 程序或新启动实例。
-* **CLI 先撤后发 `map_policy`、ABI 校验与两阶段原子落盘**：`pin_maps_for_cli()` 正向发布时**最后** pin `map_policy`、反向清理时**最先**撤下 `map_policy`，杜绝 CLI 读到“新 selector 配旧表”；CLI 打开所有 pinned map 时均校验 `type / key_size / value_size`（并对 `map_filters`、`map_policy`、`map_filter_stats` 与 `map_trusted_ip*` 额外校验 `max_entries`）防止跨版本写坏内核态；所有写入进程共享 `/run/xdpfw.lock` 全局文件锁，CLI `--save` 先将同目录 `mkstemp` 临时文件写完（`fchown`/`fchmod` 保留属主与权限）并 `fsync`，确认磁盘可写后再更新在线 pinned map，最后原子 `rename`（保留符号链接）并 `fsync` 目录。暂存失败不会改变在线表；发布后若重命名失败，CLI 会尝试恢复更新前的实际在线策略（若写入意外中断，下一次成功发布会重新同步受信源）；重命名成功后若目录同步失败，新配置仍在，但无法保证断电后保留。
+* **CLI 先撤后发 `map_policy`、ABI 校验与两阶段原子落盘**：`pin_maps_for_cli()` 正向发布时**最后** pin `map_policy`、反向清理时**最先**撤下 `map_policy`，杜绝 CLI 读到“新 selector 配旧表”；CLI 打开所有 pinned map 时均校验 `type / key_size / value_size`（并对 `map_filters`、`map_policy`、`map_filter_stats`、`map_service_ports` 与 `map_trusted_ip*` 额外校验 `max_entries`）防止跨版本写坏内核态；所有写入进程共享 `/run/xdpfw.lock` 全局文件锁，CLI `--save` 先将同目录 `mkstemp` 临时文件写完（`fchown`/`fchmod` 保留属主与权限）并 `fsync`，确认磁盘可写后再更新在线 pinned map，最后原子 `rename`（保留符号链接）并 `fsync` 目录。暂存失败不会改变在线表；发布后若重命名失败，CLI 会尝试恢复更新前的实际在线策略（若写入意外中断，下一次成功发布会重新同步受信源）；重命名成功后若目录同步失败，新配置仍在，但无法保证断电后保留。
 * **封禁快照的双时钟换算（`CLOCK_MONOTONIC` ↔ `CLOCK_REALTIME`）**：内核态过期时间使用单调时钟（免疫 NTP 时间跳变）；落盘快照时在文件首行写入单个 `# xdpfw-blocks-v2 <boot_id> <mono> <wall>` 锚点头，每条记录仍保存原始 `CLOCK_MONOTONIC` 截止时间，跨重启恢复时按 `CLOCK_REALTIME` 流逝时间重算期限（若检测到时钟回拨或期限早于锚点则自动跳过可疑临时封禁并告警，永久封禁不受影响）。
 
 ## `xdpfw` 命令行参数

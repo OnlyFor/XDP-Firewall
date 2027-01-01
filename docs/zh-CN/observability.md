@@ -62,8 +62,8 @@
 
 | 日志标签 | 触发场景 | 关键字段与说明 |
 |---|---|---|
-| `[OUTBOUND]` | `ENABLE_OUTBOUND_BYPASS_LOG` 记录符合条件的 `SYN_SENT` 状态 SYN+ACK（每元组 1s）、已连接 UDP（滑动空闲 60s）和未连接 UDP（每本地端点 1s）。 | TCP 和已连接 UDP 默认显示 `Allow IP Time => 300`，未连接 UDP 显示 `Allow IP Time => 0 [unconn]`。 |
-| `[FILTER N]` | Stage 7 第 `N` 条规则（1-based 原始序号，`log = true`）慢路径命中 | 显示 `Passed` 或 `Dropped`、IP/Flow 的 PPS 与 BPS、`Filter Block Time`、`Filter Allow Time`，以及可选状态后缀：<br>• `[shielded]`：命中出站端口上带出站护盾的源（仅丢包不封禁）<br>• `[non-blockable]`：私网/环回/链路本地或 `map_trusted_ip*` 受信源跳过写 `map_block`<br>• `[block-failed]`：写 `map_block` 失败（写锁忙或表满） |
+| `[OUTBOUND]` | `ENABLE_OUTBOUND_BYPASS_LOG` 记录符合条件的 `SYN_SENT` 状态 SYN+ACK（每元组 1s）、已连接 UDP（滑动空闲 60s）和未连接 UDP（每本地端点 1s）。 | TCP 和已连接 UDP 默认显示 `Allow IP Time => 300`，未连接 UDP 显示 `Allow IP Time => 0 [unconn]`。 此处显示 IP 护盾时长，与 UDP 对端授权期限无关。 |
+| `[FILTER N]` | Stage 7 第 `N` 条规则（1-based 原始序号，`log = true`）慢路径命中 | 显示 `Passed` 或 `Dropped`、IP/Flow 的 PPS 与 BPS、`Filter Block Time`、`Filter Allow Time`，以及可选状态后缀：<br>• `[shielded]`：命中非服务端口上带出站护盾的源（仅丢包不封禁）<br>• `[non-blockable]`：私网/环回/链路本地或 `map_trusted_ip*` 受信源跳过写 `map_block`<br>• `[block-failed]`：写 `map_block` 失败（写锁忙或表满）<br>• `block_time = 0` 的抽样丢包可带 `[no-socket]`、`[udp-no-grant]` 或 `[tcp-no-owner]`。缺少 TCP 主动记录不代表没有 socket |
 | `[JUNK <id>:<NAME>]` | Stage 5/6 垃圾端口或伪造 SYN 源端口直接封禁 | 开启 `ENABLE_ABUSE_STRIKES` 时 `Junk Block Time` 随 `abuse_profile` 联动。 |
 | `[SYN_RL <id>:<NAME>]` / `[QUIC_RL <id>:<NAME>]` | Stage 7 单 IP 共享握手硬上限触发封禁（`TCP_SYN_IP_MAX_PPS` 或 `TCP_SYN_IP_SHIELD_REVOKE_PPS`） | 标签标明触发包类型（`SYN_RL` 或 `QUIC_RL`，后者同时涵盖 WireGuard Type 1 握手初始化包），共用握手计数桶（同时开启 `ENABLE_QUIC_PREFILTER` 与 `ENABLE_WG_PREFILTER` 时显示 `QUIC/WG/SYN`，仅开其一时分别显示 `QUIC/SYN` 或 `WG/SYN`，均关闭时显示 `SYN`；`Block Time` 显示实际应用的封禁时长，基础 `300s`）。 |
 | `[ICMP_RL <id>:<NAME>]` | Stage 4 单 IP ICMP 限速封禁（仅当 `ICMP_IP_BLOCK_TIME > 0` 时产生） | 显示 `ICMP PPS` 与实际应用的 `Block Time`。 |
@@ -79,25 +79,28 @@
 
 | 工具 | 采集机制 | 核心指标 | 适用场景 |
 |---|---|---|---|
-| **`xdpfw-cpu`**（`sudo make check-cpu`） | 临时开启 `kernel.bpf_stats_enabled` + 可选独立 PMU 窗口 | XDP / `xdpfw_sockops` / `xdpfw_udp_tx` / 守护进程 CPU 占比、BPF Map 内存水位、挂载模式（`driver`/`skb`）及 NNLS 路径估算 | 日常资源体检、内存档位评估、整体 CPU 占用排查 |
+| **`xdpfw-cpu`**（`sudo make check-cpu`） | 临时开启 `kernel.bpf_stats_enabled` + 可选独立 PMU 窗口 | XDP / `xdpfw_sockops` / `xdpfw_udp_tx`/`xdpfw_udp_rx`/`xdpfw_udp_new` / 守护进程 CPU 占比、BPF Map 内存水位、挂载模式（`driver`/`skb`）及 NNLS 路径估算 | 日常资源体检、内存档位评估、整体 CPU 占用排查 |
 | **`xdpfw-trace`**（`sudo xdpfw-trace [OPTIONS] [SECONDS]`） | 动态挂载临时 `fentry`/`fexit` 探针（`xdp_trace.o` 或 `xdp_capture.o`）到运行中的 `xdp_prog_main`，读取 `bpf_ktime_get_ns()` 与 Per-CPU `stats->last_reason` | **精确**的 4 路径及逐原因耗时（`Avg`、`Min`、`Max`、log2 直方图 `P50`/`P95`/`P99`、`Share` 与单核 CPU 占比）、可选分核统计（`--per-cpu`）、ASCII 延迟直方图（`--hist`）及按原因过滤的实时报头抓包（`--drops` / `--reason`） | 定位慢路径热点、检查多核均衡、识别双峰延迟、透视 `tcpdump` 抓不到的 `XDP_DROP` 报文 |
 | **`xdpfw-report`**（`xdpfw-report [OPTIONS] [FILES...]`） | 纯离线 Python 标准库脚本，直接读取 `/var/lib/xdpfw-state/*/stats.log`，不依赖运行中的防火墙 | 最近 24 小时或 7 天的放行/丢弃包数与 GiB、双栈汇总与覆盖窗口数、`Background`/`Other` 丢包构成与独立峰值归因、`Allowed`/`Passed`/`Unclassified` 明细、独立 `top_allow`/`top_drop` 排行、水位快照及封禁异常增量 | 复盘每日/每周攻击趋势与历史归档账本 |
 
-`xdpfw-cpu` 能唯一确定对应 Map 时，`UDP peer RX` 显示未连接 UDP 旁路开关，`Service bits` 按 IPv4/IPv6 列出当前策略排除的 TCP、UDP 端口数。某项为 `65536` 表示全端口排除，可检查宽泛 ALLOW 和兜底 DROP。
+能确定对应 Map 时，`UDP peer RX` 显示加载器是否启用 UDP 对端校验。`Service bits` 按协议和地址族统计活跃 bank 中的服务端口数，`65536` 表示覆盖全部端口，兼容模式下对应地址族的 UDP 旁路将失效。该计数不代表活跃对端数，也不限制 TCP 和身份模式 UDP 的出站识别。
 
 ### `xdpfw-trace` 参数与行为说明
 
 | 选项 | 行为与边界 |
 |---|---|
 | `--drops` / `--reason NAME` | 加载 `xdp_capture.o` 实时输出匹配报头（最多前 `96 B`，解析 IPv4/IPv6、ARP、802.1Q/802.1ad VLAN、`first-fragment`/`fragment`、`truncated` 及 TCP Flags；包长来自 XDP 线性数据区）。过滤仅影响事件输出，计时汇总仍覆盖全部判决。 |
+| `--tcp-peer` | 输出进入出站查询的 TCP 报文、查询结果与最终判决，以及可用的 `PEER` 事件。与 `--drops`、`--reason` 互斥。目标程序需编译出站旁路。 |
+| `--ip ADDR[/BITS]` | 仅用于抓包，匹配报文及对端事件的任一端。可重复指定或用逗号分隔，最多 256 项 IPv4/IPv6 地址或前缀（含重复项）。重叠命中只输出一次，`/0` 仅匹配本地址族。映射地址按 IPv4 处理（`::ffff:192.0.2.0/120` 等价于 `192.0.2.0/24`，映射前缀长度限 /96–128）。 |
 | `--hist [NAME]` | 输出全部流量或指定原因的 16 桶 log2 直方图（`0–63 ns` 至 `>= 1,048,576 ns`）。分位数为桶内估算，`Avg`/`Min`/`Max` 由时间戳精确累计。汇总按最终原因归入四类路径，存在未计入报文时额外显示 `Uncounted`。 |
 | `--per-cpu` | 可选显示每个活跃 CPU 的包数、包占比、平均延迟及单核等效占用（保留实际 CPU 编号，省略无样本 CPU）。覆盖全部计时判决，独立于抓包筛选条件，直接复用现有 Per-CPU 统计且无额外 BPF 查询。 |
-| `-n N` / `--top N` / `[SECONDS]` | 默认 `10s`。抓包模式下 `-n N` 限制输出包数（`-n 0` 不限包数，仍受时长与信号控制），`--top N` 独立控制汇总行数（默认 `20`，`0` 为全部）；非抓包模式下 `-n N` 等价于 `--top N`。 |
-| `--prog-id <id>` | 自动发现仅匹配已加载且 ABI 兼容的 `xdp_prog_main`，不保证仍挂载在网卡；多实例或枚举不完整时需显式指定 `--prog-id`。 |
+| `-n N` / `--top N` / `[SECONDS]` | 默认 `10s`。抓包模式下 `-n N` 限制输出事件数（`--tcp-peer` 合计报文与 PEER，`-n 0` 不限事件数，仍受时长与信号控制），`--top N` 独立控制汇总行数（默认 `20`，`0` 为全部）；非抓包模式下 `-n N` 等价于 `--top N`。 |
+| `--prog-id <id>` | 自动发现仅匹配已加载且 ABI 兼容的 `xdp_prog_main`，不保证仍挂载在网卡；多实例或枚举不完整时需显式指定 `--prog-id`。 使用 libxdp 时指定防火墙组件的 ID，勿选 Dispatcher。 |
 | `--btf PATH` | `fentry`/`fexit` 挂载依赖目标程序自带 BTF；`xdp_capture.o` 抓包额外需要内核 CO-RE 类型信息（`/sys/kernel/btf/vmlinux` 或 `--btf`）解析 `struct xdp_buff`（纯计时 `xdp_trace.o` 不需要）。Linux 5.18–6.5 需用 `BPF_CPU=v3` 构建。 |
 
-* **常态零计时开销**：未运行时，数据面仅在既有 Per-CPU 计数旁记录 `stats->last_reason`（0 B 栈增长，无时间戳）。采样结束、`Ctrl-C` 或进程退出时自动卸载探针；采样期实际开销随内核、虚拟化、抓包模式与输出压力而异。
-* **有界抓包与退出**：`xdp_capture.o` 使用 `256 KiB` RingBuffer，饱和时按 CPU 退避 `50 μs`（仅减少重复预留，不跳过探针计时）。正常结束时分别报告 `full`、`skipped` 与停止时未读数；输出管道异常（断管/写入失败）时可能以非零状态退出，无法保证打印最终报告。
+* **常态零计时开销**：未运行时，数据面仅在既有 Per-CPU 计数旁记录 `stats->last_reason`（0 B 栈增长，无时间戳）。采样结束、`Ctrl-C` 或进程退出时自动卸载探针；采样期实际开销随内核、虚拟化、抓包模式与输出压力而异。 使用 `make trace` 同步重编 `xdpfw-trace` 和两个探针对象。
+* **TCP 关联** — 对照最终原因与 `lookup=syn-sent`、`accepted`、`synack-retransmit`、`no-socket`、`tcp-no-owner` 或 `state-or-hook`。按四元组和单调时间 `t`（ns）关联 `PEER active/passive/state`、socket 的 `cookie` 与 `owner` 快照。state 事件还会显示状态变化。无法核验固定的 `sock_ops` 链接或共享 Map，或可选探针失败时，会告警并仅抓取报文。
+* **有界抓包与退出** — 在 256 KiB RingBuffer 预留前过滤 IP。每个地址族单前缀直接比较掩码，多项使用临时 LPM 表。计时、直方图和 Per-CPU 汇总覆盖全部计时报文，PEER 事件不计入延迟桶。`reserve failures` 统计预留失败次数，`backoff skips` 统计每 CPU 退避 50 μs 期间跳过的事件，`unread at stop` 统计已提交但停止时未读的事件。每次 poll 后刷新输出，达到时长、条数或收到信号均可能留有未读事件。断管或输出阻塞时可能无法打印最终报告。
 * **指标口径**：`Share` 为该原因包数占全部计时包数的比例，`Time%` 为该原因累计耗时占全部原因总计时的比例（两者分母均不受 `--top N` 影响）；`CPU(1c)` 为 `累计耗时 / 实际采样时长` 的单核等效占用（多核累加理论上可超过 100%，虚拟化环境下可能包含宿主机调度暂停带来的额外时间）。
 * **ABI 校验**：挂载前校验 `map_stats` `value_size == sizeof(stats_t)`；从不含 `last_reason` 的旧版升级后需重新编译并重启一次 `xdpfw`。
 
@@ -112,6 +115,7 @@ sudo xdpfw-trace --per-cpu --hist 10
 # 实时抓最多 20 个 XDP_DROP 报头（或仅过滤单个原因）
 sudo xdpfw-trace --drops -n 20
 sudo xdpfw-trace --reason TCP_BAD_SYN -n 20 30
+sudo xdpfw-trace --tcp-peer --ip 192.0.2.0/24,198.51.100.5 --ip 2001:db8::/32 60
 
 # 配合 iperf3 或大文件下载，在数千 PPS 负载下测量热缓存真实耗时
 sudo xdpfw-trace 5
@@ -216,7 +220,7 @@ Recorded rule hits (partial, generation and slot may repeat after restart)
 | 原因码名称 | 含义 |
 |---|---|
 | `ALLOW_CACHE` | 命中五元组 `map_allow` 快路径缓存（未超 `ALLOW_CACHE_MAX_*` 软阈值）。 |
-| `OUTBOUND` | 出站 TCP socket 匹配（含 `SYN_SENT` 和 `TIME_WAIT`）或已连接 UDP 回包。 |
+| `OUTBOUND` | TCP 在 `SYN_SENT` 收到握手响应、已验证的主动连接回包（含符合条件的关闭状态），或通过当前模式校验的已连接 UDP 回包。 |
 | `OUTBOUND_UNCONN` | 经 `cgroup_skb/egress` 四元组跟踪命中且未超可选单流软上限的未连接出站 UDP 回包。 |
 | `FILTER_ALLOW` | 命中 Stage 7 动态 `action = 1` 规则（附 `[#i:N]` 分规则明细）。 |
 | `ARP_ALLOW` | Stage 0 放行 ARP。`ENABLE_ARP_FILTER` 开启格式校验，地址检查还要求 `my_ips` 非空。 |
@@ -227,7 +231,7 @@ Recorded rule hits (partial, generation and slot may repeat after restart)
 | 原因码名称 | 含义 |
 |---|---|
 | `TCP_ORPHAN_ACK` | 无匹配 socket 的入站孤儿 TCP ACK 在全局 100 PPS 预算内放行给内核回 RST（`TCP_NO_SOCK_PASS_MAX_PPS`）。 |
-| `CLOSED_PORT` | 未找到监听或未匹配出站端口时放行。只有符合条件的探测才计入 `PORT_SCAN`。 |
+| `CLOSED_PORT` | 未找到监听时放行。只有符合条件的探测才计入 `PORT_SCAN`。 |
 | `DEFAULT_TCP` / `DEFAULT_UDP` / `DEFAULT_ICMP` | 未命中任何 Stage 7 规则时的默认兜底放行。 |
 
 ### `BLOCK` 层（Stage 2）
@@ -278,7 +282,7 @@ Recorded rule hits (partial, generation and slot may repeat after restart)
 | `TCP_MCAST_DST` | 组播或受限广播目的地址。 |
 | `TCP_JUNK_PORT` | 排除例外后命中 `TCP_JUNK_PORTS`，请求垃圾端口封禁。 |
 | `TCP_SYN_COMBO` | 含 SYN 的非法标志组合（如 `SYN+FIN`、`SYN+RST`、`SYN+URG`）。 |
-| `TCP_SYNACK_REFLECT` | 目的端口小于 1024（`DNS_REPLY_PORT` 53 除外）的 `SYN+ACK`，或在开启出站旁路时无对应本机 `SYN_SENT`/`ESTABLISHED` socket 的非特权端口 `SYN+ACK`。前面的垃圾检查优先。 |
+| `TCP_SYNACK_REFLECT` | 到达特权端口检查的 SYN+ACK（小于 1024，53 除外），或出站识别后仍被拒绝且未计入 `TCP_BAD_CWR` 的 SYN+ACK。 |
 | `TCP_BAD_SYN` | 纯 SYN 零窗口或源端口命中 `TCP_SYN_SPOOF_SPORTS`（请求垃圾端口封禁）；或缺失/畸形选项、`MSS < 256`、带 SACK 数据块、缺少现代 TCP 选项（记 `+3` 异常分）。 |
 | `TCP_SYN_DATA` | 无合法 TFO Cookie 却携带载荷的纯 SYN（记 `+3` 异常分）。 |
 | `TCP_SYN_GLOBAL_RL` | 超过 Stage 7 独立的纯 SYN 全局预算（`TCP_SYN_GLOBAL_MAX_PPS`，默认 `1,500 PPS`，位于显式 `src_ip` 白名单与单源握手限速之后）。 |
@@ -301,14 +305,14 @@ Recorded rule hits (partial, generation and slot may repeat after restart)
 | `QUIC_INVALID` | 未通过 Stage 6 `QUIC_UDP_PORTS` QUIC v1/v2 粗筛（记 `+3` 异常分；仅属 QUIC）。 |
 | `QUIC_GLOBAL_RL` / `QUIC_IP_SOFT` / `QUIC_IP_RL` | 保留历史 `QUIC_*` 命名的共用 UDP 握手限速统计：**QUIC Initial**（`>=1200 B`）或 **WireGuard Type 1**（`148 B`）触发与 TCP SYN 共享的单源握手限速，或触发共用的 UDP 握手全局预算（`QUIC_INITIAL_GLOBAL_MAX_PPS`，默认 `500 PPS`）。 |
 | `WG_INVALID` | 未通过 Stage 6 `WG_UDP_PORTS` WireGuard 粗筛（记 `+3` 异常分；仅属 WireGuard）。 |
-| `UDP_UNCONN_SOFT` | 未连接出站 UDP 单流超出可选软上限（默认 `10k PPS / 100 Mbps`，只丢不封，计入 Slow Path）。 |
+| `UDP_UNCONN_SOFT` | 未连接出站 UDP 单流超出可选软上限（默认关闭，只丢不封，计入 Slow Path）。 |
 
 ### `FILTER` 层（Stage 7）
 
 | 原因码名称 | 含义 |
 |---|---|
 | `FILTER_DROP` | 命中 Stage 7 动态 `action = 0` 规则丢弃（附 `[#i:N]` 分规则明细）。 |
-| `FILTER_SHIELDED` | Stage 7 `block_time > 0` 规则在非服务端口（`!is_service_port_bank`）上命中带出站护盾的源（仅丢包不封禁）。 |
+| `FILTER_SHIELDED` | 非服务端口的 TCP/UDP 报文（纯 SYN 除外）命中正封禁时长的 DROP，未超缓存上限且出站护盾有效，只丢不封。 |
 | `FILTER_BLOCK_FAILED` | Stage 7 DROP 规则尝试写入封禁失败（写锁忙或表满）。 |
 | `PORT_SCAN` / `PORT_SCAN_FAILED` | 跨协议 `PORT_SCAN` 升级封禁；`PORT_SCAN_FAILED` 不仅统计封禁写入失败，也涵盖 250 ms 退避期内（当前扫描窗口有效时）再次命中的丢包及并发达阈值竞态，未必每次都重新执行写表。按单判决守恒口径，触发封禁的最后一包计入此处而非单规则 `FILTER_DROP`。 |
 | `ABUSE_STRIKE` / `ABUSE_STRIKE_FAILED` | 综合 `map_abuse` 异常积分升级封禁（自动封禁日志记录实际阶梯时长与真实积分，不含内部重试标志）。达标后因护盾复核被拒绝的重试会交回原判决且**不计入** `ABUSE_STRIKE_FAILED`；封禁写入失败、约 250 ms 退避期内再次命中的丢包及并发达标竞态均计入此处——它统计的是丢包数，而非 Map 写入失败次数。 |

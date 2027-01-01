@@ -62,8 +62,8 @@ Event logs are delivered asynchronously via a 256 KiB BPF ring buffer (`map_filt
 
 | Log Tag | Trigger | Key Fields & Notes |
 |---|---|---|
-| `[OUTBOUND]` | `ENABLE_OUTBOUND_BYPASS_LOG` logs eligible SYN+ACK in `SYN_SENT` (1s per tuple), connected UDP (60s sliding idle) and unconnected UDP (1s per local endpoint). | Default `Allow IP Time => 300` for TCP and connected UDP, `Allow IP Time => 0 [unconn]` for unconnected UDP. |
-| `[FILTER N]` | Stage 7 rule `#N` (`log = true`, 1-based config index) matched on the slow path | Shows `Passed` or `Dropped`, IP/Flow PPS & BPS, `Filter Block Time`, `Filter Allow Time`, and optional status suffix:<br>• `[shielded]`: DROP hit an outbound-shielded peer on an outbound port (dropped without banning)<br>• `[non-blockable]`: Private/loopback/link-local or `map_trusted_ip*` trusted source skipped from `map_block`<br>• `[block-failed]`: `map_block` write failed (guard busy / full) |
+| `[OUTBOUND]` | `ENABLE_OUTBOUND_BYPASS_LOG` logs eligible SYN+ACK in `SYN_SENT` (1s per tuple), connected UDP (60s sliding idle) and unconnected UDP (1s per local endpoint). | Default `Allow IP Time => 300` for TCP and connected UDP, `Allow IP Time => 0 [unconn]` for unconnected UDP. The time is the IP shield TTL, independent of the UDP peer TTL. |
+| `[FILTER N]` | Stage 7 rule `#N` (`log = true`, 1-based config index) matched on the slow path | Shows `Passed` or `Dropped`, IP/Flow PPS & BPS, `Filter Block Time`, `Filter Allow Time`, and optional status suffix:<br>• `[shielded]`: DROP hit an outbound-shielded peer on a non-service port (dropped without banning)<br>• `[non-blockable]`: Private/loopback/link-local or `map_trusted_ip*` trusted source skipped from `map_block`<br>• `[block-failed]`: `map_block` write failed (guard busy / full)<br>• Sampled drops with `block_time = 0` may show `[no-socket]`, `[udp-no-grant]` or `[tcp-no-owner]`. Missing TCP ownership does not imply a missing socket |
 | `[JUNK <id>:<NAME>]` | Stage 5/6 junk port or spoofed SYN source port ban | `Junk Block Time` follows `abuse_profile` when `ENABLE_ABUSE_STRIKES` is active. |
 | `[SYN_RL <id>:<NAME>]` / `[QUIC_RL <id>:<NAME>]` | Stage 7 per-IP shared handshake hard limit exceeded (`TCP_SYN_IP_MAX_PPS` or `TCP_SYN_IP_SHIELD_REVOKE_PPS`) | Tag names the triggering packet (`SYN_RL` vs `QUIC_RL`, which also covers WireGuard Type 1 Handshake Initiation); all share the handshake PPS bucket (`QUIC/WG/SYN` when both `ENABLE_QUIC_PREFILTER` and `ENABLE_WG_PREFILTER` are enabled, `QUIC/SYN` or `WG/SYN` when only one is enabled, otherwise `SYN`; `Block Time` reports the actual applied duration, base `300s`). |
 | `[ICMP_RL <id>:<NAME>]` | Stage 4 per-IP ICMP limit exceeded (only logged when `ICMP_IP_BLOCK_TIME > 0`) | Shows `ICMP PPS` and actual applied `Block Time`. |
@@ -79,25 +79,28 @@ Three complementary CLI tools are installed to `/usr/local/bin/` by `make instal
 
 | Tool | Mechanism | What It Measures | Best Used For |
 |---|---|---|---|
-| **`xdpfw-cpu`** (`sudo make check-cpu`) | Temporarily toggles `kernel.bpf_stats_enabled` + optional separate PMU window | Overall XDP/`xdpfw_sockops`/`xdpfw_udp_tx`/daemon CPU %, BPF map memory footprint, attach mode (`driver`/`skb`), and NNLS per-path estimates | Routine health checks, memory sizing, and overall CPU budget verification |
+| **`xdpfw-cpu`** (`sudo make check-cpu`) | Temporarily toggles `kernel.bpf_stats_enabled` + optional separate PMU window | Overall XDP/`xdpfw_sockops`/`xdpfw_udp_tx`/`xdpfw_udp_rx`/`xdpfw_udp_new`/daemon CPU %, BPF map memory footprint, attach mode (`driver`/`skb`), and NNLS per-path estimates | Routine health checks, memory sizing, and overall CPU budget verification |
 | **`xdpfw-trace`** (`sudo xdpfw-trace [OPTIONS] [SECONDS]`) | Dynamically attaches temporary `fentry`/`fexit` probes (`xdp_trace.o` or `xdp_capture.o`) to live `xdp_prog_main`, reading `bpf_ktime_get_ns()` and Per-CPU `stats->last_reason` | **Exact** per-path/per-reason latency (`Avg`, `Min`, `Max`, log2-histogram `P50`/`P95`/`P99`, `Share`, single-core CPU %), optional per-CPU breakdown (`--per-cpu`), ASCII latency histograms (`--hist`), and live reason-filtered packet headers (`--drops` / `--reason`) | Pinpointing slow paths, checking CPU balance, exposing bimodal latency, and inspecting `XDP_DROP` packets invisible to `tcpdump` |
 | **`xdpfw-report`** (`xdpfw-report [OPTIONS] [FILES...]`) | Pure offline Python parser (stdlib only) reading `/var/lib/xdpfw-state/*/stats.log`; does not require a running daemon | Daily (`24h`) or weekly (`7d`) pass/drop packets & GiB, dual-stack IPv4/IPv6 totals & coverage, `Background`/`Other` drop split & independent peak attribution, `Allowed`/`Passed`/`Unclassified` breakdown, independent `top_allow`/`top_drop` rankings, snapshot peaks, and ban/error deltas | Reviewing daily/weekly attack trends and archived rollup ledgers |
 
-When `xdpfw-cpu` can identify the relevant maps, `UDP peer RX` shows the unconnected UDP bypass gate and `Service bits` lists the TCP and UDP port counts excluded by the active policy (IPv4/IPv6). A count of `65536` means all ports are excluded. Check for broad ALLOW rules or a missing catch-all DROP.
+When the maps can be identified, `UDP peer RX` shows whether the loader enabled UDP peer checks. `Service bits` counts service ports by protocol and family in the active bank. A count of `65536` covers every port, disabling compatibility UDP bypass for that family. These counts do not measure active peers or restrict TCP and identity-mode UDP lookups.
 
 ### `xdpfw-trace` Options & Behavior
 
 | Option | Behavior & Boundaries |
 |---|---|
 | `--drops` / `--reason NAME` | Loads `xdp_capture.o` to stream matching headers (up to `96 B`, parsing IPv4/IPv6, ARP, 802.1Q/802.1ad VLAN, `first-fragment`/`fragment`, `truncated`, and TCP flags; length reflects XDP linear data). Filtering affects streamed output only—timing still covers all verdicts. |
+| `--tcp-peer` | Streams TCP packets reaching outbound lookup with the lookup result and final verdict, plus available `PEER` events. Mutually exclusive with `--drops` and `--reason`. Requires a target built with outbound bypass. |
+| `--ip ADDR[/BITS]` | Capture only. Match either endpoint of packets and peer events. Repeat or comma-separate up to 256 IPv4/IPv6 addresses or prefixes, counting duplicates. Overlap produces one event. `/0` matches only its own family. Mapped addresses use IPv4 (`::ffff:192.0.2.0/120` = `192.0.2.0/24`, mapped prefixes require /96–128). |
 | `--hist [NAME]` | Prints a 16-bucket log2 histogram (`0–63 ns` to `>= 1,048,576 ns`) for all packets or one reason. Percentiles are bucket estimates; `Avg`/`Min`/`Max` are exact timestamp aggregates. Summary groups traffic into four paths plus `Uncounted` when present. |
 | `--per-cpu` | Optionally prints packet count, packet share, average latency, and single-core CPU % for each active CPU (preserving real CPU IDs and omitting idle CPUs). Covers all timed verdicts independently of capture filters and reuses existing Per-CPU maps with no extra BPF lookups. |
-| `-n N` / `--top N` / `[SECONDS]` | Default `10s`. In capture mode, `-n N` caps captured packets (`-n 0` = unlimited, still bounded by duration/signals) while `--top N` independently sets summary rows (default `20`, `0` = all); without capture, `-n N` sets `--top N`. |
-| `--prog-id <id>` | Auto-discovery matches loaded, ABI-compatible `xdp_prog_main` programs without guaranteeing they remain attached to an interface; specify `--prog-id` when multiple matches exist or enumeration is incomplete. |
+| `-n N` / `--top N` / `[SECONDS]` | Default `10s`. In capture mode, `-n N` caps captured events (packets and PEER combined for `--tcp-peer`) (`-n 0` = unlimited, still bounded by duration/signals) while `--top N` independently sets summary rows (default `20`, `0` = all); without capture, `-n N` sets `--top N`. |
+| `--prog-id <id>` | Auto-discovery matches loaded, ABI-compatible `xdp_prog_main` programs without guaranteeing they remain attached to an interface; specify `--prog-id` when multiple matches exist or enumeration is incomplete. With libxdp select the firewall component, not the dispatcher. |
 | `--btf PATH` | `fentry`/`fexit` attachment uses the target program's own BTF; `xdp_capture.o` additionally needs kernel CO-RE type info (`/sys/kernel/btf/vmlinux` or `--btf`) for `struct xdp_buff` (timing-only `xdp_trace.o` does not). On Linux 5.18–6.5, build with `BPF_CPU=v3`. |
 
-* **Zero steady-state overhead**: When not running, the datapath only writes `stats->last_reason` alongside its Per-CPU counter update (0 B stack growth, no timestamps). Probes detach on completion, `Ctrl-C`, or process exit; active probe overhead varies by kernel, virtualization, capture mode, and output rate.
-* **Bounded capture & exit**: `xdp_capture.o` uses a `256 KiB` ring buffer with a `50 μs` per-CPU backoff when full (reducing ring reservations while timing still runs per packet). Normal completion reports `full`, `skipped`, and unread counts; a broken/blocked output pipe may exit non-zero without guaranteeing the final summary.
+* **Zero steady-state overhead**: When not running, the datapath only writes `stats->last_reason` alongside its Per-CPU counter update (0 B stack growth, no timestamps). Probes detach on completion, `Ctrl-C`, or process exit; active probe overhead varies by kernel, virtualization, capture mode, and output rate. Rebuild `xdpfw-trace` and both objects together with `make trace`.
+* **TCP correlation** — Compare `lookup=syn-sent`, `accepted`, `synack-retransmit`, `no-socket`, `tcp-no-owner` or `state-or-hook` with the final reason. Match the tuple and monotonic `t` (ns) against `PEER active/passive/state`, socket `cookie` and the `owner` snapshot. State events include the transition. If the pinned `sock_ops` link or shared maps cannot be verified, or the optional probe fails, a warning indicates packet-only capture.
+* **Bounded capture & exit** — IP filtering precedes reservation in the 256 KiB ring. Each family uses a direct mask for one prefix or a temporary LPM trie for multiple entries. Timing, histograms and Per-CPU totals cover all timed packets. PEER events do not enter latency bins. `reserve failures` counts unsuccessful reservations, `backoff skips` counts events skipped during the 50 μs per-CPU backoff, and `unread at stop` counts submitted events left unread. Output flushes per poll. Time, count or signal limits can leave unread events. A broken or stalled pipe may prevent a final report.
 * **Metric definitions**: `Share` is a reason's share of all timed packets and `Time%` is its share of total timed duration (neither denominator changes with `--top N`). `CPU(1c)` is `total_ns / elapsed` (single-core equivalent; sums across CPUs and may exceed 100% on multi-core hosts, and on virtualized guests can include host scheduling pauses).
 * **ABI safety**: Checks `map_stats` `value_size == sizeof(stats_t)` before attaching; after upgrading from a build without `last_reason`, rebuild and restart `xdpfw` once.
 
@@ -112,6 +115,7 @@ sudo xdpfw-trace --per-cpu --hist 10
 # Stream up to 20 XDP_DROP packet headers (or filter a single reason)
 sudo xdpfw-trace --drops -n 20
 sudo xdpfw-trace --reason TCP_BAD_SYN -n 20 30
+sudo xdpfw-trace --tcp-peer --ip 192.0.2.0/24,198.51.100.5 --ip 2001:db8::/32 60
 
 # Under load (e.g. during an iperf3 or large download) to measure hot-cache latency
 sudo xdpfw-trace 5
@@ -216,7 +220,7 @@ All reason display names map 1:1 to `XDP_REASON_TABLE` in [`src/common/reasons.h
 | Reason Name | Meaning |
 |---|---|
 | `ALLOW_CACHE` | Fast-path hit on 5-tuple `map_allow` cache (within `ALLOW_CACHE_MAX_*` soft caps). |
-| `OUTBOUND` | Outbound TCP socket match (including `SYN_SENT` and `TIME_WAIT`) or connected UDP reply. |
+| `OUTBOUND` | TCP handshake response in `SYN_SENT`, a verified active open (including eligible closing states), or a connected UDP reply verified under the selected mode. |
 | `OUTBOUND_UNCONN` | Unconnected outbound UDP reply matched via `cgroup_skb/egress` 4-tuple tracking within optional flow soft cap. |
 | `FILTER_ALLOW` | Allowed by a Stage 7 dynamic `action = 1` rule (with `[#i:N]` per-rule breakdown). |
 | `ARP_ALLOW` | Stage 0 ARP pass. `ENABLE_ARP_FILTER` enables format checks. Address checks also require nonempty `my_ips`. |
@@ -227,7 +231,7 @@ All reason display names map 1:1 to `XDP_REASON_TABLE` in [`src/common/reasons.h
 | Reason Name | Meaning |
 |---|---|
 | `TCP_ORPHAN_ACK` | Unmatched inbound TCP ACK passed to the kernel under the global 100 PPS RST budget (`TCP_NO_SOCK_PASS_MAX_PPS`). |
-| `CLOSED_PORT` | Passed with no listener or an unmatched outbound port. Only eligible probes feed `PORT_SCAN`. |
+| `CLOSED_PORT` | Passed with no listener. Only eligible probes feed `PORT_SCAN`. |
 | `DEFAULT_TCP` / `DEFAULT_UDP` / `DEFAULT_ICMP` | Unmatched packet reaching the end of Stage 7 with no catch-all DROP rule. |
 
 ### `BLOCK` Layer (Stage 2)
@@ -278,7 +282,7 @@ All reason display names map 1:1 to `XDP_REASON_TABLE` in [`src/common/reasons.h
 | `TCP_MCAST_DST` | Multicast or limited-broadcast destination. |
 | `TCP_JUNK_PORT` | `TCP_JUNK_PORTS` match after exceptions. Requests a junk ban. |
 | `TCP_SYN_COMBO` | Illegal flag combination with SYN (e.g. `SYN+FIN`, `SYN+RST`, `SYN+URG`). |
-| `TCP_SYNACK_REFLECT` | `SYN+ACK` on privileged destination port below 1024 (except `DNS_REPLY_PORT` 53), or (with outbound bypass) any non-privileged `SYN+ACK` without a matching local `SYN_SENT`/`ESTABLISHED` socket. Earlier junk checks take priority. |
+| `TCP_SYNACK_REFLECT` | SYN+ACK reaching the privileged-port check (below 1024 except 53) or a remaining SYN+ACK rejected after outbound lookup, excluding `TCP_BAD_CWR`. |
 | `TCP_BAD_SYN` | Pure SYN with zero window or source port in `TCP_SYN_SPOOF_SPORTS` (requests a junk ban), or missing/malformed options, `MSS < 256`, SACK data block, or missing modern TCP option (`+3` abuse). |
 | `TCP_SYN_DATA` | Pure SYN carrying payload without a valid TFO cookie (`+3` abuse). |
 | `TCP_SYN_GLOBAL_RL` | Exceeded Stage 7 global pure-SYN budget (`TCP_SYN_GLOBAL_MAX_PPS`, default `1,500 PPS`, evaluated after explicit `src_ip` ALLOW and per-source handshake RL). |
@@ -301,14 +305,14 @@ All reason display names map 1:1 to `XDP_REASON_TABLE` in [`src/common/reasons.h
 | `QUIC_INVALID` | Failed Stage 6 QUIC v1/v2 screen on `QUIC_UDP_PORTS` (`+3` abuse; QUIC-only). |
 | `QUIC_GLOBAL_RL` / `QUIC_IP_SOFT` / `QUIC_IP_RL` | Shared UDP handshake RL counters (retaining historical `QUIC_*` names) triggered by **QUIC Initial** (`>=1200 B`) or **WireGuard Type 1** (`148 B`) exceeding per-source handshake limits or the shared UDP handshake global budget (`QUIC_INITIAL_GLOBAL_MAX_PPS`, default `500 PPS`). |
 | `WG_INVALID` | Failed Stage 6 WireGuard screen on `WG_UDP_PORTS` (`+3` abuse; WireGuard-only). |
-| `UDP_UNCONN_SOFT` | Unconnected outbound UDP flow exceeded optional per-flow soft cap (`10k PPS / 100 Mbps`, drop-only, counted under Slow Path). |
+| `UDP_UNCONN_SOFT` | Unconnected outbound UDP flow exceeded optional per-flow soft cap (off by default, drop-only, counted under Slow Path). |
 
 ### `FILTER` Layer (Stage 7)
 
 | Reason Name | Meaning |
 |---|---|
 | `FILTER_DROP` | Dropped by a Stage 7 dynamic `action = 0` rule (with `[#i:N]` per-rule breakdown). |
-| `FILTER_SHIELDED` | Dropped by a Stage 7 `block_time > 0` DROP rule on a non-service port (`!is_service_port_bank`) for an outbound-shielded source (dropped without banning). |
+| `FILTER_SHIELDED` | Positive-duration DROP for outbound-shielded TCP/UDP within cache caps on a non-service port (pure SYN excluded). Drops without banning. |
 | `FILTER_BLOCK_FAILED` | Stage 7 DROP rule attempted a ban write that failed (guard busy / map full). |
 | `PORT_SCAN` / `PORT_SCAN_FAILED` | Escalated to ban by cross-protocol `PORT_SCAN`; `PORT_SCAN_FAILED` counts failed ban writes as well as subsequent qualifying hits during the 250 ms retry backoff (within the active scan window) or concurrent threshold races without necessarily re-attempting a map write. Under single-verdict accounting, the triggering packet is counted here rather than in per-rule `FILTER_DROP`. |
 | `ABUSE_STRIKE` / `ABUSE_STRIKE_FAILED` | Escalated to ban by composite `map_abuse` score (auto-ban logs record the actual applied duration and real score without internal retry flags). Shield refusals on threshold retries return to the caller's original verdict and do **not** increment `ABUSE_STRIKE_FAILED`; failed ban writes, hits during the ~250 ms retry backoff, and CAS threshold races **do** count here—it is a dropped-packet counter, not the number of map write failures. |

@@ -38,7 +38,7 @@ XDP Firewall 采用两层配置：
 
 #### 本机地址校验规则
 
-* 规则 bank、策略选择器、受信源表、异常档位配置表、`sock_ops` 活跃标志、本机地址表、ARP/NDP 开关及 IPv4/IPv6 CIDR 拦截树（`map_range_drop*`，承载静态配置前缀、CLI 永久/临时前缀及自动升级临时前缀）均标记 `BPF_F_RDONLY_PROG`（XDP 只读，用户态在支持的场景下仍可发布更新）；独立的 `.rodata.cfg` 地址快照在重启前保持固定。
+* 规则 bank、策略选择器、受信源表、异常档位配置表、服务端口位图、`sock_ops` 网络命名空间 cookie、UDP 启用标志、本机地址表、ARP/NDP 开关及 IPv4/IPv6 CIDR 拦截树（`map_range_drop*`，承载静态配置前缀、CLI 永久/临时前缀及自动升级临时前缀）均标记 `BPF_F_RDONLY_PROG`（XDP 只读，用户态在支持的场景下仍可发布更新）；独立的 `.rodata.cfg` 地址快照在重启前保持固定。
 * 启动挂载前会校验每个非空 `my_ips` / `my_ip6s` 列表：带标签的辅助 IPv4 地址（如 `eth0:1`），`interface` 仍填 `"eth0"`，把该地址加入 `my_ips` 即可；VLAN 接口（如 `eth0.1`）视作独立网卡。空列表仅关闭地址归属检查。编译时关闭 `ENABLE_ARP_FILTER` 或 `ENABLE_NDP_FILTER` 会移除相应地址族的深层 ICMP 校验，并要求同步关闭对应 ICMP 限速（`ICMP_GLOBAL_MAX_PPS` / `ICMP_IP_MAX_PPS` 设为 `0`，否则 `src/common/config_check.h` 编译期报错）。
 * loader 会对缺失地址打印告警，并拒绝应用零匹配的地址列表：自动发现的链路本地地址不计入该校验，而显式手填且匹配的链路本地地址计入校验且不会重复自动添加。基于 Map 的热重载沿用相同校验，失败时保留旧策略。**即使已有其他地址匹配，也务必把你的 SSH 目标地址包含在内**。
 * 默认 `strict_attach = false` 允许部分目标网卡挂载成功即启动（全部缺失/失败时以退出码 `75` 退出由 systemd 重试）；开启 `strict_attach = true` 时，缺失网卡会在地址校验前直接以退出码 `75`（`EX_TEMPFAIL`）返回；若某地址族在网卡上仅有链路本地地址或尚无地址（如 DHCP/SLAAC 未就绪），返回 `75` 由 systemd 自动重试，若已有非链路本地地址却无一匹配则直接报配置错误。loader 不会自动跟踪运行期的 DHCP/SLAAC 租约变化。
@@ -164,7 +164,7 @@ filters = (
 
 ### 内存档位自动选择（`MEM_TIER=auto`）
 
-`Makefile` 读取构建机 `/proc/meminfo` 的 `MemTotal`，无法读取时回退到 `1g`。各档容量参考常见小内存 VPS 规格设定（在 1–4 GiB 主机且 `LPM_TRIE` 为空时，默认共享双栈 BPF Map 约占主机 RAM 的 3%–3.7%，实际占比随档位与主机内存变化；`map_range_drop*` 使用 `BPF_F_NO_PREALLOC`，空表近 0 KB，双栈填满至 `MAX_IP_RANGES` 时约额外增加 4–35 MiB）；实际占用还取决于启用的特性、容量覆盖值、`ENABLE_PERCPU_LRU` 及 CPU 核数。
+`Makefile` 读取构建机 `/proc/meminfo` 的 `MemTotal`，无法读取时回退到 `1g`。各档容量参考常见小内存 VPS 规格设定（在 1–4 GiB 主机且 `LPM_TRIE` 为空时，默认共享双栈 BPF Map 约占主机 RAM 的 3%–3.7%，实际占比随档位与主机内存变化；`map_range_drop*` 使用 `BPF_F_NO_PREALLOC`，空表近 0 KB，双栈填满至 `MAX_IP_RANGES` 时约额外增加 4–35 MiB）；实际占用还取决于启用的特性、容量覆盖值、`ENABLE_PERCPU_LRU` 及 CPU 核数。表中估算不含按 socket 分配的存储。重启复核期间，新旧 TCP 对端表可能短暂共存。
 
 | `MEM_TIER` | 自动匹配的主机内存 | `MAX_RL_IP` / `MAX_RL_FLOW` | `MAX_ALLOW` | `MAX_BLOCK` | `MAX_IP_RANGES` | 预估 BPF Map 内存（共享默认） |
 |---|---|---|---|---|---|---|
