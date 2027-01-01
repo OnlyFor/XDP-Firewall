@@ -42,7 +42,6 @@ static __always_inline u32 udp_egress_active(void)
 
 static __always_inline int outbound_udp_peer_valid(const outbound_udp_key_t *key, u64 now)
 {
-    if (!udp_egress_active()) return 0;
     outbound_udp_val_t *val = bpf_map_lookup_elem(&map_outbound_udp_peer, key);
     if (!val) return 0;
     return now <= *(const volatile u64 *)&val->expiry;
@@ -109,7 +108,8 @@ static __always_inline int udp_socket_peer(const struct bpf_sock_tuple *tuple, u
         key.remote_port = tuple->ipv4.sport;
         key.family = 4;
     }
-    return outbound_udp_peer_valid(&key, bpf_ktime_get_coarse_ns());
+    // A retained ingress observer still recognizes live replies while XDP bypass is off.
+    return udp_egress_active() && outbound_udp_peer_valid(&key, bpf_ktime_get_coarse_ns());
 }
 #endif
 

@@ -77,10 +77,16 @@ static void register_tx_peer(const void *ip, const struct udphdr *udp, int v6)
 #ifdef ENABLE_UDP_SOCKET_ID
     assert(xdpfw_udp_rx(&rx_skb) == 1 && !mock_rx_bits);
     assert(mock_peer.key.cookie == mock_cookie);
-    // Restart loses socket storage. An idle grant live at activation
+    // An observer retained during stop must not poison a live peer's bit.
+    u32 gate = mock_udp_egress_active;
+    mock_udp_egress_active = 0;
+    assert(xdpfw_udp_rx(&rx_skb) == 1 && !mock_rx_bits);
+    mock_peer.val.expiry = mock_time_ns - 1;
+    assert(xdpfw_udp_rx(&rx_skb) == 1 && mock_rx_bits);
+    assert(xdpfw_udp_tx(&skb) == 1 && mock_peer.val.expiry < mock_time_ns);
+    // Without retained storage, an idle grant live at activation
     // resumes on TX only if no passive request arrived after expiry.
     mock_udp_sk = NULL;
-    u32 gate = mock_udp_egress_active;
     mock_udp_egress_active = mock_time_ns / NANO_TO_SEC + 1;
     mock_peer.val.expiry = mock_time_ns - 1;
     assert(xdpfw_udp_tx(&skb) == 1 && mock_peer.val.expiry == mock_time_ns - 1);
