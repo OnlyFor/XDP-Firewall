@@ -674,6 +674,19 @@ static void check_rollback(const char *path)
     set_cfg_defaults(&old);
     set_cfg_defaults(&next);
     assert(prog && !prepare_policy(prog, &m, &old));
+#ifdef ENABLE_SOCKOPS
+    struct bpf_object *early = load_early_hooks(get_bpf_obj(prog), path);
+    assert(early && bpf_object__find_program_by_name(early, "xdpfw_sockops"));
+    assert(bpf_program__fd(bpf_object__find_program_by_name(early, "xdp_prog_main")) < 0);
+    struct bpf_map *shared;
+    bpf_object__for_each_map(shared, early)
+    {
+        if (bpf_map__is_internal(shared)) continue;
+        u32 id = map_id(bpf_map__fd(shared));
+        assert(id && id == map_id(get_map_fd(prog, bpf_map__name(shared))));
+    }
+    bpf_object__close(early);
+#endif
     load_and_check_policy(get_bpf_obj(prog));
 #ifdef ENABLE_SOCKOPS
     // Only the loader's attach/detach path owns this flag. Simulate activation

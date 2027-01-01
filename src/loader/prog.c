@@ -372,6 +372,8 @@ static int detach_attached_interfaces(config__t *cfg, struct xdp_program *prog, 
     return ret;
 }
 
+enum { ATTACH_ROLLBACK_FAILED = -2 };
+
 static int attach_interfaces(config__t *cfg, struct xdp_program *prog, int stats,
                              int attached[MAX_INTERFACES], int skb, int offload)
 {
@@ -450,14 +452,11 @@ static int attach_interfaces(config__t *cfg, struct xdp_program *prog, int stats
     if (!cont && cfg->strict_attach) goto rollback;
     if (count) return 0;
     log_msg(cfg, 0, 1, "[ERROR] Failed to attach XDP program to any configured interfaces.");
-    clear_service();
     return -1;
 
 rollback:
     log_msg(cfg, 0, 1, "[ERROR] Strict attachment incomplete. Rolling back %d attachment(s).", count);
-    if (!detach_attached_interfaces(cfg, prog, attached, skb, offload))
-        clear_service();
-    return -1;
+    return detach_attached_interfaces(cfg, prog, attached, skb, offload) ? ATTACH_ROLLBACK_FAILED : -1;
 }
 
 typedef struct
@@ -946,6 +945,45 @@ static int preserve_startup_settings(config__t *live, config__t *candidate)
     return stale;
 }
 
+#ifdef ENABLE_SOCKOPS
+// libxdp chooses XDP vs EXT at attach time. Load only the cgroup programs
+// first and give both objects the same named maps, including restored peers.
+static struct bpf_object *load_early_hooks(struct bpf_object *obj, const char *path)
+{
+    struct bpf_object *hooks = bpf_object__open_file(path, NULL);
+    if (libbpf_get_error(hooks)) return NULL;
+    struct bpf_program *p;
+    bpf_object__for_each_program(p, hooks)
+    {
+        struct bpf_program *main = bpf_object__find_program_by_name(obj, bpf_program__name(p));
+        if (!main) goto fail;
+        int xdp = !strcmp(bpf_program__name(p), "xdp_prog_main");
+        if (bpf_program__set_autoload(p, !xdp && bpf_program__autoload(main)) ||
+            (!xdp && bpf_program__set_autoload(main, false))) goto fail;
+    }
+    struct bpf_map *m;
+    bpf_object__for_each_map(m, hooks)
+    {
+        if (bpf_map__is_internal(m)) continue;
+        struct bpf_map *main = bpf_object__find_map_by_name(obj, bpf_map__name(m));
+        if (!main) goto fail;
+        int fd = bpf_map__fd(main);
+        if (fd >= 0 && bpf_map__reuse_fd(m, fd)) goto fail;
+    }
+    if (bpf_object__load(hooks)) goto fail;
+    bpf_object__for_each_map(m, obj)
+    {
+        if (bpf_map__is_internal(m) || bpf_map__fd(m) >= 0) continue;
+        int fd = bpf_object__find_map_fd_by_name(hooks, bpf_map__name(m));
+        if (fd < 0 || bpf_map__reuse_fd(m, fd)) goto fail;
+    }
+    return hooks;
+fail:
+    bpf_object__close(hooks);
+    return NULL;
+}
+#endif
+
 #if defined(ENABLE_SOCKOPS) || (defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN))
 static int detach_cgroup_link(struct bpf_link *link, int active_fd, int detached, const char *label)
 {
@@ -987,7 +1025,7 @@ static int detach_udp(struct udp_links *udp, int detached)
     return failed;
 }
 
-static int attach_udp(config__t *cfg, struct xdp_program *prog, u32 id, struct udp_links *udp)
+static int attach_udp(config__t *cfg, struct xdp_program *prog, struct bpf_object *hooks, u32 id, struct udp_links *udp)
 {
     int fd = open("/sys/fs/cgroup", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     int err = fd < 0 ? -errno : 0;
@@ -998,7 +1036,7 @@ static int attach_udp(config__t *cfg, struct xdp_program *prog, u32 id, struct u
         char path[PATH_MAX];
         step = udp_hooks[i].name;
         if (format_udp_pin(path, id, i)) { err = -EINVAL; break; }
-        struct bpf_program *p = bpf_object__find_program_by_name(get_bpf_obj(prog), step);
+        struct bpf_program *p = bpf_object__find_program_by_name(hooks, step);
         struct bpf_link *link = bpf_program__attach_cgroup(p, fd);
         err = libbpf_get_error(link);
         if (err) break;
@@ -1529,30 +1567,25 @@ int main(int argc, char *argv[])
     }
 
     int if_idx[MAX_INTERFACES] = {0};
-    int attach_rc = attach_interfaces(&cfg, prog, maps.stats, if_idx, cli.skb, cli.offload);
-    if (attach_rc)
-    {
-        if (state_dir >= 0) close(state_dir);
-        xdp_program__close(prog);
-        log_close();
-        free_cfg(&cfg);
-
-        return attach_rc == EX_TEMPFAIL ? EX_TEMPFAIL : EXIT_FAILURE;
-    }
-
-    log_msg(&cfg, 2, 0, "Retrieving BPF map FDs...");
-
     struct bpf_object *obj = get_bpf_obj(prog);
-    // Refresh service state now that all BPF maps (including map_abuse/map_abuse6) are
-    // created and if_idx reflects attached NICs, before pinning sockops_link.
-    int init_err = record_service(obj, maps.stats, if_idx);
-
+    int init_err = 0;
 #ifdef ENABLE_SOCKOPS
+    int need_hooks = sockops_cg2_ok;
+#if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
+    need_hooks |= udp_tx_cg2_ok;
+#endif
+    struct bpf_object *hooks = need_hooks ? load_early_hooks(obj, XDP_OBJ_PATH) : NULL;
+    // Record the shared maps before pinning any link. Interface targets follow.
+    if (need_hooks && (!hooks || record_service(obj, maps.stats, if_idx)))
+    {
+        log_msg(&cfg, 0, 1, "[ERROR] Cannot prepare cgroup hooks before XDP attachment.");
+        init_err = -1;
+    }
     struct bpf_link *sockops_link = NULL;
     int sockops_active_fd = -1;
     if (!init_err && sockops_cg2_ok)
     {
-        struct bpf_program *sockops_prog = bpf_object__find_program_by_name(obj, "xdpfw_sockops");
+        struct bpf_program *sockops_prog = bpf_object__find_program_by_name(hooks, "xdpfw_sockops");
         if (sockops_prog)
         {
             int cg_fd = open("/sys/fs/cgroup", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
@@ -1624,8 +1657,31 @@ int main(int argc, char *argv[])
 #if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
     struct udp_links udp = {.gate = -1};
     if (!init_err && udp_tx_cg2_ok)
-        init_err = attach_udp(&cfg, prog, map_id(maps.stats), &udp);
+        init_err = attach_udp(&cfg, prog, hooks, map_id(maps.stats), &udp);
 #endif
+
+#ifdef ENABLE_SOCKOPS
+    bpf_object__close(hooks);
+#endif
+    int attach_rc = init_err ? -1 : attach_interfaces(&cfg, prog, maps.stats, if_idx, cli.skb, cli.offload);
+    if (attach_rc)
+    {
+        int detached = attach_rc != ATTACH_ROLLBACK_FAILED;
+        int failed = !detached;
+#ifdef ENABLE_SOCKOPS
+        failed |= detach_cgroup_link(sockops_link, sockops_active_fd, detached, "sock_ops");
+#endif
+#if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
+        failed |= detach_udp(&udp, attach_rc != -2);
+#endif
+        if (!failed) clear_service();
+        if (state_dir >= 0) close(state_dir);
+        xdp_program__close(prog);
+        log_close();
+        free_cfg(&cfg);
+        return attach_rc == EX_TEMPFAIL ? EX_TEMPFAIL : EXIT_FAILURE;
+    }
+    init_err = record_service(obj, maps.stats, if_idx);
 
     // Retrieve BPF maps.
     int map_stats = maps.stats;
