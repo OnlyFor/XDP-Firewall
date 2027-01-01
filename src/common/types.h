@@ -344,6 +344,11 @@ struct flow6
 #define FILTER_LOG_FLAG_RULE_SNAPSHOT   (1U << 3)
 #define FILTER_LOG_FLAG_RULE_ALLOW      (1U << 4)
 #define FILTER_LOG_FLAG_BLOCK_FAILED    (1U << 5)
+// Sampled rule drops carry the socket lookup result in the two spare bits.
+#define FILTER_LOG_LOOKUP_SHIFT         6
+#define LOOKUP_NO_SOCKET                1U
+#define LOOKUP_UDP_NO_GRANT             2U
+#define LOOKUP_TCP_NO_OWNER             3U
 
 struct filter_log_event
 {

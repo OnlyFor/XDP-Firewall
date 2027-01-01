@@ -747,7 +747,17 @@ int hdl_filters_rb_event(void* ctx, void* data, size_t sz)
         shield_note = " [non-blockable]";
     }
 
-    log_event_msg(cfg, "[FILTER %d] %s %s packet '%s:%d' => '%s:%d' (IP PPS => %llu, IP BPS => %llu, Flow PPS => %llu, Flow BPS => %llu, Filter Block Time => %d%s, Filter Allow Time => %d, length => %d)...", cfg_idx + 1, action, protocol_str, src_ip_str, ntohs(e->src_port), dst_ip_str, ntohs(e->dst_port), e->ip_pps, e->ip_bps, e->flow_pps, e->flow_bps, block_time, shield_note, allow_time, e->length);
+    const char *lookup = "";
+    if (!allowed && (e->flags & FILTER_LOG_FLAG_RULE_SNAPSHOT))
+    {
+        switch (e->flags >> FILTER_LOG_LOOKUP_SHIFT)
+        {
+            case LOOKUP_NO_SOCKET: lookup = " [no-socket]"; break;
+            case LOOKUP_UDP_NO_GRANT: lookup = " [udp-no-grant]"; break;
+            case LOOKUP_TCP_NO_OWNER: lookup = " [tcp-no-owner]"; break;
+        }
+    }
+    log_event_msg(cfg, "[FILTER %d] %s %s packet '%s:%d' => '%s:%d' (IP PPS => %llu, IP BPS => %llu, Flow PPS => %llu, Flow BPS => %llu, Filter Block Time => %d%s, Filter Allow Time => %d, length => %d)...%s", cfg_idx + 1, action, protocol_str, src_ip_str, ntohs(e->src_port), dst_ip_str, ntohs(e->dst_port), e->ip_pps, e->ip_bps, e->flow_pps, e->flow_bps, block_time, shield_note, allow_time, e->length, lookup);
 
     return 0;
 }

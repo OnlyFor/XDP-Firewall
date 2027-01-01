@@ -211,7 +211,16 @@ static void test_outbound_bypass(void)
     };
     mock_has_sock = 1;
     mock_sock.state = BPF_TCP_ESTABLISHED;
+#ifdef ENABLE_FILTER_LOGGING
+    filter.log = 1;
+    int before_drop = mock_log_submits;
+#endif
     assert(run(ob_pkt, tcp4_len) == XDP_DROP);
+#ifdef ENABLE_FILTER_LOGGING
+    assert(mock_log_submits == before_drop + 1);
+    assert((mock_log_event.flags >> FILTER_LOG_LOOKUP_SHIFT) == LOOKUP_TCP_NO_OWNER);
+    filter.log = 0;
+#endif
     mock_sockops_active = 0;
     assert(xdpfw_sockops(&open4) == 1 && !mock_tcp_owner);
     mock_sockops_active = 2;
@@ -1484,7 +1493,7 @@ static void test_block_merge(void)
     rule.log = 1;
 #endif
     assert(handle_filter_drop(&counters, &peer, NULL, NULL, NULL, 0, 0,
-                              IPPROTO_ICMP, 100, 0, 0, 0, mock_generation, &rule) == XDP_DROP);
+                              IPPROTO_ICMP, 100, 0, 0, mock_generation, &rule) == XDP_DROP);
     assert(counters.cnt[XDP_REASON_DROP_FILTER] == drops + 1);
     assert(mock_log_submits == logs && counters.ban_applied == applied);
     expires = 80;

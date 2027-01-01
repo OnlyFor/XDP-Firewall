@@ -383,7 +383,7 @@ static __always_inline int check_allow_guards(
                 return XDP_CONTINUE;
             }
 #endif
-            if (sock_state == 1)
+            if (sock_state == LOOKUP_NO_SOCKET)
                 inbound_state = INBOUND_TCP_NO_LISTENER;
             else
                 inbound_state = lookup_inbound_tcp(ctx, iph, iph6, tcph);
@@ -406,7 +406,7 @@ static __always_inline int check_allow_guards(
         int udp_no_sock = 0;
         if (!tcph)
         {
-            if (sock_state == 1)
+            if (sock_state == LOOKUP_NO_SOCKET)
                 udp_no_sock = 1;
             else if (sock_state == 0)
                 udp_no_sock = !has_inbound_udp_sock(ctx, iph, iph6, src_ip6, dst_ip6, src_port, dst_port);
@@ -579,12 +579,13 @@ static __always_inline int handle_filter_drop(
     u16 dst_port,
     u8 protocol,
     u64 now,
-    int has_l4_ports,
-    int is_pure_syn,
+    u64 l4_meta,
     int allow_over_rate,
     u32 policy_gen,
     const rule_ctx_t *rule)
 {
+    int has_l4_ports = (l4_meta >> 48) & 1;
+    int is_pure_syn = (u8)(l4_meta >> 40) == IPPROTO_TCP;
 #ifndef ENABLE_IPV6
     (void)iph6;
     (void)src_ip6;
@@ -679,6 +680,8 @@ static __always_inline int handle_filter_drop(
             u8 log_flags = shielded ? FILTER_LOG_FLAG_BLOCK_SHIELDED
                          : block_failed ? FILTER_LOG_FLAG_BLOCK_FAILED
                          : (block_skipped ? FILTER_LOG_FLAG_BLOCK_SKIPPED : 0);
+            if (!rule->block_time)
+                log_flags |= ((l4_meta >> 49) & 3) << FILTER_LOG_LOOKUP_SHIFT;
             log_filter_msg(iph, iph6, src_port, dst_port, protocol, now,
                            rule->ip_pps, rule->ip_bps, rule->flow_pps, rule->flow_bps, rule->pkt_len,
                            (int)rule->matched_id, log_flags | FILTER_LOG_FLAG_RULE_SNAPSHOT, rule->block_time);

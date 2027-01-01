@@ -13,8 +13,9 @@
 #define OUTBOUND_MATCH_UDP_UNCONN 4
 #define OUTBOUND_MATCH_TCP_SYN_ACK_ESTABLISHED 5
 // Miss codes carry the inbound guard state above the three verdict bits.
-#define OUTBOUND_MATCH_UDP_UNCONN_MISS (2 << 3)
-#define OUTBOUND_MATCH_NO_SOCK (1 << 3)
+#define OUTBOUND_MATCH_UDP_UNCONN_MISS (LOOKUP_UDP_NO_GRANT << 3)
+#define OUTBOUND_MATCH_NO_SOCK (LOOKUP_NO_SOCKET << 3)
+#define OUTBOUND_MATCH_TCP_NO_OWNER (LOOKUP_TCP_NO_OWNER << 3)
 
 #define OUTBOUND_LOOKUP_UDP         0
 #define OUTBOUND_LOOKUP_TCP         1
@@ -157,7 +158,7 @@ static __always_inline int lookup_outbound_sk(
     }
 #endif
     if (mode == OUTBOUND_LOOKUP_TCP && !bpf_map_lookup_elem(&map_outbound_tcp_peer, tuple))
-        return OUTBOUND_MATCH_NONE;
+        return OUTBOUND_MATCH_TCP_NO_OWNER;
 
     struct bpf_sock *sk = (mode == OUTBOUND_LOOKUP_UDP)
         ? bpf_sk_lookup_udp(ctx, tuple, tuple_len, (u64)BPF_F_CURRENT_NETNS, 0)
@@ -202,7 +203,7 @@ static __always_inline int lookup_outbound_sk(
     // Initial SYN+ACK and connection refusals precede ACTIVE_ESTABLISHED.
     if (mode != OUTBOUND_LOOKUP_TCP && state != BPF_TCP_SYN_SENT &&
         !bpf_map_lookup_elem(&map_outbound_tcp_peer, tuple))
-        return OUTBOUND_MATCH_NONE;
+        return OUTBOUND_MATCH_TCP_NO_OWNER;
     if (state != BPF_TCP_SYN_SENT && !sockops_netns()) return OUTBOUND_MATCH_NONE;
     return classify_outbound_tcp_state(state, mode == OUTBOUND_LOOKUP_TCP_SYN_ACK);
 }

@@ -1058,6 +1058,9 @@ static void test_maps(void)
             f_ev.rule_time = 65535;
             assert(hdl_filters_rb_event(&cfg, &f_ev, sizeof(f_ev)) == 0);
             f_ev.filter_id = 17;
+            f_ev.flags = FILTER_LOG_FLAG_RULE_SNAPSHOT | (LOOKUP_TCP_NO_OWNER << FILTER_LOG_LOOKUP_SHIFT);
+            f_ev.rule_time = 0;
+            assert(hdl_filters_rb_event(&cfg, &f_ev, sizeof(f_ev)) == 0);
             f_ev.flags = FILTER_LOG_FLAG_RULE_SNAPSHOT;
             f_ev.rule_time = 1;
             assert(hdl_filters_rb_event(&cfg, &f_ev, sizeof(f_ev)) == 0);
@@ -1158,6 +1161,7 @@ static void test_maps(void)
         assert(strstr(buf, "[FILTER 1] Passed TCP") != NULL);
         assert(strstr(buf, "Filter Block Time => 0, Filter Allow Time => 65535") != NULL);
         assert(strstr(buf, "[FILTER 18] Dropped TCP") != NULL);
+        assert(strstr(buf, "[tcp-no-owner]"));
         assert(strstr(buf, "Filter Block Time => 1, Filter Allow Time => 0") != NULL);
         assert(strstr(buf, "Filter Block Time => 0 [shielded], Filter Allow Time => 0") != NULL);
         assert(strstr(buf, "Filter Block Time => 0 [block-failed]") != NULL);
