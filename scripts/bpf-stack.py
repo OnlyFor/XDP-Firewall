@@ -20,7 +20,7 @@ RE_CALL_IMM = re.compile(r"^call\s+(-?0x[0-9a-fA-F]+|-?\d+)\b")
 def detect_loop_kind(lines, fn_stack) -> str:
     if any("bpf_iter_num_new" in line for line in lines):
         return "bpf_for"
-    if "filter_loop_cb" in fn_stack:
+    if "process_rule" in fn_stack or "filter_loop_cb" in fn_stack:
         return "bpf_loop"
     return "bounded"
 
