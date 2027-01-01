@@ -59,22 +59,29 @@ static void usage(const char *prog)
 
 enum { NO_STATS_MAP = -1, INCOMPATIBLE_MAP = -2, INSPECTION_FAILED = -3 };
 
-static int find_prog_map(int pfd, u32 count, const char *name, u32 type, u32 key, u32 value)
+static u32 *prog_map_ids(int pfd, u32 count)
 {
-    if (!count) return NO_STATS_MAP;
     struct bpf_prog_info info = {.nr_map_ids = count};
     u32 len = sizeof(info);
     u32 *ids = calloc(count, sizeof(*ids));
-    if (!ids) return INSPECTION_FAILED;
+    if (!ids) return NULL;
     info.map_ids = (uintptr_t)ids;
+    if (!bpf_obj_get_info_by_fd(pfd, &info, &len) && info.nr_map_ids == count) return ids;
+    free(ids);
+    return NULL;
+}
+
+static int find_prog_map(int pfd, u32 count, const char *name, u32 type, u32 key, u32 value)
+{
+    if (!count) return NO_STATS_MAP;
+    u32 *ids = prog_map_ids(pfd, count);
+    if (!ids) return INSPECTION_FAILED;
     int result = NO_STATS_MAP;
-    if (bpf_obj_get_info_by_fd(pfd, &info, &len) || info.nr_map_ids > count)
-        result = INSPECTION_FAILED;
-    for (u32 i = 0; result == NO_STATS_MAP && i < info.nr_map_ids; i++)
+    for (u32 i = 0; result == NO_STATS_MAP && i < count; i++)
     {
         int fd = bpf_map_get_fd_by_id(ids[i]);
         struct bpf_map_info map = {0};
-        len = sizeof(map);
+        u32 len = sizeof(map);
         if (fd < 0 || bpf_obj_get_info_by_fd(fd, &map, &len))
             result = INSPECTION_FAILED;
         else if (!strncmp(map.name, name, BPF_OBJ_NAME_LEN - 1))
@@ -271,8 +278,31 @@ static void merge_cpus(trace_reason_t *reason, const trace_reason_t *bins, int n
 
 #include "display.h"
 
+// A pin name alone does not establish ownership after a stale or swapped pin.
+static int shares_peer_maps(int xdp, int peer, int ns)
+{
+    struct bpf_map_info a = {0}, b = {0};
+    struct bpf_prog_info pi = {0};
+    u32 size = sizeof(pi);
+    if (bpf_obj_get_info_by_fd(xdp, &pi, &size)) return 0;
+    size = sizeof(a);
+    if (bpf_obj_get_info_by_fd(peer, &a, &size)) return 0;
+    size = sizeof(b);
+    if (bpf_obj_get_info_by_fd(ns, &b, &size)) return 0;
+    u32 *ids = prog_map_ids(xdp, pi.nr_map_ids);
+    if (!ids) return 0;
+    int found_peer = 0, found_ns = 0;
+    for (u32 i = 0; i < pi.nr_map_ids; i++)
+    {
+        found_peer |= ids[i] == a.id;
+        found_ns |= ids[i] == b.id;
+    }
+    free(ids);
+    return found_peer && found_ns;
+}
+
 // Match the pinned sock_ops link to this instance, even with pin_maps=0.
-static int bind_peer_events(struct bpf_object *obj, int stats, trace_cfg_t *cfg)
+static int bind_peer_events(struct bpf_object *obj, int xdp, int stats, trace_cfg_t *cfg)
 {
     struct bpf_map_info mi = {0};
     struct bpf_link_info li = {0};
@@ -298,7 +328,8 @@ static int bind_peer_events(struct bpf_object *obj, int stats, trace_cfg_t *cfg)
     peer = find_prog_map(fd, pi.nr_map_ids, "map_outbound_tcp_peer", BPF_MAP_TYPE_HASH,
                          sizeof(struct bpf_sock_tuple), sizeof(u64));
     ns = find_prog_map(fd, pi.nr_map_ids, "map_sockops_active", BPF_MAP_TYPE_ARRAY, sizeof(u32), sizeof(u64));
-    if (peer < 0 || ns < 0 || bpf_map_lookup_elem(ns, &zero, &cfg->netns) || !cfg->netns) goto out;
+    if (peer < 0 || ns < 0 || !shares_peer_maps(xdp, peer, ns) ||
+        bpf_map_lookup_elem(ns, &zero, &cfg->netns) || !cfg->netns) goto out;
     struct bpf_map *m = bpf_object__find_map_by_name(obj, "map_outbound_tcp_peer");
     struct bpf_program *p = bpf_object__find_program_by_name(obj, "trace_peer_event");
     if (m && p && !bpf_program__set_attach_target(p, fd, "xdpfw_sockops") && !bpf_map__reuse_fd(m, peer))
@@ -370,7 +401,13 @@ static int run_trace(struct bpf_object *obj, struct bpf_program *enter, struct b
             if (!p || !bpf_program__autoload(p)) continue;
             tcp[i] = bpf_program__attach_trace(p);
             err = libbpf_get_error(tcp[i]);
-            if (err) { tcp[i] = NULL; goto out; }
+            if (err)
+            {
+                tcp[i] = NULL;
+                if (strcmp(probes[i], "trace_peer_event")) goto out;
+                fprintf(stderr, "[WARNING] Cannot attach sock_ops probe (%d), tracing packet lookups only.\n", err);
+                err = 0;
+            }
         }
     entry = bpf_program__attach_trace(enter);
     err = libbpf_get_error(entry);
@@ -532,7 +569,10 @@ int main(int argc, char **argv)
     if (find_live_xdp_prog(req_prog_id, &prog_fd, &stats_fd, &prog_id))
         return EXIT_FAILURE;
 
-    struct bpf_object *obj = bpf_object__open_file(obj_path, &opts);
+    int try_peer = cfg.capture_mode == TRACE_CAP_TCP;
+    struct bpf_object *obj;
+open_trace:
+    obj = bpf_object__open_file(obj_path, &opts);
     if (libbpf_get_error(obj))
     {
         fprintf(stderr, "[ERROR] Failed to open %s: %s\n", obj_path, strerror((int)-libbpf_get_error(obj)));
@@ -577,9 +617,9 @@ int main(int argc, char **argv)
     if (config)
     {
         struct bpf_program *p = bpf_object__find_program_by_name(obj, "trace_peer_event");
-        if (cfg.capture_mode == TRACE_CAP_TCP)
+        if (try_peer)
         {
-            sockops = bind_peer_events(obj, stats_fd, &cfg);
+            sockops = bind_peer_events(obj, prog_fd, stats_fd, &cfg);
             if (sockops < 0) fprintf(stderr, "[WARNING] sock_ops unavailable, tracing packet lookups only.\n");
         }
         if (sockops < 0 && p)
@@ -590,7 +630,19 @@ int main(int argc, char **argv)
         }
     }
     int err = bpf_object__load(obj);
-    if (sockops >= 0) close(sockops);
+    if (sockops >= 0)
+    {
+        close(sockops);
+        if (err && err != -ESRCH && err != -ENOENT)
+        {
+            // libbpf cannot reload a failed object. Keep the selected XDP FDs.
+            fprintf(stderr, "[WARNING] Load failed (%d), retrying without sock_ops events.\n", err);
+            bpf_object__close(obj);
+            try_peer = 0;
+            cfg.netns = 0;
+            goto open_trace;
+        }
+    }
     if (err)
     {
         fprintf(stderr, "[ERROR] Failed to load %s (%d): %s\n", obj_path, err, strerror(-err));

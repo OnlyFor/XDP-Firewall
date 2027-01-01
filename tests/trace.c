@@ -4,18 +4,18 @@
 #undef main
 
 // Simulate a partial kernel walk after one compatible candidate.
-static int end_error, second_error;
+static int end_error, second_error, multi;
 int bpf_prog_get_next_id(u32 start, u32 *next)
 {
-    if (!start || (start == 1 && second_error)) { *next = start + 1; return 0; }
+    if (!start || (start == 1 && (second_error || multi))) { *next = start + 1; return 0; }
     errno = end_error;
     return -1;
 }
 
 int bpf_prog_get_fd_by_id(u32 id)
 {
-    if (id == 2) { errno = second_error; return -1; }
-    assert(id == 1);
+    if (id == 2 && !multi) { errno = second_error; return -1; }
+    assert(id == 1 || (id == 2 && multi));
     return dup(STDOUT_FILENO);
 }
 int bpf_map_get_fd_by_id(u32 id) { assert(id == 2); return dup(STDOUT_FILENO); }
@@ -28,6 +28,12 @@ int bpf_obj_get_info_by_fd(int fd, void *data, u32 *len)
         struct bpf_prog_info *prog = data;
         prog->type = BPF_PROG_TYPE_EXT;
         strcpy(prog->name, "xdp_prog_main");
+        if (fd == 100)
+        {
+            prog->nr_map_ids = 2;
+            if (prog->map_ids) memcpy((void *)(uintptr_t)prog->map_ids, (u32[]){101,102}, 2*sizeof(u32));
+            return 0;
+        }
         prog->nr_map_ids = 1;
         if (prog->map_ids) *(u32 *)(uintptr_t)prog->map_ids = 2;
     }
@@ -35,6 +41,7 @@ int bpf_obj_get_info_by_fd(int fd, void *data, u32 *len)
     {
         assert(*len == sizeof(struct bpf_map_info));
         struct bpf_map_info *map = data;
+        map->id = fd;
         strcpy(map->name, "map_stats");
         map->type = BPF_MAP_TYPE_PERCPU_ARRAY;
         map->max_entries = 1;
@@ -55,6 +62,15 @@ int main(int argc, char **argv)
     if (argc > 1) return trace_main(argc, argv);
     int prog, stats;
     u32 id;
+    assert(shares_peer_maps(100, 101, 102));
+    assert(!shares_peer_maps(100, 103, 102) && !shares_peer_maps(100, 101, 104));
+    multi = 1;
+    end_error = ENOENT;
+    assert(find_live_xdp_prog(0, &prog, &stats, &id) < 0);
+    assert(!find_live_xdp_prog(2, &prog, &stats, &id) && id == 2);
+    close(prog);
+    close(stats);
+    multi = 0;
     end_error = EIO;
     assert(find_live_xdp_prog(0, &prog, &stats, &id) < 0);
     assert(close(prog) < 0 && errno == EBADF);
