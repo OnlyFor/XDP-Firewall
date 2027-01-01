@@ -236,16 +236,7 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
     u64 now = bpf_ktime_get_coarse_ns();
 
     // =========================================================================
-    // Stage 2: Block Map & IP Range Drop
-    // =========================================================================
-    int stage_rc = prefilter_block_map(stats, iph, &src_ip6, now);
-    if (unlikely(stage_rc >= 0))
-    {
-        return stage_rc;
-    }
-
-    // =========================================================================
-    // Stage 3: Pure L3 Protocol Whitelist (TCP / UDP / ICMP / ICMPv6 only)
+    // Validate protocol and transport headers before classifying local replies.
     // =========================================================================
     if (protocol != IPPROTO_TCP && protocol != IPPROTO_UDP &&
         protocol != IPPROTO_ICMP && protocol != IPPROTO_ICMPV6)
@@ -254,16 +245,13 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
     }
 
     // =========================================================================
-    // Stages 4–6: L4 Protocol Pre-Filters (TCP -> UDP -> ICMP -> ICMPv6)
-    // =========================================================================
-    // Stage 3 restricts protocol to {TCP, UDP, ICMP, ICMPv6} (all mutually exclusive),
-    // so checking TCP and UDP first avoids two cold ICMP/ICMPv6 branches on 99.9% of packets.
+    // Decode TCP/UDP once for both the outbound and inbound paths.
     const u8 *icmp_header __attribute__((unused)) = NULL;
     struct tcphdr *tcph = NULL;
     struct udphdr *udph = NULL;
     int has_l4_ports = 0;
 
-    // Stage 5: TCP Pre-Filter (validate full header + options before any TCP policy).
+    // TCP header and option bounds.
     if (protocol == IPPROTO_TCP)
     {
         tcph = l4_hdr;
@@ -273,16 +261,12 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
         {
             return drop_with_reason(stats, XDP_REASON_DROP_TCP_MALFORMED);
         }
-#ifdef ENABLE_TCP_JUNK_FILTER
-        stage_rc = prefilter_tcp_junk(stats, iph, iph6, &src_ip6, &dst_ip6, tcph, data_end, l4_len, now);
-        if (unlikely(stage_rc >= 0)) return stage_rc;
-#endif
         src_port = tcph->source;
         dst_port = tcph->dest;
         has_l4_ports = 1;
         handshake_proto = tcp_is_pure_syn(tcph) ? IPPROTO_TCP : 0;
     }
-    // Stage 6: UDP Pre-Filter (validate datagram independently of optional policy).
+    // UDP datagram bounds.
     else if (protocol == IPPROTO_UDP)
     {
         udph = l4_hdr;
@@ -291,16 +275,91 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
         {
             return drop_with_reason(stats, XDP_REASON_DROP_UDP_MALFORMED);
         }
-#ifdef ENABLE_UDP_JUNK_FILTER
-        stage_rc = prefilter_udp_junk(stats, iph, iph6, &src_ip6, &dst_ip6, udph, data_end, &handshake_proto, now);
-        if (unlikely(stage_rc >= 0)) return stage_rc;
-#endif
         src_port = udph->source;
         dst_port = udph->dest;
         has_l4_ports = 1;
     }
+#ifdef ENABLE_FILTERS
+    u16 pkt_len = (buff_len > 65535) ? 65535 : (u16)buff_len;
+#endif
+#ifdef ENABLE_OUTBOUND_BYPASS
+    // Only verified replies skip inbound policy. Keep transport bounds and
+    // invalid handshake checks ahead of any trust or logging side effects.
+    int outbound_match = is_local_outbound_flow(ctx, iph, iph6, &src_ip6, &dst_ip6, tcph, udph, src_port, dst_port);
+    // A lost final ACK can cause a SYN+ACK retransmission on an ESTABLISHED socket.
+    // Let TCP validate it without refreshing trust or logging another handshake.
+    if (unlikely(outbound_match == OUTBOUND_MATCH_TCP_SYN_ACK_ESTABLISHED))
+    {
+        return pass_with_reason(stats, XDP_REASON_ALLOW_OUTBOUND);
+    }
+    if (outbound_match == OUTBOUND_MATCH_TCP || outbound_match == OUTBOUND_MATCH_TCP_NEW ||
+        outbound_match == OUTBOUND_MATCH_UDP)
+    {
+#ifdef ENABLE_OUTBOUND_ALLOW_IP_SHIELD
+        outbound_allow_ip_touch(iph, iph6, &src_ip6, now);
+#endif
+#if defined(ENABLE_FILTER_LOGGING) && defined(ENABLE_OUTBOUND_BYPASS_LOG)
+        if (should_log_outbound_flow(outbound_match, iph, iph6, &src_ip6, &dst_ip6,
+                                     src_port, dst_port, protocol, now))
+        {
+            log_filter_msg(iph, iph6, src_port, dst_port, protocol, now,
+                           0, 0, 0, 0, pkt_len, OUTBOUND_BYPASS_LOG_ID, 0, 0);
+        }
+#endif
+        return pass_with_reason(stats, XDP_REASON_ALLOW_OUTBOUND);
+    }
+#ifdef ENABLE_OUTBOUND_UDP_UNCONN
+    if (outbound_match == OUTBOUND_MATCH_UDP_UNCONN)
+    {
+        return handle_outbound_udp_unconn(stats, iph, iph6, &src_ip6, &dst_ip6,
+                                          src_port, dst_port, protocol, pkt_len, now);
+    }
+#endif
+#endif
+
+#ifdef ENABLE_FILTERS
+    // Keep one scalar live across Stage 7 helper calls. Without the compiler
+    // barrier LLVM can undo the packing and spill each field separately.
+    u64 l4_meta = pack_ports_proto(src_port, dst_port, protocol) |
+                  ((u64)has_l4_ports << 48);
+#ifdef ENABLE_OUTBOUND_BYPASS
+    // Bits 49..50 carry the socket result through the inbound guard.
+    l4_meta |= (u64)((outbound_match >> 3) & 3) << 49;
+#endif
+    barrier_var(l4_meta);
+#endif
+
+    // Inbound only: block maps, ranges and protocol policy.
+    // =========================================================================
+    int stage_rc = prefilter_block_map(stats, iph, &src_ip6, now);
+    if (unlikely(stage_rc >= 0))
+    {
+        return stage_rc;
+    }
+
+#ifdef ENABLE_TCP_JUNK_FILTER
+    if (tcph)
+    {
+        stage_rc = prefilter_tcp_junk(stats, iph, iph6, &src_ip6, &dst_ip6, tcph, data_end, l4_len, now);
+        if (unlikely(stage_rc >= 0)) return stage_rc;
+    }
+#endif
+#ifdef ENABLE_UDP_JUNK_FILTER
+    if (udph)
+    {
+        stage_rc = prefilter_udp_junk(stats, iph, iph6, &src_ip6, &dst_ip6, udph, data_end, &handshake_proto, now);
+        if (unlikely(stage_rc >= 0)) return stage_rc;
+    }
+#endif
+#if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_TCP_JUNK_FILTER)
+    // A valid local SYN+ACK already returned above.
+    if (unlikely(tcph && tcph->syn && tcph->ack))
+        return drop_with_reason(stats, TCP_SYNACK_NEEDS_SOCKET(tcph)
+                                    ? XDP_REASON_DROP_TCP_BAD_CWR
+                                    : XDP_REASON_DROP_TCP_SYNACK_REF);
+#endif
     // Stage 4A: ICMPv4 Pre-Filter. Forward only the pointer whose bounds were checked here.
-    else if (iph && protocol == IPPROTO_ICMP)
+    if (iph && protocol == IPPROTO_ICMP)
     {
         struct icmphdr *icmp = l4_hdr;
         if (unlikely(l4_len < sizeof(*icmp) || (void *)(icmp + 1) > data_end))
@@ -333,7 +392,7 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
 #endif
 
     // =========================================================================
-    // Stage 7: Outbound Bypass, Rate Accounting, Allow Cache & Dynamic Filters
+    // Stage 7: Rate Accounting, Allow Cache & Dynamic Filters
     // =========================================================================
 #ifdef ENABLE_FILTERS
     int allow_over_rate = 0;
@@ -341,7 +400,6 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
     int allow_ip_over_rate = 0;
 #endif
     u64 udp_id __attribute__((unused)) = 0;
-    u16 pkt_len = (buff_len > 65535) ? 65535 : (u16)buff_len;
 
 #if defined(ENABLE_ALLOW_CACHE) || defined(ENABLE_OUTBOUND_BYPASS)
     barrier_var(tcph);
@@ -349,15 +407,11 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
 #endif
 
 #if defined(USE_NEW_LOOP) && !defined(USE_BPF_FOR)
-    // Give deferred UDP and ordinary ingress separate rate lifetimes. Both
-    // fill the callback's slots directly, without four extra spills at the join.
+    // Fill the rule callback slots directly to limit spills.
     rule_ctx_t rule;
 #endif
 
-    // Keep one scalar live across Stage 7 helper calls. Without the compiler
-    // barrier LLVM can undo the packing and spill each field separately.
-    u64 l4_meta = pack_ports_proto(src_port, dst_port, protocol) |
-                  ((u64)handshake_proto << 40) | ((u64)has_l4_ports << 48);
+    l4_meta |= (u64)handshake_proto << 40;
     barrier_var(l4_meta);
     src_port = (u16)l4_meta;
     dst_port = (u16)(l4_meta >> 16);
@@ -370,68 +424,6 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
     u64 ip_bps = 0;
     u64 flow_pps = 0;
     u64 flow_bps = 0;
-
-#ifdef ENABLE_OUTBOUND_BYPASS
-    int outbound_match = is_local_outbound_flow(ctx, iph, iph6, &src_ip6, &dst_ip6, tcph, udph, src_port, dst_port, now);
-    // A lost final ACK can cause a SYN+ACK retransmission on an ESTABLISHED socket.
-    // Let TCP validate it without refreshing trust or logging another handshake.
-    if (unlikely(outbound_match == OUTBOUND_MATCH_TCP_SYN_ACK_ESTABLISHED))
-    {
-        return pass_with_reason(stats, XDP_REASON_ALLOW_OUTBOUND);
-    }
-#ifdef ENABLE_TCP_JUNK_FILTER
-    // Verify SYN+ACK packets against kernel SYN_SENT / ESTABLISHED sockets across all ports
-    // before shield updates, logging, cache lookup or rule evaluation.
-    if (unlikely(tcph && tcph->syn && tcph->ack))
-    {
-        if (outbound_match != OUTBOUND_MATCH_TCP_NEW)
-        {
-            return drop_with_reason(stats, TCP_SYNACK_NEEDS_SOCKET(tcph)
-                                        ? XDP_REASON_DROP_TCP_BAD_CWR
-                                        : XDP_REASON_DROP_TCP_SYNACK_REF);
-        }
-    }
-#endif
-    if (outbound_match && outbound_match != OUTBOUND_MATCH_UDP_UNCONN &&
-        outbound_match != OUTBOUND_MATCH_UDP_UNCONN_MISS &&
-        outbound_match != OUTBOUND_MATCH_NO_SOCK)
-    {
-#ifdef ENABLE_OUTBOUND_ALLOW_IP_SHIELD
-        outbound_allow_ip_touch(iph, iph6, &src_ip6, now);
-#endif
-#if defined(ENABLE_FILTER_LOGGING) && defined(ENABLE_OUTBOUND_BYPASS_LOG)
-        if (should_log_outbound_flow(outbound_match, iph, iph6, &src_ip6, &dst_ip6,
-                                     src_port, dst_port, protocol, now))
-        {
-            log_filter_msg(iph, iph6, src_port, dst_port, protocol, now,
-                           0, 0, 0, 0, pkt_len, OUTBOUND_BYPASS_LOG_ID, 0, 0);
-        }
-#endif
-        return pass_with_reason(stats, XDP_REASON_ALLOW_OUTBOUND);
-    }
-#ifdef ENABLE_OUTBOUND_UDP_UNCONN
-    if (outbound_match == OUTBOUND_MATCH_UDP_UNCONN)
-    {
-        return handle_outbound_udp_unconn(stats, iph, iph6, &src_ip6, &dst_ip6,
-                                          src_port, dst_port, protocol, pkt_len, now);
-    }
-#endif
-    // Encode socket lookup outcome into l4_meta bits 49..50 so Stage 7.5B
-    // skips duplicate bpf_sk_lookup_udp() / bpf_skc_lookup_tcp() calls:
-    //   0 = unknown, 1 = no socket, 2 = local UDP socket present.
-    // Note: if UDP was short-circuited by is_service_port() without calling bpf_sk_lookup_udp(),
-    // leave sock_state = 0 so Stage 7.5B performs the inbound listener check accurately.
-    if (outbound_match == OUTBOUND_MATCH_UDP_UNCONN_MISS)
-    {
-        l4_meta |= (2ULL << 49);
-        barrier_var(l4_meta);
-    }
-    else if (outbound_match == OUTBOUND_MATCH_NO_SOCK)
-    {
-        l4_meta |= (1ULL << 49);
-        barrier_var(l4_meta);
-    }
-#endif
 
 #if defined(ENABLE_RL_IP) || defined(ENABLE_RL_FLOW)
     if (iph)

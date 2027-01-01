@@ -172,7 +172,7 @@ static void test_outbound_bypass(void)
     ob_tcp->ack = 1;
 
 #ifdef ENABLE_IP_RANGE_DROP
-    // A live prefix deny takes precedence over even an established outbound socket.
+    // An established socket alone cannot override a prefix deny.
     {
         u64 range = 0;
         mock_range = &range;
@@ -205,6 +205,12 @@ static void test_outbound_bypass(void)
     mock_cb_error = 0;
     assert(xdpfw_sockops(&open4) == 1 && mock_tcp_owner);
     assert(open4.bpf_sock_ops_cb_flags & BPF_SOCK_OPS_STATE_CB_FLAG);
+#ifdef ENABLE_IP_RANGE_DROP
+    u64 deny = 0;
+    mock_range = &deny;
+    assert(run(ob_pkt, tcp4_len) == XDP_PASS);
+    mock_range = NULL;
+#endif
     mock_set_service_port(1, 0, 42000);
     mock_generation++;
     assert(run(ob_pkt, tcp4_len) == XDP_PASS);
@@ -504,7 +510,7 @@ static void test_outbound_bypass(void)
     ob_udp->dest = htons(45555);
     {
         struct xdp_md dummy_ctx = {.data = (unsigned long)ob_pkt, .data_end = (unsigned long)(ob_pkt + udp4_len)};
-        assert(is_local_outbound_flow(&dummy_ctx, ob_ip, NULL, NULL, NULL, NULL, ob_udp, ob_udp->source, ob_udp->dest, mock_time_ns) == OUTBOUND_MATCH_UDP_UNCONN_MISS);
+        assert(is_local_outbound_flow(&dummy_ctx, ob_ip, NULL, NULL, NULL, NULL, ob_udp, ob_udp->source, ob_udp->dest) == OUTBOUND_MATCH_UDP_UNCONN_MISS);
     }
     assert(mock_sock_releases == prev_releases + 1);
     assert(run(ob_pkt, udp4_len) == XDP_DROP);
@@ -524,6 +530,24 @@ static void test_outbound_bypass(void)
     assert((mock_log_event.flags & FILTER_LOG_FLAG_OUTBOUND_UNCONN) != 0);
     assert(mock_log_event.src_ip == ob_ip->saddr);
     assert(mock_log_event.src_port == ob_udp->source);
+#endif
+
+    blocked = 1;
+    expires = mock_time_ns;
+    assert(run(ob_pkt, udp4_len) == XDP_PASS);
+    blocked = 0;
+
+#ifdef ENABLE_UDP_JUNK_FILTER
+    // A verified reply from a reflection-prone port bypasses inbound policy.
+    u16 original_port = ob_udp->source;
+    ob_udp->source = htons(11211);
+    mock_reset_udp_peers();
+    register_tx_peer(ob_ip, ob_udp, 0);
+    assert(run(ob_pkt, udp4_len) == XDP_PASS);
+    mock_reset_udp_peers();
+    assert(run(ob_pkt, udp4_len) == XDP_DROP);
+    ob_udp->source = original_port;
+    register_tx_peer(ob_ip, ob_udp, 0);
 #endif
 
     // Different remote port or expired entry or inactive udp_egress must miss.
@@ -777,7 +801,7 @@ static void test_outbound_bypass(void)
         mock_sock.state = BPF_TCP_ESTABLISHED;
         blocked = 1;
         expires = mock_time_ns;
-        assert(run(ob_pkt, tcp4_len) == XDP_DROP);
+        assert(run(ob_pkt, tcp4_len) == XDP_PASS);
         expires--;
         assert(run(ob_pkt, tcp4_len) == XDP_PASS);
         blocked = 0;

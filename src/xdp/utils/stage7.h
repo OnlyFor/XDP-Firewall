@@ -490,6 +490,12 @@ static __always_inline int handle_outbound_udp_unconn(
 #elif !defined(ENABLE_FILTER_LOGGING) || !defined(ENABLE_OUTBOUND_BYPASS_LOG)
     (void)dst_ip6;
 #endif
+#if !defined(ENABLE_OUTBOUND_UDP_UNCONN_FLOW_RL) && (!defined(ENABLE_FILTER_LOGGING) || !defined(ENABLE_OUTBOUND_BYPASS_LOG))
+    (void)iph;
+    (void)src_port;
+    (void)dst_port;
+    (void)now;
+#endif
     u64 unconn_flow_pps = 0;
     u64 unconn_flow_bps = 0;
 

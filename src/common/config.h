@@ -326,10 +326,10 @@
 // Optional per-flow soft rate cap reusing map_flow_stats* (drop only, no ban; both 0 disables).
 // 可选单流软限速（复用 map_flow_stats*，超限只丢不封；全 0 关闭）。
 #ifndef OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS
-#define OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS 10000     // Per-flow soft PPS, 0 = off / 单流软限速 PPS
+#define OUTBOUND_UDP_UNCONN_MAX_FLOW_PPS 0         // Per-flow soft PPS, 0 = off / 单流软限速 PPS
 #endif
 #ifndef OUTBOUND_UDP_UNCONN_MAX_FLOW_BPS
-#define OUTBOUND_UDP_UNCONN_MAX_FLOW_BPS 12500000  // Per-flow soft BPS (~100 Mbps) / 单流软限速 BPS（~100 Mbps）
+#define OUTBOUND_UDP_UNCONN_MAX_FLOW_BPS 0         // Per-flow soft BPS, 0 = off / 单流软限速 BPS
 #endif
 #endif
 

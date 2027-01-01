@@ -688,9 +688,7 @@ static __always_inline int prefilter_tcp_junk(
     }
 
     // SYN+ACK reflection: drop ONLY (do not ban innocent reflector IPs).
-    // Privileged ports (< 1024, except 53) are dropped early here; non-privileged
-    // SYN+ACK replies are validated against kernel SYN_SENT/ESTABLISHED sockets
-    // in Fast Path A (after Stage 6).
+    // Verified active opens already returned before inbound policy.
     // Stage 7 src_ip whitelists run after Stage 5 and cannot exempt this check.
     if (tcph_j->syn && tcph_j->ack && TCP_SYNACK_REFLECTION(dport))
     {

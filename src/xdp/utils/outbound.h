@@ -12,8 +12,9 @@
 #define OUTBOUND_MATCH_UDP        3
 #define OUTBOUND_MATCH_UDP_UNCONN 4
 #define OUTBOUND_MATCH_TCP_SYN_ACK_ESTABLISHED 5
-#define OUTBOUND_MATCH_UDP_UNCONN_MISS 6
-#define OUTBOUND_MATCH_NO_SOCK 7
+// Miss codes carry the inbound guard state above the three verdict bits.
+#define OUTBOUND_MATCH_UDP_UNCONN_MISS (2 << 3)
+#define OUTBOUND_MATCH_NO_SOCK (1 << 3)
 
 #define OUTBOUND_LOOKUP_UDP         0
 #define OUTBOUND_LOOKUP_TCP         1
@@ -27,8 +28,8 @@ static __always_inline int classify_outbound_tcp_state(u32 state, int is_syn_ack
         return is_syn_ack ? OUTBOUND_MATCH_TCP_NEW : OUTBOUND_MATCH_TCP;
     }
 
-    if (is_syn_ack && state == BPF_TCP_ESTABLISHED)
-        return OUTBOUND_MATCH_TCP_SYN_ACK_ESTABLISHED;
+    if (is_syn_ack)
+        return state == BPF_TCP_ESTABLISHED ? OUTBOUND_MATCH_TCP_SYN_ACK_ESTABLISHED : OUTBOUND_MATCH_NONE;
 
     // Active & closing TCP socket states for outbound connections
     // (includes TIME_WAIT for late FIN/ACK retransmissions; excludes LISTEN / SYN_RECV / NEW_SYN_RECV / CLOSE).
@@ -93,10 +94,17 @@ static __always_inline u64 udp_socket_cookie(struct bpf_sock *sk)
 #define UDP_SOCKET_COOKIE(sk) udp_socket_cookie(sk)
 #endif
 
+#endif
+
 static __always_inline int udp_socket_peer(const struct bpf_sock_tuple *tuple, u32 len, u64 cookie)
 {
+    outbound_udp_key_t key = {0};
+#ifdef ENABLE_UDP_SOCKET_ID
     if (!cookie) return 0;
-    outbound_udp_key_t key = {.cookie = cookie};
+    key.cookie = cookie;
+#else
+    (void)cookie;
+#endif
 #ifdef ENABLE_IPV6
     if (len == sizeof(tuple->ipv6))
     {
@@ -118,33 +126,21 @@ static __always_inline int udp_socket_peer(const struct bpf_sock_tuple *tuple, u
     }
     return outbound_udp_peer_valid(&key, bpf_ktime_get_coarse_ns());
 }
-#else
-static __noinline int lookup_outbound_udp_peer4(u32 saddr, u32 daddr, u32 ports, u64 now)
+#endif
+
+static __always_inline int is_service_port_bank(int is_tcp, int is_v6, u16 dport_host, u32 bank)
 {
-    outbound_udp_key_t key = {0};
-    key.local[0] = daddr;
-    key.remote[0] = saddr;
-    key.local_port = (u16)(ports >> 16);
-    key.remote_port = (u16)ports;
-    key.family = 4;
-    return outbound_udp_peer_valid(&key, now);
+    u32 slot = (is_tcp ? 2U : 0U) | (bank & 1U);
+    service_ports_t *svc = bpf_map_lookup_elem(&map_service_ports, &slot);
+    if (!svc) return 1; // Conservative fail-closed: treat as service port if unreadable.
+    u32 fam_idx = is_v6 ? 1U : 0U;
+    return (svc->word[fam_idx][dport_host >> 6] & (1ULL << (dport_host & 63U))) != 0;
 }
 
-#ifdef ENABLE_IPV6
-static __noinline int lookup_outbound_udp_peer6(const u128 *saddr, const u128 *daddr, u32 ports, u64 now)
+static __always_inline int is_service_port(int is_tcp, int is_v6, u16 dport_host)
 {
-    if (!saddr || !daddr) return 0;
-    outbound_udp_key_t key = {0};
-    __builtin_memcpy(key.local, daddr, 16);
-    __builtin_memcpy(key.remote, saddr, 16);
-    key.local_port = (u16)(ports >> 16);
-    key.remote_port = (u16)ports;
-    key.family = 6;
-    return outbound_udp_peer_valid(&key, now);
+    return is_service_port_bank(is_tcp, is_v6, dport_host, policy_generation());
 }
-#endif
-#endif
-#endif
 
 static __always_inline int lookup_outbound_sk(
     struct xdp_md *ctx,
@@ -152,6 +148,14 @@ static __always_inline int lookup_outbound_sk(
     u32 tuple_len,
     u32 mode)
 {
+#ifndef ENABLE_UDP_SOCKET_ID
+    if (mode == OUTBOUND_LOOKUP_UDP)
+    {
+        int v6 = tuple_len == sizeof(tuple->ipv6);
+        if (is_service_port(0, v6, ntohs(v6 ? tuple->ipv6.dport : tuple->ipv4.dport)))
+            return OUTBOUND_MATCH_NONE;
+    }
+#endif
     if (mode == OUTBOUND_LOOKUP_TCP && !bpf_map_lookup_elem(&map_outbound_tcp_peer, tuple))
         return OUTBOUND_MATCH_NONE;
 
@@ -180,10 +184,17 @@ static __always_inline int lookup_outbound_sk(
         {
             return OUTBOUND_MATCH_UDP;
         }
-        // Unconnected local UDP socket (BPF_TCP_CLOSE): caller checks exact TX 4-tuple.
+        // Both modes require an exact TX grant for unconnected UDP.
         if (state == BPF_TCP_CLOSE)
         {
+#ifndef ENABLE_UDP_SOCKET_ID
+#ifdef ENABLE_OUTBOUND_UDP_UNCONN
+            if (udp_socket_peer(tuple, tuple_len, 0)) return OUTBOUND_MATCH_UDP_UNCONN;
+#endif
+            return OUTBOUND_MATCH_UDP_UNCONN_MISS;
+#else
             return OUTBOUND_MATCH_UDP_UNCONN;
+#endif
         }
         return OUTBOUND_MATCH_NONE;
     }
@@ -196,7 +207,8 @@ static __always_inline int lookup_outbound_sk(
     return classify_outbound_tcp_state(state, mode == OUTBOUND_LOOKUP_TCP_SYN_ACK);
 }
 
-static __noinline int lookup_outbound_sk4(
+// Global subprograms isolate socket lookup branches from inbound verification.
+__noinline int lookup_outbound_sk4(
     struct xdp_md *ctx,
     u32 saddr,
     u32 daddr,
@@ -209,32 +221,19 @@ static __noinline int lookup_outbound_sk4(
 }
 
 #ifdef ENABLE_IPV6
-static __noinline int lookup_outbound_sk6(
+__noinline int lookup_outbound_sk6(
     struct xdp_md *ctx,
     const u128 *saddr,
     const u128 *daddr,
     u32 ports,
     u32 mode)
 {
+    if (!saddr || !daddr) return OUTBOUND_MATCH_NONE;
     struct bpf_sock_tuple tuple;
     init_sock_tuple6(&tuple, (const u32 *)saddr, (const u32 *)daddr, (u16)ports, (u16)(ports >> 16));
     return lookup_outbound_sk(ctx, &tuple, sizeof(tuple.ipv6), mode);
 }
 #endif
-
-static __always_inline int is_service_port_bank(int is_tcp, int is_v6, u16 dport_host, u32 bank)
-{
-    u32 slot = (is_tcp ? 2U : 0U) | (bank & 1U);
-    service_ports_t *svc = bpf_map_lookup_elem(&map_service_ports, &slot);
-    if (!svc) return 1; // Conservative fail-closed: treat as service port if unreadable.
-    u32 fam_idx = is_v6 ? 1U : 0U;
-    return (svc->word[fam_idx][dport_host >> 6] & (1ULL << (dport_host & 63U))) != 0;
-}
-
-static __always_inline int is_service_port(int is_tcp, int is_v6, u16 dport_host)
-{
-    return is_service_port_bank(is_tcp, is_v6, dport_host, policy_generation());
-}
 
 /**
  * Classify replies to local sockets without ephemeral port-range restrictions:
@@ -250,24 +249,21 @@ static __always_inline int is_local_outbound_flow(
     struct tcphdr *tcph,
     struct udphdr *udph,
     u16 sport,
-    u16 dport,
-    u64 now)
+    u16 dport)
 {
 #ifndef ENABLE_IPV6
     (void)iph6;
     (void)src_ip6;
     (void)dst_ip6;
 #endif
-#if !defined(ENABLE_OUTBOUND_UDP_UNCONN) || defined(ENABLE_UDP_SOCKET_ID)
-    (void)now;
-#endif
 
+    if (!sport || !dport) return OUTBOUND_MATCH_NONE;
     u32 mode = 0;
 
     if (tcph)
     {
         // Fast path: pure SYN is never an outbound reply; skip socket lookup immediately.
-        if (tcph->syn && !tcph->ack)
+        if (tcph->syn && (!tcph->ack || TCP_SYN_CONFLICT(tcph) || (tcp_ae(tcph) && tcph->ece)))
         {
             return OUTBOUND_MATCH_NONE;
         }
@@ -276,14 +272,7 @@ static __always_inline int is_local_outbound_flow(
     }
     else if (udph)
     {
-#ifndef ENABLE_UDP_SOCKET_ID
-        // Open inbound UDP service ports must stay on the inbound path even if
-        // a server uses connected UDP or a stale TX peer entry exists after reload.
-        if (is_service_port(0, iph6 != NULL, ntohs(dport)))
-        {
-            return OUTBOUND_MATCH_NONE;
-        }
-#endif
+        if (iph6 && !udph->check) return OUTBOUND_MATCH_NONE;
         mode = OUTBOUND_LOOKUP_UDP;
     }
     else
@@ -292,41 +281,10 @@ static __always_inline int is_local_outbound_flow(
     }
 
     u32 ports = pack_ports(sport, dport);
-    int res = OUTBOUND_MATCH_NONE;
-
-    if (iph)
-    {
-        res = lookup_outbound_sk4(ctx, iph->saddr, iph->daddr, ports, mode);
-#ifndef ENABLE_UDP_SOCKET_ID
-        if (res == OUTBOUND_MATCH_UDP_UNCONN)
-        {
-#ifdef ENABLE_OUTBOUND_UDP_UNCONN
-            if (lookup_outbound_udp_peer4(iph->saddr, iph->daddr, ports, now))
-                return OUTBOUND_MATCH_UDP_UNCONN;
-#endif
-            return OUTBOUND_MATCH_UDP_UNCONN_MISS;
-        }
-#endif
-        return res;
-    }
+    if (iph) return lookup_outbound_sk4(ctx, iph->saddr, iph->daddr, ports, mode);
 #ifdef ENABLE_IPV6
-    else if (iph6)
-    {
-        res = lookup_outbound_sk6(ctx, src_ip6, dst_ip6, ports, mode);
-#ifndef ENABLE_UDP_SOCKET_ID
-        if (res == OUTBOUND_MATCH_UDP_UNCONN)
-        {
-#ifdef ENABLE_OUTBOUND_UDP_UNCONN
-            if (lookup_outbound_udp_peer6(src_ip6, dst_ip6, ports, now))
-                return OUTBOUND_MATCH_UDP_UNCONN;
+    if (iph6) return lookup_outbound_sk6(ctx, src_ip6, dst_ip6, ports, mode);
 #endif
-            return OUTBOUND_MATCH_UDP_UNCONN_MISS;
-        }
-#endif
-        return res;
-    }
-#endif
-
     return OUTBOUND_MATCH_NONE;
 }
 
