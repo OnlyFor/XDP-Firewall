@@ -47,5 +47,6 @@ int pin_maps_for_cli(config__t *cfg, struct bpf_object *obj);
 int unpin_maps(struct bpf_object *obj);
 int notify_service(const char *state);
 
-void restore_service_peers(struct xdp_program *prog);
+// True if the manager already holds exactly the maps this invocation needs.
+int restore_service_peers(struct xdp_program *prog);
 void store_service_peers(struct bpf_object *obj);

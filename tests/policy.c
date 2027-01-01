@@ -927,6 +927,12 @@ static void check_tcp_restart(void)
     assert(!bpf_map_update_elem(old, &key, &owner, BPF_ANY));
     assert(restore_tcp_family(old, fresh, AF_INET) == 1);
     assert(!bpf_map_lookup_elem(fresh, &key, &stored) && stored == owner);
+    struct bpf_sock_tuple stale = key;
+    stale.ipv4.sport = 0;
+    assert(!bpf_map_update_elem(old, &stale, &owner, BPF_ANY));
+    assert(!prune_tcp_peers(old, fresh, 4));
+    assert(bpf_map_lookup_elem(old, &stale, &stored) && errno == ENOENT);
+    assert(!bpf_map_lookup_elem(old, &key, &stored) && stored == owner);
     close(fresh);
     close(old);
     close(client);
