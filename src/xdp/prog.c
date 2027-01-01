@@ -862,6 +862,11 @@ int xdpfw_sockops(struct bpf_sock_ops *skops)
     u64 ns = sockops_netns();
     if (!ns || ns != bpf_get_netns_cookie(skops)) return 1;
 
+#if !defined(ENABLE_ABUSE_HALF_SYN) && !defined(ENABLE_ABUSE_EMPTY_CONN) && !defined(ENABLE_OUTBOUND_ALLOW_IP_SHIELD)
+    // Peer-only builds otherwise lack a recorded map ID for crash cleanup.
+    u32 zero = 0;
+    if (!bpf_map_lookup_elem(&map_stats, &zero)) return 1;
+#endif
     u32 saddr = 0;
     int has_v4 = 0;
 
