@@ -1492,7 +1492,7 @@ static void test_block_merge(void)
 #ifdef ENABLE_FILTER_LOGGING
     rule.log = 1;
 #endif
-    assert(handle_filter_drop(&counters, &peer, NULL, NULL, NULL, 0, 0,
+    assert(handle_filter_drop(NULL, NULL, &counters, &peer, NULL, NULL, NULL, 0, 0,
                               IPPROTO_ICMP, 100, 0, 0, mock_generation, &rule) == XDP_DROP);
     assert(counters.cnt[XDP_REASON_DROP_FILTER] == drops + 1);
     assert(mock_log_submits == logs && counters.ban_applied == applied);

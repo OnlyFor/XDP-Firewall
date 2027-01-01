@@ -190,7 +190,7 @@ int main(void)
 
 #ifdef ENABLE_PORT_SCAN_STRIKES
         // 7) Port-scan strike counter on soft-drop (block_time == 0) rule:
-        //    - Ephemeral 42000..MAX ports (late unconnected UDP replies) never strike;
+        //    - Replies to live non-service sockets without direction evidence stay drop-only;
         //    - Repeated hits to the SAME port or alternating 2 ports (A -> B -> A) stay drop-only;
         //    - Shielded peer hitting distinct ports stays drop-only;
         //    - Unshielded scanner probing >= PORT_SCAN_STRIKES distinct non-ephemeral ports bans with DROP_PORT_SCAN.
@@ -203,6 +203,26 @@ int main(void)
         prev_blk = mock_block_updates;
         u64 prev_ps = counters.cnt[XDP_REASON_DROP_PORT_SCAN];
 
+#ifdef ENABLE_OUTBOUND_BYPASS
+        mock_reset_service_ports();
+        mock_has_sock = 1;
+        mock_sock.state = BPF_TCP_CLOSE;
+        for (int k = 0; k < PORT_SCAN_STRIKES; k++)
+        {
+            p4_udp->dest = htons(31000 + k);
+            int calls = mock_lookup_calls;
+            assert(run(priv4_pkt, p4_len) == XDP_DROP);
+            assert(mock_lookup_calls == calls + 1);
+            assert(!lookup(&map_port_scan, &p4_ip->saddr));
+        }
+        mock_set_service_port(0, 0, ntohs(p4_udp->dest));
+        assert(run(priv4_pkt, p4_len) == XDP_DROP);
+        assert(lookup(&map_port_scan, &p4_ip->saddr));
+        mock_reset_service_ports();
+        mock_reset_port_scan();
+        mock_has_sock = 0;
+#endif
+
         // Outbound-shielded peer's late non-SYN TCP replies across distinct ports do not trigger PORT_SCAN.
         {
             u32 saved_t4_saddr = t4_ip->saddr;
@@ -211,6 +231,17 @@ int main(void)
             t4_ip->saddr = p4_ip->saddr;
             t4_tcp->syn = 0;
             t4_tcp->ack = 1;
+#if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_TCP_INBOUND_SOCK_CHECK)
+            mock_has_sock = 1;
+            mock_sock.state = BPF_TCP_ESTABLISHED;
+            t4_tcp->dest = htons(31000);
+            assert(run(t4_pkt, t4_len) == XDP_DROP);
+            assert(!lookup(&map_port_scan, &t4_ip->saddr));
+            mock_has_sock = 0;
+            assert(run(t4_pkt, t4_len) == XDP_DROP);
+            assert(lookup(&map_port_scan, &t4_ip->saddr));
+            mock_reset_port_scan();
+#endif
             u64 ob_exp = mock_time_ns + 60 * NANO_TO_SEC;
             assert(update(&map_allow_ip, &t4_ip->saddr, &(shield_value_t){.outbound_expires = ob_exp}, BPF_ANY) == 0);
             for (int k = 0; k < PORT_SCAN_STRIKES + 1; k++)

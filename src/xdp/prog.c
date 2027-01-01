@@ -585,7 +585,7 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
 
     if (rule.matched && !rule.action)
     {
-        return handle_filter_drop(stats, iph, iph6, &src_ip6, &dst_ip6,
+        return handle_filter_drop(ctx, tcph, stats, iph, iph6, &src_ip6, &dst_ip6,
                                   src_port, dst_port, protocol, now,
                                   l4_meta, allow_over_rate, generation, &rule);
     }

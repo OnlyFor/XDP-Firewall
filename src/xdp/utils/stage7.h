@@ -570,6 +570,7 @@ static __always_inline void count_filter_stat(u32 rule_id, int is_allow)
 }
 
 static __always_inline int handle_filter_drop(
+    struct xdp_md *ctx, struct tcphdr *tcph,
     stats_t *stats,
     struct iphdr *iph,
     struct ipv6hdr *iph6,
@@ -584,6 +585,8 @@ static __always_inline int handle_filter_drop(
     u32 policy_gen,
     const rule_ctx_t *rule)
 {
+    (void)ctx;
+    (void)tcph;
     int has_l4_ports = (l4_meta >> 48) & 1;
     int is_pure_syn = (u8)(l4_meta >> 40) == IPPROTO_TCP;
 #ifndef ENABLE_IPV6
@@ -657,10 +660,20 @@ static __always_inline int handle_filter_drop(
 #ifdef ENABLE_PORT_SCAN_STRIKES
     else if (!rule->has_src_ip && !rule->has_rl && has_l4_ports)
     {
-        // Share scan history with closed ports. Only the two most recent
-        // scored destination ports are remembered, regardless of protocol.
-        // Active outbound peers are protected inside scan_drop() via BAN_IGNORE_INBOUND.
-        if (scan_drop(stats, iph, iph6, src_ip6, dst_ip6, now, protocol, src_port, dst_port))
+        // A live socket alone cannot authorize a reply after restart.
+        // Keep the DROP but avoid scoring non-service socket traffic as scans.
+        int score = 1;
+#ifdef ENABLE_OUTBOUND_BYPASS
+        u32 lookup = (l4_meta >> 49) & 3;
+        if (lookup == LOOKUP_UDP_NO_GRANT)
+            score = is_service_port_bank(0, iph6 != NULL, ntohs(dst_port), policy_gen);
+#ifdef ENABLE_TCP_INBOUND_SOCK_CHECK
+        else if (lookup == LOOKUP_TCP_NO_OWNER && tcph && tcph->ack && !tcph->syn && !tcph->rst && !tcph->fin &&
+                 !is_service_port_bank(1, iph6 != NULL, ntohs(dst_port), policy_gen))
+            score = lookup_inbound_tcp(ctx, iph, iph6, tcph) != INBOUND_TCP_ESTABLISHED;
+#endif
+#endif
+        if (score && scan_drop(stats, iph, iph6, src_ip6, dst_ip6, now, protocol, src_port, dst_port))
             return XDP_DROP;
     }
 #endif
