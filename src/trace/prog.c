@@ -426,6 +426,8 @@ static int run_trace(struct bpf_object *obj, struct bpf_program *enter, struct b
         int rc = ring_buffer__poll(rb, 100);
         if (rc == -ECANCELED || (rc == -EINTR && stop_trace)) break;
         if (rc < 0) { err = rc; break; }
+        // One flush per batch keeps sparse streams live without a write per event.
+        if (rc && fflush(stdout)) err = -EIO;
     }
     alarm(1);
     *elapsed = monotonic_sec() - start;
@@ -437,6 +439,8 @@ out:
     ring_buffer__free(rb);
     if (!err && cfg->capture_mode)
     {
+        // -n and interruption can end the last batch inside its callback.
+        if (fflush(stdout) || ferror(stdout)) return -EIO;
         int fd = bpf_object__find_map_fd_by_name(obj, "map_trace_ts");
         int n = libbpf_num_possible_cpus();
         if (n < 1) return -EINVAL;

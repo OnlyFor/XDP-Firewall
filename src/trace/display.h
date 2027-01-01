@@ -189,6 +189,6 @@ static int receive_packet(void *ctx, void *data, size_t len)
         if (ev->mode) printf(" lookup=%s t=%llu", tcp_result(ev->match), ev->now);
     }
     putchar('\n');
-    if (fflush(stdout) || ferror(stdout)) return -EIO;
+    if (ferror(stdout)) return -EIO;
     return ++cap->seen == cap->limit ? -ECANCELED : 0;
 }
