@@ -235,6 +235,22 @@ int main(void)
     char nbuf[64] = {0};
     ssize_t nrecv = recv(srv, nbuf, sizeof(nbuf) - 1, 0);
     assert(nrecv == 7 && strcmp(nbuf, "READY=1") == 0);
+    int pair[2];
+    assert(!pipe(pair));
+    assert(!notify_fds("FDSTORE=1", pair, 2));
+    union { struct cmsghdr align; char data[CMSG_SPACE(sizeof(pair))]; } control = {0};
+    struct iovec iov = {nbuf, sizeof(nbuf)};
+    struct msghdr msg = {.msg_iov = &iov, .msg_iovlen = 1, .msg_control = control.data,
+                         .msg_controllen = sizeof(control)};
+    assert(recvmsg(srv, &msg, 0) == 9 && !memcmp(nbuf, "FDSTORE=1", 9));
+    struct cmsghdr *c = CMSG_FIRSTHDR(&msg);
+    assert(c && c->cmsg_type == SCM_RIGHTS && c->cmsg_len == CMSG_LEN(sizeof(pair)));
+    close(pair[0]);
+    close(pair[1]);
+    memcpy(pair, CMSG_DATA(c), sizeof(pair));
+    assert(write(pair[1], "x", 1) == 1 && read(pair[0], nbuf, 1) == 1 && *nbuf == 'x');
+    close(pair[0]);
+    close(pair[1]);
     unsetenv("NOTIFY_SOCKET");
     close(srv);
     unlink(sock_path);

@@ -11,6 +11,7 @@ StartLimitBurst=15
 [Service]
 
 Type=notify
+FileDescriptorStoreMax=2
 IPAccounting=yes
 OOMScoreAdjust=-500
 TimeoutStopSec=30s

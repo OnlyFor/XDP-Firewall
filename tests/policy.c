@@ -886,8 +886,47 @@ static void check_rollback(const char *path)
 }
 #endif
 
+#ifdef ENABLE_OUTBOUND_BYPASS
+static void check_tcp_restart(void)
+{
+    int listener = socket(AF_INET, SOCK_STREAM, 0), client = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in addr = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    socklen_t len = sizeof(addr);
+    assert(!bind(listener, (void *)&addr, len) && !listen(listener, 1));
+    assert(!getsockname(listener, (void *)&addr, &len) && !connect(client, (void *)&addr, len));
+    int accepted = accept(listener, NULL, NULL);
+    assert(accepted >= 0);
+    struct bpf_sock_tuple key;
+    memset(&key, 0, sizeof(key));
+    key.ipv4.saddr = key.ipv4.daddr = addr.sin_addr.s_addr;
+    key.ipv4.sport = addr.sin_port;
+    assert(!getsockname(client, (void *)&addr, &len));
+    key.ipv4.dport = addr.sin_port;
+    u64 owner, stored;
+    len = sizeof(owner);
+    assert(!getsockopt(client, SOL_SOCKET, SO_COOKIE, &owner, &len));
+    int old = bpf_map_create(BPF_MAP_TYPE_HASH, NULL, sizeof(key), sizeof(owner), 4, NULL);
+    int fresh = bpf_map_create(BPF_MAP_TYPE_HASH, NULL, sizeof(key), sizeof(owner), 4, NULL);
+    assert(old >= 0 && fresh >= 0);
+    stored = owner + 1;
+    assert(!bpf_map_update_elem(old, &key, &stored, BPF_ANY));
+    assert(restore_tcp_family(old, fresh, AF_INET) == 0);
+    assert(!bpf_map_update_elem(old, &key, &owner, BPF_ANY));
+    assert(restore_tcp_family(old, fresh, AF_INET) == 1);
+    assert(!bpf_map_lookup_elem(fresh, &key, &stored) && stored == owner);
+    close(fresh);
+    close(old);
+    close(client);
+    close(accepted);
+    close(listener);
+}
+#endif
+
 int main(int argc, char **argv)
 {
+#ifdef ENABLE_OUTBOUND_BYPASS
+    check_tcp_restart();
+#endif
     assert(argc == 2);
 #if defined(ENABLE_IP_RANGE_DROP) && defined(ENABLE_ARP_FILTER) && defined(ENABLE_NDP_FILTER) && !defined(ENABLE_RODATA_MY_IP)
     check_rollback(argv[1]);

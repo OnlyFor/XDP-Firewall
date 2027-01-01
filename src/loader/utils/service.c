@@ -296,7 +296,7 @@ static int finish_service_cleanup(const char *path, const struct service_state *
     return err || checkpoint_error ? EXIT_FAILURE : EXIT_SUCCESS;
 }
 
-int notify_service(const char *state)
+static int notify_fds(const char *state, const int *fds, size_t n)
 {
     const char *path = getenv("NOTIFY_SOCKET");
     if (!state || !*state || !path || (path[0] != '/' && path[0] != '@'))
@@ -319,11 +319,164 @@ int notify_service(const char *state)
         addrlen--;
     }
 
-    ssize_t sent = sendto(fd, state, strlen(state), MSG_NOSIGNAL,
-                          (const struct sockaddr *)&addr, addrlen);
+    struct iovec iov = {(void *)state, strlen(state)};
+    struct msghdr msg = {.msg_name = &addr, .msg_namelen = addrlen, .msg_iov = &iov, .msg_iovlen = 1};
+    union { struct cmsghdr align; char data[CMSG_SPACE(2 * sizeof(int))]; } control = {0};
+    if (n > 2) { close(fd); return -1; }
+    if (n)
+    {
+        msg.msg_control = control.data;
+        msg.msg_controllen = CMSG_SPACE(n * sizeof(int));
+        struct cmsghdr *c = CMSG_FIRSTHDR(&msg);
+        c->cmsg_level = SOL_SOCKET;
+        c->cmsg_type = SCM_RIGHTS;
+        c->cmsg_len = CMSG_LEN(n * sizeof(int));
+        memcpy(CMSG_DATA(c), fds, n * sizeof(int));
+    }
+    ssize_t sent = sendmsg(fd, &msg, MSG_NOSIGNAL);
     close(fd);
     return sent < 0 ? -1 : 0;
 }
+
+int notify_service(const char *state)
+{
+    return notify_fds(state, NULL, 0);
+}
+
+#ifdef ENABLE_OUTBOUND_BYPASS
+#include <linux/inet_diag.h>
+#include <linux/sock_diag.h>
+#include <linux/netlink.h>
+
+#define PEER_STORE "xdpfw-peers-v1"
+
+// Only copy a previous active open when the kernel still owns the same
+// tuple AND cookie. A listener or a reused port is never evidence of direction.
+static int restore_tcp_family(int old, int fresh, int family)
+{
+    int fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_SOCK_DIAG);
+    if (fd < 0) return -1;
+    struct {
+        struct nlmsghdr hdr;
+        struct inet_diag_req_v2 req;
+    } query = {
+        .hdr = {.nlmsg_len = sizeof(query), .nlmsg_type = SOCK_DIAG_BY_FAMILY,
+                .nlmsg_flags = NLM_F_REQUEST | NLM_F_DUMP},
+        .req = {.sdiag_family = family, .sdiag_protocol = IPPROTO_TCP,
+                .idiag_states = (1U << BPF_TCP_ESTABLISHED) | (1U << BPF_TCP_FIN_WAIT1) |
+                                (1U << BPF_TCP_FIN_WAIT2) | (1U << BPF_TCP_CLOSE_WAIT) |
+                                (1U << BPF_TCP_CLOSING) | (1U << BPF_TCP_LAST_ACK)}
+    };
+    int count = 0;
+    struct timeval timeout = {.tv_sec = 1};
+    if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) ||
+        send(fd, &query, sizeof(query), 0) < 0) goto failed;
+    for (;;)
+    {
+        _Alignas(struct nlmsghdr) char buf[32768];
+        struct sockaddr_nl from = {0};
+        socklen_t len = sizeof(from);
+        ssize_t n = recvfrom(fd, buf, sizeof(buf), MSG_TRUNC, (void *)&from, &len);
+        if (n <= 0 || n > (ssize_t)sizeof(buf) || from.nl_pid) goto failed;
+        for (struct nlmsghdr *h = (void *)buf; NLMSG_OK(h, n); h = NLMSG_NEXT(h, n))
+        {
+            if (h->nlmsg_flags & NLM_F_DUMP_INTR) goto failed;
+            if (h->nlmsg_type == NLMSG_DONE)
+            {
+                if (h->nlmsg_len >= NLMSG_LENGTH(sizeof(int)) && *(int *)NLMSG_DATA(h)) goto failed;
+                close(fd);
+                return count;
+            }
+            if (h->nlmsg_type != SOCK_DIAG_BY_FAMILY ||
+                h->nlmsg_len < NLMSG_LENGTH(sizeof(struct inet_diag_msg))) goto failed;
+            const struct inet_diag_msg *d = NLMSG_DATA(h);
+            const struct inet_diag_sockid *id = &d->id;
+            struct bpf_sock_tuple key;
+            memset(&key, 0, sizeof(key)); // IPv4 also hashes the unused union tail.
+            if (family == AF_INET)
+                key.ipv4 = (typeof(key.ipv4)){id->idiag_dst[0], id->idiag_src[0], id->idiag_dport, id->idiag_sport};
+            else if (!id->idiag_dst[0] && !id->idiag_dst[1] && id->idiag_dst[2] == htonl(0xffff))
+                key.ipv4 = (typeof(key.ipv4)){id->idiag_dst[3], id->idiag_src[3], id->idiag_dport, id->idiag_sport};
+            else
+            {
+                memcpy(key.ipv6.saddr, id->idiag_dst, 16);
+                memcpy(key.ipv6.daddr, id->idiag_src, 16);
+                key.ipv6.sport = id->idiag_dport;
+                key.ipv6.dport = id->idiag_sport;
+            }
+            u64 owner, cookie = id->idiag_cookie[0] | ((u64)id->idiag_cookie[1] << 32);
+            if (!cookie || bpf_map_lookup_elem(old, &key, &owner) || owner != cookie) continue;
+            if (bpf_map_update_elem(fresh, &key, &owner, BPF_NOEXIST)) goto failed;
+            count++;
+        }
+    }
+failed:
+    close(fd);
+    return -1;
+}
+
+static const char *const peer_maps[] = {
+    "map_outbound_tcp_peer",
+#ifdef ENABLE_UDP_SOCKET_ID
+    "map_outbound_udp_peer",
+#endif
+};
+
+void restore_service_peers(struct xdp_program *prog)
+{
+    const char *pid = getenv("LISTEN_PID"), *fds = getenv("LISTEN_FDS"), *names = getenv("LISTEN_FDNAMES");
+    char self[24];
+    snprintf(self, sizeof(self), "%ld", (long)getpid());
+    if (!pid || strcmp(pid, self) || !fds || !names || !getenv("NOTIFY_SOCKET")) return;
+    int n = !strcmp(fds, "1") ? 1 : !strcmp(fds, "2") ? 2 : 0;
+    if (!n || strcmp(names, n == 1 ? PEER_STORE : PEER_STORE ":" PEER_STORE)) return;
+    for (int i = 0; i < n; i++)
+    {
+        int fd = 3 + i;
+        struct bpf_map_info info = {0};
+        u32 size = sizeof(info);
+        if (!bpf_obj_get_info_by_fd(fd, &info, &size))
+        {
+            for (size_t j = 0; j < sizeof(peer_maps) / sizeof(*peer_maps); j++)
+            {
+                struct bpf_map *m = bpf_object__find_map_by_name(get_bpf_obj(prog), peer_maps[j]);
+                if (!m || info.type != bpf_map__type(m) || info.key_size != bpf_map__key_size(m) ||
+                    info.value_size != bpf_map__value_size(m) || info.map_flags != bpf_map__map_flags(m) ||
+                    strncmp(info.name, peer_maps[j], BPF_OBJ_NAME_LEN - 1)) continue;
+                if (j == 0)
+                {
+                    int fresh = prepare_map(prog, peer_maps[j], info.type, info.key_size, info.value_size,
+                                            bpf_map__max_entries(m));
+                    if (fresh < 0) break;
+                    int v4 = restore_tcp_family(fd, fresh, AF_INET);
+                    int v6 = restore_tcp_family(fd, fresh, AF_INET6);
+                    if (v4 < 0 || v6 < 0) fprintf(stderr, "[WARNING] Incomplete outbound TCP recovery.\n");
+                    else fprintf(stdout, "Restored outbound TCP peers: IPv4=%d IPv6=%d\n", v4, v6);
+                }
+                else if (info.max_entries == bpf_map__max_entries(m) && bpf_map__reuse_fd(m, fd))
+                    fprintf(stderr, "[WARNING] Cannot restore UDP peer map.\n");
+                break;
+            }
+        }
+        close(fd);
+    }
+}
+
+void store_service_peers(struct bpf_object *obj)
+{
+    if (!getenv("NOTIFY_SOCKET")) return;
+    int fds[sizeof(peer_maps) / sizeof(*peer_maps)], n = 0;
+    for (size_t i = 0; i < sizeof(peer_maps) / sizeof(*peer_maps); i++)
+    {
+        int fd = bpf_object__find_map_fd_by_name(obj, peer_maps[i]);
+        if (fd >= 0) fds[n++] = fd;
+    }
+    // Replace the previous invocation's descriptors only after successful startup.
+    if (n && (notify_service("FDSTOREREMOVE=1\nFDNAME=" PEER_STORE) ||
+              notify_fds("FDSTORE=1\nFDPOLL=0\nFDNAME=" PEER_STORE, fds, n)))
+        fprintf(stderr, "[WARNING] Cannot send outbound peer maps to systemd.\n");
+}
+#endif
 
 int cleanup_service(void)
 {
