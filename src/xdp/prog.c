@@ -475,7 +475,12 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
              : cache_ip_over_limit(ip_pps, ip_bps))
     {
         allow_over_rate = 1;
-        allow_ip_over_rate = 1;
+        // Only revoke inbound IP shields on compile-time safety ceiling excess;
+        // lower per-rule thresholds only evict the 5-tuple back to Stage 7.
+        if (cache_ip_over_limit(ip_pps, ip_bps))
+        {
+            allow_ip_over_rate = 1;
+        }
     }
 #endif
 
