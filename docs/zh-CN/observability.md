@@ -95,7 +95,8 @@
 | `--hist [NAME]` | 输出全部流量或指定原因的 16 桶 log2 直方图（`0–63 ns` 至 `>= 1,048,576 ns`）。分位数为桶内估算，`Avg`/`Min`/`Max` 由时间戳精确累计。汇总按最终原因归入四类路径，存在未计入报文时额外显示 `Uncounted`。 |
 | `--per-cpu` | 可选显示每个活跃 CPU 的包数、包占比、平均延迟及单核等效占用（保留实际 CPU 编号，省略无样本 CPU）。覆盖全部计时判决，独立于抓包筛选条件，直接复用现有 Per-CPU 统计且无额外 BPF 查询。 |
 | `-n N` / `--top N` / `[SECONDS]` | 默认 `10s`。抓包模式下 `-n N` 限制输出事件数（`--tcp-peer` 合计报文与 PEER，`-n 0` 不限事件数，仍受时长与信号控制），`--top N` 独立控制汇总行数（默认 `20`，`0` 为全部）；非抓包模式下 `-n N` 等价于 `--top N`。 |
-| `--prog-id <id>` | 自动发现仅匹配已加载且 ABI 兼容的 `xdp_prog_main`，不保证仍挂载在网卡；多实例或枚举不完整时需显式指定 `--prog-id`。 使用 libxdp 时指定防火墙组件的 ID，勿选 Dispatcher。 |
+| `-o, --obj <path>` | 指定自定义的 `xdp_trace.o` 或 `xdp_capture.o` 路径（默认依次查找 `/etc/xdpfw/` 与 `build/xdp/`）。 |
+| `-p, --prog-id <id>` | 自动发现仅匹配已加载且 ABI 兼容的 `xdp_prog_main`，不保证仍挂载在网卡；多实例或枚举不完整时需显式指定 `-p`/`--prog-id`。使用 libxdp 时指定防火墙组件的 ID，勿选 Dispatcher。 |
 | `--btf PATH` | `fentry`/`fexit` 挂载依赖目标程序自带 BTF；`xdp_capture.o` 抓包额外需要内核 CO-RE 类型信息（`/sys/kernel/btf/vmlinux` 或 `--btf`）解析 `struct xdp_buff`（纯计时 `xdp_trace.o` 不需要）。Linux 5.18–6.5 需用 `BPF_CPU=v3` 构建。 |
 
 * **常态零计时开销**：未运行时，数据面仅在既有 Per-CPU 计数旁记录 `stats->last_reason`（0 B 栈增长，无时间戳）。采样结束、`Ctrl-C` 或进程退出时自动卸载探针；采样期实际开销随内核、虚拟化、抓包模式与输出压力而异。 使用 `make trace` 同步重编 `xdpfw-trace` 和两个探针对象。
