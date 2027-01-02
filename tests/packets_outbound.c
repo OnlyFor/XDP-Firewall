@@ -1117,9 +1117,11 @@ static void test_outbound_bypass(void)
         assert(exp4 != NULL && exp4->inbound.admission_id != 0 &&
                exp4->inbound.generation == mock_generation &&
                exp4->inbound.expires == t0 + 60ULL * NANO_TO_SEC);
-        // Within half-TTL (20s elapsed, 40s left), shield stays read-only.
+        // Within half-TTL (20s elapsed, 40s left), shield stays read-only and skips map_block recheck.
         mock_time_ns = t0 + 20ULL * NANO_TO_SEC;
         mock_ip_stats.next_update = mock_time_ns + NANO_TO_SEC;
+        allow_value_t probe = {.expires = mock_time_ns + 60ULL * NANO_TO_SEC, .generation = mock_generation};
+        assert(touch_inbound_shield(&map_allow_ip, &ob_ip->saddr, mock_time_ns, &probe, 1) == 0);
         assert(run(ob_pkt, tcp4_len) == XDP_PASS);
         assert(lookup(&map_allow, &in_key) == NULL);
         assert(exp4->inbound.expires == t0 + 60ULL * NANO_TO_SEC);

@@ -318,11 +318,13 @@ static __always_inline u64 touch_inbound_shield(void *map, const void *ip, u64 n
         if (id && expires > now)
         {
             // Under shield-only rescanning (dynamic cap active), renew only once
-            // remaining lifetime drops to half the rule TTL to avoid per-packet CAS.
+            // remaining lifetime drops to half the rule TTL to avoid per-packet CAS
+            // and skip the post-write map_block recheck when nothing was written.
             int want_renew = expires < entry->expires &&
                              (!shield_only || (expires - now) <= ((entry->expires - now) >> 1));
-            if (want_renew &&
-                __sync_val_compare_and_swap(&grant->expires, expires, entry->expires) != expires)
+            if (!want_renew)
+                return shield_only ? 0 : id;
+            if (__sync_val_compare_and_swap(&grant->expires, expires, entry->expires) != expires)
                 return 0;
             return id;
         }
