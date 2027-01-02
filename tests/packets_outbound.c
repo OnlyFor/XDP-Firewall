@@ -64,10 +64,20 @@ static void register_tx_peer(const void *ip, const struct udphdr *udp, int v6)
     mock_udp_egress_active = 10;
     mock_time_ns = (10ULL + OUTBOUND_UDP_COLD_SEC) * NANO_TO_SEC;
     assert(xdpfw_udp_tx(&skb) == 1 && !mock_peer.used && !mock_udp_sk);
+    // An excluded first RX must survive the next activation with retained storage.
+    assert(xdpfw_udp_rx(&rx_skb) == 1 && mock_rx_bits == ~0ULL);
+    mock_udp_egress_active = mock_time_ns / NANO_TO_SEC + 1;
+    assert(xdpfw_udp_tx(&skb) == 1 && !mock_peer.used);
+    mock_udp_sk = NULL;
+    mock_udp_egress_active = 10;
     mock_time_ns = 10ULL * NANO_TO_SEC;
     mock_set_service_port(0, v6, ntohs(tx->source));
     assert(xdpfw_udp_tx(&skb) == 1 && !mock_peer.used && !mock_udp_sk);
+    // Removing a service rule cannot make a delayed reply look like the first TX.
+    assert(xdpfw_udp_rx(&rx_skb) == 1);
     mock_reset_service_ports();
+    assert(xdpfw_udp_tx(&skb) == 1 && !mock_peer.used);
+    mock_udp_sk = NULL;
     assert(xdpfw_udp_rx(&rx_skb) == 1 && mock_rx_bits);
     assert(xdpfw_udp_tx(&skb) == 1 && !mock_peer.used);
     // Another peer on the same socket can initiate without clearing the RX bit.

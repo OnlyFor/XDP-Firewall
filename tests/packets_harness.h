@@ -130,12 +130,12 @@ static void *mock_storage(struct bpf_sock *sk, u64 flags)
 #ifdef ENABLE_UDP_SOCKET_ID
 static u64 mock_rx_bits;
 static struct bpf_sock *mock_udp_sk;
-static void *mock_udp_storage(struct bpf_sock *sk, u64 flags)
+static void *mock_udp_storage(struct bpf_sock *sk, const u64 *init, u64 flags)
 {
-    if (flags) { mock_udp_sk = sk; mock_rx_bits = 0; }
+    if (flags && mock_udp_sk != sk) { mock_udp_sk = sk; mock_rx_bits = init ? *init : 0; }
     return sk == mock_udp_sk ? &mock_rx_bits : NULL;
 }
-#define bpf_sk_storage_get(map, sk, init, flags) ((void *)(map) == (void *)&map_udp_passive ? mock_udp_storage(sk, flags) : mock_storage(sk, flags))
+#define bpf_sk_storage_get(map, sk, init, flags) ((void *)(map) == (void *)&map_udp_passive ? mock_udp_storage(sk, init, flags) : mock_storage(sk, flags))
 #define bpf_sk_fullsock(sk) (sk)
 #define UDP_SOCKET_COOKIE(sk) mock_cookie
 #else

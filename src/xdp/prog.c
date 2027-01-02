@@ -995,13 +995,12 @@ static __always_inline u64 udp_rx_bit(const outbound_udp_key_t *key)
 }
 
 // Only untracked sockets need the startup cutoff and service bitmap.
-static __always_inline u64 *udp_cold_enroll(struct bpf_sock *sk, const outbound_udp_key_t *key, u64 now)
+static __always_inline int udp_cold_eligible(const outbound_udp_key_t *key, u64 now)
 {
-    if (!OUTBOUND_UDP_COLD_SEC || !key->cookie) return NULL;
+    if (!OUTBOUND_UDP_COLD_SEC || !key->cookie) return 0;
     u32 since = udp_egress_active();
-    if (since <= 1 || since == ~0U || now >= ((u64)since + OUTBOUND_UDP_COLD_SEC) * NANO_TO_SEC ||
-        is_service_port(0, key->family == 6, ntohs(key->local_port))) return NULL;
-    return bpf_sk_storage_get(&map_udp_passive, sk, NULL, BPF_SK_STORAGE_GET_F_CREATE);
+    return since > 1 && since != ~0U && now < ((u64)since + OUTBOUND_UDP_COLD_SEC) * NANO_TO_SEC &&
+           !is_service_port(0, key->family == 6, ntohs(key->local_port));
 }
 
 SEC("cgroup_skb/ingress")
@@ -1036,9 +1035,11 @@ int xdpfw_udp_rx(struct __sk_buff *skb)
             u64 expiry = *(volatile u64 *)&old->expiry;
             if (expiry >= now) return 1;
             if (expiry) __sync_val_compare_and_swap(&old->expiry, expiry, 0);
-            // Keep the RX bit even if another peer enrolls and the LRU evicts this key.
         }
-        seen = udp_cold_enroll(sk, &key, now);
+        // Publish RX evidence with storage. An excluded socket must not become
+        // TX-first after a service rule change or a new startup window.
+        u64 initial = udp_cold_eligible(&key, now) ? udp_rx_bit(&key) : ~0ULL;
+        seen = bpf_sk_storage_get(&map_udp_passive, sk, &initial, BPF_SK_STORAGE_GET_F_CREATE);
         if (!seen) return 1;
     }
     u64 bit = udp_rx_bit(&key);
@@ -1088,7 +1089,8 @@ int xdpfw_udp_tx(struct __sk_buff *skb)
     {
         if (!cur)
         {
-            seen = udp_cold_enroll(sk, &key, now);
+            if (!udp_cold_eligible(&key, now)) return 1;
+            seen = bpf_sk_storage_get(&map_udp_passive, sk, NULL, BPF_SK_STORAGE_GET_F_CREATE);
             if (!seen || (*seen & udp_rx_bit(&key))) return 1;
             goto grant;
         }
