@@ -58,8 +58,31 @@ static void register_tx_peer(const void *ip, const struct udphdr *udp, int v6)
 #ifdef ENABLE_UDP_SOCKET_ID
     mock_udp_sk = NULL;
     assert(xdpfw_udp_tx(&skb) == 1 && !mock_peer.used);
-    assert(xdpfw_udp_new(&sk) == 1 && mock_udp_sk == &sk);
     struct __sk_buff rx_skb = {.sk = &sk, .data = (unsigned long)ip, .data_end = (unsigned long)(udp + 1)};
+#if OUTBOUND_UDP_COLD_SEC > 0
+    u64 saved = mock_time_ns;
+    mock_udp_egress_active = 10;
+    mock_time_ns = (10ULL + OUTBOUND_UDP_COLD_SEC) * NANO_TO_SEC;
+    assert(xdpfw_udp_tx(&skb) == 1 && !mock_peer.used && !mock_udp_sk);
+    mock_time_ns = 10ULL * NANO_TO_SEC;
+    mock_set_service_port(0, v6, ntohs(tx->source));
+    assert(xdpfw_udp_tx(&skb) == 1 && !mock_peer.used && !mock_udp_sk);
+    mock_reset_service_ports();
+    assert(xdpfw_udp_rx(&rx_skb) == 1 && mock_rx_bits);
+    assert(xdpfw_udp_tx(&skb) == 1 && !mock_peer.used);
+    // Another peer on the same socket can initiate without clearing the RX bit.
+    tx->dest ^= 1;
+    assert(xdpfw_udp_tx(&skb) == 1 && mock_peer.used);
+    tx->dest ^= 1;
+    mock_peer.used = 0;
+    assert(xdpfw_udp_tx(&skb) == 1 && !mock_peer.used);
+    mock_udp_sk = NULL;
+    assert(xdpfw_udp_tx(&skb) == 1 && mock_peer.used && mock_udp_sk == &sk);
+    mock_time_ns = saved;
+    mock_reset_udp_peers();
+    mock_udp_sk = NULL;
+#endif
+    assert(xdpfw_udp_new(&sk) == 1 && mock_udp_sk == &sk);
     assert(xdpfw_udp_rx(&rx_skb) == 1 && mock_rx_bits);
     assert(xdpfw_udp_tx(&skb) == 1 && !mock_peer.used);
     mock_rx_bits = 0;
@@ -77,7 +100,7 @@ static void register_tx_peer(const void *ip, const struct udphdr *udp, int v6)
 #ifdef ENABLE_UDP_SOCKET_ID
     assert(xdpfw_udp_rx(&rx_skb) == 1 && !mock_rx_bits);
     assert(mock_peer.key.cookie == mock_cookie);
-    // An observer retained during stop must not poison a live peer's bit.
+    // During hook startup, RX must not poison a live peer's bit.
     u32 gate = mock_udp_egress_active;
     mock_udp_egress_active = 0;
     assert(xdpfw_udp_rx(&rx_skb) == 1 && !mock_rx_bits);

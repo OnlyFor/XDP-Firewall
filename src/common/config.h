@@ -320,6 +320,9 @@
 // 通过 cgroup_skb/egress 跟踪未连接 UDP，身份模式下已连接 UDP 也需 TX 授权。
 #define ENABLE_OUTBOUND_UDP_UNCONN
 #ifdef ENABLE_OUTBOUND_UDP_UNCONN
+#ifndef OUTBOUND_UDP_COLD_SEC
+#define OUTBOUND_UDP_COLD_SEC            60        // Old socket enrollment after startup (0 disables) / 启动后旧套接字接管窗口（秒，0 关闭）
+#endif
 #ifndef OUTBOUND_UDP_PEER_TTL_SEC
 #define OUTBOUND_UDP_PEER_TTL_SEC        30        // Peer 4-tuple TTL (s); refreshed lazily at half-TTL / 四元组有效期（秒），半 TTL 惰性续期
 #endif

@@ -979,7 +979,7 @@ static __always_inline int udp_skb_key(struct __sk_buff *skb, outbound_udp_key_t
 SEC("cgroup/sock_create")
 int xdpfw_udp_new(struct bpf_sock *sk)
 {
-    // Only enroll sockets observed from birth. map_stats identifies this link to crash cleanup.
+    // Track new sockets from birth. map_stats identifies this link to crash cleanup.
     u32 zero = 0;
     if (sk->protocol == IPPROTO_UDP && udp_egress_active() && bpf_map_lookup_elem(&map_stats, &zero))
         bpf_sk_storage_get(&map_udp_passive, sk, NULL, BPF_SK_STORAGE_GET_F_CREATE);
@@ -992,6 +992,16 @@ static __always_inline u64 udp_rx_bit(const outbound_udp_key_t *key)
     u32 h = key->remote_port;
     for (int i = 0; i < 4; i++) h ^= key->remote[i];
     return 1ULL << ((h * 0x9e3779b1U) >> 26);
+}
+
+// Only untracked sockets need the startup cutoff and service bitmap.
+static __always_inline u64 *udp_cold_enroll(struct bpf_sock *sk, const outbound_udp_key_t *key, u64 now)
+{
+    if (!OUTBOUND_UDP_COLD_SEC || !key->cookie) return NULL;
+    u32 since = udp_egress_active();
+    if (since <= 1 || since == ~0U || now >= ((u64)since + OUTBOUND_UDP_COLD_SEC) * NANO_TO_SEC ||
+        is_service_port(0, key->family == 6, ntohs(key->local_port))) return NULL;
+    return bpf_sk_storage_get(&map_udp_passive, sk, NULL, BPF_SK_STORAGE_GET_F_CREATE);
 }
 
 SEC("cgroup_skb/ingress")
@@ -1025,8 +1035,10 @@ int xdpfw_udp_rx(struct __sk_buff *skb)
             u64 expiry = *(volatile u64 *)&old->expiry;
             if (expiry && expiry < bpf_ktime_get_coarse_ns())
                 __sync_val_compare_and_swap(&old->expiry, expiry, 0);
+            return 1;
         }
-        return 1;
+        seen = udp_cold_enroll(sk, &key, bpf_ktime_get_coarse_ns());
+        if (!seen) return 1;
     }
     u64 bit = udp_rx_bit(&key);
     if (!(*seen & bit) && !outbound_udp_peer_valid(&key, bpf_ktime_get_coarse_ns()))
@@ -1073,7 +1085,12 @@ int xdpfw_udp_tx(struct __sk_buff *skb)
 #ifdef ENABLE_UDP_SOCKET_ID
     if (!seen)
     {
-        if (!cur) return 1;
+        if (!cur)
+        {
+            seen = udp_cold_enroll(sk, &key, now);
+            if (!seen || (*seen & udp_rx_bit(&key))) return 1;
+            goto grant;
+        }
         u64 expiry = *(volatile u64 *)&cur->expiry;
         if (expiry < now)
         {
@@ -1085,6 +1102,7 @@ int xdpfw_udp_tx(struct __sk_buff *skb)
         }
     }
     else if ((!cur || cur->expiry < now) && (*seen & udp_rx_bit(&key))) return 1;
+grant:
 #endif
     if (cur)
     {
