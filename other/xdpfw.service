@@ -11,8 +11,8 @@ StartLimitBurst=15
 [Service]
 
 Type=notify
-# Retain peer maps and UDP socket history without keeping hooks attached.
-FileDescriptorStoreMax=3
+# Store only three maps. Allow four FDs so daemon-reload keeps the legacy set intact.
+FileDescriptorStoreMax=4
 FileDescriptorStorePreserve=yes
 IPAccounting=yes
 OOMScoreAdjust=-500

@@ -59,7 +59,7 @@
 
 * **崩溃兜底**：unit 使用 `RuntimeDirectory=xdpfw` 与 `ExecStopPost=/usr/bin/xdpfw --cleanup-service`，仅在异常崩溃或卸载不完整时校验程序及其私有统计 map（`stats_id`）后再经 libxdp 精确清理。
 * **钩子启动顺序** — 加载器在挂载首个 XDP 接口前准备共享 Map 并挂载可用的 cgroup 钩子。通过 `journalctl -u xdpfw -b` 查看 `sock_ops` 和 `udp_egress`。缺少 `sock_ops` 时，TCP 首包仍可命中 `SYN_SENT`，但已建立连接的旁路、半连接计分与退分、断连计分和主动护盾预热均失效。UDP 钩子未能全套挂载时，依赖授权的回包走入站策略。 即使 `pin_maps = false`，链接仍按实例 stats ID 固定在 `/sys/fs/bpf/xdpfw/` 下。
-* **对端恢复** — 随附 unit 设置 `FileDescriptorStoreMax=3` 和 `FileDescriptorStorePreserve=yes`。支持的 systemd 可在同一次开机内保留 TCP 对端表，UDP 身份模式下还保留 UDP 对端表和被动位图，独立于 `preserve_blocks`。正常停服后不保留 Hook。若需彻底释放，停服后执行 `systemctl clean --what=fdstore xdpfw.service`，下次启动将失去这些记录。
+* **对端恢复** — 随附 unit 设置 `FileDescriptorStoreMax=4` 和 `FileDescriptorStorePreserve=yes`。第 4 个槽位用于避免升级时 `daemon-reload` 截断旧版记录。同一次开机内，只要 unit 仍加载，支持的 systemd 可保留 TCP 对端表，UDP 身份模式下还保留 UDP 对端表和被动位图，独立于 `preserve_blocks`。正常停服后不保留 Hook。若需彻底释放，停服后执行 `systemctl clean --what=fdstore xdpfw.service`，下次启动将失去这些记录。
   * **TCP** — 启动时通过双栈 `SOCK_DIAG` 复核已建立及关闭中连接的四元组与 cookie，排除 `TIME_WAIT`。冷启动、系统重启或记录缺失时，无法仅凭 socket 状态恢复方向。
   * **UDP** — 若仅 UDP Peer 表容量变化，加载器按新容量上限迁移未过期的授权，保留原到期时间。已追踪的 socket 可在重启后主动访问新对端，也可在原授权过期后主动重获授权，仍受被动位图限制。停机期间不记录收发，若重启后先看到本机回复，可能将停机期间收到的请求误判为主动通信。
   * **旧 socket** — 身份模式下，每次启动后约 60 秒内（`OUTBOUND_UDP_COLD_SEC`，0 关闭），无追踪存储和对端记录的非服务端口 socket 可由首次收发接管。先送达 socket 的入站包会标记该对端为被动，XDP 丢弃的包不会置位。只有 TX 才能签发授权，窗口结束后已接管的 socket 仍可正常续期。
