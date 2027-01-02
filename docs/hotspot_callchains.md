@@ -4,11 +4,11 @@
 
 Use [packet flow](packet_flow.md) to follow one verdict. Here, start at a shared callee and trace each caller back to [prog.c](../src/xdp/prog.c). For example, `install_auto_block ← ban_source4 ← block_src4_with_log ← abuse_ban4 ← abuse_drop` and `install_auto_block ← ban_source4 ← handle_filter_drop` share a writer but have different logging contracts.
 
-There are **196 distinct function names** under [xdp](../src/xdp/) and [common](../src/common/). Count each direct call, macro-body call and `bpf_loop` callback reference once at its spelling, including mutually exclusive and disabled branches. Exclude comments, declarations, definitions, external helpers and macro expansion copies. Merge the two implementations of each acquire/release wrapper. “Hot” means at least three source references. Runtime frequency requires measurement.
+There are **198 distinct function names** under [xdp](../src/xdp/) and [common](../src/common/). Count each direct call, macro-body call and `bpf_loop` callback reference once at its spelling, including mutually exclusive and disabled branches. Exclude comments, declarations, definitions, external helpers and macro expansion copies. Merge the two implementations of each acquire/release wrapper. “Hot” means at least three source references. Runtime frequency requires measurement.
 
 | References | ≥3 | 2 | 1 | 0 |
 |---|---:|---:|---:|---:|
-| Functions | 46 | 63 | 74 | 13 |
+| Functions | 48 | 64 | 73 | 13 |
 
 Why the distribution looks like this:
 
@@ -216,18 +216,18 @@ See the [testing guide](testing.md) to compare verifier work, loaded instruction
 **Measured stack example (`BPF_CPU=v4`, Linux 6.18, Clang 19, `MEM_TIER=1g`)** — Exact frame sizes depend on the compiler, kernel, and build options; use the [testing guide](testing.md) to measure your own deployment object.
 
 For `bpf_for` + Shared with UDP identity, raw offsets and verifier depths differ due to alignment.
-* `xdp_prog_main (304 B) → abuse_ban6 (16 B) → block_src6_with_log (72 B) → is_non_blockable_src6 (16 B)` — raw 408 B, verifier **416 / 512 B**
+* `xdp_prog_main` — main frame / peak **296 / 416 B**
 * `xdpfw_sockops` — main frame / peak **80 / 112 B**
-* `xdpfw_udp_tx` / `xdpfw_udp_rx` — **56 / 64 B**, `xdpfw_udp_new` — **8 / 16 B**
+* `xdpfw_udp_tx` — **64 / 64 B**, `xdpfw_udp_rx` — **80 / 80 B**, `xdpfw_udp_new` — **8 / 16 B**
 
 | Loop & counter mode | `v3` `main_frame` | `v3` peak stack | `v4` `main_frame` | `v4` peak stack |
 |---|---:|---:|---:|---:|
-| `bpf_for` / Shared | 304 B | 416 B | 304 B | 416 B |
-| `bpf_for` / Per-CPU | 304 B | 416 B | 304 B | 416 B |
+| `bpf_for` / Shared | 304 B | 416 B | 296 B | 416 B |
+| `bpf_for` / Per-CPU | 312 B | 432 B | 304 B | 416 B |
 | `bpf_loop` / Shared | 352 B | 448 B | 352 B | 448 B |
-| `bpf_loop` / Per-CPU | 360 B | 448 B | 344 B | 432 B |
+| `bpf_loop` / Per-CPU | 360 B | 448 B | 352 B | 448 B |
 
-Both UDP modes gave the same XDP depths. With `bpf_loop` + Per-CPU, v4 leaves 80 B of headroom and v3 leaves 64 B.
+Both UDP modes gave the same XDP depths. With `bpf_loop` + Per-CPU, both v3 and v4 leave 64 B of headroom.
 
 When adding new data-plane code, avoid adding large stack locals to `xdp_prog_main` or nesting new `__noinline` calls under `block_src6_with_log`, and always re-verify with `sudo make check-verifier` on the target kernel.
 
@@ -291,7 +291,9 @@ Definition links locate each function. Uppercase callers are macros, including `
 | `is_ipv6_unspec_or_loopback` | [ip_policy.h](../src/common/ip_policy.h) | 3 | `xdp_prog_eval`<br>`udp_skb_key` (×2) |
 | `is_service_port_bank` | [outbound.h](../src/xdp/utils/outbound.h) | 3 | `xdpfw_udp_tx`<br>`is_service_port`<br>`handle_filter_drop` |
 | `sockops_netns` | [helpers.h](../src/xdp/utils/helpers.h) | 3 | `xdpfw_sockops`<br>`lookup_outbound_sk`<br>`check_allow_guards` |
-| `udp_egress_active` | [outbound.h](../src/xdp/utils/outbound.h) | 3 | `xdpfw_udp_new`<br>`xdpfw_udp_tx`<br>`outbound_udp_peer_valid` |
+| `udp_egress_active` | [outbound.h](../src/xdp/utils/outbound.h) | 4 | `xdpfw_udp_new`<br>`udp_cold_eligible`<br>`xdpfw_udp_tx`<br>`udp_socket_peer` |
+| `udp_rx_bit` | [prog.c](../src/xdp/prog.c) | 3 | `udp_passive`<br>`xdpfw_udp_rx` (×2) |
+| `udp_passive` | [prog.c](../src/xdp/prog.c) | 3 | `xdpfw_udp_tx` (×3) |
 
 ### 2 references
 
@@ -357,7 +359,8 @@ Definition links locate each function. Uppercase callers are macros, including `
 | `pack_ports` | [tuple.h](../src/xdp/utils/tuple.h) | 2 | `has_inbound_udp_sock`<br>`is_local_outbound_flow` |
 | `xdp_load_acq_u64` | [helpers.h](../src/xdp/utils/helpers.h) | 2 | `allow_valid_gen`<br>`touch_inbound_shield` |
 | `outbound_udp_peer_valid` | [outbound.h](../src/xdp/utils/outbound.h) | 2 | `xdpfw_udp_rx`<br>`udp_socket_peer` |
-| `udp_rx_bit` | [prog.c](../src/xdp/prog.c) | 2 | `xdpfw_udp_rx`<br>`xdpfw_udp_tx` |
+| `udp_cold_eligible` | [prog.c](../src/xdp/prog.c) | 2 | `xdpfw_udp_rx`<br>`xdpfw_udp_tx` |
+| `is_service_port` | [outbound.h](../src/xdp/utils/outbound.h) | 2 | `lookup_outbound_sk`<br>`udp_cold_eligible` |
 | `udp_skb_key` | [prog.c](../src/xdp/prog.c) | 2 | `xdpfw_udp_rx`<br>`xdpfw_udp_tx` |
 | `udp_socket_peer` | [outbound.h](../src/xdp/utils/outbound.h) | 2 | `lookup_outbound_sk` (×2) |
 
@@ -436,7 +439,6 @@ Definition links locate each function. Uppercase callers are macros, including `
 | `sample_allow_log` | [stage7.h](../src/xdp/utils/stage7.h) | 1 | `xdp_prog_eval` |
 | `sample_drop_log` | [stage7.h](../src/xdp/utils/stage7.h) | 1 | `handle_filter_drop` |
 | `handle_filter_drop` | [stage7.h](../src/xdp/utils/stage7.h) | 1 | `xdp_prog_eval` |
-| `is_service_port` | [outbound.h](../src/xdp/utils/outbound.h) | 1 | `lookup_outbound_sk` |
 | `track_tcp_open` | [prog.c](../src/xdp/prog.c) | 1 | `sockops_handle_peer` |
 | `udp_socket_cookie` | [outbound.h](../src/xdp/utils/outbound.h) | 1 | `UDP_SOCKET_COOKIE` |
 

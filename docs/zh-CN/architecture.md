@@ -160,7 +160,7 @@ XDP 只处理入站报文。UDP egress 钩子观测本机发包，始终返回 1
 * **双银行双栈服务端口位图（`map_service_ports`）**：Loader / CLI 按剪枝后各地址族的可达规则生成 4 张 16 KiB 位图（槽 `0..1` 为 UDP 银行 0/1，槽 `2..3` 为 TCP 银行 0/1），随 `map_policy` generation 原子切换。显式允许入站的服务端口、无源限制的宽泛 ALLOW、以及缺少兜底 DROP（默认 PASS）的协议与地址族组合均保守排除；仅限定 `src_ip`/`src_ip6`、未指定目的端口的管理员白名单不会排除全部端口。 位图用于兼容模式 UDP、启动时接管未追踪的 UDP socket 和 Stage 7 DROP 的护盾豁免判断，TCP 回包识别不查此表。
 * **TCP** — `sock_ops` 将主动建立的连接写入 `map_outbound_tcp_peer`（四元组 → socket cookie，`OUTBOUND_TCP_PEER_MAX = MAX_ALLOW / 4`）。普通回包要求记录存在、钩子生效且 socket 状态匹配。首个 SYN+ACK 或 RST+ACK 可在回调前命中 `SYN_SENT`，握手日志不能证明记录已写入。
 * **UDP** — 兼容模式排除服务端口，已连接 socket 匹配即可，未连接还需精确的 TX 授权。身份模式下两者均校验当前 socket cookie 和 TX 授权，不依赖服务端口。共享 LRU `map_outbound_udp_peer` 的键含两端 IP 和端口（40 B，含 cookie 时 48 B），8 B 期限默认 30 秒，由 TX 在剩余半个 TTL 时续期。
-* **被动对端** — 身份模式由 `xdpfw_udp_new` 创建每 socket 存储。`xdpfw_udp_rx` 将收到报文时没有有效授权的对端地址和端口记入 64 位位图（63 个对端桶）。等待接管时会占用旧版第 0、63 位合并后的桶，接管后仍保留。碰撞可能抑制新授权。继承的全置位位图仍禁止签发新授权。多成员 `SO_REUSEPORT` 组无法通过身份校验，单独设置 `SO_REUSEADDR` 不受此限。
+* **被动对端** — 身份模式由 `xdpfw_udp_new` 创建每 socket 存储。`xdpfw_udp_rx` 将收到报文时没有有效授权的对端地址和端口记入 64 位位图。RX 保留原始桶位以便回滚，TX 检查第 63 桶时也检查第 0 位，以兼容旧版折叠记录。碰撞可能抑制新授权。继承的全置位位图仍禁止签发新授权。多成员 `SO_REUSEPORT` 组无法通过身份校验，单独设置 `SO_REUSEADDR` 不受此限。
 * **降级** — 依赖的钩子不可用、记录被淘汰或地址转换导致四元组不匹配时，无法确认的报文继续走普通入站策略，可能丢包或计入扫描。
 
 ## 封禁生命周期、异常积分与统计口径

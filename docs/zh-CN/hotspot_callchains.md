@@ -4,11 +4,11 @@
 
 单包判决见[报文流转图](packet_flow.md)。本文从共享函数沿调用方反查到 [prog.c](../../src/xdp/prog.c)。例如 `install_auto_block ← ban_source4 ← block_src4_with_log ← abuse_ban4 ← abuse_drop` 与 `install_auto_block ← ban_source4 ← handle_filter_drop` 共用写表函数，日志约定却不同。
 
-在 [xdp](../../src/xdp/) 与 [common](../../src/common/) 中共有 **196 个不同函数名**（按书写位置统计直接调用、宏体调用与 `bpf_loop` 回调引用，包含互斥与未启用分支，排除注释、声明、定义、外部函数及宏展开副本，并将两套读写原语实现按同名合并）。本文把源码引用至少三处的函数称为热点，实际运行时频率需另行实测。
+在 [xdp](../../src/xdp/) 与 [common](../../src/common/) 中共有 **198 个不同函数名**（按书写位置统计直接调用、宏体调用与 `bpf_loop` 回调引用，包含互斥与未启用分支，排除注释、声明、定义、外部函数及宏展开副本，并将两套读写原语实现按同名合并）。本文把源码引用至少三处的函数称为热点，实际运行时频率需另行实测。
 
 | 引用次数 | ≥3 | 2 | 1 | 0 |
 |---|---:|---:|---:|---:|
-| 函数数 | 46 | 63 | 74 | 13 |
+| 函数数 | 48 | 64 | 73 | 13 |
 
 这一分布反映的是 BPF 数据面的工程分层，而不是随手拆分或死代码堆积：
 
@@ -216,18 +216,18 @@ Stage 2 前，`xdp_prog_eval` 将端口、协议、端口标志与查询结果�
 **实测栈深示例（`BPF_CPU=v4`、Linux 6.18、Clang 19、`MEM_TIER=1g`）** — 具体栈帧取决于编译器、内核和构建选项，请按[测试指南](testing.md)实测部署对象。
 
 以开启 UDP 身份模式的 `bpf_for` + 共享计数为例，原始偏移之和与验证器计入对齐后的栈深有所不同。
-* `xdp_prog_main (304 B) → abuse_ban6 (16 B) → block_src6_with_log (72 B) → is_non_blockable_src6 (16 B)` — 原始合计 408 B，验证器 **416 / 512 B**
+* `xdp_prog_main` — 主帧 / 峰值 **296 / 416 B**
 * `xdpfw_sockops` — 主帧 / 峰值 **80 / 112 B**
-* `xdpfw_udp_tx` / `xdpfw_udp_rx` — **56 / 64 B**，`xdpfw_udp_new` — **8 / 16 B**
+* `xdpfw_udp_tx` — **64 / 64 B**，`xdpfw_udp_rx` — **80 / 80 B**，`xdpfw_udp_new` — **8 / 16 B**
 
 | 循环与计数模式 | `v3` 主帧 | `v3` 最大栈 | `v4` 主帧 | `v4` 最大栈 |
 |---|---:|---:|---:|---:|
-| `bpf_for` / Shared | 304 B | 416 B | 304 B | 416 B |
-| `bpf_for` / Per-CPU | 304 B | 416 B | 304 B | 416 B |
+| `bpf_for` / Shared | 304 B | 416 B | 296 B | 416 B |
+| `bpf_for` / Per-CPU | 312 B | 432 B | 304 B | 416 B |
 | `bpf_loop` / Shared | 352 B | 448 B | 352 B | 448 B |
-| `bpf_loop` / Per-CPU | 360 B | 448 B | 344 B | 432 B |
+| `bpf_loop` / Per-CPU | 360 B | 448 B | 352 B | 448 B |
 
-两种 UDP 模式下 XDP 栈深一致。`bpf_loop` + Per-CPU 组合在 v4 上剩余 80 B，在 v3 上剩余 64 B。
+两种 UDP 模式下 XDP 栈深一致。`bpf_loop` + Per-CPU 组合在 v3 和 v4 上均剩余 64 B。
 
 后续新增或修改数据面代码时，避免在 `xdp_prog_main` 新增较大的栈局部变量，也不要在 `block_src6_with_log` 下再嵌套新的 `__noinline` 子程序；凡涉及栈布局变动，均应在目标内核运行 `sudo make check-verifier` 验证。
 
@@ -291,7 +291,9 @@ Stage 2 前，`xdp_prog_eval` 将端口、协议、端口标志与查询结果�
 | `is_ipv6_unspec_or_loopback` | [ip_policy.h](../../src/common/ip_policy.h) | 3 | `xdp_prog_eval`<br>`udp_skb_key` (×2) |
 | `is_service_port_bank` | [outbound.h](../../src/xdp/utils/outbound.h) | 3 | `xdpfw_udp_tx`<br>`is_service_port`<br>`handle_filter_drop` |
 | `sockops_netns` | [helpers.h](../../src/xdp/utils/helpers.h) | 3 | `xdpfw_sockops`<br>`lookup_outbound_sk`<br>`check_allow_guards` |
-| `udp_egress_active` | [outbound.h](../../src/xdp/utils/outbound.h) | 3 | `xdpfw_udp_new`<br>`xdpfw_udp_tx`<br>`outbound_udp_peer_valid` |
+| `udp_egress_active` | [outbound.h](../../src/xdp/utils/outbound.h) | 4 | `xdpfw_udp_new`<br>`udp_cold_eligible`<br>`xdpfw_udp_tx`<br>`udp_socket_peer` |
+| `udp_rx_bit` | [prog.c](../../src/xdp/prog.c) | 3 | `udp_passive`<br>`xdpfw_udp_rx` (×2) |
+| `udp_passive` | [prog.c](../../src/xdp/prog.c) | 3 | `xdpfw_udp_tx` (×3) |
 
 ### 2 处引用
 
@@ -357,7 +359,8 @@ Stage 2 前，`xdp_prog_eval` 将端口、协议、端口标志与查询结果�
 | `pack_ports` | [tuple.h](../../src/xdp/utils/tuple.h) | 2 | `has_inbound_udp_sock`<br>`is_local_outbound_flow` |
 | `xdp_load_acq_u64` | [helpers.h](../../src/xdp/utils/helpers.h) | 2 | `allow_valid_gen`<br>`touch_inbound_shield` |
 | `outbound_udp_peer_valid` | [outbound.h](../../src/xdp/utils/outbound.h) | 2 | `xdpfw_udp_rx`<br>`udp_socket_peer` |
-| `udp_rx_bit` | [prog.c](../../src/xdp/prog.c) | 2 | `xdpfw_udp_rx`<br>`xdpfw_udp_tx` |
+| `udp_cold_eligible` | [prog.c](../../src/xdp/prog.c) | 2 | `xdpfw_udp_rx`<br>`xdpfw_udp_tx` |
+| `is_service_port` | [outbound.h](../../src/xdp/utils/outbound.h) | 2 | `lookup_outbound_sk`<br>`udp_cold_eligible` |
 | `udp_skb_key` | [prog.c](../../src/xdp/prog.c) | 2 | `xdpfw_udp_rx`<br>`xdpfw_udp_tx` |
 | `udp_socket_peer` | [outbound.h](../../src/xdp/utils/outbound.h) | 2 | `lookup_outbound_sk` (×2) |
 
@@ -436,7 +439,6 @@ Stage 2 前，`xdp_prog_eval` 将端口、协议、端口标志与查询结果�
 | `sample_allow_log` | [stage7.h](../../src/xdp/utils/stage7.h) | 1 | `xdp_prog_eval` |
 | `sample_drop_log` | [stage7.h](../../src/xdp/utils/stage7.h) | 1 | `handle_filter_drop` |
 | `handle_filter_drop` | [stage7.h](../../src/xdp/utils/stage7.h) | 1 | `xdp_prog_eval` |
-| `is_service_port` | [outbound.h](../../src/xdp/utils/outbound.h) | 1 | `lookup_outbound_sk` |
 | `track_tcp_open` | [prog.c](../../src/xdp/prog.c) | 1 | `sockops_handle_peer` |
 | `udp_socket_cookie` | [outbound.h](../../src/xdp/utils/outbound.h) | 1 | `UDP_SOCKET_COOKIE` |
 
