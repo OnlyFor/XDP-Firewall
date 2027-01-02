@@ -314,7 +314,7 @@
 #define OUTBOUND_TCP_PEER_MAX (MAX_ALLOW / 4)
 #endif
 // Outbound IP shield TTL granted on verified outbound bypass hit (s, 0 = off). / 出站旁路命中授予的对端 IP 护盾秒数（0 = 关闭）。
-#define OUTBOUND_BYPASS_ALLOW_IP_TIME 300
+#define OUTBOUND_BYPASS_ALLOW_IP_TIME 60
 
 // Track unconnected UDP via cgroup_skb/egress. Socket identity also requires TX grants for connected UDP.
 // 通过 cgroup_skb/egress 跟踪未连接 UDP，身份模式下已连接 UDP 也需 TX 授权。

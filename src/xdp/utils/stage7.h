@@ -105,11 +105,11 @@ __noinline int port_scan_strike6(const u128 *src_ip6, u16 dport_host, u64 now)
 #endif
 
 // Closed ports and generic soft drops ignore inbound shields while respecting active outbound
-// shields (verified outbound replies already exit in Fast Path A, and respecting outbound
-// shields prevents spoofed-source scans from banning active upstream peers).
+// shields (verified outbound replies already exit in Fast Path A/B; pure SYNs can never be
+// outbound replies and therefore ignore outbound shields as well).
 static __always_inline int scan_drop(stats_t *stats, struct iphdr *iph, struct ipv6hdr *iph6,
                                      const u128 *src_ip6, const u128 *dst_ip6, u64 now,
-                                     u8 protocol, u16 src_port, u16 dst_port)
+                                     u8 protocol, u16 src_port, u16 dst_port, int is_pure_syn)
 {
     u16 port = ntohs(dst_port);
     int triggered = 0;
@@ -125,10 +125,11 @@ static __always_inline int scan_drop(stats_t *stats, struct iphdr *iph, struct i
         inc_pkt_stats(stats, XDP_REASON_DROP_PORT_SCAN_FAILED);
         return 1;
     }
+    u8 ban_flags = is_pure_syn ? BAN_IGNORE_SHIELD : BAN_IGNORE_INBOUND;
     enum block_result result = block_src_with_log_ex(iph, iph6, src_ip6, dst_ip6, now, protocol,
                                                      ntohs(src_port), port, PORT_SCAN_STRIKES,
                                                      get_scanner_block_time(PORT_SCAN_BLOCK_TIME),
-                                                     XDP_REASON_DROP_PORT_SCAN, BAN_IGNORE_INBOUND);
+                                                     XDP_REASON_DROP_PORT_SCAN, ban_flags);
     int applied = BLOCK_RESULT_IS_APPLIED(result);
     if (applied || result == BLOCK_NON_BLOCKABLE || result == BLOCK_SHIELDED)
     {
@@ -417,7 +418,7 @@ static __always_inline int check_allow_guards(
             {
                 *guard_mode = ALLOW_GUARD_NO_LISTENER;
             }
-            if (scan_drop(stats, iph, iph6, src_ip6, dst_ip6, now, protocol, src_port, dst_port))
+            if (scan_drop(stats, iph, iph6, src_ip6, dst_ip6, now, protocol, src_port, dst_port, is_pure_syn))
                 return XDP_DROP;
         }
 #endif
@@ -673,7 +674,7 @@ static __always_inline int handle_filter_drop(
             score = lookup_inbound_tcp(ctx, iph, iph6, tcph) != INBOUND_TCP_ESTABLISHED;
 #endif
 #endif
-        if (score && scan_drop(stats, iph, iph6, src_ip6, dst_ip6, now, protocol, src_port, dst_port))
+        if (score && scan_drop(stats, iph, iph6, src_ip6, dst_ip6, now, protocol, src_port, dst_port, is_pure_syn))
             return XDP_DROP;
     }
 #endif
