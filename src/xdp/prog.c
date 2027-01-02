@@ -651,7 +651,7 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
             allow_value_t entry = {.expires = now + rule.allow_time * NANO_TO_SEC,
                                     .generation = generation, .admission_id = udp_id};
             u64 ports_proto = pack_ports_proto(src_port, dst_port, protocol) |
-                              ((u64)skip_cache << 40);
+                              (skip_cache ? ALLOW_INSERT_SHIELD_ONLY : 0ULL);
 
             if (iph)
             {

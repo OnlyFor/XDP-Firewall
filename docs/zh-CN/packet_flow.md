@@ -503,7 +503,7 @@ UDP 头长度允许小于 IPv4/IPv6 四层长度；反射放大源端口检查�
 │     │     ├── will_cache = (allow_time>0 && has_l4_ports && !handshake_proto && (!skip_cache || shield_only) && NORMAL)
 │     │     └── if (will_cache && generation == policy_generation())
 │     │           └── allow_cache_insert4/6(..., ports_proto | (shield_only ? ALLOW_INSERT_SHIELD_ONLY : 0))
-│     │                 └── insert_cached_tuple()：shield_only 仅签发/半 TTL 续期 TCP 入站护盾，跳过 map_allow*
+│     │                 └── insert_cached_tuple()：shield_only 仅签发/半 TTL 续期 TCP 入站护盾，跳过 map_allow / map_allow6 写入
 │     └── (#ifdef ENABLE_FILTER_LOGGING) if (rule.log>0 && guard_mode∈{NORMAL, PASS_ONLY} && ((cached && TCP) || sample_allow_log()))
 │           └── barrier_var(l4_meta) ──► 解包 src_port/dst_port/protocol
 │                 ──► log_filter_msg(..., RULE_SNAPSHOT | RULE_ALLOW, cached ? allow_time : 0)

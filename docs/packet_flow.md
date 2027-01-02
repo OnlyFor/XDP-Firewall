@@ -503,7 +503,7 @@ If the policy generation has changed by insertion time, only caching is skipped 
 │     │     ├── will_cache = (allow_time>0 && has_l4_ports && !handshake_proto && (!skip_cache || shield_only) && NORMAL)
 │     │     └── if (will_cache && generation == policy_generation())
 │     │           └── allow_cache_insert4/6(..., ports_proto | (shield_only ? ALLOW_INSERT_SHIELD_ONLY : 0))
-│     │                 └── insert_cached_tuple(): shield_only refreshes TCP inbound shield (half-TTL) and skips map_allow*
+│     │                 └── insert_cached_tuple(): shield_only refreshes TCP inbound shield (half-TTL) and skips map_allow / map_allow6 writes
 │     └── (#ifdef ENABLE_FILTER_LOGGING) if (rule.log>0 && guard_mode∈{NORMAL, PASS_ONLY} && ((cached && TCP) || sample_allow_log()))
 │           └── barrier_var(l4_meta) ──► unpack src_port/dst_port/protocol
 │                 ──► log_filter_msg(..., RULE_SNAPSHOT | RULE_ALLOW, cached ? allow_time : 0)
