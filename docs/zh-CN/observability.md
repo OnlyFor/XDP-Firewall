@@ -62,7 +62,7 @@
 
 | 日志标签 | 触发场景 | 关键字段与说明 |
 |---|---|---|
-| `[OUTBOUND]` | `ENABLE_OUTBOUND_BYPASS_LOG` 记录符合条件的 `SYN_SENT` 状态 SYN+ACK（每元组 1s）、已连接 UDP（滑动空闲 60s）和未连接 UDP（每本地端点 1s）。 | TCP 和已连接 UDP 默认显示 `Allow IP Time => 300`，未连接 UDP 显示 `Allow IP Time => 0 [unconn]`。 此处显示 IP 护盾时长，与 UDP 对端授权期限无关。 |
+| `[OUTBOUND]` | `ENABLE_OUTBOUND_BYPASS_LOG` 记录符合条件的 `SYN_SENT` 状态 SYN+ACK（每元组 1s）、已连接 UDP（滑动空闲 60s）和未连接 UDP（每本地端点 1s）。 | TCP 和已连接 UDP 默认显示 `Allow IP Time => 60`，未连接 UDP 显示 `Allow IP Time => 0 [unconn]`。此处显示 IP 护盾时长，与 UDP 对端授权期限无关。 |
 | `[FILTER N]` | Stage 7 第 `N` 条规则（1-based 原始序号，`log = true`）慢路径命中 | 显示 `Passed` 或 `Dropped`、IP/Flow 的 PPS 与 BPS、`Filter Block Time`、`Filter Allow Time`，以及可选状态后缀：<br>• `[shielded]`：命中非服务端口上带出站护盾的源（仅丢包不封禁）<br>• `[non-blockable]`：私网/环回/链路本地或 `map_trusted_ip*` 受信源跳过写 `map_block`<br>• `[block-failed]`：写 `map_block` 失败（写锁忙或表满）<br>• `block_time = 0` 的抽样丢包可带 `[no-socket]`、`[udp-no-grant]` 或 `[tcp-no-owner]`。缺少 TCP 主动记录不代表没有 socket |
 | `[JUNK <id>:<NAME>]` | Stage 5/6 垃圾端口或伪造 SYN 源端口直接封禁 | 开启 `ENABLE_ABUSE_STRIKES` 时 `Junk Block Time` 随 `abuse_profile` 联动。 |
 | `[SYN_RL <id>:<NAME>]` / `[QUIC_RL <id>:<NAME>]` | Stage 7 单 IP 共享握手硬上限触发封禁（`TCP_SYN_IP_MAX_PPS` 或 `TCP_SYN_IP_SHIELD_REVOKE_PPS`） | 标签标明触发包类型（`SYN_RL` 或 `QUIC_RL`，后者同时涵盖 WireGuard Type 1 握手初始化包），共用握手计数桶（同时开启 `ENABLE_QUIC_PREFILTER` 与 `ENABLE_WG_PREFILTER` 时显示 `QUIC/WG/SYN`，仅开其一时分别显示 `QUIC/SYN` 或 `WG/SYN`，均关闭时显示 `SYN`；`Block Time` 显示实际应用的封禁时长，基础 `300s`）。 |

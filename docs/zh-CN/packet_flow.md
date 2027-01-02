@@ -150,7 +150,7 @@ xdpfw_sockops → TCP peer tracking / passive refund / active shield / close sco
 
 [prog.c](../../src/xdp/prog.c) · [outbound.h](../../src/xdp/utils/outbound.h) · [stage7.h](../../src/xdp/utils/stage7.h)
 
-兼容模式在 RX 和 TX 排除 UDP 服务端口。身份模式将精确授权绑定到 socket cookie，排除多成员 reuseport 组。两种模式的键均包含本机 IP。只有 A 能刷新出站 IP 护盾（默认 300 秒），B 日志中的 `0 [unconn]` 与 TX 授权期限无关。
+兼容模式在 RX 和 TX 排除 UDP 服务端口。身份模式将精确授权绑定到 socket cookie，排除多成员 reuseport 组。两种模式的键均包含本机 IP。只有 A 能刷新出站 IP 护盾（默认 60 秒），B 日志中的 `0 [unconn]` 与 TX 授权期限无关。
 
 ```text
 [TX] xdpfw_udp_tx() → record eligible peers (TTL 30 s, lazy refresh at half TTL)
@@ -354,22 +354,27 @@ UDP 头长度允许小于 IPv4/IPv6 四层长度；反射放大源端口检查�
 
 [prog.c](../../src/xdp/prog.c) · [rl.c](../../src/xdp/utils/rl.c) · [inbound.h](../../src/xdp/utils/inbound.h) · [rate_limits.h](../../src/common/rate_limits.h)
 
-流速率表以「源 IP + 源/目的端口 + 协议」为键，元组缓存表额外包含目的 IP；单流超过 20k PPS 或 12.5 MB/s、或单源超过 30k PPS 或 25 MB/s 即视为超限（共享模式下读取 IP 统计时会顺带取出 `udp_id`）。缓存查询仅命中或删除当前代次且未过期的条目（过期或旧代次条目仅未命中而不在此删除）：超限模式直接删除条目，UDP ID 不符只返回未命中，TCP 授权不符则顺手删除；握手包跳过查询，且命中缓存不会延长元组有效期。到达 Fast Path C 的 ICMP 报文虽会以双端口为零参与单源和单流计数，但不会命中元组缓存。
+流速率表以「源 IP + 源/目的端口 + 协议」为键，元组缓存表额外包含目的 IP。双 bank `map_cache_caps`（随 `map_policy` 切换，按 TCP/UDP 分别结合 `ALLOW_CACHE_MAX_* + 1` 与生效 DROP 规则最低速率阈值）命中时置 `allow_over_rate = 1` 仅驱逐五元组回退 Stage 7；仅超过编译期 `ALLOW_CACHE_MAX_IP_*` 安全上限时才置 `allow_ip_over_rate = 1` 吊销入站 IP 护盾（共享模式下读取 IP 统计时会顺带取出 `udp_id`）。缓存查询仅命中或删除当前代次且未过期的条目（过期或旧代次条目仅未命中而不在此删除）：超限模式直接删除条目，UDP ID 不符只返回未命中，TCP 授权不符则顺手删除；握手包跳过查询，且命中缓存不会延长元组有效期。到达 Fast Path C 的 ICMP 报文虽会以双端口为零参与单源和单流计数，但不会命中元组缓存。
 
 ```text
 [Fast Path C]
 ├── ENABLE_ALLOW_CACHE || ENABLE_OUTBOUND_BYPASS → barrier_var(tcph/udph)
 ├── l4_meta |= handshake_proto << 40 → barrier_var(l4_meta) → unpack
 ├── update map_ip_stats/map_ip6_stats + map_flow_stats/map_flow6_stats
+├── generation = policy_generation()
 └── #ifdef ENABLE_ALLOW_CACHE
       ├── if (cache_flow_over_limit(flow_pps, flow_bps)) ──► allow_over_rate = 1
       ├── if (cache_ip_over_limit(ip_pps, ip_bps))       ──► allow_over_rate = 1; allow_ip_over_rate = 1
-      ├── (#ifdef ENABLE_PERCPU_LRU) if (UDP && !handshake_proto && !allow_over_rate) ──► lookup map_udp_id[6] for shared udp_id
-      └── if (has_l4_ports && !handshake_proto && (protocol!=UDP || udp_id || allow_over_rate))
-            ├── mode = allow_over_rate ? ALLOW_CACHE_OVER_RATE : ALLOW_CACHE_LOOKUP
-            ├── cache_hit = allow_cache_check4/6()
+      ├── skip_cache = allow_over_rate
+      ├── if (has_l4_ports && !handshake_proto && !skip_cache)
+      │     └── caps = lookup map_cache_caps[(TCP ? 2 : 0) | (generation & 1)]
+      │           └── if (rl_reaches(flow/ip, caps)) ──► skip_cache = 1
+      ├── (#ifdef ENABLE_PERCPU_LRU) if (UDP && !handshake_proto && !skip_cache) ──► lookup map_udp_id[6] for shared udp_id
+      └── if (has_l4_ports && !handshake_proto && (protocol!=UDP || udp_id || skip_cache))
+            ├── mode = skip_cache ? ALLOW_CACHE_OVER_RATE : ALLOW_CACHE_LOOKUP
+            ├── cache_hit = allow_cache_check4/6(..., generation)
             │     └── expiry + generation + (UDP ID / TCP inbound grant ID)
-            └── if (cache_hit) ──► XDP_PASS [ALLOW_CACHE]
+            └── if (cache_hit && generation == policy_generation()) ──► XDP_PASS [ALLOW_CACHE]
 ```
 
 ## Stage 7.1 与 7.3 · 规则与护盾撤销
@@ -492,7 +497,7 @@ UDP 头长度允许小于 IPv4/IPv6 四层长度；反射放大源端口检查�
 [Stage 7.6]
 ├── if (rule.matched)
 │     ├── (#ifdef ENABLE_ALLOW_CACHE)
-│     │     ├── will_cache = (allow_time>0 && has_l4_ports && !handshake_proto && !allow_over_rate && NORMAL)
+│     │     ├── will_cache = (allow_time>0 && has_l4_ports && !handshake_proto && !skip_cache && NORMAL)
 │     │     └── if (will_cache && generation == policy_generation())
 │     │           └── allow_cache_insert4/6() ──► insert_cached_tuple()
 │     └── (#ifdef ENABLE_FILTER_LOGGING) if (rule.log>0 && guard_mode∈{NORMAL, PASS_ONLY} && ((cached && TCP) || sample_allow_log()))

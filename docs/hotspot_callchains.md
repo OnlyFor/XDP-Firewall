@@ -4,11 +4,11 @@
 
 Use [packet flow](packet_flow.md) to follow one verdict. Here, start at a shared callee and trace each caller back to [prog.c](../src/xdp/prog.c). For example, `install_auto_block ← ban_source4 ← block_src4_with_log ← abuse_ban4 ← abuse_drop` and `install_auto_block ← ban_source4 ← handle_filter_drop` share a writer but have different logging contracts.
 
-There are **198 distinct function names** under [xdp](../src/xdp/) and [common](../src/common/). Count each direct call, macro-body call and `bpf_loop` callback reference once at its spelling, including mutually exclusive and disabled branches. Exclude comments, declarations, definitions, external helpers and macro expansion copies. Merge the two implementations of each acquire/release wrapper. “Hot” means at least three source references. Runtime frequency requires measurement.
+There are **203 distinct function names** under [xdp](../src/xdp/) and [common](../src/common/). Count each direct call, macro-body call and `bpf_loop` callback reference once at its spelling, including mutually exclusive and disabled branches. Exclude comments, declarations, definitions, external helpers and macro expansion copies. Merge the two implementations of each acquire/release wrapper. “Hot” means at least three source references. Runtime frequency requires measurement.
 
 | References | ≥3 | 2 | 1 | 0 |
 |---|---:|---:|---:|---:|
-| Functions | 48 | 64 | 73 | 13 |
+| Functions | 47 | 69 | 74 | 13 |
 
 Why the distribution looks like this:
 
@@ -149,7 +149,7 @@ There are 12 loop sites under `src/xdp/`. With other defaults, preprocessing sel
 | Source | Bound | Strategy |
 |---|---|---|
 | `prog.c` · `xdp_prog_eval` | `MAX_FILTERS` (1000) | `USE_BPF_FOR` → `bpf_for`, else `USE_NEW_LOOP` → `bpf_loop`, else `for` + `unroll 30` |
-| `prog.c` · `udp_rx_bit` | 4 | XOR remote address words (`ENABLE_UDP_SOCKET_ID` only) |
+| `udp_hooks.h` · `udp_rx_bit` | 4 | XOR remote address words (`ENABLE_UDP_SOCKET_ID` only) |
 | `prefilter.h` · `tcp_inspect_syn_options` | 40 | `bpf_loop` → `scan_syn_option` |
 | `block.h` · `install_auto_block` | `BAN_GUARD_RETRIES` (8) | `unroll(disable)` |
 | `block.h` · `abuse_strike_update`, `stage7.h` · `port_scan_strike_update` | 2 | `unroll` (CAS) |
@@ -281,15 +281,15 @@ Definition links locate each function. Uppercase callers are macros, including `
 | `process_rule` | [rule.c](../src/xdp/utils/rule.c) | 3 | `xdp_prog_eval` (×3) |
 | `inc_pkt_stats` | [stats.c](../src/xdp/utils/stats.c) | 6 | `prefilter_block_map` (×2)<br>`scan_drop` (×2)<br>`pass_with_reason`<br>`drop_with_reason` |
 | `pass_with_reason` | [stats.h](../src/xdp/utils/stats.h) | 12 | `xdp_prog_eval` (×9)<br>`prefilter_arp`<br>`prefilter_ndp`<br>`handle_outbound_udp_unconn` |
-| `drop_with_reason` | [stats.h](../src/xdp/utils/stats.h) | 66 | `xdp_prog_eval` (×20)<br>`prefilter_arp` (×4)<br>`prefilter_icmp4` (×6)<br>`prefilter_ndp` (×5)<br>`prefilter_icmp6` (×6)<br>`prefilter_tcp_junk` (×12)<br>`prefilter_udp_junk` (×7)<br>`check_handshake_rl` (×3)<br>`check_allow_guards`<br>`handle_outbound_udp_unconn`<br>`handle_filter_drop` |
+| `drop_with_reason` | [stats.h](../src/xdp/utils/stats.h) | 67 | `xdp_prog_eval` (×21)<br>`prefilter_arp` (×4)<br>`prefilter_icmp4` (×6)<br>`prefilter_ndp` (×5)<br>`prefilter_icmp6` (×6)<br>`prefilter_tcp_junk` (×12)<br>`prefilter_udp_junk` (×7)<br>`check_handshake_rl` (×3)<br>`check_allow_guards`<br>`handle_outbound_udp_unconn`<br>`handle_filter_drop` |
 | `pack_ports_proto` | [tuple.h](../src/xdp/utils/tuple.h) | 7 | `xdp_prog_eval` (×3)<br>`outbound_log_cache_check`<br>`should_log_outbound_flow`<br>`retire_syn_allow_cache`<br>`PACK_BAN_PACKET` |
 | `init_allow_key4` | [tuple.h](../src/xdp/utils/tuple.h) | 3 | `allow_cache_check4`<br>`allow_cache_insert4`<br>`outbound_log_cache_check4` |
 | `init_allow_key6` | [tuple.h](../src/xdp/utils/tuple.h) | 3 | `allow_cache_check6`<br>`allow_cache_insert6`<br>`outbound_log_cache_check6` |
 | `init_sock_tuple4` | [tuple.h](../src/xdp/utils/tuple.h) | 4 | `track_tcp_open`<br>`lookup_inbound_tcp4`<br>`has_inbound_udp_sock4`<br>`lookup_outbound_sk4` |
 | `init_sock_tuple6` | [tuple.h](../src/xdp/utils/tuple.h) | 4 | `track_tcp_open`<br>`lookup_inbound_tcp6`<br>`has_inbound_udp_sock6`<br>`lookup_outbound_sk6` |
 | `tcp_ae` | [tcp_policy.h](../src/common/tcp_policy.h) | 3 | `TCP_SYNACK_NEEDS_SOCKET`<br>`is_local_outbound_flow`<br>`prefilter_tcp_junk` |
-| `is_ipv6_unspec_or_loopback` | [ip_policy.h](../src/common/ip_policy.h) | 3 | `xdp_prog_eval`<br>`udp_skb_key` (×2) |
-| `is_service_port_bank` | [outbound.h](../src/xdp/utils/outbound.h) | 3 | `xdpfw_udp_tx`<br>`is_service_port`<br>`handle_filter_drop` |
+| `is_ipv6_unspec_or_loopback` | [ip_policy.h](../src/common/ip_policy.h) | 4 | `xdp_prog_eval`<br>`track_tcp_open`<br>`udp_skb_key` (×2) |
+| `is_service_port_bank` | [outbound.h](../src/xdp/utils/outbound.h) | 5 | `xdpfw_udp_tx`<br>`is_service_port`<br>`handle_filter_drop` (×3) |
 | `sockops_netns` | [helpers.h](../src/xdp/utils/helpers.h) | 3 | `xdpfw_sockops`<br>`lookup_outbound_sk`<br>`check_allow_guards` |
 | `udp_egress_active` | [outbound.h](../src/xdp/utils/outbound.h) | 4 | `xdpfw_udp_new`<br>`xdpfw_udp_rx`<br>`xdpfw_udp_tx`<br>`udp_socket_peer` |
 | `udp_passive` | [udp_hooks.h](../src/xdp/utils/udp_hooks.h) | 3 | `xdpfw_udp_tx` (×3) |
@@ -363,6 +363,10 @@ Definition links locate each function. Uppercase callers are macros, including `
 | `udp_skb_key` | [udp_hooks.h](../src/xdp/utils/udp_hooks.h) | 2 | `xdpfw_udp_rx`<br>`xdpfw_udp_tx` |
 | `udp_rx_bit` | [udp_hooks.h](../src/xdp/utils/udp_hooks.h) | 2 | `udp_passive`<br>`xdpfw_udp_rx` |
 | `udp_socket_peer` | [outbound.h](../src/xdp/utils/outbound.h) | 2 | `lookup_outbound_sk` (×2) |
+| `is_ipv4_unspec_or_loopback` | [ip_policy.h](../src/common/ip_policy.h) | 2 | `track_tcp_open` (×2) |
+| `udp_cast_sock` | [outbound.h](../src/xdp/utils/outbound.h) | 2 | `udp_socket_cookie`<br>`udp_socket_unbound_port` |
+| `rl_reaches` | [rate_limits.h](../src/common/rate_limits.h) | 2 | `xdp_prog_eval` (×2) |
+| `lookup_inbound_tcp` | [inbound.h](../src/xdp/utils/inbound.h) | 2 | `check_allow_guards`<br>`handle_filter_drop` |
 
 ### 1 references
 
@@ -397,7 +401,6 @@ Definition links locate each function. Uppercase callers are macros, including `
 | `has_allow_ip_shield` | [helpers.h](../src/xdp/utils/helpers.h) | 1 | `check_handshake_rl` |
 | `lookup_inbound_tcp4` | [inbound.h](../src/xdp/utils/inbound.h) | 1 | `lookup_inbound_tcp` |
 | `lookup_inbound_tcp6` | [inbound.h](../src/xdp/utils/inbound.h) | 1 | `lookup_inbound_tcp` |
-| `lookup_inbound_tcp` | [inbound.h](../src/xdp/utils/inbound.h) | 1 | `check_allow_guards` |
 | `has_inbound_udp_sock4` | [inbound.h](../src/xdp/utils/inbound.h) | 1 | `has_inbound_udp_sock` |
 | `has_inbound_udp_sock6` | [inbound.h](../src/xdp/utils/inbound.h) | 1 | `has_inbound_udp_sock` |
 | `has_inbound_udp_sock` | [inbound.h](../src/xdp/utils/inbound.h) | 1 | `check_allow_guards` |
@@ -442,6 +445,7 @@ Definition links locate each function. Uppercase callers are macros, including `
 | `track_tcp_open` | [prog.c](../src/xdp/prog.c) | 1 | `sockops_handle_peer` |
 | `udp_socket_cookie` | [outbound.h](../src/xdp/utils/outbound.h) | 1 | `UDP_SOCKET_COOKIE` |
 | `udp_socket_unbound_port` | [outbound.h](../src/xdp/utils/outbound.h) | 1 | `UDP_SOCKET_UNBOUND_PORT` |
+| `stage7_l4_meta` | [prog.c](../src/xdp/prog.c) | 1 | `xdp_prog_eval` |
 
 ### 0 references
 

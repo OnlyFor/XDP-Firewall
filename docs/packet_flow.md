@@ -150,7 +150,7 @@ Check the protocol and read transport ports once, even with junk filtering disab
 
 [prog.c](../src/xdp/prog.c) · [outbound.h](../src/xdp/utils/outbound.h) · [stage7.h](../src/xdp/utils/stage7.h)
 
-Compatibility mode excludes UDP service ports on RX and TX. Identity mode binds the exact grant to the socket cookie and excludes shared reuseport groups. Both modes include the local IP in the key. Only A can refresh the outbound IP shield (default 300 s). B logs `0 [unconn]` regardless of the TX grant lifetime.
+Compatibility mode excludes UDP service ports on RX and TX. Identity mode binds the exact grant to the socket cookie and excludes shared reuseport groups. Both modes include the local IP in the key. Only A can refresh the outbound IP shield (default 60 s). B logs `0 [unconn]` regardless of the TX grant lifetime.
 
 ```text
 [TX] xdpfw_udp_tx() → record eligible peers (TTL 30 s, lazy refresh at half TTL)
@@ -354,22 +354,27 @@ Checks here use the UDP payload length: QUIC long headers must expose at least t
 
 [prog.c](../src/xdp/prog.c) · [rl.c](../src/xdp/utils/rl.c) · [inbound.h](../src/xdp/utils/inbound.h) · [rate_limits.h](../src/common/rate_limits.h)
 
-Flow rates are keyed by source IP, both ports, and protocol, while cache keys also include destination IP; exceeding 20k PPS or 12.5 MB/s per flow—or 30k PPS or 25 MB/s per source—flags over-rate (shared builds read `udp_id` alongside IP stats). Only live current-generation entries can hit or be evicted here (expired or stale-generation entries simply miss without deletion): over-limit mode deletes the entry, a UDP ID mismatch misses without deletion, and a TCP grant mismatch deletes the entry; handshakes skip lookup, and cache hits never extend tuple lifetime. ICMP packets reaching Fast Path C still contribute to source and flow rates (with both ports zero) but cannot hit the tuple cache.
+Flow rates are keyed by source IP, both ports, and protocol, while cache keys also include destination IP. Dynamic eviction thresholds from dual-bank `map_cache_caps` (synced with `map_policy`, per TCP/UDP, combining `ALLOW_CACHE_MAX_* + 1` with the lowest active DROP rule rate) flag `allow_over_rate = 1` to evict the 5-tuple back to Stage 7, while only exceeding the compile-time `ALLOW_CACHE_MAX_IP_*` safety ceiling sets `allow_ip_over_rate = 1` to revoke the inbound IP shield (shared builds read `udp_id` alongside IP stats). Only live current-generation entries can hit or be evicted here (expired or stale-generation entries simply miss without deletion): over-limit mode deletes the entry, a UDP ID mismatch misses without deletion, and a TCP grant mismatch deletes the entry; handshakes skip lookup, and cache hits never extend tuple lifetime. ICMP packets reaching Fast Path C still contribute to source and flow rates (with both ports zero) but cannot hit the tuple cache.
 
 ```text
 [Fast Path C]
 ├── ENABLE_ALLOW_CACHE || ENABLE_OUTBOUND_BYPASS → barrier_var(tcph/udph)
 ├── l4_meta |= handshake_proto << 40 → barrier_var(l4_meta) → unpack
 ├── update map_ip_stats/map_ip6_stats + map_flow_stats/map_flow6_stats
+├── generation = policy_generation()
 └── #ifdef ENABLE_ALLOW_CACHE
       ├── if (cache_flow_over_limit(flow_pps, flow_bps)) ──► allow_over_rate = 1
       ├── if (cache_ip_over_limit(ip_pps, ip_bps))       ──► allow_over_rate = 1; allow_ip_over_rate = 1
-      ├── (#ifdef ENABLE_PERCPU_LRU) if (UDP && !handshake_proto && !allow_over_rate) ──► lookup map_udp_id[6] for shared udp_id
-      └── if (has_l4_ports && !handshake_proto && (protocol!=UDP || udp_id || allow_over_rate))
-            ├── mode = allow_over_rate ? ALLOW_CACHE_OVER_RATE : ALLOW_CACHE_LOOKUP
-            ├── cache_hit = allow_cache_check4/6()
+      ├── skip_cache = allow_over_rate
+      ├── if (has_l4_ports && !handshake_proto && !skip_cache)
+      │     └── caps = lookup map_cache_caps[(TCP ? 2 : 0) | (generation & 1)]
+      │           └── if (rl_reaches(flow/ip, caps)) ──► skip_cache = 1
+      ├── (#ifdef ENABLE_PERCPU_LRU) if (UDP && !handshake_proto && !skip_cache) ──► lookup map_udp_id[6] for shared udp_id
+      └── if (has_l4_ports && !handshake_proto && (protocol!=UDP || udp_id || skip_cache))
+            ├── mode = skip_cache ? ALLOW_CACHE_OVER_RATE : ALLOW_CACHE_LOOKUP
+            ├── cache_hit = allow_cache_check4/6(..., generation)
             │     └── expiry + generation + (UDP ID / TCP inbound grant ID)
-            └── if (cache_hit) ──► XDP_PASS [ALLOW_CACHE]
+            └── if (cache_hit && generation == policy_generation()) ──► XDP_PASS [ALLOW_CACHE]
 ```
 
 ## Stage 7.1 & 7.3 · Rules and shield revocation
@@ -492,7 +497,7 @@ If the policy generation has changed by insertion time, only caching is skipped 
 [Stage 7.6]
 ├── if (rule.matched)
 │     ├── (#ifdef ENABLE_ALLOW_CACHE)
-│     │     ├── will_cache = (allow_time>0 && has_l4_ports && !handshake_proto && !allow_over_rate && NORMAL)
+│     │     ├── will_cache = (allow_time>0 && has_l4_ports && !handshake_proto && !skip_cache && NORMAL)
 │     │     └── if (will_cache && generation == policy_generation())
 │     │           └── allow_cache_insert4/6() ──► insert_cached_tuple()
 │     └── (#ifdef ENABLE_FILTER_LOGGING) if (rule.log>0 && guard_mode∈{NORMAL, PASS_ONLY} && ((cached && TCP) || sample_allow_log()))
