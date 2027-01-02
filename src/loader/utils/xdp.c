@@ -924,6 +924,7 @@ void build_service_ports(const filter_t *rules, u32 count, service_ports_t *udp_
     build_service_ports_cfg(NULL, rules, count, udp_out, tcp_out);
 }
 
+#ifdef ENABLE_ALLOW_CACHE
 static u64 min_cache_evict_threshold(u64 compile_cap, u64 rule_min)
 {
     // Compile-time caps evict strictly (> cap == >= cap + 1); rules match inclusively (>= rule_min).
@@ -932,6 +933,7 @@ static u64 min_cache_evict_threshold(u64 compile_cap, u64 rule_min)
         evict = rule_min;
     return evict;
 }
+#endif
 
 static void build_proto_cache_caps(const filter_t *rules, u32 count, int is_tcp, cache_caps_t *out)
 {
@@ -1221,7 +1223,7 @@ int publish_cli_filters_impl(const char *cfg_file, int save, config__t *cfg,
         fprintf(stderr, "Failed to open pinned filter table or policy selector.\n");
         goto out;
     }
-    // The selector publishes both rule and service-port banks together.
+    // The selector publishes rule, service-port and cache-cap banks together.
     svc_fd = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_service_ports");
 #ifdef ENABLE_OUTBOUND_BYPASS
     if (svc_fd < 0)
@@ -1235,7 +1237,7 @@ int publish_cli_filters_impl(const char *cfg_file, int save, config__t *cfg,
     }
     caps_fd = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_cache_caps");
 #ifdef ENABLE_ALLOW_CACHE
-    if (caps_fd < 0 && errno != ENOENT)
+    if (caps_fd < 0)
 #else
     if (caps_fd >= 0 || errno != ENOENT)
 #endif

@@ -11,6 +11,8 @@ static int writes, expect_block, fail_block, fail_guard_release, expect_v6;
 static unsigned char blocked_ip[16];
 static int udp_cleared, fail_udp, missing_udp;
 static int live, policy_fd, filters_fd, range_fd = -1, full, swept;
+static int caps_fd = -1, missing_caps, caps_writes;
+static cache_caps_t caps_staged[2];
 static int svc_fd = -1, missing_svc, short_svc, svc_writes;
 static service_ports_t svc_staged[2];
 static int trusted_fd[2] = {-1, -1}, missing_trust = -1, wrong_capacity = -1;
@@ -26,6 +28,9 @@ int bpf_obj_get(const char *path)
     if (expect_block) return pin(NULL, name);
     if (expect_range && !strcmp(name, "map_range_drop")) return range_fd = dup(STDIN_FILENO);
     if (!strcmp(name, "map_policy")) return policy_fd = dup(STDIN_FILENO);
+#ifdef ENABLE_ALLOW_CACHE
+    if (!strcmp(name, "map_cache_caps") && !missing_caps) return caps_fd = dup(STDIN_FILENO);
+#endif
     if (!strcmp(name, "map_filter_stats") || !strcmp(name, "map_cache_caps")) { errno = ENOENT; return -1; }
     if (!strcmp(name, "map_service_ports"))
     {
@@ -74,6 +79,19 @@ int bpf_map_lookup_elem(int fd, const void *key, void *value)
         errno = ENOENT;
         return -1;
     }
+#ifdef ENABLE_ALLOW_CACHE
+    if (!expect_block && fd == caps_fd)
+    {
+        cache_caps_t defaults = {
+            .flow_pps = ALLOW_CACHE_MAX_FLOW_PPS + !!ALLOW_CACHE_MAX_FLOW_PPS,
+            .flow_bps = ALLOW_CACHE_MAX_FLOW_BPS + !!ALLOW_CACHE_MAX_FLOW_BPS,
+            .ip_pps = ALLOW_CACHE_MAX_IP_PPS + !!ALLOW_CACHE_MAX_IP_PPS,
+            .ip_bps = ALLOW_CACHE_MAX_IP_BPS + !!ALLOW_CACHE_MAX_IP_BPS,
+        };
+        *(cache_caps_t *)value = writes ? caps_staged[*(const u32 *)key >> 1] : defaults;
+        return 0;
+    }
+#endif
     if (!expect_block && fd == svc_fd)
     {
         if (writes) memcpy(value, &svc_staged[*(const u32 *)key >> 1], sizeof(service_ports_t));
@@ -127,6 +145,12 @@ int bpf_map_update_elem(int fd, const void *key, const void *value, u64 flags)
             return 0;
         }
         assert(!writes);
+        if (fd == caps_fd)
+        {
+            assert(caps_writes < 2 && *(const u32 *)key == (u32)caps_writes * 2);
+            caps_staged[caps_writes++] = *(const cache_caps_t *)value;
+            return 0;
+        }
         if (fd == svc_fd)
         {
             assert(*(const u32 *)key == (u32)svc_writes * 2);
@@ -142,6 +166,11 @@ int bpf_map_update_elem(int fd, const void *key, const void *value, u64 flags)
         }
 #ifdef ENABLE_OUTBOUND_BYPASS
         assert(svc_writes == 2);
+#endif
+#ifdef ENABLE_ALLOW_CACHE
+        assert(caps_writes == 2);
+        if (staged[0].tcp.enabled && staged[0].do_ip_pps && staged[0].ip_pps == 1)
+            assert(caps_staged[1].ip_pps == 1 && caps_staged[0].ip_pps != 1);
 #endif
         assert(fd == policy_fd && !*(const u32 *)key && *(const u32 *)value == 4);
         assert(staged_count && staged[0].set);
@@ -222,6 +251,12 @@ int bpf_obj_get_info_by_fd(int fd, void *data, __u32 *len)
     {
         *(struct bpf_map_info *)data = (struct bpf_map_info){.type = BPF_MAP_TYPE_LPM_TRIE,
             .key_size = sizeof(lpm_trie_key_t), .value_size = 8, .max_entries = MAX_IP_RANGES};
+        return 0;
+    }
+    if (fd == caps_fd)
+    {
+        *(struct bpf_map_info *)data = (struct bpf_map_info){.type = BPF_MAP_TYPE_ARRAY, .key_size = 4,
+            .value_size = sizeof(cache_caps_t), .max_entries = 4};
         return 0;
     }
     if (fd == svc_fd)
@@ -380,6 +415,12 @@ int main(void)
         CHECK(0, "-c", path, "--ephemeral", "--tcp", "1", "--action", "0");
         wrong_capacity = -1;
     }
+#ifdef ENABLE_ALLOW_CACHE
+    missing_caps = 1;
+    CHECK(0, "-c", path, "--ephemeral", "--tcp", "1", "--action", "0");
+    missing_caps = 0;
+    CHECK(1, "-c", path, "--ephemeral", "--tcp", "1", "--action", "0", "--ip-pps", "1");
+#endif
     CHECK(UNCHANGED, "-c", path, "--ephemeral", "--tcp", "1", "--enabled", "0");
     CHECK(1, "-c", path, "--ephemeral", "--tcp", "1", "--action", "0");
     {

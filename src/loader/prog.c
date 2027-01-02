@@ -580,6 +580,8 @@ static int prepare_policy(struct xdp_program *prog, policy_maps_t *m, const conf
 #ifdef ENABLE_ALLOW_CACHE
     m->cache_caps = prepare_map(prog, "map_cache_caps", BPF_MAP_TYPE_ARRAY, sizeof(u32), sizeof(cache_caps_t), 4);
     if (m->cache_caps < 0) return -1;
+#else
+    if (bpf_object__find_map_by_name(get_bpf_obj(prog), "map_cache_caps")) return -1;
 #endif
 #ifdef ENABLE_IPV6
     m->trusted[1] = prepare_map(prog, PEER_PIN(trusted_ip, 1), BPF_MAP_TYPE_LPM_TRIE, sizeof(lpm_trie_key6_t), sizeof(u8), MAX_FILTERS);
@@ -1037,7 +1039,7 @@ static int detach_cgroup_link(struct bpf_link *link, int active_fd, int detached
 struct udp_links
 {
     struct bpf_link *link[UDP_HOOK_COUNT];
-    int gate;
+    int gate, cleanup_failed;
 };
 
 static int detach_udp(struct udp_links *udp, int detached)
@@ -1048,15 +1050,35 @@ static int detach_udp(struct udp_links *udp, int detached)
         if (!detached && failed) bpf_link__destroy(udp->link[i]); // Leave the remaining pins live.
         else failed |= detach_cgroup_link(udp->link[i], -1, detached, udp_hooks[i].name);
     }
-    *udp = (struct udp_links){.gate = -1};
+    // Preserve an earlier unpin failure for ExecStopPost even after links are destroyed.
+    failed |= udp->cleanup_failed;
+    *udp = (struct udp_links){.gate = -1, .cleanup_failed = failed};
     return failed;
 }
 
-static int has_udp_peers(struct xdp_program *prog)
+static int has_live_udp_peers(struct xdp_program *prog)
 {
-    int fd = get_map_fd(prog, "map_outbound_udp_peer");
-    outbound_udp_key_t key;
-    return fd >= 0 && bpf_map_get_next_key(fd, NULL, &key) == 0;
+#ifdef ENABLE_UDP_SOCKET_ID
+    // A retained LRU can contain only expired grants or zeroed tombstones.
+    // No hook is attached yet. Bound the walk even if another writer intervenes.
+    struct bpf_map *map = bpf_object__find_map_by_name(get_bpf_obj(prog), "map_outbound_udp_peer");
+    int fd = map ? bpf_map__fd(map) : -1;
+    u64 now = get_boot_nano_time();
+    if (fd < 0 || !now) return 0;
+    outbound_udp_key_t key, next;
+    const outbound_udp_key_t *prev = NULL;
+    u32 left = bpf_map__max_entries(map);
+    while (left-- && !bpf_map_get_next_key(fd, prev, &next))
+    {
+        outbound_udp_val_t val;
+        if (next.cookie && !bpf_map_lookup_elem(fd, &next, &val) && val.expiry >= now) return 1;
+        key = next;
+        prev = &key;
+    }
+#else
+    (void)prog; // Compatibility mode never restores UDP grants.
+#endif
+    return 0;
 }
 
 static int arm_udp_gate(config__t *cfg, struct xdp_program *prog, struct udp_links *udp)
@@ -1698,7 +1720,7 @@ int main(int argc, char *argv[])
     int udp_arm_after_xdp = 0;
     if (!init_err && udp_tx_cg2_ok)
     {
-        udp_arm_after_xdp = !has_udp_peers(prog);
+        udp_arm_after_xdp = !has_live_udp_peers(prog);
         init_err = attach_udp(&cfg, prog, hooks, map_id(maps.stats), &udp, !udp_arm_after_xdp);
     }
 #endif
@@ -1726,9 +1748,9 @@ int main(int argc, char *argv[])
     }
 #if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
     if (udp_arm_after_xdp && udp.link[0])
-        (void)arm_udp_gate(&cfg, prog, &udp);
+        init_err = arm_udp_gate(&cfg, prog, &udp);
 #endif
-    init_err = record_service(obj, maps.stats, if_idx);
+    init_err |= record_service(obj, maps.stats, if_idx);
 
     // Retrieve BPF maps.
     int map_stats = maps.stats;

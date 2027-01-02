@@ -688,6 +688,23 @@ static void check_rollback(const char *path)
     bpf_object__close(early);
 #endif
     load_and_check_policy(get_bpf_obj(prog));
+#ifdef ENABLE_UDP_SOCKET_ID
+    int peers = get_map_fd(prog, "map_outbound_udp_peer");
+    outbound_udp_key_t peer_key = {.family = 4, .cookie = 1};
+    outbound_udp_val_t val = {0};
+    assert(!has_live_udp_peers(prog));
+    assert(!bpf_map_update_elem(peers, &peer_key, &val, BPF_ANY));
+    peer_key.cookie++;
+    val.expiry = get_boot_nano_time() - 1;
+    assert(!bpf_map_update_elem(peers, &peer_key, &val, BPF_ANY));
+    assert(!has_live_udp_peers(prog));
+    val.expiry += 60ULL * NANO_TO_SEC;
+    assert(!bpf_map_update_elem(peers, &peer_key, &val, BPF_ANY));
+    assert(has_live_udp_peers(prog));
+    assert(!bpf_map_delete_elem(peers, &peer_key));
+    peer_key.cookie--;
+    assert(!bpf_map_delete_elem(peers, &peer_key));
+#endif
 #ifdef ENABLE_SOCKOPS
     // Only the loader's attach/detach path owns this flag. Simulate activation
     // on private maps and verify that policy rollback and publication leave it alone.
