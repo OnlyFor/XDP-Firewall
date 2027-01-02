@@ -73,7 +73,7 @@
 
 > 所有 ringbuf 事件标签前在任意 `verbose` 值（包括 `verbose = 0`）下均固定带有 `[0]` 前缀；`[1]` 等更高级别前缀仅出现在 `verbose >= req_lvl` 时的常规守护进程 `log_msg(..., req_lvl, ...)` 日志中。
 
-## 运行时性能诊断、按需精确剖析与离线日报（`xdpfw-trace` / `xdpfw-cpu` / `xdpfw-report`）
+## 运行时性能诊断、按需精确剖析与离线分析（`xdpfw-trace` / `xdpfw-cpu` / `xdpfw-report` / `xdpfw-recovery`）
 
 `make install` 会在 `/usr/local/bin/` 安装三个互补的观测工具（同时安装 `/etc/xdpfw/xdp_trace.o` 与 `/etc/xdpfw/xdp_capture.o`），均无需重启 `xdpfw`：
 
@@ -82,6 +82,7 @@
 | **`xdpfw-cpu`**（`sudo make check-cpu`） | 临时开启 `kernel.bpf_stats_enabled` + 可选独立 PMU 窗口 | XDP / `xdpfw_sockops` / `xdpfw_udp_tx`/`xdpfw_udp_rx`/`xdpfw_udp_new` / 守护进程 CPU 占比、BPF Map 内存水位、挂载模式（`driver`/`skb`）及 NNLS 路径估算 | 日常资源体检、内存档位评估、整体 CPU 占用排查 |
 | **`xdpfw-trace`**（`sudo xdpfw-trace [OPTIONS] [SECONDS]`） | 动态挂载临时 `fentry`/`fexit` 探针（`xdp_trace.o` 或 `xdp_capture.o`）到运行中的 `xdp_prog_main`，读取 `bpf_ktime_get_ns()` 与 Per-CPU `stats->last_reason` | **精确**的 4 路径及逐原因耗时（`Avg`、`Min`、`Max`、log2 直方图 `P50`/`P95`/`P99`、`Share` 与单核 CPU 占比）、可选分核统计（`--per-cpu`）、ASCII 延迟直方图（`--hist`）及按原因过滤的实时报头抓包（`--drops` / `--reason`） | 定位慢路径热点、检查多核均衡、识别双峰延迟、透视 `tcpdump` 抓不到的 `XDP_DROP` 报文 |
 | **`xdpfw-report`**（`xdpfw-report [OPTIONS] [FILES...]`） | 纯离线 Python 标准库脚本，直接读取 `/var/lib/xdpfw-state/*/stats.log`，不依赖运行中的防火墙 | 最近 24 小时或 7 天的放行/丢弃包数与 GiB、双栈汇总与覆盖窗口数、`Background`/`Other` 丢包构成与独立峰值归因、`Allowed`/`Passed`/`Unclassified` 明细、独立 `top_allow`/`top_drop` 排行、水位快照及封禁异常增量 | 复盘每日/每周攻击趋势与历史归档账本 |
+| **`xdpfw-recovery`**（`xdpfw-recovery [OPTIONS] [FILES...]`） | 纯离线 Python 标准库脚本（支持 `.gz`），直接读取 `/var/log/xdpfw.log`，不依赖运行中的防火墙 | 同四元组 `DROP -> OUTBOUND/ALLOW` 恢复、同远端换端口重连、`OUTBOUND -> DROP` 关连接迟到包，以及按重启窗口与稳态拆分的 `[tcp-no-owner]`/`[udp-no-grant]` 丢包 | 升级重启后快速复核出站 TCP/UDP 旁路健康度与稳态异常 |
 
 能确定对应 Map 时，`UDP peer RX` 显示加载器是否启用 UDP 对端校验。`Service bits` 按协议和地址族统计活跃 bank 中的服务端口数，`65536` 表示覆盖全部端口，兼容模式下对应地址族的 UDP 旁路将失效。该计数不代表活跃对端数，也不限制 TCP 和身份模式 UDP 的出站识别。
 

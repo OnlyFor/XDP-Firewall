@@ -6,7 +6,7 @@
 
 ## 顶层架构与模块依赖图
 
-三个 BPF 对象（`xdp_prog.o`、`xdp_trace.o`、`xdp_capture.o`）和四个程序（`xdpfw`、`xdpfw-add`、`xdpfw-del`、`xdpfw-trace`）共用 `src/common/` 头文件。只有守护进程与规则管理 CLI 使用 `src/loader/utils/`。构建还会安装 `xdpfw-cpu` 与 `xdpfw-report`。
+三个 BPF 对象（`xdp_prog.o`、`xdp_trace.o`、`xdp_capture.o`）和四个程序（`xdpfw`、`xdpfw-add`、`xdpfw-del`、`xdpfw-trace`）共用 `src/common/` 头文件。只有守护进程与规则管理 CLI 使用 `src/loader/utils/`。构建还会安装 `xdpfw-cpu`、`xdpfw-report` 与 `xdpfw-recovery`。
 
 ```text
 [src/] 核心源码
@@ -148,7 +148,7 @@
 
 | 目录 / 文件 | 职责说明 |
 |---|---|
-| **[`scripts/`](../../scripts/)** | 宿主机预检、巡检与构建封装脚本（说明见 [`scripts/README.zh-CN.md`](../../scripts/README.zh-CN.md)）：<br>• `check-host.sh` — `make check-host` 调用的只读环境预检脚本。<br>• `build.sh`、`install.sh`、`clean.sh`、`objdump.sh`、`libxdp_build.sh`、`libxdp_install.sh`、`libxdp_clean.sh` — `Makefile` 目标的封装脚本（供根目录 `install.sh` 调用）。<br>• `update-xdp-tools.sh` / `update-xdp-tools.bat` — 跨平台子模块更新辅助脚本（对应 `make check-xdp-tools` / `make update-xdp-tools`，Windows CMD/PowerShell 可直接跑 `.bat`），检查或更新 `modules/xdp-tools` 及内嵌 `libbpf` 到上游最新正式 release tag 且不自动提交。<br>• `bpf-stack.py` — 无 root 的 BPF 栈帧与最深调用链分析脚本（`make check-stack`）。<br>• `reason_table.py` — 单源解析 `src/common/reasons.h`，经 `make observation-tools` 将路径分类与背景丢包表内嵌进独立版 `xdpfw-cpu` / `xdpfw-report`。<br>• `bpf-cpu.sh` — 在线运行时 CPU、BPF Map 内存与挂载模式体检脚本（`sudo make check-cpu`，`make install` 安装至 `/usr/local/bin/xdpfw-cpu`）。<br>• `xdpfw-report.py` — 离线汇总 `/var/lib/xdpfw-state/*/stats.log` `[ROLLUP]` 账本的 Python 标准库脚本（`make install` 安装至 `/usr/local/bin/xdpfw-report`）。 |
+| **[`scripts/`](../../scripts/)** | 宿主机预检、巡检与构建封装脚本（说明见 [`scripts/README.zh-CN.md`](../../scripts/README.zh-CN.md)）：<br>• `check-host.sh` — `make check-host` 调用的只读环境预检脚本。<br>• `build.sh`、`install.sh`、`clean.sh`、`objdump.sh`、`libxdp_build.sh`、`libxdp_install.sh`、`libxdp_clean.sh` — `Makefile` 目标的封装脚本（供根目录 `install.sh` 调用）。<br>• `update-xdp-tools.sh` / `update-xdp-tools.bat` — 跨平台子模块更新辅助脚本（对应 `make check-xdp-tools` / `make update-xdp-tools`，Windows CMD/PowerShell 可直接跑 `.bat`），检查或更新 `modules/xdp-tools` 及内嵌 `libbpf` 到上游最新正式 release tag 且不自动提交。<br>• `bpf-stack.py` — 无 root 的 BPF 栈帧与最深调用链分析脚本（`make check-stack`）。<br>• `reason_table.py` — 单源解析 `src/common/reasons.h`，经 `make observation-tools` 将路径分类与背景丢包表内嵌进独立版 `xdpfw-cpu` / `xdpfw-report`。<br>• `bpf-cpu.sh` — 在线运行时 CPU、BPF Map 内存与挂载模式体检脚本（`sudo make check-cpu`，`make install` 安装至 `/usr/local/bin/xdpfw-cpu`）。<br>• `xdpfw-report.py` — 离线汇总 `/var/lib/xdpfw-state/*/stats.log` `[ROLLUP]` 账本的 Python 标准库脚本（`make install` 安装至 `/usr/local/bin/xdpfw-report`）。<br>• `xdpfw-recovery.py` — 离线分析 `/var/log/xdpfw.log` 中 TCP/UDP 先丢后恢复与 `[tcp-no-owner]`/`[udp-no-grant]` 事件的 Python 标准库脚本（支持 `.gz`；`make install` 安装至 `/usr/local/bin/xdpfw-recovery`）。 |
 | **[`other/`](../../other/)** | `make install` 使用的系统部署模板：<br>• `xdpfw.service` — `systemd` 服务单元（`Type=notify`、`FileDescriptorStoreMax=4`、`FileDescriptorStorePreserve=yes`、`RuntimeDirectory=xdpfw`、`ExecStopPost=/usr/bin/xdpfw --cleanup-service`）。<br>• `xdpfw.logrotate` — 日志轮转配置（`create 0640 root root`，配合守护进程 5 秒 inode 自动重开）。 |
 | **[`modules/`](../../modules/)** | 第三方 Git 子模块依赖（`xdp-tools`，内含 `libxdp` 与 `libbpf`，在默认 `LIBXDP_STATIC=1` 静态构建时使用）。 |
 | **[`.github/`](../../.github/)** | GitHub Actions CI 工作流（`workflows/build.yml`、`workflows/run.yml`）与仓库元数据（`FUNDING.yml`）。 |

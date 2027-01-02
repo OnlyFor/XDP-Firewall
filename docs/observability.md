@@ -73,7 +73,7 @@ Event logs are delivered asynchronously via a 256 KiB BPF ring buffer (`map_filt
 
 > Every ring-buffer event tag is unconditionally prefixed with `[0]` (regardless of `verbose`, including `verbose = 0`). Higher numeric prefixes such as `[1]` appear only on regular daemon `log_msg(..., req_lvl, ...)` lines when `verbose >= req_lvl`.
 
-## Runtime Performance, Exact Latency Profiling & Rollup Reports (`xdpfw-trace` / `xdpfw-cpu` / `xdpfw-report`)
+## Runtime Performance, Exact Latency Profiling & Offline Reports (`xdpfw-trace` / `xdpfw-cpu` / `xdpfw-report` / `xdpfw-recovery`)
 
 Three complementary CLI tools are installed to `/usr/local/bin/` by `make install` (alongside `/etc/xdpfw/xdp_trace.o` and `/etc/xdpfw/xdp_capture.o`) without requiring `xdpfw` restarts:
 
@@ -82,6 +82,7 @@ Three complementary CLI tools are installed to `/usr/local/bin/` by `make instal
 | **`xdpfw-cpu`** (`sudo make check-cpu`) | Temporarily toggles `kernel.bpf_stats_enabled` + optional separate PMU window | Overall XDP/`xdpfw_sockops`/`xdpfw_udp_tx`/`xdpfw_udp_rx`/`xdpfw_udp_new`/daemon CPU %, BPF map memory footprint, attach mode (`driver`/`skb`), and NNLS per-path estimates | Routine health checks, memory sizing, and overall CPU budget verification |
 | **`xdpfw-trace`** (`sudo xdpfw-trace [OPTIONS] [SECONDS]`) | Dynamically attaches temporary `fentry`/`fexit` probes (`xdp_trace.o` or `xdp_capture.o`) to live `xdp_prog_main`, reading `bpf_ktime_get_ns()` and Per-CPU `stats->last_reason` | **Exact** per-path/per-reason latency (`Avg`, `Min`, `Max`, log2-histogram `P50`/`P95`/`P99`, `Share`, single-core CPU %), optional per-CPU breakdown (`--per-cpu`), ASCII latency histograms (`--hist`), and live reason-filtered packet headers (`--drops` / `--reason`) | Pinpointing slow paths, checking CPU balance, exposing bimodal latency, and inspecting `XDP_DROP` packets invisible to `tcpdump` |
 | **`xdpfw-report`** (`xdpfw-report [OPTIONS] [FILES...]`) | Pure offline Python parser (stdlib only) reading `/var/lib/xdpfw-state/*/stats.log`; does not require a running daemon | Daily (`24h`) or weekly (`7d`) pass/drop packets & GiB, dual-stack IPv4/IPv6 totals & coverage, `Background`/`Other` drop split & independent peak attribution, `Allowed`/`Passed`/`Unclassified` breakdown, independent `top_allow`/`top_drop` rankings, snapshot peaks, and ban/error deltas | Reviewing daily/weekly attack trends and archived rollup ledgers |
+| **`xdpfw-recovery`** (`xdpfw-recovery [OPTIONS] [FILES...]`) | Pure offline Python parser (stdlib only, `.gz` supported) reading `/var/log/xdpfw.log`; does not require a running daemon | Same-tuple `DROP -> OUTBOUND/ALLOW` recovery, peer reconnects on new local ports, post-close `OUTBOUND -> DROP` late packets, and unrecovered `[tcp-no-owner]`/`[udp-no-grant]` drops split by post-restart window vs steady state | Verifying outbound TCP/UDP bypass health after restarts or upgrades |
 
 When the maps can be identified, `UDP peer RX` shows whether the loader enabled UDP peer checks. `Service bits` counts service ports by protocol and family in the active bank. A count of `65536` covers every port, disabling compatibility UDP bypass for that family. These counts do not measure active peers or restrict TCP and identity-mode UDP lookups.
 

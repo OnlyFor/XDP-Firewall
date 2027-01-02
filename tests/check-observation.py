@@ -144,4 +144,30 @@ with tempfile.TemporaryDirectory() as tmp:
     out = " ".join(run(*cmd).split())
     assert "subnet_bans=? drop=0.000 Mbit/s" in out
     assert "Reasons unavailable" in out and "Unclassified 10" in out and "Peak other" not in out
+
+    # Offline xdpfw-recovery.py checks (plain + .gz, all 4 buckets, --proto, --steady-only).
+    import gzip
+    rec_log1 = Path(tmp) / "xdpfw.log.1.gz"
+    rec_log2 = Path(tmp) / "xdpfw.log"
+    with gzip.open(rec_log1, "wt", encoding="utf-8") as gz:
+        gz.write(
+            "[27-01-02 15:24:10][1] Attached XDP program to interface 'eth0' using mode 'DRV/native'.\n"
+            "[27-01-02 15:24:15][0] [FILTER 41] Dropped UDP packet '1.1.1.1:443' => '2.2.2.2:50000' (IP PPS => 1, IP BPS => 100, Flow PPS => 1, Flow BPS => 100, Filter Block Time => 0, Filter Allow Time => 0, length => 100)... [udp-no-grant]\n"
+            "[27-01-02 15:24:18][0] [OUTBOUND] Passed UDP packet '1.1.1.1:443' => '2.2.2.2:50000' (Allow IP Time => 0 [unconn], length => 100)...\n"
+            "[27-01-02 15:24:20][0] [FILTER 41] Dropped TCP packet '8.8.8.8:443' => '2.2.2.2:46658' (IP PPS => 1, IP BPS => 742, Flow PPS => 1, Flow BPS => 742, Filter Block Time => 0, Filter Allow Time => 0, length => 742)... [tcp-no-owner]\n"
+        )
+    rec_log2.write_text(
+        "[27-01-02 15:24:30][0] [OUTBOUND] Passed TCP packet '8.8.8.8:443' => '2.2.2.2:49999' (Allow IP Time => 60, length => 74)...\n"
+        "[27-01-02 15:25:00][0] [FILTER 41] Dropped TCP packet '8.8.8.8:443' => '2.2.2.2:49999' (IP PPS => 1, IP BPS => 78, Flow PPS => 1, Flow BPS => 78, Filter Block Time => 0, Filter Allow Time => 0, length => 78)... [tcp-no-owner]\n"
+        "[27-01-02 15:30:00][0] [FILTER 41] Dropped TCP packet '9.9.9.9:443' => '2.2.2.2:51111' (IP PPS => 1, IP BPS => 78, Flow PPS => 1, Flow BPS => 78, Filter Block Time => 0, Filter Allow Time => 0, length => 78)... [tcp-no-owner]\n"
+    )
+    rec_cmd = (sys.executable, root / "scripts/xdpfw-recovery.py")
+    rout = run(*rec_cmd, str(rec_log1), str(rec_log2))
+    assert "XDP attach events: 1" in rout
+    assert "[1] Same 4-tuple DROP -> recovery (1):" in rout and "1.1.1.1:443 => 2.2.2.2:50000" in rout
+    assert "[2] Same peer DROP -> OUTBOUND on new local port (1):" in rout and "ok_dst=2.2.2.2:49999" in rout
+    assert "[3] Same 4-tuple OUTBOUND -> DROP (1," in rout and "8.8.8.8:443 => 2.2.2.2:49999" in rout
+    assert "[4] Unrecovered [tcp-no-owner]/[udp-no-grant]: post-restart=1, steady=1" in rout
+    rout_steady = run(*rec_cmd, "--steady-only", "--proto", "tcp", str(rec_log1), str(rec_log2))
+    assert "1.1.1.1:443" not in rout_steady and "post-restart=0, steady=1" in rout_steady and "9.9.9.9:443" in rout_steady
 print("Observation checks passed")

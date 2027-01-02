@@ -657,6 +657,7 @@ install: observation-tools
 	@if [ -f $(BUILD_TRACE_DIR)/$(TRACE_OUT) ]; then install -D -m 0755 $(BUILD_TRACE_DIR)/$(TRACE_OUT) /usr/local/bin/$(TRACE_OUT); fi
 	install -D -m 0755 $(BUILD_TRACE_DIR)/xdpfw-cpu /usr/local/bin/xdpfw-cpu
 	install -D -m 0755 $(BUILD_TRACE_DIR)/xdpfw-report /usr/local/bin/xdpfw-report
+	install -D -m 0755 scripts/xdpfw-recovery.py /usr/local/bin/xdpfw-recovery
 
 clean:
 	@for d in $(BUILD_DIR) $(BUILD_LOADER_DIR) $(BUILD_XDP_DIR) $(BUILD_RULE_ADD_DIR) $(BUILD_RULE_DEL_DIR) $(BUILD_TRACE_DIR); do \
