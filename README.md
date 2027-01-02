@@ -2,7 +2,7 @@
 
 > **English** | [简体中文](./README.zh-CN.md)
 
-XDP Firewall filters incoming Ethernet traffic on Linux hosts at the earliest point in the network stack. It combines stateless header/protocol prefiltering with local kernel socket lookups, `BPF_PROG_TYPE_SOCK_OPS` handshake/close signals, rate counters, temporary flow grants, and automatic/manual source bans.
+XDP Firewall filters incoming Ethernet traffic on Linux hosts at the earliest point in the network stack. It combines stateless header/protocol prefiltering with local kernel socket lookups, `BPF_PROG_TYPE_SOCK_OPS` handshake/close signals, cgroup v2 UDP socket-identity hooks, dynamic rate-aware flow caching, and automatic/manual source bans—without conntrack or fixed ephemeral port ranges.
 
 ![Demo Run](./images/run.gif)
 
@@ -24,10 +24,10 @@ XDP Firewall filters incoming Ethernet traffic on Linux hosts at the earliest po
 Choose optional features in [`src/common/config.h`](./src/common/config.h) before compilation; runtime settings live in `/etc/xdpfw/xdpfw.conf`.
 
 * **XDP Multi-Stage Pipeline (Stage 0–7)** — Filters ARP/NDP, bogons, LAND attacks, IP fragments, active bans, junk/amplification ports, malformed TCP SYNs, UDP 443 QUIC headers, and UDP 51820 WireGuard headers before rule evaluation.
-* **Outbound Bypass & 5-Tuple Allow Cache** — Identifies TCP/UDP replies using local sockets and peer state before inbound policy. Caches eligible inbound flows without conntrack.
+* **Port-Range-Free Outbound Bypass & Dynamic Allow Cache** — Identifies active TCP (`sock_ops`) and connected/unconnected UDP (cgroup socket-identity hooks, covering QUIC/DNS/NTP/WG) replies before inbound policy with zero conntrack or fixed ephemeral port ranges, preserves peer state across restarts via systemd `FDSTORE`, and caches eligible inbound flows with dynamic `map_cache_caps` auto-synced to active rate-limited DROP rules.
 * **Automatic Abuse & Port-Scan Defenses** — Combines `PORT_SCAN` (cross-protocol TCP/UDP) and hot-reloadable `abuse_profile` (`relaxed` / `balanced` / `strict`) with `sock_ops` half-SYN refund, empty or short-reply close scoring, and outbound shield warm-up.
 * **Dynamic Rules & Static CIDR Denies** — First-match-wins IPv4/IPv6 rules with per-IP and per-flow PPS/BPS limits, atomic rule bank switching, and optional Stage 2 IPv4/IPv6 CIDR tries (`ENABLE_IP_RANGE_DROP`).
-* **Observability & Live CLI** — Real-time `[STATS]` with per-rule inline breakdown and RX pass/drop bytes, 256 KiB ring-buffer event logging, persistent ban snapshots (`preserve_blocks`), and pinned-map CLI tools (`xdpfw-add`, `xdpfw-del`).
+* **Observability & Live CLI** — Real-time `[STATS]` with per-rule inline breakdown and RX pass/drop bytes, 256 KiB ring-buffer event logging, persistent ban snapshots (`preserve_blocks`), pinned-map CLI tools (`xdpfw-add`, `xdpfw-del`), and companion diagnostics (`xdpfw-trace`, `xdpfw-cpu`, `xdpfw-report`, `xdpfw-recovery`).
 
 ## Defense Coverage Matrix
 
@@ -44,7 +44,7 @@ The table below summarizes the default checks; actual scoring and bans depend on
 | **TCP SYN+ACK Reflection & SYN Floods** | Reflected SYN+ACK, bad AccECN, SYN floods | **Fast Path A + Stages 5/7** — Rejects SYN+ACKs that fail outbound verification, with global 1.5k PPS (independent of QUIC/WG's 500 PPS) + per-IP 15/40/200 PPS + SYN cookie awareness |
 | **UDP Amplification & Junk / Protocol Probes** | DNS/NTP/SSDP/Memcached amp, UDP 443/51820 probes | **Stage 6** — `UDP_AMP_*`, `UDP_JUNK_PORTS`, QUIC v1/v2 (443) & WireGuard (51820) screens (`+3` abuse on invalid) |
 | **Cross-Protocol Port Scans** | Slow/mixed TCP + UDP port scanning | **Stage 7** — Default `PORT_SCAN` requests a ban at three eligible strikes in 600 s; TCP and UDP share the last two credited destination ports |
-| **Post-Connect Bandwidth / PPS Floods** | Established flow or single-IP flood | **Fast Path → Stage 7** — Exceeding `ALLOW_CACHE_MAX_*` evicts cache and forces a rule rescan, dropping when a rule or guard matches |
+| **Post-Connect Bandwidth / PPS Floods** | Established flow or single-IP flood | **Fast Path → Stage 7** — Reaching dynamic `map_cache_caps` (auto-derived from active rate-limited DROP rules) or exceeding `ALLOW_CACHE_MAX_*` evicts the 5-tuple and forces a rule rescan, dropping when a rule or guard matches |
 | **Bad SNI / IP-Direct HTTPS / WAF Rejections** | Cert scanners, NGINX `return 444`, TLS Alert | **`sock_ops`** — Uses `acked <= 16 B` as a scoring signal (cannot identify SNI or WAF verdicts directly) |
 | **L7 Brute-Force / Slow App Abuse** | SSH password brute-force, HTTP 404 scans, Slowloris | **L7 boundary** — Detect via application logs and external tools such as `Fail2Ban` or `CrowdSec`, which can invoke `xdpfw-add -m 2` to ban a source |
 

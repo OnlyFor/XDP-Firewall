@@ -2,7 +2,7 @@
 
 > [English](./README.md) | **简体中文**
 
-XDP Firewall 在 Linux 宿主机的网络协议栈最早入口（XDP 驱动层）对入站以太网流量进行过滤。它结合了无状态报头/协议前置过滤、本机内核 socket 查询、`BPF_PROG_TYPE_SOCK_OPS` 握手与断连信号、速率计数器、临时五元组放行缓存以及自动/手动源 IP 封禁。
+XDP Firewall 在 Linux 宿主机的网络协议栈最早入口（XDP 驱动层）对入站以太网流量进行过滤。它结合了无状态报头/协议前置过滤、本机内核 socket 查询、`BPF_PROG_TYPE_SOCK_OPS` 握手与断连信号、cgroup v2 UDP 套接字身份追踪、动态限速感知五元组放行缓存以及自动/手动源 IP 封禁——无需 conntrack，也不依赖固定出站临时端口段。
 
 ![Demo Run](./images/run.gif)
 
@@ -24,10 +24,10 @@ XDP Firewall 在 Linux 宿主机的网络协议栈最早入口（XDP 驱动层�
 编译前可在 [`src/common/config.h`](./src/common/config.h) 中裁剪功能开关；运行期策略在 `/etc/xdpfw/xdpfw.conf` 中配置。
 
 * **XDP 多阶段流水线（Stage 0–7）** — 在规则匹配前完成 ARP/NDP、bogon、LAND 攻击、IP 分片、封禁表、垃圾/反射端口、畸形 TCP SYN、UDP 443 QUIC 与 UDP 51820 WireGuard 首部粗筛。
-* **出站旁路与五元组放行缓存** — 结合本机 socket 和对端记录，在入站策略前识别 TCP/UDP 回包，并缓存符合条件的入站流，无需 conntrack。
+* **无端口段出站旁路与动态五元组缓存** — 在入站策略前通过 `sock_ops`（TCP）与 cgroup 套接字身份钩子（已连接/未连接 UDP，完整覆盖 QUIC/DNS/NTP/WG）识别本机出站回包，彻底摆脱 conntrack 与固定临时端口段限制；支持 systemd `FDSTORE` 跨重启平滑恢复对端状态，并通过随生效限速 DROP 规则自动派生的动态 `map_cache_caps` 防止放行缓存架空限速规则。
 * **自动异常积分与端口扫描防护** — 结合跨协议 `PORT_SCAN`（TCP/UDP 共享）、支持热重载的 `abuse_profile`（`relaxed` / `balanced` / `strict`）以及 `sock_ops` 半连接退分、空连或短回复断连计分与主动出站护盾预热。
 * **动态规则与静态 CIDR 拦截** — 支持 IPv4/IPv6 首条命中即停规则、单 IP 与单流 PPS/BPS 限速、规则表双缓冲原子切换，以及可选 Stage 2 静态 IPv4/IPv6 CIDR 拦截树（`ENABLE_IP_RANGE_DROP`）。
-* **可观测性与在线管理工具** — 实时 `[STATS]`（含单规则内联命中明细与 RX 放行/丢弃字节数）、256 KiB ringbuf 事件日志、跨重启封禁快照（`preserve_blocks`）及 pinned-map CLI（`xdpfw-add`、`xdpfw-del`）。
+* **可观测性与在线管理工具** — 实时 `[STATS]`（含单规则内联命中明细与 RX 放行/丢弃字节数）、256 KiB ringbuf 事件日志、跨重启封禁快照（`preserve_blocks`）、pinned-map CLI（`xdpfw-add`、`xdpfw-del`）及配套观测分析工具（`xdpfw-trace`、`xdpfw-cpu`、`xdpfw-report`、`xdpfw-recovery`）。
 
 ## 防御能力盘点表
 
@@ -44,7 +44,7 @@ XDP Firewall 在 Linux 宿主机的网络协议栈最早入口（XDP 驱动层�
 | **SYN+ACK 反射与 SYN 洪水** | 反射 SYN+ACK、异常 AccECN、SYN Flood | **快路径 A + Stage 5/7** — 拦截未通过出站校验的 SYN+ACK，全局 1.5k PPS（与 QUIC/WG 500 PPS 隔离）+ 单 IP 15/40/200 PPS + SYN Cookie 感知 |
 | **UDP 反射放大与协议端口探测** | DNS/NTP/SSDP/Memcached 放大、UDP 443/51820 探测 | **Stage 6** — `UDP_AMP_*`、`UDP_JUNK_PORTS`、QUIC v1/v2（443）与 WireGuard（51820）粗筛（非法记 `+3` 分） |
 | **跨协议慢速/混合端口扫描** | 跨 TCP/UDP 慢速/混合扫多个端口 | **Stage 7** — 默认 `PORT_SCAN` 在 600 秒内累计三次有效计分时请求封禁，TCP 与 UDP 共用最近两个已计分目的端口记录 |
-| **建连后带宽 / 包速率洪水** | 已建连发垃圾流打满网卡 | **Fast Path → Stage 7** — 超过 `ALLOW_CACHE_MAX_*` 会踢出缓存并重扫规则，命中丢弃规则或其他守卫时拦截 |
+| **建连后带宽 / 包速率洪水** | 已建连发垃圾流打满网卡 | **Fast Path → Stage 7** — 达到动态 `map_cache_caps`（随生效限速 DROP 规则自动派生）或超过 `ALLOW_CACHE_MAX_*` 会踢出五元组缓存并重扫规则，命中丢弃规则或其他守卫时拦截 |
 | **非法 SNI / IP 直连 HTTPS / WAF 拒连** | 扫证书、NGINX `return 444`、TLS Alert 拒握 | **`sock_ops`** — 将 `acked <= 16 B` 作为计分信号（本身无法识别 SNI 或 WAF 的具体应用判决） |
 | **L7 密码爆破 / 慢速应用层滥用** | SSH 爆破、HTTP 404 扫目录、Slowloris | **L7 边界** — 需结合应用日志与 `Fail2Ban`/`CrowdSec` 等外部工具识别，可调用 `xdpfw-add -m 2` 下沉封禁 |
 
