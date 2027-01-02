@@ -1577,7 +1577,7 @@ int audit_filter_families(const config__t *cfg, u8 *live)
     u8 *reachable = live ? live : scratch;
     int live_rules = 0;
 #ifdef ENABLE_ALLOW_CACHE
-    u8 seen_rate_drop = 0, cached = 0;
+    u8 seen_rate_drop = 0;
     int cached_allow_first = 0;
     int cached_allow_count = 0;
 #endif
@@ -1635,7 +1635,6 @@ int audit_filter_families(const config__t *cfg, u8 *live)
         if (cacheable)
         {
             u8 exempt = zero ? 0 : trusted;
-            cached |= transport_mask(f, families);
             if (transport_mask(f, families & ~exempt) & ~seen_rate_drop)
             {
                 if (!cached_allow_first) cached_allow_first = i + 1;
@@ -1691,8 +1690,7 @@ int audit_filter_families(const config__t *cfg, u8 *live)
         }
 #endif
 #if defined(ENABLE_ALLOW_CACHE) && (defined(ENABLE_QUIC_PREFILTER) || defined(ENABLE_WG_PREFILTER))
-        if (!pub_udp_cache_port && f->udp.enabled == 1 && !f->ip.src_ip && !f->ip.src_ip6 &&
-            f->allow_time > 0)
+        if (!pub_udp_cache_port && f->udp.enabled == 1 && (families & ~sources) && cacheable)
         {
             port_range_t udst = candidate_ports(f->udp.dport);
             if (udst.success)
@@ -1726,18 +1724,6 @@ int audit_filter_families(const config__t *cfg, u8 *live)
                    "all traffic passing prefilters will default to PASS.");
     }
 #ifdef ENABLE_ALLOW_CACHE
-    // A cache hit skips the entire scan, including DROP rules before the ALLOW.
-    for (int i = 0; cached && i < limit; i++)
-    {
-        const filter_rule_cfg_t *f = &cfg->filters[i];
-        if (!f->set || !f->enabled || f->action != 0 || !filter_has_rate_cond(f) ||
-            !(cached & transport_mask(f, reachable[i])) || rule_exceeds_cache_limits(f)) continue;
-        audit_warn(&warnings, "Filter #%d rate DROP may be skipped on cache hits if it overlaps a cached ALLOW. "
-                "Keep source exemptions first. For other traffic, put DROP before ALLOW and lower the relevant "
-                "nonzero cache limit or disable caching on that ALLOW. Cache limits (0 = off): flow_pps=%lld flow_bps=%lld ip_pps=%lld ip_bps=%lld.",
-                i + 1, (long long)ALLOW_CACHE_MAX_FLOW_PPS, (long long)ALLOW_CACHE_MAX_FLOW_BPS,
-                (long long)ALLOW_CACHE_MAX_IP_PPS, (long long)ALLOW_CACHE_MAX_IP_BPS);
-    }
     if (cached_allow_count == 1)
     {
         audit_info("Filter #%d (allow_time > 0) has no preceding rate-limit DROP for at least one protocol/address family. "

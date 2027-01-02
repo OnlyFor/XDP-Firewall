@@ -120,6 +120,12 @@ check_rules() {
     echo "interface=(\"lo\"); $1" >"$work/config"
     "$loader" -a -c "$work/config" >"$work/log" 2>&1 || { cat "$work/log" >&2; exit 1; }
 }
+check_rules 'filters=({action=0;udp_enabled=true;ip_pps=100;},
+    {action=1;src_ip="0.0.0.0/0";udp_enabled=true;udp_dport=443;allow_time=30;});'
+grep -Fq "public UDP port 443" "$work/log"
+check_absent "rate DROP may be skipped"
+check_rules 'filters=({action=1;src_ip="192.0.2.1";udp_enabled=true;udp_dport=443;allow_time=30;});'
+check_absent "public UDP port 443"
 check_rules 'ip_drop_ranges=("2001:db8::/64"); filters=(
     {action=1;src_ip="192.0.2.10";src_ip6="2001:db8::10";icmp_enabled=true;icmp_type=8;},
     {action=1;icmp_enabled=true;icmp_type=8;});'
