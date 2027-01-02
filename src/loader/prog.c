@@ -1047,7 +1047,35 @@ static int detach_udp(struct udp_links *udp, int detached)
     return failed;
 }
 
-static int attach_udp(config__t *cfg, struct xdp_program *prog, struct bpf_object *hooks, u32 id, struct udp_links *udp)
+static int has_udp_peers(struct xdp_program *prog)
+{
+    int fd = get_map_fd(prog, "map_outbound_udp_peer");
+    outbound_udp_key_t key;
+    return fd >= 0 && bpf_map_get_next_key(fd, NULL, &key) == 0;
+}
+
+static int arm_udp_gate(config__t *cfg, struct xdp_program *prog, struct udp_links *udp)
+{
+    const char *step = "map_udp_egress_active";
+    u32 active = 1;
+#ifdef ENABLE_UDP_SOCKET_ID
+    // Round up so a grant expired before hook activation cannot be revived.
+    struct timespec ts;
+    active = clock_gettime(CLOCK_MONOTONIC_COARSE, &ts) ? UINT32_MAX : (u32)ts.tv_sec + 1;
+#endif
+    int gate = enable_hook_gate(get_map_fd(prog, step), &active);
+    if (gate >= 0)
+    {
+        udp->gate = gate;
+        log_msg(cfg, 1, 0, "Attached and pinned %d UDP hook(s) to /sys/fs/cgroup.", UDP_HOOK_COUNT);
+        return 0;
+    }
+    log_msg(cfg, 0, 1, "[WARNING] Cannot enable %s (%s); UDP peer bypass disabled.", step, strerror(-gate));
+    return detach_udp(udp, 1);
+}
+
+static int attach_udp(config__t *cfg, struct xdp_program *prog, struct bpf_object *hooks, u32 id,
+                      struct udp_links *udp, int arm_now)
 {
     int fd = open("/sys/fs/cgroup", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     int err = fd < 0 ? -errno : 0;
@@ -1068,24 +1096,7 @@ static int attach_udp(config__t *cfg, struct xdp_program *prog, struct bpf_objec
     }
     if (fd >= 0) close(fd);
     if (!err)
-    {
-        // Enroll sockets only after the entire hook set is pinned.
-        step = "map_udp_egress_active";
-        u32 active = 1;
-#ifdef ENABLE_UDP_SOCKET_ID
-        // Round up so a grant expired before hook activation cannot be revived.
-        struct timespec ts;
-        active = clock_gettime(CLOCK_MONOTONIC_COARSE, &ts) ? UINT32_MAX : (u32)ts.tv_sec + 1;
-#endif
-        int gate = enable_hook_gate(get_map_fd(prog, step), &active);
-        if (gate >= 0)
-        {
-            udp->gate = gate;
-            log_msg(cfg, 1, 0, "Attached and pinned %d UDP hook(s) to /sys/fs/cgroup.", UDP_HOOK_COUNT);
-            return 0;
-        }
-        err = gate;
-    }
+        return arm_now ? arm_udp_gate(cfg, prog, udp) : 0;
     log_msg(cfg, 0, 1, "[WARNING] Cannot enable %s (%s); UDP peer bypass disabled.", step, strerror(-err));
     return detach_udp(udp, 1);
 }
@@ -1677,8 +1688,14 @@ int main(int argc, char *argv[])
 
 #if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
     struct udp_links udp = {.gate = -1};
+    // On cold start (no restored UDP peers), defer arming the UDP gate until after
+    // XDP attaches so in-flight replies cannot poison map_udp_passive before XDP runs.
+    int udp_arm_after_xdp = 0;
     if (!init_err && udp_tx_cg2_ok)
-        init_err = attach_udp(&cfg, prog, hooks, map_id(maps.stats), &udp);
+    {
+        udp_arm_after_xdp = !has_udp_peers(prog);
+        init_err = attach_udp(&cfg, prog, hooks, map_id(maps.stats), &udp, !udp_arm_after_xdp);
+    }
 #endif
 
 #ifdef ENABLE_SOCKOPS
@@ -1702,6 +1719,10 @@ int main(int argc, char *argv[])
         free_cfg(&cfg);
         return attach_rc == EX_TEMPFAIL ? EX_TEMPFAIL : EXIT_FAILURE;
     }
+#if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
+    if (udp_arm_after_xdp && udp.link[0])
+        (void)arm_udp_gate(&cfg, prog, &udp);
+#endif
     init_err = record_service(obj, maps.stats, if_idx);
 
     // Retrieve BPF maps.

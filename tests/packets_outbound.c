@@ -229,8 +229,8 @@ static void register_tx_peer(const void *ip, const struct udphdr *udp, int v6)
 #ifdef ENABLE_UDP_SOCKET_ID
     assert(xdpfw_udp_rx(&rx_skb) == 1 && !mock_rx_bits);
     assert(mock_peer.key.cookie == mock_cookie);
-    // During hook startup, RX must not poison a live peer's bit, and TX must not
-    // create new grants even for an inherited socket until the gate is armed.
+    // While the gate is disarmed (cold startup before XDP attach), both RX and TX
+    // stay dormant: in-flight replies cannot poison seen, and TX cannot create grants.
     u32 gate = mock_udp_egress_active;
     mock_udp_egress_active = 0;
     assert(xdpfw_udp_rx(&rx_skb) == 1 && !mock_rx_bits);
@@ -238,6 +238,9 @@ static void register_tx_peer(const void *ip, const struct udphdr *udp, int v6)
     assert(xdpfw_udp_tx(&skb) == 1 && !mock_peer.used);
     mock_peer.used = 1;
     mock_peer.val.expiry = mock_time_ns - 1;
+    assert(xdpfw_udp_rx(&rx_skb) == 1 && !mock_rx_bits);
+    assert(xdpfw_udp_tx(&skb) == 1 && mock_peer.val.expiry < mock_time_ns);
+    mock_udp_egress_active = gate;
     assert(xdpfw_udp_rx(&rx_skb) == 1 && mock_rx_bits);
     assert(xdpfw_udp_tx(&skb) == 1 && mock_peer.val.expiry < mock_time_ns);
     // Without retained storage, an idle grant live at activation

@@ -1036,6 +1036,9 @@ int xdpfw_udp_rx(struct __sk_buff *skb)
 {
     struct bpf_sock *sk = skb->sk;
     if (!sk || !(sk = bpf_sk_fullsock(sk)) || sk->protocol != IPPROTO_UDP) return 1;
+    // Stay dormant until the UDP hook set (and XDP on cold start) is armed.
+    u32 since = udp_egress_active();
+    if (!since) return 1;
     u64 *seen = bpf_sk_storage_get(&map_udp_passive, sk, NULL, 0);
     if (seen && *seen == ~0ULL) return 1;
 
@@ -1070,7 +1073,7 @@ int xdpfw_udp_rx(struct __sk_buff *skb)
         }
         // Recording a passive peer alone must not confer enrollment.
         u64 initial = bit;
-        if (!udp_cold_eligible(sk, &key, now, udp_egress_active())) initial |= UDP_RX_PENDING;
+        if (!udp_cold_eligible(sk, &key, now, since)) initial |= UDP_RX_PENDING;
         seen = bpf_sk_storage_get(&map_udp_passive, sk, &initial, BPF_SK_STORAGE_GET_F_CREATE);
         if (!seen) return 1;
     }
