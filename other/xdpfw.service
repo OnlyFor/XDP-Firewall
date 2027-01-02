@@ -11,8 +11,8 @@ StartLimitBurst=15
 [Service]
 
 Type=notify
-# Keep UDP ingress observing tracked sockets even during an explicit stop.
-FileDescriptorStoreMax=4
+# Retain peer maps and UDP socket history without keeping hooks attached.
+FileDescriptorStoreMax=3
 FileDescriptorStorePreserve=yes
 IPAccounting=yes
 OOMScoreAdjust=-500

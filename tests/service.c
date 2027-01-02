@@ -5,15 +5,21 @@ static char sockops_pin_path[PATH_MAX];
 #define SOCKOPS_LINK_PIN sockops_pin_path
 #include <loader/utils/service.c>
 
+#ifdef ENABLE_UDP_SOCKET_ID
+int bpf_object__find_map_fd_by_name(const struct bpf_object *obj, const char *key)
+{
+    const int *fds = (const int *)obj;
+    for (size_t i = 0; i < PEER_MAP_COUNT; i++)
+        if (!strcmp(key, peer_maps[i])) return fds[i];
+    return -1;
+}
+#endif
+
 static int retired_reads;
 static int detached, fail_info, pin_reads, fail_pin, fail_owner, owner_checks;
 static int sockops_link_fd = -1, sockops_prog_fd = -1, fail_sockops_pin, fail_link_info, fail_prog_info;
 static u32 sockops_prog_id = 77, sockops_map_id = 42;
 static const char *sockops_prog_name = "xdpfw_sockops";
-#ifdef ENABLE_UDP_SOCKET_ID
-static u64 observer_cg;
-static u32 observer_attach = BPF_CGROUP_INET_INGRESS;
-#endif
 
 int clear_orphan_block_owner(u32 id)
 {
@@ -38,11 +44,6 @@ int bpf_obj_get_info_by_fd(int fd, void *data, u32 *len)
         assert(*len == sizeof(*linfo));
         if (fail_link_info) return -1;
         linfo->prog_id = sockops_prog_id;
-#ifdef ENABLE_UDP_SOCKET_ID
-        linfo->type = BPF_LINK_TYPE_CGROUP;
-        linfo->cgroup.cgroup_id = observer_cg;
-        linfo->cgroup.attach_type = observer_attach;
-#endif
         return 0;
     }
     if (sockops_prog_fd >= 0 && fd == sockops_prog_fd)
@@ -55,14 +56,6 @@ int bpf_obj_get_info_by_fd(int fd, void *data, u32 *len)
         assert(pinfo->nr_map_ids >= 1);
         ids[0] = sockops_map_id;
         pinfo->nr_map_ids = 1;
-#ifdef ENABLE_UDP_SOCKET_ID
-        if (observer_cg)
-        {
-            pinfo->type = BPF_PROG_TYPE_CGROUP_SKB;
-            ids[1] = 43;
-            pinfo->nr_map_ids = 2;
-        }
-#endif
         return 0;
     }
     if (*len == sizeof(struct bpf_map_info))
@@ -240,28 +233,6 @@ int main(void)
     assert(unpin_owned_cgroup_link(sockops_pin_path, "xdpfw_sockops", ids, 1) == 0);
     sockops_pin_path[0] = '\0';
 
-#ifdef ENABLE_UDP_SOCKET_ID
-    // Reusing socket storage requires both maps and the original live ingress.
-    struct stat cg;
-    assert(!stat("/sys/fs/cgroup", &cg));
-    observer_cg = cg.st_ino;
-    sockops_link_fd = 100;
-    assert(observer_program(100, 42, 43) < 0); // wrong program
-    sockops_prog_name = "xdpfw_udp_rx";
-    assert(observer_program(100, 42, 44) < 0);
-    assert(observer_program(100, 44, 43) < 0);
-    int rx = observer_program(100, 42, 43);
-    assert(rx >= 0);
-    close(rx);
-    observer_attach = BPF_CGROUP_INET_EGRESS;
-    assert(observer_program(100, 42, 43) < 0);
-    observer_attach = BPF_CGROUP_INET_INGRESS;
-    observer_cg++;
-    assert(observer_program(100, 42, 43) < 0);
-    observer_cg = 0;
-    assert(observer_program(100, 42, 43) < 0);
-#endif
-
     const char *names = "socket:" PEER_STORE ":other:" PEER_STORE;
     int idx = 0;
     assert(next_peer_fd(&names, &idx, 4) == 4);
@@ -301,6 +272,22 @@ int main(void)
     assert(write(pair[1], "x", 1) == 1 && read(pair[0], nbuf, 1) == 1 && *nbuf == 'x');
     close(pair[0]);
     close(pair[1]);
+#ifdef ENABLE_UDP_SOCKET_ID
+    // Legacy two-FD units receive the peer pair first, then only the bitmap.
+    int maps[] = {srv, srv, srv};
+    store_service_peers((struct bpf_object *)maps);
+    assert(recv(srv, nbuf, sizeof(nbuf), 0) > 0 && !strncmp(nbuf, "FDSTOREREMOVE=1", 15));
+    for (int n = 2; n; n--)
+    {
+        msg.msg_controllen = sizeof(control);
+        assert(recvmsg(srv, &msg, 0) == sizeof(STORE_PEERS) - 1);
+        c = CMSG_FIRSTHDR(&msg);
+        assert(c && !(msg.msg_flags & MSG_CTRUNC) && c->cmsg_len == CMSG_LEN(n * sizeof(int)));
+        memcpy(pair, CMSG_DATA(c), n * sizeof(int));
+        for (int i = 0; i < n; i++) close(pair[i]);
+    }
+    assert(recv(srv, nbuf, sizeof(nbuf), 0) < 0 && errno == EAGAIN);
+#endif
     unsetenv("NOTIFY_SOCKET");
     close(srv);
     unlink(sock_path);

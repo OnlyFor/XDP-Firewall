@@ -43,8 +43,5 @@ int pin_maps_for_cli(config__t *cfg, struct bpf_object *obj);
 int unpin_maps(struct bpf_object *obj);
 int notify_service(const char *state);
 
-struct udp_observer { int link_fd, prog_fd; };
-
-// Reuse passive history only with its continuously attached observer.
-int restore_service_peers(struct xdp_program *prog, struct udp_observer *rx);
-void store_service_peers(struct bpf_object *obj, struct bpf_link *rx);
+int restore_service_peers(struct xdp_program *prog);
+void store_service_peers(struct bpf_object *obj);
