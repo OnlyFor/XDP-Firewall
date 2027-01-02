@@ -120,10 +120,10 @@ Before Stage 2, `xdp_prog_eval` packs the ports, protocol, port flag and lookup 
 | 49–50 | `sock_state` | Stage 7.5B reuses `0` unknown, `1` no socket, `2` UDP socket without grant, `3` TCP owner missing (requires inbound lookup) |
 | 51 | `L4_META_OVER_RATE` | Compile-time `ALLOW_CACHE_MAX_*` flow or IP soft limit exceeded (governs shield / SYN policy) |
 | 52 | `L4_META_IP_OVER_RATE` | Compile-time `ALLOW_CACHE_MAX_IP_*` limit exceeded (revokes inbound shield unless explicit source ALLOW) |
-| 53 | `L4_META_SKIP_CACHE` | Compile-time or dynamic `map_cache_caps` threshold reached (evicts and skips tuple caching) |
+| 53 | `L4_META_SKIP_CACHE` | Compile-time soft limit exceeded (`>`) or dynamic `map_cache_caps` threshold reached (`>=`) (evicts and skips tuple caching) |
 | 54–63 | — | Unused |
 
-| `cache_request` mode (bit 40) | Caller | Live current-generation tuple |
+| `cache_request` mode (starting at bit 40) | Caller | Live current-generation tuple |
 |---|---|---|
 | `ALLOW_CACHE_LOOKUP` | Fast Path C | UDP requires equal nonzero ID, mismatch retains tuple. TCP requires matching live inbound grant, mismatch deletes. |
 | `ALLOW_CACHE_OVER_RATE` | Fast Path C | Delete and miss |
@@ -225,12 +225,12 @@ For `bpf_for` + Shared with UDP identity, raw offsets and verifier depths differ
 
 | Loop & counter mode | `v3` `main_frame` | `v3` peak stack | `v4` `main_frame` | `v4` peak stack |
 |---|---:|---:|---:|---:|
-| `bpf_for` / Shared | 304 B | 416 B | 296 B | 416 B |
-| `bpf_for` / Per-CPU | 312 B | 432 B | 304 B | 416 B |
-| `bpf_loop` / Shared | 352 B | 448 B | 352 B | 448 B |
-| `bpf_loop` / Per-CPU | 360 B | 448 B | 352 B | 448 B |
+| `bpf_for` / Shared | 296 B | 416 B | 296 B | 416 B |
+| `bpf_for` / Per-CPU | 296 B | 416 B | 296 B | 416 B |
+| `bpf_loop` / Shared | 320 B | 432 B | 320 B | 432 B |
+| `bpf_loop` / Per-CPU | 328 B | 448 B | 320 B | 432 B |
 
-Both UDP modes gave the same XDP depths. With `bpf_loop` + Per-CPU, both v3 and v4 leave 64 B of headroom.
+Both UDP modes gave the same XDP depths. With `bpf_loop` + Per-CPU, `v3` leaves 64 B and `v4` leaves 80 B of headroom.
 
 When adding new data-plane code, avoid adding large stack locals to `xdp_prog_main` or nesting new `__noinline` calls under `block_src6_with_log`, and always re-verify with `sudo make check-verifier` on the target kernel.
 
@@ -238,7 +238,7 @@ When adding new data-plane code, avoid adding large stack locals to `xdp_prog_ma
 
 Userspace parses configuration and prepares policy tables. BPF parses packets, reads policy and updates runtime state.
 
-* **Kernel BPF (`src/xdp/`)**: Packet bounds checks, stateless L2–L4 prefilters, kernel socket lookups, lock-free reads of `BPF_F_RDONLY_PROG` policy maps (`map_filters`, `map_policy`, `map_trusted_ip*`, `map_range_drop*`, `map_abuse_cfg2`, `map_sockops_active`, `map_udp_egress_active`, `map_service_ports`, `map_arp_enabled`, `map_ndp_enabled`, `map_my_ip*`, `.rodata.cfg`), per-CPU stats, atomic 1-second rate windows, and slow-path auto-ban / cache / ringbuf writes.
+* **Kernel BPF (`src/xdp/`)**: Packet bounds checks, stateless L2–L4 prefilters, kernel socket lookups, lock-free reads of `BPF_F_RDONLY_PROG` policy maps (`map_filters`, `map_policy`, `map_cache_caps`, `map_trusted_ip*`, `map_range_drop*`, `map_abuse_cfg2`, `map_sockops_active`, `map_udp_egress_active`, `map_service_ports`, `map_arp_enabled`, `map_ndp_enabled`, `map_my_ip*`, `.rodata.cfg`), per-CPU stats, atomic 1-second rate windows, and slow-path auto-ban / cache / ringbuf writes.
 * **Userspace loader & CLIs (`src/loader/`, `src/rule_add/`, `src/rule_del/`)**: `libconfig` parsing & atomic config saves, 4-level auditing (`audit.c`), cgroup probes, FDSTORE and `SOCK_DIAG` peer recovery, dead-rule pruning, offline dual-bank filter compilation & atomic generation flip, `map_trusted_ip*` / `map_range_drop*` / `map_my_ip*` reconciliation, adaptive ban GC + automatic IPv4 `/24` & IPv6 `/64` escalation (`apply_auto_subnet_bans` / `stage_range` / `commit_ranges` / `remove_covered_block`), and sparse-projected persistent ban/range snapshots.
 
 ## Complete data-plane reverse index (`src/xdp/` & `src/common/`)

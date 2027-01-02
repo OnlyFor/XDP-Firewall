@@ -120,7 +120,7 @@ Stage 2 前，`xdp_prog_eval` 将端口、协议、端口标志与查询结果�
 | 49–50 | `sock_state` | Stage 7.5B 复用查询结果，`0` 未知、`1` 无 socket、`2` UDP 有 socket 但缺授权、`3` TCP 缺主动记录（仍需入站查询） |
 | 51 | `L4_META_OVER_RATE` | 超过编译期 `ALLOW_CACHE_MAX_*` 单流或单 IP 软上限（控制护盾与 SYN 策略） |
 | 52 | `L4_META_IP_OVER_RATE` | 超过编译期 `ALLOW_CACHE_MAX_IP_*` 单 IP 软上限（非显式源 ALLOW 时撤销入站护盾） |
-| 53 | `L4_META_SKIP_CACHE` | 达到编译期上限或动态 `map_cache_caps` 阈值（逐出并跳过五元组缓存） |
+| 53 | `L4_META_SKIP_CACHE` | 超过编译期软上限（`>`）或达到动态 `map_cache_caps` 阈值（`>=`）（逐出并跳过五元组缓存） |
 | 54–63 | — | 当前未使用 |
 
 | `cache_request` 模式（位 40 起） | 调用方 | 当前代有效元组 |
@@ -225,12 +225,12 @@ Stage 2 前，`xdp_prog_eval` 将端口、协议、端口标志与查询结果�
 
 | 循环与计数模式 | `v3` 主帧 | `v3` 最大栈 | `v4` 主帧 | `v4` 最大栈 |
 |---|---:|---:|---:|---:|
-| `bpf_for` / Shared | 304 B | 416 B | 296 B | 416 B |
-| `bpf_for` / Per-CPU | 312 B | 432 B | 304 B | 416 B |
-| `bpf_loop` / Shared | 352 B | 448 B | 352 B | 448 B |
-| `bpf_loop` / Per-CPU | 360 B | 448 B | 352 B | 448 B |
+| `bpf_for` / Shared | 296 B | 416 B | 296 B | 416 B |
+| `bpf_for` / Per-CPU | 296 B | 416 B | 296 B | 416 B |
+| `bpf_loop` / Shared | 320 B | 432 B | 320 B | 432 B |
+| `bpf_loop` / Per-CPU | 328 B | 448 B | 320 B | 432 B |
 
-两种 UDP 模式下 XDP 栈深一致。`bpf_loop` + Per-CPU 组合在 v3 和 v4 上均剩余 64 B。
+两种 UDP 模式下 XDP 栈深一致。`bpf_loop` + Per-CPU 组合在 v3 上剩余 64 B、在 v4 上剩余 80 B。
 
 后续新增或修改数据面代码时，避免在 `xdp_prog_main` 新增较大的栈局部变量，也不要在 `block_src6_with_log` 下再嵌套新的 `__noinline` 子程序；凡涉及栈布局变动，均应在目标内核运行 `sudo make check-verifier` 验证。
 
@@ -238,7 +238,7 @@ Stage 2 前，`xdp_prog_eval` 将端口、协议、端口标志与查询结果�
 
 用户态解析配置并准备策略表。BPF 解析报文、读取策略并更新运行状态。
 
-* **内核态 BPF（`src/xdp/`）**：报文边界校验、无状态 L2–L4 前置过滤、内核 socket 查询、无锁读取 `BPF_F_RDONLY_PROG` 策略表（`map_filters`、`map_policy`、`map_trusted_ip*`、`map_range_drop*`、`map_abuse_cfg2`、`map_sockops_active`、`map_udp_egress_active`、`map_service_ports`、`map_arp_enabled`、`map_ndp_enabled`、`map_my_ip*`、`.rodata.cfg`）、Per-CPU 统计、原子 1 秒限速窗口，以及慢路径上的自动封禁/缓存/ringbuf 写入。
+* **内核态 BPF（`src/xdp/`）**：报文边界校验、无状态 L2–L4 前置过滤、内核 socket 查询、无锁读取 `BPF_F_RDONLY_PROG` 策略表（`map_filters`、`map_policy`、`map_cache_caps`、`map_trusted_ip*`、`map_range_drop*`、`map_abuse_cfg2`、`map_sockops_active`、`map_udp_egress_active`、`map_service_ports`、`map_arp_enabled`、`map_ndp_enabled`、`map_my_ip*`、`.rodata.cfg`）、Per-CPU 统计、原子 1 秒限速窗口，以及慢路径上的自动封禁/缓存/ringbuf 写入。
 * **用户态 Loader 与 CLI（`src/loader/`、`src/rule_add/`、`src/rule_del/`）**：`libconfig` 解析与原子写盘、4 级配置审计（`audit.c`）、cgroup 探测、FDSTORE 与 `SOCK_DIAG` 对端恢复、死规则剪枝、离线双 bank 编译与原子翻代、`map_trusted_ip*` / `map_range_drop*` / `map_my_ip*` 差异同步、自适应封禁 GC 与 IPv4 `/24` / IPv6 `/64` 自动网段升级（`apply_auto_subnet_bans` / `stage_range` / `commit_ranges` / `remove_covered_block`），以及稀疏投影封禁/网段持久化快照。
 
 ## 数据面全量反向索引（`src/xdp/` 与 `src/common/`）

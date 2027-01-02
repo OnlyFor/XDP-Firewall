@@ -354,27 +354,29 @@ UDP 头长度允许小于 IPv4/IPv6 四层长度；反射放大源端口检查�
 
 [prog.c](../../src/xdp/prog.c) · [rl.c](../../src/xdp/utils/rl.c) · [inbound.h](../../src/xdp/utils/inbound.h) · [rate_limits.h](../../src/common/rate_limits.h)
 
-流速率表以「源 IP + 源/目的端口 + 协议」为键，元组缓存表额外包含目的 IP。双 bank `map_cache_caps`（随 `map_policy` 切换，按 TCP/UDP 分别结合 `ALLOW_CACHE_MAX_* + 1` 与生效 DROP 规则最低速率阈值）命中时置 `allow_over_rate = 1` 仅驱逐五元组回退 Stage 7；仅超过编译期 `ALLOW_CACHE_MAX_IP_*` 安全上限时才置 `allow_ip_over_rate = 1` 吊销入站 IP 护盾（共享模式下读取 IP 统计时会顺带取出 `udp_id`）。缓存查询仅命中或删除当前代次且未过期的条目（过期或旧代次条目仅未命中而不在此删除）：超限模式直接删除条目，UDP ID 不符只返回未命中，TCP 授权不符则顺手删除；握手包跳过查询，且命中缓存不会延长元组有效期。到达 Fast Path C 的 ICMP 报文虽会以双端口为零参与单源和单流计数，但不会命中元组缓存。
+流速率表以「源 IP + 源/目的端口 + 协议」为键，元组缓存表额外包含目的 IP。限速与逐出标志统一打包在 `l4_meta` 的位 51–53 中，避免在 Stage 7 额外占用栈槽：超过编译期单流软上限（`ALLOW_CACHE_MAX_FLOW_*`，严格 `>`）置位 51、53（`L4_META_OVER_RATE | L4_META_SKIP_CACHE`）；超过编译期单 IP 上限（`ALLOW_CACHE_MAX_IP_*`，严格 `>`）置位 51、52、53（额外置 `L4_META_IP_OVER_RATE` 以吊销入站 IP 护盾）；达到双 bank `map_cache_caps`（随 `map_policy` 切换，按 TCP/UDP 区分，含等号 `>=`）的动态阈值时仅置位 53（`L4_META_SKIP_CACHE`），只驱逐并跳过五元组缓存，不影响护盾或 SYN 策略（共享模式下读取 IP 统计时会顺带取出 `udp_id`）。缓存查询仅命中或删除当前代次且未过期的条目（过期或旧代次条目仅未命中而不在此删除）：超限模式直接删除条目，UDP ID 不符只返回未命中，TCP 授权不符则顺手删除；握手包跳过查询，且命中缓存不会延长元组有效期。到达 Fast Path C 的 ICMP 报文虽会以双端口为零参与单源和单流计数，但不会命中元组缓存。
 
 ```text
 [Fast Path C]
 ├── ENABLE_ALLOW_CACHE || ENABLE_OUTBOUND_BYPASS → barrier_var(tcph/udph)
-├── l4_meta |= handshake_proto << 40 → barrier_var(l4_meta) → unpack
+├── l4_meta = stage7_l4_meta(l4_meta, handshake_proto) → barrier_var(l4_meta) → unpack
 ├── update map_ip_stats/map_ip6_stats + map_flow_stats/map_flow6_stats
 ├── generation = policy_generation()
 └── #ifdef ENABLE_ALLOW_CACHE
-      ├── if (cache_flow_over_limit(flow_pps, flow_bps)) ──► allow_over_rate = 1
-      ├── if (cache_ip_over_limit(ip_pps, ip_bps))       ──► allow_over_rate = 1; allow_ip_over_rate = 1
-      ├── skip_cache = allow_over_rate
-      ├── if (has_l4_ports && !handshake_proto && !skip_cache)
+      ├── if (cache_ip_over_limit(ip_pps, ip_bps))          ──► cache_flags = 位 51、52、53
+      ├── else if (cache_flow_over_limit(flow_pps, flow_bps)) ──► cache_flags = 位 51、53
+      ├── if (has_l4_ports && !handshake_proto && !(cache_flags & 位 53))
       │     └── caps = lookup map_cache_caps[(TCP ? 2 : 0) | (generation & 1)]
-      │           └── if (rl_reaches(flow/ip, caps)) ──► skip_cache = 1
-      ├── (#ifdef ENABLE_PERCPU_LRU) if (UDP && !handshake_proto && !skip_cache) ──► lookup map_udp_id[6] for shared udp_id
-      └── if (has_l4_ports && !handshake_proto && (protocol!=UDP || udp_id || skip_cache))
-            ├── mode = skip_cache ? ALLOW_CACHE_OVER_RATE : ALLOW_CACHE_LOOKUP
-            ├── cache_hit = allow_cache_check4/6(..., generation)
-            │     └── expiry + generation + (UDP ID / TCP inbound grant ID)
-            └── if (cache_hit && generation == policy_generation()) ──► XDP_PASS [ALLOW_CACHE]
+      │           └── if (rl_reaches(flow/ip, caps)) ──► cache_flags |= 位 53
+      ├── l4_meta |= cache_flags
+      ├── (#ifdef ENABLE_PERCPU_LRU) if (UDP && !handshake_proto && !(cache_flags & 位 53)) ──► lookup map_udp_id[6] 取共享 udp_id
+      └── if (has_l4_ports && !handshake_proto && (protocol!=UDP || udp_id || (cache_flags & 位 53)))
+            ├── mode = (cache_flags & 位 53) ? ALLOW_CACHE_OVER_RATE : ALLOW_CACHE_LOOKUP
+            ├── cache_hit = allow_cache_check4/6(..., now, udp_id)
+            │     └── 内部读取 policy_generation()；校验有效期 + 代次 +（UDP ID / TCP 入站授权 ID）；命中返回 gen + 1
+            └── if (cache_hit)
+                  ├── if (cache_hit != generation + 1) ──► XDP_DROP [DROP_POLICY_SWITCH]
+                  └── else                             ──► XDP_PASS [ALLOW_CACHE]
 ```
 
 ## Stage 7.1 与 7.3 · 规则与护盾撤销
@@ -387,7 +389,7 @@ UDP 头长度允许小于 IPv4/IPv6 四层长度；反射放大源端口检查�
 
 ```text
 [Stage 7.1] rule loop in xdp_prog_eval ──► process_rule()
-├── generation = policy_generation(); rule.bank = (generation & 1) * MAX_FILTERS
+├── rule.bank = (generation & 1) * MAX_FILTERS   // 复用 Fast Path C 已保存的代次快照
 ├── (#ifdef USE_BPF_FOR) barrier_var(rule.bank) ──► bpf_for(0..MAX_FILTERS-1) → process_rule()
 ├── (#elif USE_NEW_LOOP) barrier_var(l4_meta) ──► bpf_loop(MAX_FILTERS, process_rule)
 │     └── 重载 iph/iph6/tcph ──► barrier_var(l4_meta) ──► 重提 src_port/dst_port/protocol/has_l4_ports
@@ -399,12 +401,12 @@ UDP 头长度允许小于 IPv4/IPv6 四层长度；反射放大源端口检查�
 
 ### Stage 7.3 · 显式源放行与护盾撤销
 
-普通路径在此保存 `RULE_IS_EXPLICIT_SRC_ALLOW(&rule)` 供 Stage 7.5 使用。若源地址超出 `allow_ip` 缓存速率上限且未命中显式源 ALLOW，Stage 7.3 仅撤销其入站护盾有效期（保留出站护盾）。
+普通路径在此保存 `RULE_IS_EXPLICIT_SRC_ALLOW(&rule)` 供 Stage 7.5 使用。若源地址超出编译期单 IP 缓存上限（`l4_meta` 位 52，`L4_META_IP_OVER_RATE`）且未命中显式源 ALLOW，Stage 7.3 仅撤销其入站护盾有效期（保留出站护盾）。
 
 ```text
 [Stage 7.3] source ALLOW / revocation
 ├── explicit_src_allow = RULE_IS_EXPLICIT_SRC_ALLOW(&rule)
-└── if (allow_ip_over_rate && !explicit_src_allow) ──► revoke_inbound_allow_shield()
+└── if ((l4_meta >> 52 & 1) && !explicit_src_allow) ──► revoke_inbound_allow_shield()
 ```
 
 ## Stage 7.4 · 规则丢弃

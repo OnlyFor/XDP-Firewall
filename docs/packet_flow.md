@@ -354,27 +354,29 @@ Checks here use the UDP payload length: QUIC long headers must expose at least t
 
 [prog.c](../src/xdp/prog.c) · [rl.c](../src/xdp/utils/rl.c) · [inbound.h](../src/xdp/utils/inbound.h) · [rate_limits.h](../src/common/rate_limits.h)
 
-Flow rates are keyed by source IP, both ports, and protocol, while cache keys also include destination IP. Dynamic eviction thresholds from dual-bank `map_cache_caps` (synced with `map_policy`, per TCP/UDP, combining `ALLOW_CACHE_MAX_* + 1` with the lowest active DROP rule rate) flag `allow_over_rate = 1` to evict the 5-tuple back to Stage 7, while only exceeding the compile-time `ALLOW_CACHE_MAX_IP_*` safety ceiling sets `allow_ip_over_rate = 1` to revoke the inbound IP shield (shared builds read `udp_id` alongside IP stats). Only live current-generation entries can hit or be evicted here (expired or stale-generation entries simply miss without deletion): over-limit mode deletes the entry, a UDP ID mismatch misses without deletion, and a TCP grant mismatch deletes the entry; handshakes skip lookup, and cache hits never extend tuple lifetime. ICMP packets reaching Fast Path C still contribute to source and flow rates (with both ports zero) but cannot hit the tuple cache.
+Flow rates are keyed by source IP, both ports, and protocol, while cache keys also include destination IP. Rate-limit and eviction state is packed into `l4_meta` bits 51–53 so no extra locals spill across Stage 7: exceeding the compile-time per-flow soft limit (`ALLOW_CACHE_MAX_FLOW_*`, strict `>`) sets bits 51 and 53 (`L4_META_OVER_RATE | L4_META_SKIP_CACHE`); exceeding the compile-time per-IP limit (`ALLOW_CACHE_MAX_IP_*`, strict `>`) sets bits 51, 52, and 53 (adding `L4_META_IP_OVER_RATE` to revoke the inbound IP shield); reaching the dynamic threshold from dual-bank `map_cache_caps` (synced with `map_policy`, per TCP/UDP, inclusive `>=`) sets only bit 53 (`L4_META_SKIP_CACHE`) to evict and skip tuple caching without touching shields or SYN policy (shared builds read `udp_id` alongside IP stats). Only live current-generation entries can hit or be evicted here (expired or stale-generation entries simply miss without deletion): over-limit mode deletes the entry, a UDP ID mismatch misses without deletion, and a TCP grant mismatch deletes the entry; handshakes skip lookup, and cache hits never extend tuple lifetime. ICMP packets reaching Fast Path C still contribute to source and flow rates (with both ports zero) but cannot hit the tuple cache.
 
 ```text
 [Fast Path C]
 ├── ENABLE_ALLOW_CACHE || ENABLE_OUTBOUND_BYPASS → barrier_var(tcph/udph)
-├── l4_meta |= handshake_proto << 40 → barrier_var(l4_meta) → unpack
+├── l4_meta = stage7_l4_meta(l4_meta, handshake_proto) → barrier_var(l4_meta) → unpack
 ├── update map_ip_stats/map_ip6_stats + map_flow_stats/map_flow6_stats
 ├── generation = policy_generation()
 └── #ifdef ENABLE_ALLOW_CACHE
-      ├── if (cache_flow_over_limit(flow_pps, flow_bps)) ──► allow_over_rate = 1
-      ├── if (cache_ip_over_limit(ip_pps, ip_bps))       ──► allow_over_rate = 1; allow_ip_over_rate = 1
-      ├── skip_cache = allow_over_rate
-      ├── if (has_l4_ports && !handshake_proto && !skip_cache)
+      ├── if (cache_ip_over_limit(ip_pps, ip_bps))          ──► cache_flags = bits 51, 52, 53
+      ├── else if (cache_flow_over_limit(flow_pps, flow_bps)) ──► cache_flags = bits 51, 53
+      ├── if (has_l4_ports && !handshake_proto && !(cache_flags & bit 53))
       │     └── caps = lookup map_cache_caps[(TCP ? 2 : 0) | (generation & 1)]
-      │           └── if (rl_reaches(flow/ip, caps)) ──► skip_cache = 1
-      ├── (#ifdef ENABLE_PERCPU_LRU) if (UDP && !handshake_proto && !skip_cache) ──► lookup map_udp_id[6] for shared udp_id
-      └── if (has_l4_ports && !handshake_proto && (protocol!=UDP || udp_id || skip_cache))
-            ├── mode = skip_cache ? ALLOW_CACHE_OVER_RATE : ALLOW_CACHE_LOOKUP
-            ├── cache_hit = allow_cache_check4/6(..., generation)
-            │     └── expiry + generation + (UDP ID / TCP inbound grant ID)
-            └── if (cache_hit && generation == policy_generation()) ──► XDP_PASS [ALLOW_CACHE]
+      │           └── if (rl_reaches(flow/ip, caps)) ──► cache_flags |= bit 53
+      ├── l4_meta |= cache_flags
+      ├── (#ifdef ENABLE_PERCPU_LRU) if (UDP && !handshake_proto && !(cache_flags & bit 53)) ──► lookup map_udp_id[6] for shared udp_id
+      └── if (has_l4_ports && !handshake_proto && (protocol!=UDP || udp_id || (cache_flags & bit 53)))
+            ├── mode = (cache_flags & bit 53) ? ALLOW_CACHE_OVER_RATE : ALLOW_CACHE_LOOKUP
+            ├── cache_hit = allow_cache_check4/6(..., now, udp_id)
+            │     └── reads policy_generation() internally; checks expiry + generation + (UDP ID / TCP inbound grant ID); returns gen + 1 on hit
+            └── if (cache_hit)
+                  ├── if (cache_hit != generation + 1) ──► XDP_DROP [DROP_POLICY_SWITCH]
+                  └── else                             ──► XDP_PASS [ALLOW_CACHE]
 ```
 
 ## Stage 7.1 & 7.3 · Rules and shield revocation
@@ -387,7 +389,7 @@ The loop stops at the first missing, unset, or matching slot (`matched_id` recor
 
 ```text
 [Stage 7.1] rule loop in xdp_prog_eval ──► process_rule()
-├── generation = policy_generation(); rule.bank = (generation & 1) * MAX_FILTERS
+├── rule.bank = (generation & 1) * MAX_FILTERS   // reuses Fast Path C generation snapshot
 ├── (#ifdef USE_BPF_FOR) barrier_var(rule.bank) ──► bpf_for(0..MAX_FILTERS-1) → process_rule()
 ├── (#elif USE_NEW_LOOP) barrier_var(l4_meta) ──► bpf_loop(MAX_FILTERS, process_rule)
 │     └── reload iph/iph6/tcph ──► barrier_var(l4_meta) ──► re-extract src_port/dst_port/protocol/has_l4_ports
@@ -399,12 +401,12 @@ The loop stops at the first missing, unset, or matching slot (`matched_id` recor
 
 ### Stage 7.3 · Source ALLOW and shield revocation
 
-On the ordinary path, `RULE_IS_EXPLICIT_SRC_ALLOW(&rule)` is saved for Stage 7.5. If the source exceeded `allow_ip` cache rate caps without matching an explicit source ALLOW, Stage 7.3 revokes only its inbound shield expiry (leaving outbound expiry intact).
+On the ordinary path, `RULE_IS_EXPLICIT_SRC_ALLOW(&rule)` is saved for Stage 7.5. If the source exceeded the compile-time per-IP cache ceiling (`l4_meta` bit 52, `L4_META_IP_OVER_RATE`) without matching an explicit source ALLOW, Stage 7.3 revokes only its inbound shield expiry (leaving outbound expiry intact).
 
 ```text
 [Stage 7.3] source ALLOW / revocation
 ├── explicit_src_allow = RULE_IS_EXPLICIT_SRC_ALLOW(&rule)
-└── if (allow_ip_over_rate && !explicit_src_allow) ──► revoke_inbound_allow_shield()
+└── if ((l4_meta >> 52 & 1) && !explicit_src_allow) ──► revoke_inbound_allow_shield()
 ```
 
 ## Stage 7.4 · Rule DROP
