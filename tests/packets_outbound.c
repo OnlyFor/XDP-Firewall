@@ -78,6 +78,17 @@ static void register_tx_peer(const void *ip, const struct udphdr *udp, int v6)
     assert(xdpfw_udp_tx(&skb) == 1 && !mock_peer.used);
     mock_udp_sk = NULL;
     assert(xdpfw_udp_tx(&skb) == 1 && mock_peer.used && mock_udp_sk == &sk);
+    // A legacy peer without socket storage received a request after expiry.
+    // Enrolling a second peer must not resurrect the first one.
+    mock_udp_sk = NULL;
+    mock_peer.val.expiry = mock_time_ns - 1;
+    assert(xdpfw_udp_rx(&rx_skb) == 1 && !mock_peer.val.expiry);
+    mock_peer.used = 0;
+    tx->dest ^= 1;
+    assert(xdpfw_udp_tx(&skb) == 1 && mock_peer.used);
+    tx->dest ^= 1;
+    mock_peer.used = 0;
+    assert(xdpfw_udp_tx(&skb) == 1 && !mock_peer.used);
     mock_time_ns = saved;
     mock_reset_udp_peers();
     mock_udp_sk = NULL;

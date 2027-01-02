@@ -1030,14 +1030,15 @@ int xdpfw_udp_rx(struct __sk_buff *skb)
         // An inbound request after expiry must not turn a server reply into
         // a new outbound grant on a socket predating this attachment.
         outbound_udp_val_t *old = bpf_map_lookup_elem(&map_outbound_udp_peer, &key);
+        u64 now = bpf_ktime_get_coarse_ns();
         if (old)
         {
             u64 expiry = *(volatile u64 *)&old->expiry;
-            if (expiry && expiry < bpf_ktime_get_coarse_ns())
-                __sync_val_compare_and_swap(&old->expiry, expiry, 0);
-            return 1;
+            if (expiry >= now) return 1;
+            if (expiry) __sync_val_compare_and_swap(&old->expiry, expiry, 0);
+            // Keep the RX bit even if another peer enrolls and the LRU evicts this key.
         }
-        seen = udp_cold_enroll(sk, &key, bpf_ktime_get_coarse_ns());
+        seen = udp_cold_enroll(sk, &key, now);
         if (!seen) return 1;
     }
     u64 bit = udp_rx_bit(&key);
