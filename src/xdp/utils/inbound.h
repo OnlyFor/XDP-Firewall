@@ -213,7 +213,8 @@ static __always_inline int tcp_grant_matches_gen(const allow_value_t *flow, cons
 
 // Both families use identical generation and source-grant checks. Only
 // the tuple layout and the map pair differ.
-static __always_inline int check_cached_tuple(void *flows, void *shields, const void *key,
+// Return generation + 1 on hit (including generation 0), zero on miss.
+static __always_inline u64 check_cached_tuple(void *flows, void *shields, const void *key,
                                               const void *ip, u8 protocol, u8 mode, u64 now, u64 udp_id)
 {
     allow_value_t *flow = bpf_map_lookup_elem(flows, key);
@@ -224,15 +225,15 @@ static __always_inline int check_cached_tuple(void *flows, void *shields, const 
     {
         // The UDP snapshot can predate a concurrent refill of this same tuple.
         if (protocol != IPPROTO_TCP)
-            return udp_id && flow->admission_id == udp_id;
+            return udp_id && flow->admission_id == udp_id ? (u64)gen + 1 : 0;
         shield_value_t *peer = bpf_map_lookup_elem(shields, ip);
-        if (tcp_grant_matches_gen(flow, peer, now, gen)) return 1;
+        if (tcp_grant_matches_gen(flow, peer, now, gen)) return (u64)gen + 1;
     }
     bpf_map_delete_elem(flows, key);
     return 0;
 }
 
-__noinline int allow_cache_check4(u32 src_ip, u32 dst_ip, u64 ports_proto, u64 now, u64 udp_id)
+__noinline u64 allow_cache_check4(u32 src_ip, u32 dst_ip, u64 ports_proto, u64 now, u64 udp_id)
 {
     u8 mode = ports_proto >> 40;
     allow_key4_t akey;
@@ -373,7 +374,7 @@ __noinline int allow_cache_insert4(u32 src_ip, u32 dst_ip, u64 ports_proto, u64 
 }
 
 #ifdef ENABLE_IPV6
-__noinline int allow_cache_check6(const u128 *src_ip6, const u128 *dst_ip6, u64 ports_proto, u64 now, u64 udp_id)
+__noinline u64 allow_cache_check6(const u128 *src_ip6, const u128 *dst_ip6, u64 ports_proto, u64 now, u64 udp_id)
 {
     if (!src_ip6 || !dst_ip6) return 0;
     u8 mode = ports_proto >> 40;

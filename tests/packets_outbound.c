@@ -1136,8 +1136,19 @@ static void test_outbound_bypass(void)
         mock_has_sock = 0;
         int prev_blocks = mock_block_updates;
         prev_logs = mock_log_submits;
+#ifdef ENABLE_ALLOW_CACHE
+        // An unrelated TCP rate rule must not cancel late-reply protection.
+        mock_cache_caps_enabled = 1;
+        mock_cache_caps[2 | (mock_generation & 1)].ip_pps = 1;
+        mock_use_ip_stats = 1;
+        mock_ip_stats = (cl_stats_t){0};
+#endif
         assert(run(ob_pkt, tcp4_len) == XDP_DROP);
         assert(mock_block_updates == prev_blocks);
+#ifdef ENABLE_ALLOW_CACHE
+        mock_cache_caps_enabled = mock_use_ip_stats = 0;
+        mock_cache_caps[2 | (mock_generation & 1)].ip_pps = 0;
+#endif
 #ifdef ENABLE_FILTER_LOGGING
         assert(mock_log_submits == prev_logs + 1);
         assert(mock_log_event.filter_id == 0);
@@ -1597,6 +1608,16 @@ static void test_udp_admission(void)
     memset(udp_sources, 0, sizeof(udp_sources));
     assert(run(eth, 64) == XDP_PASS && mock_filter_lookups > rules);
     assert(mock_allow[0].val.admission_id && mock_allow[0].val.admission_id != second);
+    // A concurrent refill in the next bank cannot use the old bank's caps.
+    switch_after_caps = mock_cache_caps_enabled = 1;
+    assert(run(eth, 64) == XDP_DROP && counters.last_reason == XDP_REASON_DROP_POLICY_SWITCH);
+    mock_time_ns += 2 * NANO_TO_SEC;
+    mock_cache_caps[mock_generation & 1].ip_pps = 2;
+    rules = mock_filter_lookups;
+    assert(run(eth, 64) == XDP_PASS && mock_filter_lookups == rules);
+    assert(run(eth, 64) == XDP_PASS && mock_filter_lookups > rules && !mock_allow[0].used);
+    mock_cache_caps[mock_generation & 1].ip_pps = 0;
+    mock_cache_caps_enabled = 0;
     mock_generation++;
     filter.action = 0;
     assert(run(eth, 64) == XDP_DROP);

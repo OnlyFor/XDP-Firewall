@@ -456,37 +456,25 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
 #endif
 #endif
 
+    // Use the same policy snapshot for the cap bank, cache verdict and rule scan.
+    u32 generation = policy_generation();
 #ifdef ENABLE_ALLOW_CACHE
-    cache_caps_t *caps = NULL;
-    if (has_l4_ports)
+    allow_ip_over_rate = cache_ip_over_limit(ip_pps, ip_bps);
+    allow_over_rate = allow_ip_over_rate || cache_flow_over_limit(flow_pps, flow_bps);
+    // Dynamic thresholds only govern tuple caching, never shield or SYN policy.
+    int skip_cache = allow_over_rate;
+    if (has_l4_ports && !handshake_proto && !skip_cache)
     {
-        u32 cap_slot = (protocol == IPPROTO_TCP ? 2U : 0U) | (policy_generation() & 1U);
-        caps = bpf_map_lookup_elem(&map_cache_caps, &cap_slot);
+        u32 cap_slot = (protocol == IPPROTO_TCP ? 2U : 0U) | (generation & 1U);
+        const cache_caps_t *caps = bpf_map_lookup_elem(&map_cache_caps, &cap_slot);
+        if (caps && (rl_reaches(flow_pps, flow_bps, caps->flow_pps, caps->flow_bps) ||
+                     rl_reaches(ip_pps, ip_bps, caps->ip_pps, caps->ip_bps)))
+            skip_cache = 1;
     }
-#ifdef ENABLE_RL_FLOW
-    if (caps ? rl_reaches(flow_pps, flow_bps, caps->flow_pps, caps->flow_bps)
-             : cache_flow_over_limit(flow_pps, flow_bps))
-    {
-        allow_over_rate = 1;
-    }
-#endif
-#ifdef ENABLE_RL_IP
-    if (caps ? rl_reaches(ip_pps, ip_bps, caps->ip_pps, caps->ip_bps)
-             : cache_ip_over_limit(ip_pps, ip_bps))
-    {
-        allow_over_rate = 1;
-        // Only revoke inbound IP shields on compile-time safety ceiling excess;
-        // lower per-rule thresholds only evict the 5-tuple back to Stage 7.
-        if (cache_ip_over_limit(ip_pps, ip_bps))
-        {
-            allow_ip_over_rate = 1;
-        }
-    }
-#endif
 
 #ifdef ENABLE_PERCPU_LRU
     // Rate counters are CPU-local. Only non-handshake inbound UDP needs the shared token.
-    if (protocol == IPPROTO_UDP && !handshake_proto && !allow_over_rate)
+    if (protocol == IPPROTO_UDP && !handshake_proto && !skip_cache)
     {
         udp_admission_t *source = NULL;
         if (iph) source = bpf_map_lookup_elem(&map_udp_id, &iph->saddr);
@@ -498,11 +486,11 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
 #endif
     // UDP without an admission token cannot hit. UDP handshakes skip the allow
     // cache like a pure SYN so handshake floods cannot bypass rate limits or churn LRU.
-    if (has_l4_ports && !handshake_proto && (protocol != IPPROTO_UDP || udp_id || allow_over_rate))
+    if (has_l4_ports && !handshake_proto && (protocol != IPPROTO_UDP || udp_id || skip_cache))
     {
         u64 ports_proto = pack_ports_proto(src_port, dst_port, protocol);
-        enum allow_cache_mode mode = allow_over_rate ? ALLOW_CACHE_OVER_RATE : ALLOW_CACHE_LOOKUP;
-        int cache_hit = 0;
+        enum allow_cache_mode mode = skip_cache ? ALLOW_CACHE_OVER_RATE : ALLOW_CACHE_LOOKUP;
+        u64 cache_hit = 0;
 
         if (iph)
         {
@@ -517,6 +505,8 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
 
         if (cache_hit)
         {
+            if (unlikely(cache_hit != (u64)generation + 1))
+                return drop_with_reason(stats, XDP_REASON_DROP_POLICY_SWITCH);
             return pass_with_reason(stats, XDP_REASON_ALLOW_CACHE);
         }
     }
@@ -528,7 +518,6 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
     rule.flow_bps = flow_bps;
 #endif
 
-    u32 generation = policy_generation();
 #if defined(USE_NEW_LOOP) && !defined(USE_BPF_FOR)
     // Only initialize match results once we actually need a rule scan.
     rule = (rule_ctx_t){
@@ -645,7 +634,7 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
         int cached = 0;
 #ifdef ENABLE_ALLOW_CACHE
         int will_cache = (rule.allow_time > 0 && has_l4_ports && !handshake_proto &&
-                            !allow_over_rate && guard_mode == ALLOW_GUARD_NORMAL);
+                            !skip_cache && guard_mode == ALLOW_GUARD_NORMAL);
         if (will_cache && likely(generation == policy_generation()))
         {
             allow_value_t entry = {.expires = now + rule.allow_time * NANO_TO_SEC,
