@@ -9,6 +9,7 @@
 #include <linux/ip.h>
 #include <linux/ipv6.h>
 #include <linux/udp.h>
+#include <net/if.h>
 #include <netinet/in.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -39,15 +40,35 @@ static void audit_vemit(int is_warn, const char *fmt, va_list args)
 
 #ifdef ENABLE_FILTERS
 
+#define AUDIT_OTHER_IF_IPS 64
+
+typedef struct
+{
+    u32 ip;
+    char ifname[IFNAMSIZ];
+} audit_other_v4_t;
+
+#ifdef ENABLE_IPV6
+typedef struct
+{
+    struct in6_addr ip;
+    char ifname[IFNAMSIZ];
+} audit_other_v6_t;
+#endif
+
 typedef struct
 {
     u32 v4[MAX_MY_IPS];
     int v4_cnt;
     int v4_from_cfg;
+    audit_other_v4_t other_v4[AUDIT_OTHER_IF_IPS];
+    int other_v4_cnt;
 #ifdef ENABLE_IPV6
     struct in6_addr v6[MAX_MY_IP6S];
     int v6_cnt;
     int v6_from_cfg;
+    audit_other_v6_t other_v6[AUDIT_OTHER_IF_IPS];
+    int other_v6_cnt;
 #endif
 } audit_local_ips_t;
 
@@ -112,6 +133,26 @@ static void add_v4_unique(u32 *list, int *cnt, int cap, u32 addr)
     }
 }
 
+static const char *find_other_v4(const audit_local_ips_t *ips, u32 addr)
+{
+    for (int i = 0; i < ips->other_v4_cnt; i++)
+    {
+        if (ips->other_v4[i].ip == addr) return ips->other_v4[i].ifname;
+    }
+    return NULL;
+}
+
+static void add_other_v4_unique(audit_local_ips_t *ips, u32 addr, const char *ifname)
+{
+    if (list_has_v4(ips->v4, ips->v4_cnt, addr) || find_other_v4(ips, addr)) return;
+    if (ips->other_v4_cnt < AUDIT_OTHER_IF_IPS)
+    {
+        audit_other_v4_t *slot = &ips->other_v4[ips->other_v4_cnt++];
+        slot->ip = addr;
+        snprintf(slot->ifname, sizeof(slot->ifname), "%s", ifname);
+    }
+}
+
 #ifdef ENABLE_IPV6
 static int list_has_v6(const struct in6_addr *list, int cnt, const struct in6_addr *addr)
 {
@@ -136,6 +177,26 @@ static void add_v6_unique(struct in6_addr *list, int *cnt, int cap, const struct
     if (*cnt < cap)
     {
         list[(*cnt)++] = *addr;
+    }
+}
+
+static const char *find_other_v6(const audit_local_ips_t *ips, const struct in6_addr *addr)
+{
+    for (int i = 0; i < ips->other_v6_cnt; i++)
+    {
+        if (IN6_ARE_ADDR_EQUAL(&ips->other_v6[i].ip, addr)) return ips->other_v6[i].ifname;
+    }
+    return NULL;
+}
+
+static void add_other_v6_unique(audit_local_ips_t *ips, const struct in6_addr *addr, const char *ifname)
+{
+    if (list_has_v6(ips->v6, ips->v6_cnt, addr) || find_other_v6(ips, addr)) return;
+    if (ips->other_v6_cnt < AUDIT_OTHER_IF_IPS)
+    {
+        audit_other_v6_t *slot = &ips->other_v6[ips->other_v6_cnt++];
+        slot->ip = *addr;
+        snprintf(slot->ifname, sizeof(slot->ifname), "%s", ifname);
     }
 }
 #endif
@@ -219,6 +280,27 @@ static void collect_local_ips(const config__t *cfg, audit_local_ips_t *ips, int 
         }
 #endif
     }
+
+    // Also record non-target interface unicast addresses (e.g. WARP/TUN/WG) to flag
+    // rules that mistakenly put virtual-interface local IPs into physical-NIC src_ip.
+    for (const struct ifaddrs *ifa = list; ifa; ifa = ifa->ifa_next)
+    {
+        if (!ifa->ifa_addr || !ifa->ifa_name || (ifa->ifa_flags & IFF_LOOPBACK) ||
+            address_on_target(cfg, ifa))
+            continue;
+        if (ifa->ifa_addr->sa_family == AF_INET)
+        {
+            const struct sockaddr_in *sin = (const struct sockaddr_in *)ifa->ifa_addr;
+            add_other_v4_unique(ips, sin->sin_addr.s_addr, ifa->ifa_name);
+        }
+#ifdef ENABLE_IPV6
+        else if (ifa->ifa_addr->sa_family == AF_INET6)
+        {
+            const struct sockaddr_in6 *sin6 = (const struct sockaddr_in6 *)ifa->ifa_addr;
+            add_other_v6_unique(ips, &sin6->sin6_addr, ifa->ifa_name);
+        }
+#endif
+    }
     if (list) freeifaddrs(list);
 }
 
@@ -296,6 +378,23 @@ static void audit_rule_ips(const filter_rule_cfg_t *f, int number,
                            "Filter #%d src_ip='%s' falls inside Stage 1 bogon drop ranges "
                            "(0.0.0.0/8, 127.0.0.0/8, or >=224.0.0.0/3) and will never match.",
                            number, f->ip.src_ip);
+            }
+            else if (src4.cidr == 32)
+            {
+                const char *other_if = NULL;
+                if (list_has_v4(local_ips->v4, local_ips->v4_cnt, src4.ip))
+                {
+                    audit_warn(warnings,
+                               "Filter #%d src_ip='%s' matches a known local IPv4 address (source: %s); "
+                               "inbound packets from a local address either drop as LAND in Stage 1 or are spoofed.",
+                               number, f->ip.src_ip, local_ips->v4_from_cfg ? "my_ips" : "interface");
+                }
+                else if ((other_if = find_other_v4(local_ips, src4.ip)) != NULL)
+                {
+                    audit_info("Filter #%d src_ip='%s' matches a local address on non-target interface '%s'; "
+                               "XDP only filters ingress on target interface(s).",
+                               number, f->ip.src_ip, other_if);
+                }
             }
         }
     }
@@ -376,6 +475,25 @@ static void audit_rule_ips(const filter_rule_cfg_t *f, int number,
             audit_warn(warnings,
                        "Filter #%d src_ip6='%s' is dropped in Stage 1 (loopback, multicast or IPv4-mapped) and will never match.",
                        number, f->ip.src_ip6);
+        }
+        else if (src6.success && src6.cidr == 128)
+        {
+            struct in6_addr addr6;
+            memcpy(&addr6, src6.ip, sizeof(addr6));
+            const char *other_if = NULL;
+            if (list_has_v6(local_ips->v6, local_ips->v6_cnt, &addr6))
+            {
+                audit_warn(warnings,
+                           "Filter #%d src_ip6='%s' matches a known local IPv6 address (source: %s); "
+                           "inbound packets from a local address either drop as LAND in Stage 1 or are spoofed.",
+                           number, f->ip.src_ip6, local_ips->v6_from_cfg ? "my_ip6s" : "interface");
+            }
+            else if ((other_if = find_other_v6(local_ips, &addr6)) != NULL)
+            {
+                audit_info("Filter #%d src_ip6='%s' matches a local address on non-target interface '%s'; "
+                           "XDP only filters ingress on target interface(s).",
+                           number, f->ip.src_ip6, other_if);
+            }
         }
     }
 
@@ -1191,6 +1309,58 @@ static const char *prefilter_rejection(const filter_rule_cfg_t *f, u8 *families)
     return NULL;
 }
 
+static int rule_has_wildcard_src(const filter_rule_cfg_t *f)
+{
+    return ipv4_field_is_wildcard(f->ip.src_ip) &&
+#ifdef ENABLE_IPV6
+           ipv6_field_is_wildcard(f->ip.src_ip6);
+#else
+           !f->ip.src_ip6;
+#endif
+}
+
+static void audit_legacy_outbound_allow(const filter_rule_cfg_t *f, int number, int *warnings)
+{
+    const char *proto = NULL;
+    const char *sport = NULL;
+    const char *dport = NULL;
+    if (f->tcp.enabled == 1)
+    {
+        proto = "tcp";
+        sport = f->tcp.sport;
+        dport = f->tcp.dport;
+    }
+    else if (f->udp.enabled == 1)
+    {
+        proto = "udp";
+        sport = f->udp.sport;
+        dport = f->udp.dport;
+    }
+    else
+    {
+        return;
+    }
+
+    if (sport && !dport)
+    {
+        audit_warn(warnings,
+                   "Filter #%d ALLOW constrains %s_sport=%s without %s_dport; "
+                   "outbound replies are handled automatically before rules, and source-port-only ALLOW rules can be bypassed by spoofing the source port.",
+                   number, proto, sport, proto);
+    }
+
+    if (dport && rule_has_wildcard_src(f))
+    {
+        port_range_t pr = parse_port_range(dport);
+        if (pr.success && pr.min >= 32768 && (u32)(pr.max - pr.min + 1) >= 1000U)
+        {
+            audit_info("Filter #%d ALLOW opens a wide high %s_dport range (%s) without src_ip restriction; "
+                       "outbound replies no longer require an ephemeral port range—remove unless a local service listens on those ports.",
+                       number, proto, dport);
+        }
+    }
+}
+
 static void audit_rule_semantics(const config__t *cfg, int *warnings)
 {
     for (int i = 0; i < cfg->filters_cnt; i++)
@@ -1247,6 +1417,7 @@ static void audit_rule_semantics(const config__t *cfg, int *warnings)
                            number, f->udp.sport);
             }
 #endif
+            audit_legacy_outbound_allow(f, number, warnings);
         }
 
 #ifdef ENABLE_ALLOW_CACHE
@@ -1271,12 +1442,7 @@ static void audit_rule_semantics(const config__t *cfg, int *warnings)
 
 #ifdef ENABLE_PORT_SCAN_STRIKES
         if (f->action == 0 && f->block_time > 0 && f->icmp.enabled != 1 &&
-            ipv4_field_is_wildcard(f->ip.src_ip) &&
-#ifdef ENABLE_IPV6
-            ipv6_field_is_wildcard(f->ip.src_ip6) &&
-#else
-            !f->ip.src_ip6 &&
-#endif
+            rule_has_wildcard_src(f) &&
             !filter_has_rate_cond(f))
         {
             u32 scan_block =

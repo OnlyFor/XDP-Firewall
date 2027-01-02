@@ -2447,6 +2447,83 @@ static void test_udp_service_ports(void)
     assert(svc_port_set(&svc, 0, 45555));
 }
 
+static int legacy_src_local_warns = 0;
+static int legacy_sport_only_warns = 0;
+static int legacy_wide_high_infos = 0;
+
+static void legacy_audit_cb(const config__t *cfg, int is_warn, const char *msg)
+{
+    (void)cfg;
+    if (is_warn && strstr(msg, "matches a known local IPv")) legacy_src_local_warns++;
+    if (is_warn && strstr(msg, "source-port-only ALLOW")) legacy_sport_only_warns++;
+    if (!is_warn && strstr(msg, "wide high")) legacy_wide_high_infos++;
+}
+
+static void test_audit_legacy_outbound_and_local_src(void)
+{
+    config__t cfg = {0};
+    set_cfg_defaults(&cfg);
+    cfg.my_ips[0] = strdup("198.51.100.10");
+    cfg.my_ips_cnt = 1;
+#ifdef ENABLE_IPV6
+    cfg.my_ip6s[0] = strdup("2001:db8::10");
+    cfg.my_ip6s_cnt = 1;
+#endif
+
+    // #1: src_ip equals local my_ips -> WARNING
+    cfg.filters[0].set = 1;
+    cfg.filters[0].action = 1;
+    cfg.filters[0].ip.src_ip = strdup("198.51.100.10");
+
+    // #2: sport-only TCP ALLOW without dport -> WARNING
+    cfg.filters[1].set = 1;
+    cfg.filters[1].action = 1;
+    cfg.filters[1].tcp.enabled = 1;
+    cfg.filters[1].tcp.sport = strdup("443");
+
+    // #3: wide high TCP dport ALLOW without src_ip -> INFO
+    cfg.filters[2].set = 1;
+    cfg.filters[2].action = 1;
+    cfg.filters[2].tcp.enabled = 1;
+    cfg.filters[2].tcp.dport = strdup("42000-43999");
+
+    // #4: sport + dport together (NOT sport-only) + narrow high dport (NOT wide) -> clean
+    cfg.filters[3].set = 1;
+    cfg.filters[3].action = 1;
+    cfg.filters[3].udp.enabled = 1;
+    cfg.filters[3].udp.sport = strdup("53");
+    cfg.filters[3].udp.dport = strdup("51820");
+
+    // #5: wide high dport WITH explicit src_ip -> NOT flagged as unrestricted wide high
+    cfg.filters[4].set = 1;
+    cfg.filters[4].action = 1;
+    cfg.filters[4].tcp.enabled = 1;
+    cfg.filters[4].ip.src_ip = strdup("203.0.113.5");
+    cfg.filters[4].tcp.dport = strdup("42000-43999");
+
+    cfg.filters_cnt = 5;
+#ifdef ENABLE_IPV6
+    // #6: src_ip6 equals local my_ip6s -> WARNING
+    cfg.filters[5].set = 1;
+    cfg.filters[5].action = 1;
+    cfg.filters[5].ip.src_ip6 = strdup("2001:db8::10");
+    cfg.filters_cnt = 6;
+#endif
+
+    legacy_src_local_warns = legacy_sport_only_warns = legacy_wide_high_infos = 0;
+    audit_set_logger(legacy_audit_cb);
+    audit_config(&cfg);
+    audit_set_logger(NULL);
+#ifdef ENABLE_IPV6
+    assert(legacy_src_local_warns == 2);
+#else
+    assert(legacy_src_local_warns == 1);
+#endif
+    assert(legacy_sport_only_warns == 1);
+    assert(legacy_wide_high_infos == 1);
+    free_cfg(&cfg);
+}
+
 int main(void)
 {
     test_parsers();
@@ -2469,6 +2546,7 @@ int main(void)
 #endif
     test_local_coverage();
     test_daemon_audit_logger();
+    test_audit_legacy_outbound_and_local_src();
 #ifdef ENABLE_IP_RANGE_DROP
     test_drop_range_audit();
     test_drop_ranges_file();
