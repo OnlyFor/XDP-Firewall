@@ -40,11 +40,11 @@ static __always_inline u32 udp_egress_active(void)
     return active ? *active : 0;
 }
 
-static __always_inline int outbound_udp_peer_valid(const outbound_udp_key_t *key, u64 now)
+static __always_inline int outbound_udp_peer_valid(const outbound_udp_key_t *key)
 {
     outbound_udp_val_t *val = bpf_map_lookup_elem(&map_outbound_udp_peer, key);
     if (!val) return 0;
-    return now <= *(const volatile u64 *)&val->expiry;
+    return bpf_ktime_get_coarse_ns() <= *(const volatile u64 *)&val->expiry;
 }
 
 #ifdef ENABLE_UDP_SOCKET_ID
@@ -97,6 +97,7 @@ static __always_inline int udp_socket_unbound_port(struct bpf_sock *sk)
 
 static __always_inline int udp_socket_peer(const struct bpf_sock_tuple *tuple, u32 len, u64 cookie)
 {
+    if (!udp_egress_active()) return 0;
     outbound_udp_key_t key = {0};
 #ifdef ENABLE_UDP_SOCKET_ID
     if (!cookie) return 0;
@@ -123,7 +124,7 @@ static __always_inline int udp_socket_peer(const struct bpf_sock_tuple *tuple, u
         key.remote_port = tuple->ipv4.sport;
         key.family = 4;
     }
-    return udp_egress_active() && outbound_udp_peer_valid(&key, bpf_ktime_get_coarse_ns());
+    return outbound_udp_peer_valid(&key);
 }
 #endif
 

@@ -494,7 +494,13 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
 #endif
     // UDP without an admission token cannot hit. UDP handshakes skip the allow
     // cache like a pure SYN so handshake floods cannot bypass rate limits or churn LRU.
+    // In shared mode udp_id is already loaded by update_ip_stats(), so uncached over-rate
+    // UDP floods (udp_id == 0) skip the redundant eviction lookup.
+#ifdef ENABLE_PERCPU_LRU
     if (has_l4_ports && !handshake_proto && (protocol != IPPROTO_UDP || udp_id || (cache_flags & L4_META_SKIP_CACHE)))
+#else
+    if (has_l4_ports && !handshake_proto && (protocol != IPPROTO_UDP || udp_id))
+#endif
     {
         u64 ports_proto = pack_ports_proto(src_port, dst_port, protocol);
         enum allow_cache_mode mode = (cache_flags & L4_META_SKIP_CACHE) ? ALLOW_CACHE_OVER_RATE : ALLOW_CACHE_LOOKUP;

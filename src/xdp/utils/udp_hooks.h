@@ -157,7 +157,7 @@ int xdpfw_udp_rx(struct __sk_buff *skb)
         seen = bpf_sk_storage_get(&map_udp_passive, sk, &initial, BPF_SK_STORAGE_GET_F_CREATE);
         if (!seen) return 1;
     }
-    if (!(*seen & bit) && !outbound_udp_peer_valid(&key, bpf_ktime_get_coarse_ns()))
+    if (!(*seen & bit) && !outbound_udp_peer_valid(&key))
     {
         // Only the RX that completes the pair can prove it was not a cold tag.
         // TCP and UDP sockets never share a storage entry. Lost proof fails closed.
@@ -188,18 +188,10 @@ int xdpfw_udp_tx(struct __sk_buff *skb)
     key.cookie = bpf_get_socket_cookie(skb);
     if (!key.cookie) return 1;
 #else
-    u32 zero = 0;
-    u32 *gen_ptr = bpf_map_lookup_elem(&map_policy, &zero);
-    if (!gen_ptr)
+    if (is_service_port(0, key.family == 6, ntohs(key.local_port)))
     {
         return 1;
     }
-    u32 gen = *gen_ptr;
-    if (is_service_port_bank(0, key.family == 6, ntohs(key.local_port), gen))
-    {
-        return 1;
-    }
-
 #endif
     u64 now = bpf_ktime_get_coarse_ns();
     u64 ttl_ns = (u64)OUTBOUND_UDP_PEER_TTL_SEC * NANO_TO_SEC;
