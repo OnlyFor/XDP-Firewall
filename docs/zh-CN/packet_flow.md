@@ -493,15 +493,17 @@ UDP 头长度允许小于 IPv4/IPv6 四层长度；反射放大源端口检查�
 
 [prog.c](../../src/xdp/prog.c) · [inbound.h](../../src/xdp/utils/inbound.h)
 
-写入缓存前若检测到策略代次已变更，仅跳过写缓存而不影响放行；TCP 缓存会绑定入站授权、UDP 缓存会绑定源 `udp_id`，两者写入前均会复查封禁表并先准备授权或 UDP ID，即便最终写元组失败（先前准备的状态可能保留）也不会改变放行判决。显式源 ALLOW 跳过 socket 检查并保持 `NORMAL` 模式，孤儿 ACK 与关闭端口出口位于规则计数之前；TCP 成功写入缓存时放行日志免抽样，且只有缓存插入真正成功，ALLOW 日志才会报告非零缓存时长。
+写入缓存前若检测到策略代次已变更，仅跳过写缓存而不影响放行；TCP 缓存会绑定入站授权、UDP 缓存会绑定源 `udp_id`，两者写入前均会复查封禁表并先准备授权或 UDP ID，即便最终写元组失败（先前准备的状态可能保留）也不会改变放行判决。若仅达到动态 `map_cache_caps` 阈值（置位 `L4_META_SKIP_CACHE`、未置位 `L4_META_OVER_RATE`），已建连且符合条件的 TCP 流仍会通过 `ports_proto` 位 40（`ALLOW_INSERT_SHIELD_ONLY`）签发或按半 TTL 续期入站 IP 护盾，同时跳过五元组写入与免抽样建连日志。显式源 ALLOW 跳过 socket 检查并保持 `NORMAL` 模式，孤儿 ACK 与关闭端口出口位于规则计数之前；TCP 成功写入缓存时放行日志免抽样，且只有缓存插入真正成功，ALLOW 日志才会报告非零缓存时长。
 
 ```text
 [Stage 7.6]
 ├── if (rule.matched)
 │     ├── (#ifdef ENABLE_ALLOW_CACHE)
-│     │     ├── will_cache = (allow_time>0 && has_l4_ports && !handshake_proto && !skip_cache && NORMAL)
+│     │     ├── shield_only = (skip_cache && TCP && !over_rate)
+│     │     ├── will_cache = (allow_time>0 && has_l4_ports && !handshake_proto && (!skip_cache || shield_only) && NORMAL)
 │     │     └── if (will_cache && generation == policy_generation())
-│     │           └── allow_cache_insert4/6() ──► insert_cached_tuple()
+│     │           └── allow_cache_insert4/6(..., ports_proto | (shield_only ? ALLOW_INSERT_SHIELD_ONLY : 0))
+│     │                 └── insert_cached_tuple()：shield_only 仅签发/半 TTL 续期 TCP 入站护盾，跳过 map_allow*
 │     └── (#ifdef ENABLE_FILTER_LOGGING) if (rule.log>0 && guard_mode∈{NORMAL, PASS_ONLY} && ((cached && TCP) || sample_allow_log()))
 │           └── barrier_var(l4_meta) ──► 解包 src_port/dst_port/protocol
 │                 ──► log_filter_msg(..., RULE_SNAPSHOT | RULE_ALLOW, cached ? allow_time : 0)

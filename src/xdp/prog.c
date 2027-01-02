@@ -641,13 +641,17 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
     {
         int cached = 0;
 #ifdef ENABLE_ALLOW_CACHE
+        int skip_cache = (int)((l4_meta >> L4_META_SKIP_CACHE_BIT) & 1ULL);
         int will_cache = (rule.allow_time > 0 && has_l4_ports && !handshake_proto &&
-                            !((l4_meta >> L4_META_SKIP_CACHE_BIT) & 1ULL) && guard_mode == ALLOW_GUARD_NORMAL);
+                            guard_mode == ALLOW_GUARD_NORMAL &&
+                            (!skip_cache || (protocol == IPPROTO_TCP &&
+                                             !((l4_meta >> L4_META_OVER_RATE_BIT) & 1ULL))));
         if (will_cache && likely(generation == policy_generation()))
         {
             allow_value_t entry = {.expires = now + rule.allow_time * NANO_TO_SEC,
                                     .generation = generation, .admission_id = udp_id};
-            u64 ports_proto = pack_ports_proto(src_port, dst_port, protocol);
+            u64 ports_proto = pack_ports_proto(src_port, dst_port, protocol) |
+                              ((u64)skip_cache << 40);
 
             if (iph)
             {

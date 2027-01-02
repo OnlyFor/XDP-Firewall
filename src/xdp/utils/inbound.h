@@ -203,6 +203,9 @@ static __always_inline u64 cache_request(u64 ports_proto, enum allow_cache_mode 
     return ports_proto | ((u64)mode << 40);
 }
 
+// Bit 40 of ports_proto refreshes only the TCP inbound IP shield without inserting a 5-tuple.
+#define ALLOW_INSERT_SHIELD_ONLY (1ULL << 40)
+
 static __always_inline int tcp_grant_matches_gen(const allow_value_t *flow, const shield_value_t *peer,
                                                  u64 now, u32 gen)
 {
@@ -290,7 +293,7 @@ static __always_inline u64 bind_udp_admission(void *map, void *blocks, const voi
 }
 
 static __always_inline u64 touch_inbound_shield(void *map, const void *ip, u64 now,
-                                                const allow_value_t *entry)
+                                                const allow_value_t *entry, int shield_only)
 {
     shield_value_t *peer = bpf_map_lookup_elem(map, ip);
     if (!peer)
@@ -314,7 +317,11 @@ static __always_inline u64 touch_inbound_shield(void *map, const void *ip, u64 n
         u64 id = *(const volatile u64 *)&grant->admission_id;
         if (id && expires > now)
         {
-            if (expires < entry->expires &&
+            // Under shield-only rescanning (dynamic cap active), renew only once
+            // remaining lifetime drops to half the rule TTL to avoid per-packet CAS.
+            int want_renew = expires < entry->expires &&
+                             (!shield_only || (expires - now) <= ((entry->expires - now) >> 1));
+            if (want_renew &&
                 __sync_val_compare_and_swap(&grant->expires, expires, entry->expires) != expires)
                 return 0;
             return id;
@@ -344,19 +351,21 @@ static __always_inline u64 touch_inbound_shield(void *map, const void *ip, u64 n
 
 static __always_inline int insert_cached_tuple(void *flows, void *shields, void *udp_ids, void *blocks,
                                                const void *key, const void *ip, u8 protocol,
-                                               u64 now, allow_value_t *entry)
+                                               u64 now, allow_value_t *entry, int shield_only)
 {
     if (protocol == IPPROTO_TCP)
     {
-        entry->admission_id = touch_inbound_shield(shields, ip, now, entry);
+        entry->admission_id = touch_inbound_shield(shields, ip, now, entry, shield_only);
         if (entry->admission_id && block_active(bpf_map_lookup_elem(blocks, ip), now))
         {
             bpf_map_delete_elem(shields, ip);
             return 0;
         }
+        if (shield_only) return 0;
     }
     else
     {
+        if (shield_only) return 0;
         entry->admission_id = bind_udp_admission(udp_ids, blocks, ip, entry->admission_id, now);
     }
     if (!entry->admission_id) return 0;
@@ -366,11 +375,12 @@ static __always_inline int insert_cached_tuple(void *flows, void *shields, void 
 __noinline int allow_cache_insert4(u32 src_ip, u32 dst_ip, u64 ports_proto, u64 now, allow_value_t *entry)
 {
     if (!entry) return 0;
+    int shield_only = (ports_proto & ALLOW_INSERT_SHIELD_ONLY) != 0;
     allow_key4_t akey;
     init_allow_key4(&akey, src_ip, dst_ip, ports_proto);
 
     return insert_cached_tuple(&map_allow, &map_allow_ip, &map_udp_id, &map_block,
-                               &akey, &akey.src_ip, akey.protocol, now, entry);
+                               &akey, &akey.src_ip, akey.protocol, now, entry, shield_only);
 }
 
 #ifdef ENABLE_IPV6
@@ -388,11 +398,12 @@ __noinline u64 allow_cache_check6(const u128 *src_ip6, const u128 *dst_ip6, u64 
 __noinline int allow_cache_insert6(const u128 *src_ip6, const u128 *dst_ip6, u64 ports_proto, u64 now, allow_value_t *entry)
 {
     if (!src_ip6 || !dst_ip6 || !entry) return 0;
+    int shield_only = (ports_proto & ALLOW_INSERT_SHIELD_ONLY) != 0;
     allow_key6_t akey6;
     init_allow_key6(&akey6, src_ip6, dst_ip6, ports_proto);
 
     return insert_cached_tuple(&map_allow6, &map_allow_ip6, &map_udp_id6, &map_block6,
-                               &akey6, &akey6.src_ip6, akey6.protocol, now, entry);
+                               &akey6, &akey6.src_ip6, akey6.protocol, now, entry, shield_only);
 }
 #endif
 #endif

@@ -941,11 +941,11 @@ int main(void)
         shorter.expires--;
         shorter.admission_id = 0;
         u64 saved_expiry = mock_allow_ip[0].val.inbound.expires;
-        assert(touch_inbound_shield(&map_allow_ip, &ack_ip->saddr, mock_time_ns, &shorter) == first_id);
+        assert(touch_inbound_shield(&map_allow_ip, &ack_ip->saddr, mock_time_ns, &shorter, 0) == first_id);
         assert(mock_allow_ip[0].val.inbound.expires == saved_expiry);
         mock_allow_ip[0].val.inbound.generation = ALLOW_GENERATION_BUSY;
         assert(!tcp_grant_matches_gen(&mock_allow[0].val, &mock_allow_ip[0].val, mock_time_ns, mock_generation));
-        assert(!touch_inbound_shield(&map_allow_ip, &ack_ip->saddr, mock_time_ns, &shorter));
+        assert(!touch_inbound_shield(&map_allow_ip, &ack_ip->saddr, mock_time_ns, &shorter, 0));
         mock_allow_ip[0].val.inbound.generation = mock_generation;
         mock_allow_ip[0].val.inbound.admission_id = 0;
         assert(!tcp_grant_matches_gen(&mock_allow[0].val, &mock_allow_ip[0].val, mock_time_ns, mock_generation));

@@ -493,15 +493,17 @@ Bits 49–50 of `l4_meta` carry the earlier result. Unknown (0) requires a looku
 
 [prog.c](../src/xdp/prog.c) · [inbound.h](../src/xdp/utils/inbound.h)
 
-If the policy generation has changed by insertion time, only caching is skipped while PASS stands. TCP caching binds an inbound grant and UDP caching binds a source `udp_id`—both recheck active bans and prepare their grant or ID before the final tuple write, so a failed tuple write leaves PASS intact (though prepared state may remain) and reports zero cache time in any ALLOW log. Explicit source ALLOW stays in `NORMAL` mode without socket checks, orphan and closed-port exits precede per-rule counters, and successful TCP caching bypasses ALLOW log sampling.
+If the policy generation has changed by insertion time, only caching is skipped while PASS stands. TCP caching binds an inbound grant and UDP caching binds a source `udp_id`—both recheck active bans and prepare their grant or ID before the final tuple write, so a failed tuple write leaves PASS intact (though prepared state may remain) and reports zero cache time in any ALLOW log. When only a dynamic `map_cache_caps` threshold was reached (`L4_META_SKIP_CACHE` set, `L4_META_OVER_RATE` clear), eligible established TCP flows still pass `ALLOW_INSERT_SHIELD_ONLY` (bit 40 of `ports_proto`) to mint or half-TTL renew the inbound IP shield without inserting a 5-tuple or triggering per-packet cache logs. Explicit source ALLOW stays in `NORMAL` mode without socket checks, orphan and closed-port exits precede per-rule counters, and successful TCP caching bypasses ALLOW log sampling.
 
 ```text
 [Stage 7.6]
 ├── if (rule.matched)
 │     ├── (#ifdef ENABLE_ALLOW_CACHE)
-│     │     ├── will_cache = (allow_time>0 && has_l4_ports && !handshake_proto && !skip_cache && NORMAL)
+│     │     ├── shield_only = (skip_cache && TCP && !over_rate)
+│     │     ├── will_cache = (allow_time>0 && has_l4_ports && !handshake_proto && (!skip_cache || shield_only) && NORMAL)
 │     │     └── if (will_cache && generation == policy_generation())
-│     │           └── allow_cache_insert4/6() ──► insert_cached_tuple()
+│     │           └── allow_cache_insert4/6(..., ports_proto | (shield_only ? ALLOW_INSERT_SHIELD_ONLY : 0))
+│     │                 └── insert_cached_tuple(): shield_only refreshes TCP inbound shield (half-TTL) and skips map_allow*
 │     └── (#ifdef ENABLE_FILTER_LOGGING) if (rule.log>0 && guard_mode∈{NORMAL, PASS_ONLY} && ((cached && TCP) || sample_allow_log()))
 │           └── barrier_var(l4_meta) ──► unpack src_port/dst_port/protocol
 │                 ──► log_filter_msg(..., RULE_SNAPSHOT | RULE_ALLOW, cached ? allow_time : 0)

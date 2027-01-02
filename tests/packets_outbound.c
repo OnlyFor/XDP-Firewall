@@ -1094,6 +1094,50 @@ static void test_outbound_bypass(void)
         exp4 = lookup(&map_allow_ip, &ob_ip->saddr);
         assert(exp4 != NULL && exp4->outbound_expires == mock_time_ns + allow_ttl_ns);
         mock_reset_service_ports();
+
+        // Dynamic map_cache_caps skips 5-tuple caching but still mints and half-TTL renews
+        // the TCP inbound IP shield so low-rate rules on another port never starve shields.
+        mock_reset_allow_ip();
+        mock_set_service_port(1, 0, 443);
+        filter_t saved_f = filter;
+        filter = (filter_t){.set = 1, .action = 1, .allow_time = 60};
+        ob_tcp->source = htons(54322);
+        ob_tcp->dest = htons(443);
+        in_key.src_port = htons(54322);
+        mock_has_sock = 1;
+        mock_sock.state = BPF_TCP_ESTABLISHED;
+        mock_cache_caps_enabled = 1;
+        mock_cache_caps[2 | (mock_generation & 1)].ip_pps = 1;
+        mock_use_ip_stats = 1;
+        mock_ip_stats = (cl_stats_t){.pps = 1, .bps = 60, .next_update = mock_time_ns + NANO_TO_SEC};
+        u64 t0 = mock_time_ns;
+        assert(run(ob_pkt, tcp4_len) == XDP_PASS);
+        assert(lookup(&map_allow, &in_key) == NULL);
+        exp4 = lookup(&map_allow_ip, &ob_ip->saddr);
+        assert(exp4 != NULL && exp4->inbound.admission_id != 0 &&
+               exp4->inbound.generation == mock_generation &&
+               exp4->inbound.expires == t0 + 60ULL * NANO_TO_SEC);
+        // Within half-TTL (20s elapsed, 40s left), shield stays read-only.
+        mock_time_ns = t0 + 20ULL * NANO_TO_SEC;
+        mock_ip_stats.next_update = mock_time_ns + NANO_TO_SEC;
+        assert(run(ob_pkt, tcp4_len) == XDP_PASS);
+        assert(lookup(&map_allow, &in_key) == NULL);
+        assert(exp4->inbound.expires == t0 + 60ULL * NANO_TO_SEC);
+        // At half-TTL (30s elapsed, 30s left), shield renews forward without inserting a 5-tuple.
+        mock_time_ns = t0 + 30ULL * NANO_TO_SEC;
+        mock_ip_stats.next_update = mock_time_ns + NANO_TO_SEC;
+        assert(run(ob_pkt, tcp4_len) == XDP_PASS);
+        assert(lookup(&map_allow, &in_key) == NULL);
+        assert(exp4->inbound.expires == mock_time_ns + 60ULL * NANO_TO_SEC);
+        // Exceeding the compile-time ceiling still revokes and withholds the inbound shield.
+        mock_ip_stats.bps = ALLOW_CACHE_MAX_IP_BPS;
+        assert(run(ob_pkt, tcp4_len) == XDP_PASS);
+        assert(lookup(&map_allow, &in_key) == NULL);
+        assert(!shield_valid(lookup(&map_allow_ip, &ob_ip->saddr), mock_time_ns));
+        mock_cache_caps[2 | (mock_generation & 1)].ip_pps = 0;
+        mock_cache_caps_enabled = mock_use_ip_stats = 0;
+        filter = saved_f;
+        mock_reset_service_ports();
 #endif
     }
 #endif
