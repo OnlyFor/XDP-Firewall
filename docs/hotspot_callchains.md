@@ -292,7 +292,7 @@ Definition links locate each function. Uppercase callers are macros, including `
 | `is_service_port_bank` | [outbound.h](../src/xdp/utils/outbound.h) | 3 | `xdpfw_udp_tx`<br>`is_service_port`<br>`handle_filter_drop` |
 | `sockops_netns` | [helpers.h](../src/xdp/utils/helpers.h) | 3 | `xdpfw_sockops`<br>`lookup_outbound_sk`<br>`check_allow_guards` |
 | `udp_egress_active` | [outbound.h](../src/xdp/utils/outbound.h) | 4 | `xdpfw_udp_new`<br>`xdpfw_udp_rx`<br>`xdpfw_udp_tx`<br>`udp_socket_peer` |
-| `udp_passive` | [prog.c](../src/xdp/prog.c) | 3 | `xdpfw_udp_tx` (×3) |
+| `udp_passive` | [udp_hooks.h](../src/xdp/utils/udp_hooks.h) | 3 | `xdpfw_udp_tx` (×3) |
 
 ### 2 references
 
@@ -358,10 +358,10 @@ Definition links locate each function. Uppercase callers are macros, including `
 | `pack_ports` | [tuple.h](../src/xdp/utils/tuple.h) | 2 | `has_inbound_udp_sock`<br>`is_local_outbound_flow` |
 | `xdp_load_acq_u64` | [helpers.h](../src/xdp/utils/helpers.h) | 2 | `allow_valid_gen`<br>`touch_inbound_shield` |
 | `outbound_udp_peer_valid` | [outbound.h](../src/xdp/utils/outbound.h) | 2 | `xdpfw_udp_rx`<br>`udp_socket_peer` |
-| `udp_cold_eligible` | [prog.c](../src/xdp/prog.c) | 2 | `xdpfw_udp_rx`<br>`xdpfw_udp_tx` |
+| `udp_cold_eligible` | [udp_hooks.h](../src/xdp/utils/udp_hooks.h) | 2 | `xdpfw_udp_rx`<br>`xdpfw_udp_tx` |
 | `is_service_port` | [outbound.h](../src/xdp/utils/outbound.h) | 2 | `lookup_outbound_sk`<br>`udp_cold_eligible` |
-| `udp_skb_key` | [prog.c](../src/xdp/prog.c) | 2 | `xdpfw_udp_rx`<br>`xdpfw_udp_tx` |
-| `udp_rx_bit` | [prog.c](../src/xdp/prog.c) | 2 | `udp_passive`<br>`xdpfw_udp_rx` |
+| `udp_skb_key` | [udp_hooks.h](../src/xdp/utils/udp_hooks.h) | 2 | `xdpfw_udp_rx`<br>`xdpfw_udp_tx` |
+| `udp_rx_bit` | [udp_hooks.h](../src/xdp/utils/udp_hooks.h) | 2 | `udp_passive`<br>`xdpfw_udp_rx` |
 | `udp_socket_peer` | [outbound.h](../src/xdp/utils/outbound.h) | 2 | `lookup_outbound_sk` (×2) |
 
 ### 1 references
@@ -457,6 +457,6 @@ Definition links locate each function. Uppercase callers are macros, including `
 | `abuse_pending_syn` | [types.h](../src/common/types.h) | 0 | — |
 | `xdp_prog_main` | [prog.c](../src/xdp/prog.c) | 0 | — |
 | `xdpfw_sockops` | [prog.c](../src/xdp/prog.c) | 0 | — |
-| `xdpfw_udp_new` | [prog.c](../src/xdp/prog.c) | 0 | — |
-| `xdpfw_udp_rx` | [prog.c](../src/xdp/prog.c) | 0 | — |
-| `xdpfw_udp_tx` | [prog.c](../src/xdp/prog.c) | 0 | — |
+| `xdpfw_udp_new` | [udp_hooks.h](../src/xdp/utils/udp_hooks.h) | 0 | — |
+| `xdpfw_udp_rx` | [udp_hooks.h](../src/xdp/utils/udp_hooks.h) | 0 | — |
+| `xdpfw_udp_tx` | [udp_hooks.h](../src/xdp/utils/udp_hooks.h) | 0 | — |

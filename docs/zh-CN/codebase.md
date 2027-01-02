@@ -83,7 +83,8 @@
 
 | 文件 | 职责说明 |
 |---|---|
-| [`prog.c`](../../src/xdp/prog.c) | `xdp_prog_main`（0 → 1 → 3 → A/B → 2 → 4/5/6 → C → 7）、`xdpfw_sockops`（TCP 主动记录、被动退分、断连计分与护盾）、`xdpfw_udp_tx`（TX 授权），身份模式另有 `xdpfw_udp_new` 与 `xdpfw_udp_rx`（新 socket 登记与被动对端）。 |
+| [`prog.c`](../../src/xdp/prog.c) | `xdp_prog_main`（0 → 1 → 3 → A/B → 2 → 4/5/6 → C → 7）与 `xdpfw_sockops`（TCP 主动记录、被动退分、断连计分与护盾）；引入 `udp_hooks.h`。 |
+| [`utils/udp_hooks.h`](../../src/xdp/utils/udp_hooks.h) | UDP cgroup 钩子：`xdpfw_udp_tx`（TX 授权），身份模式另有 `xdpfw_udp_new` 与 `xdpfw_udp_rx`（新 socket 登记、被动对端位图与冷启动纳管）。 |
 | [`utils/maps.h`](../../src/xdp/utils/maps.h) | 全部 BPF Map 定义（`map_stats`、`map_block*`、`map_ban_guard*`、`map_filters`、`map_policy`、`map_filter_stats`、`map_passive_open`、`map_outbound_tcp_peer`、`map_udp_passive`、`map_service_ports`、`map_outbound_udp_peer`、`map_udp_egress_active`、`map_trusted_ip*`、`map_range_drop*`、`map_my_ip*`、`map_arp_enabled`/`map_ndp_enabled`、`map_sockops_active`、`map_abuse_cfg2`、`map_allow*`、`map_allow_ip*`、`map_udp_id*`（共享构建下为 `map_ip*_stats` 别名）、`map_abuse*`、`map_port_scan*`、`map_filter_log`、`map_outbound_log*` 以及速率/SYN/ICMP 表；`map_*_global_rl` 仅在 `ENABLE_PERCPU_LRU` 下为 BPF Map，默认共享构建下为静态 BSS 全局变量）及 `.rodata.cfg`。 |
 | [`utils/helpers.h`](../../src/xdp/utils/helpers.h) 与 [`.c`](../../src/xdp/utils/helpers.c) | 本机地址校验（`.rodata.cfg` + 溢出表）、`policy_generation()`、`allow_valid_gen()`、`revoke_udp_admission()`、acquire/release 原子封装，以及按序引入 `pps_rl.h`..`outbound.h`。 |
 | [`utils/prefilter.h`](../../src/xdp/utils/prefilter.h) | **Stage 0 / 2 / 4 / 5 / 6 前置过滤**：ARP 过滤、Stage 2 封禁表与 LPM CIDR、ICMP/ICMPv6 RFC + 内嵌原包 + NDP + 受信源豁免的单 IP 与全局双桶限速、TCP 垃圾端口/flags/SYN 选项/AccECN、UDP 放大/垃圾端口/QUIC/WireGuard 粗筛。 |
