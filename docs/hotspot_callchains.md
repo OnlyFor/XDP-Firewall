@@ -226,9 +226,9 @@ For `bpf_for` + Shared with UDP identity, raw offsets and verifier depths differ
 | Loop & counter mode | `v3` `main_frame` | `v3` peak stack | `v4` `main_frame` | `v4` peak stack |
 |---|---:|---:|---:|---:|
 | `bpf_for` / Shared | 296 B | 416 B | 296 B | 416 B |
-| `bpf_for` / Per-CPU | 296 B | 416 B | 296 B | 416 B |
-| `bpf_loop` / Shared | 320 B | 432 B | 320 B | 432 B |
-| `bpf_loop` / Per-CPU | 328 B | 448 B | 320 B | 432 B |
+| `bpf_for` / Per-CPU | 296 B | 416 B | 312 B | 432 B |
+| `bpf_loop` / Shared | 344 B | 432 B | 344 B | 432 B |
+| `bpf_loop` / Per-CPU | 352 B | 448 B | 344 B | 432 B |
 
 Both UDP modes gave the same XDP depths. With `bpf_loop` + Per-CPU, `v3` leaves 64 B and `v4` leaves 80 B of headroom.
 

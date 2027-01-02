@@ -226,9 +226,9 @@ Stage 2 前，`xdp_prog_eval` 将端口、协议、端口标志与查询结果�
 | 循环与计数模式 | `v3` 主帧 | `v3` 最大栈 | `v4` 主帧 | `v4` 最大栈 |
 |---|---:|---:|---:|---:|
 | `bpf_for` / Shared | 296 B | 416 B | 296 B | 416 B |
-| `bpf_for` / Per-CPU | 296 B | 416 B | 296 B | 416 B |
-| `bpf_loop` / Shared | 320 B | 432 B | 320 B | 432 B |
-| `bpf_loop` / Per-CPU | 328 B | 448 B | 320 B | 432 B |
+| `bpf_for` / Per-CPU | 296 B | 416 B | 312 B | 432 B |
+| `bpf_loop` / Shared | 344 B | 432 B | 344 B | 432 B |
+| `bpf_loop` / Per-CPU | 352 B | 448 B | 344 B | 432 B |
 
 两种 UDP 模式下 XDP 栈深一致。`bpf_loop` + Per-CPU 组合在 v3 上剩余 64 B、在 v4 上剩余 80 B。
 
