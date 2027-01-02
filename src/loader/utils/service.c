@@ -390,6 +390,16 @@ static int restore_tcp_family(int old, int fresh, int family)
                 close(fd);
                 return count;
             }
+            if (h->nlmsg_type == NLMSG_ERROR && h->nlmsg_len >= NLMSG_LENGTH(sizeof(struct nlmsgerr)))
+            {
+                int err = ((const struct nlmsgerr *)NLMSG_DATA(h))->error;
+                if (family == AF_INET6 && (err == -EAFNOSUPPORT || err == -ENOENT))
+                {
+                    close(fd);
+                    return 0;
+                }
+                goto failed;
+            }
             if (h->nlmsg_type != SOCK_DIAG_BY_FAMILY ||
                 h->nlmsg_len < NLMSG_LENGTH(sizeof(struct inet_diag_msg))) goto failed;
             const struct inet_diag_msg *d = NLMSG_DATA(h);
