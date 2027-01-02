@@ -142,10 +142,8 @@ static void register_tx_peer(const void *ip, const struct udphdr *udp, int v6)
         assert(xdpfw_udp_rx(&other) == 1 && mock_rx_bits == UDP_RX_PENDING);
         assert(xdpfw_udp_tx(&skb) == 1 && !mock_peer.used);
         tx->dest = udp->source;
-#ifdef ENABLE_ABUSE_EMPTY_CONN
         assert(xdpfw_udp_tx(&skb) == 1 && mock_peer.used);
         mock_peer.used = 0;
-#endif
         mock_passive = NULL; // Restart: an inherited pair is ambiguous again.
         assert(xdpfw_udp_tx(&skb) == 1 && !mock_peer.used);
         tx->dest = legacy.remote_port;
@@ -167,6 +165,38 @@ static void register_tx_peer(const void *ip, const struct udphdr *udp, int v6)
     mock_udp_sk = NULL;
 #endif
     assert(xdpfw_udp_new(&sk) == 1 && mock_udp_sk == &sk);
+    // Loopback/multicast RX must be ignored without poisoning the socket's passive mask,
+    // while unparseable external headers (IPv4 options / IPv6 exthdr) still fail closed.
+    {
+        union { struct iphdr v4; struct ipv6hdr v6; u8 bytes[64]; } special = {0};
+        size_t off = v6 ? sizeof(struct ipv6hdr) : sizeof(struct iphdr);
+        memcpy(special.bytes, ip, off + sizeof(*udp));
+        struct __sk_buff s_skb = {.sk = &sk, .data = (unsigned long)&special,
+                                  .data_end = (unsigned long)&special + off + sizeof(*udp)};
+        if (v6)
+        {
+            memset(&special.v6.saddr, 0, 16);
+            special.v6.saddr.s6_addr[15] = 1; // ::1 loopback
+            assert(xdpfw_udp_rx(&s_skb) == 1 && !mock_rx_bits);
+            special.v6.daddr.s6_addr[0] = 0xFF; // ff00::/8 multicast
+            assert(xdpfw_udp_rx(&s_skb) == 1 && !mock_rx_bits);
+            memcpy(special.bytes, ip, off + sizeof(*udp));
+            special.v6.nexthdr = 0; // IPv6 Hop-by-Hop extension header -> fail closed
+            assert(xdpfw_udp_rx(&s_skb) == 1 && mock_rx_bits == ~0ULL);
+        }
+        else
+        {
+            special.v4.saddr = htonl(0x7F000035U); // 127.0.0.53 loopback
+            assert(xdpfw_udp_rx(&s_skb) == 1 && !mock_rx_bits);
+            special.v4.saddr = ((const struct iphdr *)ip)->saddr;
+            special.v4.daddr = htonl(0xE00000FBU); // 224.0.0.251 multicast
+            assert(xdpfw_udp_rx(&s_skb) == 1 && !mock_rx_bits);
+            memcpy(special.bytes, ip, off + sizeof(*udp));
+            special.v4.ihl = 6; // IPv4 options -> fail closed
+            assert(xdpfw_udp_rx(&s_skb) == 1 && mock_rx_bits == ~0ULL);
+        }
+        mock_rx_bits = 0;
+    }
     assert(xdpfw_udp_rx(&rx_skb) == 1 && mock_rx_bits);
     assert(xdpfw_udp_tx(&skb) == 1 && !mock_peer.used);
     mock_rx_bits = 0;
@@ -184,10 +214,14 @@ static void register_tx_peer(const void *ip, const struct udphdr *udp, int v6)
 #ifdef ENABLE_UDP_SOCKET_ID
     assert(xdpfw_udp_rx(&rx_skb) == 1 && !mock_rx_bits);
     assert(mock_peer.key.cookie == mock_cookie);
-    // During hook startup, RX must not poison a live peer's bit.
+    // During hook startup, RX must not poison a live peer's bit, and TX must not
+    // create new grants even for an inherited socket until the gate is armed.
     u32 gate = mock_udp_egress_active;
     mock_udp_egress_active = 0;
     assert(xdpfw_udp_rx(&rx_skb) == 1 && !mock_rx_bits);
+    mock_peer.used = 0;
+    assert(xdpfw_udp_tx(&skb) == 1 && !mock_peer.used);
+    mock_peer.used = 1;
     mock_peer.val.expiry = mock_time_ns - 1;
     assert(xdpfw_udp_rx(&rx_skb) == 1 && mock_rx_bits);
     assert(xdpfw_udp_tx(&skb) == 1 && mock_peer.val.expiry < mock_time_ns);
@@ -334,6 +368,12 @@ static void test_outbound_bypass(void)
     assert((mock_log_event.flags >> FILTER_LOG_LOOKUP_SHIFT) == LOOKUP_TCP_NO_OWNER);
     filter.log = 0;
 #endif
+    // Loopback active opens never traverse NIC XDP; skip peer table and STATE_CB.
+    {
+        struct bpf_sock_ops lo = open4;
+        lo.local_ip4 = lo.remote_ip4 = htonl(0x7F000001U);
+        assert(xdpfw_sockops(&lo) == 1 && !mock_tcp_owner && !(lo.bpf_sock_ops_cb_flags & BPF_SOCK_OPS_STATE_CB_FLAG));
+    }
     mock_sockops_active = 0;
     assert(xdpfw_sockops(&open4) == 1 && !mock_tcp_owner);
     mock_sockops_active = 2;

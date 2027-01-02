@@ -425,8 +425,9 @@ struct
 #endif
 #endif
 
-#ifdef ENABLE_ABUSE_EMPTY_CONN
-// STATE_CB flags can outlive a program restart. Only score our own passive opens.
+#if defined(ENABLE_ABUSE_EMPTY_CONN) || defined(ENABLE_UDP_SOCKET_ID)
+// STATE_CB flags can outlive a program restart. Only score our own passive opens,
+// and disambiguate naturally completed UDP_RX_PENDING buckets on UDP sockets.
 struct
 {
     __uint(type, BPF_MAP_TYPE_SK_STORAGE);

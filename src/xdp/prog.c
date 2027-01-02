@@ -747,6 +747,14 @@ static __always_inline int track_tcp_open(struct bpf_sock_ops *skops, int is_v6,
                                           enum sockops_event event)
 {
     (void)is_v6;
+    // Loopback TCP never traverses NIC XDP; skip map churn and STATE_CB overhead.
+#ifdef ENABLE_IPV6
+    if (is_v6 ? is_ipv6_unspec_or_loopback((const u32 *)remote) : (*((const u8 *)remote) == 127U))
+        return 0;
+#else
+    if (*((const u8 *)remote) == 127U)
+        return 0;
+#endif
     struct bpf_sock_tuple tuple = {0};
     u16 sport = htons((u16)ntohl(skops->remote_port));
     u16 dport = htons((u16)skops->local_port);
@@ -916,31 +924,35 @@ int xdpfw_sockops(struct bpf_sock_ops *skops)
 #endif
 
 #if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
+// Returns: 1 = external UDP 4-tuple parsed; 0 = intentionally ignored
+// (loopback/unspec/multicast/broadcast, port 0, non-UDP, or IPv6 in v4-only);
+// -1 = unparseable external packet (truncated, IP options/fragment, IPv6 exthdr).
 static __always_inline int udp_skb_key(struct __sk_buff *skb, outbound_udp_key_t *key, int tx)
 {
     void *data = (void *)(long)skb->data;
     void *data_end = (void *)(long)skb->data_end;
     if (data + 1 > data_end)
     {
-        return 0;
+        return -1;
     }
-
 
     u8 ver = *(u8 *)data >> 4;
     if (ver == 4)
     {
         struct iphdr *iph = data;
-        if ((void *)(iph + 1) > data_end) return 0;
-        if (iph->protocol != IPPROTO_UDP || iph->ihl != 5 || (iph->frag_off & htons(0x3FFF)))
-            return 0;
+        if ((void *)(iph + 1) > data_end) return -1;
+        if (iph->protocol != IPPROTO_UDP) return 0;
         // Skip loopback (127/8), unspecified (0/8), and multicast/reserved/broadcast (224/3)
-        // destinations/sources: they never return via NIC XDP and would pollute the peer LRU.
+        // endpoints before option/fragment checks: they never traverse NIC XDP and must not
+        // pollute the peer LRU or poison a shared socket's passive mask on RX.
         u8 s0 = *((u8 *)&iph->saddr);
         u8 d0 = *((u8 *)&iph->daddr);
         if (IPV4_STAGE1_BOGON(d0, 32, s0, 32))
             return 0;
+        if (iph->ihl != 5 || (iph->frag_off & htons(0x3FFF)))
+            return -1;
         struct udphdr *udph = (void *)(iph + 1);
-        if ((void *)(udph + 1) > data_end) return 0;
+        if ((void *)(udph + 1) > data_end) return -1;
         key->local[0] = tx ? iph->saddr : iph->daddr;
         key->remote[0] = tx ? iph->daddr : iph->saddr;
         key->local_port = tx ? udph->source : udph->dest;
@@ -951,28 +963,33 @@ static __always_inline int udp_skb_key(struct __sk_buff *skb, outbound_udp_key_t
     else if (ver == 6)
     {
         struct ipv6hdr *iph6 = data;
-        if ((void *)(iph6 + 1) > data_end) return 0;
-        if (iph6->nexthdr != IPPROTO_UDP) return 0;
+        if ((void *)(iph6 + 1) > data_end) return -1;
         // Skip multicast (ff00::/8) and loopback/unspecified (::, ::1) endpoints.
         if (iph6->daddr.s6_addr[0] == 0xFFU ||
             is_ipv6_unspec_or_loopback(iph6->daddr.s6_addr32) ||
             is_ipv6_unspec_or_loopback(iph6->saddr.s6_addr32))
             return 0;
+        if (iph6->nexthdr != IPPROTO_UDP) return -1;
         struct udphdr *udph = (void *)(iph6 + 1);
-        if ((void *)(udph + 1) > data_end) return 0;
+        if ((void *)(udph + 1) > data_end) return -1;
         __builtin_memcpy(key->local, tx ? &iph6->saddr : &iph6->daddr, 16);
         __builtin_memcpy(key->remote, tx ? &iph6->daddr : &iph6->saddr, 16);
         key->local_port = tx ? udph->source : udph->dest;
         key->remote_port = tx ? udph->dest : udph->source;
         key->family = 6;
     }
-#endif
-    else
+#else
+    else if (ver == 6)
     {
         return 0;
     }
+#endif
+    else
+    {
+        return -1;
+    }
 
-    return key->local_port && key->remote_port;
+    return (key->local_port && key->remote_port) ? 1 : 0;
 }
 
 #ifdef ENABLE_UDP_SOCKET_ID
@@ -1005,10 +1022,9 @@ static __always_inline int udp_passive(u64 mask, const outbound_udp_key_t *key)
     return (mask & (bit == UDP_RX_TAG ? UDP_RX_PENDING : bit)) != 0;
 }
 
-static __always_inline int udp_cold_eligible(const outbound_udp_key_t *key, u64 now)
+static __always_inline int udp_cold_eligible(const outbound_udp_key_t *key, u64 now, u32 since)
 {
     if (!OUTBOUND_UDP_COLD_SEC || !key->cookie) return 0;
-    u32 since = udp_egress_active();
     return since > 1 && since != ~0U && now < ((u64)since + OUTBOUND_UDP_COLD_SEC) * NANO_TO_SEC &&
            !is_service_port(0, key->family == 6, ntohs(key->local_port));
 }
@@ -1022,14 +1038,21 @@ int xdpfw_udp_rx(struct __sk_buff *skb)
     if (seen && *seen == ~0ULL) return 1;
 
     outbound_udp_key_t key = {0};
-    if (!udp_skb_key(skb, &key, 0))
+    int parsed = udp_skb_key(skb, &key, 0);
+    if (parsed <= 0)
     {
-        // A concurrent creator can win and return storage without our initial mask.
-        u64 deny = ~0ULL;
-        if (!seen) seen = bpf_sk_storage_get(&map_udp_passive, sk, &deny, BPF_SK_STORAGE_GET_F_CREATE);
-        if (seen && *seen != deny) __sync_fetch_and_or(seen, deny);
+        if (parsed < 0)
+        {
+            // Unparseable external UDP (options/fragments/IPv6 exthdr/truncated): fail closed.
+            // A concurrent creator can win and return storage without our initial mask.
+            u64 deny = ~0ULL;
+            if (!seen) seen = bpf_sk_storage_get(&map_udp_passive, sk, &deny, BPF_SK_STORAGE_GET_F_CREATE);
+            if (seen && *seen != deny) __sync_fetch_and_or(seen, deny);
+        }
         return 1;
     }
+    u64 bit = udp_rx_bit(&key);
+    if (seen && (*seen & bit)) return 1;
     key.cookie = bpf_get_socket_cookie(skb);
     if (!seen)
     {
@@ -1044,23 +1067,18 @@ int xdpfw_udp_rx(struct __sk_buff *skb)
             if (expiry) __sync_val_compare_and_swap(&old->expiry, expiry, 0);
         }
         // Recording a passive peer alone must not confer enrollment.
-        u64 initial = udp_rx_bit(&key);
-        if (!udp_cold_eligible(&key, now)) initial |= UDP_RX_PENDING;
+        u64 initial = bit;
+        if (!udp_cold_eligible(&key, now, udp_egress_active())) initial |= UDP_RX_PENDING;
         seen = bpf_sk_storage_get(&map_udp_passive, sk, &initial, BPF_SK_STORAGE_GET_F_CREATE);
         if (!seen) return 1;
     }
-    u64 bit = udp_rx_bit(&key);
     if (!(*seen & bit) && !outbound_udp_peer_valid(&key, bpf_ktime_get_coarse_ns()))
     {
-#ifdef ENABLE_ABUSE_EMPTY_CONN
         // Only the RX that completes the pair can prove it was not a cold tag.
         // TCP and UDP sockets never share a storage entry. Lost proof fails closed.
         u64 prior = __sync_fetch_and_or(seen, bit);
         if ((bit & UDP_RX_PENDING) && (prior & UDP_RX_PENDING) == (UDP_RX_PENDING ^ bit))
             bpf_sk_storage_get(&map_passive_open, sk, NULL, BPF_SK_STORAGE_GET_F_CREATE);
-#else
-        __sync_fetch_and_or(seen, bit);
-#endif
     }
     return 1;
 }
@@ -1076,8 +1094,11 @@ int xdpfw_udp_tx(struct __sk_buff *skb)
 #else
     if (sk->state != BPF_TCP_CLOSE) return 1;
 #endif
+    // Stay inactive until all UDP hooks are pinned (and stop immediately on detach).
+    u32 since = udp_egress_active();
+    if (!since) return 1;
     outbound_udp_key_t key = {0};
-    if (!udp_skb_key(skb, &key, 1)) return 1;
+    if (udp_skb_key(skb, &key, 1) <= 0) return 1;
 #ifdef ENABLE_UDP_SOCKET_ID
     key.cookie = bpf_get_socket_cookie(skb);
     if (!key.cookie) return 1;
@@ -1116,7 +1137,6 @@ int xdpfw_udp_tx(struct __sk_buff *skb)
             else
             {
                 // Only resume a legacy grant live at hook activation.
-                u32 since = udp_egress_active();
                 if (since <= 1 || expiry < (u64)since * NANO_TO_SEC) return 1;
             }
         }
@@ -1128,12 +1148,10 @@ int xdpfw_udp_tx(struct __sk_buff *skb)
     u64 *seen = bpf_sk_storage_get(&map_udp_passive, sk, NULL, 0);
     if (seen && udp_passive(*seen, &key)) return 1;
     int pending = seen && (*seen & UDP_RX_PENDING) == UDP_RX_PENDING;
-#ifdef ENABLE_ABUSE_EMPTY_CONN
     if (pending && bpf_sk_storage_get(&map_passive_open, sk, NULL, 0)) pending = 0;
-#endif
     if (!seen || pending)
     {
-        if (!udp_cold_eligible(&key, now)) return 1;
+        if (!udp_cold_eligible(&key, now, since)) return 1;
         if (!seen) seen = bpf_sk_storage_get(&map_udp_passive, sk, NULL, BPF_SK_STORAGE_GET_F_CREATE);
         if (!seen || udp_passive(*(volatile u64 *)seen, &key)) return 1;
     }
