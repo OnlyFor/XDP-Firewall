@@ -1022,11 +1022,13 @@ static __always_inline int udp_passive(u64 mask, const outbound_udp_key_t *key)
     return (mask & (bit == UDP_RX_TAG ? UDP_RX_PENDING : bit)) != 0;
 }
 
-static __always_inline int udp_cold_eligible(const outbound_udp_key_t *key, u64 now, u32 since)
+static __always_inline int udp_cold_eligible(struct bpf_sock *sk, const outbound_udp_key_t *key, u64 now, u32 since)
 {
     if (!OUTBOUND_UDP_COLD_SEC || !key->cookie) return 0;
-    return since > 1 && since != ~0U && now < ((u64)since + OUTBOUND_UDP_COLD_SEC) * NANO_TO_SEC &&
-           !is_service_port(0, key->family == 6, ntohs(key->local_port));
+    if (since <= 1 || since == ~0U) return 0;
+    if (now >= ((u64)since + OUTBOUND_UDP_COLD_SEC) * NANO_TO_SEC && !UDP_SOCKET_UNBOUND_PORT(sk))
+        return 0;
+    return !is_service_port(0, key->family == 6, ntohs(key->local_port));
 }
 
 SEC("cgroup_skb/ingress")
@@ -1068,7 +1070,7 @@ int xdpfw_udp_rx(struct __sk_buff *skb)
         }
         // Recording a passive peer alone must not confer enrollment.
         u64 initial = bit;
-        if (!udp_cold_eligible(&key, now, udp_egress_active())) initial |= UDP_RX_PENDING;
+        if (!udp_cold_eligible(sk, &key, now, udp_egress_active())) initial |= UDP_RX_PENDING;
         seen = bpf_sk_storage_get(&map_udp_passive, sk, &initial, BPF_SK_STORAGE_GET_F_CREATE);
         if (!seen) return 1;
     }
@@ -1151,7 +1153,7 @@ int xdpfw_udp_tx(struct __sk_buff *skb)
     if (pending && bpf_sk_storage_get(&map_passive_open, sk, NULL, 0)) pending = 0;
     if (!seen || pending)
     {
-        if (!udp_cold_eligible(&key, now, since)) return 1;
+        if (!udp_cold_eligible(sk, &key, now, since)) return 1;
         if (!seen) seen = bpf_sk_storage_get(&map_udp_passive, sk, NULL, BPF_SK_STORAGE_GET_F_CREATE);
         if (!seen || udp_passive(*(volatile u64 *)seen, &key)) return 1;
     }

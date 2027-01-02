@@ -64,6 +64,21 @@ static void register_tx_peer(const void *ip, const struct udphdr *udp, int v6)
     mock_udp_egress_active = 10;
     mock_time_ns = (10ULL + OUTBOUND_UDP_COLD_SEC) * NANO_TO_SEC;
     assert(xdpfw_udp_tx(&skb) == 1 && !mock_peer.used && !mock_udp_sk);
+    // An auto-bound client (SOCK_BINDPORT_LOCK == 0) can still enroll past the
+    // cold cutoff when not on a service port, while first-RX peers stay blocked.
+    mock_udp_unbound_port = 1;
+    mock_set_service_port(0, v6, ntohs(tx->source));
+    assert(xdpfw_udp_tx(&skb) == 1 && !mock_peer.used && !mock_udp_sk);
+    mock_reset_service_ports();
+    assert(xdpfw_udp_rx(&rx_skb) == 1 && mock_rx_bits && (mock_rx_bits & UDP_RX_PENDING) != UDP_RX_PENDING);
+    assert(xdpfw_udp_tx(&skb) == 1 && !mock_peer.used);
+    tx->dest ^= 1;
+    assert(xdpfw_udp_tx(&skb) == 1 && mock_peer.used);
+    tx->dest ^= 1;
+    mock_peer.used = 0;
+    mock_udp_sk = NULL;
+    mock_rx_bits = 0;
+    mock_udp_unbound_port = 0;
     // An excluded first RX must survive the next activation with retained storage.
     assert(xdpfw_udp_rx(&rx_skb) == 1 && (mock_rx_bits & UDP_RX_PENDING) == UDP_RX_PENDING);
     tx->dest ^= 1;

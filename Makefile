@@ -185,7 +185,7 @@ ifeq ($(UDP_SOCKET_ID),auto)
 UDP_ID_ENABLED := $(shell export LC_ALL=C; btf=/sys/kernel/btf/vmlinux; \
     test "$(SKIP_KERNEL_CHECK)" != 1 && test -r /sys/fs/cgroup/cgroup.controllers && test -r $$btf || exit; \
     uname -r | awk -F. '{exit !($$1 * 1000 + $$2 >= 6012)}' || exit; \
-    for sym in bpf_rdonly_cast skc_cookie sk_reuseport_cb num_socks; do grep -awq "$$sym" "$$btf" || exit; done; echo 1)
+    for sym in bpf_rdonly_cast skc_cookie sk_reuseport_cb num_socks sk_userlocks; do grep -awq "$$sym" "$$btf" || exit; done; echo 1)
 else ifneq ($(filter 0 1,$(UDP_SOCKET_ID)),)
 UDP_ID_ENABLED := $(UDP_SOCKET_ID)
 else

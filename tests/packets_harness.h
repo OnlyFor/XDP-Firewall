@@ -138,6 +138,8 @@ static void *mock_udp_storage(struct bpf_sock *sk, const u64 *init, u64 flags)
 #define bpf_sk_storage_get(map, sk, init, flags) ((void *)(map) == (void *)&map_udp_passive ? mock_udp_storage(sk, init, flags) : mock_storage(sk, flags))
 #define bpf_sk_fullsock(sk) (sk)
 #define UDP_SOCKET_COOKIE(sk) mock_cookie
+static int mock_udp_unbound_port;
+#define UDP_SOCKET_UNBOUND_PORT(sk) mock_udp_unbound_port
 #else
 #define bpf_sk_storage_get(map, sk, init, flags) mock_storage(sk, flags)
 #endif

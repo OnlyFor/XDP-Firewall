@@ -61,6 +61,7 @@ struct sock___xdpfw
     {
         struct { long long counter; } skc_cookie;
     } __sk_common;
+    u8 sk_userlocks;
     struct sock_reuseport___xdpfw *sk_reuseport_cb;
 } __attribute__((preserve_access_index));
 
@@ -76,6 +77,16 @@ static __always_inline u64 udp_socket_cookie(struct bpf_sock *sk)
     return s->__sk_common.skc_cookie.counter;
 }
 #define UDP_SOCKET_COOKIE(sk) udp_socket_cookie(sk)
+#endif
+
+#ifndef UDP_SOCKET_UNBOUND_PORT
+// SOCK_BINDPORT_LOCK (1 << 3) is set only on explicit bind(port != 0).
+static __always_inline int udp_socket_unbound_port(struct bpf_sock *sk)
+{
+    struct sock___xdpfw *s = bpf_rdonly_cast(sk, __builtin_btf_type_id(*(struct sock___xdpfw *)0, 1));
+    return (s->sk_userlocks & 8U) == 0;
+}
+#define UDP_SOCKET_UNBOUND_PORT(sk) udp_socket_unbound_port(sk)
 #endif
 
 #endif
