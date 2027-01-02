@@ -25,6 +25,15 @@ struct
 } XDP_RUN_CONFIG(xdp_prog_main);
 
 #ifdef ENABLE_FILTERS
+// Upper l4_meta bits (51..53) pack Fast Path C rate/cache flags into the
+// existing u64 already kept live across Stage 7, avoiding extra stack spills.
+#define L4_META_OVER_RATE_BIT    51
+#define L4_META_IP_OVER_RATE_BIT 52
+#define L4_META_SKIP_CACHE_BIT   53
+#define L4_META_OVER_RATE        (1ULL << L4_META_OVER_RATE_BIT)
+#define L4_META_IP_OVER_RATE     (1ULL << L4_META_IP_OVER_RATE_BIT)
+#define L4_META_SKIP_CACHE       (1ULL << L4_META_SKIP_CACHE_BIT)
+
 // A global call keeps prefilter scalar states from multiplying across the rule loop.
 __noinline u64 stage7_l4_meta(u64 meta, u8 handshake_proto)
 {
@@ -403,10 +412,6 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
     // Stage 7: Rate Accounting, Allow Cache & Dynamic Filters
     // =========================================================================
 #ifdef ENABLE_FILTERS
-    int allow_over_rate = 0;
-#ifdef ENABLE_ALLOW_CACHE
-    int allow_ip_over_rate = 0;
-#endif
     u64 udp_id __attribute__((unused)) = 0;
 
 #if defined(ENABLE_ALLOW_CACHE) || defined(ENABLE_OUTBOUND_BYPASS)
@@ -459,22 +464,25 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
     // Use the same policy snapshot for the cap bank, cache verdict and rule scan.
     u32 generation = policy_generation();
 #ifdef ENABLE_ALLOW_CACHE
-    allow_ip_over_rate = cache_ip_over_limit(ip_pps, ip_bps);
-    allow_over_rate = allow_ip_over_rate || cache_flow_over_limit(flow_pps, flow_bps);
+    u64 cache_flags = 0;
+    if (cache_ip_over_limit(ip_pps, ip_bps))
+        cache_flags = L4_META_OVER_RATE | L4_META_IP_OVER_RATE | L4_META_SKIP_CACHE;
+    else if (cache_flow_over_limit(flow_pps, flow_bps))
+        cache_flags = L4_META_OVER_RATE | L4_META_SKIP_CACHE;
     // Dynamic thresholds only govern tuple caching, never shield or SYN policy.
-    int skip_cache = allow_over_rate;
-    if (has_l4_ports && !handshake_proto && !skip_cache)
+    if (has_l4_ports && !handshake_proto && !(cache_flags & L4_META_SKIP_CACHE))
     {
         u32 cap_slot = (protocol == IPPROTO_TCP ? 2U : 0U) | (generation & 1U);
         const cache_caps_t *caps = bpf_map_lookup_elem(&map_cache_caps, &cap_slot);
         if (caps && (rl_reaches(flow_pps, flow_bps, caps->flow_pps, caps->flow_bps) ||
                      rl_reaches(ip_pps, ip_bps, caps->ip_pps, caps->ip_bps)))
-            skip_cache = 1;
+            cache_flags |= L4_META_SKIP_CACHE;
     }
+    l4_meta |= cache_flags;
 
 #ifdef ENABLE_PERCPU_LRU
     // Rate counters are CPU-local. Only non-handshake inbound UDP needs the shared token.
-    if (protocol == IPPROTO_UDP && !handshake_proto && !skip_cache)
+    if (protocol == IPPROTO_UDP && !handshake_proto && !(cache_flags & L4_META_SKIP_CACHE))
     {
         udp_admission_t *source = NULL;
         if (iph) source = bpf_map_lookup_elem(&map_udp_id, &iph->saddr);
@@ -486,10 +494,10 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
 #endif
     // UDP without an admission token cannot hit. UDP handshakes skip the allow
     // cache like a pure SYN so handshake floods cannot bypass rate limits or churn LRU.
-    if (has_l4_ports && !handshake_proto && (protocol != IPPROTO_UDP || udp_id || skip_cache))
+    if (has_l4_ports && !handshake_proto && (protocol != IPPROTO_UDP || udp_id || (cache_flags & L4_META_SKIP_CACHE)))
     {
         u64 ports_proto = pack_ports_proto(src_port, dst_port, protocol);
-        enum allow_cache_mode mode = skip_cache ? ALLOW_CACHE_OVER_RATE : ALLOW_CACHE_LOOKUP;
+        enum allow_cache_mode mode = (cache_flags & L4_META_SKIP_CACHE) ? ALLOW_CACHE_OVER_RATE : ALLOW_CACHE_LOOKUP;
         u64 cache_hit = 0;
 
         if (iph)
@@ -587,7 +595,7 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
     // Covers cache misses, new tuples and traffic without ports (e.g. ICMP).
     // Keep explicit source ALLOW priority and revoke only the inbound shield on
     // IP-level soft rate-limit excess, leaving single-flow excess to evict only its tuple.
-    if (unlikely(allow_ip_over_rate) && !explicit_src_allow)
+    if (unlikely((l4_meta >> L4_META_IP_OVER_RATE_BIT) & 1ULL) && !explicit_src_allow)
     {
         revoke_inbound_allow_shield(iph, iph6, &src_ip6);
     }
@@ -597,7 +605,7 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
     {
         return handle_filter_drop(ctx, tcph, stats, iph, iph6, &src_ip6, &dst_ip6,
                                   src_port, dst_port, protocol, now,
-                                  l4_meta, allow_over_rate, generation, &rule);
+                                  l4_meta, (int)((l4_meta >> L4_META_OVER_RATE_BIT) & 1ULL), generation, &rule);
     }
 
     // Reuse the same packed value across the rule loop.
@@ -616,7 +624,7 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
     // Default PASS and uncached ALLOW cannot issue a shield even for successful connections.
     u16 eligible_allow_ttl = 0;
 #if defined(ENABLE_ABUSE_STRIKES) && defined(ENABLE_ALLOW_CACHE) && defined(ENABLE_TCP_INBOUND_SOCK_CHECK)
-    eligible_allow_ttl = allow_over_rate ? 0 : rule.allow_time;
+    eligible_allow_ttl = ((l4_meta >> L4_META_OVER_RATE_BIT) & 1ULL) ? 0 : rule.allow_time;
 #endif
     int guard_mode = ALLOW_GUARD_NORMAL;
     stage_rc = check_allow_guards(ctx, stats, iph, iph6, &src_ip6, &dst_ip6, now,
@@ -634,7 +642,7 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
         int cached = 0;
 #ifdef ENABLE_ALLOW_CACHE
         int will_cache = (rule.allow_time > 0 && has_l4_ports && !handshake_proto &&
-                            !skip_cache && guard_mode == ALLOW_GUARD_NORMAL);
+                            !((l4_meta >> L4_META_SKIP_CACHE_BIT) & 1ULL) && guard_mode == ALLOW_GUARD_NORMAL);
         if (will_cache && likely(generation == policy_generation()))
         {
             allow_value_t entry = {.expires = now + rule.allow_time * NANO_TO_SEC,

@@ -118,7 +118,10 @@ Stage 2 前，`xdp_prog_eval` 将端口、协议、端口标志与查询结果�
 | 40–47 | `handshake_proto` | 纯 SYN（不依赖 `ENABLE_TCP_JUNK_FILTER`）、QUIC Initial / WG Type 1（依赖 `ENABLE_UDP_JUNK_FILTER` + `ENABLE_QUIC_PREFILTER`/`ENABLE_WG_PREFILTER`）或 `0` |
 | 48 | `has_l4_ports` | 是否解析出有效 L4 端口 |
 | 49–50 | `sock_state` | Stage 7.5B 复用查询结果，`0` 未知、`1` 无 socket、`2` UDP 有 socket 但缺授权、`3` TCP 缺主动记录（仍需入站查询） |
-| 51–63 | — | 当前未使用 |
+| 51 | `L4_META_OVER_RATE` | 超过编译期 `ALLOW_CACHE_MAX_*` 单流或单 IP 软上限（控制护盾与 SYN 策略） |
+| 52 | `L4_META_IP_OVER_RATE` | 超过编译期 `ALLOW_CACHE_MAX_IP_*` 单 IP 软上限（非显式源 ALLOW 时撤销入站护盾） |
+| 53 | `L4_META_SKIP_CACHE` | 达到编译期上限或动态 `map_cache_caps` 阈值（逐出并跳过五元组缓存） |
+| 54–63 | — | 当前未使用 |
 
 | `cache_request` 模式（位 40 起） | 调用方 | 当前代有效元组 |
 |---|---|---|

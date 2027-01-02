@@ -118,7 +118,10 @@ Before Stage 2, `xdp_prog_eval` packs the ports, protocol, port flag and lookup 
 | 40–47 | `handshake_proto` | Pure SYN (independent of `ENABLE_TCP_JUNK_FILTER`), QUIC Initial / WG Type 1 (`ENABLE_UDP_JUNK_FILTER` + `ENABLE_QUIC_PREFILTER`/`ENABLE_WG_PREFILTER`), or `0` |
 | 48 | `has_l4_ports` | Whether valid L4 ports were parsed |
 | 49–50 | `sock_state` | Stage 7.5B reuses `0` unknown, `1` no socket, `2` UDP socket without grant, `3` TCP owner missing (requires inbound lookup) |
-| 51–63 | — | Unused |
+| 51 | `L4_META_OVER_RATE` | Compile-time `ALLOW_CACHE_MAX_*` flow or IP soft limit exceeded (governs shield / SYN policy) |
+| 52 | `L4_META_IP_OVER_RATE` | Compile-time `ALLOW_CACHE_MAX_IP_*` limit exceeded (revokes inbound shield unless explicit source ALLOW) |
+| 53 | `L4_META_SKIP_CACHE` | Compile-time or dynamic `map_cache_caps` threshold reached (evicts and skips tuple caching) |
+| 54–63 | — | Unused |
 
 | `cache_request` mode (bit 40) | Caller | Live current-generation tuple |
 |---|---|---|
