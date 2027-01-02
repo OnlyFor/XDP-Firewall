@@ -44,7 +44,7 @@ Stage 2 在出站识别之后、入站缓存查询之前检查活跃封禁。封
 | **Stage 4–6 前置过滤** | `TCP_JUNK_PORTS`、非法 flags、SYN+ACK 反射、`TCP_SYN_SPOOF_SPORTS`、纯 SYN 选项（MSS + 现代选项）与 TFO 校验 | `UDP_JUNK_PORTS`、`UDP_AMP_SPORTS` / `UDP_AMP_PRIV_SPORTS`（反射放大源端口）、UDP 443 QUIC v1/v2 与 UDP 51820 WireGuard 首部粗筛 | Stage 1 NDP（`ENABLE_NDP_FILTER`：在 Stage 2 之前放行合法 RA/NS/NA、启用本机过滤时检查 NS 目标）、Stage 4 边界/RFC 校验与**全局非 NDP ICMP 双桶独立限速**（各 `200 PPS`：**Echo/普通类** `ICMP_ECHO_RL` 与 **Error/PMTUD 类** `ICMP_ERR_RL`（v4 `type 3/11/12`、v6 `type 1–4`）分离计桶） |
 | **单 IP / 握手限速** | 纯 SYN（先单 IP 冷 15 / 热 40 / 撤盾 200 PPS，再独立全局 1,500 PPS） | **QUIC Initial**（`>=1200 B`）与 **WireGuard Type 1**（`148 B`）：先与 TCP 纯 SYN 共用单源握手限速与封禁，再走共享的独立全局 500 PPS | Stage 4 `ENABLE_ICMP_IP_RL`（单 IP 默认 `20 PPS`，`ICMP_IP_BLOCK_TIME = 0` 只丢不封）早于全局 200 PPS 桶执行，豁免 NDP 与 `map_trusted_ip*` |
 | **入站缓存与 IP 护盾** | 已建立连接上符合条件的 ACK 签发 `map_allow`（5 元组）**+ `map_allow_ip` 入站 IP 护盾**（放宽 SYN 放行上限 15→40 PPS 并豁免 `HALF_SYN`；不豁免 `PORT_SCAN`/`JUNK_PORTS`/畸形包/孤儿/空连） | 开放端口仅签发 `map_allow`（5 元组）+ `udp_id` 失效令牌，**永不签发全局 IP 护盾** | **永不进缓存、永不签发 IP 护盾**（无四层端口，且缓存会绕过按 `type/code` 区分的规则如拒 ping + 放 PMTUD） |
-| **出站旁路** | 符合条件的 TCP socket 命中可刷新 300 秒 `outbound` 护盾。SYN+ACK 重传的特殊返回分支跳过刷新。 | 已连接 UDP 可刷新护盾。未连接 UDP（`[unconn]`）由 `cgroup_skb/egress` 四元组跟踪并支持可选单流软上限，不签发护盾。 | 不走 TCP/UDP 旁路。白名单模式下需在末尾 DROP 前放行 PMTUD（IPv4 type 3 code 4、IPv6 type 2）。 |
+| **出站旁路** | 符合条件的 TCP socket 命中可刷新 60 秒 `outbound` 护盾。SYN+ACK 重传的特殊返回分支跳过刷新。 | 已连接 UDP 可刷新护盾。未连接 UDP（`[unconn]`）由 `cgroup_skb/egress` 四元组跟踪并支持可选单流软上限，不签发护盾。 | 不走 TCP/UDP 旁路。白名单模式下需在末尾 DROP 前放行 PMTUD（IPv4 type 3 code 4、IPv6 type 2）。 |
 | **`sock_ops` 与 socket 校验** | `sock_ops`（半连接退分、空连或短回复断连计分、出站护盾预热）+ `bpf_skc_lookup_tcp`（孤儿 ACK 预算与 SYN Cookie） | 无 `sock_ops`；`bpf_sk_lookup_udp` 判断本机监听存在性（未监听端口喂给 `PORT_SCAN`） | **不适用**（无传输层 socket 或端口，不参与 `PORT_SCAN`） |
 | **共享状态** | 同一地址族内 TCP 与 UDP 共享源封禁、`PORT_SCAN` 历史与 `map_abuse` 积分。 | 新增或延长自动封禁时撤销 TCP 双向护盾和 UDP `udp_id`。 | Stage 2 源封禁也覆盖 ICMP。`icmp_type` 和 `icmp_code` 使用数值，需要区分地址族时用 `dst_ip` 或 `dst_ip6`。 |
 
@@ -150,7 +150,7 @@ XDP 只处理入站报文。UDP egress 钩子观测本机发包，始终返回 1
 
 * **速率窗口** — 1 秒窗口包含当前包。BPS 按含报头的字节数计，每帧最多 65,535 字节。RX 总量使用完整的 `bpf_xdp_get_buff_len(ctx)`。
 * **高速下载与 NAT 余量**：默认缓存软上限为单流 `20,000 PPS / 100 Mbps`、单 IP `30,000 PPS / 200 Mbps`。注意客户端高速下载（VPS → 客户端）时虽然入站 BPS 很低，但 1 Gbps 下载回传的密集 TCP ACK 仍可达约 `20,000–40,000 PPS`，设置 `ALLOW_CACHE_MAX_*_PPS` 和自定义 `flow_pps`/`ip_pps` 规则时需为此留出余量；已验证的出站 TCP 与已连接 UDP 回包完全绕过入站计数。
-* **严格大于（`>`）与包含大于等于（`>=`）**：刚好等于 `ALLOW_CACHE_MAX_*` 时缓存命中仍跳过 Stage 7 规则，仅严格超过（`>`）非零软上限时才逐出缓存并触发重扫（设为 `0` 关闭该维度检查）；规则条件采用大于等于（`>=`）匹配。若想让某条自定义限速规则（如 50 Mbps）对缓存流生效，必须把对应的 `ALLOW_CACHE_MAX_*` 调到比它更低，或给重叠的 ALLOW 规则设 `allow_time = 0`。
+* **动态缓存软上限（`map_cache_caps`）**：每次发布规则表时，loader 与 CLI 按协议（TCP/UDP）自动计算 `min(ALLOW_CACHE_MAX_* + 1, 生效 DROP 规则最小速率阈值)`，并随 `map_policy` 双 bank 原子切换。运行期配置低于编译期 `ALLOW_CACHE_MAX_*` 的限速 DROP 规则时，会自动按规则阈值驱逐缓存回退至 Stage 7，无需重编（`0` 表示关闭该维度）。
 * **建议顺序** — 无速率条件的源 ALLOW → 速率 DROP → 服务 ALLOW → PMTUD ICMP → 兜底 DROP。建议先用 `block_time = 0`。正值即使只命中单流也会请求封禁整个源地址。
 
 ### 出站旁路与服务端口
@@ -202,7 +202,7 @@ XDP 只处理入站报文。UDP egress 钩子观测本机发包，始终返回 1
 | **被丢弃孤儿 TCP**（Stage 7 不适用或超过全局 ACK 预算时） | `+2` | 无冷却 / 不退分 | 不可封禁源、受信源、显式 `src_ip`/`src_ip6` 白名单、活跃**出站** IP 护盾、预算内放行的 ACK（**不豁免入站护盾**） |
 | **半连接纯 SYN**（Stage 7 监听端口 + 命中缓存时长为正的 ALLOW 且未超限） | `+2` | 3s 冷却 / `PASSIVE_ESTABLISHED_CB` 最多退 `2` | 不可封禁源、受信源、有效 IP 护盾、显式 `src_ip`/`src_ip6` 白名单、`allow_time = 0`、`sock_ops` 未激活 |
 | **空连 / 拒握断开**（`sock_ops` `BPF_TCP_CLOSE`：`rx == 0` 或 `acked <= 16`） | `+2` | 2s 冷却 / 正常交互断开最多退 `2`；达阈值撤 `inbound` 护盾与 `udp_id` | 不可封禁源或受信源（`map_trusted_ip*`）。护盾不豁免。Stage 7.5 显式源 ALLOW 尝试退还已累计的空连分。 |
-| **端口扫描 `PORT_SCAN`**（独立 LRU：600s 内 ≥ 3 个不同的可计分目的端口，记最近 2 端口） | 累计 `3` 次计分后尝试封禁 | 不退分；单端口或双端口交替不涨分 | 不可封禁源、受信源、活跃**出站** IP 护盾、显式 `src_ip`/`src_ip6` 白名单、带 `src_ip`/`src_ip6`/速率/`block_time > 0` 的 DROP（**不豁免入站护盾**） |
+| **端口扫描 `PORT_SCAN`**（独立 LRU：600s 内 ≥ 3 个不同的可计分目的端口，记最近 2 端口） | 累计 `3` 次计分后尝试封禁 | 不退分；单端口或双端口交替不涨分 | 不可封禁源、受信源、活跃**出站** IP 护盾（仅非纯 SYN 报文；纯 SYN 不豁免出站护盾）、显式 `src_ip`/`src_ip6` 白名单、带 `src_ip`/`src_ip6`/速率/`block_time > 0` 的 DROP（**不豁免入站护盾**） |
 
 ### `sock_ops` 回调机制
 

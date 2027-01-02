@@ -182,7 +182,7 @@ filters = (
 | **握手限速：TCP SYN、QUIC Initial 与 WireGuard Type 1**（`TCP_SYN_*`、`QUIC_INITIAL_GLOBAL_MAX_PPS`） | 全局（按 IPv4/IPv6 隔离）：每族 TCP SYN `1,500 PPS`、UDP 握手 `500 PPS`<br>单源共用：冷 `15` / 硬 `40` / 撤盾 `200 PPS`（`300s` 基础封禁；IPv6 默认按 `/64` 统计） | 分协议且分族的独立全局桶防止单一协议洪水或 IPv6 `/64` 轮换互相饿死；UDP 全局桶沿用 `QUIC_INITIAL_GLOBAL_MAX_PPS` 宏名以保持兼容（开启 QUIC 或 WG 任一即生效，同开时共用；未定义沿用 `TCP_SYN_GLOBAL_MAX_PPS`，均可设 `0` 关闭）。单源共享计数拦截混合洪水，基础封禁独立于扫描配置，但开启阶梯后共享同源等级。 |
 | **ICMP / ICMPv6**（`ICMP_*`） | 全局每地址族双桶各 `200 PPS`（Echo 桶 vs Error/PMTUD 桶，IPv4/IPv6 隔离）；单 IP `20 PPS`，`ICMP_IP_BLOCK_TIME = 0` | 分地址族的全局双桶隔离 Ping/Echo 洪水（`ICMP_ECHO_RL`）与关键控制错误报文（`ICMP_ERR_RL`：v4 `type 3/11/12`、v6 `type 1–4`），避免 Ping 洪水或 IPv6 轮换饿死 IPv4 PMTUD；合法 NDP 完全豁免，单 IP 默认只丢不封防误伤 |
 | **孤儿 TCP ACK 透传**（`TCP_NO_SOCK_PASS_MAX_PPS`） | 全局 `100 PPS` | 符合条件的孤儿 ACK 共享全局预算，便于内核温和响应旧连接；不符合条件或超预算的孤儿包会被丢弃，是否计分则取决于端口与源豁免 |
-| **出站旁路** | `OUTBOUND_TCP_PEER_MAX = MAX_ALLOW / 4` | 符合条件的 TCP 和已连接 UDP 使用 `OUTBOUND_BYPASS_ALLOW_IP_TIME`，默认 300 秒，设为 0 仅关闭护盾 |
+| **出站旁路** | `OUTBOUND_TCP_PEER_MAX = MAX_ALLOW / 4` | 符合条件的 TCP 和已连接 UDP 使用 `OUTBOUND_BYPASS_ALLOW_IP_TIME`，默认 60 秒，设为 0 仅关闭护盾 |
 | **端口扫描与异常积分预设**（`PORT_SCAN_*`、`ABUSE_PROFILE`、`BAN_ESCALATE_*`） | `3` 个不同端口 / `600s`；`balanced` `10` 分 / `60s` 基准 `1,800s`（`relaxed` `600s` ×2 封顶 `6h` / 每 `12h` 降 1 档，`balanced` ×4 封顶 `72h` / `24h`，`strict` `3,600s` ×4 封顶 `7d` / `24h`） | 扫描历史与异常积分彼此独立维护；自动封禁在复发时按阶梯递增、安静期惰性回落（Stage 7 显式规则 `block_time` 保持固定）。切向更严格档位前，建议先评估共享出口流量与存活探针是否会触发误伤 |
 
 ### 自动联动、自适应与日志输出机制

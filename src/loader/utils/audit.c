@@ -1557,6 +1557,10 @@ int audit_filter_families(const config__t *cfg, u8 *live)
     u16 wg_hit_port = 0;
     int wg_hit_idx = 0;
 #endif
+#if defined(ENABLE_ALLOW_CACHE) && (defined(ENABLE_QUIC_PREFILTER) || defined(ENABLE_WG_PREFILTER))
+    int pub_udp_cache_idx = 0;
+    u16 pub_udp_cache_port = 0;
+#endif
 
     // Publication also accepts sparse programmatic configs. Use the original
     // config index so pruning cannot renumber logs or alter rule priority.
@@ -1686,6 +1690,29 @@ int audit_filter_families(const config__t *cfg, u8 *live)
             }
         }
 #endif
+#if defined(ENABLE_ALLOW_CACHE) && (defined(ENABLE_QUIC_PREFILTER) || defined(ENABLE_WG_PREFILTER))
+        if (!pub_udp_cache_port && f->udp.enabled == 1 && !f->ip.src_ip && !f->ip.src_ip6 &&
+            f->allow_time > 0)
+        {
+            port_range_t udst = candidate_ports(f->udp.dport);
+            if (udst.success)
+            {
+#ifdef ENABLE_QUIC_PREFILTER
+#define AUDIT_Q_PORT(p, ...) (p),
+                static const u16 q_ports[] = { QUIC_UDP_PORTS(AUDIT_Q_PORT, 0) };
+#undef AUDIT_Q_PORT
+                for (size_t j = 0; !pub_udp_cache_port && j < sizeof(q_ports) / sizeof(*q_ports); j++)
+                    if (q_ports[j] >= udst.min && q_ports[j] <= udst.max)
+                    { pub_udp_cache_port = q_ports[j]; pub_udp_cache_idx = i + 1; }
+#endif
+#ifdef ENABLE_WG_PREFILTER
+                for (size_t j = 0; !pub_udp_cache_port && j < sizeof(wg_ports) / sizeof(*wg_ports); j++)
+                    if (wg_ports[j] >= udst.min && wg_ports[j] <= udst.max)
+                    { pub_udp_cache_port = wg_ports[j]; pub_udp_cache_idx = i + 1; }
+#endif
+            }
+        }
+#endif
     }
     free(cache);
 #ifdef ENABLE_IP_RANGE_DROP
@@ -1758,6 +1785,15 @@ int audit_filter_families(const config__t *cfg, u8 *live)
                    "Standard WireGuard (kernel, wireguard-go, WARP, Xray, sing-box, mihomo) passes; "
                    "if running AmneziaWG or another non-WireGuard UDP service on this port, disable ENABLE_WG_PREFILTER or edit WG_UDP_PORTS in src/common/config.h.",
                    wg_hit_idx, wg_hit_port);
+    }
+#endif
+#if defined(ENABLE_ALLOW_CACHE) && (defined(ENABLE_QUIC_PREFILTER) || defined(ENABLE_WG_PREFILTER))
+    if (pub_udp_cache_port)
+    {
+        audit_info("Filter #%d enables allow_time > 0 on public UDP port %u without src_ip/src_ip6 restriction. "
+                   "Forged short-header QUIC or WireGuard Type 4 packets can populate map_allow on the first packet; "
+                   "consider allow_time = 0 with a preceding per-IP rate DROP rule to prevent cache churn.",
+                   pub_udp_cache_idx, pub_udp_cache_port);
     }
 #endif
 
