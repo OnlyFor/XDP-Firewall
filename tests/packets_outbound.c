@@ -121,6 +121,12 @@ static void register_tx_peer(const void *ip, const struct udphdr *udp, int v6)
     assert(xdpfw_udp_tx(&skb) == 1 && mock_peer.used);
     mock_peer.used = 0;
     outbound_udp_key_t legacy = mock_peer.key;
+    // Exercise both orders of natural pair completion on the same socket.
+    union { struct iphdr v4; struct ipv6hdr v6; u8 bytes[48]; } packet;
+    size_t offset = v6 ? sizeof(struct ipv6hdr) : sizeof(struct iphdr);
+    memcpy(packet.bytes, ip, offset + sizeof(*udp));
+    struct __sk_buff other = {.sk = &sk, .data = (unsigned long)&packet,
+                               .data_end = (unsigned long)&packet + offset + sizeof(*udp)};
     for (u64 bucket = 1; bucket; bucket <<= 1)
     {
         legacy.remote_port = 1;
@@ -130,13 +136,32 @@ static void register_tx_peer(const void *ip, const struct udphdr *udp, int v6)
         assert(udp_passive(1, &legacy) == !!(bucket & UDP_RX_PENDING));
         if (!(bucket & UDP_RX_PENDING)) continue;
         tx->dest = legacy.remote_port;
-        mock_rx_bits = UDP_RX_PENDING;
-        mock_udp_egress_active = 10;
+        mock_passive = NULL;
+        mock_rx_bits = UDP_RX_PENDING ^ bucket;
+        memcpy(packet.bytes + offset, &legacy.remote_port, sizeof(legacy.remote_port));
+        assert(xdpfw_udp_rx(&other) == 1 && mock_rx_bits == UDP_RX_PENDING);
+        assert(xdpfw_udp_tx(&skb) == 1 && !mock_peer.used);
+        tx->dest = udp->source;
+#ifdef ENABLE_ABUSE_EMPTY_CONN
+        assert(xdpfw_udp_tx(&skb) == 1 && mock_peer.used);
+        mock_peer.used = 0;
+#endif
+        mock_passive = NULL; // Restart: an inherited pair is ambiguous again.
+        assert(xdpfw_udp_tx(&skb) == 1 && !mock_peer.used);
+        tx->dest = legacy.remote_port;
         assert(xdpfw_udp_tx(&skb) == 1 && !mock_peer.used && mock_rx_bits == UDP_RX_PENDING);
     }
     tx->dest = udp->source;
-    mock_rx_bits = ~0ULL;
-    assert(xdpfw_udp_tx(&skb) == 1 && !mock_peer.used);
+    // A mixed-role socket can fill every bucket. Even a natural pair must
+    // never override passive evidence for the destination itself.
+    mock_rx_bits = 0;
+    for (u16 port = 1; port <= 1024 && mock_rx_bits != ~0ULL; port++)
+    {
+        memcpy(packet.bytes + offset, &port, sizeof(port));
+        assert(xdpfw_udp_rx(&other) == 1);
+    }
+    assert(mock_rx_bits == ~0ULL && xdpfw_udp_tx(&skb) == 1 && !mock_peer.used);
+    mock_passive = NULL;
     mock_time_ns = saved;
     mock_reset_udp_peers();
     mock_udp_sk = NULL;

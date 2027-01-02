@@ -1051,7 +1051,17 @@ int xdpfw_udp_rx(struct __sk_buff *skb)
     }
     u64 bit = udp_rx_bit(&key);
     if (!(*seen & bit) && !outbound_udp_peer_valid(&key, bpf_ktime_get_coarse_ns()))
+    {
+#ifdef ENABLE_ABUSE_EMPTY_CONN
+        // Only the RX that completes the pair can prove it was not a cold tag.
+        // TCP and UDP sockets never share a storage entry. Lost proof fails closed.
+        u64 prior = __sync_fetch_and_or(seen, bit);
+        if ((bit & UDP_RX_PENDING) && (prior & UDP_RX_PENDING) == (UDP_RX_PENDING ^ bit))
+            bpf_sk_storage_get(&map_passive_open, sk, NULL, BPF_SK_STORAGE_GET_F_CREATE);
+#else
         __sync_fetch_and_or(seen, bit);
+#endif
+    }
     return 1;
 }
 #endif
@@ -1117,7 +1127,11 @@ int xdpfw_udp_tx(struct __sk_buff *skb)
 #ifdef ENABLE_UDP_SOCKET_ID
     u64 *seen = bpf_sk_storage_get(&map_udp_passive, sk, NULL, 0);
     if (seen && udp_passive(*seen, &key)) return 1;
-    if (!seen || (*seen & UDP_RX_PENDING) == UDP_RX_PENDING)
+    int pending = seen && (*seen & UDP_RX_PENDING) == UDP_RX_PENDING;
+#ifdef ENABLE_ABUSE_EMPTY_CONN
+    if (pending && bpf_sk_storage_get(&map_passive_open, sk, NULL, 0)) pending = 0;
+#endif
+    if (!seen || pending)
     {
         if (!udp_cold_eligible(&key, now)) return 1;
         if (!seen) seen = bpf_sk_storage_get(&map_udp_passive, sk, NULL, BPF_SK_STORAGE_GET_F_CREATE);
