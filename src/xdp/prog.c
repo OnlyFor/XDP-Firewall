@@ -457,14 +457,22 @@ static __always_inline int xdp_prog_eval(struct xdp_md *ctx, stats_t *stats, u64
 #endif
 
 #ifdef ENABLE_ALLOW_CACHE
+    cache_caps_t *caps = NULL;
+    if (has_l4_ports)
+    {
+        u32 cap_slot = (protocol == IPPROTO_TCP ? 2U : 0U) | (policy_generation() & 1U);
+        caps = bpf_map_lookup_elem(&map_cache_caps, &cap_slot);
+    }
 #ifdef ENABLE_RL_FLOW
-    if (cache_flow_over_limit(flow_pps, flow_bps))
+    if (caps ? rl_reaches(flow_pps, flow_bps, caps->flow_pps, caps->flow_bps)
+             : cache_flow_over_limit(flow_pps, flow_bps))
     {
         allow_over_rate = 1;
     }
 #endif
 #ifdef ENABLE_RL_IP
-    if (cache_ip_over_limit(ip_pps, ip_bps))
+    if (caps ? rl_reaches(ip_pps, ip_bps, caps->ip_pps, caps->ip_bps)
+             : cache_ip_over_limit(ip_pps, ip_bps))
     {
         allow_over_rate = 1;
         allow_ip_over_rate = 1;

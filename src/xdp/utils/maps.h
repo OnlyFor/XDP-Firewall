@@ -449,6 +449,19 @@ struct
 } map_sockops_active SEC(".maps");
 #endif
 
+#ifdef ENABLE_ALLOW_CACHE
+// Dual-bank per-protocol cache eviction thresholds, synchronized with map_policy.
+// Slots 0..1 = UDP banks 0/1; slots 2..3 = TCP banks 0/1.
+struct
+{
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(map_flags, BPF_F_RDONLY_PROG);
+    __uint(max_entries, 4);
+    __type(key, u32);
+    __type(value, cache_caps_t);
+} map_cache_caps SEC(".maps");
+#endif
+
 // Keep the flow pins and key/value ABI for CLI maintenance even when
 // tuple caching is compiled out. IP shields still serve independent users.
 #ifdef ENABLE_ALLOW_CACHE

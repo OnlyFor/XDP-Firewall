@@ -17,7 +17,7 @@
 static const char *const pins[] = {
     "map_stats", PEER_PINS(ban_guard), PEER_PINS(block), PEER_PINS(allow),
     PEER_PINS(allow_ip), PEER_PINS(range_drop), "map_filter_log",
-    PEER_PINS(udp_id), "map_service_ports", "map_outbound_udp_peer", PEER_PINS(abuse),
+    PEER_PINS(udp_id), "map_service_ports", "map_cache_caps", "map_outbound_udp_peer", PEER_PINS(abuse),
     PEER_PINS(port_scan), PEER_PINS(trusted_ip), "map_filters", "map_filter_stats", "map_policy"
 };
 #define PIN_COUNT (sizeof(pins) / sizeof(*pins))
@@ -249,8 +249,8 @@ static int detach_owned(struct xdp_program *prog, int ifindex, enum xdp_attach_m
 // the interface list. Reject truncated/oversized records before using any ID.
 static int valid_service_state(struct service_state *state, ssize_t size)
 {
-    // Earlier layouts had 21, 17, 15 or 13 slots. There was no 19-slot layout.
-    static const size_t layouts[] = {PIN_COUNT, 21, 17, 15, 13};
+    // Earlier layouts had 23, 21, 17, 15 or 13 slots. There was no 19-slot layout.
+    static const size_t layouts[] = {PIN_COUNT, 23, 21, 17, 15, 13};
     for (size_t i = 0; i < sizeof(layouts) / sizeof(layouts[0]); i++)
     {
         size_t slots = layouts[i];

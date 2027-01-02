@@ -214,6 +214,10 @@ static ip_stats_t mock_ip_entry;
 #define mock_ip_stats mock_ip_entry
 #endif
 #endif
+#ifdef ENABLE_ALLOW_CACHE
+static cache_caps_t mock_cache_caps[4];
+static int mock_cache_caps_enabled;
+#endif
 #ifdef ENABLE_OUTBOUND_BYPASS
 static service_ports_t mock_service_ports[4];
 static void mock_reset_service_ports(void)
@@ -549,6 +553,14 @@ static void *lookup(const void *map, const void *key)
         return NULL;
     }
 #endif
+#endif
+#ifdef ENABLE_ALLOW_CACHE
+    if (map == &map_cache_caps)
+    {
+        if (!mock_cache_caps_enabled) return NULL;
+        u32 slot = *(const u32 *)key;
+        return slot < 4 ? &mock_cache_caps[slot] : NULL;
+    }
 #endif
 #ifdef ENABLE_OUTBOUND_BYPASS
     if (map == &map_service_ports)

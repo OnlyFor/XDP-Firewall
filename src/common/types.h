@@ -215,6 +215,18 @@ typedef struct
 
 _Static_assert(sizeof(service_ports_t) == 16384, "Keep service_ports_t size stable");
 
+// Dynamic allow-cache eviction thresholds (>= threshold evicts; 0 disables).
+// map_cache_caps uses 4 slots: [0..1] = UDP banks 0/1, [2..3] = TCP banks 0/1.
+typedef struct
+{
+    u64 flow_pps;
+    u64 flow_bps;
+    u64 ip_pps;
+    u64 ip_bps;
+} cache_caps_t;
+
+_Static_assert(sizeof(cache_caps_t) == 32, "Keep cache_caps_t size stable");
+
 // TX grant for an exact UDP tuple, optionally bound to a socket cookie.
 typedef struct
 {

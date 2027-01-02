@@ -924,7 +924,49 @@ void build_service_ports(const filter_t *rules, u32 count, service_ports_t *udp_
     build_service_ports_cfg(NULL, rules, count, udp_out, tcp_out);
 }
 
-int stage_filters_ex(int map_filters, int map_policy, int map_svc, config__t *cfg, int prune_dead, filter_update_t *update)
+static u64 min_cache_evict_threshold(u64 compile_cap, u64 rule_min)
+{
+    // Compile-time caps evict strictly (> cap == >= cap + 1); rules match inclusively (>= rule_min).
+    u64 evict = (compile_cap > 0 && compile_cap < UINT64_MAX) ? (compile_cap + 1) : 0;
+    if (rule_min > 0 && (!evict || rule_min < evict))
+        evict = rule_min;
+    return evict;
+}
+
+static void build_proto_cache_caps(const filter_t *rules, u32 count, int is_tcp, cache_caps_t *out)
+{
+#ifdef ENABLE_ALLOW_CACHE
+    u64 min_flow_pps = 0, min_flow_bps = 0, min_ip_pps = 0, min_ip_bps = 0;
+    for (u32 i = 0; i < count; i++)
+    {
+        const filter_t *r = &rules[i];
+        if (!r->set || !r->enabled || r->action != 0) continue;
+        if (r->icmp.enabled) continue;
+        if (is_tcp ? r->udp.enabled : r->tcp.enabled) continue;
+#ifdef ENABLE_RL_FLOW
+        if (r->do_flow_pps && r->flow_pps > 0 && (!min_flow_pps || r->flow_pps < min_flow_pps))
+            min_flow_pps = r->flow_pps;
+        if (r->do_flow_bps && r->flow_bps > 0 && (!min_flow_bps || r->flow_bps < min_flow_bps))
+            min_flow_bps = r->flow_bps;
+#endif
+#ifdef ENABLE_RL_IP
+        if (r->do_ip_pps && r->ip_pps > 0 && (!min_ip_pps || r->ip_pps < min_ip_pps))
+            min_ip_pps = r->ip_pps;
+        if (r->do_ip_bps && r->ip_bps > 0 && (!min_ip_bps || r->ip_bps < min_ip_bps))
+            min_ip_bps = r->ip_bps;
+#endif
+    }
+    out->flow_pps = min_cache_evict_threshold(ALLOW_CACHE_MAX_FLOW_PPS, min_flow_pps);
+    out->flow_bps = min_cache_evict_threshold(ALLOW_CACHE_MAX_FLOW_BPS, min_flow_bps);
+    out->ip_pps   = min_cache_evict_threshold(ALLOW_CACHE_MAX_IP_PPS, min_ip_pps);
+    out->ip_bps   = min_cache_evict_threshold(ALLOW_CACHE_MAX_IP_BPS, min_ip_bps);
+#else
+    (void)rules; (void)count; (void)is_tcp;
+    memset(out, 0, sizeof(*out));
+#endif
+}
+
+int stage_filters_ex(int map_filters, int map_policy, int map_svc, int map_caps, config__t *cfg, int prune_dead, filter_update_t *update)
 {
     u32 zero = 0, generation;
     if (bpf_map_lookup_elem(map_policy, &zero, &generation) != 0) return -1;
@@ -973,6 +1015,12 @@ int stage_filters_ex(int map_filters, int map_policy, int map_svc, config__t *cf
         build_proto_service_ports(cfg, next, rule_count, live, 0, udp_svc);
         build_proto_service_ports(cfg, next, rule_count, live, 1, tcp_svc);
     }
+    cache_caps_t udp_caps = {0}, tcp_caps = {0};
+    if (map_caps >= 0)
+    {
+        build_proto_cache_caps(next, rule_count, 0, &udp_caps);
+        build_proto_cache_caps(next, rule_count, 1, &tcp_caps);
+    }
 
     u32 active_bank = generation & 1;
     u32 active = active_bank * MAX_FILTERS;
@@ -992,6 +1040,16 @@ int stage_filters_ex(int map_filters, int map_policy, int map_svc, config__t *cf
         if (bpf_map_lookup_elem(map_svc, &tcp_slot, live_svc) != 0) goto done;
         if (memcmp(live_svc, tcp_svc, sizeof(*tcp_svc)) != 0) goto stage;
     }
+    if (map_caps >= 0)
+    {
+        cache_caps_t live_caps;
+        u32 udp_slot = active_bank;
+        u32 tcp_slot = 2U | active_bank;
+        if (bpf_map_lookup_elem(map_caps, &udp_slot, &live_caps) != 0) goto done;
+        if (memcmp(&live_caps, &udp_caps, sizeof(udp_caps)) != 0) goto stage;
+        if (bpf_map_lookup_elem(map_caps, &tcp_slot, &live_caps) != 0) goto done;
+        if (memcmp(&live_caps, &tcp_caps, sizeof(tcp_caps)) != 0) goto stage;
+    }
     ret = 0; // Log, stats and other unrelated edits must not evict healthy caches.
     goto done;
 
@@ -1010,6 +1068,13 @@ stage:
         if (bpf_map_update_elem(map_svc, &udp_slot, udp_svc, BPF_ANY) != 0) goto done;
         if (bpf_map_update_elem(map_svc, &tcp_slot, tcp_svc, BPF_ANY) != 0) goto done;
     }
+    if (map_caps >= 0)
+    {
+        u32 udp_slot = next_bank;
+        u32 tcp_slot = 2U | next_bank;
+        if (bpf_map_update_elem(map_caps, &udp_slot, &udp_caps, BPF_ANY) != 0) goto done;
+        if (bpf_map_update_elem(map_caps, &tcp_slot, &tcp_caps, BPF_ANY) != 0) goto done;
+    }
     update->changed = 1;
     ret = 0;
 done:
@@ -1022,7 +1087,7 @@ done:
 
 int stage_filters(int map_filters, int map_policy, config__t *cfg, int prune_dead, filter_update_t *update)
 {
-    return stage_filters_ex(map_filters, map_policy, -1, cfg, prune_dead, update);
+    return stage_filters_ex(map_filters, map_policy, -1, -1, cfg, prune_dead, update);
 }
 
 int clear_filter_stats_bank(int map_filter_stats, u32 next_generation)
@@ -1146,6 +1211,7 @@ int publish_cli_filters_impl(const char *cfg_file, int save, config__t *cfg,
     int filters = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_filters");
     int policy = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_policy");
     int svc_fd = -1;
+    int caps_fd = -1;
     int trusted[2] = {-1, -1};
     trust_update_t trust = {0};
     filter_update_t update;
@@ -1167,6 +1233,17 @@ int publish_cli_filters_impl(const char *cfg_file, int save, config__t *cfg,
                 svc_fd < 0 ? strerror(errno) : "unexpected map_service_ports");
         goto out;
     }
+    caps_fd = get_map_fd_pin(XDP_MAP_PIN_DIR, "map_cache_caps");
+#ifdef ENABLE_ALLOW_CACHE
+    if (caps_fd < 0 && errno != ENOENT)
+#else
+    if (caps_fd >= 0 || errno != ENOENT)
+#endif
+    {
+        fprintf(stderr, "Incompatible cache-caps map: %s. Check loader and CLI builds.\n",
+                caps_fd < 0 ? strerror(errno) : "unexpected map_cache_caps");
+        goto out;
+    }
     for (int v6 = 0; v6 < 2; v6++)
     {
 #ifndef ENABLE_IPV6
@@ -1180,7 +1257,7 @@ int publish_cli_filters_impl(const char *cfg_file, int save, config__t *cfg,
             goto out;
         }
     }
-    if (stage_filters_ex(filters, policy, svc_fd, cfg, 1, &update))
+    if (stage_filters_ex(filters, policy, svc_fd, caps_fd, cfg, 1, &update))
     {
         fprintf(stderr, "Failed to stage the new filter table.\n");
         goto out;
@@ -1238,6 +1315,7 @@ out:
     else if (!update.changed) printf("Live filters unchanged (generation %u).\n", update.generation);
     for (int i = 0; i < 2; i++)
         if (trusted[i] >= 0) close(trusted[i]);
+    if (caps_fd >= 0) close(caps_fd);
     if (svc_fd >= 0) close(svc_fd);
     if (filters >= 0) close(filters);
     if (policy >= 0) close(policy);
@@ -1322,6 +1400,11 @@ int get_map_fd_pin_capacity(const char *pin_dir, const char *map_name, u32 *capa
     {
         if (info.type != BPF_MAP_TYPE_ARRAY || info.key_size != sizeof(u32) ||
             info.value_size != sizeof(service_ports_t) || info.max_entries != 4) goto invalid;
+    }
+    else if (!strcmp(map_name, "map_cache_caps"))
+    {
+        if (info.type != BPF_MAP_TYPE_ARRAY || info.key_size != sizeof(u32) ||
+            info.value_size != sizeof(cache_caps_t) || info.max_entries != 4) goto invalid;
     }
     else if (!strcmp(map_name, "map_outbound_udp_peer"))
     {

@@ -50,7 +50,7 @@ typedef struct
 void build_service_ports(const filter_t *rules, u32 count, service_ports_t *udp_out, service_ports_t *tcp_out);
 void build_service_ports_cfg(const config__t *cfg, const filter_t *rules, u32 count,
                              service_ports_t *udp_out, service_ports_t *tcp_out);
-int stage_filters_ex(int filters, int policy, int svc_ports, config__t *cfg, int prune_dead, filter_update_t *update);
+int stage_filters_ex(int filters, int policy, int svc_ports, int cache_caps, config__t *cfg, int prune_dead, filter_update_t *update);
 int stage_filters(int filters, int policy, config__t *cfg, int prune_dead, filter_update_t *update);
 int clear_filter_stats_bank(int map_filter_stats, u32 next_generation);
 int commit_filters(int policy, const filter_update_t *update);

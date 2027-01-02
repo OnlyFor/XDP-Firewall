@@ -45,7 +45,7 @@ static struct bpf_program *load_and_check_policy(struct bpf_object *obj)
         const char *name = bpf_map__name(map);
         if (strncmp(name, "map_", 4)) continue; // Exclude libbpf's internal data sections.
         int policy = !strcmp(name, "map_filters") || !strcmp(name, "map_policy") ||
-                     !strcmp(name, "map_service_ports") || !strcmp(name, "map_udp_egress_active") ||
+                     !strcmp(name, "map_service_ports") || !strcmp(name, "map_cache_caps") || !strcmp(name, "map_udp_egress_active") ||
                      !strcmp(name, "map_arp_enabled") || !strcmp(name, "map_ndp_enabled") ||
                      !strcmp(name, "map_my_ip") || !strcmp(name, "map_my_ip6") ||
                      !strcmp(name, "map_trusted_ip") || !strcmp(name, "map_trusted_ip6") ||
@@ -650,7 +650,7 @@ static void check_service_banks(policy_maps_t *m)
     drop->flow_pps = 0;
 
     filter_update_t t;
-    assert(!stage_filters_ex(m->filters, m->policy, m->svc_ports, &cfg, 1, &t));
+    assert(!stage_filters_ex(m->filters, m->policy, m->svc_ports, m->cache_caps, &cfg, 1, &t));
     assert(t.changed && t.live[1] == RULE_V4);
     u32 bank = (t.generation + 1) & 1;
     service_ports_t svc;
@@ -736,7 +736,7 @@ static void check_rollback(const char *path)
         filter_update_t staged;
         assert(lock_policy() >= 0);
         next.filters[0].action = 0;
-        assert(!stage_filters_ex(m.filters, m.policy, m.svc_ports, &next, 1, &staged) && staged.changed);
+        assert(!stage_filters_ex(m.filters, m.policy, m.svc_ports, m.cache_caps, &next, 1, &staged) && staged.changed);
         assert(write(ready[1], "x", 1) == 1);
         alarm(10);
         pause();

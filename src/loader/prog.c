@@ -461,7 +461,7 @@ rollback:
 
 typedef struct
 {
-    int stats, filter_stats, filters, policy, svc_ports, ranges, ranges6, abuse_cfg;
+    int stats, filter_stats, filters, policy, svc_ports, cache_caps, ranges, ranges6, abuse_cfg;
     int abuse[2];
     int trusted[2];
     int block[2], guard[2];
@@ -564,6 +564,7 @@ static int prepare_policy(struct xdp_program *prog, policy_maps_t *m, const conf
     m->filter_stats = -1;
     m->policy = -1;
     m->svc_ports = -1;
+    m->cache_caps = -1;
     m->trusted[0] = -1;
     m->trusted[1] = -1;
 #ifdef ENABLE_FILTERS
@@ -575,6 +576,10 @@ static int prepare_policy(struct xdp_program *prog, policy_maps_t *m, const conf
 #ifdef ENABLE_OUTBOUND_BYPASS
     m->svc_ports = prepare_map(prog, "map_service_ports", BPF_MAP_TYPE_ARRAY, sizeof(u32), sizeof(service_ports_t), 4);
     if (m->svc_ports < 0) return -1;
+#endif
+#ifdef ENABLE_ALLOW_CACHE
+    m->cache_caps = prepare_map(prog, "map_cache_caps", BPF_MAP_TYPE_ARRAY, sizeof(u32), sizeof(cache_caps_t), 4);
+    if (m->cache_caps < 0) return -1;
 #endif
 #ifdef ENABLE_IPV6
     m->trusted[1] = prepare_map(prog, PEER_PIN(trusted_ip, 1), BPF_MAP_TYPE_LPM_TRIE, sizeof(lpm_trie_key6_t), sizeof(u8), MAX_FILTERS);
@@ -745,7 +750,7 @@ static enum reload_result apply_policy(policy_maps_t *m, config__t *next, config
             next->my_ips_cnt = old->my_ips_cnt;
             next->my_ip6s_cnt = old->my_ip6s_cnt;
         }
-        stage_rc = stage_filters_ex(m->filters, m->policy, m->svc_ports, next, 1, &update);
+        stage_rc = stage_filters_ex(m->filters, m->policy, m->svc_ports, m->cache_caps, next, 1, &update);
         memcpy(next->interfaces, saved_ifs, sizeof(saved_ifs));
         next->interfaces_cnt = saved_cnt;
         if (frozen_ips)
@@ -758,7 +763,7 @@ static enum reload_result apply_policy(policy_maps_t *m, config__t *next, config
     }
     else
     {
-        stage_rc = stage_filters_ex(m->filters, m->policy, m->svc_ports, next, 1, &update);
+        stage_rc = stage_filters_ex(m->filters, m->policy, m->svc_ports, m->cache_caps, next, 1, &update);
     }
     if (stage_rc) return RELOAD_REJECTED;
 #endif

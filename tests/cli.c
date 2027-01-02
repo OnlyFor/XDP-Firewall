@@ -26,7 +26,7 @@ int bpf_obj_get(const char *path)
     if (expect_block) return pin(NULL, name);
     if (expect_range && !strcmp(name, "map_range_drop")) return range_fd = dup(STDIN_FILENO);
     if (!strcmp(name, "map_policy")) return policy_fd = dup(STDIN_FILENO);
-    if (!strcmp(name, "map_filter_stats")) { errno = ENOENT; return -1; }
+    if (!strcmp(name, "map_filter_stats") || !strcmp(name, "map_cache_caps")) { errno = ENOENT; return -1; }
     if (!strcmp(name, "map_service_ports"))
     {
 #ifdef ENABLE_OUTBOUND_BYPASS

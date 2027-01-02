@@ -123,7 +123,7 @@ int bpf_obj_get(const char *path)
 
 static void test_service_layouts(void)
 {
-    static const size_t cases[] = {PIN_COUNT, 21, 19, 17, 15, 13};
+    static const size_t cases[] = {PIN_COUNT, 23, 21, 19, 17, 15, 13};
     for (size_t ci = 0; ci < sizeof(cases) / sizeof(cases[0]); ci++)
     {
         size_t slots = cases[ci];
