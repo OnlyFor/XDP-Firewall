@@ -53,6 +53,13 @@ static __always_inline int is_non_blockable_ipv6_msb(u8 b0)
 #define IPV6_LOOPBACK_WORD3 0x00000001U
 #endif
 
+// True when a 4-byte network-order IPv4 address is unspecified (0/8) or loopback (127/8).
+static __always_inline int is_ipv4_unspec_or_loopback(u32 addr)
+{
+    u8 b0 = *((const u8 *)&addr);
+    return b0 == 0U || b0 == 127U;
+}
+
 // True when a 16-byte network-order IPv6 address is unspecified (::) or loopback (::1).
 static __always_inline int is_ipv6_unspec_or_loopback(const u32 a[4])
 {

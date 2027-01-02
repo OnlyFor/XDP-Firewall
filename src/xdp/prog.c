@@ -747,12 +747,12 @@ static __always_inline int track_tcp_open(struct bpf_sock_ops *skops, int is_v6,
                                           enum sockops_event event)
 {
     (void)is_v6;
-    // Loopback TCP never traverses NIC XDP; skip map churn and STATE_CB overhead.
+    // Loopback/unspecified TCP never traverses NIC XDP; skip peer table and STATE_CB overhead.
 #ifdef ENABLE_IPV6
-    if (is_v6 ? is_ipv6_unspec_or_loopback((const u32 *)remote) : (*((const u8 *)remote) == 127U))
+    if (is_v6 ? is_ipv6_unspec_or_loopback((const u32 *)remote) : is_ipv4_unspec_or_loopback(*(const u32 *)remote))
         return 0;
 #else
-    if (*((const u8 *)remote) == 127U)
+    if (is_ipv4_unspec_or_loopback(*(const u32 *)remote))
         return 0;
 #endif
     struct bpf_sock_tuple tuple = {0};

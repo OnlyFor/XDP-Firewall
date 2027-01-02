@@ -1423,7 +1423,7 @@ static int reap_ban_guards(int guard, block_gc_t *gc)
         }
         else if (owner == BAN_GUARD_GC || owner == BAN_GUARD_MANUAL)
         {
-            if (bpf_map_delete_elem(guard, &cur)) return -1;
+            if (bpf_map_delete_elem(guard, &cur) && errno != ENOENT) return -1;
             gc->recovered++;
         }
         cur = next;
@@ -2869,7 +2869,9 @@ int apply_auto_subnet_bans(int v6, range_store_t *store, int trusted_fd, int shi
     // Release redundant temporary single-IP bans in map_block{,6} now fully covered
     // by any installed range ban(s), even if a later candidate failed.
     // Permanent bans (until == 0) and longer manual bans (until > deadline) are preserved untouched.
-    if (stats.installed > 0 && block_fd >= 0 && guard_fd >= 0)
+    if (stats.installed > 0 && block_fd >= 0 && guard_fd < 0)
+        stats.release_errors++;
+    else if (stats.installed > 0 && block_fd >= 0 && guard_fd >= 0)
     {
         struct bpf_map_info info = {0};
         u32 ilen = sizeof(info);
