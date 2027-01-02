@@ -291,8 +291,7 @@ Definition links locate each function. Uppercase callers are macros, including `
 | `is_ipv6_unspec_or_loopback` | [ip_policy.h](../src/common/ip_policy.h) | 3 | `xdp_prog_eval`<br>`udp_skb_key` (×2) |
 | `is_service_port_bank` | [outbound.h](../src/xdp/utils/outbound.h) | 3 | `xdpfw_udp_tx`<br>`is_service_port`<br>`handle_filter_drop` |
 | `sockops_netns` | [helpers.h](../src/xdp/utils/helpers.h) | 3 | `xdpfw_sockops`<br>`lookup_outbound_sk`<br>`check_allow_guards` |
-| `udp_egress_active` | [outbound.h](../src/xdp/utils/outbound.h) | 4 | `xdpfw_udp_new`<br>`udp_cold_eligible`<br>`xdpfw_udp_tx`<br>`udp_socket_peer` |
-| `udp_rx_bit` | [prog.c](../src/xdp/prog.c) | 3 | `udp_passive`<br>`xdpfw_udp_rx` (×2) |
+| `udp_egress_active` | [outbound.h](../src/xdp/utils/outbound.h) | 4 | `xdpfw_udp_new`<br>`xdpfw_udp_rx`<br>`xdpfw_udp_tx`<br>`udp_socket_peer` |
 | `udp_passive` | [prog.c](../src/xdp/prog.c) | 3 | `xdpfw_udp_tx` (×3) |
 
 ### 2 references
@@ -362,6 +361,7 @@ Definition links locate each function. Uppercase callers are macros, including `
 | `udp_cold_eligible` | [prog.c](../src/xdp/prog.c) | 2 | `xdpfw_udp_rx`<br>`xdpfw_udp_tx` |
 | `is_service_port` | [outbound.h](../src/xdp/utils/outbound.h) | 2 | `lookup_outbound_sk`<br>`udp_cold_eligible` |
 | `udp_skb_key` | [prog.c](../src/xdp/prog.c) | 2 | `xdpfw_udp_rx`<br>`xdpfw_udp_tx` |
+| `udp_rx_bit` | [prog.c](../src/xdp/prog.c) | 2 | `udp_passive`<br>`xdpfw_udp_rx` |
 | `udp_socket_peer` | [outbound.h](../src/xdp/utils/outbound.h) | 2 | `lookup_outbound_sk` (×2) |
 
 ### 1 references
@@ -441,6 +441,7 @@ Definition links locate each function. Uppercase callers are macros, including `
 | `handle_filter_drop` | [stage7.h](../src/xdp/utils/stage7.h) | 1 | `xdp_prog_eval` |
 | `track_tcp_open` | [prog.c](../src/xdp/prog.c) | 1 | `sockops_handle_peer` |
 | `udp_socket_cookie` | [outbound.h](../src/xdp/utils/outbound.h) | 1 | `UDP_SOCKET_COOKIE` |
+| `udp_socket_unbound_port` | [outbound.h](../src/xdp/utils/outbound.h) | 1 | `UDP_SOCKET_UNBOUND_PORT` |
 
 ### 0 references
 

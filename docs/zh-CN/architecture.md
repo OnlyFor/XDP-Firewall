@@ -155,13 +155,13 @@ XDP 只处理入站报文。UDP egress 钩子观测本机发包，始终返回 1
 
 ### 出站旁路与服务端口
 
-出站旁路不再依赖固定的 `OUTBOUND_PORT_MIN..MAX` 临时端口段，也无需修改宿主机 `net.ipv4.ip_local_port_range`：
+出站旁路既不依赖固定的 `OUTBOUND_PORT_MIN..MAX` 临时端口段，也无需收缩宿主机 `net.ipv4.ip_local_port_range`：
 
-* **双银行双栈服务端口位图（`map_service_ports`）**：Loader / CLI 按剪枝后各地址族的可达规则生成 4 张 16 KiB 位图（槽 `0..1` 为 UDP 银行 0/1，槽 `2..3` 为 TCP 银行 0/1），随 `map_policy` generation 原子切换。显式允许入站的服务端口、无源限制的宽泛 ALLOW、以及缺少兜底 DROP（默认 PASS）的协议与地址族组合均保守排除；仅限定 `src_ip`/`src_ip6`、未指定目的端口的管理员白名单不会排除全部端口。 位图用于兼容模式 UDP、启动时接管未追踪的 UDP socket 和 Stage 7 DROP 的护盾豁免判断，TCP 回包识别不查此表。
-* **TCP** — `sock_ops` 将主动建立的连接写入 `map_outbound_tcp_peer`（四元组 → socket cookie，`OUTBOUND_TCP_PEER_MAX = MAX_ALLOW / 4`）。普通回包要求记录存在、钩子生效且 socket 状态匹配。首个 SYN+ACK 或 RST+ACK 可在回调前命中 `SYN_SENT`，握手日志不能证明记录已写入。
-* **UDP** — 兼容模式排除服务端口，已连接 socket 匹配即可，未连接还需精确的 TX 授权。身份模式下两者均校验当前 socket cookie 和 TX 授权，不依赖服务端口。共享 LRU `map_outbound_udp_peer` 的键含两端 IP 和端口（40 B，含 cookie 时 48 B），8 B 期限默认 30 秒，由 TX 在剩余半个 TTL 时续期。
-* **被动对端** — 身份模式由 `xdpfw_udp_new` 创建每 socket 存储。`xdpfw_udp_rx` 将收到报文时没有有效授权的对端地址和端口记入 64 位位图。RX 保留原始桶位以便回滚，TX 检查第 63 桶时也检查第 0 位，以兼容旧版折叠记录。碰撞可能抑制新授权。位图不会随授权过期而清空，全部置位后该 socket 无法签发新授权。多成员 `SO_REUSEPORT` 组无法通过身份校验，单独设置 `SO_REUSEADDR` 不受此限。
-* **降级** — 依赖的钩子不可用、记录被淘汰或地址转换导致四元组不匹配时，无法确认的报文继续走普通入站策略，可能丢包或计入扫描。
+* **双银行双栈服务端口位图（`map_service_ports`）**：Loader 与 CLI 按死规则剪枝后各地址族的可达规则生成 4 张 16 KiB 位图（槽 `0..1` 为 UDP 银行 0/1，槽 `2..3` 为 TCP 银行 0/1），随 `map_policy` generation 原子切换。显式允许入站的服务端口、无源限制的宽泛 ALLOW，以及缺少兜底 DROP（默认 PASS）的协议与地址族组合均保守排除；仅限定 `src_ip`/`src_ip6`、未指定目的端口的管理员白名单不会排除全部端口。位图用于兼容模式 UDP、存量未追踪 UDP socket 的冷纳管，以及 Stage 7 DROP 的出站护盾豁免（TCP 回包识别不再查此表）。
+* **TCP（`map_outbound_tcp_peer`）**：`xdpfw_sockops` 将主动建连写入 `map_outbound_tcp_peer`（四元组 → socket cookie，`OUTBOUND_TCP_PEER_MAX = MAX_ALLOW / 4`），并跳过回环地址（`127/8`、`::`/`::1`）以避免表项抖动与 `STATE_CB` 开销。已建立/关闭中连接的回包要求存在有效记录、本 netns 的 `sock_ops` 钩子处于活跃状态且 socket 状态匹配；首个 `SYN+ACK` 与 `RST+ACK` 可在 `ACTIVE_ESTABLISHED` 回调前命中 `SYN_SENT`。被动建连会清除旧记录，`BPF_TCP_CLOSE` 则先核对 cookie 再删除。
+* **UDP（`map_outbound_udp_peer`）**：兼容模式（`UDP_SOCKET_ID=0`）排除服务端口，已连接 socket 命中即放行，未连接 socket 需精确 TX 授权；身份模式（`UDP_SOCKET_ID=1`，Linux ≥ 6.12 且具备内核 BTF 时自动启用）下无论是否 `connect()` 均统一校验当前 socket cookie 与 TX 授权，不再依赖服务端口。共享 LRU `map_outbound_udp_peer` 以完整四元组为键（40 B，含 cookie 时 48 B），8 B 过期时间默认 30 秒，由 `xdpfw_udp_tx` 在剩余不足半个 TTL 时惰性续期。
+* **UDP socket 身份与被动对端隔离**：身份模式下，`xdpfw_udp_new`（`cgroup/sock_create`）在 UDP socket 创建时即初始化 `map_udp_passive` 存储，`xdpfw_udp_rx`（`cgroup_skb/ingress`）将无有效授权就送达本机的远端 `(ip, port)` 写入 64 位布隆位图，防止入站服务端回包被误当成主动出站授权。回环、未指定与组播/广播报文会被直接跳过而不毒化位图，外部包的无法解析报头（IPv4 选项/分片、IPv6 扩展头或截断报头）则保持 fail-closed（置 `~0ULL`）。被动位图不随授权过期清空（全满后该 socket 无法新建授权），`map_passive_open` 用于区分自然凑齐的第 0/63 桶与冷启动待纳管标记。多成员 `SO_REUSEPORT` 组（`num_socks != 1`）不通过身份校验，单独设置 `SO_REUSEADDR` 不受影响。三个 UDP 钩子（`xdpfw_udp_tx`、`xdpfw_udp_rx`、`xdpfw_udp_new`）在 `map_udp_egress_active` 武装前均保持静默。
+* **冷启动纳管与降级**：缺乏 `map_udp_passive` 的存量非服务端口 socket 可在启动后 60 秒窗口（`OUTBOUND_UDP_COLD_SEC`）内通过 TX 自动纳管；未显式 `bind(非零端口)` 的自动端口客户端（`SOCK_BINDPORT_LOCK == 0`）即便超过 60 秒窗口仍可纳管。当钩子不可用、记录被 LRU 淘汰或经 NAT 改写导致四元组不匹配时，报文回退至普通 Stage 7 入站策略。
 
 ## 封禁生命周期、异常积分与统计口径
 
@@ -209,7 +209,7 @@ XDP 只处理入站报文。UDP egress 钩子观测本机发包，始终返回 1
 * **被动握手退分（`BPF_SOCK_OPS_PASSIVE_ESTABLISHED_CB`）**：内核完成三次握手后最多退还 `2` 分（1 次待退 SYN 积分；IPv4-mapped IPv6 对端记入 IPv4 积分表），保持畸形/孤儿分、计分窗口与 SYN 冷却不变，且永不借此授予流缓存或 IP 护盾。在 `src/common/config.h` 中将 `ABUSE_WEIGHT_HALF_SYN` 设为 `0` 仅关闭半连接计分，不影响其余 `sock_ops` 功能。
 * **被动连接关闭（`BPF_SOCK_OPS_STATE_CB` → `BPF_TCP_CLOSE`）** — 默认对 `bytes_received == 0` 或 `bytes_acked <= 16` 的连接按源每 2s 最多记 `+2` 分。有实际收发时最多退还 2 分待退断连积分。达到阈值时，回调吊销入站信任和 `udp_id`。后续符合条件的报文到达 Stage 7.5A 且积分仍达标时才可能写入封禁表。
   * 短回复和健康检查也可能满足条件。回调无法识别具体应用层拒绝原因。设 `ABUSE_EMPTY_CONN_MAX_ACKED=0` 仅统计零接收断连，或设 `ABUSE_WEIGHT_EMPTY_CONN=0` 关闭断连计分。`bytes_received` 表示本机 socket 收到的数据量，`bytes_acked` 表示本机发出且已被对端确认的数据量。即使客户端发来请求，连接仍可能满足短回复条件。调参前应核对正常响应大小和探测行为。对于建连后不发数据也不主动关闭的 L7 占坑攻击（Slowloris），在服务端超时踢出前不会触发 `BPF_TCP_CLOSE`，应由应用层（如 Nginx 的 `client_header_timeout` / Caddy 的 `read_header_timeout` 与单 IP 并发连接限制）负责兜底。
-* **主动出站护盾预热（`BPF_SOCK_OPS_ACTIVE_ESTABLISHED_CB`）**：本机主动建连成功时顺手刷新对端 `outbound` 护盾。 开启旁路时，即使关闭护盾仍追踪主动连接。被动建立清除旧记录，关闭时先核对记录中的 cookie 再删除。
+* **主动出站护盾预热（`BPF_SOCK_OPS_ACTIVE_ESTABLISHED_CB`）**：本机主动建连成功时顺手刷新对端 `outbound` 护盾。开启旁路时，即使关闭护盾仍追踪主动连接；被动建连清除旧记录，关闭时先核对记录中的 cookie 再删除。
 
 异常积分不逐点打日志，每个包仅对应一个最终判决。例如默认 `balanced` 档位下，同一窗口内的 4 个非法 QUIC 包中，前 3 个在 UDP 层记 `QUIC_INVALID`，第 4 个升级封禁成功时在 FILTER 层记 `ABUSE_STRIKE`；若写封禁失败，在当前积分窗口有效且满阈值期间会进入约 250 ms 的重试退避并记 `ABUSE_STRIKE_FAILED`。
 

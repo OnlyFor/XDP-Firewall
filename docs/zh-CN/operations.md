@@ -23,7 +23,7 @@
 
 ### 配置审计（`xdpfw --audit`）
 
-在目标主机运行 `xdpfw --audit -c /etc/xdpfw/xdpfw.conf`，检查配置、接口地址及cgroup 支持情况，不挂载 XDP 或修改 Map。`Loader build` 行显示加载器的规则循环、计速模式、IPv6、缓存、出站旁路、内存档位及可能 CPU 数。`rates=per-cpu` 时各 CPU 独立计速，逐 CPU 值的存储量随 `possible_cpus` 增长。`source trust candidate` 按规则序号和配置源地址提示可能跨端口生效的信任，最终仍受前缀优先级影响。零值速率字段会另作说明。这些 `[INFO]` 消息不改变审计退出码。 `udp_identity=socket` 表示构建时启用了身份模式。钩子是否挂载成功需另查启动状态。
+在目标主机运行 `xdpfw --audit -c /etc/xdpfw/xdpfw.conf`，检查配置、接口地址及 cgroup 支持情况，不挂载 XDP 或修改 Map。`Loader build` 行显示加载器的规则循环、计速模式、IPv6、缓存、出站旁路、内存档位及可能 CPU 数。`rates=per-cpu` 时各 CPU 独立计速，逐 CPU 值的存储量随 `possible_cpus` 增长。`source trust candidate` 按规则序号和配置源地址提示可能跨端口生效的信任，最终仍受前缀优先级影响。零值速率字段会另作说明。这些 `[INFO]` 消息不改变审计退出码。`udp_identity=socket` 表示构建时启用了身份模式，钩子是否挂载成功需另查启动状态。
 
 | 级别 | `--audit` 退出码 | 守护进程启动 / 重载 | `xdpfw-add`（模式 0） | 典型触发场景 |
 |---|---|---|---|---|
@@ -58,11 +58,11 @@
 `make install` 会保留已存在的 `/etc/systemd/system/xdpfw.service` 和 `/etc/logrotate.d/xdpfw`，若与仓库 [`other/xdpfw.service`](../../other/xdpfw.service) 或 [`other/xdpfw.logrotate`](../../other/xdpfw.logrotate) 不一致会打印 `[WARNING]`（可传 `sudo make install FORCE_UNIT=1` 显式覆盖 unit）。更新 unit 后请在重启服务前执行 `systemctl daemon-reload`。
 
 * **崩溃兜底**：unit 使用 `RuntimeDirectory=xdpfw` 与 `ExecStopPost=/usr/bin/xdpfw --cleanup-service`，仅在异常崩溃或卸载不完整时校验程序及其私有统计 map（`stats_id`）后再经 libxdp 精确清理。
-* **钩子启动顺序** — 加载器在挂载首个 XDP 接口前准备共享 Map 并挂载可用的 cgroup 钩子。通过 `journalctl -u xdpfw -b` 查看 `sock_ops` 和 `udp_egress`。缺少 `sock_ops` 时，TCP 首包仍可命中 `SYN_SENT`，但已建立连接的旁路、半连接计分与退分、断连计分和主动护盾预热均失效。UDP 钩子未能全套挂载时，依赖授权的回包走入站策略。 即使 `pin_maps = false`，链接仍按实例 stats ID 固定在 `/sys/fs/bpf/xdpfw/` 下。
-* **对端恢复** — 随附 unit 设置 `FileDescriptorStoreMax=4` 和 `FileDescriptorStorePreserve=yes`。第 4 个槽位用于避免升级时 `daemon-reload` 截断旧版记录。同一次开机内，只要 unit 仍加载，支持的 systemd 可保留 TCP 对端表，UDP 身份模式下还保留 UDP 对端表和被动位图，独立于 `preserve_blocks`。正常停服后不保留 Hook。若需彻底释放，停服后执行 `systemctl clean --what=fdstore xdpfw.service`，下次启动将失去这些记录。
-  * **TCP** — 启动时通过双栈 `SOCK_DIAG` 复核已建立及关闭中连接的四元组与 cookie，排除 `TIME_WAIT`。冷启动、系统重启或记录缺失时，无法仅凭 socket 状态恢复方向。
-  * **UDP** — 若仅 UDP Peer 表容量变化，加载器按新容量上限迁移未过期的授权，保留原到期时间。已追踪的 socket 可在重启后主动访问新对端，也可在原授权过期后主动重获授权，仍受被动位图限制。停机期间不记录收发，若重启后先看到本机回复，可能将停机期间收到的请求误判为主动通信。
-  * **旧 socket** — 身份模式下，每次启动后约 60 秒内（`OUTBOUND_UDP_COLD_SEC`，0 关闭），无追踪存储和对端记录的非服务端口 socket 可由首次收发接管。没有有效授权时，先送达 socket 的入站包会标记该对端为被动。若首次 RX 时不符合接管条件，socket 会保留被动记录，等待接管。启动窗口内，本机端口不在服务位图中时，向其他未标记对端发送报文即可接管。XDP 丢弃的包不会置位。只有 TX 才能签发授权。启用空连接计分时，RX 在第 0、63 位自然凑齐时借用 `map_passive_open` 标记该 UDP socket，其他空桶仍可正常授权。该标记不跨重启保留。两位同时置位但没有标记时，新对端或记录已被淘汰的对端仍须满足启动窗口和非服务端口条件。若保留了到期时间非零的授权且对端未被标记，窗口结束后 TX 仍可恢复过期授权。
+* **钩子启动与门控时序**：加载器在挂载首个 XDP 接口前准备共享 Map 并挂载可用的 cgroup 钩子（通过 `journalctl -u xdpfw -b` 查看 `sock_ops` 和 `udp_egress`；即使 `pin_maps = false`，链接仍按实例 `stats_id` 固定在 `/sys/fs/bpf/xdpfw/` 下）。缺少 `sock_ops` 时，TCP 首包仍可命中 `SYN_SENT`，但已建立连接旁路、半连接退分/计分、断连计分与主动护盾预热均失效。UDP 侧三个钩子（`xdpfw_udp_tx`、`xdpfw_udp_rx`、`xdpfw_udp_new`）在 `map_udp_egress_active` 武装前保持原子静默：重启/升级并恢复了存量 UDP 授权时，先武装门控再挂 XDP 实现 0 丢包衔接；无存量授权的冷启动则等 XDP 挂到网卡后再武装门控，避免在途下行包提前进入 `xdpfw_udp_rx` 误毒化 `map_udp_passive`。
+* **对端恢复（FDSTORE）**：随附 unit 配置了 `FileDescriptorStoreMax=4` 与 `FileDescriptorStorePreserve=yes`（第 4 个槽位用于防止 `daemon-reload` 升级时截断旧版记录）。同一次开机内只要 unit 保持加载，systemd 会跨重启保留 `map_outbound_tcp_peer`，以及身份模式下的 `map_outbound_udp_peer` 与 `map_udp_passive`（独立于 `preserve_blocks`）。升级时建议**先 `make` 编译完，再执行 `sudo make install && sudo systemctl restart xdpfw`**，将停机窗口控制在 1 秒内以完整保留 30 秒 UDP 授权。正常停服后不留存 cgroup 钩子；如需主动释放存储表，停服后执行 `systemctl clean --what=fdstore xdpfw.service`。
+  * **TCP**：启动时通过 IPv4/IPv6 `SOCK_DIAG` 复核已建立及关闭中连接的四元组与 cookie（排除 `TIME_WAIT`，并兼容禁用 IPv6 的宿主机返回 `EAFNOSUPPORT`/`ENOENT`）。冷启动、系统重启或记录缺失时无法仅凭 socket 状态推断方向。
+  * **UDP**：若 `MEM_TIER` 变更导致 UDP 对端表容量变化，加载器按新容量上限原样迁移未过期授权且不延长到期时间。已追踪 socket 重启后可直接向新对端发起通信，或在原授权过期后通过 TX 重新获权（仍受 `map_udp_passive` 约束）。停机期间不观测收发，因此升级时应避免停服超过 30 秒。
+  * **存量旧 socket（冷启动）**：身份模式下，缺乏追踪存储的非服务端口 socket 可在每次启动后约 60 秒内（`OUTBOUND_UDP_COLD_SEC`，`0` 关闭）通过 TX 自动纳管；未显式 `bind(非零端口)` 的自动端口客户端（`SOCK_BINDPORT_LOCK == 0`）在非服务端口上即便超过 60 秒窗口仍可纳管。无有效授权就送达 socket 的入站包会将该对端标为被动（已被 XDP 丢弃的包不会到达 `xdpfw_udp_rx`），且只有 TX 才能签发授权。当第 0、63 位自然凑齐时，`xdpfw_udp_rx` 会通过 `map_passive_open` 标记该 socket（不再依赖 `ENABLE_ABUSE_EMPTY_CONN`），保证其他空桶正常放行；该标记不随 FDSTORE 跨重启保留，因此重启后两位同为 1 的固定端口 socket 对新对端仍需满足启动窗口与非服务端口条件，而未标记对端保留的非零过期授权仍可在窗口外由 TX 恢复。
 * **启动通知与重试**：unit 使用 `Type=notify`（等待 `READY=1`），异常退出及退出码 `75`（等待地址/网卡就绪）均按 `RestartSec=5s` 重试（120 秒内最多 15 次），并设 `OOMScoreAdjust=-500` 与 `TimeoutStopSec=30s`。请在启动日志中逐一核对目标网卡和实际挂载模式。`strict_attach` 要求全部目标网卡挂载成功，仍允许从原生模式回退到通用模式。
 * **日志与轮转**：unit 默认 `StandardOutput=null`、`StandardError=journal`（若想用 `journalctl -u xdpfw` 查看事件与 `[STATS]`，请改为 `StandardOutput=journal` 并设 `log_file = "";`）。自带的 [`other/xdpfw.logrotate`](../../other/xdpfw.logrotate) 仅轮转 `/var/log/xdpfw.log` 并默认使用 `create 0640 root root`，由 daemon 自动检测 inode 变化并重开日志文件（仅在重定向 stdout 写日志时才需要 `copytruncate`）。若启用了 `stats_rollup_interval`，`/var/lib/xdpfw-state/<instance>/stats.log` 每次刷盘按 `O_APPEND` 打开后立即关闭，可按需独立归档或轮转。
 
