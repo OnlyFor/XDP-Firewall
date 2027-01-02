@@ -70,8 +70,12 @@ static void register_tx_peer(const void *ip, const struct udphdr *udp, int v6)
     assert(xdpfw_udp_tx(&skb) == 1 && !mock_peer.used);
     mock_udp_egress_active = mock_time_ns / NANO_TO_SEC + 1;
     assert(xdpfw_udp_tx(&skb) == 1 && mock_peer.used);
-    assert(!(mock_rx_bits & UDP_RX_TAG) && (mock_rx_bits & 1));
+    assert((mock_rx_bits & UDP_RX_PENDING) == UDP_RX_PENDING);
+    // Exact idle peers can resume outside the window; eviction loses that evidence.
+    mock_time_ns = mock_peer.val.expiry + (1ULL + OUTBOUND_UDP_COLD_SEC) * NANO_TO_SEC;
+    assert(xdpfw_udp_tx(&skb) == 1 && mock_peer.val.expiry > mock_time_ns);
     mock_peer.used = 0;
+    assert(xdpfw_udp_tx(&skb) == 1 && !mock_peer.used);
     tx->dest ^= 1;
     assert(xdpfw_udp_tx(&skb) == 1 && !mock_peer.used);
     mock_udp_sk = NULL;
@@ -117,11 +121,19 @@ static void register_tx_peer(const void *ip, const struct udphdr *udp, int v6)
     assert(xdpfw_udp_tx(&skb) == 1 && mock_peer.used);
     mock_peer.used = 0;
     outbound_udp_key_t legacy = mock_peer.key;
-    legacy.remote_port = 1;
-    while (legacy.remote_port && udp_rx_bit(&legacy) != 1) legacy.remote_port++;
-    assert(legacy.remote_port);
-    tx->dest = legacy.remote_port;
-    assert(xdpfw_udp_tx(&skb) == 1 && !mock_peer.used);
+    for (u64 bucket = 1; bucket; bucket <<= 1)
+    {
+        legacy.remote_port = 1;
+        while (legacy.remote_port && udp_rx_bit(&legacy) != bucket) legacy.remote_port++;
+        assert(legacy.remote_port);
+        assert(udp_passive(bucket, &legacy));
+        assert(udp_passive(1, &legacy) == !!(bucket & UDP_RX_PENDING));
+        if (!(bucket & UDP_RX_PENDING)) continue;
+        tx->dest = legacy.remote_port;
+        mock_rx_bits = UDP_RX_PENDING;
+        mock_udp_egress_active = 10;
+        assert(xdpfw_udp_tx(&skb) == 1 && !mock_peer.used && mock_rx_bits == UDP_RX_PENDING);
+    }
     tx->dest = udp->source;
     mock_rx_bits = ~0ULL;
     assert(xdpfw_udp_tx(&skb) == 1 && !mock_peer.used);

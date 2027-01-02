@@ -986,8 +986,7 @@ int xdpfw_udp_new(struct bpf_sock *sk)
     return 1;
 }
 
-// Fold legacy bucket 63 into 0. Only the pair denotes pending enrollment,
-// so a lone legacy bit 63 does not stall unrelated peers after an upgrade.
+// Both bits may be real legacy peers. Never clear either on enrollment.
 #define UDP_RX_TAG (1ULL << 63)
 #define UDP_RX_PENDING (UDP_RX_TAG | 1ULL)
 
@@ -996,11 +995,16 @@ static __always_inline u64 udp_rx_bit(const outbound_udp_key_t *key)
 {
     u32 h = key->remote_port;
     for (int i = 0; i < 4; i++) h ^= key->remote[i];
-    u64 bit = 1ULL << ((h * 0x9e3779b1U) >> 26);
-    return bit == UDP_RX_TAG ? 1 : bit;
+    return 1ULL << ((h * 0x9e3779b1U) >> 26);
 }
 
-// Only untracked sockets need the startup cutoff and service bitmap.
+// Read folded history from older builds, but write raw bits for rollback.
+static __always_inline int udp_passive(u64 mask, const outbound_udp_key_t *key)
+{
+    u64 bit = udp_rx_bit(key);
+    return (mask & (bit == UDP_RX_TAG ? UDP_RX_PENDING : bit)) != 0;
+}
+
 static __always_inline int udp_cold_eligible(const outbound_udp_key_t *key, u64 now)
 {
     if (!OUTBOUND_UDP_COLD_SEC || !key->cookie) return 0;
@@ -1020,13 +1024,10 @@ int xdpfw_udp_rx(struct __sk_buff *skb)
     outbound_udp_key_t key = {0};
     if (!udp_skb_key(skb, &key, 0))
     {
-        if (seen) __sync_fetch_and_or(seen, ~0ULL);
-        else
-        {
-            // Without a parsed tuple, disable idle recovery on this old socket.
-            u64 deny = ~0ULL;
-            bpf_sk_storage_get(&map_udp_passive, sk, &deny, BPF_SK_STORAGE_GET_F_CREATE);
-        }
+        // A concurrent creator can win and return storage without our initial mask.
+        u64 deny = ~0ULL;
+        if (!seen) seen = bpf_sk_storage_get(&map_udp_passive, sk, &deny, BPF_SK_STORAGE_GET_F_CREATE);
+        if (seen && *seen != deny) __sync_fetch_and_or(seen, deny);
         return 1;
     }
     key.cookie = bpf_get_socket_cookie(skb);
@@ -1062,7 +1063,6 @@ int xdpfw_udp_tx(struct __sk_buff *skb)
     if (!sk) return 1;
 #ifdef ENABLE_UDP_SOCKET_ID
     if (!(sk = bpf_sk_fullsock(sk)) || sk->protocol != IPPROTO_UDP) return 1;
-    u64 *seen = bpf_sk_storage_get(&map_udp_passive, sk, NULL, 0);
 #else
     if (sk->state != BPF_TCP_CLOSE) return 1;
 #endif
@@ -1090,56 +1090,42 @@ int xdpfw_udp_tx(struct __sk_buff *skb)
     u64 new_exp = now + ttl_ns;
 
     outbound_udp_val_t *cur = bpf_map_lookup_elem(&map_outbound_udp_peer, &key);
-#ifdef ENABLE_UDP_SOCKET_ID
-    if (!seen)
-    {
-        if (!cur)
-        {
-            if (!udp_cold_eligible(&key, now)) return 1;
-            seen = bpf_sk_storage_get(&map_udp_passive, sk, NULL, BPF_SK_STORAGE_GET_F_CREATE);
-            if (!seen || (*seen & udp_rx_bit(&key))) return 1;
-            goto grant;
-        }
-        u64 expiry = *(volatile u64 *)&cur->expiry;
-        if (expiry < now)
-        {
-            // Only TX can resume a previously live exact peer after idle.
-            u32 since = udp_egress_active();
-            if (since > 1 && expiry >= (u64)since * NANO_TO_SEC)
-                __sync_val_compare_and_swap(&cur->expiry, expiry, new_exp);
-            return 1;
-        }
-    }
-    else if (!cur || cur->expiry < now)
-    {
-        u64 mask = *seen;
-        u64 bit = udp_rx_bit(&key);
-        if (mask & bit) return 1;
-        if (mask & UDP_RX_TAG)
-        {
-            if (bit == 1) return 1;
-            if ((mask & UDP_RX_PENDING) == UDP_RX_PENDING)
-            {
-                if (!udp_cold_eligible(&key, now)) return 1;
-                // Keep bit 0 and any concurrent RX marks.
-                __sync_fetch_and_and(seen, ~UDP_RX_TAG);
-            }
-        }
-    }
-grant:
-#endif
     if (cur)
     {
-        if (*(const volatile u64 *)&cur->expiry <= now + (ttl_ns >> 1))
+        u64 expiry = *(volatile u64 *)&cur->expiry;
+        if (expiry > now + (ttl_ns >> 1)) return 1;
+#ifdef ENABLE_UDP_SOCKET_ID
+        if (expiry < now)
         {
-            *(volatile u64 *)&cur->expiry = new_exp;
+            if (!expiry) return 1;
+            u64 *seen = bpf_sk_storage_get(&map_udp_passive, sk, NULL, 0);
+            if (seen)
+            {
+                if (udp_passive(*seen, &key)) return 1;
+            }
+            else
+            {
+                // Only resume a legacy grant live at hook activation.
+                u32 since = udp_egress_active();
+                if (since <= 1 || expiry < (u64)since * NANO_TO_SEC) return 1;
+            }
         }
+#endif
+        __sync_val_compare_and_swap(&cur->expiry, expiry, new_exp);
+        return 1;
     }
-    else
+#ifdef ENABLE_UDP_SOCKET_ID
+    u64 *seen = bpf_sk_storage_get(&map_udp_passive, sk, NULL, 0);
+    if (seen && udp_passive(*seen, &key)) return 1;
+    if (!seen || (*seen & UDP_RX_PENDING) == UDP_RX_PENDING)
     {
-        outbound_udp_val_t val = {.expiry = new_exp};
-        bpf_map_update_elem(&map_outbound_udp_peer, &key, &val, BPF_ANY);
+        if (!udp_cold_eligible(&key, now)) return 1;
+        if (!seen) seen = bpf_sk_storage_get(&map_udp_passive, sk, NULL, BPF_SK_STORAGE_GET_F_CREATE);
+        if (!seen || udp_passive(*(volatile u64 *)seen, &key)) return 1;
     }
+#endif
+    outbound_udp_val_t val = {.expiry = new_exp};
+    bpf_map_update_elem(&map_outbound_udp_peer, &key, &val, BPF_NOEXIST);
     return 1;
 }
 #endif

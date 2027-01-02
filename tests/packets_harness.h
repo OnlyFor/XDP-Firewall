@@ -745,7 +745,7 @@ static long update(const void *map, const void *key, const void *value, u64 flag
 #if defined(ENABLE_OUTBOUND_BYPASS) && defined(ENABLE_OUTBOUND_UDP_UNCONN)
     if (map == &map_outbound_udp_peer)
     {
-        assert(flags == BPF_ANY && !mock_peer.used);
+        assert(flags == BPF_NOEXIST && !mock_peer.used);
         memcpy(&mock_peer.key, key, sizeof(mock_peer.key));
         memcpy(&mock_peer.val, value, sizeof(mock_peer.val));
         mock_peer.used = 1;
