@@ -986,12 +986,18 @@ int xdpfw_udp_new(struct bpf_sock *sk)
     return 1;
 }
 
+// Fold legacy bucket 63 into 0. Only the pair denotes pending enrollment,
+// so a lone legacy bit 63 does not stall unrelated peers after an upgrade.
+#define UDP_RX_TAG (1ULL << 63)
+#define UDP_RX_PENDING (UDP_RX_TAG | 1ULL)
+
 // Collisions only deny new grants. Wildcard servers may reply from another local IP.
 static __always_inline u64 udp_rx_bit(const outbound_udp_key_t *key)
 {
     u32 h = key->remote_port;
     for (int i = 0; i < 4; i++) h ^= key->remote[i];
-    return 1ULL << ((h * 0x9e3779b1U) >> 26);
+    u64 bit = 1ULL << ((h * 0x9e3779b1U) >> 26);
+    return bit == UDP_RX_TAG ? 1 : bit;
 }
 
 // Only untracked sockets need the startup cutoff and service bitmap.
@@ -1036,9 +1042,9 @@ int xdpfw_udp_rx(struct __sk_buff *skb)
             if (expiry >= now) return 1;
             if (expiry) __sync_val_compare_and_swap(&old->expiry, expiry, 0);
         }
-        // Publish RX evidence with storage. An excluded socket must not become
-        // TX-first after a service rule change or a new startup window.
-        u64 initial = udp_cold_eligible(&key, now) ? udp_rx_bit(&key) : ~0ULL;
+        // Recording a passive peer alone must not confer enrollment.
+        u64 initial = udp_rx_bit(&key);
+        if (!udp_cold_eligible(&key, now)) initial |= UDP_RX_PENDING;
         seen = bpf_sk_storage_get(&map_udp_passive, sk, &initial, BPF_SK_STORAGE_GET_F_CREATE);
         if (!seen) return 1;
     }
@@ -1104,7 +1110,22 @@ int xdpfw_udp_tx(struct __sk_buff *skb)
             return 1;
         }
     }
-    else if ((!cur || cur->expiry < now) && (*seen & udp_rx_bit(&key))) return 1;
+    else if (!cur || cur->expiry < now)
+    {
+        u64 mask = *seen;
+        u64 bit = udp_rx_bit(&key);
+        if (mask & bit) return 1;
+        if (mask & UDP_RX_TAG)
+        {
+            if (bit == 1) return 1;
+            if ((mask & UDP_RX_PENDING) == UDP_RX_PENDING)
+            {
+                if (!udp_cold_eligible(&key, now)) return 1;
+                // Keep bit 0 and any concurrent RX marks.
+                __sync_fetch_and_and(seen, ~UDP_RX_TAG);
+            }
+        }
+    }
 grant:
 #endif
     if (cur)

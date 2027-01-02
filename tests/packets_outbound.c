@@ -65,8 +65,14 @@ static void register_tx_peer(const void *ip, const struct udphdr *udp, int v6)
     mock_time_ns = (10ULL + OUTBOUND_UDP_COLD_SEC) * NANO_TO_SEC;
     assert(xdpfw_udp_tx(&skb) == 1 && !mock_peer.used && !mock_udp_sk);
     // An excluded first RX must survive the next activation with retained storage.
-    assert(xdpfw_udp_rx(&rx_skb) == 1 && mock_rx_bits == ~0ULL);
+    assert(xdpfw_udp_rx(&rx_skb) == 1 && (mock_rx_bits & UDP_RX_PENDING) == UDP_RX_PENDING);
+    tx->dest ^= 1;
+    assert(xdpfw_udp_tx(&skb) == 1 && !mock_peer.used);
     mock_udp_egress_active = mock_time_ns / NANO_TO_SEC + 1;
+    assert(xdpfw_udp_tx(&skb) == 1 && mock_peer.used);
+    assert(!(mock_rx_bits & UDP_RX_TAG) && (mock_rx_bits & 1));
+    mock_peer.used = 0;
+    tx->dest ^= 1;
     assert(xdpfw_udp_tx(&skb) == 1 && !mock_peer.used);
     mock_udp_sk = NULL;
     mock_udp_egress_active = 10;
@@ -75,7 +81,12 @@ static void register_tx_peer(const void *ip, const struct udphdr *udp, int v6)
     assert(xdpfw_udp_tx(&skb) == 1 && !mock_peer.used && !mock_udp_sk);
     // Removing a service rule cannot make a delayed reply look like the first TX.
     assert(xdpfw_udp_rx(&rx_skb) == 1);
+    tx->dest ^= 1;
+    assert(xdpfw_udp_tx(&skb) == 1 && !mock_peer.used);
     mock_reset_service_ports();
+    assert(xdpfw_udp_tx(&skb) == 1 && mock_peer.used);
+    mock_peer.used = 0;
+    tx->dest ^= 1;
     assert(xdpfw_udp_tx(&skb) == 1 && !mock_peer.used);
     mock_udp_sk = NULL;
     assert(xdpfw_udp_rx(&rx_skb) == 1 && mock_rx_bits);
@@ -98,6 +109,21 @@ static void register_tx_peer(const void *ip, const struct udphdr *udp, int v6)
     assert(xdpfw_udp_tx(&skb) == 1 && mock_peer.used);
     tx->dest ^= 1;
     mock_peer.used = 0;
+    assert(xdpfw_udp_tx(&skb) == 1 && !mock_peer.used);
+    // A retained legacy bit 63 must protect its original peer without
+    // putting the entire socket back under the cold-start cutoff.
+    mock_rx_bits = UDP_RX_TAG;
+    mock_udp_egress_active = 1;
+    assert(xdpfw_udp_tx(&skb) == 1 && mock_peer.used);
+    mock_peer.used = 0;
+    outbound_udp_key_t legacy = mock_peer.key;
+    legacy.remote_port = 1;
+    while (legacy.remote_port && udp_rx_bit(&legacy) != 1) legacy.remote_port++;
+    assert(legacy.remote_port);
+    tx->dest = legacy.remote_port;
+    assert(xdpfw_udp_tx(&skb) == 1 && !mock_peer.used);
+    tx->dest = udp->source;
+    mock_rx_bits = ~0ULL;
     assert(xdpfw_udp_tx(&skb) == 1 && !mock_peer.used);
     mock_time_ns = saved;
     mock_reset_udp_peers();
